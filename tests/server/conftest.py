@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+# The console-script pytest entry point does not add this uninstalled source tree.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 import pytest
 from fastapi.testclient import TestClient
 

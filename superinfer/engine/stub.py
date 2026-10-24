@@ -18,6 +18,7 @@ from superinfer.engine.types import (
     FinishReason,
     HealthStatus,
     TokenDelta,
+    TopLogprob,
 )
 
 
@@ -58,7 +59,11 @@ class StubEngine:
     async def generate(self, request: EngineRequest) -> AsyncIterator[TokenDelta]:
         if request.request_id in self._running:
             raise ValueError(f"duplicate request_id {request.request_id!r}")
+        if request.disagg is not None and self.info.role not in (EngineRole.PREFILL, EngineRole.DECODE):
+            raise ValueError("disaggregation requires a prefill or decode engine")
         prompt = request.input_ids
+        if not prompt or request.sampling.max_new_tokens < 1:
+            raise ValueError("input_ids and a positive token budget are required")
         if len(prompt) >= self._info.max_model_len:
             yield TokenDelta(request.request_id, (), finish_reason=FinishReason.PROMPT_TOO_LONG, prompt_tokens=len(prompt))
             return
@@ -68,11 +73,14 @@ class StubEngine:
             for i in range(budget):
                 await asyncio.sleep(self._step_delay_s)
                 if request.request_id in self._aborted:
-                    yield TokenDelta(request.request_id, (), finish_reason=FinishReason.ABORT)
+                    yield TokenDelta(
+                        request.request_id, (), finish_reason=FinishReason.ABORT,
+                        prompt_tokens=len(prompt) if i == 0 else 0,
+                    )
                     return
                 token = prompt[i % len(prompt)]
                 finish: FinishReason | None = None
-                if token in request.sampling.stop_token_ids and not request.sampling.ignore_eos:
+                if token in request.sampling.stop_token_ids:
                     finish = FinishReason.STOP
                 elif i == budget - 1:
                     finish = FinishReason.LENGTH
@@ -80,6 +88,8 @@ class StubEngine:
                     request.request_id,
                     (token,),
                     logprobs=(0.0,) if request.sampling.return_logprobs else None,
+                    top_logprobs=((TopLogprob(token, 0.0),),)
+                    if request.sampling.return_logprobs and request.sampling.top_logprobs else None,
                     finish_reason=finish,
                     prompt_tokens=len(prompt) if i == 0 else 0,
                 )
