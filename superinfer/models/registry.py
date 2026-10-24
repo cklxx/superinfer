@@ -43,7 +43,7 @@ class ModelSpec:
     engine_architecture: str | None  # key in deepinfer.model_executor.models._MODELS; None = not ported yet
     attention: AttentionKind
     state: StateKind
-    max_context: int | None  # tokens; None = TODO(research)
+    max_context: int | None  # tokens; None = not verified from the supplied sources
     total_params_b: float | None  # billions; None = unknown
     active_params_b: float | None
     prefix_tail_margin: int  # tokens at the prompt tail that are never served from cache (replay window + spec backtrack)
@@ -61,7 +61,7 @@ MODEL_SPECS: dict[ModelFamily, ModelSpec] = {
         engine_architecture="DeepseekV41ForCausalLM",
         attention=AttentionKind.SPARSE_MLA_SWA,
         state=StateKind.SWA_WINDOW,
-        max_context=None,  # TODO(h200): verify the deployed V4.1 checkpoint's text_config context limit.
+        max_context=None,  # Unknown: the supplied V4.1 inventory does not record max_position_embeddings.
         total_params_b=None,  # Unknown: the supplied primary-source inventory gives no V4.1 parameter count.
         active_params_b=None,  # Unknown for the same reason; do not substitute V3/V4 parameter counts.
         prefix_tail_margin=134,  # 128-token SWA replay window + 6 speculative backtrack (doc/inference_deployment_qa.md)
