@@ -1,6 +1,6 @@
 """Decision rules over records: a run's acceptance status, and a verdict between two runs.
 
-Comparison pairs measurements by (seed, grid point, repetition), so two runs of the same config compare
+Comparison pairs measurements by (seed, grid point, repetition, candidate), so two runs of the same config compare
 like with like. For each pair the ratio candidate/baseline is taken; the effect is the geometric-mean
 ratio turned into a relative improvement in the rule's direction. A verdict needs both:
 
@@ -61,7 +61,7 @@ def evaluate(rule: Rule, records: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _pair_key(record: dict[str, Any]) -> str:
-    return json.dumps([record["seed"], record["point"], record.get("repetition")], sort_keys=True)
+    return json.dumps([record["seed"], record["point"], record.get("repetition"), record.get("candidate")], sort_keys=True)
 
 
 def _by_key(rule: Rule, records: Sequence[dict[str, Any]]) -> dict[str, float]:

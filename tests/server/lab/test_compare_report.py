@@ -57,6 +57,13 @@ def test_identical_runs_are_inconclusive(tmp_path):
     assert {r["verdict"] for r in block["rows"]} == {"inconclusive"} and block["notes"] == []
 
 
+def test_every_candidate_is_paired(tmp_path):
+    """M7 times two candidates per point; both are compared, neither overwrites the other."""
+    m7 = next(p for p in SHIPPED if p.stem == "m7_low_m")
+    [block] = compare.compare_runs([_dry(tmp_path, m7), _dry(tmp_path, m7)])
+    assert {r["pairs"] for r in block["rows"]} == {70}
+
+
 def test_compare_refuses_mismatched_inputs(tmp_path):
     m1 = _dry(tmp_path, next(p for p in SHIPPED if p.stem == "m1_gemm"))
     m3 = _dry(tmp_path, next(p for p in SHIPPED if p.stem == "m3_indexer"))
