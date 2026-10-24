@@ -4,6 +4,8 @@ There is one row per model per kernel. The `Probe key` is what `superinfer.kerne
 for that row (`docs/internal-api.md` §10). Probe rows and table rows must stay in one-to-one
 correspondence (task T-G1). Group G owns this file.
 
+The tables are rendered from `deepinfer/kernels.toml`.
+
 **Sources.** The rows come from:
 - `docs/facts-h200.md`, `docs/facts-models-h200.md`
 - `docs/research/research-glm53.md` (GLM-5.3 rows #n)
@@ -22,7 +24,7 @@ rows superinfer must load, each with exactly one fallback.
 
 Nothing in this table was run on SM90 in round 1. The host has an RTX 4070 Ti SUPER (SM89),
 but this worktree's Python 3.12 server environment has no CUDA torch; the CPU probe reports
-`no_device` for all 56 rows. No packages, CUDA extensions or vendor pins were changed for H200.
+`no_device` for all 57 rows. No packages, CUDA extensions or vendor pins were changed for H200.
 
 The probe is an **availability check**, not a correctness or performance benchmark. `ok` means
 an entry point (or aggregate module) imports and SM90 is on its conservative source-backed
@@ -41,6 +43,8 @@ The MPK row uses the engine name `mpk` as its `model_family`: no target model is
 
 DeepInfer's release targets SM100. What it calls, and what H200 does about each call:
 
+<!-- kernels:deepseek_v4_1 -->
+
 | Probe key | Source repo + path (call site) | Computes | SM90 status | Fallback on SM90 |
 |---|---|---|---|---|
 | `flash_mla.flash_mla_sparse_fwd` | `deepseek-ai/FlashMLA` (vendor/FlashMLA); `deepinfer/model_executor/layers/attention_backend.py:64` | sparse MQA prefill over top-k indexed latent KV, with attn-sink | `native` at pin `ba89a34`. Removed at DeepInfer's pin `2e5429f`, which also changed the KV format (decision D-14) | none; it is the SM90 path |
@@ -52,6 +56,7 @@ DeepInfer's release targets SM100. What it calls, and what H200 does about each 
 | `deep_gemm.bf16_mega_moe` | same | BF16 variant of the megakernel | `SM100-only` (`sm100_bf16_mega_moe.hpp` only) | DeepEP + per-expert `bf16_gemm_nt` loop (`sm90_bf16_gemm`, research-kimi-k3 E3/§5); grouped BF16 support remains unresolved in its own row |
 | `deep_gemm.bf16_mega_gate` | same | fused router gate | `SM100-only` (`sm100_bf16_mega_gate.hpp` only) | `deep_gemm.bf16_gemm_nt` + top-k; `TODO(research)` which top-k kernel |
 | `deep_gemm.mega_mhc` | same | fused mHC (hyper-connection) mixing | `SM100-only` (`sm100_mega_mhc.hpp`; SM90 has only `sm90_tf32_hc_prenorm_gemm`) | `tile_kernels.mhc.*` (row below) |
+| `deep_gemm.tf32_hc_prenorm_gemm` | same; `deepinfer/model_executor/models/v4_modules/mhc_ops.py:6` | TF32 mHC pre-norm GEMM with split-K partials, feeding `tile_kernels.mhc` | `native` (`sm90_tf32_hc_prenorm_gemm.hpp` in the DeepGEMM SM90 file list, research-kimi-k3 §5) | none |
 | `deep_gemm.fp8_fp4_sparse_mqa_logits` | same; DeepInfer indexer | indexer logits over selected KV blocks, FP4 indexer QK (`deepseek.py:460`) | `SM100-only` for native FP4 (research-kimi-k3 E3/§3/§5: no FP4 on SM90, sparse logits under `sm100_*`); FP8 sparse-layout adaptation remains `TODO(research)` | vLLM Triton indexer (`vllm/model_executor/layers/sparse_attn_indexer.py`, research-glm53 #17); conversion of DeepSeek's FP4 QK/layout is `TODO(research)` |
 | `deep_gemm.fp8_fp4_paged_mqa_logits` | same | paged indexer logits (decode) | `SM100-only` for native FP4 (research-kimi-k3 §3); the separate FP8 `fp8_paged_mqa_logits` path is `native` on Hopper (research-glm53 #17), not an FP4 drop-in | Triton indexer as above; DeepSeek FP4 conversion remains `TODO(research)` |
 | `deep_gemm.fp8_fp4_paged_sparse_mqa_logits` | same | paged sparse indexer logits | `SM100-only` for native FP4 (research-kimi-k3 §3/§5); a compatible FP8 paged-sparse wrapper is `TODO(research)` | Triton indexer as above; DeepSeek FP4 conversion remains `TODO(research)` |
@@ -67,6 +72,8 @@ DeepInfer's release targets SM100. What it calls, and what H200 does about each 
 | `tile_kernels.engram` | same; `engram.{engram_hash,engram_gate_fwd,fused_weight}` | Engram hashing + gate | `TODO(research)` | torch reference |
 | `deepinfer.tilelang_ops` | `deepinfer/model_executor/layers/tilelang_ops/*.py` (TileLang, `cuda/` subdir) | metadata prep, KV store/gather, SWA index, sampling, structured-output masks | `TODO(research)` per kernel; TileLang targets SM90 | none (in-tree) |
 
+<!-- /kernels:deepseek_v4_1 -->
+
 KV cache dtype: the main KV is FP4 when `use_fp4_sparse_kv` (default True, `hugging_face/config.py:303`)
 and MXFP8 otherwise. SM90 has no FP4. Whether `flash_mla` at `ba89a34` reads either format is
 `TODO(research)` (decision D-15).
@@ -76,6 +83,8 @@ and MXFP8 otherwise. SM90 has no FP4. Whether `flash_mla` at `ba89a34` reads eit
 `Glm5NextForConditionalGeneration` has 45 layers: 34 KDA and 11 NoPE sparse MLA (DSA). It uses
 FP8 E4M3 128×128 block weights, mHC with `hc_mult 4` and 20 Sinkhorn iterations, and 288 experts
 with top-8. `zai-org/GLM-5` ships no kernels, so every source is vLLM, FlashInfer or FlashKDA.
+
+<!-- kernels:glm_5_3 -->
 
 | Probe key | Source repo + path | Computes | SM90 status | Fallback on SM90 |
 |---|---|---|---|---|
@@ -98,6 +107,8 @@ with top-8. `zai-org/GLM-5` ships no kernels, so every source is vLLM, FlashInfe
 | `glm5.fused_eh_norm` | vLLM `vllm/models/glm5next/nvidia/ops/fused_eh_norm.py` (#43) | MTP draft input norm + concat | `portable` | torch unfused |
 | `sampler.topk_topp` | vLLM `csrc/sampler.cu` (#46) | top-k/top-p sampling over 154 880 vocab | `portable` | FlashInfer `sampling.py` (#47) |
 
+<!-- /kernels:glm_5_3 -->
+
 KV cache dtype: BF16 on SM90 is the safe default. vLLM's recipe and `flashinfer_mla_sparse_sm90.py`
 contradict each other on FP8 KV for Hopper (research-glm53 §3.3; decision D-15).
 
@@ -108,6 +119,8 @@ block_size 12 (8 blocks). Only the 896 routed experts (top-16) are MXFP4; everyt
 It uses latent MoE (7168→3584), SiTU-GLU, and the MoonViT-V2 vision tower. The checkpoint is about
 1.68 TB, so it needs 16 × H200 (decision D-12). Rows are in the order research-kimi-k3 §4
 recommends building them.
+
+<!-- kernels:kimi_k3 -->
 
 | Probe key | Source repo + path | Computes | SM90 status | Fallback on SM90 |
 |---|---|---|---|---|
@@ -126,14 +139,20 @@ recommends building them.
 | `kimi_k3.low_latency_proj` | vLLM `vllm/models/kimi_k3/nvidia/low_latency_gemm.py` `KIMI_K3_PROJECTIONS_SM90` (K8) | low-M decode projections | `native` via its own SM90 table (`torch.mm` + `dsv3_fused_a_gemm`) | `torch.mm` |
 | `moonvit.attention` | vLLM `vllm/model_executor/models/moonvit.py` (N3) | MoonViT-V2 vision tower attention | `native` via FA2/FA3; the FA4 warmup is `SM100-only` | skip the vision tower (text-only serving) |
 
+<!-- /kernels:kimi_k3 -->
+
 KV cache dtype: BF16 on SM90 (the vLLM H200 recipe enables no FP8 KV and no prefix caching; 32K
 context cap). Whether superinfer's prefix reuse is safe for Kimi-K3 on SM90 is `TODO(research)`.
 
 ## MPK engine (`superinfer.engine.mpk`)
 
+<!-- kernels:mpk -->
+
 | Probe key | Source repo + path | Computes | SM90 status | Fallback on SM90 |
 |---|---|---|---|---|
 | `mirage.persistent_kernel` | `mirage-project/mirage` branch `mpk` | whole-model decode step compiled into one persistent megakernel | `TODO(research)`: SM90 coverage and the set of supported architectures are unread (decision D-13) | `--engine deepinfer` |
+
+<!-- /kernels:mpk -->
 
 
 D-13 limits this round to the frozen Engine contract using an injected deterministic device
