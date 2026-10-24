@@ -4,12 +4,336 @@ import ctypes
 import enum
 import functools
 import os
+import tomllib
 import warnings
-from dataclasses import dataclass, replace
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass, fields, replace
+from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import torch
+
+
+NATIVE_FAMILY = "deepseek_v4_1"
+
+
+class MissingCapability(ValueError):
+    """A platform or kernel role cannot satisfy the requested contract."""
+
+
+@dataclass(frozen=True, slots=True)
+class PlatformFacts:
+    name: str
+    capabilities: frozenset[str]
+
+    def has(self, capability: str) -> bool:
+        if capability not in load_kernel_table().capabilities:
+            raise ValueError(f"Unknown capability {capability!r}")
+        return capability in self.capabilities
+
+
+@dataclass(frozen=True, slots=True)
+class Precision:
+    expert_dtype: str
+    granularity: int
+    weight_block: tuple[int, int]
+    packed_scales: bool
+    dequant_on_load: bool
+    index_dtype: str
+    source_expert_dtype: str = "fp4"
+    source_block: tuple[int, int] = (32, 32)
+    source_scale: str = "ue8m0"
+
+    @property
+    def mma(self) -> str:
+        return "bf16xbf16" if self.expert_dtype == "bf16" else "fp8x" + self.expert_dtype
+
+
+@dataclass(frozen=True, slots=True)
+class KernelOption:
+    kernel: str
+    probe: str | None
+    when: tuple[tuple[str, tuple[object, ...]], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class KernelSet:
+    platform: str
+    family: str
+    roles: tuple[tuple[str, tuple[str, ...], tuple[KernelOption, ...]], ...]
+
+    def options(self, role: str, **facts: object) -> tuple[KernelOption, ...]:
+        for name, declared, options in self.roles:
+            if name == role:
+                missing = set(declared) - facts.keys()
+                unexpected = facts.keys() - set(declared)
+                if missing or unexpected:
+                    raise TypeError(f"{role}: missing facts {sorted(missing)!r}; unexpected facts {sorted(unexpected)!r}")
+                return tuple(option for option in options if all(facts[key] in values for key, values in option.when))
+        raise KeyError(role)
+
+    def select(self, role: str, available: Collection[str] | None = None, **facts: object) -> str:
+        for option in self.options(role, **facts):
+            if available is None or option.kernel in available:
+                return option.kernel
+        raise MissingCapability(f"{self.platform}: family {self.family!r} role {role!r} has no matching kernel for facts {facts!r}")
+
+    def __getitem__(self, role: str) -> str:
+        return self.select(role)
+
+    def names(self) -> dict[str, str]:
+        return {role: self.select(role) for role, facts, _ in self.roles if not facts}
+
+
+@dataclass(frozen=True, slots=True)
+class CacheFormat:
+    main_kv: str
+    index_kv: str
+
+    def index_cache_bytes(self, head_dim: int) -> int:
+        return head_dim // 2 + head_dim // 32 if self.index_kv == "fp4" else head_dim + 4
+
+
+@dataclass(frozen=True, slots=True)
+class Profile:
+    platform: PlatformFacts
+    family: str
+    precision: Precision
+    kernels: KernelSet
+    cache: CacheFormat
+
+
+@dataclass(frozen=True, slots=True)
+class _KernelSpec:
+    kernel: str
+    probe: str | None
+    platforms: tuple[str, ...]
+    when: tuple[tuple[str, tuple[object, ...]], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _KernelRole:
+    facts: tuple[str, ...]
+    options: tuple[_KernelSpec, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _KernelFamily:
+    utilities: tuple[str, ...]
+    roles: Mapping[str, _KernelRole]
+
+
+@dataclass(frozen=True, slots=True)
+class KernelTable:
+    capabilities: frozenset[str]
+    platforms: Mapping[str, PlatformFacts]
+    families: Mapping[str, _KernelFamily]
+
+
+_PRECISION_FIELDS = frozenset(field.name for field in fields(Precision))
+
+
+def _strings(value: object, path: str) -> tuple[str, ...]:
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError(f"{path}: expected an array of strings")
+    return tuple(value)
+
+
+def _when_value(value: object, path: str) -> object:
+    if isinstance(value, list):
+        return tuple(_when_value(item, path) for item in value)
+    if isinstance(value, dict):
+        raise ValueError(f"{path}: condition values must be scalars or arrays")
+    return value
+
+
+@functools.cache
+def _default_kernel_table() -> KernelTable:
+    return load_kernel_table(Path(__file__).with_name("kernels.toml"))
+
+
+def load_kernel_table(path: str | os.PathLike[str] | None = None) -> KernelTable:
+    """Load immutable runtime data; probe and documentation metadata are ignored."""
+    if path is None:
+        return _default_kernel_table()
+    with Path(path).open("rb") as stream:
+        data = tomllib.load(stream)
+    if type(data.get("schema")) is not int or data["schema"] != 1:
+        raise ValueError("schema: expected 1")
+    capabilities = frozenset(data.get("capabilities", {}))
+    platforms = {}
+    for name, row in data.get("platforms", {}).items():
+        caps = frozenset(_strings(row.get("capabilities", []), f"platforms.{name}.capabilities"))
+        if unknown := caps - capabilities:
+            raise ValueError(f"platforms.{name}.capabilities: unknown capabilities {sorted(unknown)!r}")
+        platforms[name] = PlatformFacts(name, caps)
+    families = {}
+    for family, row in data.get("families", {}).items():
+        roles = {}
+        for role, spec in row.get("roles", {}).items():
+            location = f"families.{family}.roles.{role}"
+            if unknown := spec.keys() - {"facts", "options"}:
+                raise ValueError(f"{location}.{sorted(unknown)[0]}: unknown role key")
+            facts = _strings(spec.get("facts", []), f"{location}.facts")
+            options = []
+            for index, option in enumerate(spec.get("options", [])):
+                option_path = f"{location}.options[{index}]"
+                if unknown := option.keys() - {"kernel", "probe", "platforms", "when"}:
+                    raise ValueError(f"{option_path}.{sorted(unknown)[0]}: unknown option key")
+                if not isinstance(option.get("kernel"), str):
+                    raise ValueError(f"{option_path}.kernel: required string")
+                option_platforms = _strings(option.get("platforms"), f"{option_path}.platforms")
+                if unknown := set(option_platforms) - platforms.keys():
+                    raise ValueError(f"{option_path}.platforms: unknown platforms {sorted(unknown)!r}")
+                probe = option.get("probe")
+                if probe is not None and not isinstance(probe, str):
+                    raise ValueError(f"{option_path}.probe: expected a string")
+                when = option.get("when", {})
+                if not isinstance(when, dict):
+                    raise ValueError(f"{option_path}.when: expected a table")
+                for key, values in when.items():
+                    if key not in _PRECISION_FIELDS and key not in facts:
+                        raise ValueError(f"{option_path}.when.{key}: not a Precision field or a declared fact")
+                    if not isinstance(values, list):
+                        raise ValueError(f"{option_path}.when.{key}: expected an array")
+                conditions = tuple(
+                    (key, tuple(_when_value(value, f"{option_path}.when.{key}") for value in values))
+                    for key, values in when.items()
+                )
+                options.append(_KernelSpec(option["kernel"], probe, option_platforms, conditions))
+            roles[role] = _KernelRole(facts, tuple(options))
+        utilities = _strings(row.get("utilities", []), f"families.{family}.utilities")
+        families[family] = _KernelFamily(utilities, MappingProxyType(roles))
+    return KernelTable(capabilities, MappingProxyType(platforms), MappingProxyType(families))
+
+
+def platform_facts(name: str, table: KernelTable | None = None) -> PlatformFacts:
+    table = load_kernel_table() if table is None else table
+    try:
+        return table.platforms[name]
+    except KeyError:
+        raise ValueError(f"Unsupported platform {name!r}; use SM90, SM100 or Ascend") from None
+
+
+def _require_native(family: str) -> None:
+    if family != NATIVE_FAMILY:
+        raise ValueError(f"{family}: precision is owned by its port")
+
+
+def resolve_precision(
+    platform: PlatformFacts, family: str, checkpoint: Mapping[str, Any] | None = None, *, expert_dtype: str | None = None
+) -> Precision:
+    _require_native(family)
+    fp4 = platform.has("fp4_mma")
+    block32 = platform.has("fp8_block32")
+    target = expert_dtype or ("fp4" if fp4 else "fp8")
+    prefix = f"{platform.name} lacks capability 'fp4_mma': "
+    if target not in (("fp4",) if fp4 else ("fp8", "bf16")):
+        message = (
+            f"{platform.name}: expert dtype {target!r} is unsupported; "
+            "DEEPINFER_SM90_EXPERT_DTYPE accepts fp8 or bf16 on SM90"
+        )
+        if target == "fp4" and not fp4:
+            raise MissingCapability(prefix + message)
+        raise ValueError(message)
+    precision = Precision(
+        expert_dtype=target,
+        granularity=32 if block32 else 128,
+        weight_block=(1, 32) if block32 else (128, 128),
+        packed_scales=platform.has("packed_ue8m0_scales"),
+        dequant_on_load=not fp4,
+        index_dtype="fp4" if fp4 else "fp8",
+    )
+    if checkpoint is None:
+        return precision
+    quant = checkpoint.get("quantization_config", {})
+    expected = {
+        "quant_method": "fp8",
+        "expert_dtype": "fp4",
+        "activation_scheme": "dynamic",
+        "weight_block_size": [32, 32],
+        "scale_fmt": "ue8m0",
+    }
+    for key, value in expected.items():
+        actual = quant.get(key)
+        allowed = [value]
+        if precision.dequant_on_load:
+            allowed = {"weight_block_size": [[32, 32], [128, 128]], "scale_fmt": ["ue8m0", "float32", "fp32"]}.get(key, allowed)
+        if actual not in allowed:
+            raise ValueError(
+                f"{platform.name}: unsupported checkpoint {key}={actual!r}; expected one of {allowed!r}. Export FP4 E2M1 experts with per-row UE8M0/32 scales and FP8 dense weights with 32x32 or 128x128 scales."
+            )
+    text = checkpoint.get("text_config", {})
+    if precision.dequant_on_load:
+        if text.get("engram_layer_ids"):
+            raise MissingCapability(prefix + "SM90 Engram weight conversion is unsupported; use an Engram-free checkpoint or SM100")
+        if text.get("index_head_dim", 128) != 128:
+            raise MissingCapability(prefix + "SM90 non-MX indexer requires index_head_dim=128; export that layout or use SM100")
+        if text.get("index_n_heads", 32) not in (32, 64):
+            raise MissingCapability(prefix + "SM90 DeepGEMM indexer requires index_n_heads=32 or 64; use an aligned checkpoint or SM100")
+        for key in ("hidden_size", "moe_intermediate_size", "o_lora_rank"):
+            if key in text and text[key] % 128:
+                raise MissingCapability(prefix + f"SM90 requires {key} divisible by 128 for FP8 scales; export aligned dimensions or use SM100")
+    return replace(
+        precision,
+        source_expert_dtype=quant["expert_dtype"],
+        source_block=tuple(quant["weight_block_size"]),
+        source_scale=quant["scale_fmt"],
+    )
+
+
+def resolve_kernels(
+    platform: PlatformFacts, family: str, precision: Precision | None, table: KernelTable | None = None
+) -> KernelSet:
+    table = load_kernel_table() if table is None else table
+    if family not in table.families:
+        raise ValueError(f"Unsupported kernel family {family!r}")
+    roles = []
+    for role, spec in table.families[family].roles.items():
+        options = []
+        for option in spec.options:
+            precision_conditions = tuple((key, values) for key, values in option.when if key in _PRECISION_FIELDS)
+            if precision is None and precision_conditions:
+                raise ValueError(f"{family}: role {role!r} requires Precision")
+            if platform.name not in option.platforms:
+                continue
+            if any(getattr(precision, key) not in values for key, values in precision_conditions):
+                continue
+            when = tuple((key, values) for key, values in option.when if key not in _PRECISION_FIELDS)
+            options.append(KernelOption(option.kernel, option.probe, when))
+        if not options:
+            raise MissingCapability(f"{platform.name}: family {family!r} role {role!r} has no kernel after static filtering")
+        roles.append((role, spec.facts, tuple(options)))
+    return KernelSet(platform.name, family, tuple(roles))
+
+
+def resolve_cache(
+    platform: PlatformFacts, family: str, checkpoint: Mapping[str, Any] | None, precision: Precision
+) -> CacheFormat:
+    _require_native(family)
+    text = checkpoint.get("text_config", {}) if checkpoint is not None else {}
+    return CacheFormat("fp4" if platform.has("fp4_mma") and text.get("use_fp4_sparse_kv", True) else "fp8", precision.index_dtype)
+
+
+def build_profile(
+    platform: str,
+    family: str = NATIVE_FAMILY,
+    checkpoint: Mapping[str, Any] | None = None,
+    *,
+    expert_dtype: str | None = None,
+    table: KernelTable | None = None,
+) -> Profile:
+    facts = platform_facts(platform, table)
+    precision = resolve_precision(facts, family, checkpoint, expert_dtype=expert_dtype)
+    return Profile(
+        platform=facts,
+        family=family,
+        precision=precision,
+        kernels=resolve_kernels(facts, family, precision, table),
+        cache=resolve_cache(facts, family, checkpoint, precision),
+    )
 
 
 class PlatformEnum(enum.Enum):
@@ -151,6 +475,10 @@ class Platform:
     def precision_profile(self) -> PrecisionProfile:
         return resolve_precision_profile("ascend" if self.is_npu else "sm100")
 
+    @functools.cached_property
+    def profile(self) -> Profile:
+        return build_profile("ascend" if self.is_npu else "sm100")
+
     def resolve_checkpoint(self, checkpoint: dict[str, Any]) -> PrecisionProfile:
         profile = resolve_precision_profile(
             self.precision_profile.architecture,
@@ -158,6 +486,11 @@ class Platform:
             expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if self.precision_profile.convert_weights else None,
         )
         self.precision_profile = profile
+        self.profile = build_profile(
+            profile.architecture,
+            checkpoint=checkpoint,
+            expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if profile.convert_weights else None,
+        )
         return profile
 
     @property
@@ -206,6 +539,10 @@ class PlatformGPU(Platform):
         architecture = "sm90" if capability == (9, 0) else "sm100" if capability[0] >= 10 else f"sm{capability[0]}{capability[1]}"
         self.precision_profile = resolve_precision_profile(
             architecture, expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if architecture == "sm90" else None
+        )
+        self.profile = build_profile(
+            architecture,
+            expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if not platform_facts(architecture).has("fp4_mma") else None,
         )
 
     def pin_host_memory(self, tensor: torch.Tensor) -> None:
