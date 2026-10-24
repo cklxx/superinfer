@@ -12,6 +12,9 @@ cuda_runtime = "CUDA runtime API: SM-count queries, cudaHostRegister host views,
 fp4_mma = "native FP4 (E2M1) MMA: FP4 routed experts, the MX FP4 indexer and FP4 sparse KV"
 packed_ue8m0_scales = "GEMM scale factors packed as UE8M0 integers instead of FP32"
 fp8_block32 = "FP8 GEMMs with 32-wide scale blocks (1x32 weight scales)"
+# Build capabilities: no platform row lists them; deepinfer.platform.detect_capabilities adds one
+# when its package imports in the running process.
+flashinfer_mla_sparse = "FlashInfer FA3 batch MLA (flashinfer.mla.BatchMLAPagedAttentionWrapper) imports on a CUDA runtime"
 
 [platforms.sm100]
 capabilities = ["cuda_runtime", "fp4_mma", "packed_ue8m0_scales", "fp8_block32"]
@@ -28,6 +31,7 @@ capabilities = ["fp4_mma", "packed_ue8m0_scales", "fp8_block32"]
 # precision keys in `when` match, then picks the first whose call facts match.
 # `when` keys: a Precision field name, or a call fact listed in the role's `facts`.
 # `probe` links the option to a [[probe]] row of the same family; absent = in-tree reference.
+# `requires` lists capabilities the option needs beyond its platform (build capabilities).
 # ---------------------------------------------------------------------------------------------
 [families.deepseek_v4_1]
 # deep_gemm runtime helpers (layout transforms, SM-count, schedule planners, buffers):
@@ -60,6 +64,11 @@ platforms = ["sm100"]
 kernel = "flash_mla"
 probe = "flash_mla.flash_mla_sparse_fwd"
 platforms = ["sm100", "ascend"]
+[[families.deepseek_v4_1.roles.attention.options]]
+kernel = "flashinfer_mla_sparse_sm90"
+probe = "flashinfer.mla_sparse_sm90"
+platforms = ["sm90"]
+requires = ["flashinfer_mla_sparse"]
 [[families.deepseek_v4_1.roles.attention.options]]
 kernel = "torch_sparse_attention"
 platforms = ["sm90", "sm100", "ascend"]
@@ -484,6 +493,17 @@ source = "same; `attention_backend.py:125`"
 computes = "sparse MQA decode over paged latent KV"
 status = "`native` at `ba89a34`, as above"
 fallback = "none"
+
+[[probe]]
+family = "deepseek_v4_1"
+key = "flashinfer.mla_sparse_sm90"
+module = "flashinfer.mla"
+symbol = "BatchMLAPagedAttentionWrapper"
+architectures = [90]
+source = "`flashinfer-ai/flashinfer` `flashinfer/mla/_batch_mla/_wrapper.py` + `csrc/batch_mla_sm90_{plan,run}.cu`, wheel `0.7.2.post1` (`beabf50`); `attention_backend.py` `flashinfer_sparse_attention`"
+computes = "sparse MQA prefill and decode as page_size=1 batch MLA: one request per query row, its top-k ids as the page table; FA3, bf16 Q/KV, no-PE (ckv 512, kpe 0)"
+status = "`adapter`: no sink (folded from the base-e LSE) and no V4.1 FP8 KV (decode dequantizes the selected records to bf16 first). Not executed on SM90 yet"
+fallback = "`torch_sparse_attention` when `flashinfer_mla_sparse` is not detected"
 
 [[probe]]
 family = "deepseek_v4_1"

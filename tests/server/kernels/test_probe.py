@@ -80,6 +80,6 @@ main()
 """
     result = subprocess.run([sys.executable, "-c", code], text=True, capture_output=True, check=True)
     rows = [json.loads(line) for line in result.stdout.splitlines()]
-    assert len(rows) == 57
+    assert len(rows) == 58
     assert all(row["status"] == "no_device" and row["device_capability"] is None for row in rows)
     assert result.stderr == ""

@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import enum
 import functools
+import importlib
 import os
 import tomllib
 import warnings
@@ -66,6 +67,8 @@ class KernelSet:
     platform: str
     family: str
     roles: tuple[tuple[str, tuple[str, ...], tuple[KernelOption, ...]], ...]
+    # (role, kernel, missing capabilities) of the options static filtering dropped for capabilities.
+    skipped: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
     def options(self, role: str, **facts: object) -> tuple[KernelOption, ...]:
         for name, declared, options in self.roles:
@@ -85,6 +88,12 @@ class KernelSet:
 
     def __getitem__(self, role: str) -> str:
         return self.select(role)
+
+    def reason(self, role: str, **facts: object) -> str:
+        """Why `select(role, **facts)` picks its kernel, naming the options a missing capability dropped."""
+        text = f"{self.platform}: family {self.family!r} role {role!r} selects {self.select(role, **facts)!r}"
+        dropped = [f"{kernel!r} (lacks {', '.join(missing)})" for name, kernel, missing in self.skipped if name == role]
+        return text + ("; skipped " + ", ".join(dropped) if dropped else "")
 
     def names(self) -> dict[str, str]:
         return {role: self.select(role) for role, facts, _ in self.roles if not facts}
@@ -114,6 +123,7 @@ class _KernelSpec:
     probe: str | None
     platforms: tuple[str, ...]
     when: tuple[tuple[str, tuple[object, ...]], ...]
+    requires: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,13 +193,16 @@ def load_kernel_table(path: str | os.PathLike[str] | None = None) -> KernelTable
             options = []
             for index, option in enumerate(spec.get("options", [])):
                 option_path = f"{location}.options[{index}]"
-                if unknown := option.keys() - {"kernel", "probe", "platforms", "when"}:
+                if unknown := option.keys() - {"kernel", "probe", "platforms", "when", "requires"}:
                     raise ValueError(f"{option_path}.{sorted(unknown)[0]}: unknown option key")
                 if not isinstance(option.get("kernel"), str):
                     raise ValueError(f"{option_path}.kernel: required string")
                 option_platforms = _strings(option.get("platforms"), f"{option_path}.platforms")
                 if unknown := set(option_platforms) - platforms.keys():
                     raise ValueError(f"{option_path}.platforms: unknown platforms {sorted(unknown)!r}")
+                requires = _strings(option.get("requires", []), f"{option_path}.requires")
+                if unknown := set(requires) - capabilities:
+                    raise ValueError(f"{option_path}.requires: unknown capabilities {sorted(unknown)!r}")
                 probe = option.get("probe")
                 if probe is not None and not isinstance(probe, str):
                     raise ValueError(f"{option_path}.probe: expected a string")
@@ -205,7 +218,7 @@ def load_kernel_table(path: str | os.PathLike[str] | None = None) -> KernelTable
                     (key, tuple(_when_value(value, f"{option_path}.when.{key}") for value in values))
                     for key, values in when.items()
                 )
-                options.append(_KernelSpec(option["kernel"], probe, option_platforms, conditions))
+                options.append(_KernelSpec(option["kernel"], probe, option_platforms, conditions, requires))
             roles[role] = _KernelRole(facts, tuple(options))
         utilities = _strings(row.get("utilities", []), f"families.{family}.utilities")
         families[family] = _KernelFamily(utilities, MappingProxyType(roles))
@@ -218,6 +231,29 @@ def platform_facts(name: str, table: KernelTable | None = None) -> PlatformFacts
         return table.platforms[name]
     except KeyError:
         raise ValueError(f"Unsupported platform {name!r}; use SM90, SM100 or Ascend") from None
+
+
+# Capabilities a build provides rather than an architecture: name -> (prerequisite capability,
+# module, symbols the module must export). The table names them; no platform row lists them.
+_BUILD_CAPABILITIES = {
+    "flashinfer_mla_sparse": ("cuda_runtime", "flashinfer.mla", ("BatchMLAPagedAttentionWrapper", "MLAPlanMetadata")),
+}
+
+
+def detect_capabilities(platform: PlatformFacts) -> frozenset[str]:
+    """The platform's capabilities plus every build capability whose package imports in this process."""
+    vocabulary = load_kernel_table().capabilities if platform.vocabulary is None else platform.vocabulary
+    found = set(platform.capabilities)
+    for name, (prerequisite, module, symbols) in _BUILD_CAPABILITIES.items():
+        if name not in vocabulary or not platform.has(prerequisite):
+            continue
+        try:
+            package = importlib.import_module(module)
+        except Exception:  # a missing package and a broken CUDA extension both mean "not built"
+            continue
+        if all(hasattr(package, symbol) for symbol in symbols):
+            found.add(name)
+    return frozenset(found)
 
 
 def _require_native(family: str) -> None:
@@ -292,7 +328,7 @@ def resolve_kernels(
     table = load_kernel_table() if table is None else table
     if family not in table.families:
         raise ValueError(f"Unsupported kernel family {family!r}")
-    roles = []
+    roles, skipped = [], []
     for role, spec in table.families[family].roles.items():
         options = []
         for option in spec.options:
@@ -301,6 +337,9 @@ def resolve_kernels(
                 raise ValueError(f"{family}: role {role!r} requires Precision")
             if platform.name not in option.platforms:
                 continue
+            if missing := tuple(name for name in option.requires if name not in platform.capabilities):
+                skipped.append((role, option.kernel, missing))
+                continue
             if any(getattr(precision, key) not in values for key, values in precision_conditions):
                 continue
             when = tuple((key, values) for key, values in option.when if key not in _PRECISION_FIELDS)
@@ -308,7 +347,7 @@ def resolve_kernels(
         if not options:
             raise MissingCapability(f"{platform.name}: family {family!r} role {role!r} has no kernel after static filtering")
         roles.append((role, spec.facts, tuple(options)))
-    return KernelSet(platform.name, family, tuple(roles))
+    return KernelSet(platform.name, family, tuple(roles), tuple(skipped))
 
 
 def resolve_cache(
@@ -326,8 +365,14 @@ def build_profile(
     *,
     expert_dtype: str | None = None,
     table: KernelTable | None = None,
+    capabilities: Collection[str] | None = None,
 ) -> Profile:
+    """`capabilities` replaces the platform row's set, e.g. with `detect_capabilities` of this process."""
     facts = platform_facts(platform, table)
+    if capabilities is not None:
+        if unknown := set(capabilities) - facts.vocabulary:
+            raise ValueError(f"{platform}: unknown capabilities {sorted(unknown)!r}")
+        facts = replace(facts, capabilities=frozenset(capabilities))
     precision = resolve_precision(facts, family, checkpoint, expert_dtype=expert_dtype)
     return Profile(
         platform=facts,
@@ -362,6 +407,7 @@ class Platform:
             self.profile.platform.name,
             checkpoint=checkpoint,
             expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if not self.profile.platform.has("fp4_mma") else None,
+            capabilities=self.profile.platform.capabilities,
         )
         return self.profile
 
@@ -409,9 +455,11 @@ class PlatformGPU(Platform):
         # This constructor is lazy and runs after visible devices are configured.
         capability = torch.cuda.get_device_capability() if torch.cuda.is_available() else (10, 0)
         architecture = "sm90" if capability == (9, 0) else "sm100" if capability[0] >= 10 else f"sm{capability[0]}{capability[1]}"
+        facts = platform_facts(architecture)
         self.profile = build_profile(
             architecture,
-            expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if not platform_facts(architecture).has("fp4_mma") else None,
+            expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if not facts.has("fp4_mma") else None,
+            capabilities=detect_capabilities(facts),
         )
 
     def pin_host_memory(self, tensor: torch.Tensor) -> None:

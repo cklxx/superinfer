@@ -2,14 +2,22 @@ import torch
 
 from deepinfer import PLATFORM
 
-if PLATFORM.profile.kernels["attention"] == "torch_sparse_attention":
+# SM90 kernels take plain Q/KV, so FlashMLA's fused and scheduled entry points are absent there.
+SM90_ATTENTION = ("flashinfer_mla_sparse_sm90", "torch_sparse_attention")
+
+if PLATFORM.profile.kernels["attention"] in SM90_ATTENTION:
     FlashMLASchedMeta = object
     fused_norm_rope_attn_rope_cast = None
 else:
     from flash_mla import flash_mla_sparse_fwd, flash_mla_with_kvcache, fused_norm_rope_attn_rope_cast
     from flash_mla.flash_mla_interface import FlashMLASchedMeta
 
+if PLATFORM.profile.kernels["attention"] == "flashinfer_mla_sparse_sm90":
+    from flashinfer.mla import BatchMLAPagedAttentionWrapper, MLAPlanMetadata
+
 FLASH_MLA_HEAD_CHOICES = (64, 128)
+FLASHINFER_WORKSPACE_BYTES = 128 << 20
+_flashinfer_wrappers: dict[torch.device, "BatchMLAPagedAttentionWrapper"] = {}
 
 
 def _sparse_attention_selected(
@@ -109,6 +117,105 @@ def torch_sparse_decode(
     return torch.cat(outputs), torch.cat(lses)
 
 
+def _flashinfer_wrapper(device: torch.device) -> "BatchMLAPagedAttentionWrapper":
+    wrapper = _flashinfer_wrappers.get(device)
+    if wrapper is None:
+        workspace = torch.empty(FLASHINFER_WORKSPACE_BYTES, dtype=torch.uint8, device=device)
+        wrapper = _flashinfer_wrappers[device] = BatchMLAPagedAttentionWrapper(workspace, backend="fa3")
+    return wrapper
+
+
+def flashinfer_page_table(
+    indices: torch.Tensor, num_tokens: int, lengths: torch.Tensor | None = None
+) -> tuple["MLAPlanMetadata", torch.Tensor]:
+    """CSR page table of page_size=1 batch MLA: query row i is request i, its live top-k ids its pages."""
+    valid = (indices >= 0) & (indices < num_tokens)
+    if lengths is not None:
+        valid = valid & (torch.arange(indices.shape[1], device=indices.device)[None, :] < lengths[:, None])
+    seq_lens = valid.sum(dim=1, dtype=torch.int32)
+    zero = seq_lens.new_zeros(1)
+    metadata = MLAPlanMetadata.csr(
+        qo_indptr=torch.arange(indices.shape[0] + 1, dtype=torch.int32, device=indices.device),
+        kv_indptr=torch.cat((zero, seq_lens.cumsum(0, dtype=torch.int32))),
+        kv_indices=indices[valid].to(torch.int32),
+        kv_len_arr=seq_lens,
+    )
+    return metadata, seq_lens
+
+
+def flashinfer_sparse_attention(
+    query: torch.Tensor,
+    pages: torch.Tensor,
+    indices: torch.Tensor,
+    scale: float,
+    sink: torch.Tensor | None = None,
+    lengths: torch.Tensor | None = None,
+    head_dim_v: int | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Sparse MLA on FlashInfer FA3 as no-PE batch MLA over page_size=1 pages [tokens, 1, head_dim].
+
+    FA3 takes no sink: it returns the base-e LSE without one, and the sink rescales the output by
+    sigmoid(lse - sink), the share of the softmax mass left to real tokens.
+    """
+    if query.shape[0] == 0:
+        return query.new_empty((0, query.shape[1], head_dim_v or query.shape[-1])), torch.empty(
+            (0, query.shape[1]), dtype=torch.float32, device=query.device
+        )
+    metadata, seq_lens = flashinfer_page_table(indices, pages.shape[0], lengths)
+    wrapper = _flashinfer_wrapper(query.device)
+    wrapper.plan(
+        metadata=metadata,
+        num_heads=query.shape[1],
+        head_dim_ckv=query.shape[-1],
+        head_dim_kpe=0,
+        page_size=1,
+        causal=False,
+        sm_scale=scale,
+        q_data_type=query.dtype,
+        kv_data_type=pages.dtype,
+        query_layout="split",
+        kv_cache_layout="split",
+        lse_mode="basee",
+    )
+    output, lse = wrapper.run(
+        query=(query, query[..., :0]),
+        kv_cache=(pages, pages[..., :0]),
+        return_lse=True,
+        return_lse_base_on_e=True,
+    )
+    empty = (seq_lens == 0)[:, None]
+    lse = lse.masked_fill(empty, -torch.inf)
+    output = output.masked_fill(empty[..., None], 0)
+    if sink is not None:
+        output = (output.float() * torch.sigmoid(lse - sink.float()[None, :])[..., None]).to(query.dtype)
+    return output[..., :head_dim_v], lse
+
+
+def flashinfer_sparse_decode(
+    query: torch.Tensor,
+    cache: torch.Tensor,
+    indices: torch.Tensor,
+    scale: float,
+    sink: torch.Tensor | None = None,
+    lengths: torch.Tensor | None = None,
+    extra_cache: torch.Tensor | None = None,
+    extra_indices: torch.Tensor | None = None,
+    extra_lengths: torch.Tensor | None = None,
+    head_dim_v: int | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """FA3 reads no V4.1 FP8/UE8M0-32 records, so the selected ones are dequantized to bf16 pages."""
+    keys, valid = _selected_cache_tokens(cache, indices, lengths)
+    if extra_indices is not None:
+        if extra_cache is None:
+            raise ValueError("Extra sparse indices require an extra KV cache")
+        extra, extra_valid = _selected_cache_tokens(extra_cache, extra_indices, extra_lengths)
+        keys, valid = torch.cat((keys, extra), dim=1), torch.cat((valid, extra_valid), dim=1)
+    rows, width = valid.shape
+    slots = torch.arange(rows * width, dtype=torch.int32, device=valid.device).view(rows, width)
+    pages = keys.to(query.dtype).view(rows * width, 1, keys.shape[-1])
+    return flashinfer_sparse_attention(query, pages, slots.masked_fill(~valid, -1), scale, sink, None, head_dim_v)
+
+
 def _pad_attention_heads(
     tensor: torch.Tensor, head_dim: int, attn_sink: torch.Tensor | None
 ) -> tuple[torch.Tensor, torch.Tensor | None, int | None]:
@@ -151,9 +258,12 @@ def prefill_attn_varlen_sparse(
         output: [total_q, num_heads_q, head_dim_v] bf16, or (fp8, sf) when fused
         lse: [total_q, num_heads_q], fp32
     """
-    if PLATFORM.profile.kernels["attention"] == "torch_sparse_attention":
+    kernel = PLATFORM.profile.kernels["attention"]
+    if kernel in SM90_ATTENTION:
         if fused_norm_rope_cast_kwargs is not None:
             raise ValueError("SM90 attention cannot consume fused/permuted Q; resolve the profile before weight permutation")
+        if kernel == "flashinfer_mla_sparse_sm90":
+            return flashinfer_sparse_attention(query, kv_a_with_mqa, index_topk, softmax_scale, attn_sink, index_length)
         return torch_sparse_prefill(query, kv_a_with_mqa, index_topk, softmax_scale, attn_sink, index_length)
     if fused_norm_rope_cast_kwargs is not None:
         output_fp8, output_sf, _max_logits, lse = fused_norm_rope_attn_rope_cast.prefill(
@@ -212,10 +322,15 @@ def decode_mla_mqa_sparse(
         output: [total_q, num_heads_q, head_dim_v] bf16, or (fp8, sf) when fused
         lse: [total_q, num_heads_q], fp32
     """
-    if PLATFORM.profile.kernels["attention"] == "torch_sparse_attention":
+    kernel = PLATFORM.profile.kernels["attention"]
+    if kernel in SM90_ATTENTION:
         if fused_norm_rope_cast_kwargs is not None:
             raise ValueError("SM90 attention cannot consume fused/permuted Q; resolve the profile before weight permutation")
-        return torch_sparse_decode(
+        # FlashInfer plans on the host from the live lengths, which a CUDA graph cannot replay;
+        # captured decode keeps the shape-only torch path.
+        eager = kernel == "flashinfer_mla_sparse_sm90" and not torch.cuda.is_current_stream_capturing()
+        sm90_decode = flashinfer_sparse_decode if eager else torch_sparse_decode
+        return sm90_decode(
             query,
             key_cache,
             indices_in_kvcache,
