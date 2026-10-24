@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from superinfer.engine.stub import StubEngine
-from superinfer.engine.types import FinishReason, SamplingSpec, TokenDelta, TopLogprob
+from superinfer.engine.types import EngineRole, FinishReason, SamplingSpec, TokenDelta, TopLogprob
 from superinfer.managers.tokenizer_manager import TokenizerManager
 from superinfer.models.registry import ModelFamily, spec_for
 from superinfer.models.tokenizer import ByteTokenizer
@@ -53,7 +53,7 @@ def collect(m, prepared):
 
 
 def test_completion_mapping_and_stub_usage():
-    m = manager()
+    m = manager(StubEngine(role=EngineRole.PREFILL))
     p = completion(m, max_tokens=9, logprobs=0, temperature=0.5, top_p=0.7, top_k=3, seed=12,
                    stop=['ZZ'], response_format={'type':'json_schema','json_schema':{'name':'x','schema':{'type':'object'}}},
                    disaggregation={'room':9,'prefill_endpoint':'tcp://x'})

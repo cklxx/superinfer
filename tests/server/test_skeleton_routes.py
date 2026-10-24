@@ -1,4 +1,4 @@
-"""Strict request rejection and the remaining tokenizer-manager dependency."""
+"""Strict request rejection and real tokenizer-manager route responses."""
 
 from __future__ import annotations
 
@@ -15,13 +15,22 @@ VALID = {
 }
 
 
-@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/completions"])
-def test_openai_manager_dependency(client, path):
+@pytest.mark.parametrize("path,status", [("/v1/chat/completions", 400), ("/v1/completions", 200)])
+def test_openai_manager_responses(client, path, status):
     r = client.post(path, json=VALID[path])
-    assert r.status_code in (200, 501), r.text
-    if r.status_code == 501:
-        assert r.json()["error"]["type"] == "not_implemented_error"
-        assert r.json()["error"]["code"] == "group B"
+    assert r.status_code == status, r.text
+    body = r.json()
+    if status == 400:
+        # The rendered thinking prompt exceeds this fixture's 64-byte-token context.
+        # docs/internal-api.md §2 item 5 requires the manager to reject it up front.
+        assert body["error"]["type"] == "invalid_request_error"
+        assert "max_model_len" in body["error"]["message"]
+    else:
+        assert body["object"] == "text_completion"
+        assert body["model"] == MODEL
+        assert body["choices"][0]["finish_reason"] == "length"
+        assert body["usage"]["prompt_tokens"] == 2
+        assert body["usage"]["completion_tokens"] == 16
 
 
 @pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/completions", "/generate"])
