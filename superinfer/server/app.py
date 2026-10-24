@@ -461,9 +461,9 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
         return JSONResponse(body.model_dump(), status_code=200 if state.status == HealthStatus.READY else 503)
 
     @app.get("/server_info", response_model=ServerInfo)
-    async def server_info() -> ServerInfo:
+    async def server_info() -> JSONResponse:
         info, load = engine.info, engine.load()
-        return ServerInfo(
+        body = ServerInfo(
             version=__version__,
             engine=info.engine,
             role=info.role.value,
@@ -486,6 +486,13 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
                 per_dp_rank_running=list(load.per_dp_rank_running),
             ),
         )
+        # Additive JSON diagnostics only: the frozen EngineInfo/ServerInfo seams stay intact.
+        reason = (
+            "DeepInfer PD requires the native KV layout and first-token metadata bridge (C-2)"
+            if info.engine == "deepinfer" else
+            "Only same-process host loopback is available; cross-process KV transport is unsupported"
+        )
+        return JSONResponse({**body.model_dump(), "disagg": False, "disagg_reason": reason})
 
     @app.get("/v1/models", response_model=ModelList)
     async def list_models() -> ModelList:

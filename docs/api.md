@@ -98,12 +98,18 @@ x-request-id: 5f0c...
 ## 2. `GET /server_info`
 
 ```json
-{"version":"0.1.0","engine":"deepinfer","role":"prefill","model_id":"DeepSeek-V4.1-Flash","model_family":"deepseek_v4_1",
+{"version":"0.1.0","engine":"deepinfer","role":"unified","model_id":"DeepSeek-V4.1-Flash","model_family":"deepseek_v4_1",
  "max_model_len":131072,"block_size":128,
  "parallel":{"data_parallel_size":8,"expert_parallel_size":8,"context_parallel_size":1,"num_nodes":1},
- "kv_transfer_endpoint":"mooncake://10.0.0.5:17000",
+ "kv_transfer_endpoint":null,"disagg":false,
+ "disagg_reason":"DeepInfer PD requires the native KV layout and first-token metadata bridge (C-2)",
  "load":{"num_running":12,"num_waiting":3,"kv_blocks_used":40211,"kv_blocks_total":98304,"per_dp_rank_running":[2,1,2,1,2,1,2,1]}}
 ```
+
+`disagg` and `disagg_reason` are JSON extension keys, pending a typed capability seam (PD-CR2).
+They currently report false for every instance: only same-process host loopback exists, and
+DeepInfer refuses non-unified startup. A deployment planner must inspect this capability before
+planning PD. The frozen `InstanceClient.server_info()` conversion does not retain extension keys.
 
 ## 3. `GET /v1/models`
 

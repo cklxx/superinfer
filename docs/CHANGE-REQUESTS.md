@@ -1,3 +1,16 @@
+* **PD-CR1 — approved by the PD worker brief:** Append a `fingerprint: str` to `KVLayout`
+  and `KVExport`, identifying the model, KV dtype, block bytes, and format version. Empty
+  fingerprints are refused at registration/publication; every pull checks the descriptor,
+  source layout and destination layout before reading or writing payload. Native PD stays refused.
+
+* **PD-CR2 — deferred status/capability seams:** A public RELEASED enum, transfer-error read
+  method, and typed `ServerInfo`/`EngineInfo` capability fields need owner review; this brief
+  authorizes only PD-CR1. Keep the frozen methods/enums/models unchanged. Release is an internal
+  tombstone (coded KeyError locally and on a completed peer, FAILED on an interrupted peer).
+  FAILED room diagnostics carry a logged error code. `/server_info` uses JSON extension keys `disagg` and
+  `disagg_reason`, without changing the frozen response model or EngineInfo. Routers consuming
+  only the frozen EngineInfo still need a capability-preserving client extension before planning.
+
 D-CR1 — `GenerateChunk.usage` / `TokenDelta.cached_tokens`: the frozen native SSE contract sends
 usage only on the terminal chunk, while the Engine seam requires `cached_tokens` on the first delta.
 A streaming router cannot translate a nonzero cache hit accurately without buffering the whole

@@ -129,8 +129,12 @@ def test_failure_before_decode_aborts_both_even_when_other_side_hangs(side, fail
     async def check():
         prefill = ScriptClient(EngineRole.PREFILL, failure if side == "prefill" else stall)
         decode = ScriptClient(EngineRole.DECODE, failure if side == "decode" else stall)
-        with pytest.raises(RuntimeError, match="PD request"):
+        with pytest.raises(RuntimeError, match="PD request") as error:
             await asyncio.wait_for(collect(run_pd(request(), prefill, decode)), 1)
+        expected = "PD_PREFILL_FAILED" if side == "prefill" else (
+            "PD_DECODE_FAILED" if failure == fail else "PD_DECODE_INCOMPLETE"
+        )
+        assert error.value.code == expected
         assert prefill.aborts == decode.aborts == ["r"]
         assert prefill.closed and decode.closed
     asyncio.run(check())
@@ -191,8 +195,9 @@ def test_setup_failure_aborts_both_and_releases_room(fault, monkeypatch):
                 raise OSError("generate failed")
             monkeypatch.setattr(decode, "generate", broken_generate)
         active_before = set(orchestrate._active_rooms)
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError) as error:
             await collect(run_pd(request(), prefill, decode))
+        assert error.value.code == "PD_PEER_FAILED"
         assert prefill.aborts == decode.aborts == ["r"]
         assert orchestrate._active_rooms == active_before
     asyncio.run(check())
