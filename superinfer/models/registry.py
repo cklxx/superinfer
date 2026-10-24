@@ -4,8 +4,8 @@ A `ModelSpec` is data only. The chat encoder, reasoning parser and tool-call par
 by the names stored here (see superinfer.models.chat and superinfer.models.parsers), so adding a
 family touches this file plus one encoder and one parser module, never the HTTP layer.
 
-Values come from docs/research/research-{glm53,kimi-k3}.md and docs/facts-models-h200.md. Fields
-marked TODO(research) were not verifiable from a primary source in round 1.
+Values come from docs/research/research-{glm53,kimi-k3}.md and docs/facts-models-h200.md.
+Unverified runtime facts are recorded as TODO(h200), never inferred from a family name.
 """
 
 from __future__ import annotations
@@ -61,9 +61,9 @@ MODEL_SPECS: dict[ModelFamily, ModelSpec] = {
         engine_architecture="DeepseekV41ForCausalLM",
         attention=AttentionKind.SPARSE_MLA_SWA,
         state=StateKind.SWA_WINDOW,
-        max_context=None,  # TODO(research)
-        total_params_b=None,  # TODO(research)
-        active_params_b=None,  # TODO(research)
+        max_context=None,  # TODO(h200): verify the deployed V4.1 checkpoint's text_config context limit.
+        total_params_b=None,  # Unknown: the supplied primary-source inventory gives no V4.1 parameter count.
+        active_params_b=None,  # Unknown for the same reason; do not substitute V3/V4 parameter counts.
         prefix_tail_margin=134,  # 128-token SWA replay window + 6 speculative backtrack (doc/inference_deployment_qa.md)
         chat_encoder="deepseek_v4_1",
         reasoning_parser="deepseek_v4_1",
@@ -73,30 +73,38 @@ MODEL_SPECS: dict[ModelFamily, ModelSpec] = {
     ModelFamily.GLM_5_3: ModelSpec(
         family=ModelFamily.GLM_5_3,
         default_repo="zai-org/GLM-5.3-Flash",
-        hf_architectures=("Glm5NextForConditionalGeneration",),  # config.json, model_type glm5_next
-        engine_architecture=None,  # group E ports it
+        # Owner D-4: verified zai-org/GLM-5.3-Flash config.json, model_type="glm5_next".
+        hf_architectures=("Glm5NextForConditionalGeneration",),
+        engine_architecture=None,  # TODO(h200): enable after the worker port passes HF logits + serving checks.
         attention=AttentionKind.KDA_SPARSE_MLA,
         state=StateKind.RECURRENT,
         max_context=1048576,  # config.json max_position_embeddings
         total_params_b=320.0,  # README "320B / A18B"; the vLLM recipe says ~321B
         active_params_b=18.0,
-        prefix_tail_margin=0,  # TODO(research): depends on the linear-attention state snapshot cadence
+        # vLLM mamba/kda_checkpoint.py (research-glm53 #8): reuse requires an exact
+        # recurrent checkpoint, not SWA replay. Reserve one prompt token for logits;
+        # checkpoint cadence is independently enforced by PrefixIndex (internal-api §7).
+        prefix_tail_margin=1,
         chat_encoder="glm_5_3",
         reasoning_parser="glm_5_3",
         tool_parser="glm_5_3",
-        supports_images=False,  # TODO(research)
+        supports_images=False,  # Text-only port; no verified GLM vision path in research-glm53 §1.
     ),
     ModelFamily.KIMI_K3: ModelSpec(
         family=ModelFamily.KIMI_K3,
         default_repo="moonshotai/Kimi-K3",  # HF org is lowercase; GitHub MoonshotAI/Kimi-K3 holds no code
-        hf_architectures=(),  # TODO(research): config.json "architectures" value not recorded in round 1
-        engine_architecture=None,  # group E ports it
+        # Owner D-4: verified moonshotai/Kimi-K3 config.json, model_type="kimi_k3".
+        hf_architectures=("KimiK3ForConditionalGeneration",),
+        engine_architecture=None,  # TODO(h200): enable after the worker port passes HF logits + serving checks.
         attention=AttentionKind.KDA_MLA_ATTNRES,
         state=StateKind.RECURRENT,
         max_context=1048576,  # config.json max_position_embeddings; vLLM's verified H200 recipe caps at 32768
         total_params_b=2800.0,
         active_params_b=104.0,
-        prefix_tail_margin=0,  # TODO(research)
+        # HF modeling_kimi_linear.py (research-kimi-k3 §1): KDA is recurrent.
+        # As above, leave one token for logits, with reuse only at exact snapshots.
+        # TODO(h200): validate reuse before enabling it; the H200 recipe disables it (§3).
+        prefix_tail_margin=1,
         chat_encoder="kimi_k3",
         reasoning_parser="kimi_k3",
         tool_parser="kimi_k3",
@@ -110,7 +118,13 @@ def resolve_family(hf_config: dict) -> ModelSpec:
 
     Raises ValueError naming the supported architectures when none matches.
     """
-    raise NotImplementedError("group E")
+    architectures = hf_config.get("architectures")
+    architecture = architectures[0] if isinstance(architectures, (list, tuple)) and architectures else None
+    for spec in MODEL_SPECS.values():
+        if architecture in spec.hf_architectures:
+            return spec
+    supported = sorted(arch for spec in MODEL_SPECS.values() for arch in spec.hf_architectures)
+    raise ValueError(f"Unsupported first architecture {architecture!r}; supported architectures: {', '.join(supported)}")
 
 
 def spec_for(family: ModelFamily) -> ModelSpec:
