@@ -10,7 +10,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def runtime_dependencies():
     global NATIVE_FAMILY, CacheFormat, KernelOption, MissingCapability, Platform, PlatformEnum, PlatformFacts
-    global build_profile, load_kernel_table, platform_facts, resolve_cache, resolve_kernels, resolve_precision, resolve_precision_profile
+    global build_profile, load_kernel_table, platform_facts, resolve_cache, resolve_kernels, resolve_precision
     from deepinfer.platform import (
         NATIVE_FAMILY,
         CacheFormat,
@@ -25,7 +25,6 @@ def runtime_dependencies():
         resolve_cache,
         resolve_kernels,
         resolve_precision,
-        resolve_precision_profile,
     )
 
 
