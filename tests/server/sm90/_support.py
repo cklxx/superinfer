@@ -34,7 +34,7 @@ def native_module(monkeypatch, name, profile):
     from deepinfer.platform import PlatformGPU
 
     platform = PlatformGPU()
-    platform.precision_profile = profile
+    platform.profile = profile
     monkeypatch.setitem(deepinfer.__dict__, "PLATFORM", platform)
     module = importlib.import_module(name)
     monkeypatch.setattr(module, "PLATFORM", platform)

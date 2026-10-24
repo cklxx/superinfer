@@ -479,25 +479,19 @@ class Platform:
     def profile(self) -> Profile:
         return build_profile("ascend" if self.is_npu else "sm100")
 
-    def resolve_checkpoint(self, checkpoint: dict[str, Any]) -> PrecisionProfile:
-        profile = resolve_precision_profile(
-            self.precision_profile.architecture,
-            checkpoint,
-            expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if self.precision_profile.convert_weights else None,
-        )
-        self.precision_profile = profile
+    def resolve_checkpoint(self, checkpoint: dict[str, Any]) -> Profile:
         self.profile = build_profile(
-            profile.architecture,
+            self.profile.platform.name,
             checkpoint=checkpoint,
-            expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if profile.convert_weights else None,
+            expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if not self.profile.platform.has("fp4_mma") else None,
         )
-        return profile
+        return self.profile
 
     @property
     def gemm_sf_type(self) -> torch.dtype:
         import torch
 
-        return self.fp8_sf_type if self.precision_profile.packed_gemm_scales else torch.float32
+        return self.fp8_sf_type if self.profile.precision.packed_scales else torch.float32
 
     @property
     def is_gpu(self) -> bool:

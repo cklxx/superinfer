@@ -77,7 +77,7 @@ def process_moe_weight(
             recipe=(1, fp8_block_size, fp8_block_size),
             num_groups=n_experts,
             is_sfa=False,
-            disable_ue8m0_cast=not PLATFORM.precision_profile.packed_gemm_scales,
+            disable_ue8m0_cast=not PLATFORM.profile.precision.packed_scales,
         )
 
     deepinfer_w = nn.Parameter(deepinfer_w, requires_grad=False)
@@ -123,7 +123,7 @@ def _grouped_gemm(
             psum_num_recv_tokens_per_expert,
             recipe_a=(1, get_fp8_casting_granularity()),
             recipe_b=(
-                get_fp8_casting_granularity() if PLATFORM.precision_profile.convert_weights else 1,
+                PLATFORM.profile.precision.weight_block[0],
                 32 if fp4_b else get_fp8_casting_granularity(),
             ),
             use_psum_layout=True,
@@ -185,9 +185,9 @@ class DeepseekMoE(nn.Module):
         assert self.mma_type in ("fp8xfp4", "fp8xfp8", "bf16xbf16")
 
         self.use_mega_moe = (
-            (PLATFORM.precision_profile.moe_kernel(self.mma_type).endswith("mega_moe"))
-            and self.mma_type in ("fp8xfp4", "fp8xfp8", "bf16xbf16")
-            and PG.is_within_nvl_domain(PG.expert_parallel_group())
+            PLATFORM.profile.kernels.select(
+                "moe", mma=self.mma_type, within_nvl=PG.is_within_nvl_domain(PG.expert_parallel_group())
+            ).endswith("mega_moe")
         )
 
         self.ep_buffer: EPBuffer | None = None
@@ -228,7 +228,7 @@ class DeepseekMoE(nn.Module):
             use_fp32_output=True,
             weight=moe_module.gate.Wgate.weight,
         )
-        self.use_mega_gate = PLATFORM.precision_profile.mega_gate
+        self.use_mega_gate = PLATFORM.profile.kernels["gate"] == "bf16_mega_gate"
 
         bias = getattr(moe_module.gate, "e_score_correction_bias", None)
         self.e_score_correction_bias = reconstruct_param(bias) if bias is not None else None
@@ -291,7 +291,7 @@ class DeepseekMoE(nn.Module):
             },
             "extra_sf_layout": "mega_moe",
         }
-        if self.fuse_shared and PLATFORM.precision_profile.cuda_runtime:
+        if self.fuse_shared and PLATFORM.profile.platform.has("cuda_runtime"):
             kwargs["extra_sf_out"] = sym_buffer.shared_l1_acts_sf[:num_tokens]
             kwargs["extra_sf_block_m"] = deep_gemm.get_block_m_for_mega_moe(
                 self.ep_size,
@@ -602,7 +602,7 @@ class DeepseekMoE(nn.Module):
 
             # Combine
             combine_pre_evt = self.ep_buffer.capture()
-            with limit_num_sms(envs.DEEPINFER_USERBUFFER_COMM_SMS, enabled=PLATFORM.precision_profile.cuda_runtime):
+            with limit_num_sms(envs.DEEPINFER_USERBUFFER_COMM_SMS, enabled=PLATFORM.profile.platform.has("cuda_runtime")):
                 shared_out = self.shared_forward(hidden_states)
             event_overlap = self.combine(
                 moe_out_hidden,

@@ -116,7 +116,7 @@ def validate_hf_shapes(params: dict[str, torch.nn.Parameter], coverage: HFCovera
         ):
             raise ValueError(f"{cm}: folded HC/sink weights must be FP32")
         convertible = (
-            PLATFORM.precision_profile.convert_weights
+            PLATFORM.profile.precision.dequant_on_load
             and params[cm].dtype == torch.bfloat16
             and all(dtypes[name] == "F8_E4M3" for name in sources)
         )

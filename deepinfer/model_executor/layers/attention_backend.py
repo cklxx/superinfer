@@ -2,7 +2,7 @@ import torch
 
 from deepinfer import PLATFORM
 
-if PLATFORM.precision_profile.attention_kernel == "torch_sparse_attention":
+if PLATFORM.profile.kernels["attention"] == "torch_sparse_attention":
     FlashMLASchedMeta = object
     fused_norm_rope_attn_rope_cast = None
 else:
@@ -151,7 +151,7 @@ def prefill_attn_varlen_sparse(
         output: [total_q, num_heads_q, head_dim_v] bf16, or (fp8, sf) when fused
         lse: [total_q, num_heads_q], fp32
     """
-    if PLATFORM.precision_profile.attention_kernel == "torch_sparse_attention":
+    if PLATFORM.profile.kernels["attention"] == "torch_sparse_attention":
         if fused_norm_rope_cast_kwargs is not None:
             raise ValueError("SM90 attention cannot consume fused/permuted Q; resolve the profile before weight permutation")
         return torch_sparse_prefill(query, kv_a_with_mqa, index_topk, softmax_scale, attn_sink, index_length)
@@ -212,7 +212,7 @@ def decode_mla_mqa_sparse(
         output: [total_q, num_heads_q, head_dim_v] bf16, or (fp8, sf) when fused
         lse: [total_q, num_heads_q], fp32
     """
-    if PLATFORM.precision_profile.attention_kernel == "torch_sparse_attention":
+    if PLATFORM.profile.kernels["attention"] == "torch_sparse_attention":
         if fused_norm_rope_cast_kwargs is not None:
             raise ValueError("SM90 attention cannot consume fused/permuted Q; resolve the profile before weight permutation")
         return torch_sparse_decode(

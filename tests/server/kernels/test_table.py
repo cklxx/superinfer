@@ -36,6 +36,46 @@ def code_kernel_names(root: Path = ROOT / "deepinfer") -> list[tuple[str, str, s
     return names
 
 
+def profile_references(tree: ast.AST):
+    """Yield table roles, capability names, and compared kernel literals."""
+    def role_read(node):
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "kernels":
+            return node.slice
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "select"
+                and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "kernels" and node.args):
+            return node.args[0]
+        return None
+
+    def strings(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            yield node.value
+        elif isinstance(node, (ast.Tuple, ast.List)):
+            for element in node.elts:
+                yield from strings(element)
+
+    for node in ast.walk(tree):
+        role = role_read(node)
+        if role is not None:
+            yield "role", role.value, None, node.lineno
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "has"
+                and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "platform" and node.args):
+            yield "capability", node.args[0].value, None, node.lineno
+        if isinstance(node, ast.Compare):
+            operands = [node.left, *node.comparators]
+            for left, operator, right in zip(operands, node.ops, operands[1:]):
+                if isinstance(operator, (ast.Eq, ast.NotEq)):
+                    for read, other in ((left, right), (right, left)):
+                        role = role_read(read)
+                        if role is not None:
+                            for literal in strings(other):
+                                yield "kernel", role.value, literal, node.lineno
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "endswith"):
+            role = role_read(node.func.value)
+            if role is not None and node.args:
+                for literal in strings(node.args[0]):
+                    yield "suffix", role.value, literal, node.lineno
+
+
 def test_code_names():
     with TABLE_PATH.open("rb") as stream:
         table = tomllib.load(stream)
@@ -47,6 +87,31 @@ def test_code_names():
         if (module, symbol) not in known and symbol not in utilities
     ]
     assert missing == []
+
+    # Load the engine API during execution so collection keeps its import boundary.
+    from deepinfer.platform import NATIVE_FAMILY, load_kernel_table
+
+    kernel_table = load_kernel_table()
+    roles = kernel_table.families[NATIVE_FAMILY].roles
+    for path in sorted((ROOT / "deepinfer").rglob("*.py")):
+        for kind, name, literal, line in profile_references(ast.parse(path.read_text())):
+            location = f"{path.relative_to(ROOT)}:{line}"
+            if kind == "capability":
+                assert name in kernel_table.capabilities, f"{location}: unknown capability {name!r}"
+                continue
+            assert name in roles, f"{location}: unknown role {name!r}"
+            options = {option.kernel for option in roles[name].options}
+            if kind == "kernel":
+                assert literal in options, f"{location}: {literal!r} is not an option for {name!r}"
+            elif kind == "suffix":
+                assert any(kernel.endswith(literal) for kernel in options), f"{location}: unknown suffix {literal!r} for {name!r}"
+
+    all_kernels = {option.kernel for family in kernel_table.families.values()
+                   for role in family.roles.values() for option in role.options}
+    port = ROOT / "superinfer/models/ports/h200.py"
+    literals = {node.value for node in ast.walk(ast.parse(port.read_text()))
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    assert literals.isdisjoint(all_kernels), f"H200 kernel literals duplicate the table: {literals & all_kernels}"
 
 
 def test_family_and_probe_references():

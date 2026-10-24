@@ -457,8 +457,8 @@ class DeepseekForCausalLM(nn.Module):
         model_cfg = finalize_model_config(model_cfg)
 
         main_kv_dtype = "FP4" if model_cfg.gpt.use_fp4_sparse_kv else "MXFP8"
-        if PLATFORM.precision_profile.convert_weights:
-            logger.info(f"Precision profile: {PLATFORM.precision_profile}; Main KV: {main_kv_dtype}")
+        if PLATFORM.profile.precision.dequant_on_load:
+            logger.info(f"Precision: {PLATFORM.profile.precision}; Kernels: {PLATFORM.profile.kernels.names()}; Cache: {PLATFORM.profile.cache}; Main KV: {main_kv_dtype}")
         else:
             logger.info(f"FP8 block size: 32; Routed experts fp4: {model_cfg.gpt.mxfp4}; Main KV: {main_kv_dtype}; Indexer QK: FP4")
 
