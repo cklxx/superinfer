@@ -60,4 +60,33 @@ def _build_mpk(args: ServerArgs) -> Runtime:
 def _build_router(args: ServerArgs) -> Runtime:
     """BackendPools from the --*-backends flags, LeastLoadedInstancePolicy for both pools; the
     tokenizer and spec come from the backends' /server_info model_id."""
-    raise NotImplementedError("group D")
+    import httpx
+
+    from superinfer.balance.policy import LeastLoadedInstancePolicy
+    from superinfer.models.tokenizer import load_hf_tokenizer
+    from superinfer.router.client import _server_info
+    from superinfer.router.engine import BackendPools, RouterEngine
+
+    pools = BackendPools(args.unified_backends, args.prefill_backends, args.decode_backends)
+    pools.validate()
+    # Runtime construction is synchronous; discovery here selects the text pipeline.
+    # Engine.start independently validates every reachable backend and serving path.
+    info = None
+    with httpx.Client(timeout=5.0, trust_env=False) as client:
+        for url in pools.unified + pools.prefill + pools.decode:
+            try:
+                response = client.get(url.rstrip("/") + "/server_info")
+                response.raise_for_status()
+                info, _ = _server_info(response.json())
+                break
+            except httpx.HTTPError:
+                continue
+    if info is None:
+        raise RuntimeError("cannot discover any router backend")
+    family = ModelFamily(info.model_family)
+    if args.model_family and ModelFamily(args.model_family) != family:
+        raise ValueError("--model-family disagrees with router backends")
+    tokenizer = (ByteTokenizer() if info.engine == "stub" else
+                 load_hf_tokenizer(args.model or info.model_id, trust_remote_code=False))
+    engine = RouterEngine(pools, LeastLoadedInstancePolicy(), LeastLoadedInstancePolicy(), 0.25)
+    return Runtime(engine=engine, tokenizer=tokenizer, spec=spec_for(family))
