@@ -51,11 +51,20 @@ The registry holds weak references, and one prefill room permits one consumer.
 endpoint, sends identical room/spec values to both instances, forces only the
 prefill token budget to one, drains that stream concurrently and forwards the
 decode deltas unchanged. It aborts both sides on failure, cancellation or early
-close and joins pending stream reads before closing the iterators. Client timeouts
-remain the timeout mechanism; there is no hard-coded model execution timeout.
+close and joins pending stream reads before closing the iterators. Each request
+gets its own room deadline, `SUPERINFER_PD_ROOM_TIMEOUT_S` (default 30 s), covering
+prefill discovery and every wait for the next decode delta or prefill completion;
+when it elapses `run_pd` raises `PDError("PD_ROOM_DEADLINE")`. Cleanup (abort both
+sides, close both streams) is bounded by `SUPERINFER_PD_CLEANUP_TIMEOUT_S` (default
+1 s) and logs `PD_CLEANUP_TIMEOUT` instead of leaking the router room. Each
+`InstanceClient`'s own HTTP timeout still applies underneath.
 
 `tests/server/disagg/stub_roles.py` demonstrates these hooks using two distinct
 `StubEngine` instances. A prompt block and state containing the first token move
-through registered ctypes host buffers before decode runs. The InstanceClient
-transport is emulated in process because D's HTTP implementation is outside F's
-ownership. This proves the CPU contract; it does not prove GPU or multi-node PD.
+through registered ctypes host buffers before decode runs. Most orchestration tests
+drive the instances through an in-process, InstanceClient-shaped `EngineClient`.
+`tests/server/disagg/test_failures.py::test_real_decode_process_death_mid_stream_reclaims_request`
+uses the real `InstanceClient` against a decode server subprocess, SIGKILLs it
+mid-stream and checks `PD_DECODE_FAILED`, the prefill abort and room release; that
+peer only streams one token over HTTP/SSE and moves no KV. This proves the CPU
+contract; it does not prove GPU, cross-process KV transfer or multi-node PD.

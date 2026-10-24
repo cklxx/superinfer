@@ -66,7 +66,9 @@ def test_completed_request_json_schema(records, path, body, stream):
     assert row["engine"] == "stub" and row["role"] == "unified"
     assert row["prompt_tokens"] > 0 and row["completion_tokens"] == 4
     assert row["cached_tokens"] == 0 and row["handoff_ms"] == 0.0
-    assert row["queue_ms"] is row["prefill_ms"] is row["batch_size_max"] is row["room"] is None
+    assert row["room"] is None
+    assert 0 <= row["queue_ms"] <= row["ttft_ms"] and 0 <= row["prefill_ms"] <= row["ttft_ms"]
+    assert row["batch_size_max"] == 1
     assert 0 <= row["decode_ms"] <= row["total_ms"]
     assert 0 <= row["ttft_ms"] <= row["total_ms"]
     assert row["finish_reason"] == "length" and row["fate"] == "completed" and row["error_code"] is None
@@ -130,6 +132,49 @@ def test_correlation_id_crosses_router_hop_and_concurrent_requests(records):
         assert all(row["completion_tokens"] == expected for row in terminals)
         stage = next(row for row in rows if row["event"] == "stage")
         assert stage["engine"] == "router" and stage["fate"] == "completed"
+
+
+def test_live_stage_telemetry_is_measured(records):
+    """Two overlapping live requests: every filled stage field is non-null and consistent."""
+    async def run():
+        app = app_for(StubEngine(step_delay_s=0.005))
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://instance") as client:
+                return await asyncio.gather(*(client.post("/generate", headers={"X-Request-Id": rid}, json={
+                    "input_ids": [7, 8], "sampling": {"max_new_tokens": 20}, "stream": True,
+                }) for rid in ("live-a", "live-b")))
+    assert all(response.status_code == 200 for response in asyncio.run(run()))
+    for rid in ("live-a", "live-b"):
+        row = terminal(records, rid)
+        assert row["fate"] == "completed" and row["completion_tokens"] == 20
+        assert row["queue_ms"] >= 0 and row["prefill_ms"] > 0
+        assert row["queue_ms"] + row["prefill_ms"] <= row["ttft_ms"] + 1e-6
+        assert row["batch_size_max"] == 2  # both requests ran on the engine at once
+
+
+def test_router_stage_queue_starts_at_frontend_arrival(records):
+    async def run():
+        async with router_http() as client:
+            return await client.post("/generate", headers={"X-Request-Id": "routed"}, json={
+                "input_ids": [7, 8], "sampling": {"max_new_tokens": 3}})
+    assert asyncio.run(run()).status_code == 200
+    stage = next(row for row in records("routed") if row["event"] == "stage")
+    assert stage["engine"] == "router"
+    assert stage["queue_ms"] > 0 and stage["prefill_ms"] > 0
+    assert stage["batch_size_max"] == 0  # the router's load() is its last backend poll, none ran yet
+
+
+def test_decode_role_has_no_prefill_time():
+    from superinfer.engine.types import EngineRequest, EngineRole, SamplingSpec
+    from superinfer.observability import RequestObservation
+
+    for role, has_prefill in ((EngineRole.DECODE, False), (EngineRole.PREFILL, True)):
+        observation = RequestObservation("r", StubEngine(role=role).info, "owner")
+        observation.bind(EngineRequest("r", (1,), SamplingSpec(max_new_tokens=1)))
+        observation.observe(TokenDelta("r", (1,), finish_reason=FinishReason.LENGTH, prompt_tokens=1))
+        row = observation.fields()
+        assert (row["prefill_ms"] is not None) is has_prefill
+        assert row["queue_ms"] >= 0 and row["batch_size_max"] is None and row["handoff_ms"] is None
 
 
 def test_aborted_request_logs_terminal_error_code(records):

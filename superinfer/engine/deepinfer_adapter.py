@@ -787,9 +787,15 @@ def engine_class_for_role(role: EngineRole, kv_transfer: KVTransferBackend | Non
                 "see docs/CHANGE-REQUESTS.md (C-2)"
             )
 
+        # The KVLayout this engine registered with `kv_transfer`. init_pd_split sets it once the
+        # native layout bridge (C-2) exists; until then PD startup refuses above.
+        kv_layout: Any = None
+
         def _export(self, seq: Any, room: int) -> Any:
             from superinfer.disagg.transfer import KVExport
 
+            if self.kv_layout is None:
+                raise RuntimeError("PD_FINGERPRINT_REQUIRED: no native KV layout is registered (C-2)")
             return KVExport(
                 room,
                 seq.request_id,
@@ -797,6 +803,7 @@ def engine_class_for_role(role: EngineRole, kv_transfer: KVTransferBackend | Non
                 seq.state_id if seq.state_id >= 0 else None,
                 seq.num_cached_tokens,
                 seq.last_output_token,
+                self.kv_layout.fingerprint,
             )
 
         def _import(self, seq: Any, room: int) -> Any:
