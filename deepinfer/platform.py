@@ -27,9 +27,12 @@ class MissingCapability(ValueError):
 class PlatformFacts:
     name: str
     capabilities: frozenset[str]
+    # Capability names of the table these facts came from; None means the shipped table.
+    vocabulary: frozenset[str] | None = None
 
     def has(self, capability: str) -> bool:
-        if capability not in load_kernel_table().capabilities:
+        vocabulary = load_kernel_table().capabilities if self.vocabulary is None else self.vocabulary
+        if capability not in vocabulary:
             raise ValueError(f"Unknown capability {capability!r}")
         return capability in self.capabilities
 
@@ -168,7 +171,7 @@ def load_kernel_table(path: str | os.PathLike[str] | None = None) -> KernelTable
         caps = frozenset(_strings(row.get("capabilities", []), f"platforms.{name}.capabilities"))
         if unknown := caps - capabilities:
             raise ValueError(f"platforms.{name}.capabilities: unknown capabilities {sorted(unknown)!r}")
-        platforms[name] = PlatformFacts(name, caps)
+        platforms[name] = PlatformFacts(name, caps, capabilities)
     families = {}
     for family, row in data.get("families", {}).items():
         roles = {}

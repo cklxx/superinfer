@@ -137,6 +137,20 @@ def test_capabilities_are_closed_and_named():
         platform_facts("sm80")
 
 
+def test_alternate_table_capabilities_are_checked_against_that_table(tmp_path):
+    text = MINIMAL.replace('[capabilities]\n', '[capabilities]\nverify_extra = "alternate"\n', 1)
+    text = text.replace('[platforms.sm90]\ncapabilities = ["cuda_runtime"]', '[platforms.sm90]\ncapabilities = ["cuda_runtime", "verify_extra"]', 1)
+    table = table_at(tmp_path, text)
+    facts = platform_facts("sm90", table)
+    assert facts.has("verify_extra")
+    assert not facts.has("fp4_mma")
+    with pytest.raises(ValueError, match="Unknown capability 'not_in_table'"):
+        facts.has("not_in_table")
+    assert not platform_facts("sm100", table).has("verify_extra")
+    with pytest.raises(ValueError, match="Unknown capability 'verify_extra'"):
+        platform_facts("sm90").has("verify_extra")
+
+
 @pytest.mark.parametrize("method", ["options", "select", "getitem"])
 def test_unknown_role_is_key_error(method):
     kernels = build_profile("sm100").kernels
