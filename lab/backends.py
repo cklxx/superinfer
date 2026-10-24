@@ -1,0 +1,389 @@
+"""Where measurements come from.
+
+- `FakeBackend` (`--dry-run`): synthetic, deterministic numbers from a small latency model, so the whole
+  pipeline runs without a GPU. The numbers depend on the config, seed, grid point and the kernels the
+  profile resolves, so a kernel override moves them and `lab/compare.py` has something to decide. Its clock
+  is simulated device time from the config's cost assumptions, which makes the wall-clock abort testable.
+- `KernelBackend` (`--backend cuda|cpu`): the case functions of `superinfer.bench.kernels` (M1/M2/M3/M7)
+  on the config's grid, with the config's warmups and repetitions, and the peak allocated HBM per case.
+- `ServeBackend` (`--backend serve --url URL`): the O7 fixed load of `superinfer.bench.serve`, one timed
+  request per measurement, against an already running server.
+
+Each `measure` returns one dict per candidate kernel the step times at that point (M7 times two).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import random
+import shutil
+import statistics
+import subprocess
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from lab.config import STEP_TIMINGS, ConfigError, Experiment, ResolvedKernel
+
+NULL_SERVING = {"ttft_ms": None, "itl_p50_ms": None, "itl_p95_ms": None, "accepted_tok_s": None}
+
+
+class Refused(RuntimeError):
+    """The backend cannot run this config on this machine."""
+
+
+class MeasurementError(RuntimeError):
+    """One measurement failed; the runner records it and applies `abort.max_errors`."""
+
+
+def _gemm_shapes(experiment: Experiment) -> dict[str, Any]:
+    """name -> GemmShape for the config's checkpoint (M1 dense+expert, M7 low-M dense)."""
+    from superinfer.bench import shapes as S
+
+    cfg = _model_config(experiment)
+    known = {s.name: s for s in (S.gemm_shapes(cfg) if experiment.step == "m1" else S.low_m_shapes(cfg))}
+    if missing := [name for name in experiment.sweep["shapes"] if name not in known]:
+        raise ConfigError(f"{experiment.name}.sweep.shapes: {missing!r} not derived from the checkpoint; known {sorted(known)!r}")
+    return known
+
+
+def _model_config(experiment: Experiment) -> dict[str, Any]:
+    from superinfer.bench import shapes as S
+
+    if experiment.model_config is None:
+        raise ConfigError(f"{experiment.name}.model.config: required for kernel steps (or pass --model DIR)")
+    if not experiment.model_config.is_file():
+        raise ConfigError(f"{experiment.model_config} not found; --model must be a checkpoint directory with config.json")
+    return S.text_config(json.loads(experiment.model_config.read_text()))
+
+
+def _percentiles(samples: list[float]) -> tuple[float, float]:
+    from superinfer.bench.serve import percentile
+
+    return percentile(samples, 50), percentile(samples, 95)
+
+
+# ---- fake ---------------------------------------------------------------------------------------------
+
+# Synthetic accuracy metrics per step: (metric, typical value, relative spread). Well inside the
+# thresholds, so a dry run passes; tests inject faults to exercise FAIL and ABORT.
+_FAKE_ACCURACY = {
+    "m1": (("kernel_rms_rel_err", 2.0e-3, 0.3), ("rms_rel_err", 3.8e-2, 0.05), ("max_abs_err", 4.0e-2, 0.2)),
+    "m2": (("max_abs_err", 3.0e-3, 0.3), ("fp8_kv_max_abs_err", 2.0e-2, 0.2), ("rms_rel_err", 1.0e-3, 0.3)),
+    "m3": (("topk_overlap", 0.985, 0.005), ("topk_overlap_min_row", 0.97, 0.01), ("logit_rms_rel_err", 1.5e-2, 0.2)),
+    "m7": (("rms_rel_err", 4.0e-3, 0.3), ("max_abs_err", 1.0e-3, 0.3)),
+}
+_M7_CANDIDATES = ("torch.matmul bf16 (cuBLASLt)", "deep_gemm.bf16_gemm_nt")
+_STEP_CANDIDATE = {"m1": "deep_gemm.fp8_gemm_nt", "m2": "attention_backend.decode_mla_mqa_sparse",
+                   "m3": "deep_gemm.fp8_fp4_mqa_logits (non-MX)"}
+HBM_BYTES_PER_GPU = 141 * 10**9
+FP8_TFLOPS, BF16_TFLOPS, HBM_TBPS = 1979e12 / 2, 989e12, 4.8e12  # H200 dense peaks; the fake runs at a fraction
+
+
+def _unit(*parts: Any) -> random.Random:
+    digest = hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).digest()
+    return random.Random(int.from_bytes(digest[:8], "big"))
+
+
+@dataclass
+class FakeBackend:
+    name: str = "fake"
+    synthetic: bool = True
+    # Fault injection for tests: measurement indices that produce NaN, report HBM, or raise.
+    nan_at: frozenset[int] = frozenset()
+    hbm_bytes_at: dict[int, int] = field(default_factory=dict)
+    error_at: frozenset[int] = frozenset()
+    scale_metric: dict[str, float] = field(default_factory=dict)  # multiply a metric, e.g. to force a FAIL
+    _elapsed_s: float = 0.0
+    _shapes: dict[str, Any] = field(default_factory=dict)
+
+    def open(self, experiment: Experiment) -> dict[str, Any]:
+        self._elapsed_s += experiment.cost.setup_minutes * 60
+        if experiment.step in ("m1", "m7"):
+            self._shapes = _gemm_shapes(experiment)
+        elif experiment.kind == "kernel":
+            _model_config(experiment)
+        return {"arch": experiment.platform, "device": "fake"}
+
+    def clock(self) -> float:
+        return self._elapsed_s
+
+    def close(self) -> None:
+        pass
+
+    def _kernel_factor(self, experiment: Experiment, kernels: dict[str, ResolvedKernel]) -> float:
+        """Roles under test that resolve to a fallback run at 1.0; a probed kernel at 0.55-0.65."""
+        factor = 1.0
+        for role in experiment.roles_under_test:
+            k = kernels[role]
+            factor *= 1.0 if k.fallback else 0.55 + 0.1 * _unit(k.kernel).random()
+        return factor
+
+    def _base_latency_ms(self, experiment: Experiment, point: dict[str, Any], candidate: str) -> float:
+        step, b = experiment.step, point.get("batch", 1)
+        if step in ("m1", "m7"):
+            shape = self._shapes[point["shape"]]
+            n, k = shape.n.value, shape.k.value
+            fp8 = step == "m1"
+            flops = 2 * b * n * k / ((FP8_TFLOPS if fp8 else BF16_TFLOPS) * 0.6)
+            bytes_ = (n * k * (1 if fp8 else 2) + b * (n + k) * 2) / (HBM_TBPS * 0.7)
+            split = 0.8 if candidate == "deep_gemm.bf16_gemm_nt" and b <= 4 else 1.0
+            return 0.006 + max(flops, bytes_) * 1e3 * split
+        if step == "m2":  # 64 heads x 512 dim over the top-k selected tokens of an FP8 KV page set
+            topk = min(1024, point["context"])
+            return 0.02 + b * 64 * 512 * topk * 4 / (BF16_TFLOPS * 0.05) * 1e3 + b * point["context"] * 528 / HBM_TBPS * 1e3
+        if step == "m3":
+            return 0.01 + b * 64 * 128 * point["context"] * 2 / (FP8_TFLOPS * 0.3) * 1e3
+        raise AssertionError(step)
+
+    def _peak_hbm_bytes(self, experiment: Experiment, point: dict[str, Any]) -> int:
+        """1 GiB of context plus the step's live tensors (M2: bf16 KV, FP8 records and two fp32 copies)."""
+        b = point["batch"]
+        if experiment.step in ("m1", "m7"):
+            shape = self._shapes[point["shape"]]
+            live = (b * shape.k.value + shape.n.value * shape.k.value + b * shape.n.value) * 4
+        else:
+            live = b * point["context"] * (5120 if experiment.step == "m2" else 128 * 2 * 3)
+        return 2**30 + live
+
+    def measure(self, experiment: Experiment, index: int, seed: int, point_index: int, point: dict[str, Any],
+                repetition: int | None, kernels: dict[str, ResolvedKernel]) -> list[dict[str, Any]]:
+        if index in self.error_at:
+            raise MeasurementError(f"injected failure at measurement {index}")
+        names = {role: k.kernel for role, k in kernels.items()}
+        factor = self._kernel_factor(experiment, kernels)
+        if experiment.kind == "serve":
+            return [self._serve(experiment, index, seed, point, repetition, names, factor)]
+        candidates = _M7_CANDIDATES if experiment.step == "m7" else (_STEP_CANDIDATE[experiment.step],)
+        iterations = experiment.warmups + experiment.repetitions
+        self._elapsed_s += experiment.cost.seconds_per_point + STEP_TIMINGS[experiment.step] * iterations * experiment.cost.seconds_per_iteration
+        out = []
+        for candidate in candidates:
+            rng = _unit(experiment.name, seed, point, candidate, names)
+            base = self._base_latency_ms(experiment, point, candidate) * factor
+            samples = [base * (1 + 0.03 * abs(rng.gauss(0, 1))) for _ in range(experiment.repetitions)]
+            p50, p95 = _percentiles(samples)
+            metrics = {m: v * (1 + spread * rng.uniform(-1, 1)) * self.scale_metric.get(m, 1.0)
+                       for m, v, spread in _FAKE_ACCURACY[experiment.step]}
+            metrics |= {"cand_ms": p50, "ref_ms": p50 * (1.6 + 0.2 * rng.random())}
+            nan = index in self.nan_at
+            if nan:
+                metrics = {m: math.nan for m in metrics}
+            hbm = self.hbm_bytes_at.get(index, self._peak_hbm_bytes(experiment, point))
+            out.append({**NULL_SERVING, "candidate": candidate, "latency_p50_ms": math.nan if nan else p50,
+                        "latency_p95_ms": math.nan if nan else p95, "peak_hbm_bytes": hbm, "metrics": metrics,
+                        "finite": not nan, "has_nan": nan, "detail": {"samples": len(samples)}})
+        return out
+
+    def _serve(self, experiment: Experiment, index: int, seed: int, point: dict[str, Any], repetition: int | None,
+               names: dict[str, str], factor: float) -> dict[str, Any]:
+        rng = _unit(experiment.name, seed, point, repetition, names)
+        itl = 18.0 * factor * (1 + 0.02 * rng.random())
+        intervals = [itl * (1 + 0.15 * abs(rng.gauss(0, 1))) for _ in range(point["output_len"] - 1)]
+        ttft = 25.0 + point["input_len"] * 0.045 * factor * (1 + 0.03 * rng.random())
+        span_s = sum(intervals) / 1e3
+        self._elapsed_s += (ttft / 1e3 + span_s) * (1 + (experiment.warmups if repetition == 0 else 0))
+        p50, p95 = _percentiles(intervals)
+        nan = index in self.nan_at
+        tok_s = (point["output_len"] - 1) / span_s
+        return {"candidate": "server", "ttft_ms": math.nan if nan else ttft, "itl_p50_ms": p50, "itl_p95_ms": p95,
+                "accepted_tok_s": tok_s, "latency_p50_ms": None, "latency_p95_ms": None,
+                "peak_hbm_bytes": self.hbm_bytes_at.get(index, int(84.65e9)),
+                "metrics": {"output_tokens": point["output_len"]}, "finite": not nan, "has_nan": nan,
+                "detail": {"prompt_seed": _prompt_seed(seed, point, repetition)}}
+
+
+# ---- real kernels -------------------------------------------------------------------------------------
+
+
+def _prompt_seed(seed: int, point: dict[str, Any], repetition: int | None, warm: int = 0) -> int:
+    return seed * 1_000_003 + point["input_len"] * 7 + point["output_len"] * 13 + (repetition or 0) + 100_000 * warm
+
+
+@dataclass
+class KernelBackend:
+    """`superinfer.bench.kernels` cases on the config grid. Torch and the native packages load in `open`."""
+
+    device: str = "cuda"
+    allow_arch: bool = False
+    name: str = "cuda"
+    synthetic: bool = False
+    _ctx_type: Any = None
+    _torch: Any = None
+    _arch: str = ""
+    _cfg: dict[str, Any] = field(default_factory=dict)
+    _shapes: dict[str, Any] = field(default_factory=dict)
+    _attention: Any = None
+
+    def __post_init__(self) -> None:
+        self.name = self.device
+
+    def open(self, experiment: Experiment) -> dict[str, Any]:
+        if experiment.kind != "kernel":
+            raise Refused(f"{experiment.name} is a serve experiment; use --backend serve --url URL")
+        if experiment.kernel_overrides:
+            raise Refused("kernel_overrides select an engine kernel; the kernel step times its fixed candidate, so an "
+                          "override cannot be honored here (fake backend only until per-shape selection is wired)")
+        from superinfer.bench import kernels as K
+
+        self._cfg = _model_config(experiment)
+        if experiment.step in ("m1", "m7"):
+            self._shapes = _gemm_shapes(experiment)
+        import torch
+
+        capability = tuple(torch.cuda.get_device_capability()) if self.device == "cuda" and torch.cuda.is_available() else None
+        try:
+            self._arch = K.check_arch(self.device, capability, self.allow_arch)
+        except K.Refused as exc:
+            raise Refused(str(exc)) from exc
+        self._torch = torch
+        self._ctx_type = _timed_ctx_type(K)
+        if experiment.step == "m2":
+            self._attention = K._sm90_attention_backend(self._ctx_type(torch=torch, device=self.device, arch=self._arch, seed=0, iters=1))
+        return {"arch": self._arch, "device": self.device, "torch": torch.__version__,
+                "gpu": torch.cuda.get_device_name() if self.device == "cuda" else None}
+
+    def clock(self) -> float:
+        return time.monotonic()
+
+    def close(self) -> None:
+        pass
+
+    def measure(self, experiment: Experiment, index: int, seed: int, point_index: int, point: dict[str, Any],
+                repetition: int | None, kernels: dict[str, ResolvedKernel]) -> list[dict[str, Any]]:
+        from superinfer.bench import kernels as K
+        from superinfer.bench import shapes as S
+
+        torch = self._torch
+        ctx = self._ctx_type(torch=torch, device=self.device, arch=self._arch, seed=seed,
+                             iters=experiment.repetitions, warmups=experiment.warmups)
+        outer, inner = (experiment.sweep[a] for a in experiment.axes)
+        i, j = outer.index(point[{"shapes": "shape", "context_lengths": "context"}[experiment.axes[0]]]), inner.index(point["batch"])
+        salt = 100 * i + 10 * j  # the salt scheme of superinfer.bench.kernels, over the config's axes
+        init_std = float(self._cfg.get("initializer_range", 0.02))
+        if self.device == "cuda":
+            torch.cuda.reset_peak_memory_stats()
+        step = experiment.step
+        try:
+            if step == "m1":
+                cases = [K._m1_case(ctx, self._shapes[point["shape"]], point["batch"], init_std, salt)]
+            elif step == "m7":
+                cases = list(K._m7_cases(ctx, self._shapes[point["shape"]], point["batch"], init_std, salt))
+            elif step == "m2":
+                att = S.attention_shape(self._cfg)
+                cases = [K._m2_case(ctx, att, point["batch"], point["context"], salt, self._attention)]
+            else:
+                cases = [K._m3_case(ctx, S.indexer_shape(self._cfg), point["batch"], point["context"], salt)]
+        except torch.cuda.OutOfMemoryError as exc:
+            raise MeasurementError(f"CUDA out of memory: {exc}") from exc
+        peak = torch.cuda.max_memory_allocated() if self.device == "cuda" else None
+        # The candidate's samples: the last timed loop before each case was produced.
+        candidate_samples = ctx.samples[-len(cases):] if step == "m7" else [ctx.samples[-1]]
+        out = []
+        for case, samples in zip(cases, candidate_samples, strict=True):
+            p50, p95 = _percentiles(samples)
+            metrics = {k: v for k, v in case.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+            detail = {k: v for k, v in case.items() if k not in metrics and k not in ("finite", "has_nan", "candidate")}
+            out.append({**NULL_SERVING, "candidate": case["candidate"], "latency_p50_ms": p50, "latency_p95_ms": p95,
+                        "peak_hbm_bytes": peak, "metrics": metrics, "finite": bool(case["finite"]),
+                        "has_nan": bool(case["has_nan"]), "detail": detail})
+        return out
+
+
+def _timed_ctx_type(K: Any) -> type:
+    """`superinfer.bench.kernels.Ctx` with the config's warmup count and every timed sample kept."""
+
+    @dataclass(slots=True)
+    class TimedCtx(K.Ctx):
+        warmups: int = 1
+        samples: list[list[float]] = field(default_factory=list)
+
+        def time_ms(self, fn: Any) -> tuple[Any, float]:
+            result = None
+            for _ in range(max(1, self.warmups)):
+                result = fn()
+            samples = []
+            for _ in range(self.iters):
+                self.sync()
+                start = time.perf_counter()
+                result = fn()
+                self.sync()
+                samples.append((time.perf_counter() - start) * 1e3)
+            self.samples.append(samples)
+            return result, statistics.median(samples)
+
+    return TimedCtx
+
+
+# ---- real serving -------------------------------------------------------------------------------------
+
+
+def _nvidia_smi_peak_bytes() -> int | None:
+    """The largest per-GPU `memory.used` now, or None without nvidia-smi."""
+    if shutil.which("nvidia-smi") is None:
+        return None
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    used = [int(line) for line in out.split() if line.strip().isdigit()]
+    return max(used) * 2**20 if used else None
+
+
+@dataclass
+class ServeBackend:
+    url: str
+    timeout_s: float = 600.0
+    client: Any = None  # an httpx.Client to use instead of opening one (tests pass the app's TestClient)
+    name: str = "serve"
+    synthetic: bool = False
+    _client: Any = None
+    _model: str = ""
+
+    def open(self, experiment: Experiment) -> dict[str, Any]:
+        if experiment.kind != "serve":
+            raise Refused(f"{experiment.name} is a kernel experiment; use --backend cuda")
+        if experiment.kernel_overrides:
+            raise Refused("kernel_overrides cannot be applied to an already running server")
+        import httpx
+
+        from superinfer.bench import serve as B
+
+        self._client = self.client or httpx.Client(base_url=self.url, timeout=self.timeout_s)
+        try:
+            facts = B.server_facts(self._client)
+        except httpx.HTTPError as exc:
+            raise Refused(f"{self.url}/server_info: {exc!r}") from exc
+        self._model = facts.get("model_id", "")
+        return {"arch": experiment.platform, "device": "server", "server_info": facts, "url": self.url}
+
+    def clock(self) -> float:
+        return time.monotonic()
+
+    def close(self) -> None:
+        if self._client is not None and self.client is None:
+            self._client.close()
+
+    def measure(self, experiment: Experiment, index: int, seed: int, point_index: int, point: dict[str, Any],
+                repetition: int | None, kernels: dict[str, ResolvedKernel]) -> list[dict[str, Any]]:
+        import httpx
+
+        from superinfer.bench import serve as B
+
+        inp, outp = point["input_len"], point["output_len"]
+        try:
+            if repetition == 0:
+                for w in range(experiment.warmups):
+                    B.one_run(self._client, "generate", B.prompt_ids(inp, _prompt_seed(seed, point, None, w + 1)), outp, self._model)
+            prompt_seed = _prompt_seed(seed, point, repetition)
+            m, extra = B.one_run(self._client, "generate", B.prompt_ids(inp, prompt_seed), outp, self._model)
+        except (B.BenchError, httpx.HTTPError) as exc:
+            raise MeasurementError(str(exc)) from exc
+        finite = all(math.isfinite(v) for v in (m.ttft_ms, m.p50_ms, m.p95_ms, m.tok_s))
+        return [{"candidate": "server", "ttft_ms": m.ttft_ms, "itl_p50_ms": m.p50_ms, "itl_p95_ms": m.p95_ms,
+                 "accepted_tok_s": m.tok_s, "latency_p50_ms": None, "latency_p95_ms": None,
+                 "peak_hbm_bytes": _nvidia_smi_peak_bytes(), "metrics": {"output_tokens": m.output_tokens},
+                 "finite": finite, "has_nan": not finite, "detail": extra | {"prompt_seed": prompt_seed}}]
