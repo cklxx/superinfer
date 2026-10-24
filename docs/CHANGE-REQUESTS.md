@@ -35,3 +35,9 @@
     by the old==new parity test that is green before the old object is deleted.
   - CR-ORT-3: `tests/server/sm90` keeps its expected values. Only the way a test injects the
     profile changes (`precision_profile=` → `profile=`).
+
+* **BOOT-BENCH:**
+  - CR-BENCH-1: `tests/server/test_engine_seam.py::test_only_adapter_and_worker_ports_import_deepinfer` should also
+    allow `superinfer/bench/kernels.py`. The offline kernel harness (M1/M2) must call deepinfer's own
+    `quantize_sm90_weight` and `attention_backend.decode_mla_mqa_sparse`; it never runs in the HTTP process. Until
+    then it reaches deepinfer through one `importlib` helper (`kernels._deepinfer`), which the AST check does not see.
