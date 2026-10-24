@@ -88,6 +88,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--log-level", default=_DEFAULTS.log_level, choices=["debug", "info", "warning", "error"])
     parser.add_argument("--log-format", default="text", choices=["json", "text"])
+
+    # CLI-only flags, read from the namespace by __main__ (ServerArgs stays frozen).
+    pre = parser.add_argument_group("preflight (--engine deepinfer)")
+    pre.add_argument("--dry-run", action="store_true",
+                     help="validate config, family, precision, kernels, memory and prerequisites; no CUDA, no weights")
+    pre.add_argument("--platform", choices=["sm90", "sm100"], default="sm90", help="target platform for --dry-run")
     return parser
 
 

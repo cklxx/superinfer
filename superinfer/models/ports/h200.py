@@ -56,3 +56,79 @@ def profile_for(family: ModelFamily, *, expert_parallel: bool = False) -> H200Pr
         if options:
             choices.append(KernelChoice(role, options[0].kernel, options[1].kernel if len(options) > 1 else None))
     return H200Profile(family, **deployments[family], kernels=tuple(choices))
+
+
+# GLM-5.3-Flash config.json, top-level quantization_config: every key and the only accepted value.
+# modules_to_not_convert lists the BF16 modules (KDA, MLA kv_b, indexer, gate, lm_head, embed, vision).
+_GLM_QUANT = {"quant_method": "fp8", "fmt": "e4m3", "activation_scheme": "dynamic", "weight_block_size": [128, 128]}
+# Kimi-K3 config.json, text_config.quantization_config (compressed-tensors) and its one config group.
+_KIMI_QUANT = {
+    "quant_method": "compressed-tensors", "format": "mxfp4-pack-quantized", "quantization_status": "compressed",
+    "kv_cache_scheme": None, "global_compression_ratio": None,
+}
+_KIMI_WEIGHTS = {
+    "num_bits": 4, "type": "float", "group_size": 32, "strategy": "group", "symmetric": True,
+    "scale_dtype": "torch.uint8", "dynamic": False, "actorder": None, "block_structure": None, "zp_dtype": None,
+    "observer": "minmax", "observer_kwargs": {},
+}
+# Only the routed experts are MXFP4: these BF16 exclusions must be exactly the checkpoint's.
+_KIMI_IGNORE = [
+    "re:.*self_attn.*", "re:.*shared_experts.*", r"re:.*mlp\.(gate|up|gate_up|down)_proj.*",
+    "re:.*lm_head.*", "re:.*vision_tower.*", "re:.*mm_projector.*",
+]
+
+
+def _expect(table: dict, actual: dict, where: str) -> None:
+    for key in actual.keys() - table.keys():
+        raise ValueError(f"{where}.{key}: unknown quantization metadata")
+    for key, value in table.items():
+        if actual.get(key) != value:
+            raise ValueError(f"{where}.{key}={actual.get(key)!r}: expected {value!r}")
+
+
+def precision_for(family: ModelFamily, checkpoint: dict, platform: str = "sm90"):
+    """Port-owned expert/dense precision, derived from the checkpoint's real quantization_config.
+
+    GLM-5.3: FP8 E4M3 dense + experts, 128x128 blocks, FP32 block scales (SM90 DeepGEMM wants
+    FP32 scales, docs/facts-models-h200.md; research-glm53 #34), served natively: no dequant on load.
+    Kimi-K3: MXFP4 (E2M1, group 32, E8M0 = uint8 scale) routed experts kept packed and dequantized
+    in-register to BF16 for the MMA (Marlin W4A16, module docstring); everything else BF16.
+    Unknown or unexpected quantization metadata is a ValueError naming the key.
+    """
+    from deepinfer.platform import MissingCapability, Precision
+
+    if platform != "sm90":
+        raise MissingCapability(f"{platform}: {family} port precision is defined for sm90 only (superinfer/models/ports/h200.py)")
+    if family == ModelFamily.GLM_5_3:
+        quant = dict(checkpoint.get("quantization_config") or {})
+        quant.pop("modules_to_not_convert", None)
+        _expect(_GLM_QUANT, quant, "quantization_config")
+        return Precision(
+            expert_dtype="fp8", granularity=128, weight_block=(128, 128), packed_scales=False,
+            dequant_on_load=False,
+            index_dtype="fp8",  # indexer K cache: FP8 E4M3 via kpool_compress (research-glm53 #20)
+            source_expert_dtype="fp8", source_block=(128, 128), source_scale="float32",
+        )
+    if family == ModelFamily.KIMI_K3:
+        text = checkpoint.get("text_config") or {}
+        quant = dict(text.get("quantization_config") or {})
+        groups = quant.pop("config_groups", None)
+        ignore = quant.pop("ignore", None)
+        _expect(_KIMI_QUANT, quant, "text_config.quantization_config")
+        if not isinstance(groups, dict) or list(groups) != ["group_0"]:
+            raise ValueError(f"text_config.quantization_config.config_groups={groups!r}: expected one group_0")
+        group = dict(groups["group_0"])
+        weights = group.pop("weights", None)
+        _expect({"format": "mxfp4-pack-quantized", "targets": ["Linear"], "input_activations": None, "output_activations": None},
+                group, "text_config.quantization_config.config_groups.group_0")
+        _expect(_KIMI_WEIGHTS, weights if isinstance(weights, dict) else {},
+                "text_config.quantization_config.config_groups.group_0.weights")
+        if ignore != _KIMI_IGNORE:
+            raise ValueError(f"text_config.quantization_config.ignore={ignore!r}: expected {_KIMI_IGNORE!r}")
+        return Precision(
+            expert_dtype="bf16", granularity=32, weight_block=(1, 32), packed_scales=False,
+            dequant_on_load=False,
+            index_dtype="none",  # Kimi-K3 has no sparse indexer
+            source_expert_dtype="fp4", source_block=(1, 32), source_scale="e8m0",
+        )
+    raise ValueError(f"{family}: precision is not owned by the H200 ports")
