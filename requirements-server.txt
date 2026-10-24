@@ -1,0 +1,11 @@
+# Online serving layer (superinfer/). Pins match requirements-dev.txt where the package already appears there.
+fastapi==0.128.0
+uvicorn==0.40.0
+pyzmq==27.1.0
+orjson==3.11.7
+
+# Test-only: FastAPI TestClient transport and OpenAPI contract validation in tests/server.
+httpx==0.28.1
+pytest==8.4.2
+pyyaml==6.0.3
+pydantic==2.14.1
