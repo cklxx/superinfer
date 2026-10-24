@@ -15,7 +15,7 @@ from torch import nn
 from deepinfer import PLATFORM, AttrDict, envs
 from deepinfer.model_executor.input_metadata import InputMetadataV4
 from deepinfer.model_executor.layers.rotary_embedding import RotaryEmbedding
-from deepinfer.model_executor.layers.tilelang_ops.cache_common import FP4_INDEX_KV_FORMAT
+from deepinfer.model_executor.layers.tilelang_ops.cache_common import FP4_INDEX_KV_FORMAT, FP8_FLOAT32_SF_INDEX_KV_FORMAT, split_kv_cache
 from deepinfer.model_executor.layers.tilelang_ops.candidate_blocks import (
     candidate_block_max,
     get_candidate_compact_lens,
@@ -53,6 +53,84 @@ def _align_mqa_weights(weights: torch.Tensor) -> torch.Tensor:
     return aligned.copy_(weights)
 
 
+def non_mx_index_query(q: torch.Tensor, q_scale: torch.Tensor, weights: torch.Tensor) -> tuple[tuple[torch.Tensor, None], torch.Tensor]:
+    """Fold per-head FP32 query scales into weights; DeepGEMM non-MX has q_sf=None."""
+    return (q, None), weights.float() * q_scale.reshape(weights.shape).float()
+
+
+def candidate_token_indices(blocks: torch.Tensor, block_size: int) -> torch.Tensor:
+    offsets = torch.arange(block_size, device=blocks.device)
+    return (blocks.long()[..., None] * block_size + offsets).flatten(1)
+
+
+def torch_candidate_mqa_logits(
+    q: torch.Tensor,
+    kv: tuple[torch.Tensor, torch.Tensor],
+    weights: torch.Tensor,
+    blocks: torch.Tensor,
+    block_size: int,
+    starts: torch.Tensor,
+    ends: torch.Tensor,
+    *,
+    block_table: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """FP8 non-MX candidate fallback with the native compact column ordering.
+
+    Prefill starts are offsets into the gathered key sequence, even when not
+    block aligned. Decode columns are sequence-local until block-table lookup.
+    Negative candidates and partial last blocks remain invalid in place.
+    """
+    width = blocks.shape[1] * block_size
+    stride = (width + 255) // 256 * 256
+    out = torch.full((q.shape[0], stride), -torch.inf, dtype=torch.float32, device=q.device)
+    for start in range(0, q.shape[0], 8):
+        chunk = slice(start, start + 8)
+        table = block_table[chunk] if block_table is not None else None
+        out[chunk, :width] = _torch_candidate_mqa_chunk(
+            q[chunk],
+            kv,
+            weights[chunk],
+            blocks[chunk],
+            block_size,
+            starts[chunk],
+            ends[chunk],
+            block_table=table,
+        )
+    return out[:, :width]
+
+
+def _torch_candidate_mqa_chunk(
+    q: torch.Tensor,
+    kv: tuple[torch.Tensor, torch.Tensor],
+    weights: torch.Tensor,
+    blocks: torch.Tensor,
+    block_size: int,
+    starts: torch.Tensor,
+    ends: torch.Tensor,
+    *,
+    block_table: torch.Tensor | None = None,
+) -> torch.Tensor:
+    local = candidate_token_indices(blocks, block_size)
+    valid = (local >= 0) & (local < (ends - starts)[:, None])
+    if block_table is None:
+        physical = local + starts[:, None]
+        safe = physical.clamp(0, kv[0].shape[0] - 1)
+        keys = kv[0].view(torch.uint8)[safe].contiguous().view(torch.float8_e4m3fn).float()
+        sf = kv[1].reshape(-1)[safe]
+    else:
+        cache, sf_cache = kv
+        page_size = cache.shape[1]
+        safe = local.clamp(0, block_table.shape[1] * page_size - 1)
+        rows = torch.arange(q.shape[0], device=q.device)
+        pages = block_table[rows[:, None], safe // page_size].long().clamp(0, cache.shape[0] - 1)
+        keys = cache.view(torch.uint8)[pages, safe % page_size].contiguous().view(torch.float8_e4m3fn).float()
+        sf = sf_cache.reshape(cache.shape[0], page_size)[pages, safe % page_size]
+    keys = keys * sf[..., None]
+    logits = (torch.einsum("qhd,qtd->qht", q.float(), keys).relu() * weights.float()[..., None]).sum(dim=1)
+    logits.masked_fill_(~valid, -torch.inf)
+    return logits
+
+
 class MQA(nn.Module):
     """The indexer of sparse attention: computes the relu(q@k)·weights logits and selects the topk compressed kv for each query"""
 
@@ -82,9 +160,9 @@ class MQA(nn.Module):
         # NOTE: v4 applies rope to the trailing rope_dim
         self.rope_offset = self.head_dim - self.rope_dim
 
-        # Indexer Q/K always use FP4 (E2M1 + UE8M0 scale); weights and psum use BF16.
-        self.cache_format = FP4_INDEX_KV_FORMAT
-        psum_dtype = torch.bfloat16
+        self.profile = PLATFORM.precision_profile
+        self.cache_format = FP4_INDEX_KV_FORMAT if self.profile.index_fp4 else FP8_FLOAT32_SF_INDEX_KV_FORMAT
+        psum_dtype = torch.bfloat16 if self.profile.index_fp4 else torch.float32
 
         self.kv_compress_ratio = index_attn_module.kv_compress_ratio
         self.ratio_key = str(self.kv_compress_ratio)
@@ -212,7 +290,7 @@ class MQA(nn.Module):
         block_size = self.candidate_topk_cfg.block_size
         assert 0 < topk_blocks <= (p_sum.shape[1] + block_size - 1) // block_size
         output = cross_layer_runtime.block_candidate_idxs[offset : offset + p_sum.size(0)]
-        block_scores, valid_blocks = candidate_block_max(p_sum, k_len, block_size)
+        block_scores, valid_blocks = candidate_block_max(p_sum.to(torch.bfloat16), k_len, block_size)
         topk(
             block_scores,
             topk_blocks,
@@ -305,6 +383,16 @@ class MQA(nn.Module):
                 max_seqlen_k=self.max_kv_len,
             )
 
+        if not self.profile.index_fp4:
+            return torch_candidate_mqa_logits(
+                q_chunk[0],
+                kv,
+                weights[chunk],
+                candidate_blocks[chunk],
+                candidate_block_size,
+                input_metadata.ks[self.ratio_key][chunk],
+                input_metadata.ke[self.ratio_key][chunk],
+            )
         schedule_metadata = self._get_sparse_prefill_metadata(
             q_fp8or4.dtype,
             kv[0].shape[0],
@@ -337,7 +425,7 @@ class MQA(nn.Module):
         ks = input_metadata.ks[self.ratio_key]
         klen = input_metadata.klen[self.ratio_key]
         candidate_blocks, candidate_block_size, topk_lens = self._get_candidate_inputs(klen, cross_layer_runtime)
-        if self.use_candidate_topk:
+        if self.use_candidate_topk and self.profile.index_fp4:
             assert q_sf is not None
 
         _, second_last_layer, same_layers = get_enable_timer_layer(self.layer_idx)
@@ -386,16 +474,20 @@ class MQA(nn.Module):
     ) -> torch.Tensor:
         """Prepare the dense or sparse schedule before entering the decode timer."""
         klen = input_metadata.klen[self.ratio_key]
+        if self.profile.decode_index_kernel(compressed_block_size, candidate_blocks is not None) == "torch_candidate_mqa_logits":
+            return None
         if candidate_blocks is None:
             dense_cache = input_metadata.mlp_relu_schedule_metadata
             if self.ratio_key not in dense_cache:
                 dense_cache[self.ratio_key] = deep_gemm.get_paged_mqa_logits_metadata(
                     klen.unsqueeze(1),
-                    *((compressed_block_size, deep_gemm.get_num_sms()) if PLATFORM.is_gpu else (self.n_head,)),
-                    indices=input_metadata.query_indices,
+                    *((compressed_block_size, deep_gemm.get_num_sms()) if PLATFORM.precision_profile.cuda_runtime else (self.n_head,)),
+                    **({"indices": input_metadata.query_indices} if self.profile.index_fp4 else {}),
                 )
             return dense_cache[self.ratio_key]
 
+        if not self.profile.index_fp4:
+            return None
         assert compressed_block_size % candidate_block_size == 0, "candidate blocks must not cross KV cache pages"
         schedule_key = (
             "decode",
@@ -430,6 +522,24 @@ class MQA(nn.Module):
     ) -> torch.Tensor:
         q_fp8or4, q_sf = q
         q_paged = (q_fp8or4.unsqueeze(1), q_sf.unsqueeze(1) if q_sf is not None else None)
+        if self.profile.decode_index_kernel(kv_cache.shape[1], candidate_blocks is not None) == "torch_candidate_mqa_logits":
+            _, views = split_kv_cache(kv_cache, self.cache_format)
+            lengths = input_metadata.klen[self.ratio_key]
+            if candidate_blocks is None:
+                candidate_block_size = kv_cache.shape[1]
+                candidate_blocks = torch.arange(input_metadata.block_tables.shape[1], device=q_fp8or4.device)[None, :].expand(
+                    q_fp8or4.shape[0], -1
+                )
+            return torch_candidate_mqa_logits(
+                q_fp8or4,
+                (views.quantized_data, views.sf_data),
+                weights,
+                candidate_blocks,
+                candidate_block_size,
+                torch.zeros_like(lengths),
+                lengths,
+                block_table=input_metadata.block_tables,
+            )
         if candidate_blocks is None:
             return deep_gemm.fp8_fp4_paged_mqa_logits(
                 q_paged,
@@ -439,9 +549,9 @@ class MQA(nn.Module):
                 input_metadata.block_tables,
                 schedule_metadata,
                 self.max_kv_len,
-                indices=input_metadata.query_indices,
+                **({"indices": input_metadata.query_indices} if self.profile.index_fp4 else {}),
                 # TODO(NPU): Setting `use_ascend_kv_layout` to `True` on NPU may be faster, but the KV cache layout will be changed.
-                **({} if PLATFORM.is_gpu else {"use_ascend_kv_layout": False}),
+                **({} if PLATFORM.precision_profile.cuda_runtime else {"use_ascend_kv_layout": False}),
             )
 
         return deep_gemm.fp8_fp4_paged_sparse_mqa_logits(
@@ -465,7 +575,7 @@ class MQA(nn.Module):
         klen = input_metadata.klen[self.ratio_key]
         compressed_block_size = kv_cache.shape[1]
         candidate_blocks, candidate_block_size, topk_lens = self._get_candidate_inputs(klen, cross_layer_runtime)
-        if self.use_candidate_topk:
+        if self.use_candidate_topk and self.profile.index_fp4:
             assert q_sf is not None
         schedule_metadata = self._get_decode_metadata(
             q_fp8or4.dtype,
@@ -544,6 +654,8 @@ class MQA(nn.Module):
                 gather_kv (the ks offset has been added); for decode it is the kvcache physical slot.
         """
         q_fp8or4, q_sf = self._quantize_q(q_b, input_metadata)
+        if not self.profile.index_fp4:
+            (q_fp8or4, q_sf), weights = non_mx_index_query(q_fp8or4, q_sf, weights)
 
         # KProject generates the index-K from the pre_rope_kv of the main compressor and writes it into the cache.
         if store_kv:
@@ -554,7 +666,7 @@ class MQA(nn.Module):
                 input_metadata,
             )
 
-        if PLATFORM.is_gpu:
+        if PLATFORM.precision_profile.cuda_runtime:
             weights = _align_mqa_weights(weights)
 
         if self.candidate_topk_cfg is not None:

@@ -36,3 +36,21 @@ payload. Frozen signatures are unchanged.
   a checkpoint/kernel runtime factory from the worker side, cooperating with G; no changes to
   frozen Engine signatures or `deepinfer/` are proposed. Keep both new families'
   `engine_architecture=None` until this path and the numerical/serving checks work.
+
+* **SM90 / D-19 compatibility extensions:** Record edits outside the task's initial
+  allowlist before implementation: `deepinfer/model_executor/models/v4_modules/hc.py`
+  (profile-gated mega-mHC), `engram.py` (profile-owned CUDA host views),
+  `deepinfer/model_executor/model_metadata_utils.py` and `deepinfer/worker/cache_engine.py`
+  (profile-consistent FP8 index cache allocation),
+  `deepinfer/model_executor/layers/attention_backend.py` (portable sparse attention
+  over the existing V4.1 FP8 cache, including sinks and extra SWA/CA slots), and
+  `deepinfer/model_executor/models/deepseek.py` (accurate precision logging).
+  CPU tests must pin existing SM100 behavior for each extension. No frozen Engine
+  seam, native code, dependency pin or vendor file changes are proposed.
+  SM90 validation/report additions live in `tests/server/sm90/` and
+  `docs/reports/group-SM90.md`. These do not change any frozen interface.
+* **SM90 attention import boundary:** also edit
+  `deepinfer/model_executor/input_metadata/input_metadata.py` and `dflash.py` to
+  obtain the schedule type from the selected attention backend. The portable
+  profile must not import the SM100-only FlashMLA extension to create unused
+  scheduling objects. SM100 keeps its original FlashMLA schedule class.

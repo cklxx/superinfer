@@ -5,7 +5,8 @@ import enum
 import functools
 import os
 import warnings
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import torch
@@ -14,6 +15,126 @@ if TYPE_CHECKING:
 class PlatformEnum(enum.Enum):
     GPU = enum.auto()
     NPU = enum.auto()
+
+
+@dataclass(frozen=True)
+class PrecisionProfile:
+    """One architecture/checkpoint contract, shared by loading and execution.
+
+    Cache UE8M0 byte packing is independent of GEMM scale storage. Hopper uses
+    FP32 GEMM scales while the existing main-cache format keeps UE8M0 bytes.
+    Resolution is pure Python so deployment tools can validate without CUDA.
+    """
+
+    architecture: str = "sm100"
+    expert_dtype: str = "fp4"
+    source_expert_dtype: str = "fp4"
+    source_block: tuple[int, int] = (32, 32)
+    source_scale: str = "ue8m0"
+
+    @property
+    def convert_weights(self) -> bool:
+        return self.architecture == "sm90"
+
+    @property
+    def granularity(self) -> int:
+        return 128 if self.convert_weights else 32
+
+    @property
+    def packed_gemm_scales(self) -> bool:
+        return not self.convert_weights
+
+    @property
+    def cuda_runtime(self) -> bool:
+        return self.architecture != "ascend"
+
+    @property
+    def index_fp4(self) -> bool:
+        return not self.convert_weights
+
+    @property
+    def attention_kernel(self) -> str:
+        return "torch_sparse_attention" if self.convert_weights else "flash_mla"
+
+    @property
+    def fused_attention(self) -> bool:
+        return self.architecture == "sm100"
+
+    @property
+    def mega_gate(self) -> bool:
+        return self.architecture == "sm100"
+
+    @property
+    def mega_mhc(self) -> bool:
+        return self.architecture == "sm100"
+
+    def moe_kernel(self, mma: str, within_nvl: bool = True) -> str:
+        mega = within_nvl and (self.architecture == "sm100" or (self.architecture == "ascend" and mma == "fp8xfp4"))
+        if mega:
+            return "bf16_mega_moe" if mma == "bf16xbf16" else "fp8_fp4_mega_moe"
+        return "m_grouped_bf16_gemm_nt_contiguous" if mma == "bf16xbf16" else "m_grouped_fp8_fp4_gemm_nt_contiguous"
+
+    def kernel_names(self) -> dict[str, str]:
+        mma = "bf16xbf16" if self.expert_dtype == "bf16" else "fp8x" + self.expert_dtype
+        return {
+            "attention": "fused_norm_rope_attn_rope_cast" if self.fused_attention else self.attention_kernel,
+            "moe": self.moe_kernel(mma),
+            "gate": "bf16_mega_gate" if self.mega_gate else "bf16_gemm_nt+moe_topk_gate",
+            "mhc": "mega_mhc" if self.mega_mhc else "tile_kernels.mhc",
+            "index": "fp8_fp4_mqa_logits" if self.index_fp4 else "fp8_fp4_mqa_logits(non-MX)",
+            "candidate_index": "fp8_fp4_sparse_mqa_logits" if self.index_fp4 else "torch_candidate_mqa_logits",
+        }
+
+    def index_cache_bytes(self, head_dim: int) -> int:
+        return head_dim // 2 + head_dim // 32 if self.index_fp4 else head_dim + 4
+
+    def decode_index_kernel(self, page_size: int, candidates: bool = False) -> str:
+        if not self.index_fp4 and (candidates or page_size != 64):
+            return "torch_candidate_mqa_logits"
+        return "fp8_fp4_paged_sparse_mqa_logits" if candidates else "fp8_fp4_paged_mqa_logits"
+
+
+def resolve_precision_profile(
+    architecture: str = "sm100", checkpoint: dict[str, Any] | None = None, *, expert_dtype: str | None = None
+) -> PrecisionProfile:
+    """Resolve once, refusing incompatible formats before model allocation."""
+    if architecture not in ("sm90", "sm100", "ascend"):
+        raise ValueError(f"Unsupported platform {architecture!r}; use SM90, SM100 or Ascend")
+    target = expert_dtype or ("fp8" if architecture == "sm90" else "fp4")
+    if target not in (("fp8", "bf16") if architecture == "sm90" else ("fp4",)):
+        raise ValueError(f"{architecture}: expert dtype {target!r} is unsupported; DEEPINFER_SM90_EXPERT_DTYPE accepts fp8 or bf16 on SM90")
+    profile = PrecisionProfile(architecture=architecture, expert_dtype=target)
+    if checkpoint is None:
+        return profile
+    quant = checkpoint.get("quantization_config", {})
+    expected = {
+        "quant_method": "fp8",
+        "expert_dtype": "fp4",
+        "activation_scheme": "dynamic",
+        "weight_block_size": [32, 32],
+        "scale_fmt": "ue8m0",
+    }
+    for key, value in expected.items():
+        actual = quant.get(key)
+        allowed = [value]
+        if profile.convert_weights:
+            allowed = {"weight_block_size": [[32, 32], [128, 128]], "scale_fmt": ["ue8m0", "float32", "fp32"]}.get(key, allowed)
+        if actual not in allowed:
+            raise ValueError(
+                f"{architecture}: unsupported checkpoint {key}={actual!r}; expected one of {allowed!r}. Export FP4 E2M1 experts with per-row UE8M0/32 scales and FP8 dense weights with 32x32 or 128x128 scales."
+            )
+    text = checkpoint.get("text_config", {})
+    if profile.convert_weights:
+        if text.get("engram_layer_ids"):
+            raise ValueError("SM90 Engram weight conversion is unsupported; use an Engram-free checkpoint or SM100")
+        if text.get("index_head_dim", 128) != 128:
+            raise ValueError("SM90 non-MX indexer requires index_head_dim=128; export that layout or use SM100")
+        if text.get("index_n_heads", 32) not in (32, 64):
+            raise ValueError("SM90 DeepGEMM indexer requires index_n_heads=32 or 64; use an aligned checkpoint or SM100")
+        for key in ("hidden_size", "moe_intermediate_size", "o_lora_rank"):
+            if key in text and text[key] % 128:
+                raise ValueError(f"SM90 requires {key} divisible by 128 for FP8 scales; export aligned dimensions or use SM100")
+    return replace(profile, source_block=tuple(quant["weight_block_size"]), source_scale=quant["scale_fmt"])
 
 
 class Platform:
@@ -25,6 +146,25 @@ class Platform:
     """The backend of `torch.distributed`."""
     fp8_sf_type: torch.dtype
     """The type of FP8 sf."""
+
+    @functools.cached_property
+    def precision_profile(self) -> PrecisionProfile:
+        return resolve_precision_profile("ascend" if self.is_npu else "sm100")
+
+    def resolve_checkpoint(self, checkpoint: dict[str, Any]) -> PrecisionProfile:
+        profile = resolve_precision_profile(
+            self.precision_profile.architecture,
+            checkpoint,
+            expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if self.precision_profile.convert_weights else None,
+        )
+        self.precision_profile = profile
+        return profile
+
+    @property
+    def gemm_sf_type(self) -> torch.dtype:
+        import torch
+
+        return self.fp8_sf_type if self.precision_profile.packed_gemm_scales else torch.float32
 
     @property
     def is_gpu(self) -> bool:
@@ -61,6 +201,12 @@ class PlatformGPU(Platform):
         import torch
 
         self.fp8_sf_type = torch.int32
+        # This constructor is lazy and runs after visible devices are configured.
+        capability = torch.cuda.get_device_capability() if torch.cuda.is_available() else (10, 0)
+        architecture = "sm90" if capability == (9, 0) else "sm100" if capability[0] >= 10 else f"sm{capability[0]}{capability[1]}"
+        self.precision_profile = resolve_precision_profile(
+            architecture, expert_dtype=os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE") if architecture == "sm90" else None
+        )
 
     def pin_host_memory(self, tensor: torch.Tensor) -> None:
         import torch

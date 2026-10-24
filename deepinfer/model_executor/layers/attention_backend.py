@@ -1,8 +1,112 @@
 import torch
-from flash_mla import flash_mla_sparse_fwd, flash_mla_with_kvcache, fused_norm_rope_attn_rope_cast
-from flash_mla.flash_mla_interface import FlashMLASchedMeta
+
+from deepinfer import PLATFORM
+
+if PLATFORM.precision_profile.attention_kernel == "torch_sparse_attention":
+    FlashMLASchedMeta = object
+    fused_norm_rope_attn_rope_cast = None
+else:
+    from flash_mla import flash_mla_sparse_fwd, flash_mla_with_kvcache, fused_norm_rope_attn_rope_cast
+    from flash_mla.flash_mla_interface import FlashMLASchedMeta
 
 FLASH_MLA_HEAD_CHOICES = (64, 128)
+
+
+def _sparse_attention_selected(
+    query: torch.Tensor,
+    keys: torch.Tensor,
+    valid: torch.Tensor,
+    scale: float,
+    sink: torch.Tensor | None = None,
+    head_dim_v: int | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Portable sparse MLA, including an optional zero-valued sink token."""
+    scores = torch.einsum("qhd,qtd->qht", query.float(), keys.float()) * scale
+    scores = scores.masked_fill(~valid[:, None, :], -torch.inf)
+    lse = torch.logsumexp(scores, dim=-1)
+    denominator = torch.logaddexp(lse, sink.float()[None, :]) if sink is not None else lse
+    probabilities = torch.exp(scores - denominator[:, :, None]).nan_to_num(0.0)
+    output = torch.einsum("qht,qtd->qhd", probabilities, keys[..., :head_dim_v].float())
+    return output.to(query.dtype), lse
+
+
+def _selected_cache_tokens(
+    cache: torch.Tensor,
+    indices: torch.Tensor,
+    lengths: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Read only selected V4.1 FP8 records; physical slots retain page strides."""
+    if cache.dtype != torch.uint8 or cache.shape[-2:] != (1, 528):
+        raise ValueError(
+            "SM90 sparse attention requires V4.1 FP8/UE8M0-32 KV records [blocks, page, 1, 528]; disable FP4 KV via the SM90 profile"
+        )
+    valid = (indices >= 0) & (indices < cache.shape[0] * cache.shape[1])
+    if lengths is not None:
+        valid = valid & (torch.arange(indices.shape[1], device=indices.device)[None, :] < lengths[:, None])
+    safe = indices.long().clamp(0, cache.shape[0] * cache.shape[1] - 1)
+    records = cache[safe // cache.shape[1], safe % cache.shape[1], 0]
+    values = records[..., :512].contiguous().view(torch.float8_e4m3fn).float()
+    exponents = records[..., 512:].int() - 127
+    scales = torch.ldexp(torch.ones_like(exponents, dtype=torch.float32), exponents)
+    return values * scales.repeat_interleave(32, dim=-1), valid
+
+
+def torch_sparse_prefill(
+    query: torch.Tensor,
+    kv: torch.Tensor,
+    indices: torch.Tensor,
+    scale: float,
+    sink: torch.Tensor | None = None,
+    lengths: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    outputs, lses = [], []
+    # Chunking bounds temporary Q x top-k x head-dim storage. Shape-only loops
+    # and device gathers avoid host reads of lengths and remain captureable.
+    for start in range(0, query.shape[0], 16):
+        idx = indices[start : start + 16]
+        valid = (idx >= 0) & (idx < kv.shape[0])
+        if lengths is not None:
+            valid = valid & (torch.arange(idx.shape[1], device=idx.device)[None, :] < lengths[start : start + 16, None])
+        keys = kv[:, 0][idx.long().clamp(0, kv.shape[0] - 1)]
+        out, lse = _sparse_attention_selected(query[start : start + 16], keys, valid, scale, sink)
+        outputs.append(out)
+        lses.append(lse)
+    if not outputs:
+        return torch.empty_like(query), torch.empty(query.shape[:2], dtype=torch.float32, device=query.device)
+    return torch.cat(outputs), torch.cat(lses)
+
+
+def torch_sparse_decode(
+    query: torch.Tensor,
+    cache: torch.Tensor,
+    indices: torch.Tensor,
+    scale: float,
+    sink: torch.Tensor | None = None,
+    lengths: torch.Tensor | None = None,
+    extra_cache: torch.Tensor | None = None,
+    extra_indices: torch.Tensor | None = None,
+    extra_lengths: torch.Tensor | None = None,
+    head_dim_v: int | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    outputs, lses = [], []
+    for start in range(0, query.shape[0], 16):
+        chunk = slice(start, start + 16)
+        keys, valid = _selected_cache_tokens(cache, indices[chunk], lengths[chunk] if lengths is not None else None)
+        if extra_indices is not None:
+            if extra_cache is None:
+                raise ValueError("Extra sparse indices require an extra KV cache")
+            extra, extra_valid = _selected_cache_tokens(
+                extra_cache, extra_indices[chunk], extra_lengths[chunk] if extra_lengths is not None else None
+            )
+            keys, valid = torch.cat((keys, extra), dim=1), torch.cat((valid, extra_valid), dim=1)
+        out, lse = _sparse_attention_selected(query[chunk], keys, valid, scale, sink, head_dim_v)
+        outputs.append(out)
+        lses.append(lse)
+    if not outputs:
+        return query.new_empty((*query.shape[:2], head_dim_v or query.shape[-1])), torch.empty(
+            query.shape[:2], dtype=torch.float32, device=query.device
+        )
+    return torch.cat(outputs), torch.cat(lses)
 
 
 def _pad_attention_heads(
@@ -47,6 +151,10 @@ def prefill_attn_varlen_sparse(
         output: [total_q, num_heads_q, head_dim_v] bf16, or (fp8, sf) when fused
         lse: [total_q, num_heads_q], fp32
     """
+    if PLATFORM.precision_profile.attention_kernel == "torch_sparse_attention":
+        if fused_norm_rope_cast_kwargs is not None:
+            raise ValueError("SM90 attention cannot consume fused/permuted Q; resolve the profile before weight permutation")
+        return torch_sparse_prefill(query, kv_a_with_mqa, index_topk, softmax_scale, attn_sink, index_length)
     if fused_norm_rope_cast_kwargs is not None:
         output_fp8, output_sf, _max_logits, lse = fused_norm_rope_attn_rope_cast.prefill(
             q=query,
@@ -104,6 +212,21 @@ def decode_mla_mqa_sparse(
         output: [total_q, num_heads_q, head_dim_v] bf16, or (fp8, sf) when fused
         lse: [total_q, num_heads_q], fp32
     """
+    if PLATFORM.precision_profile.attention_kernel == "torch_sparse_attention":
+        if fused_norm_rope_cast_kwargs is not None:
+            raise ValueError("SM90 attention cannot consume fused/permuted Q; resolve the profile before weight permutation")
+        return torch_sparse_decode(
+            query,
+            key_cache,
+            indices_in_kvcache,
+            softmax_scale,
+            attn_sink,
+            index_length,
+            key_cache_extra,
+            indices_in_kvcache_extra,
+            index_length_extra,
+            head_dim_v,
+        )
     if fused_norm_rope_cast_kwargs is not None:
         output_fp8, output_sf, lse = fused_norm_rope_attn_rope_cast.decode(
             q=query,

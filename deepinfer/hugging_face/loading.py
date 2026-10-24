@@ -15,6 +15,7 @@ from typing import Any
 import torch
 from safetensors import safe_open
 
+from deepinfer import PLATFORM
 from deepinfer.hugging_face.names import resolve_hf_name
 from deepinfer.hugging_face.weights import INDEX_FILE, HFCoverage, _group_by_shard, _TensorReader, build_coverage
 from deepinfer.logger import init_logger
@@ -114,7 +115,12 @@ def validate_hf_shapes(params: dict[str, torch.nn.Parameter], coverage: HFCovera
             params[cm].dtype != torch.float32 or any(dtypes[name] != "F32" for name in sources)
         ):
             raise ValueError(f"{cm}: folded HC/sink weights must be FP32")
-        if any(_TensorReader._DTYPES[dtypes[name]] != params[cm].dtype for name in sources):
+        convertible = (
+            PLATFORM.precision_profile.convert_weights
+            and params[cm].dtype == torch.bfloat16
+            and all(dtypes[name] == "F8_E4M3" for name in sources)
+        )
+        if not convertible and any(_TensorReader._DTYPES[dtypes[name]] != params[cm].dtype for name in sources):
             raise ValueError(f"{cm}: HF dtypes {[dtypes[name] for name in sources]} != model dtype {params[cm].dtype}")
     for target, source in coverage.aliases.items():
         if params[target].shape != params[source].shape or params[target].dtype != params[source].dtype:

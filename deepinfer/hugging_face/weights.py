@@ -31,6 +31,7 @@ from typing import Any
 
 import torch
 
+from deepinfer import PLATFORM
 from deepinfer.hugging_face.names import hf_layer_module_prefix, hf_to_model, resolve_hf_name, scale_name
 from deepinfer.hugging_face.parameters import model_params, set_ue8m0_sf
 from deepinfer.logger import init_logger
@@ -167,6 +168,65 @@ def _ue8m0_to_fp32(scale: torch.Tensor) -> torch.Tensor:
     return torch.ldexp(torch.ones_like(exponents, dtype=torch.float32), exponents)
 
 
+def decode_weight_scales(scale: torch.Tensor) -> torch.Tensor:
+    """Decode checkpoint scales without confusing byte values with exponents."""
+    if scale.dtype == torch.float8_e8m0fnu:
+        if (scale.view(torch.uint8) == 255).any():
+            raise ValueError("Checkpoint has NaN UE8M0 scales; re-export finite weight scales")
+        scale = _ue8m0_to_fp32(scale)
+    elif scale.dtype != torch.float32:
+        raise ValueError(f"Unsupported checkpoint scale dtype {scale.dtype}; export UE8M0 or FP32 scales")
+    if not torch.isfinite(scale).all() or (scale <= 0).any():
+        raise ValueError("Checkpoint weight scales must be finite and positive; re-export the checkpoint")
+    return scale
+
+
+def dequantize_checkpoint_weight(
+    weight: torch.Tensor, scale: torch.Tensor, *, fp4: bool, block: tuple[int, int] = (32, 32)
+) -> torch.Tensor:
+    """Decode E2M1 low-nibble-first storage or E4M3 block weights to FP32.
+
+    FP4 experts always use per-row /32 scales, independent of dense block size.
+    This runs one local expert at a time during loading; it is not GEMM emulation.
+    """
+    if weight.ndim != 2:
+        raise ValueError("Checkpoint weight must be a matrix")
+    sf = decode_weight_scales(scale)
+    if fp4:
+        if weight.dtype not in (torch.int8, torch.uint8):
+            raise ValueError("FP4 checkpoint experts must contain packed E2M1 bytes")
+        raw = weight.view(torch.uint8).long()
+        codes = torch.stack((raw & 15, raw >> 4), dim=-1).flatten(-2)
+        lut = torch.tensor([0, 0.5, 1, 1.5, 2, 3, 4, 6], dtype=torch.float32, device=weight.device)
+        value = lut[codes & 7] * torch.where(codes < 8, 1.0, -1.0)
+        block = (1, 32)
+    else:
+        if weight.dtype != torch.float8_e4m3fn:
+            raise ValueError("Quantized dense weights must use E4M3 FP8")
+        value = weight.float()
+    expected = tuple((dim + size - 1) // size for dim, size in zip(value.shape, block, strict=True))
+    if tuple(sf.shape) != expected:
+        raise ValueError(f"Checkpoint scale shape {tuple(sf.shape)} != {expected} for weight {tuple(value.shape)} and block {block}")
+    expanded = sf.repeat_interleave(block[0], 0).repeat_interleave(block[1], 1)
+    value = value * expanded[: value.shape[0], : value.shape[1]]
+    if not torch.isfinite(value).all():
+        raise ValueError("Checkpoint dequantization produced non-finite weights; re-export finite weights")
+    return value
+
+
+def quantize_sm90_weight(value: torch.Tensor, block: tuple[int, int] = (128, 128)) -> tuple[torch.Tensor, torch.Tensor]:
+    """Requantize to SM90 E4M3 with FP32 block scales, including ragged edges."""
+    n, k = value.shape
+    bn, bk = block
+    padded = torch.nn.functional.pad(value.float(), (0, -k % bk, 0, -n % bn))
+    tiles = padded.reshape((n + bn - 1) // bn, bn, (k + bk - 1) // bk, bk)
+    sf = tiles.abs().amax(dim=(1, 3)).clamp_min(1e-30) / 448.0
+    # DeepGEMM FP32 scales must still be exact powers of two.
+    sf = torch.exp2(torch.ceil(torch.log2(sf)))
+    expanded = sf.repeat_interleave(bn, 0).repeat_interleave(bk, 1)[:n, :k]
+    return (value.float() / expanded).clamp(-448, 448).to(torch.float8_e4m3fn), sf
+
+
 def _shard_of(index: dict[str, str], name: str) -> str:
     """Return the indexed shard for a tensor name, with optional `model.` prefix."""
     return index[resolve_hf_name(name, index)]
@@ -301,6 +361,11 @@ def _load_expert_params(
             continue
         if ids is None:
             raise RuntimeError(f"HF expert parameter has no local expert layout: {model_name}")
+        if PLATFORM.precision_profile.convert_weights:
+            _load_converted_experts(param, per_expert, ids, hf_dir, index)
+            experts_loaded += len(ids)
+            params_loaded += 1
+            continue
         assert param.dim() == 3 and param.dtype == torch.int8, f"{model_name}: expected native FP4 3D int8, got {param.shape} {param.dtype}"
         assert param.sf.dtype in (torch.int16, torch.int32), f"{model_name}: unsupported packed scale dtype {param.sf.dtype}"
         assert param.shape[0] == len(ids), f"{model_name}: local expert count {param.shape[0]} does not match the derived {len(ids)}"
@@ -326,6 +391,39 @@ def _load_expert_params(
         params_loaded += 1
 
     return {"expert_params": params_loaded, "experts": experts_loaded, "expert_skipped": skipped}
+
+
+def _load_converted_experts(
+    param: torch.Tensor,
+    per_expert: tuple[tuple[str, ...], ...],
+    ids: tuple[int, ...],
+    hf_dir: Path,
+    index: dict[str, str],
+) -> None:
+    """Fill the container's transposed 2D expert layout before runtime adoption."""
+    if param.ndim != 2 or not ids or param.shape[0] % len(ids):
+        raise ValueError("SM90 experts require a nonempty, evenly partitioned 2D local layout")
+    k = param.shape[0] // len(ids)
+    n = param.shape[1]
+    profile = PLATFORM.precision_profile
+    if param.dtype != (torch.bfloat16 if profile.expert_dtype == "bf16" else torch.float8_e4m3fn):
+        raise ValueError("SM90 expert allocation disagrees with the resolved precision profile")
+    if profile.expert_dtype == "fp8":
+        param.sf = torch.empty((len(ids) * (k // 128), n // 128), dtype=torch.float32, device=param.device)
+    with _TensorReader(hf_dir, index) as reader:
+        for local, expert in enumerate(ids):
+            names = per_expert[expert]
+            weight = reader.read_concat(names, param.device)
+            scale = reader.read_concat((scale_name(name) for name in names), param.device)
+            value = dequantize_checkpoint_weight(weight, scale, fp4=True)
+            if tuple(value.shape) != (n, k):
+                raise ValueError(f"Converted expert shape {tuple(value.shape)} != {(n, k)}; verify checkpoint dimensions")
+            if profile.expert_dtype == "bf16":
+                param.data[local * k : (local + 1) * k].copy_(value.T.to(torch.bfloat16))
+            else:
+                converted, sf = quantize_sm90_weight(value)
+                param.data[local * k : (local + 1) * k].copy_(converted.T)
+                param.sf[local * (k // 128) : (local + 1) * (k // 128)].copy_(sf.T)
 
 
 def _load_engram_tables(
@@ -414,8 +512,17 @@ def load_covered_params(
             weight = reader.read_concat(names, param.device)
             if tuple(weight.shape) != tuple(param.data.shape):
                 raise ValueError(f"{model_name}: HF shape {tuple(weight.shape)} != model shape {tuple(param.data.shape)}")
-            param.data.copy_(weight)
-            if param.data.element_size() == 1:
+            if PLATFORM.precision_profile.convert_weights and weight.dtype == torch.float8_e4m3fn:
+                scale = reader.read_concat((scale_name(name) for name in names), param.device)
+                value = dequantize_checkpoint_weight(weight, scale, fp4=False, block=PLATFORM.precision_profile.source_block)
+                if param.dtype == torch.bfloat16:
+                    param.data.copy_(value.to(torch.bfloat16))
+                else:
+                    converted, param.sf = quantize_sm90_weight(value)
+                    param.data.copy_(converted)
+            else:
+                param.data.copy_(weight)
+            if param.data.element_size() == 1 and not PLATFORM.precision_profile.convert_weights:
                 sf = reader.read_concat((scale_name(name) for name in names), param.device)
                 param.sf = _ue8m0_to_fp32(sf).contiguous()
                 fp8_params.append(param)
