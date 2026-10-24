@@ -207,16 +207,45 @@ def test_no_bare_gpu_architecture_decisions():
     assert all("PLATFORM.is_gpu" not in p.read_text() for p in (ROOT / V4).glob("*.py"))
 
 
-def test_portable_absorb_projection_decodes_weight_scales_once(monkeypatch):
-    platform = types.SimpleNamespace(profile=build_profile("sm90"))
+def test_sm90_absorb_projection_is_deep_gemm_fp8_einsum_with_block_scales(monkeypatch):
+    # DeepGEMM 1fc9c66 csrc/apis/einsum.hpp:243-247 and csrc/apis/layout.hpp:36-42: on SM90 the
+    # weight SFs stay FP32 128x128 blocks, so the recipe must be (1, 128, 128), not (1, 1, 128).
+    profile = build_profile("sm90")
+    assert profile.kernels["absorb_einsum"] == "fp8_einsum_bf16_out"
+    calls = []
+
+    def transform_sf_into_required_layout(sf, mn, k, *, num_groups, recipe, is_sfa):
+        calls.append(("transform", recipe, is_sfa))
+        return sf
+
+    def fp8_einsum(expr, a, b, d, *, recipe):
+        (a_fp8, a_sf), (b_fp8, b_sf) = a, b
+        _, gran_n, gran_k = recipe
+        groups, rows, depth = b_fp8.shape
+        assert a_sf.shape == (*a_fp8.shape[:2], depth // gran_k)
+        assert b_sf.dtype == torch.float32 and b_sf.shape == (groups, rows // gran_n, depth // gran_k)
+        a_value = a_fp8.float() * a_sf.repeat_interleave(gran_k, -1)
+        b_value = b_fp8.float() * b_sf.repeat_interleave(gran_n, 1).repeat_interleave(gran_k, 2)
+        d.copy_(torch.einsum(expr, a_value, b_value))
+        calls.append(("einsum", expr, recipe, d.dtype))
+
+    def per_token_cast(x, *, num_per_channels, use_packed_ue8m0, **_):
+        assert not use_packed_ue8m0
+        blocks = x.float().view(x.shape[0], -1, num_per_channels)
+        sf = torch.exp2(torch.ceil(torch.log2(blocks.abs().amax(-1).clamp_min(1e-30) / 448.0)))
+        return (blocks / sf.unsqueeze(-1)).to(torch.float8_e4m3fn).view_as(x), sf
+
     m = definitions(
         monkeypatch,
         V4 + "attn.py",
         {"V4AttentionBase"},
         torch=torch,
         nn=torch.nn,
-        PLATFORM=platform,
+        PLATFORM=types.SimpleNamespace(profile=profile),
         get_fp8_casting_granularity=lambda: 128,
+        get_fp8_cast_params=lambda: {"num_per_channels": 128, "use_packed_ue8m0": profile.precision.packed_scales},
+        deep_gemm=types.SimpleNamespace(transform_sf_into_required_layout=transform_sf_into_required_layout, fp8_einsum=fp8_einsum),
+        tile_kernels=types.SimpleNamespace(quant=types.SimpleNamespace(per_token_cast=per_token_cast)),
         ReplicatedLinear=lambda *a, **kw: lambda value: value,
     )
     obj = m.V4AttentionBase.__new__(m.V4AttentionBase)
@@ -234,9 +263,10 @@ def test_portable_absorb_projection_decodes_weight_scales_once(monkeypatch):
         Wv=types.SimpleNamespace(weight=weight), out_proj=types.SimpleNamespace(weight=object()), einsum_out_clamp_value=None
     )
     obj._init_wv_o_proj(source, types.SimpleNamespace(hidden_size=128))
-    assert obj.wv_weight.dtype == torch.bfloat16 and not obj.use_fp8_einsum_output
+    assert obj.wv_weight.dtype == torch.float8_e4m3fn and not obj.use_fp8_einsum_output
     context = torch.ones((2, 2, 128), dtype=torch.bfloat16)
     result = obj._wv_and_o_proj(context, torch.arange(2))
     expected = torch.cat((torch.full((2, 128), 256.0), torch.full((2, 128), 512.0)), dim=1).bfloat16()
     torch.testing.assert_close(result, expected, rtol=0, atol=0)
     assert rotations == [{"conjugate": True}]
+    assert calls == [("transform", (1, 128, 128), False), ("einsum", "bhr,hdr->bhd", (1, 128, 128), torch.bfloat16)]

@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).parents[2]
 MODEL = ROOT / "tests/server/models/checkpoints/deepseek_v4_1"
 REQUIRED = ("deep_gemm.m_grouped_fp8_fp4_gemm_nt_contiguous", "tile_kernels.mhc", "deep_gemm.fp8_fp4_mqa_logits",
-            "deep_gemm.fp8_fp4_paged_mqa_logits", "deep_ep.EPBuffer")
+            "deep_gemm.fp8_fp4_paged_mqa_logits", "deep_gemm.fp8_einsum", "deep_ep.EPBuffer")
 
 
 def run(tmp_path: Path, statuses: dict[str, str]) -> subprocess.CompletedProcess[str]:

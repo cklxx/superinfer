@@ -123,15 +123,6 @@ class V4AttentionBase(nn.Module):
         gran = get_fp8_casting_granularity()
         wv_weight = attn_module.Wv.weight.view(self.n_wv_group, self.o_head_dim, self.wv_group_dim)
         wv_sf = attn_module.Wv.weight.sf.view(self.n_wv_group, self.o_head_dim // gran, self.wv_group_dim // gran)
-        if PLATFORM.profile.kernels["absorb_einsum"] == "torch_bf16_einsum":
-            # The absorb contraction has no verified Hopper FP8-einsum dispatch.
-            # Decode its converted block scales once, then use portable BF16.
-            expanded = wv_sf.repeat_interleave(gran, 1).repeat_interleave(gran, 2)
-            self.wv_weight = nn.Parameter((wv_weight.float() * expanded).to(torch.bfloat16), requires_grad=False)
-            self.einsum_out_clamp_value = getattr(attn_module, "einsum_out_clamp_value", None)
-            self.use_fp8_einsum_output = False
-            self.out_proj = ReplicatedLinear(self.n_wv_group * self.o_head_dim, cfg.hidden_size, weight=attn_module.out_proj.weight)
-            return
         if self.use_fused_norm_rope_attn_rope_cast:
             wv_sf = wv_sf.repeat_interleave(gran, dim=1)
             if gran != 32:
@@ -200,12 +191,6 @@ class V4AttentionBase(nn.Module):
     def _wv_and_o_proj(self, context: torch.Tensor | tuple[torch.Tensor, torch.Tensor], positions: torch.Tensor) -> torch.Tensor:
         if not self.use_fused_norm_rope_attn_rope_cast:
             self.rotary_emb(positions, context[..., -self.qk_rope_head_dim :], conjugate=True)
-        if PLATFORM.profile.kernels["absorb_einsum"] == "torch_bf16_einsum":
-            grouped = context.reshape(context.shape[0], self.n_wv_group, self.wv_group_dim)
-            wv = torch.einsum("bhr,hdr->bhd", grouped, self.wv_weight)
-            if self.einsum_out_clamp_value is not None:
-                wv.clamp_(min=-self.einsum_out_clamp_value, max=self.einsum_out_clamp_value)
-            return self.out_proj(wv.flatten(1, 2))
         if isinstance(context, tuple):
             context_fp8, context_sf = context
             gran = 32
@@ -236,7 +221,8 @@ class V4AttentionBase(nn.Module):
             (context_fp8, context_sf),
             (self.wv_weight, self.wv_weight.sf),
             wv,
-            recipe=(1, 1, gran),
+            # Packed weight SFs were broadcast per row at load; SM90's 1D2D kernel reads FP32 128x128 blocks.
+            recipe=(1, 1, gran) if PLATFORM.profile.precision.packed_scales else (1, gran, gran),
         )
         if self.einsum_out_clamp_value is not None:
             wv.clamp_(min=-self.einsum_out_clamp_value, max=self.einsum_out_clamp_value)
