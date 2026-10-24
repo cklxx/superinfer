@@ -207,7 +207,9 @@ def v41_memory(
         parts.append(Component(
             "Engram tables", sum(rows) * dim,
             f"{len(layers)} layers x ~{rows[0]:,} rows/GPU x {dim} fp8 over {enp} ranks; {where}", in_hbm=on_gpu))
-        parts.append(Component("Engram scales", sum(rows) * dim // 32 * 4, "fp32, one per 32 elements, on GPU"))
+        # FP32 per 1 x granularity block: SM100 restores UE8M0/32, SM90 requantizes to 1x128 at load
+        # (hugging_face/weights.requantize_engram_rows); prepare_meta_fp8 declares (rows, dim // granularity).
+        parts.append(Component("Engram scales", sum(rows) * (dim // gran) * 4, f"fp32, one per 1x{gran} block, on GPU"))
         n_proj = (t["engram_max_ngram_size"] - 1) * t["engram_n_heads"] * dim
         parts.append(Component(
             "Engram projections", len(layers) * (_fp8_dense(n_proj * h * (m + 1), gran) + 2 * m * h * 2),
@@ -464,58 +466,40 @@ def _model_checks(
     report: _Report, spec: ModelSpec, hf: dict, args: ServerArgs, platform: str, layout: Layout, hbm_gb: float | None
 ) -> int | None:
     """Precision, kernels and memory. Returns the GPU count this model needs, when known."""
-    from deepinfer.platform import platform_facts, resolve_cache, resolve_kernels, resolve_precision
+    from superinfer.models.ports.h200 import native_kernels, native_precision, precision_for, profile_for
 
     common = dict(max_num_seqs=args.max_num_seqs, max_model_len=args.max_model_len,
                   gpu_memory_utilization=args.gpu_memory_utilization, hbm_gb=hbm_gb)
-    if spec.family == ModelFamily.DEEPSEEK_V4_1:
-        from deepinfer.platform import build_profile
-
-        facts = platform_facts(platform)
-        expert_dtype = None if facts.has("fp4_mma") else os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE")
-        try:
-            profile = build_profile(platform, spec.family.value, hf, expert_dtype=expert_dtype)
-            precision, cache = profile.precision, profile.cache
-            report.check("precision", True, _describe(precision) + f", main_kv={cache.main_kv}")
-            source = ""
-        except ValueError as exc:  # includes MissingCapability
-            report.check("precision", False, f"{type(exc).__name__}: {exc}")
-            precision = resolve_precision(facts, spec.family.value, None, expert_dtype=expert_dtype)
-            cache = resolve_cache(facts, spec.family.value, hf, precision)
-            source = " [platform-default precision; checkpoint precision failed]"
-        try:
-            kernels = resolve_kernels(facts, spec.family.value, precision)
-            per_node = max(1, layout.gpus // layout.nnodes)
-            line = _kernel_line(kernels, {"mma": precision.mma, "within_nvl": layout.ep <= per_node})
-            report.check("kernels", True, line + source)
-        except ValueError as exc:
-            report.check("kernels", False, f"{type(exc).__name__}: {exc}")
-
-        def estimate(lay: Layout) -> MemoryEstimate:
-            return v41_memory(hf, precision, cache.main_kv, lay, **common)
-    else:
-        from superinfer.models.ports.h200 import precision_for, profile_for
-
-        try:
+    native = spec.family == ModelFamily.DEEPSEEK_V4_1
+    try:  # ValueError includes deepinfer's MissingCapability
+        if native:
+            precision, main_kv = native_precision(platform, hf, os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE"))
+            report.check("precision", True, _describe(precision) + f", main_kv={main_kv}")
+        else:
             precision = precision_for(spec.family, hf, platform)
             report.check("precision", True, _describe(precision))
-        except ValueError as exc:
-            report.check("precision", False, f"{type(exc).__name__}: {exc}")
-            for name in ("kernels", "memory"):
-                report.check(name, False, "skipped: precision unresolved")
-            return None
-        try:
+    except ValueError as exc:
+        report.check("precision", False, f"{type(exc).__name__}: {exc}")
+        for name in ("kernels", "memory"):
+            report.check(name, False, "skipped: precision unresolved")
+        return None
+    try:
+        if native:
+            kernels = native_kernels(platform, precision)
+            per_node = max(1, layout.gpus // layout.nnodes)
+            report.check("kernels", True, _kernel_line(kernels, {"mma": precision.mma, "within_nvl": layout.ep <= per_node}))
+        else:  # profile_for resolves every role through deepinfer's kernel table (sm90)
             profile = profile_for(spec.family, expert_parallel=layout.ep > 1)
-            facts = platform_facts(platform)
-            resolve_kernels(facts, spec.family.value, None)  # every role must survive static filtering
             roles = ", ".join(f"{c.probe_key}={c.implementation}" + (f"|{c.fallback}" if c.fallback else "") for c in profile.kernels)
             report.check("kernels", True, f"{len(profile.kernels)} roles: {roles}")
-        except ValueError as exc:
-            report.check("kernels", False, f"{type(exc).__name__}: {exc}")
-            return None
+    except ValueError as exc:
+        report.check("kernels", False, f"{type(exc).__name__}: {exc}")
+        return None
 
-        def estimate(lay: Layout) -> MemoryEstimate:
-            return port_memory(spec.family, hf, precision, profile.kv_dtype, profile.max_context, lay, **common)
+    def estimate(lay: Layout) -> MemoryEstimate:
+        if native:
+            return v41_memory(hf, precision, main_kv, lay, **common)
+        return port_memory(spec.family, hf, precision, profile.kv_dtype, profile.max_context, lay, **common)
 
     try:
         memory = estimate(layout)
@@ -547,9 +531,13 @@ def _model_checks(
 
 def _describe(precision: Any) -> str:
     load = f"dequant-on-load from {precision.source_expert_dtype}" if precision.dequant_on_load else f"stored {precision.source_expert_dtype}"
+    if precision.dequant_on_load:  # requantized at load: FP32 block scales unless the platform packs UE8M0
+        scales = "ue8m0 packed" if precision.packed_scales else "fp32"
+    else:
+        scales = precision.source_scale + (" packed" if precision.packed_scales else "")
     return (f"experts={precision.expert_dtype} ({load}), block={precision.weight_block[0]}x{precision.weight_block[1]}, "
-            f"granularity={precision.granularity}, scales={precision.source_scale}"
-            f"{' packed' if precision.packed_scales else ''}, index={precision.index_dtype}, mma={precision.mma}")
+            f"granularity={precision.granularity}, scales={scales} (checkpoint {precision.source_scale}), "
+            f"index={precision.index_dtype}, mma={precision.mma}")
 
 
 def _prerequisites(report: _Report, directory: Path, spec: ModelSpec | None, layout: Layout, needed: int | None) -> None:

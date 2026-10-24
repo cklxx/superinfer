@@ -132,3 +132,26 @@ def precision_for(family: ModelFamily, checkpoint: dict, platform: str = "sm90")
             source_expert_dtype="fp4", source_block=(1, 32), source_scale="e8m0",
         )
     raise ValueError(f"{family}: precision is not owned by the H200 ports")
+
+
+# DeepSeek-V4.1 is native to DeepInfer, not a port. The dry-run reaches its resolution through
+# these two calls because only the adapter and the ports may import deepinfer
+# (tests/server/test_engine_seam.py; docs/CHANGE-REQUESTS.md BOOT-DRY).
+def native_precision(platform: str, checkpoint: dict, expert_dtype: str | None = None):
+    """(Precision, main KV dtype) for V4.1, as `Platform.resolve_checkpoint` resolves them.
+
+    `expert_dtype` ($DEEPINFER_SM90_EXPERT_DTYPE) applies only where the platform lacks FP4 MMA.
+    """
+    from deepinfer.platform import NATIVE_FAMILY, platform_facts, resolve_cache, resolve_precision
+
+    facts = platform_facts(platform)
+    precision = resolve_precision(facts, NATIVE_FAMILY, checkpoint,
+                                  expert_dtype=None if facts.has("fp4_mma") else expert_dtype)
+    return precision, resolve_cache(facts, NATIVE_FAMILY, checkpoint, precision).main_kv
+
+
+def native_kernels(platform: str, precision):
+    """Every V4.1 kernel role after static filtering for (platform, precision); MissingCapability otherwise."""
+    from deepinfer.platform import NATIVE_FAMILY, platform_facts, resolve_kernels
+
+    return resolve_kernels(platform_facts(platform), NATIVE_FAMILY, precision)
