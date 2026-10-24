@@ -31,7 +31,7 @@ def load_rows(path: str | None) -> dict[str, str]:
     for line in Path(path).read_text().splitlines():
         if line.strip():
             row = json.loads(line)
-            if row["model_family"] == "deepseek_v4_1":
+            if row["model_family"] == "deepseek_v4_1" and "role" not in row:  # role rows carry no status
                 rows[row["kernel"]] = row["status"]
     return rows
 
