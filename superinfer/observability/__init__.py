@@ -1,7 +1,21 @@
 """Bounded request observations. No sinks or configuration run on import.
 
-Durations are observer wall times, not device timings. Missing scheduler/transfer
-telemetry stays null; counters refer to engine deltas before rendering/filtering.
+Durations are observer wall times (`time.perf_counter`), not device timings. Counters
+refer to engine deltas before rendering/filtering. Stage fields of a lifecycle record:
+
+- `queue_ms`: earliest arrival known in this process (observer start or
+  `EngineRequest.arrival_time`, whichever is earlier) to submission at `Engine.generate`.
+  It covers frontend parsing, tokenization and admission only; the Engine seam exposes no
+  per-request scheduler-admission time, so engine-internal waiting is inside `prefill_ms`.
+- `prefill_ms`: `Engine.generate` submission to the first output token. Includes the
+  engine-internal scheduler wait (inseparable at this seam). Null on the decode role,
+  which runs no prefill, and when no token was produced.
+- `handoff_ms`: 0.0 on the unified role (no handoff); null otherwise, because the seam
+  carries no KV-transfer start/end timestamps.
+- `batch_size_max`: largest `Engine.load().num_running` sampled at submission and after
+  every delta: the instance-wide running count the request shared the engine with, an
+  upper bound on any single device batch. A router's `load()` is its last backend poll, so
+  its stage value lags. Null when the request never reached the engine.
 """
 
 from __future__ import annotations
@@ -97,7 +111,10 @@ class RequestObservation:
         self.owner = owner
         self.rank = "frontend"
         self.started = time.perf_counter()
+        self.arrived = self.started
+        self.submitted = None
         self.first_token = None
+        self.batch_size_max = None
         self.ended = None
         self.prompt_tokens = None
         self.cached_tokens = None
@@ -109,9 +126,18 @@ class RequestObservation:
         self.sent = False
         self.seen_delta = False
 
-    def bind(self, request):
+    def bind(self, request, load=None):
         self.prompt_tokens = len(request.input_ids)  # fallback before the first delta
         self.room = request.disagg.room if request.disagg else None
+        if self.submitted is None:
+            self.submitted = time.perf_counter()
+            if 0 < request.arrival_time <= self.arrived:
+                self.arrived = request.arrival_time
+        self.sample(load)
+
+    def sample(self, load):
+        if load is not None and (self.batch_size_max is None or load.num_running > self.batch_size_max):
+            self.batch_size_max = load.num_running
 
     def observe(self, delta):
         if not self.seen_delta:
@@ -156,13 +182,16 @@ class RequestObservation:
             "instance_id": instance_id(self.owner, self.rank),
             "engine": self.info.engine, "role": str(self.info.role), "model_id": self.info.model_id,
             "room": self.room,
-            "queue_ms": None, "prefill_ms": None,
+            "queue_ms": (self.submitted - self.arrived) * 1000 if self.submitted is not None else None,
+            "prefill_ms": (self.first_token - self.submitted) * 1000
+            if self.first_token is not None and self.submitted is not None and str(self.info.role) != "decode"
+            else None,
             "handoff_ms": 0.0 if str(self.info.role) == "unified" else None,
             "decode_ms": (end - self.first_token) * 1000 if self.first_token is not None else None,
             "ttft_ms": (self.first_token - self.started) * 1000 if self.first_token is not None else None,
             "total_ms": (end - self.started) * 1000,
             "prompt_tokens": self.prompt_tokens, "completion_tokens": self.completion_tokens,
-            "cached_tokens": self.cached_tokens, "batch_size_max": None,
+            "cached_tokens": self.cached_tokens, "batch_size_max": self.batch_size_max,
             "finish_reason": self.finish_reason, "error_code": self.error_code, "fate": self.fate,
         }
 
@@ -187,12 +216,13 @@ class ObservedEngine:
     async def generate(self, request):
         observation = current_request.get()
         if observation is not None:
-            observation.bind(request)
+            observation.bind(request, self.engine.load())
         source = self.engine.generate(request)
         try:
             async for delta in source:
                 if observation is not None:
                     observation.observe(delta)
+                    observation.sample(self.engine.load())
                 yield delta
         except Exception as exc:
             if observation is not None:
@@ -207,11 +237,12 @@ def log_stage(generate):
     @wraps(generate)
     async def observed(self, request):
         observation = RequestObservation(request.request_id, self.info, f"engine-{id(self):x}")
-        observation.bind(request)
+        observation.bind(request, self.load())
         source = generate(self, request)
         try:
             async for delta in source:
                 observation.observe(delta)
+                observation.sample(self.load())
                 observation.finish(delta.finish_reason)
                 yield delta
         except BaseException as exc:
