@@ -95,7 +95,8 @@ class NgramEmbedding(nn.Module):
 
     def gather_sf(self) -> torch.Tensor:
         assert self.sf is not None
-        local_sf = _pack_ue8m0_to_int(self.sf)
+        # Without packed scales the loader stored FP32 1xgranularity scales: DeepEP moves them as opaque 4-byte packs.
+        local_sf = _pack_ue8m0_to_int(self.sf) if PLATFORM.profile.precision.packed_scales else self.sf
         sf = local_sf.new_empty(self.engram_group.size() * self.num_local_embeddings, local_sf.size(1))
         dist.all_gather_into_tensor(sf, local_sf, group=self.engram_group)
         return sf
@@ -170,8 +171,14 @@ class EngramRuntime:
     @staticmethod
     def allocate(embeddings: Sequence[NgramEmbedding]) -> EngramBuffer:
         reference_embedding = embeddings[0]
-        # The sf of the FP8 table packs 4/2 ue8m0 values into one int32 (CUDA) / int16 (ASC) (pack_ue8m0_to_int in gather_sf),
-        if reference_embedding.fp8_embed:
+        precision = PLATFORM.profile.precision
+        if reference_embedding.fp8_embed and not precision.packed_scales:
+            # One FP32 scale per 1xgranularity block is one DeepEP pack (gather_sf leaves it unpacked).
+            # TODO(h200): run vendor/DeepEP tests/engram/test_engram.py --use-fp8 on 8xH200 and compare Engram layer output against the BF16 reference
+            assert reference_embedding.n_embed_per_head % precision.granularity == 0
+            num_sf_packs = reference_embedding.n_embed_per_head // precision.granularity
+        elif reference_embedding.fp8_embed:
+            # The sf of the FP8 table packs 4/2 ue8m0 values into one int32 (CUDA) / int16 (ASC) (pack_ue8m0_to_int in gather_sf),
             assert reference_embedding.n_embed_per_head % 32 == 0
             groups = reference_embedding.n_embed_per_head // 32
             assert groups % PLATFORM.fp8_sf_type.itemsize == 0

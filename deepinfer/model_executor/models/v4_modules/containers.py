@@ -123,7 +123,9 @@ def prepare_meta_fp8(model: nn.Module) -> None:
             continue
         if getattr(module, "use_fp8_embedding", False):
             weight = module.embedding
-            assert weight.dim() == 2 and weight.shape[1] % (4 * block) == 0
+            # Packed scales hold 4 UE8M0 groups per int32; FP32 scales hold one block each.
+            pack = 4 if PLATFORM.profile.precision.packed_scales else 1
+            assert weight.dim() == 2 and weight.shape[1] % (pack * block) == 0
             sf_shape = (weight.shape[0], weight.shape[1] // block)
         elif isinstance(module, nn.Linear) and getattr(module, "use_fp8_gemm", False):
             weight = module.weight

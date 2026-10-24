@@ -445,6 +445,8 @@ class ServerInfo(_Response):
     block_size: int
     parallel: ParallelInfo
     kv_transfer_endpoint: str | None
+    disagg: bool  # deployable cross-process PD; false until a native KV transport exists
+    disagg_reason: str  # why disagg is false
     load: LoadInfo
 
 

@@ -106,10 +106,10 @@ x-request-id: 5f0c...
  "load":{"num_running":12,"num_waiting":3,"kv_blocks_used":40211,"kv_blocks_total":98304,"per_dp_rank_running":[2,1,2,1,2,1,2,1]}}
 ```
 
-`disagg` and `disagg_reason` are JSON extension keys, pending a typed capability seam (PD-CR2).
-They currently report false for every instance: only same-process host loopback exists, and
-DeepInfer refuses non-unified startup. A deployment planner must inspect this capability before
-planning PD. The frozen `InstanceClient.server_info()` conversion does not retain extension keys.
+`disagg` (boolean) and `disagg_reason` (string) are required extension fields of `ServerInfo`
+(`x-superinfer-ext`). `disagg` is false on every instance today: only same-process host loopback
+exists, and DeepInfer refuses non-unified startup. A deployment planner must inspect this capability
+before planning PD. The frozen `InstanceClient.server_info()` conversion does not retain them.
 
 ## 3. `GET /v1/models`
 
@@ -120,6 +120,12 @@ planning PD. The frozen `InstanceClient.server_info()` conversion does not retai
 `max_model_len` is an extension.
 
 ## 4. `POST /v1/chat/completions`
+
+Status codes, identical for §4–§6 and in the served `/openapi.json`: 200 is JSON (the response
+model) or, when `stream` is true, `text/event-stream` of chunk events; 400 `invalid_request_error`
+for every validation failure (never 422); 500 `server_error` when the engine fails before the
+response starts (once SSE headers are sent, a failure ends the stream instead); 501 `not_implemented_error`; 503 `unavailable_error` when
+the engine is not ready. All error bodies are `ErrorResponse`.
 
 ### Supported fields
 

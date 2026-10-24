@@ -1,9 +1,12 @@
+import ctypes
 import json
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
+from superinfer.disagg.transfer import KVLayout, LoopbackTransfer, TransferState
 from superinfer.engine import deepinfer_adapter as adapter
 from superinfer.engine.types import EngineRole, ParallelLayout
 from superinfer.models import registry
@@ -181,6 +184,9 @@ def test_role_class_hooks(monkeypatch, role):
     with pytest.raises(RuntimeError, match="DeepInfer PD is unavailable"):
         engine.init_pd_split()
     seq = SimpleNamespace(request_id="r", block_table=[1, 2], state_id=3, num_cached_tokens=8, last_output_token=5)
+    with pytest.raises(RuntimeError, match="PD_FINGERPRINT_REQUIRED"):
+        engine._export(seq, 17)
+    engine.kv_layout = SimpleNamespace(fingerprint="v1:probe:fp16:8")
     export = engine._export(seq, 17)
     target = engine._import(seq, 17)
     assert export.room == target.room == 17 and export.block_ids == target.block_ids == (1, 2)
@@ -192,6 +198,29 @@ def test_role_class_hooks(monkeypatch, role):
             hook([seq], [])
     with pytest.raises(RuntimeError, match="native layout bridge"):
         engine.send_processed_prompts()
+
+
+@pytest.mark.parametrize("skew", [None, "v2:probe:fp16:8", "v1:other:fp16:8", "v1:probe:bf16:8"])
+def test_native_export_carries_registered_layout_fingerprint(monkeypatch, skew):
+    """E10: the dormant native descriptor must pass publish()'s fingerprint check; skew is refused."""
+    monkeypatch.setattr(adapter, "import_module", lambda name: SimpleNamespace(LLMEngine=type("Native", (), {})))
+    backend = LoopbackTransfer()
+    arena = ctypes.create_string_buffer(8 * 3 + 8 * 4)
+    layout = KVLayout(8, 3, 8, 4, (ctypes.addressof(arena),), "v1:probe:fp16:8")  # fake native layout
+    backend.register(layout)
+    engine = adapter.engine_class_for_role(EngineRole.PREFILL, backend)()
+    engine.kv_layout = layout if skew is None else replace(layout, fingerprint=skew)
+    seq = SimpleNamespace(request_id="r", block_table=[1, 2], state_id=3, num_cached_tokens=8, last_output_token=5)
+    export = engine._export(seq, 17)
+    assert export.fingerprint == engine.kv_layout.fingerprint
+    if skew is None:
+        backend.publish(export)
+        assert backend.poll(17) == TransferState.PENDING
+    else:
+        with pytest.raises(ValueError, match="PD_FINGERPRINT_MISMATCH"):
+            backend.publish(export)
+        assert backend.poll(17) == TransferState.FAILED
+    backend.release(17)
 
 
 @pytest.mark.parametrize(
