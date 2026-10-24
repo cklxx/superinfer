@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from deepinfer.platform import MissingCapability, build_profile, resolve_precision_profile
+
+@pytest.fixture(autouse=True)
+def runtime_dependencies():
+    global MissingCapability, build_profile, resolve_precision_profile
+    from deepinfer.platform import MissingCapability, build_profile, resolve_precision_profile
 
 
 FIXTURE = Path(__file__).parents[1] / "sm90/fixtures/checkpoint.json"

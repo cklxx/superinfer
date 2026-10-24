@@ -6,22 +6,27 @@ from pathlib import Path
 
 import pytest
 
-from deepinfer.platform import (
-    NATIVE_FAMILY,
-    CacheFormat,
-    KernelOption,
-    MissingCapability,
-    Platform,
-    PlatformEnum,
-    PlatformFacts,
-    build_profile,
-    load_kernel_table,
-    platform_facts,
-    resolve_cache,
-    resolve_kernels,
-    resolve_precision,
-    resolve_precision_profile,
-)
+
+@pytest.fixture(autouse=True)
+def runtime_dependencies():
+    global NATIVE_FAMILY, CacheFormat, KernelOption, MissingCapability, Platform, PlatformEnum, PlatformFacts
+    global build_profile, load_kernel_table, platform_facts, resolve_cache, resolve_kernels, resolve_precision, resolve_precision_profile
+    from deepinfer.platform import (
+        NATIVE_FAMILY,
+        CacheFormat,
+        KernelOption,
+        MissingCapability,
+        Platform,
+        PlatformEnum,
+        PlatformFacts,
+        build_profile,
+        load_kernel_table,
+        platform_facts,
+        resolve_cache,
+        resolve_kernels,
+        resolve_precision,
+        resolve_precision_profile,
+    )
 
 
 ROOT = Path(__file__).parents[3]
@@ -265,10 +270,10 @@ def test_profile_parts_are_frozen_hashable_values():
     assert KernelOption("kernel", None, ()) == KernelOption("kernel", None, ())
 
 
-@pytest.mark.parametrize("enum,architecture", [(PlatformEnum.GPU, "sm100"), (PlatformEnum.NPU, "ascend")])
+@pytest.mark.parametrize("enum,architecture", [("GPU", "sm100"), ("NPU", "ascend")])
 def test_base_platform_profile_is_cached(enum, architecture):
     platform = Platform()
-    platform.enum = enum
+    platform.enum = PlatformEnum[enum]
     assert platform.profile == build_profile(architecture)
     assert platform.profile is platform.profile
 
