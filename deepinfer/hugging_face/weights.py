@@ -13,7 +13,8 @@ Coverage has three channels (all of them in `load_covered_params`):
 HF's `.scale` is packed ue8m0 (F8_E8M0); here it is restored to fp32 and attached to `param.sf`, and finally a local helper calls
 the native `tile_kernels.quant.batched_transpose_weight_sf` to generate `ue8m0_sf` (ue8m0 is an integer power of two, so the
 restore/pack is lossless). Expert sf is copied directly as packed bytes; Engram table sf is restored to fp32 and packed by the
-runtime `gather_sf()`; neither of the two goes through the generic FP8 scale conversion.
+runtime `gather_sf()` (without packed scales the table is requantized to FP32 1x`granularity` blocks instead); neither of the
+two goes through the generic FP8 scale conversion.
 """
 
 from __future__ import annotations
@@ -227,6 +228,16 @@ def quantize_sm90_weight(value: torch.Tensor, block: tuple[int, int] = (128, 128
     return (value.float() / expanded).clamp(-448, 448).to(torch.float8_e4m3fn), sf
 
 
+def requantize_engram_rows(weight: torch.Tensor, scale: torch.Tensor, granularity: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Re-block E4M3 Engram rows from HF per-row UE8M0/32 scales to FP32 1x`granularity` scales.
+
+    Groups that share the block's exponent round-trip exactly; smaller groups only lose bits below the
+    E4M3 subnormal step of the new block scale.
+    """
+    value = dequantize_checkpoint_weight(weight, scale, fp4=False, block=(1, 32))
+    return quantize_sm90_weight(value, (1, granularity))
+
+
 def _shard_of(index: dict[str, str], name: str) -> str:
     """Return the indexed shard for a tensor name, with optional `model.` prefix."""
     return index[resolve_hf_name(name, index)]
@@ -433,7 +444,9 @@ def _load_engram_tables(
 ) -> dict[str, int]:
     """Read this rank's rows from the HF global Engram table in chunks, starting at `row_start`.
 
-    Weights keep their FP8 bytes, F8_E8M0 scales are restored losslessly to FP32, and the runtime `gather_sf()` packs them afterwards.
+    With packed scales, weights keep their FP8 bytes, F8_E8M0 scales are restored losslessly to FP32, and the runtime
+    `gather_sf()` packs them afterwards. Otherwise each chunk is requantized to FP32 1x`granularity` scales
+    (`requantize_engram_rows`), which the runtime gathers unpacked.
     Alignment rows beyond the vocabulary range keep zero weights and unit scale.
     """
     from safetensors import safe_open
@@ -441,6 +454,7 @@ def _load_engram_tables(
     index = coverage.weight_map
     tables_loaded = rows_loaded = 0
     row_chunk_bytes = 1 << 28
+    precision = PLATFORM.profile.precision
 
     for model_name, weight_name in sorted(coverage.engram_tables.items()):
         param = params.get(model_name)
@@ -464,11 +478,19 @@ def _load_engram_tables(
 
             valid_rows = min(param.data.shape[0], int(table_shape[0]) - row_start)
             assert valid_rows > 0, f"{model_name}: row_start {row_start} exceeds the {table_shape[0]} rows of the HF table"
-            rows_per_chunk = max(1, row_chunk_bytes // int(table_shape[1]))
+            # Conversion stages FP32 values, so budget its chunks in FP32 bytes.
+            row_bytes = int(table_shape[1]) * (1 if precision.packed_scales else 4)
+            rows_per_chunk = max(1, row_chunk_bytes // row_bytes)
             for start in range(0, valid_rows, rows_per_chunk):
                 stop = min(start + rows_per_chunk, valid_rows)
                 source = row_start + start
                 weight = weight_view[source : source + (stop - start)]
+                if not precision.packed_scales:
+                    scale = scale_view[source : source + (stop - start)].to(device=param.sf.device)
+                    weight, sf = requantize_engram_rows(weight.to(device=param.sf.device), scale, precision.granularity)
+                    param.data[start:stop].copy_(weight)
+                    param.sf.data[start:stop].copy_(sf)
+                    continue
                 param.data[start:stop].copy_(weight)
                 # Transfer compact E8M0 bytes, then decode on the scale's device.
                 # Keep the global table slice itself on CPU to bound staging.

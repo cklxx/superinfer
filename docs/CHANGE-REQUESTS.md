@@ -41,3 +41,5 @@
   `EngineLoad`) carries no per-request scheduler-admission or KV-transfer start/end timestamps;
   a seam change (e.g. optional `scheduled_time` / `handoff_ms` on the first `TokenDelta`) is
   needed to split `prefill_ms` and fill `handoff_ms`. No seam was changed.
+* BOOT-ENG: `deepinfer/model_executor/models/v4_modules/engram.py` `gather_sf` / `EngramRuntime.allocate` gather FP32 1x`granularity` Engram scales unpacked with `num_sf_packs = n_embed_per_head // granularity` when `precision.packed_scales` is false — profile-gated, SM100 unchanged.
+* BOOT-ENG: `deepinfer/model_executor/models/v4_modules/containers.py` `prepare_meta_fp8` Engram width assertion uses `4 * block` only with packed scales and `block` (= granularity) otherwise — profile-gated, SM100 unchanged.

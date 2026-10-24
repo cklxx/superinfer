@@ -270,13 +270,12 @@ def resolve_precision(
             )
     text = checkpoint.get("text_config", {})
     if precision.dequant_on_load:
-        if text.get("engram_layer_ids"):
-            raise MissingCapability(prefix + "SM90 Engram weight conversion is unsupported; use an Engram-free checkpoint or SM100")
         if text.get("index_head_dim", 128) != 128:
             raise MissingCapability(prefix + "SM90 non-MX indexer requires index_head_dim=128; export that layout or use SM100")
         if text.get("index_n_heads", 32) not in (32, 64):
             raise MissingCapability(prefix + "SM90 DeepGEMM indexer requires index_n_heads=32 or 64; use an aligned checkpoint or SM100")
-        for key in ("hidden_size", "moe_intermediate_size", "o_lora_rank"):
+        # Engram tables are requantized at load to per-row FP32 scales over granularity-wide blocks.
+        for key in ("hidden_size", "moe_intermediate_size", "o_lora_rank", "engram_head_dim"):
             if key in text and text[key] % 128:
                 raise MissingCapability(prefix + f"SM90 requires {key} divisible by 128 for FP8 scales; export aligned dimensions or use SM100")
     return replace(
