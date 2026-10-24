@@ -176,7 +176,7 @@ class Platform:
     gemm_sf_type                                      # fp8_sf_type if profile.precision.packed_scales else torch.float32
 ```
 
-`KernelTable` is an internal frozen dataclass: `capabilities`, `platforms`, and `families`
+`KernelTable` is an internal frozen dataclass: `capabilities`, `platforms` (name → `PlatformFacts`), and `families`
 (each family has `utilities` and `roles`; each role has `facts` and `options`). Readers outside
 platform.py use only the functions above. `resolve_precision` and `resolve_cache` accept only
 `NATIVE_FAMILY`. Port families get a `ValueError` saying their precision is owned by their port
@@ -210,8 +210,8 @@ def docs_sections(path: Path = TABLE_PATH) -> dict[str, dict[str, str]]
 | 1 | ORT-B | `[[probe]]` + `[docs.*]` + GLM/Kimi roles in the table; probe and renderer read it; 3 drift tests; row 57 | probe output unchanged except the one added row |
 | 2 | ORT-C | 13 consumers + `h200.py` on `profile.*`; delete `PrecisionProfile`, `resolve_precision_profile`, `precision_profile`, the parity test; rewrite `tests/server/sm90` injection with unchanged expected values | the parity test from step 1 is green on the commit before the deletion |
 
-The transition is allowed to keep `PrecisionProfile` beside the new types between step 1 and step 2.
-After step 2 the old names do not exist (`grep -rn "precision_profile\|PrecisionProfile" deepinfer superinfer tests` is empty).
+Done (merges of `ort-a`, `ort-b`, `ort-c`). `PrecisionProfile` coexisted with the new types only between step 1 and
+step 2. The old names no longer exist: `grep -rn "precision_profile\|PrecisionProfile" deepinfer superinfer tests` is empty.
 
 ## 6. Proof obligations
 
