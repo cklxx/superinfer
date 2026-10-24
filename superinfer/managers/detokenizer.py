@@ -1,42 +1,70 @@
-"""Per-request incremental detokenization and stop-string matching.
-
-DeepInfer emits one `RequestOutput` per token (or per accepted speculative token), so text is rebuilt
-here, incrementally, in the HTTP process. Unlike SGLang there is no separate detokenizer process:
-the engine workers already run in their own processes, and the per-token work left here is a dict
-lookup plus a UTF-8 boundary check.
-"""
-
+"""Per-request UTF-8 decoding and stop-string holdback."""
 from __future__ import annotations
+
+import codecs
 
 from superinfer.models.tokenizer import Tokenizer
 
 
 class IncrementalDetokenizer:
-    """Turns a growing token sequence into text deltas without ever splitting a UTF-8 code point."""
+    """Turns token bytes into text without splitting a UTF-8 code point."""
 
     def __init__(self, tokenizer: Tokenizer, skip_special_tokens: bool) -> None:
-        raise NotImplementedError("group B")
+        self._tokenizer = tokenizer
+        self._skip_special_tokens = skip_special_tokens
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        self._finished = False
 
     def feed(self, token_ids: tuple[int, ...]) -> str:
         """Append tokens; return the newly completed text (possibly empty)."""
-        raise NotImplementedError("group B")
+        if self._finished:
+            raise ValueError("detokenizer is finished")
+        data = bytearray()
+        for token_id in token_ids:
+            if self._skip_special_tokens and not self._tokenizer.decode([token_id], skip_special_tokens=True):
+                continue
+            data.extend(self._tokenizer.token_to_bytes(token_id))
+        return self._decoder.decode(bytes(data), final=False)
 
     def finish(self) -> str:
-        """Flush any trailing incomplete bytes (decoded with U+FFFD replacement)."""
-        raise NotImplementedError("group B")
+        """Flush trailing incomplete bytes with U+FFFD replacement, once."""
+        if self._finished:
+            return ""
+        self._finished = True
+        return self._decoder.decode(b"", final=True)
+
+
+def _prefix_suffix_length(text: str, markers: tuple[str, ...]) -> int:
+    return max((n for marker in markers for n in range(1, min(len(text), len(marker) - 1) + 1)
+                if text.endswith(marker[:n])), default=0)
 
 
 class StopStringMatcher:
-    """Holds back the longest suffix that is a prefix of some stop string, so a stop string split
-    across deltas is never partially emitted."""
+    """Retain suffixes that might complete a stop string in the next delta."""
 
     def __init__(self, stop: tuple[str, ...]) -> None:
-        raise NotImplementedError("group B")
+        self._stop = tuple(dict.fromkeys(stop))
+        self._pending = ""
+        self._matched = False
 
     def feed(self, text: str) -> tuple[str, bool]:
-        """Return (text safe to emit, matched). After a match the emitted text excludes the stop string."""
-        raise NotImplementedError("group B")
+        """Return safe text and whether a stop matched; discard everything after it."""
+        if self._matched:
+            return "", True
+        self._pending += text
+        positions = [(self._pending.find(s) + len(s), self._pending.find(s))
+                     for s in self._stop if s in self._pending]
+        if positions:
+            safe = self._pending[:min(positions)[1]]
+            self._pending = ""
+            self._matched = True
+            return safe, True
+        held = _prefix_suffix_length(self._pending, self._stop)
+        end = len(self._pending) - held
+        safe, self._pending = self._pending[:end], self._pending[end:]
+        return safe, False
 
     def finish(self) -> str:
-        """Release held-back text at end of generation."""
-        raise NotImplementedError("group B")
+        """Release held text unless a stop already matched."""
+        safe, self._pending = self._pending, ""
+        return safe
