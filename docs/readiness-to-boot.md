@@ -225,4 +225,5 @@ spending. GO does not claim:
 - the H200 memory, latency or quality numbers;
 - GLM-5.3 or Kimi-K3 serving.
 
-VERDICT: GO — 8×H200 boot approved, 6 checks green, 0 NO-GO rows.
+<!-- The owner ruled that kernels must be good before renting any GPU. The service half below is green; the kernel half is tracked in docs/boot-gate-kernel.md (K1-K7). -->
+VERDICT: NO-GO — kernel gate K1–K6 open (docs/boot-gate-kernel.md); service gate 6/6 green.
