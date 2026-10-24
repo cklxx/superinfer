@@ -20,7 +20,22 @@ rows superinfer must load, each with exactly one fallback.
 - `TODO(research)`: not settled from a primary source in round 1. It is settled on an H200 by
   `python -m superinfer.kernels.probe` plus the test named in T-G2.
 
-Nothing in this table was run on SM90 in round 1. The machine is an RTX 4070 Ti SUPER (SM89).
+Nothing in this table was run on SM90 in round 1. The host has an RTX 4070 Ti SUPER (SM89),
+but this worktree's Python 3.12 server environment has no CUDA torch; the CPU probe reports
+`no_device` for all 56 rows. No packages, CUDA extensions or vendor pins were changed for H200.
+
+The probe is an **availability check**, not a correctness or performance benchmark. `ok` means
+an entry point (or aggregate module) imports and SM90 is on its conservative source-backed
+allowlist. It does not validate dtype, shape, KV layout, the active vendor pin, or JIT compilation.
+`unsupported_arch` also covers imported paths whose architecture support remains unverified,
+with that reason in `detail`. FP8/FP4 mixed entry names conservatively require SM100 for their
+FP4 mode; a separately documented FP8 fallback is not evidence that FP4 works. Custom-op
+checks require the relevant vLLM extensions to have registered their operators. Aggregate
+`deepinfer.tilelang_ops` checks TileLang availability only, never imports DeepInfer outside the
+adapter, and remains unverified even when TileLang imports. Missing/broken imports or symbols
+are `not_built`. Without a device, no kernel packages are imported.
+
+The MPK row uses the engine name `mpk` as its `model_family`: no target model is claimed.
 
 ## DeepSeek-V4.1-Flash (`deepseek_v4_1`)
 
@@ -34,12 +49,12 @@ DeepInfer's release targets SM100. What it calls, and what H200 does about each 
 | `deep_gemm.fp8_fp4_gemm_nt` | `deepseek-ai/DeepGEMM` (vendor/DeepGEMM); `deepinfer/model_executor/layers/linear.py` | dense linear, FP8 activations × FP8/FP4 weights; DeepInfer uses FP8 block size 32 (MXFP8, UE8M0 scales) | FP8×FP8: `native` (`sm90_fp8_gemm_1d1d/1d2d`), but SM90 wants FP32 scales with 128-blocks, not UE8M0/32 (facts-h200 §2). FP4: none on SM90. Whether the MXFP8/32 checkpoint maps onto the SM90 kernel without requantizing is `TODO(research)` | requantize weights to FP8 128×128 with FP32 scales at load time; the cost is `TODO(research)` |
 | `deep_gemm.m_grouped_fp8_fp4_gemm_nt_contiguous` | same; DeepInfer MoE path | grouped routed-expert GEMM; experts are MXFP4 when the checkpoint has `expert_dtype == "fp4"` (`deepinfer/hugging_face/config.py:264`) | `none` for FP4: every DeepGEMM FP4 kernel is under `sm100_*` (research-kimi-k3 E3) | dequantize to FP8 at load, then `m_grouped_fp8_gemm_nt_contiguous` (`native`, research-glm53 #26), or a Marlin W4A16 MoE (Kimi row `E3` source) (decision D-18) |
 | `deep_gemm.fp8_fp4_mega_moe` | same; DeepInfer MoE path | fused dispatch + grouped GEMM + activation + combine megakernel | `SM100-only` (`sm100_fp8_fp4_mega_moe.hpp` only; research-kimi-k3 §5) | DeepEP dispatch/combine + the grouped GEMM row above |
-| `deep_gemm.bf16_mega_moe` | same | BF16 variant of the megakernel | `SM100-only` (`sm100_bf16_mega_moe.hpp` only) | DeepEP + `m_grouped_bf16_gemm_nt_contiguous`; its SM90 status is `TODO(research)` |
+| `deep_gemm.bf16_mega_moe` | same | BF16 variant of the megakernel | `SM100-only` (`sm100_bf16_mega_moe.hpp` only) | DeepEP + per-expert `bf16_gemm_nt` loop (`sm90_bf16_gemm`, research-kimi-k3 E3/§5); grouped BF16 support remains unresolved in its own row |
 | `deep_gemm.bf16_mega_gate` | same | fused router gate | `SM100-only` (`sm100_bf16_mega_gate.hpp` only) | `deep_gemm.bf16_gemm_nt` + top-k; `TODO(research)` which top-k kernel |
 | `deep_gemm.mega_mhc` | same | fused mHC (hyper-connection) mixing | `SM100-only` (`sm100_mega_mhc.hpp`; SM90 has only `sm90_tf32_hc_prenorm_gemm`) | `tile_kernels.mhc.*` (row below) |
-| `deep_gemm.fp8_fp4_sparse_mqa_logits` | same; DeepInfer indexer | indexer logits over selected KV blocks, FP4 indexer QK (`deepseek.py:460`) | `TODO(research)`: SM90 lists only `sm90_mqa_logits`, while sparse logits are under `sm100_*`. No FP4 on SM90 | `TODO(research)`: FP8 indexer via `sm90_mqa_logits`, or vLLM's Triton indexer (`vllm/model_executor/layers/sparse_attn_indexer.py`) |
-| `deep_gemm.fp8_fp4_paged_mqa_logits` | same | paged indexer logits (decode) | `TODO(research)`; FP4 is not on SM90 | as above |
-| `deep_gemm.fp8_fp4_paged_sparse_mqa_logits` | same | paged sparse indexer logits | `TODO(research)` | as above |
+| `deep_gemm.fp8_fp4_sparse_mqa_logits` | same; DeepInfer indexer | indexer logits over selected KV blocks, FP4 indexer QK (`deepseek.py:460`) | `SM100-only` for native FP4 (research-kimi-k3 E3/§3/§5: no FP4 on SM90, sparse logits under `sm100_*`); FP8 sparse-layout adaptation remains `TODO(research)` | vLLM Triton indexer (`vllm/model_executor/layers/sparse_attn_indexer.py`, research-glm53 #17); conversion of DeepSeek's FP4 QK/layout is `TODO(research)` |
+| `deep_gemm.fp8_fp4_paged_mqa_logits` | same | paged indexer logits (decode) | `SM100-only` for native FP4 (research-kimi-k3 §3); the separate FP8 `fp8_paged_mqa_logits` path is `native` on Hopper (research-glm53 #17), not an FP4 drop-in | Triton indexer as above; DeepSeek FP4 conversion remains `TODO(research)` |
+| `deep_gemm.fp8_fp4_paged_sparse_mqa_logits` | same | paged sparse indexer logits | `SM100-only` for native FP4 (research-kimi-k3 §3/§5); a compatible FP8 paged-sparse wrapper is `TODO(research)` | Triton indexer as above; DeepSeek FP4 conversion remains `TODO(research)` |
 | `deep_gemm.fp8_fp4_mqa_logits` | same | dense indexer logits (prefill) | FP8 path `native` (`sm90_mqa_logits`); FP4 none | FP8 indexer QK |
 | `deep_gemm.bf16_gemm_nt` | same | BF16 dense GEMM | `native` (`sm90_bf16_gemm`) | none |
 | `deep_gemm.m_grouped_bf16_gemm_nt_contiguous` | same | BF16 grouped GEMM | `TODO(research)` (no grouped variant named in the SM90 list) | per-expert `bf16_gemm_nt` loop |
@@ -119,3 +134,49 @@ context cap). Whether superinfer's prefix reuse is safe for Kimi-K3 on SM90 is `
 | Probe key | Source repo + path | Computes | SM90 status | Fallback on SM90 |
 |---|---|---|---|---|
 | `mirage.persistent_kernel` | `mirage-project/mirage` branch `mpk` | whole-model decode step compiled into one persistent megakernel | `TODO(research)`: SM90 coverage and the set of supported architectures are unread (decision D-13) | `--engine deepinfer` |
+
+
+D-13 limits this round to the frozen Engine contract using an injected deterministic device
+backend. `MPKEngine` implements lifecycle, streams, abort, iterator-close cleanup, context limits,
+and UNIFIED-only validation; its private backend boundary has cancellable submit/step/release
+operations. It has no prefix retention or exposed block allocator (`flush_cache() == 0`, block
+counts 0, token-granular `block_size=1`). `_build_mpk` constructs the runtime and uses the existing
+registry/tokenizer seams; these other groups' stubs remain untouched. It uses one device and a
+batch limit of 1. Remote HF ids require explicit family/context unless local `config.json` supplies
+them. The default device factory fails clearly until a verified Mirage adapter is installed in
+code; there is no automatic fake backend and no guessed upstream loader API.
+
+CPU conformance command: `.venv/bin/pytest -q tests/server/kernels/test_mpk.py`. The tests cover
+all six items of `docs/internal-api.md` §2 with a deterministic allocation-tracking backend. No
+Mirage/CUDA/model is needed. The shared T-A1 helper is absent in this frozen worktree, so the
+owned test's `check_engine` implements those six checks locally. Real-model serving and the
+MPK-vs-DeepInfer latency comparison remain unmeasured.
+
+## Research settlement ledger (group G, CPU round)
+
+The source comparison used `sed -n '68,113p' docs/research/research-glm53.md` and
+`cat docs/research/research-kimi-k3.md`; these are source-backed conclusions, not H200 results.
+The reports settle the native FP4 restriction in the three sparse/paged indexer status cells
+above (Kimi E3/§3/§5), identify the separate Hopper FP8 paged indexer and Triton alternative
+(GLM #17), and provide a known BF16 per-expert fallback (Kimi §5). The presence of an SM90
+FP8 API does not prove it accepts the DeepSeek FP4 checkpoint or its sparse layout.
+
+Every remaining marked question needs evidence absent from the two reports:
+
+| Remaining `TODO(research)` subject | Why still marked / needed evidence |
+|---|---|
+| DeepSeek MXFP8/32 mapping and load-time conversion cost | Neither report maps this checkpoint to FP32/128 scales or measures conversion; inspect/requantize and benchmark on H200 (D-18). |
+| BF16 mega-gate top-k choice | GLM #28 and Kimi E1 describe their own routers; they do not establish DeepSeek gate semantics or a compatible replacement. |
+| DeepSeek FP4 indexer conversion and sparse/paged wrapper compatibility | GLM #17 establishes an FP8 path, not conversion/layout parity for DeepSeek FP4; compare logits and selected indices on H200. |
+| Grouped BF16 GEMM and `fp8_einsum` wrapper | The Kimi §5 SM90 file list is not a public-wrapper mapping; inspect/build and compare against BF16 reference. |
+| DeepSelect, tile-kernels quant/mHC/Engram, in-tree TileLang ops | Neither inventory validates these packages/pins/kernel gates; import/build and run per-kernel references on H200. |
+| DeepSeek FlashMLA KV formats | No report establishes compatibility at the untouched DeepInfer pin (D-14/D-15); run the relevant KV-format tests. |
+| GLM TileLang mHC | Explicitly unverified in GLM §7.6; generate/run SM90 code and compare Triton/torch. |
+| Kimi dense MLA at DeepInfer's FlashMLA pin | Kimi M3/M4 proves the vLLM Hopper path, but §5 did not inspect that vendor pin. |
+| Kimi prefix reuse | Kimi §3 disables prefix caching on Hopper; it does not prove reusable state checkpoints (D-3/D-11). |
+| Mirage model/SM90 coverage | Neither report inventories Mirage MPK. D-13's CPU contract proof does not establish GPU support or latency. |
+
+H200 follow-up: `.venv/bin/python -m superinfer.kernels.probe` followed by actual per-kernel
+numerical tests. Import results alone cannot settle the questions above. T-G2's requirement that
+DeepSeek has no `not_built` rows and T-G3's original real-model latency work remain H200 work;
+only the revised D-13 CPU contract scope is completed here.
