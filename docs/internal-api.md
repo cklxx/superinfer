@@ -301,8 +301,14 @@ def spec_for(family: ModelFamily) -> ModelSpec            # implemented
 def resolve_family(hf_config: dict) -> ModelSpec          [E]
 ```
 
-`engine_architecture` names the class in `deepinfer/model_executor/models/` that runs the family.
-It is `None` for GLM-5.3 and Kimi-K3 until group E ports them (decision D-2). `DeepInferEngine.start`
+`engine_architecture` names the class resolved by DeepInfer's worker-local model registry.
+Owner D-2 allows ports in `superinfer/models/ports/`, imported at runtime only by the engine
+worker. `ports.worker.register_models(runtime_factory)` extends that registry in memory; it
+never changes files under `deepinfer/`. The deepinfer-import allowlist includes that directory,
+while the ban on module-level heavy imports remains (see `docs/CHANGE-REQUESTS.md`). CPU tests
+may inspect the pure topology plans without loading a GPU stack. The runtime factory must own
+the family checkpoint, kernels, metadata and cache integration; topology alone is not serving.
+It is `None` for GLM-5.3 and Kimi-K3 until their ports run (decision D-2). `DeepInferEngine.start`
 must fail fast with a `ValueError` when it is `None`.
 
 ## 7. Balancing and prefix index: `superinfer/balance/`, `superinfer/cache/` (group D)

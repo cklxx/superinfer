@@ -1,5 +1,3 @@
-# Change requests
-
 D-CR1 — `GenerateChunk.usage` / `TokenDelta.cached_tokens`: the frozen native SSE contract sends
 usage only on the terminal chunk, while the Engine seam requires `cached_tokens` on the first delta.
 A streaming router cannot translate a nonzero cache hit accurately without buffering the whole
@@ -20,3 +18,21 @@ payload. Frozen signatures are unchanged.
 - **C-2 — PD device layout and first-token metadata (C/F/D, owner approval required):** `engine_class_for_role(role, kv_transfer)` cannot safely implement real PD with the current Python bindings and frozen `KVTransferBackend`: sequence block tables are unavailable (C-1), no registered `KVLayout` is exposed for each CP worker's device pools, and `pull()`/`poll()` do not return the prefill `KVExport` descriptor/first sampled token needed for decode's first delta. Loopback is documented as same-process, while the adapter spawns separate DP processes. Request an owner-approved device-layout/retention bridge plus a process-safe loopback metadata exchange (for example, a reviewed `describe(room) -> KVExport` backend addition); any backend seam change requires F and consuming-group sign-off with code/docs/tests together. The adapter refuses PD before loading weights; role subclasses expose the hooks and descriptor conversions but do not claim functioning transfer.
 
 - **C-3 — import-guard traversal defect (A; test-only request):** `tests/server/test_engine_seam.py::test_no_module_level_heavy_imports` says function-local imports are allowed, but walks every descendant of each top-level function, rejecting lazy imports too. Request that A skip function bodies when checking module-level imports, while keeping the adapter-only import guard. C works around this with function-local `import_module()` calls; importing any superinfer module still loads no torch/DeepInfer. No A-owned test was changed.
+
+* **E / D-2, approved by owner in the group-E brief:** Extend the deepinfer-import allowlist
+  in `tests/server/test_engine_seam.py` from `superinfer/engine/deepinfer_adapter.py` to also
+  permit `superinfer/models/ports/`. No module-level heavy imports are permitted, and runtime
+  port registration is restricted to the spawned worker. This lets the C adapter register E's
+  models in memory without editing `deepinfer/` or its model registry file. Affected owners and
+  consumers: A (import guard), C (worker registration), E (ports). The approval is D-2 itself;
+  the import guard and `docs/internal-api.md` are updated together with the port code.
+  The same change corrects the guard's AST traversal: it previously descended into function
+  bodies and rejected the lazy worker imports that its own docstring and D-2 require. Module,
+  class and conditional import bodies remain checked; a regression test covers each case.
+
+* **E / C integration, pending H200:** `deepinfer.hugging_face.config.load_model_config` rejects
+  every model_type except `deepseek_v41` and builds V4.1-specific config/metadata/cache layouts.
+  Port registration alone cannot run GLM/Kimi. C must supply family config/metadata/cache and
+  a checkpoint/kernel runtime factory from the worker side, cooperating with G; no changes to
+  frozen Engine signatures or `deepinfer/` are proposed. Keep both new families'
+  `engine_architecture=None` until this path and the numerical/serving checks work.
