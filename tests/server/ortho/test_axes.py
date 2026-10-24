@@ -118,13 +118,20 @@ def test_no_precision_option_fails_at_construction(tmp_path):
         build_profile("sm90", table=table)
 
 
-@pytest.mark.parametrize("engram,expert_dtype", [(True, None), (False, "fp4")])
-def test_missing_fp4_capability_is_named(engram, expert_dtype):
+@pytest.mark.parametrize("engram", [True, False])
+def test_missing_fp4_capability_is_named(engram):
     hf = checkpoint()
     if engram:
         hf["text_config"]["engram_layer_ids"] = [0]
     with pytest.raises(MissingCapability, match="^sm90 lacks capability 'fp4_mma': "):
-        build_profile("sm90", checkpoint=hf, expert_dtype=expert_dtype)
+        build_profile("sm90", checkpoint=hf, expert_dtype="fp4")
+
+
+def test_sm90_engram_is_a_precision_conversion_not_a_refusal():
+    hf = checkpoint()
+    hf["text_config"]["engram_layer_ids"] = [0]
+    precision = build_profile("sm90", checkpoint=hf).precision
+    assert (precision.packed_scales, precision.granularity) == (False, 128)
 
 
 def test_capabilities_are_closed_and_named():

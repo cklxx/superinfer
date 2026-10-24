@@ -85,7 +85,7 @@ def test_checkpoint_refusal_is_actionable(key, value):
 @pytest.mark.parametrize(
     "key,value,message",
     [
-        ("engram_layer_ids", [0], "Engram-free"),
+        ("engram_head_dim", 96, "engram_head_dim divisible by 128"),
         ("index_head_dim", 64, "index_head_dim=128"),
         ("index_n_heads", 16, "index_n_heads=32 or 64"),
         ("hidden_size", 96, "divisible by 128"),
