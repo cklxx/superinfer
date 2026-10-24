@@ -11,7 +11,6 @@ from collections.abc import Callable
 import deep_gemm
 import tile_kernels
 import torch
-from flash_mla import fused_norm_rope_attn_rope_cast
 from torch import nn
 
 from deepinfer import PLATFORM, AttrDict, envs
@@ -19,6 +18,7 @@ from deepinfer.engine.engine_type import EngineType
 from deepinfer.model_executor.input_metadata import InputMetadataV4
 from deepinfer.model_executor.layers.attention_backend import (
     decode_mla_mqa_sparse,
+    fused_norm_rope_attn_rope_cast,
     prefill_attn_varlen_sparse,
 )
 from deepinfer.model_executor.layers.linear import (
@@ -88,7 +88,7 @@ class V4AttentionBase(nn.Module):
             # disabled in dense packed-KV decoding
             ((not envs.DEEPINFER_BATCH_INVARIANT and cfg.engine_type == EngineType.PROMPT) or self.is_sparse or not self.has_packed_kv)
             and self.num_heads in (64, 128)
-            and PLATFORM.is_gpu
+            and PLATFORM.precision_profile.fused_attention
         )
         self.use_swa = self.layer_cfg.get("use_swa", True)
         assert self.use_swa or self.has_packed_kv, "use_swa=False requires packed KV attention"
@@ -123,6 +123,15 @@ class V4AttentionBase(nn.Module):
         gran = get_fp8_casting_granularity()
         wv_weight = attn_module.Wv.weight.view(self.n_wv_group, self.o_head_dim, self.wv_group_dim)
         wv_sf = attn_module.Wv.weight.sf.view(self.n_wv_group, self.o_head_dim // gran, self.wv_group_dim // gran)
+        if PLATFORM.precision_profile.convert_weights:
+            # The absorb contraction has no verified Hopper FP8-einsum dispatch.
+            # Decode its converted block scales once, then use portable BF16.
+            expanded = wv_sf.repeat_interleave(gran, 1).repeat_interleave(gran, 2)
+            self.wv_weight = nn.Parameter((wv_weight.float() * expanded).to(torch.bfloat16), requires_grad=False)
+            self.einsum_out_clamp_value = getattr(attn_module, "einsum_out_clamp_value", None)
+            self.use_fp8_einsum_output = False
+            self.out_proj = ReplicatedLinear(self.n_wv_group * self.o_head_dim, cfg.hidden_size, weight=attn_module.out_proj.weight)
+            return
         if self.use_fused_norm_rope_attn_rope_cast:
             wv_sf = wv_sf.repeat_interleave(gran, dim=1)
             if gran != 32:
@@ -148,7 +157,7 @@ class V4AttentionBase(nn.Module):
         self.wv_weight = nn.Parameter(wv_weight)
         self.wv_weight.sf = wv_sf
         self.einsum_out_clamp_value = getattr(attn_module, "einsum_out_clamp_value", None)
-        self.use_fp8_einsum_output = PLATFORM.is_gpu and gran == 32 and self.einsum_out_clamp_value is None
+        self.use_fp8_einsum_output = PLATFORM.precision_profile.fused_attention and gran == 32 and self.einsum_out_clamp_value is None
         self.out_proj = ReplicatedLinear(
             self.n_wv_group * self.o_head_dim,
             cfg.hidden_size,
@@ -191,6 +200,12 @@ class V4AttentionBase(nn.Module):
     def _wv_and_o_proj(self, context: torch.Tensor | tuple[torch.Tensor, torch.Tensor], positions: torch.Tensor) -> torch.Tensor:
         if not self.use_fused_norm_rope_attn_rope_cast:
             self.rotary_emb(positions, context[..., -self.qk_rope_head_dim :], conjugate=True)
+        if PLATFORM.precision_profile.convert_weights:
+            grouped = context.reshape(context.shape[0], self.n_wv_group, self.wv_group_dim)
+            wv = torch.einsum("bhr,hdr->bhd", grouped, self.wv_weight)
+            if self.einsum_out_clamp_value is not None:
+                wv.clamp_(min=-self.einsum_out_clamp_value, max=self.einsum_out_clamp_value)
+            return self.out_proj(wv.flatten(1, 2))
         if isinstance(context, tuple):
             context_fp8, context_sf = context
             gran = 32
@@ -199,7 +214,11 @@ class V4AttentionBase(nn.Module):
             total_q = context.shape[0]
             context_fp8, context_sf = tile_kernels.quant.per_token_cast(context.view(total_q, -1), **get_fp8_cast_params())
             context_fp8 = context_fp8.view(total_q, self.n_wv_group, self.wv_group_dim)
-            context_sf = context_sf.view(total_q, self.n_wv_group, self.wv_group_dim // gran // PLATFORM.fp8_sf_type.itemsize)
+            context_sf = context_sf.view(
+                total_q,
+                self.n_wv_group,
+                self.wv_group_dim // gran // (PLATFORM.fp8_sf_type.itemsize if PLATFORM.precision_profile.packed_gemm_scales else 1),
+            )
         wv_shape = (context_fp8.shape[0], self.n_wv_group, self.o_head_dim)
         if self.use_fp8_einsum_output:
             wv_fp8 = torch.empty(wv_shape, dtype=torch.float8_e4m3fn, device=context_fp8.device)

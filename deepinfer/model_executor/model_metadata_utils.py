@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from deepinfer import AttrDict, envs
+from deepinfer import PLATFORM, AttrDict, envs
 from deepinfer._C.engine import (  # pyright: ignore[reportMissingModuleSource]
     PrepareArgs,
     YocoPrefillTruncationMode,
@@ -62,7 +62,7 @@ class ModelMetadata:
         self.is_sparse = [getattr(c, "index_topk", 0) > 0 for c in attn_cfgs]
         self.has_packed_kv_list = [getattr(c, "n_packed_heads", 0) > 0 for c in attn_cfgs]
         self.use_swa_list = [getattr(c, "use_swa", True) for c in attn_cfgs]
-        self.indexer_use_fp4 = True
+        self.indexer_use_fp4 = PLATFORM.precision_profile.index_fp4
         self.use_fp4_sparse_kv = cfg.use_fp4_sparse_kv
         index_cfgs = [getattr(c, "attn_index", None) for c in attn_cfgs]
         self.index_attn_num_heads = [getattr(c, "index_n_heads", 0) for c in index_cfgs]

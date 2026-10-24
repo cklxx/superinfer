@@ -12,7 +12,7 @@ from typing import Any
 
 import torch
 
-from deepinfer import AttrDict
+from deepinfer import PLATFORM, AttrDict
 from deepinfer.model_executor.models import ModelRegistry
 
 # Defaults for internal fields without a direct HF config key.
@@ -250,18 +250,9 @@ def load_hf_model_config(path: str | Path) -> AttrDict:
     text = hf["text_config"]
     _assert_supported(hf)
 
-    quant = hf["quantization_config"]
-    for key, expected in {
-        "quant_method": "fp8",
-        "expert_dtype": "fp4",
-        "activation_scheme": "dynamic",
-        "weight_block_size": [32, 32],
-        "scale_fmt": "ue8m0",
-    }.items():
-        if quant[key] != expected:
-            raise ValueError(f"Unsupported HF {key}: {quant[key]!r}; expected {expected!r}")
-    fp8 = quant["quant_method"] == "fp8"
-    mxfp4 = quant["expert_dtype"] == "fp4"
+    profile = PLATFORM.resolve_checkpoint(hf)
+    fp8 = True
+    mxfp4 = profile.expert_dtype == "fp4"
 
     n_layer = text["num_hidden_layers"]
     nextn = text.get("num_nextn_predict_layers", 0)
@@ -298,11 +289,12 @@ def load_hf_model_config(path: str | Path) -> AttrDict:
         hc_sinkhorn_iters=text["hc_sinkhorn_iters"],
         n_prefill_layer=_n_prefill_layer(text),
         num_nextn_predict_layers=nextn,
+        precision_profile=profile,
         mxfp4=mxfp4,
         # Sparse KV precision is independent of expert weight precision; default to FP4.
-        use_fp4_sparse_kv=text.get("use_fp4_sparse_kv", True),
+        use_fp4_sparse_kv=False if profile.convert_weights else text.get("use_fp4_sparse_kv", True),
         fp8_attn=fp8,
-        fp8_mlp=fp8,
+        fp8_mlp=profile.expert_dtype != "bf16",
         mxfp8=fp8,
         moe=_build_moe(text),
         dflash_cfg=_build_dflash_cfg(hf),
