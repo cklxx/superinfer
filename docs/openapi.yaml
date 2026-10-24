@@ -13,7 +13,8 @@ info:
       `data: [DONE]`.
     - Fields marked `x-superinfer-ext: true` extend the OpenAI shapes; see docs/api.md.
     - Prose, examples and the PD flow are in docs/api.md. This file is checked against the server's
-      route table and request models by tests/server/test_contract.py.
+      route table and request models by tests/server/test_contract.py, and against the served
+      /openapi.json and live response bodies by tests/server/http/test_openapi_served.py.
 
 servers:
   - url: http://127.0.0.1:30000
@@ -75,6 +76,7 @@ paths:
             application/json: {schema: {$ref: "#/components/schemas/ChatCompletionResponse"}}
             text/event-stream: {schema: {$ref: "#/components/schemas/ChatCompletionChunk"}}
         "400": {$ref: "#/components/responses/BadRequest"}
+        "500": {$ref: "#/components/responses/ServerError"}
         "501": {$ref: "#/components/responses/NotImplemented"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
@@ -94,6 +96,7 @@ paths:
             application/json: {schema: {$ref: "#/components/schemas/CompletionResponse"}}
             text/event-stream: {schema: {$ref: "#/components/schemas/CompletionResponse"}}
         "400": {$ref: "#/components/responses/BadRequest"}
+        "500": {$ref: "#/components/responses/ServerError"}
         "501": {$ref: "#/components/responses/NotImplemented"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
@@ -114,6 +117,7 @@ paths:
             application/json: {schema: {$ref: "#/components/schemas/GenerateResponse"}}
             text/event-stream: {schema: {$ref: "#/components/schemas/GenerateChunk"}}
         "400": {$ref: "#/components/responses/BadRequest"}
+        "500": {$ref: "#/components/responses/ServerError"}
         "501": {$ref: "#/components/responses/NotImplemented"}
         "503": {$ref: "#/components/responses/Unavailable"}
 
@@ -162,6 +166,9 @@ components:
   responses:
     BadRequest:
       description: Validation failure or unsupported parameter.
+      content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+    ServerError:
+      description: The engine failed before the response started (`server_error`). After SSE headers are sent, a failure ends the stream instead.
       content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
     NotImplemented:
       description: Route skeleton not filled yet; `error.code` names the owning group (round 1 only).
@@ -663,7 +670,7 @@ components:
     ServerInfo:
       type: object
       additionalProperties: false
-      required: [version, engine, role, model_id, model_family, max_model_len, block_size, parallel, kv_transfer_endpoint, load]
+      required: [version, engine, role, model_id, model_family, max_model_len, block_size, parallel, kv_transfer_endpoint, disagg, disagg_reason, load]
       properties:
         version: {type: string}
         engine: {type: string, enum: [stub, deepinfer, mpk, router]}
@@ -682,6 +689,11 @@ components:
             context_parallel_size: {type: integer}
             num_nodes: {type: integer}
         kv_transfer_endpoint: {type: [string, "null"], description: Set on prefill instances.}
+        disagg:
+          type: boolean
+          x-superinfer-ext: true
+          description: Deployable cross-process prefill/decode disaggregation. Currently false on every instance.
+        disagg_reason: {type: string, x-superinfer-ext: true, description: Why `disagg` is false.}
         load:
           type: object
           additionalProperties: false

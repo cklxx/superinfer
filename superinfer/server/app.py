@@ -12,6 +12,7 @@ from dataclasses import replace
 import anyio
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from superinfer import __version__
@@ -39,6 +40,7 @@ from superinfer.server.protocol import (
     ErrorResponse,
     FlushCacheResponse,
     FunctionCall,
+    GenerateChunk,
     GenerateRequest,
     GenerateResponse,
     HealthResponse,
@@ -461,9 +463,9 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
         return JSONResponse(body.model_dump(), status_code=200 if state.status == HealthStatus.READY else 503)
 
     @app.get("/server_info", response_model=ServerInfo)
-    async def server_info() -> JSONResponse:
+    async def server_info() -> ServerInfo:
         info, load = engine.info, engine.load()
-        body = ServerInfo(
+        return ServerInfo(
             version=__version__,
             engine=info.engine,
             role=info.role.value,
@@ -478,6 +480,12 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
                 num_nodes=info.parallel.num_nodes,
             ),
             kv_transfer_endpoint=info.kv_transfer_endpoint,
+            disagg=False,
+            disagg_reason=(
+                "DeepInfer PD requires the native KV layout and first-token metadata bridge (C-2)"
+                if info.engine == "deepinfer" else
+                "Only same-process host loopback is available; cross-process KV transport is unsupported"
+            ),
             load=LoadInfo(
                 num_running=load.num_running,
                 num_waiting=load.num_waiting,
@@ -486,13 +494,6 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
                 per_dp_rank_running=list(load.per_dp_rank_running),
             ),
         )
-        # Additive JSON diagnostics only: the frozen EngineInfo/ServerInfo seams stay intact.
-        reason = (
-            "DeepInfer PD requires the native KV layout and first-token metadata bridge (C-2)"
-            if info.engine == "deepinfer" else
-            "Only same-process host loopback is available; cross-process KV transport is unsupported"
-        )
-        return JSONResponse({**body.model_dump(), "disagg": False, "disagg_reason": reason})
 
     @app.get("/v1/models", response_model=ModelList)
     async def list_models() -> ModelList:
@@ -502,17 +503,19 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
 
     # -- generation ---------------------------------------------------------------------------
 
-    @app.post("/v1/chat/completions", response_model=None)
+    @app.post("/v1/chat/completions", response_model=ChatCompletionResponse,
+              responses=_generation_responses(ChatCompletionChunk))
     async def chat_completions(body: ChatCompletionRequest, request: Request) -> Response:
         """JSON ChatCompletionResponse, or SSE of ChatCompletionChunk when body.stream."""
         return await openai_response(body, request, chat=True)
 
-    @app.post("/v1/completions", response_model=None)
+    @app.post("/v1/completions", response_model=CompletionResponse,
+              responses=_generation_responses(CompletionResponse))
     async def completions(body: CompletionRequest, request: Request) -> Response:
         """JSON CompletionResponse, or SSE of CompletionResponse chunks when body.stream."""
         return await openai_response(body, request, chat=False)
 
-    @app.post("/generate", response_model=None)
+    @app.post("/generate", response_model=GenerateResponse, responses=_generation_responses(GenerateChunk))
     async def generate(body: GenerateRequest, request: Request) -> Response:
         """Token-level native route. JSON GenerateResponse, or SSE of GenerateChunk when body.stream."""
         validate_generation(request, body.disaggregation)
@@ -546,14 +549,17 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
 
     # -- commands -----------------------------------------------------------------------------
 
-    @app.post("/requests/{request_id}/abort", response_model=AbortResponse, responses={404: {"model": ErrorResponse}})
+    @app.post("/requests/{request_id}/abort", response_model=AbortResponse, responses={
+        404: {"model": ErrorResponse, "description": "No running request with this id."},
+        501: _ERRORS[501],
+    })
     async def abort_request(request_id: str) -> AbortResponse:
         """engine.abort(request_id); 404 not_found_error when the engine does not know the id."""
         if not await engine.abort(request_id):
             return _error(404, "not_found_error", f"unknown or finished request {request_id!r}")
         return AbortResponse(request_id=request_id, aborted=True)
 
-    @app.post("/cache/flush", response_model=FlushCacheResponse)
+    @app.post("/cache/flush", response_model=FlushCacheResponse, responses={501: _ERRORS[501], 503: _ERRORS[503]})
     async def flush_cache() -> FlushCacheResponse:
         """engine.flush_cache(); 503 unavailable_error while requests are running."""
         load = engine.load()
@@ -561,7 +567,43 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
             raise _APIError(503, "unavailable_error", "cache cannot be flushed while unavailable or busy")
         return FlushCacheResponse(freed_blocks=await engine.flush_cache())
 
+    app.openapi = lambda: _openapi(app)
     return app
+
+
+_ERRORS = {
+    400: {"model": ErrorResponse, "description": "Validation failure or unsupported parameter."},
+    500: {"model": ErrorResponse, "description": "The engine failed before the response started."},
+    501: {"model": ErrorResponse, "description": "Not implemented by this engine; `error.code` names the owner."},
+    503: {"model": ErrorResponse, "description": "Engine not ready, draining, or (for /cache/flush) busy."},
+}
+_STREAM_MODELS = (ChatCompletionChunk, CompletionResponse, GenerateChunk)
+
+
+def _generation_responses(chunk) -> dict:
+    """200 is JSON (the route's response_model) or, when body.stream, SSE of `chunk` events."""
+    sse = {"text/event-stream": {"schema": {"$ref": f"#/components/schemas/{chunk.__name__}"}}}
+    return {200: {"content": sse}, **{status: _ERRORS[status] for status in (400, 500, 501, 503)}}
+
+
+def _openapi(app: FastAPI) -> dict:
+    """FastAPI's document, minus the 422 no handler returns (validation maps to 400), plus the SSE
+    chunk schemas that only the text/event-stream entries reference."""
+    if app.openapi_schema is None:
+        schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
+        for operations in schema["paths"].values():
+            for operation in operations.values():
+                operation["responses"].pop("422", None)
+        components = schema["components"]["schemas"]
+        for name in ("HTTPValidationError", "ValidationError"):
+            components.pop(name, None)
+        for model in _STREAM_MODELS:
+            chunk = model.model_json_schema(ref_template="#/components/schemas/{model}", mode="serialization")
+            for name, definition in chunk.pop("$defs", {}).items():
+                components.setdefault(name, definition)
+            components.setdefault(model.__name__, chunk)
+        app.openapi_schema = schema
+    return app.openapi_schema
 
 
 def _error(status: int, type_: str, message: str, code: str | None = None) -> JSONResponse:
