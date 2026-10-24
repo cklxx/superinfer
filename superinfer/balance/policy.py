@@ -1,12 +1,4 @@
-"""Load-balancing policies. Two levels, matching doc/inference_deployment_qa.md "Data-parallel load balancing":
-
-* `DPRankPolicy` picks a DP rank inside one DeepInfer instance (used by DeepInferEngine).
-* `InstancePolicy` picks an instance among replicas (used by RouterEngine), separately for prefill
-  and decode pools.
-
-Both are pure functions of the request and a load snapshot, so they are unit-testable without engines.
-"""
-
+"""Deterministic rank and instance policies over engine load snapshots."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -20,8 +12,8 @@ from superinfer.engine.types import EngineLoad, EngineRequest
 class RankLoad:
     dp_rank: int
     num_running: int
-    num_waiting_tokens: int  # prompt tokens queued and not yet prefilled
-    kv_tokens: int  # total KV length of running sequences (attention cost proxy)
+    num_waiting_tokens: int
+    kv_tokens: int
 
 
 class DPRankPolicy(Protocol):
@@ -40,36 +32,55 @@ class InstancePolicy(Protocol):
 
 class RoundRobinRankPolicy:
     def __init__(self) -> None:
-        raise NotImplementedError("group D")
+        self._next = 0
 
     def choose(self, request: EngineRequest, ranks: Sequence[RankLoad]) -> int:
-        raise NotImplementedError("group D")
+        if not ranks:
+            raise ValueError("no DP ranks available")
+        ordered = sorted(ranks, key=lambda rank: rank.dp_rank)
+        rank = ordered[self._next % len(ordered)]
+        self._next += 1
+        return rank.dp_rank
 
 
 class PrefillQuotaRankPolicy:
-    """Prefill: the rank with the lowest queued prompt-token load (Q&A: "lowest current quota load")."""
-
+    """Choose the lowest queued prompt-token quota, breaking ties by rank."""
     def __init__(self) -> None:
-        raise NotImplementedError("group D")
+        pass
 
     def choose(self, request: EngineRequest, ranks: Sequence[RankLoad]) -> int:
-        raise NotImplementedError("group D")
+        if not ranks:
+            raise ValueError("no DP ranks available")
+        return min(ranks, key=lambda rank: (rank.num_waiting_tokens, rank.dp_rank)).dp_rank
 
 
 class DecodeBalanceRankPolicy:
-    """Decode: balance request count and total KV length together. Short requests go to ranks with
-    few requests but long KV, long requests to ranks with short total KV (Q&A, DualPath-style)."""
+    """Short contexts favour low concurrency then long KV; long contexts favour short KV.
 
+    Context length includes the requested decode budget. Ties are stable by rank id.
+    """
     def __init__(self, short_request_tokens: int) -> None:
-        raise NotImplementedError("group D")
+        if short_request_tokens < 0:
+            raise ValueError("short_request_tokens must be nonnegative")
+        self._short_request_tokens = short_request_tokens
 
     def choose(self, request: EngineRequest, ranks: Sequence[RankLoad]) -> int:
-        raise NotImplementedError("group D")
+        if not ranks:
+            raise ValueError("no DP ranks available")
+        if len(request.input_ids) + request.sampling.max_new_tokens <= self._short_request_tokens:
+            return min(ranks, key=lambda rank: (rank.num_running, -rank.kv_tokens, rank.dp_rank)).dp_rank
+        return min(ranks, key=lambda rank: (rank.kv_tokens, rank.num_running, rank.dp_rank)).dp_rank
 
 
 class LeastLoadedInstancePolicy:
     def __init__(self) -> None:
-        raise NotImplementedError("group D")
+        pass
 
     def choose(self, request: EngineRequest, instances: Sequence[InstanceLoad]) -> str:
-        raise NotImplementedError("group D")
+        if not instances:
+            raise ValueError("no backend instances available")
+        return min(instances, key=lambda instance: (
+            instance.load.num_running + instance.load.num_waiting,
+            instance.load.kv_blocks_used / max(1, instance.load.kv_blocks_total),
+            instance.url,
+        )).url
