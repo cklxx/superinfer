@@ -1,4 +1,4 @@
-"""The engine stays swappable: only the adapter and worker ports may import deepinfer; nothing imports it (or
+"""The engine stays swappable: only the adapter, worker ports and offline bench may import deepinfer; nothing imports it (or
 torch, or mirage) at module level, so the HTTP process starts without a GPU stack."""
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from pathlib import Path
 PACKAGE = Path(__file__).parents[2] / "superinfer"
 ADAPTER = PACKAGE / "engine" / "deepinfer_adapter.py"
 PORTS = PACKAGE / "models" / "ports"  # Owner D-2; docs/CHANGE-REQUESTS.md, group E.
+BENCH = PACKAGE / "bench"  # Offline H200 harness, never imported by the server; CR-BENCH-1.
 HEAVY = ("deepinfer", "torch", "mirage")
 
 
@@ -27,10 +28,10 @@ def _imports(tree: ast.AST, *, descend_functions: bool = True):
         pending.extend(ast.iter_child_nodes(node))
 
 
-def test_only_adapter_and_worker_ports_import_deepinfer():
+def test_only_adapter_worker_ports_and_bench_import_deepinfer():
     offenders = []
     for path in sorted(PACKAGE.rglob("*.py")):
-        if path == ADAPTER or path.is_relative_to(PORTS):
+        if path == ADAPTER or path.is_relative_to(PORTS) or path.is_relative_to(BENCH):
             continue
         for node, names in _imports(ast.parse(path.read_text())):
             if any(n.split(".")[0] == "deepinfer" for n in names):

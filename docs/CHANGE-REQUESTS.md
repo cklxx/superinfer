@@ -44,3 +44,10 @@
 * BOOT-ENG: `deepinfer/model_executor/models/v4_modules/engram.py` `gather_sf` / `EngramRuntime.allocate` gather FP32 1x`granularity` Engram scales unpacked with `num_sf_packs = n_embed_per_head // granularity` when `precision.packed_scales` is false — profile-gated, SM100 unchanged.
 * BOOT-ENG: `deepinfer/model_executor/models/v4_modules/containers.py` `prepare_meta_fp8` Engram width assertion uses `4 * block` only with packed scales and `block` (= granularity) otherwise — profile-gated, SM100 unchanged.
 * BOOT-DRY: `superinfer/server/dryrun.py` needs DeepInfer's V4.1 precision/kernel resolution, but `tests/server/test_engine_seam.py` allows deepinfer imports only in the adapter and `superinfer/models/ports/`; worked around with `native_precision`/`native_kernels` in `superinfer/models/ports/h200.py` (owned). Lead may instead add `dryrun.py` to the seam allowlist and inline them.
+* **BOOT-BENCH:**
+  - CR-BENCH-1: `tests/server/test_engine_seam.py::test_only_adapter_and_worker_ports_import_deepinfer` should also
+    allow `superinfer/bench/kernels.py`. The offline kernel harness (M1/M2) must call deepinfer's own
+    `quantize_sm90_weight` and `attention_backend.decode_mla_mqa_sparse`; it never runs in the HTTP process. Until
+    then it reaches deepinfer through one `importlib` helper (`kernels._deepinfer`), which the AST check does not see.
+    **Approved by the boot lead:** the seam test now allowlists `superinfer/bench/` and the `importlib` helper is
+    deleted; bench imports deepinfer inside functions only (`test_no_module_level_heavy_imports` still guards it).
