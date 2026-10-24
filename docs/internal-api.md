@@ -86,8 +86,9 @@ class Engine(Protocol):
     def load(self) -> EngineLoad: ...                        # cheap snapshot for routers
 ```
 
-Contract for every implementation (the stub-engine tests in `tests/server/test_stub_engine.py`
-are the executable form, and every group-C/D/G engine must pass the same assertions):
+Contract for every implementation. Items 1, 3, 4 and 5 are tested against the stub today
+(`tests/server/test_stub_engine.py`). Task T-A1 turns all six into a shared conformance suite that
+every group-C/D/G engine must pass:
 
 1. `generate` yields one or more deltas. Exactly one delta has `finish_reason` set, and it is the
    last one.
@@ -110,8 +111,8 @@ Implementations:
 | `RouterEngine(pools, prefill_policy, decode_policy, poll_interval_s)` | `router/engine.py` | D | stub |
 
 `StubEngine` replays the prompt's token ids cyclically, one token per delta, until
-`max_new_tokens`, the context limit, or a token in `stop_token_ids`. It has no hardware dependency and is the fixture behind all API
-tests.
+`max_new_tokens`, the context limit, or a token in `stop_token_ids`. It has no hardware
+dependency and is the fixture behind all API tests. It does not yet enforce items 2 and 6.
 
 ## 3. HTTP layer: `superinfer/server/` (owner A)
 
