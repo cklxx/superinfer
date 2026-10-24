@@ -22,7 +22,8 @@ class RoleStub(StubEngine):
         super().__init__(role=role, **kwargs)
         self.backend = LoopbackTransfer()
         self.buffer = ctypes.create_string_buffer(32 * (128 + 16))
-        self.backend.register(KVLayout(128, 32, 16, 32, (ctypes.addressof(self.buffer),)))
+        self.backend.register(KVLayout(128, 32, 16, 32, (ctypes.addressof(self.buffer),),
+                                       fingerprint="v1:stub-model:fp16:128"))
         self._info = replace(self.info, kv_transfer_endpoint=self.backend.endpoint if role == EngineRole.PREFILL else None)
         self._slots = list(range(32)) if role == EngineRole.PREFILL else list(reversed(range(32)))
         self.received = []
@@ -43,7 +44,8 @@ class RoleStub(StubEngine):
                         state = struct.pack("<Qq", len(request.input_ids), delta.token_ids[0])
                         ctypes.memmove(ctypes.addressof(self.buffer) + 32 * 128 + slot * 16, state, 16)
                         self.backend.publish(KVExport(room, request.request_id, (slot,), slot,
-                                                      len(request.input_ids), delta.token_ids[0]))
+                                                      len(request.input_ids), delta.token_ids[0],
+                                                      fingerprint="v1:stub-model:fp16:128"))
                     yield delta
             else:
                 self.backend.pull(request.disagg.prefill_endpoint, KVImport(room, request.request_id, (slot,), slot))

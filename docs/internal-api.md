@@ -364,8 +364,8 @@ class InstanceClient:                     # native routes only
 ```python
 # transfer.py
 class KVTransferKind(StrEnum): LOOPBACK, MOONCAKE, NIXL
-KVLayout(block_bytes: int, num_blocks: int, state_bytes: int, num_state_slots: int, base_ptrs: tuple[int, ...])
-KVExport(room: int, request_id: str, block_ids: tuple[int, ...], state_slot: int|None, num_tokens: int, first_token_id: int)
+KVLayout(block_bytes: int, num_blocks: int, state_bytes: int, num_state_slots: int, base_ptrs: tuple[int, ...], fingerprint: str="")
+KVExport(room: int, request_id: str, block_ids: tuple[int, ...], state_slot: int|None, num_tokens: int, first_token_id: int, fingerprint: str="")
 KVImport(room: int, request_id: str, block_ids: tuple[int, ...], state_slot: int|None)
 class TransferState(StrEnum): PENDING, DONE, FAILED
 class KVTransferBackend(Protocol):
@@ -386,6 +386,20 @@ def run_pd(request: EngineRequest, prefill: InstanceClient, decode: InstanceClie
 Split of PD work: F owns the backends and `run_pd`. C owns the role subclass from
 `engine_class_for_role`, which converts DeepInfer `Sequence` objects into `KVExport`/`KVImport` and
 calls the backend. Backends never import deepinfer.
+
+PD-CR1 is the approved fingerprint extension: callers supply a stable model id, KV dtype,
+block-byte size and format version (for example `v1:stub-model:fp16:128`). Empty layout/export
+fingerprints cannot transfer; descriptor and both layouts must agree before any bytes move.
+Native role scaffolding may still construct an unversioned descriptor, but cannot publish it.
+No native model/format identity is guessed while C-2 is unresolved.
+
+Loopback and router rooms default to a 30-second deadline (`SUPERINFER_PD_ROOM_TIMEOUT_S`).
+Loopback leases default to that deadline (`SUPERINFER_PD_LEASE_S`); no renewal is implemented.
+The router bounds cleanup separately (`SUPERINFER_PD_CLEANUP_TIMEOUT_S`, default 1 second).
+All values must be positive and finite. Poll/registry operations drive expiry and reclamation;
+there is no background scavenger. Released rooms retain a bounded internal tombstone, with
+`PD_ROOM_RELEASED` in a local/completed-peer KeyError and FAILED propagated to an interrupted peer. Failed
+rooms log a stable `PD_*` error code; the frozen poll result remains TransferState.FAILED.
 
 The decode instance owns the stream. The prefill instance's single token comes back as
 `KVExport.first_token_id`, and the decode instance emits it as its first delta. The router does
