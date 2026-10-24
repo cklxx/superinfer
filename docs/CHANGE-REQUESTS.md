@@ -35,3 +35,9 @@
     by the old==new parity test that is green before the old object is deleted.
   - CR-ORT-3: `tests/server/sm90` keeps its expected values. Only the way a test injects the
     profile changes (`precision_profile=` → `profile=`).
+
+* **BOOT-V3 (stage telemetry):** `queue_ms` cannot include engine-internal scheduler wait and
+  `handoff_ms` stays null off the unified role, because the frozen Engine seam (`TokenDelta`,
+  `EngineLoad`) carries no per-request scheduler-admission or KV-transfer start/end timestamps;
+  a seam change (e.g. optional `scheduled_time` / `handoff_ms` on the first `TokenDelta`) is
+  needed to split `prefill_ms` and fill `handoff_ms`. No seam was changed.
