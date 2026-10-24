@@ -130,7 +130,7 @@ def v41_memory(
     h, n_layer, vocab = t["hidden_size"], t["num_hidden_layers"], t["vocab_size"]
     nextn = t.get("num_nextn_predict_layers", 0)
     inter = t["moe_intermediate_size"]
-    heads, head_dim, rope = t["num_attention_heads"], t["head_dim"], t["qk_rope_head_dim"]
+    heads, head_dim = t["num_attention_heads"], t["head_dim"]  # head_dim includes the RoPE part
     q_rank, o_rank, o_groups = t["q_lora_rank"], t["o_lora_rank"], t["o_groups"]
     m = t["hc_mult"]
     gran = precision.granularity
@@ -267,15 +267,13 @@ def port_memory(
     KDA recurrent + conv state is per sequence at the deployment KV dtype.
     """
     from superinfer.models.ports import glm53, kimi_k3
-    from superinfer.models.ports.plan import Attention
 
     plan = (glm53 if family == ModelFamily.GLM_5_3 else kimi_k3).build_plan(dict(hf))
-    t = hf.get("text_config", hf)
     h, vocab, ex, kda, mla = plan.hidden_size, plan.vocab_size, plan.experts, plan.kda, plan.mla
     glm = family == ModelFamily.GLM_5_3
     bf16 = 2.0
 
-    def fp8(params: float) -> float:
+    def dense_bytes(params: float) -> float:  # GLM: FP8 + 128x128 FP32 scales; Kimi: BF16
         return _fp8_dense(params, 128) if glm else params * bf16
 
     n_kda = len(plan.kda_layers)
@@ -292,9 +290,9 @@ def port_memory(
     shared = n_moe * ex.shared * 3 * h * ex.intermediate
     router = n_moe * (ex.routed * h * bf16 + ex.routed * 4)
     latent = n_moe * (2 * h * ex.latent_size + ex.latent_size) * bf16 if ex.latent_size != h else 0
-    parts.append(Component("shared experts + routers", fp8(shared) + router + latent,
+    parts.append(Component("shared experts + routers", dense_bytes(shared) + router + latent,
                            f"{n_moe} layers x {ex.shared} shared" + (", latent down/up" if latent else "")))
-    parts.append(Component("dense MLP", len(plan.dense_layers) * fp8(3 * h * ex.dense_intermediate),
+    parts.append(Component("dense MLP", len(plan.dense_layers) * dense_bytes(3 * h * ex.dense_intermediate),
                            f"{len(plan.dense_layers)} layers x 3x{h}x{ex.dense_intermediate}"))
 
     gate = h * hd if kda.full_rank_gate else h * kda.head_dim + kda.head_dim * hd
@@ -309,7 +307,7 @@ def port_memory(
     if plan.indexer is not None:
         ix = plan.indexer
         mla_bf16 += mla.q_rank * ix.heads * ix.head_dim + h * ix.head_dim + h * ix.heads
-    parts.append(Component("MLA attention", n_mla * (fp8(fp8_mla) + mla_bf16 * bf16),
+    parts.append(Component("MLA attention", n_mla * (dense_bytes(fp8_mla) + mla_bf16 * bf16),
                            f"{n_mla} layers" + (" incl. MTP, + indexer" if plan.indexer is not None else "")))
 
     blocks = len(plan.layers) + plan.mtp_layers
