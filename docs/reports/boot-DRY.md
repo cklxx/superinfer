@@ -305,3 +305,9 @@ exit=0
 - `--platform sm100` has no HBM fact in `docs/`. Port precision is sm90-only by design.
 - `docs/CHANGE-REQUESTS.md`: lead may move the two `native_*` wrappers into `dryrun.py` by allowlisting it in
   `tests/server/test_engine_seam.py`.
+
+## 6. Re-run after merging main at 529b0eb (commit 30bf733)
+
+The only conflict was in `docs/CHANGE-REQUESTS.md`, and I kept both sides. Nothing on this branch imports deepinfer at module level:
+`dryrun.py` has no deepinfer import, and `h200.py` imports it inside function bodies only. Gate tail: `827 passed, 90 skipped, 1 warning`
+(exit 0). Boot-check: `BOOT-CHECK: GO — 7/7 checks passed` (exit 0). The dry-run outputs above are byte-identical after the merge.
