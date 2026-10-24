@@ -87,6 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     router.add_argument("--decode-backends", type=_url_list, default=(), metavar="URL[,URL...]")
 
     parser.add_argument("--log-level", default=_DEFAULTS.log_level, choices=["debug", "info", "warning", "error"])
+    parser.add_argument("--log-format", default="text", choices=["json", "text"])
     return parser
 
 
