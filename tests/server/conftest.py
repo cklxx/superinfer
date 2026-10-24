@@ -27,3 +27,7 @@ def client(engine: StubEngine):
     app = create_app(engine, ByteTokenizer(), spec_for(ModelFamily.DEEPSEEK_V4_1))
     with TestClient(app) as c:  # runs the lifespan: engine.start() / shutdown()
         yield c
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "seam: integration requiring another group's frozen interface implementation")

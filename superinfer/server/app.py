@@ -16,15 +16,27 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from superinfer import __version__
 from superinfer.engine.base import Engine
 from superinfer.engine.types import EngineRole, FinishReason, HealthStatus
+from superinfer.managers.tokenizer_manager import TokenizerManager
 from superinfer.models.registry import ModelSpec
 from superinfer.models.tokenizer import Tokenizer
 from superinfer.server.protocol import (
     AbortResponse,
     ChatCompletionRequest,
+    ChatChoice,
+    ChatChunkChoice,
+    ChatCompletionChunk,
+    ChatCompletionResponse,
+    ChatDelta,
+    ChatMessageOut,
+    ChoiceLogprobs,
+    CompletionChoice,
+    CompletionLogprobs,
     CompletionRequest,
+    CompletionResponse,
     ErrorBody,
     ErrorResponse,
     FlushCacheResponse,
+    FunctionCall,
     GenerateRequest,
     GenerateResponse,
     HealthResponse,
@@ -32,7 +44,14 @@ from superinfer.server.protocol import (
     ModelCard,
     ModelList,
     ParallelInfo,
+    PromptTokensDetails,
     ServerInfo,
+    TokenLogprobEntry,
+    ToolCall,
+    ToolCallDelta,
+    TopLogprobEntry,
+    Usage,
+    api_finish_reason,
     delta_to_generate_chunk,
     native_to_engine_request,
 )
@@ -57,8 +76,10 @@ class _StreamResponse(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             with anyio.CancelScope(shield=True):
-                await self.body_iterator.aclose()
-                await self.producer.aclose()
+                try:
+                    await self.body_iterator.aclose()
+                finally:
+                    await self.producer.aclose()
 
 
 def _event(body) -> str:
@@ -93,6 +114,148 @@ async def _native_chunks(engine, request):
         await source.aclose()
 
 
+def _usage(counts):
+    return Usage(
+        prompt_tokens=counts.prompt_tokens, completion_tokens=counts.completion_tokens,
+        total_tokens=counts.prompt_tokens + counts.completion_tokens,
+        prompt_tokens_details=PromptTokensDetails(cached_tokens=counts.cached_tokens),
+    )
+
+
+async def _prepend(first, stream):
+    yield first
+    async for item in stream:
+        yield item
+
+
+async def _openai_chunks(source, rid, model, created, *, chat, include_usage, logprobs, streaming):
+    """Serialize the frozen GenerationEvent seam; family parsing stays in the manager."""
+    has_tools = False
+    offset = 0
+
+    def chunk(choices, **kwargs):
+        if chat:
+            return ChatCompletionChunk(id=rid, object="chat.completion.chunk", created=created,
+                                       model=model, choices=choices, **kwargs)
+        return CompletionResponse(id=rid, object="text_completion", created=created,
+                                  model=model, choices=choices, **kwargs)
+
+    try:
+        # Preparation and the first engine step fail before HTTP headers are sent.
+        try:
+            first = await anext(source)
+        except StopAsyncIteration as exc:
+            raise RuntimeError("generation stream was empty") from exc
+        if chat:
+            yield chunk([ChatChunkChoice(index=0, delta=ChatDelta(role="assistant"))])
+        try:
+            async for event in _prepend(first, source):
+                has_tools |= bool(event.tool_calls)
+                reason = api_finish_reason(event.finish_reason, has_tools) if event.finish_reason is not None else None
+                if event.finish_reason is not None and event.usage is None:
+                    raise RuntimeError("generation finished without usage")
+                if chat:
+                    delta = {}
+                    if event.content:
+                        delta["content"] = event.content
+                    if event.reasoning:
+                        delta["reasoning_content"] = event.reasoning
+                    if event.tool_calls:
+                        calls = []
+                        for call in event.tool_calls:
+                            fields = {"index": call.index}
+                            if call.call_id is not None:
+                                fields.update(id=call.call_id, type="function")
+                            function = {}
+                            if call.name is not None:
+                                function["name"] = call.name
+                            if call.arguments:
+                                function["arguments"] = call.arguments
+                            if function:
+                                fields["function"] = function
+                            calls.append(ToolCallDelta(**fields))
+                        delta["tool_calls"] = calls
+                    choice = ChatChunkChoice(index=0, delta=ChatDelta(**delta), finish_reason=reason)
+                    if logprobs:
+                        choice.logprobs = ChoiceLogprobs(content=[TokenLogprobEntry(
+                            token=p.token, logprob=p.logprob, bytes=list(p.token_bytes),
+                            top_logprobs=[TopLogprobEntry(token=t, bytes=list(b), logprob=v) for t, b, v in p.top],
+                        ) for p in event.logprobs])
+                else:
+                    choice = CompletionChoice(index=0, text=event.content, finish_reason=reason)
+                    if logprobs:
+                        offsets = []
+                        for p in event.logprobs:
+                            offsets.append(offset)
+                            offset += len(p.token)
+                        choice.logprobs = CompletionLogprobs(
+                            tokens=[p.token for p in event.logprobs],
+                            token_logprobs=[p.logprob for p in event.logprobs],
+                            top_logprobs=[{t: v for t, _, v in p.top} for p in event.logprobs], text_offset=offsets,
+                        )
+                yield chunk([choice])
+                if event.finish_reason is not None:
+                    if include_usage:
+                        yield chunk([], usage=_usage(event.usage))
+                    return
+            raise RuntimeError("generation stream ended without a finish reason")
+        except Exception:
+            if not streaming:
+                raise
+            choice = (ChatChunkChoice(index=0, delta=ChatDelta(), finish_reason="error") if chat
+                      else CompletionChoice(index=0, text="", finish_reason="error"))
+            yield chunk([choice])
+    finally:
+        await source.aclose()
+
+
+def _collect_openai(chunks, *, chat):
+    first = chunks[0]
+    choices = [choice for chunk in chunks for choice in chunk.choices]
+    usage = next(chunk.usage for chunk in reversed(chunks) if chunk.usage is not None)
+    if chat:
+        content, reasoning, calls, probs = [], [], {}, []
+        for choice in choices:
+            delta = choice.delta
+            if delta.content:
+                content.append(delta.content)
+            if delta.reasoning_content:
+                reasoning.append(delta.reasoning_content)
+            for call in delta.tool_calls or []:
+                accumulated = calls.setdefault(call.index, {"id": "", "name": "", "arguments": ""})
+                if call.id is not None:
+                    accumulated["id"] = call.id
+                for key, value in (call.function or {}).items():
+                    accumulated[key] += value
+            if choice.logprobs is not None:
+                probs.extend(choice.logprobs.content)
+        message = ChatMessageOut(
+            role="assistant", content="".join(content) if content else None,
+            reasoning_content="".join(reasoning) if reasoning else None,
+            tool_calls=[ToolCall(id=call["id"], type="function", function=FunctionCall(
+                name=call["name"], arguments=call["arguments"],
+            )) for _, call in sorted(calls.items())] if calls else None,
+        )
+        choice = ChatChoice(index=0, message=message, finish_reason=choices[-1].finish_reason,
+                            logprobs=ChoiceLogprobs(content=probs) if any(c.logprobs is not None for c in choices) else None)
+        return ChatCompletionResponse(id=first.id, object="chat.completion", created=first.created,
+                                      model=first.model, choices=[choice], usage=usage)
+    logprobs = None
+    logs = [c.logprobs for c in choices if c.logprobs is not None]
+    if logs:
+        logprobs = CompletionLogprobs(
+            tokens=[t for log in logs for t in log.tokens],
+            token_logprobs=[p for log in logs for p in log.token_logprobs],
+            top_logprobs=[p for log in logs for p in (log.top_logprobs or [])],
+            text_offset=[p for log in logs for p in log.text_offset],
+        )
+    return CompletionResponse(
+        id=first.id, object="text_completion", created=first.created, model=first.model,
+        choices=[CompletionChoice(index=0, text="".join(c.text for c in choices),
+                                  finish_reason=choices[-1].finish_reason, logprobs=logprobs)], usage=usage,
+    )
+
+
 def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI:
     created = int(time.time())
     active: set[str] = set()
@@ -109,6 +272,12 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
     app.state.engine = engine
     app.state.tokenizer = tokenizer
     app.state.spec = spec
+    app.state.tokenizer_manager = None
+
+    def manager():
+        if app.state.tokenizer_manager is None:
+            app.state.tokenizer_manager = TokenizerManager(engine, tokenizer, spec)
+        return app.state.tokenizer_manager
 
     def validate_generation(request: Request, disaggregation, model=None):
         if engine.health().status != HealthStatus.READY:
@@ -125,6 +294,10 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
         try:
             async for item in source:
                 yield item
+        except (ValueError, NotImplementedError):
+            raise
+        except Exception as exc:
+            raise _APIError(500, "server_error", "engine failed") from exc
         finally:
             with anyio.CancelScope(shield=True):
                 try:
@@ -144,6 +317,31 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
             await stream.aclose()
             raise
         return stream, first
+
+    async def openai_response(body, request, *, chat):
+        validate_generation(request, body.disaggregation, body.model)
+        if body.top_k == 0:
+            raise ValueError("top_k must be -1 or positive")
+        pipeline = manager()
+        prepare = pipeline.prepare_chat if chat else pipeline.prepare_completion
+        prepared = prepare(request.state.request_id, body, time.perf_counter())
+        source = _openai_chunks(
+            pipeline.stream(prepared), request.state.request_id, engine.info.model_id, int(time.time()),
+            chat=chat, include_usage=not body.stream or bool(body.stream_options and body.stream_options.include_usage),
+            logprobs=body.logprobs if chat else body.logprobs is not None, streaming=body.stream,
+        )
+        stream, first = await open_stream(source, request.state.request_id)
+        if body.stream:
+            async def events():
+                async for chunk in _prepend(first, stream):
+                    yield _event(chunk)
+                yield "data: [DONE]\n\n"
+            return _StreamResponse(events(), stream)
+        try:
+            chunks = [first] + [chunk async for chunk in stream]
+            return JSONResponse(_collect_openai(chunks, chat=chat).model_dump())
+        finally:
+            await stream.aclose()
 
     @app.exception_handler(_APIError)
     async def on_api_error(request: Request, exc: _APIError):
@@ -220,12 +418,12 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
     @app.post("/v1/chat/completions", response_model=None)
     async def chat_completions(body: ChatCompletionRequest, request: Request) -> Response:
         """JSON ChatCompletionResponse, or SSE of ChatCompletionChunk when body.stream."""
-        raise NotImplementedError("group A")
+        return await openai_response(body, request, chat=True)
 
     @app.post("/v1/completions", response_model=None)
     async def completions(body: CompletionRequest, request: Request) -> Response:
         """JSON CompletionResponse, or SSE of CompletionResponse chunks when body.stream."""
-        raise NotImplementedError("group A")
+        return await openai_response(body, request, chat=False)
 
     @app.post("/generate", response_model=None)
     async def generate(body: GenerateRequest, request: Request) -> Response:
@@ -238,11 +436,8 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
         if body.stream:
             async def events():
                 yield _event(first)
-                try:
-                    async for chunk in stream:
-                        yield _event(chunk)
-                except Exception:
-                    yield _event(ErrorResponse(error=ErrorBody(type="server_error", message="engine failed")))
+                async for chunk in stream:
+                    yield _event(chunk)
                 yield "data: [DONE]\n\n"
             return _StreamResponse(events(), stream)
         chunks = [first]

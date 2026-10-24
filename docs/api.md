@@ -185,6 +185,9 @@ chat-templated.
   `SamplingParams`; `max_new_tokens` becomes `max_tokens` and `structured_output` becomes
   `so_args`. `top_logprobs` may go up to 1000 here, for RL and evals.
 - `stop_token_ids` is enforced server-side, because DeepInfer only knows `eos_id` (decision D-8).
+  Detecting a stop id costs the decode step producing that token. Native output and usage include
+  that token; later tokens in the same speculative delta are discarded. `ignore_eos` does not
+  disable explicitly requested stop ids.
 - `images` are base64 image files, consumed in order by the image placeholder tokens already in
   `input_ids`.
 

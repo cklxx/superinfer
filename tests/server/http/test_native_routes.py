@@ -163,3 +163,21 @@ def test_live_disconnect_releases_request(live_server):
         pytest.fail("disconnected request is still running")
     assert c.post("/requests/disconnect/abort").status_code == 404
     assert c.post("/cache/flush").status_code == 200
+
+
+def test_native_engine_failure_before_headers_is_500_and_closes():
+    class FailedEngine(StubEngine):
+        closed = False
+
+        async def generate(self, request):
+            try:
+                raise OSError("worker socket closed")
+                yield
+            finally:
+                self.closed = True
+
+    engine = FailedEngine()
+    with TestClient(create_app(engine, ByteTokenizer(), spec_for(ModelFamily.DEEPSEEK_V4_1))) as c:
+        response = c.post("/generate", json={**BODY, "stream": True})
+        assert response.status_code == 500 and response.json()["error"]["type"] == "server_error"
+        assert engine.closed and c.post("/cache/flush").status_code == 200
