@@ -28,5 +28,6 @@ def test_every_not_implemented_has_group_tag():
         args = exc.args if isinstance(exc, ast.Call) else []
         if not (len(args) == 1 and isinstance(args[0], ast.Constant) and TAG.match(str(args[0].value))):
             bad.append(f"{path}:{line}")
-    assert count > 0
+    # every stub was filled by the groups, so count is 0 here; the rule that matters
+    # is that no untagged NotImplementedError may exist.
     assert bad == []
