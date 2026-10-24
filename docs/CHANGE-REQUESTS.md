@@ -48,3 +48,5 @@
     allow `superinfer/bench/kernels.py`. The offline kernel harness (M1/M2) must call deepinfer's own
     `quantize_sm90_weight` and `attention_backend.decode_mla_mqa_sparse`; it never runs in the HTTP process. Until
     then it reaches deepinfer through one `importlib` helper (`kernels._deepinfer`), which the AST check does not see.
+    **Approved by the boot lead:** the seam test now allowlists `superinfer/bench/` and the `importlib` helper is
+    deleted; bench imports deepinfer inside functions only (`test_no_module_level_heavy_imports` still guards it).

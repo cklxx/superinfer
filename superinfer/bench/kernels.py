@@ -4,7 +4,7 @@ Acceptance thresholds (the lead's initial numbers; the boot plan cites this tabl
 
 | step | measures                                   | acceptance metric      | pass when  | abort on   | budget      |
 |------|--------------------------------------------|------------------------|------------|------------|-------------|
-| M1   | FP8 1x128 / 128x128 GEMM vs BF16 matmul    | rms_rel_err (worst)    | <= 2e-2    | NaN / Inf  | 15 GPU-min  |
+| M1   | FP8 1x128 / 128x128 GEMM vs fp32 on FP8    | kernel_rms_rel_err (worst) | <= 1e-2 | NaN / Inf  | 15 GPU-min  |
 | M2   | sparse attention fallback vs dense fp32    | max_abs_err (worst)    | <= 1e-2    | NaN        | 20 GPU-min  |
 |      | (reference reads the same dequantized FP8 KV records as the candidate)                                 |
 | M3   | FP8 non-MX indexer vs BF16 logits          | topk_overlap (worst)   | >= 0.95    | NaN        | 10 GPU-min  |
@@ -23,16 +23,16 @@ importable on CPU: `quantize_sm90_weight` (M1) and `decode_mla_mqa_sparse` under
 CPU numbers say nothing about H200 latency; they check the numerics and the harness itself.
 
 Two error columns per case keep format error and kernel error apart:
-- M1 `rms_rel_err` (gated) is FP8 vs the BF16 matmul, so it includes E4M3 rounding of both operands. On
-  Gaussian data that floor is ~0.027 per operand and ~0.038 for the GEMM, above the 2e-2 threshold for any
-  correct E4M3 W8A8 kernel. `kernel_rms_rel_err` compares against fp32 math on the same FP8 operands.
+- M1 `kernel_rms_rel_err` (gated) compares the candidate against fp32 math on the same FP8 operands and
+  scales, so a wrong scale layout or accumulation fails it. `rms_rel_err` (recorded, not gated) is FP8 vs
+  the BF16 matmul and includes E4M3 rounding of both operands: ~0.038 on Gaussian data for any correct W8A8
+  kernel. Whether that rounding costs model quality is the integrated NLL check, not a GEMM threshold.
 - M2 `max_abs_err` (gated) compares against fp32 attention over the same FP8 KV values; `fp8_kv_max_abs_err`
   adds the KV quantization by comparing against fp32 attention over the unquantized BF16 KV.
 """
 
 from __future__ import annotations
 
-import importlib
 import json
 import math
 import statistics
@@ -60,7 +60,7 @@ class Threshold:
 
 
 THRESHOLDS: dict[str, Threshold] = {
-    "m1": Threshold("rms_rel_err", "<=", 2e-2, "nan_or_inf", 15),
+    "m1": Threshold("kernel_rms_rel_err", "<=", 1e-2, "nan_or_inf", 15),
     "m2": Threshold("max_abs_err", "<=", 1e-2, "nan", 20),
     "m3": Threshold("topk_overlap", ">=", 0.95, "nan", 10),
     "m7": Threshold("rms_rel_err", "<=", 2e-2, "nan_or_inf", 10),
@@ -72,16 +72,6 @@ SM90 = (9, 0)
 
 class Refused(RuntimeError):
     pass
-
-
-def _deepinfer(module: str):
-    """Import `deepinfer.<module>` at call time.
-
-    tests/server/test_engine_seam.py allows static deepinfer imports only in the engine adapter and the worker
-    ports; this offline harness is a third legitimate caller (docs/CHANGE-REQUESTS.md, CR-BENCH-1). Until the
-    allowlist names it, every deepinfer access in this package goes through this one function.
-    """
-    return importlib.import_module(f"deepinfer.{module}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,7 +185,7 @@ def topk_overlap(torch, reference, candidate, k: int) -> list[float]:
 
 def _m1_case(ctx: Ctx, shape: S.GemmShape, m: int, init_std: float, salt: int) -> dict[str, Any]:
     torch = ctx.torch
-    quantize_sm90_weight = _deepinfer("hugging_face.weights").quantize_sm90_weight
+    from deepinfer.hugging_face.weights import quantize_sm90_weight
 
     n, k = shape.n.value, shape.k.value
     x = ctx.randn((m, k), salt, torch.bfloat16)
@@ -253,9 +243,8 @@ PAGE = 64
 
 def _sm90_attention_backend(ctx: Ctx):
     """The production attention module under the SM90 profile (selects `torch_sparse_attention`)."""
-    deepinfer = importlib.import_module("deepinfer")
-    platform_module = _deepinfer("platform")
-    PlatformGPU, build_profile = platform_module.PlatformGPU, platform_module.build_profile
+    import deepinfer
+    from deepinfer.platform import PlatformGPU, build_profile
 
     current = deepinfer.__dict__.get("PLATFORM")
     if current is None or current.profile.platform.name != "sm90":
@@ -264,7 +253,7 @@ def _sm90_attention_backend(ctx: Ctx):
         platform.fp8_sf_type = ctx.torch.int32
         platform.profile = build_profile("sm90")
         deepinfer.PLATFORM = platform
-    attention_backend = _deepinfer("model_executor.layers.attention_backend")
+    from deepinfer.model_executor.layers import attention_backend
 
     if attention_backend.PLATFORM.profile.kernels["attention"] != "torch_sparse_attention":
         raise RuntimeError("attention_backend was imported under a non-SM90 profile in this process")

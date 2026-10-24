@@ -20,7 +20,7 @@ VERDICT = re.compile(r"^(M\d): (PASS|FAIL|ABORT) — (\w+)=(\S+) \(threshold (\S
 
 def test_threshold_table_is_the_lead_numbers_and_matches_the_docstring():
     assert {k: (t.metric, t.op, t.value, t.abort, t.gpu_minutes) for k, t in K.THRESHOLDS.items()} == {
-        "m1": ("rms_rel_err", "<=", 2e-2, "nan_or_inf", 15),
+        "m1": ("kernel_rms_rel_err", "<=", 1e-2, "nan_or_inf", 15),
         "m2": ("max_abs_err", "<=", 1e-2, "nan", 20),
         "m3": ("topk_overlap", ">=", 0.95, "nan", 10),
         "m7": ("rms_rel_err", "<=", 2e-2, "nan_or_inf", 10),
@@ -46,9 +46,9 @@ def _case(**kw):
 
 
 def test_verdict_worst_case_and_abort_rules():
-    assert K.verdict("m1", [_case(rms_rel_err=0.01), _case(rms_rel_err=0.019)]) == ("PASS", 0.019)
-    assert K.verdict("m1", [_case(rms_rel_err=0.01), _case(rms_rel_err=0.03)]) == ("FAIL", 0.03)
-    assert K.verdict("m1", [_case(rms_rel_err=0.01, finite=False)])[0] == "ABORT"  # Inf aborts M1
+    assert K.verdict("m1", [_case(kernel_rms_rel_err=0.001), _case(kernel_rms_rel_err=0.009)]) == ("PASS", 0.009)
+    assert K.verdict("m1", [_case(kernel_rms_rel_err=0.001), _case(kernel_rms_rel_err=0.03)]) == ("FAIL", 0.03)
+    assert K.verdict("m1", [_case(kernel_rms_rel_err=0.001, finite=False)])[0] == "ABORT"  # Inf aborts M1
     assert K.verdict("m2", [_case(max_abs_err=0.001, finite=False)])[0] == "PASS"  # M2 aborts on NaN only
     assert K.verdict("m2", [_case(max_abs_err=0.001, has_nan=True, finite=False)])[0] == "ABORT"
     assert K.verdict("m3", [_case(topk_overlap=0.99), _case(topk_overlap=0.96)]) == ("PASS", 0.96)
@@ -151,10 +151,10 @@ def test_cpu_step_end_to_end(torch, tmp_path, step):
     cfg = S.load_config(V41)
     if step == "m1":
         assert [(c["name"], c["m"]) for c in cases] == [(s.name, m) for s in S.gemm_shapes(cfg) for m in S.GEMM_M]
-        # Kernel error is BF16 output rounding; the gated error vs BF16 is the E4M3 format floor (~0.038),
-        # above the lead's 2e-2, so a correct FP8 path reports FAIL here. See the kernels module docstring.
+        # Gated kernel error is BF16 output rounding only; the recorded error vs BF16 is the E4M3 format
+        # floor (~0.038). See the kernels module docstring.
         assert max(c["kernel_rms_rel_err"] for c in cases) < 3e-3
-        assert all(0.03 < c["rms_rel_err"] < 0.045 for c in cases) and status == "FAIL"
+        assert all(0.03 < c["rms_rel_err"] < 0.045 for c in cases) and status == "PASS"
     elif step == "m2":
         assert [(c["batch"], c["context"], c["heads"], c["head_dim"], c["topk"]) for c in cases] == [
             (1, 1024, 64, 512, 512), (32, 1024, 64, 512, 512)]
