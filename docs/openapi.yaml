@@ -1,0 +1,694 @@
+openapi: 3.1.0
+info:
+  title: superinfer
+  version: 0.1.0
+  description: |
+    The external HTTP contract of superinfer. Eight routes: three info, three generation, two
+    commands. Every instance (unified, prefill, decode) and the router serve the same table.
+
+    - Request bodies reject unknown fields (400 invalid_request_error).
+    - `X-Request-Id` is honored if sent, generated otherwise, and echoed on every response. For
+      generation routes it is the engine request id, the OpenAI `id`, and the abort key.
+    - Streaming responses are `text/event-stream`: one `data: <json>` event per chunk, then
+      `data: [DONE]`.
+    - Fields marked `x-superinfer-ext: true` extend the OpenAI shapes; see docs/api.md.
+    - Prose, examples and the PD flow are in docs/api.md. This file is checked against the server's
+      route table and request models by tests/server/test_contract.py.
+
+servers:
+  - url: http://127.0.0.1:30000
+
+tags:
+  - name: info
+  - name: openai
+  - name: native
+  - name: commands
+
+paths:
+  /health:
+    get:
+      tags: [info]
+      operationId: health
+      summary: Readiness. 200 only when the engine can accept requests.
+      responses:
+        "200":
+          description: Engine status is `ready`.
+          headers: {X-Request-Id: {$ref: "#/components/headers/RequestId"}}
+          content: {application/json: {schema: {$ref: "#/components/schemas/HealthResponse"}}}
+        "503":
+          description: Engine is `starting`, `draining` or `failed`.
+          content: {application/json: {schema: {$ref: "#/components/schemas/HealthResponse"}}}
+
+  /server_info:
+    get:
+      tags: [info]
+      operationId: serverInfo
+      summary: Static engine facts plus a current load snapshot. Used by the router for balancing.
+      responses:
+        "200":
+          description: OK
+          content: {application/json: {schema: {$ref: "#/components/schemas/ServerInfo"}}}
+
+  /v1/models:
+    get:
+      tags: [openai]
+      operationId: listModels
+      summary: The one served model.
+      responses:
+        "200":
+          description: OK
+          content: {application/json: {schema: {$ref: "#/components/schemas/ModelList"}}}
+
+  /v1/chat/completions:
+    post:
+      tags: [openai]
+      operationId: createChatCompletion
+      parameters: [{$ref: "#/components/parameters/RequestId"}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/ChatCompletionRequest"}}}
+      responses:
+        "200":
+          description: JSON when `stream` is false; otherwise SSE of ChatCompletionChunk then `[DONE]`.
+          headers: {X-Request-Id: {$ref: "#/components/headers/RequestId"}}
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/ChatCompletionResponse"}}
+            text/event-stream: {schema: {$ref: "#/components/schemas/ChatCompletionChunk"}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "501": {$ref: "#/components/responses/NotImplemented"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /v1/completions:
+    post:
+      tags: [openai]
+      operationId: createCompletion
+      parameters: [{$ref: "#/components/parameters/RequestId"}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CompletionRequest"}}}
+      responses:
+        "200":
+          description: JSON when `stream` is false; otherwise SSE of CompletionResponse chunks then `[DONE]`.
+          headers: {X-Request-Id: {$ref: "#/components/headers/RequestId"}}
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/CompletionResponse"}}
+            text/event-stream: {schema: {$ref: "#/components/schemas/CompletionResponse"}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "501": {$ref: "#/components/responses/NotImplemented"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /generate:
+    post:
+      tags: [native]
+      operationId: generate
+      summary: Token-in / token-out. What the router sends to backends; also for RL and evals.
+      parameters: [{$ref: "#/components/parameters/RequestId"}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/GenerateRequest"}}}
+      responses:
+        "200":
+          description: JSON when `stream` is false; otherwise SSE of GenerateChunk then `[DONE]`.
+          headers: {X-Request-Id: {$ref: "#/components/headers/RequestId"}}
+          content:
+            application/json: {schema: {$ref: "#/components/schemas/GenerateResponse"}}
+            text/event-stream: {schema: {$ref: "#/components/schemas/GenerateChunk"}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "501": {$ref: "#/components/responses/NotImplemented"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  /requests/{request_id}/abort:
+    post:
+      tags: [commands]
+      operationId: abortRequest
+      summary: Abort a running request. Its stream ends with finish_reason `abort`.
+      parameters:
+        - {name: request_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Abort accepted.
+          content: {application/json: {schema: {$ref: "#/components/schemas/AbortResponse"}}}
+        "404":
+          description: No running request with this id.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+        "501": {$ref: "#/components/responses/NotImplemented"}
+
+  /cache/flush:
+    post:
+      tags: [commands]
+      operationId: flushCache
+      summary: Drop every prefix-cache entry. Refused while requests are running.
+      responses:
+        "200":
+          description: Flushed.
+          content: {application/json: {schema: {$ref: "#/components/schemas/FlushCacheResponse"}}}
+        "501": {$ref: "#/components/responses/NotImplemented"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+components:
+  parameters:
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: Client-chosen request id; must be unique among running requests (duplicate -> 400).
+      schema: {type: string, maxLength: 128}
+
+  headers:
+    RequestId:
+      description: The request id used by the server.
+      schema: {type: string}
+
+  responses:
+    BadRequest:
+      description: Validation failure or unsupported parameter.
+      content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+    NotImplemented:
+      description: Route skeleton not filled yet; `error.code` names the owning group (round 1 only).
+      content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+    Unavailable:
+      description: Engine not ready, draining, or (for /cache/flush) busy.
+      content: {application/json: {schema: {$ref: "#/components/schemas/ErrorResponse"}}}
+
+  schemas:
+    # ---- shared ------------------------------------------------------------------------------
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: {$ref: "#/components/schemas/ErrorBody"}
+    ErrorBody:
+      type: object
+      additionalProperties: false
+      required: [message, type]
+      properties:
+        message: {type: string}
+        type: {type: string, enum: [invalid_request_error, not_found_error, server_error, unavailable_error, not_implemented_error]}
+        code: {type: [string, "null"]}
+
+    StreamOptions:
+      type: object
+      additionalProperties: false
+      properties:
+        include_usage: {type: boolean, default: false}
+
+    Usage:
+      type: object
+      additionalProperties: false
+      required: [prompt_tokens, completion_tokens, total_tokens, prompt_tokens_details]
+      properties:
+        prompt_tokens: {type: integer}
+        completion_tokens: {type: integer}
+        total_tokens: {type: integer}
+        prompt_tokens_details:
+          type: object
+          additionalProperties: false
+          required: [cached_tokens]
+          properties:
+            cached_tokens: {type: integer, description: Prompt tokens served from the prefix cache.}
+
+    DisaggregationParams:
+      type: object
+      additionalProperties: false
+      x-superinfer-ext: true
+      description: Set only by a superinfer router on prefill/decode instances. Never sent by end users.
+      required: [room, prefill_endpoint]
+      properties:
+        room: {type: integer, minimum: 0, maximum: 9223372036854775807, description: Pairs one prefill with one decode.}
+        prefill_endpoint: {type: string, description: kv_transfer_endpoint of the prefill instance.}
+
+    ResponseFormat:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type]
+          properties: {type: {const: text}}
+        - type: object
+          additionalProperties: false
+          required: [type]
+          properties: {type: {const: json_object}}
+        - type: object
+          additionalProperties: false
+          required: [type, json_schema]
+          properties:
+            type: {const: json_schema}
+            json_schema:
+              type: object
+              additionalProperties: false
+              required: [name, schema]
+              properties:
+                name: {type: string}
+                schema: {type: object}
+                strict: {type: boolean, default: true}
+        - type: object
+          additionalProperties: false
+          x-superinfer-ext: true
+          required: [type, regex]
+          properties: {type: {const: regex}, regex: {type: string}}
+        - type: object
+          additionalProperties: false
+          x-superinfer-ext: true
+          required: [type, ebnf]
+          properties: {type: {const: ebnf}, ebnf: {type: string}}
+      discriminator: {propertyName: type}
+
+    ApiFinishReason:
+      type: string
+      enum: [stop, length, tool_calls, abort, error]
+
+    TopLogprobEntry:
+      type: object
+      additionalProperties: false
+      required: [token, logprob, bytes]
+      properties:
+        token: {type: string}
+        logprob: {type: number}
+        bytes: {type: [array, "null"], items: {type: integer}}
+    TokenLogprobEntry:
+      type: object
+      additionalProperties: false
+      required: [token, logprob, bytes, top_logprobs]
+      properties:
+        token: {type: string}
+        logprob: {type: number}
+        bytes: {type: [array, "null"], items: {type: integer}}
+        top_logprobs: {type: array, items: {$ref: "#/components/schemas/TopLogprobEntry"}}
+    ChoiceLogprobs:
+      type: object
+      additionalProperties: false
+      required: [content]
+      properties:
+        content: {type: array, items: {$ref: "#/components/schemas/TokenLogprobEntry"}}
+
+    # ---- chat --------------------------------------------------------------------------------
+    TextPart:
+      type: object
+      additionalProperties: false
+      required: [type, text]
+      properties: {type: {const: text}, text: {type: string}}
+    ImagePart:
+      type: object
+      additionalProperties: false
+      required: [type, image_url]
+      properties:
+        type: {const: image_url}
+        image_url:
+          type: object
+          additionalProperties: false
+          required: [url]
+          properties:
+            url: {type: string, description: "https://... or data:image/<fmt>;base64,..."}
+    ToolCall:
+      type: object
+      additionalProperties: false
+      required: [id, type, function]
+      properties:
+        id: {type: string}
+        type: {const: function}
+        function:
+          type: object
+          additionalProperties: false
+          required: [name, arguments]
+          properties:
+            name: {type: string}
+            arguments: {type: string, description: JSON text as produced by the model.}
+
+    ChatMessage:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [role, content]
+          properties:
+            role: {const: system}
+            content: {oneOf: [{type: string}, {type: array, items: {$ref: "#/components/schemas/TextPart"}}]}
+        - type: object
+          additionalProperties: false
+          required: [role, content]
+          properties:
+            role: {const: user}
+            content:
+              oneOf:
+                - {type: string}
+                - type: array
+                  items: {oneOf: [{$ref: "#/components/schemas/TextPart"}, {$ref: "#/components/schemas/ImagePart"}]}
+        - type: object
+          additionalProperties: false
+          required: [role]
+          properties:
+            role: {const: assistant}
+            content: {oneOf: [{type: string}, {type: array, items: {$ref: "#/components/schemas/TextPart"}}, {type: "null"}]}
+            reasoning_content: {type: [string, "null"], x-superinfer-ext: true}
+            tool_calls: {type: [array, "null"], items: {$ref: "#/components/schemas/ToolCall"}}
+        - type: object
+          additionalProperties: false
+          required: [role, tool_call_id, content]
+          properties:
+            role: {const: tool}
+            tool_call_id: {type: string}
+            content: {oneOf: [{type: string}, {type: array, items: {$ref: "#/components/schemas/TextPart"}}]}
+      discriminator: {propertyName: role}
+
+    Tool:
+      type: object
+      additionalProperties: false
+      required: [type, function]
+      properties:
+        type: {const: function}
+        function:
+          type: object
+          additionalProperties: false
+          required: [name]
+          properties:
+            name: {type: string}
+            description: {type: [string, "null"]}
+            parameters: {type: [object, "null"]}
+            strict: {type: boolean, default: false}
+
+    ChatCompletionRequest:
+      type: object
+      additionalProperties: false
+      required: [model, messages]
+      properties:
+        model: {type: string, description: Must equal the served model id.}
+        messages: {type: array, minItems: 1, items: {$ref: "#/components/schemas/ChatMessage"}}
+        stream: {type: boolean, default: false}
+        stream_options: {$ref: "#/components/schemas/StreamOptions"}
+        max_completion_tokens: {type: [integer, "null"], minimum: 1, description: Omitted means up to max_model_len.}
+        temperature: {type: number, minimum: 0, maximum: 2, default: 1}
+        top_p: {type: number, exclusiveMinimum: 0, maximum: 1, default: 1}
+        top_k: {type: integer, minimum: -1, default: -1, x-superinfer-ext: true, description: "-1 disables; 0 rejected."}
+        seed: {type: [integer, "null"], minimum: 0}
+        stop:
+          oneOf: [{type: string}, {type: array, maxItems: 16, items: {type: string}}, {type: "null"}]
+        logprobs: {type: boolean, default: false}
+        top_logprobs: {type: [integer, "null"], minimum: 0, maximum: 20, description: Requires logprobs=true.}
+        tools: {type: [array, "null"], items: {$ref: "#/components/schemas/Tool"}}
+        tool_choice:
+          oneOf:
+            - {type: string, enum: [none, auto, required]}
+            - type: object
+              additionalProperties: false
+              required: [type, function]
+              properties:
+                type: {const: function}
+                function:
+                  type: object
+                  additionalProperties: false
+                  required: [name]
+                  properties: {name: {type: string}}
+            - {type: "null"}
+        parallel_tool_calls: {type: boolean, default: true}
+        response_format: {$ref: "#/components/schemas/ResponseFormat"}
+        reasoning_effort:
+          type: [string, "null"]
+          enum: [none, low, medium, high, null]
+          description: Omitted means the model family default. `none` disables thinking.
+        disaggregation: {$ref: "#/components/schemas/DisaggregationParams"}
+
+    ChatCompletionResponse:
+      type: object
+      additionalProperties: false
+      required: [id, object, created, model, choices, usage]
+      properties:
+        id: {type: string}
+        object: {const: chat.completion}
+        created: {type: integer}
+        model: {type: string}
+        choices:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [index, message, finish_reason]
+            properties:
+              index: {type: integer}
+              message:
+                type: object
+                additionalProperties: false
+                required: [role, content]
+                properties:
+                  role: {const: assistant}
+                  content: {type: [string, "null"]}
+                  reasoning_content: {type: [string, "null"], x-superinfer-ext: true}
+                  tool_calls: {type: [array, "null"], items: {$ref: "#/components/schemas/ToolCall"}}
+              finish_reason: {$ref: "#/components/schemas/ApiFinishReason"}
+              logprobs: {oneOf: [{$ref: "#/components/schemas/ChoiceLogprobs"}, {type: "null"}]}
+        usage: {$ref: "#/components/schemas/Usage"}
+
+    ChatCompletionChunk:
+      type: object
+      additionalProperties: false
+      required: [id, object, created, model, choices]
+      properties:
+        id: {type: string}
+        object: {const: chat.completion.chunk}
+        created: {type: integer}
+        model: {type: string}
+        choices:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [index, delta]
+            properties:
+              index: {type: integer}
+              delta:
+                type: object
+                additionalProperties: false
+                properties:
+                  role: {type: [string, "null"], enum: [assistant, null]}
+                  content: {type: [string, "null"]}
+                  reasoning_content: {type: [string, "null"], x-superinfer-ext: true}
+                  tool_calls:
+                    type: [array, "null"]
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [index]
+                      properties:
+                        index: {type: integer}
+                        id: {type: [string, "null"]}
+                        type: {type: [string, "null"], enum: [function, null]}
+                        function:
+                          type: [object, "null"]
+                          description: '{"name": ...} on the first fragment, then {"arguments": <fragment>}.'
+                          additionalProperties: {type: string}
+              finish_reason:
+                oneOf: [{$ref: "#/components/schemas/ApiFinishReason"}, {type: "null"}]
+              logprobs: {oneOf: [{$ref: "#/components/schemas/ChoiceLogprobs"}, {type: "null"}]}
+        usage:
+          description: Only on the final chunk, only when stream_options.include_usage.
+          oneOf: [{$ref: "#/components/schemas/Usage"}, {type: "null"}]
+
+    # ---- completions -------------------------------------------------------------------------
+    CompletionRequest:
+      type: object
+      additionalProperties: false
+      required: [model, prompt]
+      properties:
+        model: {type: string}
+        prompt:
+          oneOf: [{type: string}, {type: array, minItems: 1, items: {type: integer, minimum: 0}}]
+          description: One prompt, as text or token ids. Batched prompts are not supported.
+        stream: {type: boolean, default: false}
+        stream_options: {$ref: "#/components/schemas/StreamOptions"}
+        max_tokens: {type: integer, minimum: 1, default: 16}
+        temperature: {type: number, minimum: 0, maximum: 2, default: 1}
+        top_p: {type: number, exclusiveMinimum: 0, maximum: 1, default: 1}
+        top_k: {type: integer, minimum: -1, default: -1, x-superinfer-ext: true}
+        seed: {type: [integer, "null"], minimum: 0}
+        stop:
+          oneOf: [{type: string}, {type: array, maxItems: 16, items: {type: string}}, {type: "null"}]
+        logprobs: {type: [integer, "null"], minimum: 0, maximum: 5}
+        response_format: {$ref: "#/components/schemas/ResponseFormat"}
+        disaggregation: {$ref: "#/components/schemas/DisaggregationParams"}
+
+    CompletionResponse:
+      type: object
+      additionalProperties: false
+      required: [id, object, created, model, choices]
+      properties:
+        id: {type: string}
+        object: {const: text_completion}
+        created: {type: integer}
+        model: {type: string}
+        choices:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [index, text, finish_reason]
+            properties:
+              index: {type: integer}
+              text: {type: string}
+              finish_reason: {oneOf: [{$ref: "#/components/schemas/ApiFinishReason"}, {type: "null"}]}
+              logprobs:
+                type: [object, "null"]
+                additionalProperties: false
+                required: [tokens, token_logprobs, top_logprobs, text_offset]
+                properties:
+                  tokens: {type: array, items: {type: string}}
+                  token_logprobs: {type: array, items: {type: number}}
+                  top_logprobs: {type: [array, "null"], items: {type: object, additionalProperties: {type: number}}}
+                  text_offset: {type: array, items: {type: integer}}
+        usage:
+          description: Always set on the non-streaming response; on the final chunk when stream_options.include_usage.
+          oneOf: [{$ref: "#/components/schemas/Usage"}, {type: "null"}]
+
+    # ---- native ------------------------------------------------------------------------------
+    NativeSampling:
+      type: object
+      additionalProperties: false
+      required: [max_new_tokens]
+      properties:
+        max_new_tokens: {type: integer, minimum: 1}
+        temperature: {type: number, minimum: 0, default: 1}
+        top_p: {type: number, exclusiveMinimum: 0, maximum: 1, default: 1}
+        top_k: {type: integer, minimum: -1, default: -1}
+        ignore_eos: {type: boolean, default: false}
+        seed: {type: [integer, "null"], minimum: 0}
+        stop_token_ids: {type: array, items: {type: integer, minimum: 0}, default: []}
+        return_logprobs: {type: boolean, default: false}
+        top_logprobs: {type: integer, minimum: 0, maximum: 1000, default: 0}
+        structured_output:
+          type: [object, "null"]
+          additionalProperties: false
+          required: [kind, schema]
+          properties:
+            kind: {type: string, enum: [json, regex, ebnf]}
+            schema: {type: string, description: JSON schema text, regex, or EBNF grammar.}
+
+    GenerateRequest:
+      type: object
+      additionalProperties: false
+      required: [input_ids, sampling]
+      properties:
+        input_ids: {type: array, minItems: 1, items: {type: integer, minimum: 0}}
+        images:
+          type: array
+          default: []
+          items: {type: string, contentEncoding: base64}
+          description: Image files, consumed in prompt order by the model's image placeholder tokens.
+        sampling: {$ref: "#/components/schemas/NativeSampling"}
+        stream: {type: boolean, default: false}
+        disaggregation: {$ref: "#/components/schemas/DisaggregationParams"}
+
+    NativeFinishReason:
+      type: string
+      enum: [stop, length, abort, prompt_too_long, out_of_resources, grammar_error, vision_error, stop_string, client_abort]
+    NativeUsage:
+      type: object
+      additionalProperties: false
+      required: [prompt_tokens, completion_tokens, cached_tokens]
+      properties:
+        prompt_tokens: {type: integer}
+        completion_tokens: {type: integer}
+        cached_tokens: {type: integer}
+    NativeTopLogprobs:
+      type: [array, "null"]
+      items:
+        type: array
+        items:
+          type: object
+          additionalProperties: false
+          required: [token_id, logprob]
+          properties: {token_id: {type: integer}, logprob: {type: number}}
+
+    GenerateResponse:
+      type: object
+      additionalProperties: false
+      required: [request_id, output_ids, finish_reason, usage]
+      properties:
+        request_id: {type: string}
+        output_ids: {type: array, items: {type: integer}}
+        logprobs: {type: [array, "null"], items: {type: number}}
+        top_logprobs: {$ref: "#/components/schemas/NativeTopLogprobs"}
+        finish_reason: {$ref: "#/components/schemas/NativeFinishReason"}
+        usage: {$ref: "#/components/schemas/NativeUsage"}
+
+    GenerateChunk:
+      type: object
+      additionalProperties: false
+      required: [request_id, token_ids]
+      properties:
+        request_id: {type: string}
+        token_ids: {type: array, items: {type: integer}}
+        logprobs: {type: [array, "null"], items: {type: number}}
+        top_logprobs: {$ref: "#/components/schemas/NativeTopLogprobs"}
+        finish_reason: {oneOf: [{$ref: "#/components/schemas/NativeFinishReason"}, {type: "null"}]}
+        usage:
+          description: Only on the chunk that carries finish_reason.
+          oneOf: [{$ref: "#/components/schemas/NativeUsage"}, {type: "null"}]
+
+    # ---- commands and info -------------------------------------------------------------------
+    AbortResponse:
+      type: object
+      additionalProperties: false
+      required: [request_id, aborted]
+      properties:
+        request_id: {type: string}
+        aborted: {const: true}
+    FlushCacheResponse:
+      type: object
+      additionalProperties: false
+      required: [freed_blocks]
+      properties:
+        freed_blocks: {type: integer}
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [starting, ready, draining, failed]}
+        detail: {type: string, default: ""}
+    ModelList:
+      type: object
+      additionalProperties: false
+      required: [object, data]
+      properties:
+        object: {const: list}
+        data:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, object, created, owned_by, max_model_len]
+            properties:
+              id: {type: string}
+              object: {const: model}
+              created: {type: integer}
+              owned_by: {const: superinfer}
+              max_model_len: {type: integer, x-superinfer-ext: true}
+    ServerInfo:
+      type: object
+      additionalProperties: false
+      required: [version, engine, role, model_id, model_family, max_model_len, block_size, parallel, kv_transfer_endpoint, load]
+      properties:
+        version: {type: string}
+        engine: {type: string, enum: [stub, deepinfer, mpk, router]}
+        role: {type: string, enum: [unified, prefill, decode, router]}
+        model_id: {type: string}
+        model_family: {type: string, enum: [deepseek_v4_1, glm_5_3, kimi_k3]}
+        max_model_len: {type: integer}
+        block_size: {type: integer, description: Tokens per KV block; prefix-cache granularity.}
+        parallel:
+          type: object
+          additionalProperties: false
+          required: [data_parallel_size, expert_parallel_size, context_parallel_size, num_nodes]
+          properties:
+            data_parallel_size: {type: integer}
+            expert_parallel_size: {type: integer}
+            context_parallel_size: {type: integer}
+            num_nodes: {type: integer}
+        kv_transfer_endpoint: {type: [string, "null"], description: Set on prefill instances.}
+        load:
+          type: object
+          additionalProperties: false
+          required: [num_running, num_waiting, kv_blocks_used, kv_blocks_total, per_dp_rank_running]
+          properties:
+            num_running: {type: integer}
+            num_waiting: {type: integer}
+            kv_blocks_used: {type: integer}
+            kv_blocks_total: {type: integer}
+            per_dp_rank_running: {type: array, items: {type: integer}}
