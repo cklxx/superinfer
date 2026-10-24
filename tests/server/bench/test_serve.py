@@ -167,3 +167,12 @@ def test_cli_against_real_stub_server(tmp_path):
     assert SUMMARY.match(summary).groups() == ("2", "256")
     assert [r["input_len"] for r in records] == [2048, 2048] and all(r["output_tokens"] == 256 for r in records)
     assert len(sink.read_text().splitlines()) == 2
+
+
+def test_completions_without_text_has_no_arrival_times():
+    # ByteTokenizer renders ids >= 256 as no text: usage counts tokens but no event carries an arrival.
+    out = io.StringIO()
+    args = serve.ServeArgs(url="http://testserver", route="completions", input_len=16, output_len=4, runs=1, warmup=0)
+    with _client() as client:
+        assert serve.bench(args, client, out) == 1
+    assert "4 tokens decoded to no text" in out.getvalue()

@@ -172,6 +172,9 @@ def one_run(client: httpx.Client, route: str, ids: list[int], output_len: int, m
         raise BenchError("stream ended without [DONE]")
     if route == "completions" and stream.completion_tokens is None:
         raise BenchError("completions stream carried no usage; cannot count output tokens")
+    if route == "completions" and not stream.arrivals and stream.completion_tokens:
+        raise BenchError(f"{stream.completion_tokens} tokens decoded to no text, so no arrival times exist; "
+                         "pick --token-range ids the tokenizer renders as text, or use --route generate")
     metrics = run_metrics(sent, stream.arrivals, stream.completion_tokens if route == "completions" else None)
     tokens = metrics.output_tokens
     extra = {"request_id": rid, "finish_reason": stream.finish_reason, "cached_tokens": stream.cached_tokens}
