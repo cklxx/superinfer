@@ -50,3 +50,4 @@
     then it reaches deepinfer through one `importlib` helper (`kernels._deepinfer`), which the AST check does not see.
     **Approved by the boot lead:** the seam test now allowlists `superinfer/bench/` and the `importlib` helper is
     deleted; bench imports deepinfer inside functions only (`test_no_module_level_heavy_imports` still guards it).
+* BOOT-DRY: `superinfer/server/dryrun.py` needs DeepInfer's V4.1 precision/kernel resolution, but `tests/server/test_engine_seam.py` allows deepinfer imports only in the adapter and `superinfer/models/ports/`; worked around with `native_precision`/`native_kernels` in `superinfer/models/ports/h200.py` (owned). Lead may instead add `dryrun.py` to the seam allowlist and inline them.
