@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -19,6 +20,7 @@ from superinfer.engine.types import EngineRole, FinishReason, HealthStatus
 from superinfer.managers.tokenizer_manager import TokenizerManager
 from superinfer.models.registry import ModelSpec
 from superinfer.models.tokenizer import Tokenizer
+from superinfer.observability import ObservedEngine, RequestObservation, current_request, emit, instance_id
 from superinfer.server.protocol import (
     AbortResponse,
     ChatCompletionRequest,
@@ -128,7 +130,7 @@ async def _prepend(first, stream):
         yield item
 
 
-async def _openai_chunks(source, rid, model, created, *, chat, include_usage, logprobs, streaming):
+async def _openai_chunks(source, rid, model, created, *, chat, include_usage, logprobs, streaming, observation=None):
     """Serialize the frozen GenerationEvent seam; family parsing stays in the manager."""
     has_tools = False
     offset = 0
@@ -150,6 +152,8 @@ async def _openai_chunks(source, rid, model, created, *, chat, include_usage, lo
             yield chunk([ChatChunkChoice(index=0, delta=ChatDelta(role="assistant"))])
         try:
             async for event in _prepend(first, source):
+                if observation is not None:
+                    observation.finish(event.finish_reason)
                 has_tools |= bool(event.tool_calls)
                 reason = api_finish_reason(event.finish_reason, has_tools) if event.finish_reason is not None else None
                 if event.finish_reason is not None and event.usage is None:
@@ -199,7 +203,9 @@ async def _openai_chunks(source, rid, model, created, *, chat, include_usage, lo
                         yield chunk([], usage=_usage(event.usage))
                     return
             raise RuntimeError("generation stream ended without a finish reason")
-        except Exception:
+        except Exception as exc:
+            if observation is not None:
+                observation.fail(exc)
             if not streaming:
                 raise
             choice = (ChatChunkChoice(index=0, delta=ChatDelta(), finish_reason="error") if chat
@@ -259,14 +265,42 @@ def _collect_openai(chunks, *, chat):
 def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI:
     created = int(time.time())
     active: set[str] = set()
+    observed_engine = ObservedEngine(engine)
+    owner = f"engine-{id(engine):x}"
+
+    def log_health():
+        state, load = engine.health(), engine.load()
+        emit("health", level=logging.ERROR if state.status == HealthStatus.FAILED else logging.INFO,
+             request_id=None, instance_id=instance_id(owner),
+             engine=engine.info.engine, role=str(engine.info.role), model_id=engine.info.model_id,
+             health=dict(status=str(state.status), detail=state.detail,
+                         num_running=load.num_running, num_waiting=load.num_waiting,
+                         kv_blocks_used=load.kv_blocks_used, kv_blocks_total=load.kv_blocks_total))
+        return state
+
+    async def watch_health():
+        previous = log_health()
+        ticks = 0
+        while True:
+            await anyio.sleep(1)
+            ticks += 1
+            state = engine.health()
+            if state != previous or ticks >= 30:
+                previous = log_health()
+                ticks = 0
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await engine.start()
-        try:
-            yield
-        finally:
-            await engine.shutdown()
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(watch_health)
+            try:
+                yield
+            finally:
+                tasks.cancel_scope.cancel()
+                with anyio.CancelScope(shield=True):
+                    await engine.shutdown()
+                    log_health()
 
     app = FastAPI(title="superinfer", version=__version__, lifespan=lifespan)
     app.state.engine = engine
@@ -276,7 +310,7 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
 
     def manager():
         if app.state.tokenizer_manager is None:
-            app.state.tokenizer_manager = TokenizerManager(engine, tokenizer, spec)
+            app.state.tokenizer_manager = TokenizerManager(observed_engine, tokenizer, spec)
         return app.state.tokenizer_manager
 
     def validate_generation(request: Request, disaggregation, model=None):
@@ -290,27 +324,46 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
         if is_pd != (disaggregation is not None):
             raise ValueError("disaggregation is required only on prefill/decode instances")
 
-    async def owned_stream(source, rid):
+    async def owned_stream(source, rid, observation):
         try:
             async for item in source:
+                reason = getattr(item, "finish_reason", None)
+                if reason is None and observation.finish_reason is None:
+                    reason = next((choice.finish_reason for choice in item.choices
+                                   if choice.finish_reason is not None), None) if hasattr(item, "choices") else None
+                observation.finish(reason)
                 yield item
-        except (ValueError, NotImplementedError):
+        except (ValueError, NotImplementedError) as exc:
+            observation.reject("not_implemented_error" if isinstance(exc, NotImplementedError) else "invalid_request_error")
             raise
         except Exception as exc:
+            if observation.error_code is None:
+                observation.fail(exc)
             raise _APIError(500, "server_error", "engine failed") from exc
+        except BaseException as exc:
+            if observation.fate is None:
+                observation.fail(exc)
+            raise
         finally:
             with anyio.CancelScope(shield=True):
                 try:
                     await source.aclose()
+                except BaseException as exc:
+                    observation.fail(exc)
+                    raise
                 finally:
                     try:
                         await engine.abort(rid)
+                    except BaseException as exc:
+                        observation.fail(exc)
+                        raise
                     finally:
                         active.discard(rid)
+                        observation.terminal()
 
-    async def open_stream(source, rid):
+    async def open_stream(source, rid, observation):
         active.add(rid)
-        stream = owned_stream(source, rid)
+        stream = owned_stream(source, rid, observation)
         try:
             first = await anext(stream)
         except BaseException:
@@ -329,8 +382,9 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
             pipeline.stream(prepared), request.state.request_id, engine.info.model_id, int(time.time()),
             chat=chat, include_usage=not body.stream or bool(body.stream_options and body.stream_options.include_usage),
             logprobs=body.logprobs if chat else body.logprobs is not None, streaming=body.stream,
+            observation=request.state.observation,
         )
-        stream, first = await open_stream(source, request.state.request_id)
+        stream, first = await open_stream(source, request.state.request_id, request.state.observation)
         if body.stream:
             async def events():
                 async for chunk in _prepend(first, stream):
@@ -345,30 +399,56 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
 
     @app.exception_handler(_APIError)
     async def on_api_error(request: Request, exc: _APIError):
+        reject(request, exc.kind)
         return _error(exc.status, exc.kind, exc.message)
 
     @app.exception_handler(RuntimeError)
     async def on_engine_error(request: Request, exc: RuntimeError):
+        reject(request, "engine_error")
         return _error(500, "server_error", "engine failed")
+
+    def reject(request, code):
+        observation = getattr(request.state, "observation", None)
+        if observation is not None and not observation.sent:
+            observation.reject(code)
+            observation.terminal()
 
     @app.middleware("http")
     async def request_id(request: Request, call_next):
         request.state.request_id = request.headers.get(REQUEST_ID_HEADER) or uuid.uuid4().hex
-        response = await call_next(request)
-        response.headers[REQUEST_ID_HEADER] = request.state.request_id
-        return response
+        observation = None
+        if request.method == "POST" and request.url.path in ("/generate", "/v1/completions", "/v1/chat/completions"):
+            observation = RequestObservation(request.state.request_id, engine.info, owner)
+            request.state.observation = observation
+            emit("accepted", request_id=observation.request_id, instance_id=instance_id(owner),
+                 engine=engine.info.engine, role=str(engine.info.role), model_id=engine.info.model_id)
+        token = current_request.set(observation)
+        try:
+            response = await call_next(request)
+            response.headers[REQUEST_ID_HEADER] = request.state.request_id
+            return response
+        except BaseException as exc:
+            if observation is not None and not observation.sent:
+                observation.fail(exc)
+                observation.terminal()
+            raise
+        finally:
+            current_request.reset(token)
 
     @app.exception_handler(RequestValidationError)
     async def on_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+        reject(request, "invalid_request_error")
         message = "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors())
         return _error(400, "invalid_request_error", message)
 
     @app.exception_handler(ValueError)
     async def on_value_error(request: Request, exc: ValueError) -> JSONResponse:
+        reject(request, "invalid_request_error")
         return _error(400, "invalid_request_error", str(exc))
 
     @app.exception_handler(NotImplementedError)
     async def on_not_implemented(request: Request, exc: NotImplementedError) -> JSONResponse:
+        reject(request, "not_implemented_error")
         group = str(exc) or None
         return _error(501, "not_implemented_error", f"{request.url.path} is not implemented yet", code=group)
 
@@ -432,7 +512,8 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
         if len(body.input_ids) >= engine.info.max_model_len:
             raise ValueError("prompt must be shorter than max_model_len")
         prepared = native_to_engine_request(request.state.request_id, body, time.perf_counter())
-        stream, first = await open_stream(_native_chunks(engine, prepared), prepared.request_id)
+        stream, first = await open_stream(_native_chunks(observed_engine, prepared), prepared.request_id,
+                                          request.state.observation)
         if body.stream:
             async def events():
                 yield _event(first)

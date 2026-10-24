@@ -64,6 +64,7 @@ from superinfer.engine.types import (
     TopLogprob,
 )
 from superinfer.models.tokenizer import Tokenizer
+from superinfer.observability import ServingError, configure_logging, emit, instance_id, log_stage
 
 if TYPE_CHECKING:
     from superinfer.balance.policy import DPRankPolicy
@@ -218,6 +219,7 @@ class DeepInferEngine:
                     await asyncio.wait_for(self._send(rank, Shutdown()), 0.2)
         await self._cleanup()
 
+    @log_stage
     async def generate(self, request: EngineRequest) -> AsyncIterator[TokenDelta]:
         if self.health().status != HealthStatus.READY:
             raise RuntimeError(f"engine is not ready: {self._health.detail}")
@@ -316,7 +318,7 @@ class DeepInferEngine:
             try:
                 self._check_processes()
             except RuntimeError as exc:
-                self._fail(str(exc))
+                self._fail(str(exc), "worker_exit")
         return self._health
 
     def load(self) -> EngineLoad:
@@ -337,7 +339,7 @@ class DeepInferEngine:
     def _check_processes(self) -> None:
         for rank, process in self._processes.items():
             if process.exitcode is not None:
-                raise RuntimeError(f"DeepInfer worker rank {rank} exited with code {process.exitcode}")
+                raise ServingError("worker_exit", f"DeepInfer worker rank {rank} exited with code {process.exitcode}")
 
     def _end_request(self, request_id: str, reason: FinishReason) -> None:
         pending = self._pending.pop(request_id, None)
@@ -348,20 +350,20 @@ class DeepInferEngine:
                 queue.get_nowait()
             queue.put_nowait(TokenDelta(request_id, (), finish_reason=reason))
 
-    def _fail(self, detail: str) -> None:
+    def _fail(self, detail: str, code: str = "worker_error") -> None:
         self._health = EngineHealth(HealthStatus.FAILED, detail)
         for _, queue in self._pending.values():
             while not queue.empty():
                 queue.get_nowait()
-            queue.put_nowait(RuntimeError(detail))
+            queue.put_nowait(ServingError(code, detail))
         self._pending.clear()
         self._waiting_tokens.clear()
         for waiter in self._abort_waiters.values():
             if not waiter.done():
-                waiter.set_exception(RuntimeError(detail))
+                waiter.set_exception(ServingError(code, detail))
         for waiter in self._flush_waiters.values():
             if not waiter.done():
-                waiter.set_exception(RuntimeError(detail))
+                waiter.set_exception(ServingError(code, detail))
 
     async def _read_events(self) -> None:
         try:
@@ -371,7 +373,7 @@ class DeepInferEngine:
                     continue
                 event = await self._transport.events.recv_pyobj()
                 if isinstance(event, WorkerFailed):
-                    raise RuntimeError(event.traceback)
+                    raise ServingError("worker_error", event.traceback)
                 if isinstance(event, DeltaBatch):
                     self._loads[event.dp_rank] = event.load
                     for delta in event.deltas:
@@ -399,7 +401,7 @@ class DeepInferEngine:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self._fail(str(exc))
+            self._fail(str(exc), exc.error_code if isinstance(exc, ServingError) else "worker_error")
 
     @staticmethod
     def _signal_worker(process: Any, sig: int) -> None:
@@ -736,13 +738,23 @@ def _worker_loop(config: DeepInferEngineConfig, dp_rank: int, transport: Any, en
 
 def run_engine_worker(config: DeepInferEngineConfig, dp_rank: int, addresses: IpcAddresses) -> None:
     """Configure devices before native imports, report failures, and step collectively."""
+    # Spawn does not inherit logging handlers. Configure only when the server
+    # executable supplied options, so embedded users/tests still own their sinks.
+    if "SUPERINFER_LOG_FORMAT" in os.environ:
+        configure_logging(os.environ.get("SUPERINFER_LOG_LEVEL", "info"), os.environ["SUPERINFER_LOG_FORMAT"])
     transport = open_worker(addresses, dp_rank)
     engine = None
+    fields = dict(request_id=None, instance_id=instance_id("deepinfer", dp_rank),
+                  engine="deepinfer", role=str(config.role), model_id=config.served_model_name,
+                  dp_rank=dp_rank)
     try:
         _configure_devices(config, dp_rank)
         engine = _make_native_engine(config, dp_rank)
+        # Existing initialization/ready boundary, before entering the device loop.
+        emit("worker_ready", **fields)
         _worker_loop(config, dp_rank, transport, engine)
     except BaseException:
+        emit("worker_failed", error_code="worker_error", **fields)
         transport.events.send_pyobj(WorkerFailed(dp_rank, traceback.format_exc()))
     finally:
         if engine is not None:

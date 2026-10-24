@@ -14,6 +14,7 @@ from superinfer.engine.types import (
     FinishReason, HealthStatus, TokenDelta,
 )
 from superinfer.router.client import InstanceClient
+from superinfer.observability import log_stage
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +148,7 @@ class RouterEngine:
             raise ValueError("policy selected an unavailable backend")
         return self._clients[chosen]
 
+    @log_stage
     async def generate(self, request: EngineRequest) -> AsyncIterator[TokenDelta]:
         if request.disagg is not None:
             raise ValueError("a router cannot receive a disaggregation request")

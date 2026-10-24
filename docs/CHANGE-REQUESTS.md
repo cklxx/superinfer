@@ -36,3 +36,10 @@ payload. Frozen signatures are unchanged.
   a checkpoint/kernel runtime factory from the worker side, cooperating with G; no changes to
   frozen Engine signatures or `deepinfer/` are proposed. Keep both new families'
   `engine_architecture=None` until this path and the numerical/serving checks work.
+
+- **LOG-CR1 — logging configuration (A/C/D):** `ServerArgs` has `log_level` but
+  no `log_format`. Propose a defaulted `log_format="text"` field for launchers
+  that configure structured logging. The LOG brief authorizes the CLI flag;
+  the frozen dataclass remains unchanged pending cross-group sign-off. The
+  executable reads this CLI-only option from argparse's namespace separately.
+  No Engine, IPC, HTTP schema, or other frozen signature/field changes.
