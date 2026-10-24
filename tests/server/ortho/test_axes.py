@@ -10,7 +10,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def runtime_dependencies():
     global NATIVE_FAMILY, CacheFormat, KernelOption, MissingCapability, Platform, PlatformEnum, PlatformFacts
-    global build_profile, load_kernel_table, platform_facts, resolve_cache, resolve_kernels, resolve_precision, resolve_precision_profile
+    global build_profile, load_kernel_table, platform_facts, resolve_cache, resolve_kernels, resolve_precision
     from deepinfer.platform import (
         NATIVE_FAMILY,
         CacheFormat,
@@ -25,7 +25,6 @@ def runtime_dependencies():
         resolve_cache,
         resolve_kernels,
         resolve_precision,
-        resolve_precision_profile,
     )
 
 
@@ -279,11 +278,10 @@ def test_base_platform_profile_is_cached(enum, architecture):
 
 
 @pytest.mark.parametrize("architecture,target", [("sm100", None), ("sm90", None), ("sm90", "bf16"), ("ascend", None)])
-def test_checkpoint_refreshes_both_profiles_and_preserves_old_return(monkeypatch, architecture, target):
+def test_checkpoint_rebuilds_profile_on_the_same_platform(monkeypatch, architecture, target):
     platform = Platform()
     platform.enum = PlatformEnum.NPU if architecture == "ascend" else PlatformEnum.GPU
-    platform.precision_profile = resolve_precision_profile(architecture, expert_dtype=target)
-    platform.profile  # Populate the cached default before resolving the checkpoint.
+    platform.profile = build_profile(architecture, expert_dtype=target)
     if target:
         monkeypatch.setenv("DEEPINFER_SM90_EXPERT_DTYPE", target)
     else:
@@ -292,10 +290,9 @@ def test_checkpoint_refreshes_both_profiles_and_preserves_old_return(monkeypatch
     hf["text_config"]["use_fp4_sparse_kv"] = False
     if architecture == "sm90":
         hf["quantization_config"].update(weight_block_size=[128, 128], scale_fmt="fp32")
-    old = platform.resolve_checkpoint(hf)
-    assert old is platform.precision_profile
-    assert old == resolve_precision_profile(architecture, hf, expert_dtype=target)
-    assert platform.profile == build_profile(architecture, checkpoint=hf, expert_dtype=target)
+    resolved = platform.resolve_checkpoint(hf)
+    assert resolved is platform.profile
+    assert resolved == build_profile(architecture, checkpoint=hf, expert_dtype=target)
 
 
 @pytest.mark.parametrize("old,new,path", [

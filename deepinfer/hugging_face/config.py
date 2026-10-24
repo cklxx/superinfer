@@ -252,7 +252,7 @@ def load_hf_model_config(path: str | Path) -> AttrDict:
 
     profile = PLATFORM.resolve_checkpoint(hf)
     fp8 = True
-    mxfp4 = profile.expert_dtype == "fp4"
+    mxfp4 = profile.precision.expert_dtype == "fp4"
 
     n_layer = text["num_hidden_layers"]
     nextn = text.get("num_nextn_predict_layers", 0)
@@ -289,12 +289,12 @@ def load_hf_model_config(path: str | Path) -> AttrDict:
         hc_sinkhorn_iters=text["hc_sinkhorn_iters"],
         n_prefill_layer=_n_prefill_layer(text),
         num_nextn_predict_layers=nextn,
-        precision_profile=profile,
+        profile=profile,
         mxfp4=mxfp4,
         # Sparse KV precision is independent of expert weight precision; default to FP4.
-        use_fp4_sparse_kv=False if profile.convert_weights else text.get("use_fp4_sparse_kv", True),
+        use_fp4_sparse_kv=profile.cache.main_kv == "fp4",
         fp8_attn=fp8,
-        fp8_mlp=profile.expert_dtype != "bf16",
+        fp8_mlp=profile.precision.expert_dtype != "bf16",
         mxfp8=fp8,
         moe=_build_moe(text),
         dflash_cfg=_build_dflash_cfg(hf),

@@ -75,7 +75,7 @@ def _get_qk_topk_bytes(cfg: AttrDict) -> int:
 
     def per_token_bytes(ic: AttrDict) -> int:
         # FP4: two values per byte, one UE8M0 scale per 32 channels.
-        return PLATFORM.precision_profile.index_cache_bytes(ic.index_head_dim)
+        return PLATFORM.profile.cache.index_cache_bytes(ic.index_head_dim)
 
     return _get_from_attn_index_configs(cfg, per_token_bytes)
 

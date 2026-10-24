@@ -13,16 +13,16 @@ from ._support import ROOT
 
 @pytest.fixture(autouse=True)
 def runtime_dependencies():
-    global torch, PlatformGPU, resolve_precision_profile
+    global torch, PlatformGPU, build_profile
     torch = pytest.importorskip("torch")
-    from deepinfer.platform import PlatformGPU, resolve_precision_profile
+    from deepinfer.platform import PlatformGPU, build_profile
 
 
 def backend(monkeypatch, architecture="sm90"):
     import deepinfer
 
     platform = PlatformGPU()
-    platform.precision_profile = resolve_precision_profile(architecture)
+    platform.profile = build_profile(architecture)
     monkeypatch.setitem(deepinfer.__dict__, "PLATFORM", platform)
     calls = []
     if architecture == "sm100":

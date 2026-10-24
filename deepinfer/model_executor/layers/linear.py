@@ -11,7 +11,7 @@ _OUTPUT_ALIGNMENT_BYTES = 32
 
 
 def get_fp8_casting_granularity() -> int:
-    return PLATFORM.precision_profile.granularity
+    return PLATFORM.profile.precision.granularity
 
 
 def get_fp8_cast_params() -> dict[str, Any]:
@@ -19,7 +19,7 @@ def get_fp8_cast_params() -> dict[str, Any]:
         "fmt": "e4m3",
         "num_per_channels": get_fp8_casting_granularity(),
         "round_sf": True,
-        "use_packed_ue8m0": PLATFORM.precision_profile.packed_gemm_scales,
+        "use_packed_ue8m0": PLATFORM.profile.precision.packed_scales,
         "use_tma_aligned_col_major_sf": True,
     }
 
@@ -167,7 +167,7 @@ class ReplicatedLinear(torch.nn.Module):
             weight,
             out,
             out_acc,
-            recipe=(1, get_fp8_casting_granularity() if PLATFORM.precision_profile.convert_weights else 1, get_fp8_casting_granularity()),
+            recipe=(1, *PLATFORM.profile.precision.weight_block),
         )
         return out
 

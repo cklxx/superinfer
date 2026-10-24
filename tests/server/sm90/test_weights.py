@@ -10,14 +10,14 @@ from ._support import native_module
 
 @pytest.fixture(autouse=True)
 def runtime_dependencies():
-    global torch, save_file, resolve_precision_profile
+    global torch, save_file, build_profile
     torch = pytest.importorskip("torch")
     from safetensors.torch import save_file
-    from deepinfer.platform import resolve_precision_profile
+    from deepinfer.platform import build_profile
 
 
 def weights(monkeypatch, target=None):
-    return native_module(monkeypatch, "deepinfer.hugging_face.weights", resolve_precision_profile("sm90", expert_dtype=target))
+    return native_module(monkeypatch, "deepinfer.hugging_face.weights", build_profile("sm90", expert_dtype=target))
 
 
 def exponent_scales(shape, exponent=127):
@@ -109,7 +109,7 @@ def test_real_shard_expert_conversion_and_replica_order(monkeypatch, tmp_path, t
 
 @pytest.mark.parametrize("architecture", ["sm100", "sm90"])
 def test_ordinary_loading_preserves_sm100_bytes(monkeypatch, tmp_path, architecture):
-    profile = resolve_precision_profile(architecture)
+    profile = build_profile(architecture)
     m = native_module(monkeypatch, "deepinfer.hugging_face.weights", profile)
     model = torch.nn.Linear(128, 128, bias=False)
     model.weight = torch.nn.Parameter(torch.empty((128, 128), dtype=torch.float8_e4m3fn), requires_grad=False)
@@ -133,7 +133,7 @@ def test_ordinary_loading_preserves_sm100_bytes(monkeypatch, tmp_path, architect
 
 @pytest.mark.parametrize("architecture,accepted", [("sm100", False), ("sm90", True)])
 def test_shape_validator_permits_only_profile_conversion(monkeypatch, tmp_path, architecture, accepted):
-    profile = resolve_precision_profile(architecture)
+    profile = build_profile(architecture)
     m = native_module(monkeypatch, "deepinfer.hugging_face.loading", profile)
     from deepinfer.hugging_face.weights import HFCoverage
 
@@ -148,7 +148,7 @@ def test_shape_validator_permits_only_profile_conversion(monkeypatch, tmp_path, 
 
 
 def test_sm100_fp4_expert_loading_is_byte_exact(monkeypatch, tmp_path):
-    m = native_module(monkeypatch, "deepinfer.hugging_face.weights", resolve_precision_profile("sm100"))
+    m = native_module(monkeypatch, "deepinfer.hugging_face.weights", build_profile("sm100"))
     data, groups = {}, []
     for expert in range(2):
         names = []

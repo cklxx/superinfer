@@ -12,10 +12,10 @@ from ._support import ROOT, definitions
 
 @pytest.fixture(autouse=True)
 def runtime_dependencies():
-    global torch, AttrDict, PlatformGPU, resolve_precision_profile
+    global torch, AttrDict, PlatformGPU, build_profile
     torch = pytest.importorskip("torch")
     from deepinfer.attrdict import AttrDict
-    from deepinfer.platform import PlatformGPU, resolve_precision_profile
+    from deepinfer.platform import PlatformGPU, build_profile
 
 
 V4 = "deepinfer/model_executor/models/v4_modules/"
@@ -35,8 +35,8 @@ def expression(path, target, namespace):
 @pytest.mark.parametrize("architecture", ["sm100", "sm90", "ascend"])
 @pytest.mark.parametrize("mma", ["fp8xfp4", "fp8xfp8", "bf16xbf16"])
 def test_runtime_selector_expressions_pin_sm100_and_ascend(monkeypatch, architecture, mma):
-    p = resolve_precision_profile(architecture)
-    platform = types.SimpleNamespace(precision_profile=p)
+    p = build_profile(architecture)
+    platform = types.SimpleNamespace(profile=p)
     self = types.SimpleNamespace(
         mma_type=mma,
         hc_mult=4,
@@ -74,7 +74,7 @@ def test_runtime_selector_expressions_pin_sm100_and_ascend(monkeypatch, architec
 @pytest.mark.parametrize("architecture", ["sm100", "sm90"])
 def test_linear_cast_and_native_gemm_recipe(monkeypatch, architecture):
     p = PlatformGPU()
-    p.precision_profile = resolve_precision_profile(architecture)
+    p.profile = build_profile(architecture)
     calls = []
     dg = types.SimpleNamespace(fp8_fp4_gemm_nt=lambda *a, **k: calls.append((a, k)))
     module = definitions(
@@ -107,7 +107,7 @@ def test_linear_cast_and_native_gemm_recipe(monkeypatch, architecture):
 @pytest.mark.parametrize("architecture", ["sm100", "sm90"])
 @pytest.mark.parametrize("fp8", [False, True])
 def test_grouped_gemm_preserves_psum_and_uses_profile_recipe(monkeypatch, architecture, fp8):
-    p = types.SimpleNamespace(precision_profile=resolve_precision_profile(architecture))
+    p = types.SimpleNamespace(profile=build_profile(architecture))
     calls = []
     dg = types.SimpleNamespace(
         m_grouped_fp8_fp4_gemm_nt_contiguous=lambda *a, **k: calls.append(("m_grouped_fp8_fp4_gemm_nt_contiguous", k)),
@@ -119,20 +119,20 @@ def test_grouped_gemm_preserves_psum_and_uses_profile_recipe(monkeypatch, archit
         {"_grouped_gemm"},
         deep_gemm=dg,
         PLATFORM=p,
-        get_fp8_casting_granularity=lambda: p.precision_profile.granularity,
+        get_fp8_casting_granularity=lambda: p.profile.precision.granularity,
     )
     module._grouped_gemm(object(), object(), object(), object(), None, fp8, False)
     name, kwargs = calls[-1]
     assert name == ("m_grouped_fp8_fp4_gemm_nt_contiguous" if fp8 else "m_grouped_bf16_gemm_nt_contiguous")
     assert kwargs["use_psum_layout"] is True and kwargs["expected_m_for_psum_layout"] is None
     if fp8:
-        assert kwargs["recipe_a"] == (1, p.precision_profile.granularity)
+        assert kwargs["recipe_a"] == (1, p.profile.precision.granularity)
         assert kwargs["recipe_b"] == ((1, 32) if architecture == "sm100" else (128, 128))
 
 
 @pytest.mark.parametrize("architecture", ["sm100", "sm90"])
 def test_moe_container_scale_adoption(monkeypatch, architecture):
-    p = types.SimpleNamespace(precision_profile=resolve_precision_profile(architecture))
+    p = types.SimpleNamespace(profile=build_profile(architecture))
     calls = []
 
     def transform(sf, *a, **kw):
@@ -146,12 +146,12 @@ def test_moe_container_scale_adoption(monkeypatch, architecture):
         torch=torch,
         nn=torch.nn,
         PLATFORM=p,
-        get_fp8_casting_granularity=lambda: p.precision_profile.granularity,
+        get_fp8_casting_granularity=lambda: p.profile.precision.granularity,
         deep_gemm=types.SimpleNamespace(transform_sf_into_required_layout=transform),
     )
     original = torch.arange(2 * 128 * 128).reshape(256, 128).remainder(8).to(torch.float8_e4m3fn)
     expected = original.reshape(2, 128, 128).transpose(1, 2).float().clone()
-    gran = p.precision_profile.granularity
+    gran = p.profile.precision.granularity
     original.sf = torch.ones((256 // gran, 128 // gran))
     result = m.process_moe_weight(original, 2)
     assert result.shape == (2, 128, 128)
@@ -162,7 +162,7 @@ def test_moe_container_scale_adoption(monkeypatch, architecture):
 
 @pytest.mark.parametrize("architecture", ["sm100", "sm90"])
 def test_cache_allocation_and_metadata_share_profile(monkeypatch, architecture):
-    platform = types.SimpleNamespace(precision_profile=resolve_precision_profile(architecture))
+    platform = types.SimpleNamespace(profile=build_profile(architecture))
     module = definitions(
         monkeypatch, "deepinfer/worker/cache_engine.py", {"_get_qk_topk_bytes", "_get_from_attn_index_configs"}, PLATFORM=platform
     )
@@ -178,7 +178,7 @@ def test_gpu_detection_resolves_profile_without_explicit_override(monkeypatch, c
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: capability)
     monkeypatch.delenv("DEEPINFER_SM90_EXPERT_DTYPE", raising=False)
     p = PlatformGPU()
-    assert p.precision_profile.architecture == architecture
+    assert p.profile.platform.name == architecture
     assert p.gemm_sf_type == (torch.float32 if architecture == "sm90" else torch.int32)
 
 
@@ -194,13 +194,13 @@ def test_engram_host_view_default_guard_and_precision_log():
             result = eval(
                 compile(ast.Expression(guard), "engram.py", "eval"),
                 dict(
-                    PLATFORM=types.SimpleNamespace(precision_profile=resolve_precision_profile(architecture)),
+                    PLATFORM=types.SimpleNamespace(profile=build_profile(architecture)),
                     p=types.SimpleNamespace(device=types.SimpleNamespace(type=device)),
                 ),
             )
             assert result == (not (architecture != "ascend" and device == "cpu"))
     source = (ROOT / "deepinfer/model_executor/models/deepseek.py").read_text()
-    assert "Precision profile: {PLATFORM.precision_profile}" in source
+    assert "Precision: {PLATFORM.profile.precision}; Kernels: {PLATFORM.profile.kernels.names()}; Cache: {PLATFORM.profile.cache}; Main KV: {main_kv_dtype}" in source
 
 
 def test_no_bare_gpu_architecture_decisions():
@@ -208,7 +208,7 @@ def test_no_bare_gpu_architecture_decisions():
 
 
 def test_portable_absorb_projection_decodes_weight_scales_once(monkeypatch):
-    platform = types.SimpleNamespace(precision_profile=resolve_precision_profile("sm90"))
+    platform = types.SimpleNamespace(profile=build_profile("sm90"))
     m = definitions(
         monkeypatch,
         V4 + "attn.py",

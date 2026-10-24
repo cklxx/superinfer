@@ -12,15 +12,15 @@ from ._support import definitions
 
 @pytest.fixture(autouse=True)
 def runtime_dependencies():
-    global torch, AttrDict, resolve_precision_profile
+    global torch, AttrDict, build_profile
     torch = pytest.importorskip("torch")
     from deepinfer.attrdict import AttrDict
-    from deepinfer.platform import resolve_precision_profile
+    from deepinfer.platform import build_profile
 
 
 def indexer(monkeypatch, architecture="sm90"):
-    profile = resolve_precision_profile(architecture)
-    platform = types.SimpleNamespace(precision_profile=profile, fp8_sf_type=torch.int32, is_npu=False)
+    profile = build_profile(architecture)
+    platform = types.SimpleNamespace(profile=profile, fp8_sf_type=torch.int32, is_npu=False)
     cache = definitions(
         monkeypatch,
         "deepinfer/model_executor/layers/tilelang_ops/cache_common.py",
@@ -118,7 +118,7 @@ def indexer(monkeypatch, architecture="sm90"):
     obj = module.MQA.__new__(module.MQA)
     torch.nn.Module.__init__(obj)
     obj.profile = profile
-    obj.cache_format = cache.FP4_INDEX_KV_FORMAT if profile.index_fp4 else cache.FP8_FLOAT32_SF_INDEX_KV_FORMAT
+    obj.cache_format = cache.FP4_INDEX_KV_FORMAT if profile.cache.index_kv == "fp4" else cache.FP8_FLOAT32_SF_INDEX_KV_FORMAT
     obj.ratio_key = "1"
     obj.layer_idx = 0
     obj.n_head = 32

@@ -88,7 +88,7 @@ class V4AttentionBase(nn.Module):
             # disabled in dense packed-KV decoding
             ((not envs.DEEPINFER_BATCH_INVARIANT and cfg.engine_type == EngineType.PROMPT) or self.is_sparse or not self.has_packed_kv)
             and self.num_heads in (64, 128)
-            and PLATFORM.precision_profile.fused_attention
+            and PLATFORM.profile.kernels["attention"] == "fused_norm_rope_attn_rope_cast"
         )
         self.use_swa = self.layer_cfg.get("use_swa", True)
         assert self.use_swa or self.has_packed_kv, "use_swa=False requires packed KV attention"
@@ -123,7 +123,7 @@ class V4AttentionBase(nn.Module):
         gran = get_fp8_casting_granularity()
         wv_weight = attn_module.Wv.weight.view(self.n_wv_group, self.o_head_dim, self.wv_group_dim)
         wv_sf = attn_module.Wv.weight.sf.view(self.n_wv_group, self.o_head_dim // gran, self.wv_group_dim // gran)
-        if PLATFORM.precision_profile.convert_weights:
+        if PLATFORM.profile.kernels["absorb_einsum"] == "torch_bf16_einsum":
             # The absorb contraction has no verified Hopper FP8-einsum dispatch.
             # Decode its converted block scales once, then use portable BF16.
             expanded = wv_sf.repeat_interleave(gran, 1).repeat_interleave(gran, 2)
@@ -157,7 +157,7 @@ class V4AttentionBase(nn.Module):
         self.wv_weight = nn.Parameter(wv_weight)
         self.wv_weight.sf = wv_sf
         self.einsum_out_clamp_value = getattr(attn_module, "einsum_out_clamp_value", None)
-        self.use_fp8_einsum_output = PLATFORM.precision_profile.fused_attention and gran == 32 and self.einsum_out_clamp_value is None
+        self.use_fp8_einsum_output = PLATFORM.profile.kernels["absorb_einsum"] == "fp8_einsum_fp8_out" and self.einsum_out_clamp_value is None
         self.out_proj = ReplicatedLinear(
             self.n_wv_group * self.o_head_dim,
             cfg.hidden_size,
@@ -200,7 +200,7 @@ class V4AttentionBase(nn.Module):
     def _wv_and_o_proj(self, context: torch.Tensor | tuple[torch.Tensor, torch.Tensor], positions: torch.Tensor) -> torch.Tensor:
         if not self.use_fused_norm_rope_attn_rope_cast:
             self.rotary_emb(positions, context[..., -self.qk_rope_head_dim :], conjugate=True)
-        if PLATFORM.precision_profile.convert_weights:
+        if PLATFORM.profile.kernels["absorb_einsum"] == "torch_bf16_einsum":
             grouped = context.reshape(context.shape[0], self.n_wv_group, self.wv_group_dim)
             wv = torch.einsum("bhr,hdr->bhd", grouped, self.wv_weight)
             if self.einsum_out_clamp_value is not None:
@@ -217,7 +217,7 @@ class V4AttentionBase(nn.Module):
             context_sf = context_sf.view(
                 total_q,
                 self.n_wv_group,
-                self.wv_group_dim // gran // (PLATFORM.fp8_sf_type.itemsize if PLATFORM.precision_profile.packed_gemm_scales else 1),
+                self.wv_group_dim // gran // (PLATFORM.fp8_sf_type.itemsize if PLATFORM.profile.precision.packed_scales else 1),
             )
         wv_shape = (context_fp8.shape[0], self.n_wv_group, self.o_head_dim)
         if self.use_fp8_einsum_output:

@@ -361,7 +361,7 @@ def _load_expert_params(
             continue
         if ids is None:
             raise RuntimeError(f"HF expert parameter has no local expert layout: {model_name}")
-        if PLATFORM.precision_profile.convert_weights:
+        if PLATFORM.profile.precision.dequant_on_load:
             _load_converted_experts(param, per_expert, ids, hf_dir, index)
             experts_loaded += len(ids)
             params_loaded += 1
@@ -405,10 +405,10 @@ def _load_converted_experts(
         raise ValueError("SM90 experts require a nonempty, evenly partitioned 2D local layout")
     k = param.shape[0] // len(ids)
     n = param.shape[1]
-    profile = PLATFORM.precision_profile
-    if param.dtype != (torch.bfloat16 if profile.expert_dtype == "bf16" else torch.float8_e4m3fn):
+    profile = PLATFORM.profile
+    if param.dtype != (torch.bfloat16 if profile.precision.expert_dtype == "bf16" else torch.float8_e4m3fn):
         raise ValueError("SM90 expert allocation disagrees with the resolved precision profile")
-    if profile.expert_dtype == "fp8":
+    if profile.precision.expert_dtype == "fp8":
         param.sf = torch.empty((len(ids) * (k // 128), n // 128), dtype=torch.float32, device=param.device)
     with _TensorReader(hf_dir, index) as reader:
         for local, expert in enumerate(ids):
@@ -418,7 +418,7 @@ def _load_converted_experts(
             value = dequantize_checkpoint_weight(weight, scale, fp4=True)
             if tuple(value.shape) != (n, k):
                 raise ValueError(f"Converted expert shape {tuple(value.shape)} != {(n, k)}; verify checkpoint dimensions")
-            if profile.expert_dtype == "bf16":
+            if profile.precision.expert_dtype == "bf16":
                 param.data[local * k : (local + 1) * k].copy_(value.T.to(torch.bfloat16))
             else:
                 converted, sf = quantize_sm90_weight(value)
@@ -512,9 +512,9 @@ def load_covered_params(
             weight = reader.read_concat(names, param.device)
             if tuple(weight.shape) != tuple(param.data.shape):
                 raise ValueError(f"{model_name}: HF shape {tuple(weight.shape)} != model shape {tuple(param.data.shape)}")
-            if PLATFORM.precision_profile.convert_weights and weight.dtype == torch.float8_e4m3fn:
+            if PLATFORM.profile.precision.dequant_on_load and weight.dtype == torch.float8_e4m3fn:
                 scale = reader.read_concat((scale_name(name) for name in names), param.device)
-                value = dequantize_checkpoint_weight(weight, scale, fp4=False, block=PLATFORM.precision_profile.source_block)
+                value = dequantize_checkpoint_weight(weight, scale, fp4=False, block=PLATFORM.profile.precision.source_block)
                 if param.dtype == torch.bfloat16:
                     param.data.copy_(value.to(torch.bfloat16))
                 else:
@@ -522,7 +522,7 @@ def load_covered_params(
                     param.data.copy_(converted)
             else:
                 param.data.copy_(weight)
-            if param.data.element_size() == 1 and not PLATFORM.precision_profile.convert_weights:
+            if param.data.element_size() == 1 and not PLATFORM.profile.precision.dequant_on_load:
                 sf = reader.read_concat((scale_name(name) for name in names), param.device)
                 param.sf = _ue8m0_to_fp32(sf).contiguous()
                 fp8_params.append(param)
