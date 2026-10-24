@@ -356,10 +356,10 @@ NativeFinishReason = Literal[
     "stop",
     "length",
     "abort",
-    "prompt_length_exceeded",
-    "insufficient_system_resource",
-    "xgrammar runtime errors or timeout",
-    "ve_error",
+    "prompt_too_long",
+    "out_of_resources",
+    "grammar_error",
+    "vision_error",
     "stop_string",
     "client_abort",
 ]
@@ -458,8 +458,8 @@ def native_sampling_to_spec(sampling: NativeSampling) -> SamplingSpec:
 
 
 def api_finish_reason(reason: FinishReason, has_tool_calls: bool) -> ApiFinishReason:
-    """stop/stop_string -> "stop" (or "tool_calls" when the parser emitted calls); length/prompt_length_exceeded
-    -> "length"; abort/client_abort/insufficient_system_resource -> "abort"; grammar/vision failures -> "error"."""
+    """stop/stop_string -> "stop" (or "tool_calls" when the parser emitted calls); length/prompt_too_long
+    -> "length"; abort/client_abort/out_of_resources -> "abort"; grammar_error/vision_error -> "error"."""
     raise NotImplementedError("group A")
 
 

@@ -21,16 +21,17 @@ class EngineRole(enum.StrEnum):
 
 
 class FinishReason(enum.StrEnum):
-    """Why a request stopped. Values are DeepInfer's `get_finished_reason` strings (csrc/engine/sequence.hpp),
-    plus the two the server layer itself produces (`STOP_STRING`, `CLIENT_ABORT`)."""
+    """Why a request stopped. Engine-neutral; `deepinfer_adapter.to_finish_reason` maps DeepInfer's
+    `get_finished_reason` strings (csrc/engine/sequence.hpp) onto these. `STOP_STRING` and
+    `CLIENT_ABORT` are produced by the server layer itself."""
 
     STOP = "stop"
     LENGTH = "length"
     ABORT = "abort"
-    PROMPT_TOO_LONG = "prompt_length_exceeded"
-    PREEMPTED = "insufficient_system_resource"
-    GRAMMAR_FAILED = "xgrammar runtime errors or timeout"
-    VISION_FAILED = "ve_error"
+    PROMPT_TOO_LONG = "prompt_too_long"  # DeepInfer: "prompt_length_exceeded"
+    OUT_OF_RESOURCES = "out_of_resources"  # DeepInfer: "insufficient_system_resource"
+    GRAMMAR_ERROR = "grammar_error"  # DeepInfer: "xgrammar runtime errors or timeout"
+    VISION_ERROR = "vision_error"  # DeepInfer: "ve_error"
     STOP_STRING = "stop_string"
     CLIENT_ABORT = "client_abort"
 

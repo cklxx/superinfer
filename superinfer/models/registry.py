@@ -4,7 +4,8 @@ A `ModelSpec` is data only. The chat encoder, reasoning parser and tool-call par
 by the names stored here (see superinfer.models.chat and superinfer.models.parsers), so adding a
 family touches this file plus one encoder and one parser module, never the HTTP layer.
 
-Fields marked TODO(research) are filled from the research reports referenced in docs/kernels.md.
+Values come from docs/research/research-{glm53,kimi-k3}.md and docs/facts-models-h200.md. Fields
+marked TODO(research) were not verifiable from a primary source in round 1.
 """
 
 from __future__ import annotations
@@ -22,9 +23,9 @@ class ModelFamily(enum.StrEnum):
 class AttentionKind(enum.StrEnum):
     """Decides which per-sequence state the prefix cache must checkpoint besides paged KV blocks."""
 
-    SPARSE_MLA_SWA = "sparse_mla_swa"  # DeepSeek-V4.1: paged block KV + SWA window in the state cache
-    HYBRID_LINEAR = "hybrid_linear"  # GLM-5.3: full-attention layers (paged KV) + linear-attention layers (recurrent state)
-    KDA_ATTNRES = "kda_attnres"  # Kimi-K3: Kimi Delta Attention (recurrent state) + full layers, Attention Residuals
+    SPARSE_MLA_SWA = "sparse_mla_swa"  # DeepSeek-V4.1: sparse MLA, paged block KV + SWA window in the state cache
+    KDA_SPARSE_MLA = "kda_sparse_mla"  # GLM-5.3: 34 KDA layers (recurrent state) + 11 NoPE DSA sparse-MLA layers (paged KV)
+    KDA_MLA_ATTNRES = "kda_mla_attnres"  # Kimi-K3: 69 KDA layers + 24 gated NoPE MLA layers, Attention Residuals
 
 
 class StateKind(enum.StrEnum):
@@ -43,7 +44,7 @@ class ModelSpec:
     attention: AttentionKind
     state: StateKind
     max_context: int | None  # tokens; None = TODO(research)
-    total_params_b: float | None  # billions, from the owner's brief; None = unknown
+    total_params_b: float | None  # billions; None = unknown
     active_params_b: float | None
     prefix_tail_margin: int  # tokens at the prompt tail that are never served from cache (replay window + spec backtrack)
     chat_encoder: str  # key in superinfer.models.chat.CHAT_ENCODERS
@@ -72,12 +73,12 @@ MODEL_SPECS: dict[ModelFamily, ModelSpec] = {
     ModelFamily.GLM_5_3: ModelSpec(
         family=ModelFamily.GLM_5_3,
         default_repo="zai-org/GLM-5.3-Flash",
-        hf_architectures=(),  # TODO(research): config.json "architectures"
+        hf_architectures=("Glm5NextForConditionalGeneration",),  # config.json, model_type glm5_next
         engine_architecture=None,  # group E ports it
-        attention=AttentionKind.HYBRID_LINEAR,
+        attention=AttentionKind.KDA_SPARSE_MLA,
         state=StateKind.RECURRENT,
-        max_context=1 << 20,  # "1M context" per the owner's brief; exact value TODO(research)
-        total_params_b=321.0,
+        max_context=1048576,  # config.json max_position_embeddings
+        total_params_b=320.0,  # README "320B / A18B"; the vLLM recipe says ~321B
         active_params_b=18.0,
         prefix_tail_margin=0,  # TODO(research): depends on the linear-attention state snapshot cadence
         chat_encoder="glm_5_3",
@@ -87,19 +88,19 @@ MODEL_SPECS: dict[ModelFamily, ModelSpec] = {
     ),
     ModelFamily.KIMI_K3: ModelSpec(
         family=ModelFamily.KIMI_K3,
-        default_repo="MoonshotAI/Kimi-K3",
-        hf_architectures=(),  # TODO(research)
+        default_repo="moonshotai/Kimi-K3",  # HF org is lowercase; GitHub MoonshotAI/Kimi-K3 holds no code
+        hf_architectures=(),  # TODO(research): config.json "architectures" value not recorded in round 1
         engine_architecture=None,  # group E ports it
-        attention=AttentionKind.KDA_ATTNRES,
+        attention=AttentionKind.KDA_MLA_ATTNRES,
         state=StateKind.RECURRENT,
-        max_context=None,  # TODO(research)
+        max_context=1048576,  # config.json max_position_embeddings; vLLM's verified H200 recipe caps at 32768
         total_params_b=2800.0,
-        active_params_b=None,  # TODO(research)
+        active_params_b=104.0,
         prefix_tail_margin=0,  # TODO(research)
         chat_encoder="kimi_k3",
         reasoning_parser="kimi_k3",
         tool_parser="kimi_k3",
-        supports_images=False,  # TODO(research)
+        supports_images=True,  # MoonViT-V2 vision tower (vision_config in config.json)
     ),
 }
 
