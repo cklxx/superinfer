@@ -22,3 +22,16 @@
   obtain the schedule type from the selected attention backend. The portable
   profile must not import the SM100-only FlashMLA extension to create unused
   scheduling objects. SM100 keeps its original FlashMLA schedule class.
+
+* **ORT (orthogonality round, lead-approved; design in `docs/ortho.md`):**
+  - CR-ORT-1: new data file `deepinfer/kernels.toml`, the one kernel table, read with stdlib
+    `tomllib` (no new dependency). `setup.py` gains `package_data={"deepinfer": ["kernels.toml"]}`
+    so a wheel carries it. No code in this file.
+  - CR-ORT-2: ORT-C re-edits the six SM90 extension files already recorded above (`hc.py`,
+    `engram.py`, `model_metadata_utils.py`, `cache_engine.py`, `attention_backend.py`,
+    `deepseek.py`), and also `index_attn.py:358,412` (`PLATFORM.is_npu`). The edits are limited to
+    replacing `PLATFORM.precision_profile.*` / `is_npu` reads with `PLATFORM.profile.{precision,kernels,cache,platform}`.
+    SM100 decisions stay identical, pinned by `tests/server/sm90` (expected values unchanged) and
+    by the old==new parity test that is green before the old object is deleted.
+  - CR-ORT-3: `tests/server/sm90` keeps its expected values. Only the way a test injects the
+    profile changes (`precision_profile=` → `profile=`).

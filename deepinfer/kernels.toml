@@ -1,0 +1,179 @@
+# The one kernel table (docs/ortho.md §3). Read by:
+#   deepinfer.platform          runtime resolution: capabilities, platforms, families.*.roles/utilities
+#   superinfer.kernels.probe    [[probe]] rows
+#   superinfer.kernels.render   [[probe]] rows + [docs.*] -> the tables in docs/kernels.md
+# Data only. Edit a row here, then run `python -m superinfer.kernels.render`.
+schema = 1
+
+# Closed vocabulary. A platform either has a capability or it does not; code names capabilities,
+# never platforms.
+[capabilities]
+cuda_runtime = "CUDA runtime API: SM-count queries, cudaHostRegister host views, SM-limited comm overlap"
+fp4_mma = "native FP4 (E2M1) MMA: FP4 routed experts, the MX FP4 indexer and FP4 sparse KV"
+packed_ue8m0_scales = "GEMM scale factors packed as UE8M0 integers instead of FP32"
+fp8_block32 = "FP8 GEMMs with 32-wide scale blocks (1x32 weight scales)"
+
+[platforms.sm100]
+capabilities = ["cuda_runtime", "fp4_mma", "packed_ue8m0_scales", "fp8_block32"]
+
+[platforms.sm90]
+capabilities = ["cuda_runtime"]
+
+[platforms.ascend]
+capabilities = ["fp4_mma", "packed_ue8m0_scales", "fp8_block32"]
+
+# ---------------------------------------------------------------------------------------------
+# DeepSeek-V4.1 (deepinfer native). One role per kernel decision deepinfer makes. Options are
+# ordered; resolution keeps the options whose `platforms` contain the platform and whose
+# precision keys in `when` match, then picks the first whose call facts match.
+# `when` keys: a Precision field name, or a call fact listed in the role's `facts`.
+# `probe` links the option to a [[probe]] row of the same family; absent = in-tree reference.
+# ---------------------------------------------------------------------------------------------
+[families.deepseek_v4_1]
+# deep_gemm runtime helpers (layout transforms, SM-count, schedule planners, buffers):
+# called by deepinfer, but not kernels of the matrix.
+utilities = [
+  "SymmBuffer",
+  "get_block_m_for_mega_moe",
+  "get_mk_alignment_for_contiguous_layout",
+  "get_num_sms",
+  "get_paged_mqa_logits_metadata",
+  "get_paged_sparse_mqa_logits_metadata",
+  "get_sparse_mqa_logits_metadata",
+  "get_theoretical_mk_alignment_for_contiguous_layout",
+  "get_tma_aligned_size",
+  "set_mk_alignment_for_contiguous_layout",
+  "set_num_sms",
+  "set_pdl",
+  "transform_sf_into_required_layout",
+  "transform_weights_for_mega_moe",
+  "use_deterministic_algorithms",
+]
+
+[families.deepseek_v4_1.roles.attention]
+facts = []
+[[families.deepseek_v4_1.roles.attention.options]]
+kernel = "fused_norm_rope_attn_rope_cast"
+probe = "flash_mla.fused_norm_rope_attn_rope_cast"
+platforms = ["sm100"]
+[[families.deepseek_v4_1.roles.attention.options]]
+kernel = "flash_mla"
+probe = "flash_mla.flash_mla_sparse_fwd"
+platforms = ["sm100", "ascend"]
+[[families.deepseek_v4_1.roles.attention.options]]
+kernel = "torch_sparse_attention"
+platforms = ["sm90", "sm100", "ascend"]
+
+[families.deepseek_v4_1.roles.moe]
+facts = ["mma", "within_nvl"]
+[[families.deepseek_v4_1.roles.moe.options]]
+kernel = "bf16_mega_moe"
+probe = "deep_gemm.bf16_mega_moe"
+platforms = ["sm100"]
+when = { mma = ["bf16xbf16"], within_nvl = [true] }
+[[families.deepseek_v4_1.roles.moe.options]]
+kernel = "fp8_fp4_mega_moe"
+probe = "deep_gemm.fp8_fp4_mega_moe"
+platforms = ["sm100"]
+when = { mma = ["fp8xfp4", "fp8xfp8"], within_nvl = [true] }
+[[families.deepseek_v4_1.roles.moe.options]]
+kernel = "fp8_fp4_mega_moe"
+probe = "deep_gemm.fp8_fp4_mega_moe"
+platforms = ["ascend"]
+when = { mma = ["fp8xfp4"], within_nvl = [true] }
+[[families.deepseek_v4_1.roles.moe.options]]
+kernel = "m_grouped_bf16_gemm_nt_contiguous"
+probe = "deep_gemm.m_grouped_bf16_gemm_nt_contiguous"
+platforms = ["sm90", "sm100", "ascend"]
+when = { mma = ["bf16xbf16"] }
+[[families.deepseek_v4_1.roles.moe.options]]
+kernel = "m_grouped_fp8_fp4_gemm_nt_contiguous"
+probe = "deep_gemm.m_grouped_fp8_fp4_gemm_nt_contiguous"
+platforms = ["sm90", "sm100", "ascend"]
+when = { mma = ["fp8xfp4", "fp8xfp8"] }
+
+[families.deepseek_v4_1.roles.gate]
+facts = []
+[[families.deepseek_v4_1.roles.gate.options]]
+kernel = "bf16_mega_gate"
+probe = "deep_gemm.bf16_mega_gate"
+platforms = ["sm100"]
+[[families.deepseek_v4_1.roles.gate.options]]
+kernel = "bf16_gemm_nt+moe_topk_gate"
+platforms = ["sm90", "sm100", "ascend"]
+
+[families.deepseek_v4_1.roles.mhc]
+facts = []
+[[families.deepseek_v4_1.roles.mhc.options]]
+kernel = "mega_mhc"
+probe = "deep_gemm.mega_mhc"
+platforms = ["sm100"]
+[[families.deepseek_v4_1.roles.mhc.options]]
+kernel = "tile_kernels.mhc"
+probe = "tile_kernels.mhc"
+platforms = ["sm90", "sm100", "ascend"]
+
+[families.deepseek_v4_1.roles.index]
+facts = []
+[[families.deepseek_v4_1.roles.index.options]]
+kernel = "fp8_fp4_mqa_logits"
+probe = "deep_gemm.fp8_fp4_mqa_logits"
+platforms = ["sm90", "sm100", "ascend"]
+when = { index_dtype = ["fp4"] }
+[[families.deepseek_v4_1.roles.index.options]]
+kernel = "fp8_fp4_mqa_logits(non-MX)"
+probe = "deep_gemm.fp8_fp4_mqa_logits"
+platforms = ["sm90", "sm100", "ascend"]
+when = { index_dtype = ["fp8"] }
+
+[families.deepseek_v4_1.roles.candidate_index]
+facts = []
+[[families.deepseek_v4_1.roles.candidate_index.options]]
+kernel = "fp8_fp4_sparse_mqa_logits"
+probe = "deep_gemm.fp8_fp4_sparse_mqa_logits"
+platforms = ["sm90", "sm100", "ascend"]
+when = { index_dtype = ["fp4"] }
+[[families.deepseek_v4_1.roles.candidate_index.options]]
+kernel = "torch_candidate_mqa_logits"
+platforms = ["sm90", "sm100", "ascend"]
+
+[families.deepseek_v4_1.roles.decode_index]
+facts = ["page_size", "candidates"]
+[[families.deepseek_v4_1.roles.decode_index.options]]
+kernel = "fp8_fp4_paged_sparse_mqa_logits"
+probe = "deep_gemm.fp8_fp4_paged_sparse_mqa_logits"
+platforms = ["sm90", "sm100", "ascend"]
+when = { index_dtype = ["fp4"], candidates = [true] }
+[[families.deepseek_v4_1.roles.decode_index.options]]
+kernel = "fp8_fp4_paged_mqa_logits"
+probe = "deep_gemm.fp8_fp4_paged_mqa_logits"
+platforms = ["sm90", "sm100", "ascend"]
+when = { index_dtype = ["fp4"], candidates = [false] }
+[[families.deepseek_v4_1.roles.decode_index.options]]
+kernel = "fp8_fp4_paged_mqa_logits"
+probe = "deep_gemm.fp8_fp4_paged_mqa_logits"
+platforms = ["sm90", "sm100", "ascend"]
+when = { index_dtype = ["fp8"], candidates = [false], page_size = [64] }
+[[families.deepseek_v4_1.roles.decode_index.options]]
+kernel = "torch_candidate_mqa_logits"
+platforms = ["sm90", "sm100", "ascend"]
+
+[families.deepseek_v4_1.roles.absorb_einsum]
+facts = []
+[[families.deepseek_v4_1.roles.absorb_einsum.options]]
+kernel = "fp8_einsum_fp8_out"
+probe = "deep_gemm.fp8_einsum"
+platforms = ["sm100"]
+when = { granularity = [32] }
+[[families.deepseek_v4_1.roles.absorb_einsum.options]]
+kernel = "fp8_einsum_bf16_out"
+probe = "deep_gemm.fp8_einsum"
+platforms = ["sm100", "ascend"]
+[[families.deepseek_v4_1.roles.absorb_einsum.options]]
+kernel = "torch_bf16_einsum"
+platforms = ["sm90", "sm100", "ascend"]
+
+# ---------------------------------------------------------------------------------------------
+# ORT-B appends below this line: [families.glm_5_3] / [families.kimi_k3] roles (the H200
+# KernelChoice rows), [docs.<family>] headers, and the [[probe]] rows in docs/kernels.md order.
+# ---------------------------------------------------------------------------------------------
