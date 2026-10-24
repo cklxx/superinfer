@@ -1,0 +1,51 @@
+"""Round-1 contract for unfilled routes: valid input reaches the handler and answers 501 tagged with
+the owning group; invalid input is rejected with 400 before any handler runs."""
+
+from __future__ import annotations
+
+import pytest
+
+from .conftest import MODEL
+
+VALID = {
+    "/v1/chat/completions": {"model": MODEL, "messages": [{"role": "user", "content": "hi"}]},
+    "/v1/completions": {"model": MODEL, "prompt": "hi"},
+    "/generate": {"input_ids": [1, 2, 3], "sampling": {"max_new_tokens": 4}},
+    "/requests/r1/abort": None,
+    "/cache/flush": None,
+}
+
+
+@pytest.mark.parametrize("path", sorted(VALID))
+def test_unfilled_route_is_501_with_group(client, path):
+    r = client.post(path, json=VALID[path])
+    assert r.status_code == 501, r.text
+    assert r.json()["error"]["type"] == "not_implemented_error"
+    assert r.json()["error"]["code"] == "group A"
+
+
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/completions", "/generate"])
+def test_unknown_field_is_400(client, path):
+    r = client.post(path, json={**VALID[path], "frequency_penalty": 0.5})
+    assert r.status_code == 400
+    assert r.json()["error"]["type"] == "invalid_request_error"
+    assert "frequency_penalty" in r.json()["error"]["message"]
+
+
+@pytest.mark.parametrize(
+    "path,body",
+    [
+        ("/v1/chat/completions", {"model": MODEL, "messages": []}),
+        ("/v1/chat/completions", {"model": MODEL, "messages": [{"role": "robot", "content": "x"}]}),
+        ("/v1/chat/completions", {"model": MODEL, "messages": [{"role": "user", "content": "x"}], "top_k": -2}),
+        ("/v1/chat/completions", {"model": MODEL, "messages": [{"role": "user", "content": "x"}], "max_tokens": 5}),
+        ("/v1/completions", {"model": MODEL, "prompt": ["a", "b"]}),
+        ("/v1/completions", {"model": MODEL, "prompt": "x", "logprobs": 6}),
+        ("/generate", {"input_ids": [], "sampling": {"max_new_tokens": 1}}),
+        ("/generate", {"input_ids": [1], "sampling": {}}),
+        ("/generate", {"input_ids": [1], "sampling": {"max_new_tokens": 1, "structured_output": {"kind": "xml", "schema": ""}}}),
+    ],
+)
+def test_invalid_body_is_400(client, path, body):
+    r = client.post(path, json=body)
+    assert r.status_code == 400, r.text
