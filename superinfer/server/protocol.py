@@ -6,11 +6,16 @@ silently ignored. Extensions to the OpenAI shapes are marked `# ext` and documen
 
 from __future__ import annotations
 
+import base64
+import binascii
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from superinfer.engine.types import EngineRequest, FinishReason, SamplingSpec, TokenDelta
+from superinfer.engine.types import (
+    DisaggSpec, EngineRequest, FinishReason, SamplingSpec, StructuredOutputKind,
+    StructuredOutputSpec, TokenDelta,
+)
 
 
 class _Request(BaseModel):
@@ -450,18 +455,56 @@ class ServerInfo(_Response):
 
 def native_to_engine_request(request_id: str, body: GenerateRequest, arrival_time: float) -> EngineRequest:
     """Validate images (base64 decode) and build the engine request. Raises ValueError on bad input."""
-    raise NotImplementedError("group A")
+    try:
+        images = tuple(base64.b64decode(image, validate=True) for image in body.images)
+    except (ValueError, binascii.Error) as exc:
+        raise ValueError("images must contain valid base64") from exc
+    disagg = body.disaggregation
+    return EngineRequest(
+        request_id=request_id, input_ids=tuple(body.input_ids),
+        sampling=native_sampling_to_spec(body.sampling), images=images,
+        disagg=DisaggSpec(disagg.room, disagg.prefill_endpoint) if disagg is not None else None,
+        arrival_time=arrival_time,
+    )
 
 
 def native_sampling_to_spec(sampling: NativeSampling) -> SamplingSpec:
-    raise NotImplementedError("group A")
+    if sampling.top_k == 0:
+        raise ValueError("top_k must be -1 or positive")
+    if sampling.top_logprobs and not sampling.return_logprobs:
+        raise ValueError("top_logprobs requires return_logprobs")
+    structured = sampling.structured_output
+    return SamplingSpec(
+        max_new_tokens=sampling.max_new_tokens, temperature=sampling.temperature,
+        top_p=sampling.top_p, top_k=sampling.top_k, ignore_eos=sampling.ignore_eos,
+        top_logprobs=sampling.top_logprobs, return_logprobs=sampling.return_logprobs,
+        seed=sampling.seed, stop_token_ids=tuple(sampling.stop_token_ids),
+        structured_output=StructuredOutputSpec(StructuredOutputKind(structured.kind), structured.schema_)
+        if structured is not None else None,
+    )
 
 
 def api_finish_reason(reason: FinishReason, has_tool_calls: bool) -> ApiFinishReason:
     """stop/stop_string -> "stop" (or "tool_calls" when the parser emitted calls); length/prompt_too_long
     -> "length"; abort/client_abort/out_of_resources -> "abort"; grammar_error/vision_error -> "error"."""
-    raise NotImplementedError("group A")
+    if reason in (FinishReason.STOP, FinishReason.STOP_STRING):
+        return "tool_calls" if has_tool_calls else "stop"
+    if reason in (FinishReason.LENGTH, FinishReason.PROMPT_TOO_LONG):
+        return "length"
+    if reason in (FinishReason.ABORT, FinishReason.CLIENT_ABORT, FinishReason.OUT_OF_RESOURCES):
+        return "abort"
+    if reason in (FinishReason.GRAMMAR_ERROR, FinishReason.VISION_ERROR):
+        return "error"
+    raise ValueError(f"unknown finish reason {reason!r}")
 
 
 def delta_to_generate_chunk(delta: TokenDelta, completion_tokens: int) -> GenerateChunk:
-    raise NotImplementedError("group A")
+    return GenerateChunk(
+        request_id=delta.request_id, token_ids=list(delta.token_ids),
+        logprobs=list(delta.logprobs) if delta.logprobs is not None else None,
+        top_logprobs=[[NativeTopLogprob(token_id=p.token_id, logprob=p.logprob) for p in row]
+                      for row in delta.top_logprobs] if delta.top_logprobs is not None else None,
+        finish_reason=delta.finish_reason.value if delta.finished else None,
+        usage=NativeUsage(prompt_tokens=delta.prompt_tokens, completion_tokens=completion_tokens,
+                          cached_tokens=delta.cached_tokens) if delta.finished else None,
+    )
