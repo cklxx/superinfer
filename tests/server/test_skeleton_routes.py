@@ -1,5 +1,4 @@
-"""Round-1 contract for unfilled routes: valid input reaches the handler and answers 501 tagged with
-the owning group; invalid input is rejected with 400 before any handler runs."""
+"""Strict request rejection and the remaining tokenizer-manager dependency."""
 
 from __future__ import annotations
 
@@ -16,7 +15,7 @@ VALID = {
 }
 
 
-@pytest.mark.parametrize("path", sorted(VALID))
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/completions"])
 def test_unfilled_route_is_501_with_group(client, path):
     r = client.post(path, json=VALID[path])
     assert r.status_code == 501, r.text
