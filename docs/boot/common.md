@@ -19,8 +19,9 @@ Work only here, on your branch. Commit in small steps. Never push, never merge, 
 - Own only the paths your brief lists. If you must touch anything else, stop and write one line
   in `docs/CHANGE-REQUESTS.md` explaining why, then work around it.
 - `deepinfer/` edits only inside D-19's allowlist (`docs/brief-sm90.md`), unless your brief grants a file.
-- Every fix carries a test that fails on the old code. Prove it: run the test with the fix stashed
-  and paste the failure line into your report.
+- Every fix carries a test that fails on the old code. Prove it in a throwaway worktree of the base
+  commit (`git worktree add /tmp/<name> <base>`), never with `git stash`: every worktree shares one
+  `refs/stash`, and two workers' stashes crossed in this round. Paste the failure line into your report.
 - Delete, do not deprecate. No aliases, no dead code, no new `TODO` except `TODO(h200)` naming the
   exact hardware check.
 - Never claim hardware behaviour you did not run. Say "unverified on H200" where it applies.
