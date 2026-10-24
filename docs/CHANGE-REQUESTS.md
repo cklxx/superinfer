@@ -43,3 +43,8 @@
   needed to split `prefill_ms` and fill `handoff_ms`. No seam was changed.
 * BOOT-ENG: `deepinfer/model_executor/models/v4_modules/engram.py` `gather_sf` / `EngramRuntime.allocate` gather FP32 1x`granularity` Engram scales unpacked with `num_sf_packs = n_embed_per_head // granularity` when `precision.packed_scales` is false — profile-gated, SM100 unchanged.
 * BOOT-ENG: `deepinfer/model_executor/models/v4_modules/containers.py` `prepare_meta_fp8` Engram width assertion uses `4 * block` only with packed scales and `block` (= granularity) otherwise — profile-gated, SM100 unchanged.
+* **BOOT-BENCH:**
+  - CR-BENCH-1: `tests/server/test_engine_seam.py::test_only_adapter_and_worker_ports_import_deepinfer` should also
+    allow `superinfer/bench/kernels.py`. The offline kernel harness (M1/M2) must call deepinfer's own
+    `quantize_sm90_weight` and `attention_backend.decode_mla_mqa_sparse`; it never runs in the HTTP process. Until
+    then it reaches deepinfer through one `importlib` helper (`kernels._deepinfer`), which the AST check does not see.
