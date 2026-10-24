@@ -136,7 +136,9 @@ def run_checks(c: httpx.Client) -> None:
 
 def live_abort(c: httpx.Client) -> None:
     rid = "blackbox-live"
-    body = {"input_ids": [65], "sampling": {"max_new_tokens": 500_000}, "stream": True}
+    # Long enough to still be running when aborted; bounded by the server's own context limit.
+    max_len = c.get("/server_info").json()["max_model_len"]
+    body = {"input_ids": [65], "sampling": {"max_new_tokens": min(500_000, max_len - 2)}, "stream": True}
     with c.stream("POST", "/generate", json=body, headers={"X-Request-Id": rid}) as response:
         if response.status_code != 200:
             raise AssertionError(f"generate status {response.status_code}")
@@ -154,7 +156,18 @@ def live_abort(c: httpx.Client) -> None:
         raise AssertionError("stream did not end with finish_reason abort")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="All 8 routes over real HTTP, validated against docs/openapi.yaml.")
+    parser.add_argument("--url", help="check an already running server (e.g. the real engine on the H200 node) "
+                                      "instead of starting the stub; it is never stopped")
+    parser.add_argument("--timeout", type=float, default=10.0, help="per-request HTTP timeout in seconds")
+    args = parser.parse_args(argv)
+    if args.url:
+        with httpx.Client(base_url=args.url.rstrip("/"), timeout=args.timeout, trust_env=False) as client:
+            run_checks(client)
+        return summary()
     port = free_port()
     env = {**os.environ, "PYTHONPATH": str(ROOT) + os.pathsep + os.environ.get("PYTHONPATH", "")}
     command = [sys.executable, "-m", "superinfer.server", "--engine", "stub", "--host", "127.0.0.1",
@@ -182,6 +195,10 @@ def main() -> int:
             tail = log.read()[-2000:]
             if tail:
                 print("server log tail:\n" + tail, file=sys.stderr)
+    return summary()
+
+
+def summary() -> int:
     failed = RESULTS.count(False)
     print(f"blackbox: {len(RESULTS) - failed} passed, {failed} failed")
     return 0 if failed == 0 and RESULTS else 1

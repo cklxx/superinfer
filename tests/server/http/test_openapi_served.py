@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -204,3 +206,32 @@ def test_contract_scripts_exit_zero(script):
     result = subprocess.run([sys.executable, str(ROOT / "scripts" / script)], capture_output=True, text=True,
                             timeout=60, cwd=ROOT)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_blackbox_url_mode_checks_a_running_server_with_a_short_context(tmp_path):
+    """The H200 session runs the same checks against the real engine; its context is far below 500k tokens."""
+    log = tmp_path / "server.log"
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = subprocess.Popen([sys.executable, "-m", "superinfer.server", "--engine", "stub", "--port", str(port),
+                               "--max-model-len", "4096"], cwd=ROOT,
+                              stdout=log.open("w"), stderr=subprocess.STDOUT)
+    try:
+        url = f"http://127.0.0.1:{port}"
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                if httpx.get(url + "/health", trust_env=False).status_code == 200:
+                    break
+            except httpx.TransportError:
+                time.sleep(0.05)
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/blackbox.py"), "--url", url],
+                                capture_output=True, text=True, timeout=60, cwd=ROOT)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.splitlines()[-1] == "blackbox: 14 passed, 0 failed"
+        assert server.poll() is None  # --url never stops the server it checks
+        assert '"POST /requests/blackbox-live/abort HTTP/1.1" 200' in log.read_text()  # this server got the traffic
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
