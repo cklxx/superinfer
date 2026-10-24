@@ -2,6 +2,31 @@
 
 Repo `~/projects/superinfer`, worktree cut from `main`. Read `docs/brief-common.md`.
 
+## What it is, precisely: DSpark
+
+Use the engine's own names, not "MTP" or "speculative decoding" in general. In this release:
+
+- **DSpark** is the draft scheme. Its own config fields, read from the checkpoint
+  `text_config` (`deepinfer/hugging_face/config.py:181-189`): `dspark_block_size`,
+  `dspark_target_layer_ids`, `dspark_target_attn_input`, `dspark_markov_rank`,
+  `dspark_noise_token_id`, `dspark_n_routed_experts`, `dspark_num_experts_per_tok`.
+  For DeepSeek-V4.1-Flash the draft is a 128-expert MoE with top-3 routing.
+- **DFlash** is the draft head implementation under
+  `deepinfer/model_executor/models/mtp/dflash.py`, including a confidence head whose temperature is
+  `DEEPINFER_DFLASH_CONFIDENCE_HEAD_TEMPERATURE` and whose capture granularity is
+  `DEEPINFER_DFLASH_CUDAGRAPH_BATCH_SIZE_INTERVAL` (default 8).
+- **Confidence-scheduled verification** is the README's name for the verification loop: the draft
+  length is not fixed, the confidence head decides how many drafts to verify per step.
+- Draft depth is `DEEPINFER_USE_NEXTN_DECODE` (default 5) with
+  `DEEPINFER_ENABLE_MTP_VARLEN` to allow a varying length; backtracking is bounded by
+  `DEEPINFER_MAX_BACKTRACKING_TOKENS` (`environ.py:128-141`).
+- DeepSeek-V4.1-Flash carries `num_nextn_predict_layers = 3`, so three draft layers exist in the
+  checkpoint.
+
+Your surface knob must therefore be named after DSpark, and `m-spec.yaml` must sweep
+`DEEPINFER_USE_NEXTN_DECODE` in {0,1,3,5} with the confidence head on, which is the mechanism that
+actually varies.
+
 ## What already exists (do not rebuild it)
 
 `deepinfer/` ships a draft-and-verify path: `DEEPINFER_ENABLE_MTP_VARLEN`,
