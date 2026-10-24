@@ -38,7 +38,7 @@ class GemmShape:
     k: Dim
 
     def as_json(self) -> dict[str, Any]:
-        return {"name": self.name, "kind": self.kind, "n": self.n.value, "k": self.k.value,
+        return {"name": self.name, "gemm_kind": self.kind, "n": self.n.value, "k": self.k.value,
                 "n_from": self.n.source, "k_from": self.k.source}
 
 

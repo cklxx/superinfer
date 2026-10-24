@@ -146,7 +146,8 @@ def test_cpu_step_end_to_end(torch, tmp_path, step):
     assert [json.loads(line) for line in sink.read_text().splitlines()] == records
     *cases, summary = records
     assert summary["summary"] and summary["status"] == status and summary["value"] == pytest.approx(float(value), rel=1e-3)
-    assert all(c["device"] == "cpu" and c["arch"] == "cpu" and c["step"] == step for c in records)
+    assert all(c["kind"] == "bench_kernels" and c["device"] == "cpu" and c["arch"] == "cpu" and c["step"] == step
+               for c in records)
     cfg = S.load_config(V41)
     if step == "m1":
         assert [(c["name"], c["m"]) for c in cases] == [(s.name, m) for s in S.gemm_shapes(cfg) for m in S.GEMM_M]
