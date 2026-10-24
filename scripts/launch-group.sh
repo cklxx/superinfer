@@ -4,6 +4,9 @@ set -u
 NAME="$1"; WT="$2"; BRIEF="$3"
 REPO=/home/ckl/projects/superinfer
 export PATH="$HOME/.local/bin:$HOME/.bun/bin:/usr/bin:/bin"
+# one shared venv for every group; a per-worktree venv hides dependency gaps
+export SUPERINFER_VENV=/home/ckl/projects/superinfer/.venv
+export PYTHON="$SUPERINFER_VENV/bin/python"
 mkdir -p "$WT/logs"; LOG="$WT/logs/$NAME.log"
 echo "START $(date -u +%FT%TZ) $BRIEF" > "$LOG"
 cd "$WT" || exit 1
