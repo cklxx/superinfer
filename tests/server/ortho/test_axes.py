@@ -329,6 +329,8 @@ def test_checkpoint_rebuilds_profile_on_the_same_platform(monkeypatch, architect
     ("facts = []", "facts = []\ntyop = true", "families.deepseek_v4_1.roles.attention.tyop"),
     ('kernel = "first"', 'kernel = "first"\ntyop = true', "families.deepseek_v4_1.roles.attention.options[0].tyop"),
     ('probe = "package.first"', "probe = 1", "families.deepseek_v4_1.roles.attention.options[0].probe"),
+    ('probe = "package.first"', 'probe = "package.first"\nrequires = ["typo"]', "families.deepseek_v4_1.roles.attention.options[0].requires"),
+    ('probe = "package.first"', 'probe = "package.first"\nrequires = "fp4_mma"', "families.deepseek_v4_1.roles.attention.options[0].requires"),
     ("facts = []", "facts = 1", "families.deepseek_v4_1.roles.attention.facts"),
     ('utilities = ["helper"]', "utilities = [1]", "families.deepseek_v4_1.utilities"),
 ])
