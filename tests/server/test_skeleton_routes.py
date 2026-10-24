@@ -49,3 +49,27 @@ def test_unknown_field_is_400(client, path):
 def test_invalid_body_is_400(client, path, body):
     r = client.post(path, json=body)
     assert r.status_code == 400, r.text
+
+
+REJECTED_CHAT_FIELDS = {  # docs/api.md "Rejected fields"
+    "n": 2,
+    "logit_bias": {"1": 1.0},
+    "frequency_penalty": 0.1,
+    "presence_penalty": 0.1,
+    "user": "u",
+    "functions": [],
+    "function_call": "auto",
+    "max_tokens": 8,
+    "service_tier": "auto",
+    "store": False,
+    "metadata": {},
+    "modalities": ["text"],
+    "audio": {},
+    "prediction": {},
+}
+
+
+@pytest.mark.parametrize("field", sorted(REJECTED_CHAT_FIELDS))
+def test_rejected_chat_fields(client, field):
+    body = {**VALID["/v1/chat/completions"], field: REJECTED_CHAT_FIELDS[field]}
+    assert client.post("/v1/chat/completions", json=body).status_code == 400
