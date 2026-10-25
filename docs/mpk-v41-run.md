@@ -18,7 +18,7 @@ and each has a known expected outcome. Recording that outcome is the point of th
 | N5 MPK S3 + verdict | not reached | needs N4 to serve |
 
 Even after `bind_runtime` exists, one H200 cannot hold the plan. Its BF16 weights are **1102.93 GB** against
-**141 GB** of HBM. The vendored SM90 linear and MoE tasks are BF16-only. N4 can pass only on a reduced checkpoint
+**141 GB** of HBM. The owned SM90 linear and MoE tasks are BF16-only. N4 can pass only on a reduced checkpoint
 (fewer layers or experts) or with an EP split. Neither exists.
 
 ## 1. Environment (every step)
@@ -30,43 +30,43 @@ export W=~/projects/superinfer                       # checkout of branch v41-mp
 export M=/data/models/DeepSeek-V4.1-Flash-1017      # same checkpoint as docs/boot-plan.md (compare.py refuses another revision)
 export OUT=/data/boot/v41-mpk-$(date -u +%Y%m%dT%H%MZ); mkdir -p $OUT
 export PY=$W/.venv/bin/python                        # CUDA torch in this venv
-export MIRAGE_ROOT=$W/third_party/mirage_mpk
+RUNTIME=$W/superinfer/mpk/runtime                    # build/install destination, not runtime configuration
 cd $W && git rev-parse HEAD > $OUT/head.txt && git status --porcelain | tee $OUT/dirty.txt
 ```
 
-Environment variables used below:
+Launcher facts and explicit options used below:
 
 | Variable | Value | Read by |
 |---|---|---|
 | `SUPERINFER_RUN_GPU` | `1` | `tests/mpk/conftest.py`: without it every `gpu` test is skipped "needs a device" |
 | `CUDA_VISIBLE_DEVICES` | `0` for MPK | MPK drives one device; `MPKEngineConfig.device` must be 0 (upstream pins device 0) |
-| `SUPERINFER_MPK_MAX_BATCH_SIZE` | `1` | `superinfer/server/launch.py`; the builder plans batch 1 |
-| `DEEPINFER_USE_NEXTN_DECODE` | `0` | the DeepInfer S3 server; `lab/configs/s3_serve.yaml` sends `draft_tokens 0`, which DeepInfer otherwise answers with 400 |
+| `--mpk-max-batch-size` | `1` | server CLI / `ServerArgs.mpk_max_batch_size`; the builder plans batch 1 |
+| `--draft-tokens` | `0` | the DeepInfer S3 server; `lab/configs/s3_serve.yaml` sends `draft_tokens 0`, which DeepInfer otherwise answers with 400 |
 
 ## 2. N1 — node and native Mirage core (≈ 15 min, once per node)
 
 ```sh
 nvidia-smi --query-gpu=index,name,compute_cap,driver_version,memory.total --format=csv | tee $OUT/gpus.csv
 $PY -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_capability(0))" | tee $OUT/torch.txt
-# Native Mirage core, same upstream commit as the vendored tree (needs cmake, cython, cargo).
+# Native Mirage core, same upstream commit as the owned runtime (needs cmake, cython, cargo).
 git clone -b mpk https://github.com/mirage-project/mirage ~/projects/mirage-mpk 2>/dev/null || true
 cd ~/projects/mirage-mpk && git checkout 63af900000d8928a885f7af7889a3448621e18a9
 git submodule update --init --recursive deps/cutlass deps/json deps/z3
 $PY -m pip install -r requirements.txt && $PY -m pip install -e . -v
-cp python/mirage/core.cpython-312-x86_64-linux-gnu.so $MIRAGE_ROOT/python/mirage/
-mkdir -p $MIRAGE_ROOT/python/mirage/lib
-cp build/abstract_subexpr/release/libabstract_subexpr.so build/formal_verifier/release/libformal_verifier.so $MIRAGE_ROOT/python/mirage/lib/
-ln -sfn ~/projects/mirage-mpk/deps $MIRAGE_ROOT/deps
+cp python/mirage/core.cpython-312-x86_64-linux-gnu.so $RUNTIME/_native/
+mkdir -p $RUNTIME/_native/lib
+cp build/abstract_subexpr/release/libabstract_subexpr.so build/formal_verifier/release/libformal_verifier.so $RUNTIME/_native/lib/
+cp -a ~/projects/mirage-mpk/deps $RUNTIME/deps
 $PY -m pip uninstall -y mirage-project && $PY -m pip install safetensors transformers cuda-python graphviz
 cd $W
-$PY -c "import sys; sys.path.insert(0, 'third_party/mirage_mpk/python'); import mirage, mirage.mpk; print(mirage.__file__)" | tee $OUT/mirage-import.txt
+$PY -c "from superinfer.mpk.runtime import RUNTIME_ROOT; from superinfer.mpk.runtime.engine.model_runner import ModelRunner; print(RUNTIME_ROOT)" | tee $OUT/mirage-import.txt
 ```
 
 | Pass | Abort (go to §8 Rollback) |
 |---|---|
 | `NVIDIA H200`, compute_cap `9.0`, ≈ 143771 MiB | any other GPU or capability |
 | `torch.txt` ends `True (9, 0)` | CUDA unavailable |
-| `mirage-import.txt` is a path under `third_party/mirage_mpk/` | an import error, or a path outside the tree (the upstream package is still installed) |
+| `mirage-import.txt` is a path under `superinfer/mpk/runtime/` | an import error, or a path outside the tree (the upstream package is still installed) |
 
 ## 3. N2 — device tests (GPU 0, ≈ 2 min)
 
@@ -86,7 +86,7 @@ tasks. The CPU line matches the count in `docs/reports/v41-mpk.md`.
 
 ## 4. N3 — DeepInfer baseline on the same node (8 GPUs, cap 12 min)
 
-Run `docs/boot-plan.md` S0, then its S3 server command with `DEEPINFER_USE_NEXTN_DECODE=0` in front. Keep the
+Run `docs/boot-plan.md` S0, then its S3 server command with `--draft-tokens 0`. Keep the
 server up and measure the S3 load through the lab, so the run carries `output_ids` for the verdict:
 
 ```sh
@@ -100,7 +100,7 @@ Exit 3 means the tree is dirty or the device is wrong; fix that, don't pass `--a
 ## 5. N4 — MPK server (GPU 0, cap 10 min)
 
 ```sh
-CUDA_VISIBLE_DEVICES=0 SUPERINFER_MPK_MAX_BATCH_SIZE=1 \
+CUDA_VISIBLE_DEVICES=0 \
   $PY -m superinfer.server --engine mpk --model $M --max-model-len 4096 --port 30001 --log-format json \
   > $OUT/mpk-server.log 2>&1 &
 echo $! > $OUT/mpk-server.pid
@@ -224,6 +224,6 @@ Layers with `compress_ratios[layer] > 0` (38 of 40) run `index_logits` → `inde
 ### Serve (V41SERVE): `superinfer/engine/mpk.py`, `superinfer/engine/_mpk_v41.py`
 
 `MPKEngine.execute_step(list[RequestState]) -> list[TokenDelta]` is the batch boundary. Greedy sampling happens
-in the engine, per request. A per-request `step()` backend (the vendored qwen3 `_MirageBackend`) runs through
+in the engine, per request. A per-request `step()` backend (the owned qwen3 `_MirageBackend`) runs through
 `_StepAdapter`. The V4.1 backend needs `bind_runtime(plan, *, device, max_batch_size, max_model_len) -> runner`
 from the builder (CR-V41SERVE-1). Until that exists it refuses with N4's line 4.

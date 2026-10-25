@@ -1,10 +1,13 @@
-# MPKVENDOR — Mirage MPK vendored, `_create_backend` real (qwen3, SM90, unvalidated on device)
+# MPKVENDOR — historical Mirage MPK copy, `_create_backend` real (qwen3, SM90, unvalidated on device)
+
+Historical evidence from branch `mpk-vendor`; paths below are updated for the owned runtime.
+The original read-only copy policy is superseded by `NOTICE` and `docs/brief-mpkcopy.md`.
 
 Branch `mpk-vendor`, on `e00025f`: vendor tree, backend + tests, this report.
 Upstream: `mirage-project/mirage` branch `mpk` at `63af900000d8928a885f7af7889a3448621e18a9`
 (read-only clone `~/projects/mirage-mpk`). `$W` below is the checkout carrying this branch.
 
-## 1. Vendor tree — `third_party/mirage_mpk/` (140 files, 49,655 lines incl. one source line each)
+## 1. Vendor tree — `superinfer/mpk/runtime/` (140 files, 49,655 lines incl. one source line each)
 
 Upstream paths are kept, so `diff -r` against the clone shows only line 1. Line 1 of every file is
 `# mirage-project/mirage mpk 63af900…` (`//` for C/CUDA). `test_mirage_vendored_tree_is_upstream_plus_header`
@@ -21,7 +24,7 @@ checks every file byte-for-byte against the clone when it is present.
 | `python/mirage/{__init__,kernel,threadblock,utils,global_config,graph_dataset,visualizer,version}.py` | 8 | 1,844 | everything `import mirage` executes before it reaches `mirage.mpk` |
 
 The include closure is vendored, not only `tasks/hopper`, so the H200 compile runs against the vendored headers
-(`MIRAGE_ROOT=$W/third_party/mirage_mpk`) rather than the clone. The only external pieces are `deps/cutlass` and
+(`RUNTIME_ROOT` inside the package) rather than the clone. The only external pieces are `deps/cutlass` and
 `deps/json` (symlinked, gitignored) and the native core (below).
 
 ## 2. What `_create_backend` does now
@@ -37,8 +40,7 @@ and `generate` re-raises it without marking the engine FAILED.
   `max_batch_size == 1`, `device == 0` (upstream `MPK.__init__` calls `torch.cuda.set_device(rank)` with rank 0),
   `max_model_len <= 4096` (the builder attaches `position_embeddings[*][0, :4096, :]`), and `config.json`
   `model_type == "qwen3"`. Then it builds the plan (§3).
-- **`start`**: in a worker thread, puts `third_party/mirage_mpk/python` first on `sys.path`, sets
-  `MIRAGE_ROOT` to the vendored root, registers the checkpoint path as an alias of upstream's `Qwen3` builder
+- **`start`** (current path): in a worker thread, imports `superinfer.mpk.runtime`, registers the checkpoint path as an alias of upstream's `Qwen3` builder
   (`MPK.build` looks builders up by the same name it passes to `from_pretrained`), and constructs upstream
   `ModelRunner(RunnerConfig(model=path, max_num_batched_requests=1, max_num_batched_tokens=8,
   max_seq_length=max_model_len, max_num_pages=<planner>, page_size=4096, output_dir=kernel_cache_dir,
@@ -98,7 +100,7 @@ after layers:
     argmax_reduce_layer          grid=(1, 1, 1) tasks=1
 total tasks: 14850
 arch flags: -gencode=arch=compute_90a,code=sm_90a -DMPK_ENABLE_TMA -DMIRAGE_GRACE_HOPPER -DMPK_TARGET_CC=90
-nvcc: nvcc permanent_output_dir/test.cu -O3 -lineinfo -I<python-include> -I$W/third_party/mirage_mpk/include -I$W/third_party/mirage_mpk/include/mirage/persistent_kernel -I$W/third_party/mirage_mpk/deps/cutlass/include -I$W/third_party/mirage_mpk/deps/cutlass/tools/util/include -I$W/third_party/mirage_mpk/deps/json/include -DMAX_WORKER_PER_SCHEDULER=9 -DMIRAGE_USE_CUTLASS_KERNEL=1 -gencode=arch=compute_90a,code=sm_90a -DMPK_ENABLE_TMA -DMIRAGE_GRACE_HOPPER -DNDEBUG -shared -std=c++20 -rdc=false -use_fast_math -lcuda -lcudart -lstdc++fs -Xcompiler=-fPIC --expt-relaxed-constexpr -o permanent_output_dir/test.so -DMPK_TARGET_CC=90 -DMIRAGE_BACKEND_USE_CUDA -DMODE_ONLINE_PINNED -DMPK_PINNED_RING_CAPACITY=8 -DMPK_MAX_NUM_BATCHED_REQUESTS=1 -DMPK_MAX_NUM_BATCHED_TOKENS=8 -DMPK_MAX_TOKENS_PER_REQUEST=8 -DMPK_MAX_NUM_PAGES=1 -DMPK_NUM_KV_GROUPS=1 -DMPK_MAX_SEQ_LENGTH=4096
+nvcc: nvcc permanent_output_dir/test.cu -O3 -lineinfo -I<python-include> -I$W/superinfer/mpk/runtime/include -I$W/superinfer/mpk/runtime -I$W/superinfer/mpk/runtime/include/mirage/persistent_kernel -I$W/superinfer/mpk/runtime/deps/cutlass/include -I$W/superinfer/mpk/runtime/deps/cutlass/tools/util/include -I$W/superinfer/mpk/runtime/deps/json/include -DMAX_WORKER_PER_SCHEDULER=9 -DMIRAGE_USE_CUTLASS_KERNEL=1 -gencode=arch=compute_90a,code=sm_90a -DMPK_ENABLE_TMA -DMIRAGE_GRACE_HOPPER -DNDEBUG -shared -std=c++20 -rdc=false -use_fast_math -lcuda -lcudart -lstdc++fs -Xcompiler=-fPIC --expt-relaxed-constexpr -o permanent_output_dir/test.so -DMPK_TARGET_CC=90 -DMIRAGE_BACKEND_USE_CUDA -DMODE_ONLINE_PINNED -DMPK_PINNED_RING_CAPACITY=8 -DMPK_MAX_NUM_BATCHED_REQUESTS=1 -DMPK_MAX_NUM_BATCHED_TOKENS=8 -DMPK_MAX_TOKENS_PER_REQUEST=8 -DMPK_MAX_NUM_PAGES=1 -DMPK_NUM_KV_GROUPS=1 -DMPK_MAX_SEQ_LENGTH=4096
 ```
 
 ## 4. What was proven on this box (4070 Ti SM89, no CUDA torch, no Mirage core)
@@ -162,18 +164,18 @@ git submodule update --init --recursive deps/cutlass deps/json deps/z3
 pip install -r requirements.txt && pip install -e . -v
 # 2. Hand the built pieces to the vendored tree, then drop the upstream package so only the vendored one imports.
 W=~/projects/superinfer   # the checkout carrying this branch
-cp python/mirage/core.cpython-312-x86_64-linux-gnu.so $W/third_party/mirage_mpk/python/mirage/
-mkdir -p $W/third_party/mirage_mpk/python/mirage/lib
+cp python/mirage/core.cpython-312-x86_64-linux-gnu.so $W/superinfer/mpk/runtime/_native/
+mkdir -p $W/superinfer/mpk/runtime/_native/lib
 cp build/abstract_subexpr/release/libabstract_subexpr.so build/formal_verifier/release/libformal_verifier.so \
-   $W/third_party/mirage_mpk/python/mirage/lib/
-ln -s ~/projects/mirage-mpk/deps $W/third_party/mirage_mpk/deps
+   $W/superinfer/mpk/runtime/_native/lib/
+cp -a ~/projects/mirage-mpk/deps $W/superinfer/mpk/runtime/deps
 pip uninstall -y mirage-project
 pip install safetensors transformers cuda-python graphviz
 ```
 
 | Step | Needs | Command (from `$W`) |
 |---|---|---|
-| Vendored package imports with the native core | built core | `python -c "import sys; sys.path.insert(0, 'third_party/mirage_mpk/python'); import mirage, mirage.mpk, mirage.engine.model_runner; print(mirage.__file__)"` (must print a path under `third_party/`) |
+| Vendored package imports with the native core | built core | `python -c "from superinfer.mpk.runtime import RUNTIME_ROOT; from superinfer.mpk.runtime.engine.model_runner import ModelRunner; print(RUNTIME_ROOT)"` (must print a path under `superinfer/mpk/runtime/`) |
 | Task-graph generation and nvcc of the vendored headers for `compute_90a` | SM90, core, cutlass | covered by the next row (`start()` compiles into `kernel_cache_dir`, and `compile()` also writes `./permanent_output_dir/`); compare its printed nvcc line with §3 |
 | Real-model greedy run vs transformers (≥ 8 leading tokens identical; prints the agreement count) | H200, Qwen3 checkpoint ≤ 8B-class | `SUPERINFER_RUN_GPU=1 SUPERINFER_MPK_QWEN3=/models/Qwen3-8B .venv/bin/python -m pytest -s -q tests/server/kernels/test_mpk.py -k sm90` |
 | Abort/abandon on device: next request admitted only after the abandoned one hits EOS or 4096 | H200 | same test, plus a manual `abort` after the first delta (not automated) |

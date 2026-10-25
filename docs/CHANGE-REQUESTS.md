@@ -51,7 +51,7 @@
 
 * **V41LEAD (V4.1-on-MPK lead, branch v41-mpk; docs/reports/v41-mpk.md):** v41-mpk carries the `mpk-vendor` merge
   (4 commits, 148 files), because the V4.1 builder, the kernel-name test and the serve path read
-  `third_party/mirage_mpk/` and `superinfer/engine/_mirage.py`, which main does not have. Requests for files this lead
+  `superinfer/mpk/runtime/` and `superinfer/engine/_mirage.py`, which main does not have. Requests for files this lead
   does not own:
   - CR-V41LEAD-1, `docs/reports/mpk-vendor.md:35,71,133,149,220`: `scripts/check_vocabulary.py --known
     docs/reports/fact-lint.md` reports 5 new violations (1 under the model-family rule, 4 under the rule for the S-word) once the file is on the branch, so
@@ -60,8 +60,8 @@
   - CR-V41LEAD-2, `tests/server/kernels/test_mpk.py:697`: the skip reason reads "requires opt-in SM90 GPU, Qwen3
     checkpoint and built Mirage core". The V4.1 program's rule is that every device skip says "needs a device";
     proposed text: "needs a device: opt-in SM90 GPU, Qwen3 checkpoint and built Mirage core". Test body unchanged.
-  - CR-V41LEAD-3, withdrawn: the builders moved to `superinfer/mpk/builders/`, so `third_party/mirage_mpk/` is
-    upstream only again and both vendor-tree tests pass unchanged. `third_party/README.md` records the rule.
+  - CR-V41LEAD-3, withdrawn: the builders moved to `superinfer/mpk/builders/`, so `superinfer/mpk/runtime/` is
+    upstream only again and both vendor-tree tests pass unchanged. `NOTICE` records the origin; the runtime is now maintained in place.
   - CR-V41LEAD-4, `docs/interface-surface.yaml`: `tests/server/test_interface_freeze.py::test_interface_freeze`
     fails on v41-mpk with 4 differences. Three come from V41SERVE and are spelled out in CR-V41SERVE-2:
     `MPKEngine.execute_step`, `RequestState`, `MPKEngineConfig.eos_token_ids`. The fourth comes from V41ORACLE:

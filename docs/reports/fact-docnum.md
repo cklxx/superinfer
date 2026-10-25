@@ -104,7 +104,8 @@ Test `tests/server/test_engine_status.py` (5 tests):
 - each class imports;
 - the document table equals the list;
 - `MPKEngine` constructs, and its `start()` raises with the `missing` text;
-- `_make_native_engine` raises `C-1` with `SUPERINFER_PREFIX_CACHE=1` and `C-2` for a PREFILL role.
+- `_make_native_engine` raises `C-1` with `DeepInferEngineConfig.prefix_cache=True` and `C-2` for a PREFILL role.
+  The current engine-boundary tests supply these settings as constructor arguments.
 
 Mutation check: changing `mpk`'s status to `partial` in the doc failed the table test.
 

@@ -90,10 +90,10 @@ with top-8. `zai-org/GLM-5` ships no kernels, so every source is vLLM, FlashInfe
 
 | Probe key | Source repo + path | Computes | SM90 status | Fallback on SM90 |
 |---|---|---|---|---|
-| `flash_kda.prefill` | `vllm-project/FlashKDA` @ `17a037d9`, entry `_flashkda_C.fwd` (vLLM `csrc/flashkda_registration.cpp`) (#2) | chunked KDA prefill: gated delta rule, intra-chunk attention + inter-chunk state | `native` per vLLM's `9.0a` build flag; not confirmed inside FlashKDA (research-glm53 §7.7) | Triton `chunk_kda_with_fused_gate`, `vllm/models/glm5next/nvidia/ops/third_party/kda/kernels.py` (#3) |
+| `flash_kda.prefill` | `vllm-project/FlashKDA` @ `17a037d9`, entry `_flashkda_C.fwd` (vLLM `csrc/flashkda_registration.cpp`) (#2) | chunked KDA prefill: gated delta rule, intra-chunk attention + inter-chunk state | `native` per vLLM's `9.0a` build flag; not confirmed inside FlashKDA (research-glm53 §7.7) | Triton `chunk_kda_with_fused_gate`, vLLM GLM5Next bundled KDA `kda/kernels.py` (#3) |
 | `kda.decode` | vLLM `csrc/kimi_k3/fused_kda_decode_kernel.cu` (`__CUDA_ARCH__ >= 900`) (#5) | one-token recurrent KDA state update | `native` | Triton `fused_recurrent_kda` (#4) |
 | `causal_conv1d` | vLLM `vllm/model_executor/layers/mamba/ops/causal_conv1d.py` (#6) | depthwise conv1d (kernel 4) on q/k/v before the delta rule | `portable` | none |
-| `fla.fused_rms_norm_gated` | vLLM `vllm/third_party/flash_linear_attention/ops/kda.py` (#7) | gated RMSNorm on KDA output | `portable` | none |
+| `fla.fused_rms_norm_gated` | vLLM bundled FLA `ops/kda.py` (#7) | gated RMSNorm on KDA output | `portable` | none |
 | `kda.state_checkpoint` | vLLM `vllm/model_executor/layers/mamba/kda_checkpoint.py`, `mamba/ops/{scatter_states,gather_initial_states}.py` (#8) | KDA state snapshots for chunked prefill and prefix reuse | `portable` | none; the snapshot cadence is decision D-3 |
 | `flashinfer.mla_sparse_sm90` | vLLM `vllm/v1/attention/backends/mla/flashinfer_mla_sparse_sm90.py` over FlashInfer `BatchMLAPagedAttentionWrapper` (`csrc/batch_mla_sm90_*.cu`), FlashInfer ≥ 0.6.18 (#9, #10) | NoPE sparse MLA, 512-d latent, `page_size=1` so the top-k index is the page table | `native` | none on SM90; FlashMLA's NoPE support (`head_dim_kpe=0`) is unverified (research-glm53 §7.9) |
 | `deep_gemm.fp8_paged_mqa_logits` | vLLM `vllm/model_executor/kernels/attention/dsa/sparse_mqa_logits.py` → DeepGEMM (#17) | DSA indexer logits over the whole context (FP8) | `native` | Triton indexer `vllm/model_executor/layers/sparse_attn_indexer.py` |
