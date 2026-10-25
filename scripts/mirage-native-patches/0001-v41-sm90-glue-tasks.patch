@@ -94,10 +94,10 @@ index b40d5e9..ec903f2 100644
    task_type_to_name[TASK_NVSHMEM_ALLGATHER_STRIDED_PUT] =
        "TASK_NVSHMEM_ALLGATHER_STRIDED_PUT";
 diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
-index e90e1a2..5644cb0 100644
+index e90e1a2..6e4a047 100644
 --- i/src/kernel/task_register.cc
 +++ w/src/kernel/task_register.cc
-@@ -5665,5 +5665,205 @@ int TaskRegister::register_residual_add_sm100_task(
+@@ -5665,5 +5665,201 @@ int TaskRegister::register_residual_add_sm100_task(
        this, TASK_RESIDUAL_ADD_SM100, "residual_add", bgraph, params, 3, 1);
  }
  
@@ -120,8 +120,6 @@ index e90e1a2..5644cb0 100644
 +  // correction bias [E] fp32. outputs: weights [rows, K] fp32, routing indices
 +  // [E, rows] int32, active experts [E + 1] int32. grid (1, 1, 1).
 +  assert(params.size() == 1);
-+  float scale;
-+  memcpy(&scale, &params[0], sizeof(float));
 +  std::vector<tb::TBInputOp *> input_ops, output_ops;
 +  static_split_ops(bgraph, 2, 3, input_ops, output_ops);
 +  assert(input_ops[0]->dtensor.num_dims == 2);
@@ -149,7 +147,7 @@ index e90e1a2..5644cb0 100644
 +  code.e("    task_desc->output_ptrs[1],");
 +  code.e("    task_desc->output_ptrs[2],");
 +  code.e("    $,", rows);
-+  code.e("    $f);", scale);
++  code.e("    __int_as_float($));", params[0]); // the exact fp32 bits
 +  return register_task_variant(TASK_V41_ROUTER_TOPK_SM90, code.to_string());
 +}
 +
@@ -196,8 +194,6 @@ index e90e1a2..5644cb0 100644
 +  // bf16. outputs: partial [1, S, H, D] fp32, lse [1, S, H] fp32.
 +  // grid (S, 1, 1) splits rows, partial and lse along dim 1.
 +  assert(params.size() == 1);
-+  float scale;
-+  memcpy(&scale, &params[0], sizeof(float));
 +  std::vector<tb::TBInputOp *> input_ops, output_ops;
 +  static_split_ops(bgraph, 2, 2, input_ops, output_ops);
 +  assert(input_ops[0]->dtensor.num_dims == 3 && v41_dim(input_ops[0], 0) == 1);
@@ -216,7 +212,7 @@ index e90e1a2..5644cb0 100644
 +  code.e("    task_desc->input_ptrs[1],");
 +  code.e("    task_desc->output_ptrs[0],");
 +  code.e("    task_desc->output_ptrs[1],");
-+  code.e("    $f);", scale);
++  code.e("    __int_as_float($));", params[0]); // the exact fp32 bits
 +  return register_task_variant(TASK_V41_SPARSE_MLA_SPLIT_SM90,
 +                               code.to_string());
 +}
