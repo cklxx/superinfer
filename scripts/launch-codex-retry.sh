@@ -9,7 +9,10 @@ export PATH="$HOME/.local/bin:$HOME/.bun/bin:/usr/bin:/bin"
 # 127.0.0.1:8118 on this box is a reverse tunnel to the Mac's MonoProxy (JP exit).
 export HTTPS_PROXY="${CODEX_PROXY:-http://127.0.0.1:8118}"
 export HTTP_PROXY="$HTTPS_PROXY"
-export NO_PROXY="127.0.0.1,localhost,::1"
+# The codex provider is our own gateway on a bare IP. Sending that request through the JP proxy
+# costs 5.7s instead of 0.8s and makes the stream time out ("Reconnecting… 1/5"). Keep it direct.
+export NO_PROXY="127.0.0.1,localhost,::1,45.32.231.245"
+export no_proxy="$NO_PROXY"
 mkdir -p "$WT/logs"
 LOG="$WT/logs/$NAME.log"
 cd "$WT" || exit 1
