@@ -88,7 +88,8 @@ class Metrics:
 class RuntimeBinder(Protocol):
     """What one adapter package exposes as `BINDER`.
 
-    `accelerators` names the device kinds it serves ("cuda", ...); `priority` orders automatic selection (lower first).
+    `accelerators` names the device kinds it serves ("cuda", ...); `priority` orders automatic selection (lower first);
+    `runtime_class` is the class `bind` returns, so conformance to `Runtime` is checkable without a device.
     `unavailable` is None when the adapter can run here, else one line saying why not. `family_backend` returns the
     engine backend class for a model family the adapter serves directly, or None.
     """
@@ -96,6 +97,7 @@ class RuntimeBinder(Protocol):
     name: str
     accelerators: tuple[str, ...]
     priority: int
+    runtime_class: type
 
     def unavailable(self, **options: Any) -> str | None: ...
     def bind(self, plan: Plan, *, index: int, max_batch_size: int, max_model_len: int, weights: Any = None,

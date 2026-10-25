@@ -143,6 +143,7 @@ class MirageBinder:
     name = NAME
     accelerators = ("cuda",)
     priority = 0
+    runtime_class = MirageRuntime
 
     def unavailable(self, *, runtime_root: Path | None = None, **_: Any) -> str | None:
         return _mirage_unavailable(Path(runtime_root) if runtime_root is not None else default_runtime_root())
