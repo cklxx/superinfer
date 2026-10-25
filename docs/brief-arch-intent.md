@@ -102,3 +102,10 @@ So add a fifth and sixth verdict to the report:
 Also state the integration surface MPK must provide to live inside vLLM (worker/model-runner entry,
 attention backend, KV cache interface, sampling hand-off), each with the vLLM `file:line` you read, and
 whether our current code contains anything that could serve as it.
+
+
+## Owner constraint (latest)
+
+The thin API we have now is accepted as-is: 「当前的薄 API 可以的没问题先不着急改呢」. Any recommendation
+that would remove or widen the external surface is recorded as a note, not as work. The review stays
+read-only.
