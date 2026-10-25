@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Round gate: import check, route table, kernel test map, server tests. No GPU needed.
+# Round gate: import check, route table, kernel test map, vocabulary, server tests. No GPU needed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PY="${PYTHON:-$( [ -x .venv/bin/python ] && echo .venv/bin/python || echo python3 )}"
@@ -27,6 +27,9 @@ PYEOF
 
 echo "== kernel test map"
 "$PY" scripts/check_test_uniqueness.py
+
+echo "== vocabulary"
+"$PY" scripts/check_vocabulary.py --known docs/reports/fact-lint.md
 
 echo "== pytest"
 "$PY" -m pytest -q tests/server
