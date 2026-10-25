@@ -290,7 +290,10 @@ _UNMODELED = {
 # layers; it scores every token (V41INDEX "Open").
 _UNMODELED_SPARSE = {k: why for k, why in _UNMODELED.items()
                      if k not in ("compress_ratios", "sliding_window", "index_topk", "kv_source_layer_ids")} | {
-    "candidate_topk_blocks": "the indexer scores every valid token; candidate-block restriction is not modelled",
+    "candidate_topk_blocks": "the indexer scores every valid token; candidate-block restriction is not modelled. "
+                             "Exact while the source's candidate blocks cover every valid block (index_logits notes "
+                             "it); past that build_v41_graph refuses, naming candidate_block_size: the block mask "
+                             "needs candidate_block_max and a top-k over blocks, no SM90 task (index_attn.py:292-314)",
 }
 
 
@@ -427,7 +430,41 @@ def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
                                  f"reads {row['read_bytes']} bytes",)))
     ops[-1].outputs = {"attn_out": spec.attn_out}
     ops[-1].weights = {"attn_sink": (spec.num_heads,)}  # per-head sink logits, joined in the merge's denominator
+    candidates = candidate_blocks(spec.cfg, shape, layer, spec.context)
+    if candidates is not None:
+        logits = next(op for op in ops if op.name == "index_logits")
+        logits.notes += (f"candidate restriction: layer {candidates['source']}'s {candidates['topk_blocks']} candidate "
+                         f"blocks of {candidates['block_size']} cover all {candidates['valid_blocks']} valid blocks "
+                         f"({candidates['tokens']} compressed tokens), so the per-token block mask selects every valid "
+                         "token and scoring them all is the restricted top-k",)
     return ops
+
+
+def candidate_blocks(cfg: Mapping[str, Any], shape: Any, layer: int, context: int) -> dict[str, int] | None:
+    """The candidate-block restriction this layer's indexer reads, or None when it reads none.
+
+    DeepInfer maps every layer from `candidate_source_layer_id` to the last decoder layer onto that source
+    (deepinfer/hugging_face/config.py:76-77); an index source after it scores only the tokens of the source's
+    `candidate_topk_blocks` best blocks of `candidate_block_size` (index_attn.py:185-188, :322-331). The block mask is
+    built by candidate_block_max and a top-k over blocks (index_attn.py:292-314), which have no SM90 task, so the plan
+    covers the case where that top-k keeps every valid block and refuses, naming the block size, past it.
+    """
+    source = cfg.get("candidate_source_layer_id")
+    if source is None or not source < layer < _get(cfg, "num_hidden_layers") or not shape.is_index_source(layer):
+        return None
+    topk_blocks, size = _get(cfg, "candidate_topk_blocks"), _get(cfg, "candidate_block_size")
+    ratio = shape.compress_ratios[layer]
+    block = size * shape.compress_ratios[source] // ratio  # cross_layer.py:234-235, in this layer's compressed tokens
+    tokens = context // ratio
+    valid = -(-tokens // block)
+    if valid > topk_blocks:
+        raise ValueError(
+            f"candidate_topk_blocks: layer {layer}'s indexer reads layer {source}'s {topk_blocks} candidate blocks of "
+            f"candidate_block_size {block} ({topk_blocks * block} compressed tokens), but context {context} has "
+            f"{tokens} compressed tokens in {valid} blocks; the per-token block mask (candidate_block_max over blocks "
+            f"of {block}, then a top-{topk_blocks} over blocks, deepinfer/model_executor/models/v4_modules/"
+            f"index_attn.py:292-314) has no SM90 task, so the plan cannot build it")
+    return {"source": source, "topk_blocks": topk_blocks, "block_size": block, "valid_blocks": valid, "tokens": tokens}
 
 
 # Ops of the sparse path the layer runs before q_b_proj: the compressor and indexer front end (attn.py projects
