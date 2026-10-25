@@ -92,7 +92,9 @@ def test_cli_exits_nonzero_with_one_line(tmp_path):
             expected = f"superinfer: checkpoint shard missing: {model / SECOND}"
         elif case == "fp8":  # a weights.CheckpointError at start is a refusal line too, not a Traceback
             model = fp8_checkpoint(tmp_path / case)
-            expected = f"superinfer: MPK V4.1: checkpoint tensor {FP8_TENSOR} is F8_E4M3, plan dtype is bf16"
+            # packed loading keeps F8_E4M3 packed, so a code tensor without its .scale sibling is refused by name
+            expected = "superinfer: MPK V4.1: op q_a_kv_proj#"
+            assert_also = f"checkpoint tensor {FP8_TENSOR} is F8_E4M3 with no layers.0.attn.wq_a.scale sibling"
         else:
             model = tmp_path / "DeepSeek-V4.1-Flash"
             expected = f"superinfer: checkpoint missing: {model / 'config.json'}"
@@ -103,4 +105,5 @@ def test_cli_exits_nonzero_with_one_line(tmp_path):
         assert result.returncode == 1, f"{case}: {result.stderr}"
         lines = result.stderr.strip().splitlines()
         assert len(lines) == 1 and lines[0].startswith(expected), f"{case}: {result.stderr}"
+        assert case != "fp8" or assert_also in lines[0], result.stderr
         assert "Traceback" not in result.stderr, case

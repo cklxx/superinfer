@@ -2,9 +2,10 @@
 
 One request row runs at a time; a prompt runs token by token, so every position writes its KV row into the slot's
 pages before the next attends. Weights are the checkpoint tensors the `ParameterMap` names, fused exactly as
-`builders.weights.fuse_weights` fuses them for the device and kept in the plan dtype (BF16); every linear is a BF16 GEMM, and
-activations are rounded to BF16 at each op boundary as the device stores them. Reductions (norms, softmax, routing)
-run in float32.
+`builders.weights.fuse_weights` fuses them for the device. A BF16 checkpoint tensor stays BF16; a packed one (FP8 32x32
+blocks, E2M1 rows, `ParameterMap.packed`) stays packed in memory and is dequantised OPERAND_TILE rows at a time inside
+the GEMM (`PackedWeight.rows`), only the selected routed experts. Every linear is a BF16 GEMM, and activations are
+rounded to BF16 at each op boundary as the device stores them. Reductions (norms, softmax, routing) run in float32.
 
 Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emits with kernel=None):
 
@@ -44,12 +45,14 @@ from typing import Any
 
 import torch
 
+from superinfer.mpk.builders.packed_weight import PackedWeight
 from superinfer.mpk.builders.weights import fuse_weights
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
 
 PAGE_SIZE = SPARSE_PAGE_SIZE
+OPERAND_TILE = 256  # rows of a packed matrix dequantised per GEMM call: the only BF16 copy that ever exists
 
 
 class UnsupportedOpError(RuntimeError):
@@ -136,10 +139,33 @@ class CPURuntime(BoundRuntime):
         self._history: dict[int, list[int]] = {}
         self._decoding: list[int] | None = None
 
-    _DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
+    # packed codes and scales are kept as the bytes they are (uint8), never converted
+    _DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32, "F8_E4M3": torch.uint8,
+               "I8": torch.uint8, "U8": torch.uint8, "F8_E8M0": torch.uint8}
+
+    def load_weight(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
+        if self.weights.skips(name):  # no op of this plan (or plan shard) reads it: its bytes are never copied
+            return
+        if name in self.weights.scale_of:
+            self._upload(name, dtype, tuple(shape), data)
+            return
+        super().load_weight(name, dtype, shape, data)
 
     def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
         self.tensors[name] = torch.frombuffer(bytearray(data), dtype=self._DTYPES[dtype]).reshape(shape)
+
+    def resident_weight_bytes(self) -> int:
+        """Bytes of weights this runtime holds after fusion (packed codes and scales at their stored width)."""
+        if self._w is None:
+            self._w = fuse_weights(self.plan, self.weights, self.tensors)
+        return sum(w.nbytes if isinstance(w, PackedWeight) else w.numel() * w.element_size() for w in self._w.values())
+
+    def expert_linear(self, op: Any, expert: int, x: torch.Tensor) -> torch.Tensor:
+        """x [K] through routed expert `expert` of `op`: a packed expert is dequantised alone, tile by tile."""
+        w = self.weight(op)
+        if isinstance(w, PackedWeight):
+            return _packed_linear(x[None], w, expert)[0]
+        return torch.nn.functional.linear(x.to(w.dtype), w[expert]).float()
 
     # -- slots, history, pages --------------------------------------------------------------------------------------
     def prefill(self, slot: int, input_ids: Sequence[int]) -> Any:
@@ -278,8 +304,22 @@ def _q_a(rt: CPURuntime, env: _Env) -> torch.Tensor:
     return env["q_a_kv"][:, : rt.cfg["q_lora_rank"]]
 
 
+def _packed_linear(x: torch.Tensor, w: PackedWeight, expert: int | None = None, start: int = 0,
+                   stop: int | None = None) -> torch.Tensor:
+    """x [R, K] @ rows [start, stop) of a packed matrix .T, dequantising OPERAND_TILE rows per GEMM call."""
+    stop = w.shape[-2] if stop is None else stop
+    xb = x.to(torch.bfloat16)
+    return torch.cat([torch.nn.functional.linear(xb, w.rows(a, min(a + OPERAND_TILE, stop), expert)).float()
+                      for a in range(start, stop, OPERAND_TILE)], dim=-1)
+
+
 def _matmul(rt: CPURuntime, op: Any, x: torch.Tensor) -> torch.Tensor:
     w = rt.weight(op)
+    if isinstance(w, PackedWeight):
+        rows = w.shape[-2] // op.repeat
+        groups = x.reshape(x.shape[0], op.repeat, -1)
+        return torch.cat([_packed_linear(groups[:, g], w, None, g * rows, (g + 1) * rows) for g in range(op.repeat)],
+                         dim=-1)
     if op.repeat == 1:
         return torch.nn.functional.linear(x.to(w.dtype), w).float()
     groups = op.repeat
@@ -364,15 +404,13 @@ def _selected_experts(env: _Env, k: int) -> torch.Tensor:
 def _experts_linear(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     key = next(k for k in op.inputs if k not in ("routing_indices", "moe_mask"))
     x = _input(env, key)
-    w = rt.weight(op)  # [experts, out, in]
     k = rt.cfg["num_experts_per_tok"]
     experts = _selected_experts(env, k)
     rows = x.shape[0]
-    out = torch.empty((rows, k, w.shape[1]), dtype=torch.float32)
+    out = torch.empty((rows, k, op.weights[next(iter(op.weights))][1]), dtype=torch.float32)
     for r in range(rows):
         for j in range(k):
-            xin = x[r] if x.dim() == 2 else x[r, j]
-            out[r, j] = torch.nn.functional.linear(xin.to(w.dtype), w[experts[r, j]]).float()
+            out[r, j] = rt.expert_linear(op, int(experts[r, j]), x[r] if x.dim() == 2 else x[r, j])
     return {_out(op): out}
 
 

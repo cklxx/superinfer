@@ -57,6 +57,26 @@ class _Link:
         return self._before.recv()
 
 
+def host_bytes(field: str) -> int | None:
+    """A /proc/self/status memory field (VmRSS, VmHWM) in bytes; None off Linux."""
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith(field + ":"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        return None
+    return None
+
+
+def reset_peak() -> int | None:
+    """Reset this process's peak RSS (VmHWM) to its current RSS through clear_refs; returns that RSS."""
+    try:
+        Path("/proc/self/clear_refs").write_text("5")
+    except OSError:
+        return None
+    return host_bytes("VmRSS")
+
+
 def _device(config: MPKEngineConfig, rank: int) -> int:
     return config.device + rank
 
@@ -71,7 +91,9 @@ def _rank_main(config: MPKEngineConfig, shard: Any, control: Connection, before:
         from superinfer.mpk.builders import weights
 
         root = Path(config.model_path)
-        pmap = weights.map_parameters(weights.open_checkpoint(root), shard.plan)
+        rss_before = reset_peak()
+        # this rank's shard only: every other rank's tensors are unused here and streamed past; FP8/FP4 stay packed
+        pmap = weights.map_parameters(weights.open_checkpoint(root), shard.plan, packed_weights=True)
         if pmap.unmapped_ops:
             raise RuntimeError(f"rank {shard.rank}: {len(pmap.unmapped_ops)} shard ops have no checkpoint tensor "
                                f"(first: {pmap.unmapped_ops[0]})")
@@ -81,6 +103,8 @@ def _rank_main(config: MPKEngineConfig, shard: Any, control: Connection, before:
             max_model_len=config.max_model_len, weights=pmap,
             config=json.loads((root / "config.json").read_text()), shard=shard, link=link)
         report = load_checkpoint(root, runner.load_weight)
+        held = runner.resident_weight_bytes() if hasattr(runner, "resident_weight_bytes") else None  # fuses now
+        peak = host_bytes("VmHWM")
         # the ring handshake: every link carries one message before the first step
         if shard.ranks > 1:
             if shard.rank == 0:
@@ -94,7 +118,10 @@ def _rank_main(config: MPKEngineConfig, shard: Any, control: Connection, before:
                 link.send(("ring", shard.rank))
         control.send(("ready", {"rank": shard.rank, "pid": os.getpid(), "start": shard.start, "stop": shard.stop,
                                 "op_indices": [op.index for op in runner.plan.ops], "receives": shard.receives,
-                                "sends": shard.sends, "param_bytes": shard.param_bytes, "load": report},
+                                "sends": shard.sends, "param_bytes": shard.param_bytes, "load": report,
+                                "resident_param_bytes": pmap.resident_bytes(), "packed_tensors": len(pmap.packed),
+                                "resident_weight_bytes": held,
+                                "peak_host_bytes": None if rss_before is None or peak is None else peak - rss_before},
                       runner.metrics()))
         while True:
             try:
@@ -332,7 +359,7 @@ class RankedV41Backend(V41Backend):
             self._runner = RankGroup(self._config, plan, shards)
             emit("mpk_ranks_ready", ranks=self._runner.ranks,
                  shards=[{key: info[key] for key in ("rank", "pid", "start", "stop", "receives", "sends",
-                                                     "param_bytes")} for info in self._runner.ready])
+                                                     "param_bytes", "resident_param_bytes", "peak_host_bytes")} for info in self._runner.ready])
             return self._runner.load_report
 
         self.load_report = await self._device(build)
