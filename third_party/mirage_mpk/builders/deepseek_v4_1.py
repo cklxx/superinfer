@@ -253,6 +253,12 @@ _UNMODELED = {
                            "the vendored SM90 linear and MoE tasks are BF16-only",
 }
 
+# The sparse path plans compressed KV, the indexer and the window rows; it scores every token (V41INDEX "Open").
+_UNMODELED_SPARSE = {k: why for k, why in _UNMODELED.items()
+                     if k not in ("compress_ratios", "sliding_window", "index_topk")} | {
+    "candidate_topk_blocks": "the indexer scores every valid token; candidate-block restriction is not modelled",
+}
+
 
 def _op_bytes(op: PlanOp, nbytes: int) -> PlanOp:
     op.param_bytes = sum(_numel(s) for s in op.weights.values()) * op.repeat * nbytes
@@ -297,13 +303,43 @@ def dense_attention(spec: AttentionSpec) -> list[PlanOp]:
     ]
 
 
+# Compressed-KV page size of the sparse path: DeepInfer's SM90 decode_index page (lab/configs/s3_serve.yaml
+# call_facts.decode_index.page_size), the page the V41INDEX tile schedule is tested at.
+SPARSE_PAGE_SIZE = 64
+
+
+def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
+    """attention_impl over V41INDEX's `sparse_mla_decode.plan`: indexer + top-k + split-KV attend + merge.
+
+    Its four `v41_sm90_*` tasks have no header in the vendored runtime yet, so every op is MISSING with that reason.
+    """
+    v41 = importlib.import_module(f"{_PACKAGE}.v41_attention")
+    shape = v41.V41AttentionShape.from_config(dict(spec.cfg))
+    rows = v41.sparse_mla_decode.plan(shape, layer=spec.layer, batch=spec.batch, context_len=spec.context,
+                                      page_size=SPARSE_PAGE_SIZE)
+    why = (f"{{kernel}} is planned by v41_attention.py but has no SM90 task header in the vendored runtime "
+           f"(v41_attention SM90_TASKS; sparse_mla_decode(executor='device') raises NotImplementedError)")
+    ops = []
+    for row in rows:
+        shapes = row["shapes"]
+        outs = {"out"} | ({"partial"} if row["op"] == "attend_split" else set())
+        ops.append(PlanOp(row["op"], "attn", None,
+                          inputs={k: s for k, s in shapes.items() if k not in outs},
+                          outputs={k: s for k, s in shapes.items() if k in outs},
+                          blockers=(why.format(kernel=row["kernel"]),),
+                          notes=(f"planned task {row['kernel']} grid={row['grid']} {row['dtype']}, "
+                                 f"reads {row['read_bytes']} bytes",)))
+    ops[-1].outputs = {"attn_out": spec.attn_out}
+    return ops
+
+
 def _resolve_attention_impl(attention_impl: AttentionImpl | None) -> AttentionImpl:
     if attention_impl is not None:
         return attention_impl
     # V41INDEX's sparse path, once it lands; an import error inside it is raised, not hidden behind dense.
     if importlib.util.find_spec(f"{_PACKAGE}.v41_attention") is None:
         return dense_attention
-    return importlib.import_module(f"{_PACKAGE}.v41_attention").sparse_mla_decode
+    return sparse_attention
 
 
 def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg: Mapping[str, Any],
@@ -464,8 +500,9 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
     return GraphPlan(
         model_type=str(t.get("model_type", cfg.get("model_type", ""))), batch=b, seq_len=seq_len, max_new=max_new,
         dtype=dtype, device=device, target_cc=TARGET_CC, attention_impl=_qualname(attn),
-        include_mtp=include_mtp, ops=flat, derived=d, unmodeled={k: why for k, why in _UNMODELED.items() if k in t
-                                                                    or k in cfg},
+        include_mtp=include_mtp, ops=flat, derived=d,
+        unmodeled={k: why for k, why in (_UNMODELED_SPARSE if attn is sparse_attention else _UNMODELED).items()
+                   if k in t or k in cfg},
         kv_cache_bytes=kv_cache_bytes,
     )
 

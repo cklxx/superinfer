@@ -35,6 +35,11 @@ def plan(raw) -> b41.GraphPlan:
     return b41.build_v41_graph(raw, seq_len=SEQ_LEN, max_new=MAX_NEW)
 
 
+@pytest.fixture(scope="module")
+def dense_plan(raw) -> b41.GraphPlan:
+    return b41.build_v41_graph(raw, seq_len=SEQ_LEN, max_new=MAX_NEW, attention_impl=b41.dense_attention)
+
+
 def _layer(plan: b41.GraphPlan, layer: int) -> dict[str, b41.PlanOp]:
     return {op.name: op for op in plan.ops if op.layer == layer}
 
@@ -51,7 +56,8 @@ def test_plan_is_a_plain_dataclass_built_without_torch(plan):
     assert plan.target_cc == 90 and plan.device == "cpu" and plan.dtype == "bf16" and plan.batch == 1
 
 
-def test_one_token_path_per_layer_in_order(plan, t):
+def test_one_token_path_per_layer_in_order(dense_plan, t):
+    plan = dense_plan
     assert plan.ops[0].name == "embedding" and plan.ops[0].layer is None
     layers = sorted({op.layer for op in plan.ops if op.layer is not None})
     assert layers == list(range(t["num_hidden_layers"]))
@@ -60,7 +66,8 @@ def test_one_token_path_per_layer_in_order(plan, t):
     assert [op.name for op in plan.ops[-4:]] == ["final_norm", "lm_head", "argmax_partial", "argmax_reduce"]
 
 
-def test_shapes_come_from_the_config(plan, t):
+def test_shapes_come_from_the_config(dense_plan, t):
+    plan = dense_plan
     heads, hd, kvh, h = t["num_attention_heads"], t["head_dim"], t["num_key_value_heads"], t["hidden_size"]
     ne, k, inter = t["n_routed_experts"], t["num_experts_per_tok"], t["moe_intermediate_size"]
     ops = _layer(plan, 0)
@@ -200,3 +207,23 @@ def test_cli_prints_the_plan(capsys, plan):
         assert name in out
     assert b41.main(["--config", str(CONFIG), "--seq-len", str(SEQ_LEN), "--max-new", str(MAX_NEW), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["kernels"] == plan.kernels
+
+
+def test_default_attention_is_the_v41index_sparse_path_per_layer(plan, raw, t):
+    from third_party.mirage_mpk.builders import v41_attention as v41
+
+    assert plan.attention_impl.endswith("sparse_attention")
+    shape = v41.V41AttentionShape.from_config(raw)
+    heads, hd = t["num_attention_heads"], t["head_dim"]
+    for layer in range(t["num_hidden_layers"]):
+        rows = v41.sparse_mla_decode.plan(shape, layer=layer, batch=1, context_len=SEQ_LEN + MAX_NEW,
+                                          page_size=b41.SPARSE_PAGE_SIZE)
+        names = tuple(row["op"] for row in rows)
+        i = TOKEN_PATH.index("attention")
+        expected = TOKEN_PATH[:i] + names + TOKEN_PATH[i + 1:]
+        ops = [op for op in plan.ops if op.layer == layer]
+        assert tuple(op.name for op in ops) == expected
+        attn = ops[i:i + len(names)]
+        assert attn[-1].outputs == {"attn_out": (1, heads * hd)}
+        for op, row in zip(attn, rows, strict=True):
+            assert op.kernel is None and row["kernel"] in op.blockers[0], op
