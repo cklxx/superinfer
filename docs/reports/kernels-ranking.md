@@ -9,7 +9,7 @@ the ranking), a published number, or a first-principles bound with its formula.
 
 | delta class | rows |
 |---|---|
-| equal | 34 |
+| equal | 33 |
 | better | 3 |
 | not-ported | 3 |
 
@@ -34,7 +34,7 @@ the ranking), a published number, or a first-principles bound with its formula.
 
 | callable from Python as-is | rows |
 |---|---|
-| yes | 35 |
+| yes | 34 |
 | needs a vendored adapter | 2 |
 | needs a new kernel | 3 |
 

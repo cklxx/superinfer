@@ -1,11 +1,14 @@
-"""Triton per-head RMSNorm + RoPE + FP8 cast: the `norm_rope_cast` role on SM90.
+"""Triton per-head RMSNorm + RoPE + FP8 cast: the `rope_cast` role on SM90 (output side).
 
-Off SM100, `V4AttentionBase` (deepinfer/model_executor/models/v4_modules/attn.py) runs the chain that
-FlashMLA's `fused_norm_rope_attn_rope_cast` folds into attention, in separate launches:
+Off SM100, `V4AttentionBase` (deepinfer/model_executor/models/v4_modules/attn.py) runs outside
+attention what FlashMLA's `fused_norm_rope_attn_rope_cast` folds into it:
 
-- Q side, `_q_b_norm_rope`: per-head q-norm, then RoPE on the last `qk_rope_head_dim` columns;
-- output side, `_wv_and_o_proj`: inverse RoPE (`conjugate=True`) on the attention output, then
-  `per_token_cast` of the flattened `[heads * head_dim]` row before `fp8_einsum`.
+- Q side, `_q_b_norm_rope`: per-head q-norm + RoPE, already one TileLang launch
+  (`fused_norm_rope_hadamard_cast_store_kvcache`); this kernel is not registered there, since
+  TileLang's is as fast or faster at decode sizes (docs/reports/opt-fuse.md);
+- output side, `_wv_and_o_proj`: inverse RoPE (`conjugate=True`, tile-kernels `apply_rotary`) on
+  the attention output, then `per_token_cast` of the flattened `[heads * head_dim]` row before
+  `fp8_einsum`: two launches, which the `rope_cast` role makes one.
 
 One program owns one (token, head) row. It loads the row once for the norm statistics, rotates the
 RoPE columns against their partner column (re-read from L1, normalized in registers), rounds to bf16

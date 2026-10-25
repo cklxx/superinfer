@@ -122,7 +122,7 @@ def test_v41_fits_on_8xh200_and_names_the_dequant_expansion():
     assert _line(lines, "MEMORY: fits — ").endswith("budget 119.85 GB/GPU (0.85 × 141 GB, 8 GPUs)")
     assert "dequant-on-load from fp4" in _line(lines, "  routed experts: 67.96 GB/GPU")
     assert "GPUs:" not in lines[-2] and "HBM:" not in lines[-2]
-    kernels = _line(lines, "OK kernels: 11 roles: ")
+    kernels = _line(lines, "OK kernels: 10 roles: ")
     assert "moe=m_grouped_fp8_fp4_gemm_nt_contiguous" in kernels
 
 

@@ -1,10 +1,12 @@
-"""Triton residual-add + RMSNorm + FP8 per-token-group quant: the `norm_quant` role on SM90.
+"""Triton residual-add + RMSNorm + FP8 per-token-group quant (measured, not registered: see __init__).
 
-Unfused, a decode step writes the bf16 normalized row and reads it back to cast it: `norm` then
-`per_token_cast` (`deepinfer/model_executor/models/v4_modules/hc.py:315` at granularity 128, and every
-norm whose consumer FP8 linear casts at `linear.py:150`). Fused, one program owns one row: it adds
+Unfused, the bf16 normalized row is written and read back to cast it: `norm` then `per_token_cast`.
+DeepInfer's SM90 path does not run that pair: its TileLang `norm` (`tilelang_ops/norm.py`, called by
+`RMSNorm.forward` from `_hc_pre` and `q_a_norm`) already fuses residual + norm + cast in one launch,
+which is why this kernel is measured but not registered. Fused here, a row (or, for a non-power-of-two
+row at small batch, a 1024-column slice of it, each program re-reading the row's mean square) adds
 the residual, takes the fp32 mean square, rounds the normalized value to bf16 exactly as the unfused
-chain stores it, and quantizes that bf16 value in registers, so the bf16 row never reaches memory.
+chain stores it, and quantizes that bf16 value in registers.
 Output and scales are those of `tile_kernels.quant.per_token_cast(fmt="e4m3")` with FP32 scales,
 row-major or TMA-aligned column-major (`get_fp8_cast_params` on SM90).
 

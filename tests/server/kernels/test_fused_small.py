@@ -24,8 +24,8 @@ import pytest
 BF16_OUT = 2 * 2.0**-8
 FP8_STEP = 2.0**-3
 BYTE_FRACTION = 1e-4
-FUSED = {"norm_quant": "triton_rmsnorm_fp8_quant", "norm_rope_cast": "triton_norm_rope_cast"}
-UNFUSED = {"norm_quant": "norm+per_token_cast", "norm_rope_cast": "rotary+per_token_cast", "index_topk": "topk+convert_kv_index"}
+FUSED = {"rope_cast": "triton_rope_cast"}
+UNFUSED = {"rope_cast": "rotary+per_token_cast", "index_topk": "topk+convert_kv_index"}
 
 
 def test_sm90_selects_the_fusions_only_with_the_capability():
@@ -42,7 +42,8 @@ def test_sm90_selects_the_fusions_only_with_the_capability():
     assert present.select("index_topk", candidates=False) == "triton_topk_remap"
     assert present.select("index_topk", candidates=True) == UNFUSED["index_topk"]
     assert absent.select("index_topk", candidates=False) == UNFUSED["index_topk"]
-    assert "triton_fused_small" in absent.reason("norm_quant")
+    assert "triton_fused_small" in absent.reason("rope_cast")
+    assert "norm_quant" not in absent.names()  # measured, not registered: TileLang's norm already fuses it
     for architecture in ("sm100", "ascend"):
         facts = platform_facts(architecture)
         kernels = build_profile(architecture, capabilities=facts.capabilities | {"triton_fused_small"}).kernels
@@ -56,10 +57,9 @@ def test_detection_needs_every_kernel_symbol_and_cuda_runtime(monkeypatch):
     sm90, ascend = platform_facts("sm90"), platform_facts("ascend")
     monkeypatch.setitem(sys.modules, "flashinfer.mla", None)
     name = "superinfer.kernels.fused"
-    monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(rmsnorm_fp8_quant=object(), norm_rope_cast=object()))
+    monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(norm_rope_cast=object()))
     assert detect_capabilities(sm90) == sm90.capabilities  # one symbol missing: Triton absent or partial
-    monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(
-        rmsnorm_fp8_quant=object(), norm_rope_cast=object(), topk_remap=object()))
+    monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(norm_rope_cast=object(), topk_remap=object()))
     assert detect_capabilities(sm90) == sm90.capabilities | {"triton_fused_small"}
     assert detect_capabilities(ascend) == ascend.capabilities
 
@@ -70,7 +70,7 @@ def test_package_exports_kernels_only_with_triton():
     import superinfer.kernels.fused as fused
 
     has_triton = importlib.util.find_spec("triton") is not None
-    assert all(hasattr(fused, name) == has_triton for name in ("rmsnorm_fp8_quant", "norm_rope_cast", "topk_remap"))
+    assert all(hasattr(fused, name) == has_triton for name in ("norm_rope_cast", "topk_remap"))
 
 
 @pytest.fixture

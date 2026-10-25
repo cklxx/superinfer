@@ -185,7 +185,7 @@ def test_role_requires_exact_declared_facts(method, role, facts):
 def test_getitem_and_names_are_for_fact_free_roles():
     kernels = build_profile("sm100").kernels
     names = kernels.names()
-    assert set(names) == {"attention", "gate", "mhc", "index", "candidate_index", "absorb_einsum", "norm_quant", "norm_rope_cast"}
+    assert set(names) == {"attention", "gate", "mhc", "index", "candidate_index", "absorb_einsum", "rope_cast"}
     for role, kernel in names.items():
         assert kernels[role] == kernels.select(role) == kernel
     with pytest.raises(TypeError, match="moe"):

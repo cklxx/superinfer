@@ -1,17 +1,22 @@
-"""Fused small kernels of the decode step, each filling one `deepseek_v4_1` role on SM90.
+"""Fused small kernels of the decode step (docs/reports/opt-fuse.md).
 
-- `norm_quant.rmsnorm_fp8_quant`: residual add + RMSNorm + FP8 per-token-group quant (`norm_quant`);
-- `rope_cast.norm_rope_cast`: per-head q-norm + RoPE, or inverse RoPE + FP8 cast (`norm_rope_cast`);
+Registered as `deepseek_v4_1` roles on SM90:
+
+- `rope_cast.norm_rope_cast`: inverse RoPE + FP8 per-token cast of the attention output (`rope_cast`);
+  it also takes a per-head q-norm, which the bench measures against TileLang's Q-side kernel;
 - `topk.topk_remap`: indexer top-k + block-table remap to physical KV slots (`index_topk`).
+
+Not registered: `norm_quant.rmsnorm_fp8_quant` (residual + RMSNorm + FP8 cast). DeepInfer's TileLang
+`norm` already does that in one launch, and the Triton kernel measured within ±0.4 µs of it, so it
+saves no launch; bench/small keeps it as the measured evidence and as the H200 re-check.
 
 `reference` holds the torch chains they are tested against. No module here needs torch or Triton to
 import: the kernel symbols exist only when Triton imports, which is what the `triton_fused_small`
 build capability (`deepinfer.platform._BUILD_CAPABILITIES`) checks on this package.
 """
 
-from superinfer.kernels.fused import norm_quant, rope_cast, topk
+from superinfer.kernels.fused import rope_cast, topk
 
-if hasattr(norm_quant, "rmsnorm_fp8_quant"):
-    rmsnorm_fp8_quant = norm_quant.rmsnorm_fp8_quant
+if hasattr(rope_cast, "norm_rope_cast"):
     norm_rope_cast = rope_cast.norm_rope_cast
     topk_remap = topk.topk_remap
