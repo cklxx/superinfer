@@ -6,6 +6,8 @@ import tomllib
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 from superinfer.kernels.table import TABLE_PATH
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -98,3 +100,54 @@ def test_selection_names_real_roles():
     named = re.findall(r"^\| `([a-z0-9_]+\.[^`]+)` \|", SELECTION.read_text(), re.M)
     assert named, "selection summary table is missing"
     assert sorted(set(named) - roles) == []
+
+
+SECTIONS = {"DeepSeek-V4.1": "deepseek_v4_1", "GLM-5.3": "glm_5_3", "Kimi-K3": "kimi_k3"}
+HEADING = re.compile(r"^### (?P<roles>`[^:]+`): (?:no fact|facts `(?P<facts>\[[^\]]*\])`)(?P<rest>.*)$")
+
+
+def selection_headings() -> list[tuple[str, str, tuple[str, ...], str]]:
+    """(family, role, stated facts, rest of heading) for every `### role: facts ...` heading."""
+    family, found = None, []
+    for line in SELECTION.read_text().splitlines():
+        if line.startswith("## "):
+            family = SECTIONS.get(line[3:].strip())
+        elif family and (match := HEADING.match(line)):
+            facts = tuple(re.findall(r'"([^"]+)"', match["facts"] or ""))
+            for role in re.findall(r"`([^`]+)`", match["roles"]):
+                found.append((family, role, facts, match["rest"]))
+    return found
+
+
+def test_selection_heading_facts_match_table_facts():
+    with TABLE_PATH.open("rb") as stream:
+        families = tomllib.load(stream)["families"]
+    headings = selection_headings()
+    assert ("deepseek_v4_1", "attention") in {(family, role) for family, role, _, _ in headings}
+    for family, role, facts, rest in headings:
+        if "(none today)" in rest:
+            continue
+        declared = tuple(families[family]["roles"][role].get("facts", []))
+        assert facts == declared, f"docs/kernels-selection.md says {family}.{role} facts {list(facts)}; kernels.toml declares {list(declared)}"
+
+
+def test_attention_one_option_serves_both_entry_points():
+    from deepinfer.platform import build_profile
+
+    for platform in ("sm90", "sm100", "ascend"):
+        kernels = build_profile(platform).kernels
+        assert kernels.select("attention") == kernels["attention"]
+        for phase in ("prefill", "decode"):
+            with pytest.raises(TypeError, match=r"unexpected facts \['phase'\]"):
+                kernels.select("attention", phase=phase)
+    cited = {
+        "attention_backend.py:237": ("deepinfer/model_executor/layers/attention_backend.py", "def prefill_attn_varlen_sparse("),
+        "attention_backend.py:295": ("deepinfer/model_executor/layers/attention_backend.py", "def decode_mla_mqa_sparse("),
+        "attention_backend.py:8": ("deepinfer/model_executor/layers/attention_backend.py", 'kernels["attention"]'),
+        "attn.py:91": ("deepinfer/model_executor/models/v4_modules/attn.py", 'kernels["attention"] == "fused_norm_rope_attn_rope_cast"'),
+    }
+    text = SELECTION.read_text()
+    for cite, (path, token) in cited.items():
+        assert f"`{cite}`" in text, cite
+        line = (ROOT / path).read_text().splitlines()[int(cite.split(":")[1]) - 1]
+        assert token in line, f"{cite} no longer points at {token!r}: {line!r}"
