@@ -8,7 +8,7 @@
 #   preflight   clean tree, venv, checkpoint, 8x H200, ports free
 #   deepinfer   DeepInfer server --ep 8 (8 GPUs), lab/run.py lab/configs/s3_serve.yaml, stop, collect
 #   mpk         MPK server on GPU 0, wait /health, scripts/blackbox.py, lab/run.py lab/configs/s3_mpk.yaml, stop, collect
-#   ref         the same load against --ref-url (no client exists yet; see the step)
+#   ref         the same load against --ref-url (an OpenAI-compatible vLLM/SGLang server), lab --backend ref
 #   compare     lab/compare.py --rows deepinfer,mpk,ref
 # Each prints `STEP <name> exit=<n> <s>s PASS|FAIL`. Every log stays under lab/runs/ (gitignored):
 #   lab/runs/v41-mpk-<stamp>-<sha7>/     session.log, comparison.txt
@@ -17,8 +17,9 @@
 # --dry-run: steps deepinfer and ref are `pending device` (their commands are printed, not run). Step mpk runs on
 # FakeRuntime against a synthetic checkpoint generated into its run directory; until MPKWEIGHT
 # (superinfer.mpk.builders.weights) and MPKBIND (superinfer.mpk.builders.bind) are on this branch it reports
-# `FAIL (dependency absent: <module>)`, records a pending run, and the session continues (so does `ref` with a
-# --ref-url: no client for external servers exists yet). Exit 0 when the comparison prints.
+# `FAIL (dependency absent: <module>)`, records a pending run, and the session continues. With --ref-url the ref
+# step runs for real against that URL (a CPU stand-in such as `--engine stub` works) and records device cpu.
+# Exit 0 when the comparison prints.
 #
 # Environment: PY (default .venv/bin/python), RUNS (default lab/runs), DEEPINFER_PORT (30000), MPK_PORT (30001),
 # HEALTH_TIMEOUT_S (420), LAB_TIMEOUT_S (720).
@@ -91,9 +92,9 @@ wait_health() {  # <port>: 0 once /health answers 200, 1 if the server exits or 
   echo "/health 200 after ~${waited}s"
 }
 
-lab_run() {  # <config> <port> <out>: the lab run; prints its run directory on the last line
-  local config=$1 port=$2 out=$3 rc
-  timeout "$LAB_TIMEOUT_S" "$PY" lab/run.py "$config" --backend serve --url "http://127.0.0.1:$port" --out "$out" \
+lab_run() {  # <config> <url> <out> [backend]: the lab run; prints its run directory on the last line
+  local config=$1 url=$2 out=$3 backend=${4:-serve} rc
+  timeout "$LAB_TIMEOUT_S" "$PY" lab/run.py "$config" --backend "$backend" --url "$url" --out "$out" \
     | tee "$out.txt" >&2  # the console to the session log; stdout carries only the run directory
   rc=${PIPESTATUS[0]}
   [ $rc = 0 ] || { echo "lab/run.py exit $rc (1 rule failed, 2 aborted, 3 refused, 124 timeout)"; return $rc; }
@@ -159,7 +160,7 @@ deepinfer_row() {
   start_server "$DI_DIR/server.log" CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 -- "${server[@]}"
   wait_health "$DEEPINFER_PORT" || { tail -n 5 "$DI_DIR/server.log"; return 1; }
   nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv > "$DI_DIR/mem-after-load.csv"
-  local lab; lab=$(lab_run lab/configs/s3_serve.yaml "$DEEPINFER_PORT" "$DI_DIR/lab" | tail -n1) || return 1
+  local lab; lab=$(lab_run lab/configs/s3_serve.yaml "http://127.0.0.1:$DEEPINFER_PORT" "$DI_DIR/lab" | tail -n1) || return 1
   stop_server
   "$PY" -m superinfer.logs.run_log collect "$DI_DIR" --engine deepinfer --runtime deepinfer --model "$MODEL" --gpus 8 \
     --lab "$lab" --server-log "$DI_DIR/server.log" --probe "$DI_DIR/kernels-probe.jsonl" || return 1
@@ -200,7 +201,7 @@ mpk_row() {
     "$MPK_DIR/first.json" || return 1
   "$PY" scripts/blackbox.py --url "http://127.0.0.1:$MPK_PORT" --timeout 120 | tee "$MPK_DIR/blackbox.txt"
   [ "${PIPESTATUS[0]}" = 0 ] || { echo "blackbox failed"; return 1; }
-  local lab; lab=$(lab_run lab/configs/s3_mpk.yaml "$MPK_PORT" "$MPK_DIR/lab" | tail -n1) || return 1
+  local lab; lab=$(lab_run lab/configs/s3_mpk.yaml "http://127.0.0.1:$MPK_PORT" "$MPK_DIR/lab" | tail -n1) || return 1
   stop_server  # mpk_kernels is also emitted at shutdown
   "$PY" -m superinfer.logs.run_log collect "$MPK_DIR" "${collect[@]}" --model "$model" --lab "$lab" \
     --server-log "$MPK_DIR/server.log" || return 1
@@ -209,11 +210,19 @@ mpk_row() {
 
 ref_row() {
   if [ -z "$REF_URL" ]; then echo "no --ref-url: ref row pending device"; return $NOT_RUN; fi
-  # Both clients in this repo (lab ServeBackend, superinfer.bench serve) read /server_info and lab requires its
-  # engine to equal the config's; a vLLM/SGLang server has neither. Recorded, not faked.
-  echo "ref row pending device; $REF_DIR not written"
-  ABSENT="a ref client for $REF_URL (lab/backends.py ServeBackend needs /server_info engine == config engine)"
-  return $DEP_ABSENT
+  # The S3 load (s3_serve.yaml) through lab/backends.py RefBackend: /v1/completions only, no /server_info.
+  # The operator starts the reference server on the same checkpoint; its model facts are this session's.
+  local model=$MODEL extra=()
+  if [ $DRY = 1 ]; then
+    # No device: the URL is a CPU stand-in (e.g. --engine stub). It has no checkpoint, so the row borrows the mpk
+    # row's synthetic model facts to be comparable, and records device cpu.
+    model=$MPK_DIR/checkpoint extra=(--revision synthetic --not-run)
+  fi
+  mkdir -p "$REF_DIR"
+  local lab; lab=$(lab_run lab/configs/s3_serve.yaml "$REF_URL" "$REF_DIR/lab" ref | tail -n1) || return 1
+  "$PY" -m superinfer.logs.run_log collect "$REF_DIR" --engine ref --runtime external --model "$model" --gpus 8 \
+    --lab "$lab" "${extra[@]}" || return 1
+  REF_ROW=$REF_DIR
 }
 
 compare() {
