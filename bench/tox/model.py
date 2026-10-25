@@ -600,13 +600,14 @@ def v41_ops() -> tuple[Op, ...]:
     )
 
 
-# Launches per call of the torch fallbacks, counted by device.py on torch 2.10 + CUDA 12.8 (a device run
-# replaces them with the live count): torch_sparse_decode is 42 kernels over the SWA cache alone and 63 with
-# the compressed cache; torch_candidate_mqa_logits is 31 per 8-row chunk.
-TORCH_LAUNCHES: dict[str, Callable[[Layer], int]] = {
-    "attn.torch_sparse_decode": lambda layer: 63 if layer.sparse else 42,
-    "index.torch_logits_dense": lambda layer: 31,
-    "index.torch_logits_candidate": lambda layer: 31,
+# Launches per call of the torch fallbacks, counted by device.py at decode-b1 on torch 2.10 + CUDA 12.8 and
+# scaled by the fallback's row chunks (a device run replaces them with the live count; torch picks other
+# kernels at other shapes): torch_sparse_decode is 42 kernels per 16-row chunk over the SWA cache alone and
+# 63 with the compressed cache; torch_candidate_mqa_logits is 31 per 8-row chunk.
+TORCH_LAUNCHES: dict[str, Callable[[Dims, Layer], int]] = {
+    "attn.torch_sparse_decode": lambda d, layer: -(-d.tokens // 16) * (63 if layer.sparse else 42),
+    "index.torch_logits_dense": lambda d, layer: -(-d.tokens // 8) * 31,
+    "index.torch_logits_candidate": lambda d, layer: -(-d.tokens // 8) * 31,
 }
 
 
@@ -620,7 +621,7 @@ class Graph:
     roles: dict[str, str] = field(default_factory=dict)
 
     def launches(self, op: Op, layer: Layer | None) -> int:
-        return TORCH_LAUNCHES[op.key](layer) if op.launches == 0 else op.launches
+        return TORCH_LAUNCHES[op.key](self.dims, layer) if op.launches == 0 else op.launches
 
 
 def checkpoint_config(family: str) -> dict[str, Any]:

@@ -33,6 +33,9 @@ from typing import Any
 from bench.tox.model import LAUNCH_US, REPO, TARGET_BW, Shape, build_graph, estimate_rows
 
 GPU_PYTHON = REPO / ".venv-gpu/bin/python"
+# The torch indexer fallback allocates ~1.5 GB of transients per 8-row chunk at decode-b32; on a 16 GB card
+# the caching allocator fragments into OOM without expandable segments.
+os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 
 def _has_cuda_torch() -> bool:
