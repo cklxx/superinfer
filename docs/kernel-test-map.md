@@ -146,3 +146,5 @@ composed kernel, or a kernel the toml no longer lists.
 | `tests/server/kernels/numerics/test_gate.py` | `test_gate_topk` | `moe_topk_gate` stage of `deepseek_v4_1/gate/bf16_gemm_nt+moe_topk_gate` |
 | `tests/server/kernels/numerics/test_mhc.py` | `test_mhc_prenorm_gemm` | TF32 prenorm GEMM inside `deepseek_v4_1/mhc/tile_kernels.mhc` |
 | `tests/server/kernels/numerics/test_mhc.py` | `test_mhc_post` | post stage of `deepseek_v4_1/mhc/tile_kernels.mhc` |
+| `tests/server/kernels/numerics/test_glue_cache.py` | `test_glue_cache_round_trip` | TileLang `store_kv_cache` then `load_paged_kv_cache` round trips (OT-CACHE); not a kernels.toml option |
+| `tests/server/kernels/numerics/test_glue_cache.py` | `test_glue_cache_load_segments` | TileLang `load_paged_kv_cache` segment reads (OT-CACHE); not a kernels.toml option |
