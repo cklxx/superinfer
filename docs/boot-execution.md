@@ -19,7 +19,7 @@ lead3 has `mpk-wire`, `mpk-bind-2` and `mpk-logcmp-2` merged: 85 passed, 21 skip
 | # | Blocker | file:line (lead3) | Blocks |
 |---|---|---|---|
 | 1 | ~~no PersistentKernel wiring~~: replaced by `wire.wire_plan` with a 12-entry `REGISTRARS` table; `NotImplementedError` now occurs 0 times in `bind.py` | `superinfer/mpk/adapters/mirage/wire.py:409` | resolved for 12 kernel names |
-| 2 | 6 op kinds have no SM90 task (236 of 841 ops; 20 of 85 in the 4-layer plan) and refuse with `wire.WiringError`. Each kind has a `CR-WIRE-<kind>` line listing the 4 copied-runtime and upstream edits it needs | `superinfer/mpk/builders/bind.py:176-178`, `docs/CHANGE-REQUESTS.md` | every full plan: C, D |
+| 2 | (lead3 `68de3f6`) 5 KV/indexer front-end glue kinds have no SM90 task: 96 of 901 ops (swa_kv_store 40, kv_gather 40, kv_compress 4, index_k_store 4, index_q_prep 8); `plan_gaps` is empty; `resolve` refuses at `swa_kv_store#5` with the reason | `superinfer/mpk/adapters/mirage/wire.py:63-80` (`UNWIRED_GLUE`) | every full plan: C, D |
 | 3 | the real checkpoint is FP8 (32×32 UE8M0 blocks) with FP4 experts; every plan task is BF16, so `map_parameters` refuses in 1 line with exit 1 | `superinfer/mpk/builders/weights.py:269` | C, D |
 | 4 | `--engine mpk` drives one device | `superinfer/server/launch.py:161` | C, D |
 | 5 | the BF16 plan is 1102.93 GB against 0.85 × 141 = 119.85 GB; split 8 ways it is still 137.87 GB per card | `superinfer/mpk/builders/bind.py:169` | C, D |
