@@ -121,12 +121,13 @@ def test_optimise_top_ranks_only_device_timings_and_judge_keeps_only_faster_iden
         return subprocess.run([sys.executable, str(ROOT / "lab" / "optimise.py"), *map(str, arguments)],
                               cwd=tmp_path, capture_output=True, text=True, timeout=60)
 
-    def timed_run(name, *, runtime, device, p95, tokens=(7, 8, 9), total_us=(None, None, None)):
+    def timed_run(name, *, runtime, device, p95, tokens=(7, 8, 9), total_us=(None, None, None),
+                  ops=("attend_split", "experts_w13", "attn_norm")):
         summary = {"ttft_ms": 40.0, "itl_p50_ms": 4.0, "itl_p95_ms": p95, "tok_s": 200.0, "peak_hbm_bytes": 1e9}
         directory = write_run(tmp_path / name, "mpk", runtime=runtime, device=device, tokens=tokens, summary=summary)
         with RunLog(directory) as log:  # the shape of an mpk_kernels event: a plan op per record
-            for role, op, kernel, us in zip(("attention", "moe", "rmsnorm"), ("attn_0", "moe_0", "norm_0"),
-                                            ("v41_sm90_sparse_mla_split", None, "rmsnorm_hopper"), total_us, strict=True):
+            for role, op, kernel, us in zip(("attn", "moe", "attn"), ops, ("v41_sm90_sparse_mla_split", None, "rmsnorm_hopper"),
+                                            total_us, strict=True):
                 log.kernel(role=role, op=op, kernel=kernel, launches=10, total_us=us)
         return directory
 
@@ -137,8 +138,17 @@ def test_optimise_top_ranks_only_device_timings_and_judge_keeps_only_faster_iden
     assert "pending device (total_us is null)" in optimise("top", untimed).stdout
     before = timed_run("before", runtime="mirage", device=H200, p95=5.0, total_us=(300.0, 900.0, 20.0))
     rows = [line for line in optimise("top", before).stdout.splitlines() if line.startswith("| ") and line[2].isdigit()]
-    assert [row.split(" | ")[1] for row in rows] == ["moe", "attention", "rmsnorm"]
-    assert "m_grouped_fp8_fp4_gemm_nt_contiguous" in rows[0] and rows[2].endswith("| no candidate |")
+    assert [row.split(" | ")[1] for row in rows] == ["moe", "attention", "attn_norm"]  # attend_split ranks as attention
+    assert "m_grouped_fp8_fp4_gemm_nt_contiguous" in rows[0] and "flashinfer_mla_sparse_sm90" in rows[1]
+    assert rows[2].endswith("| no matrix role |")
+    unknown = timed_run("unknown", runtime="mirage", device=H200, p95=5.0, ops=("attend_split", "experts_w13", "new_op"))
+    result = optimise("top", unknown)
+    assert result.returncode == 3 and "'new_op' is not in lab/optimise.py OP_ROLES" in result.stdout
+    from lab.optimise import OP_ROLES  # §10 I-7 covers every op of the full fixture plan
+    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+    plan = build_v41_graph(json.loads((ROOT / "tests/server/models/checkpoints/deepseek_v4_1/config.json").read_text()),
+                           seq_len=2048, max_new=256)
+    assert {op.name for op in plan.ops} == set(OP_ROLES)
 
     ledger = tmp_path / "ledger.jsonl"
     faster = timed_run("faster", runtime="mirage", device=H200, p95=4.0, total_us=(300.0, 700.0, 20.0))
