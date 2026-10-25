@@ -56,3 +56,166 @@ the run that produced it is the evidence, and it goes in the report.
 Deleting a white-box test is not a loss of coverage if the black-box test above it exercises the same path. Delete
 freely, and record in `docs/testing-policy.md` (bottom section) the count removed per directory, so the reduction is
 auditable. Do not delete a test that is the only thing exercising a public failure mode.
+
+## Reduction inventory (recorded before deletion, 2026-10-25)
+
+This inventory describes this worktree before removal. `pytest --collect-only -q tests` collected 1,643 cases and reported 11 import errors in the native/GPU suites (missing torch/deep_ep). Thus collected counts are a lower bound, not an invented pass baseline. Static definitions include uncollected native tests; generated/parametrized cases differ from definitions. The brief's older 1,646 server / 97 MPK baseline is not this checkout: `tests/mpk` and the V4.1 graph/MoE/attention plan APIs are absent.
+
+No old test file is kept unchanged. Rewrite means replace its public behavior in the small boundary suite, even when the replacement has a new filename. Delete means remove the old file outright. The table covers every `test_*.py` under `tests/`; support modules/fixtures are not collected tests. Obsolete support files are removed with their consumers; the checkpoint JSON used by lab configs remains.
+
+| Directory | Test files | Definitions | Collected cases | Keep | Rewrite | Delete |
+|---|---:|---:|---:|---:|---:|---:|
+| `tests` | 1 | 7 | 0 | 0 | 0 | 1 |
+| `tests/distributed` | 2 | 4 | 0 | 0 | 0 | 2 |
+| `tests/engine` | 3 | 22 | 0 | 0 | 0 | 3 |
+| `tests/models` | 7 | 11 | 5 | 0 | 0 | 7 |
+| `tests/server` | 15 | 68 | 120 | 0 | 6 | 9 |
+| `tests/server/adapter` | 5 | 49 | 84 | 0 | 0 | 5 |
+| `tests/server/balance` | 1 | 6 | 15 | 0 | 0 | 1 |
+| `tests/server/bench` | 5 | 41 | 51 | 0 | 0 | 5 |
+| `tests/server/cache` | 1 | 12 | 25 | 0 | 0 | 1 |
+| `tests/server/disagg` | 3 | 41 | 99 | 0 | 0 | 3 |
+| `tests/server/http` | 6 | 53 | 209 | 0 | 4 | 2 |
+| `tests/server/kernels` | 12 | 110 | 344 | 0 | 2 | 10 |
+| `tests/server/kernels/numerics` | 19 | 36 | 99 | 0 | 0 | 19 |
+| `tests/server/lab` | 9 | 82 | 156 | 0 | 2 | 7 |
+| `tests/server/models` | 7 | 29 | 69 | 0 | 0 | 7 |
+| `tests/server/observability` | 2 | 15 | 28 | 0 | 0 | 2 |
+| `tests/server/ortho` | 2 | 28 | 69 | 0 | 0 | 2 |
+| `tests/server/router` | 3 | 21 | 39 | 0 | 0 | 3 |
+| `tests/server/sm90` | 9 | 66 | 137 | 0 | 0 | 9 |
+| `tests/server/text` | 5 | 38 | 94 | 0 | 0 | 5 |
+| `tests/ve` | 1 | 10 | 0 | 0 | 0 | 1 |
+| `tests/worker` | 2 | 21 | 0 | 0 | 0 | 2 |
+| **Total** | **120** | **770** | **1643** | **0** | **14** | **106** |
+
+### Per-file decisions
+
+| Original test file | Decision | Collected cases | Policy reason / replacement |
+|---|---|---:|---|
+| `tests/distributed/test_expert_shuffle.py` | delete | 0 | Native transport/worker internals; rules 1/2 and outside approved entry points |
+| `tests/distributed/test_shm_broadcast.py` | delete | 0 | Native transport/worker internals; rules 1/2 and outside approved entry points |
+| `tests/engine/test_flops_estimator.py` | delete | 0 | Native sequence/metadata/FLOPs internals; rules 1/2 and outside engine contract |
+| `tests/engine/test_mm_overwrite_prompt.py` | delete | 0 | Native sequence/metadata/FLOPs internals; rules 1/2 and outside engine contract |
+| `tests/engine/test_sequence.py` | delete | 0 | Native sequence/metadata/FLOPs internals; rules 1/2 and outside engine contract |
+| `tests/models/test_batch_invariant.py` | delete | 1 | Native offline/GPU runners and routing internals; outside approved entry points; rules 1/2 |
+| `tests/models/test_eplb_policy.py` | delete | 0 | Native offline/GPU runners and routing internals; outside approved entry points; rules 1/2 |
+| `tests/models/test_kl.py` | delete | 1 | Native offline/GPU runners and routing internals; outside approved entry points; rules 1/2 |
+| `tests/models/test_offline_inference.py` | delete | 1 | Native offline/GPU runners and routing internals; outside approved entry points; rules 1/2 |
+| `tests/models/test_offline_inference_long.py` | delete | 1 | Native offline/GPU runners and routing internals; outside approved entry points; rules 1/2 |
+| `tests/models/test_sampler.py` | delete | 1 | Native offline/GPU runners and routing internals; outside approved entry points; rules 1/2 |
+| `tests/models/test_ve_batch_invariant.py` | delete | 0 | Native offline/GPU runners and routing internals; outside approved entry points; rules 1/2 |
+| `tests/server/adapter/test_conversions.py` | delete | 23 | Adapter conversion/runtime internals, mock worker wiring; rules 1/2/4; migrate public failures to engine/wiring |
+| `tests/server/adapter/test_deepseek_unified.py` | delete | 3 | Adapter conversion/runtime internals, mock worker wiring; rules 1/2/4; migrate public failures to engine/wiring |
+| `tests/server/adapter/test_engine_fake_worker.py` | delete | 17 | Adapter conversion/runtime internals, mock worker wiring; rules 1/2/4; migrate public failures to engine/wiring |
+| `tests/server/adapter/test_runtime.py` | delete | 39 | Adapter conversion/runtime internals, mock worker wiring; rules 1/2/4; migrate public failures to engine/wiring |
+| `tests/server/adapter/test_speculation_gpu.py` | delete | 2 | Adapter conversion/runtime internals, mock worker wiring; rules 1/2/4; migrate public failures to engine/wiring |
+| `tests/server/balance/test_policy.py` | delete | 15 | Scheduling internals; rules 2/5; serving behavior covered at engine boundary |
+| `tests/server/bench/test_kernels.py` | delete | 14 | Private arithmetic/source checks and non-allowlisted benchmark APIs; rules 1/2/3; replace with smoke output |
+| `tests/server/bench/test_serve.py` | delete | 12 | Private arithmetic/source checks and non-allowlisted benchmark APIs; rules 1/2/3; replace with smoke output |
+| `tests/server/bench/test_shapes.py` | delete | 4 | Private arithmetic/source checks and non-allowlisted benchmark APIs; rules 1/2/3; replace with smoke output |
+| `tests/server/bench/test_small.py` | delete | 1 | Private arithmetic/source checks and non-allowlisted benchmark APIs; rules 1/2/3; replace with smoke output |
+| `tests/server/bench/test_toxicity.py` | delete | 20 | Private arithmetic/source checks and non-allowlisted benchmark APIs; rules 1/2/3; replace with smoke output |
+| `tests/server/cache/test_prefix_index.py` | delete | 25 | Cache bookkeeping and internal counters; rules 2/5; flush remains engine contract |
+| `tests/server/disagg/test_failures.py` | delete | 11 | Private orchestration/transfer state and counters; rules 1/2/4; failures belong at engine/HTTP boundary |
+| `tests/server/disagg/test_loopback.py` | delete | 62 | Private orchestration/transfer state and counters; rules 1/2/4; failures belong at engine/HTTP boundary |
+| `tests/server/disagg/test_orchestrate.py` | delete | 26 | Private orchestration/transfer state and counters; rules 1/2/4; failures belong at engine/HTTP boundary |
+| `tests/server/http/test_conformance.py` | rewrite | 4 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/http/test_native_routes.py` | rewrite | 13 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/http/test_openai_routes.py` | rewrite | 27 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/http/test_openapi_served.py` | delete | 43 | Protocol internals or documentation snapshots; rules 1/3 |
+| `tests/server/http/test_protocol.py` | delete | 30 | Protocol internals or documentation snapshots; rules 1/3 |
+| `tests/server/http/test_speculation.py` | rewrite | 92 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/kernels/numerics/test_attention.py` | delete | 2 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_attn_dsv4.py` | delete | 12 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_attn_glm53.py` | delete | 0 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_attn_k3.py` | delete | 0 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_cache_dsv4.py` | delete | 10 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_gate.py` | delete | 2 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_glue_cache.py` | delete | 24 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_glue_sample.py` | delete | 13 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_index.py` | delete | 13 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_index_dsv4.py` | delete | 6 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_index_glm53.py` | delete | 0 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_mhc.py` | delete | 3 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_moe.py` | delete | 2 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_moe_dsv4.py` | delete | 4 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_moe_glm53.py` | delete | 0 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_moe_k3.py` | delete | 0 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_small_dsv4.py` | delete | 8 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_small_glm53.py` | delete | 0 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/numerics/test_small_k3.py` | delete | 0 | Per-role numerics/private fixture extraction and internal dispatch; rules 1/2/4 |
+| `tests/server/kernels/test_candidate_resolution.py` | delete | 6 | Private capability/selection/backend internals, snapshots or excessive mocks; rules 1/2/3/4/5; retain table/probe and engine failures |
+| `tests/server/kernels/test_fused_small.py` | delete | 45 | Private capability/selection/backend internals, snapshots or excessive mocks; rules 1/2/3/4/5; retain table/probe and engine failures |
+| `tests/server/kernels/test_indexer_decode.py` | delete | 5 | Private capability/selection/backend internals, snapshots or excessive mocks; rules 1/2/3/4/5; retain table/probe and engine failures |
+| `tests/server/kernels/test_indexer_triton.py` | delete | 6 | Private capability/selection/backend internals, snapshots or excessive mocks; rules 1/2/3/4/5; retain table/probe and engine failures |
+| `tests/server/kernels/test_k1_capabilities.py` | delete | 1 | Private capability/selection/backend internals, snapshots or excessive mocks; rules 1/2/3/4/5; retain table/probe and engine failures |
+| `tests/server/kernels/test_launch.py` | delete | 13 | Private capability/selection/backend internals, snapshots or excessive mocks; rules 1/2/3/4/5; retain table/probe and engine failures |
+| `tests/server/kernels/test_mpk.py` | delete | 46 | Private capability/selection/backend internals, snapshots or excessive mocks; rules 1/2/3/4/5; retain table/probe and engine failures |
+| `tests/server/kernels/test_probe.py` | rewrite | 45 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/kernels/test_ranking.py` | delete | 8 | Private capability/selection/backend internals, snapshots or excessive mocks; rules 1/2/3/4/5; retain table/probe and engine failures |
+| `tests/server/kernels/test_registry.py` | delete | 66 | Private capability/selection/backend internals, snapshots or excessive mocks; rules 1/2/3/4/5; retain table/probe and engine failures |
+| `tests/server/kernels/test_selection.py` | delete | 93 | Private capability/selection/backend internals, snapshots or excessive mocks; rules 1/2/3/4/5; retain table/probe and engine failures |
+| `tests/server/kernels/test_table.py` | rewrite | 10 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/lab/test_ablations.py` | delete | 19 | Config/rule/estimate internals, source/doc snapshots; rules 1/2/3/5; failures move to CLI |
+| `tests/server/lab/test_compare_report.py` | rewrite | 9 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/lab/test_config.py` | delete | 45 | Config/rule/estimate internals, source/doc snapshots; rules 1/2/3/5; failures move to CLI |
+| `tests/server/lab/test_draft_sweep.py` | delete | 17 | Config/rule/estimate internals, source/doc snapshots; rules 1/2/3/5; failures move to CLI |
+| `tests/server/lab/test_estimate.py` | delete | 11 | Config/rule/estimate internals, source/doc snapshots; rules 1/2/3/5; failures move to CLI |
+| `tests/server/lab/test_experiments.py` | delete | 12 | Config/rule/estimate internals, source/doc snapshots; rules 1/2/3/5; failures move to CLI |
+| `tests/server/lab/test_no_kernel_literals.py` | delete | 2 | Config/rule/estimate internals, source/doc snapshots; rules 1/2/3/5; failures move to CLI |
+| `tests/server/lab/test_rules.py` | delete | 11 | Config/rule/estimate internals, source/doc snapshots; rules 1/2/3/5; failures move to CLI |
+| `tests/server/lab/test_run.py` | rewrite | 30 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/models/test_glm53.py` | delete | 5 | Port/registry internals and import/symbol/doc snapshots; rules 1/2/3/5; failures move to server wiring |
+| `tests/server/models/test_h200_profiles.py` | delete | 15 | Port/registry internals and import/symbol/doc snapshots; rules 1/2/3/5; failures move to server wiring |
+| `tests/server/models/test_import_boundary.py` | delete | 7 | Port/registry internals and import/symbol/doc snapshots; rules 1/2/3/5; failures move to server wiring |
+| `tests/server/models/test_kimi_k3.py` | delete | 6 | Port/registry internals and import/symbol/doc snapshots; rules 1/2/3/5; failures move to server wiring |
+| `tests/server/models/test_plans.py` | delete | 20 | Port/registry internals and import/symbol/doc snapshots; rules 1/2/3/5; failures move to server wiring |
+| `tests/server/models/test_registry.py` | delete | 14 | Port/registry internals and import/symbol/doc snapshots; rules 1/2/3/5; failures move to server wiring |
+| `tests/server/models/test_worker.py` | delete | 2 | Port/registry internals and import/symbol/doc snapshots; rules 1/2/3/5; failures move to server wiring |
+| `tests/server/observability/test_config.py` | delete | 4 | Internal telemetry/counters and log configuration outside approved entry points; rules 2/3 |
+| `tests/server/observability/test_logging.py` | delete | 24 | Internal telemetry/counters and log configuration outside approved entry points; rules 2/3 |
+| `tests/server/ortho/test_axes.py` | delete | 66 | Internal profile/capability selectors, frozen fields and pinned counts; rules 1/2/5 |
+| `tests/server/ortho/test_selectors.py` | delete | 3 | Internal profile/capability selectors, frozen fields and pinned counts; rules 1/2/5 |
+| `tests/server/router/test_client.py` | delete | 16 | Private router builders/process/pool internals; rules 1/2/4; external failures move to engine/wiring |
+| `tests/server/router/test_engine.py` | delete | 18 | Private router builders/process/pool internals; rules 1/2/4; external failures move to engine/wiring |
+| `tests/server/router/test_processes.py` | delete | 5 | Private router builders/process/pool internals; rules 1/2/4; external failures move to engine/wiring |
+| `tests/server/sm90/test_attention.py` | delete | 7 | Extracted private helpers, source snapshots, per-role numerics and internal dispatch; rules 1/2/3/4/5 |
+| `tests/server/sm90/test_engram.py` | delete | 11 | Extracted private helpers, source snapshots, per-role numerics and internal dispatch; rules 1/2/3/4/5 |
+| `tests/server/sm90/test_flashinfer_attention.py` | delete | 12 | Extracted private helpers, source snapshots, per-role numerics and internal dispatch; rules 1/2/3/4/5 |
+| `tests/server/sm90/test_flashinfer_graph.py` | delete | 13 | Extracted private helpers, source snapshots, per-role numerics and internal dispatch; rules 1/2/3/4/5 |
+| `tests/server/sm90/test_flashinfer_h200.py` | delete | 2 | Extracted private helpers, source snapshots, per-role numerics and internal dispatch; rules 1/2/3/4/5 |
+| `tests/server/sm90/test_indexer.py` | delete | 16 | Extracted private helpers, source snapshots, per-role numerics and internal dispatch; rules 1/2/3/4/5 |
+| `tests/server/sm90/test_profile.py` | delete | 31 | Extracted private helpers, source snapshots, per-role numerics and internal dispatch; rules 1/2/3/4/5 |
+| `tests/server/sm90/test_selectors.py` | delete | 25 | Extracted private helpers, source snapshots, per-role numerics and internal dispatch; rules 1/2/3/4/5 |
+| `tests/server/sm90/test_weights.py` | delete | 20 | Extracted private helpers, source snapshots, per-role numerics and internal dispatch; rules 1/2/3/4/5 |
+| `tests/server/test_boot_check.py` | delete | 2 | Census, source/document assertions or internal startup checks; rules 1/2/3/5 |
+| `tests/server/test_boot_plan.py` | delete | 3 | Census, source/document assertions or internal startup checks; rules 1/2/3/5 |
+| `tests/server/test_cli.py` | rewrite | 13 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/test_contract.py` | delete | 20 | Census, source/document assertions or internal startup checks; rules 1/2/3/5 |
+| `tests/server/test_dry_run.py` | rewrite | 13 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/test_engine_seam.py` | delete | 4 | Census, source/document assertions or internal startup checks; rules 1/2/3/5 |
+| `tests/server/test_engine_status.py` | rewrite | 5 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/test_group_tags.py` | delete | 1 | Census, source/document assertions or internal startup checks; rules 1/2/3/5 |
+| `tests/server/test_info_routes.py` | rewrite | 5 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/test_interface_freeze.py` | delete | 11 | Census, source/document assertions or internal startup checks; rules 1/2/3/5 |
+| `tests/server/test_node_clean_check.py` | delete | 2 | Census, source/document assertions or internal startup checks; rules 1/2/3/5 |
+| `tests/server/test_probe_gate.py` | delete | 3 | Census, source/document assertions or internal startup checks; rules 1/2/3/5 |
+| `tests/server/test_skeleton_routes.py` | rewrite | 28 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/test_stub_engine.py` | rewrite | 7 | Drive public entry point; retain output shape and failure in consolidated HTTP/engine, table/probe or lab CLI tests. Remove internal assertions under rules 1–5. |
+| `tests/server/test_verdicts.py` | delete | 3 | Census, source/document assertions or internal startup checks; rules 1/2/3/5 |
+| `tests/server/text/test_chat_deepseek.py` | delete | 12 | Tokenizer/parser internals and fixture snapshots; rules 1/2/3; text crosses public HTTP boundary |
+| `tests/server/text/test_chat_glm_kimi.py` | delete | 8 | Tokenizer/parser internals and fixture snapshots; rules 1/2/3; text crosses public HTTP boundary |
+| `tests/server/text/test_detokenizer.py` | delete | 12 | Tokenizer/parser internals and fixture snapshots; rules 1/2/3; text crosses public HTTP boundary |
+| `tests/server/text/test_parsers.py` | delete | 35 | Tokenizer/parser internals and fixture snapshots; rules 1/2/3; text crosses public HTTP boundary |
+| `tests/server/text/test_tokenizer_manager.py` | delete | 27 | Tokenizer/parser internals and fixture snapshots; rules 1/2/3; text crosses public HTTP boundary |
+| `tests/test_cuda_sync_guards.py` | delete | 0 | CUDA synchronization internals; rules 1/2 and outside approved entry points |
+| `tests/ve/test_chunk_mm_metadata.py` | delete | 0 | Private multimodal metadata helpers; rules 1/2 |
+| `tests/worker/test_state_cache_ops.py` | delete | 0 | Private buffer/cache internals, lifecycle counters and layout checks; rules 1/2/4 |
+| `tests/worker/test_userbuffer.py` | delete | 0 | Private buffer/cache internals, lifecycle counters and layout checks; rules 1/2/4 |
+
+### Public failures retained during consolidation
+
+Missing checkpoints and invalid configuration remain at the server-to-engine construction boundary. Request validation/error statuses, engine-not-ready, cancellation/abort, and stream failures remain at engine/HTTP boundaries. Lab invalid-config and incompatible-run comparison refusals remain CLI checks; comparison refusal is the repository's existing refusal to combine runs. Missing/invalid kernel tables and invalid probe arguments remain table/CLI checks. No old internal-only failure is promoted to a new public API.
+
+The six V4.1 graph/MoE/attention-reference slots are reserved until those public APIs exist in this checkout; see `docs/CHANGE-REQUESTS.md`. Do not replace them with private native builders or tests that silently skip.
