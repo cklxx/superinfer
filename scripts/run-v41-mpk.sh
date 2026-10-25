@@ -3,6 +3,13 @@
 #
 #   scripts/run-v41-mpk.sh <model-dir> [--ref-url URL]     # on the 8xH200 node
 #   scripts/run-v41-mpk.sh [<model-dir>] --dry-run         # no GPU
+#   scripts/run-v41-mpk.sh --smoke                         # T6: 1 GPU, 4-layer synthetic checkpoint, Mirage, 8 tokens
+#   ... --after-fix COMMIT                                  # lifts a stop rule once COMMIT (in HEAD) fixes its cause
+#
+# Before anything runs, `lab/optimise.py ledger-check` refuses (exit 3, naming the rule) a smoke or full run when
+# (a) the last two smoke rows failed with the same line, (b) the last full run failed before /health, or (c) the
+# last two `lab/optimise.py judge` rows were REVERT. Every run, whatever ends it, appends one row to
+# lab/runs/ledger.jsonl: stamp, kind, commit, step reached, failed step and line, GPU-min charged at the caps, verdict.
 #
 # Steps, in order, stopping at the first that fails:
 #   preflight   clean tree, venv, checkpoint, 8x H200, ports free
@@ -26,20 +33,24 @@
 
 set -uo pipefail
 
-usage() { echo "usage: scripts/run-v41-mpk.sh <model-dir> [--ref-url URL] [--dry-run]" >&2; exit 2; }
+usage() { echo "usage: scripts/run-v41-mpk.sh <model-dir> [--ref-url URL] [--dry-run | --smoke] [--after-fix COMMIT]" >&2; exit 2; }
 
-MODEL="" REF_URL="" DRY=0
+MODEL="" REF_URL="" DRY=0 SMOKE=0 AFTER_FIX=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
+    --smoke) SMOKE=1 ;;
     --ref-url) [ $# -ge 2 ] || usage; REF_URL=$2; shift ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    --after-fix) [ $# -ge 2 ] || usage; AFTER_FIX=$2; shift ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
     -*) usage ;;
     *) [ -z "$MODEL" ] || usage; MODEL=$1 ;;
   esac
   shift
 done
-[ $DRY = 1 ] || [ -n "$MODEL" ] || usage
+[ $((DRY + SMOKE)) -le 1 ] || usage
+[ $DRY = 1 ] || [ $SMOKE = 1 ] || [ -n "$MODEL" ] || usage
+KIND=full; [ $DRY = 1 ] && KIND=dry; [ $SMOKE = 1 ] && KIND=smoke
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 2
@@ -55,11 +66,28 @@ SESSION=$RUNS/v41-mpk-$TAG
 DI_DIR=$RUNS/deepinfer-$TAG
 MPK_DIR=$RUNS/mpk-$TAG
 REF_DIR=$RUNS/ref-$TAG
+LEDGER=$RUNS/ledger.jsonl
+# T12 stop rules, before anything is spent: lab/optimise.py ledger-check names the rule it enforces.
+"$PY" lab/optimise.py ledger-check --kind "$KIND" --ledger "$LEDGER" ${AFTER_FIX:+--after-fix "$AFTER_FIX"} || exit 3
 mkdir -p "$SESSION" || exit 2
 exec > >(tee -a "$SESSION/session.log") 2>&1
 
 SERVER_PID=""
 DI_ROW=pending MPK_ROW=pending REF_ROW=pending
+STEP_REACHED="" FAILED_STEP="" FAILURE="" VERDICT="" BEFORE_HEALTH=0 GPU_MIN=0
+
+charge() {  # charge <gpus> <minutes>: GPU-minutes by the caps, booked when a step starts
+  GPU_MIN=$("$PY" -c "import sys; print(round(float(sys.argv[1]) + int(sys.argv[2]) * float(sys.argv[3]), 2))" "$GPU_MIN" "$1" "$2")
+}
+
+ledger_row() {  # one row per run, whatever ended it (lab/optimise.py ledger-add)
+  local rc=$1
+  [ -n "$VERDICT" ] || { VERDICT=FAIL; FAILED_STEP=${FAILED_STEP:-$STEP_REACHED}; FAILURE=${FAILURE:-"ended before a verdict (exit $rc, signal or interrupt)"}; }
+  "$PY" lab/optimise.py ledger-add --ledger "$LEDGER" --kind "$KIND" --stamp "$TAG" --commit "$SHA" \
+    --step-reached "$STEP_REACHED" --failed-step "$FAILED_STEP" --failure "$FAILURE" --verdict "$VERDICT" \
+    --gpu-min "$GPU_MIN" ${AFTER_FIX:+--after-fix "$AFTER_FIX"} $( [ $BEFORE_HEALTH = 1 ] && echo --before-health ) \
+    > /dev/null && echo "ledger: $KIND $VERDICT ${GPU_MIN} GPU-min -> $LEDGER"
+}
 
 stop_server() {
   [ -n "$SERVER_PID" ] || return 0
@@ -69,7 +97,8 @@ stop_server() {
   wait "$SERVER_PID" 2>/dev/null
   SERVER_PID=""
 }
-trap stop_server EXIT
+on_exit() { local rc=$?; stop_server; ledger_row "$rc"; }
+trap on_exit EXIT
 
 # start_server <log> <env assignments...> -- <server args...>
 start_server() {
@@ -85,8 +114,8 @@ start_server() {
 wait_health() {  # <port>: 0 once /health answers 200, 1 if the server exits or the timeout passes
   local port=$1 waited=0
   until curl -sf --noproxy '*' "http://127.0.0.1:$port/health" > /dev/null; do
-    if ! kill -0 "$SERVER_PID" 2>/dev/null; then echo "server exited before /health (see its server.log)"; return 1; fi
-    if [ $waited -ge "$HEALTH_TIMEOUT_S" ]; then echo "/health not 200 within ${HEALTH_TIMEOUT_S}s"; return 1; fi
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then BEFORE_HEALTH=1; echo "server exited before /health (see its server.log)"; return 1; fi
+    if [ $waited -ge "$HEALTH_TIMEOUT_S" ]; then BEFORE_HEALTH=1; echo "/health not 200 within ${HEALTH_TIMEOUT_S}s"; return 1; fi
     sleep 5; waited=$((waited + 5))
   done
   echo "/health 200 after ~${waited}s"
@@ -109,8 +138,10 @@ ABSENT=""
 step() {  # step <name> <function>: run it, print the STEP line; stop the session on failure
   local name=$1 fn=$2 t0 rc
   echo "=== $name"
+  STEP_REACHED=$name
   t0=$(date +%s)
-  "$fn"; rc=$?
+  "$fn" > >(tee "$SESSION/step-$name.txt") 2>&1; rc=$?
+  wait $! 2>/dev/null  # the tee has flushed the step's output
   stop_server
   if [ $rc = 0 ]; then
     echo "STEP $name exit=0 $(( $(date +%s) - t0 ))s PASS"
@@ -120,7 +151,10 @@ step() {  # step <name> <function>: run it, print the STEP line; stop the sessio
     echo "STEP $name exit=$rc $(( $(date +%s) - t0 ))s FAIL (dependency absent: $ABSENT); row pending device, continuing"
   else
     echo "STEP $name exit=$rc $(( $(date +%s) - t0 ))s FAIL"
-    echo "FAILED at step $name. Logs kept: $SESSION and $RUNS/*-$TAG"
+    FAILED_STEP=$name VERDICT=FAIL
+    FAILURE=$(grep -v '^[[:space:]]*$' "$SESSION/step-$name.txt" | tail -n1)
+    echo "FAILED at step $name: $FAILURE"
+    echo "Logs kept: $SESSION and $RUNS/*-$TAG"
     exit "$rc"
   fi
 }
@@ -134,12 +168,14 @@ preflight() {
   if [ -n "$dirty" ]; then echo "git tree is dirty:"; echo "$dirty" | head -n5; return 1; fi
   echo "commit $SHA, tree clean"
   if [ $DRY = 1 ]; then echo "dry run: no device checks"; return 0; fi
-  [ -f "$MODEL/config.json" ] || { echo "no $MODEL/config.json"; return 1; }
-  sha256sum "$MODEL/config.json" | tee "$SESSION/model-config.sha256"
+  if [ $SMOKE = 0 ]; then
+    [ -f "$MODEL/config.json" ] || { echo "no $MODEL/config.json"; return 1; }
+    sha256sum "$MODEL/config.json" | tee "$SESSION/model-config.sha256"
+  fi
   nvidia-smi --query-gpu=index,name,compute_cap,driver_version,memory.total --format=csv | tee "$SESSION/gpus.csv" \
     || { echo "nvidia-smi failed"; return 1; }
-  local h200; h200=$(grep -c 'H200' "$SESSION/gpus.csv")
-  [ "$h200" -ge 8 ] || { echo "need 8 H200, found $h200"; return 1; }
+  local h200 need=$(( SMOKE ? 1 : 8 )); h200=$(grep -c 'H200' "$SESSION/gpus.csv")
+  [ "$h200" -ge $need ] || { echo "need $need H200, found $h200"; return 1; }
   for port in "$DEEPINFER_PORT" "$MPK_PORT"; do
     if curl -s --noproxy '*' -o /dev/null "http://127.0.0.1:$port/health"; then echo "port $port is in use"; return 1; fi
   done
@@ -156,6 +192,7 @@ deepinfer_row() {
     return $NOT_RUN
   fi
   mkdir -p "$DI_DIR"
+  charge 8 $(( (HEALTH_TIMEOUT_S + LAB_TIMEOUT_S) / 60 ))
   "$PY" -m superinfer.kernels.probe --platform sm90 --json > "$DI_DIR/kernels-probe.jsonl" || { echo "kernel probe failed"; return 1; }
   start_server "$DI_DIR/server.log" CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 -- "${server[@]}"
   wait_health "$DEEPINFER_PORT" || { tail -n 5 "$DI_DIR/server.log"; return 1; }
@@ -188,6 +225,7 @@ mpk_row() {
     collect+=(--runtime fake --revision synthetic)
   else
     collect+=(--runtime mirage)
+    charge 1 $(( (HEALTH_TIMEOUT_S + LAB_TIMEOUT_S) / 60 ))
   fi
   mkdir -p "$MPK_DIR"
   start_server "$MPK_DIR/server.log" "${envs[@]}" -- --engine mpk --model "$model" --max-model-len 4096 \
@@ -219,6 +257,7 @@ ref_row() {
     model=$MPK_DIR/checkpoint extra=(--revision synthetic --not-run)
   fi
   mkdir -p "$REF_DIR"
+  [ $DRY = 1 ] || charge 8 $(( LAB_TIMEOUT_S / 60 ))  # the reference server holds the node while it is measured
   local lab; lab=$(lab_run lab/configs/s3_serve.yaml "$REF_URL" "$REF_DIR/lab" ref | tail -n1) || return 1
   "$PY" -m superinfer.logs.run_log collect "$REF_DIR" --engine ref --runtime external --model "$model" --gpus 8 \
     --lab "$lab" "${extra[@]}" || return 1
@@ -234,10 +273,40 @@ compare() {
   return 0                 # 0 KEEP or pending device, 1 STOP: both are results
 }
 
-echo "run-v41-mpk: commit $SHA$( [ $DRY = 1 ] && echo ' DRY RUN' )  model ${MODEL:-none}  session $SESSION"
+smoke() {  # T6: 1 GPU, a 4-layer synthetic checkpoint, the Mirage runtime forced, 8 tokens, cap 5 min
+  local model=$MPK_DIR/checkpoint
+  mkdir -p "$MPK_DIR"
+  charge 1 5
+  "$PY" -m superinfer.mpk.builders.weights --synthetic "$model" --layers 4 || { echo "synthetic checkpoint failed"; return 1; }
+  HEALTH_TIMEOUT_S=240 start_server "$MPK_DIR/server.log" CUDA_VISIBLE_DEVICES=0 SUPERINFER_MPK_RUNTIME=mirage -- \
+    --engine mpk --model "$model" --max-model-len 512 --mpk-max-batch-size 1 --port "$MPK_PORT" --log-format json
+  HEALTH_TIMEOUT_S=240 wait_health "$MPK_PORT" || { tail -n 5 "$MPK_DIR/server.log"; return 1; }
+  timeout 60 curl -sf --noproxy '*' "http://127.0.0.1:$MPK_PORT/generate" -H 'Content-Type: application/json' \
+    -d '{"input_ids": [0, 100, 200, 300], "sampling": {"max_new_tokens": 8, "temperature": 0}}' > "$MPK_DIR/first.json" \
+    || { echo "/generate failed"; return 1; }
+  "$PY" -c "import json, sys; n = len(json.load(open(sys.argv[1]))['output_ids']); print('smoke:', n, 'output ids'); sys.exit(n != 8)" \
+    "$MPK_DIR/first.json" || return 1
+  stop_server
+  local runtime; runtime=$("$PY" -c "import sys; from superinfer.logs.run_log import server_events as e; \
+b = [x for x in e(sys.argv[1]) if x['event'] == 'mpk_runtime_bound']; print(b[-1]['runtime'] if b else 'none')" "$MPK_DIR/server.log")
+  [ "$runtime" = mirage ] || { echo "runtime is $runtime, not mirage"; return 1; }
+  "$PY" -m superinfer.logs.run_log collect "$MPK_DIR" --engine mpk --runtime mirage --model "$model" --gpus 1 \
+    --revision synthetic --config lab/configs/s3_mpk.yaml --server-log "$MPK_DIR/server.log" > /dev/null || return 1
+  MPK_ROW=$MPK_DIR
+}
+
+echo "run-v41-mpk: commit $SHA  $KIND run  model ${MODEL:-none}  session $SESSION${AFTER_FIX:+  after fix $AFTER_FIX}"
 step preflight preflight
+if [ $SMOKE = 1 ]; then
+  step smoke smoke
+  VERDICT=PASS
+  echo "run-v41-mpk: smoke passed: $MPK_DIR/first.json, runtime mirage"
+  exit 0
+fi
 step deepinfer deepinfer_row
 step mpk mpk_row
 step ref ref_row
 step compare compare
+VERDICT=$(sed -n 's/^VERDICT: \([A-Za-z ]*\).*/\1/p' "$SESSION/comparison.txt" | tail -n1 | sed 's/ *$//')
+VERDICT=${VERDICT:-PASS}
 echo "run-v41-mpk: done. rows: deepinfer=$DI_ROW mpk=$MPK_ROW ref=$REF_ROW"

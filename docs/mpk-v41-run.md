@@ -194,6 +194,41 @@ Any such cell in the deepinfer or mpk row makes the verdict `VERDICT: pending de
 identical in every request. Anything else is `STOP` (exit 1). Exit 3 is a refusal: model revision, model config
 hash or load differ between two rows, the commit differs between deepinfer and mpk, or either ran on a dirty tree.
 
+### The optimisation loop (one iteration)
+
+```sh
+$PY lab/optimise.py top lab/runs/mpk-<tag>          # the 3 roles with the largest total_us, each with its candidate
+# change one role to its candidate (one commit), rerun the command, then:
+$PY lab/optimise.py judge lab/runs/mpk-<before> lab/runs/mpk-<after>
+```
+
+`top` ranks roles by the summed `total_us` of the run's `kernel` records. It names each role's implementations
+from the first table of `docs/kernel-matrix-v41.md`, or `no candidate`. A fake-runtime or cpu run, or any null
+`total_us`, prints `pending device` and ranks nothing.
+
+`judge` refuses (exit 3) runs whose model, load or tree differ. It prints the five numbers before and after, then
+`JUDGE: KEEP` (exit 0) only if p95 ITL is lower **and** the first 32 token ids are identical in every request.
+Otherwise it prints `REVERT` (exit 1): revert the commit. Unmeasured numbers give `pending device` (exit 2).
+Every judge appends a row to the ledger.
+
+### Stop rules and the ledger
+
+`lab/runs/ledger.jsonl` gets one row per run of the command (dry, smoke, full) and per `judge`. A row records the
+stamp, kind, commit, step reached, failed step and its last line, GPU-minutes charged at the caps (DeepInfer
+8 × 19 min, MPK 1 × 19 min, ref 8 × 12 min, smoke 1 × 5 min, dry 0) and the verdict. Before it spends anything,
+the command refuses a smoke or full run (exit 3, `REFUSED: stop rule ...`) when:
+
+| Rule | Trigger | What to do |
+|---|---|---|
+| (a) | the last two smoke runs failed with the same line (timestamps ignored) | report; fix the cause |
+| (b) | the last full run failed before `/health` | report; fix the cause |
+| (c) | the last two `judge` rows are both REVERT | report instead of spending more; choose a different change |
+
+Each rule lifts with `--after-fix <commit>`. The commit must be HEAD or an ancestor of it, and must not already be
+in the history of the run that triggered the rule. Dry runs are never refused. The smoke run (T6) is
+`bash scripts/run-v41-mpk.sh --smoke`: 1 GPU, a 4-layer synthetic checkpoint, the Mirage runtime forced, 8 tokens,
+cap 5 min. It passes when 8 ids come back and the server log's `mpk_runtime_bound` says `mirage`.
+
 ## 7. Device-only checks of the binding (GPU 0, after the command, ≈ 5 min)
 
 These record the MPKBIND refusals the command does not reach. They use §2's environment.

@@ -97,3 +97,23 @@ No number in this branch is a device measurement. The first-token figures in the
   `server_version: unknown`. `pytest -q tests`: 80 passed, 21 skipped. `scripts/gate.sh` exit 0.
 - **Device-only, not run:** the ref row against a real vLLM/SGLang server on `$M`. It shows whether
   `return_tokens_as_token_ids` holds there, which is what makes the deepinfer-vs-ref token diff real.
+
+## T8 and T12 on `mpk-logcmp-2` (docs/GOAL-mpk-v41.md, at the lead's request)
+
+- **T8:** `lab/optimise.py top <run>` ranks the 3 roles with the largest summed `total_us` and names each one's
+  implementations from the first table of `docs/kernel-matrix-v41.md`, or `no candidate`. On a fake/cpu run, or one
+  with any null `total_us`, it prints `pending device` and ranks nothing. `lab/optimise.py judge <before> <after>`
+  uses compare's loaders and refusals (model, load, dirty). It prints KEEP only if p95 drops and the first 32 ids are
+  identical in every request, otherwise REVERT, and `pending device` when unmeasured. It appends a ledger row.
+- **T12:** `scripts/run-v41-mpk.sh` calls `lab/optimise.py ledger-check` before spending anything and refuses
+  smoke/full runs under rules (a), (b) and (c), exit 3, naming the rule. `--after-fix <commit>` lifts a rule only
+  for a commit in HEAD that is newer than the triggering run. Every run appends one row to `lab/runs/ledger.jsonl`
+  from an EXIT trap: stamp, kind, commit, step reached, failed step and line, GPU-min at the caps, verdict.
+  `--smoke` is the T6 run (1 GPU, 4-layer synthetic checkpoint, Mirage forced, 8 tokens, cap 5 min) so that rule
+  (a) has rows to count.
+- **Verified:** scratch merge of `lead3@dd56d1e` + this branch: `pytest -q tests` 85 passed, 21 skipped. The dry
+  run exits 0 and books a `dry` row. `top` on its MPK directory prints `pending device` (fake runtime).
+- **Role names:** the MPK runtime's `kernel` records use the roles `attn`, `embed`, `head` and `moe`. The kernel
+  matrix uses `attention`, `moe`, ... and the match is exact, so on a real run only `moe` would find a candidate.
+  One vocabulary has to give: MPKBIND's roles or an explicit alias table. Not guessed here.
+- **Device-only, not run:** `--smoke` on 1×H200, and a judged iteration on real timings.
