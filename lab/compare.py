@@ -18,7 +18,7 @@ selects this mode too) is the node comparison of scripts/run-v41-mpk.sh; `serve`
 given as `pending` has no run yet. It refuses (naming the field) when model.revision, model.config_sha256 or any
 load.* differ between two rows, when commit.sha differs between deepinfer and mpk, or when either of those two ran
 on a dirty tree. Otherwise it prints the five numbers side by side and the first-32-token diff of every client
-request against deepinfer. A cell reads `pending device` when its run is on the fake runtime or on cpu, or the
+request against deepinfer. A cell reads `pending device` when its run is on cpu (the CPU adapter), or the
 value is null; with such a cell in the deepinfer or mpk row the last line is `VERDICT: pending device` (exit 0),
 else `VERDICT: KEEP|STOP` from `lab.rules._mpk_verdict`.
 

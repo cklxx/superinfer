@@ -3,7 +3,7 @@
 #
 #   scripts/run-v41-mpk.sh <model-dir> [--ref-url URL]     # on the 8xH200 node
 #   scripts/run-v41-mpk.sh [<model-dir>] --dry-run         # no GPU
-#   scripts/run-v41-mpk.sh --smoke                         # T6: 1 GPU, 4-layer synthetic checkpoint, Mirage, 8 tokens
+#   scripts/run-v41-mpk.sh --smoke                         # T6: 1 GPU, superinfer.mpk.adapters.mirage.wire --smoke, 8 tokens
 #   ... --after-fix COMMIT                                  # lifts a stop rule once COMMIT (in HEAD) fixes its cause
 #
 # Before anything runs, `lab/optimise.py ledger-check` refuses (exit 3, naming the rule) a smoke or full run when
@@ -22,7 +22,8 @@
 #   lab/runs/<engine>-<stamp>-<sha7>/    run.jsonl, server.log, lab output, summary.json, records.jsonl
 #
 # --dry-run: steps deepinfer and ref are `pending device` (their commands are printed, not run). Step mpk runs on
-# FakeRuntime against a synthetic checkpoint generated into its run directory; until MPKWEIGHT
+# the CPU adapter (real torch maths) against a tiny 4-layer synthetic checkpoint generated into its run directory;
+# until MPKWEIGHT
 # (superinfer.mpk.builders.weights) and MPKBIND (superinfer.mpk.builders.bind) are on this branch it reports
 # `FAIL (dependency absent: <module>)`, records a pending run, and the session continues. With --ref-url the ref
 # step runs for real against that URL (a CPU stand-in such as `--engine stub` works) and records device cpu.
@@ -212,17 +213,18 @@ mpk_row() {
       has_module "$mod" || missing="${missing:+$missing, }$mod"
     done
     if [ -n "$missing" ]; then
-      echo "the fake-runtime MPK server cannot start on this branch; recording a pending run"
-      "$PY" -m superinfer.logs.run_log collect "$MPK_DIR" "${collect[@]}" --runtime fake --revision synthetic \
+      echo "the CPU-adapter MPK server cannot start on this branch; recording a pending run"
+      "$PY" -m superinfer.logs.run_log collect "$MPK_DIR" "${collect[@]}" --runtime cpu --revision synthetic \
         --config lab/configs/s3_mpk.yaml --not-run || return 1
       MPK_ROW=$MPK_DIR ABSENT=$missing
       return $DEP_ABSENT
     fi
     mkdir -p "$MPK_DIR"
     model=$MPK_DIR/checkpoint
-    "$PY" -m superinfer.mpk.builders.weights --synthetic "$model" || { echo "synthetic checkpoint failed"; return 1; }
-    envs+=(SUPERINFER_MPK_RUNTIME=fake)
-    collect+=(--runtime fake --revision synthetic)
+    "$PY" -m superinfer.mpk.builders.weights --synthetic "$model" --layers 4 --tiny \
+      || { echo "synthetic checkpoint failed"; return 1; }
+    envs+=(SUPERINFER_MPK_RUNTIME=cpu)
+    collect+=(--runtime cpu --revision synthetic)
   else
     collect+=(--runtime mirage)
     charge 1 $(( (HEALTH_TIMEOUT_S + LAB_TIMEOUT_S) / 60 ))
@@ -273,26 +275,40 @@ compare() {
   return 0                 # 0 KEEP or pending device, 1 STOP: both are results
 }
 
-smoke() {  # T6: 1 GPU, a 4-layer synthetic checkpoint, the Mirage runtime forced, 8 tokens, cap 5 min
-  local model=$MPK_DIR/checkpoint
+smoke() {  # T6 on lead3: MPKWIRE's head-only smoke, 1 GPU, a 4-layer synthetic checkpoint, 8 tokens, cap 5 min
+  # The full 4-layer plan refuses at bind (unwired op kinds), so it cannot pass a served smoke. The wire smoke shows
+  # that refusal, then launches the head-only subplan through bind_runtime(device="mirage") and checks the ids
+  # against an fp32 reference (docs/boot-execution.md §B).
+  local model=$MPK_DIR/checkpoint rc
   mkdir -p "$MPK_DIR"
   charge 1 5
-  "$PY" -m superinfer.mpk.builders.weights --synthetic "$model" --layers 4 || { echo "synthetic checkpoint failed"; return 1; }
-  HEALTH_TIMEOUT_S=240 start_server "$MPK_DIR/server.log" CUDA_VISIBLE_DEVICES=0 SUPERINFER_MPK_RUNTIME=mirage -- \
-    --engine mpk --model "$model" --max-model-len 512 --mpk-max-batch-size 1 --port "$MPK_PORT" --log-format json
-  HEALTH_TIMEOUT_S=240 wait_health "$MPK_PORT" || { tail -n 5 "$MPK_DIR/server.log"; return 1; }
-  timeout 60 curl -sf --noproxy '*' "http://127.0.0.1:$MPK_PORT/generate" -H 'Content-Type: application/json' \
-    -d '{"input_ids": [0, 100, 200, 300], "sampling": {"max_new_tokens": 8, "temperature": 0}}' > "$MPK_DIR/first.json" \
-    || { echo "/generate failed"; return 1; }
-  "$PY" -c "import json, sys; n = len(json.load(open(sys.argv[1]))['output_ids']); print('smoke:', n, 'output ids'); sys.exit(n != 8)" \
-    "$MPK_DIR/first.json" || return 1
-  stop_server
-  local runtime; runtime=$("$PY" -c "import sys; from superinfer.logs.run_log import server_events as e; \
-b = [x for x in e(sys.argv[1]) if x['event'] == 'mpk_runtime_bound']; print(b[-1]['runtime'] if b else 'none')" "$MPK_DIR/server.log")
-  [ "$runtime" = mirage ] || { echo "runtime is $runtime, not mirage"; return 1; }
-  "$PY" -m superinfer.logs.run_log collect "$MPK_DIR" --engine mpk --runtime mirage --model "$model" --gpus 1 \
-    --revision synthetic --config lab/configs/s3_mpk.yaml --server-log "$MPK_DIR/server.log" > /dev/null || return 1
-  MPK_ROW=$MPK_DIR
+  "$PY" -m superinfer.mpk.builders.weights --synthetic "$model" --layers 4 --experts 8 --seed 0 \
+    || { echo "synthetic checkpoint failed"; return 1; }
+  local gxx; gxx=$(g++ -dumpversion 2>/dev/null | cut -d. -f1)
+  if [ -n "$gxx" ] && [ "$gxx" -gt 14 ] && command -v g++-14 > /dev/null; then
+    export NVCC_CCBIN=g++-14  # nvcc 12.8 rejects gcc 15
+    echo "NVCC_CCBIN=g++-14 (g++ is $gxx)"
+  fi
+  CUDA_VISIBLE_DEVICES=0 timeout 5m "$PY" -m superinfer.mpk.adapters.mirage.wire --smoke "$model" --tokens 8 2>&1 \
+    | tee "$MPK_DIR/smoke.txt"
+  rc=${PIPESTATUS[0]}
+  local missing=""
+  grep -q '^SMOKE runtime mirage$' "$MPK_DIR/smoke.txt" || missing="$missing 'SMOKE runtime mirage'"
+  grep -q '^SMOKE PASS$' "$MPK_DIR/smoke.txt" || missing="$missing 'SMOKE PASS'"
+  grep -Eq '^SMOKE launches 2( |$)' "$MPK_DIR/smoke.txt" || missing="$missing 'SMOKE launches 2'"
+  if [ $rc = 0 ] && [ -z "$missing" ]; then MPK_ROW=$MPK_DIR; return 0; fi
+  # The ledger's failure line (rule (a) compares it): the first real cause. The full plan's refusal is expected
+  # and the other SMOKE lines are informational, so they are not causes.
+  # Most specific first: an exception line (a bare "Traceback" header is the same for every crash), a wrong runtime,
+  # SMOKE FAIL, any error line, then the Traceback header.
+  local cause="" pattern
+  for pattern in '^[A-Za-z_.]+(Error|Exception)\b' '^SMOKE runtime ' '^SMOKE FAIL' '[Ee]rror' 'Traceback'; do
+    cause=$(grep -E "$pattern" "$MPK_DIR/smoke.txt" | grep -v -e '^SMOKE full plan' -e '^SMOKE runtime mirage$' | head -n1)
+    [ -n "$cause" ] && break
+  done
+  echo "smoke: exit $rc, missing:${missing:- none}"
+  echo "${cause:-smoke exit $rc, missing:$missing}"
+  return 1
 }
 
 echo "run-v41-mpk: commit $SHA  $KIND run  model ${MODEL:-none}  session $SESSION${AFTER_FIX:+  after fix $AFTER_FIX}"
@@ -300,7 +316,7 @@ step preflight preflight
 if [ $SMOKE = 1 ]; then
   step smoke smoke
   VERDICT=PASS
-  echo "run-v41-mpk: smoke passed: $MPK_DIR/first.json, runtime mirage"
+  echo "run-v41-mpk: smoke passed: $MPK_DIR/smoke.txt"
   exit 0
 fi
 step deepinfer deepinfer_row

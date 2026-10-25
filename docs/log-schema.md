@@ -24,7 +24,7 @@ or a missing one, is refused.
 
 | type | fields | notes |
 |---|---|---|
-| `run` | `model` {`path`, `revision`, `config_sha256`}, `commit` {`sha`, `dirty`}, `engine`, `runtime`, `load` {`config_sha256`, `batch`, `input_len`, `output_len`, `repetitions`, `seed`}, `device`, `start` | exactly one per run, first. `model.config_sha256`: sha256 of the checkpoint's `config.json`. `commit`: for `ref`, `sha` is the external server's `/version` (else the first `/v1/models` card's `version`, else `unknown`) and `dirty` is `null`. `engine`: `deepinfer` \| `mpk` \| `ref`. `runtime`: `deepinfer` \| `mirage` \| `fake` \| `external` (`null` if the server never said). `load.config_sha256`: sha256 of the lab load object (`lab/run.py` `_load`, the load-relevant part of the config; equal for `s3_serve.yaml` and `s3_mpk.yaml`). `device`: {`name`, `cc`, `count`} or `"cpu"` |
+| `run` | `model` {`path`, `revision`, `config_sha256`}, `commit` {`sha`, `dirty`}, `engine`, `runtime`, `load` {`config_sha256`, `batch`, `input_len`, `output_len`, `repetitions`, `seed`}, `device`, `start` | exactly one per run, first. `model.config_sha256`: sha256 of the checkpoint's `config.json`. `commit`: for `ref`, `sha` is the external server's `/version` (else the first `/v1/models` card's `version`, else `unknown`) and `dirty` is `null`. `engine`: `deepinfer` \| `mpk` \| `ref`. `runtime`: `deepinfer` \| `mirage` \| `cpu` \| `external` (`null` if the server never said). `load.config_sha256`: sha256 of the lab load object (`lab/run.py` `_load`, the load-relevant part of the config; equal for `s3_serve.yaml` and `s3_mpk.yaml`). `device`: {`name`, `cc`, `count`} or `"cpu"` |
 | `step` | `request_id`, `step`, `token_id`, `latency_us`, `hbm_bytes` | one per generated token. **Client** steps have `request_id` `m<lab measurement index>`, so the same load pairs across rows. Their `latency_us` is TTFT for step 0 and the stream interval after that (`null` unless the stream carried one token per event), and `hbm_bytes` is `null`. **Server** steps (MPK row, from `mpk_step`) keep the server's request id, `step` = position, `hbm_bytes` = `peak_hbm_bytes`. The lab record's `detail.request_id` links the two |
 | `kernel` | `role`, `op`, `kernel`, `launches`, `total_us` | MPK: the last `mpk_kernels` event; `kernel` is `null` for a plan op with no SM90 task. DeepInfer: the probe's resolved role rows, with `op`, `launches` and `total_us` `null`. Ref: none |
 | `summary` | `ttft_ms`, `itl_p50_ms`, `itl_p95_ms`, `tok_s`, `peak_hbm_bytes` | the five numbers, from the lab run's rule evaluations: medians over requests, `peak_hbm_bytes` the max. If there are several, the last counts |
@@ -32,7 +32,7 @@ or a missing one, is refused.
 ## Missing measurements: `pending device`
 
 A value that was not measured is `null`, never zero and never an estimate. `compare.py` prints `pending device`
-for a `null`. It also prints it for every number of a run with `runtime: fake` or `device: "cpu"`: those are wall
+for a `null`. It also prints it for every number of a run with `device: "cpu"` (the CPU adapter): those are wall
 times of CPU arithmetic, recorded but not device measurements. A row with no run directory (`pending` on the
 command line) is all `pending device`.
 

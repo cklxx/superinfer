@@ -48,7 +48,7 @@
     with the qwen3 family and `max_model_len` at most 4096, as the opt-in SM90 test does.
 * **V41LEAD (V4.1-on-MPK lead, branch v41-mpk; docs/reports/v41-mpk.md):** v41-mpk carries the `mpk-vendor` merge
   (4 commits, 148 files), because the V4.1 builder, the kernel-name test and the serve path read
-  `superinfer/mpk/runtime/` and `superinfer/engine/_mirage.py`, which main does not have. Requests for files this lead
+  `superinfer/mpk/adapters/mirage/runtime/` and `superinfer/engine/_mirage.py`, which main does not have. Requests for files this lead
   does not own:
   - CR-V41LEAD-1, `docs/reports/mpk-vendor.md:35,71,133,149,220`: `scripts/check_vocabulary.py --known
     docs/reports/fact-lint.md` reports 5 new violations (1 under the model-family rule, 4 under the rule for the S-word) once the file is on the branch, so
@@ -57,7 +57,7 @@
   - CR-V41LEAD-2, `tests/server/kernels/test_mpk.py:697`: the skip reason reads "requires opt-in SM90 GPU, Qwen3
     checkpoint and built Mirage core". The V4.1 program's rule is that every device skip says "needs a device";
     proposed text: "needs a device: opt-in SM90 GPU, Qwen3 checkpoint and built Mirage core". Test body unchanged.
-  - CR-V41LEAD-3, withdrawn: the builders moved to `superinfer/mpk/builders/`, so `superinfer/mpk/runtime/` is
+  - CR-V41LEAD-3, withdrawn: the builders moved to `superinfer/mpk/builders/`, so `superinfer/mpk/adapters/mirage/runtime/` is
     upstream only again and both vendor-tree tests pass unchanged. `NOTICE` records the origin; the runtime is now maintained in place.
   - CR-V41LEAD-4, `docs/interface-surface.yaml`: `tests/server/test_interface_freeze.py::test_interface_freeze`
     fails on v41-mpk with 4 differences. Three come from V41SERVE and are spelled out in CR-V41SERVE-2:
@@ -124,7 +124,7 @@
 ## Retired branch: v41-mpk (2026-10-25)
 Its last four commits declared the batch-call symbols in `docs/interface-surface.yaml` and moved the builders to
 `superinfer/mpk/_builders/`. Both are superseded: the freeze test that read the surface file is gone under the black-box
-policy, and the builders now live in `superinfer/mpk/builders/` with the copied runtime in `superinfer/mpk/runtime/`.
+policy, and the builders now live in `superinfer/mpk/builders/` with the copied runtime in `superinfer/mpk/adapters/mirage/runtime/`.
 The branch was deleted; its diff was 17 files, 83 insertions, 49 deletions.
 ## Retired branches: bb-tests, bb-shrink (2026-10-25)
 Both were merged once and then kept receiving bookkeeping commits after the merge ("0 tests removed" tallies, a
@@ -204,7 +204,7 @@ The branches were deleted to keep one branch alive; the guard they carried is no
     docs/checkpoint-v41.md) fails at `engine.start()` with
     `KeyError: 'bound runtime: checkpoint tensor layers.0.attn.kv_norm.weight is not in the parameter map'`.
     Reproduce on CPU: `python -m superinfer.mpk.builders.weights --synthetic /tmp/v41 --layers 1 --experts 6`, set
-    `"tokenizer_compatibility": "native"` in its config.json, then `SUPERINFER_MPK_RUNTIME=fake` and start an
+    `"tokenizer_compatibility": "native"` in its config.json, then `SUPERINFER_MPK_RUNTIME=cpu` and start an
     `MPKEngine` on it. Suggested fix, one of: `load_checkpoint` skips names in `pmap.unused_tensors` (the backend
     holds the map), or `load_weight` ignores names listed there instead of raising. Until then
     `tests/mpk/test_serve_path.py` drops the unused names from its synthetic checkpoint's headers; once fixed that
@@ -217,12 +217,12 @@ The branches were deleted to keep one branch alive; the guard they carried is no
     three-tensor fixture and refuses (`520 plan ops have no checkpoint tensor`). Rewriting them the same way as
     test_serve_path.py (real `write_synthetic` checkpoint, `stub_weights` deleted) clears the last 3 failures in
     `pytest tests`; it is blocked on CR-FIXSERVE-1 only for the header-trim step it would share.
-* **MPKWIRE (glue ops with no SM90 task; superinfer/mpk/builders/wire.py `UNWIRED_GLUE`):** 236 of 841 V4.1 plan ops
+* **MPKWIRE (glue ops with no SM90 task; superinfer/mpk/adapters/mirage/wire.py `UNWIRED_GLUE`):** 236 of 841 V4.1 plan ops
   cannot be wired. Each kind below needs four edits to copied or upstream code that this repo may not change:
-  (1) a TaskType before `TASK_STATIC_TASK_END` (`superinfer/mpk/runtime/include/mirage/persistent_kernel/runtime_header.h:252`);
-  (2) an impl header `superinfer/mpk/runtime/tasks/hopper/<task>.cuh`, plus its include in `tasks/hopper/task_header.cuh`;
+  (1) a TaskType before `TASK_STATIC_TASK_END` (`superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/runtime_header.h:252`);
+  (2) an impl header `superinfer/mpk/adapters/mirage/runtime/tasks/hopper/<task>.cuh`, plus its include in `tasks/hopper/task_header.cuh`;
   (3) the name → TaskType mapping in upstream mirage `src/kernel/graph.cc` and the emit branch in `src/kernel/task_register.cc`;
-  (4) a `PersistentKernel` layer method that registers the name at target_cc 90 (`superinfer/mpk/runtime/persistent_kernel.py`).
+  (4) a `PersistentKernel` layer method that registers the name at target_cc 90 (`superinfer/mpk/adapters/mirage/runtime/persistent_kernel.py`).
   After that, `wire.GLUE_KERNELS` gains one entry and `wire.REGISTRARS` one function.
   - CR-WIRE-attend_split (40 ops): task `v41_sm90_sparse_mla_split`, split-KV MQA over the top-k gathered rows. Closest:
     `paged_attention_split_kv_layer` persistent_kernel.py:1437. It registers `paged_attention_split_kv_hopper` (:1523),
@@ -244,12 +244,12 @@ The branches were deleted to keep one branch alive; the guard they carried is no
 
 ## CR-MPKRT-1: the MPK runtime becomes a pinned upstream dependency (2026-10-26)
 
-`superinfer/mpk/runtime/` currently holds a copy of Mirage's Python tree, and we were building its native pieces by hand
+`superinfer/mpk/adapters/mirage/runtime/` currently holds a copy of Mirage's Python tree, and we were building its native pieces by hand
 (`cargo` for two crates, `cython_setup.py` for `_native/core`, plus header paths for cutlass and nlohmann). Two environment
 mismatches proved this is the wrong shape: CUDA 13.4 collides with Mirage's `vector_types.h` (`dim3` redefined) and gcc
 16.2.1 aborts CMake with `target_compile_features no known features for CXX compiler`.
 
 Proposal: depend on upstream `mirage-project` at a pinned commit, installed with its documented `pip install -e . -v` inside
-the toolchain its `docker/Dockerfile` pins (CUDA 12.x, gcc 12–14). `superinfer/mpk/runtime` becomes an adapter that imports
+the toolchain its `docker/Dockerfile` pins (CUDA 12.x, gcc 12–14). `superinfer/mpk/adapters/mirage/runtime` becomes an adapter that imports
 the installed package and asserts the pin; the copied tree and the hand-built `.so` files are deleted. The node image must
 match that toolchain, and `S0.0` must verify `import mirage.mpk.persistent_kernel` before any GPU step.

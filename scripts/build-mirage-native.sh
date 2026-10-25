@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Build the four native artefacts the copied Mirage runtime (superinfer/mpk/runtime/) needs, and install them:
+# Build the four native artefacts the copied Mirage runtime (superinfer/mpk/adapters/mirage/runtime/) needs, and install them:
 #   1. _native/lib/libabstract_subexpr.so     cargo build --release
 #   2. _native/lib/libformal_verifier.so      cargo build --release
 #   3. deps/{cutlass,json,z3}                 headers from Mirage's submodules at the recorded commits
 #   4. _native/core.cpython-312-x86_64-linux-gnu.so   the cython extension, against CUDA 12.x (13.x fails on dim3)
-# Replaces the manual recipe of docs/mpk-v41-run.md section 2. Idempotent: a second run rebuilds and copies nothing,
-# and says so per artefact. Exits non-zero naming the first missing prerequisite.
+# The Mirage tree is the pinned commit plus scripts/mirage-native-patches/*.patch (superinfer native task
+# registrations). Replaces the manual recipe of docs/mpk-v41-run.md section 2. Idempotent: a second run rebuilds and
+# copies nothing, and says so per artefact. Exits non-zero naming the first missing prerequisite.
 #
 # Usage:
 #   CUDA_HOME=/path/to/cuda-12.x scripts/build-mirage-native.sh
@@ -26,7 +27,7 @@ CUDA12_REDIST=12.8.1
 CUDA12_COMPONENTS=(cuda_nvcc cuda_cudart cuda_cccl libcublas libcurand cuda_nvrtc cuda_profiler_api cuda_nvtx)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RUNTIME="$REPO/superinfer/mpk/runtime"
+RUNTIME="$REPO/superinfer/mpk/adapters/mirage/runtime"
 PYABI=cpython-312-x86_64-linux-gnu
 CORE_SO="core.$PYABI.so"
 
@@ -125,9 +126,24 @@ mkdir -p "$BUILD_ROOT"
 if [[ ! -d "$SRC/.git" ]]; then
   git clone --quiet --no-checkout "$MIRAGE_SRC" "$SRC"
 fi
+# The tree is the pinned commit plus scripts/mirage-native-patches/*.patch in name order (native task registrations
+# superinfer adds, e.g. the V4.1 SM90 glue tasks). The stamp records the series and the diff it produced, so an
+# unchanged series leaves the tree, its mtimes and every artefact alone; anything else is reset and re-patched.
+PATCHES=("$REPO"/scripts/mirage-native-patches/*.patch)
+[[ -e "${PATCHES[0]}" ]] || PATCHES=()
+series=$(cat /dev/null "${PATCHES[@]}" | sha256sum | cut -d' ' -f1)
+tree_diff() { git -C "$SRC" diff --ignore-submodules=all | sha256sum | cut -d' ' -f1; }
+STAMP="$SRC/.superinfer-patches"
 if [[ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" != "$MIRAGE_COMMIT" \
-      || -n "$(git -C "$SRC" status --porcelain --untracked-files=no --ignore-submodules=all)" ]]; then
+      || "$(cat "$STAMP" 2>/dev/null)" != "$series $(tree_diff)" ]]; then
   git -C "$SRC" -c advice.detachedHead=false checkout --force --quiet "$MIRAGE_COMMIT"
+  for patch in "${PATCHES[@]}"; do
+    git -C "$SRC" apply "$patch" || { echo "patch does not apply to $MIRAGE_COMMIT: $patch" >&2; exit 1; }
+    say "applied ${patch#"$REPO"/}"
+  done
+  echo "$series $(tree_diff)" > "$STAMP"
+else
+  say "source: $MIRAGE_COMMIT + ${#PATCHES[@]} patch(es), unchanged"
 fi
 # submodule URLs come from .gitmodules (GitHub); MIRAGE_SRC's own deps/ are not trusted to be at the recorded commits
 if [[ "$(git -C "$SRC" submodule status deps/cutlass deps/json deps/z3 | grep -c '^ ')" != 3 ]]; then
@@ -213,21 +229,21 @@ install_file "$SRC/build/formal_verifier/release/libformal_verifier.so" "$RUNTIM
 # the manual recipe. A stamp of the three submodule commits makes the copy idempotent.
 stamp=$(git -C "$SRC" submodule status deps/cutlass deps/json deps/z3 | awk '{print $1, $2}')
 if [[ -f "$RUNTIME/deps/.submodules" && "$(cat "$RUNTIME/deps/.submodules")" == "$stamp" ]]; then
-  say "install superinfer/mpk/runtime/deps: unchanged"
+  say "install superinfer/mpk/adapters/mirage/runtime/deps: unchanged"
 else
   rm -rf "$RUNTIME/deps"; mkdir -p "$RUNTIME/deps"
   for d in cutlass json z3; do
     mkdir -p "$RUNTIME/deps/$d"; git -C "$SRC/deps/$d" archive HEAD | tar -x -C "$RUNTIME/deps/$d"
   done
   echo "$stamp" > "$RUNTIME/deps/.submodules"
-  say "install superinfer/mpk/runtime/deps: copied"
+  say "install superinfer/mpk/adapters/mirage/runtime/deps: copied"
 fi
 
 # --- the four artefacts -----------------------------------------------------------------------------------------
 say "artefacts (bytes):"
-printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libabstract_subexpr.so")" "superinfer/mpk/runtime/_native/lib/libabstract_subexpr.so"
-printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libformal_verifier.so")" "superinfer/mpk/runtime/_native/lib/libformal_verifier.so"
-printf '  %12d  %s (%d headers: cutlass %s, json %s, z3 %s)\n' "$(du -sb "$RUNTIME/deps" | cut -f1)" "superinfer/mpk/runtime/deps/" \
+printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libabstract_subexpr.so")" "superinfer/mpk/adapters/mirage/runtime/_native/lib/libabstract_subexpr.so"
+printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libformal_verifier.so")" "superinfer/mpk/adapters/mirage/runtime/_native/lib/libformal_verifier.so"
+printf '  %12d  %s (%d headers: cutlass %s, json %s, z3 %s)\n' "$(du -sb "$RUNTIME/deps" | cut -f1)" "superinfer/mpk/adapters/mirage/runtime/deps/" \
   "$(find "$RUNTIME/deps" -name '*.h' -o -name '*.hpp' -o -name '*.cuh' | wc -l)" \
   $(git -C "$SRC" submodule status deps/cutlass deps/json deps/z3 | awk '{print substr($1, 1, 7)}' | tr -d '+-')
-printf '  %12d  %s (CUDA %s)\n' "$(stat -c %s "$RUNTIME/_native/$CORE_SO")" "superinfer/mpk/runtime/_native/$CORE_SO" "$cuda_ver"
+printf '  %12d  %s (CUDA %s)\n' "$(stat -c %s "$RUNTIME/_native/$CORE_SO")" "superinfer/mpk/adapters/mirage/runtime/_native/$CORE_SO" "$cuda_ver"

@@ -15,7 +15,7 @@ Boot is planned for tomorrow morning. Every task below must be proven by a paste
 | glue kernels with no runtime implementation | 6, each with a written reason in `wire.UNWIRED_GLUE` |
 | `bind.py` `NotImplementedError` sites | 0 |
 | tests | 85 passed, 21 skipped |
-| fake-runtime end to end | 200, 8 tokens, `finish=length` |
+| CPU-adapter end to end (branch no-fake) | 200, 32 ids from real torch maths on the tiny 4-layer synthetic checkpoint, `finish=length` |
 | native runtime import | blocked locally: `_native/core` unbuilt; local CUDA 13.4 vs Mirage needs 12.x |
 
 ## The eight tasks that stand between here and a measured run
@@ -35,8 +35,8 @@ anywhere in `bind.py`. Proof: `grep -c NotImplementedError superinfer/mpk/builde
 - Upstream code lives in `third_party/mirage/` pinned by `PIN`, with our changes as numbered patches in `patches/`, and
   built by `scripts/build-mirage-vendor.sh`, which also has `--check-env` that refuses on CUDA 13.x and gcc 16 with the
   measured reason instead of failing halfway.
-- `superinfer/mpk/adapters/mirage/` binds the port to that tree; `superinfer/mpk/adapters/fake/` binds it to nothing. Two
-  implementations, one port.
+- `superinfer/mpk/adapters/mirage/` binds the port to that tree; `superinfer/mpk/adapters/cpu/` binds it to real torch maths on
+  the CPU. Two real implementations, one port; there is no fake.
 - Proof: `grep -rn mirage superinfer/ --include=*.py` hits only adapter files; deleting the mirage adapter leaves the
   portable tests green; `bash scripts/build-mirage-vendor.sh --check-env` names the mismatch on this box.
 

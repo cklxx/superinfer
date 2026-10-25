@@ -1,4 +1,4 @@
-"""Mirage MPK device backend for `MPKEngine`, running superinfer.mpk.runtime.
+"""Mirage MPK device backend for `MPKEngine`, running superinfer.mpk.adapters.mirage.runtime.
 
 One model is wired: qwen3, through the runtime's `models/qwen3/builder.py`, compiled by
 `engine/model_runner.py` in `online_pinned` mode for one request at a time. Tokens stream from the
@@ -11,7 +11,7 @@ pinned per-row step counter. Capability limits come from the copied implementati
 - context is capped by the 4096 RoPE rows the builder attaches; `MPK.__init__` pins CUDA device 0.
 
 The native core, torch and CUDA are imported in `start`, never at import time.
-`python -m superinfer.engine._mirage MODEL_DIR [MAX_MODEL_LEN]` prints the SM90 plan without them:
+`python -m superinfer.mpk.adapters.mirage.qwen3 MODEL_DIR [MAX_MODEL_LEN]` prints the SM90 plan without them:
 it runs the owned builder and compile-command code against recording stand-ins.
 """
 
@@ -39,7 +39,7 @@ from typing import Any, Optional
 
 from superinfer.engine.mpk import MPKEngineConfig, _Step, _Unsupported
 from superinfer.engine.types import EngineRequest
-from superinfer.mpk.runtime import RUNTIME_ROOT, load_runner
+from superinfer.mpk.adapters.mirage.runtime import RUNTIME_ROOT, load_runner
 
 # MPKEngineConfig.model_family -> (upstream builder registry name, config.json model_type).
 _BUILDERS = {"qwen3": ("Qwen3", "qwen3")}
@@ -93,7 +93,8 @@ class _Shape:
         return _Shape(*dims)
 
 
-def _fake_torch(sms: int) -> SimpleNamespace:
+def _shape_torch(sms: int) -> SimpleNamespace:
+    """The torch names the planner touches, carrying shapes only: planning allocates nothing and runs nothing."""
     props = SimpleNamespace(major=_TARGET_CC // 10, minor=_TARGET_CC % 10, multi_processor_count=sms)
 
     def cat(tensors: tuple[_Shape, ...], dim: int) -> _Shape:
@@ -225,7 +226,7 @@ def _hf_config(config: MPKEngineConfig) -> tuple[str, dict[str, Any]]:
 def _plan(config: MPKEngineConfig, sms: int = _H200_SMS) -> _Plan:
     """Run the owned builder against a recorder, then the owned compile-command builder."""
     builder_name, hf = _hf_config(config)
-    torch = _fake_torch(sms)
+    torch = _shape_torch(sms)
     with contextlib.redirect_stdout(io.StringIO()):  # upstream prints the SM count
         workers, schedulers = _runtime_definitions(
             "_native/utils.py",
@@ -331,7 +332,7 @@ def _plan(config: MPKEngineConfig, sms: int = _H200_SMS) -> _Plan:
 
 @dataclass(frozen=True, slots=True)
 class _Runner:
-    runtime: Any  # superinfer.mpk.runtime.online_pinned_runtime.OnlinePinnedRuntime API
+    runtime: Any  # superinfer.mpk.adapters.mirage.runtime.online_pinned_runtime.OnlinePinnedRuntime API
     launch: Callable[[], None]  # runs the persistent kernel until request_shutdown
     tensor: Callable[[tuple[int, ...]], Any]  # prompt ids -> what runtime.submit takes
 

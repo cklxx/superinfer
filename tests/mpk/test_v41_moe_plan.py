@@ -15,6 +15,8 @@ import pytest
 
 from superinfer.mpk.builders import v41_moe
 
+pytestmark = pytest.mark.portable  # CR-MPKRT-2: needs no device runtime adapter
+
 ROOT = Path(__file__).resolve().parents[2]
 CFG = ROOT / "tests/server/models/checkpoints/deepseek_v4_1/config.json"
 

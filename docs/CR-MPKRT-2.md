@@ -22,7 +22,7 @@ Rules enforced by tests, not by intent:
 2. `port.py` contains no import of anything under `adapters/`.
 3. Both adapters satisfy `port.Runtime`. There is no fake implementation: a stub that returns invented tokens proves
    nothing and is deleted on sight.
-4. Deleting `superinfer/mpk/adapters/mirage/` must leave the tree importable and the fake path green. That is the "MPK was a
+4. Deleting `superinfer/mpk/adapters/mirage/` must leave the tree importable and the CPU path green. That is the "MPK was a
    short-term bet" exit, and it is a test, not a promise.
 
 ## Getting it in, reproducibly

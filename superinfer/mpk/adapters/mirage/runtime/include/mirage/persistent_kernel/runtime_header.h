@@ -126,6 +126,13 @@ enum TaskType {
   TASK_MOE_W2_LINEAR_SM90 = 162,
   TASK_SPLITK_LINEAR_SWAPAB_HOPPER = 163,
   TASK_PAGED_ATTENTION_SPLIT_KV_HOPPER = 164,
+  // DeepSeek-V4.1 glue (superinfer, docs/glue6-summary.md): tasks/hopper/v41_*.cuh
+  TASK_V41_ROUTER_TOPK_SM90 = 165,
+  TASK_V41_INVERSE_ROPE_SM90 = 166,
+  TASK_V41_SPARSE_MLA_SPLIT_SM90 = 167,
+  TASK_V41_SPARSE_MLA_MERGE_SM90 = 168,
+  TASK_V41_INDEX_LOGITS_SM90 = 169,
+  TASK_V41_INDEX_TOPK_SM90 = 170,
   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
   // SM100 Tasks
   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task

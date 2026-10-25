@@ -18,8 +18,8 @@ lead3 has `mpk-wire`, `mpk-bind-2` and `mpk-logcmp-2` merged: 85 passed, 21 skip
 
 | # | Blocker | file:line (lead3) | Blocks |
 |---|---|---|---|
-| 1 | ~~no PersistentKernel wiring~~: replaced by `wire.wire_plan` with a 12-entry `REGISTRARS` table; `NotImplementedError` now occurs 0 times in `bind.py` | `superinfer/mpk/builders/wire.py:409` | resolved for 12 kernel names |
-| 2 | 6 op kinds have no SM90 task (236 of 841 ops; 20 of 85 in the 4-layer plan) and refuse with `wire.WiringError`. Each kind has a `CR-WIRE-<kind>` line listing the 4 copied-runtime and upstream edits it needs | `superinfer/mpk/builders/bind.py:176-178`, `docs/CHANGE-REQUESTS.md` | every full plan: C, D |
+| 1 | ~~no PersistentKernel wiring~~: replaced by `wire.wire_plan` with a 12-entry `REGISTRARS` table; `NotImplementedError` now occurs 0 times in `bind.py` | `superinfer/mpk/adapters/mirage/wire.py:409` | resolved for 12 kernel names |
+| 2 | (lead3 `68de3f6`) 5 KV/indexer front-end glue kinds have no SM90 task: 96 of 901 ops (swa_kv_store 40, kv_gather 40, kv_compress 4, index_k_store 4, index_q_prep 8); `plan_gaps` is empty; `resolve` refuses at `swa_kv_store#5` with the reason | `superinfer/mpk/adapters/mirage/wire.py:63-80` (`UNWIRED_GLUE`) | every full plan: C, D |
 | 3 | the real checkpoint is FP8 (32×32 UE8M0 blocks) with FP4 experts; every plan task is BF16, so `map_parameters` refuses in 1 line with exit 1 | `superinfer/mpk/builders/weights.py:269` | C, D |
 | 4 | `--engine mpk` drives one device | `superinfer/server/launch.py:161` | C, D |
 | 5 | the BF16 plan is 1102.93 GB against 0.85 × 141 = 119.85 GB; split 8 ways it is still 137.87 GB per card | `superinfer/mpk/builders/bind.py:169` | C, D |
@@ -35,11 +35,12 @@ named branch. `$PY` is the repo venv's python. The venv has no pip module, so in
 
 | # | Dependency | Command | Check | Why it is needed |
 |---|---|---|---|---|
+| 0 | node image toolchain (CR-MPKRT-2) | choose an image matching Mirage's pinned toolchain: `nvidia/cuda:12.4.1-cudnn-devel-ubuntu20.04` (`docker/Dockerfile:16` of mirage-project @ `63af900`), i.e. CUDA 12.x and gcc 12–14 | `bash scripts/build-mirage-vendor.sh --check-env` prints `ENV OK: cuda 12.x, gcc 1[2-4].x` | measured mismatches: CUDA 13.x redefines `dim3` against Mirage's `vector_types.h`; gcc 16.2.1 makes CMake abort with `target_compile_features no known features for CXX compiler GNU 16.2.1`. Both are environment, not code |
 | 1 | flashinfer 0.7.2.post1 (MLA symbols; also brings tvm-ffi) | `uv pip install --python $PY flashinfer-python==0.7.2.post1` | `$PY -c "import flashinfer.mla as m; print(hasattr(m,'BatchMLAPagedAttentionWrapper'), hasattr(m,'MLAPlanMetadata'))"` prints `True True` | `deepinfer/platform.py:239` gates attention on it; the deepinfer row and `scripts/node-preflight.sh` check 1 |
-| 2 | z3-solver 4.16.0.0 | `uv pip install --python $PY z3-solver==4.16.0.0` | `$PY -c "import z3; print(z3.get_version_string())"` prints `4.16.0` | `import z3` in the copied runtime (`superinfer/mpk/runtime`); the pin is Mirage's `requirements.txt` @ 63af900 |
+| 2 | z3-solver 4.16.0.0 | `uv pip install --python $PY z3-solver==4.16.0.0` | `$PY -c "import z3; print(z3.get_version_string())"` prints `4.16.0` | `import z3` in the copied runtime (`superinfer/mpk/adapters/mirage/runtime`); the pin is Mirage's `requirements.txt` @ 63af900 |
 | 3 | Mirage Python deps | `uv pip install --python $PY "cuda-python<13" graphviz safetensors` (the core is built against CUDA 12.8; the venv's torch must be a CUDA 12.x build providing `libcudart.so.12`) | `$PY -c "import cuda.bindings.driver, graphviz, safetensors"` exits 0 | `from cuda.bindings import driver, nvrtc`, `import graphviz` in the copied runtime |
-| 4 | the four native artefacts | `git clone -b mpk https://github.com/mirage-project/mirage ~/projects/mirage-mpk` (it must contain `63af900`); if `nvcc --version` is not 12.x: `bash scripts/build-mirage-native.sh --fetch-cuda12 ~/.cache/superinfer/cuda-12.8` (58 s, 3.1 GB, sha256-checked); then `CUDA_HOME=<cuda 12.x> bash scripts/build-mirage-native.sh` (1:22 wall locally with the Rust libs cached; plus about 2 min of cargo on a fresh tree) | it prints the 4 artefacts in bytes: `libabstract_subexpr.so` 3124592, `libformal_verifier.so` 3394024, `deps/` 181439465 (2229 headers: cutlass f3fde58, json 8c391e0, z3 f9176fb), `core.cpython-312-x86_64-linux-gnu.so` 10716512 (CUDA 12.8); a second run says `unchanged` 4 times; `$PY -c "import superinfer.mpk.runtime._native.core, superinfer.mpk.runtime.persistent_kernel"` exits 0 | without them `_mirage_unavailable` returns a reason and `device=auto` serves the fake runtime. CUDA 13 fails on `dim3`; CUDA 12.8 nvcc needs gcc ≤ 14, and on glibc ≥ 2.41 it needs the 6-declaration `noexcept` patch that `--fetch-cuda12` applies |
-| 5 | native import | `$PY -c "from pathlib import Path; from superinfer.mpk.builders.bind import _mirage_unavailable as u; from superinfer.mpk.runtime import RUNTIME_ROOT as r; print(u(Path(r)))"` | prints `None` on the node | a non-None reason is the abort line of A |
+| 4 | the four native artefacts | `git clone -b mpk https://github.com/mirage-project/mirage ~/projects/mirage-mpk` (it must contain `63af900`); if `nvcc --version` is not 12.x: `bash scripts/build-mirage-native.sh --fetch-cuda12 ~/.cache/superinfer/cuda-12.8` (58 s, 3.1 GB, sha256-checked); then `CUDA_HOME=<cuda 12.x> bash scripts/build-mirage-native.sh` (1:22 wall locally with the Rust libs cached; plus about 2 min of cargo on a fresh tree) | it prints the 4 artefacts in bytes: `libabstract_subexpr.so` 3124592, `libformal_verifier.so` 3394024, `deps/` 181439465 (2229 headers: cutlass f3fde58, json 8c391e0, z3 f9176fb), `core.cpython-312-x86_64-linux-gnu.so` 10716512 (CUDA 12.8); a second run says `unchanged` 4 times; `$PY -c "import superinfer.mpk.adapters.mirage.runtime._native.core, superinfer.mpk.adapters.mirage.runtime.persistent_kernel"` exits 0 | without them `_mirage_unavailable` returns a reason and `device=auto` serves the fake runtime. CUDA 13 fails on `dim3`; CUDA 12.8 nvcc needs gcc ≤ 14, and on glibc ≥ 2.41 it needs the 6-declaration `noexcept` patch that `--fetch-cuda12` applies |
+| 5 | native import | `$PY -c "from pathlib import Path; from superinfer.mpk.adapters.mirage.bind import _mirage_unavailable as u; from superinfer.mpk.adapters.mirage.runtime import RUNTIME_ROOT as r; print(u(Path(r)))"` | prints `None` on the node | a non-None reason is the abort line of A |
 | 6 | checkpoint, R2 only and only after B passed | `$PY -c "from superinfer.mpk.builders.weights import open_checkpoint as o; i=o('$M'); print(len(i.shards), i.total_bytes)"` | prints `48 510286023000` | MPKWEIGHT's index of DeepSeek-V4.1-Flash-1017 @ `1bae0e10` (`docs/checkpoint-v41.md`) |
 | 8 | host compiler for nvcc 12.x | `export NVCC_CCBIN=g++-14` if `g++ --version` is newer than 14 | `$NVCC_CCBIN --version` reports ≤ 14 | nvcc 12.8 aborts with `host_config.h:143:2: error: #error -- unsupported GNU version! gcc versions later than 14 are not supported!` (measured on gcc 15) |
 | 7 | clean tree | `git status --porcelain \| wc -l` | prints `0` | `lab/run.py` exits 3 on a dirty tree; compare refuses a dirty row |
@@ -52,8 +53,8 @@ start B.
 ```bash
 bash scripts/node-preflight.sh $M                    # R2; on R1 the checkpoint row is expected to FAIL (no $M yet)
 nvidia-smi --query-gpu=index,name,compute_cap,memory.total --format=csv | tee $OUT/gpus.csv
-# native Mirage core, docs/mpk-v41-run.md §2 (≈ 15 min): clone mirage @ 63af900, build, copy into superinfer/mpk/runtime/_native
-$PY -c "from superinfer.mpk.builders.bind import _mirage_unavailable as u; from superinfer.mpk.runtime import RUNTIME_ROOT as r; from pathlib import Path; print(u(Path(r)) or 'mirage OK')" | tee $OUT/mirage.txt
+# native Mirage core, docs/mpk-v41-run.md §2 (≈ 15 min): clone mirage @ 63af900, build, copy into superinfer/mpk/adapters/mirage/runtime/_native
+$PY -c "from superinfer.mpk.adapters.mirage.bind import _mirage_unavailable as u; from superinfer.mpk.adapters.mirage.runtime import RUNTIME_ROOT as r; from pathlib import Path; print(u(Path(r)) or 'mirage OK')" | tee $OUT/mirage.txt
 git status --porcelain | tee $OUT/dirty.txt          # must be empty
 ```
 
@@ -63,14 +64,14 @@ git status --porcelain | tee $OUT/dirty.txt          # must be empty
   - `dirty.txt` has 0 lines;
   - `flashinfer.mla` and `sm90 device` are `OK` in the preflight. On R2, `checkpoint` is also `OK`.
 - Abort rule: any other GPU or compute capability; `mirage.txt` not `mirage OK` after 20 min; a dirty tree. Release
-  the node, because without the native core `device=auto` falls back to the fake runtime and nothing measured is MPK.
+  the node, because without the native core `device=auto` refuses to bind on a CUDA node and nothing can be measured.
 - Proof: `cat $OUT/gpus.csv $OUT/mirage.txt; wc -l < $OUT/dirty.txt`.
 
 ## B0 — before renting R1: the smoke's kernel, compiled offline (no GPU, 23 s, proven 2026-10-26)
 
 ```bash
 $PY -m superinfer.mpk.builders.weights --synthetic /tmp/syn4 --layers 4 --experts 8 --seed 0
-NVCC_CCBIN=g++-14 CUDA_HOME=<cuda 12.8> PATH=$CUDA_HOME/bin:$PATH $PY -m superinfer.mpk.builders.wire --compile-only /tmp/syn4 --target-cc 90 --num-sms 132 --tokens 8
+NVCC_CCBIN=g++-14 CUDA_HOME=<cuda 12.8> PATH=$CUDA_HOME/bin:$PATH $PY -m superinfer.mpk.adapters.mirage.wire --compile-only /tmp/syn4 --target-cc 90 --num-sms 132 --tokens 8
 ```
 
 - Pass rule: `COMPILE-ONLY PASS`, `test_rank0.cu: 411 lines`, and a `.so` of 821296 bytes. Measured on lead3 `f03d6ae`.
@@ -90,7 +91,7 @@ registered kernel names, launched through `bind_runtime(device="mirage")`, the s
 
 ```bash
 $PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn4 --layers 4 --experts 8 --seed 0     # ≈ 2 s, 6.21 GB plan, 4 MB on disk
-CUDA_VISIBLE_DEVICES=0 timeout 5m $PY -m superinfer.mpk.builders.wire --smoke $OUT/syn4 --tokens 8 2>&1 | tee $OUT/smoke.txt
+CUDA_VISIBLE_DEVICES=0 timeout 5m $PY -m superinfer.mpk.adapters.mirage.wire --smoke $OUT/syn4 --tokens 8 2>&1 | tee $OUT/smoke.txt
 grep -E '^SMOKE' $OUT/smoke.txt
 ```
 
@@ -169,12 +170,12 @@ lab/compare.py --rows deepinfer,mpk,ref lab/runs/deepinfer-<tag> lab/runs/mpk-<t
 ## Verdict
 
 - R1, the 1×H200 smoke, is approved:
-  - it runs from `mpk-wire@a02ae3e`;
+  - it runs from lead3 (`f740ee3`) with `bash scripts/run-v41-mpk.sh --smoke`;
   - it costs ≈ 2 GPU-min for B plus 15–20 min of one-card setup;
   - it is the only device step that can move anything forward today: native core build, nvcc of the megakernel, and
     5 kernel names launched against a reference.
-- R2, the 8×H200 full run, is not approved. Five blockers stand between B and any MPK serving number: 236 of 841 ops
-  have no SM90 task (`bind.py:175-177`), plus `weights.py:269`, `launch.py:161` and `bind.py:168`. With them in
+- R2, the 8×H200 full run, is not approved. Five blockers stand between B and any MPK serving number: 96 of 901 ops
+  (5 KV/indexer front-end glue kinds) have no SM90 task (`wire.py:63-80`, `UNWIRED_GLUE`; status at lead3 `68de3f6`), plus `weights.py:269`, `launch.py:161` and `bind.py:168`. With them in
   place, R2 would buy refusal lines, not numbers.
 
-RENTAL: GO for the smoke — R1 1xH200, ≈2 GPU-min, branch mpk-wire@a02ae3e; R2 8xH200 NO-GO — 236 of 841 plan ops (6 kinds) have no SM90 task, bind.py:175-177
+RENTAL: GO for the smoke — R1 1xH200, cap 5 min (≈2 GPU-min), lead3@68de3f6 or later, `bash scripts/run-v41-mpk.sh --smoke`; R2 8xH200 NO-GO — wire.resolve refuses the full plan at swa_kv_store#5 (96 of 901 ops in 5 front-end glue kinds have no SM90 task, wire.py:63-80 UNWIRED_GLUE), then weights.py:269, launch.py:161, bind.py:169

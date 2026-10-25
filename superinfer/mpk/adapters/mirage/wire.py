@@ -3,13 +3,13 @@
     resolve(plan) -> [(op, kernel, registrar)]       # CPU: every op to its registration function, or one-line refusal
     wire_plan(plan, weights, *, device) -> WiredKernel  # GPU-ONLY: buffers, PersistentKernel.<layer>, compile
     head_only(plan) -> GraphPlan                      # embedding + head: the one subplan every SM90 kernel covers
-    python -m superinfer.mpk.builders.wire --smoke DIR [--tokens 8]   # docs/mpk-v41-run.md "First smoke"
+    python -m superinfer.mpk.adapters.mirage.wire --smoke DIR [--tokens 8]   # docs/mpk-v41-run.md "First smoke"
 
 The interface is `REGISTRARS`: kernel name -> one function that registers one op through one `PersistentKernel`
 layer method. An op's kernel name is `op.kernel`, or, for a glue op the plan emits with `kernel=None`, the name in
 `GLUE_KERNELS`. `UNWIRED_GLUE` says, per remaining glue op, why no copied layer implements it on SM90.
 
-Kernel facts are from the copied runtime (`superinfer/mpk/runtime`, mirage 63af900); line numbers are
+Kernel facts are from the copied runtime (`superinfer/mpk/adapters/mirage/runtime`, mirage 63af900); line numbers are
 persistent_kernel.py unless named:
 * `moe_mul_sum_add_sm100` (moe_mul_sum_add_layer:2364) has no target_cc guard; its header
   tasks/blackwell/mul_sum_add_sm100.cuh is included by tasks/hopper/task_header.cuh:30 and is scalar CUDA computing
@@ -17,6 +17,14 @@ persistent_kernel.py unless named:
 * `argmax_partial_sm100` is the SM90 path: argmax_partial_layer:2629 registers it for target_cc 90 and 100, and
   tasks/hopper/task_header.cuh:26 includes tasks/blackwell/argmax_sm100.cuh (warp shuffles and a cutlass
   NamedBarrier, both SM90-legal). The generic `argmax_partial` is registered only below SM90.
+* The six V4.1 glue kinds (GLUE6, docs/glue6-summary.md) run SIMT tasks superinfer wrote, in tasks/hopper/v41_*.cuh,
+  registered natively by scripts/mirage-native-patches/0001-v41-sm90-glue-tasks.patch (graph.cc, task_register.cc,
+  runtime.cc; TaskType 165-170) and from Python by the `PersistentKernel.v41_*_layer` methods. They were checked
+  against the numpy references on an SM89 card (tests/mpk/test_glue6_device.py), not on an H200.
+  attend_split, attend_merge and attn_inverse_rope do not collapse into the registered paged_attention_hopper:
+  window and sink run only at cc 100 (persistent_kernel.py:1426) and V4.1 needs the sink; its kernel static_asserts
+  PAGE_SIZE % 64 == 0 (multitoken_paged_attention_hopper.cuh:80, :276), so a page-size-1 table cannot gather the
+  top-k rows; and it rotates Q/K forward only (:532, :552), with no conjugate rotation of the output.
 `--compile-only` (no GPU, sm_90a, 2026-10-26) showed the native codegen emitting `argmax_partial_sm100_kernel` in an
 SM90 build (test_rank0.cu line 199). `moe_mul_sum_add_sm100` has not been through codegen: the head-only subplan
 does not contain it.
@@ -38,28 +46,46 @@ from typing import Any
 PAGE_SIZE = 64
 BLOCK = (128, 1, 1)
 
-# Glue ops the plan emits with kernel=None that a copied layer does implement on SM90.
+# Glue ops the plan emits with kernel=None that a runtime task implements on SM90. Paths are under
+# superinfer/mpk/runtime/tasks/; the v41_* tasks are superinfer's (GLUE6), the others copied.
 GLUE_KERNELS: dict[str, str] = {
-    "moe_combine": "moe_mul_sum_add_sm100",
+    "moe_combine": "moe_mul_sum_add_sm100",  # blackwell/mul_sum_add_sm100.cuh:26, scalar, in the hopper header
+    "router_topk": "v41_router_topk_sm90",  # hopper/v41_router_topk_hopper.cuh:40
+    "attn_inverse_rope": "v41_inverse_rope_sm90",  # hopper/v41_inverse_rope_hopper.cuh:39
+    "attend_split": "v41_sparse_mla_split_sm90",  # hopper/v41_sparse_mla_hopper.cuh:40
+    "attend_merge": "v41_sparse_mla_merge_sm90",  # hopper/v41_sparse_mla_hopper.cuh:140
+    "index_logits": "v41_index_logits_sm90",  # hopper/v41_index_hopper.cuh:45
+    "index_topk": "v41_index_topk_sm90",  # hopper/v41_index_hopper.cuh:106
 }
 
-# Glue ops with kernel=None and no copied SM90 layer, with the candidate layer and why it does not fit. Each has a
-# CR-WIRE-<op name> entry in docs/CHANGE-REQUESTS.md naming the runtime edits that would make it wireable.
+# Glue ops with kernel=None and no SM90 task, with why: the KV and indexer front end glue6-kv planned (the window
+# store, the compressor, the index-K store, the index-query prep, the row gather). The plan has no dataflow gap
+# (`plan_gaps` is empty); these kinds are what keeps the full plan from wiring.
 UNWIRED_GLUE: dict[str, str] = {
-    "attend_split": "paged_attention_split_kv_layer registers paged_attention_split_kv_hopper on SM90 (:1523), which "
-                    "no tasks/hopper header implements, and it attends over the paged cache, not the top-k rows",
-    "attend_merge": "paged_attention_split_kv_merge_layer needs the split pass's LSE, which the plan's partial lacks, "
-                    "and its producer attend_split is unwired",
-    "attn_inverse_rope": "dflash_norm_rope_layer is RMSNorm + forward NeoX RoPE, not the conjugate RoPE, and has no "
-                         "SM90 TaskType (runtime_header.h has TASK_DFLASH_NORM_ROPE_SM100 only)",
-    "router_topk": "V4.1 scoring_func is sqrtsoftplus with noaux_tc; moe_topk_softmax/sigmoid_routing_layer score "
-                   "softmax/sigmoid and register sm100 tasks only",
-    "index_logits": "v41_sm90_index_logits_fp8 has no task header in the copied runtime (v41_attention.SM90_TASKS)",
-    "index_topk": "v41_sm90_index_topk_merge has no task header in the copied runtime (v41_attention.SM90_TASKS)",
+    "swa_kv_store": "no SM90 task does RMSNorm (kv_norm) + RoPE on the last qk_rope_head_dim lanes + E4M3 cast with "
+                    "a UE8M0 scale per 32 lanes + store into the sliding-window ring "
+                    "(deepinfer/model_executor/models/v4_modules/attn.py:424 _prepare_swa_kv, :455)",
+    "kv_compress": "no SM90 task does the compressor: C2 softmax-gated pooling of Gate|A over the state cache, "
+                   "RMSNorm (compressor.norm), RoPE + E4M3/UE8M0-32 store into the compressed cache "
+                   "(deepinfer/model_executor/models/v4_modules/compress.py:82 forward_pre_norm, :131 "
+                   "forward_store_kv_cache; layers/tilelang_ops/compress.py:74)",
+    "index_k_store": "no SM90 task does RMSNorm (indexer.k_norm) + RoPE + E4M3 cast with an fp32 per-token scale "
+                     "+ store into the index-K cache "
+                     "(deepinfer/model_executor/models/v4_modules/index_attn.py:221 store_index_kv)",
+    "index_q_prep": "no SM90 task does the index-query RoPE + E4M3 cast with an fp32 per-head scale folded into "
+                    "the head weights (deepinfer/model_executor/models/v4_modules/index_attn.py:252 _quantize_q, "
+                    ":56 non_mx_index_query)",
+    "kv_gather": "no SM90 task gathers the window records and the top-k compressed records, dequantized, into "
+                 "the split's rows; DeepInfer reads them inside decode_mla_mqa_sparse "
+                 "(deepinfer/model_executor/models/v4_modules/attn.py:663 key_cache / key_cache_extra)",
 }
+
+# V4.1 constants the wiring needs that the plan does not carry as dimensions.
+V41_ROPE_INTERLEAVED = True  # superinfer/kernels/fused/rope_cast.py: the SM90 inverse RoPE is interleaved
 
 # Plan weights whose rows are [gate | up] and feed a silu_mul: interleaved per silu task, as Qwen3Builder does.
 _GATE_UP = {"mlp.w13", "shared_experts.w13"}
+_PK_DTYPES = {"bf16": "bfloat16", "fp32": "float32", "int32": "int32", "int64": "int64"}
 
 
 class WiringError(RuntimeError):
@@ -80,6 +106,19 @@ _META_INPUTS = {"tokens"}  # the runtime's input_tokens meta tensor
 _DERIVED_INPUTS = {
     "q_a": "q_a_kv",  # the first q_lora_rank columns of q_a_kv (attn.py q_a_kv_swa_proj)
     "residual": "x",  # the residual stream as it stands
+    # v41_attention plans the top-k's input as per-page candidates; with page_size <= index_topk every token of a
+    # page is a candidate, so they are the logits index_logits writes as `out` (all pages x page_size of them)
+    "candidates": "out",
+}
+
+# Why an input has no producer, where the plan is known to lack one (anything else gets the bare refusal).
+_NO_PRODUCER = {
+    ("attend_split", "rows"): "the plan has no op that writes the KV cache, compresses it, or gathers the top-k + "
+                              "window rows (dequantized FP8 records) the split attends over",
+    ("index_logits", "q"): "the plan has no index-query projection (its own wq_b branch, RoPE, E4M3 cast)",
+    ("index_logits", "k"): "the plan has no op that projects, compresses or caches the index keys",
+    ("index_logits", "weights"): "the plan has no index head-weight projection (weights_proj, q scales folded in)",
+    ("index_logits", "k_scale"): "the plan has no index-key cache, so no per-token key scale",
 }
 
 
@@ -106,16 +145,75 @@ def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
         why = f": {UNWIRED_GLUE[op.name]}" if kernel is None and op.name in UNWIRED_GLUE else ""
         raise WiringError(f"MPK wiring: {_label(op)} kernel {kernel} has no registration function "
                           f"({len(unwired)} of {len(plan.ops)} plan ops unwired){why}")
-    produced: set[str] = set()
-    for op in plan.ops:
-        for key in op.inputs:
-            try:
-                _source(key, produced)
-            except KeyError:
-                raise WiringError(f"MPK wiring: {_label(op)} kernel {kernel_of(op)} input {key} has no producer "
-                                  "earlier in the plan") from None
-        produced |= set(op.outputs)
+    gaps = plan_gaps(plan)
+    if gaps:
+        op, why = gaps[0]
+        raise WiringError(f"MPK wiring: {_label(op)} kernel {kernel_of(op)}: {why} ({len(gaps)} plan ops with a gap)")
     return steps
+
+
+# -- what a glue task needs that the plan op does not give it -------------------------------------------------------
+# Each check returns None or one line naming the missing operand. A registrar raises the same line on the device;
+# `resolve` raises it on the CPU first, so a plan that would reach a different maths is refused before any upload.
+
+def _dataflow_gaps(plan: Any) -> dict[int, list[str]]:
+    """op index -> its inputs with no producer earlier in the plan, or resolving to a same-named tensor of another
+    size (a view keeps the element count, so a different size is a different tensor)."""
+    gaps: dict[int, list[str]] = {}
+    produced: dict[str, tuple[Any, tuple[int, ...]]] = {}  # name -> (latest producer, its shape)
+    for op in plan.ops:
+        for key, shape in op.inputs.items():
+            try:
+                source = _source(key, set(produced))
+            except KeyError:
+                why = _NO_PRODUCER.get((op.name, key))
+                gaps.setdefault(op.index, []).append(f"input {key} has no producer earlier in the plan"
+                                                     + (f": {why}" if why else ""))
+                continue
+            if source == key and key in produced and _numel(produced[key][1]) != _numel(shape):
+                src, have = produced[key]
+                why = _NO_PRODUCER.get((op.name, key))
+                gaps.setdefault(op.index, []).append(f"input {key} {tuple(shape)} resolves to {_label(src)}'s {key} "
+                                                     f"{tuple(have)}, a different tensor" + (f": {why}" if why else ""))
+        produced.update({key: (op, tuple(shape)) for key, shape in op.outputs.items()})
+    return gaps
+
+
+def _check_router(plan: Any, op: Any) -> str | None:
+    if "routed_scaling_factor" not in plan.derived:
+        return "plan.derived has no routed_scaling_factor (deepseek_v4_1.derive_dims carries dimensions only)"
+    return None
+
+
+def _check_merge(plan: Any, op: Any) -> str | None:
+    if "attn_sink" not in op.weights:
+        return "the plan op has no weight attn_sink; V4.1 attention has per-head sinks (attn.py runtime_attn_sink)"
+    return None
+
+
+def _check_index_logits(plan: Any, op: Any) -> str | None:
+    missing = [k for k in ("weights", "k_scale") if k not in op.inputs]
+    return "; ".join(f"the plan op has no input {k}: {_NO_PRODUCER[('index_logits', k)]}" for k in missing) or None
+
+
+_PLAN_CHECKS: dict[str, Callable[[Any, Any], str | None]] = {
+    "v41_router_topk_sm90": _check_router,
+    "v41_sparse_mla_merge_sm90": _check_merge,
+    "v41_index_logits_sm90": _check_index_logits,
+}
+
+
+def plan_gaps(plan: Any) -> list[tuple[Any, str]]:
+    """(op, one line) for every op whose inputs have no producer, or whose task needs an operand the plan does
+    not give it. An op with no gap here, and a registration function, wires."""
+    dataflow = _dataflow_gaps(plan)
+    gaps = []
+    for op in plan.ops:
+        check = _PLAN_CHECKS.get(kernel_of(op) or "")
+        reasons = dataflow.get(op.index, []) + [why for why in [check(plan, op) if check else None] if why]
+        if reasons:
+            gaps.append((op, "; ".join(reasons)))
+    return gaps
 
 
 def unwired_kinds(plan: Any) -> list[str]:
@@ -218,6 +316,66 @@ def _moe_combine(w: _Wiring, op: Any) -> None:
                                grid_dim=(_linear_tasks(out.dim(1)), 1, 1), block_dim=BLOCK)
 
 
+def _router_topk(w: _Wiring, op: Any) -> None:
+    why = _check_router(w.plan, op)
+    if why:
+        raise WiringError(f"MPK wiring: {_label(op)}: {why}")
+    w.pk.v41_router_topk_layer(input=w.input(op, "router_logits"), bias=w.weight(op, "gate.bias"),
+                               output=(w.output(op, "topk_weight", dtype="fp32"),
+                                       w.output(op, "routing_indices", dtype="int32"),
+                                       w.output(op, "moe_mask", dtype="int32")),
+                               grid_dim=(1, 1, 1), block_dim=BLOCK,
+                               routed_scaling_factor=w.plan.derived["routed_scaling_factor"][0])
+
+
+def _inverse_rope(w: _Wiring, op: Any) -> None:
+    (src,), (dst,) = op.inputs, op.outputs
+    heads = w.plan.derived["num_attention_heads"][0]
+    w.pk.v41_inverse_rope_layer(input=w.input(op, src), cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
+                                output=w.output(op, dst), grid_dim=(heads // 8 if heads % 8 == 0 else 1, 1, 1),
+                                block_dim=BLOCK, head_dim=w.plan.derived["head_dim"][0],
+                                rotary_dim=w.plan.derived["qk_rope_head_dim"][0], interleaved=V41_ROPE_INTERLEAVED)
+
+
+def _attend_split(w: _Wiring, op: Any) -> None:
+    partial = w.output(op, "partial", dtype="fp32")
+    splits, heads = op.outputs["partial"][1], op.outputs["partial"][2]
+    lse = w.side_buffer(op, "partial_lse", (1, splits, heads))
+    w.pk.v41_sparse_mla_split_layer(input=w.input(op, "q", view=True), rows=w.input(op, "rows"),
+                                    output=(partial, lse), grid_dim=(splits, 1, 1), block_dim=BLOCK,
+                                    softmax_scale=w.plan.derived["head_dim"][0] ** -0.5)
+
+
+def _attend_merge(w: _Wiring, op: Any) -> None:
+    why = _check_merge(w.plan, op)
+    if why:
+        raise WiringError(f"MPK wiring: {_label(op)}: {why}")
+    heads = op.inputs["partial"][2]
+    w.pk.v41_sparse_mla_merge_layer(input=(w.input(op, "partial"), w.env["partial_lse"]),
+                                    sink=w.weight(op, "attn_sink"), output=w.output(op, "attn_out"),
+                                    grid_dim=(heads // 8 if heads % 8 == 0 else 1, 1, 1), block_dim=BLOCK)
+
+
+def _index_logits(w: _Wiring, op: Any) -> None:
+    why = _check_index_logits(w.plan, op)
+    if why:
+        raise WiringError(f"MPK wiring: {_label(op)}: {why}")
+    k = w.input(op, "k")
+    pages, page_size = op.inputs["k"][0], op.inputs["k"][1]
+    out = w.output(op, "out", dims=(1, pages * page_size))  # every slot of every page; the top-k masks the tail
+    w.side_values[("index_valid", op.layer)] = op.outputs["out"][1]
+    w.pk.v41_index_logits_layer(input=w.input(op, "q"), weights=w.input(op, "weights"), k=k,
+                                k_scale=w.input(op, "k_scale"), output=out, grid_dim=(pages, 1, 1),
+                                block_dim=BLOCK)
+
+
+def _index_topk(w: _Wiring, op: Any) -> None:
+    logits = w.input(op, "candidates")
+    w.pk.v41_index_topk_layer(input=logits, output=w.output(op, "out", dtype="int32"),
+                              grid_dim=(op.inputs["candidates"][0], 1, 1), block_dim=BLOCK,
+                              num_valid=w.side_values.get(("index_valid", op.layer), op.inputs["candidates"][1]))
+
+
 def _argmax_partial(w: _Wiring, op: Any) -> None:
     value = w.output(op, "partial_value")
     index = w.output(op, "partial_index", integer=True)
@@ -241,6 +399,12 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "moe_silu_mul": _moe_silu_mul,
     "moe_w2_linear_sm90": _moe_w2,
     "moe_mul_sum_add_sm100": _moe_combine,
+    "v41_router_topk_sm90": _router_topk,
+    "v41_inverse_rope_sm90": _inverse_rope,
+    "v41_sparse_mla_split_sm90": _attend_split,
+    "v41_sparse_mla_merge_sm90": _attend_merge,
+    "v41_index_logits_sm90": _index_logits,
+    "v41_index_topk_sm90": _index_topk,
     "argmax_partial_sm100": _argmax_partial,
     "argmax_reduce": _argmax_reduce,
 }
@@ -255,6 +419,7 @@ class _Wiring:
                  meta: dict[str, Any]) -> None:
         self.pk, self.pkm, self.torch, self.plan, self.weights, self.meta = pk, pkm, torch, plan, weights, meta
         self.env: dict[str, Any] = {}
+        self.side_values: dict[tuple[str, Any], int] = {}  # scalars one registrar leaves for a later one
         self.q_lora_rank = plan.derived["q_lora_rank"][0]
 
     @staticmethod
@@ -262,7 +427,8 @@ class _Wiring:
         safe = "".join(c if c.isalnum() else "_" for c in key)
         return f"op{op.index}_{op.name}_{safe}"
 
-    def input(self, op: Any, key: str) -> Any:
+    def input(self, op: Any, key: str, *, view: bool = False) -> Any:
+        """The latest tensor named `key`; with `view`, reshaped to the op's input shape (same element count)."""
         try:
             source = _source(key, set(self.env))
         except KeyError:
@@ -271,11 +437,21 @@ class _Wiring:
             return self.pk.attach_input(torch_tensor=self.meta["input_tokens"], name="input_token")
         if key == "q_a":
             return self.pk.narrow(self.env["q_a_kv"], 1, 0, self.q_lora_rank)
+        if view:
+            return self.pk.view(self.env[source], list(op.inputs[key]))
         return self.env[source]
 
-    def output(self, op: Any, key: str, *, integer: bool = False) -> Any:
-        t = self.pk.new_tensor(dims=tuple(op.outputs[key]), dtype=self.pkm.int64 if integer else self.pkm.bfloat16,
+    def output(self, op: Any, key: str, *, integer: bool = False, dtype: str = "bf16",
+               dims: tuple[int, ...] | None = None) -> Any:
+        dtype = "int64" if integer else dtype
+        t = self.pk.new_tensor(dims=dims or tuple(op.outputs[key]), dtype=getattr(self.pkm, _PK_DTYPES[dtype]),
                                name=self._name(op, key), io_category="cuda_tensor")
+        self.env[key] = t
+        return t
+
+    def side_buffer(self, op: Any, key: str, dims: tuple[int, ...]) -> Any:
+        """An fp32 buffer a task writes beside its plan output, for a later task (the split pass's LSE)."""
+        t = self.pk.new_tensor(dims=dims, dtype=self.pkm.float32, name=self._name(op, key), io_category="cuda_tensor")
         self.env[key] = t
         return t
 
@@ -303,31 +479,13 @@ class _Wiring:
 
 
 def fuse_weights(plan: Any, pmap: Any, tensors: dict[str, Any]) -> dict[tuple[int, str], Any]:
-    """GPU-ONLY. (op index, weight key) -> one bf16 device tensor of the plan's shape, from the uploaded checkpoint
-    tensors. Many tensors feeding one weight concatenate along dim 0 in `pmap.entries` order; each source is freed
-    as soon as its weight is built."""
-    import torch
+    """GPU-ONLY here. `weights.fuse_weights` (shared with every adapter), refusing as `WiringError`."""
+    from superinfer.mpk.builders import weights
 
-    groups: dict[tuple[int, str], list[str]] = {}
-    for name, (index, key) in pmap.entries.items():
-        groups.setdefault((index, key), []).append(name)
-    out = {}
-    for (index, key), names in groups.items():
-        op = plan.ops[index]
-        shape = tuple(op.weights[key])
-        if op.repeat > 1:
-            shape = (op.repeat * shape[0], *shape[1:])
-        missing = [n for n in names if n not in tensors]
-        if missing:
-            raise WiringError(f"MPK wiring: {_label(op)} weight {key} misses checkpoint tensor {missing[0]}")
-        parts = [tensors.pop(n) for n in names]
-        # row-major sources with equal trailing dims: flat concatenation is concatenation along dim 0
-        fused = parts[0] if len(parts) == 1 else torch.cat([p.reshape(-1) for p in parts])
-        if fused.numel() != _numel(shape):
-            raise WiringError(f"MPK wiring: {_label(op)} weight {key} has {fused.numel()} elements, plan shape {shape}")
-        out[(index, key)] = fused.to(torch.bfloat16).reshape(shape).contiguous()
-        del parts, fused
-    return out
+    try:
+        return weights.fuse_weights(plan, pmap, tensors)
+    except weights.FusionError as exc:
+        raise WiringError(str(exc)) from exc
 
 
 def _numel(shape: tuple[int, ...]) -> int:
@@ -424,7 +582,7 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
 
     import torch
 
-    from superinfer.mpk.runtime._native.utils import get_configurations_from_gpu
+    from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
 
     index = torch.device(device).index or 0
     torch.cuda.set_device(index)
@@ -441,7 +599,7 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     """One offline PersistentKernel with every step registered; meta tensors on `device`."""
     import torch
 
-    from superinfer.mpk.runtime import persistent_kernel as pkm
+    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
 
     pages = -(-length // PAGE_SIZE)
     meta = _meta_tensors(torch, length, pages, device)
@@ -467,7 +625,7 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
     from superinfer.mpk.builders.bind import bind_runtime
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.weights import map_parameters, open_checkpoint
-    from superinfer.mpk.runtime._native.utils import get_configurations_from_gpu
+    from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
 
     index = open_checkpoint(root)
     cfg = index.config
@@ -536,9 +694,55 @@ class _Compiled(Exception):
     """nvcc returned 0: compile-only stops here, before PersistentKernel loads the launcher and calls init_func."""
 
 
-def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int) -> int:
+def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[str]:
+    """Register one task of each V4.1 glue kind at the config's shapes on CPU tensors, chained the way a layer chains
+    them: index logits -> top-k, split -> merge -> inverse RoPE, and the router. The full plan cannot carry them yet
+    (`plan_gaps`), so this is how `--compile-only --glue` puts them through codegen and nvcc."""
+    t = cfg.get("text_config", cfg)
+    heads, hd, rope = t["num_attention_heads"], t["head_dim"], t["qk_rope_head_dim"]
+    experts, topk = t["n_routed_experts"], t["num_experts_per_tok"]
+    ih, idim, itopk = t["index_n_heads"], t["index_head_dim"], t["index_topk"]
+    pages, splits, length = 18, 10, pk.max_seq_length
+
+    def new(name: str, dims: tuple[int, ...], dtype: str = "bf16") -> Any:
+        return pk.new_tensor(dims=dims, dtype=getattr(pkm, _PK_DTYPES[dtype]), name=f"glue_{name}",
+                             io_category="cuda_tensor")
+
+    def attach(name: str, shape: tuple[int, ...], dtype: Any) -> Any:
+        return pk.attach_input(torch_tensor=torch.zeros(shape, dtype=dtype), name=f"glue_{name}")
+
+    grid = (1, 1, 1)
+    pk.v41_router_topk_layer(input=new("router_logits", (1, experts)), bias=attach("bias", (experts,), torch.float32),
+                             output=(new("topk_weight", (1, topk), "fp32"), new("routing", (experts, 1), "int32"),
+                                     new("mask", (experts + 1,), "int32")),
+                             grid_dim=grid, block_dim=BLOCK, routed_scaling_factor=t["routed_scaling_factor"])
+    logits = new("index_logits", (1, pages * PAGE_SIZE))
+    pk.v41_index_logits_layer(input=attach("index_q", (1, ih, idim), torch.uint8),
+                              weights=attach("index_w", (1, ih), torch.float32),
+                              k=attach("index_k", (pages, PAGE_SIZE, idim), torch.uint8),
+                              k_scale=attach("index_k_scale", (pages, PAGE_SIZE), torch.float32), output=logits,
+                              grid_dim=(pages, 1, 1), block_dim=BLOCK)
+    pk.v41_index_topk_layer(input=logits, output=new("index_topk", (1, itopk), "int32"), grid_dim=grid,
+                            block_dim=BLOCK, num_valid=pages * PAGE_SIZE)
+    partial, lse = new("partial", (1, splits, heads, hd), "fp32"), new("lse", (1, splits, heads), "fp32")
+    pk.v41_sparse_mla_split_layer(input=new("q", (1, heads, hd)), rows=new("rows", (1, splits * 64, hd)),
+                                  output=(partial, lse), grid_dim=(splits, 1, 1), block_dim=BLOCK,
+                                  softmax_scale=hd ** -0.5)
+    attn = new("attn_out", (1, heads * hd))
+    pk.v41_sparse_mla_merge_layer(input=(partial, lse), sink=attach("sink", (heads,), torch.float32), output=attn,
+                                  grid_dim=(heads // 8, 1, 1), block_dim=BLOCK)
+    pk.v41_inverse_rope_layer(input=attn, cos=attach("cos", (length, rope // 2), torch.float32),
+                              sin=attach("sin", (length, rope // 2), torch.float32),
+                              output=new("attn_out_rope", (1, heads * hd)), grid_dim=(heads // 8, 1, 1),
+                              block_dim=BLOCK, head_dim=hd, rotary_dim=rope, interleaved=V41_ROPE_INTERLEAVED)
+    return sorted(set(GLUE_KERNELS.values()) - {"moe_mul_sum_add_sm100"})
+
+
+def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
+                 glue: bool = False) -> int:
     """No GPU. Wire the head-only subplan exactly as `smoke` does, on CPU tensors, and run PersistentKernel.compile
     up to and including nvcc: codegen of test_rank0.cu, the task graph json, the sm_90a build. Never launches.
+    `glue` adds one task of each V4.1 glue kind (`_glue_probe`) to the same kernel.
 
     Stubbed inside this function only, restored on return: torch.cuda.get_device_properties, the one device read
     in the runtime (persistent_kernel.py:536, and _native/utils.py get_configurations_from_gpu for the SM count),
@@ -553,8 +757,8 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     from superinfer.engine._safetensors import load_checkpoint
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.weights import map_parameters, open_checkpoint
-    from superinfer.mpk.runtime import persistent_kernel as pkm
-    from superinfer.mpk.runtime._native.utils import get_configurations_from_gpu
+    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
+    from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
 
     print("COMPILE-ONLY: offline, not a launch")
     props = types.SimpleNamespace(major=target_cc // 10, minor=target_cc % 10, multi_processor_count=num_sms,
@@ -592,6 +796,8 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
               f"{len(tensors)} tensors, workers/schedulers {configuration}, argmax tasks {tasks}")
         pk, _ = _register(head, steps, fuse_weights(head, pmap, tensors), length=len(prompt) + tokens,
                           device="cpu", configuration=configuration)
+        if glue:
+            print(f"COMPILE-ONLY glue tasks: {', '.join(_glue_probe(pk, pkm, torch, cfg))}")
         try:
             pk.compile(output_dir=str(output_dir))
         except _Compiled:
@@ -610,18 +816,25 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     print(f"COMPILE-ONLY {graph}: {graph.stat().st_size} bytes")
     for so in sos:
         print(f"COMPILE-ONLY {so}: {so.stat().st_size} bytes")
+    if glue:
+        code = cu.read_text()
+        for stem in ("router_topk", "index_logits", "index_topk", "sparse_mla_split", "sparse_mla_merge",
+                     "inverse_rope"):
+            print(f"COMPILE-ONLY {cu.name}: kernel::v41_{stem}_hopper_impl at line "
+                  f"{code[:code.index(f'kernel::v41_{stem}_hopper_impl')].count(chr(10)) + 1}")
     print("COMPILE-ONLY PASS" if sos else "COMPILE-ONLY FAIL: no .so")
     return 0 if sos else 1
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="python -m superinfer.mpk.builders.wire", description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(prog="python -m superinfer.mpk.adapters.mirage.wire", description=__doc__.splitlines()[0])
     p.add_argument("--smoke", type=Path, metavar="DIR", help="GPU-ONLY: first smoke on a synthetic checkpoint")
     p.add_argument("--tokens", type=int, default=8)
     p.add_argument("--prompt", default="0", help="comma-separated prompt ids")
     p.add_argument("--coverage", type=Path, metavar="CONFIG", help="CPU: wired/total ops of a config.json plan")
     p.add_argument("--compile-only", type=Path, metavar="DIR",
                    help="no GPU: wire the head-only smoke subplan and stop after nvcc; never launches")
+    p.add_argument("--glue", action="store_true", help="with --compile-only: add one task of each V4.1 glue kind")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
@@ -634,11 +847,20 @@ def main(argv: list[str] | None = None) -> int:
         for op in plan.ops:
             if REGISTRARS.get(kernel_of(op) or "") is None:
                 counts[op.name] = counts.get(op.name, 0) + 1
-        print(json.dumps({"ops": len(plan.ops), "wired": wired, "unwired": counts}))
+        gaps: dict[str, int] = {}
+        for op, _why in plan_gaps(plan):
+            gaps[op.name] = gaps.get(op.name, 0) + 1
+        try:
+            resolve(plan)
+            refused = None
+        except WiringError as exc:  # the dataflow or a plan gap: the first one, as bind_runtime would raise it
+            refused = str(exc)
+        print(json.dumps({"ops": len(plan.ops), "wired": wired, "unwired": counts, "plan_gaps": gaps,
+                          "refused": refused}))
         return 0
     if a.compile_only:
         return compile_only(a.compile_only, a.tokens, [int(t) for t in a.prompt.split(",")], target_cc=a.target_cc,
-                            num_sms=a.num_sms)
+                            num_sms=a.num_sms, glue=a.glue)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only or --coverage")

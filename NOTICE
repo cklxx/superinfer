@@ -11,7 +11,7 @@ The copied code is modified in place, including package imports, compiler paths,
 and explicit runtime configuration. The architecture and model subdirectories
 retain their relative layout so changes can be compared against the upstream pin.
 
-Copied files (upstream path -> path relative to superinfer/mpk/runtime/):
+Copied files (upstream path -> path relative to superinfer/mpk/adapters/mirage/runtime/):
   include/mirage/config.h -> include/mirage/config.h
   include/mirage/persistent_kernel/mpk_atoms.cuh -> include/mirage/persistent_kernel/mpk_atoms.cuh
   include/mirage/persistent_kernel/persistent_kernel.cuh -> include/mirage/persistent_kernel/persistent_kernel.cuh

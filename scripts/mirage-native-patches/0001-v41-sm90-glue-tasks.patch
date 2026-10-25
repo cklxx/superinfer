@@ -1,0 +1,301 @@
+diff --git i/include/mirage/kernel/task_register.h w/include/mirage/kernel/task_register.h
+index 3634e95..68be7a1 100644
+--- i/include/mirage/kernel/task_register.h
++++ w/include/mirage/kernel/task_register.h
+@@ -212,6 +212,19 @@ public:
+                                             std::vector<int> const &params);
+   int register_glm_moe_router_sm100_task(threadblock::Graph const &bgraph,
+                                          std::vector<int> const &params);
++  // DeepSeek-V4.1 SM90 glue tasks (superinfer)
++  int register_v41_router_topk_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_inverse_rope_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_sparse_mla_split_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_sparse_mla_merge_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_index_logits_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_index_topk_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
+   // the static megakernel task types (include/mirage/static_megakernel/); run
+   // only in the generated static layer
+   int register_gemm_tile_sm100_task(threadblock::Graph const &bgraph,
+diff --git i/include/mirage/persistent_kernel/runtime_header.h w/include/mirage/persistent_kernel/runtime_header.h
+index 4c4b9e0..d002276 100644
+--- i/include/mirage/persistent_kernel/runtime_header.h
++++ w/include/mirage/persistent_kernel/runtime_header.h
+@@ -125,6 +125,13 @@ enum TaskType {
+   TASK_MOE_W2_LINEAR_SM90 = 162,
+   TASK_SPLITK_LINEAR_SWAPAB_HOPPER = 163,
+   TASK_PAGED_ATTENTION_SPLIT_KV_HOPPER = 164,
++  // DeepSeek-V4.1 glue (superinfer tasks/hopper/v41_*.cuh)
++  TASK_V41_ROUTER_TOPK_SM90 = 165,
++  TASK_V41_INVERSE_ROPE_SM90 = 166,
++  TASK_V41_SPARSE_MLA_SPLIT_SM90 = 167,
++  TASK_V41_SPARSE_MLA_MERGE_SM90 = 168,
++  TASK_V41_INDEX_LOGITS_SM90 = 169,
++  TASK_V41_INDEX_TOPK_SM90 = 170,
+   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
+   // SM100 Tasks
+   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task
+diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
+index f78801b..09218de 100644
+--- i/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -831,6 +831,30 @@ void Graph::register_task_for_op(KNOperator const *op,
+         customized->bgraph, params);
+     task_config[op] =
+         std::make_tuple(2, 1, TASK_PROB_SCATTER_SM100, variant_id);
++  } else if (name == "v41_router_topk_sm90") {
++    int variant_id =
++        task_register->register_v41_router_topk_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(2, 3, TASK_V41_ROUTER_TOPK_SM90, variant_id);
++  } else if (name == "v41_inverse_rope_sm90") {
++    int variant_id =
++        task_register->register_v41_inverse_rope_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(3, 1, TASK_V41_INVERSE_ROPE_SM90, variant_id);
++  } else if (name == "v41_sparse_mla_split_sm90") {
++    int variant_id =
++        task_register->register_v41_sparse_mla_split_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(2, 2, TASK_V41_SPARSE_MLA_SPLIT_SM90, variant_id);
++  } else if (name == "v41_sparse_mla_merge_sm90") {
++    int variant_id =
++        task_register->register_v41_sparse_mla_merge_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple((params.size() > 0 && params[0] ? 3 : 2), 1, TASK_V41_SPARSE_MLA_MERGE_SM90, variant_id);
++  } else if (name == "v41_index_logits_sm90") {
++    int variant_id =
++        task_register->register_v41_index_logits_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(4, 1, TASK_V41_INDEX_LOGITS_SM90, variant_id);
++  } else if (name == "v41_index_topk_sm90") {
++    int variant_id =
++        task_register->register_v41_index_topk_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(1, 1, TASK_V41_INDEX_TOPK_SM90, variant_id);
+   } else if (name == "moe_mul_sum_add_sm100") {
+     int variant_id = task_register->register_moe_mul_sum_add_sm100_task(
+         customized->bgraph, params);
+diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
+index b40d5e9..ec903f2 100644
+--- i/src/kernel/runtime.cc
++++ w/src/kernel/runtime.cc
+@@ -1876,6 +1876,13 @@ TaskGraphResult print_task_graph(
+       "TASK_PAGED_ATTENTION_SPLIT_KV_MERGE_SM100";
+   task_type_to_name[TASK_PAGED_ATTENTION_SPLIT_KV_HOPPER] =
+       "TASK_PAGED_ATTENTION_SPLIT_KV_HOPPER";
++  // DeepSeek-V4.1 SM90 glue tasks (superinfer)
++  task_type_to_name[TASK_V41_ROUTER_TOPK_SM90] = "TASK_V41_ROUTER_TOPK_SM90";
++  task_type_to_name[TASK_V41_INVERSE_ROPE_SM90] = "TASK_V41_INVERSE_ROPE_SM90";
++  task_type_to_name[TASK_V41_SPARSE_MLA_SPLIT_SM90] = "TASK_V41_SPARSE_MLA_SPLIT_SM90";
++  task_type_to_name[TASK_V41_SPARSE_MLA_MERGE_SM90] = "TASK_V41_SPARSE_MLA_MERGE_SM90";
++  task_type_to_name[TASK_V41_INDEX_LOGITS_SM90] = "TASK_V41_INDEX_LOGITS_SM90";
++  task_type_to_name[TASK_V41_INDEX_TOPK_SM90] = "TASK_V41_INDEX_TOPK_SM90";
+   // Multi-gpu tasks
+   task_type_to_name[TASK_NVSHMEM_ALLGATHER_STRIDED_PUT] =
+       "TASK_NVSHMEM_ALLGATHER_STRIDED_PUT";
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index e90e1a2..6e4a047 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -5665,5 +5665,201 @@ int TaskRegister::register_residual_add_sm100_task(
+       this, TASK_RESIDUAL_ADD_SM100, "residual_add", bgraph, params, 3, 1);
+ }
+ 
++
++// ---- DeepSeek-V4.1 SM90 glue tasks (superinfer tasks/hopper/v41_*.cuh) -----
++// Every tensor is row-major. A task's pointers are already offset by the
++// runtime along its input maps; full-tensor strides come from dtensor, the
++// task's share from output_tensors[0].
++
++static int v41_dim(tb::TBInputOp const *op, int d) {
++  return op->dtensor.dim[d];
++}
++static int v41_share(tb::TBInputOp const *op, int d) {
++  return op->output_tensors[0].dim[d];
++}
++
++int TaskRegister::register_v41_router_topk_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [routed_scaling_factor bits]. inputs: logits [rows, STRIDE] bf16,
++  // correction bias [E] fp32. outputs: weights [rows, K] fp32, routing indices
++  // [E, rows] int32, active experts [E + 1] int32. grid (1, 1, 1).
++  assert(params.size() == 1);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 2, 3, input_ops, output_ops);
++  assert(input_ops[0]->dtensor.num_dims == 2);
++  assert(input_ops[1]->dtensor.num_dims == 1);
++  assert(input_ops[1]->dtensor.data_type == type::DT_FLOAT32);
++  assert(output_ops[0]->dtensor.data_type == type::DT_FLOAT32);
++  assert(output_ops[1]->dtensor.data_type == type::DT_INT32);
++  assert(output_ops[2]->dtensor.data_type == type::DT_INT32);
++  int rows = v41_dim(input_ops[0], 0), stride = v41_dim(input_ops[0], 1);
++  int experts = v41_dim(input_ops[1], 0), topk = v41_dim(output_ops[0], 1);
++  assert(stride >= experts && topk >= 1 && topk <= experts);
++  assert(v41_dim(output_ops[0], 0) == rows);
++  assert(v41_dim(output_ops[1], 0) == experts &&
++         v41_dim(output_ops[1], 1) == rows);
++  assert(v41_dim(output_ops[2], 0) == experts + 1);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_router_topk_hopper_impl<bfloat16, $, $, $>(",
++         experts,
++         topk,
++         stride);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    task_desc->output_ptrs[1],");
++  code.e("    task_desc->output_ptrs[2],");
++  code.e("    $,", rows);
++  code.e("    __int_as_float($));", params[0]); // the exact fp32 bits
++  return register_task_variant(TASK_V41_ROUTER_TOPK_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_inverse_rope_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [head_dim, rotary_dim, page_size, interleaved, kv_group]. inputs:
++  // x [rows, heads * head_dim] bf16, cos, sin [max_pos, rotary_dim / 2] (fp32
++  // or bf16). output: [rows, heads * head_dim] bf16. grid.x splits the heads.
++  assert(params.size() == 5);
++  int head_dim = params[0], rotary_dim = params[1], page_size = params[2];
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 3, 1, input_ops, output_ops);
++  assert(input_ops[0]->dtensor.num_dims == 2);
++  assert(input_ops[1]->dtensor.num_dims == 2);
++  assert(v41_dim(input_ops[1], 1) == rotary_dim / 2);
++  assert(input_ops[1]->dtensor.data_type == input_ops[2]->dtensor.data_type);
++  int share = v41_share(output_ops[0], 1);
++  assert(share % head_dim == 0);
++  bool fp32_tables = input_ops[1]->dtensor.data_type == type::DT_FLOAT32;
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_inverse_rope_hopper_impl<bfloat16, $, $, $, $, $, $, "
++         "$>(",
++         fp32_tables ? "float" : "bfloat16",
++         share / head_dim,
++         head_dim,
++         rotary_dim,
++         v41_dim(input_ops[0], 1),
++         page_size,
++         params[3] ? "true" : "false");
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->input_ptrs[2],");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    runtime_config.qo_indptr_buffer,");
++  code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[4]);
++  code.e("    runtime_config.paged_kv_last_page_len_buffer[$]);", params[4]);
++  return register_task_variant(TASK_V41_INVERSE_ROPE_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_sparse_mla_split_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [softmax_scale bits]. inputs: q [1, H, D] bf16, rows [1, W, D]
++  // bf16. outputs: partial [1, S, H, D] fp32, lse [1, S, H] fp32.
++  // grid (S, 1, 1) splits rows, partial and lse along dim 1.
++  assert(params.size() == 1);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 2, 2, input_ops, output_ops);
++  assert(input_ops[0]->dtensor.num_dims == 3 && v41_dim(input_ops[0], 0) == 1);
++  assert(input_ops[1]->dtensor.num_dims == 3);
++  int heads = v41_dim(input_ops[0], 1), head_dim = v41_dim(input_ops[0], 2);
++  assert(v41_dim(input_ops[1], 2) == head_dim);
++  assert(v41_share(output_ops[0], 1) == 1 && v41_share(output_ops[1], 1) == 1);
++  assert(output_ops[0]->dtensor.data_type == type::DT_FLOAT32);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_sparse_mla_split_hopper_impl<bfloat16, $, $, $>(",
++         heads,
++         head_dim,
++         v41_share(input_ops[1], 1));
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    task_desc->output_ptrs[1],");
++  code.e("    __int_as_float($));", params[0]); // the exact fp32 bits
++  return register_task_variant(TASK_V41_SPARSE_MLA_SPLIT_SM90,
++                               code.to_string());
++}
++
++int TaskRegister::register_v41_sparse_mla_merge_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [has_sink]. inputs: partial [1, S, H, D] fp32, lse [1, S, H] fp32,
++  // (sink [H] fp32). output: [1, H * D] bf16. grid.x splits the heads.
++  assert(params.size() == 1);
++  int num_inputs = params[0] ? 3 : 2;
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, num_inputs, 1, input_ops, output_ops);
++  assert(input_ops[0]->dtensor.num_dims == 4 && v41_dim(input_ops[0], 0) == 1);
++  int splits = v41_dim(input_ops[0], 1), heads = v41_dim(input_ops[0], 2);
++  int head_dim = v41_dim(input_ops[0], 3);
++  assert(v41_dim(input_ops[1], 1) == splits && v41_dim(input_ops[1], 2) == heads);
++  int share = v41_share(input_ops[0], 2);
++  assert(v41_share(output_ops[0], 1) == share * head_dim);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_sparse_mla_merge_hopper_impl<bfloat16, $, $, $, $, $>(",
++         splits,
++         share,
++         head_dim,
++         heads * head_dim,
++         heads);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    $,", params[0] ? "task_desc->input_ptrs[2]" : "nullptr");
++  code.e("    task_desc->output_ptrs[0]);");
++  return register_task_variant(TASK_V41_SPARSE_MLA_MERGE_SM90,
++                               code.to_string());
++}
++
++int TaskRegister::register_v41_index_logits_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: []. inputs: q [1, IH, ID] uint8 (E4M3), w [1, IH] fp32, k [P, PS,
++  // ID] uint8 (E4M3), k_scale [P, PS] fp32. output: logits [1, P * PS] bf16.
++  // grid (P, 1, 1) splits k, k_scale (dim 0) and the logits (dim 1).
++  assert(params.size() == 0);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 4, 1, input_ops, output_ops);
++  assert(input_ops[0]->dtensor.num_dims == 3 && v41_dim(input_ops[0], 0) == 1);
++  assert(input_ops[2]->dtensor.num_dims == 3);
++  int heads = v41_dim(input_ops[0], 1), head_dim = v41_dim(input_ops[0], 2);
++  int page_size = v41_dim(input_ops[2], 1);
++  assert(v41_dim(input_ops[2], 2) == head_dim);
++  assert(v41_share(input_ops[2], 0) == 1);
++  assert(v41_share(output_ops[0], 1) == page_size);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_index_logits_hopper_impl<bfloat16, $, $, $>(",
++         heads,
++         head_dim,
++         page_size);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->input_ptrs[2],");
++  code.e("    task_desc->input_ptrs[3],");
++  code.e("    task_desc->output_ptrs[0]);");
++  return register_task_variant(TASK_V41_INDEX_LOGITS_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_index_topk_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [num_valid]. input: logits [B, N] bf16. output: positions [B, K]
++  // int32. grid (B, 1, 1).
++  assert(params.size() == 1);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 1, 1, input_ops, output_ops);
++  int n = v41_dim(input_ops[0], 1), topk = v41_dim(output_ops[0], 1);
++  assert(params[0] >= 0 && params[0] <= n);
++  assert(output_ops[0]->dtensor.data_type == type::DT_INT32);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_index_topk_hopper_impl<bfloat16, $, $, $>(",
++         n,
++         topk,
++         params[0]);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->output_ptrs[0]);");
++  return register_task_variant(TASK_V41_INDEX_TOPK_SM90, code.to_string());
++}
++
+ } // namespace runtime
+ } // namespace mirage

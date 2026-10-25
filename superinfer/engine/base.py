@@ -3,7 +3,7 @@
 Implementations:
     superinfer.engine.stub.StubEngine                 deterministic, no hardware (tests, CI)
     superinfer.engine.deepinfer_adapter.DeepInferEngine  DeepInfer `LLMEngine` per DP rank
-    superinfer.engine.mpk.MPKEngine                   Mirage persistent-kernel decode (preliminary)
+    superinfer.engine.mpk.MPKEngine                   MPK persistent-kernel decode    (preliminary)
     superinfer.router.engine.RouterEngine             forwards to other instances (DP replicas, PD pairs)
 """
 
