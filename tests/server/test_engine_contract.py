@@ -176,7 +176,7 @@ def test_engine_startup_refusals_are_visible(monkeypatch, tmp_path):
         mpk = MPKEngine(MPKEngineConfig(str(tmp_path), "unsupported", "deepseek_v4_1", 16))
         with pytest.raises(RuntimeError, match="not ready"):
             await anext(mpk.generate(request("before-ready")))
-        with pytest.raises(RuntimeError, match="verified Mirage MPK model adapter"):
+        with pytest.raises(RuntimeError, match="checkpoint missing"):  # the runtime binds; the checkpoint is absent
             await mpk.start()
         assert mpk.health().status == HealthStatus.FAILED
         with pytest.raises(RuntimeError, match="cannot restart"):

@@ -45,3 +45,26 @@ def write_checkpoint(root: Path, *, skip: tuple[str, ...] = ()) -> Path:
 
 def payload_bytes() -> int:
     return sum(len(payload) for tensors in SHARDS.values() for _, _, payload in tensors.values())
+
+
+WEIGHTS_MODULE = "superinfer.mpk.builders.weights"
+
+
+def stub_weights(monkeypatch) -> None:
+    """Stand in for MPKWEIGHT's weights.py (I-2 names) until it merges: every index tensor maps, no op unmapped."""
+    import sys
+    import types
+
+    module = types.ModuleType(WEIGHTS_MODULE)
+
+    def open_checkpoint(path):
+        weight_map = json.loads((Path(path) / "model.safetensors.index.json").read_text())["weight_map"]
+        return types.SimpleNamespace(shards=sorted(set(weight_map.values())), tensors=sorted(weight_map))
+
+    def map_parameters(index, plan):
+        return types.SimpleNamespace(entries={name: (0, name) for name in index.tensors}, unmapped_ops=[],
+                                     unused_tensors=[])
+
+    module.open_checkpoint = open_checkpoint
+    module.map_parameters = map_parameters
+    monkeypatch.setitem(sys.modules, WEIGHTS_MODULE, module)

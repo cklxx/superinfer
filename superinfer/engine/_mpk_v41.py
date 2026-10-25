@@ -1,11 +1,12 @@
 """DeepSeek-V4.1 device backend for MPK: the V41BUILD graph, bound to a runtime, fed by one loader.
 
-The builder lives at `superinfer/mpk/builders/deepseek_v4_1.py` (worker V41BUILD).
-Serving needs two names from it: `build_v41_graph` (the GraphPlan) and `bind_runtime`
-(the device runner for that plan, CR-V41SERVE-1). Either one missing is a one-line
-_MPKUnavailable; nothing falls back. The runner interface this module calls:
+The builder lives at `superinfer/mpk/builders/deepseek_v4_1.py` (worker V41BUILD) and supplies
+`build_v41_graph` (the GraphPlan). `bind_runtime` comes from `superinfer/mpk/builders/bind.py`
+(I-1 in docs/mpk-v41-run.md §10): MirageRuntime on a CUDA device, FakeRuntime otherwise. The
+checkpoint is mapped onto the plan by `superinfer/mpk/builders/weights.py` (I-2). A missing
+builder is a one-line _MPKUnavailable; nothing falls back. The runner interface this module calls:
 
-    runner = bind_runtime(plan, device=int, max_batch_size=int, max_model_len=int)
+    runner = bind_runtime(plan, device=int, max_batch_size=int, max_model_len=int, weights=pmap)
     runner.load_weight(name, dtype, shape, data: memoryview) -> None   # the one copy, to the device
     runner.prefill(slot, input_ids) -> logits row                        # [vocab]
     runner.decode(slots, token_ids, positions) -> logits rows            # aligned with slots
@@ -35,6 +36,7 @@ from superinfer.observability import emit
 BUILDER_MODULE = "superinfer.mpk.builders.deepseek_v4_1"
 _REPO = Path(__file__).resolve().parents[2]
 _BUILDER_FILE = "superinfer/mpk/builders/deepseek_v4_1.py"
+_WEIGHTS_FILE = "superinfer/mpk/builders/weights.py"
 
 _T = TypeVar("_T")
 
@@ -52,13 +54,16 @@ def require_builder() -> ModuleType:
             f"MPK V4.1: V41BUILD builder absent ({_BUILDER_FILE} not importable); no verified "
             "Mirage MPK model adapter for deepseek_v4_1, refusing to fall back"
         ) from None
-    for name in ("build_v41_graph", "bind_runtime"):
-        if not callable(getattr(builder, name, None)):
-            raise _MPKUnavailable(
-                f"MPK V4.1: V41BUILD builder has no {name}() ({_BUILDER_FILE}); "
-                "no runtime executes its GraphPlan yet (CR-V41SERVE-1)"
-            )
+    if not callable(getattr(builder, "build_v41_graph", None)):
+        raise _MPKUnavailable(f"MPK V4.1: V41BUILD builder has no build_v41_graph() ({_BUILDER_FILE})")
     return builder
+
+
+def require_bind() -> Callable[..., Any]:
+    """`bind_runtime` from superinfer.mpk.builders.bind, looked up at call time."""
+    from superinfer.mpk.builders import bind
+
+    return bind.bind_runtime
 
 
 class V41Backend:
@@ -88,21 +93,44 @@ class V41Backend:
         builder = require_builder()
         hf_config = json.loads((root / "config.json").read_text())
 
+        bind_runtime = require_bind()
+
         def build() -> LoadReport:
+            try:
+                from superinfer.mpk.builders import weights  # MPKWEIGHT (I-2)
+            except ImportError as exc:
+                raise _MPKUnavailable(f"MPK V4.1: checkpoint mapper absent ({_WEIGHTS_FILE} not importable: "
+                                      f"{exc}); refusing to bind an unmapped plan") from None
+
             plan = builder.build_v41_graph(
                 hf_config, batch=self._config.max_batch_size, seq_len=self._config.max_model_len,
                 max_new=self._config.max_model_len, device="cuda",
             )
-            self._runner = builder.bind_runtime(
-                plan, device=self._config.device, max_batch_size=self._config.max_batch_size,
-                max_model_len=self._config.max_model_len,
-            )
+            pmap = weights.map_parameters(weights.open_checkpoint(root), plan)
+            if pmap.unmapped_ops:
+                raise _MPKUnavailable(f"MPK V4.1: {len(pmap.unmapped_ops)} plan ops have no checkpoint tensor "
+                                      f"(first: {', '.join(pmap.unmapped_ops[:3])})")
+            try:
+                self._runner = bind_runtime(
+                    plan, device=self._config.device, max_batch_size=self._config.max_batch_size,
+                    max_model_len=self._config.max_model_len, weights=pmap,
+                )
+            except (NotImplementedError, RuntimeError) as exc:  # Mirage present but cannot run this plan
+                raise _MPKUnavailable(f"MPK V4.1: {exc}") from exc
+            metrics = self._runner.metrics()
+            emit("mpk_runtime_bound", runtime=metrics["runtime"], device=metrics["device"],
+                 plan_ops=metrics["plan_ops"], plan_param_bytes=plan.param_bytes,
+                 kernels={row["op"]: row["kernel"] for row in metrics["kernels"]})
             return load_checkpoint(root, self._runner.load_weight)
 
         self.load_report = await self._device(build)
         report = self.load_report
         emit("mpk_weights_loaded", shards=report.shards, tensors=report.tensors,
              bytes_read=report.bytes_read, seconds=round(report.seconds, 3))
+
+    def metrics(self) -> dict[str, Any] | None:
+        """The bound runtime's metrics (I-3), None before start."""
+        return None if self._runner is None else self._runner.metrics()
 
     async def shutdown(self) -> None:
         runner, self._runner = self._runner, None
