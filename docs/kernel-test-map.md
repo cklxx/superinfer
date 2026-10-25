@@ -148,3 +148,10 @@ composed kernel, or a kernel the toml no longer lists.
 | `tests/server/kernels/numerics/test_mhc.py` | `test_mhc_post` | post stage of `deepseek_v4_1/mhc/tile_kernels.mhc` |
 | `tests/server/kernels/numerics/test_glue_cache.py` | `test_glue_cache_round_trip` | TileLang `store_kv_cache` then `load_paged_kv_cache` round trips (OT-CACHE); not a kernels.toml option |
 | `tests/server/kernels/numerics/test_glue_cache.py` | `test_glue_cache_load_segments` | TileLang `load_paged_kv_cache` segment reads (OT-CACHE); not a kernels.toml option |
+| `tests/server/kernels/numerics/test_glue_sample.py` | `test_glue_sample_engram_hash` | engram hash, exact (OT-SAMPLE); not a kernels.toml option |
+| `tests/server/kernels/numerics/test_glue_sample.py` | `test_glue_sample_engram_fused_weight` | engram fused weight (OT-SAMPLE); not a kernels.toml option |
+| `tests/server/kernels/numerics/test_glue_sample.py` | `test_glue_sample_engram_gate` | engram gate forward (OT-SAMPLE); not a kernels.toml option |
+| `tests/server/kernels/numerics/test_glue_sample.py` | `test_glue_sample_greedy` | greedy sampling, exact (OT-SAMPLE); not a kernels.toml option |
+| `tests/server/kernels/numerics/test_glue_sample.py` | `test_glue_sample_top_k_top_p_mask` | top-k/top-p masking, exact set equality (OT-SAMPLE); not a kernels.toml option |
+| `tests/server/kernels/numerics/test_glue_sample.py` | `test_glue_sample_random_distribution` | random sampling distribution (statistical) (OT-SAMPLE); not a kernels.toml option |
+| `tests/server/kernels/numerics/test_glue_sample.py` | `test_glue_sample_argmax_zero_residual` | argmax with zero residual, exact (OT-SAMPLE); not a kernels.toml option |
