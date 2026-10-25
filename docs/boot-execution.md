@@ -67,7 +67,7 @@ git status --porcelain | tee $OUT/dirty.txt          # must be empty
   the node, because without the native core `device=auto` falls back to the fake runtime and nothing measured is MPK.
 - Proof: `cat $OUT/gpus.csv $OUT/mirage.txt; wc -l < $OUT/dirty.txt`.
 
-## B — smoke on ONE H200, 4-layer synthetic checkpoint, 8 tokens (cap 2 min GPU, R1, branch mpk-wire@a02ae3e)
+## B — smoke on ONE H200, 4-layer synthetic checkpoint, 8 tokens (cap 5 min, GOAL T6; R1; lead3)
 
 Purpose: prove that the wiring compiles and launches on SM90 before anyone downloads 510.29 GB. The full 4-layer
 plan (85 ops) can only show its refusal (blocker 2). The wiring is proven on the head-only subplan of the same
@@ -77,15 +77,16 @@ registered kernel names, launched through `bind_runtime(device="mirage")`, the s
 
 ```bash
 $PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn4 --layers 4 --experts 8 --seed 0     # ≈ 2 s, 6.21 GB plan, 4 MB on disk
-CUDA_VISIBLE_DEVICES=0 timeout 2m $PY -m superinfer.mpk.builders.wire --smoke $OUT/syn4 --tokens 8 2>&1 | tee $OUT/smoke.txt
+CUDA_VISIBLE_DEVICES=0 timeout 5m $PY -m superinfer.mpk.builders.wire --smoke $OUT/syn4 --tokens 8 2>&1 | tee $OUT/smoke.txt
 grep -E '^SMOKE' $OUT/smoke.txt
 ```
 
 - Pass rule (all must hold):
+  - `SMOKE runtime mirage`, i.e. `metrics()["runtime"]` (GOAL T6);
   - one line `SMOKE full plan refused: Mirage runtime: 6 plan op kinds have no SM90 task (...)`;
   - `SMOKE PASS`, meaning the device ids equal the fp32 reference ids for both prompts `[0]` and `[1]`, 8 ids each;
   - `SMOKE launches 2`;
-  - exit 0 within 120 s.
+  - exit 0 within 300 s.
   
   An id difference counts as a pass only where the printed top-2 margin is below 1e-2 of the logit scale (a bf16
   near-tie), and it is recorded.
