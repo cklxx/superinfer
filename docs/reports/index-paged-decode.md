@@ -169,8 +169,8 @@ publishes them: valid blocks ascending, then -1. All shapes use 32 heads (V4.1) 
 | dense bs8 L=64K p128 | 524288 | 121.9 | 122.9 | 568 | 3183.6 | 3186.7 | 26.1x |
 | dense bs4 L=256K p64 h64 | 1048576 | 242.7 | 244.7 | 570 | 7617.5 | 7622.7 | 31.4x |
 
-The card's DRAM peak is ~672 GB/s. The large shapes run at 544–575 GB/s, 81–86% of it. The
-1110 GB/s row is L2-resident: a 17 MB working set fits the 48 MB L2 across replays. Read that row
+The card's DRAM peak is ~672 GB/s. The large shapes run at 544–570 GB/s, 81–85% of it. The
+1069 GB/s row (marked *) is L2-resident: a 17 MB working set fits the 48 MB L2 across replays. Read that row
 as cache bandwidth, not HBM.
 
 **Where Triton loses:** against the torch reference, on none of the 9 shapes; the smallest
