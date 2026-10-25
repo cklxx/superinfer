@@ -194,3 +194,26 @@ The branches were deleted to keep one branch alive; the guard they carried is no
     after `triton_candidate_mqa_logits` with `probe = "deep_gemm.fp8_fp4_mqa_logits"`, `when = { index_dtype = ["fp8"] }`,
     and `index_attn.py:396-408` gains its dispatch branch (today it knows only the torch and triton names). No
     change until measured; the command is in docs/kernel-matrix-v41.md.
+* **FIXSERVE (black-box serving tests; docs/brief-fixserve.md):** no production code changed. Two requests:
+  - CR-FIXSERVE-1, product, "MPK load refuses unused checkpoint tensors": `superinfer/mpk/builders/bind.py:76-77`
+    (`BoundRuntime.load_weight`) raises `KeyError` for a tensor not in `ParameterMap.entries`, while
+    `superinfer/engine/_safetensors.py:57` (`load_checkpoint`) streams every tensor of every shard header. The map
+    reports the tensors no plan op reads in `unused_tensors`; for the project's own `weights --synthetic` checkpoint
+    that is `attn.attn_sink`, `attn.kv_norm.weight`, `ffn.gate.bias_vl` and the six `hc_*` mixers per layer, so
+    `--engine mpk` on that checkpoint (and on the release checkpoint, which stores the same names,
+    docs/checkpoint-v41.md) fails at `engine.start()` with
+    `KeyError: 'bound runtime: checkpoint tensor layers.0.attn.kv_norm.weight is not in the parameter map'`.
+    Reproduce on CPU: `python -m superinfer.mpk.builders.weights --synthetic /tmp/v41 --layers 1 --experts 6`, set
+    `"tokenizer_compatibility": "native"` in its config.json, then `SUPERINFER_MPK_RUNTIME=fake` and start an
+    `MPKEngine` on it. Suggested fix, one of: `load_checkpoint` skips names in `pmap.unused_tensors` (the backend
+    holds the map), or `load_weight` ignores names listed there instead of raising. Until then
+    `tests/mpk/test_serve_path.py` drops the unused names from its synthetic checkpoint's headers; once fixed that
+    step should go.
+  - CR-FIXSERVE-2, tests, `tests/mpk/test_bind.py` (outside this brief, not edited): all three cases pass alone and
+    fail in `pytest tests`. `tests/mpk/_checkpoint.py::stub_weights` replaces
+    `superinfer.mpk.builders.weights` only in `sys.modules`, but `test_v41_weights.py` imports the real module at
+    collection, which sets the `weights` attribute on the package; `_mpk_v41.py:99`
+    (`from superinfer.mpk.builders import weights`) reads that attribute, so the real mapper runs against the
+    three-tensor fixture and refuses (`520 plan ops have no checkpoint tensor`). Rewriting them the same way as
+    test_serve_path.py (real `write_synthetic` checkpoint, `stub_weights` deleted) clears the last 3 failures in
+    `pytest tests`; it is blocked on CR-FIXSERVE-1 only for the header-trim step it would share.
