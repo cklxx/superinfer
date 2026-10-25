@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from collections.abc import AsyncIterator, Awaitable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, TypeVar
@@ -22,6 +23,9 @@ from superinfer.engine.types import (
     EngineHealth, EngineInfo, EngineLoad, EngineRequest, EngineRole,
     FinishReason, HealthStatus, TokenDelta, TopLogprob,
 )
+from superinfer.observability import emit
+
+KERNEL_REPORT_STEPS = 64  # mpk_kernels cadence (I-3, docs/mpk-v41-run.md §10)
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +216,7 @@ class MPKEngine:
         self._inflight: list[RequestState] = []
         self._step: asyncio.Task | None = None
         self._batcher: asyncio.Task | None = None
+        self._steps = 0  # execute_step calls that returned, for mpk_step / mpk_kernels
 
     @property
     def info(self) -> EngineInfo:
@@ -250,6 +255,7 @@ class MPKEngine:
             finally:
                 try:
                     if self._backend is not None:
+                        self._emit_kernels()
                         await self._backend.shutdown()
                 finally:
                     self._stopped = True
@@ -262,7 +268,9 @@ class MPKEngine:
         `prompt_tokens` is set on each request's first token.
         """
         assert self._backend is not None
+        began = time.perf_counter()
         rows = await self._backend.execute_step(batch)
+        latency_us = round((time.perf_counter() - began) * 1e6)
         if len(rows) != len(batch):
             raise RuntimeError(f"MPK backend returned {len(rows)} rows for a batch of {len(batch)}")
         deltas = []
@@ -287,7 +295,25 @@ class MPKEngine:
                 top_logprobs=(step.top_logprobs,) if sampling.top_logprobs else None,
                 finish_reason=finish, prompt_tokens=state.prompt_tokens if first else 0,
             ))
+        self._steps += 1
+        metrics = self._metrics()
+        emit("mpk_step", step=self._steps, request_ids=[state.request.request_id for state in batch],
+             token_ids=[delta.token_ids[0] for delta in deltas],
+             positions=[state.prompt_tokens + len(state.token_ids) - 1 for state in batch],
+             latency_us=latency_us, peak_hbm_bytes=metrics.get("peak_hbm_bytes") if metrics else None)
+        if self._steps % KERNEL_REPORT_STEPS == 0:
+            self._emit_kernels(metrics)
         return deltas
+
+    def _metrics(self) -> dict[str, Any] | None:
+        """The bound runtime's metrics() when the backend exposes them (V4.1), else None."""
+        metrics = getattr(self._backend, "metrics", None)
+        return metrics() if callable(metrics) else None
+
+    def _emit_kernels(self, metrics: dict[str, Any] | None = None) -> None:
+        metrics = metrics or self._metrics()
+        if metrics:
+            emit("mpk_kernels", step=self._steps, kernels=metrics["kernels"])
 
     def _next_token(self, state: RequestState) -> asyncio.Future:
         """Queue `state` for the next batch; the future resolves to its TokenDelta."""

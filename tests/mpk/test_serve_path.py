@@ -23,7 +23,8 @@ from superinfer.engine.types import EngineRequest, FinishReason, SamplingSpec
 from superinfer.server.app import create_app
 from superinfer.server.args import parse_args
 from superinfer.server.launch import build_runtime
-from tests.mpk._checkpoint import SHARDS, payload_bytes, write_checkpoint
+from superinfer.mpk.builders import bind
+from tests.mpk._checkpoint import SHARDS, payload_bytes, stub_weights, write_checkpoint
 
 VOCAB = 300
 EOS = 256
@@ -31,8 +32,9 @@ BUILDER_MODULE = "superinfer.mpk.builders.deepseek_v4_1"
 
 
 class FakeRunner:
-    def __init__(self, plan, *, device, max_batch_size, max_model_len):
+    def __init__(self, plan, *, device, max_batch_size, max_model_len, weights):
         self.plan = plan
+        self.pmap = weights
         self.limits = (device, max_batch_size, max_model_len)
         self.weights = {}
         self.histories = {}
@@ -78,6 +80,9 @@ class FakeRunner:
         assert not self.histories, f"close retains active slots: {sorted(self.histories)}"
         self.closed = True
 
+    def metrics(self):
+        return {"runtime": "fake", "device": "cpu", "plan_ops": 0, "steps": 0, "peak_hbm_bytes": None, "kernels": []}
+
 
 @pytest.fixture
 def builder(monkeypatch):
@@ -85,7 +90,8 @@ def builder(monkeypatch):
     module.runners = []
 
     def build_v41_graph(cfg, *, batch=1, seq_len, max_new, dtype="bf16", device="cpu"):
-        plan = {"layers": cfg["text_config"]["num_hidden_layers"], "batch": batch, "seq_len": seq_len, "device": device}
+        plan = types.SimpleNamespace(layers=cfg["text_config"]["num_hidden_layers"], batch=batch, seq_len=seq_len,
+                                     device=device, param_bytes=0)
         return plan
 
     def bind_runtime(plan, **limits):
@@ -94,8 +100,9 @@ def builder(monkeypatch):
         return runner
 
     module.build_v41_graph = build_v41_graph
-    module.bind_runtime = bind_runtime
     monkeypatch.setitem(sys.modules, BUILDER_MODULE, module)
+    monkeypatch.setattr(bind, "bind_runtime", bind_runtime)  # the engine resolves bind_runtime from bind.py
+    stub_weights(monkeypatch)
     return module
 
 

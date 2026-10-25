@@ -227,3 +227,41 @@ Layers with `compress_ratios[layer] > 0` (38 of 40) run `index_logits` → `inde
 in the engine, per request. A per-request `step()` backend (the owned qwen3 `_MirageBackend`) runs through
 `_StepAdapter`. The V4.1 backend needs `bind_runtime(plan, *, device, max_batch_size, max_model_len) -> runner`
 from the builder (CR-V41SERVE-1). Until that exists it refuses with N4's line 4.
+
+## MPKBIND — GPU-only paths of `bind_runtime` (not run; no device was available)
+
+`superinfer/mpk/builders/bind.py` binds the plan. On CPU it always gives `FakeRuntime`; every CPU claim is checked
+by `tests/mpk/test_bind.py`. `MirageRuntime` has run on no device. It refuses in one line, in this order:
+
+1. plan parameter bytes > 0.85 × `torch.cuda.get_device_properties(N).total_memory`. The full V4.1 BF16 plan is
+   1102.93 GB, so this is the expected single-H200 outcome.
+2. any plan op without an SM90 task (`plan.missing`, the 7 op kinds of §3).
+3. a fully resolved plan: the PersistentKernel wiring is not written (marked `GPU-ONLY` in `bind.py`). It is to
+   be written in a device session, not guessed.
+
+After MPKWEIGHT merges, N4's expected line 4 is no longer "no bind_runtime()". It is refusal 1 above:
+`superinfer: MPK V4.1: Mirage runtime: plan parameters 1102.93 GB exceed 0.85 x cuda:0 memory <total> GB; ...`.
+Before MPKWEIGHT merges, it is `MPK V4.1: checkpoint mapper absent (superinfer/mpk/builders/weights.py ...)`.
+
+Commands, run from §1's environment on GPU 0:
+
+```sh
+# G1: auto selection on the device. Expect refusal 1 with both numbers; record the line.
+CUDA_VISIBLE_DEVICES=0 $PY -c "import json; from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph as b; \
+from superinfer.mpk.builders.bind import bind_runtime as r; p = b(json.load(open('$M/config.json')), seq_len=2048, max_new=256); \
+r(p, device='auto', max_batch_size=1, max_model_len=4096)" 2>&1 | tail -n1 | tee $OUT/bind-auto.txt
+# G2: the device test run of the bind tests. The auto branch of test 3 asserts Mirage's refusal.
+CUDA_VISIBLE_DEVICES=0 SUPERINFER_RUN_GPU=1 $PY -m pytest -q tests/mpk/test_bind.py 2>&1 | tail -n1 | tee $OUT/bind-tests.txt
+# G3: a reduced plan (I-2 synthetic checkpoint, MPKWEIGHT). Passes refusal 1, expect refusal 2 naming the 7 op kinds.
+$PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn --layers 2 --experts 8 --seed 0
+CUDA_VISIBLE_DEVICES=0 SUPERINFER_MPK_RUNTIME=mirage $PY -m superinfer.server --engine mpk --model $OUT/syn \
+  --max-model-len 512 --port 30002 2>&1 | tail -n1 | tee $OUT/bind-reduced.txt
+# G4: the serving path on the node with the device runtime forced off. Must reach /health 200.
+SUPERINFER_MPK_RUNTIME=fake $PY -m superinfer.server --engine mpk --model $OUT/syn --max-model-len 512 --port 30002 &
+```
+
+| Pass | Abort |
+|---|---|
+| G1/G3 print one line naming the refusal and its numbers or op kinds | a Traceback, `CUDA out of memory`, or any weight read before refusal 1 |
+| G2 `3 passed` | a skip or failure |
+| G4 `/health` 200 and `/generate` returns ids | the server falls back silently in G3 (it must never print `runtime: fake` there) |
