@@ -50,10 +50,21 @@ print(json.dumps({name: [s for s in symbols if hasattr(importlib.import_module(n
 '''
 
 
+BLOCK = '''
+import sys
+class Block:
+    def find_spec(self, name, path=None, target=None):
+        if name == "triton" or name.startswith("triton."):
+            raise ImportError("triton blocked for this case")
+        return None
+sys.meta_path.insert(0, Block())
+'''
+
+
 def exported(stub: bool) -> dict:
-    code = ("import sys; sys.modules.pop('triton', None)\n" if not stub else "") + (STUB if stub else "")
+    # neither case depends on what the venv happens to contain
+    code = (BLOCK if not stub else STUB)
     code += "import importlib.util\n"
-    code += "" if stub else "assert importlib.util.find_spec('triton') is None, 'this case needs a venv without triton'\n"
     result = subprocess.run([sys.executable, "-c", code + PROBE % (SYMBOLS,)], cwd=ROOT, text=True,
                             capture_output=True, timeout=60)
     assert result.returncode == 0, result.stderr
