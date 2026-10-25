@@ -93,9 +93,23 @@ TOLERANCES: dict[tuple[str, str], Tolerance] = {
         1e-5,
         "fp32 einsum over the dequantized FP8 keys and fp32-folded query scales; only reduction order differs",
     ),
+    ("candidate_index", "triton_candidate_mqa_logits"): Tolerance(
+        1e-5,
+        "FP8 operands upcast exactly to FP16 for the dot, fp32 accumulation; only reduction order and the "
+        "key scale applied after the dot differ (docs/reports/index-idxc.md)",
+    ),
     ("decode_index", "torch_candidate_mqa_logits"): Tolerance(
         1e-5,
         "fp32 einsum over the dequantized FP8 paged index cache; only reduction order differs",
+    ),
+    ("decode_index", "triton_paged_mqa_logits"): Tolerance(
+        1e-3,
+        "FP8 x FP8 tl.dot with fp32 accumulation over the same operands the reference dequantizes; observed "
+        "~4e-4 of the row max on SM89 (FP8 MMA accumulator), bf16 MMA of the same values reaches ~4e-7",
+    ),
+    ("decode_index", "fp8_paged_mqa_logits+candidate_gather"): Tolerance(
+        1e-2,
+        "the dense `fp8_fp4_paged_mqa_logits` bound; the candidate gather copies values exactly",
     ),
     ("decode_index", "fp8_fp4_paged_mqa_logits"): Tolerance(
         1e-2,
@@ -198,13 +212,15 @@ def make_env(monkeypatch) -> Env:
     if not torch.cuda.is_available():
         pytest.skip(f"numerics need a CUDA device; torch {torch.__version__} reports torch.cuda.is_available() == False")
     import deepinfer
-    from deepinfer.platform import PlatformGPU, build_profile
+    from deepinfer.platform import PlatformGPU, build_profile, detect_capabilities, platform_facts
 
     capability = tuple(torch.cuda.get_device_capability())
     name = "sm100" if capability[0] >= 10 else "sm90"
     platform = PlatformGPU.__new__(PlatformGPU)  # PlatformGPU() rejects SM89; pin the profile instead
     platform.fp8_sf_type = torch.int32
-    platform.profile = build_profile(name)
+    # Of the build capabilities only the in-tree Triton indexer kernels run on any CUDA arch; the others stay pinned off.
+    facts = platform_facts(name)
+    platform.profile = build_profile(name, capabilities=facts.capabilities | (detect_capabilities(facts) & {"triton_indexer"}))
     monkeypatch.setitem(deepinfer.__dict__, "PLATFORM", platform)
     arch = f"sm{capability[0]}{capability[1]}"
     label = f"{torch.cuda.get_device_name()} {arch}" + ("" if arch == name else f" ({name} profile)")

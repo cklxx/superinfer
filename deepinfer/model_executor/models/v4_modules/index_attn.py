@@ -131,6 +131,16 @@ def _torch_candidate_mqa_chunk(
     return logits
 
 
+def gather_candidate_logits(dense: torch.Tensor, blocks: torch.Tensor, block_size: int, lengths: torch.Tensor) -> torch.Tensor:
+    """Candidate columns of dense paged decode logits, in torch_candidate_mqa_logits' layout and row stride."""
+    local = candidate_token_indices(blocks, block_size)
+    width = local.shape[1]
+    out = torch.full((dense.shape[0], (width + 255) // 256 * 256), -torch.inf, dtype=torch.float32, device=dense.device)
+    valid = (local >= 0) & (local < lengths[:, None])
+    out[:, :width] = dense.gather(1, local.clamp(0, dense.shape[1] - 1)).float().masked_fill_(~valid, -torch.inf)
+    return out[:, :width]
+
+
 class MQA(nn.Module):
     """The indexer of sparse attention: computes the relu(q@k)·weights logits and selects the topk compressed kv for each query"""
 
@@ -479,9 +489,10 @@ class MQA(nn.Module):
     ) -> torch.Tensor:
         """Prepare the dense or sparse schedule before entering the decode timer."""
         klen = input_metadata.klen[self.ratio_key]
-        if self.profile.kernels.select("decode_index", page_size=compressed_block_size, candidates=candidate_blocks is not None) == "torch_candidate_mqa_logits":
+        decode_index = self.profile.kernels.select("decode_index", page_size=compressed_block_size, candidates=candidate_blocks is not None)
+        if decode_index in ("torch_candidate_mqa_logits", "triton_paged_mqa_logits"):
             return None
-        if candidate_blocks is None:
+        if candidate_blocks is None or decode_index == "fp8_paged_mqa_logits+candidate_gather":
             dense_cache = input_metadata.mlp_relu_schedule_metadata
             if self.ratio_key not in dense_cache:
                 dense_cache[self.ratio_key] = deep_gemm.get_paged_mqa_logits_metadata(
@@ -527,15 +538,21 @@ class MQA(nn.Module):
     ) -> torch.Tensor:
         q_fp8or4, q_sf = q
         q_paged = (q_fp8or4.unsqueeze(1), q_sf.unsqueeze(1) if q_sf is not None else None)
-        if self.profile.kernels.select("decode_index", page_size=kv_cache.shape[1], candidates=candidate_blocks is not None) == "torch_candidate_mqa_logits":
+        decode_index = self.profile.kernels.select("decode_index", page_size=kv_cache.shape[1], candidates=candidate_blocks is not None)
+        if decode_index in ("torch_candidate_mqa_logits", "triton_paged_mqa_logits"):
             _, views = split_kv_cache(kv_cache, self.cache_format)
             lengths = input_metadata.klen[self.ratio_key]
             if candidate_blocks is None:
                 candidate_block_size = kv_cache.shape[1]
-                candidate_blocks = torch.arange(input_metadata.block_tables.shape[1], device=q_fp8or4.device)[None, :].expand(
+                candidate_blocks = torch.arange(input_metadata.block_tables.shape[1], dtype=torch.int32, device=q_fp8or4.device)[None, :].expand(
                     q_fp8or4.shape[0], -1
                 )
-            return torch_candidate_mqa_logits(
+            if decode_index == "triton_paged_mqa_logits":
+                # Present exactly when deepinfer.platform detected the triton_indexer capability.
+                from superinfer.kernels.indexer.paged_decode import triton_paged_mqa_logits as paged_logits
+            else:
+                paged_logits = torch_candidate_mqa_logits
+            return paged_logits(
                 q_fp8or4,
                 (views.quantized_data, views.sf_data),
                 weights,
@@ -545,8 +562,8 @@ class MQA(nn.Module):
                 lengths,
                 block_table=input_metadata.block_tables,
             )
-        if candidate_blocks is None:
-            return deep_gemm.fp8_fp4_paged_mqa_logits(
+        if candidate_blocks is None or decode_index == "fp8_paged_mqa_logits+candidate_gather":
+            dense = deep_gemm.fp8_fp4_paged_mqa_logits(
                 q_paged,
                 kv_cache,
                 weights,
@@ -558,6 +575,9 @@ class MQA(nn.Module):
                 # TODO(NPU): Setting `use_ascend_kv_layout` to `True` on NPU may be faster, but the KV cache layout will be changed.
                 **({} if self.profile.platform.has("cuda_runtime") else {"use_ascend_kv_layout": False}),
             )
+            if candidate_blocks is None:
+                return dense
+            return gather_candidate_logits(dense, candidate_blocks, candidate_block_size, input_metadata.klen[self.ratio_key])
 
         return deep_gemm.fp8_fp4_paged_sparse_mqa_logits(
             q_paged,
