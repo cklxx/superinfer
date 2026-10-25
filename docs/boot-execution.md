@@ -178,4 +178,4 @@ lab/compare.py --rows deepinfer,mpk,ref lab/runs/deepinfer-<tag> lab/runs/mpk-<t
   have no SM90 task (`bind.py:175-177`), plus `weights.py:269`, `launch.py:161` and `bind.py:168`. With them in
   place, R2 would buy refusal lines, not numbers.
 
-RENTAL: GO for the smoke — R1 1xH200, cap 5 min (≈2 GPU-min), lead3@f740ee3, `bash scripts/run-v41-mpk.sh --smoke`; R2 8xH200 NO-GO — 236 of 841 plan ops (6 kinds, CR-WIRE-*) have no SM90 task, bind.py:176-178
+RENTAL: GO for the smoke — R1 1xH200, cap 5 min (≈2 GPU-min), lead3@d03ce78 or later, `bash scripts/run-v41-mpk.sh --smoke`; R2 8xH200 NO-GO — wire.resolve refuses the full plan at attend_split#5 (78 of 841 ops lack KV/indexer producers), then weights.py:269, launch.py:161, bind.py:169

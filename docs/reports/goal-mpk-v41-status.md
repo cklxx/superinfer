@@ -62,3 +62,15 @@ T1 coverage, recomputed from the plan: **841/841 named, 763/841 gap-free.**
   - index_logits 38: no index-query projection, no k producer, no head weights or k_scale.
   - Both are the KV/indexer front end that the plan does not model. `resolve()` still refuses at `attend_split#5`.
 - Suite: 93 passed, 47 skipped, 0 failed. `tests/mpk/test_wire.py:120` asserts the exact 2-kind gap set.
+
+## Final for the night (lead3 d03ce78, 03:09; measured by the lead)
+
+| Line | Value |
+|---|---|
+| coverage | 841/841 ops with a registered kernel; 763/841 gap-free (`plan_gaps`: attend_split 40, index_logits 38) |
+| bind raises | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` → 0 |
+| native artefacts produced | yes, on the closed hand-built road (`build-mirage-native.sh`, CUDA 12.8, 4 artefacts, patched core 10735128 bytes); no, on the decided vendored road (`build-mirage-vendor.sh` builds nothing: exit 2; `--check-env` refuses here, exit 1) |
+| fake-path response code | 200 (now the CPU adapter: `[6307,120,28541,23673,7144,20489]`, runtime `cpu`; blackbox 14/0) |
+| most likely to fail on the node | T6: the first PersistentKernel launch on any GPU (ckl: `RESULT: FAIL cython`, environment mismatch) |
+
+Suite: 99 passed, 47 skipped, 0 failed; `gate.sh` exit 0; `tests/mpk/test_port.py` 5 passed.
