@@ -1,0 +1,53 @@
+# M2 of docs/reviews/sm90-gaps.md §3 (#3/#7/#8/#9/#23): the SM90 attention chain, today the
+# torch_sparse_attention fallback over V4.1 FP8 KV records, vs dense fp32 attention over the same KV.
+name: m2_attention
+experiment: M2
+hypothesis: >-
+  The SM90 sparse-attention path is numerically equivalent (max_abs_err <= 1e-2) to dense fp32 attention
+  over the same decoded FP8 KV at B in {1,32,128} and context in {8K,128K}.
+decision: >-
+  A FAIL skips S3. The latency rule decides whether a replacement attention kernel (e.g. an SM90 FlashMLA
+  port) is worth more SM90 fusion/DSM work: better needs >= 10% lower median chain latency on >= 80% of points.
+source: docs/reviews/sm90-gaps.md §3 M2; thresholds superinfer/bench/kernels.py THRESHOLDS["m2"]
+kind: kernel
+step: m2
+model:
+  family: deepseek_v4_1
+  config: tests/server/models/checkpoints/deepseek_v4_1/config.json
+platform: sm90
+gpus: 1
+precision:
+  expert_dtype: fp8
+call_facts:
+  moe: {within_nvl: true}
+  decode_index: {page_size: 64, candidates: false}
+kernel_overrides: {}
+roles_under_test: [attention]
+sweep:
+  context_lengths: [8192, 131072]
+  batch_sizes: [1, 32, 128]
+repetitions: 20
+warmups: 20  # the dense 128K reference loops over the batch; 100 warmups would not fit the budget
+seeds: [0]
+abort:
+  on_nan: true
+  max_peak_hbm_gb: 119.8  # OOM risk at B=128, 128K: stop rather than read a slow number
+cost:
+  setup_minutes: 5
+  seconds_per_point: 10  # 128 x 128K x 512 KV generation and FP8 record packing
+  seconds_per_iteration: 0.5  # bound for the B=128, 128K dense reference; small points are far below
+  budget_gpu_minutes: 20
+  budget_source: "docs/reviews/sm90-gaps.md §3 M2: 1 x 20 min"
+decision_rules:
+  - name: attention_correct
+    question: Is SM90 attention correct against dense fp32 over the same FP8 KV?
+    metric: max_abs_err
+    aggregate: max
+    better: lower
+    threshold: 1.0e-2
+  - name: attention_chain_latency
+    question: Is the candidate attention chain faster?
+    metric: latency_p50_ms
+    aggregate: median
+    better: lower
+    min_effect: 0.10

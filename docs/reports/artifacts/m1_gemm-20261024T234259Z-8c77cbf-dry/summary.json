@@ -1,0 +1,175 @@
+{
+  "abort_reason": null,
+  "arch": "sm90",
+  "backend": "fake",
+  "cap_minutes": 15.0,
+  "config": "lab/configs/m1_gemm.yaml",
+  "config_sha256": "232049c33b253cc00012455290a43cb68c7fd1c344eef25a8691ecc2d1371545",
+  "decision": "Keep the converted FP8 dense/expert GEMMs on SM90 if kernel_rms_rel_err <= 1e-2 at every shape; a FAIL skips S3, because a wrong FP8 GEMM makes every model output wrong. The latency rule decides whether a dispatch/policy change (BF16 auto-dispatch vs deterministic DeepGEMM) is better, worse or inconclusive.",
+  "device": {
+    "arch": "sm90",
+    "device": "fake"
+  },
+  "elapsed_minutes": 6.925000000000007,
+  "errors": 0,
+  "estimate": {
+    "budget_gpu_minutes": 15.0,
+    "budget_source": "docs/reviews/sm90-gaps.md \u00a73 M1: 1 x 15 min",
+    "experiment": "m1_gemm",
+    "fits": true,
+    "gpu_minutes": 7.0,
+    "gpus": 1,
+    "measurements": 35,
+    "points": 35,
+    "seeds": 1,
+    "timed_calls": 9100,
+    "wall_minutes": 6.925000000000001
+  },
+  "evaluations": [
+    {
+      "aggregate": "max",
+      "metric": "kernel_rms_rel_err",
+      "n": 35,
+      "op": "<=",
+      "rule": "fp8_gemm_correct",
+      "status": "PASS",
+      "threshold": 0.01,
+      "value": 0.002577999192132584
+    },
+    {
+      "aggregate": "median",
+      "metric": "latency_p50_ms",
+      "n": 35,
+      "op": null,
+      "rule": "fp8_gemm_latency",
+      "status": "RECORDED",
+      "threshold": null,
+      "value": 0.008034069596018625
+    }
+  ],
+  "experiment": "m1_gemm",
+  "experiment_id": "M1",
+  "fallback_hits": 4,
+  "fallback_roles": [
+    "absorb_einsum",
+    "attention",
+    "candidate_index",
+    "gate"
+  ],
+  "git_dirty": false,
+  "git_sha": "8c77cbfa0c6f3b348de06eea6960a6af8fb67fca",
+  "gpu_minutes_used": 6.925000000000007,
+  "gpus": 1,
+  "hypothesis": "The SM90 FP8 path (FP32/128 scales converted at load, deep_gemm.fp8_gemm_nt) is numerically equivalent to fp32 math on the same FP8 operands at every real dense and expert shape, M in {1,8,32,128,512}.",
+  "kernels": {
+    "absorb_einsum": {
+      "fallback": true,
+      "kernel": "torch_bf16_einsum",
+      "options": [
+        "torch_bf16_einsum"
+      ],
+      "overridden": false,
+      "probe": null
+    },
+    "attention": {
+      "fallback": true,
+      "kernel": "torch_sparse_attention",
+      "options": [
+        "torch_sparse_attention"
+      ],
+      "overridden": false,
+      "probe": null
+    },
+    "candidate_index": {
+      "fallback": true,
+      "kernel": "torch_candidate_mqa_logits",
+      "options": [
+        "torch_candidate_mqa_logits"
+      ],
+      "overridden": false,
+      "probe": null
+    },
+    "decode_index": {
+      "fallback": false,
+      "kernel": "fp8_fp4_paged_mqa_logits",
+      "options": [
+        "fp8_fp4_paged_mqa_logits",
+        "torch_candidate_mqa_logits"
+      ],
+      "overridden": false,
+      "probe": "deep_gemm.fp8_fp4_paged_mqa_logits"
+    },
+    "gate": {
+      "fallback": true,
+      "kernel": "bf16_gemm_nt+moe_topk_gate",
+      "options": [
+        "bf16_gemm_nt+moe_topk_gate"
+      ],
+      "overridden": false,
+      "probe": null
+    },
+    "index": {
+      "fallback": false,
+      "kernel": "fp8_fp4_mqa_logits(non-MX)",
+      "options": [
+        "fp8_fp4_mqa_logits(non-MX)"
+      ],
+      "overridden": false,
+      "probe": "deep_gemm.fp8_fp4_mqa_logits"
+    },
+    "mhc": {
+      "fallback": false,
+      "kernel": "tile_kernels.mhc",
+      "options": [
+        "tile_kernels.mhc"
+      ],
+      "overridden": false,
+      "probe": "tile_kernels.mhc"
+    },
+    "moe": {
+      "fallback": false,
+      "kernel": "m_grouped_fp8_fp4_gemm_nt_contiguous",
+      "options": [
+        "m_grouped_fp8_fp4_gemm_nt_contiguous"
+      ],
+      "overridden": false,
+      "probe": "deep_gemm.m_grouped_fp8_fp4_gemm_nt_contiguous"
+    }
+  },
+  "kind": "kernel",
+  "measurements": 35,
+  "measurements_planned": 35,
+  "platform": "sm90",
+  "records": 35,
+  "roles_under_test": [
+    "moe"
+  ],
+  "rules": [
+    {
+      "aggregate": "max",
+      "better": "lower",
+      "consistency": 0.8,
+      "metric": "kernel_rms_rel_err",
+      "min_effect": 0.05,
+      "name": "fp8_gemm_correct",
+      "question": "Is the SM90 FP8 GEMM correct at every shape?",
+      "threshold": 0.01
+    },
+    {
+      "aggregate": "median",
+      "better": "lower",
+      "consistency": 0.8,
+      "metric": "latency_p50_ms",
+      "min_effect": 0.05,
+      "name": "fp8_gemm_latency",
+      "question": "Is the candidate GEMM path faster at the measured shapes?",
+      "threshold": null
+    }
+  ],
+  "run_id": "m1_gemm-20261024T234259Z-8c77cbf-dry",
+  "source": "docs/reviews/sm90-gaps.md \u00a73 M1; thresholds superinfer/bench/kernels.py THRESHOLDS[\"m1\"]",
+  "started_utc": "2026-10-24T23:42:59+00:00",
+  "status": "complete",
+  "step": "m1",
+  "synthetic": true
+}

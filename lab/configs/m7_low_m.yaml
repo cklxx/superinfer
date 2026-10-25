@@ -1,0 +1,55 @@
+# M7 of docs/reviews/sm90-gaps.md §3 (#24/#25), GEMM half: low-M dense projections at decode batch sizes,
+# cuBLASLt (torch.matmul) vs deep_gemm.bf16_gemm_nt, each against fp32. The page-size half needs a
+# test-only tokens_per_block override that does not exist yet and is not in this config.
+name: m7_low_m
+experiment: M7
+hypothesis: >-
+  At M in {1,2,4,8,16} the BF16 dense projections are accurate (rms_rel_err <= 2e-2) and one of the two
+  candidates is consistently faster, which selects a split-K/cuBLASLt policy.
+decision: >-
+  Record only: a FAIL does not stop S3. The latency rule, compared between a baseline and a policy run,
+  selects the adapter/policy; adding native split-K to DeepGEMM is library work.
+source: docs/reviews/sm90-gaps.md §3 M7 (GEMM half); thresholds superinfer/bench/kernels.py THRESHOLDS["m7"]
+kind: kernel
+step: m7
+model:
+  family: deepseek_v4_1
+  config: tests/server/models/checkpoints/deepseek_v4_1/config.json
+platform: sm90
+gpus: 1
+precision:
+  expert_dtype: fp8
+call_facts:
+  moe: {within_nvl: true}
+  decode_index: {page_size: 64, candidates: false}
+kernel_overrides: {}
+roles_under_test: [gate, absorb_einsum]
+sweep:
+  shapes: [attn.q_a_kv_swa_proj, attn.q_b_proj, attn.out_proj, shared_expert.w13, shared_expert.w2,
+           moe.gate, attn.wv_group]
+  batch_sizes: [1, 2, 4, 8, 16]  # GEMM M
+repetitions: 30
+warmups: 100
+seeds: [0]
+abort:
+  on_nan: true
+  max_peak_hbm_gb: 119.8
+cost:
+  setup_minutes: 3
+  seconds_per_point: 1
+  seconds_per_iteration: 0.002  # one M <= 16 BF16 GEMM plus host sync
+  budget_gpu_minutes: 10
+  budget_source: "docs/reviews/sm90-gaps.md §3 M7: 1 x 10 min"
+decision_rules:
+  - name: low_m_accuracy
+    question: Are the low-M BF16 projections accurate against fp32?
+    metric: rms_rel_err
+    aggregate: max
+    better: lower
+    threshold: 2.0e-2
+  - name: low_m_latency
+    question: Is the candidate low-M GEMM policy faster?
+    metric: latency_p50_ms
+    aggregate: median
+    better: lower
+    min_effect: 0.05

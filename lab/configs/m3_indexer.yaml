@@ -1,0 +1,55 @@
+# M3 kernel isolation of docs/reviews/sm90-gaps.md §3 (#12/#23): the FP8 non-MX indexer that SM90 uses
+# instead of the MX FP4 one, vs BF16-input fp32 logits. The integrated NLL half (8 x 15 GPU-min) is a
+# separate session and not this config.
+name: m3_indexer
+experiment: M3
+hypothesis: >-
+  FP8 non-MX indexer logits select the same top-k as BF16 logits: worst mean top-k overlap >= 0.95 at
+  context in {8K,128K}, B in {1,32}.
+decision: >-
+  A FAIL does not skip S3 but marks its quality unproven. The latency rule decides whether a different
+  index kernel is faster for score + top-k.
+source: docs/reviews/sm90-gaps.md §3 M3 (kernel isolation); thresholds superinfer/bench/kernels.py THRESHOLDS["m3"]
+kind: kernel
+step: m3
+model:
+  family: deepseek_v4_1
+  config: tests/server/models/checkpoints/deepseek_v4_1/config.json
+platform: sm90
+gpus: 1
+precision:
+  expert_dtype: fp8
+call_facts:
+  moe: {within_nvl: true}
+  decode_index: {page_size: 64, candidates: false}
+kernel_overrides: {}
+roles_under_test: [index]
+sweep:
+  context_lengths: [8192, 131072]
+  batch_sizes: [1, 32]
+repetitions: 30
+warmups: 100
+seeds: [0]
+abort:
+  on_nan: true
+  max_peak_hbm_gb: 119.8
+cost:
+  setup_minutes: 5
+  seconds_per_point: 3
+  seconds_per_iteration: 0.02  # 32 x 64 heads x 128 x 128K logits, fp32
+  budget_gpu_minutes: 10
+  budget_source: "docs/reviews/sm90-gaps.md §3 M3 kernel isolation: 1 x 10 min"
+decision_rules:
+  - name: indexer_topk_overlap
+    question: Does the FP8 non-MX indexer pick the same tokens as BF16?
+    metric: topk_overlap
+    aggregate: min
+    better: higher
+    threshold: 0.95
+    min_effect: 0.01
+  - name: indexer_latency
+    question: Is the candidate indexer faster for score + top-k?
+    metric: latency_p50_ms
+    aggregate: median
+    better: lower
+    min_effect: 0.05
