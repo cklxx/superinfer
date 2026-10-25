@@ -38,6 +38,19 @@ def test_the_draft_axis_is_outermost_and_renders_into_launch_and_request():
         assert body["speculation"] == {"draft_tokens": draft} and body["sampling"] == SPEC["request"]["sampling"]
 
 
+def test_dspark_keeps_confidence_scheduling_and_prices_all_resident_replicas():
+    """All endpoints must be ready at open; an eight-GPU estimate would underprice four EP8 replicas."""
+    experiment = load(shipped("m-spec"))
+    assert experiment.sweep[DRAFT_AXIS] == (0, 1, 3, 5)
+    assert experiment.gpus == len(experiment.sweep[DRAFT_AXIS]) * 8
+    assert experiment.cost.setup_minutes >= 7  # S3's concurrent per-node readiness allowance
+    for draft in experiment.sweep[DRAFT_AXIS]:
+        env = experiment.server_env(draft)
+        assert env["DEEPINFER_ENABLE_MTP_VARLEN"] == "1"
+        assert env["DEEPINFER_DFLASH_CONFIDENCE_HEAD_TEMPERATURE"] == "1.0"
+        assert env["DEEPINFER_BATCH_INVARIANT"] == "1"
+
+
 @pytest.mark.parametrize("changes,message", [
     ({"launch": SPEC["launch"] | {"fixed_env": {"X": DRAFT}}}, "belongs in per_draft_env"),
     ({"launch": {}, "request": SPEC["request"] | {"speculation": {}}}, "every draft length would measure the same server"),

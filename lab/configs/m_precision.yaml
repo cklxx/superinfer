@@ -1,0 +1,64 @@
+# Pre-registration only: --dry-run executes synthetic plumbing. Native backends refuse before CUDA.
+# Source protocol: seeded checkpoint-shaped W ~ N(0, initializer_range), one source W per seed/shape,
+# reused for every batch and precision; identical seeded BF16 X per seed/shape/batch.
+# FP8: e4m3 activation groups of 128 and weight blocks 128x128, as M1.
+# W4A16: symmetric signed INT4 weight groups of 128 with FP32 scales, BF16 activations.
+# W4A8: the SAME INT4 weights/scales with FP8 activations as in the FP8 arm.
+# Every arm is checked against FP32 matmul of the same unquantized source operands; numerical
+# quantization loss is included. Recipe hashes are NOT checkpoint tensor content digests.
+name: m_precision
+experiment: M-PRECISION
+hypothesis: >-
+  On identical seeded DeepSeek V4.1 projection weights and inputs, W4A16 or W4A8 can reduce median
+  latency by at least 5% versus FP8 without source RMS relative error exceeding 0.15. This is a
+  pre-registered synthetic protocol until native precision adapters are implemented.
+decision: >-
+  Screen each candidate separately against FP8: both arms must have max source_rms_rel_err <= 0.15,
+  paired geometric-mean latency improvement >= 5%, and >= 80% of seed/shape/batch pairs must improve.
+  A passing synthetic arm validates the harness only; actual measurements screen adapters for later
+  model-quality evaluation and do not select a production precision default.
+source: docs/brief-cx-expts.md; M1 shapes; planned native precision adapters (currently refused)
+kind: kernel
+step: precision
+model:
+  family: deepseek_v4_1
+  config: tests/server/models/checkpoints/deepseek_v4_1/config.json
+platform: sm90
+gpus: 1
+precision:
+  expert_dtype: fp8  # profile metadata only; the tested arm is point.arm
+call_facts:
+  moe: {within_nvl: true}
+  decode_index: {page_size: 64, candidates: false}
+roles_under_test: []  # this protocol has no native arm dispatch to profile kernels yet
+sweep:
+  precisions: [fp8, w4a16, w4a8]  # baseline first
+  shapes: [attn.q_a_kv_swa_proj, attn.q_b_proj, attn.out_proj, shared_expert.w13, shared_expert.w2,
+           routed_expert.w13, routed_expert.w2]
+  batch_sizes: [1, 8, 32]
+repetitions: 30
+warmups: 100
+seeds: [0, 1, 2]
+abort:
+  on_nan: true
+  max_peak_hbm_gb: 119.8
+cost:
+  setup_minutes: 4  # planned imports, CUDA context, packing and adapter JIT
+  seconds_per_point: 0.5  # source generation and packing, charged separately for EVERY arm
+  seconds_per_iteration: 0.005  # synchronized reference or candidate call; two loops per arm
+  budget_gpu_minutes: 20
+  budget_source: "CX-EXPTS allocation: one H200, 20 GPU-min; assumptions, not measured latency"
+decision_rules:
+  - name: source_accuracy
+    question: Does every arm stay within the source-operand quantization error allowance?
+    metric: source_rms_rel_err
+    aggregate: max
+    better: lower
+    threshold: 0.15
+  - name: precision_latency
+    question: Is this precision arm consistently faster than FP8 on the same source tensors?
+    metric: latency_p50_ms
+    aggregate: median
+    better: lower
+    min_effect: 0.05
+    consistency: 0.8

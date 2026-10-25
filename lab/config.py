@@ -37,15 +37,21 @@ STEP_AXES: dict[str | None, tuple[str, ...]] = {
     "m7": ("shapes", "batch_sizes"),
     "m2": ("context_lengths", "batch_sizes"),
     "m3": ("context_lengths", "batch_sizes"),
+    "precision": ("precisions", "shapes", "batch_sizes"),
+    "fusion": ("fusion", "operations", "hidden_sizes", "batch_sizes"),
     None: ("batch_sizes", "input_lengths", "output_lengths"),  # serve
 }
 # Timed loops per grid point in superinfer.bench.kernels: reference + candidate; M7 times the fp32
 # reference, torch.matmul and deep_gemm.bf16_gemm_nt.
-STEP_TIMINGS = {"m1": 2, "m2": 2, "m3": 2, "m7": 3}
+STEP_TIMINGS = {"m1": 2, "m2": 2, "m3": 2, "m7": 3, "precision": 2, "fusion": 2}
+ARM_AXES = {"precision": "precisions", "fusion": "fusion"}
+ARM_VALUES = {"precision": ("fp8", "w4a16", "w4a8"), "fusion": ("off", "on")}
+FUSION_OPERATIONS = ("add_rmsnorm", "silu_mul")
 DRAFT_AXIS = "draft_lengths"  # optional on serve configs, outermost; values may include 0 (no speculation)
 DRAFT = "{draft}"  # template in `launch` and `request`, replaced by the point's draft length
 POINT_KEY = {"shapes": "shape", "batch_sizes": "batch", "context_lengths": "context",
-             "input_lengths": "input_len", "output_lengths": "output_len", DRAFT_AXIS: "draft"}
+             "input_lengths": "input_len", "output_lengths": "output_len", DRAFT_AXIS: "draft",
+             "precisions": "arm", "fusion": "arm", "operations": "operation", "hidden_sizes": "hidden"}
 # Body sections a serve config may add to every /generate request; max_new_tokens is the output length.
 REQUEST_SECTIONS = ("sampling", "speculation")
 AGGREGATES = ("max", "min", "median", "mean", "p95")
@@ -157,6 +163,10 @@ class Experiment:
     @property
     def baseline_draft(self) -> int | None:
         return self.sweep[DRAFT_AXIS][0] if DRAFT_AXIS in self.sweep else None
+
+    @property
+    def arms(self) -> tuple[str, ...]:
+        return self.sweep[ARM_AXES[self.step]] if self.step in ARM_AXES else ()
 
     def server_env(self, draft: int | None) -> dict[str, str]:
         """The environment the server measuring `draft` must have been started with."""
@@ -282,7 +292,16 @@ def load(path: str | Path, *, model_config: Path | None = None) -> Experiment:
     for axis in STEP_AXES[step]:
         where = f"{w}.sweep.{axis}"
         values = _take(sweep_raw, axis, list, f"{w}.sweep")
-        if axis == "shapes":
+        if axis == ARM_AXES.get(step):
+            if (len(values) < 2 or any(v not in ARM_VALUES[step] for v in values)
+                    or len(set(values)) != len(values)):
+                raise ConfigError(f"{where}: expected distinct arms from {ARM_VALUES[step]}, baseline first, at least two")
+            sweep[axis] = tuple(values)
+        elif axis == "operations":
+            if not values or any(v not in FUSION_OPERATIONS for v in values) or len(set(values)) != len(values):
+                raise ConfigError(f"{where}: expected distinct operations from {FUSION_OPERATIONS}")
+            sweep[axis] = tuple(values)
+        elif axis == "shapes":
             if not values or any(not isinstance(v, str) for v in values) or len(set(values)) != len(values):
                 raise ConfigError(f"{where}: expected a non-empty list of distinct shape names")
             sweep[axis] = tuple(values)

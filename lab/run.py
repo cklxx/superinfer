@@ -31,6 +31,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, TextIO
 
+from lab import ablation
 from lab import rules as R
 from lab.backends import FakeBackend, KernelBackend, MeasurementError, Refused, ServeBackend
 from lab.config import DRAFT_AXIS, REPO, ConfigError, Experiment, load, resolve_kernels
@@ -124,7 +125,10 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
     finally:
         backend.close()
     elapsed_min = (backend.clock() - t0) / 60
-    evaluations = [R.evaluate(rule, records) for rule in experiment.rules]
+    evaluations = ([R.evaluate(rule, [r for r in records if r["point"].get("arm") == arm]) | {"arm": arm}
+                    for arm in experiment.arms for rule in experiment.rules] if experiment.arms
+                   else [R.evaluate(rule, records) for rule in experiment.rules])
+    arms = ablation.evaluate(experiment, records) if experiment.arms else None
     drafts = R.evaluate_drafts(experiment.rules, records, experiment.sweep[DRAFT_AXIS]) if DRAFT_AXIS in experiment.sweep else None
     summary = {
         **{k: v for k, v in common.items() if k != "kernels"},
@@ -147,6 +151,9 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
     if drafts is not None:
         summary |= {"draft_evaluations": drafts["rows"], "decision_draft": drafts["decision"],
                     "server_env": {d: experiment.server_env(d) for d in experiment.sweep[DRAFT_AXIS]}}
+    if arms is not None:
+        summary |= {"arm_evaluations": arms["rows"], "passing_arms": arms["passing_arms"],
+                    "protocol_status": "pre-registered; native measurement backend unavailable"}
     (run_dir / SUMMARY).write_text(json.dumps(summary, indent=2, sort_keys=True, default=_json_default) + "\n")
     return run_dir, summary
 
@@ -160,6 +167,8 @@ def exit_code(summary: dict[str, Any]) -> int:
         return EXIT_ABORT
     if "draft_evaluations" in summary:
         return EXIT_OK if summary["decision_draft"] is not None else EXIT_FAIL
+    if "arm_evaluations" in summary:
+        return EXIT_OK if summary["passing_arms"] else EXIT_FAIL
     return EXIT_FAIL if any(e["status"] in ("FAIL", "NO-DATA", "NON-FINITE") for e in summary["evaluations"]) else EXIT_OK
 
 
@@ -183,9 +192,10 @@ def summary_table(run_dir: Path, summary: dict[str, Any]) -> str:
                                   for role, k in summary["kernels"].items() if role in summary["roles_under_test"])
         + f"  fallback_hits={summary['fallback_hits']} ({', '.join(summary['fallback_roles'])})",
     ]
-    if "draft_evaluations" not in summary:  # pooled over draft lengths a rule means nothing; see the draft table
+    paired = "draft_evaluations" in summary or "arm_evaluations" in summary
+    if not paired:  # pooled over arms a rule means nothing; see the paired table
         lines += ["", f"  {'rule':<28} {'metric':<32} {'value':>10} {'threshold':>12} {'n':>5}  status"]
-    for e in summary["evaluations"] if "draft_evaluations" not in summary else ():
+    for e in summary["evaluations"] if not paired else ():
         threshold = f"{e['op']} {e['threshold']:g}" if e["threshold"] is not None else "-"
         lines.append(f"  {e['rule']:<28} {e['aggregate'] + '(' + e['metric'] + ')':<32} {_fmt(e['value']):>10} "
                      f"{threshold:>12} {e['n']:>5}  {e['status']}")
@@ -198,6 +208,14 @@ def summary_table(run_dir: Path, summary: dict[str, Any]) -> str:
                          f"{_fmt(e['value']):>10} {threshold:>12} {e['n']:>5}  {e['status']}")
         lines.append(f"  decision: draft length {summary['decision_draft']}" if summary["decision_draft"] is not None
                      else "  decision: no draft length passed every rule")
+    if "arm_evaluations" in summary:
+        lines += ["", f"  {summary['protocol_status']}",
+                  f"  {'arm vs baseline':<22} {'rule':<24} {'value':>10}  status / reason"]
+        for e in summary["arm_evaluations"]:
+            pair = f"{e['arm']} vs {e['baseline_arm']}"
+            lines.append(f"  {pair:<22} {e['rule']:<24} {_fmt(e['value']):>10}  {e['status']}"
+                         + (f" / {e['reason']}" if e["reason"] else ""))
+        lines.append(f"  passing arms: {', '.join(summary['passing_arms']) or 'none'}")
     status = summary["status"].upper() + (f": {summary['abort_reason']}" if summary["abort_reason"] else "")
     lines += ["", f"  {status}", f"  artifacts: {run_dir / RECORDS}  {run_dir / SUMMARY}"]
     return "\n".join(lines)
