@@ -112,11 +112,21 @@ def test_a_same_named_tensor_of_another_size_is_refused() -> None:
     assert "input q (1, 32, 128) resolves to op q_b_proj" in str(err.value) and "(1, 32768)" in str(err.value)
 
 
-def test_plan_gaps_name_the_operands_the_plan_does_not_carry() -> None:
-    gaps = Counter((op.name, why.split(" (")[0].split(";")[0]) for op, why in plan_gaps(
-        build_v41_graph(FULL, seq_len=2048, max_new=256)))
-    assert gaps == {
-        ("router_topk", "plan.derived has no routed_scaling_factor"): 40,
-        ("attend_merge", "the plan op has no weight attn_sink"): 40,
-        ("index_logits", "the plan op has no input weights, k_scale"): 38,
-    }
+def test_every_op_left_unwireable_has_a_written_reason_and_only_those() -> None:
+    """The builder now carries the router scale and the attention sinks; what remains is the KV path the plan
+    does not model (the rows the split attends over, the indexer's inputs), each with its reason."""
+    plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
+    gaps = plan_gaps(plan)
+    assert Counter(op.name for op, _ in gaps) == {"attend_split": 40, "index_logits": 38}
+    for op, why in gaps:
+        if op.name == "attend_split":
+            assert why.startswith("input rows has no producer earlier in the plan: the plan has no op that writes")
+        else:
+            assert why.startswith(f"input q (1, 32, 128) resolves to op q_b_proj#{op.index - 1}")
+            for part in ("no index-query projection", "input k has no producer", "no input weights",
+                         "no input k_scale"):
+                assert part in why, why
+    gapped = {op.index for op, _ in gaps}
+    assert len(plan.ops) - len(gapped) == 763
+    merge = next(op for op in plan.ops if op.name == "attend_merge")
+    assert merge.weights == {"attn_sink": (64,)} and plan.derived["routed_scaling_factor"][0] == 1.5
