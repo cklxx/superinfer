@@ -159,12 +159,12 @@ def test_every_absent_task_is_absent_on_sm90():
 
 @pytest.mark.gpu
 def test_plan_has_no_missing_task_on_this_device():
-    """On an H200 (`docs/mpk-v41-run.md` §4 step 2): the run needs every op resolved. Fails until the SM90 tasks exist."""
-    torch = pytest.importorskip("torch")
+    """On an H200 (`docs/mpk-v41-run.md` §3 N2): the run needs every op resolved. Fails until the SM90 tasks exist."""
+    torch = pytest.importorskip("torch", reason="needs a device: CUDA torch is not installed")
     if not torch.cuda.is_available():
-        pytest.skip("no CUDA device")
+        pytest.skip("needs a device: no CUDA device visible")
     major, minor = torch.cuda.get_device_capability(0)
     if major * 10 + minor != b41.TARGET_CC:
-        pytest.skip(f"device is sm{major}{minor}, the plan targets sm{b41.TARGET_CC}")
+        pytest.skip(f"needs a device: this one is sm{major}{minor}, the plan targets sm{b41.TARGET_CC}")
     plan = plans()[0]
     assert not plan.missing, f"no SM90 task for: {sorted({op.name for op in plan.missing})}"

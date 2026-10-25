@@ -1,272 +1,229 @@
-# V4.1 on MPK — run sheet
+# V4.1 on MPK — node run sheet
 
-Commands and contracts for running the DeepSeek-V4.1 decode graph on Mirage. Every step runs on CPU unless it is
-marked H200.
+This file holds every node step for DeepSeek-V4.1-Flash on the MPK engine. It is the only place they live.
+Other files point here. The DeepInfer baseline steps (S0, S3) stay in `docs/boot-plan.md`; this sheet calls them
+by name. Branch: `v41-mpk`. The evidence behind each claim is in `docs/reports/v41-mpk.md`.
 
-## Attention (V41INDEX): `third_party/mirage_mpk/builders/v41_attention.py`
+## 0. What a node run can settle today
 
-The SM90 attention role currently resolves to `torch_sparse_attention`, because `flashinfer_mla_sparse` is not
-detected (`deepinfer/platform.py:239`). Mirage has no V4.1 attention. This module adds the sparse decode path as four
-Mirage tasks, a numpy reference for each stage, and a numpy run of the same tile schedule that must equal the
-reference.
+Read this first. On branch `v41-mpk` the MPK server **cannot emit a V4.1 token**. The steps below still run,
+and each has a known expected outcome. Recording that outcome is the point of the session.
 
-### `attention_impl` contract (for the V41BUILD builder)
-
-The builder takes `attention_impl=sparse_mla_decode`. The callable has two faces:
-
-```python
-# build time: no device calls; ops for GraphPlan
-sparse_mla_decode.plan(shape, *, layer, batch, context_len, page_size) -> list[dict]
-#   dict keys: op, kernel, grid, shapes, dtype, read_bytes (+ index_k_layer on index_logits)
-
-# run time
-sparse_mla_decode(
-    shape: V41AttentionShape,          # V41AttentionShape.from_config(cfg)
-    layer: int,
-    q,                                 # [B, num_attention_heads, head_dim] BF16 latent query, RoPE applied
-    kv_cache,                          # [pages, page_size, 1, head_dim + head_dim/32] uint8 FP8/UE8M0-32 records
-    page_table,                        # [B, max_pages] int32, shared by index-K and latent KV
-    lengths,                           # [B] valid compressed tokens
-    *,
-    index_q=None,                      # [B, index_n_heads, index_head_dim] uint8 E4M3
-    index_weights=None,                # [B, index_n_heads] fp32, index-Q scales folded in
-    index_k=None,                      # (codes [pages, page_size, index_head_dim] uint8, scale [pages, page_size] fp32)
-    window_cache=None, window_indices=None, window_lengths=None,   # sliding-window rows
-    attn_sink=None,                    # [num_attention_heads] fp32
-    executor="cpu",                    # "cpu" | "reference" | "device"
-) -> out                               # [B, num_attention_heads, head_dim] BF16
-```
-
-Layers with `compress_ratios[layer] > 0` run the indexer, then attend over the top-`index_topk` slots plus the window.
-Layers with ratio 0 attend over the window only. All widths come from `tests/server/models/checkpoints/deepseek_v4_1/config.json`.
-
-Tasks per decode step, for a sparse layer (`--layer 2`, context 8192, page 64: compressed 4096, 640 rows attended):
-
-| op | task | grid |
+| Step | Expected today | Why |
 |---|---|---|
-| index_logits | `v41_sm90_index_logits_fp8` | (B, compressed pages) — logits and local top-k for one KV page |
-| index_topk | `v41_sm90_index_topk_merge` | (B,) — merges the per-page lists |
-| attend_split | `v41_sm90_sparse_mla_split` | (B, ceil(rows / 64)) — fp32 partial max, sum and output per 64 rows |
-| attend_merge | `v41_sm90_sparse_mla_merge` | (B,) — LSE merge, sink, BF16 cast |
+| N1 environment | passes | checks only |
+| N2 device tests `-m gpu tests/mpk` | 1 failed (kernel names), 1 xfailed (sparse attention) | 7 op kinds in the V4.1 plan have no SM90 task (§5) |
+| N3 DeepInfer S3 baseline | the boot-plan S3 numbers | DeepInfer is independent of MPK |
+| N4 MPK server | exit 1, one line: `... V41BUILD builder has no bind_runtime() ...` | nothing executes a `GraphPlan` (CR-V41SERVE-1) |
+| N5 MPK S3 + verdict | not reached | needs N4 to serve |
+
+Even after `bind_runtime` exists, one H200 cannot hold the plan. Its BF16 weights are **1102.93 GB** against
+**141 GB** of HBM. The vendored SM90 linear and MoE tasks are BF16-only. N4 can pass only on a reduced checkpoint
+(fewer layers or experts) or with an EP split. Neither exists.
+
+## 1. Environment (every step)
+
+Run from the repo root of a clean checkout of `v41-mpk` on the node:
 
 ```sh
-.venv/bin/python -m third_party.mirage_mpk.builders.v41_attention \
-  --config tests/server/models/checkpoints/deepseek_v4_1/config.json --layer 2 --context-len 8192 --page-size 64
+export W=~/projects/superinfer                       # checkout of branch v41-mpk, clean tree
+export M=/data/models/DeepSeek-V4.1-Flash-1017      # same checkpoint as docs/boot-plan.md (compare.py refuses another revision)
+export OUT=/data/boot/v41-mpk-$(date -u +%Y%m%dT%H%MZ); mkdir -p $OUT
+export PY=$W/.venv/bin/python                        # CUDA torch in this venv
+export MIRAGE_ROOT=$W/third_party/mirage_mpk
+cd $W && git rev-parse HEAD > $OUT/head.txt && git status --porcelain | tee $OUT/dirty.txt
 ```
 
-### CPU acceptance
+Environment variables used below:
+
+| Variable | Value | Read by |
+|---|---|---|
+| `SUPERINFER_RUN_GPU` | `1` | `tests/mpk/conftest.py`: without it every `gpu` test is skipped "needs a device" |
+| `CUDA_VISIBLE_DEVICES` | `0` for MPK | MPK drives one device; `MPKEngineConfig.device` must be 0 (upstream pins device 0) |
+| `SUPERINFER_MPK_MAX_BATCH_SIZE` | `1` | `superinfer/server/launch.py`; the builder plans batch 1 |
+| `DEEPINFER_USE_NEXTN_DECODE` | `0` | the DeepInfer S3 server; `lab/configs/s3_serve.yaml` sends `draft_tokens 0`, which DeepInfer otherwise answers with 400 |
+
+## 2. N1 — node and native Mirage core (≈ 15 min, once per node)
 
 ```sh
-.venv/bin/python -m pytest -q tests/mpk/test_v41_attention_ref.py     # 12 passed
-.venv/bin/python -m pytest -q tests/mpk/test_v41_attention_equiv.py   # 25 passed, 1 xfailed (the gpu test below)
+nvidia-smi --query-gpu=index,name,compute_cap,driver_version,memory.total --format=csv | tee $OUT/gpus.csv
+$PY -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_capability(0))" | tee $OUT/torch.txt
+# Native Mirage core, same upstream commit as the vendored tree (needs cmake, cython, cargo).
+git clone -b mpk https://github.com/mirage-project/mirage ~/projects/mirage-mpk 2>/dev/null || true
+cd ~/projects/mirage-mpk && git checkout 63af900000d8928a885f7af7889a3448621e18a9
+git submodule update --init --recursive deps/cutlass deps/json deps/z3
+$PY -m pip install -r requirements.txt && $PY -m pip install -e . -v
+cp python/mirage/core.cpython-312-x86_64-linux-gnu.so $MIRAGE_ROOT/python/mirage/
+mkdir -p $MIRAGE_ROOT/python/mirage/lib
+cp build/abstract_subexpr/release/libabstract_subexpr.so build/formal_verifier/release/libformal_verifier.so $MIRAGE_ROOT/python/mirage/lib/
+ln -sfn ~/projects/mirage-mpk/deps $MIRAGE_ROOT/deps
+$PY -m pip uninstall -y mirage-project && $PY -m pip install safetensors transformers cuda-python graphviz
+cd $W
+$PY -c "import sys; sys.path.insert(0, 'third_party/mirage_mpk/python'); import mirage, mirage.mpk; print(mirage.__file__)" | tee $OUT/mirage-import.txt
 ```
 
-Measured on this box: FP8 index top-512 overlap against BF16 Q/K at 8K context is 0.955–0.979 per request (Gaussian
-Q/K, 32 requests over 4 seeds; threshold 0.95). The tiled indexer is bit-equal to the reference. Attention against
-dense fp32 over the same FP8 KV: reference 4.5e-7, tiled 9.7e-4 (one BF16 rounding of the output; threshold 1e-2).
+| Pass | Abort (go to §8 Rollback) |
+|---|---|
+| `NVIDIA H200`, compute_cap `9.0`, ≈ 143771 MiB | any other GPU or capability |
+| `torch.txt` ends `True (9, 0)` | CUDA unavailable |
+| `mirage-import.txt` is a path under `third_party/mirage_mpk/` | an import error, or a path outside the tree (the upstream package is still installed) |
 
-### H200
+## 3. N2 — device tests (GPU 0, ≈ 2 min)
 
 ```sh
-.venv/bin/python -m pytest -q -m gpu tests/mpk/test_v41_attention_equiv.py
+CUDA_VISIBLE_DEVICES=0 SUPERINFER_RUN_GPU=1 timeout 10m $PY -m pytest -q -rxs -m gpu tests/mpk 2>&1 | tee $OUT/gpu-tests.txt
+CUDA_VISIBLE_DEVICES=0 timeout 5m $PY -m pytest -q tests/mpk 2>&1 | tail -n1 | tee $OUT/cpu-tests.txt
 ```
 
-Today this is a strict xfail: `executor="device"` raises `NotImplementedError` naming the four tasks, because no
-SM90 task header for them exists in Mirage (V4.1 sparse decode upstream is an SM100 header only). When the tasks land,
-`_device_tasks()` returns them, the xfail turns into an XPASS failure, and the marker is removed.
+Expected today: `test_v41_kernel_names.py` fails, and its message names the 7 op kinds without an SM90 task
+(§5). `test_sparse_mla_decode_device_equals_reference` is xfailed with `NotImplementedError` for the 4 `v41_sm90_*`
+tasks. The CPU line matches the count in `docs/reports/v41-mpk.md`.
 
-### Open
+| Pass | Abort |
+|---|---|
+| exactly the expected failure and xfail above | a Traceback before collection, or any other test failing: the branch is not what the report describes; stop |
+| an XPASS on the attention test | not an abort: the device tasks landed. Record it and remove the xfail in the next round |
 
-- The four SM90 task headers are not written. Their numerics are fixed by the numpy tiles (`index_topk`,
-  `_attend_tiles`): fp32 index dot products, BF16 logits, top-k ties broken by the lower logical position,
-  64-row split-KV with fp32 partials.
-- Candidate-block restriction (`candidate_source_layer_id`, `candidate_topk_blocks`) is not modelled; the indexer
-  scores every valid token.
-- Selecting this path in production needs the capability and role option in `docs/CHANGE-REQUESTS.md` (V41INDEX).
+## 4. N3 — DeepInfer baseline on the same node (8 GPUs, cap 12 min)
 
-# MPK — DeepSeek-V4.1-Flash decode on one H200: plan, contract, GPU steps
+Run `docs/boot-plan.md` S0, then its S3 server command with `DEEPINFER_USE_NEXTN_DECODE=0` in front. Keep the
+server up and measure the S3 load through the lab, so the run carries `output_ids` for the verdict:
 
-Builder: `third_party/mirage_mpk/builders/deepseek_v4_1.py` (worker V41BUILD). It builds a `GraphPlan`
-(plain dataclass) for one decode step, batch 1, `target_cc = 90`, from `config.json` alone. No torch,
-no Mirage import, no CUDA call.
+```sh
+$PY lab/run.py lab/configs/s3_serve.yaml --backend serve --url http://127.0.0.1:30000 --out $OUT/lab | tee $OUT/s3-serve.txt
+kill $(cat $OUT/server.pid); timeout 1m sh -c 'while kill -0 $(cat '$OUT'/server.pid) 2>/dev/null; do sleep 1; done'
+```
 
-## 1. CPU commands (this box)
+Pass and abort conditions are the boot-plan S3 table. `s3-serve.txt` ends `COMPLETE` and names the run directory.
+Exit 3 means the tree is dirty or the device is wrong; fix that, don't pass `--allow-dirty`.
+
+## 5. N4 — MPK server (GPU 0, cap 10 min)
+
+```sh
+CUDA_VISIBLE_DEVICES=0 SUPERINFER_MPK_MAX_BATCH_SIZE=1 \
+  $PY -m superinfer.server --engine mpk --model $M --max-model-len 4096 --port 30001 --log-format json \
+  > $OUT/mpk-server.log 2>&1 &
+echo $! > $OUT/mpk-server.pid
+timeout 7m sh -c 'until curl -sf --noproxy "*" localhost:30001/health; do kill -0 $(cat '$OUT'/mpk-server.pid) || exit 1; sleep 5; done' \
+  > $OUT/mpk-health.json; echo "health exit $?" | tee -a $OUT/mpk-health.json
+tail -n 3 $OUT/mpk-server.log
+```
+
+The preflight runs before the tokenizer or any weight loads. Each failure is one line on stderr, then exit 1,
+in this order:
+
+1. `superinfer: checkpoint missing: $M/config.json ...`
+2. `superinfer: checkpoint shard missing: $M/<shard> (k of n shards ... are absent)`
+3. `superinfer: MPK V4.1: V41BUILD builder absent ...`
+4. `superinfer: MPK V4.1: V41BUILD builder has no bind_runtime() (...); no runtime executes its GraphPlan yet (CR-V41SERVE-1)`
+
+**Expected today: line 4, `health exit 1`.** Record the line verbatim and go to §8. Lines 1–3 mean the node or
+the checkout is wrong; fix and rerun N4 only.
+
+When a later branch passes preflight, the server builds the plan, binds the runtime, streams each tensor to the
+device once, and logs one `event="mpk_weights_loaded"` record with `shards`, `tensors`, `bytes_read` and `seconds`.
+Then continue:
+
+```sh
+nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv | tee $OUT/mpk-mem-after-load.csv
+curl -s localhost:30001/generate -H 'X-Request-Id: v41-mpk-1' \
+  -d '{"input_ids": [0, 100, 200, 300], "sampling": {"max_new_tokens": 32, "temperature": 0}}' | tee $OUT/mpk-first.json
+```
+
+Expected first-token time: **no measured number exists.** The floor is arithmetic from the config and the
+plan, not a measurement. One decode step at batch 1 reads every non-routed weight plus 6 of 384 routed
+experts per layer. With the plan's BF16 tasks that is 31.43 GB, so at 4.8 TB/s a step takes at least
+**6.5 ms**. With FP8 attention and FP4 experts it would be ≈ 11 GB, or ≈ 2.3 ms, but no SM90 task reads those
+formats. The builder plans decode only, so if prefill runs the prompt one token per step, first-token time is
+at least prompt_tokens × 6.5 ms: ≈ 26 ms for the 4-token request above, ≈ 13.3 s for the 2048-token S3 prompt.
+Record the measured value and its ratio to this floor.
+
+| Pass | Abort (kill the server, go to §8) |
+|---|---|
+| `/health` 200 within 7 min | not ready in 7 min; the process exits; `Traceback` in `mpk-server.log` |
+| `memory.used` on GPU 0 ≤ 0.85 × 141 GB | `CUDA out of memory`, or a weight-load failure (1102.93 GB BF16 cannot fit one H200) |
+| `mpk-first.json` has 32 `output_ids` | fewer than 32 ids, an error body, or NaN logprobs |
+
+## 6. N5 — MPK S3 and the verdict (GPU 0, cap 12 min)
+
+Only after N4 passes:
+
+```sh
+$PY lab/run.py lab/configs/s3_mpk.yaml --backend serve --url http://127.0.0.1:30001 --out $OUT/lab | tee $OUT/s3-mpk.txt
+kill $(cat $OUT/mpk-server.pid)
+$PY lab/compare.py --rows serve,mpk $OUT/lab/s3_serve-* $OUT/lab/s3_mpk-* | tee $OUT/verdict.txt
+```
+
+`verdict.txt` ends in `KEEP` or `STOP`. The rule (`lab/rules.py` `_mpk_verdict`): `KEEP` only if MPK's p95
+inter-token latency is ≤ 0.80 × DeepInfer's on this node **and** the first 32 output ids of every paired
+request are identical. Anything else is `STOP`. `compare.py` exits 3 and names the field if the two runs
+differ in load, model revision, driver or node; that is a setup error, not a verdict. The `ref` row (vLLM/SGLang)
+is optional, and no command in this repo produces it.
+
+| Pass | Abort |
+|---|---|
+| `s3-mpk.txt` ends `COMPLETE`, every run returned 256 tokens | a run with fewer than 256 tokens, or an engine error (lab exit 2) |
+| `verdict.txt` prints one table and `KEEP` or `STOP` | exit 3 (refused): record the field it names |
+
+## 7. What to record
+
+Copy all of `$OUT` off the node. The files that decide the round:
+
+1. `head.txt`, `dirty.txt` (must be empty), `gpus.csv`, `torch.txt`, `mirage-import.txt`.
+2. `gpu-tests.txt`: the failing test's message, which lists the missing op kinds, and the xfail reason.
+3. `s3-serve.txt` and its run directory (`records.jsonl`, `summary.json`): the DeepInfer baseline numbers.
+4. `mpk-server.log`: the preflight line verbatim, with the exit status from `mpk-health.json`. If it served,
+   also the `mpk_weights_loaded` record, seconds to `/health` 200, `mpk-mem-after-load.csv`, `mpk-first.json`,
+   the first-token time and its ratio to the 6.5 ms/step floor.
+5. `s3-mpk.txt` and `verdict.txt`, if reached.
+
+## 8. Rollback (≈ 3 min)
+
+```sh
+pkill -f 'superinfer.server|lab/run.py' || true
+tar czf /tmp/v41-mpk-results.tgz -C $(dirname $OUT) $(basename $OUT)
+```
+
+Then follow `docs/boot-plan.md` Rollback for the checkpoint and the node clean check.
+
+## 9. Contracts the steps rely on (no commands)
+
+### Builder (V41BUILD): `third_party/mirage_mpk/builders/deepseek_v4_1.py`
+
+`build_v41_graph(cfg, *, batch=1, seq_len, max_new, dtype="bf16", device="cpu", include_mtp=False,
+attention_impl=None, argmax_tasks=1) -> GraphPlan`. A plain dataclass, built with no torch, Mirage or CUDA
+import. CPU view of the plan:
 
 ```sh
 .venv/bin/python -m third_party.mirage_mpk.builders.deepseek_v4_1 \
   --config tests/server/models/checkpoints/deepseek_v4_1/config.json --seq-len 2048 --max-new 256 --print-plan
-.venv/bin/python -m pytest -q tests/mpk/test_v41_builder.py
-.venv/bin/python -m pytest -q tests/mpk/test_v41_kernel_names.py
 ```
 
-`--json` prints the whole plan, `--include-mtp` adds the `num_nextn_predict_layers` draft layers.
-`test_v41_kernel_names.py` reads the vendored Mirage tree from `third_party/mirage_mpk/` when it is
-present. Until the `mpk-vendor` branch is merged it reads the same files through
-`git show $MPK_VENDOR_REF:third_party/mirage_mpk/...` (default `mpk-vendor`).
+`attention_impl` is a callable `(AttentionSpec) -> list[PlanOp]`. An explicit argument wins. Otherwise the
+builder uses `sparse_attention`, the adapter over V41INDEX's `sparse_mla_decode.plan` at compressed-KV page 64,
+whenever `builders/v41_attention.py` is present. It uses `dense_attention` (Mirage paged attention over the
+full context) only when that module is absent.
 
-## 2. What the plan says today (seq 2048, max_new 256, bf16)
-
-- 725 ops: embedding, then 40 decoder layers of 18 ops each, then norm, lm_head and argmax.
-- 11 vendored SM90 tasks resolve: `embedding`, `rmsnorm_hopper`, `linear_swapAB_hopper`,
-  `linear_swapAB_with_residual_hopper`, `paged_attention_hopper`, `silu_mul`, `moe_silu_mul`,
-  `moe_w13_linear_sm90`, `moe_w2_linear_sm90`, `argmax_partial_sm100`, `argmax_reduce`.
-- **3 op kinds have no SM90 task (120 ops, `kernel = None`):**
-  - `router_topk`: no SM90 task. The only routing tasks are `moe_topk_sigmoid_sm100` and
-    `moe_topk_softmax_sm100`, and neither computes V4.1's `sqrtsoftplus` + `noaux_tc` scoring.
-  - `moe_combine`: `moe_mul_sum_add_sm100` only.
-  - `attn_inverse_rope`: V4.1 applies conjugate RoPE to the attention output before Wv; Mirage has no task for it.
-- **Resolved but blocked (120 ops):**
-  - `paged_attention_hopper` rejects attention sinks and sliding window on Hopper (upstream
-    `task_register.cc:1320`).
-  - `silu_mul` does not apply `swiglu_limit`.
-- **Not modelled** (config keys present, listed in `GraphPlan.unmodeled`): `hc_mult` hyper-connections,
-  Engram layers, `compress_ratios`, `sliding_window`, `kv_source_layer_ids` KV sharing, the DSA indexer
-  (V41INDEX), and FP8/FP4 checkpoint storage.
-- **Memory: does not fit one H200.**
-  - BF16 weights are 1102.93 GB. The vendored SM90 linear and MoE tasks are BF16-only.
-  - Routed experts alone are 543.6 G parameters, which is 271.8 GB even at FP4.
-  - KV cache is 0.19 GB.
-  - H200 HBM is 141 GB.
-
-One H200 cannot emit V4.1 tokens through this graph until both of these change: the three missing tasks exist,
-and the weights fit, either through fewer layers/experts for a smoke run or through an EP split across GPUs.
-The plan reports both numbers instead of hiding them.
-
-## 3. `attention_impl` contract (for V41INDEX)
+### Sparse attention (V41INDEX): `third_party/mirage_mpk/builders/v41_attention.py`
 
 ```python
-from third_party.mirage_mpk.builders.deepseek_v4_1 import AttentionSpec, PlanOp
-
-def sparse_mla_decode(spec: AttentionSpec) -> list[PlanOp]: ...
+# build time: no device calls
+sparse_mla_decode.plan(shape, *, layer, batch, context_len, page_size) -> list[dict]
+#   keys: op, kernel, grid, shapes, dtype, read_bytes (+ index_k_layer on index_logits)
+# run time
+sparse_mla_decode(shape, layer, q, kv_cache, page_table, lengths, *, index_q=None, index_weights=None,
+                  index_k=None, window_cache=None, window_indices=None, window_lengths=None, attn_sink=None,
+                  executor="cpu")  # "cpu" | "reference" | "device"; "device" raises NotImplementedError today
 ```
 
-- The builder calls it once per layer, after `q_b_proj` and before `attn_inverse_rope`.
-- `spec` carries:
-  - `layer`, `batch`
-  - `context` (`seq_len + max_new`)
-  - `num_heads`, `num_kv_heads`, `head_dim`, `qk_rope_head_dim`, `dtype`
-  - the shapes `q` `[batch, heads*head_dim]`, `kv` `[batch, kv_heads*head_dim]` (K = V) and
-    `attn_out` `[batch, heads*head_dim]`
-  - `kv_cache` `[context, kv_heads, head_dim]`
-  - `cfg`, the text config, for `index_*` and `compress_ratios`
-- It returns the ops that turn `q` + `kv` into `attn_out`, in order:
-  - Give each op its `kernel` and `task` (a `MirageTask`), or `kernel=None` with the reason in `blockers`.
-  - Put weights in `weights` and caches in `buffers`.
-  - The builder sets `layer`, `index` and the byte counts.
-- Resolution: an explicit `attention_impl=` argument wins. Otherwise, if
-  `third_party/mirage_mpk/builders/v41_attention.py` exists, the builder uses its `sparse_mla_decode`.
-  An import error inside that module is raised, not hidden. Otherwise the builder falls back to `dense_attention`.
+Layers with `compress_ratios[layer] > 0` (38 of 40) run `index_logits` → `index_topk` → `attend_split` →
+`attend_merge`. Ratio-0 layers attend over the 128-token window only. The 4 tasks are
+`v41_sm90_index_logits_fp8`, `v41_sm90_index_topk_merge`, `v41_sm90_sparse_mla_split` and
+`v41_sm90_sparse_mla_merge`. None has a header yet. Their numerics are fixed by the numpy tiles.
 
-## 4. GPU-only steps (H200, not run here)
+### Serve (V41SERVE): `superinfer/engine/mpk.py`, `superinfer/engine/_mpk_v41.py`
 
-1. Set up the vendored runtime on the box as `docs/reports/mpk-vendor.md` (branch `mpk-vendor`) describes:
-   - `MIRAGE_ROOT=$W/third_party/mirage_mpk`
-   - `deps/cutlass` and `deps/json` linked
-   - the native core built
-2. The plan has no missing task on the device. Marked `@pytest.mark.gpu`; it fails today, and the message
-   names the three missing ops.
-
-   ```sh
-   .venv/bin/python -m pytest -q -m gpu tests/mpk/test_v41_kernel_names.py
-   ```
-
-3. Run the graph and emit tokens: **no command yet.** It needs step 2 green. It also needs a driver that
-   turns the `GraphPlan` into `PersistentKernel` layer calls (`embed_layer`, `rmsnorm_layer`, ...: each op's
-   `task.layer_method`), and a checkpoint that fits in 141 GB.
-
-# MPK V4.1 run — serve (V41SERVE)
-
-One command serves DeepSeek-V4.1-Flash through the MPK engine on one H200. This section is the serve
-path; the builder's GPU steps (V41BUILD) belong in their own section of this file.
-
-## Status today
-
-| Piece | State | Proof |
-|---|---|---|
-| Batch boundary `MPKEngine.execute_step(list[RequestState]) -> list[TokenDelta]` | done, CPU | `tests/server/engine/test_mpk_batch_contract.py` |
-| Greedy sampling per request, in the engine | done, CPU | same file, `test_execute_step_aligns_rows_and_samples_greedily` |
-| Safetensors loader, one pass, zero-copy views, bytes reported | done, CPU | `tests/mpk/test_serve_path.py` |
-| `--engine mpk` end to end, 8 routes, fake builder | done, CPU | `tests/mpk/test_serve_path.py` |
-| One-line exit: missing checkpoint / shard / builder / `bind_runtime` | done, CPU | `tests/mpk/test_missing_checkpoint.py` |
-| V41BUILD builder `build_v41_graph` | **absent** on this branch | the command below exits 1 naming it |
-| Runtime that executes a GraphPlan (`bind_runtime`) | **absent everywhere** | CR-V41SERVE-1 in `docs/CHANGE-REQUESTS.md` |
-
-Until both absent rows land, the node command below prints one line and exits 1. That line is the
-expected result today; record it.
-
-## The command
-
-Run from the repository root (the builder is imported as `third_party.mirage_mpk.builders.deepseek_v4_1`).
-
-```sh
-cd ~/projects/superinfer
-CUDA_VISIBLE_DEVICES=0 \
-SUPERINFER_MPK_MAX_BATCH_SIZE=1 \
-.venv/bin/python -m superinfer.server \
-  --engine mpk \
-  --model /data/DeepSeek-V4.1-Flash \
-  --max-model-len 4096 \
-  --port 30000 \
-  --log-level info
-```
-
-| Setting | Value | Why |
-|---|---|---|
-| `CUDA_VISIBLE_DEVICES` | one GPU | MPK is one device; `MPKEngineConfig.device` is 0 |
-| `SUPERINFER_MPK_MAX_BATCH_SIZE` | `1` (default) | the first builder is batch 1; raise only when the builder plans that batch |
-| `--model` | `/data/DeepSeek-V4.1-Flash` | must hold `config.json`, `model.safetensors.index.json` and every shard it names |
-| `--max-model-len` | `4096` | config.json says 1048576; the graph is planned for `seq_len = max_model_len` |
-| `--port` | `30000` | the default; any free port |
-
-Order of checks before anything loads (each is one line on stderr, exit 1):
-
-1. `superinfer: checkpoint missing: /data/DeepSeek-V4.1-Flash/config.json (directory ... does not exist)`
-2. `superinfer: checkpoint shard missing: /data/DeepSeek-V4.1-Flash/<shard> (k of n shards named by model.safetensors.index.json are absent)`
-3. `superinfer: MPK V4.1: V41BUILD builder absent (third_party/mirage_mpk/builders/deepseek_v4_1.py not importable); ...`
-4. `superinfer: MPK V4.1: V41BUILD builder has no bind_runtime() (...); no runtime executes its GraphPlan yet (CR-V41SERVE-1)`
-
-When all four pass, startup builds the graph, binds the runtime, streams every tensor once to the device
-and logs one record: `event="mpk_weights_loaded" shards=… tensors=… bytes_read=… seconds=…`.
-
-## Requests
-
-```sh
-# ready?
-until curl -sf localhost:30000/health; do sleep 5; done
-
-# token ids, non-streaming: compare output_ids with the DeepInfer greedy run of the same ids
-curl -s localhost:30000/generate -H 'X-Request-Id: v41-mpk-1' \
-  -d '{"input_ids": [0, 100, 200, 300], "sampling": {"max_new_tokens": 32, "temperature": 0}}'
-
-# first-token time and per-token latency: timestamps on each SSE line
-curl -sN localhost:30000/generate \
-  -d '{"input_ids": [0, 100, 200, 300], "sampling": {"max_new_tokens": 32, "temperature": 0}, "stream": true}' \
-  | while IFS= read -r line; do printf '%s %s\n' "$(date +%s.%N)" "$line"; done
-```
-
-Every request is sampled greedily; temperature, top_p, top_k and seed do not change the ids.
-
-## Expected first-token time
-
-No measured number exists. The floor below is arithmetic from
-`tests/server/models/checkpoints/deepseek_v4_1/config.json`, not a measurement:
-
-- Weights read per decode step at batch 1: routed + shared experts 7 × 3 × 5120 × 2304 × 40 layers ≈ 9.9 G
-  params at fp4 ≈ 5 GB; attention and projections ≈ 4–5 GB at fp8; embedding and head ≈ 1.3 GB. About 11 GB.
-- H200 HBM is 4.8 TB/s, so one step cannot be faster than ≈ 2.3 ms.
-- The builder plans decode only. If `prefill` runs the prompt through that graph one token at a time,
-  first-token time ≥ prompt_tokens × step: ≈ 10 ms for the 4-token prompt above, ≈ 2.3 s for a 1000-token prompt.
-
-Anything within 5× of the floor is a working kernel; record the ratio.
-
-## What to record
-
-1. `git rev-parse HEAD`, `nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv`.
-2. The exact command and environment above.
-3. If it exits: the one stderr line, verbatim, and the exit code.
-4. If it serves: the `mpk_weights_loaded` record (bytes_read, seconds), seconds from launch to `/health` 200,
-   peak `nvidia-smi` memory used.
-5. `output_ids` of the non-streaming request, and whether they equal DeepInfer's greedy ids for the same input
-   (first divergent index if not).
-6. First-token time (first SSE line minus request start) and mean inter-token gap over the 32 tokens, with the
-   floor ratio from the section above.
+`MPKEngine.execute_step(list[RequestState]) -> list[TokenDelta]` is the batch boundary. Greedy sampling happens
+in the engine, per request. A per-request `step()` backend (the vendored qwen3 `_MirageBackend`) runs through
+`_StepAdapter`. The V4.1 backend needs `bind_runtime(plan, *, device, max_batch_size, max_model_len) -> runner`
+from the builder (CR-V41SERVE-1). Until that exists it refuses with N4's line 4.
