@@ -14,7 +14,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from deep_cluster.hardware import accelerator_kind  # noqa: E402
 from examples._config import DEFAULT_MODEL_NAME
-from tests.models.test_offline_inference import (
+from examples._offline_ppl import (
     DP_SIZE,
     GOLDEN_FILE,
     LOCAL_DP_RANKS,

@@ -19,9 +19,7 @@ from pathlib import Path
 import torch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "tests/server/kernels")]
-
-from test_indexer_triton import make_inputs  # noqa: E402
+sys.path.insert(0, str(ROOT))
 
 from superinfer.kernels.indexer.triton_mqa import triton_candidate_mqa_logits  # noqa: E402
 
@@ -34,6 +32,40 @@ SHAPES = [
     ("short-cands", 2048, 32, 64, 8, None),
     ("paged-long", 32, 32, 2048, 8, 64),
 ]
+
+
+def make_inputs(torch, queries, heads, count, block, page, q_dtype, *, seed, dim=128, device="cuda"):
+    """Engine-shaped inputs: FP8 Q (scales folded into the row-aligned weights) or BF16 Q, FP8 keys
+    with one fp32 scale per token, -1 padded candidate blocks, unaligned prefill starts or a paged
+    table. Returns (q, kv, weights, blocks, block_size, starts, ends, block_table)."""
+    g = torch.Generator().manual_seed(20261025 + seed)
+    q = torch.randn(queries, heads, dim, generator=g)
+    if q_dtype == "fp8":
+        q = (q / (q.abs().amax(-1, keepdim=True) / 448)).to(torch.float8_e4m3fn)
+    else:
+        q = q.to(torch.bfloat16)
+    storage = torch.zeros(queries, (heads + 3) // 4 * 4)
+    weights = storage[:, :heads]
+    weights.copy_(torch.randn(queries, heads, generator=g) * heads**-0.5)
+    span = count * block  # every row sees at least its candidates' worth of keys
+    lengths = torch.tensor([span - 3 * (i % 64) for i in range(queries)], dtype=torch.int32).clamp(min=block)
+    blocks = torch.stack([torch.randperm(count + 2, generator=g)[:count] for _ in range(queries)]).int()
+    blocks[:, -2:] = -1
+    if page is None:
+        starts = torch.tensor([5 * i for i in range(queries)], dtype=torch.int32)
+        tokens = int((starts + lengths).max()) + 7
+        keys = (torch.randn(tokens, dim, generator=g) * 4).to(torch.float8_e4m3fn)
+        sf = torch.rand(tokens, generator=g) + 0.5
+        table = None
+    else:
+        width = (span + page - 1) // page
+        pool = queries * width + 3
+        starts = torch.zeros(queries, dtype=torch.int32)
+        keys = (torch.randn(pool, page, dim, generator=g) * 4).to(torch.float8_e4m3fn)
+        sf = (torch.rand(pool, page, 1, generator=g) + 0.5)
+        table = torch.randperm(pool, generator=g)[: queries * width].reshape(queries, width).int()
+    to = lambda t: None if t is None else t.to(device)  # noqa: E731
+    return (to(q), (to(keys), to(sf)), to(weights), to(blocks), block, to(starts), to(starts + lengths), to(table))
 
 
 def torch_fallback():
