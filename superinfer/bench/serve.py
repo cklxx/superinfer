@@ -19,7 +19,7 @@ import statistics
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -96,13 +96,15 @@ def prompt_ids(length: int, seed: int, token_range: tuple[int, int] = DEFAULT_TO
     return [rng.randrange(lo, hi) for _ in range(length)]
 
 
-def request_body(route: str, ids: list[int], output_len: int, model: str) -> tuple[str, dict[str, Any]]:
+def request_body(route: str, ids: list[int], output_len: int, model: str,
+                 extra: Mapping[str, Mapping[str, Any]] | None = None) -> tuple[str, dict[str, Any]]:
+    """`extra` (generate only) adds body sections; a `sampling` section is merged over the fixed load's."""
+    extra = dict(extra or {})
     if route == "generate":
-        return "/generate", {
-            "input_ids": ids,
-            "sampling": {"max_new_tokens": output_len, "temperature": 0.0, "ignore_eos": True},
-            "stream": True,
-        }
+        sampling = {"max_new_tokens": output_len, "temperature": 0.0, "ignore_eos": True} | dict(extra.pop("sampling", {}))
+        return "/generate", {"input_ids": ids, "sampling": sampling, "stream": True, **extra}
+    if extra:
+        raise ValueError(f"extra body sections are only sent on the generate route, not {route!r}")
     if route == "completions":
         return "/v1/completions", {
             "model": model, "prompt": ids, "max_tokens": output_len, "temperature": 0.0,
@@ -120,6 +122,8 @@ def _sse_data(lines: Iterator[str]) -> Iterator[str]:
 @dataclass(slots=True)
 class _Stream:
     arrivals: list[tuple[float, int]] = field(default_factory=list)
+    token_ids: list[int] = field(default_factory=list)  # generate route only
+    speculation: dict[str, Any] | None = None  # the terminal chunk's draft-and-verify counts
     completion_tokens: int | None = None
     cached_tokens: int | None = None
     finish_reason: str | None = None
@@ -138,6 +142,7 @@ def _read_stream(route: str, lines: Iterator[str], clock: Callable[[], float]) -
             raise BenchError(f"server error in stream: {event['error']}")
         if route == "generate":
             out.arrivals.append((now, len(event.get("token_ids") or ())))
+            out.token_ids.extend(event.get("token_ids") or ())
             if event.get("finish_reason") is not None:
                 out.finish_reason = event["finish_reason"]
             usage = event.get("usage")
@@ -150,6 +155,8 @@ def _read_stream(route: str, lines: Iterator[str], clock: Callable[[], float]) -
                 if c.get("finish_reason") is not None:
                     out.finish_reason = c["finish_reason"]
             usage = event.get("usage")
+        if event.get("speculation") is not None:
+            out.speculation = event["speculation"]
         if usage:
             out.completion_tokens = usage["completion_tokens"]
             out.cached_tokens = usage.get("cached_tokens", (usage.get("prompt_tokens_details") or {}).get("cached_tokens"))
@@ -157,8 +164,10 @@ def _read_stream(route: str, lines: Iterator[str], clock: Callable[[], float]) -
 
 
 def one_run(client: httpx.Client, route: str, ids: list[int], output_len: int, model: str,
-            clock: Callable[[], float] = time.perf_counter) -> tuple[RunMetrics, dict[str, Any]]:
-    path, body = request_body(route, ids, output_len, model)
+            clock: Callable[[], float] = time.perf_counter,
+            extra: Mapping[str, Mapping[str, Any]] | None = None) -> tuple[RunMetrics, dict[str, Any]]:
+    """Metrics and facts of one request; the facts carry `output_ids` (generate) and `speculation`."""
+    path, body = request_body(route, ids, output_len, model, extra)
     sent = clock()
     with client.stream("POST", path, json=body) as response:
         if response.status_code != 200:
@@ -177,12 +186,13 @@ def one_run(client: httpx.Client, route: str, ids: list[int], output_len: int, m
                          "pick --token-range ids the tokenizer renders as text, or use --route generate")
     metrics = run_metrics(sent, stream.arrivals, stream.completion_tokens if route == "completions" else None)
     tokens = metrics.output_tokens
-    extra = {"request_id": rid, "finish_reason": stream.finish_reason, "cached_tokens": stream.cached_tokens}
+    facts = {"request_id": rid, "finish_reason": stream.finish_reason, "cached_tokens": stream.cached_tokens,
+             "output_ids": stream.token_ids, "speculation": stream.speculation}
     if tokens < output_len:
         raise BenchError(f"run returned {tokens} tokens, expected {output_len} (finish_reason={stream.finish_reason})")
     if stream.cached_tokens:
         raise BenchError(f"server reused {stream.cached_tokens} prompt tokens; the fixed load forbids prefix reuse")
-    return metrics, extra
+    return metrics, facts
 
 
 def server_facts(client: httpx.Client) -> dict[str, Any]:

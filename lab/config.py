@@ -4,17 +4,25 @@ A config is strict: an unknown key is an error, so a typo cannot silently fall b
 is the cross product of the sweep axes the experiment's step uses; every measurement is one grid point
 under one seed (kernel experiments) or one timed request (serve experiments).
 
-Kernel names come from the profile (`deepinfer.platform.build_profile`), never from a log line. A role's
+A serve config may add a `draft_lengths` axis (outermost): each value is its own server, started with
+`launch.fixed_env` plus `launch.per_draft_env`, and every request carries `request` (sampling, speculation).
+The string `"{draft}"` in either section is replaced by the point's draft length. The first draft length is
+the baseline the others are judged against (`lab.rules.evaluate_drafts`).
+
+Kernel names come from the profile (`deepinfer.platform.build_profile`), never from a log line, built from
+the capabilities the backend reports (the platform row's, or those detected in the measuring process, as
+the engine's `PlatformGPU` does). A role's
 resolved option is a *fallback* when the table gives it no `probe`, i.e. it is the in-tree reference
 (`deepinfer/kernels.toml`: "absent = in-tree reference").
 """
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import itertools
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,8 +42,12 @@ STEP_AXES: dict[str | None, tuple[str, ...]] = {
 # Timed loops per grid point in superinfer.bench.kernels: reference + candidate; M7 times the fp32
 # reference, torch.matmul and deep_gemm.bf16_gemm_nt.
 STEP_TIMINGS = {"m1": 2, "m2": 2, "m3": 2, "m7": 3}
+DRAFT_AXIS = "draft_lengths"  # optional on serve configs, outermost; values may include 0 (no speculation)
+DRAFT = "{draft}"  # template in `launch` and `request`, replaced by the point's draft length
 POINT_KEY = {"shapes": "shape", "batch_sizes": "batch", "context_lengths": "context",
-             "input_lengths": "input_len", "output_lengths": "output_len"}
+             "input_lengths": "input_len", "output_lengths": "output_len", DRAFT_AXIS: "draft"}
+# Body sections a serve config may add to every /generate request; max_new_tokens is the output length.
+REQUEST_SECTIONS = ("sampling", "speculation")
 AGGREGATES = ("max", "min", "median", "mean", "p95")
 
 
@@ -84,6 +96,19 @@ class Cost:
     seconds_per_point: float = 0.0  # input generation and quantization per grid point
 
 
+def _render(value: Any, draft: int | None) -> Any:
+    """`value` with every `"{draft}"` replaced: a bare template becomes the integer, an embedded one text."""
+    if isinstance(value, dict):
+        return {k: _render(v, draft) for k, v in value.items()}
+    if isinstance(value, str) and DRAFT in value:
+        return draft if value == DRAFT else value.replace(DRAFT, str(draft))
+    return value
+
+
+def _uses_draft(value: Any) -> bool:
+    return DRAFT in json.dumps(value)
+
+
 @dataclass(frozen=True, slots=True)
 class ResolvedKernel:
     kernel: str
@@ -115,6 +140,8 @@ class Experiment:
     kernel_overrides: Mapping[str, str]
     roles_under_test: tuple[str, ...]
     sweep: Mapping[str, tuple[Any, ...]]
+    launch: Mapping[str, Mapping[str, str]]  # fixed_env, per_draft_env: what each server must be started with
+    request: Mapping[str, Mapping[str, Any]]  # sampling, speculation: merged into every request body
     repetitions: int
     warmups: int
     seeds: tuple[int, ...]
@@ -125,7 +152,20 @@ class Experiment:
 
     @property
     def axes(self) -> tuple[str, ...]:
-        return STEP_AXES[self.step]
+        return ((DRAFT_AXIS,) if DRAFT_AXIS in self.sweep else ()) + STEP_AXES[self.step]
+
+    @property
+    def baseline_draft(self) -> int | None:
+        return self.sweep[DRAFT_AXIS][0] if DRAFT_AXIS in self.sweep else None
+
+    def server_env(self, draft: int | None) -> dict[str, str]:
+        """The environment the server measuring `draft` must have been started with."""
+        per_draft = {k: str(v) for k, v in _render(dict(self.launch.get("per_draft_env", {})), draft).items()}
+        return {**self.launch.get("fixed_env", {}), **per_draft}
+
+    def request_extra(self, draft: int | None) -> dict[str, dict[str, Any]]:
+        """The config's request sections for one draft length, ready to merge into a request body."""
+        return _render({k: dict(v) for k, v in self.request.items()}, draft)
 
     @property
     def sha256(self) -> str:
@@ -234,6 +274,11 @@ def load(path: str | Path, *, model_config: Path | None = None) -> Experiment:
 
     sweep_raw = dict(_take(data, "sweep", dict, w))
     sweep: dict[str, tuple[Any, ...]] = {}
+    if kind == "serve" and DRAFT_AXIS in sweep_raw:
+        drafts = _ints(_take(sweep_raw, DRAFT_AXIS, list, f"{w}.sweep"), f"{w}.sweep.{DRAFT_AXIS}", minimum=0)
+        if len(drafts) < 2 or len(set(drafts)) != len(drafts):
+            raise ConfigError(f"{w}.sweep.{DRAFT_AXIS}: expected distinct values, a baseline first and at least one candidate")
+        sweep[DRAFT_AXIS] = drafts
     for axis in STEP_AXES[step]:
         where = f"{w}.sweep.{axis}"
         values = _take(sweep_raw, axis, list, f"{w}.sweep")
@@ -246,6 +291,28 @@ def load(path: str | Path, *, model_config: Path | None = None) -> Experiment:
     _done(sweep_raw, f"{w}.sweep")
     if kind == "serve" and sweep["batch_sizes"] != (1,):
         raise ConfigError(f"{w}.sweep.batch_sizes: the serve load is one request at a time; use [1]")
+
+    launch_raw = dict(_take(data, "launch", dict, w, {}))
+    launch = {}
+    for section in ("fixed_env", "per_draft_env"):
+        env = _take(launch_raw, section, dict, f"{w}.launch", {})
+        if any(not isinstance(k, str) or not isinstance(v, str) for k, v in env.items()):
+            raise ConfigError(f"{w}.launch.{section}: expected NAME -> string value")
+        launch[section] = env
+    _done(launch_raw, f"{w}.launch")
+    if _uses_draft(launch["fixed_env"]):
+        raise ConfigError(f"{w}.launch.fixed_env: {DRAFT} belongs in per_draft_env")
+    request_raw = dict(_take(data, "request", dict, w, {}))
+    request = {section: _take(request_raw, section, dict, f"{w}.request", {}) for section in REQUEST_SECTIONS}
+    _done(request_raw, f"{w}.request")
+    request = {k: v for k, v in request.items() if v}
+    if "max_new_tokens" in request.get("sampling", {}):
+        raise ConfigError(f"{w}.request.sampling.max_new_tokens: set by sweep.output_lengths")
+    if kind == "kernel" and (any(launch.values()) or request):
+        raise ConfigError(f"{w}: launch and request apply to serve experiments only")
+    if (DRAFT_AXIS in sweep) != (_uses_draft(launch) or _uses_draft(request)):
+        raise ConfigError(f"{w}: {DRAFT} in launch or request needs sweep.{DRAFT_AXIS}, and that axis needs {DRAFT} "
+                          "in one of them, or every draft length would measure the same server")
 
     abort_raw = dict(_take(data, "abort", dict, w, {}))
     abort = Abort(
@@ -301,6 +368,8 @@ def load(path: str | Path, *, model_config: Path | None = None) -> Experiment:
         kernel_overrides=overrides,
         roles_under_test=tuple(roles_under_test),
         sweep=sweep,
+        launch=launch,
+        request=request,
         repetitions=_take(data, "repetitions", int, w),
         warmups=_take(data, "warmups", int, w),
         seeds=_ints(_take(data, "seeds", list, w), f"{w}.seeds", minimum=0),
@@ -319,17 +388,22 @@ def load(path: str | Path, *, model_config: Path | None = None) -> Experiment:
 # ---- kernels per role, from the profile ---------------------------------------------------------------
 
 
-def resolve_kernels(experiment: Experiment) -> dict[str, ResolvedKernel]:
-    """role -> the option the profile selects for this config's platform, precision and call facts."""
+def resolve_kernels(experiment: Experiment, capabilities: Collection[str] | None = None) -> dict[str, ResolvedKernel]:
+    """role -> the option the profile selects for this config's platform, precision and call facts.
+    `capabilities` replaces the platform row's set (None: the row's, i.e. no build capability)."""
     from deepinfer.platform import NATIVE_FAMILY, MissingCapability, build_profile, platform_facts
     from deepinfer.platform import resolve_kernels as kernel_set
 
     try:
         if experiment.family == NATIVE_FAMILY:
-            profile = build_profile(experiment.platform, experiment.family, expert_dtype=experiment.expert_dtype)
+            profile = build_profile(experiment.platform, experiment.family, expert_dtype=experiment.expert_dtype,
+                                    capabilities=capabilities)
             kernels, precision = profile.kernels, profile.precision
         else:
-            kernels = kernel_set(platform_facts(experiment.platform), experiment.family, None)
+            facts = platform_facts(experiment.platform)
+            if capabilities is not None:
+                facts = dataclasses.replace(facts, capabilities=frozenset(capabilities))
+            kernels = kernel_set(facts, experiment.family, None)
             precision = None
     except (ValueError, MissingCapability) as exc:
         raise ConfigError(f"{experiment.name}: {exc}") from exc

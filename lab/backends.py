@@ -7,9 +7,16 @@
 - `KernelBackend` (`--backend cuda|cpu`): the case functions of `superinfer.bench.kernels` (M1/M2/M3/M7)
   on the config's grid, with the config's warmups and repetitions, and the peak allocated HBM per case.
 - `ServeBackend` (`--backend serve --url URL`): the O7 fixed load of `superinfer.bench.serve`, one timed
-  request per measurement, against an already running server.
+  request per measurement, against an already running server; with a `draft_lengths` sweep, one running
+  server per draft length (`--url K=URL` each).
+
+Serve records with a draft axis also carry `acceptance_rate` (the terminal chunk's) and `tokens_identical`
+(1.0 when the output ids equal the baseline draft length's for the same seed, prompt and repetition).
 
 Each `measure` returns one dict per candidate kernel the step times at that point (M7 times two).
+`capabilities` is what the profile is built from: the platform row's (None) for the fake backend and for a
+server, whose build capabilities `/server_info` does not report; the ones detected in this process for the
+local GPU, as the engine detects them.
 """
 
 from __future__ import annotations
@@ -23,11 +30,14 @@ import statistics
 import subprocess
 import time
 from dataclasses import dataclass, field
+from collections.abc import Mapping
 from typing import Any
 
-from lab.config import STEP_TIMINGS, ConfigError, Experiment, ResolvedKernel
+from lab.config import DRAFT_AXIS, STEP_TIMINGS, ConfigError, Experiment, ResolvedKernel
 
 NULL_SERVING = {"ttft_ms": None, "itl_p50_ms": None, "itl_p95_ms": None, "accepted_tok_s": None}
+# Fake speculation: acceptance falls with the draft length; each draft position costs a share of a step.
+FAKE_ACCEPTANCE, FAKE_ACCEPTANCE_DECAY, FAKE_DRAFT_COST = 0.78, 0.02, 0.08
 
 
 class Refused(RuntimeError):
@@ -98,6 +108,9 @@ class FakeBackend:
     scale_metric: dict[str, float] = field(default_factory=dict)  # multiply a metric, e.g. to force a FAIL
     _elapsed_s: float = 0.0
     _shapes: dict[str, Any] = field(default_factory=dict)
+
+    def capabilities(self, experiment: Experiment) -> frozenset[str] | None:
+        return None  # deterministic: the platform row, whatever this machine has built
 
     def open(self, experiment: Experiment) -> dict[str, Any]:
         self._elapsed_s += experiment.cost.setup_minutes * 60
@@ -180,7 +193,10 @@ class FakeBackend:
     def _serve(self, experiment: Experiment, index: int, seed: int, point: dict[str, Any], repetition: int | None,
                names: dict[str, str], factor: float) -> dict[str, Any]:
         rng = _unit(experiment.name, seed, point, repetition, names)
-        itl = 18.0 * factor * (1 + 0.02 * rng.random())
+        draft = point.get("draft", 0)
+        acceptance = FAKE_ACCEPTANCE - FAKE_ACCEPTANCE_DECAY * draft + 0.01 * rng.random() if draft else None
+        speedup = (1 + acceptance * draft) / (1 + FAKE_DRAFT_COST * draft) if draft else 1.0
+        itl = 18.0 * factor / speedup * (1 + 0.02 * rng.random())
         intervals = [itl * (1 + 0.15 * abs(rng.gauss(0, 1))) for _ in range(point["output_len"] - 1)]
         ttft = 25.0 + point["input_len"] * 0.045 * factor * (1 + 0.03 * rng.random())
         span_s = sum(intervals) / 1e3
@@ -188,11 +204,21 @@ class FakeBackend:
         p50, p95 = _percentiles(intervals)
         nan = index in self.nan_at
         tok_s = (point["output_len"] - 1) / span_s
+        metrics: dict[str, Any] = {"output_tokens": point["output_len"]}
+        if experiment.baseline_draft is not None:
+            metrics |= _speculation_metrics(experiment, draft, acceptance, identical=True)
         return {"candidate": "server", "ttft_ms": math.nan if nan else ttft, "itl_p50_ms": p50, "itl_p95_ms": p95,
                 "accepted_tok_s": tok_s, "latency_p50_ms": None, "latency_p95_ms": None,
                 "peak_hbm_bytes": self.hbm_bytes_at.get(index, int(84.65e9)),
-                "metrics": {"output_tokens": point["output_len"]}, "finite": not nan, "has_nan": nan,
+                "metrics": metrics, "finite": not nan, "has_nan": nan,
                 "detail": {"prompt_seed": _prompt_seed(seed, point, repetition)}}
+
+
+def _speculation_metrics(experiment: Experiment, draft: int, acceptance: float | None, identical: bool | None) -> dict[str, Any]:
+    """`acceptance_rate` (None when nothing was drafted) and, off the baseline, `tokens_identical`."""
+    baseline = draft == experiment.baseline_draft
+    return {"acceptance_rate": acceptance,
+            "tokens_identical": None if baseline or identical is None else float(identical)}
 
 
 # ---- real kernels -------------------------------------------------------------------------------------
@@ -219,6 +245,11 @@ class KernelBackend:
 
     def __post_init__(self) -> None:
         self.name = self.device
+
+    def capabilities(self, experiment: Experiment) -> frozenset[str] | None:
+        from deepinfer.platform import detect_capabilities, platform_facts
+
+        return detect_capabilities(platform_facts(experiment.platform)) if self.device == "cuda" else None
 
     def open(self, experiment: Experiment) -> dict[str, Any]:
         if experiment.kind != "kernel":
@@ -335,13 +366,18 @@ def _nvidia_smi_peak_bytes() -> int | None:
 
 @dataclass
 class ServeBackend:
-    url: str
+    url: str | Mapping[int, str]  # one server, or draft length -> the server started for it
     timeout_s: float = 600.0
-    client: Any = None  # an httpx.Client to use instead of opening one (tests pass the app's TestClient)
+    # An httpx.Client (or draft length -> client) to use instead of opening one (tests pass the app's TestClient).
+    client: Any = None
     name: str = "serve"
     synthetic: bool = False
-    _client: Any = None
-    _model: str = ""
+    _clients: dict[int | None, Any] = field(default_factory=dict)
+    _models: dict[int | None, str] = field(default_factory=dict)
+    _baseline_ids: dict[str, list[int]] = field(default_factory=dict)
+
+    def capabilities(self, experiment: Experiment) -> frozenset[str] | None:
+        return None  # the server's build capabilities are not on /server_info
 
     def open(self, experiment: Experiment) -> dict[str, Any]:
         if experiment.kind != "serve":
@@ -352,20 +388,39 @@ class ServeBackend:
 
         from superinfer.bench import serve as B
 
-        self._client = self.client or httpx.Client(base_url=self.url, timeout=self.timeout_s)
-        try:
-            facts = B.server_facts(self._client)
-        except httpx.HTTPError as exc:
-            raise Refused(f"{self.url}/server_info: {exc!r}") from exc
-        self._model = facts.get("model_id", "")
-        return {"arch": experiment.platform, "device": "server", "server_info": facts, "url": self.url}
+        drafts = experiment.sweep.get(DRAFT_AXIS)
+        if drafts is None:
+            if not isinstance(self.url, str):
+                raise Refused(f"{experiment.name} has no {DRAFT_AXIS} sweep; give one --url, not one per draft length")
+            urls: dict[int | None, str] = {None: self.url}
+        else:
+            if isinstance(self.url, str) or set(self.url) != set(drafts):
+                raise Refused(f"{experiment.name} sweeps {DRAFT_AXIS} {list(drafts)}: give one --url K=URL per draft "
+                              f"length, each server started with {experiment.server_env(drafts[0])!r} for K={drafts[0]} "
+                              f"(launch.per_draft_env for the others)")
+            urls = dict(self.url)
+        given = self.client if isinstance(self.client, Mapping) else dict.fromkeys(urls, self.client)
+        servers = {}
+        for draft, url in urls.items():
+            self._clients[draft] = given.get(draft) or httpx.Client(base_url=url, timeout=self.timeout_s)
+            try:
+                facts = B.server_facts(self._clients[draft])
+            except httpx.HTTPError as exc:
+                raise Refused(f"{url}/server_info: {exc!r}") from exc
+            self._models[draft] = facts.get("model_id", "")
+            servers[draft] = {"url": url, "server_info": facts, "env": experiment.server_env(draft)}
+        if drafts is None:
+            return {"arch": experiment.platform, "device": "server", "server_info": servers[None]["server_info"], "url": self.url}
+        return {"arch": experiment.platform, "device": "server", "servers": servers}
 
     def clock(self) -> float:
         return time.monotonic()
 
     def close(self) -> None:
-        if self._client is not None and self.client is None:
-            self._client.close()
+        given = self.client if isinstance(self.client, Mapping) else {}
+        for draft, client in self._clients.items():
+            if client is not self.client and client is not given.get(draft):
+                client.close()
 
     def measure(self, experiment: Experiment, index: int, seed: int, point_index: int, point: dict[str, Any],
                 repetition: int | None, kernels: dict[str, ResolvedKernel]) -> list[dict[str, Any]]:
@@ -374,16 +429,29 @@ class ServeBackend:
         from superinfer.bench import serve as B
 
         inp, outp = point["input_len"], point["output_len"]
+        draft = point.get("draft")
+        client, model, body = self._clients[draft], self._models[draft], experiment.request_extra(draft)
         try:
             if repetition == 0:
                 for w in range(experiment.warmups):
-                    B.one_run(self._client, "generate", B.prompt_ids(inp, _prompt_seed(seed, point, None, w + 1)), outp, self._model)
+                    B.one_run(client, "generate", B.prompt_ids(inp, _prompt_seed(seed, point, None, w + 1)), outp, model, extra=body)
             prompt_seed = _prompt_seed(seed, point, repetition)
-            m, extra = B.one_run(self._client, "generate", B.prompt_ids(inp, prompt_seed), outp, self._model)
+            m, facts = B.one_run(client, "generate", B.prompt_ids(inp, prompt_seed), outp, model, extra=body)
         except (B.BenchError, httpx.HTTPError) as exc:
             raise MeasurementError(str(exc)) from exc
         finite = all(math.isfinite(v) for v in (m.ttft_ms, m.p50_ms, m.p95_ms, m.tok_s))
+        metrics: dict[str, Any] = {"output_tokens": m.output_tokens}
+        output_ids = facts.pop("output_ids")
+        if draft is not None:
+            key = json.dumps([seed, inp, outp, repetition])  # the same prompt under every draft length
+            if draft == experiment.baseline_draft:
+                self._baseline_ids[key] = output_ids
+            reference = self._baseline_ids.get(key)
+            metrics |= _speculation_metrics(experiment, draft, (facts["speculation"] or {}).get("acceptance_rate"),
+                                            None if reference is None else output_ids == reference)
+        detail = facts | {"prompt_seed": prompt_seed,
+                          "output_sha256": hashlib.sha256(json.dumps(output_ids).encode()).hexdigest()}
         return [{"candidate": "server", "ttft_ms": m.ttft_ms, "itl_p50_ms": m.p50_ms, "itl_p95_ms": m.p95_ms,
                  "accepted_tok_s": m.tok_s, "latency_p50_ms": None, "latency_p95_ms": None,
-                 "peak_hbm_bytes": _nvidia_smi_peak_bytes(), "metrics": {"output_tokens": m.output_tokens},
-                 "finite": finite, "has_nan": not finite, "detail": extra | {"prompt_seed": prompt_seed}}]
+                 "peak_hbm_bytes": _nvidia_smi_peak_bytes(), "metrics": metrics,
+                 "finite": finite, "has_nan": not finite, "detail": detail}]

@@ -11,9 +11,9 @@ import pytest
 
 from lab import run as runner
 from lab.backends import FakeBackend, KernelBackend, Refused, ServeBackend
-from lab.config import REPO, load
+from lab.config import REPO, load, resolve_kernels
 
-from ._support import CLEAN, SHIPPED, clean_git, config_dict, write_config
+from ._support import CLEAN, SHIPPED, clean_git, config_dict, profile_options, shipped, write_config
 
 REQUIRED_RECORD_KEYS = {
     "run_id", "experiment", "config_sha256", "git_sha", "git_dirty", "backend", "synthetic", "platform", "index",
@@ -46,21 +46,23 @@ def test_dry_run_of_every_config_completes_and_passes(path, tmp_path):
 
 
 def test_records_carry_every_required_field_from_the_profile(tmp_path):
-    experiment = load(next(p for p in SHIPPED if p.stem == "m2_attention"))
+    experiment = load(shipped("m2_attention"))
     run_dir, _ = _run(experiment, tmp_path)
     records = _records(run_dir)
-    assert len(records) == 6
+    kernels = resolve_kernels(experiment)
+    fallbacks = sorted(role for role, k in kernels.items() if k.fallback)
+    assert len(records) == len(experiment.points()) * len(experiment.seeds)
     for r in records:
         assert REQUIRED_RECORD_KEYS <= r.keys()
-        assert r["kernels"]["attention"] == "torch_sparse_attention"
+        assert r["kernels"] == {role: k.kernel for role, k in kernels.items()}
         assert r["git_sha"] == CLEAN[0] and r["git_dirty"] is False
-        assert r["fallback_hits"] == len(r["fallback_roles"]) == 3
+        assert r["fallback_roles"] == fallbacks and r["fallback_hits"] == len(fallbacks)
         assert r["latency_p95_ms"] >= r["latency_p50_ms"] > 0 and r["peak_hbm_bytes"] > 0
         assert r["ttft_ms"] is None  # a kernel step measures no serving metric
 
 
 def test_serve_records_carry_serving_metrics(tmp_path):
-    run_dir, summary = _run(load(next(p for p in SHIPPED if p.stem == "s3_serve")), tmp_path)
+    run_dir, summary = _run(load(shipped("s3_serve")), tmp_path)
     records = _records(run_dir)
     assert [r["repetition"] for r in records] == [0, 1, 2, 3, 4]
     for r in records:
@@ -69,7 +71,7 @@ def test_serve_records_carry_serving_metrics(tmp_path):
 
 
 def test_same_config_and_seed_give_the_same_records(tmp_path):
-    experiment = load(next(p for p in SHIPPED if p.stem == "m7_low_m"))
+    experiment = load(shipped("m7_low_m"))
     a, _ = _run(experiment, tmp_path)
     b, _ = _run(experiment, tmp_path)
     assert a != b and b.name.endswith(".2")
@@ -81,7 +83,7 @@ def test_same_config_and_seed_give_the_same_records(tmp_path):
 
 
 def test_dirty_tree_is_refused_unless_allowed(tmp_path):
-    experiment = load(SHIPPED[0])
+    experiment = load(shipped("m1_gemm"))
     dirty = lambda: (CLEAN[0], [" M lab/run.py"])
     with pytest.raises(runner.DirtyTree, match="dirty"):
         _run(experiment, tmp_path, git=dirty)
@@ -105,7 +107,7 @@ def test_git_state_reads_a_real_repository(tmp_path):
 
 
 def test_nan_aborts_the_run(tmp_path):
-    run_dir, summary = _run(load(next(p for p in SHIPPED if p.stem == "m1_gemm")), tmp_path, FakeBackend(nan_at=frozenset({3})))
+    run_dir, summary = _run(load(shipped("m1_gemm")), tmp_path, FakeBackend(nan_at=frozenset({3})))
     records = _records(run_dir)
     assert summary["status"] == "aborted" and "non-finite" in summary["abort_reason"]
     assert len(records) == 4 and records[-1]["status"] == "abort"
@@ -121,7 +123,7 @@ def test_nan_without_on_nan_is_recorded_not_aborted(tmp_path):
 
 
 def test_peak_hbm_aborts_the_run(tmp_path):
-    experiment = load(next(p for p in SHIPPED if p.stem == "m2_attention"))
+    experiment = load(shipped("m2_attention"))
     _, summary = _run(experiment, tmp_path, FakeBackend(hbm_bytes_at={2: 130 * 10**9}))
     assert summary["status"] == "aborted" and "peak HBM 130.0 GB" in summary["abort_reason"]
     assert summary["measurements"] == 3
@@ -135,7 +137,7 @@ def test_wall_clock_cap_aborts_before_the_next_measurement(tmp_path):
 
 
 def test_failed_measurements_count_against_max_errors(tmp_path):
-    experiment = load(next(p for p in SHIPPED if p.stem == "s3_serve"))
+    experiment = load(shipped("s3_serve"))
     run_dir, summary = _run(experiment, tmp_path, FakeBackend(error_at=frozenset({1})))
     assert summary["status"] == "aborted" and summary["errors"] == 1
     failed = _records(run_dir)[-1]
@@ -146,14 +148,24 @@ def test_failed_measurements_count_against_max_errors(tmp_path):
 
 
 def test_failing_threshold_exits_one(tmp_path):
-    _, summary = _run(load(SHIPPED[0]), tmp_path, FakeBackend(scale_metric={"kernel_rms_rel_err": 100.0}))
-    assert summary["evaluations"][0]["status"] == "FAIL" and runner.exit_code(summary) == runner.EXIT_FAIL
+    experiment = load(shipped("m1_gemm"))
+    gated = next(r for r in experiment.rules if r.threshold is not None)
+    _, summary = _run(experiment, tmp_path, FakeBackend(scale_metric={gated.metric: 100.0}))
+    assert next(e for e in summary["evaluations"] if e["rule"] == gated.name)["status"] == "FAIL"
+    assert runner.exit_code(summary) == runner.EXIT_FAIL
+
+
+def _other_decode_index(name):
+    """The last decode_index option of a shipped config, which is not its default."""
+    default, *_, other = profile_options(load(shipped(name)), "decode_index")
+    assert other.kernel != default.kernel
+    return other.kernel
 
 
 def test_kernel_override_changes_the_fake_numbers(tmp_path):
     base = load(write_config(tmp_path, "m3_indexer", roles_under_test=["decode_index"]))
     over = load(write_config(tmp_path, "m3_indexer", roles_under_test=["decode_index"],
-                             kernel_overrides={"decode_index": "torch_candidate_mqa_logits"}))
+                             kernel_overrides={"decode_index": _other_decode_index("m3_indexer")}))
     a, _ = _run(base, tmp_path)
     b, summary = _run(over, tmp_path)
     assert summary["kernels"]["decode_index"]["overridden"] is True
@@ -161,13 +173,13 @@ def test_kernel_override_changes_the_fake_numbers(tmp_path):
 
 
 def test_device_backends_refuse_what_they_cannot_measure(tmp_path):
-    over = load(write_config(tmp_path, "m3_indexer", kernel_overrides={"decode_index": "torch_candidate_mqa_logits"}))
+    over = load(write_config(tmp_path, "m3_indexer", kernel_overrides={"decode_index": _other_decode_index("m3_indexer")}))
     with pytest.raises(Refused, match="override"):
         KernelBackend().open(over)
     with pytest.raises(Refused, match="serve experiment"):
-        KernelBackend().open(load(next(p for p in SHIPPED if p.stem == "s3_serve")))
+        KernelBackend().open(load(shipped("s3_serve")))
     with pytest.raises(Refused, match="kernel experiment"):
-        ServeBackend("http://x").open(load(SHIPPED[0]))
+        ServeBackend("http://x").open(load(shipped("m1_gemm")))
 
 
 def test_serve_backend_against_the_stub_server(tmp_path):
@@ -195,29 +207,32 @@ def _main(argv):
 
 
 def test_cli_dry_run_prints_the_summary_table(tmp_path):
-    code, out = _main([str(SHIPPED[0]), "--dry-run", "--allow-dirty", "--out", str(tmp_path)])
+    experiment = load(shipped("m1_gemm"))
+    code, out = _main([str(experiment.path), "--dry-run", "--allow-dirty", "--out", str(tmp_path)])
     assert code == 0
-    assert "SYNTHETIC" in out and "fp8_gemm_correct" in out and "PASS" in out and "COMPLETE" in out
+    assert "SYNTHETIC" in out and "PASS" in out and "COMPLETE" in out
+    assert all(rule.name in out for rule in experiment.rules)
     run_dir = next(tmp_path.iterdir())
     assert f"artifacts: {run_dir / 'records.jsonl'}" in out
 
 
 def test_cli_refusals_exit_three(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "git_state", lambda: (CLEAN[0], ["?? junk"]))
-    code, out = _main([str(SHIPPED[0]), "--dry-run", "--out", str(tmp_path)])
+    code, out = _main([str(shipped("m1_gemm")), "--dry-run", "--out", str(tmp_path)])
     assert code == 3 and out.startswith("REFUSED: git tree is dirty")
     code, out = _main([str(write_config(tmp_path, "m1_gemm", oops=1)), "--dry-run", "--allow-dirty"])
     assert code == 3 and "oops: unknown key" in out
-    serve = next(p for p in SHIPPED if p.stem == "s3_serve")
+    serve = shipped("s3_serve")
     code, out = _main([str(serve), "--allow-dirty"])
     assert code == 3 and "--url" in out
 
 
 def test_script_entry_point_runs_from_any_directory(tmp_path):
-    proc = subprocess.run([sys.executable, str(REPO / "lab" / "run.py"), str(SHIPPED[0]), "--dry-run", "--allow-dirty",
+    proc = subprocess.run([sys.executable, str(REPO / "lab" / "run.py"), str(shipped("m1_gemm")), "--dry-run", "--allow-dirty",
                            "--out", str(tmp_path)], cwd=tmp_path, capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
-    assert "RUN m1_gemm (M1)" in proc.stdout
+    experiment = load(shipped("m1_gemm"))
+    assert f"RUN {experiment.name} ({experiment.experiment_id})" in proc.stdout
 
 
 @pytest.mark.parametrize("name,sweep", [
