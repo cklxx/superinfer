@@ -50,6 +50,14 @@ order. Nothing is reshaped at map time.
 | `q_b_proj` | `Wq.B` | `{p}.attn.wq_b.weight` | `self_attn.q_b_proj` |
 | `attention` (dense only) | `kv_norm.weight` | `{p}.attn.kv_norm.weight` | `self_attn.kv_a_layernorm` |
 | `attention` (dense only) | `q_norm.weight` | none: listed in `unmapped_ops` | — |
+| `swa_kv_store` (sparse) | `kv_norm.weight` | `{p}.attn.kv_norm.weight` | — |
+| `kv_compress_proj` (KV source, ratio 2) | `compressor.wgate\|compressor.wkv` | `{p}.attn.compressor.wgate.weight`, `{p}.attn.compressor.wkv.weight` | — |
+| `kv_compress_proj` (KV source, ratio 1) | `compressor.wkv` | `{p}.attn.compressor.wkv.weight` (no gate: `mla_attn.py:86-94`) | — |
+| `kv_compress` (KV source) | `compressor.norm.weight` | `{p}.attn.compressor.norm.weight` | — |
+| `index_k_proj` (KV source) | `indexer.wk` | `{p}.attn.indexer.wk.weight` | — |
+| `index_k_store` (KV source) | `indexer.k_norm.weight` | `{p}.attn.indexer.k_norm.weight` | — |
+| `index_q_proj` (index source) | `indexer.wq_b` | `{p}.attn.indexer.wq_b.weight` | — |
+| `index_weights_proj` (index source) | `indexer.weights_proj` | `{p}.attn.indexer.weights_proj.weight` | — |
 | `wv_group` | `Wv.group` | `{p}.attn.wo_a.weight` (`o_groups × o_lora_rank` rows) | — |
 | `o_proj` | `out_proj` | `{p}.attn.wo_b.weight` | `self_attn.o_proj` |
 | `ffn_norm` | `ffn_norm.weight` | `{p}.ffn_norm.weight` | `post_attention_layernorm` |
@@ -75,6 +83,8 @@ This was checked by running the rules on the real index's 96,085 names, with hea
 - Default plan (40 layers, sparse attention, no MTP): every plan weight resolves. 46,603 tensors map, and
   `unmapped_ops == []`. `unused_tensors` holds the `.scale` tensors, `hc_*`, `attn_sink`, `kv_norm` (the sparse path
   owns no norm), `gate.bias_vl`, the compressor, indexer and Engram weights, all of `mtp.*` and the vision tower.
+  (Measured before GLUE6. The sparse plan has since bound `attn_sink` (attend_merge), `kv_norm` (swa_kv_store), and
+  the compressor and indexer weights of the KV and index source layers; not re-run on the real index.)
 - With `include_mtp=True`, 11 ops stay in `unmapped_ops`. They are `mtp_enorm`, `mtp_hnorm` and `mtp_eh_proj` for each
   of the 3 MTP layers, plus `mtp_norm` for `mtp.0` and `mtp.1`. Only `mtp.2` carries `norm.weight`, next to the DSpark
   `markov_head` and `confidence_head`.
@@ -110,8 +120,8 @@ seeded random (normal × 0.02). Reading a hole costs memory once a consumer copi
 Because embed and head are zeros there, a real forward returns id 0 for every prompt. `--tiny` writes the checkpoint
 the CPU adapter runs: the widths in `weights.TINY_WIDTHS` (hidden 256, vocab 32,768, which covers the lab load's
 prompt ids 1000..30000), every tensor seeded random (about 40 MB; norm weights near 1, matrices at std
-1/sqrt(fan_in), so attention really moves the residual stream), every main layer dense (the plan's compressed
-layers read an indexer no plan op produces), and `tokenizer_compatibility: native`.
+1/sqrt(fan_in), so attention really moves the residual stream), every main layer dense (the compressed layers'
+compressor and indexer glue has no CPU maths), and `tokenizer_compatibility: native`.
 
 ## Download (on the node)
 
