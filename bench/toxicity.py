@@ -52,6 +52,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--shape", default="decode-b1", help="decode-b<batch>[-q<tokens per sequence>]")
     p.add_argument("--context", type=int, default=8192, help="live KV tokens per sequence")
     p.add_argument("--max-model-len", type=int, default=131072, help="runtime_max_model_len; sizes block_tables")
+    p.add_argument("--layers", type=int, default=None, help="keep only the first N layers (truncated fixture)")
     p.add_argument("--target", choices=sorted(TARGET_BW), default="h200", help="device of the bandwidth bound")
     p.add_argument("--iters", type=int, default=20, help="timed steps (eager and graph)")
     mode = p.add_mutually_exclusive_group()
@@ -120,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         args.static = True
 
     shape = Shape.parse(args.shape)
-    graph = build_graph(args.family, shape, args.context, args.max_model_len)
+    graph = build_graph(args.family, shape, args.context, args.max_model_len, args.layers)
     rows = estimate_rows(graph, TARGET_BW[args.target])
     run = None
     if not args.static:
@@ -131,7 +132,8 @@ def main(argv: list[str] | None = None) -> int:
     rows.sort(key=lambda r: -r[{"est": "est_ms", "proj": "proj_ms", "measured": "measured_ms"}[args.sort if run else "est"]])
 
     print(f"## {args.family} {shape.name}: {shape.tokens} tokens/step, context {args.context}, "
-          f"max_model_len {args.max_model_len}, {len(graph.layers)} layers, SM90 kernel profile")
+          f"max_model_len {args.max_model_len}, {len(graph.layers)} layers, SM90 kernel profile"
+          + ("" if run is None else f", {'distinct' if args.device_only else 'shared'} buffers per layer"))
     print(summary(rows, run))
     print()
     print(table(rows, run is not None, args.top))
@@ -147,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         "target": {"name": args.target, "hbm_bytes_per_s": TARGET_BW[args.target], "launch_us": LAUNCH_US},
         "dims": {k: getattr(graph.dims, k) for k in graph.dims.__dataclass_fields__},
         "layers": [{"idx": layer.idx, "kind": layer.kind} for layer in graph.layers],
+        "truncated_to_layers": args.layers,
         "device": None if run is None else run["device"],
         "step": None if run is None else {**run["step"], "launch_floor": run["launch_floor"]},
         "unattributed_kernels": None if run is None else run["per_op"].get("(unattributed)", {}).get("kernels", 0),

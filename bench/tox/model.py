@@ -652,15 +652,20 @@ def check_roles(checkpoint: Mapping[str, Any]) -> dict[str, str]:
     return {**roles, "moe": moe, "decode_index(page=64)": DECODE_INDEX_PAGED, "decode_index(page=128)": DECODE_INDEX_TORCH}
 
 
-def build_graph(family: str, shape: Shape, context: int, max_model_len: int) -> Graph:
+def build_graph(family: str, shape: Shape, context: int, max_model_len: int, num_layers: int | None = None) -> Graph:
+    """The decode graph; `num_layers` keeps only the first layers (a truncated fixture for a small device)."""
     checkpoint = checkpoint_config(family)
     text = checkpoint["text_config"]
     if checkpoint["text_config"].get("hc_shifted", True) is not True:
         raise ValueError("the modelled mHC chain is the hc_shifted=True branch of hc.py")
     if context > max_model_len:
         raise ValueError(f"context {context} exceeds max_model_len {max_model_len}")
-    return Graph(family, "sm90", dims_from_config(text, shape, context, max_model_len), layers_from_config(text), v41_ops(),
-                 check_roles(checkpoint))
+    layers = layers_from_config(text)
+    if num_layers is not None:
+        if not 0 < num_layers <= len(layers):
+            raise ValueError(f"--layers {num_layers}: the checkpoint has {len(layers)} layers")
+        layers = layers[:num_layers]
+    return Graph(family, "sm90", dims_from_config(text, shape, context, max_model_len), layers, v41_ops(), check_roles(checkpoint))
 
 
 # --------------------------------------------------------------------------------------------- rows

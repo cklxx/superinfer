@@ -128,3 +128,10 @@ def test_in_tree_torch_fallbacks_load_without_vendor_packages():
     out, lse = fns["torch_sparse_decode"](q, cache, torch.tensor([[0, 1, -1]], dtype=torch.int32), 1.0, None, None,
                                           None, None, None, 512)
     assert out.shape == (1, 2, 512) and torch.isfinite(lse).all()
+
+
+def test_truncated_fixture_keeps_the_first_layers():
+    g = M.build_graph("deepseek_v4_1", M.Shape.parse("decode-b1"), 8192, 131072, num_layers=6)
+    assert [layer.idx for layer in g.layers] == list(range(6))
+    with pytest.raises(ValueError, match="has 40 layers"):
+        M.build_graph("deepseek_v4_1", M.Shape.parse("decode-b1"), 8192, 131072, num_layers=41)
