@@ -2,8 +2,10 @@
 
 Registered as `deepseek_v4_1` roles on SM90:
 
-- `rope_cast.norm_rope_cast`: inverse RoPE + FP8 per-token cast of the attention output (`rope_cast`);
-  it also takes a per-head q-norm, which the bench measures against TileLang's Q-side kernel;
+- `rope_cast.norm_rope_cast`: inverse RoPE + FP8 per-token cast of the attention output (`rope_cast`),
+  vLLM's `fused_inv_rope_fp8_quant` (superinfer/kernels/upstream/vllm); the in-tree
+  `rope_cast.norm_rope_cast_triton` it replaced stays as the bench reference, with the per-head q-norm
+  the bench measures against TileLang's Q-side kernel;
 - `topk.topk_remap`: indexer top-k + block-table remap to physical KV slots (`index_topk`).
 
 Not registered: `norm_quant.rmsnorm_fp8_quant` (residual + RMSNorm + FP8 cast). DeepInfer's TileLang
