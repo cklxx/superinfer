@@ -26,6 +26,7 @@ import argparse
 import json
 import math
 import shutil
+import socket
 import subprocess
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -129,6 +130,9 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
     summary = {
         **{k: v for k, v in common.items() if k != "kernels"},
         "config": str(experiment.path), "kind": experiment.kind, "step": experiment.step, "gpus": experiment.gpus,
+        # What lab/compare.py --rows checks before it sets runs side by side.
+        "engine": experiment.engine, "model_revision": experiment.model_revision, "driver": facts.get("driver"),
+        "node": socket.gethostname(), "load": _load(experiment),
         "hypothesis": experiment.hypothesis, "decision": experiment.decision, "source": experiment.source,
         "kernels": {role: {"kernel": k.kernel, "probe": k.probe, "fallback": k.fallback, "overridden": k.overridden,
                            "options": list(k.options)} for role, k in kernels.items()},
@@ -149,6 +153,13 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
                     "server_env": {d: experiment.server_env(d) for d in experiment.sweep[DRAFT_AXIS]}}
     (run_dir / SUMMARY).write_text(json.dumps(summary, indent=2, sort_keys=True, default=_json_default) + "\n")
     return run_dir, summary
+
+
+def _load(experiment: Experiment) -> dict[str, Any]:
+    """What every measurement sends and how often: lab/compare.py sets runs side by side only when equal."""
+    return {"kind": experiment.kind, "step": experiment.step, "sweep": {k: list(v) for k, v in experiment.sweep.items()},
+            "request": {k: dict(v) for k, v in experiment.request.items()}, "repetitions": experiment.repetitions,
+            "warmups": experiment.warmups, "seeds": list(experiment.seeds)}
 
 
 def _json_default(value: Any) -> Any:
@@ -179,7 +190,9 @@ def summary_table(run_dir: Path, summary: dict[str, Any]) -> str:
         f"arch {summary['device'].get('arch')}  measurements {summary['measurements']}/{summary['measurements_planned']}  "
         f"records {summary['records']}  "
         f"errors {summary['errors']}  {summary['elapsed_minutes']:.2f} min x {summary['gpus']} GPU",
-        "  kernels: " + ", ".join(f"{role}={k['kernel']}{' (fallback)' if k['fallback'] else ''}"
+        f"  engine {summary['engine']}  model revision {summary['model_revision']}  driver {summary['driver']}",
+        ("  kernels: " if summary["engine"] == "deepinfer" else f"  kernels (DeepInfer's profile, not what engine {summary['engine']} runs): ")
+        + ", ".join(f"{role}={k['kernel']}{' (fallback)' if k['fallback'] else ''}"
                                   for role, k in summary["kernels"].items() if role in summary["roles_under_test"])
         + f"  fallback_hits={summary['fallback_hits']} ({', '.join(summary['fallback_roles'])})",
     ]

@@ -1,0 +1,61 @@
+# M1 on MPK: lab/configs/m1_gemm.yaml (FP8 1x128 activation / 128x128 weight GEMMs on the real V4.1 projection
+# shapes, M in {1,8,32,128,512}) with `engine: mpk`: same shapes, grid, repetitions, thresholds and budget.
+#
+# Only --dry-run runs it today. The kernel backend times DeepInfer's kernels and refuses engine mpk: there is
+# no MPK device backend (superinfer/engine/mpk.py _create_backend raises) and no Mirage GEMM task wired into
+# superinfer.bench.kernels. A real run needs that GEMM case; then lab/compare.py <m1_gemm run> <m1_mpk run>
+# decides it rule by rule.
+name: m1_mpk
+experiment: M1-MPK
+hypothesis: >-
+  The MPK GEMM path is numerically equivalent to fp32 math on the same FP8 operands at every real dense and
+  expert shape, M in {1,8,32,128,512}, and no slower than DeepInfer's SM90 FP8 GEMM (m1_gemm).
+decision: >-
+  MPK's GEMMs are usable inside the megakernel only if kernel_rms_rel_err <= 1e-2 at every shape (as M1);
+  the latency rule against an m1_gemm run says whether they are better, worse or inconclusive.
+source: docs/brief-v41-oracle.md; lab/configs/m1_gemm.yaml (docs/reviews/sm90-gaps.md §3 M1)
+kind: kernel
+step: m1
+engine: mpk  # the only line that differs from m1_gemm.yaml below this point
+model:
+  family: deepseek_v4_1
+  config: tests/server/models/checkpoints/deepseek_v4_1/config.json
+platform: sm90
+gpus: 1
+precision:
+  expert_dtype: fp8
+call_facts:
+  moe: {within_nvl: true}
+  decode_index: {page_size: 64, candidates: false}
+  index_topk: {candidates: false}
+kernel_overrides: {}
+roles_under_test: [moe]
+sweep:
+  shapes: [attn.q_a_kv_swa_proj, attn.q_b_proj, attn.out_proj, shared_expert.w13, shared_expert.w2,
+           routed_expert.w13, routed_expert.w2]
+  batch_sizes: [1, 8, 32, 128, 512]  # GEMM M
+repetitions: 30
+warmups: 100  # sm90-gaps protocol: 100 warmup iterations, then repeated timed batches
+seeds: [0]
+abort:
+  on_nan: true  # numerical: NaN/Inf stops the run (boot plan exit 2)
+  max_peak_hbm_gb: 119.8  # 0.85 x 141 GB
+cost:
+  setup_minutes: 5  # imports, DeepGEMM JIT of each new shape, first CUDA context
+  seconds_per_point: 2  # random inputs, quantize_sm90_weight, per-token cast of the reference operands
+  seconds_per_iteration: 0.005  # one GEMM (<= 512 x 7168 x 5120) plus host sync, generous
+  budget_gpu_minutes: 15
+  budget_source: "docs/reviews/sm90-gaps.md §3 M1: 1 x 15 min"
+decision_rules:
+  - name: fp8_gemm_correct
+    question: Is the SM90 FP8 GEMM correct at every shape?
+    metric: kernel_rms_rel_err
+    aggregate: max
+    better: lower
+    threshold: 1.0e-2
+  - name: fp8_gemm_latency
+    question: Is the candidate GEMM path faster at the measured shapes?
+    metric: latency_p50_ms
+    aggregate: median
+    better: lower
+    min_effect: 0.05

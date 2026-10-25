@@ -14,6 +14,10 @@ the capabilities the backend reports (the platform row's, or those detected in t
 the engine's `PlatformGPU` does). A role's
 resolved option is a *fallback* when the table gives it no `probe`, i.e. it is the in-tree reference
 (`deepinfer/kernels.toml`: "absent = in-tree reference").
+
+`engine` is the `--engine` value the measured path runs (default `deepinfer`): a serve run refuses a server
+whose `/server_info` reports another engine. `model.revision` is the checkpoint commit the run claims;
+`lab/compare.py --rows` refuses to set runs side by side whose revisions differ.
 """
 
 from __future__ import annotations
@@ -49,6 +53,7 @@ POINT_KEY = {"shapes": "shape", "batch_sizes": "batch", "context_lengths": "cont
 # Body sections a serve config may add to every /generate request; max_new_tokens is the output length.
 REQUEST_SECTIONS = ("sampling", "speculation")
 AGGREGATES = ("max", "min", "median", "mean", "p95")
+_ENGINES = ("stub", "deepinfer", "mpk", "router")  # the `--engine` values, docs/vocabulary.md
 
 
 class ConfigError(ValueError):
@@ -149,6 +154,8 @@ class Experiment:
     cost: Cost
     rules: tuple[Rule, ...]
     raw: Mapping[str, Any] = field(repr=False)
+    engine: str = "deepinfer"  # the --engine value measured
+    model_revision: str | None = None  # the checkpoint commit the run claims
 
     @property
     def axes(self) -> tuple[str, ...]:
@@ -259,7 +266,11 @@ def load(path: str | Path, *, model_config: Path | None = None) -> Experiment:
     model = dict(_take(data, "model", dict, w))
     family = _take(model, "family", str, f"{w}.model")
     config_path = _take(model, "config", str, f"{w}.model", None)
+    revision = _take(model, "revision", str, f"{w}.model", None)
     _done(model, f"{w}.model")
+    engine = _take(data, "engine", str, w, "deepinfer")
+    if engine not in _ENGINES:
+        raise ConfigError(f"{w}.engine: {engine!r} is not one of {', '.join(_ENGINES)}")
     if model_config is not None:
         config_path = str(model_config)
     resolved_config = None
@@ -359,7 +370,9 @@ def load(path: str | Path, *, model_config: Path | None = None) -> Experiment:
         source=_take(data, "source", str, w),
         kind=kind,
         step=step,
+        engine=engine,
         family=family,
+        model_revision=revision,
         platform=_take(data, "platform", str, w),
         gpus=_take(data, "gpus", int, w),
         expert_dtype=expert_dtype,
