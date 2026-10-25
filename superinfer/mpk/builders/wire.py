@@ -297,7 +297,7 @@ class _Wiring:
     def kv_cache(self, op: Any, key: str) -> Any:
         _, kv_heads, head_dim = op.buffers[key]
         cache = self.torch.zeros((self.pk.max_num_pages, PAGE_SIZE, kv_heads, head_dim), dtype=self.torch.bfloat16,
-                                 device="cuda")
+                                 device=self.meta["tokens"].device)
         return self.pk.attach_input(torch_tensor=cache, name=self._name(op, key))
 
 
@@ -393,18 +393,19 @@ class WiredKernel:
         return self._sequence[n]
 
 
-def _meta_tensors(torch: Any, max_seq_length: int, max_num_pages: int) -> dict[str, Any]:
-    """One request row, one batched token: mpk.py compensate_meta_tensors' defaults at those sizes."""
+def _meta_tensors(torch: Any, max_seq_length: int, max_num_pages: int, device: str) -> dict[str, Any]:
+    """One request row, one batched token: mpk.py compensate_meta_tensors' defaults at those sizes. The indices
+    snapshot is passed too, so PersistentKernel does not allocate it itself (persistent_kernel.py:519)."""
     def i32(*shape: int, fill: int = 0) -> Any:
-        return torch.full(shape, fill, dtype=torch.int32, device="cuda")
+        return torch.full(shape, fill, dtype=torch.int32, device=device)
 
     def i64(*shape: int) -> Any:
-        return torch.zeros(shape, dtype=torch.int64, device="cuda")
+        return torch.zeros(shape, dtype=torch.int64, device=device)
 
     return {"step": i32(1), "tokens": i64(1, max_seq_length), "input_tokens": i64(1, 1), "output_tokens": i64(1, 1),
             "num_new_tokens": i32(1, fill=1), "prompt_lengths": i32(1), "qo_indptr_buffer": i32(2),
             "paged_kv_indptr_buffer": i32(2), "paged_kv_indices_buffer": i32(max_num_pages),
-            "paged_kv_last_page_len_buffer": i32(1)}
+            "paged_kv_last_page_len_buffer": i32(1), "paged_kv_indices_snapshot": i32(max_num_pages)}
 
 
 def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
@@ -422,15 +423,28 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
 
     import torch
 
-    from superinfer.mpk.runtime import persistent_kernel as pkm
     from superinfer.mpk.runtime._native.utils import get_configurations_from_gpu
 
     index = torch.device(device).index or 0
     torch.cuda.set_device(index)
     length = max_seq_length or plan.seq_len + plan.max_new
+    pk, meta = _register(plan, steps, weights, length=length, device="cuda",
+                         configuration=get_configurations_from_gpu(index))
+    output_dir = tempfile.mkdtemp(prefix="mpk-v41-")
+    pk.compile(output_dir=output_dir)
+    return WiredKernel(pk, torch, meta, output_dir, length)
+
+
+def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weights: Mapping[tuple[int, str], Any],
+              *, length: int, device: str, configuration: tuple[int, int]) -> tuple[Any, dict[str, Any]]:
+    """One offline PersistentKernel with every step registered; meta tensors on `device`."""
+    import torch
+
+    from superinfer.mpk.runtime import persistent_kernel as pkm
+
     pages = -(-length // PAGE_SIZE)
-    meta = _meta_tensors(torch, length, pages)
-    workers, schedulers = get_configurations_from_gpu(index)
+    meta = _meta_tensors(torch, length, pages, device)
+    workers, schedulers = configuration
     pk = pkm.PersistentKernel(
         mode="offline", world_size=1, mpi_rank=0, num_workers=workers, num_local_schedulers=schedulers,
         num_remote_schedulers=0, max_seq_length=length, max_num_batched_requests=1, max_num_batched_tokens=1,
@@ -439,9 +453,7 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
     wiring = _Wiring(pk, pkm, torch, plan, weights, meta)
     for op, _kernel, register in steps:
         register(wiring, op)
-    output_dir = tempfile.mkdtemp(prefix="mpk-v41-")
-    pk.compile(output_dir=output_dir)
-    return WiredKernel(pk, torch, meta, output_dir, length)
+    return pk, meta
 
 
 # -- the first smoke (docs/mpk-v41-run.md) ---------------------------------------------------------------------------
@@ -519,12 +531,98 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
     return 0 if ok else 1
 
 
+class _Compiled(Exception):
+    """nvcc returned 0: compile-only stops here, before PersistentKernel loads the launcher and calls init_func."""
+
+
+def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int) -> int:
+    """No GPU. Wire the head-only subplan exactly as `smoke` does, on CPU tensors, and run PersistentKernel.compile
+    up to and including nvcc: codegen of test_rank0.cu, the task graph json, the sm_90a build. Never launches.
+
+    Stubbed inside this function only, restored on return: torch.cuda.get_device_properties, the one device read
+    in the runtime (persistent_kernel.py:536, and _native/utils.py get_configurations_from_gpu for the SM count),
+    and persistent_kernel.subprocess.check_call, wrapped to stop after nvcc succeeds.
+    """
+    import shutil
+    import tempfile
+    import types
+
+    import torch
+
+    from superinfer.engine._safetensors import load_checkpoint
+    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+    from superinfer.mpk.builders.weights import map_parameters, open_checkpoint
+    from superinfer.mpk.runtime import persistent_kernel as pkm
+    from superinfer.mpk.runtime._native.utils import get_configurations_from_gpu
+
+    print("COMPILE-ONLY: offline, not a launch")
+    props = types.SimpleNamespace(major=target_cc // 10, minor=target_cc % 10, multi_processor_count=num_sms,
+                                  name=f"stub sm_{target_cc} ({num_sms} SMs)", total_memory=0)
+    output_dir = Path(tempfile.mkdtemp(prefix="mpk-v41-compile-only-"))
+    real_props, real_call = torch.cuda.get_device_properties, pkm.subprocess.check_call
+
+    def nvcc_then_stop(cmd: list[str], *args: Any, **kw: Any) -> int:
+        print(f"COMPILE-ONLY nvcc: {' '.join(cmd[:2])} ... ({len(cmd)} args)")
+        real_call(cmd, *args, **kw)  # pkm.subprocess is the subprocess module itself
+        so = cmd[cmd.index("-o") + 1]
+        shutil.copy(so, output_dir / Path(so).name)
+        raise _Compiled
+
+    torch.cuda.get_device_properties = lambda *a, **k: props
+    pkm.subprocess.check_call = nvcc_then_stop
+    try:
+        configuration = get_configurations_from_gpu(0)
+        index = open_checkpoint(root)
+        cfg = index.config
+        vocab = cfg.get("text_config", cfg)["vocab_size"]
+        tasks = configuration[0] if vocab % configuration[0] == 0 else 1
+        head = head_only(build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=tasks))
+        pmap = map_parameters(index, head)
+        tensors: dict[str, Any] = {}
+        dtypes = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
+
+        def keep(name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
+            if name in pmap.entries:
+                tensors[name] = torch.frombuffer(data, dtype=dtypes[dtype]).reshape(shape).clone()
+
+        load_checkpoint(root, keep)
+        steps = resolve(head)
+        print(f"COMPILE-ONLY head plan: {len(head.ops)} ops ({', '.join(k for _, k, _ in steps)}), "
+              f"{len(tensors)} tensors, workers/schedulers {configuration}, argmax tasks {tasks}")
+        pk, _ = _register(head, steps, fuse_weights(head, pmap, tensors), length=len(prompt) + tokens,
+                          device="cpu", configuration=configuration)
+        try:
+            pk.compile(output_dir=str(output_dir))
+        except _Compiled:
+            pass
+        else:
+            print("COMPILE-ONLY: compile returned without reaching nvcc")
+            return 1
+        finally:
+            pk.__finalized__ = True  # nothing was loaded, so there is nothing to finalize
+    finally:
+        torch.cuda.get_device_properties, pkm.subprocess.check_call = real_props, real_call
+    cu = output_dir / "test_rank0.cu"
+    graph = output_dir / "task_graph_rank0.json"
+    sos = sorted(output_dir.glob("*.so"))
+    print(f"COMPILE-ONLY {cu}: {len(cu.read_text().splitlines())} lines")
+    print(f"COMPILE-ONLY {graph}: {graph.stat().st_size} bytes")
+    for so in sos:
+        print(f"COMPILE-ONLY {so}: {so.stat().st_size} bytes")
+    print("COMPILE-ONLY PASS" if sos else "COMPILE-ONLY FAIL: no .so")
+    return 0 if sos else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m superinfer.mpk.builders.wire", description=__doc__.splitlines()[0])
     p.add_argument("--smoke", type=Path, metavar="DIR", help="GPU-ONLY: first smoke on a synthetic checkpoint")
     p.add_argument("--tokens", type=int, default=8)
     p.add_argument("--prompt", default="0", help="comma-separated prompt ids")
     p.add_argument("--coverage", type=Path, metavar="CONFIG", help="CPU: wired/total ops of a config.json plan")
+    p.add_argument("--compile-only", type=Path, metavar="DIR",
+                   help="no GPU: wire the head-only smoke subplan and stop after nvcc; never launches")
+    p.add_argument("--target-cc", type=int, default=90)
+    p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
     if a.coverage:
         from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
@@ -537,9 +635,12 @@ def main(argv: list[str] | None = None) -> int:
                 counts[op.name] = counts.get(op.name, 0) + 1
         print(json.dumps({"ops": len(plan.ops), "wired": wired, "unwired": counts}))
         return 0
+    if a.compile_only:
+        return compile_only(a.compile_only, a.tokens, [int(t) for t in a.prompt.split(",")], target_cc=a.target_cc,
+                            num_sms=a.num_sms)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
-    p.error("one of --smoke or --coverage")
+    p.error("one of --smoke, --compile-only or --coverage")
     return 2
 
 
