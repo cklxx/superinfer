@@ -259,10 +259,10 @@ Step = list[tuple[Op, Layer | None, Program]]
 
 
 def build_step(graph: Graph, programs: Programs) -> Step:
-    """Ops in execution order: step-scope ops before the layers, then every layer, then the tail."""
-    head = [op for op in graph.ops if op.count is None and not op.key.startswith(("step.final", "step.output", "step.lm",
-                                                                                     "step.candidate"))]
-    tail = [op for op in graph.ops if op.count is None and op not in head]
+    """Ops in execution order: the step-scope ops listed before the first per-layer op, every layer, the rest."""
+    first = next(i for i, op in enumerate(graph.ops) if op.count is not None)
+    head = [op for op in graph.ops[:first] if op.count is None]
+    tail = [op for op in graph.ops[first:] if op.count is None]
     per_layer = [op for op in graph.ops if op.count is not None]
     step: Step = [(op, None, programs.get(op, None)) for op in head]
     for layer in graph.layers:
