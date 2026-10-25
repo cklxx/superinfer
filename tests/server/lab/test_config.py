@@ -6,7 +6,7 @@ from lab.config import ConfigError, load, resolve_kernels
 from superinfer.bench import kernels as K
 from superinfer.bench import shapes as S
 
-from ._support import SHIPPED, config_dict, write_config
+from ._support import SHIPPED, build_capabilities, config_dict, foreign_option, profile_options, shipped, write_config
 
 # The sm90-gaps §3 rows the brief requires, and the bench step each is run by.
 REQUIRED = {"M1": "m1", "M2": "m2", "M3": "m3", "M7": "m7"}
@@ -40,7 +40,7 @@ def test_threshold_rules_match_the_bench_acceptance_table(experiment_id, step):
 
 
 def test_sweeps_are_the_sm90_gaps_grids():
-    m1, m2, m3, m7 = (load(p) for p in sorted(SHIPPED) if p.stem in ("m1_gemm", "m2_attention", "m3_indexer", "m7_low_m"))
+    m1, m2, m3, m7 = (load(shipped(stem)) for stem in ("m1_gemm", "m2_attention", "m3_indexer", "m7_low_m"))
     assert m1.sweep["batch_sizes"] == S.GEMM_M and m7.sweep["batch_sizes"] == S.LOW_M
     assert m2.sweep == {"context_lengths": (8192, 131072), "batch_sizes": (1, 32, 128)}
     assert m3.sweep == {"context_lengths": (8192, 131072), "batch_sizes": (1, 32)}
@@ -57,23 +57,47 @@ def test_grid_order_and_measurements(tmp_path):
     assert [m[4] for m in serve.measurements()] == [0, 1, 2, 3, 4]
 
 
-def test_kernels_come_from_the_sm90_profile():
-    kernels = resolve_kernels(load(next(p for p in SHIPPED if p.stem == "m2_attention")))
-    assert kernels["attention"].kernel == "torch_sparse_attention" and kernels["attention"].fallback
-    assert kernels["absorb_einsum"].kernel == "fp8_einsum_bf16_out" and not kernels["absorb_einsum"].fallback
-    assert kernels["moe"].kernel == "m_grouped_fp8_fp4_gemm_nt_contiguous" and not kernels["moe"].fallback
-    assert kernels["decode_index"].options == ("fp8_fp4_paged_mqa_logits", "torch_candidate_mqa_logits")
+@pytest.mark.parametrize("path", SHIPPED, ids=lambda p: p.stem)
+def test_kernels_come_from_the_profile(path):
+    """Every role resolves to the profile's first option for the config's facts; fallback means no probe."""
+    experiment = load(path)
+    kernels = resolve_kernels(experiment)
+    from deepinfer.platform import build_profile  # here, not at collection: adapter tests assert it is unimported
+
+    profile = build_profile(experiment.platform, experiment.family, expert_dtype=experiment.expert_dtype)
+    assert kernels.keys() == {role for role, _, _ in profile.kernels.roles}
+    for role, k in kernels.items():
+        options = profile_options(experiment, role)
+        assert k.options == tuple(o.kernel for o in options)
+        assert (k.kernel, k.probe, k.fallback, k.overridden) == (options[0].kernel, options[0].probe, options[0].probe is None, False)
+
+
+def test_build_capabilities_change_the_resolved_kernel():
+    """The engine builds its profile from the detected capabilities; given the same set, so does the lab."""
+    experiment = load(shipped("m2_attention"))
+    static, built = resolve_kernels(experiment), resolve_kernels(experiment, build_capabilities())
+    changed = {role for role in static if static[role].kernel != built[role].kernel}
+    assert changed, "no build capability changes a role on this platform; the test needs another platform"
+    for role in changed:
+        options = profile_options(experiment, role, build_capabilities())
+        assert built[role].kernel == options[0].kernel and built[role].fallback == (options[0].probe is None)
+        assert static[role].kernel in built[role].options  # the build capability adds an option ahead of it
 
 
 def test_override_picks_another_option(tmp_path):
-    path = write_config(tmp_path, "m2_attention", kernel_overrides={"decode_index": "torch_candidate_mqa_logits"})
+    experiment = load(shipped("m2_attention"))
+    default, *_, other = profile_options(experiment, "decode_index")
+    assert other.kernel != default.kernel
+    path = write_config(tmp_path, "m2_attention", kernel_overrides={"decode_index": other.kernel})
     k = resolve_kernels(load(path))["decode_index"]
-    assert (k.kernel, k.overridden, k.fallback) == ("torch_candidate_mqa_logits", True, True)
+    assert (k.kernel, k.overridden, k.fallback) == (other.kernel, True, other.probe is None)
 
 
 def test_bf16_precision_changes_the_moe_kernel(tmp_path):
-    path = write_config(tmp_path, "m1_gemm", precision={"expert_dtype": "bf16"})
-    assert resolve_kernels(load(path))["moe"].kernel == "m_grouped_bf16_gemm_nt_contiguous"
+    bf16 = load(write_config(tmp_path, "m1_gemm", precision={"expert_dtype": "bf16"}))
+    fp8 = load(shipped("m1_gemm"))
+    assert resolve_kernels(bf16)["moe"].kernel == profile_options(bf16, "moe")[0].kernel
+    assert resolve_kernels(bf16)["moe"].kernel != resolve_kernels(fp8)["moe"].kernel
 
 
 @pytest.mark.parametrize("changes,message", [
@@ -83,7 +107,6 @@ def test_bf16_precision_changes_the_moe_kernel(tmp_path):
     ({"repetitions": None}, "repetitions: required"),
     ({"repetitions": True}, "expected a number"),
     ({"seeds": []}, "seeds"),
-    ({"kernel_overrides": {"attention": "flash_mla"}}, "not an option here"),
     ({"kernel_overrides": {"warp_drive": "x"}}, "unknown roles"),
     ({"call_facts": {"moe": {"within_nvl": True}, "decode_index": {"page_size": 64}}}, "candidates: required"),
     ({"call_facts": {"moe": {"within_nvl": True, "color": 1}}}, "not facts of this role"),
@@ -96,6 +119,13 @@ def test_bf16_precision_changes_the_moe_kernel(tmp_path):
 def test_bad_configs_are_refused_at_load(tmp_path, changes, message):
     with pytest.raises(ConfigError, match=message):
         load(write_config(tmp_path, "m1_gemm", **changes))
+
+
+def test_override_outside_the_platform_is_refused(tmp_path):
+    m1 = config_dict("m1_gemm")
+    other = foreign_option(m1["model"]["family"], "attention", m1["platform"])
+    with pytest.raises(ConfigError, match="not an option here"):
+        load(write_config(tmp_path, "m1_gemm", kernel_overrides={"attention": other}))
 
 
 def test_bad_rule_fields(tmp_path):
@@ -115,7 +145,7 @@ def test_serve_load_is_one_request_at_a_time(tmp_path):
 
 
 def test_model_override_points_at_a_checkpoint_dir(tmp_path):
-    experiment = load(SHIPPED[0], model_config=tmp_path)
+    experiment = load(shipped("m1_gemm"), model_config=tmp_path)
     assert experiment.model_config == tmp_path / "config.json"
 
 

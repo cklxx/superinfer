@@ -7,8 +7,11 @@ record per measurement) and `summary.json`, then prints the summary table.
     lab/run.py lab/configs/m1_gemm.yaml --model /data/models/X    # real kernels on the local GPU
     lab/run.py lab/configs/s3_serve.yaml --backend serve --url http://127.0.0.1:30000
 
-Exit codes: 0 every threshold rule passed, 1 a rule failed, 2 aborted (abort condition met),
-3 refused (dirty tree, bad config, wrong device).
+    lab/run.py lab/configs/m-spec.yaml --url 0=http://h:30000 --url 1=http://h:30001 ...  # a server per draft
+
+Exit codes: 0 every threshold rule passed (with a `draft_lengths` sweep: some candidate draft length passed
+every rule against the baseline), 1 a rule failed, 2 aborted (abort condition met), 3 refused (dirty tree,
+bad config, wrong device).
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from typing import Any, TextIO
 
 from lab import rules as R
 from lab.backends import FakeBackend, KernelBackend, MeasurementError, Refused, ServeBackend
-from lab.config import REPO, ConfigError, Experiment, load, resolve_kernels
+from lab.config import DRAFT_AXIS, REPO, ConfigError, Experiment, load, resolve_kernels
 from lab.estimate import estimate
 
 EXIT_OK, EXIT_FAIL, EXIT_ABORT, EXIT_REFUSED = 0, 1, 2, 3
@@ -68,7 +71,8 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
     sha, dirty = (git or git_state)()
     if dirty and not allow_dirty:
         raise DirtyTree(f"git tree is dirty ({len(dirty)} paths, first: {dirty[0].strip()!r}); commit, or pass --allow-dirty")
-    kernels = resolve_kernels(experiment)
+    capabilities = backend.capabilities(experiment)
+    kernels = resolve_kernels(experiment, capabilities)
     fallback_roles = sorted(role for role, k in kernels.items() if k.fallback)
     started = now or datetime.now(UTC)
     run_dir = run_dir_for(out, experiment, sha, backend.synthetic, started)
@@ -121,6 +125,7 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
         backend.close()
     elapsed_min = (backend.clock() - t0) / 60
     evaluations = [R.evaluate(rule, records) for rule in experiment.rules]
+    drafts = R.evaluate_drafts(experiment.rules, records, experiment.sweep[DRAFT_AXIS]) if DRAFT_AXIS in experiment.sweep else None
     summary = {
         **{k: v for k, v in common.items() if k != "kernels"},
         "config": str(experiment.path), "kind": experiment.kind, "step": experiment.step, "gpus": experiment.gpus,
@@ -128,6 +133,7 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
         "kernels": {role: {"kernel": k.kernel, "probe": k.probe, "fallback": k.fallback, "overridden": k.overridden,
                            "options": list(k.options)} for role, k in kernels.items()},
         "roles_under_test": list(experiment.roles_under_test), "device": facts,
+        "capabilities": sorted(capabilities) if capabilities is not None else None,  # None: the platform row's
         "started_utc": started.isoformat(timespec="seconds"),
         "status": "aborted" if abort_reason else "complete", "abort_reason": abort_reason,
         "measurements_planned": sum(1 for _ in experiment.measurements()), "measurements": measurements,
@@ -138,6 +144,9 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
                    "threshold": r.threshold, "min_effect": r.min_effect, "consistency": r.consistency} for r in experiment.rules],
         "evaluations": evaluations,
     }
+    if drafts is not None:
+        summary |= {"draft_evaluations": drafts["rows"], "decision_draft": drafts["decision"],
+                    "server_env": {d: experiment.server_env(d) for d in experiment.sweep[DRAFT_AXIS]}}
     (run_dir / SUMMARY).write_text(json.dumps(summary, indent=2, sort_keys=True, default=_json_default) + "\n")
     return run_dir, summary
 
@@ -149,6 +158,8 @@ def _json_default(value: Any) -> Any:
 def exit_code(summary: dict[str, Any]) -> int:
     if summary["status"] == "aborted":
         return EXIT_ABORT
+    if "draft_evaluations" in summary:
+        return EXIT_OK if summary["decision_draft"] is not None else EXIT_FAIL
     return EXIT_FAIL if any(e["status"] in ("FAIL", "NO-DATA", "NON-FINITE") for e in summary["evaluations"]) else EXIT_OK
 
 
@@ -171,13 +182,22 @@ def summary_table(run_dir: Path, summary: dict[str, Any]) -> str:
         "  kernels: " + ", ".join(f"{role}={k['kernel']}{' (fallback)' if k['fallback'] else ''}"
                                   for role, k in summary["kernels"].items() if role in summary["roles_under_test"])
         + f"  fallback_hits={summary['fallback_hits']} ({', '.join(summary['fallback_roles'])})",
-        "",
-        f"  {'rule':<28} {'metric':<32} {'value':>10} {'threshold':>12} {'n':>5}  status",
     ]
-    for e in summary["evaluations"]:
+    if "draft_evaluations" not in summary:  # pooled over draft lengths a rule means nothing; see the draft table
+        lines += ["", f"  {'rule':<28} {'metric':<32} {'value':>10} {'threshold':>12} {'n':>5}  status"]
+    for e in summary["evaluations"] if "draft_evaluations" not in summary else ():
         threshold = f"{e['op']} {e['threshold']:g}" if e["threshold"] is not None else "-"
         lines.append(f"  {e['rule']:<28} {e['aggregate'] + '(' + e['metric'] + ')':<32} {_fmt(e['value']):>10} "
                      f"{threshold:>12} {e['n']:>5}  {e['status']}")
+    if "draft_evaluations" in summary:
+        lines += ["", f"  {'draft vs ' + str(summary['draft_evaluations'][0]['baseline_draft']):<10} {'rule':<20} "
+                      f"{'metric':<28} {'value':>10} {'threshold':>12} {'n':>5}  status"]
+        for e in summary["draft_evaluations"]:
+            threshold = f"{e['op']} {e['threshold']:g}" if e["threshold"] is not None else e["verdict"]
+            lines.append(f"  {e['draft']:<10} {e['rule']:<20} {e['aggregate'] + '(' + e['metric'] + ')':<28} "
+                         f"{_fmt(e['value']):>10} {threshold:>12} {e['n']:>5}  {e['status']}")
+        lines.append(f"  decision: draft length {summary['decision_draft']}" if summary["decision_draft"] is not None
+                     else "  decision: no draft length passed every rule")
     status = summary["status"].upper() + (f": {summary['abort_reason']}" if summary["abort_reason"] else "")
     lines += ["", f"  {status}", f"  artifacts: {run_dir / RECORDS}  {run_dir / SUMMARY}"]
     return "\n".join(lines)
@@ -189,11 +209,28 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true", help="fake backend: synthetic, deterministic numbers, no GPU")
     p.add_argument("--backend", choices=("fake", "cuda", "cpu", "serve"), help="default: cuda for kernel configs, serve for serve configs")
     p.add_argument("--model", type=Path, help="checkpoint directory (config.json) overriding model.config")
-    p.add_argument("--url", help="serve backend: base URL of the running server")
+    p.add_argument("--url", action="append", help="serve backend: base URL of the running server; with a "
+                   "draft_lengths sweep, K=URL once per draft length")
     p.add_argument("--out", type=Path, default=REPO / "lab" / "runs", help="parent of the run directory (default lab/runs)")
     p.add_argument("--allow-dirty", action="store_true", help="run on a dirty git tree (recorded as git_dirty)")
     p.add_argument("--allow-arch", action="store_true", help="cuda backend: run on a non-SM90 GPU (labelled)")
     return p
+
+
+def _urls(experiment: Experiment, given: Sequence[str]) -> str | dict[int, str]:
+    if not given:
+        raise ConfigError("--backend serve needs --url")
+    if DRAFT_AXIS not in experiment.sweep:
+        if len(given) != 1:
+            raise ConfigError(f"{experiment.name} measures one server; give one --url")
+        return given[0]
+    urls = {}
+    for item in given:
+        draft, sep, url = item.partition("=")
+        if not sep or not draft.isdigit():
+            raise ConfigError(f"--url {item!r}: {experiment.name} sweeps {DRAFT_AXIS}; expected K=URL")
+        urls[int(draft)] = url
+    return urls
 
 
 def main(argv: Sequence[str] | None = None, stdout: TextIO = sys.stdout) -> int:
@@ -204,9 +241,7 @@ def main(argv: Sequence[str] | None = None, stdout: TextIO = sys.stdout) -> int:
         if backend_name == "fake":
             backend: Any = FakeBackend()
         elif backend_name == "serve":
-            if not args.url:
-                raise ConfigError("--backend serve needs --url")
-            backend = ServeBackend(args.url)
+            backend = ServeBackend(_urls(experiment, args.url or []))
         else:
             backend = KernelBackend(device=backend_name, allow_arch=args.allow_arch)
         run_dir, summary = run_experiment(experiment, backend, args.out, allow_dirty=args.allow_dirty)

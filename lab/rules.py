@@ -9,6 +9,11 @@ ratio turned into a relative improvement in the rule's direction. A verdict need
 
 otherwise it is `inconclusive`, with the reason. A rule with a threshold short-circuits when exactly one
 of the two runs passes it: a run that fails acceptance is `worse` whatever its latency.
+
+A run with a `draft_lengths` sweep is also judged inside itself (`evaluate_drafts`): each candidate draft
+length gets one row per rule, a threshold rule against its own records and a comparison rule against the
+baseline draft length (pairs ignore the draft), PASS only on `better`. The decision is the smallest
+candidate whose rows all pass.
 """
 
 from __future__ import annotations
@@ -60,15 +65,18 @@ def evaluate(rule: Rule, records: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "threshold": rule.threshold, "op": rule.op if rule.threshold is not None else None, "status": status}
 
 
-def _pair_key(record: dict[str, Any]) -> str:
-    return json.dumps([record["seed"], record["point"], record.get("repetition"), record.get("candidate")], sort_keys=True)
+def _pair_key(record: dict[str, Any], ignore: tuple[str, ...] = ()) -> str:
+    point = {k: v for k, v in record["point"].items() if k not in ignore}
+    return json.dumps([record["seed"], point, record.get("repetition"), record.get("candidate")], sort_keys=True)
 
 
-def _by_key(rule: Rule, records: Sequence[dict[str, Any]]) -> dict[str, float]:
-    return {_pair_key(r): v for r in measured(records) if (v := metric_value(r, rule.metric)) is not None}
+def _by_key(rule: Rule, records: Sequence[dict[str, Any]], ignore: tuple[str, ...] = ()) -> dict[str, float]:
+    return {_pair_key(r, ignore): v for r in measured(records) if (v := metric_value(r, rule.metric)) is not None}
 
 
-def compare(rule: Rule, baseline: Sequence[dict[str, Any]], candidate: Sequence[dict[str, Any]]) -> dict[str, Any]:
+def compare(rule: Rule, baseline: Sequence[dict[str, Any]], candidate: Sequence[dict[str, Any]],
+            ignore: tuple[str, ...] = ()) -> dict[str, Any]:
+    """`ignore`: point keys left out of the pairing (the draft length, when both sides are one run)."""
     a, b = evaluate(rule, baseline), evaluate(rule, candidate)
     row: dict[str, Any] = {"rule": rule.name, "metric": f"{rule.aggregate}({rule.metric})", "better": rule.better,
                            "baseline": a["value"], "candidate": b["value"], "baseline_status": a["status"],
@@ -83,7 +91,7 @@ def compare(rule: Rule, baseline: Sequence[dict[str, Any]], candidate: Sequence[
     if rule.threshold is not None and a["status"] != b["status"]:
         verdict = BETTER if b["status"] == "PASS" else WORSE
         return row | {"verdict": verdict, "reason": f"threshold {rule.op} {rule.threshold:g}: {a['status']} -> {b['status']}"}
-    base, cand = _by_key(rule, baseline), _by_key(rule, candidate)
+    base, cand = _by_key(rule, baseline, ignore), _by_key(rule, candidate, ignore)
     ratios = []
     for key in base.keys() & cand.keys():
         x, y = base[key], cand[key]
@@ -108,3 +116,21 @@ def compare(rule: Rule, baseline: Sequence[dict[str, Any]], candidate: Sequence[
                else f"effect {effect:+.1%} but only {agree:.0%} of pairs move that way (need {rule.consistency:.0%})")
         verdict, reason = INCONCLUSIVE, why
     return row | {"effect": effect, "agree": agree, "verdict": verdict, "reason": reason}
+
+
+def evaluate_drafts(rules: Sequence[Rule], records: Sequence[dict[str, Any]], drafts: Sequence[int]) -> dict[str, Any]:
+    """Per candidate draft length, one row per rule; `decision` is the smallest draft length passing all."""
+    by_draft = {d: [r for r in records if r["point"].get("draft") == d] for d in drafts}
+    baseline, rows = drafts[0], []
+    for draft in drafts[1:]:
+        for rule in rules:
+            if rule.threshold is not None:
+                row = evaluate(rule, by_draft[draft]) | {"verdict": None, "reason": None}
+            else:
+                c = compare(rule, by_draft[baseline], by_draft[draft], ignore=("draft",))
+                row = {"rule": rule.name, "metric": rule.metric, "aggregate": rule.aggregate, "value": c["candidate"],
+                       "n": c["pairs"], "threshold": None, "op": None,
+                       "status": "PASS" if c["verdict"] == BETTER else "FAIL", "verdict": c["verdict"], "reason": c["reason"]}
+            rows.append(row | {"draft": draft, "baseline_draft": baseline})
+    passing = [d for d in drafts[1:] if all(r["status"] == "PASS" for r in rows if r["draft"] == d)]
+    return {"rows": rows, "decision": min(passing) if passing else None}
