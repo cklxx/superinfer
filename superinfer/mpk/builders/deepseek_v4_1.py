@@ -92,8 +92,9 @@ SM90_ABSENT: dict[str, str] = {
     "swa_kv_store": "not in the plan's task table: the runtime adapter supplies kv_norm RMSNorm, RoPE on the last "
                     "qk_rope_head_dim lanes, E4M3 with one UE8M0 scale per 32 lanes, stored at the position's "
                     "sliding-window slot (attn.py _prepare_swa_kv)",
-    "kv_compress": "no SM90 task: C2 softmax-gated pooling of the Gate|A projection over the compressor state "
-                   "(C1 passes A through), compressor.norm RMSNorm, then RoPE + E4M3/UE8M0-32 store of the "
+    "kv_compress": "not in the plan's task table: the runtime adapter supplies C2 softmax-gated pooling of the "
+                   "Gate|A projection over the compressor state (C1 passes A through), compressor.norm RMSNorm, then "
+                   "RoPE + E4M3/UE8M0-32 store of the "
                    "compressed row (compress.py Compressor.forward_store_kv_cache); kv_c is the post-norm, "
                    "pre-RoPE row",
     "index_k_store": "not in the plan's task table: the runtime adapter supplies indexer.k_norm RMSNorm, RoPE on the "

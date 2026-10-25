@@ -137,6 +137,7 @@ enum TaskType {
   TASK_V41_KV_GATHER_SM90 = 172,
   TASK_V41_INDEX_Q_PREP_SM90 = 173,
   TASK_V41_INDEX_K_STORE_SM90 = 174,
+  TASK_V41_KV_COMPRESS_SM90 = 175,
   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
   // SM100 Tasks
   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task

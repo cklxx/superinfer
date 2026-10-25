@@ -64,17 +64,12 @@ GLUE_KERNELS: dict[str, str] = {
     "kv_gather": "v41_kv_gather_sm90",  # hopper/v41_kv_gather_hopper.cuh:40
     "index_q_prep": "v41_index_q_prep_sm90",  # hopper/v41_index_q_prep_hopper.cuh:33
     "index_k_store": "v41_index_k_store_sm90",  # hopper/v41_index_k_store_hopper.cuh:35
+    "kv_compress": "v41_kv_compress_sm90",  # hopper/v41_kv_compress_hopper.cuh:43
 }
 
-# Glue ops with kernel=None and no SM90 task, with why: the KV and indexer front end glue6-kv planned (the window
-# store, the compressor, the index-K store, the index-query prep, the row gather). The plan has no dataflow gap
-# (`plan_gaps` is empty); these kinds are what keeps the full plan from wiring.
-UNWIRED_GLUE: dict[str, str] = {
-    "kv_compress": "no SM90 task does the compressor: C2 softmax-gated pooling of Gate|A over the state cache, "
-                   "RMSNorm (compressor.norm), RoPE + E4M3/UE8M0-32 store into the compressed cache "
-                   "(deepinfer/model_executor/models/v4_modules/compress.py:82 forward_pre_norm, :131 "
-                   "forward_store_kv_cache; layers/tilelang_ops/compress.py:74)",
-}
+# Glue ops with kernel=None and no SM90 task, with why. Empty since glue6-fe: the five front-end kinds glue6-kv
+# planned (window store, row gather, index-query prep, index-K store, compressor) have tasks, and `plan_gaps` is empty.
+UNWIRED_GLUE: dict[str, str] = {}
 
 # V4.1 constants the wiring needs that the plan does not carry as dimensions.
 V41_ROPE_INTERLEAVED = True  # superinfer/kernels/fused/rope_cast.py: the SM90 inverse RoPE is interleaved
@@ -202,6 +197,7 @@ _PLAN_CHECKS: dict[str, Callable[[Any, Any], str | None]] = {
     "v41_router_topk_sm90": _check_router,
     "v41_swa_kv_store_sm90": _check_eps,
     "v41_index_k_store_sm90": _check_eps,
+    "v41_kv_compress_sm90": _check_eps,
     "v41_sparse_mla_merge_sm90": _check_merge,
     "v41_index_logits_sm90": _check_index_logits,
 }
@@ -424,6 +420,15 @@ def _index_k_store(w: _Wiring, op: Any) -> None:
                                  **_rope_args(w))
 
 
+def _kv_compress(w: _Wiring, op: Any) -> None:
+    ratio, hd = _compress_ratio(w, op), w.plan.derived["head_dim"][0]
+    state = w.output(op, "kv_state", dtype="fp32", dims=(ratio, 2 * hd)) if ratio > 1 else None
+    w.pk.v41_kv_compress_layer(input=w.input(op, "kv_proj"), weight=w.weight(op, "compressor.norm.weight"),
+                               cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
+                               output=(w.output(op, "kv_cache_c", dtype="uint8"), w.output(op, "kv_c")), state=state,
+                               grid_dim=(1, 1, 1), block_dim=BLOCK, ratio=ratio, eps=_eps(w, op), **_rope_args(w))
+
+
 def _compress_ratio(w: _Wiring, op: Any) -> int:
     """The layer's compress ratio, as its compressor projection's width says: [Gate | A] (2 head_dim) is C2, A
     alone (head_dim) is C1 (mla_attn.py:86-94)."""
@@ -464,6 +469,7 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "v41_kv_gather_sm90": _kv_gather,
     "v41_index_q_prep_sm90": _index_q_prep,
     "v41_index_k_store_sm90": _index_k_store,
+    "v41_kv_compress_sm90": _kv_compress,
     "argmax_partial_sm100": _argmax_partial,
     "argmax_reduce": _argmax_reduce,
 }
@@ -755,9 +761,10 @@ class _Compiled(Exception):
 
 def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[str]:
     """Register one task of each V4.1 glue kind at the config's shapes on CPU tensors, chained the way a layer chains
-    them: index query prep + index-K store -> index logits -> top-k, window store -> row gather (window + top-k)
-    -> split -> merge -> inverse RoPE, a window-only gather, and the router. The full plan cannot wire yet (`UNWIRED_GLUE`), so this is how
-    `--compile-only --glue` puts them through codegen and nvcc."""
+    them: index query prep + index-K store -> index logits -> top-k; window store + C2 compressor + top-k -> row
+    gather -> split -> merge -> inverse RoPE; a C1 compressor, a window-only layer's store and gather, and the
+    router. This is how `--compile-only --glue` puts every glue kind through codegen and nvcc without the full
+    plan's weights."""
     t = cfg.get("text_config", cfg)
     heads, hd, rope = t["num_attention_heads"], t["head_dim"], t["qk_rope_head_dim"]
     experts, topk = t["n_routed_experts"], t["num_experts_per_tok"]
@@ -801,9 +808,18 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                               cos=cos, sin=sin, output=swa, grid_dim=grid, block_dim=BLOCK, head_dim=hd,
                               rotary_dim=rope, kv_offset=ql, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
     rows = new("rows", (1, window + itopk, hd))
-    pk.v41_kv_gather_layer(swa=swa, topk=topk_out, cache_c=attach("kv_cache_c", (pages, PAGE_SIZE, record),
-                                                                  torch.uint8),
-                           output=rows, grid_dim=grid, block_dim=BLOCK, head_dim=hd, window_rows=window)
+    cache_c = new("kv_cache_c", (pages, PAGE_SIZE, record), "uint8")
+    pk.v41_kv_compress_layer(input=new("kv_proj", (1, 2 * hd)), weight=attach("compressor_norm", (hd,), torch.bfloat16),
+                             cos=cos, sin=sin, output=(cache_c, new("kv_c", (1, hd))),
+                             state=new("kv_state", (2, 2 * hd), "fp32"), grid_dim=grid, block_dim=BLOCK,
+                             rotary_dim=rope, ratio=2, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
+    pk.v41_kv_compress_layer(input=new("kv_proj_c1", (1, hd)),
+                             weight=attach("compressor_norm_c1", (hd,), torch.bfloat16), cos=cos, sin=sin,
+                             output=(new("kv_cache_c1", (pages, PAGE_SIZE, record), "uint8"), new("kv_c1", (1, hd))),
+                             state=None, grid_dim=grid, block_dim=BLOCK, rotary_dim=rope, ratio=1, eps=eps,
+                             interleaved=V41_ROPE_INTERLEAVED)
+    pk.v41_kv_gather_layer(swa=swa, topk=topk_out, cache_c=cache_c, output=rows, grid_dim=grid, block_dim=BLOCK,
+                           head_dim=hd, window_rows=window)
     # a window-only layer: its own ring (a ring feeding two gathers would fork a join producer, which the task
     # graph refuses; the plan's ring has one reader, its layer's gather)
     swa_w = new("swa_cache_w", (1, window, record), "uint8")
@@ -905,7 +921,7 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     if glue:
         code = cu.read_text()
         for stem in ("router_topk", "index_logits", "index_topk", "sparse_mla_split", "sparse_mla_merge",
-                     "inverse_rope", "swa_kv_store", "kv_gather", "index_q_prep", "index_k_store"):
+                     "inverse_rope", "swa_kv_store", "kv_gather", "index_q_prep", "index_k_store", "kv_compress"):
             print(f"COMPILE-ONLY {cu.name}: kernel::v41_{stem}_hopper_impl at line "
                   f"{code[:code.index(f'kernel::v41_{stem}_hopper_impl')].count(chr(10)) + 1}")
     print("COMPILE-ONLY PASS" if sos else "COMPILE-ONLY FAIL: no .so")

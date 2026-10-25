@@ -41,7 +41,7 @@ GLUE6 = {"attend_split": 40, "attend_merge": 40, "attn_inverse_rope": 40, "route
 FRONT_GLUE = {"swa_kv_store": 40, "kv_gather": 40, "kv_compress": 4, "index_k_store": 4, "index_q_prep": 8}
 FRONT_LINEAR = {"kv_compress_proj": 4, "index_k_proj": 4, "index_q_proj": 8, "index_weights_proj": 8}
 # The front-end glue kinds glue6-fe gave SM90 tasks (GLUE_KERNELS), and the ones still without (UNWIRED_GLUE)
-FRONT_WIRED = {"swa_kv_store", "kv_gather", "index_q_prep", "index_k_store"}
+FRONT_WIRED = {"swa_kv_store", "kv_gather", "index_q_prep", "index_k_store", "kv_compress"}
 FRONT_UNWIRED = set(FRONT_GLUE) - FRONT_WIRED
 PATCHES = sorted((ROOT / "scripts/mirage-native-patches").glob("*.patch"))
 SHAPE = V41AttentionShape.from_config(FULL)
@@ -109,25 +109,30 @@ def test_each_glue6_kernel_has_a_header_a_tasktype_a_native_branch_and_a_layer_m
     assert f'self._v41_task("{kernel}",' in layer
 
 
-def test_the_full_plan_is_refused_in_one_line_at_its_first_front_end_glue_op_with_its_reason() -> None:
-    plan = build_v41_graph(synthetic_config(4, 8), seq_len=64, max_new=8)
-    assert plan_gaps(plan) == []  # every input has a producer: the refusal is the missing task, not the dataflow
-    with pytest.raises(WiringError) as real:
-        resolve(plan)
-    first = next(op for op in plan.ops if op.name in UNWIRED_GLUE)
-    # the window-only layers 0 and 1 wire whole; the first refusal is layer 2's compressor
-    assert first.name == "kv_compress" and first.layer == 2
-    assert all(REGISTRARS.get(kernel_of(op) or "") for op in plan.ops[:first.index])
-    assert f"op kv_compress#{first.index} (layer 2) kernel None has no registration function" in str(real.value)
-    assert str(real.value).endswith(f"plan ops unwired): {UNWIRED_GLUE['kv_compress']}"), real.value
+def test_the_full_plan_resolves_and_a_bad_kernel_is_refused_in_one_line() -> None:
+    for label, plan in plans():
+        if label.endswith("dense"):  # the dense path's paged attention reads a fused qkv no op writes (not V4.1's)
+            gaps = plan_gaps(plan)
+            assert {(op.name, why) for op, why in gaps} == {("attention", "input qkv has no producer earlier in the "
+                                                                          "plan")}, gaps
+            continue
+        assert plan_gaps(plan) == [], label  # every input has a producer
+        steps = resolve(plan)  # every op has a registration function: nothing left to refuse
+        assert [op for op, _, _ in steps] == plan.ops, label
+        assert all(fn is REGISTRARS[kernel] and kernel == kernel_of(op) for op, kernel, fn in steps), label
 
-    named = head_only(plan)
+    named = head_only(build_v41_graph(synthetic_config(4, 8), seq_len=64, max_new=8))
     named.ops[2] = replace(named.ops[2], kernel="no_such_kernel")
     with pytest.raises(WiringError) as refused:
         resolve(named)
     message = str(refused.value)
-    assert "\n" not in message and "\n" not in str(real.value)
+    assert "\n" not in message
     assert f"op {named.ops[2].name}#2" in message and "kernel no_such_kernel" in message
+    # a glue op the plan emits with kernel=None and no GLUE_KERNELS entry is refused by name, in one line
+    named.ops[2] = replace(named.ops[2], name="no_such_glue", kernel=None)
+    with pytest.raises(WiringError) as refused:
+        resolve(named)
+    assert str(refused.value).startswith("MPK wiring: op no_such_glue#2 (layer -) kernel None has no registration")
 
 
 def test_the_head_only_smoke_plan_resolves_every_op_and_every_input() -> None:
@@ -395,3 +400,24 @@ def test_the_index_query_and_index_key_registrars_pass_the_plan_shapes_to_their_
         k, k_scale = kw["output"]
         assert (k.dims, k.dtype, k_scale.dims, k_scale.dtype) == ((pages, 64, idim), "uint8", (pages, 64), "float32")
         assert (kw["ratio"], kw["eps"], kw["rotary_dim"]) == (ratio, t["rms_norm_eps"], 64)
+
+
+def test_the_compressor_registrar_passes_the_plan_shapes_and_a_c2_state_to_its_layer_method() -> None:
+    plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
+    t = FULL["text_config"]
+    hd = t["head_dim"]
+    calls = _register_front_end(plan, {"kv_compress"})
+    assert [op.layer for op, _, _ in calls] == list(SHAPE.kv_source_layer_ids)
+    for op, method, kw in calls:
+        ratio = t["compress_ratios"][op.layer]
+        proj = next(o for o in plan.ops if o.name == "kv_compress_proj" and o.layer == op.layer)
+        cache_c, kv_c = kw["output"]
+        assert method == "v41_kv_compress_layer" and kw["grid_dim"] == (1, 1, 1)
+        assert kw["input"].name == f"op{proj.index}_kv_proj" and kw["input"].dims == (1, (2 if ratio > 1 else 1) * hd)
+        assert kw["weight"].dims == (hd,) and (kw["ratio"], kw["eps"]) == (ratio, t["rms_norm_eps"])
+        assert cache_c.dims == (-(-2304 // ratio // 64), 64, hd + hd // 32) and cache_c.dtype == "uint8"
+        assert kv_c.dims == (1, hd) and kv_c.name == f"op{op.index}_kv_compress_kv_c"
+        if ratio > 1:  # C2 keeps [score | latent] of the open block
+            assert kw["state"].dims == (ratio, 2 * hd) and kw["state"].dtype == "float32"
+        else:
+            assert kw["state"] is None

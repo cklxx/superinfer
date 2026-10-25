@@ -2497,6 +2497,21 @@ class PersistentKernel:
                        grid_dim, block_dim, [rotary_dim, ratio, self.page_size, int(interleaved), kv_group,
                                              self._v41_bits(eps)])
 
+    def v41_kv_compress_layer(self, input: DTensor, weight: DTensor, cos: DTensor, sin: DTensor,
+                              output: tuple[DTensor, DTensor], state: Optional[DTensor], grid_dim: tuple,
+                              block_dim: tuple, rotary_dim: int, ratio: int, eps: float, interleaved: bool = True,
+                              kv_group: int = 0):
+        """The C1/C2 compressor: softmax pooling of [Gate | A] over a ratio-2 block (C2) or A itself (C1), then
+        compressor.norm (kv_c), RoPE and an E4M3/UE8M0-32 record at the compressed position
+        (v41_kv_compress_hopper.cuh). input bf16 (1, ratio > 1 ? 2 * head_dim : head_dim); output uint8 records
+        (pages, page_size, record), bf16 kv_c (1, head_dim); state fp32 (ratio, 2 * head_dim) for C2, else None."""
+        cache_c, kv_c = output
+        assert input.num_dims == 2 and cache_c.num_dims == 3 and kv_c.num_dims == 2 and grid_dim == (1, 1, 1)
+        assert ratio in (1, 2) and (state is None) == (ratio == 1)
+        tensors = [input, weight, cos, sin, cache_c, kv_c] + ([state] if state is not None else [])
+        self._v41_task("v41_kv_compress_sm90", tensors, [(-1, -1, -1)] * len(tensors), grid_dim, block_dim,
+                       [rotary_dim, ratio, self.page_size, int(interleaved), kv_group, self._v41_bits(eps)])
+
     def splitk_linear_layer(
         self,
         input: DTensor,
