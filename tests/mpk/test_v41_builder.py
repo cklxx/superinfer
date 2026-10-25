@@ -1,0 +1,202 @@
+"""V4.1 MPK builder: every expectation is computed from the checkpoint config, never a constant."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from third_party.mirage_mpk.builders import deepseek_v4_1 as b41
+
+CONFIG = Path(__file__).resolve().parents[1] / "server/models/checkpoints/deepseek_v4_1/config.json"
+SEQ_LEN, MAX_NEW = 2048, 256
+TOKEN_PATH = ("attn_norm", "q_a_kv_proj", "q_a_norm", "q_b_proj", "attention", "attn_inverse_rope", "wv_group",
+              "o_proj", "ffn_norm", "router_gate", "router_topk", "shared_w13", "shared_act", "shared_w2",
+              "experts_w13", "experts_act", "experts_w2", "moe_combine")
+
+
+@pytest.fixture(scope="module")
+def raw() -> dict:
+    return json.loads(CONFIG.read_text())
+
+
+@pytest.fixture(scope="module")
+def t(raw) -> dict:
+    return raw["text_config"]
+
+
+@pytest.fixture(scope="module")
+def plan(raw) -> b41.GraphPlan:
+    return b41.build_v41_graph(raw, seq_len=SEQ_LEN, max_new=MAX_NEW)
+
+
+def _layer(plan: b41.GraphPlan, layer: int) -> dict[str, b41.PlanOp]:
+    return {op.name: op for op in plan.ops if op.layer == layer}
+
+
+def test_plan_is_a_plain_dataclass_built_without_torch(plan):
+    assert dataclasses.is_dataclass(plan) and all(dataclasses.is_dataclass(op) for op in plan.ops)
+    probe = ("import json, sys; from third_party.mirage_mpk.builders.deepseek_v4_1 import build_v41_graph; "
+             f"build_v41_graph(json.load(open({str(CONFIG)!r})), seq_len=8, max_new=8, include_mtp=True); "
+             "print(sorted(m for m in sys.modules if m.split('.')[0] in ('torch', 'mirage', 'cuda')))")
+    out = subprocess.run([sys.executable, "-c", probe], cwd=CONFIG.parents[5], capture_output=True, text=True,
+                         check=True).stdout
+    assert out.strip() == "[]"
+    assert [op.index for op in plan.ops] == list(range(len(plan.ops)))
+    assert plan.target_cc == 90 and plan.device == "cpu" and plan.dtype == "bf16" and plan.batch == 1
+
+
+def test_one_token_path_per_layer_in_order(plan, t):
+    assert plan.ops[0].name == "embedding" and plan.ops[0].layer is None
+    layers = sorted({op.layer for op in plan.ops if op.layer is not None})
+    assert layers == list(range(t["num_hidden_layers"]))
+    for layer in layers:
+        assert tuple(op.name for op in plan.ops if op.layer == layer) == TOKEN_PATH
+    assert [op.name for op in plan.ops[-4:]] == ["final_norm", "lm_head", "argmax_partial", "argmax_reduce"]
+
+
+def test_shapes_come_from_the_config(plan, t):
+    heads, hd, kvh, h = t["num_attention_heads"], t["head_dim"], t["num_key_value_heads"], t["hidden_size"]
+    ne, k, inter = t["n_routed_experts"], t["num_experts_per_tok"], t["moe_intermediate_size"]
+    ops = _layer(plan, 0)
+    assert ops["q_a_kv_proj"].weights["Wq.A|Wkv.A"] == (t["q_lora_rank"] + kvh * hd, h)
+    assert ops["q_b_proj"].outputs["q"] == (1, heads * hd)
+    assert ops["attention"].outputs["attn_out"] == (1, heads * hd)
+    assert ops["attention"].buffers["k_cache"] == (SEQ_LEN + MAX_NEW, kvh, hd)
+    assert ops["attention"].buffers["cos"] == (SEQ_LEN + MAX_NEW, t["qk_rope_head_dim"])
+    assert ops["wv_group"].repeat == t["o_groups"]
+    assert ops["wv_group"].weights["Wv.group"] == (t["o_lora_rank"], heads // t["o_groups"] * hd)
+    assert ops["o_proj"].weights["out_proj"] == (h, t["o_groups"] * t["o_lora_rank"])
+    assert ops["router_gate"].outputs["router_logits"] == (1, ne)
+    assert ops["router_topk"].outputs["topk_weight"] == (1, k)
+    assert ops["shared_w13"].weights["shared_experts.w13"] == (2 * t["n_shared_experts"] * inter, h)
+    assert ops["experts_w13"].weights["experts.w13"] == (ne, 2 * inter, h)
+    assert ops["experts_w2"].weights["experts.w2"] == (ne, h, inter)
+    assert ops["experts_w2"].outputs["expert_out"] == (1, k, h)
+    assert plan.ops[0].weights["embed_tokens"] == (t["vocab_size"], h)
+
+
+def test_v3_names_are_derived_and_say_from_what(plan, t):
+    d = plan.derived
+    assert d["qk_nope_head_dim"][0] == t["head_dim"] - t["qk_rope_head_dim"]
+    assert d["v_head_dim"][0] == t["head_dim"] and d["kv_lora_rank"][0] == t["head_dim"]
+    for key in ("qk_nope_head_dim", "v_head_dim", "kv_lora_rank", "first_k_dense_replace"):
+        assert key not in t and d[key][1] != key  # derived, and the source says so
+    assert d["first_k_dense_replace"][0] == 0
+
+
+def test_bytes_follow_the_config(plan, t):
+    h, inter, ne, n = t["hidden_size"], t["moe_intermediate_size"], t["n_routed_experts"], t["num_hidden_layers"]
+    by = {name: sum(op.param_bytes for op in plan.ops if op.name == name) for name in ("experts_w13", "experts_w2")}
+    assert by["experts_w13"] == n * ne * 2 * inter * h * 2
+    assert by["experts_w2"] == n * ne * h * inter * 2
+    assert plan.param_bytes == sum(op.param_bytes for op in plan.ops)
+    assert plan.kv_cache_bytes == n * 2 * (SEQ_LEN + MAX_NEW) * t["num_key_value_heads"] * t["head_dim"] * 2
+    assert plan.peak_activation_bytes == max(op.activation_bytes for op in plan.ops) > 0
+    assert plan.ops[0].param_bytes == t["vocab_size"] * h * 2
+    # The full checkpoint does not fit one H200 at BF16; the plan must say so, not hide it.
+    assert plan.param_bytes > b41.H200_HBM_BYTES
+
+
+def test_changing_the_config_changes_the_plan(raw, t):
+    cfg = copy.deepcopy(raw)
+    tc = cfg["text_config"]
+    tc["num_hidden_layers"] = t["num_hidden_layers"] // 4
+    tc["n_routed_experts"] = t["n_routed_experts"] // 2
+    tc["num_attention_heads"] = t["num_attention_heads"] // 2
+    small = b41.build_v41_graph(cfg, seq_len=SEQ_LEN, max_new=MAX_NEW)
+    assert len({op.layer for op in small.ops if op.layer is not None}) == tc["num_hidden_layers"]
+    ops = _layer(small, 0)
+    assert ops["experts_w13"].weights["experts.w13"][0] == tc["n_routed_experts"]
+    assert ops["q_b_proj"].outputs["q"] == (1, tc["num_attention_heads"] * t["head_dim"])
+
+
+def test_dense_prefix_is_honoured_when_the_config_states_it(raw, t):
+    cfg = copy.deepcopy(raw)
+    cfg["text_config"]["first_k_dense_replace"] = 2
+    with pytest.raises(KeyError, match="intermediate_size"):
+        b41.build_v41_graph(cfg, seq_len=SEQ_LEN, max_new=MAX_NEW)
+    cfg["text_config"]["intermediate_size"] = 2 * t["moe_intermediate_size"]
+    plan = b41.build_v41_graph(cfg, seq_len=SEQ_LEN, max_new=MAX_NEW)
+    for layer in range(t["num_hidden_layers"]):
+        stages = {op.stage for op in plan.ops if op.layer == layer and op.name != "ffn_norm"}
+        assert ("mlp" in stages) == (layer < 2) and ("moe" in stages) == (layer >= 2)
+    assert _layer(plan, 0)["mlp_w13"].weights["mlp.w13"] == (2 * cfg["text_config"]["intermediate_size"],
+                                                             t["hidden_size"])
+
+
+def test_missing_config_key_is_named(raw):
+    cfg = copy.deepcopy(raw)
+    del cfg["text_config"]["o_lora_rank"]
+    with pytest.raises(KeyError, match="o_lora_rank"):
+        b41.build_v41_graph(cfg, seq_len=SEQ_LEN, max_new=MAX_NEW)
+
+
+def test_mtp_is_off_by_default_and_uses_the_draft_expert_counts(raw, plan, t):
+    assert not plan.include_mtp and not any(op.stage == "mtp" for op in plan.ops)
+    mtp = b41.build_v41_graph(raw, seq_len=SEQ_LEN, max_new=MAX_NEW, include_mtp=True)
+    n, k = t["num_hidden_layers"], t["num_nextn_predict_layers"]
+    assert sorted({op.layer for op in mtp.ops if op.stage == "mtp"}) == list(range(n, n + k))
+    ops = _layer(mtp, n)
+    assert ops["experts_w13"].weights["experts.w13"][0] == t["dspark_n_routed_experts"]
+    assert ops["router_topk"].outputs["topk_weight"] == (1, t["dspark_num_experts_per_tok"])
+    assert mtp.kv_cache_bytes == plan.kv_cache_bytes * (n + k) // n
+
+
+def test_attention_impl_is_called_once_per_layer_with_config_shapes(raw, t):
+    seen: list[b41.AttentionSpec] = []
+
+    def impl(spec: b41.AttentionSpec) -> list[b41.PlanOp]:
+        seen.append(spec)
+        return [b41.PlanOp("my_attention", "attn", None, inputs={"q": spec.q, "kv": spec.kv},
+                           outputs={"attn_out": spec.attn_out}, blockers=("test double",))]
+
+    plan = b41.build_v41_graph(raw, seq_len=SEQ_LEN, max_new=MAX_NEW, attention_impl=impl)
+    assert [s.layer for s in seen] == list(range(t["num_hidden_layers"]))
+    s = seen[0]
+    assert (s.num_heads, s.num_kv_heads, s.head_dim, s.context) == (
+        t["num_attention_heads"], t["num_key_value_heads"], t["head_dim"], SEQ_LEN + MAX_NEW)
+    assert plan.attention_impl.endswith("impl")
+    names = [op.name for op in plan.ops if op.layer == 0]
+    assert names[names.index("q_b_proj") + 1] == "my_attention" and "attention" not in names
+
+
+def test_every_missing_or_blocked_op_says_why(raw, plan):
+    for p in (plan, b41.build_v41_graph(raw, seq_len=SEQ_LEN, max_new=MAX_NEW, include_mtp=True)):
+        assert p.missing, "the SM90 runtime lacks the router top-k and combine tasks; the plan must show it"
+        for op in p.missing + p.blocked:
+            assert op.blockers and all(isinstance(why, str) and why for why in op.blockers)
+        for op in p.ops:
+            assert (op.kernel is None) == (op.task is None)
+            assert op.kernel is None or op.kernel == op.task.register_name
+
+
+def test_batch_beyond_a_task_limit_is_blocked_not_hidden(raw):
+    plan = b41.build_v41_graph(raw, batch=2, seq_len=SEQ_LEN, max_new=MAX_NEW)
+    limited = [op for op in plan.ops if op.task and op.task.max_batch is not None and op.task.max_batch < 2]
+    assert limited and all(any("asserts batch" in why for why in op.blockers) for op in limited)
+
+
+def test_bad_arguments_are_refused(raw):
+    with pytest.raises(ValueError, match="dtype"):
+        b41.build_v41_graph(raw, seq_len=SEQ_LEN, max_new=MAX_NEW, dtype="fp8")
+    with pytest.raises(ValueError):
+        b41.build_v41_graph(raw, seq_len=0, max_new=MAX_NEW)
+    with pytest.raises(ValueError, match="max_position_embeddings"):
+        b41.build_v41_graph(raw, seq_len=raw["text_config"]["max_position_embeddings"], max_new=1)
+
+
+def test_cli_prints_the_plan(capsys, plan):
+    assert b41.main(["--config", str(CONFIG), "--seq-len", str(SEQ_LEN), "--max-new", str(MAX_NEW),
+                     "--print-plan"]) == 0
+    out = capsys.readouterr().out
+    assert f"ops: {len(plan.ops)}" in out and "missing SM90 tasks" in out and "DOES NOT FIT" in out
+    for name in plan.kernels:
+        assert name in out
+    assert b41.main(["--config", str(CONFIG), "--seq-len", str(SEQ_LEN), "--max-new", str(MAX_NEW), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["kernels"] == plan.kernels
