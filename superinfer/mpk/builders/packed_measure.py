@@ -13,7 +13,8 @@ does in serving: one spawned process per rank, each mapping and loading only its
 host bytes for the load (same clear_refs reset), and rank 0's logits give the stream.
 
 `--release-bytes` writes header-only release-width checkpoints (40 layers, 384 experts; every large tensor a file hole,
-no payload read) packed and widened, maps the default plan, and prints the bytes each of N pipeline shards holds. The
+no payload read) packed and widened, maps the default plan, and prints the bytes each of N pipeline shards holds and
+its HBM bound (weights + its layers' share of the KV cache + the largest op's activations). The
 compressor and indexer weights, whose release dtype `docs/checkpoint-v41.md` does not list, are counted at BF16.
 """
 
@@ -125,9 +126,17 @@ def release_bytes(ranks: int) -> dict[str, Any]:
             whole = weights.map_parameters(index, plan, packed_weights=True)
             shards = shard_plan(plan, ranks)
             per = [weights.map_parameters(index, s.plan, packed_weights=True).resident_bytes() for s in shards]
+            # HBM bound per rank: its weights at stored width, its layers' share of the plan's KV cache (dense
+            # full-context BF16 K and V, above the SWA and compressed caches the sparse plan keeps), and the plan's
+            # largest op inputs + outputs. Mirage's own workspace is not counted.
+            layers = cfg["text_config"]["num_hidden_layers"]
+            hbm = [w + plan.kv_cache_bytes * len(s.layers) // layers + plan.peak_activation_bytes
+                   for w, s in zip(per, shards, strict=True)]
             out[quant] = {"total_bytes": whole.resident_bytes(), "per_shard_bytes": per, "max_shard_bytes": max(per),
+                          "per_rank_hbm_bytes": hbm, "max_rank_hbm_bytes": max(hbm),
                           "packed_tensors": len(whole.packed),
                           "shard_layers": [[s.layers[0], s.layers[-1]] if s.layers else [] for s in shards]}
+            out["kv_cache_bytes"], out["peak_activation_bytes"] = plan.kv_cache_bytes, plan.peak_activation_bytes
             out["plan_param_bytes_bf16"] = plan.param_bytes
     return out
 
