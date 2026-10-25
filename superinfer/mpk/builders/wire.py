@@ -475,6 +475,7 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
                            weights=map_parameters(index, head))
     report = load_checkpoint(root, runtime.load_weight)
     print(f"SMOKE head plan: {len(head.ops)} ops, loaded {report.tensors} tensors")
+    print(f"SMOKE runtime {runtime.metrics()['runtime']}")
     # The synthetic writer stores zeros for tensors over 1 MB (embed, head): seed them so the argmax means something.
     g = torch.Generator(device=runtime.device).manual_seed(0)
     for name in ("embed.weight", "head.weight", "norm.weight"):
@@ -506,7 +507,7 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
         return want, margins
 
     # The second prompt differs, so it cannot be served from the first launch: it re-initialises and relaunches.
-    ok = True
+    ok = runtime.metrics()["runtime"] == "mirage"
     for ids in (prompt, [*prompt[:-1], (prompt[-1] + 1) % vocab]):
         got = run(ids)
         want, margins = expected(ids)
