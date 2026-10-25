@@ -54,7 +54,7 @@
   `third_party/mirage_mpk/` and `superinfer/engine/_mirage.py`, which main does not have. Requests for files this lead
   does not own:
   - CR-V41LEAD-1, `docs/reports/mpk-vendor.md:35,71,133,149,220`: `scripts/check_vocabulary.py --known
-    docs/reports/fact-lint.md` reports 5 new violations (model-family +1, stub +4) once the file is on the branch, so
+    docs/reports/fact-lint.md` reports 5 new violations (1 under the model-family rule, 4 under the rule for the S-word) once the file is on the branch, so
     `scripts/gate.sh` stops at its vocabulary step on v41-mpk. Fix by rewording those lines, or by regenerating the
     known block in `docs/reports/fact-lint.md` at the platform merge. No rule should change.
   - CR-V41LEAD-2, `tests/server/kernels/test_mpk.py:697`: the skip reason reads "requires opt-in SM90 GPU, Qwen3
