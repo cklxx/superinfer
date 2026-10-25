@@ -1,5 +1,5 @@
 # MORNING — MPK V4.1 at `main` f806608, 2026-10-26 05:04 CST. Run every command at the repo root with `.venv`.
-G1 coverage: `.venv/bin/python -m superinfer.mpk.adapters.mirage.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json` -> `ops 901, wired 805, plan_gaps {}`, 96 ops named in `UNWIRED_GLUE` (swa_kv_store 40, kv_gather 40, index_q_prep 8, kv_compress 4, index_k_store 4). PASS by the threshold; PASS is not "runs".
+G1 coverage: `.venv/bin/python -m superinfer.mpk.adapters.mirage.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json` -> `ops 901, wired 901, unwired {}, plan_gaps {}, refused null` (lead3 `9fda3a4`, glue6-fe). `resolve` accepts the full plan; registering it does not (see the blocker line). PASS is not "runs".
 G2 launch path: `grep -c NotImplementedError superinfer/mpk/builders/bind.py` -> `0`.
 G3 wall: `grep -rn mirage superinfer/ --include=*.py | grep -vc adapters/mirage/` -> `0` outside the adapter.
 G4 two real adapters: `grep -rni fake superinfer/ --include=*.py | wc -l` -> `0`; `.venv/bin/python -m pytest -q -m portable` -> `36 passed, 112 deselected`.
@@ -9,5 +9,5 @@ G6b suite: `bash scripts/gate.sh` -> exit `0` three runs in a row, `101 passed, 
 G7 device smoke: BLOCKED, needs a card. On the node: `bash scripts/run-v41-mpk.sh --smoke` -> `SMOKE runtime mirage` + `SMOKE PASS` + `SMOKE launches 2`.
 G8 measured run: BLOCKED, needs 8 cards.
 Node first step: `bash scripts/node-preflight.sh $M` -> `NODE-PREFLIGHT: PASS`, 6 OK lines; watch `native import`.
-The only code blocker left for 8xH200: the 96 front-end glue ops (`swa_kv_store`, `kv_gather`, `kv_compress`, `index_k_store`, `index_q_prep`) have no SM90 kernel. `resolve` now refuses at `swa_kv_store#5` for that reason, not for a plan gap.
-Buy one H200 for the smoke, not eight. 8xH200 stays NO-GO until those 96 ops have kernels.
+8xH200 code blockers, in the order a full run hits them: (1) registering the full plan stops at layer 0's `q_b_proj`, "no linear task count divides 32768 output columns" (`superinfer/mpk/adapters/mirage/wire.py:237`; `index_weights_proj`'s 32 columns too), then the front-end cos/sin tables nothing fills (`wire.py:531`), then the split counts zero rows of an unfilled window/top-k as valid (docs/glue6-fe-summary.md items 1-4); (2) the FP8/FP4 checkpoint against BF16-only tasks, `superinfer/mpk/builders/weights.py:283`; (3) one device only, `superinfer/server/launch.py:161`; (4) a 1103.05 GB BF16 plan against 0.85 × 141 GB, `superinfer/mpk/adapters/mirage/bind.py:47`; (5) hyper-connections, Engram and candidate blocks are not emitted, `superinfer/mpk/builders/deepseek_v4_1.py:262-280`.
+Buy one H200 for the smoke, not eight. 8xH200 stays NO-GO until all five are gone. The 5 front-end kernels (glue6-fe) pass 52 tests on an SM89 card and compile for sm_90a; none has run on an H200.

@@ -52,6 +52,33 @@ Workers seen this cycle:
 - MPKPORT (lead's, CR-MPKRT-2): in progress.
 - ckl (RTX 4070 Ti SUPER): `RESULT: FAIL cython`, a link error. Classified as an environment mismatch, per the owner.
 
+## Update ~06:00 (lead3 9fda3a4, after glue6-fe aea5046..f43ed85; measured by the lead)
+
+- **Coverage:** 901 ops, 901 wired, unwired {}, `plan_gaps` {}, `refused` null. `UNWIRED_GLUE` is empty.
+  - The 5 front-end kinds have SM90 SIMT tasks, TaskType 171-175, registered by patch 0002.
+  - Each kind has all four parts: TaskType, patch branch, layer method and header include. Each has a registrar.
+- **Native core.** A fresh build (`BUILD_ROOT=/tmp/rv-fe-build`, CUDA 12.8) applied 0001 and 0002 and exited 0.
+- **Compile-only.** `wire --compile-only /tmp/syn4 --glue --target-cc 90` gives COMPILE-ONLY PASS in 24.7 s, with the 11 V4.1 glue impls in `test_rank0.cu`.
+- **Device, on SM89 (RTX 4070 Ti SUPER, not an H200).** `test_glue6_fe_device.py` and `test_glue6_device.py`: 52 passed.
+  - The gather is bit-exact.
+  - FP8 codes may differ by at most 1, on at most 1/256 of entries.
+  - kv_c is within rtol 8e-3, and exactly equal on more than 99% of entries.
+- **CPU checks:**
+  - `pytest -q tests`: 109 passed, 73 skipped, 0 failed; portable 36; `test_port` 5; fake grep 0.
+  - `--dry-run`: exit 0, 5 STEP PASS, 2895 lines.
+  - CPU `/generate`: 200 twice with `[20708,...]`; blackbox 14/0.
+- **Tests.** `test_wire.py` changed refusal tests into "the full plan resolves, and a bad kernel is refused in one line", plus per-kind registrar tests. The removed asserts expected kinds that are now wired.
+- **Not runs.** `resolve` accepting the plan is not registration:
+  - `wire.py:237`: no linear task count divides q_b_proj's 32768 columns, or index_weights_proj's 32.
+  - `wire.py:531`: cos/sin are unfilled.
+  - The split counts zero rows as valid.
+  - A possible join+fork task-graph refusal.
+  - Source: `docs/glue6-fe-summary.md` items 1-4.
+- **Found by the lead.** After `scripts/build-mirage-native.sh` installs the gitignored `runtime/deps/`, two checks fail on 225 matches in cutlass test files:
+  - `tests/mpk/test_cpu_runtime.py:76-80` fails with 1 failed / 108 passed;
+  - the G4 grep finds 225 lines.
+  - With `deps/` moved aside, both are clean (109/0, grep 0). Both scan the untracked `deps/`. On the node, gate and G4 run after the build, so they will fail unless the scans skip `deps/`.
+
 ## Update ~05:00 (lead3 68de3f6, after glue6-kv 4a4992d and 68de3f6; measured by the lead)
 
 - The plan now models the KV and indexer front end:

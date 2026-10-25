@@ -19,11 +19,11 @@ lead3 has `mpk-wire`, `mpk-bind-2` and `mpk-logcmp-2` merged: 85 passed, 21 skip
 | # | Blocker | file:line (lead3) | Blocks |
 |---|---|---|---|
 | 1 | ~~no PersistentKernel wiring~~: replaced by `wire.wire_plan` with a 12-entry `REGISTRARS` table; `NotImplementedError` now occurs 0 times in `bind.py` | `superinfer/mpk/adapters/mirage/wire.py:409` | resolved for 12 kernel names |
-| 2 | (lead3 `68de3f6`) 5 KV/indexer front-end glue kinds have no SM90 task: 96 of 901 ops (swa_kv_store 40, kv_gather 40, kv_compress 4, index_k_store 4, index_q_prep 8); `plan_gaps` is empty; `resolve` refuses at `swa_kv_store#5` with the reason | `superinfer/mpk/adapters/mirage/wire.py:63-80` (`UNWIRED_GLUE`) | every full plan: C, D |
-| 3 | the real checkpoint is FP8 (32×32 UE8M0 blocks) with FP4 experts; every plan task is BF16, so `map_parameters` refuses in 1 line with exit 1 | `superinfer/mpk/builders/weights.py:269` | C, D |
+| 2 | (lead3 `9fda3a4`) `resolve` accepts all 901 ops (the 5 front-end kinds have SM90 tasks, patch 0002), but registering the plan stops at layer 0's `q_b_proj`: no linear task count divides 32768 columns; then cos/sin tables no path fills; then the split weights zero rows of an unfilled window/top-k | `superinfer/mpk/adapters/mirage/wire.py:237`, `:531`; `docs/glue6-fe-summary.md` items 1-4 | every full plan: C, D |
+| 3 | the real checkpoint is FP8 (32×32 UE8M0 blocks) with FP4 experts; every plan task is BF16, so `map_parameters` refuses in 1 line with exit 1 | `superinfer/mpk/builders/weights.py:283` | C, D |
 | 4 | `--engine mpk` drives one device | `superinfer/server/launch.py:161` | C, D |
-| 5 | the BF16 plan is 1102.93 GB against 0.85 × 141 = 119.85 GB; split 8 ways it is still 137.87 GB per card | `superinfer/mpk/builders/bind.py:169` | C, D |
-| 6 | the plan does not compute V4.1: hyper-connections (`hc_mult` 4, the plan keeps 1 stream), Engram lookups, cross-layer KV sharing (`kv_source_layer_ids`), the candidate-block restriction and MTP are not emitted. So "first token id matches the offline path" (GOAL T7) cannot hold even with blockers 2–5 gone | `superinfer/mpk/builders/deepseek_v4_1.py:245-261` (`_UNMODELED`, `_UNMODELED_SPARSE`) | the T7 pass rule |
+| 5 | the BF16 plan is 1103.05 GB (901-op plan) against 0.85 × 141 = 119.85 GB; split 8 ways it is still 137.87 GB per card | `superinfer/mpk/adapters/mirage/bind.py:47` | C, D |
+| 6 | the plan does not compute V4.1: hyper-connections (`hc_mult` 4, the plan keeps 1 stream), Engram lookups, cross-layer KV sharing (`kv_source_layer_ids`), the candidate-block restriction and MTP are not emitted. So "first token id matches the offline path" (GOAL T7) cannot hold even with blockers 2–5 gone | `superinfer/mpk/builders/deepseek_v4_1.py:262-280` (`_UNMODELED`, `_UNMODELED_SPARSE`) | the T7 pass rule |
 
 B runs with blocker 1 gone, and lead3 has that. C and D need blockers 2–6 gone; none of those is a GPU task.
 
@@ -174,8 +174,8 @@ lab/compare.py --rows deepinfer,mpk,ref lab/runs/deepinfer-<tag> lab/runs/mpk-<t
   - it costs ≈ 2 GPU-min for B plus 15–20 min of one-card setup;
   - it is the only device step that can move anything forward today: native core build, nvcc of the megakernel, and
     5 kernel names launched against a reference.
-- R2, the 8×H200 full run, is not approved. Five blockers stand between B and any MPK serving number: 96 of 901 ops
-  (5 KV/indexer front-end glue kinds) have no SM90 task (`wire.py:63-80`, `UNWIRED_GLUE`; status at lead3 `68de3f6`), plus `weights.py:269`, `launch.py:161` and `bind.py:168`. With them in
+- R2, the 8×H200 full run, is not approved. Five blockers stand between B and any MPK serving number: the full plan does not register
+  (`wire.py:237` linear grid for 32768 columns, `wire.py:531` cos/sin; status at lead3 `9fda3a4`), plus `weights.py:283`, `launch.py:161`, `adapters/mirage/bind.py:47` and `deepseek_v4_1.py:262-280`. With them in
   place, R2 would buy refusal lines, not numbers.
 
-RENTAL: GO for the smoke — R1 1xH200, cap 5 min (≈2 GPU-min), lead3@68de3f6 or later, `bash scripts/run-v41-mpk.sh --smoke`; R2 8xH200 NO-GO — wire.resolve refuses the full plan at swa_kv_store#5 (96 of 901 ops in 5 front-end glue kinds have no SM90 task, wire.py:63-80 UNWIRED_GLUE), then weights.py:269, launch.py:161, bind.py:169
+RENTAL: GO for the smoke — R1 1xH200, cap 5 min (≈2 GPU-min), lead3@9fda3a4 or later, `bash scripts/run-v41-mpk.sh --smoke`; R2 8xH200 NO-GO — wire.resolve accepts 901/901 but registration stops at q_b_proj (wire.py:237, 32768 columns), then cos/sin (wire.py:531), then weights.py:283, launch.py:161, adapters/mirage/bind.py:47 (1103.05 GB), deepseek_v4_1.py:262-280

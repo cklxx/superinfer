@@ -25,6 +25,10 @@ persistent_kernel.py unless named:
   window and sink run only at cc 100 (persistent_kernel.py:1426) and V4.1 needs the sink; its kernel static_asserts
   PAGE_SIZE % 64 == 0 (multitoken_paged_attention_hopper.cuh:80, :276), so a page-size-1 table cannot gather the
   top-k rows; and it rotates Q/K forward only (:532, :552), with no conjugate rotation of the output.
+* The V4.1 KV front end (glue6-fe, docs/glue6-fe-summary.md) runs SIMT tasks in tasks/hopper/v41_*.cuh on the shared
+  helpers of v41_kv_common_hopper.cuh, registered natively by
+  scripts/mirage-native-patches/0002-v41-sm90-front-end-tasks.patch (TaskType 171-175). They were checked against
+  DeepInfer's unfused references on an SM89 card (tests/mpk/test_glue6_fe_device.py), not on an H200.
 `--compile-only` (no GPU, sm_90a, 2026-10-26) showed the native codegen emitting `argmax_partial_sm100_kernel` in an
 SM90 build (test_rank0.cu line 199). `moe_mul_sum_add_sm100` has not been through codegen: the head-only subplan
 does not contain it.
@@ -56,36 +60,23 @@ GLUE_KERNELS: dict[str, str] = {
     "attend_merge": "v41_sparse_mla_merge_sm90",  # hopper/v41_sparse_mla_hopper.cuh:140
     "index_logits": "v41_index_logits_sm90",  # hopper/v41_index_hopper.cuh:45
     "index_topk": "v41_index_topk_sm90",  # hopper/v41_index_hopper.cuh:106
+    "swa_kv_store": "v41_swa_kv_store_sm90",  # hopper/v41_swa_kv_store_hopper.cuh:36
+    "kv_gather": "v41_kv_gather_sm90",  # hopper/v41_kv_gather_hopper.cuh:40
+    "index_q_prep": "v41_index_q_prep_sm90",  # hopper/v41_index_q_prep_hopper.cuh:33
+    "index_k_store": "v41_index_k_store_sm90",  # hopper/v41_index_k_store_hopper.cuh:35
+    "kv_compress": "v41_kv_compress_sm90",  # hopper/v41_kv_compress_hopper.cuh:43
 }
 
-# Glue ops with kernel=None and no SM90 task, with why: the KV and indexer front end glue6-kv planned (the window
-# store, the compressor, the index-K store, the index-query prep, the row gather). The plan has no dataflow gap
-# (`plan_gaps` is empty); these kinds are what keeps the full plan from wiring.
-UNWIRED_GLUE: dict[str, str] = {
-    "swa_kv_store": "no SM90 task does RMSNorm (kv_norm) + RoPE on the last qk_rope_head_dim lanes + E4M3 cast with "
-                    "a UE8M0 scale per 32 lanes + store into the sliding-window ring "
-                    "(deepinfer/model_executor/models/v4_modules/attn.py:424 _prepare_swa_kv, :455)",
-    "kv_compress": "no SM90 task does the compressor: C2 softmax-gated pooling of Gate|A over the state cache, "
-                   "RMSNorm (compressor.norm), RoPE + E4M3/UE8M0-32 store into the compressed cache "
-                   "(deepinfer/model_executor/models/v4_modules/compress.py:82 forward_pre_norm, :131 "
-                   "forward_store_kv_cache; layers/tilelang_ops/compress.py:74)",
-    "index_k_store": "no SM90 task does RMSNorm (indexer.k_norm) + RoPE + E4M3 cast with an fp32 per-token scale "
-                     "+ store into the index-K cache "
-                     "(deepinfer/model_executor/models/v4_modules/index_attn.py:221 store_index_kv)",
-    "index_q_prep": "no SM90 task does the index-query RoPE + E4M3 cast with an fp32 per-head scale folded into "
-                    "the head weights (deepinfer/model_executor/models/v4_modules/index_attn.py:252 _quantize_q, "
-                    ":56 non_mx_index_query)",
-    "kv_gather": "no SM90 task gathers the window records and the top-k compressed records, dequantized, into "
-                 "the split's rows; DeepInfer reads them inside decode_mla_mqa_sparse "
-                 "(deepinfer/model_executor/models/v4_modules/attn.py:663 key_cache / key_cache_extra)",
-}
+# Glue ops with kernel=None and no SM90 task, with why. Empty since glue6-fe: the five front-end kinds glue6-kv
+# planned (window store, row gather, index-query prep, index-K store, compressor) have tasks, and `plan_gaps` is empty.
+UNWIRED_GLUE: dict[str, str] = {}
 
 # V4.1 constants the wiring needs that the plan does not carry as dimensions.
 V41_ROPE_INTERLEAVED = True  # superinfer/kernels/fused/rope_cast.py: the SM90 inverse RoPE is interleaved
 
 # Plan weights whose rows are [gate | up] and feed a silu_mul: interleaved per silu task, as Qwen3Builder does.
 _GATE_UP = {"mlp.w13", "shared_experts.w13"}
-_PK_DTYPES = {"bf16": "bfloat16", "fp32": "float32", "int32": "int32", "int64": "int64"}
+_PK_DTYPES = {"bf16": "bfloat16", "fp32": "float32", "int32": "int32", "int64": "int64", "uint8": "uint8"}
 
 
 class WiringError(RuntimeError):
@@ -196,8 +187,17 @@ def _check_index_logits(plan: Any, op: Any) -> str | None:
     return "; ".join(f"the plan op has no input {k}: {_NO_PRODUCER[('index_logits', k)]}" for k in missing) or None
 
 
+def _check_eps(plan: Any, op: Any) -> str | None:
+    if "rms_norm_eps" not in plan.derived:
+        return "plan.derived has no rms_norm_eps; the task's RMSNorm reads it"
+    return None
+
+
 _PLAN_CHECKS: dict[str, Callable[[Any, Any], str | None]] = {
     "v41_router_topk_sm90": _check_router,
+    "v41_swa_kv_store_sm90": _check_eps,
+    "v41_index_k_store_sm90": _check_eps,
+    "v41_kv_compress_sm90": _check_eps,
     "v41_sparse_mla_merge_sm90": _check_merge,
     "v41_index_logits_sm90": _check_index_logits,
 }
@@ -376,6 +376,66 @@ def _index_topk(w: _Wiring, op: Any) -> None:
                               num_valid=w.side_values.get(("index_valid", op.layer), op.inputs["candidates"][1]))
 
 
+def _rope_args(w: _Wiring) -> dict[str, Any]:
+    return {"rotary_dim": w.plan.derived["qk_rope_head_dim"][0], "interleaved": V41_ROPE_INTERLEAVED}
+
+
+def _eps(w: _Wiring, op: Any) -> float:
+    why = _check_eps(w.plan, op)
+    if why:
+        raise WiringError(f"MPK wiring: {_label(op)}: {why}")
+    return w.plan.derived["rms_norm_eps"][0]
+
+
+def _swa_kv_store(w: _Wiring, op: Any) -> None:
+    w.pk.v41_swa_kv_store_layer(input=w.input(op, "q_a_kv"), weight=w.weight(op, "kv_norm.weight"),
+                                cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
+                                output=w.output(op, "swa_cache", dtype="uint8"), grid_dim=(1, 1, 1), block_dim=BLOCK,
+                                head_dim=w.plan.derived["head_dim"][0], kv_offset=w.q_lora_rank, eps=_eps(w, op),
+                                **_rope_args(w))
+
+
+def _kv_gather(w: _Wiring, op: Any) -> None:
+    sparse = "kv_cache_c" in op.inputs
+    rows = w.output(op, "rows")
+    w.pk.v41_kv_gather_layer(swa=w.input(op, "swa_cache"), topk=w.input(op, "out") if sparse else None,
+                             cache_c=w.input(op, "kv_cache_c") if sparse else None, output=rows, grid_dim=(1, 1, 1),
+                             block_dim=BLOCK, head_dim=w.plan.derived["head_dim"][0],
+                             window_rows=op.outputs["rows"][1] - (op.inputs["out"][1] if sparse else 0))
+
+
+def _index_q_prep(w: _Wiring, op: Any) -> None:
+    rope = _rope_args(w)
+    w.pk.v41_index_q_prep_layer(input=(w.input(op, "index_q_bf16"), w.input(op, "index_w_bf16")),
+                                cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
+                                output=(w.output(op, "q", dtype="uint8"), w.output(op, "weights", dtype="fp32")),
+                                grid_dim=(1, 1, 1), block_dim=BLOCK, head_dim=op.outputs["q"][2], **rope)
+
+
+def _index_k_store(w: _Wiring, op: Any) -> None:
+    w.pk.v41_index_k_store_layer(input=w.input(op, "index_k_proj"), weight=w.weight(op, "indexer.k_norm.weight"),
+                                 cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
+                                 output=(w.output(op, "k", dtype="uint8"), w.output(op, "k_scale", dtype="fp32")),
+                                 grid_dim=(1, 1, 1), block_dim=BLOCK, ratio=_compress_ratio(w, op), eps=_eps(w, op),
+                                 **_rope_args(w))
+
+
+def _kv_compress(w: _Wiring, op: Any) -> None:
+    ratio, hd = _compress_ratio(w, op), w.plan.derived["head_dim"][0]
+    state = w.output(op, "kv_state", dtype="fp32", dims=(ratio, 2 * hd)) if ratio > 1 else None
+    w.pk.v41_kv_compress_layer(input=w.input(op, "kv_proj"), weight=w.weight(op, "compressor.norm.weight"),
+                               cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
+                               output=(w.output(op, "kv_cache_c", dtype="uint8"), w.output(op, "kv_c")), state=state,
+                               grid_dim=(1, 1, 1), block_dim=BLOCK, ratio=ratio, eps=_eps(w, op), **_rope_args(w))
+
+
+def _compress_ratio(w: _Wiring, op: Any) -> int:
+    """The layer's compress ratio, as its compressor projection's width says: [Gate | A] (2 head_dim) is C2, A
+    alone (head_dim) is C1 (mla_attn.py:86-94)."""
+    compress = next(o for o in w.plan.ops if o.name == "kv_compress" and o.layer == op.layer)
+    return compress.inputs["kv_proj"][1] // w.plan.derived["head_dim"][0]
+
+
 def _argmax_partial(w: _Wiring, op: Any) -> None:
     value = w.output(op, "partial_value")
     index = w.output(op, "partial_index", integer=True)
@@ -405,6 +465,11 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "v41_sparse_mla_merge_sm90": _attend_merge,
     "v41_index_logits_sm90": _index_logits,
     "v41_index_topk_sm90": _index_topk,
+    "v41_swa_kv_store_sm90": _swa_kv_store,
+    "v41_kv_gather_sm90": _kv_gather,
+    "v41_index_q_prep_sm90": _index_q_prep,
+    "v41_index_k_store_sm90": _index_k_store,
+    "v41_kv_compress_sm90": _kv_compress,
     "argmax_partial_sm100": _argmax_partial,
     "argmax_reduce": _argmax_reduce,
 }
@@ -696,13 +761,18 @@ class _Compiled(Exception):
 
 def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[str]:
     """Register one task of each V4.1 glue kind at the config's shapes on CPU tensors, chained the way a layer chains
-    them: index logits -> top-k, split -> merge -> inverse RoPE, and the router. The full plan cannot carry them yet
-    (`plan_gaps`), so this is how `--compile-only --glue` puts them through codegen and nvcc."""
+    them: index query prep + index-K store -> index logits -> top-k; window store + C2 compressor + top-k -> row
+    gather -> split -> merge -> inverse RoPE; a C1 compressor, a window-only layer's store and gather, and the
+    router. This is how `--compile-only --glue` puts every glue kind through codegen and nvcc without the full
+    plan's weights."""
     t = cfg.get("text_config", cfg)
     heads, hd, rope = t["num_attention_heads"], t["head_dim"], t["qk_rope_head_dim"]
     experts, topk = t["n_routed_experts"], t["num_experts_per_tok"]
     ih, idim, itopk = t["index_n_heads"], t["index_head_dim"], t["index_topk"]
-    pages, splits, length = 18, 10, pk.max_seq_length
+    ql, window, eps = t["q_lora_rank"], t["sliding_window"], t["rms_norm_eps"]
+    record = hd + hd // 32
+    pages, length = 18, pk.max_seq_length
+    splits = (window + itopk) // 64
 
     def new(name: str, dims: tuple[int, ...], dtype: str = "bf16") -> Any:
         return pk.new_tensor(dims=dims, dtype=getattr(pkm, _PK_DTYPES[dtype]), name=f"glue_{name}",
@@ -717,22 +787,54 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                                      new("mask", (experts + 1,), "int32")),
                              grid_dim=grid, block_dim=BLOCK, routed_scaling_factor=t["routed_scaling_factor"])
     logits = new("index_logits", (1, pages * PAGE_SIZE))
-    pk.v41_index_logits_layer(input=attach("index_q", (1, ih, idim), torch.uint8),
-                              weights=attach("index_w", (1, ih), torch.float32),
-                              k=attach("index_k", (pages, PAGE_SIZE, idim), torch.uint8),
-                              k_scale=attach("index_k_scale", (pages, PAGE_SIZE), torch.float32), output=logits,
+    cos, sin = attach("cos", (length, rope // 2), torch.float32), attach("sin", (length, rope // 2), torch.float32)
+    index_q, index_w = new("index_q", (1, ih, idim), "uint8"), new("index_w", (1, ih), "fp32")
+    pk.v41_index_q_prep_layer(input=(new("index_q_bf16", (1, ih * idim)), new("index_w_bf16", (1, ih))), cos=cos,
+                              sin=sin, output=(index_q, index_w), grid_dim=grid, block_dim=BLOCK, head_dim=idim,
+                              rotary_dim=rope, interleaved=V41_ROPE_INTERLEAVED)
+    index_k, index_k_scale = new("index_k", (pages, PAGE_SIZE, idim), "uint8"), new("index_k_scale", (pages, PAGE_SIZE),
+                                                                                     "fp32")
+    pk.v41_index_k_store_layer(input=new("index_k_proj", (1, idim)),
+                               weight=attach("index_k_norm", (idim,), torch.bfloat16), cos=cos, sin=sin,
+                               output=(index_k, index_k_scale), grid_dim=grid, block_dim=BLOCK, rotary_dim=rope,
+                               ratio=2, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
+    pk.v41_index_logits_layer(input=index_q, weights=index_w, k=index_k, k_scale=index_k_scale, output=logits,
                               grid_dim=(pages, 1, 1), block_dim=BLOCK)
-    pk.v41_index_topk_layer(input=logits, output=new("index_topk", (1, itopk), "int32"), grid_dim=grid,
-                            block_dim=BLOCK, num_valid=pages * PAGE_SIZE)
+    topk_out = new("index_topk", (1, itopk), "int32")
+    pk.v41_index_topk_layer(input=logits, output=topk_out, grid_dim=grid, block_dim=BLOCK,
+                            num_valid=pages * PAGE_SIZE)
+    swa = new("swa_cache", (1, window, record), "uint8")
+    pk.v41_swa_kv_store_layer(input=new("q_a_kv", (1, ql + hd)), weight=attach("kv_norm", (hd,), torch.bfloat16),
+                              cos=cos, sin=sin, output=swa, grid_dim=grid, block_dim=BLOCK, head_dim=hd,
+                              rotary_dim=rope, kv_offset=ql, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
+    rows = new("rows", (1, window + itopk, hd))
+    cache_c = new("kv_cache_c", (pages, PAGE_SIZE, record), "uint8")
+    pk.v41_kv_compress_layer(input=new("kv_proj", (1, 2 * hd)), weight=attach("compressor_norm", (hd,), torch.bfloat16),
+                             cos=cos, sin=sin, output=(cache_c, new("kv_c", (1, hd))),
+                             state=new("kv_state", (2, 2 * hd), "fp32"), grid_dim=grid, block_dim=BLOCK,
+                             rotary_dim=rope, ratio=2, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
+    pk.v41_kv_compress_layer(input=new("kv_proj_c1", (1, hd)),
+                             weight=attach("compressor_norm_c1", (hd,), torch.bfloat16), cos=cos, sin=sin,
+                             output=(new("kv_cache_c1", (pages, PAGE_SIZE, record), "uint8"), new("kv_c1", (1, hd))),
+                             state=None, grid_dim=grid, block_dim=BLOCK, rotary_dim=rope, ratio=1, eps=eps,
+                             interleaved=V41_ROPE_INTERLEAVED)
+    pk.v41_kv_gather_layer(swa=swa, topk=topk_out, cache_c=cache_c, output=rows, grid_dim=grid, block_dim=BLOCK,
+                           head_dim=hd, window_rows=window)
+    # a window-only layer: its own ring (a ring feeding two gathers would fork a join producer, which the task
+    # graph refuses; the plan's ring has one reader, its layer's gather)
+    swa_w = new("swa_cache_w", (1, window, record), "uint8")
+    pk.v41_swa_kv_store_layer(input=new("q_a_kv_w", (1, ql + hd)), weight=attach("kv_norm_w", (hd,), torch.bfloat16),
+                              cos=cos, sin=sin, output=swa_w, grid_dim=grid, block_dim=BLOCK, head_dim=hd,
+                              rotary_dim=rope, kv_offset=ql, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
+    pk.v41_kv_gather_layer(swa=swa_w, topk=None, cache_c=None, output=new("window_rows", (1, window, hd)),
+                           grid_dim=grid, block_dim=BLOCK, head_dim=hd, window_rows=window)
     partial, lse = new("partial", (1, splits, heads, hd), "fp32"), new("lse", (1, splits, heads), "fp32")
-    pk.v41_sparse_mla_split_layer(input=new("q", (1, heads, hd)), rows=new("rows", (1, splits * 64, hd)),
-                                  output=(partial, lse), grid_dim=(splits, 1, 1), block_dim=BLOCK,
-                                  softmax_scale=hd ** -0.5)
+    pk.v41_sparse_mla_split_layer(input=new("q", (1, heads, hd)), rows=rows, output=(partial, lse),
+                                  grid_dim=(splits, 1, 1), block_dim=BLOCK, softmax_scale=hd ** -0.5)
     attn = new("attn_out", (1, heads * hd))
     pk.v41_sparse_mla_merge_layer(input=(partial, lse), sink=attach("sink", (heads,), torch.float32), output=attn,
                                   grid_dim=(heads // 8, 1, 1), block_dim=BLOCK)
-    pk.v41_inverse_rope_layer(input=attn, cos=attach("cos", (length, rope // 2), torch.float32),
-                              sin=attach("sin", (length, rope // 2), torch.float32),
+    pk.v41_inverse_rope_layer(input=attn, cos=cos, sin=sin,
                               output=new("attn_out_rope", (1, heads * hd)), grid_dim=(heads // 8, 1, 1),
                               block_dim=BLOCK, head_dim=hd, rotary_dim=rope, interleaved=V41_ROPE_INTERLEAVED)
     return sorted(set(GLUE_KERNELS.values()) - {"moe_mul_sum_add_sm100"})
@@ -819,7 +921,7 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     if glue:
         code = cu.read_text()
         for stem in ("router_topk", "index_logits", "index_topk", "sparse_mla_split", "sparse_mla_merge",
-                     "inverse_rope"):
+                     "inverse_rope", "swa_kv_store", "kv_gather", "index_q_prep", "index_k_store", "kv_compress"):
             print(f"COMPILE-ONLY {cu.name}: kernel::v41_{stem}_hopper_impl at line "
                   f"{code[:code.index(f'kernel::v41_{stem}_hopper_impl')].count(chr(10)) + 1}")
     print("COMPILE-ONLY PASS" if sos else "COMPILE-ONLY FAIL: no .so")

@@ -1,0 +1,315 @@
+diff --git i/include/mirage/kernel/task_register.h w/include/mirage/kernel/task_register.h
+index 68be7a1..8fd8205 100644
+--- i/include/mirage/kernel/task_register.h
++++ w/include/mirage/kernel/task_register.h
+@@ -225,6 +225,16 @@ public:
+       std::vector<int> const &params);
+   int register_v41_index_topk_sm90_task(threadblock::Graph const &bgraph,
+       std::vector<int> const &params);
++  int register_v41_swa_kv_store_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_kv_gather_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_index_q_prep_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_index_k_store_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_kv_compress_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
+   // the static megakernel task types (include/mirage/static_megakernel/); run
+   // only in the generated static layer
+   int register_gemm_tile_sm100_task(threadblock::Graph const &bgraph,
+diff --git i/include/mirage/persistent_kernel/runtime_header.h w/include/mirage/persistent_kernel/runtime_header.h
+index d002276..bfd603f 100644
+--- i/include/mirage/persistent_kernel/runtime_header.h
++++ w/include/mirage/persistent_kernel/runtime_header.h
+@@ -132,6 +132,11 @@ enum TaskType {
+   TASK_V41_SPARSE_MLA_MERGE_SM90 = 168,
+   TASK_V41_INDEX_LOGITS_SM90 = 169,
+   TASK_V41_INDEX_TOPK_SM90 = 170,
++  TASK_V41_SWA_KV_STORE_SM90 = 171,
++  TASK_V41_KV_GATHER_SM90 = 172,
++  TASK_V41_INDEX_Q_PREP_SM90 = 173,
++  TASK_V41_INDEX_K_STORE_SM90 = 174,
++  TASK_V41_KV_COMPRESS_SM90 = 175,
+   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
+   // SM100 Tasks
+   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task
+diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
+index 09218de..52904e0 100644
+--- i/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -855,6 +855,26 @@ void Graph::register_task_for_op(KNOperator const *op,
+     int variant_id =
+         task_register->register_v41_index_topk_sm90_task(customized->bgraph, params);
+     task_config[op] = std::make_tuple(1, 1, TASK_V41_INDEX_TOPK_SM90, variant_id);
++  } else if (name == "v41_swa_kv_store_sm90") {
++    int variant_id =
++        task_register->register_v41_swa_kv_store_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(4, 1, TASK_V41_SWA_KV_STORE_SM90, variant_id);
++  } else if (name == "v41_kv_gather_sm90") {
++    int variant_id =
++        task_register->register_v41_kv_gather_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple((params.size() > 4 && params[4] ? 3 : 1), 1, TASK_V41_KV_GATHER_SM90, variant_id);
++  } else if (name == "v41_index_q_prep_sm90") {
++    int variant_id =
++        task_register->register_v41_index_q_prep_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(4, 2, TASK_V41_INDEX_Q_PREP_SM90, variant_id);
++  } else if (name == "v41_index_k_store_sm90") {
++    int variant_id =
++        task_register->register_v41_index_k_store_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(4, 2, TASK_V41_INDEX_K_STORE_SM90, variant_id);
++  } else if (name == "v41_kv_compress_sm90") {
++    int variant_id =
++        task_register->register_v41_kv_compress_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(4, (params.size() > 1 && params[1] > 1 ? 3 : 2), TASK_V41_KV_COMPRESS_SM90, variant_id);
+   } else if (name == "moe_mul_sum_add_sm100") {
+     int variant_id = task_register->register_moe_mul_sum_add_sm100_task(
+         customized->bgraph, params);
+diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
+index ec903f2..659a601 100644
+--- i/src/kernel/runtime.cc
++++ w/src/kernel/runtime.cc
+@@ -1883,6 +1883,11 @@ TaskGraphResult print_task_graph(
+   task_type_to_name[TASK_V41_SPARSE_MLA_MERGE_SM90] = "TASK_V41_SPARSE_MLA_MERGE_SM90";
+   task_type_to_name[TASK_V41_INDEX_LOGITS_SM90] = "TASK_V41_INDEX_LOGITS_SM90";
+   task_type_to_name[TASK_V41_INDEX_TOPK_SM90] = "TASK_V41_INDEX_TOPK_SM90";
++  task_type_to_name[TASK_V41_SWA_KV_STORE_SM90] = "TASK_V41_SWA_KV_STORE_SM90";
++  task_type_to_name[TASK_V41_KV_GATHER_SM90] = "TASK_V41_KV_GATHER_SM90";
++  task_type_to_name[TASK_V41_INDEX_Q_PREP_SM90] = "TASK_V41_INDEX_Q_PREP_SM90";
++  task_type_to_name[TASK_V41_INDEX_K_STORE_SM90] = "TASK_V41_INDEX_K_STORE_SM90";
++  task_type_to_name[TASK_V41_KV_COMPRESS_SM90] = "TASK_V41_KV_COMPRESS_SM90";
+   // Multi-gpu tasks
+   task_type_to_name[TASK_NVSHMEM_ALLGATHER_STRIDED_PUT] =
+       "TASK_NVSHMEM_ALLGATHER_STRIDED_PUT";
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 6e4a047..27c4ef4 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -5861,5 +5861,226 @@ int TaskRegister::register_v41_index_topk_sm90_task(
+   return register_task_variant(TASK_V41_INDEX_TOPK_SM90, code.to_string());
+ }
+ 
++int TaskRegister::register_v41_swa_kv_store_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [head_dim, rotary_dim, kv_offset, page_size, interleaved, kv_group,
++  // eps bits]. inputs: q_a_kv [rows, STRIDE] bf16, kv_norm [head_dim] bf16,
++  // cos, sin [max_pos, rotary_dim / 2]. output: the sliding-window ring
++  // [1, WINDOW, head_dim + head_dim / 32] uint8. grid (1, 1, 1).
++  assert(params.size() == 7);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 4, 1, input_ops, output_ops);
++  int head_dim = params[0], rotary_dim = params[1], kv_offset = params[2];
++  assert(input_ops[0]->dtensor.num_dims == 2);
++  assert(v41_dim(input_ops[1], 0) == head_dim);
++  assert(v41_dim(input_ops[2], 1) == rotary_dim / 2);
++  assert(input_ops[2]->dtensor.data_type == input_ops[3]->dtensor.data_type);
++  assert(output_ops[0]->dtensor.num_dims == 3);
++  assert(output_ops[0]->dtensor.data_type == type::DT_UINT8);
++  assert(v41_dim(output_ops[0], 2) == head_dim + head_dim / 32);
++  assert(kv_offset + head_dim <= v41_dim(input_ops[0], 1));
++  bool fp32_tables = input_ops[2]->dtensor.data_type == type::DT_FLOAT32;
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_swa_kv_store_hopper_impl<bfloat16, $, $, $, $, $, $, $, "
++         "$>(",
++         fp32_tables ? "float" : "bfloat16",
++         head_dim,
++         rotary_dim,
++         v41_dim(input_ops[0], 1),
++         kv_offset,
++         v41_dim(output_ops[0], 1),
++         params[3],
++         params[4] ? "true" : "false");
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->input_ptrs[2],");
++  code.e("    task_desc->input_ptrs[3],");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    runtime_config.qo_indptr_buffer,");
++  code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[5]);
++  code.e("    runtime_config.paged_kv_last_page_len_buffer[$],", params[5]);
++  code.e("    __int_as_float($));", params[6]); // the exact fp32 bits
++  return register_task_variant(TASK_V41_SWA_KV_STORE_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_kv_gather_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [head_dim, window_rows, page_size, kv_group, has_topk]. inputs:
++  // the window ring [1, WINDOW, RECORD] uint8, then with has_topk the top-k
++  // [1, TOPK] int32 and the compressed records [P, PS, RECORD] uint8. output:
++  // rows [1, window_rows + TOPK, head_dim] bf16. grid (1, 1, 1).
++  assert(params.size() == 5);
++  int head_dim = params[0], window_rows = params[1], has_topk = params[4];
++  int num_inputs = has_topk ? 3 : 1;
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, num_inputs, 1, input_ops, output_ops);
++  int record = head_dim + head_dim / 32;
++  assert(input_ops[0]->dtensor.num_dims == 3);
++  assert(input_ops[0]->dtensor.data_type == type::DT_UINT8);
++  assert(v41_dim(input_ops[0], 2) == record);
++  int window = v41_dim(input_ops[0], 1), topk = 0, slots = 0;
++  assert(window_rows <= window);
++  if (has_topk) {
++    assert(input_ops[1]->dtensor.data_type == type::DT_INT32);
++    assert(input_ops[2]->dtensor.num_dims == 3);
++    assert(v41_dim(input_ops[2], 2) == record);
++    topk = v41_dim(input_ops[1], 1);
++    slots = v41_dim(input_ops[2], 0) * v41_dim(input_ops[2], 1);
++  }
++  assert(v41_dim(output_ops[0], 1) == window_rows + topk);
++  assert(v41_dim(output_ops[0], 2) == head_dim);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_kv_gather_hopper_impl<bfloat16, $, $, $, $, $, $>(",
++         head_dim,
++         window,
++         window_rows,
++         topk,
++         slots,
++         params[2]);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    $,", has_topk ? "task_desc->input_ptrs[1]" : "nullptr");
++  code.e("    $,", has_topk ? "task_desc->input_ptrs[2]" : "nullptr");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    runtime_config.qo_indptr_buffer,");
++  code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[3]);
++  code.e("    runtime_config.paged_kv_last_page_len_buffer[$]);", params[3]);
++  return register_task_variant(TASK_V41_KV_GATHER_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_index_q_prep_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [head_dim, rotary_dim, page_size, interleaved, kv_group]. inputs:
++  // q [1, H * head_dim] bf16, head weights [1, H] bf16, cos, sin
++  // [max_pos, rotary_dim / 2]. outputs: q codes [1, H, head_dim] uint8 (E4M3),
++  // weights [1, H] fp32 (q scales folded in). grid (1, 1, 1).
++  assert(params.size() == 5);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 4, 2, input_ops, output_ops);
++  int head_dim = params[0], rotary_dim = params[1];
++  int heads = v41_dim(input_ops[1], 1);
++  assert(v41_dim(input_ops[0], 1) == heads * head_dim);
++  assert(v41_dim(input_ops[2], 1) == rotary_dim / 2);
++  assert(input_ops[2]->dtensor.data_type == input_ops[3]->dtensor.data_type);
++  assert(output_ops[0]->dtensor.data_type == type::DT_UINT8);
++  assert(output_ops[1]->dtensor.data_type == type::DT_FLOAT32);
++  bool fp32_tables = input_ops[2]->dtensor.data_type == type::DT_FLOAT32;
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_index_q_prep_hopper_impl<bfloat16, $, $, $, $, $, $>(",
++         fp32_tables ? "float" : "bfloat16",
++         heads,
++         head_dim,
++         rotary_dim,
++         params[2],
++         params[3] ? "true" : "false");
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->input_ptrs[2],");
++  code.e("    task_desc->input_ptrs[3],");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    task_desc->output_ptrs[1],");
++  code.e("    runtime_config.qo_indptr_buffer,");
++  code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[4]);
++  code.e("    runtime_config.paged_kv_last_page_len_buffer[$]);", params[4]);
++  return register_task_variant(TASK_V41_INDEX_Q_PREP_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_index_k_store_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [rotary_dim, ratio, page_size, interleaved, kv_group, eps bits].
++  // inputs: k [1, head_dim] bf16, k_norm [head_dim] bf16, cos, sin
++  // [max_pos, rotary_dim / 2]. outputs: index-K codes [P, PS, head_dim] uint8,
++  // scales [P, PS] fp32, in compressed-position order. grid (1, 1, 1).
++  assert(params.size() == 6);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 4, 2, input_ops, output_ops);
++  int head_dim = v41_dim(input_ops[0], 1), rotary_dim = params[0];
++  assert(v41_dim(input_ops[1], 0) == head_dim);
++  assert(v41_dim(input_ops[2], 1) == rotary_dim / 2);
++  assert(input_ops[2]->dtensor.data_type == input_ops[3]->dtensor.data_type);
++  assert(output_ops[0]->dtensor.num_dims == 3);
++  assert(output_ops[0]->dtensor.data_type == type::DT_UINT8);
++  assert(v41_dim(output_ops[0], 2) == head_dim);
++  assert(output_ops[1]->dtensor.data_type == type::DT_FLOAT32);
++  int slots = v41_dim(output_ops[0], 0) * v41_dim(output_ops[0], 1);
++  assert(v41_dim(output_ops[1], 0) * v41_dim(output_ops[1], 1) == slots);
++  bool fp32_tables = input_ops[2]->dtensor.data_type == type::DT_FLOAT32;
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_index_k_store_hopper_impl<bfloat16, $, $, $, $, $, $, "
++         "$>(",
++         fp32_tables ? "float" : "bfloat16",
++         head_dim,
++         rotary_dim,
++         params[1],
++         slots,
++         params[2],
++         params[3] ? "true" : "false");
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->input_ptrs[2],");
++  code.e("    task_desc->input_ptrs[3],");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    task_desc->output_ptrs[1],");
++  code.e("    runtime_config.qo_indptr_buffer,");
++  code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[4]);
++  code.e("    runtime_config.paged_kv_last_page_len_buffer[$],", params[4]);
++  code.e("    __int_as_float($));", params[5]); // the exact fp32 bits
++  return register_task_variant(TASK_V41_INDEX_K_STORE_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_kv_compress_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [rotary_dim, ratio, page_size, interleaved, kv_group, eps bits].
++  // inputs: the projection [1, ratio > 1 ? 2 * head_dim : head_dim] bf16
++  // ([Gate | A] for C2), compressor.norm [head_dim] bf16, cos, sin
++  // [max_pos, rotary_dim / 2]. outputs: compressed records [P, PS, RECORD]
++  // uint8, kv_c [1, head_dim] bf16, then for C2 the state [ratio, 2 * head_dim]
++  // fp32. grid (1, 1, 1).
++  assert(params.size() == 6);
++  int rotary_dim = params[0], ratio = params[1];
++  assert(ratio == 1 || ratio == 2);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 4, ratio > 1 ? 3 : 2, input_ops, output_ops);
++  int head_dim = v41_dim(output_ops[1], 1);
++  assert(v41_dim(input_ops[0], 1) == (ratio > 1 ? 2 : 1) * head_dim);
++  assert(v41_dim(input_ops[1], 0) == head_dim);
++  assert(v41_dim(input_ops[2], 1) == rotary_dim / 2);
++  assert(input_ops[2]->dtensor.data_type == input_ops[3]->dtensor.data_type);
++  assert(output_ops[0]->dtensor.num_dims == 3);
++  assert(output_ops[0]->dtensor.data_type == type::DT_UINT8);
++  assert(v41_dim(output_ops[0], 2) == head_dim + head_dim / 32);
++  if (ratio > 1) {
++    assert(output_ops[2]->dtensor.data_type == type::DT_FLOAT32);
++    assert(v41_dim(output_ops[2], 0) == ratio);
++    assert(v41_dim(output_ops[2], 1) == 2 * head_dim);
++  }
++  bool fp32_tables = input_ops[2]->dtensor.data_type == type::DT_FLOAT32;
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_kv_compress_hopper_impl<bfloat16, $, $, $, $, $, $, $>(",
++         fp32_tables ? "float" : "bfloat16",
++         head_dim,
++         rotary_dim,
++         ratio,
++         v41_dim(output_ops[0], 0) * v41_dim(output_ops[0], 1),
++         params[2],
++         params[3] ? "true" : "false");
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->input_ptrs[2],");
++  code.e("    task_desc->input_ptrs[3],");
++  code.e("    $,", ratio > 1 ? "task_desc->output_ptrs[2]" : "nullptr");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    task_desc->output_ptrs[1],");
++  code.e("    runtime_config.qo_indptr_buffer,");
++  code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[4]);
++  code.e("    runtime_config.paged_kv_last_page_len_buffer[$],", params[4]);
++  code.e("    __int_as_float($));", params[5]); // the exact fp32 bits
++  return register_task_variant(TASK_V41_KV_COMPRESS_SM90, code.to_string());
++}
++
+ } // namespace runtime
+ } // namespace mirage
