@@ -62,16 +62,16 @@ rows", which matches neither count. This map follows the toml and the checker re
 | deepseek_v4_1 | decode_index | `torch_candidate_mqa_logits` | `tests/server/kernels/numerics/test_index.py` | `test_decode_index` | legacy | covered |
 | deepseek_v4_1 | absorb_einsum | `fp8_einsum_fp8_out` | `tests/server/kernels/numerics/test_cache_dsv4.py` | `test_cache_dsv4_absorb_einsum_fp8_einsum_fp8_out` | OPT-E | pending |
 | deepseek_v4_1 | absorb_einsum | `fp8_einsum_bf16_out` | `tests/server/kernels/numerics/test_cache_dsv4.py` | `test_cache_dsv4_absorb_einsum_fp8_einsum_bf16_out` | OPT-E | pending |
-| deepseek_v4_1 | rope_cast | `triton_rope_cast` | `tests/server/kernels/numerics/test_small_dsv4.py` | `test_small_dsv4_rope_cast_triton_rope_cast` | OPT-D | pending |
-| deepseek_v4_1 | rope_cast | `rotary+per_token_cast` | `tests/server/kernels/numerics/test_small_dsv4.py` | `test_small_dsv4_rope_cast_rotary_per_token_cast` | OPT-D | pending |
+| deepseek_v4_1 | rope_cast | `triton_rope_cast` | `tests/server/kernels/numerics/test_small_dsv4.py` | `test_small_dsv4_rope_cast_triton_rope_cast` | OPT-D | covered |
+| deepseek_v4_1 | rope_cast | `rotary+per_token_cast` | `tests/server/kernels/numerics/test_small_dsv4.py` | `test_small_dsv4_rope_cast_rotary_per_token_cast` | OPT-D | covered |
 | deepseek_v4_1 | index_topk | `triton_topk_remap` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_index_topk_triton_topk_remap` | OPT-C | covered |
 | deepseek_v4_1 | index_topk | `topk+convert_kv_index` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_index_topk_topk_convert_kv_index` | OPT-C | covered |
 | glm_5_3 | flash_kda.prefill | `flashkda_prefill` | `tests/server/kernels/numerics/test_attn_glm53.py` | `test_attn_glm53_flash_kda_prefill_flashkda_prefill` | OPT-A | gap: no engine KDA prefill adapter or in-tree implementation |
 | glm_5_3 | flash_kda.prefill | `chunk_kda_with_fused_gate` | `tests/server/kernels/numerics/test_attn_glm53.py` | `test_attn_glm53_flash_kda_prefill_chunk_kda_with_fused_gate` | OPT-A | gap: no engine KDA prefill adapter or in-tree implementation |
 | glm_5_3 | kda.decode | `fused_kda_decode` | `tests/server/kernels/numerics/test_attn_glm53.py` | `test_attn_glm53_kda_decode_fused_kda_decode` | OPT-A | gap: no engine KDA decode adapter or in-tree implementation |
 | glm_5_3 | kda.decode | `fused_recurrent_kda` | `tests/server/kernels/numerics/test_attn_glm53.py` | `test_attn_glm53_kda_decode_fused_recurrent_kda` | OPT-A | gap: no engine KDA decode adapter or in-tree implementation |
-| glm_5_3 | causal_conv1d | `causal_conv1d` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_causal_conv1d_causal_conv1d` | OPT-D | pending |
-| glm_5_3 | fla.fused_rms_norm_gated | `fused_rms_norm_gated` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fla_fused_rms_norm_gated_fused_rms_norm_gated` | OPT-D | pending |
+| glm_5_3 | causal_conv1d | `causal_conv1d` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_causal_conv1d_causal_conv1d` | OPT-D | gap: no GLM engine call site or local implementation |
+| glm_5_3 | fla.fused_rms_norm_gated | `fused_rms_norm_gated` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fla_fused_rms_norm_gated_fused_rms_norm_gated` | OPT-D | gap: no GLM engine call site or local implementation |
 | glm_5_3 | kda.state_checkpoint | `kda_checkpoint` | `tests/server/kernels/numerics/test_cache_glm53.py` | `test_cache_glm53_kda_state_checkpoint_kda_checkpoint` | OPT-E | pending |
 | glm_5_3 | flashinfer.mla_sparse_sm90 | `flashinfer_mla_sparse_sm90` | `tests/server/kernels/numerics/test_attn_glm53.py` | `test_attn_glm53_flashinfer_mla_sparse_sm90_flashinfer_mla_sparse_sm90` | OPT-A | gap: no GLM sparse MLA adapter |
 | glm_5_3 | deep_gemm.fp8_paged_mqa_logits | `fp8_paged_mqa_logits` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_deep_gemm_fp8_paged_mqa_logits_fp8_paged_mqa_logits` | OPT-C | gap: no GLM adapter; the registry names external vLLM DSA/DeepGEMM |
@@ -87,9 +87,9 @@ rows", which matches neither count. This map follows the toml and the checker re
 | glm_5_3 | moe.grouped_topk_sigmoid | `fused_topk_bias_router` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_grouped_topk_sigmoid_fused_topk_bias_router` | OPT-B | gap: no engine adapter or external vLLM router implementation |
 | glm_5_3 | moe.ep_dispatch | `deepep_dispatch_combine` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_ep_dispatch_deepep_dispatch_combine` | OPT-B | gap: no GLM dispatch/combine adapter; deep_ep and vLLM absent; vendor/DeepEP empty |
 | glm_5_3 | moe.ep_dispatch | `tp_no_dp_ep` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_ep_dispatch_tp_no_dp_ep` | OPT-B | gap: no TP preparation/finalization adapter; external vLLM no_dp_ep.py absent |
-| glm_5_3 | fp8.scaled_mm_blockwise | `scaled_mm_blockwise_sm90_fp8` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fp8_scaled_mm_blockwise_scaled_mm_blockwise_sm90_fp8` | OPT-D | pending |
-| glm_5_3 | fp8.scaled_mm_blockwise | `deepgemm_fp8_gemm_nt` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fp8_scaled_mm_blockwise_deepgemm_fp8_gemm_nt` | OPT-D | pending |
-| glm_5_3 | fp8.per_token_group_quant | `per_token_group_quant` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fp8_per_token_group_quant_per_token_group_quant` | OPT-D | pending |
+| glm_5_3 | fp8.scaled_mm_blockwise | `scaled_mm_blockwise_sm90_fp8` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fp8_scaled_mm_blockwise_scaled_mm_blockwise_sm90_fp8` | OPT-D | gap: no GLM engine call site or local implementation |
+| glm_5_3 | fp8.scaled_mm_blockwise | `deepgemm_fp8_gemm_nt` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fp8_scaled_mm_blockwise_deepgemm_fp8_gemm_nt` | OPT-D | gap: no GLM engine call site; DeepGEMM absent |
+| glm_5_3 | fp8.per_token_group_quant | `per_token_group_quant` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fp8_per_token_group_quant_per_token_group_quant` | OPT-D | gap: no GLM engine call site or local implementation |
 | glm_5_3 | mhc.tilelang | `mhc_tilelang` | `tests/server/kernels/numerics/test_cache_glm53.py` | `test_cache_glm53_mhc_tilelang_mhc_tilelang` | OPT-E | pending |
 | glm_5_3 | mhc.tilelang | `mhc_triton` | `tests/server/kernels/numerics/test_cache_glm53.py` | `test_cache_glm53_mhc_tilelang_mhc_triton` | OPT-E | pending |
 | kimi_k3 | moe.marlin_mxfp4 | `marlin_mxfp4_w4a16` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_marlin_mxfp4_marlin_mxfp4_w4a16` | OPT-B | gap: no K3 Marlin adapter/source; vLLM and torch.ops._moe_C.marlin_gemm_moe absent |
@@ -99,17 +99,17 @@ rows", which matches neither count. This map follows the toml and the checker re
 | kimi_k3 | kda.decode_k3 | `fused_kda_decode` | `tests/server/kernels/numerics/test_attn_k3.py` | `test_attn_k3_kda_decode_k3_fused_kda_decode` | OPT-A | gap: no concrete KDA decode adapter or in-tree implementation |
 | kimi_k3 | kda.decode_k3 | `fla_fused_recurrent_kda` | `tests/server/kernels/numerics/test_attn_k3.py` | `test_attn_k3_kda_decode_k3_fla_fused_recurrent_kda` | OPT-A | gap: no concrete KDA decode adapter or in-tree implementation |
 | kimi_k3 | flash_mla.dense_nope_576 | `flashmla_dense_nope_576` | `tests/server/kernels/numerics/test_attn_k3.py` | `test_attn_k3_flash_mla_dense_nope_576_flashmla_dense_nope_576` | OPT-A | gap: no concrete dense NoPE-576 adapter |
-| kimi_k3 | kimi_k3.mla_kv_insert | `fused_kimi_k3_mla_kv_insert` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_kimi_k3_mla_kv_insert_fused_kimi_k3_mla_kv_insert` | OPT-D | pending |
-| kimi_k3 | causal_conv1d_k3 | `causal_conv1d` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_causal_conv1d_k3_causal_conv1d` | OPT-D | pending |
-| kimi_k3 | causal_conv1d_k3 | `fla_causal_conv1d` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_causal_conv1d_k3_fla_causal_conv1d` | OPT-D | pending |
-| kimi_k3 | act.situ_and_mul | `situ_and_mul` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_act_situ_and_mul_situ_and_mul` | OPT-D | pending |
+| kimi_k3 | kimi_k3.mla_kv_insert | `fused_kimi_k3_mla_kv_insert` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_kimi_k3_mla_kv_insert_fused_kimi_k3_mla_kv_insert` | OPT-D | gap: no Kimi engine call site or local implementation |
+| kimi_k3 | causal_conv1d_k3 | `causal_conv1d` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_causal_conv1d_k3_causal_conv1d` | OPT-D | gap: no Kimi engine call site or local implementation |
+| kimi_k3 | causal_conv1d_k3 | `fla_causal_conv1d` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_causal_conv1d_k3_fla_causal_conv1d` | OPT-D | gap: no Kimi fallback adapter or local implementation |
+| kimi_k3 | act.situ_and_mul | `situ_and_mul` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_act_situ_and_mul_situ_and_mul` | OPT-D | gap: no Kimi engine call site or registered implementation |
 | kimi_k3 | kimi_k3.latent_moe | `latent_moe_allreduce_overlap` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_kimi_k3_latent_moe_latent_moe_allreduce_overlap` | OPT-B | gap: no latent-MoE runtime; vllm.models.kimi_k3.nvidia.latent_moe_runner absent |
 | kimi_k3 | moe.grouped_topk_sigmoid_k3 | `grouped_topk_sigmoid` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_grouped_topk_sigmoid_k3_grouped_topk_sigmoid` | OPT-B | gap: no K3 router adapter/source; torch.ops._C.grouped_topk is unregistered |
 | kimi_k3 | moe.ep_dispatch_k3 | `moonep_dispatch_combine` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_ep_dispatch_k3_moonep_dispatch_combine` | OPT-B | gap: no K3 dispatch/combine adapter or MoonEP package/source |
 | kimi_k3 | moe.ep_dispatch_k3 | `deepep_dispatch_combine` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_ep_dispatch_k3_deepep_dispatch_combine` | OPT-B | gap: no K3 dispatch/combine adapter; deep_ep absent; vendor/DeepEP empty |
-| kimi_k3 | fla.fused_rms_norm_gated_k3 | `fused_rms_norm_gated` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_fla_fused_rms_norm_gated_k3_fused_rms_norm_gated` | OPT-D | pending |
-| kimi_k3 | kimi_k3.low_latency_proj | `kimi_k3_projections_sm90` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_kimi_k3_low_latency_proj_kimi_k3_projections_sm90` | OPT-D | pending |
-| kimi_k3 | kimi_k3.low_latency_proj | `torch_mm` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_kimi_k3_low_latency_proj_torch_mm` | OPT-D | pending |
+| kimi_k3 | fla.fused_rms_norm_gated_k3 | `fused_rms_norm_gated` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_fla_fused_rms_norm_gated_k3_fused_rms_norm_gated` | OPT-D | gap: no Kimi engine call site or local implementation |
+| kimi_k3 | kimi_k3.low_latency_proj | `kimi_k3_projections_sm90` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_kimi_k3_low_latency_proj_kimi_k3_projections_sm90` | OPT-D | gap: no Kimi projection adapter or local implementation |
+| kimi_k3 | kimi_k3.low_latency_proj | `torch_mm` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_kimi_k3_low_latency_proj_torch_mm` | OPT-D | gap: no Kimi projection adapter implements this fallback |
 
 ## Other test functions in `numerics/`
 
