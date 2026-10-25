@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from third_party.mirage_mpk.builders import v41_attention as v41
+from superinfer.mpk.builders import v41_attention as v41
 
 CONFIG = Path(__file__).resolve().parents[1] / "server/models/checkpoints/deepseek_v4_1/config.json"
 SHAPE = v41.V41AttentionShape.from_path(CONFIG)

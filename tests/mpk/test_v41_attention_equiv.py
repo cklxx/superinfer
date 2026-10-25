@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from tests.mpk._v41_attention_data import ATTN_MAX_ABS_ERR, SHAPE, AttnCase, IndexCase, attn_case, dense_fp32_attention, index_case
-from third_party.mirage_mpk.builders import v41_attention as v41
+from superinfer.mpk.builders import v41_attention as v41
 
 SPARSE_LAYER = next(i for i, r in enumerate(SHAPE.compress_ratios) if r > 0)
 WINDOW_LAYER = next(i for i, r in enumerate(SHAPE.compress_ratios) if r == 0)

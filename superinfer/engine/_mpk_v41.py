@@ -1,6 +1,6 @@
 """DeepSeek-V4.1 device backend for MPK: the V41BUILD graph, bound to a runtime, fed by one loader.
 
-The builder lives at `third_party/mirage_mpk/builders/deepseek_v4_1.py` (worker V41BUILD).
+The builder lives at `superinfer/mpk/builders/deepseek_v4_1.py` (worker V41BUILD).
 Serving needs two names from it: `build_v41_graph` (the GraphPlan) and `bind_runtime`
 (the device runner for that plan, CR-V41SERVE-1). Either one missing is a one-line
 _MPKUnavailable; nothing falls back. The runner interface this module calls:
@@ -32,9 +32,9 @@ from superinfer.engine.mpk import MPKEngineConfig, _MPKUnavailable, RequestState
 from superinfer.engine.types import EngineRequest
 from superinfer.observability import emit
 
-BUILDER_MODULE = "third_party.mirage_mpk.builders.deepseek_v4_1"
+BUILDER_MODULE = "superinfer.mpk.builders.deepseek_v4_1"
 _REPO = Path(__file__).resolve().parents[2]
-_BUILDER_FILE = "third_party/mirage_mpk/builders/deepseek_v4_1.py"
+_BUILDER_FILE = "superinfer/mpk/builders/deepseek_v4_1.py"
 
 _T = TypeVar("_T")
 

@@ -28,7 +28,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-_PACKAGE = "third_party.mirage_mpk.builders"
+_PACKAGE = "superinfer.mpk.builders"
 TARGET_CC = 90
 H200_HBM_BYTES = 141 * 10**9
 DTYPE_BYTES = {"bf16": 2}
@@ -509,7 +509,7 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
 
 def _qualname(fn: Callable[..., Any]) -> str:
     module = getattr(fn, "__module__", None) or "?"
-    if module == "__main__":  # python -m third_party.mirage_mpk.builders.deepseek_v4_1
+    if module == "__main__":  # python -m superinfer.mpk.builders.deepseek_v4_1
         module = f"{_PACKAGE}.deepseek_v4_1"
     return f"{module}.{getattr(fn, '__qualname__', repr(fn))}"
 

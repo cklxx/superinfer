@@ -21,7 +21,7 @@ from tests.mpk._v41_attention_data import (
     dense_fp32_attention,
     index_case,
 )
-from third_party.mirage_mpk.builders import v41_attention as v41
+from superinfer.mpk.builders import v41_attention as v41
 
 
 def test_shape_reads_the_checkpoint_config() -> None:

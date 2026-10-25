@@ -60,12 +60,8 @@
   - CR-V41LEAD-2, `tests/server/kernels/test_mpk.py:697`: the skip reason reads "requires opt-in SM90 GPU, Qwen3
     checkpoint and built Mirage core". The V4.1 program's rule is that every device skip says "needs a device";
     proposed text: "needs a device: opt-in SM90 GPU, Qwen3 checkpoint and built Mirage core". Test body unchanged.
-  - CR-V41LEAD-3, `tests/server/kernels/test_mpk.py:669` `_vendored_files`: it walks all of
-    `third_party/mirage_mpk/`, so the V4.1 program's own code under `third_party/mirage_mpk/builders/` (the path the
-    V41BUILD and V41INDEX briefs prescribe; not upstream) fails `test_mirage_vendored_files_carry_one_source_line`
-    (4 distinct first lines instead of 1) and `test_mirage_vendored_tree_is_upstream_plus_header` (no
-    `builders/__init__.py` upstream). Proposed: skip `p.relative_to(VENDORED).parts[0] == "builders"` in
-    `_vendored_files`. Both tests fail on v41-mpk until then; nothing else in them changes.
+  - CR-V41LEAD-3, withdrawn: the builders moved to `superinfer/mpk/builders/`, so `third_party/mirage_mpk/` is
+    upstream only again and both vendor-tree tests pass unchanged. `third_party/README.md` records the rule.
   - CR-V41LEAD-4, `docs/interface-surface.yaml`: `tests/server/test_interface_freeze.py::test_interface_freeze`
     fails on v41-mpk with 4 differences. Three come from V41SERVE and are spelled out in CR-V41SERVE-2:
     `MPKEngine.execute_step`, `RequestState`, `MPKEngineConfig.eos_token_ids`. The fourth comes from V41ORACLE:
@@ -78,16 +74,18 @@
   - CR-V41INDEX-1, `deepinfer/kernels.toml` `[capabilities]` (after `flashinfer_mla_sparse`, line 17): add
     `mirage_sparse_mla_sm90 = "the SM90 Mirage tasks v41_sm90_{index_logits_fp8,index_topk_merge,sparse_mla_split,sparse_mla_merge} are built on a CUDA runtime"`.
   - CR-V41INDEX-2, `deepinfer/platform.py:238` `_BUILD_CAPABILITIES`: add
-    `"mirage_sparse_mla_sm90": ("cuda_runtime", "third_party.mirage_mpk.builders.v41_attention", ("sparse_mla_decode", "SM90_SPARSE_MLA_TASKS"))`.
+    `"mirage_sparse_mla_sm90": ("cuda_runtime", "superinfer.mpk.builders.v41_attention", ("sparse_mla_decode", "SM90_SPARSE_MLA_TASKS"))`.
     The module imports without a GPU (numpy only); `SM90_SPARSE_MLA_TASKS` is bound only when the device tasks
-    load, so the capability is never detected from the import alone. Needs the repository root on `sys.path`
-    (`third_party` is a namespace package).
+    load, so the capability is never detected from the import alone. Lead note: the module now lives under
+    `superinfer/`, so this row would be a `deepinfer/` → `superinfer/` import, which `docs/vllm-seam.md` rule 4
+    forbids. Do not apply it as written; the module needs a home below `deepinfer/` first, or detection by
+    module name without importing it.
   - Not requested yet: a `deepseek_v4_1` attention option `mirage_sparse_mla_sm90` (`requires = ["mirage_sparse_mla_sm90"]`,
     ahead of `torch_sparse_attention`, `kernels.toml:74`). `attention_backend.py:443` `decode_mla_mqa_sparse` has no
     branch that could dispatch it, and the tasks do not exist; request it with that branch once they do.
 
 * **V41SERVE (serve V4.1 through MPK; docs/brief-v41-serve.md, docs/mpk-v41-run.md):** no `deepinfer/` edits.
-  - CR-V41SERVE-1, V41BUILD builder `third_party/mirage_mpk/builders/deepseek_v4_1.py`: export
+  - CR-V41SERVE-1, V41BUILD builder `superinfer/mpk/builders/deepseek_v4_1.py`: export
     `bind_runtime(plan, *, device: int, max_batch_size: int, max_model_len: int) -> runner` next to
     `build_v41_graph`. The runner is synchronous and owns its device buffers:
     `load_weight(name, dtype, shape, data: memoryview)` (copy once to the device, keep no reference to `data`),

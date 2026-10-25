@@ -46,7 +46,7 @@ skip rule does not cover them.
 
 ## The plan, as the merged builder prints it
 
-Command: `.venv/bin/python -m third_party.mirage_mpk.builders.deepseek_v4_1 --config
+Command: `.venv/bin/python -m superinfer.mpk.builders.deepseek_v4_1 --config
 tests/server/models/checkpoints/deepseek_v4_1/config.json --seq-len 2048 --max-new 256 --print-plan`. Inputs:
 seq 2048, max_new 256, bf16, batch 1, default `attention_impl` = `sparse_attention`.
 

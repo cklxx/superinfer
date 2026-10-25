@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from third_party.mirage_mpk.builders import deepseek_v4_1 as b41
+from superinfer.mpk.builders import deepseek_v4_1 as b41
 
 CONFIG = Path(__file__).resolve().parents[1] / "server/models/checkpoints/deepseek_v4_1/config.json"
 SEQ_LEN, MAX_NEW = 2048, 256
@@ -46,7 +46,7 @@ def _layer(plan: b41.GraphPlan, layer: int) -> dict[str, b41.PlanOp]:
 
 def test_plan_is_a_plain_dataclass_built_without_torch(plan):
     assert dataclasses.is_dataclass(plan) and all(dataclasses.is_dataclass(op) for op in plan.ops)
-    probe = ("import json, sys; from third_party.mirage_mpk.builders.deepseek_v4_1 import build_v41_graph; "
+    probe = ("import json, sys; from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph; "
              f"build_v41_graph(json.load(open({str(CONFIG)!r})), seq_len=8, max_new=8, include_mtp=True); "
              "print(sorted(m for m in sys.modules if m.split('.')[0] in ('torch', 'mirage', 'cuda')))")
     out = subprocess.run([sys.executable, "-c", probe], cwd=CONFIG.parents[5], capture_output=True, text=True,
@@ -210,7 +210,7 @@ def test_cli_prints_the_plan(capsys, plan):
 
 
 def test_default_attention_is_the_v41index_sparse_path_per_layer(plan, raw, t):
-    from third_party.mirage_mpk.builders import v41_attention as v41
+    from superinfer.mpk.builders import v41_attention as v41
 
     assert plan.attention_impl.endswith("sparse_attention")
     shape = v41.V41AttentionShape.from_config(raw)

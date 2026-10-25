@@ -188,14 +188,14 @@ Then follow `docs/boot-plan.md` Rollback for the checkpoint and the node clean c
 
 ## 9. Contracts the steps rely on (no commands)
 
-### Builder (V41BUILD): `third_party/mirage_mpk/builders/deepseek_v4_1.py`
+### Builder (V41BUILD): `superinfer/mpk/builders/deepseek_v4_1.py`
 
 `build_v41_graph(cfg, *, batch=1, seq_len, max_new, dtype="bf16", device="cpu", include_mtp=False,
 attention_impl=None, argmax_tasks=1) -> GraphPlan`. A plain dataclass, built with no torch, Mirage or CUDA
 import. CPU view of the plan:
 
 ```sh
-.venv/bin/python -m third_party.mirage_mpk.builders.deepseek_v4_1 \
+.venv/bin/python -m superinfer.mpk.builders.deepseek_v4_1 \
   --config tests/server/models/checkpoints/deepseek_v4_1/config.json --seq-len 2048 --max-new 256 --print-plan
 ```
 
@@ -204,7 +204,7 @@ builder uses `sparse_attention`, the adapter over V41INDEX's `sparse_mla_decode.
 whenever `builders/v41_attention.py` is present. It uses `dense_attention` (Mirage paged attention over the
 full context) only when that module is absent.
 
-### Sparse attention (V41INDEX): `third_party/mirage_mpk/builders/v41_attention.py`
+### Sparse attention (V41INDEX): `superinfer/mpk/builders/v41_attention.py`
 
 ```python
 # build time: no device calls

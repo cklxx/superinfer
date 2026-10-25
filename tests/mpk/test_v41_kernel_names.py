@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from third_party.mirage_mpk.builders import deepseek_v4_1 as b41
+from superinfer.mpk.builders import deepseek_v4_1 as b41
 
 ROOT = Path(__file__).resolve().parents[2]
 VENDOR = "third_party/mirage_mpk"
