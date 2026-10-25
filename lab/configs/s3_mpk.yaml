@@ -4,9 +4,11 @@
 # are the model revision, GPUs, abort conditions, cost and the five rules. name/experiment/hypothesis/decision
 # are labels. tests/server/lab/test_compare_rows.py fails if the two files drift apart.
 #
-# Start `python -m superinfer.server --engine mpk` with the same --model, --ep and --port flags as S3, then
-# lab/run.py lab/configs/s3_mpk.yaml --url URL. Today that server cannot start: superinfer/engine/mpk.py
-# _create_backend raises (no Mirage device backend). The verdict is
+# Start the MPK server with the command in docs/mpk-v41-run.md (the only place the node steps live), then
+# lab/run.py lab/configs/s3_mpk.yaml --url URL. `gpus: 8` is the node the run bills, as in S3; the MPK engine
+# itself drives one device (CUDA_VISIBLE_DEVICES=0, MPKEngineConfig.device 0) and ignores --ep. Today that server
+# cannot start: it exits 1 at preflight because the V41BUILD builder has no bind_runtime() (CR-V41SERVE-1). The
+# verdict is
 # lab/compare.py --rows serve,mpk,ref <s3_serve run> <s3_mpk run> <reference run>: KEEP only if p95 inter-token
 # latency <= 0.80 x DeepInfer's on the same node with the first 32 token ids identical, otherwise STOP.
 name: s3_mpk
