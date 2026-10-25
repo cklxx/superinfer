@@ -329,3 +329,84 @@ behavior is unchanged.
   symbol list". Its only live value was catching undeclared public names; the black-box route and engine contract tests
   catch the same break at a real entry point.
 - 2026-10-25 `tests/server/test_group_tags.py` — asserted the presence of a tag string in source, not a behaviour.
+
+## Post-V4.1 consolidation (BBSHRINK, 2026-10-25)
+
+The starting `bb-shrink` revision (`8d7f2f3`) did not have a passing 176-case baseline.
+Full collection found **142 cases and one import error**: `test_compare_rows.py` still
+imported the deleted `tests.server.lab._support` module. Its 19 test definitions expand
+statically to 36 cases, giving **178 intended cases**, which also matches the sum of the
+brief's per-file rows. The two GPU-only cases in that inventory were skip/xfail checks,
+not verified device results.
+
+The new suite consolidates those families into **53 collected cases**, with named loop
+cases to identify failures. No helper module was added. The lab tests use the existing
+CLI fixtures and local artifact setup, removing the stale helper dependency. The
+builder-to-vendor contract is exactly one test, iterating every emitted operation for
+both normal and MTP plans and checking the task type, implementation header and runtime
+registration. Unresolved operations must still explain their missing runtime.
+
+| Directory | Before (intended cases) | After | Removed |
+|---|---:|---:|---:|
+| `tests/mpk` | 97 | 11 | 86 |
+| `tests/server/engine` | 6 | 2 | 4 |
+| `tests/server/lab` | 42 | 7 | 35 |
+| `tests/server/http` | 20 | 20 | 0 |
+| `tests/server/kernels` | 5 | 5 | 0 |
+| `tests/server` (direct tests) | 8 | 8 | 0 |
+| **Total** | **178** | **53** | **125** |
+
+| Changed file | Before | After | Removed |
+|---|---:|---:|---:|
+| `tests/server/lab/test_compare_rows.py` | 36 | 3 | 33 |
+| `tests/server/lab/test_compare_report.py` | 4 | 2 | 2 |
+| `tests/mpk/test_v41_kernel_names.py` | 33 | 1 | 32 |
+| `tests/mpk/test_v41_attention_equiv.py` | 26 | 2 | 24 |
+| `tests/mpk/test_v41_builder.py` | 15 | 2 | 13 |
+| `tests/mpk/test_v41_attention_ref.py` | 12 | 2 | 10 |
+| `tests/mpk/test_missing_checkpoint.py` | 7 | 2 | 5 |
+| `tests/mpk/test_serve_path.py` | 4 | 2 | 2 |
+| `tests/server/engine/test_mpk_batch_contract.py` | 6 | 2 | 4 |
+
+Public failure coverage retains bad requests, unknown models, refusal to compare runs
+with mismatched loads, missing checkpoint files, absent builders, and GraphPlans without
+a runtime. MPK batching retains malformed backend rows, abort isolation, duplicate
+request IDs and the shared engine contract. The existing `tests/conftest.py` now rejects
+duplicate test definitions before Python can silently shadow them, plus test function
+names repeated across files or classes. This covers direct pytest and the gate without
+adding a collected case or reviving the retired census.
+
+Policy cleanup accompanies consolidation: attention reference checks go through public
+entry points, private LSE assertions are removed, and import-graph/callback-order checks
+become plan-output or collaborator-boundary checks. The previous device-only attention
+xfail is represented by the public executor's explicit missing-SM90-task refusal on CPU;
+the vendor header contract covers the old device-only missing-task check. Neither change
+establishes device correctness or performance. HTTP, engine, kernel table/probe, and lab
+run tests retain their existing counts.
+
+The serving integration uses a real tokenizer built from local fixture data, so the
+builder/runtime is its sole fake collaborator. It still exercises `build_runtime`,
+environment-controlled batching, checkpoint payloads and the emitted load report,
+all eight routes, stopping behavior and empty-prompt rejection. The concurrent request
+case requires two aligned rows to cross the decoder boundary together.
+
+Acceptance verified on 2026-10-25 after the boundary review:
+
+```text
+.venv/bin/python -m pytest -q tests 2>&1 | tail -1
+53 passed, 1 warning in 9.72s
+bash scripts/gate.sh
+53 passed, 1 warning in 9.74s
+serve / short / speculation: all smoke expectations PASS
+```
+
+All three smoke scenarios printed their synthetic measurements, matching the fixed
+outputs recorded above (including all four speculation draft lengths). The warning
+remains Starlette's upstream AnyIO `BlockingPortal` deprecation. These CPU/synthetic
+checks make no device correctness or performance claim.
+
+Temporary collection probes rejected five duplicate-definition cases: module functions,
+async functions, class methods, classes, and functions repeated across files. Each
+exited 4 with the duplicate-name diagnostic; distinct parametrized cases still collected
+successfully. The probes were removed and add no permanent pytest cases. `git diff
+--check` also passed.

@@ -44,19 +44,19 @@ def _layer(plan: b41.GraphPlan, layer: int) -> dict[str, b41.PlanOp]:
     return {op.name: op for op in plan.ops if op.layer == layer}
 
 
-def test_plan_is_a_plain_dataclass_built_without_torch(plan):
+def _check_cpu_plan(plan):
     assert dataclasses.is_dataclass(plan) and all(dataclasses.is_dataclass(op) for op in plan.ops)
-    probe = ("import json, sys; from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph; "
-             f"build_v41_graph(json.load(open({str(CONFIG)!r})), seq_len=8, max_new=8, include_mtp=True); "
-             "print(sorted(m for m in sys.modules if m.split('.')[0] in ('torch', 'mirage', 'cuda')))")
+    probe = ("import json; from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph; "
+             f"plan = build_v41_graph(json.load(open({str(CONFIG)!r})), seq_len=8, max_new=8, include_mtp=True); "
+             "print(json.dumps({'device': plan.device, 'include_mtp': plan.include_mtp}))")
     out = subprocess.run([sys.executable, "-c", probe], cwd=CONFIG.parents[5], capture_output=True, text=True,
                          check=True).stdout
-    assert out.strip() == "[]"
+    assert json.loads(out) == {"device": "cpu", "include_mtp": True}
     assert [op.index for op in plan.ops] == list(range(len(plan.ops)))
     assert plan.target_cc == 90 and plan.device == "cpu" and plan.dtype == "bf16" and plan.batch == 1
 
 
-def test_one_token_path_per_layer_in_order(dense_plan, t):
+def _check_one_token_path_per_layer_in_order(dense_plan, t):
     plan = dense_plan
     assert plan.ops[0].name == "embedding" and plan.ops[0].layer is None
     layers = sorted({op.layer for op in plan.ops if op.layer is not None})
@@ -66,7 +66,7 @@ def test_one_token_path_per_layer_in_order(dense_plan, t):
     assert [op.name for op in plan.ops[-4:]] == ["final_norm", "lm_head", "argmax_partial", "argmax_reduce"]
 
 
-def test_shapes_come_from_the_config(dense_plan, t):
+def _check_shapes_come_from_the_config(dense_plan, t):
     plan = dense_plan
     heads, hd, kvh, h = t["num_attention_heads"], t["head_dim"], t["num_key_value_heads"], t["hidden_size"]
     ne, k, inter = t["n_routed_experts"], t["num_experts_per_tok"], t["moe_intermediate_size"]
@@ -88,7 +88,7 @@ def test_shapes_come_from_the_config(dense_plan, t):
     assert plan.ops[0].weights["embed_tokens"] == (t["vocab_size"], h)
 
 
-def test_v3_names_are_derived_and_say_from_what(plan, t):
+def _check_v3_names_are_derived_and_say_from_what(plan, t):
     d = plan.derived
     assert d["qk_nope_head_dim"][0] == t["head_dim"] - t["qk_rope_head_dim"]
     assert d["v_head_dim"][0] == t["head_dim"] and d["kv_lora_rank"][0] == t["head_dim"]
@@ -97,7 +97,7 @@ def test_v3_names_are_derived_and_say_from_what(plan, t):
     assert d["first_k_dense_replace"][0] == 0
 
 
-def test_bytes_follow_the_config(plan, t):
+def _check_bytes_follow_the_config(plan, t):
     h, inter, ne, n = t["hidden_size"], t["moe_intermediate_size"], t["n_routed_experts"], t["num_hidden_layers"]
     by = {name: sum(op.param_bytes for op in plan.ops if op.name == name) for name in ("experts_w13", "experts_w2")}
     assert by["experts_w13"] == n * ne * 2 * inter * h * 2
@@ -110,7 +110,7 @@ def test_bytes_follow_the_config(plan, t):
     assert plan.param_bytes > b41.H200_HBM_BYTES
 
 
-def test_changing_the_config_changes_the_plan(raw, t):
+def _check_changing_the_config_changes_the_plan(raw, t):
     cfg = copy.deepcopy(raw)
     tc = cfg["text_config"]
     tc["num_hidden_layers"] = t["num_hidden_layers"] // 4
@@ -123,11 +123,9 @@ def test_changing_the_config_changes_the_plan(raw, t):
     assert ops["q_b_proj"].outputs["q"] == (1, tc["num_attention_heads"] * t["head_dim"])
 
 
-def test_dense_prefix_is_honoured_when_the_config_states_it(raw, t):
+def _check_dense_prefix_is_honoured_when_the_config_states_it(raw, t):
     cfg = copy.deepcopy(raw)
     cfg["text_config"]["first_k_dense_replace"] = 2
-    with pytest.raises(KeyError, match="intermediate_size"):
-        b41.build_v41_graph(cfg, seq_len=SEQ_LEN, max_new=MAX_NEW)
     cfg["text_config"]["intermediate_size"] = 2 * t["moe_intermediate_size"]
     plan = b41.build_v41_graph(cfg, seq_len=SEQ_LEN, max_new=MAX_NEW)
     for layer in range(t["num_hidden_layers"]):
@@ -137,14 +135,7 @@ def test_dense_prefix_is_honoured_when_the_config_states_it(raw, t):
                                                              t["hidden_size"])
 
 
-def test_missing_config_key_is_named(raw):
-    cfg = copy.deepcopy(raw)
-    del cfg["text_config"]["o_lora_rank"]
-    with pytest.raises(KeyError, match="o_lora_rank"):
-        b41.build_v41_graph(cfg, seq_len=SEQ_LEN, max_new=MAX_NEW)
-
-
-def test_mtp_is_off_by_default_and_uses_the_draft_expert_counts(raw, plan, t):
+def _check_mtp_is_off_by_default_and_uses_the_draft_expert_counts(raw, plan, t):
     assert not plan.include_mtp and not any(op.stage == "mtp" for op in plan.ops)
     mtp = b41.build_v41_graph(raw, seq_len=SEQ_LEN, max_new=MAX_NEW, include_mtp=True)
     n, k = t["num_hidden_layers"], t["num_nextn_predict_layers"]
@@ -155,25 +146,26 @@ def test_mtp_is_off_by_default_and_uses_the_draft_expert_counts(raw, plan, t):
     assert mtp.kv_cache_bytes == plan.kv_cache_bytes * (n + k) // n
 
 
-def test_attention_impl_is_called_once_per_layer_with_config_shapes(raw, t):
-    seen: list[b41.AttentionSpec] = []
-
+def _check_attention_extension_receives_and_emits_config_shapes(raw, t):
     def impl(spec: b41.AttentionSpec) -> list[b41.PlanOp]:
-        seen.append(spec)
+        assert (spec.num_heads, spec.num_kv_heads, spec.head_dim, spec.context) == (
+            t["num_attention_heads"], t["num_key_value_heads"], t["head_dim"], SEQ_LEN + MAX_NEW)
         return [b41.PlanOp("my_attention", "attn", None, inputs={"q": spec.q, "kv": spec.kv},
-                           outputs={"attn_out": spec.attn_out}, blockers=("test double",))]
+                           outputs={"attn_out": spec.attn_out}, blockers=("test double",),
+                           notes=(f"attention spec layer={spec.layer}",))]
 
     plan = b41.build_v41_graph(raw, seq_len=SEQ_LEN, max_new=MAX_NEW, attention_impl=impl)
-    assert [s.layer for s in seen] == list(range(t["num_hidden_layers"]))
-    s = seen[0]
-    assert (s.num_heads, s.num_kv_heads, s.head_dim, s.context) == (
-        t["num_attention_heads"], t["num_key_value_heads"], t["head_dim"], SEQ_LEN + MAX_NEW)
     assert plan.attention_impl.endswith("impl")
-    names = [op.name for op in plan.ops if op.layer == 0]
-    assert names[names.index("q_b_proj") + 1] == "my_attention" and "attention" not in names
+    assert [op.layer for op in plan.ops if op.name == "my_attention"] == list(range(t["num_hidden_layers"]))
+    for layer in range(t["num_hidden_layers"]):
+        ops = _layer(plan, layer)
+        names = list(ops)
+        assert names[names.index("q_b_proj") + 1] == "my_attention" and "attention" not in names, layer
+        assert ops["my_attention"].outputs == {"attn_out": (1, t["num_attention_heads"] * t["head_dim"])}, layer
+        assert ops["my_attention"].notes == (f"attention spec layer={layer}",), layer
 
 
-def test_every_missing_or_blocked_op_says_why(raw, plan):
+def _check_every_missing_or_blocked_op_says_why(raw, plan):
     for p in (plan, b41.build_v41_graph(raw, seq_len=SEQ_LEN, max_new=MAX_NEW, include_mtp=True)):
         assert p.missing, "the SM90 runtime lacks the router top-k and combine tasks; the plan must show it"
         for op in p.missing + p.blocked:
@@ -183,22 +175,13 @@ def test_every_missing_or_blocked_op_says_why(raw, plan):
             assert op.kernel is None or op.kernel == op.task.register_name
 
 
-def test_batch_beyond_a_task_limit_is_blocked_not_hidden(raw):
+def _check_batch_beyond_a_task_limit_is_blocked_not_hidden(raw):
     plan = b41.build_v41_graph(raw, batch=2, seq_len=SEQ_LEN, max_new=MAX_NEW)
     limited = [op for op in plan.ops if op.task and op.task.max_batch is not None and op.task.max_batch < 2]
     assert limited and all(any("asserts batch" in why for why in op.blockers) for op in limited)
 
 
-def test_bad_arguments_are_refused(raw):
-    with pytest.raises(ValueError, match="dtype"):
-        b41.build_v41_graph(raw, seq_len=SEQ_LEN, max_new=MAX_NEW, dtype="fp8")
-    with pytest.raises(ValueError):
-        b41.build_v41_graph(raw, seq_len=0, max_new=MAX_NEW)
-    with pytest.raises(ValueError, match="max_position_embeddings"):
-        b41.build_v41_graph(raw, seq_len=raw["text_config"]["max_position_embeddings"], max_new=1)
-
-
-def test_cli_prints_the_plan(capsys, plan):
+def _check_cli_prints_the_plan(capsys, plan):
     assert b41.main(["--config", str(CONFIG), "--seq-len", str(SEQ_LEN), "--max-new", str(MAX_NEW),
                      "--print-plan"]) == 0
     out = capsys.readouterr().out
@@ -209,7 +192,7 @@ def test_cli_prints_the_plan(capsys, plan):
     assert json.loads(capsys.readouterr().out)["kernels"] == plan.kernels
 
 
-def test_default_attention_is_the_v41index_sparse_path_per_layer(plan, raw, t):
+def _check_default_attention_is_the_v41index_sparse_path_per_layer(plan, raw, t):
     from superinfer.mpk.builders import v41_attention as v41
 
     assert plan.attention_impl.endswith("sparse_attention")
@@ -227,3 +210,48 @@ def test_default_attention_is_the_v41index_sparse_path_per_layer(plan, raw, t):
         assert attn[-1].outputs == {"attn_out": (1, heads * hd)}
         for op, row in zip(attn, rows, strict=True):
             assert op.kernel is None and row["kernel"] in op.blockers[0], op
+
+
+def test_graph_plan_and_cli_contract(raw, t, plan, dense_plan, capsys):
+    cases = (
+        (_check_cpu_plan, (plan,)),
+        (_check_one_token_path_per_layer_in_order, (dense_plan, t)),
+        (_check_shapes_come_from_the_config, (dense_plan, t)),
+        (_check_v3_names_are_derived_and_say_from_what, (plan, t)),
+        (_check_bytes_follow_the_config, (plan, t)),
+        (_check_changing_the_config_changes_the_plan, (raw, t)),
+        (_check_dense_prefix_is_honoured_when_the_config_states_it, (raw, t)),
+        (_check_mtp_is_off_by_default_and_uses_the_draft_expert_counts, (raw, plan, t)),
+        (_check_attention_extension_receives_and_emits_config_shapes, (raw, t)),
+        (_check_every_missing_or_blocked_op_says_why, (raw, plan)),
+        (_check_batch_beyond_a_task_limit_is_blocked_not_hidden, (raw,)),
+        (_check_cli_prints_the_plan, (capsys, plan)),
+        (_check_default_attention_is_the_v41index_sparse_path_per_layer, (plan, raw, t)),
+    )
+    for check, args in cases:
+        case = check.__name__.removeprefix("_check_")
+        try:
+            check(*args)
+        except Exception as exc:
+            raise AssertionError(f"{case}: {exc}") from exc
+
+
+def test_graph_plan_rejects_invalid_inputs(raw):
+    missing_dimension = copy.deepcopy(raw)
+    del missing_dimension["text_config"]["o_lora_rank"]
+    missing_dense_dimension = copy.deepcopy(raw)
+    missing_dense_dimension["text_config"]["first_k_dense_replace"] = 2
+    cases = (
+        ("missing o_lora_rank", missing_dimension, {}, KeyError, "o_lora_rank"),
+        ("dense prefix without intermediate_size", missing_dense_dimension, {}, KeyError, "intermediate_size"),
+        ("unsupported dtype", raw, {"dtype": "fp8"}, ValueError, "dtype"),
+        ("empty sequence", raw, {"seq_len": 0}, ValueError, "seq_len"),
+        ("context exceeds maximum", raw, {"seq_len": raw["text_config"]["max_position_embeddings"], "max_new": 1},
+         ValueError, "max_position_embeddings"),
+    )
+    for case, cfg, kwargs, error, message in cases:
+        try:
+            with pytest.raises(error, match=message):
+                b41.build_v41_graph(cfg, **{"seq_len": SEQ_LEN, "max_new": MAX_NEW, **kwargs})
+        except (Exception, pytest.fail.Exception) as exc:
+            raise AssertionError(f"{case}: {exc}") from exc

@@ -49,10 +49,6 @@ def plans() -> tuple[b41.GraphPlan, ...]:
     return tuple(b41.build_v41_graph(raw, seq_len=2048, max_new=256, include_mtp=mtp) for mtp in (False, True))
 
 
-def _tasks() -> list[b41.MirageTask]:
-    return list({t.register_name: t for p in plans() for t in p.tasks}.values())
-
-
 # Arguments the plan always passes this way: V4.1 has no projection bias (`attention_bias: false`).
 KNOWN = {"bias": None}
 
@@ -117,54 +113,39 @@ def _methods() -> dict[str, ast.FunctionDef]:
             for f in c.body if isinstance(f, ast.FunctionDef)}
 
 
+@cache
 def registered_at(method: str, cc: int) -> set[str]:
     assert method in _methods(), f"PersistentKernel.{method} is not defined in vendored {PERSISTENT_KERNEL}"
     return _registered(_methods()[method].body, cc)
 
 
-def test_the_plan_resolves_tasks():
-    assert _tasks(), "the plan resolved no Mirage task"
+def test_every_emitted_op_matches_the_vendored_runtime():
     for plan in plans():
-        assert set(plan.kernels) == {t.register_name for t in plan.tasks}
+        plan_case = f"include_mtp={plan.include_mtp}"
+        assert plan.tasks, f"{plan_case}: the plan resolved no Mirage task"
+        assert plan.missing, f"{plan_case}: the plan claims no missing task; re-check the SM90 coverage"
+        for op in plan.ops:
+            case = f"{plan_case}, layer={op.layer}, op={op.name}, kernel={op.kernel}"
+            try:
+                task = op.task
+                if task is None:
+                    assert op.kernel is None and op.blockers, "unresolved op must explain its missing runtime"
+                    continue
+                assert op.kernel == task.register_name
+                assert re.search(rf"^\s*{re.escape(task.task_type)}\s*=\s*\d+\s*,", vendored(RUNTIME_HEADER), re.M), (
+                    f"{task.task_type} is not a TaskType in vendored {RUNTIME_HEADER}")
+                text = vendored(f"{TASKS}/{task.header}")
+                assert re.search(rf"\b{re.escape(task.impl)}\s*\(", text), (
+                    f"{task.impl} is not in vendored {TASKS}/{task.header}")
+                registered = registered_at(task.layer_method, plan.target_cc)
+                assert registered == {task.register_name}, (
+                    f"PersistentKernel.{task.layer_method} registers {sorted(registered)} at target_cc {plan.target_cc}, "
+                    f"not {task.register_name!r}")
+            except (Exception, pytest.fail.Exception) as exc:
+                raise AssertionError(f"{case}: {exc}") from exc
+        assert set(plan.kernels) == {t.register_name for t in plan.tasks}, plan_case
 
-
-@pytest.mark.parametrize("task", _tasks(), ids=lambda t: t.register_name)
-def test_task_type_is_a_runtime_enumerator(task):
-    assert re.search(rf"^\s*{re.escape(task.task_type)}\s*=\s*\d+\s*,", vendored(RUNTIME_HEADER), re.M), (
-        f"{task.task_type} is not a TaskType in vendored {RUNTIME_HEADER}")
-
-
-@pytest.mark.parametrize("task", _tasks(), ids=lambda t: t.register_name)
-def test_impl_is_defined_in_its_task_header(task):
-    text = vendored(f"{TASKS}/{task.header}")
-    assert re.search(rf"\b{re.escape(task.impl)}\s*\(", text), f"{task.impl} is not in vendored {TASKS}/{task.header}"
-
-
-@pytest.mark.parametrize("task", _tasks(), ids=lambda t: t.register_name)
-def test_register_name_is_what_the_layer_method_registers_at_target_cc(task):
-    registered = registered_at(task.layer_method, b41.TARGET_CC)
-    assert registered == {task.register_name}, (
-        f"PersistentKernel.{task.layer_method} registers {sorted(registered)} at target_cc {b41.TARGET_CC}, "
-        f"not {task.register_name!r}")
-
-
-def test_every_absent_task_is_absent_on_sm90():
-    """The ops the plan marks MISSING really have no SM90 task: their layer methods register SM100 names only."""
+    # These missing runtime paths only register SM100 tasks in the vendored layer API.
     for method in ("moe_topk_sigmoid_routing_layer", "moe_topk_softmax_routing_layer", "moe_mul_sum_add_layer"):
         registered = registered_at(method, b41.TARGET_CC)
         assert registered and all(name.endswith("_sm100") for name in registered), (method, registered)
-    missing = {op.name for p in plans() for op in p.missing}
-    assert missing, "the plan claims no missing task; re-check the SM90 coverage"
-
-
-@pytest.mark.gpu
-def test_plan_has_no_missing_task_on_this_device():
-    """On an H200 (`docs/mpk-v41-run.md` §3 N2): the run needs every op resolved. Fails until the SM90 tasks exist."""
-    torch = pytest.importorskip("torch", reason="needs a device: CUDA torch is not installed")
-    if not torch.cuda.is_available():
-        pytest.skip("needs a device: no CUDA device visible")
-    major, minor = torch.cuda.get_device_capability(0)
-    if major * 10 + minor != b41.TARGET_CC:
-        pytest.skip(f"needs a device: this one is sm{major}{minor}, the plan targets sm{b41.TARGET_CC}")
-    plan = plans()[0]
-    assert not plan.missing, f"no SM90 task for: {sorted({op.name for op in plan.missing})}"
