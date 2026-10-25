@@ -107,9 +107,6 @@ class V41Backend:
                 max_new=self._config.max_model_len, device="cuda",
             )
             pmap = weights.map_parameters(weights.open_checkpoint(root), plan)
-            if pmap.unmapped_ops:
-                raise _MPKUnavailable(f"MPK V4.1: {len(pmap.unmapped_ops)} plan ops have no checkpoint tensor "
-                                      f"(first: {', '.join(pmap.unmapped_ops[:3])})")
             try:
                 self._runner = bind_runtime(
                     plan, device=self._config.device, max_batch_size=self._config.max_batch_size,
@@ -118,6 +115,14 @@ class V41Backend:
             except (NotImplementedError, RuntimeError) as exc:  # Mirage present but cannot run this plan
                 raise _MPKUnavailable(f"MPK V4.1: {exc}") from exc
             metrics = self._runner.metrics()
+            # an unmapped plan is only fatal for the device runtime: the fake runtime derives ids from shapes and
+            # needs no tensors, which is what lets the whole serving path be exercised without a GPU
+            if pmap.unmapped_ops:
+                if metrics.get("runtime") not in ("fake", "cpu"):
+                    raise _MPKUnavailable(
+                        f"MPK V4.1: {len(pmap.unmapped_ops)} plan ops have no checkpoint tensor "
+                        f"(first: {', '.join(pmap.unmapped_ops[:3])})")
+                metrics["unmapped_ops"] = len(pmap.unmapped_ops)
             emit("mpk_runtime_bound", runtime=metrics["runtime"], device=metrics["device"],
                  plan_ops=metrics["plan_ops"], plan_param_bytes=plan.param_bytes,
                  kernels={row["op"]: row["kernel"] for row in metrics["kernels"]})
