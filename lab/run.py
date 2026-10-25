@@ -6,6 +6,7 @@ record per measurement) and `summary.json`, then prints the summary table.
     lab/run.py lab/configs/m1_gemm.yaml --dry-run                 # fake backend, no GPU
     lab/run.py lab/configs/m1_gemm.yaml --model /data/models/X    # real kernels on the local GPU
     lab/run.py lab/configs/s3_serve.yaml --backend serve --url http://127.0.0.1:30000
+    lab/run.py lab/configs/s3_serve.yaml --backend ref --url http://vllm-host:8000   # same load, external server
 
     lab/run.py lab/configs/m-spec.yaml --url 0=http://h:30000 --url 1=http://h:30001 ...  # a server per draft
 
@@ -34,7 +35,7 @@ from typing import Any, TextIO
 
 from lab import ablation
 from lab import rules as R
-from lab.backends import FakeBackend, KernelBackend, MeasurementError, Refused, ServeBackend
+from lab.backends import FakeBackend, KernelBackend, MeasurementError, RefBackend, Refused, ServeBackend
 from lab.config import DRAFT_AXIS, REPO, ConfigError, Experiment, load, resolve_kernels
 from lab.estimate import estimate
 
@@ -135,7 +136,7 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
         **{k: v for k, v in common.items() if k != "kernels"},
         "config": str(experiment.path), "kind": experiment.kind, "step": experiment.step, "gpus": experiment.gpus,
         # What lab/compare.py --rows checks before it sets runs side by side.
-        "engine": experiment.engine, "model_revision": experiment.model_revision, "driver": facts.get("driver"),
+        "engine": getattr(backend, "engine", None) or experiment.engine, "model_revision": experiment.model_revision, "driver": facts.get("driver"),
         "node": socket.gethostname(), "load": _load(experiment),
         "hypothesis": experiment.hypothesis, "decision": experiment.decision, "source": experiment.source,
         "kernels": {role: {"kernel": k.kernel, "probe": k.probe, "fallback": k.fallback, "overridden": k.overridden,
@@ -238,7 +239,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="lab/run.py", description=__doc__.split("\n\n")[0])
     p.add_argument("config", type=Path)
     p.add_argument("--dry-run", action="store_true", help="fake backend: synthetic, deterministic numbers, no GPU")
-    p.add_argument("--backend", choices=("fake", "cuda", "cpu", "serve"), help="default: cuda for kernel configs, serve for serve configs")
+    p.add_argument("--backend", choices=("fake", "cuda", "cpu", "serve", "ref"),
+                   help="default: cuda for kernel configs, serve for serve configs; ref: an external OpenAI-compatible "
+                        "server (vLLM/SGLang) at --url, /v1/completions only")
     p.add_argument("--model", type=Path, help="checkpoint directory (config.json) overriding model.config")
     p.add_argument("--url", action="append", help="serve backend: base URL of the running server; with a "
                    "draft_lengths sweep, K=URL once per draft length")
@@ -271,6 +274,10 @@ def main(argv: Sequence[str] | None = None, stdout: TextIO = sys.stdout) -> int:
         backend_name = "fake" if args.dry_run else args.backend or ("serve" if experiment.kind == "serve" else "cuda")
         if backend_name == "fake":
             backend: Any = FakeBackend()
+        elif backend_name == "ref":
+            if len(args.url or []) != 1:
+                raise ConfigError("--backend ref needs exactly one --url")
+            backend = RefBackend(args.url[0])
         elif backend_name == "serve":
             backend = ServeBackend(_urls(experiment, args.url or []))
         else:

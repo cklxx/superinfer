@@ -1,137 +1,180 @@
-# Boot execution sheet — DeepSeek-V4.1-Flash on 8×H200
+# Boot execution sheet — DeepSeek-V4.1-Flash on MPK (purpose: run on MPK and optimise it)
 
-One sheet, seven steps, 195 GPU-minutes (S0.0 20 + S0 24 + M 55 + S3 96). Every command below ran here against the CPU or the stub engine before this sheet
-was written; the rehearsal record is at the bottom. `$M` is the checkpoint directory, `$OUT` a run directory on the node.
+The rental has one purpose: produce MPK numbers for V4.1. DeepInfer-only steps (the old S0/M1–M7/S3 sheet) are not
+part of it. The previous version of this sheet is in git history at `6ffaaf4`. The path is four steps, in this order. A
+step runs only if the step before it passed. Two separate rentals are involved:
 
-Budgets: S0 24 GPU-min, M1 15, M2 20, M3 10, M7 10, S3 96. Wall clock ≈ 38 minutes on 8 cards, because M1–M7 run
-concurrently on GPUs 0–3.
+| Rental | Node | Steps | GPU-min (caps) | Disk |
+|---|---|---|---|---|
+| R1 smoke | 1×H200 | A on 1 card, B | ≈ 2 for B (plus A's setup wall time, see Cost) | 4 MB synthetic checkpoint |
+| R2 full | 8×H200 | A on 8 cards, C, D | 192 by caps (owner's figure 195), of which 96 serving | 510.29 GB checkpoint |
 
-## S0.0 — bootstrap, before anything else (cap 20 min, no GPU-minute charge)
+`$W` is a clean checkout of the branch the lead names, `$PY=$W/.venv/bin/python` (CUDA torch), and
+`$OUT=/data/boot/mpk-$(date -u +%Y%m%dT%H%MZ)`.
 
-Three things decide whether the money buys a result. Run this first; it exits non-zero if any is missing.
+## Readiness (lead3, 2026-10-26 01:40)
 
-```bash
-pip install flashinfer-python                     # the kernel table gates attention on it (deepinfer/platform.py:228)
-bash scripts/node-preflight.sh $M                 # flashinfer symbols, SM90 device, weights + tokenizer
-```
+lead3 has `mpk-wire`, `mpk-bind-2` and `mpk-logcmp-2` merged: 85 passed, 21 skipped, 0 failed; `gate.sh` exit 0.
 
-- Pass rule: `NODE-PREFLIGHT: PASS`, with `flashinfer.mla` exporting `BatchMLAPagedAttentionWrapper` and
-  `MLAPlanMetadata`, compute capability 9.x, and a checkpoint holding shards, `config.json` and a tokenizer file.
-- Abort rule: without flashinfer the attention role keeps the plain-torch path, so every number after it describes the
-  fallback, not the design. Stop and report instead of running S0–S3.
-- Weights, if the pod starts empty: `hf download deepseek-ai/DeepSeek-V4.1-Flash --local-dir $M` (domestic mirror first;
-  the checkpoint is hundreds of GB, so check `df -h $M` before starting).
+| # | Blocker | file:line (lead3) | Blocks |
+|---|---|---|---|
+| 1 | ~~no PersistentKernel wiring~~: replaced by `wire.wire_plan` with a 12-entry `REGISTRARS` table; `NotImplementedError` now occurs 0 times in `bind.py` | `superinfer/mpk/builders/wire.py:409` | resolved for 12 kernel names |
+| 2 | 6 op kinds have no SM90 task (236 of 841 ops; 20 of 85 in the 4-layer plan) and refuse with `wire.WiringError`. Each kind has a `CR-WIRE-<kind>` line listing the 4 copied-runtime and upstream edits it needs | `superinfer/mpk/builders/bind.py:176-178`, `docs/CHANGE-REQUESTS.md` | every full plan: C, D |
+| 3 | the real checkpoint is FP8 (32×32 UE8M0 blocks) with FP4 experts; every plan task is BF16, so `map_parameters` refuses in 1 line with exit 1 | `superinfer/mpk/builders/weights.py:269` | C, D |
+| 4 | `--engine mpk` drives one device | `superinfer/server/launch.py:161` | C, D |
+| 5 | the BF16 plan is 1102.93 GB against 0.85 × 141 = 119.85 GB; split 8 ways it is still 137.87 GB per card | `superinfer/mpk/builders/bind.py:169` | C, D |
+| 6 | the plan does not compute V4.1: hyper-connections (`hc_mult` 4, the plan keeps 1 stream), Engram lookups, cross-layer KV sharing (`kv_source_layer_ids`), the candidate-block restriction and MTP are not emitted. So "first token id matches the offline path" (GOAL T7) cannot hold even with blockers 2–5 gone | `superinfer/mpk/builders/deepseek_v4_1.py:245-261` (`_UNMODELED`, `_UNMODELED_SPARSE`) | the T7 pass rule |
 
-## S0 — node acceptance (8 GPUs, cap 3 min, 24 GPU-min)
+B runs with blocker 1 gone, and lead3 has that. C and D need blockers 2–6 gone; none of those is a GPU task.
 
-```bash
-bash scripts/boot-check.sh                                   # expect: LOCAL-CHECK: PASS — 7/7
-python -m superinfer.kernels.probe --platform sm90 --require-role-table --json > $OUT/probe.json
-pytest -q tests/server/kernels -m "not device"               # expect: 0 failed
-```
+## S0.0 — bootstrap (before A; cap 20 min wall; the GPU idles)
 
-- Pass rule: `boot-check` prints `7/7`; the probe exits 0 with `--require-role-table`; no test fails.
-- Abort rule: any probe row that still resolves to a plain-torch kernel means the SM90 capability did not appear; stop and
-  send that row, do not spend the rest of the budget.
-- Proof command: `grep -c '"role"' $OUT/probe.json` (83 role rows expected) and `tail -1 $OUT/probe.txt`.
+Every dependency the MPK path has needed so far, with the exact command for each. Run it from the repo root of the
+named branch. `$PY` is the repo venv's python. The venv has no pip module, so installs go through
+`uv pip install --python $PY`.
 
-## M1 — FP8 GEMM (GPU 0, cap 15 min, 15 GPU-min)
+| # | Dependency | Command | Check | Why it is needed |
+|---|---|---|---|---|
+| 1 | flashinfer 0.7.2.post1 (MLA symbols; also brings tvm-ffi) | `uv pip install --python $PY flashinfer-python==0.7.2.post1` | `$PY -c "import flashinfer.mla as m; print(hasattr(m,'BatchMLAPagedAttentionWrapper'), hasattr(m,'MLAPlanMetadata'))"` prints `True True` | `deepinfer/platform.py:239` gates attention on it; the deepinfer row and `scripts/node-preflight.sh` check 1 |
+| 2 | z3-solver 4.16.0.0 | `uv pip install --python $PY z3-solver==4.16.0.0` | `$PY -c "import z3; print(z3.get_version_string())"` prints `4.16.0` | `import z3` in the copied runtime (`superinfer/mpk/runtime`); the pin is Mirage's `requirements.txt` @ 63af900 |
+| 3 | Mirage Python deps | `uv pip install --python $PY "cuda-python<13" graphviz safetensors` (the core is built against CUDA 12.8; the venv's torch must be a CUDA 12.x build providing `libcudart.so.12`) | `$PY -c "import cuda.bindings.driver, graphviz, safetensors"` exits 0 | `from cuda.bindings import driver, nvrtc`, `import graphviz` in the copied runtime |
+| 4 | the four native artefacts | `git clone -b mpk https://github.com/mirage-project/mirage ~/projects/mirage-mpk` (it must contain `63af900`); if `nvcc --version` is not 12.x: `bash scripts/build-mirage-native.sh --fetch-cuda12 ~/.cache/superinfer/cuda-12.8` (58 s, 3.1 GB, sha256-checked); then `CUDA_HOME=<cuda 12.x> bash scripts/build-mirage-native.sh` (1:22 wall locally with the Rust libs cached; plus about 2 min of cargo on a fresh tree) | it prints the 4 artefacts in bytes: `libabstract_subexpr.so` 3124592, `libformal_verifier.so` 3394024, `deps/` 181439465 (2229 headers: cutlass f3fde58, json 8c391e0, z3 f9176fb), `core.cpython-312-x86_64-linux-gnu.so` 10716512 (CUDA 12.8); a second run says `unchanged` 4 times; `$PY -c "import superinfer.mpk.runtime._native.core, superinfer.mpk.runtime.persistent_kernel"` exits 0 | without them `_mirage_unavailable` returns a reason and `device=auto` serves the fake runtime. CUDA 13 fails on `dim3`; CUDA 12.8 nvcc needs gcc ≤ 14, and on glibc ≥ 2.41 it needs the 6-declaration `noexcept` patch that `--fetch-cuda12` applies |
+| 5 | native import | `$PY -c "from pathlib import Path; from superinfer.mpk.builders.bind import _mirage_unavailable as u; from superinfer.mpk.runtime import RUNTIME_ROOT as r; print(u(Path(r)))"` | prints `None` on the node | a non-None reason is the abort line of A |
+| 6 | checkpoint, R2 only and only after B passed | `$PY -c "from superinfer.mpk.builders.weights import open_checkpoint as o; i=o('$M'); print(len(i.shards), i.total_bytes)"` | prints `48 510286023000` | MPKWEIGHT's index of DeepSeek-V4.1-Flash-1017 @ `1bae0e10` (`docs/checkpoint-v41.md`) |
+| 8 | host compiler for nvcc 12.x | `export NVCC_CCBIN=g++-14` if `g++ --version` is newer than 14 | `$NVCC_CCBIN --version` reports ≤ 14 | nvcc 12.8 aborts with `host_config.h:143:2: error: #error -- unsupported GNU version! gcc versions later than 14 are not supported!` (measured on gcc 15) |
+| 7 | clean tree | `git status --porcelain \| wc -l` | prints `0` | `lab/run.py` exits 3 on a dirty tree; compare refuses a dirty row |
 
-```bash
-CUDA_VISIBLE_DEVICES=0 timeout 15m python -m superinfer.bench kernels m1 --model $M --device cuda --out $OUT/m1.jsonl > $OUT/m1.txt 2>&1
-tail -1 $OUT/m1.txt      # M1: PASS|FAIL|ABORT — kernel_rms_rel_err=… (threshold 1e-2)
-```
+Abort rule: any check that does not print its expected value within the 20-minute cap. Release the node; do not
+start B.
 
-- Pass rule: `kernel_rms_rel_err ≤ 1e-2` worst case over all shapes.
-- Abort rule: exit 2 (NaN/Inf) stops the session; a FAIL skips S3, because a wrong FP8 GEMM makes every output wrong.
-- Proof command: `grep -c '"shape"' $OUT/m1.jsonl` equals the number of shapes in the sweep.
-
-## M2 — attention chain (GPU 1, cap 20 min, 20 GPU-min)
-
-```bash
-CUDA_VISIBLE_DEVICES=1 timeout 20m python -m superinfer.bench kernels m2 --model $M --device cuda --out $OUT/m2.jsonl > $OUT/m2.txt 2>&1
-```
-
-- Pass rule: `max_abs_err ≤ 1e-2` against dense fp32 over the same FP8 KV.
-- Abort rule: NaN, or OOM at 128K context.
-- Proof command: `tail -1 $OUT/m2.txt` carries one verdict line with the metric and the threshold.
-
-## M3 — DSA indexer (GPU 2, cap 10 min, 10 GPU-min)
+## A — node preflight (cap 20 min wall; GPU idle except the last 10 s)
 
 ```bash
-CUDA_VISIBLE_DEVICES=2 timeout 10m python -m superinfer.bench kernels m3 --model $M --device cuda --out $OUT/m3.jsonl > $OUT/m3.txt 2>&1
+bash scripts/node-preflight.sh $M                    # R2; on R1 the checkpoint row is expected to FAIL (no $M yet)
+nvidia-smi --query-gpu=index,name,compute_cap,memory.total --format=csv | tee $OUT/gpus.csv
+# native Mirage core, docs/mpk-v41-run.md §2 (≈ 15 min): clone mirage @ 63af900, build, copy into superinfer/mpk/runtime/_native
+$PY -c "from superinfer.mpk.builders.bind import _mirage_unavailable as u; from superinfer.mpk.runtime import RUNTIME_ROOT as r; from pathlib import Path; print(u(Path(r)) or 'mirage OK')" | tee $OUT/mirage.txt
+git status --porcelain | tee $OUT/dirty.txt          # must be empty
 ```
 
-- Pass rule: worst `topk_overlap ≥ 0.95` at context 8K.
-- Abort rule: NaN. A FAIL still allows S3, but S3 quality is then unproven and must be reported as such.
-- Proof command: `tail -1 $OUT/m3.txt`.
+- Pass rule:
+  - `gpus.csv` has 1 row (R1) or 8 rows (R2) reading `NVIDIA H200`, compute_cap `9.0`, memory ≥ 143000 MiB;
+  - `mirage.txt` is exactly `mirage OK`;
+  - `dirty.txt` has 0 lines;
+  - `flashinfer.mla` and `sm90 device` are `OK` in the preflight. On R2, `checkpoint` is also `OK`.
+- Abort rule: any other GPU or compute capability; `mirage.txt` not `mirage OK` after 20 min; a dirty tree. Release
+  the node, because without the native core `device=auto` falls back to the fake runtime and nothing measured is MPK.
+- Proof: `cat $OUT/gpus.csv $OUT/mirage.txt; wc -l < $OUT/dirty.txt`.
 
-## M7 — low-M projections (GPU 3, cap 10 min, 10 GPU-min)
+## B0 — before renting R1: the smoke's kernel, compiled offline (no GPU, 23 s, proven 2026-10-26)
 
 ```bash
-CUDA_VISIBLE_DEVICES=3 timeout 10m python -m superinfer.bench kernels m7 --model $M --device cuda --out $OUT/m7.jsonl > $OUT/m7.txt 2>&1
+$PY -m superinfer.mpk.builders.weights --synthetic /tmp/syn4 --layers 4 --experts 8 --seed 0
+NVCC_CCBIN=g++-14 CUDA_HOME=<cuda 12.8> PATH=$CUDA_HOME/bin:$PATH $PY -m superinfer.mpk.builders.wire --compile-only /tmp/syn4 --target-cc 90 --num-sms 132 --tokens 8
 ```
 
-- Pass rule: `rms_rel_err ≤ 2e-2` against fp32 for M ∈ {1,2,4,8,16}.
-- Abort rule: NaN/Inf. A FAIL only records the split-K/cuBLASLt policy; S3 still runs.
-- Proof command: `tail -1 $OUT/m7.txt`.
+- Pass rule: `COMPILE-ONLY PASS`, `test_rank0.cu: 411 lines`, and a `.so` of 821296 bytes. Measured on lead3 `f03d6ae`.
+  The generated code instantiates all 5 head-plan task impls, including `argmax_partial_sm100_kernel<bfloat16, 1,
+  1010, 128, 129280>` at cc 90 (`test_rank0.cu:199`).
+- Abort rule: any nvcc error. Fix it before paying for R1.
+- What it proves: codegen plus nvcc for sm_90a. It is not a launch: `torch.cuda.get_device_properties` is stubbed
+  inside that one function, and nothing in the runtime is edited.
 
-## S3 — real engine, four metrics (8 GPUs, cap 12 min, 96 GPU-min)
+## B — smoke on ONE H200, 4-layer synthetic checkpoint, 8 tokens (cap 5 min, GOAL T6; R1; lead3)
+
+Purpose: prove that the wiring compiles and launches on SM90 before anyone downloads 510.29 GB. The full 4-layer
+plan (85 ops) can only show its refusal (blocker 2). The wiring is proven on the head-only subplan of the same
+checkpoint: embedding → final_norm → lm_head → argmax_partial → argmax_reduce. That is 5 ops, using 5 of the 12
+registered kernel names, launched through `bind_runtime(device="mirage")`, the serving streamer, `fuse_weights`,
+`wire_plan` and `PersistentKernel.compile`. The ids are compared against an fp32 torch reference of the same graph.
 
 ```bash
-python -m superinfer.server --engine deepinfer --model $M --ep 8 --max-model-len 4096 --max-num-seqs 4 --port 30000 --log-format json > $OUT/server.log 2>&1 &
-timeout 7m sh -c 'until curl -sf --noproxy "*" localhost:30000/health; do sleep 5; done' > $OUT/health.json
-python scripts/blackbox.py --url http://127.0.0.1:30000 --timeout 120 | tee $OUT/blackbox.txt
-timeout 3m python -m superinfer.bench serve --url http://127.0.0.1:30000 --runs 5 --warmup 1 --out $OUT/bench.jsonl | tail -1 | tee $OUT/bench.txt
-kill $(cat $OUT/server.pid) 2>/dev/null || pkill -f "superinfer.server --engine deepinfer"
+$PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn4 --layers 4 --experts 8 --seed 0     # ≈ 2 s, 6.21 GB plan, 4 MB on disk
+CUDA_VISIBLE_DEVICES=0 timeout 5m $PY -m superinfer.mpk.builders.wire --smoke $OUT/syn4 --tokens 8 2>&1 | tee $OUT/smoke.txt
+grep -E '^SMOKE' $OUT/smoke.txt
 ```
 
-- Pass rule: `/health` 200 within 7 min; `blackbox.py` exits 0; `bench serve` prints TTFT, p50/p95 inter-token latency,
-  tokens/s, peak HBM, and the first 32 token ids.
-- Abort rule: no `/health` in 7 min, or a route returns 5xx — kill the process, keep the log, stop.
-- Proof command: `cat $OUT/bench.txt` and `grep -c 'OK' $OUT/blackbox.txt`.
+- Pass rule (all must hold):
+  - `SMOKE runtime mirage`, i.e. `metrics()["runtime"]` (GOAL T6);
+  - one line `SMOKE full plan refused: Mirage runtime: 6 plan op kinds have no SM90 task (...)`;
+  - `SMOKE PASS`, meaning the device ids equal the fp32 reference ids for both prompts `[0]` and `[1]`, 8 ids each;
+  - `SMOKE launches 2`;
+  - exit 0 within 300 s.
+  
+  An id difference counts as a pass only where the printed top-2 margin is below 1e-2 of the logit scale (a bf16
+  near-tie), and it is recorded.
+- Abort rule, then release the node and do not start R2:
+  - an id difference with a larger margin: a registrar's grid, partition or weight layout is wrong;
+  - a compile error naming `argmax_partial_sm100` or a task type: the native task_register does not emit it for SM90;
+  - the second prompt hangs or differs: the relaunch (`WiredKernel._reinit`) is wrong. The first prompt alone still
+    proves the wiring;
+  - `timeout` fires, a `Traceback`, or a `CUDA error`.
+- Proof: `grep -E '^SMOKE' $OUT/smoke.txt` shows the three lines above.
+- What a pass does not prove: the other 7 registered kernel names (linear-with-residual, silu_mul, the 3 MoE tasks,
+  moe_mul_sum_add, paged attention). They run only inside a full plan, and a full plan needs blocker 2 gone.
 
-## S4 — MPK on V4.1 (8 GPUs, cap 20 min, 20 GPU-min)
+## C — only if B passed: download, then MPK on 8 cards (R2)
 
 ```bash
-bash scripts/run-v41-mpk.sh $M            # starts --engine mpk, waits for /health, hits the routes, measures, compares
-cat lab/runs/v41-mpk-*/comparison.txt     # five numbers side by side, plus the first-32-token diff
+df -B1 --output=avail $(dirname $M) | tail -1          # must be ≥ 561e9 (510.29 GB + 10%)
+hf download deepseek-ai/DeepSeek-V4.1-Flash --revision 1bae0e1088993b9b82de08f59de5be5a34e42170 --local-dir $M   # mirror first: docs/checkpoint-v41.md
+$PY -c "from superinfer.mpk.builders.weights import open_checkpoint as o; i=o('$M'); print(len(i.shards), i.total_bytes)"   # expect: 48 510286023000
+bash scripts/node-preflight.sh $M                      # A's pass rule, 8 rows
 ```
 
-- Pass rule: the engine answers with tokens, and p95 inter-token latency is at most 0.80 × the DeepInfer row from S3, with
-  the first 32 token ids identical. Both conditions, same node, same load.
-- Abort rule: if S3 did not produce a DeepInfer row, S4 cannot be judged — run S4 anyway for the absolute numbers, then
-  stop and report `comparison incomplete`, do not guess a ratio.
-- What it proves: whether MPK is worth the V4.1 builder work. A fail here is a real answer, not a bug.
-- Where the logs land: `lab/runs/mpk-<stamp>-<commit>/` with `run.jsonl`, `summary.json`, `comparison.txt`.
-- Dry-run proof that the command is wired: `bash scripts/run-v41-mpk.sh --dry-run` prints every numeric field as
-  `pending device` and exits 0 (measured here, 2026-10-25).
+- Download pass rule: `48 510286023000` exactly, and the `config.json` sha256 matches `8be45ce0…` (docs/mpk-v41-run.md §2).
+- Download abort rule: any other shard count or byte total, or less than 561e9 bytes of free disk.
+- Load step (cap 3 min preflight + 7 min to `/health` on 8 cards = 80 GPU-min). Command: step `mpk` of
+  `bash scripts/run-v41-mpk.sh $M` (docs/mpk-v41-run.md §3).
+  - Pass rule: `/health` 200 within 420 s; `mpk_weights_loaded` reports `shards` 48 and `bytes_read`
+    510286023000; `memory.used` ≤ 119.85 GB on every card; the 32-token `/generate` returns 32 ids;
+    `scripts/blackbox.py` gives `14 passed, 0 failed`.
+  - Abort rule: a `superinfer: MPK V4.1:` refusal line, `CUDA out of memory`, no `/health` in 420 s, or fewer
+    than 32 ids. Stop. D does not run.
+- Proof: `grep mpk_weights_loaded lab/runs/mpk-*/server.log; tail -1 lab/runs/mpk-*/blackbox.txt`.
+- Token check (cap 2 min, 16 GPU-min): the 32-token request above plus blackbox. Its pass and abort rules are the last
+  two items of the load step.
 
-## What only a device can settle
+## D — bench and comparison (cap 12 min, 96 GPU-min; then offline)
 
-1. Whether the copied Mirage runtime starts and loads the V4.1 checkpoint at all — S3 answers it.
-2. Whether `flashinfer_mla_sparse` appears in the probe on H200, i.e. whether the attention role stops using plain torch — S0.
-3. The real FP8 GEMM error floor versus the E4M3 expectation of ≈0.038 — M1.
-4. The KV-quantisation cost `fp8_kv_max_abs_err` and 128K-context behaviour — M2.
-5. The four serving numbers that decide whether MPK is worth the builder: TTFT, p50/p95 inter-token latency, tokens/s,
-   peak HBM — S3.
-6. Whether the engine path and `examples/offline_inference.py` agree token for token — S3, compare the 32 ids.
-
-## Rehearsal record (this machine, no GPU, 2026-10-25)
-
-```
-STEP s0-check     exit=0    20s PASS
-STEP s0-probe     exit=0     1s PASS
-STEP m1           exit=0    20s PASS
-STEP m2           exit=0     1s PASS
-STEP m3           exit=0     2s PASS
-STEP m7           exit=0     8s PASS
-STEP s3-routes    exit=0     0s PASS
-STEP s3-bench     exit=0     1s PASS
-TOTAL 54s
-REHEARSAL: PASS
+```bash
+bash scripts/run-v41-mpk.sh $M        # the lab S3 load on both rows; the deepinfer row runs first on the same node
+lab/compare.py --rows deepinfer,mpk,ref lab/runs/deepinfer-<tag> lab/runs/mpk-<tag> pending | tee $OUT/verdict.txt
 ```
 
-`bash scripts/boot-rehearse.sh` reproduces this in 54 seconds and exits non-zero at the first step that breaks.
+- Load: batch 1, input 2048, output 256, greedy, 1 warmup + 5 measured, `lab/configs/s3_mpk.yaml`.
+- Pass rule:
+  - `lab.txt` ends `COMPLETE` with 5 runs of 256 tokens each;
+  - `run.jsonl` holds 1 `run`, ≥ 1280 `step` records, ≥ 1 `kernel` record per plan op, and 1 `summary`;
+  - `verdict.txt` prints 5 numbers per row (ttft_ms, itl_p50_ms, itl_p95_ms, tok_s, peak_hbm_bytes), the
+    first-32-token diff, and `KEEP` or `STOP`.
+- Abort rule: `lab/run.py` exit 2 (fewer than 256 tokens, NaN, or peak HBM > 119.8 GB); compare exit 3 (`REFUSED: <field>`).
+- Proof: `tail -3 $OUT/verdict.txt`.
+- First-token floor, arithmetic only: 6.5 ms per BF16 decode step. That is ≥ 13.3 s TTFT for a 2048-token prompt if
+  prefill runs token by token (docs/mpk-v41-run.md §3). Record the measured value and its ratio to this floor.
 
-RENTAL: GO — 8xH200, 195 GPU-min, first abort at S0
+## Cost
+
+| Item | Amount | Notes |
+|---|---|---|
+| R1 smoke (B) | ≈ 2 GPU-min | compile + 2 × 8 tokens on 1 card |
+| R1 setup (A) | ≈ 15–20 min of 1-card node time | Mirage native build. The GPU is idle but billed |
+| R2 preflight | 3 min × 8 = 24 GPU-min | |
+| R2 load to `/health` | 7 min × 8 = 56 GPU-min | |
+| R2 token check | 2 min × 8 = 16 GPU-min | |
+| R2 serving measurement (D) | 12 min × 8 = 96 GPU-min | the number the rental is for |
+| R2 total by caps | 192 GPU-min | the owner's figure is 195. The 3 GPU-min difference is the compare and the log copy (≈ 22 s on 8 cards) |
+| R2 download | 510.29 GB of disk, ≥ 561e9 bytes free | At 1 GB/s that is 8.5 min, or 68 GPU-min of an idle 8-card node. At 200 MB/s it is 42.5 min, or 340 GPU-min. B exists to protect this cost |
+
+## Verdict
+
+- R1, the 1×H200 smoke, is approved:
+  - it runs from `mpk-wire@a02ae3e`;
+  - it costs ≈ 2 GPU-min for B plus 15–20 min of one-card setup;
+  - it is the only device step that can move anything forward today: native core build, nvcc of the megakernel, and
+    5 kernel names launched against a reference.
+- R2, the 8×H200 full run, is not approved. Five blockers stand between B and any MPK serving number: 236 of 841 ops
+  have no SM90 task (`bind.py:175-177`), plus `weights.py:269`, `launch.py:161` and `bind.py:168`. With them in
+  place, R2 would buy refusal lines, not numbers.
+
+RENTAL: GO for the smoke — R1 1xH200, ≈2 GPU-min, branch mpk-wire@a02ae3e; R2 8xH200 NO-GO — 236 of 841 plan ops (6 kinds) have no SM90 task, bind.py:175-177

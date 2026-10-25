@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import importlib
 import os
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -45,7 +46,7 @@ def _plan_digest(plan: Any, seed: int) -> int:
     return h
 
 
-class BoundRuntime:
+class BoundRuntime(ABC):
     """The runner `_mpk_v41.V41Backend` calls. Slots are batch rows; the runtime counts each row's tokens."""
 
     name = "unbound"
@@ -61,12 +62,12 @@ class BoundRuntime:
         self._steps = 0
 
     # -- the subclass hooks --------------------------------------------------------------------------
+    @abstractmethod
     def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> Any:
         """[rows, vocab] float32 logits of the token after each (token, position)."""
-        raise NotImplementedError
 
-    def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
-        pass
+    def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:  # noqa: B027
+        """Copy one checkpoint tensor to the device; a runtime without a device keeps nothing."""
 
     def peak_hbm_bytes(self) -> int | None:
         return None
@@ -142,11 +143,13 @@ class FakeRuntime(BoundRuntime):
 
 
 class MirageRuntime(BoundRuntime):
-    """The copied Mirage runtime (`superinfer/mpk/runtime`) on one CUDA device.
+    """The copied Mirage runtime (`superinfer/mpk/runtime`) on one CUDA device, wired by `wire.wire_plan`.
 
     GPU-ONLY, unverified: written without a device. Refuses, in one line and before any weight is read,
-    a plan whose parameters exceed 0.85 x the device's memory, then every plan op the owned SM90 runtime
-    has no task for. The node command is in docs/mpk-v41-run.md (N4).
+    a plan whose parameters exceed 0.85 x the device's memory, a batch other than 1, then every plan op
+    `wire.REGISTRARS` has no registration function for. Uploads each checkpoint tensor once; the first
+    prefill fuses them into plan weights and compiles the PersistentKernel. The graph ends in argmax, so
+    a logits row is one-hot at the device's token. The node command is in docs/mpk-v41-run.md.
     """
 
     name = "mirage"
@@ -155,7 +158,10 @@ class MirageRuntime(BoundRuntime):
         super().__init__(plan, **kw)
         import torch
 
+        from superinfer.mpk.builders import wire
+
         self._torch = torch
+        self._wire = wire
         self.device = f"cuda:{cuda_index}"
         self.runtime_root = runtime_root
         self._kernels = importlib.import_module(_MIRAGE_MODULE)
@@ -164,19 +170,72 @@ class MirageRuntime(BoundRuntime):
             raise RuntimeError(
                 f"Mirage runtime: plan parameters {plan.param_bytes / 1e9:.2f} GB exceed {HBM_FRACTION} x "
                 f"{self.device} memory {total / 1e9:.2f} GB; one device cannot hold this plan")
-        missing = sorted({op.name for op in plan.missing})
-        if missing:
-            raise NotImplementedError(
-                f"Mirage runtime: {len(missing)} plan op kinds have no SM90 task ({', '.join(missing)}); "
+        if self.max_batch_size != 1:
+            raise RuntimeError(f"Mirage runtime: max_batch_size {self.max_batch_size}; the wired SM90 plan runs "
+                               "one request (rmsnorm_hopper asserts batch 1)")
+        unwired = wire.unwired_kinds(plan)
+        if unwired:
+            raise wire.WiringError(
+                f"Mirage runtime: {len(unwired)} plan op kinds have no SM90 task ({', '.join(unwired)}); "
                 "no PersistentKernel can be compiled for this plan")
-        # GPU-ONLY: a fully resolved plan registers each op through PersistentKernel.<op.task.layer_method>.
-        # That wiring is written in a device session, not guessed here.
-        raise NotImplementedError(
-            "Mirage runtime: PersistentKernel wiring of a fully resolved V4.1 plan needs a device session "
-            "(docs/mpk-v41-run.md)")
+        wire.resolve(plan)  # the dataflow check: WiringError names the op and the input without a producer
+        if self.weights is None:
+            raise RuntimeError("Mirage runtime: no parameter map; wiring needs map_parameters(index, plan)")
+        self.tensors: dict[str, Any] = {}  # checkpoint name -> device tensor, until the first prefill fuses them
+        self._history: dict[int, list[int]] = {}
+        self._wired: Any = None
+        self._decoding: list[int] | None = None  # the slots of the step in flight
+
+    _DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32"}
+
+    def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
+        torch = self._torch
+        host = torch.frombuffer(data, dtype=getattr(torch, self._DTYPES[dtype])).reshape(shape)
+        self.tensors[name] = host.to(self.device)
+
+    def prefill(self, slot: int, input_ids: Sequence[int]) -> Any:
+        self._history[slot] = [int(t) for t in input_ids]
+        self._decoding = [slot]
+        try:
+            return super().prefill(slot, input_ids)
+        finally:
+            self._decoding = None
+
+    def decode(self, slots: Sequence[int], token_ids: Sequence[int], positions: Sequence[int]) -> Any:
+        for slot, token, position in zip(slots, token_ids, positions, strict=True):
+            history = self._history.setdefault(slot, [])
+            if len(history) != int(position):
+                raise RuntimeError(f"Mirage runtime: slot {slot} decodes position {position} after "
+                                   f"{len(history)} tokens")
+            history.append(int(token))
+        self._decoding = list(slots)
+        try:
+            return super().decode(slots, token_ids, positions)
+        finally:
+            self._decoding = None
+
+    def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> Any:
+        if self._wired is None:
+            weights = self._wire.fuse_weights(self.plan, self.weights, self.tensors)
+            self._wired = self._wire.wire_plan(self.plan, weights, device=self.device,
+                                               max_seq_length=self.max_model_len)
+        slots = self._decoding or [0]
+        rows = self._torch.zeros((len(tokens), self.vocab), dtype=self._torch.float32)
+        for i, (slot, position) in enumerate(zip(slots, positions, strict=True)):
+            rows[i, self._wired.next_token(self._history[slot][:position + 1])] = 1.0
+        return rows
+
+    def free(self, slot: int) -> None:
+        self._history.pop(slot, None)
+        super().free(slot)
 
     def peak_hbm_bytes(self) -> int | None:
         return int(self._torch.cuda.max_memory_allocated(self.device))
+
+    def metrics(self) -> dict[str, Any]:
+        out = super().metrics()
+        out["launches"] = self._wired.launches if self._wired is not None else 0
+        return out
 
 
 def _mirage_unavailable(runtime_root: Path) -> str | None:

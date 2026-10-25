@@ -46,3 +46,15 @@ interface section (`lead3:docs/mpk-v41-run.md` §10, I-1..I-3) overrides the bri
   `docs/internal-api.md:120` still say "no runtime executes its GraphPlan yet". `docs/mpk-v41-run.md` §0, §5
   (line 4) and §9 still describe the old refusal; MPKLOGCMP rewrites those sections.
 - `FakeRuntime` timings are CPU wall clock, and consumers must print them as `pending device`.
+
+## Follow-up on `mpk-bind-2` (from lead3 85e6041)
+
+- A `weights.CheckpointError` (absent shard, unmapped op, dtype mismatch) is now `_MPKUnavailable("MPK V4.1: ...")`.
+  Raising it in `V41Backend.start` was not enough: the server's lifespan still printed a Traceback and exited 3.
+  `_preflight` therefore also runs I-2 steps 2–5 (`_mpk_v41.map_checkpoint`), before the tokenizer loads. That
+  reads shard headers only. `start` runs them again. An FP8 checkpoint now gives one
+  `superinfer: MPK V4.1: checkpoint tensor ... is F8_E4M3, plan dtype is bf16; ...` line and exit 1. Checked by
+  the `fp8` case of `test_cli_exits_nonzero_with_one_line`.
+- Bug found while doing this: the plan was built with `seq_len = max_new = max_model_len`, so a start without
+  `--max-model-len` always overflowed `max_position_embeddings`. The plan's context is now `max_model_len`
+  (`seq_len = max_model_len - 1`, `max_new = 1`).

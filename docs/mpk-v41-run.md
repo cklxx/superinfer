@@ -11,11 +11,15 @@ to read it to run them. The DeepInfer node steps that stand alone (S0, S3) are i
 |---|---|---|
 | `preflight` | PASS | checks only |
 | `deepinfer` | PASS: the DeepInfer S3 numbers (no measured value exists yet) | independent of MPK |
-| `mpk` | **FAIL**: the MPK server exits before `/health` with one line, `superinfer: MPK V4.1: Mirage runtime: plan parameters 1102.93 GB exceed 0.85 x cuda:0 memory <total> GB; ...` | the plan's BF16 weights (1102.93 GB) cannot fit one H200 (141 GB). No EP split exists (§10 I-1) |
+| `mpk` | **FAIL**: the MPK server exits 1 before `/health` with one line, `superinfer: MPK V4.1: checkpoint tensor layers.0.attn.wq_a.weight is F8_E4M3, plan dtype is bf16; ...` | a dtype gap. The released checkpoint is FP8 (attention, shared experts) and FP4 (routed experts), and the owned SM90 linear and MoE tasks are BF16-only, so `map_parameters` refuses before any weight is read. The memory refusal of `bind_runtime` (1102.93 GB of BF16 against 141 GB, §10 I-1) comes after it and is not reached |
 | `ref`, `compare` | not reached | the command stops at the first failing step |
 
-Recording that outcome is the point of the session. A reduced checkpoint passes the memory check and stops at the
-next refusal: 7 op kinds have no SM90 task (§7 G3). Run the comparison for the reached rows by hand (§6).
+Recording that outcome is the point of the session. If the line is instead a Traceback ending in
+`DtypeMismatchError` with the same message, the checkout predates MPKBIND's one-line form; the outcome is the
+same. Two more gaps wait behind the dtype gap, in this order: the BF16 plan does not fit one H200 (§7 G1 shows that
+refusal directly), and the op kinds `superinfer/mpk/builders/wire.py` has no registration function for (6 on the full plan, 236 of 841 ops; a reduced BF16 checkpoint reaches it, §7 G3). Run the
+comparison for the reached rows by hand (§6).
+The "First smoke" section below is the only device run that gets past that refusal today.
 
 ## 1. Before renting (any machine, no GPU, ≈ 1 min)
 
@@ -26,8 +30,11 @@ bash scripts/run-v41-mpk.sh --dry-run   # must end with STEP compare ... PASS, e
 
 The dry run starts the real MPK server on the CPU fake runtime (`SUPERINFER_MPK_RUNTIME=fake`) against a
 synthetic checkpoint it generates under `lab/runs/mpk-*/checkpoint`. It then gets real tokens through
-`/generate`, runs `scripts/blackbox.py` and the S3 load, and writes `run.jsonl`. The DeepInfer and ref rows are
-printed as commands and not run. Every number in the table reads `pending device`, because fake-runtime timings
+`/generate`, runs `scripts/blackbox.py` and the S3 load, and writes `run.jsonl`. The DeepInfer row is printed
+as commands and not run. The ref row is pending, or, with `--ref-url`, measured against that URL: any
+OpenAI-compatible server works as a CPU stand-in, e.g. `$PY -m superinfer.server --engine stub --port 30100 &`
+then `--ref-url http://127.0.0.1:30100`. The stand-in has no checkpoint, so its row borrows the mpk row's
+synthetic model facts and records `device: cpu`. Every number in the table reads `pending device`, because fake-runtime timings
 are CPU wall time. The last line is `VERDICT: pending device`.
 
 On a branch without MPKWEIGHT (`superinfer/mpk/builders/weights.py`) or MPKBIND (`superinfer/mpk/builders/bind.py`),
@@ -64,6 +71,45 @@ $PY -c "from superinfer.mpk.runtime import RUNTIME_ROOT; print(RUNTIME_ROOT)"   
 git status --porcelain    # must still print nothing (the copied runtime files are gitignored); else stop
 ```
 
+## First smoke (GPU 0, one H200, before the 510 GB download)
+
+The cheapest device test of the wiring. It needs §2's native Mirage core, not the checkpoint. The brief estimates
+about two minutes of GPU time. **No time has been measured**: the nvcc build of the megakernel is the unknown term.
+
+```sh
+$PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn4 --layers 4 --experts 8 --seed 0     # 6.21 GB plan
+CUDA_VISIBLE_DEVICES=0 $PY -m superinfer.mpk.builders.wire --smoke $OUT/syn4 --tokens 8 2>&1 | tee $OUT/smoke.txt
+```
+
+The command does two things, one request each, and prints `SMOKE ...` lines:
+
+1. **The full 4-layer plan (85 ops) is bound and refused.** Read the line `SMOKE full plan refused: Mirage runtime:
+   6 plan op kinds have no SM90 task (attend_merge, attend_split, attn_inverse_rope, index_logits, index_topk,
+   router_topk)`. That is all this plan can show: 65 of its 85 ops have a registration function and 20 do not
+   (`wire.UNWIRED_GLUE`). Wiring cannot get past the refusal until those kinds have SM90 tasks. A run of the
+   4-layer plan proves the refusal and the memory check, nothing about the kernels.
+2. **The head-only subplan of the same checkpoint is wired, compiled, launched and checked.** `wire.head_only`
+   keeps embedding → final_norm → lm_head → argmax_partial → argmax_reduce. These are 5 ops with 4 of the 12
+   registration functions. The weights go through the real path: `bind_runtime(device="mirage")`, the
+   serving streamer, `fuse_weights`, `wire_plan`, `PersistentKernel.compile`. The synthetic writer stores zeros
+   for tensors over 1 MB, so the smoke reseeds `embed.weight`, `head.weight` and `norm.weight` on the device
+   (seed 0) before wiring. It then generates 8 tokens from prompt `[0]`. It compares them with an fp32 torch
+   reference of the same graph. A second request with prompt `[1]` cannot be served from the first launch, so it
+   exercises the re-init and relaunch path.
+
+| Pass | Abort / what it means |
+|---|---|
+| `SMOKE runtime mirage`, then `SMOKE PASS`: device ids equal the reference ids for both prompts; `SMOKE launches 2`. PASS requires the runtime to be `mirage` | — |
+| ids differ only where the printed top-2 margin is below bf16 resolution (≈ 1e-2 of the logit scale) | a bf16 near-tie, not a wiring bug: record it, the wiring is proven |
+| ids differ with a large margin | a registrar's grid, partition or weight layout is wrong: keep `smoke.txt` and the generated `test_rank0.cu` under `/tmp/mpk-v41-*` |
+| a Python error naming `argmax_partial_sm100` or a task type at compile | the native task_register.cc does not emit that sm100 task in an SM90 build (unverified on this tree) |
+| the second prompt hangs or differs while the first passes | `WiredKernel._reinit` (the re-run of compile's `init_func`) is wrong; the first request alone still proves the wiring |
+
+What a pass proves: the table → `PersistentKernel` path. That covers buffer naming, weight upload and fusion, the
+offline meta tensors, compile, launch and token readback, for the embedding, rmsnorm_hopper, linear_swapAB_hopper
+and argmax registrars. It proves nothing about the other 8 registrars (linear-with-residual, silu, the MoE trio,
+moe_mul_sum_add, paged attention, the wv_group split). They run only once the 6 unwired kinds exist.
+
 ## 3. The one command (cap ≈ 35 min)
 
 ```sh
@@ -78,7 +124,7 @@ It runs five steps in order and stops at the first failure. Each step prints
 | `preflight` | clean tree, venv imports, `$M/config.json`, 8× H200 in `nvidia-smi`, ports 30000/30001 free | — | seconds |
 | `deepinfer` | kernel probe, then `superinfer.server --engine deepinfer --ep 8 --max-model-len 4096 --max-num-seqs 4 --draft-tokens 0` on port 30000, `/health`, `lab/run.py lab/configs/s3_serve.yaml`, server stopped, `run.jsonl` collected | 0–7 | 7 min to `/health`, 12 min lab |
 | `mpk` | `CUDA_VISIBLE_DEVICES=0 superinfer.server --engine mpk --max-model-len 4096 --mpk-max-batch-size 1` on port 30001, `/health`, one 32-token `/generate`, `scripts/blackbox.py`, `lab/run.py lab/configs/s3_mpk.yaml`, server stopped, `run.jsonl` collected | 0 | 7 min to `/health`, 12 min lab |
-| `ref` | without `--ref-url`, pending. With it: `FAIL (dependency absent: a ref client ...)` and the session continues, because no client in this repo measures an external vLLM/SGLang server yet | — | — |
+| `ref` | without `--ref-url`, pending. With it: `lab/run.py lab/configs/s3_serve.yaml --backend ref --url URL` (the same load through `/v1/completions`, streamed; no `/server_info` needed), `run.jsonl` collected with engine `ref`, runtime `external` and `commit.sha` the server's `/version` (else `unknown`). Start the vLLM/SGLang server yourself on `$M`, after the `mpk` step frees the GPUs | as the server's | 12 min lab |
 | `compare` | `lab/compare.py --rows deepinfer,mpk,ref <deepinfer dir> <mpk dir> <ref dir or pending>` | — | seconds |
 
 Both rows send the same load: batch 1, one request at a time, input 2048, output 256, greedy, `ignore_eos`,
@@ -148,6 +194,41 @@ Any such cell in the deepinfer or mpk row makes the verdict `VERDICT: pending de
 identical in every request. Anything else is `STOP` (exit 1). Exit 3 is a refusal: model revision, model config
 hash or load differ between two rows, the commit differs between deepinfer and mpk, or either ran on a dirty tree.
 
+### The optimisation loop (one iteration)
+
+```sh
+$PY lab/optimise.py top lab/runs/mpk-<tag>          # the 3 roles with the largest total_us, each with its candidate
+# change one role to its candidate (one commit), rerun the command, then:
+$PY lab/optimise.py judge lab/runs/mpk-<before> lab/runs/mpk-<after>
+```
+
+`top` ranks roles by the summed `total_us` of the run's `kernel` records. It names each role's implementations
+from the first table of `docs/kernel-matrix-v41.md`, or `no candidate`. A fake-runtime or cpu run, or any null
+`total_us`, prints `pending device` and ranks nothing.
+
+`judge` refuses (exit 3) runs whose model, load or tree differ. It prints the five numbers before and after, then
+`JUDGE: KEEP` (exit 0) only if p95 ITL is lower **and** the first 32 token ids are identical in every request.
+Otherwise it prints `REVERT` (exit 1): revert the commit. Unmeasured numbers give `pending device` (exit 2).
+Every judge appends a row to the ledger.
+
+### Stop rules and the ledger
+
+`lab/runs/ledger.jsonl` gets one row per run of the command (dry, smoke, full) and per `judge`. A row records the
+stamp, kind, commit, step reached, failed step and its last line, GPU-minutes charged at the caps (DeepInfer
+8 × 19 min, MPK 1 × 19 min, ref 8 × 12 min, smoke 1 × 5 min, dry 0) and the verdict. Before it spends anything,
+the command refuses a smoke or full run (exit 3, `REFUSED: stop rule ...`) when:
+
+| Rule | Trigger | What to do |
+|---|---|---|
+| (a) | the last two smoke runs failed with the same line (timestamps ignored) | report; fix the cause |
+| (b) | the last full run failed before `/health` | report; fix the cause |
+| (c) | the last two `judge` rows are both REVERT | report instead of spending more; choose a different change |
+
+Each rule lifts with `--after-fix <commit>`. The commit must be HEAD or an ancestor of it, and must not already be
+in the history of the run that triggered the rule. Dry runs are never refused. The smoke run (T6) is
+`bash scripts/run-v41-mpk.sh --smoke`: 1 GPU, a 4-layer synthetic checkpoint, the Mirage runtime forced, 8 tokens,
+cap 5 min. It passes when 8 ids come back and the server log's `mpk_runtime_bound` says `mirage`.
+
 ## 7. Device-only checks of the binding (GPU 0, after the command, ≈ 5 min)
 
 These record the MPKBIND refusals the command does not reach. They use §2's environment.
@@ -159,7 +240,8 @@ from superinfer.mpk.builders.bind import bind_runtime as r; p = b(json.load(open
 r(p, device='auto', max_batch_size=1, max_model_len=4096)" 2>&1 | tail -n1 | tee $OUT/bind-auto.txt
 # G2: the device run of the bind tests.
 CUDA_VISIBLE_DEVICES=0 SUPERINFER_RUN_GPU=1 $PY -m pytest -q tests/mpk/test_bind.py 2>&1 | tail -n1 | tee $OUT/bind-tests.txt
-# G3: a reduced plan passes the memory check. Expect the refusal naming the 7 op kinds without an SM90 task.
+# G3: a reduced plan passes the memory check. Expect the refusal naming the 4 op kinds without an SM90 task
+# (attend_merge, attend_split, attn_inverse_rope, router_topk; layers 2+ add index_logits, index_topk).
 $PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn --layers 2 --experts 8 --seed 0
 CUDA_VISIBLE_DEVICES=0 SUPERINFER_MPK_RUNTIME=mirage $PY -m superinfer.server --engine mpk --model $OUT/syn \
   --max-model-len 512 --port 30002 2>&1 | tail -n1 | tee $OUT/bind-reduced.txt
@@ -186,9 +268,10 @@ Copy the archive off the node. Then follow `docs/boot-plan.md` Rollback for the 
 
 | Gap | Effect | Owner |
 |---|---|---|
-| no client for an external reference server | the `ref` row is always pending | needs a lab backend that does not require `/server_info` |
-| the full checkpoint does not fit one H200 | `mpk` fails at the memory refusal (§0) | needs an EP split or a reduced checkpoint |
-| 7 op kinds have no SM90 task | a reduced plan stops at the second refusal (G3) | kernel work |
+| the owned SM90 linear and MoE tasks are BF16-only; the checkpoint is FP8/FP4 | `mpk` fails first, at `map_parameters` (§0) | FP8/FP4 SM90 tasks, or a dequantized checkpoint (which then meets the next gap) |
+| the BF16 plan (1102.93 GB) does not fit one H200 | behind the dtype gap: the memory refusal of `bind_runtime` (§7 G1) | an EP split or a reduced checkpoint |
+| the ref server's token ids | with `return_tokens_as_token_ids` (vLLM) the diff is real; a server that refuses it gives null ids and a `pending device` diff | — |
+| 6 op kinds have no SM90 task (236 of 841 ops; `wire.UNWIRED_GLUE` gives each reason) | a reduced plan stops at the second refusal (G3) | kernel work |
 | per-kernel device time | `kernel` records carry `launches`/`total_us` only when the runtime measures them, else null. DeepInfer's carry the probe's resolved names with null timings | runtime profiler |
 
 ## 10. Interfaces between MPKBIND, MPKWEIGHT and MPKLOGCMP (lead-owned)
@@ -339,3 +422,21 @@ Merge order is MPKWEIGHT, then MPKBIND, then MPKLOGCMP. A merge must not lower t
 `.venv/bin/python -m pytest -q tests`, delete an assertion without a replacement that checks the new contract,
 or add a skip. The `unbound GraphPlan` case in `tests/mpk/test_missing_checkpoint.py` may go only together with
 the MPKBIND test that the engine starts on `FakeRuntime`.
+
+### I-7 Kernel-record role names (lead decision, 2026-10-26)
+
+`kernel` records keep `role` = the plan stage (`attn`/`embed`/`head`/`moe`), as emitted today. `lab/optimise.py` maps
+the record's `op` (not its `role`) to a `docs/kernel-matrix-v41.md` role through one explicit table:
+
+| plan op | matrix role |
+|---|---|
+| `attend_split`, `attend_merge` | `attention` |
+| `index_logits` | `decode_index` (the MPK plan is decode-only) |
+| `index_topk` | `index_topk` |
+| `attn_inverse_rope` | `rope_cast` |
+| `router_gate`, `router_topk` | `gate` |
+| `experts_w13`, `experts_act`, `experts_w2`, `moe_combine`, `shared_w13`, `shared_act`, `shared_w2` | `moe` |
+| `wv_group` | `absorb_einsum` |
+| `q_a_kv_proj`, `q_b_proj`, `o_proj`, `lm_head`, `attn_norm`, `q_a_norm`, `ffn_norm`, `final_norm`, `embedding`, `argmax_partial`, `argmax_reduce` | none: `top` prints `no matrix role` |
+
+A plan op missing from the table is an error naming it, not a silent `no candidate`.
