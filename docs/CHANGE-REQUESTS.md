@@ -107,3 +107,10 @@
     per-request `step()` backend and runs unchanged through `_StepAdapter`.
 
 
+
+## Retired branch: v41-mpk (2026-10-25)
+
+Its last four commits declared the batch-call symbols in `docs/interface-surface.yaml` and moved the builders to
+`superinfer/mpk/_builders/`. Both are superseded: the freeze test that read the surface file is gone under the black-box
+policy, and the builders now live in `superinfer/mpk/builders/` with the copied runtime in `superinfer/mpk/runtime/`.
+The branch was deleted; its diff was 17 files, 83 insertions, 49 deletions.
