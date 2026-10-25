@@ -305,9 +305,10 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
     groups: dict[tuple[int, str], list[str]] = {}
     for name, (index, key) in pmap.entries.items():
         groups.setdefault((index, key), []).append(name)
+    ops = {op.index: op for op in plan.ops}  # a plan shard holds a slice of the ops, each keeps its plan index
     out = {}
     for (index, key), names in groups.items():
-        op = plan.ops[index]
+        op = ops[index]
         label = f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
         shape = tuple(op.weights[key])
         if op.repeat > 1:
