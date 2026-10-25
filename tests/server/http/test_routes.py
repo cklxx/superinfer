@@ -106,6 +106,10 @@ def test_generate_json_and_stream(client):
 def test_generate_rejects_invalid_request(client):
     response = client.post("/generate", json={**NATIVE, "stream": True, "speculation": {"draft_tokens": -1}})
     assert_error(response, 400, "invalid_request_error")
+    limit = client.get("/server_info").json()["max_model_len"]
+    response = client.post("/generate", json={**NATIVE, "stream": True, "input_ids": [1] * limit})
+    assert_error(response, 400, "invalid_request_error")
+    assert "prompt must be shorter" in response.json()["error"]["message"]
 
 
 def test_completion_json_and_stream(client):

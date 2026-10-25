@@ -32,6 +32,8 @@ def test_engine_failure_becomes_http_error():
         async def generate(self, request):
             if request.input_ids == (0,):
                 raise NotImplementedError("unsupported-test-capability")
+            if request.speculation is not None:
+                raise ValueError("draft length is process-wide")
             if request.request_id.startswith("after-first-"):
                 yield TokenDelta(request.request_id, (104,), prompt_tokens=len(request.input_ids))
             raise OSError("worker disconnected")
@@ -49,6 +51,14 @@ def test_engine_failure_becomes_http_error():
         assert unsupported.status_code == 501
         assert unsupported.json()["error"]["type"] == "not_implemented_error"
         assert unsupported.json()["error"]["code"] == "unsupported-test-capability"
+        rejected = client.post("/generate", json={"input_ids": [1], "sampling": {"max_new_tokens": 2},
+                                                  "stream": True, "speculation": {"draft_tokens": 3}},
+                               headers={"X-Request-Id": "draft-rejected"})
+        assert rejected.status_code == 400
+        assert rejected.json()["error"]["type"] == "invalid_request_error"
+        assert "process-wide" in rejected.json()["error"]["message"]
+        assert client.post("/requests/draft-rejected/abort").status_code == 404
+        assert client.post("/cache/flush").status_code == 200
 
         for path, body in (
             ("/v1/completions", {"prompt": "hi", "max_tokens": 4}),
