@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -45,11 +44,9 @@ def test_startup_names_missing_checkpoint_and_builder(tmp_path, monkeypatch):
 
     # No tokenizer files are supplied: preflight must fail before attempting to load one.
     model = write_checkpoint(tmp_path / "builder")
-    without_runtime = types.ModuleType(BUILDER_MODULE)
-    without_runtime.build_v41_graph = lambda cfg, **kw: None
+    # A builder without bind_runtime() now starts on FakeRuntime: tests/mpk/test_bind.py.
     for case, module, expected in (
         ("absent builder", None, ("V41BUILD builder absent", "refusing to fall back")),
-        ("unbound GraphPlan", without_runtime, ("no bind_runtime()", "no runtime executes its GraphPlan", "CR-V41SERVE-1")),
     ):
         try:
             with monkeypatch.context() as patch:
