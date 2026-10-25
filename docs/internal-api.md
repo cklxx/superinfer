@@ -110,7 +110,7 @@ every group-C/D/G engine must pass:
 Implementations:
 
 Status words are `implemented`, `partial` and `no backend` (`docs/vocabulary.md`). The table is
-`superinfer.server.launch.ENGINE_STATUS`; `tests/server/test_engine_status.py` fails when the two
+`superinfer.server.launch._ENGINE_STATUS`; `tests/server/test_engine_status.py` fails when the two
 disagree, and checks that each `Missing` entry is what the engine's own error names.
 
 | Class | Module | `--engine` | Group | Status | Missing |

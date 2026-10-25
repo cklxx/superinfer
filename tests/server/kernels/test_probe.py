@@ -82,8 +82,9 @@ def _probe_without_torch(*args: str) -> subprocess.CompletedProcess:
     code = f"""
 import sys
 sys.modules['torch'] = None
+sys.argv = ['probe', *{list(args)!r}]
 from superinfer.kernels.probe import main
-main({list(args)!r})
+main()
 """
     return subprocess.run([sys.executable, "-c", code], text=True, capture_output=True, check=True)
 
@@ -148,7 +149,8 @@ def test_device_roles_report_the_selected_probe(monkeypatch, capsys):
     monkeypatch.setattr(probe_module, "_device_capability", lambda: ((9, 0), ""))
     monkeypatch.setattr(probe_module, "probe_rows", lambda: (replace(ENTRY, family="deepseek_v4_1", key="deep_gemm.fp8_einsum"),))
     monkeypatch.setattr(probe_module.importlib, "import_module", lambda name: SimpleNamespace(entry=object()))
-    probe_module.main([])
+    monkeypatch.setattr(sys, "argv", ["probe"])
+    probe_module.main()
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     roles = [line for line in lines if "role" in line]
     assert {line["platform"] for line in roles} == {"sm90"}
@@ -162,7 +164,7 @@ def test_docs_quote_the_probe_summary():
     roles = len(rows) - kernels
     assert kernels == len(probe_rows())  # one kernel row per [[probe]] entry in deepinfer/kernels.toml
     assert roles == len(probe_module.probe_roles())
-    summary = probe_module.summary(kernels, roles)
+    summary = probe_module._summary(kernels, roles)
     assert _probe_without_torch("--summary").stdout == summary + "\n"
 
     split = Counter(row.family for row in probe_rows())

@@ -12,7 +12,7 @@ from superinfer.engine import deepinfer_adapter
 from superinfer.engine.mpk import MPKEngine, MPKEngineConfig
 from superinfer.engine.types import EngineRole, ParallelLayout
 from superinfer.server.args import ENGINES
-from superinfer.server.launch import ENGINE_STATUS
+from superinfer.server.launch import _ENGINE_STATUS as ENGINE_STATUS
 
 ROOT = Path(__file__).resolve().parents[2]
 STATUSES = ("implemented", "partial", "no backend")
