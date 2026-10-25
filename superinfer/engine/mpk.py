@@ -33,7 +33,7 @@ class MPKEngineConfig:
     eos_token_ids: tuple[int, ...] = ()  # applied to logits rows; a _Step row carries its own eos flag
 
 
-class MPKUnavailable(RuntimeError):
+class _MPKUnavailable(RuntimeError):
     """The MPK path cannot run here; the message is one line naming what is missing."""
 
 
@@ -95,7 +95,7 @@ class _StepAdapter:
     async def execute_step(self, batch: list[RequestState]) -> list[_Step]:
         try:
             async with asyncio.TaskGroup() as group:  # one failed row cancels its siblings
-                steps = [group.create_task(self._backend.step(state.request_id)) for state in batch]
+                steps = [group.create_task(self._backend.step(state.request.request_id)) for state in batch]
         except ExceptionGroup as group_error:
             raise group_error.exceptions[0] from None
         return [step.result() for step in steps]
@@ -136,20 +136,19 @@ def _create_backend(config: MPKEngineConfig) -> _DeviceBackend | _PerRequestBack
 
         require_builder()
         return V41Backend(config)
-    raise MPKUnavailable(
+    raise _MPKUnavailable(
         f"MPK device backend is not configured for {config.model_family}: a verified Mirage MPK "
         "model adapter and GPU validation are required (D-13)"
     )
 
 
-def preflight(config: MPKEngineConfig) -> None:
-    """Fail before the tokenizer and server load: checkpoint shards, then the builder.
+def _preflight(config: MPKEngineConfig) -> None:
+    """V4.1: fail before the tokenizer and server load: checkpoint shards, then the builder.
 
-    Raises MPKUnavailable with one line naming the missing piece.
+    Raises _MPKUnavailable with one line naming the missing piece.
     """
     if config.model_family != "deepseek_v4_1":
-        _create_backend(config)
-        return
+        return  # other families fail in start(), as before V4.1 scope
     from superinfer.engine._mpk_v41 import require_builder
     from superinfer.engine._safetensors import shard_paths
 
@@ -168,10 +167,6 @@ class RequestState:
     aborted: bool = False
     pending: asyncio.Future | None = None
     cleanup: asyncio.Task | None = None
-
-    @property
-    def request_id(self) -> str:
-        return self.request.request_id
 
 
 _T = TypeVar("_T")
@@ -266,7 +261,7 @@ class MPKEngine:
             elif len(state.token_ids) >= state.budget:
                 finish = FinishReason.LENGTH
             deltas.append(TokenDelta(
-                state.request_id, (step.token_id,),
+                state.request.request_id, (step.token_id,),
                 logprobs=(step.logprob,) if sampling.return_logprobs else None,
                 top_logprobs=(step.top_logprobs,) if sampling.top_logprobs else None,
                 finish_reason=finish, prompt_tokens=state.prompt_tokens if first else 0,
@@ -339,7 +334,7 @@ class MPKEngine:
                         batcher.cancel()
                     await asyncio.wait([batcher])
                 if backend is not None:
-                    await backend.release(state.request_id)
+                    await backend.release(state.request.request_id)
 
             state.cleanup = asyncio.create_task(cleanup())
         await asyncio.shield(state.cleanup)

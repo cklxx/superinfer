@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from superinfer.engine.mpk import MPKUnavailable
+from superinfer.engine.mpk import _MPKUnavailable
 
 INDEX = "model.safetensors.index.json"
 
@@ -35,24 +35,24 @@ class LoadReport:
 
 
 def shard_paths(model_dir: str | Path) -> list[Path]:
-    """Every shard the checkpoint names, in index order; MPKUnavailable names the first missing one."""
+    """Every shard the checkpoint names, in index order; _MPKUnavailable names the first missing one."""
     root = Path(model_dir)
     if not root.is_dir():
-        raise MPKUnavailable(f"checkpoint missing: {root / INDEX} (directory {root} does not exist)")
+        raise _MPKUnavailable(f"checkpoint missing: {root / INDEX} (directory {root} does not exist)")
     index = root / INDEX
     if index.is_file():
         names = list(dict.fromkeys(json.loads(index.read_text())["weight_map"].values()))
         paths = [root / name for name in names]
         missing = [path for path in paths if not path.is_file()]
         if missing:
-            raise MPKUnavailable(
+            raise _MPKUnavailable(
                 f"checkpoint shard missing: {missing[0]} ({len(missing)} of {len(paths)} shards "
                 f"named by {INDEX} are absent)"
             )
         return paths
     paths = sorted(root.glob("*.safetensors"))
     if not paths:
-        raise MPKUnavailable(f"checkpoint missing: {index} (and no *.safetensors in {root})")
+        raise _MPKUnavailable(f"checkpoint missing: {index} (and no *.safetensors in {root})")
     return paths
 
 

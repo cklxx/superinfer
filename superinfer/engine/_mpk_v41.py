@@ -3,7 +3,7 @@
 The builder lives at `third_party/mirage_mpk/builders/deepseek_v4_1.py` (worker V41BUILD).
 Serving needs two names from it: `build_v41_graph` (the GraphPlan) and `bind_runtime`
 (the device runner for that plan, CR-V41SERVE-1). Either one missing is a one-line
-MPKUnavailable; nothing falls back. The runner interface this module calls:
+_MPKUnavailable; nothing falls back. The runner interface this module calls:
 
     runner = bind_runtime(plan, device=int, max_batch_size=int, max_model_len=int)
     runner.load_weight(name, dtype, shape, data: memoryview) -> None   # the one copy, to the device
@@ -29,7 +29,7 @@ from types import ModuleType
 from typing import Any, TypeVar
 
 from superinfer.engine._safetensors import LoadReport, load_checkpoint, shard_paths
-from superinfer.engine.mpk import MPKEngineConfig, MPKUnavailable, RequestState, _Unsupported
+from superinfer.engine.mpk import MPKEngineConfig, _MPKUnavailable, RequestState, _Unsupported
 from superinfer.engine.types import EngineRequest
 
 _log = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ _T = TypeVar("_T")
 
 
 def require_builder() -> ModuleType:
-    """The V41BUILD builder module, or MPKUnavailable in one line."""
+    """The V41BUILD builder module, or _MPKUnavailable in one line."""
     if str(_REPO) not in sys.path:
         sys.path.append(str(_REPO))
     try:
@@ -50,13 +50,13 @@ def require_builder() -> ModuleType:
     except ModuleNotFoundError as exc:
         if exc.name is None or not BUILDER_MODULE.startswith(exc.name):
             raise
-        raise MPKUnavailable(
+        raise _MPKUnavailable(
             f"MPK V4.1: V41BUILD builder absent ({_BUILDER_FILE} not importable); no verified "
             "Mirage MPK model adapter for deepseek_v4_1, refusing to fall back"
         ) from None
     for name in ("build_v41_graph", "bind_runtime"):
         if not callable(getattr(builder, name, None)):
-            raise MPKUnavailable(
+            raise _MPKUnavailable(
                 f"MPK V4.1: V41BUILD builder has no {name}() ({_BUILDER_FILE}); "
                 "no runtime executes its GraphPlan yet (CR-V41SERVE-1)"
             )
@@ -118,7 +118,7 @@ class V41Backend:
 
     async def execute_step(self, batch: list[RequestState]) -> list[Any]:
         runner = self._runner
-        slots = [self._slots[state.request_id] for state in batch]
+        slots = [self._slots[state.request.request_id] for state in batch]
 
         def run() -> list[Any]:
             rows: list[Any] = [None] * len(batch)
