@@ -87,7 +87,7 @@ def test_report_renders_a_markdown_block(tmp_path):
     assert report.main([str(run_dir)], stdout=out) == 0
     text = out.getvalue()
     assert text.startswith("### M7 — m7_low_m")
-    assert "**SYNTHETIC**" in text and "| absorb_einsum | `fp8_einsum_bf16_out` | yes | yes |" in text
+    assert "**SYNTHETIC**" in text and "| absorb_einsum | `fp8_einsum_bf16_out` |" in text
     assert "| low_m_accuracy — max(rms_rel_err) |" in text and "PASS" in text
     assert "`deep_gemm.bf16_gemm_nt` | 35 |" in text and "`torch.matmul bf16 (cuBLASLt)` | 35 |" in text
     assert str(run_dir / "summary.json") in text

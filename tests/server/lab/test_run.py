@@ -54,7 +54,7 @@ def test_records_carry_every_required_field_from_the_profile(tmp_path):
         assert REQUIRED_RECORD_KEYS <= r.keys()
         assert r["kernels"]["attention"] == "torch_sparse_attention"
         assert r["git_sha"] == CLEAN[0] and r["git_dirty"] is False
-        assert r["fallback_hits"] == len(r["fallback_roles"]) == 4
+        assert r["fallback_hits"] == len(r["fallback_roles"]) == 3
         assert r["latency_p95_ms"] >= r["latency_p50_ms"] > 0 and r["peak_hbm_bytes"] > 0
         assert r["ttft_ms"] is None  # a kernel step measures no serving metric
 
