@@ -17,7 +17,7 @@ to read it to run them. The DeepInfer node steps that stand alone (S0, S3) are i
 Recording that outcome is the point of the session. If the line is instead a Traceback ending in
 `DtypeMismatchError` with the same message, the checkout predates MPKBIND's one-line form; the outcome is the
 same. Two more gaps wait behind the dtype gap, in this order: the BF16 plan does not fit one H200 (§7 G1 shows that
-refusal directly), and the op kinds `superinfer/mpk/builders/wire.py` has no registration function for (6 on the full plan, 236 of 841 ops; a reduced BF16 checkpoint reaches it, §7 G3). Run the
+refusal directly), and the op kinds `superinfer/mpk/adapters/mirage/wire.py` has no registration function for (6 on the full plan, 236 of 841 ops; a reduced BF16 checkpoint reaches it, §7 G3). Run the
 comparison for the reached rows by hand (§6).
 The "First smoke" section below is the only device run that gets past that refusal today.
 
@@ -62,7 +62,7 @@ nvcc --version | tail -1                      # 12.x: use it. 13.x fails on dim3
 bash scripts/build-mirage-native.sh --fetch-cuda12 ~/.cache/superinfer/cuda-12.8      # 58 s, 3.1 GB, sha256-checked
 [ "$(g++ -dumpversion | cut -d. -f1)" -gt 14 ] && export NVCC_CCBIN=g++-14         # nvcc 12.8 rejects gcc > 14
 CUDA_HOME=<cuda 12.x root> bash scripts/build-mirage-native.sh   # 4 artefacts, sizes printed; a second run says unchanged
-$PY -c "from pathlib import Path; from superinfer.mpk.builders.bind import _mirage_unavailable as u; from superinfer.mpk.runtime import RUNTIME_ROOT as r; print(u(Path(r)))"   # must print None
+$PY -c "from pathlib import Path; from superinfer.mpk.adapters.mirage.bind import _mirage_unavailable as u; from superinfer.mpk.adapters.mirage.runtime import RUNTIME_ROOT as r; print(u(Path(r)))"   # must print None
 git status --porcelain    # must still print nothing (the artefacts are gitignored); else stop
 ```
 
@@ -85,7 +85,7 @@ about two minutes of GPU time. **No device time has been measured.** Offline, co
 
 ```sh
 $PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn4 --layers 4 --experts 8 --seed 0     # 6.21 GB plan
-CUDA_VISIBLE_DEVICES=0 $PY -m superinfer.mpk.builders.wire --smoke $OUT/syn4 --tokens 8 2>&1 | tee $OUT/smoke.txt
+CUDA_VISIBLE_DEVICES=0 $PY -m superinfer.mpk.adapters.mirage.wire --smoke $OUT/syn4 --tokens 8 2>&1 | tee $OUT/smoke.txt
 ```
 
 The command does two things, one request each, and prints `SMOKE ...` lines:
@@ -234,7 +234,7 @@ the command refuses a smoke or full run (exit 3, `REFUSED: stop rule ...`) when:
 Each rule lifts with `--after-fix <commit>`. The commit must be HEAD or an ancestor of it, and must not already be
 in the history of the run that triggered the rule. Dry runs are never refused. The smoke run (T6) is
 `bash scripts/run-v41-mpk.sh --smoke`: 1 GPU, a 4-layer synthetic checkpoint (`--layers 4 --experts 8 --seed 0`),
-then `CUDA_VISIBLE_DEVICES=0 timeout 5m $PY -m superinfer.mpk.builders.wire --smoke <checkpoint> --tokens 8`, tee'd to
+then `CUDA_VISIBLE_DEVICES=0 timeout 5m $PY -m superinfer.mpk.adapters.mirage.wire --smoke <checkpoint> --tokens 8`, tee'd to
 `lab/runs/mpk-<tag>/smoke.txt` (cap 5 min). The full 4-layer plan refuses at bind (unwired op kinds), and the wire
 smoke records that refusal. It then launches the head-only subplan on the Mirage runtime against an fp32 reference.
 The step passes only with all three lines `SMOKE runtime mirage`, `SMOKE PASS` and `SMOKE launches 2`. When g++ is
