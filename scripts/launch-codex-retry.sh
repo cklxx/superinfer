@@ -44,6 +44,13 @@ for i in $(seq 1 "$ATTEMPTS"); do
   WPID=$!
   wait "$CPID"; rc=$?
   kill "$WPID" 2>/dev/null
+  # 429 quota_exhausted is not a network fault: retrying cannot help, and it costs 8 minutes per attempt.
+  if grep -qE "quota_exhausted|"code":"rate_limit" "$LOG" 2>/dev/null; then
+    echo "=== quota exhausted upstream, stopping instead of retrying" >> "$LOG"
+    printf '{"worker":"%s","commits":%s,"status":"quota","finished":"%s"}\n' \
+      "$NAME" "$(git rev-list --count main..HEAD)" "$(date -u +%FT%TZ)" > "$WT/logs/$NAME.done"
+    exit 2
+  fi
   after=$(git rev-list --count main..HEAD 2>/dev/null || echo 0)
   echo "=== attempt $i end rc=$rc commits=$after" >> "$LOG"
   sleep $((15 * i))
