@@ -17,6 +17,7 @@ DELTAS = ("equal", "better", "not-ported")
 CALLABLE = ("yes", "needs a vendored adapter", "needs a new kernel")
 COLUMNS = ("#", "tier", "family", "role", "today", "best", "source", "delta", "callable", "take")
 COMMIT = re.compile(r"`[0-9a-f]{7,40}`")
+FAMILY_NAMES = {"deepseek_v4_1": "DeepSeek-V4.1", "glm_5_3": "GLM-5.3", "kimi_k3": "Kimi-K3"}
 
 
 def table_roles() -> list[tuple[str, str]]:
@@ -98,3 +99,18 @@ def test_selection_names_real_roles():
     named = re.findall(r"^\| `([a-z0-9_]+\.[^`]+)` \|", SELECTION.read_text(), re.M)
     assert named, "selection summary table is missing"
     assert sorted(set(named) - roles) == []
+
+
+def test_header_counts_match_table():
+    per_family = Counter(family for family, _ in table_roles())
+    expected = f"({sum(per_family.values())} roles: " + ", ".join(
+        f"{FAMILY_NAMES[family]} {n}" for family, n in per_family.items()) + ")"
+    header = re.search(r"^One row per role in `deepinfer/kernels.toml` (\(.*?\))\.$", RANKING.read_text(), re.M)
+    assert header, "ranking header line is missing"
+    assert header.group(1) == expected
+    callable_now = sum(row["callable"] == "yes" for row in ranking_rows())
+    for path in (RANKING, REPORT):
+        text = path.read_text()
+        assert {int(n) for n in re.findall(r"\((\d+) roles", text)} == {len(table_roles())}, path.name
+        for yes, total in re.findall(r"\*\*(\d+) of (\d+) roles\*\*", text):
+            assert (int(yes), int(total)) == (callable_now, len(table_roles())), path.name

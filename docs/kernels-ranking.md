@@ -1,6 +1,6 @@
 # SM90 kernel ranking: today's choice vs the best known SM90 implementation
 
-One row per role in `deepinfer/kernels.toml` (37 roles: DeepSeek-V4.1 8, GLM-5.3 15, Kimi-K3 14).
+One row per role in `deepinfer/kernels.toml` (39 roles: DeepSeek-V4.1 10, GLM-5.3 16, Kimi-K3 13).
 `tests/server/kernels/test_ranking.py` fails if a role is missing, duplicated or invented, if a
 class or answer is outside the vocabulary below, or if the tier order breaks.
 

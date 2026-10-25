@@ -5,7 +5,7 @@ Brief: `docs/brief-rank.md`. Deliverables: `docs/kernels-ranking.md`, `docs/kern
 Nothing was run on an H200. Every claim is a source read at a pinned commit (listed at the top of
 the ranking), a published number, or a first-principles bound with its formula.
 
-## Row counts by delta class (37 roles)
+## Row counts by delta class (39 roles)
 
 | delta class | rows |
 |---|---|
@@ -38,7 +38,7 @@ the ranking), a published number, or a first-principles bound with its formula.
 | needs a vendored adapter | 2 |
 | needs a new kernel | 3 |
 
-**32 of 37 roles** have a best known SM90 implementation that is callable from Python without
+**34 of 39 roles** have a best known SM90 implementation that is callable from Python without
 touching a kernel library. The two adapters are a second FlashMLA build at `ba89a34` (DeepInfer
 pins `2e5429f`, which has no `sm90/`) and vLLM's Marlin MoE op plus MXFP4 repack. The three new
 kernels are the not-ported rows.
