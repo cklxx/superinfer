@@ -189,6 +189,15 @@ _LAYER_RULES: dict[str, tuple[tuple[str, ...], ...]] = {
     "gate.weight": (("{p}.ffn.gate.weight",), ("{p}.mlp.gate.weight",)),
     "gate.bias": (("{p}.ffn.gate.bias",), ("{p}.mlp.gate.e_score_correction_bias",)),
     "attn_sink": (("{p}.attn.attn_sink",),),
+    # the KV and indexer front end (deepinfer/hugging_face/names.py:51-57): the compressor on KV source layers,
+    # the index query and head weights on index source layers, the index-key projection on KV source layers
+    "compressor.wgate|compressor.wkv": (("{p}.attn.compressor.wgate.weight", "{p}.attn.compressor.wkv.weight"),),
+    "compressor.wkv": (("{p}.attn.compressor.wkv.weight",),),
+    "compressor.norm.weight": (("{p}.attn.compressor.norm.weight",),),
+    "indexer.wq_b": (("{p}.attn.indexer.wq_b.weight",),),
+    "indexer.weights_proj": (("{p}.attn.indexer.weights_proj.weight",),),
+    "indexer.wk": (("{p}.attn.indexer.wk.weight",),),
+    "indexer.k_norm.weight": (("{p}.attn.indexer.k_norm.weight",),),
     "shared_experts.w13": (("{p}.ffn.shared_experts.w1.weight", "{p}.ffn.shared_experts.w3.weight"),
                            ("{p}.mlp.shared_experts.gate_proj.weight", "{p}.mlp.shared_experts.up_proj.weight")),
     "shared_experts.w2": (("{p}.ffn.shared_experts.w2.weight",), ("{p}.mlp.shared_experts.down_proj.weight",)),
@@ -422,6 +431,17 @@ def _synthetic_tensors(t: Mapping[str, Any]) -> list[tuple[str, dict[str, tuple[
             tensors |= {f"{p}.ffn.experts.{e}.w1.weight": ("BF16", (inter, h)),
                         f"{p}.ffn.experts.{e}.w3.weight": ("BF16", (inter, h)),
                         f"{p}.ffn.experts.{e}.w2.weight": ("BF16", (h, inter))}
+        ratio, ih, idim = t["compress_ratios"][layer], t.get("index_n_heads"), t.get("index_head_dim")
+        if ratio and layer in t.get("kv_source_layer_ids", ()):  # the compressor and the index-key projection
+            tensors |= {f"{p}.attn.compressor.wkv.weight": ("BF16", (hd, h)),
+                        f"{p}.attn.compressor.norm.weight": ("BF16", (hd,)),
+                        f"{p}.attn.indexer.wk.weight": ("BF16", (idim, hd)),
+                        f"{p}.attn.indexer.k_norm.weight": ("BF16", (idim,))}
+            if ratio > 1:
+                tensors[f"{p}.attn.compressor.wgate.weight"] = ("BF16", (hd, h))
+        if ratio and layer in t.get("index_source_layer_ids", ()):  # the index query and head weights
+            tensors |= {f"{p}.attn.indexer.wq_b.weight": ("BF16", (ih * idim, ql)),
+                        f"{p}.attn.indexer.weights_proj.weight": ("BF16", (ih, h))}
         for site in ("attn", "ffn"):  # hyper-connection mixers, unused by the plan
             tensors |= {f"{p}.hc_{site}_base": ("F32", ((2 + hc) * hc,)),
                         f"{p}.hc_{site}_fn": ("F32", ((2 + hc) * hc, hc * h)), f"{p}.hc_{site}_scale": ("F32", (3,))}
