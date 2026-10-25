@@ -2,9 +2,18 @@
 
 Every run after the first is compared with the first, rule by rule, using the baseline's decision rules
 (`lab.rules.compare`). The output is one row per rule with `better / worse / inconclusive` and the reason;
-values are shown only next to their verdict. Runs of different experiments are refused.
+values are shown only next to their verdict. Runs of different experiments are refused unless their load
+is equal (the same config on another engine, e.g. m1_gemm and m1_mpk).
 
-Exit codes: 0 no rule is worse, 1 some rule is worse, 3 refused.
+`--rows serve,mpk,ref` sets the S3 runs side by side instead, one run per named row, in that order:
+`serve` the `--engine deepinfer` run, `mpk` the `--engine mpk` run, `ref` the vLLM/SGLang reference
+(optional). It refuses runs whose load, model revision or driver differ (and a serve/mpk pair from two
+nodes), naming the field; otherwise it prints one table, one number per metric per run (the run's rule
+value), and the MPK verdict of `lab.rules.mpk_verdict`: `KEEP` or `STOP`.
+
+    lab/compare.py --rows serve,mpk,ref <s3_serve run> <s3_mpk run> <reference run>
+
+Exit codes: 0 no rule is worse (rows: KEEP), 1 some rule is worse (rows: STOP), 3 refused.
 """
 
 from __future__ import annotations
@@ -53,9 +62,13 @@ def compare_runs(paths: Sequence[Path]) -> list[dict[str, Any]]:
     blocks = []
     for path in paths[1:]:
         summary, records = load_run(path)
-        if summary["experiment"] != base_summary["experiment"]:
+        same_load = summary.get("load") is not None and summary.get("load") == base_summary.get("load")
+        if summary["experiment"] != base_summary["experiment"] and not same_load:
             raise RunError(f"{path} is experiment {summary['experiment']!r}, baseline is {base_summary['experiment']!r}")
         notes = []
+        if summary["experiment"] != base_summary["experiment"]:
+            notes.append(f"experiment {base_summary['experiment']} vs {summary['experiment']} (engine "
+                         f"{base_summary.get('engine')} vs {summary.get('engine')}), same load")
         if summary["config_sha256"] != base_summary["config_sha256"]:
             notes.append("config differs from the baseline's")
         if summary["synthetic"] != base_summary["synthetic"]:
@@ -88,15 +101,84 @@ def render(blocks: Sequence[dict[str, Any]]) -> str:
     return "\n".join(out).rstrip()
 
 
+ROWS = {"serve": "deepinfer", "mpk": "mpk", "ref": None}  # row -> the engine its run must report (ref: neither)
+# Run facts that must be equal before runs are set side by side, and what a mismatch is called.
+SAME = (("load", "load"), ("model_revision", "model revision"), ("driver", "driver"))
+
+
+def compare_rows(names: Sequence[str], paths: Sequence[Path]) -> dict[str, Any]:
+    """The three-row S3 comparison: refuses unequal runs, else one value per metric per run and the verdict."""
+    if unknown := [n for n in names if n not in ROWS]:
+        raise RunError(f"--rows: unknown row {unknown[0]!r}; rows are {', '.join(ROWS)}")
+    if len(set(names)) != len(names) or not {"serve", "mpk"} <= set(names):
+        raise RunError(f"--rows {','.join(names)}: each row once, serve and mpk required")
+    if len(names) != len(paths):
+        raise RunError(f"--rows names {len(names)} rows but {len(paths)} run directories were given")
+    runs = {name: (path, *load_run(path)) for name, path in zip(names, paths, strict=True)}
+    for name, (path, summary, _) in runs.items():
+        engine = summary.get("engine")
+        if summary.get("kind") != "serve":
+            raise RunError(f"{path} ({name}) is a {summary.get('kind')} run; --rows compares serve runs")
+        if ROWS[name] is not None and engine != ROWS[name]:
+            raise RunError(f"{path} is engine {engine!r}; row {name} needs engine {ROWS[name]!r}")
+        if ROWS[name] is None and engine in ("deepinfer", "mpk"):
+            raise RunError(f"{path} is engine {engine!r}; row ref is the vLLM/SGLang reference")
+    first, (first_path, first_summary, _) = names[0], runs[names[0]]
+    for key, label in SAME:
+        for name, (path, summary, _) in runs.items():
+            if summary.get(key) is None:
+                raise RunError(f"{label} differs: {path} ({name}) records none")
+            if summary[key] != first_summary[key]:
+                raise RunError(f"{label} differs: {first} {first_summary[key]!r} vs {name} {summary[key]!r}")
+    serve, mpk = runs["serve"][1], runs["mpk"][1]
+    if serve.get("node") != mpk.get("node"):
+        raise RunError(f"node differs: serve {serve.get('node')!r} vs mpk {mpk.get('node')!r}; the pass rule needs one node")
+    metrics = [e["metric"] for e in serve["evaluations"]]
+    rows = []
+    for name, (path, summary, _) in runs.items():
+        values = {e["metric"]: e for e in summary["evaluations"]}
+        rows.append({"row": name, "engine": summary.get("engine"), "run": str(path), "synthetic": summary["synthetic"],
+                     "status": summary["status"], "abort_reason": summary["abort_reason"],
+                     "values": {m: values[m]["value"] if m in values else None for m in metrics},
+                     "aggregates": {m: values[m]["aggregate"] if m in values else None for m in metrics}})
+    p95 = {name: next((r["values"]["itl_p95_ms"] for r in rows if r["row"] == name), None) for name in ("serve", "mpk")}
+    verdict = R.mpk_verdict(p95["serve"], p95["mpk"], runs["serve"][2], runs["mpk"][2])
+    return {"metrics": metrics, "rows": rows, "verdict": verdict, "load": first_summary["load"],
+            "model_revision": first_summary["model_revision"], "driver": first_summary["driver"], "node": serve.get("node")}
+
+
+def render_rows(result: dict[str, Any]) -> str:
+    metrics, rows = result["metrics"], result["rows"]
+    aggregates = rows[0]["aggregates"]
+    out = [f"model revision {result['model_revision']}  driver {result['driver']}  node {result['node']}",
+           f"load {json.dumps(result['load'], sort_keys=True)}"]
+    out += [f"note: {r['row']} is SYNTHETIC (fake backend)" for r in rows if r["synthetic"]]
+    out += [f"note: {r['row']} {r['status']}: {r['abort_reason']}" for r in rows if r["status"] != "complete"]
+    out += ["", "| row | engine | " + " | ".join(f"{aggregates[m]}({m})" for m in metrics) + " | run |",
+            "|---|---|" + "---:|" * len(metrics) + "---|"]
+    out += [f"| {r['row']} | {r['engine']} | " + " | ".join(_num(r["values"][m]) for m in metrics) + f" | {r['run']} |"
+            for r in rows]
+    v = result["verdict"]
+    out += ["", f"MPK: {v['verdict']} ({v['reason']}; rule: p95 ratio <= {v['limit']:.2f} and first {v['tokens']} token ids identical)"]
+    return "\n".join(out)
+
+
 def main(argv: Sequence[str] | None = None, stdout: TextIO = sys.stdout) -> int:
     p = argparse.ArgumentParser(prog="lab/compare.py", description="verdict per decision rule between lab runs")
-    p.add_argument("runs", type=Path, nargs="+", help="baseline run directory first")
+    p.add_argument("runs", type=Path, nargs="+", help="baseline run directory first (with --rows: one per row, in order)")
+    p.add_argument("--rows", help="serve,mpk[,ref]: the S3 side-by-side table and the MPK verdict")
     args = p.parse_args(argv)
     try:
-        blocks = compare_runs(args.runs)
+        if args.rows is not None:
+            result = compare_rows(args.rows.split(","), args.runs)
+        else:
+            blocks = compare_runs(args.runs)
     except RunError as exc:
         print(f"REFUSED: {exc}", file=stdout)
         return 3
+    if args.rows is not None:
+        print(render_rows(result), file=stdout)
+        return 0 if result["verdict"]["verdict"] == R.KEEP else 1
     print(render(blocks), file=stdout)
     return 1 if any(r["verdict"] == R.WORSE for b in blocks for r in b["rows"]) else 0
 
