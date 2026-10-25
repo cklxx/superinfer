@@ -64,6 +64,9 @@ class V41AttentionShape:
     window: int
     compress_ratios: tuple[int, ...]
     index_source_layer_ids: tuple[int, ...]
+    # layers that compress their own KV (and project their own index-K); the others read the nearest one before
+    # them (deepinfer/hugging_face/config.py:73-74: index-K sources default to the KV sources)
+    kv_source_layer_ids: tuple[int, ...] = ()
 
     @classmethod
     def from_config(cls, cfg: dict) -> V41AttentionShape:
@@ -78,6 +81,7 @@ class V41AttentionShape:
             window=text["sliding_window"],
             compress_ratios=tuple(text["compress_ratios"]),
             index_source_layer_ids=tuple(text["index_source_layer_ids"]),
+            kv_source_layer_ids=tuple(text.get("kv_source_layer_ids") or text["index_source_layer_ids"]),
         )
 
     @classmethod
@@ -95,12 +99,30 @@ class V41AttentionShape:
     def is_sparse(self, layer: int) -> bool:
         return self.compress_ratios[layer] > 0
 
+    @staticmethod
+    def _nearest(sources: tuple[int, ...], layer: int) -> int | None:
+        before = [s for s in sources if s <= layer]
+        return max(before) if before else None
+
+    def index_layer(self, layer: int) -> int | None:
+        """The layer whose top-k this sparse layer attends with: the nearest index source at or before it
+        (deepinfer/hugging_face/config.py:72; attn.py `has_local_index = is_sparse and is_index_source`)."""
+        return self._nearest(self.index_source_layer_ids, layer) if self.is_sparse(layer) else None
+
+    def is_index_source(self, layer: int) -> bool:
+        return self.is_sparse(layer) and self.index_layer(layer) == layer
+
+    def kv_layer(self, layer: int) -> int | None:
+        """The layer whose compressed KV cache and index-K cache this sparse layer reads."""
+        return self._nearest(self.kv_source_layer_ids, layer) if self.is_sparse(layer) else None
+
+    def is_kv_source(self, layer: int) -> bool:
+        return self.is_sparse(layer) and self.kv_layer(layer) == layer
+
     def index_k_layer(self, layer: int) -> int | None:
-        """The layer whose index-K cache this layer reads (itself when it is an index source)."""
-        if not self.is_sparse(layer):
-            return None
-        sources = [s for s in self.index_source_layer_ids if s <= layer]
-        return max(sources) if sources else None
+        """The layer whose index-K cache this layer's indexer reads (the KV source of its index layer)."""
+        source = self.index_layer(layer)
+        return None if source is None else self.kv_layer(source)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -481,7 +503,11 @@ def sparse_mla_decode(
 
 
 def plan_sparse_mla_decode(shape: V41AttentionShape, *, layer: int, batch: int, context_len: int, page_size: int) -> list[dict]:
-    """The device tasks one decode step of `layer` emits, for the builder's GraphPlan. No device calls."""
+    """The device tasks one decode step of `layer` emits, for the builder's GraphPlan. No device calls.
+
+    Only an index source layer scores the index keys; a later sparse layer attends with its source's top-k
+    (`index_layer`), so it plans no indexer ops of its own.
+    """
     ops = []
     window = min(shape.window, context_len)
     width = window
@@ -491,6 +517,7 @@ def plan_sparse_mla_decode(shape: V41AttentionShape, *, layer: int, batch: int, 
         pages = math.ceil(compressed / page_size)
         topk = min(shape.index_topk, compressed)
         width += topk
+    if shape.is_index_source(layer):
         ops.append(
             dict(
                 op="index_logits",
@@ -498,7 +525,9 @@ def plan_sparse_mla_decode(shape: V41AttentionShape, *, layer: int, batch: int, 
                 grid=(batch, pages),
                 shapes=dict(
                     q=(batch, shape.index_n_heads, shape.index_head_dim),
+                    weights=(batch, shape.index_n_heads),
                     k=(pages, page_size, shape.index_head_dim),
+                    k_scale=(pages, page_size),
                     out=(batch, compressed),
                 ),
                 dtype="fp8_e4m3->bf16",

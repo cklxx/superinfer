@@ -26,9 +26,10 @@ from superinfer.mpk.adapters.mirage.wire import (
 FULL = json.loads(FIXTURE_CONFIG.read_text())
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "superinfer/mpk/adapters/mirage/runtime"
-# The six glue kinds GLUE6 wired, and the ops each has in the full plan (40 layers; 38 index layers)
-GLUE6 = {"attend_split": 40, "attend_merge": 40, "attn_inverse_rope": 40, "router_topk": 40, "index_logits": 38,
-         "index_topk": 38}
+# The six glue kinds GLUE6 wired, and the ops each has in the full plan: 40 layers; the indexer only on the 8
+# index source layers (index_source_layer_ids), the other sparse layers attend with their source's top-k
+GLUE6 = {"attend_split": 40, "attend_merge": 40, "attn_inverse_rope": 40, "router_topk": 40, "index_logits": 8,
+         "index_topk": 8}
 
 
 def plans() -> Iterator[tuple[str, GraphPlan]]:
@@ -50,7 +51,7 @@ def test_every_op_maps_to_a_callable_and_the_six_glue_kinds_are_covered() -> Non
                 assert kernel == GLUE_KERNELS[op.name], (label, op.name)
                 glue[op.name] += 1
         if label == "full":
-            assert len(plan.ops) == 841 and dict(glue) == GLUE6, glue
+            assert len(plan.ops) == 781 and dict(glue) == GLUE6, glue
 
 
 @pytest.mark.parametrize("op_name", sorted(GLUE6))
@@ -117,16 +118,18 @@ def test_every_op_left_unwireable_has_a_written_reason_and_only_those() -> None:
     does not model (the rows the split attends over, the indexer's inputs), each with its reason."""
     plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
     gaps = plan_gaps(plan)
-    assert Counter(op.name for op, _ in gaps) == {"attend_split": 40, "index_logits": 38}
+    assert Counter(op.name for op, _ in gaps) == {"attend_split": 40, "index_logits": 8}
     for op, why in gaps:
         if op.name == "attend_split":
             assert why.startswith("input rows has no producer earlier in the plan: the plan has no op that writes")
         else:
             assert why.startswith(f"input q (1, 32, 128) resolves to op q_b_proj#{op.index - 1}")
-            for part in ("no index-query projection", "input k has no producer", "no input weights",
-                         "no input k_scale"):
+            for part in ("no index-query projection", "input k has no producer", "input weights has no producer",
+                         "input k_scale has no producer"):
                 assert part in why, why
     gapped = {op.index for op, _ in gaps}
-    assert len(plan.ops) - len(gapped) == 763
+    assert len(plan.ops) - len(gapped) == 733
+    index_layers = [op.layer for op in plan.ops if op.name == "index_logits"]
+    assert index_layers == FULL["text_config"]["index_source_layer_ids"]
     merge = next(op for op in plan.ops if op.name == "attend_merge")
     assert merge.weights == {"attn_sink": (64,)} and plan.derived["routed_scaling_factor"][0] == 1.5
