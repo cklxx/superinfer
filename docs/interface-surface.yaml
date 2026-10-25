@@ -5159,6 +5159,212 @@ debt:
   semantics: speculation_stats operation in superinfer.server.protocol.
   invariant: Preserve wire field names, aliases/defaults and strict extra=forbid request validation; no silent unsupported fields.
   reason: CLI, conversion or validation implementation; preserve external schema/route behavior behind retained entry points.
+- symbol: superinfer.kernels.fused.norm_quant.AMAX_CLAMP
+  signature: <inferred> = 0.0001
+  verdict: hide
+  semantics: AMAX_CLAMP data/alias in superinfer.kernels.fused.norm_quant.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.norm_quant.FP8_MAX
+  signature: <inferred> = 448.0
+  verdict: hide
+  semantics: FP8_MAX data/alias in superinfer.kernels.fused.norm_quant.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.norm_quant.Tensor
+  signature: <inferred> = Any
+  verdict: hide
+  semantics: Tensor data/alias in superinfer.kernels.fused.norm_quant.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.norm_quant.alloc_sf
+  signature: 'def (rows: int, groups: int, col_major: bool, device: Any) -> Tensor'
+  verdict: hide
+  semantics: alloc_sf in superinfer.kernels.fused.norm_quant.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.norm_quant.fp8_quant
+  signature: 'def (y: Tensor, group: int=128, round_sf: bool=True, col_major_sf: bool=True) -> tuple[Tensor, Tensor]'
+  verdict: hide
+  semantics: fp8_quant in superinfer.kernels.fused.norm_quant.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.norm_quant.rmsnorm
+  signature: 'def (x: Tensor, weight: Tensor, eps: float, residual: Tensor | None=None, out_scale: float=1.0) -> tuple[Tensor, Tensor | None]'
+  verdict: hide
+  semantics: rmsnorm in superinfer.kernels.fused.norm_quant.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.norm_quant.rmsnorm_fp8_quant
+  signature: 'def (x: Tensor, weight: Tensor, eps: float, residual: Tensor | None=None, out_scale: float=1.0, group: int=128, round_sf: bool=True, col_major_sf: bool=True, return_bf16: bool=False) -> Any'
+  verdict: hide
+  semantics: rmsnorm_fp8_quant in superinfer.kernels.fused.norm_quant.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.norm_quant.triton
+  signature: <inferred> = None
+  verdict: hide
+  semantics: triton data/alias in superinfer.kernels.fused.norm_quant.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.norm_rope_cast
+  signature: <inferred> = rope_cast.norm_rope_cast
+  verdict: hide
+  semantics: norm_rope_cast data/alias in superinfer.kernels.fused.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.reference.AMAX_CLAMP
+  signature: <inferred> = 0.0001
+  verdict: hide
+  semantics: AMAX_CLAMP data/alias in superinfer.kernels.fused.reference.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.reference.FP8_MAX
+  signature: <inferred> = 448.0
+  verdict: hide
+  semantics: FP8_MAX data/alias in superinfer.kernels.fused.reference.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.reference.Tensor
+  signature: <inferred> = Any
+  verdict: hide
+  semantics: Tensor data/alias in superinfer.kernels.fused.reference.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.reference.norm_rope_cast_ref
+  signature: 'def (x: Tensor, positions: Tensor, cos_sin_cache: Tensor, *, norm_weight: Tensor | None=None, eps: float=1e-06, offset: int | None=None, neox: bool=True, conjugate: bool=False, group: int=0,
+    round_sf: bool=True) -> Tensor | tuple[Tensor, Tensor]'
+  verdict: hide
+  semantics: norm_rope_cast_ref in superinfer.kernels.fused.reference.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.reference.per_token_cast_ref
+  signature: 'def (y: Tensor, group: int, round_sf: bool) -> tuple[Tensor, Tensor]'
+  verdict: hide
+  semantics: per_token_cast_ref in superinfer.kernels.fused.reference.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.reference.remap_ref
+  signature: 'def (indices: Tensor, block_tables: Tensor, block_size: int) -> Tensor'
+  verdict: hide
+  semantics: remap_ref in superinfer.kernels.fused.reference.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.reference.rmsnorm_fp8_quant_ref
+  signature: 'def (x: Tensor, weight: Tensor, eps: float, residual: Tensor | None=None, out_scale: float=1.0, group: int=128, round_sf: bool=True) -> tuple[Tensor, Tensor, Tensor | None]'
+  verdict: hide
+  semantics: rmsnorm_fp8_quant_ref in superinfer.kernels.fused.reference.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.reference.rmsnorm_ref
+  signature: 'def (x: Tensor, weight: Tensor, eps: float, residual: Tensor | None=None, out_scale: float=1.0) -> tuple[Tensor, Tensor | None]'
+  verdict: hide
+  semantics: rmsnorm_ref in superinfer.kernels.fused.reference.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.reference.rope_ref
+  signature: 'def (x: Tensor, positions: Tensor, cos_sin_cache: Tensor, offset: int, neox: bool, conjugate: bool) -> Tensor'
+  verdict: hide
+  semantics: rope_ref in superinfer.kernels.fused.reference.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.reference.topk_ref
+  signature: 'def (scores: Tensor, k: int, ends: Tensor) -> Tensor'
+  verdict: hide
+  semantics: topk_ref in superinfer.kernels.fused.reference.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.reference.topk_remap_ref
+  signature: 'def (scores: Tensor, k: int, ends: Tensor, block_tables: Tensor | None=None, block_size: int=0) -> Tensor'
+  verdict: hide
+  semantics: topk_remap_ref in superinfer.kernels.fused.reference.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.rope_cast
+  signature: reexport superinfer.kernels.fused.rope_cast
+  verdict: hide
+  semantics: reexport superinfer.kernels.fused.rope_cast; source signature is frozen separately.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.rope_cast.Tensor
+  signature: <inferred> = Any
+  verdict: hide
+  semantics: Tensor data/alias in superinfer.kernels.fused.rope_cast.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.rope_cast.norm_rope_cast
+  signature: 'def (x: Tensor, positions: Tensor | None=None, cos_sin_cache: Tensor | None=None, *, norm_weight: Tensor | None=None, eps: float=1e-06, offset: int | None=None, neox: bool=True, conjugate:
+    bool=False, group: int=0, round_sf: bool=True, col_major_sf: bool=True) -> Tensor | tuple[Tensor, Tensor]'
+  verdict: hide
+  semantics: norm_rope_cast in superinfer.kernels.fused.rope_cast.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.rope_cast.triton
+  signature: <inferred> = None
+  verdict: hide
+  semantics: triton data/alias in superinfer.kernels.fused.rope_cast.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.topk
+  signature: reexport superinfer.kernels.fused.topk
+  verdict: hide
+  semantics: reexport superinfer.kernels.fused.topk; source signature is frozen separately.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.topk.MAX_BLOCK
+  signature: <inferred> = 8192
+  verdict: hide
+  semantics: MAX_BLOCK data/alias in superinfer.kernels.fused.topk.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.topk.MAX_MERGE
+  signature: <inferred> = 8192
+  verdict: hide
+  semantics: MAX_MERGE data/alias in superinfer.kernels.fused.topk.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.topk.MAX_SEGMENT
+  signature: <inferred> = (2048, 8192)
+  verdict: hide
+  semantics: MAX_SEGMENT data/alias in superinfer.kernels.fused.topk.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.topk.MIN_SEGMENT
+  signature: <inferred> = (2048, 8192)
+  verdict: hide
+  semantics: MIN_SEGMENT data/alias in superinfer.kernels.fused.topk.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.topk.Tensor
+  signature: <inferred> = Any
+  verdict: hide
+  semantics: Tensor data/alias in superinfer.kernels.fused.topk.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.topk.remap
+  signature: 'def (indices: Tensor, block_tables: Tensor, block_size: int) -> Tensor'
+  verdict: hide
+  semantics: remap in superinfer.kernels.fused.topk.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.topk.topk_remap
+  signature: 'def (scores: Tensor, k: int, ends: Tensor, block_tables: Tensor | None=None, block_size: int=0, segment: int | None=None) -> Tensor'
+  verdict: hide
+  semantics: topk_remap in superinfer.kernels.fused.topk.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.topk.triton
+  signature: <inferred> = None
+  verdict: hide
+  semantics: triton data/alias in superinfer.kernels.fused.topk.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: superinfer.kernels.fused.topk_remap
+  signature: <inferred> = topk.topk_remap
+  verdict: hide
+  semantics: topk_remap data/alias in superinfer.kernels.fused.
+  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
+  reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
 counts:
   deepinfer:
     total: 48
@@ -5268,6 +5474,12 @@ counts:
     merge: 0
     hide: 19
     delete: 0
+  superinfer.kernels.fused:
+    total: 34
+    keep: 0
+    merge: 0
+    hide: 34
+    delete: 0
   superinfer.managers:
     total: 14
     keep: 14
@@ -5305,10 +5517,10 @@ counts:
     hide: 29
     delete: 1
 totals:
-  total: 781
+  total: 815
   keep: 430
   merge: 3
-  hide: 344
+  hide: 378
   delete: 4
 source_loaders:
   superinfer/kernels/indexer/reference.py:

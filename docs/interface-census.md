@@ -63,15 +63,16 @@ additional surface. A zero means the package exports no owned source declaration
 | `superinfer.engine` | 83 | 25 | 0 | 56 | 2 |
 | `superinfer.kernels` | 12 | 10 | 0 | 2 | 0 |
 | `superinfer.kernels.indexer` | 21 | 2 | 0 | 19 | 0 |
+| `superinfer.kernels.fused` | 34 | 0 | 0 | 34 | 0 |
 | `superinfer.managers` | 14 | 14 | 0 | 0 | 0 |
 | `superinfer.models` | 57 | 26 | 0 | 31 | 0 |
 | `superinfer.models.ports` | 49 | 34 | 3 | 12 | 0 |
 | `superinfer.observability` | 22 | 0 | 0 | 22 | 0 |
 | `superinfer.router` | 20 | 0 | 0 | 20 | 0 |
 | `superinfer.server` | 97 | 67 | 0 | 29 | 1 |
-| **TOTAL** | **781** | **430** | **3** | **344** | **4** |
+| **TOTAL** | **815** | **430** | **3** | **378** | **4** |
 
-**Totals: 781 source contracts; keep 430, merge 3, hide 344, delete 4.**
+**Totals: 815 source contracts; keep 430, merge 3, hide 378, delete 4.**
 
 ## Verdict per symbol
 
@@ -685,6 +686,45 @@ implementation members are not exempted by a broad class/package allowlist.
 | `superinfer.kernels.indexer.triton_mqa.triton` | hide | Kernel implementation/reference detail; capability lookup uses the two package-level operator exports. |
 | `superinfer.kernels.indexer.triton_mqa.triton_candidate_mqa_logits` | hide | Kernel implementation/reference detail; capability lookup uses the two package-level operator exports. |
 | `superinfer.kernels.indexer.triton_paged_mqa_logits` | keep | Engine contract or value shared across owners; retain its current semantics. |
+
+### `superinfer.kernels.fused`
+
+| Symbol | Verdict | Reason |
+| --- | --- | --- |
+| `superinfer.kernels.fused.norm_quant.AMAX_CLAMP` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.norm_quant.FP8_MAX` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.norm_quant.Tensor` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.norm_quant.alloc_sf` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.norm_quant.fp8_quant` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.norm_quant.rmsnorm` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.norm_quant.rmsnorm_fp8_quant` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.norm_quant.triton` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.norm_rope_cast` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.reference.AMAX_CLAMP` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.reference.FP8_MAX` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.reference.Tensor` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.reference.norm_rope_cast_ref` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.reference.per_token_cast_ref` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.reference.remap_ref` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.reference.rmsnorm_fp8_quant_ref` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.reference.rmsnorm_ref` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.reference.rope_ref` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.reference.topk_ref` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.reference.topk_remap_ref` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.rope_cast` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.rope_cast.Tensor` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.rope_cast.norm_rope_cast` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.rope_cast.triton` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.topk` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.topk.MAX_BLOCK` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.topk.MAX_MERGE` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.topk.MAX_SEGMENT` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.topk.MIN_SEGMENT` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.topk.Tensor` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.topk.remap` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.topk.topk_remap` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.topk.triton` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
+| `superinfer.kernels.fused.topk_remap` | hide | Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table. |
 
 ### `superinfer.managers`
 
