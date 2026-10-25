@@ -29,6 +29,25 @@ passed and 0 failed.
 B is runnable now: it needs only blocker 1 gone, and proves the wiring on the head-only subplan. C and D need
 blockers 2–5 gone. Before that they would only print a refusal line that is already known from the CPU.
 
+## S0.0 — bootstrap (before A; cap 20 min wall; the GPU idles)
+
+Every dependency the MPK path has needed so far, with the exact command for each. Run it from the repo root of the
+named branch. `$PY` is the repo venv's python. The venv has no pip module, so installs go through
+`uv pip install --python $PY`.
+
+| # | Dependency | Command | Check | Why it is needed |
+|---|---|---|---|---|
+| 1 | flashinfer 0.7.2.post1 (MLA symbols; also brings tvm-ffi) | `uv pip install --python $PY flashinfer-python==0.7.2.post1` | `$PY -c "import flashinfer.mla as m; print(hasattr(m,'BatchMLAPagedAttentionWrapper'), hasattr(m,'MLAPlanMetadata'))"` prints `True True` | `deepinfer/platform.py:239` gates attention on it; the deepinfer row and `scripts/node-preflight.sh` check 1 |
+| 2 | z3-solver 4.16.0.0 | `uv pip install --python $PY z3-solver==4.16.0.0` | `$PY -c "import z3; print(z3.get_version_string())"` prints `4.16.0` | `import z3` in the copied runtime (`superinfer/mpk/runtime`); the pin is Mirage's `requirements.txt` @ 63af900 |
+| 3 | Mirage Python deps | `uv pip install --python $PY cuda-python graphviz safetensors` | `$PY -c "import cuda.bindings.driver, graphviz, safetensors"` exits 0 | `from cuda.bindings import driver, nvrtc`, `import graphviz` in the copied runtime |
+| 4 | the four native artefacts | `bash scripts/build-mirage-native.sh` (T3, branch `mpk-native`; CUDA 12.x, not 13) | the script prints 4 lines: `libabstract_subexpr.so`, `libformal_verifier.so`, the deps headers (cutlass, json, z3) and `core.cpython-312-x86_64-linux-gnu.so`, each with its size | without them `_mirage_unavailable` returns a reason and `device=auto` serves the fake runtime |
+| 5 | native import | `$PY -c "from pathlib import Path; from superinfer.mpk.builders.bind import _mirage_unavailable as u; from superinfer.mpk.runtime import RUNTIME_ROOT as r; print(u(Path(r)))"` | prints `None` on the node | a non-None reason is the abort line of A |
+| 6 | checkpoint, R2 only and only after B passed | `$PY -c "from superinfer.mpk.builders.weights import open_checkpoint as o; i=o('$M'); print(len(i.shards), i.total_bytes)"` | prints `48 510286023000` | MPKWEIGHT's index of DeepSeek-V4.1-Flash-1017 @ `1bae0e10` (`docs/checkpoint-v41.md`) |
+| 7 | clean tree | `git status --porcelain \| wc -l` | prints `0` | `lab/run.py` exits 3 on a dirty tree; compare refuses a dirty row |
+
+Abort rule: any check that does not print its expected value within the 20-minute cap. Release the node; do not
+start B.
+
 ## A — node preflight (cap 20 min wall; GPU idle except the last 10 s)
 
 ```bash
