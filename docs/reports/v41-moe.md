@@ -27,7 +27,8 @@ bytes count all named non-view buffers without reuse.
 
 ## CPU acceptance
 
-All three commands from the brief passed:
+All three commands from the brief passed again on 2026-10-25 against
+implementation commit `3028bcf6df7ca7eaae32bd4d0494bc9cf8a942eb`:
 
 ```sh
 .venv/bin/python -m third_party.mirage_mpk.builders.v41_moe \
@@ -51,10 +52,25 @@ All three commands from the brief passed:
   when the batch has at most eight rows.
 - Ruff lint and formatting checks pass for the builder and all four test files.
 
+Building the checked-in configuration at each required token count also gave
+the following results. Every plan contains 40 MoE layers and
+1,090,152,099,840 resident weight bytes; chunking shares the layer weights.
+
+| Tokens | Device tasks described | Zero-copy views | Activation bytes |
+| --- | ---: | ---: | ---: |
+| 1 | 440 | 40 | 7,835,680 |
+| 8 | 440 | 40 | 61,824,160 |
+| 32 | 880 | 80 | 247,050,560 |
+| 128 | 3,520 | 320 | 988,202,240 |
+
+The checkpoint configuration SHA-256 for this acceptance run is
+`8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879`.
+The combined four-file test run passed all 279 tests with no skips.
+
 Additional checks (all CPU):
 
 ```sh
-.venv/bin/python -m pytest -q tests/mpk/test_v41_moe_registration.py tests/mpk/test_v41_moe_swapab.py
+.venv/bin/python -m pytest -q tests/mpk/test_v41_moe.py tests/mpk/test_v41_moe_numerics.py tests/mpk/test_v41_moe_registration.py tests/mpk/test_v41_moe_swapab.py
 .venv/bin/ruff check third_party/mirage_mpk/builders/v41_moe.py tests/mpk
 .venv/bin/ruff format --check third_party/mirage_mpk/builders/v41_moe.py tests/mpk
 ```
