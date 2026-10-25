@@ -204,3 +204,26 @@ Kimi-K3 延后，不占当前范围。
 2. 每个任务项的 commit 是真哈希，用 `git log --oneline` 可查。
 3. 状态变化只改本文件，不改历史提交。
 4. 上机之后，O3 的「H200 上定矩阵」与 O7 全部条目要回填实测数字。
+
+---
+
+## Scope change 2026-10-25 — V4.1 only, GLM shelved
+
+Owner's decision: 「V4.1 做好 GLM 搁置」. Kimi-K3 stays deferred as decided earlier.
+
+What this changes:
+
+| Area | Before | Now |
+|---|---|---|
+| Active model families | DeepSeek-V4.1, GLM-5.3, (Kimi-K3 deferred) | **DeepSeek-V4.1 only** |
+| Kernel roles that must close | 39 role rows across three families | **10 roles** (V4.1) |
+| K1 blocking roles | attention, candidate_index | **attention only** |
+| MPK target builder work | 2 builders, 2000–5000 lines each | **one builder, V4.1** |
+| GLM table rows | active gate | data kept in `deepinfer/kernels.toml`, excluded from the gate |
+
+Rules that follow:
+
+1. The gate judges V4.1 only. A GLM or K3 row that fails or is unported does not block the gate.
+2. GLM work already merged stays in the tree; nothing is deleted, so the collaborator porting GLM-5.3
+   operators has a place to land later.
+3. Any worker brief that still lists GLM as in-scope is stale; the V4.1 row set is the scope.

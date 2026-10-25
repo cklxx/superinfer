@@ -25,7 +25,7 @@ with the evidence section in `docs/kernels-ranking.md` that motivates it.
 
 | Fact | Values | Who would produce it | Needed by |
 |---|---|---|---|
-| `phase` | `"prefill"`, `"decode"` | the two attention entry points (`attention_backend.py:130,185`); the EP layer per forward | `deepseek_v4_1.attention`, GLM `moe.ep_dispatch` |
+| `phase` | `"prefill"`, `"decode"` | the EP layer per forward | GLM `moe.ep_dispatch` |
 | `candidate_dense_ok` | `true`, `false` | indexer: `max_kv_len * 132 <= candidate_width * 2304` (ranking §E4) | `deepseek_v4_1.candidate_index`, `deepseek_v4_1.decode_index` |
 | `spec_tokens` | `0`, `">0"` | the KDA layer, from the spec-decode metadata | GLM `kda.decode`, Kimi `kda.decode_k3` |
 | `kda_heads` | per-GPU head count, e.g. `12, 24, 48, 96` | KDA layer: `num_heads // tp` | GLM `kda.decode`, Kimi `kda.decode_k3` |
@@ -38,11 +38,17 @@ with the evidence section in `docs/kernels-ranking.md` that motivates it.
 
 ## DeepSeek-V4.1
 
-### `attention`: facts `["phase"]`
+### `attention`: no fact
 
-Order: FlashMLA SM90 sparse prefill for prefill; the torch path for decode until the V4.1 decode
-port lands (ranking §E1). After the port, the same FlashMLA build serves both phases and the
-`phase` key goes away.
+No `phase` fact: every option serves both entry points, `prefill_attn_varlen_sparse`
+(`attention_backend.py:237`) and `decode_mla_mqa_sparse` (`attention_backend.py:295`), and the
+option is fixed at load time, by the imports (`attention_backend.py:8`) and the Q-weight permutation
+for the fused option (`attn.py:91`).
+
+Order today: the table's static order per platform. The change that would make `phase` a real fact
+is a prefill-only option: FlashMLA SM90 sparse prefill (FM@ba89, ranking §E1), while V4.1 decode on
+SM90 stays on the torch path until the decode port lands. That option would add, and the role would
+then declare, the fact:
 
 ```toml
 [families.deepseek_v4_1.roles.attention]
@@ -56,9 +62,9 @@ kernel = "torch_sparse_attention"
 platforms = ["sm90", "sm100", "ascend"]
 ```
 
-`attention_backend.py` today branches on `kernels["attention"]` at import time
-(`attention_backend.py:5`). A `phase` fact needs `select("attention", phase=...)` at the two entry
-points instead.
+It also needs `select("attention", phase=...)` at the two entry points instead of
+`kernels["attention"]`. After the decode port, the same FlashMLA build serves both phases and the
+fact goes away again.
 
 ### `absorb_einsum`: no fact
 
@@ -231,7 +237,7 @@ backed by evidence. There is no published comparison at other sizes.
 
 | Role | Deciding fact | Produced today? |
 |---|---|---|
-| `deepseek_v4_1.attention` | `phase` | no |
+| `deepseek_v4_1.attention` | none (static order); `phase` only once a prefill-only option exists | n/a |
 | `deepseek_v4_1.absorb_einsum` | none (static order) | n/a |
 | `deepseek_v4_1.moe` | `Precision.expert_dtype` (`fp4` on SM90) + `mma` | `mma` yes; `expert_dtype="fp4"` on SM90 no |
 | `deepseek_v4_1.candidate_index` | `candidate_dense_ok` | no |
