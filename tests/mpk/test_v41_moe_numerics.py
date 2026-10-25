@@ -23,6 +23,7 @@ from third_party.mirage_mpk.builders.v41_moe import RoutingResult, combine_exper
 
 ROOT = Path(__file__).resolve().parents[2]
 FloatArray = NDArray[np.float32] | NDArray[np.float64]
+COMBINE_CASES = [(1, 1, 5, 5, 0), (8, 3, 5, 9, 2), (16, 6, 7, 11, 3)]
 
 
 @pytest.fixture(scope="module")
@@ -34,6 +35,21 @@ def host_helpers(tmp_path_factory: pytest.TempPathFactory) -> ctypes.CDLL:
     directory = tmp_path_factory.mktemp("v41-moe-host-helper")
     source = directory / "helpers.cpp"
     library = directory / "helpers.so"
+    # The float combine template itself only uses pointers and thread builtins.
+    # Shadow its unrelated CUDA dependency umbrella without changing or copying
+    # the vendored implementation. This does not validate BF16 or CUDA codegen.
+    common_header = directory / "tasks/common/common_header.cuh"
+    common_header.parent.mkdir(parents=True)
+    common_header.write_text("#pragma once\n")
+    combine_wrappers = "".join(
+        f'extern "C" void host_combine_{tokens}_{topk}_{width}_{stride}(\n'
+        "    const float *input, const float *weights, const float *shared,\n"
+        "    float *output, bool with_shared) {\n"
+        f"  kernel::mul_sum_add_sm100_task_impl<float, {tokens}, {width}, {topk}, {stride}>(\n"
+        "      input, weights, with_shared ? shared : nullptr, output);\n"
+        "}\n"
+        for tokens, topk, width, stride, _ in COMBINE_CASES
+    )
     source.write_text(
         "#define __device__\n"
         "#define __forceinline__ inline\n"
@@ -41,6 +57,7 @@ def host_helpers(tmp_path_factory: pytest.TempPathFactory) -> ctypes.CDLL:
         "static constexpr HostDim threadIdx{0, 0, 0};\n"
         "static constexpr HostDim blockDim{1, 1, 1};\n"
         '#include "third_party/mirage_mpk/builders/v41_moe_tasks.cuh"\n'
+        '#include "third_party/mirage_mpk/include/mirage/persistent_kernel/tasks/blackwell/mul_sum_add_sm100.cuh"\n'
         'extern "C" void host_permute(const int *indices, int *routing,\n'
         "                             int *mask, int *histogram,\n"
         "                             int tokens, int experts, int k) {\n"
@@ -60,10 +77,10 @@ def host_helpers(tmp_path_factory: pytest.TempPathFactory) -> ctypes.CDLL:
         'extern "C" void host_swiglu(const float *gate_up, float *output,\n'
         "                            int rows, int intermediate, float limit) {\n"
         "  kernel::v41_swiglu(gate_up, output, rows, intermediate, limit);\n"
-        "}\n"
+        "}\n" + combine_wrappers
     )
     compiled = subprocess.run(
-        [compiler, "-std=c++17", "-shared", "-fPIC", "-O2", "-I", str(ROOT), str(source), "-o", str(library)],
+        [compiler, "-std=c++17", "-shared", "-fPIC", "-O2", "-I", str(directory), "-I", str(ROOT), str(source), "-o", str(library)],
         capture_output=True,
         text=True,
         check=False,
@@ -78,6 +95,10 @@ def host_helpers(tmp_path_factory: pytest.TempPathFactory) -> ctypes.CDLL:
     loaded.host_topk_no_bias.argtypes = [floating, integer, floating, ctypes.c_int, ctypes.c_int, ctypes.c_bool, ctypes.c_float]
     loaded.host_swiglu.argtypes = [floating, floating, ctypes.c_int, ctypes.c_int, ctypes.c_float]
     for function in (loaded.host_permute, loaded.host_gate, loaded.host_topk, loaded.host_topk_no_bias, loaded.host_swiglu):
+        function.restype = None
+    for tokens, topk, width, stride, _ in COMBINE_CASES:
+        function = getattr(loaded, f"host_combine_{tokens}_{topk}_{width}_{stride}")
+        function.argtypes = [floating, floating, floating, floating, ctypes.c_bool]
         function.restype = None
     return loaded
 
@@ -171,6 +192,57 @@ def _assert_routing_metadata(result: RoutingResult, expected_indices: NDArray[np
     count = int(result.expert_mask[-1])
     assert count == len(active)
     np.testing.assert_array_equal(np.sort(result.expert_mask[:count]), active)
+
+
+@pytest.mark.parametrize("tokens,topk,width,stride,offset", COMBINE_CASES)
+@pytest.mark.parametrize("with_shared", [False, True])
+def test_vendored_float_combine_matches_independent_reference_with_strided_columns(
+    host_helpers: ctypes.CDLL,
+    tokens: int,
+    topk: int,
+    width: int,
+    stride: int,
+    offset: int,
+    with_shared: bool,
+) -> None:
+    """Exercise the unchanged scalar combine source and layout, not BF16/CUDA."""
+    rng = np.random.default_rng(8800 + tokens + topk)
+    sentinel = np.float32(-9173)
+    input_storage = np.full(tokens * topk * stride + 2, sentinel, dtype=np.float32)
+    shared_storage = np.full(tokens * stride + 2, sentinel, dtype=np.float32)
+    output_storage = np.full(tokens * stride + 2, sentinel, dtype=np.float32)
+    expert_outputs = input_storage[1:-1].reshape(tokens, topk, stride)[:, :, offset : offset + width]
+    shared = shared_storage[1:-1].reshape(tokens, stride)[:, offset : offset + width]
+    expert_outputs[:] = rng.normal(size=expert_outputs.shape)
+    shared[:] = rng.normal(size=shared.shape)
+    weights = rng.uniform(0, 1, size=(tokens, topk)).astype(np.float32)
+    weights *= np.float32(1.5) / weights.sum(axis=1, keepdims=True)
+    # A zero-weight slot must contribute nothing, and the last token has no
+    # routed contribution at all when there is more than one token.
+    if topk > 1:
+        weights[0, 1] = 0
+    if tokens > 1:
+        weights[-1] = 0
+    expected = _oracle_combine(expert_outputs, weights, shared if with_shared else None)
+    input_before = input_storage.copy()
+    shared_before = shared_storage.copy()
+    weights_before = weights.copy()
+    function = getattr(host_helpers, f"host_combine_{tokens}_{topk}_{width}_{stride}")
+    function(
+        input_storage[1 + offset : -1],
+        weights,
+        shared_storage[1 + offset : -1],
+        output_storage[1 + offset : -1],
+        with_shared,
+    )
+    actual = output_storage[1:-1].reshape(tokens, stride)[:, offset : offset + width]
+    np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-6)
+    untouched = np.ones(output_storage.shape, dtype=bool)
+    untouched[1:-1].reshape(tokens, stride)[:, offset : offset + width] = False
+    np.testing.assert_array_equal(output_storage[untouched], sentinel)
+    np.testing.assert_array_equal(input_storage, input_before)
+    np.testing.assert_array_equal(shared_storage, shared_before)
+    np.testing.assert_array_equal(weights, weights_before)
 
 
 @pytest.mark.parametrize("tokens", [1, 8, 32, 128])

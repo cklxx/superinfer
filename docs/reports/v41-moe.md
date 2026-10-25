@@ -27,8 +27,10 @@ bytes count all named non-view buffers without reuse.
 
 ## CPU acceptance
 
-All three commands from the brief passed again on 2026-10-25 against
-implementation commit `3028bcf6df7ca7eaae32bd4d0494bc9cf8a942eb`:
+All three commands from the brief passed again on 2026-10-25. The planner
+implementation remains at `3028bcf6df7ca7eaae32bd4d0494bc9cf8a942eb`; the
+numerical suite now also executes the vendored weighted-combine source on the
+host:
 
 ```sh
 .venv/bin/python -m third_party.mirage_mpk.builders.v41_moe \
@@ -43,9 +45,15 @@ implementation commit `3028bcf6df7ca7eaae32bd4d0494bc9cf8a942eb`:
   DAG dependencies, byte accounting, vendored registration bindings and CLI
   configuration errors. Invalid top-level or text configurations are rejected
   before dtype inference, with an argparse error instead of an AttributeError.
-- Numerical suite: 139 passed; independent random-weight routing/top-k and
+- Numerical suite: 145 passed; independent random-weight routing/top-k and
   combine references, with combine absolute tolerance `1e-6`. Host-compiled
-  helper checks cover scoring, top-k, permutation and clamped SwiGLU.
+  helper checks cover scoring, top-k, permutation and clamped SwiGLU. Six
+  additional cases execute the unchanged vendored weighted-combine template
+  with float inputs against the independent scalar oracle at absolute tolerance
+  `1e-6`. They cover shared/null shared output, multiple tokens and top-k counts,
+  zero weights, offset/strided column partitions, input immutability and output
+  guards. A temporary header shim removes CUDA-only includes for this host
+  check; it does not validate BF16 arithmetic or device compilation.
 - Registration and accumulator suites: 7 passed. Registration checks operand
   identity, views and validation before graph mutation. The accumulator test
   protects the swapAB fix for clearing eight floats into a four-float fragment
@@ -65,7 +73,7 @@ the following results. Every plan contains 40 MoE layers and
 
 The checkpoint configuration SHA-256 for this acceptance run is
 `8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879`.
-The combined four-file test run passed all 279 tests with no skips.
+Across the four test files, all 285 tests passed with no skips.
 
 Additional checks (all CPU):
 
