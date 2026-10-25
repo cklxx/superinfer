@@ -1,7 +1,8 @@
 """MPK lifecycle and streaming behind the frozen Engine seam (decision D-13).
 
-The private device boundary is injectable in CPU tests. A real adapter requires
-an MPK model/API and SM90 validation. Importing and construction need no GPU stack.
+The private device boundary is injectable in CPU tests. The device backend is the
+vendored Mirage runtime (`superinfer.engine._mirage`), qwen3 only, unvalidated on
+SM90 until an H200 run. Importing and construction need no GPU stack.
 """
 
 from __future__ import annotations
@@ -51,14 +52,14 @@ class _DeviceBackend(Protocol):
     async def release(self, request_id: str) -> None: ...
 
 
+class _Unsupported(ValueError):
+    """Raised by submit before the device is touched; the engine stays READY."""
+
+
 def _create_backend(config: MPKEngineConfig) -> _DeviceBackend:
-    # The supplied research establishes no Mirage model-loader API. Do not guess
-    # one, or silently substitute replay for a requested device engine.
-    raise RuntimeError(
-        "MPK device backend is not configured: a verified Mirage MPK model adapter "
-        "and GPU validation are required; this round proves the Engine contract "
-        "with an injected deterministic backend (D-13)"
-    )
+    from superinfer.engine._mirage import _MirageBackend
+
+    return _MirageBackend(config)
 
 
 @dataclass(slots=True)
@@ -222,6 +223,8 @@ class MPKEngine:
                 first = False
                 if finish is not None:
                     return
+        except _Unsupported:
+            raise
         except Exception as exc:
             self._health = EngineHealth(HealthStatus.FAILED, str(exc))
             raise
