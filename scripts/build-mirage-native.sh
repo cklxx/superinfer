@@ -34,12 +34,25 @@ die() { echo "build-mirage-native: missing prerequisite: $*" >&2; exit 1; }
 say() { echo "build-mirage-native: $*"; }
 need_cmd() { command -v "$1" >/dev/null 2>&1 || die "$1 ($2)"; }
 
+# glibc >= 2.41 declares sinpi/cospi/rsqrt(f) noexcept (C23); CUDA 12.8 and 12.9 crt/math_functions.h declare them
+# without, and every nvcc compile (even cmake's compiler probe) fails "exception specification is incompatible".
+# The fix NVIDIA shipped later and distributions apply: add noexcept (true) to those six declarations.
+GLIBC_FNS='(rsqrt|rsqrtf|sinpi|sinpif|cospi|cospif)'
+glibc_needs_patch() { [[ "$(printf '%s\n2.41\n' "$(ldd --version | head -1 | awk '{print $NF}')" | sort -V | head -1)" == 2.41 ]]; }
+math_unpatched() { grep -qE "^extern .*\b$GLIBC_FNS\((float|double) x\);" "$1/include/crt/math_functions.h"; }
+patch_glibc241() {  # DIR
+  if glibc_needs_patch && math_unpatched "$1"; then
+    sed -i -E "s/^(extern .*\b$GLIBC_FNS\((float|double) x\));/\1 noexcept (true);/" "$1/include/crt/math_functions.h"
+    say "patched $1/include/crt/math_functions.h: 6 declarations noexcept for glibc >= 2.41"
+  fi
+}
+
 # ---------------------------------------------------------------------------------------------------------------
 fetch_cuda12() {  # DIR: unpack the redist components into one toolkit tree (bin/ include/ lib/), sha256-checked
   local dest="$1" base="https://developer.download.nvidia.com/compute/cuda/redist"
   need_cmd curl "download the CUDA redist tarballs"; need_cmd python3 "read the redist manifest"
   if [[ -x "$dest/bin/nvcc" && -f "$dest/.redist-$CUDA12_REDIST" ]]; then
-    say "CUDA $CUDA12_REDIST at $dest: already assembled, nothing fetched"; return 0
+    say "CUDA $CUDA12_REDIST at $dest: already assembled, nothing fetched"; patch_glibc241 "$dest"; return 0
   fi
   local dl="$dest/.download"; mkdir -p "$dl"
   curl -fsSL -o "$dl/manifest.json" "$base/redistrib_$CUDA12_REDIST.json"
@@ -55,6 +68,7 @@ fetch_cuda12() {  # DIR: unpack the redist components into one toolkit tree (bin
     tar -xJf "$dl/${rel##*/}" -C "$dest" --strip-components=1
   done
   [[ -e "$dest/lib64" ]] || ln -s lib "$dest/lib64"
+  patch_glibc241 "$dest"
   touch "$dest/.redist-$CUDA12_REDIST"; rm -rf "$dl"
   "$dest/bin/nvcc" --version | tail -2
   say "CUDA $CUDA12_REDIST assembled at $dest; now run: CUDA_HOME=$dest $0"
@@ -95,6 +109,9 @@ cuda_ver=$("$CUDA_HOME/bin/nvcc" --version | sed -n 's/.*release \([0-9.]*\),.*/
 for h in cuda_runtime.h cublas_v2.h curand_kernel.h cub/cub.cuh; do
   [[ -f "$CUDA_HOME/include/$h" ]] || die "$CUDA_HOME/include/$h"
 done
+if glibc_needs_patch && math_unpatched "$CUDA_HOME"; then
+  die "a glibc-2.41-compatible $CUDA_HOME/include/crt/math_functions.h (sinpi/cospi/rsqrt lack noexcept; $0 --fetch-cuda12 $CUDA_HOME patches it)"
+fi
 git -C "$MIRAGE_SRC" cat-file -e "$MIRAGE_COMMIT^{commit}" 2>/dev/null \
   || die "Mirage commit $MIRAGE_COMMIT in MIRAGE_SRC=$MIRAGE_SRC (git clone -b mpk https://github.com/mirage-project/mirage $MIRAGE_SRC)"
 [[ -f "$RUNTIME/persistent_kernel.py" && -d "$RUNTIME/_native" ]] || die "the copied runtime at $RUNTIME"
@@ -108,11 +125,12 @@ mkdir -p "$BUILD_ROOT"
 if [[ ! -d "$SRC/.git" ]]; then
   git clone --quiet --no-checkout "$MIRAGE_SRC" "$SRC"
 fi
-if [[ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" != "$MIRAGE_COMMIT" ]]; then
-  git -C "$SRC" -c advice.detachedHead=false checkout --quiet "$MIRAGE_COMMIT"
+if [[ "$(git -C "$SRC" rev-parse HEAD 2>/dev/null)" != "$MIRAGE_COMMIT" \
+      || -n "$(git -C "$SRC" status --porcelain --untracked-files=no --ignore-submodules=all)" ]]; then
+  git -C "$SRC" -c advice.detachedHead=false checkout --force --quiet "$MIRAGE_COMMIT"
 fi
 # submodule URLs come from .gitmodules (GitHub); MIRAGE_SRC's own deps/ are not trusted to be at the recorded commits
-if git -C "$SRC" submodule status deps/cutlass deps/json deps/z3 | grep -q '^[-+U]'; then
+if [[ "$(git -C "$SRC" submodule status deps/cutlass deps/json deps/z3 | grep -c '^ ')" != 3 ]]; then
   say "submodules: fetching recorded commits (depth 1)"
   git -C "$SRC" submodule update --init --depth 1 deps/cutlass deps/json deps/z3
 else
@@ -146,7 +164,8 @@ build_rust formal_verifier src/search/verification/formal_verifier_equiv
 # --- libmirage_runtime.a (static; linked into the cython extension) ---------------------------------------------
 LIBRT="$SRC/build/libmirage_runtime.a"
 before=$(digest "$LIBRT")
-if [[ ! -f "$SRC/build/CMakeCache.txt" ]]; then
+if [[ ! -f "$SRC/build/Makefile" ]]; then
+  rm -f "$SRC/build/CMakeCache.txt"; rm -rf "$SRC/build/CMakeFiles"
   "$CMAKE" -S "$SRC" -B "$SRC/build" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
     -DCMAKE_CUDA_COMPILER="$CUDA_HOME/bin/nvcc" -DCMAKE_CUDA_HOST_COMPILER="$HOST_CXX" \
