@@ -87,3 +87,10 @@ Every claim below can only be settled on a device. Each comes with the reason it
   device. The config comment says so.
 - Worker worktrees were cut from main without `mpk-vendor`. INDEX and BUILD worked without the vendored tree, and
   each defined its own side of the `attention_impl` contract, which caused the 11 failures at `4d881c8`.
+
+## Worker state at stop (19:40 local)
+
+All four worker processes are alive, and all four had gone 20 minutes or more without a commit or a working-tree
+edit: INDEX 29.6 min, BUILD 22.9, SERVE 20.3, ORACLE 24.2. Every worker commit is merged (0 unmerged on each
+branch). Each brief's CPU acceptance commands pass on `v41-mpk`. The work left in every brief needs a device or a
+file this program does not own, so the lead did not take any of it over.
