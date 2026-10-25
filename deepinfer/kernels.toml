@@ -16,6 +16,7 @@ fp8_block32 = "FP8 GEMMs with 32-wide scale blocks (1x32 weight scales)"
 # when its package imports in the running process.
 flashinfer_mla_sparse = "FlashInfer FA3 batch MLA (flashinfer.mla.BatchMLAPagedAttentionWrapper) imports on a CUDA runtime"
 triton_indexer = "Triton imports on a CUDA runtime, so superinfer.kernels.indexer exports both in-tree Triton indexer kernels (triton_candidate_mqa_logits, triton_paged_mqa_logits)"
+triton_fused_small = "Triton imports on a CUDA runtime, so superinfer.kernels.fused defines its fused rope+cast and top-k+remap kernels"
 
 [platforms.sm100]
 capabilities = ["cuda_runtime", "fp4_mma", "packed_ue8m0_scales", "fp8_block32"]
@@ -212,6 +213,36 @@ kernel = "fp8_einsum_bf16_out"
 probe = "deep_gemm.fp8_einsum"
 platforms = ["sm90"]
 when = { packed_scales = [false], granularity = [128] }
+
+# Pairs of small decode ops the SM90 path runs as two launches. The first option of each role is an
+# in-tree Triton fusion (superinfer/kernels/fused, measured against the TileLang chain in
+# docs/reports/opt-fuse.md); the last is the chain it replaces.
+# rope_cast: `_wv_and_o_proj`'s inverse RoPE + per_token_cast when attention is not the SM100 fused
+# kernel. Triton writes FP32 scales only, hence packed_scales = false.
+[families.deepseek_v4_1.roles.rope_cast]
+facts = []
+[[families.deepseek_v4_1.roles.rope_cast.options]]
+kernel = "triton_rope_cast"
+platforms = ["sm90"]
+requires = ["triton_fused_small"]
+when = { packed_scales = [false] }
+[[families.deepseek_v4_1.roles.rope_cast.options]]
+kernel = "rotary+per_token_cast"
+platforms = ["sm90", "sm100", "ascend"]
+
+[families.deepseek_v4_1.roles.index_topk]
+facts = ["candidates"]
+# The fused kernel maps logical ids straight through block_tables; candidate-block restoration
+# (restore_candidate_indices_inplace) sits between the two in the unfused chain, so it keeps that.
+# It reads fp32 logits, which the decode indexer writes for FP8 index keys (index_attn.py psum_dtype).
+[[families.deepseek_v4_1.roles.index_topk.options]]
+kernel = "triton_topk_remap"
+platforms = ["sm90"]
+requires = ["triton_fused_small"]
+when = { index_dtype = ["fp8"], candidates = [false] }
+[[families.deepseek_v4_1.roles.index_topk.options]]
+kernel = "topk+convert_kv_index"
+platforms = ["sm90", "sm100", "ascend"]
 
 # ---------------------------------------------------------------------------------------------
 # ORT-B appends below this line: [families.glm_5_3] / [families.kimi_k3] roles (the H200

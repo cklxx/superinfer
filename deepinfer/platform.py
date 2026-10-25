@@ -238,6 +238,7 @@ def platform_facts(name: str, table: KernelTable | None = None) -> PlatformFacts
 _BUILD_CAPABILITIES = {
     "flashinfer_mla_sparse": ("cuda_runtime", "flashinfer.mla", ("BatchMLAPagedAttentionWrapper", "MLAPlanMetadata")),
     "triton_indexer": ("cuda_runtime", "superinfer.kernels.indexer", ("triton_candidate_mqa_logits", "triton_paged_mqa_logits")),
+    "triton_fused_small": ("cuda_runtime", "superinfer.kernels.fused", ("norm_rope_cast", "topk_remap")),
 }
 
 

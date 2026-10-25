@@ -15,8 +15,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-EXPECTED = {"causal_conv1d", "group_quant", "kpool_compress", "kv_insert", "rmsnorm", "rope_fp8", "situ_and_mul",
-            "topk"}
+EXPECTED = {"causal_conv1d", "fused_norm_quant", "fused_rope_cast", "fused_topk_remap", "group_quant", "kpool_compress",
+            "kv_insert", "rmsnorm", "rope_fp8", "situ_and_mul", "topk"}
 
 
 @pytest.mark.skipif(importlib.util.find_spec("torch") is None or importlib.util.find_spec("triton") is None,

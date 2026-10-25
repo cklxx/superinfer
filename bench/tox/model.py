@@ -33,7 +33,9 @@ SM90_ROLES = {
     "index": "fp8_fp4_mqa_logits(non-MX)",
     "candidate_index": "torch_candidate_mqa_logits",
     "absorb_einsum": "fp8_einsum_bf16_out",
+    "rope_cast": "rotary+per_token_cast",  # attn.rope_conj + attn.context_cast below
 }
+INDEX_TOPK_SM90 = "topk+convert_kv_index"  # index.topk + index.convert_kv_index below
 MOE_SM90 = "m_grouped_fp8_fp4_gemm_nt_contiguous"
 DECODE_INDEX_PAGED = "fp8_fp4_paged_mqa_logits"
 DECODE_INDEX_TORCH = "torch_candidate_mqa_logits"
@@ -651,11 +653,14 @@ def check_roles(family: str, layers: tuple[Layer, ...]) -> dict[str, str]:
     moe = kernels.select("moe", mma="fp8xfp8", within_nvl=True)
     if moe != MOE_SM90:
         drift["moe"] = (MOE_SM90, moe)
+    index_topk = kernels.select("index_topk", candidates=False)
+    if index_topk != INDEX_TOPK_SM90:
+        drift["index_topk"] = (INDEX_TOPK_SM90, index_topk)
     decode_index = {f"decode_index(layer={layer.idx})": _decode_index(layer) for layer in layers if layer.index_source}
     drift |= {key: (DECODE_INDEX_MODELLED, got) for key, got in decode_index.items() if got not in DECODE_INDEX_MODELLED}
     if drift:
         raise RuntimeError(f"kernel table drifted from the modelled SM90 graph (want, got): {drift}")
-    return {**roles, "moe": moe, **decode_index}
+    return {**roles, "moe": moe, "index_topk": index_topk, **decode_index}
 
 
 def build_graph(family: str, shape: Shape, context: int, max_model_len: int, num_layers: int | None = None) -> Graph:

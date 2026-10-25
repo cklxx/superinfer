@@ -90,18 +90,20 @@ implementation:
 | 35 | 4 | kimi_k3 | `moe.ep_dispatch_k3` | `moonep_dispatch_combine` | same | `MoonshotAI/MoonEP` `moonep/{dispatch,combine}.py` @ `d86fda4` | equal | yes | Nothing. No published MoonEP-vs-DeepEP SM90 comparison |
 | 36 | 4 | kimi_k3 | `fla.fused_rms_norm_gated_k3` | `fused_rms_norm_gated` | same | `fla-org/flash-linear-attention` `fla/modules/norm/fused_norm_gate.py` @ `a400aff` | equal | yes | Nothing |
 | 37 | 4 | kimi_k3 | `kimi_k3.low_latency_proj` | `kimi_k3_projections_sm90` (`torch.mm` + `dsv3_fused_a_gemm`) | same. The cute-dsl skinny GEMM rejects SM90 | vLLM `vllm/models/kimi_k3/nvidia/low_latency_gemm.py` (research-kimi-k3 K8, `:68-78,726-731`) @ `4e59165` | equal | yes | Nothing |
+| 38 | 4 | deepseek_v4_1 | `rope_cast` | `triton_rope_cast` with `triton_fused_small`, else `rotary+per_token_cast` (tile-kernels `apply_rotary` + `per_token_cast`) | FlashMLA `fused_norm_rope_attn_rope_cast` folds the same ops into attention, but is SM100-only | in-tree `superinfer/kernels/fused/rope_cast.py`; SM100 kernel `deepseek-ai/FlashMLA` README @ `ba89a34` | equal | yes | Nothing on SM90. Measured on SM89 against the tile-kernels pair: 1 launch instead of 2, −0.5 to −1.4 µs per call (`docs/reports/opt-fuse.md`) |
+| 39 | 4 | deepseek_v4_1 | `index_topk` | `triton_topk_remap` with `triton_fused_small` and `candidates=false`, else `topk+convert_kv_index` | same for the fused pair. The top-k alone: `deep_select.topk`, SM90 status `TODO(research)` | in-tree `superinfer/kernels/fused/topk.py`; `deepseek-ai/DeepSelect` (vendor/DeepSelect) @ DeepInfer's pin | equal | yes | Nothing. Measured on SM89 against Triton top-k + TileLang `convert_kv_index`: 1 launch instead of 2, −0.5 to −1.9 µs per call; `deep_select.topk` itself is unmeasured (vendor submodule empty here) (`docs/reports/opt-fuse.md`) |
 
 ## Counts
 
 | delta class | rows |
 |---|---|
-| equal | 31 |
+| equal | 33 |
 | better | 3 |
 | not-ported | 3 |
 
 | callable from Python as-is | rows |
 |---|---|
-| yes | 32 |
+| yes | 34 |
 | needs a vendored adapter | 2 |
 | needs a new kernel | 3 |
 
