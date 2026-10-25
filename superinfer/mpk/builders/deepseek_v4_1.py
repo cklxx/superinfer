@@ -298,7 +298,13 @@ _UNMODELED_SPARSE = {k: why for k, why in _UNMODELED.items()
     "candidate_topk_blocks": "the indexer scores every valid token; candidate-block restriction is not modelled. "
                              "Exact while the source's candidate blocks cover every valid block (index_logits notes "
                              "it); past that build_v41_graph refuses, naming candidate_block_size: the block mask "
-                             "needs candidate_block_max and a top-k over blocks, no SM90 task (index_attn.py:292-314)",
+                             "needs candidate_block_max and a top-k over blocks (index_attn.py:292-314). The block max "
+                             "fits argmax_partial_sm100 with one task per candidate_block_size chunk (it lacks the +inf "
+                             "on the last valid block, candidate_blocks.py:69-72) and the top-k fits v41_index_topk_sm90 "
+                             "(TOPK is a template), but no wired task applies the block list to a later indexer: "
+                             "v41_index_logits_sm90 scores every slot of every page, v41_index_topk_sm90 ranks them all, "
+                             "and v41_kv_gather_sm90 moves FP8 KV records, not logits, so the two ops would have no "
+                             "consumer",
 }
 
 

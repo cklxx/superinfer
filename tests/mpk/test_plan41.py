@@ -90,6 +90,8 @@ def consumers() -> list[int]:
 def test_candidate_restriction_is_exact_up_to_its_block_count_and_refused_past_it(plan: GraphPlan) -> None:
     source, blocks, size = T["candidate_source_layer_id"], T["candidate_topk_blocks"], T["candidate_block_size"]
     assert consumers() and "candidate_topk_blocks" in plan.unmodeled
+    assert "fits argmax_partial_sm100" in plan.unmodeled["candidate_topk_blocks"]
+    assert not [op for op in plan.ops if op.name.startswith("candidate")]  # no consumer-less block ops
     # in the coverage plan every consumer's indexer notes that the source's blocks cover all its valid blocks
     for op in plan.ops:
         if op.name == "index_logits":
