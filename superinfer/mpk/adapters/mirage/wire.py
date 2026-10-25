@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -85,33 +84,16 @@ V41_ROPE_OPS = ("swa_kv_store", "attn_inverse_rope", "kv_compress", "index_q_pre
 
 def v41_rope_kind(plan: Any, op: Any) -> tuple[str | None, str]:
     """(None, "window" | "compressed") for `op`'s layer, or (why the plan cannot give its table, "")."""
-    compressed = any(o.name == "kv_compress" and o.layer == op.layer for o in plan.ops)
-    theta = "compress_rope_theta" if compressed else "rope_theta"
-    if theta not in plan.derived:
-        return f"the plan carries no {theta} for layer {op.layer}'s RoPE table (config.json lacks it)", ""
-    return None, "compressed" if compressed else "window"
+    from superinfer.mpk.builders.v41_rope import rope_kind
+
+    return rope_kind(plan, op.layer)
 
 
 def v41_rope_tables(torch: Any, plan: Any, kind: str, length: int) -> tuple[Any, Any]:
     """(cos, sin), each fp32 [length, qk_rope_head_dim / 2]: row p, column i is the rotation of pair i at p."""
-    d = plan.derived
-    dim = d["qk_rope_head_dim"][0]
-    base = d["compress_rope_theta" if kind == "compressed" else "rope_theta"][0]
-    pos_freqs = base ** (torch.arange(0, dim, 2, dtype=torch.float) / dim)
-    inv_freq = 1.0 / pos_freqs
-    if kind == "compressed" and "rope_yarn_factor" in d:
-        factor, original = d["rope_yarn_factor"][0], d["rope_yarn_original_max_position_embeddings"][0]
+    from superinfer.mpk.builders.v41_rope import rope_inv_freq
 
-        def correction(rotations: float) -> float:
-            return dim * math.log(original / (rotations * 2 * math.pi)) / (2 * math.log(base))
-
-        low = max(math.floor(correction(d["rope_yarn_beta_fast"][0])), 0)
-        high = min(math.ceil(correction(d["rope_yarn_beta_slow"][0])), dim - 1)
-        if low == high:
-            high += 0.001
-        ramp = ((torch.arange(dim // 2, dtype=torch.float) - low) / (high - low)).clamp(0, 1)
-        mask = 1 - ramp
-        inv_freq = inv_freq / factor * (1 - mask) + inv_freq * mask
+    inv_freq = rope_inv_freq(torch, plan.derived, kind, torch.float)
     freqs = torch.outer(torch.arange(length, dtype=torch.float), inv_freq)
     cis = torch.polar(torch.ones_like(freqs), freqs)
     return cis.real.contiguous(), cis.imag.contiguous()

@@ -19,8 +19,9 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
     moe_w13/w2_linear_sm90    per selected expert, x @ W[e].T, the expert read from routing_indices
     moe_combine               x_shared + sum_k topk_weight[k] * expert_out[k]
     swa_kv_store              this position's KV row (the last head_dim columns of q_a_kv): RMSNorm by kv_norm,
-                              RoPE on the last qk_rope_head_dim lanes (yarn when the config says so), E4M3 with one
-                              UE8M0 scale per 32 lanes, stored dequantized into the slot's pages
+                              RoPE on the last qk_rope_head_dim lanes at the layer's frequencies (`layer_inv_freq`:
+                              base at rope_theta on a window layer, YaRN at compress_rope_theta on a compressed one),
+                              E4M3 with one UE8M0 scale per 32 lanes, stored dequantized into the slot's pages
     kv_gather                 the last sliding_window rows read back from the pages (window-only layers)
     attend_split              RoPE on q, then one KV head (K = V) over the gathered rows, in ATTN_KV_TILE-row
                               tiles, each with its log-sum-exp
@@ -50,6 +51,7 @@ from superinfer.mpk.builders.weights import fuse_weights
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
+from superinfer.mpk.builders.v41_rope import rope_inv_freq, rope_kind
 
 PAGE_SIZE = SPARSE_PAGE_SIZE
 OPERAND_TILE = 256  # rows of a packed matrix dequantised per GEMM call: the only BF16 copy that ever exists
@@ -68,23 +70,14 @@ def _label(op: Any) -> str:
 
 # -- RoPE ---------------------------------------------------------------------------------------------------------
 
-def _inv_freq(cfg: Mapping[str, Any]) -> torch.Tensor:
-    """Per-pair rotation frequencies over qk_rope_head_dim lanes; DeepSeek's yarn correction when rope_scaling is
-    yarn (`precompute_freqs_cis`: low frequencies divided by factor, a linear ramp between beta_fast and beta_slow)."""
-    dim, base = cfg["qk_rope_head_dim"], float(cfg.get("rope_theta", 10000.0))
-    freqs = 1.0 / base ** (torch.arange(0, dim, 2, dtype=torch.float64) / dim)
-    scaling = cfg.get("rope_scaling") or {}
-    if scaling.get("rope_type", scaling.get("type")) == "yarn":
-        factor, original = float(scaling["factor"]), float(scaling["original_max_position_embeddings"])
-
-        def correction(rotations: float) -> float:
-            return dim * math.log(original / (rotations * 2 * math.pi)) / (2 * math.log(base))
-
-        low = max(math.floor(correction(scaling.get("beta_fast", 32))), 0)
-        high = min(math.ceil(correction(scaling.get("beta_slow", 1))), dim - 1)
-        ramp = ((torch.arange(dim // 2, dtype=torch.float64) - low) / max(high - low, 1e-3)).clamp(0, 1)
-        freqs = freqs / factor * ramp + freqs * (1 - ramp)
-    return freqs
+def layer_inv_freq(plan: Any, layer: int | None) -> torch.Tensor:
+    """Per-pair rotation frequencies of `layer`, float64: the plan's theta and variant for it (`builders.v41_rope`,
+    the tables the device reads too): base RoPE at rope_theta on a window-only layer, YaRN at compress_rope_theta on
+    a compressed one. ValueError naming the layer when the plan carries no theta for it."""
+    why, kind = rope_kind(plan, layer)
+    if why:
+        raise ValueError(why)
+    return rope_inv_freq(torch, plan.derived, kind, torch.float64)
 
 
 def _rotate(x: torch.Tensor, positions: torch.Tensor, inv_freq: torch.Tensor, *, conjugate: bool = False) -> torch.Tensor:
@@ -124,7 +117,8 @@ class CPURuntime(BoundRuntime):
         if config is None:
             raise RuntimeError("CPU runtime: no checkpoint config; norms, RoPE and routing read it")
         self.cfg = dict(config.get("text_config", config))
-        self._inv_freq = _inv_freq(self.cfg)
+        self._inv_freqs = {layer: layer_inv_freq(plan, layer)
+                           for layer in {op.layer for op in plan.ops if op.name in _ROPE_OPS}}
         self._dtype = torch.bfloat16
         self.tensors: dict[str, torch.Tensor] = {}  # checkpoint name -> host tensor, until the first step fuses them
         self._w: dict[tuple[int, str], torch.Tensor] | None = None
@@ -424,7 +418,7 @@ def _swa_kv_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
     # this position's KV row: the last head_dim columns of q_a_kv (Wkv fused after Wq.A)
     kv = env["q_a_kv"][:, cfg["q_lora_rank"]:].float()
     kv = kv * torch.rsqrt(kv.pow(2).mean(-1, keepdim=True) + float(cfg["rms_norm_eps"])) * rt.weight(op).float()
-    kv = _rotate(kv, torch.tensor([position]), rt._inv_freq)
+    kv = _rotate(kv, torch.tensor([position]), rt._inv_freqs[op.layer])
     # the E4M3/UE8M0-32 record the device stores, read back as the split reads it (exact in BF16)
     record = dequantize_kv_records(quantize_kv_records(kv[0].numpy()), cfg["head_dim"])
     page, offset = rt._page_slot(slot, position)
@@ -443,7 +437,8 @@ def _kv_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> 
 def _attend_split(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     heads, head_dim = rt.cfg["num_attention_heads"], rt.cfg["head_dim"]
     rows = env["rows"][0].float()  # [W, D]
-    q = _rotate(env["q"].reshape(heads, head_dim), torch.tensor([position]).expand(heads), rt._inv_freq)  # [H, D]
+    q = _rotate(env["q"].reshape(heads, head_dim), torch.tensor([position]).expand(heads),
+                rt._inv_freqs[op.layer])  # [H, D]
     scale = head_dim ** -0.5
     partials, lses = [], []
     for start in range(0, rows.shape[0], ATTN_KV_TILE):
@@ -465,7 +460,7 @@ def _attend_merge(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
 def _inverse_rope(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     heads, head_dim = rt.cfg["num_attention_heads"], rt.cfg["head_dim"]
     out = env["attn_out"].reshape(heads, head_dim)
-    out = _rotate(out, torch.tensor([position]).expand(heads), rt._inv_freq, conjugate=True)
+    out = _rotate(out, torch.tensor([position]).expand(heads), rt._inv_freqs[op.layer], conjugate=True)
     return {_out(op): out.reshape(1, -1)}
 
 
@@ -500,6 +495,8 @@ _GLUE: dict[str, _Fn] = {
     "attend_merge": _attend_merge,
     "attn_inverse_rope": _inverse_rope,
 }
+# The ops that rotate by RoPE here, each at its layer's frequencies (`layer_inv_freq`).
+_ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope")
 # Plan inputs produced inside the CPU runtime rather than by a plan op.
 _RUNTIME_INPUTS = {"tokens", "q_a", "residual"}
 
@@ -517,5 +514,7 @@ def unsupported_ops(plan: Any, receives: Sequence[str] = ()) -> list[tuple[Any, 
             refused.append((op, f"glue op {op.name}: {why}"))
         elif op.name == "kv_gather" and "kv_cache_c" in op.inputs:
             refused.append((op, "glue op kv_gather: the top-k compressed rows have no CPU maths"))
+        elif op.name in _ROPE_OPS and rope_kind(plan, op.layer)[0]:
+            refused.append((op, f"glue op {op.name}: {rope_kind(plan, op.layer)[0]}"))
         produced |= set(op.outputs)
     return refused

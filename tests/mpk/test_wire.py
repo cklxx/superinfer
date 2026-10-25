@@ -511,3 +511,19 @@ def test_a_rope_reader_without_its_theta_is_refused_by_name() -> None:
                                           rf"kernel v41_kv_compress_sm90 weight sin: the plan carries no "
                                           rf"compress_rope_theta for layer {compress.layer}'s RoPE table"):
         w.weight(compress, "sin")
+
+
+def test_the_cpu_runtime_rotates_at_the_device_tables_frequencies_on_both_layer_classes() -> None:
+    import numpy as np
+    import torch
+
+    from superinfer.mpk.adapters.cpu.runtime import layer_inv_freq
+    from superinfer.mpk.adapters.mirage.wire import v41_rope_kind, v41_rope_tables
+
+    plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
+    stores = {v41_rope_kind(plan, op)[1]: op for op in plan.ops if op.name == "swa_kv_store"}
+    assert set(stores) == {"window", "compressed"}
+    for kind, op in stores.items():
+        cos, sin = v41_rope_tables(torch, plan, kind, 2)  # row 1: cos and sin of each pair's frequency
+        np.testing.assert_allclose(np.arctan2(sin[1].numpy(), cos[1].numpy()), layer_inv_freq(plan, op.layer).numpy(),
+                                   rtol=1e-6)
