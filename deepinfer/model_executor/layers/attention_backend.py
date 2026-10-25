@@ -18,6 +18,8 @@ if PLATFORM.profile.kernels["attention"] == "flashinfer_mla_sparse_sm90":
 FLASH_MLA_HEAD_CHOICES = (64, 128)
 FLASHINFER_WORKSPACE_BYTES = 128 << 20
 _flashinfer_wrappers: dict[torch.device, "BatchMLAPagedAttentionWrapper"] = {}
+_flashinfer_graph_states: dict[tuple, "_FlashInferGraphState"] = {}
+_flashinfer_graph_workspaces: dict[torch.device, torch.Tensor] = {}
 
 
 def _sparse_attention_selected(
@@ -125,6 +127,144 @@ def _flashinfer_wrapper(device: torch.device) -> "BatchMLAPagedAttentionWrapper"
     return wrapper
 
 
+def _flashinfer_graph_key(query: torch.Tensor, width: int, scale: float) -> tuple:
+    return (query.device, query.dtype, *query.shape, width, scale)
+
+
+def _flashinfer_graph_state(query: torch.Tensor, width: int, scale: float) -> "_FlashInferGraphState":
+    key = _flashinfer_graph_key(query, width, scale)
+    state = _flashinfer_graph_states.get(key)
+    if state is None:
+        if torch.cuda.is_current_stream_capturing():
+            raise RuntimeError("FlashInfer graph shape must be warmed up before capture")
+        state = _FlashInferGraphState(query, width, scale)
+        _flashinfer_graph_states[key] = state
+    return state
+
+
+class _FlashInferGraphState:
+    """One immutable upper-bound plan per decode shape, shared by sequential layers.
+
+    CudaGraphRunner.capture warms every shape outside capture. The full index
+    width (main + extra) bounds every later row, including initially empty
+    padding rows, so neither capture nor replay needs a host-side replan.
+    """
+
+    def __init__(self, query: torch.Tensor, width: int, scale: float) -> None:
+        rows = query.shape[0]
+        if rows <= 0 or width <= 0:
+            raise ValueError("FlashInfer graph plans require nonempty batch and top-k bounds")
+        device = query.device
+        # Scratch can be shared across serialized graph/layer runs; each plan
+        # must retain its own integer schedule and reserved metadata buffers.
+        workspace = _flashinfer_graph_workspaces.get(device)
+        if workspace is None:
+            workspace = torch.empty(FLASHINFER_WORKSPACE_BYTES, dtype=torch.uint8, device=device)
+            _flashinfer_graph_workspaces[device] = workspace
+        self._kv_indices = torch.empty(rows * width, dtype=torch.int32, device=device)
+        self._kv_len_arr = torch.empty(rows, dtype=torch.int32, device=device)
+        self._wrapper = BatchMLAPagedAttentionWrapper(
+            workspace,
+            use_cuda_graph=True,
+            qo_indptr=torch.empty(rows + 1, dtype=torch.int32, device=device),
+            kv_indptr=torch.empty(rows + 1, dtype=torch.int32, device=device),
+            kv_indices=self._kv_indices,
+            kv_len_arr=self._kv_len_arr,
+            backend="fa3",
+        )
+        # Host metadata depends only on shapes, never on device live lengths.
+        qo = torch.arange(rows + 1, dtype=torch.int32, device="cpu")
+        self._wrapper.plan(
+            metadata=MLAPlanMetadata.csr(
+                qo_indptr=qo,
+                kv_indptr=qo * width,
+                kv_indices=torch.zeros(rows * width, dtype=torch.int32, device="cpu"),
+                kv_len_arr=torch.full((rows,), width, dtype=torch.int32, device="cpu"),
+            ),
+            num_heads=query.shape[1],
+            head_dim_ckv=query.shape[-1],
+            head_dim_kpe=0,
+            page_size=1,
+            causal=False,
+            sm_scale=scale,
+            q_data_type=query.dtype,
+            kv_data_type=query.dtype,
+            query_layout="split",
+            kv_cache_layout="split",
+            lse_mode="basee",
+        )
+        self._bind_work_schedule()
+        self._slots = torch.arange(rows * width, dtype=torch.int32, device=device).view(rows, width)
+
+    def _bind_work_schedule(self) -> None:
+        # FlashInfer 0.7.2.post1 FA3 bakes lengths into MLAPlanInfo, ignoring
+        # kv_len_arr at run time. As in vLLM's sparse SM90 adapter, clamp its
+        # private schedule until upstream provides an upper-bound plan API
+        # (flashinfer#5559). Refuse an incompatible layout rather than silently
+        # reading padded pages. Offsets are bytes, indices are int32.
+        info = getattr(self._wrapper, "_plan_info", None)
+        backend = getattr(self._wrapper, "_planned_backend", None)
+        workspace = getattr(backend, "_int_workspace_buffer", None)
+        error = "Unsupported FlashInfer FA3 graph plan layout; expected 0.7.2.post1 MLAPlanInfo"
+        if info is None or len(info) != 18 or workspace is None:
+            raise RuntimeError(error)
+        info = tuple(int(value) for value in info)
+        offsets = (info[2], info[3], info[13], info[14], info[15])
+        if any(offset < 0 or offset % 4 for offset in offsets) or info[1] <= 0:
+            raise RuntimeError(error)
+        integers = workspace.view(torch.int32)
+        capacity = (info[3] - info[2]) // 4
+        count_index = info[15] // 4 + info[1]
+        if capacity <= 0 or count_index >= integers.numel():
+            raise RuntimeError(error)
+        if any(offset // 4 + capacity > integers.numel() for offset in (info[2], info[13], info[14])):
+            raise RuntimeError(error)
+        # The schedule is immutable, so read its active work count once during
+        # warmup, not during capture. Unused capacity contains uninitialized IDs.
+        count = int(integers[count_index].item())
+        if not 0 < count <= capacity:
+            raise RuntimeError(error)
+        self._work_rows = integers[info[2] // 4 : info[2] // 4 + count].long()
+        self._work_starts = integers[info[13] // 4 : info[13] // 4 + count]
+        self._work_ends = integers[info[14] // 4 : info[14] // 4 + count]
+        self._planned_ends = self._work_ends.clone()
+
+    def _run(
+        self,
+        query: torch.Tensor,
+        pages: torch.Tensor,
+        valid: torch.Tensor,
+        sink: torch.Tensor | None,
+        head_dim_v: int | None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        # A fixed-size partition packs holes as well as masked tails. Both the
+        # live and invalid destinations are unique: no boolean gather/nonzero,
+        # dynamic allocation size, host lengths, or plan() in this region.
+        self._kv_len_arr.copy_(valid.sum(dim=1, dtype=torch.int32))
+        rank = valid.cumsum(dim=1)
+        columns = self._slots[:1]
+        destinations = torch.where(valid, rank - 1, self._kv_len_arr[:, None] + columns - rank)
+        self._kv_indices.view_as(valid).scatter_(1, destinations, self._slots.masked_fill(~valid, 0))
+        live_ends = self._kv_len_arr[self._work_rows]
+        self._work_ends.copy_(torch.maximum(self._work_starts, torch.minimum(self._planned_ends, live_ends)))
+        # FA3 may prefetch the masked tail of its last tile up to the planned
+        # width. Tail indices use safe slot 0; zero invalid pages as well so an
+        # unwritten FP8 record cannot introduce NaNs through masked PV lanes.
+        pages = pages.masked_fill(~valid.reshape(-1, 1, 1), 0)
+        output, lse = self._wrapper.run(
+            query=(query, query[..., :0]),
+            kv_cache=(pages, pages[..., :0]),
+            return_lse=True,
+            return_lse_base_on_e=True,
+        )
+        empty = (self._kv_len_arr == 0)[:, None]
+        lse = lse.masked_fill(empty, -torch.inf)
+        output = output.masked_fill(empty[..., None], 0)
+        if sink is not None:
+            output = (output.float() * torch.sigmoid(lse - sink.float()[None, :])[..., None]).to(query.dtype)
+        return output[..., :head_dim_v], lse
+
+
 def flashinfer_page_table(
     indices: torch.Tensor, num_tokens: int, lengths: torch.Tensor | None = None
 ) -> tuple["MLAPlanMetadata", torch.Tensor]:
@@ -211,8 +351,16 @@ def flashinfer_sparse_decode(
         extra, extra_valid = _selected_cache_tokens(extra_cache, extra_indices, extra_lengths)
         keys, valid = torch.cat((keys, extra), dim=1), torch.cat((valid, extra_valid), dim=1)
     rows, width = valid.shape
-    slots = torch.arange(rows * width, dtype=torch.int32, device=valid.device).view(rows, width)
+    if rows == 0 or width == 0:
+        return query.new_zeros((*query.shape[:2], head_dim_v or query.shape[-1])), torch.full(
+            query.shape[:2], -torch.inf, dtype=torch.float32, device=query.device
+        )
     pages = keys.to(query.dtype).view(rows * width, 1, keys.shape[-1])
+    if torch.cuda.is_current_stream_capturing():
+        return _flashinfer_graph_state(query, width, scale)._run(query, pages, valid, sink, head_dim_v)
+    if query.is_cuda:
+        _flashinfer_graph_state(query, width, scale)
+    slots = torch.arange(rows * width, dtype=torch.int32, device=valid.device).view(rows, width)
     return flashinfer_sparse_attention(query, pages, slots.masked_fill(~valid, -1), scale, sink, None, head_dim_v)
 
 
@@ -326,10 +474,15 @@ def decode_mla_mqa_sparse(
     if kernel in SM90_ATTENTION:
         if fused_norm_rope_cast_kwargs is not None:
             raise ValueError("SM90 attention cannot consume fused/permuted Q; resolve the profile before weight permutation")
-        # FlashInfer plans on the host from the live lengths, which a CUDA graph cannot replay;
-        # captured decode keeps the shape-only torch path.
-        eager = kernel == "flashinfer_mla_sparse_sm90" and not torch.cuda.is_current_stream_capturing()
-        sm90_decode = flashinfer_sparse_decode if eager else torch_sparse_decode
+        sm90_decode = torch_sparse_decode
+        if kernel == "flashinfer_mla_sparse_sm90":
+            width = indices_in_kvcache.shape[1]
+            if indices_in_kvcache_extra is not None:
+                width += indices_in_kvcache_extra.shape[1]
+            # Direct callers may capture without warmup; retain the portable
+            # path for them. The runner warms each shape before capturing it.
+            if not torch.cuda.is_current_stream_capturing() or _flashinfer_graph_key(query, width, softmax_scale) in _flashinfer_graph_states:
+                sm90_decode = flashinfer_sparse_decode
         return sm90_decode(
             query,
             key_cache,
