@@ -26,6 +26,7 @@ import argparse
 import json
 import math
 import shutil
+import socket
 import subprocess
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -129,6 +130,9 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
     summary = {
         **{k: v for k, v in common.items() if k != "kernels"},
         "config": str(experiment.path), "kind": experiment.kind, "step": experiment.step, "gpus": experiment.gpus,
+        # What lab/compare.py --rows checks before it sets runs side by side.
+        "engine": experiment.engine, "model_revision": experiment.model_revision, "driver": facts.get("driver"),
+        "node": socket.gethostname(), "load": experiment.load,
         "hypothesis": experiment.hypothesis, "decision": experiment.decision, "source": experiment.source,
         "kernels": {role: {"kernel": k.kernel, "probe": k.probe, "fallback": k.fallback, "overridden": k.overridden,
                            "options": list(k.options)} for role, k in kernels.items()},

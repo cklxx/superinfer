@@ -14,6 +14,10 @@ the capabilities the backend reports (the platform row's, or those detected in t
 the engine's `PlatformGPU` does). A role's
 resolved option is a *fallback* when the table gives it no `probe`, i.e. it is the in-tree reference
 (`deepinfer/kernels.toml`: "absent = in-tree reference").
+
+`engine` is the `--engine` value the measured path runs (default `deepinfer`): a serve run refuses a server
+whose `/server_info` reports another engine. `model.revision` is the checkpoint commit the run claims;
+`lab/compare.py --rows` refuses to set runs side by side whose revisions differ.
 """
 
 from __future__ import annotations
@@ -49,6 +53,7 @@ POINT_KEY = {"shapes": "shape", "batch_sizes": "batch", "context_lengths": "cont
 # Body sections a serve config may add to every /generate request; max_new_tokens is the output length.
 REQUEST_SECTIONS = ("sampling", "speculation")
 AGGREGATES = ("max", "min", "median", "mean", "p95")
+ENGINES = ("stub", "deepinfer", "mpk", "router")  # the `--engine` values, docs/vocabulary.md
 
 
 class ConfigError(ValueError):
@@ -131,7 +136,9 @@ class Experiment:
     source: str
     kind: str  # kernel | serve
     step: str | None
+    engine: str
     family: str
+    model_revision: str | None
     platform: str
     gpus: int
     expert_dtype: str | None
@@ -166,6 +173,13 @@ class Experiment:
     def request_extra(self, draft: int | None) -> dict[str, dict[str, Any]]:
         """The config's request sections for one draft length, ready to merge into a request body."""
         return _render({k: dict(v) for k, v in self.request.items()}, draft)
+
+    @property
+    def load(self) -> dict[str, Any]:
+        """What every measurement sends and how often: two runs compare only when these are equal."""
+        return {"kind": self.kind, "step": self.step, "sweep": {k: list(v) for k, v in self.sweep.items()},
+                "request": {k: dict(v) for k, v in self.request.items()}, "repetitions": self.repetitions,
+                "warmups": self.warmups, "seeds": list(self.seeds)}
 
     @property
     def sha256(self) -> str:
@@ -259,7 +273,11 @@ def load(path: str | Path, *, model_config: Path | None = None) -> Experiment:
     model = dict(_take(data, "model", dict, w))
     family = _take(model, "family", str, f"{w}.model")
     config_path = _take(model, "config", str, f"{w}.model", None)
+    revision = _take(model, "revision", str, f"{w}.model", None)
     _done(model, f"{w}.model")
+    engine = _take(data, "engine", str, w, "deepinfer")
+    if engine not in ENGINES:
+        raise ConfigError(f"{w}.engine: {engine!r} is not one of {', '.join(ENGINES)}")
     if model_config is not None:
         config_path = str(model_config)
     resolved_config = None
@@ -359,7 +377,9 @@ def load(path: str | Path, *, model_config: Path | None = None) -> Experiment:
         source=_take(data, "source", str, w),
         kind=kind,
         step=step,
+        engine=engine,
         family=family,
+        model_revision=revision,
         platform=_take(data, "platform", str, w),
         gpus=_take(data, "gpus", int, w),
         expert_dtype=expert_dtype,

@@ -95,7 +95,7 @@ def _stub_app(shift: int = 0):
 
 def _small_spec(tmp_path):
     sweep = SPEC["sweep"] | {"input_lengths": [16], "output_lengths": [8]}
-    return _spec(tmp_path, sweep=sweep, repetitions=2, warmups=1)
+    return _spec(tmp_path, sweep=sweep, repetitions=2, warmups=1, engine="stub")  # the server is a StubEngine
 
 
 def test_serve_backend_runs_one_server_per_draft_length(tmp_path):
