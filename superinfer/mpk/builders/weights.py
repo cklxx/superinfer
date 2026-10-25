@@ -184,6 +184,7 @@ _LAYER_RULES: dict[str, tuple[tuple[str, ...], ...]] = {
     "mlp.w2": (("{p}.ffn.w2.weight",), ("{p}.mlp.down_proj.weight",)),
     "gate.weight": (("{p}.ffn.gate.weight",), ("{p}.mlp.gate.weight",)),
     "gate.bias": (("{p}.ffn.gate.bias",), ("{p}.mlp.gate.e_score_correction_bias",)),
+    "attn_sink": (("{p}.attn.attn_sink",),),
     "shared_experts.w13": (("{p}.ffn.shared_experts.w1.weight", "{p}.ffn.shared_experts.w3.weight"),
                            ("{p}.mlp.shared_experts.gate_proj.weight", "{p}.mlp.shared_experts.up_proj.weight")),
     "shared_experts.w2": (("{p}.ffn.shared_experts.w2.weight",), ("{p}.mlp.shared_experts.down_proj.weight",)),

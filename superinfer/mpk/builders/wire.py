@@ -67,8 +67,8 @@ V41_ROPE_INTERLEAVED = True  # superinfer/kernels/fused/rope_cast.py: the SM90 i
 
 # Plan weights whose rows are [gate | up] and feed a silu_mul: interleaved per silu task, as Qwen3Builder does.
 _GATE_UP = {"mlp.w13", "shared_experts.w13"}
-# Plan weights a task reads as fp32 (the router's noaux_tc correction bias): kept fp32, never rounded to bf16.
-_FP32_WEIGHTS = {"gate.bias"}
+# Plan weights a task reads as fp32 (the router's correction bias, the attention sinks): never rounded to bf16.
+_FP32_WEIGHTS = {"gate.bias", "attn_sink"}
 _PK_DTYPES = {"bf16": "bfloat16", "fp32": "float32", "int32": "int32", "int64": "int64"}
 
 
@@ -90,6 +90,19 @@ _META_INPUTS = {"tokens"}  # the runtime's input_tokens meta tensor
 _DERIVED_INPUTS = {
     "q_a": "q_a_kv",  # the first q_lora_rank columns of q_a_kv (attn.py q_a_kv_swa_proj)
     "residual": "x",  # the residual stream as it stands
+    # v41_attention plans the top-k's input as per-page candidates; with page_size <= index_topk every token of a
+    # page is a candidate, so they are the logits index_logits writes as `out` (all pages x page_size of them)
+    "candidates": "out",
+}
+
+# Why an input has no producer, where the plan is known to lack one (anything else gets the bare refusal).
+_NO_PRODUCER = {
+    ("attend_split", "rows"): "the plan has no op that writes the KV cache, compresses it, or gathers the top-k + "
+                              "window rows (dequantized FP8 records) the split attends over",
+    ("index_logits", "q"): "the plan has no index-query projection (its own wq_b branch, RoPE, E4M3 cast)",
+    ("index_logits", "k"): "the plan has no op that projects, compresses or caches the index keys",
+    ("index_logits", "weights"): "the plan has no index head-weight projection (weights_proj, q scales folded in)",
+    ("index_logits", "k_scale"): "the plan has no index-key cache, so no per-token key scale",
 }
 
 
@@ -116,20 +129,6 @@ def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
         why = f": {UNWIRED_GLUE[op.name]}" if kernel is None and op.name in UNWIRED_GLUE else ""
         raise WiringError(f"MPK wiring: {_label(op)} kernel {kernel} has no registration function "
                           f"({len(unwired)} of {len(plan.ops)} plan ops unwired){why}")
-    produced: dict[str, tuple[Any, tuple[int, ...]]] = {}  # name -> (latest producer, its shape)
-    for op in plan.ops:
-        for key, shape in op.inputs.items():
-            try:
-                source = _source(key, set(produced))
-            except KeyError:
-                raise WiringError(f"MPK wiring: {_label(op)} kernel {kernel_of(op)} input {key} has no producer "
-                                  "earlier in the plan") from None
-            # a same-named tensor of another size is a different tensor (a view keeps the element count)
-            if source == key and key in produced and _numel(produced[key][1]) != _numel(shape):
-                src, have = produced[key]
-                raise WiringError(f"MPK wiring: {_label(op)} kernel {kernel_of(op)} input {key} {tuple(shape)} "
-                                  f"resolves to {_label(src)}'s {key} {tuple(have)}, a different tensor")
-        produced.update({key: (op, tuple(shape)) for key, shape in op.outputs.items()})
     gaps = plan_gaps(plan)
     if gaps:
         op, why = gaps[0]
@@ -141,9 +140,27 @@ def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
 # Each check returns None or one line naming the missing operand. A registrar raises the same line on the device;
 # `resolve` raises it on the CPU first, so a plan that would reach a different maths is refused before any upload.
 
-def _needs(op: Any, keys: tuple[str, ...], kind: str) -> str | None:
-    missing = [k for k in keys if k not in (op.inputs if kind == "input" else op.weights)]
-    return f"the plan op has no {kind} {', '.join(missing)}" if missing else None
+def _dataflow_gaps(plan: Any) -> dict[int, list[str]]:
+    """op index -> its inputs with no producer earlier in the plan, or resolving to a same-named tensor of another
+    size (a view keeps the element count, so a different size is a different tensor)."""
+    gaps: dict[int, list[str]] = {}
+    produced: dict[str, tuple[Any, tuple[int, ...]]] = {}  # name -> (latest producer, its shape)
+    for op in plan.ops:
+        for key, shape in op.inputs.items():
+            try:
+                source = _source(key, set(produced))
+            except KeyError:
+                why = _NO_PRODUCER.get((op.name, key))
+                gaps.setdefault(op.index, []).append(f"input {key} has no producer earlier in the plan"
+                                                     + (f": {why}" if why else ""))
+                continue
+            if source == key and key in produced and _numel(produced[key][1]) != _numel(shape):
+                src, have = produced[key]
+                why = _NO_PRODUCER.get((op.name, key))
+                gaps.setdefault(op.index, []).append(f"input {key} {tuple(shape)} resolves to {_label(src)}'s {key} "
+                                                     f"{tuple(have)}, a different tensor" + (f": {why}" if why else ""))
+        produced.update({key: (op, tuple(shape)) for key, shape in op.outputs.items()})
+    return gaps
 
 
 def _check_router(plan: Any, op: Any) -> str | None:
@@ -159,10 +176,8 @@ def _check_merge(plan: Any, op: Any) -> str | None:
 
 
 def _check_index_logits(plan: Any, op: Any) -> str | None:
-    gap = _needs(op, ("weights", "k_scale"), "input")
-    if gap:
-        return gap + " (index head weights with the q scales folded in; one fp32 scale per index-K token)"
-    return None
+    missing = [k for k in ("weights", "k_scale") if k not in op.inputs]
+    return "; ".join(f"the plan op has no input {k}: {_NO_PRODUCER[('index_logits', k)]}" for k in missing) or None
 
 
 _PLAN_CHECKS: dict[str, Callable[[Any, Any], str | None]] = {
@@ -173,13 +188,15 @@ _PLAN_CHECKS: dict[str, Callable[[Any, Any], str | None]] = {
 
 
 def plan_gaps(plan: Any) -> list[tuple[Any, str]]:
-    """(op, one line) for every op whose task needs an operand the plan does not give it."""
+    """(op, one line) for every op whose inputs have no producer, or whose task needs an operand the plan does
+    not give it. An op with no gap here, and a registration function, wires."""
+    dataflow = _dataflow_gaps(plan)
     gaps = []
     for op in plan.ops:
         check = _PLAN_CHECKS.get(kernel_of(op) or "")
-        why = check(plan, op) if check else None
-        if why:
-            gaps.append((op, why))
+        reasons = dataflow.get(op.index, []) + [why for why in [check(plan, op) if check else None] if why]
+        if reasons:
+            gaps.append((op, "; ".join(reasons)))
     return gaps
 
 
