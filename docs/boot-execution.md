@@ -6,6 +6,22 @@ was written; the rehearsal record is at the bottom. `$M` is the checkpoint direc
 Budgets: S0 24 GPU-min, M1 15, M2 20, M3 10, M7 10, S3 96. Wall clock ≈ 38 minutes on 8 cards, because M1–M7 run
 concurrently on GPUs 0–3.
 
+## S0.0 — bootstrap, before anything else (cap 20 min, no GPU-minute charge)
+
+Three things decide whether the money buys a result. Run this first; it exits non-zero if any is missing.
+
+```bash
+pip install flashinfer-python                     # the kernel table gates attention on it (deepinfer/platform.py:228)
+bash scripts/node-preflight.sh $M                 # flashinfer symbols, SM90 device, weights + tokenizer
+```
+
+- Pass rule: `NODE-PREFLIGHT: PASS`, with `flashinfer.mla` exporting `BatchMLAPagedAttentionWrapper` and
+  `MLAPlanMetadata`, compute capability 9.x, and a checkpoint holding shards, `config.json` and a tokenizer file.
+- Abort rule: without flashinfer the attention role keeps the plain-torch path, so every number after it describes the
+  fallback, not the design. Stop and report instead of running S0–S3.
+- Weights, if the pod starts empty: `hf download deepseek-ai/DeepSeek-V4.1-Flash --local-dir $M` (domestic mirror first;
+  the checkpoint is hundreds of GB, so check `df -h $M` before starting).
+
 ## S0 — node acceptance (8 GPUs, cap 3 min, 24 GPU-min)
 
 ```bash
