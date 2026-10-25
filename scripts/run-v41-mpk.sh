@@ -94,7 +94,7 @@ wait_health() {  # <port>: 0 once /health answers 200, 1 if the server exits or 
 lab_run() {  # <config> <port> <out>: the lab run; prints its run directory on the last line
   local config=$1 port=$2 out=$3 rc
   timeout "$LAB_TIMEOUT_S" "$PY" lab/run.py "$config" --backend serve --url "http://127.0.0.1:$port" --out "$out" \
-    | tee "$out.txt"
+    | tee "$out.txt" >&2  # the console to the session log; stdout carries only the run directory
   rc=${PIPESTATUS[0]}
   [ $rc = 0 ] || { echo "lab/run.py exit $rc (1 rule failed, 2 aborted, 3 refused, 124 timeout)"; return $rc; }
   ls -d "$out"/*/ | head -n1

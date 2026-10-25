@@ -76,7 +76,7 @@
         "time": {"$ref": "#/$defs/time"},
         "role": {"$ref": "#/$defs/text"},
         "op": {"$ref": "#/$defs/text"},
-        "kernel": {"type": "string"},
+        "kernel": {"$ref": "#/$defs/text"},
         "launches": {"$ref": "#/$defs/count"},
         "total_us": {"$ref": "#/$defs/number"}
       }

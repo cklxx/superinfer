@@ -115,7 +115,7 @@ class RunLog:
         return self.write("step", request_id=request_id, step=step, token_id=token_id, latency_us=latency_us,
                           hbm_bytes=hbm_bytes)
 
-    def kernel(self, *, role: str | None, op: str | None, kernel: str, launches: int | None,
+    def kernel(self, *, role: str | None, op: str | None, kernel: str | None, launches: int | None,
                total_us: float | None) -> dict[str, Any]:
         return self.write("kernel", role=role, op=op, kernel=kernel, launches=launches, total_us=total_us)
 
@@ -327,7 +327,7 @@ def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Pat
                          hbm_bytes=event.get("peak_hbm_bytes"))
         last_kernels = next((e["kernels"] for e in reversed(events) if e["event"] == "mpk_kernels"), None)
         for k in last_kernels or probe_kernels(probe):
-            log.kernel(role=k.get("role"), op=k.get("op"), kernel=k["kernel"], launches=k.get("launches"),
+            log.kernel(role=k.get("role"), op=k.get("op"), kernel=k.get("kernel"), launches=k.get("launches"),
                        total_us=k.get("total_us"))
         values = {e["metric"]: e.get("value") for e in (summary or {}).get("evaluations", [])}
         log.summary(ttft_ms=values.get("ttft_ms"), itl_p50_ms=values.get("itl_p50_ms"),
