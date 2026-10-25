@@ -35,7 +35,7 @@ except ImportError:  # no triton: the symbols below stay undefined and triton_in
 
 HEAD_DIM = 128
 VARIANTS = ("vllm", "sglang")
-VARIANT = "sglang"
+VARIANT = "vllm"  # bench/indexer_paged_decode.py on SM89: 18% lower summed p50; H200 pending (docs/kernel-matrix-v41.md)
 
 if triton is not None:
 
