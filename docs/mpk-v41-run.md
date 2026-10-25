@@ -56,25 +56,32 @@ The weights download is `docs/boot-plan.md` P3. Next, the native Mirage core: wi
 the fake runtime and the MPK row reads `pending device`.
 
 ```sh
-RUNTIME=$W/superinfer/mpk/runtime
-git clone -b mpk https://github.com/mirage-project/mirage ~/projects/mirage-mpk 2>/dev/null || true
-cd ~/projects/mirage-mpk && git checkout 63af900000d8928a885f7af7889a3448621e18a9
-git submodule update --init --recursive deps/cutlass deps/json deps/z3
-$PY -m pip install -r requirements.txt && $PY -m pip install -e . -v
-cp python/mirage/core.cpython-312-x86_64-linux-gnu.so $RUNTIME/_native/
-mkdir -p $RUNTIME/_native/lib
-cp build/abstract_subexpr/release/libabstract_subexpr.so build/formal_verifier/release/libformal_verifier.so $RUNTIME/_native/lib/
-cp -a ~/projects/mirage-mpk/deps $RUNTIME/deps
-$PY -m pip uninstall -y mirage-project && $PY -m pip install safetensors transformers cuda-python graphviz
-cd $W
-$PY -c "from superinfer.mpk.runtime import RUNTIME_ROOT; print(RUNTIME_ROOT)"   # a path under superinfer/mpk/runtime/
-git status --porcelain    # must still print nothing (the copied runtime files are gitignored); else stop
+uv pip install --python $PY z3-solver==4.16.0.0 "cuda-python<13" graphviz safetensors   # the venv has no pip module
+git clone -b mpk https://github.com/mirage-project/mirage ~/projects/mirage-mpk 2>/dev/null || true   # must contain 63af900
+nvcc --version | tail -1                      # 12.x: use it. 13.x fails on dim3. Otherwise fetch 12.8 without root:
+bash scripts/build-mirage-native.sh --fetch-cuda12 ~/.cache/superinfer/cuda-12.8      # 58 s, 3.1 GB, sha256-checked
+[ "$(g++ -dumpversion | cut -d. -f1)" -gt 14 ] && export NVCC_CCBIN=g++-14         # nvcc 12.8 rejects gcc > 14
+CUDA_HOME=<cuda 12.x root> bash scripts/build-mirage-native.sh   # 4 artefacts, sizes printed; a second run says unchanged
+$PY -c "from pathlib import Path; from superinfer.mpk.builders.bind import _mirage_unavailable as u; from superinfer.mpk.runtime import RUNTIME_ROOT as r; print(u(Path(r)))"   # must print None
+git status --porcelain    # must still print nothing (the artefacts are gitignored); else stop
 ```
+
+The expected artefact sizes, measured on 2026-10-26 with CUDA 12.8:
+
+| artefact | bytes |
+|---|---:|
+| `_native/lib/libabstract_subexpr.so` | 3124592 |
+| `_native/lib/libformal_verifier.so` | 3394024 |
+| `deps/` (2229 headers) | 181439465 |
+| `_native/core.cpython-312-x86_64-linux-gnu.so` | 10716512 |
+
+Before renting, prove the smoke kernel compiles: `docs/boot-execution.md` B0, `wire --compile-only`, PASS in 23 s on
+a machine with no GPU.
 
 ## First smoke (GPU 0, one H200, before the 510 GB download)
 
 The cheapest device test of the wiring. It needs §2's native Mirage core, not the checkpoint. The brief estimates
-about two minutes of GPU time. **No time has been measured**: the nvcc build of the megakernel is the unknown term.
+about two minutes of GPU time. **No device time has been measured.** Offline, codegen plus the nvcc build of the same kernel took 23 s (`wire --compile-only`, docs/boot-execution.md B0).
 
 ```sh
 $PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn4 --layers 4 --experts 8 --seed 0     # 6.21 GB plan
