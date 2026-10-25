@@ -267,7 +267,11 @@ def derive_dims(cfg: Mapping[str, Any]) -> dict[str, tuple[int | float, str]]:
 
 # Config features present in V4.1 that this plan does not emit ops for, and why.
 _UNMODELED = {
-    "hc_mult": "hyper-connections: the residual stream is hc_mult copies mixed by Sinkhorn; the plan keeps one",
+    "hc_mult": "hyper-connections: the residual stream is hc_mult copies mixed by Sinkhorn; the plan keeps one. "
+               "Stops at glue kind hc_mix, no SM90 task: per sub-layer an fp32 (2+hc_mult)*hc_mult x hc_mult*hidden "
+               "prenorm GEMM, sigmoid pre/post mixes, hc_sinkhorn_iters Sinkhorn over hc_mult x hc_mult, then post "
+               "and pre apply (deepinfer/model_executor/models/v4_modules/hc.py:272, :331, :360; head hc.py:389); "
+               "linear_swapAB_hopper is BF16 and cannot take (2+hc_mult)*hc_mult output columns (24 at hc_mult 4)",
     "engram_layer_ids": "Engram n-gram embedding lookups on these layers are not emitted",
     "compress_ratios": "compressed-KV attention is not emitted; the dense path attends over the full context",
     "sliding_window": "the SWA branch is not emitted; paged_attention_hopper rejects window_size != 0",
