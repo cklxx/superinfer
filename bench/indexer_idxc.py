@@ -113,7 +113,7 @@ def main():
     if args.print_shapes:
         keys = ("name", "queries", "heads", "candidate_blocks", "block_size", "page_size")
         print(json.dumps({"role": "candidate_index", "q_dtype": "fp8", "head_dim": 128,
-                          "shapes": [dict(zip(keys, shape)) for shape in SHAPES]}, indent=1))
+                          "shapes": [dict(zip(keys, shape, strict=True)) for shape in SHAPES]}, indent=1))
         return
     import torch as torch_module
 
@@ -142,7 +142,8 @@ def main():
                     continue
                 extra = {"max_seqlen_k": int((ends - starts).max())}  # no device read inside the graph
             base = impl.removesuffix("-fp8mma")
-            call = lambda base=base, extra=extra: candidate_mqa_logits(q, kv, w, blocks, block, starts, ends, impl=base, **extra)  # noqa: E731
+            args_ = (q, kv, w, blocks, block, starts, ends)
+            call = lambda args_=args_, base=base, extra=extra: candidate_mqa_logits(*args_, impl=base, **extra)  # noqa: E731
             reps = max(5, args.reps // 5) if impl == "torch" else args.reps
             t = timed(call, reps, min(args.warmup, 2) if impl == "torch" else args.warmup, graph=True)
             p50[impl] = t[0]
