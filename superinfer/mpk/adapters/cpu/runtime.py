@@ -99,16 +99,16 @@ class CPURuntime(BoundRuntime):
 
     def __init__(self, plan: Any, *, config: Mapping[str, Any] | None = None, **kw: Any) -> None:
         super().__init__(plan, **kw)
-        if self.weights is None:
-            raise RuntimeError("CPU runtime: no parameter map; executing the plan needs map_parameters(index, plan)")
-        if config is None:
-            raise RuntimeError("CPU runtime: no checkpoint config; norms, RoPE and routing read it")
-        self.cfg = dict(config.get("text_config", config))
         refused = unsupported_ops(plan)
         if refused:
             op, why = refused[0]
             raise UnsupportedOpError(f"CPU runtime: {_label(op)} cannot execute: {why} "
                                      f"({len(refused)} of {len(plan.ops)} plan ops refused)")
+        if self.weights is None:
+            raise RuntimeError("CPU runtime: no parameter map; executing the plan needs map_parameters(index, plan)")
+        if config is None:
+            raise RuntimeError("CPU runtime: no checkpoint config; norms, RoPE and routing read it")
+        self.cfg = dict(config.get("text_config", config))
         self._inv_freq = _inv_freq(self.cfg)
         self._dtype = torch.bfloat16
         self.tensors: dict[str, torch.Tensor] = {}  # checkpoint name -> host tensor, until the first step fuses them

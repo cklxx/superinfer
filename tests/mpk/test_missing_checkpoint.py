@@ -46,7 +46,6 @@ def test_startup_names_missing_checkpoint_and_builder(tmp_path, monkeypatch):
 
     # No tokenizer files are supplied: preflight must fail before attempting to load one.
     model = write_checkpoint(tmp_path / "builder")
-    # A builder without bind_runtime() now starts on FakeRuntime: tests/mpk/test_bind.py.
     for case, module, expected in (
         ("absent builder", None, ("V41BUILD builder absent", "refusing to fall back")),
     ):

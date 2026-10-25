@@ -48,9 +48,9 @@ def test_an_unwired_op_is_refused_in_one_line_naming_op_and_kernel() -> None:
 
     named = head_only(plan)
     named.ops[2] = replace(named.ops[2], kernel="no_such_kernel")
-    with pytest.raises(WiringError) as fake:
+    with pytest.raises(WiringError) as refused:
         resolve(named)
-    message = str(fake.value)
+    message = str(refused.value)
     assert "\n" not in message and "\n" not in str(real.value)
     assert f"op {named.ops[2].name}#2" in message and "kernel no_such_kernel" in message
 

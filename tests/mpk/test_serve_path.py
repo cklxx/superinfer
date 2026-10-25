@@ -1,9 +1,8 @@
-"""--engine mpk --model <V4.1 dir> end to end on CPU: the real builder, mapper, loader and app, FakeRuntime.
+"""--engine mpk --model <V4.1 dir> end to end on CPU: the real builder, mapper, loader, app and CPU adapter.
 
-`bind.py` documents FakeRuntime's greedy id: the logits peak at (digest + 31 * token + position) mod vocab, where
-the digest is fixed by the plan and seed. Each test recovers the digest from one observed id and predicts every
-other id on the wire from it. Nothing inside the engine is patched; SUPERINFER_MPK_RUNTIME=fake keeps a device
-node on the CPU runtime too.
+The checkpoint is the tiny 4-layer synthetic one (every weight seeded random). Every id on the wire is checked against
+`Greedy`: the same plan bound to its own CPU runtime outside the server, so the test proves the serving path relays
+exactly what the plan computes. SUPERINFER_MPK_RUNTIME=cpu keeps a device node on the CPU adapter too.
 """
 
 from __future__ import annotations
@@ -16,8 +15,9 @@ from fastapi.testclient import TestClient
 
 from superinfer.engine.mpk import MPKEngine
 from superinfer.engine.types import EngineRequest, FinishReason, SamplingSpec
+from superinfer.engine._safetensors import load_checkpoint
 from superinfer.mpk.builders import weights
-from superinfer.mpk.builders.bind import RUNTIME_ENV
+from superinfer.mpk.builders.bind import RUNTIME_ENV, bind_runtime
 from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
 from superinfer.server.app import create_app
 from superinfer.server.args import parse_args
@@ -27,8 +27,8 @@ MAX_LEN = 512
 
 
 def runtime(tmp_path, monkeypatch, *extra):
-    monkeypatch.setenv(RUNTIME_ENV, "fake")
-    model = weights.write_synthetic(tmp_path / "DeepSeek-V4.1-Flash", layers=1, experts=6)
+    monkeypatch.setenv(RUNTIME_ENV, "cpu")
+    model = weights.write_synthetic(tmp_path / "DeepSeek-V4.1-Flash", layers=4, tiny=True)
     config_path = model / "config.json"
     config = json.loads(config_path.read_text())
     # The synthetic tokenizer covers the text vocab only; native compatibility skips the release multimodal layout.
@@ -51,30 +51,39 @@ def runtime(tmp_path, monkeypatch, *extra):
             file.write(raw.ljust(length))  # same header length, so every payload offset still holds
     built = build_runtime(parse_args(["--engine", "mpk", "--model", str(model), "--max-model-len", str(MAX_LEN),
                                       *extra]))
-    return built, config
+    return built, config, Greedy(model, config, plan)
 
 
 class Greedy:
-    """FakeRuntime's documented greedy ids, with the digest recovered from one observed (prompt, first id)."""
+    """Greedy ids from the plan on a CPU runtime of its own, bound outside the server."""
 
-    def __init__(self, vocab, prompt, first):
-        self.vocab = vocab
-        self.digest = (first - 31 * prompt[-1] - (len(prompt) - 1)) % vocab
+    def __init__(self, model, config, plan):
+        pmap = weights.map_parameters(weights.open_checkpoint(model), plan)
+        self.runtime = bind_runtime(plan, device="cpu", max_batch_size=1, max_model_len=MAX_LEN, weights=pmap,
+                                    config=config)
+        load_checkpoint(model, self.runtime.load_weight)
+        self.vocab = config["text_config"]["vocab_size"]
 
     def ids(self, prompt, n):
-        seq = list(prompt)
-        for _ in range(n):
-            seq.append((self.digest + 31 * seq[-1] + len(seq) - 1) % self.vocab)
-        return seq[len(prompt):]
+        prompt = list(prompt)
+        try:
+            out = [int(self.runtime.prefill(0, prompt).argmax())]
+            while len(out) < n:
+                out.append(int(self.runtime.decode([0], [out[-1]], [len(prompt) + len(out) - 1])[0].argmax()))
+        finally:
+            self.runtime.free(0)
+        return out
 
     def prompt_for(self, first):
-        """A one-token prompt whose first greedy id is `first`."""
-        return ((first - self.digest) * pow(31, -1, self.vocab) % self.vocab,)
+        """The lowest one-token prompt whose first greedy id is `first`."""
+        for token in range(self.vocab):
+            if self.ids((token,), 1)[0] == first:
+                return (token,)
+        raise AssertionError(f"no one-token prompt of the synthetic checkpoint greedily emits {first}")
 
 
 def test_mpk_v41_checkpoint_and_http_boundary(tmp_path, monkeypatch):
-    built, config = runtime(tmp_path, monkeypatch)
-    vocab = config["text_config"]["vocab_size"]
+    built, config, greedy = runtime(tmp_path, monkeypatch)
     assert isinstance(built.engine, MPKEngine)
     assert built.spec.family.value == "deepseek_v4_1"
     assert built.tokenizer.eos_token_ids == (config["eos_token_id"],)
@@ -94,7 +103,6 @@ def test_mpk_v41_checkpoint_and_http_boundary(tmp_path, monkeypatch):
                                    json={"input_ids": [7, 8], "sampling": {"max_new_tokens": 4, "return_logprobs": True}})
             assert response.status_code == 200, response.text
             body = response.json()
-            greedy = Greedy(vocab, [7, 8], body["output_ids"][0])
             assert body["request_id"] == "v41-1"
             assert body["output_ids"] == greedy.ids([7, 8], 4)
             assert body["finish_reason"] == "length"
@@ -131,8 +139,8 @@ def test_mpk_v41_checkpoint_and_http_boundary(tmp_path, monkeypatch):
 
 
 def test_mpk_v41_batch_and_stopping_boundaries(tmp_path, monkeypatch):
-    built, config = runtime(tmp_path, monkeypatch, "--mpk-max-batch-size", "2")
-    vocab, eos = config["text_config"]["vocab_size"], config["eos_token_id"]
+    built, config, greedy = runtime(tmp_path, monkeypatch, "--mpk-max-batch-size", "2")
+    eos = config["eos_token_id"]
 
     async def scenario():
         engine = built.engine
@@ -144,7 +152,6 @@ def test_mpk_v41_batch_and_stopping_boundaries(tmp_path, monkeypatch):
 
             a, b = await asyncio.gather(collect("a", (1,)), collect("b", (50, 60)))
             a_ids, b_ids = [t for d in a for t in d.token_ids], [t for d in b for t in d.token_ids]
-            greedy = Greedy(vocab, (1,), a_ids[0])
             assert a_ids == greedy.ids((1,), 3)
             assert b_ids == greedy.ids((50, 60), 3)
             assert a[-1].finish_reason == b[-1].finish_reason == FinishReason.LENGTH

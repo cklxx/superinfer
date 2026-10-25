@@ -1,19 +1,18 @@
-"""Bind a V4.1 `GraphPlan` to something that runs it: the copied Mirage runtime, or a fake (I-1, docs/mpk-v41-run.md §10).
+"""Bind a V4.1 `GraphPlan` to the runtime that executes it: Mirage on a CUDA device, the CPU adapter otherwise
+(I-1, docs/mpk-v41-run.md §10).
 
-    runtime = bind_runtime(plan, device="auto", max_batch_size=1, max_model_len=4096)
-    runtime.load_weight(name, dtype, shape, data)       # one copy to the device
+    runtime = bind_runtime(plan, device="auto", max_batch_size=1, max_model_len=4096, weights=pmap, config=cfg)
+    runtime.load_weight(name, dtype, shape, data)       # one copy to the device (or host)
     runtime.prefill(slot, input_ids) -> row[vocab]      # float32 logits
     runtime.decode(slots, token_ids, positions) -> rows # aligned with slots
     runtime.free(slot); runtime.close()
     runtime.run_decode(token_ids) -> token_ids          # greedy, one decode over slots 0..n-1
     runtime.metrics() -> dict                           # runtime, device, plan_ops, steps, peak_hbm_bytes, kernels
 
-`device="auto"` (or a CUDA index) picks MirageRuntime only when torch sees a CUDA device and
-`superinfer.mpk.runtime` imports its native core; otherwise FakeRuntime. SUPERINFER_MPK_RUNTIME=fake|mirage
-forces one; a forced mirage that cannot start raises and never falls back.
-
-FakeRuntime touches no device. Its logits peak at (digest(plan, seed) + 31 * token + position) mod vocab,
-so the serving path runs on CPU with ids predictable from the input. Its timings are CPU wall clock.
+`device="auto"` (or a CUDA index): MirageRuntime when torch sees a CUDA device, `superinfer.mpk.adapters.cpu`'s
+CPURuntime when it sees none. A CUDA device whose Mirage runtime cannot start is refused, never run on the CPU
+behind the caller's back; SUPERINFER_MPK_RUNTIME=cpu|mirage (or device="cpu"/"mirage"/"cuda[:N]") forces one. When
+neither can run, `bind_runtime` raises one line naming what is missing.
 
 Importing this module imports neither torch nor Mirage.
 """
@@ -27,23 +26,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 RUNTIME_ENV = "SUPERINFER_MPK_RUNTIME"
 HBM_FRACTION = 0.85
 _MIRAGE_MODULE = "superinfer.mpk.runtime.persistent_kernel"
-_MASK = (1 << 61) - 1  # a Mersenne prime keeps the digest exact in Python ints
-
-
-def _plan_digest(plan: Any, seed: int) -> int:
-    """Fold every op's name and input/output/weight shapes into one integer."""
-    h = (seed * 0x9E3779B97F4A7C15 + 1) % _MASK
-    for op in plan.ops:
-        for part in (op.name, *(dim for shapes in (op.inputs, op.outputs, op.weights)
-                                for shape in shapes.values() for dim in shape)):
-            value = part if isinstance(part, int) else int.from_bytes(part.encode()[:8], "little")
-            h = (h * 1_000_003 + value) % _MASK
-    return h
 
 
 class BoundRuntime(ABC):
@@ -123,23 +108,6 @@ class BoundRuntime(ABC):
             row["launches"] += op.repeat * self._steps
         return {"runtime": self.name, "device": self.device, "plan_ops": len(self.plan.ops), "steps": self._steps,
                 "peak_hbm_bytes": self.peak_hbm_bytes(), "kernels": list(launches.values())}
-
-
-class FakeRuntime(BoundRuntime):
-    """No device: deterministic in (seed, input token, position); vocab and shapes from the plan."""
-
-    name = "fake"
-
-    def __init__(self, plan: Any, *, seed: int = 0, **kw: Any) -> None:
-        super().__init__(plan, **kw)
-        self.seed = seed
-        self._digest = _plan_digest(plan, seed)
-
-    def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> np.ndarray:
-        rows = np.zeros((len(tokens), self.vocab), dtype=np.float32)
-        for i, (token, position) in enumerate(zip(tokens, positions, strict=True)):
-            rows[i, (self._digest + 31 * token + position) % self.vocab] = 1.0
-        return rows
 
 
 class MirageRuntime(BoundRuntime):
@@ -256,8 +224,9 @@ def _mirage_unavailable(runtime_root: Path) -> str | None:
 
 
 def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, max_model_len: int,
-                 runtime_root: Path | None = None, weights: Any = None, seed: int = 0) -> BoundRuntime:
-    """A runtime for `plan`. `device`: "auto", a CUDA index (auto on it), "fake", "mirage", "cuda[:N]"."""
+                 runtime_root: Path | None = None, weights: Any = None, config: Any = None) -> BoundRuntime:
+    """A runtime for `plan`. `device`: "auto", a CUDA index (auto on it), "cpu", "mirage", "cuda[:N]".
+    `config` is the checkpoint's config.json; the CPU adapter reads its norms, RoPE and routing from it."""
     if runtime_root is None:
         from superinfer.mpk.runtime import RUNTIME_ROOT as runtime_root
     index = 0
@@ -267,16 +236,25 @@ def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, 
         device, index = "mirage", int(device.partition(":")[2] or 0)
     forced = os.environ.get(RUNTIME_ENV, "")
     if forced:
-        if forced not in ("fake", "mirage"):
-            raise ValueError(f"{RUNTIME_ENV}={forced!r}; expected fake or mirage")
+        if forced not in ("cpu", "mirage"):
+            raise ValueError(f"{RUNTIME_ENV}={forced!r}; expected cpu or mirage")
         device = forced
-    if device not in ("auto", "fake", "mirage"):
-        raise ValueError(f"bind_runtime: device={device!r}; expected auto, fake, mirage, cuda[:N] or an index")
+    if device not in ("auto", "cpu", "mirage"):
+        raise ValueError(f"bind_runtime: device={device!r}; expected auto, cpu, mirage, cuda[:N] or an index")
     kw = {"max_batch_size": max_batch_size, "max_model_len": max_model_len, "weights": weights}
-    if device != "fake":
-        why = _mirage_unavailable(Path(runtime_root))
-        if why is None:
-            return MirageRuntime(plan, cuda_index=index, runtime_root=Path(runtime_root), **kw)
-        if device == "mirage":
-            raise RuntimeError(f"bind_runtime: Mirage runtime forced but unavailable: {why}")
-    return FakeRuntime(plan, seed=seed, **kw)
+    try:
+        import torch
+    except ImportError:
+        raise RuntimeError("bind_runtime: no MPK runtime can run here: torch is not installed (the CPU adapter "
+                           "needs torch; the Mirage adapter needs torch and a CUDA device)") from None
+    if device == "auto":
+        device = "mirage" if torch.cuda.is_available() else "cpu"
+    if device == "cpu":
+        from superinfer.mpk.adapters.cpu import CPURuntime
+
+        return CPURuntime(plan, config=config, **kw)
+    why = _mirage_unavailable(Path(runtime_root))
+    if why is not None:
+        raise RuntimeError(f"bind_runtime: Mirage runtime unavailable: {why} ({RUNTIME_ENV}=cpu runs the plan on the "
+                           "CPU adapter)")
+    return MirageRuntime(plan, cuda_index=index, runtime_root=Path(runtime_root), **kw)

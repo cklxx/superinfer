@@ -2,11 +2,11 @@
 
 The builder lives at `superinfer/mpk/builders/deepseek_v4_1.py` (worker V41BUILD) and supplies
 `build_v41_graph` (the GraphPlan). `bind_runtime` comes from `superinfer/mpk/builders/bind.py`
-(I-1 in docs/mpk-v41-run.md §10): MirageRuntime on a CUDA device, FakeRuntime otherwise. The
+(I-1 in docs/mpk-v41-run.md §10): MirageRuntime on a CUDA device, the CPU adapter otherwise. The
 checkpoint is mapped onto the plan by `superinfer/mpk/builders/weights.py` (I-2). A missing
 builder is a one-line _MPKUnavailable; nothing falls back. The runner interface this module calls:
 
-    runner = bind_runtime(plan, device=int, max_batch_size=int, max_model_len=int, weights=pmap)
+    runner = bind_runtime(plan, device=int, max_batch_size=int, max_model_len=int, weights=pmap, config=dict)
     runner.load_weight(name, dtype, shape, data: memoryview) -> None   # the one copy, to the device
     runner.prefill(slot, input_ids) -> logits row                        # [vocab]
     runner.decode(slots, token_ids, positions) -> logits rows            # aligned with slots
@@ -125,18 +125,11 @@ class V41Backend:
                 self._runner = bind_runtime(
                     plan, device=self._config.device, max_batch_size=self._config.max_batch_size,
                     max_model_len=self._config.max_model_len, weights=pmap,
+                    config=json.loads((root / "config.json").read_text()),
                 )
-            except (NotImplementedError, RuntimeError) as exc:  # Mirage present but cannot run this plan
+            except (NotImplementedError, RuntimeError) as exc:  # no runtime here, or one that refuses this plan
                 raise _MPKUnavailable(f"MPK V4.1: {exc}") from exc
             metrics = self._runner.metrics()
-            # an unmapped plan is only fatal for the device runtime: the fake runtime derives ids from shapes and
-            # needs no tensors, which is what lets the whole serving path be exercised without a GPU
-            if pmap.unmapped_ops:
-                if metrics.get("runtime") not in ("fake", "cpu"):
-                    raise _MPKUnavailable(
-                        f"MPK V4.1: {len(pmap.unmapped_ops)} plan ops have no checkpoint tensor "
-                        f"(first: {', '.join(pmap.unmapped_ops[:3])})")
-                metrics["unmapped_ops"] = len(pmap.unmapped_ops)
             emit("mpk_runtime_bound", runtime=metrics["runtime"], device=metrics["device"],
                  plan_ops=metrics["plan_ops"], plan_param_bytes=plan.param_bytes,
                  kernels={row["op"]: row["kernel"] for row in metrics["kernels"]})
