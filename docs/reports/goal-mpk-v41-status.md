@@ -29,3 +29,25 @@ would have failed on every node, and after 2 runs rule (a) would have locked the
 `wire --smoke` (`f740ee3`).
 
 RENTAL: GO for the smoke — R1 1xH200, cap 5 min (≈2 GPU-min), lead3@f740ee3, `bash scripts/run-v41-mpk.sh --smoke`; R2 8xH200 NO-GO — 236 of 841 plan ops (6 kinds, CR-WIRE-*) have no SM90 task, bind.py:176-178
+
+## Update 2026-10-26 ~02:50 (lead3 6ac2c6b, after glue6 d7050cb; measured by the lead)
+
+| Measure | Command | Number |
+|---|---|---|
+| ops with a registered kernel | `python -m superinfer.mpk.builders.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json` | **841/841** (`REGISTRARS` 18, `UNWIRED_GLUE` empty) |
+| ops with every operand the task needs | `wire.plan_gaps(plan)` over the same plan | **723/841** (118 gaps: attend_merge 40 no `attn_sink`, router_topk 40 no `routed_scaling_factor`, index_logits 38 no weights/k_scale) |
+| full-plan dataflow | `wire.resolve(plan)` | refuses: `op attend_split#5 (layer 0) kernel v41_sparse_mla_split_sm90 input rows has no producer earlier in the plan`, which is builder work |
+| the 6 glue tasks through native codegen and nvcc sm_90a | `wire --compile-only <syn4> --target-cc 90 --num-sms 132 --tokens 8 --glue` | `COMPILE-ONLY PASS`, `test_rank0.cu` 517 lines, `.so` 1013856 bytes. All 6 `v41_*_hopper_impl` are instantiated (lines 251–299) |
+| `NotImplementedError` in bind.py | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` | 0 |
+| suite | `.venv/bin/python -m pytest -q tests` | 93 passed, 47 skipped, 0 failed |
+
+Collapse question (split, merge and inverse_rope into `paged_attention_hopper`): not possible on SM90, for three reasons.
+- `persistent_kernel.py:1426-1428`: sink and window run only at cc 100.
+- `multitoken_paged_attention_hopper.cuh:276`: PAGE_SIZE must be a multiple of 64, so top-k rows cannot be gathered.
+- `:532`/`:552`: forward RoPE only.
+
+Workers seen this cycle:
+- GLUE6 (owner's, T1): done at d7050cb, merged.
+- NOFAKE (owner's, branch `no-fake`, tmux `cc-NOFAKE`; not dispatched by the lead): it deletes FakeRuntime and adds a CPU adapter. In progress, not merged.
+- MPKPORT (lead's, CR-MPKRT-2): in progress.
+- ckl (RTX 4070 Ti SUPER): `RESULT: FAIL cython`, a link error. Classified as an environment mismatch, per the owner.
