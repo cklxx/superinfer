@@ -193,7 +193,7 @@ mpk_row() {
     --mpk-max-batch-size 1 --port "$MPK_PORT" --log-format json
   wait_health "$MPK_PORT" || { tail -n 5 "$MPK_DIR/server.log"; return 1; }
   [ $DRY = 1 ] || nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv > "$MPK_DIR/mem-after-load.csv"
-  curl -sf --noproxy '*' "http://127.0.0.1:$MPK_PORT/generate" -H 'X-Request-Id: v41-mpk-first' \
+  curl -sf --noproxy '*' "http://127.0.0.1:$MPK_PORT/generate" -H 'X-Request-Id: v41-mpk-first' -H 'Content-Type: application/json' \
     -d '{"input_ids": [0, 100, 200, 300], "sampling": {"max_new_tokens": 32, "temperature": 0}}' > "$MPK_DIR/first.json" \
     || { echo "/generate failed"; return 1; }
   "$PY" -c "import json, sys; n = len(json.load(open(sys.argv[1]))['output_ids']); print('first request:', n, 'output ids'); sys.exit(n != 32)" \
