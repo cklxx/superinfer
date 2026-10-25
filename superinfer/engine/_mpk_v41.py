@@ -106,7 +106,10 @@ class V41Backend:
                 hf_config, batch=self._config.max_batch_size, seq_len=self._config.max_model_len,
                 max_new=self._config.max_model_len, device="cuda",
             )
-            pmap = weights.map_parameters(weights.open_checkpoint(root), plan)
+            try:
+                pmap = weights.map_parameters(weights.open_checkpoint(root), plan)
+            except weights.CheckpointError as exc:  # absent shard, unmapped op, dtype mismatch: one line
+                raise _MPKUnavailable(f"MPK V4.1: {exc}") from exc
             if pmap.unmapped_ops:
                 raise _MPKUnavailable(f"MPK V4.1: {len(pmap.unmapped_ops)} plan ops have no checkpoint tensor "
                                       f"(first: {', '.join(pmap.unmapped_ops[:3])})")
