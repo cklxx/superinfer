@@ -836,7 +836,13 @@ def main(argv: list[str] | None = None) -> int:
         gaps: dict[str, int] = {}
         for op, _why in plan_gaps(plan):
             gaps[op.name] = gaps.get(op.name, 0) + 1
-        print(json.dumps({"ops": len(plan.ops), "wired": wired, "unwired": counts, "plan_gaps": gaps}))
+        try:
+            resolve(plan)
+            refused = None
+        except WiringError as exc:  # the dataflow or a plan gap: the first one, as bind_runtime would raise it
+            refused = str(exc)
+        print(json.dumps({"ops": len(plan.ops), "wired": wired, "unwired": counts, "plan_gaps": gaps,
+                          "refused": refused}))
         return 0
     if a.compile_only:
         return compile_only(a.compile_only, a.tokens, [int(t) for t in a.prompt.split(",")], target_cc=a.target_cc,
