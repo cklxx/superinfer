@@ -464,8 +464,8 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
     return GraphPlan(
         model_type=str(t.get("model_type", cfg.get("model_type", ""))), batch=b, seq_len=seq_len, max_new=max_new,
         dtype=dtype, device=device, target_cc=TARGET_CC, attention_impl=_qualname(attn),
-        include_mtp=include_mtp, ops=flat, derived=d, unmodeled={k: why for k, why in _UNMODELED.items() if k in t
-                                                                    or k in cfg},
+        include_mtp=include_mtp, ops=flat, derived=d,
+        unmodeled={k: why for k, why in _UNMODELED.items() if k in t or k in cfg},
         kv_cache_bytes=kv_cache_bytes,
     )
 

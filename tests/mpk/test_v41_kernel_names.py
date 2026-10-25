@@ -75,7 +75,7 @@ def _eval_cc(node: ast.expr, cc: int):
             table = {ast.Eq: lambda a, b: a == b, ast.NotEq: lambda a, b: a != b, ast.Lt: lambda a, b: a < b,
                      ast.LtE: lambda a, b: a <= b, ast.Gt: lambda a, b: a > b, ast.GtE: lambda a, b: a >= b,
                      ast.In: lambda a, b: a in b, ast.Is: lambda a, b: a is b, ast.IsNot: lambda a, b: a is not b}
-            return all(table[type(op)](a, b) for op, a, b in zip(ops, values, values[1:]))
+            return all(table[type(op)](a, b) for op, a, b in zip(ops, values, values[1:], strict=False))
         case ast.BoolOp(op=op, values=values):
             results = [_eval_cc(v, cc) for v in values]
             return all(results) if isinstance(op, ast.And) else any(results)
@@ -159,7 +159,7 @@ def test_every_absent_task_is_absent_on_sm90():
 
 @pytest.mark.gpu
 def test_plan_has_no_missing_task_on_this_device():
-    """On an H200 (`docs/mpk-v41-run.md` step 3): the run needs every op resolved. Fails until the SM90 tasks exist."""
+    """On an H200 (`docs/mpk-v41-run.md` §4 step 2): the run needs every op resolved. Fails until the SM90 tasks exist."""
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available():
         pytest.skip("no CUDA device")
