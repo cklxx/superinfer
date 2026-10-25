@@ -1,19 +1,18 @@
-"""Mirage MPK device backend for `MPKEngine`, running the vendored tree in third_party/mirage_mpk.
+"""Mirage MPK device backend for `MPKEngine`, running superinfer.mpk.runtime.
 
-One model is wired: qwen3, through upstream `models/qwen3/builder.py`, compiled by upstream
+One model is wired: qwen3, through the runtime's `models/qwen3/builder.py`, compiled by
 `engine/model_runner.py` in `online_pinned` mode for one request at a time. Tokens stream from the
-pinned per-row step counter, as upstream `engine/llm_engine.py` does. Capability limits come from
-the upstream code, not from choice:
+pinned per-row step counter. Capability limits come from the copied implementation:
 
-- greedy argmax only: upstream's sampling tasks are `sampling_*_sm100`, so an SM90 graph has no
+- greedy argmax only: the sampling tasks are `sampling_*_sm100`, so an SM90 graph has no
   sampled decoding, and no logprobs are produced;
 - the device stops a request at its compiled EOS id or at `max_seq_length`; the host can stop it
   earlier (budget, stop ids, abort), but the row stays owned by the GPU until it gets there;
 - context is capped by the 4096 RoPE rows the builder attaches; `MPK.__init__` pins CUDA device 0.
 
-Mirage, torch and CUDA are imported in `start`, never at import time.
-`python -m superinfer.engine._mirage MODEL_DIR [MAX_MODEL_LEN]` prints the SM90 plan with neither:
-it runs the vendored builder and compile-command code against recording stand-ins.
+The native core, torch and CUDA are imported in `start`, never at import time.
+`python -m superinfer.engine._mirage MODEL_DIR [MAX_MODEL_LEN]` prints the SM90 plan without them:
+it runs the owned builder and compile-command code against recording stand-ins.
 """
 
 from __future__ import annotations
@@ -40,9 +39,7 @@ from typing import Any, Optional
 
 from superinfer.engine.mpk import MPKEngineConfig, _Step, _Unsupported
 from superinfer.engine.types import EngineRequest
-
-VENDOR_ROOT = Path(__file__).resolve().parents[2] / "third_party" / "mirage_mpk"
-_MIRAGE = VENDOR_ROOT / "python" / "mirage"
+from superinfer.mpk.runtime import RUNTIME_ROOT, load_runner
 
 # MPKEngineConfig.model_family -> (upstream builder registry name, config.json model_type).
 _BUILDERS = {"qwen3": ("Qwen3", "qwen3")}
@@ -55,9 +52,9 @@ _TARGET_CC = 90
 _POLL_S = 0.0005
 
 
-def _vendored(relpath: str, names: tuple[str, ...], env: dict[str, Any]) -> dict[str, Any]:
-    """Execute only the named top-level definitions of a vendored file, not its imports."""
-    path = _MIRAGE / relpath
+def _runtime_definitions(relpath: str, names: tuple[str, ...], env: dict[str, Any]) -> dict[str, Any]:
+    """Execute only the named top-level definitions of an owned file, not its imports."""
+    path = RUNTIME_ROOT / relpath
     keep = []
     for node in ast.parse(path.read_text(), str(path)).body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in names:
@@ -69,7 +66,7 @@ def _vendored(relpath: str, names: tuple[str, ...], env: dict[str, Any]) -> dict
     exec(compile(ast.Module(keep, []), str(path), "exec"), namespace)
     missing = [name for name in names if name not in namespace]
     if missing:
-        raise RuntimeError(f"vendored {relpath} no longer defines {missing}")
+        raise RuntimeError(f"owned {relpath} no longer defines {missing}")
     return {name: namespace[name] for name in names}
 
 
@@ -203,15 +200,18 @@ def _hf_config(config: MPKEngineConfig) -> tuple[str, dict[str, Any]]:
     if config.model_family not in _BUILDERS:
         raise RuntimeError(
             f"no verified Mirage MPK model adapter for model family {config.model_family!r}; "
-            f"the vendored builders cover {sorted(_BUILDERS)} (D-13)")
+            f"the owned builders cover {sorted(_BUILDERS)} (D-13)"
+        )
     builder, model_type = _BUILDERS[config.model_family]
     if config.max_batch_size != 1:
         raise RuntimeError("the MPK backend compiles for one request at a time; max_batch_size must be 1")
     if config.device != 0:
         raise RuntimeError("upstream MPK.__init__ pins CUDA device 0; select the GPU with CUDA_VISIBLE_DEVICES")
     if not 1 < config.max_model_len <= _ROPE_ROWS:
-        raise RuntimeError(f"the vendored {builder} builder attaches {_ROPE_ROWS} RoPE rows; "
-                           f"max_model_len must be in 2..{_ROPE_ROWS}, got {config.max_model_len}")
+        raise RuntimeError(
+            f"the owned {builder} builder attaches {_ROPE_ROWS} RoPE rows; "
+            f"max_model_len must be in 2..{_ROPE_ROWS}, got {config.max_model_len}"
+        )
     path = Path(config.model_path) / "config.json"
     if not path.is_file():
         raise RuntimeError(f"the MPK backend needs a local checkpoint with config.json, missing {path}")
@@ -223,16 +223,19 @@ def _hf_config(config: MPKEngineConfig) -> tuple[str, dict[str, Any]]:
 
 
 def _plan(config: MPKEngineConfig, sms: int = _H200_SMS) -> _Plan:
-    """Run the vendored builder against a recorder, then the vendored compile-command builder."""
+    """Run the owned builder against a recorder, then the owned compile-command builder."""
     builder_name, hf = _hf_config(config)
     torch = _fake_torch(sms)
     with contextlib.redirect_stdout(io.StringIO()):  # upstream prints the SM count
-        workers, schedulers = _vendored(
-            "utils.py", ("get_scheduler", "get_configurations_from_gpu"), {"torch": torch},
+        workers, schedulers = _runtime_definitions(
+            "_native/utils.py",
+            ("get_scheduler", "get_configurations_from_gpu"),
+            {"torch": torch},
         )["get_configurations_from_gpu"](0)
     seq, tokens = config.max_model_len, _BATCHED_TOKENS
-    pages = _vendored("mpk/kv_planner.py", ("KV_WINDOW_TILE", "pages_per_request"), {})["pages_per_request"](
-        _PAGE_SIZE, 0, seq, tokens)
+    pages = _runtime_definitions("kv_planner.py", ("KV_WINDOW_TILE", "pages_per_request"), {})["pages_per_request"](
+        _PAGE_SIZE, 0, seq, tokens
+    )
 
     hidden, inter, vocab = hf["hidden_size"], hf["intermediate_size"], hf["vocab_size"]
     heads, kv_heads, layers = hf["num_attention_heads"], hf["num_key_value_heads"], hf["num_hidden_layers"]
@@ -257,13 +260,23 @@ def _plan(config: MPKEngineConfig, sms: int = _H200_SMS) -> _Plan:
         hidden_size=hidden, intermediate_size=inter, vocab_size=vocab, local_num_q_heads=heads,
         local_num_kv_heads=kv_heads, head_dim=head_dim, num_layers=layers, state_dict=state, with_lm_head=True,
     )
-    base = _vendored("mpk/models/graph_builder.py", ("GraphBuilder",),
-                     {"abc": abc, "Optional": Optional, "Dict": dict, "Any": Any})
-    grids = _vendored("mpk/models/utils.py", ("grid_for_rmsnorm_linear_layer", "grid_for_splitk_linear_layer"), {})
-    cls = _vendored("mpk/models/qwen3/builder.py", ("Qwen3Builder",), {
-        **base, **grids, "torch": torch, "Optional": Optional, "PersistentKernel": object,
-        "MirageModelConfig": object, "bfloat16": "bfloat16", "int64": "int64", "float32": "float32",
-    })["Qwen3Builder"]
+    base = _runtime_definitions("models/graph_builder.py", ("GraphBuilder",), {"abc": abc, "Optional": Optional, "Dict": dict, "Any": Any})
+    grids = _runtime_definitions("models/utils.py", ("grid_for_rmsnorm_linear_layer", "grid_for_splitk_linear_layer"), {})
+    cls = _runtime_definitions(
+        "models/qwen3/builder.py",
+        ("Qwen3Builder",),
+        {
+            **base,
+            **grids,
+            "torch": torch,
+            "Optional": Optional,
+            "PersistentKernel": object,
+            "MirageModelConfig": object,
+            "bfloat16": "bfloat16",
+            "int64": "int64",
+            "float32": "float32",
+        },
+    )["Qwen3Builder"]
     recorder = _Recorder(
         mode="online_pinned", world_size=1, mpi_rank=0, max_num_pages=pages, page_size=_PAGE_SIZE,
         max_num_batched_tokens=tokens, max_num_batched_requests=1, num_workers=workers, do_sample=False,
@@ -274,25 +287,39 @@ def _plan(config: MPKEngineConfig, sms: int = _H200_SMS) -> _Plan:
 
     by_layer = {i: tuple((name, grid) for layer, name, grid in recorder.calls if layer == i) for i in range(layers)}
     if len(set(by_layer.values())) != 1:
-        raise RuntimeError("the vendored builder emits different tasks per layer; the plan needs one row each")
+        raise RuntimeError("the owned builder emits different tasks per layer; the plan needs one row each")
     first = next(i for i, (layer, _, _) in enumerate(recorder.calls) if layer is not None)
     outside = [(name, grid) for layer, name, grid in recorder.calls if layer is None]
 
     compile_env = {"os": os, "subprocess": subprocess}
-    command = _vendored("mpk/persistent_kernel.py", ("_detect_cxx_standard", "_spec_decode_enabled", "get_compile_command"),
-                        compile_env)["get_compile_command"]
+    command = _runtime_definitions(
+        "persistent_kernel.py", ("_detect_cxx_standard", "_spec_decode_enabled", "get_compile_command"), compile_env
+    )["get_compile_command"]
     kernel = SimpleNamespace(
         mode="online_pinned", pinned_ring_capacity=_RING, max_num_batched_requests=1, max_num_batched_tokens=tokens,
         max_tokens_per_request=tokens, max_num_pages=pages, kv_groups=[None], meta_tensors={}, max_seq_length=seq,
         spec_decode_config=None,
     )
     nvcc = command(
-        mpk=kernel, target_cc=_TARGET_CC, cc="nvcc", file_name="permanent_output_dir/test.cu",
-        py_include_dir="<python-include>", mirage_home_path=str(VENDOR_ROOT),
-        mirage_inc_path=str(VENDOR_ROOT / "include"), mirage_deps_path=str(VENDOR_ROOT / "deps"),
-        nvshmem_inc_path=None, nvshmem_lib_path=None, mpi_inc_path=None, mpi_lib_path=None,
-        py_so_path="permanent_output_dir/test.so", profiling=False, use_nvshmem=False, num_workers=workers,
-        num_local_schedulers=schedulers, num_remote_schedulers=0, use_cutlass_kernel=True,
+        mpk=kernel,
+        target_cc=_TARGET_CC,
+        cc="nvcc",
+        file_name="permanent_output_dir/test.cu",
+        py_include_dir="<python-include>",
+        mirage_home_path=str(RUNTIME_ROOT),
+        mirage_inc_path=str(RUNTIME_ROOT / "include"),
+        mirage_deps_path=str(RUNTIME_ROOT / "deps"),
+        nvshmem_inc_path=None,
+        nvshmem_lib_path=None,
+        mpi_inc_path=None,
+        mpi_lib_path=None,
+        py_so_path="permanent_output_dir/test.so",
+        profiling=False,
+        use_nvshmem=False,
+        num_workers=workers,
+        num_local_schedulers=schedulers,
+        num_remote_schedulers=0,
+        use_cutlass_kernel=True,
     )
     return _Plan(
         model=config.model_path, builder=builder_name, num_layers=layers,
@@ -304,28 +331,28 @@ def _plan(config: MPKEngineConfig, sms: int = _H200_SMS) -> _Plan:
 
 @dataclass(frozen=True, slots=True)
 class _Runner:
-    runtime: Any  # mirage.mpk.OnlinePinnedRuntime, or a test double with its API
+    runtime: Any  # superinfer.mpk.runtime.online_pinned_runtime.OnlinePinnedRuntime API
     launch: Callable[[], None]  # runs the persistent kernel until request_shutdown
     tensor: Callable[[tuple[int, ...]], Any]  # prompt ids -> what runtime.submit takes
 
 
 def _load_runner(config: MPKEngineConfig, plan: _Plan) -> _Runner:
-    """Build and compile the vendored runtime; needs torch, CUDA, SM90 and the built Mirage core."""
-    root = str(VENDOR_ROOT / "python")
-    if root not in sys.path:
-        sys.path.insert(0, root)
-    os.environ.setdefault("MIRAGE_ROOT", str(VENDOR_ROOT))
+    """Build and compile the owned runtime; needs torch, CUDA, SM90 and the built Mirage core."""
     import torch
-    from mirage.engine.model_runner import ModelRunner, RunnerConfig
-    from mirage.mpk.model_registry import get_builder, register_model_builder
 
     # MPK.build looks the builder up by the model name it then loads with from_pretrained.
-    register_model_builder(config.model_path)(get_builder(plan.builder))
-    runner = ModelRunner(RunnerConfig(
-        model=config.model_path, max_num_batched_requests=1, max_num_batched_tokens=plan.max_num_batched_tokens,
-        max_seq_length=plan.max_seq_length, max_num_pages=plan.max_num_pages, page_size=plan.page_size,
-        pinned_ring_capacity=_RING, output_dir=config.kernel_cache_dir, do_sample=False,
-    ))
+    runner = load_runner(
+        builder=plan.builder,
+        model=config.model_path,
+        max_num_batched_requests=1,
+        max_num_batched_tokens=plan.max_num_batched_tokens,
+        max_seq_length=plan.max_seq_length,
+        max_num_pages=plan.max_num_pages,
+        page_size=plan.page_size,
+        pinned_ring_capacity=_RING,
+        output_dir=config.kernel_cache_dir,
+        do_sample=False,
+    )
     return _Runner(runner.runtime, runner, lambda ids: torch.tensor(ids, dtype=torch.int64))
 
 
@@ -339,7 +366,7 @@ class _Stream:
 
 
 class _MirageBackend:
-    """`_DeviceBackend` over the upstream online_pinned runtime API."""
+    """`_DeviceBackend` over the owned online_pinned runtime API."""
 
     def __init__(self, config: MPKEngineConfig) -> None:
         self._config = config

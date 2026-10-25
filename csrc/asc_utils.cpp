@@ -5,7 +5,7 @@
 #include <string>
 #include <torch/extension.h>
 
-#include "third_party/acl/inc/acl/acl.h"
+#include <acl/acl.h>
 #include <torch_npu/csrc/core/npu/NPUCachingAllocator.h> // kAclIpcHandleSize
 #include <torch_npu/csrc/core/npu/NPUStream.h>
 

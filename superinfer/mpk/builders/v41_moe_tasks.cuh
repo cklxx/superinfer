@@ -100,7 +100,7 @@ __device__ __forceinline__ void v41_permute(int const *indices,
   if (threadIdx.x != 0 || threadIdx.y != 0 || threadIdx.z != 0) {
     return;
   }
-  // Match the vendored grouped GEMM's expert-major [experts, tokens] map:
+  // Match the owned grouped GEMM's expert-major [experts, tokens] map:
   // zero means inactive, slot + 1 identifies that token's selected expert slot.
   // This is a logical permutation; the grouped kernel gathers the token rows.
   for (int expert = 0; expert < experts; ++expert) {
@@ -136,7 +136,7 @@ __device__ __forceinline__ void v41_swiglu(T const *gate_up,
                                           float limit) {
   // Native V4.1 semantics: silu(min(gate, limit)) * clip(up, -limit, limit).
   // Evidence: tests/server/kernels/numerics/test_moe_dsv4.py:117-119.
-  // The vendored clamped-alpha SwiGLU adds 1 to up and is a different operator.
+  // The owned clamped-alpha SwiGLU adds 1 to up and is a different operator.
   // gate_up is [rows, 2 * intermediate], with gate then up in each row.
   int thread = threadIdx.x + blockDim.x * (threadIdx.y + blockDim.y * threadIdx.z);
   int stride = blockDim.x * blockDim.y * blockDim.z;

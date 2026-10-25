@@ -1,15 +1,15 @@
 """CPU-buildable V4.1 MoE task DAG, independent of the model builder.
 
-Kernel choices (paths relative to third_party/mirage_mpk):
-* include/mirage/persistent_kernel/tasks/hopper/linear_swapAB_hopper.cuh:45,
+Kernel choices (paths relative to superinfer/mpk/runtime):
+* tasks/hopper/linear_swapAB_hopper.cuh:45,
   linear_swapAB_kernel_hopper; the Qwen3 linear_layer binding is in
-  python/mirage/mpk/persistent_kernel.py:2445. Its batch limit is 16 (:72),
+  persistent_kernel.py:2445. Its batch limit is 16 (:72),
   and its MMA/epilogue are BF16 (:301, :351), regardless of template T.
-* include/mirage/persistent_kernel/tasks/hopper/moe_linear_swapAB_hopper.cuh:97,
+* tasks/hopper/moe_linear_swapAB_hopper.cuh:97,
   moe_linear_sm90_task_impl; w13/w2 bindings are in
-  python/mirage/mpk/persistent_kernel.py:2077/:2326. It gathers using an
+  persistent_kernel.py:2077/:2326. It gathers using an
   expert-major slot map (:418) and scatters to token/slot order (:562).
-* include/mirage/persistent_kernel/tasks/blackwell/mul_sum_add_sm100.cuh:26,
+* tasks/blackwell/mul_sum_add_sm100.cuh:26,
   mul_sum_add_sm100_task_impl is ordinary CUDA scalar arithmetic, despite its
   name; it accepts FP32 weights and a nullable shared-output pointer.
 
@@ -18,9 +18,9 @@ tasks. ``bindings`` follow TBGraph.new_input(tensor, input_map, forloop_dim,
 store_in_dmem), including outputs, with CyTBGraph's forloop_range=1. Local
 helpers receive pointers to those partitions and the named scalar parameters;
 top-k receives nullptr for bias when correction_bias is false. Existing task
-names use the vendored bindings. The consuming builder registers custom helper
+names use the owned bindings. The consuming builder registers custom helper
 tasks and supplies tensor/TMA storage; the native Mirage extension and codegen
-are not included in this vendor snapshot. No GPU validation is claimed. The
+are not included in this runtime source. No GPU validation is claimed. The
 NumPy reference uses float64 and does not emulate BF16 MMA.
 In particular the existing swapAB router writes BF16, whereas DeepInfer's V4.1
 router requests FP32 output; this plan does not establish precision parity.
@@ -49,8 +49,8 @@ from typing import Any
 
 import numpy as np
 
-_TASKS = "third_party/mirage_mpk/include/mirage/persistent_kernel/tasks/"
-_HELPERS = "third_party/mirage_mpk/builders/v41_moe_tasks.cuh"
+_TASKS = "superinfer/mpk/runtime/tasks/"
+_HELPERS = "superinfer/mpk/builders/v41_moe_tasks.cuh"
 
 
 @dataclass(frozen=True)
@@ -260,7 +260,7 @@ def register_moe_plan(
 def build_moe_block(cfg: Mapping[str, Any] | MoEConfig, *, tokens: int, dtype: str) -> MoEPlan:
     """Describe every non-dense backbone MoE layer; layer inputs are independent.
 
-    Each task chunk uses at most 16 rows. ``permute`` constructs the vendored
+    Each task chunk uses at most 16 rows. ``permute`` constructs the owned
     grouped kernel's expert-major routing metadata; gather/scatter are fused
     inside that kernel, so ``unpermute`` is an explicit zero-copy view. W13 is
     gate/up concatenation, followed by V4.1 SwiGLU and grouped W2. The shared
@@ -271,7 +271,7 @@ def build_moe_block(cfg: Mapping[str, Any] | MoEConfig, *, tokens: int, dtype: s
     conf = _config(cfg)
     tokens = _integer("tokens", tokens)
     if dtype not in ("bfloat16", "bf16"):
-        raise ValueError("vendored swapAB requires bfloat16 (bf16)")
+        raise ValueError("owned swapAB requires bfloat16 (bf16)")
     dtype = "bfloat16"
     h, e, k, width = conf.hidden_size, conf.n_routed_experts, conf.num_experts_per_tok, conf.moe_intermediate_size
     if h % 64 or width % 64:
