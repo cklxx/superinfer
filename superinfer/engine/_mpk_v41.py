@@ -36,6 +36,7 @@ from superinfer.observability import emit
 BUILDER_MODULE = "superinfer.mpk.builders.deepseek_v4_1"
 _REPO = Path(__file__).resolve().parents[2]
 _BUILDER_FILE = "superinfer/mpk/builders/deepseek_v4_1.py"
+_WEIGHTS_FILE = "superinfer/mpk/builders/weights.py"
 
 _T = TypeVar("_T")
 
@@ -95,7 +96,11 @@ class V41Backend:
         bind_runtime = require_bind()
 
         def build() -> LoadReport:
-            from superinfer.mpk.builders import weights  # MPKWEIGHT (I-2)
+            try:
+                from superinfer.mpk.builders import weights  # MPKWEIGHT (I-2)
+            except ImportError as exc:
+                raise _MPKUnavailable(f"MPK V4.1: checkpoint mapper absent ({_WEIGHTS_FILE} not importable: "
+                                      f"{exc}); refusing to bind an unmapped plan") from None
 
             plan = builder.build_v41_graph(
                 hf_config, batch=self._config.max_batch_size, seq_len=self._config.max_model_len,
