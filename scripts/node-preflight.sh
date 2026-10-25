@@ -5,7 +5,7 @@ set -u
 MODEL="${1:-}"
 FAIL=0
 PY=.venv/bin/python
-RT=superinfer/mpk/runtime
+RT=superinfer/mpk/adapters/mirage/runtime
 say() { printf '%-22s %s\n' "$1" "$2"; }
 
 # 1. flashinfer with the two symbols the kernel table gates on (S0.0 row 1)
@@ -40,11 +40,11 @@ else say "native artefacts" "FAIL (missing ${missing[*]}) — bash scripts/build
 why=$($PY - 2>&1 <<'PY' | tail -1
 from pathlib import Path
 from superinfer.mpk.builders.bind import _mirage_unavailable
-from superinfer.mpk.runtime import RUNTIME_ROOT
+from superinfer.mpk.adapters.mirage.runtime import RUNTIME_ROOT
 why = _mirage_unavailable(Path(RUNTIME_ROOT))  # checks the CUDA device before it imports the native module
 if why is None:
     try:
-        import superinfer.mpk.runtime.persistent_kernel  # noqa: F401
+        import superinfer.mpk.adapters.mirage.runtime.persistent_kernel  # noqa: F401
     except Exception as exc:
         why = f"persistent_kernel does not import: {type(exc).__name__}: {exc}"
 print(str(why).replace("\n", " "))

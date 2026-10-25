@@ -3,7 +3,7 @@
 #
 #   scripts/run-v41-mpk.sh <model-dir> [--ref-url URL]     # on the 8xH200 node
 #   scripts/run-v41-mpk.sh [<model-dir>] --dry-run         # no GPU
-#   scripts/run-v41-mpk.sh --smoke                         # T6: 1 GPU, superinfer.mpk.builders.wire --smoke, 8 tokens
+#   scripts/run-v41-mpk.sh --smoke                         # T6: 1 GPU, superinfer.mpk.adapters.mirage.wire --smoke, 8 tokens
 #   ... --after-fix COMMIT                                  # lifts a stop rule once COMMIT (in HEAD) fixes its cause
 #
 # Before anything runs, `lab/optimise.py ledger-check` refuses (exit 3, naming the rule) a smoke or full run when
@@ -287,7 +287,7 @@ smoke() {  # T6 on lead3: MPKWIRE's head-only smoke, 1 GPU, a 4-layer synthetic 
     export NVCC_CCBIN=g++-14  # nvcc 12.8 rejects gcc 15
     echo "NVCC_CCBIN=g++-14 (g++ is $gxx)"
   fi
-  CUDA_VISIBLE_DEVICES=0 timeout 5m "$PY" -m superinfer.mpk.builders.wire --smoke "$model" --tokens 8 2>&1 \
+  CUDA_VISIBLE_DEVICES=0 timeout 5m "$PY" -m superinfer.mpk.adapters.mirage.wire --smoke "$model" --tokens 8 2>&1 \
     | tee "$MPK_DIR/smoke.txt"
   rc=${PIPESTATUS[0]}
   local missing=""

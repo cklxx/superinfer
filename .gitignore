@@ -100,5 +100,5 @@ dmypy.json
 lab/runs/
 
 # Native MPK build dependencies and generated kernel output
-superinfer/mpk/runtime/deps/
+superinfer/mpk/adapters/mirage/runtime/deps/
 permanent_output_dir/

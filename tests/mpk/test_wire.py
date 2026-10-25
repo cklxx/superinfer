@@ -11,7 +11,7 @@ import pytest
 
 from superinfer.mpk.builders.deepseek_v4_1 import SM90_TASKS, GraphPlan, build_v41_graph, dense_attention
 from superinfer.mpk.builders.weights import FIXTURE_CONFIG, synthetic_config
-from superinfer.mpk.builders.wire import REGISTRARS, WiringError, head_only, kernel_of, resolve
+from superinfer.mpk.adapters.mirage.wire import REGISTRARS, WiringError, head_only, kernel_of, resolve
 
 FULL = json.loads(FIXTURE_CONFIG.read_text())
 UNWIRED = {"attend_split", "attend_merge", "attn_inverse_rope", "router_topk", "index_logits", "index_topk"}

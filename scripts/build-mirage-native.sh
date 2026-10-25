@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the four native artefacts the copied Mirage runtime (superinfer/mpk/runtime/) needs, and install them:
+# Build the four native artefacts the copied Mirage runtime (superinfer/mpk/adapters/mirage/runtime/) needs, and install them:
 #   1. _native/lib/libabstract_subexpr.so     cargo build --release
 #   2. _native/lib/libformal_verifier.so      cargo build --release
 #   3. deps/{cutlass,json,z3}                 headers from Mirage's submodules at the recorded commits
@@ -26,7 +26,7 @@ CUDA12_REDIST=12.8.1
 CUDA12_COMPONENTS=(cuda_nvcc cuda_cudart cuda_cccl libcublas libcurand cuda_nvrtc cuda_profiler_api cuda_nvtx)
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RUNTIME="$REPO/superinfer/mpk/runtime"
+RUNTIME="$REPO/superinfer/mpk/adapters/mirage/runtime"
 PYABI=cpython-312-x86_64-linux-gnu
 CORE_SO="core.$PYABI.so"
 
@@ -213,21 +213,21 @@ install_file "$SRC/build/formal_verifier/release/libformal_verifier.so" "$RUNTIM
 # the manual recipe. A stamp of the three submodule commits makes the copy idempotent.
 stamp=$(git -C "$SRC" submodule status deps/cutlass deps/json deps/z3 | awk '{print $1, $2}')
 if [[ -f "$RUNTIME/deps/.submodules" && "$(cat "$RUNTIME/deps/.submodules")" == "$stamp" ]]; then
-  say "install superinfer/mpk/runtime/deps: unchanged"
+  say "install superinfer/mpk/adapters/mirage/runtime/deps: unchanged"
 else
   rm -rf "$RUNTIME/deps"; mkdir -p "$RUNTIME/deps"
   for d in cutlass json z3; do
     mkdir -p "$RUNTIME/deps/$d"; git -C "$SRC/deps/$d" archive HEAD | tar -x -C "$RUNTIME/deps/$d"
   done
   echo "$stamp" > "$RUNTIME/deps/.submodules"
-  say "install superinfer/mpk/runtime/deps: copied"
+  say "install superinfer/mpk/adapters/mirage/runtime/deps: copied"
 fi
 
 # --- the four artefacts -----------------------------------------------------------------------------------------
 say "artefacts (bytes):"
-printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libabstract_subexpr.so")" "superinfer/mpk/runtime/_native/lib/libabstract_subexpr.so"
-printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libformal_verifier.so")" "superinfer/mpk/runtime/_native/lib/libformal_verifier.so"
-printf '  %12d  %s (%d headers: cutlass %s, json %s, z3 %s)\n' "$(du -sb "$RUNTIME/deps" | cut -f1)" "superinfer/mpk/runtime/deps/" \
+printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libabstract_subexpr.so")" "superinfer/mpk/adapters/mirage/runtime/_native/lib/libabstract_subexpr.so"
+printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libformal_verifier.so")" "superinfer/mpk/adapters/mirage/runtime/_native/lib/libformal_verifier.so"
+printf '  %12d  %s (%d headers: cutlass %s, json %s, z3 %s)\n' "$(du -sb "$RUNTIME/deps" | cut -f1)" "superinfer/mpk/adapters/mirage/runtime/deps/" \
   "$(find "$RUNTIME/deps" -name '*.h' -o -name '*.hpp' -o -name '*.cuh' | wc -l)" \
   $(git -C "$SRC" submodule status deps/cutlass deps/json deps/z3 | awk '{print substr($1, 1, 7)}' | tr -d '+-')
-printf '  %12d  %s (CUDA %s)\n' "$(stat -c %s "$RUNTIME/_native/$CORE_SO")" "superinfer/mpk/runtime/_native/$CORE_SO" "$cuda_ver"
+printf '  %12d  %s (CUDA %s)\n' "$(stat -c %s "$RUNTIME/_native/$CORE_SO")" "superinfer/mpk/adapters/mirage/runtime/_native/$CORE_SO" "$cuda_ver"
