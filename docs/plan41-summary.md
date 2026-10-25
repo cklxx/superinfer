@@ -1,0 +1,12 @@
+# plan41 summary (branch v41-plan, blocker 6)
+- No key left `_UNMODELED_SPARSE`. Each of the three needs an SM90 task that does not exist, so none gained an op, and each reason now names the refusal.
+- `hc_mult` (4) stays: the Sinkhorn mixing needs a new glue kind, `hc_mix`, for the fp32 24 x 16384 prenorm GEMM, the sigmoid mixes, 20 Sinkhorn iterations and the post/pre apply (deepinfer hc.py:272, :331, :360). linear_swapAB_hopper is BF16 and cannot take 24 output columns.
+- `engram_layer_ids` ([1, 14]) stays. The n-gram hash can run on the host, but embed_layer is refused for two reasons. It gathers from one device's table, and a layer's table is 384016682 x 256 bf16 = 196.62 GB, more than an H200's 141 GB. Its one consumer, glue kind `engram_gate` (engram.py:150-152), has no SM90 task and gates the hc_mult trunk.
+- `candidate_topk_blocks` (2048 blocks of 8, source layer 20) stays. The plan is exact while the source's blocks cover every valid block: up to 16384 compressed tokens on consumer layers 24/28/32/36, and `index_logits` carries a note saying so. Past that, `build_v41_graph` raises a ValueError that names candidate_block_size 8. The mask needs candidate_block_max plus a top-k over blocks (index_attn.py:292-314), and neither has an SM90 task.
+- wire --coverage: {"ops": 901, "wired": 901, "unwired": {}, "plan_gaps": {}, "refused": null}. The op count is unchanged: 901 = 1 + 4 + 21x40 + 4x4 + 5x8, computed in test_plan41.expected_ops.
+- Tests: test_plan41 4 passed; test_wire + test_ranks + test_plan41 40 passed; -m portable 51 passed (150 deselected); tests/mpk 69 passed, 52 skipped; gate.sh exit 0 (128 passed, 73 skipped). Only 4 files in superinfer/ contain `fake`, all upstream .cuh copies untouched here (cute `_fake` names); no .py file has it.
+- No device step was needed, since no CUDA was added. Before the H200, the next work is writing the SM90 tasks hc_mix, engram_gate and candidate_block_max.
+- Reproduce coverage: PYTHONPATH=. .venv/bin/python -m superinfer.mpk.adapters.mirage.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json
+- Reproduce tests: .venv/bin/python -m pytest -q tests/mpk/test_plan41.py tests/mpk/test_wire.py tests/mpk/test_ranks.py
+- Reproduce portable and gate: .venv/bin/python -m pytest -q -m portable && bash scripts/gate.sh
+- Reproduce the refusal: .venv/bin/python -m superinfer.mpk.builders.deepseek_v4_1 --config tests/server/models/checkpoints/deepseek_v4_1/config.json --seq-len 16384 --max-new 1
