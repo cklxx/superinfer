@@ -519,7 +519,7 @@ class ServeBackend:
             reference = self._baseline_ids.get(key)
             metrics |= _speculation_metrics(experiment, draft, (facts["speculation"] or {}).get("acceptance_rate"),
                                             None if reference is None else output_ids == reference)
-        detail = facts | {"prompt_seed": prompt_seed, "output_ids": output_ids,
+        detail = facts | {"prompt_seed": prompt_seed, "output_ids": output_ids, "intervals_ms": list(m.intervals_ms),
                           "output_sha256": hashlib.sha256(json.dumps(output_ids).encode()).hexdigest()}
         return [{"candidate": "server", "ttft_ms": m.ttft_ms, "itl_p50_ms": m.p50_ms, "itl_p95_ms": m.p95_ms,
                  "accepted_tok_s": m.tok_s, "latency_p50_ms": None, "latency_p95_ms": None,
