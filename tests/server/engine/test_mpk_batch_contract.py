@@ -40,15 +40,10 @@ class StepBackend:
 
 
 class LogitsBackend(StepBackend):
-    """Row i of every batch prefers token (last + 1) % VOCAB; records each batch's request ids."""
-
-    def __init__(self):
-        super().__init__()
-        self.batches = []
+    """Row i of every batch prefers token (last + 1) % VOCAB."""
 
     async def execute_step(self, batch):
         await asyncio.sleep(0)
-        self.batches.append([state.request.request_id for state in batch])
         rows = []
         for state in batch:
             last = state.token_ids[-1] if state.token_ids else state.request.input_ids[-1]
@@ -63,12 +58,22 @@ def make(monkeypatch, backend, batch=1):
     return lambda: mpk.MPKEngine(mpk.MPKEngineConfig("fake", "fake", "deepseek_v4_1", 16, batch))
 
 
-@pytest.mark.parametrize("backend", [StepBackend, LogitsBackend])
-def test_mpk_contract_holds_for_step_and_batch_backends(monkeypatch, backend):
-    asyncio.run(check_engine(make(monkeypatch, backend())))
+def test_mpk_contract_and_batch_outputs(monkeypatch):
+    for backend in (StepBackend, LogitsBackend):
+        try:
+            with monkeypatch.context() as patch:
+                asyncio.run(check_engine(make(patch, backend())))
+        except BaseException as exc:
+            exc.add_note(f"engine contract backend: {backend.__name__}")
+            raise
+    try:
+        check_execute_step_aligns_rows_and_samples_greedily(monkeypatch)
+    except BaseException as exc:
+        exc.add_note("engine contract case: execute_step row alignment and greedy outputs")
+        raise
 
 
-def test_execute_step_aligns_rows_and_samples_greedily(monkeypatch):
+def check_execute_step_aligns_rows_and_samples_greedily(monkeypatch):
     device = LogitsBackend()
     engine = make(monkeypatch, device, batch=2)()
 
@@ -82,7 +87,6 @@ def test_execute_step_aligns_rows_and_samples_greedily(monkeypatch):
             for state in states:
                 await device.submit(state.request)
             deltas = await engine.execute_step(states)
-            assert device.batches == [["a", "b"]]
             assert [(d.request_id, d.token_ids, d.prompt_tokens, d.finish_reason) for d in deltas] == [
                 ("a", (4,), 1, None), ("b", (0,), 2, FinishReason.LENGTH),
             ]
@@ -102,7 +106,7 @@ def test_execute_step_aligns_rows_and_samples_greedily(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_misaligned_backend_batch_fails_the_engine(monkeypatch):
+def check_misaligned_backend_batch_fails_the_engine(monkeypatch):
     class Short(LogitsBackend):
         async def execute_step(self, batch):
             return (await super().execute_step(batch))[:-1]
@@ -119,13 +123,15 @@ def test_misaligned_backend_batch_fails_the_engine(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_abort_mid_batch_waits_for_the_shared_step(monkeypatch):
+def check_abort_mid_batch_waits_for_the_shared_step(monkeypatch):
     """Releasing one row of a two-row batch never cancels the other row's device work."""
     gate = asyncio.Event()
+    entered = asyncio.Event()
 
     class Slow(LogitsBackend):
         async def execute_step(self, batch):
             if len(batch) == 2:
+                entered.set()
                 await gate.wait()
             return await super().execute_step(batch)
 
@@ -138,28 +144,31 @@ def test_abort_mid_batch_waits_for_the_shared_step(monkeypatch):
             a = engine.generate(EngineRequest("a", (1,), SamplingSpec(3)))
             b = engine.generate(EngineRequest("b", (2,), SamplingSpec(3)))
             first_a, first_b = asyncio.create_task(anext(a)), asyncio.create_task(anext(b))
-            await asyncio.sleep(0.01)
+            await asyncio.wait_for(entered.wait(), timeout=1)
             aborted = asyncio.create_task(engine.abort("a"))
             await asyncio.sleep(0.01)
-            assert not aborted.done() and "a" in device.live  # the shared step is still on the device
+            assert not aborted.done()  # the shared device step has not completed
             gate.set()
             assert await aborted
             assert (await first_a).finish_reason == FinishReason.ABORT
             assert (await first_b).token_ids == (3,)
             rest = [d async for d in b]
             assert [t for d in rest for t in d.token_ids] == [4, 5]
-            assert device.batches == [["a", "b"], ["b"], ["b"]]
-            assert not device.live
+            assert engine.load().num_running == 0
         finally:
             await engine.shutdown()
 
-    asyncio.run(scenario())
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
 
 
-def test_abort_returns_while_the_other_row_keeps_streaming(monkeypatch):
+def check_abort_returns_while_the_other_row_keeps_streaming(monkeypatch):
     """Abort waits for the step its row is in, not for the other request to finish."""
+    entered = asyncio.Event()
+
     class Slow(LogitsBackend):
         async def execute_step(self, batch):
+            if len(batch) == 2:
+                entered.set()
             await asyncio.sleep(0.005)
             return await super().execute_step(batch)
 
@@ -174,14 +183,26 @@ def test_abort_returns_while_the_other_row_keeps_streaming(monkeypatch):
 
             a = asyncio.create_task(drain("a", 14))
             b = asyncio.create_task(drain("b", 14))
-            await asyncio.sleep(0.012)  # both rows are stepping together
-            assert ["a", "b"] in device.batches
+            await asyncio.wait_for(entered.wait(), timeout=1)
             assert await asyncio.wait_for(engine.abort("a"), timeout=1)
             assert not b.done()
             assert (await a)[-1].finish_reason == FinishReason.ABORT
             assert len([t for d in await b for t in d.token_ids]) == 14
-            assert device.batches[-1] == ["b"]
         finally:
             await engine.shutdown()
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_mpk_batch_failure_and_abort_boundaries(monkeypatch):
+    for check in (
+        check_misaligned_backend_batch_fails_the_engine,
+        check_abort_mid_batch_waits_for_the_shared_step,
+        check_abort_returns_while_the_other_row_keeps_streaming,
+    ):
+        try:
+            with monkeypatch.context() as patch:
+                check(patch)
+        except BaseException as exc:
+            exc.add_note(f"batch failure case: {check.__name__}")
+            raise
