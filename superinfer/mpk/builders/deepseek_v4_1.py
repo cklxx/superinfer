@@ -272,7 +272,12 @@ _UNMODELED = {
                "prenorm GEMM, sigmoid pre/post mixes, hc_sinkhorn_iters Sinkhorn over hc_mult x hc_mult, then post "
                "and pre apply (deepinfer/model_executor/models/v4_modules/hc.py:272, :331, :360; head hc.py:389); "
                "linear_swapAB_hopper is BF16 and cannot take (2+hc_mult)*hc_mult output columns (24 at hc_mult 4)",
-    "engram_layer_ids": "Engram n-gram embedding lookups on these layers are not emitted",
+    "engram_layer_ids": "Engram n-gram embedding lookups on these layers are not emitted. The n-gram hash can run on "
+                        "the host (engram_metadata.py NgramHashMapping), but embed_layer is refused twice: it gathers "
+                        "from one device's table, and a layer's table is engram_num_embeddings x engram_head_dim bf16, "
+                        "sharded over the engram group and fetched through DeepEP EngramBuffer (engram.py:221); and the "
+                        "lookup's one consumer, glue kind engram_gate (tile_kernels engram_gate_fwd, engram.py:150-152), "
+                        "has no SM90 task and gates the hc_mult trunk the plan does not carry (hc_mult above)",
     "compress_ratios": "compressed-KV attention is not emitted; the dense path attends over the full context",
     "sliding_window": "the SWA branch is not emitted; paged_attention_hopper rejects window_size != 0",
     "kv_source_layer_ids": "cross-layer KV sharing is not modelled: every layer owns its KV cache",
@@ -601,10 +606,19 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
         model_type=str(t.get("model_type", cfg.get("model_type", ""))), batch=b, seq_len=seq_len, max_new=max_new,
         dtype=dtype, device=device, target_cc=TARGET_CC, attention_impl=_qualname(attn),
         include_mtp=include_mtp, ops=flat, derived=d,
-        unmodeled={k: why for k, why in (_UNMODELED_SPARSE if attn is sparse_attention else _UNMODELED).items()
-                   if k in t or k in cfg},
+        unmodeled=_unmodeled(t, cfg, _UNMODELED_SPARSE if attn is sparse_attention else _UNMODELED),
         kv_cache_bytes=kv_cache_bytes,
     )
+
+
+def _unmodeled(t: Mapping[str, Any], cfg: Mapping[str, Any], table: Mapping[str, str]) -> dict[str, str]:
+    """The config keys of `table` present in the config, the Engram reason with this config's largest table size."""
+    out = {k: why for k, why in table.items() if k in t or k in cfg}
+    if "engram_layer_ids" in out and t.get("engram_num_embeddings") and t.get("engram_head_dim"):
+        rows, dim = max(int(n) for n in t["engram_num_embeddings"]), int(t["engram_head_dim"])
+        size = f" (up to {rows} x {dim} = {_gb(rows * dim * DTYPE_BYTES['bf16'])}; one H200 has {_gb(H200_HBM_BYTES)})"
+        out["engram_layer_ids"] = out["engram_layer_ids"].replace("engram_head_dim bf16", "engram_head_dim bf16" + size)
+    return out
 
 
 def _qualname(fn: Callable[..., Any]) -> str:
