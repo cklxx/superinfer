@@ -3,9 +3,11 @@
 The frozen public boundary is `engine.base.Engine`: **seven methods plus `info`**.
 `MPKEngine` implements that protocol; callers never select a different route or request schema.
 Its concrete class/config names are hide debt in the freeze; retain their behavior behind Engine.
-Today `_create_backend` always raises, so production startup reaches FAILED. The CPU fake proves
-host lifecycle/streaming only: no Mirage inference or full target-model support is implemented
-([source](../superinfer/engine/mpk.py), [audit](reviews/mpk.md), [V4](verify/V4.md)).
+`_create_backend` now builds the vendored Mirage runtime (`third_party/mirage_mpk`, qwen3 only,
+greedy, batch 1); any other family still fails startup. CPU tests prove host lifecycle/streaming
+against a double of upstream `OnlinePinnedRuntime`; no Mirage inference has run on SM90 yet
+([source](../superinfer/engine/_mirage.py), [report](reports/mpk-vendor.md), [audit](reviews/mpk.md),
+[V4](verify/V4.md)).
 
 | Engine member | Required behavior and permitted refusal |
 | --- | --- |

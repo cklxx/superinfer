@@ -40,3 +40,11 @@
     `decode_index` torch branch builds candidate blocks over `block_tables.shape[1]`, so layer 20 (C1, index
     page 128) scans `max_model_len` every step. The `decode_index` option that replaces it (IDXD) must bound
     its scan by the device-side `klen`, keeping shapes static for CUDA graphs.
+
+* **MPKVENDOR (vendored Mirage MPK backend; docs/brief-mpk-vendor.md, docs/reports/mpk-vendor.md):** no seam
+  or request-field changes.
+  - CR-MPKVENDOR-1, `superinfer/models/registry.py` `ModelFamily`: add `QWEN3 = "qwen3"` (HF
+    `architectures=["Qwen3ForCausalLM"]`, `model_type="qwen3"`). The only upstream MPK builder that compiles
+    for SM90 in `online_pinned` mode is qwen3, but `launch._build_mpk` resolves the family through the
+    registry, so `--engine mpk` cannot reach it. Workaround: construct `MPKEngine(MPKEngineConfig(...,
+    model_family="qwen3", max_model_len<=4096))` directly, as the opt-in SM90 test does.
