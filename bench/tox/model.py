@@ -37,6 +37,7 @@ SM90_ROLES = {
 MOE_SM90 = "m_grouped_fp8_fp4_gemm_nt_contiguous"
 DECODE_INDEX_PAGED = "fp8_fp4_paged_mqa_logits"
 DECODE_INDEX_TORCH = "torch_candidate_mqa_logits"
+DECODE_INDEX_MODELLED = (DECODE_INDEX_PAGED, DECODE_INDEX_TORCH)  # the decode_index options the ops below cover
 
 BF16, FP32, FP8, I32, I64 = 2, 4, 1, 4, 8
 KV_RECORD = 528  # V4.1 FP8 KV record: 512 E4M3 + 16 UE8M0 exponents (attention_backend.py `_selected_cache_tokens`)
@@ -341,9 +342,18 @@ def _topk_width(d: Dims, layer: Layer) -> int:
     return min(d.klen(layer.ratio), _torch_candidate_width(d, layer)) if layer.candidate_consumer else d.klen(layer.ratio)
 
 
+@cache
+def sm90_kernels(family: str = "deepseek_v4_1"):
+    """The kernel table the SM90 profile resolves for the family's checkpoint (static: platform-row capabilities)."""
+    from deepinfer.platform import build_profile
+
+    return build_profile("sm90", checkpoint=checkpoint_config(family)).kernels
+
+
 def _decode_index(layer: Layer) -> str:
-    """kernels.toml decode_index on SM90: the paged DeepGEMM kernel needs page 64 and no candidates."""
-    return DECODE_INDEX_PAGED if layer.index_page == 64 and not layer.candidate_consumer else DECODE_INDEX_TORCH
+    """kernels.toml decode_index on SM90 at this layer's index page size and candidate input, as index_attn.py
+    `_compute_decode_p_sum` selects it."""
+    return sm90_kernels().select("decode_index", page_size=layer.index_page, candidates=layer.candidate_consumer)
 
 
 def _psum_width(d: Dims, layer: Layer) -> int:
@@ -487,18 +497,18 @@ def v41_ops() -> tuple[Op, ...]:
            _v4("index_attn.py", "cross_layer_runtime.block_candidate_idxs = torch.full("), 1,
            lambda layer: int(layer.candidate_source), lambda d, _: t(d) * d.candidate_blocks * I32, surrogate="real"),
         Op("index.paged_logits", "deep_gemm.fp8_fp4_paged_mqa_logits", "indexer",
-           _v4("index_attn.py", "return deep_gemm.fp8_fp4_paged_mqa_logits("), 1,
+           _v4("index_attn.py", "dense = deep_gemm.fp8_fp4_paged_mqa_logits("), 1,
            lambda layer: int(layer.index_source and _decode_index(layer) == DECODE_INDEX_PAGED),
            lambda d, layer: d.klen(layer.ratio) * INDEX_RECORD * d.batch + t(d) * d.klen(layer.ratio) * FP32
            + t(d) * d.index_heads * (d.index_head_dim + FP32)),
         Op("index.torch_logits_dense", "torch_candidate_mqa_logits (all block-table pages)", "indexer",
-           _v4("index_attn.py", "return torch_candidate_mqa_logits(", "def _compute_decode_p_sum("), 0,
+           _v4("index_attn.py", "return paged_logits(", "def _compute_decode_p_sum("), 0,
            lambda layer: int(layer.index_source and not layer.candidate_consumer and _decode_index(layer) == DECODE_INDEX_TORCH),
            _torch_candidate_bytes, torch_fallback=True, surrogate="real",
            note="SM90 decode_index needs page 64; C1 index pages are block_size/1 = 128, so it falls back over max_model_len"),
         Op("index.torch_logits_candidate", "torch_candidate_mqa_logits (candidate blocks)", "indexer",
-           _v4("index_attn.py", "return torch_candidate_mqa_logits(", "def _compute_decode_p_sum("), 0,
-           lambda layer: int(layer.candidate_consumer), _torch_candidate_bytes, torch_fallback=True, surrogate="real"),
+           _v4("index_attn.py", "return paged_logits(", "def _compute_decode_p_sum("), 0,
+           lambda layer: int(layer.candidate_consumer and _decode_index(layer) == DECODE_INDEX_TORCH), _torch_candidate_bytes, torch_fallback=True, surrogate="real"),
         Op("index.psum_to_bf16", "p_sum.to(torch.bfloat16)", "small",
            _v4("index_attn.py", "block_scores, valid_blocks = candidate_block_max(p_sum.to(torch.bfloat16), k_len, block_size)"), 1,
            lambda layer: int(layer.candidate_source), lambda d, layer: t(d) * _psum_width(d, layer) * (FP32 + BF16),
@@ -633,23 +643,19 @@ def checkpoint_config(family: str) -> dict[str, Any]:
     return json.loads(CHECKPOINTS[family].read_text())
 
 
-def check_roles(checkpoint: Mapping[str, Any]) -> dict[str, str]:
+def check_roles(family: str, layers: tuple[Layer, ...]) -> dict[str, str]:
     """The SM90 role selections of the kernel table, failing if they drifted from what the graph models."""
-    from deepinfer.platform import build_profile
-
-    kernels = build_profile("sm90", checkpoint=checkpoint).kernels
+    kernels = sm90_kernels(family)
     roles = kernels.names()
     drift = {role: (want, roles.get(role)) for role, want in SM90_ROLES.items() if roles.get(role) != want}
     moe = kernels.select("moe", mma="fp8xfp8", within_nvl=True)
     if moe != MOE_SM90:
         drift["moe"] = (MOE_SM90, moe)
-    for page, want in ((64, DECODE_INDEX_PAGED), (128, DECODE_INDEX_TORCH)):
-        got = kernels.select("decode_index", page_size=page, candidates=False)
-        if got != want:
-            drift[f"decode_index(page={page})"] = (want, got)
+    decode_index = {f"decode_index(layer={layer.idx})": _decode_index(layer) for layer in layers if layer.index_source}
+    drift |= {key: (DECODE_INDEX_MODELLED, got) for key, got in decode_index.items() if got not in DECODE_INDEX_MODELLED}
     if drift:
         raise RuntimeError(f"kernel table drifted from the modelled SM90 graph (want, got): {drift}")
-    return {**roles, "moe": moe, "decode_index(page=64)": DECODE_INDEX_PAGED, "decode_index(page=128)": DECODE_INDEX_TORCH}
+    return {**roles, "moe": moe, **decode_index}
 
 
 def build_graph(family: str, shape: Shape, context: int, max_model_len: int, num_layers: int | None = None) -> Graph:
@@ -665,7 +671,7 @@ def build_graph(family: str, shape: Shape, context: int, max_model_len: int, num
         if not 0 < num_layers <= len(layers):
             raise ValueError(f"--layers {num_layers}: the checkpoint has {len(layers)} layers")
         layers = layers[:num_layers]
-    return Graph(family, "sm90", dims_from_config(text, shape, context, max_model_len), layers, v41_ops(), check_roles(checkpoint))
+    return Graph(family, "sm90", dims_from_config(text, shape, context, max_model_len), layers, v41_ops(), check_roles(family, layers))
 
 
 # --------------------------------------------------------------------------------------------- rows
