@@ -71,9 +71,30 @@ def exported(stub: bool) -> dict:
     return json.loads(result.stdout)
 
 
-def test_without_triton_packages_import_and_export_no_kernel_symbol():
-    assert exported(stub=False) == {name: [] for name in SYMBOLS}
+CAPS = """
+import dataclasses, json
+from deepinfer import platform as P
+facts = P.PlatformFacts(name="sm90", capabilities=frozenset({"cuda_runtime", "sm90"}), vocabulary=None)
+caps = P.detect_capabilities(facts)
+print(json.dumps(sorted(c for c in caps if c in {"triton_indexer", "triton_fused_small"})))
+"""
+
+
+def capabilities_under(stub: bool) -> list[str]:
+    code = (BLOCK if not stub else STUB) + CAPS
+    result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, text=True, capture_output=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.splitlines()[-1])
+
+
+def test_the_device_capabilities_need_triton_and_the_pure_topk_does_not():
+    # measured, not assumed: without triton only the pure-python top-k exists, so the capability gate stays shut
+    without = exported(stub=False)
+    assert without["superinfer.kernels.indexer"] == []
+    assert without["superinfer.kernels.fused"] == ["topk_remap"]
+    assert capabilities_under(stub=False) == []
 
 
 def test_with_triton_packages_export_all_four_kernel_symbols():
     assert exported(stub=True) == {name: list(symbols) for name, symbols in SYMBOLS.items()}
+    assert capabilities_under(stub=True) == ["triton_fused_small", "triton_indexer"]
