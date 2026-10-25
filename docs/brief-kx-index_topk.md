@@ -1,20 +1,25 @@
-# Brief — index_topk on triton_topk_remap (worker KX-index_topk)
+# Brief — index_topk on the best SM90 implementation (worker KX-index_topk)
 
-Goal: the V4.1 role `index_topk` must resolve to `triton_topk_remap` on SM90 instead of its current fallback, and the kernel must be
-ours, testable without a device.
+Target: the V4.1 role `index_topk` must resolve to `triton_topk_remap` on SM90, and the shipped code must be an adaptation of the best
+public implementation, not a fresh kernel.
 
-Write the fused top-k plus index remap kernel: given scores [tokens, pages], return the top-k page ids remapped to a
-contiguous KV index, with ties broken by low id (deterministic), plus the gathered KV indices.
+Candidates to evaluate, in this order:
+- SGLang `sgl-kernel` `fast_topk` / `topk_remap` style kernels.
+- vLLM Triton top-k over page scores in the indexer.
+Choose by measured latency, not by preference.
 
-Tolerance: exact id match against the numpy reference; the top-k set must match on 100% of rows. Reference: numpy, in the same file, named `_reference_index_topk`.
+Acceptance: exact id match against the numpy reference on 100% of rows
 
-Capability: declare `triton_fused_small` through the existing detection map contract in `deepinfer/platform.py` — but you do not edit
-that file; write the exact three-line change (capability name, module, symbols) into docs/CHANGE-REQUESTS.md.
-
-Common rules for every KX worker:
-- You own ONLY: superinfer/kernels/<role>.py (new), tests/mpk/test_kx_<role>.py (new, black box, at most 3 tests).
-- Do not edit deepinfer/**. If the kernel table must change, append an exact entry to docs/CHANGE-REQUESTS.md naming file:line.
-- The kernel must import triton lazily inside the function, so importing the module works on a machine without triton.
-- Ship a plain-numpy reference next to it and a test that compares the kernel to the reference on small shapes with a stated tolerance. The test skips (not fails) when triton is absent, reason "needs triton".
-- Branch kx-<role>. Small commits, each naming what it decides. Do not push, do not merge.
-- Report: the file you added, the tolerance, the test count, and whether the resolver picks your kernel once the capability is present.
+Rules that decide whether this counts as done:
+1. You do NOT write a kernel from scratch. You find the best public implementation for SM90, copy it into
+   superinfer/kernels/upstream/<name>/ keeping its relative layout, add one header line
+   "Copied from <repo>@<commit> (<licence>) and adapted; see NOTICE", and wire it. Hand-written Triton is allowed only
+   as a reference used by tests, never as the shipped path.
+2. Name the source precisely in your report: repository, file, commit sha, licence. If two candidates exist, port both
+   behind one entry point and let the microbench decide.
+3. Ship a numpy reference and at most three black-box tests. A test that needs a device is marked and its command written
+   in docs/kernel-matrix-v41.md.
+4. Do not edit deepinfer/**. A table or capability change goes into docs/CHANGE-REQUESTS.md with file:line.
+5. Everything you add must be measured: call the harness (see KX-microbench) or, if it does not exist yet, print the
+   shape list you will measure so the harness can consume it.
+6. Branch kx-<role>. Small commits naming the decision. Do not push, do not merge.
