@@ -42,11 +42,11 @@ rows", which matches neither count. This map follows the toml and the checker re
 | deepseek_v4_1 | attention | `flash_mla` | `tests/server/kernels/numerics/test_attn_dsv4.py` | `test_attn_dsv4_attention_flash_mla` | OPT-A | covered |
 | deepseek_v4_1 | attention | `flashinfer_mla_sparse_sm90` | `tests/server/kernels/numerics/test_attn_dsv4.py` | `test_attn_dsv4_attention_flashinfer_mla_sparse_sm90` | OPT-A | covered |
 | deepseek_v4_1 | attention | `torch_sparse_attention` | `tests/server/kernels/numerics/test_attention.py` | `test_attention_prefill` | legacy | covered |
-| deepseek_v4_1 | moe | `bf16_mega_moe` | `tests/server/kernels/numerics/test_moe_dsv4.py` | `test_moe_dsv4_moe_bf16_mega_moe` | OPT-B | pending |
-| deepseek_v4_1 | moe | `fp8_fp4_mega_moe` | `tests/server/kernels/numerics/test_moe_dsv4.py` | `test_moe_dsv4_moe_fp8_fp4_mega_moe` | OPT-B | pending |
+| deepseek_v4_1 | moe | `bf16_mega_moe` | `tests/server/kernels/numerics/test_moe_dsv4.py` | `test_moe_dsv4_moe_bf16_mega_moe` | OPT-B | covered |
+| deepseek_v4_1 | moe | `fp8_fp4_mega_moe` | `tests/server/kernels/numerics/test_moe_dsv4.py` | `test_moe_dsv4_moe_fp8_fp4_mega_moe` | OPT-B | covered |
 | deepseek_v4_1 | moe | `m_grouped_bf16_gemm_nt_contiguous` | `tests/server/kernels/numerics/test_moe.py` | `test_moe_grouped_gemm` | legacy | covered |
 | deepseek_v4_1 | moe | `m_grouped_fp8_fp4_gemm_nt_contiguous` | `tests/server/kernels/numerics/test_moe.py` | `test_moe_grouped_gemm` | legacy | covered |
-| deepseek_v4_1 | gate | `bf16_mega_gate` | `tests/server/kernels/numerics/test_moe_dsv4.py` | `test_moe_dsv4_gate_bf16_mega_gate` | OPT-B | pending |
+| deepseek_v4_1 | gate | `bf16_mega_gate` | `tests/server/kernels/numerics/test_moe_dsv4.py` | `test_moe_dsv4_gate_bf16_mega_gate` | OPT-B | covered |
 | deepseek_v4_1 | gate | `bf16_gemm_nt+moe_topk_gate` | `tests/server/kernels/numerics/test_gate.py` | `test_gate_gemm` | legacy | covered |
 | deepseek_v4_1 | mhc | `mega_mhc` | `tests/server/kernels/numerics/test_cache_dsv4.py` | `test_cache_dsv4_mhc_mega_mhc` | OPT-E | pending |
 | deepseek_v4_1 | mhc | `tile_kernels.mhc` | `tests/server/kernels/numerics/test_mhc.py` | `test_mhc_pre` | legacy | covered |
@@ -79,20 +79,20 @@ rows", which matches neither count. This map follows the toml and the checker re
 | glm_5_3 | indexer.topk | `indexer_topk` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_indexer_topk_indexer_topk` | OPT-C | pending |
 | glm_5_3 | indexer.topk | `flashinfer_topk` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_indexer_topk_flashinfer_topk` | OPT-C | pending |
 | glm_5_3 | glm5.kpool_compress | `kpool_compress` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_glm5_kpool_compress_kpool_compress` | OPT-C | pending |
-| glm_5_3 | moe.triton_cutlass_fp8 | `triton_cutlass_moe` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_triton_cutlass_fp8_triton_cutlass_moe` | OPT-B | pending |
-| glm_5_3 | moe.triton_cutlass_fp8 | `triton_fused_moe` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_triton_cutlass_fp8_triton_fused_moe` | OPT-B | pending |
-| glm_5_3 | moe.flashinfer_cutlass_fp8 | `flashinfer_cutlass_moe` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_flashinfer_cutlass_fp8_flashinfer_cutlass_moe` | OPT-B | pending |
-| glm_5_3 | moe.flashinfer_cutlass_fp8 | `triton_cutlass_moe` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_flashinfer_cutlass_fp8_triton_cutlass_moe` | OPT-B | pending |
-| glm_5_3 | moe.grouped_topk_sigmoid | `grouped_topk_sigmoid` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_grouped_topk_sigmoid_grouped_topk_sigmoid` | OPT-B | pending |
-| glm_5_3 | moe.grouped_topk_sigmoid | `fused_topk_bias_router` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_grouped_topk_sigmoid_fused_topk_bias_router` | OPT-B | pending |
-| glm_5_3 | moe.ep_dispatch | `deepep_dispatch_combine` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_ep_dispatch_deepep_dispatch_combine` | OPT-B | pending |
-| glm_5_3 | moe.ep_dispatch | `tp_no_dp_ep` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_ep_dispatch_tp_no_dp_ep` | OPT-B | pending |
+| glm_5_3 | moe.triton_cutlass_fp8 | `triton_cutlass_moe` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_triton_cutlass_fp8_triton_cutlass_moe` | OPT-B | gap: no engine adapter; external vLLM CUTLASS MoE source/package absent |
+| glm_5_3 | moe.triton_cutlass_fp8 | `triton_fused_moe` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_triton_cutlass_fp8_triton_fused_moe` | OPT-B | gap: no engine adapter; external vLLM fused MoE source/package absent |
+| glm_5_3 | moe.flashinfer_cutlass_fp8 | `flashinfer_cutlass_moe` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_flashinfer_cutlass_fp8_flashinfer_cutlass_moe` | OPT-B | gap: no engine adapter; vLLM and FlashInfer absent |
+| glm_5_3 | moe.flashinfer_cutlass_fp8 | `triton_cutlass_moe` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_flashinfer_cutlass_fp8_triton_cutlass_moe` | OPT-B | gap: no EP engine adapter; external vLLM CUTLASS MoE source/package absent |
+| glm_5_3 | moe.grouped_topk_sigmoid | `grouped_topk_sigmoid` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_grouped_topk_sigmoid_grouped_topk_sigmoid` | OPT-B | gap: no GLM router adapter/source; torch.ops._C.grouped_topk is unregistered |
+| glm_5_3 | moe.grouped_topk_sigmoid | `fused_topk_bias_router` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_grouped_topk_sigmoid_fused_topk_bias_router` | OPT-B | gap: no engine adapter or external vLLM router implementation |
+| glm_5_3 | moe.ep_dispatch | `deepep_dispatch_combine` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_ep_dispatch_deepep_dispatch_combine` | OPT-B | gap: no GLM dispatch/combine adapter; deep_ep and vLLM absent; vendor/DeepEP empty |
+| glm_5_3 | moe.ep_dispatch | `tp_no_dp_ep` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_ep_dispatch_tp_no_dp_ep` | OPT-B | gap: no TP preparation/finalization adapter; external vLLM no_dp_ep.py absent |
 | glm_5_3 | fp8.scaled_mm_blockwise | `scaled_mm_blockwise_sm90_fp8` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fp8_scaled_mm_blockwise_scaled_mm_blockwise_sm90_fp8` | OPT-D | pending |
 | glm_5_3 | fp8.scaled_mm_blockwise | `deepgemm_fp8_gemm_nt` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fp8_scaled_mm_blockwise_deepgemm_fp8_gemm_nt` | OPT-D | pending |
 | glm_5_3 | fp8.per_token_group_quant | `per_token_group_quant` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fp8_per_token_group_quant_per_token_group_quant` | OPT-D | pending |
 | glm_5_3 | mhc.tilelang | `mhc_tilelang` | `tests/server/kernels/numerics/test_cache_glm53.py` | `test_cache_glm53_mhc_tilelang_mhc_tilelang` | OPT-E | pending |
 | glm_5_3 | mhc.tilelang | `mhc_triton` | `tests/server/kernels/numerics/test_cache_glm53.py` | `test_cache_glm53_mhc_tilelang_mhc_triton` | OPT-E | pending |
-| kimi_k3 | moe.marlin_mxfp4 | `marlin_mxfp4_w4a16` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_marlin_mxfp4_marlin_mxfp4_w4a16` | OPT-B | pending |
+| kimi_k3 | moe.marlin_mxfp4 | `marlin_mxfp4_w4a16` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_marlin_mxfp4_marlin_mxfp4_w4a16` | OPT-B | gap: no K3 Marlin adapter/source; vLLM and torch.ops._moe_C.marlin_gemm_moe absent |
 | kimi_k3 | kimi_k3.attn_res | `attn_res_triton` | `tests/server/kernels/numerics/test_attn_k3.py` | `test_attn_k3_kimi_k3_attn_res_attn_res_triton` | OPT-A | gap: no concrete AttnRes adapter or in-tree implementation |
 | kimi_k3 | flash_kda.prefill_k3 | `flash_kda_prefill` | `tests/server/kernels/numerics/test_attn_k3.py` | `test_attn_k3_flash_kda_prefill_k3_flash_kda_prefill` | OPT-A | gap: no concrete KDA prefill adapter or in-tree implementation |
 | kimi_k3 | flash_kda.prefill_k3 | `fla_chunk_kda` | `tests/server/kernels/numerics/test_attn_k3.py` | `test_attn_k3_flash_kda_prefill_k3_fla_chunk_kda` | OPT-A | gap: no concrete KDA prefill adapter or in-tree implementation |
@@ -103,10 +103,10 @@ rows", which matches neither count. This map follows the toml and the checker re
 | kimi_k3 | causal_conv1d_k3 | `causal_conv1d` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_causal_conv1d_k3_causal_conv1d` | OPT-D | pending |
 | kimi_k3 | causal_conv1d_k3 | `fla_causal_conv1d` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_causal_conv1d_k3_fla_causal_conv1d` | OPT-D | pending |
 | kimi_k3 | act.situ_and_mul | `situ_and_mul` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_act_situ_and_mul_situ_and_mul` | OPT-D | pending |
-| kimi_k3 | kimi_k3.latent_moe | `latent_moe_allreduce_overlap` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_kimi_k3_latent_moe_latent_moe_allreduce_overlap` | OPT-B | pending |
-| kimi_k3 | moe.grouped_topk_sigmoid_k3 | `grouped_topk_sigmoid` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_grouped_topk_sigmoid_k3_grouped_topk_sigmoid` | OPT-B | pending |
-| kimi_k3 | moe.ep_dispatch_k3 | `moonep_dispatch_combine` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_ep_dispatch_k3_moonep_dispatch_combine` | OPT-B | pending |
-| kimi_k3 | moe.ep_dispatch_k3 | `deepep_dispatch_combine` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_ep_dispatch_k3_deepep_dispatch_combine` | OPT-B | pending |
+| kimi_k3 | kimi_k3.latent_moe | `latent_moe_allreduce_overlap` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_kimi_k3_latent_moe_latent_moe_allreduce_overlap` | OPT-B | gap: no latent-MoE runtime; vllm.models.kimi_k3.nvidia.latent_moe_runner absent |
+| kimi_k3 | moe.grouped_topk_sigmoid_k3 | `grouped_topk_sigmoid` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_grouped_topk_sigmoid_k3_grouped_topk_sigmoid` | OPT-B | gap: no K3 router adapter/source; torch.ops._C.grouped_topk is unregistered |
+| kimi_k3 | moe.ep_dispatch_k3 | `moonep_dispatch_combine` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_ep_dispatch_k3_moonep_dispatch_combine` | OPT-B | gap: no K3 dispatch/combine adapter or MoonEP package/source |
+| kimi_k3 | moe.ep_dispatch_k3 | `deepep_dispatch_combine` | `tests/server/kernels/numerics/test_moe_k3.py` | `test_moe_k3_moe_ep_dispatch_k3_deepep_dispatch_combine` | OPT-B | gap: no K3 dispatch/combine adapter; deep_ep absent; vendor/DeepEP empty |
 | kimi_k3 | fla.fused_rms_norm_gated_k3 | `fused_rms_norm_gated` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_fla_fused_rms_norm_gated_k3_fused_rms_norm_gated` | OPT-D | pending |
 | kimi_k3 | kimi_k3.low_latency_proj | `kimi_k3_projections_sm90` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_kimi_k3_low_latency_proj_kimi_k3_projections_sm90` | OPT-D | pending |
 | kimi_k3 | kimi_k3.low_latency_proj | `torch_mm` | `tests/server/kernels/numerics/test_small_k3.py` | `test_small_k3_kimi_k3_low_latency_proj_torch_mm` | OPT-D | pending |
