@@ -9,7 +9,7 @@ is equal (the same config on another engine, e.g. m1_gemm and m1_mpk).
 `serve` the `--engine deepinfer` run, `mpk` the `--engine mpk` run, `ref` the vLLM/SGLang reference
 (optional). It refuses runs whose load, model revision or driver differ (and a serve/mpk pair from two
 nodes), naming the field; otherwise it prints one table, one number per metric per run (the run's rule
-value), and the MPK verdict of `lab.rules.mpk_verdict`: `KEEP` or `STOP`.
+value), and the MPK verdict of `lab.rules._mpk_verdict`: `KEEP` or `STOP`.
 
     lab/compare.py --rows serve,mpk,ref <s3_serve run> <s3_mpk run> <reference run>
 
@@ -101,15 +101,15 @@ def render(blocks: Sequence[dict[str, Any]]) -> str:
     return "\n".join(out).rstrip()
 
 
-ROWS = {"serve": "deepinfer", "mpk": "mpk", "ref": None}  # row -> the engine its run must report (ref: neither)
+_ROWS = {"serve": "deepinfer", "mpk": "mpk", "ref": None}  # row -> the engine its run must report (ref: neither)
 # Run facts that must be equal before runs are set side by side, and what a mismatch is called.
-SAME = (("load", "load"), ("model_revision", "model revision"), ("driver", "driver"))
+_SAME = (("load", "load"), ("model_revision", "model revision"), ("driver", "driver"))
 
 
-def compare_rows(names: Sequence[str], paths: Sequence[Path]) -> dict[str, Any]:
+def _compare_rows(names: Sequence[str], paths: Sequence[Path]) -> dict[str, Any]:
     """The three-row S3 comparison: refuses unequal runs, else one value per metric per run and the verdict."""
-    if unknown := [n for n in names if n not in ROWS]:
-        raise RunError(f"--rows: unknown row {unknown[0]!r}; rows are {', '.join(ROWS)}")
+    if unknown := [n for n in names if n not in _ROWS]:
+        raise RunError(f"--rows: unknown row {unknown[0]!r}; rows are {', '.join(_ROWS)}")
     if len(set(names)) != len(names) or not {"serve", "mpk"} <= set(names):
         raise RunError(f"--rows {','.join(names)}: each row once, serve and mpk required")
     if len(names) != len(paths):
@@ -119,12 +119,12 @@ def compare_rows(names: Sequence[str], paths: Sequence[Path]) -> dict[str, Any]:
         engine = summary.get("engine")
         if summary.get("kind") != "serve":
             raise RunError(f"{path} ({name}) is a {summary.get('kind')} run; --rows compares serve runs")
-        if ROWS[name] is not None and engine != ROWS[name]:
-            raise RunError(f"{path} is engine {engine!r}; row {name} needs engine {ROWS[name]!r}")
-        if ROWS[name] is None and engine in ("deepinfer", "mpk"):
+        if _ROWS[name] is not None and engine != _ROWS[name]:
+            raise RunError(f"{path} is engine {engine!r}; row {name} needs engine {_ROWS[name]!r}")
+        if _ROWS[name] is None and engine in ("deepinfer", "mpk"):
             raise RunError(f"{path} is engine {engine!r}; row ref is the vLLM/SGLang reference")
     first, first_summary = names[0], runs[names[0]][1]
-    for key, label in SAME:
+    for key, label in _SAME:
         for name, (path, summary, _) in runs.items():
             if summary.get(key) is None:
                 raise RunError(f"{label} differs: {path} ({name}) records none")
@@ -142,12 +142,12 @@ def compare_rows(names: Sequence[str], paths: Sequence[Path]) -> dict[str, Any]:
                      "values": {m: values[m]["value"] if m in values else None for m in metrics},
                      "aggregates": {m: values[m]["aggregate"] if m in values else None for m in metrics}})
     p95 = {name: next((r["values"]["itl_p95_ms"] for r in rows if r["row"] == name), None) for name in ("serve", "mpk")}
-    verdict = R.mpk_verdict(p95["serve"], p95["mpk"], runs["serve"][2], runs["mpk"][2])
+    verdict = R._mpk_verdict(p95["serve"], p95["mpk"], runs["serve"][2], runs["mpk"][2])
     return {"metrics": metrics, "rows": rows, "verdict": verdict, "load": first_summary["load"],
             "model_revision": first_summary["model_revision"], "driver": first_summary["driver"], "node": serve.get("node")}
 
 
-def render_rows(result: dict[str, Any]) -> str:
+def _render_rows(result: dict[str, Any]) -> str:
     metrics, rows = result["metrics"], result["rows"]
     aggregates = rows[0]["aggregates"]
     out = [f"model revision {result['model_revision']}  driver {result['driver']}  node {result['node']}",
@@ -170,15 +170,15 @@ def main(argv: Sequence[str] | None = None, stdout: TextIO = sys.stdout) -> int:
     args = p.parse_args(argv)
     try:
         if args.rows is not None:
-            result = compare_rows(args.rows.split(","), args.runs)
+            result = _compare_rows(args.rows.split(","), args.runs)
         else:
             blocks = compare_runs(args.runs)
     except RunError as exc:
         print(f"REFUSED: {exc}", file=stdout)
         return 3
     if args.rows is not None:
-        print(render_rows(result), file=stdout)
-        return 0 if result["verdict"]["verdict"] == R.KEEP else 1
+        print(_render_rows(result), file=stdout)
+        return 0 if result["verdict"]["verdict"] == R._KEEP else 1
     print(render(blocks), file=stdout)
     return 1 if any(r["verdict"] == R.WORSE for b in blocks for r in b["rows"]) else 0
 

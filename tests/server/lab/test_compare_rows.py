@@ -1,4 +1,4 @@
-"""`lab/compare.py --rows serve,mpk,ref` and the MPK pass rule (`lab.rules.mpk_verdict`).
+"""`lab/compare.py --rows serve,mpk,ref` and the MPK pass rule (`lab.rules._mpk_verdict`).
 
 The runs are fabricated: `fake_s3_runs/fake_{serve,mpk,ref}.json` hold a summary and records each, written
 into a run directory per test. serve has p95 20 ms, mpk 15 ms (ratio 0.75), identical output ids.
@@ -108,8 +108,8 @@ def test_missing_values_or_requests_are_stop_not_a_third_state():
         (20.0, 15.0, serve, [r | {"detail": {"output_ids": r["detail"]["output_ids"][:31]}} for r in mpk]),
     ]
     for p95_serve, p95_mpk, a, b in cases:
-        assert rules.mpk_verdict(p95_serve, p95_mpk, a, b)["verdict"] == rules.STOP
-    assert {rules.mpk_verdict(20.0, p, serve, mpk)["verdict"] for p in (1.0, 16.0, 16.5, 40.0)} == {rules.KEEP, rules.STOP}
+        assert rules._mpk_verdict(p95_serve, p95_mpk, a, b)["verdict"] == rules._STOP
+    assert {rules._mpk_verdict(20.0, p, serve, mpk)["verdict"] for p in (1.0, 16.0, 16.5, 40.0)} == {rules._KEEP, rules._STOP}
 
 
 # ---- refusals ------------------------------------------------------------------------------------------
@@ -155,7 +155,7 @@ def test_refuses_bad_rows(tmp_path, names, runs, message):
     paths = []
     for i, name in enumerate(names.split(",")):  # a directory each: a row may repeat
         (tmp_path / str(i)).mkdir()
-        paths.append(str(write_run(tmp_path / str(i), name if name in compare.ROWS else "ref", runs.get(name))))
+        paths.append(str(write_run(tmp_path / str(i), name if name in compare._ROWS else "ref", runs.get(name))))
     out = io.StringIO()
     assert compare.main(["--rows", names, *paths], stdout=out) == 3
     assert message in out.getvalue()
@@ -178,7 +178,7 @@ def test_mpk_configs_differ_from_their_baseline_only_in_engine(candidate, baseli
     for label in LABELS:
         a.pop(label), b.pop(label)
     assert a == b
-    assert load(shipped(candidate)).load == load(shipped(baseline)).load
+    assert runner._load(load(shipped(candidate))) == runner._load(load(shipped(baseline)))
 
 
 def test_s3_load_is_the_fixed_load():
@@ -190,11 +190,11 @@ def test_s3_load_is_the_fixed_load():
 
 def test_dry_runs_of_both_configs_compare_end_to_end(tmp_path):
     paths = [runner.run_experiment(load(shipped(c)), FakeBackend(), tmp_path, git=clean_git)[0] for c in ("s3_serve", "s3_mpk")]
-    result = compare.compare_rows(["serve", "mpk"], paths)
+    result = compare._compare_rows(["serve", "mpk"], paths)
     assert [r["engine"] for r in result["rows"]] == ["deepinfer", "mpk"]
     assert all(len(r["values"]) == 5 and None not in r["values"].values() for r in result["rows"])
     # The fake backend gives both engines the same latency model and ids: identical, but no 20% gain.
-    assert result["verdict"]["identical"] == 5 and result["verdict"]["verdict"] == rules.STOP
+    assert result["verdict"]["identical"] == 5 and result["verdict"]["verdict"] == rules._STOP
 
 
 def test_m1_runs_of_two_engines_compare_rule_by_rule(tmp_path):

@@ -132,7 +132,7 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
         "config": str(experiment.path), "kind": experiment.kind, "step": experiment.step, "gpus": experiment.gpus,
         # What lab/compare.py --rows checks before it sets runs side by side.
         "engine": experiment.engine, "model_revision": experiment.model_revision, "driver": facts.get("driver"),
-        "node": socket.gethostname(), "load": experiment.load,
+        "node": socket.gethostname(), "load": _load(experiment),
         "hypothesis": experiment.hypothesis, "decision": experiment.decision, "source": experiment.source,
         "kernels": {role: {"kernel": k.kernel, "probe": k.probe, "fallback": k.fallback, "overridden": k.overridden,
                            "options": list(k.options)} for role, k in kernels.items()},
@@ -153,6 +153,13 @@ def run_experiment(experiment: Experiment, backend: Any, out: Path, *, allow_dir
                     "server_env": {d: experiment.server_env(d) for d in experiment.sweep[DRAFT_AXIS]}}
     (run_dir / SUMMARY).write_text(json.dumps(summary, indent=2, sort_keys=True, default=_json_default) + "\n")
     return run_dir, summary
+
+
+def _load(experiment: Experiment) -> dict[str, Any]:
+    """What every measurement sends and how often: lab/compare.py sets runs side by side only when equal."""
+    return {"kind": experiment.kind, "step": experiment.step, "sweep": {k: list(v) for k, v in experiment.sweep.items()},
+            "request": {k: dict(v) for k, v in experiment.request.items()}, "repetitions": experiment.repetitions,
+            "warmups": experiment.warmups, "seeds": list(experiment.seeds)}
 
 
 def _json_default(value: Any) -> Any:

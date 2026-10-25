@@ -15,9 +15,9 @@ length gets one row per rule, a threshold rule against its own records and a com
 baseline draft length (pairs ignore the draft), PASS only on `better`. The decision is the smallest
 candidate whose rows all pass.
 
-`mpk_verdict` is the MPK pass rule between a DeepInfer S3 run and an MPK S3 run on the same node: `KEEP`
-only when MPK's p95 inter-token latency is <= `MPK_ITL_P95_RATIO` x DeepInfer's and the first
-`MPK_IDENTICAL_TOKENS` output ids of every paired request are identical; anything else, including a
+`_mpk_verdict` is the MPK pass rule between a DeepInfer S3 run and an MPK S3 run on the same node: `KEEP`
+only when MPK's p95 inter-token latency is <= `_MPK_ITL_P95_RATIO` x DeepInfer's and the first
+`_MPK_IDENTICAL_TOKENS` output ids of every paired request are identical; anything else, including a
 missing value or an unpaired request, is `STOP`. Two states, no third.
 """
 
@@ -33,9 +33,9 @@ from lab.config import Rule
 from superinfer.bench.serve import percentile
 
 BETTER, WORSE, INCONCLUSIVE = "better", "worse", "inconclusive"
-KEEP, STOP = "KEEP", "STOP"
-MPK_ITL_P95_RATIO = 0.80  # docs/okr.md O8: p95 token interval ratio <= 0.80
-MPK_IDENTICAL_TOKENS = 32
+_KEEP, _STOP = "KEEP", "STOP"
+_MPK_ITL_P95_RATIO = 0.80  # docs/okr.md O8: p95 token interval ratio <= 0.80
+_MPK_IDENTICAL_TOKENS = 32
 
 
 def metric_value(record: dict[str, Any], metric: str) -> float | None:
@@ -144,30 +144,30 @@ def evaluate_drafts(rules: Sequence[Rule], records: Sequence[dict[str, Any]], dr
     return {"rows": rows, "decision": min(passing) if passing else None}
 
 
-def mpk_verdict(itl_p95_deepinfer: float | None, itl_p95_mpk: float | None, deepinfer: Sequence[dict[str, Any]],
+def _mpk_verdict(itl_p95_deepinfer: float | None, itl_p95_mpk: float | None, deepinfer: Sequence[dict[str, Any]],
                 mpk: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """KEEP or STOP. The p95 values are each run's one `itl_p95_ms` number; the records carry
     `detail.output_ids`, paired by (seed, point, repetition)."""
     def head(record: dict[str, Any]) -> list[int] | None:
         ids = (record.get("detail") or {}).get("output_ids")
-        return list(ids[:MPK_IDENTICAL_TOKENS]) if ids is not None and len(ids) >= MPK_IDENTICAL_TOKENS else None
+        return list(ids[:_MPK_IDENTICAL_TOKENS]) if ids is not None and len(ids) >= _MPK_IDENTICAL_TOKENS else None
 
     a = {_pair_key(r): head(r) for r in measured(deepinfer)}
     b = {_pair_key(r): head(r) for r in measured(mpk)}
     identical = sum(1 for k in a.keys() & b.keys() if a[k] is not None and a[k] == b[k])
     finite = all(v is not None and math.isfinite(v) and v > 0 for v in (itl_p95_deepinfer, itl_p95_mpk))
     ratio = itl_p95_mpk / itl_p95_deepinfer if finite else math.nan
-    row = {"ratio": ratio, "limit": MPK_ITL_P95_RATIO, "tokens": MPK_IDENTICAL_TOKENS, "identical": identical,
+    row = {"ratio": ratio, "limit": _MPK_ITL_P95_RATIO, "tokens": _MPK_IDENTICAL_TOKENS, "identical": identical,
            "requests": len(b)}
     if not finite:
-        return row | {"verdict": STOP, "reason": f"p95 inter-token latency missing or not positive "
+        return row | {"verdict": _STOP, "reason": f"p95 inter-token latency missing or not positive "
                                                   f"(deepinfer {itl_p95_deepinfer}, mpk {itl_p95_mpk})"}
     if not b or a.keys() != b.keys():
-        return row | {"verdict": STOP, "reason": f"requests do not pair: deepinfer {len(a)}, mpk {len(b)}, "
+        return row | {"verdict": _STOP, "reason": f"requests do not pair: deepinfer {len(a)}, mpk {len(b)}, "
                                                   f"paired {len(a.keys() & b.keys())}"}
     if identical != len(b):
-        return row | {"verdict": STOP, "reason": f"first {MPK_IDENTICAL_TOKENS} token ids identical in {identical} of {len(b)} requests"}
-    if ratio > MPK_ITL_P95_RATIO:
-        return row | {"verdict": STOP, "reason": f"p95 ratio {ratio:.3f} > {MPK_ITL_P95_RATIO:.2f}"}
-    return row | {"verdict": KEEP, "reason": f"p95 ratio {ratio:.3f} <= {MPK_ITL_P95_RATIO:.2f}, first "
-                                              f"{MPK_IDENTICAL_TOKENS} token ids identical in {identical} of {len(b)} requests"}
+        return row | {"verdict": _STOP, "reason": f"first {_MPK_IDENTICAL_TOKENS} token ids identical in {identical} of {len(b)} requests"}
+    if ratio > _MPK_ITL_P95_RATIO:
+        return row | {"verdict": _STOP, "reason": f"p95 ratio {ratio:.3f} > {_MPK_ITL_P95_RATIO:.2f}"}
+    return row | {"verdict": _KEEP, "reason": f"p95 ratio {ratio:.3f} <= {_MPK_ITL_P95_RATIO:.2f}, first "
+                                              f"{_MPK_IDENTICAL_TOKENS} token ids identical in {identical} of {len(b)} requests"}

@@ -53,7 +53,7 @@ POINT_KEY = {"shapes": "shape", "batch_sizes": "batch", "context_lengths": "cont
 # Body sections a serve config may add to every /generate request; max_new_tokens is the output length.
 REQUEST_SECTIONS = ("sampling", "speculation")
 AGGREGATES = ("max", "min", "median", "mean", "p95")
-ENGINES = ("stub", "deepinfer", "mpk", "router")  # the `--engine` values, docs/vocabulary.md
+_ENGINES = ("stub", "deepinfer", "mpk", "router")  # the `--engine` values, docs/vocabulary.md
 
 
 class ConfigError(ValueError):
@@ -136,9 +136,7 @@ class Experiment:
     source: str
     kind: str  # kernel | serve
     step: str | None
-    engine: str
     family: str
-    model_revision: str | None
     platform: str
     gpus: int
     expert_dtype: str | None
@@ -156,6 +154,8 @@ class Experiment:
     cost: Cost
     rules: tuple[Rule, ...]
     raw: Mapping[str, Any] = field(repr=False)
+    engine: str = "deepinfer"  # the --engine value measured
+    model_revision: str | None = None  # the checkpoint commit the run claims
 
     @property
     def axes(self) -> tuple[str, ...]:
@@ -173,13 +173,6 @@ class Experiment:
     def request_extra(self, draft: int | None) -> dict[str, dict[str, Any]]:
         """The config's request sections for one draft length, ready to merge into a request body."""
         return _render({k: dict(v) for k, v in self.request.items()}, draft)
-
-    @property
-    def load(self) -> dict[str, Any]:
-        """What every measurement sends and how often: two runs compare only when these are equal."""
-        return {"kind": self.kind, "step": self.step, "sweep": {k: list(v) for k, v in self.sweep.items()},
-                "request": {k: dict(v) for k, v in self.request.items()}, "repetitions": self.repetitions,
-                "warmups": self.warmups, "seeds": list(self.seeds)}
 
     @property
     def sha256(self) -> str:
@@ -276,8 +269,8 @@ def load(path: str | Path, *, model_config: Path | None = None) -> Experiment:
     revision = _take(model, "revision", str, f"{w}.model", None)
     _done(model, f"{w}.model")
     engine = _take(data, "engine", str, w, "deepinfer")
-    if engine not in ENGINES:
-        raise ConfigError(f"{w}.engine: {engine!r} is not one of {', '.join(ENGINES)}")
+    if engine not in _ENGINES:
+        raise ConfigError(f"{w}.engine: {engine!r} is not one of {', '.join(_ENGINES)}")
     if model_config is not None:
         config_path = str(model_config)
     resolved_config = None
