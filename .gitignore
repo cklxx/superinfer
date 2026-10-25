@@ -98,3 +98,7 @@ dmypy.json
 
 # kernel lab run artifacts (lab/run.py --out default)
 lab/runs/
+
+# Mirage MPK on an H200: deps symlink to the upstream clone, built native core, kernel build dir
+third_party/mirage_mpk/deps
+permanent_output_dir/
