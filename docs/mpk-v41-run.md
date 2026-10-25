@@ -455,3 +455,18 @@ the record's `op` (not its `role`) to a `docs/kernel-matrix-v41.md` role through
 | `q_a_kv_proj`, `q_b_proj`, `o_proj`, `lm_head`, `attn_norm`, `q_a_norm`, `ffn_norm`, `final_norm`, `embedding`, `argmax_partial`, `argmax_reduce` | none: `top` prints `no matrix role` |
 
 A plan op missing from the table is an error naming it, not a silent `no candidate`.
+
+### I-8 Automatic adapter selection (lead decision, 2026-10-26, from NOFAKE's report)
+
+`port.select()` with no name and no accelerator must not fall back across device kinds:
+- **A CUDA device is visible** (`torch.cuda.is_available()`): selection is `select(accelerator="cuda")`. The first
+  adapter whose `accelerators` contains `"cuda"` and that can run wins. If none can run, it raises
+  `RuntimeError` naming every adapter's reason. An adapter with `accelerators == ()` (the CPU one) is never chosen on a
+  CUDA node unless it is forced by name.
+- **No CUDA device:** the first adapter with `accelerators == ()` that can run wins, else `RuntimeError` with the
+  reasons.
+- **`SUPERINFER_MPK_RUNTIME=<name>`** still forces one adapter, with no fallback.
+- `port.py` reads device kinds generically and still names no adapter.
+
+A test covers both cases: on a CUDA node, a stubbed CUDA adapter that is unavailable raises, and the result is never
+the cpu adapter; on a CPU-only node, the cpu adapter is chosen.
