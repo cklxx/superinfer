@@ -292,8 +292,9 @@ def _client_steps(record: dict[str, Any]) -> list[dict[str, Any]]:
 
 def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Path | None, gpus: int,
             lab_dir: Path | None = None, server_log: Path | None = None, probe: Path | None = None,
-            config: Path | None = None, revision: str | None = None) -> Path:
-    """Write `<directory>/run.jsonl` (and copy the lab run's files next to it); returns the directory."""
+            config: Path | None = None, revision: str | None = None, not_run: bool = False) -> Path:
+    """Write `<directory>/run.jsonl` (and copy the lab run's files next to it); returns the directory.
+    `not_run`: the row's step did not reach a device, so `device` is "cpu" whatever this host has."""
     directory = Path(directory)
     summary, records = None, []
     if lab_dir is not None:
@@ -307,12 +308,12 @@ def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Pat
         runtime = bound.get("runtime", runtime)
     load = summary.get("load") if summary else (lab_load(config) if config is not None else None)
     commit = {"sha": summary["git_sha"], "dirty": summary["git_dirty"]} if summary else git_state()
-    revision = (summary or {}).get("model_revision") or revision
+    revision = revision or (summary or {}).get("model_revision")
     if revision is None and config is not None:
         import yaml
 
         revision = (yaml.safe_load(Path(config).read_text()).get("model") or {}).get("revision")
-    device = "cpu" if runtime == "fake" else device_facts(gpus)
+    device = "cpu" if runtime == "fake" or not_run else device_facts(gpus)
     with RunLog(directory) as log:
         log.run(model=model_facts(model_dir, revision), commit=commit, engine=engine, runtime=runtime,
                 load=load_facts(load), device=device, start=_lab_time(summary))
@@ -352,12 +353,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     c.add_argument("--runtime", choices=("deepinfer", "mirage", "fake", "external"),
                    help="overridden by the server log's mpk_runtime_bound event")
     c.add_argument("--model", type=Path, help="checkpoint directory (its config.json is hashed)")
-    c.add_argument("--revision", help="model revision when no lab run gives one (default: the config's)")
+    c.add_argument("--revision", help="model revision (default: the lab run's, else the config's)")
     c.add_argument("--gpus", type=int, default=1, help="device count the row uses")
     c.add_argument("--lab", type=Path, help="lab/run.py run directory (summary.json, records.jsonl)")
     c.add_argument("--server-log", type=Path, help="the server's --log-format json log")
     c.add_argument("--probe", type=Path, help="python -m superinfer.kernels.probe --json output")
     c.add_argument("--config", type=Path, help="lab config for load and revision when there is no lab run")
+    c.add_argument("--not-run", action="store_true", help="the step did not reach a device: device is cpu")
     show = sub.add_parser("show", help="validate a run directory and print its run and summary records")
     show.add_argument("dir", type=Path)
     args = p.parse_args(argv)
@@ -365,7 +367,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "collect":
             print(collect(args.dir, engine=args.engine, runtime=args.runtime, model_dir=args.model, gpus=args.gpus,
                           lab_dir=args.lab, server_log=args.server_log, probe=args.probe, config=args.config,
-                          revision=args.revision))
+                          revision=args.revision, not_run=args.not_run))
         else:
             run = read_run(args.dir)
             print(json.dumps({"run": run["run"], "summary": run["summary"], "steps": len(run["steps"]),
