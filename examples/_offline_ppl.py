@@ -1,6 +1,7 @@
+"""Offline PPL measurement support for the baseline refresh command."""
+
 from __future__ import annotations
 
-import json
 import math
 import os
 import re
@@ -11,12 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 
-import pytest
-
 from deep_cluster.hardware import accelerator_kind
-from examples._config import DEFAULT_MODEL_NAME
 
-GOLDEN_FILE = Path(__file__).with_name("offline_decode_ppl.json")
+GOLDEN_FILE = Path(__file__).resolve().parents[1] / "tests/models/offline_decode_ppl.json"
 
 # The parallel configuration is bound to the golden: any change requires re-measuring that platform/workload's baseline.
 # On Ascend the model does not fit on 4 GPUs, so 2 nodes × 8 GPUs are used (EP16/CP8); NVIDIA uses 4 GPUs (EP4/CP2). Both have dp_size 2.
@@ -30,20 +28,6 @@ NUM_NODES = int(os.environ.get("WORLD_SIZE", "1"))
 assert DP_SIZE % NUM_NODES == 0, f"dp_size({DP_SIZE}) must be a multiple of the node count ({NUM_NODES}) (a _launch.run_dp constraint)"
 RANKS_PER_NODE = DP_SIZE // NUM_NODES
 LOCAL_DP_RANKS = list(range(NODE_RANK * RANKS_PER_NODE, (NODE_RANK + 1) * RANKS_PER_NODE))
-
-
-def _load_expected_ppls(*, long_context: bool) -> dict[int, list[float]]:
-    """Read the per-rank golden for one workload; the baseline is independent of the model directory passed in."""
-    platform = accelerator_kind()
-    workload = "long" if long_context else "short"
-    data = json.loads(GOLDEN_FILE.read_text())
-    expected = data.get(platform, {}).get(workload)
-    assert expected, f"Missing {platform}/{workload} PPL goldens in {GOLDEN_FILE}; measure and review this workload first"
-    values = {int(rank): ppls for rank, ppls in expected.items()}
-    # DP ranks must be a contiguous run starting at 0; how many is decided by the runtime parallel configuration, and _run_offline_inference compares them against the measured values.
-    assert set(values) == set(range(len(values))), f"PPL goldens must cover contiguous DP ranks from 0, got {sorted(values)}"
-    assert all(ppls and all(math.isfinite(ppl) and ppl > 0 for ppl in ppls) for ppls in values.values()), "Invalid PPL goldens"
-    return values
 
 
 def _parse_decode_ppls(output: str) -> dict[int, list[float]]:
@@ -79,7 +63,7 @@ def _run_subprocess(command: list[str], env: dict[str, str], label: str, timeout
         stderr=subprocess.STDOUT,
         text=True,
         env=env,
-        cwd=Path(__file__).resolve().parents[2],
+        cwd=Path(__file__).resolve().parents[1],
         start_new_session=True,
     )
 
@@ -134,31 +118,3 @@ def _collect_offline_ppls(
         assert len(values) == 5 * (rank + 1), f"DP {rank}: unexpected sample count {len(values)}"
         assert all(math.isfinite(ppl) and ppl > 0 for ppl in values), f"DP {rank}: invalid PPL values"
     return decode_ppls
-
-
-def _run_offline_inference(
-    model_name: str, device_offset: int, *, long_context: bool = False, check_structured_output: bool = False
-) -> None:
-    expected_ppls = _load_expected_ppls(long_context=long_context)
-    # The golden's rank set must match the current parallel configuration: extra or missing entries mean stale or unmeasured items.
-    assert set(expected_ppls) == set(range(DP_SIZE)), (
-        f"the golden's DP ranks are {sorted(expected_ppls)}, current dp_size={DP_SIZE} (ep={EP_SIZE}, cp={CP_SIZE});"
-        "re-measure stale or missing entries with examples/refresh_offline_decode_ppl.py"
-    )
-    decode_ppls = _collect_offline_ppls(
-        model_name, device_offset, long_context=long_context, check_structured_output=check_structured_output
-    )
-
-    assert set(decode_ppls) == set(LOCAL_DP_RANKS)
-    for rank in LOCAL_DP_RANKS:
-        expected_values = expected_ppls[rank]
-        actual_values = decode_ppls[rank]
-        assert len(actual_values) == len(expected_values), f"DP {rank}: golden sample count mismatch"
-        for sample, (actual, expected) in enumerate(zip(actual_values, expected_values, strict=True)):
-            assert actual == expected, f"DP {rank}, sample {sample}: expected PPL {expected}, got {actual}"
-
-
-@pytest.mark.ci
-@pytest.mark.ci_npu
-def test_offline_inference() -> None:
-    _run_offline_inference(DEFAULT_MODEL_NAME, 0, check_structured_output=True)
