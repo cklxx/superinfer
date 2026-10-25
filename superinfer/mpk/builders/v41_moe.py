@@ -1,6 +1,6 @@
 """CPU-buildable V4.1 MoE task DAG, independent of the model builder.
 
-Kernel choices (paths relative to superinfer/mpk/runtime):
+Kernel choices (paths relative to the device runtime's root):
 * tasks/hopper/linear_swapAB_hopper.cuh:45,
   linear_swapAB_kernel_hopper; the Qwen3 linear_layer binding is in
   persistent_kernel.py:2445. Its batch limit is 16 (:72),
@@ -19,7 +19,7 @@ store_in_dmem), including outputs, with CyTBGraph's forloop_range=1. Local
 helpers receive pointers to those partitions and the named scalar parameters;
 top-k receives nullptr for bias when correction_bias is false. Existing task
 names use the owned bindings. The consuming builder registers custom helper
-tasks and supplies tensor/TMA storage; the native Mirage extension and codegen
+tasks and supplies tensor/TMA storage; the runtime's native extension and codegen
 are not included in this runtime source. No GPU validation is claimed. The
 NumPy reference uses float64 and does not emulate BF16 MMA.
 In particular the existing swapAB router writes BF16, whereas DeepInfer's V4.1
@@ -49,7 +49,7 @@ from typing import Any
 
 import numpy as np
 
-_TASKS = "superinfer/mpk/runtime/tasks/"
+_TASKS = "tasks/"  # relative to the device runtime root
 _HELPERS = "superinfer/mpk/builders/v41_moe_tasks.cuh"
 
 
@@ -151,7 +151,7 @@ class Tensor:
 
 @dataclass(frozen=True)
 class ThreadblockBinding:
-    """An operand's partition for Mirage TBGraph.new_input, in call order."""
+    """An operand's partition for the runtime's TBGraph.new_input, in call order."""
 
     tensor: str
     input_map: tuple[int, int, int]
@@ -209,7 +209,7 @@ def register_moe_plan(
     new_threadblock_graph: Callable[[tuple[int, int, int], tuple[int, int, int]], Any],
     register_helper: Callable[[Any, MoEOp], None],
 ) -> tuple[Any, ...]:
-    """Register this DAG using builder-owned Mirage tensors and graph factories.
+    """Register this DAG using builder-owned runtime tensors and graph factories.
 
     ``tensors`` supplies every non-view buffer, including externally populated
     inputs and weights. Views reuse the same DTensor so native dependency
@@ -218,7 +218,7 @@ def register_moe_plan(
     ``TBGraph(CyTBGraph(grid, block, 1, 64))``. For custom helpers, the required
     ``register_helper(tb_graph, op)`` callback installs the helper device call
     using ``op.kernel`` and ``op.parameters`` in the consuming code generator.
-    This snapshot does not contain Mirage's native extension/code generator;
+    This snapshot does not contain the runtime's native extension/code generator;
     the callback must supply that integration, including nullptr top-k bias
     for greedy routing. Merely registering an unknown task name is insufficient.
 

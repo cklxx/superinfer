@@ -1,4 +1,4 @@
-"""DSA sparse attention for DeepSeek-V4.1 decode on SM90, shaped for the Mirage persistent kernel.
+"""DSA sparse attention for DeepSeek-V4.1 decode on SM90, shaped for the MPK persistent kernel.
 
 Two stages, each testable alone:
 
@@ -8,7 +8,7 @@ Two stages, each testable alone:
 2. `attend_topk` — paged MLA decode over the gathered rows: one latent KV head (K = V), FP8 records
    with UE8M0 scales per 32 elements, optional sliding-window rows, optional per-head attention sink.
 
-`_ref_index_topk` / `_ref_attend_topk` are the plain numpy references. The Mirage path splits the same
+`_ref_index_topk` / `_ref_attend_topk` are the plain numpy references. The device path splits the same
 work into the tiles a persistent kernel schedules (one index task per KV page, a top-k merge, split-KV
 attention tasks, an LSE merge) and must equal the reference; on CPU those tiles run in numpy. No SM90
 device task exists for them yet, so `executor="device"` raises and names the missing tasks.
@@ -38,7 +38,7 @@ import numpy as np
 KV_SCALE_GROUP = 32
 FP8_E4M3_MAX = 448.0
 
-# Mirage schedule choices (tile sizes), not model shapes.
+# Persistent-kernel schedule choices (tile sizes), not model shapes.
 ATTN_KV_TILE = 64  # gathered rows per split-KV attention task
 SM90_TASKS = (
     "v41_sm90_index_logits_fp8",
@@ -238,7 +238,7 @@ def index_topk(
     weights: np.ndarray,
     lengths: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """DSA indexer as Mirage tasks: one logits+local-top-k task per (request, KV page), then a merge.
+    """DSA indexer as device tasks: one logits+local-top-k task per (request, KV page), then a merge.
 
     Args:
         q: [batch, index_n_heads, index_head_dim] uint8 E4M3 index query (RoPE applied).
@@ -389,7 +389,7 @@ def attend_topk(
     extra_lengths: np.ndarray | None = None,
     kv_tile: int = ATTN_KV_TILE,
 ) -> np.ndarray:
-    """Paged MLA decode over the selected rows as Mirage split-KV tasks plus an LSE merge.
+    """Paged MLA decode over the selected rows as device split-KV tasks plus an LSE merge.
 
     Args:
         q: [batch, num_heads, head_dim] BF16 latent query (RoPE applied).
@@ -416,11 +416,11 @@ def attend_topk(
 
 
 def _device_tasks() -> None:
-    """The compiled SM90 Mirage tasks for this module; None until the task headers exist."""
+    """The compiled SM90 device tasks for this module; None until the task headers exist."""
     return None
 
 
-# Bound only when the device tasks exist: the symbol the proposed `mirage_sparse_mla_sm90` build capability
+# Bound only when the device tasks exist: the symbol the proposed sparse-MLA SM90 build capability
 # checks for (docs/CHANGE-REQUESTS.md, V41INDEX), so importing this numpy module alone never declares it.
 if _device_tasks() is not None:
     SM90_SPARSE_MLA_TASKS = _device_tasks()
@@ -445,13 +445,13 @@ def sparse_mla_decode(
 ) -> np.ndarray:
     """One V4.1 decode attention layer: index top-k (sparse layers) then sparse MLA over top-k + window.
 
-    `executor="cpu"` runs the Mirage tile schedule in numpy; `"reference"` runs `_ref_*`;
+    `executor="cpu"` runs the device tile schedule in numpy; `"reference"` runs `_ref_*`;
     `"device"` needs the SM90 tasks in `SM90_TASKS`, which are not written yet.
     Signature and plan contract: docs/mpk-v41-run.md.
     """
     if executor == "device":
         if _device_tasks() is None:
-            raise NotImplementedError(f"SM90 Mirage tasks not built: {', '.join(SM90_TASKS)}")
+            raise NotImplementedError(f"SM90 device tasks not built: {', '.join(SM90_TASKS)}")
     elif executor not in ("cpu", "reference"):
         raise ValueError(f"executor must be cpu, reference or device, got {executor!r}")
     reference = executor == "reference"
@@ -481,7 +481,7 @@ def sparse_mla_decode(
 
 
 def plan_sparse_mla_decode(shape: V41AttentionShape, *, layer: int, batch: int, context_len: int, page_size: int) -> list[dict]:
-    """The Mirage tasks one decode step of `layer` emits, for the builder's GraphPlan. No device calls."""
+    """The device tasks one decode step of `layer` emits, for the builder's GraphPlan. No device calls."""
     ops = []
     window = min(shape.window, context_len)
     width = window

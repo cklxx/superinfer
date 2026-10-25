@@ -122,7 +122,7 @@ def test_decode_outputs_plans_and_failures() -> None:
         assert window[0]["shapes"]["rows"] == (1, SHAPE.window, SHAPE.head_dim)
 
     # The public device executor currently refuses missing tasks before touching a device.
-    with _case("device executor has no compiled tasks"), pytest.raises(NotImplementedError, match="SM90 Mirage tasks not built"):
+    with _case("device executor has no compiled tasks"), pytest.raises(NotImplementedError, match="SM90 device tasks not built"):
         v41.sparse_mla_decode(
             SHAPE, SPARSE_LAYER, acase.q, acase.cache, icase.page_table, icase.lengths,
             executor="device", **common,

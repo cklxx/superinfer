@@ -60,6 +60,13 @@ def _validator():
     return Draft202012Validator(json.loads(SCHEMA_PATH.read_text()))
 
 
+def _runtime_names() -> tuple[str, ...]:
+    """The run record's runtime enum, read from the schema so the names live in one place."""
+    schema = json.loads(SCHEMA_PATH.read_text())
+    enum = schema["$defs"]["run"]["properties"]["runtime"]["enum"]
+    return tuple(name for name in enum if name is not None)
+
+
 def check(record: dict[str, Any]) -> dict[str, Any]:
     """The record if run_log.schema.json accepts it, else SchemaError naming the first problem."""
     kind = record.get("type")
@@ -354,7 +361,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     c = sub.add_parser("collect", help="write DIR/run.jsonl from a node step's outputs")
     c.add_argument("dir", type=Path)
     c.add_argument("--engine", required=True, choices=("deepinfer", "mpk", "ref"))
-    c.add_argument("--runtime", choices=("deepinfer", "mirage", "fake", "external"),
+    c.add_argument("--runtime", choices=_runtime_names(),
                    help="overridden by the server log's mpk_runtime_bound event")
     c.add_argument("--model", type=Path, help="checkpoint directory (its config.json is hashed)")
     c.add_argument("--revision", help="model revision (default: the lab run's, else the config's)")

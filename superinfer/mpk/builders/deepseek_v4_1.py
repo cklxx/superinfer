@@ -1,7 +1,7 @@
-"""Mirage persistent-kernel graph plan for DeepSeek-V4.1-Flash decode on SM90 (H200).
+"""Persistent-kernel graph plan for DeepSeek-V4.1-Flash decode on SM90 (H200).
 
 Pure Python, torch-free, no CUDA call: `build_v41_graph` walks one decode step and records, per op, the
-Mirage task the owned runtime would register for `target_cc == 90`, the tensor shapes, and the bytes.
+device task the owned runtime would register for `target_cc == 90`, the tensor shapes, and the bytes.
 An op the owned SM90 runtime has no task for is still emitted, with `kernel=None` and the reason in
 `blockers`, so the plan shows exactly what is missing before an H200 is rented.
 
@@ -11,10 +11,11 @@ DeepSeek-V3 MLA: it is MQA with one shared KV head of `head_dim` (K and V are th
 MPK demos use are derived, and `GraphPlan.derived` carries the expression behind each one
 (`deepinfer/model_executor/models/v4_modules/attn.py` `V4AttentionBase.__init__`, `superinfer/bench/shapes.py`).
 
-Kernel facts are from the owned Mirage tree (`mirage-project/mirage mpk 63af900`):
-`python/mirage/mpk/persistent_kernel.py` picks the register name per `target_cc`, upstream
-`src/kernel/graph.cc` maps it to a `TaskType` (`include/mirage/persistent_kernel/runtime_header.h`) and
-`src/kernel/task_register.cc` emits the `kernel::` function named in `MirageTask.impl`.
+Kernel facts are from the owned runtime's pinned upstream tree (63af900, see the device adapter under
+`superinfer/mpk/adapters/`): its `persistent_kernel.py` picks the register name per `target_cc`, upstream
+`src/kernel/graph.cc` maps it to a `TaskType` (the runtime's `persistent_kernel/runtime_header.h`) and
+`src/kernel/task_register.cc` emits the `kernel::` function named in `TaskRef.impl`. The register strings below are
+data: the port carries them to whichever adapter binds the plan.
 """
 
 from __future__ import annotations
@@ -35,46 +36,46 @@ DTYPE_BYTES = {"bf16": 2}
 
 
 @dataclass(frozen=True, slots=True)
-class MirageTask:
-    """One SM90 task of the owned Mirage runtime."""
+class TaskRef:
+    """One SM90 task of the owned device runtime, by its register name, TaskType, impl and header."""
 
     register_name: str  # the string persistent_kernel.py passes to kn_graph.register_task at target_cc 90
     task_type: str  # runtime_header.h TaskType enumerator graph.cc maps the name to
     impl: str  # kernel:: function task_register.cc emits for it
-    header: str  # header defining `impl`, relative to include/mirage/persistent_kernel/tasks/
+    header: str  # header defining `impl`, relative to the runtime's persistent_kernel/tasks/ include dir
     layer_method: str  # PersistentKernel method that registers it
     max_batch: int | None = None  # task_register.cc batch assert, None when it has none
 
 
 # persistent_kernel.py line of the target_cc == 90 branch / task_register.cc assert, at 63af900.
-SM90_TASKS: dict[str, MirageTask] = {t.layer_method: t for t in (
+SM90_TASKS: dict[str, TaskRef] = {t.layer_method: t for t in (
     # embed_layer:868 registers "embedding" on every target; graph.cc:529 -> TASK_EMBEDDING
-    MirageTask("embedding", "TASK_EMBEDDING", "embedding_kernel", "ampere/embedding.cuh", "embed_layer"),
+    TaskRef("embedding", "TASK_EMBEDDING", "embedding_kernel", "ampere/embedding.cuh", "embed_layer"),
     # rmsnorm_layer:886; task_register.cc:1551 asserts batch_size == 1
-    MirageTask("rmsnorm_hopper", "TASK_RMS_NORM_HOPPER", "rms_norm_hopper_impl", "hopper/rmsnorm_hopper.cuh",
+    TaskRef("rmsnorm_hopper", "TASK_RMS_NORM_HOPPER", "rms_norm_hopper_impl", "hopper/rmsnorm_hopper.cuh",
                "rmsnorm_layer", max_batch=1),
     # linear_layer:2445; task_register.cc:1588 asserts batch_size <= 16
-    MirageTask("linear_swapAB_hopper", "TASK_LINEAR_SWAPAB_HOPPER", "linear_swapAB_kernel_hopper",
+    TaskRef("linear_swapAB_hopper", "TASK_LINEAR_SWAPAB_HOPPER", "linear_swapAB_kernel_hopper",
                "hopper/linear_swapAB_hopper.cuh", "linear_layer", max_batch=16),
     # linear_with_residual_layer:2485
-    MirageTask("linear_swapAB_with_residual_hopper", "TASK_LINEAR_SWAPAB_WITH_RESIDUAL_HOPPER",
+    TaskRef("linear_swapAB_with_residual_hopper", "TASK_LINEAR_SWAPAB_WITH_RESIDUAL_HOPPER",
                "linear_swapAB_kernel_hopper", "hopper/linear_swapAB_hopper.cuh", "linear_with_residual_layer",
                max_batch=16),
     # paged_attention_layer:1433; task_register.cc:1320 rejects sliding window and sinks on Hopper
-    MirageTask("paged_attention_hopper", "TASK_PAGED_ATTENTION_HOPPER", "multitoken_paged_attention_hopper_impl",
+    TaskRef("paged_attention_hopper", "TASK_PAGED_ATTENTION_HOPPER", "multitoken_paged_attention_hopper_impl",
                "hopper/multitoken_paged_attention_hopper.cuh", "paged_attention_layer"),
     # moe_w13_linear_layer:2077 / moe_w2_linear_layer:2326; task_register.cc:3611
-    MirageTask("moe_w13_linear_sm90", "TASK_MOE_W13_LINEAR_SM90", "moe_linear_sm90_task_impl",
+    TaskRef("moe_w13_linear_sm90", "TASK_MOE_W13_LINEAR_SM90", "moe_linear_sm90_task_impl",
                "hopper/moe_linear_swapAB_hopper.cuh", "moe_w13_linear_layer"),
-    MirageTask("moe_w2_linear_sm90", "TASK_MOE_W2_LINEAR_SM90", "moe_linear_sm90_task_impl",
+    TaskRef("moe_w2_linear_sm90", "TASK_MOE_W2_LINEAR_SM90", "moe_linear_sm90_task_impl",
                "hopper/moe_linear_swapAB_hopper.cuh", "moe_w2_linear_layer"),
     # silu_mul_layer:2532 / moe_silu_mul_layer:2256; graph.cc maps both to TASK_SILU_MUL
-    MirageTask("silu_mul", "TASK_SILU_MUL", "silu_mul_task_impl", "ampere/silu_mul.cuh", "silu_mul_layer"),
-    MirageTask("moe_silu_mul", "TASK_SILU_MUL", "silu_mul_task_impl", "ampere/silu_mul.cuh", "moe_silu_mul_layer"),
+    TaskRef("silu_mul", "TASK_SILU_MUL", "silu_mul_task_impl", "ampere/silu_mul.cuh", "silu_mul_layer"),
+    TaskRef("moe_silu_mul", "TASK_SILU_MUL", "silu_mul_task_impl", "ampere/silu_mul.cuh", "moe_silu_mul_layer"),
     # argmax_partial_layer:2633 uses the sm100 task on target 90 too; argmax_reduce_layer:2661 the generic one
-    MirageTask("argmax_partial_sm100", "TASK_ARGMAX_PARTIAL_SM100", "argmax_partial_sm100_kernel",
+    TaskRef("argmax_partial_sm100", "TASK_ARGMAX_PARTIAL_SM100", "argmax_partial_sm100_kernel",
                "blackwell/argmax_sm100.cuh", "argmax_partial_layer"),
-    MirageTask("argmax_reduce", "TASK_ARGMAX_REDUCE", "argmax_reduce_kernel", "ampere/argmax.cuh",
+    TaskRef("argmax_reduce", "TASK_ARGMAX_REDUCE", "argmax_reduce_kernel", "ampere/argmax.cuh",
                "argmax_reduce_layer"),
 )}
 
@@ -84,7 +85,7 @@ SM90_ABSENT: dict[str, str] = {
                        "(persistent_kernel.py:2034) and its scoring is sigmoid, V4.1 needs sqrtsoftplus + noaux_tc",
     "moe_combine": "no SM90 combine task: moe_mul_sum_add_layer registers moe_mul_sum_add_sm100 only "
                    "(persistent_kernel.py:2368)",
-    "inverse_rope": "no Mirage task applies the conjugate RoPE to the attention output before Wv "
+    "inverse_rope": "no runtime task applies the conjugate RoPE to the attention output before Wv "
                     "(attn.py _wv_and_o_proj); rotary_embedding_hopper is a device function inside the attention task",
 }
 
@@ -102,7 +103,7 @@ class PlanOp:
     buffers: dict[str, tuple[int, ...]] = field(default_factory=dict)  # KV cache, RoPE tables: neither counted
     dtype: str = "bf16"
     repeat: int = 1  # identical tasks registered back to back (the o_groups Wv slices)
-    task: MirageTask | None = None
+    task: TaskRef | None = None
     blockers: tuple[str, ...] = ()
     notes: tuple[str, ...] = ()
     layer: int | None = None  # None: outside the decoder stack; set by the builder
@@ -126,7 +127,7 @@ class AttentionSpec:
     q: tuple[int, ...]  # [batch, num_heads * head_dim]
     kv: tuple[int, ...]  # [batch, num_kv_heads * head_dim], K and V are the same vector
     attn_out: tuple[int, ...]  # [batch, num_heads * head_dim]
-    kv_cache: tuple[int, ...]  # [context, num_kv_heads, head_dim], one per K and V in Mirage's paged layout
+    kv_cache: tuple[int, ...]  # [context, num_kv_heads, head_dim], one per K and V in the runtime's paged layout
     cfg: Mapping[str, Any]
 
 
@@ -155,7 +156,7 @@ class GraphPlan:
         return list(dict.fromkeys(op.kernel for op in self.ops if op.kernel))
 
     @property
-    def tasks(self) -> list[MirageTask]:
+    def tasks(self) -> list[TaskRef]:
         return list({op.task.register_name: op.task for op in self.ops if op.task}.values())
 
     @property
@@ -280,7 +281,7 @@ def _absent_op(key: str, name: str, stage: str, **kw: Any) -> PlanOp:
 
 
 def dense_attention(spec: AttentionSpec) -> list[PlanOp]:
-    """Default attention_impl: Mirage paged MQA decode over the whole context, no indexer."""
+    """Default attention_impl: the runtime's paged MQA decode over the whole context, no indexer."""
     b, hd = spec.batch, spec.head_dim
     qkv = (b, (spec.num_heads + 2 * spec.num_kv_heads) * hd)
     blockers = []
@@ -297,7 +298,7 @@ def dense_attention(spec: AttentionSpec) -> list[PlanOp]:
                           "cos": (spec.context, spec.qk_rope_head_dim), "sin": (spec.context, spec.qk_rope_head_dim)},
                  blockers=blockers,
                  notes=("qkv is [q | k | v] contiguous; V4.1 K and V are one vector, so the KV row is written twice",
-                        "Mirage rotates the first rotary_dim lanes, V4.1 the last qk_rope_head_dim: permute the "
+                        "the runtime rotates the first rotary_dim lanes, V4.1 the last qk_rope_head_dim: permute the "
                         "head_dim lanes of Wq.B/Wkv at load and undo it on the Wv input",
                         f"context {spec.context} = seq_len + max_new, dense: no top-k selection")),
     ]
@@ -427,7 +428,7 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
 def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dtype: str = "bf16",
                     device: str = "cpu", include_mtp: bool = False,
                     attention_impl: AttentionImpl | None = None, argmax_tasks: int = 1) -> GraphPlan:
-    """The decode-step plan of DeepSeek-V4.1 for the owned Mirage SM90 runtime. No CUDA call.
+    """The decode-step plan of DeepSeek-V4.1 for the owned SM90 device runtime. No CUDA call.
 
     `argmax_tasks` is the argmax_partial width; upstream builders use `mpk.num_workers`, which only the
     device knows (132 SMs on H200 give the worker count `utils.get_configurations_from_gpu` returns).
@@ -497,7 +498,7 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
             flat.append(_op_bytes(op, nbytes))
 
     n_kv_layers = v["num_hidden_layers"] + (v["num_nextn_predict_layers"] if include_mtp else 0)
-    # Mirage pages K and V separately; V4.1's single KV vector therefore costs two caches.
+    # The runtime pages K and V separately; V4.1's single KV vector therefore costs two caches.
     kv_cache_bytes = n_kv_layers * 2 * b * context * v["num_key_value_heads"] * v["head_dim"] * nbytes
     return GraphPlan(
         model_type=str(t.get("model_type", cfg.get("model_type", ""))), batch=b, seq_len=seq_len, max_new=max_new,
