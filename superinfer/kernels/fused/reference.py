@@ -179,3 +179,16 @@ def inv_rope_fp8_quant_np(
     sf = ((sf.view(np.uint32).astype(np.uint64) + 0x007FFFFF) & 0x7F800000).astype(np.uint32).view(np.float32)
     q = _e4m3_round_np(np.clip(blocks / sf, -FP8_MAX, FP8_MAX))
     return q.reshape(tokens, heads * head_dim), sf.reshape(tokens, -1)
+`ends[row]` columns, then `flash_mla_utils.convert_kv_index_ref` through the block table;
+  `topk_remap_np` is the same in numpy, the acceptance reference of the `index_topk` role.
+def topk_remap_np(scores: Any, k: int, ends: Any, block_tables: Any = None, block_size: int = 0) -> Any:
+    """numpy `topk_remap_ref`: `[rows, width]` float32 -> `[rows, k]` int32, each row's selected slots ascending,
+    -1 in `[min(k, end), k)`. A kernel output matches it when its rows, sorted, are equal (the set is unique for
+    distinct scores)."""
+    out = np.full((rows, k), -1, dtype=np.int32)
+        if take <= 0:
+            continue
+        ids = np.argsort(-scores[row, :end], kind="stable")[:take]
+        if block_tables is not None:
+            ids = block_tables[row, ids // block_size].astype(np.int64) * block_size + ids % block_size
+        out[row, :take] = np.sort(ids)

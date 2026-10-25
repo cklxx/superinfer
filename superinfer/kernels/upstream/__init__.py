@@ -6,3 +6,4 @@ against its pin. Every copied file opens with "Copied from <repo>@<commit> (<lic
 adapted; see NOTICE"; `upstream/<repo>/NOTICE` lists the pin, the copied line ranges and the
 adaptations.
 """
+"""Kernels copied from public repositories and adapted; each subpackage names its source in its NOTICE."""
