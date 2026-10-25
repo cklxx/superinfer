@@ -123,7 +123,7 @@ def compare_rows(names: Sequence[str], paths: Sequence[Path]) -> dict[str, Any]:
             raise RunError(f"{path} is engine {engine!r}; row {name} needs engine {ROWS[name]!r}")
         if ROWS[name] is None and engine in ("deepinfer", "mpk"):
             raise RunError(f"{path} is engine {engine!r}; row ref is the vLLM/SGLang reference")
-    first, (first_path, first_summary, _) = names[0], runs[names[0]]
+    first, first_summary = names[0], runs[names[0]][1]
     for key, label in SAME:
         for name, (path, summary, _) in runs.items():
             if summary.get(key) is None:
