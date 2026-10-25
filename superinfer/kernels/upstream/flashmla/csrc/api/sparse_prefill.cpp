@@ -1,11 +1,10 @@
+// Copied from deepseek-ai/FlashMLA@ba89a3466e9470ad08ab39738d4e7bb66989e1e7 (MIT) and adapted; see NOTICE
 #include "common.h"
 
 #include "kernels/params.h"
 
 #include "kernels/sm90/prefill/sparse/phase1.h"
-#include "kernels/sm100/prefill/sparse/fwd/head128/phase1.h"
-#include "kernels/sm100/prefill/sparse/fwd/head64/phase1.h"
-#include "kernels/sm100/prefill/sparse/fwd_for_small_topk/head128/phase1.h"
+// superinfer: the SM100 implementations are not copied; this build serves SM90a only.
 
 enum class FwdFeatures : int {
     HEAD_64,
@@ -43,55 +42,6 @@ protected:
     }
 };
 
-class Fwd_Sm100_Head64_Impl : public FwdImplBase {
-    DECLARE_SUPPORTED_FEATURES(
-        FwdFeatures::HEAD_64,
-        FwdFeatures::HEAD_DIM_512,
-        FwdFeatures::HEAD_DIM_576,
-        FwdFeatures::ATTN_SINK,
-        FwdFeatures::TOPK_LENGTH
-    )
-
-protected:
-    void run_(const SparseAttnFwdParams &params, const std::vector<FeatureT> &required_features) override {
-        DISPATCH_HEAD_DIM(params.d_qk, HEAD_DIM_QK, [&]() {
-            TORCH_CHECK(params.h_q == 64, "Unsupported h_q: ", params.h_q);
-            sm100::prefill::sparse_fwd::head64::run_sparse_fwd_phase1_kernel<SparseAttnFwdMode::Prefill, HEAD_DIM_QK>(params);
-        });
-    }
-};
-
-class Fwd_Sm100_Head128_Impl : public FwdImplBase {
-    DECLARE_SUPPORTED_FEATURES(
-        FwdFeatures::HEAD_128,
-        FwdFeatures::HEAD_DIM_512,
-        FwdFeatures::HEAD_DIM_576,
-        FwdFeatures::ATTN_SINK,
-        FwdFeatures::TOPK_LENGTH
-    )
-
-protected:
-    void run_(const SparseAttnFwdParams &params, const std::vector<FeatureT> &required_features) override {
-        DISPATCH_HEAD_DIM(params.d_qk, HEAD_DIM_QK, [&]() {
-            sm100::prefill::sparse_fwd::head128::run_sparse_fwd_phase1_kernel<HEAD_DIM_QK>(params);
-        });
-    }
-};
-
-class Fwd_Sm100_Head128_Small_TopK_Impl : public FwdImplBase {
-    DECLARE_SUPPORTED_FEATURES(
-        FwdFeatures::HEAD_128,
-        FwdFeatures::HEAD_DIM_512,
-        FwdFeatures::ATTN_SINK,
-        FwdFeatures::TOPK_LENGTH
-    )
-
-protected:
-    void run_(const SparseAttnFwdParams &params, const std::vector<FeatureT> &required_features) override {
-        sm100::prefill::sparse_fwd_for_small_topk::head128::run_sparse_fwd_for_small_topk_phase1_kernel<SparseAttnFwdMode::Prefill, 512>(params);
-    }
-};
-
 static std::vector<at::Tensor> sparse_attn_prefill_interface(
     const at::Tensor &q,
     const at::Tensor &kv,
@@ -104,9 +54,7 @@ static std::vector<at::Tensor> sparse_attn_prefill_interface(
     using bf16 = cutlass::bfloat16_t;
     
     Arch arch = Arch();
-    bool is_sm90a = arch.is_sm90a();
-    bool is_sm100f = arch.is_sm100f();
-    TORCH_CHECK(is_sm90a || is_sm100f, "Sparse Attention Forward Kernel is only supported on SM90a and SM100f architectures.");
+    TORCH_CHECK(arch.is_sm90a(), "This sparse attention forward build is SM90a-only.");
 
     KU_CHECK_NDIM(q, 3);
     KU_CHECK_NDIM(kv, 3);
@@ -204,34 +152,8 @@ static std::vector<at::Tensor> sparse_attn_prefill_interface(
         required_features.push_back(FwdFeatures::TOPK_LENGTH);
     }
 
-    if (is_sm90a) {
-        Fwd_Sm90_Impl fwd_impl;
-        fwd_impl.run(params, required_features);
-    } else if (is_sm100f) {
-        if (h_q == 64) {
-            Fwd_Sm100_Head64_Impl fwd_impl;
-            fwd_impl.run(params, required_features);
-        } else if (h_q == 128) {
-            Fwd_Sm100_Head128_Small_TopK_Impl small_topk_impl;
-            Fwd_Sm100_Head128_Impl regular_impl;
-            bool use_small_topk_impl = false;
-            if (
-                (topk <= 1280 && small_topk_impl.check_if_all_features_are_supported(required_features)) ||
-                !regular_impl.check_if_all_features_are_supported(required_features)
-            ) {
-                use_small_topk_impl = true;
-            }
-            if (use_small_topk_impl) {
-                small_topk_impl.run(params, required_features);
-            } else {
-                regular_impl.run(params, required_features);
-            }
-        } else {
-            TORCH_CHECK(false, "Unsupported h_q: ", h_q);
-        }
-    } else {
-        TORCH_CHECK(false, "Unsupported architecture");
-    }
+    Fwd_Sm90_Impl fwd_impl;
+    fwd_impl.run(params, required_features);
 
     return {out, max_logits, lse};
 }

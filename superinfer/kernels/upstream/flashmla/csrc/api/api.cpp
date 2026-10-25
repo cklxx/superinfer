@@ -1,18 +1,10 @@
+// Copied from deepseek-ai/FlashMLA@ba89a3466e9470ad08ab39738d4e7bb66989e1e7 (MIT) and adapted; see NOTICE
 #include <pybind11/pybind11.h>
 
+// superinfer: only the SM90 sparse prefill is built; the other FlashMLA entry points are not copied.
 void register_sparse_prefill(pybind11::module_& m);
-void register_sparse_decode(pybind11::module_& m);
-void register_dense_fwd(pybind11::module_& m);
-void register_dense_bwd(pybind11::module_& m);
-void register_dense_decode(pybind11::module_& m);
-void register_fused_norm_rope_attn_rope_cast_fwd(pybind11::module_& m);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-    m.doc() = "FlashMLA";
+    m.doc() = "FlashMLA SM90 sparse prefill (superinfer copy)";
     register_sparse_prefill(m);
-    register_sparse_decode(m);
-    register_dense_fwd(m);
-    register_dense_bwd(m);
-    register_dense_decode(m);
-    register_fused_norm_rope_attn_rope_cast_fwd(m);
 }

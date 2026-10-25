@@ -1,3 +1,4 @@
+// Copied from flashinfer-ai/flashinfer@beabf5004585b03da60e927bbb803acbaa62fe36 (Apache-2.0) and adapted; see NOTICE
 /*
  * Copyright (c) 2023 by FlashInfer team.
  *
