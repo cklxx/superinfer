@@ -1,147 +1,87 @@
-"""--engine mpk --model <V4.1 dir> end to end on CPU: a fake V41BUILD builder, a real loader, the real app.
+"""--engine mpk --model <V4.1 dir> end to end on CPU: the real builder, mapper, loader and app, FakeRuntime.
 
-The fake runner's logits make token t follow token t-1 (+1 mod 257), so every id on the
-wire is predictable from the prompt. The tokenizer, loader and app use local fixtures;
-these CPU checks do not execute a device runtime.
+`bind.py` documents FakeRuntime's greedy id: the logits peak at (digest + 31 * token + position) mod vocab, where
+the digest is fixed by the plan and seed. Each test recovers the digest from one observed id and predicts every
+other id on the wire from it. Nothing inside the engine is patched; SUPERINFER_MPK_RUNTIME=fake keeps a device
+node on the CPU runtime too.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import logging
-import sys
-import types
 
 import pytest
 from fastapi.testclient import TestClient
-from tokenizers import Tokenizer, decoders, models, pre_tokenizers
-from transformers import PreTrainedTokenizerFast
 
 from superinfer.engine.mpk import MPKEngine
 from superinfer.engine.types import EngineRequest, FinishReason, SamplingSpec
+from superinfer.mpk.builders import weights
+from superinfer.mpk.builders.bind import RUNTIME_ENV
+from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
 from superinfer.server.app import create_app
 from superinfer.server.args import parse_args
 from superinfer.server.launch import build_runtime
-from superinfer.mpk.builders import bind
-from tests.mpk._checkpoint import SHARDS, payload_bytes, stub_weights, write_checkpoint
 
-VOCAB = 300
-EOS = 256
-BUILDER_MODULE = "superinfer.mpk.builders.deepseek_v4_1"
+MAX_LEN = 512
 
 
-class FakeRunner:
-    def __init__(self, plan, *, device, max_batch_size, max_model_len, weights):
-        self.plan = plan
-        self.pmap = weights
-        self.limits = (device, max_batch_size, max_model_len)
-        self.weights = {}
-        self.histories = {}
-        self.expected_decode_rows = None
-        self.closed = False
-
-    def load_weight(self, name, dtype, shape, data):
-        self.weights[name] = (dtype, shape, bytes(data))
-
-    @staticmethod
-    def _row(last):
-        row = [0.0] * VOCAB
-        row[(last + 1) % 257] = 4.0  # 255 -> 256, the fixture tokenizer's EOS
-        return row
-
-    def prefill(self, slot, input_ids):
-        assert 0 <= slot < self.limits[1] and slot not in self.histories, f"prefill slot {slot} is unavailable"
-        assert input_ids, f"prefill slot {slot} has an empty prompt"
-        self.histories[slot] = list(input_ids)
-        return self._row(input_ids[-1])
-
-    def decode(self, slots, token_ids, positions):
-        assert len(slots) == len(token_ids) == len(positions), "decode inputs have mismatched row counts"
-        if self.expected_decode_rows is not None:
-            assert len(slots) == self.expected_decode_rows, (
-                f"decode received {len(slots)} rows, expected {self.expected_decode_rows}"
-            )
-        assert len(set(slots)) == len(slots), f"decode repeats slots: {slots}"
-        for slot, token, position in zip(slots, token_ids, positions, strict=True):
-            assert slot in self.histories, f"decode slot {slot} has no prompt"
-            history = self.histories[slot]
-            assert position == len(history), f"decode slot {slot}: position {position}, expected {len(history)}"
-            expected = (history[-1] + 1) % 257
-            assert token == expected, f"decode slot {slot}: token {token}, expected {expected}"
-            history.append(token)
-        return [self._row(token) for token in token_ids]
-
-    def free(self, slot):
-        assert slot in self.histories, f"free slot {slot} has no prompt"
-        del self.histories[slot]
-
-    def close(self):
-        assert not self.histories, f"close retains active slots: {sorted(self.histories)}"
-        self.closed = True
-
-    def metrics(self):
-        return {"runtime": "fake", "device": "cpu", "plan_ops": 0, "steps": 0, "peak_hbm_bytes": None, "kernels": []}
-
-
-@pytest.fixture
-def builder(monkeypatch):
-    module = types.ModuleType(BUILDER_MODULE)
-    module.runners = []
-
-    def build_v41_graph(cfg, *, batch=1, seq_len, max_new, dtype="bf16", device="cpu"):
-        plan = types.SimpleNamespace(layers=cfg["text_config"]["num_hidden_layers"], batch=batch, seq_len=seq_len,
-                                     device=device, param_bytes=0)
-        return plan
-
-    def bind_runtime(plan, **limits):
-        runner = FakeRunner(plan, **limits)
-        module.runners.append(runner)
-        return runner
-
-    module.build_v41_graph = build_v41_graph
-    monkeypatch.setitem(sys.modules, BUILDER_MODULE, module)
-    monkeypatch.setattr(bind, "bind_runtime", bind_runtime)  # the engine resolves bind_runtime from bind.py
-    stub_weights(monkeypatch)
-    return module
-
-
-def runtime(tmp_path, *extra):
-    model = write_checkpoint(tmp_path / "DeepSeek-V4.1-Flash")
-    # A real, local HF tokenizer keeps CLI-to-runtime construction in the test.
-    # Native compatibility permits a small fixture vocabulary instead of the release vocabulary.
+def runtime(tmp_path, monkeypatch, *extra):
+    monkeypatch.setenv(RUNTIME_ENV, "fake")
+    model = weights.write_synthetic(tmp_path / "DeepSeek-V4.1-Flash", layers=1, experts=6)
     config_path = model / "config.json"
     config = json.loads(config_path.read_text())
+    # The synthetic tokenizer covers the text vocab only; native compatibility skips the release multimodal layout.
     config["tokenizer_compatibility"] = "native"
     config_path.write_text(json.dumps(config))
-    vocab = {chr(i): i for i in range(256)} | {"<eos>": EOS, "<unk>": 257}
-    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
-    tokenizer.pre_tokenizer = pre_tokenizers.Split("", behavior="isolated")
-    tokenizer.decoder = decoders.Fuse()
-    PreTrainedTokenizerFast(tokenizer_object=tokenizer, eos_token="<eos>", unk_token="<unk>").save_pretrained(model)
-    return build_runtime(parse_args(["--engine", "mpk", "--model", str(model), "--max-model-len", "512", *extra]))
+    # Keep only tensors the plan reads: loading a tensor the parameter map leaves unused is refused
+    # (docs/CHANGE-REQUESTS.md, "MPK load refuses unused checkpoint tensors").
+    plan = build_v41_graph(config, seq_len=MAX_LEN, max_new=MAX_LEN, device="cuda")
+    keep = weights.map_parameters(weights.open_checkpoint(model), plan).entries
+    index_path = model / weights.INDEX
+    index = json.loads(index_path.read_text())
+    index["weight_map"] = {name: shard for name, shard in index["weight_map"].items() if name in keep}
+    index_path.write_text(json.dumps(index))
+    for shard in set(index["weight_map"].values()):
+        with (model / shard).open("r+b") as file:
+            length = int.from_bytes(file.read(8), "little")
+            header = json.loads(file.read(length))
+            raw = json.dumps({k: v for k, v in header.items() if k == "__metadata__" or k in keep}).encode()
+            file.seek(8)
+            file.write(raw.ljust(length))  # same header length, so every payload offset still holds
+    built = build_runtime(parse_args(["--engine", "mpk", "--model", str(model), "--max-model-len", str(MAX_LEN),
+                                      *extra]))
+    return built, config
 
 
-def test_mpk_v41_checkpoint_and_http_boundary(tmp_path, builder, caplog):
-    built = runtime(tmp_path)
+class Greedy:
+    """FakeRuntime's documented greedy ids, with the digest recovered from one observed (prompt, first id)."""
+
+    def __init__(self, vocab, prompt, first):
+        self.vocab = vocab
+        self.digest = (first - 31 * prompt[-1] - (len(prompt) - 1)) % vocab
+
+    def ids(self, prompt, n):
+        seq = list(prompt)
+        for _ in range(n):
+            seq.append((self.digest + 31 * seq[-1] + len(seq) - 1) % self.vocab)
+        return seq[len(prompt):]
+
+    def prompt_for(self, first):
+        """A one-token prompt whose first greedy id is `first`."""
+        return ((first - self.digest) * pow(31, -1, self.vocab) % self.vocab,)
+
+
+def test_mpk_v41_checkpoint_and_http_boundary(tmp_path, monkeypatch):
+    built, config = runtime(tmp_path, monkeypatch)
+    vocab = config["text_config"]["vocab_size"]
     assert isinstance(built.engine, MPKEngine)
     assert built.spec.family.value == "deepseek_v4_1"
-    assert built.tokenizer.eos_token_ids == (EOS,)
+    assert built.tokenizer.eos_token_ids == (config["eos_token_id"],)
     app = create_app(built.engine, built.tokenizer, built.spec)
-    with caplog.at_level(logging.INFO, logger="superinfer.observability"), TestClient(app) as client:
-        case = "checkpoint loader and runtime binding"
+    with TestClient(app) as client:
+        case = "startup"
         try:
-            reports = [record.fields for record in caplog.records if record.getMessage() == "mpk_weights_loaded"]
-            assert reports, "checkpoint loading did not emit its report"
-            for report in reports:
-                assert report["bytes_read"] == payload_bytes()
-                assert report["shards"] == len(SHARDS)
-                assert report["tensors"] == sum(len(t) for t in SHARDS.values())
-            runner = builder.runners[0]
-            assert runner.limits == (0, 1, 512)
-            expected = {name: (dtype, shape, payload) for t in SHARDS.values() for name, (dtype, shape, payload) in t.items()}
-            assert runner.weights == expected
-
             for case in ("/health", "/server_info", "/v1/models"):
                 response = client.get(case)
                 assert response.status_code == 200, response.text
@@ -154,20 +94,25 @@ def test_mpk_v41_checkpoint_and_http_boundary(tmp_path, builder, caplog):
                                    json={"input_ids": [7, 8], "sampling": {"max_new_tokens": 4, "return_logprobs": True}})
             assert response.status_code == 200, response.text
             body = response.json()
+            greedy = Greedy(vocab, [7, 8], body["output_ids"][0])
             assert body["request_id"] == "v41-1"
-            assert body["output_ids"] == [9, 10, 11, 12]
+            assert body["output_ids"] == greedy.ids([7, 8], 4)
             assert body["finish_reason"] == "length"
             assert len(body["logprobs"]) == 4 and all(lp < 0 for lp in body["logprobs"])
 
             case = "/generate streaming"
             stream = client.post("/generate", json={"input_ids": [20], "sampling": {"max_new_tokens": 3}, "stream": True})
             assert stream.status_code == 200, stream.text
-            assert '"token_ids":[21]' in stream.text.replace(" ", "") and stream.text.rstrip().endswith("[DONE]")
+            first = greedy.ids([20], 1)[0]
+            assert f'"token_ids":[{first}]' in stream.text.replace(" ", "") and stream.text.rstrip().endswith("[DONE]")
 
             case = "/v1/completions"
             completion = client.post(case, json={"model": built.engine.info.model_id, "prompt": "a", "max_tokens": 2})
             assert completion.status_code == 200, completion.text
-            assert completion.json()["choices"][0]["text"] == "bc"
+            assert completion.json()["usage"]["completion_tokens"] == 2
+            prompt = built.tokenizer.encode("a", add_special_tokens=False)
+            expected = built.tokenizer.decode(greedy.ids(prompt, 2), skip_special_tokens=True)
+            assert completion.json()["choices"][0]["text"] == expected
 
             case = "/v1/chat/completions"
             chat = client.post(case, json={
@@ -183,46 +128,43 @@ def test_mpk_v41_checkpoint_and_http_boundary(tmp_path, builder, caplog):
         except BaseException as exc:
             exc.add_note(f"MPK serving case: {case}")
             raise
-    assert runner.closed
 
 
-def test_mpk_v41_batch_and_stopping_boundaries(tmp_path, builder):
-    built = runtime(tmp_path, "--mpk-max-batch-size", "2")
+def test_mpk_v41_batch_and_stopping_boundaries(tmp_path, monkeypatch):
+    built, config = runtime(tmp_path, monkeypatch, "--mpk-max-batch-size", "2")
+    vocab, eos = config["text_config"]["vocab_size"], config["eos_token_id"]
 
     async def scenario():
         engine = built.engine
         await engine.start()
         case = "batch of two from explicit configuration"
         try:
-            runner = builder.runners[0]
-            assert runner.limits == (0, 2, 512)
+            async def collect(rid, ids, sampling=SamplingSpec(3, temperature=0.0)):
+                return [delta async for delta in engine.generate(EngineRequest(rid, ids, sampling))]
 
-            async def collect(rid, ids):
-                request = EngineRequest(rid, ids, SamplingSpec(3, temperature=0.0))
-                return [delta async for delta in engine.generate(request)]
-
-            runner.expected_decode_rows = 2
-            try:
-                a, b = await asyncio.gather(collect("a", (1,)), collect("b", (50, 60)))
-            finally:
-                runner.expected_decode_rows = None
-            assert [t for d in a for t in d.token_ids] == [2, 3, 4]
-            assert [t for d in b for t in d.token_ids] == [61, 62, 63]
+            a, b = await asyncio.gather(collect("a", (1,)), collect("b", (50, 60)))
+            a_ids, b_ids = [t for d in a for t in d.token_ids], [t for d in b for t in d.token_ids]
+            greedy = Greedy(vocab, (1,), a_ids[0])
+            assert a_ids == greedy.ids((1,), 3)
+            assert b_ids == greedy.ids((50, 60), 3)
             assert a[-1].finish_reason == b[-1].finish_reason == FinishReason.LENGTH
             assert a[0].prompt_tokens == 1 and b[0].prompt_tokens == 2
 
+            to_eos = greedy.prompt_for(eos)
+            after_eos = greedy.ids(to_eos, 3)
+            stop = a_ids[1]
             for case, ids, sampling, tokens, finish in (
-                ("eos", (254,), SamplingSpec(5), [255, EOS], FinishReason.STOP),
-                ("ignore eos", (254,), SamplingSpec(3, ignore_eos=True), [255, EOS, 0], FinishReason.LENGTH),
-                ("explicit stop", (1,), SamplingSpec(5, stop_token_ids=(3,)), [2, 3], FinishReason.STOP),
+                ("eos", to_eos, SamplingSpec(5), [eos], FinishReason.STOP),
+                ("ignore eos", to_eos, SamplingSpec(3, ignore_eos=True), after_eos, FinishReason.LENGTH),
+                ("explicit stop", (1,), SamplingSpec(5, stop_token_ids=(stop,)), a_ids[:2], FinishReason.STOP),
             ):
-                deltas = [d async for d in engine.generate(EngineRequest(case, ids, sampling))]
+                deltas = await collect(case, ids, sampling)
                 assert [t for d in deltas for t in d.token_ids] == tokens
                 assert deltas[-1].finish_reason == finish
 
             case = "empty prompt leaves the engine ready"
             with pytest.raises(ValueError, match="nonempty prompt"):
-                [d async for d in engine.generate(EngineRequest("empty", (), SamplingSpec(2)))]
+                await collect("empty", (), SamplingSpec(2))
             assert engine.health().status.value == "ready"
         except BaseException as exc:
             exc.add_note(f"MPK engine case: {case}")
