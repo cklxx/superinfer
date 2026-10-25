@@ -1,42 +1,49 @@
 # Run log schema
 
-Writer and reader: `superinfer/logs/run_log.py` (`RunLog`, `read_run`). Consumer: `lab/compare.py --rows
-deepinfer,mpk[,ref]`. Producer on the node: `scripts/run-v41-mpk.sh`.
+This is the prose. The machine-checked schema is `superinfer/logs/run_log.schema.json` (JSON Schema 2020-12).
+The writer and reader are `superinfer/logs/run_log.py` (`RunLog`, `read_run`, `collect`), and both validate every
+record against it. Consumer: `lab/compare.py --rows deepinfer,mpk[,ref]`. Producer on the node:
+`scripts/run-v41-mpk.sh`. Contract: `docs/mpk-v41-run.md` §10, I-3 to I-5.
 
 ## Layout
 
-One directory per run: `lab/runs/<engine>-<stamp>/`, `<stamp>` = UTC `YYYYMMDDTHHMMSSmmmZ` at writer creation
-(a clash gets a `.2`, `.3`, ... suffix). Inside it, `events-0000.jsonl`, `events-0001.jsonl`, ...: a file
-rotates when it passes `max_bytes` (default 64 MiB). Read the files in name order. One JSON object per line.
+There is one directory per row per session: `lab/runs/<engine>-<UTC stamp>-<sha7>/` (a clash gets a `.2`, `.3`,
+... suffix). It holds:
+
+| File | Written by | Content |
+|---|---|---|
+| `run.jsonl` | `run_log.py` | the records below. Once a file passes 64 MiB the writer continues in `run.1.jsonl`, `run.2.jsonl`, ...; read them in that order |
+| `summary.json`, `records.jsonl`, `config.yaml` | `lab/run.py`, copied in by `collect` | the lab run the numbers come from |
+| `server.log` | the server, `--log-format json` | the source of the MPK `mpk_*` events |
+| `kernels-probe.jsonl` | `python -m superinfer.kernels.probe --platform sm90 --json` | DeepInfer row only |
 
 ## Records
 
-Every record has the three common fields plus the fields of its event. Both the writer and the reader refuse a
-record with a field missing, an unknown field or no timestamp.
+Every record has `type` and `time` (ISO 8601 UTC, `Z`, microseconds: the moment it was written). Any other key,
+or a missing one, is refused.
 
-| Field | Type | Meaning |
+| type | fields | notes |
 |---|---|---|
-| `event` | `run` \| `step` \| `kernel` \| `summary` | which of the four records below |
-| `ts` | string | UTC ISO 8601 with microseconds, the moment the record was written |
-| `seq` | int | 0, 1, 2, ... in write order across all files of the run |
+| `run` | `model` {`path`, `revision`, `config_sha256`}, `commit` {`sha`, `dirty`}, `engine`, `runtime`, `load` {`config_sha256`, `batch`, `input_len`, `output_len`, `repetitions`, `seed`}, `device`, `start` | exactly one per run, first. `model.config_sha256`: sha256 of the checkpoint's `config.json`. `engine`: `deepinfer` \| `mpk` \| `ref`. `runtime`: `deepinfer` \| `mirage` \| `fake` \| `external` (`null` if the server never said). `load.config_sha256`: sha256 of the lab load object (`lab/run.py` `_load`, the load-relevant part of the config; equal for `s3_serve.yaml` and `s3_mpk.yaml`). `device`: {`name`, `cc`, `count`} or `"cpu"` |
+| `step` | `request_id`, `step`, `token_id`, `latency_us`, `hbm_bytes` | one per generated token. **Client** steps have `request_id` `m<lab measurement index>`, so the same load pairs across rows. Their `latency_us` is TTFT for step 0 and the stream interval after that (`null` unless the stream carried one token per event), and `hbm_bytes` is `null`. **Server** steps (MPK row, from `mpk_step`) keep the server's request id, `step` = position, `hbm_bytes` = `peak_hbm_bytes`. The lab record's `detail.request_id` links the two |
+| `kernel` | `role`, `op`, `kernel`, `launches`, `total_us` | MPK: the last `mpk_kernels` event. DeepInfer: the probe's resolved role rows, with `op`, `launches` and `total_us` `null`. Ref: none |
+| `summary` | `ttft_ms`, `itl_p50_ms`, `itl_p95_ms`, `tok_s`, `peak_hbm_bytes` | the five numbers, from the lab run's rule evaluations: medians over requests, `peak_hbm_bytes` the max. If there are several, the last counts |
 
-| Event | Fields | Units, notes |
-|---|---|---|
-| `run` | `model`, `commit`, `engine`, `load`, `device`, `start_time` | exactly one per run, first. `model`: checkpoint revision or path. `commit`: superinfer git sha. `engine`: `deepinfer`, `mpk`, or the reference's name. `load`: the lab load object (`lab/run.py` `_load`): sweep, request, repetitions, warmups, seeds. `device`: the lab backend's device facts, `null` if unknown. `start_time`: UTC ISO 8601 |
-| `step` | `request_id`, `step_index`, `token_id`, `latency_us`, `hbm_bytes` | one per generated token. `step_index` from 0. `latency_us`: µs since the previous token (since the request for index 0). `hbm_bytes`: device memory in use after the step |
-| `kernel` | `role`, `kernel`, `launches`, `total_us` | one per kernel per run. `role`: the kernel-matrix role (`attention`, `moe`, ...). `total_us`: summed device time |
-| `summary` | `ttft_ms`, `itl_p50_ms`, `itl_p95_ms`, `tokens_per_s`, `peak_hbm_bytes` | the five numbers. If there is more than one, the last counts. TTFT is the median over requests, ITL the medians of per-request p50/p95, `tokens_per_s` the median decode throughput, `peak_hbm_bytes` the max |
+## Missing measurements: `pending device`
 
-## Missing measurements
+A value that was not measured is `null`, never zero and never an estimate. `compare.py` prints `pending device`
+for a `null`. It also prints it for every number of a run with `runtime: fake` or `device: "cpu"`: those are wall
+times of CPU arithmetic, recorded but not device measurements. A row with no run directory (`pending` on the
+command line) is all `pending device`.
 
-A value that was not measured is `null`. It is never zero and never an estimate. Readers print `null` as
-`pending device`. A run that was only prepared, with no device (`scripts/run-v41-mpk.sh --dry-run`), has a `run`
-record and an all-`null` `summary`.
+`collect` refuses a synthetic lab run (`lab/run.py --dry-run`, fake backend), because its numbers are invented.
+A row that did not run (`--dry-run` steps 2 and 4, or a failed step) gets a `run` record from the config and the
+checkout, plus an all-`null` `summary`.
 
-## Sources today
+## Producing one by hand
 
-`python -m superinfer.logs.run_log from-lab <lab run dir>` converts a `lab/run.py` serve run. The summary comes
-from its rule evaluations. The steps carry `detail.output_ids` with request ids `m<measurement index>`, so the
-same load pairs requests across engines. `latency_us` and `hbm_bytes` stay `null` because the lab records only
-per-request aggregates. No `kernel` records are written: nothing on the serve path reports per-kernel launches
-yet. An engine-side profiler would call `RunLog.kernel` directly.
+```sh
+python -m superinfer.logs.run_log collect lab/runs/mpk-<stamp>-<sha7> --engine mpk --runtime mirage \
+  --model $M --gpus 1 --lab <lab run dir> --server-log <server.log>
+python -m superinfer.logs.run_log show lab/runs/mpk-<stamp>-<sha7>      # validates, prints run + summary
+```
