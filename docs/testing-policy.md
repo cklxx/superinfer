@@ -292,15 +292,20 @@ length, wrong batch size, wrong seed, wrong draft length, and an incorrect plann
 mutations also changed the summary to agree with the remaining rows; the independent fixed-load check still
 rejected them. These checks added no pytest cases or production behavior changes.
 
+The final boundary review also retained empty and unterminated engine streams in the existing HTTP error
+case. Both OpenAI generation routes return HTTP 500 with `server_error` for these nonstreaming requests;
+the request is released and cache flush succeeds afterward. The check substitutes only the engine, using
+the real tokenizer, manager and HTTP serialization, and keeps the suite at 39 tests.
+
 Acceptance uses the full `tests/` tree, not just `tests/server`. The gate runs the same suite followed by all three smoke commands above.
 
-Verified again after the follow-up audit on 2026-10-25:
+Verified again after the final boundary review on 2026-10-25:
 
 ```text
 .venv/bin/python -m pytest -q tests 2>&1 | tail -1
-39 passed, 1 warning in 4.05s
-bash scripts/gate.sh
 39 passed, 1 warning in 4.09s
+bash scripts/gate.sh
+39 passed, 1 warning in 4.16s
 serve / short / speculation: all smoke expectations PASS
 ```
 

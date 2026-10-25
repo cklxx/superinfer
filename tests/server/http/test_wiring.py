@@ -34,8 +34,12 @@ def test_engine_failure_becomes_http_error():
                 raise NotImplementedError("unsupported-test-capability")
             if request.speculation is not None:
                 raise ValueError("draft length is process-wide")
-            if request.request_id.startswith("after-first-"):
+            if request.request_id.startswith("empty-"):
+                return
+            if request.request_id.startswith(("after-first-", "unterminated-")):
                 yield TokenDelta(request.request_id, (104,), prompt_tokens=len(request.input_ids))
+            if request.request_id.startswith("unterminated-"):
+                return
             raise OSError("worker disconnected")
 
     app = create_app(FailedEngine(), ByteTokenizer(), spec_for(ModelFamily.DEEPSEEK_V4_1))
@@ -65,8 +69,11 @@ def test_engine_failure_becomes_http_error():
             ("/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}],
                                       "max_completion_tokens": 4, "reasoning_effort": "none"}),
         ):
-            for phase in ("before-first", "after-first"):
-                for streaming in (False, True):
+            for phase, streaming_modes in (
+                ("before-first", (False, True)), ("after-first", (False, True)),
+                ("empty", (False,)), ("unterminated", (False,)),
+            ):
+                for streaming in streaming_modes:
                     request_id = f"{phase}-{path.split('/')[-2]}-{streaming}"
                     response = client.post(path, json={"model": "stub", "stream": streaming, **body},
                                            headers={"X-Request-Id": request_id})
