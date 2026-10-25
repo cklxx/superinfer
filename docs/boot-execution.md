@@ -12,22 +12,20 @@ step runs only if the step before it passed. Two separate rentals are involved:
 `$W` is a clean checkout of the branch the lead names, `$PY=$W/.venv/bin/python` (CUDA torch), and
 `$OUT=/data/boot/mpk-$(date -u +%Y%m%dT%H%MZ)`.
 
-## Readiness (lead3 a51d72d + mpk-wire a02ae3e, 2026-10-26)
+## Readiness (lead3, 2026-10-26 01:40)
 
-The wiring exists on branch `mpk-wire` at `a02ae3e` (MPKWIRE). It is not merged into lead3: R1 runs from that
-branch. That branch has 82 passed, 21 skipped and 0 failed. A scratch merge onto lead3 85e6041 also gives 82
-passed and 0 failed.
+lead3 has `mpk-wire`, `mpk-bind-2` and `mpk-logcmp-2` merged: 85 passed, 21 skipped, 0 failed; `gate.sh` exit 0.
 
-| # | Blocker | file:line (on mpk-wire) | Blocks |
+| # | Blocker | file:line (lead3) | Blocks |
 |---|---|---|---|
-| 1 | ~~no PersistentKernel wiring~~: `wire.wire_plan` with a 12-entry `REGISTRARS` table now replaces the `NotImplementedError` (lead3 `bind.py:174`) | `superinfer/mpk/builders/wire.py:409` | resolved for 12 kernel names |
-| 2 | 6 op kinds have no SM90 task: attend_split, attend_merge, attn_inverse_rope, router_topk, index_logits, index_topk. That is 20 of 85 ops in the 4-layer plan and 236 of 841 in the full plan (`wire --coverage`: 605/841 wired) | `superinfer/mpk/builders/bind.py:175-177` | the full plan of any size, so C and D |
-| 3 | the real checkpoint is FP8 (32×32 UE8M0 blocks) with FP4 experts, while every plan task is BF16, so `map_parameters` refuses: one line, exit 1 on `mpk-bind-2` | `superinfer/mpk/builders/weights.py:269` | C, D |
-| 4 | `--engine mpk` drives one device; any `--ep`/`--dp` other than 1 is refused | `superinfer/server/launch.py:161` | C, D |
-| 5 | the BF16 plan is 1102.93 GB against a refusal threshold of 0.85 × 141 = 119.85 GB; an 8-way split would still be 137.87 GB per card | `superinfer/mpk/builders/bind.py:168` | C, D |
+| 1 | ~~no PersistentKernel wiring~~: replaced by `wire.wire_plan` with a 12-entry `REGISTRARS` table; `NotImplementedError` now occurs 0 times in `bind.py` | `superinfer/mpk/builders/wire.py:409` | resolved for 12 kernel names |
+| 2 | 6 op kinds have no SM90 task (236 of 841 ops; 20 of 85 in the 4-layer plan) and refuse with `wire.WiringError`. Each kind has a `CR-WIRE-<kind>` line listing the 4 copied-runtime and upstream edits it needs | `superinfer/mpk/builders/bind.py:176-178`, `docs/CHANGE-REQUESTS.md` | every full plan: C, D |
+| 3 | the real checkpoint is FP8 (32×32 UE8M0 blocks) with FP4 experts; every plan task is BF16, so `map_parameters` refuses in 1 line with exit 1 | `superinfer/mpk/builders/weights.py:269` | C, D |
+| 4 | `--engine mpk` drives one device | `superinfer/server/launch.py:161` | C, D |
+| 5 | the BF16 plan is 1102.93 GB against 0.85 × 141 = 119.85 GB; split 8 ways it is still 137.87 GB per card | `superinfer/mpk/builders/bind.py:169` | C, D |
+| 6 | the plan does not compute V4.1: hyper-connections (`hc_mult` 4, the plan keeps 1 stream), Engram lookups, cross-layer KV sharing (`kv_source_layer_ids`), the candidate-block restriction and MTP are not emitted. So "first token id matches the offline path" (GOAL T7) cannot hold even with blockers 2–5 gone | `superinfer/mpk/builders/deepseek_v4_1.py:245-261` (`_UNMODELED`, `_UNMODELED_SPARSE`) | the T7 pass rule |
 
-B is runnable now: it needs only blocker 1 gone, and proves the wiring on the head-only subplan. C and D need
-blockers 2–5 gone. Before that they would only print a refusal line that is already known from the CPU.
+B runs with blocker 1 gone, and lead3 has that. C and D need blockers 2–6 gone; none of those is a GPU task.
 
 ## S0.0 — bootstrap (before A; cap 20 min wall; the GPU idles)
 
