@@ -24,7 +24,7 @@ def write_run(root, engine, *, tokens=(7, 8, 9), summary=None, runtime=None, dev
 
 def test_writer_rotates_timestamps_every_record_and_refuses_off_schema(tmp_path):
     with RunLog(tmp_path / "mpk-run", max_bytes=200) as log:
-        log.run(model=MODEL, commit=COMMIT, engine="mpk", runtime="fake", load=LOAD, device="cpu")
+        log.run(model=MODEL, commit=COMMIT, engine="mpk", runtime="cpu", load=LOAD, device="cpu")
         for i in range(20):
             log.step(request_id="m0", step=i, token_id=i, latency_us=None, hbm_bytes=None)
         with pytest.raises(SchemaError, match="'itl_p50_ms' is a required property"):
@@ -57,10 +57,10 @@ def test_compare_refuses_runs_that_differ_and_names_the_field(lab_cli, tmp_path,
     assert result.stdout.startswith(f"REFUSED: {field}")
 
 
-def test_compare_prints_pending_device_for_fake_and_null_cells(lab_cli, tmp_path):
+def test_compare_prints_pending_device_for_cpu_and_null_cells(lab_cli, tmp_path):
     deepinfer = write_run(tmp_path, "deepinfer", summary={"ttft_ms": 40.0, "itl_p50_ms": 4.0, "itl_p95_ms": 5.0,
                                                           "tok_s": 220.0, "peak_hbm_bytes": None})
-    mpk = write_run(tmp_path, "mpk", tokens=(7, 6, 9), runtime="fake", device="cpu",
+    mpk = write_run(tmp_path, "mpk", tokens=(7, 6, 9), runtime="cpu", device="cpu",
                     summary={"ttft_ms": 1.0, "itl_p50_ms": 1.0, "itl_p95_ms": 1.0, "tok_s": 1.0, "peak_hbm_bytes": 1.0})
     result = lab_cli("compare", "--rows", "serve,mpk,ref", deepinfer, mpk, "pending")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -131,9 +131,9 @@ def test_optimise_top_ranks_only_device_timings_and_judge_keeps_only_faster_iden
                 log.kernel(role=role, op=op, kernel=kernel, launches=10, total_us=us)
         return directory
 
-    fake = timed_run("fake", runtime="fake", device="cpu", p95=5.0)
-    result = optimise("top", fake)
-    assert result.returncode == 0 and "pending device (fake runtime or cpu): no ranking" in result.stdout
+    on_cpu = timed_run("on_cpu", runtime="cpu", device="cpu", p95=5.0)
+    result = optimise("top", on_cpu)
+    assert result.returncode == 0 and "pending device (cpu): no ranking" in result.stdout
     untimed = timed_run("untimed", runtime="mirage", device=H200, p95=5.0)
     assert "pending device (total_us is null)" in optimise("top", untimed).stdout
     before = timed_run("before", runtime="mirage", device=H200, p95=5.0, total_us=(300.0, 900.0, 20.0))
@@ -157,7 +157,7 @@ def test_optimise_top_ranks_only_device_timings_and_judge_keeps_only_faster_iden
     drifted = timed_run("drifted", runtime="mirage", device=H200, p95=3.0, tokens=(7, 6, 9), total_us=(1.0, 1.0, 1.0))
     result = optimise("judge", before, drifted, "--ledger", ledger)
     assert result.returncode == 1 and "JUDGE: REVERT (first 32 token ids differ" in result.stdout
-    assert optimise("judge", before, fake, "--ledger", ledger).returncode == 2
+    assert optimise("judge", before, on_cpu, "--ledger", ledger).returncode == 2
     other_load = write_run(tmp_path / "other", "mpk", load=LOAD | {"input_len": 4096})
     result = optimise("judge", before, other_load, "--ledger", ledger)
     assert result.returncode == 3 and result.stdout.startswith("REFUSED: load.input_len differs")

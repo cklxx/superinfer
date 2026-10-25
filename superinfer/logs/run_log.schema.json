@@ -35,7 +35,7 @@
           "properties": {"sha": {"$ref": "#/$defs/text"}, "dirty": {"type": ["boolean", "null"]}}
         },
         "engine": {"enum": ["deepinfer", "mpk", "ref"]},
-        "runtime": {"enum": ["deepinfer", "mirage", "fake", "external", null]},
+        "runtime": {"enum": ["deepinfer", "mirage", "cpu", "external", null]},
         "load": {
           "type": "object", "additionalProperties": false,
           "required": ["config_sha256", "batch", "input_len", "output_len", "repetitions", "seed"],

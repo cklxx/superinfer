@@ -17,7 +17,7 @@ from lab.config import load
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIGS = ROOT / "lab" / "configs"
-FAKES = Path(__file__).parent / "fake_s3_runs"
+SYNTHETIC_RUNS = Path(__file__).parent / "synthetic_s3_runs"
 METRICS = ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "accepted_tok_s", "peak_hbm_bytes")
 
 
@@ -30,12 +30,12 @@ def case(name):
         raise
 
 
-def fake(row: str) -> dict:
-    return json.loads((FAKES / f"fake_{row}.json").read_text())
+def synthetic(row: str) -> dict:
+    return json.loads((SYNTHETIC_RUNS / f"synthetic_{row}.json").read_text())
 
 
 def write_run(path: Path, row: str, run: dict | None = None) -> Path:
-    run = fake(row) if run is None else run
+    run = synthetic(row) if run is None else run
     path.mkdir(parents=True)
     (path / "summary.json").write_text(json.dumps(run["summary"]))
     (path / "records.jsonl").write_text("".join(json.dumps(r) + "\n" for r in run["records"]))
@@ -43,7 +43,7 @@ def write_run(path: Path, row: str, run: dict | None = None) -> Path:
 
 
 def with_p95(p95: float | None) -> dict:
-    run = fake("mpk")
+    run = synthetic("mpk")
     next(e for e in run["summary"]["evaluations"] if e["metric"] == "itl_p95_ms")["value"] = p95
     return run
 
@@ -79,7 +79,7 @@ def test_rows_cli_metrics_order_and_mpk_verdicts(tmp_path, lab_cli):
 
     for position, verdict in ((0, "STOP"), (31, "STOP"), (32, "KEEP"), (47, "KEEP")):
         with case(f"token mismatch at {position}"):
-            mpk = fake("mpk")
+            mpk = synthetic("mpk")
             mpk["records"][3]["detail"]["output_ids"][position] += 1
             code, out = rows(tmp_path / f"token-{position}", mpk=mpk)
             assert out.splitlines()[-1].startswith(f"MPK: {verdict} "), out
@@ -89,7 +89,7 @@ def test_rows_cli_metrics_order_and_mpk_verdicts(tmp_path, lab_cli):
 
     missing = with_p95(None)
     nonfinite = with_p95(float("nan"))
-    incomplete, empty, no_ids, short_ids = (fake("mpk") for _ in range(4))
+    incomplete, empty, no_ids, short_ids = (synthetic("mpk") for _ in range(4))
     incomplete["records"] = incomplete["records"][:4]
     empty["records"] = []
     for record in no_ids["records"]:
@@ -120,7 +120,7 @@ def test_rows_cli_refuses_incompatible_or_invalid_runs(tmp_path):
         ("mpk", "node", "other-node", "node differs"),
     ):
         with case(f"mismatched {row} {field}"):
-            run = fake(row)
+            run = synthetic(row)
             run["summary"][field] = run["summary"][field] | value if isinstance(value, dict) else value
             code, out = rows(tmp_path / f"{row}-{field}", **{row: run})
             assert code == 3 and out.startswith(f"REFUSED: {label}: serve "), out
@@ -128,7 +128,7 @@ def test_rows_cli_refuses_incompatible_or_invalid_runs(tmp_path):
 
     for field in ("model_revision", "driver", "load"):
         with case(f"missing {field}"):
-            run = fake("mpk")
+            run = synthetic("mpk")
             run["summary"][field] = None
             code, out = rows(tmp_path / f"missing-{field}", mpk=run)
             assert code == 3 and "records none" in out, out
@@ -137,8 +137,8 @@ def test_rows_cli_refuses_incompatible_or_invalid_runs(tmp_path):
         ("serve,ref", {}, "serve and mpk required"),
         ("serve,mpk,mpk", {}, "each row once"),
         ("serve,mpk,vllm", {}, "unknown row 'vllm'"),
-        ("serve,mpk", {"mpk": fake("serve")}, "row mpk needs engine 'mpk'"),
-        ("serve,mpk,ref", {"ref": fake("mpk")}, "row ref is the vLLM/SGLang reference"),
+        ("serve,mpk", {"mpk": synthetic("serve")}, "row mpk needs engine 'mpk'"),
+        ("serve,mpk,ref", {"ref": synthetic("mpk")}, "row ref is the vLLM/SGLang reference"),
     ):
         with case(f"invalid rows {names}: {message}"):
             code, out = rows(tmp_path / names, names, **runs)
