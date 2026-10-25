@@ -25,6 +25,8 @@ from typing import Any
 
 import numpy as np
 
+from superinfer.mpk.builders import packed
+
 INDEX = "model.safetensors.index.json"
 FIXTURE_CONFIG = Path(__file__).resolve().parents[3] / "tests/server/models/checkpoints/deepseek_v4_1/config.json"
 
@@ -36,7 +38,7 @@ _NUMPY = {"BF16": np.uint16, "F16": np.float16, "F32": np.float32, "F64": np.flo
 _TORCH = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "F64": "float64", "F8_E4M3": "float8_e4m3fn",
           "F8_E5M2": "float8_e5m2", "F8_E8M0": "float8_e8m0fnu", "I8": "int8", "U8": "uint8", "I16": "int16",
           "I32": "int32", "I64": "int64", "BOOL": "bool"}
-_WIDTH = {"BF16": 2, "F32": 4}
+_WIDTH = {"BF16": 2, "F32": 4, "F8_E4M3": 1, "I8": 1, "F8_E8M0": 1}
 # Plan dtype -> the safetensors dtype it stores as; config.json spelling -> plan dtype.
 _PLAN_DTYPE = {"bf16": "BF16"}
 _CONFIG_DTYPE = {"bfloat16": "bf16", "float16": "fp16", "float32": "fp32"}
@@ -449,21 +451,55 @@ def _synthetic_tensors(t: Mapping[str, Any]) -> list[tuple[str, dict[str, tuple[
     return [(f"model-{i + 1:05d}-of-{len(shards):05d}.safetensors", s) for i, s in enumerate(shards)]
 
 
-def _random_payload(rng: np.random.Generator, dtype: str, count: int, scale: float = 0.02,
-                    shift: float = 0.0) -> bytes:
-    values = (rng.standard_normal(count, dtype=np.float32) * scale + shift).astype(np.float32)
-    return (values.view(np.uint32) >> 16).astype(np.uint16).tobytes() if dtype == "BF16" else values.tobytes()
+def _random_values(rng: np.random.Generator, count: int, scale: float = 0.02, shift: float = 0.0) -> np.ndarray:
+    return (rng.standard_normal(count, dtype=np.float32) * scale + shift).astype(np.float32)
+
+
+def _bf16_bytes(values: np.ndarray) -> bytes:
+    return (np.ascontiguousarray(values, dtype=np.float32).view(np.uint32) >> 16).astype(np.uint16).tobytes()
+
+
+# Synthetic storage modes for the matrices the release stores narrow (`packed.release_format`):
+#   None       BF16, as before
+#   "packed"   the release layout: F8_E4M3 or I8 codes plus an F8_E8M0 `.scale` sibling
+#   "widened"  the exact BF16 values of the packed codes: what a load-time widening would materialise
+QUANT_MODES = (None, "packed", "widened")
+
+
+def _synthetic_entries(tensors: Mapping[str, tuple[str, tuple[int, ...]]],
+                       quant: str | None) -> dict[str, tuple[str, tuple[int, ...], str, str]]:
+    """name -> (dtype, shape, source tensor, part): part is value | codes | scale | widened."""
+    out: dict[str, tuple[str, tuple[int, ...], str, str]] = {}
+    for name, (dtype, shape) in tensors.items():
+        fmt = packed.release_format(name) if quant else None
+        if fmt is None:
+            out[name] = (dtype, shape, name, "value")
+        elif quant == "widened":
+            out[name] = ("BF16", shape, name, "widened")
+        else:
+            rows, cols = shape
+            if fmt == packed.FP8:
+                out[name] = ("F8_E4M3", shape, name, "codes")
+                grid = (-(-rows // packed.BLOCK), -(-cols // packed.BLOCK))
+            else:
+                out[name] = ("I8", (rows, cols // 2), name, "codes")
+                grid = (rows, cols // packed.BLOCK)
+            out[packed.scale_name(name)] = (packed.SCALE_DTYPE, grid, name, "scale")
+    return out
 
 
 def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[int, ...]]],
                            rng: np.random.Generator, random_max: int | None = SYNTHETIC_RANDOM_MAX_BYTES,
-                           trained_scale: bool = False) -> None:
-    """Tensors above `random_max` bytes are zero holes; None writes every tensor seeded random. `trained_scale`:
-    norm weights near 1 and matrices at std 1/sqrt(fan_in), as a model is initialised, instead of N(0, 0.02) for
-    all; at 0.02 the norms shrink every activation and attention barely moves the residual stream."""
+                           trained_scale: bool = False, quant: str | None = None) -> None:
+    """Tensors above `random_max` bytes (at their BF16 size) are zero holes; None writes every tensor seeded random.
+    `trained_scale`: norm weights near 1 and matrices at std 1/sqrt(fan_in), as a model is initialised, instead of
+    N(0, 0.02) for all; at 0.02 the norms shrink every activation and attention barely moves the residual stream.
+    `quant`: one of QUANT_MODES. The random draws are the same in every mode, so "packed" and "widened" hold
+    identical values."""
+    entries = _synthetic_entries(tensors, quant)
     header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
     offset = 0
-    for name, (dtype, shape) in tensors.items():
+    for name, (dtype, shape, _, _) in entries.items():
         nbytes = int(np.prod(shape)) * _WIDTH[dtype]
         header[name] = {"dtype": dtype, "shape": list(shape), "data_offsets": [offset, offset + nbytes]}
         offset += nbytes
@@ -472,16 +508,31 @@ def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[in
     with path.open("wb") as file:
         file.write(struct.pack("<Q", len(raw)) + raw)
         base = file.tell()
-        for name, (dtype, shape) in tensors.items():
-            start, end = header[name]["data_offsets"]
-            if random_max is None or end - start <= random_max:
-                file.seek(base + start)
+        drawn: dict[str, np.ndarray] = {}
+        coded: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        for name, (dtype, shape, source, part) in entries.items():
+            src_dtype, src_shape = tensors[source]
+            if random_max is not None and int(np.prod(src_shape)) * _WIDTH[src_dtype] > random_max:
+                continue  # a zero hole: codes 0 and scale bytes 0 decode to zeros too
+            if source not in drawn:
                 scale, shift = 0.02, 0.0
-                if trained_scale and name.endswith("norm.weight"):
+                if trained_scale and source.endswith("norm.weight"):
                     shift = 1.0
-                elif trained_scale and len(shape) >= 2:
-                    scale = shape[-1] ** -0.5
-                file.write(_random_payload(rng, dtype, int(np.prod(shape)), scale, shift))
+                elif trained_scale and len(src_shape) >= 2:
+                    scale = src_shape[-1] ** -0.5
+                drawn[source] = _random_values(rng, int(np.prod(src_shape)), scale, shift).reshape(src_shape)
+            values = drawn[source]
+            if part in ("codes", "scale", "widened") and source not in coded:
+                fmt = packed.release_format(source)
+                encode = packed.quantize_fp8_block if fmt == packed.FP8 else packed.quantize_fp4_row
+                coded[source] = encode(values)
+            file.seek(base + header[name]["data_offsets"][0])
+            if part == "value":
+                file.write(_bf16_bytes(values) if dtype == "BF16" else values.astype(np.float32).tobytes())
+            elif part == "widened":
+                file.write(_bf16_bytes(packed.dequantize(packed.release_format(source), *coded[source])))
+            else:
+                file.write(coded[source][0 if part == "codes" else 1].tobytes())
         file.truncate(base + offset)
 
 
@@ -514,9 +565,12 @@ def _write_tokenizer(root: Path, t: Mapping[str, Any], cfg: Mapping[str, Any]) -
 
 
 def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed: int = 0,
-                    tiny: bool = False) -> Path:
-    """A BF16 V4.1 checkpoint with the released tensor names: config.json, shards + index, tokenizer.json.
+                    tiny: bool = False, quant: str | None = None) -> Path:
+    """A V4.1 checkpoint with the released tensor names: config.json, shards + index, tokenizer.json. BF16 unless
+    `quant` (QUANT_MODES) stores the release's narrow matrices packed or as their exact BF16 widening.
     `tiny`: see `synthetic_config`."""
+    if quant not in QUANT_MODES:
+        raise ValueError(f"quant {quant!r}; expected one of {QUANT_MODES}")
     root = Path(root)
     cfg = synthetic_config(layers, experts, tiny=tiny)
     t = cfg["text_config"]
@@ -526,8 +580,8 @@ def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed
     weight_map = {}
     for shard, tensors in _synthetic_tensors(t):
         _write_synthetic_shard(root / shard, tensors, rng, random_max=None if tiny else SYNTHETIC_RANDOM_MAX_BYTES,
-                               trained_scale=tiny)
-        weight_map |= dict.fromkeys(tensors, shard)
+                               trained_scale=tiny, quant=quant)
+        weight_map |= dict.fromkeys(_synthetic_entries(tensors, quant), shard)
     total = sum(end - start for shard in dict.fromkeys(weight_map.values())
                 for start, end in (e["data_offsets"] for e in _read_header(root / shard).values()))
     (root / INDEX).write_text(json.dumps({"metadata": {"total_size": total}, "weight_map": weight_map}, indent=2))
@@ -544,10 +598,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--tiny", action="store_true",
                         help="small widths, every tensor seeded random, dense layers: what the CPU adapter runs")
+    parser.add_argument("--quant", choices=("packed", "widened"),
+                        help="store the release's narrow matrices packed (F8_E4M3 / E2M1 + F8_E8M0 scales), or as "
+                             "the exact BF16 values of those codes")
     args = parser.parse_args(argv)
     try:
         root = write_synthetic(args.synthetic, layers=args.layers, experts=args.experts, seed=args.seed,
-                               tiny=args.tiny)
+                               tiny=args.tiny, quant=args.quant)
     except ValueError as exc:
         parser.error(str(exc))
     index = open_checkpoint(root)
