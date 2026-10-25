@@ -1,0 +1,2098 @@
+{
+ "op": "fused_topk_remap",
+ "device": {
+  "device": "cuda",
+  "torch": "2.11.0+cu130",
+  "triton": "3.6.0",
+  "host_cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+  "name": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "capability": "sm89",
+  "cuda_runtime": "13.0",
+  "driver": "615.71.09"
+ },
+ "floors": {
+  "launch_eager_us": 4.2096638679504395,
+  "launch_graph_us": 0.7372800260782242,
+  "copy_peak_gbs": 614.4284929613982
+ },
+ "iters": 200,
+ "rounds": 7,
+ "rows": [
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 1
+   },
+   "impl": "torch",
+   "kernels": 20,
+   "eager_us": 233.595,
+   "graph_us": 40.34,
+   "bytes": 8832,
+   "gbs": 0.22,
+   "items_per_s": 50768066.96187626,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 48.24,
+   "graph_us": 7.745,
+   "bytes": 8832,
+   "gbs": 1.14,
+   "items_per_s": 264435497.2417998,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 1
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 19.695,
+   "graph_us": 5.626,
+   "bytes": 8832,
+   "gbs": 1.57,
+   "items_per_s": 364029330.7318528,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 1
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.704,
+   "graph_us": 2.782,
+   "bytes": 8832,
+   "gbs": 3.18,
+   "items_per_s": 736266881.3770952,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 8
+   },
+   "impl": "torch",
+   "kernels": 21,
+   "eager_us": 319.21,
+   "graph_us": 54.116,
+   "bytes": 70656,
+   "gbs": 1.31,
+   "items_per_s": 302756153.7727484,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 47.378,
+   "graph_us": 7.584,
+   "bytes": 70656,
+   "gbs": 9.32,
+   "items_per_s": 2160383160.8293643,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 8
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 19.413,
+   "graph_us": 5.611,
+   "bytes": 70656,
+   "gbs": 12.59,
+   "items_per_s": 2919957799.4899597,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 8
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.059,
+   "graph_us": 2.822,
+   "bytes": 70656,
+   "gbs": 25.04,
+   "items_per_s": 5805646988.165688,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 32
+   },
+   "impl": "torch",
+   "kernels": 21,
+   "eager_us": 319.138,
+   "graph_us": 54.904,
+   "bytes": 282624,
+   "gbs": 5.15,
+   "items_per_s": 1193640182.7645175,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 47.865,
+   "graph_us": 7.6,
+   "bytes": 282624,
+   "gbs": 37.19,
+   "items_per_s": 8623702450.635023,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 32
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 19.715,
+   "graph_us": 5.623,
+   "bytes": 282624,
+   "gbs": 50.26,
+   "items_per_s": 11655237458.25439,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 2048,
+    "batch": 32
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.448,
+   "graph_us": 2.863,
+   "bytes": 282624,
+   "gbs": 98.71,
+   "items_per_s": 22890354545.37884,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 1
+   },
+   "impl": "torch",
+   "kernels": 20,
+   "eager_us": 318.805,
+   "graph_us": 67.64,
+   "bytes": 33792,
+   "gbs": 0.5,
+   "items_per_s": 121112051.02987267,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 63.036,
+   "graph_us": 11.912,
+   "bytes": 33792,
+   "gbs": 2.84,
+   "items_per_s": 687728375.8067884,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 1
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 19.928,
+   "graph_us": 7.442,
+   "bytes": 33792,
+   "gbs": 4.54,
+   "items_per_s": 1100720218.5759964,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 1
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.737,
+   "graph_us": 3.576,
+   "bytes": 33792,
+   "gbs": 9.45,
+   "items_per_s": 2290930245.3100915,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 8
+   },
+   "impl": "torch",
+   "kernels": 21,
+   "eager_us": 329.288,
+   "graph_us": 82.554,
+   "bytes": 270336,
+   "gbs": 3.27,
+   "items_per_s": 793855345.7473139,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 63.77,
+   "graph_us": 11.046,
+   "bytes": 270336,
+   "gbs": 24.47,
+   "items_per_s": 5933050577.633968,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 8
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 19.526,
+   "graph_us": 8.04,
+   "bytes": 270336,
+   "gbs": 33.63,
+   "items_per_s": 8151730667.709761,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 8
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.341,
+   "graph_us": 3.783,
+   "bytes": 270336,
+   "gbs": 71.45,
+   "items_per_s": 17322168088.25626,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 32
+   },
+   "impl": "torch",
+   "kernels": 21,
+   "eager_us": 320.828,
+   "graph_us": 73.362,
+   "bytes": 1081344,
+   "gbs": 14.74,
+   "items_per_s": 3573290244.2830725,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 63.427,
+   "graph_us": 17.713,
+   "bytes": 1081344,
+   "gbs": 61.05,
+   "items_per_s": 14799692457.37848,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 32
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 24.748,
+   "graph_us": 8.146,
+   "bytes": 1081344,
+   "gbs": 132.74,
+   "items_per_s": 32179753640.2065,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 8192,
+    "batch": 32
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 33.171,
+   "graph_us": 3.969,
+   "bytes": 1081344,
+   "gbs": 272.46,
+   "items_per_s": 66051199216.88557,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 1
+   },
+   "impl": "torch",
+   "kernels": 38,
+   "eager_us": 498.403,
+   "graph_us": 63.213,
+   "bytes": 133632,
+   "gbs": 2.11,
+   "items_per_s": 518376024.89611846,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 66.178,
+   "graph_us": 15.972,
+   "bytes": 133632,
+   "gbs": 8.37,
+   "items_per_s": 2051528682.9522924,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 1
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 25.967,
+   "graph_us": 16.634,
+   "bytes": 133632,
+   "gbs": 8.03,
+   "items_per_s": 1969931561.7287428,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 1
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 34.772,
+   "graph_us": 6.682,
+   "bytes": 133632,
+   "gbs": 20.0,
+   "items_per_s": 4904097158.240674,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 8
+   },
+   "impl": "torch",
+   "kernels": 39,
+   "eager_us": 448.233,
+   "graph_us": 72.395,
+   "bytes": 1069056,
+   "gbs": 14.77,
+   "items_per_s": 3621013511.3783917,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 64.838,
+   "graph_us": 19.94,
+   "bytes": 1069056,
+   "gbs": 53.61,
+   "items_per_s": 13146323462.687046,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 8
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 20.027,
+   "graph_us": 17.22,
+   "bytes": 1069056,
+   "gbs": 62.08,
+   "items_per_s": 15223087562.232105,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 8
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.583,
+   "graph_us": 7.281,
+   "bytes": 1069056,
+   "gbs": 146.82,
+   "items_per_s": 36001670491.80234,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 32
+   },
+   "impl": "torch",
+   "kernels": 39,
+   "eager_us": 428.221,
+   "graph_us": 89.297,
+   "bytes": 4276224,
+   "gbs": 47.89,
+   "items_per_s": 11742614729.323044,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 61.905,
+   "graph_us": 44.046,
+   "bytes": 4276224,
+   "gbs": 97.09,
+   "items_per_s": 23806342223.45204,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 32
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 20.054,
+   "graph_us": 17.653,
+   "bytes": 4276224,
+   "gbs": 242.24,
+   "items_per_s": 59399444086.292786,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 128,
+    "width": 32768,
+    "batch": 32
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 32.204,
+   "graph_us": 7.294,
+   "bytes": 4276224,
+   "gbs": 586.29,
+   "items_per_s": 143763432585.4614,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 1
+   },
+   "impl": "torch",
+   "kernels": 20,
+   "eager_us": 326.375,
+   "graph_us": 61.723,
+   "bytes": 10368,
+   "gbs": 0.17,
+   "items_per_s": 33180305.90543641,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 48.684,
+   "graph_us": 7.232,
+   "bytes": 10368,
+   "gbs": 1.43,
+   "items_per_s": 283167044.5112974,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 1
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 21.286,
+   "graph_us": 5.468,
+   "bytes": 10368,
+   "gbs": 1.9,
+   "items_per_s": 374531841.09526324,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 1
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 32.139,
+   "graph_us": 2.604,
+   "bytes": 10368,
+   "gbs": 3.98,
+   "items_per_s": 786385682.7280375,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 8
+   },
+   "impl": "torch",
+   "kernels": 21,
+   "eager_us": 325.494,
+   "graph_us": 63.99,
+   "bytes": 82944,
+   "gbs": 1.3,
+   "items_per_s": 256040323.88602424,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 48.59,
+   "graph_us": 7.37,
+   "bytes": 82944,
+   "gbs": 11.25,
+   "items_per_s": 2223090612.3687534,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 8
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 25.141,
+   "graph_us": 5.662,
+   "bytes": 82944,
+   "gbs": 14.65,
+   "items_per_s": 2893472667.7909555,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 8
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 32.088,
+   "graph_us": 2.718,
+   "bytes": 82944,
+   "gbs": 30.52,
+   "items_per_s": 6027784353.407863,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 32
+   },
+   "impl": "torch",
+   "kernels": 21,
+   "eager_us": 325.551,
+   "graph_us": 74.363,
+   "bytes": 331776,
+   "gbs": 4.46,
+   "items_per_s": 881294223.9713726,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 49.2,
+   "graph_us": 7.301,
+   "bytes": 331776,
+   "gbs": 45.44,
+   "items_per_s": 8975763391.223879,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 32
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 20.006,
+   "graph_us": 5.603,
+   "bytes": 331776,
+   "gbs": 59.21,
+   "items_per_s": 11695839769.179007,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 2048,
+    "batch": 32
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 33.403,
+   "graph_us": 2.758,
+   "bytes": 331776,
+   "gbs": 120.31,
+   "items_per_s": 23765593701.82763,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 1
+   },
+   "impl": "torch",
+   "kernels": 20,
+   "eager_us": 321.66,
+   "graph_us": 80.42,
+   "bytes": 35328,
+   "gbs": 0.44,
+   "items_per_s": 101865209.97911926,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 62.389,
+   "graph_us": 14.605,
+   "bytes": 35328,
+   "gbs": 2.42,
+   "items_per_s": 560886906.2027856,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 1
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 20.151,
+   "graph_us": 6.968,
+   "bytes": 35328,
+   "gbs": 5.07,
+   "items_per_s": 1175606169.892295,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 1
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 32.488,
+   "graph_us": 3.613,
+   "bytes": 35328,
+   "gbs": 9.78,
+   "items_per_s": 2267091685.9008307,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 8
+   },
+   "impl": "torch",
+   "kernels": 21,
+   "eager_us": 334.978,
+   "graph_us": 91.347,
+   "bytes": 282624,
+   "gbs": 3.09,
+   "items_per_s": 717443550.5958679,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 61.28,
+   "graph_us": 14.685,
+   "bytes": 282624,
+   "gbs": 19.25,
+   "items_per_s": 4462797417.344143,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 8
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 19.712,
+   "graph_us": 8.031,
+   "bytes": 282624,
+   "gbs": 35.19,
+   "items_per_s": 8160338057.640397,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 8
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.853,
+   "graph_us": 4.458,
+   "bytes": 282624,
+   "gbs": 63.39,
+   "items_per_s": 14699443710.161854,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 32
+   },
+   "impl": "torch",
+   "kernels": 21,
+   "eager_us": 324.751,
+   "graph_us": 87.109,
+   "bytes": 1130496,
+   "gbs": 12.98,
+   "items_per_s": 3009374994.255015,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 48.43,
+   "graph_us": 19.098,
+   "bytes": 1130496,
+   "gbs": 59.19,
+   "items_per_s": 13726081467.095984,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 32
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 20.147,
+   "graph_us": 8.637,
+   "bytes": 1130496,
+   "gbs": 130.89,
+   "items_per_s": 30350295926.77527,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 8192,
+    "batch": 32
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 32.539,
+   "graph_us": 4.332,
+   "bytes": 1130496,
+   "gbs": 260.95,
+   "items_per_s": 60511153012.19697,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 1
+   },
+   "impl": "torch",
+   "kernels": 38,
+   "eager_us": 432.712,
+   "graph_us": 72.96,
+   "bytes": 135168,
+   "gbs": 1.85,
+   "items_per_s": 449123804.7820677,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 77.458,
+   "graph_us": 29.27,
+   "bytes": 135168,
+   "gbs": 4.62,
+   "items_per_s": 1119511111.6396644,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 1
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 21.305,
+   "graph_us": 15.571,
+   "bytes": 135168,
+   "gbs": 8.68,
+   "items_per_s": 2104397909.2745566,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 1
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 42.529,
+   "graph_us": 7.056,
+   "bytes": 135168,
+   "gbs": 19.16,
+   "items_per_s": 4643780515.908212,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 8
+   },
+   "impl": "torch",
+   "kernels": 39,
+   "eager_us": 450.856,
+   "graph_us": 79.328,
+   "bytes": 1081344,
+   "gbs": 13.63,
+   "items_per_s": 3304564921.2136335,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 60.072,
+   "graph_us": 26.117,
+   "bytes": 1081344,
+   "gbs": 41.4,
+   "items_per_s": 10037186288.992504,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 8
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 19.975,
+   "graph_us": 17.5,
+   "bytes": 1081344,
+   "gbs": 61.79,
+   "items_per_s": 14979245929.656052,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 8
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.925,
+   "graph_us": 8.011,
+   "bytes": 1081344,
+   "gbs": 134.99,
+   "items_per_s": 32724149579.955235,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 32
+   },
+   "impl": "torch",
+   "kernels": 39,
+   "eager_us": 434.012,
+   "graph_us": 102.34,
+   "bytes": 4325376,
+   "gbs": 42.26,
+   "items_per_s": 10245971803.383791,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 63.574,
+   "graph_us": 51.667,
+   "bytes": 4325376,
+   "gbs": 83.72,
+   "items_per_s": 20294872009.394424,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 32
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 21.736,
+   "graph_us": 17.859,
+   "bytes": 4325376,
+   "gbs": 242.19,
+   "items_per_s": 58713491419.37029,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 32768,
+    "batch": 32
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 32.29,
+   "graph_us": 8.289,
+   "bytes": 4325376,
+   "gbs": 521.82,
+   "items_per_s": 126502723816.85574,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 1
+   },
+   "impl": "torch",
+   "kernels": 38,
+   "eager_us": 430.925,
+   "graph_us": 80.139,
+   "bytes": 534528,
+   "gbs": 6.67,
+   "items_per_s": 1635554170.433087,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 65.32,
+   "graph_us": 40.475,
+   "bytes": 534528,
+   "gbs": 13.21,
+   "items_per_s": 3238354088.158641,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 1
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 124.887,
+   "graph_us": 115.301,
+   "bytes": 534528,
+   "gbs": 4.64,
+   "items_per_s": 1136776808.5178185,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 1
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 34.847,
+   "graph_us": 14.06,
+   "bytes": 534528,
+   "gbs": 38.02,
+   "items_per_s": 9322332739.033487,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 8
+   },
+   "impl": "torch",
+   "kernels": 39,
+   "eager_us": 450.482,
+   "graph_us": 105.01,
+   "bytes": 4276224,
+   "gbs": 40.72,
+   "items_per_s": 9985448624.12508,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 61.994,
+   "graph_us": 59.068,
+   "bytes": 4276224,
+   "gbs": 72.4,
+   "items_per_s": 17752158556.114914,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 8
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 151.998,
+   "graph_us": 152.036,
+   "bytes": 4276224,
+   "gbs": 28.13,
+   "items_per_s": 6896871242.0509615,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 8
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.903,
+   "graph_us": 17.723,
+   "bytes": 4276224,
+   "gbs": 241.28,
+   "items_per_s": 59163499266.10056,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 32
+   },
+   "impl": "torch",
+   "kernels": 39,
+   "eager_us": 436.218,
+   "graph_us": 191.984,
+   "bytes": 17104896,
+   "gbs": 89.1,
+   "items_per_s": 21847116464.9812,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 157.4,
+   "graph_us": 156.104,
+   "bytes": 17104896,
+   "gbs": 109.57,
+   "items_per_s": 26868735039.099155,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 32
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 153.046,
+   "graph_us": 152.664,
+   "bytes": 17104896,
+   "gbs": 112.04,
+   "items_per_s": 27474000463.292458,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 131072,
+    "batch": 32
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.697,
+   "graph_us": 17.793,
+   "bytes": 17104896,
+   "gbs": 961.31,
+   "items_per_s": 235724050136.60312,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 1,
+    "end": 8192
+   },
+   "impl": "torch",
+   "kernels": 38,
+   "eager_us": 415.527,
+   "graph_us": 88.252,
+   "bytes": 35328,
+   "gbs": 0.4,
+   "items_per_s": 92824759.91271164,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 1,
+    "end": 8192
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 62.002,
+   "graph_us": 45.822,
+   "bytes": 35328,
+   "gbs": 0.77,
+   "items_per_s": 178777820.39248168,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 1,
+    "end": 8192
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 21.22,
+   "graph_us": 7.509,
+   "bytes": 35328,
+   "gbs": 4.7,
+   "items_per_s": 1091009781.3137434,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 1,
+    "end": 8192
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 34.998,
+   "graph_us": 3.585,
+   "bytes": 35328,
+   "gbs": 9.85,
+   "items_per_s": 2284796337.9143763,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 8,
+    "end": 8192
+   },
+   "impl": "torch",
+   "kernels": 39,
+   "eager_us": 430.37,
+   "graph_us": 128.793,
+   "bytes": 282624,
+   "gbs": 2.19,
+   "items_per_s": 508846433.2125826,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 8,
+    "end": 8192
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 61.733,
+   "graph_us": 53.642,
+   "bytes": 282624,
+   "gbs": 5.27,
+   "items_per_s": 1221720093.2262022,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 8,
+    "end": 8192
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 19.64,
+   "graph_us": 7.966,
+   "bytes": 282624,
+   "gbs": 35.48,
+   "items_per_s": 8226716694.671125,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 8,
+    "end": 8192
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.521,
+   "graph_us": 4.364,
+   "bytes": 282624,
+   "gbs": 64.76,
+   "items_per_s": 15017415343.388453,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 32,
+    "end": 8192
+   },
+   "impl": "torch",
+   "kernels": 39,
+   "eager_us": 446.142,
+   "graph_us": 389.976,
+   "bytes": 1130496,
+   "gbs": 2.9,
+   "items_per_s": 672205196.4635398,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 32,
+    "end": 8192
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 125.694,
+   "graph_us": 125.201,
+   "bytes": 1130496,
+   "gbs": 9.03,
+   "items_per_s": 2093783180.3062837,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 32,
+    "end": 8192
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 19.082,
+   "graph_us": 8.75,
+   "bytes": 1130496,
+   "gbs": 129.2,
+   "items_per_s": 29959040818.822746,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 32,
+    "end": 8192
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 30.756,
+   "graph_us": 4.281,
+   "bytes": 1130496,
+   "gbs": 264.09,
+   "items_per_s": 61237153002.41625,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 1,
+    "end": 65536
+   },
+   "impl": "torch",
+   "kernels": 38,
+   "eager_us": 422.929,
+   "graph_us": 89.171,
+   "bytes": 268288,
+   "gbs": 3.01,
+   "items_per_s": 734945813.7608315,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 1,
+    "end": 65536
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 61.68,
+   "graph_us": 60.506,
+   "bytes": 268288,
+   "gbs": 4.43,
+   "items_per_s": 1083133693.177506,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 1,
+    "end": 65536
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 23.063,
+   "graph_us": 22.71,
+   "bytes": 268288,
+   "gbs": 11.81,
+   "items_per_s": 2885746708.330862,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 1,
+    "end": 65536
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 31.629,
+   "graph_us": 10.107,
+   "bytes": 268288,
+   "gbs": 26.55,
+   "items_per_s": 6484398670.980668,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 8,
+    "end": 65536
+   },
+   "impl": "torch",
+   "kernels": 39,
+   "eager_us": 425.504,
+   "graph_us": 129.696,
+   "bytes": 2146304,
+   "gbs": 16.55,
+   "items_per_s": 4042422627.0329366,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 8,
+    "end": 65536
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 88.178,
+   "graph_us": 87.265,
+   "bytes": 2146304,
+   "gbs": 24.6,
+   "items_per_s": 6007990393.961538,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 8,
+    "end": 65536
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 76.407,
+   "graph_us": 76.186,
+   "bytes": 2146304,
+   "gbs": 28.17,
+   "items_per_s": 6881691718.968327,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 8,
+    "end": 65536
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 32.058,
+   "graph_us": 11.406,
+   "bytes": 2146304,
+   "gbs": 188.17,
+   "items_per_s": 45965662310.88617,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 32,
+    "end": 65536
+   },
+   "impl": "torch",
+   "kernels": 39,
+   "eager_us": 430.028,
+   "graph_us": 400.541,
+   "bytes": 8585216,
+   "gbs": 21.43,
+   "items_per_s": 5235795087.080899,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 32,
+    "end": 65536
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 188.701,
+   "graph_us": 188.086,
+   "bytes": 8585216,
+   "gbs": 45.65,
+   "items_per_s": 11149977196.038054,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 32,
+    "end": 65536
+   },
+   "impl": "sglang_v1",
+   "kernels": 1,
+   "eager_us": 79.119,
+   "graph_us": 78.789,
+   "bytes": 8585216,
+   "gbs": 108.96,
+   "items_per_s": 26617332391.129272,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "fused_topk_remap",
+   "shape": {
+    "k": 512,
+    "width": 262144,
+    "batch": 32,
+    "end": 65536
+   },
+   "impl": "sglang_v2",
+   "kernels": 1,
+   "eager_us": 32.108,
+   "graph_us": 11.375,
+   "bytes": 8585216,
+   "gbs": 754.72,
+   "items_per_s": 184359168401.55835,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "bw"
+  }
+ ]
+}
