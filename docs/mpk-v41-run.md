@@ -15,7 +15,9 @@ to read it to run them. The DeepInfer node steps that stand alone (S0, S3) are i
 | `ref`, `compare` | not reached | the command stops at the first failing step |
 
 Recording that outcome is the point of the session. A reduced checkpoint passes the memory check and stops at the
-next refusal: 7 op kinds have no SM90 task (§7 G3). Run the comparison for the reached rows by hand (§6).
+next refusal: the op kinds `superinfer/mpk/builders/wire.py` has no registration function for (6 on the full plan,
+4 on the 2-layer G3 checkpoint; §7 G3). Run the comparison for the reached rows by hand (§6). The "First smoke"
+section below is the only device run that gets past that refusal today.
 
 ## 1. Before renting (any machine, no GPU, ≈ 1 min)
 
@@ -63,6 +65,45 @@ cd $W
 $PY -c "from superinfer.mpk.runtime import RUNTIME_ROOT; print(RUNTIME_ROOT)"   # a path under superinfer/mpk/runtime/
 git status --porcelain    # must still print nothing (the copied runtime files are gitignored); else stop
 ```
+
+## First smoke (GPU 0, one H200, before the 510 GB download)
+
+The cheapest device test of the wiring. It needs §2's native Mirage core, not the checkpoint. The brief estimates
+about two minutes of GPU time. **No time has been measured**: the nvcc build of the megakernel is the unknown term.
+
+```sh
+$PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn4 --layers 4 --experts 8 --seed 0     # 6.21 GB plan
+CUDA_VISIBLE_DEVICES=0 $PY -m superinfer.mpk.builders.wire --smoke $OUT/syn4 --tokens 8 2>&1 | tee $OUT/smoke.txt
+```
+
+The command does two things, one request each, and prints `SMOKE ...` lines:
+
+1. **The full 4-layer plan (85 ops) is bound and refused.** Read the line `SMOKE full plan refused: Mirage runtime:
+   6 plan op kinds have no SM90 task (attend_merge, attend_split, attn_inverse_rope, index_logits, index_topk,
+   router_topk)`. That is all this plan can show: 65 of its 85 ops have a registration function and 20 do not
+   (`wire.UNWIRED_GLUE`). Wiring cannot get past the refusal until those kinds have SM90 tasks. A run of the
+   4-layer plan proves the refusal and the memory check, nothing about the kernels.
+2. **The head-only subplan of the same checkpoint is wired, compiled, launched and checked.** `wire.head_only`
+   keeps embedding → final_norm → lm_head → argmax_partial → argmax_reduce. These are 5 ops with 4 of the 12
+   registration functions. The weights go through the real path: `bind_runtime(device="mirage")`, the
+   serving streamer, `fuse_weights`, `wire_plan`, `PersistentKernel.compile`. The synthetic writer stores zeros
+   for tensors over 1 MB, so the smoke reseeds `embed.weight`, `head.weight` and `norm.weight` on the device
+   (seed 0) before wiring. It then generates 8 tokens from prompt `[0]`. It compares them with an fp32 torch
+   reference of the same graph. A second request with prompt `[1]` cannot be served from the first launch, so it
+   exercises the re-init and relaunch path.
+
+| Pass | Abort / what it means |
+|---|---|
+| `SMOKE PASS`: device ids equal the reference ids for both prompts; `SMOKE launches 2` | — |
+| ids differ only where the printed top-2 margin is below bf16 resolution (≈ 1e-2 of the logit scale) | a bf16 near-tie, not a wiring bug: record it, the wiring is proven |
+| ids differ with a large margin | a registrar's grid, partition or weight layout is wrong: keep `smoke.txt` and the generated `test_rank0.cu` under `/tmp/mpk-v41-*` |
+| a Python error naming `argmax_partial_sm100` or a task type at compile | the native task_register.cc does not emit that sm100 task in an SM90 build (unverified on this tree) |
+| the second prompt hangs or differs while the first passes | `WiredKernel._reinit` (the re-run of compile's `init_func`) is wrong; the first request alone still proves the wiring |
+
+What a pass proves: the table → `PersistentKernel` path. That covers buffer naming, weight upload and fusion, the
+offline meta tensors, compile, launch and token readback, for the embedding, rmsnorm_hopper, linear_swapAB_hopper
+and argmax registrars. It proves nothing about the other 8 registrars (linear-with-residual, silu, the MoE trio,
+moe_mul_sum_add, paged attention, the wv_group split). They run only once the 6 unwired kinds exist.
 
 ## 3. The one command (cap ≈ 35 min)
 
@@ -159,7 +200,8 @@ from superinfer.mpk.builders.bind import bind_runtime as r; p = b(json.load(open
 r(p, device='auto', max_batch_size=1, max_model_len=4096)" 2>&1 | tail -n1 | tee $OUT/bind-auto.txt
 # G2: the device run of the bind tests.
 CUDA_VISIBLE_DEVICES=0 SUPERINFER_RUN_GPU=1 $PY -m pytest -q tests/mpk/test_bind.py 2>&1 | tail -n1 | tee $OUT/bind-tests.txt
-# G3: a reduced plan passes the memory check. Expect the refusal naming the 7 op kinds without an SM90 task.
+# G3: a reduced plan passes the memory check. Expect the refusal naming the 4 op kinds without an SM90 task
+# (attend_merge, attend_split, attn_inverse_rope, router_topk; layers 2+ add index_logits, index_topk).
 $PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn --layers 2 --experts 8 --seed 0
 CUDA_VISIBLE_DEVICES=0 SUPERINFER_MPK_RUNTIME=mirage $PY -m superinfer.server --engine mpk --model $OUT/syn \
   --max-model-len 512 --port 30002 2>&1 | tail -n1 | tee $OUT/bind-reduced.txt
@@ -188,7 +230,7 @@ Copy the archive off the node. Then follow `docs/boot-plan.md` Rollback for the 
 |---|---|---|
 | no client for an external reference server | the `ref` row is always pending | needs a lab backend that does not require `/server_info` |
 | the full checkpoint does not fit one H200 | `mpk` fails at the memory refusal (§0) | needs an EP split or a reduced checkpoint |
-| 7 op kinds have no SM90 task | a reduced plan stops at the second refusal (G3) | kernel work |
+| 6 op kinds have no SM90 task (236 of 841 ops; `wire.UNWIRED_GLUE` gives each reason) | a reduced plan stops at the second refusal (G3) | kernel work |
 | per-kernel device time | `kernel` records carry `launches`/`total_us` only when the runtime measures them, else null. DeepInfer's carry the probe's resolved names with null timings | runtime profiler |
 
 ## 10. Interfaces between MPKBIND, MPKWEIGHT and MPKLOGCMP (lead-owned)

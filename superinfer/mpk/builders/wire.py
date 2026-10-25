@@ -489,24 +489,30 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
         top = torch.topk(logits, 2).values
         return int(logits.argmax()), float(top[0] - top[1])
 
-    def run() -> list[int]:
-        out = [int(runtime.prefill(0, prompt).argmax())]
+    def run(ids: list[int]) -> list[int]:
+        out = [int(runtime.prefill(0, ids).argmax())]
         while len(out) < tokens:
-            out.append(int(runtime.decode([0], [out[-1]], [len(prompt) + len(out) - 1])[0].argmax()))
+            out.append(int(runtime.decode([0], [out[-1]], [len(ids) + len(out) - 1])[0].argmax()))
         runtime.free(0)
         return out
 
-    got = run()
-    want, margins, last = [], [], prompt[-1]
-    for _ in range(tokens):
-        last, margin = reference(last)
-        want.append(last)
-        margins.append(margin)
-    again = run()
-    print(f"SMOKE device ids:    {got}")
-    print(f"SMOKE reference ids: {want}  (fp32, top-2 logit margins {[round(m, 4) for m in margins]})")
-    print(f"SMOKE second request: {again}  launches {runtime.metrics().get('launches')}")
-    ok = got == want and again == got
+    def expected(ids: list[int]) -> tuple[list[int], list[float]]:
+        want, margins, last = [], [], ids[-1]
+        for _ in range(tokens):
+            last, margin = reference(last)
+            want.append(last)
+            margins.append(round(margin, 4))
+        return want, margins
+
+    # The second prompt differs, so it cannot be served from the first launch: it re-initialises and relaunches.
+    ok = True
+    for ids in (prompt, [*prompt[:-1], (prompt[-1] + 1) % vocab]):
+        got = run(ids)
+        want, margins = expected(ids)
+        print(f"SMOKE prompt {ids}: device {got}")
+        print(f"SMOKE prompt {ids}: reference {want}  (fp32, top-2 logit margins {margins})")
+        ok &= got == want
+    print(f"SMOKE launches {runtime.metrics()['launches']} (expect 2)")
     print(f"SMOKE {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
