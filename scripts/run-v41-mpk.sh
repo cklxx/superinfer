@@ -17,8 +17,8 @@
 # --dry-run: steps deepinfer and ref are `pending device` (their commands are printed, not run). Step mpk runs on
 # FakeRuntime against a synthetic checkpoint generated into its run directory; until MPKWEIGHT
 # (superinfer.mpk.builders.weights) and MPKBIND (superinfer.mpk.builders.bind) are on this branch it reports
-# `FAIL (dependency absent: <module>)`, records a pending run, and the session continues. Exit 0 when the
-# comparison prints.
+# `FAIL (dependency absent: <module>)`, records a pending run, and the session continues (so does `ref` with a
+# --ref-url: no client for external servers exists yet). Exit 0 when the comparison prints.
 #
 # Environment: PY (default .venv/bin/python), RUNS (default lab/runs), DEEPINFER_PORT (30000), MPK_PORT (30001),
 # HEALTH_TIMEOUT_S (420), LAB_TIMEOUT_S (720).
@@ -102,7 +102,8 @@ lab_run() {  # <config> <port> <out>: the lab run; prints its run directory on t
 
 has_module() { "$PY" -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('$1') is None)" 2>/dev/null; }
 
-FAILED=""
+DEP_ABSENT=10  # a step's return code when code it needs is not on this branch: FAIL, row pending, session goes on
+ABSENT=""
 step() {  # step <name> <function>: run it, print the STEP line; stop the session on failure
   local name=$1 fn=$2 t0 rc
   echo "=== $name"
@@ -111,9 +112,10 @@ step() {  # step <name> <function>: run it, print the STEP line; stop the sessio
   stop_server
   if [ $rc = 0 ]; then
     echo "STEP $name exit=0 $(( $(date +%s) - t0 ))s PASS"
+  elif [ $rc = $DEP_ABSENT ]; then
+    echo "STEP $name exit=$rc $(( $(date +%s) - t0 ))s FAIL (dependency absent: $ABSENT); row pending device, continuing"
   else
     echo "STEP $name exit=$rc $(( $(date +%s) - t0 ))s FAIL"
-    FAILED=$name
     echo "FAILED at step $name. Logs kept: $SESSION and $RUNS/*-$TAG"
     exit "$rc"
   fi
@@ -140,7 +142,7 @@ preflight() {
 }
 
 deepinfer_row() {
-  local server=(--engine deepinfer --model "$MODEL" --ep 8 --max-model-len 4096 --max-num-seqs 4 --draft-tokens 0
+  local server=(--engine deepinfer --model "${MODEL:-<model-dir>}" --ep 8 --max-model-len 4096 --max-num-seqs 4 --draft-tokens 0
                 --port "$DEEPINFER_PORT" --log-format json)
   if [ $DRY = 1 ]; then
     echo "pending device: would run, on 8 GPUs:"
@@ -169,11 +171,11 @@ mpk_row() {
       has_module "$mod" || missing="${missing:+$missing, }$mod"
     done
     if [ -n "$missing" ]; then
-      echo "FAIL (dependency absent: $missing): the fake-runtime MPK server cannot start on this branch"
+      echo "the fake-runtime MPK server cannot start on this branch; recording a pending run"
       "$PY" -m superinfer.logs.run_log collect "$MPK_DIR" "${collect[@]}" --runtime fake --revision synthetic \
         --config lab/configs/s3_mpk.yaml --not-run || return 1
-      MPK_ROW=$MPK_DIR
-      return 0
+      MPK_ROW=$MPK_DIR ABSENT=$missing
+      return $DEP_ABSENT
     fi
     mkdir -p "$MPK_DIR"
     model=$MPK_DIR/checkpoint
@@ -206,9 +208,9 @@ ref_row() {
   if [ -z "$REF_URL" ]; then echo "no --ref-url: ref row pending device"; return 0; fi
   # Both clients in this repo (lab ServeBackend, superinfer.bench serve) read /server_info and lab requires its
   # engine to equal the config's; a vLLM/SGLang server has neither. Recorded, not faked.
-  echo "FAIL (dependency absent: a ref client for $REF_URL; lab/backends.py ServeBackend needs /server_info engine == config engine)"
   echo "ref row pending device; $REF_DIR not written"
-  return 0
+  ABSENT="a ref client for $REF_URL (lab/backends.py ServeBackend needs /server_info engine == config engine)"
+  return $DEP_ABSENT
 }
 
 compare() {
