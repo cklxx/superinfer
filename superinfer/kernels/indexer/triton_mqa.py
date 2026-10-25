@@ -8,9 +8,7 @@ candidate columns, in superinfer/kernels/upstream/vllm/vllm/v1/attention/ops/roc
 Imports without torch or Triton; `triton_candidate_mqa_logits` is defined only when Triton imports.
 """
 
-from superinfer.kernels.upstream.vllm.vllm.v1.attention.ops.rocm_aiter_mla_sparse import STRIDE_ALIGN, triton
+from superinfer.kernels.upstream.vllm.vllm.v1.attention.ops.rocm_aiter_mla_sparse import STRIDE_ALIGN, triton  # noqa: F401
 
 if triton is not None:
-    from superinfer.kernels.upstream.vllm.vllm.v1.attention.ops.rocm_aiter_mla_sparse import triton_candidate_mqa_logits
-
-__all__ = ["STRIDE_ALIGN", "triton", "triton_candidate_mqa_logits"] if triton is not None else ["STRIDE_ALIGN", "triton"]
+    from superinfer.kernels.upstream.vllm.vllm.v1.attention.ops.rocm_aiter_mla_sparse import triton_candidate_mqa_logits  # noqa: F401

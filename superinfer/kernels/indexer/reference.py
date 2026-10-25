@@ -9,16 +9,24 @@ dequantized to fp32 before the products, so the only freedom left is reduction o
 
 `engine_candidate_mqa_logits` returns the engine's own `torch_candidate_mqa_logits`, executed from
 the source of `index_attn.py` without importing that module (it imports deep_gemm and deep_select),
-so tests and microbenches can also compare against exactly what the SM90 fallback runs.
+so tests and microbenches can also compare against exactly what the SM90 fallback runs;
+`engine_function` loads the other candidate helpers of that file the same way.
 """
 
 from __future__ import annotations
 
 import ast
+import functools
 from pathlib import Path
 
 INDEX_ATTN = Path(__file__).resolve().parents[3] / "deepinfer/model_executor/models/v4_modules/index_attn.py"
-_ENGINE_NAMES = ("candidate_token_indices", "torch_candidate_mqa_logits", "_torch_candidate_mqa_chunk")
+_ENGINE_NAMES = (
+    "_align_mqa_weights",
+    "candidate_token_indices",
+    "torch_candidate_mqa_logits",
+    "_torch_candidate_mqa_chunk",
+    "gather_candidate_logits",
+)
 
 
 def reference_candidate_mqa_logits(q, kv, weights, blocks, block_size, starts, ends, *, block_table=None):
@@ -73,6 +81,11 @@ def numpy_candidate_mqa_logits(q, keys, sf, weights, blocks, block_size, starts,
 
 
 def engine_candidate_mqa_logits():
+    return engine_function("torch_candidate_mqa_logits")
+
+
+@functools.cache
+def _engine_namespace() -> dict:
     import torch
 
     tree = ast.parse(INDEX_ATTN.read_text())
@@ -81,4 +94,10 @@ def engine_candidate_mqa_logits():
     module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), *nodes], type_ignores=[])
     namespace = {"torch": torch, "__name__": "index_attn_reference"}
     exec(compile(ast.fix_missing_locations(module), str(INDEX_ATTN), "exec"), namespace)
-    return namespace["torch_candidate_mqa_logits"]
+    return namespace
+
+
+def engine_function(name: str):
+    """One of `_ENGINE_NAMES` from index_attn.py, executed without importing that module."""
+    assert name in _ENGINE_NAMES, name
+    return _engine_namespace()[name]
