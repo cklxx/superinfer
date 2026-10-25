@@ -187,9 +187,10 @@ class MPKEngine:
         self._running: dict[str, RequestState] = {}
         self._lifecycle = asyncio.Lock()
         self._stopped = False
-        # Rows waiting for the next batch, the batch on the device, and the task running it.
+        # Rows waiting for the next batch, the batch on the device, its step, and the loop running batches.
         self._ready: list[tuple[RequestState, asyncio.Future]] = []
         self._inflight: list[RequestState] = []
+        self._step: asyncio.Task | None = None
         self._batcher: asyncio.Task | None = None
 
     @property
@@ -286,20 +287,22 @@ class MPKEngine:
                 if not ready:
                     return
                 self._inflight = [state for state, _ in ready]
+                self._step = step = asyncio.create_task(self.execute_step(self._inflight))
                 try:
-                    deltas = await self.execute_step(self._inflight)
-                except asyncio.CancelledError:
-                    for _, future in ready:
-                        future.cancel()
-                    raise
-                except Exception as exc:
-                    for _, future in ready:
-                        if not future.done():
-                            future.set_exception(exc)
-                    continue
+                    await asyncio.wait([step])  # _release may cancel the step, never this loop
                 finally:
                     self._inflight = []
-                for (_, future), delta in zip(ready, deltas):
+                    self._step = None
+                if step.cancelled():
+                    for _, future in ready:
+                        future.cancel()
+                    continue
+                if (error := step.exception()) is not None:
+                    for _, future in ready:
+                        if not future.done():
+                            future.set_exception(error)
+                    continue
+                for (_, future), delta in zip(ready, step.result()):
                     if not future.done():
                         future.set_result(delta)
         finally:
@@ -328,11 +331,11 @@ class MPKEngine:
                     await asyncio.gather(state.pending, return_exceptions=True)
                 # Never free a row the device is still computing. A batch whose rows are
                 # all being released is cancelled; otherwise it finishes first.
-                batcher = self._batcher
-                if batcher is not None and state in self._inflight:
+                step = self._step
+                if step is not None and state in self._inflight:
                     if all(row.cleanup is not None for row in self._inflight):
-                        batcher.cancel()
-                    await asyncio.wait([batcher])
+                        step.cancel()
+                    await asyncio.wait([step])
                 if backend is not None:
                     await backend.release(state.request.request_id)
 
