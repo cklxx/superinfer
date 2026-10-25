@@ -1,0 +1,166 @@
+{
+ "op": "situ_and_mul",
+ "device": {
+  "device": "cuda",
+  "torch": "2.10.0+cu128",
+  "triton": "3.6.0",
+  "host_cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+  "name": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "capability": "sm89",
+  "cuda_runtime": "12.8",
+  "driver": "615.71.09"
+ },
+ "floors": {
+  "launch_eager_us": 4.460591793060303,
+  "launch_graph_us": 0.7372800260782242,
+  "copy_peak_gbs": 614.532053284242
+ },
+ "iters": 200,
+ "rounds": 7,
+ "rows": [
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2304,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 89.748,
+   "graph_us": 9.118,
+   "bytes": 13824,
+   "gbs": 1.52,
+   "items_per_s": null,
+   "max_err": 0.00527890353265072,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2304,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 19.37,
+   "graph_us": 1.136,
+   "bytes": 13824,
+   "gbs": 12.17,
+   "items_per_s": null,
+   "max_err": 0.0030010894079770265,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2304,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 92.526,
+   "graph_us": 11.091,
+   "bytes": 442368,
+   "gbs": 39.89,
+   "items_per_s": null,
+   "max_err": 0.007289234325109152,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2304,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 18.854,
+   "graph_us": 1.359,
+   "bytes": 442368,
+   "gbs": 325.5,
+   "items_per_s": null,
+   "max_err": 0.002281029547008301,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2048,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 90.039,
+   "graph_us": 8.542,
+   "bytes": 12288,
+   "gbs": 1.44,
+   "items_per_s": null,
+   "max_err": 0.009736793351935995,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2048,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 18.394,
+   "graph_us": 1.138,
+   "bytes": 12288,
+   "gbs": 10.8,
+   "items_per_s": null,
+   "max_err": 0.002062322932742548,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2048,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 91.348,
+   "graph_us": 10.943,
+   "bytes": 393216,
+   "gbs": 35.93,
+   "items_per_s": null,
+   "max_err": 0.007669243823537529,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2048,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 19.029,
+   "graph_us": 1.235,
+   "bytes": 393216,
+   "gbs": 318.51,
+   "items_per_s": null,
+   "max_err": 0.002393500892005521,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "bw"
+  }
+ ]
+}
