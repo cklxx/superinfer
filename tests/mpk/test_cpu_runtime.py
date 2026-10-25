@@ -37,6 +37,7 @@ def greedy(model, prompt, n):
     return ids, runtime.metrics()
 
 
+@pytest.mark.portable
 def test_cpu_ids_follow_the_prompt_and_repeat_across_runs(model):
     long_prompt = list(range(3, 40))  # longer than the 16-row sliding window, so the window really slides
     first, metrics = greedy(model, [5, 6, 7], 6)
@@ -46,6 +47,7 @@ def test_cpu_ids_follow_the_prompt_and_repeat_across_runs(model):
     assert (metrics["runtime"], metrics["device"], metrics["steps"]) == ("cpu", "cpu", 6)
 
 
+@pytest.mark.portable
 def test_a_plan_op_without_cpu_maths_is_refused_by_name():
     # release widths, 3 layers: layer 2 is a compressed layer whose index_logits reads index keys no op produces
     plan = build_v41_graph(weights.synthetic_config(3, 8), seq_len=MAX_LEN - 1, max_new=1, device="cuda")
@@ -55,6 +57,7 @@ def test_a_plan_op_without_cpu_maths_is_refused_by_name():
     assert "\n" not in message and "op index_logits#" in message and "(layer 2)" in message, message
 
 
+@pytest.mark.portable
 def test_engine_refuses_in_one_line_when_no_runtime_can_run(model, monkeypatch):
     monkeypatch.setitem(sys.modules, "torch", None)  # `import torch` raises: neither adapter can run
     engine = MPKEngine(MPKEngineConfig(str(model), "v41", "deepseek_v4_1", MAX_LEN))

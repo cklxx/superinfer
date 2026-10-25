@@ -101,6 +101,7 @@ class Greedy:
         return out
 
 
+@pytest.mark.portable
 def test_mpk_v41_checkpoint_and_http_boundary(tmp_path, monkeypatch):
     built, config, greedy = runtime(tmp_path, monkeypatch)
     assert isinstance(built.engine, MPKEngine)
@@ -157,6 +158,7 @@ def test_mpk_v41_checkpoint_and_http_boundary(tmp_path, monkeypatch):
             raise
 
 
+@pytest.mark.portable
 def test_mpk_v41_batch_and_stopping_boundaries(tmp_path, monkeypatch):
     built, config, greedy = runtime(tmp_path, monkeypatch, "--mpk-max-batch-size", "2")
     eos = config["eos_token_id"]

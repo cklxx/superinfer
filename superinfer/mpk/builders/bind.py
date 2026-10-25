@@ -242,17 +242,18 @@ def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, 
     if device not in ("auto", "cpu", "mirage"):
         raise ValueError(f"bind_runtime: device={device!r}; expected auto, cpu, mirage, cuda[:N] or an index")
     kw = {"max_batch_size": max_batch_size, "max_model_len": max_model_len, "weights": weights}
-    try:
-        import torch
-    except ImportError:
-        raise RuntimeError("bind_runtime: no MPK runtime can run here: torch is not installed (the CPU adapter "
-                           "needs torch; the Mirage adapter needs torch and a CUDA device)") from None
+    from superinfer.mpk.adapters.cpu import BINDER as cpu
+
+    why = cpu.unavailable()
+    if why is not None:
+        raise RuntimeError(f"bind_runtime: no MPK runtime can run here: {why} (the CPU adapter needs torch; the "
+                           "Mirage adapter needs torch and a CUDA device)")
     if device == "auto":
+        import torch
+
         device = "mirage" if torch.cuda.is_available() else "cpu"
     if device == "cpu":
-        from superinfer.mpk.adapters.cpu import CPURuntime
-
-        return CPURuntime(plan, config=config, **kw)
+        return cpu.bind(plan, index=index, config=config, **kw)
     why = _mirage_unavailable(Path(runtime_root))
     if why is not None:
         raise RuntimeError(f"bind_runtime: Mirage runtime unavailable: {why} ({RUNTIME_ENV}=cpu runs the plan on the "
