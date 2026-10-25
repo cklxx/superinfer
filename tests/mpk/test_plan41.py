@@ -56,6 +56,7 @@ def test_hc_mult_stays_unmodelled_with_the_missing_glue_kind_named(plan: GraphPl
     why = plan.unmodeled["hc_mult"]
     assert "glue kind hc_mix, no SM90 task" in why and "hc.py:272" in why and "hc_sinkhorn_iters Sinkhorn" in why
     assert f"({(2 + T['hc_mult']) * T['hc_mult']} at hc_mult {T['hc_mult']})" in why
+    assert "fit moe_mul_sum_add_sm100" in why and "would read weights with no producer" in why
     assert not [op for op in plan.ops if op.name.startswith(("hc_", "mhc"))]
     # the residual stays one hidden_size stream: every o_proj writes x of hidden_size, not hc_mult copies
     assert {op.outputs["x"] for op in plan.ops if op.name == "o_proj"} == {(1, T["hidden_size"])}
@@ -69,6 +70,7 @@ def test_engram_stays_unmodelled_with_embed_layer_refused_by_name(plan: GraphPla
     assert table > H200_HBM_BYTES
     assert "embed_layer is refused" in why and "glue kind engram_gate" in why and "engram.py:221" in why
     assert f"{table / 1e9:.2f} GB" in why
+    assert "the hash has no producer" in why
     # the Engram layers plan exactly the ops a non-Engram layer of the same source kind plans
     names = {i: [op.name for op in plan.ops if op.layer == i] for i in range(T["num_hidden_layers"])}
     for layer in T["engram_layer_ids"]:
@@ -89,6 +91,8 @@ def consumers() -> list[int]:
 def test_candidate_restriction_is_exact_up_to_its_block_count_and_refused_past_it(plan: GraphPlan) -> None:
     source, blocks, size = T["candidate_source_layer_id"], T["candidate_topk_blocks"], T["candidate_block_size"]
     assert consumers() and "candidate_topk_blocks" in plan.unmodeled
+    assert "fits argmax_partial_sm100" in plan.unmodeled["candidate_topk_blocks"]
+    assert not [op for op in plan.ops if op.name.startswith("candidate")]  # no consumer-less block ops
     # in the coverage plan every consumer's indexer notes that the source's blocks cover all its valid blocks
     for op in plan.ops:
         if op.name == "index_logits":

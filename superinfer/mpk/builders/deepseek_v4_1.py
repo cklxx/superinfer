@@ -281,13 +281,22 @@ _UNMODELED = {
                "Stops at glue kind hc_mix, no SM90 task: per sub-layer an fp32 (2+hc_mult)*hc_mult x hc_mult*hidden "
                "prenorm GEMM, sigmoid pre/post mixes, hc_sinkhorn_iters Sinkhorn over hc_mult x hc_mult, then post "
                "and pre apply (deepinfer/model_executor/models/v4_modules/hc.py:272, :331, :360; head hc.py:389); "
-               "linear_swapAB_hopper is BF16 and cannot take (2+hc_mult)*hc_mult output columns (24 at hc_mult 4)",
+               "linear_swapAB_hopper is BF16 and cannot take (2+hc_mult)*hc_mult output columns (24 at hc_mult 4). "
+               "The applies fit moe_mul_sum_add_sm100 (pre: NUM_TOPK=hc_mult over [batch, hc_mult, hidden]; post: "
+               "hc_mult tasks of NUM_TOPK=hc_mult+1 over [x | trunk]), but its fp32 [batch, k] weights are not "
+               "weight constants: pre, post and comb are computed per token from the trunk (sigmoid(mix*scale+base), "
+               "then Sinkhorn; tile_kernels mhc/pre_split_mixes_cuda.py:56-64, mhc/sinkhorn_cuda.py:34-52), no wired "
+               "task computes sigmoid or Sinkhorn, so the applies would read weights with no producer",
     "engram_layer_ids": "Engram n-gram embedding lookups on these layers are not emitted. The n-gram hash can run on "
                         "the host (engram_metadata.py NgramHashMapping), but embed_layer is refused twice: it gathers "
                         "from one device's table, and a layer's table is engram_num_embeddings x engram_head_dim bf16, "
                         "sharded over the engram group and fetched through DeepEP EngramBuffer (engram.py:221); and the "
                         "lookup's one consumer, glue kind engram_gate (tile_kernels engram_gate_fwd, engram.py:150-152), "
-                        "has no SM90 task and gates the hc_mult trunk the plan does not carry (hc_mult above)",
+                        "has no SM90 task and gates the hc_mult trunk the plan does not carry (hc_mult above). The wired "
+                        "embedding task does take an id tensor (upstream task_register.cc:81-85 reads int64 row ids from "
+                        "input_ptrs[0]), so the (engram_max_ngram_size-1)*engram_n_heads hash ids per token fit as its "
+                        "batch, but the hash has no producer: the runtime's one host-fed id tensor is input_tokens "
+                        "(wire.py _META_INPUTS) and no wired task hashes n-grams on the device",
     "compress_ratios": "compressed-KV attention is not emitted; the dense path attends over the full context",
     "sliding_window": "the SWA branch is not emitted; paged_attention_hopper rejects window_size != 0",
     "kv_source_layer_ids": "cross-layer KV sharing is not modelled: every layer owns its KV cache",
@@ -303,7 +312,13 @@ _UNMODELED_SPARSE = {k: why for k, why in _UNMODELED.items()
     "candidate_topk_blocks": "the indexer scores every valid token; candidate-block restriction is not modelled. "
                              "Exact while the source's candidate blocks cover every valid block (index_logits notes "
                              "it); past that build_v41_graph refuses, naming candidate_block_size: the block mask "
-                             "needs candidate_block_max and a top-k over blocks, no SM90 task (index_attn.py:292-314)",
+                             "needs candidate_block_max and a top-k over blocks (index_attn.py:292-314). The block max "
+                             "fits argmax_partial_sm100 with one task per candidate_block_size chunk (it lacks the +inf "
+                             "on the last valid block, candidate_blocks.py:69-72) and the top-k fits v41_index_topk_sm90 "
+                             "(TOPK is a template), but no wired task applies the block list to a later indexer: "
+                             "v41_index_logits_sm90 scores every slot of every page, v41_index_topk_sm90 ranks them all, "
+                             "and v41_kv_gather_sm90 moves FP8 KV records, not logits, so the two ops would have no "
+                             "consumer",
 }
 
 
