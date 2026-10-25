@@ -282,7 +282,11 @@ _UNMODELED = {
                         "from one device's table, and a layer's table is engram_num_embeddings x engram_head_dim bf16, "
                         "sharded over the engram group and fetched through DeepEP EngramBuffer (engram.py:221); and the "
                         "lookup's one consumer, glue kind engram_gate (tile_kernels engram_gate_fwd, engram.py:150-152), "
-                        "has no SM90 task and gates the hc_mult trunk the plan does not carry (hc_mult above)",
+                        "has no SM90 task and gates the hc_mult trunk the plan does not carry (hc_mult above). The wired "
+                        "embedding task does take an id tensor (upstream task_register.cc:81-85 reads int64 row ids from "
+                        "input_ptrs[0]), so the (engram_max_ngram_size-1)*engram_n_heads hash ids per token fit as its "
+                        "batch, but the hash has no producer: the runtime's one host-fed id tensor is input_tokens "
+                        "(wire.py _META_INPUTS) and no wired task hashes n-grams on the device",
     "compress_ratios": "compressed-KV attention is not emitted; the dense path attends over the full context",
     "sliding_window": "the SWA branch is not emitted; paged_attention_hopper rejects window_size != 0",
     "kv_source_layer_ids": "cross-layer KV sharing is not modelled: every layer owns its KV cache",

@@ -70,6 +70,7 @@ def test_engram_stays_unmodelled_with_embed_layer_refused_by_name(plan: GraphPla
     assert table > H200_HBM_BYTES
     assert "embed_layer is refused" in why and "glue kind engram_gate" in why and "engram.py:221" in why
     assert f"{table / 1e9:.2f} GB" in why
+    assert "the hash has no producer" in why
     # the Engram layers plan exactly the ops a non-Engram layer of the same source kind plans
     names = {i: [op.name for op in plan.ops if op.layer == i] for i in range(T["num_hidden_layers"])}
     for layer in T["engram_layer_ids"]:
