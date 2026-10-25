@@ -1,0 +1,13 @@
+Superinfer copy of vLLM's FlashInfer sparse MLA wiring for SM90
+
+Origin: https://github.com/vllm-project/vllm
+Upstream commit: 4e591657157a021cab997f911d67f50c0d18a71e
+License: Apache License, Version 2.0 (Apache-2.0); see LICENSE.
+
+Copied file: vllm/v1/attention/backends/mla/flashinfer_mla_sparse_sm90.py (same relative path).
+
+Adapted: every `vllm` import and the backend, metadata-builder and impl classes are removed; `_SM90State`
+(capture-stable FlashInfer FA3 wrapper over page_size=1 pages) and the `_pack_topk_indices` Triton kernel are
+kept. Plans take exact host lengths, so the upper-bound plan and its `_clamp_work_kv_end` device clamp are
+removed. `plan()` uses FlashInfer 0.7's `MLAPlanMetadata.csr` form with `lse_mode="basee"`, and `run()`
+returns the base-e LSE. Nothing imports vLLM.
