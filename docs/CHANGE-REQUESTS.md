@@ -46,5 +46,17 @@
   - CR-MPKVENDOR-1, `superinfer/models/registry.py` `ModelFamily`: add `QWEN3 = "qwen3"` (HF
     `architectures=["Qwen3ForCausalLM"]`, `model_type="qwen3"`). The only upstream MPK builder that compiles
     for SM90 in `online_pinned` mode is qwen3, but `launch._build_mpk` resolves the family through the
-    registry, so `--engine mpk` cannot reach it. Workaround: construct `MPKEngine(MPKEngineConfig(...,
-    model_family="qwen3", max_model_len<=4096))` directly, as the opt-in SM90 test does.
+    registry, so `--engine mpk` cannot reach it. Workaround: construct `MPKEngine(MPKEngineConfig(...))` directly
+    with the qwen3 family and `max_model_len` at most 4096, as the opt-in SM90 test does.
+
+* **V41LEAD (V4.1-on-MPK lead, branch v41-mpk; docs/reports/v41-mpk.md):** v41-mpk carries the `mpk-vendor` merge
+  (4 commits, 148 files), because the V4.1 builder, the kernel-name test and the serve path read
+  `third_party/mirage_mpk/` and `superinfer/engine/_mirage.py`, which main does not have. Requests for files this lead
+  does not own:
+  - CR-V41LEAD-1, `docs/reports/mpk-vendor.md:35,71,133,149,220`: `scripts/check_vocabulary.py --known
+    docs/reports/fact-lint.md` reports 5 new violations (model-family +1, stub +4) once the file is on the branch, so
+    `scripts/gate.sh` stops at its vocabulary step on v41-mpk. Fix by rewording those lines, or by regenerating the
+    known block in `docs/reports/fact-lint.md` at the platform merge. No rule should change.
+  - CR-V41LEAD-2, `tests/server/kernels/test_mpk.py:697`: the skip reason reads "requires opt-in SM90 GPU, Qwen3
+    checkpoint and built Mirage core". The V4.1 program's rule is that every device skip says "needs a device";
+    proposed text: "needs a device: opt-in SM90 GPU, Qwen3 checkpoint and built Mirage core". Test body unchanged.
