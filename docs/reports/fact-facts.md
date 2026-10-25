@@ -237,3 +237,8 @@ index eae2682..a193edc 100644
 +        line = (ROOT / path).read_text().splitlines()[int(cite.split(":")[1]) - 1]
 +        assert token in line, f"{cite} no longer points at {token!r}: {line!r}"
 ```
+
+On merge into `main` (lead round): kg-attn (`a74d124`) moved the two entry points, so the citations in
+`docs/kernels-selection.md` and `test_attention_one_option_serves_both_entry_points` now read
+`attention_backend.py:385` (`prefill_attn_varlen_sparse`) and `:443` (`decode_mla_mqa_sparse`). The
+ruling stands: both entry points still read the one load-time `kernels["attention"]` (`:409`, `:473`).

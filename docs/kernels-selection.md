@@ -41,7 +41,7 @@ with the evidence section in `docs/kernels-ranking.md` that motivates it.
 ### `attention`: no fact
 
 No `phase` fact: every option serves both entry points, `prefill_attn_varlen_sparse`
-(`attention_backend.py:237`) and `decode_mla_mqa_sparse` (`attention_backend.py:295`), and the
+(`attention_backend.py:385`) and `decode_mla_mqa_sparse` (`attention_backend.py:443`), and the
 option is fixed at load time, by the imports (`attention_backend.py:8`) and the Q-weight permutation
 for the fused option (`attn.py:91`).
 

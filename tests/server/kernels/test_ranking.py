@@ -141,8 +141,8 @@ def test_attention_one_option_serves_both_entry_points():
             with pytest.raises(TypeError, match=r"unexpected facts \['phase'\]"):
                 kernels.select("attention", phase=phase)
     cited = {
-        "attention_backend.py:237": ("deepinfer/model_executor/layers/attention_backend.py", "def prefill_attn_varlen_sparse("),
-        "attention_backend.py:295": ("deepinfer/model_executor/layers/attention_backend.py", "def decode_mla_mqa_sparse("),
+        "attention_backend.py:385": ("deepinfer/model_executor/layers/attention_backend.py", "def prefill_attn_varlen_sparse("),
+        "attention_backend.py:443": ("deepinfer/model_executor/layers/attention_backend.py", "def decode_mla_mqa_sparse("),
         "attention_backend.py:8": ("deepinfer/model_executor/layers/attention_backend.py", 'kernels["attention"]'),
         "attn.py:91": ("deepinfer/model_executor/models/v4_modules/attn.py", 'kernels["attention"] == "fused_norm_rope_attn_rope_cast"'),
     }
