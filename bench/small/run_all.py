@@ -14,7 +14,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-GPU_PYTHON = HERE.parents[1] / ".venv-gpu" / "bin" / "python"
+GPU_VENV = HERE.parents[1] / ".venv-gpu"
+GPU_PYTHON = GPU_VENV / "bin" / "python"
 
 
 def benches() -> list[Path]:
@@ -28,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", nargs="*", default=None, help="bench file stems to run")
     args = parser.parse_args(argv)
     if importlib.util.find_spec("torch") is None:
-        if GPU_PYTHON.exists() and Path(sys.executable).resolve() != GPU_PYTHON.resolve():
+        if GPU_PYTHON.exists() and Path(sys.prefix).resolve() != GPU_VENV.resolve():  # venvs share one interpreter binary
             print(f"torch is not importable here; re-running under {GPU_PYTHON}", flush=True)
             os.execv(GPU_PYTHON, [str(GPU_PYTHON), __file__, *(argv if argv is not None else sys.argv[1:])])
         print("bench/small needs CUDA torch and Triton: build .venv-gpu (docs/reports/opt-fuse.md)", file=sys.stderr)

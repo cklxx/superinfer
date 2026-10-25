@@ -28,9 +28,19 @@ try:
 except ImportError:  # the shared CPU venv: the build capability `triton_fused_small` stays absent
     triton = None
 
-from superinfer.kernels.fused.norm_quant import AMAX_CLAMP, FP8_MAX, _chunk, alloc_sf
+from superinfer.kernels.fused.norm_quant import AMAX_CLAMP, FP8_MAX, alloc_sf
 
 Tensor = Any  # torch.Tensor; torch is imported inside the functions
+
+
+def _chunk(head_dim: int, group: int) -> int:
+    """Columns per tile row: the quant group, or for a bf16 output the widest power of two <= 128 dividing head_dim."""
+    if group:
+        return group
+    chunk = 128
+    while head_dim % chunk:
+        chunk //= 2
+    return chunk
 
 
 if triton is not None:
@@ -142,6 +152,6 @@ if triton is not None:
             q.stride(0) if q is not None else 0, sf.stride(0) if sf is not None else 0, sf.stride(1) if sf is not None else 0,
             D=head_dim, ROT=rot, OFFSET=offset, NORM=norm_weight is not None, ROPE=rope, NEOX=neox, CONJ=conjugate,
             QUANT=bool(group), ROUND=round_sf, NG=triton.next_power_of_2(triton.cdiv(head_dim, chunk)), G=chunk,
-            num_warps=4 if head_dim <= 256 else 8,
+            num_warps=4 if tokens * heads < 256 else 1,  # measured on SM89: one warp per row once rows fill the SMs
         )
         return y if not group else (q, sf)

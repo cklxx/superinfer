@@ -1,8 +1,9 @@
 """Microbench: residual + RMSNorm + FP8 per-token-group quant (`norm_quant` role), before and after fusion.
 
-Variants per shape: `torch` (the chain as torch ops, the documented SM90 fallback when tile_kernels
-is not usable), `unfused` (one Triton launch per op: norm with residual, then per_token_cast) and
-`fused` (`rmsnorm_fp8_quant`). Error: dequantized output against the torch chain's, scaled by its max.
+Variants per shape: `torch` (the chain as torch ops), `tilelang` (DeepInfer's TileLang `norm` with
+the FP8 cast fused, what `RMSNorm.forward` runs today when tile-kernels imports), `unfused` (one
+Triton launch per op: norm with residual, then the cast) and `fused` (`rmsnorm_fp8_quant`). Error:
+dequantized output against the torch chain's, scaled by its max.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ def run(reps: int) -> list[_runner.Row]:
     from superinfer.kernels.fused.norm_quant import fp8_quant, rmsnorm, rmsnorm_fp8_quant
     from superinfer.kernels.fused.reference import rmsnorm_fp8_quant_ref
 
+    ops = _runner.deepinfer_ops()
     torch.manual_seed(0)
     rows = []
     for hidden in HIDDEN:
@@ -50,6 +52,13 @@ def run(reps: int) -> list[_runner.Row]:
                 "unfused": unfused()[0],
                 "fused": rmsnorm_fp8_quant(x, weight, eps, residual, group=GROUP)[0],
             }
+            if ops is not None:
+                def tilelang(x=x, weight=weight, residual=residual):
+                    return ops.norm(x, weight, residual=residual, eps=eps, fmt="e4m3", num_per_channels=GROUP,
+                                    round_sf=True, use_tma_aligned_col_major_sf=True, use_packed_ue8m0=False)
+
+                variants = {"torch": variants["torch"], "tilelang": tilelang, **{k: v for k, v in variants.items() if k != "torch"}}
+                outputs["tilelang"] = tilelang()[0]
             # bytes the fusion keeps off DRAM: the bf16 row written by the norm and read back by the cast
             saved = 2 * tokens * hidden * 2
             for name, fn in variants.items():

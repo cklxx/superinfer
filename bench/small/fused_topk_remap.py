@@ -3,7 +3,9 @@
 `MQA._topk_decode` selects `index_topk` columns of the decode logits and maps them to physical KV
 slots. Variants: `torch` (`torch.topk` over the masked row, sort the ids, gather through the block
 table: the documented `deep_select.topk` fallback plus `convert_kv_index_ref`), `unfused` (the
-Triton top-k, then a Triton remap launch) and `fused` (`topk_remap`). Error is the fraction of
+Triton top-k, then a Triton remap launch), `tilelang` (the Triton top-k standing in for `deep_select.topk`,
+whose vendor submodule is empty here, then DeepInfer's TileLang `convert_kv_index`: the launch pattern
+the SM90 path runs today) and `fused` (`topk_remap`). Error is the fraction of
 output slots that differ from the reference (scores are distinct, so the set is unique).
 """
 
@@ -39,6 +41,7 @@ def run(reps: int) -> list[_runner.Row]:
     from superinfer.kernels.fused.reference import topk_remap_ref
     from superinfer.kernels.fused.topk import remap, topk_remap
 
+    ops = _runner.deepinfer_ops()
     torch.manual_seed(0)
     rows = []
     for k, widths in ((128, (2048, 8192, 32768)), (512, (2048, 8192, 32768, 131072))):  # 512 = V4.1 index_topk
@@ -55,6 +58,13 @@ def run(reps: int) -> list[_runner.Row]:
                     "unfused": lambda s=scores, e=ends, t=tables: remap(topk_remap(s, k, e), t, PAGE),
                     "fused": lambda s=scores, e=ends, t=tables: topk_remap(s, k, e, t, PAGE),
                 }
+                if ops is not None:
+                    def tilelang(s=scores, e=ends, t=tables):
+                        ids = topk_remap(s, k, e)
+                        ops.convert_kv_index(ids.unsqueeze(1), PAGE, e.unsqueeze(1), t)  # in place, as _topk_decode
+                        return ids
+
+                    variants = {"torch": variants["torch"], "tilelang": tilelang, **{n: v for n, v in variants.items() if n != "torch"}}
                 for name, fn in variants.items():
                     error = float((fn() != ref).float().mean())
                     rows.append(_runner.measure(f"k{k} w{width} b{batch}", name, fn, error, reps,

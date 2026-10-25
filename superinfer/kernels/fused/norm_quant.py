@@ -29,18 +29,27 @@ FP8_MAX = 448.0
 AMAX_CLAMP = 1e-4
 
 
-def _chunk(n: int, group: int) -> int:
-    """Columns per tile row: the quant group, or for a bf16 output the widest power of two <= 128 dividing n."""
-    if group:
-        return group
-    chunk = 128
-    while n % chunk:
-        chunk //= 2
-    return chunk
+def _tile(rows: int, n: int, group: int, sms: int) -> tuple[int, int, int]:
+    """(groups per program, columns per group, programs per row). A group is the quant group, or for a
+    bf16 output the widest power of two <= 128 dividing n. One program owns a row, its groups padded to
+    a power of two, unless n is wider than 2048 and not a power of two and the split still fits the
+    SMs: then each program takes the widest power-of-two count of groups <= 8 dividing the row (a
+    5120 row: 5 programs of 1024 columns, no padding). Measured on SM89, docs/reports/opt-fuse.md."""
+    if not group:
+        group = 128
+        while n % group:
+            group //= 2
+    groups = 8
+    while (n // group) % groups:
+        groups //= 2
+    split = n // (groups * group)
+    if n <= 2048 or n & (n - 1) == 0 or split == 1 or rows * split > sms:
+        return triton.next_power_of_2(n // group), group, 1
+    return groups, group, split
 
 
-def _warps(n: int) -> int:
-    return 4 if n <= 2048 else 8 if n <= 8192 else 16
+def _warps(n: int, split: int) -> int:
+    return 8 if split > 1 else 8 if n <= 2048 else 16
 
 
 def alloc_sf(rows: int, groups: int, col_major: bool, device: Any) -> Tensor:
@@ -62,10 +71,11 @@ if triton is not None:
         n, eps, out_scale,
         stride_x, stride_r, stride_ro, stride_y, stride_q, stride_sr, stride_sg,
         NORM: tl.constexpr, QUANT: tl.constexpr, HAS_RES: tl.constexpr, HAS_SCALE: tl.constexpr,
-        ROUND: tl.constexpr, NG: tl.constexpr, G: tl.constexpr,
+        ROUND: tl.constexpr, STORE_Y: tl.constexpr, NG: tl.constexpr, G: tl.constexpr, SPLIT: tl.constexpr,
+        BLOCK_N: tl.constexpr,
     ):
         row = tl.program_id(0).to(tl.int64)
-        groups = tl.arange(0, NG)
+        groups = tl.program_id(1) * NG + tl.arange(0, NG)  # this program's slice of the row
         cols = groups[:, None] * G + tl.arange(0, G)[None, :]
         mask = cols < n
         x = tl.load(x_ptr + row * stride_x + cols, mask=mask, other=0.0)
@@ -73,10 +83,18 @@ if triton is not None:
             if HAS_RES:  # the sum is rounded to bf16 first, as `x + residual` in x.dtype
                 x = (x.to(tl.float32) + tl.load(res_ptr + row * stride_r + cols, mask=mask, other=0.0).to(tl.float32)).to(x.dtype)
                 tl.store(res_out_ptr + row * stride_ro + cols, x, mask=mask)
-            xf = x.to(tl.float32)
-            rstd = tl.math.rsqrt(tl.sum(tl.sum(xf * xf, axis=1), axis=0) / n + eps)
+            if SPLIT:  # every program of the row takes the mean square of the whole row (re-read from L2)
+                full = tl.arange(0, BLOCK_N)
+                whole = tl.load(x_ptr + row * stride_x + full, mask=full < n, other=0.0)
+                if HAS_RES:
+                    whole = (whole.to(tl.float32) + tl.load(res_ptr + row * stride_r + full, mask=full < n, other=0.0).to(tl.float32)).to(x.dtype)
+                wf = whole.to(tl.float32)
+                rstd = tl.math.rsqrt(tl.sum(wf * wf, axis=0) / n + eps)
+            else:
+                xf = x.to(tl.float32)
+                rstd = tl.math.rsqrt(tl.sum(tl.sum(xf * xf, axis=1), axis=0) / n + eps)
             w = tl.load(w_ptr + cols, mask=mask, other=0.0).to(tl.float32)
-            y = ((xf * rstd).to(x.dtype).to(tl.float32) * w).to(x.dtype)
+            y = ((x.to(tl.float32) * rstd).to(x.dtype).to(tl.float32) * w).to(x.dtype)
             if HAS_SCALE:
                 y = (y.to(tl.float32) * out_scale).to(x.dtype)
         else:
@@ -93,11 +111,11 @@ if triton is not None:
             q = e4m3_rne(tl.clamp(yf * inv[:, None], -_FP8_MAX, _FP8_MAX))
             tl.store(q_ptr + row * stride_q + cols, q, mask=mask)
             tl.store(sf_ptr + row * stride_sr + groups * stride_sg, sf, mask=groups * G < n)
-        else:
+        if STORE_Y:  # the bf16 result: the norm alone, or `return_bf16` next to the FP8 one
             tl.store(y_ptr + row * stride_y + cols, y, mask=mask)
 
     def _launch(x: Tensor, *, weight: Tensor | None, eps: float, residual: Tensor | None, out_scale: float,
-                group: int, round_sf: bool, col_major_sf: bool) -> tuple[Tensor | None, Tensor | None, Tensor | None, Tensor | None]:
+                group: int, round_sf: bool, col_major_sf: bool, return_bf16: bool = False) -> tuple[Tensor | None, Tensor | None, Tensor | None, Tensor | None]:
         import torch
 
         assert x.ndim == 2 and x.stride(-1) == 1 and x.dtype == torch.bfloat16
@@ -109,13 +127,13 @@ if triton is not None:
             assert norm and residual.shape == x.shape and residual.dtype == x.dtype and residual.stride(-1) == 1
         if group:
             assert n % group == 0 and group & (group - 1) == 0
-        chunk = _chunk(n, group)
+        groups, width, tiles = _tile(rows, n, group, torch.cuda.get_device_properties(x.device).multi_processor_count)
         res_out = torch.empty_like(residual) if residual is not None else None
-        y = None if group else torch.empty_like(x)
+        y = torch.empty_like(x) if not group or return_bf16 else None
         q = torch.empty(rows, n, dtype=torch.float8_e4m3fn, device=x.device) if group else None
         sf = alloc_sf(rows, n // group, col_major_sf, x.device) if group else None
         dummy = x
-        _norm_quant_kernel[(rows,)](
+        _norm_quant_kernel[(rows, tiles)](
             x, residual if residual is not None else dummy, weight if norm else dummy,
             res_out if res_out is not None else dummy, y if y is not None else dummy,
             q if q is not None else dummy, sf if sf is not None else dummy,
@@ -124,18 +142,21 @@ if triton is not None:
             y.stride(0) if y is not None else 0, q.stride(0) if q is not None else 0,
             sf.stride(0) if sf is not None else 0, sf.stride(1) if sf is not None else 0,
             NORM=norm, QUANT=bool(group), HAS_RES=residual is not None, HAS_SCALE=out_scale != 1.0, ROUND=round_sf,
-            NG=triton.next_power_of_2(triton.cdiv(n, chunk)), G=chunk, num_warps=_warps(n),
+            STORE_Y=y is not None,
+            NG=groups, G=width, SPLIT=tiles > 1, BLOCK_N=triton.next_power_of_2(n), num_warps=_warps(n, tiles),
         )
         return y, q, sf, res_out
 
     def rmsnorm_fp8_quant(
         x: Tensor, weight: Tensor, eps: float, residual: Tensor | None = None, out_scale: float = 1.0,
-        group: int = 128, round_sf: bool = True, col_major_sf: bool = True,
-    ) -> tuple[Tensor, Tensor] | tuple[tuple[Tensor, Tensor], Tensor]:
-        """`[rows, n]` bf16 -> `(fp8, sf)`, or `((fp8, sf), x + residual)` with a residual (`tilelang_ops.norm.norm`'s return)."""
-        _, q, sf, res_out = _launch(x, weight=weight, eps=eps, residual=residual, out_scale=out_scale,
-                                    group=group, round_sf=round_sf, col_major_sf=col_major_sf)
-        return (q, sf) if residual is None else ((q, sf), res_out)
+        group: int = 128, round_sf: bool = True, col_major_sf: bool = True, return_bf16: bool = False,
+    ) -> Any:
+        """`[rows, n]` bf16 -> `(fp8, sf)`, nested as `tilelang_ops.norm.norm` returns it: `((fp8, sf), bf16)`
+        with `return_bf16`, then `(that, x + residual)` with a residual."""
+        y, q, sf, res_out = _launch(x, weight=weight, eps=eps, residual=residual, out_scale=out_scale,
+                                    group=group, round_sf=round_sf, col_major_sf=col_major_sf, return_bf16=return_bf16)
+        out = ((q, sf), y) if return_bf16 else (q, sf)
+        return out if residual is None else (out, res_out)
 
     def rmsnorm(x: Tensor, weight: Tensor, eps: float, residual: Tensor | None = None, out_scale: float = 1.0) -> tuple[Tensor, Tensor | None]:
         """The norm alone, one launch: the first half of the unfused baseline."""

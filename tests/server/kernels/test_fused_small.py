@@ -3,7 +3,7 @@
 Table cases run anywhere. Device cases need torch, Triton and CUDA (`.venv-gpu`, see
 docs/reports/opt-fuse.md) and skip on the shared CPU venv. Tolerances:
 
-- `norm_quant`: the residual sum is bitwise; FP8 bytes may differ on at most 1e-4 of the elements,
+- `norm_quant`: the residual sum is bitwise; the `return_bf16` value is within `BF16_OUT` below; FP8 bytes may differ on at most 1e-4 of the elements,
   and the dequantized output's scaled max error is at most 2^-3. The fused kernel stores what the
   unfused chain stores (bf16 normalized value, then the cast of that value), so the only source of
   a difference is the fp32 reduction order of the mean square and `rsqrt`, which can move a bf16
@@ -103,7 +103,7 @@ def _check_fp8(torch, name, q, sf, q_ref, sf_ref, group):
 def test_norm_quant_matches_the_chain(cuda, hidden, tokens, round_sf):
     torch = cuda
     from superinfer.kernels.fused.norm_quant import alloc_sf, rmsnorm_fp8_quant
-    from superinfer.kernels.fused.reference import rmsnorm_fp8_quant_ref
+    from superinfer.kernels.fused.reference import per_token_cast_ref, rmsnorm_fp8_quant_ref, rmsnorm_ref
 
     x = (torch.randn(tokens, hidden, device="cuda") * 3).bfloat16()
     residual = torch.randn(tokens, hidden, device="cuda").bfloat16()
@@ -118,6 +118,11 @@ def test_norm_quant_matches_the_chain(cuda, hidden, tokens, round_sf):
             assert torch.equal(res_out, res_ref)
     (q, sf) = rmsnorm_fp8_quant(x, weight, 1e-6, col_major_sf=False)
     assert sf.is_contiguous()
+    ((q, sf), y), res_out = rmsnorm_fp8_quant(x, weight, 1e-6, residual, return_bf16=True)  # `_hc_pre`'s call
+    y_ref, res_ref = rmsnorm_ref(x, weight, 1e-6, residual)
+    assert torch.equal(res_out, res_ref)
+    assert ((y.float() - y_ref.float()).abs().max() / y_ref.float().abs().max()).item() <= BF16_OUT
+    _check_fp8(torch, f"norm_quant h{hidden} t{tokens} return_bf16", q, sf, *per_token_cast_ref(y, 128, True), 128)
 
 
 def _cos_sin(torch, max_position, rotary_dim):

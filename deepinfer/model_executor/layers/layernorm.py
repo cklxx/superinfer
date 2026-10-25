@@ -53,7 +53,6 @@ class RMSNorm(nn.Module):
             fp8_cast_params
             and not fp8_cast_params.get("use_packed_ue8m0")
             and out is None
-            and not return_bf16
             and extra_sf_layout is None
             and x.ndim == 2
             and x.dtype == torch.bfloat16
@@ -71,6 +70,7 @@ class RMSNorm(nn.Module):
                 group=fp8_cast_params["num_per_channels"],
                 round_sf=fp8_cast_params["round_sf"],
                 col_major_sf=fp8_cast_params["use_tma_aligned_col_major_sf"],
+                return_bf16=return_bf16,
             )
         return norm(
             x,

@@ -125,20 +125,24 @@ def measure(case: str, variant: str, fn: Callable[[], Any], error: float, reps: 
     return Row(case, variant, count_launches(fn), graph_us(fn), p50, p95, error, extra)
 
 
-def table(title: str, rows: list[Row], baseline: str = "unfused") -> str:
-    """Markdown table; `saved` is the graph-time saving of `fused` against `baseline` in the same case."""
+def table(title: str, rows: list[Row], baselines: tuple[str, ...] = ("tilelang", "unfused")) -> str:
+    """Markdown table; each `vs <baseline>` column is the graph-time saving of `fused` against that
+    variant of the same case (`tilelang` is the chain DeepInfer runs today, `unfused` one launch per op)."""
+    head = " | ".join(f"fused vs {name}" for name in baselines)
     lines = [f"### {title}", "",
-             "| case | variant | launches | graph µs/call | eager p50 µs | eager p95 µs | error | graph saving vs unfused |",
-             "|---|---|---:|---:|---:|---:|---:|---:|"]
+             f"| case | variant | launches | graph µs/call | eager p50 µs | eager p95 µs | error | {head} |",
+             "|---|---|---:|---:|---:|---:|---:|" + "---:|" * len(baselines)]
     by_case: dict[str, dict[str, Row]] = {}
     for row in rows:
         by_case.setdefault(row.case, {})[row.variant] = row
     for row in rows:
-        base = by_case[row.case].get(baseline)
-        saving = f"{base.graph_us - row.graph_us:+.2f} µs ({(1 - row.graph_us / base.graph_us) * 100:.0f}%)" \
-            if base is not None and row.variant != baseline else ""
+        cells = []
+        for name in baselines:
+            base = by_case[row.case].get(name)
+            cells.append(f"{base.graph_us - row.graph_us:+.2f} µs ({(1 - row.graph_us / base.graph_us) * 100:+.0f}%), "
+                         f"{base.launches - row.launches} fewer launches" if base is not None and row.variant == "fused" else "")
         lines.append(f"| {row.case} | {row.variant} | {row.launches} | {row.graph_us:.2f} | {row.eager_p50_us:.2f} | "
-                     f"{row.eager_p95_us:.2f} | {row.error:.2e} | {saving} |")
+                     f"{row.eager_p95_us:.2f} | {row.error:.2e} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
 
@@ -159,3 +163,38 @@ def scaled_error(candidate: Any, reference: Any) -> float:
 def dequant(q: Any, sf: Any, group: int) -> Any:
     rows, n = q.shape
     return (q.float().view(rows, n // group, group) * sf.float().unsqueeze(-1)).view(rows, n)
+
+
+def deepinfer_ops() -> Any:
+    """DeepInfer's own TileLang ops (the chain the SM90 path runs today), or None when TileLang or
+    tile-kernels does not import. `PlatformGPU()` refuses SM89, so the SM90 profile is pinned as the
+    numerics suite does; DeepInfer's `norm` issues PDL (`T.pdl_sync` / `T.pdl_trigger`), which SM89
+    lacks, so both are no-ops here. On SM90 PDL lets a dependent launch start early, so the launch
+    gap a fusion removes there is smaller than the one measured here."""
+    import importlib.util
+    import types
+
+    if any(importlib.util.find_spec(name) is None for name in ("tilelang", "tile_kernels")):
+        return None
+    import tilelang.language as T
+    import torch
+
+    T.pdl_sync = lambda *args, **kwargs: None
+    T.pdl_trigger = lambda *args, **kwargs: None
+    import deepinfer
+    from deepinfer.platform import PlatformGPU, build_profile
+
+    platform = PlatformGPU.__new__(PlatformGPU)
+    platform.fp8_sf_type = torch.int32
+    platform.profile = build_profile("sm90")
+    deepinfer.PLATFORM = platform
+    import tile_kernels
+    from tile_kernels.transform import apply_rotary
+
+    from deepinfer.model_executor.layers.tilelang_ops import flash_mla_utils, fused_transform, norm
+
+    return types.SimpleNamespace(
+        norm=norm.norm, per_token_cast=tile_kernels.quant.per_token_cast, apply_rotary=apply_rotary,
+        fused_transform=fused_transform.fused_norm_rope_hadamard_cast_store_kvcache,
+        NormArgs=fused_transform.NormArgs, RopeArgs=fused_transform.RopeArgs, convert_kv_index=flash_mla_utils.convert_kv_index,
+    )

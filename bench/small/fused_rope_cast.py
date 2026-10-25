@@ -6,7 +6,9 @@ Two chains of `V4AttentionBase` off SM100, at V4.1's 64 heads x 512 (RoPE on the
 - `out`: inverse RoPE then per_token_cast, group 128 (`_wv_and_o_proj`);
 
 plus the RoPE + cast sweep over head_dim {64, 128, 192}. Variants: `torch` (the chain as torch ops),
-`unfused` (one Triton launch per op) and `fused` (`norm_rope_cast`). Error is scaled against the
+`tilelang` (what DeepInfer runs today: `fused_norm_rope_hadamard_cast_store_kvcache` for `q`, already
+one launch; tile-kernels `apply_rotary` then `per_token_cast` for `out`), `unfused` (one Triton
+launch per op) and `fused` (`norm_rope_cast`). Error is scaled against the
 torch chain (dequantized for FP8 outputs).
 """
 
@@ -47,6 +49,7 @@ def run(reps: int) -> list[_runner.Row]:
     from superinfer.kernels.fused.reference import norm_rope_cast_ref
     from superinfer.kernels.fused.rope_cast import norm_rope_cast
 
+    ops = _runner.deepinfer_ops()
     torch.manual_seed(0)
     cache = cos_sin_cache(ROTARY)
     rows = []
@@ -57,19 +60,19 @@ def run(reps: int) -> list[_runner.Row]:
         group = GROUP if head_dim % GROUP == 0 else 64
         if chain == "q":
             kw = dict(norm_weight=weight, eps=1e-6)
-            ops = [dict(norm_weight=weight, eps=1e-6), dict(positions=positions, cos_sin_cache=cache)]
+            steps = [dict(norm_weight=weight, eps=1e-6), dict(positions=positions, cos_sin_cache=cache)]
         else:
             kw = dict(conjugate=True, group=group)
-            ops = [dict(positions=positions, cos_sin_cache=cache, conjugate=True), dict(group=group)]
+            steps = [dict(positions=positions, cos_sin_cache=cache, conjugate=True), dict(group=group)]
         # the q chain normalizes but does not cast; the out chain rotates back then casts
         full = dict(positions=positions, cos_sin_cache=cache, **kw)
         ref = norm_rope_cast_ref(x, positions, cache, **kw)
         ref_value = ref if chain == "q" else _runner.dequant(*ref, group)
 
-        def unfused(ops=ops, x=x):
+        def unfused(steps=steps, x=x):
             y = x
-            for op in ops:
-                y = norm_rope_cast(y, **op)
+            for step in steps:
+                y = norm_rope_cast(y, **step)
             return y
 
         def value(out, group=group, chain=chain):
@@ -80,6 +83,20 @@ def run(reps: int) -> list[_runner.Row]:
             "unfused": unfused,
             "fused": lambda x=x, full=full: norm_rope_cast(x, **full),
         }
+        if ops is not None:
+            if chain == "q":
+                def tilelang(x=x, positions=positions, weight=weight, head_dim=head_dim):
+                    return ops.fused_transform(x, norm_args=ops.NormArgs(weight, 1e-6), rope_args=ops.RopeArgs(
+                        positions, cache, ROTARY, True, offset=head_dim - ROTARY))
+            else:
+                scratch = x.clone()
+
+                def tilelang(scratch=scratch, positions=positions, group=group, tokens=tokens):
+                    # in place, as `_wv_and_o_proj` rotates the context; the first call (the error check) sees x
+                    ops.apply_rotary(scratch[..., -ROTARY:], cache, None, positions=positions, interleaved=False, conjugate=True)
+                    return ops.per_token_cast(scratch.view(tokens, -1), "e4m3", num_per_channels=group, round_sf=True,
+                                              use_tma_aligned_col_major_sf=True, use_packed_ue8m0=False)
+            variants = {"torch": variants["torch"], "tilelang": tilelang, **{k: v for k, v in variants.items() if k != "torch"}}
         saved = 2 * tokens * heads * head_dim * 2  # the bf16 intermediate written and read back
         for name, fn in variants.items():
             error = _runner.scaled_error(value(fn()), ref_value)
