@@ -1,0 +1,90 @@
+{
+ "op": "kpool_compress",
+ "device": {
+  "device": "cuda",
+  "torch": "2.10.0+cu128",
+  "triton": "3.6.0",
+  "host_cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+  "name": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "capability": "sm89",
+  "cuda_runtime": "12.8",
+  "driver": "615.71.09"
+ },
+ "floors": {
+  "launch_eager_us": 4.460591793060303,
+  "launch_graph_us": 0.7372800260782242,
+  "copy_peak_gbs": 614.532053284242
+ },
+ "iters": 200,
+ "rounds": 7,
+ "rows": [
+  {
+   "op": "kpool_compress",
+   "shape": {
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 25,
+   "eager_us": 336.046,
+   "graph_us": 31.239,
+   "bytes": 4228,
+   "gbs": 0.14,
+   "items_per_s": null,
+   "max_err": 0.03603021961785437,
+   "tol": 0.078125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "kpool_compress",
+   "shape": {
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 17.256,
+   "graph_us": 1.38,
+   "bytes": 4228,
+   "gbs": 3.06,
+   "items_per_s": null,
+   "max_err": 0.03603021961785437,
+   "tol": 0.078125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "kpool_compress",
+   "shape": {
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 25,
+   "eager_us": 339.89,
+   "graph_us": 35.718,
+   "bytes": 19488,
+   "gbs": 0.55,
+   "items_per_s": null,
+   "max_err": 0.033887421133443986,
+   "tol": 0.078125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "kpool_compress",
+   "shape": {
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 17.302,
+   "graph_us": 1.38,
+   "bytes": 19488,
+   "gbs": 14.13,
+   "items_per_s": null,
+   "max_err": 0.033887421133443986,
+   "tol": 0.078125,
+   "ok": true,
+   "bound": "launch"
+  }
+ ]
+}
