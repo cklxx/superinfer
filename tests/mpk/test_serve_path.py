@@ -1,6 +1,7 @@
 """--engine mpk --model <V4.1 dir> end to end on CPU: the real builder, mapper, loader, app and CPU adapter.
 
-The checkpoint is the tiny 4-layer synthetic one (every weight seeded random). Every id on the wire is checked against
+The checkpoint is the tiny 4-layer synthetic one (every weight seeded random, one head row edited so a known prompt
+reaches eos). Every id on the wire is checked against
 `Greedy`: the same plan bound to its own CPU runtime outside the server, so the test proves the serving path relays
 exactly what the plan computes. SUPERINFER_MPK_RUNTIME=cpu keeps a device node on the CPU adapter too.
 """
@@ -10,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -24,6 +26,9 @@ from superinfer.server.args import parse_args
 from superinfer.server.launch import build_runtime
 
 MAX_LEN = 512
+
+
+EOS_PROMPT = (5,)  # the checkpoint is edited so this prompt's first greedy id is eos
 
 
 def runtime(tmp_path, monkeypatch, *extra):
@@ -45,9 +50,29 @@ def runtime(tmp_path, monkeypatch, *extra):
             raw = json.dumps({k: v for k, v in header.items() if k == "__metadata__" or k in keep}).encode()
             file.seek(8)
             file.write(raw.ljust(length))  # same header length, so every payload offset still holds
+    steer_to_eos(model, config, plan)
     built = build_runtime(parse_args(["--engine", "mpk", "--model", str(model), "--max-model-len", str(MAX_LEN),
                                       *extra]))
     return built, config, Greedy(model, config, plan)
+
+
+def steer_to_eos(model, config, plan):
+    """Make EOS_PROMPT's first greedy id eos: the head row of eos becomes the winning row scaled away from zero
+    (x2 for a positive logit, x0.5 for a negative one; both exact in BF16), so its logit is strictly the largest."""
+    eos = config["eos_token_id"]
+    row = Greedy(model, config, plan).logits(EOS_PROMPT)
+    winner = int(row.argmax())
+    index = weights.open_checkpoint(model)
+    head = index.tensors[index.resolve("head.weight")]
+    width = head.shape[1] * 2
+    with (model / head.shard).open("r+b") as file:
+        base = 8 + int.from_bytes(file.read(8), "little") + head.offsets[0]
+        file.seek(base + winner * width)
+        bits = np.frombuffer(file.read(width), dtype=np.uint16)
+        scaled = (bits.astype(np.uint32) << 16).view(np.float32) * (2.0 if row[winner] > 0 else 0.5)
+        file.seek(base + eos * width)
+        file.write((scaled.view(np.uint32) >> 16).astype(np.uint16).tobytes())
+    assert Greedy(model, config, plan).ids(EOS_PROMPT, 1) == [eos]
 
 
 class Greedy:
@@ -58,7 +83,12 @@ class Greedy:
         self.runtime = bind_runtime(plan, device="cpu", max_batch_size=1, max_model_len=MAX_LEN, weights=pmap,
                                     config=config)
         load_checkpoint(model, self.runtime.load_weight)
-        self.vocab = config["text_config"]["vocab_size"]
+
+    def logits(self, prompt):
+        try:
+            return self.runtime.prefill(0, list(prompt))
+        finally:
+            self.runtime.free(0)
 
     def ids(self, prompt, n):
         prompt = list(prompt)
@@ -69,13 +99,6 @@ class Greedy:
         finally:
             self.runtime.free(0)
         return out
-
-    def prompt_for(self, first):
-        """The lowest one-token prompt whose first greedy id is `first`."""
-        for token in range(self.vocab):
-            if self.ids((token,), 1)[0] == first:
-                return (token,)
-        raise AssertionError(f"no one-token prompt of the synthetic checkpoint greedily emits {first}")
 
 
 def test_mpk_v41_checkpoint_and_http_boundary(tmp_path, monkeypatch):
@@ -153,7 +176,7 @@ def test_mpk_v41_batch_and_stopping_boundaries(tmp_path, monkeypatch):
             assert a[-1].finish_reason == b[-1].finish_reason == FinishReason.LENGTH
             assert a[0].prompt_tokens == 1 and b[0].prompt_tokens == 2
 
-            to_eos = greedy.prompt_for(eos)
+            to_eos = EOS_PROMPT
             after_eos = greedy.ids(to_eos, 3)
             stop = a_ids[1]
             for case, ids, sampling, tokens, finish in (

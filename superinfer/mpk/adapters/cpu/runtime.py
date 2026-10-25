@@ -174,6 +174,10 @@ class CPURuntime(BoundRuntime):
         if self._w is None:
             self._w = wire.fuse_weights(self.plan, self.weights, self.tensors)
         slots = self._decoding or [0]
+        for slot in slots:
+            outside = [t for t in self._history[slot] if not 0 <= t < self.vocab]
+            if outside:
+                raise ValueError(f"CPU runtime: token id {outside[0]} is outside the plan's vocab of {self.vocab}")
         rows = torch.empty((len(tokens), self.vocab), dtype=torch.float32)
         with torch.inference_mode():
             for i, (slot, position) in enumerate(zip(slots, positions, strict=True)):

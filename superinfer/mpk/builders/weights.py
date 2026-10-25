@@ -319,9 +319,10 @@ def load_shard(index: CheckpointIndex, shard: str, device: str = "cpu") -> dict[
 SYNTHETIC_RANDOM_MAX_BYTES = 1 << 20
 
 
-# `tiny=True` widths: every tensor stays under SYNTHETIC_RANDOM_MAX_BYTES, so every weight is seeded random and a real
-# forward (the CPU adapter) yields ids that depend on the prompt. The release widths write embed and head as zeros.
-TINY_WIDTHS = {"vocab_size": 1024, "hidden_size": 256, "moe_intermediate_size": 128, "num_attention_heads": 8,
+# `tiny=True` widths: small enough that every tensor is written seeded random (about 40 MB in all), so a real forward
+# (the CPU adapter) yields ids that depend on the prompt; the release widths write embed and head as zeros. The vocab
+# covers superinfer.bench.serve.DEFAULT_TOKEN_RANGE, the ids the lab load sends.
+TINY_WIDTHS = {"vocab_size": 32768, "hidden_size": 256, "moe_intermediate_size": 128, "num_attention_heads": 8,
                "head_dim": 64, "qk_rope_head_dim": 16, "q_lora_rank": 128, "o_lora_rank": 64, "o_groups": 2,
                "sliding_window": 16, "index_n_heads": 4, "index_head_dim": 32, "index_topk": 16}
 
@@ -390,7 +391,8 @@ def _random_payload(rng: np.random.Generator, dtype: str, count: int) -> bytes:
 
 
 def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[int, ...]]],
-                           rng: np.random.Generator) -> None:
+                           rng: np.random.Generator, random_max: int | None = SYNTHETIC_RANDOM_MAX_BYTES) -> None:
+    """Tensors above `random_max` bytes are zero holes; None writes every tensor seeded random."""
     header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
     offset = 0
     for name, (dtype, shape) in tensors.items():
@@ -404,7 +406,7 @@ def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[in
         base = file.tell()
         for name, (dtype, shape) in tensors.items():
             start, end = header[name]["data_offsets"]
-            if end - start <= SYNTHETIC_RANDOM_MAX_BYTES:
+            if random_max is None or end - start <= random_max:
                 file.seek(base + start)
                 file.write(_random_payload(rng, dtype, int(np.prod(shape))))
         file.truncate(base + offset)
@@ -450,7 +452,7 @@ def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed
     rng = np.random.default_rng(seed)
     weight_map = {}
     for shard, tensors in _synthetic_tensors(t):
-        _write_synthetic_shard(root / shard, tensors, rng)
+        _write_synthetic_shard(root / shard, tensors, rng, random_max=None if tiny else SYNTHETIC_RANDOM_MAX_BYTES)
         weight_map |= dict.fromkeys(tensors, shard)
     total = sum(end - start for shard in dict.fromkeys(weight_map.values())
                 for start, end in (e["data_offsets"] for e in _read_header(root / shard).values()))

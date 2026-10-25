@@ -152,6 +152,10 @@ class V41Backend:
     async def submit(self, request: EngineRequest) -> None:
         if not request.input_ids:
             raise _Unsupported("MPK V4.1 prefill needs a nonempty prompt")
+        vocab = self._runner.vocab
+        outside = next((t for t in request.input_ids if not 0 <= t < vocab), None)
+        if outside is not None:  # an embedding row that does not exist; refused before it reaches the runtime
+            raise _Unsupported(f"MPK V4.1: token id {outside} is outside the model's vocab of {vocab}")
         if not self._free:
             raise RuntimeError("MPK V4.1 has no free batch slot; admission exceeded max_batch_size")
         self._slots[request.request_id] = self._free.pop(0)
