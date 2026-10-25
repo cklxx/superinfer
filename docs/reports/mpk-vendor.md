@@ -1,10 +1,10 @@
 # MPKVENDOR — Mirage MPK vendored, `_create_backend` real (qwen3, SM90, unvalidated on device)
 
-Branch `mpk-vendor`, three commits on `e00025f`: vendor tree, backend + tests, this report.
+Branch `mpk-vendor`, on `e00025f`: vendor tree, backend + tests, this report.
 Upstream: `mirage-project/mirage` branch `mpk` at `63af900000d8928a885f7af7889a3448621e18a9`
 (read-only clone `~/projects/mirage-mpk`). `$W` below is the checkout carrying this branch.
 
-## 1. Vendor tree — `third_party/mirage_mpk/` (140 files, 49,690 lines incl. one source line each)
+## 1. Vendor tree — `third_party/mirage_mpk/` (140 files, 49,655 lines incl. one source line each)
 
 Upstream paths are kept, so `diff -r` against the clone shows only line 1. Line 1 of every file is
 `# mirage-project/mirage mpk 63af900…` (`//` for C/CUDA). `test_mirage_vendored_tree_is_upstream_plus_header`
@@ -18,7 +18,7 @@ checks every file byte-for-byte against the clone when it is present.
 | `python/mirage/mpk/` | 9 | 5,644 | `persistent_kernel.py` (3,623), `mpk.py` (516), `online_pinned_runtime.py` (385), `kv_planner.py`, `multigpu.py`, `cuda_utils.py`, `speculative.py`, `model_registry.py`, `__init__.py` |
 | `python/mirage/mpk/models/` | 4 | 922 | `__init__.py` (registers every vendored `builder.py`), `graph_builder.py`, `utils.py`, `qwen3/builder.py` |
 | `python/mirage/engine/model_runner.py` | 1 | 200 | upstream's `online_pinned` construction: meta + pinned ring tensors, `MPK.build`, `compile` |
-| `python/mirage/{__init__,kernel,threadblock,utils,global_config,graph_dataset,visualizer,version}.py` | 8 | 1,861 | everything `import mirage` executes before it reaches `mirage.mpk` |
+| `python/mirage/{__init__,kernel,threadblock,utils,global_config,graph_dataset,visualizer,version}.py` | 8 | 1,844 | everything `import mirage` executes before it reaches `mirage.mpk` |
 
 The include closure is vendored, not only `tasks/hopper`, so the H200 compile runs against the vendored headers
 (`MIRAGE_ROOT=$W/third_party/mirage_mpk`) rather than the clone. The only external pieces are `deps/cutlass` and
