@@ -212,11 +212,12 @@ platforms = ["sm90", "sm100", "ascend"]
 facts = ["candidates"]
 # The fused kernel maps logical ids straight through block_tables; candidate-block restoration
 # (restore_candidate_indices_inplace) sits between the two in the unfused chain, so it keeps that.
+# It reads fp32 logits, which the decode indexer writes for FP8 index keys (index_attn.py psum_dtype).
 [[families.deepseek_v4_1.roles.index_topk.options]]
 kernel = "triton_topk_remap"
 platforms = ["sm90"]
 requires = ["triton_fused_small"]
-when = { candidates = [false] }
+when = { index_dtype = ["fp8"], candidates = [false] }
 [[families.deepseek_v4_1.roles.index_topk.options]]
 kernel = "topk+convert_kv_index"
 platforms = ["sm90", "sm100", "ascend"]
