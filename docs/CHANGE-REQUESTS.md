@@ -60,3 +60,16 @@
   - CR-V41LEAD-2, `tests/server/kernels/test_mpk.py:697`: the skip reason reads "requires opt-in SM90 GPU, Qwen3
     checkpoint and built Mirage core". The V4.1 program's rule is that every device skip says "needs a device";
     proposed text: "needs a device: opt-in SM90 GPU, Qwen3 checkpoint and built Mirage core". Test body unchanged.
+
+* **V41INDEX (SM90 sparse attention for Mirage; docs/brief-v41-index.md, docs/mpk-v41-run.md):** no edits inside
+  `deepinfer/`. The capability the Mirage path needs:
+  - CR-V41INDEX-1, `deepinfer/kernels.toml` `[capabilities]` (after `flashinfer_mla_sparse`, line 17): add
+    `mirage_sparse_mla_sm90 = "the SM90 Mirage tasks v41_sm90_{index_logits_fp8,index_topk_merge,sparse_mla_split,sparse_mla_merge} are built on a CUDA runtime"`.
+  - CR-V41INDEX-2, `deepinfer/platform.py:238` `_BUILD_CAPABILITIES`: add
+    `"mirage_sparse_mla_sm90": ("cuda_runtime", "third_party.mirage_mpk.builders.v41_attention", ("sparse_mla_decode", "SM90_SPARSE_MLA_TASKS"))`.
+    The module imports without a GPU (numpy only); `SM90_SPARSE_MLA_TASKS` is bound only when the device tasks
+    load, so the capability is never detected from the import alone. Needs the repository root on `sys.path`
+    (`third_party` is a namespace package).
+  - Not requested yet: a `deepseek_v4_1` attention option `mirage_sparse_mla_sm90` (`requires = ["mirage_sparse_mla_sm90"]`,
+    ahead of `torch_sparse_attention`, `kernels.toml:74`). `attention_backend.py:443` `decode_mla_mqa_sparse` has no
+    branch that could dispatch it, and the tasks do not exist; request it with that branch once they do.
