@@ -107,6 +107,17 @@
     per-request `step()` backend and runs unchanged through `_StepAdapter`.
 
 
+* **KX-rope_cast (`rope_cast` on vLLM's kernel; docs/brief-kx-rope_cast.md):** no table or capability change is
+  needed: `triton_rope_cast` still resolves on SM90 with `triton_fused_small`, whose probe symbols
+  (`deepinfer/platform.py:241`, `norm_rope_cast`, `topk_remap`) are unchanged. Two comments go stale:
+  - CR-KXRC-1, `deepinfer/kernels.toml:217-221`: the role's first option is no longer an in-tree fusion. Proposed
+    wording for the `rope_cast` lines: "rope_cast: `_wv_and_o_proj`'s inverse RoPE + per_token_cast when attention
+    is not the SM100 fused kernel, through vLLM's `fused_inv_rope_fp8_quant` (vllm-project/vllm@6f51433,
+    superinfer/kernels/upstream/vllm). It writes FP32 scales only, hence packed_scales = false."
+  - CR-KXRC-2, `docs/kernels-ranking.md:93` (outside this brief): the source column says in-tree
+    `superinfer/kernels/fused/rope_cast.py`; it should name `vllm-project/vllm@6f51433`
+    `vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py`.
+
 
 ## Retired branch: v41-mpk (2026-10-25)
 
