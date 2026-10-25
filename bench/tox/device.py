@@ -13,9 +13,10 @@ Every op becomes a device program at its real shapes:
 
 The step runs in execution order. One profiled eager step gives each op's kernel count and kernel names
 (kernels attributed through the launch's correlation id to the op's `record_function` range). Each
-distinct program is then replayed from its own CUDA graph for its decode cost per call (`time_programs`),
-and the whole step is captured once: the sum of the per-op times against the captured step is the
-consistency check printed with every run.
+distinct program is then costed as decode pays it (`time_programs`): activation-sized ones replayed back
+to back from a CUDA graph, weight- and KV-reading ones profiled after a read-only L2 flush plus their
+launches at the measured graph floor. The whole step is also captured once; the sum of the per-op costs
+against that captured step is the consistency check printed with every run.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ import torch
 from bench.tox.model import LAUNCH_US, REPO, Graph, Layer, Op
 
 Program = Callable[[], object]
-COLD_BYTES = 1 << 20  # a call reading more than this is timed with L2 flushed: weights and KV come from HBM
+COLD_BYTES = 1 << 20  # a call moving more than this is timed with L2 flushed: weights and KV come from HBM
 
 
 @cache
@@ -309,35 +310,35 @@ def _run(step: Step) -> None:
         program()
 
 
-def profile_step(step: Step) -> dict[str, dict[str, Any]]:
-    """Kernels and summed device µs per op key for one eager step."""
-    from torch.profiler import ProfilerActivity, profile, record_function
-
-    _run(step)
-    torch.cuda.synchronize()
-    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
-        for op, _, program in step:
-            with record_function(f"tox|{op.key}"):
-                program()
-        torch.cuda.synchronize()
-    events = list(prof.profiler.kineto_results.events())
-    ranges = sorted((e.start_ns(), e.start_ns() + e.duration_ns(), e.name()[4:]) for e in events
-                    if e.name().startswith("tox|") and e.device_type() == torch.autograd.DeviceType.CPU)
-    launch_at = {e.correlation_id(): e.start_ns() for e in events
-                 if e.device_type() == torch.autograd.DeviceType.CPU and ("Launch" in e.name() or "Memset" in e.name()
-                                                                          or "Memcpy" in e.name())}
-    out: dict[str, dict[str, Any]] = defaultdict(lambda: {"kernels": 0, "device_us": 0.0, "names": Counter()})
-    unattributed = 0
-    starts = [r[0] for r in ranges]
+def _profile(entries: list[tuple[str, Program, Program | None]]) -> dict[str, dict[str, Any]]:
+    """Kernels and summed device µs per label; each entry is (label, program, untimed preamble or None)."""
     import bisect
 
+    from torch.profiler import ProfilerActivity, profile, record_function
+
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+        for label, program, preamble in entries:
+            if preamble is not None:
+                preamble()
+            with record_function(f"tox|{label}"):
+                program()
+        torch.cuda.synchronize()
+    cpu, cuda = torch.autograd.DeviceType.CPU, torch.autograd.DeviceType.CUDA
+    events = list(prof.profiler.kineto_results.events())
+    ranges = sorted((e.start_ns(), e.start_ns() + e.duration_ns(), e.name()[4:]) for e in events
+                    if e.name().startswith("tox|") and e.device_type() == cpu)
+    launch_at = {e.correlation_id(): e.start_ns() for e in events
+                 if e.device_type() == cpu and any(api in e.name() for api in ("Launch", "Memset", "Memcpy"))}
+    starts = [r[0] for r in ranges]
+    out: dict[str, dict[str, Any]] = defaultdict(lambda: {"kernels": 0, "device_us": 0.0, "names": Counter()})
+    unattributed = 0
     for e in events:
-        if e.device_type() != torch.autograd.DeviceType.CUDA or e.name().startswith("tox|"):
+        if e.device_type() != cuda or e.name().startswith("tox|"):
             continue
         t = launch_at.get(e.correlation_id())
         i = bisect.bisect_right(starts, t) - 1 if t is not None else -1
         if i < 0 or t > ranges[i][1]:
-            unattributed += 1
+            unattributed += 1  # the preamble's kernels land here too
             continue
         row = out[ranges[i][2]]
         row["kernels"] += 1
@@ -346,6 +347,13 @@ def profile_step(step: Step) -> dict[str, dict[str, Any]]:
     if unattributed:
         out["(unattributed)"]["kernels"] = unattributed
     return dict(out)
+
+
+def profile_step(step: Step) -> dict[str, dict[str, Any]]:
+    """Kernels and summed device µs per op key for one eager step."""
+    _run(step)
+    torch.cuda.synchronize()
+    return _profile([(op.key, program, None) for op, _, program in step])
 
 
 def time_eager(step: Step, iters: int) -> float:
@@ -396,29 +404,30 @@ def _replay_ms(programs: list[Program], stream: torch.cuda.Stream, replays: int 
     return sorted(times)[len(times) // 2]
 
 
-def time_programs(step: Step, programs: Programs, stream: torch.cuda.Stream, hot_reps: int = 32,
-                  cold_reps: int = 8) -> dict[int, float]:
-    """µs per call of every distinct program replayed from a CUDA graph.
+def time_programs(step: Step, programs: Programs, stream: torch.cuda.Stream, floor_us: float, hot_reps: int = 32,
+                  cold_reps: int = 3) -> dict[int, float]:
+    """µs per call of every distinct program as decode pays it.
 
-    Hot programs (activation-sized) repeat back to back: their inputs are in L2 in decode too. Cold ones
-    alternate with an L2 flush and the flush-only graph is subtracted, so weights and KV come from HBM.
+    Hot programs (activation-sized inputs, which sit in L2 in decode too) repeat back to back in one CUDA
+    graph. Cold ones (weights, KV) are profiled right after an L2 flush: the median summed kernel time over
+    `cold_reps` calls, plus each launch at the graph floor measured on this device.
     """
-    flush_words = int(torch.cuda.get_device_properties(0).L2_cache_size * 3 // 4)
-    src = torch.zeros(flush_words, dtype=torch.int32, device="cuda")
-    dst = torch.empty_like(src)
-    kernel = _stream_kernel()
-    grid = ((flush_words + 1023) // 1024,)
-    flush = lambda: kernel[grid](src, dst, flush_words, flush_words, BLOCK=1024)  # noqa: E731
-    flush_ms = _replay_ms([flush] * cold_reps, stream)
+    # A read-only flush: evicted lines are clean, so the timed op pays no write-back of the flush.
+    flush_buf = torch.ones(int(torch.cuda.get_device_properties(0).L2_cache_size // 2), dtype=torch.int32, device="cuda")
+    flush = lambda: flush_buf.sum()  # noqa: E731
     out: dict[int, float] = {}
+    cold: list[Program] = []
     for _, _, program in step:
-        if id(program) in out:
+        if id(program) in out or any(program is c for c in cold):
             continue
         if programs.cold[id(program)]:
-            ms = (_replay_ms([flush, program] * cold_reps, stream) - flush_ms) / cold_reps
+            cold.append(program)
         else:
-            ms = _replay_ms([program] * hot_reps, stream) / hot_reps
-        out[id(program)] = max(ms, 0.0) * 1e3
+            out[id(program)] = _replay_ms([program] * hot_reps, stream) / hot_reps * 1e3
+    runs = [_profile([(str(i), program, flush) for i, program in enumerate(cold)]) for _ in range(cold_reps)]
+    for i, program in enumerate(cold):
+        samples = sorted(run[str(i)]["device_us"] for run in runs)
+        out[id(program)] = samples[len(samples) // 2] + runs[0][str(i)]["kernels"] * floor_us
     return out
 
 
@@ -442,14 +451,15 @@ def measure(graph: Graph, distinct: bool, iters: int = 20) -> dict[str, Any]:
     per_op = profile_step(step)
     eager_ms = time_eager(step, iters)
     graph_ms = time_graph(captured, iters, stream)
-    call_us = time_programs(captured, programs, stream)
+    floor = launch_floor()
+    call_us = time_programs(captured, programs, stream, floor["graph_us"])
     for op, _, program in captured:
         per_op[op.key]["graph_us"] = per_op[op.key].get("graph_us", 0.0) + call_us[id(program)]
     kernels = sum(row["kernels"] for key, row in per_op.items() if key != "(unattributed)")
     kernel_ms = sum(row["device_us"] for row in per_op.values()) / 1e3
     ops_ms = sum(row.get("graph_us", 0.0) for row in per_op.values()) / 1e3
     return {
-        "device": device_info(), "launch_floor": launch_floor(), "verdict": verdict, "per_op": per_op,
+        "device": device_info(), "launch_floor": floor, "verdict": verdict, "per_op": per_op,
         "step": {"eager_ms": eager_ms, "graph_ms": graph_ms, "sum_of_ops_graph_ms": ops_ms,
                  "profiled_kernel_ms": kernel_ms, "kernels": kernels, "ops": len(step), "iters": iters,
                  "programs": len({id(p) for _, _, p in step}), "distinct_buffers": distinct,
