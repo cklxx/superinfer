@@ -26,7 +26,6 @@
   - All three are defaulted, so every existing constructor call and pickle over the ZMQ seam is
     unchanged. DeepInfer's draft length stays process-wide (`DEEPINFER_USE_NEXTN_DECODE`); the
     adapter rejects a request-level value that differs instead of ignoring it.
-
 * **TOX (small-kernel toxicity; docs/brief-tox.md, docs/reports/toxicity.md):** no seam changes. Three of the
   five fusion targets need one dispatch line each inside `deepinfer/` (decision D-2), so they are recorded here
   instead of edited:
@@ -40,7 +39,6 @@
     `decode_index` torch branch builds candidate blocks over `block_tables.shape[1]`, so layer 20 (C1, index
     page 128) scans `max_model_len` every step. The `decode_index` option that replaces it (IDXD) must bound
     its scan by the device-side `klen`, keeping shapes static for CUDA graphs.
-
 * **MPKVENDOR (vendored Mirage MPK backend; docs/brief-mpk-vendor.md, docs/reports/mpk-vendor.md):** no seam
   or request-field changes.
   - CR-MPKVENDOR-1, `superinfer/models/registry.py` `ModelFamily`: add `QWEN3 = "qwen3"` (HF
@@ -48,7 +46,6 @@
     for SM90 in `online_pinned` mode is qwen3, but `launch._build_mpk` resolves the family through the
     registry, so `--engine mpk` cannot reach it. Workaround: construct `MPKEngine(MPKEngineConfig(...))` directly
     with the qwen3 family and `max_model_len` at most 4096, as the opt-in SM90 test does.
-
 * **V41LEAD (V4.1-on-MPK lead, branch v41-mpk; docs/reports/v41-mpk.md):** v41-mpk carries the `mpk-vendor` merge
   (4 commits, 148 files), because the V4.1 builder, the kernel-name test and the serve path read
   `superinfer/mpk/runtime/` and `superinfer/engine/_mirage.py`, which main does not have. Requests for files this lead
@@ -68,7 +65,6 @@
     `lab.config.Experiment` gains `engine: str = 'deepinfer'` and `model_revision: str | None = None` (defaulted;
     `lab/configs/s3_mpk.yaml` and `lab/compare.py --rows` read them). The owner of the manifest declares all four
     at the platform merge. No code change is proposed.
-
 * **V41INDEX (SM90 sparse attention for Mirage; docs/brief-v41-index.md, docs/mpk-v41-run.md):** no edits inside
   `deepinfer/`. The capability the Mirage path needs:
   - CR-V41INDEX-1, `deepinfer/kernels.toml` `[capabilities]` (after `flashinfer_mla_sparse`, line 17): add
@@ -83,7 +79,6 @@
   - Not requested yet: a `deepseek_v4_1` attention option `mirage_sparse_mla_sm90` (`requires = ["mirage_sparse_mla_sm90"]`,
     ahead of `torch_sparse_attention`, `kernels.toml:74`). `attention_backend.py:443` `decode_mla_mqa_sparse` has no
     branch that could dispatch it, and the tasks do not exist; request it with that branch once they do.
-
 * **V41SERVE (serve V4.1 through MPK; docs/brief-v41-serve.md, docs/mpk-v41-run.md):** no `deepinfer/` edits.
   - CR-V41SERVE-1, V41BUILD builder `superinfer/mpk/builders/deepseek_v4_1.py`: export
     `bind_runtime(plan, *, device: int, max_batch_size: int, max_model_len: int) -> runner` next to
@@ -105,7 +100,6 @@
     in `superinfer/engine/mpk.py`. Keep this branch's `_Unsupported` (same name and meaning), route
     `deepseek_v4_1` to `_mpk_v41.V41Backend`, and every other family to main's `_mirage._MirageBackend`; it is a
     per-request `step()` backend and runs unchanged through `_StepAdapter`.
-
 * **KX-index_topk (`index_topk` on SGLang's DeepSeek-V4 top-k; docs/brief-kx-index_topk.md):** no `deepinfer/` edit
   made; the shipped path changes behind `superinfer.kernels.fused.topk.topk_remap`, the symbol deepinfer already imports.
   - CR-KXTOPK-1, `deepinfer/kernels.toml:239`: rename the option `triton_topk_remap` to `sglang_topk_v2_remap`, and the
@@ -127,17 +121,30 @@
     deepinfer's eager warm-up step does this if it runs the decode index path once.
   - CR-KXTOPK-5, packaging, `setup.py:88`: add `"superinfer.kernels.upstream.sglang_dsv4_topk": ["csrc/**/*.cuh",
     "include/**/*.h", "include/**/*.cuh", "NOTICE", "LICENSE"]` so a non-editable install ships the headers.
-
-
 ## Retired branch: v41-mpk (2026-10-25)
-
 Its last four commits declared the batch-call symbols in `docs/interface-surface.yaml` and moved the builders to
 `superinfer/mpk/_builders/`. Both are superseded: the freeze test that read the surface file is gone under the black-box
 policy, and the builders now live in `superinfer/mpk/builders/` with the copied runtime in `superinfer/mpk/runtime/`.
 The branch was deleted; its diff was 17 files, 83 insertions, 49 deletions.
-
 ## Retired branches: bb-tests, bb-shrink (2026-10-25)
-
 Both were merged once and then kept receiving bookkeeping commits after the merge ("0 tests removed" tallies, a
 duplicate-prefix guard in `tests/conftest.py`, small tweaks to two http tests). Diffs against main were 32 and 328 lines.
 The branches were deleted to keep one branch alive; the guard they carried is not worth a second integration pass.
+* **KX-decode_index (`decode_index` on the best public SM90 kernel; docs/brief-kx-decode_index.md):** no seam or
+  request-field changes. `superinfer.kernels.indexer.paged_decode.triton_paged_mqa_logits` keeps its name and
+  signature; it now dispatches to vLLM `6f51433` / SGLang `c00e7e1` ports in `superinfer/kernels/upstream/`
+  (default `vllm`). With `triton_indexer` detected, SM90 already resolves `decode_index` to it for page 128 and
+  for candidates at page 64; dense rows at page 64 resolve to DeepGEMM `sm90_fp8_paged_mqa_logits`.
+  - CR-KXDI-1, `deepinfer/kernels.toml:174-184`: to make `decode_index` resolve to `triton_paged_mqa_logits` on
+    every SM90 fact set, move the `triton_paged_mqa_logits` option (:180-184) above the SM90
+    `fp8_fp4_paged_mqa_logits` option (:174-178). Apply only if the H200 run in docs/kernel-matrix-v41.md
+    (decode_index row) shows the vLLM port at or below DeepGEMM's p50 on the dense page-64 shapes; otherwise
+    keep the order and close this request.
+  - CR-KXDI-2, `deepinfer/kernels.toml:18` and `:179` (text only): the
+    `triton_indexer` text says "in-tree Triton indexer kernels"; `triton_paged_mqa_logits` is now vLLM's
+    `_fp8_paged_mqa_logits_decode_kernel` adapted (SGLang `_fp4_index_logits_paged_kernel` port behind
+    `variant="sglang"`). Suggested :179 text: "Any page size, dense or candidates; vLLM 6f51433 paged FP8 MQA
+    logits adapted (superinfer/kernels/upstream/NOTICE); reads only the candidate keys, skips tiles past klen."
+  - CR-KXDI-3, note for CR-TOX-3: both ports skip every tile whose columns are all past the device-side `klen`
+    (no loads, no MMA), so the dense call's scan is bounded by `klen`; only the `-inf` stores span the full
+    static width.
