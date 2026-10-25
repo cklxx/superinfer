@@ -51,3 +51,14 @@ Workers seen this cycle:
 - NOFAKE (owner's, branch `no-fake`, tmux `cc-NOFAKE`; not dispatched by the lead): it deletes FakeRuntime and adds a CPU adapter. In progress, not merged.
 - MPKPORT (lead's, CR-MPKRT-2): in progress.
 - ckl (RTX 4070 Ti SUPER): `RESULT: FAIL cython`, a link error. Classified as an environment mismatch, per the owner.
+
+## Update ~03:10 (lead3 b3252e5, after glue6 c00c9f9; measured by the lead)
+
+T1 coverage, recomputed from the plan: **841/841 named, 763/841 gap-free.**
+- Fixed in the builder: router_topk 40 (`routed_scaling_factor` 1.5) and attend_merge 40 (`attn_sink` (64,)).
+- index_topk candidates is aliased to the index_logits output: every token of a page is a candidate. That is valid because page_size 64 ≤ index_topk 512; candidate-block restriction stays unmodelled, as `_UNMODELED_SPARSE` already says.
+- 78 ops keep written reasons in `plan_gaps`:
+  - attend_split 40: no op writes, compresses or gathers the KV rows;
+  - index_logits 38: no index-query projection, no k producer, no head weights or k_scale.
+  - Both are the KV/indexer front end that the plan does not model. `resolve()` still refuses at `attend_split#5`.
+- Suite: 93 passed, 47 skipped, 0 failed. `tests/mpk/test_wire.py:120` asserts the exact 2-kind gap set.
