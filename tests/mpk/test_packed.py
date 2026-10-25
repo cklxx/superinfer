@@ -81,8 +81,14 @@ def test_every_layout_refusal_names_the_tensor():
     _refusal(lambda: packed.dequantize(packed.FP8, codes, np.where(scale == scale[0, 0], 255, scale), w), w, "255")
     _refusal(lambda: packed.dequantize(packed.FP8, np.where(codes == codes[0, 0], 0x7F, codes), scale, w), w, "0x7F")
     record = packed.PackedTensor(w, "s", packed.FP8, (96, 128))
-    _refusal(lambda: PackedWeight.fuse([record], [torch.from_numpy(codes)], [torch.from_numpy(scale)], (64, 128),
-                                       label="op z"), "op z", "[96, 128]")
+
+    def fuse(c, s, shape=(96, 128)):
+        return lambda: PackedWeight.fuse([record], [torch.from_numpy(c)], [torch.from_numpy(s)], shape, label="op z")
+
+    _refusal(fuse(codes, scale, (64, 128)), "op z", "[96, 128]")
+    _refusal(fuse(codes, scale[:2]), "op z", "packed scales [2, 4]")
+    _refusal(fuse(codes, np.where(scale == scale[0, 0], 255, scale).astype(np.uint8)), "op z", w, "255")
+    _refusal(fuse(np.where(codes == codes[0, 0], 0xFF, codes).astype(np.uint8), scale), "op z", w, "0x7F/0xFF")
 
 
 @pytest.mark.portable

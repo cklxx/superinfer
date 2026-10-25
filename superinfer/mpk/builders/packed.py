@@ -12,7 +12,7 @@ A value is code_value * 2 ** (scale_byte - 127), the convention of `deepinfer/hu
 same BF16 operand a load-time widening would have stored, without ever holding the widened matrix.
 
 This module classifies a checkpoint tensor (`classify`), refuses by name one that cannot stay packed
-(`PackedLayoutError`), counts stored bytes, and quantises with numpy for the synthetic writer. The torch operand path is `superinfer.mpk.builders.packed_weight`.
+(`PackedLayoutError`), and quantises with numpy for the synthetic writer. The torch operand path is `superinfer.mpk.builders.packed_weight`.
 """
 
 from __future__ import annotations
@@ -101,13 +101,6 @@ def check_fusable(parts: list[PackedTensor | None], where: str) -> None:
 def expert_of(name: str) -> int | None:
     match = _EXPERT.search(name)
     return int(match[1]) if match else None
-
-
-def stored_bytes(fmt: str, rows: int, cols: int) -> int:
-    """Codes plus scales of one packed [rows, cols] matrix."""
-    if fmt == FP8:
-        return rows * cols + -(-rows // BLOCK) * -(-cols // BLOCK)
-    return rows * cols // 2 + rows * (cols // BLOCK)
 
 
 # -- numpy codecs (the synthetic writer, tests) ---------------------------------------------------------------------
