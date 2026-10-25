@@ -28,10 +28,13 @@ bytes count all named non-view buffers without reuse.
 ## CPU acceptance
 
 All three commands from the brief passed again on 2026-10-25 against branch
-`v41-moe` at `f177c96cca09d36332e518fbf91c6e387187a1b3`. The implementation
+`v41-moe` at `96b2872358334de33ea37d966b028c13c4f52600`. The implementation
 and tests were already present at that revision; this completion review made
 no source changes. Independent reviews of the kernel bindings and CPU numerics
-found no additional defects within the brief's CPU acceptance scope. The
+found no additional defects within the brief's CPU acceptance scope. The review
+checked native task operand partitions, the grouped kernel's routing metadata,
+16-token chunk limits, correction-bias selection and shared-output combination.
+All four required token counts were also rebuilt from the current checkpoint. The
 numerical suite also executes the vendored weighted-combine source on the host:
 
 ```sh
@@ -76,8 +79,8 @@ the following results. Every plan contains 40 MoE layers and
 The checkpoint configuration SHA-256 for this acceptance run is
 `8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879`.
 Across the four test files, all 285 tests passed with no skips.
-The fresh acceptance run reported 133 plan tests in 0.50s, 145 numerical tests
-in 1.12s, and seven registration/accumulator tests in 0.13s. Lint and formatting
+The fresh acceptance run reported 133 plan tests in 0.49s, 145 numerical tests
+in 1.11s, and seven registration/accumulator tests in 0.13s. Lint and formatting
 also passed. The protected `deepinfer/`, `superinfer/`, `tests/server/` and
 `lab/` paths were not changed; no push or merge was performed.
 
