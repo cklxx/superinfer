@@ -154,7 +154,8 @@ report() {  # NAME BEFORE AFTER
 build_rust() {  # NAME CRATE_DIR
   local so="$SRC/build/$1/release/lib$1.so" before
   before=$(digest "$so")
-  (cd "$SRC/$2" && "$CARGO" build --release --quiet --target-dir "$SRC/build/$1")
+  (cd "$SRC/$2" && "$CARGO" build --release --target-dir "$SRC/build/$1") > "$BUILD_ROOT/cargo-$1.log" 2>&1 \
+    || { tail -20 "$BUILD_ROOT/cargo-$1.log" >&2; exit 1; }
   [[ -f "$so" ]] || { echo "cargo did not produce $so" >&2; exit 1; }
   report "lib$1.so" "$before" "$(digest "$so")"
 }
