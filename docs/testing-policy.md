@@ -299,13 +299,17 @@ the real tokenizer, manager and HTTP serialization, and keeps the suite at 39 te
 
 Acceptance uses the full `tests/` tree, not just `tests/server`. The gate runs the same suite followed by all three smoke commands above.
 
-Verified again after the final boundary review on 2026-10-25:
+Reverified on 2026-10-25 against the committed reduction. An independent HTTP/engine and CLI/smoke review
+found no remaining policy gaps. The inventory was checked against policy baseline `f49a309`: all 120 original
+test files have exactly one decision (14 rewrite, 106 delete), leaving seven test files. There are no changes
+under `deepinfer/**` or `superinfer/**` from that baseline. The V4.1 APIs remain absent as recorded in
+`CR-BBTESTS-1`.
 
 ```text
 .venv/bin/python -m pytest -q tests 2>&1 | tail -1
-39 passed, 1 warning in 4.09s
+39 passed, 1 warning in 4.08s
 bash scripts/gate.sh
-39 passed, 1 warning in 4.16s
+39 passed, 1 warning in 4.13s
 serve / short / speculation: all smoke expectations PASS
 ```
 
