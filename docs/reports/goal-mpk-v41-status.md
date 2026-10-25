@@ -52,6 +52,20 @@ Workers seen this cycle:
 - MPKPORT (lead's, CR-MPKRT-2): in progress.
 - ckl (RTX 4070 Ti SUPER): `RESULT: FAIL cython`, a link error. Classified as an environment mismatch, per the owner.
 
+## Update ~04:40 (lead3 1572425, after glue6-kv 6a5e39c; measured by the lead)
+
+- The plan now follows V4.1's cross-layer topology:
+  - The indexer runs only on the 8 index source layers (2, 8, 14, 20, 24, 28, 32, 36): `deepinfer/model_executor/models/v4_modules/attn.py:314` and `deepinfer/hugging_face/config.py:60-74`.
+  - The plan drops from 841 to 781 ops.
+- Coverage: 781/781 named; 733/781 gap-free (`plan_gaps`: attend_split 40, index_logits 8). `resolve` still refuses at `attend_split#5`, with 48 gapped ops.
+- Test change in `test_v41_attention_ref.py`:
+  - It replaces `index_k_layer(source) == source` with a per-layer check against both config maps.
+  - It is stricter, not weaker: it checks 38 layers instead of 8, adds 3 new asserts, and the old assert contradicted `config.py:74` for layers 24-36.
+- Measured after the merge:
+  - `pytest -q tests`: 99 passed, 47 skipped, 0 failed; `-m portable`: 36 passed; `test_port`: 5 passed.
+  - fake grep: 0; edits under `adapters/mirage/`: 0.
+  - CPU `/generate [7,8,9]`: 200 with `[6307,120,28541,23673,7144,20489]`, twice; blackbox 14 passed, 0 failed.
+
 ## Update ~03:10 (lead3 b3252e5, after glue6 c00c9f9; measured by the lead)
 
 T1 coverage, recomputed from the plan: **841/841 named, 763/841 gap-free.**
