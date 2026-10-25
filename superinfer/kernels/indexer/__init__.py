@@ -16,9 +16,9 @@ only when Triton imports, and the `triton_indexer` build capability
 """
 
 from . import handwritten_mqa, paged_decode, triton_mqa
-from .reference import engine_candidate_mqa_logits, reference_candidate_mqa_logits
+from .reference import engine_candidate_mqa_logits, numpy_candidate_mqa_logits, reference_candidate_mqa_logits
 
-__all__ = ["engine_candidate_mqa_logits", "reference_candidate_mqa_logits"]
+__all__ = ["engine_candidate_mqa_logits", "numpy_candidate_mqa_logits", "reference_candidate_mqa_logits"]
 
 if triton_mqa.triton is not None:
     from .paged_decode import triton_paged_mqa_logits

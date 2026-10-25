@@ -1,4 +1,4 @@
-"""fp32 torch reference of the candidate MQA logits (`candidate_index` / paged `decode_index`).
+"""fp32 torch and float64 numpy references of the candidate MQA logits (`candidate_index` / paged `decode_index`).
 
     logits[q, c * B + j] = sum_h w[q, h] * relu(q[q, h] . (k[t] * sf[t])),  t = blocks[q, c] * B + j
 
@@ -46,6 +46,30 @@ def reference_candidate_mqa_logits(q, kv, weights, blocks, block_size, starts, e
         scores = (q[row].float() @ k.T).relu() * weights[row].float()[:, None]
         out[row] = torch.where(valid[row], scores.sum(0), -torch.inf)
     return out
+
+
+def numpy_candidate_mqa_logits(q, keys, sf, weights, blocks, block_size, starts, ends, *, block_table=None):
+    """The same formula in float64 numpy, independent of torch: q [T, H, D], keys [N, D] (or
+    [pages, page_size, D] with `block_table`) and sf [N] (or [pages, page_size]) already dequantized
+    to float arrays, weights [T, H], integer blocks [T, C], starts and ends [T]. Returns float32 [T, C * B]."""
+    import numpy as np
+
+    q, keys, weights = (np.asarray(x, dtype=np.float64) for x in (q, keys, weights))
+    sf = np.asarray(sf, dtype=np.float64)
+    blocks, starts, ends = (np.asarray(x, dtype=np.int64) for x in (blocks, starts, ends))
+    local = (blocks[..., None] * block_size + np.arange(block_size)).reshape(blocks.shape[0], -1)
+    valid = (local >= 0) & (local < (ends - starts)[:, None])
+    t = np.where(valid, local, 0)
+    if block_table is None:
+        phys = t + starts[:, None]
+        k = keys.reshape(-1, keys.shape[-1])[phys] * sf.reshape(-1)[phys][..., None]
+    else:
+        page_size = keys.shape[1]
+        pages = np.asarray(block_table, dtype=np.int64)[np.arange(t.shape[0])[:, None], t // page_size]
+        k = keys[pages, t % page_size] * sf.reshape(keys.shape[:2])[pages, t % page_size][..., None]
+    scores = np.maximum(np.einsum("qhd,qtd->qht", q, k), 0.0)
+    out = (scores * weights[..., None]).sum(axis=1)
+    return np.where(valid, out, -np.inf).astype(np.float32)
 
 
 def engine_candidate_mqa_logits():
