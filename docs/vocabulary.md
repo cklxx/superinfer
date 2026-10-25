@@ -32,7 +32,7 @@ kernel rows and role rows; a count is always written as `58 kernel rows + 83 rol
 | `StubEngine` | the test double in `superinfer/engine/stub.py`, no model |
 | `DeepInferEngine` | the adapter that drives the real engine through IPC |
 | `RouterEngine` | the engine that forwards to instances over HTTP |
-| `MPKEngine` | the engine whose device backend is not implemented |
+| `MPKEngine` | the engine that drives the vendored Mirage MPK runtime; it has a model adapter for qwen3 only, none for the three `model_family` values |
 
 The bare word `stub` is only used for `StubEngine`. A status column says `implemented`, `partial`
 or `no backend` — never `stub`.

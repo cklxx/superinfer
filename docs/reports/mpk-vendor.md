@@ -68,7 +68,7 @@ is therefore refused with a 400-class `ValueError`, not ignored.
 The fixture is the Qwen3-8B `config.json` shape. Every number below comes from vendored upstream code:
 - `Qwen3Builder.build_from_config` runs against a recorder standing in for `PersistentKernel`, which gives the
   layer calls and their grids;
-- `utils.get_configurations_from_gpu` runs with a 132-SM H200 property stub, which gives workers and schedulers;
+- `utils.get_configurations_from_gpu` runs with a 132-SM H200 device-property test double, which gives workers and schedulers;
 - `kv_planner.pages_per_request` gives the KV page count;
 - `persistent_kernel.get_compile_command(target_cc=90)` gives the nvcc line.
 
@@ -130,7 +130,7 @@ kernel test map: 72 option rows, 12 covered, 60 pending, 0 gap; 12 numerics test
   - The dry-run plan and the CLI.
   - Vendor checks: one shared source line per file; byte-identical to the clone; all 21 vendored `.py` files parse;
     `model_registry` imports and registers.
-- **Vendored modules import cleanly where nothing native is needed.** Each leaf module was imported under stub
+- **Vendored modules import cleanly where nothing native is needed.** Each leaf module was imported under test-double
   parent packages, because upstream `mirage/__init__.py` preloads libz3 and the native core. Two environments:
   the gate venv (no torch), and a throwaway CPU torch 2.14.1 venv in `/tmp/mpkv` (outside the worktree; nothing
   was installed into the shared venv).
@@ -146,7 +146,7 @@ kernel test map: 72 option rows, 12 covered, 60 pending, 0 gap; 12 numerics test
 
   The runtime's core (`persistent_kernel`, `mpk`, `model_runner`) needs `mirage.core`. That is the Cython
   extension over Mirage's C++ (`src/`, z3, cutlass, and two Rust crates). The clone's `deps/` submodules are
-  empty and `python/mirage/core.pyx` is a 0-byte stub. Building it means fetching cutlass and z3, a Rust
+  empty and `python/mirage/core.pyx` is a 0-byte placeholder. Building it means fetching cutlass and z3, a Rust
   toolchain, and a CMake/CUDA build of `src/`, well past "a few GB" on a 33 GB disk. **Per the brief I stopped
   there; the core was not built.**
 
@@ -217,5 +217,5 @@ registry has no qwen3 family. Even then, `--max-model-len 4096` is required, bec
 - Defects found while wiring:
   - The first vendor pass missed `python/mirage/version.py`. `import mirage` would fail at its last line;
     caught by an import-closure grep before commit.
-  - Upstream facts the old stub could not know, now refused explicitly: SM90 has no sampling tasks (`*_sm100`
+  - Upstream facts the old placeholder MPKEngine could not know, now refused explicitly: SM90 has no sampling tasks (`*_sm100`
     only); the builder's 4096-row RoPE cap; device 0 is hard-wired.

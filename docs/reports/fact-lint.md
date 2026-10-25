@@ -84,6 +84,7 @@ The brief says to hand these over, not fix them. Routing:
 <!-- KNOWN:BEGIN -->
 | file | rule | count |
 |---|---|---|
+| `docs/CHANGE-REQUESTS.md` | `model-family` | 1 |
 | `docs/api.md` | `stub` | 1 |
 | `docs/boot/BENCH.md` | `stub` | 1 |
 | `docs/boot/DRY.md` | `stub` | 1 |
@@ -132,6 +133,7 @@ The brief says to hand these over, not fix them. Routing:
 | `docs/reports/kernels-ranking.md` | `count-table` | 2 |
 | `docs/reports/kg-attn.md` | `stub` | 2 |
 | `docs/reports/lab-harden.md` | `stub` | 1 |
+| `docs/reports/mpk-vendor.md` | `model-family` | 1 |
 | `docs/reports/ortho.md` | `count-kind` | 4 |
 | `docs/reports/spec.md` | `stub` | 5 |
 | `docs/research/research-sm90-opts.md` | `count-kind` | 1 |
@@ -175,9 +177,10 @@ The brief says to hand these over, not fix them. Routing:
 | `tests/server/sm90/test_indexer.py` | `stub` | 2 |
 | `tests/server/test_group_tags.py` | `stub` | 1 |
 | `tests/server/text/test_tokenizer_manager.py` | `stub` | 1 |
-| total | | **217** |
+| total | | **219** |
 
 ```text
+docs/CHANGE-REQUESTS.md:50 model-family: model_family="qwen3", max_model_len<=4096))` directly, as the opt-in SM90 test does.
 docs/api.md:226 stub: | `stub` | any `k` (simulated: drafts `min(k, remaining - 1)`, misses every 4th position) |
 docs/boot/BENCH.md:60 stub: paste a real `bench serve` run against the stub and a real `bench kernels m1 --device cpu` run.
 docs/boot/DRY.md:57 stub: 2. `blackbox` — `$PY scripts/blackbox.py` (all 8 routes over real HTTP against the stub; written by BOOT-API)
@@ -273,6 +276,7 @@ docs/reports/kernels-ranking.md:41 count-table: **34 of 39 roles** have a best k
 docs/reports/kg-attn.md:90 stub: The new stub pins the recorded constructor, `plan`, and `run` signatures and
 docs/reports/kg-attn.md:204 stub: merging when work becomes empty; the CPU stub cannot prove this. Run memory
 docs/reports/lab-harden.md:116 stub: against the stub server. The stub run uses one client per draft length. It checks lossless tokens,
+docs/reports/mpk-vendor.md:35 model-family: - **Construction** (no torch, no GPU): checks `model_family == "qwen3"` (any other family:
 docs/reports/ortho.md:29 count-kind: | `kernel_names()`, `moe_kernel()`, `decode_index_kernel()`, the 4 boolean selectors | role options in `deepinfer/kernels.toml` (8 DeepSeek roles, 23 options) |
 docs/reports/ortho.md:30 count-kind: | `superinfer/kernels/probe.py` `_KERNELS` (56 literal rows) | `[[probe]]` rows in the table (57 rows), read via `superinfer/kernels/table.py` (43 lines) | `pro
 docs/reports/ortho.md:31 count-kind: | 56 hand-written rows in `docs/kernels.md` | rendered between `<!-- kernels:<family> -->` markers by `superinfer/kernels/render.py` (57 lines) | docs diff +20/
@@ -381,10 +385,10 @@ tests/server/http/test_conformance.py:11 stub: def test_stub_conformance(role):
 tests/server/http/test_speculation.py:4 stub: The stub drafts min(k, budget - emitted - 1) positions per decode step and misses every 4th output
 tests/server/kernels/test_table.py:138 mpk-family: assert {family for family, key in keys} <= families | {"mpk"}
 tests/server/kernels/test_table.py:154 mpk-family: family = "mpk"
-tests/server/lab/test_draft_sweep.py:80 stub: def _stub_app(shift: int = 0):
-tests/server/lab/test_draft_sweep.py:102 stub: """The stub honours any draft length losslessly, so every candidate matches the baseline's tokens."""
-tests/server/lab/test_draft_sweep.py:107 stub: with TestClient(_stub_app()) as client:
-tests/server/lab/test_draft_sweep.py:128 stub: with TestClient(_stub_app()) as same, TestClient(_stub_app(shift=1)) as shifted:
+tests/server/lab/test_draft_sweep.py:93 stub: def _stub_app(shift: int = 0):
+tests/server/lab/test_draft_sweep.py:115 stub: """The stub honours any draft length losslessly, so every candidate matches the baseline's tokens."""
+tests/server/lab/test_draft_sweep.py:120 stub: with TestClient(_stub_app()) as client:
+tests/server/lab/test_draft_sweep.py:141 stub: with TestClient(_stub_app()) as same, TestClient(_stub_app(shift=1)) as shifted:
 tests/server/router/test_engine.py:171 model-family: @pytest.mark.parametrize("difference", [{"model_id": "other"}, {"model_family": "other"},
 tests/server/router/test_processes.py:1 stub: """Real stub + router subprocess coverage; native handlers remain owned by A."""
 tests/server/router/test_processes.py:141 stub: def test_build_router_discovers_stub_tokenizer_without_network_model_load():
@@ -437,3 +441,8 @@ VOCABULARY: 0 new beyond docs/reports/fact-lint.md
 On merge of `docs` (DOCNUM rows 1, 2, 3, 5): DOCNUM removed the bare verdict words, so the block was
 regenerated again and shrank to 217 (`go` 24 → 0). `docs/facts-fix-plan.md` joined `EXEMPT`, matching
 `QUOTES_THE_BAN` in `tests/server/test_verdicts.py`, which in turn now lists this report and the lint.
+
+On merge of `mpk-vendor` (MPKVENDOR): its four `stub` uses in `docs/reports/mpk-vendor.md` were reworded
+(test double, placeholder). Its two `model-family` hits (`docs/CHANGE-REQUESTS.md`, `docs/reports/mpk-vendor.md`)
+describe `MPKEngineConfig(model_family="qwen3")`, which is pending CR-MPKVENDOR-1 (add `QWEN3` to
+`ModelFamily`); they are handed to the registry owner in the block above and clear when the CR lands.

@@ -117,7 +117,7 @@ disagree, and checks that each `Missing` entry is what the engine's own error na
 |---|---|---|---|---|---|
 | `StubEngine(model_id="stub", model_family="deepseek_v4_1", role=UNIFIED, max_model_len=4096, block_size=128, step_delay_s=0.0)` | `engine/stub.py` | `stub` | A | implemented | — |
 | `DeepInferEngine(config, dp_policy, kv_transfer)` | `engine/deepinfer_adapter.py` | `deepinfer` | C | partial | prefix reuse (C-1), PD roles (C-2) |
-| `MPKEngine(config)` | `engine/mpk.py` | `mpk` | G | no backend | MPK device backend is not configured |
+| `MPKEngine(config)` | `engine/mpk.py` | `mpk` | G | no backend | verified Mirage MPK model adapter for model family |
 | `RouterEngine(pools, prefill_policy, decode_policy, poll_interval_s)` | `router/engine.py` | `router` | D | implemented | — |
 
 `StubEngine` replays the prompt's token ids cyclically, one token per delta, until
