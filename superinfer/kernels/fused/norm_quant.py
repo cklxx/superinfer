@@ -1,0 +1,150 @@
+"""Triton residual-add + RMSNorm + FP8 per-token-group quant: the `norm_quant` role on SM90.
+
+Unfused, a decode step writes the bf16 normalized row and reads it back to cast it: `norm` then
+`per_token_cast` (`deepinfer/model_executor/models/v4_modules/hc.py:315` at granularity 128, and every
+norm whose consumer FP8 linear casts at `linear.py:150`). Fused, one program owns one row: it adds
+the residual, takes the fp32 mean square, rounds the normalized value to bf16 exactly as the unfused
+chain stores it, and quantizes that bf16 value in registers, so the bf16 row never reaches memory.
+Output and scales are those of `tile_kernels.quant.per_token_cast(fmt="e4m3")` with FP32 scales,
+row-major or TMA-aligned column-major (`get_fp8_cast_params` on SM90).
+
+The same kernel with `NORM` or `QUANT` off is the one-op-per-launch baseline `bench/small` compares
+against. Imports without torch or Triton; `rmsnorm_fp8_quant` is defined only when Triton imports.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+try:
+    import triton
+    import triton.language as tl
+
+    from superinfer.kernels.fused._fp8 import e4m3_rne
+except ImportError:  # the shared CPU venv: the build capability `triton_fused_small` stays absent
+    triton = None
+
+Tensor = Any  # torch.Tensor; torch is imported inside the functions
+FP8_MAX = 448.0
+AMAX_CLAMP = 1e-4
+
+
+def _chunk(n: int, group: int) -> int:
+    """Columns per tile row: the quant group, or for a bf16 output the widest power of two <= 128 dividing n."""
+    if group:
+        return group
+    chunk = 128
+    while n % chunk:
+        chunk //= 2
+    return chunk
+
+
+def _warps(n: int) -> int:
+    return 4 if n <= 2048 else 8 if n <= 8192 else 16
+
+
+def alloc_sf(rows: int, groups: int, col_major: bool, device: Any) -> Tensor:
+    """FP32 scales `[rows, groups]`; column-major pads each column to 4 rows (TMA alignment, as tile_kernels)."""
+    import torch
+
+    if not col_major:
+        return torch.empty(rows, groups, dtype=torch.float32, device=device)
+    return torch.empty(groups, (rows + 3) // 4 * 4, dtype=torch.float32, device=device).mT[:rows]
+
+
+if triton is not None:
+    _FP8_MAX = tl.constexpr(FP8_MAX)
+    _AMAX_CLAMP = tl.constexpr(AMAX_CLAMP)
+
+    @triton.jit
+    def _norm_quant_kernel(
+        x_ptr, res_ptr, w_ptr, res_out_ptr, y_ptr, q_ptr, sf_ptr,
+        n, eps, out_scale,
+        stride_x, stride_r, stride_ro, stride_y, stride_q, stride_sr, stride_sg,
+        NORM: tl.constexpr, QUANT: tl.constexpr, HAS_RES: tl.constexpr, HAS_SCALE: tl.constexpr,
+        ROUND: tl.constexpr, NG: tl.constexpr, G: tl.constexpr,
+    ):
+        row = tl.program_id(0).to(tl.int64)
+        groups = tl.arange(0, NG)
+        cols = groups[:, None] * G + tl.arange(0, G)[None, :]
+        mask = cols < n
+        x = tl.load(x_ptr + row * stride_x + cols, mask=mask, other=0.0)
+        if NORM:
+            if HAS_RES:  # the sum is rounded to bf16 first, as `x + residual` in x.dtype
+                x = (x.to(tl.float32) + tl.load(res_ptr + row * stride_r + cols, mask=mask, other=0.0).to(tl.float32)).to(x.dtype)
+                tl.store(res_out_ptr + row * stride_ro + cols, x, mask=mask)
+            xf = x.to(tl.float32)
+            rstd = tl.math.rsqrt(tl.sum(tl.sum(xf * xf, axis=1), axis=0) / n + eps)
+            w = tl.load(w_ptr + cols, mask=mask, other=0.0).to(tl.float32)
+            y = ((xf * rstd).to(x.dtype).to(tl.float32) * w).to(x.dtype)
+            if HAS_SCALE:
+                y = (y.to(tl.float32) * out_scale).to(x.dtype)
+        else:
+            y = x
+        if QUANT:
+            yf = y.to(tl.float32)
+            amax = tl.maximum(tl.max(tl.abs(yf), axis=1), _AMAX_CLAMP)
+            sf = tl.math.div_rn(amax, tl.full(amax.shape, _FP8_MAX, tl.float32))
+            if ROUND:  # round the dequant scale up to a power of two (UE8M0-representable)
+                sf = ((sf.to(tl.int32, bitcast=True) + 0x007FFFFF) & 0x7F800000).to(tl.float32, bitcast=True)
+                inv = tl.math.div_rn(tl.full(sf.shape, 1.0, tl.float32), sf)
+            else:
+                inv = tl.math.div_rn(tl.full(amax.shape, _FP8_MAX, tl.float32), amax)
+            q = e4m3_rne(tl.clamp(yf * inv[:, None], -_FP8_MAX, _FP8_MAX))
+            tl.store(q_ptr + row * stride_q + cols, q, mask=mask)
+            tl.store(sf_ptr + row * stride_sr + groups * stride_sg, sf, mask=groups * G < n)
+        else:
+            tl.store(y_ptr + row * stride_y + cols, y, mask=mask)
+
+    def _launch(x: Tensor, *, weight: Tensor | None, eps: float, residual: Tensor | None, out_scale: float,
+                group: int, round_sf: bool, col_major_sf: bool) -> tuple[Tensor | None, Tensor | None, Tensor | None, Tensor | None]:
+        import torch
+
+        assert x.ndim == 2 and x.stride(-1) == 1 and x.dtype == torch.bfloat16
+        rows, n = x.shape
+        norm = weight is not None
+        if norm:
+            assert weight.shape == (n,) and weight.dtype == x.dtype and weight.is_contiguous()
+        if residual is not None:
+            assert norm and residual.shape == x.shape and residual.dtype == x.dtype and residual.stride(-1) == 1
+        if group:
+            assert n % group == 0 and group & (group - 1) == 0
+        chunk = _chunk(n, group)
+        res_out = torch.empty_like(residual) if residual is not None else None
+        y = None if group else torch.empty_like(x)
+        q = torch.empty(rows, n, dtype=torch.float8_e4m3fn, device=x.device) if group else None
+        sf = alloc_sf(rows, n // group, col_major_sf, x.device) if group else None
+        dummy = x
+        _norm_quant_kernel[(rows,)](
+            x, residual if residual is not None else dummy, weight if norm else dummy,
+            res_out if res_out is not None else dummy, y if y is not None else dummy,
+            q if q is not None else dummy, sf if sf is not None else dummy,
+            n, eps, out_scale,
+            x.stride(0), residual.stride(0) if residual is not None else 0, res_out.stride(0) if res_out is not None else 0,
+            y.stride(0) if y is not None else 0, q.stride(0) if q is not None else 0,
+            sf.stride(0) if sf is not None else 0, sf.stride(1) if sf is not None else 0,
+            NORM=norm, QUANT=bool(group), HAS_RES=residual is not None, HAS_SCALE=out_scale != 1.0, ROUND=round_sf,
+            NG=triton.next_power_of_2(triton.cdiv(n, chunk)), G=chunk, num_warps=_warps(n),
+        )
+        return y, q, sf, res_out
+
+    def rmsnorm_fp8_quant(
+        x: Tensor, weight: Tensor, eps: float, residual: Tensor | None = None, out_scale: float = 1.0,
+        group: int = 128, round_sf: bool = True, col_major_sf: bool = True,
+    ) -> tuple[Tensor, Tensor] | tuple[tuple[Tensor, Tensor], Tensor]:
+        """`[rows, n]` bf16 -> `(fp8, sf)`, or `((fp8, sf), x + residual)` with a residual (`tilelang_ops.norm.norm`'s return)."""
+        _, q, sf, res_out = _launch(x, weight=weight, eps=eps, residual=residual, out_scale=out_scale,
+                                    group=group, round_sf=round_sf, col_major_sf=col_major_sf)
+        return (q, sf) if residual is None else ((q, sf), res_out)
+
+    def rmsnorm(x: Tensor, weight: Tensor, eps: float, residual: Tensor | None = None, out_scale: float = 1.0) -> tuple[Tensor, Tensor | None]:
+        """The norm alone, one launch: the first half of the unfused baseline."""
+        y, _, _, res_out = _launch(x, weight=weight, eps=eps, residual=residual, out_scale=out_scale,
+                                   group=0, round_sf=True, col_major_sf=False)
+        return y, res_out
+
+    def fp8_quant(y: Tensor, group: int = 128, round_sf: bool = True, col_major_sf: bool = True) -> tuple[Tensor, Tensor]:
+        """The per-token cast alone, one launch: the second half of the unfused baseline."""
+        _, q, sf, _ = _launch(y, weight=None, eps=0.0, residual=None, out_scale=1.0,
+                              group=group, round_sf=round_sf, col_major_sf=col_major_sf)
+        return q, sf
