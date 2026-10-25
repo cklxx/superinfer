@@ -7,7 +7,10 @@
     check_concatenation(plan, shards)  # ShardError unless the shards are the plan, op for op
 
 A cut falls only where a sublayer starts (`CUT_OPS`: attn_norm, ffn_norm, final_norm), so one rank owns a layer's
-whole attention sublayer, its KV cache with it, and the only tensor that crosses a cut is the residual stream.
+whole attention sublayer and its sliding-window KV cache with it. In a dense, window-only plan the residual stream
+`x` is the only tensor that crosses a cut. In the full V4.1 plan a cut also carries index_topk's `out` and
+kv_compress's `kv_cache_c`, and from layer 20 on index_k_store's `k` and `k_scale`, because later layers read the
+latest producer of those names (docs/launch-n-summary.md, item 3).
 The cuts balance parameter bytes: of every placement of ranks - 1 cuts on the sublayer starts, the one with the
 smallest largest shard, the earliest such placement when several tie. A crossing set is the dataflow's own: the
 inputs the plan after the cut reads before it writes them, an input read through a view (`VIEWS`) counted as its
