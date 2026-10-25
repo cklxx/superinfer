@@ -1,0 +1,100 @@
+"""docs/kernels-ranking.md stays one row per kernels.toml role, in tier order, with sourced classes."""
+from __future__ import annotations
+
+import re
+import tomllib
+from collections import Counter
+from pathlib import Path
+
+from superinfer.kernels.table import TABLE_PATH
+
+ROOT = Path(__file__).resolve().parents[3]
+RANKING = ROOT / "docs" / "kernels-ranking.md"
+SELECTION = ROOT / "docs" / "kernels-selection.md"
+REPORT = ROOT / "docs" / "reports" / "kernels-ranking.md"
+
+DELTAS = ("equal", "better", "not-ported")
+CALLABLE = ("yes", "needs a vendored adapter", "needs a new kernel")
+COLUMNS = ("#", "tier", "family", "role", "today", "best", "source", "delta", "callable", "take")
+COMMIT = re.compile(r"`[0-9a-f]{7,40}`")
+
+
+def table_roles() -> list[tuple[str, str]]:
+    with TABLE_PATH.open("rb") as stream:
+        families = tomllib.load(stream)["families"]
+    return [(family, role) for family, spec in families.items() for role in spec.get("roles", {})]
+
+
+def ranking_rows() -> list[dict[str, str]]:
+    rows = []
+    for line in RANKING.read_text().splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if line.startswith("| ") and cells[0].isdigit():
+            assert len(cells) == len(COLUMNS), f"ranking row has {len(cells)} cells, expected {len(COLUMNS)}: {line}"
+            row = dict(zip(COLUMNS, cells))
+            row["role"] = row["role"].strip("`")
+            rows.append(row)
+    return rows
+
+
+def count_table(text: str, labels: tuple[str, ...]) -> dict[str, int]:
+    found = {}
+    for label in labels:
+        match = re.search(rf"^\| {re.escape(label)} \| (\d+) \|$", text, re.M)
+        assert match, f"no `| {label} | N |` count row"
+        found[label] = int(match.group(1))
+    return found
+
+
+def test_every_role_exactly_once():
+    rows = ranking_rows()
+    ranked = Counter((row["family"], row["role"]) for row in rows)
+    assert [key for key, n in ranked.items() if n > 1] == []
+    assert set(ranked) == set(table_roles()), (
+        f"missing {sorted(set(table_roles()) - set(ranked))}; unknown {sorted(set(ranked) - set(table_roles()))}"
+    )
+    assert [int(row["#"]) for row in rows] == list(range(1, len(rows) + 1))
+
+
+def test_vocabulary_and_evidence():
+    for row in ranking_rows():
+        where = f"{row['family']}.{row['role']}"
+        assert row["delta"] in DELTAS, where
+        assert row["callable"] in CALLABLE, where
+        assert COMMIT.search(row["source"]) or "@" in row["source"], f"{where}: source names no commit"
+        if row["delta"] == "better":
+            assert "https://" in row["take"], f"{where}: `better` needs a source URL"
+            assert "[P]" in row["take"] or "[F]" in row["take"], f"{where}: `better` needs [P] or [F]"
+        if row["delta"] == "not-ported":
+            assert "absence" in row["source"].lower(), f"{where}: `not-ported` must name the file proving the absence"
+            assert row["callable"] != "yes", where
+
+
+def test_tier_order():
+    rows = ranking_rows()
+    tiers = [int(row["tier"]) for row in rows]
+    assert tiers == sorted(tiers)
+    assert [(row["family"], row["role"]) for row in rows if row["tier"] == "1"] == [
+        ("deepseek_v4_1", "attention"), ("deepseek_v4_1", "absorb_einsum"),
+    ]
+    assert all("moe" in row["role"] for row in rows if row["tier"] == "2")
+    assert {row["role"] for row in rows if row["family"] == "deepseek_v4_1" and row["tier"] == "3"} == {
+        "index", "candidate_index", "decode_index",
+    }
+
+
+def test_counts_match_rows():
+    rows = ranking_rows()
+    deltas = Counter(row["delta"] for row in rows)
+    answers = Counter(row["callable"] for row in rows)
+    for path in (RANKING, REPORT):
+        text = path.read_text()
+        assert count_table(text, DELTAS) == {label: deltas[label] for label in DELTAS}, path.name
+        assert count_table(text, CALLABLE) == {label: answers[label] for label in CALLABLE}, path.name
+
+
+def test_selection_names_real_roles():
+    roles = {f"{family}.{role}" for family, role in table_roles()}
+    named = re.findall(r"^\| `([a-z0-9_]+\.[^`]+)` \|", SELECTION.read_text(), re.M)
+    assert named, "selection summary table is missing"
+    assert sorted(set(named) - roles) == []
