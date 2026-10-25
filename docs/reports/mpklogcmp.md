@@ -77,3 +77,23 @@ No number in this branch is a device measurement. The first-token figures in the
 - **Packaging:** `setup.py` `package_data` does not list `superinfer/logs/run_log.schema.json`, so a non-editable
   install would lack it. It is outside the brief and was not changed.
 - `.venv` in this worktree is a symlink to `~/projects/superinfer/.venv` (gitignored).
+
+## Follow-up on `mpk-logcmp-2` (from `lead3@85e6041`, at the lead's request)
+
+- **Dtype gap first.** The full checkpoint fails at `map_parameters`: FP8/FP4 tensors against BF16-only SM90
+  tasks. That comes before the memory refusal. `docs/mpk-v41-run.md` §0 and §9 now say so; §10 is unchanged.
+- **Ref client.** `lab/run.py --backend ref --url URL` (`lab/backends.py` `RefBackend`) streams the same S3 load
+  through `/v1/completions`. It sends `prompt` as token ids, `max_tokens` 256, `temperature` 0 and `logprobs` 0,
+  and it reads no `/server_info`. A 1-token probe sends the extras `ignore_eos` and `return_tokens_as_token_ids` and
+  drops each one the server rejects with a 400, choosing the extra the error names. The summary records what held
+  as `ref_extras`. Without `ignore_eos`, a short run is an error. Without token ids, the steps carry
+  `token_id: null` and the diff is `pending device`. The lab summary reports engine `ref`. In `run.jsonl` the row
+  has runtime `external`, and `commit.sha` is `/version`, else `/v1/models[0].version`, else `unknown`, with
+  `dirty` null.
+- **Script.** `--ref-url` runs that backend. In a dry run the URL is a CPU stand-in: the row borrows the mpk row's
+  synthetic model facts and records `device: cpu`, so it stays `pending device`.
+- **Verified.** `--dry-run --ref-url` against `--engine stub` exits 0 with five STEP PASS lines and a ref row
+  `external | cpu | pending device ×5`. Our strict server refuses both extras: `ref_extras: []`,
+  `server_version: unknown`. `pytest -q tests`: 80 passed, 21 skipped. `scripts/gate.sh` exit 0.
+- **Device-only, not run:** the ref row against a real vLLM/SGLang server on `$M`. It shows whether
+  `return_tokens_as_token_ids` holds there, which is what makes the deepinfer-vs-ref token diff real.

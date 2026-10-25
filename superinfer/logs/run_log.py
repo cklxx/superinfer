@@ -282,7 +282,8 @@ def _client_steps(record: dict[str, Any]) -> list[dict[str, Any]]:
     """One step per generated token. Latency is TTFT for token 0 and the stream interval after it, only when the
     stream carried one token per event (else null: an interval would be split by guessing)."""
     detail = record.get("detail") or {}
-    ids, intervals = detail.get("output_ids") or [], detail.get("intervals_ms")
+    ids = detail.get("output_ids") or [None] * (detail.get("output_tokens") or 0)  # ref: ids unknown, count known
+    intervals = detail.get("intervals_ms")
     timed = intervals is not None and record.get("ttft_ms") is not None and len(intervals) == len(ids) - 1
     latencies = [record["ttft_ms"], *intervals] if timed else [None] * len(ids)
     return [{"request_id": f"m{record['index']}", "step": i, "token_id": token,
@@ -307,7 +308,10 @@ def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Pat
     if bound is not None:
         runtime = bound.get("runtime", runtime)
     load = summary.get("load") if summary else (lab_load(config) if config is not None else None)
-    commit = {"sha": summary["git_sha"], "dirty": summary["git_dirty"]} if summary else git_state()
+    if engine == "ref":  # §10 I-4: the external server's version string; its tree is not ours to call dirty
+        commit = {"sha": ((summary or {}).get("device") or {}).get("server_version") or "unknown", "dirty": None}
+    else:
+        commit = {"sha": summary["git_sha"], "dirty": summary["git_dirty"]} if summary else git_state()
     revision = revision or (summary or {}).get("model_revision")
     if revision is None and config is not None:
         import yaml

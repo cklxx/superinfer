@@ -69,3 +69,43 @@ def test_compare_prints_pending_device_for_fake_and_null_cells(lab_cli, tmp_path
     assert table["mpk"].count("pending device") == 5 and table["ref"].count("pending device") == 5
     assert "m0: first diff at 1: 8 vs 6" in result.stdout
     assert result.stdout.rstrip().endswith("VERDICT: pending device")
+
+
+def test_ref_backend_measures_an_openai_server_and_compare_prints_its_row(lab_cli, tmp_path):
+    import socket
+    import subprocess
+    import sys
+    import time
+    import urllib.request
+
+    from tests.server.lab.conftest import ROOT
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = subprocess.Popen([sys.executable, "-m", "superinfer.server", "--engine", "stub", "--port", str(port)],
+                              cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(60):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1)
+                break
+            except OSError:
+                time.sleep(0.5)
+        result = lab_cli("run", ROOT / "lab" / "configs" / "s3_serve.yaml", "--backend", "ref", "--url",
+                         f"http://127.0.0.1:{port}", "--allow-dirty", "--out", tmp_path / "lab")
+    finally:
+        server.terminate()
+        server.wait(timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lab = next((tmp_path / "lab").iterdir())
+    collect = subprocess.run([sys.executable, "-m", "superinfer.logs.run_log", "collect", tmp_path / "ref", "--engine", "ref",
+                              "--runtime", "external", "--lab", lab, "--not-run"], cwd=ROOT, capture_output=True, text=True)
+    assert collect.returncode == 0, collect.stderr
+    run = read_run(tmp_path / "ref")
+    assert (run["run"]["engine"], run["run"]["runtime"], run["run"]["commit"]["sha"]) == ("ref", "external", "unknown")
+    assert len(run["steps"]) == 5 * 256 and run["summary"]["ttft_ms"] is not None
+    result = lab_cli("compare", "--rows", "deepinfer,mpk,ref", "pending", "pending", tmp_path / "ref")
+    assert result.returncode == 0, result.stdout + result.stderr
+    ref_row = next(line for line in result.stdout.splitlines() if line.startswith("| ref |"))
+    assert "| external | cpu |" in ref_row and ref_row.count("pending device") == 5
