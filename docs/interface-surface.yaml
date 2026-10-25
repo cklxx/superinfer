@@ -2203,7 +2203,7 @@ keep:
   invariant: Preserve explicit precision/kernel/cache dependencies and reject unsupported combinations; selection is not execution proof.
   reason: Hardware profile contract or value shared across owners; retain its current semantics.
 - symbol: superinfer.models.ports.h200.kernel_sets
-  signature: generator def (platforms=None, table_path=None) -> <unannotated>
+  signature: 'generator def (platforms=None, table_path=None, *, detect_build_capabilities: bool=False) -> <unannotated>'
   verdict: keep
   semantics: Yield (family, platform, KernelSet, role -> options on every platform) per family with an option there. V4.1 resolves with its default
     precision for the platform; port families carry no precision.

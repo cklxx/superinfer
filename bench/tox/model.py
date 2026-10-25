@@ -1,3 +1,9 @@
+# OWNER: TOX (the toxicity-profiler lane, branch `tox`). Only TOX edits this file.
+# Rule, set by the lead after three merge conflicts on this file: any other worker whose change moves a
+# call site named by an `_v4(...)` / anchor string here does NOT edit this file. Let
+# tests/server/bench/test_toxicity.py fail on your branch, and put the stale anchor and its replacement
+# text in your report. The lead applies the anchor change in your merge commit on TOX's behalf. A branch
+# that edits this file anyway is resolved to main's side at merge.
 """The per-token decode graph of a family, read from the source: one `Op` per kernel call site.
 
 Torch-free. Every op carries its call site as an anchor string resolved against the tree at run time, so
