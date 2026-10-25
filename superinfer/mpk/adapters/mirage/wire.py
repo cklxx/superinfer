@@ -58,8 +58,9 @@ GLUE_KERNELS: dict[str, str] = {
     "index_topk": "v41_index_topk_sm90",  # hopper/v41_index_hopper.cuh:106
 }
 
-# Glue ops with kernel=None and no SM90 task, with why. Empty since GLUE6: every glue kind has a task. What still
-# keeps the full plan from wiring is the plan itself (`plan_gaps`).
+# Glue ops with kernel=None and no SM90 task, with why: the KV and indexer front end glue6-kv planned (the window
+# store, the compressor, the index-K store, the index-query prep, the row gather). The plan has no dataflow gap
+# (`plan_gaps` is empty); these kinds are what keeps the full plan from wiring.
 UNWIRED_GLUE: dict[str, str] = {
     "swa_kv_store": "no SM90 task does RMSNorm (kv_norm) + RoPE on the last qk_rope_head_dim lanes + E4M3 cast with "
                     "a UE8M0 scale per 32 lanes + store into the sliding-window ring "
