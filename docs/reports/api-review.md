@@ -184,7 +184,7 @@ The real risk is cross-client abort, and it closes when D-7 brings auth. No CR e
 - **Necessary.** Not for clients. Who calls it in the repo: `RouterEngine.flush_cache` fans it out
   to backends (`router/engine.py:220`), and tests call it. Its real job is operator and benchmark
   hygiene (a cold cache before a measurement). Today it frees nothing on any real engine:
-  - DeepInfer prefix reuse is refused (`SUPERINFER_PREFIX_CACHE` → `RuntimeError`, C-1,
+  - DeepInfer prefix reuse is refused (`DeepInferEngineConfig(prefix_cache=True)` → `RuntimeError`, C-1,
     `engine/deepinfer_adapter.py:598-602`).
   - `MPKEngine.flush_cache` returns 0 (`engine/mpk.py:240`).
 - **Duplicated.** No.

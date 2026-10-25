@@ -12,7 +12,7 @@ from superinfer.engine.base import Engine
 from superinfer.engine.stub import StubEngine
 from superinfer.models.registry import ModelFamily, ModelSpec, spec_for
 from superinfer.models.tokenizer import ByteTokenizer, Tokenizer
-from superinfer.server.args import ServerArgs
+from superinfer.server.args import ServerArgs, validate
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +43,9 @@ _ENGINE_STATUS = (
 
 
 def build_runtime(args: ServerArgs) -> Runtime:
+    error = validate(args)
+    if error:
+        raise ValueError(error)
     match args.engine:
         case "stub":
             return _build_stub(args)
@@ -71,7 +74,6 @@ def _build_deepinfer(args: ServerArgs) -> Runtime:
     (PrefillQuotaRankPolicy / DecodeBalanceRankPolicy / RoundRobinRankPolicy); make_kv_transfer
     for PD roles; tokenizer via deepinfer_adapter.load_tokenizer."""
     import json
-    import os
     from pathlib import Path
 
     from superinfer.balance.policy import (
@@ -111,15 +113,24 @@ def _build_deepinfer(args: ServerArgs) -> Runtime:
     if args.role != EngineRole.UNIFIED:
         if args.kv_transfer is None:
             raise ValueError("PREFILL and DECODE require --kv-transfer")
-        transfer = make_kv_transfer(args.kv_transfer, args.host)
+        transfer = make_kv_transfer(args.kv_transfer, args.host, room_timeout_s=args.pd_room_timeout_s, lease_s=args.pd_lease_s)
     config = DeepInferEngineConfig(
-        model_path=str(checkpoint), served_model_name=args.served_model_name or args.model,
-        model_family=spec.family.value, role=args.role, parallel=parallel, node_rank=args.node_rank,
-        max_model_len=args.max_model_len, max_num_seqs=args.max_num_seqs,
+        model_path=str(checkpoint),
+        served_model_name=args.served_model_name or args.model,
+        model_family=spec.family.value,
+        role=args.role,
+        parallel=parallel,
+        node_rank=args.node_rank,
+        max_model_len=args.max_model_len,
+        max_num_seqs=args.max_num_seqs,
         max_num_batched_tokens=args.max_num_batched_tokens,
         gpu_memory_utilization=args.gpu_memory_utilization,
-        env={key: value for key, value in os.environ.items()
-             if key.startswith(("DEEPINFER_", "SUPERINFER_"))},
+        profile=args.profile,
+        force_unfused_attention=args.force_unfused_attention,
+        prefix_cache=args.prefix_cache,
+        worker_start_timeout_s=args.worker_start_timeout_s,
+        draft_tokens=args.draft_tokens,
+        log_settings=args.log_settings,
     )
     engine = DeepInferEngine(config, policy, transfer)
     tokenizer = load_tokenizer(str(checkpoint), config.trust_remote_code)
@@ -132,10 +143,9 @@ def _build_mpk(args: ServerArgs) -> Runtime:
     HF ids need explicit family/context when config.json is not available locally.
     A local checkpoint path that is absent, a missing shard, or an absent V4.1 builder
     raises _MPKUnavailable (one line) before the tokenizer loads. The batch size is
-    SUPERINFER_MPK_MAX_BATCH_SIZE, default 1.
+    explicitly supplied through ServerArgs.mpk_max_batch_size, default 1.
     """
     import json
-    import os
     from pathlib import Path
 
     from superinfer.engine.mpk import MPKEngine, MPKEngineConfig, _MPKUnavailable, _preflight
@@ -166,9 +176,11 @@ def _build_mpk(args: ServerArgs) -> Runtime:
     if max_model_len is None:
         raise ValueError("MPK needs max_position_embeddings in config.json or --max-model-len")
     config = MPKEngineConfig(
-        model_path=str(model_dir), served_model_name=args.served_model_name or args.model,
-        model_family=spec.family.value, max_model_len=max_model_len,
-        max_batch_size=int(os.environ.get("SUPERINFER_MPK_MAX_BATCH_SIZE", "1")),
+        model_path=str(model_dir),
+        served_model_name=args.served_model_name or args.model,
+        model_family=spec.family.value,
+        max_model_len=max_model_len,
+        max_batch_size=args.mpk_max_batch_size,
     )
     MPKEngine(config)  # validates the limits before any checkpoint or tokenizer work
     _preflight(config)
@@ -213,5 +225,12 @@ def _build_router(args: ServerArgs) -> Runtime:
         raise ValueError("--model-family disagrees with router backends")
     tokenizer = (ByteTokenizer() if info.engine == "stub" else
                  load_hf_tokenizer(args.model or info.model_id, trust_remote_code=False))
-    engine = RouterEngine(pools, LeastLoadedInstancePolicy(), LeastLoadedInstancePolicy(), 0.25)
+    engine = RouterEngine(
+        pools,
+        LeastLoadedInstancePolicy(),
+        LeastLoadedInstancePolicy(),
+        0.25,
+        pd_room_timeout_s=args.pd_room_timeout_s,
+        pd_cleanup_timeout_s=args.pd_cleanup_timeout_s,
+    )
     return Runtime(engine=engine, tokenizer=tokenizer, spec=spec_for(family))

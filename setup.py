@@ -84,8 +84,21 @@ def get_requirements() -> list[str]:
 
 
 setuptools.setup(
-    packages=setuptools.find_packages(include=("deepinfer", "deepinfer.*", "deep_cluster", "deep_cluster.*")),
-    package_data={"deepinfer": ["kernels.toml"]},
+    packages=setuptools.find_packages(include=("deepinfer", "deepinfer.*", "deep_cluster", "deep_cluster.*", "superinfer", "superinfer.*")),
+    package_data={
+        "deepinfer": ["kernels.toml"],
+        "superinfer.mpk.runtime": [
+            "tasks/**/*.cuh",
+            "tasks/**/*.h",
+            "tasks/**/*.hpp",
+            "include/**/*.cuh",
+            "include/**/*.h",
+            "_native/*.so",
+            "_native/lib/*.so",
+            "deps/**/*",
+        ],
+        "superinfer.mpk.builders": ["*.cuh"],
+    },
     install_requires=get_requirements(),
     ext_modules=[deepinfer_extension],
     cmdclass={"build_ext": BuildExtension},

@@ -410,3 +410,11 @@ async functions, class methods, classes, and functions repeated across files. Ea
 exited 4 with the duplicate-name diagnostic; distinct parametrized cases still collected
 successfully. The probes were removed and add no permanent pytest cases. `git diff
 --check` also passed.
+
+### MPKCOPY boundary updates (2026-10-25)
+
+No refusal case was removed. The MPK batch limit, worker profile/prefix-cache/startup
+failures, and logging/CLI settings use explicit arguments. The V4.1 kernel-resource
+case now checks the public plan against installed runtime resources instead of parsing
+private registration code. One transfer-boundary case covers explicit room/lease
+limits and timeout failures. The suite has 60 cases.

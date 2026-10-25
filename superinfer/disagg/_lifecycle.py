@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import os
 
 
 class PDError(RuntimeError):
@@ -12,10 +11,12 @@ class PDError(RuntimeError):
         super().__init__(f"{code}: {detail}")
 
 
-def seconds(name: str, default: float) -> float:
+def seconds(name: str, value: float) -> float:
+    if isinstance(value, bool):
+        raise PDError("PD_INVALID_LIMIT", f"{name} must be a positive finite number")
     try:
-        value = float(os.environ.get(name, default))
-    except ValueError as exc:
+        value = float(value)
+    except (TypeError, ValueError) as exc:
         raise PDError("PD_INVALID_LIMIT", f"{name} must be a positive finite number") from exc
     if not math.isfinite(value) or value <= 0:
         raise PDError("PD_INVALID_LIMIT", f"{name} must be a positive finite number")

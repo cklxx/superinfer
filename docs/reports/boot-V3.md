@@ -38,8 +38,9 @@ Everything here is CPU only and was not run on an H200. Native PD still refuses 
     raises `PD_FINGERPRINT_REQUIRED` instead of emitting `fingerprint=''`.
 - `superinfer/disagg/README.md` (defect 3, docs only).
   - Replaces "client timeouts remain the timeout mechanism" with `run_pd`'s per-room deadline
-    (`SUPERINFER_PD_ROOM_TIMEOUT_S`, `PD_ROOM_DEADLINE`) and the cleanup bound
-    (`SUPERINFER_PD_CLEANUP_TIMEOUT_S`, `PD_CLEANUP_TIMEOUT`).
+    (`room_timeout_s`, `PD_ROOM_DEADLINE`) and the cleanup bound
+    (`cleanup_timeout_s`, `PD_CLEANUP_TIMEOUT`), now supplied as explicit arguments
+    from `ServerArgs.pd_room_timeout_s` and `ServerArgs.pd_cleanup_timeout_s`.
   - Replaces "InstanceClient transport is emulated" with what actually runs: the in-process
     `EngineClient`, plus the real `InstanceClient` against a SIGKILLed decode subprocess.
 - `docs/CHANGE-REQUESTS.md`: one BOOT-V3 entry. Engine-internal scheduler wait (splitting

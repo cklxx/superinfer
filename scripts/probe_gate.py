@@ -1,6 +1,6 @@
 """Gate the H200 session on the probe rows the real checkpoint actually needs.
 
-    python scripts/probe_gate.py --model DIR [--platform sm90] [--ep 8] [--probe-jsonl FILE]
+    python scripts/probe_gate.py --model DIR [--platform sm90] [--ep 8] [--expert-dtype fp8] [--probe-jsonl FILE]
 
 Resolves the V4.1 precision and kernel roles for (platform, checkpoint) exactly as the engine does,
 then reads `python -m superinfer.kernels.probe` rows (from FILE, or by running the probe). Per role:
@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -36,13 +35,20 @@ def load_rows(path: str | None) -> dict[str, str]:
     return rows
 
 
-def gate(model: Path, platform: str, ep: int, rows: dict[str, str]) -> tuple[list[str], int, int, int]:
+def gate(
+    model: Path,
+    platform: str,
+    ep: int,
+    rows: dict[str, str],
+    *,
+    expert_dtype: str | None = None,
+) -> tuple[list[str], int, int, int]:
     from dataclasses import fields
 
     from superinfer.models.ports.h200 import native_kernels, native_precision
 
     checkpoint = json.loads((model / "config.json").read_text())
-    precision, _ = native_precision(platform, checkpoint, os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE"))
+    precision, _ = native_precision(platform, checkpoint, expert_dtype)
     precision_fields = {field.name for field in fields(precision)} | {"mma"}
     kernels = native_kernels(platform, precision)
     lines, passed, warned, failed = [], 0, 0, 0
@@ -81,9 +87,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--platform", default="sm90", choices=["sm90", "sm100"])
     parser.add_argument("--ep", type=int, default=8)
+    parser.add_argument("--expert-dtype", choices=["bf16", "fp8"], help="explicit expert precision on platforms without FP4 MMA")
     parser.add_argument("--probe-jsonl")
     args = parser.parse_args(argv)
-    lines, passed, warned, failed = gate(args.model, args.platform, args.ep, load_rows(args.probe_jsonl))
+    lines, passed, warned, failed = gate(args.model, args.platform, args.ep, load_rows(args.probe_jsonl), expert_dtype=args.expert_dtype)
     print("\n".join(lines))
     print(f"PROBE-GATE: {'FAIL' if failed else 'PASS'} — {passed} pass, {warned} warn, {failed} fail")
     return 1 if failed else 0

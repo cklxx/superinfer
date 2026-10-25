@@ -4,7 +4,7 @@ The device boundary is a batch call (seam doc, handoff 1): one
 `execute_step` advances every running request by one token. A per-request
 `step(request_id)` backend still plugs in through `_StepAdapter`. Sampling is
 greedy and happens here, per request (handoff 4). DeepSeek-V4.1 binds the V41BUILD
-graph (`superinfer.engine._mpk_v41`); other families reach the vendored Mirage
+graph (`superinfer.engine._mpk_v41`); other families reach the copied Mirage
 runtime (`superinfer.engine._mirage`, qwen3 only). Neither is validated on SM90
 until an H200 run. The private device boundary is injectable in CPU tests.
 Importing and construction need no GPU stack.
@@ -188,7 +188,13 @@ _T = TypeVar("_T")
 
 class MPKEngine:
     def __init__(self, config: MPKEngineConfig) -> None:
-        if config.max_model_len < 1 or config.max_batch_size < 1 or config.device < 0:
+        if (
+            isinstance(config.max_batch_size, bool)
+            or not isinstance(config.max_batch_size, int)
+            or config.max_model_len < 1
+            or config.max_batch_size < 1
+            or config.device < 0
+        ):
             raise ValueError("MPK requires positive context/batch limits and a nonnegative device")
         self._config = config
         self._info = EngineInfo(

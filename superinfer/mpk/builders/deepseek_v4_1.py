@@ -1,8 +1,8 @@
 """Mirage persistent-kernel graph plan for DeepSeek-V4.1-Flash decode on SM90 (H200).
 
 Pure Python, torch-free, no CUDA call: `build_v41_graph` walks one decode step and records, per op, the
-Mirage task the vendored runtime would register for `target_cc == 90`, the tensor shapes, and the bytes.
-An op the vendored SM90 runtime has no task for is still emitted, with `kernel=None` and the reason in
+Mirage task the owned runtime would register for `target_cc == 90`, the tensor shapes, and the bytes.
+An op the owned SM90 runtime has no task for is still emitted, with `kernel=None` and the reason in
 `blockers`, so the plan shows exactly what is missing before an H200 is rented.
 
 Every dimension comes from the checkpoint `config.json` (`text_config` when nested). V4.1 is not
@@ -11,7 +11,7 @@ DeepSeek-V3 MLA: it is MQA with one shared KV head of `head_dim` (K and V are th
 MPK demos use are derived, and `GraphPlan.derived` carries the expression behind each one
 (`deepinfer/model_executor/models/v4_modules/attn.py` `V4AttentionBase.__init__`, `superinfer/bench/shapes.py`).
 
-Kernel facts are from the vendored Mirage tree (`mirage-project/mirage mpk 63af900`):
+Kernel facts are from the owned Mirage tree (`mirage-project/mirage mpk 63af900`):
 `python/mirage/mpk/persistent_kernel.py` picks the register name per `target_cc`, upstream
 `src/kernel/graph.cc` maps it to a `TaskType` (`include/mirage/persistent_kernel/runtime_header.h`) and
 `src/kernel/task_register.cc` emits the `kernel::` function named in `MirageTask.impl`.
@@ -36,7 +36,7 @@ DTYPE_BYTES = {"bf16": 2}
 
 @dataclass(frozen=True, slots=True)
 class MirageTask:
-    """One SM90 task of the vendored Mirage runtime."""
+    """One SM90 task of the owned Mirage runtime."""
 
     register_name: str  # the string persistent_kernel.py passes to kn_graph.register_task at target_cc 90
     task_type: str  # runtime_header.h TaskType enumerator graph.cc maps the name to
@@ -78,7 +78,7 @@ SM90_TASKS: dict[str, MirageTask] = {t.layer_method: t for t in (
                "argmax_reduce_layer"),
 )}
 
-# Ops of the V4.1 decode path the vendored runtime registers for SM100 only, or not at all.
+# Ops of the V4.1 decode path the owned runtime registers for SM100 only, or not at all.
 SM90_ABSENT: dict[str, str] = {
     "moe_router_topk": "no SM90 routing task: moe_topk_sigmoid_routing_layer registers moe_topk_sigmoid_sm100 "
                        "(persistent_kernel.py:2034) and its scoring is sigmoid, V4.1 needs sqrtsoftplus + noaux_tc",
@@ -250,7 +250,7 @@ _UNMODELED = {
     "kv_source_layer_ids": "cross-layer KV sharing is not modelled: every layer owns its KV cache",
     "index_topk": "the DSA indexer is V41INDEX's (attention_impl); the default dense path has none",
     "quantization_config": "FP8/FP4 checkpoint weights are counted dequantized to the plan dtype; "
-                           "the vendored SM90 linear and MoE tasks are BF16-only",
+    "the owned SM90 linear and MoE tasks are BF16-only",
 }
 
 # The sparse path plans compressed KV, the indexer and the window rows; it scores every token (V41INDEX "Open").
@@ -311,14 +311,16 @@ SPARSE_PAGE_SIZE = 64
 def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
     """attention_impl over V41INDEX's `sparse_mla_decode.plan`: indexer + top-k + split-KV attend + merge.
 
-    Its four `v41_sm90_*` tasks have no header in the vendored runtime yet, so every op is MISSING with that reason.
+    Its four `v41_sm90_*` tasks have no header in the owned runtime yet, so every op is MISSING with that reason.
     """
     v41 = importlib.import_module(f"{_PACKAGE}.v41_attention")
     shape = v41.V41AttentionShape.from_config(dict(spec.cfg))
     rows = v41.sparse_mla_decode.plan(shape, layer=spec.layer, batch=spec.batch, context_len=spec.context,
                                       page_size=SPARSE_PAGE_SIZE)
-    why = (f"{{kernel}} is planned by v41_attention.py but has no SM90 task header in the vendored runtime "
-           f"(v41_attention SM90_TASKS; sparse_mla_decode(executor='device') raises NotImplementedError)")
+    why = (
+        f"{{kernel}} is planned by v41_attention.py but has no SM90 task header in the owned runtime "
+        f"(v41_attention SM90_TASKS; sparse_mla_decode(executor='device') raises NotImplementedError)"
+    )
     ops = []
     for row in rows:
         shapes = row["shapes"]
@@ -425,13 +427,13 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
 def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dtype: str = "bf16",
                     device: str = "cpu", include_mtp: bool = False,
                     attention_impl: AttentionImpl | None = None, argmax_tasks: int = 1) -> GraphPlan:
-    """The decode-step plan of DeepSeek-V4.1 for the vendored Mirage SM90 runtime. No CUDA call.
+    """The decode-step plan of DeepSeek-V4.1 for the owned Mirage SM90 runtime. No CUDA call.
 
     `argmax_tasks` is the argmax_partial width; upstream builders use `mpk.num_workers`, which only the
     device knows (132 SMs on H200 give the worker count `utils.get_configurations_from_gpu` returns).
     """
     if dtype not in DTYPE_BYTES:
-        raise ValueError(f"dtype={dtype!r}: the vendored SM90 linear and MoE tasks are {sorted(DTYPE_BYTES)} only")
+        raise ValueError(f"dtype={dtype!r}: the owned SM90 linear and MoE tasks are {sorted(DTYPE_BYTES)} only")
     if batch < 1 or seq_len < 1 or max_new < 1:
         raise ValueError(f"batch={batch}, seq_len={seq_len}, max_new={max_new} must all be >= 1")
     t = _text_config(cfg)

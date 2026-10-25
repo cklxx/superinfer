@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from superinfer.balance.policy import InstanceLoad, InstancePolicy
+from superinfer.disagg._lifecycle import seconds
 from superinfer.engine.types import (
     EngineHealth, EngineInfo, EngineLoad, EngineRequest, EngineRole,
     FinishReason, HealthStatus, TokenDelta,
@@ -43,8 +44,16 @@ class _RequestState:
 
 
 class RouterEngine:
-    def __init__(self, pools: BackendPools, prefill_policy: InstancePolicy,
-                 decode_policy: InstancePolicy, poll_interval_s: float) -> None:
+    def __init__(
+        self,
+        pools: BackendPools,
+        prefill_policy: InstancePolicy,
+        decode_policy: InstancePolicy,
+        poll_interval_s: float,
+        *,
+        pd_room_timeout_s: float = 30.0,
+        pd_cleanup_timeout_s: float = 1.0,
+    ) -> None:
         pools.validate()
         if poll_interval_s <= 0:
             raise ValueError("poll_interval_s must be positive")
@@ -52,6 +61,8 @@ class RouterEngine:
         self._prefill_policy = prefill_policy
         self._decode_policy = decode_policy
         self._poll_interval_s = poll_interval_s
+        self._pd_room_timeout_s = seconds("pd_room_timeout_s", pd_room_timeout_s)
+        self._pd_cleanup_timeout_s = seconds("pd_cleanup_timeout_s", pd_cleanup_timeout_s)
         self._clients = {url: InstanceClient(url, 30.0) for url in self.backends}
         self._snapshots: dict[str, tuple[EngineInfo, EngineLoad]] = {}
         self._active: dict[str, _RequestState] = {}
@@ -169,7 +180,7 @@ class RouterEngine:
             prefill = self._choose(request, self._pools.prefill, self._prefill_policy)
             decode = self._choose(request, self._pools.decode, self._decode_policy)
             clients = (prefill, decode)
-            stream = run_pd(request, prefill, decode)
+            stream = run_pd(request, prefill, decode, room_timeout_s=self._pd_room_timeout_s, cleanup_timeout_s=self._pd_cleanup_timeout_s)
         state = _RequestState(clients)
         self._active[request.request_id] = state
         abort_wait = asyncio.create_task(state.abort_event.wait())

@@ -32,15 +32,16 @@ only; tests prefer `tests.server.engine_contract.check_engine` when present.
 
 ## Owner decisions and configuration
 
-D-17 is implemented inside the adapter. `SUPERINFER_FORCE_UNFUSED_ATTENTION=1`
-(default) overrides the native attention selector with a descriptor before any
+D-17 is implemented inside the adapter. `DeepInferEngineConfig.force_unfused_attention=True`
+(`--force-unfused-attention`) overrides the native attention selector with a descriptor before any
 fused weight permutation, forcing the existing unfused branch. CP spawn entry
 points repeat the override. A CPU construction test checks that the weight-layout
 branch also observes false. Actual kernel execution still needs H200 validation.
 
-D-18: `SUPERINFER_PROFILE=/path/profile.json` reads an execution profile with
-`precision` and `force_unfused_attention` fields, without changing the frozen
-DeepInferEngineConfig seam. Example:
+D-18: `DeepInferEngineConfig.profile="/path/profile.json"` (`--profile /path/profile.json`)
+reads an execution profile with `precision` and `force_unfused_attention` fields.
+The explicit attention override defaults to `None`, preserving the profile choice;
+the profile itself defaults to unfused attention. Example:
 
 ```json
 {"precision": "checkpoint", "force_unfused_attention": true}
@@ -57,8 +58,13 @@ E/G must build and probe those paths, then compare logits/greedy outputs before
 that precision profile can be enabled. This adapter does not perform that
 conversion and does not claim FP4 weights or KV work on H200.
 
-`SUPERINFER_PREFIX_CACHE=1` raises C-1; leaving it unset retains no KV for reuse.
-`SUPERINFER_WORKER_START_TIMEOUT_S` defaults to 600 seconds. Native zero-overhead
+`DeepInferEngineConfig.prefix_cache=True` (`--prefix-cache`) raises C-1; the default
+`False` retains no KV for reuse. `worker_start_timeout_s` (`--worker-start-timeout-s`)
+defaults to 600 seconds. `draft_tokens` (`--draft-tokens`) defaults to 5 and is passed
+to the substrate before worker construction. `log_settings` accepts one frozen
+`LogSettings(level="info", format="text")` value; embedded callers may leave it
+`None` to retain their logging sinks. These choices no longer read the environment.
+Native zero-overhead
 scheduling is explicitly disabled because this worker loop consumes synchronous
 step outputs. IPC directories are unique per instance and removed on cleanup.
 
@@ -92,11 +98,12 @@ also passed. The venv was created from requirements-server.txt; a local venv .pt
 points at this worktree so the mandated pytest executable can import the package.
 No requirements file changed, and no torch was installed.
 
-GPU checks require `SUPERINFER_RUN_GPU=1`, `SUPERINFER_GPU_MODEL` (local checkpoint),
-and SM90; default DP/EP is 8 (`SUPERINFER_GPU_DP` overrides it). The greedy check
-also requires `SUPERINFER_GREEDY_REFERENCE`, a token-id capture produced from the
-same prompts/checkpoint using a greedy variant of examples/offline_inference.py.
-The JSON shape is:
+The adapter-specific GPU tests described in this historical acceptance section were
+removed by the later black-box consolidation. Current tests use explicit engine
+configuration; the report's earlier test counts are not the current suite.
+Future H200 token-parity validation needs a local checkpoint and a token-id capture
+from the same prompts/checkpoint using a greedy variant of examples/offline_inference.py.
+The reference capture shape recorded here is:
 
 ```json
 {"source":"examples/offline_inference.py","temperature":0,"model_path":"/absolute/checkpoint","max_new_tokens":128,"prompts":[{"input_ids":[1,2],"token_ids":[3,4]}]}

@@ -13,7 +13,6 @@ import hashlib
 import importlib.util
 import json
 import math
-import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -115,7 +114,11 @@ def v41_memory(
     max_model_len: int | None,
     gpu_memory_utilization: float,
     hbm_gb: float | None,
-    env: Mapping[str, str] | None = None,
+    extra_experts: int = 0,
+    engram_on_gpu: bool = False,
+    draft_tokens: int = 5,
+    max_backtracking_tokens: int = 0,
+    state_slots_ratio: float = 1.2,
 ) -> MemoryEstimate:
     """Per-GPU bytes for DeepSeek-V4.1 from config.json fields only.
 
@@ -125,7 +128,6 @@ def v41_memory(
     engram group (dp*cp ranks, deepinfer/config.py ParallelConfig); everything else is a full
     replica on every GPU. MTP embedding and head share the backbone storage (deepseek.py tied alias).
     """
-    env = os.environ if env is None else env
     t = hf["text_config"]
     h, n_layer, vocab = t["hidden_size"], t["num_hidden_layers"], t["vocab_size"]
     nextn = t.get("num_nextn_predict_layers", 0)
@@ -135,19 +137,18 @@ def v41_memory(
     m = t["hc_mult"]
     gran = precision.granularity
     ratios = t["compress_ratios"][:n_layer]
-    extra = int(env.get("DEEPINFER_OVERRIDE_NUM_EXTRA_EXPERTS") or 0)
     parts: list[Component] = []
 
     # Routed experts: linear1 [2I x h] + linear2 [h x I] per expert, EP-sharded.
     stored, scale = _stored_expert(precision)
     per_expert = 3 * h * inter
-    main_local = _expert_count(t["n_routed_experts"], layout.ep, extra) // layout.ep
+    main_local = _expert_count(t["n_routed_experts"], layout.ep, extra_experts) // layout.ep
     expand = " (dequant-on-load from " + precision.source_expert_dtype + ")" if precision.dequant_on_load else ""
     parts.append(Component(
         "routed experts", n_layer * main_local * per_expert * (_DTYPE_BYTES[stored] + scale),
         f"{n_layer} layers x {main_local}/{t['n_routed_experts']} experts x 3x{h}x{inter}, {stored}{expand}"))
     if nextn:
-        draft_local = _expert_count(t["dspark_n_routed_experts"], layout.ep, extra) // layout.ep
+        draft_local = _expert_count(t["dspark_n_routed_experts"], layout.ep, extra_experts) // layout.ep
         parts.append(Component(
             "MTP/dspark routed experts", nextn * draft_local * per_expert * (_DTYPE_BYTES[stored] + scale),
             f"{nextn} layers x {draft_local}/{t['dspark_n_routed_experts']} experts, {stored}"))
@@ -195,18 +196,22 @@ def v41_memory(
 
     # Engram: FP8 n-gram tables split over the engram group; per-row FP32 scales are materialized
     # on the GPU (containers.materialize_hf_parameter); the tables themselves live in host RDMA
-    # storage unless DEEPINFER_ENGRAM_FORCE_GPU_STORAGE is set (deepseek.py, userbuffer.allocate_engram).
+    # storage unless engram_on_gpu is selected (deepseek.py, userbuffer.allocate_engram).
     layers = t.get("engram_layer_ids") or []
     if layers:
         enp = layout.gpus
         dim = t["engram_head_dim"]
         align = math.lcm(256, enp)
         rows = [_ceil_div(_ceil_div(n, align) * align, enp) for n in t["engram_num_embeddings"]]
-        on_gpu = str(env.get("DEEPINFER_ENGRAM_FORCE_GPU_STORAGE", "")).lower() not in ("", "0", "false")
-        where = "HBM (DEEPINFER_ENGRAM_FORCE_GPU_STORAGE set)" if on_gpu else "host RDMA storage, not HBM"
-        parts.append(Component(
-            "Engram tables", sum(rows) * dim,
-            f"{len(layers)} layers x ~{rows[0]:,} rows/GPU x {dim} fp8 over {enp} ranks; {where}", in_hbm=on_gpu))
+        where = "HBM (engram_on_gpu selected)" if engram_on_gpu else "host RDMA storage, not HBM"
+        parts.append(
+            Component(
+                "Engram tables",
+                sum(rows) * dim,
+                f"{len(layers)} layers x ~{rows[0]:,} rows/GPU x {dim} fp8 over {enp} ranks; {where}",
+                in_hbm=engram_on_gpu,
+            )
+        )
         # FP32 per 1 x granularity block: SM100 restores UE8M0/32, SM90 requantizes to 1x128 at load
         # (hugging_face/weights.requantize_engram_rows); prepare_meta_fp8 declares (rows, dim // granularity).
         parts.append(Component("Engram scales", sum(rows) * (dim // gran) * 4, f"fp32, one per 1x{gran} block, on GPU"))
@@ -233,11 +238,10 @@ def v41_memory(
     idx_bytes = idx_dim // 2 + idx_dim // 32 if precision.index_dtype == "fp4" else idx_dim + 4
     per_token = sum((main_bytes if i in kv_src else 0) / ratios[i] + (idx_bytes if i in index_k_src else 0) / ratios[i]
                     for i in compressed)
-    nextn_decode = int(env.get("DEEPINFER_USE_NEXTN_DECODE") or 5)
-    backtrack = max(int(env.get("DEEPINFER_MAX_BACKTRACKING_TOKENS") or 0), nextn_decode + 1)
+    backtrack = max(max_backtracking_tokens, draft_tokens + 1)
     swa = (n_layer + nextn) * _ceil_div((t["sliding_window"] + backtrack) * 528, 32) * 32
     ring = sum((ratios[i] + max(0, backtrack - 1)) * 2 * head_dim * 4 for i in compressed if i in kv_src and ratios[i] > 1)
-    slots = int(max_num_seqs * float(env.get("DEEPINFER_NUM_STATE_SLOTS_RATIO") or 1.2)) + 1
+    slots = int(max_num_seqs * state_slots_ratio) + 1
     kv = max_num_seqs * seq_len * per_token / layout.cp + slots * (swa + ring)
     kv_detail = (f"{max_num_seqs} seqs x {seq_len} tokens x {per_token:g} B/token ({main_kv} main KV)"
                  f"{f' / cp {layout.cp}' if layout.cp > 1 else ''} + {slots} state slots x {(swa + ring) / 1e6:.2f} MB")
@@ -471,7 +475,7 @@ def _model_checks(
     native = spec.family == ModelFamily.DEEPSEEK_V4_1
     try:  # ValueError includes deepinfer's MissingCapability
         if native:
-            precision, main_kv = native_precision(platform, hf, os.environ.get("DEEPINFER_SM90_EXPERT_DTYPE"))
+            precision, main_kv = native_precision(platform, hf, args.expert_dtype)
             report.check("precision", True, _describe(precision) + f", main_kv={main_kv}")
         else:
             precision = precision_for(spec.family, hf, platform)
@@ -496,7 +500,7 @@ def _model_checks(
 
     def estimate(lay: Layout) -> MemoryEstimate:
         if native:
-            return v41_memory(hf, precision, main_kv, lay, **common)
+            return v41_memory(hf, precision, main_kv, lay, draft_tokens=args.draft_tokens, **common)
         return port_memory(spec.family, hf, precision, profile.kv_dtype, profile.max_context, lay, **common)
 
     try:

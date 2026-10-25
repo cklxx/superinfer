@@ -1,1 +1,1 @@
-"""Mirage MPK graph builders written in this repository (not vendored from upstream)."""
+"""Superinfer MPK graph builders for the owned runtime."""

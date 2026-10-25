@@ -1,6 +1,6 @@
 # V4.1 MoE plan acceptance
 
-`third_party/mirage_mpk/builders/v41_moe.py` provides `build_moe_block`,
+`superinfer/mpk/builders/v41_moe.py` provides `build_moe_block`,
 `MoEPlan`, the builder-facing `register_moe_plan` adapter, and independent
 NumPy routing/combine functions. It does not import the model builder or CUDA.
 
@@ -38,7 +38,7 @@ All four required token counts were also rebuilt from the current checkpoint. Th
 numerical suite also executes the vendored weighted-combine source on the host:
 
 ```sh
-.venv/bin/python -m third_party.mirage_mpk.builders.v41_moe \
+.venv/bin/python -m superinfer.mpk.builders.v41_moe \
   --config tests/server/models/checkpoints/deepseek_v4_1/config.json --tokens 1 --print-plan
 .venv/bin/python -m pytest -q tests/mpk/test_v41_moe.py
 .venv/bin/python -m pytest -q tests/mpk/test_v41_moe_numerics.py
@@ -88,8 +88,8 @@ Additional checks (all CPU):
 
 ```sh
 .venv/bin/python -m pytest -q tests/mpk/test_v41_moe.py tests/mpk/test_v41_moe_numerics.py tests/mpk/test_v41_moe_registration.py tests/mpk/test_v41_moe_swapab.py
-.venv/bin/ruff check third_party/mirage_mpk/builders/v41_moe.py tests/mpk
-.venv/bin/ruff format --check third_party/mirage_mpk/builders/v41_moe.py tests/mpk
+.venv/bin/ruff check superinfer/mpk/builders/v41_moe.py tests/mpk
+.venv/bin/ruff format --check superinfer/mpk/builders/v41_moe.py tests/mpk
 ```
 
 ## Integration boundary

@@ -36,14 +36,27 @@ def mint_room() -> int:
         return room
 
 
-def run_pd(request: EngineRequest, prefill: InstanceClient, decode: InstanceClient) -> AsyncIterator[TokenDelta]:
+def run_pd(
+    request: EngineRequest,
+    prefill: InstanceClient,
+    decode: InstanceClient,
+    *,
+    room_timeout_s: float = 30.0,
+    cleanup_timeout_s: float = 1.0,
+) -> AsyncIterator[TokenDelta]:
     """Raises RuntimeError if either side fails before the first decode delta; aborts both sides on close."""
-    return _run_pd(request, prefill, decode)
+    return _run_pd(request, prefill, decode, room_timeout_s, cleanup_timeout_s)
 
 
-async def _run_pd(request: EngineRequest, prefill: InstanceClient, decode: InstanceClient) -> AsyncIterator[TokenDelta]:
-    timeout = seconds("SUPERINFER_PD_ROOM_TIMEOUT_S", 30.0)
-    cleanup_timeout = seconds("SUPERINFER_PD_CLEANUP_TIMEOUT_S", 1.0)
+async def _run_pd(
+    request: EngineRequest,
+    prefill: InstanceClient,
+    decode: InstanceClient,
+    room_timeout_s: float,
+    cleanup_timeout_s: float,
+) -> AsyncIterator[TokenDelta]:
+    timeout = seconds("room_timeout_s", room_timeout_s)
+    cleanup_timeout = seconds("cleanup_timeout_s", cleanup_timeout_s)
     deadline = time.monotonic() + timeout
 
     def remaining() -> float:

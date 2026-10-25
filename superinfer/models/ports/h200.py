@@ -140,7 +140,7 @@ def precision_for(family: ModelFamily, checkpoint: dict, platform: str = "sm90")
 def native_precision(platform: str, checkpoint: dict, expert_dtype: str | None = None):
     """(Precision, main KV dtype) for V4.1, as `Platform.resolve_checkpoint` resolves them.
 
-    `expert_dtype` ($DEEPINFER_SM90_EXPERT_DTYPE) applies only where the platform lacks FP4 MMA.
+    Explicit `expert_dtype` applies only where the platform lacks FP4 MMA.
     """
     from deepinfer.platform import NATIVE_FAMILY, platform_facts, resolve_cache, resolve_precision
 

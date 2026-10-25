@@ -1,6 +1,8 @@
 """Server/engine boundaries: startup errors, worker failure, client disconnect."""
 
 import json
+import subprocess
+import sys
 import time
 
 import pytest
@@ -11,7 +13,7 @@ from superinfer.engine.types import TokenDelta
 from superinfer.models.registry import ModelFamily, spec_for
 from superinfer.models.tokenizer import ByteTokenizer
 from superinfer.server.app import create_app
-from superinfer.server.args import ServerArgs
+from superinfer.server.args import ServerArgs, parse_args
 from superinfer.server.launch import build_runtime
 
 
@@ -20,10 +22,56 @@ def test_server_refuses_missing_checkpoint(tmp_path):
         build_runtime(ServerArgs(engine="deepinfer", model=str(tmp_path / "missing")))
 
 
-def test_server_refuses_invalid_checkpoint_config(tmp_path):
+def test_server_refuses_invalid_config_and_logs_explicit_settings(tmp_path) -> None:
     (tmp_path / "config.json").write_text("{not json")
     with pytest.raises(json.JSONDecodeError):
         build_runtime(ServerArgs(engine="deepinfer", model=str(tmp_path)))
+    for flag, value in (
+        ("--worker-start-timeout-s", "nan"),
+        ("--pd-room-timeout-s", "0"),
+        ("--pd-lease-s", "-1"),
+        ("--pd-cleanup-timeout-s", "inf"),
+        ("--mpk-max-batch-size", "0"),
+        ("--draft-tokens", "-1"),
+        ("--log-level", "invalid"),
+        ("--log-format", "invalid"),
+    ):
+        with pytest.raises(SystemExit) as rejected:
+            parse_args([flag, value])
+        assert rejected.value.code == 2, (flag, value)
+
+    # Embedded callers bypass argparse, but malformed settings must still be
+    # refused at runtime construction before any engine starts.
+    for field, value in (
+        ("mpk_max_batch_size", 1.5),
+        ("worker_start_timeout_s", float("nan")),
+        ("pd_room_timeout_s", None),
+    ):
+        with pytest.raises(ValueError, match=field.replace("_", "-")):
+            build_runtime(ServerArgs(**{field: value}))
+
+    # The CLI's settings cross the logging boundary unchanged, with no process
+    # environment handoff. Isolate logger sinks from the HTTP tests' caplog sinks.
+    logged = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import logging
+from superinfer.observability import configure_logging, emit
+from superinfer.server.args import parse_args
+settings = parse_args(["--log-level", "warning", "--log-format", "json"]).log_settings
+configure_logging(settings)
+emit("hidden")
+emit("visible", level=logging.WARNING, detail="configured explicitly")
+""",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    records = [json.loads(line) for line in logged.stderr.splitlines()]
+    assert [(row["event"], row["detail"]) for row in records] == [("visible", "configured explicitly")]
 
 
 def test_engine_failure_becomes_http_error():

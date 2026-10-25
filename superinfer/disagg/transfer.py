@@ -130,14 +130,14 @@ class LoopbackTransfer:
     expire on the next registry operation. No worker threads or GPU imports are needed.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, room_timeout_s: float = 30.0, lease_s: float | None = None) -> None:
         self._endpoint = f"loopback://{uuid.uuid4().hex}"
         self._layout: KVLayout | None = None
         self._rooms: dict[int, _Room] = {}
         self._released: dict[int, _Room] = {}
         self._owner_pid = os.getpid()
-        self._timeout = seconds("SUPERINFER_PD_ROOM_TIMEOUT_S", 30.0)
-        self._lease = seconds("SUPERINFER_PD_LEASE_S", self._timeout)
+        self._timeout = seconds("room_timeout_s", room_timeout_s)
+        self._lease = seconds("lease_s", self._timeout if lease_s is None else lease_s)
         with _lock:
             _backends[self._endpoint] = self
 
@@ -380,8 +380,14 @@ class LoopbackTransfer:
             raise ValueError("state slot is outside the registered layout")
 
 
-def make_kv_transfer(kind: KVTransferKind, bind_host: str) -> KVTransferBackend:
+def make_kv_transfer(
+    kind: KVTransferKind,
+    bind_host: str,
+    *,
+    room_timeout_s: float = 30.0,
+    lease_s: float | None = None,
+) -> KVTransferBackend:
     """Build the D-1 backend; loopback has no listening socket, so bind_host is unused."""
     if kind == KVTransferKind.LOOPBACK:
-        return LoopbackTransfer()
+        return LoopbackTransfer(room_timeout_s=room_timeout_s, lease_s=lease_s)
     raise ValueError(f"KV transfer backend {kind!r} is unavailable: D-1 permits loopback only")

@@ -1768,7 +1768,7 @@ keep:
   invariant: Keep rank-local block ownership and checkpoint/fingerprint validation; release each owned resource once.
   reason: State contract or value shared across owners; retain its current semantics.
 - symbol: superinfer.disagg.transfer.make_kv_transfer
-  signature: 'def (kind: KVTransferKind, bind_host: str) -> KVTransferBackend'
+  signature: 'def (kind: KVTransferKind, bind_host: str, *, room_timeout_s: float=30.0, lease_s: float | None=None) -> KVTransferBackend'
   verdict: keep
   semantics: Build the D-1 backend; loopback has no listening socket, so bind_host is unused.
   invariant: Keep rank-local block ownership and checkpoint/fingerprint validation; release each owned resource once.
@@ -2218,7 +2218,7 @@ keep:
 - symbol: superinfer.models.ports.h200.native_precision
   signature: 'def (platform: str, checkpoint: dict, expert_dtype: str | None=None) -> <unannotated>'
   verdict: keep
-  semantics: (Precision, main KV dtype) for V4.1, as `Platform.resolve_checkpoint` resolves them. `expert_dtype` ($DEEPINFER_SM90_EXPERT_DTYPE)
+  semantics: (Precision, main KV dtype) for V4.1, as `Platform.resolve_checkpoint` resolves them. Explicit `expert_dtype`
     applies only where the platform lacks FP4 MMA.
   invariant: Preserve explicit precision/kernel/cache dependencies and reject unsupported combinations; selection is not execution proof.
   reason: Hardware profile contract or value shared across owners; retain its current semantics.
@@ -2499,12 +2499,21 @@ keep:
   semantics: create_app operation in superinfer.server.app.
   invariant: Preserve the eight-route wire contract and strict field validation; engine data stays neutral.
   reason: Surface contract or value shared across owners; retain its current semantics.
+- symbol: superinfer.observability.LogSettings
+  signature: 'class(); @dataclass(frozen=True, slots=True); level: str = ''info''; format: str = ''text'''
+  verdict: keep
+  semantics: Explicit logging level and format shared by the server and spawned workers.
+  invariant: Defaults live in code; configuration does not read the environment or install sinks on import.
+  reason: One immutable configuration value replaces process environment handoff.
 - symbol: superinfer.server.args.ServerArgs
   signature: 'class(); @dataclass(frozen=True, slots=True); host: str = ''127.0.0.1''; port: int = 30000; engine: str = ''stub''; role: EngineRole
     = EngineRole.UNIFIED; model: str | None = None; served_model_name: str | None = None; model_family: str | None = None; dp: int | None = None;
     ep: int = 1; cp: int = 1; nnodes: int = 1; node_rank: int = 0; max_model_len: int | None = None; max_num_seqs: int = 256; max_num_batched_tokens:
-    int | None = None; gpu_memory_utilization: float = 0.85; kv_transfer: KVTransferKind | None = None; unified_backends: tuple[str, ...] = ();
-    prefill_backends: tuple[str, ...] = (); decode_backends: tuple[str, ...] = (); log_level: str = ''info'''
+    int | None = None; gpu_memory_utilization: float = 0.85; profile: str | None = None; force_unfused_attention: bool | None = None;
+    prefix_cache: bool = False; worker_start_timeout_s: float = 600.0; draft_tokens: int = 5; mpk_max_batch_size: int = 1;
+    expert_dtype: str | None = None; kv_transfer: KVTransferKind | None = None; pd_room_timeout_s: float = 30.0;
+    pd_lease_s: float | None = None; pd_cleanup_timeout_s: float = 1.0; unified_backends: tuple[str, ...] = ();
+    prefill_backends: tuple[str, ...] = (); decode_backends: tuple[str, ...] = (); log_settings: LogSettings = field(default_factory=LogSettings)'
   verdict: keep
   semantics: ServerArgs value/schema for surface.
   invariant: Preserve the eight-route wire contract and strict field validation; engine data stays neutral.
@@ -3876,13 +3885,14 @@ debt:
   invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
   reason: Router orchestration detail; clients use Engine rather than a second generation API.
 - symbol: superinfer.disagg.orchestrate.run_pd
-  signature: 'def (request: EngineRequest, prefill: InstanceClient, decode: InstanceClient) -> AsyncIterator[TokenDelta]'
+  signature: 'def (request: EngineRequest, prefill: InstanceClient, decode: InstanceClient, *, room_timeout_s: float=30.0,
+    cleanup_timeout_s: float=1.0) -> AsyncIterator[TokenDelta]'
   verdict: hide
   semantics: Raises RuntimeError if either side fails before the first decode delta; aborts both sides on close.
   invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
   reason: Router orchestration detail; clients use Engine rather than a second generation API.
 - symbol: superinfer.disagg.transfer.LoopbackTransfer
-  signature: class(); init def (self) -> None
+  signature: 'class(); init def (self, *, room_timeout_s: float=30.0, lease_s: float | None=None) -> None'
   verdict: hide
   semantics: 'Deferred memcpy between two backends in the same process, for host memory only. Register one packed arena: ``num_blocks * block_bytes``
     KV bytes followed by ``num_state_slots * state_bytes`` state bytes. ``b...'
@@ -3982,7 +3992,9 @@ debt:
   signature: 'class(); @dataclass(frozen=True, slots=True); model_path: str = <required>; served_model_name: str = <required>; model_family: str
     = <required>; role: EngineRole = <required>; parallel: ParallelLayout = <required>; node_rank: int = 0; max_model_len: int | None = None;
     max_num_seqs: int = 256; max_num_batched_tokens: int | None = None; gpu_memory_utilization: float = 0.85; chunked_prefill: bool = True; lookahead_tokens:
-    int = 0; trust_remote_code: bool = True; ipc_dir: str = ''/tmp/superinfer''; env: dict[str, str] = field(default_factory=dict)'
+    int = 0; trust_remote_code: bool = True; ipc_dir: str = ''/tmp/superinfer''; worker_start_timeout_s: float = 600.0;
+    profile: str | None = None; force_unfused_attention: bool | None = None; prefix_cache: bool = False;
+    draft_tokens: int = 5; log_settings: LogSettings | None = None'
   verdict: hide
   semantics: Everything needed to build `deepinfer.engine.arg_utils.EngineArgs` on each rank.
   invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
@@ -4219,7 +4231,8 @@ debt:
   reason: Concrete engine/worker plumbing; construction stays in build_runtime and clients use Engine.
 - symbol: superinfer.engine.mpk.MPKEngineConfig
   signature: 'class(); @dataclass(frozen=True, slots=True); model_path: str = <required>; served_model_name: str = <required>; model_family: str
-    = <required>; max_model_len: int = <required>; max_batch_size: int = 1; device: int = 0; kernel_cache_dir: str = ''/tmp/superinfer/mpk'''
+    = <required>; max_model_len: int = <required>; max_batch_size: int = 1; device: int = 0; kernel_cache_dir: str = ''/tmp/superinfer/mpk'';
+    eos_token_ids: tuple[int, ...] = ()'
   verdict: hide
   semantics: MPKEngineConfig value/schema for engine.
   invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
@@ -4814,7 +4827,7 @@ debt:
   invariant: Keep request-local streaming state, token ordering and cancellation; no native device ownership.
   reason: Observation decoration, not a second Engine protocol or admission policy.
 - symbol: superinfer.observability.configure_logging
-  signature: def (level='info', log_format='text') -> <unannotated>
+  signature: 'def (settings: LogSettings=_DEFAULT_LOG_SETTINGS) -> None'
   verdict: hide
   semantics: Configure the serving logger only; library callers and tests own their sinks.
   invariant: Keep request-local streaming state, token ordering and cancellation; no native device ownership.
@@ -4911,8 +4924,8 @@ debt:
   invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
   reason: Concrete engine/worker plumbing; construction stays in build_runtime and clients use Engine.
 - symbol: superinfer.router.engine.RouterEngine
-  signature: 'class(); init def (self, pools: BackendPools, prefill_policy: InstancePolicy, decode_policy: InstancePolicy, poll_interval_s: float)
-    -> None'
+  signature: 'class(); init def (self, pools: BackendPools, prefill_policy: InstancePolicy, decode_policy: InstancePolicy, poll_interval_s: float,
+    *, pd_room_timeout_s: float=30.0, pd_cleanup_timeout_s: float=1.0) -> None'
   verdict: hide
   semantics: RouterEngine value/schema for engine.
   invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
@@ -5109,7 +5122,8 @@ debt:
   reason: CLI, conversion or validation implementation; preserve external schema/route behavior behind retained entry points.
 - symbol: superinfer.server.dryrun.v41_memory
   signature: 'def (hf: Mapping[str, Any], precision: Any, main_kv: str, layout: Layout, *, max_num_seqs: int, max_model_len: int | None, gpu_memory_utilization:
-    float, hbm_gb: float | None, env: Mapping[str, str] | None=None) -> MemoryEstimate'
+    float, hbm_gb: float | None, extra_experts: int=0, engram_on_gpu: bool=False, draft_tokens: int=5,
+    max_backtracking_tokens: int=0, state_slots_ratio: float=1.2) -> MemoryEstimate'
   verdict: hide
   semantics: Per-GPU bytes for DeepSeek-V4.1 from config.json fields only. Mirrors the V4.1 parameter containers (deepinfer/model_executor/models/v4_modules/{mla_attn,
     moe,hc_blocks,heads,containers,engram_parameters}.py...
