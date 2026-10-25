@@ -170,6 +170,10 @@ def test_run_script_refuses_what_the_ledger_stop_rules_forbid_and_books_every_ru
     from tests.server.lab.conftest import ROOT
 
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    text = (ROOT / "scripts" / "run-v41-mpk.sh").read_text()  # the smoke needs a device: check its command and pass rule
+    smoke = text[text.index("smoke() {"):text.index("\n}\n", text.index("smoke() {"))]
+    assert 'CUDA_VISIBLE_DEVICES=0 timeout 5m "$PY" -m superinfer.mpk.builders.wire --smoke "$model" --tokens 8' in smoke
+    assert all(line in smoke for line in ("^SMOKE runtime mirage$", "^SMOKE PASS$", "^SMOKE launches 2"))
 
     def script(ledger_rows, *arguments):
         (tmp_path / "ledger.jsonl").write_text("".join(json.dumps(r) + "\n" for r in ledger_rows))
