@@ -78,14 +78,15 @@ SM90_TASKS: dict[str, MirageTask] = {t.layer_method: t for t in (
                "argmax_reduce_layer"),
 )}
 
-# Ops of the V4.1 decode path the owned runtime registers for SM100 only, or not at all.
+# Ops of the V4.1 decode path with no entry in this plan's task table. The runtime adapter supplies a task for
+# each by op name (GLUE6, docs/glue6-summary.md); the blocker says what the op computes.
 SM90_ABSENT: dict[str, str] = {
-    "moe_router_topk": "no SM90 routing task: moe_topk_sigmoid_routing_layer registers moe_topk_sigmoid_sm100 "
-                       "(persistent_kernel.py:2034) and its scoring is sigmoid, V4.1 needs sqrtsoftplus + noaux_tc",
-    "moe_combine": "no SM90 combine task: moe_mul_sum_add_layer registers moe_mul_sum_add_sm100 only "
-                   "(persistent_kernel.py:2368)",
-    "inverse_rope": "no Mirage task applies the conjugate RoPE to the attention output before Wv "
-                    "(attn.py _wv_and_o_proj); rotary_embedding_hopper is a device function inside the attention task",
+    "moe_router_topk": "not in the plan's task table: the runtime adapter supplies the sqrtsoftplus + noaux_tc "
+                       "router (fp32 weights, routing map, active-expert list)",
+    "moe_combine": "not in the plan's task table: the runtime adapter supplies the weighted expert sum plus the "
+                   "shared-expert stream",
+    "inverse_rope": "not in the plan's task table: the runtime adapter supplies the conjugate RoPE of the "
+                    "attention output's last qk_rope_head_dim lanes (attn.py _wv_and_o_proj)",
 }
 
 
@@ -313,15 +314,16 @@ SPARSE_PAGE_SIZE = 64
 def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
     """attention_impl over V41INDEX's `sparse_mla_decode.plan`: indexer + top-k + split-KV attend + merge.
 
-    Its four `v41_sm90_*` tasks have no header in the owned runtime yet, so every op is MISSING with that reason.
+    Its four `v41_sm90_*` tasks are not in the plan's task table (the runtime adapter supplies them by op name), so
+    every op carries that blocker. The merge carries the per-head attention sinks as its one weight.
     """
     v41 = importlib.import_module(f"{_PACKAGE}.v41_attention")
     shape = v41.V41AttentionShape.from_config(dict(spec.cfg))
     rows = v41.sparse_mla_decode.plan(shape, layer=spec.layer, batch=spec.batch, context_len=spec.context,
                                       page_size=SPARSE_PAGE_SIZE)
     why = (
-        f"{{kernel}} is planned by v41_attention.py but has no SM90 task header in the owned runtime "
-        f"(v41_attention SM90_TASKS; sparse_mla_decode(executor='device') raises NotImplementedError)"
+        "{kernel} is planned by v41_attention.py and not in the plan's task table; the runtime adapter supplies it, "
+        "and the plan does not yet produce the KV rows and indexer inputs it reads"
     )
     ops = []
     for row in rows:
