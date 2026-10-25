@@ -82,7 +82,7 @@ main()
     rows = [json.loads(line) for line in result.stdout.splitlines()]
     kernels = [row for row in rows if "role" not in row]
     roles = [row for row in rows if "role" in row]
-    assert len(kernels) == 57
+    assert len(kernels) == 58
     assert all(row["status"] == "no_device" and row["device_capability"] is None for row in kernels)
     assert {row["platform"] for row in roles} == {"sm90", "sm100", "ascend"}
     assert all(row["usable"] is None for row in roles)

@@ -146,7 +146,7 @@ def test_matrix_parity(monkeypatch):
     rows = probe_module.probe()
     actual = [(row.model_family, row.kernel) for row in rows]
     assert actual == table == expected
-    assert len(actual) == len(set(actual)) == 57
+    assert len(actual) == len(set(actual)) == 58
     assert all(row.status == "no_device" and row.device_capability is None for row in rows)
 
 
@@ -218,7 +218,7 @@ import sys
 from superinfer.kernels.table import TABLE_PATH, docs_sections, probe_rows
 from superinfer.kernels.render import render
 assert TABLE_PATH.name == 'kernels.toml'
-assert len(probe_rows()) == 57
+assert len(probe_rows()) == 58
 assert len(docs_sections()) == 4
 assert not any(name.split('.')[0] in {'deepinfer', 'torch', 'mirage'} for name in sys.modules)
 """
