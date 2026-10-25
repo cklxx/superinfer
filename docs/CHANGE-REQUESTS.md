@@ -40,3 +40,25 @@
     `decode_index` torch branch builds candidate blocks over `block_tables.shape[1]`, so layer 20 (C1, index
     page 128) scans `max_model_len` every step. The `decode_index` option that replaces it (IDXD) must bound
     its scan by the device-side `klen`, keeping shapes static for CUDA graphs.
+
+* **V41SERVE (serve V4.1 through MPK; docs/brief-v41-serve.md, docs/mpk-v41-run.md):** no `deepinfer/` edits.
+  - CR-V41SERVE-1, V41BUILD builder `third_party/mirage_mpk/builders/deepseek_v4_1.py`: export
+    `bind_runtime(plan, *, device: int, max_batch_size: int, max_model_len: int) -> runner` next to
+    `build_v41_graph`. The runner is synchronous and owns its device buffers:
+    `load_weight(name, dtype, shape, data: memoryview)` (copy once to the device, keep no reference to `data`),
+    `prefill(slot, input_ids) -> logits[vocab]`, `decode(slots, token_ids, positions) -> logits rows aligned with
+    slots`, `free(slot)`, `close()`. Nothing today executes a GraphPlan: the vendored Mirage runtime
+    (`superinfer/engine/_mirage.py` on main) is Qwen3-only and per-request. `superinfer/engine/_mpk_v41.py`
+    calls exactly this interface and refuses in one line while it is missing.
+  - CR-V41SERVE-2, `docs/interface-surface.yaml` (lead declares at merge; workers do not edit it):
+    `superinfer.engine.mpk.MPKEngine.execute_step` — `async def (self, batch: list[RequestState]) -> list[TokenDelta]`;
+    `superinfer.engine.mpk.RequestState` — `class(); @dataclass(eq=False, slots=True); request: EngineRequest =
+    <required>; prompt_tokens: int = <required>; budget: int = <required>; token_ids: list[int] =
+    field(default_factory=list); aborted: bool = False; pending: asyncio.Future | None = None; cleanup:
+    asyncio.Task | None = None`; `superinfer.engine.mpk.MPKEngineConfig` gains `eos_token_ids: tuple[int, ...] = ()`.
+    All three are verdict `hide` like the rest of `engine.mpk`. The brief names the first two; the third carries
+    the tokenizer's EOS ids to greedy sampling of logits rows. Two deletions to offset them: none proposed here.
+  - CR-V41SERVE-3, merge note: main's `a9ef041` (mpk-vendor) also edits `_create_backend` and adds `_Unsupported`
+    in `superinfer/engine/mpk.py`. Keep this branch's `_Unsupported` (same name and meaning), route
+    `deepseek_v4_1` to `_mpk_v41.V41Backend`, and every other family to main's `_mirage._MirageBackend`; it is a
+    per-request `step()` backend and runs unchanged through `_StepAdapter`.
