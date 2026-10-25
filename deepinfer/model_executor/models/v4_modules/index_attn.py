@@ -383,8 +383,13 @@ class MQA(nn.Module):
                 max_seqlen_k=self.max_kv_len,
             )
 
-        if self.profile.kernels["candidate_index"] == "torch_candidate_mqa_logits":
-            return torch_candidate_mqa_logits(
+        kernel = self.profile.kernels["candidate_index"]
+        if kernel in ("torch_candidate_mqa_logits", "triton_candidate_mqa_logits"):
+            if kernel == "triton_candidate_mqa_logits":
+                from superinfer.kernels.indexer.triton_mqa import triton_candidate_mqa_logits as candidate_mqa_logits
+            else:
+                candidate_mqa_logits = torch_candidate_mqa_logits
+            return candidate_mqa_logits(
                 q_chunk[0],
                 kv,
                 weights[chunk],

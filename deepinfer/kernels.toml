@@ -15,6 +15,7 @@ fp8_block32 = "FP8 GEMMs with 32-wide scale blocks (1x32 weight scales)"
 # Build capabilities: no platform row lists them; deepinfer.platform.detect_capabilities adds one
 # when its package imports in the running process.
 flashinfer_mla_sparse = "FlashInfer FA3 batch MLA (flashinfer.mla.BatchMLAPagedAttentionWrapper) imports on a CUDA runtime"
+triton_indexer = "Triton imports on a CUDA runtime, so superinfer.kernels.indexer.triton_mqa defines its candidate MQA logits kernel"
 
 [platforms.sm100]
 capabilities = ["cuda_runtime", "fp4_mma", "packed_ue8m0_scales", "fp8_block32"]
@@ -145,6 +146,12 @@ kernel = "fp8_fp4_sparse_mqa_logits"
 probe = "deep_gemm.fp8_fp4_sparse_mqa_logits"
 platforms = ["sm100", "ascend"]
 when = { index_dtype = ["fp4"] }
+# DeepGEMM's SM90 MQA logits kernels at `1fc9c66` (`sm90_fp8_mqa_logits`, `sm90_fp8_paged_mqa_logits`)
+# are dense only; the in-tree Triton kernel scores just the candidate columns (docs/reports/index-idxc.md).
+[[families.deepseek_v4_1.roles.candidate_index.options]]
+kernel = "triton_candidate_mqa_logits"
+platforms = ["sm90"]
+requires = ["triton_indexer"]
 [[families.deepseek_v4_1.roles.candidate_index.options]]
 kernel = "torch_candidate_mqa_logits"
 platforms = ["sm90", "sm100", "ascend"]
