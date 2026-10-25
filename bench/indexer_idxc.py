@@ -1,27 +1,29 @@
-"""Microbench: `triton_candidate_mqa_logits` vs the engine's `torch_candidate_mqa_logits` fallback.
+"""Microbench of the `candidate_index` candidates (`superinfer.kernels.indexer.CANDIDATE_INDEX_IMPLS`).
 
-    .venv-gpu/bin/python bench/indexer_idxc.py [--reps 50] [--warmup 10]
+    .venv-gpu/bin/python bench/indexer_idxc.py [--impl triton,handwritten,dense_gather,torch] [--reps 50] [--warmup 10]
+    python3 bench/indexer_idxc.py --print-shapes      # JSON shape list for the microbench harness, no device
 
-Per shape: p50/p95 latency over `--reps` CUDA-event timed calls after `--warmup` calls, achieved
-GB/s of KV traffic (valid candidate columns x (128 FP8 bytes + 4 scale bytes) per query, divided by
-the graph p50), and the p50 speedup over the torch fallback (eager vs eager, graph vs graph), which
-is loaded from index_attn.py by AST because that module imports deep_gemm. `fp8-mma` is the same
-kernel with the FP8 x FP8 dot instead of the exact FP16 one.
+Per shape and implementation: p50/p95 latency of a replayed CUDA graph of one call over `--reps`
+CUDA-event timed replays after `--warmup` calls, and achieved GB/s of KV traffic (valid candidate
+columns x (128 FP8 bytes + 4 scale bytes) per query, divided by the p50). `triton` is the shipped
+kernel (vLLM's Triton MQA-logits kernel adapted, superinfer/kernels/upstream/vllm/), `triton-fp8mma`
+the same kernel with upstream's FP8 x FP8 dot, `handwritten` the earlier in-tree kernel kept as a
+reference, `torch` the engine fallback loaded from index_attn.py by AST, and `dense_gather` DeepGEMM's
+dense SM90 logits plus a gather; it runs only where deep_gemm imports on SM90 with FP8 Q, flat keys
+and 32 or 64 heads, and prints `n/a` otherwise. Each shape ends with `WINNER candidate_index <shape>
+<impl> <delta of its p50 vs triton>%`.
 """
 
 from __future__ import annotations
 
 import argparse
-import ast
+import json
 import sys
 from pathlib import Path
 
-import torch
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-
-from superinfer.kernels.indexer.triton_mqa import triton_candidate_mqa_logits  # noqa: E402
+torch = None  # imported in main, so --print-shapes runs without torch
 
 # (name, queries, heads, candidate blocks, block size, page size or None)
 SHAPES = [
@@ -68,16 +70,6 @@ def make_inputs(torch, queries, heads, count, block, page, q_dtype, *, seed, dim
     return (to(q), (to(keys), to(sf)), to(weights), to(blocks), block, to(starts), to(starts + lengths), to(table))
 
 
-def torch_fallback():
-    path = ROOT / "deepinfer/model_executor/models/v4_modules/index_attn.py"
-    names = {"candidate_token_indices", "torch_candidate_mqa_logits", "_torch_candidate_mqa_chunk"}
-    tree = ast.parse(path.read_text())
-    body = [node for node in tree.body if getattr(node, "name", None) in names]
-    scope = {"torch": torch}
-    exec(compile(ast.Module(body=body, type_ignores=[]), str(path), "exec"), scope)
-    return scope["torch_candidate_mqa_logits"]
-
-
 def timed(fn, reps, warmup, *, graph=False):
     """p50/p95 microseconds between CUDA events around one call. `graph` replays a captured CUDA graph
     of the call instead, so the number is device time without the Python launch path."""
@@ -103,38 +95,63 @@ def timed(fn, reps, warmup, *, graph=False):
     return times[len(times) // 2], times[min(len(times) - 1, int(len(times) * 0.95))]
 
 
+def has_dense_gather(q, table) -> bool:
+    import importlib.util
+
+    return (importlib.util.find_spec("deep_gemm") is not None and torch.cuda.get_device_capability()[0] == 9
+            and q.dtype == torch.float8_e4m3fn and table is None and q.shape[1] in (32, 64))
+
+
 def main():
+    global torch
     parser = argparse.ArgumentParser()
+    parser.add_argument("--impl", default="triton,triton-fp8mma,handwritten,dense_gather,torch")
     parser.add_argument("--reps", type=int, default=50)
     parser.add_argument("--warmup", type=int, default=10)
+    parser.add_argument("--print-shapes", action="store_true")
     args = parser.parse_args()
-    reference = torch_fallback()
+    if args.print_shapes:
+        keys = ("name", "queries", "heads", "candidate_blocks", "block_size", "page_size")
+        print(json.dumps({"role": "candidate_index", "q_dtype": "fp8", "head_dim": 128,
+                          "shapes": [dict(zip(keys, shape)) for shape in SHAPES]}, indent=1))
+        return
+    import torch as torch_module
+
+    torch = torch_module
+    from superinfer.kernels.indexer import candidate_mqa_logits
+
+    impls = args.impl.split(",")
     print(f"device: {torch.cuda.get_device_name()} sm{''.join(map(str, torch.cuda.get_device_capability()))}, "
-          f"torch {torch.__version__}, reps {args.reps} after {args.warmup} warmup")
-    print("| shape | Q x H x cols | triton graph p50 us | p95 us | GB/s | triton eager p50 us | fp8-mma graph p50 us "
-          "| torch eager p50 us | p95 us | speedup eager | torch graph p50 us | speedup graph |")
-    print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+          f"torch {torch.__version__}, reps {args.reps} after {args.warmup} warmup, CUDA-graph replay")
+    print("| shape | Q x H x cols | " + " | ".join(f"{impl} p50 us | p95 us | GB/s" for impl in impls) + " |")
+    print("|---|---|" + "---:|---:|---:|" * len(impls))
+    winners = []
     for name, queries, heads, count, block, page in SHAPES:
         q, kv, w, blocks, block, starts, ends, table = make_inputs(torch, queries, heads, count, block, page, "fp8", seed=7)
-        call = dict(block_table=table)
         local = (blocks.long()[..., None] * block + torch.arange(block, device="cuda")).flatten(1)
         valid = int(((local >= 0) & (local < (ends - starts)[:, None])).sum())
         kv_bytes = valid * (q.shape[-1] + 4)
-        def triton_call(**extra):
-            return lambda: triton_candidate_mqa_logits(q, kv, w, blocks, block, starts, ends, **call, **extra)
-
-        def torch_call():
-            return reference(q, kv, w, blocks, block, starts, ends, **call)
-
-        tri = timed(triton_call(), args.reps, args.warmup, graph=True)
-        eager = timed(triton_call(), args.reps, args.warmup)
-        fp8 = timed(triton_call(fp8_mma=True), args.reps, args.warmup, graph=True)
-        ref_reps = max(5, args.reps // 5)
-        ref = timed(torch_call, ref_reps, 2)
-        ref_graph = timed(torch_call, ref_reps, 2, graph=True)
-        print(f"| {name} | {queries}x{heads}x{blocks.shape[1] * block} | {tri[0]:.1f} | {tri[1]:.1f} | "
-              f"{kv_bytes / tri[0] / 1e3:.0f} | {eager[0]:.1f} | {fp8[0]:.1f} | {ref[0]:.1f} | {ref[1]:.1f} | "
-              f"{ref[0] / eager[0]:.1f}x | {ref_graph[0]:.1f} | {ref_graph[0] / tri[0]:.1f}x |")
+        cells, p50 = [], {}
+        for impl in impls:
+            extra = {"block_table": table}
+            if impl == "triton-fp8mma":
+                extra["fp8_mma"] = True
+            elif impl == "dense_gather":
+                if not has_dense_gather(q, table):
+                    cells.append("n/a | n/a | n/a")
+                    continue
+                extra = {"max_seqlen_k": int((ends - starts).max())}  # no device read inside the graph
+            base = impl.removesuffix("-fp8mma")
+            call = lambda base=base, extra=extra: candidate_mqa_logits(q, kv, w, blocks, block, starts, ends, impl=base, **extra)  # noqa: E731
+            reps = max(5, args.reps // 5) if impl == "torch" else args.reps
+            t = timed(call, reps, min(args.warmup, 2) if impl == "torch" else args.warmup, graph=True)
+            p50[impl] = t[0]
+            cells.append(f"{t[0]:.1f} | {t[1]:.1f} | {kv_bytes / t[0] / 1e3:.0f}")
+        print(f"| {name} | {queries}x{heads}x{blocks.shape[1] * block} | " + " | ".join(cells) + " |")
+        best = min(p50, key=p50.get)
+        delta = (p50["triton"] / p50[best] - 1) * 100 if "triton" in p50 else float("nan")
+        winners.append(f"WINNER candidate_index {name} {best} {delta:+.1f}%")
+    print("\n".join(winners))
 
 
 if __name__ == "__main__":
