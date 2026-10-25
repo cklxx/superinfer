@@ -313,9 +313,11 @@ methods:
 | `run_decode(token_ids: list[int]) -> list[int]` | greedy argmax of one `decode` over slots `0..n-1`, positions taken from the runtime's own count |
 | `metrics() -> dict` | the I-3 fields below, always all keys present |
 
-Selection is `device="auto"`. It means `MirageRuntime` only if `torch.cuda.is_available()` and
-`superinfer.mpk.runtime` imports its native core; otherwise `FakeRuntime`. Setting `SUPERINFER_MPK_RUNTIME=fake|mirage`
-forces one. A forced `mirage` that cannot start raises; it never falls back to fake.
+Selection is `device="auto"` through `superinfer.mpk.port.select`, which scans `superinfer/mpk/adapters/*` for a `BINDER`
+(CR-MPKRT-2, amended 2026-10-26). The mirage adapter is chosen only if `torch.cuda.is_available()` and
+`superinfer.mpk.adapters.mirage.runtime` imports its native core. `SUPERINFER_MPK_RUNTIME=<adapter name>` forces one
+adapter; a forced adapter that cannot start raises and never falls back. No adapter name appears outside `adapters/`;
+`tests/mpk/test_port.py` enforces that.
 
 `MirageRuntime` refuses before any weight is read when the plan's parameter bytes exceed 0.85 × the device's
 `total_memory`. The refusal is one line naming both numbers. The full V4.1 BF16 plan is 1102.93 GB against
