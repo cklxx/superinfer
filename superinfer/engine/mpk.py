@@ -167,6 +167,8 @@ class MPKEngine:
             raise ValueError("preliminary MPK backend does not support structured output")
         if request.sampling.max_new_tokens < 0:
             raise ValueError("max_new_tokens must be nonnegative")
+        if request.speculation is not None and request.speculation.draft_tokens:
+            raise ValueError("preliminary MPK backend has no draft model; speculation.draft_tokens must be 0")
         prompt_tokens = len(request.input_ids)
         if prompt_tokens >= self.info.max_model_len:
             yield TokenDelta(request.request_id, (), finish_reason=FinishReason.PROMPT_TOO_LONG, prompt_tokens=prompt_tokens)

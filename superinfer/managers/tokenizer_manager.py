@@ -25,7 +25,7 @@ from superinfer.models.chat import CHAT_ENCODERS
 from superinfer.models.parsers import REASONING_PARSERS, TOOL_PARSERS, ReasoningSplit, ToolCallFragment, ToolSplit
 from superinfer.models.registry import ModelSpec
 from superinfer.models.tokenizer import Tokenizer
-from superinfer.server.protocol import ChatCompletionRequest, CompletionRequest
+from superinfer.server.protocol import ChatCompletionRequest, CompletionRequest, speculation_spec
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +41,8 @@ class UsageCounts:
     prompt_tokens: int
     completion_tokens: int
     cached_tokens: int
+    drafted_tokens: int = 0  # summed TokenDelta.drafted_tokens
+    accepted_tokens: int = 0  # summed TokenDelta.accepted_tokens
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +120,8 @@ class TokenizerManager:
             stop_token_ids=self._tokenizer.eos_token_ids, return_logprobs=body.logprobs,
             top_logprobs=body.top_logprobs or 0, structured_output=_structured(body.response_format),
         )
-        request = EngineRequest(request_id, prompt.input_ids, sampling, prompt.images, _disagg(body), arrival_time)
+        request = EngineRequest(request_id, prompt.input_ids, sampling, prompt.images, _disagg(body), arrival_time,
+                                speculation_spec(body.speculation))
         # Keep control tokens visible to the parsers, even when HF marks them special.
         return _ChatRequest(request, _stops(body.stop), prompt.thinking,
                             bool(body.tools) and body.tool_choice != "none", False)
@@ -137,7 +140,8 @@ class TokenizerManager:
             return_logprobs=body.logprobs is not None, top_logprobs=body.logprobs or 0,
             structured_output=_structured(body.response_format),
         )
-        request = EngineRequest(request_id, ids, sampling, disagg=_disagg(body), arrival_time=arrival_time)
+        request = EngineRequest(request_id, ids, sampling, disagg=_disagg(body), arrival_time=arrival_time,
+                                speculation=speculation_spec(body.speculation))
         return PreparedRequest(request, _stops(body.stop), False, False, True)
 
     def stream(self, prepared: PreparedRequest) -> AsyncIterator[GenerationEvent]:
@@ -146,7 +150,8 @@ class TokenizerManager:
         Stop IDs are enforced here as well as being sent to the engine (D-8).
         Engines that only honor EOS can decode one extra token before abort reaches
         them; speculative bundles can already contain several generated tokens.
-        Usage counts every token in each received bundle, including stop tokens.
+        Usage counts every token in each received bundle, including stop tokens, but never more
+        than `max_new_tokens`: a bundle that would cross the budget is cut and finishes `LENGTH`.
         """
         return self._stream(prepared)
 
@@ -175,7 +180,8 @@ class TokenizerManager:
         def nonempty(event: GenerationEvent) -> bool:
             return bool(event.content or event.reasoning or event.tool_calls or event.logprobs)
 
-        completion_tokens, cached_tokens = 0, 0
+        completion_tokens, cached_tokens, drafted, accepted = 0, 0, 0, 0
+        budget = request.sampling.max_new_tokens
         prompt_tokens = len(request.input_ids)
         source = self._engine.generate(request)
         ended, aborted = False, False
@@ -187,8 +193,11 @@ class TokenizerManager:
                     prompt_tokens = delta.prompt_tokens or prompt_tokens
                     cached_tokens = delta.cached_tokens
                     first = False
-                completion_tokens += len(delta.token_ids)
-                for index, token in enumerate(delta.token_ids):
+                drafted += delta.drafted_tokens
+                accepted += delta.accepted_tokens
+                token_ids = delta.token_ids[:budget - completion_tokens]
+                completion_tokens += len(token_ids)
+                for index, token in enumerate(token_ids):
                     if token in request.sampling.stop_token_ids and not (
                         request.sampling.ignore_eos and token in self._tokenizer.eos_token_ids
                     ):
@@ -211,6 +220,11 @@ class TokenizerManager:
                     break
                 if delta.finish_reason is not None:
                     reason = delta.finish_reason
+                    break
+                if completion_tokens == budget:
+                    reason = FinishReason.LENGTH
+                    await self._engine.abort(request.request_id)
+                    aborted = True
                     break
             if reason is None:
                 raise RuntimeError("engine stream ended without a finish reason")
@@ -239,7 +253,7 @@ class TokenizerManager:
                     yield GenerationEvent(content=split.content, tool_calls=split.calls)
             ended = True
             yield GenerationEvent(finish_reason=reason,
-                                  usage=UsageCounts(prompt_tokens, completion_tokens, cached_tokens))
+                                  usage=UsageCounts(prompt_tokens, completion_tokens, cached_tokens, drafted, accepted))
         finally:
             try:
                 if not ended and not aborted:

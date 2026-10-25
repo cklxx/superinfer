@@ -58,6 +58,7 @@ from superinfer.server.protocol import (
     api_finish_reason,
     delta_to_generate_chunk,
     native_to_engine_request,
+    speculation_stats,
 )
 
 REQUEST_ID_HEADER = "X-Request-Id"
@@ -90,25 +91,39 @@ def _event(body) -> str:
     return f"data: {body.model_dump_json(exclude_unset=True)}\n\n"
 
 
+def _cut(delta, n, reason):
+    return replace(
+        delta, token_ids=delta.token_ids[:n],
+        logprobs=delta.logprobs[:n] if delta.logprobs is not None else None,
+        top_logprobs=delta.top_logprobs[:n] if delta.top_logprobs is not None else None,
+        finish_reason=reason,
+    )
+
+
 async def _native_chunks(engine, request):
-    prompt_tokens = cached_tokens = completion_tokens = 0
+    prompt_tokens = cached_tokens = completion_tokens = drafted = accepted = 0
+    budget = request.sampling.max_new_tokens
     source = engine.generate(request)
     try:
         async for delta in source:
             prompt_tokens += delta.prompt_tokens
             cached_tokens += delta.cached_tokens
+            drafted += delta.drafted_tokens
+            accepted += delta.accepted_tokens
             for i, token in enumerate(delta.token_ids):
                 if token in request.sampling.stop_token_ids:
-                    delta = replace(
-                        delta, token_ids=delta.token_ids[:i+1],
-                        logprobs=delta.logprobs[:i+1] if delta.logprobs is not None else None,
-                        top_logprobs=delta.top_logprobs[:i+1] if delta.top_logprobs is not None else None,
-                        finish_reason=FinishReason.STOP,
-                    )
+                    delta = _cut(delta, i + 1, FinishReason.STOP)
                     break
+            # A speculative bundle must not carry the request past its budget.
+            room = budget - completion_tokens
+            if len(delta.token_ids) > room:
+                delta = _cut(delta, room, FinishReason.LENGTH)
+            elif delta.token_ids and len(delta.token_ids) == room and not delta.finished:
+                delta = replace(delta, finish_reason=FinishReason.LENGTH)
             completion_tokens += len(delta.token_ids)
             chunk = delta_to_generate_chunk(
-                replace(delta, prompt_tokens=prompt_tokens, cached_tokens=cached_tokens), completion_tokens,
+                replace(delta, prompt_tokens=prompt_tokens, cached_tokens=cached_tokens,
+                        drafted_tokens=drafted, accepted_tokens=accepted), completion_tokens,
             )
             yield chunk
             if delta.finished:
@@ -199,7 +214,11 @@ async def _openai_chunks(source, rid, model, created, *, chat, include_usage, lo
                             token_logprobs=[p.logprob for p in event.logprobs],
                             top_logprobs=[{t: v for t, _, v in p.top} for p in event.logprobs], text_offset=offsets,
                         )
-                yield chunk([choice])
+                if event.finish_reason is not None:
+                    yield chunk([choice], speculation=speculation_stats(event.usage.drafted_tokens,
+                                                                        event.usage.accepted_tokens))
+                else:
+                    yield chunk([choice])
                 if event.finish_reason is not None:
                     if include_usage:
                         yield chunk([], usage=_usage(event.usage))
@@ -221,6 +240,7 @@ def _collect_openai(chunks, *, chat):
     first = chunks[0]
     choices = [choice for chunk in chunks for choice in chunk.choices]
     usage = next(chunk.usage for chunk in reversed(chunks) if chunk.usage is not None)
+    speculation = next(chunk.speculation for chunk in reversed(chunks) if chunk.speculation is not None)
     if chat:
         content, reasoning, calls, probs = [], [], {}, []
         for choice in choices:
@@ -247,7 +267,7 @@ def _collect_openai(chunks, *, chat):
         choice = ChatChoice(index=0, message=message, finish_reason=choices[-1].finish_reason,
                             logprobs=ChoiceLogprobs(content=probs) if any(c.logprobs is not None for c in choices) else None)
         return ChatCompletionResponse(id=first.id, object="chat.completion", created=first.created,
-                                      model=first.model, choices=[choice], usage=usage)
+                                      model=first.model, choices=[choice], usage=usage, speculation=speculation)
     logprobs = None
     logs = [c.logprobs for c in choices if c.logprobs is not None]
     if logs:
@@ -261,6 +281,7 @@ def _collect_openai(chunks, *, chat):
         id=first.id, object="text_completion", created=first.created, model=first.model,
         choices=[CompletionChoice(index=0, text="".join(c.text for c in choices),
                                   finish_reason=choices[-1].finish_reason, logprobs=logprobs)], usage=usage,
+        speculation=speculation,
     )
 
 
@@ -541,7 +562,7 @@ def create_app(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec) -> FastAPI
                 if body.sampling.return_logprobs else None,
                 top_logprobs=[p for chunk in chunks for p in (chunk.top_logprobs or [])]
                 if body.sampling.return_logprobs and body.sampling.top_logprobs else None,
-                finish_reason=last.finish_reason, usage=last.usage,
+                finish_reason=last.finish_reason, usage=last.usage, speculation=last.speculation,
             )
             return JSONResponse(result.model_dump())
         finally:

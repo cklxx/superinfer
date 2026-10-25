@@ -129,6 +129,9 @@ class DeepInferEngine:
             parallel=parallel,
             kv_transfer_endpoint=kv_transfer.endpoint if config.role == EngineRole.PREFILL else None,
         )
+        # Draft length is process-wide in DeepInfer (deepinfer/environ.py:129, default 5); the sampler
+        # sizes its verification for it at construction (deepinfer/model_executor/layers/sampler.py:105).
+        self._draft_tokens = int(config.env.get("DEEPINFER_USE_NEXTN_DECODE") or 5)
         self._health = EngineHealth(HealthStatus.STARTING)
         self._loads = {rank: EngineLoad(0, 0, 0, 0) for rank in self._ranks}
         self._pending: dict[str, tuple[int, asyncio.Queue]] = {}
@@ -232,6 +235,12 @@ class DeepInferEngine:
             return
         if not request.input_ids:
             raise ValueError("prompt must not be empty")
+        if request.speculation is not None and request.speculation.draft_tokens != self._draft_tokens:
+            raise ValueError(
+                f"speculation.draft_tokens={request.speculation.draft_tokens} is unavailable: DeepInfer's draft "
+                f"length is process-wide (DEEPINFER_USE_NEXTN_DECODE={self._draft_tokens}); omit speculation "
+                "or restart the server with the wanted value"
+            )
         # Use the frozen DPRankPolicy.choose(request, ranks) signature. Importing
         # this module does not instantiate or depend on a concrete D policy.
         from superinfer.balance.policy import RankLoad
@@ -875,6 +884,10 @@ def to_token_delta(request_output: Any, request_id: str, first: bool) -> TokenDe
     probs = tuple(float(p) for p in getattr(output, "top_logprobs", ()))
     if len(ids) != len(probs):
         raise ValueError("native top_token_ids and top_logprobs have different lengths")
+    # draft_tok/accept_tok sit on the last output of a step and count the bonus token too
+    # (csrc/engine/outputs.hpp:215); every other output of the step carries the default 0.
+    drafted = max(int(getattr(output, "draft_tok", 0)) - 1, 0)
+    accepted = max(int(getattr(output, "accept_tok", 0)) - 1, 0)
     return TokenDelta(
         request_id=request_id,
         token_ids=tokens,
@@ -883,6 +896,8 @@ def to_token_delta(request_output: Any, request_id: str, first: bool) -> TokenDe
         finish_reason=to_finish_reason(output.finish_reason) if output.finished else None,
         prompt_tokens=int(output.prompt_len) if first else 0,
         cached_tokens=int(getattr(output, "cached_tokens", 0)) if first else 0,
+        drafted_tokens=drafted,
+        accepted_tokens=accepted,
     )
 
 

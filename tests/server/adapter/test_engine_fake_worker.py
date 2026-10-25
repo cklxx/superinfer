@@ -249,3 +249,23 @@ def test_closing_finished_old_stream_does_not_abort_reused_id(monkeypatch):
             await engine.shutdown()
 
     run(scenario())
+
+
+@pytest.mark.parametrize("env,ok,rejected", [({}, 5, 3), ({"DEEPINFER_USE_NEXTN_DECODE": "0"}, 0, 5)])
+def test_draft_length_is_process_wide(monkeypatch, env, ok, rejected):
+    from superinfer.engine.types import SpeculationSpec
+
+    monkeypatch.setattr(adapter, "run_engine_worker", fake_worker)
+
+    async def scenario():
+        engine = adapter.DeepInferEngine(config(env=env), Policy(), None)
+        await engine.start()
+        try:
+            deltas = [d async for d in engine.generate(replace(request("ok"), speculation=SpeculationSpec(ok)))]
+            assert deltas[-1].finished
+            with pytest.raises(ValueError, match="process-wide"):
+                await anext(engine.generate(replace(request("no"), speculation=SpeculationSpec(rejected))))
+        finally:
+            await engine.shutdown()
+
+    run(scenario())

@@ -2,6 +2,11 @@
 
 It replays the prompt's token ids cyclically, one token per delta, until `max_new_tokens` or a stop
 token. This is enough to exercise streaming, abort, stop handling and usage accounting in tests.
+
+With a draft length k > 0 (constructor policy or `EngineRequest.speculation`) every decode step after
+the first drafts min(k, budget - emitted - 1) positions and emits the accepted prefix plus one bonus
+token, as a draft-and-verify engine does. The drafter misses every `miss_period`-th output position,
+so acceptance is deterministic and below 1; the tokens are identical to k = 0.
 """
 
 from __future__ import annotations
@@ -31,7 +36,11 @@ class StubEngine:
         max_model_len: int = 4096,
         block_size: int = 128,
         step_delay_s: float = 0.0,
+        draft_tokens: int = 0,
+        miss_period: int = 4,
     ) -> None:
+        if draft_tokens < 0 or miss_period < 1:
+            raise ValueError("draft_tokens must be >= 0 and miss_period >= 1")
         self._info = EngineInfo(
             engine="stub",
             role=role,
@@ -41,6 +50,8 @@ class StubEngine:
             block_size=block_size,
         )
         self._step_delay_s = step_delay_s
+        self._draft_tokens = draft_tokens
+        self._miss_period = miss_period
         self._running: set[str] = set()
         self._aborted: set[str] = set()
         self._status = HealthStatus.STARTING
@@ -68,33 +79,45 @@ class StubEngine:
             yield TokenDelta(request.request_id, (), finish_reason=FinishReason.PROMPT_TOO_LONG, prompt_tokens=len(prompt))
             return
         budget = min(request.sampling.max_new_tokens, self._info.max_model_len - len(prompt))
+        draft = self._draft_tokens if request.speculation is None else request.speculation.draft_tokens
+        if draft < 0:
+            raise ValueError("speculation.draft_tokens must be >= 0")
         self._running.add(request.request_id)
         try:
-            for i in range(budget):
+            emitted = 0
+            while emitted < budget:
                 await asyncio.sleep(self._step_delay_s)
                 if request.request_id in self._aborted:
                     yield TokenDelta(
                         request.request_id, (), finish_reason=FinishReason.ABORT,
-                        prompt_tokens=len(prompt) if i == 0 else 0,
+                        prompt_tokens=len(prompt) if emitted == 0 else 0,
                     )
                     return
-                token = prompt[i % len(prompt)]
+                # Prefill emits one token; a decode step never drafts past the budget (the bonus
+                # token takes the last slot), so a step can never overshoot max_new_tokens.
+                drafted = min(draft, budget - emitted - 1) if emitted else 0
+                accepted = next((j for j in range(drafted) if (emitted + j + 1) % self._miss_period == 0), drafted)
+                tokens = tuple(prompt[(emitted + j) % len(prompt)] for j in range(accepted + 1))
                 finish: FinishReason | None = None
-                if token in request.sampling.stop_token_ids:
-                    finish = FinishReason.STOP
-                elif i == budget - 1:
+                stop = next((j for j, token in enumerate(tokens) if token in request.sampling.stop_token_ids), None)
+                if stop is not None:
+                    tokens, finish = tokens[:stop + 1], FinishReason.STOP
+                elif emitted + len(tokens) == budget:
                     finish = FinishReason.LENGTH
                 yield TokenDelta(
                     request.request_id,
-                    (token,),
-                    logprobs=(0.0,) if request.sampling.return_logprobs else None,
-                    top_logprobs=((TopLogprob(token, 0.0),),)
+                    tokens,
+                    logprobs=(0.0,) * len(tokens) if request.sampling.return_logprobs else None,
+                    top_logprobs=tuple((TopLogprob(token, 0.0),) for token in tokens)
                     if request.sampling.return_logprobs and request.sampling.top_logprobs else None,
                     finish_reason=finish,
-                    prompt_tokens=len(prompt) if i == 0 else 0,
+                    prompt_tokens=len(prompt) if emitted == 0 else 0,
+                    drafted_tokens=drafted,
+                    accepted_tokens=accepted,
                 )
                 if finish is not None:
                     return
+                emitted += len(tokens)
         finally:
             self._running.discard(request.request_id)
             self._aborted.discard(request.request_id)

@@ -174,7 +174,7 @@ def test_raw_completion_does_not_parse_chat_markers():
     text = '<think>literal</think><tool_call>f</tool_call>'
     e = ScriptEngine([TokenDelta('r', tuple(text.encode()), finish_reason=FinishReason.STOP)])
     m = manager(e)
-    events = collect(m, completion(m))
+    events = collect(m, completion(m, max_tokens=len(text)))
     assert ''.join(x.content for x in events) == text
     assert not any(x.reasoning or x.tool_calls for x in events)
 
