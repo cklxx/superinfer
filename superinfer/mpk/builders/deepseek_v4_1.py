@@ -88,19 +88,24 @@ SM90_ABSENT: dict[str, str] = {
                    "shared-expert stream",
     "inverse_rope": "not in the plan's task table: the runtime adapter supplies the conjugate RoPE of the "
                     "attention output's last qk_rope_head_dim lanes (attn.py _wv_and_o_proj)",
-    # the KV and indexer front end of the sparse path: no SM90 task computes these yet
-    "swa_kv_store": "no SM90 task: kv_norm RMSNorm, RoPE on the last qk_rope_head_dim lanes, E4M3 cast with one "
-                    "UE8M0 scale per 32 lanes, stored at the position's sliding-window slot (attn.py _prepare_swa_kv)",
-    "kv_compress": "no SM90 task: C2 softmax-gated pooling of the Gate|A projection over the compressor state "
-                   "(C1 passes A through), compressor.norm RMSNorm, then RoPE + E4M3/UE8M0-32 store of the "
+    # the KV and indexer front end of the sparse path
+    "swa_kv_store": "not in the plan's task table: the runtime adapter supplies kv_norm RMSNorm, RoPE on the last "
+                    "qk_rope_head_dim lanes, E4M3 with one UE8M0 scale per 32 lanes, stored at the position's "
+                    "sliding-window slot (attn.py _prepare_swa_kv)",
+    "kv_compress": "not in the plan's task table: the runtime adapter supplies C2 softmax-gated pooling of the "
+                   "Gate|A projection over the compressor state (C1 passes A through), compressor.norm RMSNorm, then "
+                   "RoPE + E4M3/UE8M0-32 store of the "
                    "compressed row (compress.py Compressor.forward_store_kv_cache); kv_c is the post-norm, "
                    "pre-RoPE row",
-    "index_k_store": "no SM90 task: indexer.k_norm RMSNorm, RoPE on the last rope lanes, E4M3 cast with one fp32 "
-                     "scale per token, stored in the index-K cache (index_attn.py store_index_kv)",
-    "index_q_prep": "no SM90 task: RoPE on the index query's last rope lanes, E4M3 cast with one fp32 scale per "
-                    "head, the scales folded into the head weights (index_attn.py _quantize_q, non_mx_index_query)",
-    "kv_gather": "no SM90 task: the sliding-window records, then on a sparse layer the top-k compressed records, "
-                 "dequantized into the rows the split attends over (attn.py forward, v41_attention.attend_topk)",
+    "index_k_store": "not in the plan's task table: the runtime adapter supplies indexer.k_norm RMSNorm, RoPE on the "
+                     "last rope lanes, E4M3 with one fp32 scale per token, stored in the index-K cache "
+                     "(index_attn.py store_index_kv)",
+    "index_q_prep": "not in the plan's task table: the runtime adapter supplies RoPE on the index query's last rope "
+                    "lanes, E4M3 with one fp32 scale per head, the scales folded into the head weights "
+                    "(index_attn.py _quantize_q, non_mx_index_query)",
+    "kv_gather": "not in the plan's task table: the runtime adapter supplies the sliding-window records, then on a "
+                 "sparse layer the top-k compressed records, dequantized into the rows the split attends over "
+                 "(attn.py forward, v41_attention.attend_topk)",
 }
 
 
@@ -255,6 +260,8 @@ def derive_dims(cfg: Mapping[str, Any]) -> dict[str, tuple[int | float, str]]:
             d[key] = (_get(t, key), key)
     if "routed_scaling_factor" in t:  # not a dimension: the router multiplies its normalised weights by it
         d["routed_scaling_factor"] = (float(t["routed_scaling_factor"]), "routed_scaling_factor")
+    if "rms_norm_eps" in t:  # not a dimension: the KV front end's RMSNorms (kv_norm, compressor, index k) read it
+        d["rms_norm_eps"] = (float(t["rms_norm_eps"]), "rms_norm_eps")
     return d
 
 

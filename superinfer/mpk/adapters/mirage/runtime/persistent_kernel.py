@@ -2445,6 +2445,73 @@ class PersistentKernel:
         self._v41_task("v41_index_topk_sm90", [input, output], [(0, -1, -1), (0, -1, -1)], grid_dim, block_dim,
                        [num_valid])
 
+    @staticmethod
+    def _v41_bits(x: float) -> int:
+        import struct
+
+        return struct.unpack("i", struct.pack("f", x))[0]
+
+    def v41_swa_kv_store_layer(self, input: DTensor, weight: DTensor, cos: DTensor, sin: DTensor, output: DTensor,
+                               grid_dim: tuple, block_dim: tuple, head_dim: int, rotary_dim: int, kv_offset: int,
+                               eps: float, interleaved: bool = True, kv_group: int = 0):
+        """kv_norm + RoPE + E4M3/UE8M0-32 record of the KV row of q_a_kv into the sliding-window ring at
+        pos % window (v41_swa_kv_store_hopper.cuh). input bf16 (rows, stride), the row at kv_offset; weight bf16
+        (head_dim,); cos/sin (max_position, rotary_dim // 2); output uint8 (1, window, head_dim + head_dim // 32)."""
+        assert input.num_dims == 2 and weight.num_dims == 1 and output.num_dims == 3 and grid_dim == (1, 1, 1)
+        self._v41_task("v41_swa_kv_store_sm90", [input, weight, cos, sin, output], [(-1, -1, -1)] * 5, grid_dim,
+                       block_dim, [head_dim, rotary_dim, kv_offset, self.page_size, int(interleaved), kv_group,
+                                   self._v41_bits(eps)])
+
+    def v41_kv_gather_layer(self, swa: DTensor, topk: Optional[DTensor], cache_c: Optional[DTensor], output: DTensor,
+                            grid_dim: tuple, block_dim: tuple, head_dim: int, window_rows: int, kv_group: int = 0):
+        """The last window_rows positions of the ring, then (with topk) the top-k compressed records, dequantized
+        into the split's rows (v41_kv_gather_hopper.cuh). swa uint8 (1, window, record), topk int32 (1, k), cache_c
+        uint8 (pages, page_size, record); output bf16 (1, window_rows + k, head_dim)."""
+        assert swa.num_dims == 3 and output.num_dims == 3 and grid_dim == (1, 1, 1)
+        assert (topk is None) == (cache_c is None)
+        tensors = [swa] + ([topk, cache_c] if topk is not None else []) + [output]
+        self._v41_task("v41_kv_gather_sm90", tensors, [(-1, -1, -1)] * len(tensors), grid_dim, block_dim,
+                       [head_dim, window_rows, self.page_size, kv_group, int(topk is not None)])
+
+    def v41_index_q_prep_layer(self, input: tuple[DTensor, DTensor], cos: DTensor, sin: DTensor,
+                               output: tuple[DTensor, DTensor], grid_dim: tuple, block_dim: tuple, head_dim: int,
+                               rotary_dim: int, interleaved: bool = True, kv_group: int = 0):
+        """RoPE + per-head E4M3 cast of the index query, the head scales folded into the head weights
+        (v41_index_q_prep_hopper.cuh). input bf16 q (1, heads * head_dim), bf16 weights (1, heads); output uint8 q
+        (1, heads, head_dim), fp32 weights (1, heads)."""
+        q, weights = input
+        q_out, w_out = output
+        assert q.num_dims == 2 and weights.num_dims == 2 and q_out.num_dims == 3 and grid_dim == (1, 1, 1)
+        self._v41_task("v41_index_q_prep_sm90", [q, weights, cos, sin, q_out, w_out], [(-1, -1, -1)] * 6, grid_dim,
+                       block_dim, [head_dim, rotary_dim, self.page_size, int(interleaved), kv_group])
+
+    def v41_index_k_store_layer(self, input: DTensor, weight: DTensor, cos: DTensor, sin: DTensor,
+                                output: tuple[DTensor, DTensor], grid_dim: tuple, block_dim: tuple, rotary_dim: int,
+                                ratio: int, eps: float, interleaved: bool = True, kv_group: int = 0):
+        """k_norm + RoPE + per-token E4M3 cast of the index key into the index-K cache at the compressed position,
+        on a token that completes one (v41_index_k_store_hopper.cuh). input bf16 (1, head_dim); output uint8
+        (pages, page_size, head_dim), fp32 (pages, page_size)."""
+        k, k_scale = output
+        assert input.num_dims == 2 and k.num_dims == 3 and k_scale.num_dims == 2 and grid_dim == (1, 1, 1)
+        self._v41_task("v41_index_k_store_sm90", [input, weight, cos, sin, k, k_scale], [(-1, -1, -1)] * 6,
+                       grid_dim, block_dim, [rotary_dim, ratio, self.page_size, int(interleaved), kv_group,
+                                             self._v41_bits(eps)])
+
+    def v41_kv_compress_layer(self, input: DTensor, weight: DTensor, cos: DTensor, sin: DTensor,
+                              output: tuple[DTensor, DTensor], state: Optional[DTensor], grid_dim: tuple,
+                              block_dim: tuple, rotary_dim: int, ratio: int, eps: float, interleaved: bool = True,
+                              kv_group: int = 0):
+        """The C1/C2 compressor: softmax pooling of [Gate | A] over a ratio-2 block (C2) or A itself (C1), then
+        compressor.norm (kv_c), RoPE and an E4M3/UE8M0-32 record at the compressed position
+        (v41_kv_compress_hopper.cuh). input bf16 (1, ratio > 1 ? 2 * head_dim : head_dim); output uint8 records
+        (pages, page_size, record), bf16 kv_c (1, head_dim); state fp32 (ratio, 2 * head_dim) for C2, else None."""
+        cache_c, kv_c = output
+        assert input.num_dims == 2 and cache_c.num_dims == 3 and kv_c.num_dims == 2 and grid_dim == (1, 1, 1)
+        assert ratio in (1, 2) and (state is None) == (ratio == 1)
+        tensors = [input, weight, cos, sin, cache_c, kv_c] + ([state] if state is not None else [])
+        self._v41_task("v41_kv_compress_sm90", tensors, [(-1, -1, -1)] * len(tensors), grid_dim, block_dim,
+                       [rotary_dim, ratio, self.page_size, int(interleaved), kv_group, self._v41_bits(eps)])
+
     def splitk_linear_layer(
         self,
         input: DTensor,
