@@ -292,15 +292,29 @@ length, wrong batch size, wrong seed, wrong draft length, and an incorrect plann
 mutations also changed the summary to agree with the remaining rows; the independent fixed-load check still
 rejected them. These checks added no pytest cases or production behavior changes.
 
+The final boundary review also retained empty and unterminated engine streams in the existing HTTP error
+case. Both OpenAI generation routes return HTTP 500 with `server_error` for these nonstreaming requests;
+the request is released and cache flush succeeds afterward. The check substitutes only the engine, using
+the real tokenizer, manager and HTTP serialization, and keeps the suite at 39 tests.
+
 Acceptance uses the full `tests/` tree, not just `tests/server`. The gate runs the same suite followed by all three smoke commands above.
 
-Verified again after the follow-up audit on 2026-10-25:
+Reverified on 2026-10-25 against the reduced suite. A fresh independent HTTP/engine and CLI/smoke review
+strengthened two existing boundary cases, removing zero tests: disconnect cleanup now uses a 1,000-token
+request (about 20 seconds at the fixture's delay), so natural completion cannot satisfy the three-second cleanup
+deadline; the native generation response must report positive drafted tokens and accepted tokens within the
+drafted total. A temporary in-memory mutation that discards the requested speculation policy passed the old
+case and fails the strengthened assertion. No production source was changed for that check.
+The inventory was checked against policy baseline `f49a309`: all 120 original
+test files have exactly one decision (14 rewrite, 106 delete), leaving seven test files. There are no changes
+under `deepinfer/**` or `superinfer/**` from that baseline. The V4.1 APIs remain absent as recorded in
+`CR-BBTESTS-1`.
 
 ```text
 .venv/bin/python -m pytest -q tests 2>&1 | tail -1
-39 passed, 1 warning in 4.05s
+39 passed, 1 warning in 4.10s
 bash scripts/gate.sh
-39 passed, 1 warning in 4.09s
+39 passed, 1 warning in 4.06s
 serve / short / speculation: all smoke expectations PASS
 ```
 
