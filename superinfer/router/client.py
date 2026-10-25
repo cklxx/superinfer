@@ -55,6 +55,8 @@ class InstanceClient:
                 "images": [base64.b64encode(image).decode("ascii") for image in request.images], "stream": True}
         if request.disagg is not None:
             body["disaggregation"] = asdict(request.disagg)
+        if request.speculation is not None:
+            body["speculation"] = asdict(request.speculation)
         finished = False
         first = True
         cached_tokens = 0
@@ -92,6 +94,8 @@ class InstanceClient:
                         # a successful stream with incorrect usage.
                         raise RuntimeError("backend cache usage arrived after the first delta")
                     reason = chunk.get("finish_reason")
+                    # The backend reports draft counters as request totals on its terminal chunk only.
+                    speculation = chunk.get("speculation") or {}
                     delta = TokenDelta(
                         request.request_id, tuple(chunk["token_ids"]),
                         tuple(chunk["logprobs"]) if chunk.get("logprobs") is not None else None,
@@ -100,6 +104,7 @@ class InstanceClient:
                         FinishReason(reason) if reason is not None else None,
                         usage.get("prompt_tokens", len(request.input_ids)) if first else 0,
                         usage.get("cached_tokens", 0) if first else 0,
+                        speculation.get("drafted_tokens", 0), speculation.get("accepted_tokens", 0),
                     )
                     first = False
                     finished = delta.finished

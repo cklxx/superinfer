@@ -75,5 +75,6 @@ def test_native_chunk_logprob_alignment_and_terminal_usage():
         "request_id": "r", "token_ids": [7, 8], "logprobs": [-0.1, -0.2],
         "top_logprobs": [[{"token_id": 7, "logprob": -0.1}], []], "finish_reason": "length",
         "usage": {"prompt_tokens": 10, "completion_tokens": 6, "cached_tokens": 4},
+        "speculation": {"accepted_tokens": 0, "drafted_tokens": 0, "acceptance_rate": None},
     }
     assert delta_to_generate_chunk(TokenDelta("r", (7,)), 1).usage is None

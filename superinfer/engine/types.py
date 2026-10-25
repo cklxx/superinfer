@@ -79,6 +79,13 @@ class DisaggSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class SpeculationSpec:
+    """Request-scoped draft-and-verify policy. Verification is lossless: it changes latency, never tokens."""
+
+    draft_tokens: int  # draft positions proposed per decode step; 0 disables speculation
+
+
+@dataclass(frozen=True, slots=True)
 class EngineRequest:
     request_id: str
     input_ids: tuple[int, ...]
@@ -86,6 +93,7 @@ class EngineRequest:
     images: tuple[bytes, ...] = ()  # raw encoded image bytes; the engine expands image tokens
     disagg: DisaggSpec | None = None
     arrival_time: float = 0.0  # time.perf_counter() at the HTTP frontend
+    speculation: SpeculationSpec | None = None  # None: the engine's own policy
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +113,8 @@ class TokenDelta:
     finish_reason: FinishReason | None = None
     prompt_tokens: int = 0  # set on the first delta
     cached_tokens: int = 0  # prompt tokens served from the prefix cache; set on the first delta
+    drafted_tokens: int = 0  # draft positions verified in the step(s) this delta covers
+    accepted_tokens: int = 0  # of those, how many the target model accepted
 
     @property
     def finished(self) -> bool:

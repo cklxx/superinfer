@@ -142,6 +142,7 @@ the engine is not ready. All error bodies are `ErrorResponse`.
 | `reasoning_effort` | `none` disables thinking. `low | medium | high` map to the family's thinking budget (decision D-9). Omitted means the family default. |
 | `assistant.reasoning_content` (ext) | Prior-turn thinking, so the encoder can re-render or drop it per the family's template. |
 | `disaggregation` (ext) | Router-only (§6). |
+| `speculation` (ext) | `{"draft_tokens": 0..16}`, the draft-and-verify policy for this request; see "Speculation" in §6. Also accepted by `/v1/completions`. |
 
 ### Rejected fields
 
@@ -211,7 +212,36 @@ Non-stream response:
 ```
 
 Stream: one `GenerateChunk` per engine step that produced tokens. The chunk carrying
-`finish_reason` also carries `usage`. The stream ends with `[DONE]`.
+`finish_reason` also carries `usage` and `speculation`. The stream ends with `[DONE]`.
+
+### Speculation: the `speculation` field
+
+Request (all three generating routes; ext on the OpenAI ones): `"speculation": {"draft_tokens": k}`,
+`0 <= k <= 16`, `0` disabling it. Omitted means the engine's policy. Draft-and-verify is lossless,
+so the knob changes latency, never tokens. An engine that cannot honour `k` answers 400 before the
+stream starts; it never ignores it:
+
+| Engine | Honours |
+|---|---|
+| `stub` | any `k` (simulated: drafts `min(k, remaining - 1)`, misses every 4th position) |
+| `deepinfer` | only `k == DEEPINFER_USE_NEXTN_DECODE` of the running server (default 5). The draft length is process-wide (`deepinfer/environ.py:129`); restart to change it. With `DEEPINFER_ENABLE_MTP_VARLEN=1` the value is a cap and the scheduler picks per-step lengths. |
+| `mpk` | only `k == 0` (no draft model) |
+
+Response: one object, only on the chunk (or JSON response) that carries `finish_reason`, so
+non-terminal chunks keep their shape:
+
+```json
+"speculation":{"accepted_tokens":5,"drafted_tokens":6,"acceptance_rate":0.8333}
+```
+
+`drafted_tokens` counts draft positions the target model verified, `accepted_tokens` how many it
+accepted (verifier counts: accepted drafts cut by a stop or the budget still count),
+`acceptance_rate` their ratio or `null` when nothing was drafted. On the OpenAI routes it is a
+top-level field of the response and of the finish chunk.
+
+A bundle never takes a request past its budget: if an engine emits more tokens than
+`max_new_tokens` (`max_tokens`, `max_completion_tokens`) leaves, the server cuts the bundle and
+finishes the request `length`.
 
 ### PD: the `disaggregation` field
 

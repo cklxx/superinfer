@@ -46,12 +46,15 @@ SamplingSpec(max_new_tokens: int, temperature=1.0, top_p=1.0, top_k=-1, ignore_e
              top_logprobs=0, return_logprobs=False, seed: int|None=None,
              stop_token_ids: tuple[int, ...]=(), structured_output: StructuredOutputSpec|None=None)
 DisaggSpec(room: int, prefill_endpoint: str)
+SpeculationSpec(draft_tokens: int)                                    # CR-SPEC-1
 EngineRequest(request_id: str, input_ids: tuple[int, ...], sampling: SamplingSpec,
-              images: tuple[bytes, ...]=(), disagg: DisaggSpec|None=None, arrival_time: float=0.0)
+              images: tuple[bytes, ...]=(), disagg: DisaggSpec|None=None, arrival_time: float=0.0,
+              speculation: SpeculationSpec|None=None)
 TopLogprob(token_id: int, logprob: float)
 TokenDelta(request_id: str, token_ids: tuple[int, ...], logprobs: tuple[float, ...]|None=None,
            top_logprobs: tuple[tuple[TopLogprob, ...], ...]|None=None,
-           finish_reason: FinishReason|None=None, prompt_tokens=0, cached_tokens=0)
+           finish_reason: FinishReason|None=None, prompt_tokens=0, cached_tokens=0,
+           drafted_tokens=0, accepted_tokens=0)                       # CR-SPEC-2
     .finished -> bool
 ParallelLayout(data_parallel_size=1, expert_parallel_size=1, context_parallel_size=1, num_nodes=1)
 EngineInfo(engine: str, role: EngineRole, model_id: str, model_family: str, max_model_len: int,
@@ -66,6 +69,9 @@ Invariants:
 - `TokenDelta.token_ids` may hold more than one id (speculative acceptance). `logprobs` and
   `top_logprobs`, when present, have the same length as `token_ids`.
 - `prompt_tokens` and `cached_tokens` are set on the first delta of a request; later deltas send 0.
+- `drafted_tokens` / `accepted_tokens` are per-delta increments (draft positions verified, and
+  accepted, in the step(s) the delta covers); the server sums them per request. An engine that
+  cannot honour `EngineRequest.speculation` raises `ValueError` from `generate`, never ignores it.
 - `FinishReason.STOP_STRING` and `CLIENT_ABORT` are only produced by the server layer
   (`TokenizerManager`), never by an engine.
 - An engine maps its native finish strings onto `FinishReason`. DeepInfer's strings and their
@@ -263,7 +269,8 @@ StopStringMatcher(stop: tuple[str, ...]): feed(text) -> tuple[str, bool]; finish
 
 # managers/tokenizer_manager.py
 DecodedLogprob(token: str, token_bytes: bytes, logprob: float, top: tuple[tuple[str, bytes, float], ...])
-UsageCounts(prompt_tokens: int, completion_tokens: int, cached_tokens: int)
+UsageCounts(prompt_tokens: int, completion_tokens: int, cached_tokens: int,
+            drafted_tokens: int=0, accepted_tokens: int=0)                                     # CR-SPEC-3
 PreparedRequest(engine_request: EngineRequest, stop_strings: tuple[str, ...], thinking: bool,
                 parse_tools: bool, skip_special_tokens: bool)
 GenerationEvent(content="", reasoning="", tool_calls=(), logprobs=(), finish_reason=None, usage=None)

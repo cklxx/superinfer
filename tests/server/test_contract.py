@@ -39,6 +39,8 @@ def _fields(model: type[BaseModel]) -> set[str]:
         ("GenerateResponse", protocol.GenerateResponse),
         ("GenerateChunk", protocol.GenerateChunk),
         ("DisaggregationParams", protocol.DisaggregationParams),
+        ("SpeculationParams", protocol.SpeculationParams),
+        ("SpeculationStats", protocol.SpeculationStats),
         ("Usage", protocol.Usage),
         ("ErrorBody", protocol.ErrorBody),
         ("AbortResponse", protocol.AbortResponse),

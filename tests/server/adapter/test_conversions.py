@@ -124,3 +124,12 @@ def test_unknown_native_terminal_reason():
 
 def test_cpu_conversions_import_no_native_modules():
     assert not any(name.split(".")[0] in ("deepinfer", "torch") for name in sys.modules)
+
+
+def test_delta_carries_native_draft_counters():
+    # draft_tok/accept_tok count the bonus token too; only the step's last output carries them.
+    golden = adapter.to_token_delta(output(draft_tok=4, accept_tok=3), "r", False)
+    assert (golden.drafted_tokens, golden.accepted_tokens) == (3, 2)
+    other = adapter.to_token_delta(output(draft_tok=0, accept_tok=0), "r", False)
+    assert (other.drafted_tokens, other.accepted_tokens) == (0, 0)
+    assert adapter.to_token_delta(output(), "r", False).drafted_tokens == 0  # older binding without the fields

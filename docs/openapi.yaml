@@ -225,6 +225,29 @@ components:
         room: {type: integer, minimum: 0, maximum: 9223372036854775807, description: Pairs one prefill with one decode.}
         prefill_endpoint: {type: string, description: kv_transfer_endpoint of the prefill instance.}
 
+    SpeculationParams:
+      type: object
+      additionalProperties: false
+      x-superinfer-ext: true
+      description: >-
+        Request-scoped draft-and-verify policy. Omitted means the engine's policy. Verification is
+        lossless, so this changes latency, never tokens. An engine that cannot honour the value
+        rejects the request with 400 (DeepInfer: the draft length is process-wide).
+      required: [draft_tokens]
+      properties:
+        draft_tokens: {type: integer, minimum: 0, maximum: 16, description: Draft positions per decode step; 0 disables.}
+
+    SpeculationStats:
+      type: object
+      additionalProperties: false
+      x-superinfer-ext: true
+      description: Per-request draft-and-verify outcome. Only on the chunk or response that carries finish_reason.
+      required: [accepted_tokens, drafted_tokens, acceptance_rate]
+      properties:
+        accepted_tokens: {type: integer, description: Draft positions the target model accepted.}
+        drafted_tokens: {type: integer, description: Draft positions the target model verified.}
+        acceptance_rate: {type: [number, "null"], description: accepted_tokens / drafted_tokens; null when nothing was drafted.}
+
     ResponseFormat:
       oneOf:
         - type: object
@@ -412,11 +435,12 @@ components:
           enum: [none, low, medium, high, null]
           description: Omitted means the model family default. `none` disables thinking.
         disaggregation: {$ref: "#/components/schemas/DisaggregationParams"}
+        speculation: {$ref: "#/components/schemas/SpeculationParams"}
 
     ChatCompletionResponse:
       type: object
       additionalProperties: false
-      required: [id, object, created, model, choices, usage]
+      required: [id, object, created, model, choices, usage, speculation]
       properties:
         id: {type: string}
         object: {const: chat.completion}
@@ -442,6 +466,7 @@ components:
               finish_reason: {$ref: "#/components/schemas/ApiFinishReason"}
               logprobs: {oneOf: [{$ref: "#/components/schemas/ChoiceLogprobs"}, {type: "null"}]}
         usage: {$ref: "#/components/schemas/Usage"}
+        speculation: {$ref: "#/components/schemas/SpeculationStats"}
 
     ChatCompletionChunk:
       type: object
@@ -487,6 +512,9 @@ components:
         usage:
           description: Only on the final chunk, only when stream_options.include_usage.
           oneOf: [{$ref: "#/components/schemas/Usage"}, {type: "null"}]
+        speculation:
+          description: Only on the chunk that carries finish_reason.
+          oneOf: [{$ref: "#/components/schemas/SpeculationStats"}, {type: "null"}]
 
     # ---- completions -------------------------------------------------------------------------
     CompletionRequest:
@@ -510,6 +538,7 @@ components:
         logprobs: {type: [integer, "null"], minimum: 0, maximum: 5}
         response_format: {$ref: "#/components/schemas/ResponseFormat"}
         disaggregation: {$ref: "#/components/schemas/DisaggregationParams"}
+        speculation: {$ref: "#/components/schemas/SpeculationParams"}
 
     CompletionResponse:
       type: object
@@ -542,6 +571,9 @@ components:
         usage:
           description: Always set on the non-streaming response; on the final chunk when stream_options.include_usage.
           oneOf: [{$ref: "#/components/schemas/Usage"}, {type: "null"}]
+        speculation:
+          description: Always set on the non-streaming response; on the chunk that carries finish_reason.
+          oneOf: [{$ref: "#/components/schemas/SpeculationStats"}, {type: "null"}]
 
     # ---- native ------------------------------------------------------------------------------
     NativeSampling:
@@ -580,6 +612,7 @@ components:
         sampling: {$ref: "#/components/schemas/NativeSampling"}
         stream: {type: boolean, default: false}
         disaggregation: {$ref: "#/components/schemas/DisaggregationParams"}
+        speculation: {$ref: "#/components/schemas/SpeculationParams"}
 
     NativeFinishReason:
       type: string
@@ -605,7 +638,7 @@ components:
     GenerateResponse:
       type: object
       additionalProperties: false
-      required: [request_id, output_ids, finish_reason, usage]
+      required: [request_id, output_ids, finish_reason, usage, speculation]
       properties:
         request_id: {type: string}
         output_ids: {type: array, items: {type: integer}}
@@ -613,6 +646,7 @@ components:
         top_logprobs: {$ref: "#/components/schemas/NativeTopLogprobs"}
         finish_reason: {$ref: "#/components/schemas/NativeFinishReason"}
         usage: {$ref: "#/components/schemas/NativeUsage"}
+        speculation: {$ref: "#/components/schemas/SpeculationStats"}
 
     GenerateChunk:
       type: object
@@ -627,6 +661,9 @@ components:
         usage:
           description: Only on the chunk that carries finish_reason.
           oneOf: [{$ref: "#/components/schemas/NativeUsage"}, {type: "null"}]
+        speculation:
+          description: Only on the chunk that carries finish_reason.
+          oneOf: [{$ref: "#/components/schemas/SpeculationStats"}, {type: "null"}]
 
     # ---- commands and info -------------------------------------------------------------------
     AbortResponse:

@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from superinfer.engine.types import (
-    DisaggSpec, EngineRequest, FinishReason, SamplingSpec, StructuredOutputKind,
+    DisaggSpec, EngineRequest, FinishReason, SamplingSpec, SpeculationSpec, StructuredOutputKind,
     StructuredOutputSpec, TokenDelta,
 )
 
@@ -61,6 +61,21 @@ class Usage(_Response):
 class DisaggregationParams(_Request):  # ext; set only by a superinfer router
     room: Annotated[int, Field(ge=0, lt=2**63)]
     prefill_endpoint: str
+
+
+class SpeculationParams(_Request):  # ext; omitted: the engine's draft-and-verify policy
+    draft_tokens: Annotated[int, Field(ge=0, le=16)]  # 0 disables speculation for this request
+
+
+class SpeculationStats(_Response):  # ext; only on the chunk / response that carries finish_reason
+    accepted_tokens: int
+    drafted_tokens: int
+    acceptance_rate: float | None  # accepted / drafted; null when nothing was drafted
+
+
+def speculation_stats(drafted: int, accepted: int) -> SpeculationStats:
+    return SpeculationStats(accepted_tokens=accepted, drafted_tokens=drafted,
+                            acceptance_rate=accepted / drafted if drafted else None)
 
 
 class JsonSchemaFormat(_Request):
@@ -216,6 +231,7 @@ class ChatCompletionRequest(_Request):
     response_format: ResponseFormat | None = None
     reasoning_effort: Literal["none", "low", "medium", "high"] | None = None  # None: model family default
     disaggregation: DisaggregationParams | None = None  # ext
+    speculation: SpeculationParams | None = None  # ext
 
 
 class ChatMessageOut(_Response):
@@ -239,6 +255,7 @@ class ChatCompletionResponse(_Response):
     model: str
     choices: list[ChatChoice]
     usage: Usage
+    speculation: SpeculationStats  # ext
 
 
 class ToolCallDelta(_Response):
@@ -269,6 +286,7 @@ class ChatCompletionChunk(_Response):
     model: str
     choices: list[ChatChunkChoice]
     usage: Usage | None = None  # only on the final chunk, only when stream_options.include_usage
+    speculation: SpeculationStats | None = None  # ext; only on the chunk that carries finish_reason
 
 
 # ---------------------------------------------------------------------------------------------
@@ -290,6 +308,7 @@ class CompletionRequest(_Request):
     logprobs: Annotated[int, Field(ge=0, le=5)] | None = None
     response_format: ResponseFormat | None = None  # ext
     disaggregation: DisaggregationParams | None = None  # ext
+    speculation: SpeculationParams | None = None  # ext
 
 
 class CompletionLogprobs(_Response):
@@ -313,6 +332,7 @@ class CompletionResponse(_Response):
     model: str
     choices: list[CompletionChoice]
     usage: Usage | None = None  # always set on the non-streaming response
+    speculation: SpeculationStats | None = None  # ext; set on the non-streaming response and the finish chunk
 
 
 # ---------------------------------------------------------------------------------------------
@@ -344,6 +364,7 @@ class GenerateRequest(_Request):
     sampling: NativeSampling
     stream: bool = False
     disaggregation: DisaggregationParams | None = None
+    speculation: SpeculationParams | None = None
 
 
 class NativeUsage(_Response):
@@ -377,6 +398,7 @@ class GenerateResponse(_Response):
     top_logprobs: list[list[NativeTopLogprob]] | None = None
     finish_reason: NativeFinishReason
     usage: NativeUsage
+    speculation: SpeculationStats
 
 
 class GenerateChunk(_Response):
@@ -386,6 +408,7 @@ class GenerateChunk(_Response):
     top_logprobs: list[list[NativeTopLogprob]] | None = None
     finish_reason: NativeFinishReason | None = None
     usage: NativeUsage | None = None  # only on the chunk that carries finish_reason
+    speculation: SpeculationStats | None = None  # only on the chunk that carries finish_reason
 
 
 # ---------------------------------------------------------------------------------------------
@@ -466,8 +489,12 @@ def native_to_engine_request(request_id: str, body: GenerateRequest, arrival_tim
         request_id=request_id, input_ids=tuple(body.input_ids),
         sampling=native_sampling_to_spec(body.sampling), images=images,
         disagg=DisaggSpec(disagg.room, disagg.prefill_endpoint) if disagg is not None else None,
-        arrival_time=arrival_time,
+        arrival_time=arrival_time, speculation=speculation_spec(body.speculation),
     )
+
+
+def speculation_spec(params: SpeculationParams | None) -> SpeculationSpec | None:
+    return SpeculationSpec(params.draft_tokens) if params is not None else None
 
 
 def native_sampling_to_spec(sampling: NativeSampling) -> SamplingSpec:
@@ -501,6 +528,9 @@ def api_finish_reason(reason: FinishReason, has_tool_calls: bool) -> ApiFinishRe
 
 
 def delta_to_generate_chunk(delta: TokenDelta, completion_tokens: int) -> GenerateChunk:
+    """`delta`'s usage and draft counters are the request's running totals; they are reported only
+    when it finishes, so non-terminal chunks keep their shape."""
+    extra = {"speculation": speculation_stats(delta.drafted_tokens, delta.accepted_tokens)} if delta.finished else {}
     return GenerateChunk(
         request_id=delta.request_id, token_ids=list(delta.token_ids),
         logprobs=list(delta.logprobs) if delta.logprobs is not None else None,
@@ -509,4 +539,5 @@ def delta_to_generate_chunk(delta: TokenDelta, completion_tokens: int) -> Genera
         finish_reason=delta.finish_reason.value if delta.finished else None,
         usage=NativeUsage(prompt_tokens=delta.prompt_tokens, completion_tokens=completion_tokens,
                           cached_tokens=delta.cached_tokens) if delta.finished else None,
+        **extra,
     )
