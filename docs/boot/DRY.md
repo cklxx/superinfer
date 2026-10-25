@@ -62,7 +62,7 @@ Runs, in order, capturing each result (do not stop at the first failure):
 5. `fit:deepseek_v4_1@8xH200` — the same dry-run with `--ep 8 --platform sm90` must print `MEMORY: fits`.
 
 Then one line per check (`PASS|FAIL <name>`), then exactly one of
-`BOOT-CHECK: GO — <n>/<n> checks passed` / `BOOT-CHECK: NO-GO — <k>/<n> failed: <names>`.
+`LOCAL-CHECK: PASS — <n>/<n> checks passed` / `LOCAL-CHECK: FAIL — <k>/<n> failed: <names>`.
 Exit 0 only when every check passes. Until BOOT-API merges, the two scripts it owns are missing and
 those rows fail: that is correct. Add a pytest that runs boot-check with a fake `gate`
 (env `BOOT_CHECK_GATE=<cmd>` override, default `scripts/gate.sh`) so the test does not recurse into the gate.

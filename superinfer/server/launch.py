@@ -22,6 +22,26 @@ class Runtime:
     spec: ModelSpec
 
 
+@dataclass(frozen=True, slots=True)
+class _EngineStatus:
+    """One `--engine` implementation and its status word from docs/vocabulary.md."""
+
+    engine: str  # the `--engine` value
+    cls: str  # "module:Class"
+    status: str  # implemented | partial | no backend
+    missing: str  # the absent capability, named by the error the engine raises; "" when implemented
+
+
+# docs/internal-api.md §2 renders this list; tests/server/test_engine_status.py checks both.
+_ENGINE_STATUS = (
+    _EngineStatus("stub", "superinfer.engine.stub:StubEngine", "implemented", ""),
+    _EngineStatus("deepinfer", "superinfer.engine.deepinfer_adapter:DeepInferEngine", "partial",
+                  "prefix reuse (C-1), PD roles (C-2)"),
+    _EngineStatus("mpk", "superinfer.engine.mpk:MPKEngine", "no backend", "MPK device backend is not configured"),
+    _EngineStatus("router", "superinfer.router.engine:RouterEngine", "implemented", ""),
+)
+
+
 def build_runtime(args: ServerArgs) -> Runtime:
     match args.engine:
         case "stub":

@@ -57,7 +57,7 @@ Kimi-K3 延后，不占当前范围。
 | 任务项 | 状态 | 证据 / 缺口 |
 |---|---|---|
 | 单一 kernel 数据源 `deepinfer/kernels.toml` | 部分 | `907fae9` `785af61`；V2：机制完成，表内 research TODO 未实测 |
-| probe 57 行（含 MPK 1 行），与表逐行对齐的漂移测试 | 部分 | `b8acc0b`；V2/V4 实测 57 行全 `no_device`，旧文写的 56 是错数。上机门：`scripts/probe_gate.py`（`c71b80d`） |
+| probe 与表逐行对齐的漂移测试；`python -m superinfer.kernels.probe --summary` 输出 `58 kernel rows + 83 role rows`（kernel rows 含 MPK 1 行） | 部分 | `b8acc0b`；CPU 上 kernel rows 全 `no_device`；`tests/server/kernels/test_probe.py::test_docs_quote_the_probe_summary` 在文档数字与 probe 不符时失败。上机门：`scripts/probe_gate.py`（`c71b80d`） |
 | 文档由同一份表渲染 | 完成 | `907fae9` |
 | SM90 精度转换：FP4 专家 → FP8，scale 用 FP32 [128,128] | 部分 | `cfc87ed`；V2：代码在，张量测试在无 torch 环境跳过。Engram 表的 SM90 转换（UE8M0/32 → FP32/128）本轮 `b196f3a` 补上，CPU torch 测试最大相对误差 4.07e-6（相对块最大值） |
 | SM90 indexer：FP4 → FP8 非 MX | 部分 | `cfc87ed`；V2：选择与算子在，H200 未验（M3） |
@@ -65,7 +65,7 @@ Kimi-K3 延后，不占当前范围。
 | V4.1 稀疏解码的 SM90 原生核 | 未开始 | FlashMLA 只有 SM100；现在靠 `torch_sparse_attention` 兜底 |
 | H200 上定矩阵（把 TODO 变实测） | 未开始 | 需 H200，`probe` 现在全 `no_device` |
 
-判定命令：`python -m superinfer.kernels.probe`，57 行全部 `ok` 或 `unsupported_arch` 有据；开机前置门是 `scripts/probe_gate.py --model <V4.1> --ep 8` 为 PASS。
+判定命令：`python -m superinfer.kernels.probe`，58 kernel rows 全部 `ok` 或 `unsupported_arch` 有据；开机前置门是 `scripts/probe_gate.py --model <V4.1> --ep 8` 为 PASS。
 
 ---
 
@@ -216,7 +216,7 @@ What this changes:
 | Area | Before | Now |
 |---|---|---|
 | Active model families | DeepSeek-V4.1, GLM-5.3, (Kimi-K3 deferred) | **DeepSeek-V4.1 only** |
-| Kernel roles that must close | 39 role rows across three families | **10 roles** (V4.1) |
+| Kernel roles that must close | 39 roles in `deepinfer/kernels.toml` across three families | **10 roles** (V4.1) |
 | K1 blocking roles | attention, candidate_index | **attention only** |
 | MPK target builder work | 2 builders, 2000–5000 lines each | **one builder, V4.1** |
 | GLM table rows | active gate | data kept in `deepinfer/kernels.toml`, excluded from the gate |

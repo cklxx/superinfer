@@ -2,14 +2,21 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from superinfer.kernels.table import ProbeRow
+from superinfer.kernels.table import ProbeRow, probe_rows
+
+ROOT = Path(__file__).resolve().parents[3]
+# Every document that quotes the probe's size; each must carry the `--summary` line verbatim.
+SUMMARY_DOCS = ("docs/kernels.md", "docs/okr.md", "docs/readiness-to-boot.md", "docs/reports/arch-page.md")
 
 probe_module = importlib.import_module("superinfer.kernels.probe")
 ENTRY = ProbeRow("test", "entry", "pkg", "entry", (90,), "", "", "", "")
@@ -138,6 +145,7 @@ def test_device_roles_report_the_selected_probe(monkeypatch, capsys):
     monkeypatch.setattr(probe_module, "_device_capability", lambda: ((9, 0), ""))
     monkeypatch.setattr(probe_module, "probe_rows", lambda: (replace(ENTRY, family="deepseek_v4_1", key="deep_gemm.fp8_einsum"),))
     monkeypatch.setattr(probe_module.importlib, "import_module", lambda name: SimpleNamespace(entry=object()))
+    monkeypatch.setattr(sys, "argv", ["probe"])
     probe_module.main()
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     roles = [line for line in lines if "role" in line]
@@ -276,3 +284,36 @@ runpy.run_module('superinfer.kernels.probe', run_name='__main__')
     assert "deepseek_v4_1/attention[]" in summary
     assert "deepseek_v4_1/candidate_index[]" in summary
     assert result.stderr == ""
+
+
+def _probe_without_torch(*args: str) -> subprocess.CompletedProcess:
+    # Force a deterministic CPU-only subprocess even on a developer's GPU machine. The module entry
+    # reads the command line; main() keeps its no-argument contract.
+    code = """
+import runpy
+import sys
+sys.modules['torch'] = None
+runpy.run_module('superinfer.kernels.probe', run_name='__main__')
+"""
+    return subprocess.run([sys.executable, "-c", code, *args], text=True, capture_output=True, check=True)
+
+
+def test_docs_quote_the_probe_summary():
+    rows = [json.loads(line) for line in _probe_without_torch().stdout.splitlines()]
+    kernels = sum("role" not in row for row in rows)
+    roles = len(rows) - kernels
+    assert kernels == len(probe_rows())  # one kernel row per [[probe]] entry in deepinfer/kernels.toml
+    assert roles == len(probe_module.probe_roles())
+    summary = probe_module._summary(kernels, roles)
+    assert _probe_without_torch("--summary").stdout == summary + "\n"
+
+    split = Counter(row.family for row in probe_rows())
+    for doc in SUMMARY_DOCS:
+        text = (ROOT / doc).read_text()
+        assert summary in text, f"{doc} does not quote `{summary}`"
+        assert not re.search(r"\b\d+ probe rows\b", text), f"{doc}: write `{summary}`, not a bare probe-row count"
+        for number, kind in re.findall(r"\b(\d+) (kernel|role) rows\b", text):
+            assert int(number) == (kernels if kind == "kernel" else roles), (
+                f"{doc}: `{number} {kind} rows`, probe --summary says `{summary}`")
+        for quoted in re.findall(r"kernel rows (\d+(?: \+ \d+)+)", text):
+            assert [int(n) for n in quoted.split(" + ")] == list(split.values()), f"{doc}: split {quoted} != {dict(split)}"

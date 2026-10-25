@@ -13,6 +13,9 @@ alternatives means the table orders a fallback ahead of a real kernel.
 CUDA is available. `--json` explicitly selects the default JSON-lines format. With
 `--require-role-table`, a final text summary lists all torch fallbacks; only native DeepSeek-V4.1
 fallbacks cause a nonzero exit. Resolution does not establish that a kernel can execute.
+
+`--summary` prints only the counts of both kinds of line, as `N kernel rows + M role rows`; every
+document that quotes the probe's size quotes this line.
 """
 
 from __future__ import annotations
@@ -137,6 +140,10 @@ def probe() -> list[KernelProbe]:
     return rows
 
 
+def _summary(kernel_rows: int, role_rows: int) -> str:
+    return f"{kernel_rows} kernel rows + {role_rows} role rows"
+
+
 def _main(argv: list[str] | None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--platform", choices=("sm90", "sm100", "ascend"),
@@ -144,10 +151,9 @@ def _main(argv: list[str] | None) -> None:
     parser.add_argument("--require-role-table", action="store_true",
                         help="summarize all role fallbacks and fail on native deepseek_v4_1 torch fallbacks")
     parser.add_argument("--json", action="store_true", help="print JSON lines (the default; the required-role summary is text)")
+    parser.add_argument("--summary", action="store_true", help="print only `N kernel rows + M role rows`")
     args = parser.parse_args(argv)
     rows = probe()
-    for row in rows:
-        print(json.dumps(asdict(row)))
     capability = rows[0].device_capability if rows else None
     if capability is None:
         roles = probe_roles((args.platform,)) if args.platform else probe_roles()
@@ -155,8 +161,11 @@ def _main(argv: list[str] | None) -> None:
         platform = args.platform or _platform(capability)
         statuses = {(row.model_family, row.kernel): row.status.value for row in rows}
         roles = probe_roles((platform,), statuses) if platform else []
-    for role in roles:
-        print(json.dumps(asdict(role)))
+    if args.summary:
+        print(_summary(len(rows), len(roles)))
+        return
+    for row in [*rows, *roles]:
+        print(json.dumps(asdict(row)))
     if args.require_role_table:
         resolved = sum(role.kernel is not None for role in roles)
         fallbacks = [role for role in roles if role.last_resort_torch]

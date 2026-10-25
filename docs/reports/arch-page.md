@@ -51,8 +51,8 @@ inspected.
 | superinfer size | `find superinfer -name '*.py' \| wc -l`; `cat $(...) \| wc -l` | 45 files, 6378 lines |
 | stubs | `grep -rn "raise NotImplementedError" superinfer --include='*.py' \| wc -l` | 0 |
 | `TODO(h200)` | `grep -rn "TODO(h200)" superinfer --include='*.py' \| wc -l` | 6 |
-| probe rows | `probe_rows()` from `superinfer.kernels.table`, counted by family | 57 = 24 + 18 + 14 + 1 |
-| probe statuses | `.venv/bin/python -m superinfer.kernels.probe` | 57 × `no_device` |
+| probe rows | `.venv/bin/python -m superinfer.kernels.probe --summary`; kernel rows split by `probe_rows()` family | `58 kernel rows + 83 role rows`; kernel rows 25 + 18 + 14 + 1 |
+| probe statuses | `.venv/bin/python -m superinfer.kernels.probe` | every kernel row `no_device` |
 | rows with TODO | `awk '/<!-- kernels:/,/<!-- \/kernels:/' docs/kernels.md \| grep -c TODO` | 15 |
 | roles | `grep -E '^\[families\.[a-z0-9_]+\.roles\.' deepinfer/kernels.toml \| cut -d. -f2 \| sort \| uniq -c` | 8 / 16 / 13 |
 | options | `grep -c '^\[\[families\..*options\]\]' deepinfer/kernels.toml` | 67 |

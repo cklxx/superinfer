@@ -85,13 +85,10 @@ The brief says to hand these over, not fix them. Routing:
 | file | rule | count |
 |---|---|---|
 | `docs/api.md` | `stub` | 1 |
-| `docs/boot-plan.md` | `go` | 2 |
 | `docs/boot/BENCH.md` | `stub` | 1 |
-| `docs/boot/DRY.md` | `go` | 1 |
 | `docs/boot/DRY.md` | `stub` | 1 |
 | `docs/brief-arch-page.md` | `stub` | 2 |
 | `docs/brief-attn.md` | `stub` | 3 |
-| `docs/brief-boot.md` | `go` | 4 |
 | `docs/brief-common.md` | `stub` | 1 |
 | `docs/brief-group-A.md` | `stub` | 1 |
 | `docs/brief-group-B.md` | `stub` | 1 |
@@ -102,18 +99,13 @@ The brief says to hand these over, not fix them. Routing:
 | `docs/brief-kg-attn.md` | `stub` | 2 |
 | `docs/brief-ortho-B.md` | `mpk-family` | 1 |
 | `docs/brief-ortho.md` | `count-kind` | 1 |
-| `docs/brief-program-lead.md` | `go` | 3 |
 | `docs/brief-program-lead.md` | `stub` | 1 |
-| `docs/facts-fix-plan.md` | `count-kind` | 1 |
-| `docs/facts-fix-plan.md` | `go` | 2 |
-| `docs/facts-fix-plan.md` | `stub` | 2 |
-| `docs/internal-api.md` | `stub` | 5 |
+| `docs/internal-api.md` | `stub` | 3 |
 | `docs/kernels.md` | `stub` | 1 |
 | `docs/okr.md` | `matrix` | 1 |
 | `docs/parallel-plan.md` | `matrix` | 1 |
 | `docs/parallel-plan.md` | `stub` | 3 |
 | `docs/readiness-to-boot.md` | `count-table` | 1 |
-| `docs/readiness-to-boot.md` | `go` | 4 |
 | `docs/reports/arch-intent.md` | `stub` | 1 |
 | `docs/reports/arch-page.md` | `matrix` | 1 |
 | `docs/reports/arch-page.md` | `stub` | 2 |
@@ -121,11 +113,9 @@ The brief says to hand these over, not fix them. Routing:
 | `docs/reports/attn-sm90.md` | `stub` | 6 |
 | `docs/reports/boot-BENCH.md` | `stub` | 4 |
 | `docs/reports/boot-DRY.md` | `count-table` | 4 |
-| `docs/reports/boot-DRY.md` | `go` | 3 |
 | `docs/reports/boot-DRY.md` | `stub` | 1 |
 | `docs/reports/boot-V3.md` | `stub` | 1 |
 | `docs/reports/boot-readiness.md` | `count-kind` | 1 |
-| `docs/reports/boot-readiness.md` | `go` | 2 |
 | `docs/reports/group-A.md` | `stub` | 4 |
 | `docs/reports/group-B.md` | `stub` | 2 |
 | `docs/reports/group-C.md` | `stub` | 1 |
@@ -166,7 +156,6 @@ The brief says to hand these over, not fix them. Routing:
 | `docs/verify/V5.md` | `stub` | 6 |
 | `docs/vllm-reuse.md` | `stub` | 2 |
 | `scripts/blackbox.py` | `stub` | 1 |
-| `scripts/boot-check.sh` | `go` | 2 |
 | `scripts/gen_stub.sh` | `stub` | 4 |
 | `superinfer/disagg/README.md` | `stub` | 1 |
 | `superinfer/managers/tokenizer_manager.py` | `stub` | 1 |
@@ -184,27 +173,19 @@ The brief says to hand these over, not fix them. Routing:
 | `tests/server/sm90/test_flashinfer_attention.py` | `stub` | 2 |
 | `tests/server/sm90/test_flashinfer_graph.py` | `stub` | 1 |
 | `tests/server/sm90/test_indexer.py` | `stub` | 2 |
-| `tests/server/test_boot_check.py` | `go` | 1 |
 | `tests/server/test_group_tags.py` | `stub` | 1 |
 | `tests/server/text/test_tokenizer_manager.py` | `stub` | 1 |
-| total | | **246** |
+| total | | **217** |
 
 ```text
 docs/api.md:226 stub: | `stub` | any `k` (simulated: drafts `min(k, remaining - 1)`, misses every 4th position) |
-docs/boot-plan.md:41 go: Run on any machine. Do not rent until P1 prints GO.
-docs/boot-plan.md:45 go: scripts/boot-check.sh                       # must end: BOOT-CHECK: GO — 7/7 checks passed
 docs/boot/BENCH.md:60 stub: paste a real `bench serve` run against the stub and a real `bench kernels m1 --device cpu` run.
 docs/boot/DRY.md:57 stub: 2. `blackbox` — `$PY scripts/blackbox.py` (all 8 routes over real HTTP against the stub; written by BOOT-API)
-docs/boot/DRY.md:65 go: `BOOT-CHECK: GO — <n>/<n> checks passed` / `BOOT-CHECK: NO-GO — <k>/<n> failed: <names>`.
 docs/brief-arch-page.md:21 stub: kernel rows, stubs). No invented figures.
 docs/brief-arch-page.md:32 stub: non-DeepInfer implementation must do (this is why MPK and the stub both fit).
 docs/brief-attn.md:32 stub: - a shape/contract test with a stub module injected into `sys.modules` that asserts the exact
 docs/brief-attn.md:34 stub: signature. If FlashInfer cannot be pip-installed here, the stub is the test.
 docs/brief-attn.md:46 stub: `docs/reports/attn-sm90.md`: the inventory table, LOC changed, the resolver test result, the stub
-docs/brief-boot.md:6 go: dispatch codex workers, and merge. You may NOT declare GO without evidence, and you may NOT leave a
-docs/brief-boot.md:26 go: ## Definition of GO — all six, each with a command
-docs/brief-boot.md:40 go: GO/NO-GO line. Exit 0 only when every check passes.
-docs/brief-boot.md:67 go: VERDICT: GO — 8×H200 boot approved, <n> checks green, 0 NO-GO rows.
 docs/brief-common.md:37 stub: | D-13 | MPK ships as an engine implementation behind the frozen `Engine` seam, proven against the stub contract. No claim that it serves a real model. |
 docs/brief-group-A.md:18 stub: - The stubs of other groups keep raising `NotImplementedError("group <other>")`. Do not fill them.
 docs/brief-group-B.md:18 stub: - The stubs of other groups keep raising `NotImplementedError("group <other>")`. Do not fill them.
@@ -221,30 +202,16 @@ docs/brief-kg-attn.md:10 stub: - Tests in a new file `tests/server/sm90/test_fla
 docs/brief-ortho-B.md:57 mpk-family: `{f.value for f in ModelFamily} | {"mpk"}`, and every `families.*` key must be a `ModelFamily` value.
 docs/brief-ortho.md:20 count-kind: `superinfer/models/ports/h200.py`, and the 56 rows of `docs/kernels.md`. They can drift, and
 docs/brief-program-lead.md:21 stub: 6. Never report a percentage. Report counts: items closed, tests added, stubs remaining, gate line.
-docs/brief-program-lead.md:34 go: | `scripts/boot-check.sh` | one command, exit 0 only when all six GO criteria pass |
-docs/brief-program-lead.md:39 go: When P0 is green, `docs/readiness-to-boot.md` ends with one line: `VERDICT: GO`. Until then it says
-docs/brief-program-lead.md:59 go: ### P3 — only after a GO and a rental
-docs/facts-fix-plan.md:8 go: | 1 | `GO` means three things | `readiness-to-boot.md:229` NO-GO, `boot-check.sh` prints `BOOT-CHECK: GO`, old report prints service 6/6 GO | use the three verd
-docs/facts-fix-plan.md:9 count-kind: | 2 | probe counts 56/57/58, and the real emission is 141 lines | `test_table.py:165,237` pin 58 kernel rows; `okr.md` 57; `readiness-to-boot.md` 56; probe emit
-docs/facts-fix-plan.md:12 stub: | 5 | engine status table stale | `internal-api.md:115` DeepInfer = stub, `:116` MPK = stub | rewrite with `implemented` / `partial` / `no backend`, and add `Ro
-docs/facts-fix-plan.md:13 go: | 6 | overloaded words | role/probe/stub/mpk/model_family/engine/GO | `docs/vocabulary.md` (written) plus a lint | `scripts/check_vocabulary.py` fails on a bann
-docs/facts-fix-plan.md:13 stub: | 6 | overloaded words | role/probe/stub/mpk/model_family/engine/GO | `docs/vocabulary.md` (written) plus a lint | `scripts/check_vocabulary.py` fails on a bann
 docs/internal-api.md:95 stub: Contract for every implementation. Items 1, 3, 4 and 5 are tested against the stub today
-docs/internal-api.md:115 stub: | `DeepInferEngine(config, dp_policy, kv_transfer)` | `engine/deepinfer_adapter.py` | C | stub |
-docs/internal-api.md:116 stub: | `MPKEngine(config)` | `engine/mpk.py` | G | stub |
-docs/internal-api.md:117 stub: | `RouterEngine(pools, prefill_policy, decode_policy, poll_interval_s)` | `router/engine.py` | D | stub |
-docs/internal-api.md:139 stub: def build_runtime(args: ServerArgs) -> Runtime     # stub branch implemented
-docs/kernels.md:164 stub: registry/tokenizer seams; these other groups' stubs remain untouched. It uses one device and a
+docs/internal-api.md:118 stub: | `StubEngine(model_id="stub", model_family="deepseek_v4_1", role=UNIFIED, max_model_len=4096, block_size=128, step_delay_s=0.0)` | `engine/stub.py` | `stub` | 
+docs/internal-api.md:144 stub: def build_runtime(args: ServerArgs) -> Runtime     # stub branch implemented
+docs/kernels.md:165 stub: registry/tokenizer seams; these other groups' stubs remain untouched. It uses one device and a
 docs/okr.md:139 matrix: | H200 上 kernel 矩阵定稿（19 个 TODO） | 表已冻结，值未实测 | 1×H200，`probe` 一轮 | 能：probe 在 SM89 上跑，验证门是真的会拒（V5） |
 docs/parallel-plan.md:38 stub: | Group | Scope | Stubs (round 1) | Needs GPU for acceptance |
 docs/parallel-plan.md:46 matrix: | G | kernel probe + H200 kernel matrix, MPK engine | 12 | probe no; MPK yes |
 docs/parallel-plan.md:63 stub: - The engine conformance suite (T-A1), plus stub support for contract items 2 and 6.
 docs/parallel-plan.md:210 stub: instances whose PREFILL/DECODE roles are emulated by the stub.
-docs/readiness-to-boot.md:112 go: BOOT-CHECK: GO — 7/7 checks passed
-docs/readiness-to-boot.md:132 count-table: OK kernels: 8 roles: attention=torch_sparse_attention, moe=m_grouped_fp8_fp4_gemm_nt_contiguous, gate=bf16_gemm_nt+moe_topk_gate, mhc=tile_kernels.mhc, index=fp
-docs/readiness-to-boot.md:218 go: ## What GO does and does not claim
-docs/readiness-to-boot.md:220 go: GO means it is safe to rent the node for this session. Every local check that can fail before GPU time
-docs/readiness-to-boot.md:222 go: spending. GO does not claim:
+docs/readiness-to-boot.md:140 count-table: OK kernels: 8 roles: attention=torch_sparse_attention, moe=m_grouped_fp8_fp4_gemm_nt_contiguous, gate=bf16_gemm_nt+moe_topk_gate, mhc=tile_kernels.mhc, index=fp
 docs/reports/arch-intent.md:184 stub: | `engine/` | 1660 | 1408 (`base`, `types`, `stub`, `ipc`, `deepinfer_adapter`) | 252 (`mpk.py`, wrong shape, §7) | 0 | `AsyncLLM` / `EngineCore` / `core_client
 docs/reports/arch-page.md:19 stub: what every implementation must do, and how Stub, MPK and Router fill it. Then the conformance
 docs/reports/arch-page.md:52 stub: | stubs | `grep -rn "raise NotImplementedError" superinfer --include='*.py' \| wc -l` | 0 |
@@ -261,18 +228,13 @@ docs/reports/boot-BENCH.md:113 stub: tests/server/bench/test_serve.py::test_benc
 docs/reports/boot-BENCH.md:114 stub: tests/server/bench/test_serve.py::test_bench_against_stub[completions-token_range1]
 docs/reports/boot-BENCH.md:175 stub: ### Verbatim `bench serve` against the stub (real subprocess server)
 docs/reports/boot-BENCH.md:264 stub: error. The route also times text-bearing SSE events and takes the token count from `usage`. Against the stub's
-docs/reports/boot-DRY.md:36 go: `fit:deepseek_v4_1@8xH200`) and never stops early. It prints one PASS/FAIL line per row and a GO/NO-GO line.
 docs/reports/boot-DRY.md:61 stub: and projections 0.3147. The script is not checked in because it needs CPU torch and module stubs. The pure function
 docs/reports/boot-DRY.md:153 count-table: OK kernels: 8 roles: attention=torch_sparse_attention, moe=m_grouped_fp8_fp4_gemm_nt_contiguous, gate=bf16_gemm_nt+moe_topk_gate, mhc=tile_kernels.mhc, index=fp
 docs/reports/boot-DRY.md:180 count-table: OK kernels: 8 roles: attention=torch_sparse_attention, moe=m_grouped_fp8_fp4_gemm_nt_contiguous, gate=bf16_gemm_nt+moe_topk_gate, mhc=tile_kernels.mhc, index=fp
 docs/reports/boot-DRY.md:207 count-table: OK kernels: 15 roles: flash_kda.prefill=flashkda_prefill|chunk_kda_with_fused_gate, kda.decode=fused_kda_decode|fused_recurrent_kda, causal_conv1d=causal_conv1d
 docs/reports/boot-DRY.md:231 count-table: OK kernels: 13 roles: moe.marlin_mxfp4=marlin_mxfp4_w4a16, kimi_k3.attn_res=attn_res_triton, flash_kda.prefill_k3=flash_kda_prefill|fla_chunk_kda, kda.decode_k3
-docs/reports/boot-DRY.md:293 go: BOOT-CHECK: GO — 7/7 checks passed
-docs/reports/boot-DRY.md:313 go: (exit 0). Boot-check: `BOOT-CHECK: GO — 7/7 checks passed` (exit 0). The dry-run outputs above are byte-identical after the merge.
 docs/reports/boot-V3.md:63 stub: `test_live_stage_telemetry_is_measured` sends two overlapping streaming requests to a live stub app
-docs/reports/boot-readiness.md:3 go: Brief: `docs/brief-boot.md`. Verdict and evidence: `docs/readiness-to-boot.md` (**GO**, 6/6 rows).
-docs/reports/boot-readiness.md:32 count-kind: | V2/V4: `docs/okr.md` 56 rows vs 57 | okr rewritten to the measured grades and counts | `dd629ed` | `tests/server/kernels/test_table.py::test_matrix_parity` (p
-docs/reports/boot-readiness.md:118 go: BOOT-CHECK: GO — 7/7 checks passed
+docs/reports/boot-readiness.md:33 count-kind: | V2/V4: `docs/okr.md` 56 rows vs 57 | okr rewritten to the measured grades and counts | `dd629ed` | `tests/server/kernels/test_table.py::test_matrix_parity` (p
 docs/reports/group-A.md:12 stub: Stub conformance passes for UNIFIED, PREFILL, DECODE and ROUTER roles. The stub now rejects
 docs/reports/group-A.md:15 stub: Stub logprobs now include requested alternatives, and explicit stop ids survive `ignore_eos`.
 docs/reports/group-A.md:27 stub: With the supplied B stubs, valid OpenAI generation still returns 501 with `code="group B"`;
@@ -306,8 +268,8 @@ docs/reports/integration.md:61 stub: stub; retain the room, sampling, emitted te
 docs/reports/integration.md:78 stub: **16**, while `docs/internal-api.md:113` describes stub prompt replay.
 docs/reports/kernel-einsum.md:79 count-table: Without a device it reports every table platform (74 role rows here). With a device it reports
 docs/reports/kernel-gate.md:11 stub: | K2 | **green on its acceptance; real FA3 unverified** | `pytest -q tests/server/sm90/test_flashinfer_attention.py tests/server/kernels/test_candidate_resoluti
-docs/reports/kernels-ranking.md:8 count-table: ## Row counts by delta class (37 roles)
-docs/reports/kernels-ranking.md:41 count-table: **32 of 37 roles** have a best known SM90 implementation that is callable from Python without
+docs/reports/kernels-ranking.md:8 count-table: ## Row counts by delta class (39 roles)
+docs/reports/kernels-ranking.md:41 count-table: **34 of 39 roles** have a best known SM90 implementation that is callable from Python without
 docs/reports/kg-attn.md:90 stub: The new stub pins the recorded constructor, `plan`, and `run` signatures and
 docs/reports/kg-attn.md:204 stub: merging when work becomes empty; the CPU stub cannot prove this. Run memory
 docs/reports/lab-harden.md:116 stub: against the stub server. The stub run uses one client per draft length. It checks lossless tokens,
@@ -400,8 +362,6 @@ docs/verify/V5.md:952 stub: total += len(stubs)
 docs/vllm-reuse.md:105 stub: | **D16 — PD/disaggregation connector and NIXL** | [`vllm-project/vllm:vllm/distributed/kv_transfer/kv_connector/v1/base.py@65bc698356b4b0106630788536b6af6a9163
 docs/vllm-reuse.md:132 stub: `tests/server/disagg/test_loopback.py:243`), and stub PD output must equal unified output
 scripts/blackbox.py:164 stub: "instead of starting the stub; it is never stopped")
-scripts/boot-check.sh:3 go: # one PASS/FAIL line per check, then BOOT-CHECK: GO or NO-GO. Exit 0 only when every check passes.
-scripts/boot-check.sh:68 go: echo "BOOT-CHECK: GO — $total/$total checks passed"
 scripts/gen_stub.sh:6 stub: CUDA_STUBS_DIR=$(python -c 'from torch.utils.cpp_extension import CUDA_HOME; print(f"{CUDA_HOME}/lib64/stubs")')
 scripts/gen_stub.sh:7 stub: CUDA_STUB_LIBRARY="${CUDA_STUBS_DIR}/libcuda.so"
 scripts/gen_stub.sh:8 stub: if [ -e "${CUDA_STUB_LIBRARY}" ]; then
@@ -433,7 +393,6 @@ tests/server/sm90/test_flashinfer_attention.py:165 stub: def test_stub_carries_t
 tests/server/sm90/test_flashinfer_graph.py:148 stub: def test_kg_attn_graph_stub_pins_recorded_flashinfer_signatures():
 tests/server/sm90/test_indexer.py:315 stub: def triton_stub(*args, block_table=None):
 tests/server/sm90/test_indexer.py:319 stub: monkeypatch.setattr(paged_decode, "triton_paged_mqa_logits", triton_stub, raising=False)
-tests/server/test_boot_check.py:38 go: assert verdict == "BOOT-CHECK: GO — 7/7 checks passed"
 tests/server/test_group_tags.py:31 stub: # every stub was filled by the groups, so count is 0 here; the rule that matters
 tests/server/text/test_tokenizer_manager.py:55 stub: def test_completion_mapping_and_stub_usage():
 ```
@@ -474,3 +433,7 @@ VOCABULARY: 246 violations (count-kind 16, count-table 8, go 24, matrix 5, model
 VOCABULARY: 0 new beyond docs/reports/fact-lint.md
 1285 passed, 279 skipped, 1 warning in 41.19s
 ```
+
+On merge of `docs` (DOCNUM rows 1, 2, 3, 5): DOCNUM removed the bare verdict words, so the block was
+regenerated again and shrank to 217 (`go` 24 → 0). `docs/facts-fix-plan.md` joined `EXEMPT`, matching
+`QUOTES_THE_BAN` in `tests/server/test_verdicts.py`, which in turn now lists this report and the lint.

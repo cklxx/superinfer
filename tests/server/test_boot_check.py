@@ -32,16 +32,16 @@ def test_boot_check_reports_every_row_and_one_verdict():
     verdict = out.stdout.splitlines()[-1]
     failed = [name for name in NAMES if rows[name] == "FAIL"]
     if failed:
-        assert verdict == f"BOOT-CHECK: NO-GO — {len(failed)}/7 failed: {', '.join(failed)}"
+        assert verdict == f"LOCAL-CHECK: FAIL — {len(failed)}/7 failed: {', '.join(failed)}"
         assert out.returncode == 1
     else:
-        assert verdict == "BOOT-CHECK: GO — 7/7 checks passed"
+        assert verdict == "LOCAL-CHECK: PASS — 7/7 checks passed"
         assert out.returncode == 0
 
 
-def test_a_failing_row_is_no_go_and_does_not_stop_the_run():
+def test_a_failing_row_fails_the_local_check_and_does_not_stop_the_run():
     out = _boot_check("false")
     rows = _rows(out.stdout)
     assert rows["gate"] == "FAIL" and list(rows) == NAMES
-    assert re.search(r"^BOOT-CHECK: NO-GO — \d/7 failed: gate", out.stdout, re.MULTILINE)
+    assert re.search(r"^LOCAL-CHECK: FAIL — \d/7 failed: gate", out.stdout, re.MULTILINE)
     assert out.returncode == 1

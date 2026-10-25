@@ -109,16 +109,21 @@ every group-C/D/G engine must pass:
 
 Implementations:
 
-| Class | Module | Group | State |
-|---|---|---|---|
-| `StubEngine(model_id="stub", model_family="deepseek_v4_1", role=UNIFIED, max_model_len=4096, block_size=128, step_delay_s=0.0)` | `engine/stub.py` | A | **implemented** |
-| `DeepInferEngine(config, dp_policy, kv_transfer)` | `engine/deepinfer_adapter.py` | C | stub |
-| `MPKEngine(config)` | `engine/mpk.py` | G | stub |
-| `RouterEngine(pools, prefill_policy, decode_policy, poll_interval_s)` | `router/engine.py` | D | stub |
+Status words are `implemented`, `partial` and `no backend` (`docs/vocabulary.md`). The table is
+`superinfer.server.launch._ENGINE_STATUS`; `tests/server/test_engine_status.py` fails when the two
+disagree, and checks that each `Missing` entry is what the engine's own error names.
+
+| Class | Module | `--engine` | Group | Status | Missing |
+|---|---|---|---|---|---|
+| `StubEngine(model_id="stub", model_family="deepseek_v4_1", role=UNIFIED, max_model_len=4096, block_size=128, step_delay_s=0.0)` | `engine/stub.py` | `stub` | A | implemented | — |
+| `DeepInferEngine(config, dp_policy, kv_transfer)` | `engine/deepinfer_adapter.py` | `deepinfer` | C | partial | prefix reuse (C-1), PD roles (C-2) |
+| `MPKEngine(config)` | `engine/mpk.py` | `mpk` | G | no backend | MPK device backend is not configured |
+| `RouterEngine(pools, prefill_policy, decode_policy, poll_interval_s)` | `router/engine.py` | `router` | D | implemented | — |
 
 `StubEngine` replays the prompt's token ids cyclically, one token per delta, until
 `max_new_tokens`, the context limit, or a token in `stop_token_ids`. It has no hardware
-dependency and is the fixture behind all API tests. It does not yet enforce items 2 and 6.
+dependency and is the fixture behind all API tests. It passes `tests/server/engine_contract.py`
+for every role (`tests/server/http/test_conformance.py`).
 
 ## 3. HTTP layer: `superinfer/server/` (owner A)
 

@@ -1,6 +1,7 @@
 # Boot-readiness round report
 
-Brief: `docs/brief-boot.md`. Verdict and evidence: `docs/readiness-to-boot.md` (**GO**, 6/6 rows).
+Brief: `docs/brief-boot.md`. Evidence: `docs/readiness-to-boot.md` (`SERVICE-GATE: 6/6`). This report makes no rental decision;
+the only one is the `RENTAL:` line at the end of `docs/readiness-to-boot.md`.
 Session plan: `docs/boot-plan.md`. Worker reports: `docs/reports/boot-{API,ENG,DRY,BENCH,V3}.md`.
 
 ## How the round ran
@@ -115,9 +116,12 @@ PASS precision:deepseek_v4_1
 PASS precision:glm_5_3
 PASS precision:kimi_k3
 PASS fit:deepseek_v4_1@8xH200
-BOOT-CHECK: GO — 7/7 checks passed
+LOCAL-CHECK: PASS — 7/7 checks passed
 exit=0
 ```
+
+The last line was printed under the old verdict word; after the DOCNUM rename the script prints
+`LOCAL-CHECK: PASS` for the same 7/7 (`docs/vocabulary.md`).
 
 ## GPU-hour estimate and how it was derived
 

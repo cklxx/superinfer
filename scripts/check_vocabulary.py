@@ -42,8 +42,9 @@ from superinfer.models.registry import ModelFamily  # noqa: E402
 
 SCAN = ("docs", "scripts", "superinfer", "tests")
 SUFFIXES = {".md", ".py", ".sh", ".yaml", ".yml", ".toml", ".txt", ".html"}
-# The vocabulary defines the banned words, this script matches them, the report quotes them.
-EXEMPT = {"docs/vocabulary.md", "scripts/check_vocabulary.py", "docs/reports/fact-lint.md"}
+# The vocabulary defines the banned words, the defect list names them, this script matches them, the
+# report quotes them. Same quoting set as tests/server/test_verdicts.py QUOTES_THE_BAN.
+EXEMPT = {"docs/vocabulary.md", "docs/facts-fix-plan.md", "scripts/check_vocabulary.py", "docs/reports/fact-lint.md"}
 FAMILIES = {f.value for f in ModelFamily}
 BEGIN, END = "<!-- KNOWN:BEGIN -->", "<!-- KNOWN:END -->"
 
