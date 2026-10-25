@@ -422,3 +422,92 @@ def test_the_compressor_registrar_passes_the_plan_shapes_and_a_c2_state_to_its_l
             assert kw["state"].dims == (ratio, 2 * hd) and kw["state"].dtype == "float32"
         else:
             assert kw["state"] is None
+
+
+# -- the two shapes full-plan registration stopped at: q_b_proj's grid, and the RoPE tables ------------------------
+
+def test_linear_grid_covers_q_b_proj_and_index_weights_proj_and_keeps_every_shape_the_rule_already_had() -> None:
+    from superinfer.mpk.adapters.mirage.wire import _linear_tasks
+
+    widths = Counter(op.outputs[next(iter(op.outputs))][-1] // op.repeat for op in build_v41_graph(
+        FULL, seq_len=2048, max_new=256).ops if op.kernel and op.kernel.startswith("linear_swapAB"))
+    assert widths[32768] == 40 and widths[32] == 8  # q_b_proj on every layer, index_weights_proj on 8
+    assert _linear_tasks(32768) == 128 and _linear_tasks(32) == 1  # 256 columns a task; one padded task
+    # models/utils.py grid_for_rmsnorm_linear_layer's answers stand: past 38400 columns /256, else 96 or 64
+    for width, tasks in ((129280 * 2, 1010), (129280, 505), (4096, 64), (6144, 96), (1024, 64), (512, 64)):
+        assert _linear_tasks(width) == tasks
+    for width in widths:  # every linear width in the plan has a grid that tiles it exactly
+        tasks = _linear_tasks(width)
+        assert width % tasks == 0 and (width // tasks <= 400 or width // tasks == 256)
+    with pytest.raises(WiringError, match="no linear task count fits 100 output columns"):
+        _linear_tasks(100)
+
+
+def _rope_wiring(plan: GraphPlan, length: int) -> Any:
+    import torch
+
+    from superinfer.mpk.adapters.mirage import wire
+
+    pk = type("Shapes", (_Recorder,), {"max_seq_length": length})()
+    pkm = type("pkm", (), {d: d for d in ("bfloat16", "float32", "int32", "int64", "uint8")})
+    return wire._Wiring(pk, pkm, torch, plan, {}, {"tokens": torch.zeros((1, length), dtype=torch.int64)})
+
+
+def test_rope_tables_are_deepinfers_window_base_and_compressed_yarn_per_layer() -> None:
+    import math
+
+    import numpy as np
+
+    from superinfer.mpk.adapters.mirage.wire import V41_ROPE_OPS, v41_rope_kind
+
+    plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
+    t = FULL["text_config"]
+    length, dim = 4096, t["qk_rope_head_dim"]
+    w = _rope_wiring(plan, length)
+    compressed = {op.layer for op in plan.ops if op.name == "kv_compress"}
+    readers = [op for op in plan.ops if op.name in V41_ROPE_OPS]
+    assert Counter(op.name for op in readers) == {"swa_kv_store": 40, "attn_inverse_rope": 40, "index_q_prep": 8,
+                                                  "kv_compress": 4, "index_k_store": 4}
+    for op in readers:
+        assert v41_rope_kind(plan, op) == (None, "compressed" if op.layer in compressed else "window")
+        cos = w.weight(op, "cos")
+        assert cos.dims == (length, dim // 2) and cos.dtype == "torch.float32"
+    assert set(w.rope) == {"window", "compressed"}  # one table pair per kind, attached under each op's name
+
+    p = np.arange(length, dtype=np.float64)[:, None]
+    # window layers: base RoPE at rope_theta (DeepInfer's gpt-level rope_variant "base")
+    inv = t["rope_theta"] ** (-np.arange(0, dim, 2, dtype=np.float64) / dim)
+    window = w.rope["window"]
+    np.testing.assert_allclose(window["cos"].numpy(), np.cos(p * inv), atol=2e-3)
+    np.testing.assert_allclose(window["sin"].numpy(), np.sin(p * inv), atol=2e-3)
+    # compressed layers: YaRN at compress_rope_theta; pairs below the beta_fast correction keep their frequency,
+    # pairs past beta_slow's are divided by the factor, a linear ramp between
+    scaling, base = t["rope_scaling"], t["compress_rope_theta"]
+    inv = base ** (-np.arange(0, dim, 2, dtype=np.float64) / dim)
+
+    def correction(rotations: float) -> float:
+        return dim * math.log(scaling["original_max_position_embeddings"] / (rotations * 2 * math.pi)) / (
+            2 * math.log(base))
+
+    low = max(math.floor(correction(scaling["beta_fast"])), 0)
+    high = min(math.ceil(correction(scaling["beta_slow"])), dim - 1)
+    ramp = np.clip((np.arange(dim // 2) - low) / (high - low), 0, 1)
+    yarn = inv / scaling["factor"] * ramp + inv * (1 - ramp)
+    assert 0 < low < high < dim // 2 and not np.allclose(yarn, inv)  # the ramp really bites at this config
+    tables = w.rope["compressed"]
+    np.testing.assert_allclose(tables["cos"].numpy(), np.cos(p * yarn), atol=2e-3)
+    np.testing.assert_allclose(tables["sin"].numpy(), np.sin(p * yarn), atol=2e-3)
+    assert (tables["cos"][0] == 1).all() and (tables["sin"][0] == 0).all()
+
+
+def test_a_rope_reader_without_its_theta_is_refused_by_name() -> None:
+    plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
+    plan = replace(plan, derived={k: v for k, v in plan.derived.items() if k != "compress_rope_theta"})
+    w = _rope_wiring(plan, 64)
+    store = next(op for op in plan.ops if op.name == "swa_kv_store" and op.layer == 0)
+    w.weight(store, "cos")  # layer 0 is window-only: rope_theta
+    compress = next(op for op in plan.ops if op.name == "kv_compress")
+    with pytest.raises(WiringError, match=rf"^MPK wiring: op kv_compress#{compress.index} \(layer {compress.layer}\) "
+                                          rf"kernel v41_kv_compress_sm90 weight sin: the plan carries no "
+                                          rf"compress_rope_theta for layer {compress.layer}'s RoPE table"):
+        w.weight(compress, "sin")

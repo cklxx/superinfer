@@ -262,6 +262,16 @@ def derive_dims(cfg: Mapping[str, Any]) -> dict[str, tuple[int | float, str]]:
         d["routed_scaling_factor"] = (float(t["routed_scaling_factor"]), "routed_scaling_factor")
     if "rms_norm_eps" in t:  # not a dimension: the KV front end's RMSNorms (kv_norm, compressor, index k) read it
         d["rms_norm_eps"] = (float(t["rms_norm_eps"]), "rms_norm_eps")
+    # not dimensions: the RoPE tables the KV front end and the inverse RoPE read (DeepInfer hugging_face/config.py:
+    # a window layer rotates at rope_theta, plain; a compressed layer and its indexer at compress_rope_theta, YaRN
+    # when rope_scaling says so)
+    for key in ("rope_theta", "compress_rope_theta"):
+        if key in t:
+            d[key] = (float(t[key]), key)
+    scaling = t.get("rope_scaling") or {}
+    if scaling.get("rope_type", scaling.get("type")) == "yarn":
+        for key in ("factor", "original_max_position_embeddings", "beta_fast", "beta_slow"):
+            d[f"rope_yarn_{key}"] = (float(scaling[key]), f"rope_scaling.{key}")
     return d
 
 
