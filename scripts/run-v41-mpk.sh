@@ -82,7 +82,7 @@ charge() {  # charge <gpus> <minutes>: GPU-minutes by the caps, booked when a st
 
 ledger_row() {  # one row per run, whatever ended it (lab/optimise.py ledger-add)
   local rc=$1
-  [ -n "$VERDICT" ] || { VERDICT=FAIL; FAILED_STEP=${FAILED_STEP:-$STEP_REACHED}; FAILURE=${FAILURE:-"interrupted (exit $rc)"}; }
+  [ -n "$VERDICT" ] || { VERDICT=FAIL; FAILED_STEP=${FAILED_STEP:-$STEP_REACHED}; FAILURE=${FAILURE:-"ended before a verdict (exit $rc, signal or interrupt)"}; }
   "$PY" lab/optimise.py ledger-add --ledger "$LEDGER" --kind "$KIND" --stamp "$TAG" --commit "$SHA" \
     --step-reached "$STEP_REACHED" --failed-step "$FAILED_STEP" --failure "$FAILURE" --verdict "$VERDICT" \
     --gpu-min "$GPU_MIN" ${AFTER_FIX:+--after-fix "$AFTER_FIX"} $( [ $BEFORE_HEALTH = 1 ] && echo --before-health ) \
