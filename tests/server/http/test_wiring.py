@@ -98,7 +98,9 @@ def test_engine_failure_becomes_http_error():
 
 
 def test_disconnecting_client_releases_request(live_server):
-    with live_server.stream("POST", "/generate", json={"input_ids": [1], "sampling": {"max_new_tokens": 100},
+    # At the fixture's 20 ms/token, normal completion takes about 20 seconds,
+    # well beyond the cleanup deadline; it cannot masquerade as cancellation.
+    with live_server.stream("POST", "/generate", json={"input_ids": [1], "sampling": {"max_new_tokens": 1000},
                             "stream": True}, headers={"X-Request-Id": "disconnect"}) as response:
         assert response.status_code == 200
         assert next(response.iter_lines()).startswith("data: ")

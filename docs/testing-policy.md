@@ -299,17 +299,22 @@ the real tokenizer, manager and HTTP serialization, and keeps the suite at 39 te
 
 Acceptance uses the full `tests/` tree, not just `tests/server`. The gate runs the same suite followed by all three smoke commands above.
 
-Reverified on 2026-10-25 against the committed reduction. An independent HTTP/engine and CLI/smoke review
-found no remaining policy gaps. The inventory was checked against policy baseline `f49a309`: all 120 original
+Reverified on 2026-10-25 against the reduced suite. A fresh independent HTTP/engine and CLI/smoke review
+strengthened two existing boundary cases, removing zero tests: disconnect cleanup now uses a 1,000-token
+request (about 20 seconds at the fixture's delay), so natural completion cannot satisfy the three-second cleanup
+deadline; the native generation response must report positive drafted tokens and accepted tokens within the
+drafted total. A temporary in-memory mutation that discards the requested speculation policy passed the old
+case and fails the strengthened assertion. No production source was changed for that check.
+The inventory was checked against policy baseline `f49a309`: all 120 original
 test files have exactly one decision (14 rewrite, 106 delete), leaving seven test files. There are no changes
 under `deepinfer/**` or `superinfer/**` from that baseline. The V4.1 APIs remain absent as recorded in
 `CR-BBTESTS-1`.
 
 ```text
 .venv/bin/python -m pytest -q tests 2>&1 | tail -1
-39 passed, 1 warning in 4.08s
+39 passed, 1 warning in 4.10s
 bash scripts/gate.sh
-39 passed, 1 warning in 4.13s
+39 passed, 1 warning in 4.06s
 serve / short / speculation: all smoke expectations PASS
 ```
 

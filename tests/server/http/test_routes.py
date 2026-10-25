@@ -96,6 +96,8 @@ def test_generate_json_and_stream(client):
     assert body["logprobs"] == [0.0] * 4
     assert len(body["top_logprobs"]) == len(body["output_ids"])
     assert body["usage"] == {"prompt_tokens": 2, "completion_tokens": 4, "cached_tokens": 0}
+    assert body["speculation"]["drafted_tokens"] > 0
+    assert 0 <= body["speculation"]["accepted_tokens"] <= body["speculation"]["drafted_tokens"]
     chunks = events(client.post("/generate", json={**request, "stream": True}))
     assert [token for chunk in chunks for token in chunk["token_ids"]] == body["output_ids"]
     assert chunks[-1]["usage"] == body["usage"]
