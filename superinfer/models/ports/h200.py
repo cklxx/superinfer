@@ -155,3 +155,22 @@ def native_kernels(platform: str, precision):
     from deepinfer.platform import NATIVE_FAMILY, platform_facts, resolve_kernels
 
     return resolve_kernels(platform_facts(platform), NATIVE_FAMILY, precision)
+
+
+def kernel_sets(platforms=None, table_path=None):
+    """Yield (family, platform, KernelSet, role -> options on every platform) per family with an option there.
+
+    V4.1 resolves with its default precision for the platform; port families carry no precision.
+    """
+    from deepinfer.platform import NATIVE_FAMILY, build_profile, load_kernel_table, platform_facts, resolve_kernels
+
+    table = load_kernel_table(table_path)
+    for platform in table.platforms if platforms is None else platforms:
+        for family, spec in table.families.items():
+            if not any(platform in option.platforms for role in spec.roles.values() for option in role.options):
+                continue
+            if family == NATIVE_FAMILY:
+                kernels = build_profile(platform, table=table).kernels
+            else:
+                kernels = resolve_kernels(platform_facts(platform, table), family, None, table)
+            yield family, platform, kernels, {role: role_spec.options for role, role_spec in spec.roles.items()}

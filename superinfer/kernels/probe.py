@@ -3,12 +3,18 @@
 `python -m superinfer.kernels.probe` imports each kernel package, checks the device's compute
 capability against the kernel's supported architectures, and prints one JSON line per matrix row.
 With no GPU it still runs and reports every row as `no_device`.
+
+It then prints one JSON line per (family, role, call facts): the kernel the table resolves for the
+device's platform (every table platform without a device), and whether that is a last-resort
+`torch_*` option. `alternatives` lists the non-torch options that match; a torch kernel with
+alternatives means the table orders a fallback ahead of a real kernel.
 """
 
 from __future__ import annotations
 
 import enum
 import importlib
+import itertools
 import json
 from dataclasses import asdict, dataclass
 
@@ -29,6 +35,58 @@ class KernelProbe:
     status: ProbeStatus
     device_capability: tuple[int, int] | None
     detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class RoleProbe:
+    model_family: str
+    role: str
+    platform: str
+    facts: dict[str, object]
+    kernel: str | None  # what the engine's resolver selects; None when no option matches
+    last_resort_torch: bool  # the selected kernel is a portable `torch_*` fallback
+    alternatives: tuple[str, ...]  # non-torch options matching the same platform, precision and facts
+    usable: bool | None  # selected option is in-tree or its probe row is `ok`; None without a device
+    detail: str
+
+
+def _platform(capability: tuple[int, int]) -> str | None:
+    # Same mapping as deepinfer.platform.PlatformGPU.
+    return "sm90" if capability == (9, 0) else "sm100" if capability[0] >= 10 else None
+
+
+def _fact_values(options, fact: str) -> list[object]:
+    """The values of `fact` the role's options name on any platform; booleans take both."""
+    values = {value for option in options for key, allowed in option.when if key == fact for value in allowed}
+    return [False, True] if values and all(type(value) is bool for value in values) else sorted(values, key=repr)
+
+
+def probe_roles(platforms=None, statuses: dict[tuple[str, str], str] | None = None, table_path=None) -> list[RoleProbe]:
+    """Resolve every role of every family. `statuses` maps (family, probe key) to a probe status."""
+    from superinfer.models.ports.h200 import kernel_sets
+
+    rows = []
+    for family, platform, kernels, every_platform in kernel_sets(platforms, table_path):
+        for role, declared, _ in kernels.roles:
+            for values in itertools.product(*(_fact_values(every_platform[role], fact) for fact in declared)):
+                facts = dict(zip(declared, values))
+                matching = kernels.options(role, **facts)
+                if not matching:
+                    detail = f"{platform}: family {family!r} role {role!r} has no matching kernel for facts {facts!r}"
+                    rows.append(RoleProbe(family, role, platform, facts, None, False, (), None, detail))
+                    continue
+                selected = matching[0]
+                alternatives = tuple(o.kernel for o in matching if not o.kernel.startswith("torch_"))
+                if statuses is None:
+                    usable, detail = None, "static table resolution; no device"
+                elif selected.probe is None:
+                    usable, detail = True, "in-tree implementation"
+                else:
+                    status = statuses.get((family, selected.probe), "missing")
+                    usable, detail = status == ProbeStatus.OK, f"{selected.probe}: {status}"
+                rows.append(RoleProbe(family, role, platform, facts, selected.kernel, selected.kernel.startswith("torch_"),
+                                      alternatives, usable, detail))
+    return rows
 
 
 def _device_capability() -> tuple[tuple[int, int] | None, str]:
@@ -71,8 +129,18 @@ def probe() -> list[KernelProbe]:
 
 
 def main() -> None:
-    for row in probe():
+    rows = probe()
+    for row in rows:
         print(json.dumps(asdict(row)))
+    capability = rows[0].device_capability if rows else None
+    if capability is None:
+        roles = probe_roles()
+    else:
+        platform = _platform(capability)
+        statuses = {(row.model_family, row.kernel): row.status.value for row in rows}
+        roles = probe_roles((platform,), statuses) if platform else []
+    for role in roles:
+        print(json.dumps(asdict(role)))
 
 
 if __name__ == "__main__":

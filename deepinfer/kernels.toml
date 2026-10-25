@@ -115,23 +115,26 @@ platforms = ["sm90", "sm100", "ascend"]
 
 [families.deepseek_v4_1.roles.index]
 facts = []
+# DeepGEMM `1fc9c66` csrc/apis/attention.hpp:24,32: FP4 Q needs MX scales, MX scales need SM100;
+# SM90 takes FP8 Q with per-token FP32 KV scales only (`sm90_fp8_mqa_logits`, :124-128).
 [[families.deepseek_v4_1.roles.index.options]]
 kernel = "fp8_fp4_mqa_logits"
 probe = "deep_gemm.fp8_fp4_mqa_logits"
-platforms = ["sm90", "sm100", "ascend"]
+platforms = ["sm100", "ascend"]
 when = { index_dtype = ["fp4"] }
 [[families.deepseek_v4_1.roles.index.options]]
 kernel = "fp8_fp4_mqa_logits(non-MX)"
 probe = "deep_gemm.fp8_fp4_mqa_logits"
-platforms = ["sm90", "sm100", "ascend"]
+platforms = ["sm90", "ascend"]
 when = { index_dtype = ["fp8"] }
 
 [families.deepseek_v4_1.roles.candidate_index]
 facts = []
+# DeepGEMM `1fc9c66` csrc/apis/attention.hpp:380: sparse MQA logits assert arch 10; no SM90 kernel.
 [[families.deepseek_v4_1.roles.candidate_index.options]]
 kernel = "fp8_fp4_sparse_mqa_logits"
 probe = "deep_gemm.fp8_fp4_sparse_mqa_logits"
-platforms = ["sm90", "sm100", "ascend"]
+platforms = ["sm100", "ascend"]
 when = { index_dtype = ["fp4"] }
 [[families.deepseek_v4_1.roles.candidate_index.options]]
 kernel = "torch_candidate_mqa_logits"
@@ -139,20 +142,22 @@ platforms = ["sm90", "sm100", "ascend"]
 
 [families.deepseek_v4_1.roles.decode_index]
 facts = ["page_size", "candidates"]
+# DeepGEMM `1fc9c66` csrc/apis/attention.hpp: paged sparse asserts arch 10 (:414); the SM90 paged
+# path is FP8, non-varlen, block_kv 64 (:164-165, :201-202, :233, :272-274).
 [[families.deepseek_v4_1.roles.decode_index.options]]
 kernel = "fp8_fp4_paged_sparse_mqa_logits"
 probe = "deep_gemm.fp8_fp4_paged_sparse_mqa_logits"
-platforms = ["sm90", "sm100", "ascend"]
+platforms = ["sm100", "ascend"]
 when = { index_dtype = ["fp4"], candidates = [true] }
 [[families.deepseek_v4_1.roles.decode_index.options]]
 kernel = "fp8_fp4_paged_mqa_logits"
 probe = "deep_gemm.fp8_fp4_paged_mqa_logits"
-platforms = ["sm90", "sm100", "ascend"]
+platforms = ["sm100", "ascend"]
 when = { index_dtype = ["fp4"], candidates = [false] }
 [[families.deepseek_v4_1.roles.decode_index.options]]
 kernel = "fp8_fp4_paged_mqa_logits"
 probe = "deep_gemm.fp8_fp4_paged_mqa_logits"
-platforms = ["sm90", "sm100", "ascend"]
+platforms = ["sm90", "ascend"]
 when = { index_dtype = ["fp8"], candidates = [false], page_size = [64] }
 [[families.deepseek_v4_1.roles.decode_index.options]]
 kernel = "torch_candidate_mqa_logits"
@@ -169,9 +174,13 @@ when = { granularity = [32] }
 kernel = "fp8_einsum_bf16_out"
 probe = "deep_gemm.fp8_einsum"
 platforms = ["sm100", "ascend"]
+# DeepGEMM `1fc9c66` csrc/apis/einsum.hpp:243-247: off SM100, `bhr,hdr->bhd` runs `sm90_fp8_bmm`
+# (1D2D kernel): FP32 1x128 activation scales, FP32 128x128 weight scales, BF16 output only.
 [[families.deepseek_v4_1.roles.absorb_einsum.options]]
-kernel = "torch_bf16_einsum"
-platforms = ["sm90", "sm100", "ascend"]
+kernel = "fp8_einsum_bf16_out"
+probe = "deep_gemm.fp8_einsum"
+platforms = ["sm90"]
+when = { packed_scales = [false], granularity = [128] }
 
 # ---------------------------------------------------------------------------------------------
 # ORT-B appends below this line: [families.glm_5_3] / [families.kimi_k3] roles (the H200
@@ -589,10 +598,10 @@ family = "deepseek_v4_1"
 key = "deep_gemm.fp8_fp4_paged_mqa_logits"
 module = "deep_gemm"
 symbol = "fp8_fp4_paged_mqa_logits"
-architectures = [100]
+architectures = [90, 100]
 source = "same"
 computes = "paged indexer logits (decode)"
-status = "`SM100-only` for native FP4 (research-kimi-k3 §3); the separate FP8 `fp8_paged_mqa_logits` path is `native` on Hopper (research-glm53 #17), not an FP4 drop-in"
+status = "FP4 `SM100-only`; SM90 `native` for FP8 Q without MX scales, non-varlen, block_kv 64, 32 or 64 heads (DeepGEMM `1fc9c66` `csrc/apis/attention.hpp:24,32,164-165,201-202,272-274`)"
 fallback = "Triton indexer as above; DeepSeek FP4 conversion remains `TODO(research)`"
 
 [[probe]]
@@ -611,10 +620,10 @@ family = "deepseek_v4_1"
 key = "deep_gemm.fp8_fp4_mqa_logits"
 module = "deep_gemm"
 symbol = "fp8_fp4_mqa_logits"
-architectures = [100]
+architectures = [90, 100]
 source = "same"
 computes = "dense indexer logits (prefill)"
-status = "FP8 path `native` (`sm90_mqa_logits`); FP4 none"
+status = "FP4 `SM100-only`; SM90 `native` for FP8 Q without MX scales, 32 or 64 heads (`sm90_fp8_mqa_logits`, DeepGEMM `1fc9c66` `csrc/apis/attention.hpp:24,32,124-128`)"
 fallback = "FP8 indexer QK"
 
 [[probe]]
@@ -644,11 +653,11 @@ family = "deepseek_v4_1"
 key = "deep_gemm.fp8_einsum"
 module = "deep_gemm"
 symbol = "fp8_einsum"
-architectures = []
+architectures = [90, 100]
 source = "same"
 computes = "batched FP8 contraction (MLA absorb)"
-status = "`TODO(research)`: likely `sm90_bmk_bnk_mn`, but unverified"
-fallback = "BF16 `torch.einsum`"
+status = "SM90 `native` for `bhr,hdr->bhd`: `sm90_fp8_bmm` 1D2D, FP32 1x128 / 128x128 scales, BF16 out only; FP8 out `SM100-only` (DeepGEMM `1fc9c66` `csrc/apis/einsum.hpp:224,243-247`; `tests/test_einsum.py:128`)"
+fallback = "none"
 
 [[probe]]
 family = "deepseek_v4_1"
