@@ -64,3 +64,41 @@ Then answer the questions that decide whether the shape is real:
 5. The overlap table with two-owner rows flagged, and the contract decision each needs.
 6. One paragraph: what would have to be true for the owner's sentence to be exactly true, and how far
    we are from it today in counts.
+
+---
+
+## Correction from the owner (supersedes claim 3 and claim 4 as written)
+
+His words: our core work is **kernel orchestration and optimization, especially in the decode stage**.
+**MPK is an execution runtime that plugs into vLLM**, so we reuse vLLM's serving infrastructure and only
+replace the execution path with MPK.
+
+That inverts the direction the code was built in. The intended shape is:
+
+```
+vLLM (API server, scheduler, KV manager, tokenizer)   ← reuse, do not rebuild
+   └── an execution runtime boundary inside vLLM's worker
+         └── MPK: persistent-kernel decode orchestration (~ our core work)
+```
+
+not:
+
+```
+our own server (8 routes, router, balance, disagg)    ← we built this
+   └── an Engine protocol
+         └── DeepInfer  |  MPK  |  vLLM (as one more backend)
+```
+
+So add a fifth and sixth verdict to the report:
+
+5. **Is our serving layer redundant under the intended shape?** Measure it: LOC per package that vLLM
+   already provides (API surface, routing, balancing, disagg protocol, request lifecycle), and say
+   plainly how much of the 8,761 LOC of `superinfer/` would be deleted if vLLM serves.
+6. **Is MPK built as a runtime or as a server-side engine?** Judge by its interface: does it own decode
+   stepping and its own buffers behind a vLLM worker boundary, or does it implement our `Engine`
+   protocol's request lifecycle (which vLLM would already own)? Name the shape it should take and the
+   shape it has.
+
+Also state the integration surface MPK must provide to live inside vLLM (worker/model-runner entry,
+attention backend, KV cache interface, sampling hand-off), each with the vLLM `file:line` you read, and
+whether our current code contains anything that could serve as it.
