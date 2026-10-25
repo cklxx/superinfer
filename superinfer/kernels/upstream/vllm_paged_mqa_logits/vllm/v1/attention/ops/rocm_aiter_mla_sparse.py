@@ -1,188 +1,184 @@
 # Copied from vllm-project/vllm@6f51433838b858a9cd0478b2ffee4d2c610a1712 (Apache-2.0) and adapted; see NOTICE
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-# Upstream excerpt, verbatim: lines 3-33 (imports) and 542-692 (_fp8_paged_mqa_logits_decode_kernel,
-# rocm_fp8_paged_mqa_logits_triton). The adaptation is the next commit.
-import functools
-import importlib
-import inspect
-import math
-from collections.abc import Callable
-from importlib.util import find_spec
+"""vLLM's portable Triton paged FP8 MQA logits (`_fp8_paged_mqa_logits_decode_kernel`), adapted to `decode_index`.
+
+Upstream scores every position of a row's paged context: FP8 Q `[B, NEXT_N, H, D]`, a block-flat FP8 cache
+(`block_size * D` values, then `block_size` FP32 scales per page), FP32 weights, a page table, and writes the
+dense logits; tiles are page-aligned (`BLOCK_KV | block_size`) and each row's tiles are split over `N_SPLITS`
+programs. Upstream is in the ROCm file but is plain Triton with no AMD intrinsic.
+
+Adapted here to the `torch_candidate_mqa_logits` contract (deepinfer/.../index_attn.py, decode branch):
+- column `c` scores sequence-local token `blocks[t, c // CAND_BLOCK] * CAND_BLOCK + c % CAND_BLOCK`, so one kernel
+  serves dense rows (`blocks = arange`, `CAND_BLOCK = page_size`) and compact candidate columns;
+- the cache arrives as the engine's two strided views (data `[pages, page, 128]`, scales `[pages, page, 1]`);
+- every column up to the 256-aligned row stride is written (`-inf` when invalid), so a call is one launch;
+- rows are flat (`NEXT_N = 1`) with per-row `starts`/`ends`; Q may be BF16 (BF16 MMA) and heads are padded to 16;
+- when a tile spans more than one page or candidate block, the page is looked up per column, and tiles with no
+  valid column skip the loads and the MMA.
+"""
 
 import torch
-import torch.nn.functional as F
+import triton
+import triton.language as tl
 
-import vllm.envs as envs
-from vllm.compilation.breakable_cudagraph import eager_break_during_capture
-from vllm.config import CUDAGraphMode, get_current_vllm_config
-from vllm.forward_context import get_forward_context
-from vllm.logger import init_logger
-from vllm.platforms import current_platform
-from vllm.triton_utils import tl, triton
-from vllm.utils.torch_utils import LayerNameType, direct_register_custom_op
-from vllm.v1.attention.backends.mla.indexer import DeepseekV32IndexerMetadata
-from vllm.v1.attention.ops.common import pack_seq_triton, unpack_seq_triton
-from vllm.v1.worker.workspace import current_workspace_manager
+ROW_ALIGN = 256  # FP32 columns per 1024 B, the row alignment the decode top-k expects
+BLOCK_KV = 64
 
-if current_platform.is_rocm():
-    from vllm.platforms.rocm import _ON_GFX942, _ON_GFX950
-else:
-    _ON_GFX942 = False
-    _ON_GFX950 = False
-
-logger = init_logger(__name__)
-
-FP8_DTYPE = current_platform.fp8_dtype()
 
 @triton.jit
 def _fp8_paged_mqa_logits_decode_kernel(
-    q_ptr,  # fp8 [B, NEXT_N, H, D]
-    kv_val_ptr,  # fp8, block-flat: [num_blocks, block_size*(D+4)]
-    kv_scale_ptr,  # fp32, block-flat: [num_blocks, block_size*(D+4)//4]
-    weights_ptr,  # fp32 [B*NEXT_N, H]
-    ctx_lens_ptr,  # int32 [B*NEXT_N] if CTX_PER_ROW else [B]
-    block_tables_ptr,  # int32 [B, max_blocks]
-    logits_ptr,  # fp32 [B*NEXT_N, max_model_len]
-    stride_q_b,
-    stride_q_n,
+    q_ptr,  # fp8/bf16 [T, H, D]
+    kv_val_ptr,  # fp8 [num_pages, page_size, D] view
+    kv_scale_ptr,  # fp32 [num_pages, page_size, 1] view
+    weights_ptr,  # fp32 [T, H]
+    blocks_ptr,  # int32 [T, num_cand_blocks], -1 padded
+    block_tables_ptr,  # int32 [T, max_blocks]
+    starts_ptr,  # int32 [T]
+    ends_ptr,  # int32 [T]
+    logits_ptr,  # fp32 [T, out_cols]
+    stride_q_t,
     stride_q_h,
     stride_w_row,
-    stride_kvblk_fp8,
-    stride_kvblk_f32,
-    scale_region_off,  # block_size*D // 4 (fp32 offset of scale region within a block)
+    stride_kv_page,
+    stride_kv_slot,
+    stride_sc_page,
+    stride_sc_slot,
+    stride_blocks,
     stride_bt_b,
     stride_logits_row,
-    max_blocks,  # block_tables width; guards the block-table gather
-    max_model_len,
+    width,  # num_cand_blocks * CAND_BLOCK scored columns
+    out_cols,  # width rounded up to ROW_ALIGN; columns >= width are -inf
     NUM_HEADS: tl.constexpr,
+    HEADS: tl.constexpr,  # NUM_HEADS padded to a power of two >= 16 for tl.dot
     HEAD_SIZE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,  # paged-cache page size
-    BLOCK_KV: tl.constexpr,  # positions per tile; must divide BLOCK_SIZE
+    CAND_BLOCK: tl.constexpr,  # positions per candidate block (page size for dense rows)
+    BLOCK_KV: tl.constexpr,  # columns per tile
     N_SPLITS: tl.constexpr,  # KV-tile parallelism factor (grid dim 1)
-    NEXT_N: tl.constexpr,  # query positions per batch (1 = decode; >1 = MTP verify)
-    CTX_PER_ROW: tl.constexpr,  # ctx_lens is already per-(b, n)
+    FP8_MMA: tl.constexpr,
 ):
-    # scale_region_off = block_size*D//4 needs D % 4 == 0 (D=128).
-    tl.static_assert(HEAD_SIZE % 4 == 0)
-    # Grid (B*NEXT_N, N_SPLITS): disjoint KV tiles per program, no host sync.
-    row = tl.program_id(0)
+    # Grid (T, N_SPLITS): disjoint column tiles per program, no host sync.
+    row = tl.program_id(0).to(tl.int64)
     split = tl.program_id(1)
-    b = row // NEXT_N
-    n = row % NEXT_N
-    if CTX_PER_ROW:
-        seq_len = tl.load(ctx_lens_ptr + row)
-    else:
-        seq_len = tl.load(ctx_lens_ptr + b) - NEXT_N + n + 1
-    seq_len = tl.minimum(tl.maximum(seq_len, 0), max_model_len)
+    seq_len = tl.load(ends_ptr + row) - tl.load(starts_ptr + row)
 
-    h = tl.arange(0, NUM_HEADS)
+    h = tl.arange(0, HEADS)
     d = tl.arange(0, HEAD_SIZE)
-    # keep q/kv fp8 -> fp8 MFMA (f32 accum), not the slow f32 path
-    q = tl.load(
-        q_ptr + b * stride_q_b + n * stride_q_n + h[:, None] * stride_q_h + d[None, :]
-    )
-    w = tl.load(weights_ptr + row * stride_w_row + h).to(tl.float32)  # [H]
+    head_ok = h < NUM_HEADS
+    # keep q/kv fp8 -> fp8 MMA (f32 accum), not the slow f32 path
+    q = tl.load(q_ptr + row * stride_q_t + h[:, None] * stride_q_h + d[None, :], mask=head_ok[:, None], other=0.0)
+    if not FP8_MMA:
+        q = q.to(tl.bfloat16)
+    w = tl.load(weights_ptr + row * stride_w_row + h, mask=head_ok, other=0.0).to(tl.float32)  # [H]
 
     kv_col = tl.arange(0, BLOCK_KV)
-    for kv_start in tl.range(split * BLOCK_KV, seq_len, N_SPLITS * BLOCK_KV):
-        pos = kv_start + kv_col
-        # Tiles are page-aligned (BLOCK_KV | BLOCK_SIZE), so a tile is one page.
-        logical_blk = kv_start // BLOCK_SIZE
-        blk_ok = logical_blk < max_blocks  # guard against a wild page -> fault
-        mask_pos = (pos < seq_len) & blk_ok
-        page = tl.load(
-            block_tables_ptr + b * stride_bt_b + logical_blk, mask=blk_ok, other=0
-        ).to(tl.int64)
-        pos_in_blk = pos - logical_blk * BLOCK_SIZE  # [BLOCK_KV] == pos % BLOCK_SIZE
+    for kv_start in tl.range(split * BLOCK_KV, out_cols, N_SPLITS * BLOCK_KV):
+        col = kv_start + kv_col
+        if CAND_BLOCK % BLOCK_KV == 0 and BLOCK_SIZE % BLOCK_KV == 0:
+            # Upstream's case: the tile is one candidate block slice inside one page, one table lookup.
+            cand = tl.load(blocks_ptr + row * stride_blocks + kv_start // CAND_BLOCK, mask=kv_start < width, other=-1)
+            pos0 = cand * CAND_BLOCK + kv_start % CAND_BLOCK
+            tile_ok = (cand >= 0) & (pos0 < seq_len)
+            pos = pos0 + kv_col
+            mask_pos = tile_ok & (pos < seq_len)
+            logical_blk = tl.where(tile_ok, pos0 // BLOCK_SIZE, 0)
+            page = tl.load(block_tables_ptr + row * stride_bt_b + logical_blk, mask=tile_ok, other=0).to(tl.int64)
+            pos_in_blk = pos - logical_blk * BLOCK_SIZE  # [BLOCK_KV] == pos % BLOCK_SIZE
+        else:
+            in_width = col < width
+            cand = tl.load(blocks_ptr + row * stride_blocks + col // CAND_BLOCK, mask=in_width, other=-1)
+            pos = cand * CAND_BLOCK + col % CAND_BLOCK
+            mask_pos = in_width & (cand >= 0) & (pos < seq_len)
+            tile_ok = tl.max(mask_pos.to(tl.int32), axis=0) > 0
+            logical_blk = tl.where(mask_pos, pos // BLOCK_SIZE, 0)
+            page = tl.load(block_tables_ptr + row * stride_bt_b + logical_blk, mask=mask_pos, other=0).to(tl.int64)
+            pos_in_blk = pos - logical_blk * BLOCK_SIZE
 
-        # block-flat layout: values region, then scales region.
-        val_off = page * stride_kvblk_fp8 + pos_in_blk[:, None] * HEAD_SIZE + d[None, :]
-        kv = tl.load(
-            kv_val_ptr + val_off, mask=mask_pos[:, None], other=0.0
-        )  # [BLOCK_KV, D] fp8
-        sc = tl.load(
-            kv_scale_ptr + page * stride_kvblk_f32 + scale_region_off + pos_in_blk,
-            mask=mask_pos,
-            other=0.0,
-        )  # [BLOCK_KV]
+        s = tl.full([BLOCK_KV], float("-inf"), tl.float32)
+        if tile_ok:
+            kv = tl.load(
+                kv_val_ptr + (page * stride_kv_page + pos_in_blk * stride_kv_slot)[:, None] + d[None, :],
+                mask=mask_pos[:, None],
+                other=0.0,
+            )  # [BLOCK_KV, D] fp8
+            sc = tl.load(
+                kv_scale_ptr + page * stride_sc_page + pos_in_blk * stride_sc_slot,
+                mask=mask_pos,
+                other=0.0,
+            )  # [BLOCK_KV]
+            if not FP8_MMA:
+                kv = kv.to(tl.bfloat16)
+            # fp8 upcasts exactly; the scale is positive, so it commutes with the relu.
+            dots = tl.dot(kv, tl.trans(q))  # [BLOCK_KV, H]
+            dots = tl.maximum(dots, 0.0)
+            dots = dots * w[None, :]
+            s = tl.sum(dots, axis=1)  # [BLOCK_KV]
+            s = s * sc
+            s = tl.where(mask_pos, s, float("-inf"))
+        tl.store(logits_ptr + row * stride_logits_row + col, s, mask=col < out_cols)
 
-        # fp8 upcasts exactly; bit-identical on gfx942, ~1e-5 rel on gfx950
-        # (accum order), top-k unchanged.
-        s = tl.dot(kv, tl.trans(q))  # [BLOCK_KV, H]
-        s = tl.maximum(s, 0.0)
-        s = s * w[None, :]
-        s = tl.sum(s, axis=1)  # [BLOCK_KV]
-        s = s * sc
-        tl.store(logits_ptr + row * stride_logits_row + pos, s, mask=mask_pos)
 
-
-def rocm_fp8_paged_mqa_logits_triton(
-    q_fp8: torch.Tensor,
-    kv_cache_fp8: torch.Tensor,
+def fp8_paged_mqa_logits_triton(
+    q: torch.Tensor,
+    kv: tuple[torch.Tensor, torch.Tensor],
     weights: torch.Tensor,
-    context_lens: torch.Tensor,
-    block_tables: torch.Tensor,
-    max_model_len: int,
+    blocks: torch.Tensor,
+    block_size: int,
+    starts: torch.Tensor,
+    ends: torch.Tensor,
+    block_table: torch.Tensor,
+    *,
+    fp8_mma: bool = True,
 ) -> torch.Tensor:
-    """Triton paged MQA-logits for decode and MTP; matches the torch ref but
-    has no host sync, so it is safe to capture under a full CUDA graph."""
-    batch_size, next_n, num_heads, head_size = q_fp8.shape
-    block_size = kv_cache_fp8.shape[1]
-    BLOCK_KV = 64
-    assert block_size % BLOCK_KV == 0
+    """Triton paged MQA-logits for decode; one launch, no host sync, so it is safe to capture under a CUDA graph."""
+    cache, scale = kv
+    rows, num_heads, head_size = q.shape
+    page_size = cache.shape[1]
 
-    fp8_dtype = current_platform.fp8_dtype()
-    num_blocks = kv_cache_fp8.shape[0]
-    kv_flat = kv_cache_fp8.reshape(
-        num_blocks, -1
-    )  # uint8 [num_blocks, block_size*(D+4)]
-    kv_val = kv_flat.view(fp8_dtype)  # [num_blocks, block_size*(D+4)] fp8
-    kv_scale = kv_flat.view(torch.float32)  # [num_blocks, block_size*(D+4)//4] fp32
-
-    cl = context_lens.reshape(-1)
-    ctx_per_row = not (next_n > 1 and cl.numel() == batch_size)
-
-    max_blocks = block_tables.shape[1]
-    (out_logits,) = current_workspace_manager().get_simultaneous(
-        ((batch_size * next_n, max_model_len), torch.float32),
-    )
+    width = blocks.shape[1] * block_size
+    out_cols = (width + ROW_ALIGN - 1) // ROW_ALIGN * ROW_ALIGN
+    out_logits = torch.empty((rows, out_cols), dtype=torch.float32, device=q.device)
+    if rows == 0 or out_cols == 0:
+        return out_logits[:, :width]
 
     # Memory-bound over the KV range: split each row's keys across programs so
     # few-row / long-context launches still fill the GPU. Cap splits at the
-    # device CU count (304 on gfx942, 256 on gfx950) rather than a gfx950-sized
-    # constant. All terms are static at launch, so the grid stays CUDA-graph-safe.
-    rows = batch_size * next_n
-    tiles_cap = (max_model_len + BLOCK_KV - 1) // BLOCK_KV
-    N_SPLITS = max(1, min(max(1, _decode_cu_count()), tiles_cap, 1024 // rows))
+    # device SM count. All terms are static at launch, so the grid stays CUDA-graph-safe.
+    tiles_cap = (out_cols + BLOCK_KV - 1) // BLOCK_KV
+    sms = torch.cuda.get_device_properties(q.device).multi_processor_count
+    N_SPLITS = max(1, min(sms, tiles_cap, 1024 // rows))
     _fp8_paged_mqa_logits_decode_kernel[(rows, N_SPLITS)](
-        q_fp8,
-        kv_val,
-        kv_scale,
+        q,
+        cache,
+        scale,
         weights,
-        cl,
-        block_tables,
+        blocks,
+        block_table,
+        starts,
+        ends,
         out_logits,
-        q_fp8.stride(0),
-        q_fp8.stride(1),
-        q_fp8.stride(2),
+        q.stride(0),
+        q.stride(1),
         weights.stride(0),
-        kv_val.stride(0),
-        kv_scale.stride(0),
-        (block_size * head_size) // 4,
-        block_tables.stride(0),
+        cache.stride(0),
+        cache.stride(1),
+        scale.stride(0),
+        scale.stride(1),
+        blocks.stride(0),
+        block_table.stride(0),
         out_logits.stride(0),
-        max_blocks,
-        max_model_len,
+        width,
+        out_cols,
         NUM_HEADS=num_heads,
+        HEADS=max(16, triton.next_power_of_2(num_heads)),
         HEAD_SIZE=head_size,
-        BLOCK_SIZE=block_size,
+        BLOCK_SIZE=page_size,
+        CAND_BLOCK=block_size,
         BLOCK_KV=BLOCK_KV,
         N_SPLITS=N_SPLITS,
-        NEXT_N=next_n,
-        CTX_PER_ROW=ctx_per_row,
+        FP8_MMA=fp8_mma and q.dtype == torch.float8_e4m3fn,
         num_warps=4,
         num_stages=2,
     )
-    return out_logits
-
+    return out_logits[:, :width]
