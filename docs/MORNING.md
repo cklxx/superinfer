@@ -1,13 +1,13 @@
-# MORNING — MPK V4.1 at `main` f806608, 2026-10-26 05:04 CST. Run every command at the repo root with `.venv`.
-G1 coverage: `.venv/bin/python -m superinfer.mpk.adapters.mirage.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json` -> `ops 901, wired 901, unwired {}, plan_gaps {}, refused null` (lead3 `9fda3a4`, glue6-fe). `resolve` accepts the full plan; registering it does not (see the blocker line). PASS is not "runs".
-G2 launch path: `grep -c NotImplementedError superinfer/mpk/builders/bind.py` -> `0`.
-G3 wall: `grep -rn mirage superinfer/ --include=*.py | grep -vc adapters/mirage/` -> `0` outside the adapter.
-G4 two real adapters: `grep -rni fake superinfer/ --include=*.py | wc -l` -> `0`; `.venv/bin/python -m pytest -q -m portable` -> `36 passed, 112 deselected`.
-G5 build env: `bash scripts/build-mirage-vendor.sh --check-env; echo $?` -> `1`, two REFUSED lines (CUDA 13.4 `dim3`, gcc 16.2.1 `target_compile_features`). On the node image it must print `ENV OK` and exit 0.
-G6 CPU path: `bash scripts/run-v41-mpk.sh --dry-run` -> exit `0`, `lab/runs/mpk-*/run.jsonl` 2895 lines, `runtime: cpu`; two `/generate` calls returned 200 with `[20708,10967,19732,...]` for ids {7,8,9} and `[21907,18849,30330,...]` for {7,8,9,10}.
-G6b suite: `bash scripts/gate.sh` -> exit `0` three runs in a row, `101 passed, 47 skipped`, 6 smoke PASS lines each.
-G7 device smoke: BLOCKED, needs a card. On the node: `bash scripts/run-v41-mpk.sh --smoke` -> `SMOKE runtime mirage` + `SMOKE PASS` + `SMOKE launches 2`.
-G8 measured run: BLOCKED, needs 8 cards.
-Node first step: `bash scripts/node-preflight.sh $M` -> `NODE-PREFLIGHT: PASS`, 6 OK lines; watch `native import`.
-8xH200 code blockers, in the order a full run hits them: (1) registering the full plan stops at layer 0's `q_b_proj`, "no linear task count divides 32768 output columns" (`superinfer/mpk/adapters/mirage/wire.py:237`; `index_weights_proj`'s 32 columns too), then the front-end cos/sin tables nothing fills (`wire.py:531`), then the split counts zero rows of an unfilled window/top-k as valid (docs/glue6-fe-summary.md items 1-4); (2) the FP8/FP4 checkpoint against BF16-only tasks, `superinfer/mpk/builders/weights.py:283`; (3) one device only, `superinfer/server/launch.py:161`; (4) a 1103.05 GB BF16 plan against 0.85 × 141 GB, `superinfer/mpk/adapters/mirage/bind.py:47`; (5) hyper-connections, Engram and candidate blocks are not emitted, `superinfer/mpk/builders/deepseek_v4_1.py:262-280`.
-Buy one H200 for the smoke, not eight. 8xH200 stays NO-GO until all five are gone. The 5 front-end kernels (glue6-fe) pass 52 tests on an SM89 card and compile for sm_90a; none has run on an H200.
+# MORNING — 2026-10-26, main 5cd0008 (lead3 merged inside the 05:00-06:30 window)
+
+G1 coverage: 901 ops, `plan_gaps 0`, `UNWIRED_GLUE {}`, `resolve` returns 901 steps — `PYTHONPATH=. .venv/bin/python -m pytest -q tests/mpk/test_wire.py -k "full_plan_resolves or left_unwireable"`
+G2 launch path: `0` NotImplementedError in bind.py — `grep -c NotImplementedError superinfer/mpk/builders/bind.py`
+G3 wall: `0` mirage hits outside adapters/mirage/, `84` inside — `grep -rn mirage superinfer/ --include=*.py | grep -vc adapters/mirage`
+G4 two adapters: `fake 0`, portable `36 passed, 146 deselected` in 17.3 s — `grep -rni fake superinfer/ --include=*.py | wc -l` then `.venv/bin/python -m pytest -q -m portable`
+G5 build env: `exit 1`, 3 REFUSED lines (CUDA 13.4 dim3, gcc 16.2.1 target_compile_features, ENV REFUSED summary) — `bash scripts/build-mirage-vendor.sh --check-env`
+G6 CPU path: `2 passed` serve path, ids equal `Greedy` and differ by prompt; `--dry-run` exit 0, `run.jsonl` 2895 lines — `.venv/bin/python -m pytest -q tests/mpk/test_serve_path.py` then `bash scripts/run-v41-mpk.sh --dry-run`
+G7 device smoke: not measured, BLOCKED needs device — `bash scripts/run-v41-mpk.sh --smoke` on 1xH200
+G8 measured run: not measured, BLOCKED needs device — `bash scripts/run-v41-mpk.sh` on 8xH200
+Suite: `bash scripts/gate.sh` exit 0 three times at 5cd0008, `109 passed, 73 skipped, 6 smoke PASS`.
+Pushed: `da75d15..5cd0008` to origin (cklxx) and amd (metalopscloud). No branch is ahead of main.
+Next: T6 needs one card. Rent 1xH200, run the smoke, then decide 8 cards on the numbers.
