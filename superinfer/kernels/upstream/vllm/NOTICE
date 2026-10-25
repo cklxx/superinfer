@@ -1,0 +1,18 @@
+Superinfer kernels copied from vLLM
+
+Origin: https://github.com/vllm-project/vllm
+Upstream commit: 6f51433838b858a9cd0478b2ffee4d2c610a1712
+License: Apache License, Version 2.0 (Apache-2.0); see LICENSE in this directory.
+Copyright contributors to the vLLM project. The SPDX headers of the copied files are kept.
+
+Copied files keep their upstream path relative to this directory:
+  vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py
+
+Modifications (also listed in the file's docstring):
+  - the vLLM JIT-warmup class (VllmTritonJitKernel), torch custom-op registration and
+    current_platform query are removed; the Triton kernel is a module-level function and the
+    Python wrapper launches it directly, with PDL off;
+  - new constexpr ROUND_BF16: round the rotated value to bf16 before quantizing it;
+  - the wrapper takes eps and optional preallocated output / scale views;
+  - vllm.utils.deep_gemm.get_tma_aligned_size is inlined as _tma_aligned_size.
+The __init__.py files are empty package markers added by superinfer.
