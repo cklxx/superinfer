@@ -71,3 +71,15 @@ CUDA_VISIBLE_DEVICES=0 $PY -m superinfer.mpk.builders.wire --smoke $OUT/syn4 --t
 
 Expected: one `SMOKE full plan refused: ... 6 plan op kinds have no SM90 task (...)` line, then `SMOKE PASS` with
 `launches 2`. The pass/abort table is in docs/mpk-v41-run.md "First smoke". No GPU time has been measured.
+
+## Follow-up round (GOAL T1, T2, T6 line; requested by the lead session)
+
+- T2: `grep -c NotImplementedError superinfer/mpk/builders/bind.py` → 0. `BoundRuntime` is an ABC with an abstract
+  `_logits`. The unwired-kinds refusal is `wire.WiringError` (a RuntimeError) with the same one line, and it still
+  refuses: there is no fallback.
+- T1: every unwired kind has a `CR-WIRE-<kind>` entry in docs/CHANGE-REQUESTS.md naming the four runtime edits and
+  the closest copied layer. The coverage stays 605/841. No copied layer implements the six on SM90, so 841/841
+  needs those CRs.
+- The smoke prints `SMOKE runtime <runtime>`, and `SMOKE PASS` requires `mirage` (the GOAL T6 pass rule).
+- Tests: 82 passed, 21 skipped on mpk-wire. Merged onto lead3 e0801ad in a scratch worktree: 83 passed, 21 skipped,
+  and the merge was clean. The branch was not merged; the lead merges.
