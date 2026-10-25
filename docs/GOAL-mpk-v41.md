@@ -28,10 +28,17 @@ Proof: `python -c "..."` printing `covered/841` (paste it).
 **T2 — the device launch path is real.** `MirageRuntime.run_decode` calls `wire_plan` and launches; no `NotImplementedError`
 anywhere in `bind.py`. Proof: `grep -c NotImplementedError superinfer/mpk/builders/bind.py` → `0`.
 
-**T3 — the runtime can be built on a CUDA 12 machine.** `scripts/build-mirage-native.sh` produces four artefacts
-(`libabstract_subexpr.so`, `libformal_verifier.so`, `_native/core`, headers) and copies them into
-`superinfer/mpk/runtime/_native/`. Proof: script output listing four files with sizes, then
-`bind._mirage_unavailable(RUNTIME_ROOT)` → `None`.
+**T3 — Mirage is a pinned dependency, not a copy we keep alive.** The runtime we import comes from upstream
+`mirage-project` installed with its own installer (`pip install -e . -v`), not from a hand-maintained subtree with
+hand-built artefacts. The repo records the pin (repo, commit), and `superinfer/mpk/runtime` shrinks to a thin adapter.
+
+The build environment is the one upstream supports: CUDA 12.x and a compiler CMake recognises (gcc 12–14). Measured
+failures that prove this matters: this box has CUDA 13.4, where Mirage's `vector_types.h` collides with the toolkit's
+`dim3`; and gcc 16.2.1, where CMake aborts with `target_compile_features no known features for CXX compiler GNU 16.2.1`.
+Neither is a code defect; both are environment mismatches, and the fix is a pinned toolchain, not more flags.
+
+Proof: inside the pinned environment, `python -c "import mirage.mpk.persistent_kernel"` prints a path under
+site-packages, and `bind._mirage_unavailable(RUNTIME_ROOT)` is `None`.
 
 **T4 — S0.0 bootstrap is complete.** flashinfer, `z3-solver`, the four native artefacts, checkpoint check, in that order,
 each with its exact command. Proof: `bash scripts/node-preflight.sh $M` on the node → `NODE-PREFLIGHT: PASS`.

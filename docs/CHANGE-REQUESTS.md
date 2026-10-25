@@ -241,3 +241,15 @@ The branches were deleted to keep one branch alive; the guard they carried is no
     `superinfer/mpk/builders/v41_attention.py:180` `_index_logits`.
   - CR-WIRE-index_topk (38 ops): task `v41_sm90_index_topk_merge`. No copied layer is close. The reference is
     `superinfer/mpk/builders/v41_attention.py:232` `index_topk`.
+
+## CR-MPKRT-1: the MPK runtime becomes a pinned upstream dependency (2026-10-26)
+
+`superinfer/mpk/runtime/` currently holds a copy of Mirage's Python tree, and we were building its native pieces by hand
+(`cargo` for two crates, `cython_setup.py` for `_native/core`, plus header paths for cutlass and nlohmann). Two environment
+mismatches proved this is the wrong shape: CUDA 13.4 collides with Mirage's `vector_types.h` (`dim3` redefined) and gcc
+16.2.1 aborts CMake with `target_compile_features no known features for CXX compiler`.
+
+Proposal: depend on upstream `mirage-project` at a pinned commit, installed with its documented `pip install -e . -v` inside
+the toolchain its `docker/Dockerfile` pins (CUDA 12.x, gcc 12–14). `superinfer/mpk/runtime` becomes an adapter that imports
+the installed package and asserts the pin; the copied tree and the hand-built `.so` files are deleted. The node image must
+match that toolchain, and `S0.0` must verify `import mirage.mpk.persistent_kernel` before any GPU step.
