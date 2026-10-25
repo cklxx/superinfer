@@ -5,9 +5,11 @@
     lab/optimise.py ledger-check --kind smoke|full [--after-fix COMMIT]   # refuses a device run a stop rule forbids
     lab/optimise.py ledger-add --kind K --stamp S ...                      # one row per run (scripts/run-v41-mpk.sh)
 
-`top` reads the run log's `kernel` records (docs/log-schema.md). A run on the fake runtime or on cpu, or whose
-`total_us` are null, prints `pending device` and ranks nothing. Candidates come from the first table of
-docs/kernel-matrix-v41.md, matched on the role name exactly; otherwise `no candidate`.
+`top` reads the run log's `kernel` records (docs/log-schema.md) and groups them by matrix role: the record's plan
+`op` mapped through `OP_ROLES` (docs/mpk-v41-run.md §10 I-7; an op missing from it is an error naming it, exit 3),
+or the op itself for ops with `no matrix role`. A run on the fake runtime or on cpu, or whose `total_us` are null,
+prints `pending device` and ranks nothing. Candidates come from the first table of docs/kernel-matrix-v41.md;
+a matrix role absent there is `no candidate`.
 
 `judge` sets two run logs of the same engine side by side with lab/compare.py's loaders and refusals (model, load,
 dirty tree). KEEP only if p95 inter-token latency improves and the first 32 token ids are identical in every
@@ -22,7 +24,7 @@ refuses (exit 3), naming the rule, when:
 `--after-fix COMMIT` lifts a rule when COMMIT is HEAD or an ancestor of it and is not already in the history of the
 row that triggered the rule: a fix landed since.
 
-Exit codes: top 0; judge 0 KEEP, 1 REVERT, 2 pending device, 3 refused; ledger-check 0 allowed, 3 refused.
+Exit codes: top 0 (3 on an unknown op); judge 0 KEEP, 1 REVERT, 2 pending device, 3 refused; ledger-check 0 allowed, 3 refused.
 """
 
 from __future__ import annotations
@@ -49,6 +51,22 @@ ROOT = Path(__file__).resolve().parents[1]
 MATRIX = ROOT / "docs" / "kernel-matrix-v41.md"
 LEDGER = ROOT / "lab" / "runs" / "ledger.jsonl"
 TOP = 3
+# docs/mpk-v41-run.md §10 I-7: a kernel record's plan `op` -> its docs/kernel-matrix-v41.md role (None: no matrix
+# role). The record's own `role` is the plan stage (attn/embed/head/moe) and is not used. An op missing here is an
+# error naming it.
+OP_ROLES: dict[str, str | None] = {
+    "attend_split": "attention", "attend_merge": "attention",
+    "index_logits": "decode_index",  # the MPK plan is decode-only
+    "index_topk": "index_topk",
+    "attn_inverse_rope": "rope_cast",
+    "router_gate": "gate", "router_topk": "gate",
+    **dict.fromkeys(("experts_w13", "experts_act", "experts_w2", "moe_combine", "shared_w13", "shared_act", "shared_w2"),
+                    "moe"),
+    "wv_group": "absorb_einsum",
+    **dict.fromkeys(("q_a_kv_proj", "q_b_proj", "o_proj", "lm_head", "attn_norm", "q_a_norm", "ffn_norm", "final_norm",
+                     "embedding", "argmax_partial", "argmax_reduce"), None),
+}
+NO_MATRIX_ROLE = "no matrix role"
 EXIT_KEEP, EXIT_REVERT, EXIT_PENDING, EXIT_REFUSED = 0, 1, 2, 3
 
 
@@ -80,7 +98,15 @@ def top(path: Path, matrix: Path = MATRIX) -> str:
     head = f"{path}: engine {run['run']['engine']}, runtime {run['run']['runtime']}, {len(run['kernels'])} kernel records"
     by_role: dict[str, dict[str, Any]] = {}
     for k in run["kernels"]:
-        row = by_role.setdefault(k["role"] or "-", {"total_us": 0.0, "launches": 0, "kernels": set(), "timed": True})
+        if k["op"] is None:  # a DeepInfer probe row: its role is already a matrix role
+            key, matrix_role = k["role"] or "-", k["role"]
+        elif k["op"] not in OP_ROLES:
+            raise RunError(f"kernel record op {k['op']!r} is not in lab/optimise.py OP_ROLES (docs/mpk-v41-run.md §10 I-7)")
+        else:
+            matrix_role = OP_ROLES[k["op"]]
+            key = matrix_role or k["op"]
+        row = by_role.setdefault(key, {"total_us": 0.0, "launches": 0, "kernels": set(), "timed": True,
+                                       "matrix_role": matrix_role})
         row["kernels"].add(k["kernel"] or "no SM90 task")
         row["launches"] += k["launches"] or 0
         if k["total_us"] is None:
@@ -95,10 +121,11 @@ def top(path: Path, matrix: Path = MATRIX) -> str:
         return f"{head}\n{L.PENDING} ({why}): no ranking. Roles recorded: {roles}"
     known = candidates(matrix)
     ranked = sorted(by_role.items(), key=lambda item: item[1]["total_us"], reverse=True)[:TOP]
-    lines = [head, "", "| rank | role | total_us | launches | kernels | candidate (docs/kernel-matrix-v41.md) |",
+    lines = [head, "", "| rank | role (op if none) | total_us | launches | kernels | candidate (docs/kernel-matrix-v41.md) |",
              "|---:|---|---:|---:|---|---|"]
     lines += [f"| {i} | {role} | {r['total_us']:.4g} | {r['launches']} | {', '.join(sorted(r['kernels']))} | "
-              f"{known.get(role, 'no candidate')} |" for i, (role, r) in enumerate(ranked, 1)]
+              f"{NO_MATRIX_ROLE if r['matrix_role'] is None else known.get(r['matrix_role'], 'no candidate')} |"
+              for i, (role, r) in enumerate(ranked, 1)]
     return "\n".join(lines)
 
 
