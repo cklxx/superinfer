@@ -1,0 +1,26 @@
+Superinfer upstream kernel attribution (superinfer/kernels/upstream/)
+
+Each subdirectory holds code copied from one public repository at a pinned commit. The path below the
+subdirectory name is the file's path in that repository, so a copy can be diffed against its pin.
+Only the named functions were copied; the rest of each upstream file is not included.
+Every copied file starts with "Copied from <repo>@<commit> (<licence>) and adapted; see NOTICE".
+The copies are modified in place (imports, cache layout, call contract); the first commit that adds
+a file holds the verbatim excerpt, so `git log --follow` shows the adaptation as a diff.
+
+vllm_paged_mqa_logits/
+  Origin: https://github.com/vllm-project/vllm
+  Commit: 6f51433838b858a9cd0478b2ffee4d2c610a1712
+  License: Apache License, Version 2.0 (Apache-2.0); see LICENSE at the repository root.
+  Copyright: Copyright contributors to the vLLM project
+  Copied: vllm/v1/attention/ops/rocm_aiter_mla_sparse.py
+          lines 3-33 (imports) and 542-692 (_fp8_paged_mqa_logits_decode_kernel,
+          rocm_fp8_paged_mqa_logits_triton)
+
+sglang_index_logits/
+  Origin: https://github.com/sgl-project/sglang
+  Commit: c00e7e12b64b587da336c4350b1d2484c7dffcd6
+  License: Apache License, Version 2.0 (Apache-2.0); see LICENSE at the repository root.
+  Copyright: Copyright the SGLang project authors
+  Copied: python/sglang/kernels/ops/attention/dsv4/fp4_indexer.py
+          lines 1-20 (imports, slot layout) and 357-659 (_fp4_index_logits_tile,
+          _fp4_index_logits_paged_kernel, fp4_index_logits_paged and their helpers)
