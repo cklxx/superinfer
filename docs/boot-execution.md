@@ -41,6 +41,7 @@ named branch. `$PY` is the repo venv's python. The venv has no pip module, so in
 | 4 | the four native artefacts | `git clone -b mpk https://github.com/mirage-project/mirage ~/projects/mirage-mpk` (it must contain `63af900`); if `nvcc --version` is not 12.x: `bash scripts/build-mirage-native.sh --fetch-cuda12 ~/.cache/superinfer/cuda-12.8` (58 s, 3.1 GB, sha256-checked); then `CUDA_HOME=<cuda 12.x> bash scripts/build-mirage-native.sh` (1:22 wall locally with the Rust libs cached; plus about 2 min of cargo on a fresh tree) | it prints the 4 artefacts in bytes: `libabstract_subexpr.so` 3124592, `libformal_verifier.so` 3394024, `deps/` 181439465 (2229 headers: cutlass f3fde58, json 8c391e0, z3 f9176fb), `core.cpython-312-x86_64-linux-gnu.so` 10716512 (CUDA 12.8); a second run says `unchanged` 4 times; `$PY -c "import superinfer.mpk.runtime._native.core, superinfer.mpk.runtime.persistent_kernel"` exits 0 | without them `_mirage_unavailable` returns a reason and `device=auto` serves the fake runtime. CUDA 13 fails on `dim3`; CUDA 12.8 nvcc needs gcc ≤ 14, and on glibc ≥ 2.41 it needs the 6-declaration `noexcept` patch that `--fetch-cuda12` applies |
 | 5 | native import | `$PY -c "from pathlib import Path; from superinfer.mpk.builders.bind import _mirage_unavailable as u; from superinfer.mpk.runtime import RUNTIME_ROOT as r; print(u(Path(r)))"` | prints `None` on the node | a non-None reason is the abort line of A |
 | 6 | checkpoint, R2 only and only after B passed | `$PY -c "from superinfer.mpk.builders.weights import open_checkpoint as o; i=o('$M'); print(len(i.shards), i.total_bytes)"` | prints `48 510286023000` | MPKWEIGHT's index of DeepSeek-V4.1-Flash-1017 @ `1bae0e10` (`docs/checkpoint-v41.md`) |
+| 8 | host compiler for nvcc 12.x | `export NVCC_CCBIN=g++-14` if `g++ --version` is newer than 14 | `$NVCC_CCBIN --version` reports ≤ 14 | nvcc 12.8 aborts with `host_config.h:143:2: error: #error -- unsupported GNU version! gcc versions later than 14 are not supported!` (measured on gcc 15) |
 | 7 | clean tree | `git status --porcelain \| wc -l` | prints `0` | `lab/run.py` exits 3 on a dirty tree; compare refuses a dirty row |
 
 Abort rule: any check that does not print its expected value within the 20-minute cap. Release the node; do not
@@ -64,6 +65,20 @@ git status --porcelain | tee $OUT/dirty.txt          # must be empty
 - Abort rule: any other GPU or compute capability; `mirage.txt` not `mirage OK` after 20 min; a dirty tree. Release
   the node, because without the native core `device=auto` falls back to the fake runtime and nothing measured is MPK.
 - Proof: `cat $OUT/gpus.csv $OUT/mirage.txt; wc -l < $OUT/dirty.txt`.
+
+## B0 — before renting R1: the smoke's kernel, compiled offline (no GPU, 23 s, proven 2026-10-26)
+
+```bash
+$PY -m superinfer.mpk.builders.weights --synthetic /tmp/syn4 --layers 4 --experts 8 --seed 0
+NVCC_CCBIN=g++-14 CUDA_HOME=<cuda 12.8> PATH=$CUDA_HOME/bin:$PATH $PY -m superinfer.mpk.builders.wire --compile-only /tmp/syn4 --target-cc 90 --num-sms 132 --tokens 8
+```
+
+- Pass rule: `COMPILE-ONLY PASS`, `test_rank0.cu: 411 lines`, and a `.so` of 821296 bytes. Measured on lead3 `f03d6ae`.
+  The generated code instantiates all 5 head-plan task impls, including `argmax_partial_sm100_kernel<bfloat16, 1,
+  1010, 128, 129280>` at cc 90 (`test_rank0.cu:199`).
+- Abort rule: any nvcc error. Fix it before paying for R1.
+- What it proves: codegen plus nvcc for sm_90a. It is not a launch: `torch.cuda.get_device_properties` is stubbed
+  inside that one function, and nothing in the runtime is edited.
 
 ## B — smoke on ONE H200, 4-layer synthetic checkpoint, 8 tokens (cap 5 min, GOAL T6; R1; lead3)
 
