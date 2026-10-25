@@ -12,7 +12,7 @@ overnight, everything below must be proven by a command whose output is pasted i
 |---|---|
 | plan ops / distinct kernels | 841 / 11 |
 | ops wired into PersistentKernel | 605 of 841 |
-| glue kernels with no mapping | 6 |
+| glue kernels with no mapping | 6 (276 ops; each has a written reason in `wire.UNWIRED_GLUE`) |
 | `bind.py` `NotImplementedError` sites | 2 |
 | tests | 82 passed, 21 skipped |
 | fake-runtime end to end | 200, 8 tokens, `finish=length` |
@@ -24,7 +24,7 @@ overnight, everything below must be proven by a command whose output is pasted i
 **T1 — finish the wiring.** Map the remaining 236 ops. For each of the six glue kernels either map it to an existing
 runtime layer function or write one line in `docs/CHANGE-REQUESTS.md` saying it is unreachable and why.
 Acceptance: `wire.py` table covers 841/841, or the unmapped count is zero modulo documented exceptions.
-Owner: MPKWIRE follow-up.
+Owner: **GLUE6** (worktree `superinfer-wt/GLUE6`, branch `glue6`). One owner, no second worker on T1.
 
 **T2 — delete the two `NotImplementedError` in `superinfer/mpk/builders/bind.py`.** `MirageRuntime.run_decode` must call
 `wire_plan` and launch. Fake path untouched. Acceptance: `grep -c NotImplementedError` = 0, suite green.
