@@ -422,3 +422,21 @@ Merge order is MPKWEIGHT, then MPKBIND, then MPKLOGCMP. A merge must not lower t
 `.venv/bin/python -m pytest -q tests`, delete an assertion without a replacement that checks the new contract,
 or add a skip. The `unbound GraphPlan` case in `tests/mpk/test_missing_checkpoint.py` may go only together with
 the MPKBIND test that the engine starts on `FakeRuntime`.
+
+### I-7 Kernel-record role names (lead decision, 2026-10-26)
+
+`kernel` records keep `role` = the plan stage (`attn`/`embed`/`head`/`moe`), as emitted today. `lab/optimise.py` maps
+the record's `op` (not its `role`) to a `docs/kernel-matrix-v41.md` role through one explicit table:
+
+| plan op | matrix role |
+|---|---|
+| `attend_split`, `attend_merge` | `attention` |
+| `index_logits` | `decode_index` (the MPK plan is decode-only) |
+| `index_topk` | `index_topk` |
+| `attn_inverse_rope` | `rope_cast` |
+| `router_gate`, `router_topk` | `gate` |
+| `experts_w13`, `experts_act`, `experts_w2`, `moe_combine`, `shared_w13`, `shared_act`, `shared_w2` | `moe` |
+| `wv_group` | `absorb_einsum` |
+| `q_a_kv_proj`, `q_b_proj`, `o_proj`, `lm_head`, `attn_norm`, `q_a_norm`, `ffn_norm`, `final_norm`, `embedding`, `argmax_partial`, `argmax_reduce` | none: `top` prints `no matrix role` |
+
+A plan op missing from the table is an error naming it, not a silent `no candidate`.
