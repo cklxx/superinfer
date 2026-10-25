@@ -1,0 +1,12 @@
+1. (repo root, `.venv`; measured 2026-10-26 03:09) `git log -1 --format=%h lead3` → `d03ce78` or a later lead3 commit.
+2. `.venv/bin/python -m pytest -q tests | tail -1` → `99 passed, 47 skipped`, 0 failed.
+3. `.venv/bin/python -m superinfer.mpk.adapters.mirage.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json` → `"wired": 841` and `plan_gaps {"attend_split": 40, "index_logits": 38}`. That is 763/841 ops gap-free; the plan does not model the KV/indexer front end, so `resolve` refuses at `attend_split#5`.
+4. `grep -c NotImplementedError superinfer/mpk/builders/bind.py` → `0`.
+5. `.venv/bin/python -m pytest -q tests/mpk/test_port.py | tail -1` → `5 passed`: grep wall, conformance, forced refusal, exit without the mirage adapter, and I-8 selection.
+6. `bash scripts/build-mirage-vendor.sh --check-env; echo $?` → here: 2 `REFUSED` lines (CUDA 13.4 `dim3`; gcc 16.2.1 CMake), exit `1`. On the node image it must print `ENV OK: cuda 12.x, gcc 12-14`, exit 0.
+7. `bash scripts/run-v41-mpk.sh --dry-run; echo $?` → 5 `STEP ... PASS` lines, exit `0`; the new `lab/runs/mpk-*/run.jsonl` holds about 2893 lines, runtime `cpu`.
+8. CPU path: `weights --synthetic /tmp/t --layers 4 --tiny`, then `superinfer.server --engine mpk --model /tmp/t`, then `/generate {"input_ids":[7,8,9],"sampling":{"max_new_tokens":6}}` → HTTP 200 `output_ids [6307,120,28541,23673,7144,20489]`, identical on a repeat; `scripts/blackbox.py` gives `14 passed, 0 failed`.
+9. `ssh ckl 'tail -1 ~/c12-result.txt'` → `RESULT: FAIL cython`, **not** `MIRAGE-OK`: the 4070 box (CUDA 13.4, gcc 16) is an environment mismatch, so no device launch has been proven before the rental.
+10. On the node, first: `bash scripts/node-preflight.sh $M` → `NODE-PREFLIGHT: PASS`, 6 OK lines. The line to watch is `native import`.
+11. Most likely to fail on the node: **T6, the first PersistentKernel launch ever.** The decided vendored build is not implemented (`build-mirage-vendor.sh` without `--check-env` exits 2), so the core must come from `scripts/build-mirage-native.sh` (patch 0001 included) inside a CUDA 12.x / gcc ≤ 14 image.
+12. Rent only the smoke: `bash scripts/run-v41-mpk.sh --smoke` on 1×H200, cap 5 min, pass = `SMOKE runtime mirage` + `SMOKE PASS` + `SMOKE launches 2`. 8×H200 stays NO-GO: `resolve` refuses (78 ops), plus `weights.py:269` (FP8/FP4 vs BF16), `launch.py:161` (one device), `bind.py:169` (1102.93 GB) and `deepseek_v4_1.py:245-261` (unmodelled V4.1 features).
