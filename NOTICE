@@ -152,3 +152,10 @@ Copied files (upstream path -> path relative to superinfer/mpk/runtime/):
   python/mirage/utils.py -> _native/utils.py
   python/mirage/version.py -> _native/version.py
   python/mirage/visualizer.py -> _native/visualizer.py
+
+Superinfer kernels/upstream attribution
+
+Kernels under superinfer/kernels/upstream/<repo>/ are copied from public repositories and
+adapted; each keeps its repository's relative layout and opens with a "Copied from" header.
+  superinfer/kernels/upstream/vllm/ -- vllm-project/vllm@6f51433838b858a9cd0478b2ffee4d2c610a1712
+    (Apache-2.0); pin, copied line ranges and adaptations in superinfer/kernels/upstream/vllm/NOTICE.
