@@ -38,8 +38,10 @@ All three commands from the brief passed:
 
 - CLI: exit 0; 40 MoE layers, 480 operations (440 tasks and 40 views),
   1,090,152,099,840 weight bytes and 7,835,680 activation bytes.
-- Plan suite: 129 passed; covers configuration changes, dense/shared variants,
-  DAG dependencies, byte accounting and vendored registration bindings.
+- Plan suite: 133 passed; covers configuration changes, dense/shared variants,
+  DAG dependencies, byte accounting, vendored registration bindings and CLI
+  configuration errors. Invalid top-level or text configurations are rejected
+  before dtype inference, with an argparse error instead of an AttributeError.
 - Numerical suite: 139 passed; independent random-weight routing/top-k and
   combine references, with combine absolute tolerance `1e-6`. Host-compiled
   helper checks cover scoring, top-k, permutation and clamped SwiGLU.

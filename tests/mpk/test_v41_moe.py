@@ -557,3 +557,18 @@ def test_rejects_invalid_or_unsupported_model_contracts(small_config: dict[str, 
 def test_rejects_non_mapping_configs(config: object) -> None:
     with pytest.raises(ValueError, match="mapping"):
         build_moe_block(config, tokens=1, dtype="bf16")
+
+
+@pytest.mark.parametrize("config", [None, [], {"text_config": []}, {"dtype": "bfloat16", "text_config": None}])
+def test_cli_reports_invalid_config_before_inferring_dtype(
+    config: object, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr("sys.argv", ["v41_moe", "--config", str(path), "--tokens", "1", "--print-plan"])
+    with pytest.raises(SystemExit) as error:
+        v41_moe.main()
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "error:" in captured.err and "mapping" in captured.err

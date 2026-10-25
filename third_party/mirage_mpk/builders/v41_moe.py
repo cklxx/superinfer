@@ -641,8 +641,9 @@ def main() -> None:
     args = parser.parse_args()
     try:
         cfg = json.loads(args.config.read_text())
+        conf = _config(cfg)
         dtype = args.dtype or cfg.get("dtype", cfg.get("text_config", {}).get("dtype", "bfloat16"))
-        plan = build_moe_block(cfg, tokens=args.tokens, dtype=dtype)
+        plan = build_moe_block(conf, tokens=args.tokens, dtype=dtype)
     except (OSError, ValueError, TypeError) as exc:
         parser.error(str(exc))
     if args.print_plan:
