@@ -2364,6 +2364,87 @@ class PersistentKernel:
         self.kn_graph.register_task(
             tb_graph, "moe_mul_sum_add_sm100", [enable_residual])
 
+    # -- DeepSeek-V4.1 glue (superinfer): SIMT tasks in tasks/hopper/v41_*.cuh, native registration in
+    # scripts/mirage-native-patches/0001-v41-sm90-glue-tasks.patch. Hopper builds only: tasks/hopper/task_header.cuh
+    # is the one that includes them.
+
+    def _v41_task(self, name: str, tensors: list, maps: list, grid_dim: tuple, block_dim: tuple, params: list):
+        assert self.target_cc == 90, f"{name}: the V4.1 glue tasks are in the SM90 task header only"
+        tb_graph = TBGraph(CyTBGraph(grid_dim, block_dim, 1, 64))
+        for tensor, input_map in zip(tensors, maps, strict=True):
+            tb_graph.new_input(tensor, input_map, -1, True)
+        self.kn_graph.customized(tensors, tb_graph)
+        self.kn_graph.register_task(tb_graph, name, params)
+
+    def v41_router_topk_layer(self, input: DTensor, bias: DTensor, output: tuple[DTensor, DTensor, DTensor],
+                              grid_dim: tuple, block_dim: tuple, routed_scaling_factor: float):
+        """sqrt(softplus) scores, noaux_tc top-k (v41_router_topk_hopper.cuh). input bf16 (rows, experts or more),
+        bias fp32 (experts,); output fp32 weights (rows, k), int32 routing (experts, rows), int32 mask (experts + 1,).
+        """
+        import struct
+
+        weights, routing, mask = output
+        assert input.num_dims == 2 and bias.num_dims == 1 and weights.num_dims == 2
+        assert routing.num_dims == 2 and mask.num_dims == 1 and grid_dim == (1, 1, 1)
+        scale = struct.unpack("i", struct.pack("f", routed_scaling_factor))[0]
+        self._v41_task("v41_router_topk_sm90", [input, bias, weights, routing, mask], [(-1, -1, -1)] * 5,
+                       grid_dim, block_dim, [scale])
+
+    def v41_inverse_rope_layer(self, input: DTensor, cos: DTensor, sin: DTensor, output: DTensor, grid_dim: tuple,
+                               block_dim: tuple, head_dim: int, rotary_dim: int, interleaved: bool = True,
+                               kv_group: int = 0):
+        """Conjugate RoPE on the last rotary_dim lanes of each head (v41_inverse_rope_hopper.cuh). input/output bf16
+        (rows, heads * head_dim); cos/sin (max_position, rotary_dim // 2); grid.x splits the heads."""
+        assert input.num_dims == 2 and output.num_dims == 2 and cos.num_dims == 2 and sin.num_dims == 2
+        assert (input.dim(1) // head_dim) % grid_dim[0] == 0
+        self._v41_task("v41_inverse_rope_sm90", [input, cos, sin, output],
+                       [(1, -1, -1), (-1, -1, -1), (-1, -1, -1), (1, -1, -1)], grid_dim, block_dim,
+                       [head_dim, rotary_dim, self.page_size, int(interleaved), kv_group])
+
+    def v41_sparse_mla_split_layer(self, input: DTensor, rows: DTensor, output: tuple[DTensor, DTensor],
+                                   grid_dim: tuple, block_dim: tuple, softmax_scale: float):
+        """One task per tile of gathered rows (v41_sparse_mla_hopper.cuh). input bf16 q (1, heads, head_dim), rows
+        bf16 (1, width, head_dim); output fp32 partial (1, splits, heads, head_dim), fp32 lse (1, splits, heads)."""
+        import struct
+
+        partial, lse = output
+        assert input.num_dims == 3 and rows.num_dims == 3 and partial.num_dims == 4 and lse.num_dims == 3
+        assert grid_dim[0] == partial.dim(1) and rows.dim(1) % grid_dim[0] == 0
+        scale = struct.unpack("i", struct.pack("f", softmax_scale))[0]
+        self._v41_task("v41_sparse_mla_split_sm90", [input, rows, partial, lse],
+                       [(-1, -1, -1), (1, -1, -1), (1, -1, -1), (1, -1, -1)], grid_dim, block_dim, [scale])
+
+    def v41_sparse_mla_merge_layer(self, input: tuple[DTensor, DTensor], sink: Optional[DTensor], output: DTensor,
+                                   grid_dim: tuple, block_dim: tuple):
+        """LSE merge of the split partials, with the per-head sink if given (v41_sparse_mla_hopper.cuh). output bf16
+        (1, heads * head_dim); grid.x splits the heads."""
+        partial, lse = input
+        assert partial.num_dims == 4 and lse.num_dims == 3 and output.num_dims == 2
+        assert partial.dim(2) % grid_dim[0] == 0
+        tensors, maps = [partial, lse], [(2, -1, -1), (2, -1, -1)]
+        if sink is not None:
+            tensors, maps = tensors + [sink], maps + [(0, -1, -1)]
+        self._v41_task("v41_sparse_mla_merge_sm90", tensors + [output], maps + [(1, -1, -1)], grid_dim, block_dim,
+                       [int(sink is not None)])
+
+    def v41_index_logits_layer(self, input: DTensor, weights: DTensor, k: DTensor, k_scale: DTensor, output: DTensor,
+                               grid_dim: tuple, block_dim: tuple):
+        """sum_h relu(q_h . k_t) w_h per index-K token, one task per page (v41_index_hopper.cuh). input uint8 E4M3
+        (1, heads, dim), weights fp32 (1, heads), k uint8 E4M3 (pages, page_size, dim), k_scale fp32
+        (pages, page_size); output bf16 (1, pages * page_size)."""
+        assert input.num_dims == 3 and weights.num_dims == 2 and k.num_dims == 3 and k_scale.num_dims == 2
+        assert grid_dim[0] == k.dim(0) and output.dim(1) == k.dim(0) * k.dim(1)
+        self._v41_task("v41_index_logits_sm90", [input, weights, k, k_scale, output],
+                       [(-1, -1, -1), (-1, -1, -1), (0, -1, -1), (0, -1, -1), (1, -1, -1)], grid_dim, block_dim, [])
+
+    def v41_index_topk_layer(self, input: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple,
+                             num_valid: int):
+        """Top-k logical positions of the index logits, ties to the lower position, -1 fill
+        (v41_index_hopper.cuh). input bf16 (batch, n), output int32 (batch, k); one task per batch row."""
+        assert input.num_dims == 2 and output.num_dims == 2 and grid_dim[0] == input.dim(0)
+        self._v41_task("v41_index_topk_sm90", [input, output], [(0, -1, -1), (0, -1, -1)], grid_dim, block_dim,
+                       [num_valid])
+
     def splitk_linear_layer(
         self,
         input: DTensor,
