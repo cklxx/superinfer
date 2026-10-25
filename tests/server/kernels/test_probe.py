@@ -70,15 +70,16 @@ def test_missing_symbol_is_not_built(monkeypatch):
     assert probe_module.probe()[0].status == "not_built"
 
 
-def test_json_lines_without_torch():
+@pytest.mark.parametrize("arguments", [[], ["--json"]])
+def test_json_lines_without_torch(arguments):
     # Force a deterministic CPU-only subprocess even on a developer's GPU machine.
     code = """
+import runpy
 import sys
 sys.modules['torch'] = None
-from superinfer.kernels.probe import main
-main()
+runpy.run_module('superinfer.kernels.probe', run_name='__main__')
 """
-    result = subprocess.run([sys.executable, "-c", code], text=True, capture_output=True, check=True)
+    result = subprocess.run([sys.executable, "-c", code, *arguments], text=True, capture_output=True, check=True)
     rows = [json.loads(line) for line in result.stdout.splitlines()]
     kernels = [row for row in rows if "role" not in row]
     roles = [row for row in rows if "role" in row]
@@ -143,3 +144,135 @@ def test_device_roles_report_the_selected_probe(monkeypatch, capsys):
     assert {line["platform"] for line in roles} == {"sm90"}
     einsum, = [line for line in roles if line["role"] == "absorb_einsum"]
     assert (einsum["kernel"], einsum["last_resort_torch"], einsum["usable"]) == ("fp8_einsum_bf16_out", False, True)
+
+
+def _probe_cli_device(monkeypatch, capability, builds=()):
+    import deepinfer.platform as platform_module
+
+    detected = []
+
+    def detect(platform):
+        detected.append(platform.name)
+        return platform.capabilities | (frozenset(builds) if platform.has("cuda_runtime") else frozenset())
+
+    monkeypatch.setattr(platform_module, "detect_capabilities", detect)
+    monkeypatch.setattr(probe_module, "_device_capability", lambda: (capability, "simulated device"))
+    # An actual stdlib entry point keeps these CLI tests independent of installed kernel packages.
+    monkeypatch.setattr(probe_module, "probe_rows", lambda: (
+        replace(ENTRY, family="deepseek_v4_1", key="deep_gemm.fp8_einsum", module="json", symbol="loads"),
+    ))
+    return detected
+
+
+@pytest.mark.parametrize("platform", ["sm90", "sm100", "ascend"])
+@pytest.mark.parametrize("capability", [None, (8, 9), (9, 0), (10, 0)])
+def test_probe_cli_platform_overrides_device_with_build_capabilities(monkeypatch, capsys, platform, capability):
+    detected = _probe_cli_device(monkeypatch, capability, builds=("triton_indexer", "flashinfer_mla_sparse"))
+    probe_module._main(["--platform", platform])
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    kernel, *roles = rows
+    assert kernel["device_capability"] == (list(capability) if capability else None)
+    expected_status = "no_device" if capability is None else "ok" if capability == (9, 0) else "unsupported_arch"
+    assert kernel["status"] == expected_status
+    assert {role["platform"] for role in roles} == {platform}
+    assert detected == ([] if capability is None else [platform])
+    if capability is None:
+        assert all(role["usable"] is None for role in roles)
+    if platform == "sm90":
+        native = {role["role"]: role for role in roles if role["model_family"] == "deepseek_v4_1"}
+        assert native["candidate_index"]["kernel"] == (
+            "torch_candidate_mqa_logits" if capability is None else "triton_candidate_mqa_logits"
+        )
+        assert native["attention"]["kernel"] == (
+            "torch_sparse_attention" if capability is None else "flashinfer_mla_sparse_sm90"
+        )
+        assert native["absorb_einsum"]["usable"] == (None if capability is None else capability == (9, 0))
+
+
+@pytest.mark.parametrize("capability,platforms", [
+    (None, {"sm90", "sm100", "ascend"}), ((8, 9), set()), ((9, 0), {"sm90"}), ((10, 0), {"sm100"}),
+])
+def test_probe_cli_default_and_explicit_json_are_identical(monkeypatch, capsys, capability, platforms):
+    detected = _probe_cli_device(monkeypatch, capability)
+    probe_module._main([])
+    default = capsys.readouterr().out
+    probe_module._main(["--json"])
+    explicit = capsys.readouterr().out
+    assert default == explicit
+    rows = [json.loads(line) for line in explicit.splitlines()]
+    assert {row["platform"] for row in rows if "role" in row} == platforms
+    assert detected == ([] if capability is None or capability == (8, 9) else list(platforms) * 2)
+
+
+@pytest.mark.parametrize("native_torch,port_torch", [(False, False), (False, True), (True, False), (True, True)])
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+def test_probe_cli_required_summary_gates_only_native_fallbacks(monkeypatch, capsys, native_torch, port_torch, json_flag):
+    _probe_cli_device(monkeypatch, (8, 9))
+    native = probe_module.RoleProbe(
+        "deepseek_v4_1", "decode_index", "sm90", {"page_size": 128, "candidates": True},
+        "torch_candidate_mqa_logits" if native_torch else "triton_paged_mqa_logits", native_torch, (), False, "test",
+    )
+    roles = [
+        native,
+        replace(native, facts={"page_size": 128, "candidates": False}),
+        replace(native, model_family="kimi_k3", role="low_latency_proj", facts={},
+                kernel="torch_mm" if port_torch else "linear", last_resort_torch=port_torch),
+        replace(native, role="unmatched", facts={}, kernel=None, last_resort_torch=False),
+    ]
+    monkeypatch.setattr(probe_module, "probe_roles", lambda *args: roles)
+    if native_torch:
+        with pytest.raises(SystemExit) as exc:
+            probe_module._main(["--platform", "sm90", "--require-role-table", *json_flag])
+        assert exc.value.code == 1
+    else:
+        assert probe_module._main(["--platform", "sm90", "--require-role-table", *json_flag]) is None
+    *lines, summary = capsys.readouterr().out.splitlines()
+    assert len(lines) == 5
+    assert [json.loads(line)["kernel"] for line in lines[1:]] == [role.kernel for role in roles]
+    labels = []
+    if native_torch:
+        labels.extend([
+            "deepseek_v4_1/decode_index[candidates=True,page_size=128]",
+            "deepseek_v4_1/decode_index[candidates=False,page_size=128]",
+        ])
+    if port_torch:
+        labels.append("kimi_k3/low_latency_proj[]")
+    assert summary == f"roles: 3 resolved, {len(labels)} torch fallbacks: {' '.join(labels) or 'none'}"
+
+
+@pytest.mark.parametrize("arguments,exit_code", [(["--help"], 0), (["--platform", "sm89"], 2), (["--unknown"], 2)])
+def test_probe_cli_parser_exits_before_device_probe(monkeypatch, capsys, arguments, exit_code):
+    def unexpected_probe():
+        pytest.fail("argument validation must precede device probing")
+
+    monkeypatch.setattr(probe_module, "probe", unexpected_probe)
+    with pytest.raises(SystemExit) as exc:
+        probe_module._main(arguments)
+    assert exc.value.code == exit_code
+    output = capsys.readouterr()
+    if exit_code == 0:
+        assert all(flag in output.out for flag in ("--platform", "--require-role-table", "--json"))
+    else:
+        assert "error:" in output.err
+
+
+def test_probe_cli_module_entry_enforces_static_native_fallbacks():
+    code = """
+import runpy
+import sys
+sys.modules['torch'] = None
+runpy.run_module('superinfer.kernels.probe', run_name='__main__')
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, "--platform", "sm90", "--require-role-table", "--json"],
+        text=True, capture_output=True,
+    )
+    assert result.returncode == 1
+    *lines, summary = result.stdout.splitlines()
+    roles = [row for line in lines if "role" in (row := json.loads(line))]
+    assert {row["platform"] for row in roles} == {"sm90"}
+    assert all(row["usable"] is None for row in roles)
+    assert summary.startswith("roles: ")
+    assert "deepseek_v4_1/attention[]" in summary
+    assert "deepseek_v4_1/candidate_index[]" in summary
+    assert result.stderr == ""
