@@ -51,3 +51,20 @@
     **Approved by the boot lead:** the seam test now allowlists `superinfer/bench/` and the `importlib` helper is
     deleted; bench imports deepinfer inside functions only (`test_no_module_level_heavy_imports` still guards it).
 * BOOT-DRY: `superinfer/server/dryrun.py` needs DeepInfer's V4.1 precision/kernel resolution, but `tests/server/test_engine_seam.py` allows deepinfer imports only in the adapter and `superinfer/models/ports/`; worked around with `native_precision`/`native_kernels` in `superinfer/models/ports/h200.py` (owned). Lead may instead add `dryrun.py` to the seam allowlist and inline them.
+* **SPEC (speculation on the surface; docs/brief-spec.md):**
+  - CR-SPEC-1, `EngineRequest`: add `speculation: SpeculationSpec | None = None`, with
+    `SpeculationSpec(draft_tokens: int)` (`None` = engine policy). No existing field can carry it:
+    `SamplingSpec` describes the output distribution and draft-and-verify is lossless, so a draft
+    length is an execution policy, not a sampling parameter; `DisaggSpec` is PD-only and
+    `arrival_time` is a timestamp. Nothing else on the request is free-form.
+  - CR-SPEC-2, `TokenDelta`: add `drafted_tokens: int = 0` and `accepted_tokens: int = 0`, the draft
+    positions the target model verified in the step(s) this delta covers, and how many of them it
+    accepted. Summed per request by the server. No existing field can carry them: `token_ids` holds
+    the *emitted* ids (accepted drafts plus the bonus token, cut at a stop or the budget), so a
+    rejected draft leaves no trace in it and the drafted count is unrecoverable; `prompt_tokens` and
+    `cached_tokens` are first-delta-only prompt facts.
+  - CR-SPEC-3, `UsageCounts` (manager seam): add the same two defaulted counters, so the OpenAI
+    routes report what `/generate` reports. `GenerationEvent.usage` is the only terminal channel.
+  - All three are defaulted, so every existing constructor call and pickle over the ZMQ seam is
+    unchanged. DeepInfer's draft length stays process-wide (`DEEPINFER_USE_NEXTN_DECODE`); the
+    adapter rejects a request-level value that differs instead of ignoring it.
