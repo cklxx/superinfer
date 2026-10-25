@@ -159,15 +159,15 @@ publishes them: valid blocks ascending, then -1. All shapes use 32 heads (V4.1) 
 
 | shape | valid keys | triton p50 us | triton p95 us | GB/s | torch p50 us | torch p95 us | speedup |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| cand bs1 L=64K p64 | 16384 | 12.2 | 13.2 | 177 | 87.0 | 90.1 | 7.1x |
-| cand bs32 L=64K p64 | 524288 | 122.0 | 123.9 | 567 | 3014.7 | 3020.8 | 24.7x |
-| cand bs32 L=64K p128 | 524288 | 120.9 | 121.9 | 572 | 2923.5 | 2927.6 | 24.2x |
-| cand bs128 L=256K p64 | 2097152 | 508.9 | 520.2 | 544 | 11727.9 | 11743.2 | 23.0x |
-| cand bs64 L=4K p64 | 262144 | 52.2 | 53.2 | 663 | 5733.4 | 5742.6 | 109.8x |
-| dense bs1 L=512 p64 | 512 | 12.2 | 14.2 | 6 | 45.1 | 49.2 | 3.7x |
-| dense bs64 L=2K p128 | 131072 | 15.6 | 16.4 | 1110 | 721.9 | 726.0 | 46.3x |
-| dense bs8 L=64K p128 | 524288 | 121.9 | 122.9 | 568 | 3179.5 | 3183.6 | 26.1x |
-| dense bs4 L=256K p64 h64 | 1048576 | 240.6 | 242.7 | 575 | 7611.4 | 7617.5 | 31.6x |
+| cand bs1 L=64K p64 | 16384 | 12.2 | 13.3 | 177 | 87.0 | 90.1 | 7.1x |
+| cand bs32 L=64K p64 | 524288 | 122.9 | 123.9 | 563 | 3009.5 | 3014.7 | 24.5x |
+| cand bs32 L=64K p128 | 524288 | 121.9 | 122.9 | 568 | 2923.5 | 2929.7 | 24.0x |
+| cand bs128 L=256K p64 | 2097152 | 508.9 | 519.2 | 544 | 11759.6 | 11767.8 | 23.1x |
+| cand bs64 L=4K p64 | 262144 | 52.2 | 52.2 | 663 | 5723.1 | 5729.3 | 109.6x |
+| dense bs1 L=512 p64 | 512 | 12.2 | 13.3 | 6 | 45.1 | 49.2 | 3.7x |
+| dense bs64 L=2K p128 | 131072 | 16.2 | 16.4 | 1069* | 721.9 | 725.9 | 44.6x |
+| dense bs8 L=64K p128 | 524288 | 121.9 | 122.9 | 568 | 3183.6 | 3186.7 | 26.1x |
+| dense bs4 L=256K p64 h64 | 1048576 | 242.7 | 244.7 | 570 | 7617.5 | 7622.7 | 31.4x |
 
 The card's DRAM peak is ~672 GB/s. The large shapes run at 544–575 GB/s, 81–86% of it. The
 1110 GB/s row is L2-resident: a 17 MB working set fits the 48 MB L2 across replays. Read that row
@@ -198,22 +198,16 @@ SGLang were read from shallow git fetches over `github.com` HTTPS into `/tmp` (s
 vLLM/SGLang). `raw.githubusercontent.com` timed out from this network, and the `127.0.0.1:8118`
 proxy refused connections at the time.
 
-## Acceptance
+## Acceptance (after rebasing onto `main` @ `c52257b`, which carries IDXC)
 
-- `.venv/bin/pytest -q tests/server/kernels`: **67 passed, 21 skipped** (the device tests skip without
-  torch).
-- `scripts/gate.sh`: import check OK (53 modules), route table OK (8 routes). The pytest stage reports
-  **19 failed, 1010 passed, 136 skipped**, and exits 1. The 19 failures are identical, test for test,
-  on a clean worktree of this branch's base `73380df` without my changes. All are in
-  `tests/server/lab/` (`test_config`, `test_run`, `test_compare_report`, `test_estimate`), from
-  `lab.config.ConfigError: m-spec.sweep.draft_lengths: unknown key`: `lab/configs/m-spec.yaml`, from
-  the spec merge, uses a key `lab/config.py` rejects. Not touched here. The lab tests that name
-  `decode_index` (`test_kernels_come_from_the_sm90_profile`, `test_override_picks_another_option`)
-  pass.
-- `.venv-gpu` (torch + CUDA) full `tests/server`: 61 failed, 1086 passed. That's the same 61
-  failures as the base worktree under the same venv (pre-existing; mostly
-  `tests/server/sm90/test_weights.py` and other device paths that need packages this venv lacks).
-  The 11 new tests all pass.
+- `scripts/gate.sh`: **green three runs in a row**. Each run: import check 54 modules, 8 routes,
+  **1056 passed, 140 skipped**, exit 0. The 19 lab failures from the pre-rebase base
+  (`m-spec.sweep.draft_lengths`) were fixed on `main` by lab-harden.
+- `.venv/bin/pytest -q tests/server/kernels`: **69 passed, 25 skipped**.
+- `.venv-gpu` (torch + CUDA on the SM89 box), full `tests/server`: 42 failed, 1136 passed. A clean
+  worktree of `main` under the same venv has the same 42 failures, test for test: device paths
+  that need packages or an SM90 this box lacks, e.g. `PlatformGPU()` refusing `sm89`. This branch
+  adds 11 passing tests and no failures.
 
 Tests changed to follow the table: `test_probe.py` (SM90 page-64 candidates now resolve to the bridge),
 `test_profile.py::test_decode_kernel_selector` (adds the `triton_indexer` resolution for every page and
@@ -263,9 +257,36 @@ short, the fix is to drop the skip in favor of a per-row tile bound, so the loop
 matters for dense page-64 shapes, which the table already sends to DeepGEMM, and for the
 Triton-vs-bridge order above.
 
-## Merge note
+## Coexistence with IDXC (`candidate_index`)
 
-The IDXC brief asks for the same capability name, `triton_indexer`. Expect a textual conflict in
-`deepinfer/kernels.toml [capabilities]` and in `deepinfer/platform.py:_BUILD_CAPABILITIES`. The
-detection here keys on `superinfer.kernels.indexer.paged_decode`. If IDXC's module differs, keep
-one capability and make detection require both modules, or split it into two names.
+`main` @ `c52257b` merged IDXC's `triton_candidate_mqa_logits`. After the rebase the two kernels
+share one package and one capability:
+
+- **One module per kernel.** `superinfer/kernels/indexer/triton_mqa.py` (IDXC, `candidate_index`,
+  prefill candidates over the gathered key sequence) and `paged_decode.py` (this work,
+  `decode_index`, paged). Both take `torch_candidate_mqa_logits`' signature.
+- **One shared reference.** `reference.py` keeps IDXC's `reference_candidate_mqa_logits` (flat and
+  paged) as the single fp32 reference; this branch's own `paged_mqa_logits_ref` was dropped in its
+  favour. It adds `engine_candidate_mqa_logits`, which executes the engine's torch fallback from
+  source. `test_indexer_decode.py` and `bench/indexer_paged_decode.py` now use the shared
+  reference.
+- **Exports for both.** `superinfer/kernels/indexer/__init__.py` imports both modules and re-exports
+  both references. It also re-exports `triton_candidate_mqa_logits` and `triton_paged_mqa_logits`
+  when Triton imports.
+- **One capability for both.** `triton_indexer` detection (`deepinfer/platform.py`) now imports the
+  package and requires both kernel symbols, so a half-built package resolves neither.
+  `test_indexer_triton.py::test_detection_needs_both_kernel_symbols_and_cuda_runtime` covers that:
+  neither, either one alone, then both. `test_flashinfer_attention.py` hides the package instead of
+  each submodule.
+- **Both rows before torch.** In `kernels.toml`, `candidate_index` is `triton_candidate_mqa_logits` →
+  torch, and `decode_index` is DeepGEMM dense → `triton_paged_mqa_logits` → DeepGEMM + gather →
+  torch. Both Triton rows say `requires = ["triton_indexer"]`.
+- **Both tested.** Device tests: `test_indexer_triton.py` (IDXC, 1e-5) and `test_indexer_decode.py`
+  (this work, 1e-3). The numerics harness now resolves `triton_indexer` when detected and has
+  runners for both. On SM89, `candidate_index [triton_candidate_mqa_logits]` scores 3.4e-7
+  (bound 1e-5). `decode_index [triton_paged_mqa_logits]` scores 1.4–2.0e-4 (bound 1e-3).
+
+The two kernels overlap: IDXC's also accepts a block table. They differ in default precision. IDXC
+upcasts FP8 to FP16 for an exact dot; this kernel defaults to FP8 MMA, which on SM89 is 1.47×
+faster on the 64-head dense long shape and accumulates to ~4e-4. Folding them into one kernel is
+possible, but out of scope here.
