@@ -66,6 +66,12 @@
     (4 distinct first lines instead of 1) and `test_mirage_vendored_tree_is_upstream_plus_header` (no
     `builders/__init__.py` upstream). Proposed: skip `p.relative_to(VENDORED).parts[0] == "builders"` in
     `_vendored_files`. Both tests fail on v41-mpk until then; nothing else in them changes.
+  - CR-V41LEAD-4, `docs/interface-surface.yaml`: `tests/server/test_interface_freeze.py::test_interface_freeze`
+    fails on v41-mpk with 4 differences. Three come from V41SERVE and are spelled out in CR-V41SERVE-2:
+    `MPKEngine.execute_step`, `RequestState`, `MPKEngineConfig.eos_token_ids`. The fourth comes from V41ORACLE:
+    `lab.config.Experiment` gains `engine: str = 'deepinfer'` and `model_revision: str | None = None` (defaulted;
+    `lab/configs/s3_mpk.yaml` and `lab/compare.py --rows` read them). The owner of the manifest declares all four
+    at the platform merge. No code change is proposed.
 
 * **V41INDEX (SM90 sparse attention for Mirage; docs/brief-v41-index.md, docs/mpk-v41-run.md):** no edits inside
   `deepinfer/`. The capability the Mirage path needs:
