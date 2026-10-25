@@ -29,6 +29,11 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
 
 An op not in either table (the compressor and indexer glue of the compressed layers), a kv_gather over compressed
 rows, or a plan input no op produces, is refused at construction with the op's name: `UnsupportedOpError`. Nothing here is random and nothing is skipped.
+
+A plan shard (`builders.shard.PlanShard`, one rank of a pipeline) runs its slice of the ops per position: rank 0
+starts from the token, a later rank from the tensors `link.receive()` returns (the shard's `receives`), and each rank
+hands its `sends` to `link.send`; the last rank's are the logits, which rank 0 receives back and returns. Tensors
+cross the link as (dtype, shape, bytes), bit for bit. A rank in the middle returns zero-width rows.
 """
 
 from __future__ import annotations
@@ -99,9 +104,14 @@ class CPURuntime(BoundRuntime):
     name = "cpu"
     device = "cpu"
 
-    def __init__(self, plan: Any, *, config: Mapping[str, Any] | None = None, **kw: Any) -> None:
+    def __init__(self, plan: Any, *, config: Mapping[str, Any] | None = None, shard: Any = None, link: Any = None,
+                 **kw: Any) -> None:
         super().__init__(plan, **kw)
-        refused = unsupported_ops(plan)
+        self.shard = shard
+        self.link = link
+        if shard is not None and shard.ranks > 1 and link is None:
+            raise RuntimeError(f"CPU runtime: rank {shard.rank} of {shard.ranks} has no link to its neighbours")
+        refused = unsupported_ops(plan, receives=shard.receives if shard is not None else ())
         if refused:
             op, why = refused[0]
             raise UnsupportedOpError(f"CPU runtime: {_label(op)} cannot execute: {why} "
@@ -180,7 +190,8 @@ class CPURuntime(BoundRuntime):
             outside = [t for t in self._history[slot] if not 0 <= t < self.vocab]
             if outside:
                 raise ValueError(f"CPU runtime: token id {outside[0]} is outside the plan's vocab of {self.vocab}")
-        rows = torch.empty((len(tokens), self.vocab), dtype=torch.float32)
+        middle = self.shard is not None and 0 < self.shard.rank < self.shard.ranks - 1
+        rows = torch.empty((len(tokens), 0 if middle else self.vocab), dtype=torch.float32)
         with torch.inference_mode():
             for i, (slot, position) in enumerate(zip(slots, positions, strict=True)):
                 history = self._history[slot]
@@ -191,16 +202,45 @@ class CPURuntime(BoundRuntime):
         return rows
 
     def _step(self, slot: int, token: int, position: int) -> torch.Tensor:
-        """One token through every plan op; the float32 logits row."""
-        env: _Env = {"tokens": torch.tensor([[token]], dtype=torch.int64)}
+        """One token through every op of the plan (or of this rank's shard); the float32 logits row."""
+        shard = self.shard
+        if shard is None or shard.rank == 0:
+            env: _Env = {"tokens": torch.tensor([[token]], dtype=torch.int64)}
+        else:
+            env = _unpack(self.link.receive())
         for op in self.plan.ops:
             fn = _KERNELS[op.kernel] if op.kernel is not None else _GLUE[op.name]
             for key, value in fn(self, op, env, slot, position).items():
                 env[key] = value.to(self._dtype) if value.is_floating_point() and key not in _FP32 else value
+        if shard is not None and shard.ranks > 1:
+            self.link.send(_pack({name: env[name] for name in shard.sends}))
+            if shard.rank == 0:
+                env = _unpack(self.link.receive())  # the last rank's logits
+            elif shard.rank < shard.ranks - 1:
+                return torch.empty(0)
         return env["logits"][0].float()
 
     def weight(self, op: Any, key: str | None = None) -> torch.Tensor:
         return self._w[(op.index, key if key is not None else next(iter(op.weights)))]
+
+
+def _pack(env: _Env) -> dict[str, tuple[str, tuple[int, ...], bytes]]:
+    """Tensors as (dtype, shape, raw bytes): what crosses a rank link, with no torch sharing behind it."""
+    out = {}
+    for name, value in env.items():
+        value = value.contiguous()
+        raw = value.view(torch.int16) if value.dtype == torch.bfloat16 else value
+        out[name] = (str(value.dtype).removeprefix("torch."), tuple(value.shape), raw.numpy().tobytes())
+    return out
+
+
+def _unpack(packed: Mapping[str, tuple[str, tuple[int, ...], bytes]]) -> _Env:
+    env = {}
+    for name, (dtype, shape, raw) in packed.items():
+        kind = getattr(torch, dtype)
+        carrier = torch.int16 if kind == torch.bfloat16 else kind
+        env[name] = torch.frombuffer(bytearray(raw), dtype=carrier).view(kind).reshape(shape)
+    return env
 
 
 # -- op implementations: fn(runtime, op, env, slot, position) -> outputs --------------------------------------------
@@ -426,9 +466,10 @@ _GLUE: dict[str, _Fn] = {
 _RUNTIME_INPUTS = {"tokens", "q_a", "residual"}
 
 
-def unsupported_ops(plan: Any) -> list[tuple[Any, str]]:
-    """(op, why) for every plan op the CPU runtime cannot execute, in plan order."""
-    refused, produced = [], set()
+def unsupported_ops(plan: Any, receives: Sequence[str] = ()) -> list[tuple[Any, str]]:
+    """(op, why) for every plan op the CPU runtime cannot execute, in plan order. `receives`: the names a plan
+    shard gets from the rank before it, produced as far as its ops are concerned."""
+    refused, produced = [], set(receives)
     for op in plan.ops:
         if op.kernel is not None and op.kernel not in _KERNELS:
             refused.append((op, f"kernel {op.kernel} has no CPU implementation"))
