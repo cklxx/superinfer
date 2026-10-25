@@ -11,11 +11,14 @@ to read it to run them. The DeepInfer node steps that stand alone (S0, S3) are i
 |---|---|---|
 | `preflight` | PASS | checks only |
 | `deepinfer` | PASS: the DeepInfer S3 numbers (no measured value exists yet) | independent of MPK |
-| `mpk` | **FAIL**: the MPK server exits before `/health` with one line, `superinfer: MPK V4.1: Mirage runtime: plan parameters 1102.93 GB exceed 0.85 x cuda:0 memory <total> GB; ...` | the plan's BF16 weights (1102.93 GB) cannot fit one H200 (141 GB). No EP split exists (§10 I-1) |
+| `mpk` | **FAIL**: the MPK server exits 1 before `/health` with one line, `superinfer: MPK V4.1: checkpoint tensor layers.0.attn.wq_a.weight is F8_E4M3, plan dtype is bf16; ...` | a dtype gap. The released checkpoint is FP8 (attention, shared experts) and FP4 (routed experts), and the owned SM90 linear and MoE tasks are BF16-only, so `map_parameters` refuses before any weight is read. The memory refusal of `bind_runtime` (1102.93 GB of BF16 against 141 GB, §10 I-1) comes after it and is not reached |
 | `ref`, `compare` | not reached | the command stops at the first failing step |
 
-Recording that outcome is the point of the session. A reduced checkpoint passes the memory check and stops at the
-next refusal: 7 op kinds have no SM90 task (§7 G3). Run the comparison for the reached rows by hand (§6).
+Recording that outcome is the point of the session. If the line is instead a Traceback ending in
+`DtypeMismatchError` with the same message, the checkout predates MPKBIND's one-line form; the outcome is the
+same. Two more gaps wait behind the dtype gap, in this order: the BF16 plan does not fit one H200 (§7 G1 shows that
+refusal directly), and 7 op kinds have no SM90 task (a reduced BF16 checkpoint reaches it, §7 G3). Run the
+comparison for the reached rows by hand (§6).
 
 ## 1. Before renting (any machine, no GPU, ≈ 1 min)
 
@@ -26,8 +29,11 @@ bash scripts/run-v41-mpk.sh --dry-run   # must end with STEP compare ... PASS, e
 
 The dry run starts the real MPK server on the CPU fake runtime (`SUPERINFER_MPK_RUNTIME=fake`) against a
 synthetic checkpoint it generates under `lab/runs/mpk-*/checkpoint`. It then gets real tokens through
-`/generate`, runs `scripts/blackbox.py` and the S3 load, and writes `run.jsonl`. The DeepInfer and ref rows are
-printed as commands and not run. Every number in the table reads `pending device`, because fake-runtime timings
+`/generate`, runs `scripts/blackbox.py` and the S3 load, and writes `run.jsonl`. The DeepInfer row is printed
+as commands and not run. The ref row is pending, or, with `--ref-url`, measured against that URL: any
+OpenAI-compatible server works as a CPU stand-in, e.g. `$PY -m superinfer.server --engine stub --port 30100 &`
+then `--ref-url http://127.0.0.1:30100`. The stand-in has no checkpoint, so its row borrows the mpk row's
+synthetic model facts and records `device: cpu`. Every number in the table reads `pending device`, because fake-runtime timings
 are CPU wall time. The last line is `VERDICT: pending device`.
 
 On a branch without MPKWEIGHT (`superinfer/mpk/builders/weights.py`) or MPKBIND (`superinfer/mpk/builders/bind.py`),
@@ -78,7 +84,7 @@ It runs five steps in order and stops at the first failure. Each step prints
 | `preflight` | clean tree, venv imports, `$M/config.json`, 8× H200 in `nvidia-smi`, ports 30000/30001 free | — | seconds |
 | `deepinfer` | kernel probe, then `superinfer.server --engine deepinfer --ep 8 --max-model-len 4096 --max-num-seqs 4 --draft-tokens 0` on port 30000, `/health`, `lab/run.py lab/configs/s3_serve.yaml`, server stopped, `run.jsonl` collected | 0–7 | 7 min to `/health`, 12 min lab |
 | `mpk` | `CUDA_VISIBLE_DEVICES=0 superinfer.server --engine mpk --max-model-len 4096 --mpk-max-batch-size 1` on port 30001, `/health`, one 32-token `/generate`, `scripts/blackbox.py`, `lab/run.py lab/configs/s3_mpk.yaml`, server stopped, `run.jsonl` collected | 0 | 7 min to `/health`, 12 min lab |
-| `ref` | without `--ref-url`, pending. With it: `FAIL (dependency absent: a ref client ...)` and the session continues, because no client in this repo measures an external vLLM/SGLang server yet | — | — |
+| `ref` | without `--ref-url`, pending. With it: `lab/run.py lab/configs/s3_serve.yaml --backend ref --url URL` (the same load through `/v1/completions`, streamed; no `/server_info` needed), `run.jsonl` collected with engine `ref`, runtime `external` and `commit.sha` the server's `/version` (else `unknown`). Start the vLLM/SGLang server yourself on `$M`, after the `mpk` step frees the GPUs | as the server's | 12 min lab |
 | `compare` | `lab/compare.py --rows deepinfer,mpk,ref <deepinfer dir> <mpk dir> <ref dir or pending>` | — | seconds |
 
 Both rows send the same load: batch 1, one request at a time, input 2048, output 256, greedy, `ignore_eos`,
@@ -186,8 +192,9 @@ Copy the archive off the node. Then follow `docs/boot-plan.md` Rollback for the 
 
 | Gap | Effect | Owner |
 |---|---|---|
-| no client for an external reference server | the `ref` row is always pending | needs a lab backend that does not require `/server_info` |
-| the full checkpoint does not fit one H200 | `mpk` fails at the memory refusal (§0) | needs an EP split or a reduced checkpoint |
+| the owned SM90 linear and MoE tasks are BF16-only; the checkpoint is FP8/FP4 | `mpk` fails first, at `map_parameters` (§0) | FP8/FP4 SM90 tasks, or a dequantized checkpoint (which then meets the next gap) |
+| the BF16 plan (1102.93 GB) does not fit one H200 | behind the dtype gap: the memory refusal of `bind_runtime` (§7 G1) | an EP split or a reduced checkpoint |
+| the ref server's token ids | with `return_tokens_as_token_ids` (vLLM) the diff is real; a server that refuses it gives null ids and a `pending device` diff | — |
 | 7 op kinds have no SM90 task | a reduced plan stops at the second refusal (G3) | kernel work |
 | per-kernel device time | `kernel` records carry `launches`/`total_us` only when the runtime measures them, else null. DeepInfer's carry the probe's resolved names with null timings | runtime profiler |
 
