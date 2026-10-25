@@ -7,9 +7,8 @@ import sys
 
 import pytest
 
-from lab import compare, report
+from lab import backends, compare, report
 from lab import run as runner
-from lab import backends
 from lab.backends import FakeBackend
 from lab.config import REPO, load, resolve_kernels
 

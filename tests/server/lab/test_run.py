@@ -250,3 +250,24 @@ def test_kernel_backend_on_cpu_runs_the_bench_cases(name, sweep, tmp_path):
     assert all(e["status"] in ("PASS", "RECORDED") for e in summary["evaluations"])
     for r in _records(run_dir):
         assert r["latency_p95_ms"] >= r["latency_p50_ms"] > 0 and r["peak_hbm_bytes"] is None and r["finite"]
+
+
+def test_the_run_resolves_kernels_from_the_backends_capabilities(tmp_path):
+    """A backend measuring on a build with FlashInfer (say) records the kernel the engine would pick there."""
+    from dataclasses import dataclass
+
+    from ._support import build_capabilities
+
+    @dataclass
+    class Built(FakeBackend):
+        def capabilities(self, experiment):
+            return build_capabilities()
+
+    experiment = load(shipped("m2_attention"))
+    _, static = _run(experiment, tmp_path)
+    _, built = _run(experiment, tmp_path, Built())
+    assert static["capabilities"] is None and built["capabilities"] == sorted(build_capabilities())
+    expected = resolve_kernels(experiment, build_capabilities())
+    assert {role: k["kernel"] for role, k in built["kernels"].items()} == {role: k.kernel for role, k in expected.items()}
+    assert built["kernels"] != static["kernels"]
+    assert KernelBackend(device="cpu").capabilities(experiment) is None

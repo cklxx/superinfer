@@ -29,8 +29,8 @@ import shutil
 import statistics
 import subprocess
 import time
-from dataclasses import dataclass, field
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from lab.config import DRAFT_AXIS, STEP_TIMINGS, ConfigError, Experiment, ResolvedKernel
@@ -207,6 +207,7 @@ class FakeBackend:
         metrics: dict[str, Any] = {"output_tokens": point["output_len"]}
         if experiment.baseline_draft is not None:
             metrics |= _speculation_metrics(experiment, draft, acceptance, identical=True)
+        metrics = {m: v * self.scale_metric.get(m, 1.0) if v is not None else None for m, v in metrics.items()}
         return {"candidate": "server", "ttft_ms": math.nan if nan else ttft, "itl_p50_ms": p50, "itl_p95_ms": p95,
                 "accepted_tok_s": tok_s, "latency_p50_ms": None, "latency_p95_ms": None,
                 "peak_hbm_bytes": self.hbm_bytes_at.get(index, int(84.65e9)),

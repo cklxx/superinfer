@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import pytest
 
-from deepinfer.platform import build_profile
 from lab.config import ConfigError, load, resolve_kernels
 from superinfer.bench import kernels as K
 from superinfer.bench import shapes as S
@@ -11,7 +10,6 @@ from ._support import SHIPPED, build_capabilities, config_dict, foreign_option, 
 
 # The sm90-gaps §3 rows the brief requires, and the bench step each is run by.
 REQUIRED = {"M1": "m1", "M2": "m2", "M3": "m3", "M7": "m7"}
-M1 = config_dict("m1_gemm")  # the base of the bad-config cases below
 
 
 @pytest.mark.parametrize("path", SHIPPED, ids=lambda p: p.stem)
@@ -64,6 +62,8 @@ def test_kernels_come_from_the_profile(path):
     """Every role resolves to the profile's first option for the config's facts; fallback means no probe."""
     experiment = load(path)
     kernels = resolve_kernels(experiment)
+    from deepinfer.platform import build_profile  # here, not at collection: adapter tests assert it is unimported
+
     profile = build_profile(experiment.platform, experiment.family, expert_dtype=experiment.expert_dtype)
     assert kernels.keys() == {role for role, _, _ in profile.kernels.roles}
     for role, k in kernels.items():
@@ -107,7 +107,6 @@ def test_bf16_precision_changes_the_moe_kernel(tmp_path):
     ({"repetitions": None}, "repetitions: required"),
     ({"repetitions": True}, "expected a number"),
     ({"seeds": []}, "seeds"),
-    ({"kernel_overrides": {"attention": foreign_option(M1["model"]["family"], "attention", M1["platform"])}}, "not an option here"),
     ({"kernel_overrides": {"warp_drive": "x"}}, "unknown roles"),
     ({"call_facts": {"moe": {"within_nvl": True}, "decode_index": {"page_size": 64}}}, "candidates: required"),
     ({"call_facts": {"moe": {"within_nvl": True, "color": 1}}}, "not facts of this role"),
@@ -120,6 +119,13 @@ def test_bf16_precision_changes_the_moe_kernel(tmp_path):
 def test_bad_configs_are_refused_at_load(tmp_path, changes, message):
     with pytest.raises(ConfigError, match=message):
         load(write_config(tmp_path, "m1_gemm", **changes))
+
+
+def test_override_outside_the_platform_is_refused(tmp_path):
+    m1 = config_dict("m1_gemm")
+    other = foreign_option(m1["model"]["family"], "attention", m1["platform"])
+    with pytest.raises(ConfigError, match="not an option here"):
+        load(write_config(tmp_path, "m1_gemm", kernel_overrides={"attention": other}))
 
 
 def test_bad_rule_fields(tmp_path):
