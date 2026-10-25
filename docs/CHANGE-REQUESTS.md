@@ -48,3 +48,16 @@
     for SM90 in `online_pinned` mode is qwen3, but `launch._build_mpk` resolves the family through the
     registry, so `--engine mpk` cannot reach it. Workaround: construct `MPKEngine(MPKEngineConfig(...,
     model_family="qwen3", max_model_len<=4096))` directly, as the opt-in SM90 test does.
+
+* **BBTESTS (black-box suite; docs/brief-bbtests.md):**
+  - CR-BBTESTS-1: the brief reserves six tests for the V4.1 graph-plan builder, MoE-plan builder, and attention
+    reference public functions, but none is present on this branch. There is no `tests/mpk` or
+    `third_party/mirage_mpk/builders` directory. The vendored model builders contain the abstract GraphBuilder
+    and Qwen3 builder; the native DeepInfer V4.1 weight builder is a different API.
+  - Land the public CPU-only graph-plan and attention-reference APIs, and
+    `third_party.mirage_mpk.builders.v41_moe.build_moe_block(cfg, *, tokens, dtype) -> MoEPlan` requested by
+    `docs/brief-v41-moe.md`. Publish their accepted input/output shapes and invalid-config failure contract.
+    Then add one output-shape case and one failure case per function within the reserved six-test budget.
+  - Current suite: 39 runnable tests, no placeholder skips. Missing-checkpoint and bad-config errors remain
+    tested through server/engine construction. No hook or behavior change was made under `deepinfer/**`
+    or `superinfer/**` to compensate for the absent APIs.

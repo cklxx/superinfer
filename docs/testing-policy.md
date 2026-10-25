@@ -41,15 +41,37 @@ Anything above 60 means the suite drifted back to white box.
 
 ## How internals are judged instead
 
-Run the thing and read the intermediate numbers:
+Run these three fixed-load smoke commands from the repo root. `scripts/gate.sh` runs them after the complete
+`tests/` suite:
 
 ```sh
-.venv/bin/python lab/run.py lab/configs/m2_attention.yaml --dry-run    # prints the four metrics, no device
-python -m superinfer.kernels.probe --platform sm90 --json | head -3    # what each role resolves to
+.venv/bin/python scripts/black_box_smoke.py serve
+.venv/bin/python scripts/black_box_smoke.py short
+.venv/bin/python scripts/black_box_smoke.py speculation
 ```
 
-A regression shows up as a changed number in that output, not as a changed internal assertion. When a number moves,
-the run that produced it is the evidence, and it goes in the report.
+Each command runs the public `lab/run.py` CLI with `--dry-run --allow-dirty`, reads its output artifacts from a
+temporary directory, and prints JSON with TTFT, p50/p95 inter-token latency, accepted tokens/s, and peak HBM bytes.
+These are four metric families (five scalar fields). They are explicitly **synthetic** measurements of the harness;
+they establish no GPU correctness, latency, throughput, or physical HBM result. Device visibility is disabled.
+The artifacts are temporary and removed on exit; save stdout when comparing runs.
+
+The fixed loads are the shipped S3 config (2,048 input / 256 output tokens, five repetitions), a short S3 variant
+(128 input / 32 output tokens, five repetitions), and the shipped speculation config (2,048 / 256, ten repetitions
+per draft length 0/1/3/5). The speculation output keeps draft lengths separate. Values are medians across records,
+except peak HBM, which is the maximum. A nonzero lab exit fails the smoke.
+
+Stated expectations for every synthetic record: TTFT in (20, 60) ms; p50 ITL in (0.5, 10) ms; p95 ITL in (0.5, 12) ms
+and at least p50; accepted throughput in (100, 1,500) tokens/s; peak HBM in (0, 119.8 GB), using decimal GB.
+All values must be finite, and the run must complete without errors. These ranges describe these fixed synthetic
+loads, not a device performance target. Changed numbers are visible in the output; investigate and record the run
+before changing an expectation. Kernel microbenchmarks such as M2 do not supply serving TTFT/ITL, so they cannot
+replace these four-metric smoke commands.
+
+The gate no longer runs import/symbol censuses, the per-role kernel test map, or vocabulary/document checks.
+The obsolete `scripts/check_test_uniqueness.py` and `scripts/kernel-numerics-report.sh` commands are retired
+with the white-box suites they consumed. The sole documentation test compares quoted kernel/probe totals in
+the current kernel, OKR, readiness, architecture and vocabulary documents with current probe CLI output.
 
 ## Deleting
 
@@ -219,3 +241,73 @@ No old test file is kept unchanged. Rewrite means replace its public behavior in
 Missing checkpoints and invalid configuration remain at the server-to-engine construction boundary. Request validation/error statuses, engine-not-ready, cancellation/abort, and stream failures remain at engine/HTTP boundaries. Lab invalid-config and incompatible-run comparison refusals remain CLI checks; comparison refusal is the repository's existing refusal to combine runs. Missing/invalid kernel tables and invalid probe arguments remain table/CLI checks. No old internal-only failure is promoted to a new public API.
 
 The six V4.1 graph/MoE/attention-reference slots are reserved until those public APIs exist in this checkout; see `docs/CHANGE-REQUESTS.md`. Do not replace them with private native builders or tests that silently skip.
+
+### Completed reduction by directory
+
+Counts below are collected cases, including parametrized cases. A zero old count for a native directory means collection failed before its cases could be counted; those static definitions are accounted for in the inventory above.
+
+| Directory | Before | After | Removed |
+|---|---:|---:|---:|
+| `tests` | 0 | 0 | 0 |
+| `tests/distributed` | 0 | 0 | 0 |
+| `tests/engine` | 0 | 0 | 0 |
+| `tests/models` | 5 | 0 | 5 |
+| `tests/server` | 120 | 8 | 112 |
+| `tests/server/adapter` | 84 | 0 | 84 |
+| `tests/server/balance` | 15 | 0 | 15 |
+| `tests/server/bench` | 51 | 0 | 51 |
+| `tests/server/cache` | 25 | 0 | 25 |
+| `tests/server/disagg` | 99 | 0 | 99 |
+| `tests/server/http` | 209 | 20 | 189 |
+| `tests/server/kernels` | 344 | 5 | 339 |
+| `tests/server/kernels/numerics` | 99 | 0 | 99 |
+| `tests/server/lab` | 156 | 6 | 150 |
+| `tests/server/models` | 69 | 0 | 69 |
+| `tests/server/observability` | 28 | 0 | 28 |
+| `tests/server/ortho` | 69 | 0 | 69 |
+| `tests/server/router` | 39 | 0 | 39 |
+| `tests/server/sm90` | 137 | 0 | 137 |
+| `tests/server/text` | 94 | 0 | 94 |
+| `tests/ve` | 0 | 0 | 0 |
+| `tests/worker` | 0 | 0 | 0 |
+| **Total** | **1,643** | **39** | **1,604** |
+
+The suite now has seven test files (120 before), with no device skips or missing-dependency collection errors. The 39 cases use the available boundary budgets: 16 routes, eight engine behaviours, four server/engine integration, four kernel table/probe, six lab CLI, and one documentation-number check. The six absent V4.1 API cases remain the explicit change request above, not counted as passes.
+
+Obsolete helpers and fixtures were deleted with their consumers in adapter, disaggregation, SM90, text, native model runners, numerics and lab suites. Model/checkpoint JSON still used by public lab and server setup is retained. The offline PPL refresh example imported measurement helpers from a deleted test; those helpers moved to `examples/_offline_ppl.py` so the example remains usable without retaining its old pytest suite. `tests/models/offline_decode_ppl.json` remains its data file. The indexer benchmark's input generator likewise moved from its deleted test into `bench/indexer_idxc.py`. Both moves preserve the measurement code; no device measurement was run. The uncollected public `tests/server/engine_contract.py` helper remains for the existing vLLM prototype's consumer outside `tests/`. The shared environment fixture no longer resets private native environment descriptors.
+
+Review retained the public readiness and pre-/post-first-output HTTP errors, chat JSON/stream content agreement,
+lab comparison refusals for incomplete or incompatible inputs, and run exit codes for failed thresholds and
+aborted measurements. These scenarios share the existing boundary cases; they do not add private assertions,
+extra test cases, or mocks beyond one collaborator per test.
+
+Acceptance uses the full `tests/` tree, not just `tests/server`. The gate runs the same suite followed by all three smoke commands above.
+
+Verified on 2026-10-25:
+
+```text
+.venv/bin/python -m pytest -q tests 2>&1 | tail -1
+39 passed, 1 warning in 4.10s
+bash scripts/gate.sh
+39 passed, 1 warning in 4.05s
+serve / short / speculation: all smoke expectations PASS
+```
+
+The fixed synthetic outputs from that gate run were:
+
+| Scenario | Draft tokens | Records | TTFT ms | p50 ITL ms | p95 ITL ms | Accepted tokens/s | Peak HBM bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| serve | 0 | 5 | 45.5881 | 4.3842 | 5.1735 | 222.6002 | 84650000000 |
+| short | 0 | 5 | 26.2911 | 4.4618 | 5.1896 | 221.7692 | 84650000000 |
+| speculation | 0 | 10 | 45.3877 | 4.3717 | 5.1140 | 225.8822 | 84650000000 |
+| speculation | 1 | 10 | 45.5951 | 2.6843 | 3.1128 | 367.1939 | 84650000000 |
+| speculation | 3 | 10 | 45.6234 | 1.7117 | 2.0157 | 574.0414 | 84650000000 |
+| speculation | 5 | 10 | 45.3554 | 1.3865 | 1.6274 | 711.0137 | 84650000000 |
+
+Compatibility check: `.venv/bin/python -m pytest -q docs/prototypes` passed all five existing prototype cases.
+The moved PPL/indexer functions were syntax-checked and compared to their original ASTs (adjusting the PPL
+helper's repository-root path). These checks did not execute device workloads.
+
+The warning is Starlette's upstream AnyIO `BlockingPortal` deprecation. The local `.venv` is an ignored symlink
+to the existing repository environment; no dependencies were installed. `deepinfer/**` and `superinfer/**`
+behavior is unchanged.
