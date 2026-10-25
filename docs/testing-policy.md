@@ -60,6 +60,9 @@ The fixed loads are the shipped S3 config (2,048 input / 256 output tokens, five
 (128 input / 32 output tokens, five repetitions), and the shipped speculation config (2,048 / 256, ten repetitions
 per draft length 0/1/3/5). The speculation output keeps draft lengths separate. Values are medians across records,
 except peak HBM, which is the maximum. A nonzero lab exit fails the smoke.
+The artifact check requires each prescribed combination of batch/input/output length, seed, repetition and draft
+length exactly once, with completed and planned measurement totals matching the fixed load. Missing, duplicate or substituted
+requests fail even if the summary agrees with the records that remain.
 
 Stated expectations for every synthetic record: TTFT in (20, 60) ms; p50 ITL in (0.5, 10) ms; p95 ITL in (0.5, 12) ms
 and at least p50; accepted throughput in (100, 1,500) tokens/s; peak HBM in (0, 119.8 GB), using decimal GB.
@@ -281,15 +284,23 @@ lab comparison refusals for incomplete or incompatible inputs, and run exit code
 aborted measurements. These scenarios share the existing boundary cases; they do not add private assertions,
 extra test cases, or mocks beyond one collaborator per test.
 
+A follow-up audit preserved engine-side request rejection as HTTP 400 and overlong native prompt rejection
+within the existing HTTP cases. It also tightened smoke artifact checks to reject incomplete or substituted
+fixed loads. All three normal smoke commands still pass with the metrics below. Eight temporary artifact
+mutations were refused: a missing draft arm, truncated records, duplicate measurement identities, wrong input
+length, wrong batch size, wrong seed, wrong draft length, and an incorrect planned count. Count-changing
+mutations also changed the summary to agree with the remaining rows; the independent fixed-load check still
+rejected them. These checks added no pytest cases or production behavior changes.
+
 Acceptance uses the full `tests/` tree, not just `tests/server`. The gate runs the same suite followed by all three smoke commands above.
 
-Verified on 2026-10-25:
+Verified again after the follow-up audit on 2026-10-25:
 
 ```text
 .venv/bin/python -m pytest -q tests 2>&1 | tail -1
-39 passed, 1 warning in 4.10s
-bash scripts/gate.sh
 39 passed, 1 warning in 4.05s
+bash scripts/gate.sh
+39 passed, 1 warning in 4.09s
 serve / short / speculation: all smoke expectations PASS
 ```
 

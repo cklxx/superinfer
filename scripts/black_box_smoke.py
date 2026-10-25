@@ -14,7 +14,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import yaml
@@ -29,6 +29,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenario", choices=("serve", "short", "speculation"))
     args = parser.parse_args()
+    input_length, output_length = (128, 32) if args.scenario == "short" else (2048, 256)
+    drafts = (0, 1, 3, 5) if args.scenario == "speculation" else (None,)
+    repetitions = 10 if args.scenario == "speculation" else 5
+    expected = Counter(
+        (1, input_length, output_length, draft, 0, repetition)
+        for draft in drafts for repetition in range(repetitions)
+    )
     config = ROOT / "lab/configs" / ("m-spec.yaml" if args.scenario == "speculation" else "s3_serve.yaml")
     env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "", "ROCR_VISIBLE_DEVICES": ""}
     with tempfile.TemporaryDirectory(prefix="bbtests-smoke-") as temporary:
@@ -54,8 +61,17 @@ def main() -> int:
         if not summary["synthetic"] or summary["status"] != "complete" or summary["errors"]:
             raise ValueError("expected a complete synthetic run without errors")
         rows = [json.loads(line) for line in summary_path.with_name("records.jsonl").read_text().splitlines()]
-        if not rows or len(rows) != summary["records"]:
-            raise ValueError("missing measurement records")
+        if len(rows) != expected.total() or any(
+            summary[key] != expected.total() for key in ("records", "measurements", "measurements_planned")
+        ):
+            raise ValueError("measurement count does not match the fixed load")
+        observed = Counter(
+            (row["point"]["batch"], row["point"]["input_len"], row["point"]["output_len"],
+             row["point"].get("draft"), row["seed"], row["repetition"])
+            for row in rows
+        )
+        if observed != expected:
+            raise ValueError("measurement identities do not match the fixed load")
         groups = defaultdict(list)
         for row in rows:
             if row["status"] != "ok" or not row["synthetic"]:
