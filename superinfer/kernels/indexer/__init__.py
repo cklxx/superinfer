@@ -40,6 +40,13 @@ CANDIDATE_INDEX_IMPLS = {
     "handwritten": "superinfer.kernels.indexer.handwritten_mqa:handwritten_candidate_mqa_logits",
     "torch": "superinfer.kernels.indexer.reference:engine_candidate_mqa_logits()",
 }
+# each kernel symbol is exported whenever its module defined it (Triton imported there)
+if hasattr(triton_mqa, "triton_candidate_mqa_logits"):
+    triton_candidate_mqa_logits = triton_mqa.triton_candidate_mqa_logits
+    __all__ += ["triton_candidate_mqa_logits"]
+if hasattr(paged_decode, "triton_paged_mqa_logits"):
+    triton_paged_mqa_logits = paged_decode.triton_paged_mqa_logits
+    __all__ += ["triton_paged_mqa_logits"]
 def candidate_mqa_logits(q, kv, weights, blocks, block_size, starts, ends, *, impl: str = "triton", **kwargs):
     """`torch_candidate_mqa_logits`' call and output through the named `CANDIDATE_INDEX_IMPLS` entry."""
     import importlib

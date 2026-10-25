@@ -19,6 +19,8 @@ build capability (`deepinfer.platform._BUILD_CAPABILITIES`) checks on this packa
 
 from superinfer.kernels.fused import rope_cast, topk
 
+# each symbol is exported whenever its module defined it (Triton imported there)
 if hasattr(rope_cast, "norm_rope_cast"):
     norm_rope_cast = rope_cast.norm_rope_cast
+if hasattr(topk, "topk_remap"):
     topk_remap = topk.topk_remap
