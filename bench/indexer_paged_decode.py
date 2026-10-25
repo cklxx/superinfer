@@ -8,7 +8,8 @@ achieved GB/s of KV traffic (valid keys x 132 B: 128 B FP8 data + 4 B FP32 scale
 read), kernels launched per call (torch profiler), max |err| and the minimum per-row top-512 overlap against
 the engine's torch fallback, and speedup = torch p50 / port p50. Candidates are laid out as the caller
 publishes them: valid blocks ascending, then -1. The last line is `WINNER decode_index <port> <delta>%`: the
-port with the lower summed p50, and how much lower than the other port.
+port with the lower summed p50, and how much lower than the other port. When `deep_gemm` imports, dense page-64
+shapes also time DeepGEMM's SM90 kernel as `index_attn.py` calls it (row `deepgemm`), which decides CR-KXDI-1.
 """
 
 from __future__ import annotations
@@ -94,6 +95,20 @@ def timed(fn, reps, warmup):
     return samples[len(samples) // 2], samples[min(len(samples) - 1, int(len(samples) * 0.95))]
 
 
+def deepgemm_call(inputs, table, page_size):
+    """DeepGEMM's SM90 dense paged kernel as index_attn.py calls it (dense rows, page 64 only), or None."""
+    try:
+        import deep_gemm
+    except ImportError:
+        return None
+    q, (data, _), weights, _, _, _, ends = inputs
+    kv_cache = torch.empty(0, dtype=torch.uint8, device=q.device).set_(data.untyped_storage()).view(data.shape[0], page_size, 1, 132)
+    klen = ends.unsqueeze(1)
+    schedule = deep_gemm.get_paged_mqa_logits_metadata(klen, page_size, deep_gemm.get_num_sms())
+    max_kv_len = table.shape[1] * page_size
+    return lambda: deep_gemm.fp8_fp4_paged_mqa_logits((q.unsqueeze(1), None), kv_cache, weights, klen, table, schedule, max_kv_len)
+
+
 def kernels_per_call(fn):
     fn()
     torch.cuda.synchronize()
@@ -165,6 +180,19 @@ def main() -> None:
             gbps = valid * KV_BYTES / (p50 * 1e-6) / 1e9
             print(f"| {name} | {valid} | {variant} | {p50:.1f} | {p95:.1f} | {gbps:.0f} | {err:.2e} | "
                   f"{overlap:.4f} | {t50:.1f} | {t50 / p50:.1f}x |", flush=True)
+        if shape[4] is None and shape[3] == 64:  # the fact set DeepGEMM covers on SM90 (CR-KXDI-1)
+            try:
+                call = deepgemm_call(inputs, table, shape[3])
+                if call is not None:
+                    dense = call()[:, : ref.shape[1]]
+                    finite = torch.isfinite(ref)
+                    err = (dense[finite] - ref[finite]).abs().max().item()
+                    p50, p95 = timed(call, args.reps, args.warmup)
+                    gbps = valid * KV_BYTES / (p50 * 1e-6) / 1e9
+                    print(f"| {name} | {valid} | deepgemm | {p50:.1f} | {p95:.1f} | {gbps:.0f} | {err:.2e} | - | {t50:.1f} | "
+                          f"{t50 / p50:.1f}x |", flush=True)
+            except Exception as error:  # report and keep measuring the ports
+                print(f"| {name} | {valid} | deepgemm | failed: {type(error).__name__}: {error} |", flush=True)
         del inputs, table, ref
         torch.cuda.empty_cache()
     # After all timing: an attached profiler (CUPTI) slows the launches timed after it.

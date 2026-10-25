@@ -106,7 +106,24 @@
     `deepseek_v4_1` to `_mpk_v41.V41Backend`, and every other family to main's `_mirage._MirageBackend`; it is a
     per-request `step()` backend and runs unchanged through `_StepAdapter`.
 
-
+* **KX-decode_index (`decode_index` on the best public SM90 kernel; docs/brief-kx-decode_index.md):** no seam or
+  request-field changes. `superinfer.kernels.indexer.paged_decode.triton_paged_mqa_logits` keeps its name and
+  signature; it now dispatches to vLLM `6f51433` / SGLang `c00e7e1` ports in `superinfer/kernels/upstream/`
+  (default `vllm`). With `triton_indexer` detected, SM90 already resolves `decode_index` to it for page 128 and
+  for candidates at page 64; dense rows at page 64 resolve to DeepGEMM `sm90_fp8_paged_mqa_logits`.
+  - CR-KXDI-1, `deepinfer/kernels.toml:174-184`: to make `decode_index` resolve to `triton_paged_mqa_logits` on
+    every SM90 fact set, move the `triton_paged_mqa_logits` option (:180-184) above the SM90
+    `fp8_fp4_paged_mqa_logits` option (:174-178). Apply only if the H200 run in docs/kernel-matrix-v41.md
+    (decode_index row) shows the vLLM port at or below DeepGEMM's p50 on the dense page-64 shapes; otherwise
+    keep the order and close this request.
+  - CR-KXDI-2, `deepinfer/kernels.toml:18` and `:179` (text only): the
+    `triton_indexer` text says "in-tree Triton indexer kernels"; `triton_paged_mqa_logits` is now vLLM's
+    `_fp8_paged_mqa_logits_decode_kernel` adapted (SGLang `_fp4_index_logits_paged_kernel` port behind
+    `variant="sglang"`). Suggested :179 text: "Any page size, dense or candidates; vLLM 6f51433 paged FP8 MQA
+    logits adapted (superinfer/kernels/upstream/NOTICE); reads only the candidate keys, skips tiles past klen."
+  - CR-KXDI-3, note for CR-TOX-3: both ports skip every tile whose columns are all past the device-side `klen`
+    (no loads, no MMA), so the dense call's scan is bounded by `klen`; only the `-inf` stores span the full
+    static width.
 
 ## Retired branch: v41-mpk (2026-10-25)
 
