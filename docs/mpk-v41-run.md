@@ -334,7 +334,9 @@ python -m superinfer.mpk.builders.weights --synthetic DIR [--layers 2 --experts 
 
 It writes `config.json` (the V4.1 fixture config with layers and experts reduced, every other field unchanged),
 at least 2 `*.safetensors` shards plus `model.safetensors.index.json` using the real V4.1 tensor names, and a
-`tokenizer.json` that `load_hf_tokenizer` loads. It is generated at run time under the run directory and never
+`tokenizer.json` that `superinfer.engine.deepinfer_adapter.load_tokenizer` loads (V4.1 under `--engine mpk` takes its tokenizer
+there, `superinfer/server/launch.py:190`, with the release fixups of `deepinfer/hugging_face/tokenizer.py`;
+corrected 2026-10-26, the first text named `load_hf_tokenizer`). It is generated at run time under the run directory and never
 committed. `build_v41_graph` must accept it.
 
 ### I-3 Server events (MPKBIND emits, MPKLOGCMP consumes)
