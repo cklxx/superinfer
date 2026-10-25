@@ -526,3 +526,139 @@ class ServeBackend:
                  "accepted_tok_s": m.tok_s, "latency_p50_ms": None, "latency_p95_ms": None,
                  "peak_hbm_bytes": _nvidia_smi_peak_bytes(), "metrics": metrics,
                  "finite": finite, "has_nan": not finite, "detail": detail}]
+
+
+# Extras an OpenAI-compatible server may reject. vLLM and SGLang take `ignore_eos`; vLLM returns `token_id:<n>`
+# in logprobs.tokens with `return_tokens_as_token_ids`. `logprobs: 0` (standard) is always sent: one logprobs
+# entry per generated token is how arrivals are counted when a token decodes to no text.
+_REF_EXTRAS = ({"return_tokens_as_token_ids": True}, {"ignore_eos": True})
+_REF_BODY = {"temperature": 0.0, "logprobs": 0}
+
+
+@dataclass
+class RefBackend:
+    """An external OpenAI-compatible server (vLLM, SGLang) as the reference row: /v1/completions only.
+
+    No /server_info is read. `open` sends a 1-token probe with every extra of `_REF_EXTRAS` and, per HTTP 400,
+    drops the extra the error names (else the first); `facts["ref_extras"]` records what held. Without
+    `return_tokens_as_token_ids` the token ids are unknown (`detail.output_ids` None); without `ignore_eos` a run
+    that stops early is an error, as in superinfer.bench serve. `facts["server_version"]` is /version's
+    `version`, else the first /v1/models card's `version`, else "unknown".
+    """
+
+    url: str
+    timeout_s: float = 600.0
+    client: Any = None
+    name: str = "ref"
+    engine: str = "ref"  # what the summary reports instead of the config's engine
+    synthetic: bool = False
+    _client: Any = None
+    _model: str = ""
+    _extras: dict[str, Any] = field(default_factory=dict)
+
+    def capabilities(self, experiment: Experiment) -> frozenset[str] | None:
+        return None
+
+    def open(self, experiment: Experiment) -> dict[str, Any]:
+        if experiment.kind != "serve" or DRAFT_AXIS in experiment.sweep:
+            raise Refused(f"{experiment.name}: the ref backend measures a serve config without a {DRAFT_AXIS} sweep")
+        import httpx
+
+        self._client = self.client or httpx.Client(base_url=self.url, timeout=self.timeout_s)
+        try:
+            models = self._client.get("/v1/models")
+            models.raise_for_status()
+            cards = models.json().get("data") or []
+        except (httpx.HTTPError, ValueError) as exc:
+            raise Refused(f"{self.url}/v1/models: {exc!r}") from exc
+        if not cards:
+            raise Refused(f"{self.url}/v1/models lists no model")
+        self._model = cards[0]["id"]
+        version = None
+        try:
+            response = self._client.get("/version")
+            if response.status_code == 200:
+                version = response.json().get("version")
+        except (httpx.HTTPError, ValueError):
+            pass
+        version = version or cards[0].get("version") or "unknown"
+        extras = [dict(e) for e in _REF_EXTRAS]
+        while True:
+            body = {"model": self._model, "prompt": [1, 2, 3], "max_tokens": 1} | _REF_BODY
+            for e in extras:
+                body |= e
+            try:
+                response = self._client.post("/v1/completions", json=body)
+            except httpx.HTTPError as exc:
+                raise Refused(f"{self.url}/v1/completions: {exc!r}") from exc
+            if response.status_code == 200:
+                break
+            if response.status_code != 400 or not extras:
+                raise Refused(f"{self.url}/v1/completions probe: HTTP {response.status_code}: {response.text[:300]}")
+            named = [e for e in extras if any(k in response.text for k in e)]
+            extras.remove(named[0] if named else extras[0])
+        self._extras = {k: v for e in extras for k, v in e.items()}
+        return {"arch": experiment.platform, "device": "server", "url": self.url, "driver": _nvidia_driver(),
+                "model_id": self._model, "server_version": version, "ref_extras": sorted(self._extras)}
+
+    def clock(self) -> float:
+        return time.monotonic()
+
+    def close(self) -> None:
+        if self._client is not None and self._client is not self.client:
+            self._client.close()
+
+    def _one(self, ids: list[int], output_len: int) -> tuple[Any, list[int] | None]:
+        from superinfer.bench import serve as B
+
+        body = {"model": self._model, "prompt": ids, "max_tokens": output_len, "stream": True,
+                "stream_options": {"include_usage": True}} | _REF_BODY | self._extras
+        sent, arrivals, token_ids, tokens, done = time.perf_counter(), [], [], None, False
+        with self._client.stream("POST", "/v1/completions", json=body) as response:
+            if response.status_code != 200:
+                raise B.BenchError(f"/v1/completions returned HTTP {response.status_code}: {response.read().decode(errors='replace')[:300]}")
+            for data in B._sse_data(response.iter_lines()):
+                now = time.perf_counter()
+                if data == "[DONE]":
+                    done = True
+                    break
+                event = json.loads(data)
+                if "error" in event:
+                    raise B.BenchError(f"server error in stream: {event['error']}")
+                for choice in event.get("choices") or []:
+                    got = ((choice.get("logprobs") or {}).get("tokens")) or []
+                    if choice.get("text") or got:
+                        arrivals.append((now, max(len(got), 1)))
+                    token_ids += [int(t.split(":", 1)[1]) for t in got if t.startswith("token_id:")]
+                if event.get("usage"):
+                    tokens = event["usage"]["completion_tokens"]
+        if not done:
+            raise B.BenchError("stream ended without [DONE]")
+        metrics = B.run_metrics(sent, arrivals, tokens)
+        if metrics.output_tokens < output_len:
+            raise B.BenchError(f"run returned {metrics.output_tokens} tokens, expected {output_len}"
+                               + ("" if "ignore_eos" in self._extras else " (the server refused ignore_eos)"))
+        return metrics, token_ids if "return_tokens_as_token_ids" in self._extras and len(token_ids) == metrics.output_tokens else None
+
+    def measure(self, experiment: Experiment, index: int, seed: int, point_index: int, point: dict[str, Any],
+                repetition: int | None, kernels: dict[str, ResolvedKernel]) -> list[dict[str, Any]]:
+        import httpx
+
+        from superinfer.bench import serve as B
+
+        inp, outp = point["input_len"], point["output_len"]
+        try:
+            if repetition == 0:
+                for w in range(experiment.warmups):
+                    self._one(B.prompt_ids(inp, _prompt_seed(seed, point, None, w + 1)), outp)
+            prompt_seed = _prompt_seed(seed, point, repetition)
+            m, output_ids = self._one(B.prompt_ids(inp, prompt_seed), outp)
+        except (B.BenchError, httpx.HTTPError, ValueError) as exc:
+            raise MeasurementError(str(exc)) from exc
+        finite = all(math.isfinite(v) for v in (m.ttft_ms, m.p50_ms, m.p95_ms, m.tok_s))
+        detail = {"prompt_seed": prompt_seed, "output_ids": output_ids, "output_tokens": m.output_tokens,
+                  "intervals_ms": list(m.intervals_ms)}
+        return [{"candidate": "server", "ttft_ms": m.ttft_ms, "itl_p50_ms": m.p50_ms, "itl_p95_ms": m.p95_ms,
+                 "accepted_tok_s": m.tok_s, "latency_p50_ms": None, "latency_p95_ms": None,
+                 "peak_hbm_bytes": _nvidia_smi_peak_bytes(), "metrics": {"output_tokens": m.output_tokens},
+                 "finite": finite, "has_nan": not finite, "detail": detail}]
