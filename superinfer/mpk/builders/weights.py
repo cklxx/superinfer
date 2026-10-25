@@ -319,8 +319,18 @@ def load_shard(index: CheckpointIndex, shard: str, device: str = "cpu") -> dict[
 SYNTHETIC_RANDOM_MAX_BYTES = 1 << 20
 
 
-def synthetic_config(layers: int, experts: int) -> dict[str, Any]:
-    """The V4.1 fixture config with `num_hidden_layers` and `n_routed_experts` reduced, per-layer lists cut."""
+# `tiny=True` widths: every tensor stays under SYNTHETIC_RANDOM_MAX_BYTES, so every weight is seeded random and a real
+# forward (the CPU adapter) yields ids that depend on the prompt. The release widths write embed and head as zeros.
+TINY_WIDTHS = {"vocab_size": 1024, "hidden_size": 256, "moe_intermediate_size": 128, "num_attention_heads": 8,
+               "head_dim": 64, "qk_rope_head_dim": 16, "q_lora_rank": 128, "o_lora_rank": 64, "o_groups": 2,
+               "sliding_window": 16, "index_n_heads": 4, "index_head_dim": 32, "index_topk": 16}
+
+
+def synthetic_config(layers: int, experts: int, *, tiny: bool = False) -> dict[str, Any]:
+    """The V4.1 fixture config with `num_hidden_layers` and `n_routed_experts` reduced, per-layer lists cut.
+
+    `tiny`: the widths in TINY_WIDTHS and every main layer dense (compress_ratio 0). The plan's compressed layers read
+    an index query and index keys no plan op produces, so no runtime can execute them yet."""
     cfg = json.loads(FIXTURE_CONFIG.read_text())
     t = cfg["text_config"]
     if not 1 <= layers <= t["num_hidden_layers"]:
@@ -332,6 +342,9 @@ def synthetic_config(layers: int, experts: int) -> dict[str, Any]:
     ratios = t["compress_ratios"]
     t["compress_ratios"] = ratios[:layers] + ratios[t["num_hidden_layers"]:]
     t["num_hidden_layers"], t["n_routed_experts"] = layers, experts
+    if tiny:
+        t |= TINY_WIDTHS
+        t["compress_ratios"] = [0] * layers + t["compress_ratios"][layers:]
     return cfg
 
 
@@ -396,7 +409,7 @@ def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[in
 
 def _write_tokenizer(root: Path, t: Mapping[str, Any], cfg: Mapping[str, Any]) -> None:
     """A byte-level BPE over the full vocab: bos/eos/pad at the config's ids, 256 byte tokens, then fillers, so
-    every id a fake runtime emits decodes."""
+    every id a runtime emits decodes."""
     from transformers.convert_slow_tokenizer import bytes_to_unicode
 
     specials = {cfg["bos_token_id"]: "<｜begin▁of▁sentence｜>", cfg["eos_token_id"]: "<｜end▁of▁sentence｜>",
@@ -422,10 +435,12 @@ def _write_tokenizer(root: Path, t: Mapping[str, Any], cfg: Mapping[str, Any]) -
         "unk_token": None, "add_bos_token": False, "add_eos_token": False}, ensure_ascii=False))
 
 
-def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed: int = 0) -> Path:
-    """A BF16 V4.1 checkpoint with the released tensor names: config.json, shards + index, tokenizer.json."""
+def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed: int = 0,
+                    tiny: bool = False) -> Path:
+    """A BF16 V4.1 checkpoint with the released tensor names: config.json, shards + index, tokenizer.json.
+    `tiny`: see `synthetic_config`."""
     root = Path(root)
-    cfg = synthetic_config(layers, experts)
+    cfg = synthetic_config(layers, experts, tiny=tiny)
     t = cfg["text_config"]
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.json").write_text(json.dumps(cfg, indent=2))
@@ -448,9 +463,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--layers", type=int, default=2)
     parser.add_argument("--experts", type=int, default=8)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--tiny", action="store_true",
+                        help="small widths, every tensor seeded random, dense layers: what the CPU adapter runs")
     args = parser.parse_args(argv)
     try:
-        root = write_synthetic(args.synthetic, layers=args.layers, experts=args.experts, seed=args.seed)
+        root = write_synthetic(args.synthetic, layers=args.layers, experts=args.experts, seed=args.seed,
+                               tiny=args.tiny)
     except ValueError as exc:
         parser.error(str(exc))
     index = open_checkpoint(root)
