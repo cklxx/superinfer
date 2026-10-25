@@ -50,9 +50,15 @@ def index_case(rng: np.random.Generator, lengths: list[int], page_size: int) -> 
     k_codes, k_scale = v41.quantize_per_row(k)
     page_table = rng.permutation(pages)[: batch * max_pages].reshape(batch, max_pages).astype(np.int32)
     return IndexCase(
-        q, k, weights, q_codes, q_scale,
+        q,
+        k,
+        weights,
+        q_codes,
+        q_scale,
         (k_codes.reshape(pages, page_size, dim), k_scale.reshape(pages, page_size)),
-        page_table, np.asarray(lengths), page_size,
+        page_table,
+        np.asarray(lengths),
+        page_size,
     )
 
 

@@ -24,7 +24,7 @@ from tests.mpk._v41_attention_data import (
 from third_party.mirage_mpk.builders import v41_attention as v41
 
 
-def test_shape_reads_the_checkpoint_config():
+def test_shape_reads_the_checkpoint_config() -> None:
     text = json.loads(CONFIG.read_text())["text_config"]
     assert SHAPE.num_heads == text["num_attention_heads"]
     assert SHAPE.head_dim == text["head_dim"]
@@ -38,7 +38,7 @@ def test_shape_reads_the_checkpoint_config():
         assert SHAPE.index_k_layer(source) == source
 
 
-def test_fp8_codes_round_trip_and_round_to_nearest():
+def test_fp8_codes_round_trip_and_round_to_nearest() -> None:
     finite = np.array([c for c in range(256) if c not in (0x7F, 0xFF, 0x80)], dtype=np.uint8)
     assert (v41.fp8_encode(v41.fp8_decode(finite)) == finite).all()
     x = np.random.default_rng(0).standard_normal(10_000).astype(np.float32) * 50
@@ -50,7 +50,7 @@ def test_fp8_codes_round_trip_and_round_to_nearest():
     assert v41.fp8_decode(v41.fp8_encode(np.array([1e6, -1e6]))).tolist() == [v41.FP8_E4M3_MAX, -v41.FP8_E4M3_MAX]
 
 
-def test_bf16_round_is_nearest_even():
+def test_bf16_round_is_nearest_even() -> None:
     x = np.random.default_rng(1).standard_normal(10_000).astype(np.float32)
     r = v41.bf16_round(x)
     assert (r.view(np.uint32) & 0xFFFF == 0).all()
@@ -58,7 +58,7 @@ def test_bf16_round_is_nearest_even():
     assert v41.bf16_round(np.array([1 + 2.0**-8], dtype=np.float32))[0] == 1.0  # tie to even
 
 
-def test_kv_records_dequantize_within_one_fp8_step():
+def test_kv_records_dequantize_within_one_fp8_step() -> None:
     latent = np.random.default_rng(2).standard_normal((16, SHAPE.head_dim)).astype(np.float32) * 3
     records = v41.quantize_kv_records(latent)
     assert records.shape == (16, SHAPE.kv_record_bytes) and records.dtype == np.uint8
@@ -69,11 +69,13 @@ def test_kv_records_dequantize_within_one_fp8_step():
 
 
 @pytest.mark.parametrize("lengths", [[300, 77], [SHAPE.index_topk // 2, 0]])
-def test_ref_index_topk_matches_brute_force(lengths):
+def test_ref_index_topk_matches_brute_force(lengths: list[int]) -> None:
     page_size = 64
     case = index_case(np.random.default_rng(3), lengths, page_size)
     topk = SHAPE.index_topk
-    indices, scores = v41._ref_index_topk(case.q_codes, case.k_index, case.page_table, topk, weights=case.folded_weights, lengths=case.lengths)
+    indices, scores = v41._ref_index_topk(
+        case.q_codes, case.k_index, case.page_table, topk, weights=case.folded_weights, lengths=case.lengths
+    )
     assert indices.shape == scores.shape == (len(lengths), topk)
     keys = v41.fp8_decode(case.k_index[0]).reshape(-1, SHAPE.index_head_dim) * case.k_index[1].reshape(-1, 1)
     for b, length in enumerate(lengths):
@@ -89,7 +91,7 @@ def test_ref_index_topk_matches_brute_force(lengths):
         assert (scores[b, :n] == v41.bf16_round(scores[b, :n])).all()
 
 
-def test_ref_index_topk_overlap_against_bf16_at_8k():
+def test_ref_index_topk_overlap_against_bf16_at_8k() -> None:
     """FP8 Q/K indexer keeps >= 95% of the top-k a BF16 Q/K indexer keeps, per request, at context 8K."""
     page_size = 64
     batch = 4
@@ -110,10 +112,12 @@ def test_ref_index_topk_overlap_against_bf16_at_8k():
 
 @pytest.mark.parametrize("sink", [False, True])
 @pytest.mark.parametrize("window", [False, True])
-def test_ref_attend_topk_matches_dense_fp32(sink, window):
+def test_ref_attend_topk_matches_dense_fp32(sink: bool, window: bool) -> None:
     case = attn_case(np.random.default_rng(5), batch=2, slots=4 * SHAPE.index_topk, page_size=64, holes=SHAPE.index_topk // 8)
     out, lse = v41._ref_attend_topk(
-        case.q, case.cache, case.indices,
+        case.q,
+        case.cache,
+        case.indices,
         softmax_scale=SHAPE.softmax_scale,
         attn_sink=case.sink if sink else None,
         **(dict(extra_cache=case.window_cache, extra_indices=case.window_indices, extra_lengths=case.window_lengths) if window else {}),
@@ -124,7 +128,9 @@ def test_ref_attend_topk_matches_dense_fp32(sink, window):
     assert np.abs(out - dense).max() <= ATTN_MAX_ABS_ERR
 
 
-def test_ref_attend_topk_without_rows_is_zero():
+def test_ref_attend_topk_without_rows_is_zero() -> None:
     case = attn_case(np.random.default_rng(6), batch=1, slots=SHAPE.index_topk, page_size=64)
-    out, lse = v41._ref_attend_topk(case.q, case.cache, np.full_like(case.indices, -1), softmax_scale=SHAPE.softmax_scale, attn_sink=case.sink)
+    out, lse = v41._ref_attend_topk(
+        case.q, case.cache, np.full_like(case.indices, -1), softmax_scale=SHAPE.softmax_scale, attn_sink=case.sink
+    )
     assert (out == 0).all() and np.isneginf(lse).all()

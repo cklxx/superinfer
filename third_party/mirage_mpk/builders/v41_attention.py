@@ -420,6 +420,12 @@ def _device_tasks() -> None:
     return None
 
 
+# Bound only when the device tasks exist: the symbol the proposed `mirage_sparse_mla_sm90` build capability
+# checks for (docs/CHANGE-REQUESTS.md, V41INDEX), so importing this numpy module alone never declares it.
+if _device_tasks() is not None:
+    SM90_SPARSE_MLA_TASKS = _device_tasks()
+
+
 def sparse_mla_decode(
     shape: V41AttentionShape,
     layer: int,
@@ -452,7 +458,9 @@ def sparse_mla_decode(
     indices = None
     if shape.is_sparse(layer):
         if index_q is None or index_weights is None or index_k is None:
-            raise ValueError(f"layer {layer} is sparse (compress ratio {shape.compress_ratios[layer]}): index_q, index_weights, index_k required")
+            raise ValueError(
+                f"layer {layer} is sparse (compress ratio {shape.compress_ratios[layer]}): index_q, index_weights, index_k required"
+            )
         select = _ref_index_topk if reference else index_topk
         indices, _ = select(index_q, index_k, page_table, shape.index_topk, weights=index_weights, lengths=lengths)
     elif window_indices is None:
@@ -488,7 +496,11 @@ def plan_sparse_mla_decode(shape: V41AttentionShape, *, layer: int, batch: int, 
                 op="index_logits",
                 kernel=SM90_TASKS[0],
                 grid=(batch, pages),
-                shapes=dict(q=(batch, shape.index_n_heads, shape.index_head_dim), k=(pages, page_size, shape.index_head_dim), out=(batch, compressed)),
+                shapes=dict(
+                    q=(batch, shape.index_n_heads, shape.index_head_dim),
+                    k=(pages, page_size, shape.index_head_dim),
+                    out=(batch, compressed),
+                ),
                 dtype="fp8_e4m3->bf16",
                 index_k_layer=shape.index_k_layer(layer),
                 read_bytes=batch * compressed * (shape.index_head_dim + 4),
@@ -510,7 +522,11 @@ def plan_sparse_mla_decode(shape: V41AttentionShape, *, layer: int, batch: int, 
             op="attend_split",
             kernel=SM90_TASKS[2],
             grid=(batch, splits),
-            shapes=dict(q=(batch, shape.num_heads, shape.head_dim), rows=(batch, width, shape.head_dim), partial=(batch, splits, shape.num_heads, shape.head_dim)),
+            shapes=dict(
+                q=(batch, shape.num_heads, shape.head_dim),
+                rows=(batch, width, shape.head_dim),
+                partial=(batch, splits, shape.num_heads, shape.head_dim),
+            ),
             dtype="bf16 q x fp8 kv -> fp32 partials",
             read_bytes=batch * width * shape.kv_record_bytes,
         )
