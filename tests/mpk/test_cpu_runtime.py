@@ -77,3 +77,77 @@ def test_no_python_file_mentions_the_deleted_runtime():
     hits = [f"{path.relative_to(REPO)}:{n}" for root in ("superinfer", "tests") for path in (REPO / root).rglob("*.py")
             for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1) if needle in line.lower()]
     assert hits == [], hits
+
+
+def _base_freq(theta, dim):
+    import numpy as np
+
+    return theta ** (-np.arange(0, dim, 2, dtype=np.float64) / dim)
+
+
+def _yarn_freq(theta, dim, scaling):
+    import math
+
+    import numpy as np
+
+    def correction(rotations):
+        return dim * math.log(scaling["original_max_position_embeddings"] / (rotations * 2 * math.pi)) / (
+            2 * math.log(theta))
+
+    low = max(math.floor(correction(scaling["beta_fast"])), 0)
+    high = min(math.ceil(correction(scaling["beta_slow"])), dim - 1)
+    ramp = np.clip((np.arange(dim // 2) - low) / (high - low), 0, 1)
+    base = _base_freq(theta, dim)
+    return base / scaling["factor"] * ramp + base * (1 - ramp)
+
+
+@pytest.mark.portable
+def test_window_and_compressed_layers_rotate_at_deepinfers_two_different_frequencies():
+    """DeepInfer: a window-only layer is base RoPE at rope_theta, a compressed layer YaRN at compress_rope_theta.
+    The CPU runtime's per-layer frequencies are those (tests/mpk/test_wire.py checks the device tables share them)."""
+    import numpy as np
+
+    from superinfer.mpk.adapters.cpu.runtime import layer_inv_freq
+
+    full = json.loads(weights.FIXTURE_CONFIG.read_text())
+    t = full["text_config"]
+    plan = build_v41_graph(full, seq_len=MAX_LEN - 1, max_new=1, device="cuda")
+    window = next(layer for layer, ratio in enumerate(t["compress_ratios"]) if not ratio)
+    compressed = next(op.layer for op in plan.ops if op.name == "kv_compress")
+    dim = t["qk_rope_head_dim"]
+    w, c = layer_inv_freq(plan, window).numpy(), layer_inv_freq(plan, compressed).numpy()
+    np.testing.assert_allclose(w, _base_freq(t["rope_theta"], dim), rtol=1e-12)
+    np.testing.assert_allclose(c, _yarn_freq(t["compress_rope_theta"], dim, t["rope_scaling"]), rtol=1e-12)
+    # the two classes really differ: past pair 0 every compressed pair is slower (a 16x larger theta, then YaRN)
+    assert w[0] == c[0] == 1 and (c[1:] < w[1:]).all() and w[-1] / c[-1] > 100
+    # a window layer is not YaRN: YaRN at rope_theta would slow its low-frequency pairs
+    assert not np.allclose(w, _yarn_freq(t["rope_theta"], dim, t["rope_scaling"]))
+
+
+@pytest.mark.portable
+def test_a_bound_runtime_rotates_its_window_layers_at_plain_rope_theta(model):
+    import numpy as np
+
+    config = json.loads((model / "config.json").read_text())
+    t = config["text_config"]
+    assert t["rope_scaling"]["rope_type"] == "yarn"  # the tiny config has YaRN scaling: window layers ignore it
+    plan = build_v41_graph(config, seq_len=MAX_LEN - 1, max_new=1, device="cuda")
+    pmap = weights.map_parameters(weights.open_checkpoint(model), plan)
+    runtime = bind_runtime(plan, device="cpu", max_batch_size=1, max_model_len=MAX_LEN, weights=pmap, config=config)
+    assert sorted(runtime._inv_freqs) == [0, 1, 2, 3]
+    for freq in runtime._inv_freqs.values():
+        np.testing.assert_allclose(freq.numpy(), _base_freq(t["rope_theta"], t["qk_rope_head_dim"]), rtol=1e-12)
+
+
+@pytest.mark.portable
+def test_a_layer_without_its_rope_theta_is_refused_by_name(model):
+    from dataclasses import replace
+
+    config = json.loads((model / "config.json").read_text())
+    plan = build_v41_graph(config, seq_len=MAX_LEN - 1, max_new=1, device="cuda")
+    plan = replace(plan, derived={k: v for k, v in plan.derived.items() if k != "rope_theta"})
+    store = next(op for op in plan.ops if op.name == "swa_kv_store")
+    with pytest.raises(RuntimeError, match=rf"^CPU runtime: op swa_kv_store#{store.index} \(layer 0\) cannot execute: "
+                                           r"glue op swa_kv_store: the plan carries no rope_theta for layer 0's RoPE"):
+        bind_runtime(plan, device="cpu", max_batch_size=1, max_model_len=MAX_LEN,
+                     weights=weights.map_parameters(weights.open_checkpoint(model), plan), config=config)
