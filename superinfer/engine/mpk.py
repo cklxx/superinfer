@@ -1,6 +1,6 @@
 """MPK lifecycle and streaming behind the frozen Engine seam (decision D-13).
 
-The device boundary is a batch call (docs/vllm-seam.md handoff 1): one
+The device boundary is a batch call (seam doc, handoff 1): one
 `execute_step` advances every running request by one token. A per-request
 `step(request_id)` backend still plugs in through `_StepAdapter`. Sampling is
 greedy and happens here, per request (handoff 4). DeepSeek-V4.1 binds the V41BUILD
