@@ -74,6 +74,8 @@ class BoundRuntime:
     # -- the runner protocol ---------------------------------------------------------------------------
     def load_weight(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
         if self.weights is not None and name not in self.weights.entries:
+            if name in self.weights.unused_tensors:  # streamed by the loader, used by no plan op (hc_*, attn_sink, ...)
+                return
             raise KeyError(f"bound runtime: checkpoint tensor {name} is not in the parameter map")
         self._upload(name, dtype, tuple(shape), data)
 
