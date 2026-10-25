@@ -35,6 +35,13 @@ Do this, in order, and commit per section:
 - Grep the tree for `third_party`, `mirage_mpk`, `draft群`, `TODO(research)` and fix or archive each hit. The only allowed
   remainders are inside `superinfer/mpk/runtime/` headers.
 
+
+**Exception — keep these alive**
+
+- Do not remove the worktree `/home/ckl/projects/superinfer-wt/V41LEAD` nor the branch `node-rehearsal`; the lead is
+  actively writing the boot sheet there. Remove everything else.
+- Do not remove the worktree `/home/ckl/projects/superinfer-wt/CLEANUP` itself.
+
 **4. Prove it is clean**
 
 ```sh
