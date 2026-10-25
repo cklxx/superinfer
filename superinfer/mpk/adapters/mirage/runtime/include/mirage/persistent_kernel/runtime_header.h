@@ -133,6 +133,8 @@ enum TaskType {
   TASK_V41_SPARSE_MLA_MERGE_SM90 = 168,
   TASK_V41_INDEX_LOGITS_SM90 = 169,
   TASK_V41_INDEX_TOPK_SM90 = 170,
+  TASK_V41_SWA_KV_STORE_SM90 = 171,
+  TASK_V41_KV_GATHER_SM90 = 172,
   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
   // SM100 Tasks
   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task

@@ -24,8 +24,10 @@
 // DeepSeek-V4.1 glue tasks (SIMT, superinfer)
 #include "tasks/hopper/v41_index_hopper.cuh"
 #include "tasks/hopper/v41_inverse_rope_hopper.cuh"
+#include "tasks/hopper/v41_kv_gather_hopper.cuh"
 #include "tasks/hopper/v41_router_topk_hopper.cuh"
 #include "tasks/hopper/v41_sparse_mla_hopper.cuh"
+#include "tasks/hopper/v41_swa_kv_store_hopper.cuh"
 // Blackwell task impls
 
 #include "tasks/blackwell/argmax_sm100.cuh"

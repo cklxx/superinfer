@@ -40,6 +40,10 @@ GLUE6 = {"attend_split": 40, "attend_merge": 40, "attn_inverse_rope": 40, "route
 # gather on all 40 layers, the compressor and index keys on the 4 KV sources, the index query on the 8 index sources
 FRONT_GLUE = {"swa_kv_store": 40, "kv_gather": 40, "kv_compress": 4, "index_k_store": 4, "index_q_prep": 8}
 FRONT_LINEAR = {"kv_compress_proj": 4, "index_k_proj": 4, "index_q_proj": 8, "index_weights_proj": 8}
+# The front-end glue kinds glue6-fe gave SM90 tasks (GLUE_KERNELS), and the ones still without (UNWIRED_GLUE)
+FRONT_WIRED = {"swa_kv_store", "kv_gather"}
+FRONT_UNWIRED = set(FRONT_GLUE) - FRONT_WIRED
+PATCHES = sorted((ROOT / "scripts/mirage-native-patches").glob("*.patch"))
 SHAPE = V41AttentionShape.from_config(FULL)
 
 
@@ -52,7 +56,8 @@ def plans() -> Iterator[tuple[str, GraphPlan]]:
 
 def test_every_op_maps_to_a_callable_or_is_a_front_end_glue_kind_with_a_written_reason() -> None:
     assert {t.register_name for t in SM90_TASKS.values()} <= set(REGISTRARS)
-    assert set(UNWIRED_GLUE) == set(FRONT_GLUE) and not set(UNWIRED_GLUE) & set(GLUE_KERNELS)
+    assert set(UNWIRED_GLUE) == FRONT_UNWIRED and not set(UNWIRED_GLUE) & set(GLUE_KERNELS)
+    assert set(GLUE_KERNELS) >= FRONT_WIRED
     for name, why in UNWIRED_GLUE.items():  # the missing SM90 maths, and where DeepInfer computes it
         assert why.startswith("no SM90 task ") and re.search(r"deepinfer/\S+\.py:\d+", why), (name, why)
     for label, plan in plans():
@@ -67,24 +72,29 @@ def test_every_op_maps_to_a_callable_or_is_a_front_end_glue_kind_with_a_written_
             if op.name in GLUE6:
                 assert kernel == GLUE_KERNELS[op.name], (label, op.name)
                 glue[op.name] += 1
+            if op.name in FRONT_WIRED:
+                assert op.kernel is None and kernel == GLUE_KERNELS[op.name], (label, op.name)
+                front[op.name] += 1
             if op.name in FRONT_LINEAR:
                 assert kernel == SM90_TASKS["linear_layer"].register_name, (label, op.name)
                 front[op.name] += 1
         if label == "full":
             assert len(plan.ops) == 901 and dict(glue) == GLUE6, glue
             assert dict(front) == FRONT_GLUE | FRONT_LINEAR, front
-            assert unwired_kinds(plan) == sorted(FRONT_GLUE)
+            assert unwired_kinds(plan) == sorted(FRONT_UNWIRED)
         if label.endswith("dense"):
             assert not front, front
 
 
-@pytest.mark.parametrize("op_name", sorted(GLUE6))
+@pytest.mark.parametrize("op_name", sorted(set(GLUE6) | FRONT_WIRED))
 def test_each_glue6_kernel_has_a_header_a_tasktype_a_native_branch_and_a_layer_method(op_name: str) -> None:
     """Covered means compilable: a REGISTRARS entry alone would fail at register_task on the node."""
     kernel = GLUE_KERNELS[op_name]
     stem = kernel.removesuffix("_sm90")  # v41_router_topk
     task_type = f"TASK_{stem.upper()}_SM90"
-    patch = (ROOT / "scripts/mirage-native-patches/0001-v41-sm90-glue-tasks.patch").read_text()
+    # GLUE6's six in 0001, the front end in 0002; build-mirage-native.sh applies them in name order
+    assert [p.name for p in PATCHES] == ["0001-v41-sm90-glue-tasks.patch", "0002-v41-sm90-front-end-tasks.patch"]
+    patch = "".join(p.read_text() for p in PATCHES)
     assert f'+  }} else if (name == "{kernel}") {{' in patch
     assert f"+int TaskRegister::register_{kernel}_task(" in patch
     assert f"+  task_type_to_name[{task_type}] = \"{task_type}\";" in patch
@@ -105,10 +115,11 @@ def test_the_full_plan_is_refused_in_one_line_at_its_first_front_end_glue_op_wit
     with pytest.raises(WiringError) as real:
         resolve(plan)
     first = next(op for op in plan.ops if op.name in UNWIRED_GLUE)
-    split = next(op for op in plan.ops if op.name == "attend_split")
-    assert first.name == "swa_kv_store" and first.index < split.index
-    assert f"op swa_kv_store#{first.index} (layer 0) kernel None has no registration function" in str(real.value)
-    assert str(real.value).endswith(f"plan ops unwired): {UNWIRED_GLUE['swa_kv_store']}"), real.value
+    # the window-only layers 0 and 1 wire whole; the first refusal is layer 2's compressor
+    assert first.name == "kv_compress" and first.layer == 2
+    assert all(REGISTRARS.get(kernel_of(op) or "") for op in plan.ops[:first.index])
+    assert f"op kv_compress#{first.index} (layer 2) kernel None has no registration function" in str(real.value)
+    assert str(real.value).endswith(f"plan ops unwired): {UNWIRED_GLUE['kv_compress']}"), real.value
 
     named = head_only(plan)
     named.ops[2] = replace(named.ops[2], kernel="no_such_kernel")
@@ -148,9 +159,10 @@ def test_every_op_left_unwireable_has_a_written_reason_and_only_those() -> None:
     plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
     assert plan_gaps(plan) == []
     unwired = [op for op in plan.ops if REGISTRARS.get(kernel_of(op) or "") is None]
-    assert Counter(op.name for op in unwired) == FRONT_GLUE
+    assert Counter(op.name for op in unwired) == {k: n for k, n in FRONT_GLUE.items() if k in FRONT_UNWIRED}
     assert all(op.kernel is None and UNWIRED_GLUE[op.name] for op in unwired)
-    assert len(plan.ops) - len(unwired) == 805
+    assert len(plan.ops) - len(unwired) == 901 - sum(FRONT_GLUE[k] for k in FRONT_UNWIRED)
+    assert plan.derived["rms_norm_eps"][0] == FULL["text_config"]["rms_norm_eps"]
     index_layers = [op.layer for op in plan.ops if op.name == "index_logits"]
     assert index_layers == FULL["text_config"]["index_source_layer_ids"]
     merge = next(op for op in plan.ops if op.name == "attend_merge")
@@ -261,3 +273,95 @@ def test_every_front_end_weight_key_maps_to_its_checkpoint_tensors_on_the_right_
                 assert (sum(p[0] for p in parts), *parts[0][1:]) == shape, (op.name, op.layer, key, parts)
     # nothing the front end should read is left unused
     assert not [n for n in pmap.unused_tensors if ".compressor." in n or ".indexer." in n or ".kv_norm." in n]
+
+
+# -- the front-end registrars, driven on CPU through a recording PersistentKernel -------------------------------------
+
+class _Tensor:
+    def __init__(self, name: str, dims: tuple[int, ...], dtype: str) -> None:
+        self.name, self.dims, self.dtype = name, tuple(dims), dtype
+
+    @property
+    def num_dims(self) -> int:
+        return len(self.dims)
+
+    def dim(self, i: int) -> int:
+        return self.dims[i]
+
+
+class _Recorder:
+    """Stands where PersistentKernel stands: new_tensor/attach_input make named tensors, layer calls are recorded."""
+
+    page_size = 64
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    def new_tensor(self, *, dims: tuple[int, ...], dtype: str, name: str, io_category: str) -> _Tensor:
+        return _Tensor(name, dims, dtype)
+
+    def attach_input(self, *, torch_tensor: Any, name: str) -> _Tensor:
+        return _Tensor(name, torch_tensor.shape, str(torch_tensor.dtype))
+
+    def __getattr__(self, method: str) -> Any:
+        if not method.startswith("v41_"):
+            raise AttributeError(method)
+        return lambda **kw: self.calls.append((method, kw))
+
+
+class _Shaped:
+    def __init__(self, *shape: int, dtype: str = "bf16") -> None:
+        self.shape, self.dtype = shape, dtype
+
+
+def _register_front_end(plan: GraphPlan, names: set[str]):
+    """Every plan op through its registrar, tensors standing in for the device; the recorded calls of `names`."""
+    from superinfer.mpk.adapters.mirage import wire
+
+    rope = plan.derived["qk_rope_head_dim"][0]
+    weights = {(op.index, key): _Shaped(*shape) for op in plan.ops for key, shape in op.weights.items()}
+    weights |= {(op.index, t): _Shaped(4096, rope // 2, dtype="fp32") for op in plan.ops for t in ("cos", "sin")}
+    pk = _Recorder()
+    pkm = type("pkm", (), {d: d for d in ("bfloat16", "float32", "int32", "int64", "uint8")})
+    w = wire._Wiring(pk, pkm, None, plan, weights, {})
+    seen = []
+    for op in plan.ops:
+        if op.name not in names:  # the producers the front end reads: every output named as the plan names it
+            for key, shape in op.outputs.items():
+                w.env[key] = _Tensor(f"op{op.index}_{key}", shape, "int32" if op.name == "index_topk" else "bf16")
+            continue
+        before = len(pk.calls)
+        REGISTRARS[kernel_of(op)](w, op)
+        assert len(pk.calls) == before + 1, op.name
+        seen.append((op, *pk.calls[-1]))
+    return seen
+
+
+def test_the_window_store_and_row_gather_registrars_pass_the_plan_shapes_to_their_layer_methods() -> None:
+    plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
+    t = FULL["text_config"]
+    hd, window, topk = t["head_dim"], t["sliding_window"], t["index_topk"]
+    calls = _register_front_end(plan, {"swa_kv_store", "kv_gather"})
+    stores = [c for c in calls if c[0].name == "swa_kv_store"]
+    gathers = [c for c in calls if c[0].name == "kv_gather"]
+    assert len(stores) == len(gathers) == 40
+    for op, method, kw in stores:
+        assert method == "v41_swa_kv_store_layer" and kw["grid_dim"] == (1, 1, 1)
+        assert kw["input"].dims == (1, t["q_lora_rank"] + hd) and kw["kv_offset"] == t["q_lora_rank"]
+        assert kw["weight"].dims == (hd,) and kw["output"].dims == (1, window, hd + hd // 32)
+        assert kw["output"].dtype == "uint8" and kw["output"].name == f"op{op.index}_swa_kv_store_swa_cache"
+        assert (kw["head_dim"], kw["rotary_dim"], kw["eps"], kw["interleaved"]) == (hd, 64, t["rms_norm_eps"], True)
+    for op, method, kw in gathers:
+        store = next(c for c in stores if c[0].layer == op.layer)
+        assert method == "v41_kv_gather_layer" and kw["swa"] is store[2]["output"]  # this layer's own ring
+        assert kw["output"].dims == (1, window + (topk if SHAPE.is_sparse(op.layer) else 0), hd)
+        assert kw["window_rows"] == window and kw["head_dim"] == hd
+        if SHAPE.is_sparse(op.layer):  # the nearest sources' top-k and compressed cache
+            ratio = t["compress_ratios"][op.layer]
+            source_topk = next(o for o in plan.ops if o.name == "index_topk" and o.layer == SHAPE.index_layer(op.layer))
+            source_kv = next(o for o in plan.ops if o.name == "kv_compress" and o.layer == SHAPE.kv_layer(op.layer))
+            assert kw["topk"].name == f"op{source_topk.index}_out" and kw["topk"].dims == (1, topk)
+            assert kw["cache_c"].name == f"op{source_kv.index}_kv_cache_c"
+            assert kw["cache_c"].dims == (-(-2304 // ratio // 64), 64, hd + hd // 32)
+        else:
+            assert kw["topk"] is None and kw["cache_c"] is None
