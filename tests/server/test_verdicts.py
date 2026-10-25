@@ -12,8 +12,9 @@ ROOT = Path(__file__).resolve().parents[2]
 READINESS = ROOT / "docs" / "readiness-to-boot.md"
 SCANNED = ("docs", "scripts", "superinfer", "tests")
 SUFFIXES = {".md", ".py", ".sh", ".yaml", ".yml", ".toml", ".txt", ".html"}
-# The vocabulary and the defect list quote the banned forms on purpose.
-QUOTES_THE_BAN = {ROOT / "docs" / "vocabulary.md", ROOT / "docs" / "facts-fix-plan.md"}
+# The vocabulary, the defect list and the briefs that assign it quote the banned forms on purpose.
+QUOTES_THE_BAN = {ROOT / "docs" / "vocabulary.md", ROOT / "docs" / "facts-fix-plan.md",
+                  *(ROOT / "docs").glob("brief-fact-fix-*.md")}
 BARE = re.compile(r"(?<![\w-])G" r"O(?![\w-])")  # split so this file does not match itself
 RENTAL = re.compile(r"^RENTAL: (NO-GO|G" r"O) — \S.*$")
 
