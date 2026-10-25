@@ -16,6 +16,8 @@ from superinfer.mpk.builders import weights as w
 from superinfer.engine.deepinfer_adapter import load_tokenizer
 from tests.mpk._checkpoint import CONFIG, write_shard
 
+pytestmark = pytest.mark.portable  # CR-MPKRT-2: needs no device runtime adapter
+
 _REPO = Path(__file__).resolve().parents[2]
 SHARD_A, SHARD_B = "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"
 # A one-layer, two-expert V4.1 with the released storage: FP8 attention with UE8M0 block scales, BF16 norms.

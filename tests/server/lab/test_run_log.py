@@ -22,6 +22,7 @@ def write_run(root, engine, *, tokens=(7, 8, 9), summary=None, runtime=None, dev
     return log.dir
 
 
+@pytest.mark.portable
 def test_writer_rotates_timestamps_every_record_and_refuses_off_schema(tmp_path):
     with RunLog(tmp_path / "mpk-run", max_bytes=200) as log:
         log.run(model=MODEL, commit=COMMIT, engine="mpk", runtime="fake", load=LOAD, device="cpu")
@@ -42,6 +43,7 @@ def test_writer_rotates_timestamps_every_record_and_refuses_off_schema(tmp_path)
         read_run(log.dir)
 
 
+@pytest.mark.portable
 @pytest.mark.parametrize("field, change", [
     ("model.revision", {"model": MODEL | {"revision": "rev-b"}}),
     ("model.config_sha256", {"model": MODEL | {"config_sha256": "d" * 64}}),
@@ -57,6 +59,7 @@ def test_compare_refuses_runs_that_differ_and_names_the_field(lab_cli, tmp_path,
     assert result.stdout.startswith(f"REFUSED: {field}")
 
 
+@pytest.mark.portable
 def test_compare_prints_pending_device_for_fake_and_null_cells(lab_cli, tmp_path):
     deepinfer = write_run(tmp_path, "deepinfer", summary={"ttft_ms": 40.0, "itl_p50_ms": 4.0, "itl_p95_ms": 5.0,
                                                           "tok_s": 220.0, "peak_hbm_bytes": None})
@@ -71,6 +74,7 @@ def test_compare_prints_pending_device_for_fake_and_null_cells(lab_cli, tmp_path
     assert result.stdout.rstrip().endswith("VERDICT: pending device")
 
 
+@pytest.mark.portable
 def test_ref_backend_measures_an_openai_server_and_compare_prints_its_row(lab_cli, tmp_path):
     import socket
     import subprocess
@@ -111,6 +115,7 @@ def test_ref_backend_measures_an_openai_server_and_compare_prints_its_row(lab_cl
     assert "| external | cpu |" in ref_row and ref_row.count("pending device") == 5
 
 
+@pytest.mark.portable
 def test_optimise_top_ranks_only_device_timings_and_judge_keeps_only_faster_identical_runs(tmp_path):
     import subprocess
     import sys

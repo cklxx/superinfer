@@ -11,6 +11,8 @@ import pytest
 from tests.mpk._v41_attention_data import ATTN_MAX_ABS_ERR, SHAPE, AttnCase, IndexCase, attn_case, dense_fp32_attention, index_case
 from superinfer.mpk.builders import v41_attention as v41
 
+pytestmark = pytest.mark.portable  # CR-MPKRT-2: needs no device runtime adapter
+
 SPARSE_LAYER = next(i for i, r in enumerate(SHAPE.compress_ratios) if r > 0)
 WINDOW_LAYER = next(i for i, r in enumerate(SHAPE.compress_ratios) if r == 0)
 
