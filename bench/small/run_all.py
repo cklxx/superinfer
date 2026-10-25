@@ -1,7 +1,9 @@
 """Run every small-op microbench in bench/small/ and print one table.
 
 Each `bench/small/<op>.py` (not starting with `_`) exposes `OP`. Writes `<out>/<op>.json` per op plus
-`<out>/all.json`, and exits 1 if any row fails its correctness check.
+`<out>/all.json`, and exits 1 if any row fails its correctness check. The ops need torch and Triton; the
+shared server venv has neither, so when torch does not import here and the repo has `.venv-gpu`
+(docs/reports/opt-fuse.md), this re-runs itself under that interpreter.
 
     .venv/bin/python bench/small/run_all.py --device cuda [--only rmsnorm,topk]
 """
@@ -9,11 +11,22 @@ Each `bench/small/<op>.py` (not starting with `_`) exposes `OP`. Writes `<out>/<
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+GPU_VENV = HERE.parents[1] / ".venv-gpu"
+GPU_PYTHON = GPU_VENV / "bin" / "python"
+
+if importlib.util.find_spec("torch") is None:
+    if GPU_PYTHON.exists() and Path(sys.prefix).resolve() != GPU_VENV.resolve():  # venvs share one interpreter binary
+        print(f"torch is not importable here; re-running under {GPU_PYTHON}", file=sys.stderr, flush=True)
+        os.execv(GPU_PYTHON, [str(GPU_PYTHON), __file__, *sys.argv[1:]])
+    sys.exit("bench/small needs torch and Triton: build .venv-gpu (docs/reports/opt-fuse.md)")
+
 sys.path.insert(0, str(HERE))
 
 import _runner  # noqa: E402
@@ -38,6 +51,9 @@ def main(argv: list[str] | None = None) -> int:
     rows = [r for res in results for r in res["rows"]]
     print(_runner.header(results[0]))
     print(_runner.table(rows))
+    if fused := _runner.fusion_table(rows):
+        print("\nfused kernels against the chains they replace (graph time):\n")
+        print(fused)
     summary = {"device": results[0]["device"], "floors": results[0]["floors"], "ops": [r["op"] for r in results],
                "rows": rows}
     args.out.mkdir(parents=True, exist_ok=True)

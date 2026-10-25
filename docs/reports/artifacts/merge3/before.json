@@ -1,0 +1,1813 @@
+{
+ "device": {
+  "device": "cuda",
+  "torch": "2.14.1+cu130",
+  "triton": "3.8.0",
+  "host_cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+  "name": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "capability": "sm89",
+  "cuda_runtime": "13.0",
+  "driver": "615.71.09"
+ },
+ "floors": {
+  "launch_eager_us": 4.370431900024414,
+  "launch_graph_us": 0.7372800260782242,
+  "copy_peak_gbs": 614.3159844621115
+ },
+ "ops": [
+  "causal_conv1d",
+  "group_quant",
+  "kpool_compress",
+  "kv_insert",
+  "rmsnorm",
+  "rope_fp8",
+  "situ_and_mul",
+  "topk"
+ ],
+ "rows": [
+  {
+   "op": "causal_conv1d",
+   "shape": {
+    "hidden": 4096,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 6,
+   "eager_us": 53.96,
+   "graph_us": 6.978,
+   "bytes": 106496,
+   "gbs": 15.26,
+   "items_per_s": null,
+   "max_err": 0.004428481187249681,
+   "tol": 0.015625,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "causal_conv1d",
+   "shape": {
+    "hidden": 4096,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 22.32,
+   "graph_us": 1.785,
+   "bytes": 106496,
+   "gbs": 59.65,
+   "items_per_s": null,
+   "max_err": 0.0025189137834470995,
+   "tol": 0.015625,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "causal_conv1d",
+   "shape": {
+    "hidden": 4096,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 6,
+   "eager_us": 77.862,
+   "graph_us": 20.883,
+   "bytes": 2138112,
+   "gbs": 102.39,
+   "items_per_s": null,
+   "max_err": 0.005501212680306414,
+   "tol": 0.015625,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "causal_conv1d",
+   "shape": {
+    "hidden": 4096,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 22.799,
+   "graph_us": 4.305,
+   "bytes": 2138112,
+   "gbs": 496.66,
+   "items_per_s": null,
+   "max_err": 0.002155649458406316,
+   "tol": 0.015625,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 7168,
+    "group": 128,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 8,
+   "eager_us": 107.56,
+   "graph_us": 11.712,
+   "bytes": 21728,
+   "gbs": 1.86,
+   "items_per_s": null,
+   "max_err": 0.03174608018663194,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 7168,
+    "group": 128,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 29.044,
+   "graph_us": 1.24,
+   "bytes": 21728,
+   "gbs": 17.52,
+   "items_per_s": null,
+   "max_err": 0.03174608018663194,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 7168,
+    "group": 128,
+    "tokens": 8
+   },
+   "impl": "torch",
+   "kernels": 8,
+   "eager_us": 108.358,
+   "graph_us": 12.406,
+   "bytes": 173824,
+   "gbs": 14.01,
+   "items_per_s": null,
+   "max_err": 0.033368131540117474,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 7168,
+    "group": 128,
+    "tokens": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 27.67,
+   "graph_us": 1.331,
+   "bytes": 173824,
+   "gbs": 130.59,
+   "items_per_s": null,
+   "max_err": 0.033368131540117474,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 7168,
+    "group": 128,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 8,
+   "eager_us": 108.939,
+   "graph_us": 15.165,
+   "bytes": 695296,
+   "gbs": 45.85,
+   "items_per_s": null,
+   "max_err": 0.027874597689000573,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 7168,
+    "group": 128,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 27.106,
+   "graph_us": 1.631,
+   "bytes": 695296,
+   "gbs": 426.42,
+   "items_per_s": null,
+   "max_err": 0.027874597689000573,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 4096,
+    "group": 128,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 8,
+   "eager_us": 108.027,
+   "graph_us": 11.785,
+   "bytes": 12416,
+   "gbs": 1.05,
+   "items_per_s": null,
+   "max_err": 0.035040441549049235,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 4096,
+    "group": 128,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 26.675,
+   "graph_us": 1.235,
+   "bytes": 12416,
+   "gbs": 10.06,
+   "items_per_s": null,
+   "max_err": 0.035040441549049235,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 4096,
+    "group": 128,
+    "tokens": 8
+   },
+   "impl": "torch",
+   "kernels": 8,
+   "eager_us": 109.249,
+   "graph_us": 12.082,
+   "bytes": 99328,
+   "gbs": 8.22,
+   "items_per_s": null,
+   "max_err": 0.03174608018663194,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 4096,
+    "group": 128,
+    "tokens": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 26.617,
+   "graph_us": 1.322,
+   "bytes": 99328,
+   "gbs": 75.15,
+   "items_per_s": null,
+   "max_err": 0.03174608018663194,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 4096,
+    "group": 128,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 8,
+   "eager_us": 107.032,
+   "graph_us": 13.234,
+   "bytes": 397312,
+   "gbs": 30.02,
+   "items_per_s": null,
+   "max_err": 0.027874597689000573,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "group_quant",
+   "shape": {
+    "hidden": 4096,
+    "group": 128,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 27.401,
+   "graph_us": 1.481,
+   "bytes": 397312,
+   "gbs": 268.19,
+   "items_per_s": null,
+   "max_err": 0.027874597689000573,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "kpool_compress",
+   "shape": {
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 25,
+   "eager_us": 355.448,
+   "graph_us": 37.25,
+   "bytes": 4228,
+   "gbs": 0.11,
+   "items_per_s": null,
+   "max_err": 0.03603021961785437,
+   "tol": 0.078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "kpool_compress",
+   "shape": {
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 19.475,
+   "graph_us": 1.634,
+   "bytes": 4228,
+   "gbs": 2.59,
+   "items_per_s": null,
+   "max_err": 0.03603021961785437,
+   "tol": 0.078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "kpool_compress",
+   "shape": {
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 25,
+   "eager_us": 358.262,
+   "graph_us": 42.244,
+   "bytes": 19488,
+   "gbs": 0.46,
+   "items_per_s": null,
+   "max_err": 0.033887421133443986,
+   "tol": 0.078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "kpool_compress",
+   "shape": {
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 19.276,
+   "graph_us": 1.628,
+   "bytes": 19488,
+   "gbs": 11.97,
+   "items_per_s": null,
+   "max_err": 0.033887421133443986,
+   "tol": 0.078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "kv_insert",
+   "shape": {
+    "pages": 1,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 2,
+   "eager_us": 26.342,
+   "graph_us": 3.618,
+   "bytes": 2312,
+   "gbs": 0.64,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "kv_insert",
+   "shape": {
+    "pages": 1,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 13.982,
+   "graph_us": 1.271,
+   "bytes": 2312,
+   "gbs": 1.82,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "kv_insert",
+   "shape": {
+    "pages": 1,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 2,
+   "eager_us": 28.124,
+   "graph_us": 3.815,
+   "bytes": 73984,
+   "gbs": 19.39,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "kv_insert",
+   "shape": {
+    "pages": 1,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 13.913,
+   "graph_us": 1.288,
+   "bytes": 73984,
+   "gbs": 57.46,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "kv_insert",
+   "shape": {
+    "pages": 8,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 2,
+   "eager_us": 28.65,
+   "graph_us": 3.611,
+   "bytes": 2312,
+   "gbs": 0.64,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "kv_insert",
+   "shape": {
+    "pages": 8,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 14.015,
+   "graph_us": 1.244,
+   "bytes": 2312,
+   "gbs": 1.86,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "kv_insert",
+   "shape": {
+    "pages": 8,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 2,
+   "eager_us": 26.365,
+   "graph_us": 3.797,
+   "bytes": 73984,
+   "gbs": 19.48,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "kv_insert",
+   "shape": {
+    "pages": 8,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 13.961,
+   "graph_us": 1.287,
+   "bytes": 73984,
+   "gbs": 57.47,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 5120,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 107.186,
+   "graph_us": 12.674,
+   "bytes": 40960,
+   "gbs": 3.23,
+   "items_per_s": null,
+   "max_err": 0.005677309785034345,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 5120,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 27.682,
+   "graph_us": 1.969,
+   "bytes": 40960,
+   "gbs": 20.81,
+   "items_per_s": null,
+   "max_err": 0.005677309785034345,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 5120,
+    "tokens": 8
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 112.323,
+   "graph_us": 16.182,
+   "bytes": 327680,
+   "gbs": 20.25,
+   "items_per_s": null,
+   "max_err": 0.00620640734910126,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 5120,
+    "tokens": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 27.7,
+   "graph_us": 1.964,
+   "bytes": 327680,
+   "gbs": 166.83,
+   "items_per_s": null,
+   "max_err": 0.00620640734910126,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 5120,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 108.644,
+   "graph_us": 20.232,
+   "bytes": 1310720,
+   "gbs": 64.78,
+   "items_per_s": null,
+   "max_err": 0.005545603462185339,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 5120,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 27.753,
+   "graph_us": 2.085,
+   "bytes": 1310720,
+   "gbs": 628.61,
+   "items_per_s": null,
+   "max_err": 0.005545603462185339,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 4096,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 108.268,
+   "graph_us": 12.568,
+   "bytes": 32768,
+   "gbs": 2.61,
+   "items_per_s": null,
+   "max_err": 0.005237822940640637,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 4096,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 28.001,
+   "graph_us": 1.703,
+   "bytes": 32768,
+   "gbs": 19.24,
+   "items_per_s": null,
+   "max_err": 0.005237822940640637,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 4096,
+    "tokens": 8
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 108.219,
+   "graph_us": 15.489,
+   "bytes": 262144,
+   "gbs": 16.92,
+   "items_per_s": null,
+   "max_err": 0.006786492378405442,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 4096,
+    "tokens": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 27.84,
+   "graph_us": 1.722,
+   "bytes": 262144,
+   "gbs": 152.25,
+   "items_per_s": null,
+   "max_err": 0.006786492378405442,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 4096,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 108.422,
+   "graph_us": 18.722,
+   "bytes": 1048576,
+   "gbs": 56.01,
+   "items_per_s": null,
+   "max_err": 0.006287741515985605,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 0,
+    "hidden": 4096,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 28.0,
+   "graph_us": 1.823,
+   "bytes": 1048576,
+   "gbs": 575.18,
+   "items_per_s": null,
+   "max_err": 0.006287741515985605,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 5120,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 12,
+   "eager_us": 148.832,
+   "graph_us": 17.485,
+   "bytes": 30720,
+   "gbs": 1.76,
+   "items_per_s": null,
+   "max_err": 0.0029383650212123085,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 5120,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 22.56,
+   "graph_us": 1.561,
+   "bytes": 30720,
+   "gbs": 19.67,
+   "items_per_s": null,
+   "max_err": 0.0029383650212123085,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 5120,
+    "tokens": 8
+   },
+   "impl": "torch",
+   "kernels": 12,
+   "eager_us": 154.052,
+   "graph_us": 18.288,
+   "bytes": 245760,
+   "gbs": 13.44,
+   "items_per_s": null,
+   "max_err": 0.003100511162880972,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 5120,
+    "tokens": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 22.455,
+   "graph_us": 1.551,
+   "bytes": 245760,
+   "gbs": 158.5,
+   "items_per_s": null,
+   "max_err": 0.003100511162880972,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 5120,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 12,
+   "eager_us": 148.969,
+   "graph_us": 20.662,
+   "bytes": 983040,
+   "gbs": 47.58,
+   "items_per_s": null,
+   "max_err": 0.003100511162880972,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 5120,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 22.518,
+   "graph_us": 1.817,
+   "bytes": 983040,
+   "gbs": 541.13,
+   "items_per_s": null,
+   "max_err": 0.003100511162880972,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 4096,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 12,
+   "eager_us": 146.067,
+   "graph_us": 17.411,
+   "bytes": 24576,
+   "gbs": 1.41,
+   "items_per_s": null,
+   "max_err": 0.0028704733715966945,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 4096,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 22.349,
+   "graph_us": 1.529,
+   "bytes": 24576,
+   "gbs": 16.08,
+   "items_per_s": null,
+   "max_err": 0.0028704733715966945,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 4096,
+    "tokens": 8
+   },
+   "impl": "torch",
+   "kernels": 12,
+   "eager_us": 151.705,
+   "graph_us": 18.043,
+   "bytes": 196608,
+   "gbs": 10.9,
+   "items_per_s": null,
+   "max_err": 0.003100511162880972,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 4096,
+    "tokens": 8
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 22.425,
+   "graph_us": 1.528,
+   "bytes": 196608,
+   "gbs": 128.63,
+   "items_per_s": null,
+   "max_err": 0.003100511162880972,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 4096,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 12,
+   "eager_us": 149.11,
+   "graph_us": 19.87,
+   "bytes": 786432,
+   "gbs": 39.58,
+   "items_per_s": null,
+   "max_err": 0.003100511162880972,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rmsnorm",
+   "shape": {
+    "gated": 1,
+    "hidden": 4096,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 22.437,
+   "graph_us": 1.712,
+   "bytes": 786432,
+   "gbs": 459.49,
+   "items_per_s": null,
+   "max_err": 0.003100511162880972,
+   "tol": 0.0078125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 64,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 20,
+   "eager_us": 327.44,
+   "graph_us": 30.263,
+   "bytes": 6528,
+   "gbs": 0.22,
+   "items_per_s": null,
+   "max_err": 0.028491022020498535,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 64,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 29.076,
+   "graph_us": 1.402,
+   "bytes": 6528,
+   "gbs": 4.65,
+   "items_per_s": null,
+   "max_err": 0.028491022020498535,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 64,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 20,
+   "eager_us": 333.345,
+   "graph_us": 32.184,
+   "bytes": 208896,
+   "gbs": 6.49,
+   "items_per_s": null,
+   "max_err": 0.028061999872646615,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 64,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 31.249,
+   "graph_us": 2.022,
+   "bytes": 208896,
+   "gbs": 103.32,
+   "items_per_s": null,
+   "max_err": 0.028061999872646615,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 128,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 20,
+   "eager_us": 326.575,
+   "graph_us": 31.743,
+   "bytes": 12672,
+   "gbs": 0.4,
+   "items_per_s": null,
+   "max_err": 0.028491022020498535,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 128,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 28.896,
+   "graph_us": 1.423,
+   "bytes": 12672,
+   "gbs": 8.9,
+   "items_per_s": null,
+   "max_err": 0.028491022020498535,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 128,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 20,
+   "eager_us": 336.324,
+   "graph_us": 34.897,
+   "bytes": 405504,
+   "gbs": 11.62,
+   "items_per_s": null,
+   "max_err": 0.02789850932795827,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 128,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 29.284,
+   "graph_us": 1.978,
+   "bytes": 405504,
+   "gbs": 205.0,
+   "items_per_s": null,
+   "max_err": 0.02789850932795827,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 192,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 20,
+   "eager_us": 329.565,
+   "graph_us": 31.824,
+   "bytes": 18816,
+   "gbs": 0.59,
+   "items_per_s": null,
+   "max_err": 0.033189596953215425,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 192,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 29.454,
+   "graph_us": 1.515,
+   "bytes": 18816,
+   "gbs": 12.42,
+   "items_per_s": null,
+   "max_err": 0.03339944062409578,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 192,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 20,
+   "eager_us": 330.326,
+   "graph_us": 36.09,
+   "bytes": 602112,
+   "gbs": 16.68,
+   "items_per_s": null,
+   "max_err": 0.032926425092779724,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_fp8",
+   "shape": {
+    "head_dim": 192,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 28.93,
+   "graph_us": 2.336,
+   "bytes": 602112,
+   "gbs": 257.79,
+   "items_per_s": null,
+   "max_err": 0.032926425092779724,
+   "tol": 0.0703125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2304,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 97.731,
+   "graph_us": 11.231,
+   "bytes": 13824,
+   "gbs": 1.23,
+   "items_per_s": null,
+   "max_err": 0.00527890353265072,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2304,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 21.263,
+   "graph_us": 1.37,
+   "bytes": 13824,
+   "gbs": 10.09,
+   "items_per_s": null,
+   "max_err": 0.0030010894079770265,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2304,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 99.486,
+   "graph_us": 13.214,
+   "bytes": 442368,
+   "gbs": 33.48,
+   "items_per_s": null,
+   "max_err": 0.007289234325109152,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2304,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 21.07,
+   "graph_us": 1.581,
+   "bytes": 442368,
+   "gbs": 279.84,
+   "items_per_s": null,
+   "max_err": 0.002281029547008301,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2048,
+    "tokens": 1
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 98.705,
+   "graph_us": 10.808,
+   "bytes": 12288,
+   "gbs": 1.14,
+   "items_per_s": null,
+   "max_err": 0.009736793351935995,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2048,
+    "tokens": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 20.925,
+   "graph_us": 1.352,
+   "bytes": 12288,
+   "gbs": 9.09,
+   "items_per_s": null,
+   "max_err": 0.002062322932742548,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2048,
+    "tokens": 32
+   },
+   "impl": "torch",
+   "kernels": 9,
+   "eager_us": 98.502,
+   "graph_us": 13.156,
+   "bytes": 393216,
+   "gbs": 29.89,
+   "items_per_s": null,
+   "max_err": 0.007669243823537529,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "situ_and_mul",
+   "shape": {
+    "hidden": 2048,
+    "tokens": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 20.806,
+   "graph_us": 1.459,
+   "bytes": 393216,
+   "gbs": 269.56,
+   "items_per_s": null,
+   "max_err": 0.002393500892005521,
+   "tol": 0.03125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 512,
+    "k": 128,
+    "rows": 1
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 34.79,
+   "graph_us": 10.964,
+   "bytes": 2560,
+   "gbs": 0.23,
+   "items_per_s": 46697603.976078466,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 512,
+    "k": 128,
+    "rows": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 19.103,
+   "graph_us": 2.544,
+   "bytes": 2560,
+   "gbs": 1.01,
+   "items_per_s": 201219898.29299104,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 512,
+    "k": 128,
+    "rows": 32
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 35.635,
+   "graph_us": 12.874,
+   "bytes": 81920,
+   "gbs": 6.36,
+   "items_per_s": 1272603052.066843,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 512,
+    "k": 128,
+    "rows": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 18.804,
+   "graph_us": 2.591,
+   "bytes": 81920,
+   "gbs": 31.62,
+   "items_per_s": 6323719891.768047,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 512,
+    "k": 512,
+    "rows": 1
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 31.785,
+   "graph_us": 17.516,
+   "bytes": 4096,
+   "gbs": 0.23,
+   "items_per_s": 29230952.59533702,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 512,
+    "k": 512,
+    "rows": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 19.22,
+   "graph_us": 2.741,
+   "bytes": 4096,
+   "gbs": 1.49,
+   "items_per_s": 186784973.2410549,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 512,
+    "k": 512,
+    "rows": 32
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 32.136,
+   "graph_us": 18.609,
+   "bytes": 131072,
+   "gbs": 7.04,
+   "items_per_s": 880428537.4531862,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 512,
+    "k": 512,
+    "rows": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 18.867,
+   "graph_us": 2.774,
+   "bytes": 131072,
+   "gbs": 47.25,
+   "items_per_s": 5906783654.53648,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 2048,
+    "k": 128,
+    "rows": 1
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 35.943,
+   "graph_us": 16.627,
+   "bytes": 8704,
+   "gbs": 0.52,
+   "items_per_s": 123174039.81950206,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 2048,
+    "k": 128,
+    "rows": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 19.536,
+   "graph_us": 7.854,
+   "bytes": 8704,
+   "gbs": 1.11,
+   "items_per_s": 260761509.60814062,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 2048,
+    "k": 128,
+    "rows": 32
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 36.352,
+   "graph_us": 18.958,
+   "bytes": 278528,
+   "gbs": 14.69,
+   "items_per_s": 3456919310.904772,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 2048,
+    "k": 128,
+    "rows": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 18.875,
+   "graph_us": 7.711,
+   "bytes": 278528,
+   "gbs": 36.12,
+   "items_per_s": 8498983516.675997,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 2048,
+    "k": 512,
+    "rows": 1
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 31.675,
+   "graph_us": 23.893,
+   "bytes": 10240,
+   "gbs": 0.43,
+   "items_per_s": 85716196.1237424,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 2048,
+    "k": 512,
+    "rows": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 19.532,
+   "graph_us": 9.341,
+   "bytes": 10240,
+   "gbs": 1.1,
+   "items_per_s": 219241905.79328176,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 2048,
+    "k": 512,
+    "rows": 32
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 32.64,
+   "graph_us": 25.2,
+   "bytes": 327680,
+   "gbs": 13.0,
+   "items_per_s": 2600601970.372136,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 2048,
+    "k": 512,
+    "rows": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 19.264,
+   "graph_us": 9.337,
+   "bytes": 327680,
+   "gbs": 35.09,
+   "items_per_s": 7018746511.576245,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 8192,
+    "k": 128,
+    "rows": 1
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 36.091,
+   "graph_us": 30.632,
+   "bytes": 33280,
+   "gbs": 1.09,
+   "items_per_s": 267435539.58955646,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 8192,
+    "k": 128,
+    "rows": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 27.663,
+   "graph_us": 27.214,
+   "bytes": 33280,
+   "gbs": 1.22,
+   "items_per_s": 301025961.12863165,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 8192,
+    "k": 128,
+    "rows": 32
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 43.504,
+   "graph_us": 42.124,
+   "bytes": 1064960,
+   "gbs": 25.28,
+   "items_per_s": 6223221908.045129,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 8192,
+    "k": 128,
+    "rows": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 27.86,
+   "graph_us": 25.37,
+   "bytes": 1064960,
+   "gbs": 41.98,
+   "items_per_s": 10332931402.146576,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 8192,
+    "k": 512,
+    "rows": 1
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 41.522,
+   "graph_us": 40.236,
+   "bytes": 34816,
+   "gbs": 0.87,
+   "items_per_s": 203596349.31663752,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 8192,
+    "k": 512,
+    "rows": 1
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 38.112,
+   "graph_us": 37.364,
+   "bytes": 34816,
+   "gbs": 0.93,
+   "items_per_s": 219249418.32737455,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 8192,
+    "k": 512,
+    "rows": 32
+   },
+   "impl": "torch",
+   "kernels": 3,
+   "eager_us": 50.571,
+   "graph_us": 45.471,
+   "bytes": 1114112,
+   "gbs": 24.5,
+   "items_per_s": 5765096069.635541,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "topk",
+   "shape": {
+    "candidates": 8192,
+    "k": 512,
+    "rows": 32
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 35.436,
+   "graph_us": 34.776,
+   "bytes": 1114112,
+   "gbs": 32.04,
+   "items_per_s": 7538037396.743863,
+   "max_err": 0.0,
+   "tol": 0.0,
+   "ok": true,
+   "bound": "latency"
+  }
+ ]
+}
