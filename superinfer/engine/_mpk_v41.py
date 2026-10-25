@@ -2,7 +2,7 @@
 
 The builder lives at `superinfer/mpk/builders/deepseek_v4_1.py` (worker V41BUILD) and supplies
 `build_v41_graph` (the GraphPlan). `bind_runtime` comes from `superinfer/mpk/builders/bind.py`
-(I-1 in docs/mpk-v41-run.md §10): MirageRuntime on a CUDA device, FakeRuntime otherwise. The
+(I-1 in docs/mpk-v41-run.md §10): a device adapter through `superinfer.mpk.port`, FakeRuntime otherwise. The
 checkpoint is mapped onto the plan by `superinfer/mpk/builders/weights.py` (I-2). A missing
 builder is a one-line _MPKUnavailable; nothing falls back. The runner interface this module calls:
 
@@ -52,7 +52,7 @@ def require_builder() -> ModuleType:
             raise
         raise _MPKUnavailable(
             f"MPK V4.1: V41BUILD builder absent ({_BUILDER_FILE} not importable); no verified "
-            "Mirage MPK model adapter for deepseek_v4_1, refusing to fall back"
+            "MPK model adapter for deepseek_v4_1, refusing to fall back"
         ) from None
     if not callable(getattr(builder, "build_v41_graph", None)):
         raise _MPKUnavailable(f"MPK V4.1: V41BUILD builder has no build_v41_graph() ({_BUILDER_FILE})")
@@ -126,7 +126,7 @@ class V41Backend:
                     plan, device=self._config.device, max_batch_size=self._config.max_batch_size,
                     max_model_len=self._config.max_model_len, weights=pmap,
                 )
-            except (NotImplementedError, RuntimeError) as exc:  # Mirage present but cannot run this plan
+            except (NotImplementedError, RuntimeError) as exc:  # a device adapter present but cannot run this plan
                 raise _MPKUnavailable(f"MPK V4.1: {exc}") from exc
             metrics = self._runner.metrics()
             # an unmapped plan is only fatal for the device runtime: the fake runtime derives ids from shapes and

@@ -4,8 +4,8 @@ The device boundary is a batch call (seam doc, handoff 1): one
 `execute_step` advances every running request by one token. A per-request
 `step(request_id)` backend still plugs in through `_StepAdapter`. Sampling is
 greedy and happens here, per request (handoff 4). DeepSeek-V4.1 binds the V41BUILD
-graph (`superinfer.engine._mpk_v41`); other families reach the copied Mirage
-runtime (`superinfer.engine._mirage`, qwen3 only). Neither is validated on SM90
+graph (`superinfer.engine._mpk_v41`); other families reach whichever adapter behind
+`superinfer.mpk.port` serves them (`port.family_backend`). Neither is validated on SM90
 until an H200 run. The private device boundary is injectable in CPU tests.
 Importing and construction need no GPU stack.
 """
@@ -149,13 +149,17 @@ def _create_backend(config: MPKEngineConfig) -> _DeviceBackend | _PerRequestBack
             return V41Backend(config)
         except _MPKUnavailable as exc:  # the status row's missing piece, then the V4.1 reason
             raise _MPKUnavailable(
-                f"MPK device backend is not configured: no verified Mirage MPK model adapter for "
+                f"MPK device backend is not configured: no verified MPK model adapter for "
                 f"{config.model_family}: {exc}") from exc
-    from superinfer.engine._mirage import _MirageBackend
+    from superinfer.mpk import port
 
+    backend = port.family_backend(config.model_family)
+    if backend is None:
+        raise _MPKUnavailable(f"MPK device backend is not configured: no adapter under {port.ADAPTERS_PACKAGE} "
+                              f"serves model family {config.model_family!r}")
     # Construction only plans (no device); a plan refusal is the status row's missing piece.
     try:
-        return _MirageBackend(config)
+        return backend(config)
     except RuntimeError as exc:
         raise _MPKUnavailable(f"MPK device backend is not configured: {exc}") from exc
 
