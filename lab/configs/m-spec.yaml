@@ -1,0 +1,80 @@
+# M-SPEC (docs/brief-spec.md item 4): does DeepInfer's draft-and-verify (DFlash NextN, sm90-gaps #22) ship ON
+# by default? Batch 1, 2048 in / 256 out, draft lengths {0,1,3,5}, greedy with a fixed seed so tokens must be
+# identical across draft lengths. Schema follows the harness branch's lab/configs/s3_serve.yaml.
+#
+# GPUs: the brief asks for one GPU. DeepSeek-V4.1 does not fit on one H200: the dry-run estimate is 81.96 GB/GPU
+# of weights *at EP8* (docs/readiness-to-boot.md:142), so 8 x H200 is the smallest serving layout. Batch is 1.
+#
+# DeepInfer's draft length is process-wide (deepinfer/environ.py:129): each draft length is its own server
+# launch with DEEPINFER_USE_NEXTN_DECODE=<k>, and each request sends the same value as
+# {"speculation": {"draft_tokens": <k>}} so a server started with the wrong value answers 400 instead of
+# measuring the wrong thing. draft 0 is the baseline; 1, 3, 5 are candidates compared against it.
+name: m_spec
+experiment: M-SPEC
+hypothesis: >-
+  At batch 1, 2048 in / 256 out on 8xH200, some draft length k in {1,3,5} cuts median inter-token latency by
+  >= 15% against k=0 with acceptance >= 0.6, and every request returns exactly the k=0 tokens.
+decision: >-
+  Ship speculation on by default, at the smallest k that passes, only if all three hold for that k:
+  itl_p50 better than k=0 by >= 15% (rule itl_p50_vs_k0), acceptance_rate >= 0.6 (rule acceptance), and
+  tokens_identical == 1 on every paired request (rule tokens_identical). Otherwise default stays
+  DEEPINFER_USE_NEXTN_DECODE=0 and the report names the failing rule.
+source: docs/brief-spec.md item 4; docs/reviews/sm90-gaps.md §3 M6 (draft cap ablation) and #22
+kind: serve
+model:
+  family: deepseek_v4_1
+platform: sm90
+gpus: 8
+precision:
+  expert_dtype: fp8
+call_facts:
+  moe: {within_nvl: true}
+  decode_index: {page_size: 64, candidates: false}
+kernel_overrides: {}
+roles_under_test: [attention, moe, index, absorb_einsum]
+launch:
+  # One server per draft length; the env is the only difference between launches.
+  per_draft_env: {DEEPINFER_USE_NEXTN_DECODE: "{draft}"}
+  fixed_env:
+    DEEPINFER_ENABLE_MTP_VARLEN: "0"  # varlen picks per-step draft lengths from batch acceptance and timing
+    DEEPINFER_BATCH_INVARIANT: "1"  # token identity across launches needs deterministic kernels
+sweep:
+  draft_lengths: [0, 1, 3, 5]  # 0 is the baseline
+  batch_sizes: [1]
+  input_lengths: [2048]
+  output_lengths: [256]
+request:
+  sampling: {temperature: 0, ignore_eos: true, seed: 0}
+  speculation: {draft_tokens: "{draft}"}
+repetitions: 10
+warmups: 2
+seeds: [0]
+abort:
+  on_nan: true
+  max_errors: 0  # fewer than 256 tokens, or a 400 from a mismatched draft length, is a setup failure
+  max_peak_hbm_gb: 119.8
+cost:
+  setup_minutes: 12  # 4 server launches x ~3 min weight load + warmup
+  seconds_per_iteration: 20  # one 2048-in / 256-out request at batch 1, generous
+  budget_gpu_minutes: 200  # 8 GPUs x (12 + 4 x 12 x 20 s / 60 = 28 min) = 224 bound; 200 allocated
+  budget_source: "docs/reviews/sm90-gaps.md §3 M6 allots 8 x 20 GPU-min for its draft-cap arms; this is that ablation at B=1"
+decision_rules:
+  - name: itl_p50_vs_k0
+    question: Does speculation cut median inter-token latency by at least 15% against draft 0?
+    metric: itl_p50_ms
+    aggregate: median
+    better: lower
+    min_effect: 0.15
+    consistency: 0.8
+  - name: acceptance
+    question: Is the draft acceptance rate at least 0.6? (terminal-chunk speculation.acceptance_rate)
+    metric: acceptance_rate
+    aggregate: median
+    better: higher
+    threshold: 0.6
+  - name: tokens_identical
+    question: Does every request return exactly the draft-0 tokens for the same prompt and seed?
+    metric: tokens_identical  # 1.0 when output_ids equal the paired draft-0 request's, else 0.0
+    aggregate: min
+    better: higher
+    threshold: 1.0
