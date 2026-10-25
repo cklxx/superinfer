@@ -96,3 +96,19 @@ The lead's bar for "covered" (native branch, TaskType, layer method) required th
 - `scripts/mirage-native-patches/0001-v41-sm90-glue-tasks.patch`.
 
 `deepinfer/` was not touched.
+
+## Follow-up after the lead3 merge (lead's T1 rule: an op runs, or has a written reason)
+
+**Fixed in the builder:**
+- `plan.derived["routed_scaling_factor"]` is now set (1.5 for V4.1).
+- `attend_merge` carries an `attn_sink` (heads,) weight. It maps to checkpoint `{p}.attn.attn_sink` and is kept fp32.
+- `index_topk` reads index_logits' output as its candidates (`wire._DERIVED_INPUTS`). With page_size ≤ index_topk, every token of a page is a candidate.
+- The stale "no SM90 task" blockers are reworded in port vocabulary.
+
+**Left with a one-line reason in `wire.plan_gaps`:** both remaining gaps are the KV path the plan does not model.
+- `attend_split` × 40: no op writes, compresses or gathers the top-k + window rows.
+- `index_logits` × 38: no index-query projection, no index-key producer, no head weights, no key scales.
+
+`wire --coverage` now: `{"ops": 841, "wired": 841, "unwired": {}, "plan_gaps": {"attend_split": 40, "index_logits": 38}, "refused": "MPK wiring: op attend_split#5 (layer 0) kernel v41_sparse_mla_split_sm90: input rows has no producer earlier in the plan: the plan has no op that writes the KV cache, compresses it, or gathers the top-k + window rows (dequantized FP8 records) the split attends over (78 plan ops with a gap)"}`
+
+That is 841 of 841 ops mapped and 763 of 841 with no gap. `resolve` still refuses the full plan at `attend_split#5`, with the reason.
