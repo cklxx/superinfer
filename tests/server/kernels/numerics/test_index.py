@@ -22,7 +22,8 @@ HEADS, DIM, PAGE = 32, 128, 64
 def index_module(env, monkeypatch):
     return definitions(monkeypatch, "deepinfer/model_executor/models/v4_modules/index_attn.py",
                        {"_align_mqa_weights", "non_mx_index_query", "candidate_token_indices",
-                        "torch_candidate_mqa_logits", "_torch_candidate_mqa_chunk"}, torch=env.torch)
+                        "torch_candidate_mqa_logits", "_torch_candidate_mqa_chunk", "gather_candidate_logits"},
+                       torch=env.torch)
 
 
 def query(env, mod, tokens: int, salt: int):
@@ -88,7 +89,7 @@ def candidate_reference(torch, q_ref, w_ref, keys_of_row, blocks, block_size, le
 
 def test_candidate_index(env, monkeypatch):
     kernel = env.kernel("candidate_index")
-    if kernel != "torch_candidate_mqa_logits":
+    if kernel not in ("torch_candidate_mqa_logits", "triton_candidate_mqa_logits"):
         no_runner(env, "candidate_index", kernel)
     torch = env.torch
     mod = index_module(env, monkeypatch)
@@ -99,7 +100,11 @@ def test_candidate_index(env, monkeypatch):
     ks = torch.tensor([5 * i for i in range(queries)], dtype=torch.int32, device=env.device)
     ke = ks + torch.tensor([200 + 7 * i for i in range(queries)], dtype=torch.int32, device=env.device)
     blocks = candidates(env, queries, 10, 16, 14)
-    out = mod.torch_candidate_mqa_logits(q_in, (k8, k_sf.reshape(-1)), w_in, blocks, block, ks, ke)
+    if kernel == "triton_candidate_mqa_logits":
+        from superinfer.kernels.indexer.triton_mqa import triton_candidate_mqa_logits as candidate_logits
+    else:
+        candidate_logits = mod.torch_candidate_mqa_logits
+    out = candidate_logits(q_in, (k8, k_sf.reshape(-1)), w_in, blocks, block, ks, ke)
     reference, valid = candidate_reference(torch, q_ref, w_ref, lambda i: k_ref[int(ks[i]):], blocks, block, ke - ks)
     compare_valid(env, "candidate_index", kernel, reference, out, valid,
                   case=f"q={queries} kv={tokens} candidates=10x{block} unaligned starts")
@@ -121,13 +126,16 @@ def paged_index_cache(env, monkeypatch, blocks: int, page: int, salt: int):
     return cache, views, k_ref
 
 
-DECODE_CASES = [(PAGE, False), (PAGE, True), (32, False)]
+DECODE_CASES = [(PAGE, False), (PAGE, True), (32, False), (128, True)]
+DECODE_RUNNERS = ("torch_candidate_mqa_logits", "triton_paged_mqa_logits", "fp8_fp4_paged_mqa_logits",
+                  "fp8_paged_mqa_logits+candidate_gather")
 
 
-@pytest.mark.parametrize(("page", "with_candidates"), DECODE_CASES, ids=["page64", "page64-candidates", "page32"])
+@pytest.mark.parametrize(("page", "with_candidates"), DECODE_CASES,
+                         ids=["page64", "page64-candidates", "page32", "page128-candidates"])
 def test_decode_index(env, monkeypatch, page, with_candidates):
     kernel = env.kernel("decode_index", page_size=page, candidates=with_candidates)
-    if kernel not in ("torch_candidate_mqa_logits", "fp8_fp4_paged_mqa_logits"):
+    if kernel not in DECODE_RUNNERS:
         no_runner(env, "decode_index", kernel)
     torch = env.torch
     mod = index_module(env, monkeypatch)
@@ -152,13 +160,24 @@ def test_decode_index(env, monkeypatch, page, with_candidates):
         valid = torch.arange(width, device=env.device)[None, :] < lengths[:, None]
         env.check("decode_index", kernel, reference[valid], out[:, :width][valid].float(), case=case)
         return
-    # The torch fallback, called as `MQA._compute_decode_p_sum` calls it.
     if with_candidates:
         block, blocks = 16, candidates(env, batch, 12, table_width * page // 16, 25)
         case += f" candidates=12x{block}"
     else:
-        block, blocks = page, torch.arange(table_width, device=env.device)[None, :].expand(batch, -1)
-    out = mod.torch_candidate_mqa_logits(q_in, (views.quantized_data, views.sf_data), w_in, blocks, block,
-                                         torch.zeros_like(lengths), lengths, block_table=table)
+        block, blocks = page, torch.arange(table_width, dtype=torch.int32, device=env.device)[None, :].expand(batch, -1)
+    if kernel == "fp8_paged_mqa_logits+candidate_gather":
+        deep_gemm = env.require_deep_gemm("decode_index", kernel)
+        schedule = deep_gemm.get_paged_mqa_logits_metadata(lengths.unsqueeze(1), page, deep_gemm.get_num_sms())
+        dense = deep_gemm.fp8_fp4_paged_mqa_logits((q_in.unsqueeze(1), None), cache, w_in, lengths.unsqueeze(1), table,
+                                                   schedule, table_width * page)
+        out = mod.gather_candidate_logits(dense, blocks, block, lengths)
+    else:
+        # The torch fallback or the Triton kernel, called as `MQA._compute_decode_p_sum` calls them.
+        if kernel == "triton_paged_mqa_logits":
+            from superinfer.kernels.indexer.paged_decode import triton_paged_mqa_logits as paged_logits
+        else:
+            paged_logits = mod.torch_candidate_mqa_logits
+        out = paged_logits(q_in, (views.quantized_data, views.sf_data), w_in, blocks, block,
+                           torch.zeros_like(lengths), lengths, block_table=table)
     reference, valid = candidate_reference(torch, q_ref, w_ref, keys_of_row, blocks, block, lengths)
     compare_valid(env, "decode_index", kernel, reference, out, valid, case=case)

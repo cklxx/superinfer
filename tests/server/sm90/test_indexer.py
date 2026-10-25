@@ -18,8 +18,10 @@ def runtime_dependencies():
     from deepinfer.platform import build_profile
 
 
-def indexer(monkeypatch, architecture="sm90"):
+def indexer(monkeypatch, architecture="sm90", extra_capabilities=()):
     profile = build_profile(architecture)
+    if extra_capabilities:
+        profile = build_profile(architecture, capabilities=profile.platform.capabilities | set(extra_capabilities))
     platform = types.SimpleNamespace(profile=profile, fp8_sf_type=torch.int32, is_npu=False)
     cache = definitions(
         monkeypatch,
@@ -97,6 +99,7 @@ def indexer(monkeypatch, architecture="sm90"):
             "candidate_token_indices",
             "torch_candidate_mqa_logits",
             "_torch_candidate_mqa_chunk",
+            "gather_candidate_logits",
             "MQA",
         },
         torch=torch,
@@ -246,6 +249,82 @@ def test_paged_fp8_layout_and_candidate_indices(monkeypatch, page_size):
                 key = logical[int(tables[row, local // page_size]), local % page_size]
                 expected[row, col] = sum(max(float(torch.dot(q[row, h].float(), key)), 0) * float(w[row, h]) for h in range(32))
     torch.testing.assert_close(out, expected, rtol=0, atol=0)
+    assert not calls
+
+
+def paged_fixture(cache, layout, page_size):
+    """Two pages of FP8 index cache in block-wide sections, row tables, and lengths ending mid-page."""
+    raw = torch.zeros((2, page_size, 1, 132), dtype=torch.uint8)
+    _, views = cache.split_kv_cache(raw, layout)
+    logical = torch.zeros((2, page_size, 128))
+    logical[:, :, 0] = torch.arange(2 * page_size).reshape(2, page_size).remainder(16).float() - 8
+    logical[:, :, 1] = torch.arange(2 * page_size).reshape(2, page_size).remainder(5).float()
+    views.quantized_data.view(torch.uint8).copy_(logical.to(torch.float8_e4m3fn).view(torch.uint8))
+    views.sf_data.copy_(torch.arange(2 * page_size).reshape(2, page_size, 1).remainder(3).float() * 0.5 + 0.5)
+    tables = torch.tensor([[1, 0], [0, 1]], dtype=torch.int32)
+    meta = types.SimpleNamespace(
+        klen={"1": torch.tensor([page_size + 5, page_size - 3], dtype=torch.int32)},
+        block_tables=tables,
+        query_indices=torch.tensor([0, 0]),
+        mlp_relu_schedule_metadata={},
+    )
+    return raw, views, meta
+
+
+def test_sm90_candidate_page64_gathers_from_the_deepgemm_dense_kernel(monkeypatch):
+    m, obj, cache, calls = indexer(monkeypatch)
+    obj.max_kv_len = 128
+    raw, views, meta = paged_fixture(cache, obj.cache_format, 64)
+    q, w = q_fixture()
+    lens = meta.klen["1"]
+    dense_blocks = torch.arange(2, dtype=torch.int32)[None, :].expand(2, -1)
+    dense = m.torch_candidate_mqa_logits(
+        q, (views.quantized_data, views.sf_data), w, dense_blocks, 64, torch.zeros_like(lens), lens, block_table=meta.block_tables
+    )
+    # Past each row's length the dense kernel leaves garbage; the gather must not read it as valid.
+    dense = torch.where(torch.isneginf(dense), torch.full_like(dense, 123.0), dense)
+
+    def paged_logits(q_paged, kv_cache, weights, context_lens, block_table, schedule, max_context_len, **kwargs):
+        calls.append(("fp8_fp4_paged_mqa_logits", (q_paged, kv_cache), kwargs))
+        assert kv_cache is raw and torch.equal(context_lens[:, 0], lens) and max_context_len == obj.max_kv_len
+        assert schedule == "dense-schedule" and "indices" not in kwargs
+        return dense
+
+    m.deep_gemm.fp8_fp4_paged_mqa_logits = paged_logits
+    m.deep_gemm.get_paged_mqa_logits_metadata = lambda *a, **kw: calls.append(("metadata", a, kw)) or "dense-schedule"
+    blocks = torch.tensor([[0, 9, -1, 5], [7, 0, 2, -1]], dtype=torch.int32)
+    schedule = obj._get_decode_metadata(q.dtype, 64, meta, blocks, 8, None)
+    out = obj._compute_decode_p_sum((q, None), raw, w, meta, schedule, blocks, 8)
+    expected = m.torch_candidate_mqa_logits(
+        q, (views.quantized_data, views.sf_data), w, blocks, 8, torch.zeros_like(lens), lens, block_table=meta.block_tables
+    )
+    assert [c[0] for c in calls] == ["metadata", "fp8_fp4_paged_mqa_logits"]
+    assert out.stride(0) == expected.stride(0) and out.stride(0) * out.element_size() % 1024 == 0
+    torch.testing.assert_close(out, expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("page_size,candidates", [(64, True), (128, True), (128, False), (32, False)])
+def test_triton_indexer_capability_dispatches_the_reference_contract(monkeypatch, page_size, candidates):
+    import superinfer.kernels.indexer.paged_decode as paged_decode
+
+    m, obj, cache, calls = indexer(monkeypatch, extra_capabilities={"triton_indexer"})
+    raw, views, meta = paged_fixture(cache, obj.cache_format, page_size)
+    q, w = q_fixture()
+    seen = []
+
+    def triton_stub(*args, block_table=None):
+        seen.append((args, block_table))
+        return m.torch_candidate_mqa_logits(*args, block_table=block_table)
+
+    monkeypatch.setattr(paged_decode, "triton_paged_mqa_logits", triton_stub, raising=False)
+    blocks, block_size = (torch.tensor([[0, 9, -1, 5], [7, 0, 2, -1]], dtype=torch.int32), 8) if candidates else (None, 0)
+    assert obj._get_decode_metadata(q.dtype, page_size, meta, blocks, block_size, None) is None
+    out = obj._compute_decode_p_sum((q, None), raw, w, meta, None, blocks, block_size)
+    (args, table), = seen
+    assert table is meta.block_tables and args[3].dtype == torch.int32
+    assert args[1][0].data_ptr() == views.quantized_data.data_ptr() and args[1][1].data_ptr() == views.sf_data.data_ptr()
+    assert args[4] == (block_size if candidates else page_size)
+    assert torch.equal(out, m.torch_candidate_mqa_logits(*args, block_table=table))
     assert not calls
 
 

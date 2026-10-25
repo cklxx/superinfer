@@ -6,9 +6,19 @@
 key is row `starts[q] + t` of the gathered key sequence; with one it is page
 `block_table[q, t // page_size]`, row `t % page_size`. Invalid columns are -inf. Everything is
 dequantized to fp32 before the products, so the only freedom left is reduction order.
+
+`engine_candidate_mqa_logits` returns the engine's own `torch_candidate_mqa_logits`, executed from
+the source of `index_attn.py` without importing that module (it imports deep_gemm and deep_select),
+so tests and microbenches can also compare against exactly what the SM90 fallback runs.
 """
 
 from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+INDEX_ATTN = Path(__file__).resolve().parents[3] / "deepinfer/model_executor/models/v4_modules/index_attn.py"
+_ENGINE_NAMES = ("candidate_token_indices", "torch_candidate_mqa_logits", "_torch_candidate_mqa_chunk")
 
 
 def reference_candidate_mqa_logits(q, kv, weights, blocks, block_size, starts, ends, *, block_table=None):
@@ -36,3 +46,15 @@ def reference_candidate_mqa_logits(q, kv, weights, blocks, block_size, starts, e
         scores = (q[row].float() @ k.T).relu() * weights[row].float()[:, None]
         out[row] = torch.where(valid[row], scores.sum(0), -torch.inf)
     return out
+
+
+def engine_candidate_mqa_logits():
+    import torch
+
+    tree = ast.parse(INDEX_ATTN.read_text())
+    nodes = [node for node in tree.body if getattr(node, "name", None) in _ENGINE_NAMES]
+    assert len(nodes) == len(_ENGINE_NAMES), f"{INDEX_ATTN}: expected {_ENGINE_NAMES}"
+    module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), *nodes], type_ignores=[])
+    namespace = {"torch": torch, "__name__": "index_attn_reference"}
+    exec(compile(ast.fix_missing_locations(module), str(INDEX_ATTN), "exec"), namespace)
+    return namespace["torch_candidate_mqa_logits"]

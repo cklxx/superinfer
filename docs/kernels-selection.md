@@ -114,14 +114,21 @@ kernel = "torch_candidate_mqa_logits"
 platforms = ["sm90", "sm100", "ascend"]
 ```
 
-### `decode_index`: facts `["page_size", "candidates"]` + `candidate_dense_ok`
+### `decode_index`: facts `["page_size", "candidates"]`
 
-Order on SM90:
+Order on SM90 (in `kernels.toml` since IDXD, `docs/reports/index-paged-decode.md`):
 
-1. `fp8_fp4_paged_mqa_logits` when `candidates = false`, `page_size = 64`. Exists today.
-2. `fp8_paged_mqa_logits+candidate_gather` when `candidates = true`, `page_size = 64`,
-   `candidate_dense_ok = true`. New.
-3. `torch_candidate_mqa_logits` otherwise.
+1. `fp8_fp4_paged_mqa_logits` when `candidates = false`, `page_size = 64`.
+2. `triton_paged_mqa_logits` (in-tree, `superinfer/kernels/indexer/paged_decode.py`) for any page
+   size and either candidate mode, when the `triton_indexer` build capability is detected. It
+   reads only the candidate keys (W × 132 B per row).
+3. `fp8_paged_mqa_logits+candidate_gather` when `candidates = true`, `page_size = 64`: option 1's
+   kernel over the row's context, then a gather into the candidate columns. Reads L × 132 B per
+   row; below the torch path for every V4.1 context (L ≤ 262 144 < 17.5 W), so no
+   `candidate_dense_ok` fact is needed for V4.1.
+4. `torch_candidate_mqa_logits` otherwise.
+
+Options 2 and 3 are ordered by bytes read, not by measurement: no H200 run compares them yet.
 
 `page_size = 64` is a hard kernel constraint (`DeepGEMM csrc/apis/attention.hpp:201-202`). The
 index page is `block_size // ratio` (`deepinfer/worker/cache_engine.py:208`), so the engine block

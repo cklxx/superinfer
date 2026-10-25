@@ -37,14 +37,30 @@ def code_kernel_names(root: Path = ROOT / "deepinfer") -> list[tuple[str, str, s
 
 
 def profile_references(tree: ast.AST):
-    """Yield table roles, capability names, and compared kernel literals."""
-    def role_read(node):
+    """Yield table roles, capability names, and compared kernel literals.
+
+    A local name assigned from a role read (`kernel = self.profile.kernels.select("role", ...)`)
+    counts as that role read when compared.
+    """
+    def direct_role_read(node):
         if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) and node.value.attr == "kernels":
             return node.slice
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "select"
                 and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "kernels" and node.args):
             return node.args[0]
         return None
+
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            role = direct_role_read(node.value)
+            if role is not None:
+                assert aliases.setdefault(node.targets[0].id, role.value) == role.value, node.targets[0].id
+
+    def role_read(node):
+        if isinstance(node, ast.Name) and node.id in aliases:
+            return ast.Constant(aliases[node.id])
+        return direct_role_read(node)
 
     def strings(node):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -55,7 +71,7 @@ def profile_references(tree: ast.AST):
 
     for node in ast.walk(tree):
         role = role_read(node)
-        if role is not None:
+        if role is not None and not isinstance(node, ast.Name):
             yield "role", role.value, None, node.lineno
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "has"
                 and isinstance(node.func.value, ast.Attribute) and node.func.value.attr == "platform" and node.args):
@@ -63,7 +79,7 @@ def profile_references(tree: ast.AST):
         if isinstance(node, ast.Compare):
             operands = [node.left, *node.comparators]
             for left, operator, right in zip(operands, node.ops, operands[1:]):
-                if isinstance(operator, (ast.Eq, ast.NotEq)):
+                if isinstance(operator, (ast.Eq, ast.NotEq, ast.In, ast.NotIn)):
                     for read, other in ((left, right), (right, left)):
                         role = role_read(read)
                         if role is not None:

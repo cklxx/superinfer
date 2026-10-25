@@ -237,7 +237,7 @@ def platform_facts(name: str, table: KernelTable | None = None) -> PlatformFacts
 # module, symbols the module must export). The table names them; no platform row lists them.
 _BUILD_CAPABILITIES = {
     "flashinfer_mla_sparse": ("cuda_runtime", "flashinfer.mla", ("BatchMLAPagedAttentionWrapper", "MLAPlanMetadata")),
-    "triton_indexer": ("cuda_runtime", "superinfer.kernels.indexer.triton_mqa", ("triton_candidate_mqa_logits",)),
+    "triton_indexer": ("cuda_runtime", "superinfer.kernels.indexer", ("triton_candidate_mqa_logits", "triton_paged_mqa_logits")),
 }
 
 

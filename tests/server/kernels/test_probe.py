@@ -124,7 +124,7 @@ def test_sm90_roles_settled_by_the_pinned_sources():
     assert native[("index", ())] == "fp8_fp4_mqa_logits(non-MX)"
     assert native[("candidate_index", ())] == "torch_candidate_mqa_logits"
     assert native[("decode_index", (("page_size", 64), ("candidates", False)))] == "fp8_fp4_paged_mqa_logits"
-    assert native[("decode_index", (("page_size", 64), ("candidates", True)))] == "torch_candidate_mqa_logits"
+    assert native[("decode_index", (("page_size", 64), ("candidates", True)))] == "fp8_paged_mqa_logits+candidate_gather"
 
 
 def test_device_roles_report_the_selected_probe(monkeypatch, capsys):

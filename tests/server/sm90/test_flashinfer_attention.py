@@ -74,7 +74,7 @@ def flashinfer_module(monkeypatch, **symbols):
 def test_detection_needs_the_import_the_symbols_and_cuda_runtime(monkeypatch):
     sm90, ascend = platform_facts("sm90"), platform_facts("ascend")
     monkeypatch.setitem(sys.modules, "flashinfer.mla", None)
-    monkeypatch.setitem(sys.modules, "superinfer.kernels.indexer.triton_mqa", None)  # its own capability
+    monkeypatch.setitem(sys.modules, "superinfer.kernels.indexer", None)  # triton_indexer is its own capability
     assert detect_capabilities(sm90) == sm90.capabilities
     flashinfer_module(monkeypatch, BatchMLAPagedAttentionWrapper=object)
     assert detect_capabilities(sm90) == sm90.capabilities

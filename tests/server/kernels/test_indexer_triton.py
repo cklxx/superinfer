@@ -34,7 +34,7 @@ def test_sm90_selects_triton_only_with_the_capability():
         assert profile.kernels["candidate_index"] != KERNEL
 
 
-def test_detection_needs_the_kernel_symbol_and_cuda_runtime(monkeypatch):
+def test_detection_needs_both_kernel_symbols_and_cuda_runtime(monkeypatch):
     import sys
     import types
 
@@ -42,10 +42,17 @@ def test_detection_needs_the_kernel_symbol_and_cuda_runtime(monkeypatch):
 
     sm90, ascend = platform_facts("sm90"), platform_facts("ascend")
     monkeypatch.setitem(sys.modules, "flashinfer.mla", None)
-    name = "superinfer.kernels.indexer.triton_mqa"
-    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))  # Triton missing: no kernel symbol
+    # One capability gates both in-tree kernels (candidate_index and decode_index), so the package
+    # must export both: Triton missing exports neither, and a half-built package does not count.
+    name = "superinfer.kernels.indexer"
+    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     assert detect_capabilities(sm90) == sm90.capabilities
     monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(triton_candidate_mqa_logits=object()))
+    assert detect_capabilities(sm90) == sm90.capabilities
+    monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(triton_paged_mqa_logits=object()))
+    assert detect_capabilities(sm90) == sm90.capabilities
+    both = types.SimpleNamespace(triton_candidate_mqa_logits=object(), triton_paged_mqa_logits=object())
+    monkeypatch.setitem(sys.modules, name, both)
     assert detect_capabilities(sm90) == sm90.capabilities | {"triton_indexer"}
     assert detect_capabilities(ascend) == ascend.capabilities
 

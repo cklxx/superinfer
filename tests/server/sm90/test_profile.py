@@ -129,5 +129,14 @@ def test_decode_kernel_selector(page, candidates):
     sm90 = build_profile("sm90")
     assert sm100.kernels.select("decode_index", page_size=page, candidates=candidates) == ("fp8_fp4_paged_sparse_mqa_logits" if candidates else "fp8_fp4_paged_mqa_logits")
     assert sm90.kernels.select("decode_index", page_size=page, candidates=candidates) == (
-        "fp8_fp4_paged_mqa_logits" if page == 64 and not candidates else "torch_candidate_mqa_logits"
+        "fp8_fp4_paged_mqa_logits" if page == 64 and not candidates
+        else "fp8_paged_mqa_logits+candidate_gather" if page == 64
+        else "torch_candidate_mqa_logits"
     )
+    # With the Triton build capability every page size and candidate shape leaves torch; DeepGEMM
+    # keeps the dense page-64 case.
+    triton = build_profile("sm90", capabilities=sm90.platform.capabilities | {"triton_indexer"})
+    assert triton.kernels.select("decode_index", page_size=page, candidates=candidates) == (
+        "fp8_fp4_paged_mqa_logits" if page == 64 and not candidates else "triton_paged_mqa_logits"
+    )
+    assert triton.kernels.options("decode_index", page_size=page, candidates=candidates)[-1].kernel == "torch_candidate_mqa_logits"
