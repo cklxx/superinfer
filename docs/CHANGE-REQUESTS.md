@@ -60,6 +60,12 @@
   - CR-V41LEAD-2, `tests/server/kernels/test_mpk.py:697`: the skip reason reads "requires opt-in SM90 GPU, Qwen3
     checkpoint and built Mirage core". The V4.1 program's rule is that every device skip says "needs a device";
     proposed text: "needs a device: opt-in SM90 GPU, Qwen3 checkpoint and built Mirage core". Test body unchanged.
+  - CR-V41LEAD-3, `tests/server/kernels/test_mpk.py:669` `_vendored_files`: it walks all of
+    `third_party/mirage_mpk/`, so the V4.1 program's own code under `third_party/mirage_mpk/builders/` (the path the
+    V41BUILD and V41INDEX briefs prescribe; not upstream) fails `test_mirage_vendored_files_carry_one_source_line`
+    (4 distinct first lines instead of 1) and `test_mirage_vendored_tree_is_upstream_plus_header` (no
+    `builders/__init__.py` upstream). Proposed: skip `p.relative_to(VENDORED).parts[0] == "builders"` in
+    `_vendored_files`. Both tests fail on v41-mpk until then; nothing else in them changes.
 
 * **V41INDEX (SM90 sparse attention for Mirage; docs/brief-v41-index.md, docs/mpk-v41-run.md):** no edits inside
   `deepinfer/`. The capability the Mirage path needs:
