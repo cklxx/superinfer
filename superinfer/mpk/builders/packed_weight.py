@@ -25,14 +25,13 @@ class PackedWeight:
     fmt: str
     codes: torch.Tensor  # uint8: [N, K] (FP8) or [N, K/2] (FP4); a leading expert dim for routed experts
     scale: torch.Tensor  # uint8 exponents: [ceil(N/32), K/32] (FP8) or [N, K/32] (FP4); same leading expert dim
-    shape: tuple[int, ...]  # logical plan shape: [N, K] or [local experts, N, K]
-    expert_start: int = 0  # global id of local expert 0
+    shape: tuple[int, ...]  # logical plan shape: [N, K] or [experts, N, K]
 
     @classmethod
     def fuse(cls, records: list[packed.PackedTensor], codes: list[Any], scales: list[Any], shape: tuple[int, ...],
-             *, expert_start: int = 0, label: str = "") -> PackedWeight:
+             *, label: str = "") -> PackedWeight:
         """Concatenate packed parts along dim 0 (codes and scale grids alike), refusing what does not fit `shape`.
-        For routed experts `shape` is [local experts, N, K] and the parts run expert by expert."""
+        For routed experts `shape` is [experts, N, K] and the parts run expert by expert."""
         fmt = records[0].fmt
         flat = [c.reshape(-1, c.shape[-1]).view(torch.uint8) for c in codes]
         grids = [s.reshape(-1, s.shape[-1]).view(torch.uint8) for s in scales]
@@ -55,23 +54,17 @@ class PackedWeight:
         if fmt == packed.FP8 and ((code & 0x7F) == 0x7F).any():
             raise packed.PackedLayoutError(f"{label}: an E4M3 code 0x7F/0xFF is NaN ({records[0].name} ...)")
         return cls(fmt, code.reshape(*lead, rows, width).contiguous(), grid.reshape(*lead, srows, -1).contiguous(),
-                   tuple(shape), expert_start)
+                   tuple(shape))
 
     @property
     def nbytes(self) -> int:
         return self.codes.numel() + self.scale.numel()
 
-    def experts(self) -> range:
-        return range(self.expert_start, self.expert_start + (self.shape[0] if len(self.shape) == 3 else 0))
-
     def rows(self, start: int, stop: int, expert: int | None = None) -> torch.Tensor:
-        """BF16 operand tile [stop - start, K] of one matrix: the weight, or global routed expert `expert`."""
+        """BF16 operand tile [stop - start, K] of one matrix: the weight, or routed expert `expert`."""
         codes, scale = self.codes, self.scale
         if expert is not None:
-            if expert not in self.experts():
-                raise KeyError(f"routed expert {expert} is not held here (local {self.experts().start}.."
-                               f"{self.experts().stop - 1})")
-            codes, scale = codes[expert - self.expert_start], scale[expert - self.expert_start]
+            codes, scale = codes[expert], scale[expert]
         tile = codes[start:stop]
         if self.fmt == packed.FP8:
             values = tile.view(torch.float8_e4m3fn).float()

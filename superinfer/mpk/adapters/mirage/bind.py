@@ -168,10 +168,7 @@ class MirageBinder:
         return _mirage_unavailable(Path(runtime_root) if runtime_root is not None else default_runtime_root())
 
     def bind(self, plan: Any, *, index: int, max_batch_size: int, max_model_len: int, weights: Any = None,
-             runtime_root: Path | None = None, world_size: int = 1, **_: Any) -> MirageRuntime:
-        if world_size != 1:
-            raise RuntimeError(f"Mirage runtime: world_size {world_size}; one process drives one device and the "
-                               "expert-parallel transport between devices is not wired")
+             runtime_root: Path | None = None, **_: Any) -> MirageRuntime:
         root = Path(runtime_root) if runtime_root is not None else default_runtime_root()
         return MirageRuntime(plan, cuda_index=index, runtime_root=root, max_batch_size=max_batch_size,
                              max_model_len=max_model_len, weights=weights)

@@ -19,7 +19,7 @@ import mmap
 import struct
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -167,20 +167,15 @@ class ParameterMap:
     packed: dict[str, packed.PackedTensor] = field(default_factory=dict)
     scale_of: dict[str, str] = field(default_factory=dict)
     nbytes: dict[str, int] = field(default_factory=dict)  # stored bytes of every entry and scale
-    # for_rank: this rank's slice. foreign = tensors (and scales) of routed experts another rank holds
-    rank: int = 0
-    world_size: int = 1
-    experts: dict[int, tuple[int, int]] = field(default_factory=dict)  # op index -> local experts [start, stop)
-    foreign: set[str] = field(default_factory=set)
 
     def resident_bytes(self) -> int:
-        """Stored bytes this rank keeps: every mapped tensor and scale it holds, at its checkpoint width."""
-        return sum(n for name, n in self.nbytes.items() if name not in self.foreign)
+        """Stored bytes a runtime of this plan keeps: every mapped tensor and scale, at its checkpoint width. For a
+        plan shard (one pipeline rank, `builders.shard`) that is the rank's own weights only."""
+        return sum(self.nbytes.values())
 
     def skips(self, name: str) -> bool:
-        """True when the loader streams `name` past this runtime: no plan op reads it, or another rank holds it."""
-        return name in self.foreign or (name not in self.entries and name not in self.scale_of
-                                        and name in self.unused_tensors)
+        """True when the loader streams `name` past the runtime: no op of this plan (or plan shard) reads it."""
+        return name not in self.entries and name not in self.scale_of and name in self.unused_tensors
 
     def covers(self, op_index: int) -> bool:
         """True when op `op_index` owns weights and every one of them is mapped."""
@@ -349,27 +344,6 @@ def _keep_packed(index: CheckpointIndex, op: Any, key: str, found: list[str], th
     packed.check_fusable(records, where)
 
 
-def for_rank(pmap: ParameterMap, plan: Any, rank: int, world_size: int) -> ParameterMap:
-    """This rank's slice of `pmap`: routed experts split into contiguous ranges (expert parallel), every other weight
-    replicated. Tensors (and scales) of experts another rank holds go to `foreign`; the loader streams past them."""
-    if world_size == 1:
-        return pmap
-    out = replace(pmap, rank=rank, world_size=world_size, experts=dict(pmap.experts), foreign=set(pmap.foreign))
-    for name, (index, key) in pmap.entries.items():
-        expert = packed.expert_of(name)
-        if expert is None or not key.startswith("experts."):
-            continue
-        op = plan.ops[index]
-        try:
-            start, stop = out.experts.setdefault(index, packed.expert_range(op.weights[key][0], rank, world_size))
-        except packed.PackedLayoutError as exc:
-            raise PackedRefusalError(f"op {op.name}#{op.index} weight {key}: {exc}") from None
-        if not start <= expert < stop:
-            out.foreign.add(name)
-            if name in pmap.packed:
-                out.foreign.add(pmap.packed[name].scale)
-    return out
-
 
 # --- fusion: checkpoint tensors -> plan weights (every adapter) ---------------------------------------------------
 
@@ -381,24 +355,21 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
     """(op index, weight key) -> the plan weight, on the device the uploaded checkpoint tensors live on: one bf16
     (fp32 for `_FP32_WEIGHTS`) torch tensor of the plan's shape, or, for a weight `pmap` keeps packed, one
     `packed_weight.PackedWeight` holding the codes and scales as stored (never widened). Many tensors feeding one
-    weight concatenate along dim 0 in `pmap.entries` order; routed-expert weights hold only this rank's experts
-    (`pmap.experts`). Each source is freed as soon as its weight is built. Imports torch."""
+    weight concatenate along dim 0 in `pmap.entries` order; each source is freed as soon as its weight is built.
+    Imports torch."""
     import torch
 
     groups: dict[tuple[int, str], list[str]] = {}
     for name, (index, key) in pmap.entries.items():
-        if name not in pmap.foreign:
-            groups.setdefault((index, key), []).append(name)
+        groups.setdefault((index, key), []).append(name)
+    ops = {op.index: op for op in plan.ops}  # a plan shard holds a slice of the ops, each keeps its plan index
     out = {}
     for (index, key), names in groups.items():
-        op = plan.ops[index]
+        op = ops[index]
         label = f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
         shape = tuple(op.weights[key])
         if op.repeat > 1:
             shape = (op.repeat * shape[0], *shape[1:])
-        experts = pmap.experts.get(index)
-        if experts is not None:
-            shape = (experts[1] - experts[0], *shape[1:])
         missing = [n for n in names if n not in tensors]
         missing += [pmap.packed[n].scale for n in names if n in pmap.packed and pmap.packed[n].scale not in tensors]
         if missing:
@@ -408,8 +379,7 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
 
             records = [pmap.packed[n] for n in names]
             out[(index, key)] = PackedWeight.fuse(records, [tensors.pop(n) for n in names],
-                                                  [tensors.pop(r.scale) for r in records], shape,
-                                                  expert_start=experts[0] if experts else 0, label=label)
+                                                  [tensors.pop(r.scale) for r in records], shape, label=label)
             continue
         parts = [tensors.pop(n) for n in names]
         # row-major sources with equal trailing dims: flat concatenation is concatenation along dim 0

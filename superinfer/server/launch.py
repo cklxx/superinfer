@@ -138,12 +138,14 @@ def _build_deepinfer(args: ServerArgs) -> Runtime:
 
 
 def _build_mpk(args: ServerArgs) -> Runtime:
-    """Construct the single-device runtime without importing any MPK device adapter.
+    """Construct the MPK runtime without importing any MPK device adapter.
 
     HF ids need explicit family/context when config.json is not available locally.
     A local checkpoint path that is absent, a missing shard, or an absent V4.1 builder
     raises _MPKUnavailable (one line) before the tokenizer loads. The batch size is
-    explicitly supplied through ServerArgs.mpk_max_batch_size, default 1.
+    explicitly supplied through ServerArgs.mpk_max_batch_size, default 1. --mpk-ranks N
+    runs the plan as N pipeline ranks, one process and one device each, on this node;
+    rank 0's token is the one the HTTP path returns.
     """
     import json
     from pathlib import Path
@@ -158,7 +160,7 @@ def _build_mpk(args: ServerArgs) -> Runtime:
     if args.role != EngineRole.UNIFIED or args.kv_transfer is not None:
         raise ValueError("MPK supports UNIFIED only, without KV transfer")
     if args.dp not in (None, 1) or (args.ep, args.cp, args.nnodes, args.node_rank) != (1, 1, 1, 0):
-        raise ValueError("MPK supports one device on one node")
+        raise ValueError("MPK runs on one node: its ranks are --mpk-ranks, not --dp/--ep/--cp/--nnodes")
     model_dir = Path(args.model).expanduser()
     if not model_dir.is_dir() and (model_dir.is_absolute() or args.model.startswith((".", "~"))):
         raise _MPKUnavailable(f"checkpoint missing: {model_dir / 'config.json'} (directory {model_dir} does not exist)")
@@ -181,6 +183,8 @@ def _build_mpk(args: ServerArgs) -> Runtime:
         model_family=spec.family.value,
         max_model_len=max_model_len,
         max_batch_size=args.mpk_max_batch_size,
+        ranks=args.mpk_ranks,
+        rank_start_timeout_s=args.worker_start_timeout_s,
     )
     MPKEngine(config)  # validates the limits before any checkpoint or tokenizer work
     _preflight(config)

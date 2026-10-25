@@ -12,8 +12,7 @@ A value is code_value * 2 ** (scale_byte - 127), the convention of `deepinfer/hu
 same BF16 operand a load-time widening would have stored, without ever holding the widened matrix.
 
 This module classifies a checkpoint tensor (`classify`), refuses by name one that cannot stay packed
-(`PackedLayoutError`), splits routed experts across ranks (`expert_range`), counts resident bytes, and quantises with
-numpy for the synthetic writer. The torch operand path is `superinfer.mpk.builders.packed_weight`.
+(`PackedLayoutError`), counts stored bytes, and quantises with numpy for the synthetic writer. The torch operand path is `superinfer.mpk.builders.packed_weight`.
 """
 
 from __future__ import annotations
@@ -102,16 +101,6 @@ def check_fusable(parts: list[PackedTensor | None], where: str) -> None:
 def expert_of(name: str) -> int | None:
     match = _EXPERT.search(name)
     return int(match[1]) if match else None
-
-
-def expert_range(experts: int, rank: int, world_size: int) -> tuple[int, int]:
-    """The contiguous routed experts [start, stop) rank `rank` of `world_size` holds (expert parallel)."""
-    if not 0 <= rank < world_size:
-        raise ValueError(f"rank {rank} outside world size {world_size}")
-    if experts % world_size:
-        raise PackedLayoutError(f"{experts} routed experts do not split evenly over {world_size} ranks")
-    per = experts // world_size
-    return rank * per, (rank + 1) * per
 
 
 def stored_bytes(fmt: str, rows: int, cols: int) -> int:

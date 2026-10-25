@@ -7,10 +7,6 @@ blocks, E2M1 rows, `ParameterMap.packed`) stays packed in memory and is dequanti
 the GEMM (`PackedWeight.rows`), only the selected routed experts. Every linear is a BF16 GEMM, and activations are
 rounded to BF16 at each op boundary as the device stores them. Reductions (norms, softmax, routing) run in float32.
 
-`rank` / `world_size` bind one expert-parallel rank: it loads only its contiguous range of routed experts
-(`weights.for_rank`) and replicates the rest. `join(group)` links the ranks of one process; a routed expert this rank
-does not hold runs on its owner, which receives the activation row and returns the expert's output.
-
 Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emits with kernel=None):
 
     embedding                 row gather from embed_tokens
@@ -34,6 +30,11 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
 
 An op not in either table (the compressor and indexer glue of the compressed layers), a kv_gather over compressed
 rows, or a plan input no op produces, is refused at construction with the op's name: `UnsupportedOpError`. Nothing here is random and nothing is skipped.
+
+A plan shard (`builders.shard.PlanShard`, one rank of a pipeline) runs its slice of the ops per position: rank 0
+starts from the token, a later rank from the tensors `link.receive()` returns (the shard's `receives`), and each rank
+hands its `sends` to `link.send`; the last rank's are the logits, which rank 0 receives back and returns. Tensors
+cross the link as (dtype, shape, bytes), bit for bit. A rank in the middle returns zero-width rows.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ from typing import Any
 import torch
 
 from superinfer.mpk.builders.packed_weight import PackedWeight
-from superinfer.mpk.builders.weights import for_rank, fuse_weights
+from superinfer.mpk.builders.weights import fuse_weights
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
@@ -106,10 +107,14 @@ class CPURuntime(BoundRuntime):
     name = "cpu"
     device = "cpu"
 
-    def __init__(self, plan: Any, *, config: Mapping[str, Any] | None = None, rank: int = 0, world_size: int = 1,
+    def __init__(self, plan: Any, *, config: Mapping[str, Any] | None = None, shard: Any = None, link: Any = None,
                  **kw: Any) -> None:
         super().__init__(plan, **kw)
-        refused = unsupported_ops(plan)
+        self.shard = shard
+        self.link = link
+        if shard is not None and shard.ranks > 1 and link is None:
+            raise RuntimeError(f"CPU runtime: rank {shard.rank} of {shard.ranks} has no link to its neighbours")
+        refused = unsupported_ops(plan, receives=shard.receives if shard is not None else ())
         if refused:
             op, why = refused[0]
             raise UnsupportedOpError(f"CPU runtime: {_label(op)} cannot execute: {why} "
@@ -119,9 +124,6 @@ class CPURuntime(BoundRuntime):
         if config is None:
             raise RuntimeError("CPU runtime: no checkpoint config; norms, RoPE and routing read it")
         self.cfg = dict(config.get("text_config", config))
-        self.rank, self.world_size = rank, world_size
-        self.weights = for_rank(self.weights, plan, rank, world_size)
-        self._group: list[CPURuntime] = [self]
         self._inv_freq = _inv_freq(self.cfg)
         self._dtype = torch.bfloat16
         self.tensors: dict[str, torch.Tensor] = {}  # checkpoint name -> host tensor, until the first step fuses them
@@ -142,7 +144,7 @@ class CPURuntime(BoundRuntime):
                "I8": torch.uint8, "U8": torch.uint8, "F8_E8M0": torch.uint8}
 
     def load_weight(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
-        if self.weights.skips(name):  # another rank's expert, or no plan op reads it: its bytes are never copied
+        if self.weights.skips(name):  # no op of this plan (or plan shard) reads it: its bytes are never copied
             return
         if name in self.weights.scale_of:
             self._upload(name, dtype, tuple(shape), data)
@@ -152,14 +154,6 @@ class CPURuntime(BoundRuntime):
     def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
         self.tensors[name] = torch.frombuffer(bytearray(data), dtype=self._DTYPES[dtype]).reshape(shape)
 
-    def join(self, group: Sequence[CPURuntime]) -> None:
-        """Link the expert-parallel ranks of one process, indexed by rank."""
-        if [rt.rank for rt in group] != list(range(self.world_size)) or any(
-                rt.world_size != self.world_size for rt in group):
-            raise RuntimeError(f"CPU runtime: an expert-parallel group of world size {self.world_size} needs ranks "
-                               f"0..{self.world_size - 1} in order")
-        self._group = list(group)
-
     def resident_weight_bytes(self) -> int:
         """Bytes of weights this runtime holds after fusion (packed codes and scales at their stored width)."""
         if self._w is None:
@@ -167,21 +161,11 @@ class CPURuntime(BoundRuntime):
         return sum(w.nbytes if isinstance(w, PackedWeight) else w.numel() * w.element_size() for w in self._w.values())
 
     def expert_linear(self, op: Any, expert: int, x: torch.Tensor) -> torch.Tensor:
-        """x [K] through routed expert `expert` of `op`, on the rank that holds it."""
-        if self._w is None:
-            self._w = fuse_weights(self.plan, self.weights, self.tensors)
-        start, stop = self.weights.experts.get(op.index, (0, None))
-        if stop is not None and not start <= expert < stop:
-            per = stop - start
-            owner = expert // per
-            if len(self._group) != self.world_size:
-                raise RuntimeError(f"CPU runtime: {_label(op)} routed expert {expert} lives on rank {owner}; join the "
-                                   "expert-parallel group first")
-            return self._group[owner].expert_linear(op, expert, x)
+        """x [K] through routed expert `expert` of `op`: a packed expert is dequantised alone, tile by tile."""
         w = self.weight(op)
         if isinstance(w, PackedWeight):
             return _packed_linear(x[None], w, expert)[0]
-        return torch.nn.functional.linear(x.to(w.dtype), w[expert - start]).float()
+        return torch.nn.functional.linear(x.to(w.dtype), w[expert]).float()
 
     # -- slots, history, pages --------------------------------------------------------------------------------------
     def prefill(self, slot: int, input_ids: Sequence[int]) -> Any:
@@ -232,7 +216,8 @@ class CPURuntime(BoundRuntime):
             outside = [t for t in self._history[slot] if not 0 <= t < self.vocab]
             if outside:
                 raise ValueError(f"CPU runtime: token id {outside[0]} is outside the plan's vocab of {self.vocab}")
-        rows = torch.empty((len(tokens), self.vocab), dtype=torch.float32)
+        middle = self.shard is not None and 0 < self.shard.rank < self.shard.ranks - 1
+        rows = torch.empty((len(tokens), 0 if middle else self.vocab), dtype=torch.float32)
         with torch.inference_mode():
             for i, (slot, position) in enumerate(zip(slots, positions, strict=True)):
                 history = self._history[slot]
@@ -243,16 +228,45 @@ class CPURuntime(BoundRuntime):
         return rows
 
     def _step(self, slot: int, token: int, position: int) -> torch.Tensor:
-        """One token through every plan op; the float32 logits row."""
-        env: _Env = {"tokens": torch.tensor([[token]], dtype=torch.int64)}
+        """One token through every op of the plan (or of this rank's shard); the float32 logits row."""
+        shard = self.shard
+        if shard is None or shard.rank == 0:
+            env: _Env = {"tokens": torch.tensor([[token]], dtype=torch.int64)}
+        else:
+            env = _unpack(self.link.receive())
         for op in self.plan.ops:
             fn = _KERNELS[op.kernel] if op.kernel is not None else _GLUE[op.name]
             for key, value in fn(self, op, env, slot, position).items():
                 env[key] = value.to(self._dtype) if value.is_floating_point() and key not in _FP32 else value
+        if shard is not None and shard.ranks > 1:
+            self.link.send(_pack({name: env[name] for name in shard.sends}))
+            if shard.rank == 0:
+                env = _unpack(self.link.receive())  # the last rank's logits
+            elif shard.rank < shard.ranks - 1:
+                return torch.empty(0)
         return env["logits"][0].float()
 
     def weight(self, op: Any, key: str | None = None) -> torch.Tensor:
         return self._w[(op.index, key if key is not None else next(iter(op.weights)))]
+
+
+def _pack(env: _Env) -> dict[str, tuple[str, tuple[int, ...], bytes]]:
+    """Tensors as (dtype, shape, raw bytes): what crosses a rank link, with no torch sharing behind it."""
+    out = {}
+    for name, value in env.items():
+        value = value.contiguous()
+        raw = value.view(torch.int16) if value.dtype == torch.bfloat16 else value
+        out[name] = (str(value.dtype).removeprefix("torch."), tuple(value.shape), raw.numpy().tobytes())
+    return out
+
+
+def _unpack(packed: Mapping[str, tuple[str, tuple[int, ...], bytes]]) -> _Env:
+    env = {}
+    for name, (dtype, shape, raw) in packed.items():
+        kind = getattr(torch, dtype)
+        carrier = torch.int16 if kind == torch.bfloat16 else kind
+        env[name] = torch.frombuffer(bytearray(raw), dtype=carrier).view(kind).reshape(shape)
+    return env
 
 
 # -- op implementations: fn(runtime, op, env, slot, position) -> outputs --------------------------------------------
@@ -490,9 +504,10 @@ _GLUE: dict[str, _Fn] = {
 _RUNTIME_INPUTS = {"tokens", "q_a", "residual"}
 
 
-def unsupported_ops(plan: Any) -> list[tuple[Any, str]]:
-    """(op, why) for every plan op the CPU runtime cannot execute, in plan order."""
-    refused, produced = [], set()
+def unsupported_ops(plan: Any, receives: Sequence[str] = ()) -> list[tuple[Any, str]]:
+    """(op, why) for every plan op the CPU runtime cannot execute, in plan order. `receives`: the names a plan
+    shard gets from the rank before it, produced as far as its ops are concerned."""
+    refused, produced = [], set(receives)
     for op in plan.ops:
         if op.kernel is not None and op.kernel not in _KERNELS:
             refused.append((op, f"kernel {op.kernel} has no CPU implementation"))

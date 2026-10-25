@@ -15,6 +15,7 @@ class CPUBinder:
     name = "cpu"
     accelerators: tuple[str, ...] = ()
     priority = 100
+    runs_shards = True  # a pipeline rank: a plan shard plus a link to its neighbours
 
     @property
     def runtime_class(self) -> type:
@@ -30,9 +31,9 @@ class CPUBinder:
         return None
 
     def bind(self, plan: Any, *, index: int = 0, max_batch_size: int, max_model_len: int, weights: Any = None,
-             config: Any = None, rank: int = 0, world_size: int = 1, **_: Any) -> Any:
+             config: Any = None, shard: Any = None, link: Any = None, **_: Any) -> Any:
         return self.runtime_class(plan, config=config, max_batch_size=max_batch_size, max_model_len=max_model_len,
-                                  weights=weights, rank=rank, world_size=world_size)
+                                  weights=weights, shard=shard, link=link)
 
     def family_backend(self, model_family: str) -> type | None:
         return None

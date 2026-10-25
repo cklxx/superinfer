@@ -8,12 +8,16 @@ import numpy as np
 import pytest
 import torch
 
+from superinfer.engine._mpk_ranks import RankGroup
+from superinfer.engine._mpk_v41 import map_checkpoint, require_builder
 from superinfer.engine._safetensors import load_checkpoint
+from superinfer.engine.mpk import MPKEngineConfig
 from superinfer.mpk.builders import packed, weights
-from superinfer.mpk.builders.bind import bind_runtime
+from superinfer.mpk.builders.bind import RUNTIME_ENV, bind_runtime
 from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
 from superinfer.mpk.builders.packed_measure import measure
 from superinfer.mpk.builders.packed_weight import PackedWeight
+from superinfer.mpk.builders.shard import shard_plan
 
 MAX_LEN = 64
 PROMPTS = ([5, 6, 7], [7, 8, 9], list(range(3, 40)))
@@ -73,7 +77,6 @@ def test_every_layout_refusal_names_the_tensor():
     _refusal(lambda: packed.check_fusable([a, None], "op y"), "a.weight", "plan dtype")
     _refusal(lambda: packed.check_fusable([a, b], "op y"), "a.weight", "b.weight")
     _refusal(lambda: packed.check_fusable([a, a], "op y"), "a.weight", "48 rows")
-    _refusal(lambda: packed.expert_range(6, 0, 4), "6 routed experts")
     codes, scale = packed.quantize_fp8_block(_matrix())
     _refusal(lambda: packed.dequantize(packed.FP8, codes, np.where(scale == scale[0, 0], 255, scale), w), w, "255")
     _refusal(lambda: packed.dequantize(packed.FP8, np.where(codes == codes[0, 0], 0x7F, codes), scale, w), w, "0x7F")
@@ -98,37 +101,46 @@ def test_a_packed_tensor_a_gemm_does_not_read_is_refused_at_map_time(pair):
                                                       seq_len=MAX_LEN - 1, max_new=1))
 
 
-def _streams(model, world=1):
+def _rows(runner):
+    rows = []
+    for prompt in PROMPTS:
+        out = [torch.as_tensor(runner.prefill(0, prompt))]
+        while len(out) < 6:
+            out.append(torch.as_tensor(runner.decode([0], [int(out[-1].argmax())], [len(prompt) + len(out) - 1])[0]))
+        runner.free(0)
+        rows.append(torch.stack(out))
+    return rows
+
+
+def _single(model):
     cfg = json.loads((model / "config.json").read_text())
     plan = build_v41_graph(cfg, seq_len=MAX_LEN - 1, max_new=1, device="cuda")
     pmap = weights.map_parameters(weights.open_checkpoint(model), plan, packed_weights=True)
-    ranks = [bind_runtime(plan, device="cpu", max_batch_size=1, max_model_len=MAX_LEN, weights=pmap, config=cfg,
-                          rank=r, world_size=world) for r in range(world)]
-    for rt in ranks:
-        load_checkpoint(model, rt.load_weight)
-    for rt in ranks:
-        rt.join(ranks)
-    rows = []
-    for prompt in PROMPTS:
-        row = ranks[0].prefill(0, prompt)
-        out = [row]
-        while len(out) < 6:
-            out.append(ranks[0].decode([0], [int(out[-1].argmax())], [len(prompt) + len(out) - 1])[0])
-        ranks[0].free(0)
-        rows.append(torch.stack(out))
-    return rows, [rt.resident_weight_bytes() for rt in ranks], pmap
+    rt = bind_runtime(plan, device="cpu", max_batch_size=1, max_model_len=MAX_LEN, weights=pmap, config=cfg)
+    load_checkpoint(model, rt.load_weight)
+    return _rows(rt), rt.resident_weight_bytes(), pmap
 
 
 @pytest.mark.portable
-def test_packed_logits_equal_the_bf16_load_bit_for_bit_on_one_rank_and_over_two(pair):
+def test_packed_logits_equal_the_bf16_load_bit_for_bit_on_one_rank_and_on_two_pipeline_ranks(pair, monkeypatch):
     packed_dir, widened_dir = pair
-    bf16, (bf16_bytes,), bf16_map = _streams(widened_dir)
-    one, (one_bytes,), pmap = _streams(packed_dir)
-    two, two_bytes, _ = _streams(packed_dir, world=2)
-    assert not bf16_map.packed and len(pmap.packed) > 0
+    monkeypatch.setenv(RUNTIME_ENV, "cpu")
+    bf16, bf16_bytes, bf16_map = _single(widened_dir)
+    one, one_bytes, pmap = _single(packed_dir)
+    config = MPKEngineConfig(model_path=str(packed_dir), served_model_name="v41", model_family="deepseek_v4_1",
+                             max_model_len=MAX_LEN, rank_start_timeout_s=120.0)
+    plan, _ = map_checkpoint(config, require_builder())
+    group = RankGroup(config, plan, shard_plan(plan, 2))  # one spawned process per rank, each loading its shard
+    try:
+        two = _rows(group)
+        shard_bytes = [info["resident_weight_bytes"] for info in group.ready]
+    finally:
+        group.close()
+    assert not bf16_map.packed and len(pmap.packed) > 0 and all(info["packed_tensors"] for info in group.ready)
     for a, b, c in zip(bf16, one, two, strict=True):
         assert torch.equal(a, b) and torch.equal(a, c)
-    assert one_bytes < bf16_bytes and all(n < one_bytes for n in two_bytes), (bf16_bytes, one_bytes, two_bytes)
+    assert one_bytes < bf16_bytes and sum(shard_bytes) == one_bytes and max(shard_bytes) < one_bytes, (
+        bf16_bytes, one_bytes, shard_bytes)
 
 
 @pytest.mark.portable
