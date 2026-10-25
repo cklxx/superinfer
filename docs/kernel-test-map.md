@@ -50,12 +50,12 @@ rows", which matches neither count. This map follows the toml and the checker re
 | deepseek_v4_1 | gate | `bf16_gemm_nt+moe_topk_gate` | `tests/server/kernels/numerics/test_gate.py` | `test_gate_gemm` | legacy | covered |
 | deepseek_v4_1 | mhc | `mega_mhc` | `tests/server/kernels/numerics/test_cache_dsv4.py` | `test_cache_dsv4_mhc_mega_mhc` | OPT-E | pending |
 | deepseek_v4_1 | mhc | `tile_kernels.mhc` | `tests/server/kernels/numerics/test_mhc.py` | `test_mhc_pre` | legacy | covered |
-| deepseek_v4_1 | index | `fp8_fp4_mqa_logits` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_index_fp8_fp4_mqa_logits` | OPT-C | pending |
+| deepseek_v4_1 | index | `fp8_fp4_mqa_logits` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_index_fp8_fp4_mqa_logits` | OPT-C | covered |
 | deepseek_v4_1 | index | `fp8_fp4_mqa_logits(non-MX)` | `tests/server/kernels/numerics/test_index.py` | `test_index` | legacy | covered |
-| deepseek_v4_1 | candidate_index | `fp8_fp4_sparse_mqa_logits` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_candidate_index_fp8_fp4_sparse_mqa_logits` | OPT-C | pending |
+| deepseek_v4_1 | candidate_index | `fp8_fp4_sparse_mqa_logits` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_candidate_index_fp8_fp4_sparse_mqa_logits` | OPT-C | covered |
 | deepseek_v4_1 | candidate_index | `triton_candidate_mqa_logits` | `tests/server/kernels/numerics/test_index.py` | `test_candidate_index` | legacy | covered |
 | deepseek_v4_1 | candidate_index | `torch_candidate_mqa_logits` | `tests/server/kernels/numerics/test_index.py` | `test_candidate_index` | legacy | covered |
-| deepseek_v4_1 | decode_index | `fp8_fp4_paged_sparse_mqa_logits` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_decode_index_fp8_fp4_paged_sparse_mqa_logits` | OPT-C | pending |
+| deepseek_v4_1 | decode_index | `fp8_fp4_paged_sparse_mqa_logits` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_decode_index_fp8_fp4_paged_sparse_mqa_logits` | OPT-C | covered |
 | deepseek_v4_1 | decode_index | `fp8_fp4_paged_mqa_logits` | `tests/server/kernels/numerics/test_index.py` | `test_decode_index` | legacy | covered |
 | deepseek_v4_1 | decode_index | `triton_paged_mqa_logits` | `tests/server/kernels/numerics/test_index.py` | `test_decode_index` | legacy | covered |
 | deepseek_v4_1 | decode_index | `fp8_paged_mqa_logits+candidate_gather` | `tests/server/kernels/numerics/test_index.py` | `test_decode_index` | legacy | covered |
@@ -64,8 +64,8 @@ rows", which matches neither count. This map follows the toml and the checker re
 | deepseek_v4_1 | absorb_einsum | `fp8_einsum_bf16_out` | `tests/server/kernels/numerics/test_cache_dsv4.py` | `test_cache_dsv4_absorb_einsum_fp8_einsum_bf16_out` | OPT-E | pending |
 | deepseek_v4_1 | rope_cast | `triton_rope_cast` | `tests/server/kernels/numerics/test_small_dsv4.py` | `test_small_dsv4_rope_cast_triton_rope_cast` | OPT-D | pending |
 | deepseek_v4_1 | rope_cast | `rotary+per_token_cast` | `tests/server/kernels/numerics/test_small_dsv4.py` | `test_small_dsv4_rope_cast_rotary_per_token_cast` | OPT-D | pending |
-| deepseek_v4_1 | index_topk | `triton_topk_remap` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_index_topk_triton_topk_remap` | OPT-C | pending |
-| deepseek_v4_1 | index_topk | `topk+convert_kv_index` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_index_topk_topk_convert_kv_index` | OPT-C | pending |
+| deepseek_v4_1 | index_topk | `triton_topk_remap` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_index_topk_triton_topk_remap` | OPT-C | covered |
+| deepseek_v4_1 | index_topk | `topk+convert_kv_index` | `tests/server/kernels/numerics/test_index_dsv4.py` | `test_index_dsv4_index_topk_topk_convert_kv_index` | OPT-C | covered |
 | glm_5_3 | flash_kda.prefill | `flashkda_prefill` | `tests/server/kernels/numerics/test_attn_glm53.py` | `test_attn_glm53_flash_kda_prefill_flashkda_prefill` | OPT-A | gap: no engine KDA prefill adapter or in-tree implementation |
 | glm_5_3 | flash_kda.prefill | `chunk_kda_with_fused_gate` | `tests/server/kernels/numerics/test_attn_glm53.py` | `test_attn_glm53_flash_kda_prefill_chunk_kda_with_fused_gate` | OPT-A | gap: no engine KDA prefill adapter or in-tree implementation |
 | glm_5_3 | kda.decode | `fused_kda_decode` | `tests/server/kernels/numerics/test_attn_glm53.py` | `test_attn_glm53_kda_decode_fused_kda_decode` | OPT-A | gap: no engine KDA decode adapter or in-tree implementation |
@@ -74,11 +74,11 @@ rows", which matches neither count. This map follows the toml and the checker re
 | glm_5_3 | fla.fused_rms_norm_gated | `fused_rms_norm_gated` | `tests/server/kernels/numerics/test_small_glm53.py` | `test_small_glm53_fla_fused_rms_norm_gated_fused_rms_norm_gated` | OPT-D | pending |
 | glm_5_3 | kda.state_checkpoint | `kda_checkpoint` | `tests/server/kernels/numerics/test_cache_glm53.py` | `test_cache_glm53_kda_state_checkpoint_kda_checkpoint` | OPT-E | pending |
 | glm_5_3 | flashinfer.mla_sparse_sm90 | `flashinfer_mla_sparse_sm90` | `tests/server/kernels/numerics/test_attn_glm53.py` | `test_attn_glm53_flashinfer_mla_sparse_sm90_flashinfer_mla_sparse_sm90` | OPT-A | gap: no GLM sparse MLA adapter |
-| glm_5_3 | deep_gemm.fp8_paged_mqa_logits | `fp8_paged_mqa_logits` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_deep_gemm_fp8_paged_mqa_logits_fp8_paged_mqa_logits` | OPT-C | pending |
-| glm_5_3 | deep_gemm.fp8_paged_mqa_logits | `triton_sparse_indexer` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_deep_gemm_fp8_paged_mqa_logits_triton_sparse_indexer` | OPT-C | pending |
-| glm_5_3 | indexer.topk | `indexer_topk` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_indexer_topk_indexer_topk` | OPT-C | pending |
-| glm_5_3 | indexer.topk | `flashinfer_topk` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_indexer_topk_flashinfer_topk` | OPT-C | pending |
-| glm_5_3 | glm5.kpool_compress | `kpool_compress` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_glm5_kpool_compress_kpool_compress` | OPT-C | pending |
+| glm_5_3 | deep_gemm.fp8_paged_mqa_logits | `fp8_paged_mqa_logits` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_deep_gemm_fp8_paged_mqa_logits_fp8_paged_mqa_logits` | OPT-C | gap: no GLM adapter; the registry names external vLLM DSA/DeepGEMM |
+| glm_5_3 | deep_gemm.fp8_paged_mqa_logits | `triton_sparse_indexer` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_deep_gemm_fp8_paged_mqa_logits_triton_sparse_indexer` | OPT-C | gap: external vLLM sparse indexer has no engine integration here |
+| glm_5_3 | indexer.topk | `indexer_topk` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_indexer_topk_indexer_topk` | OPT-C | gap: external vLLM indexer top-k has no engine adapter here |
+| glm_5_3 | indexer.topk | `flashinfer_topk` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_indexer_topk_flashinfer_topk` | OPT-C | gap: external FlashInfer top-k has no engine adapter here |
+| glm_5_3 | glm5.kpool_compress | `kpool_compress` | `tests/server/kernels/numerics/test_index_glm53.py` | `test_index_glm53_glm5_kpool_compress_kpool_compress` | OPT-C | gap: external vLLM kpool compression lacks engine integration |
 | glm_5_3 | moe.triton_cutlass_fp8 | `triton_cutlass_moe` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_triton_cutlass_fp8_triton_cutlass_moe` | OPT-B | gap: no engine adapter; external vLLM CUTLASS MoE source/package absent |
 | glm_5_3 | moe.triton_cutlass_fp8 | `triton_fused_moe` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_triton_cutlass_fp8_triton_fused_moe` | OPT-B | gap: no engine adapter; external vLLM fused MoE source/package absent |
 | glm_5_3 | moe.flashinfer_cutlass_fp8 | `flashinfer_cutlass_moe` | `tests/server/kernels/numerics/test_moe_glm53.py` | `test_moe_glm53_moe_flashinfer_cutlass_fp8_flashinfer_cutlass_moe` | OPT-B | gap: no engine adapter; vLLM and FlashInfer absent |
