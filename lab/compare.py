@@ -255,7 +255,7 @@ def _token_diff(a: list[int | None] | None, b: list[int | None] | None) -> str:
     a, b = (a or [])[:TOKENS], (b or [])[:TOKENS]
     if not a or not b or None in a or None in b:
         return L.PENDING
-    for i, (x, y) in enumerate(zip(a, b)):
+    for i, (x, y) in enumerate(zip(a, b, strict=False)):
         if x != y:
             return f"first diff at {i}: {x} vs {y}"
     return "identical" if len(a) == len(b) else f"first diff at {min(len(a), len(b))}: length {len(a)} vs {len(b)}"
