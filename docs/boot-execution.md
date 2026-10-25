@@ -1,6 +1,6 @@
 # Boot execution sheet — DeepSeek-V4.1-Flash on 8×H200
 
-One sheet, six steps, 175 GPU-minutes. Every command below ran here against the CPU or the stub engine before this sheet
+One sheet, seven steps, 195 GPU-minutes (S0.0 20 + S0 24 + M 55 + S3 96). Every command below ran here against the CPU or the stub engine before this sheet
 was written; the rehearsal record is at the bottom. `$M` is the checkpoint directory, `$OUT` a run directory on the node.
 
 Budgets: S0 24 GPU-min, M1 15, M2 20, M3 10, M7 10, S3 96. Wall clock ≈ 38 minutes on 8 cards, because M1–M7 run
@@ -91,6 +91,22 @@ kill $(cat $OUT/server.pid) 2>/dev/null || pkill -f "superinfer.server --engine 
 - Abort rule: no `/health` in 7 min, or a route returns 5xx — kill the process, keep the log, stop.
 - Proof command: `cat $OUT/bench.txt` and `grep -c 'OK' $OUT/blackbox.txt`.
 
+## S4 — MPK on V4.1 (8 GPUs, cap 20 min, 20 GPU-min)
+
+```bash
+bash scripts/run-v41-mpk.sh $M            # starts --engine mpk, waits for /health, hits the routes, measures, compares
+cat lab/runs/v41-mpk-*/comparison.txt     # five numbers side by side, plus the first-32-token diff
+```
+
+- Pass rule: the engine answers with tokens, and p95 inter-token latency is at most 0.80 × the DeepInfer row from S3, with
+  the first 32 token ids identical. Both conditions, same node, same load.
+- Abort rule: if S3 did not produce a DeepInfer row, S4 cannot be judged — run S4 anyway for the absolute numbers, then
+  stop and report `comparison incomplete`, do not guess a ratio.
+- What it proves: whether MPK is worth the V4.1 builder work. A fail here is a real answer, not a bug.
+- Where the logs land: `lab/runs/mpk-<stamp>-<commit>/` with `run.jsonl`, `summary.json`, `comparison.txt`.
+- Dry-run proof that the command is wired: `bash scripts/run-v41-mpk.sh --dry-run` prints every numeric field as
+  `pending device` and exits 0 (measured here, 2026-10-25).
+
 ## What only a device can settle
 
 1. Whether the copied Mirage runtime starts and loads the V4.1 checkpoint at all — S3 answers it.
@@ -118,4 +134,4 @@ REHEARSAL: PASS
 
 `bash scripts/boot-rehearse.sh` reproduces this in 54 seconds and exits non-zero at the first step that breaks.
 
-RENTAL: GO — 8xH200, 175 GPU-min, first abort at S0
+RENTAL: GO — 8xH200, 195 GPU-min, first abort at S0
