@@ -466,7 +466,7 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
         bind_runtime(plan, device="mirage", max_batch_size=1, max_model_len=len(prompt) + tokens,
                      weights=map_parameters(index, plan))
         print("SMOKE full plan: bound (unexpected: unwired ops remain)")
-    except (NotImplementedError, RuntimeError) as exc:
+    except RuntimeError as exc:  # WiringError is one
         print(f"SMOKE full plan refused: {exc}")
 
     head = head_only(plan)
