@@ -62,11 +62,14 @@ def _fact_values(options, fact: str) -> list[object]:
 
 
 def probe_roles(platforms=None, statuses: dict[tuple[str, str], str] | None = None, table_path=None) -> list[RoleProbe]:
-    """Resolve every role of every family. `statuses` maps (family, probe key) to a probe status."""
+    """Resolve every role of every family. `statuses` maps (family, probe key) to a probe status.
+
+    Device probes include detected build capabilities; without statuses, resolution stays static.
+    """
     from superinfer.models.ports.h200 import kernel_sets
 
     rows = []
-    for family, platform, kernels, every_platform in kernel_sets(platforms, table_path):
+    for family, platform, kernels, every_platform in kernel_sets(platforms, table_path, detect_build_capabilities=statuses is not None):
         for role, declared, _ in kernels.roles:
             for values in itertools.product(*(_fact_values(every_platform[role], fact) for fact in declared)):
                 facts = dict(zip(declared, values))
