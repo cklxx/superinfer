@@ -112,10 +112,6 @@ class BoundRuntime:
     def close(self) -> None:
         self._positions.clear()
 
-    def kernel_map(self) -> dict[str, str | None]:
-        """Plan op name -> kernel register name (None: no SM90 task)."""
-        return {op.name: op.kernel for op in self.plan.ops}
-
     def metrics(self) -> dict[str, Any]:
         launches: dict[str, dict[str, Any]] = {}
         for op in self.plan.ops:
