@@ -217,3 +217,27 @@ The branches were deleted to keep one branch alive; the guard they carried is no
     three-tensor fixture and refuses (`520 plan ops have no checkpoint tensor`). Rewriting them the same way as
     test_serve_path.py (real `write_synthetic` checkpoint, `stub_weights` deleted) clears the last 3 failures in
     `pytest tests`; it is blocked on CR-FIXSERVE-1 only for the header-trim step it would share.
+* **MPKWIRE (glue ops with no SM90 task; superinfer/mpk/builders/wire.py `UNWIRED_GLUE`):** 236 of 841 V4.1 plan ops
+  cannot be wired. Each kind below needs four edits to copied or upstream code that this repo may not change:
+  (1) a TaskType before `TASK_STATIC_TASK_END` (`superinfer/mpk/runtime/include/mirage/persistent_kernel/runtime_header.h:252`);
+  (2) an impl header `superinfer/mpk/runtime/tasks/hopper/<task>.cuh`, plus its include in `tasks/hopper/task_header.cuh`;
+  (3) the name → TaskType mapping in upstream mirage `src/kernel/graph.cc` and the emit branch in `src/kernel/task_register.cc`;
+  (4) a `PersistentKernel` layer method that registers the name at target_cc 90 (`superinfer/mpk/runtime/persistent_kernel.py`).
+  After that, `wire.GLUE_KERNELS` gains one entry and `wire.REGISTRARS` one function.
+  - CR-WIRE-attend_split (40 ops): task `v41_sm90_sparse_mla_split`, split-KV MQA over the top-k gathered rows. Closest:
+    `paged_attention_split_kv_layer` persistent_kernel.py:1437. It registers `paged_attention_split_kv_hopper` (:1523),
+    which no tasks/hopper header implements, and it reads the paged cache, not selected rows.
+  - CR-WIRE-attend_merge (40 ops): task `v41_sm90_sparse_mla_merge`. Closest: `paged_attention_split_kv_merge_layer`
+    persistent_kernel.py:1527 (registers `paged_attention_split_kv_merge_sm100`, :1566). It needs an LSE from the split
+    pass, so the plan's `partial` must carry one.
+  - CR-WIRE-attn_inverse_rope (40 ops): a conjugate-RoPE task on the last `qk_rope_head_dim` lanes of each head of
+    `attn_out`. Closest: `dflash_norm_rope_layer` persistent_kernel.py:1009 (registers `dflash_norm_rope`, :1030, with
+    TASK_DFLASH_NORM_ROPE_SM100 only), which applies RMSNorm + forward NeoX RoPE.
+  - CR-WIRE-router_topk (40 ops): an SM90 sqrtsoftplus + noaux_tc top-k router with correction bias, norm_topk_prob
+    and routed_scaling_factor, writing fp32 `topk_weight`. Closest: `moe_topk_sigmoid_routing_layer`
+    persistent_kernel.py:1997 (registers `moe_topk_sigmoid_sm100`, :2031). That task scores with sigmoid and its
+    header is not in the Hopper build.
+  - CR-WIRE-index_logits (38 ops): task `v41_sm90_index_logits_fp8`. No copied layer is close. The reference is
+    `superinfer/mpk/builders/v41_attention.py:180` `_index_logits`.
+  - CR-WIRE-index_topk (38 ops): task `v41_sm90_index_topk_merge`. No copied layer is close. The reference is
+    `superinfer/mpk/builders/v41_attention.py:232` `index_topk`.

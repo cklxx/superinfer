@@ -42,7 +42,8 @@ GLUE_KERNELS: dict[str, str] = {
     "moe_combine": "moe_mul_sum_add_sm100",
 }
 
-# Glue ops with kernel=None and no copied SM90 layer, with the candidate layer and why it does not fit.
+# Glue ops with kernel=None and no copied SM90 layer, with the candidate layer and why it does not fit. Each has a
+# CR-WIRE-<op name> entry in docs/CHANGE-REQUESTS.md naming the runtime edits that would make it wireable.
 UNWIRED_GLUE: dict[str, str] = {
     "attend_split": "paged_attention_split_kv_layer registers paged_attention_split_kv_hopper on SM90 (:1523), which "
                     "no tasks/hopper header implements, and it attends over the paged cache, not the top-k rows",
