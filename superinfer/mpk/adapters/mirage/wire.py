@@ -62,6 +62,8 @@ GLUE_KERNELS: dict[str, str] = {
     "index_topk": "v41_index_topk_sm90",  # hopper/v41_index_hopper.cuh:106
     "swa_kv_store": "v41_swa_kv_store_sm90",  # hopper/v41_swa_kv_store_hopper.cuh:36
     "kv_gather": "v41_kv_gather_sm90",  # hopper/v41_kv_gather_hopper.cuh:40
+    "index_q_prep": "v41_index_q_prep_sm90",  # hopper/v41_index_q_prep_hopper.cuh:33
+    "index_k_store": "v41_index_k_store_sm90",  # hopper/v41_index_k_store_hopper.cuh:35
 }
 
 # Glue ops with kernel=None and no SM90 task, with why: the KV and indexer front end glue6-kv planned (the window
@@ -72,12 +74,6 @@ UNWIRED_GLUE: dict[str, str] = {
                    "RMSNorm (compressor.norm), RoPE + E4M3/UE8M0-32 store into the compressed cache "
                    "(deepinfer/model_executor/models/v4_modules/compress.py:82 forward_pre_norm, :131 "
                    "forward_store_kv_cache; layers/tilelang_ops/compress.py:74)",
-    "index_k_store": "no SM90 task does RMSNorm (indexer.k_norm) + RoPE + E4M3 cast with an fp32 per-token scale "
-                     "+ store into the index-K cache "
-                     "(deepinfer/model_executor/models/v4_modules/index_attn.py:221 store_index_kv)",
-    "index_q_prep": "no SM90 task does the index-query RoPE + E4M3 cast with an fp32 per-head scale folded into "
-                    "the head weights (deepinfer/model_executor/models/v4_modules/index_attn.py:252 _quantize_q, "
-                    ":56 non_mx_index_query)",
 }
 
 # V4.1 constants the wiring needs that the plan does not carry as dimensions.
@@ -205,6 +201,7 @@ def _check_eps(plan: Any, op: Any) -> str | None:
 _PLAN_CHECKS: dict[str, Callable[[Any, Any], str | None]] = {
     "v41_router_topk_sm90": _check_router,
     "v41_swa_kv_store_sm90": _check_eps,
+    "v41_index_k_store_sm90": _check_eps,
     "v41_sparse_mla_merge_sm90": _check_merge,
     "v41_index_logits_sm90": _check_index_logits,
 }
@@ -411,6 +408,29 @@ def _kv_gather(w: _Wiring, op: Any) -> None:
                              window_rows=op.outputs["rows"][1] - (op.inputs["out"][1] if sparse else 0))
 
 
+def _index_q_prep(w: _Wiring, op: Any) -> None:
+    rope = _rope_args(w)
+    w.pk.v41_index_q_prep_layer(input=(w.input(op, "index_q_bf16"), w.input(op, "index_w_bf16")),
+                                cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
+                                output=(w.output(op, "q", dtype="uint8"), w.output(op, "weights", dtype="fp32")),
+                                grid_dim=(1, 1, 1), block_dim=BLOCK, head_dim=op.outputs["q"][2], **rope)
+
+
+def _index_k_store(w: _Wiring, op: Any) -> None:
+    w.pk.v41_index_k_store_layer(input=w.input(op, "index_k_proj"), weight=w.weight(op, "indexer.k_norm.weight"),
+                                 cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
+                                 output=(w.output(op, "k", dtype="uint8"), w.output(op, "k_scale", dtype="fp32")),
+                                 grid_dim=(1, 1, 1), block_dim=BLOCK, ratio=_compress_ratio(w, op), eps=_eps(w, op),
+                                 **_rope_args(w))
+
+
+def _compress_ratio(w: _Wiring, op: Any) -> int:
+    """The layer's compress ratio, as its compressor projection's width says: [Gate | A] (2 head_dim) is C2, A
+    alone (head_dim) is C1 (mla_attn.py:86-94)."""
+    compress = next(o for o in w.plan.ops if o.name == "kv_compress" and o.layer == op.layer)
+    return compress.inputs["kv_proj"][1] // w.plan.derived["head_dim"][0]
+
+
 def _argmax_partial(w: _Wiring, op: Any) -> None:
     value = w.output(op, "partial_value")
     index = w.output(op, "partial_index", integer=True)
@@ -442,6 +462,8 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "v41_index_topk_sm90": _index_topk,
     "v41_swa_kv_store_sm90": _swa_kv_store,
     "v41_kv_gather_sm90": _kv_gather,
+    "v41_index_q_prep_sm90": _index_q_prep,
+    "v41_index_k_store_sm90": _index_k_store,
     "argmax_partial_sm100": _argmax_partial,
     "argmax_reduce": _argmax_reduce,
 }
@@ -733,8 +755,8 @@ class _Compiled(Exception):
 
 def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[str]:
     """Register one task of each V4.1 glue kind at the config's shapes on CPU tensors, chained the way a layer chains
-    them: index logits -> top-k, window store -> row gather (window + top-k) -> split -> merge -> inverse RoPE, a
-    window-only gather, and the router. The full plan cannot wire yet (`UNWIRED_GLUE`), so this is how
+    them: index query prep + index-K store -> index logits -> top-k, window store -> row gather (window + top-k)
+    -> split -> merge -> inverse RoPE, a window-only gather, and the router. The full plan cannot wire yet (`UNWIRED_GLUE`), so this is how
     `--compile-only --glue` puts them through codegen and nvcc."""
     t = cfg.get("text_config", cfg)
     heads, hd, rope = t["num_attention_heads"], t["head_dim"], t["qk_rope_head_dim"]
@@ -758,15 +780,22 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                                      new("mask", (experts + 1,), "int32")),
                              grid_dim=grid, block_dim=BLOCK, routed_scaling_factor=t["routed_scaling_factor"])
     logits = new("index_logits", (1, pages * PAGE_SIZE))
-    pk.v41_index_logits_layer(input=attach("index_q", (1, ih, idim), torch.uint8),
-                              weights=attach("index_w", (1, ih), torch.float32),
-                              k=attach("index_k", (pages, PAGE_SIZE, idim), torch.uint8),
-                              k_scale=attach("index_k_scale", (pages, PAGE_SIZE), torch.float32), output=logits,
+    cos, sin = attach("cos", (length, rope // 2), torch.float32), attach("sin", (length, rope // 2), torch.float32)
+    index_q, index_w = new("index_q", (1, ih, idim), "uint8"), new("index_w", (1, ih), "fp32")
+    pk.v41_index_q_prep_layer(input=(new("index_q_bf16", (1, ih * idim)), new("index_w_bf16", (1, ih))), cos=cos,
+                              sin=sin, output=(index_q, index_w), grid_dim=grid, block_dim=BLOCK, head_dim=idim,
+                              rotary_dim=rope, interleaved=V41_ROPE_INTERLEAVED)
+    index_k, index_k_scale = new("index_k", (pages, PAGE_SIZE, idim), "uint8"), new("index_k_scale", (pages, PAGE_SIZE),
+                                                                                     "fp32")
+    pk.v41_index_k_store_layer(input=new("index_k_proj", (1, idim)),
+                               weight=attach("index_k_norm", (idim,), torch.bfloat16), cos=cos, sin=sin,
+                               output=(index_k, index_k_scale), grid_dim=grid, block_dim=BLOCK, rotary_dim=rope,
+                               ratio=2, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
+    pk.v41_index_logits_layer(input=index_q, weights=index_w, k=index_k, k_scale=index_k_scale, output=logits,
                               grid_dim=(pages, 1, 1), block_dim=BLOCK)
     topk_out = new("index_topk", (1, itopk), "int32")
     pk.v41_index_topk_layer(input=logits, output=topk_out, grid_dim=grid, block_dim=BLOCK,
                             num_valid=pages * PAGE_SIZE)
-    cos, sin = attach("cos", (length, rope // 2), torch.float32), attach("sin", (length, rope // 2), torch.float32)
     swa = new("swa_cache", (1, window, record), "uint8")
     pk.v41_swa_kv_store_layer(input=new("q_a_kv", (1, ql + hd)), weight=attach("kv_norm", (hd,), torch.bfloat16),
                               cos=cos, sin=sin, output=swa, grid_dim=grid, block_dim=BLOCK, head_dim=hd,
@@ -876,7 +905,7 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     if glue:
         code = cu.read_text()
         for stem in ("router_topk", "index_logits", "index_topk", "sparse_mla_split", "sparse_mla_merge",
-                     "inverse_rope", "swa_kv_store", "kv_gather"):
+                     "inverse_rope", "swa_kv_store", "kv_gather", "index_q_prep", "index_k_store"):
             print(f"COMPILE-ONLY {cu.name}: kernel::v41_{stem}_hopper_impl at line "
                   f"{code[:code.index(f'kernel::v41_{stem}_hopper_impl')].count(chr(10)) + 1}")
     print("COMPILE-ONLY PASS" if sos else "COMPILE-ONLY FAIL: no .so")

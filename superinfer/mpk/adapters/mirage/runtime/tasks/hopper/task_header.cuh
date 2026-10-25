@@ -23,6 +23,8 @@
 #include "tasks/hopper/silu_mul_hopper.cuh"
 // DeepSeek-V4.1 glue tasks (SIMT, superinfer)
 #include "tasks/hopper/v41_index_hopper.cuh"
+#include "tasks/hopper/v41_index_k_store_hopper.cuh"
+#include "tasks/hopper/v41_index_q_prep_hopper.cuh"
 #include "tasks/hopper/v41_inverse_rope_hopper.cuh"
 #include "tasks/hopper/v41_kv_gather_hopper.cuh"
 #include "tasks/hopper/v41_router_topk_hopper.cuh"

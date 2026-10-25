@@ -96,10 +96,12 @@ SM90_ABSENT: dict[str, str] = {
                    "(C1 passes A through), compressor.norm RMSNorm, then RoPE + E4M3/UE8M0-32 store of the "
                    "compressed row (compress.py Compressor.forward_store_kv_cache); kv_c is the post-norm, "
                    "pre-RoPE row",
-    "index_k_store": "no SM90 task: indexer.k_norm RMSNorm, RoPE on the last rope lanes, E4M3 cast with one fp32 "
-                     "scale per token, stored in the index-K cache (index_attn.py store_index_kv)",
-    "index_q_prep": "no SM90 task: RoPE on the index query's last rope lanes, E4M3 cast with one fp32 scale per "
-                    "head, the scales folded into the head weights (index_attn.py _quantize_q, non_mx_index_query)",
+    "index_k_store": "not in the plan's task table: the runtime adapter supplies indexer.k_norm RMSNorm, RoPE on the "
+                     "last rope lanes, E4M3 with one fp32 scale per token, stored in the index-K cache "
+                     "(index_attn.py store_index_kv)",
+    "index_q_prep": "not in the plan's task table: the runtime adapter supplies RoPE on the index query's last rope "
+                    "lanes, E4M3 with one fp32 scale per head, the scales folded into the head weights "
+                    "(index_attn.py _quantize_q, non_mx_index_query)",
     "kv_gather": "not in the plan's task table: the runtime adapter supplies the sliding-window records, then on a "
                  "sparse layer the top-k compressed records, dequantized into the rows the split attends over "
                  "(attn.py forward, v41_attention.attend_topk)",

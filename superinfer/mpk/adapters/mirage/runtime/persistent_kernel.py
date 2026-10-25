@@ -2473,6 +2473,30 @@ class PersistentKernel:
         self._v41_task("v41_kv_gather_sm90", tensors, [(-1, -1, -1)] * len(tensors), grid_dim, block_dim,
                        [head_dim, window_rows, self.page_size, kv_group, int(topk is not None)])
 
+    def v41_index_q_prep_layer(self, input: tuple[DTensor, DTensor], cos: DTensor, sin: DTensor,
+                               output: tuple[DTensor, DTensor], grid_dim: tuple, block_dim: tuple, head_dim: int,
+                               rotary_dim: int, interleaved: bool = True, kv_group: int = 0):
+        """RoPE + per-head E4M3 cast of the index query, the head scales folded into the head weights
+        (v41_index_q_prep_hopper.cuh). input bf16 q (1, heads * head_dim), bf16 weights (1, heads); output uint8 q
+        (1, heads, head_dim), fp32 weights (1, heads)."""
+        q, weights = input
+        q_out, w_out = output
+        assert q.num_dims == 2 and weights.num_dims == 2 and q_out.num_dims == 3 and grid_dim == (1, 1, 1)
+        self._v41_task("v41_index_q_prep_sm90", [q, weights, cos, sin, q_out, w_out], [(-1, -1, -1)] * 6, grid_dim,
+                       block_dim, [head_dim, rotary_dim, self.page_size, int(interleaved), kv_group])
+
+    def v41_index_k_store_layer(self, input: DTensor, weight: DTensor, cos: DTensor, sin: DTensor,
+                                output: tuple[DTensor, DTensor], grid_dim: tuple, block_dim: tuple, rotary_dim: int,
+                                ratio: int, eps: float, interleaved: bool = True, kv_group: int = 0):
+        """k_norm + RoPE + per-token E4M3 cast of the index key into the index-K cache at the compressed position,
+        on a token that completes one (v41_index_k_store_hopper.cuh). input bf16 (1, head_dim); output uint8
+        (pages, page_size, head_dim), fp32 (pages, page_size)."""
+        k, k_scale = output
+        assert input.num_dims == 2 and k.num_dims == 3 and k_scale.num_dims == 2 and grid_dim == (1, 1, 1)
+        self._v41_task("v41_index_k_store_sm90", [input, weight, cos, sin, k, k_scale], [(-1, -1, -1)] * 6,
+                       grid_dim, block_dim, [rotary_dim, ratio, self.page_size, int(interleaved), kv_group,
+                                             self._v41_bits(eps)])
+
     def splitk_linear_layer(
         self,
         input: DTensor,

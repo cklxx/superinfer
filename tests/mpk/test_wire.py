@@ -41,7 +41,7 @@ GLUE6 = {"attend_split": 40, "attend_merge": 40, "attn_inverse_rope": 40, "route
 FRONT_GLUE = {"swa_kv_store": 40, "kv_gather": 40, "kv_compress": 4, "index_k_store": 4, "index_q_prep": 8}
 FRONT_LINEAR = {"kv_compress_proj": 4, "index_k_proj": 4, "index_q_proj": 8, "index_weights_proj": 8}
 # The front-end glue kinds glue6-fe gave SM90 tasks (GLUE_KERNELS), and the ones still without (UNWIRED_GLUE)
-FRONT_WIRED = {"swa_kv_store", "kv_gather"}
+FRONT_WIRED = {"swa_kv_store", "kv_gather", "index_q_prep", "index_k_store"}
 FRONT_UNWIRED = set(FRONT_GLUE) - FRONT_WIRED
 PATCHES = sorted((ROOT / "scripts/mirage-native-patches").glob("*.patch"))
 SHAPE = V41AttentionShape.from_config(FULL)
@@ -365,3 +365,33 @@ def test_the_window_store_and_row_gather_registrars_pass_the_plan_shapes_to_thei
             assert kw["cache_c"].dims == (-(-2304 // ratio // 64), 64, hd + hd // 32)
         else:
             assert kw["topk"] is None and kw["cache_c"] is None
+
+
+def test_the_index_query_and_index_key_registrars_pass_the_plan_shapes_to_their_layer_methods() -> None:
+    plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
+    t = FULL["text_config"]
+    ih, idim = t["index_n_heads"], t["index_head_dim"]
+    calls = _register_front_end(plan, {"index_q_prep", "index_k_store"})
+    preps = [c for c in calls if c[0].name == "index_q_prep"]
+    stores = [c for c in calls if c[0].name == "index_k_store"]
+    assert [op.layer for op, _, _ in preps] == list(SHAPE.index_source_layer_ids)
+    assert [op.layer for op, _, _ in stores] == list(SHAPE.kv_source_layer_ids)
+    for op, method, kw in preps:
+        q_proj = next(o for o in plan.ops if o.name == "index_q_proj" and o.layer == op.layer)
+        w_proj = next(o for o in plan.ops if o.name == "index_weights_proj" and o.layer == op.layer)
+        q_in, w_in = kw["input"]
+        assert method == "v41_index_q_prep_layer" and kw["grid_dim"] == (1, 1, 1)
+        assert q_in.name == f"op{q_proj.index}_index_q_bf16" and q_in.dims == (1, ih * idim)
+        assert w_in.name == f"op{w_proj.index}_index_w_bf16" and w_in.dims == (1, ih)
+        q_out, w_out = kw["output"]
+        assert (q_out.dims, q_out.dtype, w_out.dims, w_out.dtype) == ((1, ih, idim), "uint8", (1, ih), "float32")
+        assert (kw["head_dim"], kw["rotary_dim"], kw["interleaved"]) == (idim, 64, True)
+    for op, method, kw in stores:
+        k_proj = next(o for o in plan.ops if o.name == "index_k_proj" and o.layer == op.layer)
+        ratio = t["compress_ratios"][op.layer]
+        pages = -(-2304 // ratio // 64)
+        assert method == "v41_index_k_store_layer" and kw["grid_dim"] == (1, 1, 1)
+        assert kw["input"].name == f"op{k_proj.index}_index_k_proj" and kw["weight"].dims == (idim,)
+        k, k_scale = kw["output"]
+        assert (k.dims, k.dtype, k_scale.dims, k_scale.dtype) == ((pages, 64, idim), "uint8", (pages, 64), "float32")
+        assert (kw["ratio"], kw["eps"], kw["rotary_dim"]) == (ratio, t["rms_norm_eps"], 64)
