@@ -24,7 +24,8 @@ rows superinfer must load, each with exactly one fallback.
 
 Nothing in this table was run on SM90 in round 1. The host has an RTX 4070 Ti SUPER (SM89),
 but this worktree's Python 3.12 server environment has no CUDA torch; the CPU probe reports
-`no_device` for all 58 rows. No packages, CUDA extensions or vendor pins were changed for H200.
+`no_device` for every kernel row. `python -m superinfer.kernels.probe --summary` prints
+`58 kernel rows + 83 role rows`. No packages, CUDA extensions or vendor pins were changed for H200.
 
 The probe is an **availability check**, not a correctness or performance benchmark. `ok` means
 an entry point (or aggregate module) imports and SM90 is on its conservative source-backed

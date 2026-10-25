@@ -2,14 +2,21 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from superinfer.kernels.table import ProbeRow
+from superinfer.kernels.table import ProbeRow, probe_rows
+
+ROOT = Path(__file__).resolve().parents[3]
+# Every document that quotes the probe's size; each must carry the `--summary` line verbatim.
+SUMMARY_DOCS = ("docs/kernels.md", "docs/okr.md", "docs/readiness-to-boot.md", "docs/reports/arch-page.md")
 
 probe_module = importlib.import_module("superinfer.kernels.probe")
 ENTRY = ProbeRow("test", "entry", "pkg", "entry", (90,), "", "", "", "")
@@ -70,15 +77,19 @@ def test_missing_symbol_is_not_built(monkeypatch):
     assert probe_module.probe()[0].status == "not_built"
 
 
-def test_json_lines_without_torch():
+def _probe_without_torch(*args: str) -> subprocess.CompletedProcess:
     # Force a deterministic CPU-only subprocess even on a developer's GPU machine.
-    code = """
+    code = f"""
 import sys
 sys.modules['torch'] = None
 from superinfer.kernels.probe import main
-main()
+main({list(args)!r})
 """
-    result = subprocess.run([sys.executable, "-c", code], text=True, capture_output=True, check=True)
+    return subprocess.run([sys.executable, "-c", code], text=True, capture_output=True, check=True)
+
+
+def test_json_lines_without_torch():
+    result = _probe_without_torch()
     rows = [json.loads(line) for line in result.stdout.splitlines()]
     kernels = [row for row in rows if "role" not in row]
     roles = [row for row in rows if "role" in row]
@@ -137,9 +148,30 @@ def test_device_roles_report_the_selected_probe(monkeypatch, capsys):
     monkeypatch.setattr(probe_module, "_device_capability", lambda: ((9, 0), ""))
     monkeypatch.setattr(probe_module, "probe_rows", lambda: (replace(ENTRY, family="deepseek_v4_1", key="deep_gemm.fp8_einsum"),))
     monkeypatch.setattr(probe_module.importlib, "import_module", lambda name: SimpleNamespace(entry=object()))
-    probe_module.main()
+    probe_module.main([])
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     roles = [line for line in lines if "role" in line]
     assert {line["platform"] for line in roles} == {"sm90"}
     einsum, = [line for line in roles if line["role"] == "absorb_einsum"]
     assert (einsum["kernel"], einsum["last_resort_torch"], einsum["usable"]) == ("fp8_einsum_bf16_out", False, True)
+
+
+def test_docs_quote_the_probe_summary():
+    rows = [json.loads(line) for line in _probe_without_torch().stdout.splitlines()]
+    kernels = sum("role" not in row for row in rows)
+    roles = len(rows) - kernels
+    assert kernels == len(probe_rows())  # one kernel row per [[probe]] entry in deepinfer/kernels.toml
+    assert roles == len(probe_module.probe_roles())
+    summary = probe_module.summary(kernels, roles)
+    assert _probe_without_torch("--summary").stdout == summary + "\n"
+
+    split = Counter(row.family for row in probe_rows())
+    for doc in SUMMARY_DOCS:
+        text = (ROOT / doc).read_text()
+        assert summary in text, f"{doc} does not quote `{summary}`"
+        assert not re.search(r"\b\d+ probe rows\b", text), f"{doc}: write `{summary}`, not a bare probe-row count"
+        for number, kind in re.findall(r"\b(\d+) (kernel|role) rows\b", text):
+            assert int(number) == (kernels if kind == "kernel" else roles), (
+                f"{doc}: `{number} {kind} rows`, probe --summary says `{summary}`")
+        for quoted in re.findall(r"kernel rows (\d+(?: \+ \d+)+)", text):
+            assert [int(n) for n in quoted.split(" + ")] == list(split.values()), f"{doc}: split {quoted} != {dict(split)}"

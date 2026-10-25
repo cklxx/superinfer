@@ -8,10 +8,14 @@ It then prints one JSON line per (family, role, call facts): the kernel the tabl
 device's platform (every table platform without a device), and whether that is a last-resort
 `torch_*` option. `alternatives` lists the non-torch options that match; a torch kernel with
 alternatives means the table orders a fallback ahead of a real kernel.
+
+`--summary` prints only the counts of both kinds of line, as `N kernel rows + M role rows`; every
+document that quotes the probe's size quotes this line.
 """
 
 from __future__ import annotations
 
+import argparse
 import enum
 import importlib
 import itertools
@@ -128,10 +132,15 @@ def probe() -> list[KernelProbe]:
     return rows
 
 
-def main() -> None:
+def summary(kernel_rows: int, role_rows: int) -> str:
+    return f"{kernel_rows} kernel rows + {role_rows} role rows"
+
+
+def main(argv=None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--summary", action="store_true", help="print only `N kernel rows + M role rows`")
+    args = parser.parse_args(argv)
     rows = probe()
-    for row in rows:
-        print(json.dumps(asdict(row)))
     capability = rows[0].device_capability if rows else None
     if capability is None:
         roles = probe_roles()
@@ -139,8 +148,11 @@ def main() -> None:
         platform = _platform(capability)
         statuses = {(row.model_family, row.kernel): row.status.value for row in rows}
         roles = probe_roles((platform,), statuses) if platform else []
-    for role in roles:
-        print(json.dumps(asdict(role)))
+    if args.summary:
+        print(summary(len(rows), len(roles)))
+        return
+    for row in [*rows, *roles]:
+        print(json.dumps(asdict(row)))
 
 
 if __name__ == "__main__":
