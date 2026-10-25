@@ -24,6 +24,9 @@ from tests.mpk._v41_attention_data import (
     index_case,
 )
 from superinfer.mpk.builders import v41_attention as v41
+import pytest
+
+pytestmark = pytest.mark.portable  # CR-MPKRT-2: needs no device runtime adapter
 
 
 @contextmanager

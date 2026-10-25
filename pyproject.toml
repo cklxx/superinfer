@@ -38,6 +38,7 @@ markers = [
     "benchmark: performance tests selected by benchmark jobs",
     "long_context: long-input/output decode PPL regression",
     "gpu: unit tests requiring a working GPU",
+    "portable: CPU tests that need no device runtime adapter; must pass with superinfer/mpk/adapters/mirage/ deleted",
     "numerics: kernel numerical acceptance against a float32 torch reference (CUDA; skips without it)",
     "kernel_role(family, role, kernel): the docs/kernel-test-map.md row a numerics test covers",
 ]

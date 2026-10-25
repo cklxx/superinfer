@@ -15,6 +15,8 @@ from lab import compare
 from lab.backends import Refused, ServeBackend
 from lab.config import load
 
+pytestmark = pytest.mark.portable  # CR-MPKRT-2: needs no device runtime adapter
+
 ROOT = Path(__file__).resolve().parents[3]
 CONFIGS = ROOT / "lab" / "configs"
 FAKES = Path(__file__).parent / "fake_s3_runs"

@@ -12,7 +12,7 @@ import pytest
 
 from superinfer.mpk.builders.deepseek_v4_1 import SM90_TASKS, GraphPlan, build_v41_graph, dense_attention
 from superinfer.mpk.builders.weights import FIXTURE_CONFIG, synthetic_config
-from superinfer.mpk.builders.wire import (
+from superinfer.mpk.adapters.mirage.wire import (
     GLUE_KERNELS,
     REGISTRARS,
     UNWIRED_GLUE,
@@ -25,7 +25,7 @@ from superinfer.mpk.builders.wire import (
 
 FULL = json.loads(FIXTURE_CONFIG.read_text())
 ROOT = Path(__file__).resolve().parents[2]
-RUNTIME = ROOT / "superinfer/mpk/runtime"
+RUNTIME = ROOT / "superinfer/mpk/adapters/mirage/runtime"
 # The six glue kinds GLUE6 wired, and the ops each has in the full plan (40 layers; 38 index layers)
 GLUE6 = {"attend_split": 40, "attend_merge": 40, "attn_inverse_rope": 40, "router_topk": 40, "index_logits": 38,
          "index_topk": 38}

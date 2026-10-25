@@ -3,13 +3,13 @@
     resolve(plan) -> [(op, kernel, registrar)]       # CPU: every op to its registration function, or one-line refusal
     wire_plan(plan, weights, *, device) -> WiredKernel  # GPU-ONLY: buffers, PersistentKernel.<layer>, compile
     head_only(plan) -> GraphPlan                      # embedding + head: the one subplan every SM90 kernel covers
-    python -m superinfer.mpk.builders.wire --smoke DIR [--tokens 8]   # docs/mpk-v41-run.md "First smoke"
+    python -m superinfer.mpk.adapters.mirage.wire --smoke DIR [--tokens 8]   # docs/mpk-v41-run.md "First smoke"
 
 The interface is `REGISTRARS`: kernel name -> one function that registers one op through one `PersistentKernel`
 layer method. An op's kernel name is `op.kernel`, or, for a glue op the plan emits with `kernel=None`, the name in
 `GLUE_KERNELS`. `UNWIRED_GLUE` says, per remaining glue op, why no copied layer implements it on SM90.
 
-Kernel facts are from the copied runtime (`superinfer/mpk/runtime`, mirage 63af900); line numbers are
+Kernel facts are from the copied runtime (`superinfer/mpk/adapters/mirage/runtime`, mirage 63af900); line numbers are
 persistent_kernel.py unless named:
 * `moe_mul_sum_add_sm100` (moe_mul_sum_add_layer:2364) has no target_cc guard; its header
   tasks/blackwell/mul_sum_add_sm100.cuh is included by tasks/hopper/task_header.cuh:30 and is scalar CUDA computing
@@ -585,7 +585,7 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
 
     import torch
 
-    from superinfer.mpk.runtime._native.utils import get_configurations_from_gpu
+    from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
 
     index = torch.device(device).index or 0
     torch.cuda.set_device(index)
@@ -602,7 +602,7 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     """One offline PersistentKernel with every step registered; meta tensors on `device`."""
     import torch
 
-    from superinfer.mpk.runtime import persistent_kernel as pkm
+    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
 
     pages = -(-length // PAGE_SIZE)
     meta = _meta_tensors(torch, length, pages, device)
@@ -628,7 +628,7 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
     from superinfer.mpk.builders.bind import bind_runtime
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.weights import map_parameters, open_checkpoint
-    from superinfer.mpk.runtime._native.utils import get_configurations_from_gpu
+    from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
 
     index = open_checkpoint(root)
     cfg = index.config
@@ -760,8 +760,8 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     from superinfer.engine._safetensors import load_checkpoint
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.weights import map_parameters, open_checkpoint
-    from superinfer.mpk.runtime import persistent_kernel as pkm
-    from superinfer.mpk.runtime._native.utils import get_configurations_from_gpu
+    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
+    from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
 
     print("COMPILE-ONLY: offline, not a launch")
     props = types.SimpleNamespace(major=target_cc // 10, minor=target_cc % 10, multi_processor_count=num_sms,
@@ -830,7 +830,7 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="python -m superinfer.mpk.builders.wire", description=__doc__.splitlines()[0])
+    p = argparse.ArgumentParser(prog="python -m superinfer.mpk.adapters.mirage.wire", description=__doc__.splitlines()[0])
     p.add_argument("--smoke", type=Path, metavar="DIR", help="GPU-ONLY: first smoke on a synthetic checkpoint")
     p.add_argument("--tokens", type=int, default=8)
     p.add_argument("--prompt", default="0", help="comma-separated prompt ids")

@@ -1,6 +1,6 @@
 """The six V4.1 SM90 glue task headers on a CUDA device, against the numpy references.
 
-The headers (superinfer/mpk/runtime/tasks/hopper/v41_*.cuh) are SIMT CUDA, so these checks run on any SM80+ card;
+The headers (superinfer/mpk/adapters/mirage/runtime/tasks/hopper/v41_*.cuh) are SIMT CUDA, so these checks run on any SM80+ card;
 tests/mpk/_glue6_harness.cu wraps each task impl in a __global__ and offsets pointers per block the way the MPK
 runtime partitions tensors over grid.x. On an SM90 node they also prove the sm_90a build.
 
@@ -24,7 +24,7 @@ from superinfer.mpk.builders.v41_moe import route_tokens
 pytestmark = pytest.mark.gpu
 
 ROOT = Path(__file__).resolve().parents[2]
-TASKS = ROOT / "superinfer/mpk/runtime/tasks"
+TASKS = ROOT / "superinfer/mpk/adapters/mirage/runtime/tasks"
 HARNESS = Path(__file__).with_name("_glue6_harness.cu")
 THREADS = (128, 256)  # MPK worker widths: H100 builds and MIRAGE_GRACE_HOPPER builds
 
@@ -48,7 +48,7 @@ def lib(tmp_path_factory):
     out = tmp_path_factory.mktemp("glue6") / "harness.so"
     cmd = [nvcc, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC", f"-gencode=arch=compute_{arch},code=sm_{arch}",
            f"-I{TASKS / 'hopper'}", f"-I{TASKS / 'common'}",
-           f"-I{ROOT / 'superinfer/mpk/runtime/include/mirage/persistent_kernel'}", str(HARNESS), "-o", str(out)]
+           f"-I{ROOT / 'superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel'}", str(HARNESS), "-o", str(out)]
     if shutil.which("g++-14"):  # nvcc 12.8 rejects gcc 15
         cmd[1:1] = ["-ccbin", "g++-14"]
     subprocess.run(cmd, check=True, capture_output=True)

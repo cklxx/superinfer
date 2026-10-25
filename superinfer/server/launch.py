@@ -1,7 +1,7 @@
 """Turn `ServerArgs` into the objects the HTTP app needs: one `Engine`, one `Tokenizer`, one `ModelSpec`.
 
 This is the only place that knows which engine implementations exist. Each branch imports its
-engine lazily so `--engine stub` never touches deepinfer, mirage or the network.
+engine lazily so `--engine stub` never touches deepinfer, an MPK device adapter or the network.
 """
 
 from __future__ import annotations
@@ -138,7 +138,7 @@ def _build_deepinfer(args: ServerArgs) -> Runtime:
 
 
 def _build_mpk(args: ServerArgs) -> Runtime:
-    """Construct the single-device runtime without importing Mirage.
+    """Construct the single-device runtime without importing any MPK device adapter.
 
     HF ids need explicit family/context when config.json is not available locally.
     A local checkpoint path that is absent, a missing shard, or an absent V4.1 builder

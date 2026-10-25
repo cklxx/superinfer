@@ -87,7 +87,7 @@ setuptools.setup(
     packages=setuptools.find_packages(include=("deepinfer", "deepinfer.*", "deep_cluster", "deep_cluster.*", "superinfer", "superinfer.*")),
     package_data={
         "deepinfer": ["kernels.toml"],
-        "superinfer.mpk.runtime": [
+        "superinfer.mpk.adapters.mirage.runtime": [
             "tasks/**/*.cuh",
             "tasks/**/*.h",
             "tasks/**/*.hpp",

@@ -13,6 +13,8 @@ import pytest
 
 from superinfer.mpk.builders import deepseek_v4_1 as b41
 
+pytestmark = pytest.mark.portable  # CR-MPKRT-2: needs no device runtime adapter
+
 CONFIG = Path(__file__).resolve().parents[1] / "server/models/checkpoints/deepseek_v4_1/config.json"
 SEQ_LEN, MAX_NEW = 2048, 256
 TOKEN_PATH = ("attn_norm", "q_a_kv_proj", "q_a_norm", "q_b_proj", "attention", "attn_inverse_rope", "wv_group",

@@ -1,5 +1,9 @@
 """The comparison and report CLIs consume artifacts emitted by the run CLI."""
 
+import pytest
+
+pytestmark = pytest.mark.portable  # CR-MPKRT-2: needs no device runtime adapter
+
 
 def test_compare_cli_verdicts_and_refusals(lab_cli, experiment_run, tmp_path):
     _, baseline = experiment_run()

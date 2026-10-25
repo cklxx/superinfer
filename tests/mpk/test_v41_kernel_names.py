@@ -14,7 +14,7 @@ CONFIG = ROOT / "tests/server/models/checkpoints/deepseek_v4_1/config.json"
 
 def test_every_emitted_op_resolves_an_owned_runtime_resource() -> None:
     raw = json.loads(CONFIG.read_text())
-    runtime = files("superinfer.mpk.runtime")
+    runtime = files("superinfer.mpk.adapters.mirage.runtime")
     for mtp in (False, True):
         plan = b41.build_v41_graph(raw, seq_len=2048, max_new=256, include_mtp=mtp)
         assert plan.tasks, "the plan must resolve device tasks"
