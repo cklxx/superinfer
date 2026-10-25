@@ -154,3 +154,34 @@ def test_abort_mid_batch_waits_for_the_shared_step(monkeypatch):
             await engine.shutdown()
 
     asyncio.run(scenario())
+
+
+def test_abort_returns_while_the_other_row_keeps_streaming(monkeypatch):
+    """Abort waits for the step its row is in, not for the other request to finish."""
+    class Slow(LogitsBackend):
+        async def execute_step(self, batch):
+            await asyncio.sleep(0.005)
+            return await super().execute_step(batch)
+
+    device = Slow()
+    engine = make(monkeypatch, device, batch=2)()
+
+    async def scenario():
+        await engine.start()
+        try:
+            async def drain(rid, budget):
+                return [d async for d in engine.generate(EngineRequest(rid, (1,), SamplingSpec(budget)))]
+
+            a = asyncio.create_task(drain("a", 14))
+            b = asyncio.create_task(drain("b", 14))
+            await asyncio.sleep(0.012)  # both rows are stepping together
+            assert ["a", "b"] in device.batches
+            assert await asyncio.wait_for(engine.abort("a"), timeout=1)
+            assert not b.done()
+            assert (await a)[-1].finish_reason == FinishReason.ABORT
+            assert len([t for d in await b for t in d.token_ids]) == 14
+            assert device.batches[-1] == ["b"]
+        finally:
+            await engine.shutdown()
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
