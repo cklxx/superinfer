@@ -51,12 +51,15 @@ def test_cpu_ids_follow_the_prompt_and_repeat_across_runs(model):
 
 @pytest.mark.portable
 def test_a_plan_op_without_cpu_maths_is_refused_by_name():
-    # release widths, 3 layers: layer 2 is a compressed layer whose index_logits reads index keys no op produces
+    # release widths, 3 layers: layers 0-1 are window-only and run; layer 2 is a compressed layer whose compressor
+    # and indexer glue (kv_compress, index_k_store, index_q_prep, index_logits, index_topk) and top-k gather have no
+    # CPU maths
     plan = build_v41_graph(weights.synthetic_config(3, 8), seq_len=MAX_LEN - 1, max_new=1, device="cuda")
     with pytest.raises(RuntimeError) as refused:
         bind_runtime(plan, device="cpu", max_batch_size=1, max_model_len=MAX_LEN)
     message = str(refused.value)
-    assert "\n" not in message and "op index_logits#" in message and "(layer 2)" in message, message
+    assert "\n" not in message and "op kv_compress#" in message and "(layer 2)" in message, message
+    assert "(6 of " in message, message
 
 
 @pytest.mark.portable

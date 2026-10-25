@@ -204,14 +204,22 @@ def _check_default_attention_is_the_v41index_sparse_path_per_layer(plan, raw, t)
         rows = v41.sparse_mla_decode.plan(shape, layer=layer, batch=1, context_len=SEQ_LEN + MAX_NEW,
                                           page_size=b41.SPARSE_PAGE_SIZE)
         names = tuple(row["op"] for row in rows)
-        i = TOKEN_PATH.index("attention")
-        expected = TOKEN_PATH[:i] + names + TOKEN_PATH[i + 1:]
+        index = tuple(n for n in names if n.startswith("index_"))
+        # ahead of q_b_proj: the compressor and index keys on KV sources, the index query and indexer on index
+        # sources; after it: the window store, the row gather, the split and the merge
+        front = ("kv_compress_proj", "kv_compress", "index_k_proj", "index_k_store") if shape.is_kv_source(layer) else ()
+        if shape.is_index_source(layer):
+            front += ("index_q_proj", "index_weights_proj", "index_q_prep") + index
+        assert bool(index) == shape.is_index_source(layer), layer
+        q_b, i = TOKEN_PATH.index("q_b_proj"), TOKEN_PATH.index("attention")
+        expected = (TOKEN_PATH[:q_b] + front + TOKEN_PATH[q_b:i] + ("swa_kv_store", "kv_gather")
+                    + names[len(index):] + TOKEN_PATH[i + 1:])
         ops = [op for op in plan.ops if op.layer == layer]
         assert tuple(op.name for op in ops) == expected
-        attn = ops[i:i + len(names)]
-        assert attn[-1].outputs == {"attn_out": (1, heads * hd)}
-        for op, row in zip(attn, rows, strict=True):
-            assert op.kernel is None and row["kernel"] in op.blockers[0], op
+        assert ops[i + len(front) + 1 + len(names) - len(index)].outputs == {"attn_out": (1, heads * hd)}
+        planned = [op for op in ops if op.name in names]
+        for op, row in zip(planned, rows, strict=True):
+            assert op.name == row["op"] and op.kernel is None and row["kernel"] in op.blockers[0], op
 
 
 def test_graph_plan_and_cli_contract(raw, t, plan, dense_plan, capsys):

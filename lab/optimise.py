@@ -56,6 +56,7 @@ TOP = 3
 # error naming it.
 OP_ROLES: dict[str, str | None] = {
     "attend_split": "attention", "attend_merge": "attention",
+    "kv_gather": "attention",  # DeepInfer reads the window and top-k records inside decode_mla_mqa_sparse
     "index_logits": "decode_index",  # the MPK plan is decode-only
     "index_topk": "index_topk",
     "attn_inverse_rope": "rope_cast",
@@ -65,6 +66,10 @@ OP_ROLES: dict[str, str | None] = {
     "wv_group": "absorb_einsum",
     **dict.fromkeys(("q_a_kv_proj", "q_b_proj", "o_proj", "lm_head", "attn_norm", "q_a_norm", "ffn_norm", "final_norm",
                      "embedding", "argmax_partial", "argmax_reduce"), None),
+    # the KV and indexer front end: projections, and fused_norm_rope_hadamard_cast_store_kvcache, which no
+    # kernels.toml role chooses
+    **dict.fromkeys(("kv_compress_proj", "index_k_proj", "index_q_proj", "index_weights_proj", "swa_kv_store",
+                     "kv_compress", "index_k_store", "index_q_prep"), None),
 }
 NO_MATRIX_ROLE = "no matrix role"
 EXIT_KEEP, EXIT_REVERT, EXIT_PENDING, EXIT_REFUSED = 0, 1, 2, 3

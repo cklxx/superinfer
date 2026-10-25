@@ -385,8 +385,7 @@ def synthetic_config(layers: int, experts: int, *, tiny: bool = False) -> dict[s
     """The V4.1 fixture config with `num_hidden_layers` and `n_routed_experts` reduced, per-layer lists cut.
 
     `tiny`: the widths in TINY_WIDTHS, every main layer dense (compress_ratio 0), native tokenizer compatibility.
-    The plan's compressed layers read an index query and index keys no plan op produces, so no runtime can execute
-    them yet."""
+    The plan's compressed layers run compressor and indexer glue that no runtime executes yet."""
     cfg = json.loads(FIXTURE_CONFIG.read_text())
     t = cfg["text_config"]
     if not 1 <= layers <= t["num_hidden_layers"]:
@@ -432,7 +431,7 @@ def _synthetic_tensors(t: Mapping[str, Any]) -> list[tuple[str, dict[str, tuple[
                         f"{p}.ffn.experts.{e}.w3.weight": ("BF16", (inter, h)),
                         f"{p}.ffn.experts.{e}.w2.weight": ("BF16", (h, inter))}
         ratio, ih, idim = t["compress_ratios"][layer], t.get("index_n_heads"), t.get("index_head_dim")
-        if ratio and layer in t.get("kv_source_layer_ids", ()):  # the compressor and the index-key projection
+        if ratio and layer in (t.get("kv_source_layer_ids") or t.get("index_source_layer_ids", ())):  # compressor, index K
             tensors |= {f"{p}.attn.compressor.wkv.weight": ("BF16", (hd, h)),
                         f"{p}.attn.compressor.norm.weight": ("BF16", (hd,)),
                         f"{p}.attn.indexer.wk.weight": ("BF16", (idim, hd)),

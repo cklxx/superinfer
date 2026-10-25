@@ -60,7 +60,24 @@ GLUE_KERNELS: dict[str, str] = {
 
 # Glue ops with kernel=None and no SM90 task, with why. Empty since GLUE6: every glue kind has a task. What still
 # keeps the full plan from wiring is the plan itself (`plan_gaps`).
-UNWIRED_GLUE: dict[str, str] = {}
+UNWIRED_GLUE: dict[str, str] = {
+    "swa_kv_store": "no SM90 task does RMSNorm (kv_norm) + RoPE on the last qk_rope_head_dim lanes + E4M3 cast with "
+                    "a UE8M0 scale per 32 lanes + store into the sliding-window ring "
+                    "(deepinfer/model_executor/models/v4_modules/attn.py:424 _prepare_swa_kv, :455)",
+    "kv_compress": "no SM90 task does the compressor: C2 softmax-gated pooling of Gate|A over the state cache, "
+                   "RMSNorm (compressor.norm), RoPE + E4M3/UE8M0-32 store into the compressed cache "
+                   "(deepinfer/model_executor/models/v4_modules/compress.py:82 forward_pre_norm, :131 "
+                   "forward_store_kv_cache; layers/tilelang_ops/compress.py:74)",
+    "index_k_store": "no SM90 task does RMSNorm (indexer.k_norm) + RoPE + E4M3 cast with an fp32 per-token scale "
+                     "+ store into the index-K cache "
+                     "(deepinfer/model_executor/models/v4_modules/index_attn.py:221 store_index_kv)",
+    "index_q_prep": "no SM90 task does the index-query RoPE + E4M3 cast with an fp32 per-head scale folded into "
+                    "the head weights (deepinfer/model_executor/models/v4_modules/index_attn.py:252 _quantize_q, "
+                    ":56 non_mx_index_query)",
+    "kv_gather": "no SM90 task gathers the window records and the top-k compressed records, dequantized, into "
+                 "the split's rows; DeepInfer reads them inside decode_mla_mqa_sparse "
+                 "(deepinfer/model_executor/models/v4_modules/attn.py:663 key_cache / key_cache_extra)",
+}
 
 # V4.1 constants the wiring needs that the plan does not carry as dimensions.
 V41_ROPE_INTERLEAVED = True  # superinfer/kernels/fused/rope_cast.py: the SM90 inverse RoPE is interleaved

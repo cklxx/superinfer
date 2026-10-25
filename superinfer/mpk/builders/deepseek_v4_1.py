@@ -88,6 +88,19 @@ SM90_ABSENT: dict[str, str] = {
                    "shared-expert stream",
     "inverse_rope": "not in the plan's task table: the runtime adapter supplies the conjugate RoPE of the "
                     "attention output's last qk_rope_head_dim lanes (attn.py _wv_and_o_proj)",
+    # the KV and indexer front end of the sparse path: no SM90 task computes these yet
+    "swa_kv_store": "no SM90 task: kv_norm RMSNorm, RoPE on the last qk_rope_head_dim lanes, E4M3 cast with one "
+                    "UE8M0 scale per 32 lanes, stored at the position's sliding-window slot (attn.py _prepare_swa_kv)",
+    "kv_compress": "no SM90 task: C2 softmax-gated pooling of the Gate|A projection over the compressor state "
+                   "(C1 passes A through), compressor.norm RMSNorm, then RoPE + E4M3/UE8M0-32 store of the "
+                   "compressed row (compress.py Compressor.forward_store_kv_cache); kv_c is the post-norm, "
+                   "pre-RoPE row",
+    "index_k_store": "no SM90 task: indexer.k_norm RMSNorm, RoPE on the last rope lanes, E4M3 cast with one fp32 "
+                     "scale per token, stored in the index-K cache (index_attn.py store_index_kv)",
+    "index_q_prep": "no SM90 task: RoPE on the index query's last rope lanes, E4M3 cast with one fp32 scale per "
+                    "head, the scales folded into the head weights (index_attn.py _quantize_q, non_mx_index_query)",
+    "kv_gather": "no SM90 task: the sliding-window records, then on a sparse layer the top-k compressed records, "
+                 "dequantized into the rows the split attends over (attn.py forward, v41_attention.attend_topk)",
 }
 
 
@@ -257,9 +270,10 @@ _UNMODELED = {
     "the owned SM90 linear and MoE tasks are BF16-only",
 }
 
-# The sparse path plans compressed KV, the indexer and the window rows; it scores every token (V41INDEX "Open").
+# The sparse path plans compressed KV, the indexer and the window rows, and reads KV and index sources across
+# layers; it scores every token (V41INDEX "Open").
 _UNMODELED_SPARSE = {k: why for k, why in _UNMODELED.items()
-                     if k not in ("compress_ratios", "sliding_window", "index_topk")} | {
+                     if k not in ("compress_ratios", "sliding_window", "index_topk", "kv_source_layer_ids")} | {
     "candidate_topk_blocks": "the indexer scores every valid token; candidate-block restriction is not modelled",
 }
 
@@ -313,22 +327,81 @@ SPARSE_PAGE_SIZE = 64
 
 
 def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
-    """attention_impl over V41INDEX's `sparse_mla_decode.plan`: indexer + top-k + split-KV attend + merge.
+    """attention_impl over V41INDEX's `sparse_mla_decode.plan`, with the KV and indexer front end that feeds it.
 
-    Its four `v41_sm90_*` tasks are not in the plan's task table (the runtime adapter supplies them by op name), so
-    every op carries that blocker. The merge carries the per-head attention sinks as its one weight.
+    Per layer: the sliding-window store, then on a KV source layer the compressor and the index-key projection, on
+    an index source layer the index query and head weights, then the indexer, the row gather, the split-KV attend
+    and the merge. A sparse layer that is not a source reads its nearest source's caches and top-k: each op reads
+    the latest tensor of its input name. The glue ops are not in the plan's task table, so each carries a blocker;
+    the merge carries the per-head attention sinks as its one weight. `_BEFORE_Q_B` names the ops the layer runs
+    ahead of q_b_proj, since the index query and the attention query share the name `q`.
     """
     v41 = importlib.import_module(f"{_PACKAGE}.v41_attention")
     shape = v41.V41AttentionShape.from_config(dict(spec.cfg))
-    rows = v41.sparse_mla_decode.plan(shape, layer=spec.layer, batch=spec.batch, context_len=spec.context,
+    layer, b, hd = spec.layer, spec.batch, spec.head_dim
+    h, ql = _get(spec.cfg, "hidden_size"), _get(spec.cfg, "q_lora_rank")
+    rows = v41.sparse_mla_decode.plan(shape, layer=layer, batch=b, context_len=spec.context,
                                       page_size=SPARSE_PAGE_SIZE)
-    why = (
-        "{kernel} is planned by v41_attention.py and not in the plan's task table; the runtime adapter supplies it, "
-        "and the plan does not yet produce the KV rows and indexer inputs it reads"
-    )
-    ops = []
+    record = shape.kv_record_bytes  # head_dim E4M3 codes + one UE8M0 byte per 32 lanes
+    ratio = shape.compress_ratios[layer]
+    ops = [_absent_op("swa_kv_store", "swa_kv_store", "attn", inputs={"q_a_kv": (b, ql + spec.num_kv_heads * hd)},
+                      outputs={"swa_cache": (b, shape.window, record)}, weights={"kv_norm.weight": (hd,)},
+                      notes=("the last head_dim columns of q_a_kv (Wkv.A); one ring of sliding_window records per "
+                             "request",))]
+    pages = width = None
+    if ratio:
+        pages = -(-(spec.context // ratio) // SPARSE_PAGE_SIZE)
+    if shape.is_kv_source(layer):
+        proj = ("compressor.wgate|compressor.wkv", 2 * hd) if ratio > 1 else ("compressor.wkv", hd)
+        idim = shape.index_head_dim
+        ops += [
+            _task_op("linear_layer", "kv_compress_proj", "attn", b, inputs={"x_norm": (b, h)},
+                     outputs={"kv_proj": (b, proj[1])}, weights={proj[0]: (proj[1], h)},
+                     blockers=(("the C2 projection is fp32-output in attn.py make_projection "
+                                "(use_fp32_output=not is_c1); linear_swapAB_hopper writes BF16",) if ratio > 1 else ()),
+                     notes=(f"compress ratio {ratio}: " + ("[Gate | A], the gate logits then the values"
+                                                          if ratio > 1 else "A only (mla_attn.py:86-94)"),)),
+            _absent_op("kv_compress", "kv_compress", "attn", inputs={"kv_proj": (b, proj[1])},
+                       outputs={"kv_cache_c": (pages, SPARSE_PAGE_SIZE, record), "kv_c": (b, hd)},
+                       weights={"compressor.norm.weight": (hd,)},
+                       buffers=({"kv_state": (b, ratio, proj[1])} if ratio > 1 else {}),
+                       notes=(f"one compressed row per {ratio} tokens; kv_state holds the C2 window",)),
+            _task_op("linear_layer", "index_k_proj", "attn", b, inputs={"kv_c": (b, hd)},
+                     outputs={"index_k_proj": (b, idim)}, weights={"indexer.wk": (idim, hd)},
+                     notes=("KProject on the compressor's post-norm, pre-RoPE row (index_attn.py store_index_kv)",)),
+            _absent_op("index_k_store", "index_k_store", "attn", inputs={"index_k_proj": (b, idim)},
+                       outputs={"k": (pages, SPARSE_PAGE_SIZE, idim), "k_scale": (pages, SPARSE_PAGE_SIZE)},
+                       weights={"indexer.k_norm.weight": (idim,)}),
+        ]
+    if shape.is_index_source(layer):
+        ih, idim = shape.index_n_heads, shape.index_head_dim
+        narrow = (f"{ih} output columns: the SM90 linear grid needs a multiple of 64 or 96 "
+                  "(models/utils.py grid_for_rmsnorm_linear_layer)",) if ih % 64 and ih % 96 else ()
+        ops += [
+            _task_op("linear_layer", "index_q_proj", "attn", b, inputs={"q_a_norm": (b, ql)},
+                     outputs={"index_q_bf16": (b, ih * idim)}, weights={"indexer.wq_b": (ih * idim, ql)},
+                     notes=("attn.py fuses this into q_b_proj on index source layers; the plan keeps it apart so "
+                            "the index query is complete before q_b_proj writes q",)),
+            _task_op("linear_layer", "index_weights_proj", "attn", b, inputs={"x_norm": (b, h)},
+                     outputs={"index_w_bf16": (b, ih)}, weights={"indexer.weights_proj": (ih, h)}, blockers=narrow,
+                     notes=("attn.py fuses this with the compressor projection (current_hidden_proj)",)),
+            _absent_op("index_q_prep", "index_q_prep", "attn",
+                       inputs={"index_q_bf16": (b, ih * idim), "index_w_bf16": (b, ih)},
+                       outputs={"q": (b, ih, idim), "weights": (b, ih)}),
+        ]
+    why = "{kernel} is planned by v41_attention.py and not in the plan's task table; the runtime adapter supplies it"
     for row in rows:
         shapes = row["shapes"]
+        if row["op"] == "attend_split":
+            width = shapes["rows"][1]
+            gather = {"swa_cache": (b, shape.window, record)}
+            if ratio:
+                gather |= {"out": (b, width - min(shape.window, spec.context)),
+                           "kv_cache_c": (pages, SPARSE_PAGE_SIZE, record)}
+            ops.append(_absent_op("kv_gather", "kv_gather", "attn", inputs=gather, outputs={"rows": shapes["rows"]},
+                                  notes=((f"window rows then the top-k rows of layer {shape.kv_layer(layer)}'s "
+                                          f"compressed cache, at layer {shape.index_layer(layer)}'s top-k",)
+                                         if ratio else ("window rows only: this layer has no compressed KV",))))
         outs = {"out"} | ({"partial"} if row["op"] == "attend_split" else set())
         ops.append(PlanOp(row["op"], "attn", None,
                           inputs={k: s for k, s in shapes.items() if k not in outs},
@@ -339,6 +412,12 @@ def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
     ops[-1].outputs = {"attn_out": spec.attn_out}
     ops[-1].weights = {"attn_sink": (spec.num_heads,)}  # per-head sink logits, joined in the merge's denominator
     return ops
+
+
+# Ops of the sparse path the layer runs before q_b_proj: the compressor and indexer front end (attn.py projects
+# the current hidden and scores the index before the attention query exists) and the indexer itself.
+_BEFORE_Q_B = frozenset({"kv_compress_proj", "kv_compress", "index_k_proj", "index_k_store", "index_q_proj",
+                         "index_weights_proj", "index_q_prep", "index_logits", "index_topk"})
 
 
 def _resolve_attention_impl(attention_impl: AttentionImpl | None) -> AttentionImpl:
@@ -373,13 +452,15 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
                  weights={"Wq.norm.weight": (ql,)}),
         _task_op("linear_layer", "q_b_proj", "attn", b, inputs={"q_a_norm": (b, ql)},
                  outputs={"q": (b, heads * hd)}, weights={"Wq.B": (heads * hd, ql)},
-                 notes=("index-source layers also fuse the indexer q_B here (shapes.py q_b_proj); "
-                        "the dense path has no indexer",)),
+                 notes=("attn.py fuses the indexer q_B here on index source layers; the sparse path plans it as "
+                        "index_q_proj, the dense path has no indexer",)),
     ]
     spec = AttentionSpec(layer=layer, batch=b, context=context, num_heads=heads, num_kv_heads=kvh, head_dim=hd,
                          qk_rope_head_dim=v["qk_rope_head_dim"], dtype=dtype, q=(b, heads * hd), kv=(b, kvh * hd),
                          attn_out=(b, heads * hd), kv_cache=(context, kvh, hd), cfg=cfg)
-    ops += attn(spec)
+    attn_ops = attn(spec)
+    ops[3:3] = [op for op in attn_ops if op.name in _BEFORE_Q_B]
+    ops += [op for op in attn_ops if op.name not in _BEFORE_Q_B]
     ops += [
         _absent_op("inverse_rope", "attn_inverse_rope", "attn", inputs={"attn_out": (b, heads * hd)},
                    outputs={"attn_out": (b, heads * hd)}),

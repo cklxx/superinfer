@@ -17,16 +17,18 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
                               noaux_tc, norm_topk_prob, routed_scaling_factor; v41_moe.route_tokens' encoding
     moe_w13/w2_linear_sm90    per selected expert, x @ W[e].T, the expert read from routing_indices
     moe_combine               x_shared + sum_k topk_weight[k] * expert_out[k]
-    attend_split              stores this position's KV row (the last head_dim columns of q_a_kv) into the slot's
-                              pages, RoPE on the last qk_rope_head_dim lanes of q and of the row (yarn when the
-                              config says so), then one KV head (K = V) over the last sliding_window positions read
-                              back from the pages, in ATTN_KV_TILE-row tiles, each with its log-sum-exp
+    swa_kv_store              this position's KV row (the last head_dim columns of q_a_kv): RMSNorm by kv_norm,
+                              RoPE on the last qk_rope_head_dim lanes (yarn when the config says so), E4M3 with one
+                              UE8M0 scale per 32 lanes, stored dequantized into the slot's pages
+    kv_gather                 the last sliding_window rows read back from the pages (window-only layers)
+    attend_split              RoPE on q, then one KV head (K = V) over the gathered rows, in ATTN_KV_TILE-row
+                              tiles, each with its log-sum-exp
     attend_merge              the tiles merged by log-sum-exp
     attn_inverse_rope         the conjugate RoPE at the query position on each head's last qk_rope_head_dim lanes
     argmax_partial/_reduce    the greedy token over the logits
 
-An op not in either table, or a plan input no op produces (the compressed layers' index query and index keys), is
-refused at construction with the op's name: `UnsupportedOpError`. Nothing here is random and nothing is skipped.
+An op not in either table (the compressor and indexer glue of the compressed layers), a kv_gather over compressed
+rows, or a plan input no op produces, is refused at construction with the op's name: `UnsupportedOpError`. Nothing here is random and nothing is skipped.
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ import torch
 from superinfer.mpk.builders.weights import fuse_weights
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
-from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE
+from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
 
 PAGE_SIZE = SPARSE_PAGE_SIZE
 
@@ -339,22 +341,31 @@ def _moe_combine(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -
     return {_out(op): combined + env["x_shared"].float()}
 
 
-def _attend_split(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+def _swa_kv_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     cfg = rt.cfg
-    heads, head_dim = cfg["num_attention_heads"], cfg["head_dim"]
-    pool = rt._pools[op.layer]
-    pos = torch.tensor([position])
-    # this position's KV row: the last head_dim columns of q_a_kv (Wkv fused after Wq.A), RoPE'd, into its page
-    kv = env["q_a_kv"][:, cfg["q_lora_rank"]:]
+    # this position's KV row: the last head_dim columns of q_a_kv (Wkv fused after Wq.A)
+    kv = env["q_a_kv"][:, cfg["q_lora_rank"]:].float()
+    kv = kv * torch.rsqrt(kv.pow(2).mean(-1, keepdim=True) + float(cfg["rms_norm_eps"])) * rt.weight(op).float()
+    kv = _rotate(kv, torch.tensor([position]), rt._inv_freq)
+    # the E4M3/UE8M0-32 record the device stores, read back as the split reads it (exact in BF16)
+    record = dequantize_kv_records(quantize_kv_records(kv[0].numpy()), cfg["head_dim"])
     page, offset = rt._page_slot(slot, position)
-    pool[page, offset] = _rotate(kv, pos, rt._inv_freq)[0].to(pool.dtype)
+    rt._pools[op.layer][page, offset] = torch.from_numpy(record).to(rt._dtype)
+    return {}
+
+
+def _kv_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     # the rows this query sees: the last sliding_window positions, read back through the slot's page table
-    window = cfg.get("sliding_window") or rt.max_model_len
-    first = max(0, position - window + 1)
-    table = rt._pages[slot]
-    seen = torch.arange(first, position + 1)
-    rows = torch.stack([pool[table[p // PAGE_SIZE], p % PAGE_SIZE] for p in seen.tolist()]).float()  # [W, D]
-    q = _rotate(env["q"].reshape(heads, head_dim), pos.expand(heads), rt._inv_freq)  # [H, D]
+    pool, table = rt._pools[op.layer], rt._pages[slot]
+    window = rt.cfg.get("sliding_window") or rt.max_model_len
+    seen = range(max(0, position - window + 1), position + 1)
+    return {"rows": torch.stack([pool[table[p // PAGE_SIZE], p % PAGE_SIZE] for p in seen])[None]}  # [1, W, D]
+
+
+def _attend_split(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    heads, head_dim = rt.cfg["num_attention_heads"], rt.cfg["head_dim"]
+    rows = env["rows"][0].float()  # [W, D]
+    q = _rotate(env["q"].reshape(heads, head_dim), torch.tensor([position]).expand(heads), rt._inv_freq)  # [H, D]
     scale = head_dim ** -0.5
     partials, lses = [], []
     for start in range(0, rows.shape[0], ATTN_KV_TILE):
@@ -405,12 +416,14 @@ _KERNELS: dict[str, _Fn] = {
 _GLUE: dict[str, _Fn] = {
     "router_topk": _router_topk,
     "moe_combine": _moe_combine,
+    "swa_kv_store": _swa_kv_store,
+    "kv_gather": _kv_gather,
     "attend_split": _attend_split,
     "attend_merge": _attend_merge,
     "attn_inverse_rope": _inverse_rope,
 }
 # Plan inputs produced inside the CPU runtime rather than by a plan op.
-_RUNTIME_INPUTS = {"tokens", "rows", "q_a", "residual"}
+_RUNTIME_INPUTS = {"tokens", "q_a", "residual"}
 
 
 def unsupported_ops(plan: Any) -> list[tuple[Any, str]]:
@@ -423,5 +436,7 @@ def unsupported_ops(plan: Any) -> list[tuple[Any, str]]:
             missing = [k for k in op.inputs if k not in produced and k not in _RUNTIME_INPUTS]
             why = f"input {missing[0]} has no producer in the plan" if missing else "no CPU implementation"
             refused.append((op, f"glue op {op.name}: {why}"))
+        elif op.name == "kv_gather" and "kv_cache_c" in op.inputs:
+            refused.append((op, "glue op kv_gather: the top-k compressed rows have no CPU maths"))
         produced |= set(op.outputs)
     return refused
