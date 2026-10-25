@@ -116,8 +116,10 @@ class Dims:
 
     @property
     def experts_touched(self) -> int:
-        """Local experts one EP rank runs per step when every rank decodes `batch` tokens (an even-spread bound)."""
-        return min(self.experts // self.ep_size, self.tokens * self.experts_per_tok)
+        """Distinct local experts one EP rank runs per step when every rank decodes `tokens` tokens: the expected
+        count for tokens*experts_per_tok uniform picks among the rank's experts (routing skew is not modelled)."""
+        local = self.experts // self.ep_size
+        return max(1, round(local * (1 - (1 - 1 / local) ** (self.tokens * self.experts_per_tok))))
 
     def klen(self, ratio: int) -> int:
         return self.context // ratio

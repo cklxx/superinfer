@@ -77,7 +77,9 @@ def test_routed_expert_bytes_follow_the_touched_experts():
         g = M.build_graph("deepseek_v4_1", M.Shape.parse(shape), context=8192, max_model_len=131072)
         return next(r for r in M.estimate_rows(g, 1.0) if r["key"] == "moe.up")["bytes"]
 
-    assert M.build_graph("deepseek_v4_1", M.Shape.parse("decode-b32"), 8192, 131072).dims.experts_touched == 384 // 8
+    touched = {s: M.build_graph("deepseek_v4_1", M.Shape.parse(s), 8192, 131072).dims.experts_touched
+               for s in ("decode-b1", "decode-b1-q6", "decode-b32")}
+    assert touched == {"decode-b1": 6, "decode-b1-q6": 26, "decode-b32": 47}  # of 384 / 8 local experts
     assert up_bytes("decode-b32") > 7 * up_bytes("decode-b1")
 
 
