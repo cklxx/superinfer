@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Boot preflight: one command, one exit code, no GPU. Runs every check (never stops early), prints
-# one PASS/FAIL line per check, then BOOT-CHECK: GO or NO-GO. Exit 0 only when every check passes.
+# one PASS/FAIL line per check, then LOCAL-CHECK: PASS or FAIL. Exit 0 only when every check passes.
+# LOCAL-CHECK is this laptop's verdict only; the rental decision is the RENTAL line of
+# docs/readiness-to-boot.md (docs/vocabulary.md).
 #
 #   PYTHON=.venv/bin/python scripts/boot-check.sh
 #
@@ -65,8 +67,8 @@ for i in "${!names[@]}"; do
 done
 total=${#names[@]}
 if [ ${#failed[@]} -eq 0 ]; then
-    echo "BOOT-CHECK: GO — $total/$total checks passed"
+    echo "LOCAL-CHECK: PASS — $total/$total checks passed"
     exit 0
 fi
-echo "BOOT-CHECK: NO-GO — ${#failed[@]}/$total failed: $(IFS=,; echo "${failed[*]}" | sed 's/,/, /g')"
+echo "LOCAL-CHECK: FAIL — ${#failed[@]}/$total failed: $(IFS=,; echo "${failed[*]}" | sed 's/,/, /g')"
 exit 1

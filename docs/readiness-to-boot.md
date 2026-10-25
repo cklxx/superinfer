@@ -2,10 +2,12 @@
 
 Measured 2026-10-25 on this machine (RTX 4070 Ti SUPER, SM89; no H200; `.venv` has no torch, CPU torch
 in the SM90 worktree venv), at `main` after the boot round (`docs/reports/boot-readiness.md` lists the
-commits). Every output below is pasted from a real run. A failing row is NO-GO and blocks the verdict.
+commits). Every output below is pasted from a real run. A failing row lowers `SERVICE-GATE` and blocks
+the rental. The words `LOCAL-CHECK`, `SERVICE-GATE` and `RENTAL` mean what `docs/vocabulary.md` says.
 
-Scope of the verdict: one 8×H200 session running `docs/boot-plan.md` (DeepSeek-V4.1-Flash, revision
-`1bae0e10`). GLM-5.3 and Kimi-K3 cannot be served on this boot. Row 2 says why, and what each needs.
+Scope of the rental decision: one 8×H200 session running `docs/boot-plan.md` (DeepSeek-V4.1-Flash,
+revision `1bae0e10`). GLM-5.3 and Kimi-K3 cannot be served on this boot. Row 2 says why, and what each
+needs.
 
 | # | Criterion | Command | Result |
 |---|---|---|---|
@@ -15,6 +17,8 @@ Scope of the verdict: one 8×H200 session running `docs/boot-plan.md` (DeepSeek-
 | 4 | Dry-run for the real engine | `python -m superinfer.server --engine deepinfer --dry-run --model <dir> --ep 8` | **PASS** |
 | 5 | GPU session plan with pass/fail and cost | `docs/boot-plan.md`; `pytest -q tests/server/test_boot_plan.py` | **PASS** (175 GPU-min) |
 | 6 | Rollback | `docs/boot-plan.md` § Rollback; `scripts/node-clean-check.sh` | **PASS** |
+
+SERVICE-GATE: 6/6
 
 ## 1 — No contract drift
 
@@ -42,7 +46,7 @@ openapi: OK (8 paths, 32 schemas)
 |---|---|---|---|---|
 | V1 | `/server_info` returns `disagg`, `disagg_reason`, which the YAML did not declare | fixed: required fields in pydantic and YAML | `test_openapi_served.py::test_server_info_declares_disagg` | `79511f0` |
 | V1 | generating routes `response_model=None`: empty schema, no SSE, phantom 422 | fixed: JSON + SSE + 400/500/501/503 declared, 422 removed | `test_openapi_served.py::test_generating_200_has_json_schema_and_sse[*]`, `::test_served_status_codes_equal_yaml[*]` | `79511f0` |
-| V2 | `docs/okr.md` says 56 kernel rows; table, probe and test say 57 | fixed: okr says 57 (incl. MPK) | `tests/server/kernels/test_table.py::test_matrix_parity` (already pinned 57) | `dd629ed` |
+| V2 | `docs/okr.md`'s probe count disagreed with the table, the probe and the parity test | fixed: every doc quotes `python -m superinfer.kernels.probe --summary`, which prints `58 kernel rows + 83 role rows` | `tests/server/kernels/test_probe.py::test_docs_quote_the_probe_summary` | `dd629ed` |
 | V2 | SM90 Engram conversion rejected (`platform.py:271`). **The real V4.1 checkpoint has `engram_layer_ids=[1,14]`, so V4.1 could not start on H200 at all** | fixed: FP8 tables kept; UE8M0/32 scales requantized to FP32/128 at load, the layout SM90 DeepGEMM and DeepEP `EngramBuffer` consume | `tests/server/sm90/test_engram.py` (8 tests), `test_axes.py::test_sm90_engram_is_a_precision_conversion_not_a_refusal` | `b196f3a` |
 | V2 | GLM and Kimi runtime factory is a TODO (`superinfer/models/ports/worker.py:8`) | **not fixed** (unimplemented feature, not used by this boot); see below | — | — |
 | V3 | stage telemetry `queue_ms`, `prefill_ms`, `batch_size_max` always null | fixed for those three; `handoff_ms` needs a seam change (CHANGE-REQUESTS BOOT-V3) | `tests/server/observability/test_logging.py::test_live_stage_telemetry_is_measured` (+2) | `6456bb2` |
@@ -80,24 +84,27 @@ These items are left, each with the exact resource it needs. None is on the path
 
 `scripts/boot-check.sh` does not stop at the first failure. It runs every row and exits 0 only when all of
 them pass. The output below is verbatim, apart from the 14 per-route blackbox lines and the pytest
-progress dots:
+progress dots and warning lines. Re-run on this branch after the verdict rename:
 
 ```console
 $ scripts/boot-check.sh; echo exit=$?
 == gate
-834 passed, 90 skipped, 1 warning in 33.52s
+1162 passed, 224 skipped, 1 warning in 39.84s
 == blackbox
 blackbox: 14 passed, 0 failed
 == openapi
-openapi: OK (8 paths, 32 schemas)
+openapi: OK (8 paths, 34 schemas)
 == precision:deepseek_v4_1
 OK precision: experts=fp8 (dequant-on-load from fp4), block=128x128, granularity=128, scales=fp32 (checkpoint ue8m0), index=fp8, mma=fp8xfp8, main_kv=fp8
+MISSING: HBM: 577.67 GB/GPU exceeds 119.85 GB/GPU at 1 GPUs (smallest fitting --ep is 8); *.safetensors in tests/server/models/checkpoints/deepseek_v4_1; model.safetensors.index.json; tokenizer.json; python package torch; python package deep_gemm; python package flash_mla; python package deep_ep; python package tile_kernels; python package tilelang; python package deep_select; GPUs: layout has 1, deepseek_v4_1 needs ≥ 8
 DRY-RUN: CONFIG OK
 == precision:glm_5_3
 OK precision: experts=fp8 (stored fp8), block=128x128, granularity=128, scales=float32 (checkpoint float32), index=fp8, mma=fp8xfp8
+MISSING: HBM: 360.53 GB/GPU exceeds 119.85 GB/GPU at 1 GPUs (smallest fitting --ep is 8); *.safetensors in tests/server/models/checkpoints/glm_5_3; model.safetensors.index.json; tokenizer.json; python package torch; python package deep_gemm; python package flash_mla; python package deep_ep; python package tile_kernels; python package tilelang; python package deep_select; glm_5_3 runtime factory (superinfer/models/ports/worker.py; engine_architecture is None); GPUs: layout has 1, glm_5_3 needs ≥ 8
 DRY-RUN: CONFIG OK
 == precision:kimi_k3
 OK precision: experts=bf16 (stored fp4), block=1x32, granularity=32, scales=e8m0 (checkpoint e8m0), index=none, mma=bf16xbf16
+MISSING: HBM: 1650.60 GB/GPU exceeds 119.85 GB/GPU at 1 GPUs (no --ep up to 64 fits: at ep 64 weights alone are 136.97 GB/GPU, replicated on every DP rank); *.safetensors in tests/server/models/checkpoints/kimi_k3; model.safetensors.index.json; tokenizer.json; python package torch; python package deep_gemm; python package flash_mla; python package deep_ep; python package tile_kernels; python package tilelang; python package deep_select; kimi_k3 runtime factory (superinfer/models/ports/worker.py; engine_architecture is None); GPUs: layout has 1, kimi_k3 needs ≥ 16
 DRY-RUN: CONFIG OK
 == fit:deepseek_v4_1@8xH200
 MEMORY: fits — weights 81.96 GB/GPU, kv 2.69 GB/GPU, budget 119.85 GB/GPU (0.85 × 141 GB, 8 GPUs)
@@ -109,14 +116,15 @@ PASS precision:deepseek_v4_1
 PASS precision:glm_5_3
 PASS precision:kimi_k3
 PASS fit:deepseek_v4_1@8xH200
-BOOT-CHECK: GO — 7/7 checks passed
+LOCAL-CHECK: PASS — 7/7 checks passed
 exit=0
 ```
 
 The precision rows read the real `config.json` of all three checkpoints, checked in at
 `tests/server/models/checkpoints/` with revision and sha256. The blackbox row starts the stub server and
 calls all 8 routes over real HTTP, JSON and SSE, validating every body against the YAML.
-`tests/server/test_boot_check.py` proves that a failing row gives NO-GO without stopping the run.
+`tests/server/test_boot_check.py` proves that a failing row gives `LOCAL-CHECK: FAIL` without stopping
+the run. `LOCAL-CHECK` is this machine's result only; it does not decide the rental.
 
 ## 4 — Dry-run for the real engine
 
@@ -215,15 +223,15 @@ NODE: DIRTY — 2 check(s) failed
 exit=1
 ```
 
-## What GO does and does not claim
+## What an approving `RENTAL` line would and would not claim
 
-GO means it is safe to rent the node for this session. Every local check that can fail before GPU time
-has passed, and every way the session can go wrong on the node has a numbered abort condition that stops
-spending. GO does not claim:
+Approval would mean it is safe to rent the node for this session. Every local check that can fail
+before GPU time has passed, and every way the session can go wrong on the node has a numbered abort
+condition that stops spending. It would not claim:
 - that native kernels run on SM90 (S0's probe gate and the DeepEP Engram test decide that in the first
   3 minutes);
 - the H200 memory, latency or quality numbers;
 - GLM-5.3 or Kimi-K3 serving.
 
 <!-- The owner ruled that kernels must be good before renting any GPU. The service half below is green; the kernel half is tracked in docs/boot-gate-kernel.md (K1-K7). -->
-VERDICT: NO-GO — kernel gate K1–K6 open (docs/boot-gate-kernel.md); service gate 6/6 green.
+RENTAL: NO-GO — kernel gate K1–K6 open (docs/boot-gate-kernel.md); SERVICE-GATE: 6/6.

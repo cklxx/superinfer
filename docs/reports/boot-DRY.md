@@ -33,7 +33,7 @@ kernels, prerequisites, boot-check, tests), plus a cleanup commit and this repor
   would import deepinfer directly, and `tests/server/test_engine_seam.py` only lets the adapter and ports do that.
   This is logged in `docs/CHANGE-REQUESTS.md`.
 - `scripts/boot-check.sh` (new): runs 7 rows (`gate`, `blackbox`, `openapi`, `precision:<3 families>`,
-  `fit:deepseek_v4_1@8xH200`) and never stops early. It prints one PASS/FAIL line per row and a GO/NO-GO line.
+  `fit:deepseek_v4_1@8xH200`) and never stops early. It prints one PASS/FAIL line per row and a `LOCAL-CHECK: PASS|FAIL` line.
   `BOOT_CHECK_GATE` overrides the gate command.
 
 ### Precision sources (real config fields)
@@ -290,9 +290,12 @@ PASS precision:deepseek_v4_1
 PASS precision:glm_5_3
 PASS precision:kimi_k3
 PASS fit:deepseek_v4_1@8xH200
-BOOT-CHECK: GO — 7/7 checks passed
+LOCAL-CHECK: PASS — 7/7 checks passed
 exit=0
 ```
+
+The last line was printed under the old verdict word; after the DOCNUM rename the script prints
+`LOCAL-CHECK: PASS` for the same 7/7 (`docs/vocabulary.md`).
 
 ## 5. Not done / needs
 - No hardware claims: every number above is arithmetic from config.json and the containers. All of it is unverified on H200.
@@ -310,4 +313,4 @@ exit=0
 
 The only conflict was in `docs/CHANGE-REQUESTS.md`, and I kept both sides. Nothing on this branch imports deepinfer at module level:
 `dryrun.py` has no deepinfer import, and `h200.py` imports it inside function bodies only. Gate tail: `827 passed, 90 skipped, 1 warning`
-(exit 0). Boot-check: `BOOT-CHECK: GO — 7/7 checks passed` (exit 0). The dry-run outputs above are byte-identical after the merge.
+(exit 0). Boot-check: 7/7 checks passed (exit 0). The dry-run outputs above are byte-identical after the merge.

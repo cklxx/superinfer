@@ -31,13 +31,13 @@ Repo `~/projects/superinfer`, `main`. Read in this order: `docs/okr.md`, `docs/v
 | V4 defect: `PlatformFacts.has()` validates against the default table | custom capability table works; regression test from E14 |
 | V4 defect: `_create_backend` raises | startup fails with an actionable message, or a supported-model path exists; test pins the message |
 | V2 defect: row count 56 vs 57 in `docs/okr.md` | counts generated from the table, not typed |
-| `scripts/boot-check.sh` | one command, exit 0 only when all six GO criteria pass |
+| `scripts/boot-check.sh` | one command, prints `LOCAL-CHECK: PASS`, exit 0 only when every local check passes |
 | `--engine deepinfer --dry-run` | validates config, family, precision, kernel roles, memory estimate; no CUDA import |
 | `docs/boot-plan.md` | ordered steps, per-step acceptance number, GPU-minutes, abort condition, total ≤ 3 GPU-hours |
 | V5 report merge | `docs/verify/V5.md` on main, its findings folded into `okr.md` |
 
-When P0 is green, `docs/readiness-to-boot.md` ends with one line: `VERDICT: GO`. Until then it says
-NO-GO with the blocking rows. The owner reads that line and nothing else before he rents GPUs.
+When P0 is green, `docs/readiness-to-boot.md` ends with one `RENTAL:` line approving the rental. Until
+then it says `RENTAL: NO-GO` with the blocking rows. The owner reads that line and nothing else before he rents GPUs.
 
 ### P1 — code that needs no GPU
 
@@ -56,7 +56,7 @@ NO-GO with the blocking rows. The owner reads that line and nothing else before 
 | Cross-process KV, then cross-node PD (C-2, F-CR1) | layout fingerprint + metadata read channel implemented; loopback upgraded to a real socket backend with a two-process test on this machine; two-node mode documented with the exact fabric requirement |
 | RDMA backend choice (D-1) | one page in `docs/` comparing Mooncake and NIXL against what the rented fabric can provide, with a recommendation and the cost |
 
-### P3 — only after a GO and a rental
+### P3 — only after the `RENTAL:` line approves and the node is rented
 
 M1 → M2 → M3 → M7, then matrix finalization, then Kimi-K3. You keep these in `docs/boot-plan.md`
 and do not start them.

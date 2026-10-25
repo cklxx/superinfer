@@ -3,8 +3,8 @@
 Owner's verdict: 「当前的进展还不足以开机。让 o55 向我证明可以开机了，如果没有就做到可以开机为止。」
 
 Repo `~/projects/superinfer`, `main` at `fab7c89`. You are the lead for this round. You may fix code,
-dispatch codex workers, and merge. You may NOT declare GO without evidence, and you may NOT leave a
-NO-GO row unfixed if it is fixable on this machine.
+dispatch codex workers, and merge. You may NOT approve the rental without evidence, and you may NOT leave a
+failing row unfixed if it is fixable on this machine.
 
 ## The four verifier reports already found real defects — start there
 
@@ -23,10 +23,10 @@ Read `docs/verify/V1.md` … `V4.md` in full. Each graded 部分, and each named
   the facts came from an alternate table (`platform.py:32` vs `:212`), so a valid custom table raises
   `ValueError: Unknown capability`. And `_create_backend` unconditionally raises (`mpk.py:57`).
 
-## Definition of GO — all six, each with a command
+## Definition of SERVICE-GATE — all six, each with a command
 
 Write these as `docs/readiness-to-boot.md`, one row per criterion, with the command and its real
-output. A row that fails is NO-GO and blocks the whole verdict.
+output. A row that fails lowers `SERVICE-GATE: n/6` and blocks the rental.
 
 1. **No contract drift.** The served `/openapi.json` equals `docs/openapi.yaml` where they overlap:
    every declared route present, no undeclared field in a served response, and every generating
@@ -37,7 +37,7 @@ output. A row that fails is NO-GO and blocks the whole verdict.
 3. **Preflight is one command, with an exit code.** `scripts/boot-check.sh` must, on a machine with no
    GPU: run the gate, run the public-API black box over all 8 routes, validate `docs/openapi.yaml`,
    resolve the precision profile for all three families from their real `config.json`, and print a
-   GO/NO-GO line. Exit 0 only when every check passes.
+   `LOCAL-CHECK: PASS|FAIL` line. Exit 0 only when every check passes.
 4. **A dry-run for the real engine.** `python -m superinfer.server --engine deepinfer --dry-run
    --model <dir>` must validate: checkpoint config parses, family resolves, precision profile
    resolves for this platform, kernel roles all resolve, memory estimate printed, and every missing
@@ -61,12 +61,9 @@ output. A row that fails is NO-GO and blocks the whole verdict.
 
 ## Report
 
-`docs/readiness-to-boot.md` ends with exactly one of these lines:
-
-```
-VERDICT: GO — 8×H200 boot approved, <n> checks green, 0 NO-GO rows.
-VERDICT: NO-GO — <n> blocking rows, each with the missing item and who must supply it.
-```
+`docs/readiness-to-boot.md` carries `SERVICE-GATE: <n>/6` after its criteria table and ends with one
+`RENTAL:` line, the only one in the repo (`docs/vocabulary.md`): approved, with <n> checks green and
+no failing row; or `NO-GO`, naming each blocking row, its missing item and who must supply it.
 
 Plus `docs/reports/boot-readiness.md`: the defects fixed with commit hashes and test names, the two
 defects you chose not to fix with the reason, `scripts/boot-check.sh` output pasted verbatim, and the

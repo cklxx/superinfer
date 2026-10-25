@@ -38,11 +38,12 @@ O0 criterion 3 (serving path token-identical to `examples/offline_inference.py`)
 
 ## Before the node is rented (0 GPU-min)
 
-Run on any machine. Do not rent until P1 prints GO.
+Run on any machine. Do not rent until P1 prints `LOCAL-CHECK: PASS` and the `RENTAL:` line of
+`docs/readiness-to-boot.md` approves.
 
 ```bash
 # P1 — local preflight, one exit code
-scripts/boot-check.sh                       # must end: BOOT-CHECK: GO — 7/7 checks passed
+scripts/boot-check.sh                       # must end: LOCAL-CHECK: PASS — 7/7 checks passed
 
 # P2 — node image (CPU-only build; DeepEP compiles its GPU kernels at runtime via DeepJIT)
 #   CUDA toolkit ≥ 13.1 + host compiler at runtime (DeepEP requirement), driver for CUDA 13.2,
