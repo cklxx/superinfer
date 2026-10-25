@@ -145,7 +145,7 @@ def evaluate_drafts(rules: Sequence[Rule], records: Sequence[dict[str, Any]], dr
 
 
 def _mpk_verdict(itl_p95_deepinfer: float | None, itl_p95_mpk: float | None, deepinfer: Sequence[dict[str, Any]],
-                mpk: Sequence[dict[str, Any]]) -> dict[str, Any]:
+                 mpk: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """KEEP or STOP. The p95 values are each run's one `itl_p95_ms` number; the records carry
     `detail.output_ids`, paired by (seed, point, repetition)."""
     def head(record: dict[str, Any]) -> list[int] | None:
