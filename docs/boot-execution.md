@@ -174,8 +174,8 @@ lab/compare.py --rows deepinfer,mpk,ref lab/runs/deepinfer-<tag> lab/runs/mpk-<t
   - it costs ≈ 2 GPU-min for B plus 15–20 min of one-card setup;
   - it is the only device step that can move anything forward today: native core build, nvcc of the megakernel, and
     5 kernel names launched against a reference.
-- R2, the 8×H200 full run, is not approved. Five blockers stand between B and any MPK serving number: 236 of 841 ops
-  have no SM90 task (`bind.py:175-177`), plus `weights.py:269`, `launch.py:161` and `bind.py:168`. With them in
+- R2, the 8×H200 full run, is not approved. Five blockers stand between B and any MPK serving number: 96 of 901 ops
+  (5 KV/indexer front-end glue kinds) have no SM90 task (`wire.py:63-80`, `UNWIRED_GLUE`; status at lead3 `68de3f6`), plus `weights.py:269`, `launch.py:161` and `bind.py:168`. With them in
   place, R2 would buy refusal lines, not numbers.
 
-RENTAL: GO for the smoke — R1 1xH200, cap 5 min (≈2 GPU-min), lead3@d03ce78 or later, `bash scripts/run-v41-mpk.sh --smoke`; R2 8xH200 NO-GO — wire.resolve refuses the full plan at attend_split#5 (78 of 841 ops lack KV/indexer producers), then weights.py:269, launch.py:161, bind.py:169
+RENTAL: GO for the smoke — R1 1xH200, cap 5 min (≈2 GPU-min), lead3@68de3f6 or later, `bash scripts/run-v41-mpk.sh --smoke`; R2 8xH200 NO-GO — wire.resolve refuses the full plan at swa_kv_store#5 (96 of 901 ops in 5 front-end glue kinds have no SM90 task, wire.py:63-80 UNWIRED_GLUE), then weights.py:269, launch.py:161, bind.py:169

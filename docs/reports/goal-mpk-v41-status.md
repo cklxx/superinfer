@@ -52,6 +52,27 @@ Workers seen this cycle:
 - MPKPORT (lead's, CR-MPKRT-2): in progress.
 - ckl (RTX 4070 Ti SUPER): `RESULT: FAIL cython`, a link error. Classified as an environment mismatch, per the owner.
 
+## Update ~05:00 (lead3 68de3f6, after glue6-kv 4a4992d and 68de3f6; measured by the lead)
+
+- The plan now models the KV and indexer front end:
+  - on the 4 KV source layers: compressor projection, compression, and index-K projection and store;
+  - on the 8 index source layers: index-query and head-weight projections, and the index-query prep;
+  - on all 40 layers: window store and row gather.
+- Coverage: 901 ops, 805 wired, `plan_gaps` = {}. The 96 unwired ops fall in 5 kinds, each listed in `wire.UNWIRED_GLUE` with a deepinfer file:line: swa_kv_store 40, kv_gather 40, kv_compress 4, index_k_store 4, index_q_prep 8. `resolve` refuses at `swa_kv_store#5` (layer 0) with that reason.
+- The only edit under `adapters/mirage/` is the 5 `UNWIRED_GLUE` entries (lead-permitted).
+- Test changes:
+  - `test_wire.py`: +42 / -10 assert lines, with 3 new tests (producer per source layer, weight keys on the right layers only, an exact refusal).
+  - The removed asserts are the gap expectations these producers close.
+- Measured:
+  - `pytest -q tests`: 101 passed, 47 skipped, 0 failed; `-m portable`: 36 passed; `test_port`: 5 passed; fake grep: 0.
+  - `--dry-run`: exit 0, 5 STEP PASS, run.jsonl 2895 lines, runtime cpu.
+  - CPU `/generate [7,8,9]`: 200 with `[20708,10967,19732,27906,27983,8865]`, twice; blackbox 14 passed, 0 failed.
+  - The ids changed because the CPU window store now applies kv_norm and the E4M3/UE8M0-32 round trip, as `attn.py:424-460` does.
+- Device-side blockers written on the ops:
+  - index_weights_proj has N=32, which the linear grid does not support (it needs a multiple of 64 or 96);
+  - the C2 kv_compress_proj is fp32 in DeepInfer but BF16 on linear_swapAB_hopper.
+  - CPU RoPE is NeoX, while V4.1 is interleaved. This predates this branch.
+
 ## Update ~04:40 (lead3 1572425, after glue6-kv 6a5e39c; measured by the lead)
 
 - The plan now follows V4.1's cross-layer topology:
