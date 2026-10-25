@@ -680,9 +680,55 @@ class _Compiled(Exception):
     """nvcc returned 0: compile-only stops here, before PersistentKernel loads the launcher and calls init_func."""
 
 
-def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int) -> int:
+def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[str]:
+    """Register one task of each V4.1 glue kind at the config's shapes on CPU tensors, chained the way a layer chains
+    them: index logits -> top-k, split -> merge -> inverse RoPE, and the router. The full plan cannot carry them yet
+    (`plan_gaps`), so this is how `--compile-only --glue` puts them through codegen and nvcc."""
+    t = cfg.get("text_config", cfg)
+    heads, hd, rope = t["num_attention_heads"], t["head_dim"], t["qk_rope_head_dim"]
+    experts, topk = t["n_routed_experts"], t["num_experts_per_tok"]
+    ih, idim, itopk = t["index_n_heads"], t["index_head_dim"], t["index_topk"]
+    pages, splits, length = 18, 10, pk.max_seq_length
+
+    def new(name: str, dims: tuple[int, ...], dtype: str = "bf16") -> Any:
+        return pk.new_tensor(dims=dims, dtype=getattr(pkm, _PK_DTYPES[dtype]), name=f"glue_{name}",
+                             io_category="cuda_tensor")
+
+    def attach(name: str, shape: tuple[int, ...], dtype: Any) -> Any:
+        return pk.attach_input(torch_tensor=torch.zeros(shape, dtype=dtype), name=f"glue_{name}")
+
+    grid = (1, 1, 1)
+    pk.v41_router_topk_layer(input=new("router_logits", (1, experts)), bias=attach("bias", (experts,), torch.float32),
+                             output=(new("topk_weight", (1, topk), "fp32"), new("routing", (experts, 1), "int32"),
+                                     new("mask", (experts + 1,), "int32")),
+                             grid_dim=grid, block_dim=BLOCK, routed_scaling_factor=t["routed_scaling_factor"])
+    logits = new("index_logits", (1, pages * PAGE_SIZE))
+    pk.v41_index_logits_layer(input=attach("index_q", (1, ih, idim), torch.uint8),
+                              weights=attach("index_w", (1, ih), torch.float32),
+                              k=attach("index_k", (pages, PAGE_SIZE, idim), torch.uint8),
+                              k_scale=attach("index_k_scale", (pages, PAGE_SIZE), torch.float32), output=logits,
+                              grid_dim=(pages, 1, 1), block_dim=BLOCK)
+    pk.v41_index_topk_layer(input=logits, output=new("index_topk", (1, itopk), "int32"), grid_dim=grid,
+                            block_dim=BLOCK, num_valid=pages * PAGE_SIZE)
+    partial, lse = new("partial", (1, splits, heads, hd), "fp32"), new("lse", (1, splits, heads), "fp32")
+    pk.v41_sparse_mla_split_layer(input=new("q", (1, heads, hd)), rows=new("rows", (1, splits * 64, hd)),
+                                  output=(partial, lse), grid_dim=(splits, 1, 1), block_dim=BLOCK,
+                                  softmax_scale=hd ** -0.5)
+    attn = new("attn_out", (1, heads * hd))
+    pk.v41_sparse_mla_merge_layer(input=(partial, lse), sink=attach("sink", (heads,), torch.float32), output=attn,
+                                  grid_dim=(heads // 8, 1, 1), block_dim=BLOCK)
+    pk.v41_inverse_rope_layer(input=attn, cos=attach("cos", (length, rope // 2), torch.float32),
+                              sin=attach("sin", (length, rope // 2), torch.float32),
+                              output=new("attn_out_rope", (1, heads * hd)), grid_dim=(heads // 8, 1, 1),
+                              block_dim=BLOCK, head_dim=hd, rotary_dim=rope, interleaved=V41_ROPE_INTERLEAVED)
+    return sorted(set(GLUE_KERNELS.values()) - {"moe_mul_sum_add_sm100"})
+
+
+def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
+                 glue: bool = False) -> int:
     """No GPU. Wire the head-only subplan exactly as `smoke` does, on CPU tensors, and run PersistentKernel.compile
     up to and including nvcc: codegen of test_rank0.cu, the task graph json, the sm_90a build. Never launches.
+    `glue` adds one task of each V4.1 glue kind (`_glue_probe`) to the same kernel.
 
     Stubbed inside this function only, restored on return: torch.cuda.get_device_properties, the one device read
     in the runtime (persistent_kernel.py:536, and _native/utils.py get_configurations_from_gpu for the SM count),
@@ -736,6 +782,8 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
               f"{len(tensors)} tensors, workers/schedulers {configuration}, argmax tasks {tasks}")
         pk, _ = _register(head, steps, fuse_weights(head, pmap, tensors), length=len(prompt) + tokens,
                           device="cpu", configuration=configuration)
+        if glue:
+            print(f"COMPILE-ONLY glue tasks: {', '.join(_glue_probe(pk, pkm, torch, cfg))}")
         try:
             pk.compile(output_dir=str(output_dir))
         except _Compiled:
@@ -754,6 +802,12 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     print(f"COMPILE-ONLY {graph}: {graph.stat().st_size} bytes")
     for so in sos:
         print(f"COMPILE-ONLY {so}: {so.stat().st_size} bytes")
+    if glue:
+        code = cu.read_text()
+        for stem in ("router_topk", "index_logits", "index_topk", "sparse_mla_split", "sparse_mla_merge",
+                     "inverse_rope"):
+            print(f"COMPILE-ONLY {cu.name}: kernel::v41_{stem}_hopper_impl at line "
+                  f"{code[:code.index(f'kernel::v41_{stem}_hopper_impl')].count(chr(10)) + 1}")
     print("COMPILE-ONLY PASS" if sos else "COMPILE-ONLY FAIL: no .so")
     return 0 if sos else 1
 
@@ -766,6 +820,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--coverage", type=Path, metavar="CONFIG", help="CPU: wired/total ops of a config.json plan")
     p.add_argument("--compile-only", type=Path, metavar="DIR",
                    help="no GPU: wire the head-only smoke subplan and stop after nvcc; never launches")
+    p.add_argument("--glue", action="store_true", help="with --compile-only: add one task of each V4.1 glue kind")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
@@ -778,11 +833,20 @@ def main(argv: list[str] | None = None) -> int:
         for op in plan.ops:
             if REGISTRARS.get(kernel_of(op) or "") is None:
                 counts[op.name] = counts.get(op.name, 0) + 1
-        print(json.dumps({"ops": len(plan.ops), "wired": wired, "unwired": counts}))
+        gaps: dict[str, int] = {}
+        for op, _why in plan_gaps(plan):
+            gaps[op.name] = gaps.get(op.name, 0) + 1
+        try:
+            resolve(plan)
+            refused = None
+        except WiringError as exc:  # the dataflow or a plan gap: the first one, as bind_runtime would raise it
+            refused = str(exc)
+        print(json.dumps({"ops": len(plan.ops), "wired": wired, "unwired": counts, "plan_gaps": gaps,
+                          "refused": refused}))
         return 0
     if a.compile_only:
         return compile_only(a.compile_only, a.tokens, [int(t) for t in a.prompt.split(",")], target_cc=a.target_cc,
-                            num_sms=a.num_sms)
+                            num_sms=a.num_sms, glue=a.glue)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only or --coverage")
