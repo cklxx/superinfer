@@ -161,17 +161,17 @@ def _create_backend(config: MPKEngineConfig) -> _DeviceBackend | _PerRequestBack
 
 
 def _preflight(config: MPKEngineConfig) -> None:
-    """V4.1: fail before the tokenizer and server load: checkpoint shards, then the builder.
+    """V4.1: fail before the tokenizer and server load: checkpoint shards, the builder, then the mapping.
 
     Raises _MPKUnavailable with one line naming the missing piece.
     """
     if config.model_family != "deepseek_v4_1":
         return  # other families fail in start(), as before V4.1 scope
-    from superinfer.engine._mpk_v41 import require_builder
+    from superinfer.engine._mpk_v41 import map_checkpoint, require_builder
     from superinfer.engine._safetensors import shard_paths
 
     shard_paths(config.model_path)
-    require_builder()
+    map_checkpoint(config, require_builder())
 
 
 @dataclass(eq=False, slots=True)
