@@ -1,0 +1,150 @@
+"""DeepSeek-V4.1 device backend for MPK: the V41BUILD graph, bound to a runtime, fed by one loader.
+
+The builder lives at `third_party/mirage_mpk/builders/deepseek_v4_1.py` (worker V41BUILD).
+Serving needs two names from it: `build_v41_graph` (the GraphPlan) and `bind_runtime`
+(the device runner for that plan, CR-V41SERVE-1). Either one missing is a one-line
+MPKUnavailable; nothing falls back. The runner interface this module calls:
+
+    runner = bind_runtime(plan, device=int, max_batch_size=int, max_model_len=int)
+    runner.load_weight(name, dtype, shape, data: memoryview) -> None   # the one copy, to the device
+    runner.prefill(slot, input_ids) -> logits row                        # [vocab]
+    runner.decode(slots, token_ids, positions) -> logits rows            # aligned with slots
+    runner.free(slot) -> None
+    runner.close() -> None
+
+Runner calls are synchronous; they run one at a time in a worker thread so the event
+loop never blocks and a cancelled batch still finishes before its slot is freed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import json
+import logging
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
+from typing import Any, TypeVar
+
+from superinfer.engine._safetensors import LoadReport, load_checkpoint, shard_paths
+from superinfer.engine.mpk import MPKEngineConfig, MPKUnavailable, RequestState, _Unsupported
+from superinfer.engine.types import EngineRequest
+
+_log = logging.getLogger(__name__)
+
+BUILDER_MODULE = "third_party.mirage_mpk.builders.deepseek_v4_1"
+_REPO = Path(__file__).resolve().parents[2]
+_BUILDER_FILE = "third_party/mirage_mpk/builders/deepseek_v4_1.py"
+
+_T = TypeVar("_T")
+
+
+def require_builder() -> ModuleType:
+    """The V41BUILD builder module, or MPKUnavailable in one line."""
+    if str(_REPO) not in sys.path:
+        sys.path.append(str(_REPO))
+    try:
+        builder = importlib.import_module(BUILDER_MODULE)
+    except ModuleNotFoundError as exc:
+        if exc.name is None or not BUILDER_MODULE.startswith(exc.name):
+            raise
+        raise MPKUnavailable(
+            f"MPK V4.1: V41BUILD builder absent ({_BUILDER_FILE} not importable); no verified "
+            "Mirage MPK model adapter for deepseek_v4_1, refusing to fall back"
+        ) from None
+    for name in ("build_v41_graph", "bind_runtime"):
+        if not callable(getattr(builder, name, None)):
+            raise MPKUnavailable(
+                f"MPK V4.1: V41BUILD builder has no {name}() ({_BUILDER_FILE}); "
+                "no runtime executes its GraphPlan yet (CR-V41SERVE-1)"
+            )
+    return builder
+
+
+class V41Backend:
+    """Batch device backend: one prefill per new row, one decode call for the rest."""
+
+    def __init__(self, config: MPKEngineConfig) -> None:
+        self._config = config
+        self._runner: Any = None
+        self._slots: dict[str, int] = {}
+        self._free = list(range(config.max_batch_size))
+        self._lock = asyncio.Lock()
+        self._last: asyncio.Future | None = None
+        self.load_report: LoadReport | None = None
+
+    async def _device(self, call: Callable[[], _T]) -> _T:
+        # Serialize runner calls; a caller cancelled mid-call does not stop the thread,
+        # so the next call waits for it.
+        async with self._lock:
+            if self._last is not None:
+                await asyncio.wait([self._last])
+            self._last = asyncio.ensure_future(asyncio.to_thread(call))
+        return await asyncio.shield(self._last)
+
+    async def start(self) -> None:
+        root = Path(self._config.model_path)
+        shard_paths(root)
+        builder = require_builder()
+        hf_config = json.loads((root / "config.json").read_text())
+
+        def build() -> LoadReport:
+            plan = builder.build_v41_graph(
+                hf_config, batch=self._config.max_batch_size, seq_len=self._config.max_model_len,
+                max_new=self._config.max_model_len, device="cuda",
+            )
+            self._runner = builder.bind_runtime(
+                plan, device=self._config.device, max_batch_size=self._config.max_batch_size,
+                max_model_len=self._config.max_model_len,
+            )
+            return load_checkpoint(root, self._runner.load_weight)
+
+        self.load_report = await self._device(build)
+        _log.info(self.load_report.line())
+
+    async def shutdown(self) -> None:
+        runner, self._runner = self._runner, None
+        if runner is not None:
+            await self._device(runner.close)
+
+    async def submit(self, request: EngineRequest) -> None:
+        if not request.input_ids:
+            raise _Unsupported("MPK V4.1 prefill needs a nonempty prompt")
+        if not self._free:
+            raise RuntimeError("MPK V4.1 has no free batch slot; admission exceeded max_batch_size")
+        self._slots[request.request_id] = self._free.pop(0)
+
+    async def execute_step(self, batch: list[RequestState]) -> list[Any]:
+        runner = self._runner
+        slots = [self._slots[state.request_id] for state in batch]
+
+        def run() -> list[Any]:
+            rows: list[Any] = [None] * len(batch)
+            decode = []
+            for index, state in enumerate(batch):
+                if state.token_ids:
+                    decode.append(index)
+                else:
+                    rows[index] = runner.prefill(slots[index], state.request.input_ids)
+            if decode:
+                logits = runner.decode(
+                    [slots[i] for i in decode],
+                    [batch[i].token_ids[-1] for i in decode],
+                    [batch[i].prompt_tokens + len(batch[i].token_ids) - 1 for i in decode],
+                )
+                for index, row in zip(decode, logits, strict=True):
+                    rows[index] = row
+            return rows
+
+        return await self._device(run)
+
+    async def release(self, request_id: str) -> None:
+        slot = self._slots.pop(request_id, None)
+        if slot is None:
+            return
+        runner = self._runner
+        if runner is not None:
+            await self._device(lambda: runner.free(slot))
+        self._free.append(slot)
