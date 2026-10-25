@@ -106,6 +106,27 @@
     `deepseek_v4_1` to `_mpk_v41.V41Backend`, and every other family to main's `_mirage._MirageBackend`; it is a
     per-request `step()` backend and runs unchanged through `_StepAdapter`.
 
+* **KX-index_topk (`index_topk` on SGLang's DeepSeek-V4 top-k; docs/brief-kx-index_topk.md):** no `deepinfer/` edit
+  made; the shipped path changes behind `superinfer.kernels.fused.topk.topk_remap`, the symbol deepinfer already imports.
+  - CR-KXTOPK-1, `deepinfer/kernels.toml:239`: rename the option `triton_topk_remap` to `sglang_topk_v2_remap`, and the
+    matching string in `deepinfer/model_executor/models/v4_modules/index_attn.py:629`; the kernel is no longer Triton.
+    Point the import at `index_attn.py:631` to the same symbol (unchanged path) or to
+    `superinfer.kernels.upstream.sglang_dsv4_topk` directly.
+  - CR-KXTOPK-2, capability, `deepinfer/platform.py:241` and `deepinfer/kernels.toml:19,241`: the role now needs
+    tvm-ffi (shipped with flashinfer) and nvcc at first call (JIT, cached under ~/.cache/tvm-ffi), not Triton. Split
+    `index_topk`'s `requires` from `triton_fused_small` into a new `sglang_topk` capability checked as
+    `("cuda_runtime", "superinfer.kernels.upstream.sglang_dsv4_topk", ("topk_transform_paged_v2",))`, so a box with
+    Triton but no tvm-ffi falls back to `topk+convert_kv_index` instead of failing at the first decode step.
+  - CR-KXTOPK-3, contract, `deepinfer/kernels.toml:233-245` comment: the fused output is the selected set, unordered
+    (the unfused chain's `deep_select.topk(sorted_index=True)` returns it ascending); -1 still fills slots
+    `[min(k, end), k)`. Sparse attention reads the slots as a set; the summation order inside it changes, so outputs
+    match the unfused chain to rounding, not bitwise. Preconditions the Triton path did not have: `block_size`
+    (`kv_cache.shape[1]`, `index_attn.py:600`) a power of two, `p_sum` row stride a multiple of 4 floats,
+    `0 <= topk_lens <= p_sum.shape[1]` (Triton clamped `end` to the width).
+  - CR-KXTOPK-4, warm-up: the first call compiles (about 10 s on SM89). It must happen before CUDA-graph capture;
+    deepinfer's eager warm-up step does this if it runs the decode index path once.
+  - CR-KXTOPK-5, packaging, `setup.py:88`: add `"superinfer.kernels.upstream.sglang_dsv4_topk": ["csrc/**/*.cuh",
+    "include/**/*.h", "include/**/*.cuh", "NOTICE", "LICENSE"]` so a non-editable install ships the headers.
 
 
 ## Retired branch: v41-mpk (2026-10-25)
