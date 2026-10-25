@@ -103,6 +103,7 @@ lab_run() {  # <config> <port> <out>: the lab run; prints its run directory on t
 has_module() { "$PY" -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('$1') is None)" 2>/dev/null; }
 
 DEP_ABSENT=10  # a step's return code when code it needs is not on this branch: FAIL, row pending, session goes on
+NOT_RUN=11     # a step that the dry run records as pending device without executing it
 ABSENT=""
 step() {  # step <name> <function>: run it, print the STEP line; stop the session on failure
   local name=$1 fn=$2 t0 rc
@@ -112,6 +113,8 @@ step() {  # step <name> <function>: run it, print the STEP line; stop the sessio
   stop_server
   if [ $rc = 0 ]; then
     echo "STEP $name exit=0 $(( $(date +%s) - t0 ))s PASS"
+  elif [ $rc = $NOT_RUN ]; then
+    echo "STEP $name exit=0 $(( $(date +%s) - t0 ))s PASS (not executed: row pending device)"
   elif [ $rc = $DEP_ABSENT ]; then
     echo "STEP $name exit=$rc $(( $(date +%s) - t0 ))s FAIL (dependency absent: $ABSENT); row pending device, continuing"
   else
@@ -149,7 +152,7 @@ deepinfer_row() {
     echo "  $PY -m superinfer.kernels.probe --platform sm90 --json > $DI_DIR/kernels-probe.jsonl"
     echo "  $PY -m superinfer.server ${server[*]} > $DI_DIR/server.log"
     echo "  $PY lab/run.py lab/configs/s3_serve.yaml --backend serve --url http://127.0.0.1:$DEEPINFER_PORT --out $DI_DIR/lab"
-    return 0
+    return $NOT_RUN
   fi
   mkdir -p "$DI_DIR"
   "$PY" -m superinfer.kernels.probe --platform sm90 --json > "$DI_DIR/kernels-probe.jsonl" || { echo "kernel probe failed"; return 1; }
@@ -205,7 +208,7 @@ mpk_row() {
 }
 
 ref_row() {
-  if [ -z "$REF_URL" ]; then echo "no --ref-url: ref row pending device"; return 0; fi
+  if [ -z "$REF_URL" ]; then echo "no --ref-url: ref row pending device"; return $NOT_RUN; fi
   # Both clients in this repo (lab ServeBackend, superinfer.bench serve) read /server_info and lab requires its
   # engine to equal the config's; a vLLM/SGLang server has neither. Recorded, not faked.
   echo "ref row pending device; $REF_DIR not written"
