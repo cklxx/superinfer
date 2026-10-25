@@ -54,7 +54,7 @@ additional surface. A zero means the package exports no owned source declaration
 | `deepinfer.model_executor.models.v4_modules` | 4 | 4 | 0 | 0 | 0 |
 | `deepinfer.model_executor.parallel_utils` | 13 | 13 | 0 | 0 | 0 |
 | `deepinfer.worker` | 20 | 20 | 0 | 0 | 0 |
-| `lab` | 94 | 23 | 0 | 70 | 1 |
+| `lab` | 115 | 23 | 0 | 91 | 1 |
 | `superinfer` | 0 | 0 | 0 | 0 | 0 |
 | `superinfer.balance` | 14 | 6 | 0 | 8 | 0 |
 | `superinfer.bench` | 70 | 4 | 0 | 66 | 0 |
@@ -70,9 +70,9 @@ additional surface. A zero means the package exports no owned source declaration
 | `superinfer.observability` | 22 | 0 | 0 | 22 | 0 |
 | `superinfer.router` | 20 | 0 | 0 | 20 | 0 |
 | `superinfer.server` | 97 | 67 | 0 | 29 | 1 |
-| **TOTAL** | **815** | **430** | **3** | **378** | **4** |
+| **TOTAL** | **836** | **430** | **3** | **399** | **4** |
 
-**Totals: 815 source contracts; keep 430, merge 3, hide 378, delete 4.**
+**Totals: 836 source contracts; keep 430, merge 3, hide 399, delete 4.**
 
 ## Verdict per symbol
 
@@ -420,6 +420,27 @@ implementation members are not exempted by a broad class/package allowlist.
 | `lab.run.run_dir_for` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
 | `lab.run.run_experiment` | keep | Experiment contract or value shared across owners; retain its current semantics. |
 | `lab.run.summary_table` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.ablation.R` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.ablation.evaluate` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.ablation.recipe_ids` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.CONFIGS` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.DOCUMENT` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.END` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.HEADER` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.REPORT` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.SEPARATOR` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.START` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.block` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.check` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.generated_table` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.main` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.priced_row` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.total_line` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.check_experiments.write_table` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.config.ARM_AXES` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.config.ARM_VALUES` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.config.Experiment.arms` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
+| `lab.config.FUSION_OPERATIONS` | hide | Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points. |
 
 ### `superinfer.balance`
 

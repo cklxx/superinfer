@@ -33,7 +33,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from lab.config import DRAFT_AXIS, STEP_TIMINGS, ConfigError, Experiment, ResolvedKernel
+from lab.config import ARM_AXES, DRAFT_AXIS, STEP_TIMINGS, ConfigError, Experiment, ResolvedKernel
 
 NULL_SERVING = {"ttft_ms": None, "itl_p50_ms": None, "itl_p95_ms": None, "accepted_tok_s": None}
 # Fake speculation: acceptance falls with the draft length; each draft position costs a share of a step.
@@ -53,7 +53,7 @@ def _gemm_shapes(experiment: Experiment) -> dict[str, Any]:
     from superinfer.bench import shapes as S
 
     cfg = _model_config(experiment)
-    known = {s.name: s for s in (S.gemm_shapes(cfg) if experiment.step == "m1" else S.low_m_shapes(cfg))}
+    known = {s.name: s for s in (S.gemm_shapes(cfg) if experiment.step in ("m1", "precision") else S.low_m_shapes(cfg))}
     if missing := [name for name in experiment.sweep["shapes"] if name not in known]:
         raise ConfigError(f"{experiment.name}.sweep.shapes: {missing!r} not derived from the checkpoint; known {sorted(known)!r}")
     return known
@@ -114,7 +114,7 @@ class FakeBackend:
 
     def open(self, experiment: Experiment) -> dict[str, Any]:
         self._elapsed_s += experiment.cost.setup_minutes * 60
-        if experiment.step in ("m1", "m7"):
+        if experiment.step in ("m1", "m7", "precision"):
             self._shapes = _gemm_shapes(experiment)
         elif experiment.kind == "kernel":
             _model_config(experiment)
@@ -169,6 +169,8 @@ class FakeBackend:
         factor = self._kernel_factor(experiment, kernels)
         if experiment.kind == "serve":
             return [self._serve(experiment, index, seed, point, repetition, names, factor)]
+        if experiment.arms:
+            return [self._ablation(experiment, index, seed, point)]
         candidates = _M7_CANDIDATES if experiment.step == "m7" else (_STEP_CANDIDATE[experiment.step],)
         iterations = experiment.warmups + experiment.repetitions
         self._elapsed_s += experiment.cost.seconds_per_point + STEP_TIMINGS[experiment.step] * iterations * experiment.cost.seconds_per_iteration
@@ -189,6 +191,35 @@ class FakeBackend:
                         "latency_p95_ms": math.nan if nan else p95, "peak_hbm_bytes": hbm, "metrics": metrics,
                         "finite": not nan, "has_nan": nan, "detail": {"samples": len(samples)}})
         return out
+
+    def _ablation(self, experiment: Experiment, index: int, seed: int, point: dict[str, Any]) -> dict[str, Any]:
+        """Synthetic protocol plumbing only: no quantization, fused kernels, or source tensors execute."""
+        from lab.ablation import recipe_ids
+
+        recipes = recipe_ids(experiment, seed, point)
+        rng = _unit(recipes["inputs_recipe_sha256"])
+        arm = point["arm"]
+        if experiment.step == "precision":
+            shape = self._shapes[point["shape"]]
+            base = 0.006 + shape.n.value * shape.k.value / HBM_TBPS * 1e3
+            speed = {"fp8": 1.0, "w4a16": 0.86, "w4a8": 0.78}[arm]
+            error = {"fp8": 0.04, "w4a16": 0.09, "w4a8": 0.11}[arm]
+            metric = "source_rms_rel_err"
+        else:
+            base = 0.006 + point["batch"] * point["hidden"] * 8 / HBM_TBPS * 1e3
+            speed, error, metric = (1.0 if arm == "off" else 0.7), 0.003, "rms_rel_err"
+        samples = [base * speed * (1 + 0.03 * abs(rng.gauss(0, 1))) for _ in range(experiment.repetitions)]
+        p50, p95 = _percentiles(samples)
+        metrics = {metric: error * (1 + 0.05 * rng.random()) * self.scale_metric.get(metric, 1.0)}
+        nan = index in self.nan_at
+        self._elapsed_s += (experiment.cost.seconds_per_point + STEP_TIMINGS[experiment.step]
+                            * (experiment.warmups + experiment.repetitions) * experiment.cost.seconds_per_iteration)
+        return {**NULL_SERVING, **recipes, "candidate": arm, "arm": arm,
+                "latency_p50_ms": math.nan if nan else p50, "latency_p95_ms": math.nan if nan else p95,
+                "metrics": {metric: math.nan} if nan else metrics,
+                "peak_hbm_bytes": self.hbm_bytes_at.get(index, 2**30), "finite": not nan, "has_nan": nan,
+                "detail": {"samples": len(samples), "protocol": experiment.step,
+                           "scope": "synthetic preregistration; recipe IDs, no tensors generated"}}
 
     def _serve(self, experiment: Experiment, index: int, seed: int, point: dict[str, Any], repetition: int | None,
                names: dict[str, str], factor: float) -> dict[str, Any]:
@@ -248,11 +279,13 @@ class KernelBackend:
         self.name = self.device
 
     def capabilities(self, experiment: Experiment) -> frozenset[str] | None:
+        self._require_native_protocol(experiment)
         from deepinfer.platform import detect_capabilities, platform_facts
 
         return detect_capabilities(platform_facts(experiment.platform)) if self.device == "cuda" else None
 
     def open(self, experiment: Experiment) -> dict[str, Any]:
+        self._require_native_protocol(experiment)
         if experiment.kind != "kernel":
             raise Refused(f"{experiment.name} is a serve experiment; use --backend serve --url URL")
         if experiment.kernel_overrides:
@@ -276,6 +309,12 @@ class KernelBackend:
             self._attention = K._sm90_attention_backend(self._ctx_type(torch=torch, device=self.device, arch=self._arch, seed=0, iters=1))
         return {"arch": self._arch, "device": self.device, "torch": torch.__version__,
                 "gpu": torch.cuda.get_device_name() if self.device == "cuda" else None}
+
+    @staticmethod
+    def _require_native_protocol(experiment: Experiment) -> None:
+        if experiment.step in ARM_AXES:
+            raise Refused(f"{experiment.name}: {experiment.step} is a pre-registered protocol without a native "
+                          "measurement backend; use --dry-run for synthetic validation")
 
     def clock(self) -> float:
         return time.monotonic()

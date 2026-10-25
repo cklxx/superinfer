@@ -1,0 +1,63 @@
+# Pre-registration only: --dry-run executes synthetic plumbing. Native backends refuse before CUDA.
+# Planned small-op sequence: residual add + RMSNorm (including returned residual), or SiLU + multiply.
+# Off uses separate torch primitives; on uses the corresponding single fused implementation in
+# bench/small/rmsnorm.py or bench/small/situ_and_mul.py. This does not change engine dispatch.
+# Inputs are seeded BF16 tensors; compare all outputs against the same FP32 reference, epsilon=1e-6.
+# Norm weights use 1+0.1*N(0,1); inputs/residual/SiLU gate use N(0,1), shared between off and on.
+name: m_fusion
+experiment: M-FUSION
+hypothesis: >-
+  Fusing residual-add/RMSNorm and SiLU/multiply at DeepSeek V4.1 decode widths reduces latency by
+  at least 5% while keeping RMS relative error <= 0.02. This is a pre-registered small-op protocol;
+  native integration of the bench/small implementations remains unavailable and is refused.
+decision: >-
+  Screen fusion on only if both arms pass max rms_rel_err <= 0.02 and on improves paired
+  geometric-mean latency by >= 5%, with >= 80% of seed/operation/width/batch pairs improving.
+  Synthetic success checks the harness only; eventual native success screens adapters and does
+  not establish end-to-end serving benefit or change the production fusion policy.
+source: docs/brief-cx-expts.md; bench/small/rmsnorm.py; bench/small/situ_and_mul.py; planned native adapter
+kind: kernel
+step: fusion
+model:
+  family: deepseek_v4_1
+  config: tests/server/models/checkpoints/deepseek_v4_1/config.json
+platform: sm90
+gpus: 1
+precision:
+  expert_dtype: fp8  # profile metadata; all small-op protocol operands are BF16
+call_facts:
+  moe: {within_nvl: true}
+  decode_index: {page_size: 64, candidates: false}
+  index_topk: {candidates: false}
+roles_under_test: []
+sweep:
+  fusion: ["off", "on"]  # quote YAML boolean-like strings; baseline first
+  operations: [add_rmsnorm, silu_mul]
+  hidden_sizes: [5120]
+  batch_sizes: [1, 8, 32]
+repetitions: 30
+warmups: 100
+seeds: [0, 1, 2]
+abort:
+  on_nan: true
+  max_peak_hbm_gb: 119.8
+cost:
+  setup_minutes: 2  # planned imports, context, small-op JIT
+  seconds_per_point: 0.05  # generation/checking charged to EACH off/on arm
+  seconds_per_iteration: 0.0005  # synchronized reference or candidate call; two loops per arm
+  budget_gpu_minutes: 5
+  budget_source: "CX-EXPTS allocation: one H200, 5 GPU-min; assumptions, not measured latency"
+decision_rules:
+  - name: fusion_accuracy
+    question: Are all outputs numerically equivalent to the FP32 reference?
+    metric: rms_rel_err
+    aggregate: max
+    better: lower
+    threshold: 0.02
+  - name: fusion_latency
+    question: Does fusion consistently reduce paired small-op latency?
+    metric: latency_p50_ms
+    aggregate: median
+    better: lower
+    min_effect: 0.05
+    consistency: 0.8

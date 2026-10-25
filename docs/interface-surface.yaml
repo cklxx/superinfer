@@ -3209,8 +3209,8 @@ debt:
   invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
   reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
 - symbol: lab.config.POINT_KEY
-  signature: '<inferred> = {''shapes'': ''shape'', ''batch_sizes'': ''batch'', ''context_lengths'': ''context'', ''input_lengths'': ''input_len'',
-    ''output_lengths'': ''output_len'', DRAFT_AXIS: ''draft''}'
+  signature: '<inferred> = {''shapes'': ''shape'', ''batch_sizes'': ''batch'', ''context_lengths'': ''context'', ''input_lengths'': ''input_len'', ''output_lengths'':
+    ''output_len'', DRAFT_AXIS: ''draft'', ''precisions'': ''arm'', ''fusion'': ''arm'', ''operations'': ''operation'', ''hidden_sizes'': ''hidden''}'
   verdict: hide
   semantics: POINT_KEY data/alias in lab.config.
   invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
@@ -3228,14 +3228,15 @@ debt:
   invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
   reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
 - symbol: lab.config.STEP_AXES
-  signature: 'dict[str | None, tuple[str, ...]] = {''m1'': (''shapes'', ''batch_sizes''), ''m7'': (''shapes'', ''batch_sizes''), ''m2'': (''context_lengths'',
-    ''batch_sizes''), ''m3'': (''context_lengths'', ''batch_sizes''), None: (''batch_sizes'', ''input_lengths'', ''output_lengths'')}'
+  signature: 'dict[str | None, tuple[str, ...]] = {''m1'': (''shapes'', ''batch_sizes''), ''m7'': (''shapes'', ''batch_sizes''), ''m2'': (''context_lengths'', ''batch_sizes''),
+    ''m3'': (''context_lengths'', ''batch_sizes''), ''precision'': (''precisions'', ''shapes'', ''batch_sizes''), ''fusion'': (''fusion'', ''operations'', ''hidden_sizes'',
+    ''batch_sizes''), None: (''batch_sizes'', ''input_lengths'', ''output_lengths'')}'
   verdict: hide
   semantics: STEP_AXES data/alias in lab.config.
   invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
   reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
 - symbol: lab.config.STEP_TIMINGS
-  signature: '<inferred> = {''m1'': 2, ''m2'': 2, ''m3'': 2, ''m7'': 3}'
+  signature: '<inferred> = {''m1'': 2, ''m2'': 2, ''m3'': 2, ''m7'': 3, ''precision'': 2, ''fusion'': 2}'
   verdict: hide
   semantics: STEP_TIMINGS data/alias in lab.config.
   invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
@@ -5365,6 +5366,133 @@ debt:
   semantics: topk_remap data/alias in superinfer.kernels.fused.
   invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
   reason: Kernel implementation/reference detail of the in-tree Triton fusions (OPTFUSE); the engine reaches them through the kernel table.
+- symbol: lab.ablation.R
+  signature: reexport lab.rules
+  verdict: hide
+  semantics: R data/alias in lab.ablation.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.ablation.evaluate
+  signature: 'def (experiment: Experiment, records: Sequence[dict[str, Any]]) -> dict[str, Any]'
+  verdict: hide
+  semantics: evaluate in lab.ablation.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.ablation.recipe_ids
+  signature: 'def (experiment: Experiment, seed: int, point: Mapping[str, Any]) -> dict[str, str]'
+  verdict: hide
+  semantics: recipe_ids in lab.ablation.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.CONFIGS
+  signature: '<inferred> = {''m1_gemm'': ''M1'', ''m2_attention'': ''M2'', ''m3_indexer'': ''M3'', ''m7_low_m'': ''M7'', ''s3_serve'': ''S3'', ''m_precision'': ''M-PRECISION'',
+    ''m-spec'': ''M-SPEC'', ''m_fusion'': ''M-FUSION''}'
+  verdict: hide
+  semantics: CONFIGS data/alias in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.DOCUMENT
+  signature: <inferred> = REPO / 'docs/experiments.md'
+  verdict: hide
+  semantics: DOCUMENT data/alias in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.END
+  signature: <inferred> = '<!-- cx-expts:generated:end -->'
+  verdict: hide
+  semantics: END data/alias in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.HEADER
+  signature: <inferred> = '| Experiment | Hypothesis | Model family | Config | Decision rule | Artifact | GPU-minutes |'
+  verdict: hide
+  semantics: HEADER data/alias in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.REPORT
+  signature: <inferred> = REPO / 'docs/reports/cx-expts.md'
+  verdict: hide
+  semantics: REPORT data/alias in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.SEPARATOR
+  signature: <inferred> = '|---|---|---|---|---|---|---:|'
+  verdict: hide
+  semantics: SEPARATOR data/alias in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.START
+  signature: <inferred> = '<!-- cx-expts:generated:start -->'
+  verdict: hide
+  semantics: START data/alias in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.block
+  signature: 'def (text: str) -> str'
+  verdict: hide
+  semantics: block in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.check
+  signature: 'def (document: Path, report: Path, *, dry_run: bool=False, allow_dirty: bool=False) -> list[str]'
+  verdict: hide
+  semantics: check in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.generated_table
+  signature: def () -> str
+  verdict: hide
+  semantics: generated_table in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.main
+  signature: 'def (argv: Sequence[str] | None=None, stdout: TextIO=sys.stdout) -> int'
+  verdict: hide
+  semantics: main in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.priced_row
+  signature: 'def (path: Path) -> tuple[list[str], Decimal]'
+  verdict: hide
+  semantics: priced_row in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.total_line
+  signature: 'def (total: Decimal) -> str'
+  verdict: hide
+  semantics: total_line in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.check_experiments.write_table
+  signature: 'def (path: Path, table: str) -> None'
+  verdict: hide
+  semantics: write_table in lab.check_experiments.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.config.ARM_AXES
+  signature: '<inferred> = {''precision'': ''precisions'', ''fusion'': ''fusion''}'
+  verdict: hide
+  semantics: ARM_AXES data/alias in lab.config.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.config.ARM_VALUES
+  signature: '<inferred> = {''precision'': (''fp8'', ''w4a16'', ''w4a8''), ''fusion'': (''off'', ''on'')}'
+  verdict: hide
+  semantics: ARM_VALUES data/alias in lab.config.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.config.Experiment.arms
+  signature: '@property def (self) -> tuple[str, ...]'
+  verdict: hide
+  semantics: Experiment.arms operation in lab.config.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
+- symbol: lab.config.FUSION_OPERATIONS
+  signature: <inferred> = ('add_rmsnorm', 'silu_mul')
+  verdict: hide
+  semantics: FUSION_OPERATIONS data/alias in lab.config.
+  invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
+  reason: Experiment backend, formatting or measurement helper; keep it behind retained run/config entry points.
 counts:
   deepinfer:
     total: 48
@@ -5421,10 +5549,10 @@ counts:
     hide: 0
     delete: 0
   lab:
-    total: 94
+    total: 115
     keep: 23
     merge: 0
-    hide: 70
+    hide: 91
     delete: 1
   superinfer:
     total: 0
@@ -5517,10 +5645,10 @@ counts:
     hide: 29
     delete: 1
 totals:
-  total: 815
+  total: 836
   keep: 430
   merge: 3
-  hide: 378
+  hide: 399
   delete: 4
 source_loaders:
   superinfer/kernels/indexer/reference.py:
