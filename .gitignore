@@ -99,6 +99,6 @@ dmypy.json
 # kernel lab run artifacts (lab/run.py --out default)
 lab/runs/
 
-# Mirage MPK on an H200: deps symlink to the upstream clone, built native core, kernel build dir
+# Mirage MPK on an H200: deps symlink to the upstream clone, and the kernel build dir upstream compile() writes in the CWD
 third_party/mirage_mpk/deps
 permanent_output_dir/
