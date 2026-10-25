@@ -22,6 +22,30 @@ rows", which matches neither count. This map follows the toml and the checker re
   test function in it.
 - The rows are exactly the toml's distinct options: no row is missing and none is extra.
 
+The checker reads Python syntax without importing the tests or requiring torch. Parametrized tests
+count as one function definition; async functions and methods in nested `Test*` classes are included.
+Bucket markers must be exactly one `pytest.mark.kernel_role` call per function with three literal
+strings. Variables, keyword arguments and duplicate role markers are refused. Table cells may have
+surrounding whitespace, including inside backticks.
+
+Use `.venv/bin/python scripts/check_test_uniqueness.py --worker OPT-X -v` while a worker's new tests
+still have pending rows. Only that owner's pending rows with an existing test count as covered.
+`--final` refuses every pending row, even when combined with `--worker`. The CPU-only registry
+regressions run in `tests/server/kernels/test_registry.py` and are included in `scripts/gate.sh`.
+
+`scripts/kernel-numerics-report.sh` joins recorded results through their test function names, showing
+each row's owner and map status as well as its observed result. Map status records whether a test is
+implemented; a recorded skip still says nothing about that option's numerical correctness on a device.
+The report also lists options with no recorded result in that run and declared gaps with their reasons.
+On these worker checkouts, use the existing CUDA environment without creating a venv:
+
+```sh
+PYTHON=/home/ckl/projects/superinfer-wt/MERGE3/.venv-gpu/bin/python PYTHONPATH=$PWD scripts/kernel-numerics-report.sh
+```
+
+`PYTHON` overrides the interpreter; otherwise the script prefers a worktree `.venv-gpu` and falls back
+to `.venv`. The shared `.venv` has no torch, so that path records skips with reasons.
+
 ## Buckets
 
 | owner | file glob (under `tests/server/kernels/numerics/`) | scope |

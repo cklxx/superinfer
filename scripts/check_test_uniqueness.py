@@ -35,7 +35,13 @@ NUMERICS = KERNEL_TESTS / "numerics"
 
 
 def cells(line: str) -> list[str]:
-    return [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
+    result = []
+    for cell in line.strip().strip("|").split("|"):
+        cell = cell.strip()
+        if cell.startswith("`") and cell.endswith("`") and "`" not in cell[1:-1]:
+            cell = cell[1:-1].strip()
+        result.append(cell)
+    return result
 
 
 def tables(text: str) -> dict[str, list[list[str]]]:
@@ -43,6 +49,7 @@ def tables(text: str) -> dict[str, list[list[str]]]:
     found: dict[str, list[list[str]]] = {}
     heading, header_seen = "", False
     for line in text.splitlines():
+        line = line.strip()
         if line.startswith("#"):
             heading, header_seen = line.lstrip("#").strip(), False
         elif line.startswith("|"):
@@ -56,8 +63,8 @@ def tables(text: str) -> dict[str, list[list[str]]]:
     return found
 
 
-def toml_options() -> set[tuple[str, str, str]]:
-    data = tomllib.loads(TOML.read_text())
+def toml_options(path: Path = TOML) -> set[tuple[str, str, str]]:
+    data = tomllib.loads(path.read_text())
     return {(family, role, option["kernel"])
             for family, body in data["families"].items()
             for role, spec in body.get("roles", {}).items()
@@ -65,47 +72,72 @@ def toml_options() -> set[tuple[str, str, str]]:
 
 
 def kernel_role(decorators: list[ast.expr]) -> tuple[str, ...] | None:
-    for node in decorators:
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "kernel_role"):
-            return tuple(arg.value if isinstance(arg, ast.Constant) else ast.unparse(arg) for arg in node.args)
-    return None
+    """Read exactly one literal pytest marker, without evaluating test code.
+
+    None means missing; an empty tuple means malformed. In particular, a variable's
+    spelling is not its runtime value, even when it happens to match a map cell.
+    """
+    markers = [node for node in decorators
+               if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+               and node.func.attr == "kernel_role"]
+    if not markers:
+        return None
+    if len(markers) != 1:
+        return ()
+    node = markers[0]
+    if (ast.unparse(node.func) != "pytest.mark.kernel_role" or node.keywords or len(node.args) != 3
+            or not all(isinstance(arg, ast.Constant) and isinstance(arg.value, str) for arg in node.args)):
+        return ()
+    return tuple(arg.value for arg in node.args)
 
 
 def test_functions(path: Path) -> list[tuple[str, tuple[str, ...] | None]]:
-    """(name, kernel_role triple) of every test function: module level and in Test* classes."""
+    """Definitions, counted once regardless of parametrization, including nested Test* classes.
+
+    Never descend into function bodies: their local helpers are not collected tests.
+    """
     tree = ast.parse(path.read_text(), str(path))
     found = []
-    for node in tree.body:
-        bodies = [node] if not isinstance(node, ast.ClassDef) else (node.body if node.name.startswith("Test") else [])
-        for item in bodies:
+
+    def visit(body: list[ast.stmt]) -> None:
+        for item in body:
             if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
                 found.append((item.name, kernel_role(item.decorator_list)))
+            elif isinstance(item, ast.ClassDef) and item.name.startswith("Test"):
+                visit(item.body)
+
+    visit(tree.body)
     return found
 
 
-def check(final: bool, worker: str | None) -> tuple[list[str], list[str], dict[str, int]]:
+def check(final: bool = False, worker: str | None = None, *, root: Path = ROOT) -> tuple[list[str], list[str], dict[str, int]]:
+    root = Path(root)
+    map_path = root / "docs" / "kernel-test-map.md"
+    toml_path = root / "deepinfer" / "kernels.toml"
+    kernel_tests = root / "tests" / "server" / "kernels"
+    numerics = (kernel_tests / "numerics").relative_to(root).as_posix() + "/"
     errors: list[str] = []
     notes: list[str] = []
-    sections = tables(MAP.read_text())
+    sections = tables(map_path.read_text())
     globs = {row[0]: row[1] for row in sections.get("Buckets", []) if row[1] != "none"}
     rows = sections.get("Role rows", [])
     extras = sections.get("Other test functions in `numerics/`", [])
 
     # The rows are the toml's options, each once.
     keys = [(r[0], r[1], r[2]) for r in rows]
+    options = toml_options(toml_path)
     for key in sorted({k for k in keys if keys.count(k) > 1}):
         errors.append(f"map: option listed twice: {'/'.join(key)}")
-    for key in sorted(toml_options() - set(keys)):
+    for key in sorted(options - set(keys)):
         errors.append(f"(b) map: kernels.toml option has no row: {'/'.join(key)}")
-    for key in sorted(set(keys) - toml_options()):
+    for key in sorted(set(keys) - options):
         errors.append(f"map: row is not a kernels.toml option: {'/'.join(key)}")
 
     # Every test function under tests/server/kernels, by name.
     defined: dict[str, list[str]] = defaultdict(list)
     functions: dict[str, dict[str, tuple[str, ...] | None]] = {}
-    for path in sorted(KERNEL_TESTS.rglob("test_*.py")):
-        rel = path.relative_to(ROOT).as_posix()
+    for path in sorted(kernel_tests.rglob("test_*.py")):
+        rel = path.relative_to(root).as_posix()
         found = test_functions(path)
         functions[rel] = dict(found)
         for name, _ in found:
@@ -117,7 +149,7 @@ def check(final: bool, worker: str | None) -> tuple[list[str], list[str], dict[s
     def bucket_of(rel: str) -> str | None:
         name = Path(rel).name
         owners = [owner for owner, glob in globs.items() if owner != "legacy" and fnmatch.fnmatch(name, glob)]
-        return owners[0] if rel.startswith(NUMERICS.relative_to(ROOT).as_posix() + "/") and owners else None
+        return owners[0] if rel.startswith(numerics) and owners else None
 
     # (b) row status against the tree; rows name files of their own bucket.
     by_test: dict[tuple[str, str], list[tuple[str, str, str, str]]] = defaultdict(list)
@@ -135,6 +167,8 @@ def check(final: bool, worker: str | None) -> tuple[list[str], list[str], dict[s
             if not exists:
                 errors.append(f"(b) {key}: covered by {rel}::{name}, which does not exist")
         elif status == "pending":
+            if final:
+                errors.append(f"(b) {key}: pending under --final ({owner})")
             if exists and owner == worker:
                 counts["covered"] += 1
                 notes.append(f"{key}: {rel}::{name} exists ({owner}); the lead marks it covered at merge")
@@ -143,7 +177,8 @@ def check(final: bool, worker: str | None) -> tuple[list[str], list[str], dict[s
                 errors.append(f"(b) {key}: {rel}::{name} exists but the row is still pending; mark it covered")
             else:
                 counts["pending"] += 1
-                (errors if final else notes).append(f"(b) {key}: pending, no test yet ({owner})")
+                if not final:
+                    notes.append(f"(b) {key}: pending, no test yet ({owner})")
         elif status.startswith("gap:") and status[4:].strip():
             counts["gap"] += 1
             if exists:
@@ -158,26 +193,28 @@ def check(final: bool, worker: str | None) -> tuple[list[str], list[str], dict[s
     listed = {rel for rel, _ in by_test} | {row[0] for row in extras}
     extra_names = {(row[0], row[1]) for row in extras}
     for rel, found in sorted(functions.items()):
-        if not rel.startswith(NUMERICS.relative_to(ROOT).as_posix() + "/"):
+        if not rel.startswith(numerics):
             continue
         if rel not in listed:
-            errors.append(f"(d) {rel} is not listed in {MAP.relative_to(ROOT)}")
+            errors.append(f"(d) {rel} is not listed in {map_path.relative_to(root)}")
             continue
         bucket = bucket_of(rel)
         for name, triple in found.items():
             if (rel, name) not in by_test and (rel, name) not in extra_names:
-                errors.append(f"(d) {rel}::{name} is not listed in {MAP.relative_to(ROOT)}")
+                errors.append(f"(d) {rel}::{name} is not listed in {map_path.relative_to(root)}")
             if bucket is None:
                 continue
             if triple is None:
                 errors.append(f"(c) {rel}::{name} has no @pytest.mark.kernel_role(family, role, kernel)")
+            elif not triple:
+                errors.append(f"(c) {rel}::{name} must carry exactly one @pytest.mark.kernel_role with three literal strings")
             elif (*triple, bucket) not in by_test.get((rel, name), []):
                 errors.append(f"(c) {rel}::{name} claims {'/'.join(triple)}, which is not the {bucket} row "
                               f"naming this test")
     for (rel, name) in extra_names:
         if name not in functions.get(rel, {}):
             errors.append(f"(d) map lists {rel}::{name}, which does not exist")
-    counts["test_functions"] = sum(len(f) for r, f in functions.items() if r.startswith(NUMERICS.relative_to(ROOT).as_posix()))
+    counts["test_functions"] = sum(len(f) for r, f in functions.items() if r.startswith(numerics))
     return errors, notes, counts
 
 
