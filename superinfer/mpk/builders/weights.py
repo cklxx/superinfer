@@ -60,6 +60,10 @@ class DtypeMismatchError(CheckpointError):
     pass
 
 
+class FusionError(CheckpointError):
+    """Uploaded checkpoint tensors that do not fuse into a plan weight."""
+
+
 @dataclass(frozen=True, slots=True)
 class TensorInfo:
     shard: str
@@ -277,6 +281,45 @@ def map_parameters(index: CheckpointIndex, plan: Any) -> ParameterMap:
     return result
 
 
+# --- fusion: checkpoint tensors -> plan weights (every adapter) ---------------------------------------------------
+
+# Plan weights a task reads as fp32 (the router's correction bias, the attention sinks): never rounded to bf16.
+_FP32_WEIGHTS = {"gate.bias", "attn_sink"}
+
+
+def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict[tuple[int, str], Any]:
+    """(op index, weight key) -> one bf16 (fp32 for `_FP32_WEIGHTS`) torch tensor of the plan's shape, on the device
+    the uploaded checkpoint tensors live on. Many tensors feeding one weight concatenate along dim 0 in
+    `pmap.entries` order; each source is freed as soon as its weight is built. Imports torch."""
+    import torch
+
+    groups: dict[tuple[int, str], list[str]] = {}
+    for name, (index, key) in pmap.entries.items():
+        groups.setdefault((index, key), []).append(name)
+    out = {}
+    for (index, key), names in groups.items():
+        op = plan.ops[index]
+        label = f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
+        shape = tuple(op.weights[key])
+        if op.repeat > 1:
+            shape = (op.repeat * shape[0], *shape[1:])
+        missing = [n for n in names if n not in tensors]
+        if missing:
+            raise FusionError(f"MPK wiring: {label} weight {key} misses checkpoint tensor {missing[0]}")
+        parts = [tensors.pop(n) for n in names]
+        # row-major sources with equal trailing dims: flat concatenation is concatenation along dim 0
+        fused = parts[0] if len(parts) == 1 else torch.cat([p.reshape(-1) for p in parts])
+        numel = 1
+        for d in shape:
+            numel *= d
+        if fused.numel() != numel:
+            raise FusionError(f"MPK wiring: {label} weight {key} has {fused.numel()} elements, plan shape {shape}")
+        dtype = torch.float32 if key in _FP32_WEIGHTS else torch.bfloat16
+        out[(index, key)] = fused.to(dtype).reshape(shape).contiguous()
+        del parts, fused
+    return out
+
+
 # --- loading (inspection and tests) ------------------------------------------------------------------------------
 
 def load_shard(index: CheckpointIndex, shard: str, device: str = "cpu") -> dict[str, Any]:
@@ -320,8 +363,21 @@ def load_shard(index: CheckpointIndex, shard: str, device: str = "cpu") -> dict[
 SYNTHETIC_RANDOM_MAX_BYTES = 1 << 20
 
 
-def synthetic_config(layers: int, experts: int) -> dict[str, Any]:
-    """The V4.1 fixture config with `num_hidden_layers` and `n_routed_experts` reduced, per-layer lists cut."""
+# `tiny=True` widths: small enough that every tensor is written seeded random (about 40 MB in all; norms near 1,
+# matrices at 1/sqrt(fan_in)), so a real forward (the CPU adapter) yields ids that depend on the prompt and its
+# context; the release widths write embed and head as zeros. The vocab covers superinfer.bench.serve.DEFAULT_TOKEN_RANGE,
+# the ids the lab load sends.
+TINY_WIDTHS = {"vocab_size": 32768, "hidden_size": 256, "moe_intermediate_size": 128, "num_attention_heads": 8,
+               "head_dim": 64, "qk_rope_head_dim": 16, "q_lora_rank": 128, "o_lora_rank": 64, "o_groups": 2,
+               "sliding_window": 16, "index_n_heads": 4, "index_head_dim": 32, "index_topk": 16}
+
+
+def synthetic_config(layers: int, experts: int, *, tiny: bool = False) -> dict[str, Any]:
+    """The V4.1 fixture config with `num_hidden_layers` and `n_routed_experts` reduced, per-layer lists cut.
+
+    `tiny`: the widths in TINY_WIDTHS, every main layer dense (compress_ratio 0), native tokenizer compatibility.
+    The plan's compressed layers read an index query and index keys no plan op produces, so no runtime can execute
+    them yet."""
     cfg = json.loads(FIXTURE_CONFIG.read_text())
     t = cfg["text_config"]
     if not 1 <= layers <= t["num_hidden_layers"]:
@@ -333,6 +389,11 @@ def synthetic_config(layers: int, experts: int) -> dict[str, Any]:
     ratios = t["compress_ratios"]
     t["compress_ratios"] = ratios[:layers] + ratios[t["num_hidden_layers"]:]
     t["num_hidden_layers"], t["n_routed_experts"] = layers, experts
+    if tiny:
+        t |= TINY_WIDTHS
+        # the release fixups put the multimodal spans at the release vocab; native keeps the tiny vocab's tokenizer
+        cfg["tokenizer_compatibility"] = "native"
+        t["compress_ratios"] = [0] * layers + t["compress_ratios"][layers:]
     return cfg
 
 
@@ -369,13 +430,18 @@ def _synthetic_tensors(t: Mapping[str, Any]) -> list[tuple[str, dict[str, tuple[
     return [(f"model-{i + 1:05d}-of-{len(shards):05d}.safetensors", s) for i, s in enumerate(shards)]
 
 
-def _random_payload(rng: np.random.Generator, dtype: str, count: int) -> bytes:
-    values = (rng.standard_normal(count, dtype=np.float32) * 0.02).astype(np.float32)
+def _random_payload(rng: np.random.Generator, dtype: str, count: int, scale: float = 0.02,
+                    shift: float = 0.0) -> bytes:
+    values = (rng.standard_normal(count, dtype=np.float32) * scale + shift).astype(np.float32)
     return (values.view(np.uint32) >> 16).astype(np.uint16).tobytes() if dtype == "BF16" else values.tobytes()
 
 
 def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[int, ...]]],
-                           rng: np.random.Generator) -> None:
+                           rng: np.random.Generator, random_max: int | None = SYNTHETIC_RANDOM_MAX_BYTES,
+                           trained_scale: bool = False) -> None:
+    """Tensors above `random_max` bytes are zero holes; None writes every tensor seeded random. `trained_scale`:
+    norm weights near 1 and matrices at std 1/sqrt(fan_in), as a model is initialised, instead of N(0, 0.02) for
+    all; at 0.02 the norms shrink every activation and attention barely moves the residual stream."""
     header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
     offset = 0
     for name, (dtype, shape) in tensors.items():
@@ -389,15 +455,20 @@ def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[in
         base = file.tell()
         for name, (dtype, shape) in tensors.items():
             start, end = header[name]["data_offsets"]
-            if end - start <= SYNTHETIC_RANDOM_MAX_BYTES:
+            if random_max is None or end - start <= random_max:
                 file.seek(base + start)
-                file.write(_random_payload(rng, dtype, int(np.prod(shape))))
+                scale, shift = 0.02, 0.0
+                if trained_scale and name.endswith("norm.weight"):
+                    shift = 1.0
+                elif trained_scale and len(shape) >= 2:
+                    scale = shape[-1] ** -0.5
+                file.write(_random_payload(rng, dtype, int(np.prod(shape)), scale, shift))
         file.truncate(base + offset)
 
 
 def _write_tokenizer(root: Path, t: Mapping[str, Any], cfg: Mapping[str, Any]) -> None:
     """A byte-level BPE over the full vocab: bos/eos/pad at the config's ids, 256 byte tokens, then fillers, so
-    every id a fake runtime emits decodes."""
+    every id a runtime emits decodes."""
     from transformers.convert_slow_tokenizer import bytes_to_unicode
 
     specials = {cfg["bos_token_id"]: "<｜begin▁of▁sentence｜>", cfg["eos_token_id"]: "<｜end▁of▁sentence｜>",
@@ -423,17 +494,20 @@ def _write_tokenizer(root: Path, t: Mapping[str, Any], cfg: Mapping[str, Any]) -
         "unk_token": None, "add_bos_token": False, "add_eos_token": False}, ensure_ascii=False))
 
 
-def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed: int = 0) -> Path:
-    """A BF16 V4.1 checkpoint with the released tensor names: config.json, shards + index, tokenizer.json."""
+def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed: int = 0,
+                    tiny: bool = False) -> Path:
+    """A BF16 V4.1 checkpoint with the released tensor names: config.json, shards + index, tokenizer.json.
+    `tiny`: see `synthetic_config`."""
     root = Path(root)
-    cfg = synthetic_config(layers, experts)
+    cfg = synthetic_config(layers, experts, tiny=tiny)
     t = cfg["text_config"]
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.json").write_text(json.dumps(cfg, indent=2))
     rng = np.random.default_rng(seed)
     weight_map = {}
     for shard, tensors in _synthetic_tensors(t):
-        _write_synthetic_shard(root / shard, tensors, rng)
+        _write_synthetic_shard(root / shard, tensors, rng, random_max=None if tiny else SYNTHETIC_RANDOM_MAX_BYTES,
+                               trained_scale=tiny)
         weight_map |= dict.fromkeys(tensors, shard)
     total = sum(end - start for shard in dict.fromkeys(weight_map.values())
                 for start, end in (e["data_offsets"] for e in _read_header(root / shard).values()))
@@ -449,9 +523,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--layers", type=int, default=2)
     parser.add_argument("--experts", type=int, default=8)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--tiny", action="store_true",
+                        help="small widths, every tensor seeded random, dense layers: what the CPU adapter runs")
     args = parser.parse_args(argv)
     try:
-        root = write_synthetic(args.synthetic, layers=args.layers, experts=args.experts, seed=args.seed)
+        root = write_synthetic(args.synthetic, layers=args.layers, experts=args.experts, seed=args.seed,
+                               tiny=args.tiny)
     except ValueError as exc:
         parser.error(str(exc))
     index = open_checkpoint(root)

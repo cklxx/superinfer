@@ -93,7 +93,8 @@ class _Shape:
         return _Shape(*dims)
 
 
-def _fake_torch(sms: int) -> SimpleNamespace:
+def _shape_torch(sms: int) -> SimpleNamespace:
+    """The torch names the planner touches, carrying shapes only: planning allocates nothing and runs nothing."""
     props = SimpleNamespace(major=_TARGET_CC // 10, minor=_TARGET_CC % 10, multi_processor_count=sms)
 
     def cat(tensors: tuple[_Shape, ...], dim: int) -> _Shape:
@@ -225,7 +226,7 @@ def _hf_config(config: MPKEngineConfig) -> tuple[str, dict[str, Any]]:
 def _plan(config: MPKEngineConfig, sms: int = _H200_SMS) -> _Plan:
     """Run the owned builder against a recorder, then the owned compile-command builder."""
     builder_name, hf = _hf_config(config)
-    torch = _fake_torch(sms)
+    torch = _shape_torch(sms)
     with contextlib.redirect_stdout(io.StringIO()):  # upstream prints the SM count
         workers, schedulers = _runtime_definitions(
             "_native/utils.py",

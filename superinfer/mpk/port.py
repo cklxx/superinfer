@@ -8,7 +8,7 @@
 
 Adapters are the packages under `superinfer.mpk.adapters`, found by scanning that package, never by name. Each exposes
 a module-level `BINDER`. `SUPERINFER_MPK_RUNTIME=<adapter name>` forces one; a forced adapter that cannot run here
-raises and never falls back. Removing an adapter package removes it from discovery and nothing else.
+raises and never falls back. Automatic selection never crosses device kinds (I-8). Removing an adapter package removes it from discovery and nothing else.
 
 This module imports nothing under `superinfer.mpk.adapters` at import time, and neither torch nor any device library.
 """
@@ -135,12 +135,23 @@ def forced_name() -> str | None:
     return os.environ.get(RUNTIME_ENV) or None
 
 
-def select(name: str | None = None, *, accelerator: str | None = None, **options: Any) -> RuntimeBinder | None:
-    """The binder to use.
+def visible_accelerators() -> tuple[str, ...]:
+    """The device kinds this process can see; ("cuda",) when torch sees a CUDA device, else (). Imports torch lazily."""
+    try:
+        import torch
+    except ImportError:
+        return ()
+    return ("cuda",) if torch.cuda.is_available() else ()
+
+
+def select(name: str | None = None, *, accelerator: str | None = None, **options: Any) -> RuntimeBinder:
+    """The binder to use (I-8, docs/mpk-v41-run.md §10).
 
     `name`: that adapter, or ValueError if none has it, or RuntimeError if it cannot run here (no fallback).
     `accelerator`: the first adapter serving that device kind that can run here, else RuntimeError (no fallback).
-    Neither: the first adapter that can run here, or None when none can.
+    Neither: automatic selection, never across device kinds. With an accelerator visible (`visible_accelerators()`),
+    it is `select(accelerator=<that kind>)`; an adapter without accelerators is never chosen. With none visible, the
+    first adapter whose `accelerators` is () that can run here, else RuntimeError naming every reason.
     """
     found = adapters()
     if name is not None:
@@ -152,18 +163,28 @@ def select(name: str | None = None, *, accelerator: str | None = None, **options
         if why is not None:
             raise RuntimeError(f"bind_runtime: {name} runtime forced but unavailable: {why}")
         return binder
+    if accelerator is None:
+        visible = visible_accelerators()
+        if visible:
+            return _first(found, visible[0], f"bind_runtime: a {visible[0]} device is visible and no adapter serving "
+                          f"{visible[0]} can run", **options)
+        return _first(found, None, "bind_runtime: no MPK runtime can run here", **options)
+    return _first(found, accelerator, f"bind_runtime: {accelerator} runtime forced but unavailable", **options)
+
+
+def _first(found: Mapping[str, RuntimeBinder], accelerator: str | None, refusal: str, **options: Any) -> RuntimeBinder:
+    """The first binder serving `accelerator` (None: serving no accelerator) that can run, else RuntimeError."""
     reasons = []
     for binder in found.values():
-        if accelerator is not None and accelerator not in binder.accelerators:
+        serves = accelerator in binder.accelerators if accelerator is not None else not binder.accelerators
+        if not serves:
             continue
         why = binder.unavailable(**options)
         if why is None:
             return binder
         reasons.append(f"{binder.name}: {why}")
-    if accelerator is not None:
-        raise RuntimeError(f"bind_runtime: {accelerator} runtime forced but unavailable: "
-                           f"{'; '.join(reasons) or f'no adapter serves {accelerator}'}")
-    return None
+    kind = accelerator or "no accelerator"
+    raise RuntimeError(f"{refusal}: {'; '.join(reasons) or f'no adapter serves {kind}'}")
 
 
 def family_backend(model_family: str) -> type | None:

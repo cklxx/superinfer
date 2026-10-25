@@ -22,7 +22,8 @@
 #   lab/runs/<engine>-<stamp>-<sha7>/    run.jsonl, server.log, lab output, summary.json, records.jsonl
 #
 # --dry-run: steps deepinfer and ref are `pending device` (their commands are printed, not run). Step mpk runs on
-# FakeRuntime against a synthetic checkpoint generated into its run directory; until MPKWEIGHT
+# the CPU adapter (real torch maths) against a tiny 4-layer synthetic checkpoint generated into its run directory;
+# until MPKWEIGHT
 # (superinfer.mpk.builders.weights) and MPKBIND (superinfer.mpk.builders.bind) are on this branch it reports
 # `FAIL (dependency absent: <module>)`, records a pending run, and the session continues. With --ref-url the ref
 # step runs for real against that URL (a CPU stand-in such as `--engine stub` works) and records device cpu.
@@ -212,17 +213,18 @@ mpk_row() {
       has_module "$mod" || missing="${missing:+$missing, }$mod"
     done
     if [ -n "$missing" ]; then
-      echo "the fake-runtime MPK server cannot start on this branch; recording a pending run"
-      "$PY" -m superinfer.logs.run_log collect "$MPK_DIR" "${collect[@]}" --runtime fake --revision synthetic \
+      echo "the CPU-adapter MPK server cannot start on this branch; recording a pending run"
+      "$PY" -m superinfer.logs.run_log collect "$MPK_DIR" "${collect[@]}" --runtime cpu --revision synthetic \
         --config lab/configs/s3_mpk.yaml --not-run || return 1
       MPK_ROW=$MPK_DIR ABSENT=$missing
       return $DEP_ABSENT
     fi
     mkdir -p "$MPK_DIR"
     model=$MPK_DIR/checkpoint
-    "$PY" -m superinfer.mpk.builders.weights --synthetic "$model" || { echo "synthetic checkpoint failed"; return 1; }
-    envs+=(SUPERINFER_MPK_RUNTIME=fake)
-    collect+=(--runtime fake --revision synthetic)
+    "$PY" -m superinfer.mpk.builders.weights --synthetic "$model" --layers 4 --tiny \
+      || { echo "synthetic checkpoint failed"; return 1; }
+    envs+=(SUPERINFER_MPK_RUNTIME=cpu)
+    collect+=(--runtime cpu --revision synthetic)
   else
     collect+=(--runtime mirage)
     charge 1 $(( (HEALTH_TIMEOUT_S + LAB_TIMEOUT_S) / 60 ))

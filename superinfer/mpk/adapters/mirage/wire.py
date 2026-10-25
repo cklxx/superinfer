@@ -67,8 +67,6 @@ V41_ROPE_INTERLEAVED = True  # superinfer/kernels/fused/rope_cast.py: the SM90 i
 
 # Plan weights whose rows are [gate | up] and feed a silu_mul: interleaved per silu task, as Qwen3Builder does.
 _GATE_UP = {"mlp.w13", "shared_experts.w13"}
-# Plan weights a task reads as fp32 (the router's correction bias, the attention sinks): never rounded to bf16.
-_FP32_WEIGHTS = {"gate.bias", "attn_sink"}
 _PK_DTYPES = {"bf16": "bfloat16", "fp32": "float32", "int32": "int32", "int64": "int64"}
 
 
@@ -463,32 +461,13 @@ class _Wiring:
 
 
 def fuse_weights(plan: Any, pmap: Any, tensors: dict[str, Any]) -> dict[tuple[int, str], Any]:
-    """GPU-ONLY. (op index, weight key) -> one bf16 (fp32 for `_FP32_WEIGHTS`) device tensor of the plan's shape,
-    from the uploaded checkpoint tensors. Many tensors feeding one weight concatenate along dim 0 in `pmap.entries` order; each source is freed
-    as soon as its weight is built."""
-    import torch
+    """GPU-ONLY here. `weights.fuse_weights` (shared with every adapter), refusing as `WiringError`."""
+    from superinfer.mpk.builders import weights
 
-    groups: dict[tuple[int, str], list[str]] = {}
-    for name, (index, key) in pmap.entries.items():
-        groups.setdefault((index, key), []).append(name)
-    out = {}
-    for (index, key), names in groups.items():
-        op = plan.ops[index]
-        shape = tuple(op.weights[key])
-        if op.repeat > 1:
-            shape = (op.repeat * shape[0], *shape[1:])
-        missing = [n for n in names if n not in tensors]
-        if missing:
-            raise WiringError(f"MPK wiring: {_label(op)} weight {key} misses checkpoint tensor {missing[0]}")
-        parts = [tensors.pop(n) for n in names]
-        # row-major sources with equal trailing dims: flat concatenation is concatenation along dim 0
-        fused = parts[0] if len(parts) == 1 else torch.cat([p.reshape(-1) for p in parts])
-        if fused.numel() != _numel(shape):
-            raise WiringError(f"MPK wiring: {_label(op)} weight {key} has {fused.numel()} elements, plan shape {shape}")
-        dtype = torch.float32 if key in _FP32_WEIGHTS else torch.bfloat16
-        out[(index, key)] = fused.to(dtype).reshape(shape).contiguous()
-        del parts, fused
-    return out
+    try:
+        return weights.fuse_weights(plan, pmap, tensors)
+    except weights.FusionError as exc:
+        raise WiringError(str(exc)) from exc
 
 
 def _numel(shape: tuple[int, ...]) -> int:

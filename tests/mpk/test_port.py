@@ -112,3 +112,52 @@ def test_the_tree_without_the_mirage_adapter_imports_the_port_and_passes_the_por
     assert done.returncode == 0, done.stdout[-4000:] + done.stderr[-2000:]
     passed = re.search(r"(\d+) passed", tail)
     assert passed and int(passed.group(1)) >= 20 and not re.search(r"failed|error|skipped", tail), tail
+
+
+class _StubBinder:
+    """A binder that never binds: what I-8 selection sees of an adapter."""
+
+    priority = 0
+    runtime_class = object
+
+    def __init__(self, name: str, accelerators: tuple[str, ...], why: str | None) -> None:
+        self.name, self.accelerators, self.why = name, accelerators, why
+
+    def unavailable(self, **_):
+        return self.why
+
+    def bind(self, plan, **_):
+        raise AssertionError("selection must not bind")
+
+    def family_backend(self, model_family):
+        return None
+
+
+@pytest.mark.portable
+def test_automatic_selection_never_crosses_device_kinds(monkeypatch):
+    """I-8 (docs/mpk-v41-run.md §10): CUDA visible -> only adapters serving cuda; no CUDA -> only accelerator-less."""
+    import types
+
+    cuda = {"visible": True}
+    monkeypatch.setitem(sys.modules, "torch",
+                        types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: cuda["visible"])))
+    host = _StubBinder("host", (), None)
+    device = _StubBinder("device", ("cuda",), "no native core")
+    monkeypatch.setattr(port, "adapters", lambda: {"device": device, "host": host})
+    monkeypatch.delenv(port.RUNTIME_ENV, raising=False)
+
+    # a CUDA node whose cuda adapter cannot run: refused with its reason, never the accelerator-less adapter
+    with pytest.raises(RuntimeError, match="device: no native core"):
+        port.select()
+    device.why = None
+    assert port.select() is device
+    assert port.select("host") is host  # forced by name, it still binds
+
+    # a CPU-only node: the accelerator-less adapter, even when a cuda adapter claims it can run
+    cuda["visible"] = False
+    assert port.select() is host
+    host.why = "torch is not installed"
+    with pytest.raises(RuntimeError, match="host: torch is not installed"):
+        port.select()
+    with pytest.raises(RuntimeError, match="forced but unavailable"):
+        port.select("host")  # forced: no fallback to the device adapter

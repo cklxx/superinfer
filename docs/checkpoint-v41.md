@@ -99,13 +99,19 @@ The command writes the files below. They are generated at run time and never com
 - `layers + 2` shards (embed, one per layer, then norm and head) with `model.safetensors.index.json`, using the
   released names.
 - `tokenizer.json` and `tokenizer_config.json`. This is a byte-level BPE over the full 129,280-id vocab, with BOS/EOS/PAD at
-  the config's ids 0/1/2, so `load_hf_tokenizer` loads it and every id a fake runtime emits decodes.
+  the config's ids 0/1/2, so `load_hf_tokenizer` loads it and every id a runtime emits decodes.
 
-The weights are **BF16** (F32 where the release is F32), so the fake path maps cleanly: `unmapped_ops == []` and no
+The weights are **BF16** (F32 where the release is F32), so the plan maps cleanly: `unmapped_ops == []` and no
 dtype mismatch. The release is FP8/FP4, so this is the one deliberate difference. Hidden size and vocab are real,
 which makes `embed.weight` and `head.weight` 1.3 GB each. Every tensor over 1 MiB is therefore written as zeros in a file
 hole. The default checkpoint has 4.44 GB of payload but takes about 4 MB on disk and about 2 s to write. Smaller tensors are
 seeded random (normal × 0.02). Reading a hole costs memory once a consumer copies it.
+
+Because embed and head are zeros there, a real forward returns id 0 for every prompt. `--tiny` writes the checkpoint
+the CPU adapter runs: the widths in `weights.TINY_WIDTHS` (hidden 256, vocab 32,768, which covers the lab load's
+prompt ids 1000..30000), every tensor seeded random (about 40 MB; norm weights near 1, matrices at std
+1/sqrt(fan_in), so attention really moves the residual stream), every main layer dense (the plan's compressed
+layers read an indexer no plan op produces), and `tokenizer_compatibility: native`.
 
 ## Download (on the node)
 

@@ -204,7 +204,7 @@ The branches were deleted to keep one branch alive; the guard they carried is no
     docs/checkpoint-v41.md) fails at `engine.start()` with
     `KeyError: 'bound runtime: checkpoint tensor layers.0.attn.kv_norm.weight is not in the parameter map'`.
     Reproduce on CPU: `python -m superinfer.mpk.builders.weights --synthetic /tmp/v41 --layers 1 --experts 6`, set
-    `"tokenizer_compatibility": "native"` in its config.json, then `SUPERINFER_MPK_RUNTIME=fake` and start an
+    `"tokenizer_compatibility": "native"` in its config.json, then `SUPERINFER_MPK_RUNTIME=cpu` and start an
     `MPKEngine` on it. Suggested fix, one of: `load_checkpoint` skips names in `pmap.unused_tensors` (the backend
     holds the map), or `load_weight` ignores names listed there instead of raising. Until then
     `tests/mpk/test_serve_path.py` drops the unused names from its synthetic checkpoint's headers; once fixed that

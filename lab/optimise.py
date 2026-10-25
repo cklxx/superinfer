@@ -7,7 +7,7 @@
 
 `top` reads the run log's `kernel` records (docs/log-schema.md) and groups them by matrix role: the record's plan
 `op` mapped through `OP_ROLES` (docs/mpk-v41-run.md §10 I-7; an op missing from it is an error naming it, exit 3),
-or the op itself for ops with `no matrix role`. A run on the fake runtime or on cpu, or whose `total_us` are null,
+or the op itself for ops with `no matrix role`. A run on cpu (the CPU adapter), or whose `total_us` are null,
 prints `pending device` and ranks nothing. Candidates come from the first table of docs/kernel-matrix-v41.md;
 a matrix role absent there is `no candidate`.
 
@@ -116,7 +116,7 @@ def top(path: Path, matrix: Path = MATRIX) -> str:
     if not by_role:
         return f"{head}\n{L.PENDING}: no kernel records"
     if L.pending(run["run"]) or not all(r["timed"] for r in by_role.values()):
-        why = "fake runtime or cpu" if L.pending(run["run"]) else "total_us is null"
+        why = "cpu" if L.pending(run["run"]) else "total_us is null"
         roles = ", ".join(f"{role} ({r['launches']} launches)" for role, r in sorted(by_role.items()))
         return f"{head}\n{L.PENDING} ({why}): no ranking. Roles recorded: {roles}"
     known = candidates(matrix)

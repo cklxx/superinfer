@@ -64,7 +64,7 @@ git status --porcelain | tee $OUT/dirty.txt          # must be empty
   - `dirty.txt` has 0 lines;
   - `flashinfer.mla` and `sm90 device` are `OK` in the preflight. On R2, `checkpoint` is also `OK`.
 - Abort rule: any other GPU or compute capability; `mirage.txt` not `mirage OK` after 20 min; a dirty tree. Release
-  the node, because without the native core `device=auto` falls back to the fake runtime and nothing measured is MPK.
+  the node, because without the native core `device=auto` refuses to bind on a CUDA node and nothing can be measured.
 - Proof: `cat $OUT/gpus.csv $OUT/mirage.txt; wc -l < $OUT/dirty.txt`.
 
 ## B0 — before renting R1: the smoke's kernel, compiled offline (no GPU, 23 s, proven 2026-10-26)

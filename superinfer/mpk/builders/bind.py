@@ -1,21 +1,19 @@
-"""Bind a V4.1 `GraphPlan` to something that runs it: a device adapter found through the port, or a fake (I-1,
-docs/mpk-v41-run.md §10).
+"""Bind a V4.1 `GraphPlan` to the adapter that runs it, found through the port (I-1, I-8, docs/mpk-v41-run.md §10).
 
-    runtime = bind_runtime(plan, device="auto", max_batch_size=1, max_model_len=4096)
-    runtime.load_weight(name, dtype, shape, data)       # one copy to the device
+    runtime = bind_runtime(plan, device="auto", max_batch_size=1, max_model_len=4096, weights=pmap, config=cfg)
+    runtime.load_weight(name, dtype, shape, data)       # one copy to the device (or host)
     runtime.prefill(slot, input_ids) -> row[vocab]      # float32 logits
     runtime.decode(slots, token_ids, positions) -> rows # aligned with slots
     runtime.free(slot); runtime.close()
     runtime.run_decode(token_ids) -> token_ids          # greedy, one decode over slots 0..n-1
     runtime.metrics() -> dict                           # runtime, device, plan_ops, steps, peak_hbm_bytes, kernels
 
-`device="auto"` (or a CUDA index) picks the first adapter under `superinfer.mpk.adapters` that can run here
-(`superinfer.mpk.port.select`); otherwise FakeRuntime. `device="<adapter name>"` or SUPERINFER_MPK_RUNTIME=<adapter
-name> forces that adapter, `device="cuda[:N]"` forces an adapter serving CUDA; a forced adapter that cannot start raises
-and never falls back. `device="fake"` or SUPERINFER_MPK_RUNTIME=fake forces FakeRuntime.
-
-FakeRuntime touches no device. Its logits peak at (digest(plan, seed) + 31 * token + position) mod vocab,
-so the serving path runs on CPU with ids predictable from the input. Its timings are CPU wall clock.
+`device="auto"` (or a CUDA index) asks `superinfer.mpk.port.select` (I-8): with a CUDA device visible, the first
+adapter serving CUDA that can run here, and a refusal naming every reason when none can, never an adapter without an
+accelerator; with no CUDA device, the first adapter without an accelerator that can run here. `device="<adapter name>"`
+or SUPERINFER_MPK_RUNTIME=<adapter name> forces that adapter, `device="cuda[:N]"` forces an adapter serving CUDA; a
+forced adapter that cannot start raises and never falls back. `config` (the checkpoint's config.json) reaches the
+adapter; the CPU adapter reads its norms, RoPE and routing from it.
 
 Importing this module imports neither torch nor any adapter.
 """
@@ -27,24 +25,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-
 from superinfer.mpk import port
 
 RUNTIME_ENV = port.RUNTIME_ENV
-_FAKE = "fake"
-_MASK = (1 << 61) - 1  # a Mersenne prime keeps the digest exact in Python ints
-
-
-def _plan_digest(plan: Any, seed: int) -> int:
-    """Fold every op's name and input/output/weight shapes into one integer."""
-    h = (seed * 0x9E3779B97F4A7C15 + 1) % _MASK
-    for op in plan.ops:
-        for part in (op.name, *(dim for shapes in (op.inputs, op.outputs, op.weights)
-                                for shape in shapes.values() for dim in shape)):
-            value = part if isinstance(part, int) else int.from_bytes(part.encode()[:8], "little")
-            h = (h * 1_000_003 + value) % _MASK
-    return h
 
 
 class BoundRuntime(ABC):
@@ -125,27 +108,10 @@ class BoundRuntime(ABC):
         return {"runtime": self.name, "device": self.device, "plan_ops": len(self.plan.ops), "steps": self._steps,
                 "peak_hbm_bytes": self.peak_hbm_bytes(), "kernels": list(launches.values())}
 
-
-class FakeRuntime(BoundRuntime):
-    """No device: deterministic in (seed, input token, position); vocab and shapes from the plan."""
-
-    name = "fake"
-
-    def __init__(self, plan: Any, *, seed: int = 0, **kw: Any) -> None:
-        super().__init__(plan, **kw)
-        self.seed = seed
-        self._digest = _plan_digest(plan, seed)
-
-    def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> np.ndarray:
-        rows = np.zeros((len(tokens), self.vocab), dtype=np.float32)
-        for i, (token, position) in enumerate(zip(tokens, positions, strict=True)):
-            rows[i, (self._digest + 31 * token + position) % self.vocab] = 1.0
-        return rows
-
-
 def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, max_model_len: int,
-                 runtime_root: Path | None = None, weights: Any = None, seed: int = 0) -> port.Runtime:
-    """A runtime for `plan`. `device`: "auto", a CUDA index (auto on it), "fake", an adapter name, "cuda[:N]"."""
+                 runtime_root: Path | None = None, weights: Any = None, config: Any = None) -> port.Runtime:
+    """A runtime for `plan`. `device`: "auto", a CUDA index (auto on it), an adapter name, "cuda[:N]".
+    `config` is the checkpoint's config.json, passed through to the adapter's `bind`."""
     index = 0
     accelerator = None
     if isinstance(device, int) and not isinstance(device, bool):
@@ -156,15 +122,12 @@ def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, 
     if forced:
         device, accelerator = forced, None
     if not isinstance(device, str):
-        raise ValueError(f"bind_runtime: device={device!r}; expected auto, fake, an adapter name, cuda[:N] or an index")
-    kw = {"max_batch_size": max_batch_size, "max_model_len": max_model_len, "weights": weights}
-    if device != _FAKE:
-        options = {} if runtime_root is None else {"runtime_root": Path(runtime_root)}
-        try:
-            binder = port.select(None if device == "auto" else device, accelerator=accelerator, **options)
-        except ValueError as exc:
-            raise ValueError(f"bind_runtime: device={device!r}; expected auto, fake, an adapter name, cuda[:N] or an "
-                             f"index ({exc})") from None
-        if binder is not None:
-            return binder.bind(plan, index=index, **options, **kw)
-    return FakeRuntime(plan, seed=seed, **kw)
+        raise ValueError(f"bind_runtime: device={device!r}; expected auto, an adapter name, cuda[:N] or an index")
+    options = {} if runtime_root is None else {"runtime_root": Path(runtime_root)}
+    try:
+        binder = port.select(None if device == "auto" else device, accelerator=accelerator, **options)
+    except ValueError as exc:
+        raise ValueError(f"bind_runtime: device={device!r}; expected auto, an adapter name, cuda[:N] or an index "
+                         f"({exc})") from None
+    return binder.bind(plan, index=index, max_batch_size=max_batch_size, max_model_len=max_model_len,
+                       weights=weights, config=config, **options)

@@ -1,0 +1,427 @@
+"""Execute a V4.1 `GraphPlan` op by op on the CPU with torch: the same plan the Mirage adapter compiles.
+
+One request row runs at a time; a prompt runs token by token, so every position writes its KV row into the slot's
+pages before the next attends. Weights are the checkpoint tensors the `ParameterMap` names, fused exactly as
+`builders.weights.fuse_weights` fuses them for the device and kept in the plan dtype (BF16); every linear is a BF16 GEMM, and
+activations are rounded to BF16 at each op boundary as the device stores them. Reductions (norms, softmax, routing)
+run in float32.
+
+Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emits with kernel=None):
+
+    embedding                 row gather from embed_tokens
+    rmsnorm_hopper            x * rsqrt(mean(x^2) + rms_norm_eps) * weight
+    linear_swapAB_hopper      x @ W.T; op.repeat > 1 splits input and W into that many groups (the o_groups Wv)
+    ..._with_residual_hopper  x @ W.T + residual (the stream `x` as it stands)
+    silu_mul / moe_silu_mul   silu(gate) * up over [gate | up]; moe_silu_mul clamps by swiglu_limit
+    router_topk               scoring_func (sigmoid | softmax | sqrtsoftplus), top-k on score + gate.bias for
+                              noaux_tc, norm_topk_prob, routed_scaling_factor; v41_moe.route_tokens' encoding
+    moe_w13/w2_linear_sm90    per selected expert, x @ W[e].T, the expert read from routing_indices
+    moe_combine               x_shared + sum_k topk_weight[k] * expert_out[k]
+    attend_split              stores this position's KV row (the last head_dim columns of q_a_kv) into the slot's
+                              pages, RoPE on the last qk_rope_head_dim lanes of q and of the row (yarn when the
+                              config says so), then one KV head (K = V) over the last sliding_window positions read
+                              back from the pages, in ATTN_KV_TILE-row tiles, each with its log-sum-exp
+    attend_merge              the tiles merged by log-sum-exp
+    attn_inverse_rope         the conjugate RoPE at the query position on each head's last qk_rope_head_dim lanes
+    argmax_partial/_reduce    the greedy token over the logits
+
+An op not in either table, or a plan input no op produces (the compressed layers' index query and index keys), is
+refused at construction with the op's name: `UnsupportedOpError`. Nothing here is random and nothing is skipped.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+import torch
+
+from superinfer.mpk.builders.weights import fuse_weights
+from superinfer.mpk.builders.bind import BoundRuntime
+from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
+from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE
+
+PAGE_SIZE = SPARSE_PAGE_SIZE
+
+
+class UnsupportedOpError(RuntimeError):
+    """One line naming the plan op the CPU runtime cannot execute and why."""
+
+
+_Env = dict[str, torch.Tensor]
+
+
+def _label(op: Any) -> str:
+    return f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
+
+
+# -- RoPE ---------------------------------------------------------------------------------------------------------
+
+def _inv_freq(cfg: Mapping[str, Any]) -> torch.Tensor:
+    """Per-pair rotation frequencies over qk_rope_head_dim lanes; DeepSeek's yarn correction when rope_scaling is
+    yarn (`precompute_freqs_cis`: low frequencies divided by factor, a linear ramp between beta_fast and beta_slow)."""
+    dim, base = cfg["qk_rope_head_dim"], float(cfg.get("rope_theta", 10000.0))
+    freqs = 1.0 / base ** (torch.arange(0, dim, 2, dtype=torch.float64) / dim)
+    scaling = cfg.get("rope_scaling") or {}
+    if scaling.get("rope_type", scaling.get("type")) == "yarn":
+        factor, original = float(scaling["factor"]), float(scaling["original_max_position_embeddings"])
+
+        def correction(rotations: float) -> float:
+            return dim * math.log(original / (rotations * 2 * math.pi)) / (2 * math.log(base))
+
+        low = max(math.floor(correction(scaling.get("beta_fast", 32))), 0)
+        high = min(math.ceil(correction(scaling.get("beta_slow", 1))), dim - 1)
+        ramp = ((torch.arange(dim // 2, dtype=torch.float64) - low) / max(high - low, 1e-3)).clamp(0, 1)
+        freqs = freqs / factor * ramp + freqs * (1 - ramp)
+    return freqs
+
+
+def _rotate(x: torch.Tensor, positions: torch.Tensor, inv_freq: torch.Tensor, *, conjugate: bool = False) -> torch.Tensor:
+    """NeoX (non-interleaved) RoPE on the last 2 * len(inv_freq) lanes of x [..., rows, lanes]; positions [rows]."""
+    rope = 2 * inv_freq.numel()
+    angle = positions.to(torch.float64)[:, None] * inv_freq[None, :]
+    cos, sin = angle.cos().float(), angle.sin().float()
+    if conjugate:
+        sin = -sin
+    keep, rot = x[..., :-rope], x[..., -rope:].float()
+    a, b = rot[..., : rope // 2], rot[..., rope // 2:]
+    return torch.cat([keep.float(), a * cos - b * sin, b * cos + a * sin], dim=-1)
+
+
+# -- the runtime ----------------------------------------------------------------------------------------------------
+
+class CPURuntime(BoundRuntime):
+    """The plan on the CPU. GraphPlan + ParameterMap + the checkpoint's text config; refuses what it cannot run."""
+
+    name = "cpu"
+    device = "cpu"
+
+    def __init__(self, plan: Any, *, config: Mapping[str, Any] | None = None, **kw: Any) -> None:
+        super().__init__(plan, **kw)
+        refused = unsupported_ops(plan)
+        if refused:
+            op, why = refused[0]
+            raise UnsupportedOpError(f"CPU runtime: {_label(op)} cannot execute: {why} "
+                                     f"({len(refused)} of {len(plan.ops)} plan ops refused)")
+        if self.weights is None:
+            raise RuntimeError("CPU runtime: no parameter map; executing the plan needs map_parameters(index, plan)")
+        if config is None:
+            raise RuntimeError("CPU runtime: no checkpoint config; norms, RoPE and routing read it")
+        self.cfg = dict(config.get("text_config", config))
+        self._inv_freq = _inv_freq(self.cfg)
+        self._dtype = torch.bfloat16
+        self.tensors: dict[str, torch.Tensor] = {}  # checkpoint name -> host tensor, until the first step fuses them
+        self._w: dict[tuple[int, str], torch.Tensor] | None = None
+        # KV pages: one pool per layer, one page table per slot shared by every layer
+        pages = self.max_batch_size * math.ceil(self.max_model_len / PAGE_SIZE)
+        head_dim = self.cfg["head_dim"]
+        layers = sorted({op.layer for op in plan.ops if op.layer is not None})
+        self._pools = {layer: torch.zeros(pages, PAGE_SIZE, head_dim, dtype=self._dtype) for layer in layers}
+        self._free_pages = list(range(pages))
+        self._pages: dict[int, list[int]] = {}
+        self._cached: dict[int, int] = {}  # slot -> positions whose KV rows are in its pages
+        self._history: dict[int, list[int]] = {}
+        self._decoding: list[int] | None = None
+
+    _DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
+
+    def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
+        self.tensors[name] = torch.frombuffer(bytearray(data), dtype=self._DTYPES[dtype]).reshape(shape)
+
+    # -- slots, history, pages --------------------------------------------------------------------------------------
+    def prefill(self, slot: int, input_ids: Sequence[int]) -> Any:
+        self._history[slot] = [int(t) for t in input_ids]
+        self._decoding = [slot]
+        try:
+            return super().prefill(slot, input_ids)
+        finally:
+            self._decoding = None
+
+    def decode(self, slots: Sequence[int], token_ids: Sequence[int], positions: Sequence[int]) -> Any:
+        for slot, token, position in zip(slots, token_ids, positions, strict=True):
+            history = self._history.setdefault(slot, [])
+            if len(history) != int(position):
+                raise RuntimeError(f"CPU runtime: slot {slot} decodes position {position} after {len(history)} tokens")
+            history.append(int(token))
+        self._decoding = list(slots)
+        try:
+            return super().decode(slots, token_ids, positions)
+        finally:
+            self._decoding = None
+
+    def free(self, slot: int) -> None:
+        self._history.pop(slot, None)
+        self._cached.pop(slot, None)
+        self._free_pages += self._pages.pop(slot, [])
+        super().free(slot)
+
+    def close(self) -> None:
+        for slot in list(self._history):
+            self.free(slot)
+        super().close()
+
+    def _page_slot(self, slot: int, position: int) -> tuple[int, int]:
+        table = self._pages.setdefault(slot, [])
+        while len(table) <= position // PAGE_SIZE:
+            if not self._free_pages:
+                raise RuntimeError(f"CPU runtime: no free KV page for slot {slot} position {position}")
+            table.append(self._free_pages.pop(0))
+        return table[position // PAGE_SIZE], position % PAGE_SIZE
+
+    # -- execution ----------------------------------------------------------------------------------------------------
+    def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> torch.Tensor:
+        if self._w is None:
+            self._w = fuse_weights(self.plan, self.weights, self.tensors)
+        slots = self._decoding or [0]
+        for slot in slots:
+            outside = [t for t in self._history[slot] if not 0 <= t < self.vocab]
+            if outside:
+                raise ValueError(f"CPU runtime: token id {outside[0]} is outside the plan's vocab of {self.vocab}")
+        rows = torch.empty((len(tokens), self.vocab), dtype=torch.float32)
+        with torch.inference_mode():
+            for i, (slot, position) in enumerate(zip(slots, positions, strict=True)):
+                history = self._history[slot]
+                # every position not yet in the slot's pages runs, in order: the whole prompt on prefill
+                for p in range(self._cached.get(slot, 0), int(position) + 1):
+                    rows[i] = self._step(slot, history[p], p)
+                    self._cached[slot] = p + 1
+        return rows
+
+    def _step(self, slot: int, token: int, position: int) -> torch.Tensor:
+        """One token through every plan op; the float32 logits row."""
+        env: _Env = {"tokens": torch.tensor([[token]], dtype=torch.int64)}
+        for op in self.plan.ops:
+            fn = _KERNELS[op.kernel] if op.kernel is not None else _GLUE[op.name]
+            for key, value in fn(self, op, env, slot, position).items():
+                env[key] = value.to(self._dtype) if value.is_floating_point() and key not in _FP32 else value
+        return env["logits"][0].float()
+
+    def weight(self, op: Any, key: str | None = None) -> torch.Tensor:
+        return self._w[(op.index, key if key is not None else next(iter(op.weights)))]
+
+
+# -- op implementations: fn(runtime, op, env, slot, position) -> outputs --------------------------------------------
+
+_Fn = Callable[[CPURuntime, Any, _Env, int, int], _Env]
+_FP32 = {"partial", "partial_lse", "topk_weight", "logits"}  # kept in float32, as the device keeps them
+
+
+def _input(env: _Env, key: str) -> torch.Tensor:
+    """The latest output named `key`, or the slice the plan derives it from (the plan's derived inputs)."""
+    if key in env:
+        return env[key]
+    if key == "residual":
+        return env["x"]
+    raise KeyError(key)
+
+
+def _out(op: Any) -> str:
+    return next(iter(op.outputs))
+
+
+def _embedding(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    return {_out(op): rt.weight(op)[env["tokens"][:, 0]]}
+
+
+def _rmsnorm(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    (key,) = op.inputs
+    x = _q_a(rt, env) if key == "q_a" else _input(env, key)
+    x = x.float()
+    y = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + float(rt.cfg["rms_norm_eps"]))
+    return {_out(op): y * rt.weight(op).float()}
+
+
+def _q_a(rt: CPURuntime, env: _Env) -> torch.Tensor:
+    return env["q_a_kv"][:, : rt.cfg["q_lora_rank"]]
+
+
+def _matmul(rt: CPURuntime, op: Any, x: torch.Tensor) -> torch.Tensor:
+    w = rt.weight(op)
+    if op.repeat == 1:
+        return torch.nn.functional.linear(x.to(w.dtype), w).float()
+    groups = op.repeat
+    xg = x.reshape(x.shape[0], groups, -1).to(w.dtype)
+    wg = w.reshape(groups, -1, w.shape[-1])
+    return torch.einsum("rgi,goi->rgo", xg, wg).reshape(x.shape[0], -1).float()
+
+
+def _linear(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    (key,) = op.inputs
+    return {_out(op): _matmul(rt, op, _input(env, key))}
+
+
+def _linear_residual(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    key = next(k for k in op.inputs if k != "residual")
+    return {_out(op): _matmul(rt, op, _input(env, key)) + _input(env, "residual").float()}
+
+
+def _silu_mul(x: torch.Tensor, limit: float | None) -> torch.Tensor:
+    gate, up = x.float().chunk(2, dim=-1)
+    if limit:
+        gate, up = gate.clamp(max=limit), up.clamp(-limit, limit)
+    return torch.nn.functional.silu(gate) * up
+
+
+def _shared_act(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    (key,) = op.inputs
+    return {_out(op): _silu_mul(_input(env, key), None)}
+
+
+def _experts_act(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    (key,) = op.inputs
+    return {_out(op): _silu_mul(_input(env, key), rt.cfg.get("swiglu_limit"))}
+
+
+def _router_topk(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    cfg = rt.cfg
+    logits = env["router_logits"].float()
+    scoring = cfg["scoring_func"]
+    if scoring == "sigmoid":
+        scores = logits.sigmoid()
+    elif scoring == "softmax":
+        scores = logits.softmax(-1)
+    else:  # sqrtsoftplus
+        scores = torch.nn.functional.softplus(logits).sqrt()
+    choice = scores + rt.weight(op, "gate.bias").float() if cfg.get("topk_method") == "noaux_tc" else scores
+    k, experts = cfg["num_experts_per_tok"], logits.shape[-1]
+    # stable descending sort: ties go to the lower expert id, as v41_moe.route_tokens does
+    indices = torch.sort(choice, dim=-1, descending=True, stable=True).indices[:, :k]
+    weights = scores.gather(-1, indices)
+    if cfg.get("norm_topk_prob"):
+        sums = weights.sum(-1, keepdim=True)
+        weights = torch.where(sums != 0, weights / sums, torch.zeros_like(weights))
+    weights = weights * float(cfg.get("routed_scaling_factor", 1.0))
+    rows = logits.shape[0]
+    routing = torch.zeros((experts, rows), dtype=torch.int32)
+    routing[indices, torch.arange(rows)[:, None]] = torch.arange(1, k + 1, dtype=torch.int32)
+    active = torch.unique(indices)  # sorted
+    mask = torch.zeros(experts + 1, dtype=torch.int32)
+    mask[: active.numel()] = active.to(torch.int32)
+    mask[-1] = active.numel()
+    return {"topk_weight": weights, "routing_indices": routing, "moe_mask": mask}
+
+
+def _selected_experts(env: _Env, k: int) -> torch.Tensor:
+    """[rows, k] expert ids from routing_indices (expert e, row r holds the 1-based slot it fills, 0 when unused),
+    restricted to the active experts moe_mask lists."""
+    routing, mask = env["routing_indices"], env["moe_mask"]
+    active = mask[: int(mask[-1])].long()
+    rows = routing.shape[1]
+    experts = torch.full((rows, k), -1, dtype=torch.int64)
+    for e in active.tolist():
+        for r in range(rows):
+            j = int(routing[e, r])
+            if j:
+                experts[r, j - 1] = e
+    if (experts < 0).any():
+        raise RuntimeError("CPU runtime: routing_indices leave a top-k slot without an expert")
+    return experts
+
+
+def _experts_linear(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    key = next(k for k in op.inputs if k not in ("routing_indices", "moe_mask"))
+    x = _input(env, key)
+    w = rt.weight(op)  # [experts, out, in]
+    k = rt.cfg["num_experts_per_tok"]
+    experts = _selected_experts(env, k)
+    rows = x.shape[0]
+    out = torch.empty((rows, k, w.shape[1]), dtype=torch.float32)
+    for r in range(rows):
+        for j in range(k):
+            xin = x[r] if x.dim() == 2 else x[r, j]
+            out[r, j] = torch.nn.functional.linear(xin.to(w.dtype), w[experts[r, j]]).float()
+    return {_out(op): out}
+
+
+def _moe_combine(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    combined = torch.einsum("rkh,rk->rh", env["expert_out"].float(), env["topk_weight"].float())
+    return {_out(op): combined + env["x_shared"].float()}
+
+
+def _attend_split(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    cfg = rt.cfg
+    heads, head_dim = cfg["num_attention_heads"], cfg["head_dim"]
+    pool = rt._pools[op.layer]
+    pos = torch.tensor([position])
+    # this position's KV row: the last head_dim columns of q_a_kv (Wkv fused after Wq.A), RoPE'd, into its page
+    kv = env["q_a_kv"][:, cfg["q_lora_rank"]:]
+    page, offset = rt._page_slot(slot, position)
+    pool[page, offset] = _rotate(kv, pos, rt._inv_freq)[0].to(pool.dtype)
+    # the rows this query sees: the last sliding_window positions, read back through the slot's page table
+    window = cfg.get("sliding_window") or rt.max_model_len
+    first = max(0, position - window + 1)
+    table = rt._pages[slot]
+    seen = torch.arange(first, position + 1)
+    rows = torch.stack([pool[table[p // PAGE_SIZE], p % PAGE_SIZE] for p in seen.tolist()]).float()  # [W, D]
+    q = _rotate(env["q"].reshape(heads, head_dim), pos.expand(heads), rt._inv_freq)  # [H, D]
+    scale = head_dim ** -0.5
+    partials, lses = [], []
+    for start in range(0, rows.shape[0], ATTN_KV_TILE):
+        tile = rows[start:start + ATTN_KV_TILE]
+        scores = (q @ tile.T) * scale  # [H, T]
+        lse = torch.logsumexp(scores, dim=-1)  # [H]
+        partials.append(torch.softmax(scores, dim=-1) @ tile)  # K = V
+        lses.append(lse)
+    return {"partial": torch.stack(partials)[None], "partial_lse": torch.stack(lses)[None]}  # [1, S, H, D], [1, S, H]
+
+
+def _attend_merge(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    partial, lse = env["partial"][0], env["partial_lse"][0]  # [S, H, D], [S, H]
+    weights = torch.softmax(lse, dim=0)  # exp(lse_s - logsumexp_s lse_s)
+    out = (weights[..., None] * partial).sum(0)  # [H, D]
+    return {_out(op): out.reshape(1, -1)}
+
+
+def _inverse_rope(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    heads, head_dim = rt.cfg["num_attention_heads"], rt.cfg["head_dim"]
+    out = env["attn_out"].reshape(heads, head_dim)
+    out = _rotate(out, torch.tensor([position]).expand(heads), rt._inv_freq, conjugate=True)
+    return {_out(op): out.reshape(1, -1)}
+
+
+def _argmax_partial(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    value, index = env["logits"].float().max(dim=-1, keepdim=True)
+    return {"partial_value": value, "partial_index": index}
+
+
+def _argmax_reduce(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    best = env["partial_value"].argmax(dim=-1, keepdim=True)
+    return {"token": env["partial_index"].gather(-1, best)}
+
+
+_KERNELS: dict[str, _Fn] = {
+    "embedding": _embedding,
+    "rmsnorm_hopper": _rmsnorm,
+    "linear_swapAB_hopper": _linear,
+    "linear_swapAB_with_residual_hopper": _linear_residual,
+    "silu_mul": _shared_act,
+    "moe_silu_mul": _experts_act,
+    "moe_w13_linear_sm90": _experts_linear,
+    "moe_w2_linear_sm90": _experts_linear,
+    "argmax_partial_sm100": _argmax_partial,
+    "argmax_reduce": _argmax_reduce,
+}
+_GLUE: dict[str, _Fn] = {
+    "router_topk": _router_topk,
+    "moe_combine": _moe_combine,
+    "attend_split": _attend_split,
+    "attend_merge": _attend_merge,
+    "attn_inverse_rope": _inverse_rope,
+}
+# Plan inputs produced inside the CPU runtime rather than by a plan op.
+_RUNTIME_INPUTS = {"tokens", "rows", "q_a", "residual"}
+
+
+def unsupported_ops(plan: Any) -> list[tuple[Any, str]]:
+    """(op, why) for every plan op the CPU runtime cannot execute, in plan order."""
+    refused, produced = [], set()
+    for op in plan.ops:
+        if op.kernel is not None and op.kernel not in _KERNELS:
+            refused.append((op, f"kernel {op.kernel} has no CPU implementation"))
+        elif op.kernel is None and op.name not in _GLUE:
+            missing = [k for k in op.inputs if k not in produced and k not in _RUNTIME_INPUTS]
+            why = f"input {missing[0]} has no producer in the plan" if missing else "no CPU implementation"
+            refused.append((op, f"glue op {op.name}: {why}"))
+        produced |= set(op.outputs)
+    return refused

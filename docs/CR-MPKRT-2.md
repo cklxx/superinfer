@@ -10,7 +10,8 @@ behind a wall we can lift out in one commit.
 superinfer/mpk/port.py            Protocol + dataclasses. The only names our code may use:
                                   Plan, Runtime, PlanBuilder, RuntimeBinder, Metrics. No Mirage types leak here.
 superinfer/mpk/adapters/mirage/   Everything from upstream, pinned. Imports mirage freely, exports only the port.
-superinfer/mpk/adapters/fake/      Same port, no device. Proves the port is honest (two implementations).
+superinfer/mpk/adapters/cpu/       Same port, real torch maths on the CPU. No mocks anywhere: a mock hides exactly the
+                                  bugs we are hunting, and the owner asked for it to be deleted outright.
 superinfer/mpk/builders/          Our V4.1 graph builder. Knows the port, not Mirage.
 ```
 
@@ -19,8 +20,9 @@ Rules enforced by tests, not by intent:
 1. `grep -rn "mirage" superinfer/ --include=*.py` outside `superinfer/mpk/adapters/` returns zero hits.
    One test, one assertion.
 2. `port.py` contains no import of anything under `adapters/`.
-3. Both adapters satisfy `port.Runtime` — a `FakeRuntime` that cannot pass is a port that is too wide.
-4. Deleting `superinfer/mpk/adapters/mirage/` must leave the tree importable and the fake path green. That is the "MPK was a
+3. Both adapters satisfy `port.Runtime`. There is no fake implementation: a stub that returns invented tokens proves
+   nothing and is deleted on sight.
+4. Deleting `superinfer/mpk/adapters/mirage/` must leave the tree importable and the CPU path green. That is the "MPK was a
    short-term bet" exit, and it is a test, not a promise.
 
 ## Getting it in, reproducibly

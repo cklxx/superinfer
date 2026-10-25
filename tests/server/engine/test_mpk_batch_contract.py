@@ -60,7 +60,7 @@ class LogitsBackend(StepBackend):
 
 def make(monkeypatch, backend, batch=1):
     monkeypatch.setattr(mpk, "_create_backend", lambda config: backend)
-    return lambda: mpk.MPKEngine(mpk.MPKEngineConfig("fake", "fake", "deepseek_v4_1", 16, batch))
+    return lambda: mpk.MPKEngine(mpk.MPKEngineConfig("unused-model", "unused-model", "deepseek_v4_1", 16, batch))
 
 
 def test_mpk_contract_and_batch_outputs(monkeypatch):

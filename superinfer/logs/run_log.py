@@ -187,8 +187,8 @@ def client_tokens(steps: Iterable[dict[str, Any]]) -> dict[str, list[int | None]
 
 
 def pending(run: dict[str, Any]) -> bool:
-    """True when a run's numbers are not device measurements: fake runtime, or no GPU."""
-    return run["runtime"] == "fake" or run["device"] == "cpu"
+    """True when a run's numbers are not device measurements: no GPU (the CPU adapter, or a step that never ran)."""
+    return run["device"] == "cpu"
 
 
 # --- collection from what a node step leaves behind -------------------------------------------------------------
@@ -309,7 +309,7 @@ def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Pat
         summary = json.loads((Path(lab_dir) / "summary.json").read_text())
         records = [json.loads(line) for line in (Path(lab_dir) / "records.jsonl").read_text().splitlines() if line.strip()]
         if summary.get("synthetic"):
-            raise SchemaError(f"{lab_dir} is a synthetic lab run (fake backend); its numbers are not measurements")
+            raise SchemaError(f"{lab_dir} is a synthetic lab run (lab/run.py --dry-run); its numbers are not measurements")
     events = server_events(server_log)
     bound = next((e for e in reversed(events) if e["event"] == "mpk_runtime_bound"), None)
     if bound is not None:
@@ -324,7 +324,7 @@ def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Pat
         import yaml
 
         revision = (yaml.safe_load(Path(config).read_text()).get("model") or {}).get("revision")
-    device = "cpu" if runtime == "fake" or not_run else device_facts(gpus)
+    device = "cpu" if runtime == "cpu" or not_run else device_facts(gpus)
     with RunLog(directory) as log:
         log.run(model=model_facts(model_dir, revision), commit=commit, engine=engine, runtime=runtime,
                 load=load_facts(load), device=device, start=_lab_time(summary))
