@@ -58,12 +58,73 @@ generation, identity, costs, totals, missing/duplicate rows and runnable configs
 confidence/capacity regression; and eight existing parametrized checks expanded by the two new
 configs. The new tests also reject missing metrics, duplicate measurements and mismatched recipes.
 The focused lab suite passed **152 passed, 4 skipped**. Skips here are the existing real CPU-kernel
-tests because this acceptance venv has no torch. The initial whole-repository gate after the repair
-passed **1113 passed, 142 skipped**; the final gate additionally collects the last two negative tests.
+tests because this acceptance venv has no torch. The final repository gate passed
+**1115 passed, 142 skipped, 1 warning** (the existing Starlette/AnyIO deprecation).
 
 There are no change requests. No D-n decision blocked CPU pre-registration. D-3, D-6, D-12, D-15
 and D-16 remain H200-round decisions; this work does not claim to settle them. H200 correctness,
 performance, model quality and adapter availability remain unverified by these CPU checks.
 
-The final clean-tree acceptance and machine-check evidence are appended after committing the
-implementation so that the lab's dirty-tree refusal is exercised without an override.
+Clean-tree acceptance on implementation commit `406d7078dc8e` exited **0**, with no
+`--allow-dirty` override:
+
+```sh
+scripts/gate.sh && .venv/bin/python lab/run.py --dry-run lab/configs/m1_gemm.yaml
+```
+
+The import check loaded 54 modules and the route check listed eight routes. Actual output tail:
+
+
+```text
+1115 passed, 142 skipped, 1 warning in 42.65s
+RUN m1_gemm (M1) -> /home/ckl/projects/superinfer-wt/CXEXPTS/lab/runs/m1_gemm-20261025T044830Z-406d707-dry
+  git 406d7078dc8e  backend fake SYNTHETIC (fake backend)  arch sm90  measurements 35/35  records 35  errors 0  6.93 min x 1 GPU
+  kernels: moe=m_grouped_fp8_fp4_gemm_nt_contiguous  fallback_hits=3 (attention, candidate_index, gate)
+
+  rule                         metric                                value    threshold     n  status
+  fp8_gemm_correct             max(kernel_rms_rel_err)            0.002576      <= 0.01    35  PASS
+  fp8_gemm_latency             median(latency_p50_ms)             0.008062            -    35  RECORDED
+
+  COMPLETE
+  artifacts: /home/ckl/projects/superinfer-wt/CXEXPTS/lab/runs/m1_gemm-20261025T044830Z-406d707-dry/records.jsonl  /home/ckl/projects/superinfer-wt/CXEXPTS/lab/runs/m1_gemm-20261025T044830Z-406d707-dry/summary.json
+```
+
+The complete machine check also exited **0** on the clean tree, opening and estimating all configs
+and executing every documented dry run. The final repository action repeats this check after the
+evidence commit; it does not regenerate or edit either table.
+
+```sh
+.venv/bin/python lab/check_experiments.py --dry-run
+```
+
+```text
+CHECK M1 lab/configs/m1_gemm.yaml: 7.0 GPU-minutes; dry-run exit 0
+CHECK M2 lab/configs/m2_attention.yaml: 10.0 GPU-minutes; dry-run exit 0
+CHECK M3 lab/configs/m3_indexer.yaml: 5.6 GPU-minutes; dry-run exit 0
+CHECK M7 lab/configs/m7_low_m.yaml: 4.1 GPU-minutes; dry-run exit 0
+CHECK S3 lab/configs/s3_serve.yaml: 20.0 GPU-minutes; dry-run exit 0
+CHECK M-PRECISION lab/configs/m_precision.yaml: 9.7 GPU-minutes; dry-run exit 0
+CHECK M-SPEC lab/configs/m-spec.yaml: 736.0 GPU-minutes; dry-run exit 0
+CHECK M-FUSION lab/configs/m_fusion.yaml: 2.2 GPU-minutes; dry-run exit 0
+TOTAL 794.6 GPU-minutes
+SELF-CHECK 8/8 rows agree
+```
+
+Files changed (final line counts; no production engine or dependency changes):
+
+| File | Lines |
+|---|---:|
+| `bench/tox/model.py` | 699 |
+| `docs/experiments.md` | 105 |
+| `docs/reports/cx-expts.md` | 130 |
+| `lab/ablation.py` | 73 |
+| `lab/backends.py` | 497 |
+| `lab/check_experiments.py` | 161 |
+| `lab/config.py` | 456 |
+| `lab/configs/m-spec.yaml` | 87 |
+| `lab/configs/m_fusion.yaml` | 62 |
+| `lab/configs/m_precision.yaml` | 64 |
+| `lab/run.py` | 274 |
+| `tests/server/lab/test_ablations.py` | 133 |
+| `tests/server/lab/test_draft_sweep.py` | 167 |
+| `tests/server/lab/test_experiments.py` | 97 |
