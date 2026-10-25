@@ -46,3 +46,10 @@ for i in $(seq 1 "$ATTEMPTS"); do
   sleep $((15 * i))
 done
 echo "=== giving up after $ATTEMPTS attempts, commits=$(git rev-list --count main..HEAD)" >> "$LOG"
+
+# completion marker so a supervisor can pick the work up without polling the log
+{
+  printf '{"worker":"%s","head":"%s","commits":%s,"branch":"%s","finished":"%s"}\n' \
+    "$NAME" "$(git rev-parse --short HEAD)" "$(git rev-list --count main..HEAD)" \
+    "$(git rev-parse --abbrev-ref HEAD)" "$(date -u +%FT%TZ)"
+} > "$WT/logs/$NAME.done"
