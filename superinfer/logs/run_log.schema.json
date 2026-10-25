@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "superinfer/logs/run_log.schema.json",
+  "title": "superinfer run log record (one line of run.jsonl)",
+  "description": "Prose: docs/log-schema.md. The writer and reader in superinfer/logs/run_log.py validate every record against $defs[record.type]. null means not measured; readers print it as `pending device`.",
+  "type": "object",
+  "required": ["type"],
+  "properties": {"type": {"enum": ["run", "step", "kernel", "summary"]}},
+  "allOf": [
+    {"if": {"properties": {"type": {"const": "run"}}}, "then": {"$ref": "#/$defs/run"}},
+    {"if": {"properties": {"type": {"const": "step"}}}, "then": {"$ref": "#/$defs/step"}},
+    {"if": {"properties": {"type": {"const": "kernel"}}}, "then": {"$ref": "#/$defs/kernel"}},
+    {"if": {"properties": {"type": {"const": "summary"}}}, "then": {"$ref": "#/$defs/summary"}}
+  ],
+  "$defs": {
+    "time": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|\\+00:00)$"},
+    "number": {"type": ["number", "null"]},
+    "count": {"type": ["integer", "null"], "minimum": 0},
+    "text": {"type": ["string", "null"]},
+    "axis": {"oneOf": [{"type": "integer"}, {"type": "array", "items": {"type": "integer"}}, {"type": "null"}]},
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "time", "model", "commit", "engine", "runtime", "load", "device", "start"],
+      "properties": {
+        "type": {"const": "run"},
+        "time": {"$ref": "#/$defs/time"},
+        "model": {
+          "type": "object", "additionalProperties": false, "required": ["path", "revision", "config_sha256"],
+          "properties": {"path": {"$ref": "#/$defs/text"}, "revision": {"$ref": "#/$defs/text"},
+                         "config_sha256": {"$ref": "#/$defs/text"}}
+        },
+        "commit": {
+          "type": "object", "additionalProperties": false, "required": ["sha", "dirty"],
+          "properties": {"sha": {"$ref": "#/$defs/text"}, "dirty": {"type": ["boolean", "null"]}}
+        },
+        "engine": {"enum": ["deepinfer", "mpk", "ref"]},
+        "runtime": {"enum": ["deepinfer", "mirage", "fake", "external", null]},
+        "load": {
+          "type": "object", "additionalProperties": false,
+          "required": ["config_sha256", "batch", "input_len", "output_len", "repetitions", "seed"],
+          "properties": {"config_sha256": {"$ref": "#/$defs/text"}, "batch": {"$ref": "#/$defs/axis"},
+                         "input_len": {"$ref": "#/$defs/axis"}, "output_len": {"$ref": "#/$defs/axis"},
+                         "repetitions": {"$ref": "#/$defs/count"}, "seed": {"$ref": "#/$defs/axis"}}
+        },
+        "device": {
+          "oneOf": [
+            {"const": "cpu"},
+            {"type": "object", "additionalProperties": false, "required": ["name", "cc", "count"],
+             "properties": {"name": {"type": "string"}, "cc": {"type": "string"}, "count": {"type": "integer", "minimum": 1}}}
+          ]
+        },
+        "start": {"$ref": "#/$defs/time"}
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "time", "request_id", "step", "token_id", "latency_us", "hbm_bytes"],
+      "properties": {
+        "type": {"const": "step"},
+        "time": {"$ref": "#/$defs/time"},
+        "request_id": {"type": "string"},
+        "step": {"type": "integer", "minimum": 0},
+        "token_id": {"type": ["integer", "null"]},
+        "latency_us": {"$ref": "#/$defs/number"},
+        "hbm_bytes": {"$ref": "#/$defs/number"}
+      }
+    },
+    "kernel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "time", "role", "op", "kernel", "launches", "total_us"],
+      "properties": {
+        "type": {"const": "kernel"},
+        "time": {"$ref": "#/$defs/time"},
+        "role": {"$ref": "#/$defs/text"},
+        "op": {"$ref": "#/$defs/text"},
+        "kernel": {"$ref": "#/$defs/text"},
+        "launches": {"$ref": "#/$defs/count"},
+        "total_us": {"$ref": "#/$defs/number"}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "time", "ttft_ms", "itl_p50_ms", "itl_p95_ms", "tok_s", "peak_hbm_bytes"],
+      "properties": {
+        "type": {"const": "summary"},
+        "time": {"$ref": "#/$defs/time"},
+        "ttft_ms": {"$ref": "#/$defs/number"},
+        "itl_p50_ms": {"$ref": "#/$defs/number"},
+        "itl_p95_ms": {"$ref": "#/$defs/number"},
+        "tok_s": {"$ref": "#/$defs/number"},
+        "peak_hbm_bytes": {"$ref": "#/$defs/number"}
+      }
+    }
+  }
+}
