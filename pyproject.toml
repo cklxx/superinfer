@@ -39,6 +39,7 @@ markers = [
     "long_context: long-input/output decode PPL regression",
     "gpu: unit tests requiring a working GPU",
     "numerics: kernel numerical acceptance against a float32 torch reference (CUDA; skips without it)",
+    "kernel_role(family, role, kernel): the docs/kernel-test-map.md row a numerics test covers",
 ]
 
 [tool.ruff.lint]

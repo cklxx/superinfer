@@ -180,9 +180,11 @@ class Env:
         except ImportError as exc:
             skip(row, kernel, f"deep_gemm is not importable ({exc})", self.label)
 
-    def check(self, row: str, kernel: str, reference, candidate, *, case: str = "") -> float:
-        """Record and assert the scaled max error of `candidate` against the float32 `reference`."""
-        tolerance = TOLERANCES[(row, kernel)]
+    def check(self, row: str, kernel: str, reference, candidate, *, case: str = "",
+              tolerance: Tolerance | None = None) -> float:
+        """Record and assert the scaled max error of `candidate` against the float32 `reference`.
+        `tolerance` defaults to TOLERANCES[(row, kernel)]; a bucket file passes its own module-level one."""
+        tolerance = tolerance or TOLERANCES[(row, kernel)]
         ref, cand = reference.float(), candidate.float()
         if ref.shape != cand.shape:
             raise AssertionError(f"{row} [{kernel}]: shape {tuple(cand.shape)} != reference {tuple(ref.shape)}")
