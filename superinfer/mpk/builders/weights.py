@@ -329,8 +329,9 @@ TINY_WIDTHS = {"vocab_size": 1024, "hidden_size": 256, "moe_intermediate_size": 
 def synthetic_config(layers: int, experts: int, *, tiny: bool = False) -> dict[str, Any]:
     """The V4.1 fixture config with `num_hidden_layers` and `n_routed_experts` reduced, per-layer lists cut.
 
-    `tiny`: the widths in TINY_WIDTHS and every main layer dense (compress_ratio 0). The plan's compressed layers read
-    an index query and index keys no plan op produces, so no runtime can execute them yet."""
+    `tiny`: the widths in TINY_WIDTHS, every main layer dense (compress_ratio 0), native tokenizer compatibility.
+    The plan's compressed layers read an index query and index keys no plan op produces, so no runtime can execute
+    them yet."""
     cfg = json.loads(FIXTURE_CONFIG.read_text())
     t = cfg["text_config"]
     if not 1 <= layers <= t["num_hidden_layers"]:
@@ -344,6 +345,8 @@ def synthetic_config(layers: int, experts: int, *, tiny: bool = False) -> dict[s
     t["num_hidden_layers"], t["n_routed_experts"] = layers, experts
     if tiny:
         t |= TINY_WIDTHS
+        # the release fixups put the multimodal spans at the release vocab; native keeps the tiny vocab's tokenizer
+        cfg["tokenizer_compatibility"] = "native"
         t["compress_ratios"] = [0] * layers + t["compress_ratios"][layers:]
     return cfg
 

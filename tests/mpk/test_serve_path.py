@@ -29,11 +29,7 @@ MAX_LEN = 512
 def runtime(tmp_path, monkeypatch, *extra):
     monkeypatch.setenv(RUNTIME_ENV, "cpu")
     model = weights.write_synthetic(tmp_path / "DeepSeek-V4.1-Flash", layers=4, tiny=True)
-    config_path = model / "config.json"
-    config = json.loads(config_path.read_text())
-    # The synthetic tokenizer covers the text vocab only; native compatibility skips the release multimodal layout.
-    config["tokenizer_compatibility"] = "native"
-    config_path.write_text(json.dumps(config))
+    config = json.loads((model / "config.json").read_text())
     # Keep only tensors the plan reads: loading a tensor the parameter map leaves unused is refused
     # (docs/CHANGE-REQUESTS.md, "MPK load refuses unused checkpoint tensors").
     plan = build_v41_graph(config, seq_len=MAX_LEN, max_new=MAX_LEN, device="cuda")
