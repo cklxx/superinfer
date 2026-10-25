@@ -1,9 +1,10 @@
-"""Bind a DeepSeek-V4.1 checkpoint on disk to the weights a `GraphPlan` owns, one shard at a time.
+"""Bind a DeepSeek-V4.1 checkpoint on disk to the weights a `GraphPlan` owns (docs/mpk-v41-run.md §10 I-2).
 
 `open_checkpoint` reads `config.json` and the header of every safetensors shard, never a tensor payload.
 `map_parameters` resolves each plan weight key (`deepseek_v4_1.py` `PlanOp.weights`) to checkpoint tensor
-names. `load_shard` maps one shard and returns zero-copy views, so the 1103 GB BF16 plan (510 GB on disk as
-FP8/FP4) never has to fit twice. Torch is imported only for a CUDA device.
+names. `load_shard` maps one shard and returns zero-copy views, for inspection and tests: the serving loader is
+`superinfer.engine._safetensors.load_checkpoint`. `--synthetic DIR` writes a small BF16 checkpoint with the
+released names for the no-GPU path. Torch is imported only for a CUDA `load_shard`.
 
 The tensor-name scheme is the released checkpoint's own (`layers.{L}.attn.wq_a.weight`, `ffn.experts.{e}.w1`),
 the one `deepinfer/hugging_face/names.py` loads; the DeepSeek-V3 HF names (`kv_a_proj_with_mqa`, `q_b_proj`,
@@ -12,9 +13,11 @@ the one `deepinfer/hugging_face/names.py` loads; the DeepSeek-V3 HF names (`kv_a
 
 from __future__ import annotations
 
+import argparse
 import json
 import mmap
 import struct
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +26,7 @@ from typing import Any
 import numpy as np
 
 INDEX = "model.safetensors.index.json"
+FIXTURE_CONFIG = Path(__file__).resolve().parents[3] / "tests/server/models/checkpoints/deepseek_v4_1/config.json"
 
 # safetensors dtype -> numpy storage dtype. numpy has no bf16/fp8: those come back as same-width raw bits,
 # and `TensorInfo.dtype` keeps the real type.
@@ -32,13 +36,12 @@ _NUMPY = {"BF16": np.uint16, "F16": np.float16, "F32": np.float32, "F64": np.flo
 _TORCH = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "F64": "float64", "F8_E4M3": "float8_e4m3fn",
           "F8_E5M2": "float8_e5m2", "F8_E8M0": "float8_e8m0fnu", "I8": "int8", "U8": "uint8", "I16": "int16",
           "I32": "int32", "I64": "int64", "BOOL": "bool"}
-# Plan dtype -> the safetensors dtype it stores as, and the config.json spelling.
+_WIDTH = {"BF16": 2, "F32": 4}
+# Plan dtype -> the safetensors dtype it stores as; config.json spelling -> plan dtype.
 _PLAN_DTYPE = {"bf16": "BF16"}
 _CONFIG_DTYPE = {"bfloat16": "bf16", "float16": "fp16", "float32": "fp32"}
-# Stored at higher precision than the plan; cast on load (gate.bias, attn_sink, hc_* are F32 in V4.1).
+# Stored wider than the plan and cast on load: V4.1 keeps gate.bias (and attn_sink, hc_*) in F32.
 _WIDER = {"F32"}
-# Quantized storage: legal only next to its `.scale` (F8_E8M0 block scales; I8 holds two packed FP4 E2M1).
-_QUANTIZED = {"F8_E4M3", "I8", "U8"}
 
 
 class CheckpointError(RuntimeError):
@@ -73,7 +76,7 @@ class TensorInfo:
 class CheckpointIndex:
     root: Path
     config: dict[str, Any]
-    shards: tuple[str, ...]  # file names, in index order
+    shards: list[str]  # file names, in index order
     tensors: Mapping[str, TensorInfo]
 
     @property
@@ -120,13 +123,13 @@ def open_checkpoint(path: str | Path) -> CheckpointIndex:
     index_path = root / INDEX
     if index_path.is_file():
         weight_map: dict[str, str] = json.loads(index_path.read_text())["weight_map"]
-        shards = tuple(dict.fromkeys(weight_map.values()))
+        shards = list(dict.fromkeys(weight_map.values()))
         absent = [s for s in shards if not (root / s).is_file()]
         if absent:
             raise _missing_shard(root, absent[0], len(shards), len(absent))
     else:
         weight_map = {}
-        shards = tuple(p.name for p in sorted(root.glob("*.safetensors")))
+        shards = [p.name for p in sorted(root.glob("*.safetensors"))]
         if not shards:
             raise CheckpointError(f"checkpoint missing: {index_path} (and no *.safetensors in {root})")
     tensors: dict[str, TensorInfo] = {}
@@ -134,61 +137,33 @@ def open_checkpoint(path: str | Path) -> CheckpointIndex:
         for name, entry in _read_header(root / shard).items():
             tensors[name] = TensorInfo(shard, entry["dtype"], tuple(entry["shape"]), tuple(entry["data_offsets"]))
     for name, shard in weight_map.items():
-        if tensors.get(name, None) is None or tensors[name].shard != shard:
+        if name not in tensors or tensors[name].shard != shard:
             raise CheckpointError(f"{INDEX} puts {name} in {shard}, whose header does not hold it")
     return CheckpointIndex(root, config, shards, tensors)
 
 
 # --- parameter map -----------------------------------------------------------------------------------------------
 
-@dataclass(frozen=True, slots=True)
-class ParamEntry:
-    """One plan weight bound to the checkpoint tensors that make it, concatenated along dim 0 in this order."""
-
-    op: str
-    op_index: int
-    layer: int | None
-    key: str  # the PlanOp.weights key
-    tensors: tuple[str, ...]
-    scales: tuple[str | None, ...]  # `.scale` per tensor, None when stored unquantized
-    dtypes: tuple[str, ...]
-    shards: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class Unmapped:
-    op: str
-    op_index: int
-    layer: int | None
-    key: str
-    reason: str
-
-
 @dataclass
 class ParameterMap:
-    entries: list[ParamEntry] = field(default_factory=list)
-    unmapped: list[Unmapped] = field(default_factory=list)  # plan weights with no checkpoint tensor
-    unclaimed: list[str] = field(default_factory=list)  # checkpoint tensors (not scales) no plan op reads
+    """Checkpoint tensor -> the plan weight it feeds. Many tensors may feed one weight (`experts.w13` is every
+    expert's w1 then w3): they concatenate along dim 0 in `entries` order; nothing is reshaped at map time."""
 
-    def covers(self, op: str) -> bool:
-        """True when every weight of every op named `op` is mapped."""
-        mapped = {e.op for e in self.entries}
-        return op in mapped and not any(u.op == op for u in self.unmapped)
+    entries: dict[str, tuple[int, str]] = field(default_factory=dict)  # tensor name -> (op_index, weight_key)
+    unmapped_ops: list[str] = field(default_factory=list)  # "<op name>#<op index>", one per op missing a tensor
+    unused_tensors: list[str] = field(default_factory=list)  # checkpoint tensors no plan op reads
+    reasons: dict[str, str] = field(default_factory=dict)  # unmapped op -> the weight key and what is missing
 
-    def by_shard(self) -> dict[str, list[str]]:
-        """Shard -> the tensors (and scales) the plan reads from it, so a loader opens each shard once."""
-        out: dict[str, list[str]] = {}
-        for e in self.entries:
-            for name, scale, shard in zip(e.tensors, e.scales, e.shards):
-                out.setdefault(shard, []).extend(n for n in (name, scale) if n)
-        return out
+    def covers(self, op_index: int) -> bool:
+        """True when op `op_index` owns weights and every one of them is mapped."""
+        mapped = any(i == op_index for i, _ in self.entries.values())
+        return mapped and not any(label.endswith(f"#{op_index}") for label in self.unmapped_ops)
 
     def require_complete(self) -> None:
-        if self.unmapped:
-            first = self.unmapped[0]
-            raise UnmappedOpError(f"plan op {first.op} (index {first.op_index}, layer {first.layer}) weight "
-                                  f"{first.key!r} has no checkpoint tensor: {first.reason}; "
-                                  f"{len(self.unmapped)} plan weights unmapped")
+        if self.unmapped_ops:
+            first = self.unmapped_ops[0]
+            raise UnmappedOpError(f"{len(self.unmapped_ops)} plan ops have no checkpoint tensor (first: {first}: "
+                                  f"{self.reasons[first]})")
 
 
 # Plan weight key -> candidate name lists; each list is one concatenation, the first list fully present wins.
@@ -222,7 +197,7 @@ _GLOBAL_RULES: dict[str, tuple[tuple[str, ...], ...]] = {
     "norm.weight": (("norm.weight",),),
     "lm_head": (("head.weight",), ("lm_head.weight",)),
 }
-# Plan weights V4.1 stores no tensor for, and why (listed as unmapped, not skipped).
+# Plan weights V4.1 stores no tensor for, and why (reported as unmapped, not skipped).
 _NO_TENSOR = {
     "q_norm.weight": "dense_attention's per-head q norm (head_dim) has no V4.1 tensor; attn.q_norm is the "
                      "q_lora_rank norm, mapped to q_a_norm",
@@ -245,71 +220,69 @@ def _expand(names: tuple[str, ...], prefix: str | None, experts: int) -> list[st
     return out
 
 
-def _check_dtype(index: CheckpointIndex, name: str, plan_dtype: str) -> str | None:
-    """The `.scale` name for a quantized tensor, None for an unquantized one; DtypeMismatchError otherwise."""
-    info = index.tensors[name]
-    if info.dtype == _PLAN_DTYPE[plan_dtype] or info.dtype in _WIDER:
-        return None
-    if info.dtype in _QUANTIZED:
-        scale = index.resolve(f"{name.removesuffix('.weight')}.scale")
-        if scale is not None:
-            return scale
-        raise DtypeMismatchError(f"checkpoint tensor {name} is {info.dtype} with no "
-                                 f"{name.removesuffix('.weight')}.scale; the plan dtype is {plan_dtype}")
-    raise DtypeMismatchError(f"checkpoint tensor {name} is {info.dtype}; the plan dtype {plan_dtype} accepts "
-                             f"{_PLAN_DTYPE[plan_dtype]}, {sorted(_WIDER)} or scaled {sorted(_QUANTIZED)}")
+def _resolve_weight(index: CheckpointIndex, key: str, shape: tuple[int, ...],
+                    prefix: str | None) -> tuple[list[str] | None, str]:
+    """The checkpoint tensors of one plan weight, or None and what is missing."""
+    rules = _GLOBAL_RULES.get(key) if prefix is None else _LAYER_RULES.get(key)
+    if rules is None:
+        return None, _NO_TENSOR.get(key, "has no naming rule")
+    experts = shape[0] if key.startswith("experts.") else 1
+    tried = []
+    for names in rules:
+        wanted = _expand(names, prefix, experts)
+        found = [index.resolve(n) for n in wanted]
+        if all(found):
+            return found, ""
+        tried.append(next(n for n, r in zip(wanted, found) if r is None))
+    return None, f"absent from the checkpoint: {' / '.join(tried)}"
 
 
 def map_parameters(index: CheckpointIndex, plan: Any) -> ParameterMap:
-    """Bind every weight of every plan op to checkpoint tensors. Unmapped weights are listed, never dropped.
+    """Bind every weight of every plan op to checkpoint tensors. Ops missing a tensor land in `unmapped_ops`.
 
-    Raises DtypeMismatchError when the config's dtype or a mapped tensor's storage cannot feed `plan.dtype`.
+    Raises DtypeMismatchError when config.json's dtype differs from `plan.dtype`, or when a mapped tensor is
+    stored narrower than it (the released FP8/FP4 tensors against a BF16 plan), naming the first such tensor.
     """
     if plan.dtype not in _PLAN_DTYPE:
         raise DtypeMismatchError(f"plan dtype {plan.dtype!r}: the map knows {sorted(_PLAN_DTYPE)}")
     declared = _CONFIG_DTYPE.get(str(index.dtype), index.dtype)
     if declared is not None and declared != plan.dtype:
         raise DtypeMismatchError(f"checkpoint config.json dtype {index.dtype} does not match plan dtype {plan.dtype}")
-    text = index.config.get("text_config", index.config)
-    n_main = int(text["num_hidden_layers"])
+    accepted = {_PLAN_DTYPE[plan.dtype]} | _WIDER
+    n_main = int(index.config.get("text_config", index.config)["num_hidden_layers"])
     result = ParameterMap()
-    claimed: set[str] = set()
+    narrow: list[str] = []
     for op in plan.ops:
+        label = f"{op.name}#{op.index}"
         for key, shape in op.weights.items():
-            prefix = _layer_prefix(op.layer, n_main)
-            rules = _GLOBAL_RULES.get(key) if prefix is None else _LAYER_RULES.get(key)
-            if rules is None:
-                why = _NO_TENSOR.get(key, f"no naming rule for plan weight {key!r}")
-                result.unmapped.append(Unmapped(op.name, op.index, op.layer, key, why))
-                continue
-            experts = shape[0] if key.startswith("experts.") else 1
-            found, tried = None, []
-            for names in rules:
-                wanted = _expand(names, prefix, experts)
-                resolved = [index.resolve(n) for n in wanted]
-                if all(resolved):
-                    found = resolved
-                    break
-                tried.append(next(n for n, r in zip(wanted, resolved) if r is None))
+            found, why = _resolve_weight(index, key, shape, _layer_prefix(op.layer, n_main))
             if found is None:
-                result.unmapped.append(Unmapped(op.name, op.index, op.layer, key,
-                                                f"absent from the checkpoint: {' / '.join(tried)}"))
+                if label not in result.reasons:
+                    result.unmapped_ops.append(label)
+                    result.reasons[label] = f"{key!r} {why}"
                 continue
-            scales = tuple(_check_dtype(index, n, plan.dtype) for n in found)
-            result.entries.append(ParamEntry(op.name, op.index, op.layer, key, tuple(found), scales,
-                                             tuple(index.tensors[n].dtype for n in found),
-                                             tuple(index.tensors[n].shard for n in found)))
-            claimed.update(found)
-            claimed.update(s for s in scales if s)
-    result.unclaimed = sorted(n for n in index.tensors if n not in claimed and not n.endswith(".scale"))
+            result.entries.update((n, (op.index, key)) for n in found)
+            narrow += [n for n in found if index.tensors[n].dtype not in accepted]
+    if narrow:
+        first = index.tensors[narrow[0]]
+        quant = index.config.get("quantization_config")
+        raise DtypeMismatchError(
+            f"checkpoint tensor {narrow[0]} is {first.dtype}, plan dtype is {plan.dtype}; {len(narrow)} mapped "
+            f"tensors are stored narrower than the plan"
+            + (f" (quantization_config {quant.get('quant_method')}, experts {quant.get('expert_dtype')})"
+               if isinstance(quant, dict) else "")
+            + "; the owned SM90 linear and MoE tasks are BF16-only")
+    result.unused_tensors = sorted(n for n in index.tensors if n not in result.entries)
     return result
 
 
-# --- loading -----------------------------------------------------------------------------------------------------
+# --- loading (inspection and tests) ------------------------------------------------------------------------------
 
 def load_shard(index: CheckpointIndex, shard: str, device: str = "cpu") -> dict[str, Any]:
     """Every tensor of one shard. CPU: read-only numpy views over the shard's mapping (no copy; bf16/fp8 as raw
-    bits, see `_NUMPY`). CUDA: torch tensors, each copied once from the mapping to the device."""
+    bits, see `_NUMPY`). CUDA: torch tensors, each copied once from the mapping to the device.
+
+    For inspection and tests; serving streams with `superinfer.engine._safetensors.load_checkpoint`."""
     name = Path(shard).name
     if name not in index.shards:
         raise MissingShardError(f"checkpoint shard {name} is not one of the {len(index.shards)} shards of "
@@ -326,7 +299,8 @@ def load_shard(index: CheckpointIndex, shard: str, device: str = "cpu") -> dict[
     if device == "cpu":
         out = {}
         for n, t in infos.items():
-            array = np.frombuffer(mapped, dtype=_NUMPY[t.dtype], count=t.nbytes // np.dtype(_NUMPY[t.dtype]).itemsize,
+            dtype = np.dtype(_NUMPY[t.dtype])
+            array = np.frombuffer(mapped, dtype=dtype, count=t.nbytes // dtype.itemsize,
                                   offset=base + t.offsets[0]).reshape(t.shape)
             array.flags.writeable = False
             out[n] = array
@@ -336,3 +310,154 @@ def load_shard(index: CheckpointIndex, shard: str, device: str = "cpu") -> dict[
     raw = torch.frombuffer(mapped, dtype=torch.uint8)
     return {n: raw[base + t.offsets[0]:base + t.offsets[1]].view(getattr(torch, _TORCH[t.dtype])).reshape(t.shape)
             .to(device) for n, t in infos.items()}
+
+
+# --- synthetic checkpoint (no-GPU path) --------------------------------------------------------------------------
+
+# Tensors above this are zeros written as file holes, so a checkpoint at the real hidden size and vocab (embed and
+# head alone are 1.3 GB each in BF16) costs almost no disk; smaller ones are seeded random.
+SYNTHETIC_RANDOM_MAX_BYTES = 1 << 20
+
+
+def synthetic_config(layers: int, experts: int) -> dict[str, Any]:
+    """The V4.1 fixture config with `num_hidden_layers` and `n_routed_experts` reduced, per-layer lists cut."""
+    cfg = json.loads(FIXTURE_CONFIG.read_text())
+    t = cfg["text_config"]
+    if not 1 <= layers <= t["num_hidden_layers"]:
+        raise ValueError(f"--layers {layers} outside [1, {t['num_hidden_layers']}]")
+    if not t["num_experts_per_tok"] <= experts <= t["n_routed_experts"]:
+        raise ValueError(f"--experts {experts} outside [num_experts_per_tok={t['num_experts_per_tok']}, "
+                         f"{t['n_routed_experts']}]")
+    # compress_ratios holds one entry per main layer, then one per MTP layer.
+    ratios = t["compress_ratios"]
+    t["compress_ratios"] = ratios[:layers] + ratios[t["num_hidden_layers"]:]
+    t["num_hidden_layers"], t["n_routed_experts"] = layers, experts
+    return cfg
+
+
+def _synthetic_tensors(t: Mapping[str, Any]) -> list[tuple[str, dict[str, tuple[str, tuple[int, ...]]]]]:
+    """(shard file, {tensor: (dtype, shape)}): globals, one shard per layer, then the head."""
+    h, ql, hd, heads = t["hidden_size"], t["q_lora_rank"], t["head_dim"], t["num_attention_heads"]
+    groups, ol, inter, n = t["o_groups"], t["o_lora_rank"], t["moe_intermediate_size"], t["n_routed_experts"]
+    shared, hc = t["n_shared_experts"] * inter, t["hc_mult"]
+    shards = [{"embed.weight": ("BF16", (t["vocab_size"], h))}]
+    for layer in range(t["num_hidden_layers"]):
+        p = f"layers.{layer}"
+        tensors = {
+            f"{p}.attn_norm.weight": ("BF16", (h,)), f"{p}.ffn_norm.weight": ("BF16", (h,)),
+            f"{p}.attn.q_norm.weight": ("BF16", (ql,)), f"{p}.attn.kv_norm.weight": ("BF16", (hd,)),
+            f"{p}.attn.wq_a.weight": ("BF16", (ql, h)), f"{p}.attn.wkv.weight": ("BF16", (hd, h)),
+            f"{p}.attn.wq_b.weight": ("BF16", (heads * hd, ql)),
+            f"{p}.attn.wo_a.weight": ("BF16", (groups * ol, heads // groups * hd)),
+            f"{p}.attn.wo_b.weight": ("BF16", (h, groups * ol)), f"{p}.attn.attn_sink": ("F32", (heads,)),
+            f"{p}.ffn.gate.weight": ("BF16", (n, h)), f"{p}.ffn.gate.bias": ("F32", (n,)),
+            f"{p}.ffn.gate.bias_vl": ("F32", (n,)),
+            f"{p}.ffn.shared_experts.w1.weight": ("BF16", (shared, h)),
+            f"{p}.ffn.shared_experts.w3.weight": ("BF16", (shared, h)),
+            f"{p}.ffn.shared_experts.w2.weight": ("BF16", (h, shared)),
+        }
+        for e in range(n):
+            tensors |= {f"{p}.ffn.experts.{e}.w1.weight": ("BF16", (inter, h)),
+                        f"{p}.ffn.experts.{e}.w3.weight": ("BF16", (inter, h)),
+                        f"{p}.ffn.experts.{e}.w2.weight": ("BF16", (h, inter))}
+        for site in ("attn", "ffn"):  # hyper-connection mixers, unused by the plan
+            tensors |= {f"{p}.hc_{site}_base": ("F32", ((2 + hc) * hc,)),
+                        f"{p}.hc_{site}_fn": ("F32", ((2 + hc) * hc, hc * h)), f"{p}.hc_{site}_scale": ("F32", (3,))}
+        shards.append(tensors)
+    shards.append({"norm.weight": ("BF16", (h,)), "head.weight": ("BF16", (t["vocab_size"], h))})
+    return [(f"model-{i + 1:05d}-of-{len(shards):05d}.safetensors", s) for i, s in enumerate(shards)]
+
+
+def _random_payload(rng: np.random.Generator, dtype: str, count: int) -> bytes:
+    values = (rng.standard_normal(count, dtype=np.float32) * 0.02).astype(np.float32)
+    return (values.view(np.uint32) >> 16).astype(np.uint16).tobytes() if dtype == "BF16" else values.tobytes()
+
+
+def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[int, ...]]],
+                           rng: np.random.Generator) -> None:
+    header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
+    offset = 0
+    for name, (dtype, shape) in tensors.items():
+        nbytes = int(np.prod(shape)) * _WIDTH[dtype]
+        header[name] = {"dtype": dtype, "shape": list(shape), "data_offsets": [offset, offset + nbytes]}
+        offset += nbytes
+    raw = json.dumps(header).encode()
+    raw += b" " * (-len(raw) % 8)
+    with path.open("wb") as file:
+        file.write(struct.pack("<Q", len(raw)) + raw)
+        base = file.tell()
+        for name, (dtype, shape) in tensors.items():
+            start, end = header[name]["data_offsets"]
+            if end - start <= SYNTHETIC_RANDOM_MAX_BYTES:
+                file.seek(base + start)
+                file.write(_random_payload(rng, dtype, int(np.prod(shape))))
+        file.truncate(base + offset)
+
+
+def _write_tokenizer(root: Path, t: Mapping[str, Any], cfg: Mapping[str, Any]) -> None:
+    """A byte-level BPE over the full vocab: bos/eos/pad at the config's ids, 256 byte tokens, then fillers, so
+    every id a fake runtime emits decodes."""
+    from transformers.convert_slow_tokenizer import bytes_to_unicode
+
+    specials = {cfg["bos_token_id"]: "<｜begin▁of▁sentence｜>", cfg["eos_token_id"]: "<｜end▁of▁sentence｜>",
+                cfg["pad_token_id"]: "<｜▁pad▁｜>"}
+    ordinary = iter([*bytes_to_unicode().values(), *(f"<synthetic_{i}>" for i in range(t["vocab_size"]))])
+    vocab = {specials[i] if i in specials else next(ordinary): i for i in range(t["vocab_size"])}
+    tokenizer = {
+        "version": "1.0", "truncation": None, "padding": None,
+        "added_tokens": [{"id": i, "content": s, "single_word": False, "lstrip": False, "rstrip": False,
+                          "normalized": False, "special": True} for i, s in sorted(specials.items())],
+        "normalizer": None,
+        "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": True},
+        "post_processor": None,
+        "decoder": {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": True},
+        "model": {"type": "BPE", "dropout": None, "unk_token": None, "continuing_subword_prefix": None,
+                  "end_of_word_suffix": None, "fuse_unk": False, "byte_fallback": False, "ignore_merges": False,
+                  "vocab": vocab, "merges": []},
+    }
+    (root / "tokenizer.json").write_text(json.dumps(tokenizer, ensure_ascii=False))
+    (root / "tokenizer_config.json").write_text(json.dumps({
+        "tokenizer_class": "PreTrainedTokenizerFast", "bos_token": specials[cfg["bos_token_id"]],
+        "eos_token": specials[cfg["eos_token_id"]], "pad_token": specials[cfg["pad_token_id"]],
+        "add_bos_token": False, "add_eos_token": False}, ensure_ascii=False))
+
+
+def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed: int = 0) -> Path:
+    """A BF16 V4.1 checkpoint with the released tensor names: config.json, shards + index, tokenizer.json."""
+    root = Path(root)
+    cfg = synthetic_config(layers, experts)
+    t = cfg["text_config"]
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.json").write_text(json.dumps(cfg, indent=2))
+    rng = np.random.default_rng(seed)
+    weight_map = {}
+    for shard, tensors in _synthetic_tensors(t):
+        _write_synthetic_shard(root / shard, tensors, rng)
+        weight_map |= dict.fromkeys(tensors, shard)
+    total = sum(end - start for shard in dict.fromkeys(weight_map.values())
+                for start, end in (e["data_offsets"] for e in _read_header(root / shard).values()))
+    (root / INDEX).write_text(json.dumps({"metadata": {"total_size": total}, "weight_map": weight_map}, indent=2))
+    _write_tokenizer(root, t, cfg)
+    return root
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m superinfer.mpk.builders.weights", description=__doc__.split("\n")[0])
+    parser.add_argument("--synthetic", type=Path, required=True, metavar="DIR",
+                        help="write a BF16 V4.1 checkpoint with the released tensor names into DIR")
+    parser.add_argument("--layers", type=int, default=2)
+    parser.add_argument("--experts", type=int, default=8)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args(argv)
+    try:
+        root = write_synthetic(args.synthetic, layers=args.layers, experts=args.experts, seed=args.seed)
+    except ValueError as exc:
+        parser.error(str(exc))
+    index = open_checkpoint(root)
+    print(json.dumps({"path": str(root), "shards": len(index.shards), "tensors": len(index.tensors),
+                      "total_bytes": index.total_bytes, "dtype": index.dtype}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
