@@ -601,6 +601,11 @@ class MQA(nn.Module):
             )
             if self.is_candidate_topk_source:
                 self._topk_candidate_block(p_sum, klen, 0, cross_layer_runtime)
+            if self.profile.kernels.select("index_topk", candidates=candidate_blocks is not None) == "triton_topk_remap":
+                # top-k and convert_kv_index in one launch (superinfer/kernels/fused/topk.py)
+                from superinfer.kernels.fused.topk import topk_remap
+
+                return topk_remap(p_sum, self.topk_tokens, topk_lens, input_metadata.block_tables, compressed_block_size)
             topk_index = topk(
                 p_sum,
                 self.topk_tokens,

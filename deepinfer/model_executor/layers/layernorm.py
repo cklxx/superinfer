@@ -6,6 +6,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from deepinfer import PLATFORM
 from deepinfer.model_executor.layers.linear import get_fp8_cast_params
 from deepinfer.model_executor.layers.tilelang_ops.norm import norm
 from deepinfer.model_executor.utils import reconstruct_param
@@ -48,6 +49,29 @@ class RMSNorm(nn.Module):
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         if fp8_cast_params is None:
             fp8_cast_params = get_fp8_cast_params() if self.use_fp8 else {}
+        if (
+            fp8_cast_params
+            and not fp8_cast_params.get("use_packed_ue8m0")
+            and out is None
+            and not return_bf16
+            and extra_sf_layout is None
+            and x.ndim == 2
+            and x.dtype == torch.bfloat16
+            and PLATFORM.profile.kernels["norm_quant"] == "triton_rmsnorm_fp8_quant"
+        ):
+            # residual + norm + FP32-scale FP8 cast in one launch (superinfer/kernels/fused/norm_quant.py)
+            from superinfer.kernels.fused.norm_quant import rmsnorm_fp8_quant
+
+            return rmsnorm_fp8_quant(
+                x,
+                self.weight,
+                self.variance_epsilon,
+                residual,
+                self.out_scale,
+                group=fp8_cast_params["num_per_channels"],
+                round_sf=fp8_cast_params["round_sf"],
+                col_major_sf=fp8_cast_params["use_tma_aligned_col_major_sf"],
+            )
         return norm(
             x,
             self.weight,

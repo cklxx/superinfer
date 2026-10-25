@@ -158,6 +158,18 @@ class V4AttentionBase(nn.Module):
     def _q_b_norm_rope(self, q: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
         if self.use_fused_norm_rope_attn_rope_cast:
             return q
+        if PLATFORM.profile.kernels["norm_rope_cast"] == "triton_norm_rope_cast":
+            from superinfer.kernels.fused.rope_cast import norm_rope_cast
+
+            return norm_rope_cast(
+                q,
+                positions,
+                self.rotary_emb.cos_sin_cache,
+                norm_weight=self.q_b_norm.weight if self.use_q_b_norm else None,
+                eps=self.q_b_norm.variance_epsilon if self.use_q_b_norm else 0.0,
+                offset=self.qk_head_dim - self.qk_rope_head_dim,
+                neox=self.rotary_emb.is_neox_style,
+            )
         result = fused_norm_rope_hadamard_cast_store_kvcache(
             q,
             norm_args=(NormArgs(self.q_b_norm.weight, self.q_b_norm.variance_epsilon) if self.use_q_b_norm else None),
@@ -189,7 +201,10 @@ class V4AttentionBase(nn.Module):
         )
 
     def _wv_and_o_proj(self, context: torch.Tensor | tuple[torch.Tensor, torch.Tensor], positions: torch.Tensor) -> torch.Tensor:
-        if not self.use_fused_norm_rope_attn_rope_cast:
+        triton_rope_cast = (
+            not self.use_fused_norm_rope_attn_rope_cast and PLATFORM.profile.kernels["norm_rope_cast"] == "triton_norm_rope_cast"
+        )
+        if not self.use_fused_norm_rope_attn_rope_cast and not triton_rope_cast:
             self.rotary_emb(positions, context[..., -self.qk_rope_head_dim :], conjugate=True)
         if isinstance(context, tuple):
             context_fp8, context_sf = context
@@ -197,7 +212,21 @@ class V4AttentionBase(nn.Module):
         else:
             gran = get_fp8_casting_granularity()
             total_q = context.shape[0]
-            context_fp8, context_sf = tile_kernels.quant.per_token_cast(context.view(total_q, -1), **get_fp8_cast_params())
+            if triton_rope_cast:
+                # inverse RoPE and the per-token cast in one launch (superinfer/kernels/fused/rope_cast.py)
+                from superinfer.kernels.fused.rope_cast import norm_rope_cast
+
+                context_fp8, context_sf = norm_rope_cast(
+                    context.view(total_q, -1, self.qk_head_dim),
+                    positions,
+                    self.rotary_emb.cos_sin_cache,
+                    offset=self.qk_head_dim - self.qk_rope_head_dim,
+                    neox=self.rotary_emb.is_neox_style,
+                    conjugate=True,
+                    group=gran,
+                )
+            else:
+                context_fp8, context_sf = tile_kernels.quant.per_token_cast(context.view(total_q, -1), **get_fp8_cast_params())
             context_fp8 = context_fp8.view(total_q, self.n_wv_group, self.wv_group_dim)
             context_sf = context_sf.view(
                 total_q,
