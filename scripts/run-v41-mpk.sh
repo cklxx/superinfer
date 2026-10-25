@@ -297,8 +297,13 @@ smoke() {  # T6 on lead3: MPKWIRE's head-only smoke, 1 GPU, a 4-layer synthetic 
   if [ $rc = 0 ] && [ -z "$missing" ]; then MPK_ROW=$MPK_DIR; return 0; fi
   # The ledger's failure line (rule (a) compares it): the first real cause. The full plan's refusal is expected
   # and the other SMOKE lines are informational, so they are not causes.
-  local cause; cause=$(grep -E 'Traceback|[Ee]rror|SMOKE FAIL|^SMOKE runtime ' "$MPK_DIR/smoke.txt" \
-    | grep -v -e '^SMOKE full plan' -e '^SMOKE runtime mirage$' | head -n1)
+  # Most specific first: an exception line (a bare "Traceback" header is the same for every crash), a wrong runtime,
+  # SMOKE FAIL, any error line, then the Traceback header.
+  local cause="" pattern
+  for pattern in '^[A-Za-z_.]+(Error|Exception)\b' '^SMOKE runtime ' '^SMOKE FAIL' '[Ee]rror' 'Traceback'; do
+    cause=$(grep -E "$pattern" "$MPK_DIR/smoke.txt" | grep -v -e '^SMOKE full plan' -e '^SMOKE runtime mirage$' | head -n1)
+    [ -n "$cause" ] && break
+  done
   echo "smoke: exit $rc, missing:${missing:- none}"
   echo "${cause:-smoke exit $rc, missing:$missing}"
   return 1

@@ -186,8 +186,14 @@ the command refuses a smoke or full run (exit 3, `REFUSED: stop rule ...`) when:
 
 Each rule lifts with `--after-fix <commit>`. The commit must be HEAD or an ancestor of it, and must not already be
 in the history of the run that triggered the rule. Dry runs are never refused. The smoke run (T6) is
-`bash scripts/run-v41-mpk.sh --smoke`: 1 GPU, a 4-layer synthetic checkpoint, the Mirage runtime forced, 8 tokens,
-cap 5 min. It passes when 8 ids come back and the server log's `mpk_runtime_bound` says `mirage`.
+`bash scripts/run-v41-mpk.sh --smoke`: 1 GPU, a 4-layer synthetic checkpoint (`--layers 4 --experts 8 --seed 0`),
+then `CUDA_VISIBLE_DEVICES=0 timeout 5m $PY -m superinfer.mpk.builders.wire --smoke <checkpoint> --tokens 8`, tee'd to
+`lab/runs/mpk-<tag>/smoke.txt` (cap 5 min). The full 4-layer plan refuses at bind (unwired op kinds), and the wire
+smoke records that refusal. It then launches the head-only subplan on the Mirage runtime against an fp32 reference.
+The step passes only with all three lines `SMOKE runtime mirage`, `SMOKE PASS` and `SMOKE launches 2`. When g++ is
+newer than 14 and `g++-14` exists, it exports `NVCC_CCBIN=g++-14`, because nvcc 12.8 rejects gcc 15. A failure
+books its first real cause (the exception line of a Traceback, a runtime other than mirage, `SMOKE FAIL`, or an error line) in the ledger,
+and rule (a) compares that line.
 
 ## 7. Device-only checks of the binding (GPU 0, after the command, ≈ 5 min)
 
