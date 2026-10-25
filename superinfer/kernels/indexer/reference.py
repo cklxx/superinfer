@@ -10,6 +10,10 @@ dequantized to fp32 before the products, so the only freedom left is reduction o
 `engine_candidate_mqa_logits` returns the engine's own `torch_candidate_mqa_logits`, executed from
 the source of `index_attn.py` without importing that module (it imports deep_gemm and deep_select),
 so tests and microbenches can also compare against exactly what the SM90 fallback runs.
+
+`numpy_paged_mqa_logits` is the same math on the paged decode branch in float64 numpy, from inputs already
+dequantized to float arrays; it is the reference the `decode_index` acceptance (max abs error, top-k overlap)
+is measured against.
 """
 
 from __future__ import annotations
@@ -45,6 +49,27 @@ def reference_candidate_mqa_logits(q, kv, weights, blocks, block_size, starts, e
             k = k * sf[pages, t % page_size].float().reshape(-1, 1)
         scores = (q[row].float() @ k.T).relu() * weights[row].float()[:, None]
         out[row] = torch.where(valid[row], scores.sum(0), -torch.inf)
+    return out
+
+
+def numpy_paged_mqa_logits(q, data, sf, weights, blocks, block_size, starts, ends, block_table):
+    """float64 numpy logits `[tokens, blocks.shape[1] * block_size]`, -inf on invalid columns.
+
+    q `[T, H, D]`, data `[pages, page, D]`, sf `[pages, page]`, weights `[T, H]` (float arrays); blocks,
+    starts, ends, block_table integer arrays.
+    """
+    import numpy as np
+
+    page_size = data.shape[1]
+    local = (blocks.astype(np.int64)[..., None] * block_size + np.arange(block_size)).reshape(blocks.shape[0], -1)
+    valid = (blocks.repeat(block_size, axis=1) >= 0) & (local < (ends - starts).astype(np.int64)[:, None])
+    out = np.full(local.shape, -np.inf)
+    for row in range(local.shape[0]):
+        t = local[row][valid[row]]
+        pages = block_table[row, t // page_size].astype(np.int64)
+        k = data[pages, t % page_size].astype(np.float64) * sf[pages, t % page_size].astype(np.float64)[:, None]
+        scores = np.maximum(q[row].astype(np.float64) @ k.T, 0.0) * weights[row].astype(np.float64)[:, None]
+        out[row, valid[row]] = scores.sum(0)
     return out
 
 
