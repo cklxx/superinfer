@@ -145,7 +145,7 @@ class GraphPlan:
     attention_impl: str
     include_mtp: bool
     ops: list[PlanOp]
-    derived: dict[str, tuple[int, str]]  # name -> (value, config expression)
+    derived: dict[str, tuple[int | float, str]]  # name -> (value, config expression)
     unmodeled: dict[str, str]  # config key -> what the plan leaves out
     kv_cache_bytes: int
 
@@ -198,8 +198,8 @@ def _numel(shape: tuple[int, ...]) -> int:
     return n
 
 
-def derive_dims(cfg: Mapping[str, Any]) -> dict[str, tuple[int, str]]:
-    """Every dimension the plan uses, with the config expression behind it."""
+def derive_dims(cfg: Mapping[str, Any]) -> dict[str, tuple[int | float, str]]:
+    """Every dimension the plan uses (and the router scale), with the config expression behind it."""
     t = _text_config(cfg)
     heads, head_dim, rope = _get(t, "num_attention_heads"), _get(t, "head_dim"), _get(t, "qk_rope_head_dim")
     groups = _get(t, "o_groups")
@@ -238,6 +238,8 @@ def derive_dims(cfg: Mapping[str, Any]) -> dict[str, tuple[int, str]]:
     for key in ("dspark_n_routed_experts", "dspark_num_experts_per_tok"):
         if key in t:
             d[key] = (_get(t, key), key)
+    if "routed_scaling_factor" in t:  # not a dimension: the router multiplies its normalised weights by it
+        d["routed_scaling_factor"] = (float(t["routed_scaling_factor"]), "routed_scaling_factor")
     return d
 
 
@@ -332,6 +334,7 @@ def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
                           notes=(f"planned task {row['kernel']} grid={row['grid']} {row['dtype']}, "
                                  f"reads {row['read_bytes']} bytes",)))
     ops[-1].outputs = {"attn_out": spec.attn_out}
+    ops[-1].weights = {"attn_sink": (spec.num_heads,)}  # per-head sink logits, joined in the merge's denominator
     return ops
 
 
