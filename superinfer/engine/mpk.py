@@ -59,7 +59,11 @@ class _Unsupported(ValueError):
 def _create_backend(config: MPKEngineConfig) -> _DeviceBackend:
     from superinfer.engine._mirage import _MirageBackend
 
-    return _MirageBackend(config)
+    # Construction only plans (no device); a plan refusal is the status row's missing piece.
+    try:
+        return _MirageBackend(config)
+    except RuntimeError as exc:
+        raise RuntimeError(f"MPK device backend is not configured: {exc}") from exc
 
 
 @dataclass(slots=True)
