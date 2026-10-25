@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import multiprocessing
 import os
 import shutil
@@ -31,7 +32,7 @@ import tempfile
 import time
 import traceback
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -64,7 +65,7 @@ from superinfer.engine.types import (
     TopLogprob,
 )
 from superinfer.models.tokenizer import Tokenizer
-from superinfer.observability import ServingError, configure_logging, emit, instance_id, log_stage
+from superinfer.observability import LogSettings, ServingError, configure_logging, emit, instance_id, log_stage
 
 if TYPE_CHECKING:
     from superinfer.balance.policy import DPRankPolicy
@@ -88,7 +89,12 @@ class DeepInferEngineConfig:
     lookahead_tokens: int = 0
     trust_remote_code: bool = True
     ipc_dir: str = "/tmp/superinfer"
-    env: dict[str, str] = field(default_factory=dict)  # DEEPINFER_* overrides applied in each worker
+    worker_start_timeout_s: float = 600.0
+    profile: str | None = None
+    force_unfused_attention: bool | None = None  # None uses the profile's choice, defaulting to True
+    prefix_cache: bool = False
+    draft_tokens: int = 5
+    log_settings: LogSettings | None = None  # Embedded callers may keep their own logging sinks.
 
 
 class DeepInferEngine:
@@ -114,6 +120,21 @@ class DeepInferEngine:
             raise ValueError("node_rank is outside the parallel layout")
         if parallel.data_parallel_size * parallel.context_parallel_size % parallel.expert_parallel_size:
             raise ValueError("DP * CP must be divisible by EP")
+        if (
+            isinstance(config.worker_start_timeout_s, bool)
+            or not isinstance(config.worker_start_timeout_s, (int, float))
+            or not math.isfinite(config.worker_start_timeout_s)
+            or config.worker_start_timeout_s <= 0
+        ):
+            raise ValueError("worker_start_timeout_s must be positive and finite")
+        if not isinstance(config.draft_tokens, int) or isinstance(config.draft_tokens, bool) or config.draft_tokens < 0:
+            raise ValueError("draft_tokens must be a nonnegative integer")
+        if config.force_unfused_attention is not None and not isinstance(config.force_unfused_attention, bool):
+            raise ValueError("force_unfused_attention must be a boolean or None")
+        if not isinstance(config.prefix_cache, bool):
+            raise ValueError("prefix_cache must be a boolean")
+        if config.log_settings is not None and not isinstance(config.log_settings, LogSettings):
+            raise ValueError("log_settings must be a LogSettings object or None")
         self._config = config
         self._policy = dp_policy
         self._transfer = kv_transfer
@@ -131,7 +152,7 @@ class DeepInferEngine:
         )
         # Draft length is process-wide in DeepInfer (deepinfer/environ.py:129, default 5); the sampler
         # sizes its verification for it at construction (deepinfer/model_executor/layers/sampler.py:105).
-        self._draft_tokens = int(config.env.get("DEEPINFER_USE_NEXTN_DECODE") or 5)
+        self._draft_tokens = config.draft_tokens
         self._health = EngineHealth(HealthStatus.STARTING)
         self._loads = {rank: EngineLoad(0, 0, 0, 0) for rank in self._ranks}
         self._pending: dict[str, tuple[int, asyncio.Queue]] = {}
@@ -173,9 +194,8 @@ class DeepInferEngine:
                 )
                 process.start()
                 self._processes[rank] = process
-            timeout = float(self._config.env.get("SUPERINFER_WORKER_START_TIMEOUT_S", "600"))
             ready = {}
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout(self._config.worker_start_timeout_s):
                 while len(ready) != len(self._ranks):
                     if not await self._transport.events.poll(100):
                         self._check_processes()
@@ -513,7 +533,7 @@ def _get_hf_tokenizer(model_path: str, trust_remote_code: bool) -> Any:
 
 
 # A private entry point carries the backend through spawn without changing the
-# frozen public worker signature or putting non-strings in config.env.
+# frozen public worker signature.
 _worker_transfer: KVTransferBackend | None = None
 
 
@@ -527,7 +547,6 @@ def _worker_entry(
 
 
 def _configure_devices(config: DeepInferEngineConfig, dp_rank: int) -> None:
-    os.environ.update(config.env)
     cp = config.parallel.context_parallel_size
     local_dp = config.parallel.data_parallel_size // config.parallel.num_nodes
     local_rank = dp_rank % local_dp
@@ -543,6 +562,8 @@ def _configure_devices(config: DeepInferEngineConfig, dp_rank: int) -> None:
     os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(selected)
     # The simple step loop requires synchronous outputs, not a deferred ZOS step.
     os.environ["DEEPINFER_ZERO_OVERHEAD_SCHEDULING"] = "0"
+    # DeepInfer owns these process-wide switches; supply the explicit serving choice.
+    os.environ["DEEPINFER_USE_NEXTN_DECODE"] = str(config.draft_tokens)
 
 
 def _force_unfused_attention() -> None:
@@ -563,18 +584,11 @@ def _spawn_context_worker(*args: Any) -> None:
     expose_all_gpus_to_cuda_driver = import_module("deepinfer.worker.runtime_config").expose_all_gpus_to_cuda_driver
 
     expose_all_gpus_to_cuda_driver()
-    if _execution_profile().force_unfused_attention:
-        _force_unfused_attention()
+    # This target is installed only when the resolved config selects unfused attention.
+    _force_unfused_attention()
     Worker = import_module("deepinfer.worker.worker").Worker
 
     Worker(*args)
-
-
-def _env_flag(name: str, default: bool) -> bool:
-    value = os.environ.get(name, "1" if default else "0").lower()
-    if value not in ("0", "1", "false", "true"):
-        raise ValueError(f"{name} must be 0 or 1")
-    return value in ("1", "true")
 
 
 @dataclass(frozen=True, slots=True)
@@ -583,9 +597,9 @@ class _ExecutionProfile:
     force_unfused_attention: bool = True
 
 
-def _execution_profile() -> _ExecutionProfile:
+def _execution_profile(config: DeepInferEngineConfig) -> _ExecutionProfile:
     """An optional JSON profile keeps precision a deployment decision (D-18)."""
-    path = os.environ.get("SUPERINFER_PROFILE")
+    path = config.profile
     data = json.loads(Path(path).read_text()) if path else {}
     if not isinstance(data, dict) or set(data) - {"precision", "force_unfused_attention"}:
         raise ValueError("profile accepts only precision and force_unfused_attention fields")
@@ -597,14 +611,14 @@ def _execution_profile() -> _ExecutionProfile:
             f"precision profile {profile.precision!r} is not built: H200 requires offline FP4 "
             "weight dequantization plus a non-FP4 KV allocation/kernel path; see docs/reports/group-C.md (D-18)"
         )
-    if "SUPERINFER_FORCE_UNFUSED_ATTENTION" in os.environ:
-        profile = replace(profile, force_unfused_attention=_env_flag("SUPERINFER_FORCE_UNFUSED_ATTENTION", True))
+    if config.force_unfused_attention is not None:
+        profile = replace(profile, force_unfused_attention=config.force_unfused_attention)
     return profile
 
 
 def _make_native_engine(config: DeepInferEngineConfig, dp_rank: int) -> Any:
-    profile = _execution_profile()
-    if _env_flag("SUPERINFER_PREFIX_CACHE", False):
+    profile = _execution_profile(config)
+    if config.prefix_cache:
         raise RuntimeError(
             "prefix reuse is unavailable: DeepInfer's Python Sequence binding does not expose "
             "the block table/checkpoints required by PrefixIndex; see docs/CHANGE-REQUESTS.md (C-1)"
@@ -747,10 +761,9 @@ def _worker_loop(config: DeepInferEngineConfig, dp_rank: int, transport: Any, en
 
 def run_engine_worker(config: DeepInferEngineConfig, dp_rank: int, addresses: IpcAddresses) -> None:
     """Configure devices before native imports, report failures, and step collectively."""
-    # Spawn does not inherit logging handlers. Configure only when the server
-    # executable supplied options, so embedded users/tests still own their sinks.
-    if "SUPERINFER_LOG_FORMAT" in os.environ:
-        configure_logging(os.environ.get("SUPERINFER_LOG_LEVEL", "info"), os.environ["SUPERINFER_LOG_FORMAT"])
+    # Spawn does not inherit logging handlers. The parent passes its settings explicitly.
+    if config.log_settings is not None:
+        configure_logging(config.log_settings)
     transport = open_worker(addresses, dp_rank)
     engine = None
     fields = dict(request_id=None, instance_id=instance_id("deepinfer", dp_rank),

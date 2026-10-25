@@ -96,7 +96,6 @@ def builder(monkeypatch):
     module.build_v41_graph = build_v41_graph
     module.bind_runtime = bind_runtime
     monkeypatch.setitem(sys.modules, BUILDER_MODULE, module)
-    monkeypatch.delenv("SUPERINFER_MPK_MAX_BATCH_SIZE", raising=False)
     return module
 
 
@@ -180,14 +179,13 @@ def test_mpk_v41_checkpoint_and_http_boundary(tmp_path, builder, caplog):
     assert runner.closed
 
 
-def test_mpk_v41_batch_and_stopping_boundaries(tmp_path, builder, monkeypatch):
-    monkeypatch.setenv("SUPERINFER_MPK_MAX_BATCH_SIZE", "2")
-    built = runtime(tmp_path)
+def test_mpk_v41_batch_and_stopping_boundaries(tmp_path, builder):
+    built = runtime(tmp_path, "--mpk-max-batch-size", "2")
 
     async def scenario():
         engine = built.engine
         await engine.start()
-        case = "batch of two from environment setting"
+        case = "batch of two from explicit configuration"
         try:
             runner = builder.runners[0]
             assert runner.limits == (0, 2, 512)

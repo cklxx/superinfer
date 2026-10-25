@@ -6,10 +6,12 @@ under D-1: no Mooncake, NIXL, cross-process KV transport, or two-node deployment
 
 ## Behavior and configuration
 
-* **PD-1, lifecycle:** `SUPERINFER_PD_ROOM_TIMEOUT_S` defaults to 30 seconds in both the
+* **PD-1, lifecycle:** `ServerArgs.pd_room_timeout_s` (`--pd-room-timeout-s`) defaults to 30 seconds in both the
   router and loopback. The router deadline covers discovery, publication wait, streaming,
-  and prefill completion. `SUPERINFER_PD_LEASE_S` defaults to the room timeout; loopback
-  leases are fixed, without renewal. `SUPERINFER_PD_CLEANUP_TIMEOUT_S` defaults to 1 second.
+  and prefill completion. `ServerArgs.pd_lease_s` (`--pd-lease-s`) defaults to the room timeout; loopback
+  leases are fixed, without renewal. `ServerArgs.pd_cleanup_timeout_s` (`--pd-cleanup-timeout-s`) defaults to 1 second.
+  The launcher passes these values to the transfer and router constructors; direct callers
+  use `room_timeout_s`, `lease_s` and `cleanup_timeout_s` keyword arguments.
   Values must be positive and finite. Abort and stream closure run concurrently so a hung
   abort does not prevent local stream/slot release.
 * **PD-2, crash reclamation:** endpoints and rooms record their owner PID. Every registry

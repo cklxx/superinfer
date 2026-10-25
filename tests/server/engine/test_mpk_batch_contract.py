@@ -7,12 +7,17 @@ that the engine samples greedily. execute_step itself is checked for alignment a
 from __future__ import annotations
 
 import asyncio
+import json
 import math
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from superinfer.balance.policy import RoundRobinRankPolicy
 from superinfer.engine import mpk
-from superinfer.engine.types import EngineRequest, FinishReason, SamplingSpec
+from superinfer.engine.deepinfer_adapter import DeepInferEngine, DeepInferEngineConfig
+from superinfer.engine.types import EngineRequest, EngineRole, FinishReason, ParallelLayout, SamplingSpec
 from tests.server.engine_contract import check_engine
 
 VOCAB = 8
@@ -194,7 +199,60 @@ def check_abort_returns_while_the_other_row_keeps_streaming(monkeypatch):
     asyncio.run(asyncio.wait_for(scenario(), timeout=3))
 
 
-def test_mpk_batch_failure_and_abort_boundaries(monkeypatch):
+def check_deepinfer_explicit_startup_refusals(tmp_path: Path) -> None:
+    """Constructor settings cross the real spawn/IPC boundary before any native imports."""
+    base = DeepInferEngineConfig(
+        model_path=str(tmp_path),
+        served_model_name="fixture",
+        model_family="deepseek_v4_1",
+        role=EngineRole.UNIFIED,
+        parallel=ParallelLayout(),
+        worker_start_timeout_s=10,
+    )
+    profile = tmp_path / "profile.json"
+
+    async def scenario():
+        for name, data, overrides, expected in (
+            ("unsupported precision", {"precision": "bf16"}, {}, "precision profile 'bf16' is not built"),
+            ("unknown profile field", {"unknown": True}, {}, "profile accepts only"),
+            ("profile boolean required", {"force_unfused_attention": "false"}, {}, "must be a boolean"),
+            ("prefix cache requested", {}, {"prefix_cache": True}, "prefix reuse is unavailable"),
+        ):
+            profile.write_text(json.dumps(data))
+            config = replace(base, profile=str(profile), **overrides)
+            engine = DeepInferEngine(config, RoundRobinRankPolicy(), None)
+            try:
+                with pytest.raises(RuntimeError, match=expected):
+                    await engine.start()
+                assert engine.health().status.value == "failed"
+            except BaseException as exc:
+                exc.add_note(f"explicit engine configuration: {name}")
+                raise
+            finally:
+                await engine.shutdown()
+
+        # A tiny explicit deadline exercises startup cancellation and worker cleanup.
+        engine = DeepInferEngine(replace(base, prefix_cache=True, worker_start_timeout_s=0.000001), RoundRobinRankPolicy(), None)
+        try:
+            with pytest.raises(TimeoutError):
+                await engine.start()
+            assert engine.health().status.value == "failed"
+        finally:
+            await engine.shutdown()
+
+    asyncio.run(scenario())
+    for overrides, expected in (
+        ({"worker_start_timeout_s": 0}, "positive and finite"),
+        ({"worker_start_timeout_s": float("nan")}, "positive and finite"),
+        ({"force_unfused_attention": "false"}, "must be a boolean or None"),
+        ({"prefix_cache": "false"}, "must be a boolean"),
+        ({"draft_tokens": -1}, "nonnegative integer"),
+    ):
+        with pytest.raises(ValueError, match=expected):
+            DeepInferEngine(replace(base, **overrides), RoundRobinRankPolicy(), None)
+
+
+def test_engine_startup_batch_failure_and_abort_boundaries(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     for check in (
         check_misaligned_backend_batch_fails_the_engine,
         check_abort_mid_batch_waits_for_the_shared_step,
@@ -206,3 +264,6 @@ def test_mpk_batch_failure_and_abort_boundaries(monkeypatch):
         except BaseException as exc:
             exc.add_note(f"batch failure case: {check.__name__}")
             raise
+    # A launcher-visible device identifier suffices: all cases refuse before native imports.
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    check_deepinfer_explicit_startup_refusals(tmp_path)

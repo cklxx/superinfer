@@ -28,6 +28,7 @@ import socket
 import time
 import uuid
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import wraps
 
@@ -37,6 +38,23 @@ LOGGER = logging.getLogger("superinfer.observability")
 LOGGER.addHandler(logging.NullHandler())
 _PROCESS_ID = uuid.uuid4().hex
 current_request = ContextVar("request_observation", default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class LogSettings:
+    """Explicit, spawn-safe configuration shared by the server and its workers."""
+
+    level: str = "info"
+    format: str = "text"
+
+    def __post_init__(self) -> None:
+        if self.level not in ("debug", "info", "warning", "error", "critical"):
+            raise ValueError("log level must be debug, info, warning, error or critical")
+        if self.format not in ("json", "text"):
+            raise ValueError("log format must be json or text")
+
+
+_DEFAULT_LOG_SETTINGS = LogSettings()
 
 
 class RecordFormatter(logging.Formatter):
@@ -51,16 +69,14 @@ class RecordFormatter(logging.Formatter):
         return " ".join(f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in fields.items())
 
 
-def configure_logging(level="info", log_format="text"):
+def configure_logging(settings: LogSettings = _DEFAULT_LOG_SETTINGS) -> None:
     """Configure the serving logger only; library callers and tests own their sinks."""
-    if log_format not in ("json", "text"):
-        raise ValueError("log_format must be json or text")
     handler = logging.StreamHandler()
-    handler.setFormatter(RecordFormatter(log_format))
+    handler.setFormatter(RecordFormatter(settings.format))
     for old in LOGGER.handlers:
         old.close()
     LOGGER.handlers[:] = [handler]
-    LOGGER.setLevel(level.upper())
+    LOGGER.setLevel(settings.level.upper())
     LOGGER.propagate = False
 
 

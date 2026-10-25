@@ -132,12 +132,20 @@ for every role (`tests/server/http/test_conformance.py`).
 ServerArgs(host="127.0.0.1", port=30000, engine="stub", role=EngineRole.UNIFIED, model=None,
            served_model_name=None, model_family=None, dp=None, ep=1, cp=1, nnodes=1, node_rank=0,
            max_model_len=None, max_num_seqs=256, max_num_batched_tokens=None,
-           gpu_memory_utilization=0.85, kv_transfer: KVTransferKind|None=None,
-           unified_backends=(), prefill_backends=(), decode_backends=(), log_level="info")
+           gpu_memory_utilization=0.85, profile=None, force_unfused_attention=None,
+           prefix_cache=False, worker_start_timeout_s=600.0, draft_tokens=5,
+           mpk_max_batch_size=1, expert_dtype=None, kv_transfer: KVTransferKind|None=None,
+           pd_room_timeout_s=30.0, pd_lease_s=None, pd_cleanup_timeout_s=1.0,
+           unified_backends=(), prefill_backends=(), decode_backends=(),
+           log_settings=LogSettings())
 ENGINES = ("stub", "deepinfer", "mpk", "router")
 def build_parser() -> argparse.ArgumentParser
 def parse_args(argv: Sequence[str] | None = None) -> ServerArgs   # exits 2 on validate() error
 def validate(args: ServerArgs) -> str | None                      # error message or None
+
+# observability/__init__.py
+LogSettings(level="info", format="text")                        # frozen, spawn-safe value
+def configure_logging(settings: LogSettings=LogSettings()) -> None
 
 # server/launch.py
 Runtime(engine: Engine, tokenizer: Tokenizer, spec: ModelSpec)
@@ -177,7 +185,9 @@ DeepInferEngineConfig(model_path: str, served_model_name: str, model_family: str
                       parallel: ParallelLayout, node_rank=0, max_model_len: int|None=None,
                       max_num_seqs=256, max_num_batched_tokens: int|None=None,
                       gpu_memory_utilization=0.85, chunked_prefill=True, lookahead_tokens=0,
-                      trust_remote_code=True, ipc_dir="/tmp/superinfer", env: dict[str, str]={})
+                      trust_remote_code=True, ipc_dir="/tmp/superinfer",
+                      worker_start_timeout_s=600.0, profile=None, force_unfused_attention=None,
+                      prefix_cache=False, draft_tokens=5, log_settings: LogSettings|None=None)
 
 class DeepInferEngine:     # implements Engine
     def __init__(self, config: DeepInferEngineConfig, dp_policy: DPRankPolicy,
@@ -190,6 +200,16 @@ def to_sampling_params(spec: SamplingSpec) -> Any           # -> deepinfer Sampl
 def to_token_delta(request_output: Any, request_id: str, first: bool) -> TokenDelta
 def to_finish_reason(deepinfer_reason: str) -> FinishReason
 ```
+
+Serving configuration comes from these constructor fields and matching CLI flags, with defaults
+in code. `--log-level` and `--log-format` construct one `LogSettings` value passed to workers;
+an embedded engine's default `log_settings=None` preserves its caller's logging sinks.
+`force_unfused_attention=None` uses the profile choice, which defaults to true.
+`--expert-dtype` is an explicit dry-run precision override. MPK receives
+`ServerArgs.mpk_max_batch_size` as `MPKEngineConfig.max_batch_size`.
+Only `CUDA_VISIBLE_DEVICES` and `DEVICE_OFFSET` are read from the environment by the serving
+adapter, as launcher-provided device facts. DeepInfer continues to own its substrate switches;
+the adapter supplies its explicit `draft_tokens` choice when setting up each worker.
 
 These are the DeepInfer calls the adapter makes. It is the only place they appear:
 
@@ -358,7 +378,8 @@ BackendPools(unified=(), prefill=(), decode=())
     def validate(self) -> None            # unified XOR (prefill and decode)   [D]
 class RouterEngine:                       # implements Engine; role ROUTER
     def __init__(self, pools: BackendPools, prefill_policy: InstancePolicy,
-                 decode_policy: InstancePolicy, poll_interval_s: float) -> None   [D]
+                 decode_policy: InstancePolicy, poll_interval_s: float, *,
+                 pd_room_timeout_s=30.0, pd_cleanup_timeout_s=1.0) -> None         [D]
     backends: Sequence[str] (property)
 class InstanceClient:                     # native routes only
     def __init__(self, base_url: str, timeout_s: float) -> None                   [D]
@@ -387,12 +408,14 @@ class KVTransferBackend(Protocol):
     def pull(self, peer_endpoint: str, target: KVImport) -> None   # decode side, non-blocking
     def poll(self, room: int) -> TransferState
     def release(self, room: int) -> None
-LoopbackTransfer()                                                 [F]  (same-host, test backend)
-def make_kv_transfer(kind: KVTransferKind, bind_host: str) -> KVTransferBackend   [F]
+LoopbackTransfer(*, room_timeout_s=30.0, lease_s=None)               [F]  (same-process host backend)
+def make_kv_transfer(kind: KVTransferKind, bind_host: str, *,
+                     room_timeout_s=30.0, lease_s=None) -> KVTransferBackend     [F]
 
 # orchestrate.py
 def mint_room() -> int                                                                     [F]
-def run_pd(request: EngineRequest, prefill: InstanceClient, decode: InstanceClient) -> AsyncIterator[TokenDelta]   [F]
+def run_pd(request: EngineRequest, prefill: InstanceClient, decode: InstanceClient, *,
+           room_timeout_s=30.0, cleanup_timeout_s=1.0) -> AsyncIterator[TokenDelta]   [F]
 ```
 
 Split of PD work: F owns the backends and `run_pd`. C owns the role subclass from
@@ -405,9 +428,9 @@ fingerprints cannot transfer; descriptor and both layouts must agree before any 
 Native role scaffolding may still construct an unversioned descriptor, but cannot publish it.
 No native model/format identity is guessed while C-2 is unresolved.
 
-Loopback and router rooms default to a 30-second deadline (`SUPERINFER_PD_ROOM_TIMEOUT_S`).
-Loopback leases default to that deadline (`SUPERINFER_PD_LEASE_S`); no renewal is implemented.
-The router bounds cleanup separately (`SUPERINFER_PD_CLEANUP_TIMEOUT_S`, default 1 second).
+Loopback and router rooms default to a 30-second deadline (`ServerArgs.pd_room_timeout_s`).
+Loopback leases use `ServerArgs.pd_lease_s`, which defaults to the room deadline; no renewal is implemented.
+The router bounds cleanup separately (`ServerArgs.pd_cleanup_timeout_s`, default 1 second).
 All values must be positive and finite. Poll/registry operations drive expiry and reclamation;
 there is no background scavenger. Released rooms retain a bounded internal tombstone, with
 `PD_ROOM_RELEASED` in a local/completed-peer KeyError and FAILED propagated to an interrupted peer. Failed

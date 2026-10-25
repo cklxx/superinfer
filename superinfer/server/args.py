@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from superinfer.disagg.transfer import KVTransferKind
 from superinfer.engine.types import EngineRole
+from superinfer.observability import LogSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,11 +30,21 @@ class ServerArgs:
     max_num_seqs: int = 256
     max_num_batched_tokens: int | None = None
     gpu_memory_utilization: float = 0.85
+    profile: str | None = None
+    force_unfused_attention: bool | None = None
+    prefix_cache: bool = False
+    worker_start_timeout_s: float = 600.0
+    draft_tokens: int = 5
+    mpk_max_batch_size: int = 1
+    expert_dtype: str | None = None
     kv_transfer: KVTransferKind | None = None
+    pd_room_timeout_s: float = 30.0
+    pd_lease_s: float | None = None
+    pd_cleanup_timeout_s: float = 1.0
     unified_backends: tuple[str, ...] = ()
     prefill_backends: tuple[str, ...] = ()
     decode_backends: tuple[str, ...] = ()
-    log_level: str = "info"
+    log_settings: LogSettings = field(default_factory=LogSettings)
 
 
 ENGINES = ("stub", "deepinfer", "mpk", "router")
@@ -64,6 +76,22 @@ def build_parser() -> argparse.ArgumentParser:
     eng.add_argument("--model", help="HF model id or local checkpoint directory (required except for stub/router)")
     eng.add_argument("--served-model-name", help="model id exposed by /v1/models (default: --model)")
     eng.add_argument("--model-family", help="override family detection from config.json architectures")
+    eng.add_argument("--profile", help="explicit DeepInfer profile JSON path")
+    eng.add_argument(
+        "--force-unfused-attention",
+        action=argparse.BooleanOptionalAction,
+        default=_DEFAULTS.force_unfused_attention,
+        help="override the DeepInfer profile attention path",
+    )
+    eng.add_argument(
+        "--prefix-cache",
+        action=argparse.BooleanOptionalAction,
+        default=_DEFAULTS.prefix_cache,
+        help="request prefix caching (refused until the native prefix backend is available)",
+    )
+    eng.add_argument("--worker-start-timeout-s", type=float, default=_DEFAULTS.worker_start_timeout_s)
+    eng.add_argument("--draft-tokens", type=int, default=_DEFAULTS.draft_tokens, help="process-wide DeepInfer speculation draft length")
+    eng.add_argument("--mpk-max-batch-size", type=int, default=_DEFAULTS.mpk_max_batch_size, help="maximum concurrent MPK requests")
 
     par = parser.add_argument_group("parallelism (DeepInfer: attention DP + MoE EP, optional CP; no TP)")
     par.add_argument("--dp", type=int, help="data-parallel ranks (default: ep // cp)")
@@ -80,20 +108,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     pd = parser.add_argument_group("disaggregation")
     pd.add_argument("--kv-transfer", choices=[k.value for k in KVTransferKind], help="KV transfer backend for prefill/decode roles")
+    pd.add_argument("--pd-room-timeout-s", type=float, default=_DEFAULTS.pd_room_timeout_s)
+    pd.add_argument("--pd-lease-s", type=float, default=_DEFAULTS.pd_lease_s, help="KV-transfer lease duration (default: room timeout)")
+    pd.add_argument("--pd-cleanup-timeout-s", type=float, default=_DEFAULTS.pd_cleanup_timeout_s)
 
     router = parser.add_argument_group("router (--engine router)")
     router.add_argument("--unified-backends", type=_url_list, default=(), metavar="URL[,URL...]")
     router.add_argument("--prefill-backends", type=_url_list, default=(), metavar="URL[,URL...]")
     router.add_argument("--decode-backends", type=_url_list, default=(), metavar="URL[,URL...]")
 
-    parser.add_argument("--log-level", default=_DEFAULTS.log_level, choices=["debug", "info", "warning", "error"])
-    parser.add_argument("--log-format", default="text", choices=["json", "text"])
+    parser.add_argument("--log-level", default=_DEFAULTS.log_settings.level, choices=["debug", "info", "warning", "error", "critical"])
+    parser.add_argument("--log-format", default=_DEFAULTS.log_settings.format, choices=["json", "text"])
 
     # CLI-only flags, read from the namespace by __main__ (ServerArgs stays frozen).
     pre = parser.add_argument_group("preflight (--engine deepinfer)")
     pre.add_argument("--dry-run", action="store_true",
                      help="validate config, family, precision, kernels, memory and prerequisites; no CUDA, no weights")
     pre.add_argument("--platform", choices=["sm90", "sm100"], default="sm90", help="target platform for --dry-run")
+    pre.add_argument(
+        "--expert-dtype",
+        choices=["bf16", "fp8"],
+        default=_DEFAULTS.expert_dtype,
+        help="explicit expert precision for --dry-run on platforms without FP4 MMA",
+    )
     return parser
 
 
@@ -117,11 +154,21 @@ def parse_args(argv: Sequence[str] | None = None) -> ServerArgs:
         max_num_seqs=ns.max_num_seqs,
         max_num_batched_tokens=ns.max_num_batched_tokens,
         gpu_memory_utilization=ns.gpu_memory_utilization,
+        profile=ns.profile,
+        force_unfused_attention=ns.force_unfused_attention,
+        prefix_cache=ns.prefix_cache,
+        worker_start_timeout_s=ns.worker_start_timeout_s,
+        draft_tokens=ns.draft_tokens,
+        mpk_max_batch_size=ns.mpk_max_batch_size,
+        expert_dtype=ns.expert_dtype,
         kv_transfer=KVTransferKind(ns.kv_transfer) if ns.kv_transfer else None,
+        pd_room_timeout_s=ns.pd_room_timeout_s,
+        pd_lease_s=ns.pd_lease_s,
+        pd_cleanup_timeout_s=ns.pd_cleanup_timeout_s,
         unified_backends=ns.unified_backends,
         prefill_backends=ns.prefill_backends,
         decode_backends=ns.decode_backends,
-        log_level=ns.log_level,
+        log_settings=LogSettings(level=ns.log_level, format=ns.log_format),
     )
     error = validate(args)
     if error:
@@ -131,6 +178,24 @@ def parse_args(argv: Sequence[str] | None = None) -> ServerArgs:
 
 def validate(args: ServerArgs) -> str | None:
     """Cross-flag checks argparse cannot express. Returns an error message or None."""
+    for name in ("worker_start_timeout_s", "pd_room_timeout_s", "pd_lease_s", "pd_cleanup_timeout_s"):
+        value = getattr(args, name)
+        if value is None and name == "pd_lease_s":
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            return f"--{name.replace('_', '-')} must be finite and positive"
+    if isinstance(args.draft_tokens, bool) or not isinstance(args.draft_tokens, int) or args.draft_tokens < 0:
+        return "--draft-tokens must be a nonnegative integer"
+    if isinstance(args.mpk_max_batch_size, bool) or not isinstance(args.mpk_max_batch_size, int) or args.mpk_max_batch_size < 1:
+        return "--mpk-max-batch-size must be a positive integer"
+    if args.force_unfused_attention is not None and not isinstance(args.force_unfused_attention, bool):
+        return "--force-unfused-attention must be a boolean or None"
+    if not isinstance(args.prefix_cache, bool):
+        return "--prefix-cache must be a boolean"
+    if not isinstance(args.log_settings, LogSettings):
+        return "log_settings must be a LogSettings object"
+    if args.expert_dtype not in (None, "bf16", "fp8"):
+        return "--expert-dtype must be bf16 or fp8"
     if args.engine in ("deepinfer", "mpk") and not args.model:
         return f"--engine {args.engine} requires --model"
     if args.role != EngineRole.UNIFIED and args.engine not in ("stub", "deepinfer"):
