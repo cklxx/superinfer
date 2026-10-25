@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import importlib
 import os
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -45,7 +46,7 @@ def _plan_digest(plan: Any, seed: int) -> int:
     return h
 
 
-class BoundRuntime:
+class BoundRuntime(ABC):
     """The runner `_mpk_v41.V41Backend` calls. Slots are batch rows; the runtime counts each row's tokens."""
 
     name = "unbound"
@@ -61,12 +62,12 @@ class BoundRuntime:
         self._steps = 0
 
     # -- the subclass hooks --------------------------------------------------------------------------
+    @abstractmethod
     def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> Any:
         """[rows, vocab] float32 logits of the token after each (token, position)."""
-        raise NotImplementedError
 
-    def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
-        pass
+    def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:  # noqa: B027
+        """Copy one checkpoint tensor to the device; a runtime without a device keeps nothing."""
 
     def peak_hbm_bytes(self) -> int | None:
         return None
@@ -174,7 +175,7 @@ class MirageRuntime(BoundRuntime):
                                "one request (rmsnorm_hopper asserts batch 1)")
         unwired = wire.unwired_kinds(plan)
         if unwired:
-            raise NotImplementedError(
+            raise wire.WiringError(
                 f"Mirage runtime: {len(unwired)} plan op kinds have no SM90 task ({', '.join(unwired)}); "
                 "no PersistentKernel can be compiled for this plan")
         wire.resolve(plan)  # the dataflow check: WiringError names the op and the input without a producer

@@ -99,7 +99,7 @@ The command does two things, one request each, and prints `SMOKE ...` lines:
 
 | Pass | Abort / what it means |
 |---|---|
-| `SMOKE PASS`: device ids equal the reference ids for both prompts; `SMOKE launches 2` | — |
+| `SMOKE runtime mirage`, then `SMOKE PASS`: device ids equal the reference ids for both prompts; `SMOKE launches 2`. PASS requires the runtime to be `mirage` | — |
 | ids differ only where the printed top-2 margin is below bf16 resolution (≈ 1e-2 of the logit scale) | a bf16 near-tie, not a wiring bug: record it, the wiring is proven |
 | ids differ with a large margin | a registrar's grid, partition or weight layout is wrong: keep `smoke.txt` and the generated `test_rank0.cu` under `/tmp/mpk-v41-*` |
 | a Python error naming `argmax_partial_sm100` or a task type at compile | the native task_register.cc does not emit that sm100 task in an SM90 build (unverified on this tree) |

@@ -42,7 +42,8 @@ GLUE_KERNELS: dict[str, str] = {
     "moe_combine": "moe_mul_sum_add_sm100",
 }
 
-# Glue ops with kernel=None and no copied SM90 layer, with the candidate layer and why it does not fit.
+# Glue ops with kernel=None and no copied SM90 layer, with the candidate layer and why it does not fit. Each has a
+# CR-WIRE-<op name> entry in docs/CHANGE-REQUESTS.md naming the runtime edits that would make it wireable.
 UNWIRED_GLUE: dict[str, str] = {
     "attend_split": "paged_attention_split_kv_layer registers paged_attention_split_kv_hopper on SM90 (:1523), which "
                     "no tasks/hopper header implements, and it attends over the paged cache, not the top-k rows",
@@ -466,7 +467,7 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
         bind_runtime(plan, device="mirage", max_batch_size=1, max_model_len=len(prompt) + tokens,
                      weights=map_parameters(index, plan))
         print("SMOKE full plan: bound (unexpected: unwired ops remain)")
-    except (NotImplementedError, RuntimeError) as exc:
+    except RuntimeError as exc:  # WiringError is one
         print(f"SMOKE full plan refused: {exc}")
 
     head = head_only(plan)
@@ -474,6 +475,7 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
                            weights=map_parameters(index, head))
     report = load_checkpoint(root, runtime.load_weight)
     print(f"SMOKE head plan: {len(head.ops)} ops, loaded {report.tensors} tensors")
+    print(f"SMOKE runtime {runtime.metrics()['runtime']}")
     # The synthetic writer stores zeros for tensors over 1 MB (embed, head): seed them so the argmax means something.
     g = torch.Generator(device=runtime.device).manual_seed(0)
     for name in ("embed.weight", "head.weight", "norm.weight"):
@@ -505,7 +507,7 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
         return want, margins
 
     # The second prompt differs, so it cannot be served from the first launch: it re-initialises and relaunches.
-    ok = True
+    ok = runtime.metrics()["runtime"] == "mirage"
     for ids in (prompt, [*prompt[:-1], (prompt[-1] + 1) % vocab]):
         got = run(ids)
         want, margins = expected(ids)
