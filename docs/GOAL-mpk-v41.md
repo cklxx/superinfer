@@ -1,76 +1,93 @@
 # GOAL — DeepSeek-V4.1 on MPK, ready for the rented benchmark
 
-One sentence: **`--engine mpk --model <V4.1>` runs on 8×H200, produces tokens, and prints a comparison that tells us where to
-optimise next — with one command, no manual steps, no silent fallback.**
+**`--engine mpk --model <V4.1>` runs on H200, emits tokens, prints four metrics and a per-kernel breakdown, so the next
+optimisation step is chosen from data.** Nothing else is in scope. Kernel-matrix upgrades, vLLM seam work and doc cleanups
+are separate efforts and are not blockers here.
 
-Owner's words: 「目标就是 v4.1 的 mpk 可以上机测试优化性能」. Boot is planned for tomorrow morning; nothing may be guessed
-overnight, everything below must be proven by a command whose output is pasted into the report.
+Boot is planned for tomorrow morning. Every task below must be proven by a pasted command.
 
-## State at the start of this goal (measured)
+## State (measured, after merging lead3 into main, 3cb82cd)
 
 | Fact | Number |
 |---|---|
 | plan ops / distinct kernels | 841 / 11 |
-| ops wired into PersistentKernel | 605 of 841 |
-| glue kernels with no mapping | 6 |
-| `bind.py` `NotImplementedError` sites | 2 |
-| tests | 82 passed, 21 skipped |
+| ops wired into PersistentKernel | 565 of 841 |
+| glue kernels with no runtime implementation | 6, each with a written reason in `wire.UNWIRED_GLUE` |
+| `bind.py` `NotImplementedError` sites | 0 |
+| tests | 85 passed, 21 skipped |
 | fake-runtime end to end | 200, 8 tokens, `finish=length` |
-| native runtime import | blocked: `_native/core` cython ext unbuilt |
-| local CUDA | 13.4, conflicts with Mirage `vector_types.h` (`dim3` redefinition) |
+| native runtime import | blocked locally: `_native/core` unbuilt; local CUDA 13.4 vs Mirage needs 12.x |
 
-## Tasks, in order. Each has one owner, one command, one number.
+## The eight tasks that stand between here and a measured run
 
-**T1 — finish the wiring.** Map the remaining 236 ops. For each of the six glue kernels either map it to an existing
-runtime layer function or write one line in `docs/CHANGE-REQUESTS.md` saying it is unreachable and why.
-Acceptance: `wire.py` table covers 841/841, or the unmapped count is zero modulo documented exceptions.
-Owner: MPKWIRE follow-up.
+**T1 — every plan op either runs or has a written reason it cannot.** Owner: GLUE6 (branch `glue6`). Rule: search the
+runtime for an existing SM90 task first; write a header only when none exists; never map an op to different maths.
+Done when: coverage recomputed from the plan, and every remaining gap named in `wire.UNWIRED_GLUE`.
+Proof: `python -c "..."` printing `covered/841` (paste it).
 
-**T2 — delete the two `NotImplementedError` in `superinfer/mpk/builders/bind.py`.** `MirageRuntime.run_decode` must call
-`wire_plan` and launch. Fake path untouched. Acceptance: `grep -c NotImplementedError` = 0, suite green.
+**T2 — the device launch path is real.** `MirageRuntime.run_decode` calls `wire_plan` and launches; no `NotImplementedError`
+anywhere in `bind.py`. Proof: `grep -c NotImplementedError superinfer/mpk/builders/bind.py` → `0`.
 
-**T3 — a checked-in native build recipe.** `scripts/build-mirage-native.sh` builds, in order: `cargo build --release` for
-`abstract_subexpr` and `formal_verifier`, the cutlass + nlohmann headers, and the `_native/core` cython extension against
-**CUDA 12.x** (not 13), then copies the artifacts into `superinfer/mpk/runtime/_native/`. It must be idempotent and print
-the four artefacts with sizes. Acceptance: run it on a CUDA 12 machine; `why unavailable` returns `None`.
+**T3 — Mirage comes inside, behind a wall we own (see `docs/CR-MPKRT-2.md`).**
 
-**T4 — S0.0 bootstrap updated with everything we learned.** flashinfer, `z3-solver`, the four native artefacts, the
-checkpoint check. Acceptance: `docs/boot-execution.md` S0.0 lists them with the exact install/build command each.
+- `superinfer/mpk/port.py` is the only vocabulary our code uses: `Plan`, `Runtime`, `PlanBuilder`, `RuntimeBinder`,
+  `Metrics`. No Mirage type crosses it.
+- Upstream code lives in `third_party/mirage/` pinned by `PIN`, with our changes as numbered patches in `patches/`, and
+  built by `scripts/build-mirage-vendor.sh`, which also has `--check-env` that refuses on CUDA 13.x and gcc 16 with the
+  measured reason instead of failing halfway.
+- `superinfer/mpk/adapters/mirage/` binds the port to that tree; `superinfer/mpk/adapters/fake/` binds it to nothing. Two
+  implementations, one port.
+- Proof: `grep -rn mirage superinfer/ --include=*.py` hits only adapter files; deleting the mirage adapter leaves the
+  portable tests green; `bash scripts/build-mirage-vendor.sh --check-env` names the mismatch on this box.
 
-**T5 — no regression on the fake path.** 8 routes, MPK engine, synthetic checkpoint: 200 + tokens + logs. Acceptance:
-`.venv/bin/python -m pytest -q tests` green and one pasted HTTP response.
+**T4 — S0.0 bootstrap is complete.** flashinfer, `z3-solver`, the four native artefacts, checkpoint check, in that order,
+each with its exact command. Proof: `bash scripts/node-preflight.sh $M` on the node → `NODE-PREFLIGHT: PASS`.
 
-**T6 — node smoke, cheap: 1×H200, 4-layer synthetic checkpoint, 8 tokens, cap 5 minutes.** Pass rule: tokens come back and
-`metrics()["runtime"] == "mirage"`. This is the first money spent; if it fails, stop and report, do not download weights.
+**T5 — the fake path still serves.** MPK engine plus synthetic checkpoint: 200, tokens, logs written. Proof: one pasted
+HTTP response and `lab/runs/<run>/run.jsonl` non-empty.
 
-**T7 — full run: 8×H200, 510.29 GB checkpoint, 48 shards.** Cap 60 minutes including download. Pass rule: `/health` 200,
-first token id matches the offline path, four metrics recorded.
+**T6 — device smoke, the first money: 1×H200, 5-minute cap.** Synthetic 4-layer checkpoint, 8 tokens.
+Pass rule: tokens return **and** `metrics()["runtime"] == "mirage"`. If it fails twice for the same reason, stop.
 
-**T8 — the optimisation loop, one iteration defined.** Read the per-kernel records from the run; take the three roles with
-the largest total µs; for each, name the candidate implementation and the expected delta; change one at a time; re-run the
-bench; keep the change only if p95 improves and token ids stay identical. Deliver a before/after table.
-
-**T9 — logs and comparison proven on a real run.** `lab/runs/mpk-<stamp>/` holds `run.jsonl`, `summary.json`,
-`comparison.txt`; `lab/compare.py --rows deepinfer,mpk,ref` prints the five numbers and the 32-token diff. Acceptance: the
-files exist and the table is pasted.
-
-**T10 — the operator sheet is true.** `docs/mpk-v41-run.md` matches what actually ran, including the abort conditions and
+**T7 — the measured run: 8×H200, cap 60 minutes.** Real checkpoint (510.29 GB, 48 shards), one command
+(`scripts/run-v41-mpk.sh $M`), then four metrics plus the per-kernel table and the first-32-token diff against the
+DeepInfer row. Deliverables: `lab/runs/mpk-<stamp>/summary.json`, `comparison.txt`, and `docs/mpk-v41-run.md` updated with
 the measured first-token time.
 
-**T11 — cost ledger.** One row per run: GPU-minutes, what it bought, what it ruled out. No run without a row.
+**T8 — one optimisation iteration, defined.** From T7's per-kernel table take the three roles with the largest total µs;
+for each name the candidate implementation and the expected delta; change one at a time; keep a change only if p95 improves
+and token ids stay identical. Deliver a before/after table.
 
-**T12 — stop rules.** Stop and report instead of spending more if: the smoke fails twice for the same reason; the full run
-fails before `/health`; or two optimisation iterations both regress.
 
-## Definition of done for the morning
+## Judgement gates — the numbers that decide done or not
 
-1. `T1`–`T5` complete with pasted commands.
-2. T6 smoke run, with numbers, or a blocker that names the file and the fix.
-3. A single command on the node produces: tokens, four metrics, per-kernel timings, and the comparison table.
-4. `docs/mpk-v41-run.md` usable by someone who has read nothing else.
+| gate | pass | how it is measured |
+|---|---|---|
+| G1 coverage | every plan op either mapped or named in `wire.UNWIRED_GLUE` | recomputed from `build_v41_graph` each cycle, printed as covered/841 |
+| G2 launch path | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | grep |
+| G3 wall | `grep -rn mirage superinfer/ --include=*.py` hits only `adapters/mirage/` | grep, one test |
+| G4 two adapters | fake and mirage both satisfy `port.Runtime`; deleting the mirage adapter keeps portable tests green | pytest -m portable |
+| G5 build env | `scripts/build-mirage-vendor.sh --check-env` refuses on CUDA 13.x and gcc 16 with the measured reason | script exit code |
+| G6 fake path | MPK engine over HTTP answers 200 with tokens and writes a run log | one request + `lab/runs/*/run.jsonl` |
+| G7 device smoke | tokens return **and** `metrics()["runtime"] == "mirage"` | T6 on one H200 |
+| G8 measured run | four metrics + per-kernel table + 32-token diff exist for the 8-card run | T7 |
 
-## How this runs overnight
+A gate that is red twice in two consecutive cycles is escalated in the hourly report by name; a gate that is green
+twice is closed and only re-checked if a later commit touches its files.
 
-An hourly check inspects: commits on each active branch, worker panes, suite status, and the red tests. It restarts a
-stalled worker, fixes a trivial red, or dispatches a new worker for an unowned task. It reports three lines each hour:
-what moved, what is stuck, what it did about it.
+## Progress ledger
+
+`docs/STATUS.md` is a table, one row per gate, rewritten each cycle with: gate, current number, threshold, timestamp,
+and the commit that produced it. It is the file that answers "where were we an hour ago" without reading chat history.
+
+## Stop rules
+
+Stop and report instead of spending more when: the smoke fails twice for the same reason; the full run dies before
+`/health`; two optimisation iterations both regress; or a required artefact (native lib, checkpoint shard) is missing from
+the image and cannot be produced inside the step's cap.
+
+## Out of scope (do not spend the night on these)
+
+- Kernel-matrix upgrades for the five V4.1 roles (separate effort; they change speed, not whether MPK runs).
+- vLLM seam, API surface changes, documentation cleanups, test-count reduction.
+- Any second wiring worker: T1 has one owner.
