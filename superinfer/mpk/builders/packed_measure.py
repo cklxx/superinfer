@@ -27,6 +27,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+_REPO = Path(__file__).resolve().parents[3]
 PROMPTS = ([5, 6, 7], [9], [7, 8, 9], [1000, 2000, 9], list(range(3, 40)))
 MAX_LEN = 64
 
@@ -89,7 +90,7 @@ def _child(model: str, rank: int, world: int, tokens: int, stream: bool) -> dict
 
 def measure(model: Path, *, rank: int = 0, world: int = 1, tokens: int = 8, stream: bool = True) -> dict[str, Any]:
     run = subprocess.run([sys.executable, "-m", "superinfer.mpk.builders.packed_measure", "--child", str(model), str(rank), str(world), str(tokens),
-                          "1" if stream else "0"], capture_output=True, text=True, check=False)
+                          "1" if stream else "0"], capture_output=True, text=True, check=False, cwd=_REPO)
     if run.returncode:
         raise RuntimeError(f"measure {model} rank {rank}/{world}: {run.stderr.strip().splitlines()[-1]}")
     return json.loads(run.stdout.strip().splitlines()[-1])
