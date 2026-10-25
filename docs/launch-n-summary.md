@@ -135,4 +135,13 @@ REGISTER-ONLY PASS: 901 of 901 ops registered  (tests/server/models/checkpoints/
 
 **Not done:** compile and launch of the full plan. The Mirage join/fork task-graph rule (glue6-fe summary, item 4) runs at compile time, so registration does not test it.
 
-**Found, not changed:** the CPU runtime (`adapters/cpu/runtime.py`, `_inv_freq`) applies YaRN at rope_theta on every layer. DeepInfer's window layers use plain RoPE. The CPU-versus-runtime equality tests still hold, because both sides run the same CPU maths. But the CPU tokens on a config with rope_scaling are not DeepInfer's.
+**CPU RoPE, since fixed:** the CPU runtime used to apply YaRN at rope_theta on every layer. It now reads each layer's theta and variant from `plan.derived` through `superinfer/mpk/builders/v41_rope.py`, the same helper `wire.v41_rope_tables` uses. A layer whose theta is missing is refused by op name. Frequency ratio of the CPU path to DeepInfer's per pair (released config, 32 pairs):
+
+| layer | before | after |
+|---|---|---|
+| 0, window (base RoPE at rope_theta 10000) | 1 at pair 0, down to 0.2067 at pair 31; 11/32 pairs wrong | 1.0 on all 32 |
+| 2, compressed (YaRN at compress_rope_theta 160000) | 1 at pair 0, up to 89.25 (48.53 at pair 31); 31/32 pairs wrong | 1.0 on all 32 |
+
+After the fix the two layer classes differ by up to 234.75x (pair 31). On the tiny checkpoint, 2 of 8 window pairs were wrong (0.53125 at pair 7). The 7,8,9 greedy ids now differ at the sixth token: 8865 before, 17094 after.
+
+**Found, not changed:** the CPU `_rotate` rotates NeoX halves. DeepInfer's V4.1 is interleaved (`rope_interleaved: True`, hugging_face/config.py:36), and so is the device (`V41_ROPE_INTERLEAVED`).
