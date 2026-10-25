@@ -9,5 +9,5 @@ G6b suite: `bash scripts/gate.sh` -> exit `0` three runs in a row, `101 passed, 
 G7 device smoke: BLOCKED, needs a card. On the node: `bash scripts/run-v41-mpk.sh --smoke` -> `SMOKE runtime mirage` + `SMOKE PASS` + `SMOKE launches 2`.
 G8 measured run: BLOCKED, needs 8 cards.
 Node first step: `bash scripts/node-preflight.sh $M` -> `NODE-PREFLIGHT: PASS`, 6 OK lines; watch `native import`.
-The only code blocker left for 8xH200: the 96 front-end glue ops (`swa_kv_store`, `kv_gather`, `kv_compress`, `index_k_store`, `index_q_prep`) have no SM90 kernel. `resolve` now refuses at `swa_kv_store#5` for that reason, not for a plan gap.
-Buy one H200 for the smoke, not eight. 8xH200 stays NO-GO until those 96 ops have kernels.
+8xH200 code blockers, in the order a full run hits them: (1) the 96 front-end glue ops (`swa_kv_store`, `kv_gather`, `kv_compress`, `index_k_store`, `index_q_prep`) have no SM90 kernel, so `resolve` refuses at `swa_kv_store#5`; (2) the FP8/FP4 checkpoint against BF16-only tasks, `superinfer/mpk/builders/weights.py:283`; (3) one device only, `superinfer/server/launch.py:161`; (4) a 1103.05 GB BF16 plan against 0.85 × 141 GB, `superinfer/mpk/adapters/mirage/bind.py:47`; (5) hyper-connections, Engram and candidate blocks are not emitted, `superinfer/mpk/builders/deepseek_v4_1.py:262-280`.
+Buy one H200 for the smoke, not eight. 8xH200 stays NO-GO until all five are gone; kernels for the 96 ops remove only (1).
