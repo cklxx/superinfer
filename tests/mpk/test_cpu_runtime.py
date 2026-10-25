@@ -43,6 +43,8 @@ def test_cpu_ids_follow_the_prompt_and_repeat_across_runs(model):
     first, metrics = greedy(model, [5, 6, 7], 6)
     assert greedy(model, [5, 6, 7], 6)[0] == first
     assert len({tuple(first), tuple(greedy(model, [9], 6)[0]), tuple(greedy(model, long_prompt, 6)[0])}) == 3
+    # the same last token after different context: only attention over the KV pages can tell these apart
+    assert len({tuple(greedy(model, prompt, 6)[0]) for prompt in ([9], [7, 8, 9], [1000, 2000, 9])}) == 3
     assert len(set(first)) > 1, first
     assert (metrics["runtime"], metrics["device"], metrics["steps"]) == ("cpu", "cpu", 6)
 

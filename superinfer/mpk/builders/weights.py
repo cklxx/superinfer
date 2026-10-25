@@ -319,9 +319,10 @@ def load_shard(index: CheckpointIndex, shard: str, device: str = "cpu") -> dict[
 SYNTHETIC_RANDOM_MAX_BYTES = 1 << 20
 
 
-# `tiny=True` widths: small enough that every tensor is written seeded random (about 40 MB in all), so a real forward
-# (the CPU adapter) yields ids that depend on the prompt; the release widths write embed and head as zeros. The vocab
-# covers superinfer.bench.serve.DEFAULT_TOKEN_RANGE, the ids the lab load sends.
+# `tiny=True` widths: small enough that every tensor is written seeded random (about 40 MB in all; norms near 1,
+# matrices at 1/sqrt(fan_in)), so a real forward (the CPU adapter) yields ids that depend on the prompt and its
+# context; the release widths write embed and head as zeros. The vocab covers superinfer.bench.serve.DEFAULT_TOKEN_RANGE,
+# the ids the lab load sends.
 TINY_WIDTHS = {"vocab_size": 32768, "hidden_size": 256, "moe_intermediate_size": 128, "num_attention_heads": 8,
                "head_dim": 64, "qk_rope_head_dim": 16, "q_lora_rank": 128, "o_lora_rank": 64, "o_groups": 2,
                "sliding_window": 16, "index_n_heads": 4, "index_head_dim": 32, "index_topk": 16}
@@ -385,14 +386,18 @@ def _synthetic_tensors(t: Mapping[str, Any]) -> list[tuple[str, dict[str, tuple[
     return [(f"model-{i + 1:05d}-of-{len(shards):05d}.safetensors", s) for i, s in enumerate(shards)]
 
 
-def _random_payload(rng: np.random.Generator, dtype: str, count: int) -> bytes:
-    values = (rng.standard_normal(count, dtype=np.float32) * 0.02).astype(np.float32)
+def _random_payload(rng: np.random.Generator, dtype: str, count: int, scale: float = 0.02,
+                    shift: float = 0.0) -> bytes:
+    values = (rng.standard_normal(count, dtype=np.float32) * scale + shift).astype(np.float32)
     return (values.view(np.uint32) >> 16).astype(np.uint16).tobytes() if dtype == "BF16" else values.tobytes()
 
 
 def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[int, ...]]],
-                           rng: np.random.Generator, random_max: int | None = SYNTHETIC_RANDOM_MAX_BYTES) -> None:
-    """Tensors above `random_max` bytes are zero holes; None writes every tensor seeded random."""
+                           rng: np.random.Generator, random_max: int | None = SYNTHETIC_RANDOM_MAX_BYTES,
+                           trained_scale: bool = False) -> None:
+    """Tensors above `random_max` bytes are zero holes; None writes every tensor seeded random. `trained_scale`:
+    norm weights near 1 and matrices at std 1/sqrt(fan_in), as a model is initialised, instead of N(0, 0.02) for
+    all; at 0.02 the norms shrink every activation and attention barely moves the residual stream."""
     header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
     offset = 0
     for name, (dtype, shape) in tensors.items():
@@ -408,7 +413,12 @@ def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[in
             start, end = header[name]["data_offsets"]
             if random_max is None or end - start <= random_max:
                 file.seek(base + start)
-                file.write(_random_payload(rng, dtype, int(np.prod(shape))))
+                scale, shift = 0.02, 0.0
+                if trained_scale and name.endswith("norm.weight"):
+                    shift = 1.0
+                elif trained_scale and len(shape) >= 2:
+                    scale = shape[-1] ** -0.5
+                file.write(_random_payload(rng, dtype, int(np.prod(shape)), scale, shift))
         file.truncate(base + offset)
 
 
@@ -452,7 +462,8 @@ def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed
     rng = np.random.default_rng(seed)
     weight_map = {}
     for shard, tensors in _synthetic_tensors(t):
-        _write_synthetic_shard(root / shard, tensors, rng, random_max=None if tiny else SYNTHETIC_RANDOM_MAX_BYTES)
+        _write_synthetic_shard(root / shard, tensors, rng, random_max=None if tiny else SYNTHETIC_RANDOM_MAX_BYTES,
+                               trained_scale=tiny)
         weight_map |= dict.fromkeys(tensors, shard)
     total = sum(end - start for shard in dict.fromkeys(weight_map.values())
                 for start, end in (e["data_offsets"] for e in _read_header(root / shard).values()))
