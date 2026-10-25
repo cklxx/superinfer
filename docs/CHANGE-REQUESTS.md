@@ -107,6 +107,26 @@
     per-request `step()` backend and runs unchanged through `_StepAdapter`.
 
 
+* **KX-candidate_index (`candidate_index` on an adapted public kernel; docs/brief-kx-candidate_index.md,
+  docs/reports/kx-candidate_index.md):** the role still resolves to `triton_candidate_mqa_logits` on SM90 and the
+  engine import path (`index_attn.py:399`) is unchanged; the symbol is now vLLM's Triton MQA-logits kernel
+  (`vllm-project/vllm@6f51433838b858a9cd0478b2ffee4d2c610a1712`, `vllm/v1/attention/ops/rocm_aiter_mla_sparse.py`
+  L542-692, Apache-2.0) adapted in `superinfer/kernels/upstream/vllm/`. Text inside `deepinfer/` that is now stale:
+  - CR-KXCI-1, `deepinfer/kernels.toml:151`: "the in-tree Triton kernel scores just the candidate columns
+    (docs/reports/index-idxc.md)" should read "vLLM's Triton MQA-logits kernel, adapted to the candidate columns
+    (`superinfer/kernels/upstream/vllm/`, vllm `6f51433`), scores just the candidate columns".
+  - CR-KXCI-2, `deepinfer/kernels.toml:18`: `triton_indexer` says "both in-tree Triton indexer kernels"; the candidate
+    kernel is an upstream adaptation now, so "both Triton indexer kernels".
+  - CR-KXCI-3, `deepinfer/kernels.toml:667`: the fallback cites `vllm/model_executor/layers/sparse_attn_indexer.py` as
+    the "vLLM Triton indexer". At vllm `6f51433` that file runs DeepGEMM `fp8_fp4_mqa_logits` and only masks
+    candidates in Triton (`:723-762`); the Triton logits kernel is `vllm/v1/attention/ops/rocm_aiter_mla_sparse.py:542`.
+  - CR-KXCI-4 (conditional on the H200 microbench): if `dense_gather`
+    (`superinfer.kernels.indexer.dense_gather.deepgemm_dense_candidate_mqa_logits`, DeepGEMM dense SM90 logits plus
+    the engine's `gather_candidate_logits`) wins a shape regime, `kernels.toml:152` gains an SM90 option ahead of or
+    after `triton_candidate_mqa_logits` with `probe = "deep_gemm.fp8_fp4_mqa_logits"`, `when = { index_dtype = ["fp8"] }`,
+    and `index_attn.py:396-408` gains its dispatch branch (today it knows only the torch and triton names). No
+    change until measured; the command is in docs/kernel-matrix-v41.md.
+
 
 ## Retired branch: v41-mpk (2026-10-25)
 
