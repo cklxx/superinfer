@@ -1,29 +1,29 @@
-"""Microbench: `triton_paged_mqa_logits` vs the engine's `torch_candidate_mqa_logits` (decode_index).
+"""Microbench: the two `triton_paged_mqa_logits` ports vs the engine's `torch_candidate_mqa_logits` (decode_index).
 
-    .venv-gpu/bin/python bench/indexer_paged_decode.py [--reps 200] [--warmup 20] [--sweep]
+    python bench/indexer_paged_decode.py [--reps 200] [--warmup 20] [--variants vllm,sglang]
+    python bench/indexer_paged_decode.py --shapes-json      # the shape list, for lab/microbench.py; no device
 
-Per shape: p50/p95 latency over `--reps` CUDA-event-timed CUDA-graph replays after `--warmup`, achieved GB/s of
-KV traffic (valid keys x 132 B: 128 B FP8 data + 4 B FP32 scale, the bytes the math must read),
-and speedup = torch p50 / triton p50. Candidates are laid out as the caller publishes them:
-valid blocks ascending, then -1. `--sweep` times tile/warp/stage configs on the same shapes.
+Per shape and port: p50/p95 latency over `--reps` CUDA-event-timed CUDA-graph replays after `--warmup`,
+achieved GB/s of KV traffic (valid keys x 132 B: 128 B FP8 data + 4 B FP32 scale, the bytes the math must
+read), kernels launched per call (torch profiler), max |err| and the minimum per-row top-512 overlap against
+the engine's torch fallback, and speedup = torch p50 / port p50. Candidates are laid out as the caller
+publishes them: valid blocks ascending, then -1. The last line is `WINNER decode_index <port> <delta>%`: the
+port with the lower summed p50, and how much lower than the other port.
 """
 
 from __future__ import annotations
 
 import argparse
-import itertools
+import json
 import sys
 from pathlib import Path
-
-import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from superinfer.kernels.indexer import paged_decode  # noqa: E402
-from superinfer.kernels.indexer.reference import engine_candidate_mqa_logits  # noqa: E402
-
 KV_BYTES = 132
+TOPK = 512  # index_topk of the V4.1 checkpoint config
+ROLE = "decode_index"
 
 # name, rows, compressed length per row, heads, page size, candidates (blocks, block size) or dense
 SHAPES = [
@@ -94,41 +94,92 @@ def timed(fn, reps, warmup):
     return samples[len(samples) // 2], samples[min(len(samples) - 1, int(len(samples) * 0.95))]
 
 
+def kernels_per_call(fn):
+    fn()
+    torch.cuda.synchronize()
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
+        fn()
+        torch.cuda.synchronize()
+    return sum(1 for e in prof.events() if e.device_type == torch.autograd.DeviceType.CUDA)
+
+
+def accuracy(out, ref):
+    finite = torch.isfinite(ref)
+    assert torch.equal(torch.isfinite(out), finite), "valid-column mask differs from the reference"
+    err = (out[finite] - ref[finite]).abs().max().item() if finite.any() else 0.0
+    overlap = 1.0
+    for row in range(ref.shape[0]):
+        k = min(TOPK, int(finite[row].sum()))
+        if k:
+            mine = set(out[row].topk(k).indices.tolist())
+            overlap = min(overlap, len(mine & set(ref[row].topk(k).indices.tolist())) / k)
+    return err, overlap
+
+
+def shapes_json():
+    return [
+        {"role": ROLE, "name": name, "rows": rows, "context": length, "heads": heads, "page_size": page,
+         "candidates": None if cand is None else {"blocks": cand[0], "block_size": cand[1]}, "head_dim": 128,
+         "q_dtype": "float8_e4m3fn", "kv_bytes_per_token": KV_BYTES, "impls": ["vllm", "sglang", "torch"]}
+        for name, rows, length, heads, page, cand in SHAPES
+    ]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--reps", type=int, default=200)
     parser.add_argument("--warmup", type=int, default=20)
-    parser.add_argument("--sweep", action="store_true")
+    parser.add_argument("--variants", default="vllm,sglang")
+    parser.add_argument("--shapes-json", action="store_true", help="print the shape list as JSON lines and exit")
     args = parser.parse_args()
+    if args.shapes_json:
+        for record in shapes_json():
+            print(json.dumps(record))
+        return
+
+    global torch
+    import torch
+
+    from superinfer.kernels.indexer import paged_decode
+    from superinfer.kernels.indexer.reference import engine_candidate_mqa_logits
+
+    variants = args.variants.split(",")
     reference = engine_candidate_mqa_logits()
     print(f"device: {torch.cuda.get_device_name()} sm{''.join(map(str, torch.cuda.get_device_capability()))}, "
           f"torch {torch.__version__}, reps {args.reps} after {args.warmup} warmup")
-
-    if args.sweep:
-        configs = list(itertools.product((32, 64, 128), (4, 8), (1, 2, 3)))
-        print("| shape | " + " | ".join(f"N{n} w{w} s{s}" for n, w, s in configs) + " |")
-        for name, *shape in SHAPES:
-            inputs, table, _ = make_inputs(*shape)
-            row = []
-            for n, w, s in configs:
-                paged_decode.BLOCK_N, paged_decode.NUM_WARPS, paged_decode.NUM_STAGES = n, w, s
-                row.append(f"{timed(lambda: paged_decode.triton_paged_mqa_logits(*inputs, block_table=table), 50, 5)[0]:.1f}")
-            print(f"| {name} | " + " | ".join(row) + " |")
-            del inputs, table
-            torch.cuda.empty_cache()
-        return
-
-    print("| shape | valid keys | triton p50 us | triton p95 us | GB/s | torch p50 us | torch p95 us | speedup |")
-    print("|---|---:|---:|---:|---:|---:|---:|---:|")
+    print("| shape | valid keys | port | p50 us | p95 us | GB/s | max abs err | top-512 overlap | torch p50 us | speedup |")
+    print("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|")
+    total = dict.fromkeys(variants, 0.0)
     for name, *shape in SHAPES:
         inputs, table, valid = make_inputs(*shape)
-        p50, p95 = timed(lambda: paged_decode.triton_paged_mqa_logits(*inputs, block_table=table), args.reps, args.warmup)
         torch_reps = max(5, args.reps // 10)
-        t50, t95 = timed(lambda: reference(*inputs, block_table=table), torch_reps, max(2, args.warmup // 10))
-        gbps = valid * KV_BYTES / (p50 * 1e-6) / 1e9
-        print(f"| {name} | {valid} | {p50:.1f} | {p95:.1f} | {gbps:.0f} | {t50:.1f} | {t95:.1f} | {t50 / p50:.1f}x |")
+        t50, _ = timed(lambda: reference(*inputs, block_table=table), torch_reps, max(2, args.warmup // 10))
+        ref = reference(*inputs, block_table=table)
+        for variant in variants:
+            def call():
+                return paged_decode.triton_paged_mqa_logits(*inputs, block_table=table, variant=variant)
+
+            err, overlap = accuracy(call(), ref)
+            p50, p95 = timed(call, args.reps, args.warmup)
+            total[variant] += p50
+            gbps = valid * KV_BYTES / (p50 * 1e-6) / 1e9
+            print(f"| {name} | {valid} | {variant} | {p50:.1f} | {p95:.1f} | {gbps:.0f} | {err:.2e} | "
+                  f"{overlap:.4f} | {t50:.1f} | {t50 / p50:.1f}x |", flush=True)
+        del inputs, table, ref
+        torch.cuda.empty_cache()
+    # After all timing: an attached profiler (CUPTI) slows the launches timed after it.
+    for name, *shape in SHAPES:
+        inputs, table, _ = make_inputs(*shape)
+        counts = {v: kernels_per_call(lambda: paged_decode.triton_paged_mqa_logits(*inputs, block_table=table, variant=v))
+                  for v in variants}
+        print(f"launches per call, {name}: " + ", ".join(f"{v} {n}" for v, n in counts.items()))
         del inputs, table
         torch.cuda.empty_cache()
+    winner = min(total, key=total.get)
+    others = [v for v in total if v != winner]
+    delta = 100.0 * (1 - total[winner] / max(total[v] for v in others)) if others else 0.0
+    print(f"summed p50 us: " + ", ".join(f"{v} {t:.1f}" for v, t in total.items()))
+    print(f"WINNER {ROLE} {winner} {delta:.1f}%")
 
 
 if __name__ == "__main__":

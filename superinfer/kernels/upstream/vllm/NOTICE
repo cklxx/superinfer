@@ -1,0 +1,44 @@
+Superinfer copy of vLLM's FlashInfer sparse MLA wiring for SM90
+
+Origin: https://github.com/vllm-project/vllm
+Upstream commit: 4e591657157a021cab997f911d67f50c0d18a71e
+License: Apache License, Version 2.0 (Apache-2.0); see LICENSE.
+Copied file: vllm/v1/attention/backends/mla/flashinfer_mla_sparse_sm90.py (same relative path).
+Adapted: every `vllm` import and the backend, metadata-builder and impl classes are removed; `_SM90State`
+(capture-stable FlashInfer FA3 wrapper over page_size=1 pages) and the `_pack_topk_indices` Triton kernel are
+kept. Plans take exact host lengths, so the upper-bound plan and its `_clamp_work_kv_end` device clamp are
+removed. `plan()` uses FlashInfer 0.7's `MLAPlanMetadata.csr` form with `lse_mode="basee"`, and `run()`
+returns the base-e LSE. Nothing imports vLLM.
+vLLM attribution
+Upstream commit: 6f51433838b858a9cd0478b2ffee4d2c610a1712 (main, 2026-10-25)
+License: Apache License, Version 2.0 (Apache-2.0); see LICENSE at the repository root.
+Copyright: contributors to the vLLM project (SPDX header kept in every copied file).
+Copied files (upstream path -> path relative to superinfer/kernels/upstream/vllm/):
+  vllm/v1/attention/ops/rocm_aiter_mla_sparse.py L542-692, L3703-3706
+    (_fp8_paged_mqa_logits_decode_kernel, rocm_fp8_paged_mqa_logits_triton, _decode_cu_count)
+    -> vllm/v1/attention/ops/rocm_aiter_mla_sparse.py
+Adaptations (each changed line carries an `adapted:` comment):
+  - scores the compact candidate columns of DeepSeek V4.1's `candidate_index` role
+    (column c*B+j -> token blocks[q,c]*B+j) instead of every position [0, seq_len);
+  - reads separate FP8 keys and FP32 per-token scales, flat with per-row starts or paged
+    with a per-column page lookup, instead of vLLM's fused block-flat cache;
+  - accepts BF16 Q, and upcasts FP8 operands to FP16 for the dot unless fp8_mma=True;
+  - writes -inf into invalid columns and pads rows to a 256-column stride;
+  - plain `triton` import (optional), SM count of the current device, no workspace manager.
+Unchanged: the (rows, N_SPLITS) grid and its split heuristic, BLOCK_KV=64, num_warps=4,
+num_stages=2, the [BLOCK_KV, D] x [D, H] dot orientation, ReLU, head-weighted sum, key scale
+applied after the sum.
+Superinfer kernels copied from vLLM
+Upstream commit: 6f51433838b858a9cd0478b2ffee4d2c610a1712
+License: Apache License, Version 2.0 (Apache-2.0); see LICENSE in this directory.
+Copyright contributors to the vLLM project. The SPDX headers of the copied files are kept.
+Copied files keep their upstream path relative to this directory:
+  vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py
+Modifications (also listed in the file's docstring):
+  - the vLLM JIT-warmup class (VllmTritonJitKernel), torch custom-op registration and
+    current_platform query are removed; the Triton kernel is a module-level function and the
+    Python wrapper launches it directly, with PDL off;
+  - new constexpr ROUND_BF16: round the rotated value to bf16 before quantizing it;
+  - the wrapper takes eps and optional preallocated output / scale views;
+  - vllm.utils.deep_gemm.get_tma_aligned_size is inlined as _tma_aligned_size.
+The __init__.py files are empty package markers added by superinfer.

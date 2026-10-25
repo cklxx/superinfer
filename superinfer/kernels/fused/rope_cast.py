@@ -1,4 +1,4 @@
-"""Triton per-head RMSNorm + RoPE + FP8 cast: the `rope_cast` role on SM90 (output side).
+"""The `rope_cast` role on SM90 (output side): vLLM's fused inverse RoPE + FP8 cast, and an in-tree reference.
 
 Off SM100, `V4AttentionBase` (deepinfer/model_executor/models/v4_modules/attn.py) runs outside
 attention what FlashMLA's `fused_norm_rope_attn_rope_cast` folds into it:
@@ -10,13 +10,21 @@ attention what FlashMLA's `fused_norm_rope_attn_rope_cast` folds into it:
   the attention output, then `per_token_cast` of the flattened `[heads * head_dim]` row before
   `fp8_einsum`: two launches, which the `rope_cast` role makes one.
 
-One program owns one (token, head) row. It loads the row once for the norm statistics, rotates the
+`norm_rope_cast` is the role's entry point (`attn.py` calls it). It runs vLLM's DeepSeek-V4 kernel
+`fused_inv_rope_fp8_quant` (vllm-project/vllm@6f51433, Apache-2.0, copied with its layout under
+superinfer/kernels/upstream/vllm), which takes exactly the role's call: interleaved inverse RoPE on the
+last `rotary_dim` columns, then the 128-column cast with power-of-two FP32 scales, MN-major and
+TMA-aligned as `fp8_einsum` reads them on SM90. Any other argument set is rejected.
+
+`norm_rope_cast_triton` is the in-tree kernel the role shipped before. It is a reference only:
+bench/small/fused_rope_cast.py measures it and its norm / NeoX / forward-RoPE variants, and the role
+never reaches it. One program owns one (token, head) row. It loads the row once for the norm statistics, rotates the
 RoPE columns against their partner column (re-read from L1, normalized in registers), rounds to bf16
 where the unfused chain stores bf16, and either stores bf16 or quantizes in the same registers. A
 quant group never crosses a head (`head_dim % group == 0`), so the per-head scales are exactly the
 per-token scales of the flattened row.
 
-Imports without torch or Triton; `norm_rope_cast` is defined only when Triton imports.
+Imports without torch or Triton; both functions are defined only when Triton imports.
 """
 
 from __future__ import annotations
@@ -28,6 +36,9 @@ try:
     import triton.language as tl
 
     from superinfer.kernels.fused._fp8 import e4m3_rne
+    from superinfer.kernels.upstream.vllm.vllm.models.deepseek_v4.common.ops.fused_inv_rope_fp8_quant import (
+        fused_inv_rope_fp8_quant,
+    )
 except ImportError:  # the shared CPU venv: the build capability `triton_fused_small` stays absent
     triton = None
 
@@ -116,7 +127,7 @@ if triton is not None:
         else:
             tl.store(y_ptr + token * stride_yt + head * stride_yh + cols, y, mask=mask)
 
-    def norm_rope_cast(
+    def norm_rope_cast_triton(
         x: Tensor, positions: Tensor | None = None, cos_sin_cache: Tensor | None = None, *,
         norm_weight: Tensor | None = None, eps: float = 1e-6, offset: int | None = None,
         neox: bool = True, conjugate: bool = False, group: int = 0, round_sf: bool = True, col_major_sf: bool = True,
@@ -158,3 +169,53 @@ if triton is not None:
             num_warps=4 if tokens * heads < 256 else 1,  # measured on SM89: one warp per row once rows fill the SMs
         )
         return y if not group else (q, sf)
+
+    def norm_rope_cast(
+        x: Tensor, positions: Tensor | None = None, cos_sin_cache: Tensor | None = None, *,
+        norm_weight: Tensor | None = None, eps: float = 1e-6, offset: int | None = None,
+        neox: bool = True, conjugate: bool = False, group: int = 0, round_sf: bool = True, col_major_sf: bool = True,
+    ) -> Tensor | tuple[Tensor, Tensor]:
+        """The `rope_cast` role: `[tokens, heads, head_dim]` bf16 context -> inverse RoPE, then bf16 of the
+        same shape (`group=0`) or (`[tokens, heads * head_dim]` e4m3fn, `[tokens, heads * head_dim // group]`
+        fp32 power-of-two sf, column-major TMA-aligned), through vLLM's `fused_inv_rope_fp8_quant`.
+
+        Same signature as `norm_rope_cast_triton`; only the role's arguments are accepted: no norm,
+        `conjugate=True`, `neox=False`, RoPE on the last `rotary_dim` columns, a power-of-two `head_dim`
+        divisible by `group`, `round_sf` and `col_major_sf`. `eps` belongs to the norm and is unused.
+        """
+        import torch
+
+        assert x.ndim == 3 and x.dtype == torch.bfloat16 and x.stride(-1) == 1
+        tokens, heads, head_dim = x.shape
+        rot = cos_sin_cache.shape[1] if cos_sin_cache is not None else 0
+        chunk = group or 128
+        supported = (
+            norm_weight is None and rot and positions is not None and conjugate and not neox
+            and offset in (None, head_dim - rot) and head_dim & (head_dim - 1) == 0 and head_dim % chunk == 0
+            and round_sf and col_major_sf
+        )
+        if not supported:
+            raise ValueError(
+                "rope_cast runs vLLM's fused_inv_rope_fp8_quant: interleaved inverse RoPE on the last rotary_dim "
+                "columns, then a column-major power-of-two cast; norm_rope_cast_triton is the reference for the rest"
+            )
+        assert positions.shape == (tokens,) and positions.is_contiguous()
+        assert cos_sin_cache.dtype == torch.float32 and cos_sin_cache.stride(-1) == 1
+        if not group:
+            y = torch.empty_like(x)
+            fused_inv_rope_fp8_quant(
+                x, positions, cos_sin_cache, 1, heads, head_dim - rot, rot, chunk, quantize=False,
+                out=y.view(tokens, heads * head_dim).as_strided((1, tokens, heads * head_dim), (y.numel(), heads * head_dim, 1)),
+            )
+            return y
+        q = torch.empty(tokens, heads * head_dim, dtype=torch.float8_e4m3fn, device=x.device)
+        sf = alloc_sf(tokens, heads * head_dim // group, True, x.device)
+        # one output group: the group strides are never stepped, but a stride of 1 would make Triton
+        # specialize it to a constant the kernel cannot cast to int64, so they are the whole buffer
+        fused_inv_rope_fp8_quant(
+            x, positions, cos_sin_cache, 1, heads, head_dim - rot, rot, group,
+            eps=AMAX_CLAMP, round_bf16=True,
+            out=q.as_strided((1, *q.shape), (q.numel(), *q.stride())),
+            scale=sf.as_strided((1, *sf.shape), (sf.stride(1) * sf.shape[1], *sf.stride())),
+        )
+        return q, sf

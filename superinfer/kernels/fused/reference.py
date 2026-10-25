@@ -10,6 +10,8 @@ stands for:
 - `norm_rope_cast_ref`: `fused_norm_rope_hadamard_cast_store_kvcache_ref` without Hadamard or cache
   store (per-head RMSNorm, then `apply_rotary` on `[offset, offset + rotary_dim)` with fp32 cos/sin,
   result stored as bf16), then the same per-token cast over the flattened `[heads * head_dim]` row.
+- `inv_rope_fp8_quant_np`: the registered `rope_cast` role (interleaved inverse RoPE + `per_token_cast`)
+  in numpy with a float64 rotation, the reference of the vLLM kernel it ships (`superinfer/kernels/upstream/vllm`);
 - `topk_remap_ref`: `deep_select.topk(..., sorted_index=True, idx_oob_fill_value=-1)` over the first
   `ends[row]` columns, then `flash_mla_utils.convert_kv_index_ref` through the block table.
 
@@ -127,3 +129,53 @@ def remap_ref(indices: Tensor, block_tables: Tensor, block_size: int) -> Tensor:
 def topk_remap_ref(scores: Tensor, k: int, ends: Tensor, block_tables: Tensor | None = None, block_size: int = 0) -> Tensor:
     indices = topk_ref(scores, k, ends)
     return indices if block_tables is None else remap_ref(indices, block_tables, block_size)
+
+
+def _bf16_round_np(v: Any) -> Any:
+    """float64/float32 numpy -> float32 holding the nearest bf16 (ties to even)."""
+    import numpy as np
+
+    bits = np.asarray(v, dtype=np.float32).view(np.uint32).astype(np.uint64)
+    bits = (bits + 0x7FFF + ((bits >> 16) & 1)) & 0xFFFF0000
+    return bits.astype(np.uint32).view(np.float32)
+
+
+def _e4m3_round_np(v: Any) -> Any:
+    """float32 numpy in [-448, 448] -> float32 on the e4m3fn grid (ties to even)."""
+    import numpy as np
+
+    exponent = np.floor(np.log2(np.maximum(np.abs(v), 2.0**-6)))
+    spacing = np.exp2(np.maximum(exponent, -6) - 3)
+    return (np.rint(v / spacing) * spacing).astype(np.float32)
+
+
+def inv_rope_fp8_quant_np(
+    x: Any, positions: Any, cos_sin_cache: Any, *, nope_dim: int, group: int = 0,
+) -> Any:
+    """The `rope_cast` role in numpy: interleaved inverse RoPE on `x[..., nope_dim:]`, then (`group > 0`)
+    DeepInfer's `per_token_cast` of the flattened `[heads * head_dim]` row.
+
+    `x` `[tokens, heads, head_dim]` float32 holding bf16 values, `cos_sin_cache` `[max_position, rotary_dim]`
+    float32 (cos then sin). The rotation is float64, stored as bf16. Returns that bf16 result as float32
+    `[tokens, heads, head_dim]`, or (`group > 0`) the e4m3 values as float32 `[tokens, heads * head_dim]`
+    and the float32 power-of-two dequant scales `[tokens, heads * head_dim // group]` (amax floor 1e-4).
+    """
+    import numpy as np
+
+    tokens, heads, head_dim = x.shape
+    half = cos_sin_cache.shape[1] // 2
+    cos = cos_sin_cache[positions, :half].astype(np.float64)[:, None, :]
+    sin = cos_sin_cache[positions, half:].astype(np.float64)[:, None, :]
+    y = x.astype(np.float64)
+    even, odd = y[..., nope_dim::2].copy(), y[..., nope_dim + 1::2].copy()
+    y[..., nope_dim::2] = even * cos + odd * sin  # conjugate rotation: sin -> -sin
+    y[..., nope_dim + 1::2] = odd * cos - even * sin
+    y = _bf16_round_np(y)
+    if not group:
+        return y
+    blocks = y.reshape(tokens, heads * head_dim // group, group)
+    amax = np.maximum(np.abs(blocks).max(axis=-1, keepdims=True), np.float32(AMAX_CLAMP))
+    sf = (amax / np.float32(FP8_MAX)).astype(np.float32)
+    sf = ((sf.view(np.uint32).astype(np.uint64) + 0x007FFFFF) & 0x7F800000).astype(np.uint32).view(np.float32)
+    q = _e4m3_round_np(np.clip(blocks / sf, -FP8_MAX, FP8_MAX))
+    return q.reshape(tokens, heads * head_dim), sf.reshape(tokens, -1)
