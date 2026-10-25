@@ -419,7 +419,7 @@ def _write_tokenizer(root: Path, t: Mapping[str, Any], cfg: Mapping[str, Any]) -
     (root / "tokenizer_config.json").write_text(json.dumps({
         "tokenizer_class": "PreTrainedTokenizerFast", "bos_token": specials[cfg["bos_token_id"]],
         "eos_token": specials[cfg["eos_token_id"]], "pad_token": specials[cfg["pad_token_id"]],
-        "add_bos_token": False, "add_eos_token": False}, ensure_ascii=False))
+        "unk_token": None, "add_bos_token": False, "add_eos_token": False}, ensure_ascii=False))
 
 
 def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed: int = 0) -> Path:

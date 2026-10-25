@@ -13,7 +13,7 @@ import pytest
 
 from superinfer.mpk.builders import deepseek_v4_1 as b41
 from superinfer.mpk.builders import weights as w
-from superinfer.models.tokenizer import load_hf_tokenizer
+from superinfer.engine.deepinfer_adapter import load_tokenizer
 from tests.mpk._checkpoint import CONFIG, write_shard
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -89,9 +89,12 @@ def test_synthetic_checkpoint_maps_every_mla_and_moe_op(tmp_path):
         f"layers.1.ffn.experts.{e}.w{k}.weight" for e in range(8) for k in (1, 3)]
     assert "layers.0.hc_attn_fn" in pmap.unused_tensors
 
-    tokenizer = load_hf_tokenizer(str(root), trust_remote_code=False)
-    assert tokenizer.vocab_size == t["vocab_size"]
-    assert tokenizer.decode(tokenizer.encode("hi 世界", add_special_tokens=False), False) == "hi 世界"
+    # The loader `--engine mpk` uses for V4.1: release fixups put BOS at 0 and the 21 multimodal spans at vocab+.
+    tokenizer = load_tokenizer(str(root), trust_remote_code=True)
+    ids = tokenizer.encode("hi 世界", add_special_tokens=True)
+    assert ids[0] == cfg["bos_token_id"]
+    assert tokenizer.decode(ids, skip_special_tokens=True) == "hi 世界"
+    assert tokenizer.decode([t["vocab_size"] - 1], skip_special_tokens=False)
 
 
 def test_absent_shard_is_named(tmp_path):

@@ -68,3 +68,7 @@ def stub_weights(monkeypatch) -> None:
     module.open_checkpoint = open_checkpoint
     module.map_parameters = map_parameters
     monkeypatch.setitem(sys.modules, WEIGHTS_MODULE, module)
+    import superinfer.mpk.builders as builders
+
+    # `from superinfer.mpk.builders import weights` reads the package attribute once the real module was imported.
+    monkeypatch.setattr(builders, "weights", module, raising=False)

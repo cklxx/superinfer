@@ -265,3 +265,152 @@ SUPERINFER_MPK_RUNTIME=fake $PY -m superinfer.server --engine mpk --model $OUT/s
 | G1/G3 print one line naming the refusal and its numbers or op kinds | a Traceback, `CUDA out of memory`, or any weight read before refusal 1 |
 | G2 `3 passed` | a skip or failure |
 | G4 `/health` 200 and `/generate` returns ids | the server falls back silently in G3 (it must never print `runtime: fake` there) |
+
+## 10. Interfaces between MPKBIND, MPKWEIGHT and MPKLOGCMP (lead-owned)
+
+Decided by the lead on 2026-10-25. Where a brief disagrees, this section wins. MPKLOGCMP rewrites §0–§9 into the
+operator sheet and keeps this section verbatim at the end. A change here goes through the lead, not a worker.
+
+### I-1 Runtime binding (MPKBIND)
+
+```python
+# superinfer/mpk/builders/bind.py; torch and Mirage imported inside functions only
+bind_runtime(plan: GraphPlan, *, device: int | str = "auto", max_batch_size: int, max_model_len: int,
+             runtime_root: Path | None = None, weights: ParameterMap | None = None, seed: int = 0) -> BoundRuntime
+```
+
+`superinfer.engine._mpk_v41.require_builder` resolves `bind_runtime` from `superinfer.mpk.builders.bind`, not
+from `deepseek_v4_1.py`. `BoundRuntime` is the runner protocol already called by `_mpk_v41.V41Backend`, plus two
+methods:
+
+| method | contract |
+|---|---|
+| `load_weight(name, dtype, shape, data: memoryview) -> None` | one copy to the device; a name absent from `weights` raises naming it |
+| `prefill(slot, input_ids) -> row[vocab]` | float32 logits; numpy on fake, torch on mirage |
+| `decode(slots, token_ids, positions) -> rows` | aligned with `slots` |
+| `free(slot)`, `close()` | as today |
+| `run_decode(token_ids: list[int]) -> list[int]` | greedy argmax of one `decode` over slots `0..n-1`, positions taken from the runtime's own count |
+| `metrics() -> dict` | the I-3 fields below, always all keys present |
+
+Selection is `device="auto"`. It means `MirageRuntime` only if `torch.cuda.is_available()` and
+`superinfer.mpk.runtime` imports its native core; otherwise `FakeRuntime`. Setting `SUPERINFER_MPK_RUNTIME=fake|mirage`
+forces one. A forced `mirage` that cannot start raises; it never falls back to fake.
+
+`MirageRuntime` refuses before any weight is read when the plan's parameter bytes exceed 0.85 × the device's
+`total_memory`. The refusal is one line naming both numbers. The full V4.1 BF16 plan is 1102.93 GB against
+141 GB, so this refusal is the expected single-device outcome until an EP split exists.
+
+`FakeRuntime` is deterministic in `(seed, input ids, position)`, takes vocab and shapes from the plan, and runs
+on CPU in seconds for the synthetic checkpoint in I-2. Its timings are wall clock of CPU arithmetic. Every
+consumer prints them as `pending device`.
+
+### I-2 Checkpoint (MPKWEIGHT → MPKBIND)
+
+```python
+# superinfer/mpk/builders/weights.py
+open_checkpoint(path) -> CheckpointIndex        # .shards: list[str], .dtype, .total_bytes, .tensor_names(prefix)
+map_parameters(index, plan) -> ParameterMap     # .entries: {tensor_name: (op_index, weight_key)},
+                                                # .unmapped_ops: list[str], .unused_tensors: list[str]
+load_shard(index, shard, device="cpu") -> dict  # inspection and tests; not the serving path
+```
+
+Engine order, in `V41Backend.start`:
+1. `shard_paths`
+2. build the plan
+3. `open_checkpoint`
+4. `map_parameters`
+5. a non-empty `unmapped_ops` raises `_MPKUnavailable` in one line: `MPK V4.1: <n> plan ops have no checkpoint
+   tensor (first: <a>, <b>, <c>)`
+6. `bind_runtime(..., weights=pmap)`
+7. stream with the existing `superinfer.engine._safetensors.load_checkpoint(root, runner.load_weight)`
+
+That streamer stays the only serving loader. It reads each shard once, with one copy.
+
+Synthetic checkpoint for the no-GPU path:
+
+```
+python -m superinfer.mpk.builders.weights --synthetic DIR [--layers 2 --experts 8 --seed 0]
+```
+
+It writes `config.json` (the V4.1 fixture config with layers and experts reduced, every other field unchanged),
+at least 2 `*.safetensors` shards plus `model.safetensors.index.json` using the real V4.1 tensor names, and a
+`tokenizer.json` that `superinfer.engine.deepinfer_adapter.load_tokenizer` loads (V4.1 under `--engine mpk` takes its tokenizer
+there, `superinfer/server/launch.py:190`, with the release fixups of `deepinfer/hugging_face/tokenizer.py`;
+corrected 2026-10-26, the first text named `load_hf_tokenizer`). It is generated at run time under the run directory and never
+committed. `build_v41_graph` must accept it.
+
+### I-3 Server events (MPKBIND emits, MPKLOGCMP consumes)
+
+The events go through `superinfer.observability.emit`, and the server runs with `--log-format json`. One JSON
+object per line in the server log carries these fields, each record with its `time`:
+
+| event | fields |
+|---|---|
+| `mpk_runtime_bound` | `runtime` (`mirage`/`fake`), `device`, `plan_ops`, `plan_param_bytes`, `kernels` {op name: kernel name} |
+| `mpk_weights_loaded` | `shards`, `tensors`, `bytes_read`, `seconds` (exists today) |
+| `mpk_step` | `step`, `request_ids`, `token_ids`, `positions`, `latency_us`, `peak_hbm_bytes` (null on fake) |
+| `mpk_kernels` | `kernels`: list of {`op`, `role`, `kernel`, `launches`, `total_us` (null when not measured)}; every 64 steps and at shutdown |
+
+`metrics()` returns `runtime`, `device`, `plan_ops`, `steps`, `peak_hbm_bytes` and `kernels` with the same
+meaning. `mpk_step` is emitted after greedy sampling in `MPKEngine`. Nothing else about `step()` or
+`execute_step()` changes.
+
+### I-4 Run log (MPKLOGCMP)
+
+`superinfer/logs/run_log.py` writes `run.jsonl` into the run directory `lab/runs/<engine>-<UTC stamp>-<sha7>/`,
+next to `lab/run.py`'s `records.jsonl` and `summary.json`. `docs/log-schema.md` is the prose.
+`superinfer/logs/run_log.schema.json` is the machine-checked schema. Every record has `type` and `time`
+(ISO-8601 UTC).
+
+| type | fields |
+|---|---|
+| `run` | `model` {path, revision, config_sha256}, `commit` {sha, dirty}, `engine` (`deepinfer`/`mpk`/`ref`), `runtime` (`deepinfer`/`mirage`/`fake`/`external`), `load` {config_sha256, batch, input_len, output_len, repetitions, seed}, `device` {name, cc, count} or `cpu`, `start` |
+| `step` | `request_id`, `step`, `token_id`, `latency_us`, `hbm_bytes` (null when unknown) |
+| `kernel` | `role`, `op`, `kernel`, `launches`, `total_us` (null when unknown) |
+| `summary` | `ttft_ms`, `itl_p50_ms`, `itl_p95_ms`, `tok_s`, `peak_hbm_bytes` |
+
+`step` records come from the client's stream for all three engines, so the rows are measured the same way. The MPK
+row adds the server-side `mpk_step` and `mpk_kernels` events. The DeepInfer row's resolved kernel names come from
+`python -m superinfer.kernels.probe --platform sm90 --json`, with `total_us` null. The `ref` row has
+`step`/`summary` only, and its `commit.sha` is the external server's version string.
+
+### I-5 Comparison (MPKLOGCMP)
+
+```
+lab/compare.py --rows deepinfer,mpk,ref <dir> <dir> [<dir>]
+```
+
+`serve` stays an alias of `deepinfer`, because existing tests use it.
+- **Numbers:** the five numbers are `ttft_ms`, `itl_p50_ms`, `itl_p95_ms`, `tok_s` and `peak_hbm_bytes`, plus the
+  first-32-token diff per paired request (`identical`, or `first diff at i: <a> vs <b>`).
+- **Refusals:** exit 3, naming the field, when `model.revision`, `model.config_sha256` or `load.*` differ between
+  any two rows, when `commit.sha` differs between `deepinfer` and `mpk`, or when either of those two is dirty.
+- **`pending device`:** a cell reads `pending device` when its run has `runtime: fake`, `device: cpu` or a null
+  value. With any pending cell the verdict line reads `VERDICT: pending device` and the exit is 0. Otherwise the
+  verdict is `KEEP`/`STOP` from `lab.rules._mpk_verdict`.
+
+### I-6 The one command (MPKLOGCMP)
+
+```
+scripts/run-v41-mpk.sh <model-dir> [--ref-url URL] [--dry-run]
+```
+
+On the node, in this order, stopping at the first failing step:
+1. preflight
+2. DeepInfer server `--ep 8` plus `lab/run.py lab/configs/s3_serve.yaml`, then stop it
+3. MPK server on GPU 0 plus `lab/run.py lab/configs/s3_mpk.yaml`, then stop it
+4. `ref` with the same load against `--ref-url`, if given
+5. `lab/compare.py --rows`
+
+The script prints `STEP <name> exit=<n> <s>s PASS|FAIL`, keeps every log, and on failure names the step.
+
+`--dry-run` needs no GPU. It generates the I-2 synthetic checkpoint into the run directory and runs step 3 for
+real on `FakeRuntime`: the server starts, tokens come out through `/generate`, and `run.jsonl` appears. Steps 2
+and 4 are recorded as `pending device`, and the comparison prints its table with `pending device` cells. Exit 0.
+
+### Merge order and test rule
+
+Merge order is MPKWEIGHT, then MPKBIND, then MPKLOGCMP. A merge must not lower the passing count of
+`.venv/bin/python -m pytest -q tests`, delete an assertion without a replacement that checks the new contract,
+or add a skip. The `unbound GraphPlan` case in `tests/mpk/test_missing_checkpoint.py` may go only together with
+the MPKBIND test that the engine starts on `FakeRuntime`.
