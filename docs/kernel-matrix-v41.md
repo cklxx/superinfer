@@ -92,3 +92,26 @@ CUDA_VISIBLE_DEVICES=0 timeout 20m python bench/indexer_paged_decode.py | tee $O
 python bench/indexer_paged_decode.py --shapes-json
 The decision flips to `sglang` if the H200 `WINNER` line names it; CR-KXDI-1 (docs/CHANGE-REQUESTS.md) is applied
 only if the `vllm` rows are at or below the `deepgemm` rows on the dense page-64 shapes.
+| attention | `torch`: torch_sparse_attention; `flashinfer`: flashinfer_mla_sparse_sm90; `flashmla`: not a table option on SM90. Copied SM90 ports behind `superinfer.kernels.attention.sparse_attention`: `impl="flashinfer"` (FA3 batch MLA, page_size=1) and `impl="flashmla"` (FlashMLA SM90 sparse prefill, bf16 KV) | torch: `deepinfer/model_executor/layers/attention_backend.py` @ `8ceb218`; flashinfer: same file @ `8ceb218` + FlashInfer 0.7.2.post1 (cited in that file); flashmla: `vendor/FlashMLA` @ `2e5429f`. Copies: FlashInfer `beabf50` (Apache-2.0), vLLM `4e59165` (Apache-2.0), FlashMLA `ba89a34` (MIT), see the attention section | torch_sparse_attention (flashinfer_mla_sparse_sm90 when `flashinfer.mla` imports) | pending device: `.venv/bin/python lab/microbench.py --role attention --impl torch,flashinfer,flashmla,current`; the copied ports need two harness rows first (attention section) | Keep the table order (flashinfer, then torch) until measured. The harness `flashmla` row calls `vendor/FlashMLA` @ `2e5429f`, which has no `sm90/`, so it will be an error row on H200; the copied FlashMLA `ba89a34` port is the SM90 FlashMLA candidate. It replaces flashinfer for prefill only if it wins (CR-KXA-2). |
+## attention: the copied SM90 ports (KX-attention)
+Entry point: `superinfer.kernels.attention.sparse_attention(query, kv, indices, scale, sink, lengths, impl=...)`, bf16
+query `[rows, heads, 512]` and bf16 KV `[slots, 1, 512]`; `(output, lse)` with the contract of DeepInfer's
+`torch_sparse_prefill`. Each impl raises `AttentionKernelUnavailable` naming its module when it is not built.
+| impl | Source (repository, file, commit, licence) | Copy |
+|---|---|---|
+| `flashinfer` | `flashinfer-ai/flashinfer` `csrc/batch_mla_sm90_{plan,run,binding}.cu`, `include/flashinfer/attention/mla_{hopper,params}.cuh` @ `beabf5004585b03da60e927bbb803acbaa62fe36` (v0.7.2.post1), Apache-2.0; built by the wheel's JIT. Wiring: `vllm-project/vllm` `vllm/v1/attention/backends/mla/flashinfer_mla_sparse_sm90.py` @ `4e591657157a021cab997f911d67f50c0d18a71e`, Apache-2.0 | `superinfer/kernels/upstream/flashinfer/`, `superinfer/kernels/upstream/vllm/vllm/v1/attention/backends/mla/` |
+| `flashmla` | `deepseek-ai/FlashMLA` `csrc/kernels/sm90/prefill/sparse/`, `csrc/api/sparse_prefill.cpp`, `flash_mla/flash_mla_interface.py` @ `ba89a3466e9470ad08ab39738d4e7bb66989e1e7`, MIT; JIT-built SM90a-only, CUTLASS `147f567` from `$SUPERINFER_FLASHMLA_CUTLASS` | `superinfer/kernels/upstream/flashmla/` |
+Checked off-device (SM89, no CUDA torch): the four FlashMLA instantiations `phase1_k{512,576}{,_topklen}.cu` compile for
+`sm_90a` with nvcc 13.4 and CUTLASS `147f567`; the adapted `csrc/api/sparse_prefill.cpp` passes a C++20 syntax check
+against torch 2.14 headers. Neither kernel has run. The numpy reference (`superinfer/kernels/attention/reference.py`)
+matches DeepInfer's `torch_sparse_prefill` to 6e-7 on a CPU case with dead entries, an empty row, lengths and a sink.
+Device test (H200 with `flashinfer-python==0.7.2.post1` and Triton; for `flashmla`, CUTLASS `147f567` at
+`$SUPERINFER_FLASHMLA_CUTLASS` or `vendor/FlashMLA/csrc/cutlass`):
+`.venv/bin/python -m pytest -q -m gpu tests/server/kernels/test_attention_sm90.py`.
+Shapes: `.venv/bin/python -m superinfer.kernels.attention --model <V4.1 checkpoint dir>` prints the harness grid
+(`attention_shape` x `ATTENTION_BATCH` x `ATTENTION_CONTEXT`: 64 heads, head_dim 512, topk 512; batch 1/32 x context
+8192/131072) once per impl.
+Harness request (owner of `lab/microbench.py`): `_attention_inputs` keeps only the FP8 records; add
+`"kv": kv.view(-1, 1, dim)` and two rows, `Impl("si_flashinfer", "flashinfer_mla_sparse_sm90",
+"superinfer.kernels.attention.sparse_attention(impl='flashinfer')", ...)` and the same with `impl='flashmla'` and
+kernel `None`, each building `lambda: sparse_attention(x["q"], x["kv"], x["indices"], x["scale"], x["sink"], impl=...)`.

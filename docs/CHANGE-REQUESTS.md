@@ -148,3 +148,20 @@ The branches were deleted to keep one branch alive; the guard they carried is no
   - CR-KXDI-3, note for CR-TOX-3: both ports skip every tile whose columns are all past the device-side `klen`
     (no loads, no MMA), so the dense call's scan is bounded by `klen`; only the `-inf` stores span the full
     static width.
+* **KX-ATTENTION (V4.1 `attention` on SM90; docs/brief-kx-attention.md, docs/kernel-matrix-v41.md):** no `deepinfer/`
+  edits. The resolver already picks `flashinfer_mla_sparse_sm90` when `flashinfer.mla` imports; what ships beside it is
+  `superinfer.kernels.attention.sparse_attention` over the copies in `superinfer/kernels/upstream/`.
+  - CR-KXA-1, `deepinfer/model_executor/layers/attention_backend.py:15-16,268-331`: the SM90 prefill imports
+    `flashinfer.mla` itself and builds its own page_size=1 page table (`flashinfer_page_table`,
+    `flashinfer_sparse_attention`). Replace the prefill call at `:413-414` with
+    `superinfer.kernels.attention.sparse_attention(query, kv_a_with_mqa, index_topk, softmax_scale, attn_sink,
+    index_length, impl=...)`; same arguments and `(output, lse)` contract (base-e LSE, `-inf` on empty rows, sink
+    folded as `sigmoid(lse - sink)`). Decode (`:478`, the captured `_FlashInferGraphState` path) stays as is: it
+    reads the V4.1 FP8 records, which the entry point does not.
+  - CR-KXA-2, `deepinfer/kernels.toml:69-73`: if the microbench names `flashmla` the prefill winner, add an option
+    `flashmla_sparse_sm90` (`platforms=["sm90"]`, `requires=["flashmla_sparse_sm90"]`) ahead of
+    `flashinfer_mla_sparse_sm90`, and a build capability in `deepinfer/platform.py:238-242`:
+    `"flashmla_sparse_sm90": ("cuda_runtime", "superinfer.kernels.attention", ("sparse_attention",))` plus an
+    import-time build check. Not proposed before a measurement.
+  - CR-KXA-3, `deepinfer/kernels.toml:873` (`flashinfer.mla_sparse_sm90` probe row, `source`): name the pins this
+    branch read: FlashInfer `beabf50` (v0.7.2.post1) and vLLM `4e59165`, not "FlashInfer ≥ 0.6.18".
