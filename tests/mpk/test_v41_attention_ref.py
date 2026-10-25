@@ -49,8 +49,19 @@ def test_checkpoint_and_cache_format_contracts() -> None:
         assert SHAPE.window == text["sliding_window"]
         assert SHAPE.softmax_scale == text["head_dim"] ** -0.5
         assert [SHAPE.is_sparse(i) for i in range(len(text["compress_ratios"]))] == [r > 0 for r in text["compress_ratios"]]
-        for source in text["index_source_layer_ids"]:
-            assert SHAPE.index_k_layer(source) == source, f"source layer={source}"
+        # deepinfer/hugging_face/config.py:72-74: each layer maps to the nearest source at or before it; index-K
+        # sources default to the KV sources, so an index source without its own KV reads an earlier index-K cache
+        def nearest(ids: list[int], layer: int) -> int:
+            return max(s for s in ids if s <= layer)
+
+        for layer, ratio in enumerate(text["compress_ratios"][:text["num_hidden_layers"]]):
+            if ratio == 0:
+                assert SHAPE.index_layer(layer) is None and SHAPE.kv_layer(layer) is None, f"layer={layer}"
+                continue
+            index, kv = nearest(text["index_source_layer_ids"], layer), nearest(text["kv_source_layer_ids"], layer)
+            assert (SHAPE.index_layer(layer), SHAPE.kv_layer(layer)) == (index, kv), f"layer={layer}"
+            assert SHAPE.index_k_layer(layer) == nearest(text["kv_source_layer_ids"], index), f"layer={layer}"
+            assert SHAPE.is_index_source(layer) == (layer in text["index_source_layer_ids"]), f"layer={layer}"
 
     with _case("FP8 round trip, nearest rounding and saturation"):
         finite = np.array([c for c in range(256) if c not in (0x7F, 0xFF, 0x80)], dtype=np.uint8)
