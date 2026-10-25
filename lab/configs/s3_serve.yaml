@@ -2,6 +2,10 @@
 # (start it with the boot plan's S3 command first). The load is superinfer.bench.serve's: batch 1, greedy,
 # ignore_eos, input 2048, output 256, no prefix reuse. Kernel names per role are the profile's for this
 # platform and precision; the server must be started with the same.
+# DSpark is off: every request sends speculation.draft_tokens 0, which DeepInfer honours only when the server
+# was started with DEEPINFER_USE_NEXTN_DECODE=0 (its default is 5; docs/api.md "Speculation") and answers 400
+# otherwise. Prefix reuse is off: each request has its own prompt seed, and a nonzero cached_tokens is a run
+# error (superinfer/bench/serve.py). lab/configs/s3_mpk.yaml is this file with engine mpk; keep them in step.
 name: s3_serve
 experiment: S3
 hypothesis: >-
@@ -12,8 +16,10 @@ decision: >-
   needs >= 5% on >= 80% of the paired requests.
 source: docs/boot-plan.md S3; docs/okr.md O7
 kind: serve
+engine: deepinfer
 model:
   family: deepseek_v4_1
+  revision: 1bae0e1088993b9b82de08f59de5be5a34e42170  # docs/boot-plan.md target
 platform: sm90
 gpus: 8
 precision:
@@ -28,6 +34,8 @@ sweep:
   batch_sizes: [1]
   input_lengths: [2048]
   output_lengths: [256]
+request:
+  speculation: {draft_tokens: 0}  # DSpark off
 repetitions: 5
 warmups: 1
 seeds: [0]
@@ -61,3 +69,8 @@ decision_rules:
     metric: accepted_tok_s
     aggregate: median
     better: higher
+  - name: peak_hbm
+    question: Is the largest per-GPU memory in use lower?
+    metric: peak_hbm_bytes
+    aggregate: max
+    better: lower

@@ -6,7 +6,7 @@ engine lazily so `--engine stub` never touches deepinfer, mirage or the network.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from superinfer.engine.base import Engine
 from superinfer.engine.stub import StubEngine
@@ -127,15 +127,18 @@ def _build_deepinfer(args: ServerArgs) -> Runtime:
 
 
 def _build_mpk(args: ServerArgs) -> Runtime:
-    """Construct the preliminary single-device runtime without importing Mirage.
+    """Construct the single-device runtime without importing Mirage.
 
     HF ids need explicit family/context when config.json is not available locally.
-    Registry resolution and tokenizer loading remain their owners' dependencies.
+    A local checkpoint path that is absent, a missing shard, or an absent V4.1 builder
+    raises _MPKUnavailable (one line) before the tokenizer loads. The batch size is
+    SUPERINFER_MPK_MAX_BATCH_SIZE, default 1.
     """
     import json
+    import os
     from pathlib import Path
 
-    from superinfer.engine.mpk import MPKEngine, MPKEngineConfig
+    from superinfer.engine.mpk import MPKEngine, MPKEngineConfig, _MPKUnavailable, _preflight
     from superinfer.engine.types import EngineRole
     from superinfer.models.registry import resolve_family
     from superinfer.models.tokenizer import load_hf_tokenizer
@@ -146,7 +149,10 @@ def _build_mpk(args: ServerArgs) -> Runtime:
         raise ValueError("MPK supports UNIFIED only, without KV transfer")
     if args.dp not in (None, 1) or (args.ep, args.cp, args.nnodes, args.node_rank) != (1, 1, 1, 0):
         raise ValueError("MPK supports one device on one node")
-    config_path = Path(args.model) / "config.json"
+    model_dir = Path(args.model).expanduser()
+    if not model_dir.is_dir() and (model_dir.is_absolute() or args.model.startswith((".", "~"))):
+        raise _MPKUnavailable(f"checkpoint missing: {model_dir / 'config.json'} (directory {model_dir} does not exist)")
+    config_path = model_dir / "config.json"
     hf_config = json.loads(config_path.read_text()) if config_path.is_file() else {}
     spec = spec_for(ModelFamily(args.model_family)) if args.model_family else None
     if spec is None:
@@ -159,11 +165,21 @@ def _build_mpk(args: ServerArgs) -> Runtime:
         max_model_len = model_config.get("max_position_embeddings")
     if max_model_len is None:
         raise ValueError("MPK needs max_position_embeddings in config.json or --max-model-len")
-    engine = MPKEngine(MPKEngineConfig(
-        model_path=args.model, served_model_name=args.served_model_name or args.model,
-        model_family=spec.family.value, max_model_len=max_model_len, max_batch_size=1,
-    ))
-    return Runtime(engine=engine, tokenizer=load_hf_tokenizer(args.model, trust_remote_code=True), spec=spec)
+    config = MPKEngineConfig(
+        model_path=str(model_dir), served_model_name=args.served_model_name or args.model,
+        model_family=spec.family.value, max_model_len=max_model_len,
+        max_batch_size=int(os.environ.get("SUPERINFER_MPK_MAX_BATCH_SIZE", "1")),
+    )
+    MPKEngine(config)  # validates the limits before any checkpoint or tokenizer work
+    _preflight(config)
+    if spec.family == ModelFamily.DEEPSEEK_V4_1:
+        from superinfer.engine.deepinfer_adapter import load_tokenizer
+
+        tokenizer = load_tokenizer(str(model_dir), trust_remote_code=True)
+    else:
+        tokenizer = load_hf_tokenizer(str(model_dir), trust_remote_code=True)
+    engine = MPKEngine(replace(config, eos_token_ids=tuple(tokenizer.eos_token_ids)))
+    return Runtime(engine=engine, tokenizer=tokenizer, spec=spec)
 
 
 def _build_router(args: ServerArgs) -> Runtime:

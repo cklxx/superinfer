@@ -1,0 +1,577 @@
+"""Mirage persistent-kernel graph plan for DeepSeek-V4.1-Flash decode on SM90 (H200).
+
+Pure Python, torch-free, no CUDA call: `build_v41_graph` walks one decode step and records, per op, the
+Mirage task the vendored runtime would register for `target_cc == 90`, the tensor shapes, and the bytes.
+An op the vendored SM90 runtime has no task for is still emitted, with `kernel=None` and the reason in
+`blockers`, so the plan shows exactly what is missing before an H200 is rented.
+
+Every dimension comes from the checkpoint `config.json` (`text_config` when nested). V4.1 is not
+DeepSeek-V3 MLA: it is MQA with one shared KV head of `head_dim` (K and V are the same vector), a
+`q_lora_rank` query path and a grouped low-rank output (`o_groups` x `o_lora_rank`). The V3 names the
+MPK demos use are derived, and `GraphPlan.derived` carries the expression behind each one
+(`deepinfer/model_executor/models/v4_modules/attn.py` `V4AttentionBase.__init__`, `superinfer/bench/shapes.py`).
+
+Kernel facts are from the vendored Mirage tree (`mirage-project/mirage mpk 63af900`):
+`python/mirage/mpk/persistent_kernel.py` picks the register name per `target_cc`, upstream
+`src/kernel/graph.cc` maps it to a `TaskType` (`include/mirage/persistent_kernel/runtime_header.h`) and
+`src/kernel/task_register.cc` emits the `kernel::` function named in `MirageTask.impl`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import importlib.util
+import json
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+_PACKAGE = "superinfer.mpk.builders"
+TARGET_CC = 90
+H200_HBM_BYTES = 141 * 10**9
+DTYPE_BYTES = {"bf16": 2}
+
+
+@dataclass(frozen=True, slots=True)
+class MirageTask:
+    """One SM90 task of the vendored Mirage runtime."""
+
+    register_name: str  # the string persistent_kernel.py passes to kn_graph.register_task at target_cc 90
+    task_type: str  # runtime_header.h TaskType enumerator graph.cc maps the name to
+    impl: str  # kernel:: function task_register.cc emits for it
+    header: str  # header defining `impl`, relative to include/mirage/persistent_kernel/tasks/
+    layer_method: str  # PersistentKernel method that registers it
+    max_batch: int | None = None  # task_register.cc batch assert, None when it has none
+
+
+# persistent_kernel.py line of the target_cc == 90 branch / task_register.cc assert, at 63af900.
+SM90_TASKS: dict[str, MirageTask] = {t.layer_method: t for t in (
+    # embed_layer:868 registers "embedding" on every target; graph.cc:529 -> TASK_EMBEDDING
+    MirageTask("embedding", "TASK_EMBEDDING", "embedding_kernel", "ampere/embedding.cuh", "embed_layer"),
+    # rmsnorm_layer:886; task_register.cc:1551 asserts batch_size == 1
+    MirageTask("rmsnorm_hopper", "TASK_RMS_NORM_HOPPER", "rms_norm_hopper_impl", "hopper/rmsnorm_hopper.cuh",
+               "rmsnorm_layer", max_batch=1),
+    # linear_layer:2445; task_register.cc:1588 asserts batch_size <= 16
+    MirageTask("linear_swapAB_hopper", "TASK_LINEAR_SWAPAB_HOPPER", "linear_swapAB_kernel_hopper",
+               "hopper/linear_swapAB_hopper.cuh", "linear_layer", max_batch=16),
+    # linear_with_residual_layer:2485
+    MirageTask("linear_swapAB_with_residual_hopper", "TASK_LINEAR_SWAPAB_WITH_RESIDUAL_HOPPER",
+               "linear_swapAB_kernel_hopper", "hopper/linear_swapAB_hopper.cuh", "linear_with_residual_layer",
+               max_batch=16),
+    # paged_attention_layer:1433; task_register.cc:1320 rejects sliding window and sinks on Hopper
+    MirageTask("paged_attention_hopper", "TASK_PAGED_ATTENTION_HOPPER", "multitoken_paged_attention_hopper_impl",
+               "hopper/multitoken_paged_attention_hopper.cuh", "paged_attention_layer"),
+    # moe_w13_linear_layer:2077 / moe_w2_linear_layer:2326; task_register.cc:3611
+    MirageTask("moe_w13_linear_sm90", "TASK_MOE_W13_LINEAR_SM90", "moe_linear_sm90_task_impl",
+               "hopper/moe_linear_swapAB_hopper.cuh", "moe_w13_linear_layer"),
+    MirageTask("moe_w2_linear_sm90", "TASK_MOE_W2_LINEAR_SM90", "moe_linear_sm90_task_impl",
+               "hopper/moe_linear_swapAB_hopper.cuh", "moe_w2_linear_layer"),
+    # silu_mul_layer:2532 / moe_silu_mul_layer:2256; graph.cc maps both to TASK_SILU_MUL
+    MirageTask("silu_mul", "TASK_SILU_MUL", "silu_mul_task_impl", "ampere/silu_mul.cuh", "silu_mul_layer"),
+    MirageTask("moe_silu_mul", "TASK_SILU_MUL", "silu_mul_task_impl", "ampere/silu_mul.cuh", "moe_silu_mul_layer"),
+    # argmax_partial_layer:2633 uses the sm100 task on target 90 too; argmax_reduce_layer:2661 the generic one
+    MirageTask("argmax_partial_sm100", "TASK_ARGMAX_PARTIAL_SM100", "argmax_partial_sm100_kernel",
+               "blackwell/argmax_sm100.cuh", "argmax_partial_layer"),
+    MirageTask("argmax_reduce", "TASK_ARGMAX_REDUCE", "argmax_reduce_kernel", "ampere/argmax.cuh",
+               "argmax_reduce_layer"),
+)}
+
+# Ops of the V4.1 decode path the vendored runtime registers for SM100 only, or not at all.
+SM90_ABSENT: dict[str, str] = {
+    "moe_router_topk": "no SM90 routing task: moe_topk_sigmoid_routing_layer registers moe_topk_sigmoid_sm100 "
+                       "(persistent_kernel.py:2034) and its scoring is sigmoid, V4.1 needs sqrtsoftplus + noaux_tc",
+    "moe_combine": "no SM90 combine task: moe_mul_sum_add_layer registers moe_mul_sum_add_sm100 only "
+                   "(persistent_kernel.py:2368)",
+    "inverse_rope": "no Mirage task applies the conjugate RoPE to the attention output before Wv "
+                    "(attn.py _wv_and_o_proj); rotary_embedding_hopper is a device function inside the attention task",
+}
+
+
+@dataclass
+class PlanOp:
+    """One op of the decode graph. `kernel` is None when the SM90 runtime has no task for it."""
+
+    name: str
+    stage: str  # embed | attn | moe | mlp | head | mtp
+    kernel: str | None
+    inputs: dict[str, tuple[int, ...]]
+    outputs: dict[str, tuple[int, ...]]
+    weights: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    buffers: dict[str, tuple[int, ...]] = field(default_factory=dict)  # KV cache, RoPE tables: neither counted
+    dtype: str = "bf16"
+    repeat: int = 1  # identical tasks registered back to back (the o_groups Wv slices)
+    task: MirageTask | None = None
+    blockers: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+    layer: int | None = None  # None: outside the decoder stack; set by the builder
+    index: int = -1  # position in GraphPlan.ops; set by the builder
+    param_bytes: int = 0  # set by the builder
+    activation_bytes: int = 0  # inputs + outputs (not weights, not buffers), set by the builder
+
+
+@dataclass(frozen=True, slots=True)
+class AttentionSpec:
+    """What an `attention_impl` gets for one layer. It returns the ops that turn `q` + `kv` into `attn_out`."""
+
+    layer: int
+    batch: int
+    context: int  # tokens attended at the last decode step: seq_len + max_new
+    num_heads: int
+    num_kv_heads: int
+    head_dim: int
+    qk_rope_head_dim: int
+    dtype: str
+    q: tuple[int, ...]  # [batch, num_heads * head_dim]
+    kv: tuple[int, ...]  # [batch, num_kv_heads * head_dim], K and V are the same vector
+    attn_out: tuple[int, ...]  # [batch, num_heads * head_dim]
+    kv_cache: tuple[int, ...]  # [context, num_kv_heads, head_dim], one per K and V in Mirage's paged layout
+    cfg: Mapping[str, Any]
+
+
+AttentionImpl = Callable[[AttentionSpec], list[PlanOp]]
+
+
+@dataclass
+class GraphPlan:
+    model_type: str
+    batch: int
+    seq_len: int
+    max_new: int
+    dtype: str
+    device: str
+    target_cc: int
+    attention_impl: str
+    include_mtp: bool
+    ops: list[PlanOp]
+    derived: dict[str, tuple[int, str]]  # name -> (value, config expression)
+    unmodeled: dict[str, str]  # config key -> what the plan leaves out
+    kv_cache_bytes: int
+
+    @property
+    def kernels(self) -> list[str]:
+        """Register names of every resolved task, in first-use order."""
+        return list(dict.fromkeys(op.kernel for op in self.ops if op.kernel))
+
+    @property
+    def tasks(self) -> list[MirageTask]:
+        return list({op.task.register_name: op.task for op in self.ops if op.task}.values())
+
+    @property
+    def missing(self) -> list[PlanOp]:
+        return [op for op in self.ops if op.kernel is None]
+
+    @property
+    def blocked(self) -> list[PlanOp]:
+        return [op for op in self.ops if op.blockers]
+
+    @property
+    def param_bytes(self) -> int:
+        return sum(op.param_bytes for op in self.ops)
+
+    @property
+    def peak_activation_bytes(self) -> int:
+        return max((op.activation_bytes for op in self.ops), default=0)
+
+    def as_json(self) -> dict[str, Any]:
+        out = asdict(self)
+        out.update(kernels=self.kernels, missing=[op.name for op in self.missing], param_bytes=self.param_bytes,
+                   peak_activation_bytes=self.peak_activation_bytes)
+        return out
+
+
+def _text_config(cfg: Mapping[str, Any]) -> dict[str, Any]:
+    return dict(cfg.get("text_config", cfg))
+
+
+def _get(cfg: Mapping[str, Any], key: str) -> int:
+    if cfg.get(key) is None:
+        raise KeyError(f"config.json lacks {key!r}; the V4.1 builder reads every dimension from the config")
+    return int(cfg[key])
+
+
+def _numel(shape: tuple[int, ...]) -> int:
+    n = 1
+    for d in shape:
+        n *= d
+    return n
+
+
+def derive_dims(cfg: Mapping[str, Any]) -> dict[str, tuple[int, str]]:
+    """Every dimension the plan uses, with the config expression behind it."""
+    t = _text_config(cfg)
+    heads, head_dim, rope = _get(t, "num_attention_heads"), _get(t, "head_dim"), _get(t, "qk_rope_head_dim")
+    groups = _get(t, "o_groups")
+    if heads % groups:
+        raise ValueError(f"num_attention_heads={heads} is not divisible by o_groups={groups}")
+    n_layers = _get(t, "num_hidden_layers")
+    # V4.1 states no dense prefix; the key name is DeepSeek-V3's, honoured if a config carries it.
+    dense = int(t.get("first_k_dense_replace") or 0)
+    if not 0 <= dense <= n_layers:
+        raise ValueError(f"first_k_dense_replace={dense} outside [0, num_hidden_layers={n_layers}]")
+    d = {
+        "hidden_size": (_get(t, "hidden_size"), "hidden_size"),
+        "vocab_size": (_get(t, "vocab_size"), "vocab_size"),
+        "num_hidden_layers": (n_layers, "num_hidden_layers"),
+        "num_attention_heads": (heads, "num_attention_heads"),
+        "num_key_value_heads": (_get(t, "num_key_value_heads"), "num_key_value_heads"),
+        "head_dim": (head_dim, "head_dim"),
+        "qk_rope_head_dim": (rope, "qk_rope_head_dim"),
+        "qk_nope_head_dim": (head_dim - rope, "head_dim-qk_rope_head_dim"),
+        "v_head_dim": (head_dim, "head_dim (V is the shared KV vector)"),
+        "kv_lora_rank": (head_dim, "head_dim (Wkv projects hidden_size straight to one head_dim KV head)"),
+        "q_lora_rank": (_get(t, "q_lora_rank"), "q_lora_rank"),
+        "o_groups": (groups, "o_groups"),
+        "o_lora_rank": (_get(t, "o_lora_rank"), "o_lora_rank"),
+        "wv_group_dim": (heads // groups * head_dim, "num_attention_heads/o_groups*head_dim"),
+        "n_routed_experts": (_get(t, "n_routed_experts"), "n_routed_experts"),
+        "n_shared_experts": (_get(t, "n_shared_experts"), "n_shared_experts"),
+        "num_experts_per_tok": (_get(t, "num_experts_per_tok"), "num_experts_per_tok"),
+        "moe_intermediate_size": (_get(t, "moe_intermediate_size"), "moe_intermediate_size"),
+        "first_k_dense_replace": (dense, "first_k_dense_replace" if "first_k_dense_replace" in t
+                                  else "first_k_dense_replace absent -> 0 (every layer MoE)"),
+        "num_nextn_predict_layers": (_get(t, "num_nextn_predict_layers"), "num_nextn_predict_layers"),
+    }
+    if dense:
+        d["intermediate_size"] = (_get(t, "intermediate_size"), "intermediate_size")
+    for key in ("dspark_n_routed_experts", "dspark_num_experts_per_tok"):
+        if key in t:
+            d[key] = (_get(t, key), key)
+    return d
+
+
+# Config features present in V4.1 that this plan does not emit ops for, and why.
+_UNMODELED = {
+    "hc_mult": "hyper-connections: the residual stream is hc_mult copies mixed by Sinkhorn; the plan keeps one",
+    "engram_layer_ids": "Engram n-gram embedding lookups on these layers are not emitted",
+    "compress_ratios": "compressed-KV attention is not emitted; the dense path attends over the full context",
+    "sliding_window": "the SWA branch is not emitted; paged_attention_hopper rejects window_size != 0",
+    "kv_source_layer_ids": "cross-layer KV sharing is not modelled: every layer owns its KV cache",
+    "index_topk": "the DSA indexer is V41INDEX's (attention_impl); the default dense path has none",
+    "quantization_config": "FP8/FP4 checkpoint weights are counted dequantized to the plan dtype; "
+                           "the vendored SM90 linear and MoE tasks are BF16-only",
+}
+
+# The sparse path plans compressed KV, the indexer and the window rows; it scores every token (V41INDEX "Open").
+_UNMODELED_SPARSE = {k: why for k, why in _UNMODELED.items()
+                     if k not in ("compress_ratios", "sliding_window", "index_topk")} | {
+    "candidate_topk_blocks": "the indexer scores every valid token; candidate-block restriction is not modelled",
+}
+
+
+def _op_bytes(op: PlanOp, nbytes: int) -> PlanOp:
+    op.param_bytes = sum(_numel(s) for s in op.weights.values()) * op.repeat * nbytes
+    op.activation_bytes = (sum(_numel(s) for s in op.inputs.values())
+                           + sum(_numel(s) for s in op.outputs.values())) * nbytes
+    return op
+
+
+def _task_op(method: str, name: str, stage: str, batch: int, **kw: Any) -> PlanOp:
+    task = SM90_TASKS[method]
+    blockers = tuple(kw.pop("blockers", ()))
+    if task.max_batch is not None and batch > task.max_batch:
+        blockers += (f"{task.register_name} asserts batch <= {task.max_batch} (task_register.cc), plan batch {batch}",)
+    return PlanOp(name, stage, task.register_name, task=task, blockers=blockers, **kw)
+
+
+def _absent_op(key: str, name: str, stage: str, **kw: Any) -> PlanOp:
+    return PlanOp(name, stage, None, blockers=(SM90_ABSENT[key], *kw.pop("blockers", ())), **kw)
+
+
+def dense_attention(spec: AttentionSpec) -> list[PlanOp]:
+    """Default attention_impl: Mirage paged MQA decode over the whole context, no indexer."""
+    b, hd = spec.batch, spec.head_dim
+    qkv = (b, (spec.num_heads + 2 * spec.num_kv_heads) * hd)
+    blockers = []
+    if spec.cfg.get("sliding_window"):
+        blockers.append("V4.1 layers mix a sliding_window branch; task_register.cc:1320 asserts window_size == 0 "
+                        "on Hopper")
+    blockers.append("V4.1 attention has per-head sinks (attn.py runtime_attn_sink); task_register.cc:1320 asserts "
+                    "has_sink == 0 on Hopper")
+    return [
+        _task_op("paged_attention_layer", "attention", "attn", b,
+                 inputs={"qkv": qkv}, outputs={"attn_out": spec.attn_out},
+                 weights={"q_norm.weight": (hd,), "kv_norm.weight": (hd,)},
+                 buffers={"k_cache": spec.kv_cache, "v_cache": spec.kv_cache,
+                          "cos": (spec.context, spec.qk_rope_head_dim), "sin": (spec.context, spec.qk_rope_head_dim)},
+                 blockers=blockers,
+                 notes=("qkv is [q | k | v] contiguous; V4.1 K and V are one vector, so the KV row is written twice",
+                        "Mirage rotates the first rotary_dim lanes, V4.1 the last qk_rope_head_dim: permute the "
+                        "head_dim lanes of Wq.B/Wkv at load and undo it on the Wv input",
+                        f"context {spec.context} = seq_len + max_new, dense: no top-k selection")),
+    ]
+
+
+# Compressed-KV page size of the sparse path: DeepInfer's SM90 decode_index page (lab/configs/s3_serve.yaml
+# call_facts.decode_index.page_size), the page the V41INDEX tile schedule is tested at.
+SPARSE_PAGE_SIZE = 64
+
+
+def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
+    """attention_impl over V41INDEX's `sparse_mla_decode.plan`: indexer + top-k + split-KV attend + merge.
+
+    Its four `v41_sm90_*` tasks have no header in the vendored runtime yet, so every op is MISSING with that reason.
+    """
+    v41 = importlib.import_module(f"{_PACKAGE}.v41_attention")
+    shape = v41.V41AttentionShape.from_config(dict(spec.cfg))
+    rows = v41.sparse_mla_decode.plan(shape, layer=spec.layer, batch=spec.batch, context_len=spec.context,
+                                      page_size=SPARSE_PAGE_SIZE)
+    why = (f"{{kernel}} is planned by v41_attention.py but has no SM90 task header in the vendored runtime "
+           f"(v41_attention SM90_TASKS; sparse_mla_decode(executor='device') raises NotImplementedError)")
+    ops = []
+    for row in rows:
+        shapes = row["shapes"]
+        outs = {"out"} | ({"partial"} if row["op"] == "attend_split" else set())
+        ops.append(PlanOp(row["op"], "attn", None,
+                          inputs={k: s for k, s in shapes.items() if k not in outs},
+                          outputs={k: s for k, s in shapes.items() if k in outs},
+                          blockers=(why.format(kernel=row["kernel"]),),
+                          notes=(f"planned task {row['kernel']} grid={row['grid']} {row['dtype']}, "
+                                 f"reads {row['read_bytes']} bytes",)))
+    ops[-1].outputs = {"attn_out": spec.attn_out}
+    return ops
+
+
+def _resolve_attention_impl(attention_impl: AttentionImpl | None) -> AttentionImpl:
+    if attention_impl is not None:
+        return attention_impl
+    # V41INDEX's sparse path, once it lands; an import error inside it is raised, not hidden behind dense.
+    if importlib.util.find_spec(f"{_PACKAGE}.v41_attention") is None:
+        return dense_attention
+    return sparse_attention
+
+
+def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg: Mapping[str, Any],
+                   context: int, dtype: str, attn: AttentionImpl, stage_moe: str = "moe",
+                   n_routed: int | None = None, topk: int | None = None) -> list[PlanOp]:
+    v = {k: val for k, (val, _) in d.items()}
+    h, heads, kvh, hd = v["hidden_size"], v["num_attention_heads"], v["num_key_value_heads"], v["head_dim"]
+    ql, groups, ol = v["q_lora_rank"], v["o_groups"], v["o_lora_rank"]
+    n_routed = n_routed or v["n_routed_experts"]
+    topk = topk or v["num_experts_per_tok"]
+    inter = v["moe_intermediate_size"]
+    shared = v["n_shared_experts"]
+    act_blocker = ((f"swiglu_limit={cfg['swiglu_limit']} clamp is not applied by silu_mul_task_impl",)
+                   if cfg.get("swiglu_limit") else ())
+
+    ops = [
+        _task_op("rmsnorm_layer", "attn_norm", "attn", b, inputs={"x": (b, h)}, outputs={"x_norm": (b, h)},
+                 weights={"attn_norm.weight": (h,)}),
+        _task_op("linear_layer", "q_a_kv_proj", "attn", b, inputs={"x_norm": (b, h)},
+                 outputs={"q_a_kv": (b, ql + kvh * hd)}, weights={"Wq.A|Wkv.A": (ql + kvh * hd, h)},
+                 notes=("Wq.A and Wkv.A fused as attn.py q_a_kv_swa_proj",)),
+        _task_op("rmsnorm_layer", "q_a_norm", "attn", b, inputs={"q_a": (b, ql)}, outputs={"q_a_norm": (b, ql)},
+                 weights={"Wq.norm.weight": (ql,)}),
+        _task_op("linear_layer", "q_b_proj", "attn", b, inputs={"q_a_norm": (b, ql)},
+                 outputs={"q": (b, heads * hd)}, weights={"Wq.B": (heads * hd, ql)},
+                 notes=("index-source layers also fuse the indexer q_B here (shapes.py q_b_proj); "
+                        "the dense path has no indexer",)),
+    ]
+    spec = AttentionSpec(layer=layer, batch=b, context=context, num_heads=heads, num_kv_heads=kvh, head_dim=hd,
+                         qk_rope_head_dim=v["qk_rope_head_dim"], dtype=dtype, q=(b, heads * hd), kv=(b, kvh * hd),
+                         attn_out=(b, heads * hd), kv_cache=(context, kvh, hd), cfg=cfg)
+    ops += attn(spec)
+    ops += [
+        _absent_op("inverse_rope", "attn_inverse_rope", "attn", inputs={"attn_out": (b, heads * hd)},
+                   outputs={"attn_out": (b, heads * hd)}),
+        _task_op("linear_layer", "wv_group", "attn", b, inputs={"attn_out": (b, heads * hd)},
+                 outputs={"wv": (b, groups * ol)}, weights={"Wv.group": (ol, v["wv_group_dim"])}, repeat=groups,
+                 notes=(f"{groups} linear tasks, one per o_group slice of attn_out",)),
+        _task_op("linear_with_residual_layer", "o_proj", "attn", b, inputs={"wv": (b, groups * ol), "residual": (b, h)},
+                 outputs={"x": (b, h)}, weights={"out_proj": (h, groups * ol)}),
+        _task_op("rmsnorm_layer", "ffn_norm", stage_moe, b, inputs={"x": (b, h)}, outputs={"x_norm": (b, h)},
+                 weights={"ffn_norm.weight": (h,)}),
+    ]
+    if stage_moe == "mlp":  # a dense layer (first_k_dense_replace)
+        di = v["intermediate_size"]
+        return ops + [
+            _task_op("linear_layer", "mlp_w13", "mlp", b, inputs={"x_norm": (b, h)}, outputs={"gate_up": (b, 2 * di)},
+                     weights={"mlp.w13": (2 * di, h)}),
+            _task_op("silu_mul_layer", "mlp_act", "mlp", b, inputs={"gate_up": (b, 2 * di)},
+                     outputs={"act": (b, di)}, blockers=act_blocker),
+            _task_op("linear_with_residual_layer", "mlp_w2", "mlp", b, inputs={"act": (b, di), "residual": (b, h)},
+                     outputs={"x": (b, h)}, weights={"mlp.w2": (h, di)}),
+        ]
+    return ops + [
+        _task_op("linear_layer", "router_gate", stage_moe, b, inputs={"x_norm": (b, h)},
+                 outputs={"router_logits": (b, n_routed)}, weights={"gate.weight": (n_routed, h)}),
+        _absent_op("moe_router_topk", "router_topk", stage_moe, inputs={"router_logits": (b, n_routed)},
+                   outputs={"topk_weight": (b, topk), "routing_indices": (n_routed, b), "moe_mask": (n_routed + 1,)},
+                   weights={"gate.bias": (n_routed,)}),
+        _task_op("linear_layer", "shared_w13", stage_moe, b, inputs={"x_norm": (b, h)},
+                 outputs={"shared_gate_up": (b, 2 * shared * inter)},
+                 weights={"shared_experts.w13": (2 * shared * inter, h)}),
+        _task_op("silu_mul_layer", "shared_act", stage_moe, b, inputs={"shared_gate_up": (b, 2 * shared * inter)},
+                 outputs={"shared_act": (b, shared * inter)}, blockers=act_blocker),
+        _task_op("linear_with_residual_layer", "shared_w2", stage_moe, b,
+                 inputs={"shared_act": (b, shared * inter), "residual": (b, h)}, outputs={"x_shared": (b, h)},
+                 weights={"shared_experts.w2": (h, shared * inter)}),
+        _task_op("moe_w13_linear_layer", "experts_w13", stage_moe, b,
+                 inputs={"x_norm": (b, h), "routing_indices": (n_routed, b), "moe_mask": (n_routed + 1,)},
+                 outputs={"expert_gate_up": (b, topk, 2 * inter)}, weights={"experts.w13": (n_routed, 2 * inter, h)}),
+        _task_op("moe_silu_mul_layer", "experts_act", stage_moe, b, inputs={"expert_gate_up": (b, topk, 2 * inter)},
+                 outputs={"expert_act": (b, topk, inter)}, blockers=act_blocker),
+        _task_op("moe_w2_linear_layer", "experts_w2", stage_moe, b,
+                 inputs={"expert_act": (b, topk, inter), "routing_indices": (n_routed, b),
+                         "moe_mask": (n_routed + 1,)},
+                 outputs={"expert_out": (b, topk, h)}, weights={"experts.w2": (n_routed, h, inter)}),
+        _absent_op("moe_combine", "moe_combine", stage_moe,
+                   inputs={"expert_out": (b, topk, h), "topk_weight": (b, topk), "x_shared": (b, h)},
+                   outputs={"x": (b, h)}),
+    ]
+
+
+def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dtype: str = "bf16",
+                    device: str = "cpu", include_mtp: bool = False,
+                    attention_impl: AttentionImpl | None = None, argmax_tasks: int = 1) -> GraphPlan:
+    """The decode-step plan of DeepSeek-V4.1 for the vendored Mirage SM90 runtime. No CUDA call.
+
+    `argmax_tasks` is the argmax_partial width; upstream builders use `mpk.num_workers`, which only the
+    device knows (132 SMs on H200 give the worker count `utils.get_configurations_from_gpu` returns).
+    """
+    if dtype not in DTYPE_BYTES:
+        raise ValueError(f"dtype={dtype!r}: the vendored SM90 linear and MoE tasks are {sorted(DTYPE_BYTES)} only")
+    if batch < 1 or seq_len < 1 or max_new < 1:
+        raise ValueError(f"batch={batch}, seq_len={seq_len}, max_new={max_new} must all be >= 1")
+    t = _text_config(cfg)
+    d = derive_dims(t)
+    v = {k: val for k, (val, _) in d.items()}
+    nbytes = DTYPE_BYTES[dtype]
+    context = seq_len + max_new
+    if context > _get(t, "max_position_embeddings"):
+        raise ValueError(f"seq_len + max_new = {context} exceeds max_position_embeddings")
+    attn = _resolve_attention_impl(attention_impl)
+    h, vocab, b = v["hidden_size"], v["vocab_size"], batch
+
+    ops: list[PlanOp] = [
+        _task_op("embed_layer", "embedding", "embed", b, inputs={"tokens": (b, 1)}, outputs={"x": (b, h)},
+                 weights={"embed_tokens": (vocab, h)}),
+    ]
+    layer_ops: list[tuple[int | None, list[PlanOp]]] = [(None, ops)]
+    for layer in range(v["num_hidden_layers"]):
+        stage = "mlp" if layer < v["first_k_dense_replace"] else "moe"
+        layer_ops.append((layer, _decoder_layer(layer, b=b, d=d, cfg=t, context=context, dtype=dtype, attn=attn,
+                                                stage_moe=stage)))
+    head = [
+        _task_op("rmsnorm_layer", "final_norm", "head", b, inputs={"x": (b, h)}, outputs={"x_norm": (b, h)},
+                 weights={"norm.weight": (h,)}),
+        _task_op("linear_layer", "lm_head", "head", b, inputs={"x_norm": (b, h)}, outputs={"logits": (b, vocab)},
+                 weights={"lm_head": (vocab, h)}),
+        _task_op("argmax_partial_layer", "argmax_partial", "head", b, inputs={"logits": (b, vocab)},
+                 outputs={"partial_value": (b, argmax_tasks), "partial_index": (b, argmax_tasks)}),
+        _task_op("argmax_reduce_layer", "argmax_reduce", "head", b,
+                 inputs={"partial_value": (b, argmax_tasks), "partial_index": (b, argmax_tasks)},
+                 outputs={"token": (b, 1)}),
+    ]
+    layer_ops.append((None, head))
+    if include_mtp:
+        n_main = v["num_hidden_layers"]
+        for k in range(v["num_nextn_predict_layers"]):
+            layer = n_main + k
+            mtp = [
+                _task_op("rmsnorm_layer", "mtp_enorm", "mtp", b, inputs={"emb": (b, h)}, outputs={"emb_norm": (b, h)},
+                         weights={"enorm.weight": (h,)}),
+                _task_op("rmsnorm_layer", "mtp_hnorm", "mtp", b, inputs={"x": (b, h)}, outputs={"x_norm": (b, h)},
+                         weights={"hnorm.weight": (h,)}),
+                _task_op("linear_layer", "mtp_eh_proj", "mtp", b, inputs={"emb_x": (b, 2 * h)}, outputs={"x": (b, h)},
+                         weights={"eh_proj": (h, 2 * h)},
+                         notes=("DSpark draft semantics (dspark_block_size, dspark_markov_rank) are not modelled",)),
+            ]
+            mtp += _decoder_layer(layer, b=b, d=d, cfg=t, context=context, dtype=dtype, attn=attn, stage_moe="mtp",
+                                  n_routed=v.get("dspark_n_routed_experts"), topk=v.get("dspark_num_experts_per_tok"))
+            mtp += [
+                _task_op("rmsnorm_layer", "mtp_norm", "mtp", b, inputs={"x": (b, h)}, outputs={"x_norm": (b, h)},
+                         weights={"mtp_norm.weight": (h,)}),
+                _task_op("linear_layer", "mtp_head", "mtp", b, inputs={"x_norm": (b, h)},
+                         outputs={"logits": (b, vocab)}, notes=("shares lm_head; no weight counted",)),
+            ]
+            layer_ops.append((layer, mtp))
+
+    flat: list[PlanOp] = []
+    for layer, group in layer_ops:
+        for op in group:
+            op = replace(op, layer=layer, index=len(flat), dtype=dtype)
+            flat.append(_op_bytes(op, nbytes))
+
+    n_kv_layers = v["num_hidden_layers"] + (v["num_nextn_predict_layers"] if include_mtp else 0)
+    # Mirage pages K and V separately; V4.1's single KV vector therefore costs two caches.
+    kv_cache_bytes = n_kv_layers * 2 * b * context * v["num_key_value_heads"] * v["head_dim"] * nbytes
+    return GraphPlan(
+        model_type=str(t.get("model_type", cfg.get("model_type", ""))), batch=b, seq_len=seq_len, max_new=max_new,
+        dtype=dtype, device=device, target_cc=TARGET_CC, attention_impl=_qualname(attn),
+        include_mtp=include_mtp, ops=flat, derived=d,
+        unmodeled={k: why for k, why in (_UNMODELED_SPARSE if attn is sparse_attention else _UNMODELED).items()
+                   if k in t or k in cfg},
+        kv_cache_bytes=kv_cache_bytes,
+    )
+
+
+def _qualname(fn: Callable[..., Any]) -> str:
+    module = getattr(fn, "__module__", None) or "?"
+    if module == "__main__":  # python -m superinfer.mpk.builders.deepseek_v4_1
+        module = f"{_PACKAGE}.deepseek_v4_1"
+    return f"{module}.{getattr(fn, '__qualname__', repr(fn))}"
+
+
+def _gb(n: int) -> str:
+    return f"{n / 1e9:.2f} GB"
+
+
+def format_plan(plan: GraphPlan) -> str:
+    lines = [f"model: {plan.model_type}  target_cc={plan.target_cc}  batch={plan.batch}  seq_len={plan.seq_len}  "
+             f"max_new={plan.max_new}  dtype={plan.dtype}  device={plan.device}  mtp={plan.include_mtp}",
+             f"attention_impl: {plan.attention_impl}", "", "derived:"]
+    lines += [f"  {k} = {val}  <- {src}" for k, (val, src) in plan.derived.items()]
+    lines += ["", f"ops: {len(plan.ops)}  (layer 0, the head and the first MTP layer shown; the other layers repeat them)"]
+    shown = {next((op.layer for op in plan.ops if op.layer is not None), None),
+             next((op.layer for op in plan.ops if op.stage == "mtp"), None)}
+    for op in plan.ops:
+        if op.layer not in shown | {None}:
+            continue
+        shapes = " ".join(f"{k}{list(s)}" for k, s in op.outputs.items())
+        rep = f" x{op.repeat}" if op.repeat > 1 else ""
+        flag = " BLOCKED" if op.blockers else ""
+        lines.append(f"  [{op.index:4d}] L{'-' if op.layer is None else op.layer:<3} {op.name:<18} "
+                     f"{op.kernel or 'MISSING':<36}{rep} -> {shapes}  params {op.param_bytes}{flag}")
+    lines += ["", "kernels resolved (register name -> TaskType, impl @ header):"]
+    lines += [f"  {t.register_name} -> {t.task_type}, {t.impl} @ tasks/{t.header}" for t in plan.tasks]
+    missing = sorted({op.name for op in plan.missing})
+    lines += ["", f"missing SM90 tasks: {len(plan.missing)} ops ({len(missing)} kinds)"]
+    lines += [f"  {name}: {next(op for op in plan.missing if op.name == name).blockers[0]}" for name in missing]
+    other = sorted({(op.name, bl) for op in plan.blocked if op.kernel for bl in op.blockers})
+    lines += ["", f"resolved but blocked: {len({op.index for op in plan.blocked if op.kernel})} ops"]
+    lines += [f"  {name}: {bl}" for name, bl in other]
+    lines += ["", "not modelled (config keys present):"] + [f"  {k}: {why}" for k, why in plan.unmodeled.items()]
+    total = plan.param_bytes + plan.kv_cache_bytes + plan.peak_activation_bytes
+    lines += ["", f"param bytes: {plan.param_bytes} ({_gb(plan.param_bytes)})",
+              f"kv cache bytes: {plan.kv_cache_bytes} ({_gb(plan.kv_cache_bytes)})",
+              f"peak activation bytes (largest op inputs+outputs): {plan.peak_activation_bytes}",
+              f"one H200 ({_gb(H200_HBM_BYTES)} HBM): {'fits' if total <= H200_HBM_BYTES else 'DOES NOT FIT'} "
+              f"({_gb(total)} needed)"]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--config", required=True, type=Path, help="checkpoint config.json")
+    p.add_argument("--seq-len", required=True, type=int)
+    p.add_argument("--max-new", required=True, type=int)
+    p.add_argument("--batch", type=int, default=1)
+    p.add_argument("--dtype", default="bf16")
+    p.add_argument("--include-mtp", action="store_true")
+    p.add_argument("--print-plan", action="store_true", help="human-readable plan")
+    p.add_argument("--json", action="store_true", help="the full plan as JSON")
+    a = p.parse_args(argv)
+    plan = build_v41_graph(json.loads(a.config.read_text()), batch=a.batch, seq_len=a.seq_len, max_new=a.max_new,
+                           dtype=a.dtype, include_mtp=a.include_mtp)
+    if a.json:
+        print(json.dumps(plan.as_json(), indent=1))
+    else:
+        print(format_plan(plan) if a.print_plan else
+              f"{len(plan.ops)} ops, {len(plan.kernels)} kernels, {len(plan.missing)} missing")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

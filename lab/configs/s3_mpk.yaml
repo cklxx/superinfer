@@ -1,0 +1,80 @@
+# S3 on MPK: lab/configs/s3_serve.yaml with `engine: mpk`. Only `engine` differs; the load is the same field
+# for field (batch 1, 1 request at a time, input 2048, output 256, greedy, ignore_eos, prefix reuse off, DSpark
+# off via speculation.draft_tokens 0, which MPK honours as its only value; docs/api.md "Speculation"), and so
+# are the model revision, GPUs, abort conditions, cost and the five rules. name/experiment/hypothesis/decision
+# are labels. tests/server/lab/test_compare_rows.py fails if the two files drift apart.
+#
+# Start the MPK server with the command in docs/mpk-v41-run.md (the only place the node steps live), then
+# lab/run.py lab/configs/s3_mpk.yaml --url URL. `gpus: 8` is the node the run bills, as in S3; the MPK engine
+# itself drives one device (CUDA_VISIBLE_DEVICES=0, MPKEngineConfig.device 0) and ignores --ep. Today that server
+# cannot start: it exits 1 at preflight because the V41BUILD builder has no bind_runtime() (CR-V41SERVE-1). The
+# verdict is
+# lab/compare.py --rows serve,mpk,ref <s3_serve run> <s3_mpk run> <reference run>: KEEP only if p95 inter-token
+# latency <= 0.80 x DeepInfer's on the same node with the first 32 token ids identical, otherwise STOP.
+name: s3_mpk
+experiment: S3-MPK
+hypothesis: >-
+  MPK on 8xH200 serves the O7 fixed load with p95 inter-token latency <= 0.80 x the DeepInfer S3 run on the
+  same node, and the first 32 token ids of every request equal DeepInfer's.
+decision: >-
+  KEEP the MPK builder only if both hold (lab.rules.mpk_verdict via lab/compare.py --rows); otherwise STOP.
+source: docs/brief-v41-oracle.md; docs/okr.md O8 (MPK row, p95 ratio <= 0.80 and token-identical output)
+kind: serve
+engine: mpk  # the only load-relevant line that differs from s3_serve.yaml
+model:
+  family: deepseek_v4_1
+  revision: 1bae0e1088993b9b82de08f59de5be5a34e42170  # docs/boot-plan.md target
+platform: sm90
+gpus: 8
+precision:
+  expert_dtype: fp8
+call_facts:
+  moe: {within_nvl: true}
+  decode_index: {page_size: 64, candidates: false}
+  index_topk: {candidates: false}
+kernel_overrides: {}
+roles_under_test: [attention, moe, index, absorb_einsum]
+sweep:
+  batch_sizes: [1]
+  input_lengths: [2048]
+  output_lengths: [256]
+request:
+  speculation: {draft_tokens: 0}  # DSpark off
+repetitions: 5
+warmups: 1
+seeds: [0]
+abort:
+  on_nan: true
+  max_errors: 0  # a run returning fewer than 256 tokens is an engine failure, not a slow run
+  max_peak_hbm_gb: 119.8
+cost:
+  setup_minutes: 0.5
+  seconds_per_iteration: 20  # one 2048-in / 256-out request: TTFT + 255 decode steps, generous
+  budget_gpu_minutes: 24
+  budget_source: "docs/boot-plan.md S3 benchmark step: timeout 3m x 8 GPUs"
+decision_rules:
+  - name: ttft
+    question: Is time to first token lower?
+    metric: ttft_ms
+    aggregate: median
+    better: lower
+  - name: itl_p50
+    question: Is the median inter-token latency lower?
+    metric: itl_p50_ms
+    aggregate: median
+    better: lower
+  - name: itl_p95
+    question: Is the p95 inter-token latency lower?
+    metric: itl_p95_ms
+    aggregate: median
+    better: lower
+  - name: accepted_tok_s
+    question: Is accepted decode throughput higher?
+    metric: accepted_tok_s
+    aggregate: median
+    better: higher
+  - name: peak_hbm
+    question: Is the largest per-GPU memory in use lower?
+    metric: peak_hbm_bytes
+    aggregate: max
+    better: lower

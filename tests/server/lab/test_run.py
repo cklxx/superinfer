@@ -191,7 +191,7 @@ def test_serve_backend_against_the_stub_server(tmp_path):
     from superinfer.server.app import create_app
 
     sweep = config_dict("s3_serve")["sweep"] | {"input_lengths": [16], "output_lengths": [8]}
-    experiment = load(write_config(tmp_path, "s3_serve", sweep=sweep, repetitions=2))
+    experiment = load(write_config(tmp_path, "s3_serve", sweep=sweep, repetitions=2, engine="stub"))
     app = create_app(StubEngine(model_id="stub-model", max_model_len=64), ByteTokenizer(), spec_for(ModelFamily.DEEPSEEK_V4_1))
     with TestClient(app) as client:
         run_dir, summary = _run(experiment, tmp_path, ServeBackend("http://testserver", client=client))

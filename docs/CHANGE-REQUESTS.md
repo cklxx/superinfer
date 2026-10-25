@@ -46,5 +46,62 @@
   - CR-MPKVENDOR-1, `superinfer/models/registry.py` `ModelFamily`: add `QWEN3 = "qwen3"` (HF
     `architectures=["Qwen3ForCausalLM"]`, `model_type="qwen3"`). The only upstream MPK builder that compiles
     for SM90 in `online_pinned` mode is qwen3, but `launch._build_mpk` resolves the family through the
-    registry, so `--engine mpk` cannot reach it. Workaround: construct `MPKEngine(MPKEngineConfig(...,
-    model_family="qwen3", max_model_len<=4096))` directly, as the opt-in SM90 test does.
+    registry, so `--engine mpk` cannot reach it. Workaround: construct `MPKEngine(MPKEngineConfig(...))` directly
+    with the qwen3 family and `max_model_len` at most 4096, as the opt-in SM90 test does.
+
+* **V41LEAD (V4.1-on-MPK lead, branch v41-mpk; docs/reports/v41-mpk.md):** v41-mpk carries the `mpk-vendor` merge
+  (4 commits, 148 files), because the V4.1 builder, the kernel-name test and the serve path read
+  `third_party/mirage_mpk/` and `superinfer/engine/_mirage.py`, which main does not have. Requests for files this lead
+  does not own:
+  - CR-V41LEAD-1, `docs/reports/mpk-vendor.md:35,71,133,149,220`: `scripts/check_vocabulary.py --known
+    docs/reports/fact-lint.md` reports 5 new violations (1 under the model-family rule, 4 under the rule for the S-word) once the file is on the branch, so
+    `scripts/gate.sh` stops at its vocabulary step on v41-mpk. Fix by rewording those lines, or by regenerating the
+    known block in `docs/reports/fact-lint.md` at the platform merge. No rule should change.
+  - CR-V41LEAD-2, `tests/server/kernels/test_mpk.py:697`: the skip reason reads "requires opt-in SM90 GPU, Qwen3
+    checkpoint and built Mirage core". The V4.1 program's rule is that every device skip says "needs a device";
+    proposed text: "needs a device: opt-in SM90 GPU, Qwen3 checkpoint and built Mirage core". Test body unchanged.
+  - CR-V41LEAD-3, withdrawn: the builders moved to `superinfer/mpk/builders/`, so `third_party/mirage_mpk/` is
+    upstream only again and both vendor-tree tests pass unchanged. `third_party/README.md` records the rule.
+  - CR-V41LEAD-4, `docs/interface-surface.yaml`: `tests/server/test_interface_freeze.py::test_interface_freeze`
+    fails on v41-mpk with 4 differences. Three come from V41SERVE and are spelled out in CR-V41SERVE-2:
+    `MPKEngine.execute_step`, `RequestState`, `MPKEngineConfig.eos_token_ids`. The fourth comes from V41ORACLE:
+    `lab.config.Experiment` gains `engine: str = 'deepinfer'` and `model_revision: str | None = None` (defaulted;
+    `lab/configs/s3_mpk.yaml` and `lab/compare.py --rows` read them). The owner of the manifest declares all four
+    at the platform merge. No code change is proposed.
+
+* **V41INDEX (SM90 sparse attention for Mirage; docs/brief-v41-index.md, docs/mpk-v41-run.md):** no edits inside
+  `deepinfer/`. The capability the Mirage path needs:
+  - CR-V41INDEX-1, `deepinfer/kernels.toml` `[capabilities]` (after `flashinfer_mla_sparse`, line 17): add
+    `mirage_sparse_mla_sm90 = "the SM90 Mirage tasks v41_sm90_{index_logits_fp8,index_topk_merge,sparse_mla_split,sparse_mla_merge} are built on a CUDA runtime"`.
+  - CR-V41INDEX-2, `deepinfer/platform.py:238` `_BUILD_CAPABILITIES`: add
+    `"mirage_sparse_mla_sm90": ("cuda_runtime", "superinfer.mpk.builders.v41_attention", ("sparse_mla_decode", "SM90_SPARSE_MLA_TASKS"))`.
+    The module imports without a GPU (numpy only); `SM90_SPARSE_MLA_TASKS` is bound only when the device tasks
+    load, so the capability is never detected from the import alone. Lead note: the module now lives under
+    `superinfer/`, so this row would be a `deepinfer/` → `superinfer/` import, which `docs/vllm-seam.md` rule 4
+    forbids. Do not apply it as written; the module needs a home below `deepinfer/` first, or detection by
+    module name without importing it.
+  - Not requested yet: a `deepseek_v4_1` attention option `mirage_sparse_mla_sm90` (`requires = ["mirage_sparse_mla_sm90"]`,
+    ahead of `torch_sparse_attention`, `kernels.toml:74`). `attention_backend.py:443` `decode_mla_mqa_sparse` has no
+    branch that could dispatch it, and the tasks do not exist; request it with that branch once they do.
+
+* **V41SERVE (serve V4.1 through MPK; docs/brief-v41-serve.md, docs/mpk-v41-run.md):** no `deepinfer/` edits.
+  - CR-V41SERVE-1, V41BUILD builder `superinfer/mpk/builders/deepseek_v4_1.py`: export
+    `bind_runtime(plan, *, device: int, max_batch_size: int, max_model_len: int) -> runner` next to
+    `build_v41_graph`. The runner is synchronous and owns its device buffers:
+    `load_weight(name, dtype, shape, data: memoryview)` (copy once to the device, keep no reference to `data`),
+    `prefill(slot, input_ids) -> logits[vocab]`, `decode(slots, token_ids, positions) -> logits rows aligned with
+    slots`, `free(slot)`, `close()`. Nothing today executes a GraphPlan: the vendored Mirage runtime
+    (`superinfer/engine/_mirage.py` on main) is Qwen3-only and per-request. `superinfer/engine/_mpk_v41.py`
+    calls exactly this interface and refuses in one line while it is missing.
+  - CR-V41SERVE-2, `docs/interface-surface.yaml` (lead declares at merge; workers do not edit it):
+    `superinfer.engine.mpk.MPKEngine.execute_step` — `async def (self, batch: list[RequestState]) -> list[TokenDelta]`;
+    `superinfer.engine.mpk.RequestState` — `class(); @dataclass(eq=False, slots=True); request: EngineRequest =
+    <required>; prompt_tokens: int = <required>; budget: int = <required>; token_ids: list[int] =
+    field(default_factory=list); aborted: bool = False; pending: asyncio.Future | None = None; cleanup:
+    asyncio.Task | None = None`; `superinfer.engine.mpk.MPKEngineConfig` gains `eos_token_ids: tuple[int, ...] = ()`.
+    All three are verdict `hide` like the rest of `engine.mpk`. The brief names the first two; the third carries
+    the tokenizer's EOS ids to greedy sampling of logits rows. Two deletions to offset them: none proposed here.
+  - CR-V41SERVE-3, merge note: main's `a9ef041` (mpk-vendor) also edits `_create_backend` and adds `_Unsupported`
+    in `superinfer/engine/mpk.py`. Keep this branch's `_Unsupported` (same name and meaning), route
+    `deepseek_v4_1` to `_mpk_v41.V41Backend`, and every other family to main's `_mirage._MirageBackend`; it is a
+    per-request `step()` backend and runs unchanged through `_StepAdapter`.

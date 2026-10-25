@@ -1,16 +1,22 @@
 """MPK lifecycle and streaming behind the frozen Engine seam (decision D-13).
 
-The private device boundary is injectable in CPU tests. The device backend is the
-vendored Mirage runtime (`superinfer.engine._mirage`), qwen3 only, unvalidated on
-SM90 until an H200 run. Importing and construction need no GPU stack.
+The device boundary is a batch call (seam doc, handoff 1): one
+`execute_step` advances every running request by one token. A per-request
+`step(request_id)` backend still plugs in through `_StepAdapter`. Sampling is
+greedy and happens here, per request (handoff 4). DeepSeek-V4.1 binds the V41BUILD
+graph (`superinfer.engine._mpk_v41`); other families reach the vendored Mirage
+runtime (`superinfer.engine._mirage`, qwen3 only). Neither is validated on SM90
+until an H200 run. The private device boundary is injectable in CPU tests.
+Importing and construction need no GPU stack.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable
-from dataclasses import dataclass
-from typing import Protocol, TypeVar
+import math
+from collections.abc import AsyncIterator, Awaitable, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Protocol, TypeVar
 
 from superinfer.engine.types import (
     EngineHealth, EngineInfo, EngineLoad, EngineRequest, EngineRole,
@@ -27,6 +33,15 @@ class MPKEngineConfig:
     max_batch_size: int = 1
     device: int = 0
     kernel_cache_dir: str = "/tmp/superinfer/mpk"
+    eos_token_ids: tuple[int, ...] = ()  # applied to logits rows; a _Step row carries its own eos flag
+
+
+class _MPKUnavailable(RuntimeError):
+    """The MPK path cannot run here; the message is one line naming what is missing."""
+
+
+class _Unsupported(ValueError):
+    """Raised by submit before the device is touched; the engine stays READY."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,10 +55,23 @@ class _Step:
 class _DeviceBackend(Protocol):
     """Private async boundary; release must handle partially submitted requests.
 
-    submit consumes the complete sampling spec; step returns one sampled token.
-    Operations must be cancellable and must not block the event loop. No prefix
-    retention or block allocator is exposed by this preliminary boundary.
+    submit consumes the complete sampling spec. execute_step runs one forward for
+    the whole batch and returns one row per request, aligned with `batch`: either
+    a sampled `_Step` or that request's logits (a float sequence or a device
+    tensor), which the engine samples greedily. Operations must be cancellable
+    and must not block the event loop. No prefix retention or block allocator is
+    exposed by this preliminary boundary.
     """
+
+    async def start(self) -> None: ...
+    async def shutdown(self) -> None: ...
+    async def submit(self, request: EngineRequest) -> None: ...
+    async def execute_step(self, batch: list[RequestState]) -> Sequence[_Step | Any]: ...
+    async def release(self, request_id: str) -> None: ...
+
+
+class _PerRequestBackend(Protocol):
+    """The pre-batch boundary: step returns one sampled token for one request."""
 
     async def start(self) -> None: ...
     async def shutdown(self) -> None: ...
@@ -52,21 +80,106 @@ class _DeviceBackend(Protocol):
     async def release(self, request_id: str) -> None: ...
 
 
-class _Unsupported(ValueError):
-    """Raised by submit before the device is touched; the engine stays READY."""
+class _StepAdapter:
+    """Thin adapter: drives a per-request `step()` backend through `execute_step`."""
+
+    def __init__(self, backend: _PerRequestBackend) -> None:
+        self._backend = backend
+
+    def __getattr__(self, name: str) -> Any:  # backend-private state stays reachable through the adapter
+        return getattr(self._backend, name)
+
+    async def start(self) -> None:
+        await self._backend.start()
+
+    async def shutdown(self) -> None:
+        await self._backend.shutdown()
+
+    async def submit(self, request: EngineRequest) -> None:
+        await self._backend.submit(request)
+
+    async def execute_step(self, batch: list[RequestState]) -> list[_Step]:
+        try:
+            async with asyncio.TaskGroup() as group:  # one failed row cancels its siblings
+                steps = [group.create_task(self._backend.step(state.request.request_id)) for state in batch]
+        except ExceptionGroup as group_error:
+            raise group_error.exceptions[0] from None
+        return [step.result() for step in steps]
+
+    async def release(self, request_id: str) -> None:
+        await self._backend.release(request_id)
 
 
-def _create_backend(config: MPKEngineConfig) -> _DeviceBackend:
+def _greedy(row: _Step | Any, top_logprobs: int) -> _Step:
+    """Argmax of one logits row; logprobs come from the same row's log-softmax."""
+    if isinstance(row, _Step):
+        return row
+    if hasattr(row, "log_softmax"):  # a device tensor: reduce on the device, copy back scalars only
+        logp = row.float().log_softmax(-1)
+        token = int(logp.argmax())
+        top = None
+        if top_logprobs:
+            values, ids = logp.topk(top_logprobs)
+            top = tuple(TopLogprob(int(i), float(v)) for i, v in zip(ids.tolist(), values.tolist()))
+        return _Step(token, logprob=float(logp[token]), top_logprobs=top)
+    values = [float(value) for value in row]
+    if not values:
+        raise RuntimeError("MPK backend returned an empty logits row")
+    peak = max(values)
+    norm = peak + math.log(sum(math.exp(value - peak) for value in values))
+    token = values.index(peak)
+    top = None
+    if top_logprobs:
+        best = sorted(range(len(values)), key=lambda i: (-values[i], i))[:top_logprobs]
+        top = tuple(TopLogprob(i, values[i] - norm) for i in best)
+    return _Step(token, logprob=peak - norm, top_logprobs=top)
+
+
+def _create_backend(config: MPKEngineConfig) -> _DeviceBackend | _PerRequestBackend:
+    """The device runtime for `config.model_family`; never a silent substitute."""
+    if config.model_family == "deepseek_v4_1":
+        from superinfer.engine._mpk_v41 import V41Backend, require_builder
+
+        try:
+            require_builder()
+            return V41Backend(config)
+        except _MPKUnavailable as exc:  # the status row's missing piece, then the V4.1 reason
+            raise _MPKUnavailable(
+                f"MPK device backend is not configured: no verified Mirage MPK model adapter for "
+                f"{config.model_family}: {exc}") from exc
     from superinfer.engine._mirage import _MirageBackend
 
-    return _MirageBackend(config)
+    # Construction only plans (no device); a plan refusal is the status row's missing piece.
+    try:
+        return _MirageBackend(config)
+    except RuntimeError as exc:
+        raise _MPKUnavailable(f"MPK device backend is not configured: {exc}") from exc
 
 
-@dataclass(slots=True)
-class _Request:
-    request_id: str
+def _preflight(config: MPKEngineConfig) -> None:
+    """V4.1: fail before the tokenizer and server load: checkpoint shards, then the builder.
+
+    Raises _MPKUnavailable with one line naming the missing piece.
+    """
+    if config.model_family != "deepseek_v4_1":
+        return  # other families fail in start(), as before V4.1 scope
+    from superinfer.engine._mpk_v41 import require_builder
+    from superinfer.engine._safetensors import shard_paths
+
+    shard_paths(config.model_path)
+    require_builder()
+
+
+@dataclass(eq=False, slots=True)
+class RequestState:
+    """One running request: what the batch call needs, plus its cancellation handles."""
+
+    request: EngineRequest
+    prompt_tokens: int
+    budget: int
+    token_ids: list[int] = field(default_factory=list)  # sampled so far; the backend feeds the last one
     aborted: bool = False
-    pending: asyncio.Task | None = None
+    pending: asyncio.Future | None = None
     cleanup: asyncio.Task | None = None
 
 
@@ -85,9 +198,14 @@ class MPKEngine:
         )
         self._health = EngineHealth(HealthStatus.STARTING)
         self._backend: _DeviceBackend | None = None
-        self._running: dict[str, _Request] = {}
+        self._running: dict[str, RequestState] = {}
         self._lifecycle = asyncio.Lock()
         self._stopped = False
+        # Rows waiting for the next batch, the batch on the device, its step, and the loop running batches.
+        self._ready: list[tuple[RequestState, asyncio.Future]] = []
+        self._inflight: list[RequestState] = []
+        self._step: asyncio.Task | None = None
+        self._batcher: asyncio.Task | None = None
 
     @property
     def info(self) -> EngineInfo:
@@ -100,7 +218,8 @@ class MPKEngine:
             if self._stopped or self._health.status == HealthStatus.FAILED:
                 raise RuntimeError("MPK engine cannot restart; construct a new instance")
             try:
-                self._backend = _create_backend(self._config)
+                backend = _create_backend(self._config)
+                self._backend = backend if hasattr(backend, "execute_step") else _StepAdapter(backend)
                 await self._backend.start()
             except BaseException as exc:
                 self._health = EngineHealth(HealthStatus.FAILED, str(exc))
@@ -130,8 +249,83 @@ class MPKEngine:
                     self._stopped = True
                     self._backend = None
 
-    async def _call(self, state: _Request, operation: Awaitable[_T]) -> _T | None:
-        state.pending = asyncio.create_task(operation)
+    async def execute_step(self, batch: list[RequestState]) -> list[TokenDelta]:
+        """One device forward for `batch`; greedy-sample each row; one delta per request.
+
+        A delta carries `finish_reason` STOP or LENGTH when that request is done.
+        `prompt_tokens` is set on each request's first token.
+        """
+        assert self._backend is not None
+        rows = await self._backend.execute_step(batch)
+        if len(rows) != len(batch):
+            raise RuntimeError(f"MPK backend returned {len(rows)} rows for a batch of {len(batch)}")
+        deltas = []
+        for state, row in zip(batch, rows):
+            sampling = state.request.sampling
+            step = _greedy(row, sampling.top_logprobs)
+            if sampling.return_logprobs and step.logprob is None:
+                raise RuntimeError("MPK backend omitted requested logprobs")
+            if sampling.top_logprobs and step.top_logprobs is None:
+                raise RuntimeError("MPK backend omitted requested top_logprobs")
+            eos = step.eos or step.token_id in self._config.eos_token_ids
+            first = not state.token_ids
+            state.token_ids.append(step.token_id)
+            finish = None
+            if step.token_id in sampling.stop_token_ids or (eos and not sampling.ignore_eos):
+                finish = FinishReason.STOP
+            elif len(state.token_ids) >= state.budget:
+                finish = FinishReason.LENGTH
+            deltas.append(TokenDelta(
+                state.request.request_id, (step.token_id,),
+                logprobs=(step.logprob,) if sampling.return_logprobs else None,
+                top_logprobs=(step.top_logprobs,) if sampling.top_logprobs else None,
+                finish_reason=finish, prompt_tokens=state.prompt_tokens if first else 0,
+            ))
+        return deltas
+
+    def _next_token(self, state: RequestState) -> asyncio.Future:
+        """Queue `state` for the next batch; the future resolves to its TokenDelta."""
+        future = asyncio.get_running_loop().create_future()
+        self._ready.append((state, future))
+        if self._batcher is None:
+            self._batcher = asyncio.create_task(self._run_batches())
+        return future
+
+    async def _run_batches(self) -> None:
+        # One batch on the device at a time; rows that become ready while it runs join the next.
+        try:
+            while True:
+                await asyncio.sleep(0)  # rows resuming in this loop iteration join the batch
+                ready = [(state, future) for state, future in self._ready if not future.done()]
+                self._ready.clear()
+                if not ready:
+                    return
+                self._inflight = [state for state, _ in ready]
+                self._step = step = asyncio.create_task(self.execute_step(self._inflight))
+                try:
+                    await asyncio.wait([step])  # _release may cancel the step, never this loop
+                finally:
+                    self._inflight = []
+                    self._step = None
+                if step.cancelled():
+                    for _, future in ready:
+                        future.cancel()
+                    continue
+                if (error := step.exception()) is not None:
+                    for _, future in ready:
+                        if not future.done():
+                            future.set_exception(error)
+                    continue
+                for (_, future), delta in zip(ready, step.result()):
+                    if not future.done():
+                        future.set_result(delta)
+        finally:
+            self._batcher = None
+            if self._ready:
+                self._batcher = asyncio.create_task(self._run_batches())
+
+    async def _call(self, state: RequestState, operation: Awaitable[_T]) -> _T | None:
+        state.pending = asyncio.ensure_future(operation)
         try:
             return await state.pending
         except asyncio.CancelledError:
@@ -141,7 +335,7 @@ class MPKEngine:
         finally:
             state.pending = None
 
-    async def _release(self, state: _Request) -> None:
+    async def _release(self, state: RequestState) -> None:
         if state.cleanup is None:
             backend = self._backend
 
@@ -149,8 +343,15 @@ class MPKEngine:
                 if state.pending is not None:
                     state.pending.cancel()
                     await asyncio.gather(state.pending, return_exceptions=True)
+                # Never free a row the device is still computing. A batch whose rows are
+                # all being released is cancelled; otherwise it finishes first.
+                step = self._step
+                if step is not None and state in self._inflight:
+                    if all(row.cleanup is not None for row in self._inflight):
+                        step.cancel()
+                    await asyncio.wait([step])
                 if backend is not None:
-                    await backend.release(state.request_id)
+                    await backend.release(state.request.request_id)
 
             state.cleanup = asyncio.create_task(cleanup())
         await asyncio.shield(state.cleanup)
@@ -181,31 +382,22 @@ class MPKEngine:
         if sum(not state.aborted for state in self._running.values()) >= self._config.max_batch_size:
             yield TokenDelta(request.request_id, (), finish_reason=FinishReason.OUT_OF_RESOURCES, prompt_tokens=prompt_tokens)
             return
-        state = _Request(request.request_id)
+        state = RequestState(request, prompt_tokens, budget)
         self._running[request.request_id] = state
         backend = self._backend
         assert backend is not None
         first = True
         try:
             await self._call(state, backend.submit(request))
-            for index in range(budget):
-                step = None if state.aborted else await self._call(state, backend.step(request.request_id))
+            while True:
+                delta = None if state.aborted else await self._call(state, self._next_token(state))
                 if state.aborted:
                     await self._release(state)
                     self._running.pop(request.request_id, None)
                     yield TokenDelta(request.request_id, (), finish_reason=FinishReason.ABORT, prompt_tokens=prompt_tokens if first else 0)
                     return
-                assert step is not None
-                if request.sampling.return_logprobs and step.logprob is None:
-                    raise RuntimeError("MPK backend omitted requested logprobs")
-                if request.sampling.top_logprobs and step.top_logprobs is None:
-                    raise RuntimeError("MPK backend omitted requested top_logprobs")
-                finish = None
-                if step.token_id in request.sampling.stop_token_ids or (step.eos and not request.sampling.ignore_eos):
-                    finish = FinishReason.STOP
-                elif index == budget - 1:
-                    finish = FinishReason.LENGTH
-                if finish is not None:
+                assert delta is not None
+                if delta.finished:
                     await self._release(state)
                     self._running.pop(request.request_id, None)
                     if state.aborted:
@@ -214,14 +406,9 @@ class MPKEngine:
                             prompt_tokens=prompt_tokens if first else 0,
                         )
                         return
-                yield TokenDelta(
-                    request.request_id, (step.token_id,),
-                    logprobs=(step.logprob,) if request.sampling.return_logprobs else None,
-                    top_logprobs=(step.top_logprobs,) if request.sampling.top_logprobs else None,
-                    finish_reason=finish, prompt_tokens=prompt_tokens if first else 0,
-                )
+                yield delta
                 first = False
-                if finish is not None:
+                if delta.finished:
                     return
         except _Unsupported:
             raise
@@ -233,7 +420,6 @@ class MPKEngine:
             if self._running.get(request.request_id) is state:
                 self._running.pop(request.request_id)
             await self._release(state)
-
     async def abort(self, request_id: str) -> bool:
         state = self._running.get(request_id)
         if state is None or state.aborted:

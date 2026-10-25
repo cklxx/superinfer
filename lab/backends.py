@@ -12,6 +12,12 @@
 
 Serve records with a draft axis also carry `acceptance_rate` (the terminal chunk's) and `tokens_identical`
 (1.0 when the output ids equal the baseline draft length's for the same seed, prompt and repetition).
+Every serve record keeps the generated ids in `detail.output_ids` (the fake's depend only on the prompt, so
+two engines agree), which `lab.rules.mpk_verdict` compares across runs.
+
+`open` reports `driver`, the NVIDIA driver version of the measuring host (`fake` for the fake backend,
+None without nvidia-smi). A serve run refuses a server whose `/server_info` engine is not the config's
+`engine`; the kernel backend measures DeepInfer's kernels only and refuses any other `engine`.
 
 Each `measure` returns one dict per candidate kernel the step times at that point (M7 times two).
 `capabilities` is what the profile is built from: the platform row's (None) for the fake backend and for a
@@ -118,7 +124,7 @@ class FakeBackend:
             self._shapes = _gemm_shapes(experiment)
         elif experiment.kind == "kernel":
             _model_config(experiment)
-        return {"arch": experiment.platform, "device": "fake"}
+        return {"arch": experiment.platform, "device": "fake", "driver": "fake"}
 
     def clock(self) -> float:
         return self._elapsed_s
@@ -235,6 +241,8 @@ class FakeBackend:
         p50, p95 = _percentiles(intervals)
         nan = index in self.nan_at
         tok_s = (point["output_len"] - 1) / span_s
+        prompt_seed = _prompt_seed(seed, point, repetition)
+        ids = _unit("output_ids", prompt_seed)
         metrics: dict[str, Any] = {"output_tokens": point["output_len"]}
         if experiment.baseline_draft is not None:
             metrics |= _speculation_metrics(experiment, draft, acceptance, identical=True)
@@ -243,7 +251,8 @@ class FakeBackend:
                 "accepted_tok_s": tok_s, "latency_p50_ms": None, "latency_p95_ms": None,
                 "peak_hbm_bytes": self.hbm_bytes_at.get(index, int(84.65e9)),
                 "metrics": metrics, "finite": not nan, "has_nan": nan,
-                "detail": {"prompt_seed": _prompt_seed(seed, point, repetition)}}
+                "detail": {"prompt_seed": prompt_seed,
+                           "output_ids": [ids.randrange(1000, 100_000) for _ in range(point["output_len"])]}}
 
 
 def _speculation_metrics(experiment: Experiment, draft: int, acceptance: float | None, identical: bool | None) -> dict[str, Any]:
@@ -288,6 +297,10 @@ class KernelBackend:
         self._require_native_protocol(experiment)
         if experiment.kind != "kernel":
             raise Refused(f"{experiment.name} is a serve experiment; use --backend serve --url URL")
+        if experiment.engine != "deepinfer":
+            raise Refused(f"engine {experiment.engine}: no kernel backend measures it here; the cases time DeepInfer's "
+                          "kernels, and MPK has no device backend (superinfer/engine/mpk.py _create_backend raises) "
+                          "nor a wired Mirage GEMM task; only --dry-run runs this config")
         if experiment.kernel_overrides:
             raise Refused("kernel_overrides select an engine kernel; the kernel step times its fixed candidate, so an "
                           "override cannot be honored here (fake backend only until per-shape selection is wired)")
@@ -307,7 +320,7 @@ class KernelBackend:
         self._ctx_type = _timed_ctx_type(K)
         if experiment.step == "m2":
             self._attention = K._sm90_attention_backend(self._ctx_type(torch=torch, device=self.device, arch=self._arch, seed=0, iters=1))
-        return {"arch": self._arch, "device": self.device, "torch": torch.__version__,
+        return {"arch": self._arch, "device": self.device, "torch": torch.__version__, "driver": _nvidia_driver(),
                 "gpu": torch.cuda.get_device_name() if self.device == "cuda" else None}
 
     @staticmethod
@@ -404,6 +417,19 @@ def _nvidia_smi_peak_bytes() -> int | None:
     return max(used) * 2**20 if used else None
 
 
+def _nvidia_driver() -> str | None:
+    """The NVIDIA driver version of this host, or None without nvidia-smi."""
+    if shutil.which("nvidia-smi") is None:
+        return None
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=10, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    versions = sorted({line.strip() for line in out.splitlines() if line.strip()})
+    return ",".join(versions) or None
+
+
 @dataclass
 class ServeBackend:
     url: str | Mapping[int, str]  # one server, or draft length -> the server started for it
@@ -447,11 +473,15 @@ class ServeBackend:
                 facts = B.server_facts(self._clients[draft])
             except httpx.HTTPError as exc:
                 raise Refused(f"{url}/server_info: {exc!r}") from exc
+            if facts.get("engine") != experiment.engine:
+                raise Refused(f"{url}/server_info reports engine {facts.get('engine')!r}; {experiment.name} measures "
+                              f"engine {experiment.engine!r}")
             self._models[draft] = facts.get("model_id", "")
             servers[draft] = {"url": url, "server_info": facts, "env": experiment.server_env(draft)}
         if drafts is None:
-            return {"arch": experiment.platform, "device": "server", "server_info": servers[None]["server_info"], "url": self.url}
-        return {"arch": experiment.platform, "device": "server", "servers": servers}
+            return {"arch": experiment.platform, "device": "server", "server_info": servers[None]["server_info"], "url": self.url,
+                    "driver": _nvidia_driver()}
+        return {"arch": experiment.platform, "device": "server", "servers": servers, "driver": _nvidia_driver()}
 
     def clock(self) -> float:
         return time.monotonic()
@@ -489,7 +519,7 @@ class ServeBackend:
             reference = self._baseline_ids.get(key)
             metrics |= _speculation_metrics(experiment, draft, (facts["speculation"] or {}).get("acceptance_rate"),
                                             None if reference is None else output_ids == reference)
-        detail = facts | {"prompt_seed": prompt_seed,
+        detail = facts | {"prompt_seed": prompt_seed, "output_ids": output_ids,
                           "output_sha256": hashlib.sha256(json.dumps(output_ids).encode()).hexdigest()}
         return [{"candidate": "server", "ttft_ms": m.ttft_ms, "itl_p50_ms": m.p50_ms, "itl_p95_ms": m.p95_ms,
                  "accepted_tok_s": m.tok_s, "latency_p50_ms": None, "latency_p95_ms": None,
