@@ -1,0 +1,31 @@
+# GOAL-mpk-v41 — overnight status (lead3 @ f740ee3, 2026-10-26)
+
+All numbers below were re-run by the lead on lead3, at `f740ee3` or later.
+- **Suite:** `.venv/bin/python -m pytest -q tests` gives 85 passed, 21 skipped, 0 failed; `bash scripts/gate.sh` exits 0.
+- **Not on main:** nothing was merged into main or pushed.
+- **Workers:** none stalled for 20 minutes, so none was taken over or replaced.
+
+| Task | Status | Command | Number |
+|---|---|---|---|
+| T1 wiring | DONE with 6 documented exceptions | `python -m superinfer.mpk.builders.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json` | 605/841 wired. The 6 unwired kinds (attend_split, attend_merge, attn_inverse_rope, router_topk, index_logits, index_topk; 236 ops) each have a `CR-WIRE-<kind>` line in `docs/CHANGE-REQUESTS.md` (6 lines), naming the 4 copied-runtime and upstream edits needed. 841/841 is unreachable without editing the copied runtime |
+| T2 raise sites | DONE | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` | 0. The refusal stays, as `wire.WiringError`. `_logits` is abstract |
+| T3 native build | DONE on CPU; `None` needs a device | `CUDA_HOME=~/.cache/superinfer/cuda-12.8 bash scripts/build-mirage-native.sh` | 4 artefacts in bytes: 3124592, 3394024, 181439465 (deps), 10716512 (core, CUDA 12.8). A second run takes 0.7 s and rebuilds nothing. `_native.core` and `persistent_kernel` import. `_mirage_unavailable` → `no CUDA device` |
+| T4 S0.0 bootstrap | DONE | `docs/boot-execution.md` §S0.0 | 8 rows, each with its command and check: flashinfer 0.7.2.post1, z3-solver 4.16.0.0, `cuda-python<13`/graphviz/safetensors, the 4 artefacts, native import, the checkpoint (`48 510286023000`), a clean tree, gcc ≤ 14 / `NVCC_CCBIN` |
+| T5 fake path | DONE | `/tmp/lead3-tools/t5.sh` (synthetic checkpoint, `SUPERINFER_MPK_RUNTIME=fake`) | `/health` in 5 s. `HTTP 200`, body `{"output_ids":[34949,74829,18310,76142,59015,45199,4744,43440],"finish_reason":"length",...}`. blackbox 14 passed / 0 failed. 29 `mpk_step` events |
+| T6 node smoke | READY, not run (needs 1×H200) | `bash scripts/run-v41-mpk.sh --smoke` (cap 5 min) | Offline de-risk: `wire --compile-only` gives `COMPILE-ONLY PASS` in 23 s, a 411-line `test_rank0.cu` and an 821296-byte sm_90a `.so`. Pass rule: `SMOKE runtime mirage`, `SMOKE PASS`, `SMOKE launches 2` |
+| T7 full run | BLOCKED | — | 236/841 ops have no SM90 task: `superinfer/mpk/builders/bind.py:176-178` |
+| T7 full run | BLOCKED | — | FP8/FP4 checkpoint vs BF16-only tasks: `superinfer/mpk/builders/weights.py:269` |
+| T7 full run | BLOCKED | — | MPK drives 1 device: `superinfer/server/launch.py:161` |
+| T7 full run | BLOCKED | — | 1102.93 GB BF16 > 0.85 × 141 GB; split 8 ways it is still 137.87 GB per card: `superinfer/mpk/builders/bind.py:169` |
+| T7 full run | BLOCKED | — | the plan omits hyper-connections, Engram, KV sharing and MTP, so the "first token matches offline" rule cannot hold: `superinfer/mpk/builders/deepseek_v4_1.py:245-261` |
+| T8 optimisation loop | tooling DONE; the iteration needs a device | `lab/optimise.py top <run>`, `lab/optimise.py judge <before> <after>` | `top` on the dry run: `pending device (fake runtime or cpu): no ranking`, with all 24 kernel records mapped through the I-7 table (26 plan ops). The judge table cannot exist before T7 |
+| T9 logs and comparison | CPU-proven; real run blocked by T7 | `bash scripts/run-v41-mpk.sh --dry-run` | exit 0. `run.jsonl` has 2895 records, 0 schema-invalid. `comparison.txt` prints 3 rows × 5 numbers, all `pending device`, and `VERDICT: pending device` |
+| T10 operator sheet | DONE except the measured first-token time | `docs/mpk-v41-run.md` | §2 now uses `build-mirage-native.sh` with artefact sizes. The smoke is `run-v41-mpk.sh --smoke`. First token: no measurement; the floor is 6.5 ms per step |
+| T11 cost ledger | DONE | `docs/cost-ledger.md`, `lab/runs/ledger.jsonl` | 3 rows: CPU 0 GPU-min; T6 cap 25; T7 not approved |
+| T12 stop rules | DONE in code | `lab/optimise.py ledger-check` (run first by `run-v41-mpk.sh`) | rules (a) smoke failed twice on the same line, (b) a full run failed before `/health`, and (c) two REVERTs each refuse with exit 3. Tested in `tests/server/lab/test_run_log.py` |
+
+Fixed during the night: `run-v41-mpk.sh --smoke` served the full 4-layer plan, which refuses by construction. It
+would have failed on every node, and after 2 runs rule (a) would have locked the ledger. It now runs the head-only
+`wire --smoke` (`f740ee3`).
+
+RENTAL: GO for the smoke — R1 1xH200, cap 5 min (≈2 GPU-min), lead3@f740ee3, `bash scripts/run-v41-mpk.sh --smoke`; R2 8xH200 NO-GO — 236 of 841 plan ops (6 kinds, CR-WIRE-*) have no SM90 task, bind.py:176-178

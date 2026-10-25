@@ -10,7 +10,7 @@ GPU-min is cards × wall minutes from node start to node release, including setu
 |---|---|---|---|---:|---:|---|---|---|
 | 0 | 2026-10-25/26 | all CPU work: rehearsals, dry runs, test suites | none, no GPU | 0 | 0 | 85 passed / 0 failed / 21 skipped on lead3 `f740ee3`; the native core builds against CUDA 12.8; the smoke kernel compiles offline for sm_90a (23 s); fake path `HTTP 200` with 8 ids; blackbox 14 passed / 0 failed | — | — |
 | 1 | not run | T6 smoke: S0.0 + A + B of `docs/boot-execution.md` | 1×H200 | 25 (20 setup + 5 smoke) | — | — | — | pending |
-| 2 | not run | T7 full run: C + D | 8×H200 | 192 by caps, plus the download (68 at 1 GB/s, 340 at 200 MB/s) | — | — | — | not approved: blockers `weights.py:269`, `launch.py:161`, `bind.py:168`, `bind.py:175-177` |
+| 2 | not run | T7 full run: C + D | 8×H200 | 192 by caps, plus the download (68 at 1 GB/s, 340 at 200 MB/s) | — | — | — | not approved: blockers `bind.py:176-178`, `weights.py:269`, `launch.py:161`, `bind.py:169`, `deepseek_v4_1.py:245-261` |
 
 Stop rules (GOAL T12) that end spending: the smoke fails twice for the same reason; the full run fails before
 `/health`; two optimisation iterations both regress.
