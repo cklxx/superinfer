@@ -66,6 +66,32 @@ def require_bind() -> Callable[..., Any]:
     return bind.bind_runtime
 
 
+def map_checkpoint(config: MPKEngineConfig, builder: ModuleType) -> tuple[Any, Any]:
+    """Steps 2-5 of I-2: the plan and its ParameterMap, or _MPKUnavailable in one line.
+
+    Runs in `_preflight` (before the tokenizer and server load) and again in `start`; it reads shard headers only.
+    """
+    root = Path(config.model_path)
+    try:
+        from superinfer.mpk.builders import weights  # MPKWEIGHT (I-2)
+    except ImportError as exc:
+        raise _MPKUnavailable(f"MPK V4.1: checkpoint mapper absent ({_WEIGHTS_FILE} not importable: "
+                              f"{exc}); refusing to bind an unmapped plan") from None
+    # The plan's context (seq_len + max_new) is max_model_len: prompt and output share it.
+    plan = builder.build_v41_graph(
+        json.loads((root / "config.json").read_text()), batch=config.max_batch_size,
+        seq_len=max(config.max_model_len - 1, 1), max_new=1, device="cuda",
+    )
+    try:
+        pmap = weights.map_parameters(weights.open_checkpoint(root), plan)
+    except weights.CheckpointError as exc:  # absent shard, unmapped op, dtype mismatch: one line
+        raise _MPKUnavailable(f"MPK V4.1: {exc}") from exc
+    if pmap.unmapped_ops:
+        raise _MPKUnavailable(f"MPK V4.1: {len(pmap.unmapped_ops)} plan ops have no checkpoint tensor "
+                              f"(first: {', '.join(pmap.unmapped_ops[:3])})")
+    return plan, pmap
+
+
 class V41Backend:
     """Batch device backend: one prefill per new row, one decode call for the rest."""
 
@@ -91,22 +117,10 @@ class V41Backend:
         root = Path(self._config.model_path)
         shard_paths(root)
         builder = require_builder()
-        hf_config = json.loads((root / "config.json").read_text())
-
         bind_runtime = require_bind()
 
         def build() -> LoadReport:
-            try:
-                from superinfer.mpk.builders import weights  # MPKWEIGHT (I-2)
-            except ImportError as exc:
-                raise _MPKUnavailable(f"MPK V4.1: checkpoint mapper absent ({_WEIGHTS_FILE} not importable: "
-                                      f"{exc}); refusing to bind an unmapped plan") from None
-
-            plan = builder.build_v41_graph(
-                hf_config, batch=self._config.max_batch_size, seq_len=self._config.max_model_len,
-                max_new=self._config.max_model_len, device="cuda",
-            )
-            pmap = weights.map_parameters(weights.open_checkpoint(root), plan)
+            plan, pmap = map_checkpoint(self._config, builder)
             try:
                 self._runner = bind_runtime(
                     plan, device=self._config.device, max_batch_size=self._config.max_batch_size,
