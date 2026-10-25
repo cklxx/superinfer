@@ -109,3 +109,78 @@ def test_ref_backend_measures_an_openai_server_and_compare_prints_its_row(lab_cl
     assert result.returncode == 0, result.stdout + result.stderr
     ref_row = next(line for line in result.stdout.splitlines() if line.startswith("| ref |"))
     assert "| external | cpu |" in ref_row and ref_row.count("pending device") == 5
+
+
+def test_optimise_top_ranks_only_device_timings_and_judge_keeps_only_faster_identical_runs(tmp_path):
+    import subprocess
+    import sys
+
+    from tests.server.lab.conftest import ROOT
+
+    def optimise(*arguments):
+        return subprocess.run([sys.executable, str(ROOT / "lab" / "optimise.py"), *map(str, arguments)],
+                              cwd=tmp_path, capture_output=True, text=True, timeout=60)
+
+    def timed_run(name, *, runtime, device, p95, tokens=(7, 8, 9), total_us=(None, None, None)):
+        summary = {"ttft_ms": 40.0, "itl_p50_ms": 4.0, "itl_p95_ms": p95, "tok_s": 200.0, "peak_hbm_bytes": 1e9}
+        directory = write_run(tmp_path / name, "mpk", runtime=runtime, device=device, tokens=tokens, summary=summary)
+        with RunLog(directory) as log:  # the shape of an mpk_kernels event: a plan op per record
+            for role, op, kernel, us in zip(("attention", "moe", "rmsnorm"), ("attn_0", "moe_0", "norm_0"),
+                                            ("v41_sm90_sparse_mla_split", None, "rmsnorm_hopper"), total_us, strict=True):
+                log.kernel(role=role, op=op, kernel=kernel, launches=10, total_us=us)
+        return directory
+
+    fake = timed_run("fake", runtime="fake", device="cpu", p95=5.0)
+    result = optimise("top", fake)
+    assert result.returncode == 0 and "pending device (fake runtime or cpu): no ranking" in result.stdout
+    untimed = timed_run("untimed", runtime="mirage", device=H200, p95=5.0)
+    assert "pending device (total_us is null)" in optimise("top", untimed).stdout
+    before = timed_run("before", runtime="mirage", device=H200, p95=5.0, total_us=(300.0, 900.0, 20.0))
+    rows = [line for line in optimise("top", before).stdout.splitlines() if line.startswith("| ") and line[2].isdigit()]
+    assert [row.split(" | ")[1] for row in rows] == ["moe", "attention", "rmsnorm"]
+    assert "m_grouped_fp8_fp4_gemm_nt_contiguous" in rows[0] and rows[2].endswith("| no candidate |")
+
+    ledger = tmp_path / "ledger.jsonl"
+    faster = timed_run("faster", runtime="mirage", device=H200, p95=4.0, total_us=(300.0, 700.0, 20.0))
+    result = optimise("judge", before, faster, "--ledger", ledger)
+    assert result.returncode == 0 and "JUDGE: KEEP" in result.stdout
+    drifted = timed_run("drifted", runtime="mirage", device=H200, p95=3.0, tokens=(7, 6, 9), total_us=(1.0, 1.0, 1.0))
+    result = optimise("judge", before, drifted, "--ledger", ledger)
+    assert result.returncode == 1 and "JUDGE: REVERT (first 32 token ids differ" in result.stdout
+    assert optimise("judge", before, fake, "--ledger", ledger).returncode == 2
+    other_load = write_run(tmp_path / "other", "mpk", load=LOAD | {"input_len": 4096})
+    result = optimise("judge", before, other_load, "--ledger", ledger)
+    assert result.returncode == 3 and result.stdout.startswith("REFUSED: load.input_len differs")
+    assert [json.loads(line)["verdict"] for line in ledger.read_text().splitlines()] == ["KEEP", "REVERT", "pending device"]
+
+
+def test_run_script_refuses_what_the_ledger_stop_rules_forbid_and_books_every_run(tmp_path):
+    import subprocess
+
+    from tests.server.lab.conftest import ROOT
+
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+    def script(ledger_rows, *arguments):
+        (tmp_path / "ledger.jsonl").write_text("".join(json.dumps(r) + "\n" for r in ledger_rows))
+        return subprocess.run(["bash", str(ROOT / "scripts" / "run-v41-mpk.sh"), *arguments], cwd=ROOT,
+                              env={**__import__("os").environ, "RUNS": str(tmp_path)}, capture_output=True, text=True,
+                              timeout=120)
+
+    smoke = [{"kind": "smoke", "stamp": f"s{i}", "commit": head, "verdict": "FAIL",
+              "failure": f"superinfer: no SM90 task at 2026-10-25T0{i}:00:00Z"} for i in (1, 2)]
+    full = [{"kind": "full", "stamp": "f1", "commit": head, "verdict": "FAIL", "failed_step": "mpk",
+             "failure": "superinfer: MPK V4.1: checkpoint tensor is F8_E4M3", "before_health": True}]
+    judged = [{"kind": "judge", "stamp": f"j{i}", "commit": head, "verdict": "REVERT"} for i in (1, 2)]
+    for rows, arguments, rule in ((smoke, ["--smoke"], "(a)"), (full, ["/nonexistent"], "(b)"),
+                                  (full, ["/nonexistent", "--after-fix", head], "(b)"), (judged, ["/nonexistent"], "(c)")):
+        result = script(rows, *arguments)
+        assert result.returncode == 3, result.stdout + result.stderr
+        assert result.stdout.startswith(f"REFUSED: stop rule {rule}")
+        assert len((tmp_path / "ledger.jsonl").read_text().splitlines()) == len(rows)  # a refusal spends nothing
+    result = script(judged[:1], "/nonexistent")
+    assert result.returncode == 1, result.stdout + result.stderr
+    booked = json.loads((tmp_path / "ledger.jsonl").read_text().splitlines()[-1])
+    assert {k: booked[k] for k in ("kind", "verdict", "failed_step", "gpu_min")} == {
+        "kind": "full", "verdict": "FAIL", "failed_step": "preflight", "gpu_min": 0.0}
+    assert booked["failure"] and booked["failure"] in result.stdout  # the step's last line: no config.json, or a dirty tree
