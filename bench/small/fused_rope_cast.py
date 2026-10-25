@@ -8,7 +8,8 @@ Two chains of `V4AttentionBase` off SM100, at V4.1's 64 heads x 512 (RoPE on the
 plus the `out` sweep over head_dim {64, 128, 192}. Impls: `torch` (the chain as torch ops, which is also the
 reference), `tilelang` (what DeepInfer runs today: `fused_norm_rope_hadamard_cast_store_kvcache` for `q`,
 already one launch; tile-kernels `apply_rotary` then `per_token_cast` for `out`), `unfused` (one Triton
-launch per op) and `fused` (`norm_rope_cast`). FP8 outputs are compared dequantized.
+launch per op) and `fused` (the in-tree `norm_rope_cast_triton`; the shipped vLLM kernel is measured by
+bench/small/rope_cast.py). FP8 outputs are compared dequantized.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from _runner import BF16_OUT, FP8_STEP, TILELANG, Op, deepinfer_ops, dequant, main, scaled_max_error  # noqa: E402
 
 from superinfer.kernels.fused.reference import norm_rope_cast_ref  # noqa: E402
-from superinfer.kernels.fused.rope_cast import norm_rope_cast  # noqa: E402
+from superinfer.kernels.fused.rope_cast import norm_rope_cast_triton as norm_rope_cast  # noqa: E402
 
 ROTARY = 64
 MAX_POSITION = 65536

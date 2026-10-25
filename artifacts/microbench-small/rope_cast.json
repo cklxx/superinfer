@@ -1,0 +1,337 @@
+{
+ "op": "rope_cast",
+ "device": {
+  "device": "cuda",
+  "torch": "2.11.0+cu130",
+  "triton": "3.6.0",
+  "host_cpu": "AMD Ryzen 7 3700X 8-Core Processor",
+  "name": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "capability": "sm89",
+  "cuda_runtime": "13.0",
+  "driver": "615.71.09"
+ },
+ "floors": {
+  "launch_eager_us": 5.490608215332031,
+  "launch_graph_us": 0.7423999905586243,
+  "copy_peak_gbs": 614.2080740315401
+ },
+ "iters": 200,
+ "rounds": 7,
+ "rows": [
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 1,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "torch",
+   "kernels": 27,
+   "eager_us": 369.608,
+   "graph_us": 30.136,
+   "bytes": 99584,
+   "gbs": 3.3,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "launch"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 1,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 54.372,
+   "graph_us": 1.843,
+   "bytes": 99584,
+   "gbs": 54.05,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 1,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "vllm",
+   "kernels": 1,
+   "eager_us": 63.595,
+   "graph_us": 1.907,
+   "bytes": 99584,
+   "gbs": 52.23,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 8,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "torch",
+   "kernels": 27,
+   "eager_us": 527.116,
+   "graph_us": 50.256,
+   "bytes": 796672,
+   "gbs": 15.85,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 8,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 68.528,
+   "graph_us": 2.428,
+   "bytes": 796672,
+   "gbs": 328.05,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 8,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "vllm",
+   "kernels": 1,
+   "eager_us": 66.06,
+   "graph_us": 2.016,
+   "bytes": 796672,
+   "gbs": 395.14,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 32,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "torch",
+   "kernels": 27,
+   "eager_us": 461.214,
+   "graph_us": 66.483,
+   "bytes": 3186688,
+   "gbs": 47.93,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 32,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 59.22,
+   "graph_us": 3.767,
+   "bytes": 3186688,
+   "gbs": 845.9,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 32,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "vllm",
+   "kernels": 1,
+   "eager_us": 63.655,
+   "graph_us": 3.373,
+   "bytes": 3186688,
+   "gbs": 944.64,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 128,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "torch",
+   "kernels": 27,
+   "eager_us": 463.74,
+   "graph_us": 160.916,
+   "bytes": 12746752,
+   "gbs": 79.21,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 128,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 55.764,
+   "graph_us": 9.987,
+   "bytes": 12746752,
+   "gbs": 1276.37,
+   "items_per_s": null,
+   "max_err": 3.0517578125e-06,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 128,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "vllm",
+   "kernels": 1,
+   "eager_us": 67.461,
+   "graph_us": 8.67,
+   "bytes": 12746752,
+   "gbs": 1470.2,
+   "items_per_s": null,
+   "max_err": 3.0517578125e-06,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 512,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "torch",
+   "kernels": 27,
+   "eager_us": 1297.469,
+   "graph_us": 1276.423,
+   "bytes": 50987008,
+   "gbs": 39.95,
+   "items_per_s": null,
+   "max_err": 0.0,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "latency"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 512,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "triton",
+   "kernels": 1,
+   "eager_us": 74.908,
+   "graph_us": 43.215,
+   "bytes": 50987008,
+   "gbs": 1179.84,
+   "items_per_s": null,
+   "max_err": 0.005681818181818182,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "bw"
+  },
+  {
+   "op": "rope_cast",
+   "shape": {
+    "tokens": 512,
+    "heads": 64,
+    "head_dim": 512,
+    "rotary_dim": 64,
+    "group": 128
+   },
+   "impl": "vllm",
+   "kernels": 1,
+   "eager_us": 103.037,
+   "graph_us": 37.248,
+   "bytes": 50987008,
+   "gbs": 1368.85,
+   "items_per_s": null,
+   "max_err": 0.005681818181818182,
+   "tol": 0.125,
+   "ok": true,
+   "bound": "bw"
+  }
+ ]
+}
