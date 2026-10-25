@@ -59,3 +59,14 @@ was followed, as the lead instructed during the run.
 - MPKBIND: the synthetic checkpoint's `embed.weight` and `head.weight` are 1.3 GB each. They cost nothing on disk,
   but a `load_weight` that copies them allocates 2.6 GB. `unused_tensors` (`hc_*`, `attn_sink`, `kv_norm` on the
   sparse path, `gate.bias_vl`) reach `load_weight` through the streamer and must be skipped, not raised on.
+
+## Follow-up after the lead3 merge (tokenizer)
+
+`--engine mpk` loads the V4.1 tokenizer through `deepinfer_adapter.load_tokenizer`, which applies the release fixups.
+The synthetic tokenizer failed there because `LlamaTokenizerFast` added a default `<unk>`, making `len` 129281.
+`tokenizer_config.json` now sets `unk_token: null`. The 21 multimodal spans land at 129280..129300, and the synthetic
+test asserts the load. With the lead's repro command (`SUPERINFER_MPK_RUNTIME=fake ... --engine mpk --model <synthetic>`),
+the tokenizer stage passes. Startup then stops in MPKBIND's `bind.py` `load_weight`:
+`KeyError: ... layers.0.attn.kv_norm.weight is not in the parameter map`. That tensor is in `unused_tensors`.
+On lead3 + this fix, `pytest -q tests` gives 67 passed, 5 failed and 21 skipped. The 5 failures (`test_bind.py` ×3,
+`test_serve_path.py` ×2) are identical on lead3 `3823a82` without this change.
