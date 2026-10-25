@@ -13,7 +13,8 @@
 Serve records with a draft axis also carry `acceptance_rate` (the terminal chunk's) and `tokens_identical`
 (1.0 when the output ids equal the baseline draft length's for the same seed, prompt and repetition).
 Every serve record keeps the generated ids in `detail.output_ids` (the fake's depend only on the prompt, so
-two engines agree), which `lab.rules.mpk_verdict` compares across runs.
+two engines agree), which `lab.rules.mpk_verdict` compares across runs, and the stream's inter-event times in
+`detail.intervals_ms` (superinfer/logs/run_log.py turns them into per-token step latencies).
 
 `open` reports `driver`, the NVIDIA driver version of the measuring host (`fake` for the fake backend,
 None without nvidia-smi). A serve run refuses a server whose `/server_info` engine is not the config's
@@ -519,7 +520,7 @@ class ServeBackend:
             reference = self._baseline_ids.get(key)
             metrics |= _speculation_metrics(experiment, draft, (facts["speculation"] or {}).get("acceptance_rate"),
                                             None if reference is None else output_ids == reference)
-        detail = facts | {"prompt_seed": prompt_seed, "output_ids": output_ids,
+        detail = facts | {"prompt_seed": prompt_seed, "output_ids": output_ids, "intervals_ms": list(m.intervals_ms),
                           "output_sha256": hashlib.sha256(json.dumps(output_ids).encode()).hexdigest()}
         return [{"candidate": "server", "ttft_ms": m.ttft_ms, "itl_p50_ms": m.p50_ms, "itl_p95_ms": m.p95_ms,
                  "accepted_tok_s": m.tok_s, "latency_p50_ms": None, "latency_p95_ms": None,
