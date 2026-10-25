@@ -128,7 +128,7 @@ def release_bytes(ranks: int) -> dict[str, Any]:
             per = [weights.map_parameters(index, s.plan, packed_weights=True).resident_bytes() for s in shards]
             # HBM bound per rank: its weights at stored width, its layers' share of the plan's KV cache (dense
             # full-context BF16 K and V, above the SWA and compressed caches the sparse plan keeps), and the plan's
-            # largest op inputs + outputs. Mirage's own workspace is not counted.
+            # largest op inputs + outputs. The device runtime's own workspace is not counted.
             layers = cfg["text_config"]["num_hidden_layers"]
             hbm = [w + plan.kv_cache_bytes * len(s.layers) // layers + plan.peak_activation_bytes
                    for w, s in zip(per, shards, strict=True)]
