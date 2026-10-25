@@ -4,6 +4,7 @@
     wire_plan(plan, weights, *, device) -> WiredKernel  # GPU-ONLY: buffers, PersistentKernel.<layer>, compile
     head_only(plan) -> GraphPlan                      # embedding + head: the one subplan every SM90 kernel covers
     python -m superinfer.mpk.adapters.mirage.wire --smoke DIR [--tokens 8]   # docs/mpk-v41-run.md "First smoke"
+    python -m superinfer.mpk.adapters.mirage.wire --register-only DIR|CONFIG  # no GPU: every op registered natively
 
 The interface is `REGISTRARS`: kernel name -> one function that registers one op through one `PersistentKernel`
 layer method. An op's kernel name is `op.kernel`, or, for a glue op the plan emits with `kernel=None`, the name in
@@ -41,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -73,6 +75,47 @@ UNWIRED_GLUE: dict[str, str] = {}
 
 # V4.1 constants the wiring needs that the plan does not carry as dimensions.
 V41_ROPE_INTERLEAVED = True  # superinfer/kernels/fused/rope_cast.py: the SM90 inverse RoPE is interleaved
+
+# The V4.1 glue ops that read a RoPE table, and the tables: DeepInfer's (hugging_face/config.py _win_spec,
+# _compress_spec; layers/rotary_embedding.py). A window-only layer rotates at rope_theta, base RoPE (the gpt-level
+# rope_variant "base"); a compressed layer, its compressor and its indexer at compress_rope_theta, YaRN when the
+# config has rope_scaling (mscale False, so unit magnitude). fp32 throughout, positions 0..max_seq_length - 1.
+V41_ROPE_OPS = ("swa_kv_store", "attn_inverse_rope", "kv_compress", "index_q_prep", "index_k_store")
+
+
+def v41_rope_kind(plan: Any, op: Any) -> tuple[str | None, str]:
+    """(None, "window" | "compressed") for `op`'s layer, or (why the plan cannot give its table, "")."""
+    compressed = any(o.name == "kv_compress" and o.layer == op.layer for o in plan.ops)
+    theta = "compress_rope_theta" if compressed else "rope_theta"
+    if theta not in plan.derived:
+        return f"the plan carries no {theta} for layer {op.layer}'s RoPE table (config.json lacks it)", ""
+    return None, "compressed" if compressed else "window"
+
+
+def v41_rope_tables(torch: Any, plan: Any, kind: str, length: int) -> tuple[Any, Any]:
+    """(cos, sin), each fp32 [length, qk_rope_head_dim / 2]: row p, column i is the rotation of pair i at p."""
+    d = plan.derived
+    dim = d["qk_rope_head_dim"][0]
+    base = d["compress_rope_theta" if kind == "compressed" else "rope_theta"][0]
+    pos_freqs = base ** (torch.arange(0, dim, 2, dtype=torch.float) / dim)
+    inv_freq = 1.0 / pos_freqs
+    if kind == "compressed" and "rope_yarn_factor" in d:
+        factor, original = d["rope_yarn_factor"][0], d["rope_yarn_original_max_position_embeddings"][0]
+
+        def correction(rotations: float) -> float:
+            return dim * math.log(original / (rotations * 2 * math.pi)) / (2 * math.log(base))
+
+        low = max(math.floor(correction(d["rope_yarn_beta_fast"][0])), 0)
+        high = min(math.ceil(correction(d["rope_yarn_beta_slow"][0])), dim - 1)
+        if low == high:
+            high += 0.001
+        ramp = ((torch.arange(dim // 2, dtype=torch.float) - low) / (high - low)).clamp(0, 1)
+        mask = 1 - ramp
+        inv_freq = inv_freq / factor * (1 - mask) + inv_freq * mask
+    freqs = torch.outer(torch.arange(length, dtype=torch.float), inv_freq)
+    cis = torch.polar(torch.ones_like(freqs), freqs)
+    return cis.real.contiguous(), cis.imag.contiguous()
+
 
 # Plan weights whose rows are [gate | up] and feed a silu_mul: interleaved per silu task, as Qwen3Builder does.
 _GATE_UP = {"mlp.w13", "shared_experts.w13"}
@@ -228,13 +271,22 @@ def head_only(plan: Any) -> Any:
 
 
 def _linear_tasks(out_dim: int) -> int:
-    """Linear task count over `out_dim` output columns: models/utils.py grid_for_rmsnorm_linear_layer's rule."""
+    """Linear task count over `out_dim` output columns: models/utils.py grid_for_rmsnorm_linear_layer's rule, then
+    two shapes it has no grid for. A width of 256 columns per task (the tile the rule itself uses past 38400 columns)
+    whenever 256 divides the width and 96 or 64 tasks would each exceed 400 columns: q_b_proj's 32768 is 128 tasks.
+    One task under 64 columns: linear_swapAB_hopper pads its 64-row output atom (OUTPUT_ATOM_SIZE) and copies
+    min(OUTPUT_SIZE, 64) columns out, so index_weights_proj's 32 run as one."""
     if out_dim / 96 > 400 and out_dim % 256 == 0:
         return out_dim // 256
     for n in (96, 64):
         if out_dim % n == 0 and out_dim / n <= 400:
             return n
-    raise WiringError(f"MPK wiring: no linear task count divides {out_dim} output columns (96, 64 or /256)")
+    if out_dim % 256 == 0:
+        return out_dim // 256
+    if 0 < out_dim < 64:
+        return 1
+    raise WiringError(f"MPK wiring: no linear task count fits {out_dim} output columns: neither 96 nor 64 tasks of "
+                      "at most 400, nor tasks of 256, nor one task under 64")
 
 
 # -- the registration functions: one op type each ------------------------------------------------------------------
@@ -485,6 +537,7 @@ class _Wiring:
         self.pk, self.pkm, self.torch, self.plan, self.weights, self.meta = pk, pkm, torch, plan, weights, meta
         self.env: dict[str, Any] = {}
         self.side_values: dict[tuple[str, Any], int] = {}  # scalars one registrar leaves for a later one
+        self.rope: dict[str, dict[str, Any]] = {}  # "window" | "compressed" -> its cos and sin tables
         self.q_lora_rank = plan.derived["q_lora_rank"][0]
 
     @staticmethod
@@ -527,6 +580,8 @@ class _Wiring:
 
     def weight(self, op: Any, key: str) -> Any:
         tensor = self.weights.get((op.index, key))
+        if tensor is None and key in ("cos", "sin") and op.name in V41_ROPE_OPS:
+            return self.pk.attach_input(torch_tensor=self.rope_table(op, key), name=self._name(op, key))
         if tensor is None:
             raise WiringError(f"MPK wiring: {_label(op)} kernel {kernel_of(op)} weight {key} was not loaded")
         if key in _GATE_UP:  # [w1 | w3] -> per silu task [w1_c | w3_c]
@@ -535,6 +590,17 @@ class _Wiring:
             up = self.pk.attach_input(torch_tensor=tensor[half:], name=self._name(op, key + "_up"))
             return self.pk.shuffle_tensors([gate, up], 0, _linear_tasks(tensor.shape[0]) // 2, self._name(op, key))
         return self.pk.attach_input(torch_tensor=tensor, name=self._name(op, key))
+
+    def rope_table(self, op: Any, key: str) -> Any:
+        """The fp32 [max_seq_length, qk_rope_head_dim / 2] cos or sin table of `op`'s layer, built once per kind."""
+        why, kind = v41_rope_kind(self.plan, op)
+        if why:
+            raise WiringError(f"MPK wiring: {_label(op)} kernel {kernel_of(op)} weight {key}: {why}")
+        if kind not in self.rope:
+            cos, sin = v41_rope_tables(self.torch, self.plan, kind, self.pk.max_seq_length)
+            device = self.meta["tokens"].device
+            self.rope[kind] = {"cos": cos.to(device), "sin": sin.to(device)}
+        return self.rope[kind][key]
 
     def kv_cache(self, op: Any, key: str) -> Any:
         _, kv_heads, head_dim = op.buffers[key]
@@ -928,6 +994,76 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     return 0 if sos else 1
 
 
+def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int) -> int:
+    """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
+    and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
+    a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
+    (torch.empty: address space reserved, no page ever touched), since registration records only dims, strides,
+    dtype and the address (the released plan's 1.1 TB fits in no host's memory, but in its address space). RoPE
+    tables, KV caches and the meta tensors are real, written CPU tensors either way. Stubs
+    torch.cuda.get_device_properties only."""
+    import types
+
+    import torch
+
+    from superinfer.mpk.builders import weights as plan_weights
+    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+    from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
+
+    print("REGISTER-ONLY: offline, no compile, no launch")
+    props = types.SimpleNamespace(major=target_cc // 10, minor=target_cc % 10, multi_processor_count=num_sms,
+                                  name=f"stub sm_{target_cc} ({num_sms} SMs)", total_memory=0)
+    real_props = torch.cuda.get_device_properties
+    torch.cuda.get_device_properties = lambda *a, **k: props
+    try:
+        configuration = get_configurations_from_gpu(0)
+        shape_only = source.is_file()
+        cfg = json.loads(source.read_text()) if shape_only else plan_weights.open_checkpoint(source).config
+        plan = build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1)
+        steps = resolve(plan)
+        if shape_only:
+            weights = {}
+            for op in plan.ops:
+                for key, shape in op.weights.items():
+                    shape = (op.repeat * shape[0], *shape[1:]) if op.repeat > 1 else tuple(shape)
+                    dtype = torch.float32 if key in plan_weights._FP32_WEIGHTS else torch.bfloat16
+                    weights[(op.index, key)] = torch.empty(shape, dtype=dtype)
+        else:
+            from superinfer.engine._safetensors import load_checkpoint
+
+            pmap = plan_weights.map_parameters(plan_weights.open_checkpoint(source), plan)
+            tensors: dict[str, Any] = {}
+            dtypes = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
+
+            def keep(name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
+                if name in pmap.entries:
+                    tensors[name] = torch.frombuffer(bytearray(data), dtype=dtypes[dtype]).reshape(shape)
+
+            load_checkpoint(source, keep)
+            weights = fuse_weights(plan, pmap, tensors)
+        print(f"REGISTER-ONLY plan: {len(plan.ops)} ops resolve, {'uninitialized' if shape_only else 'loaded'} "
+              f"weights, workers/schedulers {configuration}")
+        done = 0
+
+        def counted(register: Callable[..., None]) -> Callable[..., None]:
+            def run(wiring: _Wiring, op: Any) -> None:
+                nonlocal done
+                register(wiring, op)
+                done += 1
+            return run
+
+        try:
+            _register(plan, [(op, kernel, counted(fn)) for op, kernel, fn in steps], weights,
+                      length=len(prompt) + tokens, device="cpu", configuration=configuration)
+        except WiringError as exc:
+            print(f"REGISTER-ONLY refused after {done} of {len(plan.ops)} ops: {exc}")
+            return 1
+    finally:
+        torch.cuda.get_device_properties = real_props
+    print(f"REGISTER-ONLY PASS: {done} of {len(plan.ops)} ops registered")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m superinfer.mpk.adapters.mirage.wire", description=__doc__.splitlines()[0])
     p.add_argument("--smoke", type=Path, metavar="DIR", help="GPU-ONLY: first smoke on a synthetic checkpoint")
@@ -937,6 +1073,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--compile-only", type=Path, metavar="DIR",
                    help="no GPU: wire the head-only smoke subplan and stop after nvcc; never launches")
     p.add_argument("--glue", action="store_true", help="with --compile-only: add one task of each V4.1 glue kind")
+    p.add_argument("--register-only", type=Path, metavar="DIR|CONFIG",
+                   help="no GPU: register every op of the full plan natively and stop before compile")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
@@ -963,9 +1101,12 @@ def main(argv: list[str] | None = None) -> int:
     if a.compile_only:
         return compile_only(a.compile_only, a.tokens, [int(t) for t in a.prompt.split(",")], target_cc=a.target_cc,
                             num_sms=a.num_sms, glue=a.glue)
+    if a.register_only:
+        return register_only(a.register_only, a.tokens, [int(t) for t in a.prompt.split(",")],
+                             target_cc=a.target_cc, num_sms=a.num_sms)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
-    p.error("one of --smoke, --compile-only or --coverage")
+    p.error("one of --smoke, --compile-only, --register-only or --coverage")
     return 2
 
 

@@ -92,3 +92,47 @@ The plan has 901 ops and 1103.05 GB of parameters (BF16). `shard_plan(plan, 8)` 
    - Moving whole caches every token would be expensive. A device run should either check whether those reads are meant to cross layers (the same open question as item 4 of `docs/glue6-fe-summary.md`), or replicate the cache producer on each rank.
    - None of this runs on CPU: the compressed layers' glue has no CPU maths, so only the tiny dense, window-only plan executes end to end.
 4. **Pipeline only.** One token goes through the ranks one after another, so N ranks add memory, not speed. Tensor or expert parallelism inside a rank is not attempted.
+
+## Full-plan registration: 901 of 901 ops (no GPU)
+
+`python -m superinfer.mpk.adapters.mirage.wire --register-only DIR|CONFIG` registers every op of the plan on one offline native PersistentKernel, the way `wire_plan` does, and stops before compile.
+- A checkpoint directory has its tensors loaded and fused.
+- A bare config.json gets uninitialized CPU tensors (`torch.empty`). Their pages are never touched: registration records only dims, strides, dtype and the address, and the released plan's 1.1 TB fits in address space but not in memory.
+
+Environment: `CUDA_HOME=~/.cache/superinfer/cuda-12.8`, `PATH=$CUDA_HOME/bin:$PATH`, `LD_LIBRARY_PATH=$CUDA_HOME/lib`, `PYTHONPATH=$PWD:/tmp/mpknative-z3`, and the native core built with the patches 0001-0003.
+
+**Refusal lines**
+
+Before (HEAD `b60846b`), with the same command and both sources:
+```
+REGISTER-ONLY refused after 4 of 98 ops: MPK wiring: no linear task count divides 32768 output columns (96, 64 or /256)
+REGISTER-ONLY refused after 4 of 901 ops: MPK wiring: no linear task count divides 32768 output columns (96, 64 or /256)
+```
+With only the grid fixed:
+```
+MPK wiring: op swa_kv_store#5 (layer 0) kernel v41_swa_kv_store_sm90 weight cos was not loaded
+```
+With the tables filled, the native core crashed (SIGSEGV) in `register_task` at `wv_group#10`. There was no refusal line.
+
+After:
+```
+REGISTER-ONLY PASS: 98 of 98 ops registered    (~/.cache/superinfer/launch-n-syn4: 4 full-width layers, loaded)
+REGISTER-ONLY PASS: 901 of 901 ops registered  (tests/server/models/checkpoints/deepseek_v4_1/config.json)
+```
+
+**What changed**
+
+1. **Linear grid** (`wire._linear_tasks`). Width tiers:
+   - **Unchanged:** every width the Mirage rule already gridded keeps its answer.
+   - **256 columns a task:** a width with no 96- or 64-task grid of at most 400 columns, but divisible by 256. This is the tile the rule itself uses past 38400 columns. q_b_proj's 32768 is 128 tasks.
+   - **One task:** a width under 64. linear_swapAB_hopper pads its 64-row output atom, so index_weights_proj's 32 runs as one task.
+   - **Refused:** anything else, by width.
+2. **RoPE tables** (`wire.v41_rope_tables`, `_Wiring.rope_table`). The five readers (swa_kv_store, attn_inverse_rope, kv_compress, index_q_prep, index_k_store) get fp32 [max_seq_length, 32] tables. The parameters now come from `plan.derived`: `rope_theta`, `compress_rope_theta` and `rope_yarn_*`. They follow DeepInfer `hugging_face/config.py` and `layers/rotary_embedding.py`:
+   - A window-only layer uses base RoPE at rope_theta (the gpt-level `rope_variant "base"`).
+   - A compressed layer, its compressor and its indexer use compress_rope_theta, with YaRN when the config has rope_scaling (mscale False, so unit magnitude).
+   - A missing theta is refused by op name.
+3. **Native fix** (`scripts/mirage-native-patches/0003-linear-swapab-view-output.patch`). wv_group writes each o_group into a `split` view of `wv`. A view has no owner op, and `register_linear_swapAB_hopper_task` dereferenced that null owner to read the output row stride, so it crashed. The view carries its parent's strides, so the patch reads them from the view.
+
+**Not done:** compile and launch of the full plan. The Mirage join/fork task-graph rule (glue6-fe summary, item 4) runs at compile time, so registration does not test it.
+
+**Found, not changed:** the CPU runtime (`adapters/cpu/runtime.py`, `_inv_freq`) applies YaRN at rope_theta on every layer. DeepInfer's window layers use plain RoPE. The CPU-versus-runtime equality tests still hold, because both sides run the same CPU maths. But the CPU tokens on a config with rope_scaling are not DeepInfer's.
