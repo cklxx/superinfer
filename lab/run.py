@@ -183,7 +183,9 @@ def summary_table(run_dir: Path, summary: dict[str, Any]) -> str:
         f"arch {summary['device'].get('arch')}  measurements {summary['measurements']}/{summary['measurements_planned']}  "
         f"records {summary['records']}  "
         f"errors {summary['errors']}  {summary['elapsed_minutes']:.2f} min x {summary['gpus']} GPU",
-        "  kernels: " + ", ".join(f"{role}={k['kernel']}{' (fallback)' if k['fallback'] else ''}"
+        f"  engine {summary['engine']}  model revision {summary['model_revision']}  driver {summary['driver']}",
+        ("  kernels: " if summary["engine"] == "deepinfer" else f"  kernels (DeepInfer's profile, not what engine {summary['engine']} runs): ")
+        + ", ".join(f"{role}={k['kernel']}{' (fallback)' if k['fallback'] else ''}"
                                   for role, k in summary["kernels"].items() if role in summary["roles_under_test"])
         + f"  fallback_hits={summary['fallback_hits']} ({', '.join(summary['fallback_roles'])})",
     ]
