@@ -114,3 +114,9 @@ Its last four commits declared the batch-call symbols in `docs/interface-surface
 `superinfer/mpk/_builders/`. Both are superseded: the freeze test that read the surface file is gone under the black-box
 policy, and the builders now live in `superinfer/mpk/builders/` with the copied runtime in `superinfer/mpk/runtime/`.
 The branch was deleted; its diff was 17 files, 83 insertions, 49 deletions.
+
+## Retired branches: bb-tests, bb-shrink (2026-10-25)
+
+Both were merged once and then kept receiving bookkeeping commits after the merge ("0 tests removed" tallies, a
+duplicate-prefix guard in `tests/conftest.py`, small tweaks to two http tests). Diffs against main were 32 and 328 lines.
+The branches were deleted to keep one branch alive; the guard they carried is not worth a second integration pass.

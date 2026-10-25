@@ -10,7 +10,7 @@ from superinfer.kernels.table import probe_rows
 
 ROOT = Path(__file__).resolve().parents[3]
 SUMMARY_DOCS = (
-    "docs/kernels.md", "docs/okr.md", "docs/readiness-to-boot.md", "docs/reports/arch-page.md",
+    "docs/kernels.md", "docs/okr.md", "docs/boot-plan.md", "docs/reports/arch-page.md",
     "docs/vocabulary.md",
 )
 
