@@ -83,3 +83,28 @@ Expected: one `SMOKE full plan refused: ... 6 plan op kinds have no SM90 task (.
 - The smoke prints `SMOKE runtime <runtime>`, and `SMOKE PASS` requires `mirage` (the GOAL T6 pass rule).
 - Tests: 82 passed, 21 skipped on mpk-wire. Merged onto lead3 e0801ad in a scratch worktree: 83 passed, 21 skipped,
   and the merge was clean. The branch was not merged; the lead merges.
+
+## Compile-only round (GOAL T6 de-risk, no GPU)
+
+`python -m superinfer.mpk.builders.wire --compile-only DIR --target-cc 90 --num-sms 132 --tokens 8` wires the
+smoke's head-only subplan of the 4-layer synthetic checkpoint, the same way `--smoke` does. The tensors are on CPU.
+It runs `PersistentKernel.compile` through codegen and nvcc, then stops before the launcher loads. Inside that one
+function it stubs `torch.cuda.get_device_properties` (persistent_kernel.py:536 and the SM count) and wraps nvcc.
+Nothing in the runtime was edited. The native core was built by lead3's `scripts/build-mirage-native.sh`, run from a
+/tmp shim so this branch stays unmerged.
+
+Measured on this machine (CPU torch, CUDA 12.8 toolkit, `NVCC_CCBIN=g++-14`, because nvcc 12.8 rejects the host gcc
+15), 23 s wall:
+
+```
+COMPILE-ONLY: offline, not a launch
+COMPILE-ONLY head plan: 5 ops (embedding, rmsnorm_hopper, linear_swapAB_hopper, argmax_partial_sm100, argmax_reduce), 3 tensors, workers/schedulers (128, 16), argmax tasks 128
+COMPILE-ONLY .../test_rank0.cu: 411 lines
+COMPILE-ONLY .../task_graph_rank0.json: 680740 bytes
+COMPILE-ONLY .../test.cpython-312-x86_64-linux-gnu.so: 821296 bytes
+COMPILE-ONLY PASS
+```
+
+`test_rank0.cu` instantiates all five task impls. Line 199 is `argmax_partial_sm100_kernel<bfloat16, 1, 1010, 128, 129280>`,
+so the native codegen does emit that sm100 task in an SM90 build. Still open, because only a device can settle them:
+the launch, `_reinit`, numerical agreement, and every registrar outside the head-only subplan.
