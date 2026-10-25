@@ -169,7 +169,7 @@ lab/compare.py --rows deepinfer,mpk,ref lab/runs/deepinfer-<tag> lab/runs/mpk-<t
 ## Verdict
 
 - R1, the 1×H200 smoke, is approved:
-  - it runs from `mpk-wire@a02ae3e`;
+  - it runs from lead3 (`f740ee3`) with `bash scripts/run-v41-mpk.sh --smoke`;
   - it costs ≈ 2 GPU-min for B plus 15–20 min of one-card setup;
   - it is the only device step that can move anything forward today: native core build, nvcc of the megakernel, and
     5 kernel names launched against a reference.
@@ -177,4 +177,4 @@ lab/compare.py --rows deepinfer,mpk,ref lab/runs/deepinfer-<tag> lab/runs/mpk-<t
   have no SM90 task (`bind.py:175-177`), plus `weights.py:269`, `launch.py:161` and `bind.py:168`. With them in
   place, R2 would buy refusal lines, not numbers.
 
-RENTAL: GO for the smoke — R1 1xH200, ≈2 GPU-min, branch mpk-wire@a02ae3e; R2 8xH200 NO-GO — 236 of 841 plan ops (6 kinds) have no SM90 task, bind.py:175-177
+RENTAL: GO for the smoke — R1 1xH200, cap 5 min (≈2 GPU-min), lead3@f740ee3, `bash scripts/run-v41-mpk.sh --smoke`; R2 8xH200 NO-GO — 236 of 841 plan ops (6 kinds, CR-WIRE-*) have no SM90 task, bind.py:176-178
