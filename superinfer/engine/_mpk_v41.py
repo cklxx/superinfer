@@ -21,7 +21,6 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
-import logging
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -31,8 +30,7 @@ from typing import Any, TypeVar
 from superinfer.engine._safetensors import LoadReport, load_checkpoint, shard_paths
 from superinfer.engine.mpk import MPKEngineConfig, _MPKUnavailable, RequestState, _Unsupported
 from superinfer.engine.types import EngineRequest
-
-_log = logging.getLogger(__name__)
+from superinfer.observability import emit
 
 BUILDER_MODULE = "third_party.mirage_mpk.builders.deepseek_v4_1"
 _REPO = Path(__file__).resolve().parents[2]
@@ -102,7 +100,9 @@ class V41Backend:
             return load_checkpoint(root, self._runner.load_weight)
 
         self.load_report = await self._device(build)
-        _log.info(self.load_report.line())
+        report = self.load_report
+        emit("mpk_weights_loaded", shards=report.shards, tensors=report.tensors,
+             bytes_read=report.bytes_read, seconds=round(report.seconds, 3))
 
     async def shutdown(self) -> None:
         runner, self._runner = self._runner, None

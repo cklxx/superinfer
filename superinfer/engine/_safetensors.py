@@ -29,10 +29,6 @@ class LoadReport:
     bytes_read: int
     seconds: float
 
-    def line(self) -> str:
-        return (f"MPK weights: {self.shards} shards, {self.tensors} tensors, "
-                f"{self.bytes_read} bytes read in {self.seconds:.1f} s")
-
 
 def shard_paths(model_dir: str | Path) -> list[Path]:
     """Every shard the checkpoint names, in index order; _MPKUnavailable names the first missing one."""
