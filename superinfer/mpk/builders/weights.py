@@ -19,7 +19,7 @@ import mmap
 import struct
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +64,10 @@ class DtypeMismatchError(CheckpointError):
 
 class FusionError(CheckpointError):
     """Uploaded checkpoint tensors that do not fuse into a plan weight."""
+
+
+class PackedRefusalError(CheckpointError):
+    """A narrow checkpoint tensor that cannot stay packed (`packed.PackedLayoutError`), named in one line."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +163,24 @@ class ParameterMap:
     unmapped_ops: list[str] = field(default_factory=list)  # "<op name>#<op index>", one per op missing a tensor
     unused_tensors: list[str] = field(default_factory=list)  # checkpoint tensors no plan op reads
     reasons: dict[str, str] = field(default_factory=dict)  # unmapped op -> the weight key and what is missing
+    # packed=True: narrow code tensor -> its record; scale tensor -> the code tensor it scales
+    packed: dict[str, packed.PackedTensor] = field(default_factory=dict)
+    scale_of: dict[str, str] = field(default_factory=dict)
+    nbytes: dict[str, int] = field(default_factory=dict)  # stored bytes of every entry and scale
+    # for_rank: this rank's slice. foreign = tensors (and scales) of routed experts another rank holds
+    rank: int = 0
+    world_size: int = 1
+    experts: dict[int, tuple[int, int]] = field(default_factory=dict)  # op index -> local experts [start, stop)
+    foreign: set[str] = field(default_factory=set)
+
+    def resident_bytes(self) -> int:
+        """Stored bytes this rank keeps: every mapped tensor and scale it holds, at its checkpoint width."""
+        return sum(n for name, n in self.nbytes.items() if name not in self.foreign)
+
+    def skips(self, name: str) -> bool:
+        """True when the loader streams `name` past this runtime: no plan op reads it, or another rank holds it."""
+        return name in self.foreign or (name not in self.entries and name not in self.scale_of
+                                        and name in self.unused_tensors)
 
     def covers(self, op_index: int) -> bool:
         """True when op `op_index` owns weights and every one of them is mapped."""
@@ -253,11 +275,13 @@ def _resolve_weight(index: CheckpointIndex, key: str, shape: tuple[int, ...],
     return None, f"absent from the checkpoint: {' / '.join(tried)}"
 
 
-def map_parameters(index: CheckpointIndex, plan: Any) -> ParameterMap:
+def map_parameters(index: CheckpointIndex, plan: Any, *, packed_weights: bool = False) -> ParameterMap:
     """Bind every weight of every plan op to checkpoint tensors. Ops missing a tensor land in `unmapped_ops`.
 
-    Raises DtypeMismatchError when config.json's dtype differs from `plan.dtype`, or when a mapped tensor is
-    stored narrower than it (the released FP8/FP4 tensors against a BF16 plan), naming the first such tensor.
+    Raises DtypeMismatchError when config.json's dtype differs from `plan.dtype`. A mapped tensor stored narrower
+    than the plan (the released FP8/FP4 tensors against a BF16 plan) raises DtypeMismatchError naming the first one,
+    unless `packed_weights`: then it stays packed with its `.scale` sibling (`ParameterMap.packed`), and one that
+    cannot (no scale, wrong format, a non-GEMM op, a straddling block) raises PackedRefusalError naming it.
     """
     if plan.dtype not in _PLAN_DTYPE:
         raise DtypeMismatchError(f"plan dtype {plan.dtype!r}: the map knows {sorted(_PLAN_DTYPE)}")
@@ -278,7 +302,15 @@ def map_parameters(index: CheckpointIndex, plan: Any) -> ParameterMap:
                     result.reasons[label] = f"{key!r} {why}"
                 continue
             result.entries.update((n, (op.index, key)) for n in found)
-            narrow += [n for n in found if index.tensors[n].dtype not in accepted]
+            result.nbytes.update((n, index.tensors[n].nbytes) for n in found)
+            thin = [n for n in found if index.tensors[n].dtype not in accepted]
+            if thin and packed_weights:
+                try:
+                    _keep_packed(index, op, key, found, thin, result)
+                except packed.PackedLayoutError as exc:
+                    raise PackedRefusalError(str(exc)) from None
+            else:
+                narrow += thin
     if narrow:
         first = index.tensors[narrow[0]]
         quant = index.config.get("quantization_config")
@@ -288,8 +320,55 @@ def map_parameters(index: CheckpointIndex, plan: Any) -> ParameterMap:
             + (f" (quantization_config {quant.get('quant_method')}, experts {quant.get('expert_dtype')})"
                if isinstance(quant, dict) else "")
             + "; the owned SM90 linear and MoE tasks are BF16-only")
-    result.unused_tensors = sorted(n for n in index.tensors if n not in result.entries)
+    result.unused_tensors = sorted(n for n in index.tensors if n not in result.entries and n not in result.scale_of)
     return result
+
+
+def _keep_packed(index: CheckpointIndex, op: Any, key: str, found: list[str], thin: list[str],
+                 result: ParameterMap) -> None:
+    where = f"op {op.name}#{op.index} weight {key}"
+    if op.kernel not in packed.OPERAND_KERNELS:
+        t = index.tensors[thin[0]]
+        raise packed.PackedLayoutError(f"{where}: checkpoint tensor {thin[0]} is {t.dtype}, but {op.name} "
+                                       f"({op.kernel or 'glue'}) does not read it as a GEMM operand, so it cannot "
+                                       "stay packed")
+    records: list[packed.PackedTensor | None] = []
+    for name in found:
+        if name not in thin:
+            records.append(None)
+            continue
+        t = index.tensors[name]
+        sname = index.resolve(packed.scale_name(name))
+        sinfo = index.tensors[sname] if sname else None
+        record = packed.classify(name, t.dtype, t.shape, (sinfo.dtype, sinfo.shape) if sinfo else None, where)
+        record = packed.PackedTensor(name, sname, record.fmt, record.shape)
+        records.append(record)
+        result.packed[name] = record
+        result.scale_of[sname] = name
+        result.nbytes[sname] = sinfo.nbytes
+    packed.check_fusable(records, where)
+
+
+def for_rank(pmap: ParameterMap, plan: Any, rank: int, world_size: int) -> ParameterMap:
+    """This rank's slice of `pmap`: routed experts split into contiguous ranges (expert parallel), every other weight
+    replicated. Tensors (and scales) of experts another rank holds go to `foreign`; the loader streams past them."""
+    if world_size == 1:
+        return pmap
+    out = replace(pmap, rank=rank, world_size=world_size, experts=dict(pmap.experts), foreign=set(pmap.foreign))
+    for name, (index, key) in pmap.entries.items():
+        expert = packed.expert_of(name)
+        if expert is None or not key.startswith("experts."):
+            continue
+        op = plan.ops[index]
+        try:
+            start, stop = out.experts.setdefault(index, packed.expert_range(op.weights[key][0], rank, world_size))
+        except packed.PackedLayoutError as exc:
+            raise PackedRefusalError(f"op {op.name}#{op.index} weight {key}: {exc}") from None
+        if not start <= expert < stop:
+            out.foreign.add(name)
+            if name in pmap.packed:
+                out.foreign.add(pmap.packed[name].scale)
+    return out
 
 
 # --- fusion: checkpoint tensors -> plan weights (every adapter) ---------------------------------------------------
@@ -299,14 +378,17 @@ _FP32_WEIGHTS = {"gate.bias", "attn_sink"}
 
 
 def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict[tuple[int, str], Any]:
-    """(op index, weight key) -> one bf16 (fp32 for `_FP32_WEIGHTS`) torch tensor of the plan's shape, on the device
-    the uploaded checkpoint tensors live on. Many tensors feeding one weight concatenate along dim 0 in
-    `pmap.entries` order; each source is freed as soon as its weight is built. Imports torch."""
+    """(op index, weight key) -> the plan weight, on the device the uploaded checkpoint tensors live on: one bf16
+    (fp32 for `_FP32_WEIGHTS`) torch tensor of the plan's shape, or, for a weight `pmap` keeps packed, one
+    `packed_weight.PackedWeight` holding the codes and scales as stored (never widened). Many tensors feeding one
+    weight concatenate along dim 0 in `pmap.entries` order; routed-expert weights hold only this rank's experts
+    (`pmap.experts`). Each source is freed as soon as its weight is built. Imports torch."""
     import torch
 
     groups: dict[tuple[int, str], list[str]] = {}
     for name, (index, key) in pmap.entries.items():
-        groups.setdefault((index, key), []).append(name)
+        if name not in pmap.foreign:
+            groups.setdefault((index, key), []).append(name)
     out = {}
     for (index, key), names in groups.items():
         op = plan.ops[index]
@@ -314,9 +396,21 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
         shape = tuple(op.weights[key])
         if op.repeat > 1:
             shape = (op.repeat * shape[0], *shape[1:])
+        experts = pmap.experts.get(index)
+        if experts is not None:
+            shape = (experts[1] - experts[0], *shape[1:])
         missing = [n for n in names if n not in tensors]
+        missing += [pmap.packed[n].scale for n in names if n in pmap.packed and pmap.packed[n].scale not in tensors]
         if missing:
             raise FusionError(f"MPK wiring: {label} weight {key} misses checkpoint tensor {missing[0]}")
+        if any(n in pmap.packed for n in names):
+            from superinfer.mpk.builders.packed_weight import PackedWeight
+
+            records = [pmap.packed[n] for n in names]
+            out[(index, key)] = PackedWeight.fuse(records, [tensors.pop(n) for n in names],
+                                                  [tensors.pop(r.scale) for r in records], shape,
+                                                  expert_start=experts[0] if experts else 0, label=label)
+            continue
         parts = [tensors.pop(n) for n in names]
         # row-major sources with equal trailing dims: flat concatenation is concatenation along dim 0
         fused = parts[0] if len(parts) == 1 else torch.cat([p.reshape(-1) for p in parts])

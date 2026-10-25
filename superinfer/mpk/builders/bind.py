@@ -109,9 +109,11 @@ class BoundRuntime(ABC):
                 "peak_hbm_bytes": self.peak_hbm_bytes(), "kernels": list(launches.values())}
 
 def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, max_model_len: int,
-                 runtime_root: Path | None = None, weights: Any = None, config: Any = None) -> port.Runtime:
+                 runtime_root: Path | None = None, weights: Any = None, config: Any = None, rank: int = 0,
+                 world_size: int = 1) -> port.Runtime:
     """A runtime for `plan`. `device`: "auto", a CUDA index (auto on it), an adapter name, "cuda[:N]".
-    `config` is the checkpoint's config.json, passed through to the adapter's `bind`."""
+    `config` is the checkpoint's config.json, passed through to the adapter's `bind`. `rank` / `world_size` bind one
+    expert-parallel rank, which loads only its routed experts (`weights.for_rank`)."""
     index = 0
     accelerator = None
     if isinstance(device, int) and not isinstance(device, bool):
@@ -129,5 +131,7 @@ def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, 
     except ValueError as exc:
         raise ValueError(f"bind_runtime: device={device!r}; expected auto, an adapter name, cuda[:N] or an index "
                          f"({exc})") from None
+    if world_size != 1:
+        options |= {"rank": rank, "world_size": world_size}
     return binder.bind(plan, index=index, max_batch_size=max_batch_size, max_model_len=max_model_len,
                        weights=weights, config=config, **options)

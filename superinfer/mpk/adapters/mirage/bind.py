@@ -22,7 +22,8 @@ class MirageRuntime(BoundRuntime):
     """The copied Mirage runtime (`superinfer/mpk/adapters/mirage/runtime`) on one CUDA device, wired by `wire.wire_plan`.
 
     GPU-ONLY, unverified: written without a device. Refuses, in one line and before any weight is read,
-    a plan whose parameters exceed 0.85 x the device's memory, a batch other than 1, then every plan op
+    a parameter map that keeps weights packed (the SM90 linear and MoE tasks read BF16 operands and have no packed
+    operand path yet), a plan whose parameters exceed 0.85 x the device's memory, a batch other than 1, then every plan op
     `wire.REGISTRARS` has no registration function for. Uploads each checkpoint tensor once; the first
     prefill fuses them into plan weights and compiles the PersistentKernel. The graph ends in argmax, so
     a logits row is one-hot at the device's token. The node command is in docs/mpk-v41-run.md.
@@ -32,6 +33,9 @@ class MirageRuntime(BoundRuntime):
 
     def __init__(self, plan: Any, *, cuda_index: int, runtime_root: Path, **kw: Any) -> None:
         super().__init__(plan, **kw)
+        refusal = packed_refusal(plan, self.weights)
+        if refusal:
+            raise RuntimeError(refusal)
         import torch
 
         from superinfer.mpk.adapters.mirage import wire
@@ -137,6 +141,21 @@ def default_runtime_root() -> Path:
     return RUNTIME_ROOT
 
 
+def packed_refusal(plan: Any, pmap: Any) -> str | None:
+    """One line naming the first packed plan weight, or None. The owned SM90 tasks dequantise nothing: their operand
+    loads read BF16, so a packed weight would have to be widened, which is the 1102.93 GB materialisation the packed
+    loader exists to avoid. The device-side operand path is open work (docs/reports/packed-w.md)."""
+    held = getattr(pmap, "packed", None)
+    if not held:
+        return None
+    name, record = next(iter(held.items()))
+    index, key = pmap.entries[name]
+    op = plan.ops[index]
+    return (f"Mirage runtime: op {op.name}#{op.index} weight {key} is packed {record.fmt} ({name}); its SM90 task "
+            f"{op.kernel} reads BF16 operands and has no packed operand path, and widening is refused "
+            f"({len(held)} packed checkpoint tensors)")
+
+
 class MirageBinder:
     """`port.RuntimeBinder` for the copied Mirage runtime: CUDA only, first choice when it can run."""
 
@@ -149,7 +168,10 @@ class MirageBinder:
         return _mirage_unavailable(Path(runtime_root) if runtime_root is not None else default_runtime_root())
 
     def bind(self, plan: Any, *, index: int, max_batch_size: int, max_model_len: int, weights: Any = None,
-             runtime_root: Path | None = None, **_: Any) -> MirageRuntime:
+             runtime_root: Path | None = None, world_size: int = 1, **_: Any) -> MirageRuntime:
+        if world_size != 1:
+            raise RuntimeError(f"Mirage runtime: world_size {world_size}; one process drives one device and the "
+                               "expert-parallel transport between devices is not wired")
         root = Path(runtime_root) if runtime_root is not None else default_runtime_root()
         return MirageRuntime(plan, cuda_index=index, runtime_root=root, max_batch_size=max_batch_size,
                              max_model_len=max_model_len, weights=weights)

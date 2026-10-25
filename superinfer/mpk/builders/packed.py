@@ -150,8 +150,21 @@ def quantize_fp4_row(w: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return (codes[:, 0::2] | (codes[:, 1::2] << 4)).astype(np.uint8), (e + 127).astype(np.uint8)
 
 
-def dequantize(fmt: str, codes: np.ndarray, scale: np.ndarray) -> np.ndarray:
+def check_payload(fmt: str, codes: np.ndarray, scale: np.ndarray, name: str) -> None:
+    """Refuse, naming the tensor, what decodes to a non-finite value: a UE8M0 scale byte 255 (NaN) or an E4M3 code
+    0x7F / 0xFF (NaN); deepinfer's `decode_weight_scales` and `dequantize_checkpoint_weight` refuse the same. E2M1
+    has no non-finite code."""
+    scale = np.asarray(scale).view(np.uint8)
+    if (scale == 255).any():
+        raise PackedLayoutError(f"checkpoint tensor {name}: scale byte 255 is NaN in F8_E8M0; re-export finite scales")
+    if fmt == FP8 and ((np.asarray(codes).view(np.uint8) & 0x7F) == 0x7F).any():
+        raise PackedLayoutError(f"checkpoint tensor {name}: E4M3 code 0x7F/0xFF is NaN; re-export finite weights")
+
+
+def dequantize(fmt: str, codes: np.ndarray, scale: np.ndarray, name: str = "packed tensor") -> np.ndarray:
     """The exact float32 values a packed matrix holds (every one representable in BF16)."""
+    codes, scale = np.asarray(codes).view(np.uint8), np.asarray(scale).view(np.uint8)
+    check_payload(fmt, codes, scale, name)
     s = np.ldexp(1.0, scale.astype(np.int32) - 127).astype(np.float32)
     if fmt == FP8:
         value = _E4M3[codes]
