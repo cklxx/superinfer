@@ -271,7 +271,12 @@ _UNMODELED = {
                "Stops at glue kind hc_mix, no SM90 task: per sub-layer an fp32 (2+hc_mult)*hc_mult x hc_mult*hidden "
                "prenorm GEMM, sigmoid pre/post mixes, hc_sinkhorn_iters Sinkhorn over hc_mult x hc_mult, then post "
                "and pre apply (deepinfer/model_executor/models/v4_modules/hc.py:272, :331, :360; head hc.py:389); "
-               "linear_swapAB_hopper is BF16 and cannot take (2+hc_mult)*hc_mult output columns (24 at hc_mult 4)",
+               "linear_swapAB_hopper is BF16 and cannot take (2+hc_mult)*hc_mult output columns (24 at hc_mult 4). "
+               "The applies fit moe_mul_sum_add_sm100 (pre: NUM_TOPK=hc_mult over [batch, hc_mult, hidden]; post: "
+               "hc_mult tasks of NUM_TOPK=hc_mult+1 over [x | trunk]), but its fp32 [batch, k] weights are not "
+               "weight constants: pre, post and comb are computed per token from the trunk (sigmoid(mix*scale+base), "
+               "then Sinkhorn; tile_kernels mhc/pre_split_mixes_cuda.py:56-64, mhc/sinkhorn_cuda.py:34-52), no wired "
+               "task computes sigmoid or Sinkhorn, so the applies would read weights with no producer",
     "engram_layer_ids": "Engram n-gram embedding lookups on these layers are not emitted. The n-gram hash can run on "
                         "the host (engram_metadata.py NgramHashMapping), but embed_layer is refused twice: it gathers "
                         "from one device's table, and a layer's table is engram_num_embeddings x engram_head_dim bf16, "

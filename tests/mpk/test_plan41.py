@@ -56,6 +56,7 @@ def test_hc_mult_stays_unmodelled_with_the_missing_glue_kind_named(plan: GraphPl
     why = plan.unmodeled["hc_mult"]
     assert "glue kind hc_mix, no SM90 task" in why and "hc.py:272" in why and "hc_sinkhorn_iters Sinkhorn" in why
     assert f"({(2 + T['hc_mult']) * T['hc_mult']} at hc_mult {T['hc_mult']})" in why
+    assert "fit moe_mul_sum_add_sm100" in why and "would read weights with no producer" in why
     assert not [op for op in plan.ops if op.name.startswith(("hc_", "mhc"))]
     # the residual stays one hidden_size stream: every o_proj writes x of hidden_size, not hc_mult copies
     assert {op.outputs["x"] for op in plan.ops if op.name == "o_proj"} == {(1, T["hidden_size"])}
