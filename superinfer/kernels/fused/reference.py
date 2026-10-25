@@ -11,7 +11,8 @@ stands for:
   store (per-head RMSNorm, then `apply_rotary` on `[offset, offset + rotary_dim)` with fp32 cos/sin,
   result stored as bf16), then the same per-token cast over the flattened `[heads * head_dim]` row.
 - `topk_remap_ref`: `deep_select.topk(..., sorted_index=True, idx_oob_fill_value=-1)` over the first
-  `ends[row]` columns, then `flash_mla_utils.convert_kv_index_ref` through the block table.
+  `ends[row]` columns, then `flash_mla_utils.convert_kv_index_ref` through the block table;
+  `topk_remap_np` is the same in numpy, the acceptance reference of the `index_topk` role.
 
 Imports without torch: torch is imported inside the functions.
 """
@@ -127,3 +128,23 @@ def remap_ref(indices: Tensor, block_tables: Tensor, block_size: int) -> Tensor:
 def topk_remap_ref(scores: Tensor, k: int, ends: Tensor, block_tables: Tensor | None = None, block_size: int = 0) -> Tensor:
     indices = topk_ref(scores, k, ends)
     return indices if block_tables is None else remap_ref(indices, block_tables, block_size)
+
+
+def topk_remap_np(scores: Any, k: int, ends: Any, block_tables: Any = None, block_size: int = 0) -> Any:
+    """numpy `topk_remap_ref`: `[rows, width]` float32 -> `[rows, k]` int32, each row's selected slots ascending,
+    -1 in `[min(k, end), k)`. A kernel output matches it when its rows, sorted, are equal (the set is unique for
+    distinct scores)."""
+    import numpy as np
+
+    rows, width = scores.shape
+    out = np.full((rows, k), -1, dtype=np.int32)
+    for row in range(rows):
+        end = min(int(ends[row]), width)
+        take = min(k, end)
+        if take <= 0:
+            continue
+        ids = np.argsort(-scores[row, :end], kind="stable")[:take]
+        if block_tables is not None:
+            ids = block_tables[row, ids // block_size].astype(np.int64) * block_size + ids % block_size
+        out[row, :take] = np.sort(ids)
+    return out

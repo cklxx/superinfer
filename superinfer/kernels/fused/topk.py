@@ -1,9 +1,18 @@
-"""Triton indexer top-k + block-table remap: the `index_topk` role on SM90.
+"""Indexer top-k + block-table remap: the `index_topk` role (`triton_topk_remap`) on SM90.
 
 `MQA._topk_decode` (deepinfer/model_executor/models/v4_modules/index_attn.py) selects the top
-`index_topk` logical columns of `p_sum[:, :end]` with `deep_select.topk(sorted_index=True,
-idx_oob_fill_value=-1)`, writes them, and `convert_kv_index` reads them back to map each through
-`block_tables` to a physical KV slot. Fused, the logical ids are never stored:
+`index_topk` logical columns of `p_sum[:, :end]` and maps each through `block_tables` to a physical KV
+slot. `topk_remap` is that, in one launch, and it runs SGLang's DeepSeek-V4 fused top-k + page-table
+transform (superinfer/kernels/upstream/sglang_dsv4_topk, see its NOTICE): `sglang_v2` (topk_v2.cuh,
+plus its routing-plan launch where the batch needs the persistent cluster pool) by default, `sglang_v1`
+(topk_v1.cuh) behind the same call. bench/small/fused_topk_remap.py measures both; the default is the winner.
+
+The output is the selected set, unordered (`deep_select.topk(sorted_index=True)` in the unfused chain
+returns it ascending; every consumer reads it as a set of KV slots), with -1 in slots `[min(k, end), k)`.
+Ties at the k-th score are filled arbitrarily.
+
+Hand-written Triton below (`topk_remap_triton`, `remap`) is a reference for tests and the bench, not the
+shipped path:
 
 1. radix select, 4 passes of 8 bits over the order-preserving uint32 key of each fp32 score:
    each pass histograms the digit of the keys that match the prefix found so far and keeps the
@@ -17,16 +26,10 @@ idx_oob_fill_value=-1)`, writes them, and `convert_kv_index` reads them back to 
 A row wider than two segments is split over programs: each selects the top k of its segment's
 columns into a scratch candidate list (score and column, in column order), takes a ticket from a
 per-row counter, and the program that draws the last ticket runs steps 1-3 over the candidates
-and resets the counter. The top k of a union is the top k of the per-segment top k, so the result
-is the same; one row then occupies `width / segment` SMs instead of one. `segment` is the
-power of two in [2048, 8192] that spreads the rows over the SMs while the merge list stays within
-8192 candidates (measured on SM89, docs/reports/opt-fuse.md). Still one launch, and
-CUDA-graph safe: the counter is a persistent per-device buffer that every call leaves at zero
-(two streams running the kernel concurrently on one device would share it).
-
-Ties at the threshold take the lowest columns; `deep_select` makes no promise there, and the
-reference test uses distinct scores. The same kernel with `REMAP` off is the top-k half of the
-one-op-per-launch baseline; `remap` is its other half. Imports without torch or Triton.
+and resets the counter. `segment` is the power of two in [2048, 8192] that spreads the rows over
+the SMs while the merge list stays within 8192 candidates (docs/reports/opt-fuse.md). The counter
+is a persistent per-device buffer that every call leaves at zero. `remap` is `convert_kv_index`
+as one launch. Imports without torch, Triton or tvm-ffi.
 """
 
 from __future__ import annotations
@@ -191,8 +194,8 @@ if triton is not None:
         block = min(triton.next_power_of_2(max(n, 1)), MAX_BLOCK)
         return block, triton.cdiv(n, block), 4 if block <= 1024 else 8 if block <= 2048 else 16
 
-    def topk_remap(scores: Tensor, k: int, ends: Tensor, block_tables: Tensor | None = None, block_size: int = 0,
-                   segment: int | None = None) -> Tensor:
+    def topk_remap_triton(scores: Tensor, k: int, ends: Tensor, block_tables: Tensor | None = None, block_size: int = 0,
+                          segment: int | None = None) -> Tensor:
         """`[rows, width]` fp32 scores -> `[rows, k]` int32: the top-`min(k, ends[row])` columns of
         `[0, ends[row])` in ascending column order, mapped to physical slots through `block_tables`
         `[rows, max_blocks]` int32 when it is given, -1 padded. `segment` overrides the split heuristic."""
@@ -237,3 +240,34 @@ if triton is not None:
             BLOCK_SIZE=block_size, KBLOCK=kblock,
         )
         return out
+
+
+IMPLS = ("sglang_v2", "sglang_v1")  # the default first
+
+
+def topk_remap(scores: Tensor, k: int, ends: Tensor, block_tables: Tensor | None = None, block_size: int = 0,
+               impl: str = IMPLS[0]) -> Tensor:
+    """`[rows, width]` fp32 scores -> `[rows, k]` int32: the top-`min(k, ends[row])` columns of
+    `[0, ends[row])`, unordered, mapped to physical slots through `block_tables` `[rows, max_blocks]` int32
+    when it is given (`block_size` a power of two), -1 padded. `0 <= ends[row] <= width`; k <= 2048
+    (`sglang_v1`: k <= 1024 and a block table)."""
+    import torch
+
+    from superinfer.kernels.upstream import sglang_dsv4_topk as sglang
+
+    assert scores.ndim == 2 and scores.dtype == torch.float32 and scores.stride(-1) == 1
+    rows = scores.shape[0]
+    assert ends.shape == (rows,) and ends.dtype == torch.int32 and ends.is_contiguous()
+    if block_tables is not None:
+        assert block_tables.dtype == torch.int32 and block_tables.shape[0] == rows and block_tables.stride(-1) == 1
+        assert block_size > 0 and block_size & (block_size - 1) == 0, f"block_size {block_size} is not a power of two"
+    out = torch.empty(rows, k, dtype=torch.int32, device=scores.device)
+    if impl == "sglang_v2":
+        metadata = sglang.plan_topk_v2(ends)
+        sglang.topk_transform_paged_v2(scores, ends, block_tables, out, max(block_size, 1), metadata)
+    elif impl == "sglang_v1":
+        assert block_tables is not None, "sglang_v1 always transforms through a page table"
+        sglang.topk_transform_paged(scores, ends, block_tables, out, block_size)
+    else:
+        raise ValueError(f"impl {impl!r} not in {IMPLS}")
+    return out
