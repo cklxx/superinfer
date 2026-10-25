@@ -60,7 +60,7 @@ def test_grid_order_and_measurements(tmp_path):
 def test_kernels_come_from_the_sm90_profile():
     kernels = resolve_kernels(load(next(p for p in SHIPPED if p.stem == "m2_attention")))
     assert kernels["attention"].kernel == "torch_sparse_attention" and kernels["attention"].fallback
-    assert kernels["absorb_einsum"].kernel == "torch_bf16_einsum" and kernels["absorb_einsum"].fallback
+    assert kernels["absorb_einsum"].kernel == "fp8_einsum_bf16_out" and kernels["absorb_einsum"].fallback
     assert kernels["moe"].kernel == "m_grouped_fp8_fp4_gemm_nt_contiguous" and not kernels["moe"].fallback
     assert kernels["decode_index"].options == ("fp8_fp4_paged_mqa_logits", "torch_candidate_mqa_logits")
 
