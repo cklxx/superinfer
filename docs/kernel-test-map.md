@@ -146,4 +146,3 @@ composed kernel, or a kernel the toml no longer lists.
 | `tests/server/kernels/numerics/test_gate.py` | `test_gate_topk` | `moe_topk_gate` stage of `deepseek_v4_1/gate/bf16_gemm_nt+moe_topk_gate` |
 | `tests/server/kernels/numerics/test_mhc.py` | `test_mhc_prenorm_gemm` | TF32 prenorm GEMM inside `deepseek_v4_1/mhc/tile_kernels.mhc` |
 | `tests/server/kernels/numerics/test_mhc.py` | `test_mhc_post` | post stage of `deepseek_v4_1/mhc/tile_kernels.mhc` |
-| `tests/server/kernels/numerics/test_absorb_einsum.py` | `test_absorb_einsum` | `torch_bf16_einsum`, not a kernels.toml option; the SM90 profile selects `fp8_einsum_bf16_out`, so this test always skips (no runner) |

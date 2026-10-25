@@ -3,20 +3,35 @@
 Inputs follow `MQA.forward` under the SM90 profile: FP8 query with per-(token, head) fp32 scales folded into the
 weights (`non_mx_index_query`), weights row-aligned (`_align_mqa_weights`), FP8 keys with one fp32 scale per token
 (`FP8_FLOAT32_SF_INDEX_KV_FORMAT` when paged). The reference uses the dequantized query and keys in fp32.
+
+Candidate and decode cases call each mapped option's engine path directly, even when the pinned profile
+selects another option. Torch and Triton cover every page/candidate case; the non-MX DeepGEMM paths use
+page64 only, with candidate gather only when candidates are present, as required by `kernels.toml`.
+The shared fixture's tolerances and their numerical justifications apply unchanged.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import importlib
 from typing import NamedTuple
 
 import pytest
 
-from ._fixture import definitions, fp8_rows, no_runner
+from ._fixture import definitions, fp8_rows, no_runner, skip
 
 pytestmark = pytest.mark.numerics
 
 HEADS, DIM, PAGE = 32, 128, 64
+
+
+def _require_triton(env, row, kernel):
+    try:
+        importlib.import_module("triton.language")
+    except ImportError as exc:
+        skip(row, kernel, f"Triton is not importable ({exc})", env.label)
+    if env.capability < (8, 9):
+        skip(row, kernel, f"Triton FP8 E4M3 inputs need SM89+; device is {env.label}", env.label)
 
 
 def index_module(env, monkeypatch):
@@ -87,10 +102,13 @@ def candidate_reference(torch, q_ref, w_ref, keys_of_row, blocks, block_size, le
     return logits(torch, q_ref, keys, w_ref), valid
 
 
-def test_candidate_index(env, monkeypatch):
-    kernel = env.kernel("candidate_index")
-    if kernel not in ("torch_candidate_mqa_logits", "triton_candidate_mqa_logits"):
-        no_runner(env, "candidate_index", kernel)
+@pytest.mark.parametrize("kernel", [
+    pytest.param(kernel, id=kernel, marks=pytest.mark.kernel_role("deepseek_v4_1", "candidate_index", kernel))
+    for kernel in ("torch_candidate_mqa_logits", "triton_candidate_mqa_logits")
+])
+def test_candidate_index(env, monkeypatch, kernel):
+    if kernel == "triton_candidate_mqa_logits":
+        _require_triton(env, "candidate_index", kernel)
     torch = env.torch
     mod = index_module(env, monkeypatch)
     queries, tokens, block = 20, 512, 16
@@ -127,16 +145,25 @@ def paged_index_cache(env, monkeypatch, blocks: int, page: int, salt: int):
 
 
 DECODE_CASES = [(PAGE, False), (PAGE, True), (32, False), (128, True)]
-DECODE_RUNNERS = ("torch_candidate_mqa_logits", "triton_paged_mqa_logits", "fp8_fp4_paged_mqa_logits",
-                  "fp8_paged_mqa_logits+candidate_gather")
 
 
-@pytest.mark.parametrize(("page", "with_candidates"), DECODE_CASES,
-                         ids=["page64", "page64-candidates", "page32", "page128-candidates"])
-def test_decode_index(env, monkeypatch, page, with_candidates):
-    kernel = env.kernel("decode_index", page_size=page, candidates=with_candidates)
-    if kernel not in DECODE_RUNNERS:
-        no_runner(env, "decode_index", kernel)
+@pytest.mark.parametrize(("kernel", "page", "with_candidates"), [
+    pytest.param(kernel, page, with_candidates,
+                 id=f"{kernel}-page{page}" + ("-candidates" if with_candidates else ""),
+                 marks=pytest.mark.kernel_role("deepseek_v4_1", "decode_index", kernel))
+    for kernel, cases in (
+        ("torch_candidate_mqa_logits", DECODE_CASES),
+        ("triton_paged_mqa_logits", DECODE_CASES),
+        ("fp8_fp4_paged_mqa_logits", [(PAGE, False)]),
+        ("fp8_paged_mqa_logits+candidate_gather", [(PAGE, True)]),
+    )
+    for page, with_candidates in cases
+])
+def test_decode_index(env, monkeypatch, kernel, page, with_candidates):
+    if kernel == "triton_paged_mqa_logits":
+        _require_triton(env, "decode_index", kernel)
+    elif kernel in ("fp8_fp4_paged_mqa_logits", "fp8_paged_mqa_logits+candidate_gather"):
+        deep_gemm = env.require_deep_gemm("decode_index", kernel)
     torch = env.torch
     mod = index_module(env, monkeypatch)
     batch, table_width, pool = 6, 5, 40
@@ -151,7 +178,6 @@ def test_decode_index(env, monkeypatch, page, with_candidates):
 
     case = f"batch={batch} page={page} lengths={lengths.tolist()}"
     if kernel == "fp8_fp4_paged_mqa_logits":
-        deep_gemm = env.require_deep_gemm("decode_index", kernel)
         schedule = deep_gemm.get_paged_mqa_logits_metadata(lengths.unsqueeze(1), page, deep_gemm.get_num_sms())
         width = table_width * page
         out = deep_gemm.fp8_fp4_paged_mqa_logits((q_in.unsqueeze(1), None), cache, w_in, lengths.unsqueeze(1), table,
@@ -166,7 +192,6 @@ def test_decode_index(env, monkeypatch, page, with_candidates):
     else:
         block, blocks = page, torch.arange(table_width, dtype=torch.int32, device=env.device)[None, :].expand(batch, -1)
     if kernel == "fp8_paged_mqa_logits+candidate_gather":
-        deep_gemm = env.require_deep_gemm("decode_index", kernel)
         schedule = deep_gemm.get_paged_mqa_logits_metadata(lengths.unsqueeze(1), page, deep_gemm.get_num_sms())
         dense = deep_gemm.fp8_fp4_paged_mqa_logits((q_in.unsqueeze(1), None), cache, w_in, lengths.unsqueeze(1), table,
                                                    schedule, table_width * page)
