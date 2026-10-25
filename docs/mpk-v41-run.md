@@ -28,13 +28,14 @@ git status --porcelain                  # must print nothing: the command refuse
 bash scripts/run-v41-mpk.sh --dry-run   # must end with STEP compare ... PASS, exit 0
 ```
 
-The dry run starts the real MPK server on the CPU fake runtime (`SUPERINFER_MPK_RUNTIME=fake`) against a
-synthetic checkpoint it generates under `lab/runs/mpk-*/checkpoint`. It then gets real tokens through
+The dry run starts the real MPK server on the CPU adapter (`SUPERINFER_MPK_RUNTIME=cpu`: the plan executed with real
+torch maths) against a tiny 4-layer synthetic checkpoint (`weights --synthetic --layers 4 --tiny`) it generates under
+`lab/runs/mpk-*/checkpoint`. It then gets real tokens through
 `/generate`, runs `scripts/blackbox.py` and the S3 load, and writes `run.jsonl`. The DeepInfer row is printed
 as commands and not run. The ref row is pending, or, with `--ref-url`, measured against that URL: any
 OpenAI-compatible server works as a CPU stand-in, e.g. `$PY -m superinfer.server --engine stub --port 30100 &`
 then `--ref-url http://127.0.0.1:30100`. The stand-in has no checkpoint, so its row borrows the mpk row's
-synthetic model facts and records `device: cpu`. Every number in the table reads `pending device`, because fake-runtime timings
+synthetic model facts and records `device: cpu`. Every number in the table reads `pending device`, because CPU-adapter timings
 are CPU wall time. The last line is `VERDICT: pending device`.
 
 On a branch without MPKWEIGHT (`superinfer/mpk/builders/weights.py`) or MPKBIND (`superinfer/mpk/builders/bind.py`),
@@ -52,8 +53,8 @@ sha256sum $M/config.json     # must equal 8be45ce0476004a3f529fd896115a4a2e800a1
 $PY -c "import superinfer.mpk.builders.bind, superinfer.mpk.builders.weights, superinfer.logs.run_log"   # no error
 ```
 
-The weights download is `docs/boot-plan.md` P3. Next, the native Mirage core: without it `device=auto` selects
-the fake runtime and the MPK row reads `pending device`.
+The weights download is `docs/boot-plan.md` P3. Next, the native Mirage core: without it `device=auto` on a CUDA
+node refuses to bind (it never falls back to the CPU adapter), and the MPK row fails.
 
 ```sh
 RUNTIME=$W/superinfer/mpk/runtime
@@ -188,7 +189,7 @@ $PY lab/compare.py --rows deepinfer,mpk,ref lab/runs/deepinfer-<stamp>-<sha7> pe
 - the first-32-token diff of every request against deepinfer (`identical` or `first diff at i: a vs b`);
 - `VERDICT:`.
 
-A cell reads `pending device` when it was not measured: a null, a fake-runtime row, a cpu row, or a missing row.
+A cell reads `pending device` when it was not measured: a null, a cpu row (the CPU adapter), or a missing row.
 Any such cell in the deepinfer or mpk row makes the verdict `VERDICT: pending device` (exit 0). Otherwise
 `KEEP` (exit 0) requires both: MPK's p95 inter-token latency ≤ 0.80 × DeepInfer's, and the first 32 token ids
 identical in every request. Anything else is `STOP` (exit 1). Exit 3 is a refusal: model revision, model config
@@ -203,7 +204,7 @@ $PY lab/optimise.py judge lab/runs/mpk-<before> lab/runs/mpk-<after>
 ```
 
 `top` ranks roles by the summed `total_us` of the run's `kernel` records. It names each role's implementations
-from the first table of `docs/kernel-matrix-v41.md`, or `no candidate`. A fake-runtime or cpu run, or any null
+from the first table of `docs/kernel-matrix-v41.md`, or `no candidate`. A cpu run (the CPU adapter), or any null
 `total_us`, prints `pending device` and ranks nothing.
 
 `judge` refuses (exit 3) runs whose model, load or tree differ. It prints the five numbers before and after, then
@@ -239,21 +240,22 @@ CUDA_VISIBLE_DEVICES=0 $PY -c "import json; from superinfer.mpk.builders.deepsee
 from superinfer.mpk.builders.bind import bind_runtime as r; p = b(json.load(open('$M/config.json')), seq_len=2048, max_new=256); \
 r(p, device='auto', max_batch_size=1, max_model_len=4096)" 2>&1 | tail -n1 | tee $OUT/bind-auto.txt
 # G2: the device run of the bind tests.
-CUDA_VISIBLE_DEVICES=0 SUPERINFER_RUN_GPU=1 $PY -m pytest -q tests/mpk/test_bind.py 2>&1 | tail -n1 | tee $OUT/bind-tests.txt
+CUDA_VISIBLE_DEVICES=0 SUPERINFER_RUN_GPU=1 $PY -m pytest -q tests/mpk/test_cpu_runtime.py 2>&1 | tail -n1 | tee $OUT/bind-tests.txt
 # G3: a reduced plan passes the memory check. Expect the refusal naming the 4 op kinds without an SM90 task
 # (attend_merge, attend_split, attn_inverse_rope, router_topk; layers 2+ add index_logits, index_topk).
 $PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn --layers 2 --experts 8 --seed 0
 CUDA_VISIBLE_DEVICES=0 SUPERINFER_MPK_RUNTIME=mirage $PY -m superinfer.server --engine mpk --model $OUT/syn \
   --max-model-len 512 --port 30002 2>&1 | tail -n1 | tee $OUT/bind-reduced.txt
-# G4: the serving path on the node with the device runtime forced off. Must reach /health 200; stop it after.
-SUPERINFER_MPK_RUNTIME=fake $PY -m superinfer.server --engine mpk --model $OUT/syn --max-model-len 512 --port 30002 &
+# G4: the serving path on the node on the CPU adapter. Must reach /health 200; stop it after.
+$PY -m superinfer.mpk.builders.weights --synthetic $OUT/tiny --layers 4 --tiny
+SUPERINFER_MPK_RUNTIME=cpu $PY -m superinfer.server --engine mpk --model $OUT/tiny --max-model-len 512 --port 30002 &
 ```
 
 | Pass | Abort |
 |---|---|
 | G1 and G3 each print one line naming the refusal and its numbers or op kinds | a Traceback, `CUDA out of memory`, or any weight read before the memory refusal |
-| G2 `3 passed` | a skip or failure |
-| G4 `/health` 200, and `/generate` returns ids | G3 falls back silently (it must never print `runtime: fake`) |
+| G2 `4 passed` | a skip or failure |
+| G4 `/health` 200, and `/generate` returns ids | G3 falls back silently (it must never print `runtime: cpu`) |
 
 ## 8. Copy off and roll back (≈ 3 min)
 
@@ -294,22 +296,26 @@ methods:
 | method | contract |
 |---|---|
 | `load_weight(name, dtype, shape, data: memoryview) -> None` | one copy to the device; a name absent from `weights` raises naming it |
-| `prefill(slot, input_ids) -> row[vocab]` | float32 logits; numpy on fake, torch on mirage |
+| `prefill(slot, input_ids) -> row[vocab]` | float32 logits (torch) |
 | `decode(slots, token_ids, positions) -> rows` | aligned with `slots` |
 | `free(slot)`, `close()` | as today |
 | `run_decode(token_ids: list[int]) -> list[int]` | greedy argmax of one `decode` over slots `0..n-1`, positions taken from the runtime's own count |
 | `metrics() -> dict` | the I-3 fields below, always all keys present |
 
-Selection is `device="auto"`. It means `MirageRuntime` only if `torch.cuda.is_available()` and
-`superinfer.mpk.runtime` imports its native core; otherwise `FakeRuntime`. Setting `SUPERINFER_MPK_RUNTIME=fake|mirage`
-forces one. A forced `mirage` that cannot start raises; it never falls back to fake.
+Selection is `device="auto"`. With `torch.cuda.is_available()` it means `MirageRuntime`, and a Mirage that cannot
+start raises naming why; it never falls back to the CPU. Without CUDA it means `CPURuntime`
+(`superinfer/mpk/adapters/cpu/`). Without torch, `bind_runtime` raises one line naming it. Setting
+`SUPERINFER_MPK_RUNTIME=cpu|mirage` forces one; a forced runtime that cannot start raises.
 
 `MirageRuntime` refuses before any weight is read when the plan's parameter bytes exceed 0.85 × the device's
 `total_memory`. The refusal is one line naming both numbers. The full V4.1 BF16 plan is 1102.93 GB against
 141 GB, so this refusal is the expected single-device outcome until an EP split exists.
 
-`FakeRuntime` is deterministic in `(seed, input ids, position)`, takes vocab and shapes from the plan, and runs
-on CPU in seconds for the synthetic checkpoint in I-2. Its timings are wall clock of CPU arithmetic. Every
+`CPURuntime` executes the same plan op by op with torch: BF16 weights fused as `wire.fuse_weights` fuses them,
+paged KV per slot, split-KV attention with an LSE merge, the config's router scoring. Its module docstring lists the
+maths per op. An op it has no maths for, or an input no plan op produces (the compressed layers' indexer today), is
+refused at bind time naming the op. The tiny synthetic checkpoint (`--tiny`: small widths, every weight seeded
+random, dense layers) gives prompt-dependent, repeatable ids. Its timings are wall clock of CPU arithmetic. Every
 consumer prints them as `pending device`.
 
 ### I-2 Checkpoint (MPKWEIGHT → MPKBIND)
@@ -354,9 +360,9 @@ object per line in the server log carries these fields, each record with its `ti
 
 | event | fields |
 |---|---|
-| `mpk_runtime_bound` | `runtime` (`mirage`/`fake`), `device`, `plan_ops`, `plan_param_bytes`, `kernels` {op name: kernel name} |
+| `mpk_runtime_bound` | `runtime` (`mirage`/`cpu`), `device`, `plan_ops`, `plan_param_bytes`, `kernels` {op name: kernel name} |
 | `mpk_weights_loaded` | `shards`, `tensors`, `bytes_read`, `seconds` (exists today) |
-| `mpk_step` | `step`, `request_ids`, `token_ids`, `positions`, `latency_us`, `peak_hbm_bytes` (null on fake) |
+| `mpk_step` | `step`, `request_ids`, `token_ids`, `positions`, `latency_us`, `peak_hbm_bytes` (null on cpu) |
 | `mpk_kernels` | `kernels`: list of {`op`, `role`, `kernel`, `launches`, `total_us` (null when not measured)}; every 64 steps and at shutdown |
 
 `metrics()` returns `runtime`, `device`, `plan_ops`, `steps`, `peak_hbm_bytes` and `kernels` with the same
@@ -372,7 +378,7 @@ next to `lab/run.py`'s `records.jsonl` and `summary.json`. `docs/log-schema.md` 
 
 | type | fields |
 |---|---|
-| `run` | `model` {path, revision, config_sha256}, `commit` {sha, dirty}, `engine` (`deepinfer`/`mpk`/`ref`), `runtime` (`deepinfer`/`mirage`/`fake`/`external`), `load` {config_sha256, batch, input_len, output_len, repetitions, seed}, `device` {name, cc, count} or `cpu`, `start` |
+| `run` | `model` {path, revision, config_sha256}, `commit` {sha, dirty}, `engine` (`deepinfer`/`mpk`/`ref`), `runtime` (`deepinfer`/`mirage`/`cpu`/`external`), `load` {config_sha256, batch, input_len, output_len, repetitions, seed}, `device` {name, cc, count} or `cpu`, `start` |
 | `step` | `request_id`, `step`, `token_id`, `latency_us`, `hbm_bytes` (null when unknown) |
 | `kernel` | `role`, `op`, `kernel`, `launches`, `total_us` (null when unknown) |
 | `summary` | `ttft_ms`, `itl_p50_ms`, `itl_p95_ms`, `tok_s`, `peak_hbm_bytes` |
@@ -393,7 +399,7 @@ lab/compare.py --rows deepinfer,mpk,ref <dir> <dir> [<dir>]
   first-32-token diff per paired request (`identical`, or `first diff at i: <a> vs <b>`).
 - **Refusals:** exit 3, naming the field, when `model.revision`, `model.config_sha256` or `load.*` differ between
   any two rows, when `commit.sha` differs between `deepinfer` and `mpk`, or when either of those two is dirty.
-- **`pending device`:** a cell reads `pending device` when its run has `runtime: fake`, `device: cpu` or a null
+- **`pending device`:** a cell reads `pending device` when its run has `device: cpu` (the CPU adapter) or a null
   value. With any pending cell the verdict line reads `VERDICT: pending device` and the exit is 0. Otherwise the
   verdict is `KEEP`/`STOP` from `lab.rules._mpk_verdict`.
 
@@ -412,8 +418,8 @@ On the node, in this order, stopping at the first failing step:
 
 The script prints `STEP <name> exit=<n> <s>s PASS|FAIL`, keeps every log, and on failure names the step.
 
-`--dry-run` needs no GPU. It generates the I-2 synthetic checkpoint into the run directory and runs step 3 for
-real on `FakeRuntime`: the server starts, tokens come out through `/generate`, and `run.jsonl` appears. Steps 2
+`--dry-run` needs no GPU. It generates the tiny I-2 synthetic checkpoint into the run directory and runs step 3 for
+real on the CPU adapter: the server starts, tokens come out through `/generate`, and `run.jsonl` appears. Steps 2
 and 4 are recorded as `pending device`, and the comparison prints its table with `pending device` cells. Exit 0.
 
 ### Merge order and test rule
@@ -421,7 +427,7 @@ and 4 are recorded as `pending device`, and the comparison prints its table with
 Merge order is MPKWEIGHT, then MPKBIND, then MPKLOGCMP. A merge must not lower the passing count of
 `.venv/bin/python -m pytest -q tests`, delete an assertion without a replacement that checks the new contract,
 or add a skip. The `unbound GraphPlan` case in `tests/mpk/test_missing_checkpoint.py` may go only together with
-the MPKBIND test that the engine starts on `FakeRuntime`.
+the MPKBIND test that the engine starts on a bound runtime (`tests/mpk/test_cpu_runtime.py` today).
 
 ### I-7 Kernel-record role names (lead decision, 2026-10-26)
 
