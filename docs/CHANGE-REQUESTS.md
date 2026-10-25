@@ -26,3 +26,17 @@
   - All three are defaulted, so every existing constructor call and pickle over the ZMQ seam is
     unchanged. DeepInfer's draft length stays process-wide (`DEEPINFER_USE_NEXTN_DECODE`); the
     adapter rejects a request-level value that differs instead of ignoring it.
+
+* **TOX (small-kernel toxicity; docs/brief-tox.md, docs/reports/toxicity.md):** no seam changes. Three of the
+  five fusion targets need one dispatch line each inside `deepinfer/` (decision D-2), so they are recorded here
+  instead of edited:
+  - CR-TOX-1, `deepinfer/model_executor/layers/attention_backend.py` `decode_mla_mqa_sparse` (SM90 branch):
+    a graph-capturable SM90 sparse decode option ahead of `torch_sparse_decode`. Captured decode keeps the
+    torch path today because `flashinfer_sparse_decode` plans on the host; that path is 62 kernels per layer.
+  - CR-TOX-2, `deepinfer/model_executor/models/v4_modules/hc.py` `_hc_fused_post_pre` / `_hc_pre`: a third
+    `mhc` role option for `hc_shifted=True` that calls a fused post+apply_mix+RMSNorm+cast kernel and a fused
+    reduce+split+sinkhorn kernel (7 launches per sub-layer to 3), selected through `PLATFORM.profile.kernels["mhc"]`.
+  - CR-TOX-3, `deepinfer/model_executor/models/v4_modules/index_attn.py` `_compute_decode_p_sum`: the SM90
+    `decode_index` torch branch builds candidate blocks over `block_tables.shape[1]`, so layer 20 (C1, index
+    page 128) scans `max_model_len` every step. The `decode_index` option that replaces it (IDXD) must bound
+    its scan by the device-side `klen`, keeping shapes static for CUDA graphs.
