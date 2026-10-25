@@ -37,7 +37,7 @@ _ENGINE_STATUS = (
     _EngineStatus("stub", "superinfer.engine.stub:StubEngine", "implemented", ""),
     _EngineStatus("deepinfer", "superinfer.engine.deepinfer_adapter:DeepInferEngine", "partial",
                   "prefix reuse (C-1), PD roles (C-2)"),
-    _EngineStatus("mpk", "superinfer.engine.mpk:MPKEngine", "no backend", "verified Mirage MPK model adapter for model family"),
+    _EngineStatus("mpk", "superinfer.engine.mpk:MPKEngine", "no backend", "no runtime executes its GraphPlan yet"),
     _EngineStatus("router", "superinfer.router.engine:RouterEngine", "implemented", ""),
 )
 
