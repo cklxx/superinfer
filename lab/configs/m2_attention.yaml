@@ -21,6 +21,7 @@ precision:
 call_facts:
   moe: {within_nvl: true}
   decode_index: {page_size: 64, candidates: false}
+  index_topk: {candidates: false}
 kernel_overrides: {}
 roles_under_test: [attention]
 sweep:

@@ -24,7 +24,7 @@ def run(tmp_path: Path, statuses: dict[str, str]) -> subprocess.CompletedProcess
 def test_all_required_rows_ok_passes(tmp_path):
     result = run(tmp_path, dict.fromkeys(REQUIRED, "ok"))
     assert result.returncode == 0, result.stdout
-    assert result.stdout.splitlines()[-1] == "PROBE-GATE: PASS — 9 pass, 0 warn, 0 fail"
+    assert result.stdout.splitlines()[-1] == "PROBE-GATE: PASS — 12 pass, 0 warn, 0 fail"
 
 
 def test_missing_fp8_moe_kernel_fails_and_paged_index_falls_back(tmp_path):
@@ -34,7 +34,7 @@ def test_missing_fp8_moe_kernel_fails_and_paged_index_falls_back(tmp_path):
     assert result.returncode == 1
     assert "FAIL moe: m_grouped_fp8_fp4_gemm_nt_contiguous is not_built and no usable fallback" in result.stdout
     assert "WARN decode_index: fp8_fp4_paged_mqa_logits is unsupported_arch; running on fallback" in result.stdout
-    assert result.stdout.splitlines()[-1] == "PROBE-GATE: FAIL — 7 pass, 1 warn, 1 fail"
+    assert result.stdout.splitlines()[-1] == "PROBE-GATE: FAIL — 10 pass, 1 warn, 1 fail"
 
 
 def test_ep_needs_deepep(tmp_path):
