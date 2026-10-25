@@ -8,10 +8,16 @@ It then prints one JSON line per (family, role, call facts): the kernel the tabl
 device's platform (every table platform without a device), and whether that is a last-resort
 `torch_*` option. `alternatives` lists the non-torch options that match; a torch kernel with
 alternatives means the table orders a fallback ahead of a real kernel.
+
+`--platform` overrides the role-resolution platform, retaining detected build capabilities when
+CUDA is available. `--json` explicitly selects the default JSON-lines format. With
+`--require-role-table`, a final text summary lists all torch fallbacks; only native DeepSeek-V4.1
+fallbacks cause a nonzero exit. Resolution does not establish that a kernel can execute.
 """
 
 from __future__ import annotations
 
+import argparse
 import enum
 import importlib
 import itertools
@@ -131,20 +137,42 @@ def probe() -> list[KernelProbe]:
     return rows
 
 
-def main() -> None:
+def _main(argv: list[str] | None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--platform", choices=("sm90", "sm100", "ascend"),
+                        help="resolve roles for this platform, regardless of the detected device")
+    parser.add_argument("--require-role-table", action="store_true",
+                        help="summarize all role fallbacks and fail on native deepseek_v4_1 torch fallbacks")
+    parser.add_argument("--json", action="store_true", help="print JSON lines (the default; the required-role summary is text)")
+    args = parser.parse_args(argv)
     rows = probe()
     for row in rows:
         print(json.dumps(asdict(row)))
     capability = rows[0].device_capability if rows else None
     if capability is None:
-        roles = probe_roles()
+        roles = probe_roles((args.platform,)) if args.platform else probe_roles()
     else:
-        platform = _platform(capability)
+        platform = args.platform or _platform(capability)
         statuses = {(row.model_family, row.kernel): row.status.value for row in rows}
         roles = probe_roles((platform,), statuses) if platform else []
     for role in roles:
         print(json.dumps(asdict(role)))
+    if args.require_role_table:
+        resolved = sum(role.kernel is not None for role in roles)
+        fallbacks = [role for role in roles if role.last_resort_torch]
+        labels = []
+        for role in fallbacks:
+            facts = ",".join(f"{key}={value!r}" for key, value in sorted(role.facts.items()))
+            labels.append(f"{role.model_family}/{role.role}[{facts}]")
+        print(f"roles: {resolved} resolved, {len(fallbacks)} torch fallbacks: {' '.join(labels) or 'none'}")
+        if any(role.model_family == "deepseek_v4_1" for role in fallbacks):
+            raise SystemExit(1)
+
+
+def main() -> None:
+    # Preserve the no-argument Python entry point without consuming its caller's CLI arguments.
+    _main([])
 
 
 if __name__ == "__main__":
-    main()
+    _main(None)
