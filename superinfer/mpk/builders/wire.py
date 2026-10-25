@@ -17,8 +17,9 @@ persistent_kernel.py unless named:
 * `argmax_partial_sm100` is the SM90 path: argmax_partial_layer:2629 registers it for target_cc 90 and 100, and
   tasks/hopper/task_header.cuh:26 includes tasks/blackwell/argmax_sm100.cuh (warp shuffles and a cutlass
   NamedBarrier, both SM90-legal). The generic `argmax_partial` is registered only below SM90.
-Whether the native task_register.cc emits these two sm100 names in an SM90 build is unverified: the native core is
-not in this tree. The first device compile settles it.
+`--compile-only` (no GPU, sm_90a, 2026-10-26) showed the native codegen emitting `argmax_partial_sm100_kernel` in an
+SM90 build (test_rank0.cu line 199). `moe_mul_sum_add_sm100` has not been through codegen: the head-only subplan
+does not contain it.
 
 Importing this module imports neither torch nor Mirage. Everything that allocates, attaches, compiles or launches
 runs inside `wire_plan` and `WiredKernel`, which are GPU-ONLY and were written without a device.
