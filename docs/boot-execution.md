@@ -12,19 +12,22 @@ step runs only if the step before it passed. Two separate rentals are involved:
 `$W` is a clean checkout of the branch the lead names, `$PY=$W/.venv/bin/python` (CUDA torch), and
 `$OUT=/data/boot/mpk-$(date -u +%Y%m%dT%H%MZ)`.
 
-## Readiness today (lead3, 2026-10-26)
+## Readiness (lead3 a51d72d + mpk-wire a02ae3e, 2026-10-26)
 
-| # | Blocker | file:line | Blocks |
+The wiring exists on branch `mpk-wire` at `a02ae3e` (MPKWIRE). It is not merged into lead3: R1 runs from that
+branch. That branch has 82 passed, 21 skipped and 0 failed. A scratch merge onto lead3 85e6041 also gives 82
+passed and 0 failed.
+
+| # | Blocker | file:line (on mpk-wire) | Blocks |
 |---|---|---|---|
-| 1 | `MirageRuntime` ends in `NotImplementedError("... PersistentKernel wiring of a fully resolved V4.1 plan needs a device session")`; worker MPKWIRE is writing `wire.py` on `mpk-wire` | `superinfer/mpk/builders/bind.py:174` | B, C, D |
-| 2 | ops with no SM90 task. The bind refuses them before the wiring point: 24 of 85 ops in the 4-layer smoke plan and 276 of 841 in the full plan, in 7 kinds (attend_split, attend_merge, attn_inverse_rope, router_topk, moe_combine, index_logits, index_topk) | `superinfer/mpk/builders/bind.py:166-171` | B, C, D |
-| 3 | the real checkpoint is FP8 (32×32 UE8M0 blocks) with FP4 experts; every plan task is BF16, so `map_parameters` raises `DtypeMismatchError` | `superinfer/mpk/builders/weights.py:269` | C, D |
+| 1 | ~~no PersistentKernel wiring~~: `wire.wire_plan` with a 12-entry `REGISTRARS` table now replaces the `NotImplementedError` (lead3 `bind.py:174`) | `superinfer/mpk/builders/wire.py:409` | resolved for 12 kernel names |
+| 2 | 6 op kinds have no SM90 task: attend_split, attend_merge, attn_inverse_rope, router_topk, index_logits, index_topk. That is 20 of 85 ops in the 4-layer plan and 236 of 841 in the full plan (`wire --coverage`: 605/841 wired) | `superinfer/mpk/builders/bind.py:175-177` | the full plan of any size, so C and D |
+| 3 | the real checkpoint is FP8 (32×32 UE8M0 blocks) with FP4 experts, while every plan task is BF16, so `map_parameters` refuses: one line, exit 1 on `mpk-bind-2` | `superinfer/mpk/builders/weights.py:269` | C, D |
 | 4 | `--engine mpk` drives one device; any `--ep`/`--dp` other than 1 is refused | `superinfer/server/launch.py:161` | C, D |
-| 5 | the BF16 plan is 1102.93 GB against a refusal threshold of 0.85 × 141 = 119.85 GB; an 8-way split would still be 137.87 GB per card | `superinfer/mpk/builders/bind.py:162-165` | C, D |
+| 5 | the BF16 plan is 1102.93 GB against a refusal threshold of 0.85 × 141 = 119.85 GB; an 8-way split would still be 137.87 GB per card | `superinfer/mpk/builders/bind.py:168` | C, D |
 
-A, B and C below are written for the state after blockers 1–2 are gone (B) and after 3–5 are gone (C, D). They
-must not be run before that: each blocked step would only print its refusal line, and that line is already known
-from the CPU.
+B is runnable now: it needs only blocker 1 gone, and proves the wiring on the head-only subplan. C and D need
+blockers 2–5 gone. Before that they would only print a refusal line that is already known from the CPU.
 
 ## A — node preflight (cap 20 min wall; GPU idle except the last 10 s)
 
@@ -45,38 +48,37 @@ git status --porcelain | tee $OUT/dirty.txt          # must be empty
   the node, because without the native core `device=auto` falls back to the fake runtime and nothing measured is MPK.
 - Proof: `cat $OUT/gpus.csv $OUT/mirage.txt; wc -l < $OUT/dirty.txt`.
 
-## B — smoke on ONE H200, 4-layer synthetic checkpoint, 8 tokens (cap 2 min GPU, R1)
+## B — smoke on ONE H200, 4-layer synthetic checkpoint, 8 tokens (cap 2 min GPU, R1, branch mpk-wire@a02ae3e)
 
-Purpose: prove that the wiring compiles and launches on SM90 before anyone downloads 510.29 GB. The weights are
-synthetic, so the ids prove launch and determinism, not quality.
+Purpose: prove that the wiring compiles and launches on SM90 before anyone downloads 510.29 GB. The full 4-layer
+plan (85 ops) can only show its refusal (blocker 2). The wiring is proven on the head-only subplan of the same
+checkpoint: embedding → final_norm → lm_head → argmax_partial → argmax_reduce. That is 5 ops, using 5 of the 12
+registered kernel names, launched through `bind_runtime(device="mirage")`, the serving streamer, `fuse_weights`,
+`wire_plan` and `PersistentKernel.compile`. The ids are compared against an fp32 torch reference of the same graph.
 
 ```bash
-$PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn --layers 4 --experts 8 --seed 0     # ≈ 2 s, 4 MB on disk
-CUDA_VISIBLE_DEVICES=0 SUPERINFER_MPK_RUNTIME=mirage timeout 2m $PY -m superinfer.server --engine mpk --model $OUT/syn \
-  --max-model-len 512 --port 30001 --log-format json > $OUT/smoke-server.log 2>&1 &
-timeout 100 sh -c 'until curl -sf --noproxy "*" localhost:30001/health; do sleep 2; done'
-for i in 1 2; do curl -s --noproxy '*' localhost:30001/generate -H 'Content-Type: application/json' \
-  -d '{"input_ids":[0,100,200,300],"sampling":{"max_new_tokens":8,"temperature":0}}' > $OUT/smoke-$i.json; done
-pkill -f 'superinfer.server --engine mpk'
-$PY -c "import json,sys; a,b=(json.load(open(f'$OUT/smoke-{i}.json'))['output_ids'] for i in (1,2)); print('SMOKE', 'PASS' if len(a)==8 and a==b else 'FAIL', a)"
-grep -c '"event":"mpk_step"' $OUT/smoke-server.log; grep '"mpk_runtime_bound"' $OUT/smoke-server.log
+$PY -m superinfer.mpk.builders.weights --synthetic $OUT/syn4 --layers 4 --experts 8 --seed 0     # ≈ 2 s, 6.21 GB plan, 4 MB on disk
+CUDA_VISIBLE_DEVICES=0 timeout 2m $PY -m superinfer.mpk.builders.wire --smoke $OUT/syn4 --tokens 8 2>&1 | tee $OUT/smoke.txt
+grep -E '^SMOKE' $OUT/smoke.txt
 ```
 
 - Pass rule (all must hold):
-  - `/health` 200 within 100 s;
-  - `mpk_runtime_bound` reads `"runtime":"mirage"`, `"plan_ops":85`, with no `null` kernel;
-  - both requests return 8 `output_ids` and the two lists are identical;
-  - `mpk_step` count ≥ 16 (8 per request), every `latency_us` > 0, `peak_hbm_bytes` ≤ 119.85e9;
-  - the line `SMOKE PASS`.
-- Abort rule:
-  - any line `superinfer: MPK V4.1: ...` (a refusal);
-  - `"runtime":"fake"` anywhere, meaning a silent fallback;
-  - a `Traceback` or `CUDA error` in `smoke-server.log`;
-  - no `/health` in 100 s;
-  - fewer than 8 ids, or the two lists differing.
+  - one line `SMOKE full plan refused: Mirage runtime: 6 plan op kinds have no SM90 task (...)`;
+  - `SMOKE PASS`, meaning the device ids equal the fp32 reference ids for both prompts `[0]` and `[1]`, 8 ids each;
+  - `SMOKE launches 2`;
+  - exit 0 within 120 s.
   
-  Release the node. Do not start R2.
-- Proof: `SMOKE PASS [<8 ids>]` plus the `mpk_runtime_bound` line.
+  An id difference counts as a pass only where the printed top-2 margin is below 1e-2 of the logit scale (a bf16
+  near-tie), and it is recorded.
+- Abort rule, then release the node and do not start R2:
+  - an id difference with a larger margin: a registrar's grid, partition or weight layout is wrong;
+  - a compile error naming `argmax_partial_sm100` or a task type: the native task_register does not emit it for SM90;
+  - the second prompt hangs or differs: the relaunch (`WiredKernel._reinit`) is wrong. The first prompt alone still
+    proves the wiring;
+  - `timeout` fires, a `Traceback`, or a `CUDA error`.
+- Proof: `grep -E '^SMOKE' $OUT/smoke.txt` shows the three lines above.
+- What a pass does not prove: the other 7 registered kernel names (linear-with-residual, silu_mul, the 3 MoE tasks,
+  moe_mul_sum_add, paged attention). They run only inside a full plan, and a full plan needs blocker 2 gone.
 
 ## C — only if B passed: download, then MPK on 8 cards (R2)
 
@@ -133,9 +135,13 @@ lab/compare.py --rows deepinfer,mpk,ref lab/runs/deepinfer-<tag> lab/runs/mpk-<t
 
 ## Verdict
 
-- R1 cannot prove the wiring today: B would print the refusal at `bind.py:166-171` (24 of 85 ops without an SM90
-  task), and the wiring at `bind.py:174` does not exist yet.
-- R2 has three more blockers that wiring does not touch: `weights.py:269`, `launch.py:161` and `bind.py:162-165`.
-- Neither rental is approved.
+- R1, the 1×H200 smoke, is approved:
+  - it runs from `mpk-wire@a02ae3e`;
+  - it costs ≈ 2 GPU-min for B plus 15–20 min of one-card setup;
+  - it is the only device step that can move anything forward today: native core build, nvcc of the megakernel, and
+    5 kernel names launched against a reference.
+- R2, the 8×H200 full run, is not approved. Five blockers stand between B and any MPK serving number: 236 of 841 ops
+  have no SM90 task (`bind.py:175-177`), plus `weights.py:269`, `launch.py:161` and `bind.py:168`. With them in
+  place, R2 would buy refusal lines, not numbers.
 
-RENTAL: NO-GO — superinfer/mpk/builders/bind.py:174 has no PersistentKernel wiring, and bind.py:166-171 refuses 24 of 85 smoke-plan ops (276 of 841 full) that have no SM90 task
+RENTAL: GO for the smoke — R1 1xH200, ≈2 GPU-min, branch mpk-wire@a02ae3e; R2 8xH200 NO-GO — 236 of 841 plan ops (6 kinds) have no SM90 task, bind.py:175-177
