@@ -1,13 +1,12 @@
-# MORNING — 2026-10-26, main 5cd0008 (lead3 merged inside the 05:00-06:30 window)
-
-G1 coverage: 901 ops, `plan_gaps 0`, `UNWIRED_GLUE {}`, `resolve` returns 901 steps — `PYTHONPATH=. .venv/bin/python -m pytest -q tests/mpk/test_wire.py -k "full_plan_resolves or left_unwireable"`
-G2 launch path: `0` NotImplementedError in bind.py — `grep -c NotImplementedError superinfer/mpk/builders/bind.py`
-G3 wall: `0` mirage hits outside adapters/mirage/, `84` inside — `grep -rn mirage superinfer/ --include=*.py | grep -vc adapters/mirage`
-G4 two adapters: `fake 0`, portable `36 passed, 146 deselected` in 17.3 s — `grep -rni fake superinfer/ --include=*.py | wc -l` then `.venv/bin/python -m pytest -q -m portable`
-G5 build env: `exit 1`, 3 REFUSED lines (CUDA 13.4 dim3, gcc 16.2.1 target_compile_features, ENV REFUSED summary) — `bash scripts/build-mirage-vendor.sh --check-env`
-G6 CPU path: `2 passed` serve path, ids equal `Greedy` and differ by prompt; `--dry-run` exit 0, `run.jsonl` 2895 lines — `.venv/bin/python -m pytest -q tests/mpk/test_serve_path.py` then `bash scripts/run-v41-mpk.sh --dry-run`
-G7 device smoke: not measured, BLOCKED needs device — `bash scripts/run-v41-mpk.sh --smoke` on 1xH200
-G8 measured run: not measured, BLOCKED needs device — `bash scripts/run-v41-mpk.sh` on 8xH200
-Suite: `bash scripts/gate.sh` exit 0 three times at 5cd0008, `109 passed, 73 skipped, 6 smoke PASS`.
-Pushed: `da75d15..5cd0008` to origin (cklxx) and amd (metalopscloud). No branch is ahead of main.
-Next: T6 needs one card. Rent 1xH200, run the smoke, then decide 8 cards on the numbers.
+# MORNING — MPK V4.1, 2026-10-27 06:30 CST
+Shipped `1787dce`: main's one-`dry_run` bench architecture plus lead3's `release_cut`, and the eight-card bench automation.
+G1 — 901 ops, 901 wired, 0 unwired, Engram named refusal: `python -m superinfer.mpk.adapters.mirage.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json`
+G2 — 0: `grep -c NotImplementedError superinfer/mpk/builders/bind.py`
+G3 — 0 hits outside adapters/mirage: `git grep -n mirage -- "superinfer/**/*.py" ":!superinfer/mpk/adapters/mirage/**" | wc -l`
+G4 — `fake` 0; 479 passed, 103 skipped, 0 failed; portable 150 passed: `bash scripts/gate.sh`
+G5 — exit 1 with 4 REFUSED (CUDA 13.4 dim3, gcc 16, no python 3.12 at /workspace/v312, no libz3): `bash scripts/build-mirage-vendor.sh --check-env`
+G6 — serve path 2 passed, prompt-dependent ids: `pytest -q tests/mpk/test_serve_path.py`
+G7 — plan half 4 passed only after `scripts/build-mirage-native.sh` installs the core; device half needs the card: `pytest -q tests/mpk/test_tma_native_plan.py`
+G8 — the eight-card script landed, the four metrics need the cards: `bash scripts/bench-eight-w4a8.sh --dry-run`
+Red on arrival, not from the merge: `scripts/build-mirage-native.sh` line 254 reads `$ROOT` and `$Z3LIB`, exits 1 before installing, so a fresh node cannot build the plan half.
+Not ready: G7 device half and G8 wait on a rented 8xH200. Nothing rented, no checkpoint downloaded.
