@@ -334,7 +334,7 @@ tokens. No GPU smoke pass is claimed here.
 
 ## CPU proof and reproduction
 
-`scripts/kv_reuse.py` implements only the arithmetic oracle.
+`superinfer/mpk/builders/kv_reuse.py` implements only the arithmetic oracle.
 `tests/mpk/test_kv_reuse.py` runs its CLI as a black box on both config scopes,
 loads every layer/step from JSON, and independently checks the counts against
 actual sparse plan shapes. It also tests disjoint gathers, ring overwrite,

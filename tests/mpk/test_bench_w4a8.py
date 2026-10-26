@@ -53,7 +53,9 @@ def test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha(tmp_
         assert "Engram refused" in r["target_device_refusal"]
     (artifact,) = (tmp_path / "runs").glob("bench-w4a8-*/report.jsonl")
     assert [json.loads(line) for line in artifact.read_text().splitlines()] == reports
-    assert done.stdout.strip().splitlines()[-1] == "BENCH-W4A8: DRY-RUN PASS layouts (1, 1, 1), (8, 8, 8)"
+    last = done.stdout.strip().splitlines()[-1]
+    assert last.startswith("BENCH-W4A8: DRY-RUN PASS mpk/cpu bf16 activations, w4a8 weights, in "), last
+    assert last.endswith((", layouts (1, 1, 1), (8, 8, 8)")), last
 
 
 @pytest.mark.parametrize(
