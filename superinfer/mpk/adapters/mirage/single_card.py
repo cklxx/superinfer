@@ -66,6 +66,8 @@ LAYOUTS = {1: None, 8: "(8, 8, 8)"}  # world -> the tensor- and expert-parallel 
 # runtime (`measured_on` says which)
 DEVICE_FIELDS = ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "decode_tok_s", "e2e_tok_s", "peak_hbm_bytes",
                  "torch_peak_bytes", "collective_share_of_itl")
+# The Engram-free subset is an explicit, recorded omission; the wrapper script turns it on.
+DROP_ENGRAM = os.environ.get("W4A8_DROP_ENGRAM", "") == "1"
 FIXTURE_DIR = Path.home() / ".cache" / "superinfer" / "w4a8-fixture"
 
 
@@ -177,6 +179,7 @@ def report_metrics(reps: Sequence[dict[str, Any]], protocol: Protocol, *, mode: 
     e2e = [protocol.out / r["end_s"] for r in reps if r["complete"] and r["end_s"]]
     return {
         "mode": mode, "verification_steps": len(steps),
+        "spec_method": None if mode == "base" else "dspark", "draft_tokens": 0 if mode == "base" else None,
         "accepted_tokens_per_step": (verified - rejected) / len(steps) if steps else (0.0 if mode == "base" else None),
         "acceptance_rate_by_confidence_bucket": buckets, "verified_tokens": verified, "rejected_tokens": rejected,
         "ttft_ms": _ms(statistics.median(ttfts)) if ttfts and len(ttfts) == len(reps) else None,
@@ -224,7 +227,8 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     cfg = index.config
     text = cfg.get("text_config", cfg)
     argmax_tasks = _argmax_tasks(text["vocab_size"], runtime_name, world)
-    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, argmax_tasks=argmax_tasks)
+    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, argmax_tasks=argmax_tasks,
+                           drop_engram_layers=DROP_ENGRAM)
     log(f"plan: {len(plan.ops)} ops, activations {plan.dtype}, weights {plan.weights}, "
         f"{plan.param_bytes / 2**30:.2f} GiB")
     t = time.perf_counter()
@@ -234,6 +238,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     collectives = sum(op.name in ("allreduce", "argmax_allreduce") for op in runtime.plan.ops)
     if world > 1 and rank is None:
         collectives = len(runtime.shards[0].allreduces)
+    log(f"layout: {world} rank{'s' if world > 1 else ''}, {collectives} collectives per token")
     report = load_checkpoint(model, take)
     load_s = time.perf_counter() - t
     log(f"loaded {report.tensors} tensors in {load_s:.1f}s on {runtime.metrics()['runtime']}")
@@ -388,7 +393,7 @@ def release_cut(world: int = 8, protocol: Protocol | None = None) -> dict[str, A
 
     protocol = protocol or PROTOCOL
     index = weights.release_index()
-    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out)
+    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
     pmap = weights.map_parameters(index, plan)
     shards = tp_shards(plan, world, config=index.config)
     held = [device_weight_bytes(s.plan, rank_parameters(pmap, plan, s)) for s in shards]
@@ -413,7 +418,7 @@ def fixture_device_bytes() -> int:
     from superinfer.mpk.builders.weights import map_parameters
 
     index = fixture.fixture_index()
-    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out)
+    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out, drop_engram_layers=DROP_ENGRAM)
     return device_weight_bytes(plan, map_parameters(index, plan))
 
 
@@ -568,7 +573,8 @@ def target_plan(world: int, *, fixture_root: Path | None = None, log: Any = prin
         index = fixture.fixture_index(cfg)
     else:
         index = weights.release_index()
-    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out)
+    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out,
+                           drop_engram_layers=DROP_ENGRAM)
     log(f"DRY {name}: {len(index.tensors)} tensors, {index.total_bytes / 2**30:.2f} GiB; plan {len(plan.ops)} ops, "
         f"{plan.dtype} activations, {plan.weights} weights")
     pmap = weights.map_parameters(index, plan)
@@ -623,7 +629,7 @@ def dry_run(protocol: Protocol, *, world: int = 1, fixture_root: Path | None = N
     refused = None
     if target["target_device_refusal"]:
         log(f"DRY engram: {target['target_device_refusal']}")
-        if fixture_root is not None and world == 1:
+        if world == 1:
             text = cfg.get("text_config", cfg)
             release = cfg["fixture"]["release_layers"]
             layers = [release[i] for i in text.get("engram_layer_ids", [])]
@@ -675,6 +681,7 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     base = DRY_PROTOCOL if a.dry_run else PROTOCOL
     print(f"{tag}: protocol {json.dumps(asdict(base))}{' (dry run: no device)' if a.dry_run else ''}", flush=True)
+    refused = None
     try:
         if a.dry_run:
             _, report, reason, refused = dry_run(base, fixture_root=a.fixture)
@@ -717,20 +724,16 @@ def rank_loader(runtime: Any, plan: Any, rank: int, world: int) -> Any:
     """Stream only a rank's stored slices into its fused buffers, including packed code/scale bytes."""
     import torch
 
-    from superinfer.mpk.builders.tp_shard import rank_slice
+    from superinfer.mpk.builders.tp_shard import rank_tensor
 
-    dtypes = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32,
-              "F8_E4M3": torch.uint8, "F8_E8M0": torch.uint8, "I8": torch.uint8, "U8": torch.uint8}
     experts = plan.derived["n_routed_experts"][0]
 
     def take(name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
         if name not in runtime.weights.entries and name not in runtime.weights.scale_of:
             return
-        cut = rank_slice(name, tuple(shape), rank, world, experts)
-        if cut is None:
+        part = rank_tensor(name, dtype, shape, data, rank, world, experts)
+        if part is None:
             raise Refused(f"rank {rank}: mapped tensor {name} has no slice")
-        whole = torch.frombuffer(bytearray(data), dtype=dtypes[dtype]).reshape(shape)
-        part = whole[cut].contiguous()
         runtime.load_weight(name, dtype, tuple(part.shape), memoryview(part.view(torch.uint8).numpy()))
 
     return take
@@ -744,9 +747,14 @@ def bench_eight(model: Path, protocol: Protocol, *, alpha: float = ALPHA_US) -> 
     from superinfer.mpk.builders.tp_shard import tp_shards
 
     index = weights.open_checkpoint(model)
-    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out)
-    shards = tp_shards(plan, 8, config=index.config)
-    if any(len(shard.allreduces) != 81 for shard in shards) or plan.weights != "w4a8":
+    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
+    shards = tp_shards(plan, 8, config=index.config)  # check_tp_shards fixes every rank's allreduce count
+    layers = [c.get("text_config", c)["num_hidden_layers"]
+              for c in (index.config, json.loads(weights.FIXTURE_CONFIG.read_text()))]
+    if layers[0] != layers[1] or plan.weights != "w4a8":
+        raise Refused(f"eight-card model must be the {layers[1]}-layer W4A8 release; it has {layers[0]} layers and "
+                      f"{plan.weights} weights")
+    if any(len(shard.allreduces) != 81 for shard in shards):
         raise Refused("eight-card model must be the 40-layer W4A8 release, with 81 collectives per rank/token")
     wire.require_engram_support(shards[0].plan)  # before an MPI launch or any weight upload
     wire.resolve(shards[0].plan)

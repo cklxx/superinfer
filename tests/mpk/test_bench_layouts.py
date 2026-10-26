@@ -81,6 +81,23 @@ def test_on_main_each_layout_ends_refused_on_engram_after_its_report(tmp_path, c
                    for line in lines)
 
 
+@pytest.mark.parametrize("world, dropped", [(1, (1,)), (8, (1, 14))])
+def test_explicit_drop_engram_switch_reaches_the_shared_target_plan(monkeypatch, world, dropped) -> None:
+    seen = []
+    require_support = wire.require_engram_support
+
+    def checked_support(plan):
+        require_support(plan)
+        seen.append(plan.dropped_engram_layers)
+
+    monkeypatch.setattr(sc, "DROP_ENGRAM", True)
+    monkeypatch.setattr(wire, "require_engram_support", checked_support)
+    target, _ = sc.target_plan(world)
+    assert seen == [dropped]
+    assert target["target_device_refusal"] is None
+    assert target["collective_count"] == (0 if world == 1 else 81)
+
+
 def test_the_verdict_refuses_a_collective_count_that_is_not_the_layouts() -> None:
     report = {"runtime": "cpu", "collectives_per_token": 7}
     assert sc.judge(report, sc.DRY_PROTOCOL, runtime="cpu", collectives=81) == (
@@ -104,3 +121,45 @@ def test_the_script_ends_the_8_card_dry_run_in_a_verdict(tmp_path) -> None:
     assert any(line.startswith("REPORT {") for line in lines)
     assert lines[-1].startswith("BENCH-W4A8: "), lines[-1]
     assert (done.returncode == 0) == lines[-1].startswith(("BENCH-W4A8: DRY-RUN PASS", "BENCH-W4A8: REFUSED "))
+
+
+@pytest.mark.parametrize("layout, collectives", [(1, 0), (8, 81)])
+def test_named_layout_dry_run_passes_with_the_collective_fields(tmp_path, capsys, monkeypatch, layout,
+                                                               collectives) -> None:
+    monkeypatch.setattr(wire, "require_engram_support", lambda plan: None)  # every other check is real
+    out = tmp_path / "r.jsonl"
+    name = "single" if layout == 1 else "eight"
+    assert sc.main(["bench", "--dry-run", "--layout", name, "--report", str(out)]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert lines[-1].startswith("BENCH-W4A8: DRY-RUN PASS mpk/cpu "), lines[-1]
+    report = json.loads(out.read_text())
+    assert (report["world"], report["collectives_per_token"], report["alpha_us"]) == (layout, collectives, 34.68)
+    assert report["collective_ms_per_token"] == round(collectives * 34.68 / 1e3, 4)
+    assert report["cut"] == (None if layout == 1 else "(8, 8, 8)")
+    for field in ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "decode_tok_s", "e2e_tok_s"):
+        assert report[field] is not None, field  # CPU host timings in a dry run
+    assert report["measured_on"] == "cpu" and report["peak_hbm_bytes"] is None
+    assert report["collective_share_of_itl"] is None  # a device field
+    assert set(report["device_fields"]) >= {"peak_hbm_bytes", "ttft_ms", "itl_p50_ms", "collective_share_of_itl"}
+    assert report["collective_count"] == collectives
+    assert report["collective_ms"] == pytest.approx(collectives * 34.68 / 1000)
+    assert f"[layout {(layout, layout, layout)}]" in lines[-1]
+
+
+
+@pytest.mark.parametrize("layout, layers", [(1, "layer 1"), (8, "layers 1,14")])
+def test_dspark_base_rehearsals_retain_the_engram_refusal(capsys, layout, layers) -> None:
+    if layout == 1:
+        _, report, reason, refused = sc.dry_run(sc.DRY_PROTOCOL, world=layout)
+    else:
+        report, reason, refused = sc.dry_run_cut(sc.DRY_PROTOCOL, layout)
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert reason is None and report is not None
+    assert report["runtime"] == "cpu" and report["itl_p50_ms"] > 0
+    assert any(line.startswith("DRY engram: MPK wiring: Engram refused") for line in lines)
+    assert refused == f"Engram: {layers} lookups not measured"
+    assert not any(": FAIL " in line for line in lines)
+    if layout == 8:  # Engram is a code gap, not a memory gap: the tables fit beside each rank's weights
+        assert any(line.startswith("DRY engram tables: 384006168 + 384016682 rows x 256 x 2 B = 366.22 GiB, "
+                                   "45.78 GiB per rank over 8") and "headroom 29.52 GiB per rank" in line
+                   for line in lines)

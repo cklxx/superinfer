@@ -18,6 +18,9 @@ collected `summary.json` and `comparison.txt` each name `ENGRAM-FREE SUBSET: lay
 Other plan gaps and device checks still apply. The CPU `--dry-run` audits and prints the default device refusal,
 then continues its four-layer synthetic rehearsal. The synthetic config retains the release's Engram IDs `[1,14]`;
 with the subset flag, both omissions remain named in the rehearsal's plan and run record.
+CPU rehearsals copy each lab config into the session and set its wall-clock cap to `LAB_TIMEOUT_S` (720 seconds
+by default). The copied config records that cap and preserves the five-request load; production configs keep
+their original caps.
 
 ## 1. Before renting (any machine, no GPU, ≈ 1 min)
 
