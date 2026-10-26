@@ -299,3 +299,18 @@ def test_the_h200_router_is_the_op_that_faulted_and_now_tiles_aligned(monkeypatc
         (t, imap), = [p for p in tb.inputs if p[0] is out]
         assert out.dims == (1, 64) and imap[0] == 1
         assert out.dims[1] // tb.grid[0] * out.itemsize % TMA_ALIGN == 0
+
+
+@pytest.mark.parametrize("method", ["linear_layer", "linear_with_residual_layer"])
+def test_the_sm90_linear_layers_refuse_a_misaligned_tiling_at_registration(monkeypatch: pytest.MonkeyPatch,
+                                                                            method: str) -> None:
+    """The H200 tiling (64 tasks over 64 columns) is refused on the CPU, before any descriptor is built."""
+    pk = _kernel(_load_persistent_kernel(monkeypatch))
+    x, weight, out = _dense((1, 2048), 2), _dense((64, 2048), 2), _dense((1, 64), 2)
+    extra = {"residual": _dense((1, 64), 2)} if method == "linear_with_residual_layer" else {}
+    with pytest.raises(AssertionError, match="multiple of 8"):
+        getattr(pk, method)(input=x, weight=weight, output=out, grid_dim=(64, 1, 1), block_dim=wire.BLOCK, **extra)
+    assert not pk.kn_graph.tasks
+    getattr(pk, method)(input=x, weight=weight, output=out, grid_dim=(wire._linear_tasks(64), 1, 1),
+                        block_dim=wire.BLOCK, **extra)
+    assert [name for name, _ in pk.kn_graph.tasks] == [SM90_TASKS[method].register_name]
