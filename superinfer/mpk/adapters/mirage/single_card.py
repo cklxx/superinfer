@@ -750,7 +750,10 @@ def bench(argv: list[str]) -> int:
                     f.write(line + "\n")
         if failures:
             raise Refused("; ".join(failures))
-        print(f"BENCH-W4A8: {'DRY-RUN ' if a.dry_run else ''}PASS {summary(report)}; layouts " + ", ".join(str((w, w, w)) for w in worlds),
+        # summary() describes one layout only, so name that layout or the line over-claims
+        last = worlds[-1]
+        print(f"BENCH-W4A8: {'DRY-RUN ' if a.dry_run else ''}PASS {summary(report)} "
+              f"[layout {(last, last, last)}]; layouts " + ", ".join(str((w, w, w)) for w in worlds),
               flush=True)
         return 0
     except Exception as exc:
