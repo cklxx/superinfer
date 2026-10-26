@@ -207,6 +207,7 @@ class GraphPlan:
     unmodeled: dict[str, str]  # config key -> what the plan leaves out
     kv_cache_bytes: int
     weights: str = "bf16"  # the weight format (WEIGHT_FORMATS); `dtype` is the activations'
+    engram_layer_ids: tuple[int, ...] = ()  # explicitly wired module layers, independent of omission descriptions
 
     @property
     def kernels(self) -> list[str]:

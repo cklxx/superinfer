@@ -13,6 +13,75 @@ from typing import Any
 
 import numpy as np
 
+ENGRAM_OPS = ("engram_hash", "engram_gather", "engram_projection", "engram_gate")
+
+
+def has_engram(plan: Any) -> bool:
+    return ("engram_layer_ids" in plan.unmodeled or bool(getattr(plan, "engram_layer_ids", ()))
+            or any(op.name in ENGRAM_OPS for op in plan.ops))
+
+
+def engram_plan_gaps(plan: Any) -> list[str]:
+    """Missing pieces in the module's actual op/dataflow contract, without loading an adapter.
+
+    Merely deleting unmodeled metadata cannot authorize a half-wired module: the
+    requested layers are also declared on the plan, and each must have a complete chain.
+    """
+    if not has_engram(plan):
+        return []
+    layers = tuple(dict.fromkeys((*getattr(plan, "engram_layer_ids", ()),
+                                 *(op.layer for op in plan.ops if op.name in ENGRAM_OPS))))
+    if not layers:
+        return ["no wired n-gram hash producer or row gather", "no wired engram_projection or engram_gate consumer"]
+    gaps = []
+    for layer in layers:
+        if layer is None:
+            gaps.append("Engram ops have no configured layer")
+            continue
+        ops = [op for op in plan.ops if op.layer == layer and op.name in ENGRAM_OPS]
+        by_name = {op.name: op for op in ops}
+        for name in ENGRAM_OPS:
+            if sum(op.name == name for op in ops) != 1:
+                gaps.append(f"layer {layer}: needs exactly one wired {name}")
+        if any(name not in by_name for name in ENGRAM_OPS):
+            continue
+        produced = {}
+        contracts = {
+            "engram_hash": ({"ngram_token_ids"}, {"engram_hash_ids"}, set()),
+            "engram_gather": ({"engram_hash_ids"}, {"engram_rows"}, {"engram.embed.weight"}),
+            "engram_projection": ({"engram_rows"}, {"engram_kv"}, {"engram.wkv"}),
+            "engram_gate": ({"engram_hidden", "engram_kv"}, {"engram_output"}, {"engram.q_weight", "engram.k_weight"}),
+        }
+        for op in ops:
+            inputs, outputs, weights = contracts[op.name]
+            if op.kernel is not None or set(op.inputs) != inputs or set(op.outputs) != outputs or set(op.weights) != weights:
+                gaps.append(f"layer {layer}: {op.name} has no matching CPU glue operand contract")
+            for key, shape in op.inputs.items():
+                if key not in ("ngram_token_ids", "engram_hidden") and produced.get(key) != shape:
+                    gaps.append(f"layer {layer}: {op.name} input {key} has no matching earlier producer")
+            produced.update(op.outputs)
+        try:
+            hashed, gather, project, gate = (by_name[name] for name in ENGRAM_OPS)
+            batch, heads = hashed.outputs["engram_hash_ids"]
+            tokens, hc, hidden = gate.outputs["engram_output"]
+            rows = gather.weights["engram.embed.weight"]
+            windows = hashed.inputs["ngram_token_ids"]
+            if (batch != plan.batch or tokens != batch or min(batch, heads, hc, hidden, *rows) < 1
+                    or len(windows) != 2 or windows[0] != batch or windows[1] < 2 or heads % (windows[1] - 1)
+                    or gate.inputs["engram_hidden"] != (batch, hc, hidden)
+                    or gate.inputs["engram_kv"] != (batch, hc + 1, hidden)
+                    or project.weights["engram.wkv"] != ((hc + 1) * hidden, heads * rows[1])
+                    or gather.outputs["engram_rows"] != (batch, heads, rows[1])
+                    or gate.weights["engram.q_weight"] != (hc, hidden)
+                    or gate.weights["engram.k_weight"] != (hc, hidden)
+                    or gather.attrs["row_start"] < 0
+                    or gather.attrs["row_end"] - gather.attrs["row_start"] != rows[0]
+                    or gate.attrs["eps"] <= 0 or gate.attrs["clamp_value"] <= 0):
+                gaps.append(f"layer {layer}: engram_gather/projection/gate shapes or scalars do not match")
+        except (KeyError, TypeError, ValueError):
+            gaps.append(f"layer {layer}: incomplete engram_gather/projection/gate addressing metadata")
+    return gaps
+
 
 def _next_prime(start: int) -> int:
     candidate = max(2, start + 1)
@@ -40,7 +109,7 @@ class NgramHashMapping:
         order, heads = int(cfg["engram_max_ngram_size"]), int(cfg["engram_n_heads"])
         vocab = int(cfg.get("engram_compressed_vocab_size") or cfg["vocab_size"])
         table_vocab = int(cfg["engram_vocab_size"])
-        if order < 2 or heads < 1 or vocab < 1 or table_vocab < 2 or len(set(layers)) != len(layers):
+        if not layers or order < 2 or heads < 1 or vocab < 1 or table_vocab < 2 or len(set(layers)) != len(layers):
             raise ValueError("Engram hash needs distinct layers, order >= 2 and positive head/vocabulary sizes")
         seen, sizes, multipliers = set(), [], []
         bound = max(1, (np.iinfo(np.int64).max // vocab) // 2)
@@ -131,11 +200,10 @@ def build_engram_gather_plan(config: Mapping[str, Any], *, layer: int, batch: in
         op.index = index
         _op_bytes(op, 2)
     derived = derive_dims(cfg)
-    derived["engram_layer_ids"] = ((layer,), "Engram module layers")
     return GraphPlan(model_type="engram", batch=batch, seq_len=1, max_new=1, dtype="bf16", device="cpu",
                      target_cc=90, attention_impl="engram module", include_mtp=False, ops=ops, derived=derived,
                      unmodeled={"engram_layer_ids": "Engram rows have no wired projection or engram_gate consumer"},
-                     kv_cache_bytes=0)
+                     kv_cache_bytes=0, engram_layer_ids=(layer,))
 
 
 def build_engram_plan(config: Mapping[str, Any], *, layer: int, batch: int = 1,

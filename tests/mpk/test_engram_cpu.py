@@ -67,6 +67,8 @@ def test_engram_row_block_subtracts_its_origin_and_refuses_remote_ids(tmp_path):
     for row in (19, 24, -2):
         with pytest.raises(UnsupportedOpError, match=rf"row {row} is outside local block.*engram_nvshmem_get"):
             runtime.execute({"engram_hash_ids": torch.full((1, 6), row)})
+    with pytest.raises(UnsupportedOpError, match="integer row IDs"):
+        runtime.execute({"engram_hash_ids": ids.float()})
     runtime.close()
 
 
@@ -125,3 +127,12 @@ def test_engram_signed_sqrt_gate_handles_zero_negative_and_clamped_dots():
     assert dot[0, 0] == 0 and dot[0, 1] < 0 and dot[0, 2] > 0 and 0 < dot[0, 3] < 1e-6
     assert torch.equal(actual, expected)
     assert torch.equal(actual[0, 0], torch.tensor([1., -1.]).bfloat16())  # sigmoid(0)=1/2
+
+
+@pytest.mark.parametrize("piece", ["engram_hash", "engram_gather", "engram_projection", "engram_gate"])
+def test_cpu_binder_refuses_incomplete_engram_module_before_loading_weights(piece):
+    cfg = module_config()
+    plan = build_engram_plan(cfg, layer=1)
+    plan = replace(plan, ops=[op for op in plan.ops if op.name != piece])
+    with pytest.raises(UnsupportedOpError, match=f"Engram refused:.*{piece}"):
+        bind_runtime(plan, device="cpu", max_batch_size=1, max_model_len=8, config=cfg)

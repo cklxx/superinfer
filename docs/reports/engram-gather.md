@@ -2,6 +2,10 @@
 
 Branch `cx-engram2` starts at `lead3`. CPU only; no checkpoint download or GPU use.
 
+All three requested pieces execute in the explicit CPU Engram module plan: reference-compatible host hashing,
+BF16 local row gathering, and projection plus gating. The full release decoder remains refused. Its HC integration,
+release FP8 storage and the device kernels/remote transport are not supplied by this module.
+
 ## Host hash
 
 The local DeepInfer copy is `deepinfer/model_executor/models/v4_modules/engram_metadata.py:63-116`;
@@ -86,8 +90,8 @@ negative dots, a shared hash bucket for distinct windows, and image masking. A s
 sub-clamp dots. All three requested CPU pieces are present in this explicit module path.
 
 The caller supplies the HC trunk and already compressed windows. The full V4.1 decoder builder still omits Engram;
-this module does not implement HC mixing or claim a complete release decode. Adapter-specific refusal validation
-is the next commit; the device gather and gate remain absent.
+this module does not implement HC mixing or claim a complete release decode. Adapter-specific validation below
+checks the completed module; the device gather and gate remain absent.
 
 Gate commit checks:
 
@@ -99,3 +103,65 @@ $ pytest -q -m portable
 ```
 
 Logs: `/data/tmp/cx-engram2-gate-{mpk,portable}.log`.
+
+## Adapter capability and remaining device refusal
+
+`superinfer/mpk/builders/engram.py:24` validates every declared or encountered Engram layer: the four ops must exist,
+have matching operands, shapes and scalars, and read their earlier producer. Module layer declarations are separate
+from the omission descriptions (`superinfer/mpk/builders/deepseek_v4_1.py:210`), so erasing an omission cannot enable
+an incomplete module. `superinfer/mpk/adapters/cpu/runtime.py:278` executes its explicit CPU buffers; the constructor
+also rejects an incomplete module before weight loading.
+
+`superinfer/mpk/adapters/mirage/wire.py:194` accepts `adapter="cpu"` only when both that graph contract and the actual
+CPU dispatch support the plan. Its default remains Mirage and always refuses Engram before native imports. All
+three requested CPU pieces are present: hash (`builders/engram.py:94`), row gather (`adapters/cpu/runtime.py:424`),
+and gate (`adapters/cpu/runtime.py:447`). The device gather kernel, SM90 gate task and `engram_nvshmem_get` transport
+across the Engram group are still absent. None was substituted or claimed verified.
+
+The completed module gives `CPU Engram support: PASS` from `require_engram_support(plan, adapter="cpu")`.
+Calling the real `wire_plan(plan, {}, device="cuda:0")` on that same plan still gives this exact single line:
+
+```text
+MPK wiring: Engram refused: no SM90 engram_gather kernel, no SM90 engram_gate task; remote Engram row gathering needs the unimplemented engram_nvshmem_get capability (NVSHMEM across the Engram group with peer-connected GPUs; design target 8xH200)
+```
+
+The full release plan has no module ops or HC trunk integration (`builders/deepseek_v4_1.py:330`); its refusal also
+names those missing producers/consumer. With the same CPU-only environment used for tests, this command exits 1:
+
+```sh
+export TMPDIR=/data/tmp
+python -m superinfer.mpk.adapters.mirage.wire --register-only tests/server/models/checkpoints/deepseek_v4_1/config.json --world 8
+```
+
+```text
+REGISTER-ONLY refused: MPK wiring: Engram refused: no wired n-gram hash producer or row gather; no wired engram_projection or engram_gate consumer; no SM90 engram_gather kernel, no SM90 engram_gate task; remote Engram row gathering needs the unimplemented engram_nvshmem_get capability (NVSHMEM across the Engram group with peer-connected GPUs; design target 8xH200)
+```
+
+Release refusal log: `/data/tmp/cx-engram2-release-refusal.log`. `tests/mpk/test_engram_refusal.py` covers the completed
+CPU module, removal of each piece even after omission metadata is erased, extra incomplete layers, wrong dispatch,
+disconnected producers and mismatched shapes. Device imports are trapped on the real wiring path. Portable tests
+also exercise the CPU binder's own refusal, so this validation survives removal of the Mirage adapter.
+
+## Inherited literal-word constraint conflict
+
+The blanket requirement that the word `fake` not appear anywhere under `superinfer/` is already violated in the
+protected Mirage tree at the `lead3` base `ef75283c14c8bf13e8954ce0413263df19861cd2`:
+`superinfer/mpk/adapters/mirage/runtime/tasks/blackwell/fp8_group_gemm_sm100.cuh:1475` contains the comment
+`Use a fake BF16 tensor to derive the correct shape`. That header and other protected C++ headers also have
+`_fake` layout identifiers. `git show` of the base confirms these predate this work. They are unchanged because
+the brief also forbids touching the vendored Mirage tree. No Python file or newly added source contains that word;
+no mock runtime is used. This inherited textual conflict is not an absent hash, gather or gate implementation.
+
+Final capability commit checks:
+
+```text
+$ pytest tests/mpk -q
+238 passed, 77 skipped, 2 warnings in 289.67s (0:04:49)
+$ pytest -q -m portable
+114 passed, 281 deselected, 2 warnings in 97.40s (0:01:37)
+```
+
+Logs: `/data/tmp/cx-engram2-capability-{mpk,portable}.log`. `git diff --check` is clean.
+Every executed shell command began with `export TMPDIR=/data/tmp`; the test environment also used
+`CUDA_VISIBLE_DEVICES=''`, `SUPERINFER_RUN_GPU=0`, `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`,
+`OPENBLAS_NUM_THREADS=1`, and the existing `/home/ckl/projects/superinfer/.venv` (including `PY` for subprocesses).

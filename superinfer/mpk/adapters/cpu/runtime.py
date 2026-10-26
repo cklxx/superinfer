@@ -69,7 +69,7 @@ from superinfer.mpk.builders.packed_weight import PackedWeight
 from superinfer.mpk.builders.weights import fuse_weights
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
-from superinfer.mpk.builders.engram import NgramHashMapping
+from superinfer.mpk.builders.engram import NgramHashMapping, engram_plan_gaps
 from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_slice, tp_shards
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
 from superinfer.mpk.builders.v41_rope import rope_inv_freq, rope_kind
@@ -127,6 +127,10 @@ class CPURuntime(BoundRuntime):
         self.shard = shard
         self.link = link
         self.tp = tp  # a tp_shard.TPShard when this runtime is one rank of a CPUGroupRuntime
+        if getattr(plan, "engram_layer_ids", ()) and "engram_layer_ids" not in plan.unmodeled:
+            gaps = engram_plan_gaps(plan)
+            if gaps:
+                raise UnsupportedOpError("CPU runtime: Engram refused: " + "; ".join(gaps))
         if shard is not None and shard.ranks > 1 and link is None:
             raise RuntimeError(f"CPU runtime: rank {shard.rank} of {shard.ranks} has no link to its neighbours")
         refused = unsupported_ops(plan, receives=shard.receives if shard is not None else (), group=tp is not None)
@@ -418,6 +422,8 @@ def _engram_hash(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -
 
 
 def _engram_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    if env["engram_hash_ids"].dtype not in (torch.int32, torch.int64):
+        raise UnsupportedOpError(f"CPU runtime: {_label(op)} needs integer row IDs")
     ids, weight = env["engram_hash_ids"].to(torch.int64), rt.weight(op)
     lo, hi = int(op.attrs["row_start"]), int(op.attrs["row_end"])
     if weight.dtype != torch.bfloat16 or weight.shape[0] != hi - lo:
