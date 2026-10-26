@@ -35,6 +35,11 @@ An explicit `--drop-engram-layers` MPK run adds `excluded_engram_layers` (the la
 record and collected `summary.json`. For the release, `subset` is exactly
 `ENGRAM-FREE SUBSET: layers 1,14 lookups not run`. `lab/compare.py` also prints this line from the run record.
 The original checkpoint config and its hash are retained; the numbers describe an incomplete decoder.
+When the checkpoint config is available, collection also records `excluded_engram_table_bytes_per_rank` in both
+files: rank-ordered bf16 table capacity excluded over the collector's `--gpus` ranks, using integer row boundaries.
+These are config-derived capacity bytes, not measured HBM traffic or allocations. A one-rank CPU rehearsal has
+one entry; an eight-rank node run has eight entries. The original layer IDs remain visible even when the tiny
+rehearsal has fewer decoder layers than the release.
 
 A value that was not measured is `null`, never zero and never an estimate. `compare.py` prints `pending device`
 for a `null`. It also prints it for every number of a run with `device: "cpu"` (the CPU adapter): those are wall
