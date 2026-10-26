@@ -1,23 +1,24 @@
 # STATUS — MPK V4.1 gates
 
-Measured on `lead3` at `e96c28b` (main merged in at 08:48), 2026-10-26 08:50 CST.
+Measured on `lead3` at `a901b8d` (main merged twice: 08:48 rope/config, 08:52 tma-align), 2026-10-26 08:55 CST.
 Every number came from the command in the threshold column, run in this worktree.
 
 | gate | number | threshold | pass | commit | measured (CST) |
 |---|---|---|---|---|---|
-| G1 coverage | ops 901, resolved 901, `plan_gaps 0`, `UNWIRED_GLUE {}` | every plan op mapped or named, full plan resolves | PASS | e96c28b | 08:48 |
-| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | e96c28b | 08:48 |
-| G3 wall | `0` outside `adapters/mirage/`, `85` inside | hits only under `adapters/mirage/` | PASS | e96c28b | 08:48 |
-| G4 two real adapters | `fake 0`; portable `58 passed, 161 deselected` in 59.7 s | fake count 0 and `pytest -q -m portable` green | PASS | e96c28b | 08:49 |
-| G5 build env | exit 1, 4 REFUSED lines (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no py3.12, no `libz3.so`) | refuses on the measured mismatch | PASS | e96c28b | 08:50 |
-| G6 CPU path | `tests/mpk/test_serve_path.py` 2 passed; `lab/runs/mpk-20261025T231532Z-776daba/run.jsonl` 2895 lines | one HTTP request returns real prompt-dependent ids and writes a run log | PASS | e96c28b | 08:50 |
-| G7 device smoke | not measured | tokens return and `metrics()["runtime"] == "mirage"` | BLOCKED: needs device | e96c28b | 08:50 |
-| G8 measured run | not measured | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs device | e96c28b | 08:50 |
+| G1 coverage | ops 901, resolved 901, `plan_gaps 0`, `UNWIRED_GLUE {}` | every plan op mapped or named, full plan resolves | PASS | a901b8d | 08:53 |
+| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | a901b8d | 08:54 |
+| G3 wall | `0` outside `adapters/mirage/`, `87` inside | hits only under `adapters/mirage/` | PASS | a901b8d | 08:54 |
+| G4 two real adapters | `fake 0`; portable `58 passed, 166 deselected` in 41.9 s | fake count 0 and `pytest -q -m portable` green | PASS | a901b8d | 08:53 |
+| G5 build env | exit 1, 4 REFUSED lines (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no py3.12, no `libz3.so`) | refuses on the measured mismatch | PASS | a901b8d | 08:54 |
+| G6 CPU path | `tests/mpk/test_serve_path.py` 2 passed | one HTTP request returns real prompt-dependent ids and writes a run log | PASS | a901b8d | 08:55 |
+| G7 device smoke | not measured | tokens return and `metrics()["runtime"] == "mirage"` | BLOCKED: needs device | a901b8d | 08:55 |
+| G8 measured run | not measured | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs device | a901b8d | 08:55 |
 
 ## Notes that change a decision
 
-- lead3 now contains main. The divergence was one 7-commit line on main (rope tables, native build, H200 report, bind shard refusal); the merge kept lead3's per-layer CPU RoPE (`layer_inv_freq`, YaRN on compressed layers) and took main's `COMPUTED_WEIGHTS` cos/sin tables plus `ParameterMap.config`. Portable went 36 -> 58 passed, so both rulers survive.
-- The one device blocker is now the TMA-alignment fault, not a missing kernel: `fix/tma-align` (built on main) has three commits, `185c705` tiles narrow linears into 16-byte column slices, `d4a2463` tests every TMA operand, `1129b96` refuses a misaligned tiling at SM90 registration. Untested on SM90; it needs one H200 smoke.
-- G1 no longer has code work: the last three rounds kept the plan at 901 ops by naming `engram_layer_ids`, `candidate_topk_blocks` and `hc_mult` in `UNWIRED_GLUE` with a measured reason each, and `UNWIRED_GLUE` is now empty because every one of the 901 ops resolves.
-- Two workers started at 08:47 on CPU-only work that shortens the next rental: `wcheck` (every weight a wired task reads must have a producer; the run died at `swa_kv_store#5 weight cos was not loaded`) and `preflight` (`scripts/preflight-graph.py`, the four tile rules the headers impose, so the next fault is found without paying for it).
-- Spend so far: $3.48 across three H200 rentals (row 1a of `docs/cost-ledger.md`); the third rental's ~100 minutes and its $2.04 do not agree, recorded as measured.
+- The TMA fault has a fix and it is merged: `_linear_tasks` now requires every task's column slice to be a multiple of 8 bf16 columns, so no swapAB task hands TMA a 2-byte-stepped base. Measured on the fixture widths: 32 -> 4x8, 128 -> 16x8, 384 -> 48x8, 1792 -> 56x32, 32768 -> 128x256.
+- The merge was not mechanical and the difference is a bug avoided: main's branch alone refused every width that needs more than 63 tasks (it raised `WiringError` for `q_b_proj`'s 32768), because its new loop stopped at 63 tasks and its `/256` fallback came after the raise. lead3's `/256` fallback is kept, so 32768 stays 128 tasks of 256 columns.
+- lead3 contains main, so there is one forward path. `fix/tma-align` is merged; the duplicate `tma-align` branch in the GLUE6 worktree is stopped and being reduced to a review of the merged fix.
+- G1 has no code work left: `UNWIRED_GLUE` is empty and all 901 ops resolve. The `engram_layer_ids`, `candidate_topk_blocks` and `hc_mult` decisions that kept it at 901 ops carry a measured reason each.
+- main took `fix/tma-align` at 08:50, outside the 05:00-06:30 merge window. It is green (`36 passed`, G1 901/901), so it stays; the window rule is what stops the next out-of-window commit.
+- Spend: $3.48 across three H200 rentals (row 1a, `docs/cost-ledger.md`). The next device step is the 1xH200 smoke of this fix, about $0.50 for ten minutes, and it is not rented without the owner.
