@@ -1,8 +1,8 @@
 """The single-card W4A8 run: the G6 protocol measured on the G3 fixture (docs/checklist-w4a8-mpk.md G5, G6).
 
     python -m superinfer.mpk.adapters.mirage.single_card smoke [--fixture DIR] [--dry-run]   # scripts/smoke-w4a8.sh
-    python -m superinfer.mpk.adapters.mirage.single_card bench [--fixture DIR] [--dry-run]   # scripts/bench-w4a8.sh
-        [--prompt N --out N --warmup N --reps N]
+    python -m superinfer.mpk.adapters.mirage.single_card bench [--fixture DIR] [--model DIR] [--dry-run]
+        [--layout all|single|eight] [--prompt N --out N --warmup N --reps N]                 # scripts/bench-w4a8.sh
 
 `smoke` runs PROTOCOL as fixed, nothing overridable: one request, batch 1, a 2048-token prompt, 256 tokens out,
 greedy, 100 warmup requests, then 3 measured ones. It prints one REPORT line (JSON) with TTFT, ITL p50/p95,
@@ -447,15 +447,8 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     p.add_argument("--fixture", type=Path, default=FIXTURE_DIR, help=f"fixture checkpoint dir (default {FIXTURE_DIR})")
     p.add_argument("--dry-run", action="store_true", help="no device: plan checks and the protocol on the CPU")
     p.add_argument("--report", type=Path, help="also append the REPORT JSON to this file")
-    if kind == "bench":
-        for flag in ("prompt", "out", "warmup", "reps"):
-            p.add_argument(f"--{flag}", type=int)
     a = p.parse_args(argv)
     base = DRY_PROTOCOL if a.dry_run else PROTOCOL
-    if kind == "bench":
-        base = replace(base, **{k: getattr(a, k) for k in ("prompt", "out", "warmup", "reps")
-                                if getattr(a, k) is not None})
-        base = replace(base, first_ids=min(base.first_ids, base.out))
     print(f"{tag}: protocol {json.dumps(asdict(base))}{' (dry run: no device)' if a.dry_run else ''}", flush=True)
     try:
         if a.dry_run:
@@ -772,7 +765,7 @@ def main(argv: list[str] | None = None) -> int:
         return bench_rank(argv[1:])
     if argv and argv[0] == "bench":
         return bench(argv[1:])
-    if not argv or argv[0] not in ("smoke", "bench"):
+    if not argv or argv[0] != "smoke":
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     return run(argv[0], argv[1:])
