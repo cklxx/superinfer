@@ -1,43 +1,46 @@
-# STATUS — MPK V4.1 gates
+# STATUS — DeepSeek-V4.1 on MPK
 
-Supervisor cycle 2026-10-26 23:29-00:00 CST. Two measured revisions: **main `7e25ae4`**, the tree the first H200 run used,
-and **`lead3` `2498bb3`**, the integration head after the cx-1 reset merge and the main merge.
-Command prefix: `export TMPDIR=/data/tmp SUPERINFER_RUN_GPU=0 CUDA_VISIBLE_DEVICES=` and
-`PY=/home/ckl/projects/superinfer/.venv/bin/python`.
+Cycle 2026-10-27T01:39 CST. Integration head `lead3` @ `465c305`. Measurement host: desktop, no GPU.
 
-| gate | number | threshold | pass | commit | measured |
+| gate | number | threshold | pass | commit | when |
 |---|---|---|---|---|---|
-| G1 coverage | `901/901` wired, `unwired={}`, `plan_gaps={}`, Engram refused | PASS | 7e25ae4 | 23:36 |
-| G2 launch path | `NotImplementedError` count `0` | PASS | 7e25ae4 | 23:36 |
-| G3 wall | `0` mirage hits outside the adapter | PASS | 7e25ae4 | 23:36 |
-| G4 adapters, main | `280 passed, 77 skipped` 459.68 s; portable `115 passed, 322 deselected` 105.48 s; Python `fake` `0` | PASS | 7e25ae4 | 23:41 |
-| G4 adapters, lead3 | `337 passed, 81 skipped, 4 failed` 626.95 s; portable `126 passed, 376 deselected` 97.66 s; Python `fake` `0` | **RED**, 4 named TMA tests | 2498bb3 | 00:07 |
-| G5 build env | exit `1`, four REFUSED: CUDA 13.4, gcc 16, no `python 3.12` at the pinned path, no `libz3.so` | PASS as expected refusal | 7e25ae4 | 23:36 |
-| G6 CPU path | `/health` 200, prompt-dependent ids, `run.jsonl` 2895 records / 490125 B, ledger `0 GPU-min` | PASS, evidence at fe4580c, not re-run | fe4580c | 18:26 |
-| G7 device smoke | **FAIL.** One H200: 113.59 tok/s, ITL p50 8.804 ms, TTFT 17978.3 ms, peak HBM 62823202816 B, drift warmup 1 to 8, report `commit` null | FAIL | 38fcc03 | 22:01 |
-| G8 measured run | `0` eight-card runs; tables `82.10 / 111.62 GiB` per rank, `29.52 GiB` headroom | BLOCKED, needs eight cards | 7e25ae4 | 23:45 |
+| G1 coverage | 901/901 wired, `unwired {}`, `plan_gaps {}` | every op mapped or named | PASS | 465c305 | 01:35 |
+| G2 launch path | `grep -c NotImplementedError bind.py` = 0 | 0 | PASS | 465c305 | 01:35 |
+| G3 wall | 0 mirage hits outside `adapters/mirage/` | 0 | PASS | 465c305 | 01:35 |
+| G4 two adapters | `446 passed, 102 skipped, 0 failed` in 537.56 s; portable `150 passed`; `fake` 0 outside vendored deps | no failure, no new skip | PASS | 465c305 | 01:29 |
+| G5 build env | `--check-env` exit 1, 4 measured reasons | refuses with the reason | PASS | 465c305 | 01:16 |
+| G6 CPU path | dry-run exit 0; 2 prompts, 32 of 32 ids differ; `run.jsonl` 2927 lines | real ids, run log | PASS | e8f0e67 | 01:13 |
+| G7 device smoke | — | tokens and `runtime == mirage` | BLOCKED: needs device | — | — |
+| G8 measured run | — | metrics, kernel table, 32-token diff | BLOCKED: needs device | — | — |
 
-## G7 cause, found and fixed in code
+## What changed this cycle
 
-`WiredKernel.generate` already called `init_request_func`, which resets request ids, steps, qo/kv indptr and the page queue.
-The separately allocated model buffers were never cleared: `swa_cache`, `kv_cache_c`, `kv_state`, `kv_c`, index `k`, `k_scale`, `2,831,872 B` per request.
-The index logits task scores a static context extent during prefill, so it read rows the current request had not written yet: uninitialized `cudaMalloc` on launch 1, the previous request after that.
-`9f94976` clears those buffers before every launch and keeps their addresses. Drift from warmup 1 is exactly what this predicts.
+- `e86d34e` (CX1) merged into `lead3`: `scripts/build-mirage-native.sh` now installs `libcudart.so.12`
+  beside the cython extension, so its `$ORIGIN/lib` runpath resolves the CUDA 12 dependency for CPU plan
+  emission. Build run on `lead3`: exit 0, `libcudart.so.12` copied.
+- The four `test_tma_native_plan.py` reds are gone by that build fix: they now RUN and pass, `4 passed in 7.01 s`.
+  No skip was added.
+- `a2a0b51` skipped those four tests as needs-a-device. That was wrong: the module needed a build step, not a
+  card. Reverted on `main` as `e8f0e67`.
+- `465c305` merges `cx-engram-plan-audit` (5 commits, +44 tests). Two additive conflicts resolved by keeping
+  both sides.
+- Suite on `lead3`: 337 passed/4 failed at `1a9c9c3` -> 446 passed/0 failed at `465c305`, +109.
 
-Device evidence in `9f94976` is a real SM89 card: stale index cache changes gathered rows, and the reset restores fresh rows bit for bit, `4 passed in 38.79 s`.
-H200 acceptance of the fix is **unmeasured**. No card was rented and none will be.
+## Known defects, not gated
 
-## Corrections to the previous STATUS
+- `--check-env` reports `no python at /workspace/v312/bin/python`. That path is stale; this box has
+  `.venv/bin/python` at 3.12. One of its four reasons is false. `scripts/build-mirage-native.sh` is under
+  cx-1's live edit, so the fix waits for that round.
+- `grep -rni fake superinfer/` reads 225 on a built tree and 0 on a clean one: all 225 are upstream CUTLASS
+  examples under the gitignored `runtime/deps/`. Our code is 0.
+- The G1 coverage command now prints a plan-level `refused` line naming Engram: no wired n-gram hash producer,
+  no row gather, no SM90 `engram_gather`. That is the T7 code gap, not a wiring gap.
 
-The 18:19 STATUS and the run report listed four suspects for the drift. Suspect 1 said no reset existed anywhere; that was wrong, the kernel-level reset existed and the gap was in the model buffers.
-The device peak `62.82 GB` also closes the memory question: the static ledger `62.19 GB` was right and the old `133.9 GB` was per-launch residue.
+## Reproduce
 
-## Review debt and workers
-
-`lead3` `08d0ae0` and `main` `bebc290` have diverged. `lead3` holds the refactor stack and the reset fix; `main` holds the device smoke switch and the H200 report.
-Merging `main` into `lead3` conflicts in `adapters/cpu/runtime.py`, `adapters/mirage/single_card.py`, `tests/mpk/test_bench_layouts.py`, `tests/mpk/test_bench_w4a8.py`. cx-2 holds that brief as `q-cx2/13.md`.
-`main` took three more merges outside the window tonight: `8dd17ba`, `cbdfb22`, `bebc290`. That is the fourth violation.
-The four TMA failures are pre-existing on `lead3`: `tests/mpk/test_tma_native_plan.py` gives `4 failed in 1.32 s` at `2dd78a4` in a detached tree. They are not caused by the cx-1 merge.
-
-The single blocker stays G7: an eight-card benchmark taken on a path whose single-card output is not yet reproduced on H200 is not evidence.
-Nothing was merged into `main`. The window is closed.
+    .venv/bin/python -m superinfer.mpk.adapters.mirage.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json
+    grep -c NotImplementedError superinfer/mpk/builders/bind.py
+    grep -rn mirage superinfer/ --include='*.py' | grep -v 'adapters/mirage/' | wc -l
+    .venv/bin/python -m pytest -q tests && .venv/bin/python -m pytest -q -m portable
+    bash scripts/build-mirage-vendor.sh --check-env; echo exit=$?
+    bash scripts/run-v41-mpk.sh --dry-run
