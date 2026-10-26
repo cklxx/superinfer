@@ -14,14 +14,14 @@ All paths below are relative to the repository root.
 
 | Fact checked in this worktree | Evidence |
 |---|---|
-| Engine default batch is 1; one token per request per step | `superinfer/engine/mpk.py:37`, `:62-77`; default is not a universal engine batch restriction |
-| The wired V4.1 adapter enforces batch 1 | `superinfer/mpk/adapters/mirage/bind.py:55-57` |
-| Page size is 64; 2304 positions reserve 36 native token pages | `superinfer/mpk/adapters/mirage/wire.py:51`, `:967-975`; `runtime/persistent_kernel.py:478-491` stores the capacity and page/group size |
-| Page metadata is already allocated on the device | `wire.py:913-925`; native queues allocated in `runtime/include/mirage/persistent_kernel/persistent_kernel.cuh:1772-1775` |
+| Engine default batch is 1; one token per request per step | `superinfer/engine/mpk.py:37`, `:63-78`; default is not a universal engine batch restriction |
+| The wired V4.1 adapter enforces batch 1 | `superinfer/mpk/adapters/mirage/bind.py:56-58` |
+| Page size is 64; 2304 positions reserve 36 native token pages | `superinfer/mpk/adapters/mirage/wire.py:51`, `:971-979`; `runtime/persistent_kernel.py:478-491` stores the capacity and page/group size |
+| Page metadata is already allocated on the device | `wire.py:914-926`; native queues allocated in `runtime/include/mirage/persistent_kernel/persistent_kernel.cuh:1772-1775` |
 | Native pages survive successive device iterations | the same header `:411-436` copies the old page IDs and allocates only the new suffix |
-| One offline launch executes prefill and the greedy continuation | `wire.py:851-856`, `:903-910`; `bind.py:114-119` serves subsequent engine steps from that continuation |
-| A new launch resets request/page ownership, without reallocating buffers | `wire.py:873-890`; native header `:173-187`, `:1609-1612` |
-| No engine block allocator/retention interface exists | `engine/mpk.py:62-77`; `superinfer/mpk/port.py:48-58` has prefill/decode/free but no block snapshot |
+| One offline launch executes prefill and the greedy continuation | `wire.py:852-857`, `:904-911`; `bind.py:115-120` serves subsequent engine steps from that continuation |
+| A new launch resets request/page ownership, without reallocating buffers | `wire.py:874-891`; native header `:173-187`, `:1609-1612` |
+| No engine block allocator/retention interface exists | `engine/mpk.py:63-78`; `superinfer/mpk/port.py:48-58` has prefill/decode/free but no block snapshot |
 | DeepInfer prefix enablement still refuses before loading | `superinfer/engine/deepinfer_adapter.py:619-625` |
 | Native Sequence block storage exists, but is not exposed as a Python property | `csrc/engine/sequence.hpp:206`; `csrc/engine/pybind_sequence.cpp:113-137` exposes cache counters/checkpoints, not `block_table` |
 | `SequenceMetadata` accepts a block table, but does not expose its allocator-owned table | constructor argument at `pybind_sequence.cpp:139-153`; properties at `:154-168` |
@@ -34,7 +34,7 @@ qualification above. Exposing a vector alone would not make prefix retention saf
 
 One further qualification matters: the wired indexer scans the **compiled** number
 of pages and supplies a **compile-time** `num_valid`, rather than the current
-prefix length (`wire.py:523-540`, `runtime/tasks/hopper/v41_index_hopper.cuh:13-21`).
+prefix length (`wire.py:524-541`, `runtime/tasks/hopper/v41_index_hopper.cuh:13-21`).
 Consequently its current traffic is constant at the 2304-position capacity. Before
 the last iteration it can score unwritten future index rows. This audit does not
 repair that pinned implementation or certify its output. The valid-prefix reuse
@@ -48,7 +48,7 @@ Input: `tests/server/models/checkpoints/deepseek_v4_1/config.json`, `text_config
 512 lanes, window 128, index_topk 512, index head dimension 128. There is no extra
 64-lane key and no separate V copy in this sparse format. The stored record is
 512 E4M3 bytes plus 512/32 UE8M0 scale bytes = **528 B**
-(`builders/v41_attention.py:95-97`, `wire.py:554-592`). Index-K is 128 E4M3 bytes
+(`builders/v41_attention.py:95-97`, `wire.py:555-593`). Index-K is 128 E4M3 bytes
 plus one FP32 scale = **132 B**. Index head count 32 is a query dimension, not
 32 separate cached key heads.
 
@@ -84,7 +84,7 @@ as one logical index page, despite being two allocations today. Capacity counts
 exclude the tiny compressor state and transient dequantized rows/attention scratch.
 Do not use `GraphPlan.kv_cache_bytes` for this calculation: at 2304 it still says
 188,743,680 B full / 37,748,736 B smoke, using the generic dense two-BF16-cache
-formula (`builders/deepseek_v4_1.py:725-728`). The oracle sizes the emitted sparse
+formula (`builders/deepseek_v4_1.py:730-732`). The oracle sizes the emitted sparse
 `kv_compress`, `index_k_store`, and `swa_kv_store` buffers instead.
 
 ## The reuse map, every layer and every step
