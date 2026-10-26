@@ -15,11 +15,11 @@ All paths below are relative to the repository root.
 | Fact checked in this worktree | Evidence |
 |---|---|
 | Engine default batch is 1; one token per request per step | `superinfer/engine/mpk.py:37`, `:62-77`; default is not a universal engine batch restriction |
-| The wired V4.1 adapter enforces batch 1 | `superinfer/mpk/adapters/mirage/bind.py:55-57` |
-| Page size is 64; 2304 positions reserve 36 native token pages | `superinfer/mpk/adapters/mirage/wire.py:51`, `:967-975`; `runtime/persistent_kernel.py:478-491` stores the capacity and page/group size |
+| The wired V4.1 adapter enforces batch 1 | `superinfer/mpk/adapters/mirage/bind.py:56-58` |
+| Page size is 64; 2304 positions reserve 36 native token pages | `superinfer/mpk/adapters/mirage/wire.py:51`, `:970-978`; `runtime/persistent_kernel.py:478-491` stores the capacity and page/group size |
 | Page metadata is already allocated on the device | `wire.py:913-925`; native queues allocated in `runtime/include/mirage/persistent_kernel/persistent_kernel.cuh:1772-1775` |
 | Native pages survive successive device iterations | the same header `:411-436` copies the old page IDs and allocates only the new suffix |
-| One offline launch executes prefill and the greedy continuation | `wire.py:851-856`, `:903-910`; `bind.py:114-119` serves subsequent engine steps from that continuation |
+| One offline launch executes prefill and the greedy continuation | `wire.py:851-856`, `:903-910`; `bind.py:115-120` serves subsequent engine steps from that continuation |
 | A new launch resets request/page ownership, without reallocating buffers | `wire.py:873-890`; native header `:173-187`, `:1609-1612` |
 | No engine block allocator/retention interface exists | `engine/mpk.py:62-77`; `superinfer/mpk/port.py:48-58` has prefill/decode/free but no block snapshot |
 | DeepInfer prefix enablement still refuses before loading | `superinfer/engine/deepinfer_adapter.py:619-625` |
