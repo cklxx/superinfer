@@ -1,0 +1,18 @@
+ss...................................................................... [ 14%]
+.........................................................sssssssssssssss [ 29%]
+ssssssssssssssssssssssssssssssssssssss.......ssss....................... [ 43%]
+...ssssssssssssssssssss..........................................s...... [ 58%]
+.......................s...................s............................ [ 73%]
+........................................................................ [ 87%]
+....ssssssssssssssss.sss......ss............................             [100%]
+=============================== warnings summary ===============================
+.venv/lib/python3.12/site-packages/starlette/testclient.py:45
+  /home/ckl/projects/superinfer-wt/CX1/.venv/lib/python3.12/site-packages/starlette/testclient.py:45: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+tests/mpk/test_fused_load.py::test_the_loaded_weights_equal_fuse_weights_and_are_views_of_one_buffer_per_part[packed]
+  /home/ckl/projects/superinfer-wt/CX1/superinfer/mpk/builders/weights.py:536: UserWarning: The given buffer is not writable, and PyTorch does not support non-writable tensors. This means you can write to the underlying (supposedly non-writable) buffer using the tensor. You may want to copy the buffer to protect its data or make it writable before converting it to a tensor. This type of warning will be suppressed for the rest of this program. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/utils/tensor_new.cpp:1556.)
+    host = torch.frombuffer(data, dtype=getattr(torch, LOAD_DTYPES[dtype]))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+389 passed, 103 skipped, 2 warnings in 760.92s (0:12:40)

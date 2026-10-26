@@ -2,6 +2,10 @@
 
 Branch `cx-engram2` starts at `lead3`. CPU only; no checkpoint download or GPU use.
 
+All three requested pieces execute in the explicit CPU Engram module plan: reference-compatible host hashing,
+BF16 local row gathering, and projection plus gating. The full release decoder remains refused. Its HC integration,
+release FP8 storage and the device kernels/remote transport are not supplied by this module.
+
 ## Host hash
 
 The local DeepInfer copy is `deepinfer/model_executor/models/v4_modules/engram_metadata.py:63-116`;
@@ -22,7 +26,7 @@ Configuration: layers `[1,14]`, maximum order 4, two heads, base table vocabular
 seed 0. Input windows are `[[3,2,2,2], [7,3,2,2], [11,7,3,2], [7,3,2,2], [31,30,29,28]]`.
 Distinct windows 0 and 2 collide at layer 1's first bucket (row 3).
 
-CPU row gathering and the gate are the next two pieces; neither is claimed by the host-hash commit.
+The host-hash commit alone does not claim row gathering or the gate.
 
 Hash commit checks (CUDA hidden, `SUPERINFER_RUN_GPU=0`, one-thread CPU libraries, existing venv on PATH):
 
@@ -35,3 +39,129 @@ $ pytest -q -m portable
 
 Logs: `/data/tmp/cx-engram2-hash-{mpk,portable}.log`. Skips require a device; warnings are the existing
 Starlette deprecation and the read-only buffer warning in fused weight loading.
+
+## CPU row gather
+
+`build_engram_gather_plan` emits real `engram_hash` and `engram_gather` plan ops. The former consumes explicit
+newest-first compressed token windows. The latter maps `layers.N.engram.embed.weight` through the ordinary
+`ParameterMap`, loader and weight fusion. Its `[row_start,row_end)` metadata names the rank's actual table block;
+the adapter subtracts that origin and calls `torch.index_select` on the BF16 block. Duplicate IDs preserve duplicate
+rows. Image sentinel -1 returns zeros; other negative IDs and off-rank rows refuse by row number, naming the missing
+`engram_nvshmem_get` remote capability. No remote gather is substituted.
+
+`CPURuntime.execute` evaluates a module plan with explicit CPU input tensors through the same `_apply` dispatch
+as decoder ops. The tests write and load a small, real BF16 safetensors file. They compare every gathered element
+against the literal reference hash IDs, including windows 0 and 2 selecting the same first row, and check a nonzero
+rank-block origin plus its boundaries. This is a module subplan, not a decoder with a manufactured HC trunk.
+
+The gate/projection consumer is still absent at the row-gather commit; its subplan retains the Engram refusal metadata.
+The release headers actually store `engram.embed.weight` and `engram.wkv.weight` in FP8 with scale tensors
+(`tests/server/models/checkpoints/deepseek_v4_1/tensors.tsv:53-58`), whereas this brief asks for BF16 row gathering.
+The BF16 fixture does not establish support for those release storage formats.
+
+Row-gather commit checks:
+
+```text
+$ pytest tests/mpk -q
+225 passed, 77 skipped, 2 warnings in 293.11s (0:04:53)
+$ pytest -q -m portable
+108 passed, 274 deselected, 2 warnings in 97.29s (0:01:37)
+```
+
+Logs: `/data/tmp/cx-engram2-gather-{mpk,portable}.log`.
+
+## CPU gate
+
+`build_engram_plan` extends the module subplan with `engram_projection` and `engram_gate`. The normal loader maps
+`layers.N.engram.wkv.weight`, `q_weight` and `k_weight`. Gathered head rows flatten into the BF16 KV projection,
+which reshapes to `[tokens,hc_mult+1,hidden]`: one key per stream and a shared last value vector.
+
+With float32 reductions, let `rx = rsqrt(mean(x*x)+eps)`, `rk = rsqrt(mean(k*k)+eps)` and
+`d = sum((x*q_weight)*(k*k_weight)) * rx * rk / sqrt(hidden)`. The gate is
+`sigmoid(sign(d)*sqrt(max(abs(d),clamp_value)))`; output is BF16 `x + gate*v`.
+Norms precede learned weights. Zero dot means a gate of 1/2. An image mask preserves the input trunk.
+These are `tile_kernels/torch/engram.py`'s `engram_gate_ref` equations called by DeepInfer's
+`deepinfer/model_executor/models/v4_modules/engram.py:150-160` through `engram_gate_fwd`.
+
+The collision fixture now runs all four ops via `CPURuntime.execute`, with four HC streams and a locally written
+BF16 safetensors checkpoint. Every projected KV value agrees with a direct torch projection, and every BF16 gate
+output agrees exactly with an independent NumPy float64 normalized-vector calculation. It exercises positive and
+negative dots, a shared hash bucket for distinct windows, and image masking. A separate fixture covers zero and
+sub-clamp dots. All three requested CPU pieces are present in this explicit module path.
+
+The caller supplies the HC trunk and already compressed windows. The full V4.1 decoder builder still omits Engram;
+this module does not implement HC mixing or claim a complete release decode. Adapter-specific validation below
+checks the completed module; the device gather and gate remain absent.
+
+Gate commit checks:
+
+```text
+$ pytest tests/mpk -q
+227 passed, 77 skipped, 2 warnings in 269.63s (0:04:29)
+$ pytest -q -m portable
+110 passed, 274 deselected, 2 warnings in 92.47s (0:01:32)
+```
+
+Logs: `/data/tmp/cx-engram2-gate-{mpk,portable}.log`.
+
+## Adapter capability and remaining device refusal
+
+`superinfer/mpk/builders/engram.py:24` validates every declared or encountered Engram layer: the four ops must exist,
+have matching operands, shapes and scalars, and read their earlier producer. Module layer declarations are separate
+from the omission descriptions (`superinfer/mpk/builders/deepseek_v4_1.py:210`), so erasing an omission cannot enable
+an incomplete module. `superinfer/mpk/adapters/cpu/runtime.py:278` executes its explicit CPU buffers; the constructor
+also rejects an incomplete module before weight loading.
+
+`superinfer/mpk/adapters/mirage/wire.py:194` accepts `adapter="cpu"` only when both that graph contract and the actual
+CPU dispatch support the plan. Its default remains Mirage and always refuses Engram before native imports. All
+three requested CPU pieces are present: hash (`builders/engram.py:94`), row gather (`adapters/cpu/runtime.py:424`),
+and gate (`adapters/cpu/runtime.py:447`). The device gather kernel, SM90 gate task and `engram_nvshmem_get` transport
+across the Engram group are still absent. None was substituted or claimed verified.
+
+The completed module gives `CPU Engram support: PASS` from `require_engram_support(plan, adapter="cpu")`.
+Calling the real `wire_plan(plan, {}, device="cuda:0")` on that same plan still gives this exact single line:
+
+```text
+MPK wiring: Engram refused: no SM90 engram_gather kernel, no SM90 engram_gate task; remote Engram row gathering needs the unimplemented engram_nvshmem_get capability (NVSHMEM across the Engram group with peer-connected GPUs; design target 8xH200)
+```
+
+The full release plan has no module ops or HC trunk integration (`builders/deepseek_v4_1.py:330`); its refusal also
+names those missing producers/consumer. With the same CPU-only environment used for tests, this command exits 1:
+
+```sh
+export TMPDIR=/data/tmp
+python -m superinfer.mpk.adapters.mirage.wire --register-only tests/server/models/checkpoints/deepseek_v4_1/config.json --world 8
+```
+
+```text
+REGISTER-ONLY refused: MPK wiring: Engram refused: no wired n-gram hash producer or row gather; no wired engram_projection or engram_gate consumer; no SM90 engram_gather kernel, no SM90 engram_gate task; remote Engram row gathering needs the unimplemented engram_nvshmem_get capability (NVSHMEM across the Engram group with peer-connected GPUs; design target 8xH200)
+```
+
+Release refusal log: `/data/tmp/cx-engram2-release-refusal.log`. `tests/mpk/test_engram_refusal.py` covers the completed
+CPU module, removal of each piece even after omission metadata is erased, extra incomplete layers, wrong dispatch,
+disconnected producers and mismatched shapes. Device imports are trapped on the real wiring path. Portable tests
+also exercise the CPU binder's own refusal, so this validation survives removal of the Mirage adapter.
+
+## Inherited literal-word constraint conflict
+
+The blanket requirement that the word `fake` not appear anywhere under `superinfer/` is already violated in the
+protected Mirage tree at the `lead3` base `ef75283c14c8bf13e8954ce0413263df19861cd2`:
+`superinfer/mpk/adapters/mirage/runtime/tasks/blackwell/fp8_group_gemm_sm100.cuh:1475` contains the comment
+`Use a fake BF16 tensor to derive the correct shape`. That header and other protected C++ headers also have
+`_fake` layout identifiers. `git show` of the base confirms these predate this work. They are unchanged because
+the brief also forbids touching the vendored Mirage tree. No Python file or newly added source contains that word;
+no mock runtime is used. This inherited textual conflict is not an absent hash, gather or gate implementation.
+
+Final capability commit checks:
+
+```text
+$ pytest tests/mpk -q
+238 passed, 77 skipped, 2 warnings in 289.67s (0:04:49)
+$ pytest -q -m portable
+114 passed, 281 deselected, 2 warnings in 97.40s (0:01:37)
+```
+
+Logs: `/data/tmp/cx-engram2-capability-{mpk,portable}.log`. `git diff --check` is clean.
+Every executed shell command began with `export TMPDIR=/data/tmp`; the test environment also used
+`CUDA_VISIBLE_DEVICES=''`, `SUPERINFER_RUN_GPU=0`, `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`,
+`OPENBLAS_NUM_THREADS=1`, and the existing `/home/ckl/projects/superinfer/.venv` (including `PY` for subprocesses).

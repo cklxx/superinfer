@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from scripts.bench_w4a8 import measured_alpha
 from superinfer.mpk.adapters.mirage import single_card as sc
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,7 +50,10 @@ def test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha(tmp_
         assert r["peak_hbm_bytes"] is None and r["runtime"] == "cpu" and r["dry_run"]
         assert r["measurement_scope"] == "tiny CPU synthetic" and "estimate" in r["collective_time_source"]
         assert r["deterministic"] and r["out_lengths"] == [2] and len(r["first_ids"]) == 2
-        assert "Engram refused" in r["target_device_refusal"]
+        if r["cards"] == 1:
+            assert r["target_device_refusal"] is None  # generated fixture has no Engram module
+        else:
+            assert "Engram refused" in r["target_device_refusal"]
     (artifact,) = (tmp_path / "runs").glob("bench-w4a8-*/report.jsonl")
     assert [json.loads(line) for line in artifact.read_text().splitlines()] == reports
     last = done.stdout.strip().splitlines()[-1]
@@ -93,11 +97,32 @@ def test_bench_invalid_protocol_is_a_fail_line(args: tuple[str, ...], capsys: py
 
 def test_bench_missing_or_changed_alpha_source_fails_closed(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        sc.measured_alpha(tmp_path / "absent.md")
+        measured_alpha(tmp_path / "absent.md")
     path = tmp_path / "alpha.md"
     path.write_text("no measured alpha")
     with pytest.raises(sc.Refused, match="cannot read the measured alpha"):
-        sc.measured_alpha(path)
+        measured_alpha(path)
+
+
+def test_bench_caller_supplies_alpha_to_every_report(tmp_path: Path) -> None:
+    path = tmp_path / "measured.md"
+    path.write_text("# Measured NCCL: 17.34 µs per 10,240 B allreduce\n")
+    done = _bench(tmp_path, "--dry-run", "--alpha-report", str(path),
+                  "--prompt", "1", "--out", "2", "--warmup", "0", "--reps", "1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    reports = [json.loads(line[7:]) for line in done.stdout.splitlines() if line.startswith("REPORT ")]
+    assert len(reports) == 2
+    assert [r["collective_alpha_us"] for r in reports] == [17.34, 17.34]
+    assert [r["alpha_us"] for r in reports] == [17.34, 17.34]
+    assert [r["collective_ms"] for r in reports] == [0, 1.40454]
+    assert [r["collective_ms_per_token"] for r in reports] == [0, 1.4045]
+    assert "[layout (8, 8, 8)]; layouts (1, 1, 1), (8, 8, 8)" in done.stdout.splitlines()[-1]
+
+
+@pytest.mark.parametrize("alpha", [0, -1, float("nan"), float("inf")])
+def test_bench_invalid_injected_alpha_fails_closed(alpha: float, capsys: pytest.CaptureFixture[str]) -> None:
+    assert sc.bench(["--dry-run"], alpha=alpha) == 1
+    assert "BENCH-W4A8: FAIL invalid measured alpha" in capsys.readouterr().out
 
 
 def test_bench_live_layout_failures_both_report_and_end_in_fail(

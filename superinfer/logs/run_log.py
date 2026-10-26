@@ -29,7 +29,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from superinfer.mpk.builders.engram_subset import subset_line
+from superinfer.mpk.builders.engram_subset import subset_line, table_bytes_per_rank
 
 PENDING = "pending device"
 SCHEMA_PATH = Path(__file__).with_name("run_log.schema.json")
@@ -118,9 +118,12 @@ class RunLog:
 
     def run(self, *, model: dict[str, Any], commit: dict[str, Any], engine: str, runtime: str | None,
             load: dict[str, Any], device: dict[str, Any] | str, start: str | None = None,
-            excluded_engram_layers: Sequence[int] = ()) -> dict[str, Any]:
+            excluded_engram_layers: Sequence[int] = (),
+            excluded_engram_table_bytes_per_rank: Sequence[int] | None = None) -> dict[str, Any]:
         subset = ({"excluded_engram_layers": list(excluded_engram_layers), "subset": subset_line(excluded_engram_layers)}
                   if excluded_engram_layers else {})
+        if excluded_engram_table_bytes_per_rank is not None:
+            subset["excluded_engram_table_bytes_per_rank"] = list(excluded_engram_table_bytes_per_rank)
         return self.write("run", model=model, commit=commit, engine=engine, runtime=runtime, load=load, device=device,
                           start=start or _time(self.clock()), **subset)
 
@@ -323,6 +326,10 @@ def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Pat
     if bound is not None:
         runtime = bound.get("runtime", runtime)
         excluded_engram_layers = bound.get("excluded_engram_layers", excluded_engram_layers)
+    excluded_table_bytes = None
+    if excluded_engram_layers and model_dir is not None:
+        excluded_table_bytes = table_bytes_per_rank(json.loads((Path(model_dir) / "config.json").read_text()),
+                                                  excluded_engram_layers, gpus)
     load = summary.get("load") if summary else (lab_load(config) if config is not None else None)
     if engine == "ref":  # §10 I-4: the external server's version string; its tree is not ours to call dirty
         commit = {"sha": ((summary or {}).get("device") or {}).get("server_version") or "unknown", "dirty": None}
@@ -336,7 +343,8 @@ def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Pat
     device = "cpu" if runtime == "cpu" or not_run else device_facts(gpus)
     with RunLog(directory) as log:
         log.run(model=model_facts(model_dir, revision), commit=commit, engine=engine, runtime=runtime,
-                load=load_facts(load), device=device, start=_lab_time(summary), excluded_engram_layers=excluded_engram_layers)
+                load=load_facts(load), device=device, start=_lab_time(summary), excluded_engram_layers=excluded_engram_layers,
+                excluded_engram_table_bytes_per_rank=excluded_table_bytes)
         for record in records:
             if record.get("status") == "ok":
                 for step in _client_steps(record):
@@ -359,6 +367,8 @@ def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Pat
     if excluded_engram_layers:
         summary = summary or {}
         summary.update(excluded_engram_layers=list(excluded_engram_layers), subset=subset_line(excluded_engram_layers))
+        if excluded_table_bytes is not None:
+            summary["excluded_engram_table_bytes_per_rank"] = excluded_table_bytes
         (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return directory
 

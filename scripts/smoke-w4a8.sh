@@ -58,8 +58,10 @@ for sig in INT TERM HUP; do trap "on_signal $sig" "$sig"; done
 
 echo "$KIND-w4a8: commit $SHA, logs $OUT" >&2
 T0=$(date +%s)
+entry=(-m superinfer.mpk.adapters.mirage.single_card "$KIND")
+if [ "$KIND" = bench ]; then entry=(-m scripts.bench_w4a8); fi
 CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0} timeout --signal=INT --kill-after=60 "${CAP_MIN}m" \
-  "$PY" -m superinfer.mpk.adapters.mirage.single_card "$KIND" --report "$OUT/report.jsonl" "$@" 2>&1 | tee -a "$CONSOLE"
+  "$PY" "${entry[@]}" --report "$OUT/report.jsonl" "$@" 2>&1 | tee -a "$CONSOLE"
 pipe_rc=("${PIPESTATUS[@]}")
 rc=${pipe_rc[0]}
 if [ "${pipe_rc[1]}" != 0 ]; then

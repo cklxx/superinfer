@@ -1,16 +1,54 @@
 #!/bin/bash
 # Node preflight: docs/boot-execution.md §S0.0 checked in order, one line per check. Run before S0 on the rented node.
-# Checks 7-8 are the W4A8 ones (docs/checklist-w4a8-mpk.md G5): for the single-card smoke pass the fixture dir as $1.
+# --bootstrap checks the five boot rows without a checkpoint; --cpu skips the SM90
+# device requirement explicitly, while still importing the real native runtime.
+# With MODEL_DIR, all eight S0.0/W4A8 checks run as before.
 # Each FAIL names the S0.0 command that fixes it. Exit 0 only when every check holds.
-set -u
-MODEL="${1:-}"
+set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/node-env.sh"
+cd "$REPO"
+MODEL="" CPU=0 BOOTSTRAP=0
+for arg in "$@"; do
+  case "$arg" in
+    --cpu) CPU=1; export CUDA_VISIBLE_DEVICES="" ;;
+    --bootstrap) BOOTSTRAP=1 ;;
+    -h|--help) echo "usage: $0 [--cpu] [--bootstrap | MODEL_DIR]"; exit 0 ;;
+    -*) echo "unknown option: $arg" >&2; exit 2 ;;
+    *) [[ -z "$MODEL" ]] || { echo "only one MODEL_DIR is accepted" >&2; exit 2; }; MODEL="$arg" ;;
+  esac
+done
+if [[ -n "$MODEL" && "$BOOTSTRAP" = 1 ]]; then echo "--bootstrap does not take MODEL_DIR" >&2; exit 2; fi
 FAIL=0
-PY=.venv/bin/python
 RT=superinfer/mpk/adapters/mirage/runtime
 say() { printf '%-22s %s\n' "$1" "$2"; }
 
+if (( BOOTSTRAP )); then
+  python_info=$("$PY" - "$CPU" 2>&1 <<'PY' | tail -1
+import sys
+try:
+    import torch, z3
+    import cuda.bindings.driver, cuda.bindings.nvrtc, graphviz, safetensors, numpy
+    assert sys.version_info[:2] == (3, 12), f"Python {sys.version_info[:2]} needs 3.12"
+    assert hasattr(torch, "float8_e8m0fnu"), "torch >= 2.8 is required"
+    assert z3.get_version_string().startswith("4.16."), f"z3 {z3.get_version_string()} needs 4.16.x"
+    if sys.argv[1] != "1":
+        import flashinfer.mla as mla
+        for symbol in ("BatchMLAPagedAttentionWrapper", "MLAPlanMetadata"):
+            assert hasattr(mla, symbol), f"flashinfer.mla missing {symbol}"
+    flash = "; flashinfer SKIPPED: --cpu, GPU-only dependency" if sys.argv[1] == "1" else "; flashinfer MLA symbols present"
+    print(f"OK (PY={sys.executable}; torch {torch.__version__}; z3 {z3.get_version_string()}{flash})")
+except Exception as exc:
+    print(f"FAIL (PY={sys.executable}; {type(exc).__name__}: {exc})")
+PY
+)
+  case "$python_info" in
+    OK*) say "python / dependencies" "$python_info" ;;
+    *) say "python / dependencies" "FAIL (PY=$PY; ${python_info:-interpreter did not run}) — bash scripts/node-bootstrap.sh"; FAIL=1 ;;
+  esac
+else
 # 1. flashinfer with the two symbols the kernel table gates on (S0.0 row 1)
-if $PY - >/dev/null 2>&1 <<'PY'
+if (( CPU )); then say "flashinfer.mla" "SKIPPED (--cpu: GPU-only dependency; PY=$PY)"
+elif "$PY" - >/dev/null 2>&1 <<'PY'
 import importlib, sys
 m = importlib.import_module("flashinfer.mla")
 sys.exit(0 if all(hasattr(m, n) for n in ("BatchMLAPagedAttentionWrapper", "MLAPlanMetadata")) else 1)
@@ -19,9 +57,10 @@ then say "flashinfer.mla" "OK (both symbols present)"
 else say "flashinfer.mla" "FAIL — uv pip install --python $PY flashinfer-python==0.7.2.post1; attention stays torch without it"; FAIL=1; fi
 
 # 2. z3-solver 4.16.x, imported by the copied runtime (S0.0 row 2)
-z3v=$($PY -c "import z3; print(z3.get_version_string())" 2>/dev/null)
+z3v=$("$PY" -c "import z3; print(z3.get_version_string())" 2>/dev/null)
 if [[ "$z3v" == 4.16.* ]]; then say "z3-solver" "OK ($z3v)"
 else say "z3-solver" "FAIL (got '${z3v:-not importable}') — uv pip install --python $PY z3-solver==4.16.0.0"; FAIL=1; fi
+fi
 
 # 3. the four native artefacts (S0.0 row 4)
 CORE_SO=core.cpython-312-x86_64-linux-gnu.so
@@ -37,28 +76,28 @@ done
 if [ "${#missing[@]}" = 0 ]; then say "native artefacts" "OK (${sizes[*]})"
 else say "native artefacts" "FAIL (missing ${missing[*]}) — bash scripts/build-mirage-native.sh"; FAIL=1; fi
 
-# 4. native import: persistent_kernel imports and the adapter bind reports no reason (S0.0 row 5)
-why=$($PY - 2>&1 <<'PY' | tail -1
-from pathlib import Path
-from superinfer.mpk.adapters.mirage.bind import _mirage_unavailable
-from superinfer.mpk.adapters.mirage.runtime import RUNTIME_ROOT
-why = _mirage_unavailable(Path(RUNTIME_ROOT))  # checks the CUDA device before it imports the native module
-if why is None:
-    try:
-        import superinfer.mpk.adapters.mirage.runtime.persistent_kernel  # noqa: F401
-    except Exception as exc:
-        why = f"persistent_kernel does not import: {type(exc).__name__}: {exc}"
-print(str(why).replace("\n", " "))
+# 4. Always import first, even on CPU. Device readiness has its own row below.
+why=$("$PY" - 2>&1 <<'PY' | tail -1
+try:
+    import superinfer.mpk.adapters.mirage.runtime.persistent_kernel
+except Exception as exc:
+    print(f"{type(exc).__name__}: {exc}".replace("\n", " "))
+else:
+    print("None")
 PY
 )
-if [ "$why" = "None" ]; then say "native import" "OK (the adapter's _mirage_unavailable is None)"
-else say "native import" "FAIL ($why) — S0.0 rows 2-4, then bash scripts/build-mirage-native.sh"; FAIL=1; fi
+if [ "$why" = "None" ]; then say "native import" "OK (PY=$PY; persistent_kernel imported)"
+else say "native import" "FAIL (PY=$PY; $why) — S0.0 rows 2-4, then bash scripts/build-mirage-native.sh"; FAIL=1; fi
 
 # 5. a CUDA device that is actually SM90
-cc=$($PY -c "import torch; print('%d.%d' % torch.cuda.get_device_capability(0) if torch.cuda.is_available() else 'none')" 2>/dev/null)
+if (( CPU )); then say "sm90 device" "SKIPPED (--cpu: CPU rehearsal; no CUDA device queried or launched)"
+else
+cc=$("$PY" -c "import torch; print('%d.%d' % torch.cuda.get_device_capability(0) if torch.cuda.is_available() else 'none')" 2>/dev/null)
 if [[ "$cc" == 9.* ]]; then say "sm90 device" "OK (compute capability $cc)"
 else say "sm90 device" "FAIL (compute capability ${cc:-unknown}) — the sheet is written for H200 (SM90) only"; FAIL=1; fi
+fi
 
+if (( ! BOOTSTRAP )); then
 # 6. checkpoint complete enough for S3 (weights and tokenizer); V4.1-Flash also by its index (S0.0 row 6)
 if [ -n "$MODEL" ] && [ -d "$MODEL" ]; then
   shards=$(ls "$MODEL"/*.safetensors 2>/dev/null | wc -l)
@@ -66,7 +105,7 @@ if [ -n "$MODEL" ] && [ -d "$MODEL" ]; then
   cfg=$([ -f "$MODEL/config.json" ] && echo yes || echo no)
   if [ "$shards" -gt 0 ] && [ "$tok" = yes ] && [ "$cfg" = yes ]; then
     if [[ "$(basename "$(realpath "$MODEL")")" == *DeepSeek-V4.1-Flash* ]]; then
-      idx=$($PY -c "from superinfer.mpk.builders.weights import open_checkpoint as o; i=o('$MODEL'); print(len(i.shards), i.total_bytes)" 2>&1 | tail -1)
+      idx=$("$PY" -c "from superinfer.mpk.builders.weights import open_checkpoint as o; import sys; i=o(sys.argv[1]); print(len(i.shards), i.total_bytes)" "$MODEL" 2>&1 | tail -1)
       if [ "$idx" = "48 510286023000" ]; then say "checkpoint" "OK (48 shards, 510286023000 bytes, tokenizer yes, config yes)"
       else say "checkpoint" "FAIL (open_checkpoint: '$idx', expected '48 510286023000') — docs/checkpoint-v41.md: DeepSeek-V4.1-Flash-1017 @ 1bae0e10, then $PY -c \"from superinfer.mpk.builders.weights import open_checkpoint as o; i=o('\$M'); print(len(i.shards), i.total_bytes)\""; FAIL=1; fi
     else
@@ -78,13 +117,20 @@ if [ -n "$MODEL" ] && [ -d "$MODEL" ]; then
 else
   say "checkpoint" "SKIPPED (pass the model dir as \$1; S3 needs it)"; FAIL=1
 fi
+fi
 
 # 7. the packed SM90 operand tasks are in the built core (patch 0004; task 1, docs/reports/task1-packed-operand.md)
 core="$RT/_native/$CORE_SO"
-if [ -f "$core" ] && LC_ALL=C grep -aq v41_linear_packed_hopper_impl "$core" && LC_ALL=C grep -aq v41_moe_packed_hopper_impl "$core"; then
-  say "packed tasks" "OK (v41_linear_packed_sm90, v41_moe_packed_sm90 in $CORE_SO)"
-else say "packed tasks" "FAIL (the core has no packed SM90 task codegen) — bash scripts/build-mirage-native.sh (applies 0004)"; FAIL=1; fi
+missing_symbols=$(packed_missing_symbols "$core")
+if [[ -z "$missing_symbols" ]]; then
+  if emitted=$("$PY" - < "$REPO/scripts/check-mirage-packed.py" 2>&1); then
+    say "packed tasks" "OK ($emitted)"
+  else
+    say "packed tasks" "FAIL (PY=$PY; expected ${PACKED_CODEGEN_SYMBOLS[*]}; ${emitted##*$'\n'}) — bash scripts/build-mirage-native.sh"; FAIL=1
+  fi
+else say "packed tasks" "FAIL ($core missing codegen symbol(s): ${missing_symbols//$'\n'/, }) — bash scripts/build-mirage-native.sh (applies 0004 and rebuilds stale cores)"; FAIL=1; fi
 
+if (( ! BOOTSTRAP )); then
 # 8. dtypes (G2): the checkpoint plans W4A8, every tensor is a release dtype, the map packs FP8/FP4 with no dtype
 #    error, and the device bytes fit one card when this is the single-card fixture
 if [ -n "$MODEL" ] && [ -f "$MODEL/config.json" ]; then
@@ -135,7 +181,10 @@ PY
 else
   say "dtypes" "SKIPPED (pass the model or fixture dir as \$1)"; FAIL=1
 fi
+fi
 
 echo
-[ "$FAIL" = "0" ] && echo "NODE-PREFLIGHT: PASS" || echo "NODE-PREFLIGHT: FAIL"
+if [ "$FAIL" != "0" ]; then echo "NODE-PREFLIGHT: FAIL"
+elif (( CPU )); then echo "NODE-PREFLIGHT: PASS (CPU rehearsal; SM90 readiness not checked)"
+else echo "NODE-PREFLIGHT: PASS"; fi
 exit "$FAIL"

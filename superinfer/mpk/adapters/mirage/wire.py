@@ -191,13 +191,37 @@ def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
     return steps
 
 
-def require_engram_support(plan: Any) -> None:
-    """Refuse a plan that omits Engram, before imports, allocation or registration on any device."""
-    if "engram_layer_ids" in plan.unmodeled and not plan.dropped_engram_layers:
-        raise WiringError(
-            "MPK wiring: Engram refused: no wired n-gram hash producer or row gather, and no SM90 engram_gate "
-            "task; multi-card Engram additionally needs the unimplemented engram_nvshmem_get capability "
-            "(NVSHMEM with peer-connected GPUs; design target 8xH200)")
+def require_engram_support(plan: Any, *, adapter: str = "mirage") -> None:
+    """Validate the actual chain and adapter; CPU support never authorizes device registration.
+
+    The default device refusal runs before imports, allocation or registration.
+    `adapter='cpu'` also checks the CPU dispatch rather than accepting plan metadata alone.
+    """
+    from superinfer.mpk.builders.engram import ENGRAM_OPS, engram_plan_gaps, has_engram
+    from superinfer.mpk.builders.engram_subset import subset_line
+
+    dropped = getattr(plan, "dropped_engram_layers", ())
+    if dropped:
+        if getattr(plan, "engram_layer_ids", ()) or any(op.name in ENGRAM_OPS for op in plan.ops):
+            raise WiringError("MPK wiring: Engram refused: subset still contains wired Engram ops")
+        if plan.unmodeled.get("engram_layer_ids") != subset_line(dropped):
+            raise WiringError("MPK wiring: Engram refused: dropped layers lack a matching subset record")
+        return
+    if not has_engram(plan):
+        return
+    gaps = engram_plan_gaps(plan)
+    if adapter == "cpu":
+        from superinfer.mpk.adapters.cpu.runtime import unsupported_ops
+
+        gaps += [f"{_label(op)}: {why}" for op, why in unsupported_ops(plan)]
+    elif adapter == "mirage":
+        gaps.append("no SM90 engram_gather kernel, no SM90 engram_gate task; remote Engram row gathering needs "
+                    "the unimplemented engram_nvshmem_get capability (NVSHMEM across the Engram group with "
+                    "peer-connected GPUs; design target 8xH200)")
+    else:
+        gaps.append(f"unknown Engram adapter {adapter}")
+    if gaps:
+        raise WiringError("MPK wiring: Engram refused: " + "; ".join(gaps))
 
 
 # -- what a glue task needs that the plan op does not give it -------------------------------------------------------
@@ -283,15 +307,16 @@ def head_only(plan: Any) -> Any:
     ops = [replace(op, index=i) for i, op in enumerate(op for op in plan.ops if op.stage in ("embed", "head"))]
     # This explicit smoke subplan has no decoder layers and therefore no Engram consumer.
     return replace(plan, ops=ops, unmodeled={k: v for k, v in plan.unmodeled.items() if k != "engram_layer_ids"},
-                   dropped_engram_layers=())
+                   dropped_engram_layers=(), engram_layer_ids=())
 
 
 def _linear_tasks(out_dim: int) -> int:
     """Linear task count over `out_dim` output columns: models/utils.py grid_for_rmsnorm_linear_layer's rule, with
     each task's column slice a multiple of TMA_COLS.
 
-    Each task's output (and residual) is a column slice of the bf16 row, and the swapAB task builds its TMA descriptor
-    on that slice's base (tma.cuh TASK_LINEAR_SWAPAB_HOPPER, param 2 / 3): the base must be 16-byte aligned. The
+    Each task's output (and residual) is a column slice of the bf16 row. The swapAB output descriptor retains the
+    allocation base and carries the slice in task_metadata.task_offset; the TMA store coordinate and the residual
+    descriptor's slice base must both be 16-byte aligned (tma.cuh TASK_LINEAR_SWAPAB_HOPPER, param 2 / 3). The
     upstream rule was written for Qwen3 widths; on V4.1's narrow outputs it gave 64 tasks over a 64-wide router
     (one column, a 2-byte step per task: the H200 fault, docs/reports/h200-run-2026-10-26.md). Below 96 or 64 tasks
     the count drops until every slice is aligned, down to one task for a width under 64 columns. A width of 256
@@ -619,14 +644,14 @@ def _allreduce(w: _Wiring, op: Any) -> None:
     auto_select_allreduce_implementation, which queries the local device: an H200 node has NVLink multicast."""
     if w.shard is None:
         raise WiringError(f"MPK wiring: {_label(op)} is a collective; it needs the rank's shard (world, rank)")
-    from superinfer.mpk.adapters.mirage.runtime import multigpu
+    from superinfer.mpk.adapters.mirage.runtime.multigpu import AllReduceStrategy_NvshmemTile
 
     ((src, _),), ((dst, _),) = op.inputs.items(), op.outputs.items()
     x = w.input(op, src)
     out = w.output(op, dst)
     cols = out.dim(1)
     tasks = cols // ALLREDUCE_TILE_COLS if cols % ALLREDUCE_TILE_COLS == 0 else 1
-    multigpu.AllReduceStrategy_NvshmemTile().register_tasks(
+    AllReduceStrategy_NvshmemTile().register_tasks(
         w.pk, tensors={"input": x, "output": out}, grid_dim=(tasks, 1, 1), block_dim=BLOCK,
         params=[w.shard.world, w.shard.rank])
     w.allreduce_tasks += 1
@@ -712,10 +737,24 @@ class _Wiring:
     def output(self, op: Any, key: str, *, integer: bool = False, dtype: str = "bf16",
                dims: tuple[int, ...] | None = None) -> Any:
         dtype = "int64" if integer else dtype
+        shape = dims or tuple(op.outputs[key])
+        name = self._name(op, key)
+        if key in {"swa_cache", "kv_cache_c", "kv_state", "kv_c", "k", "k_scale"}:
+            # init_request_resources resets the page allocator, not these model-owned
+            # buffers. In particular, the indexer scores a fixed context range during
+            # prefill, including cache rows the current request has not written yet.
+            # Keep an owner so every request starts with the same zero state, including
+            # the first (native new_tensor uses uninitialized cudaMalloc storage).
+            tensor = self.torch.zeros(shape, dtype=getattr(self.torch, _PK_DTYPES[dtype]),
+                                      device=self.meta["tokens"].device)
+            self.meta.setdefault("request_buffers", {})[name] = tensor
+            t = self.pk.attach_input(torch_tensor=tensor, name=name)
+            self.env[key] = t
+            return t
         symmetric = self.shard is not None and self.shard.world > 1 and key in _SYMMETRIC and (
             op.name in ("o_proj", "moe_combine", "argmax_pack") or kernel_of(op) == "nvshmem_tile_allreduce")
-        t = self.pk.new_tensor(dims=dims or tuple(op.outputs[key]), dtype=getattr(self.pkm, _PK_DTYPES[dtype]),
-                               name=self._name(op, key), io_category="nvshmem_tensor" if symmetric else "cuda_tensor")
+        t = self.pk.new_tensor(dims=shape, dtype=getattr(self.pkm, _PK_DTYPES[dtype]),
+                               name=name, io_category="nvshmem_tensor" if symmetric else "cuda_tensor")
         self.env[key] = t
         return t
 
@@ -780,6 +819,7 @@ class _Wiring:
         _, kv_heads, head_dim = op.buffers[key]
         cache = self.torch.zeros((self.pk.max_num_pages, PAGE_SIZE, kv_heads, head_dim), dtype=self.torch.bfloat16,
                                  device=self.meta["tokens"].device)
+        self.meta.setdefault("request_buffers", {})[self._name(op, key)] = cache
         return self.pk.attach_input(torch_tensor=cache, name=self._name(op, key))
 
 
@@ -863,6 +903,10 @@ class WiredKernel:
         self.launches = 0
         self._sequence: list[int] = []
 
+    def begin_request(self) -> None:
+        """A new request must launch even when its prompt matches the last continuation."""
+        self._sequence = []
+
     def generate(self, prompt: list[int], timeline: list[tuple[float, int]] | None = None) -> list[int]:
         """Prompt plus its greedy continuation, as the device wrote it into the tokens row.
 
@@ -873,6 +917,11 @@ class WiredKernel:
         if not 0 < len(prompt) < self.max_seq_length:
             raise RuntimeError(f"MPK wiring: prompt of {len(prompt)} tokens outside [1, {self.max_seq_length})")
         m = self.meta
+        self.begin_request()
+        for buffer in m.get("request_buffers", {}).values():
+            buffer.zero_()
+        if "logits_trace" in m:
+            m["logits_trace"].fill_(float("nan"))
         m["tokens"].zero_()
         m["tokens"][0, :len(prompt)] = self.torch.tensor(prompt, dtype=self.torch.int64)
         m["prompt_lengths"].fill_(len(prompt))
@@ -927,7 +976,7 @@ def _meta_tensors(torch: Any, max_seq_length: int, max_num_pages: int, device: s
 
 
 def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
-              max_seq_length: int | None = None, shard: Any = None) -> WiredKernel:
+              max_seq_length: int | None = None, shard: Any = None, capture_logits: bool = False) -> WiredKernel:
     """GPU-ONLY. Register every plan op through REGISTRARS on one offline PersistentKernel and compile it.
 
     `weights`: (op index, weight key) -> bf16 device tensor of the plan's shape (`fuse_weights`), plus
@@ -953,7 +1002,14 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
     pk, meta = _register(plan, steps, weights, length=length, device="cuda",
                          configuration=get_configurations_from_gpu(index), shard=shard)
     output_dir = tempfile.mkdtemp(prefix="mpk-v41-")
-    pk.compile(output_dir=output_dir)
+    capture = {}
+    if capture_logits:
+        if shard is not None:
+            raise WiringError("MPK wiring: diagnostic logits capture supports one rank")
+        trace = torch.empty((plan.max_new, plan.derived["vocab_size"][0]), dtype=torch.bfloat16, device=device)
+        meta["logits_trace"] = trace
+        capture = {"logits_trace": trace, "logits_trace_start": plan.seq_len}
+    pk.compile(output_dir=output_dir, **capture)
     return WiredKernel(pk, torch, meta, output_dir, length)
 
 

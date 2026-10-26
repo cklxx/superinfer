@@ -282,11 +282,38 @@ mpk_row() {
     --mpk-max-batch-size 1 --port "$MPK_PORT" --log-format json "${subset_args[@]}"
   wait_health "$MPK_PORT" || { tail -n 5 "$MPK_DIR/server.log"; return 1; }
   [ $DRY = 1 ] || nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv > "$MPK_DIR/mem-after-load.csv"
+  printf '%s\n' '{"input_ids": [0, 100, 200, 300], "sampling": {"max_new_tokens": 32, "temperature": 0}}' \
+    > "$MPK_DIR/first.request.json"
   curl -sf --noproxy '*' "http://127.0.0.1:$MPK_PORT/generate" -H 'X-Request-Id: v41-mpk-first' -H 'Content-Type: application/json' \
-    -d '{"input_ids": [0, 100, 200, 300], "sampling": {"max_new_tokens": 32, "temperature": 0}}' > "$MPK_DIR/first.json" \
+    --data-binary "@$MPK_DIR/first.request.json" > "$MPK_DIR/first.json" \
     || { echo "/generate failed"; return 1; }
   "$PY" -c "import json, sys; n = len(json.load(open(sys.argv[1]))['output_ids']); print('first request:', n, 'output ids'); sys.exit(n != 32)" \
     "$MPK_DIR/first.json" || return 1
+  if [ $DRY = 1 ]; then
+    "$PY" - "$MPK_DIR" "$MPK_PORT" <<'PY' || return 1
+import json
+import sys
+from pathlib import Path
+
+import httpx
+
+directory, port = Path(sys.argv[1]), sys.argv[2]
+first_body = json.loads((directory / "first.request.json").read_text())
+second_body = {**first_body, "input_ids": [9]}
+(directory / "second.request.json").write_text(json.dumps(second_body) + "\n")
+response = httpx.post(f"http://127.0.0.1:{port}/generate", json=second_body,
+                      headers={"X-Request-Id": "v41-mpk-second"}, timeout=120, trust_env=False)
+response.raise_for_status()
+(directory / "second.json").write_text(json.dumps(response.json()) + "\n")
+outputs = [json.loads((directory / name).read_text())["output_ids"] for name in ("first.json", "second.json")]
+for index, (body, ids) in enumerate(zip((first_body, second_body), outputs, strict=True), 1):
+    print(f"request {index} body: {json.dumps(body)}", flush=True)
+    print(f"request {index} output_ids: {json.dumps(ids)}", flush=True)
+assert all(len(ids) == 32 for ids in outputs), outputs
+assert outputs[0] != outputs[1], "CPU rehearsal returned identical IDs for different prompts"
+print("two-prompt HTTP check: PASS", flush=True)
+PY
+  fi
   "$PY" scripts/blackbox.py --url "http://127.0.0.1:$MPK_PORT" --timeout 120 | tee "$MPK_DIR/blackbox.txt"
   [ "${PIPESTATUS[0]}" = 0 ] || { echo "blackbox failed"; return 1; }
   local lab; lab=$(lab_run lab/configs/s3_mpk.yaml "http://127.0.0.1:$MPK_PORT" "$MPK_DIR/lab" | tail -n1) || return 1

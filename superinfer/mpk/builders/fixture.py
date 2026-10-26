@@ -6,7 +6,7 @@ dtypes and per-layer op sets. The subset is SMOKE_LAYERS. The release has six la
 each one is in the subset:
 
     kind                                              release layers                 in SMOKE_LAYERS
-    window only (compress ratio 0)                    0, 1                           0, 1 (1 is an Engram layer)
+    window only (compress ratio 0)                    0, 1                           0, 1
     ratio-2 KV + index source                         2, 8, 14                       2
     ratio-2 consumer (reads the nearest sources)      3-7, 9-13, 15-19               3
     ratio-1 consumer (18 more compressed pages)       21-23, 25-27, ..., 37-39       21 (reads 20), 25 (index from 24)
@@ -19,7 +19,9 @@ The subset is closed under that: every source a subset layer reads is in the sub
 op for op, shape for shape, dtype for dtype (tests/mpk/test_fixture.py). Weights: 8 layers x 7.4 GB + 2.65 GB
 embed/head = 61.8 GB in W4A8.
 
-`fixture_config` is the release config.json cut to the subset. `fixture_tensors` is the release's tensors for those
+`fixture_config` defaults to the release config.json cut to the subset, without the Engram module. An explicitly
+supplied config retains its Engram declarations, so unsupported Engram still refuses at wiring time.
+`fixture_tensors` is the release's tensors for those
 layers, renamed, at their release dtypes and shapes. Left out: the Engram tables (host-resident, read by no plan op,
 98 GB each) and the MTP layers (the smoke plan has none). `write_fixture` writes them with seeded values: a
 normal pool at std K^-0.5, quantised to the release format, tiled along the rows. The tiling makes 60 GB cheap to
@@ -53,9 +55,15 @@ class FixtureError(ValueError):
 
 def fixture_config(config: Mapping[str, Any] | None = None, layers: tuple[int, ...] = SMOKE_LAYERS) -> dict[str, Any]:
     """The release config cut to `layers` (renumbered 0..len-1). FixtureError when a subset layer reads a source
-    layer that is not in the subset."""
-    cfg = copy.deepcopy(dict(config or weights.release_index().config))
+    layer that is not in the subset. The default fixture has no Engram; explicit configs are authoritative."""
+    cfg = copy.deepcopy(dict(weights.release_index().config if config is None else config))
     t = cfg["text_config"]
+    if config is None:
+        # The generated smoke checkpoint omits the Engram tables. Do not inherit a module declaration from
+        # the release template for those absent tables, or erase declarations in an operator-supplied config.
+        for key in list(t):
+            if key.startswith("engram_"):
+                del t[key]
     n = t["num_hidden_layers"]
     if list(layers) != sorted(set(layers)) or not layers or layers[-1] >= n:
         raise FixtureError(f"layers {layers}: need increasing release layers in [0, {n})")
@@ -103,7 +111,7 @@ def fixture_tensors(layers: tuple[int, ...] = SMOKE_LAYERS) -> dict[str, tuple[s
 def fixture_index(config: Mapping[str, Any] | None = None) -> weights.CheckpointIndex:
     """A header-only CheckpointIndex of the fixture `config` describes (default: SMOKE_LAYERS), as `release_index` is
     of the release: it maps and sizes the fixture's plan, loads nothing."""
-    cfg = dict(config or fixture_config())
+    cfg = dict(fixture_config() if config is None else config)
     layers = tuple(cfg["fixture"]["release_layers"])
     tensors, offset = {}, 0
     for name, (dtype, shape, _) in with_experts(fixture_tensors(layers), cfg["text_config"]["n_routed_experts"]).items():

@@ -121,6 +121,13 @@ static PyObject *init_func(PyObject *self, PyObject *args) {
 
   init_persistent_kernel(meta_tensors, profiler_buffer, my_mpi_rank, num_workers, num_local_schedulers, num_remote_schedulers, max_seq_length, total_num_requests, eos_token_id, allocate_nvshmem_teams, model_tensor_names, model_tensor_ptrs, kv_group_block_sizes, kv_group_window_sizes);
 
+#ifdef MPK_CAPTURE_LOGITS
+  auto *trace = static_cast<uint16_t *>(global_model_tensors.at("__v41_diagnostic_logits"));
+  auto *step = static_cast<int const *>(meta_tensors[0]);
+  CUDA_CHECK(cudaMemcpyToSymbol(kernel::v41_diagnostic_logits, &trace, sizeof(trace)));
+  CUDA_CHECK(cudaMemcpyToSymbol(kernel::v41_diagnostic_step, &step, sizeof(step)));
+#endif
+
   Py_RETURN_NONE;
 }
 
@@ -443,9 +450,11 @@ class PersistentKernel:
         kv_groups: list = None,
         page_size: int = None,
         max_tokens_per_request: Optional[int] = None,
+        target_cc: Optional[int] = None,
     ):
         self.__finalized__ = False
         self._is_compiled = False
+        self._planning_only = False
         self.test_mode = test_mode
         self.do_sample = do_sample
         self.temperature = temperature
@@ -533,7 +542,9 @@ class PersistentKernel:
         }
         self.allocate_nvshmem_teams = 0
         # determine total number of requests for offline serving
-        self.target_cc = torch.cuda.get_device_properties(0).major * 10 + torch.cuda.get_device_properties(0).minor
+        # An explicit target permits native task-graph emission on the CPU.
+        self.target_cc = target_cc if target_cc is not None else (
+            torch.cuda.get_device_properties(0).major * 10 + torch.cuda.get_device_properties(0).minor)
 
         if test_mode:
             # Auto-allocate any meta tensors the test author didn't provide so
@@ -765,6 +776,12 @@ class PersistentKernel:
         # FIXME: currently assert that name is not None
         assert name is not None
         self._tensor_names[t.guid] = name
+        if torch_tensor.is_meta:
+            # Shape-only operands become real native allocation descriptors;
+            # they cannot be compiled into a runnable kernel without weights.
+            self._planning_only = True
+            self.kn_graph.attach_cuda_tensor(t, name.replace('.', '_'))
+            return t
         self.kn_graph.attach_torch_tensor(t, torch_tensor, name)
         # Track tensor for kernel reuse - tensor pointer can be passed at runtime
         self._model_tensors[name] = torch_tensor
@@ -2646,9 +2663,9 @@ class PersistentKernel:
         if self.target_cc == 100 or 90 <= self.target_cc < 100:
             # The SM100 output TMA needs each task's column slice 16-byte
             # aligned; a misaligned one dies at launch as an illegal
-            # instruction. SM90's swapAB task builds its output descriptor on
-            # the slice too (tma.cuh TASK_LINEAR_SWAPAB_HOPPER, param 2) and
-            # dies at descriptor creation.
+            # instruction. SM90's swapAB output descriptor keeps the allocation
+            # base and applies the slice as a TMA store coordinate; that
+            # coordinate must still advance in multiples of 16 bytes.
             cols_per_task = output.dim(1) // grid_dim[0]
             assert output.dim(1) % grid_dim[0] == 0 and cols_per_task % 8 == 0, (
                 f"linear_layer: {output.dim(1)} output columns over "
@@ -2694,9 +2711,8 @@ class PersistentKernel:
         self.kn_graph.customized([input, weight, residual, output], tb_graph)
         
         if 90 <= self.target_cc < 100:
-            # The swapAB task builds its residual and output descriptors on
-            # each task's column slice (tma.cuh, params 2 and 3): 16-byte
-            # aligned, or descriptor creation fails at launch.
+            # The residual descriptor's slice base and the output descriptor's
+            # column coordinate must both be 16-byte aligned (params 2 and 3).
             cols_per_task = output.dim(1) // grid_dim[0]
             assert output.dim(1) % grid_dim[0] == 0 and cols_per_task % 8 == 0, (
                 f"linear_with_residual_layer: {output.dim(1)} output columns "
@@ -3450,7 +3466,15 @@ class PersistentKernel:
         mpi_lib_path="/usr/lib/",
         **kwargs,
     ):
+        if self._planning_only:
+            raise ValueError("Cannot compile a task graph with meta tensor operands")
         assert not self._is_compiled
+
+        logits_trace = kwargs.get("logits_trace")
+        if logits_trace is not None:
+            if self.world_size != 1 or logits_trace.ndim != 2 or logits_trace.dtype != torch.bfloat16:
+                raise ValueError("logits capture requires a single-rank bf16 [output positions, vocab] tensor")
+            self._model_tensors["__v41_diagnostic_logits"] = logits_trace
         
         output_dir = kwargs.get("output_dir", None)
 
@@ -3538,6 +3562,10 @@ class PersistentKernel:
             test_mode=self.test_mode,
         )
         print("Compiling megakernel using the following command line:")
+        if logits_trace is not None:
+            cc_cmd += ["-DMPK_CAPTURE_LOGITS", f"-DMPK_CAPTURE_LOGITS_START={int(kwargs['logits_trace_start'])}",
+                       f"-DMPK_CAPTURE_LOGITS_ROWS={logits_trace.shape[0]}",
+                       f"-DMPK_CAPTURE_LOGITS_COLS={logits_trace.shape[1]}"]
         print(cc_cmd)
         subprocess.check_call(cc_cmd)
         

@@ -57,8 +57,13 @@ def test_each_layout_dry_run_passes_with_the_collective_fields(tmp_path, capsys,
 
 
 @pytest.mark.parametrize("layout, layers", [(1, "layer 1"), (8, "layers 1,14")])
-def test_dspark_base_rehearsals_retain_the_engram_refusal(capsys, layout, layers) -> None:
-    report, reason, refused = sc.dry_run(sc.DRY_PROTOCOL, world=layout)
+def test_dspark_base_rehearsals_retain_the_engram_refusal(tmp_path, capsys, layout, layers) -> None:
+    if layout == 1:
+        from superinfer.mpk.builders import fixture, weights
+
+        # The default fixture has no Engram; audit an explicit declaration.
+        (tmp_path / "config.json").write_text(json.dumps(fixture.fixture_config(weights.release_index().config)))
+    report, reason, refused = sc.dry_run(sc.DRY_PROTOCOL, world=layout, fixture_root=tmp_path)
     lines = capsys.readouterr().out.strip().splitlines()
     assert reason is None and report is not None
     assert report["runtime"] == "cpu" and report["itl_p50_ms"] > 0

@@ -16,6 +16,8 @@ ranks sum cannot reach a BF16 bit: 8 ranks reproduce one rank's logits exactly (
 Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emits with kernel=None):
 
     embedding                 row gather from embed_tokens
+    engram_hash/gather        host n-gram windows -> hash IDs -> index_select on the owning BF16 row block
+    engram_projection/gate    gathered rows -> KV projection -> normalized dot, signed sqrt, sigmoid and residual
     rmsnorm_hopper            x * rsqrt(mean(x^2) + rms_norm_eps) * weight
     linear_swapAB_hopper      x @ W.T; op.repeat > 1 splits input and W into that many groups (the o_groups Wv)
     ..._with_residual_hopper  x @ W.T + residual (the stream `x` as it stands); out_proj and shared_experts.w2 in
@@ -63,13 +65,14 @@ from typing import Any
 
 import torch
 
-from superinfer.mpk.builders.packed_weight import PackedWeight
-from superinfer.mpk.builders.weights import LOAD_DTYPES, fuse_weights
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
+from superinfer.mpk.builders.engram import NgramHashMapping, engram_plan_gaps
+from superinfer.mpk.builders.packed_weight import PackedWeight
 from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_tensor, tp_shards
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
 from superinfer.mpk.builders.v41_rope import rope_inv_freq, rope_kind
+from superinfer.mpk.builders.weights import LOAD_DTYPES, fuse_weights
 
 PAGE_SIZE = SPARSE_PAGE_SIZE
 OPERAND_TILE = 256  # rows of a packed matrix dequantised per GEMM call: the only BF16 copy that ever exists
@@ -124,6 +127,10 @@ class CPURuntime(BoundRuntime):
         self.shard = shard
         self.link = link
         self.tp = tp  # a tp_shard.TPShard when this runtime is one rank of a CPUGroupRuntime
+        if getattr(plan, "engram_layer_ids", ()) and "engram_layer_ids" not in plan.unmodeled:
+            gaps = engram_plan_gaps(plan)
+            if gaps:
+                raise UnsupportedOpError("CPU runtime: Engram refused: " + "; ".join(gaps))
         if shard is not None and shard.ranks > 1 and link is None:
             raise RuntimeError(f"CPU runtime: rank {shard.rank} of {shard.ranks} has no link to its neighbours")
         refused = unsupported_ops(plan, receives=shard.receives if shard is not None else (), group=tp is not None)
@@ -136,6 +143,8 @@ class CPURuntime(BoundRuntime):
         if config is None:
             raise RuntimeError("CPU runtime: no checkpoint config; norms, RoPE and routing read it")
         self.cfg = dict(config.get("text_config", config))
+        self._engram_mapping = (NgramHashMapping.from_config(self.cfg)
+                                if any(op.name == "engram_hash" for op in plan.ops) else None)
         experts = plan.derived["n_routed_experts"][0]
         self.experts = tp.experts if tp is not None else (0, experts)  # [lo, hi) of the routed experts held
         self.vocab_lo = tp.vocab[0] if tp is not None else 0  # the whole-vocab id of this runtime's logit 0
@@ -262,6 +271,22 @@ class CPURuntime(BoundRuntime):
         for key, value in fn(self, op, env, slot, position).items():
             env[key] = _stored(key, value)
 
+    def execute(self, inputs: Mapping[str, torch.Tensor], *, slot: int = 0, position: int = 0) -> _Env:
+        """Execute a module plan on supplied CPU tensors through the normal op dispatch.
+
+        Module inputs (including compressed n-gram windows and an hc_mult trunk) are
+        explicit. This does not claim to construct the decoder's missing HC stream.
+        """
+        if any(value.device.type != "cpu" for value in inputs.values()):
+            raise ValueError("CPU runtime execute needs CPU input tensors")
+        if self._w is None:
+            self._w = fuse_weights(self.plan, self.weights, self.tensors)
+        env = dict(inputs)
+        with torch.inference_mode():
+            for op in self.plan.ops:
+                self._apply(op, env, slot, position)
+        return env
+
     def weight(self, op: Any, key: str | None = None) -> torch.Tensor:
         return self._w[(op.index, key if key is not None else next(iter(op.weights)))]
 
@@ -381,6 +406,68 @@ def _out(op: Any) -> str:
 
 def _embedding(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     return {_out(op): rt.weight(op)[env["tokens"][:, 0]]}
+
+
+def _engram_hash(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    mapping = rt._engram_mapping
+    ids = mapping.hash_ids(env["ngram_token_ids"].numpy(), image_token_mask=env.get("image_token_mask"))
+    return {_out(op): torch.from_numpy(ids[mapping.layer_ids.index(op.layer)])}
+
+
+def _engram_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    if env["engram_hash_ids"].dtype not in (torch.int32, torch.int64):
+        raise UnsupportedOpError(f"CPU runtime: {_label(op)} needs integer row IDs")
+    ids, weight = env["engram_hash_ids"].to(torch.int64), rt.weight(op)
+    lo, hi = int(op.attrs["row_start"]), int(op.attrs["row_end"])
+    if weight.dtype != torch.bfloat16 or weight.shape[0] != hi - lo:
+        raise UnsupportedOpError(f"CPU runtime: {_label(op)} needs a BF16 row block [{lo}, {hi})")
+    outside = (ids != -1) & ((ids < lo) | (ids >= hi))
+    if outside.any():
+        row = int(ids[outside][0])
+        raise UnsupportedOpError(f"CPU runtime: {_label(op)} row {row} is outside local block [{lo}, {hi}); "
+                                 "remote Engram gathering needs engram_nvshmem_get (NVSHMEM)")
+    local = torch.where(ids == -1, 0, ids - lo)
+    rows = torch.index_select(weight, 0, local.reshape(-1)).reshape(*ids.shape, weight.shape[-1])
+    return {_out(op): rows.masked_fill((ids == -1)[..., None], 0)}
+
+
+def _engram_projection(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    rows = env["engram_rows"].flatten(1)
+    kv = torch.nn.functional.linear(rows, rt.weight(op))
+    return {_out(op): kv.reshape(op.outputs[_out(op)])}
+
+
+def engram_gate(hidden: torch.Tensor, kv: torch.Tensor, weight_hidden: torch.Tensor, weight_embed: torch.Tensor, *,
+                eps: float, clamp_value: float = 1e-6, image_token_mask: torch.Tensor | None = None) -> torch.Tensor:
+    """TileKernels 2.1.0 engram_gate_ref, float32 reductions and a BF16 output.
+
+    k has one vector per HC stream; the final kv vector is v, shared across streams.
+    Norms are unweighted; learned q/k weights enter only the dot product. The
+    signed square root precedes sigmoid, with sign(0)=0 (therefore gate(0)=1/2).
+    """
+    if hidden.ndim != 3:
+        raise ValueError("Engram hidden must be [tokens,hc_mult,hidden]")
+    tokens, hc, width = hidden.shape
+    if kv.shape != (tokens, hc + 1, width) or weight_hidden.shape != (hc, width) or weight_embed.shape != (hc, width):
+        raise ValueError("Engram kv and learned weights must match the HC trunk")
+    if eps <= 0 or clamp_value <= 0:
+        raise ValueError("Engram eps and clamp_value must be positive")
+    x, k, v = hidden.float(), kv[:, :hc].float(), kv[:, hc].float()
+    rstd_x = torch.rsqrt(x.square().mean(-1) + eps)
+    rstd_k = torch.rsqrt(k.square().mean(-1) + eps)
+    raw_dot = ((x * weight_hidden.float()) * (k * weight_embed.float())).sum(-1)
+    dot = raw_dot * rstd_x * rstd_k * width**-0.5
+    score = (dot.abs().clamp_min(clamp_value).sqrt() * dot.sign()).sigmoid()
+    output = (x + score[..., None] * v[:, None]).bfloat16()
+    if image_token_mask is not None:
+        output = torch.where(image_token_mask[:, None, None], hidden, output)
+    return output
+
+
+def _engram_gate(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    return {_out(op): engram_gate(env["engram_hidden"], env["engram_kv"], rt.weight(op, "engram.q_weight"),
+                                 rt.weight(op, "engram.k_weight"), eps=op.attrs["eps"],
+                                 clamp_value=op.attrs["clamp_value"], image_token_mask=env.get("image_token_mask"))}
 
 
 def _rmsnorm(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
@@ -633,6 +720,10 @@ _KERNELS: dict[str, _Fn] = {
     "argmax_reduce": _argmax_reduce,
 }
 _GLUE: dict[str, _Fn] = {
+    "engram_hash": _engram_hash,
+    "engram_gather": _engram_gather,
+    "engram_projection": _engram_projection,
+    "engram_gate": _engram_gate,
     "router_topk": _router_topk,
     "moe_combine": _moe_combine,
     "swa_kv_store": _swa_kv_store,

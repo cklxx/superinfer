@@ -152,7 +152,7 @@ class PlanOp:
     """One op of the decode graph. `kernel` is None when the SM90 runtime has no task for it."""
 
     name: str
-    stage: str  # embed | attn | moe | mlp | head | mtp
+    stage: str  # embed | attn | moe | mlp | head | mtp | engram
     kernel: str | None
     inputs: dict[str, tuple[int, ...]]
     outputs: dict[str, tuple[int, ...]]
@@ -168,6 +168,7 @@ class PlanOp:
     index: int = -1  # position in GraphPlan.ops; set by the builder
     param_bytes: int = 0  # set by the builder
     activation_bytes: int = 0  # inputs + outputs (not weights, not buffers), set by the builder
+    attrs: dict[str, Any] = field(default_factory=dict)  # op-specific addressing/scalars, never tensor storage
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,6 +209,7 @@ class GraphPlan:
     unmodeled: dict[str, str]  # config key -> what the plan leaves out
     kv_cache_bytes: int
     weights: str = "bf16"  # the weight format (WEIGHT_FORMATS); `dtype` is the activations'
+    engram_layer_ids: tuple[int, ...] = ()  # explicitly wired module layers, independent of omission descriptions
     dropped_engram_layers: tuple[int, ...] = ()  # explicit operator choice; also named in unmodeled
 
     @property

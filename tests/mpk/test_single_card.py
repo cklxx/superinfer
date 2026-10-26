@@ -124,13 +124,9 @@ def test_without_an_sm90_card_the_smoke_fails_in_one_line_and_writes_nothing(tmp
     assert not (tmp_path / "fx").exists()
 
 
-def test_the_dry_run_passes_with_every_g6_field(tmp_path, capsys, monkeypatch) -> None:
-    # every check but Engram's: the fixture holds release layer 1, an Engram layer, which main's wiring refuses
-    # (tests/mpk/test_bench_layouts.py holds the refusal itself)
-    from superinfer.mpk.adapters.mirage import wire
-
-    monkeypatch.setattr(wire, "require_engram_support", lambda plan: None)
-    assert sc.main(["smoke", "--dry-run", "--report", str(tmp_path / "r.jsonl")]) == 0
+def test_the_dry_run_passes_with_every_g6_field(tmp_path, capsys) -> None:
+    assert sc.main(["smoke", "--dry-run", "--fixture", str(tmp_path / "missing"),
+                    "--report", str(tmp_path / "r.jsonl")]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
     assert lines[-1].startswith("SMOKE-W4A8: DRY-RUN PASS mpk/cpu bf16 activations, w4a8 weights, in 16 out 8")
     assert any(line.startswith("DRY map: 0 unmapped ops") and "packed refusal none" in line for line in lines)

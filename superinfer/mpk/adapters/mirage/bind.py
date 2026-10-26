@@ -83,6 +83,9 @@ class MirageRuntime(BoundRuntime):
             raise KeyError(f"bound runtime: checkpoint tensor {name} is not in the parameter map")
 
     def prefill(self, slot: int, input_ids: Sequence[int]) -> Any:
+        if not 0 <= slot < self.max_batch_size or slot in self._positions or not input_ids:
+            return super().prefill(slot, input_ids)  # refuse without invalidating a live request
+        self.kernel().begin_request()
         self._history[slot] = [int(t) for t in input_ids]
         self._decoding = [slot]
         try:
@@ -103,13 +106,16 @@ class MirageRuntime(BoundRuntime):
         finally:
             self._decoding = None
 
-    def kernel(self) -> Any:
+    def kernel(self, *, capture_logits: bool = False) -> Any:
         """The compiled `wire.WiredKernel`: on the first call the loaded tensors are fused into plan weights and the
         PersistentKernel is compiled (what the first prefill does)."""
         if self._wired is None:
             weights = self._wire.fuse_loaded(self.plan, self.weights, self._loader.buffers, self._loader.written)
             self._wired = self._wire.wire_plan(self.plan, weights, device=self.device,
-                                               max_seq_length=self.max_model_len, shard=self._tp_shard)
+                                               max_seq_length=self.max_model_len, shard=self._tp_shard,
+                                               capture_logits=capture_logits)
+        elif capture_logits and "logits_trace" not in self._wired.meta:
+            raise RuntimeError("Mirage runtime: enable logits capture before the first kernel compilation")
         return self._wired
 
     def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> Any:
@@ -121,7 +127,9 @@ class MirageRuntime(BoundRuntime):
         return rows
 
     def free(self, slot: int) -> None:
-        self._history.pop(slot, None)
+        history = self._history.pop(slot, None)
+        if history is not None and self._wired is not None:
+            self._wired.begin_request()
         super().free(slot)
 
     def peak_hbm_bytes(self) -> int | None:
@@ -197,15 +205,27 @@ class MirageBinder:
     accelerators = ("cuda",)
     priority = 0
     runtime_class = MirageRuntime
+    runs_tp_world = True  # one tensor-parallel rank per process, selected by world and rank
+    requires_tp_rank = True  # each process owns one CUDA device and one NVSHMEM PE
 
     def unavailable(self, *, runtime_root: Path | None = None, **_: Any) -> str | None:
         return _mirage_unavailable(Path(runtime_root) if runtime_root is not None else default_runtime_root())
 
     def bind(self, plan: Any, *, index: int, max_batch_size: int, max_model_len: int, weights: Any = None,
-             runtime_root: Path | None = None, **_: Any) -> MirageRuntime:
+             runtime_root: Path | None = None, config: Any = None, world: int = 1,
+             rank: int | None = None, **_: Any) -> MirageRuntime:
+        shard = None
+        if world > 1:
+            from superinfer.mpk.builders.tp_shard import rank_parameters, tp_shard
+
+            if rank is None or not 0 <= rank < world:
+                raise ValueError(f"bind_runtime: tensor-parallel world {world} needs a rank in [0, {world})")
+            shard = tp_shard(plan, rank, world, config=config)
+            weights = rank_parameters(weights, plan, shard)
+            plan, index = shard.plan, rank
         root = Path(runtime_root) if runtime_root is not None else default_runtime_root()
         return MirageRuntime(plan, cuda_index=index, runtime_root=root, max_batch_size=max_batch_size,
-                             max_model_len=max_model_len, weights=weights)
+                             max_model_len=max_model_len, weights=weights, tp_shard=shard)
 
     def family_backend(self, model_family: str) -> type | None:
         from superinfer.mpk.adapters.mirage import qwen3

@@ -25,6 +25,7 @@ plan maps, nothing refuses, it fits one H200 per card, every op has a wired task
 the native core imports and the wiring does not refuse the plan, rank 0 registers. It then runs the whole protocol
 path (the same generate, timeline, statistics and verdict code) on the CPU runtime against a tiny W4A8 synthetic
 with the target's layer count, at DRY_PROTOCOL's lengths.
+For one card, an existing --fixture config is used; otherwise the generated default has no Engram module.
 
 Timing. The CPU runtime is timed per token on the host. The device runs the request as one persistent-kernel launch:
 prefill, then decode to the end. A host thread reads the device's step counter through a side stream while that
@@ -107,6 +108,22 @@ class Refused(Exception):
 def prompt_ids(vocab: int, n: int, seed: int = 0) -> list[int]:
     """The protocol's prompt: `n` seeded ids, the same on every run."""
     return [int(t) for t in np.random.default_rng(seed).integers(0, vocab, n)]
+
+
+def token_diff(a: Sequence[int], b: Sequence[int]) -> dict[str, Any]:
+    """Exact output-id comparison; positions are zero-based, excluding the prompt."""
+    different = [i for i in range(max(len(a), len(b))) if i >= min(len(a), len(b)) or a[i] != b[i]]
+    return {"lengths": [len(a), len(b)], "different_ids": len(different),
+            "first_differing_position": different[0] if different else None}
+
+
+def _argmax_tasks(vocab: int, runtime_name: str, world: int = 1) -> int:
+    if runtime_name == "mirage" and world == 1:
+        from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
+
+        workers, _ = get_configurations_from_gpu(0)
+        return workers if vocab % workers == 0 else 1
+    return 1
 
 
 def stats(timeline: Sequence[tuple[float, int]], prompt: int, out: int) -> dict[str, Any]:
@@ -199,7 +216,8 @@ def _hbm_used(torch: Any, device: str) -> int:
 
 
 def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = print,
-            world: int = 1, rank: int | None = None, barrier: Any = None) -> dict[str, Any]:
+            world: int = 1, rank: int | None = None, barrier: Any = None,
+            alpha: float = ALPHA_US) -> dict[str, Any]:
     """Load `model` on `runtime_name` ("mirage" or "cpu"), run `protocol`, return the report."""
     from superinfer.engine._safetensors import load_checkpoint
     from superinfer.mpk.builders.bind import bind_runtime
@@ -209,34 +227,18 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     index = open_checkpoint(model)
     cfg = index.config
     text = cfg.get("text_config", cfg)
-    argmax_tasks = 1
-    if runtime_name == "mirage" and world == 1:
-        from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
-
-        workers, _ = get_configurations_from_gpu(0)
-        argmax_tasks = workers if text["vocab_size"] % workers == 0 else 1
-    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, argmax_tasks=argmax_tasks, drop_engram_layers=DROP_ENGRAM)
+    argmax_tasks = _argmax_tasks(text["vocab_size"], runtime_name, world)
+    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, argmax_tasks=argmax_tasks,
+                           drop_engram_layers=DROP_ENGRAM)
     log(f"plan: {len(plan.ops)} ops, activations {plan.dtype}, weights {plan.weights}, "
         f"{plan.param_bytes / 2**30:.2f} GiB")
     t = time.perf_counter()
-    pmap = map_parameters(index, plan)
-    if runtime_name == "mirage" and world > 1:
-        from superinfer.mpk.adapters.mirage.bind import MirageRuntime, default_runtime_root
-        from superinfer.mpk.builders.tp_shard import rank_parameters, tp_shard
-
-        if rank is None:
-            raise Refused("a device rank needs its MPI rank")
-        shard = tp_shard(plan, rank, world, config=cfg)
-        runtime = MirageRuntime(shard.plan, cuda_index=rank, runtime_root=default_runtime_root(),
-                                max_batch_size=1, max_model_len=protocol.prompt + protocol.out,
-                                weights=rank_parameters(pmap, plan, shard), tp_shard=shard)
-        take = rank_loader(runtime, plan, rank, world)
-        collectives = len(shard.allreduces)
-    else:
-        runtime = bind_runtime(plan, device=runtime_name, max_batch_size=1, max_model_len=protocol.prompt + protocol.out,
-                               weights=pmap, config=cfg, world=world)
-        take = runtime.load_weight
-        collectives = len(runtime.shards[0].allreduces) if world > 1 else 0
+    runtime = bind_runtime(plan, device=runtime_name, max_batch_size=1, max_model_len=protocol.prompt + protocol.out,
+                           weights=map_parameters(index, plan), config=cfg, world=world, rank=rank)
+    take = rank_loader(runtime, plan, rank, world) if runtime_name == "mirage" and world > 1 else runtime.load_weight
+    collectives = sum(op.name in ("allreduce", "argmax_allreduce") for op in runtime.plan.ops)
+    if world > 1 and rank is None:
+        collectives = len(runtime.shards[0].allreduces)
     log(f"layout: {world} rank{'s' if world > 1 else ''}, {collectives} collectives per token")
     report = load_checkpoint(model, take)
     load_s = time.perf_counter() - t
@@ -254,6 +256,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     prompt = prompt_ids(text["vocab_size"], protocol.prompt)
     reference: list[int] | None = None
     drift: list[str] = []
+    drift_details: list[dict[str, Any]] = []
     t = time.perf_counter()
     held: list[int] = []  # device bytes in use after each warmup launch: N launches must hold one launch's
     for i in range(protocol.warmup):
@@ -263,6 +266,8 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         reference = reference or ids
         if ids != reference:
             drift.append(f"warmup {i}")
+            if len(drift_details) < 8:
+                drift_details.append({"request": drift[-1], **token_diff(reference, ids)})
         if device:
             held.append(_hbm_used(torch, runtime.device))
     warmup_s = time.perf_counter() - t
@@ -278,6 +283,8 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         reference = reference or ids
         if ids != reference:
             drift.append(f"rep {i}")
+            if len(drift_details) < 8:
+                drift_details.append({"request": drift[-1], **token_diff(reference, ids)})
         outputs.append(ids)
         reps.append(stats(timeline, protocol.prompt, protocol.out))
         if device:
@@ -285,8 +292,8 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         r = reps[-1]
         log(f"rep {i}: {len(ids)} ids, ttft {_ms(r['ttft_s'])} ms, {len(timeline) - 1} step observations")
     vocab = text["vocab_size"]
-    collective_ms = round(collectives * ALPHA_US / 1e3, 4)
     metrics = report_metrics(reps, protocol)
+    collective_ms = round(collectives * alpha / 1e3, 4)
     itl_p50 = metrics["itl_p50_ms"]
     return {
         "protocol": asdict(protocol), "engine": ENGINE, "runtime": runtime.metrics()["runtime"],
@@ -297,10 +304,10 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         "torch_peak_bytes": runtime.peak_hbm_bytes() if device else None,
         "first_ids": outputs[0][:protocol.first_ids] if outputs else [],
         "out_lengths": [len(o) for o in outputs],
-        "deterministic": not drift, "drift": drift[:8],
+        "deterministic": not drift, "drift": drift[:8], "drift_details": drift_details,
         "out_of_vocab": sorted({t for o in outputs for t in o if not 0 <= t < vocab})[:8],
         "load_s": round(load_s, 1), "warmup_s": round(warmup_s, 1),
-        "world": world, "cut": LAYOUTS[world], "collectives_per_token": collectives, "alpha_us": ALPHA_US,
+        "world": world, "cut": LAYOUTS[world], "collectives_per_token": collectives, "alpha_us": alpha,
         "collective_ms_per_token": collective_ms,
         "collective_share_of_itl": round(collective_ms / itl_p50, 4) if device and itl_p50 else None,
         "measured_on": "device" if device else "cpu", "device_fields": list(DEVICE_FIELDS),
@@ -342,10 +349,11 @@ def judge(report: dict[str, Any], protocol: Protocol, *, runtime: str, collectiv
     return None
 
 
-def summary(report: dict[str, Any]) -> str:
+def summary(report: dict[str, Any], *, include_layout: bool = False) -> str:
     hbm = report["peak_hbm_bytes"]
     p = report["protocol"]
-    return (f"{report['engine']}/{report['runtime']} {report['dtype']} activations, {report['weights']} weights, "
+    layout = f"{report['world']} card{'s' if report['world'] > 1 else ''}, " if include_layout else ""
+    return (f"{report['engine']}/{report['runtime']} {layout}{report['dtype']} activations, {report['weights']} weights, "
             f"in {p['prompt']} out {p['out']}: ttft {report['ttft_ms']} ms, itl p50 {report['itl_p50_ms']} / "
             f"p95 {report['itl_p95_ms']} ms, {report['decode_tok_s']} tok/s decode ({report['e2e_tok_s']} e2e), "
             f"peak HBM {'n/a' if hbm is None else f'{hbm / 1e9:.2f} GB'}, ids {report['first_ids'][:8]}")
@@ -420,7 +428,8 @@ BENCH_WIDTHS = {"vocab_size": 256, "hidden_size": 64, "head_dim": 32, "q_lora_ra
                 "o_lora_rank": 32, "o_groups": 8, "moe_intermediate_size": 256}
 
 
-def target_plan(world: int, protocol: Protocol | None = None, *, log: Any = print) -> dict[str, Any]:
+def target_plan(world: int, protocol: Protocol | None = None, *, fixture_root: Path | None = None,
+                log: Any = print, alpha: float = ALPHA_US) -> dict[str, Any]:
     """The layout's target checked on the CPU from its tensor headers alone, nothing allocated: the G3 fixture on one
     card, the release's (world, world, world) cut on `world`, at the protocol's lengths. Refused unless every rank's
     plan maps, nothing refuses, every rank's weights fit one H200, every op has a wired task and every rank's dataflow
@@ -435,7 +444,14 @@ def target_plan(world: int, protocol: Protocol | None = None, *, log: Any = prin
     from superinfer.mpk.builders.tp_shard import rank_bytes, rank_parameters, tp_shards
 
     protocol = protocol or PROTOCOL
-    index = fixture.fixture_index() if world == 1 else weights.release_index()
+    if world == 1:
+        config_path = fixture_root / "config.json" if fixture_root is not None else None
+        cfg = json.loads(config_path.read_text()) if config_path is not None and config_path.is_file() else None
+        log(f"DRY config: {config_path}" if cfg is not None else
+            "DRY config: generated single-card fixture (no Engram module)")
+        index = fixture.fixture_index(cfg)
+    else:
+        index = weights.release_index()
     cfg = index.config
     text = cfg.get("text_config", cfg)
     plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
@@ -498,8 +514,8 @@ def target_plan(world: int, protocol: Protocol | None = None, *, log: Any = prin
             f"{(budget - max(held) - tables / world) / 2**30:.2f} GiB per rank (memory fits; "
             "the gather and the gate are what is missing)")
     if world > 1:
-        log(f"DRY collective time at alpha {ALPHA_US} us: {collectives[0]} x {ALPHA_US} us = "
-            f"{collectives[0] * ALPHA_US / 1e3:.3f} ms per token (derived, docs/reports/alpha-measured-8xh200.md)")
+        log(f"DRY collective time at alpha {alpha} us: {collectives[0]} x {alpha} us = "
+            f"{collectives[0] * alpha / 1e3:.3f} ms per token (derived, docs/reports/alpha-measured-8xh200.md)")
     tensors = [(n, info.dtype, info.shape) for n, info in index.tensors.items()]
     experts = plan.derived["n_routed_experts"][0]
     stored = max(rank_bytes(tensors, rank, world, experts) for rank in range(world))
@@ -527,7 +543,8 @@ def _native_imports() -> str | None:
 
 
 def dry_run(protocol: Protocol, *, world: int = 1, cut: dict[str, Any] | None = None,
-            log: Any = print) -> tuple[dict[str, Any] | None, str | None, str | None]:
+            fixture_root: Path | None = None, log: Any = print,
+            alpha: float = ALPHA_US) -> tuple[dict[str, Any] | None, str | None, str | None]:
     """No device. `target_plan(world)` (or the `cut` it returned), rank 0's native registration when the core imports
     and the wiring does not refuse the plan, then `protocol` on the CPU runtime against a tiny W4A8 synthetic with the
     target's layer count: on one card, or on `world` in-process ranks (the CPU group, its allreduces summed in rank
@@ -538,7 +555,7 @@ def dry_run(protocol: Protocol, *, world: int = 1, cut: dict[str, Any] | None = 
 
     if cut is None:
         try:
-            cut = target_plan(world, log=log)
+            cut = target_plan(world, fixture_root=fixture_root, log=log, alpha=alpha)
         except Refused as exc:
             return None, str(exc), None
     layers = cut["engram_layers"]
@@ -567,7 +584,7 @@ def dry_run(protocol: Protocol, *, world: int = 1, cut: dict[str, Any] | None = 
         # The dry run selects the CPU runtime explicitly. Restore a caller's forced adapter afterwards.
         forced = os.environ.pop("SUPERINFER_MPK_RUNTIME", None)
         try:
-            report = measure(model, protocol, runtime_name="cpu", world=world, log=lambda m: log(f"DRY {m}"))
+            report = measure(model, protocol, runtime_name="cpu", world=world, log=lambda m: log(f"DRY {m}"), alpha=alpha)
         finally:
             if forced is not None:
                 os.environ["SUPERINFER_MPK_RUNTIME"] = forced
@@ -588,7 +605,7 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     refused = None
     try:
         if a.dry_run:
-            report, reason, refused = dry_run(base)
+            report, reason, refused = dry_run(base, fixture_root=a.fixture)
         else:
             problem = device_problem(fixture_device_bytes())
             if problem:
@@ -657,7 +674,7 @@ def rank_loader(runtime: Any, plan: Any, rank: int, world: int) -> Any:
     return take
 
 
-def bench_eight(model: Path, protocol: Protocol) -> dict[str, Any]:
+def bench_eight(model: Path, protocol: Protocol, *, alpha: float = ALPHA_US) -> dict[str, Any]:
     """One host, eight MPI processes, one NVSHMEM PE and one sliced checkpoint per process."""
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.builders import weights
@@ -680,7 +697,7 @@ def bench_eight(model: Path, protocol: Protocol) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="bench-w4a8-mpi-") as tmp:
         report_path = Path(tmp) / "report.jsonl"
         command = [launcher, "-n", "8", sys.executable, "-m", "superinfer.mpk.adapters.mirage.single_card", "bench-rank", "--model", str(model.resolve()),
-                   "--protocol-json", json.dumps(asdict(protocol)), "--report", str(report_path),
+                   "--protocol-json", json.dumps(asdict(protocol)), "--alpha-us", str(alpha), "--report", str(report_path),
                    "--collectives", str(len(shards[0].allreduces))]
         done = subprocess.run(command, check=False)
         if done.returncode:
@@ -702,6 +719,7 @@ def bench_rank(argv: list[str]) -> int:
         p = argparse.ArgumentParser()
         p.add_argument("--model", type=Path, required=True)
         p.add_argument("--protocol-json", required=True)
+        p.add_argument("--alpha-us", type=float, default=ALPHA_US)
         p.add_argument("--report", type=Path, required=True)
         p.add_argument("--collectives", type=int, required=True, help="the shard's allreduces per token")
         a = p.parse_args(argv)
@@ -709,7 +727,7 @@ def bench_rank(argv: list[str]) -> int:
         torch.cuda.set_device(rank)
         comm.Barrier()
         report = measure(a.model, protocol, runtime_name="mirage", world=world, rank=rank, barrier=comm.Barrier,
-                         log=lambda message: print(f"rank {rank}: {message}", flush=True))
+                         log=lambda message: print(f"rank {rank}: {message}", flush=True), alpha=a.alpha_us)
         reason = judge(report, protocol, runtime="mirage", collectives=a.collectives)
         if reason:
             raise Refused(f"rank {rank}: {reason}")
@@ -739,13 +757,13 @@ class BenchParser(argparse.ArgumentParser):
         raise Refused(message)
 
 
-def bench(argv: list[str]) -> int:
+def bench(argv: list[str], *, alpha: float | None = None) -> int:
     """Run both layouts and emit exactly one smoke-compatible REPORT JSON line per attempted layout."""
     try:
         p = BenchParser(description="W4A8 base bench: single-card fixture and eight-card (8,8,8) release shard")
         p.add_argument("--fixture", type=Path, default=FIXTURE_DIR)
         p.add_argument("--model", type=Path, help="full release checkpoint for the eight-card device run")
-        p.add_argument("--layout", choices=("all", "single", "eight"), default="all")
+        p.add_argument("--layout", choices=("all", "single", "eight", "1", "8"), default="all")
         p.add_argument("--dry-run", action="store_true", help="CPU synthetic timing; no GPU or full fixture write")
         p.add_argument("--report", type=Path, help="append the same REPORT JSON lines to this file")
         for name in ("prompt", "out", "warmup", "reps"):
@@ -757,8 +775,11 @@ def bench(argv: list[str]) -> int:
         protocol = replace(protocol, first_ids=min(protocol.first_ids, protocol.out))
         if protocol.prompt < 1 or protocol.out < 2 or protocol.warmup < 0 or protocol.reps < 1:
             raise Refused("need prompt >= 1, out >= 2, warmup >= 0 and reps >= 1")
-        alpha = measured_alpha()
-        worlds = (1, 8) if a.layout == "all" else (1,) if a.layout == "single" else (8,)
+        alpha = measured_alpha() if alpha is None else alpha
+        if not np.isfinite(alpha) or alpha <= 0:
+            raise Refused(f"invalid measured alpha {alpha}")
+        worlds = (1, 8) if a.layout == "all" else (1,) if a.layout in ("single", "1") else (8,)
+        refusals = []
         failures = []
         for world in worlds:
             report = {"protocol": asdict(protocol), "engine": ENGINE, "runtime": "cpu" if a.dry_run else "mirage",
@@ -768,7 +789,7 @@ def bench(argv: list[str]) -> int:
                       "collective_count": None, "collective_ms": None}
             try:
                 log = lambda message: print(f"[{world} card(s)] {message}")
-                cut = target_plan(world, log=log)
+                cut = target_plan(world, protocol, fixture_root=a.fixture, log=log, alpha=alpha)
                 report.update(cut["target"])
                 report.update(collective_ms=round(cut["target"]["collective_count"] * alpha / 1000, 8),
                               collective_alpha_us=alpha,
@@ -776,23 +797,25 @@ def bench(argv: list[str]) -> int:
                               collective_alpha_source="docs/reports/alpha-measured-8xh200.md",
                               peak_hbm_scope="max per card")
                 if a.dry_run:
-                    measured, dry_reason, _ = dry_run(protocol, world=world, cut=cut, log=log)
+                    measured, dry_reason, refusal = dry_run(protocol, world=world, cut=cut, log=log, alpha=alpha)
                     if dry_reason:
                         raise Refused(dry_reason)
+                    if refusal and a.layout in ("1", "8"):
+                        refusals.append(refusal)
                 elif world == 1:
                     problem = device_problem(fixture_device_bytes())
                     if problem:
                         raise Refused(f"{problem}; nothing written or launched")
                     if report["target_device_refusal"]:
                         raise Refused(report["target_device_refusal"])
-                    measured = measure(ensure_fixture(a.fixture), protocol, runtime_name="mirage")
+                    measured = measure(ensure_fixture(a.fixture), protocol, runtime_name="mirage", alpha=alpha)
                 else:
                     if a.model is None:
                         raise Refused("eight-card device run needs --model RELEASE_DIR")
                     problem = device_problem(report["target_mapped_weight_bytes_per_card"], cards=world)
                     if problem:
                         raise Refused(f"{problem}; nothing written or launched")
-                    measured = bench_eight(a.model, protocol)
+                    measured = bench_eight(a.model, protocol, alpha=alpha)
                 report.update(measured)
                 reason = judge(report, protocol, runtime="cpu" if a.dry_run else "mirage",
                                collectives=report["collective_count"])
@@ -814,6 +837,9 @@ def bench(argv: list[str]) -> int:
             raise Refused("; ".join(failures))
         # summary() describes one layout only, so name that layout or the line over-claims
         last = worlds[-1]
+        if refusals:
+            print("BENCH-W4A8: REFUSED " + "; ".join(refusals))
+            return 0
         print(f"BENCH-W4A8: {'DRY-RUN ' if a.dry_run else ''}PASS {summary(report)} "
               f"[layout {(last, last, last)}]; layouts " + ", ".join(str((w, w, w)) for w in worlds),
               flush=True)

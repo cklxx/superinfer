@@ -46,6 +46,43 @@ def plans():
 
 
 @pytest.mark.portable
+def test_default_fixture_does_not_inherit_the_release_engram_declaration() -> None:
+    release_cfg = weights.release_index().config
+    before = json.dumps(release_cfg, sort_keys=True)
+    cfg = fixture.fixture_config()
+    assert not any("engram" in key for key in cfg["text_config"])
+    # Explicit configs must keep their declarations so the device guard can still refuse them.
+    explicit = fixture.fixture_config(release_cfg)
+    assert explicit["text_config"]["engram_layer_ids"] == [1]
+    assert json.dumps(release_cfg, sort_keys=True) == before
+
+
+@pytest.mark.parametrize("mode", ["absent", "empty", "present"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_fixture_engram_declarations_survive_planning_without_insertion(mode, nested) -> None:
+    from superinfer.mpk.adapters.mirage import wire
+
+    cfg = fixture.fixture_config(weights.release_index().config)
+    if mode == "absent":
+        cfg["text_config"] = {key: value for key, value in cfg["text_config"].items() if "engram" not in key}
+    elif mode == "empty":
+        cfg["text_config"]["engram_layer_ids"] = []
+    if not nested:
+        cfg = {**cfg["text_config"], "quantization_config": cfg["quantization_config"]}
+    before = json.dumps(cfg, sort_keys=True)
+    plan = build_v41_graph(cfg, seq_len=2048, max_new=256)
+    assert len(plan.ops) == 196
+    assert json.dumps(cfg, sort_keys=True) == before
+    if mode == "present":
+        assert "engram_layer_ids" in plan.unmodeled
+        with pytest.raises(wire.WiringError, match="Engram refused"):
+            wire.require_engram_support(plan)
+    else:
+        assert "engram_layer_ids" not in plan.unmodeled
+        wire.require_engram_support(plan)
+
+
+@pytest.mark.portable
 def test_the_fixture_plan_is_the_release_plan_on_its_layers_op_for_op(plans) -> None:
     release_cfg, release, cfg, plan = plans
     t, rt = cfg["text_config"], release_cfg["text_config"]
@@ -140,8 +177,7 @@ def test_the_device_wiring_batches_one_token_and_feeds_one_new_token_per_step(pl
     from superinfer.mpk.adapters.mirage import wire
 
     _, _, _, plan = plans
-    # Exercise the runtime's token metadata using the explicit smoke subplan. The full fixture
-    # includes Engram, which must refuse before constructing a PersistentKernel.
+    # Exercise the runtime's token metadata using the explicit head subplan.
     plan = wire.head_only(plan)
     seen = {}
 
