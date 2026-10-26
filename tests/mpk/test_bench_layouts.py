@@ -80,11 +80,12 @@ def test_the_verdict_refuses_a_collective_count_that_is_not_the_layouts() -> Non
 
 def test_without_eight_sm90_cards_the_8_card_bench_fails_in_one_line(capsys) -> None:
     cut = sc.release_cut(8)
-    if sc.device_problem(max(cut["rank_bytes"]), cards=8) is None:
+    problem = sc.device_problem(max(cut["rank_bytes"]), cards=8)
+    if problem is None:
         pytest.skip("eight SM90 cards are visible")
     assert sc.main(["bench", "--layout", "eight", "--model", "not-loaded"]) == 1
     last = capsys.readouterr().out.strip().splitlines()[-1]
-    assert last.startswith("BENCH-W4A8: FAIL ") and "eight-card layout needs 8 visible H200 cards" in last
+    assert last.startswith("BENCH-W4A8: FAIL ") and problem in last and "nothing written or launched" in last
 
 
 def test_the_script_ends_the_8_card_dry_run_in_a_verdict(tmp_path) -> None:

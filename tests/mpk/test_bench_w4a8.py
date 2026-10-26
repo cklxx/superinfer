@@ -148,7 +148,6 @@ def test_bench_engram_refusal_precedes_the_mpi_launch(monkeypatch: pytest.Monkey
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.builders import weights
 
-    monkeypatch.setattr(sc, "eight_card_device_problem", lambda: None)
     monkeypatch.setattr(weights, "open_checkpoint", lambda _: weights.release_index())
     with pytest.raises(wire.WiringError, match="Engram refused"):
         sc.bench_eight(Path("not-loaded"), sc.PROTOCOL)
