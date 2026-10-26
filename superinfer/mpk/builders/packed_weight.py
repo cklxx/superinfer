@@ -37,24 +37,40 @@ class PackedWeight:
         grids = [s.reshape(-1, s.shape[-1]).view(torch.uint8) for s in scales]
         code = flat[0] if len(flat) == 1 else torch.cat(flat)
         grid = grids[0] if len(grids) == 1 else torch.cat(grids)
-        k = shape[-1]
-        lead = shape[:-2]
-        rows = shape[-2]
-        width = k if fmt == packed.FP8 else k // 2
-        experts = int(np.prod(lead)) if lead else 1
-        if tuple(code.shape) != (experts * rows, width):
+        width = shape[-1] if fmt == packed.FP8 else shape[-1] // 2
+        srows = -(-shape[-2] // packed.BLOCK) if fmt == packed.FP8 else shape[-2]
+        if code.shape[-1] != width:
             raise packed.PackedLayoutError(f"{label}: packed codes {list(code.shape)} do not fuse into plan shape "
                                            f"{list(shape)} ({fmt})")
-        srows = -(-rows // packed.BLOCK) if fmt == packed.FP8 else rows
-        if tuple(grid.shape) != (experts * srows, k // packed.BLOCK):
+        weight = cls.from_fused(fmt, code, grid, shape, label=label)
+        if grid.shape[-1] != shape[-1] // packed.BLOCK or grid.shape[0] % srows:
             raise packed.PackedLayoutError(f"{label}: packed scales {list(grid.shape)} do not fuse into plan shape "
                                            f"{list(shape)} ({fmt})")
         if (grid == 255).any():
             raise packed.PackedLayoutError(f"{label}: a scale byte 255 is NaN in F8_E8M0 ({records[0].name} ...)")
         if fmt == packed.FP8 and ((code & 0x7F) == 0x7F).any():
             raise packed.PackedLayoutError(f"{label}: an E4M3 code 0x7F/0xFF is NaN ({records[0].name} ...)")
-        return cls(fmt, code.reshape(*lead, rows, width).contiguous(), grid.reshape(*lead, srows, -1).contiguous(),
-                   tuple(shape))
+        return weight
+
+    @classmethod
+    def from_fused(cls, fmt: str, code: torch.Tensor, grid: torch.Tensor, shape: tuple[int, ...], *,
+                   label: str = "") -> PackedWeight:
+        """Views of already fused codes and scale grids (any shape, uint8, contiguous) as the weight of plan `shape`,
+        refusing what does not fit it. No copy: a device runtime loads the parts straight into these buffers
+        (`weights.fused_layout`), checking NaN codes and scales on the host as each part arrives."""
+        k = shape[-1]
+        lead = shape[:-2]
+        rows = shape[-2]
+        width = k if fmt == packed.FP8 else k // 2
+        experts = int(np.prod(lead)) if lead else 1
+        if code.numel() != experts * rows * width:
+            raise packed.PackedLayoutError(f"{label}: packed codes {list(code.shape)} do not fuse into plan shape "
+                                           f"{list(shape)} ({fmt})")
+        srows = -(-rows // packed.BLOCK) if fmt == packed.FP8 else rows
+        if grid.numel() != experts * srows * (k // packed.BLOCK):
+            raise packed.PackedLayoutError(f"{label}: packed scales {list(grid.shape)} do not fuse into plan shape "
+                                           f"{list(shape)} ({fmt})")
+        return cls(fmt, code.reshape(*lead, rows, width), grid.reshape(*lead, srows, k // packed.BLOCK), tuple(shape))
 
     @property
     def nbytes(self) -> int:

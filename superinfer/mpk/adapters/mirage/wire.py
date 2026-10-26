@@ -779,6 +779,16 @@ def fuse_weights(plan: Any, pmap: Any, tensors: dict[str, Any]) -> dict[tuple[in
         raise WiringError(str(exc)) from exc
 
 
+def fuse_loaded(plan: Any, pmap: Any, buffers: Mapping[Any, Any], written: set[str]) -> dict[tuple[int, str], Any]:
+    """GPU-ONLY here. `weights.fuse_loaded` (the buffers MirageRuntime loaded into), refusing as `WiringError`."""
+    from superinfer.mpk.builders import packed, weights
+
+    try:
+        return weights.fuse_loaded(plan, pmap, buffers, written)
+    except (weights.FusionError, packed.PackedLayoutError) as exc:
+        raise WiringError(str(exc)) from exc
+
+
 def _numel(shape: tuple[int, ...]) -> int:
     n = 1
     for d in shape:
