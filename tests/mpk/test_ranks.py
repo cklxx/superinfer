@@ -102,6 +102,18 @@ def test_shard_refusals(tiny):
         check_concatenation(plan, shards[::-1])
 
 
+def test_an_adapter_without_runs_shards_refuses_a_shard_with_runtime_error(tiny, monkeypatch):
+    """The Mirage adapter takes no shard: RuntimeError naming it and the rank, before its availability is asked."""
+    _, plan, pmap = tiny
+    monkeypatch.delenv(RUNTIME_ENV)
+    shard = shard_plan(plan, 8)[3]
+    with pytest.raises(RuntimeError) as refused:
+        bind_runtime(shard.plan, device="mirage", max_batch_size=1, max_model_len=MAX_LEN, weights=pmap, shard=shard)
+    message = str(refused.value)
+    assert type(refused.value) is RuntimeError and "\n" not in message, message
+    assert "the mirage adapter cannot run a plan shard (rank 3 of 8)" in message, message
+
+
 @pytest.mark.portable
 def test_full_v41_plan_cuts_into_eight(tiny):
     """The 1103 GB V4.1 plan in 8 shards: op for op the plan, every rank within 1% of an eighth."""

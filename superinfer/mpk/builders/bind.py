@@ -10,7 +10,8 @@
 
 `shard` (a `builders.shard.PlanShard`) and `link` (its `send(tensors)` / `receive()` to the next and previous rank)
 bind one pipeline rank: `plan` is then the shard's plan. Only an adapter whose binder sets `runs_shards` takes one;
-any other refuses with NotImplementedError rather than run a slice of the model as if it were all of it.
+any other refuses with RuntimeError rather than run a slice of the model as if it were all of it, and a forced adapter
+refuses before its availability is checked, since no machine would let it run one.
 
 `device="auto"` (or a CUDA index) asks `superinfer.mpk.port.select` (I-8): with a CUDA device visible, the first
 adapter serving CUDA that can run here, and a refusal naming every reason when none can, never an adapter without an
@@ -112,6 +113,14 @@ class BoundRuntime(ABC):
         return {"runtime": self.name, "device": self.device, "plan_ops": len(self.plan.ops), "steps": self._steps,
                 "peak_hbm_bytes": self.peak_hbm_bytes(), "kernels": list(launches.values())}
 
+
+def _refuse_shard(binder: port.RuntimeBinder, shard: Any) -> None:
+    if not getattr(binder, "runs_shards", False):
+        raise RuntimeError(
+            f"bind_runtime: the {binder.name} adapter cannot run a plan shard (rank {shard.rank} of "
+            f"{shard.ranks}): it has no way to receive the stream from the rank before it or send it on")
+
+
 def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, max_model_len: int,
                  runtime_root: Path | None = None, weights: Any = None, config: Any = None, shard: Any = None,
                  link: Any = None) -> port.Runtime:
@@ -129,16 +138,15 @@ def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, 
     if not isinstance(device, str):
         raise ValueError(f"bind_runtime: device={device!r}; expected auto, an adapter name, cuda[:N] or an index")
     options = {} if runtime_root is None else {"runtime_root": Path(runtime_root)}
+    if shard is not None and device in port.adapter_names():
+        _refuse_shard(port.adapters()[device], shard)
     try:
         binder = port.select(None if device == "auto" else device, accelerator=accelerator, **options)
     except ValueError as exc:
         raise ValueError(f"bind_runtime: device={device!r}; expected auto, an adapter name, cuda[:N] or an index "
                          f"({exc})") from None
     if shard is not None:
-        if not getattr(binder, "runs_shards", False):
-            raise NotImplementedError(
-                f"bind_runtime: the {binder.name} adapter cannot run a plan shard (rank {shard.rank} of "
-                f"{shard.ranks}): it has no way to receive the stream from the rank before it or send it on")
+        _refuse_shard(binder, shard)
         options.update(shard=shard, link=link)
     return binder.bind(plan, index=index, max_batch_size=max_batch_size, max_model_len=max_model_len,
                        weights=weights, config=config, **options)
