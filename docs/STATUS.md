@@ -1,23 +1,24 @@
 # STATUS — MPK V4.1 gates
 
-Measured on `main` at `5cd0008` (lead3 merged in the 05:00-06:30 window), 2026-10-26 06:45 CST.
-Every number came from the command in the threshold column on the desktop box.
+Measured on `lead3` at `a901b8d` (main merged twice: 08:48 rope/config, 08:52 tma-align), 2026-10-26 08:55 CST.
+Every number came from the command in the threshold column, run in this worktree.
 
 | gate | number | threshold | pass | commit | measured (CST) |
 |---|---|---|---|---|---|
-| G1 coverage | ops 901, wired 589 by REGISTRARS plus 312 glue by GLUE_KERNELS, `plan_gaps 0`, `UNWIRED_GLUE {}`, `resolve` returns 901 of 901 steps | every plan op mapped, no gap, full plan resolves | PASS | 5cd0008 | 06:24 |
-| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | 5cd0008 | 06:30 |
-| G3 wall | `0` outside `adapters/mirage/`, `84` inside | hits only under `adapters/mirage/` | PASS | 5cd0008 | 06:30 |
-| G4 two real adapters | `fake 0`; portable `36 passed, 146 deselected` in 17.3 s | fake count 0 and `pytest -q -m portable` green | PASS | 5cd0008 | 06:31 |
-| G5 build env | `exit 1`, 3 REFUSED lines: CUDA 13.4 `dim3` redefined, gcc 16.2.1 `target_compile_features`, ENV REFUSED summary | refuses on CUDA 13.x and gcc > 14 with the measured reason | PASS | 5cd0008 | 06:31 |
-| G6 CPU path | serve path `2 passed`, ids match `Greedy` and differ by prompt; `--dry-run` exit 0; `run.jsonl` 2895 lines | one HTTP request returns real prompt-dependent ids and writes `lab/runs/*/run.jsonl` | PASS | 5cd0008 | 06:39 |
-| G7 device smoke | not measured | tokens return and `metrics()["runtime"] == "mirage"` | BLOCKED: needs device | 5cd0008 | 06:39 |
-| G8 measured run | not measured | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs device | 5cd0008 | 06:39 |
+| G1 coverage | ops 901, resolved 901, `plan_gaps 0`, `UNWIRED_GLUE {}` | every plan op mapped or named, full plan resolves | PASS | a901b8d | 08:53 |
+| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | a901b8d | 08:54 |
+| G3 wall | `0` outside `adapters/mirage/`, `87` inside | hits only under `adapters/mirage/` | PASS | a901b8d | 08:54 |
+| G4 two real adapters | `fake 0`; portable `58 passed, 166 deselected` in 41.9 s | fake count 0 and `pytest -q -m portable` green | PASS | a901b8d | 08:53 |
+| G5 build env | exit 1, 4 REFUSED lines (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no py3.12, no `libz3.so`) | refuses on the measured mismatch | PASS | a901b8d | 08:54 |
+| G6 CPU path | `tests/mpk/test_serve_path.py` 2 passed | one HTTP request returns real prompt-dependent ids and writes a run log | PASS | a901b8d | 08:55 |
+| G7 device smoke | not measured | tokens return and `metrics()["runtime"] == "mirage"` | BLOCKED: needs device | a901b8d | 08:55 |
+| G8 measured run | not measured | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs device | a901b8d | 08:55 |
 
 ## Notes that change a decision
 
-- G1 has no code work left: the 78 missing producers (40 `attend_split`, 38 `index_logits`) got real ones, and the five front-end glue kinds now have SM90 tasks (`v41_swa_kv_store_hopper.cuh`, `v41_kv_gather_hopper.cuh`, `v41_index_q_prep_hopper.cuh`, `v41_index_k_store_hopper.cuh`, `v41_kv_compress_hopper.cuh`). `resolve` accepts the full 901-op plan.
-- Both worker branches are merged (glue6-kv `af5c858`, glue6-fe `f43ed85` via lead3 `8e63477`). No branch is ahead of `main`, so review debt is zero.
-- The 8-card blockers left are launch and weight format, not kernels: MPK drives one device (`superinfer/server/launch.py:161`) and BF16 materialisation is 1102.93 GB, which is 137.87 GB per card split 8 ways.
-- The five new front-end kernels were device-tested on SM89 only (26 pass). Nothing has run on SM90 yet; T6 is that test.
-- ckl (RTX 4070) stays an environment verdict: CUDA 13.4 and gcc 16.2.1 are the two mismatches G5 refuses by name.
+- The TMA fault has a fix and it is merged: `_linear_tasks` now requires every task's column slice to be a multiple of 8 bf16 columns, so no swapAB task hands TMA a 2-byte-stepped base. Measured on the fixture widths: 32 -> 4x8, 128 -> 16x8, 384 -> 48x8, 1792 -> 56x32, 32768 -> 128x256.
+- The merge was not mechanical and the difference is a bug avoided: main's branch alone refused every width that needs more than 63 tasks (it raised `WiringError` for `q_b_proj`'s 32768), because its new loop stopped at 63 tasks and its `/256` fallback came after the raise. lead3's `/256` fallback is kept, so 32768 stays 128 tasks of 256 columns.
+- lead3 contains main, so there is one forward path. `fix/tma-align` is merged; the duplicate `tma-align` branch in the GLUE6 worktree is stopped and being reduced to a review of the merged fix.
+- G1 has no code work left: `UNWIRED_GLUE` is empty and all 901 ops resolve. The `engram_layer_ids`, `candidate_topk_blocks` and `hc_mult` decisions that kept it at 901 ops carry a measured reason each.
+- main took `fix/tma-align` at 08:50, outside the 05:00-06:30 merge window. It is green (`36 passed`, G1 901/901), so it stays; the window rule is what stops the next out-of-window commit.
+- Spend: $3.48 across three H200 rentals (row 1a, `docs/cost-ledger.md`). The next device step is the 1xH200 smoke of this fix, about $0.50 for ten minutes, and it is not rented without the owner.

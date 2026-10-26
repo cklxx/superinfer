@@ -88,17 +88,44 @@ This was checked by running the rules on the real index's 96,085 names, with hea
 - With `include_mtp=True`, 11 ops stay in `unmapped_ops`. They are `mtp_enorm`, `mtp_hnorm` and `mtp_eh_proj` for each
   of the 3 MTP layers, plus `mtp_norm` for `mtp.0` and `mtp.1`. Only `mtp.2` carries `norm.weight`, next to the DSpark
   `markov_head` and `confidence_head`.
-- Either way, `map_parameters` then raises `DtypeMismatchError`: `checkpoint tensor layers.0.attn.wq_a.weight is
-  F8_E4M3, plan dtype is bf16; 46400 mapped tensors are stored narrower than the plan (quantization_config fp8,
-  experts fp4); the owned SM90 linear and MoE tasks are BF16-only`. The released checkpoint cannot feed the BF16
-  plan until a dequantizing load or FP8/FP4 SM90 tasks exist. F32 storage (`gate.bias`) is accepted as wider than
-  the plan.
+- Either way, the plain `map_parameters(index, plan)` then raises `DtypeMismatchError`: `checkpoint tensor
+  layers.0.attn.wq_a.weight is F8_E4M3, plan dtype is bf16; 46400 mapped tensors are stored narrower than the plan
+  (quantization_config fp8, experts fp4); the owned SM90 linear and MoE tasks are BF16-only`. F32 storage
+  (`gate.bias`) is accepted as wider than the plan.
+
+## Packed loading (branch packed-w)
+
+The MPK loader calls `map_parameters(index, plan, packed_weights=True)`. Those 46,400 tensors then stay in their
+stored format, each with its `.scale` sibling (`superinfer/mpk/builders/packed.py`):
+
+- `fp8_block32`: E4M3 codes plus one F8_E8M0 scale per 32×32 block.
+- `fp4_row32`: E2M1 pairs, low nibble first, plus one F8_E8M0 scale per 32 values of a row.
+
+A value is `code × 2^(scale − 127)`, exact in BF16. The CPU adapter dequantises 256-row operand tiles inside each GEMM
+(`packed_weight.PackedWeight.rows`), only the selected routed experts; the widened matrix never exists. A tensor that
+cannot stay packed is refused by name (`PackedRefusalError`): no scale sibling, a code dtype other than F8_E4M3/I8, a
+scale grid of the wrong shape or dtype, columns not a multiple of 32, mixed formats in one fused weight, a block that
+would straddle two fused tensors, a NaN scale byte (255) or E4M3 code (0x7F/0xFF), or an op that does not read the
+weight as a GEMM operand. The Mirage adapter refuses packed weights by name: its SM90 tasks read BF16 operands.
+
+Per rank, each pipeline shard (`builders/shard.py`, `--mpk-ranks`) maps only its own ops, so other shards' tensors
+are streamed past. For the default plan at release width (header-only synthetic, 40 layers, 384 experts; compressor
+and indexer weights counted at BF16), `python -m superinfer.mpk.builders.packed_measure --release-bytes --ranks 8`:
+
+| | all weights | largest of 8 pipeline shards |
+|---|---|---|
+| BF16 (widened) | 1103.05 GB | 138.88 GB |
+| packed | 298.19 GB | 38.27 GB |
 
 ## Synthetic checkpoint (no-GPU path)
 
 ```sh
-.venv/bin/python -m superinfer.mpk.builders.weights --synthetic DIR [--layers 2 --experts 8 --seed 0]
+.venv/bin/python -m superinfer.mpk.builders.weights --synthetic DIR [--layers 2 --experts 8 --seed 0] [--tiny]
+                                                                     [--quant packed|widened]
 ```
+
+`--quant packed` stores the matrices the release stores narrow in the release layout (codes plus `.scale`);
+`--quant widened` stores the same draws as their exact BF16 values, the baseline a load-time widening would hold.
 
 The command writes the files below. They are generated at run time and never committed.
 
