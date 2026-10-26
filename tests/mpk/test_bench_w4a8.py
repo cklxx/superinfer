@@ -157,10 +157,10 @@ def test_bench_empty_exception_still_reports_both_layout_failures(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def broken_plan(*_: object) -> None:
+    def broken_plan(*_: object, **__: object) -> None:
         raise RuntimeError()
 
-    monkeypatch.setattr(sc, "bench_plan", broken_plan)
+    monkeypatch.setattr(sc, "target_plan", broken_plan)
     assert sc.main(["bench", "--dry-run"]) == 1
     lines = capsys.readouterr().out.splitlines()
     assert sum(line.startswith("REPORT ") for line in lines) == 2
