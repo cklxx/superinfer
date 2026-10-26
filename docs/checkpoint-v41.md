@@ -11,7 +11,8 @@ The interface is the lead's `docs/mpk-v41-run.md` §10 I-2. This page records th
 | shards | **48**, `model-00001-of-00048.safetensors` … `model-00048-of-00048.safetensors` | `model.safetensors.index.json` at that revision |
 | tensors | 96,085 (vision tower and aligner included) | same index, `weight_map` |
 | bytes on disk | **510,286,023,000** (510.29 GB) of tensor payload | same index, `metadata.total_size` |
-| plan parameter bytes, BF16 | 1,102,929,899,520 (1102.93 GB) without MTP; 1,131,399,686,400 with `include_mtp` | `build_v41_graph(fixture config, seq_len=2048, max_new=256).param_bytes` |
+| plan parameter bytes, BF16 | 1,102,929,899,520 (1102.93 GB) without MTP; 1,131,399,686,400 with `include_mtp` | `build_v41_graph(fixture config, seq_len=2048, max_new=256, weights="bf16").param_bytes` (measured before task 1; 1,103,081,994,240 since) |
+| plan parameter bytes, W4A8 (the default for this config since G2) | 298,377,902,080 (298.38 GB, 277.89 GiB) without MTP, within 0.01% of the device bytes of the release map | `build_v41_graph(fixture config, seq_len=2048, max_new=256).param_bytes`; `tests/mpk/test_dtype_policy.py` |
 
 The index was fetched on 2026-10-25 from `https://hf-mirror.com/deepseek-ai/DeepSeek-V4.1-Flash-1017/resolve/1bae0e10…/model.safetensors.index.json`.
 It was 7,470,294 bytes, sha256 `74b0686a3d2891980d5e303251b075a3bccae2c2ff650747db2620a649b98fa8`.
