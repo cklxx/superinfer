@@ -1,0 +1,237 @@
+// SuperInfer task for the copied Mirage runtime (Apache-2.0); see NOTICE.
+#pragma once
+#include "../common/utils.cuh"
+#include <cuda_fp16.h>
+#include <cuda_fp8.h>
+#include <stdint.h>
+
+// ============ DeepSeek-V4.1 packed operand path: FP8 / FP4 weights ============
+//
+// The release stores its matrices narrow (docs/checkpoint-v41.md,
+// superinfer/mpk/builders/packed.py):
+//   FP8  E4M3 codes,  1 byte per value, dense projections (32x32 UE8M0 blocks)
+//   FP4  E2M1 pairs, low nibble first, routed experts (1x32 UE8M0 groups)
+// A value is code * 2^(scale_byte - 127) (deepinfer dequantize_checkpoint_weight).
+// Both tasks take the scales per row, uint8 [rows, K / 32]: the FP8 grid is
+// expanded along rows at bind time (each 32x32 block's byte copied to its 32
+// rows, packed_weight.PackedWeight.row_scales), which is lossless and lets a
+// task or a gate/up shuffle cut the rows anywhere.
+//
+// Activations stay BF16 and accumulate in FP32: the result is the BF16 GEMM of
+// the dequantised weight up to summation order. Weight-bandwidth bound at
+// decode batch sizes, so the operand is SIMT: a warp per output row, a lane per
+// 32-value group (one scale), 16-byte loads.
+//
+// linear, one task per ROWS output columns (grid.x splits the weight rows):
+//   x         T     [BATCH, K]        row stride X_STRIDE
+//   w         uint8 [ROWS, K or K/2]  this task's rows
+//   s         uint8 [ROWS, K / 32]
+//   residual  T     [BATCH, ROWS]     row stride RES_STRIDE, or nullptr
+//   out       T     [BATCH, ROWS]     row stride OUT_STRIDE:
+//             bf16(acc), or bf16(bf16(acc) + residual) as linear_swapAB_hopper
+//
+// MoE, grid (EXPERT_STRIDE, column tasks): task (bx, by) walks active experts
+// bx, bx + EXPERT_STRIDE, ... and computes rows [by * ROWS, by * ROWS + ROWS) of
+// each, as moe_linear_sm90_task_impl does:
+//   x        T     W13: [BATCH, K]; W2: [BATCH, TOPK, K]
+//   w        uint8 [EXPERTS, N_FULL, K or K/2]   offset to this task's rows
+//   s        uint8 [EXPERTS, N_FULL, K / 32]     same
+//   routing  int32 [EXPERTS, BATCH]   top-k slot + 1, 0 = not routed
+//   mask     int32 [EXPERTS + 1]      active expert ids, then their count
+//   out      T     [BATCH, TOPK, N_FULL]  offset to this task's columns
+// Any blockDim.x that is a multiple of 32. No shared memory.
+
+namespace kernel {
+
+constexpr int V41_PACKED_FP8 = 0;
+constexpr int V41_PACKED_FP4 = 1;
+
+// 2^(s - 127); s = 0 is the FP32 subnormal 2^-127. 255 (NaN) is refused at load.
+__device__ __forceinline__ float v41_packed_ue8m0(uint32_t s) {
+  return s ? __int_as_float(static_cast<int>(s << 23)) : __int_as_float(0x00400000);
+}
+
+// Two E4M3 codes (low byte first) -> two floats, exact through FP16.
+__device__ __forceinline__ float2 v41_packed_e4m3x2(uint32_t pair) {
+  __half2_raw h = __nv_cvt_fp8x2_to_halfraw2(
+      static_cast<__nv_fp8x2_storage_t>(pair & 0xFFFF), __NV_E4M3);
+  return __half22float2(*reinterpret_cast<__half2 *>(&h));
+}
+
+// One E2M1 code -> float: e = 0 is 0 or 0.5, else (2 + m) * 2^e / 4.
+__device__ __forceinline__ float v41_packed_e2m1(uint32_t c) {
+  uint32_t const e = (c >> 1) & 3, m = c & 1;
+  float const mag = e ? static_cast<float>((2 + m) << e) * 0.25f
+                      : 0.5f * static_cast<float>(m);
+  return (c & 8) ? -mag : mag;
+}
+
+// The 32 weight values of group g of one row, unscaled.
+template <int FMT>
+__device__ __forceinline__ void v41_packed_group(uint8_t const *row, int g,
+                                                 float (&v)[32]) {
+  if constexpr (FMT == V41_PACKED_FP8) {
+    uint4 const *p = reinterpret_cast<uint4 const *>(row + g * 32);
+    uint4 const q[2] = {__ldg(p), __ldg(p + 1)};
+    uint32_t const *words = reinterpret_cast<uint32_t const *>(q);
+#pragma unroll
+    for (int i = 0; i < 8; i++) {
+      float2 const lo = v41_packed_e4m3x2(words[i]);
+      float2 const hi = v41_packed_e4m3x2(words[i] >> 16);
+      v[4 * i] = lo.x;
+      v[4 * i + 1] = lo.y;
+      v[4 * i + 2] = hi.x;
+      v[4 * i + 3] = hi.y;
+    }
+  } else {
+    uint4 const q = __ldg(reinterpret_cast<uint4 const *>(row + g * 16));
+    uint32_t const words[4] = {q.x, q.y, q.z, q.w};
+#pragma unroll
+    for (int i = 0; i < 4; i++) {
+#pragma unroll
+      for (int j = 0; j < 8; j++) {
+        v[8 * i + j] = v41_packed_e2m1((words[i] >> (4 * j)) & 15);
+      }
+    }
+  }
+}
+
+// acc[b] += sum over this lane's groups of scale_g * (w_g . x_b,g).
+template <typename T, int FMT, int K, int BATCH>
+__device__ __forceinline__ void v41_packed_row_dot(uint8_t const *w,
+                                                   uint8_t const *s,
+                                                   T const *x,
+                                                   int x_stride,
+                                                   int lane,
+                                                   float (&acc)[BATCH]) {
+  static_assert(K % 32 == 0, "K must be whole 32-value scale groups");
+  constexpr int GROUPS = K / 32;
+#pragma unroll 2
+  for (int g = lane; g < GROUPS; g += 32) {
+    float v[32];
+    v41_packed_group<FMT>(w, g, v);
+    float const scale = v41_packed_ue8m0(s[g]);
+#pragma unroll
+    for (int b = 0; b < BATCH; b++) {
+      uint4 const *xp =
+          reinterpret_cast<uint4 const *>(x + b * x_stride + g * 32);
+      float p = 0.0f;
+#pragma unroll
+      for (int i = 0; i < 4; i++) {
+        uint4 const q = xp[i];
+        T const *xs = reinterpret_cast<T const *>(&q);
+#pragma unroll
+        for (int j = 0; j < 8; j++) {
+          p = fmaf(v[8 * i + j], static_cast<float>(xs[j]), p);
+        }
+      }
+      acc[b] = fmaf(p, scale, acc[b]);
+    }
+  }
+}
+
+__device__ __forceinline__ float v41_packed_warp_sum(float v) {
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) {
+    v += __shfl_xor_sync(0xffffffff, v, o);
+  }
+  return v;
+}
+
+template <typename T,
+          int BATCH,
+          int ROWS,
+          int K,
+          int FMT,
+          int X_STRIDE,
+          int OUT_STRIDE,
+          int RES_STRIDE>
+__device__ __forceinline__ void
+    v41_linear_packed_hopper_impl(void const *x_ptr,
+                                  void const *w_ptr,
+                                  void const *s_ptr,
+                                  void const *residual_ptr,
+                                  void *output_ptr) {
+  constexpr int ROW_BYTES = FMT == V41_PACKED_FP8 ? K : K / 2;
+  T const *x = static_cast<T const *>(x_ptr);
+  uint8_t const *w = static_cast<uint8_t const *>(w_ptr);
+  uint8_t const *s = static_cast<uint8_t const *>(s_ptr);
+  T const *residual = static_cast<T const *>(residual_ptr);
+  T *out = static_cast<T *>(output_ptr);
+  int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+  int const num_warps = blockDim.x / 32;
+  for (int r = warp; r < ROWS; r += num_warps) {
+    float acc[BATCH];
+#pragma unroll
+    for (int b = 0; b < BATCH; b++) {
+      acc[b] = 0.0f;
+    }
+    v41_packed_row_dot<T, FMT, K, BATCH>(
+        w + static_cast<size_t>(r) * ROW_BYTES, s + r * (K / 32), x, X_STRIDE,
+        lane, acc);
+#pragma unroll
+    for (int b = 0; b < BATCH; b++) {
+      float const sum = v41_packed_warp_sum(acc[b]);
+      if (lane == 0) {
+        T y = T(sum);
+        if (residual != nullptr) {
+          y = y + residual[b * RES_STRIDE + r];
+        }
+        out[b * OUT_STRIDE + r] = y;
+      }
+    }
+  }
+}
+
+template <typename T,
+          int BATCH,
+          int ROWS,
+          int K,
+          int FMT,
+          int N_FULL,
+          int EXPERTS,
+          int TOPK,
+          int EXPERT_STRIDE,
+          bool W13>
+__device__ __forceinline__ void
+    v41_moe_packed_hopper_impl(void const *x_ptr,
+                               void const *w_ptr,
+                               void const *s_ptr,
+                               void const *routing_ptr,
+                               void const *mask_ptr,
+                               void *output_ptr,
+                               int expert_offset) {
+  constexpr int ROW_BYTES = FMT == V41_PACKED_FP8 ? K : K / 2;
+  T const *x = static_cast<T const *>(x_ptr);
+  uint8_t const *w = static_cast<uint8_t const *>(w_ptr);
+  uint8_t const *s = static_cast<uint8_t const *>(s_ptr);
+  int const *routing = static_cast<int const *>(routing_ptr);
+  int const *mask = static_cast<int const *>(mask_ptr);
+  T *out = static_cast<T *>(output_ptr);
+  int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+  int const num_warps = blockDim.x / 32;
+  int const active = mask[EXPERTS];
+  for (int a = expert_offset; a < active; a += EXPERT_STRIDE) {
+    int const e = mask[a];
+    for (int b = 0; b < BATCH; b++) {
+      int const slot = routing[e * BATCH + b];
+      if (slot <= 0) {
+        continue;
+      }
+      T const *xb = W13 ? x + b * K : x + (b * TOPK + slot - 1) * K;
+      T *ob = out + (b * TOPK + slot - 1) * N_FULL;
+      for (int r = warp; r < ROWS; r += num_warps) {
+        size_t const row = static_cast<size_t>(e) * N_FULL + r;
+        float acc[1] = {0.0f};
+        v41_packed_row_dot<T, FMT, K, 1>(
+            w + row * ROW_BYTES, s + row * (K / 32), xb, K, lane, acc);
+        float const sum = v41_packed_warp_sum(acc[0]);
+        if (lane == 0) {
+          ob[r] = T(sum);
+        }
+      }
+    }
+  }
+}
+
+} // namespace kernel

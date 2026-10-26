@@ -1,0 +1,197 @@
+diff --git i/include/mirage/kernel/task_register.h w/include/mirage/kernel/task_register.h
+index 8fd8205..2ea9f75 100644
+--- i/include/mirage/kernel/task_register.h
++++ w/include/mirage/kernel/task_register.h
+@@ -235,6 +235,10 @@ public:
+       std::vector<int> const &params);
+   int register_v41_kv_compress_sm90_task(threadblock::Graph const &bgraph,
+       std::vector<int> const &params);
++  int register_v41_linear_packed_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_moe_packed_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
+   // the static megakernel task types (include/mirage/static_megakernel/); run
+   // only in the generated static layer
+   int register_gemm_tile_sm100_task(threadblock::Graph const &bgraph,
+diff --git i/include/mirage/persistent_kernel/runtime_header.h w/include/mirage/persistent_kernel/runtime_header.h
+index bfd603f..ce4f476 100644
+--- i/include/mirage/persistent_kernel/runtime_header.h
++++ w/include/mirage/persistent_kernel/runtime_header.h
+@@ -137,6 +137,8 @@ enum TaskType {
+   TASK_V41_INDEX_Q_PREP_SM90 = 173,
+   TASK_V41_INDEX_K_STORE_SM90 = 174,
+   TASK_V41_KV_COMPRESS_SM90 = 175,
++  TASK_V41_LINEAR_PACKED_SM90 = 176,
++  TASK_V41_MOE_PACKED_SM90 = 177,
+   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
+   // SM100 Tasks
+   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task
+diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
+index 52904e0..dc88e86 100644
+--- i/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -875,6 +875,14 @@ void Graph::register_task_for_op(KNOperator const *op,
+     int variant_id =
+         task_register->register_v41_kv_compress_sm90_task(customized->bgraph, params);
+     task_config[op] = std::make_tuple(4, (params.size() > 1 && params[1] > 1 ? 3 : 2), TASK_V41_KV_COMPRESS_SM90, variant_id);
++  } else if (name == "v41_linear_packed_sm90") {
++    int variant_id =
++        task_register->register_v41_linear_packed_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple((params.size() > 1 && params[1] ? 4 : 3), 1, TASK_V41_LINEAR_PACKED_SM90, variant_id);
++  } else if (name == "v41_moe_packed_sm90") {
++    int variant_id =
++        task_register->register_v41_moe_packed_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(5, 1, TASK_V41_MOE_PACKED_SM90, variant_id);
+   } else if (name == "moe_mul_sum_add_sm100") {
+     int variant_id = task_register->register_moe_mul_sum_add_sm100_task(
+         customized->bgraph, params);
+diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
+index 659a601..c0df829 100644
+--- i/src/kernel/runtime.cc
++++ w/src/kernel/runtime.cc
+@@ -353,6 +353,7 @@ void register_mugraph(
+                 task_type == TASK_MOE_W2_LINEAR_SM100 ||
+                 task_type == TASK_MOE_W13_LINEAR_SM90 ||
+                 task_type == TASK_MOE_W2_LINEAR_SM90 ||
++                task_type == TASK_V41_MOE_PACKED_SM90 ||
+                 task_type == TASK_MOE_W13_FP8_SM100 ||
+                 task_type == TASK_MOE_W2_FP8_SM100) {
+               task.task_metadata.expert_offset = bid.x;
+@@ -1888,6 +1889,8 @@ TaskGraphResult print_task_graph(
+   task_type_to_name[TASK_V41_INDEX_Q_PREP_SM90] = "TASK_V41_INDEX_Q_PREP_SM90";
+   task_type_to_name[TASK_V41_INDEX_K_STORE_SM90] = "TASK_V41_INDEX_K_STORE_SM90";
+   task_type_to_name[TASK_V41_KV_COMPRESS_SM90] = "TASK_V41_KV_COMPRESS_SM90";
++  task_type_to_name[TASK_V41_LINEAR_PACKED_SM90] = "TASK_V41_LINEAR_PACKED_SM90";
++  task_type_to_name[TASK_V41_MOE_PACKED_SM90] = "TASK_V41_MOE_PACKED_SM90";
+   // Multi-gpu tasks
+   task_type_to_name[TASK_NVSHMEM_ALLGATHER_STRIDED_PUT] =
+       "TASK_NVSHMEM_ALLGATHER_STRIDED_PUT";
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 65fb49c..306f94c 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6088,5 +6088,124 @@ int TaskRegister::register_v41_kv_compress_sm90_task(
+   return register_task_variant(TASK_V41_KV_COMPRESS_SM90, code.to_string());
+ }
+ 
++// ---- DeepSeek-V4.1 packed operand tasks (tasks/hopper/v41_packed_linear_hopper.cuh)
++// Weights stay as the release stores them: E4M3 codes (format 0) or E2M1
++// pairs (format 1), uint8, with one UE8M0 byte per row and 32 values.
++
++// Row stride of a 2-D tensor in elements: a view's is its parent's.
++static int v41_row_stride(tb::TBInputOp const *op) {
++  int64_t s = op->dtensor.stride[0];
++  return static_cast<int>(s > 0 ? s : op->dtensor.dim[1]);
++}
++
++int TaskRegister::register_v41_linear_packed_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [format, has_residual]. inputs: x [B, K] bf16, w [N, K or K/2]
++  // uint8, s [N, K/32] uint8, (residual [B, N] bf16). output: [B, N] bf16.
++  // grid.x splits w, s (dim 0) and residual, output (dim 1).
++  assert(params.size() == 2);
++  int fmt = params[0];
++  bool residual = params[1] != 0;
++  assert(fmt == 0 || fmt == 1);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, residual ? 4 : 3, 1, input_ops, output_ops);
++  assert(input_ops[0]->dtensor.num_dims == 2);
++  assert(input_ops[1]->dtensor.num_dims == 2 && input_ops[2]->dtensor.num_dims == 2);
++  assert(input_ops[1]->dtensor.data_type == type::DT_UINT8);
++  assert(input_ops[2]->dtensor.data_type == type::DT_UINT8);
++  int batch = v41_dim(input_ops[0], 0), k = v41_dim(input_ops[0], 1);
++  assert(k % 32 == 0);
++  assert(v41_dim(input_ops[1], 1) == (fmt == 0 ? k : k / 2));
++  assert(v41_row_stride(input_ops[1]) == v41_dim(input_ops[1], 1));
++  assert(v41_dim(input_ops[2], 1) == k / 32);
++  assert(v41_row_stride(input_ops[2]) == k / 32);
++  int rows = v41_share(input_ops[1], 0);
++  assert(v41_share(input_ops[2], 0) == rows);
++  assert(v41_share(output_ops[0], 1) == rows);
++  assert(v41_dim(output_ops[0], 0) == batch);
++  int x_stride = v41_row_stride(input_ops[0]);
++  assert(x_stride % 8 == 0); // 16-byte loads of x
++  int res_stride = residual ? v41_row_stride(input_ops[3]) : 0;
++  if (residual) {
++    assert(v41_share(input_ops[3], 1) == rows);
++  }
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_linear_packed_hopper_impl<bfloat16, $, $, $, $, $, $, "
++         "$>(",
++         batch,
++         rows,
++         k,
++         fmt,
++         x_stride,
++         v41_row_stride(output_ops[0]),
++         res_stride);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->input_ptrs[2],");
++  code.e("    $,", residual ? "task_desc->input_ptrs[3]" : "nullptr");
++  code.e("    task_desc->output_ptrs[0]);");
++  return register_task_variant(TASK_V41_LINEAR_PACKED_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_moe_packed_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [format, w13]. inputs: x [B, K] (w13) or [B, TOPK, K] (w2) bf16,
++  // w [E, N, K or K/2] uint8, s [E, N, K/32] uint8, routing [E, B] int32,
++  // mask [E + 1] int32. output: [B, TOPK, N] bf16. grid (expert stride,
++  // column tasks): the runtime sets expert_offset = bid.x and the task steps
++  // it by grid.x; grid.y splits w, s (dim 1) and the output (dim 2).
++  assert(params.size() == 2);
++  int fmt = params[0];
++  bool w13 = params[1] != 0;
++  assert(fmt == 0 || fmt == 1);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 5, 1, input_ops, output_ops);
++  assert(input_ops[0]->dtensor.num_dims == (w13 ? 2 : 3));
++  assert(input_ops[1]->dtensor.num_dims == 3 && input_ops[2]->dtensor.num_dims == 3);
++  assert(input_ops[1]->dtensor.data_type == type::DT_UINT8);
++  assert(input_ops[2]->dtensor.data_type == type::DT_UINT8);
++  assert(output_ops[0]->dtensor.num_dims == 3);
++  int batch = v41_dim(output_ops[0], 0), topk = v41_dim(output_ops[0], 1);
++  int experts = v41_dim(input_ops[1], 0), n = v41_dim(input_ops[1], 1);
++  int k = v41_dim(input_ops[0], w13 ? 1 : 2);
++  assert(k % 32 == 0);
++  assert(v41_dim(input_ops[0], 0) == batch);
++  assert(w13 || v41_dim(input_ops[0], 1) == topk);
++  assert(v41_share(input_ops[1], 0) == experts);
++  assert(v41_dim(input_ops[1], 2) == (fmt == 0 ? k : k / 2));
++  assert(v41_dim(input_ops[2], 0) == experts && v41_dim(input_ops[2], 1) == n);
++  assert(v41_dim(input_ops[2], 2) == k / 32);
++  assert(v41_dim(input_ops[3], 0) == experts && v41_dim(input_ops[3], 1) == batch);
++  assert(v41_dim(input_ops[4], 0) == experts + 1);
++  assert(v41_dim(output_ops[0], 2) == n);
++  int rows = v41_share(input_ops[1], 1);
++  assert(v41_share(input_ops[2], 1) == rows);
++  assert(v41_share(output_ops[0], 2) == rows);
++  int expert_stride = bgraph.grid_dim.x;
++  assert(expert_stride >= 1);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_moe_packed_hopper_impl<bfloat16, $, $, $, $, $, $, $, "
++         "$, $>(",
++         batch,
++         rows,
++         k,
++         fmt,
++         n,
++         experts,
++         topk,
++         expert_stride,
++         w13 ? "true" : "false");
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->input_ptrs[2],");
++  code.e("    task_desc->input_ptrs[3],");
++  code.e("    task_desc->input_ptrs[4],");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    task_desc->task_metadata.expert_offset);");
++  return register_task_variant(TASK_V41_MOE_PACKED_SM90, code.to_string());
++}
++
+ } // namespace runtime
+ } // namespace mirage

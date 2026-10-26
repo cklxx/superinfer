@@ -22,8 +22,8 @@ class MirageRuntime(BoundRuntime):
     """The copied Mirage runtime (`superinfer/mpk/adapters/mirage/runtime`) on one CUDA device, wired by `wire.wire_plan`.
 
     GPU-ONLY, unverified: written without a device. Refuses, in one line and before any weight is read,
-    a parameter map that keeps weights packed (the SM90 linear and MoE tasks read BF16 operands and have no packed
-    operand path yet), a plan whose parameters exceed 0.85 x the device's memory, a batch other than 1, then every plan op
+    a packed weight whose op has no packed SM90 task (`packed_refusal`), weights whose device bytes (as stored:
+    `device_weight_bytes`) exceed 0.85 x the device's memory, a batch other than 1, then every plan op
     `wire.REGISTRARS` has no registration function for. Uploads each checkpoint tensor once; the first
     prefill fuses them into plan weights and compiles the PersistentKernel. The graph ends in argmax, so
     a logits row is one-hot at the device's token. The node command is in docs/mpk-v41-run.md.
@@ -46,9 +46,10 @@ class MirageRuntime(BoundRuntime):
         self.runtime_root = runtime_root
         self._kernels = importlib.import_module(_MIRAGE_MODULE)
         total = torch.cuda.get_device_properties(cuda_index).total_memory
-        if plan.param_bytes > HBM_FRACTION * total:
+        held = device_weight_bytes(plan, self.weights)
+        if held > HBM_FRACTION * total:
             raise RuntimeError(
-                f"Mirage runtime: plan parameters {plan.param_bytes / 1e9:.2f} GB exceed {HBM_FRACTION} x "
+                f"Mirage runtime: plan weights {held / 1e9:.2f} GB on the device exceed {HBM_FRACTION} x "
                 f"{self.device} memory {total / 1e9:.2f} GB; one device cannot hold this plan")
         if self.max_batch_size != 1:
             raise RuntimeError(f"Mirage runtime: max_batch_size {self.max_batch_size}; the wired SM90 plan runs "
@@ -66,7 +67,15 @@ class MirageRuntime(BoundRuntime):
         self._wired: Any = None
         self._decoding: list[int] | None = None  # the slots of the step in flight
 
-    _DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32"}
+    # packed codes and scales are uploaded as the bytes they are (uint8) and read by the packed SM90 tasks
+    _DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "F8_E4M3": "uint8", "I8": "uint8",
+               "U8": "uint8", "F8_E8M0": "uint8"}
+
+    def load_weight(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
+        if self.weights is not None and name in self.weights.scale_of:  # a packed weight's scale sibling
+            self._upload(name, dtype, tuple(shape), data)
+            return
+        super().load_weight(name, dtype, shape, data)
 
     def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
         torch = self._torch
@@ -142,18 +151,37 @@ def default_runtime_root() -> Path:
 
 
 def packed_refusal(plan: Any, pmap: Any) -> str | None:
-    """One line naming the first packed plan weight, or None. The owned SM90 tasks dequantise nothing: their operand
-    loads read BF16, so a packed weight would have to be widened, which is the 1102.93 GB materialisation the packed
-    loader exists to avoid. The device-side operand path is open work (docs/reports/packed-w.md)."""
-    held = getattr(pmap, "packed", None)
-    if not held:
-        return None
-    name, record = next(iter(held.items()))
-    index, key = pmap.entries[name]
-    op = plan.ops[index]
-    return (f"Mirage runtime: op {op.name}#{op.index} weight {key} is packed {record.fmt} ({name}); its SM90 task "
-            f"{op.kernel} reads BF16 operands and has no packed operand path, and widening is refused "
-            f"({len(held)} packed checkpoint tensors)")
+    """One line naming the first packed plan weight whose op has no packed SM90 task, or None. The linear and MoE
+    registrars read FP8 / FP4 weights as stored through v41_linear_packed_sm90 and v41_moe_packed_sm90
+    (`wire.PACKED_KERNELS`); any other op would have to widen, which is the materialisation the packed loader exists
+    to avoid, so it is refused."""
+    from superinfer.mpk.adapters.mirage import wire
+
+    held = getattr(pmap, "packed", None) or {}
+    ops = {op.index: op for op in plan.ops}
+    for name, record in held.items():
+        index, key = pmap.entries[name]
+        op = ops[index]
+        if wire.kernel_of(op) not in wire.PACKED_KERNELS or record.fmt not in wire.SM90_PACKED_FORMATS:
+            return (f"Mirage runtime: op {op.name}#{op.index} weight {key} is packed {record.fmt} ({name}); its SM90 "
+                    f"task {wire.kernel_of(op)} has no packed operand path, and widening is refused "
+                    f"({len(held)} packed checkpoint tensors)")
+    return None
+
+
+def device_weight_bytes(plan: Any, pmap: Any) -> int:
+    """Bytes the wired plan's weights occupy on the device. With a parameter map: every mapped tensor and scale as
+    stored (`ParameterMap.resident_bytes`), plus the FP8 scales' expansion from one byte per 32x32 block to one per
+    row and 32 values (`PackedWeight.row_scales`, 1/32 of the codes). Without one: the plan's own count, every weight
+    at the plan dtype."""
+    if pmap is None or not hasattr(pmap, "resident_bytes"):
+        return plan.param_bytes
+    extra = 0
+    for record in getattr(pmap, "packed", {}).values():
+        if record.fmt == "fp8_block32":
+            rows, cols = record.shape
+            extra += rows * (cols // 32) - pmap.nbytes[record.scale]
+    return pmap.resident_bytes() + extra
 
 
 class MirageBinder:

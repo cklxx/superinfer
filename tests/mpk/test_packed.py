@@ -104,7 +104,7 @@ def test_a_packed_tensor_a_gemm_does_not_read_is_refused_at_map_time(pair):
     assert f"op attn_norm#{norm.index}" in str(refused.value) and "layers.0.attn.wq_a.weight" in str(refused.value)
     with pytest.raises(weights.DtypeMismatchError):  # without packed loading the BF16 plan still refuses narrow storage
         weights.map_parameters(index, build_v41_graph(json.loads((model / "config.json").read_text()),
-                                                      seq_len=MAX_LEN - 1, max_new=1))
+                                                      seq_len=MAX_LEN - 1, max_new=1), packed_weights=False)
 
 
 def _rows(runner):
@@ -158,12 +158,19 @@ def test_peak_host_bytes_of_the_packed_load_are_below_the_bf16_load(pair):
     assert small["peak_host_bytes"] < bf16["peak_host_bytes"], (small, bf16)
 
 
-def test_the_mirage_adapter_refuses_packed_weights_by_name(pair):
-    from superinfer.mpk.adapters.mirage.bind import packed_refusal
+def test_the_mirage_adapter_takes_packed_weights_and_refuses_by_name_where_no_packed_task_exists(pair, monkeypatch):
+    from superinfer.mpk.adapters.mirage import wire
+    from superinfer.mpk.adapters.mirage.bind import device_weight_bytes, packed_refusal
 
     model, _ = pair
     plan = build_v41_graph(json.loads((model / "config.json").read_text()), seq_len=MAX_LEN - 1, max_new=1)
-    pmap = weights.map_parameters(weights.open_checkpoint(model), plan, packed_weights=True)
+    pmap = weights.map_parameters(weights.open_checkpoint(model), plan)  # the release quantization: packed by default
+    assert pmap.packed and packed.OPERAND_KERNELS <= wire.PACKED_KERNELS
+    assert packed_refusal(plan, pmap) is None  # every op map_parameters keeps packed has a packed SM90 task
+    fp8_rows = sum(r.shape[0] * r.shape[1] // 32 - pmap.nbytes[r.scale] for r in pmap.packed.values()
+                   if r.fmt == packed.FP8)
+    assert device_weight_bytes(plan, pmap) == pmap.resident_bytes() + fp8_rows < plan.param_bytes
+    monkeypatch.setattr(wire, "PACKED_KERNELS", wire.PACKED_KERNELS - {"linear_swapAB_hopper"})
     message = packed_refusal(plan, pmap)
     assert message is not None and "op q_a_kv_proj#" in message and "layers.0.attn.wq_a.weight" in message, message
     assert "linear_swapAB_hopper" in message and "\n" not in message

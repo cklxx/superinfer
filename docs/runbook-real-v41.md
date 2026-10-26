@@ -1,6 +1,6 @@
 # Runbook: V4.1-Flash on 8×H200 with the MPK engine
 
-Numbers first: the released checkpoint is **475 GB** across 90 shards (bf16). One H200 holds 143 GB, so
+Numbers first: the released checkpoint is **475 GiB** (510.29 GB) across 48 shards, FP8/FP4 on disk (`docs/reports/g0-storage-map.md`). One H200 holds 143 GB, so
 8 cards (1.1 TB) is the smallest safe layout; 4 cards (563 GB) leaves nothing for KV and activations.
 8×H200 on vast.ai is about **$27/h**; a 2-hour round is about **$55**.
 

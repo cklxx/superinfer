@@ -63,6 +63,10 @@ def test_index_sees_two_shards_and_reports_fp8_against_bf16(tmp_path):
 
     plan = b41.build_v41_graph(json.loads((root / "config.json").read_text()), seq_len=8, max_new=8)
     with pytest.raises(w.DtypeMismatchError, match=r"layers\.0\.attn\.wq_a\.weight is F8_E4M3, plan dtype is bf16"):
+        w.map_parameters(index, plan, packed_weights=False)
+    # the config declares the release quantization, so by default the FP8 tensors stay packed, and an 8-column one
+    # cannot: refused by name, never skipped
+    with pytest.raises(w.PackedRefusalError, match=r"layers\.0\.attn\.wq_a\.weight has 8 columns"):
         w.map_parameters(index, plan)
 
 

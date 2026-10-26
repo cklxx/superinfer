@@ -88,10 +88,13 @@ This was checked by running the rules on the real index's 96,085 names, with hea
 - With `include_mtp=True`, 11 ops stay in `unmapped_ops`. They are `mtp_enorm`, `mtp_hnorm` and `mtp_eh_proj` for each
   of the 3 MTP layers, plus `mtp_norm` for `mtp.0` and `mtp.1`. Only `mtp.2` carries `norm.weight`, next to the DSpark
   `markov_head` and `confidence_head`.
-- Either way, the plain `map_parameters(index, plan)` then raises `DtypeMismatchError`: `checkpoint tensor
-  layers.0.attn.wq_a.weight is F8_E4M3, plan dtype is bf16; 46400 mapped tensors are stored narrower than the plan
-  (quantization_config fp8, experts fp4); the owned SM90 linear and MoE tasks are BF16-only`. F32 storage
-  (`gate.bias`) is accepted as wider than the plan.
+- Since 8card-design task 1 (branch w4a8), the plain `map_parameters(index, plan)` keeps the release's FP8/FP4
+  tensors packed: `packed_weights` defaults to `weights.releases_packed(config)`, which recognises this
+  `quantization_config`. On the release header table (`weights.release_index()`), the default plan maps 46,408 tensors packed
+  (the indexer's `wq_b` is F8_E4M3 too), with 0 unmapped ops and 277.68 GiB resident. `packed_weights=False` still raises
+  `DtypeMismatchError` (`... 46408 mapped tensors are stored narrower than the plan (quantization_config fp8, experts
+  fp4); packed_weights=False widens nothing, so it refuses them`). F32 storage (`gate.bias`) is accepted as wider
+  than the plan.
 
 ## Packed loading (branch packed-w)
 
