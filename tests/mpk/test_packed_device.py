@@ -235,3 +235,70 @@ def test_moe_with_no_local_routed_rows_completes_and_writes_nothing(lib):
     out = torch.full((1, TOPK, n), BF16_NAN, dtype=torch.int16).view(torch.bfloat16).cuda()
     assert lib.launch_moe(1, _p(x), _p(codes), _p(s), _p(routing), _p(mask), _p(out), 128) == 0
     assert out.isnan().all()
+
+
+# expert parallelism (patch 0005): variant -> (W13, N, K, batch); the rank holds experts [EP_LO, EP_LO + EP_LOCAL)
+EP_LO, EP_LOCAL = 8, 4
+MOE_EP = {3: (True, 4608, 5120, 1), 4: (False, 5120, 2304, 2)}
+
+
+@pytest.mark.parametrize("variant", sorted(MOE_EP))
+def test_moe_on_an_expert_shard_computes_its_experts_and_zeroes_the_rest(lib, variant):
+    """8card-design task 5: routing over all 16 experts, weights for 4. A selected expert this rank holds matches
+    dequantise + BF16 GEMM; one held elsewhere gets exact zeros, so the combine counts it on its own rank only."""
+    import torch
+
+    w13, n, k, batch = MOE_EP[variant]
+    rng = np.random.default_rng(30 + variant)
+    parts = [_encode(packed.FP4, _weights(rng, n, k)) for _ in range(EP_LOCAL)]
+    codes = torch.stack([p[0] for p in parts]).cuda()
+    s = torch.stack([_row_scales(packed.FP4, p[0], p[1], (n, k)) for p in parts]).cuda()
+    routing = np.zeros((EXPERTS, batch), dtype=np.int32)
+    for b in range(batch):  # every token picks two held experts and four held elsewhere
+        chosen = [*rng.choice(np.arange(EP_LO, EP_LO + EP_LOCAL), 2, replace=False),
+                  *rng.choice(np.r_[0:EP_LO, EP_LO + EP_LOCAL:EXPERTS], TOPK - 2, replace=False)]
+        for slot, e in enumerate(rng.permutation(chosen)):
+            routing[e, b] = slot + 1
+    active = rng.permutation(np.flatnonzero(routing.any(axis=1)))
+    mask = np.zeros(EXPERTS + 1, dtype=np.int32)
+    mask[: active.size], mask[EXPERTS] = active, active.size
+    x = torch.from_numpy(rng.standard_normal((batch, k) if w13 else (batch, TOPK, k)).astype(np.float32))
+    x = x.bfloat16().cuda()
+    out = torch.full((batch, TOPK, n), BF16_NAN, dtype=torch.int16).view(torch.bfloat16).cuda()
+    assert lib.launch_moe(variant, _p(x), _p(codes), _p(s), _p(torch.from_numpy(routing).cuda()),
+                          _p(torch.from_numpy(mask).cuda()), _p(out), 128) == 0
+    held = zeroed = 0
+    for b in range(batch):
+        for e in range(EXPERTS):
+            slot = int(routing[e, b]) - 1
+            if slot < 0:
+                continue
+            if not EP_LO <= e < EP_LO + EP_LOCAL:
+                assert (out[b, slot].view(torch.int16) == 0).all(), f"token {b} expert {e}: not exact +0"
+                zeroed += 1
+                continue
+            xb = x[b : b + 1] if w13 else x[b, slot : slot + 1]
+            deq = parts[e - EP_LO][2].cuda()
+            assert _bound(out[b, slot : slot + 1], xb @ deq.bfloat16().T, xb, deq) <= 1.0, f"token {b} expert {e}"
+            held += 1
+    assert (held, zeroed) == (2 * batch, (TOPK - 2) * batch)
+
+
+def test_moe_shard_with_no_selected_expert_completes_with_zeros(lib):
+    """Task 5's case on a shard: the router picked 6 experts, none of them this rank's. The task completes and
+    every slot is exact zero (the runtime signals completion when the task returns)."""
+    import torch
+
+    n, k = 4608, 5120
+    codes = torch.zeros((EP_LOCAL, n, k // 2), dtype=torch.uint8).cuda()
+    s = torch.full((EP_LOCAL, n, k // 32), 127, dtype=torch.uint8).cuda()
+    routing = torch.zeros((EXPERTS, 1), dtype=torch.int32)
+    picked = [0, 1, 2, 3, 13, 15]  # none in [8, 12)
+    for slot, e in enumerate(picked):
+        routing[e, 0] = slot + 1
+    mask = torch.zeros(EXPERTS + 1, dtype=torch.int32)
+    mask[: len(picked)], mask[EXPERTS] = torch.tensor(picked), len(picked)
+    x = torch.ones((1, k), dtype=torch.bfloat16).cuda()
+    out = torch.full((1, TOPK, n), BF16_NAN, dtype=torch.int16).view(torch.bfloat16).cuda()
+    assert lib.launch_moe(3, _p(x), _p(codes), _p(s), _p(routing.cuda()), _p(mask.cuda()), _p(out), 128) == 0
+    assert (out.view(torch.int16) == 0).all()

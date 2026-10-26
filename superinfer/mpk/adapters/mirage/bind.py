@@ -103,11 +103,17 @@ class MirageRuntime(BoundRuntime):
         finally:
             self._decoding = None
 
-    def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> Any:
+    def kernel(self) -> Any:
+        """The compiled `wire.WiredKernel`: on the first call the loaded tensors are fused into plan weights and the
+        PersistentKernel is compiled (what the first prefill does)."""
         if self._wired is None:
             weights = self._wire.fuse_weights(self.plan, self.weights, self.tensors)
             self._wired = self._wire.wire_plan(self.plan, weights, device=self.device,
                                                max_seq_length=self.max_model_len)
+        return self._wired
+
+    def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> Any:
+        self.kernel()
         slots = self._decoding or [0]
         rows = self._torch.zeros((len(tokens), self.vocab), dtype=self._torch.float32)
         for i, (slot, position) in enumerate(zip(slots, positions, strict=True)):

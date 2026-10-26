@@ -20,9 +20,11 @@ What rank r of N holds (design section 3, the (8,8,8) row):
   shared partial and its selected experts, and the layer's second allreduce completes the stream.
 * the residual: rank 0 alone adds it (o_proj and shared_w2 keep `residual` on rank 0, every other rank runs the plain
   linear), so the allreduce counts it once; the device runtime's `add_residual_once` rule (its moe_mul_sum_add layer).
-* head: lm_head rows [r V/N, (r+1) V/N) (vocab-parallel); argmax_partial indexes into the whole vocab, and the
-  slotted `argmax_allreduce` puts rank r's (value, index) in slot r of N, zeros elsewhere, so the sum is every
-  rank's candidates and argmax_reduce picks among them. Embedding and final norm are replicated.
+* head: lm_head rows [r V/N, (r+1) V/N) (vocab-parallel). argmax_partial finds the rank's best over its rows;
+  `argmax_pack` writes each (value, index) as SLOT_LANES byte lanes in slot r of N (the index offset to the whole
+  vocab), +0 elsewhere; `argmax_allreduce` sums the slots, which delivers every rank's candidates exactly (the
+  device collectives move bf16 only, and a byte is exact in bf16); `argmax_unpack` hands them to argmax_reduce,
+  slot 0 first, so a tie goes to the lowest index. Embedding and final norm are replicated.
 * Engram: rows [r n/N, (r+1) n/N) of each layer's table (`gathers` names the layers). The plan has no Engram op
   (`_UNMODELED_SPARSE["engram_layer_ids"]`), so the two gathers are named here and are not plan ops; the tables'
   bytes are counted in `rank_bytes`.
@@ -47,6 +49,10 @@ from superinfer.mpk.builders.shard import ShardError
 WORLD = 8
 # The ops inserted into a rank plan. `allreduce` sums the stream's partials; `argmax_allreduce` the slotted argmax.
 ALLREDUCE_OPS = ("allreduce", "argmax_allreduce")
+# The slotted argmax's other inserted ops, and the bf16 byte lanes of one candidate: 4 for the value's fp32 bits, 4
+# for its whole-vocab index (the device collectives move bf16 only; a byte is exact in bf16).
+ARGMAX_SLOT_OPS = ("argmax_pack", "argmax_unpack")
+SLOT_LANES = 8
 
 # Checkpoint tensors (release names; a scale cuts like its codes) cut along rows, along columns, by expert, by head.
 _ROW = re.compile(r"\.attn\.wq_b\.|\.attn\.wo_a\.|\.shared_experts\.w[13]\.|^head\.|\.engram\.embed\.")
@@ -180,7 +186,7 @@ def tp_shard(plan: Any, rank: int, world: int = WORLD, *, config: Mapping[str, A
             if vocab % tasks:
                 raise ShardError(f"world={world}: {vocab} vocab rows per rank do not split over {tasks} argmax tasks")
             cut = _cut(op, nbytes, inputs={"logits": (b, vocab)},
-                       notes=(f"indices are into the whole vocab: offset {lo_v}",))
+                       notes=(f"indices into this rank's rows; argmax_pack offsets them by {lo_v}",))
         elif name == "argmax_reduce":
             tasks = op.inputs["partial_value"][1]
             slots = {"partial_value": (b, world * tasks), "partial_index": (b, world * tasks)}
@@ -190,13 +196,19 @@ def tp_shard(plan: Any, rank: int, world: int = WORLD, *, config: Mapping[str, A
             emit(_op_bytes(_allreduce(op, world, b, h), nbytes), None)
         elif name == "argmax_partial":
             tasks = op.outputs["partial_value"][1]
-            emit(PlanOp("argmax_allreduce", op.stage, None, inputs=dict(op.outputs),
-                        outputs={"partial_value": (b, world * tasks), "partial_index": (b, world * tasks)},
-                        buffers={"argmax_buffer": (world, b, 2 * world * tasks)}, layer=op.layer,
-                        notes=(f"slotted: rank r's {tasks} (value, index) pairs in slot r of {world}, zeros "
-                               "elsewhere, summed; one fp32 buffer on the device (an index is exact below 2^24)",)),
-                 None)
-            ops[-1] = _op_bytes(ops[-1], nbytes)
+            width = world * tasks * SLOT_LANES
+            whole = {"partial_value": (b, world * tasks), "partial_index": (b, world * tasks)}
+            for inserted in (
+                    PlanOp("argmax_pack", op.stage, None, inputs=dict(op.outputs), outputs={"argmax_slots": (b, width)},
+                           layer=op.layer,
+                           notes=(f"rank {rank}'s {tasks} (value, index) candidates as {SLOT_LANES} byte lanes each "
+                                  f"in slot {rank} of {world}, +0 elsewhere; indices offset by {lo_v}",)),
+                    PlanOp("argmax_allreduce", op.stage, None, inputs={"argmax_slots": (b, width)},
+                           outputs={"argmax_slots": (b, width)}, layer=op.layer,
+                           notes=("a bf16 sum in which every other rank adds +0: every byte lane arrives exact",)),
+                    PlanOp("argmax_unpack", op.stage, None, inputs={"argmax_slots": (b, width)}, outputs=whole,
+                           layer=op.layer, notes=("every rank's candidates, slot order, for argmax_reduce",))):
+                emit(_op_bytes(inserted, nbytes), None)
     ops = [replace(op, index=i) for i, op in enumerate(ops)]
     t = plan.derived
     engram: list[tuple[int, tuple[int, int]]] = []

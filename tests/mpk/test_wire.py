@@ -93,11 +93,13 @@ def test_each_glue6_kernel_has_a_header_a_tasktype_a_native_branch_and_a_layer_m
     kernel = GLUE_KERNELS[op_name]
     stem = kernel.removesuffix("_sm90")  # v41_router_topk
     task_type = f"TASK_{stem.upper()}_SM90"
-    # GLUE6's six in 0001, the front end in 0002, the view-output linear in 0003, the packed operand tasks in 0004;
-    # applied in name order
+    # GLUE6's six in 0001, the front end in 0002, the view-output linear in 0003, the packed operand tasks in 0004,
+    # their expert range in 0005, the tensor-parallel argmax slots in 0006; applied in name order
     assert [p.name for p in PATCHES] == ["0001-v41-sm90-glue-tasks.patch", "0002-v41-sm90-front-end-tasks.patch",
                                          "0003-linear-swapab-view-output.patch",
-                                         "0004-v41-sm90-packed-operand-tasks.patch"]
+                                         "0004-v41-sm90-packed-operand-tasks.patch",
+                                         "0005-v41-moe-packed-expert-range.patch",
+                                         "0006-v41-argmax-slots-task.patch"]
     patch = "".join(p.read_text() for p in PATCHES)
     assert f'+  }} else if (name == "{kernel}") {{' in patch
     assert f"+int TaskRegister::register_{kernel}_task(" in patch
@@ -627,3 +629,99 @@ def test_packed_task_rows_divide_every_release_width() -> None:
         for tasks in (128, 21, 32):
             rows = _packed_rows(n, tasks)
             assert n % rows == 0 and n // rows <= max(tasks, n // 8) and rows >= min(8, n), (n, tasks, rows)
+
+
+# -- a tensor-parallel rank (8card-design task 6, the count half) -------------------------------------------------
+
+class _RankRecorder(_Recorder):
+    """_Recorder for every layer method, with the io_category of each new tensor."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.categories: dict[str, str] = {}
+
+    def new_tensor(self, *, dims: tuple[int, ...], dtype: str, name: str, io_category: str) -> _Tensor:
+        self.categories[name] = io_category
+        return _Tensor(name, dims, dtype)
+
+    def __getattr__(self, method: str) -> Any:
+        if not method.endswith("_layer"):
+            raise AttributeError(method)
+        return lambda *args, **kw: self.calls.append((method, {"args": args, **kw}))
+
+
+def test_a_rank_registers_81_allreduces_with_its_world_and_rank(monkeypatch) -> None:
+    """Rank 3 of (8, 8, 8) on the release config: every rank op resolves, the 81 allreduce ops register as NVLS tile
+    allreduces with params [8, 3] on NVSHMEM tensors, the slotted argmax packs at rank 3's vocab offset, the combine
+    adds each rank's shared partial, and argmax_partial bounds by the rank's own 16160 rows."""
+    import sys
+    import types
+
+    from superinfer.mpk.adapters.mirage import wire
+    from superinfer.mpk.builders.tp_shard import tp_shard
+
+    plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
+    shard = tp_shard(plan, 3, 8, config=FULL)
+    steps = wire.resolve(shard.plan)
+    assert len(steps) == len(shard.plan.ops) == 984
+    assert sum(kernel == "nvshmem_tile_allreduce" for _, kernel, _ in steps) == 81
+    allreduces: list[tuple[list[int], tuple, str, str]] = []
+
+    class NvshmemTile:  # records what the runtime's strategy (multigpu.py, which needs cuda.bindings) would register
+        def register_tasks(self, mpk, tensors, grid_dim, block_dim, params):
+            allreduces.append((params, grid_dim, tensors["input"].name, tensors["output"].name))
+
+    monkeypatch.setitem(sys.modules, "superinfer.mpk.adapters.mirage.runtime.multigpu",
+                        types.SimpleNamespace(AllReduceStrategy_NvshmemTile=NvshmemTile))
+    pk = _RankRecorder()
+    pkm = type("pkm", (), {d: d for d in ("bfloat16", "float32", "int32", "int64", "uint8")})
+    w = wire._Wiring(pk, pkm, None, shard.plan, {}, {}, shard=shard)
+    wired = {"allreduce", "argmax_allreduce", "argmax_pack", "argmax_unpack", "moe_combine", "argmax_partial"}
+    for op in shard.plan.ops:
+        if op.name in wired:
+            REGISTRARS[kernel_of(op)](w, op)
+        else:  # every other op's outputs, as the plan names them (o_proj's x_partial among them)
+            for key, shape in op.outputs.items():
+                w.env[key] = _Tensor(f"op{op.index}_{key}", shape, "int64" if key == "partial_index" else "bf16")
+    assert w.allreduce_tasks == 81 and len(allreduces) == 81
+    assert {tuple(params) for params, *_ in allreduces} == {(8, 3)}
+    assert {grid for _, grid, *_ in allreduces} == {(40, 1, 1), (1, 1, 1)}  # 5120 / 128 columns; the 128 slot lanes
+    outputs = [out for *_, out in allreduces]
+    assert all(pk.categories[name] == "nvshmem_tensor" for name in outputs)
+    calls = {method: [kw for m, kw in pk.calls if m == method] for method, _ in pk.calls}
+    combine = calls["moe_mul_sum_add_layer"]
+    assert len(combine) == 40 and not any(kw["add_residual_once"] for kw in combine)
+    assert all(pk.categories[kw["output"].name] == "nvshmem_tensor" for kw in combine)  # the allreduce reads it
+    pack, unpack = calls["v41_argmax_slots_layer"]
+    assert pack["pack"] and not unpack["pack"]
+    assert (pack["world"], pack["rank"], pack["vocab_lo"]) == (8, 3, 3 * 16160)
+    assert pk.categories[pack["args"][2].name] == "nvshmem_tensor"
+    (partial,) = calls["argmax_partial_layer"]
+    assert partial["vocab_size"] == 16160
+
+
+def test_the_world_1_plan_has_no_collective_and_a_collective_needs_its_shard() -> None:
+    from superinfer.mpk.adapters.mirage import wire
+    from superinfer.mpk.builders.tp_shard import tp_shard
+
+    plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
+    assert not any(kernel == "nvshmem_tile_allreduce" for _, kernel, _ in wire.resolve(plan))
+    rank = tp_shard(plan, 0, 8, config=FULL).plan
+    op = next(op for op in rank.ops if op.name == "allreduce")
+    w = wire._Wiring(_RankRecorder(), None, None, rank, {}, {})
+    with pytest.raises(wire.WiringError, match="is a collective; it needs the rank's shard"):
+        REGISTRARS[kernel_of(op)](w, op)
+
+
+def test_the_argmax_slot_task_has_a_header_a_tasktype_a_native_branch_and_a_layer_method() -> None:
+    patch = (ROOT / "scripts/mirage-native-patches/0006-v41-argmax-slots-task.patch").read_text()
+    task_type = "TASK_V41_ARGMAX_SLOTS_SM90"
+    assert '+  } else if (name == "v41_argmax_slots_sm90") {' in patch
+    assert "+int TaskRegister::register_v41_argmax_slots_sm90_task(" in patch
+    assert f'+  task_type_to_name[{task_type}] = "{task_type}";' in patch and f"+  {task_type} = 178," in patch
+    assert "kernel::v41_argmax_slot_pack_hopper_impl<" in patch and "kernel::v41_argmax_slot_unpack_hopper_impl<" in patch
+    assert f"  {task_type} = 178," in (RUNTIME / "include/mirage/persistent_kernel/runtime_header.h").read_text()
+    assert '#include "tasks/hopper/v41_argmax_slots_hopper.cuh"' in (RUNTIME / "tasks/hopper/task_header.cuh").read_text()
+    header = (RUNTIME / "tasks/hopper/v41_argmax_slots_hopper.cuh").read_text()
+    assert "v41_argmax_slot_pack_hopper_impl(" in header and "v41_argmax_slot_unpack_hopper_impl(" in header
+    assert 'self._v41_task("v41_argmax_slots_sm90",' in (RUNTIME / "persistent_kernel.py").read_text()

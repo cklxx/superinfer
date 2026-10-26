@@ -34,6 +34,42 @@ TARGET_CC = 90
 H200_HBM_BYTES = 141 * 10**9
 DTYPE_BYTES = {"bf16": 2}
 
+# The dtype policy (gate G2, docs/checklist-w4a8-mpk.md), in one place.
+#
+# Activations: the plan `dtype`, BF16, for every task input and output; the GEMMs accumulate in FP32.
+# Weights: the plan `weights`, one of WEIGHT_FORMATS:
+#   "bf16"  every weight at the activation dtype: what a BF16 checkpoint holds, or the release widened (1.1 TB).
+#   "w4a8"  the release's own storage, kept on the device and dequantised by the packed SM90 tasks as they load
+#           (v41_packed_linear_hopper.cuh): routed experts FP4 (E2M1 + one UE8M0 scale per row and 32 values,
+#           0.5 + 1/32 bytes per value), the dense projections in W4A8_STORAGE FP8 (E4M3 + 32x32 UE8M0 blocks,
+#           expanded on the device to one byte per row and 32 values: 1 + 1/32 bytes per value), the rest BF16.
+# Why: a decode step at batch 1 reads every active weight once and does a few FLOPs per byte, so its time is weight
+# bytes over bandwidth. FP4 experts are a quarter of their BF16 bytes and FP8 projections half, which is what puts
+# the model in 285.51 GiB of HBM instead of 1.1 TB (docs/reports/g0-storage-map.md). The "4" and "8" are weight
+# bits: activations stay BF16, because activations are kilobytes per step (FP8 activations would save no
+# bandwidth), and because the packed tasks are accepted as equal to dequantise + BF16 GEMM, which FP8 activations
+# would break (docs/reports/task1-packed-operand.md).
+# The default is "w4a8" when config.json declares the release quantization (`releases_packed`), else "bf16";
+# weights.map_parameters keeps narrow tensors packed exactly when the plan is "w4a8".
+WEIGHT_FORMATS = ("bf16", "w4a8")
+W4A8_STORAGE = {  # plan weight key -> (format, stored bytes per value on the device)
+    "experts.w13": ("fp4_row32", 0.5 + 1 / 32), "experts.w2": ("fp4_row32", 0.5 + 1 / 32),
+    "Wq.A|Wkv.A": ("fp8_block32", 1 + 1 / 32), "Wq.B": ("fp8_block32", 1 + 1 / 32),
+    "Wv.group": ("fp8_block32", 1 + 1 / 32), "out_proj": ("fp8_block32", 1 + 1 / 32),
+    "shared_experts.w13": ("fp8_block32", 1 + 1 / 32), "shared_experts.w2": ("fp8_block32", 1 + 1 / 32),
+    "indexer.wq_b": ("fp8_block32", 1 + 1 / 32),
+}
+
+
+def releases_packed(config: Mapping[str, Any]) -> bool:
+    """True when config.json declares the release's packed storage: `quantization_config` fp8 with UE8M0 scales on
+    32x32 blocks (FP4 or FP8 experts). Those are the formats `packed.classify` keeps and the SM90 operand tasks
+    read; any other quantization is not recognised and stays refused."""
+    quant = config.get("quantization_config")
+    return (isinstance(quant, Mapping) and quant.get("quant_method") == "fp8" and quant.get("scale_fmt") == "ue8m0"
+            and list(quant.get("weight_block_size") or ()) == [32, 32]
+            and quant.get("expert_dtype", "fp4") in ("fp4", "fp8"))
+
 
 @dataclass(frozen=True, slots=True)
 class TaskRef:
@@ -121,6 +157,7 @@ class PlanOp:
     weights: dict[str, tuple[int, ...]] = field(default_factory=dict)
     buffers: dict[str, tuple[int, ...]] = field(default_factory=dict)  # KV cache, RoPE tables: neither counted
     dtype: str = "bf16"
+    weight_format: str = "bf16"  # WEIGHT_FORMATS: how the weights are stored on the device, for param_bytes
     repeat: int = 1  # identical tasks registered back to back (the o_groups Wv slices)
     task: TaskRef | None = None
     blockers: tuple[str, ...] = ()
@@ -168,6 +205,7 @@ class GraphPlan:
     derived: dict[str, tuple[int | float, str]]  # name -> (value, config expression)
     unmodeled: dict[str, str]  # config key -> what the plan leaves out
     kv_cache_bytes: int
+    weights: str = "bf16"  # the weight format (WEIGHT_FORMATS); `dtype` is the activations'
 
     @property
     def kernels(self) -> list[str]:
@@ -301,8 +339,9 @@ _UNMODELED = {
     "sliding_window": "the SWA branch is not emitted; paged_attention_hopper rejects window_size != 0",
     "kv_source_layer_ids": "cross-layer KV sharing is not modelled: every layer owns its KV cache",
     "index_topk": "the DSA indexer is V41INDEX's (attention_impl); the default dense path has none",
-    "quantization_config": "FP8/FP4 checkpoint weights are counted dequantized to the plan dtype in param_bytes; "
-    "they stay packed on the device (v41_linear_packed_sm90, v41_moe_packed_sm90)",
+    "quantization_config": "with weights='bf16' the FP8/FP4 checkpoint weights are counted widened to BF16; "
+    "with 'w4a8' (the default for this config) they stay packed on the device (v41_linear_packed_sm90, "
+    "v41_moe_packed_sm90) and are counted as stored",
 }
 
 # The sparse path plans compressed KV, the indexer and the window rows, and reads KV and index sources across
@@ -322,8 +361,16 @@ _UNMODELED_SPARSE = {k: why for k, why in _UNMODELED.items()
 }
 
 
+def weight_bytes_per_value(op: PlanOp, key: str, nbytes: int) -> float:
+    """Device bytes per value of weight `key` of `op` under its weight format (the policy above)."""
+    if op.weight_format == "w4a8" and key in W4A8_STORAGE:
+        return W4A8_STORAGE[key][1]
+    return nbytes
+
+
 def _op_bytes(op: PlanOp, nbytes: int) -> PlanOp:
-    op.param_bytes = sum(_numel(s) for s in op.weights.values()) * op.repeat * nbytes
+    op.param_bytes = round(sum(_numel(s) * weight_bytes_per_value(op, k, nbytes) for k, s in op.weights.items())
+                           * op.repeat)
     op.activation_bytes = (sum(_numel(s) for s in op.inputs.values())
                            + sum(_numel(s) for s in op.outputs.values())) * nbytes
     return op
@@ -598,14 +645,21 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
 
 def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dtype: str = "bf16",
                     device: str = "cpu", include_mtp: bool = False,
-                    attention_impl: AttentionImpl | None = None, argmax_tasks: int = 1) -> GraphPlan:
+                    attention_impl: AttentionImpl | None = None, argmax_tasks: int = 1,
+                    weights: str | None = None) -> GraphPlan:
     """The decode-step plan of DeepSeek-V4.1 for the owned SM90 device runtime. No CUDA call.
+
+    `dtype` is the activation dtype and `weights` the weight format (WEIGHT_FORMATS; default "w4a8" when the config
+    declares the release quantization, else "bf16"): the dtype policy above DTYPE_BYTES.
 
     `argmax_tasks` is the argmax_partial width; upstream builders use `mpk.num_workers`, which only the
     device knows (132 SMs on H200 give the worker count `utils.get_configurations_from_gpu` returns).
     """
     if dtype not in DTYPE_BYTES:
         raise ValueError(f"dtype={dtype!r}: the owned SM90 linear and MoE tasks are {sorted(DTYPE_BYTES)} only")
+    weights = weights or ("w4a8" if releases_packed(cfg) else "bf16")
+    if weights not in WEIGHT_FORMATS:
+        raise ValueError(f"weights={weights!r}: the weight formats are {WEIGHT_FORMATS}")
     if batch < 1 or seq_len < 1 or max_new < 1:
         raise ValueError(f"batch={batch}, seq_len={seq_len}, max_new={max_new} must all be >= 1")
     t = _text_config(cfg)
@@ -665,7 +719,7 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
     flat: list[PlanOp] = []
     for layer, group in layer_ops:
         for op in group:
-            op = replace(op, layer=layer, index=len(flat), dtype=dtype)
+            op = replace(op, layer=layer, index=len(flat), dtype=dtype, weight_format=weights)
             flat.append(_op_bytes(op, nbytes))
 
     n_kv_layers = v["num_hidden_layers"] + (v["num_nextn_predict_layers"] if include_mtp else 0)
@@ -676,7 +730,7 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
         dtype=dtype, device=device, target_cc=TARGET_CC, attention_impl=_qualname(attn),
         include_mtp=include_mtp, ops=flat, derived=d,
         unmodeled=_unmodeled(t, cfg, _UNMODELED_SPARSE if attn is sparse_attention else _UNMODELED),
-        kv_cache_bytes=kv_cache_bytes,
+        kv_cache_bytes=kv_cache_bytes, weights=weights,
     )
 
 
@@ -703,7 +757,8 @@ def _gb(n: int) -> str:
 
 def format_plan(plan: GraphPlan) -> str:
     lines = [f"model: {plan.model_type}  target_cc={plan.target_cc}  batch={plan.batch}  seq_len={plan.seq_len}  "
-             f"max_new={plan.max_new}  dtype={plan.dtype}  device={plan.device}  mtp={plan.include_mtp}",
+             f"max_new={plan.max_new}  dtype={plan.dtype}  weights={plan.weights}  device={plan.device}  "
+             f"mtp={plan.include_mtp}",
              f"attention_impl: {plan.attention_impl}", "", "derived:"]
     lines += [f"  {k} = {val}  <- {src}" for k, (val, src) in plan.derived.items()]
     lines += ["", f"ops: {len(plan.ops)}  (layer 0, the head and the first MTP layer shown; the other layers repeat them)"]
@@ -741,13 +796,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seq-len", required=True, type=int)
     p.add_argument("--max-new", required=True, type=int)
     p.add_argument("--batch", type=int, default=1)
-    p.add_argument("--dtype", default="bf16")
+    p.add_argument("--dtype", default="bf16", help="activation dtype")
+    p.add_argument("--weights", choices=WEIGHT_FORMATS, help="weight format (default: w4a8 for the release quantization)")
     p.add_argument("--include-mtp", action="store_true")
     p.add_argument("--print-plan", action="store_true", help="human-readable plan")
     p.add_argument("--json", action="store_true", help="the full plan as JSON")
     a = p.parse_args(argv)
     plan = build_v41_graph(json.loads(a.config.read_text()), batch=a.batch, seq_len=a.seq_len, max_new=a.max_new,
-                           dtype=a.dtype, include_mtp=a.include_mtp)
+                           dtype=a.dtype, include_mtp=a.include_mtp, weights=a.weights)
     if a.json:
         print(json.dumps(plan.as_json(), indent=1))
     else:

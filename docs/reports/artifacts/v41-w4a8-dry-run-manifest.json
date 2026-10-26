@@ -1,0 +1,1946 @@
+{
+ "bytes_in": null,
+ "bytes_out": 510286023000,
+ "contract": "scripts/convert-w4a8.py; superinfer/mpk/builders/convert.py RULES",
+ "groups": [
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "aligner.w1.bias",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision aligner",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "aligner.w1.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision aligner",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "aligner.w2.bias",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision aligner",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "aligner.w2.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision aligner",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "embed.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "embedding / head",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "head.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "embedding / head",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "image_end",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "image tokens",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "image_newline",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "image tokens",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "image_start",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "image tokens",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.attn.attn_sink",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention sink",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 4,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.attn.compressor.norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "compressor",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.attn.compressor.wgate.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "compressor",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 4,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.attn.compressor.wkv.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "compressor",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 4,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.attn.indexer.k_norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "indexer key / head weights",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 8,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.attn.indexer.weights_proj.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "indexer key / head weights",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 4,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.attn.indexer.wk.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "indexer key / head weights",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 8,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "layers.{L}.attn.indexer.wq_b.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "indexer query projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     128,
+     40
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     128,
+     40
+    ]
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.attn.kv_norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "norm",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.attn.q_norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "norm",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "layers.{L}.attn.wkv.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     16,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     16,
+     160
+    ]
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "layers.{L}.attn.wo_a.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     256,
+     128
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     256,
+     128
+    ]
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "layers.{L}.attn.wo_b.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     160,
+     256
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     160,
+     256
+    ]
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "layers.{L}.attn.wq_a.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     40,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     40,
+     160
+    ]
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "layers.{L}.attn.wq_b.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     1024,
+     40
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     1024,
+     40
+    ]
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.attn_norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "norm",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 2,
+   "dequant": "v = E4M3(code) * 2**(scale[n, k // 32] - 127)",
+   "format": "fp8_row32",
+   "group": "layers.{L}.engram.embed.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "engram n-gram table",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     384006168,
+     8
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     384006168,
+     8
+    ]
+   }
+  },
+  {
+   "count": 2,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.engram.k_weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "engram query / key",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 2,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.engram.q_weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "engram query / key",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 2,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "layers.{L}.engram.wkv.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "engram kv projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     800,
+     192
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     800,
+     192
+    ]
+   }
+  },
+  {
+   "count": 15360,
+   "dequant": "v = E2M1[code & 7] * (-1 if code & 8) * 2**(scale[n, k // 32] - 127); two codes per byte, low first",
+   "format": "fp4_row32",
+   "group": "layers.{L}.ffn.experts.{e}.w1.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "routed expert",
+   "source": {
+    "dtype": "I8",
+    "scale": [
+     2304,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "I8",
+    "scale": [
+     2304,
+     160
+    ]
+   }
+  },
+  {
+   "count": 15360,
+   "dequant": "v = E2M1[code & 7] * (-1 if code & 8) * 2**(scale[n, k // 32] - 127); two codes per byte, low first",
+   "format": "fp4_row32",
+   "group": "layers.{L}.ffn.experts.{e}.w2.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "routed expert",
+   "source": {
+    "dtype": "I8",
+    "scale": [
+     5120,
+     72
+    ]
+   },
+   "target": {
+    "dtype": "I8",
+    "scale": [
+     5120,
+     72
+    ]
+   }
+  },
+  {
+   "count": 15360,
+   "dequant": "v = E2M1[code & 7] * (-1 if code & 8) * 2**(scale[n, k // 32] - 127); two codes per byte, low first",
+   "format": "fp4_row32",
+   "group": "layers.{L}.ffn.experts.{e}.w3.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "routed expert",
+   "source": {
+    "dtype": "I8",
+    "scale": [
+     2304,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "I8",
+    "scale": [
+     2304,
+     160
+    ]
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.ffn.gate.bias",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "router",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.ffn.gate.bias_vl",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "router",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.ffn.gate.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "router",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "layers.{L}.ffn.shared_experts.w1.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "shared expert",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     72,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     72,
+     160
+    ]
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "layers.{L}.ffn.shared_experts.w2.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "shared expert",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     160,
+     72
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     160,
+     72
+    ]
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "layers.{L}.ffn.shared_experts.w3.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "shared expert",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     72,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     72,
+     160
+    ]
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.ffn_norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "norm",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.hc_attn_base",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.hc_attn_fn",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.hc_attn_scale",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.hc_ffn_base",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.hc_ffn_fn",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 40,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "layers.{L}.hc_ffn_scale",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.attn.attn_sink",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention sink",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.attn.kv_norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "norm",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.attn.q_norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "norm",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "mtp.{L}.attn.wkv.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     16,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     16,
+     160
+    ]
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "mtp.{L}.attn.wo_a.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     256,
+     128
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     256,
+     128
+    ]
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "mtp.{L}.attn.wo_b.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     160,
+     256
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     160,
+     256
+    ]
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "mtp.{L}.attn.wq_a.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     40,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     40,
+     160
+    ]
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "mtp.{L}.attn.wq_b.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "attention projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     1024,
+     40
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     1024,
+     40
+    ]
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.attn_norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "norm",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.confidence_head.proj.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "mtp heads",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 384,
+   "dequant": "v = E2M1[code & 7] * (-1 if code & 8) * 2**(scale[n, k // 32] - 127); two codes per byte, low first",
+   "format": "fp4_row32",
+   "group": "mtp.{L}.ffn.experts.{e}.w1.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "routed expert",
+   "source": {
+    "dtype": "I8",
+    "scale": [
+     2304,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "I8",
+    "scale": [
+     2304,
+     160
+    ]
+   }
+  },
+  {
+   "count": 384,
+   "dequant": "v = E2M1[code & 7] * (-1 if code & 8) * 2**(scale[n, k // 32] - 127); two codes per byte, low first",
+   "format": "fp4_row32",
+   "group": "mtp.{L}.ffn.experts.{e}.w2.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "routed expert",
+   "source": {
+    "dtype": "I8",
+    "scale": [
+     5120,
+     72
+    ]
+   },
+   "target": {
+    "dtype": "I8",
+    "scale": [
+     5120,
+     72
+    ]
+   }
+  },
+  {
+   "count": 384,
+   "dequant": "v = E2M1[code & 7] * (-1 if code & 8) * 2**(scale[n, k // 32] - 127); two codes per byte, low first",
+   "format": "fp4_row32",
+   "group": "mtp.{L}.ffn.experts.{e}.w3.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "routed expert",
+   "source": {
+    "dtype": "I8",
+    "scale": [
+     2304,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "I8",
+    "scale": [
+     2304,
+     160
+    ]
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.ffn.gate.bias",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "router",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.ffn.gate.bias_vl",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "router",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.ffn.gate.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "router",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "mtp.{L}.ffn.shared_experts.w1.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "shared expert",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     72,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     72,
+     160
+    ]
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "mtp.{L}.ffn.shared_experts.w2.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "shared expert",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     160,
+     72
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     160,
+     72
+    ]
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "mtp.{L}.ffn.shared_experts.w3.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "shared expert",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     72,
+     160
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     72,
+     160
+    ]
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.ffn_norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "norm",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.hc_attn_base",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.hc_attn_fn",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.hc_attn_scale",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.hc_ffn_base",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.hc_ffn_fn",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 3,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.hc_ffn_scale",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "hyper-connection mixer",
+   "source": {
+    "dtype": "F32",
+    "scale": null
+   },
+   "target": {
+    "dtype": "F32",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.main_norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "norm",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "v = E4M3(code) * 2**(scale[n // 32, k // 32] - 127)",
+   "format": "fp8_block32",
+   "group": "mtp.{L}.main_proj.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "mtp main projection",
+   "source": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     160,
+     480
+    ]
+   },
+   "target": {
+    "dtype": "F8_E4M3",
+    "scale": [
+     160,
+     480
+    ]
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.markov_head.embed.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "mtp heads",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.markov_head.head.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "mtp heads",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "mtp.{L}.norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "norm",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "norm",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 32,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "vision.blocks.{b}.attn.wo.bias",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision tower",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 32,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "vision.blocks.{b}.attn.wo.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision tower",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 32,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "vision.blocks.{b}.attn.wqkv.bias",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision tower",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 32,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "vision.blocks.{b}.attn.wqkv.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision tower",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 32,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "vision.blocks.{b}.mlp.w1.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision tower",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 32,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "vision.blocks.{b}.mlp.w2.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision tower",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 32,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "vision.blocks.{b}.norm1.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision tower",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 32,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "vision.blocks.{b}.norm2.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision tower",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "vision.norm.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision tower",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "vision.patch_embed.proj.bias",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision tower",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  },
+  {
+   "count": 1,
+   "dequant": "stored value",
+   "format": "keep",
+   "group": "vision.patch_embed.proj.weight",
+   "lossless": true,
+   "max_abs_error": 0.0,
+   "rule": "vision tower",
+   "source": {
+    "dtype": "BF16",
+    "scale": null
+   },
+   "target": {
+    "dtype": "BF16",
+    "scale": null
+   }
+  }
+ ],
+ "layout": "w4a8-v1",
+ "lossless": true,
+ "shards": [
+  {
+   "bytes": 101377628352,
+   "sha256": null,
+   "shard": "model-w4a8-engram-001.safetensors",
+   "tensors": 2
+  },
+  {
+   "bytes": 101380404048,
+   "sha256": null,
+   "shard": "model-w4a8-engram-014.safetensors",
+   "tensors": 2
+  },
+  {
+   "bytes": 2647664640,
+   "sha256": null,
+   "shard": "model-w4a8-global.safetensors",
+   "tensors": 3
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-000.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7547022808,
+   "sha256": null,
+   "shard": "model-w4a8-layer-001.safetensors",
+   "tensors": 2338
+  },
+  {
+   "bytes": 7405694680,
+   "sha256": null,
+   "shard": "model-w4a8-layer-002.safetensors",
+   "tensors": 2342
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-003.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-004.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-005.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-006.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-007.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7405694680,
+   "sha256": null,
+   "shard": "model-w4a8-layer-008.safetensors",
+   "tensors": 2342
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-009.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-010.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-011.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-012.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-013.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7563216600,
+   "sha256": null,
+   "shard": "model-w4a8-layer-014.safetensors",
+   "tensors": 2346
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-015.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-016.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-017.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-018.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-019.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7400451800,
+   "sha256": null,
+   "shard": "model-w4a8-layer-020.safetensors",
+   "tensors": 2341
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-021.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-022.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-023.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7395076568,
+   "sha256": null,
+   "shard": "model-w4a8-layer-024.safetensors",
+   "tensors": 2337
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-025.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-026.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-027.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7395076568,
+   "sha256": null,
+   "shard": "model-w4a8-layer-028.safetensors",
+   "tensors": 2337
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-029.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-030.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-031.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7395076568,
+   "sha256": null,
+   "shard": "model-w4a8-layer-032.safetensors",
+   "tensors": 2337
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-033.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-034.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-035.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7395076568,
+   "sha256": null,
+   "shard": "model-w4a8-layer-036.safetensors",
+   "tensors": 2337
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-037.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-038.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 7389500888,
+   "sha256": null,
+   "shard": "model-w4a8-layer-039.safetensors",
+   "tensors": 2334
+  },
+  {
+   "bytes": 2652643800,
+   "sha256": null,
+   "shard": "model-w4a8-mtp-0.safetensors",
+   "tensors": 801
+  },
+  {
+   "bytes": 2573913560,
+   "sha256": null,
+   "shard": "model-w4a8-mtp-1.safetensors",
+   "tensors": 798
+  },
+  {
+   "bytes": 2706317272,
+   "sha256": null,
+   "shard": "model-w4a8-mtp-2.safetensors",
+   "tensors": 802
+  },
+  {
+   "bytes": 970536960,
+   "sha256": null,
+   "shard": "model-w4a8-vision.safetensors",
+   "tensors": 266
+  }
+ ],
+ "tensors_out": 96085
+}

@@ -56,21 +56,24 @@ V41_POINTERS: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
     "v41_index_q_prep_sm90": ("v41_index_q_prep_hopper.cuh", ("cos", "sin"), ("q_in", "w_in")),
     "v41_index_k_store_sm90": ("v41_index_k_store_hopper.cuh", ("weight", "cos", "sin"), ("k_in",)),
     "v41_kv_compress_sm90": ("v41_kv_compress_hopper.cuh", ("weight", "cos", "sin"), ("proj",)),
+    "v41_argmax_slots_sm90": ("v41_argmax_slots_hopper.cuh", (), ("value", "index", "slots")),
 }
+# A kernel whose task has more than one impl (one per mode): its pointers are theirs together.
+_IMPLS = {"v41_argmax_slots_sm90": ("v41_argmax_slot_pack_hopper_impl", "v41_argmax_slot_unpack_hopper_impl")}
 
 
 def _impl_pointers(header: str, kernel: str) -> dict[str, str]:
     """`void const *X_ptr` parameters of the kernel's `_hopper_impl`, X -> the type its body casts it to."""
     text = (HEADERS / header).read_text()
-    impl = kernel.removesuffix("_sm90") + "_hopper_impl"
-    match = re.search(rf"{impl}\s*\(([^)]*)\)\s*{{", text)
-    assert match, f"{header} has no {impl}"
-    names = re.findall(r"void const \*(\w+)_ptr", match[1])
-    body = text[match.end():]
     cast = {}
-    for name in names:
-        typed = re.search(rf"static_cast<(\w+) const \*>\({name}_ptr\)", body)
-        cast[name] = typed[1] if typed else "?"
+    for impl in _IMPLS.get(kernel, (kernel.removesuffix("_sm90") + "_hopper_impl",)):
+        match = re.search(rf"{impl}\s*\(([^)]*)\)\s*{{", text)
+        assert match, f"{header} has no {impl}"
+        names = re.findall(r"void const \*(\w+)_ptr", match[1])
+        body = text[match.end():]
+        for name in names:
+            typed = re.search(rf"static_cast<(\w+) const \*>\({name}_ptr\)", body)
+            cast[name] = typed[1] if typed else "?"
     return cast
 
 

@@ -1,0 +1,109 @@
+diff --git i/include/mirage/kernel/task_register.h w/include/mirage/kernel/task_register.h
+index 2ea9f75..243beca 100644
+--- i/include/mirage/kernel/task_register.h
++++ w/include/mirage/kernel/task_register.h
+@@ -239,6 +239,8 @@ public:
+       std::vector<int> const &params);
+   int register_v41_moe_packed_sm90_task(threadblock::Graph const &bgraph,
+       std::vector<int> const &params);
++  int register_v41_argmax_slots_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
+   // the static megakernel task types (include/mirage/static_megakernel/); run
+   // only in the generated static layer
+   int register_gemm_tile_sm100_task(threadblock::Graph const &bgraph,
+diff --git i/include/mirage/persistent_kernel/runtime_header.h w/include/mirage/persistent_kernel/runtime_header.h
+index ce4f476..eeb6324 100644
+--- i/include/mirage/persistent_kernel/runtime_header.h
++++ w/include/mirage/persistent_kernel/runtime_header.h
+@@ -139,6 +139,7 @@ enum TaskType {
+   TASK_V41_KV_COMPRESS_SM90 = 175,
+   TASK_V41_LINEAR_PACKED_SM90 = 176,
+   TASK_V41_MOE_PACKED_SM90 = 177,
++  TASK_V41_ARGMAX_SLOTS_SM90 = 178,
+   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
+   // SM100 Tasks
+   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task
+diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
+index dc88e86..f7c6539 100644
+--- i/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -883,6 +883,12 @@ void Graph::register_task_for_op(KNOperator const *op,
+     int variant_id =
+         task_register->register_v41_moe_packed_sm90_task(customized->bgraph, params);
+     task_config[op] = std::make_tuple(5, 1, TASK_V41_MOE_PACKED_SM90, variant_id);
++  } else if (name == "v41_argmax_slots_sm90") {
++    // params[0]: 1 pack (value, index -> slots), 0 unpack (slots -> value, index)
++    int variant_id =
++        task_register->register_v41_argmax_slots_sm90_task(customized->bgraph, params);
++    bool pack = !params.empty() && params[0] != 0;
++    task_config[op] = std::make_tuple(pack ? 2 : 1, pack ? 1 : 2, TASK_V41_ARGMAX_SLOTS_SM90, variant_id);
+   } else if (name == "moe_mul_sum_add_sm100") {
+     int variant_id = task_register->register_moe_mul_sum_add_sm100_task(
+         customized->bgraph, params);
+diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
+index c0df829..8153f53 100644
+--- i/src/kernel/runtime.cc
++++ w/src/kernel/runtime.cc
+@@ -1891,6 +1891,7 @@ TaskGraphResult print_task_graph(
+   task_type_to_name[TASK_V41_KV_COMPRESS_SM90] = "TASK_V41_KV_COMPRESS_SM90";
+   task_type_to_name[TASK_V41_LINEAR_PACKED_SM90] = "TASK_V41_LINEAR_PACKED_SM90";
+   task_type_to_name[TASK_V41_MOE_PACKED_SM90] = "TASK_V41_MOE_PACKED_SM90";
++  task_type_to_name[TASK_V41_ARGMAX_SLOTS_SM90] = "TASK_V41_ARGMAX_SLOTS_SM90";
+   // Multi-gpu tasks
+   task_type_to_name[TASK_NVSHMEM_ALLGATHER_STRIDED_PUT] =
+       "TASK_NVSHMEM_ALLGATHER_STRIDED_PUT";
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 732c679..124e7b0 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6214,5 +6214,50 @@ int TaskRegister::register_v41_moe_packed_sm90_task(
+   return register_task_variant(TASK_V41_MOE_PACKED_SM90, code.to_string());
+ }
+ 
++// ---- DeepSeek-V4.1 slotted argmax across tensor-parallel ranks
++// (tasks/hopper/v41_argmax_slots_hopper.cuh): each candidate as 8 bf16 byte
++// lanes, rank r's in slot r, so a bf16 allreduce carries them exactly.
++int TaskRegister::register_v41_argmax_slots_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [pack, world, rank, vocab_lo]. pack: inputs value [B, T] bf16,
++  // index [B, T] int64; output slots [B, world * T * 8] bf16. unpack: input
++  // slots; outputs value [B, world * T] bf16, index [B, world * T] int64.
++  assert(params.size() == 4);
++  bool pack = params[0] != 0;
++  int world = params[1], rank = params[2], vocab_lo = params[3];
++  assert(world >= 1 && 0 <= rank && rank < world && vocab_lo >= 0);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, pack ? 2 : 1, pack ? 1 : 2, input_ops, output_ops);
++  tb::TBInputOp *slots = pack ? output_ops[0] : input_ops[0];
++  tb::TBInputOp *value = pack ? input_ops[0] : output_ops[0];
++  tb::TBInputOp *index = pack ? input_ops[1] : output_ops[1];
++  assert(index->dtensor.data_type == type::DT_INT64);
++  int batch = v41_dim(value, 0), tasks = v41_dim(value, 1);
++  assert(v41_dim(index, 0) == batch && v41_dim(slots, 0) == batch);
++  if (pack) {
++    assert(v41_dim(index, 1) == tasks && v41_dim(slots, 1) == world * tasks * 8);
++  } else {
++    assert(tasks % world == 0 && v41_dim(index, 1) == tasks);
++    assert(v41_dim(slots, 1) == tasks * 8);
++    tasks /= world;
++  }
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  if (pack) {
++    code.e("kernel::v41_argmax_slot_pack_hopper_impl<bfloat16, $, $, $, $, $>(",
++           batch, tasks, world, rank, vocab_lo);
++    code.e("    task_desc->input_ptrs[0],");
++    code.e("    task_desc->input_ptrs[1],");
++    code.e("    task_desc->output_ptrs[0]);");
++  } else {
++    code.e("kernel::v41_argmax_slot_unpack_hopper_impl<bfloat16, $, $, $>(",
++           batch, tasks, world);
++    code.e("    task_desc->input_ptrs[0],");
++    code.e("    task_desc->output_ptrs[0],");
++    code.e("    task_desc->output_ptrs[1]);");
++  }
++  return register_task_variant(TASK_V41_ARGMAX_SLOTS_SM90, code.to_string());
++}
++
+ } // namespace runtime
+ } // namespace mirage

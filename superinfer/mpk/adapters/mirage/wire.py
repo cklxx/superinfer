@@ -75,7 +75,18 @@ GLUE_KERNELS: dict[str, str] = {
     "index_q_prep": "v41_index_q_prep_sm90",  # hopper/v41_index_q_prep_hopper.cuh:33
     "index_k_store": "v41_index_k_store_sm90",  # hopper/v41_index_k_store_hopper.cuh:35
     "kv_compress": "v41_kv_compress_sm90",  # hopper/v41_kv_compress_hopper.cuh:43
+    # a tensor-parallel rank plan's inserted ops (builders/tp_shard.py): the stream's and the slotted argmax's
+    # allreduce run the runtime's NVLS tile allreduce (hopper/allreduce.cuh, bf16), the argmax's byte-lane slots
+    # superinfer's task (hopper/v41_argmax_slots_hopper.cuh, patch 0006)
+    "allreduce": "nvshmem_tile_allreduce",
+    "argmax_allreduce": "nvshmem_tile_allreduce",
+    "argmax_pack": "v41_argmax_slots_sm90",
+    "argmax_unpack": "v41_argmax_slots_sm90",
 }
+# Rank-plan tensors a collective reads or writes: NVLS one-shot pull reduces through the symmetric heap, so they
+# are NVSHMEM tensors, not cuda_tensor buffers.
+_SYMMETRIC = {"x_partial", "x", "argmax_slots"}
+ALLREDUCE_TILE_COLS = 128  # columns per tile-allreduce task: 5120 -> 40 tasks
 
 # Glue ops with kernel=None and no SM90 task, with why. Empty since glue6-fe: the five front-end kinds glue6-kv
 # planned (window store, row gather, index-query prep, index-K store, compressor) have tasks, and `plan_gaps` is empty.
@@ -271,7 +282,8 @@ def _linear_tasks(out_dim: int) -> int:
     (one column, a 2-byte step per task: the H200 fault, docs/reports/h200-run-2026-10-26.md). Below 96 or 64 tasks
     the count drops until every slice is aligned, down to one task for a width under 64 columns. A width of 256
     columns per task (the tile the rule itself uses past 38400 columns) whenever 256 divides the width and no count
-    under 64 keeps slices at or under 400 columns: q_b_proj's 32768 is 128 tasks.
+    under 64 keeps slices at or under 400 columns: q_b_proj's 32768 is 128 tasks. Failing all of those, the fewest
+    tasks above 63 with aligned slices of at most 400 columns: a rank's 16160-column lm_head is 101 tasks of 160.
     """
     if out_dim / 96 > 400 and out_dim % 256 == 0:
         return out_dim // 256
@@ -283,6 +295,11 @@ def _linear_tasks(out_dim: int) -> int:
             return n
     if out_dim % 256 == 0:
         return out_dim // 256
+    # past that, the fewest tasks above 63 whose slices keep both rules: a tensor-parallel rank's lm_head (16160
+    # columns, 1/8 of the vocab) is 101 tasks of 160
+    for n in range(64, out_dim // TMA_COLS + 1):
+        if out_dim % n == 0 and out_dim / n <= 400 and out_dim // n % TMA_COLS == 0:
+            return n
     raise WiringError(f"MPK wiring: no linear task count divides {out_dim} output columns into 16-byte aligned "
                       f"slices of at most 400 (96, 64 or fewer tasks, or /256)")
 
@@ -391,11 +408,21 @@ def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out:
     routed (token, slot) pair up to the expert count, so at decode each active expert has its own task; grid.y
     cuts each expert's rows so the grid stays near PACKED_LINEAR_TASKS tasks."""
     codes, scale, fmt = operand
-    stride = min(codes.dim(0), out.dim(0) * out.dim(1))
+    routing = w.input(op, "routing_indices")
+    stride = min(routing.dim(0), out.dim(0) * out.dim(1))  # the active experts are global ids, held here or not
     rows = _packed_rows(out.dim(2), max(1, PACKED_LINEAR_TASKS // stride))
-    w.pk.v41_moe_packed_layer(input=x, weight=codes, scale=scale, moe_routing_indices=w.input(op, "routing_indices"),
+    w.pk.v41_moe_packed_layer(input=x, weight=codes, scale=scale, moe_routing_indices=routing,
                               moe_mask=w.input(op, "moe_mask"), output=out,
-                              grid_dim=(stride, out.dim(2) // rows, 1), block_dim=BLOCK, fmt=fmt, w13=w13)
+                              grid_dim=(stride, out.dim(2) // rows, 1), block_dim=BLOCK, fmt=fmt, w13=w13,
+                              expert_lo=w.expert_lo)
+
+
+def _refuse_bf16_expert_cut(w: _Wiring, op: Any, key: str) -> None:
+    held, routed = op.weights[key][0], op.inputs["routing_indices"][0]
+    if held != routed:
+        raise WiringError(f"MPK wiring: op {op.name}#{op.index} holds {held} of {routed} routed experts (expert "
+                          f"parallelism) as BF16; moe_linear_sm90_task_impl indexes its weight by the global expert "
+                          "id, so only the packed task (v41_moe_packed_sm90, expert_lo) runs a cut")
 
 
 def _moe_w13(w: _Wiring, op: Any) -> None:
@@ -403,6 +430,7 @@ def _moe_w13(w: _Wiring, op: Any) -> None:
     if operand is not None:
         _moe_packed(w, op, w.input(op, "x_norm"), operand, w.output(op, "expert_gate_up"), True)
         return
+    _refuse_bf16_expert_cut(w, op, "experts.w13")
     out = w.output(op, "expert_gate_up")
     w.pk.moe_w13_linear_layer(input=w.input(op, "x_norm"), weight=w.weight(op, "experts.w13"),
                               moe_routing_indices=w.input(op, "routing_indices"), moe_mask=w.input(op, "moe_mask"),
@@ -420,6 +448,7 @@ def _moe_w2(w: _Wiring, op: Any) -> None:
     if operand is not None:
         _moe_packed(w, op, w.input(op, "expert_act"), operand, w.output(op, "expert_out"), False)
         return
+    _refuse_bf16_expert_cut(w, op, "experts.w2")
     out = w.output(op, "expert_out")
     w.pk.moe_w2_linear_layer(input=w.input(op, "expert_act"), weight=w.weight(op, "experts.w2"),
                              moe_routing_indices=w.input(op, "routing_indices"), moe_mask=w.input(op, "moe_mask"),
@@ -427,11 +456,15 @@ def _moe_w2(w: _Wiring, op: Any) -> None:
 
 
 def _moe_combine(w: _Wiring, op: Any) -> None:
-    # moe_mul_sum_add_layer maps grid.x to the rows ((0, 1, -1) residual and output) and grid.y to the columns
-    out = w.output(op, "x")
+    # moe_mul_sum_add_layer maps grid.x to the rows ((0, 1, -1) residual and output) and grid.y to the columns. On a
+    # rank the output is the partial stream (x_partial) and x_shared is the rank's own partial (rank 0's carries the
+    # residual), so every rank adds it: add_residual_once=False.
+    (dst,) = op.outputs
+    out = w.output(op, dst)
     w.pk.moe_mul_sum_add_layer(input=w.input(op, "expert_out"), weight=w.input(op, "topk_weight"),
                                residual=w.input(op, "x_shared"), output=out,
-                               grid_dim=(out.dim(0), _linear_tasks(out.dim(1)), 1), block_dim=BLOCK)
+                               grid_dim=(out.dim(0), _linear_tasks(out.dim(1)), 1), block_dim=BLOCK,
+                               add_residual_once=w.shard is None)
 
 
 def _router_topk(w: _Wiring, op: Any) -> None:
@@ -558,12 +591,44 @@ def _argmax_partial(w: _Wiring, op: Any) -> None:
     value = w.output(op, "partial_value")
     index = w.output(op, "partial_index", integer=True)
     w.pk.argmax_partial_layer(input=w.input(op, "logits"), output=(value, index), grid_dim=(value.dim(1), 1, 1),
-                              block_dim=BLOCK, vocab_size=w.plan.derived["vocab_size"][0])
+                              block_dim=BLOCK, vocab_size=op.inputs["logits"][1])  # a rank's rows, on a rank
 
 
 def _argmax_reduce(w: _Wiring, op: Any) -> None:
     w.pk.argmax_reduce_layer(input=(w.input(op, "partial_value"), w.input(op, "partial_index")),
                              output=w.output_tokens(op), grid_dim=(1, 1, 1), block_dim=BLOCK)
+
+
+def _allreduce(w: _Wiring, op: Any) -> None:
+    """The sum over ranks of `op`'s one input (x_partial, or the argmax's slots): NVLS one-shot tile allreduce,
+    one task per ALLREDUCE_TILE_COLS columns, params [world, rank]. Registered directly rather than through
+    auto_select_allreduce_implementation, which queries the local device: an H200 node has NVLink multicast."""
+    if w.shard is None:
+        raise WiringError(f"MPK wiring: {_label(op)} is a collective; it needs the rank's shard (world, rank)")
+    from superinfer.mpk.adapters.mirage.runtime import multigpu
+
+    ((src, _),), ((dst, _),) = op.inputs.items(), op.outputs.items()
+    x = w.input(op, src)
+    out = w.output(op, dst)
+    cols = out.dim(1)
+    tasks = cols // ALLREDUCE_TILE_COLS if cols % ALLREDUCE_TILE_COLS == 0 else 1
+    multigpu.AllReduceStrategy_NvshmemTile().register_tasks(
+        w.pk, tensors={"input": x, "output": out}, grid_dim=(tasks, 1, 1), block_dim=BLOCK,
+        params=[w.shard.world, w.shard.rank])
+    w.allreduce_tasks += 1
+
+
+def _argmax_slots(w: _Wiring, op: Any) -> None:
+    shard = w.shard
+    if shard is None:
+        raise WiringError(f"MPK wiring: {_label(op)} belongs to a rank plan; it needs the rank's shard")
+    common = dict(world=shard.world, rank=shard.rank, vocab_lo=shard.vocab[0], grid_dim=(1, 1, 1), block_dim=BLOCK)
+    if op.name == "argmax_pack":
+        w.pk.v41_argmax_slots_layer(w.input(op, "partial_value"), w.input(op, "partial_index"),
+                                    w.output(op, "argmax_slots"), pack=True, **common)
+    else:
+        w.pk.v41_argmax_slots_layer(w.output(op, "partial_value"), w.output(op, "partial_index", integer=True),
+                                    w.input(op, "argmax_slots"), pack=False, **common)
 
 
 REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
@@ -590,6 +655,8 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "v41_kv_compress_sm90": _kv_compress,
     "argmax_partial_sm100": _argmax_partial,
     "argmax_reduce": _argmax_reduce,
+    "nvshmem_tile_allreduce": _allreduce,
+    "v41_argmax_slots_sm90": _argmax_slots,
 }
 
 
@@ -599,8 +666,11 @@ class _Wiring:
     """What a registration function sees: the PersistentKernel and the plan's buffers by name."""
 
     def __init__(self, pk: Any, pkm: Any, torch: Any, plan: Any, weights: Mapping[tuple[int, str], Any],
-                 meta: dict[str, Any]) -> None:
+                 meta: dict[str, Any], shard: Any = None) -> None:
         self.pk, self.pkm, self.torch, self.plan, self.weights, self.meta = pk, pkm, torch, plan, weights, meta
+        self.shard = shard  # a tp_shard.TPShard: this kernel is rank shard.rank of shard.world
+        self.expert_lo = shard.experts[0] if shard is not None else 0  # the first routed expert this rank holds
+        self.allreduce_tasks = 0  # allreduce registrations, for --register-only's count
         self.env: dict[str, Any] = {}
         self.side_values: dict[tuple[str, Any], int] = {}  # scalars one registrar leaves for a later one
         self.rope: dict[str, dict[str, Any]] = {}  # "window" | "compressed" -> its cos and sin tables
@@ -628,8 +698,10 @@ class _Wiring:
     def output(self, op: Any, key: str, *, integer: bool = False, dtype: str = "bf16",
                dims: tuple[int, ...] | None = None) -> Any:
         dtype = "int64" if integer else dtype
+        symmetric = self.shard is not None and self.shard.world > 1 and key in _SYMMETRIC and (
+            op.name in ("o_proj", "moe_combine", "argmax_pack") or kernel_of(op) == "nvshmem_tile_allreduce")
         t = self.pk.new_tensor(dims=dims or tuple(op.outputs[key]), dtype=getattr(self.pkm, _PK_DTYPES[dtype]),
-                               name=self._name(op, key), io_category="cuda_tensor")
+                               name=self._name(op, key), io_category="nvshmem_tensor" if symmetric else "cuda_tensor")
         self.env[key] = t
         return t
 
@@ -714,6 +786,45 @@ def _numel(shape: tuple[int, ...]) -> int:
     return n
 
 
+class _StepPoller:
+    """GPU-ONLY. Records (perf_counter, step[0]) whenever the device's step changes, until `stop`."""
+
+    def __init__(self, torch: Any, step: Any, timeline: list[tuple[float, int]]) -> None:
+        import threading
+
+        self.torch, self.step, self.timeline = torch, step, timeline
+        self.stream = torch.cuda.Stream(device=step.device)  # a pool stream: non-blocking against the launch's
+        self.host = torch.zeros(1, dtype=step.dtype, pin_memory=True)
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        import time
+
+        self.timeline.append((time.perf_counter(), -1))
+        self.thread.start()
+
+    def _run(self) -> None:
+        import time
+
+        last = -1
+        while True:
+            finishing = self.done.is_set()  # one read after the launch has synchronized: the final step
+            with self.torch.cuda.stream(self.stream):
+                self.host.copy_(self.step[:1], non_blocking=True)
+            self.stream.synchronize()
+            value = int(self.host[0])
+            if value != last:
+                self.timeline.append((time.perf_counter(), value))
+                last = value
+            if finishing:
+                return
+
+    def stop(self) -> None:
+        self.done.set()
+        self.thread.join()
+
+
 class WiredKernel:
     """GPU-ONLY. A compiled offline PersistentKernel for one request row.
 
@@ -743,8 +854,13 @@ class WiredKernel:
                      str(Path(self.output_dir) / f"task_graph_rank{pk.mpi_rank}.json"),
                      [g.block_size for g in pk.kv_groups], [g.window_size for g in pk.kv_groups])
 
-    def generate(self, prompt: list[int]) -> list[int]:
-        """Prompt plus its greedy continuation, as the device wrote it into the tokens row."""
+    def generate(self, prompt: list[int], timeline: list[tuple[float, int]] | None = None) -> list[int]:
+        """Prompt plus its greedy continuation, as the device wrote it into the tokens row.
+
+        `timeline`: appended with (perf_counter seconds, step) from the launch to the end, step being the last
+        position the device has written (offline prepare_next_batch advances it by one per iteration). A host
+        thread reads step[0] through a side stream while the launch runs: a copy engine read, no SM taken from
+        the kernel. The first entry is (launch time, -1)."""
         if not 0 < len(prompt) < self.max_seq_length:
             raise RuntimeError(f"MPK wiring: prompt of {len(prompt)} tokens outside [1, {self.max_seq_length})")
         m = self.meta
@@ -755,8 +871,16 @@ class WiredKernel:
         m["num_new_tokens"].fill_(1)
         if self.launches:
             self._reinit()
-        self.pk()
-        self.torch.cuda.synchronize()
+        poller = None if timeline is None else _StepPoller(self.torch, m["step"], timeline)
+        if poller is not None:
+            self.torch.cuda.synchronize()
+            poller.start()
+        try:
+            self.pk()
+            self.torch.cuda.synchronize()
+        finally:
+            if poller is not None:
+                poller.stop()
         self.launches += 1
         end = int(m["step"][0]) + 1
         return [int(t) for t in m["tokens"][0, :end].tolist()]
@@ -814,8 +938,11 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
 
 
 def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weights: Mapping[tuple[int, str], Any],
-              *, length: int, device: str, configuration: tuple[int, int]) -> tuple[Any, dict[str, Any]]:
-    """One offline PersistentKernel with every step registered; meta tensors on `device`."""
+              *, length: int, device: str, configuration: tuple[int, int],
+              shard: Any = None) -> tuple[Any, dict[str, Any]]:
+    """One offline PersistentKernel with every step registered; meta tensors on `device`. `shard` (a
+    tp_shard.TPShard, whose plan `plan` is) makes it rank shard.rank of shard.world: world_size and mpi_rank come
+    from it, and its allreduce ops register as collectives."""
     import torch
 
     from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
@@ -824,13 +951,15 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     meta = _meta_tensors(torch, length, pages, device)
     workers, schedulers = configuration
     pk = pkm.PersistentKernel(
-        mode="offline", world_size=1, mpi_rank=0, num_workers=workers, num_local_schedulers=schedulers,
+        mode="offline", world_size=shard.world if shard is not None else 1,
+        mpi_rank=shard.rank if shard is not None else 0, num_workers=workers, num_local_schedulers=schedulers,
         num_remote_schedulers=0, max_seq_length=length, max_num_batched_requests=1, max_num_batched_tokens=1,
         max_num_pages=pages, page_size=PAGE_SIZE, meta_tensors=meta, profiler_tensor=None, trace_name="",
         spec_decode_config=None, use_cutlass_kernel=True)
-    wiring = _Wiring(pk, pkm, torch, plan, weights, meta)
+    wiring = _Wiring(pk, pkm, torch, plan, weights, meta, shard=shard)
     for op, _kernel, register in steps:
         register(wiring, op)
+    pk.registered_allreduces = wiring.allreduce_tasks
     return pk, meta
 
 
@@ -918,7 +1047,8 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     them: index query prep + index-K store -> index logits -> top-k; window store + C2 compressor + top-k -> row
     gather -> split -> merge -> inverse RoPE; a C1 compressor, a window-only layer's store and gather, the router,
     and the packed operand tasks at the release shapes (q_a_kv and wo_b + residual on E4M3, the routed w13 -> w2
-    on E2M1, reading the router's routing and mask). This is how `--compile-only --glue` puts every glue kind
+    on E2M1, reading the router's routing and mask, and w2 again on rank 3 of an 8-way expert cut), and rank 3's
+    argmax slot pack and unpack. This is how `--compile-only --glue` puts every glue kind
     through codegen and nvcc without the full plan's weights."""
     t = cfg.get("text_config", cfg)
     heads, hd, rope = t["num_attention_heads"], t["head_dim"], t["qk_rope_head_dim"]
@@ -1025,8 +1155,59 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     pk.v41_moe_packed_layer(input=new("packed_act", (1, topk, inter)), weight=codes, scale=scale,
                             moe_routing_indices=routing, moe_mask=mask, output=new("packed_expert_out", (1, topk, hidden)),
                             grid_dim=(stride, hidden // rows, 1), block_dim=BLOCK, fmt="fp4", w13=False)
-    return sorted(set(GLUE_KERNELS.values()) - {"moe_mul_sum_add_sm100"}) + ["v41_linear_packed_sm90",
-                                                                          "v41_moe_packed_sm90"]
+    # rank 3 of an 8-way expert cut: weights for experts [3E/8, 4E/8), routing over all E (patch 0005)
+    held = experts // 8
+    codes, scale = packed_weight("experts_w2_rank3", (held, hidden, inter), True)
+    pk.v41_moe_packed_layer(input=new("packed_act_rank3", (1, topk, inter)), weight=codes, scale=scale,
+                            moe_routing_indices=routing, moe_mask=mask,
+                            output=new("packed_expert_out_rank3", (1, topk, hidden)),
+                            grid_dim=(stride, hidden // rows, 1), block_dim=BLOCK, fmt="fp4", w13=False,
+                            expert_lo=3 * held)
+    # the slotted argmax of rank 3 of 8 (patch 0006): pack 1 candidate, then unpack the 8 the allreduce delivers.
+    # The allreduce itself is NVSHMEM's and compiles only with USE_NVSHMEM (an 8-card build), so it is not probed.
+    value, index = new("argmax_value", (1, 1)), new("argmax_index", (1, 1), "int64")
+    slots = new("argmax_slots", (1, 8 * 8))
+    common = dict(world=8, rank=3, vocab_lo=3 * (t["vocab_size"] // 8), grid_dim=(1, 1, 1), block_dim=BLOCK)
+    pk.v41_argmax_slots_layer(value, index, slots, pack=True, **common)
+    pk.v41_argmax_slots_layer(new("argmax_values", (1, 8)), new("argmax_indices", (1, 8), "int64"), slots,
+                              pack=False, **common)
+    probed = set(GLUE_KERNELS.values()) - {"moe_mul_sum_add_sm100", "nvshmem_tile_allreduce"}
+    return sorted(probed) + ["v41_linear_packed_sm90", "v41_moe_packed_sm90"]
+
+
+def _compile_through_nvcc(pk: Any, output_dir: Path) -> bool:
+    """pk.compile up to and including nvcc, into `output_dir`, then stop: codegen of test_rank0.cu, the task graph
+    json, the nvcc build (its .so copied into `output_dir`). Nothing is loaded or launched. Prints what it made."""
+    import shutil
+
+    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
+
+    real_call = pkm.subprocess.check_call
+
+    def nvcc_then_stop(cmd: list[str], *args: Any, **kw: Any) -> int:
+        print(f"COMPILE-ONLY nvcc: {' '.join(cmd[:2])} ... ({len(cmd)} args)")
+        real_call(cmd, *args, **kw)  # pkm.subprocess is the subprocess module itself
+        so = cmd[cmd.index("-o") + 1]
+        shutil.copy(so, output_dir / Path(so).name)
+        raise _Compiled
+
+    pkm.subprocess.check_call = nvcc_then_stop
+    try:
+        pk.compile(output_dir=str(output_dir))
+    except _Compiled:
+        pass
+    else:
+        print("COMPILE-ONLY: compile returned without reaching nvcc")
+        return False
+    finally:
+        pkm.subprocess.check_call = real_call
+        pk.__finalized__ = True  # nothing was loaded, so there is nothing to finalize
+    cu, graph = output_dir / "test_rank0.cu", output_dir / "task_graph_rank0.json"
+    print(f"COMPILE-ONLY {cu}: {len(cu.read_text().splitlines())} lines")
+    print(f"COMPILE-ONLY {graph}: {graph.stat().st_size} bytes")
+    for so in sorted(output_dir.glob("*.so")):
+        print(f"COMPILE-ONLY {so}: {so.stat().st_size} bytes")
+    return True
 
 
 def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
@@ -1039,7 +1220,6 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     in the runtime (persistent_kernel.py:536, and _native/utils.py get_configurations_from_gpu for the SM count),
     and persistent_kernel.subprocess.check_call, wrapped to stop after nvcc succeeds.
     """
-    import shutil
     import tempfile
     import types
 
@@ -1048,24 +1228,14 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     from superinfer.engine._safetensors import load_checkpoint
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.weights import map_parameters, open_checkpoint
-    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
     from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
 
     print("COMPILE-ONLY: offline, not a launch")
     props = types.SimpleNamespace(major=target_cc // 10, minor=target_cc % 10, multi_processor_count=num_sms,
                                   name=f"stub sm_{target_cc} ({num_sms} SMs)", total_memory=0)
     output_dir = Path(tempfile.mkdtemp(prefix="mpk-v41-compile-only-"))
-    real_props, real_call = torch.cuda.get_device_properties, pkm.subprocess.check_call
-
-    def nvcc_then_stop(cmd: list[str], *args: Any, **kw: Any) -> int:
-        print(f"COMPILE-ONLY nvcc: {' '.join(cmd[:2])} ... ({len(cmd)} args)")
-        real_call(cmd, *args, **kw)  # pkm.subprocess is the subprocess module itself
-        so = cmd[cmd.index("-o") + 1]
-        shutil.copy(so, output_dir / Path(so).name)
-        raise _Compiled
-
+    real_props = torch.cuda.get_device_properties
     torch.cuda.get_device_properties = lambda *a, **k: props
-    pkm.subprocess.check_call = nvcc_then_stop
     try:
         configuration = get_configurations_from_gpu(0)
         index = open_checkpoint(root)
@@ -1088,30 +1258,20 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
         pk, _ = _register(head, steps, fuse_weights(head, pmap, tensors), length=len(prompt) + tokens,
                           device="cpu", configuration=configuration)
         if glue:
+            from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
+
             print(f"COMPILE-ONLY glue tasks: {', '.join(_glue_probe(pk, pkm, torch, cfg))}")
-        try:
-            pk.compile(output_dir=str(output_dir))
-        except _Compiled:
-            pass
-        else:
-            print("COMPILE-ONLY: compile returned without reaching nvcc")
+        if not _compile_through_nvcc(pk, output_dir):
             return 1
-        finally:
-            pk.__finalized__ = True  # nothing was loaded, so there is nothing to finalize
     finally:
-        torch.cuda.get_device_properties, pkm.subprocess.check_call = real_props, real_call
+        torch.cuda.get_device_properties = real_props
     cu = output_dir / "test_rank0.cu"
-    graph = output_dir / "task_graph_rank0.json"
     sos = sorted(output_dir.glob("*.so"))
-    print(f"COMPILE-ONLY {cu}: {len(cu.read_text().splitlines())} lines")
-    print(f"COMPILE-ONLY {graph}: {graph.stat().st_size} bytes")
-    for so in sos:
-        print(f"COMPILE-ONLY {so}: {so.stat().st_size} bytes")
     if glue:
         code = cu.read_text()
         for stem in ("router_topk", "index_logits", "index_topk", "sparse_mla_split", "sparse_mla_merge",
                      "inverse_rope", "swa_kv_store", "kv_gather", "index_q_prep", "index_k_store", "kv_compress",
-                     "linear_packed", "moe_packed"):
+                     "linear_packed", "moe_packed", "argmax_slot_pack", "argmax_slot_unpack"):
             print(f"COMPILE-ONLY {cu.name}: kernel::v41_{stem}_hopper_impl at line "
                   f"{code[:code.index(f'kernel::v41_{stem}_hopper_impl')].count(chr(10)) + 1}")
     print("COMPILE-ONLY PASS" if sos else "COMPILE-ONLY FAIL: no .so")
@@ -1150,7 +1310,8 @@ def _placeholder_weights(torch: Any, plan: Any, pmap: Any) -> dict[tuple[int, st
 
 
 def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
-                  packed_release: bool = False) -> int:
+                  packed_release: bool = False, world: int = 1, rank: int = 0,
+                  compile_to: Path | None = None) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -1158,8 +1319,13 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     dtype and the address (the released plan's 1.1 TB fits in no host's memory, but in its address space). RoPE
     tables, KV caches and the meta tensors are real, written CPU tensors either way. With `packed_release` and a
     config.json, the plan is mapped against the release checkpoint's header table (`weights.release_index`) and every
-    FP8 / FP4 weight is a packed placeholder, so the packed operand tasks register as on the real checkpoint. Stubs
-    torch.cuda.get_device_properties only."""
+    FP8 / FP4 weight is a packed placeholder, so the packed operand tasks register as on the real checkpoint (a G3
+    fixture config.json maps against the fixture's headers, `fixture.fixture_index`).
+    `world` > 1 (a config.json only): rank `rank` of the (world, world, world) cut (`builders.tp_shard`) -- its plan,
+    its slices of the weights, world_size and mpi_rank from the shard, and its allreduce ops registered as NVLS tile
+    allreduces, counted. Stubs torch.cuda.get_device_properties only. `compile_to` then compiles the registered plan
+    through nvcc into that directory (`_compile_through_nvcc`): the whole plan's megakernel built for sm_`target_cc`,
+    never launched."""
     import types
 
     import torch
@@ -1178,9 +1344,26 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
         shape_only = source.is_file()
         cfg = json.loads(source.read_text()) if shape_only else plan_weights.open_checkpoint(source).config
         plan = build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1)
+        whole, shard = plan, None
+        if world > 1:
+            from superinfer.mpk.builders.tp_shard import rank_parameters, tp_shard
+
+            if not shape_only:
+                raise WiringError("MPK wiring: --world > 1 registers from a config.json (shapes only)")
+            shard = tp_shard(plan, rank, world, config=cfg)
+            plan = shard.plan
+            print(f"REGISTER-ONLY rank {rank} of {world}: {len(plan.ops)} rank ops ({len(whole.ops)} plan ops + "
+                  f"{len(shard.allreduces)} allreduce + 2 argmax slot ops), experts {shard.experts}, "
+                  f"vocab {shard.vocab}")
         steps = resolve(plan)
         if shape_only and packed_release:
-            pmap = plan_weights.map_parameters(plan_weights.release_index(cfg), plan)
+            from superinfer.mpk.builders import fixture
+
+            # a fixture config (G3) maps against the fixture's headers, the release config against the release's
+            index = fixture.fixture_index(cfg) if "fixture" in cfg else plan_weights.release_index(cfg)
+            pmap = plan_weights.map_parameters(index, whole)
+            if shard is not None:
+                pmap = rank_parameters(pmap, whole, shard)
             weights = _placeholder_weights(torch, plan, pmap)
             print(f"REGISTER-ONLY release dtypes: {len(pmap.packed)} packed checkpoint tensors, "
                   f"{sum(1 for v in weights.values() if hasattr(v, 'row_scales'))} packed plan weights")
@@ -1216,15 +1399,25 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             return run
 
         try:
-            _register(plan, [(op, kernel, counted(fn)) for op, kernel, fn in steps], weights,
-                      length=len(prompt) + tokens, device="cpu", configuration=configuration)
+            pk, _ = _register(plan, [(op, kernel, counted(fn)) for op, kernel, fn in steps], weights,
+                              length=len(prompt) + tokens, device="cpu", configuration=configuration, shard=shard)
+            if shard is not None:
+                print(f"REGISTER-ONLY world_size {pk.world_size} mpi_rank {pk.mpi_rank}: "
+                      f"{pk.registered_allreduces} nvshmem_tile_allreduce tasks registered")
         except WiringError as exc:
             print(f"REGISTER-ONLY refused after {done} of {len(plan.ops)} ops: {exc}")
             return 1
+        print(f"REGISTER-ONLY PASS: {done} of {len(plan.ops)} ops registered")
+        if compile_to is None:
+            pk.__finalized__ = True
+            return 0
+        Path(compile_to).mkdir(parents=True, exist_ok=True)
+        built = _compile_through_nvcc(pk, Path(compile_to))
     finally:
         torch.cuda.get_device_properties = real_props
-    print(f"REGISTER-ONLY PASS: {done} of {len(plan.ops)} ops registered")
-    return 0
+    built = built and any(Path(compile_to).glob("*.so"))
+    print(f"COMPILE-ONLY {'PASS' if built else 'FAIL'}: the {len(plan.ops)}-op plan, sm_{target_cc}")
+    return 0 if built else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1240,6 +1433,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="no GPU: register every op of the full plan natively and stop before compile")
     p.add_argument("--packed", action="store_true",
                    help="with --register-only CONFIG: weights at the release checkpoint's dtypes, FP8/FP4 packed")
+    p.add_argument("--world", type=int, default=1, help="with --register-only CONFIG: the (N, N, N) cut's N")
+    p.add_argument("--rank", type=int, default=0, help="with --world: the rank to register")
+    p.add_argument("--compile-to", type=Path, metavar="DIR",
+                   help="with --register-only: then compile the registered plan through nvcc into DIR (no launch)")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
@@ -1268,7 +1465,8 @@ def main(argv: list[str] | None = None) -> int:
                             num_sms=a.num_sms, glue=a.glue)
     if a.register_only:
         return register_only(a.register_only, a.tokens, [int(t) for t in a.prompt.split(",")],
-                             target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed)
+                             target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
+                             rank=a.rank, compile_to=a.compile_to)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only, --register-only or --coverage")

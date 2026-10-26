@@ -27,6 +27,7 @@ from typing import Any
 import numpy as np
 
 from superinfer.mpk.builders import packed
+from superinfer.mpk.builders.deepseek_v4_1 import releases_packed  # noqa: F401  (re-exported: the policy's test)
 
 INDEX = "model.safetensors.index.json"
 FIXTURE_CONFIG = Path(__file__).resolve().parents[3] / "tests/server/models/checkpoints/deepseek_v4_1/config.json"
@@ -43,8 +44,12 @@ _TORCH = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "F64": "float6
           "F8_E5M2": "float8_e5m2", "F8_E8M0": "float8_e8m0fnu", "I8": "int8", "U8": "uint8", "I16": "int16",
           "I32": "int32", "I64": "int64", "BOOL": "bool"}
 _WIDTH = {"BF16": 2, "F32": 4, "F8_E4M3": 1, "I8": 1, "F8_E8M0": 1}
-# Plan dtype -> the safetensors dtype it stores as; config.json spelling -> plan dtype.
-_PLAN_DTYPE = {"bf16": "BF16"}
+# The plan's dtype policy is stated once, in deepseek_v4_1 (above DTYPE_BYTES). Here it is the storage map_parameters
+# accepts. Activations: plan dtype -> its safetensors dtype. Weights: plan weight format -> the safetensors dtypes a
+# mapped tensor may be stored in. "w4a8" adds the release's packed codes: F8_E4M3 for the dense projections and I8
+# (E2M1 pairs) for the experts, each with its F8_E8M0 `.scale` sibling. config.json spelling -> plan dtype.
+_ACTIVATION_DTYPE = {"bf16": "BF16"}
+_PLAN_DTYPE = {"bf16": {"BF16"}, "w4a8": {"BF16", "F8_E4M3", "I8"}}
 _CONFIG_DTYPE = {"bfloat16": "bf16", "float16": "fp16", "float32": "fp32"}
 # Stored wider than the plan and cast on load: V4.1 keeps gate.bias (and attn_sink, hc_*) in F32.
 _WIDER = {"F32"}
@@ -298,34 +303,26 @@ def _resolve_weight(index: CheckpointIndex, key: str, shape: tuple[int, ...],
     return None, f"absent from the checkpoint: {' / '.join(tried)}"
 
 
-def releases_packed(config: Mapping[str, Any]) -> bool:
-    """True when config.json declares the release's packed storage: `quantization_config` fp8 with UE8M0 scales on
-    32x32 blocks (FP4 experts or not). Those are the formats `packed.classify` keeps and the SM90 operand tasks
-    (v41_packed_linear_hopper.cuh) read; any other quantization is not recognised and stays refused."""
-    quant = config.get("quantization_config")
-    return (isinstance(quant, Mapping) and quant.get("quant_method") == "fp8" and quant.get("scale_fmt") == "ue8m0"
-            and list(quant.get("weight_block_size") or ()) == [packed.BLOCK, packed.BLOCK]
-            and quant.get("expert_dtype", "fp4") in ("fp4", "fp8"))
-
-
 def map_parameters(index: CheckpointIndex, plan: Any, *, packed_weights: bool | None = None) -> ParameterMap:
     """Bind every weight of every plan op to checkpoint tensors. Ops missing a tensor land in `unmapped_ops`.
 
     Raises DtypeMismatchError when config.json's dtype differs from `plan.dtype`. A mapped tensor stored narrower
-    than the plan (the released FP8/FP4 tensors against a BF16 plan) stays packed with its `.scale` sibling
-    (`ParameterMap.packed`) when `packed_weights`, which defaults to `releases_packed(config)`; one that cannot (no
-    scale, wrong format, a non-GEMM op, a straddling block) raises PackedRefusalError naming it. With
-    `packed_weights=False`, or a quantization `releases_packed` does not recognise, a narrow tensor raises
-    DtypeMismatchError naming the first one.
+    than the plan's activations (the released FP8/FP4 tensors) stays packed with its `.scale` sibling
+    (`ParameterMap.packed`) when `packed_weights`, which defaults to the plan's weight format being "w4a8" (the
+    builder's default for the release quantization); one that cannot (no scale, wrong format, a non-GEMM op, a
+    straddling block) raises PackedRefusalError naming it. Otherwise a narrow tensor raises DtypeMismatchError naming
+    the first one.
     """
+    fmt = getattr(plan, "weights", "bf16")
     if packed_weights is None:
-        packed_weights = releases_packed(index.config)
-    if plan.dtype not in _PLAN_DTYPE:
-        raise DtypeMismatchError(f"plan dtype {plan.dtype!r}: the map knows {sorted(_PLAN_DTYPE)}")
+        packed_weights = fmt == "w4a8"
+    if plan.dtype not in _ACTIVATION_DTYPE or fmt not in _PLAN_DTYPE:
+        raise DtypeMismatchError(f"plan dtype {plan.dtype!r}, weights {fmt!r}: the map knows activations "
+                                 f"{sorted(_ACTIVATION_DTYPE)} and weights {sorted(_PLAN_DTYPE)}")
     declared = _CONFIG_DTYPE.get(str(index.dtype), index.dtype)
     if declared is not None and declared != plan.dtype:
         raise DtypeMismatchError(f"checkpoint config.json dtype {index.dtype} does not match plan dtype {plan.dtype}")
-    accepted = {_PLAN_DTYPE[plan.dtype]} | _WIDER
+    accepted = {_ACTIVATION_DTYPE[plan.dtype]} | _WIDER
     n_main = int(index.config.get("text_config", index.config)["num_hidden_layers"])
     result = ParameterMap(config=index.config)
     narrow: list[str] = []
@@ -359,7 +356,8 @@ def map_parameters(index: CheckpointIndex, plan: Any, *, packed_weights: bool | 
             f"tensors are stored narrower than the plan"
             + (f" (quantization_config {quant.get('quant_method')}, experts {quant.get('expert_dtype')})"
                if isinstance(quant, dict) else "")
-            + ("; packed_weights=False widens nothing, so it refuses them" if releases_packed(index.config) else
+            + (f"; the plan's weights are {fmt!r}: build it with weights='w4a8' (the default for this quantization) "
+               "or map with packed_weights=True" if releases_packed(index.config) else
                "; only the release's fp8 / UE8M0 32x32 quantization stays packed (releases_packed)"))
     result.unused_tensors = sorted(n for n in index.tensors if n not in result.entries and n not in result.scale_of)
     return result

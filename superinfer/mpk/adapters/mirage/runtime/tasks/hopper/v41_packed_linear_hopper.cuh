@@ -34,11 +34,18 @@
 // bx, bx + EXPERT_STRIDE, ... and computes rows [by * ROWS, by * ROWS + ROWS) of
 // each, as moe_linear_sm90_task_impl does:
 //   x        T     W13: [BATCH, K]; W2: [BATCH, TOPK, K]
-//   w        uint8 [EXPERTS, N_FULL, K or K/2]   offset to this task's rows
-//   s        uint8 [EXPERTS, N_FULL, K / 32]     same
+//   w        uint8 [LOCAL_EXPERTS, N_FULL, K or K/2]   offset to this task's rows
+//   s        uint8 [LOCAL_EXPERTS, N_FULL, K / 32]     same
 //   routing  int32 [EXPERTS, BATCH]   top-k slot + 1, 0 = not routed
 //   mask     int32 [EXPERTS + 1]      active expert ids, then their count
 //   out      T     [BATCH, TOPK, N_FULL]  offset to this task's columns
+// Expert parallelism (docs/reports/8card-design.md, tp_shard): routing and
+// mask cover all EXPERTS (replicated routing); a rank holds the weights of
+// experts [EXPERT_LO, EXPERT_LO + LOCAL_EXPERTS). A selected expert held
+// elsewhere gets zeros in its slots, so the combine's weighted sum over the
+// top-k counts it once, on the rank that holds it; a rank none of whose
+// experts is selected writes only zeros and returns. World 1 is EXPERT_LO 0,
+// LOCAL_EXPERTS = EXPERTS.
 // Any blockDim.x that is a multiple of 32. No shared memory.
 
 namespace kernel {
@@ -192,7 +199,9 @@ template <typename T,
           int EXPERTS,
           int TOPK,
           int EXPERT_STRIDE,
-          bool W13>
+          bool W13,
+          int EXPERT_LO = 0,
+          int LOCAL_EXPERTS = EXPERTS>
 __device__ __forceinline__ void
     v41_moe_packed_hopper_impl(void const *x_ptr,
                                void const *w_ptr,
@@ -210,9 +219,12 @@ __device__ __forceinline__ void
   T *out = static_cast<T *>(output_ptr);
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   int const num_warps = blockDim.x / 32;
+  static_assert(EXPERT_LO >= 0 && EXPERT_LO + LOCAL_EXPERTS <= EXPERTS,
+                "the local experts must lie inside the routed range");
   int const active = mask[EXPERTS];
   for (int a = expert_offset; a < active; a += EXPERT_STRIDE) {
     int const e = mask[a];
+    bool const local = e >= EXPERT_LO && e < EXPERT_LO + LOCAL_EXPERTS;
     for (int b = 0; b < BATCH; b++) {
       int const slot = routing[e * BATCH + b];
       if (slot <= 0) {
@@ -220,8 +232,14 @@ __device__ __forceinline__ void
       }
       T const *xb = W13 ? x + b * K : x + (b * TOPK + slot - 1) * K;
       T *ob = out + (b * TOPK + slot - 1) * N_FULL;
+      if (!local) { // another rank holds e: its slot contributes zero here
+        for (int r = threadIdx.x; r < ROWS; r += blockDim.x) {
+          ob[r] = T(0.0f);
+        }
+        continue;
+      }
       for (int r = warp; r < ROWS; r += num_warps) {
-        size_t const row = static_cast<size_t>(e) * N_FULL + r;
+        size_t const row = static_cast<size_t>(e - EXPERT_LO) * N_FULL + r;
         float acc[1] = {0.0f};
         v41_packed_row_dot<T, FMT, K, 1>(
             w + row * ROW_BYTES, s + row * (K / 32), xb, K, lane, acc);
