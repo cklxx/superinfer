@@ -46,19 +46,21 @@ extern "C" int launch_linear(int variant, int n, void const *x, void const *w, v
   }
 }
 
-template <int BATCH, int ROWS, int K, int FMT, int N, int E, int TOPK, int STRIDE, bool W13>
+template <int BATCH, int ROWS, int K, int FMT, int N, int E, int TOPK, int STRIDE, bool W13, int LO = 0,
+          int LOCAL = E>
 __global__ void moe_kernel(void const *x, uint8_t const *w, uint8_t const *s, int const *routing, int const *mask,
                            bfloat16 *out) {
   constexpr int RB = FMT == kernel::V41_PACKED_FP8 ? K : K / 2;
   int const by = blockIdx.y;
-  kernel::v41_moe_packed_hopper_impl<bfloat16, BATCH, ROWS, K, FMT, N, E, TOPK, STRIDE, W13>(
+  kernel::v41_moe_packed_hopper_impl<bfloat16, BATCH, ROWS, K, FMT, N, E, TOPK, STRIDE, W13, LO, LOCAL>(
       x, w + (size_t)by * ROWS * RB, s + (size_t)by * ROWS * (K / 32), routing, mask, out + by * ROWS, blockIdx.x);
 }
 
-template <int BATCH, int ROWS, int K, int FMT, int N, int E, int TOPK, int STRIDE, bool W13>
+template <int BATCH, int ROWS, int K, int FMT, int N, int E, int TOPK, int STRIDE, bool W13, int LO = 0,
+          int LOCAL = E>
 static int run_moe(void const *x, void const *w, void const *s, void const *routing, void const *mask, void *out,
                    int threads) {
-  moe_kernel<BATCH, ROWS, K, FMT, N, E, TOPK, STRIDE, W13><<<dim3(STRIDE, N / ROWS), threads>>>(
+  moe_kernel<BATCH, ROWS, K, FMT, N, E, TOPK, STRIDE, W13, LO, LOCAL><<<dim3(STRIDE, N / ROWS), threads>>>(
       x, (uint8_t const *)w, (uint8_t const *)s, (int const *)routing, (int const *)mask, (bfloat16 *)out);
   FINISH();
 }
@@ -71,6 +73,9 @@ extern "C" int launch_moe(int variant, void const *x, void const *w, void const 
   case 0: return run_moe<1, 64, 5120, V41_PACKED_FP4, 4608, 16, 6, 5, true>(x, w, s, routing, mask, out, threads);
   case 1: return run_moe<1, 64, 2304, V41_PACKED_FP4, 5120, 16, 6, 4, false>(x, w, s, routing, mask, out, threads);
   case 2: return run_moe<3, 64, 2304, V41_PACKED_FP4, 5120, 16, 6, 4, false>(x, w, s, routing, mask, out, threads);
+  // expert parallelism: this rank holds experts [8, 12) of the 16 routed (EP_LO, EP_LOCAL in the test)
+  case 3: return run_moe<1, 64, 5120, V41_PACKED_FP4, 4608, 16, 6, 6, true, 8, 4>(x, w, s, routing, mask, out, threads);
+  case 4: return run_moe<2, 64, 2304, V41_PACKED_FP4, 5120, 16, 6, 6, false, 8, 4>(x, w, s, routing, mask, out, threads);
   default: return -1;
   }
 }

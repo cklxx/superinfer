@@ -391,11 +391,21 @@ def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out:
     routed (token, slot) pair up to the expert count, so at decode each active expert has its own task; grid.y
     cuts each expert's rows so the grid stays near PACKED_LINEAR_TASKS tasks."""
     codes, scale, fmt = operand
-    stride = min(codes.dim(0), out.dim(0) * out.dim(1))
+    routing = w.input(op, "routing_indices")
+    stride = min(routing.dim(0), out.dim(0) * out.dim(1))  # the active experts are global ids, held here or not
     rows = _packed_rows(out.dim(2), max(1, PACKED_LINEAR_TASKS // stride))
-    w.pk.v41_moe_packed_layer(input=x, weight=codes, scale=scale, moe_routing_indices=w.input(op, "routing_indices"),
+    w.pk.v41_moe_packed_layer(input=x, weight=codes, scale=scale, moe_routing_indices=routing,
                               moe_mask=w.input(op, "moe_mask"), output=out,
-                              grid_dim=(stride, out.dim(2) // rows, 1), block_dim=BLOCK, fmt=fmt, w13=w13)
+                              grid_dim=(stride, out.dim(2) // rows, 1), block_dim=BLOCK, fmt=fmt, w13=w13,
+                              expert_lo=w.expert_lo)
+
+
+def _refuse_bf16_expert_cut(w: _Wiring, op: Any, key: str) -> None:
+    held, routed = op.weights[key][0], op.inputs["routing_indices"][0]
+    if held != routed:
+        raise WiringError(f"MPK wiring: op {op.name}#{op.index} holds {held} of {routed} routed experts (expert "
+                          f"parallelism) as BF16; moe_linear_sm90_task_impl indexes its weight by the global expert "
+                          "id, so only the packed task (v41_moe_packed_sm90, expert_lo) runs a cut")
 
 
 def _moe_w13(w: _Wiring, op: Any) -> None:
@@ -403,6 +413,7 @@ def _moe_w13(w: _Wiring, op: Any) -> None:
     if operand is not None:
         _moe_packed(w, op, w.input(op, "x_norm"), operand, w.output(op, "expert_gate_up"), True)
         return
+    _refuse_bf16_expert_cut(w, op, "experts.w13")
     out = w.output(op, "expert_gate_up")
     w.pk.moe_w13_linear_layer(input=w.input(op, "x_norm"), weight=w.weight(op, "experts.w13"),
                               moe_routing_indices=w.input(op, "routing_indices"), moe_mask=w.input(op, "moe_mask"),
@@ -420,6 +431,7 @@ def _moe_w2(w: _Wiring, op: Any) -> None:
     if operand is not None:
         _moe_packed(w, op, w.input(op, "expert_act"), operand, w.output(op, "expert_out"), False)
         return
+    _refuse_bf16_expert_cut(w, op, "experts.w2")
     out = w.output(op, "expert_out")
     w.pk.moe_w2_linear_layer(input=w.input(op, "expert_act"), weight=w.weight(op, "experts.w2"),
                              moe_routing_indices=w.input(op, "routing_indices"), moe_mask=w.input(op, "moe_mask"),
@@ -599,8 +611,10 @@ class _Wiring:
     """What a registration function sees: the PersistentKernel and the plan's buffers by name."""
 
     def __init__(self, pk: Any, pkm: Any, torch: Any, plan: Any, weights: Mapping[tuple[int, str], Any],
-                 meta: dict[str, Any]) -> None:
+                 meta: dict[str, Any], shard: Any = None) -> None:
         self.pk, self.pkm, self.torch, self.plan, self.weights, self.meta = pk, pkm, torch, plan, weights, meta
+        self.shard = shard  # a tp_shard.TPShard: this kernel is rank shard.rank of shard.world
+        self.expert_lo = shard.experts[0] if shard is not None else 0  # the first routed expert this rank holds
         self.env: dict[str, Any] = {}
         self.side_values: dict[tuple[str, Any], int] = {}  # scalars one registrar leaves for a later one
         self.rope: dict[str, dict[str, Any]] = {}  # "window" | "compressed" -> its cos and sin tables
@@ -918,7 +932,7 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     them: index query prep + index-K store -> index logits -> top-k; window store + C2 compressor + top-k -> row
     gather -> split -> merge -> inverse RoPE; a C1 compressor, a window-only layer's store and gather, the router,
     and the packed operand tasks at the release shapes (q_a_kv and wo_b + residual on E4M3, the routed w13 -> w2
-    on E2M1, reading the router's routing and mask). This is how `--compile-only --glue` puts every glue kind
+    on E2M1, reading the router's routing and mask, and w2 again on rank 3 of an 8-way expert cut). This is how `--compile-only --glue` puts every glue kind
     through codegen and nvcc without the full plan's weights."""
     t = cfg.get("text_config", cfg)
     heads, hd, rope = t["num_attention_heads"], t["head_dim"], t["qk_rope_head_dim"]
@@ -1025,6 +1039,14 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     pk.v41_moe_packed_layer(input=new("packed_act", (1, topk, inter)), weight=codes, scale=scale,
                             moe_routing_indices=routing, moe_mask=mask, output=new("packed_expert_out", (1, topk, hidden)),
                             grid_dim=(stride, hidden // rows, 1), block_dim=BLOCK, fmt="fp4", w13=False)
+    # rank 3 of an 8-way expert cut: weights for experts [3E/8, 4E/8), routing over all E (patch 0005)
+    held = experts // 8
+    codes, scale = packed_weight("experts_w2_rank3", (held, hidden, inter), True)
+    pk.v41_moe_packed_layer(input=new("packed_act_rank3", (1, topk, inter)), weight=codes, scale=scale,
+                            moe_routing_indices=routing, moe_mask=mask,
+                            output=new("packed_expert_out_rank3", (1, topk, hidden)),
+                            grid_dim=(stride, hidden // rows, 1), block_dim=BLOCK, fmt="fp4", w13=False,
+                            expert_lo=3 * held)
     return sorted(set(GLUE_KERNELS.values()) - {"moe_mul_sum_add_sm100"}) + ["v41_linear_packed_sm90",
                                                                           "v41_moe_packed_sm90"]
 

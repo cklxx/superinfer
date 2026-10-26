@@ -93,11 +93,12 @@ def test_each_glue6_kernel_has_a_header_a_tasktype_a_native_branch_and_a_layer_m
     kernel = GLUE_KERNELS[op_name]
     stem = kernel.removesuffix("_sm90")  # v41_router_topk
     task_type = f"TASK_{stem.upper()}_SM90"
-    # GLUE6's six in 0001, the front end in 0002, the view-output linear in 0003, the packed operand tasks in 0004;
-    # applied in name order
+    # GLUE6's six in 0001, the front end in 0002, the view-output linear in 0003, the packed operand tasks in 0004,
+    # their expert range in 0005; applied in name order
     assert [p.name for p in PATCHES] == ["0001-v41-sm90-glue-tasks.patch", "0002-v41-sm90-front-end-tasks.patch",
                                          "0003-linear-swapab-view-output.patch",
-                                         "0004-v41-sm90-packed-operand-tasks.patch"]
+                                         "0004-v41-sm90-packed-operand-tasks.patch",
+                                         "0005-v41-moe-packed-expert-range.patch"]
     patch = "".join(p.read_text() for p in PATCHES)
     assert f'+  }} else if (name == "{kernel}") {{' in patch
     assert f"+int TaskRegister::register_{kernel}_task(" in patch

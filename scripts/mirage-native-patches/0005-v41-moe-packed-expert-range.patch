@@ -1,0 +1,68 @@
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 306f94c..732c679 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6150,14 +6150,17 @@ int TaskRegister::register_v41_linear_packed_sm90_task(
+ 
+ int TaskRegister::register_v41_moe_packed_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+-  // params: [format, w13]. inputs: x [B, K] (w13) or [B, TOPK, K] (w2) bf16,
+-  // w [E, N, K or K/2] uint8, s [E, N, K/32] uint8, routing [E, B] int32,
+-  // mask [E + 1] int32. output: [B, TOPK, N] bf16. grid (expert stride,
+-  // column tasks): the runtime sets expert_offset = bid.x and the task steps
+-  // it by grid.x; grid.y splits w, s (dim 1) and the output (dim 2).
+-  assert(params.size() == 2);
++  // params: [format, w13(, expert_lo)]. inputs: x [B, K] (w13) or [B, TOPK, K]
++  // (w2) bf16, w [L, N, K or K/2] uint8, s [L, N, K/32] uint8, routing [E, B]
++  // int32, mask [E + 1] int32. output: [B, TOPK, N] bf16. grid (expert
++  // stride, column tasks): the runtime sets expert_offset = bid.x and the task
++  // steps it by grid.x; grid.y splits w, s (dim 1) and the output (dim 2).
++  // Expert parallelism: w and s hold the L experts [expert_lo, expert_lo + L)
++  // of the E routed ones (patch 0005); world 1 is expert_lo 0, L = E.
++  assert(params.size() == 2 || params.size() == 3);
+   int fmt = params[0];
+   bool w13 = params[1] != 0;
++  int expert_lo = params.size() == 3 ? params[2] : 0;
+   assert(fmt == 0 || fmt == 1);
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   static_split_ops(bgraph, 5, 1, input_ops, output_ops);
+@@ -6167,14 +6170,16 @@ int TaskRegister::register_v41_moe_packed_sm90_task(
+   assert(input_ops[2]->dtensor.data_type == type::DT_UINT8);
+   assert(output_ops[0]->dtensor.num_dims == 3);
+   int batch = v41_dim(output_ops[0], 0), topk = v41_dim(output_ops[0], 1);
+-  int experts = v41_dim(input_ops[1], 0), n = v41_dim(input_ops[1], 1);
++  int local = v41_dim(input_ops[1], 0), n = v41_dim(input_ops[1], 1);
++  int experts = v41_dim(input_ops[3], 0);
++  assert(expert_lo >= 0 && expert_lo + local <= experts);
+   int k = v41_dim(input_ops[0], w13 ? 1 : 2);
+   assert(k % 32 == 0);
+   assert(v41_dim(input_ops[0], 0) == batch);
+   assert(w13 || v41_dim(input_ops[0], 1) == topk);
+-  assert(v41_share(input_ops[1], 0) == experts);
++  assert(v41_share(input_ops[1], 0) == local);
+   assert(v41_dim(input_ops[1], 2) == (fmt == 0 ? k : k / 2));
+-  assert(v41_dim(input_ops[2], 0) == experts && v41_dim(input_ops[2], 1) == n);
++  assert(v41_dim(input_ops[2], 0) == local && v41_dim(input_ops[2], 1) == n);
+   assert(v41_dim(input_ops[2], 2) == k / 32);
+   assert(v41_dim(input_ops[3], 0) == experts && v41_dim(input_ops[3], 1) == batch);
+   assert(v41_dim(input_ops[4], 0) == experts + 1);
+@@ -6187,7 +6192,7 @@ int TaskRegister::register_v41_moe_packed_sm90_task(
+   mirage::transpiler::CodeKeeper code;
+   code.inc_indent();
+   code.e("kernel::v41_moe_packed_hopper_impl<bfloat16, $, $, $, $, $, $, $, "
+-         "$, $>(",
++         "$, $, $, $>(",
+          batch,
+          rows,
+          k,
+@@ -6196,7 +6201,9 @@ int TaskRegister::register_v41_moe_packed_sm90_task(
+          experts,
+          topk,
+          expert_stride,
+-         w13 ? "true" : "false");
++         w13 ? "true" : "false",
++         expert_lo,
++         local);
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    task_desc->input_ptrs[1],");
+   code.e("    task_desc->input_ptrs[2],");

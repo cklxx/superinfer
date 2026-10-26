@@ -2547,25 +2547,28 @@ class PersistentKernel:
 
     def v41_moe_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, moe_routing_indices: DTensor,
                              moe_mask: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
-                             w13: bool):
+                             w13: bool, expert_lo: int = 0):
         """Routed experts on packed weights. input bf16 (B, K) for w13, (B, topk, K) for w2; weight uint8
         (experts, N, K or K / 2); scale uint8 (experts, N, K / 32); routing int32 (experts, B); mask int32
         (experts + 1,); output bf16 (B, topk, N). grid (expert stride, column tasks): task x walks the active
-        experts x, x + grid.x, ...; grid.y splits the expert rows and the output columns."""
+        experts x, x + grid.x, ...; grid.y splits the expert rows and the output columns. Expert parallelism: weight
+        and scale hold experts [expert_lo, expert_lo + weight.dim(0)) of the routed ones; a selected expert outside
+        them gets zeros (patch 0005)."""
         assert weight.num_dims == 3 and scale.num_dims == 3 and output.num_dims == 3
         assert input.num_dims == (2 if w13 else 3) and output.dim(2) % grid_dim[1] == 0 and grid_dim[2] == 1
         k = input.dim(input.num_dims - 1)
         self._v41_packed_operand(weight, scale, k, fmt)
-        experts, batch, topk = weight.dim(0), output.dim(0), output.dim(1)
+        experts, batch, topk = moe_routing_indices.dim(0), output.dim(0), output.dim(1)  # every routed expert
         assert input.dtype == bfloat16 and output.dtype == bfloat16 and input.dim(0) == batch
         assert w13 or input.dim(1) == topk, (input.shape, output.shape)
         assert weight.dim(1) == output.dim(2), (weight.shape, output.shape)
         assert tuple(moe_routing_indices.shape) == (experts, batch) and tuple(moe_mask.shape) == (experts + 1,)
         assert moe_routing_indices.dtype == int32 and moe_mask.dtype == int32
+        assert 0 <= expert_lo and expert_lo + weight.dim(0) <= experts, (expert_lo, weight.shape, experts)
         tensors = [input, weight, scale, moe_routing_indices, moe_mask, output]
         maps = [(-1, -1, -1), (-1, 1, -1), (-1, 1, -1), (-1, -1, -1), (-1, -1, -1), (-1, 2, -1)]
         self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim,
-                       [self._V41_PACKED_FORMATS[fmt], int(w13)])
+                       [self._V41_PACKED_FORMATS[fmt], int(w13), expert_lo])
 
     def splitk_linear_layer(
         self,
