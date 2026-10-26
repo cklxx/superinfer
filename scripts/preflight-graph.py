@@ -8,9 +8,9 @@ Builds the plan, walks every op through the task the wiring registers for it (`w
 registrar in wire.py passes), and checks what the SM90 headers impose on that task:
 
 * v41_sparse_mla_split: HEAD_DIM % 256 == 0 (tasks/hopper/v41_sparse_mla_hopper.cuh:46), HEAD_DIM = q.dim(2)
-* rmsnorm_hopper: BYTES_PER_THREAD % 4 == 0 (tasks/hopper/rmsnorm_hopper.cuh:40), with BYTES_PER_THREAD computed as
-  rmsnorm_hopper.cuh:30-33 does for NUM_THREADS = 256 (task_register.cc passes none): (width / 256) * 2 when 256 divides the width,
-  else width * 2
+* rmsnorm_hopper: BYTES_PER_THREAD % 4 == 0 (tasks/hopper/rmsnorm_hopper.cuh:44), with BYTES_PER_THREAD computed as
+  rmsnorm_hopper.cuh:32-37 does for NUM_THREADS = 256 (task_register.cc passes none): (width / 256) * 2 when 256 divides the width
+  and that slice is a whole number of 4 bytes, else width * 2 (the whole row)
 * linear tasks (linear_swapAB[_with_residual]_hopper, moe_w13/w2_linear_sm90): the wiring finds a task count
   (wire.py _linear_tasks does not raise), and each task's output slice out_dim / tasks is a whole multiple of 8 bf16
   columns, so its TMA base stays 16-byte aligned (the H200 fault: task_type 155 bases 2 bytes apart). A slice under
@@ -103,7 +103,7 @@ def _check_linear(op: Any) -> Iterator[str]:
 def _check_rmsnorm(op: Any) -> Iterator[str]:
     (shape,) = op.inputs.values()
     width = shape[-1]
-    even = width % RMSNORM_THREADS == 0
+    even = width % RMSNORM_THREADS == 0 and width // RMSNORM_THREADS * BF16_BYTES % 4 == 0  # rmsnorm_hopper.cuh:32-34
     per_thread = (width // RMSNORM_THREADS if even else width) * BF16_BYTES
     if per_thread % 4:
         yield (f"BYTES_PER_THREAD % 4 == 0: width={width}, NUM_THREADS={RMSNORM_THREADS}, "

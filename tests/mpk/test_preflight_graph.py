@@ -13,6 +13,7 @@ from types import ModuleType
 import pytest
 
 from superinfer.mpk.builders.deepseek_v4_1 import GraphPlan, build_v41_graph
+from superinfer.mpk.builders.weights import FIXTURE_CONFIG
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/preflight-graph.py"
@@ -100,16 +101,29 @@ def test_head_dim(clean: GraphPlan) -> None:
 
 
 def test_rmsnorm_bytes_per_thread(clean: GraphPlan) -> None:
-    plan, op = plant(clean, "attn_norm", inputs={"x": (1, 768)}, outputs={"x_norm": (1, 768)})
+    """An odd width has no 32-bit copy even as a whole row (2 * 767 = 1534 bytes): still refused, the assert stands."""
+    plan, op = plant(clean, "attn_norm", inputs={"x": (1, 767)}, outputs={"x_norm": (1, 767)})
     assert pf.violations(plan) == [
         f"attn_norm#{op.index} (layer {op.layer}) task_type=154 (rmsnorm_hopper) "
-        "BYTES_PER_THREAD % 4 == 0: width=768, NUM_THREADS=256, BYTES_PER_THREAD=6"]
+        "BYTES_PER_THREAD % 4 == 0: width=767, NUM_THREADS=256, BYTES_PER_THREAD=1534"]
 
 
-def test_rmsnorm_width_that_256_does_not_divide_copies_whole_rows(clean: GraphPlan) -> None:
-    """rmsnorm_hopper.cuh:30-33: a width 256 does not divide is copied whole, 2 * width bytes, which % 4 holds."""
-    plan, _ = plant(clean, "attn_norm", inputs={"x": (1, 384)}, outputs={"x_norm": (1, 384)})
+@pytest.mark.parametrize("width", [384, 768, 1280])
+def test_rmsnorm_width_without_a_4_byte_even_split_copies_whole_rows(clean: GraphPlan, width: int) -> None:
+    """rmsnorm_hopper.cuh:32-37: 256 does not divide 384; 768 and 1280 split evenly into 6 and 10 bytes a thread, under
+    any copy-async width. All three are copied whole, 2 * width bytes, which % 4 holds."""
+    plan, _ = plant(clean, "attn_norm", inputs={"x": (1, width)}, outputs={"x_norm": (1, width)})
     assert pf.violations(plan) == []
+
+
+def test_the_release_config_and_the_h200_fixture_have_no_violations() -> None:
+    """Before the rmsnorm_hopper.cuh:32-34 even-split rule the release config had 40, one q_a_norm (q_lora_rank 1280)
+    per layer; the fixture (q_lora_rank 512) had 0."""
+    release = build_v41_graph(json.loads(FIXTURE_CONFIG.read_text()), seq_len=2048, max_new=256)
+    assert sum(op.name == "q_a_norm" and op.inputs[next(iter(op.inputs))][-1] == 1280 for op in release.ops) == 40
+    assert pf.violations(release) == []
+    fixture = build_v41_graph(pf.h200_fixture_config(), seq_len=pf.SMOKE_SEQ_LEN, max_new=pf.SMOKE_MAX_NEW)
+    assert pf.violations(fixture) == []
 
 
 def test_linear_task_count_exists(clean: GraphPlan) -> None:
@@ -166,7 +180,7 @@ def test_exit_status_is_zero_only_without_a_violation(tmp_path: Path) -> None:
     assert (ok.returncode, ok.stdout) == (0, "")
     bad = tmp_path / "narrow.json"
     cfg = clean_config()
-    cfg["text_config"]["q_lora_rank"] = 768  # q_a_norm width 768: BYTES_PER_THREAD 6
+    cfg["text_config"]["q_lora_rank"] = 767  # q_a_norm width 767: no 32-bit copy, even as the whole row (1534 bytes)
     bad.write_text(json.dumps(cfg))
     run = subprocess.run([sys.executable, str(SCRIPT), "--config", str(bad)], capture_output=True, text=True)
     plan = build_v41_graph(cfg, seq_len=pf.SMOKE_SEQ_LEN, max_new=pf.SMOKE_MAX_NEW)
