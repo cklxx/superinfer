@@ -18,7 +18,7 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
     moe_w13/w2_linear_sm90    per selected expert, x @ W[e].T, the expert read from routing_indices
     moe_combine               x_shared + sum_k topk_weight[k] * expert_out[k]
     swa_kv_store              this position's KV row (the last head_dim columns of q_a_kv): RMSNorm by kv_norm,
-                              RoPE on the last qk_rope_head_dim lanes (yarn when the config says so), E4M3 with one
+                              RoPE on the last qk_rope_head_dim lanes (the layer's, `rope_layer`), E4M3 with one
                               UE8M0 scale per 32 lanes, stored dequantized into the slot's pages
     kv_gather                 the last sliding_window rows read back from the pages (window-only layers)
     attend_split              RoPE on q, then one KV head (K = V) over the gathered rows, in ATTN_KV_TILE-row
@@ -92,7 +92,7 @@ class CPURuntime(BoundRuntime):
         if config is None:
             raise RuntimeError("CPU runtime: no checkpoint config; norms, RoPE and routing read it")
         self.cfg = dict(config.get("text_config", config))
-        self._inv_freq = rope_inv_freq(self.cfg)
+        self._inv_freqs: dict[int | None, torch.Tensor] = {}  # layer -> its RoPE frequencies (`rope_layer`)
         self._dtype = torch.bfloat16
         self.tensors: dict[str, torch.Tensor] = {}  # checkpoint name -> host tensor, until the first step fuses them
         self._w: dict[tuple[int, str], torch.Tensor] | None = None
@@ -182,6 +182,11 @@ class CPURuntime(BoundRuntime):
 
     def weight(self, op: Any, key: str | None = None) -> torch.Tensor:
         return self._w[(op.index, key if key is not None else next(iter(op.weights)))]
+
+    def inv_freq(self, layer: int | None) -> torch.Tensor:
+        if layer not in self._inv_freqs:
+            self._inv_freqs[layer] = rope_inv_freq(self.cfg, layer)
+        return self._inv_freqs[layer]
 
 
 # -- op implementations: fn(runtime, op, env, slot, position) -> outputs --------------------------------------------
@@ -327,7 +332,7 @@ def _swa_kv_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
     # this position's KV row: the last head_dim columns of q_a_kv (Wkv fused after Wq.A)
     kv = env["q_a_kv"][:, cfg["q_lora_rank"]:].float()
     kv = kv * torch.rsqrt(kv.pow(2).mean(-1, keepdim=True) + float(cfg["rms_norm_eps"])) * rt.weight(op).float()
-    kv = _rotate(kv, torch.tensor([position]), rt._inv_freq)
+    kv = _rotate(kv, torch.tensor([position]), rt.inv_freq(op.layer))
     # the E4M3/UE8M0-32 record the device stores, read back as the split reads it (exact in BF16)
     record = dequantize_kv_records(quantize_kv_records(kv[0].numpy()), cfg["head_dim"])
     page, offset = rt._page_slot(slot, position)
@@ -346,7 +351,8 @@ def _kv_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> 
 def _attend_split(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     heads, head_dim = rt.cfg["num_attention_heads"], rt.cfg["head_dim"]
     rows = env["rows"][0].float()  # [W, D]
-    q = _rotate(env["q"].reshape(heads, head_dim), torch.tensor([position]).expand(heads), rt._inv_freq)  # [H, D]
+    q = _rotate(env["q"].reshape(heads, head_dim), torch.tensor([position]).expand(heads),
+                rt.inv_freq(op.layer))  # [H, D]
     scale = head_dim ** -0.5
     partials, lses = [], []
     for start in range(0, rows.shape[0], ATTN_KV_TILE):
@@ -368,7 +374,7 @@ def _attend_merge(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
 def _inverse_rope(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     heads, head_dim = rt.cfg["num_attention_heads"], rt.cfg["head_dim"]
     out = env["attn_out"].reshape(heads, head_dim)
-    out = _rotate(out, torch.tensor([position]).expand(heads), rt._inv_freq, conjugate=True)
+    out = _rotate(out, torch.tensor([position]).expand(heads), rt.inv_freq(op.layer), conjugate=True)
     return {_out(op): out.reshape(1, -1)}
 
 
