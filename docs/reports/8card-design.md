@@ -9,7 +9,8 @@ Sources and conventions:
 - **Tensors:** the release's tensor table, `tensors.tsv`: 1613 tensors from the index and all 48 shard headers,
   branch `wcheck` `12be847`.
 - **Mirage tree:** pinned at `superinfer/mpk/adapters/mirage/runtime/` (lead3 `debee8a`).
-- **Scripts:** `lab/runs/8card/mem.py` and `lab/runs/8card/lat.py` (not committed). GB = 10^9 B.
+- **Scripts:** `scripts/8card/mem.py` (over `tensors.tsv` and `config.json`) and `scripts/8card/lat.py`; both
+  reproduce every number below. GB = 10^9 B.
 
 ## 0. The checkpoint size, and what blocks loading it
 

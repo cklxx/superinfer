@@ -41,6 +41,6 @@ patched vendor files already live, and this box cannot compile CUDA (G5 refuses)
   Seven main commits (the 8-card brief, the runbook, the MoE grid split, H200 first tokens) are still
   unpushed: `origin/main` is `eddf3e8`, local main is `8b69b87`. They reach origin at the next window.
 - lead3 is `fea7f88` with main inside it, so there is one forward path again.
-- The 8-card design's scripts (`lab/runs/8card/lat.py`, `mem.py`) are uncommitted and `lab/runs/` is
-  gitignored, so the TP8/EP8 numbers are not yet reproducible from the repo.
+- The 8-card design's scripts are tracked at `scripts/8card/mem.py` and `lat.py`; rerun from the repo they give
+  509.32 GB stored, and for (8,8,8) 64.78 GB per card, 3.662 GB a token, 1.520 ms.
 - Spend unchanged: $3.48 across three H200 rentals (`docs/cost-ledger.md`). No rental was made this cycle.
