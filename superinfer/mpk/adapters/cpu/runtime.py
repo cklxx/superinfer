@@ -73,7 +73,6 @@ from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_par
 from superinfer.mpk.builders.weights import LOAD_DTYPES, fuse_weights
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
 from superinfer.mpk.builders.v41_rope import rope_inv_freq, rope_kind
-from superinfer.mpk.builders.weights import fuse_weights
 
 PAGE_SIZE = SPARSE_PAGE_SIZE
 OPERAND_TILE = 256  # rows of a packed matrix dequantised per GEMM call: the only BF16 copy that ever exists

@@ -51,7 +51,10 @@ def test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha(tmp_
         assert r["peak_hbm_bytes"] is None and r["runtime"] == "cpu" and r["dry_run"]
         assert r["measurement_scope"] == "tiny CPU synthetic" and "estimate" in r["collective_time_source"]
         assert r["deterministic"] and r["out_lengths"] == [2] and len(r["first_ids"]) == 2
-        assert "Engram refused" in r["target_device_refusal"]
+        if r["cards"] == 1:
+            assert r["target_device_refusal"] is None  # generated fixture has no Engram module
+        else:
+            assert "Engram refused" in r["target_device_refusal"]
     (artifact,) = (tmp_path / "runs").glob("bench-w4a8-*/report.jsonl")
     assert [json.loads(line) for line in artifact.read_text().splitlines()] == reports
     last = done.stdout.strip().splitlines()[-1]

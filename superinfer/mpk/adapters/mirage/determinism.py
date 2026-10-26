@@ -133,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
 
         model = write_synthetic(output / "tiny", layers=4, experts=8, tiny=True, quant="packed")
     else:
-        problem = sc.device_problem(sc.fixture_device_bytes())
+        problem = sc.device_problem(1, sc.fixture_device_bytes())
         if problem:
             print(f"DETERMINISM: UNMEASURED {problem}; no model written or launched", flush=True)
             return 2
