@@ -80,6 +80,19 @@ class Protocol:
 
 PROTOCOL = Protocol()  # G6: fixed before the card is rented
 DRY_PROTOCOL = Protocol(prompt=16, out=8, warmup=2, reps=3, first_ids=8)
+CONFIDENCE_BUCKET_EDGES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+
+
+@dataclass(frozen=True)
+class VerificationStep:
+    """One measured iteration: raw confidences of verified drafts, and its accepted prefix length.
+
+    Include zero-draft iterations with an empty tuple; omit warmups and unverified proposals.
+    """
+
+    confidences: tuple[float, ...]
+    accepted_tokens: int
+
 
 
 class Refused(Exception):
@@ -106,6 +119,58 @@ def stats(timeline: Sequence[tuple[float, int]], prompt: int, out: int) -> dict[
         single += sb - sa == 1
     return {"ttft_s": seen[0][0], "itl_s": itl, "single_steps": single, "end_s": seen[-1][0],
             "complete": seen[-1][1] == prompt + out - 1}
+
+
+def report_metrics(reps: Sequence[dict[str, Any]], protocol: Protocol, *, mode: str = "base",
+                   verification_steps: Sequence[VerificationStep] | None = None) -> dict[str, Any]:
+    """The shared REPORT fields for one mode; reps come from stats, records from measured iterations only.
+
+    Spec records must be supplied explicitly: step-counter observations cannot recover acceptance or confidence.
+    Buckets are [lower, upper), except the last includes 1. Empty buckets have a null acceptance rate.
+    """
+    if mode not in ("base", "spec_fixed", "spec_confidence"):
+        raise ValueError(f"unknown report mode: {mode}")
+    if mode != "base" and verification_steps is None:
+        raise ValueError("spec reports require verification records")
+    if mode == "base" and verification_steps:
+        raise ValueError("base reports cannot contain verification records")
+    steps = verification_steps if verification_steps is not None else ()
+    buckets = [{"lower": lower, "upper": upper, "verified_tokens": 0, "accepted_tokens": 0,
+                "rejected_tokens": 0, "acceptance_rate": None}
+               for lower, upper in zip(CONFIDENCE_BUCKET_EDGES, CONFIDENCE_BUCKET_EDGES[1:], strict=False)]
+    for step in steps:
+        if not isinstance(step.accepted_tokens, int) or not 0 <= step.accepted_tokens <= len(step.confidences):
+            raise ValueError("accepted draft count must be an integer between zero and verified count")
+        for position, confidence in enumerate(step.confidences):
+            if not 0 <= confidence <= 1:
+                raise ValueError("verified draft confidence must be finite and in [0, 1]")
+            bucket = buckets[sum(confidence >= edge for edge in CONFIDENCE_BUCKET_EDGES[1:-1])]
+            bucket["verified_tokens"] += 1
+            bucket["accepted_tokens"] += int(position < step.accepted_tokens)
+            bucket["rejected_tokens"] += int(position >= step.accepted_tokens)
+    for bucket in buckets:
+        if bucket["verified_tokens"]:
+            bucket["acceptance_rate"] = bucket["accepted_tokens"] / bucket["verified_tokens"]
+    verified = sum(b["verified_tokens"] for b in buckets)
+    rejected = sum(b["rejected_tokens"] for b in buckets)
+    itl = [x for r in reps for x in r["itl_s"]]
+    ttfts = [r["ttft_s"] for r in reps if r["ttft_s"] is not None]
+    rates = [(protocol.out - 1) / (r["end_s"] - r["ttft_s"]) for r in reps
+             if r["complete"] and r["end_s"] > r["ttft_s"]]
+    e2e = [protocol.out / r["end_s"] for r in reps if r["complete"] and r["end_s"]]
+    return {
+        "mode": mode, "verification_steps": len(steps),
+        "spec_method": None if mode == "base" else "dspark", "draft_tokens": 0 if mode == "base" else None,
+        "accepted_tokens_per_step": (verified - rejected) / len(steps) if steps else (0.0 if mode == "base" else None),
+        "acceptance_rate_by_confidence_bucket": buckets, "verified_tokens": verified, "rejected_tokens": rejected,
+        "ttft_ms": _ms(statistics.median(ttfts)) if ttfts and len(ttfts) == len(reps) else None,
+        "ttft_ms_reps": [_ms(r["ttft_s"]) for r in reps],
+        "itl_p50_ms": _ms(float(np.percentile(itl, 50))) if itl else None,
+        "itl_p95_ms": _ms(float(np.percentile(itl, 95))) if itl else None,
+        "itl_resolution": round(sum(r["single_steps"] for r in reps) / max(1, len(reps) * (protocol.out - 1)), 3),
+        "decode_tok_s": round(statistics.median(rates), 2) if rates and len(rates) == len(reps) else None,
+        "e2e_tok_s": round(statistics.median(e2e), 2) if e2e and len(e2e) == len(reps) else None,
+    }
 
 
 def _generate_cpu(runtime: Any, prompt: list[int], out: int) -> tuple[list[int], list[tuple[float, int]]]:
@@ -198,25 +263,15 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, world: int = 
             peaks.append(_hbm_used(torch, runtime.device))
         r = reps[-1]
         log(f"rep {i}: {len(ids)} ids, ttft {_ms(r['ttft_s'])} ms, {len(timeline) - 1} step observations")
-    itl = [x for r in reps for x in r["itl_s"]]
-    ttfts = [r["ttft_s"] for r in reps if r["ttft_s"] is not None]
-    rates = [(protocol.out - 1) / (r["end_s"] - r["ttft_s"]) for r in reps
-             if r["complete"] and r["end_s"] > r["ttft_s"]]
-    e2e = [protocol.out / r["end_s"] for r in reps if r["complete"] and r["end_s"]]
     vocab = text["vocab_size"]
     collective_ms = round(collectives * ALPHA_US / 1e3, 4)
-    itl_p50 = _ms(float(np.percentile(itl, 50))) if itl else None
+    metrics = report_metrics(reps, protocol)
+    itl_p50 = metrics["itl_p50_ms"]
     return {
         "protocol": asdict(protocol), "engine": ENGINE, "runtime": runtime.metrics()["runtime"],
         "dtype": plan.dtype, "weights": plan.weights, "model": str(model), "fixture": cfg.get("fixture"),
         "device": torch.cuda.get_device_name(runtime.device) if device else "cpu", "commit": _commit(),
-        "ttft_ms": _ms(statistics.median(ttfts)) if len(ttfts) == len(reps) else None,
-        "ttft_ms_reps": [_ms(r["ttft_s"]) for r in reps],
-        "itl_p50_ms": itl_p50,
-        "itl_p95_ms": _ms(float(np.percentile(itl, 95))) if itl else None,
-        "itl_resolution": round(sum(r["single_steps"] for r in reps) / max(1, len(reps) * (protocol.out - 1)), 3),
-        "decode_tok_s": round(statistics.median(rates), 2) if len(rates) == len(reps) else None,
-        "e2e_tok_s": round(statistics.median(e2e), 2) if len(e2e) == len(reps) else None,
+        **metrics,
         "peak_hbm_bytes": max(peaks) if peaks else None,
         "torch_peak_bytes": runtime.peak_hbm_bytes() if device else None,
         "first_ids": outputs[0][:protocol.first_ids] if outputs else [],
