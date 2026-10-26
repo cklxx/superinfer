@@ -6,7 +6,8 @@ Over every tensor of tensors.tsv (the main stack and mtp.*, `{e}` rows expanded 
     expert has exactly one owner;
 (c) every tensor deliberately replicated is listed by name in REPLICATED with the bytes it duplicates and why;
     strict ownership lists none;
-and: FP8 codes and their scales are cut on the same 32-row blocks; the committed map
+and: every tensor the serving cut replicates is listed in SERVING_REPLICAS under the collective it avoids;
+FP8 codes and their scales are cut on the same 32-row blocks; the committed map
 (docs/reports/artifacts/v41-ownership-w8.tsv) is what the code produces; today's tp_shard cut, for the record,
 holds 2,403,743,168 B per rank that every other rank also holds.
 """
@@ -148,3 +149,19 @@ def test_todays_cut_holds_2_404_gb_of_replicas_per_rank_and_no_mtp(tensors):
     assert held[0] == 64_776_101_632
     once = sum(math.prod(s) * _WIDTH[d] for n, d, s in main)
     assert sum(held) - once == (WORLD - 1) * replicated  # 518.209 GB held for a 501.383 GB main stack
+
+
+@pytest.mark.portable
+def test_the_serving_replicas_are_listed_by_the_collective_each_avoids(tensors):
+    # every tensor tp_shard keeps whole on all ranks falls under one SERVING_REPLICAS entry (the first that matches);
+    # the per-entry bytes are the 8card-design.md section 7.7 table
+    got = {pattern: 0 for pattern in ownership.SERVING_REPLICAS}
+    for n, d, s in tensors:
+        if n.startswith("mtp.") or split_axis(n) is not None:
+            continue
+        pattern = next(p for p in ownership.SERVING_REPLICAS if re.search(p, n))
+        got[pattern] += math.prod(s) * _WIDTH[d]
+    assert [(why.split(",")[0].split(":")[0], b) for why, b in zip(ownership.SERVING_REPLICAS.values(), got.values())] \
+        == [("G_E", 1_323_841_024), ("none", 964_096), ("G_A", 406_681_600), ("G_I", 42_508_288),
+            ("G_R", 157_409_280), ("G_H", 157_295_040), ("G_X", 315_043_840)]
+    assert sum(got.values()) == 2_403_743_168
