@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Build the four native artefacts the copied Mirage runtime (superinfer/mpk/adapters/mirage/runtime/) needs, and install them:
+# Build and install the native artefacts the copied Mirage runtime (superinfer/mpk/adapters/mirage/runtime/) needs:
 #   1. _native/lib/libabstract_subexpr.so     cargo build --release
 #   2. _native/lib/libformal_verifier.so      cargo build --release
 #   3. deps/{cutlass,json,z3}                 headers from Mirage's submodules at the recorded commits
 #   4. _native/core.cpython-312-x86_64-linux-gnu.so   the cython extension, against CUDA 12.x (13.x fails on dim3)
+#   5. _native/lib/libcudart.so.12        the selected toolkit's shared runtime, found through core's $ORIGIN/lib
 # The Mirage tree is the pinned commit plus scripts/mirage-native-patches/*.patch (superinfer native task
 # registrations). Replaces the manual recipe of docs/mpk-v41-run.md section 2. Idempotent: a second run rebuilds and
 # copies nothing, and says so per artefact. Exits non-zero naming the first missing prerequisite.
@@ -116,6 +117,9 @@ cuda_ver=$("$CUDA_HOME/bin/nvcc" --version | sed -n 's/.*release \([0-9.]*\),.*/
 for h in cuda_runtime.h cublas_v2.h curand_kernel.h cub/cub.cuh; do
   [[ -f "$CUDA_HOME/include/$h" ]] || die "$CUDA_HOME/include/$h"
 done
+CUDART_SO="$CUDA_HOME/lib64/libcudart.so.12"
+[[ -f "$CUDART_SO" ]] || CUDART_SO="$CUDA_HOME/lib/libcudart.so.12"
+[[ -f "$CUDART_SO" ]] || die "libcudart.so.12 in $CUDA_HOME/lib64 or $CUDA_HOME/lib"
 if glibc_needs_patch && math_unpatched "$CUDA_HOME"; then
   die "a glibc-2.41-compatible $CUDA_HOME/include/crt/math_functions.h (sinpi/cospi/rsqrt lack noexcept; $0 --fetch-cuda12 $CUDA_HOME patches it)"
 fi
@@ -252,6 +256,10 @@ install_file() {  # SRC DEST
 install_file "$EXT" "$RUNTIME/_native/$CORE_SO"
 install_file "$SRC/build/abstract_subexpr/release/libabstract_subexpr.so" "$RUNTIME/_native/lib/libabstract_subexpr.so"
 install_file "$SRC/build/formal_verifier/release/libformal_verifier.so" "$RUNTIME/_native/lib/libformal_verifier.so"
+# The extension has a DT_NEEDED for CUDA 12 even for CPU plan emission. Its
+# $ORIGIN/lib runpath must resolve that dependency without the caller sourcing
+# node-env.sh (or a CUDA-enabled torch having loaded it first).
+install_file "$CUDART_SO" "$RUNTIME/_native/lib/libcudart.so.12"
 
 # deps: persistent_kernel.py and kernel.get_key_paths read RUNTIME_ROOT/deps/{cutlass,json}; z3 rides along as in
 # the manual recipe. A stamp of the three submodule commits makes the copy idempotent.
@@ -267,10 +275,11 @@ else
   say "install superinfer/mpk/adapters/mirage/runtime/deps: copied"
 fi
 
-# --- the four artefacts -----------------------------------------------------------------------------------------
+# --- the installed artefacts ------------------------------------------------------------------------------------
 say "artefacts (bytes):"
 printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libabstract_subexpr.so")" "superinfer/mpk/adapters/mirage/runtime/_native/lib/libabstract_subexpr.so"
 printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libformal_verifier.so")" "superinfer/mpk/adapters/mirage/runtime/_native/lib/libformal_verifier.so"
+printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libcudart.so.12")" "superinfer/mpk/adapters/mirage/runtime/_native/lib/libcudart.so.12"
 printf '  %12d  %s (%d headers: cutlass %s, json %s, z3 %s)\n' "$(du -sb "$RUNTIME/deps" | cut -f1)" "superinfer/mpk/adapters/mirage/runtime/deps/" \
   "$(find "$RUNTIME/deps" -name '*.h' -o -name '*.hpp' -o -name '*.cuh' | wc -l)" \
   $(git -C "$SRC" submodule status deps/cutlass deps/json deps/z3 | awk '{print substr($1, 1, 7)}' | tr -d '+-')

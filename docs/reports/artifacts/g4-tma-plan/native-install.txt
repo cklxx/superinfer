@@ -1,0 +1,18 @@
+build-mirage-native: prerequisites ok: PY=/home/ckl/projects/superinfer-wt/CX1/.venv/bin/python, CUDA 12.8 (/data/cache/superinfer/cuda-12.8), g++-14 14, cmake 4.4.4, cargo 1.99.1 (5f94df478 2026-08-27)
+build-mirage-native: source: 63af900000d8928a885f7af7889a3448621e18a9 + 7 patch(es), unchanged
+build-mirage-native: submodules: at the recorded commits, nothing fetched
+build-mirage-native: libabstract_subexpr.so: up to date, nothing rebuilt
+build-mirage-native: libformal_verifier.so: up to date, nothing rebuilt
+build-mirage-native: libmirage_runtime.a: up to date, nothing rebuilt
+build-mirage-native: core.cpython-312-x86_64-linux-gnu.so: built
+build-mirage-native: install superinfer/mpk/adapters/mirage/runtime/_native/core.cpython-312-x86_64-linux-gnu.so: copied
+build-mirage-native: install superinfer/mpk/adapters/mirage/runtime/_native/lib/libabstract_subexpr.so: unchanged
+build-mirage-native: install superinfer/mpk/adapters/mirage/runtime/_native/lib/libformal_verifier.so: unchanged
+build-mirage-native: install superinfer/mpk/adapters/mirage/runtime/_native/lib/libcudart.so.12: copied
+build-mirage-native: install superinfer/mpk/adapters/mirage/runtime/deps: copied
+build-mirage-native: artefacts (bytes):
+       3124592  superinfer/mpk/adapters/mirage/runtime/_native/lib/libabstract_subexpr.so
+       3394024  superinfer/mpk/adapters/mirage/runtime/_native/lib/libformal_verifier.so
+        728800  superinfer/mpk/adapters/mirage/runtime/_native/lib/libcudart.so.12
+     181439465  superinfer/mpk/adapters/mirage/runtime/deps/ (2229 headers: cutlass f3fde58, json 8c391e0, z3 f9176fb)
+      10774824  superinfer/mpk/adapters/mirage/runtime/_native/core.cpython-312-x86_64-linux-gnu.so (CUDA 12.8)
