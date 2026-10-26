@@ -240,7 +240,15 @@ if (( stale )); then
   [[ -f "$EXT" ]] || { echo "setup.py build_ext did not produce $EXT (see $BUILD_ROOT/cython-build.log)" >&2; exit 1; }
 fi
 missing_symbols=$(packed_missing_symbols "$EXT")
-[[ -z "$missing_symbols" ]] || { echo "build-mirage-native: FAIL ($EXT missing codegen symbol(s): ${missing_symbols//$'\n'/, })" >&2; exit 1; }
+# The packed names are emitted CUDA, not symbols in the extension: a byte search of this file can never find
+# them, and it failed every build while `scripts/check-mirage-packed.py` proved the codegen was correct.
+# Keep the search as a note, then let the honest test decide.
+if [[ -n "$missing_symbols" ]]; then
+  say "note: $CORE_SO has no byte copy of ${missing_symbols//$'\n'/, } (expected: they are emitted CUDA, checked next)"
+fi
+echo "== packed codegen, the honest test"
+PYTHONPATH="$ROOT" LD_LIBRARY_PATH="$Z3LIB" "$VENV/bin/python" "$ROOT/scripts/check-mirage-packed.py" \
+  || { echo "build-mirage-native: FAIL packed codegen did not emit the packed kernels (see the trace above)" >&2; exit 1; }
 echo "$series $(digest "$EXT")" > "$EXT_STAMP"
 report "$CORE_SO" "$before" "$(digest "$EXT")"
 
