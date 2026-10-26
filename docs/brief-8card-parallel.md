@@ -1,42 +1,63 @@
-# Brief: the 8-card design for V4.1 on MPK — attention TP, MoE EP
+# Brief (revised): the design follows one objective — the fastest single stream
 
-Owner: o55 (program lead). Output: `docs/reports/8card-design.md`, plus the task list it implies.
-No GPU needed for the design. The document is the deliverable; do not start renting.
+This replaces `docs/brief-8card-parallel.md`. That version baked my opinion (attn TP=8 + MoE EP=8) into
+the question, which is wrong. The objective comes from kailun and only from him:
 
-## The question to answer, in this order
+> 目标：单流跑得最快。然后从目标推 TP 应该是几、EP 应该是几，或者必须 TP8 / EP8。
 
-1. **Is one card per replica (single-stream, 8 independent replicas) viable at all?** The released
-   checkpoint is 475 GB bf16 (90 shards, measured). One H200 holds 143 GB. If the answer is "no", say so
-   with the division that proves it, and move on. That rules out DP without debate.
-2. **attn TP + MoE EP**: is that the right split for V4.1, or should attention also be EP? Give the reason
-   from the shapes: attention in V4.1 is MQA with one shared KV head (`kv_lora_rank` 512), so the KV cache
-   does not shard the way multi-head attention does. Say what that costs when TP=8, and what it saves.
-3. **How the 384 experts are distributed** over 8 cards, and what happens to the shared expert and to
-   `n_shared_experts=1`.
-4. **The communication plan**: which collective at which boundary (allreduce after attention's output
-   projection, all-to-all for expert routing, or a replicated-routing alternative), how many bytes per
-   token each costs, and whether Mirage's existing `allreduce` task covers it or a new task is needed.
-5. **What runs today**: `world_size=1, mpi_rank=0` is hardcoded in `wire.py:702`, `max_batch_size=1` in
-   `superinfer/engine/mpk.py:37`, and the builder has no per-rank sharding. The document must state which
-   of these three changes first, and why that order.
+So the design is a **derivation**, not a preference. Every choice must fall out of the numbers for
+batch = 1, one request, one token per step.
 
-## What the document must contain
+## The facts to derive from (measured, not assumed)
 
-- **Memory per card, as a table of real tensor groups** (attention weights, routed experts, shared expert,
-  embeddings, KV cache for in 2048/out 256), with the byte count of each group and the division applied.
-  Every number derived from `config.json` and the shard headers, not estimated by feel.
-- **A per-step latency budget** for one decode token: the GEMM time is not the deliverable, the
-  communication time is. Give bytes per token per collective and the count of collectives per token.
-- **The failure modes**: what happens when a token routes to zero local experts, when the all-to-all is
-  uneven, and what limits batch to 1 today.
-- **An ordered task list**, each task with its acceptance test, and a note on which tasks a single H200
-  can verify (build, sharding math, wiring) and which need the 8 cards (anything with a collective).
+From the released `config.json` (fetched 2026-10-26):
+
+| field | value |
+| --- | --- |
+| hidden_size | 5120 |
+| num_hidden_layers | 40 |
+| num_attention_heads | 64 |
+| num_key_value_heads | 1 (MQA) |
+| head_dim | 512 |
+| qk_rope_head_dim | 64 |
+| q_lora_rank | 1280 |
+| o_lora_rank | 1024 |
+| o_groups | 8 |
+| moe_intermediate_size | 2304 |
+| vocab_size | 129280 |
+| quantization | weight fp8, block 32x32, expert_dtype fp4 |
+
+The checkpoint is **475 GB** across 90 shards (measured from the HF API). That 475 GB is already fp8/fp4,
+not bf16. One H200 is 143 GB. So the card count is bounded from below by memory: 475 / 143 ≈ 3.3, and
+with KV, activations and the persistent kernel's own buffers, the real floor is above that. Compute the
+floor; do not assume 8.
+
+**Our builder is bf16-only today** (`weights.py` raises `DtypeMismatchError` when the checkpoint dtype
+differs from the plan dtype). That is a blocking constraint for the real model and must appear in the
+task list before any parallelism work: you cannot measure a split until the weights load at all.
+
+## What the document must produce
+
+1. **The objective function, written down**: per-token latency for batch 1 = compute + communication, with
+   the terms named. The design is the minimiser of that expression, not a slogan.
+2. **A table over the search space**: card count N (the smallest that fits, then N+1 … up to 8), and for
+   each N the viable (TP, EP) pairs, with per-card weight bytes, per-token collective bytes, collectives
+   per token, and the resulting latency term. Mark every cell that does not fit as infeasible with the
+   byte count that rules it out.
+3. **The recommendation it implies**, with the margin over the runner-up. If the answer is TP8+EP8, say so
+   because the table says so; if it is TP4+EP2 on 4 cards, say that instead.
+4. **KV cache under each split**: one KV head means the KV cache cannot be split by head. Say exactly what
+   that costs per token per card, and whether it forces any split.
+5. **What must be measured on hardware** versus what is derived on paper, and the smallest rental that
+   settles the difference.
+6. **The ordered task list**, each with an acceptance test, starting with whatever unblocks the first
+   measurement.
 
 ## Rules
 
-- No adjectives where a number fits: "每卡 59 GB 权重" not "占用较低".
-- Every claim about Mirage's support cites the file and line in the pinned tree
-  (`superinfer/mpk/adapters/mirage/runtime/`, or `MIRAGE_SRC`).
-- Do not write code in this pass. The document and the task list are the deliverable.
-- The judge of the design is kailun: he reads 单流 vs TP+EP, 怎么分配, attn TP + MoE EP. Answer exactly
-  those three, then the numbers behind them.
+- No opinion without a number next to it. "Latency is better with fewer collectives" is fine only with the
+  bytes and microseconds that show by how much.
+- Cite Mirage's support with file and line in the pinned tree.
+- No code, no rental in this pass. The document is the deliverable.
+- If the numbers say the fastest single stream is a single card at fp8/fp4 (i.e. the model fits), that is
+  a legitimate answer and must be reported as such — the objective is speed, not the number of cards.
