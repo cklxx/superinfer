@@ -1,7 +1,10 @@
 # DSpark verification tiles — worker A, independent analysis
 
-Baseline: `cx-ranks`, `4c61137`. CPU only. I have not read another worker's DSpark analysis.
-The numbers below were derived from this checkout, then checked against the CPU router and the real
+Baseline: `cx-ranks`, `4c61137`. CPU only.
+The initial independent numbers were committed as `9c10abb11485aa79f44148b3b8d63bdfe4619cc5` before
+reading worker B. The current ledger includes the correction described in
+`dspark-tiles-worker-a-crosscheck.md`: remove a duplicated shared read and include MoE normalization.
+The numbers were checked against the CPU router and the real
 Python packed-task registration methods with the native core replaced by a recorder.
 
 Recommendation: keep expert weights resident on their EP owner; route the whole verify batch together;
@@ -47,6 +50,9 @@ not target router weights and DSpark hidden states. The CPU-oracle test feeds in
 through `builders.v41_moe.route_tokens` using an identity router of reduced hidden width; it also compares the
 resulting routing matrix and expert mask to the proposed block plan. This checks the routing interface, not
 real-model route correlations or acceptance rates.
+
+Source-path abbreviations: `wire.py` and `runtime/...` are under `superinfer/mpk/adapters/mirage/`;
+`tasks/...` and `include/...` are under that runtime directory; `builders/...` is under `superinfer/mpk/`.
 
 The alpha report named by the brief, `docs/reports/alpha-measured-8xh200.md`, is absent here. Its alpha is
 therefore a **brief-supplied input**, not a measurement independently recovered in this analysis.
@@ -200,8 +206,9 @@ git -C /home/ckl/projects/mirage-mpk show 63af900000d8928a885f7af7889a3448621e18
 ## 4. One card: complete MoE step and whole-target accounting
 
 The MoE tables include routed W13 **and W2**, shared W13 and W2, router gate/bias, routed and shared
-activation work, the shared W2 residual, and final weighted combine. Shapes come directly from
-`builders/deepseek_v4_1.py:618`–`:642`. Combine's column/token splitting is `adapters/mirage/wire.py:471`–`:480`;
+activation work, MoE normalization, the shared W2 residual, and final weighted combine. Shapes come from
+`builders/deepseek_v4_1.py:604`, `:618`–`:642`; normalization tasks are wired at `adapters/mirage/wire.py:341`.
+Combine's column/token splitting is `adapters/mirage/wire.py:471`–`:480`;
 activation task splitting is `:453`–`:456` and `:394`–`:398`. The table distinguishes the proposed policy from
 the current adaptive task grids and includes all these MoE tasks, not just GEMMs.
 
@@ -209,17 +216,20 @@ The logical tensor-boundary byte arithmetic is:
 
 ```
 A_routed = Qk * (6H + 12I + sizeof(fp32 route weight))
-A_shared = k * (12H + 12I)
-A_router = k * (2H + 12E + 4Q) + 8(E+1)
-B_grouped = U(k)*X + shared_expanded + router_weights_and_bias + A_routed+A_shared+A_router
-B_pair_loop = Qk*X + shared_expanded + router_weights_and_bias + A_routed+A_shared+A_router
+A_shared = k * (10H + 12I)
+A_norm = 4Hk
+A_router = k * (2H + 16E + 4Q) + 12(E+1)
+B_grouped = U(k)*X + shared_expanded + router_weights_and_bias + 2H + A_routed+A_shared+A_router+A_norm
+B_pair_loop = Qk*X + shared_expanded + router_weights_and_bias + 2H + A_routed+A_shared+A_router+A_norm
 T_HBM_us = B / BW_bytes_per_us
 ```
 
 A_routed counts input read, gate/up write, activation read/write, down input/output, combine input and weight.
-A_shared additionally counts residual input, shared-combine input and combined output. A_router counts gate
-input, logits write/read, routing matrix write/read, top-k-weight write and mask write/read. It deliberately
-counts each logical operand boundary once, not every thread's duplicate source request.
+A_shared counts the shared GEMM/activation path plus residual input, shared-combine input and combined
+output, each once. A_norm counts input read and normalized-output write; its BF16 weight contributes 2H.
+A_router counts gate input, logits write/read, routing matrix write and both expert-stage reads, top-k-weight
+write, and mask write and both reads. It counts each logical operand boundary once, without every thread's
+duplicate source request.
 
 The **union model requires a new reuse-aware loop**. Today's packed MoE puts the token loop outside row-dot
 (`tasks/hopper/v41_packed_linear_hopper.cuh:228`–`:245`), whose group function loads codes and scales on each
@@ -228,7 +238,7 @@ that source-request count nor the smaller union is a measured HBM byte counter. 
 across output rows, with actual HBM traffic depending on caching. The times are ideal bandwidth estimates;
 SIMT dequantization, compute, scheduling, barriers, spills and extra activation traffic can dominate them.
 
-Tasks for the fixed-column policy are: routed GEMMs plus shared GEMMs at that same width, shared activation,
+Tasks for the fixed-column policy are: routed GEMMs plus shared GEMMs at that same width, shared activation, normalization,
 router GEMM/top-k, one expert-activation task per routed slot, and combine column tasks per token. The default
 instead gives each shared packed projection its adaptive grid. The test derives helper-dependent counts from
 the wiring rather than assuming the two policies have the same shared task count.
@@ -351,6 +361,9 @@ local. Refill offsets/counts without reallocating or recompiling on the host. Th
 or device descriptor producer; the current packed interface consumes its routing matrix instead
 (`runtime/persistent_kernel.py:2551`–`:2556`). Do not add a CPU round trip for each router.
 
+Use separate contiguous arrays for input, gate/up, activation and output (SoA); each expert span starts
+at its row prefix within each array. All stage row sizes are naturally aligned. The reference plan's
+`row_offset` is that prefix; `offset` is cumulative accounting bytes, not a gathered-input pointer.
 The record's staging accounting includes BF16 input, gate/up, activated intermediate, down output and two
 integer descriptor fields. The table gives that per-pair size, bounded CSR capacity, fixed per-expert
 reservation, and the exact unused capacities. An eight-row block per expert wastes `(k_max-M_e)*slot_bytes`
@@ -370,8 +383,8 @@ GPU numerics, physical HBM traffic, performance, or support for the proposed new
 
 ## CPU validation
 
-The following completed with **76 passed** on this checkout. The worker-A-only command above completed
-with **59 passed**. No device tests, kernel launches, compilation, rental or network installs were used.
+After the post-commit reconciliation, the following completed with **85 passed** on this checkout.
+No device tests, kernel launches, compilation, rental or network installs were used.
 The arithmetic/report consistency check also passed.
 
 ```bash
@@ -392,7 +405,7 @@ OPENBLAS_NUM_THREADS=1 /home/ckl/projects/superinfer/.venv/bin/python -m pytest 
 | gate/up bytes; down bytes; full expert bytes | 12,533,760; 6,266,880; 18,800,640 |
 | shared checkpoint bytes; expanded runtime bytes | 35,424,000; 36,495,360 |
 | router weight+bias bytes; staging bytes per pair | 3,933,696; 34,312 |
-| target fixed non-MoE runtime-weight inventory B | 7,112,668,608 |
+| target fixed non-MoE runtime-weight inventory B | 7,112,259,008 |
 | 48 expert blocks, one layer; forty layers (B/card) | 902,430,720; 36,097,228,800 |
 | 48-slot CSR arena; 48x8-slot fixed arena (B/card) | 1,646,976; 13,175,808 |
 | inactive bytes in one eight-row block at M=1 | 240,184 |
@@ -447,31 +460,31 @@ OPENBLAS_NUM_THREADS=1 /home/ckl/projects/superinfer/.venv/bin/python -m pytest 
 | 7 | 1442.942 | 721.471 | 1512 | 756 | (42, 3, 1) | (42, 2, 1) |
 | 8 | 1636.396 | 818.198 | 1728 | 864 | (48, 2, 1) | (48, 2, 1) |
 
-### One-card MoE verification, shared expert + routing + combine included
+### One-card MoE verification, shared expert + norm + routing + combine included
 
-| k | logical activation B | grouped union total B | grouped us/layer | current per-pair total B | current us/layer | 128-wide policy tasks | default tasks | grouped us/40 layers |
+| k | logical activation+metadata B | grouped union total B | grouped us/layer | current per-pair total B | current us/layer | 128-wide policy tasks | default tasks | grouped us/40 layers |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 457,272 | 153690168.000 | 56.922 | 153,690,168 | 56.922 | 699 | 651 | 2276.891 |
-| 2 | 911,464 | 265185640.000 | 98.217 | 266,948,200 | 98.870 | 1225 | 721 | 3928.676 |
-| 3 | 1,365,656 | 374946092.000 | 138.869 | 380,206,232 | 140.817 | 1751 | 761 | 5554.757 |
-| 4 | 1,819,848 | 482998633.688 | 178.888 | 493,464,264 | 182.765 | 2277 | 849 | 7155.535 |
-| 5 | 2,274,040 | 589369951.161 | 218.285 | 606,722,296 | 224.712 | 2803 | 943 | 8731.407 |
-| 6 | 2,728,232 | 694086313.549 | 257.069 | 719,980,328 | 266.659 | 3329 | 953 | 10282.760 |
-| 7 | 3,182,424 | 797173579.525 | 295.249 | 833,238,360 | 308.607 | 3855 | 1053 | 11809.979 |
-| 8 | 3,636,616 | 898657203.720 | 332.836 | 946,496,392 | 350.554 | 4381 | 1105 | 13313.440 |
+| 1 | 470,588 | 153713724.000 | 56.931 | 153,713,724 | 56.931 | 700 | 652 | 2277.240 |
+| 2 | 936,556 | 265220972.000 | 98.230 | 266,983,532 | 98.883 | 1227 | 723 | 3929.200 |
+| 3 | 1,402,524 | 374993200.000 | 138.886 | 380,253,340 | 140.835 | 1754 | 764 | 5555.455 |
+| 4 | 1,868,492 | 483057517.688 | 178.910 | 493,523,148 | 182.786 | 2281 | 853 | 7156.408 |
+| 5 | 2,334,460 | 589440611.161 | 218.311 | 606,792,956 | 224.738 | 2808 | 948 | 8732.453 |
+| 6 | 2,800,428 | 694168749.549 | 257.100 | 720,062,764 | 266.690 | 3335 | 959 | 10283.981 |
+| 7 | 3,266,396 | 797267791.525 | 295.284 | 833,332,572 | 308.642 | 3862 | 1060 | 11811.375 |
+| 8 | 3,732,364 | 898763191.720 | 332.875 | 946,602,380 | 350.593 | 4389 | 1113 | 13315.010 |
 
 ### Whole target: conditional HBM accounting (not device latency)
 
 | k | 40 MoEs + fixed target weights B | HBM us | MoE policy tasks/40 layers | MoE default tasks/40 layers | saturated KV scenario extra B |
 |---|---|---|---|---|---|
-| 1 | 13260298240.000 | 4911.222 | 27960 | 26040 | 13516800 |
-| 2 | 17720140032.000 | 6563.015 | 49000 | 28840 | 27033600 |
-| 3 | 22110581024.000 | 8189.104 | 70040 | 30440 | 40550400 |
-| 4 | 26432705603.500 | 9789.891 | 91080 | 33960 | 54067200 |
-| 5 | 30687581214.445 | 11365.771 | 112120 | 37720 | 67584000 |
-| 6 | 34876258621.970 | 12917.133 | 133160 | 38120 | 81100800 |
-| 7 | 38999772173.001 | 14444.360 | 154200 | 42120 | 94617600 |
-| 8 | 43059140052.798 | 15947.830 | 175240 | 44200 | 108134400 |
+| 1 | 13260830880.000 | 4911.419 | 28000 | 26080 | 13516800 |
+| 2 | 17721143712.000 | 6563.387 | 49080 | 28920 | 27033600 |
+| 3 | 22112055744.000 | 8189.650 | 70160 | 30560 | 40550400 |
+| 4 | 26434651363.500 | 9790.612 | 91240 | 34120 | 54067200 |
+| 5 | 30689998014.445 | 11366.666 | 112320 | 37920 | 67584000 |
+| 6 | 34879146461.970 | 12918.202 | 133400 | 38360 | 81100800 |
+| 7 | 39003131053.001 | 14445.604 | 154480 | 42400 | 94617600 |
+| 8 | 43062969972.798 | 15949.248 | 175560 | 44520 | 108134400 |
 
 ### Communication per MoE layer (sent bytes, not send+receive)
 
