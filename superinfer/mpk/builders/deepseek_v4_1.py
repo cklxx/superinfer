@@ -29,7 +29,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from superinfer.mpk.builders.engram_subset import subset_line
+from superinfer.mpk.builders.engram_subset import parse_layers, require_no_dropped_consumers, select_layers, subset_line
 
 _PACKAGE = "superinfer.mpk.builders"
 TARGET_CC = 90
@@ -238,6 +238,7 @@ class GraphPlan:
         return max((op.activation_bytes for op in self.ops), default=0)
 
     def as_json(self) -> dict[str, Any]:
+        require_no_dropped_consumers(self)
         out = asdict(self)
         out.update(kernels=self.kernels, missing=[op.name for op in self.missing], param_bytes=self.param_bytes,
                    peak_activation_bytes=self.peak_activation_bytes)
@@ -651,7 +652,7 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
 def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dtype: str = "bf16",
                     device: str = "cpu", include_mtp: bool = False,
                     attention_impl: AttentionImpl | None = None, argmax_tasks: int = 1,
-                    weights: str | None = None, drop_engram_layers: bool = False) -> GraphPlan:
+                    weights: str | None = None, drop_engram_layers: bool | tuple[int, ...] = False) -> GraphPlan:
     """The decode-step plan of DeepSeek-V4.1 for the owned SM90 device runtime. No CUDA call.
 
     `dtype` is the activation dtype and `weights` the weight format (WEIGHT_FORMATS; default "w4a8" when the config
@@ -733,9 +734,11 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
     # The runtime pages K and V separately; V4.1's single KV vector therefore costs two caches.
     kv_cache_bytes = n_kv_layers * 2 * b * context * v["num_key_value_heads"] * v["head_dim"] * nbytes
     unmodeled = _unmodeled(t, cfg, _UNMODELED_SPARSE if attn is sparse_attention else _UNMODELED)
-    dropped = tuple(int(i) for i in (t.get("engram_layer_ids", cfg.get("engram_layer_ids")) or ())) if drop_engram_layers else ()
+    dropped = select_layers(cfg, drop_engram_layers)
     if dropped:
-        unmodeled["engram_layer_ids"] = subset_line(dropped)
+        retained = set(t.get("engram_layer_ids", ())) - set(dropped)
+        unmodeled["engram_layer_ids"] = subset_line(dropped) + (
+            f"; retained Engram layers {','.join(map(str, sorted(retained)))} remain unsupported" if retained else "")
     return GraphPlan(
         model_type=str(t.get("model_type", cfg.get("model_type", ""))), batch=b, seq_len=seq_len, max_new=max_new,
         dtype=dtype, device=device, target_cc=TARGET_CC, attention_impl=_qualname(attn),
@@ -769,6 +772,7 @@ def _gb(n: int) -> str:
 
 
 def format_plan(plan: GraphPlan) -> str:
+    require_no_dropped_consumers(plan)
     lines = [f"model: {plan.model_type}  target_cc={plan.target_cc}  batch={plan.batch}  seq_len={plan.seq_len}  "
              f"max_new={plan.max_new}  dtype={plan.dtype}  weights={plan.weights}  device={plan.device}  "
              f"mtp={plan.include_mtp}",
@@ -812,11 +816,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dtype", default="bf16", help="activation dtype")
     p.add_argument("--weights", choices=WEIGHT_FORMATS, help="weight format (default: w4a8 for the release quantization)")
     p.add_argument("--include-mtp", action="store_true")
+    p.add_argument("--drop-engram-layers", nargs="?", const=True, default=False, type=parse_layers,
+                   metavar="LAYERS", help="omit the named Engram layers (bare flag: all configured layers)")
     p.add_argument("--print-plan", action="store_true", help="human-readable plan")
     p.add_argument("--json", action="store_true", help="the full plan as JSON")
     a = p.parse_args(argv)
     plan = build_v41_graph(json.loads(a.config.read_text()), batch=a.batch, seq_len=a.seq_len, max_new=a.max_new,
-                           dtype=a.dtype, include_mtp=a.include_mtp, weights=a.weights)
+                           dtype=a.dtype, include_mtp=a.include_mtp, weights=a.weights,
+                           drop_engram_layers=a.drop_engram_layers)
     if a.json:
         print(json.dumps(plan.as_json(), indent=1))
     else:

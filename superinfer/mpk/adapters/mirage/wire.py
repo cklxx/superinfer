@@ -198,7 +198,12 @@ def require_engram_support(plan: Any, *, adapter: str = "mirage") -> None:
     `adapter='cpu'` also checks the CPU dispatch rather than accepting plan metadata alone.
     """
     from superinfer.mpk.builders.engram import ENGRAM_OPS, engram_plan_gaps, has_engram
-    from superinfer.mpk.builders.engram_subset import subset_line
+    from superinfer.mpk.builders.engram_subset import require_no_dropped_consumers, subset_line
+
+    try:
+        require_no_dropped_consumers(plan)
+    except ValueError as exc:
+        raise WiringError(f"MPK wiring: Engram refused: {exc}") from exc
 
     dropped = getattr(plan, "dropped_engram_layers", ())
     if dropped:

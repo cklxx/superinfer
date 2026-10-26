@@ -10,7 +10,7 @@ from superinfer.mpk.adapters.mirage import wire
 from superinfer.mpk.adapters.mirage.bind import HBM_FRACTION
 from superinfer.mpk.adapters.mirage.single_card import release_cut
 from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES, build_v41_graph
-from superinfer.mpk.builders.engram_subset import subset_line
+from superinfer.mpk.builders.engram_subset import parse_layers, subset_line
 from superinfer.mpk.builders.weights import FIXTURE_CONFIG
 
 
@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=FIXTURE_CONFIG)
     parser.add_argument("--dry-run", action="store_true", help="report the device refusal, continue the CPU rehearsal")
-    parser.add_argument("--drop-engram-layers", action="store_true")
+    parser.add_argument("--drop-engram-layers", nargs="?", const=True, default=False, type=parse_layers, metavar="LAYERS")
     parser.add_argument("--record", type=Path, help="write the audited plan, including all omissions")
     args = parser.parse_args(argv)
     cfg = json.loads(args.config.read_text())

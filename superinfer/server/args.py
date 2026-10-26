@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from superinfer.disagg.transfer import KVTransferKind
 from superinfer.engine.types import EngineRole
 from superinfer.observability import LogSettings
+from superinfer.mpk.builders.engram_subset import parse_layers
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +39,7 @@ class ServerArgs:
     mpk_max_batch_size: int = 1
     mpk_ranks: int = 1
     mpk_pipeline_ranks: int = 1
-    drop_engram_layers: bool = False
+    drop_engram_layers: bool | tuple[int, ...] = False
     expert_dtype: str | None = None
     kv_transfer: KVTransferKind | None = None
     pd_room_timeout_s: float = 30.0
@@ -99,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="MPK ranks of the (N, N, N) tensor- and expert-parallel cut of the V4.1 plan")
     eng.add_argument("--mpk-pipeline-ranks", type=int, default=_DEFAULTS.mpk_pipeline_ranks,
                      help="CPU only: MPK processes, one pipeline shard of the V4.1 plan each")
-    eng.add_argument("--drop-engram-layers", action="store_true",
+    eng.add_argument("--drop-engram-layers", nargs="?", const=True, default=False, type=parse_layers, metavar="LAYERS",
                      help="MPK only: explicitly run the Engram-free subset; record the omitted lookup layers")
 
     par = parser.add_argument_group("parallelism (DeepInfer: attention DP + MoE EP, optional CP; no TP)")

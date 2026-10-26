@@ -41,7 +41,7 @@ class MPKEngineConfig:
     ranks: int = 1  # V4.1: the (ranks, ranks, ranks) tensor- and expert-parallel cut (builders.tp_shard)
     pipeline_ranks: int = 1  # V4.1 on CPU only: processes, one pipeline shard of the plan each (_mpk_ranks)
     rank_start_timeout_s: float = 600.0  # every rank loaded and at the rendezvous within this
-    drop_engram_layers: bool = False  # explicit Engram-free subset, recorded by the plan and run log
+    drop_engram_layers: bool | tuple[int, ...] = False  # explicit subset, recorded by the plan and run log
 
 
 class _MPKUnavailable(RuntimeError):

@@ -38,12 +38,14 @@ set -uo pipefail
 
 usage() { echo "usage: scripts/run-v41-mpk.sh <model-dir> [--ref-url URL] [--dry-run | --smoke] [--after-fix COMMIT] [--drop-engram-layers]" >&2; exit 2; }
 
-MODEL="" REF_URL="" DRY=0 SMOKE=0 AFTER_FIX="" DROP_ENGRAM=0
+MODEL="" REF_URL="" DRY=0 SMOKE=0 AFTER_FIX="" DROP_ENGRAM=0 DROP_ENGRAM_LAYERS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --smoke) SMOKE=1 ;;
-    --drop-engram-layers) DROP_ENGRAM=1 ;;
+    --drop-engram-layers)
+      DROP_ENGRAM=1
+      if [[ ${2:-} =~ ^[0-9,]+$ ]]; then DROP_ENGRAM_LAYERS=$2; shift; fi ;;
     --ref-url) [ $# -ge 2 ] || usage; REF_URL=$2; shift ;;
     --after-fix) [ $# -ge 2 ] || usage; AFTER_FIX=$2; shift ;;
     -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
@@ -179,7 +181,10 @@ preflight() {
   if [ $SMOKE = 0 ]; then
     local engram_args=(--record "$SESSION/plan.json") rc
     if [ $DRY = 1 ]; then engram_args+=(--dry-run); fi
-    if [ $DROP_ENGRAM = 1 ]; then engram_args+=(--drop-engram-layers); fi
+    if [ $DROP_ENGRAM = 1 ]; then
+      engram_args+=(--drop-engram-layers)
+      if [ -n "$DROP_ENGRAM_LAYERS" ]; then engram_args+=("$DROP_ENGRAM_LAYERS"); fi
+    fi
     if [ -n "$MODEL" ]; then
       [ -f "$MODEL/config.json" ] || { echo "no $MODEL/config.json"; return 1; }
       engram_args+=(--config "$MODEL/config.json")
@@ -230,7 +235,10 @@ deepinfer_row() {
 
 mpk_row() {
   local model=$MODEL envs=(CUDA_VISIBLE_DEVICES=0) collect=(--engine mpk --gpus 1) subset_args=()
-  if [ $DROP_ENGRAM = 1 ]; then subset_args+=(--drop-engram-layers); fi
+  if [ $DROP_ENGRAM = 1 ]; then
+    subset_args+=(--drop-engram-layers)
+    if [ -n "$DROP_ENGRAM_LAYERS" ]; then subset_args+=("$DROP_ENGRAM_LAYERS"); fi
+  fi
   if [ ${#DROPPED_ENGRAM_LAYERS[@]} -gt 0 ]; then collect+=(--excluded-engram-layers "${DROPPED_ENGRAM_LAYERS[@]}"); fi
   if [ $DRY = 1 ]; then
     local missing=""
