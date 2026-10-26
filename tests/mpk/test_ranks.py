@@ -28,6 +28,7 @@ from superinfer.engine._mpk_v41 import map_checkpoint, require_builder
 from superinfer.engine._safetensors import load_checkpoint
 from superinfer.engine.mpk import MPKEngineConfig
 from superinfer.engine.types import EngineRequest, HealthStatus, SamplingSpec
+from superinfer.mpk import port
 from superinfer.mpk.builders import weights
 from superinfer.mpk.builders.bind import RUNTIME_ENV, bind_runtime
 from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
@@ -102,16 +103,25 @@ def test_shard_refusals(tiny):
         check_concatenation(plan, shards[::-1])
 
 
-def test_an_adapter_without_runs_shards_refuses_a_shard_with_runtime_error(tiny, monkeypatch):
-    """The Mirage adapter takes no shard: RuntimeError naming it and the rank, before its availability is asked."""
+@pytest.mark.parametrize("runs_shards", [False, True])
+@pytest.mark.parametrize("forced", [False, True])
+def test_device_adapter_refuses_pipeline_even_with_shard_support(tiny, monkeypatch, runs_shards, forced):
+    """CPU-only policy also holds when the environment overrides the pipeline worker's device='cpu'."""
     _, plan, pmap = tiny
     monkeypatch.delenv(RUNTIME_ENV)
+    if forced:
+        monkeypatch.setenv(RUNTIME_ENV, "mirage")
+    binder = port.adapters()["mirage"]
+    monkeypatch.setattr(binder, "runs_shards", runs_shards, raising=False)
+    monkeypatch.setattr(binder, "unavailable", lambda **_: pytest.fail("checked device availability for a CPU pipeline"))
     shard = shard_plan(plan, 8)[3]
     with pytest.raises(RuntimeError) as refused:
-        bind_runtime(shard.plan, device="mirage", max_batch_size=1, max_model_len=MAX_LEN, weights=pmap, shard=shard)
+        bind_runtime(shard.plan, device="cpu" if forced else "mirage", max_batch_size=1,
+                     max_model_len=MAX_LEN, weights=pmap, shard=shard)
     message = str(refused.value)
     assert type(refused.value) is RuntimeError and "\n" not in message, message
-    assert "the mirage adapter cannot run a plan shard (rank 3 of 8)" in message, message
+    assert "--mpk-pipeline-ranks is a CPU-only pipeline tool" in message, message
+    assert "device path (mirage, rank 3 of 8)" in message, message
 
 
 @pytest.mark.portable
