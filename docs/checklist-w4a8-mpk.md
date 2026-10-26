@@ -77,3 +77,9 @@ G0 measured | G1 script | G2 plan | G3 fixture | G4 tasks | G5 preflight | G6 pr
 ```
 
 Each word is replaced by the command that proves it, or by `open` plus the reason.
+
+## Progress
+
+```
+G0 python -I scripts/v41-shard-headers.py → total 510286023000 = 475.24 GiB, index diff 0 (docs/reports/g0-storage-map.md) | G1 open | G2 open | G3 open | G4 open | G5 open | G6 open | G7 waiting
+```
