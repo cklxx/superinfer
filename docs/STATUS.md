@@ -12,7 +12,7 @@ Environment: `PYTHONPATH=. SUPERINFER_RUN_GPU=0 CUDA_VISIBLE_DEVICES=`, `CUDA_HO
 | G5 build env | exit `1`, 4 REFUSED (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no python 3.12, no `libz3.so`) | refuses on the measured mismatch | PASS | ab5d2ea | 07:21 |
 | G6 CPU path | `tests/mpk/test_serve_path.py` `2 passed` in 4.91 s | one HTTP request returns prompt-dependent ids | PASS | ab5d2ea | 07:21 |
 | G7 device smoke | plan half `4 passed` in 4.87 s on a fresh `scripts/build-mirage-native.sh` build; device half unchanged: 8 tokens at 4 layers, 427.57 tok/s warm | tokens return and the peak stays inside 0.85 x 141 GB | PLAN PASS at ab5d2ea, DEVICE BLOCKED: needs card | ab5d2ea | 07:20 |
-| G8 measured run | `scripts/bench-eight-w4a8.sh` lands with the bench architecture; the four metrics, the per-kernel table and the 32-token diff still need the eight cards | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs a card | ab5d2ea | 07:22 |
+| G8 measured run | dry-run `BENCH-eight-W4A8: PASS dry-run planning only`, exit `0`: `984` ops on each of 8 ranks, `46408` packed tensors, max rank `36.32 GiB` against budget `0.85 x 111.62 GiB`, `81` collectives per token = `2.809 ms` at alpha `34.68 us`; the four metrics, the per-kernel table and the 32-token diff still need the eight cards | four metrics + per-kernel table + 32-token diff on 8 cards | DRY-RUN PASS at ab5d2ea, DEVICE BLOCKED: needs a card | ab5d2ea | 07:29 |
 
 ## Notes that change a decision
 
@@ -20,6 +20,7 @@ Environment: `PYTHONPATH=. SUPERINFER_RUN_GPU=0 CUDA_VISIBLE_DEVICES=`, `CUDA_HO
 - G7 plan half needs those artefacts; that is why it skipped on `1787dce` and passes on `ab5d2ea`. The skip reason in `tests/mpk/test_tma_native_plan.py` reads `needs a device`, which is wrong for this case: the solver is a build artefact, not a card. Now that the build is green the skip is unreachable, so it stays.
 - G4's raw command `grep -rni fake superinfer/ --include=*.py | wc -l` reads `225` after a build, all of it cutlass's own vendored tests under the gitignored `runtime/deps/cutlass/test/python`. Count tracked files: `git ls-files superinfer | grep '\.py$' | xargs grep -li fake | wc -l` = `0`.
 - Portable went `150 passed, 1 skipped, 431 deselected` → `150 passed, 435 deselected`: the four `test_tma_native_plan.py` tests no longer skip, and no test was weakened.
+- G8's deviceless half is now measured: `scripts/bench-eight-w4a8.sh --dry-run` exits `0` and names every unmeasured item (`HBM`, `fabric`, `mpirun`, device timing, determinism). The plan side is clean: no unmapped op, `984` ops per rank, `36.32 GiB` on the largest rank, `2.809 ms` of collective per token.
 - No branch holds an unreviewed commit: every remote branch is `0` ahead of `lead3-main2`.
 - ckl box (`RTX 4070 Ti SUPER` 16 GB, gcc 16.2.1, CUDA 13.4): unsupported environment, so its result is an environment verdict, not a code verdict. G5's four REFUSED lines are that verdict, measured here.
 - Deviceless gates left: G7 device half and G8 need one SM90 card; nothing else is blocked.
