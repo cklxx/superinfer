@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
-# The single-card W4A8 bench: the smoke's measurement on the same fixture with the protocol overridable, for
-# sweeps once scripts/smoke-w4a8.sh is green. Same output layout (lab/runs/bench-w4a8-*), verdict BENCH-W4A8: ...
+# Both base layouts, using the smoke's REPORT JSON and lab/runs/bench-w4a8-* logs:
+#   one card: the G3 fixture (~63 GB in use), no collectives;
+#   eight cards: the release (8,8,8) shard, 81 collectives/token.
+# Collective ms is an estimate at the measured NCCL alpha, not a Mirage measurement.
 #
-#   scripts/bench-w4a8.sh [--fixture DIR] [--prompt N] [--out N] [--warmup N] [--reps N]
-#   scripts/bench-w4a8.sh --dry-run [--prompt N --out N ...]
-W4A8_KIND=bench exec "$(dirname "$0")/smoke-w4a8.sh" "$@"
+#   scripts/bench-w4a8.sh --dry-run
+#   scripts/bench-w4a8.sh --fixture DIR --model RELEASE_DIR
+#   ... [--layout single|eight|all] [--prompt N --out N --warmup N --reps N]
+# PY, RUNS and W4A8_CAP_MIN are the smoke wrapper's existing controls. The eight-card
+# device run needs mpirun and mpi4py; the CPU dry-run needs neither and uses tiny models.
+export TMPDIR=/data/tmp
+# The single-card run uses device 0; the eight MPI workers need all eight visible.
+export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}
+W4A8_KIND=bench exec "$(dirname "$0")/smoke-w4a8.sh" --layout all "$@"

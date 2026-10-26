@@ -926,14 +926,17 @@ def _meta_tensors(torch: Any, max_seq_length: int, max_num_pages: int, device: s
 
 
 def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
-              max_seq_length: int | None = None) -> WiredKernel:
+              max_seq_length: int | None = None, shard: Any = None) -> WiredKernel:
     """GPU-ONLY. Register every plan op through REGISTRARS on one offline PersistentKernel and compile it.
 
     `weights`: (op index, weight key) -> bf16 device tensor of the plan's shape (`fuse_weights`), plus
     (op index, "cos"/"sin") for a paged attention op. `max_seq_length` defaults to seq_len + max_new.
+    `shard` identifies one tensor-parallel rank in an MPI launch (one NVSHMEM PE per process).
     Refuses, before touching the device, any plan `resolve` refuses.
     """
     require_engram_support(plan)
+    if shard is not None and shard.plan is not plan:
+        raise WiringError("MPK wiring: the tensor-parallel shard does not own this plan")
     steps = resolve(plan)
     if plan.batch != 1:
         raise WiringError(f"MPK wiring: plan batch {plan.batch}; rmsnorm_hopper asserts batch 1 (task_register.cc)")
@@ -947,7 +950,7 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
     torch.cuda.set_device(index)
     length = max_seq_length or plan.seq_len + plan.max_new
     pk, meta = _register(plan, steps, weights, length=length, device="cuda",
-                         configuration=get_configurations_from_gpu(index))
+                         configuration=get_configurations_from_gpu(index), shard=shard)
     output_dir = tempfile.mkdtemp(prefix="mpk-v41-")
     pk.compile(output_dir=output_dir)
     return WiredKernel(pk, torch, meta, output_dir, length)
