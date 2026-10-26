@@ -102,6 +102,10 @@ for the current serving shard.
 
 ## Refusal checks
 
+`tp_shards` also runs `check_tp_shards` before returning the cuts. The integration retains the six post-validation
+regression cases and their harness guards below, and the device model must still have the release config's layer
+count and W4A8 weights.
+
 Added six regression cases in [test_bench_w4a8.py](../../tests/mpk/test_bench_w4a8.py). Each changes the real
 rank-7 shard after builder validation, leaving ranks 0 through 6 at 81. Removing `argmax_allreduce` gives 80;
 appending another gives 82. This exercises the harness's own guards, including its check of every rank.
