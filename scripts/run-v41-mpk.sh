@@ -5,7 +5,7 @@
 #   scripts/run-v41-mpk.sh [<model-dir>] --dry-run         # no GPU
 #   scripts/run-v41-mpk.sh --smoke                         # T6: 1 GPU, superinfer.mpk.adapters.mirage.wire --smoke, 8 tokens
 #   ... --after-fix COMMIT                                  # lifts a stop rule once COMMIT (in HEAD) fixes its cause
-#   ... --drop-engram-layers                                # explicit subset, named in every MPK run record
+#   ... --drop-engram-layers 1,14                           # explicit subset, audited by table and rank before loading
 #
 # Before anything runs, `lab/optimise.py ledger-check` refuses (exit 3, naming the rule) a smoke or full run when
 # (a) the last two smoke rows failed with the same line, (b) the last full run failed before /health, or (c) the
@@ -36,7 +36,7 @@
 
 set -uo pipefail
 
-usage() { echo "usage: scripts/run-v41-mpk.sh <model-dir> [--ref-url URL] [--dry-run | --smoke] [--after-fix COMMIT] [--drop-engram-layers]" >&2; exit 2; }
+usage() { echo "usage: scripts/run-v41-mpk.sh <model-dir> [--ref-url URL] [--dry-run | --smoke] [--after-fix COMMIT] [--drop-engram-layers [LAYERS]]" >&2; exit 2; }
 
 MODEL="" REF_URL="" DRY=0 SMOKE=0 AFTER_FIX="" DROP_ENGRAM=0 DROP_ENGRAM_LAYERS=""
 while [ $# -gt 0 ]; do

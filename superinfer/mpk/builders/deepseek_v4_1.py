@@ -29,7 +29,9 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from superinfer.mpk.builders.engram_subset import parse_layers, require_no_dropped_consumers, select_layers, subset_line
+from superinfer.mpk.builders.engram_subset import (
+    EngramTable, dropped_table_lines, parse_layers, require_drop_records, select_layers, subset_line, tables_from_config,
+)
 
 _PACKAGE = "superinfer.mpk.builders"
 TARGET_CC = 90
@@ -211,6 +213,7 @@ class GraphPlan:
     weights: str = "bf16"  # the weight format (WEIGHT_FORMATS); `dtype` is the activations'
     engram_layer_ids: tuple[int, ...] = ()  # explicitly wired module layers, independent of omission descriptions
     dropped_engram_layers: tuple[int, ...] = ()  # explicit operator choice; also named in unmodeled
+    dropped_engram_tables: tuple[EngramTable, ...] = ()  # BF16 capacity removed, independent of wired-op weights
 
     @property
     def kernels(self) -> list[str]:
@@ -238,7 +241,7 @@ class GraphPlan:
         return max((op.activation_bytes for op in self.ops), default=0)
 
     def as_json(self) -> dict[str, Any]:
-        require_no_dropped_consumers(self)
+        require_drop_records(self)
         out = asdict(self)
         out.update(kernels=self.kernels, missing=[op.name for op in self.missing], param_bytes=self.param_bytes,
                    peak_activation_bytes=self.peak_activation_bytes)
@@ -744,6 +747,7 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
         dtype=dtype, device=device, target_cc=TARGET_CC, attention_impl=_qualname(attn),
         include_mtp=include_mtp, ops=flat, derived=d,
         unmodeled=unmodeled, dropped_engram_layers=dropped,
+        dropped_engram_tables=tuple(table for table in tables_from_config(cfg) if table.layer in dropped) if dropped else (),
         kv_cache_bytes=kv_cache_bytes, weights=weights,
     )
 
@@ -771,8 +775,8 @@ def _gb(n: int) -> str:
     return f"{n / 1e9:.2f} GB"
 
 
-def format_plan(plan: GraphPlan) -> str:
-    require_no_dropped_consumers(plan)
+def format_plan(plan: GraphPlan, *, ranks: int = 8) -> str:
+    require_drop_records(plan)
     lines = [f"model: {plan.model_type}  target_cc={plan.target_cc}  batch={plan.batch}  seq_len={plan.seq_len}  "
              f"max_new={plan.max_new}  dtype={plan.dtype}  weights={plan.weights}  device={plan.device}  "
              f"mtp={plan.include_mtp}",
@@ -798,6 +802,7 @@ def format_plan(plan: GraphPlan) -> str:
     lines += ["", f"resolved but blocked: {len({op.index for op in plan.blocked if op.kernel})} ops"]
     lines += [f"  {name}: {bl}" for name, bl in other]
     lines += ["", "not modelled (config keys present):"] + [f"  {k}: {why}" for k, why in plan.unmodeled.items()]
+    lines += dropped_table_lines(plan, ranks)
     total = plan.param_bytes + plan.kv_cache_bytes + plan.peak_activation_bytes
     lines += ["", f"param bytes: {plan.param_bytes} ({_gb(plan.param_bytes)})",
               f"kv cache bytes: {plan.kv_cache_bytes} ({_gb(plan.kv_cache_bytes)})",
@@ -819,6 +824,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--drop-engram-layers", nargs="?", const=True, default=False, type=parse_layers,
                    metavar="LAYERS", help="omit the named Engram layers (bare flag: all configured layers)")
     p.add_argument("--print-plan", action="store_true", help="human-readable plan")
+    p.add_argument("--ranks", type=int, default=8, help="rank count for dropped Engram table ownership")
     p.add_argument("--json", action="store_true", help="the full plan as JSON")
     a = p.parse_args(argv)
     plan = build_v41_graph(json.loads(a.config.read_text()), batch=a.batch, seq_len=a.seq_len, max_new=a.max_new,
@@ -827,7 +833,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.json:
         print(json.dumps(plan.as_json(), indent=1))
     else:
-        print(format_plan(plan) if a.print_plan else
+        print(format_plan(plan, ranks=a.ranks) if a.print_plan else
               f"{len(plan.ops)} ops, {len(plan.kernels)} kernels, {len(plan.missing)} missing")
     return 0
 

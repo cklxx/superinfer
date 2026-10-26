@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 
 from superinfer.disagg.transfer import KVTransferKind
 from superinfer.engine.types import EngineRole
-from superinfer.observability import LogSettings
 from superinfer.mpk.builders.engram_subset import parse_layers
+from superinfer.observability import LogSettings
 
 
 @dataclass(frozen=True, slots=True)

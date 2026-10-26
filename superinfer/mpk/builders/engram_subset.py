@@ -2,7 +2,57 @@
 
 import argparse
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
+
+
+@dataclass(frozen=True)
+class EngramTable:
+    layer: int
+    rows: int
+    head_dim: int
+    table_bytes: int
+    dtype: str = "bf16"
+
+    def owners(self, world: int) -> tuple[tuple[int, int, int, int], ...]:
+        """Rank, row start, row end, bytes; exactly the TP cut's integer row blocks."""
+        if world < 1:
+            raise ValueError("Engram table ownership needs a positive rank count")
+        return tuple((rank, rank * self.rows // world, (rank + 1) * self.rows // world,
+                      ((rank + 1) * self.rows // world - rank * self.rows // world) * self.head_dim * 2)
+                     for rank in range(world))
+
+
+def tables_from_config(config: Mapping[str, Any]) -> tuple[EngramTable, ...]:
+    cfg = config.get("text_config", config)
+    layers = tuple(int(layer) for layer in cfg.get("engram_layer_ids", ()))
+    rows = tuple(int(n) for n in cfg.get("engram_num_embeddings", ()))
+    dim = int(cfg.get("engram_head_dim", 0))
+    if not layers:
+        return ()
+    if len(layers) != len(rows) or len(set(layers)) != len(layers) or dim < 1 or min(rows, default=0) < 1:
+        raise ValueError("Engram table audit needs distinct layers and one positive row count per layer and head dimension")
+    return tuple(EngramTable(layer, count, dim, count * dim * 2) for layer, count in zip(layers, rows, strict=True))
+
+
+def require_drop_records(plan: Any) -> None:
+    require_no_dropped_consumers(plan)
+    tables = getattr(plan, "dropped_engram_tables", ())
+    if tuple(table.layer for table in tables) != tuple(getattr(plan, "dropped_engram_layers", ())):
+        raise ValueError("dropped Engram layers lack matching table byte records")
+    if any(table.dtype != "bf16" or table.rows < 1 or table.head_dim < 1
+           or table.table_bytes != table.rows * table.head_dim * 2 for table in tables):
+        raise ValueError("dropped Engram table bytes disagree with the BF16 row layout")
+
+
+def dropped_table_lines(plan: Any, world: int = 8) -> list[str]:
+    require_drop_records(plan)
+    lines = []
+    for table in plan.dropped_engram_tables:
+        owners = " ".join(f"rank={rank}:rows=[{lo},{hi}):bytes={size}" for rank, lo, hi, size in table.owners(world))
+        lines.append(f"DROP Engram layer={table.layer} table=layers.{table.layer}.engram.embed.weight "
+                     f"dtype={table.dtype} table_bytes={table.table_bytes} owners: {owners}")
+    return lines
 
 
 def parse_layers(value: str) -> tuple[int, ...]:

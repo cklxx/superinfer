@@ -198,10 +198,10 @@ def require_engram_support(plan: Any, *, adapter: str = "mirage") -> None:
     `adapter='cpu'` also checks the CPU dispatch rather than accepting plan metadata alone.
     """
     from superinfer.mpk.builders.engram import ENGRAM_OPS, engram_plan_gaps, has_engram
-    from superinfer.mpk.builders.engram_subset import require_no_dropped_consumers, subset_line
+    from superinfer.mpk.builders.engram_subset import require_drop_records, subset_line
 
     try:
-        require_no_dropped_consumers(plan)
+        require_drop_records(plan)
     except ValueError as exc:
         raise WiringError(f"MPK wiring: Engram refused: {exc}") from exc
 
@@ -312,7 +312,7 @@ def head_only(plan: Any) -> Any:
     ops = [replace(op, index=i) for i, op in enumerate(op for op in plan.ops if op.stage in ("embed", "head"))]
     # This explicit smoke subplan has no decoder layers and therefore no Engram consumer.
     return replace(plan, ops=ops, unmodeled={k: v for k, v in plan.unmodeled.items() if k != "engram_layer_ids"},
-                   dropped_engram_layers=(), engram_layer_ids=())
+                   dropped_engram_layers=(), dropped_engram_tables=(), engram_layer_ids=())
 
 
 def _linear_tasks(out_dim: int) -> int:

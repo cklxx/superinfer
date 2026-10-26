@@ -12,12 +12,33 @@ and records `REFUSED`, with zero GPU-minutes. The one-line report names layers 1
 capacity facts: tables 366.22 GiB, 45.78 GiB per rank over 8, 82.10 GiB of the 111.62 GiB budget, and 29.52 GiB
 headroom per rank. Totals use the operator sheet's rounded components (36.32 + 45.78 = 82.10 GiB).
 
-`--drop-engram-layers` explicitly selects the incomplete decoder. Its `plan.json` keeps layers 1,14 in `unmodeled`
+`--drop-engram-layers 1,14` explicitly selects the incomplete decoder (the bare flag still selects all configured
+Engram layers). Its `plan.json` keeps layers 1,14 in `unmodeled`
 and `dropped_engram_layers`; the rank plans request no gathers for them. The session log, MPK run record,
 collected `summary.json` and `comparison.txt` each name `ENGRAM-FREE SUBSET: layers 1,14 lookups not run`.
 Other plan gaps and device checks still apply. The CPU `--dry-run` audits and prints the default device refusal,
 then continues its four-layer synthetic rehearsal. The synthetic config retains the release's Engram IDs `[1,14]`;
 with the subset flag, both omissions remain named in the rehearsal's plan and run record.
+
+The subset preflight prints one `DROP Engram` line per layer with its BF16 table bytes and each owning rank's
+row range and bytes, then two exact eight-rank tables, `wired` and `subset`. The wired capacity baseline is the
+header-derived device weights of wired tasks plus the configured BF16 Engram row tables; it does not authorize
+SM90 Engram execution. KV, activations and runtime workspace are excluded from this weight capacity audit.
+The budget is 119,850,000,000 bytes per rank (0.85 × 141,000,000,000). Every row prints component bytes, total
+bytes and remaining budget. `plan.json` saves the same audit under `engram_budget`.
+
+Run the audit alone, without loading weights or checking a device:
+
+```sh
+$PY -m superinfer.mpk.adapters.mirage.run_preflight --drop-engram-layers 1,14 --ranks 8 --record /tmp/mpk-plan.json
+```
+
+For the bundled release, layer 1 removes 196,611,158,016 bytes and layer 14 removes 196,616,541,184 bytes.
+All eight ranks own a row block of each table. Ranks 3 and 7 each own one extra 512-byte row of layer 14.
+The wired capacity sums to 705,183,386,624 bytes, and the subset sums to 311,955,687,424 bytes. These exact
+figures replace rounded-component arithmetic for the subset comparison. Planning fails if a dropped layer
+retains a wired consumer or if `subset_bytes + dropped_bytes != wired_bytes` on any rank; both printed totals
+must also equal the sum of their rows.
 
 ## 1. Before renting (any machine, no GPU, ≈ 1 min)
 
