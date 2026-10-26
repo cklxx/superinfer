@@ -19,6 +19,13 @@
 #include <cutlass/arch/barrier.h>
 
 namespace kernel {
+#ifdef MPK_CAPTURE_LOGITS
+// Diagnostic only: one request row, copied before reduction. No sampling or
+// reduction changes; the host reads this after the complete launch synchronizes.
+__device__ uint16_t *v41_diagnostic_logits;
+__device__ int const *v41_diagnostic_step;
+#endif
+
 template <typename T>
 __device__ __forceinline__ void warp_reduce_max_idx_sm100(T &val,
                                                           long long &idx) {
@@ -95,6 +102,17 @@ __device__ __forceinline__ void
   // Positions at/after VOCAB_SIZE are lm_head padding rows; keep them out of
   // the reduction so a padding logit can never win the argmax.
   int const valid_len = min(CHUNK_SIZE, VOCAB_SIZE - chunk_start);
+
+#ifdef MPK_CAPTURE_LOGITS
+  static_assert(BATCH_SIZE == 1 && VOCAB_SIZE == MPK_CAPTURE_LOGITS_COLS);
+  int const trace_row = *v41_diagnostic_step + 1 - MPK_CAPTURE_LOGITS_START;
+  if (tidx < NUM_THREADS && trace_row >= 0 && trace_row < MPK_CAPTURE_LOGITS_ROWS && num_active_tokens == 1) {
+    for (int i = tidx; i < valid_len; i += NUM_THREADS) {
+      v41_diagnostic_logits[static_cast<size_t>(trace_row) * VOCAB_SIZE + chunk_start + i] =
+          reinterpret_cast<uint16_t const *>(input)[i];
+    }
+  }
+#endif
 
   if (tidx < NUM_THREADS) {
 

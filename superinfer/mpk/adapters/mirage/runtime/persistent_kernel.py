@@ -121,6 +121,13 @@ static PyObject *init_func(PyObject *self, PyObject *args) {
 
   init_persistent_kernel(meta_tensors, profiler_buffer, my_mpi_rank, num_workers, num_local_schedulers, num_remote_schedulers, max_seq_length, total_num_requests, eos_token_id, allocate_nvshmem_teams, model_tensor_names, model_tensor_ptrs, kv_group_block_sizes, kv_group_window_sizes);
 
+#ifdef MPK_CAPTURE_LOGITS
+  auto *trace = static_cast<uint16_t *>(global_model_tensors.at("__v41_diagnostic_logits"));
+  auto *step = static_cast<int const *>(meta_tensors[0]);
+  CUDA_CHECK(cudaMemcpyToSymbol(kernel::v41_diagnostic_logits, &trace, sizeof(trace)));
+  CUDA_CHECK(cudaMemcpyToSymbol(kernel::v41_diagnostic_step, &step, sizeof(step)));
+#endif
+
   Py_RETURN_NONE;
 }
 
@@ -3462,6 +3469,12 @@ class PersistentKernel:
         if self._planning_only:
             raise ValueError("Cannot compile a task graph with meta tensor operands")
         assert not self._is_compiled
+
+        logits_trace = kwargs.get("logits_trace")
+        if logits_trace is not None:
+            if self.world_size != 1 or logits_trace.ndim != 2 or logits_trace.dtype != torch.bfloat16:
+                raise ValueError("logits capture requires a single-rank bf16 [output positions, vocab] tensor")
+            self._model_tensors["__v41_diagnostic_logits"] = logits_trace
         
         output_dir = kwargs.get("output_dir", None)
 
@@ -3549,6 +3562,10 @@ class PersistentKernel:
             test_mode=self.test_mode,
         )
         print("Compiling megakernel using the following command line:")
+        if logits_trace is not None:
+            cc_cmd += ["-DMPK_CAPTURE_LOGITS", f"-DMPK_CAPTURE_LOGITS_START={int(kwargs['logits_trace_start'])}",
+                       f"-DMPK_CAPTURE_LOGITS_ROWS={logits_trace.shape[0]}",
+                       f"-DMPK_CAPTURE_LOGITS_COLS={logits_trace.shape[1]}"]
         print(cc_cmd)
         subprocess.check_call(cc_cmd)
         

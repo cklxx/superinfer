@@ -96,7 +96,7 @@ def test_every_weight_the_wiring_reads_is_fused_at_the_declared_shape(monkeypatc
     pmap, tensors = _synthetic_map(plan, cfg)
     fused = _Reads(weights.fuse_weights(plan, pmap, tensors))
     pkm = type("pkm", (), dict.fromkeys(wire._PK_DTYPES.values()))
-    meta = {"input_tokens": torch.empty(1, 1), "output_tokens": torch.empty(1, 1)}
+    meta = {k: torch.empty(1, 1, device="meta") for k in ("tokens", "input_tokens", "output_tokens")}
     w = wire._Wiring(_Kernel(), pkm, torch, plan, fused, meta)
     for op, _kernel, register in wire.resolve(plan):
         register(w, op)  # raises WiringError naming the first weight that was not loaded

@@ -737,10 +737,24 @@ class _Wiring:
     def output(self, op: Any, key: str, *, integer: bool = False, dtype: str = "bf16",
                dims: tuple[int, ...] | None = None) -> Any:
         dtype = "int64" if integer else dtype
+        shape = dims or tuple(op.outputs[key])
+        name = self._name(op, key)
+        if key in {"swa_cache", "kv_cache_c", "kv_state", "kv_c", "k", "k_scale"}:
+            # init_request_resources resets the page allocator, not these model-owned
+            # buffers. In particular, the indexer scores a fixed context range during
+            # prefill, including cache rows the current request has not written yet.
+            # Keep an owner so every request starts with the same zero state, including
+            # the first (native new_tensor uses uninitialized cudaMalloc storage).
+            tensor = self.torch.zeros(shape, dtype=getattr(self.torch, _PK_DTYPES[dtype]),
+                                      device=self.meta["tokens"].device)
+            self.meta.setdefault("request_buffers", {})[name] = tensor
+            t = self.pk.attach_input(torch_tensor=tensor, name=name)
+            self.env[key] = t
+            return t
         symmetric = self.shard is not None and self.shard.world > 1 and key in _SYMMETRIC and (
             op.name in ("o_proj", "moe_combine", "argmax_pack") or kernel_of(op) == "nvshmem_tile_allreduce")
-        t = self.pk.new_tensor(dims=dims or tuple(op.outputs[key]), dtype=getattr(self.pkm, _PK_DTYPES[dtype]),
-                               name=self._name(op, key), io_category="nvshmem_tensor" if symmetric else "cuda_tensor")
+        t = self.pk.new_tensor(dims=shape, dtype=getattr(self.pkm, _PK_DTYPES[dtype]),
+                               name=name, io_category="nvshmem_tensor" if symmetric else "cuda_tensor")
         self.env[key] = t
         return t
 
@@ -805,6 +819,7 @@ class _Wiring:
         _, kv_heads, head_dim = op.buffers[key]
         cache = self.torch.zeros((self.pk.max_num_pages, PAGE_SIZE, kv_heads, head_dim), dtype=self.torch.bfloat16,
                                  device=self.meta["tokens"].device)
+        self.meta.setdefault("request_buffers", {})[self._name(op, key)] = cache
         return self.pk.attach_input(torch_tensor=cache, name=self._name(op, key))
 
 
@@ -888,6 +903,10 @@ class WiredKernel:
         self.launches = 0
         self._sequence: list[int] = []
 
+    def begin_request(self) -> None:
+        """A new request must launch even when its prompt matches the last continuation."""
+        self._sequence = []
+
     def generate(self, prompt: list[int], timeline: list[tuple[float, int]] | None = None) -> list[int]:
         """Prompt plus its greedy continuation, as the device wrote it into the tokens row.
 
@@ -898,6 +917,11 @@ class WiredKernel:
         if not 0 < len(prompt) < self.max_seq_length:
             raise RuntimeError(f"MPK wiring: prompt of {len(prompt)} tokens outside [1, {self.max_seq_length})")
         m = self.meta
+        self.begin_request()
+        for buffer in m.get("request_buffers", {}).values():
+            buffer.zero_()
+        if "logits_trace" in m:
+            m["logits_trace"].fill_(float("nan"))
         m["tokens"].zero_()
         m["tokens"][0, :len(prompt)] = self.torch.tensor(prompt, dtype=self.torch.int64)
         m["prompt_lengths"].fill_(len(prompt))
@@ -952,7 +976,7 @@ def _meta_tensors(torch: Any, max_seq_length: int, max_num_pages: int, device: s
 
 
 def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
-              max_seq_length: int | None = None, shard: Any = None) -> WiredKernel:
+              max_seq_length: int | None = None, shard: Any = None, capture_logits: bool = False) -> WiredKernel:
     """GPU-ONLY. Register every plan op through REGISTRARS on one offline PersistentKernel and compile it.
 
     `weights`: (op index, weight key) -> bf16 device tensor of the plan's shape (`fuse_weights`), plus
@@ -978,7 +1002,14 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
     pk, meta = _register(plan, steps, weights, length=length, device="cuda",
                          configuration=get_configurations_from_gpu(index), shard=shard)
     output_dir = tempfile.mkdtemp(prefix="mpk-v41-")
-    pk.compile(output_dir=output_dir)
+    capture = {}
+    if capture_logits:
+        if shard is not None:
+            raise WiringError("MPK wiring: diagnostic logits capture supports one rank")
+        trace = torch.empty((plan.max_new, plan.derived["vocab_size"][0]), dtype=torch.bfloat16, device=device)
+        meta["logits_trace"] = trace
+        capture = {"logits_trace": trace, "logits_trace_start": plan.seq_len}
+    pk.compile(output_dir=output_dir, **capture)
     return WiredKernel(pk, torch, meta, output_dir, length)
 
 
