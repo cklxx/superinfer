@@ -66,7 +66,7 @@ def test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha(tmp_
     ],
 )
 def test_bench_shell_breaks_always_print_fail(tmp_path: Path, body: str, reason: str) -> None:
-    py = tmp_path / "fake-python"
+    py = tmp_path / "stand-in-python"
     py.write_text("#!/usr/bin/env bash\nexport TMPDIR=/data/tmp\n" + body + "\n")
     py.chmod(0o755)
     done = _bench(tmp_path, "--dry-run", py=py)
