@@ -1,0 +1,13 @@
+[supervisor 03:25 CST / 19:25 UTC] lead3 = 4c87fb3, pushed to origin and amd. Merge window opens 05:00 CST in 95 min; main is untouched.
+
+Merged into lead3 (review debt cleared, both suites run here):
+- cx2-integrate-main 80960df: T6 smoke rehearsal + run_preflight --smoke-checkpoint/--budget-gb. Two-sided resolve with --ranks. 14 tests green.
+- cx-engram-plan-audit 6681ffc: CPU DSpark executor + bench. dspark_bench.py was added from scratch on both sides, so I took the branch file and fixed one line: lead3's sc.dry_run returns four values. 27 tests green.
+
+Gates at 4c87fb3: G1 901/901 wired, G2 0, G3 0 hits outside adapters/mirage/, G4 portable 150 passed + full 463 passed / 102 skipped / 0 failed, G5 exit 1 with 4 REFUSED, G6 dry run writes run.jsonl (2927 rows) with two prompts giving different 32-id streams, ledger "dry pending device". G7 plan half green (4 passed), G8 blocked: needs card.
+
+Red flag that needs your ruling: G4's literal grep is now 225, not 0. All hits are the untracked vendored CUTLASS tree under adapters/mirage/runtime/deps/cutlass; tracked python is 0. The gate text needs --exclude-dir=deps or a git ls-files read.
+
+Unmerged, waiting on you: cx1-g4-tma-plan-fix 41ff5db merged main into itself, so it drags main into lead3; gate-diagnostic fe9fd88 is based on main. Both are the same open item: lead3 does not contain main.
+
+ckl (RTX 4070 Ti SUPER, CUDA 13.4, gcc 16.2.1): environment verdict only, refuses for the same two reasons as G5. No code signal.
