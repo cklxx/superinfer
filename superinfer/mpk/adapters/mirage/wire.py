@@ -48,6 +48,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from superinfer.mpk import port
+from superinfer.mpk.port import WiringError
+
 PAGE_SIZE = 64
 BLOCK = (128, 1, 1)
 TMA_COLS = 8  # bf16 columns in 16 bytes: a TMA descriptor's base and strides are multiples of 16 bytes
@@ -124,10 +127,6 @@ _GATE_UP = {"mlp.w13", "shared_experts.w13"}
 _PK_DTYPES = {"bf16": "bfloat16", "fp32": "float32", "int32": "int32", "int64": "int64", "uint8": "uint8"}
 
 
-class WiringError(RuntimeError):
-    """One line naming the op and the kernel (or input, or weight) that cannot be wired."""
-
-
 def kernel_of(op: Any) -> str | None:
     return op.kernel or GLUE_KERNELS.get(op.name)
 
@@ -197,36 +196,21 @@ def require_engram_support(plan: Any, *, adapter: str = "mirage") -> None:
     The default device refusal runs before imports, allocation or registration.
     `adapter='cpu'` also checks the CPU dispatch rather than accepting plan metadata alone.
     """
-    from superinfer.mpk.builders.engram import ENGRAM_OPS, engram_plan_gaps, has_engram
-    from superinfer.mpk.builders.engram_subset import require_drop_records, subset_line
+    from superinfer.mpk.builders.engram import has_engram
 
-    try:
-        require_drop_records(plan)
-    except ValueError as exc:
-        raise WiringError(f"MPK wiring: Engram refused: {exc}") from exc
+    gaps = []
+    if has_engram(plan) and not getattr(plan, "dropped_engram_layers", ()):
+        if adapter == "cpu":
+            from superinfer.mpk.adapters.cpu.runtime import unsupported_ops
 
-    dropped = getattr(plan, "dropped_engram_layers", ())
-    if dropped:
-        if getattr(plan, "engram_layer_ids", ()) or any(op.name in ENGRAM_OPS for op in plan.ops):
-            raise WiringError("MPK wiring: Engram refused: subset still contains wired Engram ops")
-        if plan.unmodeled.get("engram_layer_ids") != subset_line(dropped):
-            raise WiringError("MPK wiring: Engram refused: dropped layers lack a matching subset record")
-        return
-    if not has_engram(plan):
-        return
-    gaps = engram_plan_gaps(plan)
-    if adapter == "cpu":
-        from superinfer.mpk.adapters.cpu.runtime import unsupported_ops
-
-        gaps += [f"{_label(op)}: {why}" for op, why in unsupported_ops(plan)]
-    elif adapter == "mirage":
-        gaps.append("no SM90 engram_gather kernel, no SM90 engram_gate task; remote Engram row gathering needs "
-                    "the unimplemented engram_nvshmem_get capability (NVSHMEM across the Engram group with "
-                    "peer-connected GPUs; design target 8xH200)")
-    else:
-        gaps.append(f"unknown Engram adapter {adapter}")
-    if gaps:
-        raise WiringError("MPK wiring: Engram refused: " + "; ".join(gaps))
+            gaps += [f"{_label(op)}: {why}" for op, why in unsupported_ops(plan)]
+        elif adapter == "mirage":
+            gaps.append("no SM90 engram_gather kernel, no SM90 engram_gate task; remote Engram row gathering needs "
+                        "the unimplemented engram_nvshmem_get capability (NVSHMEM across the Engram group with "
+                        "peer-connected GPUs; design target 8xH200)")
+        else:
+            gaps.append(f"unknown Engram adapter {adapter}")
+    port.require_engram_support(plan, capability_gaps=gaps)
 
 
 # -- what a glue task needs that the plan op does not give it -------------------------------------------------------

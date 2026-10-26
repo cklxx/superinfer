@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from superinfer.mpk.adapters.mirage import wire
+from superinfer.mpk import port
 from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph, format_plan
 from superinfer.mpk.builders.engram import build_engram_plan
 from superinfer.mpk.builders.weights import FIXTURE_CONFIG
@@ -23,7 +23,7 @@ def test_explicit_layer_argument_reaches_the_plan():
     assert args.drop_engram_layers == (1, 14)
     plan = build_v41_graph(config(), seq_len=8, max_new=1, drop_engram_layers=args.drop_engram_layers)
     assert plan.dropped_engram_layers == (1, 14)
-    wire.require_engram_support(plan)
+    port.require_engram_support(plan)
 
 
 @pytest.mark.parametrize("layers", ["", "1,,14", "-1,14", "1,1", "one"])
@@ -42,8 +42,8 @@ def test_partial_drop_cannot_authorize_the_remaining_lookup():
     plan = build_v41_graph(config(), seq_len=8, max_new=1, drop_engram_layers=(1,))
     assert plan.dropped_engram_layers == (1,)
     assert "retained Engram layers 14 remain unsupported" in plan.unmodeled["engram_layer_ids"]
-    with pytest.raises(wire.WiringError):
-        wire.require_engram_support(plan)
+    with pytest.raises(port.WiringError):
+        port.require_engram_support(plan)
 
 
 @pytest.mark.parametrize("consumer", ["metadata", "engram_gather", "engram_projection", "engram_gate", "operand"])
@@ -62,5 +62,5 @@ def test_dropped_layer_with_a_wired_consumer_fails_print_serialization_and_wirin
         format_plan(plan)
     with pytest.raises(ValueError, match="wired consumer"):
         plan.as_json()
-    with pytest.raises(wire.WiringError, match="wired consumer"):
-        wire.require_engram_support(plan)
+    with pytest.raises(port.WiringError, match="wired consumer"):
+        port.require_engram_support(plan)

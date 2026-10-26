@@ -4,6 +4,8 @@ DeepSeek-V4.1 stores its matrices narrow (`docs/checkpoint-v41.md`):
 
     fp8_block32   F8_E4M3 codes [N, K] + F8_E8M0 `.scale` [ceil(N/32), ceil(K/32)]: one scale per 32x32 block
                   (attention projections, shared experts, mtp main_proj)
+    fp8_row32    F8_E4M3 codes [N, K] + F8_E8M0 `.scale` [N, K/32]: one scale per row and 32 columns
+                  (Engram embedding table)
     fp4_row32     I8 bytes [N, K/2], two E2M1 codes per byte, low nibble first + F8_E8M0 `.scale` [N, K/32]: one scale
                   per 32 values of a row (routed experts)
 
@@ -18,7 +20,6 @@ This module classifies a checkpoint tensor (`classify`), refuses by name one tha
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
@@ -27,6 +28,7 @@ from superinfer.mpk.builders.v41_attention import _E4M3, fp8_encode
 
 BLOCK = 32
 FP8 = "fp8_block32"
+FP8_ROW = "fp8_row32"
 FP4 = "fp4_row32"
 # safetensors dtype of the codes -> format; the scale sibling is always F8_E8M0
 CODE_DTYPES = {"F8_E4M3": FP8, "I8": FP4, "U8": FP4}
@@ -34,10 +36,15 @@ SCALE_DTYPE = "F8_E8M0"
 E2M1 = np.array([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0], dtype=np.float32)
 _EXPERT = re.compile(r"\.experts\.(\d+)\.")
 
-# Plan ops whose weight is read only as a GEMM operand: the ones whose kernel can dequantise a tile as it loads it.
-# Anything else (a gather, a norm, a bias) must be stored at the plan dtype or wider.
+# Device tasks whose GEMM operands can dequantise a tile as it loads it.
+# Additional CPU module operands are admitted individually below; norms and biases
+# must still be stored at the plan dtype or wider.
 OPERAND_KERNELS = {"linear_swapAB_hopper", "linear_swapAB_with_residual_hopper", "moe_w13_linear_sm90",
                    "moe_w2_linear_sm90"}
+# Explicit module operands implemented by the CPU adapter. Device support is
+# checked separately by its binder; this table does not register a device task.
+GLUE_OPERANDS = {("engram_gather", "engram.embed.weight"): FP8_ROW,
+                 ("engram_projection", "engram.wkv"): FP8}
 
 
 class PackedLayoutError(RuntimeError):
@@ -50,7 +57,7 @@ class PackedTensor:
 
     name: str
     scale: str
-    fmt: str  # FP8 | FP4
+    fmt: str  # FP8 | FP8_ROW | FP4
     shape: tuple[int, ...]  # logical [N, K]: FP4 K is twice the stored byte width
 
 
@@ -66,6 +73,8 @@ def classify(name: str, dtype: str, shape: tuple[int, ...], scale: tuple[str, tu
     if fmt is None:
         raise PackedLayoutError(f"{where}: checkpoint tensor {name} is {dtype}; packed formats are F8_E4M3 "
                                 f"(32x32 blocks) and I8 (E2M1 pairs), so it cannot stay packed")
+    if fmt == FP8 and name.endswith(".engram.embed.weight"):
+        fmt = FP8_ROW
     if scale is None:
         raise PackedLayoutError(f"{where}: checkpoint tensor {name} is {dtype} with no {scale_name(name)} sibling; "
                                 "a packed tensor without its scales cannot be dequantised")
@@ -139,7 +148,7 @@ def check_payload(fmt: str, codes: np.ndarray, scale: np.ndarray, name: str) -> 
     scale = np.asarray(scale).astype(np.uint8, copy=False)
     if (scale == 255).any():
         raise PackedLayoutError(f"checkpoint tensor {name}: scale byte 255 is NaN in F8_E8M0; re-export finite scales")
-    if fmt == FP8 and ((np.asarray(codes).astype(np.uint8, copy=False) & 0x7F) == 0x7F).any():
+    if fmt in (FP8, FP8_ROW) and ((np.asarray(codes).astype(np.uint8, copy=False) & 0x7F) == 0x7F).any():
         raise PackedLayoutError(f"checkpoint tensor {name}: E4M3 code 0x7F/0xFF is NaN; re-export finite weights")
 
 
@@ -148,9 +157,10 @@ def dequantize(fmt: str, codes: np.ndarray, scale: np.ndarray, name: str = "pack
     codes, scale = np.asarray(codes).astype(np.uint8, copy=False), np.asarray(scale).astype(np.uint8, copy=False)
     check_payload(fmt, codes, scale, name)
     s = np.ldexp(1.0, scale.astype(np.int32) - 127).astype(np.float32)
-    if fmt == FP8:
+    if fmt in (FP8, FP8_ROW):
         value = _E4M3[codes]
-        return value * np.repeat(np.repeat(s, BLOCK, 0), BLOCK, 1)[: value.shape[0], : value.shape[1]]
+        row_scales = np.repeat(s, BLOCK, 0) if fmt == FP8 else s
+        return value * np.repeat(row_scales, BLOCK, 1)[: value.shape[0], : value.shape[1]]
     nib = np.stack([codes & 15, codes >> 4], axis=-1).reshape(codes.shape[0], -1)
     value = E2M1[nib & 7] * np.where(nib & 8, -1.0, 1.0).astype(np.float32)
     return value * np.repeat(s, BLOCK, 1)

@@ -28,6 +28,37 @@ ADAPTERS_PACKAGE = "superinfer.mpk.adapters"
 METRIC_KEYS = ("runtime", "device", "plan_ops", "steps", "peak_hbm_bytes", "kernels")
 
 
+class WiringError(RuntimeError):
+    """A plan or its selected runtime lacks a required execution contract."""
+
+
+def require_engram_support(plan: Any, *, capability_gaps: Sequence[str] = ()) -> None:
+    """Validate Engram selection and dataflow, plus the caller's runtime capability gaps.
+
+    Passing this structural check alone does not authorize device execution.
+    Each adapter must also supply the capabilities its implementation lacks.
+    """
+    from superinfer.mpk.builders.engram import ENGRAM_OPS, engram_plan_gaps, has_engram
+    from superinfer.mpk.builders.engram_subset import require_drop_records, subset_line
+
+    try:
+        require_drop_records(plan)
+    except ValueError as exc:
+        raise WiringError(f"MPK wiring: Engram refused: {exc}") from exc
+    dropped = getattr(plan, "dropped_engram_layers", ())
+    if dropped:
+        if getattr(plan, "engram_layer_ids", ()) or any(op.name in ENGRAM_OPS for op in plan.ops):
+            raise WiringError("MPK wiring: Engram refused: subset still contains wired Engram ops")
+        if plan.unmodeled.get("engram_layer_ids") != subset_line(dropped):
+            raise WiringError("MPK wiring: Engram refused: dropped layers lack a matching subset record")
+        return
+    if not has_engram(plan):
+        return
+    gaps = [*engram_plan_gaps(plan), *capability_gaps]
+    if gaps:
+        raise WiringError("MPK wiring: Engram refused: " + "; ".join(gaps))
+
+
 @runtime_checkable
 class Plan(Protocol):
     """A decode-step graph plan (`deepseek_v4_1.GraphPlan` is one)."""
