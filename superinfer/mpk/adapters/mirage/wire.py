@@ -50,6 +50,7 @@ from typing import Any
 
 PAGE_SIZE = 64
 BLOCK = (128, 1, 1)
+TMA_COLS = 8  # bf16 columns in 16 bytes: a TMA descriptor's base and strides are multiples of 16 bytes
 
 # Glue ops the plan emits with kernel=None that a runtime task implements on SM90. Paths are under
 # superinfer/mpk/runtime/tasks/; the v41_* tasks are superinfer's (GLUE6), the others copied.
@@ -253,22 +254,29 @@ def head_only(plan: Any) -> Any:
 
 
 def _linear_tasks(out_dim: int) -> int:
-    """Linear task count over `out_dim` output columns: models/utils.py grid_for_rmsnorm_linear_layer's rule, then
-    two shapes it has no grid for. A width of 256 columns per task (the tile the rule itself uses past 38400 columns)
-    whenever 256 divides the width and 96 or 64 tasks would each exceed 400 columns: q_b_proj's 32768 is 128 tasks.
-    One task under 64 columns: linear_swapAB_hopper pads its 64-row output atom (OUTPUT_ATOM_SIZE) and copies
-    min(OUTPUT_SIZE, 64) columns out, so index_weights_proj's 32 run as one."""
+    """Linear task count over `out_dim` output columns: models/utils.py grid_for_rmsnorm_linear_layer's rule, with
+    each task's column slice a multiple of TMA_COLS.
+
+    Each task's output (and residual) is a column slice of the bf16 row, and the swapAB task builds its TMA descriptor
+    on that slice's base (tma.cuh TASK_LINEAR_SWAPAB_HOPPER, param 2 / 3): the base must be 16-byte aligned. The
+    upstream rule was written for Qwen3 widths; on V4.1's narrow outputs it gave 64 tasks over a 64-wide router
+    (one column, a 2-byte step per task: the H200 fault, docs/reports/h200-run-2026-10-26.md). Below 96 or 64 tasks
+    the count drops until every slice is aligned, down to one task for a width under 64 columns. A width of 256
+    columns per task (the tile the rule itself uses past 38400 columns) whenever 256 divides the width and no count
+    under 64 keeps slices at or under 400 columns: q_b_proj's 32768 is 128 tasks.
+    """
     if out_dim / 96 > 400 and out_dim % 256 == 0:
         return out_dim // 256
     for n in (96, 64):
-        if out_dim % n == 0 and out_dim / n <= 400:
+        if out_dim % n == 0 and out_dim / n <= 400 and out_dim // n % TMA_COLS == 0:
+            return n
+    for n in range(63, 0, -1):
+        if out_dim % n == 0 and out_dim / n <= 400 and out_dim // n % TMA_COLS == 0:
             return n
     if out_dim % 256 == 0:
         return out_dim // 256
-    if 0 < out_dim < 64:
-        return 1
-    raise WiringError(f"MPK wiring: no linear task count fits {out_dim} output columns: neither 96 nor 64 tasks of "
-                      "at most 400, nor tasks of 256, nor one task under 64")
+    raise WiringError(f"MPK wiring: no linear task count divides {out_dim} output columns into 16-byte aligned "
+                      f"slices of at most 400 (96, 64 or fewer tasks, or /256)")
 
 
 # -- the registration functions: one op type each ------------------------------------------------------------------

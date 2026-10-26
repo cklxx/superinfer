@@ -2569,10 +2569,12 @@ class PersistentKernel:
         assert bias is None or self.target_cc == 100, (
             f"linear_layer(bias=...) is only implemented for sm100, "
             f"got target_cc={self.target_cc}")
-        if self.target_cc == 100:
+        if self.target_cc == 100 or 90 <= self.target_cc < 100:
             # The SM100 output TMA needs each task's column slice 16-byte
             # aligned; a misaligned one dies at launch as an illegal
-            # instruction.
+            # instruction. SM90's swapAB task builds its output descriptor on
+            # the slice too (tma.cuh TASK_LINEAR_SWAPAB_HOPPER, param 2) and
+            # dies at descriptor creation.
             cols_per_task = output.dim(1) // grid_dim[0]
             assert output.dim(1) % grid_dim[0] == 0 and cols_per_task % 8 == 0, (
                 f"linear_layer: {output.dim(1)} output columns over "
@@ -2617,6 +2619,16 @@ class PersistentKernel:
         tb_graph.new_input(output, (1, -1, -1), -1, True)
         self.kn_graph.customized([input, weight, residual, output], tb_graph)
         
+        if 90 <= self.target_cc < 100:
+            # The swapAB task builds its residual and output descriptors on
+            # each task's column slice (tma.cuh, params 2 and 3): 16-byte
+            # aligned, or descriptor creation fails at launch.
+            cols_per_task = output.dim(1) // grid_dim[0]
+            assert output.dim(1) % grid_dim[0] == 0 and cols_per_task % 8 == 0, (
+                f"linear_with_residual_layer: {output.dim(1)} output columns "
+                f"over {grid_dim[0]} tasks gives "
+                f"{output.dim(1) / grid_dim[0]} columns each; it must divide "
+                f"evenly into a multiple of 8")
         params = []
         enable_residual = 1
         if self.world_size > 1 and self.mpi_rank != 0:
