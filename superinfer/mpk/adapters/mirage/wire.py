@@ -167,7 +167,10 @@ def _source(key: str, produced: set[str]) -> str:
 
 
 def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
-    """(op, kernel, registrar) for every op in order, or WiringError on the first op that cannot be wired."""
+    """Resolve emitted ops only; this structural audit does not validate omitted model features.
+
+    Execution and registration must also call `require_engram_support` before accessing the runtime.
+    """
     steps, unwired = [], []
     for op in plan.ops:
         kernel = kernel_of(op)
@@ -186,6 +189,15 @@ def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
         op, why = gaps[0]
         raise WiringError(f"MPK wiring: {_label(op)} kernel {kernel_of(op)}: {why} ({len(gaps)} plan ops with a gap)")
     return steps
+
+
+def require_engram_support(plan: Any) -> None:
+    """Refuse a plan that omits Engram, before imports, allocation or registration on any device."""
+    if "engram_layer_ids" in plan.unmodeled:
+        raise WiringError(
+            "MPK wiring: Engram refused: no wired n-gram hash producer or row gather, and no SM90 engram_gate "
+            "task; multi-card Engram additionally needs the unimplemented engram_nvshmem_get capability "
+            "(NVSHMEM with peer-connected GPUs; design target 8xH200)")
 
 
 # -- what a glue task needs that the plan op does not give it -------------------------------------------------------
@@ -269,7 +281,8 @@ def unwired_kinds(plan: Any) -> list[str]:
 def head_only(plan: Any) -> Any:
     """The plan's embedding and head ops, re-indexed: token -> embed -> final norm -> lm_head -> argmax."""
     ops = [replace(op, index=i) for i, op in enumerate(op for op in plan.ops if op.stage in ("embed", "head"))]
-    return replace(plan, ops=ops)
+    # This explicit smoke subplan has no decoder layers and therefore no Engram consumer.
+    return replace(plan, ops=ops, unmodeled={k: v for k, v in plan.unmodeled.items() if k != "engram_layer_ids"})
 
 
 def _linear_tasks(out_dim: int) -> int:
@@ -918,6 +931,7 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
     (op index, "cos"/"sin") for a paged attention op. `max_seq_length` defaults to seq_len + max_new.
     Refuses, before touching the device, any plan `resolve` refuses.
     """
+    require_engram_support(plan)
     steps = resolve(plan)
     if plan.batch != 1:
         raise WiringError(f"MPK wiring: plan batch {plan.batch}; rmsnorm_hopper asserts batch 1 (task_register.cc)")
@@ -943,6 +957,7 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     """One offline PersistentKernel with every step registered; meta tensors on `device`. `shard` (a
     tp_shard.TPShard, whose plan `plan` is) makes it rank shard.rank of shard.world: world_size and mpi_rank come
     from it, and its allreduce ops register as collectives."""
+    require_engram_support(plan)
     import torch
 
     from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
@@ -1326,12 +1341,22 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     allreduces, counted. Stubs torch.cuda.get_device_properties only. `compile_to` then compiles the registered plan
     through nvcc into that directory (`_compile_through_nvcc`): the whole plan's megakernel built for sm_`target_cc`,
     never launched."""
+    from superinfer.mpk.builders import weights as plan_weights
+    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+
+    shape_only = source.is_file()
+    cfg = json.loads(source.read_text()) if shape_only else plan_weights.open_checkpoint(source).config
+    plan = build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1)
+    try:
+        require_engram_support(plan)
+    except WiringError as exc:
+        print(f"REGISTER-ONLY refused: {exc}")
+        return 1
+
     import types
 
     import torch
 
-    from superinfer.mpk.builders import weights as plan_weights
-    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
 
     print("REGISTER-ONLY: offline, no compile, no launch")
@@ -1341,9 +1366,6 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     torch.cuda.get_device_properties = lambda *a, **k: props
     try:
         configuration = get_configurations_from_gpu(0)
-        shape_only = source.is_file()
-        cfg = json.loads(source.read_text()) if shape_only else plan_weights.open_checkpoint(source).config
-        plan = build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1)
         whole, shard = plan, None
         if world > 1:
             from superinfer.mpk.builders.tp_shard import rank_parameters, tp_shard
@@ -1453,6 +1475,7 @@ def main(argv: list[str] | None = None) -> int:
         for op, _why in plan_gaps(plan):
             gaps[op.name] = gaps.get(op.name, 0) + 1
         try:
+            require_engram_support(plan)
             resolve(plan)
             refused = None
         except WiringError as exc:  # the dataflow or a plan gap: the first one, as bind_runtime would raise it
