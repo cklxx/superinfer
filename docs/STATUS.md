@@ -1,38 +1,35 @@
 # STATUS — MPK V4.1 gates
 
-Measured on `lead3` at `6ce49cf` (the `merge-main-into-lead3` fast-forward, 36 commits), 2026-10-26 21:58-22:06 CST.
-Commands ran in `superinfer-wt/LEAD3` with `PY=/home/ckl/projects/superinfer/.venv/bin/python`, `PYTHONPATH=.`,
-`SUPERINFER_RUN_GPU=0`, `CUDA_HOME=~/.cache/superinfer/cuda-12.8` and `$CUDA_HOME/lib64` on `LD_LIBRARY_PATH`.
+Supervisor cycle 2026-10-26 23:29-23:45 CST. Measured revision: **main `7e25ae4`**, the tree the first H200 run used.
+Command prefix for every row: `export TMPDIR=/data/tmp PYTHONPATH=. SUPERINFER_RUN_GPU=0 CUDA_VISIBLE_DEVICES=`
+and `PY=/home/ckl/projects/superinfer/.venv/bin/python`.
 
-| gate | number | threshold | pass | commit | measured (CST) |
+| gate | number | threshold / command | pass | commit | measured |
 |---|---|---|---|---|---|
-| G1 coverage | `901` ops, `901` wired, `unwired={}`, `plan_gaps={}`, `refused` = the Engram refusal | every plan op mapped or named | PASS | 6ce49cf | 21:59 |
-| G2 launch path | `0` | `git grep -c NotImplementedError 6ce49cf -- superinfer/mpk/builders/bind.py` = 0 | PASS | 6ce49cf | 21:57 |
-| G3 wall | `0` files outside `adapters/mirage/` | `git grep -l mirage 6ce49cf -- 'superinfer/**/*.py'` minus the adapter dir is empty | PASS | 6ce49cf | 21:57 |
-| G4 two real adapters | tracked-python `fake` `0`; portable `126 passed, 339 deselected` in 127.21 s; full `308 passed, 77 skipped` in 353.59 s | fake 0 and portable green | PASS | 6ce49cf | 22:00-22:06 |
-| G5 build env | exit `1`, 4 REFUSED (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no python 3.12 at /workspace/v312, no `libz3.so`) | refuses on the measured mismatch | PASS | 6ce49cf | 21:59 |
-| G6 CPU path | two prompts over HTTP on the CPU adapter: 32 ids each, distinct (`[2319, 13571, ...]` vs `[32073, 22920, ...]`), blackbox `14 passed, 0 failed`, `run.jsonl` 2927 records / 488 KB, `run-v41-mpk.sh --dry-run` exit `0` | one HTTP request returns prompt-dependent ids and writes a run log | PASS | 6ce49cf | 21:58-22:00 |
-| G7 device smoke | plan half green (`test_tma_native_plan.py` inside the 308); device half unchanged: 8 tokens at 4 layers, 427.57 tok/s warm, and the 2048 + 256 fixture peaks 133.9 GB against the 119.85 GB budget | tokens return and the peak stays inside 0.85 x 141 GB | PLAN PASS, DEVICE BLOCKED: needs card | 6ce49cf | 22:06 |
-| G8 measured run | four metrics, per-kernel table and 32-token diff still need 8 cards; weights fit 82.10 of 111.62 GiB per rank with Engram resident | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs a card | 6ce49cf | 22:06 |
+| G1 coverage | `901/901` wired, `unwired={}`, `plan_gaps={}`, Engram still refused | `$PY -m superinfer.mpk.adapters.mirage.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json` | PASS | 7e25ae4 | 23:36 |
+| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` | PASS | 7e25ae4 | 23:36 |
+| G3 wall | `0` hits outside the adapter | `git grep -n mirage -- "superinfer/**/*.py" ":!superinfer/mpk/adapters/mirage/**"` | PASS | 7e25ae4 | 23:36 |
+| G4 two real adapters | `280 passed, 77 skipped` in 459.68 s; portable `115 passed, 322 deselected` in 105.48 s; Python `fake` hits `0` | `$PY -m pytest tests/mpk -q` and `$PY -m pytest -q -m portable` and `git grep -ni fake -- "superinfer/**/*.py"` | PASS | 7e25ae4 | 23:41 |
+| G5 build env | exit `1`, four REFUSED: CUDA 13.4, gcc 16, no `python 3.12` at the pinned path, no `libz3.so` | `env -u PY bash scripts/build-mirage-vendor.sh --check-env` | PASS as expected refusal | 7e25ae4 | 23:36 |
+| G6 CPU path | `/health` 200, request returns prompt-dependent ids, `run.jsonl` 2895 records / 490125 B, ledger `0 GPU-min` | `bash scripts/run-v41-mpk.sh --dry-run` | PASS, not re-run this cycle, evidence at fe4580c | fe4580c | 18:26 |
+| G7 device smoke | **FAIL, not admissible.** One H200 ran the W4A8 subset: 113.59 tok/s, ITL p50 8.804 ms, TTFT 17978.3 ms, peak HBM 62823202816 B, drift on warmup 1 to 8, `commit` field null | `W4A8_DROP_ENGRAM=1 bash scripts/smoke-w4a8.sh` on one H200 | FAIL | 38fcc03 | 22:01 |
+| G8 measured run | `0` eight-card runs. Tables fit `82.10 / 111.62 GiB` per rank with `29.52 GiB` headroom | `bash scripts/run-v41-mpk.sh <V4.1>` on eight H200 | BLOCKED, needs eight cards | 7e25ae4 | 23:45 |
 
 ## The single blocker
 
-A card. G7 and G8 are the only red gates, and both are red for the missing H200, not for the code: the plan half of
-G7 is green at `0` unaligned output bases, and the CPU path serves two distinct prompts. The one number that would
-still fail on a rented card is the smoke's own peak: 133.9 GB at 2048 + 256 against a 119.85 GB budget, so the card
-would buy an OOM, not a measurement, until the peak comes down.
+G7 is red and it is red for one reason: two requests in one process return different token ids on the device.
+The CPU path of the same protocol returns identical ids, so the drift is device-only.
+A per-request reset does not exist on the device path: `_generate_device` calls `runtime.kernel().generate` and nothing frees or resets, while `_generate_cpu` calls `runtime.free` after every request.
+An eight-card benchmark taken on this path would produce numbers nobody can reproduce, so G8 cannot start.
 
-Engram stays a code gap, not a card gap: 29.5 GiB of headroom per rank with both tables resident.
+Memory is no longer a question. The device peak is 62.82 GB against a static ledger of 62.19 GB, so the old 133.9 GB figure was per-launch residue, not capacity.
 
-## Notes that change a decision
+## Review debt and workers
 
-- `lead3` fast-forwarded `b85d2f4` to `6ce49cf` this cycle: 36 commits, 0 behind. It carries `3e0279b` (main into lead3
-  with the audited runtime and bench fixes), `7da1c99` (one runtime Python for the node bootstrap) and cx-1's
-  fresh-clone proof. The three conflicting files were resolved on the `bind_runtime` ruling, not by taking one side.
-- `main` moved at 21:19 outside the merge window (`1fdc5a4` and three merge commits beneath it). Recorded as a
-  violation. `refactor-5 5564e5d`, `refactor-6 7db1f56`, `refactor-7 b055683` sit on top and wait for 05:00.
-- G4 needs `LD_LIBRARY_PATH` for `libcudart.so.12`; without it the native emitter test fails on import, which is not a
-  code verdict. The native core was rebuilt this cycle (28 s) before the suite ran.
-- Workers: cx-1, cx-2, cx-3 and the audit worker were all idle for 15 to 140 minutes at 22:00. Four tasks issued:
-  cx-1 the one-card peak account, cx-2 the refactor-5/6/7 stack, cx-3 the Engram pieces the CPU adapter can host, and
-  the audit worker items 5-7 of its review.
+`main` `7e25ae4` and `lead3` `f587ed9` have diverged. `lead3` holds ten commits `main` lacks; `main` holds the device smoke switch and the H200 report.
+Merging `main` into `lead3` conflicts in `adapters/cpu/runtime.py`, `adapters/mirage/single_card.py`, `tests/mpk/test_bench_layouts.py` and `tests/mpk/test_bench_w4a8.py`. cx-2 holds that brief as `q-cx2/13.md`.
+cx-3 holds `q-cx3/04.md`: a report must name its source revision with no `.git` present, and the verdict must refuse a report that cannot.
+cx-1 is active on the device drift: `superinfer/mpk/adapters/mirage/determinism.py` runs A then B in one process, A in two processes, and A after a runtime rebuild, with logits capture.
+Its CPU synthetic run at `60f0806` shows 0 differing ids in all three comparisons, so the harness works and the device half needs the card.
+
+No gate other than G7 is red. Nothing was merged into `main`; the window is closed.
