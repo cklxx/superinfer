@@ -37,7 +37,8 @@ check_env() {
   fi
   [ -f /usr/lib/x86_64-linux-gnu/libz3.so ] || [ -f /usr/lib/libz3.so ] || refuse "no libz3.so (apt-get install libz3-dev; the core links -lz3)"
   command -v cmake >/dev/null || refuse "no cmake"
-  command -v cargo >/dev/null || refuse "no cargo (rustup is installed by setup.py, but a pip build needs it on PATH)"
+  # cargo is installed below when missing: a fresh CUDA image has no Rust, and refusing here would block the
+  # very install that creates it.
   echo "---"
   if [ "$MISSING" -gt 0 ]; then
     echo "ENV REFUSED: $MISSING problem(s); see docs/CR-MPKRT-2.md (verified: python 3.12, CUDA 12.4, gcc 11, libz3-dev)"
@@ -62,6 +63,13 @@ echo "== third-party sources CMake expects"
 [ -f deps/json/CMakeLists.txt ] || { rm -rf deps/json; git clone --depth 1 -b v3.11.3 https://github.com/nlohmann/json.git deps/json >/dev/null 2>&1; }
 [ -d include/cutlass ] || ln -s ../deps/cutlass/include/cutlass include/cutlass
 rm -f include/nlohmann/json.hpp   # the repo now provides it
+
+echo "== rust (the two solver crates build with cargo; a fresh CUDA image has none)"
+if ! command -v cargo >/dev/null; then
+  curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal > "$WORK/rustup.log" 2>&1 || { echo "rustup install failed"; tail -3 "$WORK/rustup.log"; exit 1; }
+  . "$HOME/.cargo/env"
+fi
+cargo --version
 
 echo "== rust crates + C++ runtime + cython core, via the project's own installer"
 export PATH="$(dirname "$PY"):$HOME/.cargo/bin:/usr/local/cuda/bin:$PATH"
