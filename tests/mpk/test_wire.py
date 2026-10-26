@@ -335,7 +335,11 @@ def _register_front_end(plan: GraphPlan, names: set[str]):
     weights |= {(op.index, t): _Shaped(4096, rope // 2, dtype="fp32") for op in plan.ops for t in ("cos", "sin")}
     pk = _Recorder()
     pkm = type("pkm", (), {d: d for d in ("bfloat16", "float32", "int32", "int64", "uint8")})
-    w = wire._Wiring(pk, pkm, None, plan, weights, {})
+    tensors = type("tensors", (), {
+        **{d: d for d in ("bfloat16", "float32", "int32", "int64", "uint8")},
+        "zeros": staticmethod(lambda shape, *, dtype, device: _Shaped(*shape, dtype=dtype)),
+    })
+    w = wire._Wiring(pk, pkm, tensors, plan, weights, {"tokens": type("tokens", (), {"device": "meta"})()})
     seen = []
     for op in plan.ops:
         if op.name not in names:  # the producers the front end reads: every output named as the plan names it

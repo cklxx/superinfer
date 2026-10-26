@@ -107,6 +107,22 @@ def prompt_ids(vocab: int, n: int, seed: int = 0) -> list[int]:
     return [int(t) for t in np.random.default_rng(seed).integers(0, vocab, n)]
 
 
+def token_diff(a: Sequence[int], b: Sequence[int]) -> dict[str, Any]:
+    """Exact output-id comparison; positions are zero-based, excluding the prompt."""
+    different = [i for i in range(max(len(a), len(b))) if i >= min(len(a), len(b)) or a[i] != b[i]]
+    return {"lengths": [len(a), len(b)], "different_ids": len(different),
+            "first_differing_position": different[0] if different else None}
+
+
+def _argmax_tasks(vocab: int, runtime_name: str, world: int = 1) -> int:
+    if runtime_name == "mirage" and world == 1:
+        from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
+
+        workers, _ = get_configurations_from_gpu(0)
+        return workers if vocab % workers == 0 else 1
+    return 1
+
+
 def stats(timeline: Sequence[tuple[float, int]], prompt: int, out: int) -> dict[str, Any]:
     """TTFT, the ITL samples and the decode rate of one request, from (time, step) observations. The first entry is
     the launch (step -1). Step s means positions up to s are written, so new token i is out at step prompt + i."""
@@ -207,12 +223,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     index = open_checkpoint(model)
     cfg = index.config
     text = cfg.get("text_config", cfg)
-    argmax_tasks = 1
-    if runtime_name == "mirage" and world == 1:
-        from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
-
-        workers, _ = get_configurations_from_gpu(0)
-        argmax_tasks = workers if text["vocab_size"] % workers == 0 else 1
+    argmax_tasks = _argmax_tasks(text["vocab_size"], runtime_name, world)
     plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, argmax_tasks=argmax_tasks)
     log(f"plan: {len(plan.ops)} ops, activations {plan.dtype}, weights {plan.weights}, "
         f"{plan.param_bytes / 2**30:.2f} GiB")
@@ -239,6 +250,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     prompt = prompt_ids(text["vocab_size"], protocol.prompt)
     reference: list[int] | None = None
     drift: list[str] = []
+    drift_details: list[dict[str, Any]] = []
     t = time.perf_counter()
     held: list[int] = []  # device bytes in use after each warmup launch: N launches must hold one launch's
     for i in range(protocol.warmup):
@@ -248,6 +260,8 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         reference = reference or ids
         if ids != reference:
             drift.append(f"warmup {i}")
+            if len(drift_details) < 8:
+                drift_details.append({"request": drift[-1], **token_diff(reference, ids)})
         if device:
             held.append(_hbm_used(torch, runtime.device))
     warmup_s = time.perf_counter() - t
@@ -263,6 +277,8 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         reference = reference or ids
         if ids != reference:
             drift.append(f"rep {i}")
+            if len(drift_details) < 8:
+                drift_details.append({"request": drift[-1], **token_diff(reference, ids)})
         outputs.append(ids)
         reps.append(stats(timeline, protocol.prompt, protocol.out))
         if device:
@@ -282,7 +298,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         "torch_peak_bytes": runtime.peak_hbm_bytes() if device else None,
         "first_ids": outputs[0][:protocol.first_ids] if outputs else [],
         "out_lengths": [len(o) for o in outputs],
-        "deterministic": not drift, "drift": drift[:8],
+        "deterministic": not drift, "drift": drift[:8], "drift_details": drift_details,
         "out_of_vocab": sorted({t for o in outputs for t in o if not 0 <= t < vocab})[:8],
         "load_s": round(load_s, 1), "warmup_s": round(warmup_s, 1),
         "world": world, "cut": LAYOUTS[world], "collectives_per_token": collectives, "alpha_us": alpha,

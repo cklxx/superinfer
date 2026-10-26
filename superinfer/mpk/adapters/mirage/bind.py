@@ -83,6 +83,9 @@ class MirageRuntime(BoundRuntime):
             raise KeyError(f"bound runtime: checkpoint tensor {name} is not in the parameter map")
 
     def prefill(self, slot: int, input_ids: Sequence[int]) -> Any:
+        if not 0 <= slot < self.max_batch_size or slot in self._positions or not input_ids:
+            return super().prefill(slot, input_ids)  # refuse without invalidating a live request
+        self.kernel().begin_request()
         self._history[slot] = [int(t) for t in input_ids]
         self._decoding = [slot]
         try:
@@ -103,13 +106,16 @@ class MirageRuntime(BoundRuntime):
         finally:
             self._decoding = None
 
-    def kernel(self) -> Any:
+    def kernel(self, *, capture_logits: bool = False) -> Any:
         """The compiled `wire.WiredKernel`: on the first call the loaded tensors are fused into plan weights and the
         PersistentKernel is compiled (what the first prefill does)."""
         if self._wired is None:
             weights = self._wire.fuse_loaded(self.plan, self.weights, self._loader.buffers, self._loader.written)
             self._wired = self._wire.wire_plan(self.plan, weights, device=self.device,
-                                               max_seq_length=self.max_model_len, shard=self._tp_shard)
+                                               max_seq_length=self.max_model_len, shard=self._tp_shard,
+                                               capture_logits=capture_logits)
+        elif capture_logits and "logits_trace" not in self._wired.meta:
+            raise RuntimeError("Mirage runtime: enable logits capture before the first kernel compilation")
         return self._wired
 
     def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> Any:
@@ -121,7 +127,9 @@ class MirageRuntime(BoundRuntime):
         return rows
 
     def free(self, slot: int) -> None:
-        self._history.pop(slot, None)
+        history = self._history.pop(slot, None)
+        if history is not None and self._wired is not None:
+            self._wired.begin_request()
         super().free(slot)
 
     def peak_hbm_bytes(self) -> int | None:
