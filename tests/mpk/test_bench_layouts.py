@@ -82,7 +82,8 @@ def test_on_main_each_layout_ends_refused_on_engram_after_its_report(tmp_path, c
 
 
 def test_the_verdict_refuses_a_collective_count_that_is_not_the_layouts() -> None:
-    report = {"runtime": "cpu", "collectives_per_token": 7}
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    report = {"commit": commit, "runtime": "cpu", "collectives_per_token": 7}
     assert sc.judge(report, sc.DRY_PROTOCOL, runtime="cpu", collectives=81) == (
         "7 collectives per token, expected 81")
 
