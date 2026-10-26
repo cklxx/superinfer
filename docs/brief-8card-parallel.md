@@ -29,7 +29,7 @@ From the released `config.json` (fetched 2026-10-26):
 
 The checkpoint is **475 GiB** (510.29 GB) across 48 shards (measured from the shard headers, `docs/reports/g0-storage-map.md`).
 That 475 GiB is already fp8/fp4, not bf16, and 188.83 GiB of it is Engram n-gram tables that can live in host memory, which leaves
-285.76 GiB on the GPU. One H200 is 143,771 MiB (140.4 GiB). So the card count is bounded from below by memory: 285.76 / 140.4 ≈ 2.04, and
+285.51 GiB on the GPU. One H200 is 143,771 MiB (140.4 GiB). So the card count is bounded from below by memory: 285.51 / 140.4 ≈ 2.03, and
 with KV, activations and the persistent kernel's own buffers, the real floor is above that. Compute the
 floor; do not assume 8.
 

@@ -35,10 +35,10 @@ total to the byte, so the error is 0%, inside the 1% bound. The checkpoint has 4
 | **Engram n-gram tables**, layers 1 and 14, `[384006168, 256]` and `[384016682, 256]` | `F8_E4M3` | `F8_E8M0` `[rows, 8]`: **1×32** blocks, not 32×32 | 183.11 + 5.72 |
 | MTP routed experts, 3 layers × 128 (`dspark_n_routed_experts`), same shapes | `I8` (MXFP4) | `F8_E8M0` per 32 | 6.33 + 0.40 |
 | attention `wq_a wq_b wkv wo_a wo_b`, indexer `wq_b`, 43 layers | `F8_E4M3` | `F8_E8M0`, 32×32 blocks | 5.11 |
-| attention BF16 parts: compressor, indexer `wk`/`weights_proj`, norms | `BF16` | — | 0.29 |
+| attention BF16 parts: compressor, indexer `wk`/`weights_proj`, norms | `BF16` | — | 0.04 |
 | embed + head, `[129280, 5120]` each | `BF16` | — | 2.47 |
 | shared experts (43 layers) + `mtp.0.main_proj [5120, 15360]` | `F8_E4M3` | `F8_E8M0`, 32×32 | 1.49 |
-| vision tower + aligner | `BF16` | — | 0.65 |
+| vision tower + aligner (256 block tensors, patch embed, norms) | `BF16` | — | 0.90 |
 | Engram `wkv [25600, 6144]`, `q_weight`, `k_weight` | `F8_E4M3` / `BF16` | `F8_E8M0`, 32×32 | 0.29 |
 | norms, `ffn.gate.weight`, rest | `BF16` | — | 0.27 |
 | `hc_*`, `gate.bias`, `gate.bias_vl`, `attn_sink` | `F32` | — | 0.16 |
@@ -54,9 +54,14 @@ total to the byte, so the error is 0%, inside the 1% bound. The checkpoint has 4
    the tables in host storage unless `engram_on_gpu` is set. The tables are gather-only, so their natural home is host memory.
    Their scales are 1×32 per row, a different block shape from the 32×32 dense blocks, and G1's manifest must name that
    rule separately.
-3. **The GPU-resident set is 285.76 GiB**: 475.24 minus the Engram tables (188.83) minus the vision tower (0.65).
+3. **The GPU-resident set is 285.51 GiB**: 475.24 minus the Engram tables (188.83) minus the vision tower (0.90).
    The 40 main layers' routed experts are 268.94 GiB of that, **6.72 GiB per layer**. One H200 (143,771 MiB = 140.4 GiB as nvidia-smi reports it) cannot
    hold the full model in W4A8. The single-card smoke therefore runs a documented layer subset, which is the G3 route the checklist
    already allows, and G3 must pick a layer count that fits 140.4 GiB with KV and the megakernel's buffers.
 4. **`attn.indexer.wq_b` is `F8_E4M3`.** This was already known from `wcheck`'s `tensors.tsv`, and this measurement confirms it.
    The plan's FP8 path (G2/G4) must include it.
+
+Correction (task 1): the first version of the role table above matched `norm` and `attn` before `vision`, which put
+0.25 GiB of vision-tower tensors under attention. With vision matched first, vision is 0.904 GiB, which is exactly the
+bytes of the 266 tensors `tensors.tsv` leaves out. Attention BF16 is 0.04 GiB, and the GPU-resident set is 285.51 GiB, not 285.76.
+The total is unchanged.
