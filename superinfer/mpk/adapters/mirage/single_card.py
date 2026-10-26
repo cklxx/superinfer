@@ -552,20 +552,16 @@ def rank_loader(runtime: Any, plan: Any, rank: int, world: int) -> Any:
     """Stream only a rank's stored slices into its fused buffers, including packed code/scale bytes."""
     import torch
 
-    from superinfer.mpk.builders.tp_shard import rank_slice
+    from superinfer.mpk.builders.tp_shard import rank_tensor
 
-    dtypes = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32,
-              "F8_E4M3": torch.uint8, "F8_E8M0": torch.uint8, "I8": torch.uint8, "U8": torch.uint8}
     experts = plan.derived["n_routed_experts"][0]
 
     def take(name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
         if name not in runtime.weights.entries and name not in runtime.weights.scale_of:
             return
-        cut = rank_slice(name, tuple(shape), rank, world, experts)
-        if cut is None:
+        part = rank_tensor(name, dtype, shape, data, rank, world, experts)
+        if part is None:
             raise Refused(f"rank {rank}: mapped tensor {name} has no slice")
-        whole = torch.frombuffer(bytearray(data), dtype=dtypes[dtype]).reshape(shape)
-        part = whole[cut].contiguous()
         runtime.load_weight(name, dtype, tuple(part.shape), memoryview(part.view(torch.uint8).numpy()))
 
     return take

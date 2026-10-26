@@ -6,6 +6,7 @@
     shards[r].experts, .vocab         # [lo, hi) of the routed experts and the lm_head rows this rank holds
     shards[r].gathers                 # the Engram row gathers the rank needs, by layer (no plan op yet)
     rank_slice(name, shape, r, 8, n)  # the slice of a checkpoint tensor rank r stores, None when it stores none
+    rank_tensor(name, dtype, shape, data, r, 8, n)  # that slice of the tensor's bytes, as a CPU torch tensor
     rank_parameters(pmap, plan, shards[r], shapes)  # the ParameterMap rank r loads and fuses
     rank_bytes(tensors, r, 8, n)      # the bytes rank r keeps of a tensor table (tensors.tsv)
 
@@ -282,6 +283,23 @@ def rank_slice(name: str, shape: Sequence[int], rank: int, world: int, n_experts
         return full if lo <= int(_EXPERT.search(name).group(1)) < hi else None
     a, b = _block(shape[axis], rank, world)
     return tuple(slice(a, b) if i == axis else s for i, s in enumerate(full))
+
+
+def rank_tensor(name: str, dtype: str, shape: Sequence[int], data: memoryview, rank: int, world: int,
+                n_experts: int) -> Any:
+    """Rank `rank`'s part (`rank_slice`) of checkpoint tensor `name`, whose stored bytes are `data`, as a CPU torch
+    tensor at its load dtype (`weights.LOAD_DTYPES`); None when the rank stores none of it. A tensor the rank stores
+    whole comes back uncopied. Imports torch."""
+    import torch
+
+    from superinfer.mpk.builders.weights import LOAD_DTYPES
+
+    shape = tuple(shape)
+    cut = rank_slice(name, shape, rank, world, n_experts)
+    if cut is None:
+        return None
+    whole = torch.frombuffer(bytearray(data), dtype=getattr(torch, LOAD_DTYPES[dtype])).reshape(shape)
+    return whole if all(c.start == 0 and c.stop == d for c, d in zip(cut, shape, strict=True)) else whole[cut].contiguous()
 
 
 def _slice_bytes(dtype: str, cut: tuple[slice, ...]) -> int:
