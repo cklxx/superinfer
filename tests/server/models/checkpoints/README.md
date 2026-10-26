@@ -19,3 +19,9 @@ last column is the expert count. It was read from `model.safetensors.index.json`
 `74b0686a3d2891980d5e303251b075a3bccae2c2ff650747db2620a649b98fa8`) and the JSON headers of all 48 shards at the
 revision above, fetched 2026-10-26 with HTTP range requests (no tensor payload). `tests/mpk/test_wired_weights.py`
 resolves every weight the wired plan reads against it.
+
+`deepseek_v4_1/release-tensors.tsv` includes all 96,085 release tensors in 1,879 folded rows, including the 266
+vision/image tensors (970,536,960 bytes) excluded from `tensors.tsv`. It was independently recounted from that
+same index and the cached shard headers. Use this complete table for checkpoint-wide ownership accounting;
+keep `tensors.tsv` for the text serving plan. The full payload total is 510,286,023,000 bytes. Reproduction and
+the correction to the original ownership map are in `docs/reports/ownership-audit.md`.
