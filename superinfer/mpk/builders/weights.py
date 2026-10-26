@@ -18,6 +18,7 @@ import json
 import math
 import mmap
 import struct
+import warnings
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -437,7 +438,14 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
         dtype = torch.float32 if key in _FP32_WEIGHTS else torch.bfloat16
         out[(index, key)] = fused.to(dtype).reshape(shape).contiguous()
         del parts, fused
-    device = next(iter(out.values())).device if out else "cpu"
+    _computed_weights(plan, pmap, out)
+    return out
+
+
+def _computed_weights(plan: Any, pmap: ParameterMap, out: dict[tuple[int, str], Any]) -> None:
+    """Add every op's COMPUTED_WEIGHTS to `out`, on the device `out`'s weights live on."""
+    first = next(iter(out.values()), None)
+    device = (first.codes if hasattr(first, "codes") else first).device if first is not None else "cpu"
     tables: dict[tuple[Any, ...], tuple[Any, Any]] = {}
     for op in plan.ops:
         for key in op.weights.keys() & COMPUTED_WEIGHTS:
@@ -449,7 +457,122 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
             if rope not in tables:
                 tables[rope] = tuple(t.to(device) for t in rope_tables(pmap.config, shape, op.layer, label=label))
             out[(op.index, key)] = tables[rope][key == "sin"].clone()
-    return out
+
+
+class PlanWeightBuffers:
+    """The plan's weights preallocated once at their fused shape and dtype on `device`, each checkpoint tensor copied
+    from the host straight into its rows (`load`): one device copy of the weights, never the per-tensor uploads plus
+    the fused weights `fuse_weights` would hold at once. `finish()` returns what `fuse_weights` returns for the same
+    tensors, bit for bit: the same (op index, key) -> tensor or `PackedWeight`, sources laid out along dim 0 in
+    `pmap.entries` order, scales likewise, then the COMPUTED_WEIGHTS. A source whose size does not fit its slot is
+    refused (FusionError) when the buffers are laid out, before any byte is copied. Imports torch."""
+
+    def __init__(self, plan: Any, pmap: ParameterMap, device: Any) -> None:
+        import torch
+
+        self.plan, self.pmap, self.device = plan, pmap, device
+        self._slots: dict[str, Any] = {}  # checkpoint tensor (or scale) -> the device rows it is copied into
+        self._loaded: set[str] = set()
+        self._groups: dict[tuple[int, str], tuple[str, Any, list[str]]] = {}  # -> (label, buffer(s), sources)
+        ops = {op.index: op for op in plan.ops}
+        groups: dict[tuple[int, str], list[str]] = {}
+        for name, (index, key) in pmap.entries.items():
+            groups.setdefault((index, key), []).append(name)
+        for (index, key), names in groups.items():
+            op = ops[index]
+            label = f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
+            shape = tuple(op.weights[key])
+            if op.repeat > 1:
+                shape = (op.repeat * shape[0], *shape[1:])
+            if any(n in pmap.packed for n in names):
+                records = [pmap.packed[n] for n in names]
+                fmt, k = records[0].fmt, shape[-1]
+                lead, rows = shape[:-2], shape[-2]
+                experts = int(np.prod(lead)) if lead else 1
+                width = k if fmt == packed.FP8 else k // 2
+                srows = -(-rows // packed.BLOCK) if fmt == packed.FP8 else rows
+                codes = torch.empty((experts * rows, width), dtype=torch.uint8, device=device)
+                grid = torch.empty((experts * srows, k // packed.BLOCK), dtype=torch.uint8, device=device)
+                self._rows(label, key, "codes", codes, names)
+                self._rows(label, key, "scales", grid, [r.scale for r in records])
+                self._groups[(index, key)] = (label, (fmt, codes, grid, shape), names)
+                continue
+            dtype = torch.float32 if key in _FP32_WEIGHTS else torch.bfloat16
+            buffer = torch.empty(shape, dtype=dtype, device=device)
+            flat, offset = buffer.view(-1), 0
+            for name in names:
+                n = int(np.prod(pmap.shapes[name][1]))
+                self._slots[name] = flat[offset:offset + n]
+                offset += n
+            if offset != buffer.numel():
+                raise FusionError(f"MPK wiring: {label} weight {key} has {offset} elements, plan shape {shape}")
+            self._groups[(index, key)] = (label, buffer, names)
+
+    def _rows(self, label: str, key: str, what: str, buffer: Any, names: list[str]) -> None:
+        offset = 0
+        for name in names:
+            stored = self.pmap.shapes[name][1]
+            rows = int(np.prod(stored[:-1]))
+            if stored[-1] != buffer.shape[1]:
+                raise packed.PackedLayoutError(f"{label}: packed {what} of {name} {list(stored)} do not fuse into "
+                                               f"rows of {buffer.shape[1]} bytes")
+            self._slots[name] = buffer[offset:offset + rows]
+            offset += rows
+        if offset != buffer.shape[0]:
+            raise packed.PackedLayoutError(f"{label}: packed {what} {[offset, buffer.shape[1]]} do not fuse into "
+                                           f"{list(buffer.shape)} ({key})")
+
+    def nbytes(self) -> int:
+        """Device bytes the buffers hold."""
+        return sum(s.numel() * s.element_size() for s in self._slots.values())
+
+    def load(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
+        """Copy one checkpoint tensor (or packed scale) from the host into its rows."""
+        import torch
+
+        slot = self._slots.get(name)
+        if slot is None:
+            raise FusionError(f"MPK wiring: checkpoint tensor {name} has no plan weight slot")
+        packed_bytes = slot.dtype == torch.uint8  # packed codes and scales: the stored bytes
+        with warnings.catch_warnings():  # the loader's views are read-only; this only reads them
+            warnings.simplefilter("ignore", UserWarning)
+            source = torch.frombuffer(data, dtype=torch.uint8 if packed_bytes else getattr(torch, _TORCH[dtype]))
+        if source.numel() != slot.numel():
+            raise FusionError(f"MPK wiring: checkpoint tensor {name} {list(shape)} {dtype} does not fill its "
+                              f"{list(slot.shape)} {slot.dtype} slot")
+        slot.copy_(source.view(slot.shape))  # bf16 / fp32 rows: copy_ rounds or widens as fuse_weights' .to(dtype)
+        self._loaded.add(name)
+
+    def view(self, name: str) -> Any:
+        """The device rows of one loaded unpacked checkpoint tensor, at its stored shape (writes reach the weight)."""
+        return self._slots[name].view(self.pmap.shapes[name][1])
+
+    def finish(self) -> dict[tuple[int, str], Any]:
+        """The plan weights, once every source is loaded; the buffers become the weights (no copy)."""
+        from superinfer.mpk.builders.packed_weight import PackedWeight
+
+        out: dict[tuple[int, str], Any] = {}
+        for (index, key), (label, buffer, names) in self._groups.items():
+            sources = list(names)
+            if isinstance(buffer, tuple):
+                sources += [self.pmap.packed[n].scale for n in names]
+            missing = [n for n in sources if n not in self._loaded]
+            if missing:
+                raise FusionError(f"MPK wiring: {label} weight {key} misses checkpoint tensor {missing[0]}")
+            if not isinstance(buffer, tuple):
+                out[(index, key)] = buffer
+                continue
+            fmt, codes, grid, shape = buffer
+            if (grid == 255).any():
+                raise packed.PackedLayoutError(f"{label}: a scale byte 255 is NaN in F8_E8M0 ({names[0]} ...)")
+            if fmt == packed.FP8 and ((codes & 0x7F) == 0x7F).any():
+                raise packed.PackedLayoutError(f"{label}: an E4M3 code 0x7F/0xFF is NaN ({names[0]} ...)")
+            lead, rows = shape[:-2], shape[-2]
+            out[(index, key)] = PackedWeight(fmt, codes.view(*lead, rows, codes.shape[1]),
+                                             grid.view(*lead, -1, grid.shape[1]), tuple(shape))
+        _computed_weights(self.plan, self.pmap, out)
+        self._slots.clear()
+        return out
 
 
 # --- RoPE tables: the derived plan weights (every adapter) --------------------------------------------------------

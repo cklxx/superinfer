@@ -769,6 +769,16 @@ class _Wiring:
         return self.pk.attach_input(torch_tensor=cache, name=self._name(op, key))
 
 
+def finish_weights(buffers: Any) -> dict[tuple[int, str], Any]:
+    """GPU-ONLY here. `weights.PlanWeightBuffers.finish`, refusing as `WiringError`."""
+    from superinfer.mpk.builders import packed, weights
+
+    try:
+        return buffers.finish()
+    except (weights.FusionError, packed.PackedLayoutError) as exc:
+        raise WiringError(str(exc)) from exc
+
+
 def fuse_weights(plan: Any, pmap: Any, tensors: dict[str, Any]) -> dict[tuple[int, str], Any]:
     """GPU-ONLY here. `weights.fuse_weights` (shared with every adapter), refusing as `WiringError`."""
     from superinfer.mpk.builders import weights
@@ -990,10 +1000,10 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
     # The synthetic writer stores zeros for tensors over 1 MB (embed, head): seed them so the argmax means something.
     g = torch.Generator(device=runtime.device).manual_seed(0)
     for name in ("embed.weight", "head.weight", "norm.weight"):
-        t = runtime.tensors[name]
+        t = runtime.checkpoint_tensor(name)
         t.copy_(torch.randn(t.shape, generator=g, device=t.device, dtype=torch.float32).to(t.dtype)
                 * (1.0 if name == "norm.weight" else 0.02))
-    embed, norm, lm = (runtime.tensors[n].float() for n in ("embed.weight", "norm.weight", "head.weight"))
+    embed, norm, lm = (runtime.checkpoint_tensor(n).float() for n in ("embed.weight", "norm.weight", "head.weight"))
 
     def reference(token: int) -> tuple[int, float]:
         x = embed[token]
