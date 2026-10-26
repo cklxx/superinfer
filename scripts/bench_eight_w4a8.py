@@ -54,7 +54,28 @@ def ranges(shape, cut, width):
         yield base + cut[pivot].start * stride, base + cut[pivot].stop * stride
 
 
+LOCAL_DIR = os.environ.get("W4A8_LOCAL_DIR")  # a snapshot already on the node: read bytes, do not re-download
+WHOLE_FILE_CAP = 256 * 1024 * 1024  # indexes and headers only; a weights shard must always come as a range
+
+
 def request(url, lo=None, hi=None):
+    """Bytes for `url`, from the local snapshot when one is configured, else over HTTP ranges."""
+    if LOCAL_DIR:
+        name = url.rsplit("/", 1)[-1]
+        if not name or "/" in name or name in (".", ".."):
+            raise ValueError(f"unsafe checkpoint filename {name!r}")
+        path = os.path.join(LOCAL_DIR, name)
+        with open(path, "rb") as fh:
+            if lo is None:
+                data = fh.read(WHOLE_FILE_CAP + 1)
+                if len(data) > WHOLE_FILE_CAP:
+                    raise ValueError(f"{name} is not an index; refusing a whole-file read of a weights shard")
+                return data
+            fh.seek(lo)
+            data = fh.read(hi - lo)
+        if len(data) != hi - lo:
+            raise ValueError(f"short local read from {name}")
+        return data
     headers = {"User-Agent": "superinfer-eight/1"}
     if os.environ.get("HF_TOKEN"):
         headers["Authorization"] = "Bearer " + os.environ["HF_TOKEN"]
