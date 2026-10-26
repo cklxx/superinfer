@@ -250,9 +250,6 @@ missing_symbols=$(packed_missing_symbols "$EXT")
 if [[ -n "$missing_symbols" ]]; then
   say "note: $CORE_SO has no byte copy of ${missing_symbols//$'\n'/, } (expected: they are emitted CUDA, checked next)"
 fi
-echo "== packed codegen, the honest test"
-PYTHONPATH="$ROOT" LD_LIBRARY_PATH="$Z3LIB" "$VENV/bin/python" "$ROOT/scripts/check-mirage-packed.py" \
-  || { echo "build-mirage-native: FAIL packed codegen did not emit the packed kernels (see the trace above)" >&2; exit 1; }
 echo "$series $(digest "$EXT")" > "$EXT_STAMP"
 report "$CORE_SO" "$before" "$(digest "$EXT")"
 
@@ -268,6 +265,14 @@ install_file "$SRC/build/formal_verifier/release/libformal_verifier.so" "$RUNTIM
 # $ORIGIN/lib runpath must resolve that dependency without the caller sourcing
 # node-env.sh (or a CUDA-enabled torch having loaded it first).
 install_file "$CUDART_SO" "$RUNTIME/_native/lib/libcudart.so.12"
+
+# --- the packed-codegen check: after the install, with the repo interpreter --------------------------------------
+# scripts/check-mirage-packed.py imports torch and superinfer, which the build-only venv does not have by design.
+# The extension's DT_NEEDED resolves through _native/lib, so the check reads the installed artefacts, not the cache.
+echo "== packed codegen, the honest test"
+PYTHONPATH="$REPO" LD_LIBRARY_PATH="$RUNTIME/_native/lib:$Z3_PATH/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  "$PY" "$REPO/scripts/check-mirage-packed.py" \
+  || { echo "build-mirage-native: FAIL packed codegen did not emit the packed kernels (see the trace above)" >&2; exit 1; }
 
 # deps: persistent_kernel.py and kernel.get_key_paths read RUNTIME_ROOT/deps/{cutlass,json}; z3 rides along as in
 # the manual recipe. A stamp of the three submodule commits makes the copy idempotent.
