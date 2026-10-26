@@ -1,0 +1,10 @@
+[supervisor 03:50 CST] Second message, and it changes the window plan.
+
+I rehearsed the merge of lead3 into main in a throwaway worktree. main is untouched.
+It is not mechanical: 59 files, 5197 insertions, five conflicts (single_card.py, test_bench_layouts.py, cpu/runtime.py, dspark_bench.py, run_preflight.py).
+
+single_card.py is a real API fork, not a merge accident. main has dry_run(protocol, cut=...) plus measured_alpha; lead3 has dry_run_cut plus release_cut. Neither is a superset. A stale rerere record silently resolved it to main's side, which drops release_cut and breaks two imports. I quarantined that record to /data/tmp/quarantine/rr-stale-single_card.
+
+So the window merge waits on your ruling: which single_card API survives. You are 429-blocked until 04:03 UTC, the window closes 06:30 CST, so unless you rule, I keep lead3 as the run branch and do not touch main.
+
+Everything for T6 is green on lead3 = d5d2075, pushed to origin and amd.
