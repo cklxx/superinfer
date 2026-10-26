@@ -699,7 +699,15 @@ def bench_eight(model: Path, protocol: Protocol, *, alpha: float = ALPHA_US) -> 
         command = [launcher, "-n", "8", sys.executable, "-m", "superinfer.mpk.adapters.mirage.single_card", "bench-rank", "--model", str(model.resolve()),
                    "--protocol-json", json.dumps(asdict(protocol)), "--alpha-us", str(alpha), "--report", str(report_path),
                    "--collectives", str(len(shards[0].allreduces))]
-        done = subprocess.run(command, check=False)
+        if os.environ.get("W4A8_EIGHT_LOGS"):
+            command[4:7] = ["-m", "scripts.bench_eight_w4a8", "worker"]
+            report_path = Path(os.environ["W4A8_EIGHT_LOGS"]) / "mpi-report.jsonl"
+            command[command.index("--report") + 1] = str(report_path)
+        if os.environ.get("W4A8_EIGHT_LOGS"):
+            with (Path(os.environ["W4A8_EIGHT_LOGS"]) / "mpi-launcher.txt").open("w") as log:
+                done = subprocess.run(command, check=False, stdout=log, stderr=subprocess.STDOUT)
+        else:
+            done = subprocess.run(command, check=False)
         if done.returncode:
             raise Refused(f"eight-rank MPI run exited {done.returncode}")
         return json.loads(report_path.read_text())
@@ -723,6 +731,8 @@ def bench_rank(argv: list[str]) -> int:
         p.add_argument("--report", type=Path, required=True)
         p.add_argument("--collectives", type=int, required=True, help="the shard's allreduces per token")
         a = p.parse_args(argv)
+        if os.environ.get("W4A8_EIGHT_MODEL_ROOT"):
+            a.model = Path(os.environ["W4A8_EIGHT_MODEL_ROOT"]) / f"rank-{rank}"
         protocol = Protocol(**json.loads(a.protocol_json))
         torch.cuda.set_device(rank)
         comm.Barrier()
