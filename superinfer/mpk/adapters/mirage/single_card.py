@@ -388,6 +388,13 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     except Refused as exc:
         print(f"{tag}: FAIL {exc}")
         return 1
+    except Exception as exc:  # noqa: BLE001 - any crash Python sees is a verdict; scripts/smoke-w4a8.sh covers the rest
+        import traceback
+
+        traceback.print_exc()
+        first = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+        print(f"{tag}: FAIL {type(exc).__name__}: {first}", flush=True)
+        return 1
     if report is not None:
         line = json.dumps(report)
         print(f"REPORT {line}")
