@@ -115,7 +115,7 @@ def test_a_reduced_or_values_free_fixture_is_refused_for_the_smoke(tmp_path) -> 
 
 
 def test_without_an_sm90_card_the_smoke_fails_in_one_line_and_writes_nothing(tmp_path, capsys) -> None:
-    problem = sc.device_problem(sc.fixture_device_bytes())
+    problem = sc.device_problem(1, sc.fixture_device_bytes())
     if problem is None:
         pytest.skip("an SM90 card with room for the fixture is visible")
     assert sc.main(["smoke", "--fixture", str(tmp_path / "fx")]) == 1

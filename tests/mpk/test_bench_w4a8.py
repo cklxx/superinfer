@@ -104,7 +104,7 @@ def test_bench_live_layout_failures_both_report_and_end_in_fail(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(sc, "device_problem", lambda _: "test: no H200")
+    monkeypatch.setattr(sc, "device_problem", lambda *_: "test: no H200")
     assert sc.main(["bench", "--fixture", str(tmp_path / "not-written")]) == 1
     lines = capsys.readouterr().out.splitlines()
     reports = [json.loads(line[7:]) for line in lines if line.startswith("REPORT ")]
@@ -147,7 +147,6 @@ def test_bench_engram_refusal_precedes_the_mpi_launch(monkeypatch: pytest.Monkey
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.builders import weights
 
-    monkeypatch.setattr(sc, "eight_card_device_problem", lambda: None)
     monkeypatch.setattr(weights, "open_checkpoint", lambda _: weights.release_index())
     with pytest.raises(wire.WiringError, match="Engram refused"):
         sc.bench_eight(Path("not-loaded"), sc.PROTOCOL)

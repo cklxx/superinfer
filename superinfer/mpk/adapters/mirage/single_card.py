@@ -329,22 +329,25 @@ def summary(report: dict[str, Any]) -> str:
 
 # -- the device and the fixture ------------------------------------------------------------------------------------
 
-def device_problem(need_bytes: int) -> str | None:
-    """Why this process cannot run the single-card smoke on CUDA device 0, or None."""
+def device_problem(cards: int, need_bytes: int) -> str | None:
+    """Why this process cannot run on CUDA devices 0 .. cards - 1, each holding `need_bytes` of weights, or None."""
     try:
         import torch
     except ImportError as exc:
         return f"torch does not import ({exc})"
     if not torch.cuda.is_available():
         return f"no CUDA device visible (torch {torch.__version__}, cuda {torch.version.cuda})"
-    name = torch.cuda.get_device_name(0)
-    major, minor = torch.cuda.get_device_capability(0)
-    if (major, minor) != (9, 0):
-        return f"device 0 is {name}, sm_{major}{minor}; the packed SM90 tasks need an SM90 card (H200)"
-    total = torch.cuda.get_device_properties(0).total_memory
-    if need_bytes > HBM_FRACTION * total:
-        return (f"device 0 is {name} with {total / 1e9:.1f} GB; the fixture's {need_bytes / 1e9:.1f} GB of weights "
-                f"exceed {HBM_FRACTION} of it")
+    if torch.cuda.device_count() < cards:
+        return f"{cards} cards needed, {torch.cuda.device_count()} CUDA devices visible"
+    for i in range(cards):
+        name = torch.cuda.get_device_name(i)
+        major, minor = torch.cuda.get_device_capability(i)
+        if (major, minor) != (9, 0):
+            return f"device {i} is {name}, sm_{major}{minor}; the packed SM90 tasks need an SM90 card (H200)"
+        total = torch.cuda.get_device_properties(i).total_memory
+        if need_bytes > HBM_FRACTION * total:
+            return (f"device {i} is {name} with {total / 1e9:.1f} GB; {need_bytes / 1e9:.1f} GB of weights per card "
+                    f"exceed {HBM_FRACTION} of it")
     return None
 
 
@@ -454,7 +457,7 @@ def run(kind: str, argv: list[str] | None = None) -> int:
         if a.dry_run:
             report, reason = dry_run(base)
         else:
-            problem = device_problem(fixture_device_bytes())
+            problem = device_problem(1, fixture_device_bytes())
             if problem:
                 raise Refused(f"{problem}; nothing written or launched (--dry-run runs the CPU path)")
             model = ensure_fixture(a.fixture)
@@ -583,18 +586,6 @@ def bench_cpu(world: int, protocol: Protocol, *, log: Any = print) -> dict[str, 
                 os.environ["SUPERINFER_MPK_RUNTIME"] = forced
 
 
-def eight_card_device_problem() -> str | None:
-    import torch
-
-    if not torch.cuda.is_available() or torch.cuda.device_count() != 8:
-        return f"eight-card layout needs 8 visible H200 cards; found {torch.cuda.device_count()} CUDA devices"
-    for rank in range(8):
-        props = torch.cuda.get_device_properties(rank)
-        if (props.major, props.minor) != (9, 0) or "H200" not in props.name:
-            return f"device {rank} is {props.name}, sm_{props.major}{props.minor}; eight-card layout needs H200"
-    return None
-
-
 def bench_eight(model: Path, protocol: Protocol) -> dict[str, Any]:
     """One host, eight MPI processes, one NVSHMEM PE and one sliced checkpoint per process."""
     from superinfer.mpk.adapters.mirage import wire
@@ -602,9 +593,6 @@ def bench_eight(model: Path, protocol: Protocol) -> dict[str, Any]:
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.tp_shard import tp_shards
 
-    problem = eight_card_device_problem()
-    if problem:
-        raise Refused(problem)
     index = weights.open_checkpoint(model)
     plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out)
     shards = tp_shards(plan, 8, config=index.config)  # check_tp_shards fixes every rank's allreduce count
@@ -709,17 +697,18 @@ def bench(argv: list[str]) -> int:
                 report.update(bench_plan(world, alpha))
                 if a.dry_run:
                     measured = bench_cpu(world, protocol, log=lambda message: print(f"DRY {world} card(s): {message}"))
-                elif world == 1:
-                    problem = device_problem(fixture_device_bytes())
+                else:
+                    if world == 8 and a.model is None:
+                        raise Refused("eight-card device run needs --model RELEASE_DIR")
+                    problem = device_problem(world, report["target_mapped_weight_bytes_per_card"])
                     if problem:
                         raise Refused(f"{problem}; nothing written or launched")
-                    if report["target_device_refusal"]:
-                        raise Refused(report["target_device_refusal"])
-                    measured = measure(ensure_fixture(a.fixture), protocol, runtime_name="mirage")
-                else:
-                    if a.model is None:
-                        raise Refused("eight-card device run needs --model RELEASE_DIR")
-                    measured = bench_eight(a.model, protocol)
+                    if world == 1:
+                        if report["target_device_refusal"]:
+                            raise Refused(report["target_device_refusal"])
+                        measured = measure(ensure_fixture(a.fixture), protocol, runtime_name="mirage")
+                    else:
+                        measured = bench_eight(a.model, protocol)
                 report.update(measured)
                 reason = judge(report, protocol, runtime="cpu" if a.dry_run else "mirage")
                 if reason:
