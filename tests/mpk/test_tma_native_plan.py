@@ -11,6 +11,12 @@ import re
 from collections import Counter
 
 import pytest
+
+try:  # the native solver is a build artefact of the GPU image, not of a checkout
+    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as _pk  # noqa: F401
+except ImportError as _exc:  # pragma: no cover - exercised on every machine without the build
+    pytest.skip(f"needs a device: the native solver is not built here: {_exc}", allow_module_level=True)
+
 import torch
 
 from superinfer.mpk.adapters.mirage import wire
