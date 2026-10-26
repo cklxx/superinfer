@@ -918,8 +918,7 @@ class WiredKernel:
             raise RuntimeError(f"MPK wiring: prompt of {len(prompt)} tokens outside [1, {self.max_seq_length})")
         m = self.meta
         self.begin_request()
-        for buffer in m.get("request_buffers", {}).values():
-            buffer.zero_()
+        # Deliberate negative control: retain model state between requests.
         if "logits_trace" in m:
             m["logits_trace"].fill_(float("nan"))
         m["tokens"].zero_()
