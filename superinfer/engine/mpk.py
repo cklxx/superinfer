@@ -38,7 +38,8 @@ class MPKEngineConfig:
     device: int = 0
     kernel_cache_dir: str = "/tmp/superinfer/mpk"
     eos_token_ids: tuple[int, ...] = ()  # applied to logits rows; a _Step row carries its own eos flag
-    ranks: int = 1  # V4.1: processes, one plan shard each, on devices device .. device + ranks - 1
+    ranks: int = 1  # V4.1: the (ranks, ranks, ranks) tensor- and expert-parallel cut (builders.tp_shard)
+    pipeline_ranks: int = 1  # V4.1 on CPU only: processes, one pipeline shard of the plan each (_mpk_ranks)
     rank_start_timeout_s: float = 600.0  # every rank loaded and at the rendezvous within this
 
 
@@ -143,15 +144,16 @@ def _greedy(row: _Step | Any, top_logprobs: int) -> _Step:
 
 def _create_backend(config: MPKEngineConfig) -> _DeviceBackend | _PerRequestBackend:
     """The device runtime for `config.model_family`; never a silent substitute."""
-    if config.ranks > 1 and config.model_family != "deepseek_v4_1":
-        raise _MPKUnavailable(f"MPK device backend is not configured: {config.ranks} ranks are a DeepSeek-V4.1 "
+    if max(config.ranks, config.pipeline_ranks) > 1 and config.model_family != "deepseek_v4_1":
+        ranks = max(config.ranks, config.pipeline_ranks)
+        raise _MPKUnavailable(f"MPK device backend is not configured: {ranks} ranks are a DeepSeek-V4.1 "
                               f"plan cut into shards; model family {config.model_family!r} runs on one device")
     if config.model_family == "deepseek_v4_1":
         from superinfer.engine._mpk_v41 import V41Backend, require_builder
 
         try:
             require_builder()
-            if config.ranks > 1:
+            if config.pipeline_ranks > 1:
                 from superinfer.engine._mpk_ranks import RankedV41Backend
 
                 return RankedV41Backend(config)
@@ -214,8 +216,14 @@ class MPKEngine:
             or isinstance(config.ranks, bool)
             or not isinstance(config.ranks, int)
             or config.ranks < 1
+            or isinstance(config.pipeline_ranks, bool)
+            or not isinstance(config.pipeline_ranks, int)
+            or config.pipeline_ranks < 1
         ):
             raise ValueError("MPK requires positive context/batch/rank limits and a nonnegative device")
+        if config.ranks > 1 and config.pipeline_ranks > 1:
+            raise ValueError("MPK runs either the tensor-parallel cut (ranks) or CPU pipeline shards "
+                             "(pipeline_ranks), not both")
         self._config = config
         self._info = EngineInfo(
             engine="mpk", role=EngineRole.UNIFIED,

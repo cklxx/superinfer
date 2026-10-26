@@ -1,4 +1,4 @@
-"""--mpk-ranks N on CPU: the V4.1 plan cut into N pipeline shards, one spawned process per rank.
+"""--mpk-pipeline-ranks N (CPU only): the V4.1 plan cut into N pipeline shards, one spawned process per rank.
 
 Against the tiny 4-layer synthetic checkpoint, with 2 and 8 ranks:
 - the shards, concatenated, are the single-rank plan op for op (equal PlanOps, indices unchanged);
@@ -191,8 +191,8 @@ def test_rank_kill_before_rendezvous_raises(tiny):
 @pytest.mark.portable
 @pytest.mark.parametrize("ranks", [2, 8])
 def test_http_path_returns_rank_zero_tokens(tmp_path, monkeypatch, ranks):
-    built, config, greedy = runtime(tmp_path, monkeypatch, "--mpk-ranks", str(ranks))
-    assert built.engine._config.ranks == ranks
+    built, config, greedy = runtime(tmp_path, monkeypatch, "--mpk-pipeline-ranks", str(ranks))
+    assert built.engine._config.pipeline_ranks == ranks and built.engine._config.ranks == 1
     app = create_app(built.engine, built.tokenizer, built.spec)
     with TestClient(app) as client:
         group = built.engine._backend._runner
@@ -216,7 +216,7 @@ def test_http_path_returns_rank_zero_tokens(tmp_path, monkeypatch, ranks):
 
 @pytest.mark.portable
 def test_engine_batch_of_two_on_two_ranks(tmp_path, monkeypatch):
-    built, _, greedy = runtime(tmp_path, monkeypatch, "--mpk-ranks", "2", "--mpk-max-batch-size", "2")
+    built, _, greedy = runtime(tmp_path, monkeypatch, "--mpk-pipeline-ranks", "2", "--mpk-max-batch-size", "2")
 
     async def scenario():
         engine = built.engine

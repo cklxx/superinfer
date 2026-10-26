@@ -112,7 +112,7 @@ scale grid of the wrong shape or dtype, columns not a multiple of 32, mixed form
 would straddle two fused tensors, a NaN scale byte (255) or E4M3 code (0x7F/0xFF), or an op that does not read the
 weight as a GEMM operand. The Mirage adapter refuses packed weights by name: its SM90 tasks read BF16 operands.
 
-Per rank, each pipeline shard (`builders/shard.py`, `--mpk-ranks`) maps only its own ops, so other shards' tensors
+Per rank, each pipeline shard (`builders/shard.py`, `--mpk-pipeline-ranks`, CPU only) maps only its own ops, so other shards' tensors
 are streamed past. For the default plan at release width (header-only synthetic, 40 layers, 384 experts; compressor
 and indexer weights counted at BF16), `python -m superinfer.mpk.builders.packed_measure --release-bytes --ranks 8`:
 

@@ -830,7 +830,7 @@ class WiredKernel:
 
     One launch prefills the prompt and decodes greedily to `max_seq_length`. `next_token(history)` serves a greedy
     continuation from the last launch when `history` is a prefix of it, so a request costs one launch; any other
-    history re-initialises the request and launches again.
+    history resets the request state and launches again, on the same device allocations as the first launch.
     """
 
     def __init__(self, pk: Any, torch: Any, meta: dict[str, Any], output_dir: str, max_seq_length: int) -> None:
@@ -838,21 +838,6 @@ class WiredKernel:
         self.max_seq_length = max_seq_length
         self.launches = 0
         self._sequence: list[int] = []
-
-    def _reinit(self) -> None:
-        """The compile() init_func call again (persistent_kernel.py compile), with the task graph it saved."""
-        pk = self.pk
-        order = ["step", "tokens", "input_tokens", "output_tokens", "num_new_tokens", "prompt_lengths",
-                 "qo_indptr_buffer"]
-        for g in range(len(pk.kv_groups)):
-            order += [f"paged_kv_indptr_buffer_{g}", f"paged_kv_indices_buffer_{g}",
-                      f"paged_kv_last_page_len_buffer_{g}", f"paged_kv_indices_snapshot_{g}"]
-        pk.init_func([pk.meta_tensors[k].data_ptr() for k in order], 0, pk.mpi_rank, pk.num_workers,
-                     pk.num_local_schedulers, pk.num_remote_schedulers, pk.max_seq_length, pk.total_num_requests,
-                     pk.eos_token_id, pk.allocate_nvshmem_teams, list(pk._model_tensors),
-                     [t.data_ptr() for t in pk._model_tensors.values()],
-                     str(Path(self.output_dir) / f"task_graph_rank{pk.mpi_rank}.json"),
-                     [g.block_size for g in pk.kv_groups], [g.window_size for g in pk.kv_groups])
 
     def generate(self, prompt: list[int], timeline: list[tuple[float, int]] | None = None) -> list[int]:
         """Prompt plus its greedy continuation, as the device wrote it into the tokens row.
@@ -870,7 +855,14 @@ class WiredKernel:
         m["step"].zero_()
         m["num_new_tokens"].fill_(1)
         if self.launches:
-            self._reinit()
+            # Request state only: init_kernel (persistent_kernel.cuh init_request_resources) resets step, request ids,
+            # qo/kv indptr and the page queue; the launch's prepare_kernel resets the queues and event counters.
+            # Calling init_func again here leaked a launch's workspace each time: the generated
+            # _init_persistent_kernel cudaMallocs every activation and concatenated weight again (213,870,122 B on
+            # the G3 fixture at prompt 2048 + 256) and nothing frees them, plus the task, event, queue and TMA tables
+            # finalize would free; the 6th launch's re-init hit OOM at its first large cudaMalloc (test.cu:223).
+            # The buffers keep the last launch's contents, as they keep the last step's within one launch.
+            self.pk.init_request_func()
         poller = None if timeline is None else _StepPoller(self.torch, m["step"], timeline)
         if poller is not None:
             self.torch.cuda.synchronize()

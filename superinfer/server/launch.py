@@ -144,8 +144,10 @@ def _build_mpk(args: ServerArgs) -> Runtime:
     A local checkpoint path that is absent, a missing shard, or an absent V4.1 builder
     raises _MPKUnavailable (one line) before the tokenizer loads. The batch size is
     explicitly supplied through ServerArgs.mpk_max_batch_size, default 1. --mpk-ranks N
-    runs the plan as N pipeline ranks, one process and one device each, on this node;
-    rank 0's token is the one the HTTP path returns.
+    runs the (N, N, N) tensor- and expert-parallel cut of the V4.1 plan (on CPU, N in-process
+    ranks; a device adapter refuses it by name until the multi-process launch exists).
+    --mpk-pipeline-ranks N runs the plan as N CPU pipeline ranks, one process each; rank 0's
+    token is the one the HTTP path returns.
     """
     import json
     from pathlib import Path
@@ -184,6 +186,7 @@ def _build_mpk(args: ServerArgs) -> Runtime:
         max_model_len=max_model_len,
         max_batch_size=args.mpk_max_batch_size,
         ranks=args.mpk_ranks,
+        pipeline_ranks=args.mpk_pipeline_ranks,
         rank_start_timeout_s=args.worker_start_timeout_s,
     )
     MPKEngine(config)  # validates the limits before any checkpoint or tokenizer work

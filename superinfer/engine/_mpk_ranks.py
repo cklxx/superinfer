@@ -1,15 +1,19 @@
-"""DeepSeek-V4.1 on N ranks: one process per rank, each binding its own shard of the plan (pipeline stages).
+"""DeepSeek-V4.1 on N CPU pipeline ranks: one process per rank, each binding its own shard of the plan.
 
-    group = RankGroup(config, plan, shard_plan(plan, config.ranks))  # spawns, loads, meets at the rendezvous
+    group = RankGroup(config, plan, shard_plan(plan, config.pipeline_ranks))  # spawns, loads, meets at the rendezvous
     group.prefill(slot, ids) -> rank 0's logits row
     group.decode(slots, tokens, positions) -> rank 0's logits rows
     group.free(slot); group.close()
 
 The coordinator (the engine process) cuts the plan (`superinfer.mpk.builders.shard`), checks that the shards are the
 plan op for op, and starts rank r in its own spawned process with shard r. Each rank maps the checkpoint onto its
-shard alone, binds a runtime for it through the port on device `config.device + r`, loads only its own tensors, and
+shard alone, binds the CPU adapter for it through the port, loads only its own tensors, and
 passes a handshake around the ring (r -> r + 1, the last -> 0) before it reports ready. That is the rendezvous: the
 coordinator waits for every rank, within `config.rank_start_timeout_s`.
+
+This is a CPU tool (`--mpk-pipeline-ranks`): the device path does not cut the plan into pipeline stages. On cards the
+plan is the (N, N, N) tensor- and expert-parallel cut (`--mpk-ranks`, docs/reports/8card-design.md task 10), so a
+pipeline rank never binds a device adapter.
 
 Every call goes to every rank over its control pipe. In a step the tensors flow down the ring: rank 0 embeds the
 token, each rank runs its ops and sends the stream on, the last rank sends the logits back to rank 0, and rank 0's
@@ -77,10 +81,6 @@ def reset_peak() -> int | None:
     return host_bytes("VmRSS")
 
 
-def _device(config: MPKEngineConfig, rank: int) -> int:
-    return config.device + rank
-
-
 def _rank_main(config: MPKEngineConfig, shard: Any, control: Connection, before: Connection,
                after: Connection) -> None:
     """One rank: bind the shard, load its tensors, the ring handshake, then serve control calls until close."""
@@ -99,7 +99,7 @@ def _rank_main(config: MPKEngineConfig, shard: Any, control: Connection, before:
                                f"(first: {pmap.unmapped_ops[0]})")
         link = _Link(before, after)
         runner = require_bind()(
-            shard.plan, device=_device(config, shard.rank), max_batch_size=config.max_batch_size,
+            shard.plan, device="cpu", max_batch_size=config.max_batch_size,
             max_model_len=config.max_model_len, weights=pmap,
             config=json.loads((root / "config.json").read_text()), shard=shard, link=link)
         report = load_checkpoint(root, runner.load_weight)
@@ -342,7 +342,7 @@ class RankGroup:
 
 
 class RankedV41Backend(V41Backend):
-    """`V41Backend` over a `RankGroup`: the plan cut into `config.ranks` shards, one process each."""
+    """`V41Backend` over a `RankGroup`: the plan cut into `config.pipeline_ranks` shards, one CPU process each."""
 
     async def start(self) -> None:
         root = Path(self._config.model_path)
@@ -353,7 +353,7 @@ class RankedV41Backend(V41Backend):
         def build() -> LoadReport:
             plan, _ = map_checkpoint(self._config, builder)
             try:
-                shards = shard_plan(plan, self._config.ranks)
+                shards = shard_plan(plan, self._config.pipeline_ranks)
             except ShardError as exc:
                 raise _MPKUnavailable(f"MPK V4.1: {exc}") from exc
             self._runner = RankGroup(self._config, plan, shards)

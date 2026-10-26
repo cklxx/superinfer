@@ -152,13 +152,19 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     reference: list[int] | None = None
     drift: list[str] = []
     t = time.perf_counter()
+    held: list[int] = []  # device bytes in use after each warmup launch: N launches must hold one launch's
     for i in range(protocol.warmup):
         ids, _ = generate(runtime, prompt, protocol.out)
         reference = reference or ids
         if ids != reference:
             drift.append(f"warmup {i}")
+        if device:
+            held.append(_hbm_used(torch, runtime.device))
     warmup_s = time.perf_counter() - t
     log(f"warmup: {protocol.warmup} requests in {warmup_s:.1f}s")
+    if held:
+        log(f"warmup device bytes in use: after launch 1 {held[0]}, after launch {len(held)} {held[-1]}, "
+            f"max {max(held)} (+{max(held) - held[0]} over launch 1)")
     reps, outputs, peaks = [], [], []
     for i in range(protocol.reps):
         ids, timeline = generate(runtime, prompt, protocol.out)
@@ -381,6 +387,13 @@ def run(kind: str, argv: list[str] | None = None) -> int:
             reason = judge(report, base, runtime="mirage")
     except Refused as exc:
         print(f"{tag}: FAIL {exc}")
+        return 1
+    except Exception as exc:  # noqa: BLE001 - any crash Python sees is a verdict; scripts/smoke-w4a8.sh covers the rest
+        import traceback
+
+        traceback.print_exc()
+        first = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
+        print(f"{tag}: FAIL {type(exc).__name__}: {first}", flush=True)
         return 1
     if report is not None:
         line = json.dumps(report)

@@ -88,7 +88,7 @@ def measure(model: Path, *, tokens: int = 8) -> dict[str, Any]:
 
 
 def measure_ranks(model: Path, ranks: int, *, tokens: int = 8) -> dict[str, Any]:
-    """The plan cut into `ranks` pipeline shards, one spawned CPU process per rank, as `--mpk-ranks` serves it."""
+    """The plan cut into `ranks` pipeline shards, one spawned CPU process per rank, as `--mpk-pipeline-ranks` serves it."""
     from superinfer.engine._mpk_ranks import RankGroup
     from superinfer.engine._mpk_v41 import map_checkpoint, require_builder
     from superinfer.engine.mpk import MPKEngineConfig

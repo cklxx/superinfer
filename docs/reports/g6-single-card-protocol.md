@@ -43,6 +43,12 @@ change (`wire.WiredKernel.generate(timeline=...)`). The copy uses a copy engine,
 poller is tested on the SM89 laptop card against a stream that advances the step (`test_the_step_poller_...`). It
 has not run against the persistent kernel itself.
 
+The memory budget, and why the first H200 run ran out (weights held twice after loading, plus about 1 GB leaked per
+relaunch), are in `docs/reports/g6-single-card-memory.md`.
+
+Whatever ends the run, the script's last line is a verdict: a crash, an out-of-memory line in the console, a signal,
+a nonzero exit or a missing verdict each print `SMOKE-W4A8: FAIL <reason>` (`tests/mpk/test_smoke_script.py`).
+
 Verdict, `SMOKE-W4A8: PASS ...` only when all of these hold:
 - the runtime is mirage;
 - all 3 outputs are 256 ids, every id is in the vocabulary, and all 103 outputs are identical;

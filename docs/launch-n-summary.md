@@ -6,6 +6,8 @@ Branch `launch-n`, from main `776daba`. Pushed, not merged.
 
 The old refusal at `superinfer/server/launch.py:161` was "MPK supports one device on one node". It is replaced by `--mpk-ranks N`.
 
+Update (8card-design task 10): the pipeline cut below is now `--mpk-pipeline-ranks N`, a CPU tool whose ranks bind the CPU adapter only. `--mpk-ranks N` is the (N,N,N) TP/EP cut of `builders/tp_shard.py`.
+
 **The cut.** `superinfer/mpk/builders/shard.py`, commit `32232ae`.
 - `shard_plan(plan, N)` cuts the V4.1 plan into N contiguous pipeline shards.
 - Cuts fall only where a sublayer starts: `attn_norm`, `ffn_norm` or `final_norm`. So one rank owns a layer's whole attention sublayer, and that layer's KV cache with it.

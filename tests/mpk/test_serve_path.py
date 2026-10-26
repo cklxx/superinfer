@@ -31,9 +31,9 @@ MAX_LEN = 512
 EOS_PROMPT = (5,)  # the checkpoint is edited so this prompt's first greedy id is eos
 
 
-def runtime(tmp_path, monkeypatch, *extra):
+def runtime(tmp_path, monkeypatch, *extra, widths=None):
     monkeypatch.setenv(RUNTIME_ENV, "cpu")
-    model = weights.write_synthetic(tmp_path / "DeepSeek-V4.1-Flash", layers=4, tiny=True)
+    model = weights.write_synthetic(tmp_path / "DeepSeek-V4.1-Flash", layers=4, tiny=True, widths=widths)
     config = json.loads((model / "config.json").read_text())
     # Keep only tensors the plan reads: loading a tensor the parameter map leaves unused is refused
     # (docs/CHANGE-REQUESTS.md, "MPK load refuses unused checkpoint tensors").

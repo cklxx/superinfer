@@ -61,7 +61,7 @@ for q in packed widened; do .venv/bin/python -m superinfer.mpk.builders.weights 
   - `--synthetic --quant packed|widened` writes the release layout, or its exact BF16 widening, from the same draws.
 - **CPU adapter**: each GEMM dequantises 256-row tiles, and only the selected routed experts are dequantised. Packed
   bytes are uploaded as `uint8`.
-- **Per rank**: a pipeline rank (`lead3`'s `shard_plan` and `--mpk-ranks`) maps only `shard.plan`, so other ranks' tensors
+- **Per rank**: a pipeline rank (`lead3`'s `shard_plan` and `--mpk-pipeline-ranks`) maps only `shard.plan`, so other ranks' tensors
   are streamed past and never copied. Each rank reports `resident_param_bytes`, `resident_weight_bytes` and its own
   `peak_host_bytes`.
 - **Mirage adapter**: refuses packed weights by name, naming the op, the tensor and the SM90 task. Its tasks read BF16
