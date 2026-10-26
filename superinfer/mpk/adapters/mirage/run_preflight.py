@@ -4,14 +4,52 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 
 from superinfer.mpk.adapters.mirage import wire
-from superinfer.mpk.adapters.mirage.bind import HBM_FRACTION
+from superinfer.mpk.adapters.mirage.bind import HBM_FRACTION, device_weight_bytes
 from superinfer.mpk.adapters.mirage.single_card import release_cut
 from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES, build_v41_graph
 from superinfer.mpk.builders.engram_subset import subset_line
-from superinfer.mpk.builders.weights import FIXTURE_CONFIG
+from superinfer.mpk.builders.weights import FIXTURE_CONFIG, map_parameters, open_checkpoint
+
+
+def smoke_plan(checkpoint: Path, budget_gb: float, record: Path | None = None) -> int:
+    """Audit the exact T6 checkpoint and head subplan using headers only, before any device discovery."""
+    if not math.isfinite(budget_gb) or budget_gb <= 0:
+        print("REFUSED: smoke weight budget must be finite and positive")
+        return 1
+    index = open_checkpoint(checkpoint)
+    # wire --smoke defaults to prompt [0], tokens 8. H200 uses 128 argmax workers at this vocab size.
+    cfg = index.config.get("text_config", index.config)
+    tasks = 128 if cfg["vocab_size"] % 128 == 0 else 1
+    plan = build_v41_graph(index.config, seq_len=1, max_new=8, argmax_tasks=tasks)
+    refusal = None
+    try:
+        wire.require_engram_support(plan)
+    except wire.WiringError as exc:
+        refusal = str(exc)
+    print(f"smoke checkpoint PASS ({len(index.shards)} shards, {len(index.tensors)} tensors; headers only)")
+    print(f"smoke full-plan Engram audit: {refusal or 'no Engram refusal'}")
+    head = wire.head_only(plan)
+    wire.require_engram_support(head)
+    wire.resolve(head)
+    pmap = map_parameters(index, head)
+    if pmap.unmapped_ops:
+        raise ValueError(f"smoke head has unmapped ops: {pmap.unmapped_ops}")
+    held = device_weight_bytes(head, pmap)
+    print(f"smoke head plan PASS ({len(head.ops)} ops; no Engram lookups; all weights mapped)")
+    print(f"PLANNED SMOKE WEIGHTS: {held} B = {held / 1e9:.3f} GB, budget {budget_gb:g} GB")
+    if record:
+        record.write_text(json.dumps({"checkpoint": str(checkpoint), "full_plan_engram_refusal": refusal,
+                                      "head_plan": head.as_json(), "device_weight_bytes": held,
+                                      "budget_gb": budget_gb}, indent=2) + "\n")
+    if held > budget_gb * 1e9:
+        print(f"REFUSED: planned smoke weights {held / 1e9:.3f} GB exceed the {budget_gb:g} GB budget; nothing was loaded")
+        return 1
+    print("smoke weight budget PASS (nothing loaded)")
+    return 0
 
 
 def release_memory() -> str:
@@ -33,7 +71,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="report the device refusal, continue the CPU rehearsal")
     parser.add_argument("--drop-engram-layers", action="store_true")
     parser.add_argument("--record", type=Path, help="write the audited plan, including all omissions")
+    parser.add_argument("--smoke-checkpoint", type=Path, help="CPU: audit the generated T6 checkpoint and head-only plan")
+    parser.add_argument("--budget-gb", type=float, default=66, help="T6 head-only weight budget, GB")
     args = parser.parse_args(argv)
+    if args.smoke_checkpoint:
+        if args.dry_run or args.drop_engram_layers or args.config != FIXTURE_CONFIG:
+            parser.error("--smoke-checkpoint cannot be combined with --config, --dry-run or --drop-engram-layers")
+        return smoke_plan(args.smoke_checkpoint, args.budget_gb, args.record)
     cfg = json.loads(args.config.read_text())
     plan = build_v41_graph(cfg, seq_len=4095, max_new=1, drop_engram_layers=args.drop_engram_layers)
     if args.record:

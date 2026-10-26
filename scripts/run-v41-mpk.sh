@@ -13,7 +13,9 @@
 # lab/runs/ledger.jsonl: stamp, kind, commit, step reached, failed step and line, GPU-min charged at the caps, verdict.
 #
 # Steps, in order, stopping at the first that fails:
-#   preflight   Engram plan refusal (before loading), clean tree, venv, checkpoint, 8x H200, ports free
+#   preflight   venv, Engram plan refusal, clean tree, checkpoint, ports free, then H200 inventory
+#               smoke: generate the synthetic checkpoint, audit Engram/head plan and weight budget, import native
+#               Mirage and check tools before the first device query (1 H200 for smoke, 8 for full)
 #   deepinfer   DeepInfer server --ep 8 (8 GPUs), lab/run.py lab/configs/s3_serve.yaml, stop, collect
 #   mpk         the planned device weight bytes against MPK_WEIGHT_BUDGET_GB (refused above it, before anything loads),
 #               MPK server on GPU 0, wait /health, scripts/blackbox.py, lab/run.py lab/configs/s3_mpk.yaml, stop, collect
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
 done
 [ $((DRY + SMOKE)) -le 1 ] || usage
 [ $((DROP_ENGRAM + SMOKE)) -le 1 ] || usage  # the head-only smoke contains no decoder lookups to drop
+[ $SMOKE = 0 ] || [ -z "$MODEL$REF_URL" ] || usage  # smoke always generates its own checkpoint; no server/reference
 [ $DRY = 1 ] || [ $SMOKE = 1 ] || [ -n "$MODEL" ] || usage
 KIND=full; [ $DRY = 1 ] && KIND=dry; [ $SMOKE = 1 ] && KIND=smoke
 
@@ -72,8 +75,12 @@ DI_DIR=$RUNS/deepinfer-$TAG
 MPK_DIR=$RUNS/mpk-$TAG
 REF_DIR=$RUNS/ref-$TAG
 LEDGER=$RUNS/ledger.jsonl
+# The ledger itself needs this interpreter. Do not misreport a missing venv as a stop-rule refusal (exit 3).
+[ -x "$PY" ] || { echo "no python at $PY (link or create .venv)" >&2; exit 1; }
 # T12 stop rules, before anything is spent: lab/optimise.py ledger-check names the rule it enforces.
-"$PY" lab/optimise.py ledger-check --kind "$KIND" --ledger "$LEDGER" ${AFTER_FIX:+--after-fix "$AFTER_FIX"} || exit 3
+"$PY" lab/optimise.py ledger-check --kind "$KIND" --ledger "$LEDGER" ${AFTER_FIX:+--after-fix "$AFTER_FIX"}
+ledger_rc=$?
+[ "$ledger_rc" = 0 ] || exit "$ledger_rc"
 mkdir -p "$SESSION" || exit 2
 exec > >(tee -a "$SESSION/session.log") 2>&1
 
@@ -81,6 +88,7 @@ SERVER_PID=""
 DROPPED_ENGRAM_LAYERS=()
 DI_ROW=pending MPK_ROW=pending REF_ROW=pending
 STEP_REACHED="" FAILED_STEP="" FAILURE="" VERDICT="" BEFORE_HEALTH=0 GPU_MIN=0
+DEVICE_REFUSAL=""
 
 charge() {  # charge <gpus> <minutes>: GPU-minutes by the caps, booked when a step starts
   GPU_MIN=$("$PY" -c "import sys; print(round(float(sys.argv[1]) + int(sys.argv[2]) * float(sys.argv[3]), 2))" "$GPU_MIN" "$1" "$2")
@@ -103,7 +111,14 @@ stop_server() {
   wait "$SERVER_PID" 2>/dev/null
   SERVER_PID=""
 }
-on_exit() { local rc=$?; stop_server; ledger_row "$rc"; }
+on_exit() {
+  local rc=$?
+  stop_server
+  ledger_row "$rc"
+  # Keep the hardware boundary as the final console/log line, after housekeeping.
+  [ -z "$DEVICE_REFUSAL" ] || echo "$DEVICE_REFUSAL"
+  return "$rc"
+}
 trap on_exit EXIT
 
 # start_server <log> <env assignments...> -- <server args...>
@@ -191,9 +206,79 @@ step() {  # step <name> <function>: run it, print the STEP line; stop the sessio
 
 # ------------------------------------------------------------------------------------------------------------------
 
+ports_free() {
+  "$PY" - "$DEEPINFER_PORT" "$MPK_PORT" <<'PY'
+import socket
+import sys
+
+try:
+    ports = [int(value) for value in sys.argv[1:]]
+    if len(set(ports)) != len(ports) or any(not 1 <= port <= 65535 for port in ports):
+        raise ValueError("DEEPINFER_PORT and MPK_PORT must be distinct ports in 1..65535")
+except ValueError as exc:
+    print(f"ports refused: {exc}")
+    sys.exit(1)
+for port in ports:
+    # Probe the bind the servers need; HTTP reachability misses non-HTTP listeners and can hang.
+    with socket.socket() as sock:
+        try:
+            sock.bind(("0.0.0.0", port))
+        except OSError as exc:
+            print(f"port {port} is in use or unavailable: {exc}")
+            sys.exit(1)
+    print(f"port {port} free (TCP bind)")
+PY
+}
+
+smoke_preflight() {
+  local model=$MPK_DIR/checkpoint gxx tool
+  for tool in timeout nvcc g++; do
+    command -v "$tool" >/dev/null || { echo "smoke prerequisite missing: $tool"; return 1; }
+  done
+  gxx=$(g++ -dumpversion | cut -d. -f1)
+  if [ "$gxx" -gt 14 ] && command -v g++-14 > /dev/null; then
+    export NVCC_CCBIN=g++-14
+    echo "NVCC_CCBIN=g++-14 (g++ is $gxx)"
+  fi
+  command -v "${NVCC_CCBIN:-g++}" >/dev/null || { echo "no host compiler: ${NVCC_CCBIN:-g++}"; return 1; }
+  echo "smoke tools: timeout, nvcc, host compiler ${NVCC_CCBIN:-g++} available"
+  "$PY" - <<'PY' || return 1
+import torch
+from superinfer.mpk.adapters.mirage.runtime import persistent_kernel
+from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
+
+assert not torch.cuda.is_initialized(), "native import initialized CUDA before the device guard"
+print("smoke native Mirage import PASS (CUDA not initialized)")
+PY
+  mkdir -p "$MPK_DIR" || return 1
+  "$PY" -m superinfer.mpk.builders.weights --synthetic "$model" --layers 4 --experts 8 --seed 0 \
+    || { echo "synthetic checkpoint failed"; return 1; }
+  "$PY" -m superinfer.mpk.adapters.mirage.run_preflight --smoke-checkpoint "$model" \
+    --budget-gb "${MPK_WEIGHT_BUDGET_GB:-66}" --record "$SESSION/plan.json"
+}
+
+require_h200() {
+  local need=$(( SMOKE ? 1 : 8 )) h200 rc
+  nvidia-smi --query-gpu=index,name,compute_cap,driver_version,memory.total --format=csv | tee "$SESSION/gpus.csv"
+  rc=${PIPESTATUS[0]}
+  if [ "$rc" != 0 ]; then
+    DEVICE_REFUSAL="REFUSED device: nvidia-smi exit $rc; need $need H200"
+  else
+    h200=$(grep -c 'H200' "$SESSION/gpus.csv")
+    if [ "$h200" -lt "$need" ]; then
+      DEVICE_REFUSAL="REFUSED device: need $need H200, found $h200"
+    elif [ "$SMOKE" = 1 ] && ! sed -n '2p' "$SESSION/gpus.csv" | grep -q 'H200'; then
+      DEVICE_REFUSAL="REFUSED device: smoke uses CUDA_VISIBLE_DEVICES=0; GPU 0 must be H200"
+    fi
+  fi
+  if [ -n "$DEVICE_REFUSAL" ]; then echo "$DEVICE_REFUSAL"; return 3; fi
+  echo "device inventory PASS ($need H200 required)"
+}
+
 preflight() {
   [ -x "$PY" ] || { echo "no python at $PY (link or create .venv)"; return 1; }
   "$PY" -c "import httpx, yaml, jsonschema" || { echo "venv lacks httpx/yaml/jsonschema"; return 1; }
+  echo "venv PASS ($PY; httpx/yaml/jsonschema)"
   if [ $SMOKE = 0 ]; then
     local engram_args=(--record "$SESSION/plan.json") rc
     if [ $DRY = 1 ]; then engram_args+=(--dry-run); fi
@@ -214,13 +299,9 @@ preflight() {
     [ -f "$MODEL/config.json" ] || { echo "no $MODEL/config.json"; return 1; }
     sha256sum "$MODEL/config.json" | tee "$SESSION/model-config.sha256"
   fi
-  nvidia-smi --query-gpu=index,name,compute_cap,driver_version,memory.total --format=csv | tee "$SESSION/gpus.csv" \
-    || { echo "nvidia-smi failed"; return 1; }
-  local h200 need=$(( SMOKE ? 1 : 8 )); h200=$(grep -c 'H200' "$SESSION/gpus.csv")
-  [ "$h200" -ge $need ] || { echo "need $need H200, found $h200"; return 1; }
-  for port in "$DEEPINFER_PORT" "$MPK_PORT"; do
-    if curl -s --noproxy '*' -o /dev/null "http://127.0.0.1:$port/health"; then echo "port $port is in use"; return 1; fi
-  done
+  ports_free || return 1
+  if [ $SMOKE = 1 ]; then smoke_preflight || return $?; fi
+  require_h200
 }
 
 deepinfer_row() {
@@ -356,15 +437,8 @@ smoke() {  # T6 on lead3: MPKWIRE's head-only smoke, 1 GPU, a 4-layer synthetic 
   # that refusal, then launches the head-only subplan through bind_runtime(device="mirage") and checks the ids
   # against an fp32 reference (docs/boot-execution.md §B).
   local model=$MPK_DIR/checkpoint rc
-  mkdir -p "$MPK_DIR"
+  # All device-free preparation ran in preflight; charge only when the device step is about to begin.
   charge 1 5
-  "$PY" -m superinfer.mpk.builders.weights --synthetic "$model" --layers 4 --experts 8 --seed 0 \
-    || { echo "synthetic checkpoint failed"; return 1; }
-  local gxx; gxx=$(g++ -dumpversion 2>/dev/null | cut -d. -f1)
-  if [ -n "$gxx" ] && [ "$gxx" -gt 14 ] && command -v g++-14 > /dev/null; then
-    export NVCC_CCBIN=g++-14  # nvcc 12.8 rejects gcc 15
-    echo "NVCC_CCBIN=g++-14 (g++ is $gxx)"
-  fi
   CUDA_VISIBLE_DEVICES=0 timeout 5m "$PY" -m superinfer.mpk.adapters.mirage.wire --smoke "$model" --tokens 8 2>&1 \
     | tee "$MPK_DIR/smoke.txt"
   rc=${PIPESTATUS[0]}
