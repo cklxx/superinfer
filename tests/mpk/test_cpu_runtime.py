@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -73,8 +74,14 @@ def test_engine_refuses_in_one_line_when_no_runtime_can_run(model, monkeypatch):
 
 
 def test_no_python_file_mentions_the_deleted_runtime():
+    """Every tracked or untracked .py under superinfer/ and tests/; gitignored build artefacts (the Mirage runtime's
+    deps/, whose cutlass tests are not ours) are not the repo's code."""
     needle = "".join(map(chr, (102, 97, 107, 101)))  # spelled by code point so this file passes its own check
-    hits = [f"{path.relative_to(REPO)}:{n}" for root in ("superinfer", "tests") for path in (REPO / root).rglob("*.py")
+    listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "superinfer",
+                             "tests"], cwd=REPO, capture_output=True, check=True).stdout.decode().split("\0")
+    paths = [REPO / name for name in listed if name.endswith(".py") and (REPO / name).is_file()]
+    assert len(paths) > 100, len(paths)
+    hits = [f"{path.relative_to(REPO)}:{n}" for path in paths
             for n, line in enumerate(path.read_text(errors="replace").splitlines(), 1) if needle in line.lower()]
     assert hits == [], hits
 
