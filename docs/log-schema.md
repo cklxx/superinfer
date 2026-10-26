@@ -31,6 +31,11 @@ or a missing one, is refused.
 
 ## Missing measurements: `pending device`
 
+An explicit `--drop-engram-layers` MPK run adds `excluded_engram_layers` (the layer IDs) and `subset` to its run
+record and collected `summary.json`. For the release, `subset` is exactly
+`ENGRAM-FREE SUBSET: layers 1,14 lookups not run`. `lab/compare.py` also prints this line from the run record.
+The original checkpoint config and its hash are retained; the numbers describe an incomplete decoder.
+
 A value that was not measured is `null`, never zero and never an estimate. `compare.py` prints `pending device`
 for a `null`. It also prints it for every number of a run with `device: "cpu"` (the CPU adapter): those are wall
 times of CPU arithmetic, recorded but not device measurements. A row with no run directory (`pending` on the

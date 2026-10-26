@@ -193,7 +193,7 @@ def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
 
 def require_engram_support(plan: Any) -> None:
     """Refuse a plan that omits Engram, before imports, allocation or registration on any device."""
-    if "engram_layer_ids" in plan.unmodeled:
+    if "engram_layer_ids" in plan.unmodeled and not plan.dropped_engram_layers:
         raise WiringError(
             "MPK wiring: Engram refused: no wired n-gram hash producer or row gather, and no SM90 engram_gate "
             "task; multi-card Engram additionally needs the unimplemented engram_nvshmem_get capability "
@@ -282,7 +282,8 @@ def head_only(plan: Any) -> Any:
     """The plan's embedding and head ops, re-indexed: token -> embed -> final norm -> lm_head -> argmax."""
     ops = [replace(op, index=i) for i, op in enumerate(op for op in plan.ops if op.stage in ("embed", "head"))]
     # This explicit smoke subplan has no decoder layers and therefore no Engram consumer.
-    return replace(plan, ops=ops, unmodeled={k: v for k, v in plan.unmodeled.items() if k != "engram_layer_ids"})
+    return replace(plan, ops=ops, unmodeled={k: v for k, v in plan.unmodeled.items() if k != "engram_layer_ids"},
+                   dropped_engram_layers=())
 
 
 def _linear_tasks(out_dim: int) -> int:

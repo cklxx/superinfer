@@ -248,6 +248,7 @@ def _compare_logs(names: Sequence[str], paths: Sequence[Path]) -> dict[str, Any]
         verdict = R._mpk_verdict(p95["deepinfer"], p95["mpk"], records("deepinfer"), records("mpk"))
     facts = dict(_facts(present[0][1])) if present else {}
     return {"rows": rows, "diffs": diffs, "verdict": verdict, "facts": facts,
+            "subsets": list(dict.fromkeys(run["run"]["subset"] for _, run in present if run["run"].get("subset"))),
             "commit": present[0][1]["run"]["commit"]["sha"] if present else None}
 
 
@@ -271,6 +272,7 @@ def _render_logs(result: dict[str, Any]) -> str:
            f"commit {str(result['commit'])[:12]}",
            "load " + " ".join(f"{k[5:]}={v if not isinstance(v, str) else v[:12]}" for k, v in facts.items() if k.startswith("load.")),
            "", "| row | runtime | device | " + " | ".join(fields) + " | run |", "|---|---|---|" + "---:|" * len(fields) + "---|"]
+    out[0:0] = result["subsets"]
     for r in result["rows"]:
         device = r["device"] if not isinstance(r["device"], dict) else f"{r['device']['count']}x {r['device']['name']}"
         out.append(f"| {r['row']} | {r['runtime'] or '-'} | {device or '-'} | " + " | ".join(_log_num(r["values"][f]) for f in fields)

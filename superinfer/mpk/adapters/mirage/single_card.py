@@ -58,6 +58,12 @@ import numpy as np
 from superinfer.mpk.adapters.mirage.bind import HBM_FRACTION
 
 ENGINE = "mpk"
+ALPHA_US = 34.68  # one 10,240 B allreduce over 8 H200s, NCCL p50 (docs/reports/alpha-measured-8xh200.md)
+LAYOUTS = {1: None, 8: "(8, 8, 8)"}  # world -> the tensor- and expert-parallel cut, none on one card
+# REPORT fields that only a real card fills; on the CPU (the dry run) they are null, or host timings of the CPU
+# runtime (`measured_on` says which)
+DEVICE_FIELDS = ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "decode_tok_s", "e2e_tok_s", "peak_hbm_bytes",
+                 "torch_peak_bytes", "collective_share_of_itl")
 FIXTURE_DIR = Path.home() / ".cache" / "superinfer" / "w4a8-fixture"
 
 
@@ -153,6 +159,7 @@ def report_metrics(reps: Sequence[dict[str, Any]], protocol: Protocol, *, mode: 
     e2e = [protocol.out / r["end_s"] for r in reps if r["complete"] and r["end_s"]]
     return {
         "mode": mode, "verification_steps": len(steps),
+        "spec_method": None if mode == "base" else "dspark", "draft_tokens": 0 if mode == "base" else None,
         "accepted_tokens_per_step": (verified - rejected) / len(steps) if steps else (0.0 if mode == "base" else None),
         "acceptance_rate_by_confidence_bucket": buckets, "verified_tokens": verified, "rejected_tokens": rejected,
         "ttft_ms": _ms(statistics.median(ttfts)) if ttfts and len(ttfts) == len(reps) else None,
@@ -220,10 +227,13 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
                                 max_batch_size=1, max_model_len=protocol.prompt + protocol.out,
                                 weights=rank_parameters(pmap, plan, shard), tp_shard=shard)
         take = rank_loader(runtime, plan, rank, world)
+        collectives = len(shard.allreduces)
     else:
         runtime = bind_runtime(plan, device=runtime_name, max_batch_size=1, max_model_len=protocol.prompt + protocol.out,
                                weights=pmap, config=cfg, world=world)
         take = runtime.load_weight
+        collectives = len(runtime.shards[0].allreduces) if world > 1 else 0
+    log(f"layout: {world} rank{'s' if world > 1 else ''}, {collectives} collectives per token")
     report = load_checkpoint(model, take)
     load_s = time.perf_counter() - t
     log(f"loaded {report.tensors} tensors in {load_s:.1f}s on {runtime.metrics()['runtime']}")
@@ -271,11 +281,14 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         r = reps[-1]
         log(f"rep {i}: {len(ids)} ids, ttft {_ms(r['ttft_s'])} ms, {len(timeline) - 1} step observations")
     vocab = text["vocab_size"]
+    collective_ms = round(collectives * ALPHA_US / 1e3, 4)
+    metrics = report_metrics(reps, protocol)
+    itl_p50 = metrics["itl_p50_ms"]
     return {
         "protocol": asdict(protocol), "engine": ENGINE, "runtime": runtime.metrics()["runtime"],
         "dtype": plan.dtype, "weights": plan.weights, "model": str(model), "fixture": cfg.get("fixture"),
         "device": torch.cuda.get_device_name(runtime.device) if device else "cpu", "commit": _commit(),
-        **report_metrics(reps, protocol),
+        **metrics,
         "peak_hbm_bytes": max(peaks) if peaks else None,
         "torch_peak_bytes": runtime.peak_hbm_bytes() if device else None,
         "first_ids": outputs[0][:protocol.first_ids] if outputs else [],
@@ -283,6 +296,10 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         "deterministic": not drift, "drift": drift[:8],
         "out_of_vocab": sorted({t for o in outputs for t in o if not 0 <= t < vocab})[:8],
         "load_s": round(load_s, 1), "warmup_s": round(warmup_s, 1),
+        "world": world, "cut": LAYOUTS[world], "collectives_per_token": collectives, "alpha_us": ALPHA_US,
+        "collective_ms_per_token": collective_ms,
+        "collective_share_of_itl": round(collective_ms / itl_p50, 4) if device and itl_p50 else None,
+        "measured_on": "device" if device else "cpu", "device_fields": list(DEVICE_FIELDS),
     }
 
 
@@ -298,10 +315,13 @@ def _commit() -> str | None:
         return None
 
 
-def judge(report: dict[str, Any], protocol: Protocol, *, runtime: str) -> str | None:
-    """None when the report is a complete, deterministic run of `protocol` on `runtime`; else the first reason."""
+def judge(report: dict[str, Any], protocol: Protocol, *, runtime: str, collectives: int = 0) -> str | None:
+    """None when the report is a complete, deterministic run of `protocol` on `runtime` with `collectives` per
+    token; else the first reason."""
     if report["runtime"] != runtime:
         return f"runtime {report['runtime']}, expected {runtime}"
+    if report["collectives_per_token"] != collectives:
+        return f"{report['collectives_per_token']} collectives per token, expected {collectives}"
     if report["out_lengths"] != [protocol.out] * protocol.reps:
         return f"output lengths {report['out_lengths']}, expected {protocol.reps} x {protocol.out}"
     if report["out_of_vocab"]:
@@ -329,23 +349,55 @@ def summary(report: dict[str, Any]) -> str:
 
 # -- the device and the fixture ------------------------------------------------------------------------------------
 
-def device_problem(need_bytes: int) -> str | None:
-    """Why this process cannot run the single-card smoke on CUDA device 0, or None."""
+def device_problem(need_bytes: int, cards: int = 1) -> str | None:
+    """Why this process cannot run on CUDA devices 0..cards-1 (each SM90, each holding `need_bytes` of weights within
+    HBM_FRACTION), or None."""
     try:
         import torch
     except ImportError as exc:
         return f"torch does not import ({exc})"
     if not torch.cuda.is_available():
         return f"no CUDA device visible (torch {torch.__version__}, cuda {torch.version.cuda})"
-    name = torch.cuda.get_device_name(0)
-    major, minor = torch.cuda.get_device_capability(0)
-    if (major, minor) != (9, 0):
-        return f"device 0 is {name}, sm_{major}{minor}; the packed SM90 tasks need an SM90 card (H200)"
-    total = torch.cuda.get_device_properties(0).total_memory
-    if need_bytes > HBM_FRACTION * total:
-        return (f"device 0 is {name} with {total / 1e9:.1f} GB; the fixture's {need_bytes / 1e9:.1f} GB of weights "
-                f"exceed {HBM_FRACTION} of it")
+    if torch.cuda.device_count() < cards:
+        return f"{torch.cuda.device_count()} CUDA device(s) visible, the layout needs {cards} SM90 cards (H200)"
+    for i in range(cards):
+        name = torch.cuda.get_device_name(i)
+        major, minor = torch.cuda.get_device_capability(i)
+        if (major, minor) != (9, 0):
+            return f"device {i} is {name}, sm_{major}{minor}; the packed SM90 tasks need an SM90 card (H200)"
+        total = torch.cuda.get_device_properties(i).total_memory
+        if need_bytes > HBM_FRACTION * total:
+            return (f"device {i} is {name} with {total / 1e9:.1f} GB; {need_bytes / 1e9:.1f} GB of weights per card "
+                    f"exceed {HBM_FRACTION} of it")
     return None
+
+
+def release_cut(world: int = 8, protocol: Protocol | None = None) -> dict[str, Any]:
+    """The (world, world, world) cut of the W4A8 release plan at the protocol's lengths, from the release's tensor
+    headers alone: each rank's plan, its collectives per token and its device weight bytes (its slices as stored,
+    FP8 scales expanded per row)."""
+    from superinfer.mpk.adapters.mirage.bind import device_weight_bytes
+    from superinfer.mpk.builders import weights
+    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+    from superinfer.mpk.builders.tp_shard import rank_parameters, tp_shards
+
+    protocol = protocol or PROTOCOL
+    index = weights.release_index()
+    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out)
+    pmap = weights.map_parameters(index, plan)
+    shards = tp_shards(plan, world, config=index.config)
+    held = [device_weight_bytes(s.plan, rank_parameters(pmap, plan, s)) for s in shards]
+    source = {i: plan.ops[src].name for i, src in enumerate(shards[0].source) if src is not None}
+    kinds: dict[str, int] = {}
+    for i, op in enumerate(shards[0].plan.ops):
+        if op.name == "argmax_allreduce":
+            kinds["argmax"] = kinds.get("argmax", 0) + 1
+        elif op.name == "allreduce":  # named by the plan op it follows
+            before = next(source[j] for j in range(i - 1, -1, -1) if j in source)
+            kinds[before] = kinds.get(before, 0) + 1
+    return {"plan": plan, "pmap": pmap, "shards": shards, "rank_bytes": held, "unmapped": pmap.unmapped_ops,
+            "collectives": [len(s.allreduces) for s in shards], "kinds": kinds, "weights": plan.weights,
+            "layers": index.config["text_config"]["num_hidden_layers"]}
 
 
 def fixture_device_bytes() -> int:
@@ -388,8 +440,101 @@ def ensure_fixture(root: Path, *, log: Any = print) -> Path:
 
 # -- the dry run ---------------------------------------------------------------------------------------------------
 
-def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | None, str | None]:
-    """No device. The fixture plan checked on the CPU, then `protocol` on the CPU runtime (tiny W4A8 synthetic)."""
+def _engram_break(wire: Any, plans: Sequence[Any], log: Any, release_layers: Sequence[int]) -> str | None:
+    """The device wiring's Engram refusal (`wire.require_engram_support`), checked here without the native core:
+    a plan that omits Engram is refused before any registration, so a card would fail exactly here. Returns the
+    REFUSED verdict's reason (the release's Engram layers whose lookups go unmeasured), or None."""
+    for plan in plans:
+        try:
+            wire.require_engram_support(plan)
+        except wire.WiringError as exc:
+            log(f"DRY engram: {exc}")
+            ids = ",".join(str(i) for i in release_layers)
+            return f"Engram: layer{'s' if len(release_layers) != 1 else ''} {ids} lookups not measured"
+    log("DRY engram: modelled or absent, not refused")
+    return None
+
+
+def _native_imports() -> str | None:
+    """None when the native core imports here, else why not."""
+    try:
+        import importlib
+
+        importlib.import_module("superinfer.mpk.adapters.mirage.runtime.persistent_kernel")
+        return None
+    except Exception as exc:  # noqa: BLE001 - any import failure means: no native registration here
+        return f"{type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}"
+
+
+CUT_SYNTHETIC = dict(layers=3, experts=16, tiny=True, quant="packed")  # tests/mpk/test_cpu_group.py "packed"
+
+
+def dry_run_cut(protocol: Protocol, world: int = 8, *,
+                log: Any = print) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """No device. The release's (world, world, world) cut checked on the CPU (its collectives, each rank's bytes
+    against one H200, wiring, rank 0's native registration when the core imports), then `protocol` on the CPU
+    group runtime: `world` in-process ranks of a packed synthetic, the allreduces summed in rank order.
+    Returns (report, the break that fails the run, the refusal that leaves it unmeasured)."""
+    from superinfer.mpk.adapters.mirage import wire
+    from superinfer.mpk.builders import weights
+    from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES
+
+    cut = release_cut(world)
+    shards, held = cut["shards"], cut["rank_bytes"]
+    want = 2 * cut["layers"] + 1
+    log(f"DRY release cut: {cut['layers']} layers, {cut['weights']} weights, {world} ranks of "
+        f"{len(shards[0].plan.ops)} ops; collectives per token per rank {sorted(set(cut['collectives']))} "
+        f"({', '.join(f'after {k} {v}' for k, v in sorted(cut['kinds'].items()))}), expected {want}")
+    log(f"DRY rank weights on the device: max {max(held) / 2**30:.2f} GiB, min {min(held) / 2**30:.2f} GiB, "
+        f"budget {HBM_FRACTION} x H200 {HBM_FRACTION * H200_HBM_BYTES / 2**30:.2f} GiB")
+    text = weights.release_index().config["text_config"]
+    tables = sum(text.get("engram_num_embeddings", [])) * text.get("engram_head_dim", 0) * 2  # bf16 rows
+    if tables:
+        log(f"DRY engram tables: {' + '.join(map(str, text['engram_num_embeddings']))} rows x "
+            f"{text['engram_head_dim']} x 2 B = {tables / 2**30:.2f} GiB, {tables / world / 2**30:.2f} GiB per rank "
+            f"over {world}; resident beside the weights {(max(held) + tables / world) / 2**30:.2f} GiB, headroom "
+            f"{(HBM_FRACTION * H200_HBM_BYTES - max(held) - tables / world) / 2**30:.2f} GiB per rank (memory fits; "
+            "the gather and the gate are what is missing)")
+    log(f"DRY collective time at alpha {ALPHA_US} us: {want} x {ALPHA_US} us = {want * ALPHA_US / 1e3:.3f} ms per "
+        "token (derived, docs/reports/alpha-measured-8xh200.md)")
+    if cut["unmapped"] or set(cut["collectives"]) != {want} or max(held) > HBM_FRACTION * H200_HBM_BYTES:
+        return None, (f"the release cut does not hold: unmapped {len(cut['unmapped'])}, collectives "
+                      f"{sorted(set(cut['collectives']))} (expected {want}), max rank "
+                      f"{max(held) / 2**30:.2f} GiB"), None
+    for shard in shards:
+        unwired = wire.unwired_kinds(shard.plan)
+        if unwired:
+            return None, f"rank {shard.rank}: unwired op kinds {', '.join(unwired)}", None
+        wire.resolve(shard.plan)
+    log(f"DRY wiring: ranks 0-{world - 1} resolve, unwired kinds none")
+    engram = weights.release_index().config["text_config"].get("engram_layer_ids", [])
+    broken = _engram_break(wire, [s.plan for s in shards], log, engram)
+    native = _native_imports()
+    if broken:
+        log("DRY register rank 0: not attempted, the wiring refuses the plan (above)")
+    elif native:
+        log(f"DRY register rank 0: skipped, the native core does not import here ({native})")
+    else:
+        with tempfile.TemporaryDirectory(prefix="w4a8-dry-") as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps(weights.release_index().config))
+            rc = wire.register_only(path, PROTOCOL.out, [0] * PROTOCOL.prompt, target_cc=90, num_sms=132,
+                                    packed_release=True, world=world, rank=0)
+        if rc:
+            return None, f"rank 0 of the {LAYOUTS[world]} cut does not register natively", None
+    with tempfile.TemporaryDirectory(prefix="w4a8-dry-") as tmp:
+        model = weights.write_synthetic(Path(tmp) / "cut", **CUT_SYNTHETIC,
+                                        widths={"o_groups": world, "moe_intermediate_size": 256})
+        log(f"DRY protocol on the CPU group runtime ({world} in-process ranks), packed synthetic, "
+            f"{CUT_SYNTHETIC['layers']} layers: {asdict(protocol)}")
+        os.environ.pop("SUPERINFER_MPK_RUNTIME", None)
+        report = measure(model, protocol, runtime_name="cpu", world=world, log=lambda m: log(f"DRY {m}"))
+    return report, judge(report, protocol, runtime="cpu", collectives=2 * CUT_SYNTHETIC["layers"] + 1), broken
+
+
+def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """No device. The fixture plan checked on the CPU, then `protocol` on the CPU runtime (tiny W4A8 synthetic).
+    Returns (report, the break that fails the run, the refusal that leaves it unmeasured), as dry_run_cut."""
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.adapters.mirage.bind import device_weight_bytes, packed_refusal
     from superinfer.mpk.builders import fixture, weights
@@ -408,20 +553,19 @@ def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | N
         f"{refusal or 'none'}; {held / 2**30:.2f} GiB on the device, budget {HBM_FRACTION} x H200 "
         f"{HBM_FRACTION * H200_HBM_BYTES / 2**30:.2f} GiB")
     if pmap.unmapped_ops or refusal or held > HBM_FRACTION * H200_HBM_BYTES or plan.weights != "w4a8":
-        return None, "the fixture plan does not map, refuses, or does not fit one H200"
+        return None, "the fixture plan does not map, refuses, or does not fit one H200", None
     unwired = wire.unwired_kinds(plan)
     wire.resolve(plan)
     log(f"DRY wiring: {len(plan.ops)} ops resolve, unwired kinds {unwired or 'none'}")
     if unwired:
-        return None, f"unwired op kinds: {', '.join(unwired)}"
-    try:
-        import importlib
-
-        importlib.import_module("superinfer.mpk.adapters.mirage.runtime.persistent_kernel")
-        native = None
-    except Exception as exc:  # noqa: BLE001 - any import failure means: no native registration here
-        native = f"{type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}"
-    if native:
+        return None, f"unwired op kinds: {', '.join(unwired)}", None
+    text = cfg.get("text_config", cfg)
+    release = cfg["fixture"]["release_layers"]  # the fixture renumbers its layers; name the release's
+    broken = _engram_break(wire, [plan], log, [release[i] for i in text.get("engram_layer_ids", [])])
+    native = _native_imports()
+    if broken:
+        log("DRY register: not attempted, the wiring refuses the plan (above)")
+    elif native:
         log(f"DRY register: skipped, the native core does not import here ({native})")
     else:
         with tempfile.TemporaryDirectory(prefix="w4a8-dry-") as tmp:
@@ -430,13 +574,13 @@ def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | N
             rc = wire.register_only(path, PROTOCOL.out, [0] * PROTOCOL.prompt, target_cc=90, num_sms=132,
                                     packed_release=True)
         if rc:
-            return None, "the fixture plan does not register natively"
+            return None, "the fixture plan does not register natively", None
     with tempfile.TemporaryDirectory(prefix="w4a8-dry-") as tmp:
         model = weights.write_synthetic(Path(tmp) / "tiny", layers=4, experts=8, tiny=True, quant="packed")
         log(f"DRY protocol on the CPU runtime, tiny W4A8 synthetic: {asdict(protocol)}")
         os.environ.pop("SUPERINFER_MPK_RUNTIME", None)
         report = measure(model, protocol, runtime_name="cpu", log=lambda m: log(f"DRY {m}"))
-    return report, judge(report, protocol, runtime="cpu")
+    return report, judge(report, protocol, runtime="cpu"), broken
 
 
 # -- the commands --------------------------------------------------------------------------------------------------
@@ -450,9 +594,10 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     base = DRY_PROTOCOL if a.dry_run else PROTOCOL
     print(f"{tag}: protocol {json.dumps(asdict(base))}{' (dry run: no device)' if a.dry_run else ''}", flush=True)
+    refused = None
     try:
         if a.dry_run:
-            report, reason = dry_run(base)
+            report, reason, refused = dry_run(base)
         else:
             problem = device_problem(fixture_device_bytes())
             if problem:
@@ -479,6 +624,9 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     if reason:
         print(f"{tag}: FAIL {reason}")
         return 1
+    if refused:
+        print(f"{tag}: REFUSED {refused}")
+        return 0
     print(f"{tag}: {'DRY-RUN ' if a.dry_run else ''}PASS {summary(report)}")
     return 0
 
@@ -661,7 +809,7 @@ def bench_rank(argv: list[str]) -> int:
         comm.Barrier()
         report = measure(a.model, protocol, runtime_name="mirage", world=world, rank=rank, barrier=comm.Barrier,
                          log=lambda message: print(f"rank {rank}: {message}", flush=True))
-        reason = judge(report, protocol, runtime="mirage")
+        reason = judge(report, protocol, runtime="mirage", collectives=81)
         if reason:
             raise Refused(f"rank {rank}: {reason}")
         reports = comm.gather(report, root=0)
@@ -733,7 +881,8 @@ def bench(argv: list[str]) -> int:
                         raise Refused("eight-card device run needs --model RELEASE_DIR")
                     measured = bench_eight(a.model, protocol)
                 report.update(measured)
-                reason = judge(report, protocol, runtime="cpu" if a.dry_run else "mirage")
+                reason = judge(report, protocol, runtime="cpu" if a.dry_run else "mirage",
+                               collectives=report["collective_count"])
                 if reason:
                     raise Refused(reason)
                 report["status"] = "dry-run" if a.dry_run else "pass"

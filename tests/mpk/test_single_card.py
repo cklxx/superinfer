@@ -89,7 +89,7 @@ def _report(**over: object) -> dict:
     p = sc.DRY_PROTOCOL
     base = {"runtime": "cpu", "out_lengths": [p.out] * p.reps, "out_of_vocab": [], "deterministic": True,
             "drift": [], "ttft_ms": 1.0, "itl_p50_ms": 1.0, "itl_p95_ms": 1.0, "decode_tok_s": 1.0, "e2e_tok_s": 1.0,
-            "peak_hbm_bytes": None, "itl_resolution": 1.0, "first_ids": list(range(p.first_ids))}
+            "peak_hbm_bytes": None, "itl_resolution": 1.0, "collectives_per_token": 0, "first_ids": list(range(p.first_ids))}
     return {**base, **over}
 
 
@@ -124,7 +124,12 @@ def test_without_an_sm90_card_the_smoke_fails_in_one_line_and_writes_nothing(tmp
     assert not (tmp_path / "fx").exists()
 
 
-def test_the_dry_run_passes_with_every_g6_field(tmp_path, capsys) -> None:
+def test_the_dry_run_passes_with_every_g6_field(tmp_path, capsys, monkeypatch) -> None:
+    # every check but Engram's: the fixture holds release layer 1, an Engram layer, which main's wiring refuses
+    # (tests/mpk/test_bench_layouts.py holds the refusal itself)
+    from superinfer.mpk.adapters.mirage import wire
+
+    monkeypatch.setattr(wire, "require_engram_support", lambda plan: None)
     assert sc.main(["smoke", "--dry-run", "--report", str(tmp_path / "r.jsonl")]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
     assert lines[-1].startswith("SMOKE-W4A8: DRY-RUN PASS mpk/cpu bf16 activations, w4a8 weights, in 16 out 8")

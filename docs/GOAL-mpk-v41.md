@@ -54,6 +54,12 @@ Pass rule: tokens return **and** `metrics()["runtime"] == "mirage"`. If it fails
 DeepInfer row. Deliverables: `lab/runs/mpk-<stamp>/summary.json`, `comparison.txt`, and `docs/mpk-v41-run.md` updated with
 the measured first-token time.
 
+T7 memory with the Engram tables resident (`bench --dry-run --layout 8`, line `DRY engram tables`): the tables are
+(384,006,168 + 384,016,682) rows × 256 × 2 B = 366.22 GiB, 45.78 GiB per rank over 8. Beside the 36.32 GiB of (8,8,8)
+weights per rank that is 82.10 GiB of the 111.62 GiB budget (0.85 × H200), **29.5 GiB of headroom per rank**. Engram
+is a code gap, not a card gap: what is missing is the row gather and the gate, not the memory. Until they exist the
+dry runs end `REFUSED Engram: layers 1,14 lookups not measured` (exit 0), not FAIL.
+
 **T8 — one optimisation iteration, defined.** From T7's per-kernel table take the three roles with the largest total µs;
 for each name the candidate implementation and the expected delta; change one at a time; keep a change only if p95 improves
 and token ids stay identical. Deliver a before/after table.

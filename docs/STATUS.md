@@ -1,27 +1,39 @@
 # STATUS — MPK V4.1 gates
 
-Measured on `lead3` at `a1ece7f` (e27860d plus the cherry-picked `cdecdfb` CPU-shard guard), 2026-10-26 15:47-15:55 CST.
-Every number came from the command in the threshold column, run in the `superinfer-wt/LEAD3` checkout.
+Supervisor cycle on `lead3`, 2026-10-26 18:19–18:31 CST (UTC+08:00). Integrated host hashing at `2c8ae2f`.
+The commit column identifies the exact source revision measured, not a later documentation commit.
+Commands use the existing Python 3.12 venv on PATH, `PY` set to that venv's Python, `PYTHONPATH=.`,
+`SUPERINFER_RUN_GPU=0` and hidden CUDA devices. Every shell invocation starts with `export TMPDIR=/data/tmp`.
 
-| gate | number | threshold | pass | commit | measured (CST) |
+| gate | number | threshold / command | pass | commit | measured (CST) |
 |---|---|---|---|---|---|
-| G1 coverage | full plan `901` ops, `901` wired, `plan_gaps` `{}`, `refused` null | every plan op mapped or named | PASS | a1ece7f | 15:50 |
-| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | a1ece7f | 15:48 |
-| G3 wall | `0` hits outside `adapters/mirage/` | hits only under `adapters/mirage/` | PASS | a1ece7f | 15:48 |
-| G4 two real adapters | fake `0` in tracked `superinfer/` `.py`; portable `101 passed, 252 deselected` in 85.7 s; full `252 passed, 98 skipped, 0 failed` in 208.8 s | fake count 0 and portable green | PASS | a1ece7f | 15:54 |
-| G5 build env | exit `1`, 4 REFUSED (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no python 3.12 at /workspace/v312, no `libz3.so`) | refuses on the measured mismatch | PASS | a1ece7f | 15:52 |
-| G6 CPU path | `tests/mpk/test_serve_path.py` `2 passed` in 5.24 s; `scripts/smoke-w4a8.sh --dry-run` prints a full REPORT with ids | one HTTP request returns prompt-dependent ids and writes a run log | PASS | a1ece7f | 15:51 |
-| G7 device smoke | pre-rental: `DRY-RUN PASS` exit `0`, ttft 571.894 ms, itl p50 33.551 / p95 38.16 ms, ids `[1491, 2516, 4737, 8004, 24938, 19968, 31464, 23220]`, deterministic. Device half: tokens returned on the 4-layer fixture, HTTP 200, 8 tokens, 0.26 tok/s cold and 427.57 tok/s warm. The 2048 + 256 fixture climbed 128 to 133.9 GB and OOM'd on launch 6 | tokens return and the peak stays inside 0.85 x 141 GB | TOKENS PASS AT 4 LAYERS, MEMORY UNPROVEN | a1ece7f | 15:51 |
-| G8 measured run | the double-hold defect is fixed by `weights.FusedLoader` (`3f3fe97`; the merge of `lead3` into `main` keeps it and drops the duplicate `8ece217`): each checkpoint tensor is copied from the host into its range of one buffer per plan weight. `tests/mpk/_relaunch_memory_probe.py WORK --load-fixture N` prints the peak on a local card; it projects to 63.04 GB for the full fixture | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs a card | a1ece7f | 15:55 |
+| G1 coverage | `901/901` wired; `unwired={}`; `plan_gaps={}`; 4 unmodeled keys; Engram still refused | `export TMPDIR=/data/tmp; python -m superinfer.mpk.adapters.mirage.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json` — every emitted op mapped or named | PASS | fe4580c | 18:20 |
+| G2 launch path | `0` | `export TMPDIR=/data/tmp; grep -c NotImplementedError superinfer/mpk/builders/bind.py` — count 0 (grep exits 1 for no match) | PASS | fe4580c | 18:20 |
+| G3 wall | `0` lowercase Python hits outside the Mirage adapter | `export TMPDIR=/data/tmp; git grep -n mirage -- 'superinfer/**/*.py' ':!superinfer/mpk/adapters/mirage/**'` — no hits | PASS | fe4580c | 18:21 |
+| G4 two real adapters | MPK `223 passed, 77 skipped` in 291.33 s, including the test that deletes the device adapter; portable `106 passed, 274 deselected` in 101.36 s; Python `fake` hits `0` | `export TMPDIR=/data/tmp; pytest tests/mpk -q` and `export TMPDIR=/data/tmp; pytest -q -m portable`; `export TMPDIR=/data/tmp; git grep -ni fake -- 'superinfer/**/*.py'` — suites green, no Python hits | PASS | 0a3c705 | 18:26–18:31 |
+| G5 build env | exit `1`, 4 REFUSED: CUDA 13.4, gcc 16, missing `/workspace/v312/bin/python`, missing `libz3.so` | `export TMPDIR=/data/tmp; env -u PY bash scripts/build-mirage-vendor.sh --check-env` — explicit refusal for this environment | PASS (expected refusal) | fe4580c | 18:20 |
+| G6 CPU path | `/health` 200; first request 32 IDs, `finish_reason=length`; blackbox `14 passed, 0 failed`; `run.jsonl` 490125 bytes / 2895 records; script exit `0`, ledger `0 GPU-min` | `export TMPDIR=/data/tmp; bash scripts/run-v41-mpk.sh --dry-run` in a clean detached checkout with CPU adapter — HTTP tokens and non-empty run log | PASS (CPU synthetic only) | fe4580c | 18:24–18:26 |
+| G7 device smoke | `0` device runs this cycle; full Engram device support absent | `export TMPDIR=/data/tmp; bash scripts/run-v41-mpk.sh --smoke` on H200 — tokens return and runtime is the device adapter; not executed under CPU-only instruction | BLOCKED / escalated | fe4580c | 18:31 |
+| G8 measured run | `0` 8-card measurements; release plan refuses Engram; tables fit at `82.10/111.62 GiB` per rank with `29.52 GiB` headroom | `export TMPDIR=/data/tmp; bash scripts/run-v41-mpk.sh <V4.1>` on 8 H200 — four metrics, per-kernel table and 32-token diff; not executed | BLOCKED / escalated | fe4580c | 18:31 |
 
-## Notes that change a decision
+## The single blocker
 
-- G7's token half is proven on a card: `docs/reports/h200-first-tokens.md` serves 8 tokens over HTTP, 427.57 tok/s warm. What is unproven is the memory budget at the real fixture, not the launch.
-- G8 moved from a code blocker to a device blocker. The second weight copy is gone: `weights.FusedLoader` (`3f3fe97`). On the local SM89 card (`tests/mpk/test_fused_load.py`, 2-expert G3 fixture at 2048 + 256), `memory_reserved` after fusion is 43.5 MB over the fused bytes, against a 64 MiB margin. At 8 and 32 experts the device bytes after compile grow 150.38 MB per expert, with a flat 1.27 GB overhead. That projects to 63.04 GB for the full fixture, against a 66 GB target (`docs/reports/g6-single-card-memory.md`). The relaunch leak is fixed at `80f89b3`. The next measurement needs an H200, not a patch.
-- `lead3`'s `8ece217` (`PlanWeightBuffers`) fixed the same defect independently. Ruling at the `lead3` -> `main` merge: `main` keeps `FusedLoader`, and `8ece217`'s code and `tests/mpk/test_plan_weight_buffers.py` are dropped.
-- `main` was merged three times at 15:11:58 (`fbd16da`, `cb57cc0`, `3e1acef`), 8 h 42 min after the 06:30 close of the merge window.
-- Disk was 98 percent (12 GB free on /home). Cleared the uv cache: 27 GB free, 95 percent. A native build fits again.
-- Review debt cleared: `cdecdfb` (CPU-only pipeline shards) cherry-picked as `a1ece7f` after `tests/mpk/test_ranks.py` `19 passed` and portable `101 passed`. It carries a 4-line guard, 4 regression cases and `docs/reports/cx-ranks-dedupe.md`.
-- G4 command is tracked-scope: 225 `fake` hits live in gitignored `adapters/mirage/runtime/deps/cutlass/` python. Our own tracked Python holds 0.
-- `ckl` (RTX 4070 Ti SUPER, CUDA 13.4 / gcc 16) stays an environment verdict only: G5 refuses there with exit `1`.
-- GPU spend: wrote the first device rows into `lab/runs/ledger.jsonl` (168.9 GPU-minutes, 3.48 USD, three rentals, from the two H200 reports). `lab/runs` is gitignored, so the row lives on the box, not in git.
+The full release Engram path is still not executable. Host hashing is now merged and independently matches 36000
+reference IDs, but the decoder/device path still needs the Engram gather and gate, including `engram_nvshmem_get`
+for 8 cards. A CPU module implementation will not establish device support. The release also records its HC-stream
+dependency in `unmodeled`; no guard has been relaxed by the host-hash merge. Memory is not the blocker.
+
+G7 and G8 remain escalated by name from the previous blocked cycle; no device attempt is authorized or repeated.
+No gate turned red. No merge into `main` was made.
+
+## Review and evidence
+
+- Merged `cx-engram2` commit `0a3c705` into `lead3` as `2c8ae2f`; both supervisor suite tails are quoted in the merge commit.
+- `cx-engram2` has continued to local CPU row gathering; its next commit is pending supervisor validation.
+- `cx-runpreflight` remains queued at `ef75283` behind an active separate CX4 assignment. Queue `q-cx4/02.md` already
+  contains the correct brief; it was neither replaced nor duplicated. Both workers have changed files within 30 minutes.
+- The old ledger's “tracked fake 0” was too broad: `git grep -n fake -- superinfer/` finds 22 pre-existing occurrences in
+  tracked vendored C++ sources. The required Python scan is 0. No vendored file was changed.
+- Baseline at `fe4580c`: MPK `221 passed, 77 skipped, 2 warnings in 277.22s`; portable `104 passed, 274 deselected,
+  2 warnings in 102.60s`. The two additional tests are the host-hash vectors and validation cases.
+- Full proof and artifact paths: `docs/reports/lead3-supervisor.md`. Unrelated pre-existing files are left unmodified.

@@ -5,6 +5,7 @@
 #   scripts/run-v41-mpk.sh [<model-dir>] --dry-run         # no GPU
 #   scripts/run-v41-mpk.sh --smoke                         # T6: 1 GPU, superinfer.mpk.adapters.mirage.wire --smoke, 8 tokens
 #   ... --after-fix COMMIT                                  # lifts a stop rule once COMMIT (in HEAD) fixes its cause
+#   ... --drop-engram-layers                                # explicit subset, named in every MPK run record
 #
 # Before anything runs, `lab/optimise.py ledger-check` refuses (exit 3, naming the rule) a smoke or full run when
 # (a) the last two smoke rows failed with the same line, (b) the last full run failed before /health, or (c) the
@@ -12,7 +13,7 @@
 # lab/runs/ledger.jsonl: stamp, kind, commit, step reached, failed step and line, GPU-min charged at the caps, verdict.
 #
 # Steps, in order, stopping at the first that fails:
-#   preflight   clean tree, venv, checkpoint, 8x H200, ports free
+#   preflight   Engram plan refusal (before loading), clean tree, venv, checkpoint, 8x H200, ports free
 #   deepinfer   DeepInfer server --ep 8 (8 GPUs), lab/run.py lab/configs/s3_serve.yaml, stop, collect
 #   mpk         the planned device weight bytes against MPK_WEIGHT_BUDGET_GB (refused above it, before anything loads),
 #               MPK server on GPU 0, wait /health, scripts/blackbox.py, lab/run.py lab/configs/s3_mpk.yaml, stop, collect
@@ -35,13 +36,14 @@
 
 set -uo pipefail
 
-usage() { echo "usage: scripts/run-v41-mpk.sh <model-dir> [--ref-url URL] [--dry-run | --smoke] [--after-fix COMMIT]" >&2; exit 2; }
+usage() { echo "usage: scripts/run-v41-mpk.sh <model-dir> [--ref-url URL] [--dry-run | --smoke] [--after-fix COMMIT] [--drop-engram-layers]" >&2; exit 2; }
 
-MODEL="" REF_URL="" DRY=0 SMOKE=0 AFTER_FIX=""
+MODEL="" REF_URL="" DRY=0 SMOKE=0 AFTER_FIX="" DROP_ENGRAM=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --smoke) SMOKE=1 ;;
+    --drop-engram-layers) DROP_ENGRAM=1 ;;
     --ref-url) [ $# -ge 2 ] || usage; REF_URL=$2; shift ;;
     --after-fix) [ $# -ge 2 ] || usage; AFTER_FIX=$2; shift ;;
     -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
@@ -51,6 +53,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ $((DRY + SMOKE)) -le 1 ] || usage
+[ $((DROP_ENGRAM + SMOKE)) -le 1 ] || usage  # the head-only smoke contains no decoder lookups to drop
 [ $DRY = 1 ] || [ $SMOKE = 1 ] || [ -n "$MODEL" ] || usage
 KIND=full; [ $DRY = 1 ] && KIND=dry; [ $SMOKE = 1 ] && KIND=smoke
 
@@ -75,6 +78,7 @@ mkdir -p "$SESSION" || exit 2
 exec > >(tee -a "$SESSION/session.log") 2>&1
 
 SERVER_PID=""
+DROPPED_ENGRAM_LAYERS=()
 DI_ROW=pending MPK_ROW=pending REF_ROW=pending
 STEP_REACHED="" FAILED_STEP="" FAILURE="" VERDICT="" BEFORE_HEALTH=0 GPU_MIN=0
 
@@ -123,8 +127,26 @@ wait_health() {  # <port>: 0 once /health answers 200, 1 if the server exits or 
   echo "/health 200 after ~${waited}s"
 }
 
+cpu_lab_config() {  # <source> <destination>: keep the load, record the CPU rehearsal's outer time cap
+  "$PY" - "$1" "$2" "$LAB_TIMEOUT_S" <<'PY'
+import sys
+from pathlib import Path
+import yaml
+
+source, destination, timeout = sys.argv[1:]
+config = yaml.safe_load(Path(source).read_text())
+config.setdefault("abort", {})["max_minutes"] = float(timeout) / 60
+Path(destination).write_text(yaml.safe_dump(config, sort_keys=False))
+PY
+}
+
 lab_run() {  # <config> <url> <out> [backend]: the lab run; prints its run directory on the last line
   local config=$1 url=$2 out=$3 backend=${4:-serve} rc
+  if [ $DRY = 1 ]; then
+    local rehearsal=$SESSION/$(basename "$config")
+    cpu_lab_config "$config" "$rehearsal" || return 1
+    config=$rehearsal
+  fi
   timeout "$LAB_TIMEOUT_S" "$PY" lab/run.py "$config" --backend "$backend" --url "$url" --out "$out" \
     | tee "$out.txt" >&2  # the console to the session log; stdout carries only the run directory
   rc=${PIPESTATUS[0]}
@@ -151,6 +173,12 @@ step() {  # step <name> <function>: run it, print the STEP line; stop the sessio
     echo "STEP $name exit=0 $(( $(date +%s) - t0 ))s PASS (not executed: row pending device)"
   elif [ $rc = $DEP_ABSENT ]; then
     echo "STEP $name exit=$rc $(( $(date +%s) - t0 ))s FAIL (dependency absent: $ABSENT); row pending device, continuing"
+  elif [ $rc = 3 ]; then
+    echo "STEP $name exit=3 $(( $(date +%s) - t0 ))s REFUSED"
+    FAILED_STEP=$name VERDICT=REFUSED
+    FAILURE=$(grep -v '^[[:space:]]*$' "$SESSION/step-$name.txt" | tail -n1)
+    echo "Logs kept: $SESSION and $RUNS/*-$TAG"
+    exit 3
   else
     echo "STEP $name exit=$rc $(( $(date +%s) - t0 ))s FAIL"
     FAILED_STEP=$name VERDICT=FAIL
@@ -166,6 +194,18 @@ step() {  # step <name> <function>: run it, print the STEP line; stop the sessio
 preflight() {
   [ -x "$PY" ] || { echo "no python at $PY (link or create .venv)"; return 1; }
   "$PY" -c "import httpx, yaml, jsonschema" || { echo "venv lacks httpx/yaml/jsonschema"; return 1; }
+  if [ $SMOKE = 0 ]; then
+    local engram_args=(--record "$SESSION/plan.json") rc
+    if [ $DRY = 1 ]; then engram_args+=(--dry-run); fi
+    if [ $DROP_ENGRAM = 1 ]; then engram_args+=(--drop-engram-layers); fi
+    if [ -n "$MODEL" ]; then
+      [ -f "$MODEL/config.json" ] || { echo "no $MODEL/config.json"; return 1; }
+      engram_args+=(--config "$MODEL/config.json")
+    fi
+    "$PY" -m superinfer.mpk.adapters.mirage.run_preflight "${engram_args[@]}"; rc=$?
+    [ $rc = 0 ] || return "$rc"
+    read -r -a DROPPED_ENGRAM_LAYERS <<< "$("$PY" -c 'import json, sys; print(*json.load(open(sys.argv[1]))["dropped_engram_layers"])' "$SESSION/plan.json")"
+  fi
   local dirty; dirty=$(git status --porcelain)
   if [ -n "$dirty" ]; then echo "git tree is dirty:"; echo "$dirty" | head -n5; return 1; fi
   echo "commit $SHA, tree clean"
@@ -207,7 +247,9 @@ deepinfer_row() {
 }
 
 mpk_row() {
-  local model=$MODEL envs=(CUDA_VISIBLE_DEVICES=0) collect=(--engine mpk --gpus 1)
+  local model=$MODEL envs=(CUDA_VISIBLE_DEVICES=0) collect=(--engine mpk --gpus 1) subset_args=()
+  if [ $DROP_ENGRAM = 1 ]; then subset_args+=(--drop-engram-layers); fi
+  if [ ${#DROPPED_ENGRAM_LAYERS[@]} -gt 0 ]; then collect+=(--excluded-engram-layers "${DROPPED_ENGRAM_LAYERS[@]}"); fi
   if [ $DRY = 1 ]; then
     local missing=""
     for mod in superinfer.mpk.builders.weights superinfer.mpk.builders.bind; do
@@ -237,7 +279,7 @@ mpk_row() {
   [ "${PIPESTATUS[0]}" = 0 ] || { tail -n 1 "$MPK_DIR/weight-budget.txt"; return 1; }
   [ $DRY = 1 ] || charge 1 $(( (HEALTH_TIMEOUT_S + LAB_TIMEOUT_S) / 60 ))
   start_server "$MPK_DIR/server.log" "${envs[@]}" -- --engine mpk --model "$model" --max-model-len 4096 \
-    --mpk-max-batch-size 1 --port "$MPK_PORT" --log-format json
+    --mpk-max-batch-size 1 --port "$MPK_PORT" --log-format json "${subset_args[@]}"
   wait_health "$MPK_PORT" || { tail -n 5 "$MPK_DIR/server.log"; return 1; }
   [ $DRY = 1 ] || nvidia-smi --query-gpu=index,memory.used,memory.total --format=csv > "$MPK_DIR/mem-after-load.csv"
   curl -sf --noproxy '*' "http://127.0.0.1:$MPK_PORT/generate" -H 'X-Request-Id: v41-mpk-first' -H 'Content-Type: application/json' \
@@ -274,7 +316,8 @@ ref_row() {
 
 compare() {
   local rc
-  "$PY" lab/compare.py --rows deepinfer,mpk,ref "$DI_ROW" "$MPK_ROW" "$REF_ROW" | tee "$SESSION/comparison.txt"
+  "$PY" lab/compare.py --rows deepinfer,mpk,ref "$DI_ROW" "$MPK_ROW" "$REF_ROW" | tee "$SESSION/comparison.txt" \
+    | sed '/^ENGRAM-FREE SUBSET:/d'  # already printed once in this session's preflight
   rc=${PIPESTATUS[0]}
   echo "comparison: $SESSION/comparison.txt"
   [ $rc = 3 ] && return 3  # refused: a setup error, not a verdict
