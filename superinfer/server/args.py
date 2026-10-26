@@ -37,6 +37,7 @@ class ServerArgs:
     draft_tokens: int = 5
     mpk_max_batch_size: int = 1
     mpk_ranks: int = 1
+    mpk_pipeline_ranks: int = 1
     expert_dtype: str | None = None
     kv_transfer: KVTransferKind | None = None
     pd_room_timeout_s: float = 30.0
@@ -94,7 +95,9 @@ def build_parser() -> argparse.ArgumentParser:
     eng.add_argument("--draft-tokens", type=int, default=_DEFAULTS.draft_tokens, help="process-wide DeepInfer speculation draft length")
     eng.add_argument("--mpk-max-batch-size", type=int, default=_DEFAULTS.mpk_max_batch_size, help="maximum concurrent MPK requests")
     eng.add_argument("--mpk-ranks", type=int, default=_DEFAULTS.mpk_ranks,
-                     help="MPK processes, one plan shard (pipeline stage) each, on consecutive devices")
+                     help="MPK ranks of the (N, N, N) tensor- and expert-parallel cut of the V4.1 plan")
+    eng.add_argument("--mpk-pipeline-ranks", type=int, default=_DEFAULTS.mpk_pipeline_ranks,
+                     help="CPU only: MPK processes, one pipeline shard of the V4.1 plan each")
 
     par = parser.add_argument_group("parallelism (DeepInfer: attention DP + MoE EP, optional CP; no TP)")
     par.add_argument("--dp", type=int, help="data-parallel ranks (default: ep // cp)")
@@ -164,6 +167,7 @@ def parse_args(argv: Sequence[str] | None = None) -> ServerArgs:
         draft_tokens=ns.draft_tokens,
         mpk_max_batch_size=ns.mpk_max_batch_size,
         mpk_ranks=ns.mpk_ranks,
+        mpk_pipeline_ranks=ns.mpk_pipeline_ranks,
         expert_dtype=ns.expert_dtype,
         kv_transfer=KVTransferKind(ns.kv_transfer) if ns.kv_transfer else None,
         pd_room_timeout_s=ns.pd_room_timeout_s,
@@ -194,6 +198,11 @@ def validate(args: ServerArgs) -> str | None:
         return "--mpk-max-batch-size must be a positive integer"
     if isinstance(args.mpk_ranks, bool) or not isinstance(args.mpk_ranks, int) or args.mpk_ranks < 1:
         return "--mpk-ranks must be a positive integer"
+    if (isinstance(args.mpk_pipeline_ranks, bool) or not isinstance(args.mpk_pipeline_ranks, int)
+            or args.mpk_pipeline_ranks < 1):
+        return "--mpk-pipeline-ranks must be a positive integer"
+    if args.mpk_ranks > 1 and args.mpk_pipeline_ranks > 1:
+        return "--mpk-ranks and --mpk-pipeline-ranks are exclusive"
     if args.force_unfused_attention is not None and not isinstance(args.force_unfused_attention, bool):
         return "--force-unfused-attention must be a boolean or None"
     if not isinstance(args.prefix_cache, bool):

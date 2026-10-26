@@ -13,6 +13,11 @@ bind one pipeline rank: `plan` is then the shard's plan. Only an adapter whose b
 any other refuses with RuntimeError rather than run a slice of the model as if it were all of it, and a forced adapter
 refuses before its availability is checked, since no machine would let it run one.
 
+`world=N` (N > 1) binds the (N, N, N) tensor- and expert-parallel cut of `plan` (`builders.tp_shard`) in this process:
+only an adapter whose binder sets `runs_tp_world` takes it (the CPU adapter's `CPUGroupRuntime`). Any other refuses
+by name, in the same order as a shard: a device adapter runs one rank of the cut per process (one NVSHMEM PE each),
+which is a multi-process launch, not a bind.
+
 `device="auto"` (or a CUDA index) asks `superinfer.mpk.port.select` (I-8): with a CUDA device visible, the first
 adapter serving CUDA that can run here, and a refusal naming every reason when none can, never an adapter without an
 accelerator; with no CUDA device, the first adapter without an accelerator that can run here. `device="<adapter name>"`
@@ -121,11 +126,21 @@ def _refuse_shard(binder: port.RuntimeBinder, shard: Any) -> None:
             f"{shard.ranks}): it has no way to receive the stream from the rank before it or send it on")
 
 
+def _refuse_world(binder: port.RuntimeBinder, world: int) -> None:
+    if not getattr(binder, "runs_tp_world", False):
+        raise RuntimeError(
+            f"bind_runtime: the {binder.name} adapter cannot run the ({world}, {world}, {world}) cut in one process: "
+            f"each of its ranks is one process with one NVSHMEM PE (docs/reports/8card-design.md task 9)")
+
+
 def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, max_model_len: int,
                  runtime_root: Path | None = None, weights: Any = None, config: Any = None, shard: Any = None,
-                 link: Any = None) -> port.Runtime:
+                 link: Any = None, world: int = 1) -> port.Runtime:
     """A runtime for `plan`. `device`: "auto", a CUDA index (auto on it), an adapter name, "cuda[:N]".
-    `config` is the checkpoint's config.json, passed through to the adapter's `bind`; `shard`/`link` bind one rank."""
+    `config` is the checkpoint's config.json, passed through to the adapter's `bind`; `shard`/`link` bind one rank;
+    `world` > 1 binds the (world, world, world) cut."""
+    if world > 1 and shard is not None:
+        raise ValueError("bind_runtime: a pipeline shard and a tensor-parallel world are exclusive")
     index = 0
     accelerator = None
     if isinstance(device, int) and not isinstance(device, bool):
@@ -140,6 +155,8 @@ def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, 
     options = {} if runtime_root is None else {"runtime_root": Path(runtime_root)}
     if shard is not None and device in port.adapter_names():
         _refuse_shard(port.adapters()[device], shard)
+    if world > 1 and device in port.adapter_names():
+        _refuse_world(port.adapters()[device], world)
     try:
         binder = port.select(None if device == "auto" else device, accelerator=accelerator, **options)
     except ValueError as exc:
@@ -148,5 +165,8 @@ def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, 
     if shard is not None:
         _refuse_shard(binder, shard)
         options.update(shard=shard, link=link)
+    if world > 1:
+        _refuse_world(binder, world)
+        options.update(world=world)
     return binder.bind(plan, index=index, max_batch_size=max_batch_size, max_model_len=max_model_len,
                        weights=weights, config=config, **options)

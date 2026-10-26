@@ -122,14 +122,16 @@ class V41Backend:
         bind_runtime = require_bind()
 
         def build() -> LoadReport:
+            from superinfer.mpk.builders.shard import ShardError
+
             plan, pmap = map_checkpoint(self._config, builder)
             try:
                 self._runner = bind_runtime(
                     plan, device=self._config.device, max_batch_size=self._config.max_batch_size,
                     max_model_len=self._config.max_model_len, weights=pmap,
-                    config=json.loads((root / "config.json").read_text()),
+                    config=json.loads((root / "config.json").read_text()), world=self._config.ranks,
                 )
-            except (NotImplementedError, RuntimeError) as exc:  # no runtime here, or one that refuses this plan
+            except (NotImplementedError, RuntimeError, ShardError) as exc:  # no runtime here, or one that refuses this plan
                 raise _MPKUnavailable(f"MPK V4.1: {exc}") from exc
             metrics = self._runner.metrics()
             emit("mpk_runtime_bound", runtime=metrics["runtime"], device=metrics["device"],

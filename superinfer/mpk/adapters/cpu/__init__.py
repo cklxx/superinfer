@@ -16,6 +16,7 @@ class CPUBinder:
     accelerators: tuple[str, ...] = ()
     priority = 100
     runs_shards = True  # a pipeline rank: a plan shard plus a link to its neighbours
+    runs_tp_world = True  # the (N, N, N) cut: N rank runtimes in this process, CPUGroupRuntime
 
     @property
     def runtime_class(self) -> type:
@@ -31,7 +32,12 @@ class CPUBinder:
         return None
 
     def bind(self, plan: Any, *, index: int = 0, max_batch_size: int, max_model_len: int, weights: Any = None,
-             config: Any = None, shard: Any = None, link: Any = None, **_: Any) -> Any:
+             config: Any = None, shard: Any = None, link: Any = None, world: int = 1, **_: Any) -> Any:
+        if world > 1:
+            from superinfer.mpk.adapters.cpu.runtime import CPUGroupRuntime
+
+            return CPUGroupRuntime(plan, world=world, config=config, max_batch_size=max_batch_size,
+                                   max_model_len=max_model_len, weights=weights)
         return self.runtime_class(plan, config=config, max_batch_size=max_batch_size, max_model_len=max_model_len,
                                   weights=weights, shard=shard, link=link)
 
