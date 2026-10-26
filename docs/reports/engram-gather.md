@@ -65,3 +65,37 @@ $ pytest -q -m portable
 ```
 
 Logs: `/data/tmp/cx-engram2-gather-{mpk,portable}.log`.
+
+## CPU gate
+
+`build_engram_plan` extends the module subplan with `engram_projection` and `engram_gate`. The normal loader maps
+`layers.N.engram.wkv.weight`, `q_weight` and `k_weight`. Gathered head rows flatten into the BF16 KV projection,
+which reshapes to `[tokens,hc_mult+1,hidden]`: one key per stream and a shared last value vector.
+
+With float32 reductions, let `rx = rsqrt(mean(x*x)+eps)`, `rk = rsqrt(mean(k*k)+eps)` and
+`d = sum((x*q_weight)*(k*k_weight)) * rx * rk / sqrt(hidden)`. The gate is
+`sigmoid(sign(d)*sqrt(max(abs(d),clamp_value)))`; output is BF16 `x + gate*v`.
+Norms precede learned weights. Zero dot means a gate of 1/2. An image mask preserves the input trunk.
+These are `tile_kernels/torch/engram.py`'s `engram_gate_ref` equations called by DeepInfer's
+`deepinfer/model_executor/models/v4_modules/engram.py:150-160` through `engram_gate_fwd`.
+
+The collision fixture now runs all four ops via `CPURuntime.execute`, with four HC streams and a locally written
+BF16 safetensors checkpoint. Every projected KV value agrees with a direct torch projection, and every BF16 gate
+output agrees exactly with an independent NumPy float64 normalized-vector calculation. It exercises positive and
+negative dots, a shared hash bucket for distinct windows, and image masking. A separate fixture covers zero and
+sub-clamp dots. All three requested CPU pieces are present in this explicit module path.
+
+The caller supplies the HC trunk and already compressed windows. The full V4.1 decoder builder still omits Engram;
+this module does not implement HC mixing or claim a complete release decode. Adapter-specific refusal validation
+is the next commit; the device gather and gate remain absent.
+
+Gate commit checks:
+
+```text
+$ pytest tests/mpk -q
+227 passed, 77 skipped, 2 warnings in 269.63s (0:04:29)
+$ pytest -q -m portable
+110 passed, 274 deselected, 2 warnings in 92.47s (0:01:32)
+```
+
+Logs: `/data/tmp/cx-engram2-gate-{mpk,portable}.log`.

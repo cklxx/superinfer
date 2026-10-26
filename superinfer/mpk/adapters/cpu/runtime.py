@@ -16,6 +16,8 @@ ranks sum cannot reach a BF16 bit: 8 ranks reproduce one rank's logits exactly (
 Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emits with kernel=None):
 
     embedding                 row gather from embed_tokens
+    engram_hash/gather        host n-gram windows -> hash IDs -> index_select on the owning BF16 row block
+    engram_projection/gate    gathered rows -> KV projection -> normalized dot, signed sqrt, sigmoid and residual
     rmsnorm_hopper            x * rsqrt(mean(x^2) + rms_norm_eps) * weight
     linear_swapAB_hopper      x @ W.T; op.repeat > 1 splits input and W into that many groups (the o_groups Wv)
     ..._with_residual_hopper  x @ W.T + residual (the stream `x` as it stands); out_proj and shared_experts.w2 in
@@ -430,6 +432,45 @@ def _engram_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int)
     return {_out(op): rows.masked_fill((ids == -1)[..., None], 0)}
 
 
+def _engram_projection(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    rows = env["engram_rows"].flatten(1)
+    kv = torch.nn.functional.linear(rows, rt.weight(op))
+    return {_out(op): kv.reshape(op.outputs[_out(op)])}
+
+
+def engram_gate(hidden: torch.Tensor, kv: torch.Tensor, weight_hidden: torch.Tensor, weight_embed: torch.Tensor, *,
+                eps: float, clamp_value: float = 1e-6, image_token_mask: torch.Tensor | None = None) -> torch.Tensor:
+    """TileKernels 2.1.0 engram_gate_ref, float32 reductions and a BF16 output.
+
+    k has one vector per HC stream; the final kv vector is v, shared across streams.
+    Norms are unweighted; learned q/k weights enter only the dot product. The
+    signed square root precedes sigmoid, with sign(0)=0 (therefore gate(0)=1/2).
+    """
+    if hidden.ndim != 3:
+        raise ValueError("Engram hidden must be [tokens,hc_mult,hidden]")
+    tokens, hc, width = hidden.shape
+    if kv.shape != (tokens, hc + 1, width) or weight_hidden.shape != (hc, width) or weight_embed.shape != (hc, width):
+        raise ValueError("Engram kv and learned weights must match the HC trunk")
+    if eps <= 0 or clamp_value <= 0:
+        raise ValueError("Engram eps and clamp_value must be positive")
+    x, k, v = hidden.float(), kv[:, :hc].float(), kv[:, hc].float()
+    rstd_x = torch.rsqrt(x.square().mean(-1) + eps)
+    rstd_k = torch.rsqrt(k.square().mean(-1) + eps)
+    raw_dot = ((x * weight_hidden.float()) * (k * weight_embed.float())).sum(-1)
+    dot = raw_dot * rstd_x * rstd_k * width**-0.5
+    score = (dot.abs().clamp_min(clamp_value).sqrt() * dot.sign()).sigmoid()
+    output = (x + score[..., None] * v[:, None]).bfloat16()
+    if image_token_mask is not None:
+        output = torch.where(image_token_mask[:, None, None], hidden, output)
+    return output
+
+
+def _engram_gate(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    return {_out(op): engram_gate(env["engram_hidden"], env["engram_kv"], rt.weight(op, "engram.q_weight"),
+                                 rt.weight(op, "engram.k_weight"), eps=op.attrs["eps"],
+                                 clamp_value=op.attrs["clamp_value"], image_token_mask=env.get("image_token_mask"))}
+
+
 def _rmsnorm(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     (key,) = op.inputs
     x = _q_a(rt, env) if key == "q_a" else _input(env, key)
@@ -682,6 +723,8 @@ _KERNELS: dict[str, _Fn] = {
 _GLUE: dict[str, _Fn] = {
     "engram_hash": _engram_hash,
     "engram_gather": _engram_gather,
+    "engram_projection": _engram_projection,
+    "engram_gate": _engram_gate,
     "router_topk": _router_topk,
     "moe_combine": _moe_combine,
     "swa_kv_store": _swa_kv_store,

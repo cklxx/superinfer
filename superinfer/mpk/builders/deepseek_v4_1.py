@@ -150,7 +150,7 @@ class PlanOp:
     """One op of the decode graph. `kernel` is None when the SM90 runtime has no task for it."""
 
     name: str
-    stage: str  # embed | attn | moe | mlp | head | mtp
+    stage: str  # embed | attn | moe | mlp | head | mtp | engram
     kernel: str | None
     inputs: dict[str, tuple[int, ...]]
     outputs: dict[str, tuple[int, ...]]

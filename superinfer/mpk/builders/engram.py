@@ -136,3 +136,34 @@ def build_engram_gather_plan(config: Mapping[str, Any], *, layer: int, batch: in
                      target_cc=90, attention_impl="engram module", include_mtp=False, ops=ops, derived=derived,
                      unmodeled={"engram_layer_ids": "Engram rows have no wired projection or engram_gate consumer"},
                      kv_cache_bytes=0)
+
+
+def build_engram_plan(config: Mapping[str, Any], *, layer: int, batch: int = 1,
+                      row_range: tuple[int, int] | None = None) -> Any:
+    """Engram module: explicit host windows and [batch,hc_mult,hidden] trunk -> gated trunk.
+
+    The projection and both RMSNorm weights use the released checkpoint tensor names.
+    No HC mixing, decoder execution, tokenizer compression or remote gather is implied.
+    """
+    from superinfer.mpk.builders.deepseek_v4_1 import PlanOp, _op_bytes
+
+    cfg = config.get("text_config", config)
+    plan = build_engram_gather_plan(config, layer=layer, batch=batch, row_range=row_range)
+    hc, hidden = int(cfg["hc_mult"]), int(cfg["hidden_size"])
+    if hc < 1:
+        raise ValueError("Engram gate needs positive hc_mult")
+    shape = plan.ops[-1].outputs["engram_rows"]
+    kv, trunk = (batch, hc + 1, hidden), (batch, hc, hidden)
+    plan.ops += [
+        PlanOp("engram_projection", "engram", None, inputs={"engram_rows": shape}, outputs={"engram_kv": kv},
+               weights={"engram.wkv": ((hc + 1) * hidden, shape[1] * shape[2])}, layer=layer),
+        PlanOp("engram_gate", "engram", None, inputs={"engram_hidden": trunk, "engram_kv": kv},
+               outputs={"engram_output": trunk}, weights={"engram.q_weight": (hc, hidden),
+                                                         "engram.k_weight": (hc, hidden)}, layer=layer,
+               attrs={"eps": float(cfg["rms_norm_eps"]), "clamp_value": 1e-6}),
+    ]
+    for index, op in enumerate(plan.ops):
+        op.index = index
+        _op_bytes(op, 2)
+    plan.unmodeled = {}
+    return plan

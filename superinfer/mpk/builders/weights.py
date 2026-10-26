@@ -261,6 +261,9 @@ _GLOBAL_RULES: dict[str, tuple[tuple[str, ...], ...]] = {
     "lm_head": (("head.weight",), ("lm_head.weight",)),
 }
 _LAYER_RULES["engram.embed.weight"] = (("{p}.engram.embed.weight",),)
+_LAYER_RULES["engram.wkv"] = (("{p}.engram.wkv.weight",),)
+_LAYER_RULES["engram.q_weight"] = (("{p}.engram.q_weight",),)
+_LAYER_RULES["engram.k_weight"] = (("{p}.engram.k_weight",),)
 # Plan weights V4.1 stores no tensor for, and why (reported as unmapped, not skipped).
 _NO_TENSOR = {
     "q_norm.weight": "dense_attention's per-head q norm (head_dim) has no V4.1 tensor; attn.q_norm is the "

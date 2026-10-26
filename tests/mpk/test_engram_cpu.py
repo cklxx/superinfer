@@ -9,9 +9,9 @@ import torch
 from safetensors.torch import save_file
 
 from superinfer.engine._safetensors import load_checkpoint
-from superinfer.mpk.adapters.cpu.runtime import UnsupportedOpError
+from superinfer.mpk.adapters.cpu.runtime import UnsupportedOpError, engram_gate
 from superinfer.mpk.builders.bind import bind_runtime
-from superinfer.mpk.builders.engram import build_engram_gather_plan
+from superinfer.mpk.builders.engram import build_engram_gather_plan, build_engram_plan
 from superinfer.mpk.builders.weights import map_parameters, open_checkpoint, synthetic_config
 
 pytestmark = pytest.mark.portable
@@ -68,3 +68,60 @@ def test_engram_row_block_subtracts_its_origin_and_refuses_remote_ids(tmp_path):
         with pytest.raises(UnsupportedOpError, match=rf"row {row} is outside local block.*engram_nvshmem_get"):
             runtime.execute({"engram_hash_ids": torch.full((1, 6), row)})
     runtime.close()
+
+
+def numpy_gate(hidden, kv, wh, we, eps, clamp=1e-6):
+    """Independent normalized-vector transcription of tile_kernels/torch/engram.py:183-248."""
+    x, packed = hidden.float().numpy().astype(np.float64), kv.float().numpy().astype(np.float64)
+    k, value = packed[:, :-1], packed[:, -1]
+    q = x / np.sqrt(np.mean(x * x, axis=-1, keepdims=True) + eps) * wh.float().numpy()
+    key = k / np.sqrt(np.mean(k * k, axis=-1, keepdims=True) + eps) * we.float().numpy()
+    dot = np.sum(q * key, axis=-1) / np.sqrt(x.shape[-1])
+    signed = np.sign(dot) * np.sqrt(np.maximum(np.abs(dot), clamp))
+    gates = 1 / (1 + np.exp(-signed))
+    return torch.from_numpy(x + gates[..., None] * value[:, None]).bfloat16(), dot
+
+
+def test_engram_collision_fixture_runs_gather_projection_and_gate_through_cpu(tmp_path):
+    cfg = module_config()
+    plan = build_engram_plan(cfg, layer=1, batch=3)
+    hc, hidden = cfg["text_config"]["hc_mult"], 8
+    generator = torch.Generator().manual_seed(47)
+    table = torch.randn(72, 3, generator=generator).bfloat16()
+    projection = (torch.randn((hc + 1) * hidden, 18, generator=generator) / 4).bfloat16()
+    wh = torch.linspace(-1.5, 1.0, hc * hidden).reshape(hc, hidden).bfloat16()
+    we = torch.linspace(0.2, 1.7, hc * hidden).reshape(hc, hidden).bfloat16()
+    trunk = torch.randn(3, hc, hidden, generator=generator).bfloat16()
+    runtime = bind_module(tmp_path, cfg, plan, {"layers.1.engram.embed.weight": table,
+                                              "layers.1.engram.wkv.weight": projection,
+                                              "layers.1.engram.q_weight": wh, "layers.1.engram.k_weight": we})
+    inputs = {"ngram_token_ids": torch.tensor(WINDOWS, dtype=torch.int32), "engram_hidden": trunk}
+    env = runtime.execute(inputs)
+    rows = table[torch.tensor(HASHES)]
+    kv = torch.nn.functional.linear(rows.flatten(1), projection).reshape(3, hc + 1, hidden)
+    expected, dot = numpy_gate(trunk, kv, wh, we, cfg["text_config"]["rms_norm_eps"])
+    assert np.any(dot < 0) and np.any(dot > 0)
+    assert torch.equal(env["engram_rows"], rows)
+    assert torch.equal(env["engram_kv"], kv)
+    assert torch.equal(env["engram_output"], expected)
+    assert not torch.equal(expected, trunk)
+    # Distinct windows hash to the same first bucket; gather and gate both execute.
+    assert torch.equal(env["engram_rows"][0, 0], env["engram_rows"][2, 0])
+    inputs["image_token_mask"] = torch.tensor([False, True, False])
+    masked = runtime.execute(inputs)
+    assert (masked["engram_hash_ids"][1] == -1).all()
+    assert torch.equal(masked["engram_output"][1], trunk[1])
+    assert torch.equal(masked["engram_output"][[0, 2]], expected[[0, 2]])
+    runtime.close()
+
+
+def test_engram_signed_sqrt_gate_handles_zero_negative_and_clamped_dots():
+    x = torch.tensor([[[0., 0.], [1., 1.], [1., -1.], [1., 1.]]]).bfloat16()
+    kv = torch.tensor([[[1., 1.], [-1., -1.], [1., -1.], [1., 1.], [2., -2.]]]).bfloat16()
+    wh = torch.tensor([[1., 1.], [1., 1.], [1., 1.], [1e-8, 1e-8]]).bfloat16()
+    we = torch.ones_like(wh)
+    actual = engram_gate(x, kv, wh, we, eps=1e-5)
+    expected, dot = numpy_gate(x, kv, wh, we, 1e-5)
+    assert dot[0, 0] == 0 and dot[0, 1] < 0 and dot[0, 2] > 0 and 0 < dot[0, 3] < 1e-6
+    assert torch.equal(actual, expected)
+    assert torch.equal(actual[0, 0], torch.tensor([1., -1.]).bfloat16())  # sigmoid(0)=1/2
