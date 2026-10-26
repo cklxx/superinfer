@@ -7,19 +7,16 @@ to read it to run them. The DeepInfer node steps that stand alone (S0, S3) are i
 
 ## 0. What a session settles today
 
-| Step of the command | Expected outcome on the full V4.1 checkpoint | Why |
-|---|---|---|
-| `preflight` | PASS | checks only |
-| `deepinfer` | PASS: the DeepInfer S3 numbers (no measured value exists yet) | independent of MPK |
-| `mpk` | **FAIL**: the MPK server exits 1 before `/health` with one line, `superinfer: MPK V4.1: checkpoint tensor layers.0.attn.wq_a.weight is F8_E4M3, plan dtype is bf16; ...` | a dtype gap. The released checkpoint is FP8 (attention, shared experts) and FP4 (routed experts), and the owned SM90 linear and MoE tasks are BF16-only, so `map_parameters` refuses before any weight is read. The memory refusal of `bind_runtime` (1102.93 GB of BF16 against 141 GB, §10 I-1) comes after it and is not reached |
-| `ref`, `compare` | not reached | the command stops at the first failing step |
+Engram is refused during `preflight`, before checkpoint loading or device checks: the default full run exits 3
+and records `REFUSED`, with zero GPU-minutes. The one-line report names layers 1,14 and the bundled release's
+capacity facts: tables 366.22 GiB, 45.78 GiB per rank over 8, 82.10 GiB of the 111.62 GiB budget, and 29.52 GiB
+headroom per rank. Totals use the operator sheet's rounded components (36.32 + 45.78 = 82.10 GiB).
 
-Recording that outcome is the point of the session. If the line is instead a Traceback ending in
-`DtypeMismatchError` with the same message, the checkout predates MPKBIND's one-line form; the outcome is the
-same. Two more gaps wait behind the dtype gap, in this order: the BF16 plan does not fit one H200 (§7 G1 shows that
-refusal directly), and the op kinds `superinfer/mpk/adapters/mirage/wire.py` has no registration function for (6 on the full plan, 236 of 841 ops; a reduced BF16 checkpoint reaches it, §7 G3). Run the
-comparison for the reached rows by hand (§6).
-The "First smoke" section below is the only device run that gets past that refusal today.
+`--drop-engram-layers` explicitly selects the incomplete decoder. Its `plan.json` keeps layers 1,14 in `unmodeled`
+and `dropped_engram_layers`; the rank plans request no gathers for them. The session log, MPK run record,
+collected `summary.json` and `comparison.txt` each name `ENGRAM-FREE SUBSET: layers 1,14 lookups not run`.
+Other plan gaps and device checks still apply. The CPU `--dry-run` audits and prints the default device refusal,
+then continues its rehearsal; with the subset flag it uses 16 tiny layers to include both layers 1 and 14.
 
 ## 1. Before renting (any machine, no GPU, ≈ 1 min)
 
