@@ -14,6 +14,8 @@ What rank r of N holds (design section 3, the (8,8,8) row):
   [r G/N, (r+1) G/N): their Wv.group rows and the matching out_proj (wo_b) columns. o_proj then holds a partial sum
   of the stream, which one allreduce per layer completes. The KV path (Wq.A|Wkv.A, the compressor, the indexer) and
   every norm are replicated: one KV head is shared by all query heads, so every rank attends over the same rows.
+  This cut is not strict ownership. It holds 2,403,743,168 B per rank that every other rank also holds, and no rank
+  holds mtp.*; `ownership.py` gives every element one owner (docs/reports/8card-design.md section 7, tasks 11-13).
 * MoE: routing is replicated (gate.weight, gate.bias over all experts), so every rank sees the same top-k. Rank r
   holds routed experts [r E/N, (r+1) E/N) and computes only the selected ones it holds, which may be none; the shared
   expert is column-cut, rows [r S/N, (r+1) S/N) of w1 and of w3 and those columns of w2. moe_combine sums the rank's

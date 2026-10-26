@@ -211,3 +211,157 @@ token, 1.52 ms at η 0.6 and α 3 µs. It is 0.204 ms (11.8%) faster than TP 4 o
 smallest feasible (N 5, TP 4). N ≤ 4 is ruled out by bytes (127.15 GB or more per card against 119.85). TP 1 wins only
 if an allreduce costs more than 35.7 µs. Task 1, the FP8/FP4 packed operand path, blocks the real model and comes
 first.
+Strict ownership (§7) changes the cut: 63.664 GB per card with `mtp.*` owned, 2.715 GB read per token, and 252
+collectives instead of 81. It is faster than the replicated cut only if one collective costs under 1.92 µs.
+
+## 7. Strict ownership: one owner per parameter element
+
+Requirement (kailun): parameters are absolutely independent. Every element of every checkpoint tensor has exactly
+one owner rank, and nothing is copied silently. The (8,8,8) cut of sections 1–6 does not meet it.
+`superinfer/mpk/builders/tp_shard.py` replicates the KV path, every norm, the router, the hyper-connection mixers,
+the Engram projections, the embedding and the final norm on all 8 ranks (`split_axis` returns None for them,
+`tp_shard.py:257-265`), and it gives `mtp.*` to no rank at all.
+
+### 7.1 The numbers missing today
+
+From `tests/server/models/checkpoints/deepseek_v4_1/tensors.tsv`, pinned by
+`tests/mpk/test_ownership.py::test_todays_cut_holds_2_404_gb_of_replicas_per_rank_and_no_mtp`:
+
+| | bytes |
+|---|---:|
+| rank 0 holds today | 64,776,101,632 (64.776 GB) |
+| of which every other rank also holds | 2,403,743,168 (2.404 GB, 3.7%) |
+| the 8 ranks hold in total | 518.209 GB |
+| the main stack, each byte once | 501,382,611,408 (501.383 GB) |
+| duplicate copies across the 8 ranks | 16.826 GB (7 × 2.404) |
+| `mtp.*`, owned by no rank | 7,932,874,632 (7.933 GB); today's cut covers 98.4% of the checkpoint |
+| whole checkpoint, each byte once | 509,315,486,040 (509.315 GB) |
+
+The 2.404 GB, by tensor kind and summed over the layers:
+
+| tensor kind | GB |
+|---|---:|
+| `embed` | 1.324 |
+| `engram.wkv` | 0.315 |
+| `attn.wq_a` | 0.262 |
+| `ffn.gate` | 0.157 |
+| `attn.wkv` | 0.105 |
+| `hc_{attn,ffn}_fn` | 0.157 together |
+| `indexer.wq_b` | 0.042 |
+| `compressor.{wkv,wgate}` | 0.037 |
+| norms, biases, small mixers | 0.004 |
+
+### 7.2 The ownership map
+
+**Artifact:** `docs/reports/artifacts/v41-ownership-w8.tsv`, 1,613 rows, one per tensors.tsv row. `{e}` rows stand
+for their experts. Each row gives the name, dtype, shape, count, axis, bytes and `rank:lo-hi` per owner. It is
+written by `python -m superinfer.mpk.builders.ownership --tensors … --config … --out …`.
+
+**Rules** (`superinfer/mpk/builders/ownership.py`):
+- **Kept from sections 1–6:** heads, o_groups, shared-expert columns, the lm_head and Engram table rows, and each
+  routed expert whole on one rank. The `mtp.*` experts follow the same rule, 128 of them, 16 per rank.
+- **Every formerly replicated tensor:** contiguous row ranges `[r n/8, (r+1) n/8)`.
+  - FP8 codes are cut on whole 32-row scale blocks, and their scales on the matching block rows. The Engram tables'
+    per-row scales are cut on the same rows as the codes.
+  - The router rows and both biases land on the rank that holds those experts.
+  - A tensor with fewer rows than ranks leaves ranks out: `hc_*_scale` [3] goes to ranks 2, 5 and 7,
+    `engram.{q,k}_weight` [4, 5120] to ranks 1, 3, 5 and 7, and `confidence_head` to rank 7.
+- **Rows, never columns.** An owner computes whole dot products, and the ranks' results are only gathered, which
+  is exact. A column cut would leave partial sums whose cross-rank addition order changes the fp32 rounding, which
+  breaks the world-8 bit-identity that `tests/mpk/test_cpu_group.py` asserts.
+
+**Test** (`tests/mpk/test_ownership.py`, 6 passed):
+- (a) Owners cover 100% of the checkpoint bytes, tensor by tensor: 509,315,486,040 of 509,315,486,040.
+- (b) No element has two owners. Along each cut axis the ranges tile [0, n) once, and each routed expert's w1, w2,
+  w3 and scales have one owner: 48 per rank in the main stack, 16 in `mtp.*`.
+- (c) The deliberately replicated tensors, `ownership.REPLICATED`, are listed by name with bytes and reason. The
+  list is **empty**: no tensor needs replication.
+- Codes and scales are cut on the same blocks, and the committed TSV equals what the code produces.
+
+**No tensor is left unowned.** Each one has a row cut that tiles 8 ranks:
+- FP8: `wq_a` 1280 = 8 × 5 blocks, `wkv` 512 = 8 × 2, `indexer.wq_b` 4096 = 8 × 16, `engram.wkv` 25600 = 8 × 100,
+  `main_proj` 5120 = 8 × 20;
+- BF16: 384 router rows = 8 × 48, 129,280 embedding rows = 8 × 16,160;
+- the tensors with fewer rows than ranks, listed above.
+
+The cost of owning everything is the communication below, not memory.
+
+### 7.3 New per-card bytes
+
+| per card | today (replicated) | strict ownership |
+|---|---:|---:|
+| stored, main stack | 64.776 GB | 62.673 GB (501.383 / 8) |
+| stored, with `mtp.*` | 64.776 GB (mtp held by none) | 63.664 GB (every rank 63.664 GB, within 52 KB) |
+| HBM read per token | 3.66 GB | 2.715 GB |
+
+The replicated tensors other than the embedding are read in full by every card every token: 1,079,915,968 B. That
+matches §1's A_kv + R + H per layer × 40 + P_engram = 1.082 GB. Under strict ownership each card reads 1/8 of
+them, saving 0.945 GB per card per token. The embedding is one row per token either way.
+
+### 7.4 What each rank must now fetch, and which collective carries it
+
+A rank computes only with what it owns. Where a full vector is needed, the owners contribute their pieces to a
+**slotted sum allreduce**: each rank writes its owned elements and +0 everywhere else, and the sum hands every rank
+the whole vector exactly. It is the same mechanism as the slotted argmax (`argmax_pack` / `argmax_unpack`, patch
+0006). bf16 values ride as themselves; fp32 values ride as 4 byte lanes.
+
+**(i) Parameters fetched per token, appended to the existing 80 allreduces.** These are the norm weights. Every
+rank normalises the whole stream (rmsnorm's mean is over all 5120), so it needs the whole weight vector. Each
+weight rides the allreduce that completes just before its use, at no extra collective:
+
+| allreduce | carries, besides the 10,240 B stream | payload | added per token |
+|---|---|---:|---:|
+| AR1 of layer L (after `o_proj`) | `ffn_norm` of layer L, 5120 bf16 | 10,240 → 20,480 B | 40 × 10,240 |
+| AR2 of layer L (after `moe_combine`) | layer L+1's `attn_norm` 5120, `q_norm` 1280 and `kv_norm` 512 bf16; `compressor.norm` 512 on layers 2, 8, 14, 20; `indexer.k_norm` 128 on the same 4 | 10,240 → 24,064 B (25,344 on 4 layers) | 39 × 13,824 + 4 × 1,024 + 4 × 256 |
+| AR2 of layer 39 | the final `norm` 5120 bf16 | 10,240 → 20,480 B | 10,240 |
+| **total on the existing 80** | | | **964,096 B per token** |
+
+Layer 0's `attn_norm`, `q_norm` and `kv_norm` (13,824 B) ride the embedding fetch G_E below.
+
+**(ii) Activations that now come from an owner, each needing a new collective.** These cannot ride AR1 or AR2,
+because each depends on the result of the allreduce before it:
+
+| new collective | per | what the owners computed | payload | count per token |
+|---|---|---|---:|---:|
+| G_E | token | the embedding row of the input token, from its vocab-row owner | 10,240 B (+ 13,824 B of layer-0 norms) | 1 |
+| G_A | layer | `q_a` 1280 and `kv` 512 rows of `wq_a`/`wkv`; compressor `wkv`/`wgate` outputs (512 each) on 4 and 3 layers; `indexer.weights_proj` 32 on 8 | 3,584 B (+1,024 per compressor output, +64) | 40 |
+| G_I | index layer | `indexer.wq_b` rows: the 4096-wide index query from the gathered `q_a`; `indexer.wk` 128 on 4 | 8,192 B (+256) | 8 |
+| G_R | layer | the router: each rank scores its own 48 experts, with bias, and sends its top-6 (selection key, weight, id: 12 lanes). The global top-6 is exactly the top-6 of the union, because scoring is per expert (`sqrtsoftplus`) and `norm_topk_prob` normalises over the selected 6 only (`config.json:55-58`) | 1,152 B | 40 |
+| G_H | sub-layer | hyper-connection mixes: each `hc_*_fn` row owner's 3 of 24 fp32 mixes | 192 B | 80, once the plan models hyper-connections |
+| G_X | Engram layer | the Engram projection's 25,600 output rows, and the `q_weight`/`k_weight` rows | 51,328 B | 2, once the plan models Engram |
+
+Collectives per token: 81 → 170 for what the plan models today (+1 G_E, +40 G_A, +8 G_I, +40 G_R), and → 252 once
+hyper-connections and Engram are in the plan. §1's byte count already includes their weights, so 252 is the
+like-for-like figure.
+
+A slotted gather of 4 to 51 KB costs latency, not bandwidth. The bytes are about 1 MB per token per rank, which is
+about 1 µs at 900 GB/s NVLink.
+
+### 7.5 What it does to T(8,8,8)
+
+`T = B / (η BW) + n_coll · α`, with η 0.6 and BW 4.8 TB/s, as in §1:
+
+| α | today: 3.66 GB, 81 collectives | strict: 2.715 GB, 252 collectives |
+|---:|---:|---:|
+| 1 µs | 1.352 ms | 1.195 ms |
+| 1.92 µs | 1.426 ms | 1.427 ms |
+| 3 µs | 1.514 ms | 1.699 ms (+12%) |
+| 5 µs | 1.676 ms | 2.203 ms |
+| 10 µs | 2.081 ms | 3.463 ms |
+
+**Strict ownership is faster only if one collective costs less than 1.92 µs.** At the α of 3 µs assumed in §1, it
+costs 0.185 ms per token. Task 9 measures α. The script is `lab/runs/own/design.py`, not committed.
+
+### 7.6 What changes in the tasks
+
+The ownership rules are already in code: `builders/ownership.py`. Its test (a)–(c) and the artifact are committed.
+The runtime still runs the replicated cut of sections 1–6. Strict ownership adds three tasks:
+
+| # | task | acceptance test | verifies on |
+|---|---|---|---|
+| 11 | `tp_shard` cuts by `ownership.owners`, and rank plans gain G_E, G_A, G_I and G_R as slotted sum allreduces; the norm weights ride AR1 and AR2 | per rank, the stored bytes equal the map's (63.664 GB with `mtp.*`); `check_tp_shards` finds no element on two ranks | CPU |
+| 12 | `CPUGroupRuntime` runs the strict cut | logits bit-identical to world 1 on the tiny and packed synthetics, as task 4 asserts today | CPU |
+| 13 | register the 89 new collectives (`wire --register-only --world 8`) | rank 0 to 7 register 984 + 89 ops, 170 tile allreduces | CPU (count) |
+
+Task 9's α decides between the two cuts. Below 1.92 µs strict ownership is also the faster single stream. Above
+it, strict ownership costs `171 · α − 0.328 ms` per token, and that is the price of the requirement.

@@ -9,7 +9,7 @@
     runtime.metrics() -> dict                           # runtime, device, plan_ops, steps, peak_hbm_bytes, kernels
 
 `shard` (a `builders.shard.PlanShard`) and `link` (its `send(tensors)` / `receive()` to the next and previous rank)
-bind one pipeline rank: `plan` is then the shard's plan. Only an adapter whose binder sets `runs_shards` takes one;
+bind one pipeline rank: `plan` is then the shard's plan. Only a CPU adapter whose binder sets `runs_shards` takes one;
 any other refuses with RuntimeError rather than run a slice of the model as if it were all of it, and a forced adapter
 refuses before its availability is checked, since no machine would let it run one.
 
@@ -120,6 +120,10 @@ class BoundRuntime(ABC):
 
 
 def _refuse_shard(binder: port.RuntimeBinder, shard: Any) -> None:
+    if binder.accelerators:
+        raise RuntimeError(
+            f"bind_runtime: --mpk-pipeline-ranks is a CPU-only pipeline tool; pipeline sharding is refused for the "
+            f"device path ({binder.name}, rank {shard.rank} of {shard.ranks})")
     if not getattr(binder, "runs_shards", False):
         raise RuntimeError(
             f"bind_runtime: the {binder.name} adapter cannot run a plan shard (rank {shard.rank} of "
