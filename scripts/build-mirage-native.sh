@@ -13,8 +13,9 @@
 #   scripts/build-mirage-native.sh --fetch-cuda12 DIR   # assemble a no-root CUDA 12.8 toolkit from NVIDIA's
 #                                                       # redistributable tarballs into DIR, then exit
 # Environment (defaults in brackets):
-#   CUDA_HOME    a CUDA 12.x toolkit root with bin/nvcc [required]
-#   MIRAGE_SRC   a local Mirage clone containing commit $MIRAGE_COMMIT [~/projects/mirage-mpk]; only read
+#   CUDA_HOME    a CUDA 12.x toolkit root with bin/nvcc [/usr/local/cuda-12.4]
+#   MIRAGE_SRC   a local Mirage clone containing commit $MIRAGE_COMMIT [~/projects/mirage-mpk]; cloned if absent
+#   PY           node interpreter, also used to select the build ABI [repo .venv/bin/python]
 #   BUILD_ROOT   scratch: source checkout, build tree, build-only venv [~/.cache/superinfer/mirage-native]
 #   HOST_CXX     host compiler; CUDA 12.8 nvcc accepts gcc <= 14 [g++-14 if present, else g++]
 #   CMAKE CARGO UV JOBS                                [cmake, cargo, uv on PATH or ~/.local/bin; nproc]
@@ -26,7 +27,7 @@ Z3_SOLVER=z3-solver==4.16.0.0
 CUDA12_REDIST=12.8.1
 CUDA12_COMPONENTS=(cuda_nvcc cuda_cudart cuda_cccl libcublas libcurand cuda_nvrtc cuda_profiler_api cuda_nvtx)
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$(dirname "${BASH_SOURCE[0]}")/node-env.sh"
 RUNTIME="$REPO/superinfer/mpk/adapters/mirage/runtime"
 PYABI=cpython-312-x86_64-linux-gnu
 CORE_SO="core.$PYABI.so"
@@ -82,8 +83,6 @@ fi
 [[ $# -eq 0 ]] || { echo "usage: CUDA_HOME=... $0 | $0 --fetch-cuda12 DIR" >&2; exit 2; }
 
 # --- prerequisites, in order; the first missing one stops the script ------------------------------------------
-PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin"
-MIRAGE_SRC="${MIRAGE_SRC:-$HOME/projects/mirage-mpk}"
 BUILD_ROOT="${BUILD_ROOT:-$HOME/.cache/superinfer/mirage-native}"
 CMAKE="${CMAKE:-cmake}" CARGO="${CARGO:-cargo}" UV="${UV:-uv}" JOBS="${JOBS:-$(nproc)}"
 if [[ -z "${HOST_CXX:-}" ]]; then command -v g++-14 >/dev/null 2>&1 && HOST_CXX=g++-14 || HOST_CXX=g++; fi
@@ -107,9 +106,9 @@ need_cmd "$HOST_CXX" "host C++ compiler"; need_cmd "$HOST_CC" "host C compiler"
 host_major=$("$HOST_CXX" -dumpversion | cut -d. -f1)
 (( host_major <= 14 )) || die "a host g++ <= 14 for CUDA 12 nvcc (HOST_CXX=$HOST_CXX is $host_major; install gcc-14)"
 need_cmd "$UV" "uv creates the build-only venv"
-[[ -x "$REPO/.venv/bin/python" ]] || die "$REPO/.venv/bin/python (the repo venv; its interpreter sets the ABI)"
-"$REPO/.venv/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' \
-  || die "python 3.12 in $REPO/.venv (the artefact is $CORE_SO)"
+[[ -x "$PY" ]] || die "PY=$PY (run bash scripts/node-bootstrap.sh to create the repo venv)"
+"$PY" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' \
+  || die "python 3.12 at PY=$PY (the artefact is $CORE_SO)"
 [[ -n "${CUDA_HOME:-}" ]] || die "CUDA_HOME (a CUDA 12.x toolkit; get one with: $0 --fetch-cuda12 DIR)"
 [[ -x "$CUDA_HOME/bin/nvcc" ]] || die "$CUDA_HOME/bin/nvcc (CUDA_HOME must hold a full nvcc, not only ptxas)"
 cuda_ver=$("$CUDA_HOME/bin/nvcc" --version | sed -n 's/.*release \([0-9.]*\),.*/\1/p')
@@ -120,10 +119,15 @@ done
 if glibc_needs_patch && math_unpatched "$CUDA_HOME"; then
   die "a glibc-2.41-compatible $CUDA_HOME/include/crt/math_functions.h (sinpi/cospi/rsqrt lack noexcept; $0 --fetch-cuda12 $CUDA_HOME patches it)"
 fi
+if [[ ! -e "$MIRAGE_SRC" ]]; then
+  say "cloning Mirage into $MIRAGE_SRC"
+  mkdir -p "$(dirname "$MIRAGE_SRC")"
+  git clone --quiet --no-checkout --branch mpk https://github.com/mirage-project/mirage.git "$MIRAGE_SRC"
+fi
 git -C "$MIRAGE_SRC" cat-file -e "$MIRAGE_COMMIT^{commit}" 2>/dev/null \
   || die "Mirage commit $MIRAGE_COMMIT in MIRAGE_SRC=$MIRAGE_SRC (git clone -b mpk https://github.com/mirage-project/mirage $MIRAGE_SRC)"
 [[ -f "$RUNTIME/persistent_kernel.py" && -d "$RUNTIME/_native" ]] || die "the copied runtime at $RUNTIME"
-say "prerequisites ok: CUDA $cuda_ver ($CUDA_HOME), $HOST_CXX $host_major, cmake $cmake_ver, $("$CARGO" --version)"
+say "prerequisites ok: PY=$PY, CUDA $cuda_ver ($CUDA_HOME), $HOST_CXX $host_major, cmake $cmake_ver, $("$CARGO" --version)"
 
 SRC="$BUILD_ROOT/src" VENV="$BUILD_ROOT/venv"
 export PATH="$CUDA_HOME/bin:$PATH" CUDA_HOME CC="$HOST_CC" CXX="$HOST_CXX" CUDACXX="$CUDA_HOME/bin/nvcc"
@@ -162,7 +166,7 @@ fi
 
 # --- build-only venv --------------------------------------------------------------------------------------------
 if [[ ! -x "$VENV/bin/python" ]]; then
-  "$UV" venv --quiet --python "$(readlink -f "$REPO/.venv/bin/python")" "$VENV"
+  "$UV" venv --quiet --python "$PY" "$VENV"
 fi
 "$UV" pip install --quiet --python "$VENV/bin/python" "cython>=3" setuptools "$Z3_SOLVER"
 Z3_PATH=$("$VENV/bin/python" -c 'import os, z3; print(os.path.dirname(z3.__file__))')
@@ -201,7 +205,12 @@ if [[ ! -f "$SRC/build/Makefile" ]]; then
     -DFORMAL_VERIFIER_LIBRARIES="$SRC/build/formal_verifier/release/libformal_verifier.so" \
     > "$BUILD_ROOT/cmake-configure.log" 2>&1 || { tail -30 "$BUILD_ROOT/cmake-configure.log" >&2; exit 1; }
 fi
-"$CMAKE" --build "$SRC/build" --target mirage_runtime -j "$JOBS" > "$BUILD_ROOT/cmake-build.log" 2>&1 \
+cmake_build_flags=()
+if [[ -f "$LIBRT" && -n "$(packed_missing_symbols "$LIBRT")" ]]; then
+  say "rebuilding stale archive: missing codegen symbol(s): $(packed_missing_symbols "$LIBRT" | tr '\n' ' ')"
+  cmake_build_flags+=(--clean-first)
+fi
+"$CMAKE" --build "$SRC/build" --target mirage_runtime "${cmake_build_flags[@]}" -j "$JOBS" > "$BUILD_ROOT/cmake-build.log" 2>&1 \
   || { grep -m5 -B2 -A5 'error' "$BUILD_ROOT/cmake-build.log" >&2; exit 1; }
 report "libmirage_runtime.a" "$before" "$(digest "$LIBRT")"
 
@@ -210,6 +219,15 @@ EXT="$SRC/python/mirage/$CORE_SO"
 before=$(digest "$EXT")
 stale=0
 [[ -f "$EXT" ]] || stale=1
+# A source stamp does not certify a cached extension. Check both its patch-series
+# provenance and the actual codegen strings, even when mtimes suggest it is fresh.
+EXT_STAMP="$BUILD_ROOT/.core-patches"
+[[ "$(cat "$EXT_STAMP" 2>/dev/null)" == "$series $(digest "$EXT")" ]] || stale=1
+missing_symbols=$(packed_missing_symbols "$EXT")
+if [[ -n "$missing_symbols" ]]; then
+  say "rebuilding $CORE_SO: missing codegen symbol(s): ${missing_symbols//$'\n'/, }"
+  stale=1
+fi
 for dep in "$LIBRT" "$SRC"/python/mirage/_cython/core.pyx "$SRC"/python/mirage/_cython/CCore.pxd \
            "$SRC/build/abstract_subexpr/release/libabstract_subexpr.so" \
            "$SRC/build/formal_verifier/release/libformal_verifier.so"; do
@@ -221,6 +239,9 @@ if (( stale )); then
     > "$BUILD_ROOT/cython-build.log" 2>&1 || { grep -m5 -B2 -A5 'error' "$BUILD_ROOT/cython-build.log" >&2; exit 1; }
   [[ -f "$EXT" ]] || { echo "setup.py build_ext did not produce $EXT (see $BUILD_ROOT/cython-build.log)" >&2; exit 1; }
 fi
+missing_symbols=$(packed_missing_symbols "$EXT")
+[[ -z "$missing_symbols" ]] || { echo "build-mirage-native: FAIL ($EXT missing codegen symbol(s): ${missing_symbols//$'\n'/, })" >&2; exit 1; }
+echo "$series $(digest "$EXT")" > "$EXT_STAMP"
 report "$CORE_SO" "$before" "$(digest "$EXT")"
 
 # --- install into the copied runtime ----------------------------------------------------------------------------

@@ -42,6 +42,19 @@ still exits 0. **Do not rent on such a branch**: on the node, the same step woul
 
 ## 2. Node setup (once per node, ≈ 15 min)
 
+The setup through the five bootstrap preflight rows is one command on the CUDA 12.4 image:
+
+```bash
+export TMPDIR=/data/tmp
+bash scripts/node-bootstrap.sh
+```
+
+It uses the repo venv throughout the node flow and supplies the CUDA, Mirage source and shared-library defaults.
+For the CPU rehearsal, set `CUDA_HOME` to a local CUDA 12.x toolkit and add `--cpu`; the native import and packed
+codegen checks still run, and the device check prints its skip reason. See `docs/boot-execution.md` S0.0 for
+overrides and the optional full model preflight. Source `scripts/node-env.sh` to reuse these exports in the shell
+for the subsequent commands below.
+
 From the repo root of a clean checkout of the branch the lead names:
 
 ```sh

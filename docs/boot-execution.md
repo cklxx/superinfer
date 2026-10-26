@@ -29,6 +29,33 @@ B runs with blocker 1 gone, and lead3 has that. C and D need blockers 2–6 gone
 
 ## S0.0 — bootstrap (before A; cap 20 min wall; the GPU idles)
 
+From a fresh clone on the CUDA 12.4 image, run:
+
+```bash
+export TMPDIR=/data/tmp
+bash scripts/node-bootstrap.sh
+```
+
+This creates the repo's Python 3.12 venv if absent, installs torch and the runtime dependencies into that same
+venv, clones Mirage if absent, builds the pinned source plus the repository's complete patch series, and runs
+the five bootstrap rows of `node-preflight.sh --bootstrap`. The defaults shared by build and preflight are
+`PY=$REPO/.venv/bin/python`, `CUDA_HOME=/usr/local/cuda-12.4`, `MIRAGE_SRC=$HOME/projects/mirage-mpk`, and
+`LD_LIBRARY_PATH=$CUDA_HOME/lib64:$CUDA_HOME/lib` (with any existing library path preserved). Each can be overridden
+in the environment. `PY` is also the interpreter that selects the native build ABI; the build's private venv
+holds only compiler dependencies, never the node's torch/runtime environment.
+
+For a CPU rehearsal with a local CUDA 12.x toolkit, use
+`CUDA_HOME=/path/to/cuda-12.x bash scripts/node-bootstrap.sh --cpu`. This installs CPU torch, omits flashinfer
+with an explicit reason, imports the actual native runtime and emits both packed task calls through the native
+core using meta tensors. Only the SM90 device row is skipped; this does not certify H200 execution.
+Pass `MODEL_DIR` to bootstrap (or `node-preflight.sh`) for the full eight checkpoint/W4A8 checks.
+
+Patch `0004` emits `v41_linear_packed_hopper_impl` and `v41_moe_packed_hopper_impl`; these are codegen strings in
+the host core, not exported CUDA symbols. Preflight names any missing symbol, then checks actual native emission
+when both strings are present. A source stamp saying "unchanged" does not certify a cached core: the build now
+checks the archive and extension for those strings and records the extension's patch series and digest. A stale
+archive is rebuilt and a stale extension is relinked before installation.
+
 Every dependency the MPK path has needed so far, with the exact command for each. Run it from the repo root of the
 named branch. `$PY` is the repo venv's python. The venv has no pip module, so installs go through
 `uv pip install --python $PY`.
@@ -51,7 +78,7 @@ start B.
 ## A — node preflight (cap 20 min wall; GPU idle except the last 10 s)
 
 ```bash
-bash scripts/node-preflight.sh $M                    # R2; on R1 the checkpoint row is expected to FAIL (no $M yet)
+bash scripts/node-preflight.sh --bootstrap           # R1; use "$M" instead of --bootstrap for R2's eight rows
 nvidia-smi --query-gpu=index,name,compute_cap,memory.total --format=csv | tee $OUT/gpus.csv
 # native Mirage core, docs/mpk-v41-run.md §2 (≈ 15 min): clone mirage @ 63af900, build, copy into superinfer/mpk/adapters/mirage/runtime/_native
 $PY -c "from superinfer.mpk.adapters.mirage.bind import _mirage_unavailable as u; from superinfer.mpk.adapters.mirage.runtime import RUNTIME_ROOT as r; from pathlib import Path; print(u(Path(r)) or 'mirage OK')" | tee $OUT/mirage.txt
