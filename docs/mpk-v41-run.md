@@ -16,7 +16,8 @@ headroom per rank. Totals use the operator sheet's rounded components (36.32 + 4
 and `dropped_engram_layers`; the rank plans request no gathers for them. The session log, MPK run record,
 collected `summary.json` and `comparison.txt` each name `ENGRAM-FREE SUBSET: layers 1,14 lookups not run`.
 Other plan gaps and device checks still apply. The CPU `--dry-run` audits and prints the default device refusal,
-then continues its rehearsal; with the subset flag it uses 16 tiny layers to include both layers 1 and 14.
+then continues its four-layer synthetic rehearsal. The synthetic config retains the release's Engram IDs `[1,14]`;
+with the subset flag, both omissions remain named in the rehearsal's plan and run record.
 
 ## 1. Before renting (any machine, no GPU, ≈ 1 min)
 

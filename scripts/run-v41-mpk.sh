@@ -246,9 +246,7 @@ mpk_row() {
     fi
     mkdir -p "$MPK_DIR"
     model=$MPK_DIR/checkpoint
-    # Keep both release Engram layers (1 and 14) in the subset rehearsal; all tensor widths stay tiny.
-    local dry_layers=4; if [ $DROP_ENGRAM = 1 ]; then dry_layers=16; fi
-    "$PY" -m superinfer.mpk.builders.weights --synthetic "$model" --layers "$dry_layers" --tiny \
+    "$PY" -m superinfer.mpk.builders.weights --synthetic "$model" --layers 4 --tiny \
       || { echo "synthetic checkpoint failed"; return 1; }
     envs+=(SUPERINFER_MPK_RUNTIME=cpu)
     collect+=(--runtime cpu --revision synthetic)
