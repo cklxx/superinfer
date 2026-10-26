@@ -46,3 +46,16 @@ def test_stale_core_diagnostic_names_each_missing_codegen_symbol(tmp_path, missi
         ["bash", "-uc", 'source "$1"; packed_missing_symbols "$2"', "bash", str(ENV_SCRIPT), str(core)],
         capture_output=True, text=True, check=True)
     assert result.stdout.splitlines() == [missing]
+
+
+def test_preflight_names_the_selected_interpreter_when_it_cannot_run(tmp_path):
+    python = str(tmp_path / "missing-python")
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts/node-preflight.sh"), "--cpu", "--bootstrap"],
+        cwd=tmp_path, env={**os.environ, "PY": python}, capture_output=True, text=True)
+    assert result.returncode == 1
+    rows = [line for line in result.stdout.splitlines() if line and not line.startswith("NODE-PREFLIGHT:")]
+    assert len(rows) == 5, result.stdout
+    native_import = next(line for line in rows if line.startswith("native import"))
+    assert f"FAIL (PY={python};" in native_import
+    assert "sm90 device" in result.stdout and "SKIPPED (--cpu:" in result.stdout
