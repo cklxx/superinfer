@@ -115,7 +115,7 @@ def test_a_reduced_or_values_free_fixture_is_refused_for_the_smoke(tmp_path) -> 
 
 
 def test_without_an_sm90_card_the_smoke_fails_in_one_line_and_writes_nothing(tmp_path, capsys) -> None:
-    problem = sc.device_problem(1, sc.fixture_device_bytes())
+    problem = sc.device_problem(sc.fixture_device_bytes())
     if problem is None:
         pytest.skip("an SM90 card with room for the fixture is visible")
     assert sc.main(["smoke", "--fixture", str(tmp_path / "fx")]) == 1
@@ -128,7 +128,7 @@ def test_the_dry_run_passes_with_every_g6_field(tmp_path, capsys) -> None:
     assert sc.main(["smoke", "--dry-run", "--fixture", str(tmp_path / "missing"),
                     "--report", str(tmp_path / "r.jsonl")]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
-    assert lines[-1].startswith("SMOKE-W4A8: DRY-RUN PASS mpk/cpu 1 card, bf16 activations, w4a8 weights, in 16 out 8")
+    assert lines[-1].startswith("SMOKE-W4A8: DRY-RUN PASS mpk/cpu bf16 activations, w4a8 weights, in 16 out 8")
     assert any(line.startswith("DRY map: 0 unmapped ops") and "packed refusal none" in line for line in lines)
     assert any(line.startswith("DRY wiring: 196 ops resolve, unwired kinds none") for line in lines)
     report = json.loads((tmp_path / "r.jsonl").read_text())

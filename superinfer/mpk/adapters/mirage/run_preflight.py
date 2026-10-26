@@ -8,7 +8,7 @@ from pathlib import Path
 
 from superinfer.mpk.adapters.mirage import wire
 from superinfer.mpk.adapters.mirage.bind import HBM_FRACTION
-from superinfer.mpk.adapters.mirage.single_card import release_cut
+from superinfer.mpk.adapters.mirage.single_card import target_plan
 from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES, build_v41_graph
 from superinfer.mpk.builders.engram_subset import subset_line
 from superinfer.mpk.builders.weights import FIXTURE_CONFIG
@@ -20,7 +20,7 @@ def release_memory() -> str:
     world = 8
     tables = sum(text["engram_num_embeddings"]) * text["engram_head_dim"] * 2
     # Match the operator sheet's arithmetic on displayed components: 36.32 + 45.78 = 82.10 GiB.
-    resident = round(max(release_cut(world)["rank_bytes"]) / 2**30, 2) + round(tables / world / 2**30, 2)
+    resident = round(max(target_plan(world, log=lambda _: None)["rank_bytes"]) / 2**30, 2) + round(tables / world / 2**30, 2)
     budget = round(HBM_FRACTION * H200_HBM_BYTES / 2**30, 2)
     return (f"release tables {tables / 2**30:.2f} GiB, {tables / world / 2**30:.2f} GiB per rank over {world}, "
             f"{resident:.2f} GiB of the {budget:.2f} GiB budget, "

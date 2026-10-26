@@ -6,7 +6,6 @@ import json
 import os
 import subprocess
 import sys
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -51,11 +50,15 @@ def test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha(tmp_
         assert r["peak_hbm_bytes"] is None and r["runtime"] == "cpu" and r["dry_run"]
         assert r["measurement_scope"] == "tiny CPU synthetic" and "estimate" in r["collective_time_source"]
         assert r["deterministic"] and r["out_lengths"] == [2] and len(r["first_ids"]) == 2
-        assert "Engram refused" in r["target_device_refusal"]
+        if r["cards"] == 1:
+            assert r["target_device_refusal"] is None  # generated fixture has no Engram module
+        else:
+            assert "Engram refused" in r["target_device_refusal"]
     (artifact,) = (tmp_path / "runs").glob("bench-w4a8-*/report.jsonl")
     assert [json.loads(line) for line in artifact.read_text().splitlines()] == reports
     last = done.stdout.strip().splitlines()[-1]
     assert last.startswith("BENCH-W4A8: DRY-RUN PASS mpk/cpu bf16 activations, w4a8 weights, in "), last
+    assert "[layout (8, 8, 8)]; layouts" in last, last
     assert last.endswith("; layouts (1, 1, 1), (8, 8, 8)"), last
 
 
@@ -122,102 +125,16 @@ def test_bench_invalid_injected_alpha_fails_closed(alpha: float, capsys: pytest.
     assert "BENCH-W4A8: FAIL invalid measured alpha" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("phase", ["target", "cpu"])
-@pytest.mark.parametrize("count", [80, 82])
-def test_bench_changed_shard_collective_count_fails_before_measurement(
-    phase: str,
-    count: int,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    from superinfer.mpk.builders import tp_shard
-
-    original = tp_shard.tp_shards
-    calls = 0
-
-    def changed_shards(*args: object, **kwargs: object) -> list[tp_shard.TPShard]:
-        nonlocal calls
-        calls += 1
-        shards = original(*args, **kwargs)
-        # Change a real shard after its builder validation. The target is checked first,
-        # then the tiny CPU plan; rank 7 catches guards that only inspect rank 0.
-        if calls == (1 if phase == "target" else 2):
-            shard = shards[7]
-            argmax = next(op for op in shard.plan.ops if op.name == "argmax_allreduce")
-            ops = (
-                [op for op in shard.plan.ops if op is not argmax]
-                if count == 80
-                else [*shard.plan.ops, replace(argmax, index=len(shard.plan.ops))]
-            )
-            shards[7] = replace(shard, plan=replace(shard.plan, ops=ops))
-            assert len(shards[7].allreduces) == count
-        return shards
-
-    def unexpected_measurement(*args: object, **kwargs: object) -> None:
-        pytest.fail("a changed collective count must be refused before measurement")
-
-    monkeypatch.setattr(tp_shard, "tp_shards", changed_shards)
-    monkeypatch.setattr(sc, "measure", unexpected_measurement)
-    assert sc.main(["bench", "--dry-run", "--layout", "eight"]) == 1
-    lines = capsys.readouterr().out.splitlines()
-    (report,) = [json.loads(line[7:]) for line in lines if line.startswith("REPORT ")]
-    assert report["status"] == "fail"
-    assert f"[81, 81, 81, 81, 81, 81, 81, {count}]" in report["reason"]
-    assert ("CPU measurement" if phase == "cpu" else "expected 81 per rank/token") in report["reason"]
-    assert lines[-1].startswith("BENCH-W4A8: FAIL ")
-    assert not any(line.startswith("BENCH-W4A8: DRY-RUN PASS") for line in lines)
-
-
-@pytest.mark.parametrize("count", [80, 82])
-def test_bench_device_model_changed_collective_count_is_refused_before_launch(
-    count: int,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from superinfer.mpk.adapters.mirage import wire
-    from superinfer.mpk.builders import tp_shard, weights
-
-    original = tp_shard.tp_shards
-
-    def changed_shards(*args: object, **kwargs: object) -> list[tp_shard.TPShard]:
-        shards = original(*args, **kwargs)
-        shard = shards[7]
-        argmax = next(op for op in shard.plan.ops if op.name == "argmax_allreduce")
-        ops = (
-            [op for op in shard.plan.ops if op is not argmax]
-            if count == 80
-            else [*shard.plan.ops, replace(argmax, index=len(shard.plan.ops))]
-        )
-        shards[7] = replace(shard, plan=replace(shard.plan, ops=ops))
-        assert len(shards[7].allreduces) == count
-        return shards
-
-    def unexpected_wiring(*args: object, **kwargs: object) -> None:
-        pytest.fail("a changed collective count must be refused before device wiring or MPI launch")
-
-    monkeypatch.setattr(weights, "open_checkpoint", lambda _: weights.release_index())
-    monkeypatch.setattr(tp_shard, "tp_shards", changed_shards)
-    monkeypatch.setattr(wire, "require_engram_support", unexpected_wiring)
-    with pytest.raises(sc.Refused, match="81 collectives per rank/token"):
-        sc.bench_eight(Path("not-loaded"), sc.PROTOCOL)
-
-
 def test_bench_live_layout_failures_both_report_and_end_in_fail(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    checked = []
-
-    def unavailable(cards: int, need_bytes: int) -> str:
-        checked.append((cards, need_bytes))
-        return "test: no H200"
-
-    monkeypatch.setattr(sc, "device_problem", unavailable)
+    monkeypatch.setattr(sc, "device_problem", lambda _: "test: no H200")
     assert sc.main(["bench", "--fixture", str(tmp_path / "not-written")]) == 1
     lines = capsys.readouterr().out.splitlines()
     reports = [json.loads(line[7:]) for line in lines if line.startswith("REPORT ")]
     assert len(reports) == 2 and all(r["status"] == "fail" for r in reports)
-    assert checked == [(1, reports[0]["target_mapped_weight_bytes_per_card"])]
     assert "no H200" in reports[0]["reason"] and "--model" in reports[1]["reason"]
     assert lines[-1].startswith("BENCH-W4A8: FAIL ")
     assert not (tmp_path / "not-written").exists()

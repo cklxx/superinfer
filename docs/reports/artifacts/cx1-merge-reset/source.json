@@ -1,0 +1,30 @@
+{
+  "branch_parent": "9f949765f6fec6ee436b5ebf7f52bf61676fc26c",
+  "main_parent": "bebc2906590554565ca48e196363d9576c68fb50",
+  "mutation_commit": "29d2a7af2a333c13d2d82386c58b3e2a3e614b11",
+  "sha256": {
+    "superinfer/mpk/adapters/cpu/runtime.py": "b8da8fffe0d1e519959be9e3da906d1fe9c8a7dc3d9a6432ce61bbbd403a1e8b",
+    "superinfer/mpk/adapters/mirage/single_card.py": "6a65b71cc585fae592f1f038f84451e0aec3ffab729f1546738b9b478eb0f860",
+    "superinfer/mpk/adapters/mirage/determinism.py": "cac99e98c1008825b0c79e5c959bc7190fdc7a44c97fba0f7c2476e220dd03a2",
+    "superinfer/mpk/adapters/mirage/wire.py": "7da99b4bd7f8421f6e71033c4ffead61d5104dedae324daea3fb7e5b5de41a31",
+    "superinfer/mpk/adapters/mirage/bind.py": "140865f75a7fa12778d9ad165cc138fef35ee4b3da91ff01fbdb6b00ef6eedd9",
+    "tests/mpk/test_request_reset.py": "db2d18bb3ac0aa7f33536e50935df130e2d448e3c4fc33cc57804f9e106fd752"
+  },
+  "validation": {
+    "command": "TMPDIR=/data/tmp python -m pytest tests -q",
+    "exit": 0,
+    "passed": 389,
+    "skipped": 103,
+    "warnings": 2,
+    "seconds": 760.92,
+    "python": "/home/ckl/projects/superinfer-wt/CX1/.venv/bin/python",
+    "environment": {
+      "TMPDIR": "/data/tmp",
+      "CUDA_VISIBLE_DEVICES": "",
+      "SUPERINFER_RUN_GPU": "0",
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1"
+    }
+  }
+}

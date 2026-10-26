@@ -8,6 +8,7 @@ import torch
 
 from superinfer.mpk.adapters.mirage import wire
 from superinfer.mpk.adapters.mirage.bind import MirageRuntime
+from superinfer.mpk.adapters.mirage.single_card import _generate_cpu
 
 
 class _StatefulKernel:
@@ -62,6 +63,21 @@ def test_serving_prefill_after_free_relaunches_even_for_an_identical_prompt():
     # Decoding within this request still consumes the launch's continuation.
     assert int(runtime.decode([0], [b], [2])[0].argmax()) == 8
     assert kernel.pk.launches == 2
+
+
+def test_two_complete_greedy_serving_requests_reset_state_and_relaunch():
+    kernel = _kernel()
+    runtime = object.__new__(MirageRuntime)
+    runtime._wired, runtime._history, runtime._positions = kernel, {}, {}
+    runtime._torch, runtime._decoding = torch, None
+    runtime.max_batch_size, runtime.vocab, runtime._steps = 1, 64, 0
+    runtime.kernel = lambda: kernel
+
+    first, _ = _generate_cpu(runtime, [1, 2], 3)
+    second, _ = _generate_cpu(runtime, [1, 2], 3)
+    assert first == second == [7, 8, 9]
+    assert kernel.pk.launches == 2
+    assert runtime._positions == {} and runtime._history == {}
 
 
 def test_only_request_outputs_are_attached_for_in_place_reset():

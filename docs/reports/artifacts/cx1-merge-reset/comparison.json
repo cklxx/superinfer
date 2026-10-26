@@ -1,0 +1,38 @@
+{
+  "scope": "tiny CPU synthetic",
+  "prompt": 2048,
+  "out": 256,
+  "position_base": 0,
+  "commit": "9f949765f6fec6ee436b5ebf7f52bf61676fc26c",
+  "comparisons": {
+    "same_process": {
+      "lengths": [
+        256,
+        256
+      ],
+      "different_ids": 0,
+      "first_differing_position": null,
+      "logits_at_first_difference": null
+    },
+    "separate_processes": {
+      "lengths": [
+        256,
+        256
+      ],
+      "different_ids": 0,
+      "first_differing_position": null,
+      "logits_at_first_difference": null
+    },
+    "rebuilt_runtime": {
+      "lengths": [
+        256,
+        256
+      ],
+      "different_ids": 0,
+      "first_differing_position": null,
+      "logits_at_first_difference": null
+    }
+  },
+  "deterministic": true,
+  "timing_scope": "logits capture enabled; not smoke performance"
+}
