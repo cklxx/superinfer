@@ -37,6 +37,19 @@ REPORT {"protocol": {"batch": 1, "prompt": 16, "out": 8, "sampling": "greedy", "
 BENCH-W4A8: DRY-RUN PASS layouts (1, 1, 1), (8, 8, 8)
 ```
 
+The console above is the verbatim record of `2e7ca23`. Two things print differently today. Since `ffb0643` the
+verdict line puts the summary of the layout it describes before the layout list, naming that layout:
+
+```text
+BENCH-W4A8: DRY-RUN PASS mpk/cpu bf16 activations, w4a8 weights, in 16 out 8: ttft ... ms, ... ids [...] [layout (8, 8, 8)]; layouts (1, 1, 1), (8, 8, 8)
+```
+
+`summary()` reads the last layout's REPORT, so the numbers belong to (8, 8, 8), not to both. And since the
+dry-run merge (`dry_run(protocol, world=)`), target and measurement diagnostics for named bench layouts
+carry the prefix `[N card(s)]`, and the target's plan
+checks (`DRY <target>:`, `DRY map:`, `DRY wiring:`, `DRY register:`) print before the measurement. The REPORT
+rows retain the metrics and target values shown above, with lead3's additional world, collective and timing-scope fields.
+
 These timings measure tiny CPU synthetics using the real generation, statistics, and verdict path. The
 40-layer CPU group executes the shard's 81 collective ops per token. The `collective_ms` field is the measured
 NCCL alpha multiplied by the plan count; it is separate from CPU ITL and is not added to it. No GPU was used,
@@ -95,8 +108,8 @@ appending another gives 82. This exercises the harness's own guards, including i
 
 | Guard | Injected rank-7 counts | Required outcome verified |
 | --- | --- | --- |
-| Target headers (`bench_plan`) | 80, 82 | CLI returns 1, REPORT status is `fail`, reason includes the per-rank counts and expected 81, final verdict is `BENCH-W4A8: FAIL`, measurement never starts |
-| Tiny CPU measurement plan (`bench_cpu`) | 80, 82 | CLI returns 1, REPORT status is `fail`, reason includes `CPU measurement` and the per-rank counts, final verdict is `BENCH-W4A8: FAIL`, measurement never starts |
+| Target headers (`target_plan`; formerly `bench_plan`) | 80, 82 | CLI returns 1, REPORT status is `fail`, reason includes the per-rank counts and expected 81, final verdict is `BENCH-W4A8: FAIL`, measurement never starts |
+| Tiny CPU measurement plan (`dry_run`; formerly `bench_cpu`) | 80, 82 | CLI returns 1, REPORT status is `fail`, reason includes `CPU measurement` and the per-rank counts, final verdict is `BENCH-W4A8: FAIL`, measurement never starts |
 | Supplied device model (`bench_eight`) | 80, 82 | `Refused` before wiring or MPI launch; no GPU is accessed in the test |
 
 The existing guards already refuse these mismatches; no production-code change was needed. The tests also
