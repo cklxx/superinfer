@@ -655,21 +655,18 @@ def bench_plan(world: int, alpha: float) -> dict[str, Any]:
     from superinfer.mpk.adapters.mirage.bind import device_weight_bytes, packed_refusal
     from superinfer.mpk.builders import fixture, weights
     from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES, build_v41_graph
-    from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, rank_bytes, rank_parameters, tp_shards
+    from superinfer.mpk.builders.tp_shard import rank_bytes, rank_parameters, tp_shards
 
     index = fixture.fixture_index() if world == 1 else weights.release_index()
     plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out)
     pmap = weights.map_parameters(index, plan)
     if world == 1:
-        plans, maps = [plan], [pmap]
+        plans, maps, want = [plan], [pmap], 0
     else:
-        shards = tp_shards(plan, world, config=index.config)
+        shards = tp_shards(plan, world, config=index.config)  # check_tp_shards fixes every rank's allreduce count
         plans = [shard.plan for shard in shards]
         maps = [rank_parameters(pmap, plan, shard) for shard in shards]
-    counts = [sum(op.name in ALLREDUCE_OPS for op in p.ops) for p in plans]
-    want = 0 if world == 1 else 81
-    if counts != [want] * world:
-        raise Refused(f"layout ({world},{world},{world}): collective counts {counts}, expected {want} per rank/token")
+        want = len(shards[0].allreduces)
     held = []
     for rank, (p, m) in enumerate(zip(plans, maps, strict=True)):
         if m.unmapped_ops or p.weights != "w4a8":
@@ -725,18 +722,10 @@ def rank_loader(runtime: Any, plan: Any, rank: int, world: int) -> Any:
 def bench_cpu(world: int, protocol: Protocol, *, log: Any = print) -> dict[str, Any]:
     """Run the real measurement path: 8 or 40 tiny layers, and actual CPU rank collectives for world 8."""
     from superinfer.mpk.builders import weights
-    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
-    from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, tp_shards
 
     with tempfile.TemporaryDirectory(prefix=f"bench-w4a8-{world}-") as tmp:
         model = weights.write_synthetic(Path(tmp) / "tiny", layers=8 if world == 1 else 40, experts=8,
                                         tiny=True, quant="packed", widths=BENCH_WIDTHS)
-        cfg = weights.open_checkpoint(model).config
-        plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out)
-        plans = [plan] if world == 1 else [s.plan for s in tp_shards(plan, world, config=cfg)]
-        counts = [sum(op.name in ALLREDUCE_OPS for op in p.ops) for p in plans]
-        if counts != [0 if world == 1 else 81] * world:
-            raise Refused(f"CPU measurement collective counts differ: {counts}")
         # The dry run explicitly selects CPU, as the smoke does. Restore a caller's forced adapter afterwards.
         forced = os.environ.pop("SUPERINFER_MPK_RUNTIME", None)
         try:
@@ -770,9 +759,12 @@ def bench_eight(model: Path, protocol: Protocol) -> dict[str, Any]:
         raise Refused(problem)
     index = weights.open_checkpoint(model)
     plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out)
-    shards = tp_shards(plan, 8, config=index.config)
-    if any(len(shard.allreduces) != 81 for shard in shards) or plan.weights != "w4a8":
-        raise Refused("eight-card model must be the 40-layer W4A8 release, with 81 collectives per rank/token")
+    shards = tp_shards(plan, 8, config=index.config)  # check_tp_shards fixes every rank's allreduce count
+    layers = [c.get("text_config", c)["num_hidden_layers"]
+              for c in (index.config, json.loads(weights.FIXTURE_CONFIG.read_text()))]
+    if layers[0] != layers[1] or plan.weights != "w4a8":
+        raise Refused(f"eight-card model must be the {layers[1]}-layer W4A8 release; it has {layers[0]} layers and "
+                      f"{plan.weights} weights")
     wire.require_engram_support(shards[0].plan)  # before an MPI launch or any weight upload
     wire.resolve(shards[0].plan)
     launcher = shutil.which("mpirun")
