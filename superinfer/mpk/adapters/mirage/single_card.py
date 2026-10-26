@@ -757,7 +757,7 @@ def bench(argv: list[str]) -> int:
                     f.write(line + "\n")
         if failures:
             raise Refused("; ".join(failures))
-        print(f"BENCH-W4A8: {'DRY-RUN ' if a.dry_run else ''}PASS layouts " + ", ".join(str((w, w, w)) for w in worlds),
+        print(f"BENCH-W4A8: {'DRY-RUN ' if a.dry_run else ''}PASS {summary(report)}; layouts " + ", ".join(str((w, w, w)) for w in worlds),
               flush=True)
         return 0
     except Exception as exc:
