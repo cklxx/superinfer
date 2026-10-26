@@ -13,8 +13,9 @@ bytes second: one collective costs as much time as reading 99.9 MB per card at �
 
 Sources and conventions:
 - **Config:** `config.json` (`tests/server/models/checkpoints/deepseek_v4_1/config.json`).
-- **Tensors:** the release's tensor table, `tensors.tsv`: 1613 tensors from the index and all 48 shard headers,
-  branch `wcheck` `12be847`.
+- **Tensors:** the text-only release table, `tensors.tsv`: 1,613 folded rows from the index and all 48 shard
+  headers, branch `wcheck` `12be847`. It excludes 266 vision/image tensors; complete checkpoint ownership uses
+  `release-tensors.tsv` (1,879 folded rows). See [the independent audit](ownership-audit.md).
 - **Mirage tree:** pinned at `superinfer/mpk/adapters/mirage/runtime/` (lead3 `debee8a`).
 - **Scripts:** `scripts/8card/mem.py` (over `tensors.tsv` and `config.json`) and `scripts/8card/lat.py`; both
   reproduce every number below. GB = 10^9 B.
@@ -345,9 +346,11 @@ The 2.404 GB, by tensor kind and summed over the layers:
 
 ### 7.2 The ownership map
 
-**Artifact:** `docs/reports/artifacts/v41-ownership-w8.tsv`, 1,613 rows, one per tensors.tsv row. `{e}` rows stand
-for their experts. Each row gives the name, dtype, shape, count, axis, bytes and `rank:lo-hi` per owner. It is
-written by `python -m superinfer.mpk.builders.ownership --tensors … --config … --out …`.
+**Artifact:** `docs/reports/artifacts/v41-ownership-w8.tsv`, corrected to 1,879 rows, one per
+`release-tensors.tsv` row. The original 1,613-row map omitted 266 vision/image tensors (970,536,960 bytes).
+`{e}` rows stand for their experts. Each row gives the name, dtype, shape, count, axis, bytes and `rank:lo-hi`
+per owner. It is written by `python -m superinfer.mpk.builders.ownership --tensors … --config … --out …`, using
+the complete release table. See [ownership-audit.md](ownership-audit.md) for the exact command and recount.
 
 **Rules** (`superinfer/mpk/builders/ownership.py`):
 - **Kept from sections 1–6:** heads, o_groups, shared-expert columns, the lm_head and Engram table rows, and each
@@ -362,12 +365,14 @@ written by `python -m superinfer.mpk.builders.ownership --tensors … --config �
   is exact. A column cut would leave partial sums whose cross-rank addition order changes the fp32 rounding, which
   breaks the world-8 bit-identity that `tests/mpk/test_cpu_group.py` asserts.
 
-**Test** (`tests/mpk/test_ownership.py`, 6 passed):
-- (a) Owners cover 100% of the checkpoint bytes, tensor by tensor: 509,315,486,040 of 509,315,486,040.
+**Test** (`tests/mpk/test_ownership.py`):
+- (a) Owners cover 100% of the checkpoint bytes, tensor by tensor: 510,286,023,000 of 510,286,023,000.
+  The earlier 509,315,486,040-byte assertion only covered the text table and missed the vision/image tensors.
 - (b) No element has two owners. Along each cut axis the ranges tile [0, n) once, and each routed expert's w1, w2,
   w3 and scales have one owner: 48 per rank in the main stack, 16 in `mtp.*`.
 - (c) The deliberately replicated tensors, `ownership.REPLICATED`, are listed by name with bytes and reason. The
-  list is **empty**: no tensor needs replication.
+  list is **empty**: no element needs replication. Named tensors can span ranks through disjoint slices;
+  1,620 concrete names in the full map appear on multiple ranks.
 - Codes and scales are cut on the same blocks, and the committed TSV equals what the code produces.
 
 **No tensor is left unowned.** Each one has a row cut that tiles 8 ranks:
@@ -379,6 +384,10 @@ written by `python -m superinfer.mpk.builders.ownership --tensors … --config �
 The cost of owning everything is the communication below, not memory.
 
 ### 7.3 New per-card bytes
+
+This performance model uses the text-only table. The complete release map additionally owns 121,317,120 bytes
+of vision/image tensors per rank, bringing full storage to about 63.786 GB per rank; it does not establish a
+vision serving implementation. Exact full-release counts are in [ownership-audit.md](ownership-audit.md).
 
 | per card | today (replicated) | strict ownership |
 |---|---:|---:|

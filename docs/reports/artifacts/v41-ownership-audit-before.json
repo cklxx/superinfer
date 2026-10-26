@@ -1,0 +1,47 @@
+{
+  "index_sha256": "74b0686a3d2891980d5e303251b075a3bccae2c2ff650747db2620a649b98fa8",
+  "headers_sha256": "dc073b9908e8c082547079f34572df4ecfa4ae10323d66e9c967d91586798a7a",
+  "map_sha256": "6b390cd8fdc81c5188ce1e8c0b9018afbb294bb622dedb8ce30bd61d5779a719",
+  "checkpoint_tensors": 96085,
+  "checkpoint_bytes": 510286023000,
+  "map_rows": 1613,
+  "map_tensors": 95819,
+  "map_header_bytes": 509315486040,
+  "rank_bytes": [
+    63664413736,
+    63664454696,
+    63664414080,
+    63664454960,
+    63664413736,
+    63664455040,
+    63664413736,
+    63664466056
+  ],
+  "rank_rows": [
+    1522,
+    1526,
+    1608,
+    1526,
+    1522,
+    1612,
+    1522,
+    1613
+  ],
+  "rank_concrete_names": [
+    13072,
+    13076,
+    13158,
+    13076,
+    13072,
+    13162,
+    13072,
+    13163
+  ],
+  "rank_sum": 509315486040,
+  "equals_checkpoint": false,
+  "missing_tensors": 266,
+  "missing_bytes": 970536960,
+  "names_on_multiple_ranks": 1354,
+  "overlapping_element_ranges": 0,
+  "row_errors": []
+}

@@ -1,6 +1,6 @@
 """Strict ownership of the V4.1 checkpoint under the (8, 8, 8) cut (superinfer/mpk/builders/ownership.py).
 
-Over every tensor of tensors.tsv (the main stack and mtp.*, `{e}` rows expanded to one tensor per expert):
+Over every tensor of release-tensors.tsv (including vision/image tensors, `{e}` rows expanded per expert):
 (a) the owners' bytes add up to 100% of the checkpoint's bytes, tensor by tensor;
 (b) no element has two owners: along the cut axis the owners' ranges tile [0, n) exactly once, and each routed
     expert has exactly one owner;
@@ -14,6 +14,7 @@ holds 2,403,743,168 B per rank that every other rank also holds.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -29,7 +30,7 @@ CHECKPOINT = ROOT / "tests/server/models/checkpoints/deepseek_v4_1"
 ARTIFACT = ROOT / "docs/reports/artifacts/v41-ownership-w8.tsv"
 T = json.loads((CHECKPOINT / "config.json").read_text())["text_config"]
 WORLD = 8
-TOTAL = 509_315_486_040  # every tensor of tensors.tsv at its stored width
+TOTAL = 510_286_023_000  # release index metadata.total_size, including vision/image tensors
 
 
 def _experts(name):
@@ -41,15 +42,37 @@ def tensors():
     return read_tensor_table(CHECKPOINT / "tensors.tsv")
 
 
+@pytest.fixture(scope="module")
+def release_tensors() -> list[tuple[str, str, tuple[int, ...]]]:
+    return read_tensor_table(CHECKPOINT / "release-tensors.tsv")
+
+
+@pytest.mark.portable
+def test_release_table_covers_the_pinned_checkpoint_index(
+    release_tensors: list[tuple[str, str, tuple[int, ...]]],
+    tensors: list[tuple[str, str, tuple[int, ...]]],
+) -> None:
+    # Independent release index name set, not a digest obtained from ownership.py or the generated map.
+    names = [n for n, _, _ in release_tensors]
+    assert len(names) == len(set(names)) == 96_085
+    digest = hashlib.sha256(("\n".join(sorted(names)) + "\n").encode()).hexdigest()
+    assert digest == "ff3e80eabb509cda5e14179161c89b1480a6851ad640ca986d377ed5db25b84c"
+    release = {n: (d, s) for n, d, s in release_tensors}
+    assert all(release[n] == (d, s) for n, d, s in tensors)
+    omitted = release.keys() - {n for n, _, _ in tensors}
+    assert len(omitted) == 266
+    assert sum(math.prod(release[n][1]) * _WIDTH[release[n][0]] for n in omitted) == 970_536_960
+
+
 def _nbytes(dtype, cut):
     return math.prod(s.stop - s.start for s in cut) * _WIDTH[dtype]
 
 
 @pytest.mark.portable
-def test_owners_cover_every_byte_once(tensors):
+def test_owners_cover_every_byte_once(release_tensors: list[tuple[str, str, tuple[int, ...]]]) -> None:
     total = owned = 0
     per_rank = [0] * WORLD
-    for name, dtype, shape in tensors:
+    for name, dtype, shape in release_tensors:
         full = math.prod(shape) * _WIDTH[dtype]
         parts = ownership.owners(name, dtype, shape, WORLD, _experts(name))
         assert parts, name
@@ -71,10 +94,10 @@ def test_owners_cover_every_byte_once(tensors):
         total += full
         owned += got
     assert total == owned == TOTAL
-    # 63.664 GB each; the tensors with fewer rows than ranks (hc_*_scale, engram.{q,k}_weight, confidence_head) and the
+    # 63.786 GB each; the tensors with fewer rows than ranks (hc_*_scale, engram.{q,k}_weight, confidence_head) and the
     # Engram tables' uneven rows are the difference
     assert max(per_rank) - min(per_rank) < 64 << 10, per_rank
-    assert all(abs(b / 1e9 - 63.664) < 0.001 for b in per_rank), per_rank
+    assert all(abs(b / 1e9 - 63.786) < 0.001 for b in per_rank), per_rank
 
 
 @pytest.mark.portable
@@ -132,7 +155,7 @@ def test_replication_is_listed_by_name_with_bytes_and_reason(tensors):
 
 @pytest.mark.portable
 def test_the_committed_map_is_what_the_code_produces():
-    table = ownership.ownership_table(ownership.read_rows(str(CHECKPOINT / "tensors.tsv")), WORLD,
+    table = ownership.ownership_table(ownership.read_rows(str(CHECKPOINT / "release-tensors.tsv")), WORLD,
                                       n_main=T["n_routed_experts"], n_mtp=T["dspark_n_routed_experts"])
     assert ARTIFACT.read_text() == ownership.format_table(table)
     assert sum(t.nbytes for t in table) == TOTAL
