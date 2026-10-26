@@ -31,10 +31,11 @@ class MirageRuntime(BoundRuntime):
 
     name = "mirage"
 
-    def __init__(self, plan: Any, *, cuda_index: int, runtime_root: Path, **kw: Any) -> None:
+    def __init__(self, plan: Any, *, cuda_index: int, runtime_root: Path, tp_shard: Any = None, **kw: Any) -> None:
         from superinfer.mpk.adapters.mirage import wire
 
         wire.require_engram_support(plan)
+        self._tp_shard = tp_shard
         super().__init__(plan, **kw)
         refusal = packed_refusal(plan, self.weights)
         if refusal:
@@ -108,7 +109,7 @@ class MirageRuntime(BoundRuntime):
         if self._wired is None:
             weights = self._wire.fuse_loaded(self.plan, self.weights, self._loader.buffers, self._loader.written)
             self._wired = self._wire.wire_plan(self.plan, weights, device=self.device,
-                                               max_seq_length=self.max_model_len)
+                                               max_seq_length=self.max_model_len, shard=self._tp_shard)
         return self._wired
 
     def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> Any:
@@ -196,15 +197,27 @@ class MirageBinder:
     accelerators = ("cuda",)
     priority = 0
     runtime_class = MirageRuntime
+    runs_tp_world = True  # one tensor-parallel rank per process, selected by world and rank
+    requires_tp_rank = True  # each process owns one CUDA device and one NVSHMEM PE
 
     def unavailable(self, *, runtime_root: Path | None = None, **_: Any) -> str | None:
         return _mirage_unavailable(Path(runtime_root) if runtime_root is not None else default_runtime_root())
 
     def bind(self, plan: Any, *, index: int, max_batch_size: int, max_model_len: int, weights: Any = None,
-             runtime_root: Path | None = None, **_: Any) -> MirageRuntime:
+             runtime_root: Path | None = None, config: Any = None, world: int = 1,
+             rank: int | None = None, **_: Any) -> MirageRuntime:
+        shard = None
+        if world > 1:
+            from superinfer.mpk.builders.tp_shard import rank_parameters, tp_shard
+
+            if rank is None or not 0 <= rank < world:
+                raise ValueError(f"bind_runtime: tensor-parallel world {world} needs a rank in [0, {world})")
+            shard = tp_shard(plan, rank, world, config=config)
+            weights = rank_parameters(weights, plan, shard)
+            plan, index = shard.plan, rank
         root = Path(runtime_root) if runtime_root is not None else default_runtime_root()
         return MirageRuntime(plan, cuda_index=index, runtime_root=root, max_batch_size=max_batch_size,
-                             max_model_len=max_model_len, weights=weights)
+                             max_model_len=max_model_len, weights=weights, tp_shard=shard)
 
     def family_backend(self, model_family: str) -> type | None:
         from superinfer.mpk.adapters.mirage import qwen3

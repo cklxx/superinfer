@@ -2,8 +2,8 @@
 
 Gate G6 of `docs/checklist-w4a8-mpk.md`. The protocol lives in code, as `PROTOCOL` in
 `superinfer/mpk/adapters/mirage/single_card.py`, and `tests/mpk/test_single_card.py::test_the_protocol_is_g6` pins
-it. `scripts/smoke-w4a8.sh` runs it with nothing overridable. The bench (`scripts/bench-w4a8.sh`) is the place for
-other lengths, once the smoke is green.
+it. `scripts/smoke-w4a8.sh` runs it with nothing overridable. The bench (`scripts/bench-w4a8.sh`) runs the
+single-card fixture and the eight-card release shard, with lengths overridable (see below).
 
 ## The protocol
 
@@ -36,6 +36,18 @@ The last line is the verdict.
 | `first_ids` | the first 32 output ids of rep 0 |
 | `deterministic`, `drift` | every one of the 103 outputs equals the first, or which ones differ |
 | `load_s`, `warmup_s`, `commit`, `device` | for the record |
+
+The same REPORT fields are produced by `single_card.report_metrics` for `base`, `spec_fixed` and
+`spec_confidence`, identified by `mode` on each row. The executable bench currently runs `base` only.
+The reporting helper accepts measured `VerificationStep` records separately from the engine contract:
+raw confidences for verified drafts and the accepted prefix length, excluding correction/bonus tokens,
+warmups and unverified proposals. Include zero-draft iterations. `verified_tokens` and `rejected_tokens`
+are totals; `accepted_tokens_per_step` is `(verified_tokens - rejected_tokens) / verification_steps`.
+`acceptance_rate_by_confidence_bucket` contains five raw-confidence buckets `[0,.2)`, `[.2,.4)`,
+`[.4,.6)`, `[.6,.8)`, `[.8,1]`, each with verified, accepted and rejected token counts and
+`acceptance_rate = accepted_tokens / verified_tokens` (null for an empty bucket). Base draft counts
+and accepted tokens per step are zero. Spec rows require explicit verification records; an empty log
+has null accepted tokens per step. Timings use the definitions above for each mode.
 
 How the times are observed: the device runs a request as one persistent-kernel launch (prefill, then decode to
 position 2303). While it runs, a host thread copies `step[0]` to pinned memory on a side stream and timestamps each
@@ -106,3 +118,44 @@ host-timed CPU steps instead of the step poller.
 The fixture plan registers natively (196/196) and compiles to an sm_90a cubin (`wire --register-only <fixture
 config> --packed --compile-to DIR`). The packed tasks match deepinfer's dequantise plus a BF16 GEMM on SM89
 (task 1).
+
+## Base bench: the two layouts
+
+`export TMPDIR=/data/tmp` starts each command. The bench extends this same `REPORT` JSON schema and writes the
+same `lab/runs/bench-w4a8-<stamp>-<sha7>/{console.txt,report.jsonl}` artifacts. It emits one REPORT line per layout:
+
+- `(1,1,1)`: the G3 fixture (61.805 GB of mapped device weights, about 63 GB in use per the memory report), zero
+  collectives and 0 collective ms per token;
+- `(8,8,8)`: the 40-layer release cut from `tp_shards`, 81 allreduces per rank/token. Its collective estimate is
+  `81 * 34.68 / 1000 = 2.80908 ms` per token, using the measured NCCL alpha from
+  `alpha-measured-8xh200.md`. This is not measured Mirage/NVSHMEM time and is not added to measured ITL or TTFT.
+
+The existing TTFT, ITL p50/p95, decode/e2e tok/s and peak HBM fields retain their meanings. Added fields are
+`layout`, `cards`, `collective_count`, `collective_ms`, `collective_alpha_us` and the collective source. Target
+header bytes distinguish the whole stored cut (`target_stored_bytes_per_card`, including omitted Engram tensors)
+from mapped device weights (`target_mapped_weight_bytes_per_card`). Neither is reported as measured peak HBM.
+The eight-card device report uses rank 0's step timeline, includes all ranks' metrics, and takes the largest peak
+HBM of the eight cards, rather than their sum. MPI barriers align requests before the timed launches.
+
+```bash
+export TMPDIR=/data/tmp
+PY=/path/to/venv/bin/python OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 scripts/bench-w4a8.sh --dry-run
+```
+
+The CPU dry-run checks both targets' headers and runs the same measurement/statistics/verdict path on tiny W4A8
+synthetics: eight layers on one CPU runtime and forty layers on the eight-rank CPUGroupRuntime. Thus the latter
+actually executes 81 collective ops per token. `dry_run=true`, `measurement_scope="tiny CPU synthetic"`, and
+`peak_hbm_bytes=null` keep these timings separate from GPU results. The target device's Engram refusal is
+preserved in `target_device_refusal`; a dry-run pass proves the harness, not complete device execution.
+
+```bash
+export TMPDIR=/data/tmp
+scripts/bench-w4a8.sh --fixture ~/.cache/superinfer/w4a8-fixture --model /path/to/release
+```
+
+The device path needs one H200 for the fixture and eight visible H200s, `mpirun`, and `mpi4py` for the release cut.
+The eight workers each load their rank's slices directly into fused buffers and wire one NVSHMEM PE. Engram is
+still refused before upload/launch while its operations are missing. No GPU run is established by the CPU checks.
+`--layout single|eight` selects one layout; the default is both. `--prompt`, `--out`, `--warmup` and `--reps` retain
+the sweep controls. Invalid arguments, device/runtime errors, crashes, signals, timeouts and log setup failures
+end with `BENCH-W4A8: FAIL <reason>` and a nonzero exit. All selected layouts must succeed for the final PASS.

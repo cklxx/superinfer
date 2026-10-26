@@ -130,8 +130,9 @@ def _refuse_shard(binder: port.RuntimeBinder, shard: Any) -> None:
             f"{shard.ranks}): it has no way to receive the stream from the rank before it or send it on")
 
 
-def _refuse_world(binder: port.RuntimeBinder, world: int) -> None:
-    if not getattr(binder, "runs_tp_world", False):
+def _refuse_world(binder: port.RuntimeBinder, world: int, rank: int | None = None) -> None:
+    if (not getattr(binder, "runs_tp_world", False)
+            or (getattr(binder, "requires_tp_rank", False) and rank is None)):
         raise RuntimeError(
             f"bind_runtime: the {binder.name} adapter cannot run the ({world}, {world}, {world}) cut in one process: "
             f"each of its ranks is one process with one NVSHMEM PE (docs/reports/8card-design.md task 9)")
@@ -139,10 +140,13 @@ def _refuse_world(binder: port.RuntimeBinder, world: int) -> None:
 
 def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, max_model_len: int,
                  runtime_root: Path | None = None, weights: Any = None, config: Any = None, shard: Any = None,
-                 link: Any = None, world: int = 1) -> port.Runtime:
+                 link: Any = None, world: int = 1, rank: int | None = None) -> port.Runtime:
     """A runtime for `plan`. `device`: "auto", a CUDA index (auto on it), an adapter name, "cuda[:N]".
     `config` is the checkpoint's config.json, passed through to the adapter's `bind`; `shard`/`link` bind one rank;
-    `world` > 1 binds the (world, world, world) cut."""
+    `world` > 1 binds the (world, world, world) cut. An adapter with `requires_tp_rank` needs the
+    process's explicit `rank`; otherwise it runs all ranks in this process."""
+    if rank is not None and not 0 <= rank < world:
+        raise ValueError(f"bind_runtime: rank {rank} must be in [0, {world})")
     if world > 1 and shard is not None:
         raise ValueError("bind_runtime: a pipeline shard and a tensor-parallel world are exclusive")
     index = 0
@@ -160,7 +164,7 @@ def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, 
     if shard is not None and device in port.adapter_names():
         _refuse_shard(port.adapters()[device], shard)
     if world > 1 and device in port.adapter_names():
-        _refuse_world(port.adapters()[device], world)
+        _refuse_world(port.adapters()[device], world, rank)
     try:
         binder = port.select(None if device == "auto" else device, accelerator=accelerator, **options)
     except ValueError as exc:
@@ -170,7 +174,9 @@ def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, 
         _refuse_shard(binder, shard)
         options.update(shard=shard, link=link)
     if world > 1:
-        _refuse_world(binder, world)
+        _refuse_world(binder, world, rank)
         options.update(world=world)
+        if rank is not None:
+            options.update(rank=rank)
     return binder.bind(plan, index=index, max_batch_size=max_batch_size, max_model_len=max_model_len,
                        weights=weights, config=config, **options)

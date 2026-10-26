@@ -93,8 +93,10 @@ class RuntimeBinder(Protocol):
     `unavailable` is None when the adapter can run here, else one line saying why not. `family_backend` returns the
     engine backend class for a model family the adapter serves directly, or None. An adapter that runs one pipeline
     rank (`bind(..., shard=, link=)`) also sets `runs_shards = True`; `bind_runtime` refuses a shard to any other. One
-    that runs the whole (N, N, N) tensor- and expert-parallel cut in one process (`bind(..., world=N)`) sets
-    `runs_tp_world = True`; `bind_runtime` refuses world > 1 to any other.
+    that runs the (N, N, N) tensor- and expert-parallel cut sets `runs_tp_world = True`; `bind_runtime` refuses
+    world > 1 to any other. By default it runs all ranks in one process (`bind(..., world=N)`). An adapter
+    that runs one rank per process also sets `requires_tp_rank = True` and receives `bind(..., world=N, rank=r)`;
+    omitting `rank` is refused before adapter availability is checked.
     """
 
     name: str

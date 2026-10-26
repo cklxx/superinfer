@@ -35,6 +35,56 @@ def test_ttft_and_itl_from_coalesced_step_observations() -> None:
     assert sc.stats([(0.0, -1), (1.0, 3)], prompt=4, out=4)["ttft_s"] is None  # never reached the prompt's end
 
 
+@pytest.mark.parametrize("mode", ["spec_fixed", "spec_confidence"])
+def test_spec_report_arithmetic_and_mode_timings(mode: str) -> None:
+    protocol = sc.Protocol(prompt=4, out=11, reps=1)
+    # First output at 10.1; then four iterations commit 3, 4, 2, 1 tokens (accepted drafts + one each).
+    timeline = [(10.0, -1), (10.1, 4), (10.4, 7), (11.2, 11), (11.8, 13), (12.2, 14)]
+    steps = [sc.VerificationStep((0.0, 0.2, 0.4), accepted_tokens=2),
+             sc.VerificationStep((0.6, 0.8, 1.0), accepted_tokens=3),
+             sc.VerificationStep((0.1, 0.3, 0.5, 0.7, 0.9), accepted_tokens=1),
+             sc.VerificationStep((), accepted_tokens=0)]
+    # Exercise the shared bench REPORT fields and their JSON representation, without an engine or device.
+    report = json.loads(json.dumps(sc.report_metrics([sc.stats(timeline, protocol.prompt, protocol.out)], protocol,
+                                                    mode=mode, verification_steps=steps), allow_nan=False))
+    assert report["mode"] == mode and report["verification_steps"] == 4
+    assert report["verified_tokens"] == 11 and report["rejected_tokens"] == 5
+    assert report["accepted_tokens_per_step"] == 1.5
+    buckets = report["acceptance_rate_by_confidence_bucket"]
+    assert [(b["lower"], b["upper"]) for b in buckets] == [(0, 0.2), (0.2, 0.4), (0.4, 0.6), (0.6, 0.8), (0.8, 1)]
+    assert [b["verified_tokens"] for b in buckets] == [2, 2, 2, 2, 3]
+    assert [b["accepted_tokens"] for b in buckets] == [2, 1, 0, 1, 2]
+    assert [b["rejected_tokens"] for b in buckets] == [0, 1, 2, 1, 1]
+    assert [b["acceptance_rate"] for b in buckets] == pytest.approx([1, 0.5, 0, 0.5, 2 / 3])
+    accepted = sum(b["accepted_tokens"] for b in buckets)
+    assert accepted == report["verified_tokens"] - report["rejected_tokens"] == 6
+    assert report["accepted_tokens_per_step"] == sum(b["accepted_tokens"] for b in buckets) / len(steps)
+    assert report["accepted_tokens_per_step"] == pytest.approx(
+        sum(b["acceptance_rate"] * b["verified_tokens"] for b in buckets) / report["verification_steps"])
+    assert sum(b["verified_tokens"] for b in buckets) == report["verified_tokens"]
+    assert sum(b["rejected_tokens"] for b in buckets) == report["rejected_tokens"]
+    # ITL samples: 100 ms x 3, 200 ms x 4, 300 ms x 2, 400 ms x 1; ten decode tokens in 2.1 s.
+    assert report["itl_p50_ms"] == 200 and report["itl_p95_ms"] == 355
+    assert report["decode_tok_s"] == 4.76 and report["ttft_ms"] == 100
+
+
+def test_spec_report_empty_buckets_and_unobserved_acceptance() -> None:
+    report = sc.report_metrics([], sc.PROTOCOL, mode="spec_confidence", verification_steps=[])
+    assert report["accepted_tokens_per_step"] is None
+    assert report["verified_tokens"] == report["rejected_tokens"] == 0
+    assert all(b["acceptance_rate"] is None for b in report["acceptance_rate_by_confidence_bucket"])
+    assert all(report[field] is None for field in ("itl_p50_ms", "itl_p95_ms", "decode_tok_s"))
+    with pytest.raises(ValueError, match="require verification records"):
+        sc.report_metrics([], sc.PROTOCOL, mode="spec_fixed")
+
+
+@pytest.mark.parametrize("step", [sc.VerificationStep((0.5,), -1), sc.VerificationStep((0.5,), 2),
+                                 sc.VerificationStep((float("nan"),), 0), sc.VerificationStep((1.1,), 0)])
+def test_spec_report_refuses_invalid_verification_records(step: sc.VerificationStep) -> None:
+    with pytest.raises(ValueError):
+        sc.report_metrics([], sc.PROTOCOL, mode="spec_fixed", verification_steps=[step])
+
+
 def _report(**over: object) -> dict:
     p = sc.DRY_PROTOCOL
     base = {"runtime": "cpu", "out_lengths": [p.out] * p.reps, "out_of_vocab": [], "deterministic": True,
@@ -83,8 +133,13 @@ def test_the_dry_run_passes_with_every_g6_field(tmp_path, capsys) -> None:
     assert any(line.startswith("DRY wiring: 196 ops resolve, unwired kinds none") for line in lines)
     report = json.loads((tmp_path / "r.jsonl").read_text())
     for field in ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "decode_tok_s", "e2e_tok_s", "peak_hbm_bytes", "first_ids",
-                  "engine", "runtime", "dtype", "weights", "protocol"):
+                  "engine", "runtime", "dtype", "weights", "protocol", "mode", "accepted_tokens_per_step",
+                  "acceptance_rate_by_confidence_bucket", "verified_tokens", "rejected_tokens"):
         assert field in report, field
+    assert report["mode"] == "base" and report["accepted_tokens_per_step"] == 0
+    assert report["verified_tokens"] == report["rejected_tokens"] == 0
+    assert all(b["verified_tokens"] == 0 and b["acceptance_rate"] is None
+               for b in report["acceptance_rate_by_confidence_bucket"])
     assert (report["engine"], report["runtime"], report["dtype"], report["weights"]) == ("mpk", "cpu", "bf16", "w4a8")
     assert len(report["first_ids"]) == 8 and report["deterministic"] and report["itl_resolution"] == 1.0
 
