@@ -174,7 +174,7 @@ Two numbers must be measured:
 
 The smallest rental that settles both, in order:
 1. **1 × H200, about 30 min** (about $1.75 at the $3.4967/h in `docs/cost-ledger.md` row 1a). Run rank 0 of the
-   8-way plan (5 layers' share of experts, one TP slice) with the collectives stubbed. Per-op µs against bytes
+   8-way plan (all 40 layers at its 1/8: one TP slice, 48 experts, 64.78 GB) with the collectives stubbed. Per-op µs against bytes
    gives η. This alone fixes the absolute T, because the ranking does not depend on η.
 2. **8 × H200, about 15 min** (about $7). Measure α and the end-to-end per-token ms. This only confirms; the
    decision flips only above α = 35.7 µs.
