@@ -1,7 +1,7 @@
 # STATUS — MPK V4.1 gates
 
 Supervisor cycle 2026-10-26 23:29-00:00 CST. Two measured revisions: **main `7e25ae4`**, the tree the first H200 run used,
-and **`lead3` `08d0ae0`**, the integration head after the cx-1 merge this cycle.
+and **`lead3` `2498bb3`**, the integration head after the cx-1 reset merge and the main merge.
 Command prefix: `export TMPDIR=/data/tmp SUPERINFER_RUN_GPU=0 CUDA_VISIBLE_DEVICES=` and
 `PY=/home/ckl/projects/superinfer/.venv/bin/python`.
 
@@ -11,7 +11,7 @@ Command prefix: `export TMPDIR=/data/tmp SUPERINFER_RUN_GPU=0 CUDA_VISIBLE_DEVIC
 | G2 launch path | `NotImplementedError` count `0` | PASS | 7e25ae4 | 23:36 |
 | G3 wall | `0` mirage hits outside the adapter | PASS | 7e25ae4 | 23:36 |
 | G4 adapters, main | `280 passed, 77 skipped` 459.68 s; portable `115 passed, 322 deselected` 105.48 s; Python `fake` `0` | PASS | 7e25ae4 | 23:41 |
-| G4 adapters, lead3 | `311 passed, 81 skipped, 4 failed` 663.22 s; portable `126 passed, 350 deselected` 118.75 s; Python `fake` `0` | **RED**, 4 named TMA tests | 08d0ae0 | 23:55 |
+| G4 adapters, lead3 | `337 passed, 81 skipped, 4 failed` 626.95 s; portable `126 passed, 376 deselected` 97.66 s; Python `fake` `0` | **RED**, 4 named TMA tests | 2498bb3 | 00:07 |
 | G5 build env | exit `1`, four REFUSED: CUDA 13.4, gcc 16, no `python 3.12` at the pinned path, no `libz3.so` | PASS as expected refusal | 7e25ae4 | 23:36 |
 | G6 CPU path | `/health` 200, prompt-dependent ids, `run.jsonl` 2895 records / 490125 B, ledger `0 GPU-min` | PASS, evidence at fe4580c, not re-run | fe4580c | 18:26 |
 | G7 device smoke | **FAIL.** One H200: 113.59 tok/s, ITL p50 8.804 ms, TTFT 17978.3 ms, peak HBM 62823202816 B, drift warmup 1 to 8, report `commit` null | FAIL | 38fcc03 | 22:01 |
