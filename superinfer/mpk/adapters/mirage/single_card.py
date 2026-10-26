@@ -161,6 +161,7 @@ def report_metrics(reps: Sequence[dict[str, Any]], protocol: Protocol, *, mode: 
     e2e = [protocol.out / r["end_s"] for r in reps if r["complete"] and r["end_s"]]
     return {
         "mode": mode, "verification_steps": len(steps),
+        "spec_method": None if mode == "base" else "dspark", "draft_tokens": 0 if mode == "base" else None,
         "accepted_tokens_per_step": (verified - rejected) / len(steps) if steps else (0.0 if mode == "base" else None),
         "acceptance_rate_by_confidence_bucket": buckets, "verified_tokens": verified, "rejected_tokens": rejected,
         "ttft_ms": _ms(statistics.median(ttfts)) if ttfts and len(ttfts) == len(reps) else None,

@@ -163,6 +163,28 @@ class CPURuntime(BoundRuntime):
         self._cached: dict[int, int] = {}  # slot -> positions whose KV rows are in its pages
         self._history: dict[int, list[int]] = {}
         self._decoding: list[int] | None = None
+        self.collective_count = 0
+        self.observations: dict[int, dict[str, Any]] | None = None
+        self.feature_layers: tuple[int, ...] = ()
+        self.block_end: int | None = None
+        self.block_start: int | None = None
+
+    def observe(self, feature_layers: Sequence[int] = ()) -> None:
+        """Capture actual router choices and attention inputs, keyed by token position."""
+        self.observations = {}
+        self.feature_layers = tuple(feature_layers)
+
+    def truncate(self, slot: int, length: int) -> None:
+        """Rollback logical KV visibility; retain owned pages for overwrite or request completion."""
+        if not 0 <= length <= len(self._history[slot]):
+            raise ValueError("CPU runtime: invalid rollback length")
+        del self._history[slot][length:]
+        self._positions[slot] = length
+        self._cached[slot] = min(self._cached.get(slot, 0), length)
+        if self.observations is not None:
+            for position in list(self.observations):
+                if position >= length:
+                    del self.observations[position]
 
     # packed codes and scales are kept as the bytes they are (uint8), never converted
     _DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32, "F8_E4M3": torch.uint8,
@@ -271,9 +293,14 @@ class CPURuntime(BoundRuntime):
 
     def _apply(self, op: Any, env: _Env, slot: int, position: int) -> None:
         """Run one plan op on `env`, its outputs stored at the width the device stores them."""
+        if self.observations is not None and op.name == "attn_norm" and op.layer in self.feature_layers:
+            self.observations.setdefault(position, {}).setdefault("features", {})[op.layer] = env["x"].clone()
         fn = _KERNELS[op.kernel] if op.kernel is not None else _GLUE[op.name]
         for key, value in fn(self, op, env, slot, position).items():
             env[key] = _stored(key, value)
+        if self.observations is not None and op.name == "router_topk":
+            self.observations.setdefault(position, {}).setdefault("expert_ids", {})[str(op.layer)] = (
+                _selected_experts(env, self.cfg["num_experts_per_tok"])[0].tolist())
 
     def execute(self, inputs: Mapping[str, torch.Tensor], *, slot: int = 0, position: int = 0) -> _Env:
         """Execute a module plan on supplied CPU tensors through the normal op dispatch.
@@ -339,12 +366,14 @@ class CPUGroupRuntime(CPURuntime):
         for ops in zip(*(rank.plan.ops for rank in self.ranks), strict=True):
             name = ops[0].name
             if name == "allreduce":  # rank 0's partial first, then each rank's in order, float64
+                self.collective_count += 1
                 total = envs[0]["x_partial"].double()
                 for env in envs[1:]:
                     total = total + env["x_partial"].double()
                 for env in envs:
                     env["x"] = _stored("x", total)
             elif name == "argmax_allreduce":  # rank r's byte lanes are in slot r, +0 elsewhere: the sum is exact
+                self.collective_count += 1
                 total = envs[0]["argmax_slots"].float()
                 for env in envs[1:]:
                     total = total + env["argmax_slots"].float()
@@ -355,6 +384,15 @@ class CPUGroupRuntime(CPURuntime):
                     rank._apply(op, env, slot, position)
         self.last_tokens.append(int(envs[0]["token"][0, 0]))
         return torch.cat([env["logits"][0].float() for env in envs])  # the vocab slices, rank order
+
+    def observe(self, feature_layers: Sequence[int] = ()) -> None:
+        self.ranks[0].observe(feature_layers)
+        self.observations = self.ranks[0].observations
+        self.feature_layers = tuple(feature_layers)
+
+    def truncate(self, slot: int, length: int) -> None:
+        # Group request history lives on the group; rank page tables retain capacity.
+        super().truncate(slot, length)
 
     def free(self, slot: int) -> None:
         for rank in self.ranks:
@@ -649,7 +687,9 @@ def _kv_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> 
     # the rows this query sees: the last sliding_window positions, read back through the slot's page table
     pool, table = rt._pools[op.layer], rt._pages[slot]
     window = rt.cfg.get("sliding_window") or rt.max_model_len
-    seen = range(max(0, position - window + 1), position + 1)
+    end = rt.block_end if rt.block_end is not None else position + 1
+    start = rt.block_start if rt.block_start is not None else max(0, position - window + 1)
+    seen = range(start, end)
     return {"rows": torch.stack([pool[table[p // PAGE_SIZE], p % PAGE_SIZE] for p in seen])[None]}  # [1, W, D]
 
 
