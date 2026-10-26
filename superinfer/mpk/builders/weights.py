@@ -43,7 +43,7 @@ _NUMPY = {"BF16": np.uint16, "F16": np.float16, "F32": np.float32, "F64": np.flo
 _TORCH = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "F64": "float64", "F8_E4M3": "float8_e4m3fn",
           "F8_E5M2": "float8_e5m2", "F8_E8M0": "float8_e8m0fnu", "I8": "int8", "U8": "uint8", "I16": "int16",
           "I32": "int32", "I64": "int64", "BOOL": "bool"}
-_WIDTH = {"BF16": 2, "F32": 4, "F8_E4M3": 1, "I8": 1, "F8_E8M0": 1}
+_WIDTH = {"BF16": 2, "F32": 4, "F8_E4M3": 1, "I8": 1, "F8_E8M0": 1, "U8": 1}
 # The plan's dtype policy is stated once, in deepseek_v4_1 (above DTYPE_BYTES). Here it is the storage map_parameters
 # accepts. Activations: plan dtype -> its safetensors dtype. Weights: plan weight format -> the safetensors dtypes a
 # mapped tensor may be stored in. "w4a8" adds the release's packed codes: F8_E4M3 for the dense projections and I8
@@ -437,7 +437,14 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
         dtype = torch.float32 if key in _FP32_WEIGHTS else torch.bfloat16
         out[(index, key)] = fused.to(dtype).reshape(shape).contiguous()
         del parts, fused
-    device = next(iter(out.values())).device if out else "cpu"
+    _add_computed_weights(plan, pmap, out)
+    return out
+
+
+def _add_computed_weights(plan: Any, pmap: ParameterMap, out: dict[tuple[int, str], Any]) -> None:
+    """Every op's COMPUTED_WEIGHTS (the RoPE cos/sin tables) into `out`, on the device `out`'s weights live on."""
+    first = next(iter(out.values()), None)
+    device = "cpu" if first is None else getattr(first, "codes", first).device  # a PackedWeight: its codes' device
     tables: dict[tuple[Any, ...], tuple[Any, Any]] = {}
     for op in plan.ops:
         for key in op.weights.keys() & COMPUTED_WEIGHTS:
@@ -449,6 +456,137 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
             if rope not in tables:
                 tables[rope] = tuple(t.to(device) for t in rope_tables(pmap.config, shape, op.layer, label=label))
             out[(op.index, key)] = tables[rope][key == "sin"].clone()
+
+
+# --- loading straight into the fused buffers (the device runtimes) ------------------------------------------------
+
+@dataclass(frozen=True)
+class FusedSlot:
+    """Where one mapped checkpoint tensor (or a packed weight's scale) lands: a byte range of its plan weight's buffer.
+    A plan weight has one buffer per part: "plain" (BF16, or F32 for `_FP32_WEIGHTS`), or "codes" and "scale"."""
+
+    group: tuple[int, str]  # (op index, weight key)
+    part: str  # "plain" | "codes" | "scale"
+    start: int  # byte offset in the part's buffer
+    nbytes: int  # bytes written there: the stored bytes, or the converted ones for a plain part
+    dtype: str  # checkpoint dtype
+    shape: tuple[int, ...]  # checkpoint shape
+    target: str  # the buffer's element dtype: "U8" for packed parts, else "BF16" / "F32"
+
+
+def fused_layout(pmap: ParameterMap) -> tuple[dict[str, FusedSlot], dict[tuple[tuple[int, str], str], int]]:
+    """(slot of every mapped tensor and packed scale, byte size of every plan weight's part buffer). Parts follow
+    `pmap.entries` order, so a filled buffer holds exactly the bytes `fuse_weights` would concatenate."""
+    groups: dict[tuple[int, str], list[str]] = {}
+    for name, where in pmap.entries.items():
+        groups.setdefault(where, []).append(name)
+    slots: dict[str, FusedSlot] = {}
+    sizes: dict[tuple[tuple[int, str], str], int] = {}
+    for group, names in groups.items():
+        kept = [n in pmap.packed for n in names]
+        if any(kept) and not all(kept):
+            raise FusionError(f"MPK wiring: op #{group[0]} weight {group[1]} mixes packed and BF16 checkpoint tensors")
+        for name in names:
+            if all(kept):
+                scale = pmap.packed[name].scale
+                parts = [(name, "codes", *pmap.shapes[name]), (scale, "scale", *pmap.shapes[scale])]
+            else:
+                parts = [(name, "plain", *pmap.shapes[name])]
+            for tensor, part, dtype, shape in parts:
+                target = "U8" if part != "plain" else "F32" if group[1] in _FP32_WEIGHTS else "BF16"
+                nbytes = math.prod(shape) * (_WIDTH[dtype] if target == "U8" else _WIDTH[target])
+                start = sizes.get((group, part), 0)
+                slots[tensor] = FusedSlot(group, part, start, nbytes, dtype, tuple(shape), target)
+                sizes[(group, part)] = start + nbytes
+    return slots, sizes
+
+
+class FusedLoader:
+    """Loads checkpoint tensors straight into their plan weights' buffers (`fused_layout`) on `device`: one host to
+    device copy per tensor into its byte range, NaN codes and scales refused on the host first, BF16/F32 conversion
+    on the host. No per-tensor device tensor ever exists, so after loading the device holds each weight once.
+    `tensors` maps every loaded name to a view of its range. `fused(plan)` returns the plan weights (`fuse_loaded`).
+    Imports torch."""
+
+    _TORCH = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "F8_E4M3": "uint8", "I8": "uint8",
+              "U8": "uint8", "F8_E8M0": "uint8"}
+
+    def __init__(self, pmap: ParameterMap, device: Any) -> None:
+        import torch
+
+        self.torch, self.pmap, self.device = torch, pmap, device
+        self.slots, self.sizes = fused_layout(pmap)
+        self.buffers: dict[tuple[tuple[int, str], str], Any] = {}
+        self.written: set[str] = set()
+        self.tensors: dict[str, Any] = {}
+
+    def load(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> bool:
+        """Copy `name` into place; False when no plan weight takes it (the caller decides whether that is an error)."""
+        slot = self.slots.get(name)
+        if slot is None:
+            return False
+        if (dtype, tuple(shape)) != (slot.dtype, slot.shape):
+            raise FusionError(f"MPK load: {name} arrives as {dtype} {list(shape)}, mapped as {slot.dtype} "
+                              f"{list(slot.shape)}")
+        torch = self.torch
+        host = torch.frombuffer(data, dtype=getattr(torch, self._TORCH[dtype]))
+        if slot.part == "scale" and bool((host == 255).any()):
+            raise FusionError(f"MPK load: {name}: a scale byte 255 is NaN in F8_E8M0")
+        if slot.part == "codes" and dtype == "F8_E4M3" and bool(((host & 0x7F) == 0x7F).any()):
+            raise FusionError(f"MPK load: {name}: an E4M3 code 0x7F/0xFF is NaN")
+        if slot.part == "plain" and dtype != slot.target:
+            host = host.to(getattr(torch, self._TORCH[slot.target]))  # on the host, before the copy
+        key = (slot.group, slot.part)
+        buffer = self.buffers.get(key)
+        if buffer is None:
+            buffer = self.buffers[key] = torch.empty(self.sizes[key], dtype=torch.uint8, device=self.device)
+        target = buffer[slot.start:slot.start + slot.nbytes]
+        target.copy_(host.reshape(-1).view(torch.uint8))
+        view = target if slot.part != "plain" else target.view(getattr(torch, self._TORCH[slot.target]))
+        self.tensors[name] = view.reshape(slot.shape)
+        self.written.add(name)
+        return True
+
+    def fused(self, plan: Any) -> dict[tuple[int, str], Any]:
+        return fuse_loaded(plan, self.pmap, self.buffers, self.written)
+
+
+def fuse_loaded(plan: Any, pmap: ParameterMap, buffers: Mapping[tuple[tuple[int, str], str], Any],
+                written: set[str]) -> dict[tuple[int, str], Any]:
+    """`fuse_weights` for weights loaded straight into their buffers (`fused_layout`): each plan weight is a view of
+    its buffer (a `PackedWeight` over the codes and scale buffers), so nothing is copied and no per-tensor part ever
+    existed on the device. `written` names the tensors the loader filled; a plan weight missing one is refused."""
+    import torch
+
+    from superinfer.mpk.builders.packed_weight import PackedWeight
+
+    slots, _ = fused_layout(pmap)
+    ops = {op.index: op for op in plan.ops}
+    for name, slot in slots.items():
+        if name not in written:
+            op = ops[slot.group[0]]
+            raise FusionError(f"MPK wiring: op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer}) "
+                              f"weight {slot.group[1]} misses checkpoint tensor {name}")
+    out: dict[tuple[int, str], Any] = {}
+    for (index, key), part in sorted({(s.group, s.part) for s in slots.values()}):
+        if part == "scale":
+            continue
+        op = ops[index]
+        label = f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
+        shape = tuple(op.weights[key])
+        if op.repeat > 1:
+            shape = (op.repeat * shape[0], *shape[1:])
+        if part == "codes":
+            first = next(n for n, s in slots.items() if s.group == (index, key) and s.part == "codes")
+            out[(index, key)] = PackedWeight.from_fused(pmap.packed[first].fmt, buffers[((index, key), "codes")],
+                                                        buffers[((index, key), "scale")], shape, label=label)
+            continue
+        dtype = torch.float32 if key in _FP32_WEIGHTS else torch.bfloat16
+        flat = buffers[((index, key), "plain")].view(dtype)
+        if flat.numel() != math.prod(shape):
+            raise FusionError(f"MPK wiring: {label} weight {key} has {flat.numel()} elements, plan shape {shape}")
+        out[(index, key)] = flat.reshape(shape)
+    _add_computed_weights(plan, pmap, out)
     return out
 
 

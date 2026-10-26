@@ -106,13 +106,28 @@ def fixture_index(config: Mapping[str, Any] | None = None) -> weights.Checkpoint
     cfg = dict(config or fixture_config())
     layers = tuple(cfg["fixture"]["release_layers"])
     tensors, offset = {}, 0
-    for name, (dtype, shape, _) in fixture_tensors(layers).items():
-        if packed.expert_of(name) is not None and packed.expert_of(name) >= cfg["text_config"]["n_routed_experts"]:
-            continue
+    for name, (dtype, shape, _) in with_experts(fixture_tensors(layers), cfg["text_config"]["n_routed_experts"]).items():
         nbytes = int(np.prod(shape)) * weights._WIDTH[dtype]
         tensors[name] = weights.TensorInfo("fixture", dtype, shape, (offset, offset + nbytes))
         offset += nbytes
     return weights.CheckpointIndex(Path("."), cfg, ["fixture"], tensors)
+
+
+_ROUTER = (".ffn.gate.weight", ".ffn.gate.bias", ".ffn.gate.bias_vl")  # one row per routed expert
+
+
+def with_experts(tensors: Mapping[str, tuple[str, tuple[int, ...], str]], experts: int,
+                 ) -> dict[str, tuple[str, tuple[int, ...], str]]:
+    """`tensors` cut to the first `experts` routed experts: the other experts' tensors dropped, the router's rows
+    cut to `experts` (tests only: a fixture that fits a small card)."""
+    out = {}
+    for name, (dtype, shape, source) in tensors.items():
+        if (packed.expert_of(name) or 0) >= experts:
+            continue
+        if name.endswith(_ROUTER) and shape[0] > experts:
+            shape = (experts, *shape[1:])
+        out[name] = (dtype, shape, source)
+    return out
 
 
 # -- values --------------------------------------------------------------------------------------------------------
@@ -187,7 +202,7 @@ def write_fixture(root: str | Path, *, layers: tuple[int, ...] = SMOKE_LAYERS, s
     cfg = fixture_config(layers=layers)
     tensors = fixture_tensors(layers)
     if experts is not None:
-        tensors = {n: v for n, v in tensors.items() if (packed.expert_of(n) or 0) < experts}
+        tensors = with_experts(tensors, experts)
         cfg["text_config"]["n_routed_experts"] = experts
         cfg["fixture"]["experts"] = experts
     if not values:

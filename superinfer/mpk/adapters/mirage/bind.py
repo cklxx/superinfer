@@ -62,25 +62,23 @@ class MirageRuntime(BoundRuntime):
         wire.resolve(plan)  # the dataflow check: WiringError names the op and the input without a producer
         if self.weights is None:
             raise RuntimeError("Mirage runtime: no parameter map; wiring needs map_parameters(index, plan)")
-        self.tensors: dict[str, Any] = {}  # checkpoint name -> device tensor, until the first prefill fuses them
+        from superinfer.mpk.builders.weights import FusedLoader
+
+        # Each checkpoint tensor is copied from the host straight into its byte range of its plan weight's one device
+        # buffer (`weights.FusedLoader`): no per-tensor device tensor, no concatenation on the device. Uploading per
+        # tensor and concatenating held the weights twice: the freed parts stayed in torch's caching allocator, too
+        # small to reuse, out of reach of Mirage's cudaMalloc (docs/reports/g6-single-card-memory.md).
+        self._loader = FusedLoader(self.weights, self.device)
+        self.tensors = self._loader.tensors  # checkpoint name -> a view of its range of the plan weight's buffer
         self._history: dict[int, list[int]] = {}
         self._wired: Any = None
         self._decoding: list[int] | None = None  # the slots of the step in flight
 
-    # packed codes and scales are uploaded as the bytes they are (uint8) and read by the packed SM90 tasks
-    _DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "F8_E4M3": "uint8", "I8": "uint8",
-               "U8": "uint8", "F8_E8M0": "uint8"}
-
     def load_weight(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
-        if self.weights is not None and name in self.weights.scale_of:  # a packed weight's scale sibling
-            self._upload(name, dtype, tuple(shape), data)
+        if self._loader.load(name, dtype, tuple(shape), data):
             return
-        super().load_weight(name, dtype, shape, data)
-
-    def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
-        torch = self._torch
-        host = torch.frombuffer(data, dtype=getattr(torch, self._DTYPES[dtype])).reshape(shape)
-        self.tensors[name] = host.to(self.device)
+        if name not in self.weights.unused_tensors:
+            raise KeyError(f"bound runtime: checkpoint tensor {name} is not in the parameter map")
 
     def prefill(self, slot: int, input_ids: Sequence[int]) -> Any:
         self._history[slot] = [int(t) for t in input_ids]
@@ -107,7 +105,7 @@ class MirageRuntime(BoundRuntime):
         """The compiled `wire.WiredKernel`: on the first call the loaded tensors are fused into plan weights and the
         PersistentKernel is compiled (what the first prefill does)."""
         if self._wired is None:
-            weights = self._wire.fuse_weights(self.plan, self.weights, self.tensors)
+            weights = self._wire.fuse_loaded(self.plan, self.weights, self._loader.buffers, self._loader.written)
             self._wired = self._wire.wire_plan(self.plan, weights, device=self.device,
                                                max_seq_length=self.max_model_len)
         return self._wired

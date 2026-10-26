@@ -74,19 +74,49 @@ Both have to be fixed:
 
 With both fixed, the run stays at about 63 GB for all 103 launches.
 
-## The fixes (not made in this commit)
+## The fixes
 
-**1. Load without the second copy.** Either:
-- call `torch.cuda.empty_cache()` after each fused group in the device path, which bounds the peak at the weights
-  plus one group (about 4.5 GB); or
-- upload each group straight into a preallocated plan-weight buffer.
+**1. Fixed: the load holds the weights once.**
+- `MirageRuntime.load_weight` now uses `weights.FusedLoader`. `fused_layout` gives every mapped tensor and packed
+  scale a byte range in its plan weight's one device buffer, in `fuse_weights`' order.
+- Each checkpoint tensor is copied from the host straight into its range. NaN codes and scales are refused on the
+  host first, and dtype conversion happens on the host.
+- Fusion (`fuse_loaded`) is views of those buffers: no per-tensor device tensor exists and nothing is concatenated
+  on the device.
+- `tests/mpk/test_fused_load.py` shows the weights are bit-identical to `fuse_weights`' for packed and BF16
+  checkpoints.
 
-This is CPU-checkable on the SM89 card with a 2-expert fixture: `memory_reserved` after fusion ≈ the fused bytes.
+Measured with `tests/mpk/_relaunch_memory_probe.py WORK --load-fixture N [--old]` on the local SM89 card. That is
+the G3 fixture at release widths and dtypes with N routed experts per layer, at 2048 + 256:
 
-**2. Initialise once.** Either:
-- reset the request state (the meta tensors, the event counters, the queue heads) without calling `init_func`
-  again; or
-- patch the runtime (a fifth native patch, after 0004) to free the previous init's buffers before allocating.
+| N | path | stage | torch reserved | compared with | over |
+|---|---|---|---|---|---|
+| 2 | new | loaded | 4,307,550,208 | buffers 4,278,859,328 | 28.7 MB |
+| 2 | new | fused (FP8 row scales expanded, RoPE tables) | 4,362,076,160 | device weight bytes 4,318,571,072 | 43.5 MB |
+| 2 | old | loaded and fused | 4,970,250,240 | device weight bytes 4,318,571,072 | 651.7 MB |
+| 8 | new | compiled (fused, registered, nvcc, init_func) | 5,259,657,216 | 5,221,493,504 | 38.2 MB |
+| 8 | old | loaded and fused | 6,947,864,576 | 5,221,493,504 | 1.73 GB |
+| 32 | new | compiled | 8,868,855,808 | 8,833,183,232 | 35.7 MB |
+| 32 | old | loaded and fused | 14,835,253,248 | 8,833,183,232 | 6.00 GB |
 
-The first changes the copied runtime's request path. The second is a native patch, and it can be proven offline
-by counting allocations, but the launch still needs the H200.
+The GPU test asserts the 2-expert rows: reserved after load and after fusion within 64 MiB of the fused bytes, and
+the old path more than 4 × 64 MiB over.
+
+Device bytes in use after compile, everything included (`cudaMemGetInfo`):
+- 8 experts: 6,497,697,792;
+- 32 experts: 10,106,896,384;
+- per expert: 150.38 MB, against 150.49 MB of weights per expert.
+
+So the overhead past the weights is 1.276 vs 1.274 GB: it does not grow with experts. It is the 0.96 GB of context
+before the load, the generated init's 0.214 GB, and the tables. A line through the two points gives the full fixture
+(384 experts):
+- weights: 61,804,632,576 B (exactly `device_weight_bytes` of the full fixture);
+- in use after compile: about 63.04 GB.
+
+**That is under the 66 GB target, at about 45% of a 141 GB H200.** The old path's excess grows 178 MB per expert,
+to about 69 GB at 384 experts. That is the 128 GB the H200 showed.
+
+**2. Fixed in lead3 80f89b3:** a launch resets the request (`init_request_func`) instead of re-running `init_func`.
+On this machine, its GPU probe (`test_three_launches_hold_the_first_launchs_device_bytes`) stops at the first
+launch with "Error in tile TMA descriptor creation: operation not supported". The sm_90a TMA descriptors are not
+supported on the SM89 card, so the launch half needs the H200.
