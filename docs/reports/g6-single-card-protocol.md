@@ -37,6 +37,18 @@ The last line is the verdict.
 | `deterministic`, `drift` | every one of the 103 outputs equals the first, or which ones differ |
 | `load_s`, `warmup_s`, `commit`, `device` | for the record |
 
+The same REPORT fields are produced by `single_card.report_metrics` for `base`, `spec_fixed` and
+`spec_confidence`, identified by `mode` on each row. The executable bench currently runs `base` only.
+The reporting helper accepts measured `VerificationStep` records separately from the engine contract:
+raw confidences for verified drafts and the accepted prefix length, excluding correction/bonus tokens,
+warmups and unverified proposals. Include zero-draft iterations. `verified_tokens` and `rejected_tokens`
+are totals; `accepted_tokens_per_step` is `(verified_tokens - rejected_tokens) / verification_steps`.
+`acceptance_rate_by_confidence_bucket` contains five raw-confidence buckets `[0,.2)`, `[.2,.4)`,
+`[.4,.6)`, `[.6,.8)`, `[.8,1]`, each with verified, accepted and rejected token counts and
+`acceptance_rate = accepted_tokens / verified_tokens` (null for an empty bucket). Base draft counts
+and accepted tokens per step are zero. Spec rows require explicit verification records; an empty log
+has null accepted tokens per step. Timings use the definitions above for each mode.
+
 How the times are observed: the device runs a request as one persistent-kernel launch (prefill, then decode to
 position 2303). While it runs, a host thread copies `step[0]` to pinned memory on a side stream and timestamps each
 change (`wire.WiredKernel.generate(timeline=...)`). The copy uses a copy engine, and the kernel keeps every SM. The
