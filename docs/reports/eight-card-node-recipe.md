@@ -76,3 +76,10 @@ def request(url, lo=None, hi=None, **_ignored):
 One 8×H200 Italy node at `$48.95/h` for 9,410 s = **$128**, which exhausted the account balance and stopped the
 container mid-run. The next attempt should not pay for setup again: keep the converted-and-sliced checkpoint on a volume,
 or keep the node alive only for the measurement window.
+
+## Where the rank slices must go
+
+`--model` is the cache root the bench writes into, and `W4A8_LOCAL_DIR` is where it reads from. Passing the snapshot
+as `--model` made the rank slices land inside the snapshot: `/workspace/src` grew from 476 GB to 968 GB, i.e. the
+checkpoint was duplicated byte for byte. Keep them apart — `--model /workspace/rank-cache` with
+`W4A8_LOCAL_DIR=/workspace/src` — or the node needs twice the disk and the numbers stop being reproducible.
