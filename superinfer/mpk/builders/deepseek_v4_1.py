@@ -166,6 +166,7 @@ class PlanOp:
     index: int = -1  # position in GraphPlan.ops; set by the builder
     param_bytes: int = 0  # set by the builder
     activation_bytes: int = 0  # inputs + outputs (not weights, not buffers), set by the builder
+    attrs: dict[str, Any] = field(default_factory=dict)  # op-specific addressing/scalars, never tensor storage
 
 
 @dataclass(frozen=True, slots=True)

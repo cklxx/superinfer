@@ -22,7 +22,7 @@ Configuration: layers `[1,14]`, maximum order 4, two heads, base table vocabular
 seed 0. Input windows are `[[3,2,2,2], [7,3,2,2], [11,7,3,2], [7,3,2,2], [31,30,29,28]]`.
 Distinct windows 0 and 2 collide at layer 1's first bucket (row 3).
 
-CPU row gathering and the gate are the next two pieces; neither is claimed by the host-hash commit.
+The host-hash commit alone does not claim row gathering or the gate.
 
 Hash commit checks (CUDA hidden, `SUPERINFER_RUN_GPU=0`, one-thread CPU libraries, existing venv on PATH):
 
@@ -35,3 +35,33 @@ $ pytest -q -m portable
 
 Logs: `/data/tmp/cx-engram2-hash-{mpk,portable}.log`. Skips require a device; warnings are the existing
 Starlette deprecation and the read-only buffer warning in fused weight loading.
+
+## CPU row gather
+
+`build_engram_gather_plan` emits real `engram_hash` and `engram_gather` plan ops. The former consumes explicit
+newest-first compressed token windows. The latter maps `layers.N.engram.embed.weight` through the ordinary
+`ParameterMap`, loader and weight fusion. Its `[row_start,row_end)` metadata names the rank's actual table block;
+the adapter subtracts that origin and calls `torch.index_select` on the BF16 block. Duplicate IDs preserve duplicate
+rows. Image sentinel -1 returns zeros; other negative IDs and off-rank rows refuse by row number, naming the missing
+`engram_nvshmem_get` remote capability. No remote gather is substituted.
+
+`CPURuntime.execute` evaluates a module plan with explicit CPU input tensors through the same `_apply` dispatch
+as decoder ops. The tests write and load a small, real BF16 safetensors file. They compare every gathered element
+against the literal reference hash IDs, including windows 0 and 2 selecting the same first row, and check a nonzero
+rank-block origin plus its boundaries. This is a module subplan, not a decoder with a manufactured HC trunk.
+
+The gate/projection consumer is still absent at the row-gather commit; its subplan retains the Engram refusal metadata.
+The release headers actually store `engram.embed.weight` and `engram.wkv.weight` in FP8 with scale tensors
+(`tests/server/models/checkpoints/deepseek_v4_1/tensors.tsv:53-58`), whereas this brief asks for BF16 row gathering.
+The BF16 fixture does not establish support for those release storage formats.
+
+Row-gather commit checks:
+
+```text
+$ pytest tests/mpk -q
+225 passed, 77 skipped, 2 warnings in 293.11s (0:04:53)
+$ pytest -q -m portable
+108 passed, 274 deselected, 2 warnings in 97.29s (0:01:37)
+```
+
+Logs: `/data/tmp/cx-engram2-gather-{mpk,portable}.log`.

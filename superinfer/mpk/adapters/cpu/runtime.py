@@ -67,6 +67,7 @@ from superinfer.mpk.builders.packed_weight import PackedWeight
 from superinfer.mpk.builders.weights import fuse_weights
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
+from superinfer.mpk.builders.engram import NgramHashMapping
 from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_slice, tp_shards
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
 from superinfer.mpk.builders.v41_rope import rope_inv_freq, rope_kind
@@ -136,6 +137,8 @@ class CPURuntime(BoundRuntime):
         if config is None:
             raise RuntimeError("CPU runtime: no checkpoint config; norms, RoPE and routing read it")
         self.cfg = dict(config.get("text_config", config))
+        self._engram_mapping = (NgramHashMapping.from_config(self.cfg)
+                                if any(op.name == "engram_hash" for op in plan.ops) else None)
         experts = plan.derived["n_routed_experts"][0]
         self.experts = tp.experts if tp is not None else (0, experts)  # [lo, hi) of the routed experts held
         self.vocab_lo = tp.vocab[0] if tp is not None else 0  # the whole-vocab id of this runtime's logit 0
@@ -266,6 +269,22 @@ class CPURuntime(BoundRuntime):
         for key, value in fn(self, op, env, slot, position).items():
             env[key] = _stored(key, value)
 
+    def execute(self, inputs: Mapping[str, torch.Tensor], *, slot: int = 0, position: int = 0) -> _Env:
+        """Execute a module plan on supplied CPU tensors through the normal op dispatch.
+
+        Module inputs (including compressed n-gram windows and an hc_mult trunk) are
+        explicit. This does not claim to construct the decoder's missing HC stream.
+        """
+        if any(value.device.type != "cpu" for value in inputs.values()):
+            raise ValueError("CPU runtime execute needs CPU input tensors")
+        if self._w is None:
+            self._w = fuse_weights(self.plan, self.weights, self.tensors)
+        env = dict(inputs)
+        with torch.inference_mode():
+            for op in self.plan.ops:
+                self._apply(op, env, slot, position)
+        return env
+
     def weight(self, op: Any, key: str | None = None) -> torch.Tensor:
         return self._w[(op.index, key if key is not None else next(iter(op.weights)))]
 
@@ -388,6 +407,27 @@ def _out(op: Any) -> str:
 
 def _embedding(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     return {_out(op): rt.weight(op)[env["tokens"][:, 0]]}
+
+
+def _engram_hash(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    mapping = rt._engram_mapping
+    ids = mapping.hash_ids(env["ngram_token_ids"].numpy(), image_token_mask=env.get("image_token_mask"))
+    return {_out(op): torch.from_numpy(ids[mapping.layer_ids.index(op.layer)])}
+
+
+def _engram_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    ids, weight = env["engram_hash_ids"].to(torch.int64), rt.weight(op)
+    lo, hi = int(op.attrs["row_start"]), int(op.attrs["row_end"])
+    if weight.dtype != torch.bfloat16 or weight.shape[0] != hi - lo:
+        raise UnsupportedOpError(f"CPU runtime: {_label(op)} needs a BF16 row block [{lo}, {hi})")
+    outside = (ids != -1) & ((ids < lo) | (ids >= hi))
+    if outside.any():
+        row = int(ids[outside][0])
+        raise UnsupportedOpError(f"CPU runtime: {_label(op)} row {row} is outside local block [{lo}, {hi}); "
+                                 "remote Engram gathering needs engram_nvshmem_get (NVSHMEM)")
+    local = torch.where(ids == -1, 0, ids - lo)
+    rows = torch.index_select(weight, 0, local.reshape(-1)).reshape(*ids.shape, weight.shape[-1])
+    return {_out(op): rows.masked_fill((ids == -1)[..., None], 0)}
 
 
 def _rmsnorm(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
@@ -640,6 +680,8 @@ _KERNELS: dict[str, _Fn] = {
     "argmax_reduce": _argmax_reduce,
 }
 _GLUE: dict[str, _Fn] = {
+    "engram_hash": _engram_hash,
+    "engram_gather": _engram_gather,
     "router_topk": _router_topk,
     "moe_combine": _moe_combine,
     "swa_kv_store": _swa_kv_store,

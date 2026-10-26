@@ -93,3 +93,46 @@ class NgramHashMapping:
         if out.max(initial=0) > np.iinfo(np.int32).max:
             raise ValueError("Engram table row ids exceed int32")
         return out.astype(np.int32)
+
+
+def build_engram_gather_plan(config: Mapping[str, Any], *, layer: int, batch: int = 1,
+                             row_range: tuple[int, int] | None = None) -> Any:
+    """An explicit Engram module subplan: host windows -> hash IDs -> local BF16 rows.
+
+    This subplan does not manufacture an hc_mult trunk or claim to execute the decoder.
+    `row_range` is the owning rank's [lo, hi) block, as recorded by TPShard.gathers.
+    External ngram_token_ids are compressed, newest-first windows, not raw input_tokens.
+    """
+    from superinfer.mpk.builders.deepseek_v4_1 import GraphPlan, PlanOp, _op_bytes, derive_dims
+
+    cfg = config.get("text_config", config)
+    mapping = NgramHashMapping.from_config(config)
+    if layer not in mapping.layer_ids or batch < 1:
+        raise ValueError("Engram module needs a configured layer and positive batch")
+    layer_index = mapping.layer_ids.index(layer)
+    sizes = np.asarray(mapping.vocab_sizes[layer_index])
+    rows = int(cfg["engram_num_embeddings"][layer_index])
+    lo, hi = row_range if row_range is not None else (0, rows)
+    if rows < int(sizes.sum()) or not 0 <= lo < hi <= rows:
+        raise ValueError("Engram row block must fit the table and the table must contain every hash bucket")
+    order, heads = sizes.shape
+    dim = int(cfg["engram_head_dim"])
+    if dim < 1:
+        raise ValueError("Engram head dimension must be positive")
+    ids, gathered = (batch, order * heads), (batch, order * heads, dim)
+    ops = [
+        PlanOp("engram_hash", "engram", None, inputs={"ngram_token_ids": (batch, order + 1)},
+               outputs={"engram_hash_ids": ids}, layer=layer),
+        PlanOp("engram_gather", "engram", None, inputs={"engram_hash_ids": ids},
+               outputs={"engram_rows": gathered}, weights={"engram.embed.weight": (hi - lo, dim)},
+               layer=layer, attrs={"row_start": lo, "row_end": hi}),
+    ]
+    for index, op in enumerate(ops):
+        op.index = index
+        _op_bytes(op, 2)
+    derived = derive_dims(cfg)
+    derived["engram_layer_ids"] = ((layer,), "Engram module layers")
+    return GraphPlan(model_type="engram", batch=batch, seq_len=1, max_new=1, dtype="bf16", device="cpu",
+                     target_cc=90, attention_impl="engram module", include_mtp=False, ops=ops, derived=derived,
+                     unmodeled={"engram_layer_ids": "Engram rows have no wired projection or engram_gate consumer"},
+                     kv_cache_bytes=0)
