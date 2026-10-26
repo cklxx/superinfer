@@ -12,6 +12,9 @@
 # SMOKE-W4A8: PASS ... | SMOKE-W4A8: DRY-RUN PASS ... | SMOKE-W4A8: FAIL <reason>. Exit 0 only on PASS.
 # Environment: PY (default .venv/bin/python), RUNS (default lab/runs), W4A8_CAP_MIN (default 90: the wall-clock cap;
 # reaching it is the verdict "FAIL wall-clock cap ...").
+# Whatever ends the run, the last line is a verdict: a crash (CUDA error, out of memory, a native abort), a Python
+# exception, a signal to the run or to this script, a nonzero exit or no verdict at all each print
+# "SMOKE-W4A8: FAIL <reason>" (tests/mpk/test_smoke_script.py).
 set -uo pipefail
 KIND=${W4A8_KIND:-smoke}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -26,12 +29,47 @@ gxx=$(g++ -dumpversion 2>/dev/null | cut -d. -f1)
 if [ -n "$gxx" ] && [ "$gxx" -gt 14 ] && command -v g++-14 > /dev/null; then
   export NVCC_CCBIN=${NVCC_CCBIN:-g++-14}  # nvcc 12.8 rejects gcc 15
 fi
+TAG=${KIND^^}-W4A8
+CONSOLE=$OUT/console.txt
+: > "$CONSOLE"
+verdict() {  # the one verdict line, always the last line of the console and of stdout
+  echo "$TAG: FAIL $*" | tee -a "$CONSOLE"
+}
+# A signal to this script (Ctrl-C, the node's TERM, a lost session) is a verdict too.
+on_signal() { trap - INT TERM HUP; verdict "interrupted by SIG$1 (the run did not finish); see $CONSOLE"; exit 1; }
+for sig in INT TERM HUP; do trap "on_signal $sig" "$sig"; done
+
 echo "$KIND-w4a8: commit $SHA, logs $OUT" >&2
+T0=$(date +%s)
 CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0} timeout --signal=INT --kill-after=60 "${CAP_MIN}m" \
-  "$PY" -m superinfer.mpk.adapters.mirage.single_card "$KIND" --report "$OUT/report.jsonl" "$@" 2>&1 | tee "$OUT/console.txt"
+  "$PY" -m superinfer.mpk.adapters.mirage.single_card "$KIND" --report "$OUT/report.jsonl" "$@" 2>&1 | tee -a "$CONSOLE"
 rc=${PIPESTATUS[0]}
-if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then  # the cap, not a verdict from the run: say so as the verdict
-  echo "${KIND^^}-W4A8: FAIL wall-clock cap of $CAP_MIN min reached (W4A8_CAP_MIN); see $OUT/console.txt" | tee -a "$OUT/console.txt"
-  rc=1
+ELAPSED=$(( $(date +%s) - T0 ))
+
+# What the run itself said last, if anything, and whether the console shows a crash the run did not report.
+said=$(grep -E "^$TAG: (PASS|DRY-RUN PASS|FAIL)( |$)" "$CONSOLE" | tail -n1)
+crash=$(grep -m1 -iE 'out of memory|CUDA error|cudaError|illegal (memory|address|instruction)|Segmentation fault|core dumped|Aborted|Killed|terminate called|unspecified launch failure|NCCL error|nvshmem.*(error|fail)' "$CONSOLE")
+exc=$(grep -E '^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Interrupt)(:|$)' "$CONSOLE" | tail -n1)
+reason=""
+if [ "$rc" = 124 ] || { [ "$rc" = 137 ] && [ "$ELAPSED" -ge $(( ${CAP_MIN%.*} * 60 )) ]; }; then
+  reason="wall-clock cap of $CAP_MIN min reached (W4A8_CAP_MIN)"
+elif [ -n "$crash" ] && [[ "$said" != "$TAG: FAIL"* ]]; then
+  reason="$crash"
+  [[ "$crash" =~ [Oo]ut\ of\ memory ]] && reason="out of memory: $crash"
+elif [ "$rc" != 0 ] && [[ "$said" != "$TAG: FAIL"* ]]; then
+  if [ "$rc" -gt 128 ]; then
+    reason="killed by signal $(( rc - 128 )) ($(kill -l $(( rc - 128 )) 2>/dev/null || echo '?'))${exc:+ after $exc}"
+  else
+    reason="exit $rc without a verdict${exc:+: $exc}"
+  fi
+elif [ -z "$said" ]; then
+  reason="exit $rc without a verdict line"
 fi
+if [ -n "$reason" ]; then
+  verdict "$reason; see $CONSOLE"
+  exit 1
+fi
+# The run's own verdict stands; make sure it is the last line even if something printed after it.
+[ "$(tail -n1 "$CONSOLE")" = "$said" ] || echo "$said" | tee -a "$CONSOLE"
+[[ "$said" == "$TAG: FAIL"* ]] && exit 1
 exit "$rc"
