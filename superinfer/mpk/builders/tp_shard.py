@@ -300,14 +300,16 @@ def read_tensor_table(path: Any) -> list[tuple[str, str, tuple[int, ...]]]:
     return rows
 
 
-def rank_parameters(pmap: Any, plan: Any, shard: TPShard, shapes: Mapping[str, tuple[str, Sequence[int]]]) -> Any:
+def rank_parameters(pmap: Any, plan: Any, shard: TPShard,
+                    shapes: Mapping[str, tuple[str, Sequence[int]]] | None = None) -> Any:
     """The ParameterMap rank `shard.rank` loads: `pmap` (of the uncut `plan`) with every entry moved to its rank op,
     the routed experts it does not hold made unused (the loader streams them past), and stored bytes and packed
-    shapes at the cut. `shapes`: checkpoint tensor -> (dtype, shape). ShardError when a tensor feeding a cut plan
-    weight has no cut rule, or a cut would split an FP8 scale block."""
+    shapes at the cut. `shapes`: checkpoint tensor -> (dtype, shape), `pmap.shapes` when None. ShardError when a
+    tensor feeding a cut plan weight has no cut rule, or a cut would split an FP8 scale block."""
     from superinfer.mpk.builders import packed as packing
     from superinfer.mpk.builders.weights import ParameterMap
 
+    shapes = pmap.shapes if shapes is None else shapes
     n = {k: val for k, (val, _) in plan.derived.items()}["n_routed_experts"]
     position = {src: i for i, src in enumerate(shard.source) if src is not None}
     out = ParameterMap(config=pmap.config)
@@ -324,6 +326,7 @@ def rank_parameters(pmap: Any, plan: Any, shard: TPShard, shapes: Mapping[str, t
             continue
         out.entries[name] = (position[index], key)
         out.nbytes[name] = _slice_bytes(dtype, cut)
+        out.shapes[name] = (dtype, tuple(s.stop - s.start for s in cut))
         if name in pmap.packed:
             record = pmap.packed[name]
             sdtype, sshape = shapes[record.scale]
@@ -341,6 +344,7 @@ def rank_parameters(pmap: Any, plan: Any, shard: TPShard, shapes: Mapping[str, t
             out.packed[name] = packing.PackedTensor(name, record.scale, record.fmt, tuple(logical))
             out.scale_of[record.scale] = name
             out.nbytes[record.scale] = _slice_bytes(sdtype, scut)
+            out.shapes[record.scale] = (sdtype, tuple(s.stop - s.start for s in scut))
     out.unused_tensors = sorted(set(pmap.unused_tensors) | set(out.unused_tensors))
     labels = {f"{op.name}#{op.index}": f"{op.name}#{position[op.index]}" for op in plan.ops}
     out.unmapped_ops = [labels.get(label, label) for label in pmap.unmapped_ops]

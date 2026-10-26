@@ -169,6 +169,7 @@ class ParameterMap:
     scale_of: dict[str, str] = field(default_factory=dict)
     nbytes: dict[str, int] = field(default_factory=dict)  # stored bytes of every entry and scale
     config: Mapping[str, Any] = field(default_factory=dict)  # the checkpoint's config.json: what COMPUTED_WEIGHTS read
+    shapes: dict[str, tuple[str, tuple[int, ...]]] = field(default_factory=dict)  # entry and scale -> (dtype, shape)
 
     def resident_bytes(self) -> int:
         """Stored bytes a runtime of this plan keeps: every mapped tensor and scale, at its checkpoint width. For a
@@ -305,6 +306,7 @@ def map_parameters(index: CheckpointIndex, plan: Any, *, packed_weights: bool = 
                 continue
             result.entries.update((n, (op.index, key)) for n in found)
             result.nbytes.update((n, index.tensors[n].nbytes) for n in found)
+            result.shapes.update((n, (index.tensors[n].dtype, index.tensors[n].shape)) for n in found)
             thin = [n for n in found if index.tensors[n].dtype not in accepted]
             if thin and packed_weights:
                 try:
@@ -348,6 +350,7 @@ def _keep_packed(index: CheckpointIndex, op: Any, key: str, found: list[str], th
         result.packed[name] = record
         result.scale_of[sname] = name
         result.nbytes[sname] = sinfo.nbytes
+        result.shapes[sname] = (sinfo.dtype, sinfo.shape)
     packed.check_fusable(records, where)
 
 

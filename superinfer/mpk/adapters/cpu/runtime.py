@@ -6,18 +6,26 @@ pages before the next attends. Weights are the checkpoint tensors the `Parameter
 blocks, E2M1 rows, `ParameterMap.packed`) stays packed in memory and is dequantised OPERAND_TILE rows at a time inside
 the GEMM (`PackedWeight.rows`), only the selected routed experts. Every linear is a BF16 GEMM, and activations are
 rounded to BF16 at each op boundary as the device stores them. Reductions (norms, softmax, routing) run in float32.
+The sums a tensor-parallel cut splits across ranks -- o_proj (out_proj) and shared_w2 over their input columns, and
+moe_combine over the experts -- accumulate in float64 from the BF16 operands and are rounded once, at the op
+boundary; the shared expert's output (`x_shared`) and a rank's partial stream (`x_partial`) stay float64 until then.
+Attention multiplies one head at a time (batched over heads) and wv_group one o_group at a time. So every value a
+rank computes is the one a single runtime computes for the same heads, groups and experts, and the order in which
+ranks sum cannot reach a BF16 bit: 8 ranks reproduce one rank's logits exactly (`CPUGroupRuntime`).
 
 Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emits with kernel=None):
 
     embedding                 row gather from embed_tokens
     rmsnorm_hopper            x * rsqrt(mean(x^2) + rms_norm_eps) * weight
     linear_swapAB_hopper      x @ W.T; op.repeat > 1 splits input and W into that many groups (the o_groups Wv)
-    ..._with_residual_hopper  x @ W.T + residual (the stream `x` as it stands)
+    ..._with_residual_hopper  x @ W.T + residual (the stream `x` as it stands); out_proj and shared_experts.w2 in
+                              float64
     silu_mul / moe_silu_mul   silu(gate) * up over [gate | up]; moe_silu_mul clamps by swiglu_limit
     router_topk               scoring_func (sigmoid | softmax | sqrtsoftplus), top-k on score + gate.bias for
                               noaux_tc, norm_topk_prob, routed_scaling_factor; v41_moe.route_tokens' encoding
     moe_w13/w2_linear_sm90    per selected expert, x @ W[e].T, the expert read from routing_indices
-    moe_combine               x_shared + sum_k topk_weight[k] * expert_out[k]
+    moe_combine               x_shared + sum_k topk_weight[k] * expert_out[k], float64, over the experts this
+                              runtime holds (all of them, but on a rank of a group)
     swa_kv_store              this position's KV row (the last head_dim columns of q_a_kv): RMSNorm by kv_norm,
                               RoPE on the last qk_rope_head_dim lanes at the layer's frequencies (`layer_inv_freq`:
                               base at rope_theta on a window layer, YaRN at compress_rope_theta on a compressed one),
@@ -27,7 +35,9 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
                               tiles, each with its log-sum-exp
     attend_merge              the tiles merged by log-sum-exp
     attn_inverse_rope         the conjugate RoPE at the query position on each head's last qk_rope_head_dim lanes
-    argmax_partial/_reduce    the greedy token over the logits
+    argmax_partial/_reduce    the greedy token over the logits (a rank's indices offset to the whole vocab)
+    allreduce                 (a group only) the ranks' `x_partial` summed in rank order, float64
+    argmax_allreduce          (a group only) every rank's (value, index) candidates, rank r's in slot r
 
 An op not in either table (the compressor and indexer glue of the compressed layers), a kv_gather over compressed
 rows, or a plan input no op produces, is refused at construction with the op's name: `UnsupportedOpError`. Nothing here is random and nothing is skipped.
@@ -36,6 +46,11 @@ A plan shard (`builders.shard.PlanShard`, one rank of a pipeline) runs its slice
 starts from the token, a later rank from the tensors `link.receive()` returns (the shard's `receives`), and each rank
 hands its `sends` to `link.send`; the last rank's are the logits, which rank 0 receives back and returns. Tensors
 cross the link as (dtype, shape, bytes), bit for bit. A rank in the middle returns zero-width rows.
+
+`CPUGroupRuntime` runs the (N, N, N) tensor- and expert-parallel cut (`builders.tp_shard`) in one process: N rank
+runtimes, each holding only its slices of the checkpoint (`tp_shard.rank_slice`), step through their rank plans in
+lockstep; at each allreduce op the group sums the ranks' partials, rank 0 first, and hands every rank the result.
+Its logits row is the ranks' vocab slices side by side (a host gather; the token is the slotted argmax's).
 """
 
 from __future__ import annotations
@@ -50,6 +65,7 @@ from superinfer.mpk.builders.packed_weight import PackedWeight
 from superinfer.mpk.builders.weights import fuse_weights
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
+from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, rank_parameters, rank_slice, tp_shards
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
 from superinfer.mpk.builders.v41_rope import rope_inv_freq, rope_kind
 
@@ -101,13 +117,14 @@ class CPURuntime(BoundRuntime):
     device = "cpu"
 
     def __init__(self, plan: Any, *, config: Mapping[str, Any] | None = None, shard: Any = None, link: Any = None,
-                 **kw: Any) -> None:
+                 tp: Any = None, **kw: Any) -> None:
         super().__init__(plan, **kw)
         self.shard = shard
         self.link = link
+        self.tp = tp  # a tp_shard.TPShard when this runtime is one rank of a CPUGroupRuntime
         if shard is not None and shard.ranks > 1 and link is None:
             raise RuntimeError(f"CPU runtime: rank {shard.rank} of {shard.ranks} has no link to its neighbours")
-        refused = unsupported_ops(plan, receives=shard.receives if shard is not None else ())
+        refused = unsupported_ops(plan, receives=shard.receives if shard is not None else (), group=tp is not None)
         if refused:
             op, why = refused[0]
             raise UnsupportedOpError(f"CPU runtime: {_label(op)} cannot execute: {why} "
@@ -117,6 +134,9 @@ class CPURuntime(BoundRuntime):
         if config is None:
             raise RuntimeError("CPU runtime: no checkpoint config; norms, RoPE and routing read it")
         self.cfg = dict(config.get("text_config", config))
+        experts = plan.derived["n_routed_experts"][0]
+        self.experts = tp.experts if tp is not None else (0, experts)  # [lo, hi) of the routed experts held
+        self.vocab_lo = tp.vocab[0] if tp is not None else 0  # the whole-vocab id of this runtime's logit 0
         self._inv_freqs = {layer: layer_inv_freq(plan, layer)
                            for layer in {op.layer for op in plan.ops if op.name in _ROPE_OPS}}
         self._dtype = torch.bfloat16
@@ -229,9 +249,7 @@ class CPURuntime(BoundRuntime):
         else:
             env = _unpack(self.link.receive())
         for op in self.plan.ops:
-            fn = _KERNELS[op.kernel] if op.kernel is not None else _GLUE[op.name]
-            for key, value in fn(self, op, env, slot, position).items():
-                env[key] = value.to(self._dtype) if value.is_floating_point() and key not in _FP32 else value
+            self._apply(op, env, slot, position)
         if shard is not None and shard.ranks > 1:
             self.link.send(_pack({name: env[name] for name in shard.sends}))
             if shard.rank == 0:
@@ -240,8 +258,83 @@ class CPURuntime(BoundRuntime):
                 return torch.empty(0)
         return env["logits"][0].float()
 
+    def _apply(self, op: Any, env: _Env, slot: int, position: int) -> None:
+        """Run one plan op on `env`, its outputs stored at the width the device stores them."""
+        fn = _KERNELS[op.kernel] if op.kernel is not None else _GLUE[op.name]
+        for key, value in fn(self, op, env, slot, position).items():
+            env[key] = _stored(key, value)
+
     def weight(self, op: Any, key: str | None = None) -> torch.Tensor:
         return self._w[(op.index, key if key is not None else next(iter(op.weights)))]
+
+
+class CPUGroupRuntime(CPURuntime):
+    """The (world, world, world) cut of `plan` in one process: `world` rank runtimes in lockstep (module docstring).
+
+    This runtime keeps the request bookkeeping (slots, history, positions) for the whole plan and holds no weights
+    itself; `ranks[r]` is a CPURuntime of rank r's plan that holds only rank r's slices of the checkpoint, its own KV
+    pages, and runs every op but the allreduces, which the group runs across them."""
+
+    name = "cpu"
+
+    def __init__(self, plan: Any, *, world: int, config: Mapping[str, Any] | None = None, **kw: Any) -> None:
+        super().__init__(plan, config=config, **kw)
+        self.world = world
+        self.shards = tp_shards(plan, world, config=config)
+        self.ranks = [CPURuntime(shard.plan, config=config, tp=shard, max_batch_size=self.max_batch_size,
+                                 max_model_len=self.max_model_len,
+                                 weights=rank_parameters(self.weights, plan, shard))
+                      for shard in self.shards]
+        self._n_experts = plan.derived["n_routed_experts"][0]
+        self._w = {}  # the group fuses nothing: each rank fuses its own slices
+        self.last_tokens: list[int] = []  # the slotted argmax's token of every step, in order
+
+    def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
+        whole = torch.frombuffer(bytearray(data), dtype=self._DTYPES[dtype]).reshape(shape)
+        for rank in self.ranks:
+            if name not in rank.weights.entries and name not in rank.weights.scale_of:
+                continue  # a routed expert another rank holds
+            cut = rank_slice(name, shape, rank.tp.rank, self.world, self._n_experts)
+            whole_cut = all(c.start == 0 and c.stop == d for c, d in zip(cut, shape))
+            rank.tensors[name] = whole if whole_cut else whole[cut].contiguous()
+
+    def resident_weight_bytes(self) -> int:
+        return sum(rank.resident_weight_bytes() for rank in self.ranks)
+
+    def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> torch.Tensor:
+        for rank in self.ranks:
+            if rank._w is None:
+                rank._w = fuse_weights(rank.plan, rank.weights, rank.tensors)
+        return super()._logits(tokens, positions)
+
+    def _step(self, slot: int, token: int, position: int) -> torch.Tensor:
+        envs: list[_Env] = [{"tokens": torch.tensor([[token]], dtype=torch.int64)} for _ in self.ranks]
+        for ops in zip(*(rank.plan.ops for rank in self.ranks), strict=True):
+            name = ops[0].name
+            if name == "allreduce":  # rank 0's partial first, then each rank's in order, float64
+                total = envs[0]["x_partial"].double()
+                for env in envs[1:]:
+                    total = total + env["x_partial"].double()
+                for env in envs:
+                    env["x"] = _stored("x", total)
+            elif name == "argmax_allreduce":  # slot r holds rank r's candidates: the slotted sum is their row
+                value = torch.cat([env["partial_value"] for env in envs], dim=-1)
+                index = torch.cat([env["partial_index"] for env in envs], dim=-1)
+                for env in envs:
+                    env["partial_value"], env["partial_index"] = value, index
+            else:
+                for rank, op, env in zip(self.ranks, ops, envs):
+                    rank._apply(op, env, slot, position)
+        self.last_tokens.append(int(envs[0]["token"][0, 0]))
+        return torch.cat([env["logits"][0].float() for env in envs])  # the vocab slices, rank order
+
+    def free(self, slot: int) -> None:
+        for rank in self.ranks:
+            rank.free(slot)
+        super().free(slot)
+
+    def metrics(self) -> dict[str, Any]:
+        return super().metrics() | {"world": self.world, "rank_plan_ops": len(self.ranks[0].plan.ops)}
 
 
 def _pack(env: _Env) -> dict[str, tuple[str, tuple[int, ...], bytes]]:
@@ -267,6 +360,13 @@ def _unpack(packed: Mapping[str, tuple[str, tuple[int, ...], bytes]]) -> _Env:
 
 _Fn = Callable[[CPURuntime, Any, _Env, int, int], _Env]
 _FP32 = {"partial", "partial_lse", "topk_weight", "logits"}  # kept in float32, as the device keeps them
+_FP64 = {"x_shared", "x_partial"}  # sums a rank cut splits: float64 until the op that completes them
+
+
+def _stored(key: str, value: torch.Tensor) -> torch.Tensor:
+    if not value.is_floating_point() or key in _FP32:
+        return value
+    return value if key in _FP64 else value.to(torch.bfloat16)
 
 
 def _input(env: _Env, key: str) -> torch.Tensor:
@@ -299,27 +399,39 @@ def _q_a(rt: CPURuntime, env: _Env) -> torch.Tensor:
 
 
 def _packed_linear(x: torch.Tensor, w: PackedWeight, expert: int | None = None, start: int = 0,
-                   stop: int | None = None) -> torch.Tensor:
-    """x [R, K] @ rows [start, stop) of a packed matrix .T, dequantising OPERAND_TILE rows per GEMM call."""
+                   stop: int | None = None, *, wide: bool = False) -> torch.Tensor:
+    """x [R, K] @ rows [start, stop) of a packed matrix .T, dequantising OPERAND_TILE rows per GEMM call; `wide`:
+    the GEMM in float64 (`_WIDE_WEIGHTS`)."""
     stop = w.shape[-2] if stop is None else stop
     xb = x.to(torch.bfloat16)
+    if wide:
+        return torch.cat([torch.nn.functional.linear(xb.double(), w.rows(a, min(a + OPERAND_TILE, stop), expert).double())
+                          for a in range(start, stop, OPERAND_TILE)], dim=-1)
     return torch.cat([torch.nn.functional.linear(xb, w.rows(a, min(a + OPERAND_TILE, stop), expert)).float()
                       for a in range(start, stop, OPERAND_TILE)], dim=-1)
 
 
+# Weights whose input columns a tensor-parallel cut splits: their GEMM accumulates in float64 (`_matmul`).
+_WIDE_WEIGHTS = {"out_proj", "shared_experts.w2"}
+
+
 def _matmul(rt: CPURuntime, op: Any, x: torch.Tensor) -> torch.Tensor:
+    """x @ W.T: float32 from a BF16 GEMM, float64 (exact BF16 products, float64 sums) for `_WIDE_WEIGHTS`. op.repeat
+    groups multiply one at a time, so a rank holding some of the groups computes them as a single runtime does."""
+    key = next(iter(op.weights))
     w = rt.weight(op)
+    wide = key in _WIDE_WEIGHTS
     if isinstance(w, PackedWeight):
         rows = w.shape[-2] // op.repeat
         groups = x.reshape(x.shape[0], op.repeat, -1)
-        return torch.cat([_packed_linear(groups[:, g], w, None, g * rows, (g + 1) * rows) for g in range(op.repeat)],
-                         dim=-1)
-    if op.repeat == 1:
-        return torch.nn.functional.linear(x.to(w.dtype), w).float()
+        return torch.cat([_packed_linear(groups[:, g], w, None, g * rows, (g + 1) * rows, wide=wide)
+                          for g in range(op.repeat)], dim=-1)
+    if wide:
+        return torch.nn.functional.linear(x.to(w.dtype).double(), w.double())
     groups = op.repeat
     xg = x.reshape(x.shape[0], groups, -1).to(w.dtype)
     wg = w.reshape(groups, -1, w.shape[-1])
-    return torch.einsum("rgi,goi->rgo", xg, wg).reshape(x.shape[0], -1).float()
+    return torch.cat([torch.nn.functional.linear(xg[:, g], wg[g]) for g in range(groups)], dim=-1).float()
 
 
 def _linear(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
@@ -329,7 +441,8 @@ def _linear(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _En
 
 def _linear_residual(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     key = next(k for k in op.inputs if k != "residual")
-    return {_out(op): _matmul(rt, op, _input(env, key)) + _input(env, "residual").float()}
+    y = _matmul(rt, op, _input(env, key))
+    return {_out(op): y + _input(env, "residual").to(y.dtype)}
 
 
 def _silu_mul(x: torch.Tensor, limit: float | None) -> torch.Tensor:
@@ -396,21 +509,33 @@ def _selected_experts(env: _Env, k: int) -> torch.Tensor:
 
 
 def _experts_linear(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    """Each selected expert this runtime holds (`rt.experts`); a slot whose expert another rank holds stays zero."""
     key = next(k for k in op.inputs if k not in ("routing_indices", "moe_mask"))
     x = _input(env, key)
     k = rt.cfg["num_experts_per_tok"]
     experts = _selected_experts(env, k)
+    lo, hi = rt.experts
     rows = x.shape[0]
-    out = torch.empty((rows, k, op.weights[next(iter(op.weights))][1]), dtype=torch.float32)
+    out = torch.zeros((rows, k, op.weights[next(iter(op.weights))][1]), dtype=torch.float32)
     for r in range(rows):
         for j in range(k):
-            out[r, j] = rt.expert_linear(op, int(experts[r, j]), x[r] if x.dim() == 2 else x[r, j])
+            e = int(experts[r, j])
+            if lo <= e < hi:
+                out[r, j] = rt.expert_linear(op, e - lo, x[r] if x.dim() == 2 else x[r, j])
     return {_out(op): out}
 
 
 def _moe_combine(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    combined = torch.einsum("rkh,rk->rh", env["expert_out"].float(), env["topk_weight"].float())
-    return {_out(op): combined + env["x_shared"].float()}
+    """x_shared + sum over the top-k slots whose expert this runtime holds, in slot order, float64."""
+    experts = _selected_experts(env, rt.cfg["num_experts_per_tok"])
+    lo, hi = rt.experts
+    out, weight = env["expert_out"].double(), env["topk_weight"].double()
+    combined = env["x_shared"].double().clone()
+    for r in range(combined.shape[0]):
+        for j in range(experts.shape[1]):
+            if lo <= int(experts[r, j]) < hi:
+                combined[r] += weight[r, j] * out[r, j]
+    return {_out(op): combined}
 
 
 def _swa_kv_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
@@ -435,7 +560,7 @@ def _kv_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> 
 
 
 def _attend_split(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    heads, head_dim = rt.cfg["num_attention_heads"], rt.cfg["head_dim"]
+    heads, head_dim = op.inputs["q"][1], rt.cfg["head_dim"]  # the heads this runtime holds
     rows = env["rows"][0].float()  # [W, D]
     q = _rotate(env["q"].reshape(heads, head_dim), torch.tensor([position]).expand(heads),
                 rt._inv_freqs[op.layer])  # [H, D]
@@ -443,9 +568,11 @@ def _attend_split(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
     partials, lses = [], []
     for start in range(0, rows.shape[0], ATTN_KV_TILE):
         tile = rows[start:start + ATTN_KV_TILE]
-        scores = (q @ tile.T) * scale  # [H, T]
+        # one head at a time (batched over heads): a rank holding some heads computes them as one runtime does
+        scores = torch.bmm(q[:, None], tile.T.expand(heads, *tile.T.shape))[:, 0] * scale  # [H, T]
         lse = torch.logsumexp(scores, dim=-1)  # [H]
-        partials.append(torch.softmax(scores, dim=-1) @ tile)  # K = V
+        probs = torch.softmax(scores, dim=-1)
+        partials.append(torch.bmm(probs[:, None], tile.expand(heads, *tile.shape))[:, 0])  # K = V
         lses.append(lse)
     return {"partial": torch.stack(partials)[None], "partial_lse": torch.stack(lses)[None]}  # [1, S, H, D], [1, S, H]
 
@@ -458,7 +585,8 @@ def _attend_merge(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
 
 
 def _inverse_rope(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    heads, head_dim = rt.cfg["num_attention_heads"], rt.cfg["head_dim"]
+    head_dim = rt.cfg["head_dim"]
+    heads = op.inputs["attn_out"][1] // head_dim
     out = env["attn_out"].reshape(heads, head_dim)
     out = _rotate(out, torch.tensor([position]).expand(heads), rt._inv_freqs[op.layer], conjugate=True)
     return {_out(op): out.reshape(1, -1)}
@@ -466,7 +594,7 @@ def _inverse_rope(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
 
 def _argmax_partial(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     value, index = env["logits"].float().max(dim=-1, keepdim=True)
-    return {"partial_value": value, "partial_index": index}
+    return {"partial_value": value, "partial_index": index + rt.vocab_lo}
 
 
 def _argmax_reduce(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
@@ -501,12 +629,16 @@ _ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope")
 _RUNTIME_INPUTS = {"tokens", "q_a", "residual"}
 
 
-def unsupported_ops(plan: Any, receives: Sequence[str] = ()) -> list[tuple[Any, str]]:
+def unsupported_ops(plan: Any, receives: Sequence[str] = (), *, group: bool = False) -> list[tuple[Any, str]]:
     """(op, why) for every plan op the CPU runtime cannot execute, in plan order. `receives`: the names a plan
-    shard gets from the rank before it, produced as far as its ops are concerned."""
+    shard gets from the rank before it, produced as far as its ops are concerned. `group`: the plan is one rank of a
+    CPUGroupRuntime, which runs its allreduce ops."""
     refused, produced = [], set(receives)
     for op in plan.ops:
-        if op.kernel is not None and op.kernel not in _KERNELS:
+        if op.name in ALLREDUCE_OPS:
+            if not group:
+                refused.append((op, f"collective {op.name}: only a CPUGroupRuntime sums across ranks"))
+        elif op.kernel is not None and op.kernel not in _KERNELS:
             refused.append((op, f"kernel {op.kernel} has no CPU implementation"))
         elif op.kernel is None and op.name not in _GLUE:
             missing = [k for k in op.inputs if k not in produced and k not in _RUNTIME_INPUTS]
