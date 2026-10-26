@@ -178,3 +178,34 @@ def test_synthetic_sampling_and_every_printed_table_match_report(model: b.Model)
     report = b.REPORT.read_text()
     for name, value in b.tables(model, b.native_facts(), sampled).items():
         assert f"<!-- generated:{name} -->\n{value}\n<!-- end:{name} -->" in report, name
+
+
+@pytest.mark.parametrize("k", (1, 2, 4, 8))
+def test_postcommit_shared_return_includes_ranks_without_routed_work(model: b.Model, k: int) -> None:
+    # Enumerate a pattern in which all six experts are on the home rank. The seven other ranks
+    # still have shared-expert slices, hence must send a return vector for every token.
+    routes = [list(range(model.topk)) for _ in range(k)]
+    plan = b.route_plan(model, routes)
+    assert plan["local_pairs"][1:] == [0]*7
+    returns = [(rank, token) for rank in range(1, b.WORLD) for token in range(k)]
+    data = b.shared_communication(model, k)
+    assert data["shared_return"] == len(returns) * 2*model.h
+    assert data["fused"] == 125_440*k
+    assert data["restored"] == 197_120*k
+    assert data["restored"] > data["coalesced_restored"] > b.communication(model,k)["ring_global"]
+
+
+def test_postcommit_csr_and_non_moe_inventory_and_report(model: b.Model) -> None:
+    # A single compact arena covers both correlated repeated routes and completely disjoint experts.
+    capacity = model.topk*b.KMAX
+    for routes in ([list(range(model.topk))]*b.KMAX,
+                   [list(range(t*model.topk, (t+1)*model.topk)) for t in range(b.KMAX)]):
+        rows = b.route_plan(model, routes)["rows"]
+        prefix = [0]
+        for experts in rows.values():
+            prefix.append(prefix[-1]+len(experts))
+        assert prefix[-1] == capacity
+        assert all(a <= z for a,z in zip(prefix, prefix[1:], strict=False))
+    assert b.non_moe_inventory(model) == 7_112_259_008
+    for name, value in b.postcommit_tables(model).items():
+        assert f"<!-- generated:{name} -->\n{value}\n<!-- end:{name} -->" in b.POSTCOMMIT_REPORT.read_text()

@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "tests/server/models/checkpoints/deepseek_v4_1/config.json"
 RUNTIME = ROOT / "superinfer/mpk/adapters/mirage/runtime"
 REPORT = ROOT / "docs/reports/dspark-tiles-worker-b.md"
+POSTCOMMIT_REPORT = ROOT / "docs/reports/dspark-tiles-crosscheck-b.md"
 WORLD = 8
 KMAX = 8
 HBM_BYTES_PER_US = 2_700_000
@@ -296,17 +297,90 @@ def tables(m: Model, facts: dict, sampled: list[tuple]) -> dict[str, str]:
     return out
 
 
+def shared_communication(m: Model, k: int) -> dict:
+    """Post-commit correction: return every TP-shared partial, even from ranks with no routed pair."""
+    c = communication(m, k)
+    dispatch = c["a2a_global"] / 2
+    owner_dispatch = c["coalesced_global"] / 2
+    shared_return = (WORLD - 1) * c["buffer"]
+    return dict(dispatch=dispatch, shared_return=shared_return, fused=dispatch+shared_return,
+                coalesced=owner_dispatch+shared_return, restored=dispatch+2*shared_return,
+                coalesced_restored=owner_dispatch+2*shared_return)
+
+
+def non_moe_inventory(m: Model) -> int:
+    """One-pass immutable target-weight inventory; omit the MoE norm already charged in moe_bytes()."""
+    sizes = {"BF16": 2, "F32": 4, "F8_E4M3": 1, "F8_E8M0": 1, "I8": 1}
+    records = {}
+    for line in (CONFIG.parent / "tensors.tsv").read_text().splitlines():
+        name, dtype, shape, *count = line.split("\t")
+        records[name] = (dtype, tuple(map(int, shape.split(","))), int(count[0]) if count else 1)
+    total = 0
+    for name, (dtype, shape, count) in records.items():
+        if name.startswith("layers."):
+            if int(name.split(".")[1]) >= m.layers:
+                continue
+            if any(part in name for part in (".ffn.", ".ffn_norm.", ".engram.embed.")):
+                continue
+        elif name not in ("head.weight", "norm.weight"):
+            continue
+        if dtype == "F8_E8M0":
+            code_dtype, code_shape, _ = records[name.removesuffix(".scale") + ".weight"]
+            assert code_dtype == "F8_E4M3" and len(code_shape) == 2
+            assert shape == (math.ceil(code_shape[0]/32), math.ceil(code_shape[1]/32))
+            total += code_shape[0] * math.ceil(code_shape[1]/32) * count
+        else:
+            total += math.prod(shape) * sizes[dtype] * count
+    return total
+
+
+def postcommit_tables(m: Model) -> dict[str, str]:
+    cfg = json.loads(CONFIG.read_text())["text_config"]
+    capacity = m.topk * KMAX
+    csr = capacity * (m.row_bytes-12) + math.ceil(capacity*12/128)*128
+    fixed = non_moe_inventory(m)
+    embedding = 2*m.h
+    engram = (len(cfg["engram_layer_ids"]) * (cfg["engram_max_ngram_size"]-1) * cfg["engram_n_heads"]
+              * (cfg["engram_head_dim"] + cfg["engram_head_dim"]//32))
+    kv = m.layers * (cfg["sliding_window"]+cfg["index_topk"]) * (cfg["head_dim"]+cfg["head_dim"]//32)
+    return {
+        "shared_return": table(("k", "dispatch B", "shared+routed owner return B", "fused total B", "coalesced total B", "fused + restore B", "coalesced + restore B"), [
+            (k, *(f"{shared_communication(m,k)[key]:,.2f}" for key in
+                  ("dispatch", "shared_return", "fused", "coalesced", "restored", "coalesced_restored"))) for k in (1,2,4,8)]),
+        "alignment": table(("tile", "B data+barrier lower bound B", "aligned storage + headroom B"), [
+            (f"{tm}x{tn}", (raw := 8*64*2*(tm+tn)+3*8*8), math.ceil(raw/128)*128+127) for tm,tn in SHAPES]),
+        "reconciliation": table(("quantity", "value"), [
+            ("B independent commit / A compared commit", "c5134d9 / 9c10abb"),
+            ("B row B: activations / descriptors+weight", f"{m.row_bytes-12:,} / 12"),
+            ("CSR row capacity / bytes / fixed-slab pool bytes", f"{capacity} / {csr:,} / {capacity*m.slab_bytes:,}"),
+            ("CSR saves B over B's fixed-slab pool", f"{capacity*m.slab_bytes-csr:,}"),
+            ("non-MoE fixed weight B, after excluding already-counted MoE norms", f"{fixed:,}"),
+            ("MoE norm inventory B already counted in original report", f"{m.layers*2*m.h:,}"),
+            ("token embedding B / Engram gathered B per target token", f"{embedding:,} / {engram:,}"),
+            ("optional all-layer full-window+top-k KV B per target token", f"{kv:,}"),
+            ("CSR unused B at kmax: single card / EP rank mean", f"{csr-capacity*m.row_bytes:,} / {csr-capacity*m.row_bytes/WORLD:,}"),
+            ("two-phase / replication-restored alpha us", f"{2*ALPHA_US:.2f} / {3*ALPHA_US:.2f}"),
+        ]),
+        "task_scope": table(("k", "A MoE tasks (normalization excluded)", "B MoE tasks (normalization included)"), [
+            (k, moe_tasks(m,k)-k, moe_tasks(m,k)) for k in (1,2,4,8)]),
+        "target_inventory": table(("k", "MoEs+other weights+lookups B", "HBM us", "optional KV B", "including optional KV, HBM us"), [
+            (k, f"{(total := m.layers*moe_bytes(m,k)+fixed+k*(embedding+engram)):,.2f}",
+             f"{total/HBM_BYTES_PER_US:.3f}", f"{k*kv:,}", f"{(total+k*kv)/HBM_BYTES_PER_US:.3f}") for k in (1,2,4,8)])}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check-report", action="store_true")
+    parser.add_argument("--postcommit", action="store_true", help="tables added after the independent commit and worker-A comparison")
     args = parser.parse_args()
     m = Model.load()
-    generated = tables(m, native_facts(), sample(m))
+    generated = postcommit_tables(m) if args.postcommit else tables(m, native_facts(), sample(m))
+    report_path = POSTCOMMIT_REPORT if args.postcommit else REPORT
     if args.check_report:
-        report = REPORT.read_text()
+        report = report_path.read_text()
         for name, value in generated.items():
             assert f"<!-- generated:{name} -->\n{value}\n<!-- end:{name} -->" in report, name
-        print(f"PASS: {len(generated)} independently reproduced tables match {REPORT.relative_to(ROOT)}")
+        print(f"PASS: {len(generated)} independently reproduced tables match {report_path.relative_to(ROOT)}")
     else:
         for name, value in generated.items():
             print(f"<!-- generated:{name} -->\n{value}\n<!-- end:{name} -->\n")

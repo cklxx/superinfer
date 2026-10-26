@@ -498,3 +498,8 @@ prefetch overlap and performance remain unmeasured.
 
 Acceptance on this worktree: the reproduction check matched every generated table, the combined CPU command
 above passed **52 tests**, and Ruff passed for the reproducer and its test file.
+
+Post-commit comparison: [the cross-check supplement](dspark-tiles-crosscheck-b.md) corrects the routed-only
+A2A table's scope by including every rank's shared partial, reconciles alignment and task-count boundaries,
+and refines the variable-length arena policy. The independent calculations were committed before that
+comparison; the supplement also supplies a conditional whole-target weight-inventory scenario.
