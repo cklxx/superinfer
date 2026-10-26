@@ -1,46 +1,32 @@
-# STATUS — DeepSeek-V4.1 on MPK
+# STATUS — MPK V4.1 gates
 
-Cycle 2026-10-27T01:39 CST. Integration head `lead3` @ `465c305`. Measurement host: desktop, no GPU.
+Measured on `lead3` at `87761a3`, 2026-10-27 03:00-03:20 CST.
+Two merges land in this cycle: `cx2-integrate-main` (T6 smoke rehearsal, preflight `--smoke-checkpoint`) and
+`cx-engram-plan-audit` (CPU DSpark executor and bench). `lenv` = `CUDA_HOME=~/.cache/superinfer/cuda-12.8`, `lib64` on
+`LD_LIBRARY_PATH`, because the native emitter links `libcudart.so.12` and this box ships CUDA 13.4.
 
-| gate | number | threshold | pass | commit | when |
+| gate | number | threshold | pass | commit | measured (CST) |
 |---|---|---|---|---|---|
-| G1 coverage | 901/901 wired, `unwired {}`, `plan_gaps {}` | every op mapped or named | PASS | 465c305 | 01:35 |
-| G2 launch path | `grep -c NotImplementedError bind.py` = 0 | 0 | PASS | 465c305 | 01:35 |
-| G3 wall | 0 mirage hits outside `adapters/mirage/` | 0 | PASS | 465c305 | 01:35 |
-| G4 two adapters | `446 passed, 102 skipped, 0 failed` in 537.56 s; portable `150 passed`; `fake` 0 outside vendored deps | no failure, no new skip | PASS | 465c305 | 01:29 |
-| G5 build env | `--check-env` exit 1, 4 measured reasons | refuses with the reason | PASS | 465c305 | 01:16 |
-| G6 CPU path | dry-run exit 0; 2 prompts, 32 of 32 ids differ; `run.jsonl` 2927 lines | real ids, run log | PASS | e8f0e67 | 01:13 |
-| G7 device smoke | — | tokens and `runtime == mirage` | BLOCKED: needs device | — | — |
-| G8 measured run | — | metrics, kernel table, 32-token diff | BLOCKED: needs device | — | — |
+| G1 coverage | `901` ops, `901` wired, `unwired={}`, `plan_gaps=[]`, `refused` = the Engram refusal | every plan op mapped or named | PASS | 87761a3 | 03:05 |
+| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | 87761a3 | 03:14 |
+| G3 wall | `0` hits outside `adapters/mirage/` | hits only under `adapters/mirage/` | PASS | 87761a3 | 03:14 |
+| G4 two real adapters | portable `150 passed, 398 deselected` in 96.53 s; full suite `463 passed, 102 skipped, 0 failed` in 572.37 s; tracked-python `fake` `0` | fake 0 and portable green | PASS | 87761a3 | 03:14 |
+| G5 build env | exit `1`, 4 REFUSED (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no python 3.12 at /workspace/v312, no `libz3.so`); the wrapper exits 0 and prints `ENV REFUSED: 4 problem(s)` | refuses on the measured mismatch | PASS | 87761a3 | 02:52 |
+| G6 CPU path | dry run `lab/runs/mpk-20261026T190723Z-87761a3/run.jsonl` `2927` rows, `status complete`; two-prompt HTTP check PASS, 32 ids each, prompt 1 starts `2319,13571,18189`, prompt 2 starts `32073,22920,9647`; blackbox `14 passed, 0 failed`; ledger row `dry pending device`, `0` GPU-min | one HTTP request returns prompt-dependent ids and writes a run log | PASS | 87761a3 | 03:08 |
+| G7 device smoke | plan half green: `test_tma_native_plan.py` `4 passed` (allocation-base assertions), `test_smoke_rehearsal.py` `9 passed` (head-plan and 66 GB budget audited before any device query), `test_run_preflight.py` `5 passed` | tokens return and the peak stays inside 0.85 x 141 GB | PLAN PASS, DEVICE BLOCKED: needs card | 87761a3 | 03:10 |
+| G8 measured run | `weights.FusedLoader` holds one buffer per plan weight; the probe projects 63.04 GB against a 66 GB target; four metrics, per-kernel table and 32-token diff still need the 8 cards | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs a card | 87761a3 | 03:10 |
 
-## What changed this cycle
+## Notes that change a decision
 
-- `e86d34e` (CX1) merged into `lead3`: `scripts/build-mirage-native.sh` now installs `libcudart.so.12`
-  beside the cython extension, so its `$ORIGIN/lib` runpath resolves the CUDA 12 dependency for CPU plan
-  emission. Build run on `lead3`: exit 0, `libcudart.so.12` copied.
-- The four `test_tma_native_plan.py` reds are gone by that build fix: they now RUN and pass, `4 passed in 7.01 s`.
-  No skip was added.
-- `a2a0b51` skipped those four tests as needs-a-device. That was wrong: the module needed a build step, not a
-  card. Reverted on `main` as `e8f0e67`.
-- `465c305` merges `cx-engram-plan-audit` (5 commits, +44 tests). Two additive conflicts resolved by keeping
-  both sides.
-- Suite on `lead3`: 337 passed/4 failed at `1a9c9c3` -> 446 passed/0 failed at `465c305`, +109.
-
-## Known defects, not gated
-
-- `--check-env` reports `no python at /workspace/v312/bin/python`. That path is stale; this box has
-  `.venv/bin/python` at 3.12. One of its four reasons is false. `scripts/build-mirage-native.sh` is under
-  cx-1's live edit, so the fix waits for that round.
-- `grep -rni fake superinfer/` reads 225 on a built tree and 0 on a clean one: all 225 are upstream CUTLASS
-  examples under the gitignored `runtime/deps/`. Our code is 0.
-- The G1 coverage command now prints a plan-level `refused` line naming Engram: no wired n-gram hash producer,
-  no row gather, no SM90 `engram_gather`. That is the T7 code gap, not a wiring gap.
-
-## Reproduce
-
-    .venv/bin/python -m superinfer.mpk.adapters.mirage.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json
-    grep -c NotImplementedError superinfer/mpk/builders/bind.py
-    grep -rn mirage superinfer/ --include='*.py' | grep -v 'adapters/mirage/' | wc -l
-    .venv/bin/python -m pytest -q tests && .venv/bin/python -m pytest -q -m portable
-    bash scripts/build-mirage-vendor.sh --check-env; echo exit=$?
-    bash scripts/run-v41-mpk.sh --dry-run
+- **G4's literal command is now 225, not 0.** All 225 hits live in an untracked vendored CUTLASS tree under
+  `superinfer/mpk/adapters/mirage/runtime/deps/cutlass/`; `git ls-files` tracks none of it. Tracked python is `0`.
+  The gate text must add `--exclude-dir=deps` or read `git ls-files`, else the next cycle reports a red that is not code.
+- `cx-engram-plan-audit` and `lead3` each added `superinfer/mpk/adapters/mirage/dspark_bench.py` from scratch, so a
+  merge cannot keep both. Took the branch's CPU-capable file and changed one line: `sc.dry_run` returns four values on
+  `lead3` (`_, base, reason, refused`), three on the branch, so the dry-run path had `FAIL too many values to unpack`.
+  Now `27 passed`.
+- `run_preflight.py` needed a two-sided resolve: `--ranks` (capacity audit) beside `--smoke-checkpoint` and
+  `--budget-gb` (T6 head-only audit). `14 passed`.
+- `cx1-g4-tma-plan-fix` `41ff5db` merges `main` into itself. Merging it into `lead3` drags `main` in, which is the
+  lead's open ruling, so it stays unmerged. `gate-diagnostic` `fe9fd88` is based on `main` and stays unmerged too.
+- The lead session is quota-blocked until 04:02 UTC; `cx-1`, `cx-2`, `cx-3` are idle after their briefs end.
