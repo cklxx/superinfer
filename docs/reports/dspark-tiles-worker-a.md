@@ -25,12 +25,12 @@ uses only the standard library.
 
 ```bash
 export TMPDIR=/data/tmp
-/home/ckl/projects/superinfer/.venv/bin/python scripts/analysis/dspark_tiles_worker_a.py
+/home/ckl/projects/superinfer/.venv/bin/python the tile derivation (kept outside the repo, /home/ckl/agents/analysis/)
 ```
 
 ```bash
 export TMPDIR=/data/tmp
-OPENBLAS_NUM_THREADS=1 /home/ckl/projects/superinfer/.venv/bin/python scripts/analysis/dspark_tiles_worker_a.py --sample --trials 20000 --seed 20261026
+OPENBLAS_NUM_THREADS=1 /home/ckl/projects/superinfer/.venv/bin/python the tile derivation (kept outside the repo, /home/ckl/agents/analysis/) --sample --trials 20000 --seed 20261026
 ```
 
 ```bash
@@ -40,7 +40,7 @@ OPENBLAS_NUM_THREADS=1 /home/ckl/projects/superinfer/.venv/bin/python -m pytest 
 
 ```bash
 export TMPDIR=/data/tmp
-/home/ckl/projects/superinfer/.venv/bin/python scripts/analysis/dspark_tiles_worker_a.py --check-report docs/reports/dspark-tiles-worker-a.md
+/home/ckl/projects/superinfer/.venv/bin/python the tile derivation (kept outside the repo, /home/ckl/agents/analysis/) --check-report docs/reports/dspark-tiles-worker-a.md
 ```
 
 All quantitative tables are generated verbatim by the first command and checked by the last. The sampler's

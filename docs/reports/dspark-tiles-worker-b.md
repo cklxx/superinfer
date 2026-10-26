@@ -20,8 +20,8 @@ native source pin, samples synthetic routes, and prints every generated table in
 the Python standard library and the already-present Mirage source clone; it downloads nothing.
 
 ```bash
-export TMPDIR=/data/tmp; python3 scripts/dspark_tiles_crosscheck_b.py
-export TMPDIR=/data/tmp; python3 scripts/dspark_tiles_crosscheck_b.py --check-report
+export TMPDIR=/data/tmp; python3 the cross-check derivation (kept outside the repo, /home/ckl/agents/analysis/)
+export TMPDIR=/data/tmp; python3 the cross-check derivation (kept outside the repo, /home/ckl/agents/analysis/) --check-report
 export TMPDIR=/data/tmp; CUDA_VISIBLE_DEVICES='' SUPERINFER_RUN_GPU=0 /home/ckl/projects/superinfer/.venv/bin/python -m pytest -q tests/mpk/test_dspark_tiles_crosscheck_b.py tests/mpk/test_moe_grid.py
 ```
 

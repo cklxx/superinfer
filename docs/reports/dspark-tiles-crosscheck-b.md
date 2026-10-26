@@ -14,9 +14,9 @@ Every supplementary number is produced by these CPU commands. As in the independ
 reproducer still regenerates its original tables separately.
 
 ```bash
-export TMPDIR=/data/tmp; python3 scripts/dspark_tiles_crosscheck_b.py --postcommit
-export TMPDIR=/data/tmp; python3 scripts/dspark_tiles_crosscheck_b.py --postcommit --check-report
-export TMPDIR=/data/tmp; python3 scripts/dspark_tiles_crosscheck_b.py --check-report
+export TMPDIR=/data/tmp; python3 the cross-check derivation (kept outside the repo, /home/ckl/agents/analysis/) --postcommit
+export TMPDIR=/data/tmp; python3 the cross-check derivation (kept outside the repo, /home/ckl/agents/analysis/) --postcommit --check-report
+export TMPDIR=/data/tmp; python3 the cross-check derivation (kept outside the repo, /home/ckl/agents/analysis/) --check-report
 export TMPDIR=/data/tmp; CUDA_VISIBLE_DEVICES='' SUPERINFER_RUN_GPU=0 /home/ckl/projects/superinfer/.venv/bin/python -m pytest -q tests/mpk/test_dspark_tiles_crosscheck_b.py tests/mpk/test_moe_grid.py
 export TMPDIR=/data/tmp; git show 9c10abb:docs/reports/dspark-tiles-worker-a.md
 ```

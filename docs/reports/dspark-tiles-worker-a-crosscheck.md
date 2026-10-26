@@ -11,7 +11,7 @@ Reproduce every comparison and run the corrected acceptance checks:
 
 ```bash
 export TMPDIR=/data/tmp
-/home/ckl/projects/superinfer/.venv/bin/python scripts/analysis/dspark_tiles_worker_a.py --crosscheck-snapshot docs/reports/dspark-tiles-worker-a-crosscheck.json
+/home/ckl/projects/superinfer/.venv/bin/python the tile derivation (kept outside the repo, /home/ckl/agents/analysis/) --crosscheck-snapshot docs/reports/dspark-tiles-worker-a-crosscheck.json
 ```
 
 ```bash
@@ -23,7 +23,7 @@ For the immutable initial A source and numbers:
 
 ```bash
 export TMPDIR=/data/tmp
-git show 9c10abb:scripts/analysis/dspark_tiles_worker_a.py
+git show 9c10abb:the tile derivation (kept outside the repo, /home/ckl/agents/analysis/)
 ```
 
 The two analyses agree on expert/token counts, both uniform-routing expectations, per-card union bytes,
