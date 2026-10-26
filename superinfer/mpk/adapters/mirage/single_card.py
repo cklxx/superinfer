@@ -19,10 +19,11 @@ Without --fixture the single-card layout uses
 ~/.cache/superinfer/w4a8-fixture, and write it there (57.7 GiB) when it is absent. The device is checked first:
 anything but one SM90 card with room for the fixture fails, naming what it found, before the fixture is written.
 
-The smoke's --dry-run needs no device. It checks the fixture's plan on the CPU at the release widths: it maps, nothing refuses,
-it fits one H200, every op has a wired task and the dataflow resolves, and when the native core imports, every op
-registers. It then runs the whole protocol path (the same generate, timeline, statistics and verdict code) on the
-CPU runtime against a tiny W4A8 synthetic checkpoint at DRY_PROTOCOL's lengths.
+--dry-run needs no device, for either command (`dry_run(protocol, world=)`). It checks the layout's target plan on
+the CPU at the release widths (`target_plan`: the fixture for one card, the release shard for eight): it maps, nothing
+refuses, it fits one H200 per card, every op has a wired task and the dataflow resolves, and when the native core
+imports, every op of rank 0 registers. It then runs the whole protocol path (the same generate, timeline, statistics
+and verdict code) on the CPU runtime against a tiny W4A8 synthetic checkpoint at DRY_PROTOCOL's lengths.
 
 Timing. The CPU runtime is timed per token on the host. The device runs the request as one persistent-kernel launch:
 prefill, then decode to the end. A host thread reads the device's step counter through a side stream while that
@@ -391,32 +392,71 @@ def ensure_fixture(root: Path, *, log: Any = print) -> Path:
 
 # -- the dry run ---------------------------------------------------------------------------------------------------
 
-def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | None, str | None]:
-    """No device. The fixture plan checked on the CPU, then `protocol` on the CPU runtime (tiny W4A8 synthetic)."""
+BENCH_WIDTHS = {"vocab_size": 256, "hidden_size": 64, "head_dim": 32, "q_lora_rank": 64,
+                "o_lora_rank": 32, "o_groups": 8, "moe_intermediate_size": 256}
+
+
+def target_plan(world: int, *, log: Any = print) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The layout's target checked on the CPU from its headers, nothing allocated: one card is the G3 fixture, eight
+    cards the release (8,8,8) shard. Refused unless every rank's plan maps, nothing refuses, it fits one H200 per card,
+    every op has a wired task and the dataflow resolves. The device's Engram refusal is recorded, not raised.
+    Returns the REPORT's target fields and the target's config.json."""
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.adapters.mirage.bind import device_weight_bytes, packed_refusal
     from superinfer.mpk.builders import fixture, weights
     from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES, build_v41_graph
+    from superinfer.mpk.builders.tp_shard import rank_bytes, rank_parameters, tp_shards
 
-    index = fixture.fixture_index()
-    cfg = index.config
-    plan = build_v41_graph(cfg, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out)
-    log(f"DRY fixture: release layers {cfg['fixture']['release_layers']}, {len(index.tensors)} tensors, "
-        f"{index.total_bytes / 2**30:.2f} GiB; plan {len(plan.ops)} ops, {plan.dtype} activations, "
-        f"{plan.weights} weights")
+    name = "fixture" if world == 1 else "release"
+    index = fixture.fixture_index() if world == 1 else weights.release_index()
+    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out)
+    log(f"DRY {name}: {len(index.tensors)} tensors, {index.total_bytes / 2**30:.2f} GiB; plan {len(plan.ops)} ops, "
+        f"{plan.dtype} activations, {plan.weights} weights")
     pmap = weights.map_parameters(index, plan)
-    held = device_weight_bytes(plan, pmap)
-    refusal = packed_refusal(plan, pmap)
-    log(f"DRY map: {len(pmap.unmapped_ops)} unmapped ops, {len(pmap.packed)} packed tensors, packed refusal "
-        f"{refusal or 'none'}; {held / 2**30:.2f} GiB on the device, budget {HBM_FRACTION} x H200 "
+    if world == 1:
+        plans, maps, collectives = [plan], [pmap], 0
+    else:
+        shards = tp_shards(plan, world, config=index.config)  # check_tp_shards fixes every rank's allreduce count
+        plans = [shard.plan for shard in shards]
+        maps = [rank_parameters(pmap, plan, shard) for shard in shards]
+        collectives = len(shards[0].allreduces)
+    unmapped = sum(len(m.unmapped_ops) for m in maps)
+    refusal = next((r for r in (packed_refusal(p, m) for p, m in zip(plans, maps, strict=True)) if r), None)
+    held = max(device_weight_bytes(p, m) for p, m in zip(plans, maps, strict=True))
+    log(f"DRY map: {unmapped} unmapped ops, {len(pmap.packed)} packed tensors, packed refusal {refusal or 'none'}; "
+        f"{held / 2**30:.2f} GiB per card on the device, budget {HBM_FRACTION} x H200 "
         f"{HBM_FRACTION * H200_HBM_BYTES / 2**30:.2f} GiB")
-    if pmap.unmapped_ops or refusal or held > HBM_FRACTION * H200_HBM_BYTES or plan.weights != "w4a8":
-        return None, "the fixture plan does not map, refuses, or does not fit one H200"
-    unwired = wire.unwired_kinds(plan)
-    wire.resolve(plan)
-    log(f"DRY wiring: {len(plan.ops)} ops resolve, unwired kinds {unwired or 'none'}")
+    if unmapped or refusal or held > HBM_FRACTION * H200_HBM_BYTES or any(p.weights != "w4a8" for p in plans):
+        raise Refused(f"the {name} plan does not map, refuses, or does not fit one H200")
+    unwired = sorted({kind for p in plans for kind in wire.unwired_kinds(p)})
+    for p in plans:
+        wire.resolve(p)
+    log(f"DRY wiring: {len(plans[0].ops)} ops resolve, unwired kinds {unwired or 'none'}")
     if unwired:
-        return None, f"unwired op kinds: {', '.join(unwired)}"
+        raise Refused(f"unwired op kinds: {', '.join(unwired)}")
+    try:
+        wire.require_engram_support(plans[0])
+        device_refusal = None
+    except wire.WiringError as exc:
+        device_refusal = str(exc).splitlines()[0]
+    tensors = [(n, info.dtype, info.shape) for n, info in index.tensors.items()]
+    experts = plan.derived["n_routed_experts"][0]
+    stored = max(rank_bytes(tensors, rank, world, experts) for rank in range(world))
+    return {"layout": [world, world, world], "cards": world,
+            "target": "G3 fixture (~63 GB in use)" if world == 1 else "release (8,8,8) shard",
+            "target_mapped_weight_bytes_per_card": held, "target_stored_bytes_per_card": stored,
+            "target_device_refusal": device_refusal, "collective_count": collectives}, index.config
+
+
+def dry_run(protocol: Protocol, *, world: int = 1,
+            log: Any = print) -> tuple[dict[str, Any], dict[str, Any] | None, str | None]:
+    """No device. `target_plan(world)`; when the native core imports, every op of rank 0's plan registers natively;
+    then `protocol` on the CPU runtime against a tiny W4A8 synthetic of 8 layers (one card) or 40 (eight cards, the
+    CPU group's rank collectives). Returns the target fields, the REPORT and the verdict's reason (None: pass)."""
+    from superinfer.mpk.adapters.mirage import wire
+    from superinfer.mpk.builders import weights
+
+    target, cfg = target_plan(world, log=log)
     try:
         import importlib
 
@@ -431,15 +471,21 @@ def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | N
             path = Path(tmp) / "config.json"
             path.write_text(json.dumps(cfg))
             rc = wire.register_only(path, PROTOCOL.out, [0] * PROTOCOL.prompt, target_cc=90, num_sms=132,
-                                    packed_release=True)
+                                    packed_release=True, world=world, rank=0)
         if rc:
-            return None, "the fixture plan does not register natively"
-    with tempfile.TemporaryDirectory(prefix="w4a8-dry-") as tmp:
-        model = weights.write_synthetic(Path(tmp) / "tiny", layers=4, experts=8, tiny=True, quant="packed")
-        log(f"DRY protocol on the CPU runtime, tiny W4A8 synthetic: {asdict(protocol)}")
-        os.environ.pop("SUPERINFER_MPK_RUNTIME", None)
-        report = measure(model, protocol, runtime_name="cpu", log=lambda m: log(f"DRY {m}"))
-    return report, judge(report, protocol, runtime="cpu")
+            return target, None, "the target plan does not register natively"
+    with tempfile.TemporaryDirectory(prefix=f"w4a8-dry-{world}-") as tmp:
+        model = weights.write_synthetic(Path(tmp) / "tiny", layers=8 if world == 1 else 40, experts=8,
+                                        tiny=True, quant="packed", widths=BENCH_WIDTHS)
+        log(f"DRY protocol on the CPU runtime, tiny W4A8 synthetic, {world} card(s): {asdict(protocol)}")
+        # The dry run selects the CPU runtime explicitly. Restore a caller's forced adapter afterwards.
+        forced = os.environ.pop("SUPERINFER_MPK_RUNTIME", None)
+        try:
+            report = measure(model, protocol, runtime_name="cpu", world=world, log=lambda m: log(f"DRY {m}"))
+        finally:
+            if forced is not None:
+                os.environ["SUPERINFER_MPK_RUNTIME"] = forced
+    return target, report, judge(report, protocol, runtime="cpu")
 
 
 # -- the commands --------------------------------------------------------------------------------------------------
@@ -455,7 +501,7 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     print(f"{tag}: protocol {json.dumps(asdict(base))}{' (dry run: no device)' if a.dry_run else ''}", flush=True)
     try:
         if a.dry_run:
-            report, reason = dry_run(base)
+            _, report, reason = dry_run(base)
         else:
             problem = device_problem(1, fixture_device_bytes())
             if problem:
@@ -489,8 +535,6 @@ def run(kind: str, argv: list[str] | None = None) -> int:
 # -- the two-layout bench (the smoke's REPORT schema, extended with layout and collective fields) --------------------
 
 ALPHA_REPORT = Path(__file__).resolve().parents[4] / "docs/reports/alpha-measured-8xh200.md"
-BENCH_WIDTHS = {"vocab_size": 256, "hidden_size": 64, "head_dim": 32, "q_lora_rank": 64,
-                "o_lora_rank": 32, "o_groups": 8, "moe_intermediate_size": 256}
 
 
 def measured_alpha(path: Path = ALPHA_REPORT) -> float:
@@ -502,53 +546,6 @@ def measured_alpha(path: Path = ALPHA_REPORT) -> float:
     if not np.isfinite(alpha) or alpha <= 0:
         raise Refused(f"invalid measured alpha {alpha} in {path}")
     return alpha
-
-
-def bench_plan(world: int, alpha: float) -> dict[str, Any]:
-    """Check the actual target's headers and shard counts without allocating or touching a device."""
-    from superinfer.mpk.adapters.mirage import wire
-    from superinfer.mpk.adapters.mirage.bind import device_weight_bytes, packed_refusal
-    from superinfer.mpk.builders import fixture, weights
-    from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES, build_v41_graph
-    from superinfer.mpk.builders.tp_shard import rank_bytes, rank_parameters, tp_shards
-
-    index = fixture.fixture_index() if world == 1 else weights.release_index()
-    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out)
-    pmap = weights.map_parameters(index, plan)
-    if world == 1:
-        plans, maps, want = [plan], [pmap], 0
-    else:
-        shards = tp_shards(plan, world, config=index.config)  # check_tp_shards fixes every rank's allreduce count
-        plans = [shard.plan for shard in shards]
-        maps = [rank_parameters(pmap, plan, shard) for shard in shards]
-        want = len(shards[0].allreduces)
-    held = []
-    for rank, (p, m) in enumerate(zip(plans, maps, strict=True)):
-        if m.unmapped_ops or p.weights != "w4a8":
-            raise Refused(f"rank {rank}: unmapped ops {m.unmapped_ops}, weights {p.weights}")
-        refusal = packed_refusal(p, m)
-        if refusal:
-            raise Refused(refusal)
-        held.append(device_weight_bytes(p, m))
-    if max(held) > HBM_FRACTION * H200_HBM_BYTES:
-        raise Refused(f"layout {world}: {max(held)} weight bytes per card exceed the H200 budget")
-    try:
-        wire.require_engram_support(plans[0])
-        wire.resolve(plans[0])
-        device_refusal = None
-    except wire.WiringError as exc:
-        device_refusal = str(exc).splitlines()[0]
-    tensors = [(name, info.dtype, info.shape) for name, info in index.tensors.items()]
-    experts = plan.derived["n_routed_experts"][0]
-    stored = max(rank_bytes(tensors, rank, world, experts) for rank in range(world))
-    return {"layout": [world, world, world], "cards": world,
-            "target": "G3 fixture (~63 GB in use)" if world == 1 else "release (8,8,8) shard",
-            "target_mapped_weight_bytes_per_card": max(held), "target_stored_bytes_per_card": stored,
-            "target_device_refusal": device_refusal,
-            "collective_count": want, "collective_ms": round(want * alpha / 1000, 8),
-            "collective_alpha_us": alpha, "collective_time_source": "NCCL alpha estimate per token; not measured Mirage time",
-            "collective_alpha_source": "docs/reports/alpha-measured-8xh200.md",
-            "peak_hbm_scope": "max per card"}
 
 
 def rank_loader(runtime: Any, plan: Any, rank: int, world: int) -> Any:
@@ -568,22 +565,6 @@ def rank_loader(runtime: Any, plan: Any, rank: int, world: int) -> Any:
         runtime.load_weight(name, dtype, tuple(part.shape), memoryview(part.view(torch.uint8).numpy()))
 
     return take
-
-
-def bench_cpu(world: int, protocol: Protocol, *, log: Any = print) -> dict[str, Any]:
-    """Run the real measurement path: 8 or 40 tiny layers, and actual CPU rank collectives for world 8."""
-    from superinfer.mpk.builders import weights
-
-    with tempfile.TemporaryDirectory(prefix=f"bench-w4a8-{world}-") as tmp:
-        model = weights.write_synthetic(Path(tmp) / "tiny", layers=8 if world == 1 else 40, experts=8,
-                                        tiny=True, quant="packed", widths=BENCH_WIDTHS)
-        # The dry run explicitly selects CPU, as the smoke does. Restore a caller's forced adapter afterwards.
-        forced = os.environ.pop("SUPERINFER_MPK_RUNTIME", None)
-        try:
-            return measure(model, protocol, runtime_name="cpu", world=world, log=log)
-        finally:
-            if forced is not None:
-                os.environ["SUPERINFER_MPK_RUNTIME"] = forced
 
 
 def bench_eight(model: Path, protocol: Protocol) -> dict[str, Any]:
@@ -694,10 +675,20 @@ def bench(argv: list[str]) -> int:
                       "itl_p95_ms": None, "decode_tok_s": None, "e2e_tok_s": None, "peak_hbm_bytes": None,
                       "collective_count": None, "collective_ms": None}
             try:
-                report.update(bench_plan(world, alpha))
                 if a.dry_run:
-                    measured = bench_cpu(world, protocol, log=lambda message: print(f"DRY {world} card(s): {message}"))
+                    target, measured, dry_reason = dry_run(protocol, world=world,
+                                                           log=lambda message: print(f"[{world} card(s)] {message}"))
                 else:
+                    target, _ = target_plan(world, log=lambda message: print(f"[{world} card(s)] {message}"))
+                report.update(target)
+                report.update(collective_ms=round(target["collective_count"] * alpha / 1000, 8),
+                              collective_alpha_us=alpha,
+                              collective_time_source="NCCL alpha estimate per token; not measured Mirage time",
+                              collective_alpha_source="docs/reports/alpha-measured-8xh200.md",
+                              peak_hbm_scope="max per card")
+                if a.dry_run and measured is None:
+                    raise Refused(dry_reason)
+                if not a.dry_run:
                     if world == 8 and a.model is None:
                         raise Refused("eight-card device run needs --model RELEASE_DIR")
                     problem = device_problem(world, report["target_mapped_weight_bytes_per_card"])
