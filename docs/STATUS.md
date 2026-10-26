@@ -1,24 +1,38 @@
 # STATUS — MPK V4.1 gates
 
-Measured on `lead3` at `73d2272` (the `fix/tma-align` merge, 8 commits), 2026-10-26 20:50-20:57 CST.
-Commands ran in `superinfer-wt/LEAD3` with `CUDA_HOME=~/.cache/superinfer/cuda-12.8` and `$CUDA_HOME/lib64` on `LD_LIBRARY_PATH`:
-the native emitter links `libcudart.so.12`, and this box ships CUDA 13.4.
+Measured on `lead3` at `6ce49cf` (the `merge-main-into-lead3` fast-forward, 36 commits), 2026-10-26 21:58-22:06 CST.
+Commands ran in `superinfer-wt/LEAD3` with `PY=/home/ckl/projects/superinfer/.venv/bin/python`, `PYTHONPATH=.`,
+`SUPERINFER_RUN_GPU=0`, `CUDA_HOME=~/.cache/superinfer/cuda-12.8` and `$CUDA_HOME/lib64` on `LD_LIBRARY_PATH`.
 
 | gate | number | threshold | pass | commit | measured (CST) |
 |---|---|---|---|---|---|
-| G1 coverage | `901` ops, `901` wired, `unwired={}`, `plan_gaps={}`, `refused` = the Engram refusal | every plan op mapped or named | PASS | 73d2272 | 20:53 |
-| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | 73d2272 | 20:50 |
-| G3 wall | `0` hits outside `adapters/mirage/` | hits only under `adapters/mirage/` | PASS | 73d2272 | 20:50 |
-| G4 two real adapters | tracked-python `fake` `0`; portable `119 passed, 295 deselected` in 85.24 s; full `257 passed, 77 skipped` in 281.01 s | fake 0 and portable green | PASS | 73d2272 | 20:51 |
-| G5 build env | exit `1`, 4 REFUSED (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no python 3.12 at /workspace/v312, no `libz3.so`) | refuses on the measured mismatch | PASS | 73d2272 | 20:49 |
-| G6 CPU path | `tests/mpk/test_serve_path.py` `2 passed` in 4.99 s; `smoke-w4a8.sh --dry-run` exit `0`, ttft 485.267 ms, itl p50 29.31 / p95 32.723 ms, ids `[1491, 2516, 4737, 8004, 24938, 19968, 31464, 23220]`, deterministic | one HTTP request returns prompt-dependent ids and writes a run log | PASS | 73d2272 | 20:56 |
-| G7 device smoke | plan half green: `tests/mpk/test_tma_native_plan.py` `4 passed`, `0` unaligned output bases of `4977` on the H200 fixture and `0` of `67289` on the full plan, task 155 output keeps the allocation base (offset `0`, was `272`). Device half unchanged: 8 tokens over HTTP at 4 layers, 427.57 tok/s warm; the 2048 + 256 fixture OOM`d at launch 6 (128 to 133.9 GB) | tokens return and the peak stays inside 0.85 x 141 GB | PLAN PASS, DEVICE BLOCKED: needs card | 73d2272 | 20:52 |
-| G8 measured run | `weights.FusedLoader` holds one buffer per plan weight; the probe projects 63.04 GB against a 66 GB target; four metrics, per-kernel table and 32-token diff still need the 8 cards | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs a card | 73d2272 | 20:57 |
+| G1 coverage | `901` ops, `901` wired, `unwired={}`, `plan_gaps={}`, `refused` = the Engram refusal | every plan op mapped or named | PASS | 6ce49cf | 21:59 |
+| G2 launch path | `0` | `git grep -c NotImplementedError 6ce49cf -- superinfer/mpk/builders/bind.py` = 0 | PASS | 6ce49cf | 21:57 |
+| G3 wall | `0` files outside `adapters/mirage/` | `git grep -l mirage 6ce49cf -- 'superinfer/**/*.py'` minus the adapter dir is empty | PASS | 6ce49cf | 21:57 |
+| G4 two real adapters | tracked-python `fake` `0`; portable `126 passed, 339 deselected` in 127.21 s; full `308 passed, 77 skipped` in 353.59 s | fake 0 and portable green | PASS | 6ce49cf | 22:00-22:06 |
+| G5 build env | exit `1`, 4 REFUSED (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no python 3.12 at /workspace/v312, no `libz3.so`) | refuses on the measured mismatch | PASS | 6ce49cf | 21:59 |
+| G6 CPU path | two prompts over HTTP on the CPU adapter: 32 ids each, distinct (`[2319, 13571, ...]` vs `[32073, 22920, ...]`), blackbox `14 passed, 0 failed`, `run.jsonl` 2927 records / 488 KB, `run-v41-mpk.sh --dry-run` exit `0` | one HTTP request returns prompt-dependent ids and writes a run log | PASS | 6ce49cf | 21:58-22:00 |
+| G7 device smoke | plan half green (`test_tma_native_plan.py` inside the 308); device half unchanged: 8 tokens at 4 layers, 427.57 tok/s warm, and the 2048 + 256 fixture peaks 133.9 GB against the 119.85 GB budget | tokens return and the peak stays inside 0.85 x 141 GB | PLAN PASS, DEVICE BLOCKED: needs card | 6ce49cf | 22:06 |
+| G8 measured run | four metrics, per-kernel table and 32-token diff still need 8 cards; weights fit 82.10 of 111.62 GiB per rank with Engram resident | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs a card | 6ce49cf | 22:06 |
+
+## The single blocker
+
+A card. G7 and G8 are the only red gates, and both are red for the missing H200, not for the code: the plan half of
+G7 is green at `0` unaligned output bases, and the CPU path serves two distinct prompts. The one number that would
+still fail on a rented card is the smoke's own peak: 133.9 GB at 2048 + 256 against a 119.85 GB budget, so the card
+would buy an OOM, not a measurement, until the peak comes down.
+
+Engram stays a code gap, not a card gap: 29.5 GiB of headroom per rank with both tables resident.
 
 ## Notes that change a decision
 
-- The task-155 fix is patch `0007-linear-swapab-allocation-base.patch` plus `tma.cuh` and `linear_swapAB_hopper.cuh`; the cython extension must be rebuilt or the fault survives. A stale `_native/core` measured `offset 272` instead of `0` at 20:44; `build-mirage-native.sh` took 76 s and the 4 tests then passed.
-- G4 needs `LD_LIBRARY_PATH`: the native emitter links `libcudart.so.12`, so `test_tma_native_plan.py` fails at import without it. Failing is wrong here: a missing shared library is not a code verdict.
-- `main` moved outside the merge window: full merges at 19:52 (`32ca0ec`, `d9e1a16`, `c5271df`) and a direct commit at 20:18 (`ffb0643`). Recorded as a violation. Those three carry the fix for the two red tests main had at `da724a2`: `test_single_card.py` and `test_bench_w4a8.py`.
-- `lead3` does not contain `main`: three conflicting files, and the ruling is to declare the capability and bind through `bind_runtime`, not to take either side wholesale (`docs/reports/audit-main-2026-10-26.md`). That merge is the lead's open item.
-- Engram stays a code gap, not a card gap: 29.5 GiB of headroom per rank with both tables resident.
+- `lead3` fast-forwarded `b85d2f4` to `6ce49cf` this cycle: 36 commits, 0 behind. It carries `3e0279b` (main into lead3
+  with the audited runtime and bench fixes), `7da1c99` (one runtime Python for the node bootstrap) and cx-1's
+  fresh-clone proof. The three conflicting files were resolved on the `bind_runtime` ruling, not by taking one side.
+- `main` moved at 21:19 outside the merge window (`1fdc5a4` and three merge commits beneath it). Recorded as a
+  violation. `refactor-5 5564e5d`, `refactor-6 7db1f56`, `refactor-7 b055683` sit on top and wait for 05:00.
+- G4 needs `LD_LIBRARY_PATH` for `libcudart.so.12`; without it the native emitter test fails on import, which is not a
+  code verdict. The native core was rebuilt this cycle (28 s) before the suite ran.
+- Workers: cx-1, cx-2, cx-3 and the audit worker were all idle for 15 to 140 minutes at 22:00. Four tasks issued:
+  cx-1 the one-card peak account, cx-2 the refactor-5/6/7 stack, cx-3 the Engram pieces the CPU adapter can host, and
+  the audit worker items 5-7 of its review.
