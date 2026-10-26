@@ -91,7 +91,8 @@ class RuntimeBinder(Protocol):
     `accelerators` names the device kinds it serves ("cuda", ...); `priority` orders automatic selection (lower first);
     `runtime_class` is the class `bind` returns, so conformance to `Runtime` is checkable without a device.
     `unavailable` is None when the adapter can run here, else one line saying why not. `family_backend` returns the
-    engine backend class for a model family the adapter serves directly, or None.
+    engine backend class for a model family the adapter serves directly, or None. An adapter that runs one pipeline
+    rank (`bind(..., shard=, link=)`) also sets `runs_shards = True`; `bind_runtime` refuses a shard to any other.
     """
 
     name: str

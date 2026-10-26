@@ -12,3 +12,10 @@ kernels from these files. The reduced excerpts in `../fixtures/` are for plan un
 | kimi_k3 | moonshotai/Kimi-K3 | `f831ab66814297da540d832a5235f8e904f29d06` | `9710e121a58d03ac92c8d6da287a19541994319afbbe6d6202af001ffd379213` |
 
 Re-fetch: `curl -L https://hf-mirror.com/<repo>/resolve/<revision>/config.json`.
+
+`deepseek_v4_1/tensors.tsv` is the release checkpoint's tensor table without the vision tower: one row per
+tensor (`name`, safetensors `dtype`, `shape`), each routed-expert family folded into one `.experts.{e}.` row whose
+last column is the expert count. It was read from `model.safetensors.index.json` (sha256
+`74b0686a3d2891980d5e303251b075a3bccae2c2ff650747db2620a649b98fa8`) and the JSON headers of all 48 shards at the
+revision above, fetched 2026-10-26 with HTTP range requests (no tensor payload). `tests/mpk/test_wired_weights.py`
+resolves every weight the wired plan reads against it.

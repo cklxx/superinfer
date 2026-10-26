@@ -38,6 +38,8 @@ class MPKEngineConfig:
     device: int = 0
     kernel_cache_dir: str = "/tmp/superinfer/mpk"
     eos_token_ids: tuple[int, ...] = ()  # applied to logits rows; a _Step row carries its own eos flag
+    ranks: int = 1  # V4.1: processes, one plan shard each, on devices device .. device + ranks - 1
+    rank_start_timeout_s: float = 600.0  # every rank loaded and at the rendezvous within this
 
 
 class _MPKUnavailable(RuntimeError):
@@ -141,11 +143,18 @@ def _greedy(row: _Step | Any, top_logprobs: int) -> _Step:
 
 def _create_backend(config: MPKEngineConfig) -> _DeviceBackend | _PerRequestBackend:
     """The device runtime for `config.model_family`; never a silent substitute."""
+    if config.ranks > 1 and config.model_family != "deepseek_v4_1":
+        raise _MPKUnavailable(f"MPK device backend is not configured: {config.ranks} ranks are a DeepSeek-V4.1 "
+                              f"plan cut into shards; model family {config.model_family!r} runs on one device")
     if config.model_family == "deepseek_v4_1":
         from superinfer.engine._mpk_v41 import V41Backend, require_builder
 
         try:
             require_builder()
+            if config.ranks > 1:
+                from superinfer.engine._mpk_ranks import RankedV41Backend
+
+                return RankedV41Backend(config)
             return V41Backend(config)
         except _MPKUnavailable as exc:  # the status row's missing piece, then the V4.1 reason
             raise _MPKUnavailable(
@@ -202,8 +211,11 @@ class MPKEngine:
             or config.max_model_len < 1
             or config.max_batch_size < 1
             or config.device < 0
+            or isinstance(config.ranks, bool)
+            or not isinstance(config.ranks, int)
+            or config.ranks < 1
         ):
-            raise ValueError("MPK requires positive context/batch limits and a nonnegative device")
+            raise ValueError("MPK requires positive context/batch/rank limits and a nonnegative device")
         self._config = config
         self._info = EngineInfo(
             engine="mpk", role=EngineRole.UNIFIED,

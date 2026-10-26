@@ -26,6 +26,8 @@ from typing import Any
 
 import numpy as np
 
+from superinfer.mpk.builders import packed
+
 INDEX = "model.safetensors.index.json"
 FIXTURE_CONFIG = Path(__file__).resolve().parents[3] / "tests/server/models/checkpoints/deepseek_v4_1/config.json"
 
@@ -37,7 +39,7 @@ _NUMPY = {"BF16": np.uint16, "F16": np.float16, "F32": np.float32, "F64": np.flo
 _TORCH = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "F64": "float64", "F8_E4M3": "float8_e4m3fn",
           "F8_E5M2": "float8_e5m2", "F8_E8M0": "float8_e8m0fnu", "I8": "int8", "U8": "uint8", "I16": "int16",
           "I32": "int32", "I64": "int64", "BOOL": "bool"}
-_WIDTH = {"BF16": 2, "F32": 4}
+_WIDTH = {"BF16": 2, "F32": 4, "F8_E4M3": 1, "I8": 1, "F8_E8M0": 1}
 # Plan dtype -> the safetensors dtype it stores as; config.json spelling -> plan dtype.
 _PLAN_DTYPE = {"bf16": "BF16"}
 _CONFIG_DTYPE = {"bfloat16": "bf16", "float16": "fp16", "float32": "fp32"}
@@ -63,6 +65,10 @@ class DtypeMismatchError(CheckpointError):
 
 class FusionError(CheckpointError):
     """Uploaded checkpoint tensors that do not fuse into a plan weight."""
+
+
+class PackedRefusalError(CheckpointError):
+    """A narrow checkpoint tensor that cannot stay packed (`packed.PackedLayoutError`), named in one line."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,7 +164,20 @@ class ParameterMap:
     unmapped_ops: list[str] = field(default_factory=list)  # "<op name>#<op index>", one per op missing a tensor
     unused_tensors: list[str] = field(default_factory=list)  # checkpoint tensors no plan op reads
     reasons: dict[str, str] = field(default_factory=dict)  # unmapped op -> the weight key and what is missing
+    # packed=True: narrow code tensor -> its record; scale tensor -> the code tensor it scales
+    packed: dict[str, packed.PackedTensor] = field(default_factory=dict)
+    scale_of: dict[str, str] = field(default_factory=dict)
+    nbytes: dict[str, int] = field(default_factory=dict)  # stored bytes of every entry and scale
     config: Mapping[str, Any] = field(default_factory=dict)  # the checkpoint's config.json: what COMPUTED_WEIGHTS read
+
+    def resident_bytes(self) -> int:
+        """Stored bytes a runtime of this plan keeps: every mapped tensor and scale, at its checkpoint width. For a
+        plan shard (one pipeline rank, `builders.shard`) that is the rank's own weights only."""
+        return sum(self.nbytes.values())
+
+    def skips(self, name: str) -> bool:
+        """True when the loader streams `name` past the runtime: no op of this plan (or plan shard) reads it."""
+        return name not in self.entries and name not in self.scale_of and name in self.unused_tensors
 
     def covers(self, op_index: int) -> bool:
         """True when op `op_index` owns weights and every one of them is mapped."""
@@ -256,11 +275,13 @@ def _resolve_weight(index: CheckpointIndex, key: str, shape: tuple[int, ...],
     return None, f"absent from the checkpoint: {' / '.join(tried)}"
 
 
-def map_parameters(index: CheckpointIndex, plan: Any) -> ParameterMap:
+def map_parameters(index: CheckpointIndex, plan: Any, *, packed_weights: bool = False) -> ParameterMap:
     """Bind every weight of every plan op to checkpoint tensors. Ops missing a tensor land in `unmapped_ops`.
 
-    Raises DtypeMismatchError when config.json's dtype differs from `plan.dtype`, or when a mapped tensor is
-    stored narrower than it (the released FP8/FP4 tensors against a BF16 plan), naming the first such tensor.
+    Raises DtypeMismatchError when config.json's dtype differs from `plan.dtype`. A mapped tensor stored narrower
+    than the plan (the released FP8/FP4 tensors against a BF16 plan) raises DtypeMismatchError naming the first one,
+    unless `packed_weights`: then it stays packed with its `.scale` sibling (`ParameterMap.packed`), and one that
+    cannot (no scale, wrong format, a non-GEMM op, a straddling block) raises PackedRefusalError naming it.
     """
     if plan.dtype not in _PLAN_DTYPE:
         raise DtypeMismatchError(f"plan dtype {plan.dtype!r}: the map knows {sorted(_PLAN_DTYPE)}")
@@ -283,7 +304,15 @@ def map_parameters(index: CheckpointIndex, plan: Any) -> ParameterMap:
                     result.reasons[label] = f"{key!r} {why}"
                 continue
             result.entries.update((n, (op.index, key)) for n in found)
-            narrow += [n for n in found if index.tensors[n].dtype not in accepted]
+            result.nbytes.update((n, index.tensors[n].nbytes) for n in found)
+            thin = [n for n in found if index.tensors[n].dtype not in accepted]
+            if thin and packed_weights:
+                try:
+                    _keep_packed(index, op, key, found, thin, result)
+                except packed.PackedLayoutError as exc:
+                    raise PackedRefusalError(str(exc)) from None
+            else:
+                narrow += thin
     if narrow:
         first = index.tensors[narrow[0]]
         quant = index.config.get("quantization_config")
@@ -293,8 +322,34 @@ def map_parameters(index: CheckpointIndex, plan: Any) -> ParameterMap:
             + (f" (quantization_config {quant.get('quant_method')}, experts {quant.get('expert_dtype')})"
                if isinstance(quant, dict) else "")
             + "; the owned SM90 linear and MoE tasks are BF16-only")
-    result.unused_tensors = sorted(n for n in index.tensors if n not in result.entries)
+    result.unused_tensors = sorted(n for n in index.tensors if n not in result.entries and n not in result.scale_of)
     return result
+
+
+def _keep_packed(index: CheckpointIndex, op: Any, key: str, found: list[str], thin: list[str],
+                 result: ParameterMap) -> None:
+    where = f"op {op.name}#{op.index} weight {key}"
+    if op.kernel not in packed.OPERAND_KERNELS:
+        t = index.tensors[thin[0]]
+        raise packed.PackedLayoutError(f"{where}: checkpoint tensor {thin[0]} is {t.dtype}, but {op.name} "
+                                       f"({op.kernel or 'glue'}) does not read it as a GEMM operand, so it cannot "
+                                       "stay packed")
+    records: list[packed.PackedTensor | None] = []
+    for name in found:
+        if name not in thin:
+            records.append(None)
+            continue
+        t = index.tensors[name]
+        sname = index.resolve(packed.scale_name(name))
+        sinfo = index.tensors[sname] if sname else None
+        record = packed.classify(name, t.dtype, t.shape, (sinfo.dtype, sinfo.shape) if sinfo else None, where)
+        record = packed.PackedTensor(name, sname, record.fmt, record.shape)
+        records.append(record)
+        result.packed[name] = record
+        result.scale_of[sname] = name
+        result.nbytes[sname] = sinfo.nbytes
+    packed.check_fusable(records, where)
+
 
 
 # --- fusion: checkpoint tensors -> plan weights (every adapter) ---------------------------------------------------
@@ -307,22 +362,32 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
     """(op index, weight key) -> one bf16 (fp32 for `_FP32_WEIGHTS`) torch tensor of the plan's shape, on the device
     the uploaded checkpoint tensors live on. Many tensors feeding one weight concatenate along dim 0 in
     `pmap.entries` order; each source is freed as soon as its weight is built. Every op's COMPUTED_WEIGHTS (the
-    RoPE cos/sin tables) are built from `pmap.config` at the shape the op declares, in float32. Imports torch."""
+    RoPE cos/sin tables) are built from `pmap.config` at the shape the op declares, in float32, with the RoPE of the
+    op's layer (`rope_layer`). Imports torch."""
     import torch
 
     groups: dict[tuple[int, str], list[str]] = {}
     for name, (index, key) in pmap.entries.items():
         groups.setdefault((index, key), []).append(name)
+    ops = {op.index: op for op in plan.ops}  # a plan shard holds a slice of the ops, each keeps its plan index
     out = {}
     for (index, key), names in groups.items():
-        op = plan.ops[index]
+        op = ops[index]
         label = f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
         shape = tuple(op.weights[key])
         if op.repeat > 1:
             shape = (op.repeat * shape[0], *shape[1:])
         missing = [n for n in names if n not in tensors]
+        missing += [pmap.packed[n].scale for n in names if n in pmap.packed and pmap.packed[n].scale not in tensors]
         if missing:
             raise FusionError(f"MPK wiring: {label} weight {key} misses checkpoint tensor {missing[0]}")
+        if any(n in pmap.packed for n in names):
+            from superinfer.mpk.builders.packed_weight import PackedWeight
+
+            records = [pmap.packed[n] for n in names]
+            out[(index, key)] = PackedWeight.fuse(records, [tensors.pop(n) for n in names],
+                                                  [tensors.pop(r.scale) for r in records], shape, label=label)
+            continue
         parts = [tensors.pop(n) for n in names]
         # row-major sources with equal trailing dims: flat concatenation is concatenation along dim 0
         fused = parts[0] if len(parts) == 1 else torch.cat([p.reshape(-1) for p in parts])
@@ -335,32 +400,54 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
         out[(index, key)] = fused.to(dtype).reshape(shape).contiguous()
         del parts, fused
     device = next(iter(out.values())).device if out else "cpu"
-    tables: dict[tuple[int, int], tuple[Any, Any]] = {}
+    tables: dict[tuple[Any, ...], tuple[Any, Any]] = {}
     for op in plan.ops:
         for key in op.weights.keys() & COMPUTED_WEIGHTS:
             if (op.index, key) in out:
                 continue
+            label = f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
             shape = tuple(op.weights[key])
-            if shape not in tables:
-                label = f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
-                tables[shape] = tuple(t.to(device) for t in rope_tables(pmap.config, shape, label=label))
-            out[(op.index, key)] = tables[shape][key == "sin"].clone()
+            rope = (shape, *rope_layer(pmap.config, op.layer, label=label))
+            if rope not in tables:
+                tables[rope] = tuple(t.to(device) for t in rope_tables(pmap.config, shape, op.layer, label=label))
+            out[(op.index, key)] = tables[rope][key == "sin"].clone()
     return out
 
 
 # --- RoPE tables: the derived plan weights (every adapter) --------------------------------------------------------
 
-def rope_inv_freq(cfg: Mapping[str, Any]) -> Any:
-    """Per-pair rotation frequencies over qk_rope_head_dim lanes, float64; DeepSeek's yarn correction when
-    rope_scaling is yarn (`precompute_freqs_cis`: low frequencies divided by factor, a linear ramp between beta_fast
-    and beta_slow). `cfg` is the text config or the whole config.json. Imports torch."""
+def rope_layer(cfg: Mapping[str, Any], layer: int | None, *, label: str = "rope table") -> tuple[float, bool]:
+    """(theta, yarn) of `layer`'s RoPE, as deepinfer builds V4.1 (hugging_face/config.py `_win_spec`,
+    `_compress_spec`, `_dflash_spec`; mla_attn.py:150, :277): a compressed layer (compress_ratios[layer] > 0) rotates
+    at compress_rope_theta with the yarn correction rope_scaling names, its indexer too; a sliding-window layer and
+    an MTP layer rotate at rope_theta with no yarn. A config without compress_ratios is one RoPE for every layer:
+    rope_theta, yarn when rope_scaling says so."""
+    text = cfg.get("text_config", cfg)
+    scaling = text.get("rope_scaling") or {}
+    yarn = scaling.get("rope_type", scaling.get("type")) == "yarn"
+    theta = float(text.get("rope_theta", 10000.0))
+    ratios = text.get("compress_ratios")
+    if ratios is None:
+        return theta, yarn
+    if layer is None:
+        raise FusionError(f"MPK wiring: {label} has no layer; V4.1 RoPE differs per layer (compress_ratios)")
+    if layer < text["num_hidden_layers"] and ratios[layer] > 0:
+        return float(text.get("compress_rope_theta", theta)), yarn
+    return theta, False
+
+
+def rope_inv_freq(cfg: Mapping[str, Any], layer: int | None, *, label: str = "rope table") -> Any:
+    """Per-pair rotation frequencies over qk_rope_head_dim lanes of `layer` (`rope_layer`), float64; DeepSeek's yarn
+    correction where it applies (`precompute_freqs_cis`: low frequencies divided by factor, a linear ramp between
+    beta_fast and beta_slow). `cfg` is the text config or the whole config.json. Imports torch."""
     import torch
 
     cfg = cfg.get("text_config", cfg)
-    dim, base = cfg["qk_rope_head_dim"], float(cfg.get("rope_theta", 10000.0))
+    base, yarn = rope_layer(cfg, layer, label=label)
+    dim = cfg["qk_rope_head_dim"]
     freqs = 1.0 / base ** (torch.arange(0, dim, 2, dtype=torch.float64) / dim)
     scaling = cfg.get("rope_scaling") or {}
-    if scaling.get("rope_type", scaling.get("type")) == "yarn":
+    if yarn:
         factor, original = float(scaling["factor"]), float(scaling["original_max_position_embeddings"])
 
         def correction(rotations: float) -> float:
@@ -373,10 +460,11 @@ def rope_inv_freq(cfg: Mapping[str, Any]) -> Any:
     return freqs
 
 
-def rope_tables(cfg: Mapping[str, Any], shape: tuple[int, ...], *, label: str = "rope table") -> tuple[Any, Any]:
-    """float32 cos, sin of `shape` = [positions, qk_rope_head_dim / 2]: row p, column i is the angle p * inv_freq[i]
-    from position 0, the layout the SM90 RoPE tasks index (`cos,sin [max_position, ROTARY_DIM / 2]`, interleaved or
-    not: interleaving picks the lanes a pair rotates, not the table). Imports torch."""
+def rope_tables(cfg: Mapping[str, Any], shape: tuple[int, ...], layer: int | None, *,
+                label: str = "rope table") -> tuple[Any, Any]:
+    """float32 cos, sin of `shape` = [positions, qk_rope_head_dim / 2] for `layer`'s RoPE: row p, column i is the
+    angle p * inv_freq[i] from position 0, the layout the SM90 RoPE tasks index (`cos,sin [max_position,
+    ROTARY_DIM / 2]`, interleaved or not: interleaving picks the lanes a pair rotates, not the table). Imports torch."""
     import torch
 
     text = cfg.get("text_config", cfg)
@@ -386,7 +474,7 @@ def rope_tables(cfg: Mapping[str, Any], shape: tuple[int, ...], *, label: str = 
     if len(shape) != 2 or 2 * shape[1] != text["qk_rope_head_dim"]:
         raise FusionError(f"MPK wiring: {label} rope table shape {shape} is not [positions, qk_rope_head_dim / 2 = "
                           f"{text['qk_rope_head_dim'] // 2}]")
-    angle = torch.arange(shape[0], dtype=torch.float64)[:, None] * rope_inv_freq(text)[None, :]
+    angle = torch.arange(shape[0], dtype=torch.float64)[:, None] * rope_inv_freq(text, layer, label=label)[None, :]
     return angle.cos().float().contiguous(), angle.sin().float().contiguous()
 
 
@@ -510,21 +598,55 @@ def _synthetic_tensors(t: Mapping[str, Any]) -> list[tuple[str, dict[str, tuple[
     return [(f"model-{i + 1:05d}-of-{len(shards):05d}.safetensors", s) for i, s in enumerate(shards)]
 
 
-def _random_payload(rng: np.random.Generator, dtype: str, count: int, scale: float = 0.02,
-                    shift: float = 0.0) -> bytes:
-    values = (rng.standard_normal(count, dtype=np.float32) * scale + shift).astype(np.float32)
-    return (values.view(np.uint32) >> 16).astype(np.uint16).tobytes() if dtype == "BF16" else values.tobytes()
+def _random_values(rng: np.random.Generator, count: int, scale: float = 0.02, shift: float = 0.0) -> np.ndarray:
+    return (rng.standard_normal(count, dtype=np.float32) * scale + shift).astype(np.float32)
+
+
+def _bf16_bytes(values: np.ndarray) -> bytes:
+    return (np.ascontiguousarray(values, dtype=np.float32).view(np.uint32) >> 16).astype(np.uint16).tobytes()
+
+
+# Synthetic storage modes for the matrices the release stores narrow (`packed.release_format`):
+#   None       BF16, as before
+#   "packed"   the release layout: F8_E4M3 or I8 codes plus an F8_E8M0 `.scale` sibling
+#   "widened"  the exact BF16 values of the packed codes: what a load-time widening would materialise
+QUANT_MODES = (None, "packed", "widened")
+
+
+def _synthetic_entries(tensors: Mapping[str, tuple[str, tuple[int, ...]]],
+                       quant: str | None) -> dict[str, tuple[str, tuple[int, ...], str, str]]:
+    """name -> (dtype, shape, source tensor, part): part is value | codes | scale | widened."""
+    out: dict[str, tuple[str, tuple[int, ...], str, str]] = {}
+    for name, (dtype, shape) in tensors.items():
+        fmt = packed.release_format(name) if quant else None
+        if fmt is None:
+            out[name] = (dtype, shape, name, "value")
+        elif quant == "widened":
+            out[name] = ("BF16", shape, name, "widened")
+        else:
+            rows, cols = shape
+            if fmt == packed.FP8:
+                out[name] = ("F8_E4M3", shape, name, "codes")
+                grid = (-(-rows // packed.BLOCK), -(-cols // packed.BLOCK))
+            else:
+                out[name] = ("I8", (rows, cols // 2), name, "codes")
+                grid = (rows, cols // packed.BLOCK)
+            out[packed.scale_name(name)] = (packed.SCALE_DTYPE, grid, name, "scale")
+    return out
 
 
 def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[int, ...]]],
                            rng: np.random.Generator, random_max: int | None = SYNTHETIC_RANDOM_MAX_BYTES,
-                           trained_scale: bool = False) -> None:
-    """Tensors above `random_max` bytes are zero holes; None writes every tensor seeded random. `trained_scale`:
-    norm weights near 1 and matrices at std 1/sqrt(fan_in), as a model is initialised, instead of N(0, 0.02) for
-    all; at 0.02 the norms shrink every activation and attention barely moves the residual stream."""
+                           trained_scale: bool = False, quant: str | None = None) -> None:
+    """Tensors above `random_max` bytes (at their BF16 size) are zero holes; None writes every tensor seeded random.
+    `trained_scale`: norm weights near 1 and matrices at std 1/sqrt(fan_in), as a model is initialised, instead of
+    N(0, 0.02) for all; at 0.02 the norms shrink every activation and attention barely moves the residual stream.
+    `quant`: one of QUANT_MODES. The random draws are the same in every mode, so "packed" and "widened" hold
+    identical values."""
+    entries = _synthetic_entries(tensors, quant)
     header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
     offset = 0
-    for name, (dtype, shape) in tensors.items():
+    for name, (dtype, shape, _, _) in entries.items():
         nbytes = int(np.prod(shape)) * _WIDTH[dtype]
         header[name] = {"dtype": dtype, "shape": list(shape), "data_offsets": [offset, offset + nbytes]}
         offset += nbytes
@@ -533,16 +655,31 @@ def _write_synthetic_shard(path: Path, tensors: Mapping[str, tuple[str, tuple[in
     with path.open("wb") as file:
         file.write(struct.pack("<Q", len(raw)) + raw)
         base = file.tell()
-        for name, (dtype, shape) in tensors.items():
-            start, end = header[name]["data_offsets"]
-            if random_max is None or end - start <= random_max:
-                file.seek(base + start)
+        drawn: dict[str, np.ndarray] = {}
+        coded: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        for name, (dtype, shape, source, part) in entries.items():
+            src_dtype, src_shape = tensors[source]
+            if random_max is not None and int(np.prod(src_shape)) * _WIDTH[src_dtype] > random_max:
+                continue  # a zero hole: codes 0 and scale bytes 0 decode to zeros too
+            if source not in drawn:
                 scale, shift = 0.02, 0.0
-                if trained_scale and name.endswith("norm.weight"):
+                if trained_scale and source.endswith("norm.weight"):
                     shift = 1.0
-                elif trained_scale and len(shape) >= 2:
-                    scale = shape[-1] ** -0.5
-                file.write(_random_payload(rng, dtype, int(np.prod(shape)), scale, shift))
+                elif trained_scale and len(src_shape) >= 2:
+                    scale = src_shape[-1] ** -0.5
+                drawn[source] = _random_values(rng, int(np.prod(src_shape)), scale, shift).reshape(src_shape)
+            values = drawn[source]
+            if part in ("codes", "scale", "widened") and source not in coded:
+                fmt = packed.release_format(source)
+                encode = packed.quantize_fp8_block if fmt == packed.FP8 else packed.quantize_fp4_row
+                coded[source] = encode(values)
+            file.seek(base + header[name]["data_offsets"][0])
+            if part == "value":
+                file.write(_bf16_bytes(values) if dtype == "BF16" else values.astype(np.float32).tobytes())
+            elif part == "widened":
+                file.write(_bf16_bytes(packed.dequantize(packed.release_format(source), *coded[source])))
+            else:
+                file.write(coded[source][0 if part == "codes" else 1].tobytes())
         file.truncate(base + offset)
 
 
@@ -575,9 +712,12 @@ def _write_tokenizer(root: Path, t: Mapping[str, Any], cfg: Mapping[str, Any]) -
 
 
 def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed: int = 0,
-                    tiny: bool = False) -> Path:
-    """A BF16 V4.1 checkpoint with the released tensor names: config.json, shards + index, tokenizer.json.
+                    tiny: bool = False, quant: str | None = None) -> Path:
+    """A V4.1 checkpoint with the released tensor names: config.json, shards + index, tokenizer.json. BF16 unless
+    `quant` (QUANT_MODES) stores the release's narrow matrices packed or as their exact BF16 widening.
     `tiny`: see `synthetic_config`."""
+    if quant not in QUANT_MODES:
+        raise ValueError(f"quant {quant!r}; expected one of {QUANT_MODES}")
     root = Path(root)
     cfg = synthetic_config(layers, experts, tiny=tiny)
     t = cfg["text_config"]
@@ -587,8 +727,8 @@ def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed
     weight_map = {}
     for shard, tensors in _synthetic_tensors(t):
         _write_synthetic_shard(root / shard, tensors, rng, random_max=None if tiny else SYNTHETIC_RANDOM_MAX_BYTES,
-                               trained_scale=tiny)
-        weight_map |= dict.fromkeys(tensors, shard)
+                               trained_scale=tiny, quant=quant)
+        weight_map |= dict.fromkeys(_synthetic_entries(tensors, quant), shard)
     total = sum(end - start for shard in dict.fromkeys(weight_map.values())
                 for start, end in (e["data_offsets"] for e in _read_header(root / shard).values()))
     (root / INDEX).write_text(json.dumps({"metadata": {"total_size": total}, "weight_map": weight_map}, indent=2))
@@ -605,10 +745,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--tiny", action="store_true",
                         help="small widths, every tensor seeded random, dense layers: what the CPU adapter runs")
+    parser.add_argument("--quant", choices=("packed", "widened"),
+                        help="store the release's narrow matrices packed (F8_E4M3 / E2M1 + F8_E8M0 scales), or as "
+                             "the exact BF16 values of those codes")
     args = parser.parse_args(argv)
     try:
         root = write_synthetic(args.synthetic, layers=args.layers, experts=args.experts, seed=args.seed,
-                               tiny=args.tiny)
+                               tiny=args.tiny, quant=args.quant)
     except ValueError as exc:
         parser.error(str(exc))
     index = open_checkpoint(root)

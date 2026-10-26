@@ -84,8 +84,9 @@ def map_checkpoint(config: MPKEngineConfig, builder: ModuleType) -> tuple[Any, A
         seq_len=max(config.max_model_len - 1, 1), max_new=1, device="cuda",
     )
     try:
-        pmap = weights.map_parameters(weights.open_checkpoint(root), plan)
-    except weights.CheckpointError as exc:  # absent shard, unmapped op, dtype mismatch: one line
+        # the release's FP8/FP4 matrices stay packed; a tensor that cannot is refused by name, never widened
+        pmap = weights.map_parameters(weights.open_checkpoint(root), plan, packed_weights=True)
+    except weights.CheckpointError as exc:  # absent shard, unmapped op, dtype mismatch, packed refusal: one line
         raise _MPKUnavailable(f"MPK V4.1: {exc}") from exc
     if pmap.unmapped_ops:
         raise _MPKUnavailable(f"MPK V4.1: {len(pmap.unmapped_ops)} plan ops have no checkpoint tensor "
@@ -133,6 +134,7 @@ class V41Backend:
             metrics = self._runner.metrics()
             emit("mpk_runtime_bound", runtime=metrics["runtime"], device=metrics["device"],
                  plan_ops=metrics["plan_ops"], plan_param_bytes=plan.param_bytes,
+                 resident_param_bytes=pmap.resident_bytes(), packed_tensors=len(pmap.packed),
                  kernels={row["op"]: row["kernel"] for row in metrics["kernels"]})
             return load_checkpoint(root, self._runner.load_weight)
 

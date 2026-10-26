@@ -1,23 +1,46 @@
 # STATUS — MPK V4.1 gates
 
-Measured on `main` at `5cd0008` (lead3 merged in the 05:00-06:30 window), 2026-10-26 06:45 CST.
-Every number came from the command in the threshold column on the desktop box.
+Measured on `lead3` at `fea7f88` (wcheck + preflight + main merged), 2026-10-26 10:25 CST.
+Every number came from the command in the threshold column, run in this worktree.
 
 | gate | number | threshold | pass | commit | measured (CST) |
 |---|---|---|---|---|---|
-| G1 coverage | ops 901, wired 589 by REGISTRARS plus 312 glue by GLUE_KERNELS, `plan_gaps 0`, `UNWIRED_GLUE {}`, `resolve` returns 901 of 901 steps | every plan op mapped, no gap, full plan resolves | PASS | 5cd0008 | 06:24 |
-| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | 5cd0008 | 06:30 |
-| G3 wall | `0` outside `adapters/mirage/`, `84` inside | hits only under `adapters/mirage/` | PASS | 5cd0008 | 06:30 |
-| G4 two real adapters | `fake 0`; portable `36 passed, 146 deselected` in 17.3 s | fake count 0 and `pytest -q -m portable` green | PASS | 5cd0008 | 06:31 |
-| G5 build env | `exit 1`, 3 REFUSED lines: CUDA 13.4 `dim3` redefined, gcc 16.2.1 `target_compile_features`, ENV REFUSED summary | refuses on CUDA 13.x and gcc > 14 with the measured reason | PASS | 5cd0008 | 06:31 |
-| G6 CPU path | serve path `2 passed`, ids match `Greedy` and differ by prompt; `--dry-run` exit 0; `run.jsonl` 2895 lines | one HTTP request returns real prompt-dependent ids and writes `lab/runs/*/run.jsonl` | PASS | 5cd0008 | 06:39 |
-| G7 device smoke | not measured | tokens return and `metrics()["runtime"] == "mirage"` | BLOCKED: needs device | 5cd0008 | 06:39 |
-| G8 measured run | not measured | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs device | 5cd0008 | 06:39 |
+| G1 coverage | ops 901, wired 901, `plan_gaps {}`, `refused null` | every plan op mapped or named, full plan resolves | PASS | fea7f88 | 10:23 |
+| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | fea7f88 | 10:23 |
+| G3 wall | `0` outside `adapters/mirage/`, `87` inside | hits only under `adapters/mirage/` | PASS | fea7f88 | 10:23 |
+| G4 two real adapters | `fake 0`; portable `58 passed, 189 deselected` in 43.6 s; full `174 passed, 73 skipped, 0 failed` | fake count 0 and `pytest -q -m portable` green | PASS | fea7f88 | 10:24 |
+| G5 build env | exit `1`, 4 REFUSED lines (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no py3.12 at /workspace, no `libz3.so`) | refuses on the measured mismatch | PASS | fea7f88 | 10:24 |
+| G6 CPU path | `tests/mpk/test_serve_path.py` 2 passed | one HTTP request returns real prompt-dependent ids and writes a run log | PASS | fea7f88 | 10:24 |
+| G7 device smoke | preflight: release config `40` violations, H200 fixture `0` | tokens return and `metrics()["runtime"] == "mirage"` | BLOCKED: q_a_norm 1280 | fea7f88 | 10:26 |
+| G8 measured run | not measured | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs device | fea7f88 | 10:26 |
+
+## The one thing that blocks the rental
+
+`scripts/preflight-graph.py --config tests/server/models/checkpoints/deepseek_v4_1/config.json` reports 40
+violations, one per layer: `q_a_norm#N task_type=154 (rmsnorm_hopper)` with width 1280, `BYTES_PER_THREAD=10`
+against `rmsnorm_hopper.cuh:40`'s `static_assert(BYTES_PER_THREAD % 4 == 0)`. It is a compile error, not a
+launch fault: `NUM_THREADS` is the template default 256 (`rmsnorm_hopper.cuh:19`), so 1280 / 256 * 2 = 10 bytes
+per thread, and 10 % 16, 10 % 8 and 10 % 4 all fail. The fixture passed every earlier rental because its
+`q_lora_rank` is not 1280; the release config's is. A rental now would die in the build, before the first token.
+
+The fix has two shapes, and the cheap one is a header patch in the existing patch set: make `EVEN_SPLIT` false
+when the even split leaves fewer than 4 bytes per thread, so the copy falls back to the whole row (2560 bytes,
+128-bit copy-async, one short tile) instead of failing the assert. `scripts/mirage-native-patches/` is where
+patched vendor files already live, and this box cannot compile CUDA (G5 refuses), so the proof is
+`preflight-graph.py` at 0 violations on the release config and 0 on the fixture, plus a test that pins both.
 
 ## Notes that change a decision
 
-- G1 has no code work left: the 78 missing producers (40 `attend_split`, 38 `index_logits`) got real ones, and the five front-end glue kinds now have SM90 tasks (`v41_swa_kv_store_hopper.cuh`, `v41_kv_gather_hopper.cuh`, `v41_index_q_prep_hopper.cuh`, `v41_index_k_store_hopper.cuh`, `v41_kv_compress_hopper.cuh`). `resolve` accepts the full 901-op plan.
-- Both worker branches are merged (glue6-kv `af5c858`, glue6-fe `f43ed85` via lead3 `8e63477`). No branch is ahead of `main`, so review debt is zero.
-- The 8-card blockers left are launch and weight format, not kernels: MPK drives one device (`superinfer/server/launch.py:161`) and BF16 materialisation is 1102.93 GB, which is 137.87 GB per card split 8 ways.
-- The five new front-end kernels were device-tested on SM89 only (26 pass). Nothing has run on SM90 yet; T6 is that test.
-- ckl (RTX 4070) stays an environment verdict: CUDA 13.4 and gcc 16.2.1 are the two mismatches G5 refuses by name.
+- The weight path now has one RoPE table per layer: `wcheck` merged after a real conflict. Compressed layers
+  rotate at `compress_rope_theta` with yarn, window and MTP layers at `rope_theta` without; the single-theta
+  table was off by 0.605 on window layers and 2.0 on compressed layers (GLUE6's measurement). This is the
+  first numerics fault found on the path G7 would measure, and it is now closed on both adapters.
+- `fix/tma-align` in the GLUE6 worktree is fully superseded: its tiling commit is byte-identical to lead3's
+  `_linear_tasks`, and its other two commits are already in lead3's history. No merge was needed.
+- main took `fix/tma-align` and then `fix/moe-grid` outside the 05:00-06:30 window; both are green and stay.
+  Seven main commits (the 8-card brief, the runbook, the MoE grid split, H200 first tokens) are still
+  unpushed: `origin/main` is `eddf3e8`, local main is `8b69b87`. They reach origin at the next window.
+- lead3 is `fea7f88` with main inside it, so there is one forward path again.
+- The 8-card design's scripts are tracked at `scripts/8card/mem.py` and `lat.py`; rerun from the repo they give
+  509.32 GB stored, and for (8,8,8) 64.78 GB per card, 3.662 GB a token, 1.520 ms.
+- Spend unchanged: $3.48 across three H200 rentals (`docs/cost-ledger.md`). No rental was made this cycle.
