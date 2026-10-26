@@ -1,35 +1,43 @@
 # STATUS — MPK V4.1 gates
 
-Supervisor cycle 2026-10-26 23:29-23:45 CST. Measured revision: **main `7e25ae4`**, the tree the first H200 run used.
-Command prefix for every row: `export TMPDIR=/data/tmp PYTHONPATH=. SUPERINFER_RUN_GPU=0 CUDA_VISIBLE_DEVICES=`
-and `PY=/home/ckl/projects/superinfer/.venv/bin/python`.
+Supervisor cycle 2026-10-26 23:29-00:00 CST. Two measured revisions: **main `7e25ae4`**, the tree the first H200 run used,
+and **`lead3` `08d0ae0`**, the integration head after the cx-1 merge this cycle.
+Command prefix: `export TMPDIR=/data/tmp SUPERINFER_RUN_GPU=0 CUDA_VISIBLE_DEVICES=` and
+`PY=/home/ckl/projects/superinfer/.venv/bin/python`.
 
-| gate | number | threshold / command | pass | commit | measured |
+| gate | number | threshold | pass | commit | measured |
 |---|---|---|---|---|---|
-| G1 coverage | `901/901` wired, `unwired={}`, `plan_gaps={}`, Engram still refused | `$PY -m superinfer.mpk.adapters.mirage.wire --coverage tests/server/models/checkpoints/deepseek_v4_1/config.json` | PASS | 7e25ae4 | 23:36 |
-| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` | PASS | 7e25ae4 | 23:36 |
-| G3 wall | `0` hits outside the adapter | `git grep -n mirage -- "superinfer/**/*.py" ":!superinfer/mpk/adapters/mirage/**"` | PASS | 7e25ae4 | 23:36 |
-| G4 two real adapters | `280 passed, 77 skipped` in 459.68 s; portable `115 passed, 322 deselected` in 105.48 s; Python `fake` hits `0` | `$PY -m pytest tests/mpk -q` and `$PY -m pytest -q -m portable` and `git grep -ni fake -- "superinfer/**/*.py"` | PASS | 7e25ae4 | 23:41 |
-| G5 build env | exit `1`, four REFUSED: CUDA 13.4, gcc 16, no `python 3.12` at the pinned path, no `libz3.so` | `env -u PY bash scripts/build-mirage-vendor.sh --check-env` | PASS as expected refusal | 7e25ae4 | 23:36 |
-| G6 CPU path | `/health` 200, request returns prompt-dependent ids, `run.jsonl` 2895 records / 490125 B, ledger `0 GPU-min` | `bash scripts/run-v41-mpk.sh --dry-run` | PASS, not re-run this cycle, evidence at fe4580c | fe4580c | 18:26 |
-| G7 device smoke | **FAIL, not admissible.** One H200 ran the W4A8 subset: 113.59 tok/s, ITL p50 8.804 ms, TTFT 17978.3 ms, peak HBM 62823202816 B, drift on warmup 1 to 8, `commit` field null | `W4A8_DROP_ENGRAM=1 bash scripts/smoke-w4a8.sh` on one H200 | FAIL | 38fcc03 | 22:01 |
-| G8 measured run | `0` eight-card runs. Tables fit `82.10 / 111.62 GiB` per rank with `29.52 GiB` headroom | `bash scripts/run-v41-mpk.sh <V4.1>` on eight H200 | BLOCKED, needs eight cards | 7e25ae4 | 23:45 |
+| G1 coverage | `901/901` wired, `unwired={}`, `plan_gaps={}`, Engram refused | PASS | 7e25ae4 | 23:36 |
+| G2 launch path | `NotImplementedError` count `0` | PASS | 7e25ae4 | 23:36 |
+| G3 wall | `0` mirage hits outside the adapter | PASS | 7e25ae4 | 23:36 |
+| G4 adapters, main | `280 passed, 77 skipped` 459.68 s; portable `115 passed, 322 deselected` 105.48 s; Python `fake` `0` | PASS | 7e25ae4 | 23:41 |
+| G4 adapters, lead3 | `311 passed, 81 skipped, 4 failed` 663.22 s; portable `126 passed, 350 deselected` 118.75 s; Python `fake` `0` | **RED**, 4 named TMA tests | 08d0ae0 | 23:55 |
+| G5 build env | exit `1`, four REFUSED: CUDA 13.4, gcc 16, no `python 3.12` at the pinned path, no `libz3.so` | PASS as expected refusal | 7e25ae4 | 23:36 |
+| G6 CPU path | `/health` 200, prompt-dependent ids, `run.jsonl` 2895 records / 490125 B, ledger `0 GPU-min` | PASS, evidence at fe4580c, not re-run | fe4580c | 18:26 |
+| G7 device smoke | **FAIL.** One H200: 113.59 tok/s, ITL p50 8.804 ms, TTFT 17978.3 ms, peak HBM 62823202816 B, drift warmup 1 to 8, report `commit` null | FAIL | 38fcc03 | 22:01 |
+| G8 measured run | `0` eight-card runs; tables `82.10 / 111.62 GiB` per rank, `29.52 GiB` headroom | BLOCKED, needs eight cards | 7e25ae4 | 23:45 |
 
-## The single blocker
+## G7 cause, found and fixed in code
 
-G7 is red and it is red for one reason: two requests in one process return different token ids on the device.
-The CPU path of the same protocol returns identical ids, so the drift is device-only.
-A per-request reset does not exist on the device path: `_generate_device` calls `runtime.kernel().generate` and nothing frees or resets, while `_generate_cpu` calls `runtime.free` after every request.
-An eight-card benchmark taken on this path would produce numbers nobody can reproduce, so G8 cannot start.
+`WiredKernel.generate` already called `init_request_func`, which resets request ids, steps, qo/kv indptr and the page queue.
+The separately allocated model buffers were never cleared: `swa_cache`, `kv_cache_c`, `kv_state`, `kv_c`, index `k`, `k_scale`, `2,831,872 B` per request.
+The index logits task scores a static context extent during prefill, so it read rows the current request had not written yet: uninitialized `cudaMalloc` on launch 1, the previous request after that.
+`9f94976` clears those buffers before every launch and keeps their addresses. Drift from warmup 1 is exactly what this predicts.
 
-Memory is no longer a question. The device peak is 62.82 GB against a static ledger of 62.19 GB, so the old 133.9 GB figure was per-launch residue, not capacity.
+Device evidence in `9f94976` is a real SM89 card: stale index cache changes gathered rows, and the reset restores fresh rows bit for bit, `4 passed in 38.79 s`.
+H200 acceptance of the fix is **unmeasured**. No card was rented and none will be.
+
+## Corrections to the previous STATUS
+
+The 18:19 STATUS and the run report listed four suspects for the drift. Suspect 1 said no reset existed anywhere; that was wrong, the kernel-level reset existed and the gap was in the model buffers.
+The device peak `62.82 GB` also closes the memory question: the static ledger `62.19 GB` was right and the old `133.9 GB` was per-launch residue.
 
 ## Review debt and workers
 
-`main` `7e25ae4` and `lead3` `f587ed9` have diverged. `lead3` holds ten commits `main` lacks; `main` holds the device smoke switch and the H200 report.
-Merging `main` into `lead3` conflicts in `adapters/cpu/runtime.py`, `adapters/mirage/single_card.py`, `tests/mpk/test_bench_layouts.py` and `tests/mpk/test_bench_w4a8.py`. cx-2 holds that brief as `q-cx2/13.md`.
-cx-3 holds `q-cx3/04.md`: a report must name its source revision with no `.git` present, and the verdict must refuse a report that cannot.
-cx-1 is active on the device drift: `superinfer/mpk/adapters/mirage/determinism.py` runs A then B in one process, A in two processes, and A after a runtime rebuild, with logits capture.
-Its CPU synthetic run at `60f0806` shows 0 differing ids in all three comparisons, so the harness works and the device half needs the card.
+`lead3` `08d0ae0` and `main` `bebc290` have diverged. `lead3` holds the refactor stack and the reset fix; `main` holds the device smoke switch and the H200 report.
+Merging `main` into `lead3` conflicts in `adapters/cpu/runtime.py`, `adapters/mirage/single_card.py`, `tests/mpk/test_bench_layouts.py`, `tests/mpk/test_bench_w4a8.py`. cx-2 holds that brief as `q-cx2/13.md`.
+`main` took three more merges outside the window tonight: `8dd17ba`, `cbdfb22`, `bebc290`. That is the fourth violation.
+The four TMA failures are pre-existing on `lead3`: `tests/mpk/test_tma_native_plan.py` gives `4 failed in 1.32 s` at `2dd78a4` in a detached tree. They are not caused by the cx-1 merge.
 
-No gate other than G7 is red. Nothing was merged into `main`; the window is closed.
+The single blocker stays G7: an eight-card benchmark taken on a path whose single-card output is not yet reproduced on H200 is not evidence.
+Nothing was merged into `main`. The window is closed.
