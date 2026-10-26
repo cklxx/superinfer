@@ -11,9 +11,10 @@ registrar in wire.py passes), and checks what the SM90 headers impose on that ta
 * rmsnorm_hopper: BYTES_PER_THREAD % 4 == 0 (tasks/hopper/rmsnorm_hopper.cuh:40), with BYTES_PER_THREAD computed as
   rmsnorm_hopper.cuh:30-33 does for NUM_THREADS = 256 (task_register.cc passes none): (width / 256) * 2 when 256 divides the width,
   else width * 2
-* linear tasks (linear_swapAB[_with_residual]_hopper, moe_w13/w2_linear_sm90): out_dim % 64 == 0, and the per-task
-  output slice out_dim / _linear_tasks(out_dim) a multiple of 8 bf16 columns, so each task's base stays 16-byte
-  aligned (wire.py _linear_tasks; the H200 fault: task_type 155 bases 2 bytes apart)
+* linear tasks (linear_swapAB[_with_residual]_hopper, moe_w13/w2_linear_sm90): the wiring finds a task count
+  (wire.py _linear_tasks does not raise), and each task's output slice out_dim / tasks is a whole multiple of 8 bf16
+  columns, so its TMA base stays 16-byte aligned (the H200 fault: task_type 155 bases 2 bytes apart). A slice under
+  64 columns is legal: task_register.cc sizes the output TMA box as min(slice, 64)
 * v41_sparse_mla_split: rows.dim(1) % splits == 0 (persistent_kernel.py:2412)
 
 Prints one line per violation (op, task_type, constraint, measured numbers) and exits 0 only when there is none.
@@ -41,7 +42,6 @@ from superinfer.mpk.builders.weights import synthetic_config  # noqa: E402
 RUNTIME_HEADER = ROOT / "superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/runtime_header.h"
 RMSNORM_THREADS = 256  # rms_norm_hopper_impl's NUM_THREADS default; task_register.cc does not pass one
 SPLIT_HEAD_DIM = 256  # v41_sparse_mla_hopper.cuh:46: a lane owns whole 8-element chunks
-LINEAR_OUT_MULTIPLE = 64
 TMA_ALIGN_BYTES, BF16_BYTES = 16, 2
 
 # The fixture that reached the launch (docs/reports/h200-run-2026-10-26.md "The fixture that got all the way to the
@@ -87,16 +87,17 @@ def _linear_out_dims(op: Any) -> list[int]:
 
 def _check_linear(op: Any) -> Iterator[str]:
     for out_dim in dict.fromkeys(_linear_out_dims(op)):
-        if out_dim % LINEAR_OUT_MULTIPLE:
-            yield f"linear out_dim % {LINEAR_OUT_MULTIPLE} == 0: out_dim={out_dim}, out_dim % {LINEAR_OUT_MULTIPLE}={out_dim % LINEAR_OUT_MULTIPLE}"
         try:
             tasks = wire._linear_tasks(out_dim)
         except wire.WiringError:
-            continue  # no task count at all: the out_dim line above already names it
-        cols = out_dim // tasks
-        if cols % (TMA_ALIGN_BYTES // BF16_BYTES):
+            yield (f"linear task count exists (wire.py _linear_tasks): out_dim={out_dim}, no task count gives "
+                   f"{TMA_ALIGN_BYTES // BF16_BYTES}-column-multiple slices of at most 400 columns")
+            continue
+        cols, rest = divmod(out_dim, tasks)
+        if rest or cols % (TMA_ALIGN_BYTES // BF16_BYTES):
             yield (f"per-task output slice % {TMA_ALIGN_BYTES // BF16_BYTES} bf16 columns == 0 (16-byte base): "
-                   f"out_dim={out_dim}, tasks={tasks}, slice={cols} columns = {cols * BF16_BYTES} bytes")
+                   f"out_dim={out_dim}, tasks={tasks}, slice={out_dim / tasks:g} columns = "
+                   f"{out_dim / tasks * BF16_BYTES:g} bytes")
 
 
 def _check_rmsnorm(op: Any) -> Iterator[str]:

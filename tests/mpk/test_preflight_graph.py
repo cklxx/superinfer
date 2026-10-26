@@ -26,6 +26,28 @@ def _load() -> ModuleType:
 
 
 pf = _load()
+FULL_CONFIG = ROOT / "tests/server/models/checkpoints/deepseek_v4_1/config.json"
+
+
+def pre_fix_tiling(out_dim: int) -> int:
+    """main's _linear_tasks before fix/tma-align (cdc21b4): 96 or 64 tasks whatever the slice, the rule that
+    handed task_type 155 its 2-byte-stepped bases."""
+    if out_dim / 96 > 400 and out_dim % 256 == 0:
+        return out_dim // 256
+    for n in (96, 64):
+        if out_dim % n == 0 and out_dim / n <= 400:
+            return n
+    raise pf.wire.WiringError(f"MPK wiring: no linear task count divides {out_dim} output columns (96, 64 or /256)")
+
+
+def tiling_without_256_fallback(out_dim: int) -> int:
+    """The tiling union without its last /256 branch: the merge bug, no count for a width past 63 tasks."""
+    if out_dim / 96 > 400 and out_dim % 256 == 0:
+        return out_dim // 256
+    for n in (96, 64, *range(63, 0, -1)):
+        if out_dim % n == 0 and out_dim / n <= 400 and out_dim // n % 8 == 0:
+            return n
+    raise pf.wire.WiringError(f"MPK wiring: no linear task count divides {out_dim} output columns")
 
 
 def clean_config() -> dict:
@@ -56,10 +78,13 @@ def test_the_task_types_come_from_the_runtime_header() -> None:
     assert pf.task_type_of("v41_sparse_mla_split_sm90", types) == types["TASK_V41_SPARSE_MLA_SPLIT_SM90"] == 167
 
 
-def test_the_h200_fixture_reproduces_the_rented_fault() -> None:
-    """The report's fault: task_type 155, output (param 2) bases 2 bytes apart. The first 155 op of the graph with
-    one-column slices is layer 0's router_gate: 64 experts over 64 tasks."""
+def test_the_h200_fixture_is_clean_on_the_merged_tiling_and_names_the_rented_fault_on_the_old_one(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The report's fault: task_type 155, output (param 2) bases 2 bytes apart. Under main's pre-fix tiling the first
+    155 op with one-column slices is layer 0's router_gate, 64 experts over 64 tasks; the merged tiling has none."""
     plan = build_v41_graph(pf.h200_fixture_config(), seq_len=pf.SMOKE_SEQ_LEN, max_new=pf.SMOKE_MAX_NEW)
+    assert pf.violations(plan) == []
+    monkeypatch.setattr(pf.wire, "_linear_tasks", pre_fix_tiling)
     lines = pf.violations(plan)
     op = next(o for o in plan.ops if o.name == "router_gate")
     assert lines[0] == (f"router_gate#{op.index} (layer 0) task_type=155 (linear_swapAB_hopper) per-task output slice "
@@ -87,18 +112,44 @@ def test_rmsnorm_width_that_256_does_not_divide_copies_whole_rows(clean: GraphPl
     assert pf.violations(plan) == []
 
 
-def test_linear_out_dim_multiple_of_64(clean: GraphPlan) -> None:
-    plan, op = plant(clean, "q_b_proj", outputs={"q": (1, 160)})
+def test_linear_task_count_exists(clean: GraphPlan) -> None:
+    """36 columns: no count gives slices that are whole multiples of 8, and 256 does not divide it."""
+    plan, op = plant(clean, "q_b_proj", outputs={"q": (1, 36)})
     assert pf.violations(plan) == [
-        f"q_b_proj#{op.index} (layer {op.layer}) task_type=155 (linear_swapAB_hopper) "
-        "linear out_dim % 64 == 0: out_dim=160, out_dim % 64=32"]
+        f"q_b_proj#{op.index} (layer {op.layer}) task_type=155 (linear_swapAB_hopper) linear task count exists "
+        "(wire.py _linear_tasks): out_dim=36, no task count gives 8-column-multiple slices of at most 400 columns"]
 
 
-def test_linear_per_task_slice_keeps_a_16_byte_base(clean: GraphPlan) -> None:
+def test_linear_per_task_slice_keeps_a_16_byte_base(clean: GraphPlan, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The merged tiling never yields a misaligned slice (24 tasks of 8 for 192), so the regression is planted: main's
+    pre-fix rule gives 96 tasks of 2 columns."""
     plan, op = plant(clean, "q_b_proj", outputs={"q": (1, 192)})
+    assert pf.violations(plan) == []
+    monkeypatch.setattr(pf.wire, "_linear_tasks", pre_fix_tiling)
     assert pf.violations(plan) == [
         f"q_b_proj#{op.index} (layer {op.layer}) task_type=155 (linear_swapAB_hopper) per-task output slice % 8 bf16 "
         "columns == 0 (16-byte base): out_dim=192, tasks=96, slice=2 columns = 4 bytes"]
+
+
+def test_a_width_past_63_tasks_has_a_finite_aligned_count_and_no_rule_raises(
+        clean: GraphPlan, monkeypatch: pytest.MonkeyPatch) -> None:
+    """q_b_proj of the real V4.1 config is num_attention_heads * head_dim = 32768 columns: no count of 96, 64 or
+    63..1 keeps slices at or under 400, so only the /256 branch tiles it. The merge dropped that branch once."""
+    full = build_v41_graph(json.loads(FULL_CONFIG.read_text()), seq_len=2048, max_new=256)
+    t = json.loads(FULL_CONFIG.read_text())["text_config"]
+    widths = {op.outputs["q"][1] for op in full.ops if op.name == "q_b_proj"}
+    assert widths == {t["num_attention_heads"] * t["head_dim"]} == {32768}
+    tasks = pf.wire._linear_tasks(32768)
+    assert 63 < tasks < float("inf") and 32768 % tasks == 0 and (32768 // tasks) % 8 == 0
+    assert [cols for cols in [32768 // tasks] * tasks if cols % 8] == []
+    assert not [line for line in pf.violations(full) if line.startswith("q_b_proj#")]
+    plan, op = plant(clean, "q_b_proj", outputs={"q": (1, 32768)})
+    assert pf.violations(plan) == []
+    # the check that catches the merge bug: the rule without /256 is reported, not raised
+    monkeypatch.setattr(pf.wire, "_linear_tasks", tiling_without_256_fallback)
+    assert pf.violations(plan) == [
+        f"q_b_proj#{op.index} (layer {op.layer}) task_type=155 (linear_swapAB_hopper) linear task count exists "
+        "(wire.py _linear_tasks): out_dim=32768, no task count gives 8-column-multiple slices of at most 400 columns"]
 
 
 def test_rows_divide_into_splits(clean: GraphPlan) -> None:
@@ -113,6 +164,10 @@ def test_exit_status_is_zero_only_without_a_violation(tmp_path: Path) -> None:
     good.write_text(json.dumps(clean_config()))
     ok = subprocess.run([sys.executable, str(SCRIPT), "--config", str(good)], capture_output=True, text=True)
     assert (ok.returncode, ok.stdout) == (0, "")
-    bad = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True)
-    plan = build_v41_graph(pf.h200_fixture_config(), seq_len=pf.SMOKE_SEQ_LEN, max_new=pf.SMOKE_MAX_NEW)
-    assert bad.returncode == 1 and bad.stdout.splitlines() == pf.violations(plan) != []
+    bad = tmp_path / "narrow.json"
+    cfg = clean_config()
+    cfg["text_config"]["q_lora_rank"] = 768  # q_a_norm width 768: BYTES_PER_THREAD 6
+    bad.write_text(json.dumps(cfg))
+    run = subprocess.run([sys.executable, str(SCRIPT), "--config", str(bad)], capture_output=True, text=True)
+    plan = build_v41_graph(cfg, seq_len=pf.SMOKE_SEQ_LEN, max_new=pf.SMOKE_MAX_NEW)
+    assert run.returncode == 1 and run.stdout.splitlines() == pf.violations(plan) != []
