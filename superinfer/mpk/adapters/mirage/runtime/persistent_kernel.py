@@ -443,9 +443,11 @@ class PersistentKernel:
         kv_groups: list = None,
         page_size: int = None,
         max_tokens_per_request: Optional[int] = None,
+        target_cc: Optional[int] = None,
     ):
         self.__finalized__ = False
         self._is_compiled = False
+        self._planning_only = False
         self.test_mode = test_mode
         self.do_sample = do_sample
         self.temperature = temperature
@@ -533,7 +535,9 @@ class PersistentKernel:
         }
         self.allocate_nvshmem_teams = 0
         # determine total number of requests for offline serving
-        self.target_cc = torch.cuda.get_device_properties(0).major * 10 + torch.cuda.get_device_properties(0).minor
+        # An explicit target permits native task-graph emission on the CPU.
+        self.target_cc = target_cc if target_cc is not None else (
+            torch.cuda.get_device_properties(0).major * 10 + torch.cuda.get_device_properties(0).minor)
 
         if test_mode:
             # Auto-allocate any meta tensors the test author didn't provide so
@@ -765,6 +769,12 @@ class PersistentKernel:
         # FIXME: currently assert that name is not None
         assert name is not None
         self._tensor_names[t.guid] = name
+        if torch_tensor.is_meta:
+            # Shape-only operands become real native allocation descriptors;
+            # they cannot be compiled into a runnable kernel without weights.
+            self._planning_only = True
+            self.kn_graph.attach_cuda_tensor(t, name.replace('.', '_'))
+            return t
         self.kn_graph.attach_torch_tensor(t, torch_tensor, name)
         # Track tensor for kernel reuse - tensor pointer can be passed at runtime
         self._model_tensors[name] = torch_tensor
@@ -2646,9 +2656,9 @@ class PersistentKernel:
         if self.target_cc == 100 or 90 <= self.target_cc < 100:
             # The SM100 output TMA needs each task's column slice 16-byte
             # aligned; a misaligned one dies at launch as an illegal
-            # instruction. SM90's swapAB task builds its output descriptor on
-            # the slice too (tma.cuh TASK_LINEAR_SWAPAB_HOPPER, param 2) and
-            # dies at descriptor creation.
+            # instruction. SM90's swapAB output descriptor keeps the allocation
+            # base and applies the slice as a TMA store coordinate; that
+            # coordinate must still advance in multiples of 16 bytes.
             cols_per_task = output.dim(1) // grid_dim[0]
             assert output.dim(1) % grid_dim[0] == 0 and cols_per_task % 8 == 0, (
                 f"linear_layer: {output.dim(1)} output columns over "
@@ -2694,9 +2704,8 @@ class PersistentKernel:
         self.kn_graph.customized([input, weight, residual, output], tb_graph)
         
         if 90 <= self.target_cc < 100:
-            # The swapAB task builds its residual and output descriptors on
-            # each task's column slice (tma.cuh, params 2 and 3): 16-byte
-            # aligned, or descriptor creation fails at launch.
+            # The residual descriptor's slice base and the output descriptor's
+            # column coordinate must both be 16-byte aligned (params 2 and 3).
             cols_per_task = output.dim(1) // grid_dim[0]
             assert output.dim(1) % grid_dim[0] == 0 and cols_per_task % 8 == 0, (
                 f"linear_with_residual_layer: {output.dim(1)} output columns "
@@ -3450,6 +3459,8 @@ class PersistentKernel:
         mpi_lib_path="/usr/lib/",
         **kwargs,
     ):
+        if self._planning_only:
+            raise ValueError("Cannot compile a task graph with meta tensor operands")
         assert not self._is_compiled
         
         output_dir = kwargs.get("output_dir", None)

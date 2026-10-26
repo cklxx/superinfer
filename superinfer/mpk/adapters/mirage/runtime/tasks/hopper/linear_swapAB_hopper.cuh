@@ -47,7 +47,11 @@ __device__ __forceinline__ void linear_swapAB_kernel_hopper(
     const TMA_B &tma_b,
     const TMA_OUT &tma_out,
     const TMA_RESIDUAL *tma_residual = nullptr,
-    bool add_residual /*used in multi-GPU*/ = true) {
+    bool add_residual /*used in multi-GPU*/ = true,
+    int output_element_offset = 0) {
+
+  int const output_column_offset = output_element_offset % OUTPUT_STRIDE;
+  int const output_row_offset = output_element_offset / OUTPUT_STRIDE;
 
   constexpr int TILE_SIZE =
       REDUCTION_SIZE < TMA_A::SMEM_COL * TMA_A::SMEM_REPEAT_COL
@@ -366,10 +370,10 @@ __device__ __forceinline__ void linear_swapAB_kernel_hopper(
 
         if constexpr (SplitK) {
           tma_out.tma_reduce_add_async(mm_output_smem(0, 0),
-                                       {output_atom_idx * OUTPUT_ATOM_SIZE, 0});
+                                       {output_column_offset + output_atom_idx * OUTPUT_ATOM_SIZE, output_row_offset});
         } else {
           tma_out.tma_store_async(mm_output_smem(0, 0),
-                                  {output_atom_idx * OUTPUT_ATOM_SIZE, 0});
+                                  {output_column_offset + output_atom_idx * OUTPUT_ATOM_SIZE, output_row_offset});
         }
 
         store_commit_group();

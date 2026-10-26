@@ -99,7 +99,8 @@ def test_each_glue6_kernel_has_a_header_a_tasktype_a_native_branch_and_a_layer_m
                                          "0003-linear-swapab-view-output.patch",
                                          "0004-v41-sm90-packed-operand-tasks.patch",
                                          "0005-v41-moe-packed-expert-range.patch",
-                                         "0006-v41-argmax-slots-task.patch"]
+                                         "0006-v41-argmax-slots-task.patch",
+                                         "0007-linear-swapab-allocation-base.patch"]
     patch = "".join(p.read_text() for p in PATCHES)
     assert f'+  }} else if (name == "{kernel}") {{' in patch
     assert f"+int TaskRegister::register_{kernel}_task(" in patch
