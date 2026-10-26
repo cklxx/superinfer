@@ -17,6 +17,19 @@
 # "SMOKE-W4A8: FAIL <reason>" (tests/mpk/test_smoke_script.py).
 set -uo pipefail
 KIND=${W4A8_KIND:-smoke}
+TAG=${KIND^^}-W4A8
+# Cover setup failures too (bad log path, cd, missing utilities, or a shell error).
+on_exit() {
+  local rc=$? last=""
+  if [ "$rc" != 0 ]; then
+    if [ -r "${CONSOLE:-}" ]; then last=$(tail -n1 "$CONSOLE"); fi
+    if [[ "$last" != "$TAG: FAIL "* ]]; then
+      echo "$TAG: FAIL wrapper exited $rc before completing the run"
+      if [ -w "${CONSOLE:-}" ]; then echo "$TAG: FAIL wrapper exited $rc before completing the run" >> "$CONSOLE"; fi
+    fi
+  fi
+}
+trap on_exit EXIT
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 2
 PY=${PY:-$ROOT/.venv/bin/python}
@@ -43,7 +56,12 @@ echo "$KIND-w4a8: commit $SHA, logs $OUT" >&2
 T0=$(date +%s)
 CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0} timeout --signal=INT --kill-after=60 "${CAP_MIN}m" \
   "$PY" -m superinfer.mpk.adapters.mirage.single_card "$KIND" --report "$OUT/report.jsonl" "$@" 2>&1 | tee -a "$CONSOLE"
-rc=${PIPESTATUS[0]}
+pipe_rc=("${PIPESTATUS[@]}")
+rc=${pipe_rc[0]}
+if [ "${pipe_rc[1]}" != 0 ]; then
+  verdict "console logging failed (tee exit ${pipe_rc[1]}); see $CONSOLE"
+  exit 1
+fi
 ELAPSED=$(( $(date +%s) - T0 ))
 
 # What the run itself said last, if anything, and whether the console shows a crash the run did not report.

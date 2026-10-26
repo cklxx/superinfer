@@ -31,10 +31,11 @@ class MirageRuntime(BoundRuntime):
 
     name = "mirage"
 
-    def __init__(self, plan: Any, *, cuda_index: int, runtime_root: Path, **kw: Any) -> None:
+    def __init__(self, plan: Any, *, cuda_index: int, runtime_root: Path, tp_shard: Any = None, **kw: Any) -> None:
         from superinfer.mpk.adapters.mirage import wire
 
         wire.require_engram_support(plan)
+        self._tp_shard = tp_shard
         super().__init__(plan, **kw)
         refusal = packed_refusal(plan, self.weights)
         if refusal:
@@ -108,7 +109,7 @@ class MirageRuntime(BoundRuntime):
         if self._wired is None:
             weights = self._wire.fuse_loaded(self.plan, self.weights, self._loader.buffers, self._loader.written)
             self._wired = self._wire.wire_plan(self.plan, weights, device=self.device,
-                                               max_seq_length=self.max_model_len)
+                                               max_seq_length=self.max_model_len, shard=self._tp_shard)
         return self._wired
 
     def _logits(self, tokens: Sequence[int], positions: Sequence[int]) -> Any:
