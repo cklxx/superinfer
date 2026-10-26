@@ -6,9 +6,8 @@ line on any break, or a REFUSED line (exit 0) when the wiring refuses part of th
 - the release cut: every rank runs 81 collectives per token (40 after o_proj, 40 after moe_combine, 1 for the
   argmax), at the measured alpha 34.68 us that is 2.809 ms per token; every rank's weights fit one H200;
 - with every check passing, each layout's dry run is a PASS with the collective fields filled from the bound plan;
-- on main the wiring refuses any plan that omits Engram, and both the fixture and the release have Engram layers:
-  each layout's dry run prints its REPORT and then ends REFUSED, naming the release's Engram layers it leaves
-  unmeasured (the guard stays: a card would stop at the same refusal);
+- the default single-card fixture has no Engram module; explicit Engram configs and the release cut still print
+  their REPORT and then end REFUSED, naming the release's Engram layers they leave unmeasured;
 - the verdict refuses a report whose collective count is not the layout's;
 - without eight SM90 cards the 8-card bench fails in one line before loading anything.
 """
@@ -43,7 +42,8 @@ def test_each_layout_dry_run_passes_with_the_collective_fields(tmp_path, capsys,
                                                                collectives) -> None:
     monkeypatch.setattr(wire, "require_engram_support", lambda plan: None)  # every other check is real
     out = tmp_path / "r.jsonl"
-    assert sc.main(["bench", "--dry-run", "--layout", str(layout), "--report", str(out)]) == 0
+    assert sc.main(["bench", "--dry-run", "--layout", str(layout), "--fixture", str(tmp_path / "missing"),
+                    "--report", str(out)]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
     assert lines[-1].startswith("BENCH-W4A8: DRY-RUN PASS mpk/cpu "), lines[-1]
     report = json.loads(out.read_text())
@@ -62,7 +62,14 @@ def test_each_layout_dry_run_passes_with_the_collective_fields(tmp_path, capsys,
 
 @pytest.mark.parametrize("layout, layers", [(1, "layer 1"), (8, "layers 1,14")])
 def test_on_main_each_layout_ends_refused_on_engram_after_its_report(tmp_path, capsys, layout, layers) -> None:
-    assert sc.main(["bench", "--dry-run", "--layout", str(layout)]) == 0
+    args = ["bench", "--dry-run", "--layout", str(layout)]
+    if layout == 1:
+        from superinfer.mpk.builders import fixture, weights
+
+        # Use a real, explicitly declared Engram config; the default fixture has none.
+        (tmp_path / "config.json").write_text(json.dumps(fixture.fixture_config(weights.release_index().config)))
+        args += ["--fixture", str(tmp_path)]
+    assert sc.main(args) == 0
     lines = capsys.readouterr().out.strip().splitlines()
     report = max(i for i, line in enumerate(lines) if line.startswith("REPORT {"))
     assert any(line.startswith("DRY engram: MPK wiring: Engram refused") for line in lines[:report])
