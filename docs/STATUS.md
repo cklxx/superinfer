@@ -1,18 +1,28 @@
 # STATUS — MPK V4.1 gates
 
-Measured on `lead3` at `fea7f88` (wcheck + preflight + main merged), 2026-10-26 10:25 CST.
+Measured on `lead3` at `526deda` (Task 3: the builder's TP/EP cut), 2026-10-26 11:15 CST.
 Every number came from the command in the threshold column, run in this worktree.
 
 | gate | number | threshold | pass | commit | measured (CST) |
 |---|---|---|---|---|---|
-| G1 coverage | ops 901, wired 901, `plan_gaps {}`, `refused null` | every plan op mapped or named, full plan resolves | PASS | fea7f88 | 10:23 |
-| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | fea7f88 | 10:23 |
-| G3 wall | `0` outside `adapters/mirage/`, `87` inside | hits only under `adapters/mirage/` | PASS | fea7f88 | 10:23 |
-| G4 two real adapters | `fake 0`; portable `58 passed, 189 deselected` in 43.6 s; full `174 passed, 73 skipped, 0 failed` | fake count 0 and `pytest -q -m portable` green | PASS | fea7f88 | 10:24 |
-| G5 build env | exit `1`, 4 REFUSED lines (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no py3.12 at /workspace, no `libz3.so`) | refuses on the measured mismatch | PASS | fea7f88 | 10:24 |
-| G6 CPU path | `tests/mpk/test_serve_path.py` 2 passed | one HTTP request returns real prompt-dependent ids and writes a run log | PASS | fea7f88 | 10:24 |
-| G7 device smoke | preflight: release config `0` violations (was 40), H200 fixture `0`; 8 tokens on the bf16 fixture on one H200 | tokens return and `metrics()["runtime"] == "mirage"` | PASS on the fixture; open for the real W4A8 weights | 021251e | 11:05 |
-| G8 measured run | not measured | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs device | fea7f88 | 10:26 |
+| G1 coverage | 901 ops, `resolve` 901 steps, `plan_gaps 0`, `UNWIRED_GLUE 0` (589 ops carry `op.kernel`, 312 glue by name) | every plan op mapped or named, full plan resolves | PASS | 526deda | 11:11 |
+| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | 526deda | 11:10 |
+| G3 wall | `0` outside `adapters/mirage/`, `87` inside | hits only under `adapters/mirage/` | PASS | 526deda | 11:10 |
+| G4 two real adapters | `fake 0`; portable `62 passed, 197 deselected` in 53.0 s; full `186 passed, 73 skipped, 0 failed` in 148.8 s | fake count 0 and `pytest -q -m portable` green | PASS | 526deda | 11:16 |
+| G5 build env | exit `1`, 4 REFUSED lines (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no python at /workspace/v312, no `libz3.so`) | refuses on the measured mismatch | PASS | 526deda | 11:10 |
+| G6 CPU path | `tests/mpk/test_serve_path.py` 2 passed | one HTTP request returns real prompt-dependent ids and writes a run log | PASS | 526deda | 11:12 |
+| G7 device smoke | preflight on the **release config** `0` violations (546 ops checked, in 2048 / out 256) and on the H200 fixture `0` (58 checked); 64.776 GB per rank over 8 ranks | tokens return and `metrics()["runtime"] == "mirage"` | PARTIAL: the pre-rental half is green on the config the rental boots; the smoke itself is still open for the real W4A8 weights | 526deda | 11:12 |
+| G8 measured run | not measured | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs device | 526deda | 11:12 |
+
+## Notes that change a decision
+
+- The `q_a_norm` 1280 compile death is gone at the config that will actually boot: `preflight-graph.py --config` the release `config.json`, `--seq-len 2048 --max-new 256`, prints `901 ops, 546 checked, 0 violations` (was 40 violations, one per layer). The 4-layer H200 fixture prints `98 ops, 58 checked, 0 violations`.
+- Two independent memory numbers agree, and the difference is nameable: `python -m superinfer.mpk.builders.tp_shard` gives `64.776 GB` per rank with `lm_head` rows cut 1/8, `scripts/8card/mem.py` gives `65.93 GB` with `lm_head` replicated. The gap is the `lm_head` replica, `1.155 GB`. 8 cards hold 66 GB each of 143 GB, so 77 GB per card is left for KV and activations.
+- Ranks 3 and 7 carry 264 B more than the rest, and it is benign: `layers.14.engram.embed` has 384016682 rows, which 8 does not divide, so two ranks take one spare row (256 B of weight, 8 B of scale). The scale grid is one row by 8 blocks of 32 columns, so a row-level cut cannot straddle an FP8 scale block. `layers.1`'s table divides exactly and shows no difference.
+- `tp_shard` cuts `lm_head` rows, so logits are partial on every rank and one `argmax_allreduce` finishes them: 81 allreduce ops at 40 layers, 982 rank ops (901 + 81).
+- The W4A8 weight path is the one gate between here and a rental: the SM90 tasks read BF16 operands, so the real MXFP8/MXFP4 checkpoint still dies at `map_parameters`. `o55W4A8` is on the packed-operand patch (`scripts/mirage-native-patches/0004-v41-sm90-packed-operand-tasks.patch`), last file write 11:11.
+- lead3's worktree is dirty by design: `adapters/cpu/runtime.py`, `builders/tp_shard.py`, `builders/weights.py` and the new `tests/mpk/test_cpu_group.py` are the in-flight world-8 CPU group work. The 186-passed number above includes them, uncommitted.
+- Spend unchanged at $3.48; no rental made this cycle.
 
 ## The q_a_norm 1280 compile error is closed (lead3 `021251e`)
 
@@ -21,22 +31,6 @@ bytes). The fix is in the copied runtime header, which the JIT compiles against;
 patches only Mirage's own sources and would not reach it. nvcc 12.8 + g++-14 on this box: the `e89673f` header
 fails the static_assert at 1280 for sm_90a, the new one compiles. Preflight is 0 on both configs and
 `tests/mpk/test_preflight_graph.py` pins it.
-
-## Notes that change a decision
-
-- The weight path now has one RoPE table per layer: `wcheck` merged after a real conflict. Compressed layers
-  rotate at `compress_rope_theta` with yarn, window and MTP layers at `rope_theta` without; the single-theta
-  table was off by 0.605 on window layers and 2.0 on compressed layers (GLUE6's measurement). This is the
-  first numerics fault found on the path G7 would measure, and it is now closed on both adapters.
-- `fix/tma-align` in the GLUE6 worktree is fully superseded: its tiling commit is byte-identical to lead3's
-  `_linear_tasks`, and its other two commits are already in lead3's history. No merge was needed.
-- main took `fix/tma-align` and then `fix/moe-grid` outside the 05:00-06:30 window; both are green and stay.
-  Seven main commits (the 8-card brief, the runbook, the MoE grid split, H200 first tokens) are still
-  unpushed: `origin/main` is `eddf3e8`, local main is `8b69b87`. They reach origin at the next window.
-- lead3 is `fea7f88` with main inside it, so there is one forward path again.
-- The 8-card design's scripts are tracked at `scripts/8card/mem.py` and `lat.py`; rerun from the repo they give
-  509.32 GB stored, and for (8,8,8) 64.78 GB per card, 3.662 GB a token, 1.520 ms.
-- Spend unchanged: $3.48 across three H200 rentals (`docs/cost-ledger.md`). No rental was made this cycle.
 
 ## 2026-10-26 — the single-card smoke is done, the W4A8 path is the next gate
 
