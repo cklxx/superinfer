@@ -4,6 +4,13 @@ Brief: `docs/brief-8card-parallel.md`, revised (main `8b69b87`). Objective (kail
 request, one token per step. TP and EP are outputs of this derivation, not inputs. Design only: no code, no rental.
 This version replaces the earlier one (`debee8a`), which started from attention TP=8 + MoE EP=8 as a premise.
 
+**Revision 2026-10-26, measured α.** One 10,240 B allreduce over 8 × H200 costs **α = 34.68 µs** (NCCL, NV18,
+NVLS available; flat from 2.5 to 40 KB; `docs/reports/alpha-measured-8xh200.md`, main `7f83b59`). The 3–10 µs
+assumed below was 3.5–11.6× too low. At batch 1 the objective is now **collectives per token × α**, with the
+bytes second: one collective costs as much time as reading 99.9 MB per card at η 0.6. The re-derivation is §1
+(objective), §2.1 (every feasible cell at the measured α), §3.1 (re-ranking by collectives per token) and §7
+(strict ownership: analysis-only). The sections in between are kept as derived, with the old α.
+
 Sources and conventions:
 - **Config:** `config.json` (`tests/server/models/checkpoints/deepseek_v4_1/config.json`).
 - **Tensors:** the release's tensor table, `tensors.tsv`: 1613 tensors from the index and all 48 shard headers,
@@ -31,7 +38,11 @@ Sources and conventions:
 
 ## 1. The objective function
 
-At batch 1, every decode step is bound by HBM traffic plus synchronisation; FLOPs are a few per byte read. On
+At batch 1, every decode step is bound by HBM traffic plus synchronisation; FLOPs are a few per byte read.
+**At the measured α the synchronisation term dominates.** In the 81-collective (8,8,8) cut it is 81 × 34.68 µs =
+2.809 ms, against 1.272 ms of HBM time (3.662 GB at η 0.6): 69% of the token. So an option is scored first by
+`n_coll`, the collectives per token, and then by `B`. A collective is worth 99.9 MB of reads per card
+(34.68 µs × 0.6 × 4.8 TB/s): removing one pays for itself unless it adds more than that. On
 `N` cards, with attention tensor-parallel over `t` cards and routed experts spread over `e` cards, one token
 costs:
 
@@ -55,7 +66,7 @@ B = Σ_layers [ A_head/t + A_kv + R + H + KV + E_max(e)·X + S/e ]  +  P_engram 
 | `n_AR` | 40 · [t>1] after `wo_b` + 40 · [N>1] after the MoE combine + 1 · [N>1] for the head argmax | 0, 41 or 81 | design |
 | `n_G` | Engram row gathers by hash, 24 rows × 264 B, on layers 1 and 14 | 2 if N>1 | config, tensors.tsv |
 | `BW`, `η` | H200 HBM 4.8 TB/s; η is the fraction the persistent kernel achieves | η assumed 0.6 | **to measure** |
-| `α`, `α_G` | latency of one 10,240 B allreduce over N cards, and of one gather | 3–10 µs assumed | **to measure** |
+| `α`, `α_G` | latency of one 10,240 B allreduce over N cards, and of one gather | **34.68 µs measured** (NCCL, 8 × H200); 3–10 µs was assumed. `α_G` is taken equal to α (flat from 2.5 to 40 KB). Mirage's own NVSHMEM `allreduce_layer` is unmeasured | `alpha-measured-8xh200.md` |
 
 Head argmax without an allgather (Mirage has none: `multigpu.py:248`): each card writes its local (max, index) in
 its own slot of an N × 8 B buffer, zeros elsewhere, and one allreduce sum is the gather. That is one extra AR of
@@ -114,6 +125,35 @@ What the table rules out:
   (8,8,8).
 - **BF16 weights are ruled out on 8 cards:** 194.6 GB per card at (8,8,8).
 
+### 2.1 Every feasible cell at the measured α
+
+The same B and `n_AR + n_G`, with T recomputed at α 34.68 µs and η 0.6 (`lab/runs/own/alpha.py`, not committed),
+sorted by T:
+
+| N | t | e | B per token GB | n_AR + n_G | HBM ms | collectives ms | T ms (α 34.68 µs) | T at α 3 µs (above) |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **8** | **8** | **8** | 3.662 | 83 | 1.272 | 2.878 | **4.150** | 1.520 |
+| 8 | 1 | 8 | 7.774 | 43 | 2.699 | 1.491 | 4.191 | 2.828 |
+| 7 | 1 | 7 | 7.902 | 43 | 2.744 | 1.491 | 4.235 | 2.873 |
+| 6 | 1 | 6 | 8.062 | 43 | 2.799 | 1.491 | 4.291 | 2.928 |
+| 8 | 4 | 8 | 4.249 | 83 | 1.475 | 2.878 | 4.354 | 1.724 |
+| 5 | 1 | 5 | 8.280 | 43 | 2.875 | 1.491 | 4.366 | 3.004 |
+| 7 | 4 | 7 | 4.377 | 83 | 1.520 | 2.878 | 4.398 | 1.769 |
+| 6 | 4 | 6 | 4.537 | 83 | 1.575 | 2.878 | 4.454 | 1.824 |
+| 5 | 4 | 5 | 4.755 | 83 | 1.651 | 2.878 | 4.529 | 1.900 |
+| 8 | 2 | 8 | 5.424 | 83 | 1.883 | 2.878 | 4.762 | 2.132 |
+| 7 | 2 | 7 | 5.552 | 83 | 1.928 | 2.878 | 4.806 | 2.177 |
+| 6 | 2 | 6 | 5.712 | 83 | 1.983 | 2.878 | 4.862 | 2.232 |
+| 5 | 2 | 5 | 5.930 | 83 | 2.059 | 2.878 | 4.937 | 2.308 |
+
+What changes:
+- **The spread collapses.** It was 1.520 to 3.004 ms (2.0×), and is now 4.150 to 4.937 ms (19%). Every cell
+  pays at least 1.491 ms of collectives.
+- **(8,8,8) and (8,1,8) are within 0.041 ms (1.0%).** The old threshold, TP 1 wins above α 35.7 µs, is 1.0 µs
+  above the measured α. At the measured α the same tie in η: (8,1,8) wins if η > 0.618 (4.112 GB against 40
+  collectives). η is unmeasured (task 7), so the measurement does not separate the two.
+- **TP 2 is now the worst choice on every N:** it pays the full 83 collectives for the smallest byte saving.
+
 The table excludes MTP: 3 speculative layers, 7.93 GB packed, 0.99 GB per card at N = 8. They fit in every
 feasible cell, and are a separate lever (multi-token prediction), outside this objective's batch-1 step.
 
@@ -146,6 +186,39 @@ What else falls out:
   VMM, multicast and P2P are present (`multigpu.py:225-229`), else allgather+reduce (`:231`). NVSHMEM builds
   when `world_size > 1` (`persistent_kernel.py:522`, `:352-365`).
 
+### 3.1 Re-ranked by collectives per token, at the measured α
+
+Every open option, ordered by collectives per token (`n_coll`). T = B / (0.6 × 4.8 TB/s) + n_coll × 34.68 µs:
+
+| # | option | collectives per token | B per token GB | T ms | status |
+|---:|---|---:|---:|---:|---|
+| 1 | DSpark on (8,8,8): 83 per verify step + 11 drafter, over 3.29 tokens per step at p 0.75 | **28.6** | 3.66 + drafter, per step | **1.88** (2.21×; break-even p 0.235) | design only, `docs/reports/dspark-plan.md` |
+| 2 | pipeline, 8 stages (`launch-n`) | 7 point-to-point hops | 13.056 | 4.776 (if a hop costs α) | retired for the device path (task 10) |
+| 3 | (8,1,8): attention TP 1, EP 8 | 43 (40 combine + argmax + 2 Engram) | 7.774 | 4.191 | open; 68.89 GB per card |
+| 4 | (8,8,8) replicated routing, the plan as it stands | 81 | 3.662 | **4.081** | the serving cut |
+| 4′ | (8,8,8) with the 2 Engram gathers | 83 | 3.662 | 4.150 | the serving cut, once Engram is wired |
+| 5 | (8,4,8) | 83 | 4.249 | 4.354 | dominated by row 4′ |
+| 6 | strict ownership, the plan as it stands (§7) | 170 | 2.715 | **6.838** | analysis-only |
+| 6′ | strict ownership with hyper-connections and Engram | 254 (252 + the 2 Engram gathers) | 2.715 | 9.751 | analysis-only |
+
+The DSpark row assumes the drafter costs 11 collectives per step: 3 layers × 2 allreduces, plus one argmax for each
+of the 5 sampled positions. A drafter replicated on every card (7.93 GB more per card, 72.7 GB in total) needs none:
+2.35× at p 0.75, break-even p 0.143. At the old α, the break-even was p 0.470. Collectives make speculation
+cheaper, because 83 collectives are paid once per verify step instead of once per token. The p ≈ 0.75 is the
+dspark-plan's reading of the published acceptance; it is not measured on this model.
+
+What the ranking says:
+- **For a single stream on 8 cards the lever is fewer collectives per token, not fewer bytes.** Between the two
+  layouts that serve today, (8,1,8) halves the collectives, and (8,8,8) reads 4.112 GB less. They tie to 1.0% (§2.1).
+  Speculation divides every collective by the tokens accepted per step, and is the only option here below 4 ms.
+- **The ranking among rows 3 to 6′ rests on NCCL's α.** Mirage serves through `allreduce_layer`, an NVSHMEM NVLS
+  one-shot pull inside the persistent kernel, with no kernel launch per collective. Its α is unmeasured. Below
+  35.7 µs (8,8,8) beats (8,1,8). Strict ownership needs it below 3.69 µs (170 vs 81), or 1.92 µs like-for-like
+  (254 vs 83).
+- **Recommendation, unchanged in shape and re-scored:** serve (8,8,8) replicated at 81 collectives, 4.081 ms per
+  token predicted at η 0.6. Re-decide between it and (8,1,8) when task 7 gives η and task 9 gives Mirage's α. Then
+  take DSpark as the next lever.
+
 ## 4. KV cache under each split
 
 - **Size:** for in 2048 / out 256, one sequence's caches are 6,504,960 B:
@@ -171,14 +244,16 @@ Derived on paper:
 Two numbers must be measured:
 - **η** (achieved HBM bandwidth of the packed FP8/FP4 tasks inside the persistent kernel). It scales every T,
   and it decides the absolute ms.
-- **α** (one 10,240 B NVLS allreduce over 8 H200). The recommendation only flips to TP = 1 if α > 35.7 µs.
+- **α** (one 10,240 B NVLS allreduce over 8 H200). **Measured with NCCL: 34.68 µs**
+  (`docs/reports/alpha-measured-8xh200.md`). That is 1.0 µs below the TP = 1 threshold of 35.7 µs. Mirage's
+  NVSHMEM `allreduce_layer` is still unmeasured, and task 9 measures it.
 
 The smallest rental that settles both, in order:
 1. **1 × H200, about 30 min** (about $1.75 at the $3.4967/h in `docs/cost-ledger.md` row 1a). Run rank 0 of the
    8-way plan (all 40 layers at its 1/8: one TP slice, 48 experts, 64.78 GB) with the collectives stubbed. Per-op µs against bytes
    gives η. This alone fixes the absolute T, because the ranking does not depend on η.
-2. **8 × H200, about 15 min** (about $7). Measure α and the end-to-end per-token ms. This only confirms; the
-   decision flips only above α = 35.7 µs.
+2. **8 × H200, about 15 min** (about $7). Measure α and the end-to-end per-token ms. NCCL's α is done
+   (34.68 µs, $14.30). What remains is Mirage's own α inside the persistent kernel, and the per-token ms.
 
 ## 6. Ordered tasks
 
@@ -211,10 +286,27 @@ token, 1.52 ms at η 0.6 and α 3 µs. It is 0.204 ms (11.8%) faster than TP 4 o
 smallest feasible (N 5, TP 4). N ≤ 4 is ruled out by bytes (127.15 GB or more per card against 119.85). TP 1 wins only
 if an allreduce costs more than 35.7 µs. Task 1, the FP8/FP4 packed operand path, blocks the real model and comes
 first.
-Strict ownership (§7) changes the cut: 63.664 GB per card with `mtp.*` owned, 2.715 GB read per token, and 252
-collectives instead of 81. It is faster than the replicated cut only if one collective costs under 1.92 µs.
+Strict ownership (§7) would change the cut: 63.664 GB per card with `mtp.*` owned, 2.715 GB read per token, and 170
+collectives instead of 81. It is faster than the replicated cut only if one collective costs under 3.69 µs.
 
-## 7. Strict ownership: one owner per parameter element
+REVISED VERDICT (measured α 34.68 µs, NCCL): the objective at batch 1 is collectives per token × α.
+- The (8,8,8) replicated cut stays the serving layout: 81 collectives, **4.081 ms per token** predicted at η 0.6
+  (4.150 ms with the 2 Engram gathers). The 1.52 ms above is unreachable at this α: the collectives alone are
+  2.809 ms.
+- The strict-ownership layout needs 170 collectives, **6.838 ms per token** (9.751 ms like-for-like at 254). It is
+  analysis-only (§7).
+- (8,1,8), at 43 collectives and 4.191 ms, ties with (8,8,8) to 1.0%. η and Mirage's α decide between them.
+- DSpark, at 28.6 collectives per token and about 1.88 ms at p 0.75, is the largest lever left.
+
+## 7. Strict ownership: one owner per parameter element (analysis-only)
+
+**Status: analysis-only, not a serving layout.** The measured reason: owning every element adds 89 collectives per
+token (81 → 170, §7.4). One collective measured 34.68 µs on 8 × H200 (`docs/reports/alpha-measured-8xh200.md`),
+so the 0.947 GB a card no longer reads (0.329 ms) is outweighed by 3.087 ms of collectives. The predicted token
+goes from 4.081 to 6.838 ms (+68%). Strict ownership would only break even at α < 3.69 µs, 9.4× below the
+measurement. The ownership map, `builders/ownership.py` and `tests/mpk/test_ownership.py` stay as a test artifact.
+They prove that a strict cut exists and what it costs. The tensors the serving cut keeps replicated, and the
+collective each one avoids, are listed in §7.7.
 
 Requirement (kailun): parameters are absolutely independent. Every element of every checkpoint tensor has exactly
 one owner rank, and nothing is copied silently. The (8,8,8) cut of sections 1–6 does not meet it.
@@ -331,8 +423,8 @@ because each depends on the result of the allreduce before it:
 | G_X | Engram layer | the Engram projection's 25,600 output rows, and the `q_weight`/`k_weight` rows | 51,328 B | 2, once the plan models Engram |
 
 Collectives per token: 81 → 170 for what the plan models today (+1 G_E, +40 G_A, +8 G_I, +40 G_R), and → 252 once
-hyper-connections and Engram are in the plan. §1's byte count already includes their weights, so 252 is the
-like-for-like figure.
+hyper-connections and Engram are in the plan. §1's byte count already includes their weights. With the 2 Engram
+row gathers that both cuts pay, the like-for-like count is 254 against the replicated cut's 83.
 
 A slotted gather of 4 to 51 KB costs latency, not bandwidth. The bytes are about 1 MB per token per rank, which is
 about 1 µs at 900 GB/s NVLink.
@@ -341,21 +433,24 @@ about 1 µs at 900 GB/s NVLink.
 
 `T = B / (η BW) + n_coll · α`, with η 0.6 and BW 4.8 TB/s, as in §1:
 
-| α | today: 3.66 GB, 81 collectives | strict: 2.715 GB, 252 collectives |
-|---:|---:|---:|
-| 1 µs | 1.352 ms | 1.195 ms |
-| 1.92 µs | 1.426 ms | 1.427 ms |
-| 3 µs | 1.514 ms | 1.699 ms (+12%) |
-| 5 µs | 1.676 ms | 2.203 ms |
-| 10 µs | 2.081 ms | 3.463 ms |
+| α | today: 3.66 GB, 81 collectives | strict: 2.715 GB, 170 collectives | today with Engram, 83 | strict like-for-like, 254 |
+|---:|---:|---:|---:|---:|
+| 1 µs | 1.353 ms | 1.113 ms | 1.355 ms | 1.197 ms |
+| 3 µs | 1.515 ms | 1.453 ms | 1.521 ms | 1.705 ms |
+| 10 µs | 2.082 ms | 2.643 ms | 2.102 ms | 3.483 ms |
+| **34.68 µs, measured** | **4.081 ms** | **6.838 ms (+68%)** | 4.150 ms | 9.751 ms (+135%) |
 
-**Strict ownership is faster only if one collective costs less than 1.92 µs.** At the α of 3 µs assumed in §1, it
-costs 0.185 ms per token. Task 9 measures α. The script is `lab/runs/own/design.py`, not committed.
+**Strict ownership is faster only if one collective costs less than 3.69 µs** (170 against 81), or 1.92 µs
+like-for-like (254 against 83). The measured α is 9.4× and 18× those thresholds. The earlier version of this
+table counted 252 against 81; it left out the 2 Engram gathers on the replicated side. The scripts are
+`lab/runs/own/design.py` and `alpha.py`, not committed.
 
 ### 7.6 What changes in the tasks
 
-The ownership rules are already in code: `builders/ownership.py`. Its test (a)–(c) and the artifact are committed.
-The runtime still runs the replicated cut of sections 1–6. Strict ownership adds three tasks:
+The ownership rules are already in code: `builders/ownership.py`. Its test (a)–(c) and the artifact are committed,
+as a test artifact. The runtime runs the replicated cut of sections 1–6. Tasks 11–13 are **not scheduled**: they
+would build the analysis-only layout. They are kept for the case where Mirage's `allreduce_layer` measures below
+3.69 µs:
 
 | # | task | acceptance test | verifies on |
 |---|---|---|---|
@@ -363,5 +458,28 @@ The runtime still runs the replicated cut of sections 1–6. Strict ownership ad
 | 12 | `CPUGroupRuntime` runs the strict cut | logits bit-identical to world 1 on the tiny and packed synthetics, as task 4 asserts today | CPU |
 | 13 | register the 89 new collectives (`wire --register-only --world 8`) | rank 0 to 7 register 984 + 89 ops, 170 tile allreduces | CPU (count) |
 
-Task 9's α decides between the two cuts. Below 1.92 µs strict ownership is also the faster single stream. Above
-it, strict ownership costs `171 · α − 0.328 ms` per token, and that is the price of the requirement.
+Strict ownership costs `89 · α − 0.329 ms` per token (170 against 81). At the measured 34.68 µs that is 2.758 ms,
+and that is the price of the requirement.
+
+### 7.7 What must stay replicated for the plan to stay at 81 collectives
+
+Each tensor the serving cut keeps whole on all 8 ranks. Owning it would add the collective named, or for the
+norms, add bytes to an existing allreduce. `ownership.SERVING_REPLICAS` is this table: a tensor belongs to its first
+matching pattern, and `tests/mpk/test_ownership.py::test_the_serving_replicas_are_listed_by_the_collective_each_avoids`
+pins the bytes per row.
+
+| tensors (every layer unless noted) | bytes per rank | owning them would add | per token |
+|---|---:|---|---:|
+| `embed.weight`, and layer 0's `attn_norm`, `attn.q_norm`, `attn.kv_norm` (nothing earlier can carry them) | 1,323,841,024 | G_E | 1 collective |
+| `attn.wq_a` (+ `.scale`), `attn.wkv` (+ `.scale`), `attn.compressor.wkv` (4 layers), `attn.compressor.wgate` (3), `attn.indexer.weights_proj` (8) | 406,681,600 | G_A | 40 |
+| `attn.indexer.wq_b` (+ `.scale`, 8 layers), `attn.indexer.wk` (4) | 42,508,288 | G_I | 8 |
+| `ffn.gate.weight`, `ffn.gate.bias`, `ffn.gate.bias_vl` | 157,409,280 | G_R | 40 |
+| `hc_attn_{fn,base,scale}`, `hc_ffn_{fn,base,scale}` | 157,295,040 | G_H, once the plan models hyper-connections | 80 |
+| `engram.wkv` (+ `.scale`), `engram.q_weight`, `engram.k_weight` (layers 1, 14) | 315,043,840 | G_X, once the plan models Engram | 2 |
+| the other norms: `attn_norm` and `q_norm`/`kv_norm` on layers 1–39, every `ffn_norm`, `compressor.norm`, `indexer.k_norm`, the final `norm` | 964,096 | no collective; +964,096 B per token on AR1/AR2 | +15.6 µs (measured payload curve: 34.77 µs at 20,480 B, 34.98 µs at 24,064 B) |
+| **total** | **2,403,743,168** | | |
+
+The first four rows must stay replicated for the plan to stay at 81 collectives. Rows 5 and 6 keep it at 83, once
+hyper-connections and Engram are in the plan. The norms are the only tensors that can be owned without a new
+collective. They are kept whole because they are 0.96 MB per rank, and owning them costs 15.6 µs per token.
+`mtp.*` (7.93 GB) is still held by no rank in the serving cut. Placing it is part of DSpark (§3.1).

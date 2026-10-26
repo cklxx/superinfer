@@ -14,7 +14,8 @@
 # Steps, in order, stopping at the first that fails:
 #   preflight   clean tree, venv, checkpoint, 8x H200, ports free
 #   deepinfer   DeepInfer server --ep 8 (8 GPUs), lab/run.py lab/configs/s3_serve.yaml, stop, collect
-#   mpk         MPK server on GPU 0, wait /health, scripts/blackbox.py, lab/run.py lab/configs/s3_mpk.yaml, stop, collect
+#   mpk         the planned device weight bytes against MPK_WEIGHT_BUDGET_GB (refused above it, before anything loads),
+#               MPK server on GPU 0, wait /health, scripts/blackbox.py, lab/run.py lab/configs/s3_mpk.yaml, stop, collect
 #   ref         the same load against --ref-url (an OpenAI-compatible vLLM/SGLang server), lab --backend ref
 #   compare     lab/compare.py --rows deepinfer,mpk,ref
 # Each prints `STEP <name> exit=<n> <s>s PASS|FAIL`. Every log stays under lab/runs/ (gitignored):
@@ -30,7 +31,7 @@
 # Exit 0 when the comparison prints.
 #
 # Environment: PY (default .venv/bin/python), RUNS (default lab/runs), DEEPINFER_PORT (30000), MPK_PORT (30001),
-# HEALTH_TIMEOUT_S (420), LAB_TIMEOUT_S (720).
+# HEALTH_TIMEOUT_S (420), LAB_TIMEOUT_S (720), MPK_WEIGHT_BUDGET_GB (66: the G3 fixture's ruled peak at 2048 + 256).
 
 set -uo pipefail
 
@@ -227,9 +228,14 @@ mpk_row() {
     collect+=(--runtime cpu --revision synthetic)
   else
     collect+=(--runtime mirage)
-    charge 1 $(( (HEALTH_TIMEOUT_S + LAB_TIMEOUT_S) / 60 ))
   fi
   mkdir -p "$MPK_DIR"
+  # The weights the run will hold on the device, laid out as MirageRuntime loads them (one copy, PlanWeightBuffers)
+  # plus the FP8 row-scale expansion; above the budget the step fails here, before the server or a GPU-minute.
+  "$PY" -m superinfer.mpk.adapters.mirage.budget "$model" --max-model-len 4096 \
+    --budget-gb "${MPK_WEIGHT_BUDGET_GB:-66}" | tee "$MPK_DIR/weight-budget.txt"
+  [ "${PIPESTATUS[0]}" = 0 ] || { tail -n 1 "$MPK_DIR/weight-budget.txt"; return 1; }
+  [ $DRY = 1 ] || charge 1 $(( (HEALTH_TIMEOUT_S + LAB_TIMEOUT_S) / 60 ))
   start_server "$MPK_DIR/server.log" "${envs[@]}" -- --engine mpk --model "$model" --max-model-len 4096 \
     --mpk-max-batch-size 1 --port "$MPK_PORT" --log-format json
   wait_health "$MPK_PORT" || { tail -n 5 "$MPK_DIR/server.log"; return 1; }

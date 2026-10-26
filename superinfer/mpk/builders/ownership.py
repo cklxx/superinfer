@@ -1,9 +1,13 @@
 """Strict parameter ownership for the (N, N, N) cut: every element of every V4.1 checkpoint tensor has exactly one
-owner rank, docs/reports/8card-design.md section 7.
+owner rank, docs/reports/8card-design.md section 7. A test artifact, not a serving layout: owning the tensors
+`tp_shard` replicates costs 89 more collectives per token (81 -> 170), and one collective measured 34.68 us on
+8 x H200 (docs/reports/alpha-measured-8xh200.md), 18x the 1.92 us at which this cut would pay. The runtime serves
+`tp_shard`'s cut, whose replicas are listed in SERVING_REPLICAS with the collective each one avoids.
 
     owners(name, dtype, shape, world=8, experts=384)  # ((rank, slices), ...): disjoint, covering the tensor
     ownership_table(rows, world, n_main, n_mtp)       # one OwnedTensor per tensors.tsv row, `{e}` rows kept whole
     REPLICATED                                        # tensors deliberately held by more than one rank: none
+    SERVING_REPLICAS                                  # what the serving cut keeps whole on every rank, and why
 
 The rules, per tensor:
 * the cuts `tp_shard` already makes stand: heads (`Wq.B` rows, sinks), o_groups (`wo_a` rows, `wo_b` columns),
@@ -37,6 +41,22 @@ BLOCK = 32  # FP8 scale block: 32 x 32 values share one F8_E8M0 exponent
 # Tensors deliberately held by more than one rank: name pattern -> why. Strict ownership keeps it empty; an entry
 # must say what it duplicates and why it cannot be owned (tests/mpk/test_ownership.py).
 REPLICATED: dict[str, str] = {}
+# The serving cut (tp_shard) keeps every tensor it does not split whole on all ranks, 2,403,743,168 B per rank.
+# Pattern -> the collective that owning it would add (8card-design.md section 7.7); a tensor belongs to the first
+# pattern it matches. Keeping these replicated is what holds the plan at 81 collectives per token (83 with Engram).
+SERVING_REPLICAS: dict[str, str] = {
+    r"^embed\.|^layers\.0\.(attn_norm|attn\.q_norm|attn\.kv_norm)\.weight$":
+        "G_E, 1 per token: the input token's embedding row, and layer 0's norms, which nothing earlier carries",
+    r"(^|\.)(attn_norm|ffn_norm|q_norm|kv_norm|norm|k_norm)\.weight$":
+        "none: owned, they ride AR1/AR2 (+964,096 B per token, +15.6 us at the measured payload curve); kept "
+        "whole because 0.96 MB per rank buys nothing",
+    r"\.attn\.(wq_a|wkv|compressor\.wkv|compressor\.wgate|indexer\.weights_proj)\.":
+        "G_A, 40 per token: q_a, kv and the compressor/indexer inputs, needed whole before attention",
+    r"\.indexer\.(wq_b|wk)\.": "G_I, 8 per token: the index query and key",
+    r"\.ffn\.gate\.": "G_R, 40 per token: each rank's top-6 of its 48 experts",
+    r"\.hc_(attn|ffn)_": "G_H, 80 per token once the plan models hyper-connections",
+    r"\.engram\.(wkv|q_weight|k_weight)": "G_X, 2 per token once the plan models Engram",
+}
 
 Cut = tuple[slice, ...]
 
