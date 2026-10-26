@@ -359,12 +359,11 @@ _FP32_WEIGHTS = {"gate.bias", "attn_sink"}
 
 
 def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict[tuple[int, str], Any]:
-    """(op index, weight key) -> the plan weight, on the device the uploaded checkpoint tensors live on: one bf16
-    (fp32 for `_FP32_WEIGHTS`) torch tensor of the plan's shape, or, for a weight `pmap` keeps packed, one
-    `packed_weight.PackedWeight` holding the codes and scales as stored (never widened). Many tensors feeding one
-    weight concatenate along dim 0 in `pmap.entries` order; each source is freed as soon as its weight is built.
-    Every op's COMPUTED_WEIGHTS (the RoPE cos/sin tables) are built from `pmap.config` at the shape the op declares,
-    in float32. Imports torch."""
+    """(op index, weight key) -> one bf16 (fp32 for `_FP32_WEIGHTS`) torch tensor of the plan's shape, on the device
+    the uploaded checkpoint tensors live on. Many tensors feeding one weight concatenate along dim 0 in
+    `pmap.entries` order; each source is freed as soon as its weight is built. Every op's COMPUTED_WEIGHTS (the
+    RoPE cos/sin tables) are built from `pmap.config` at the shape the op declares, in float32, with the RoPE of the
+    op's layer (`rope_layer`). Imports torch."""
     import torch
 
     groups: dict[tuple[int, str], list[str]] = {}
@@ -401,32 +400,54 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
         out[(index, key)] = fused.to(dtype).reshape(shape).contiguous()
         del parts, fused
     device = next(iter(out.values())).device if out else "cpu"
-    tables: dict[tuple[int, int], tuple[Any, Any]] = {}
+    tables: dict[tuple[Any, ...], tuple[Any, Any]] = {}
     for op in plan.ops:
         for key in op.weights.keys() & COMPUTED_WEIGHTS:
             if (op.index, key) in out:
                 continue
+            label = f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
             shape = tuple(op.weights[key])
-            if shape not in tables:
-                label = f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
-                tables[shape] = tuple(t.to(device) for t in rope_tables(pmap.config, shape, label=label))
-            out[(op.index, key)] = tables[shape][key == "sin"].clone()
+            rope = (shape, *rope_layer(pmap.config, op.layer, label=label))
+            if rope not in tables:
+                tables[rope] = tuple(t.to(device) for t in rope_tables(pmap.config, shape, op.layer, label=label))
+            out[(op.index, key)] = tables[rope][key == "sin"].clone()
     return out
 
 
 # --- RoPE tables: the derived plan weights (every adapter) --------------------------------------------------------
 
-def rope_inv_freq(cfg: Mapping[str, Any]) -> Any:
-    """Per-pair rotation frequencies over qk_rope_head_dim lanes, float64; DeepSeek's yarn correction when
-    rope_scaling is yarn (`precompute_freqs_cis`: low frequencies divided by factor, a linear ramp between beta_fast
-    and beta_slow). `cfg` is the text config or the whole config.json. Imports torch."""
+def rope_layer(cfg: Mapping[str, Any], layer: int | None, *, label: str = "rope table") -> tuple[float, bool]:
+    """(theta, yarn) of `layer`'s RoPE, as deepinfer builds V4.1 (hugging_face/config.py `_win_spec`,
+    `_compress_spec`, `_dflash_spec`; mla_attn.py:150, :277): a compressed layer (compress_ratios[layer] > 0) rotates
+    at compress_rope_theta with the yarn correction rope_scaling names, its indexer too; a sliding-window layer and
+    an MTP layer rotate at rope_theta with no yarn. A config without compress_ratios is one RoPE for every layer:
+    rope_theta, yarn when rope_scaling says so."""
+    text = cfg.get("text_config", cfg)
+    scaling = text.get("rope_scaling") or {}
+    yarn = scaling.get("rope_type", scaling.get("type")) == "yarn"
+    theta = float(text.get("rope_theta", 10000.0))
+    ratios = text.get("compress_ratios")
+    if ratios is None:
+        return theta, yarn
+    if layer is None:
+        raise FusionError(f"MPK wiring: {label} has no layer; V4.1 RoPE differs per layer (compress_ratios)")
+    if layer < text["num_hidden_layers"] and ratios[layer] > 0:
+        return float(text.get("compress_rope_theta", theta)), yarn
+    return theta, False
+
+
+def rope_inv_freq(cfg: Mapping[str, Any], layer: int | None, *, label: str = "rope table") -> Any:
+    """Per-pair rotation frequencies over qk_rope_head_dim lanes of `layer` (`rope_layer`), float64; DeepSeek's yarn
+    correction where it applies (`precompute_freqs_cis`: low frequencies divided by factor, a linear ramp between
+    beta_fast and beta_slow). `cfg` is the text config or the whole config.json. Imports torch."""
     import torch
 
     cfg = cfg.get("text_config", cfg)
-    dim, base = cfg["qk_rope_head_dim"], float(cfg.get("rope_theta", 10000.0))
+    base, yarn = rope_layer(cfg, layer, label=label)
+    dim = cfg["qk_rope_head_dim"]
     freqs = 1.0 / base ** (torch.arange(0, dim, 2, dtype=torch.float64) / dim)
     scaling = cfg.get("rope_scaling") or {}
-    if scaling.get("rope_type", scaling.get("type")) == "yarn":
+    if yarn:
         factor, original = float(scaling["factor"]), float(scaling["original_max_position_embeddings"])
 
         def correction(rotations: float) -> float:
@@ -439,10 +460,11 @@ def rope_inv_freq(cfg: Mapping[str, Any]) -> Any:
     return freqs
 
 
-def rope_tables(cfg: Mapping[str, Any], shape: tuple[int, ...], *, label: str = "rope table") -> tuple[Any, Any]:
-    """float32 cos, sin of `shape` = [positions, qk_rope_head_dim / 2]: row p, column i is the angle p * inv_freq[i]
-    from position 0, the layout the SM90 RoPE tasks index (`cos,sin [max_position, ROTARY_DIM / 2]`, interleaved or
-    not: interleaving picks the lanes a pair rotates, not the table). Imports torch."""
+def rope_tables(cfg: Mapping[str, Any], shape: tuple[int, ...], layer: int | None, *,
+                label: str = "rope table") -> tuple[Any, Any]:
+    """float32 cos, sin of `shape` = [positions, qk_rope_head_dim / 2] for `layer`'s RoPE: row p, column i is the
+    angle p * inv_freq[i] from position 0, the layout the SM90 RoPE tasks index (`cos,sin [max_position,
+    ROTARY_DIM / 2]`, interleaved or not: interleaving picks the lanes a pair rotates, not the table). Imports torch."""
     import torch
 
     text = cfg.get("text_config", cfg)
@@ -452,7 +474,7 @@ def rope_tables(cfg: Mapping[str, Any], shape: tuple[int, ...], *, label: str = 
     if len(shape) != 2 or 2 * shape[1] != text["qk_rope_head_dim"]:
         raise FusionError(f"MPK wiring: {label} rope table shape {shape} is not [positions, qk_rope_head_dim / 2 = "
                           f"{text['qk_rope_head_dim'] // 2}]")
-    angle = torch.arange(shape[0], dtype=torch.float64)[:, None] * rope_inv_freq(text)[None, :]
+    angle = torch.arange(shape[0], dtype=torch.float64)[:, None] * rope_inv_freq(text, layer, label=label)[None, :]
     return angle.cos().float().contiguous(), angle.sin().float().contiguous()
 
 
