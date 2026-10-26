@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,10 +19,16 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/bench-w4a8.sh"
 
 
-def _bench(tmp_path: Path, *args: str, py: str | Path = sys.executable,
-           runs: Path | None = None) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "PY": str(py), "RUNS": str(runs or tmp_path / "runs"),
-           "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "CUDA_VISIBLE_DEVICES": ""}
+def _bench(tmp_path: Path, *args: str, py: str | Path = sys.executable, runs: Path | None = None) -> subprocess.CompletedProcess[str]:
+    env = {
+        **os.environ,
+        "PY": str(py),
+        "RUNS": str(runs or tmp_path / "runs"),
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "CUDA_VISIBLE_DEVICES": "",
+    }
     return subprocess.run(["bash", str(SCRIPT), *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
 
 
@@ -49,12 +56,15 @@ def test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha(tmp_
     assert done.stdout.strip().splitlines()[-1] == "BENCH-W4A8: DRY-RUN PASS layouts (1, 1, 1), (8, 8, 8)"
 
 
-@pytest.mark.parametrize("body, reason", [
-    ("exit 3", "exit 3 without a verdict"),
-    ("exit 0", "exit 0 without a verdict line"),
-    ("kill -SEGV $$", "killed by signal 11"),
-    ("echo 'CUDA error: out of memory'; echo 'BENCH-W4A8: PASS bad'", "out of memory"),
-])
+@pytest.mark.parametrize(
+    "body, reason",
+    [
+        ("exit 3", "exit 3 without a verdict"),
+        ("exit 0", "exit 0 without a verdict line"),
+        ("kill -SEGV $$", "killed by signal 11"),
+        ("echo 'CUDA error: out of memory'; echo 'BENCH-W4A8: PASS bad'", "out of memory"),
+    ],
+)
 def test_bench_shell_breaks_always_print_fail(tmp_path: Path, body: str, reason: str) -> None:
     py = tmp_path / "fake-python"
     py.write_text("#!/usr/bin/env bash\nexport TMPDIR=/data/tmp\n" + body + "\n")
@@ -88,8 +98,90 @@ def test_bench_missing_or_changed_alpha_source_fails_closed(tmp_path: Path) -> N
         sc.measured_alpha(path)
 
 
+@pytest.mark.parametrize("phase", ["target", "cpu"])
+@pytest.mark.parametrize("count", [80, 82])
+def test_bench_changed_shard_collective_count_fails_before_measurement(
+    phase: str,
+    count: int,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from superinfer.mpk.builders import tp_shard
+
+    original = tp_shard.tp_shards
+    calls = 0
+
+    def changed_shards(*args: object, **kwargs: object) -> list[tp_shard.TPShard]:
+        nonlocal calls
+        calls += 1
+        shards = original(*args, **kwargs)
+        # Change a real shard after its builder validation. The target is checked first,
+        # then the tiny CPU plan; rank 7 catches guards that only inspect rank 0.
+        if calls == (1 if phase == "target" else 2):
+            shard = shards[7]
+            argmax = next(op for op in shard.plan.ops if op.name == "argmax_allreduce")
+            ops = (
+                [op for op in shard.plan.ops if op is not argmax]
+                if count == 80
+                else [*shard.plan.ops, replace(argmax, index=len(shard.plan.ops))]
+            )
+            shards[7] = replace(shard, plan=replace(shard.plan, ops=ops))
+            assert len(shards[7].allreduces) == count
+        return shards
+
+    def unexpected_measurement(*args: object, **kwargs: object) -> None:
+        pytest.fail("a changed collective count must be refused before measurement")
+
+    monkeypatch.setattr(tp_shard, "tp_shards", changed_shards)
+    monkeypatch.setattr(sc, "measure", unexpected_measurement)
+    assert sc.main(["bench", "--dry-run", "--layout", "eight"]) == 1
+    lines = capsys.readouterr().out.splitlines()
+    (report,) = [json.loads(line[7:]) for line in lines if line.startswith("REPORT ")]
+    assert report["status"] == "fail"
+    assert f"[81, 81, 81, 81, 81, 81, 81, {count}]" in report["reason"]
+    assert ("CPU measurement" if phase == "cpu" else "expected 81 per rank/token") in report["reason"]
+    assert lines[-1].startswith("BENCH-W4A8: FAIL ")
+    assert not any(line.startswith("BENCH-W4A8: DRY-RUN PASS") for line in lines)
+
+
+@pytest.mark.parametrize("count", [80, 82])
+def test_bench_device_model_changed_collective_count_is_refused_before_launch(
+    count: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from superinfer.mpk.adapters.mirage import wire
+    from superinfer.mpk.builders import tp_shard, weights
+
+    original = tp_shard.tp_shards
+
+    def changed_shards(*args: object, **kwargs: object) -> list[tp_shard.TPShard]:
+        shards = original(*args, **kwargs)
+        shard = shards[7]
+        argmax = next(op for op in shard.plan.ops if op.name == "argmax_allreduce")
+        ops = (
+            [op for op in shard.plan.ops if op is not argmax]
+            if count == 80
+            else [*shard.plan.ops, replace(argmax, index=len(shard.plan.ops))]
+        )
+        shards[7] = replace(shard, plan=replace(shard.plan, ops=ops))
+        assert len(shards[7].allreduces) == count
+        return shards
+
+    def unexpected_wiring(*args: object, **kwargs: object) -> None:
+        pytest.fail("a changed collective count must be refused before device wiring or MPI launch")
+
+    monkeypatch.setattr(sc, "eight_card_device_problem", lambda: None)
+    monkeypatch.setattr(weights, "open_checkpoint", lambda _: weights.release_index())
+    monkeypatch.setattr(tp_shard, "tp_shards", changed_shards)
+    monkeypatch.setattr(wire, "require_engram_support", unexpected_wiring)
+    with pytest.raises(sc.Refused, match="81 collectives per rank/token"):
+        sc.bench_eight(Path("not-loaded"), sc.PROTOCOL)
+
+
 def test_bench_live_layout_failures_both_report_and_end_in_fail(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr(sc, "device_problem", lambda _: "test: no H200")
     assert sc.main(["bench", "--fixture", str(tmp_path / "not-written")]) == 1
@@ -141,7 +233,8 @@ def test_bench_engram_refusal_precedes_the_mpi_launch(monkeypatch: pytest.Monkey
 
 
 def test_bench_empty_exception_still_reports_both_layout_failures(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     def broken_plan(*_: object) -> None:
         raise RuntimeError()
