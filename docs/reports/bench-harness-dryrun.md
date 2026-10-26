@@ -37,6 +37,19 @@ REPORT {"protocol": {"batch": 1, "prompt": 16, "out": 8, "sampling": "greedy", "
 BENCH-W4A8: DRY-RUN PASS layouts (1, 1, 1), (8, 8, 8)
 ```
 
+The console above is the verbatim record of `2e7ca23`. Two things print differently today. Since `ffb0643` the
+verdict line puts the summary of the layout it describes before the layout list, naming that layout:
+
+```text
+BENCH-W4A8: DRY-RUN PASS mpk/cpu bf16 activations, w4a8 weights, in 16 out 8: ttft ... ms, ... ids [...] [layout (8, 8, 8)]; layouts (1, 1, 1), (8, 8, 8)
+```
+
+`summary()` reads the last layout's REPORT, so the numbers belong to (8, 8, 8), not to both. And since the
+dry-run merge (`target_plan(world)` and `dry_run(protocol, world=)`), each console line is prefixed
+`[N card(s)]` and the target's checks (`DRY fixture:` or `DRY release cut:`, `DRY map:`, `DRY wiring:`,
+`DRY engram:`, `DRY register:`) print before the measurement. The REPORT rows keep the keys, order and
+non-timing values shown above.
+
 These timings measure tiny CPU synthetics using the real generation, statistics, and verdict path. The
 40-layer CPU group executes the shard's 81 collective ops per token. The `collective_ms` field is the measured
 NCCL alpha multiplied by the plan count; it is separate from CPU ITL and is not added to it. No GPU was used,
@@ -89,30 +102,10 @@ for the current serving shard.
 
 ## Refusal checks
 
-Added six regression cases in [test_bench_w4a8.py](../../tests/mpk/test_bench_w4a8.py). Each changes the real
-rank-7 shard after builder validation, leaving ranks 0 through 6 at 81. Removing `argmax_allreduce` gives 80;
-appending another gives 82. This exercises the harness's own guards, including its check of every rank.
-
-| Guard | Injected rank-7 counts | Required outcome verified |
-| --- | --- | --- |
-| Target headers (`bench_plan`) | 80, 82 | CLI returns 1, REPORT status is `fail`, reason includes the per-rank counts and expected 81, final verdict is `BENCH-W4A8: FAIL`, measurement never starts |
-| Tiny CPU measurement plan (`bench_cpu`) | 80, 82 | CLI returns 1, REPORT status is `fail`, reason includes `CPU measurement` and the per-rank counts, final verdict is `BENCH-W4A8: FAIL`, measurement never starts |
-| Supplied device model (`bench_eight`) | 80, 82 | `Refused` before wiring or MPI launch; no GPU is accessed in the test |
-
-The existing guards already refuse these mismatches; no production-code change was needed. The tests also
-retain the positive shell dry-run assertions for `collective_count=81`, `collective_alpha_us=34.68`, and
-`collective_ms=2.80908` and the release-shard test for 80 stream allreduces plus one argmax allreduce.
-
-Exact validation command:
-
-```bash
-export TMPDIR=/data/tmp
-OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 /home/ckl/projects/superinfer/.venv/bin/python -m pytest -q tests/mpk/test_bench_w4a8.py tests/mpk/test_tp_shard.py
-```
-
-Exit status: **0**.
-
-```text
-............................                                             [100%]
-28 passed in 30.09s
-```
+The bench no longer re-checks the collective count. `tp_shards` runs `check_tp_shards`
+(`superinfer/mpk/builders/tp_shard.py`), which raises `ShardError` unless every rank has one allreduce per
+`o_proj` and per `moe_combine` plus the argmax one. The REPORT's `collective_count` is that checked count,
+`len(shards[0].allreduces)`. The three literal-81 copies (then in `bench_plan`, `bench_cpu` and `bench_eight`; the first two
+are now `target_plan` and `dry_run`) and the six tests that corrupted rank 7 *after* `check_tp_shards` ran were deleted
+(the 2026-10-26 audit, §2.2). `bench_eight` keeps one guard: the supplied model must have the release config's
+layer count and W4A8 weights. `tests/mpk/test_tp_shard.py` covers the count itself.

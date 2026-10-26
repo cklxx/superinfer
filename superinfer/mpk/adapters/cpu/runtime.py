@@ -65,14 +65,14 @@ from typing import Any
 
 import torch
 
-from superinfer.mpk.builders.packed_weight import PackedWeight
-from superinfer.mpk.builders.weights import fuse_weights
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
 from superinfer.mpk.builders.engram import NgramHashMapping, engram_plan_gaps
-from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_slice, tp_shards
+from superinfer.mpk.builders.packed_weight import PackedWeight
+from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_tensor, tp_shards
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
 from superinfer.mpk.builders.v41_rope import rope_inv_freq, rope_kind
+from superinfer.mpk.builders.weights import LOAD_DTYPES, fuse_weights
 
 PAGE_SIZE = SPARSE_PAGE_SIZE
 OPERAND_TILE = 256  # rows of a packed matrix dequantised per GEMM call: the only BF16 copy that ever exists
@@ -164,10 +164,6 @@ class CPURuntime(BoundRuntime):
         self._history: dict[int, list[int]] = {}
         self._decoding: list[int] | None = None
 
-    # packed codes and scales are kept as the bytes they are (uint8), never converted
-    _DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32, "F8_E4M3": torch.uint8,
-               "I8": torch.uint8, "U8": torch.uint8, "F8_E8M0": torch.uint8}
-
     def load_weight(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
         if self.weights.skips(name):  # no op of this plan (or plan shard) reads it: its bytes are never copied
             return
@@ -177,7 +173,7 @@ class CPURuntime(BoundRuntime):
         super().load_weight(name, dtype, shape, data)
 
     def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
-        self.tensors[name] = torch.frombuffer(bytearray(data), dtype=self._DTYPES[dtype]).reshape(shape)
+        self.tensors[name] = torch.frombuffer(bytearray(data), dtype=getattr(torch, LOAD_DTYPES[dtype])).reshape(shape)
 
     def resident_weight_bytes(self) -> int:
         """Bytes of weights this runtime holds after fusion (packed codes and scales at their stored width)."""
@@ -317,13 +313,10 @@ class CPUGroupRuntime(CPURuntime):
         self.last_tokens: list[int] = []  # the slotted argmax's token of every step, in order
 
     def _upload(self, name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
-        whole = torch.frombuffer(bytearray(data), dtype=self._DTYPES[dtype]).reshape(shape)
         for rank in self.ranks:
             if name not in rank.weights.entries and name not in rank.weights.scale_of:
                 continue  # a routed expert another rank holds
-            cut = rank_slice(name, shape, rank.tp.rank, self.world, self._n_experts)
-            whole_cut = all(c.start == 0 and c.stop == d for c, d in zip(cut, shape))
-            rank.tensors[name] = whole if whole_cut else whole[cut].contiguous()
+            rank.tensors[name] = rank_tensor(name, dtype, shape, data, rank.tp.rank, self.world, self._n_experts)
 
     def resident_weight_bytes(self) -> int:
         return sum(rank.resident_weight_bytes() for rank in self.ranks)

@@ -44,6 +44,9 @@ _TORCH = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "F64": "float6
           "F8_E5M2": "float8_e5m2", "F8_E8M0": "float8_e8m0fnu", "I8": "int8", "U8": "uint8", "I16": "int16",
           "I32": "int32", "I64": "int64", "BOOL": "bool"}
 _WIDTH = {"BF16": 2, "F32": 4, "F8_E4M3": 1, "I8": 1, "F8_E8M0": 1, "U8": 1}
+# safetensors dtype -> the torch dtype a loader holds its bytes as: packed codes and scales stay uint8, never converted
+LOAD_DTYPES = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "F8_E4M3": "uint8", "I8": "uint8",
+               "U8": "uint8", "F8_E8M0": "uint8"}
 # The plan's dtype policy is stated once, in deepseek_v4_1 (above DTYPE_BYTES). Here it is the storage map_parameters
 # accepts. Activations: plan dtype -> its safetensors dtype. Weights: plan weight format -> the safetensors dtypes a
 # mapped tensor may be stored in. "w4a8" adds the release's packed codes: F8_E4M3 for the dense projections and I8
@@ -512,9 +515,6 @@ class FusedLoader:
     `tensors` maps every loaded name to a view of its range. `fused(plan)` returns the plan weights (`fuse_loaded`).
     Imports torch."""
 
-    _TORCH = {"BF16": "bfloat16", "F16": "float16", "F32": "float32", "F8_E4M3": "uint8", "I8": "uint8",
-              "U8": "uint8", "F8_E8M0": "uint8"}
-
     def __init__(self, pmap: ParameterMap, device: Any) -> None:
         import torch
 
@@ -533,20 +533,20 @@ class FusedLoader:
             raise FusionError(f"MPK load: {name} arrives as {dtype} {list(shape)}, mapped as {slot.dtype} "
                               f"{list(slot.shape)}")
         torch = self.torch
-        host = torch.frombuffer(data, dtype=getattr(torch, self._TORCH[dtype]))
+        host = torch.frombuffer(data, dtype=getattr(torch, LOAD_DTYPES[dtype]))
         if slot.part == "scale" and bool((host == 255).any()):
             raise FusionError(f"MPK load: {name}: a scale byte 255 is NaN in F8_E8M0")
         if slot.part == "codes" and dtype == "F8_E4M3" and bool(((host & 0x7F) == 0x7F).any()):
             raise FusionError(f"MPK load: {name}: an E4M3 code 0x7F/0xFF is NaN")
         if slot.part == "plain" and dtype != slot.target:
-            host = host.to(getattr(torch, self._TORCH[slot.target]))  # on the host, before the copy
+            host = host.to(getattr(torch, LOAD_DTYPES[slot.target]))  # on the host, before the copy
         key = (slot.group, slot.part)
         buffer = self.buffers.get(key)
         if buffer is None:
             buffer = self.buffers[key] = torch.empty(self.sizes[key], dtype=torch.uint8, device=self.device)
         target = buffer[slot.start:slot.start + slot.nbytes]
         target.copy_(host.reshape(-1).view(torch.uint8))
-        view = target if slot.part != "plain" else target.view(getattr(torch, self._TORCH[slot.target]))
+        view = target if slot.part != "plain" else target.view(getattr(torch, LOAD_DTYPES[slot.target]))
         self.tensors[name] = view.reshape(slot.shape)
         self.written.add(name)
         return True

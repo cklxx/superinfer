@@ -1,0 +1,24 @@
+F                                                                        [100%]
+=================================== FAILURES ===================================
+______ test_two_complete_greedy_serving_requests_reset_state_and_relaunch ______
+
+    def test_two_complete_greedy_serving_requests_reset_state_and_relaunch():
+        kernel = _kernel()
+        runtime = object.__new__(MirageRuntime)
+        runtime._wired, runtime._history, runtime._positions = kernel, {}, {}
+        runtime._torch, runtime._decoding = torch, None
+        runtime.max_batch_size, runtime.vocab, runtime._steps = 1, 64, 0
+        runtime.kernel = lambda: kernel
+
+        first, _ = _generate_cpu(runtime, [1, 2], 3)
+        second, _ = _generate_cpu(runtime, [1, 2], 3)
+>       assert first == second == [7, 8, 9]
+E       assert [24, 25, 26] == [17, 18, 19]
+E
+E         At index 0 diff: 24 != 17
+E         Use -v to get more diff
+
+tests/mpk/test_request_reset.py:78: AssertionError
+=========================== short test summary info ============================
+FAILED tests/mpk/test_request_reset.py::test_two_complete_greedy_serving_requests_reset_state_and_relaunch
+1 failed in 1.47s

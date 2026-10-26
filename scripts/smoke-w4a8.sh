@@ -34,6 +34,8 @@ on_exit() {
 trap on_exit EXIT
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 2
+DROP_ENGRAM=${W4A8_DROP_ENGRAM:-0}  # 1 = run the recorded Engram-free subset
+export W4A8_DROP_ENGRAM=$DROP_ENGRAM
 PY=${PY:-$ROOT/.venv/bin/python}
 RUNS=${RUNS:-$ROOT/lab/runs}
 SHA=$(git rev-parse HEAD 2>/dev/null || echo nogit)
