@@ -127,8 +127,26 @@ wait_health() {  # <port>: 0 once /health answers 200, 1 if the server exits or 
   echo "/health 200 after ~${waited}s"
 }
 
+cpu_lab_config() {  # <source> <destination>: keep the load, record the CPU rehearsal's outer time cap
+  "$PY" - "$1" "$2" "$LAB_TIMEOUT_S" <<'PY'
+import sys
+from pathlib import Path
+import yaml
+
+source, destination, timeout = sys.argv[1:]
+config = yaml.safe_load(Path(source).read_text())
+config.setdefault("abort", {})["max_minutes"] = float(timeout) / 60
+Path(destination).write_text(yaml.safe_dump(config, sort_keys=False))
+PY
+}
+
 lab_run() {  # <config> <url> <out> [backend]: the lab run; prints its run directory on the last line
   local config=$1 url=$2 out=$3 backend=${4:-serve} rc
+  if [ $DRY = 1 ]; then
+    local rehearsal=$SESSION/$(basename "$config")
+    cpu_lab_config "$config" "$rehearsal" || return 1
+    config=$rehearsal
+  fi
   timeout "$LAB_TIMEOUT_S" "$PY" lab/run.py "$config" --backend "$backend" --url "$url" --out "$out" \
     | tee "$out.txt" >&2  # the console to the session log; stdout carries only the run directory
   rc=${PIPESTATUS[0]}

@@ -74,3 +74,28 @@ def test_explicit_subset_keeps_omissions_visible_and_drops_every_rank_gather(tmp
     assert capsys.readouterr().out.strip() == line
     saved = json.loads(record.read_text())
     assert saved["dropped_engram_layers"] == [1, 14] and saved["unmodeled"]["engram_layer_ids"] == line
+
+
+def test_cpu_rehearsal_records_its_wall_cap_without_changing_the_measurement_load(tmp_path):
+    import yaml
+
+    from lab.config import load
+    from lab.run import _load
+
+    script = (ROOT / "scripts/run-v41-mpk.sh").read_text()
+    start = script.index("cpu_lab_config() {")
+    end = script.index("\n}\n", start) + 3
+    function = script[start:end]
+    source = ROOT / "lab/configs/s3_mpk.yaml"
+    original = source.read_bytes()
+    destination = tmp_path / "cpu.yaml"
+    result = subprocess.run(["bash", "-c", function + '\ncpu_lab_config "$1" "$2"', "cpu-config", str(source), str(destination)],
+                            env={**os.environ, "PY": sys.executable, "LAB_TIMEOUT_S": "720"},
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert load(destination).abort.max_minutes == 12
+    assert _load(load(destination)) == _load(load(source))
+    copied = yaml.safe_load(destination.read_text())
+    copied["abort"].pop("max_minutes")
+    assert copied == yaml.safe_load(original)
+    assert source.read_bytes() == original
