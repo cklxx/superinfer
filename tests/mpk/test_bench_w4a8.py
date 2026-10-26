@@ -194,7 +194,6 @@ def test_bench_device_model_changed_collective_count_is_refused_before_launch(
     def unexpected_wiring(*args: object, **kwargs: object) -> None:
         pytest.fail("a changed collective count must be refused before device wiring or MPI launch")
 
-    monkeypatch.setattr(sc, "eight_card_device_problem", lambda: None)
     monkeypatch.setattr(weights, "open_checkpoint", lambda _: weights.release_index())
     monkeypatch.setattr(tp_shard, "tp_shards", changed_shards)
     monkeypatch.setattr(wire, "require_engram_support", unexpected_wiring)
@@ -207,11 +206,18 @@ def test_bench_live_layout_failures_both_report_and_end_in_fail(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(sc, "device_problem", lambda _: "test: no H200")
+    checked = []
+
+    def unavailable(cards: int, need_bytes: int) -> str:
+        checked.append((cards, need_bytes))
+        return "test: no H200"
+
+    monkeypatch.setattr(sc, "device_problem", unavailable)
     assert sc.main(["bench", "--fixture", str(tmp_path / "not-written")]) == 1
     lines = capsys.readouterr().out.splitlines()
     reports = [json.loads(line[7:]) for line in lines if line.startswith("REPORT ")]
     assert len(reports) == 2 and all(r["status"] == "fail" for r in reports)
+    assert checked == [(1, reports[0]["target_mapped_weight_bytes_per_card"])]
     assert "no H200" in reports[0]["reason"] and "--model" in reports[1]["reason"]
     assert lines[-1].startswith("BENCH-W4A8: FAIL ")
     assert not (tmp_path / "not-written").exists()
@@ -250,7 +256,6 @@ def test_bench_engram_refusal_precedes_the_mpi_launch(monkeypatch: pytest.Monkey
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.builders import weights
 
-    monkeypatch.setattr(sc, "eight_card_device_problem", lambda: None)
     monkeypatch.setattr(weights, "open_checkpoint", lambda _: weights.release_index())
     with pytest.raises(wire.WiringError, match="Engram refused"):
         sc.bench_eight(Path("not-loaded"), sc.PROTOCOL)
@@ -260,10 +265,10 @@ def test_bench_empty_exception_still_reports_both_layout_failures(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def broken_plan(*_: object) -> None:
+    def broken_plan(*_: object, **__: object) -> None:
         raise RuntimeError()
 
-    monkeypatch.setattr(sc, "bench_plan", broken_plan)
+    monkeypatch.setattr(sc, "target_plan", broken_plan)
     assert sc.main(["bench", "--dry-run"]) == 1
     lines = capsys.readouterr().out.splitlines()
     assert sum(line.startswith("REPORT ") for line in lines) == 2
