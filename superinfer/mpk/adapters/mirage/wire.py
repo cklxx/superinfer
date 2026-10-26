@@ -49,6 +49,7 @@ from typing import Any
 
 PAGE_SIZE = 64
 BLOCK = (128, 1, 1)
+TMA_COLS = 8  # bf16 columns in 16 bytes: a TMA descriptor's base and strides are multiples of 16 bytes
 
 # Glue ops the plan emits with kernel=None that a runtime task implements on SM90. Paths are under
 # superinfer/mpk/runtime/tasks/; the v41_* tasks are superinfer's (GLUE6), the others copied.
@@ -228,13 +229,24 @@ def head_only(plan: Any) -> Any:
 
 
 def _linear_tasks(out_dim: int) -> int:
-    """Linear task count over `out_dim` output columns: models/utils.py grid_for_rmsnorm_linear_layer's rule."""
+    """Linear task count over `out_dim` output columns: models/utils.py grid_for_rmsnorm_linear_layer's rule, with
+    each task's column slice a multiple of TMA_COLS.
+
+    Each task's output (and residual) is a column slice of the bf16 row, and the swapAB task builds its TMA descriptor
+    on that slice's base (tma.cuh TASK_LINEAR_SWAPAB_HOPPER, param 2 / 3): the base must be 16-byte aligned. The
+    upstream rule was written for Qwen3 widths; on V4.1's narrow outputs it gave 64 tasks over a 64-wide router
+    (one column, a 2-byte step per task: the H200 fault, docs/reports/h200-run-2026-10-26.md). Below 96 or 64 tasks
+    the count drops until every slice is aligned."""
     if out_dim / 96 > 400 and out_dim % 256 == 0:
         return out_dim // 256
     for n in (96, 64):
-        if out_dim % n == 0 and out_dim / n <= 400:
+        if out_dim % n == 0 and out_dim / n <= 400 and out_dim // n % TMA_COLS == 0:
             return n
-    raise WiringError(f"MPK wiring: no linear task count divides {out_dim} output columns (96, 64 or /256)")
+    for n in range(63, 0, -1):
+        if out_dim % n == 0 and out_dim / n <= 400 and out_dim // n % TMA_COLS == 0:
+            return n
+    raise WiringError(f"MPK wiring: no linear task count divides {out_dim} output columns into 16-byte aligned "
+                      f"slices of at most 400 (96, 64 or fewer tasks, or /256)")
 
 
 # -- the registration functions: one op type each ------------------------------------------------------------------
