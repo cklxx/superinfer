@@ -49,11 +49,12 @@ def arithmetic(k: int) -> dict:
     u, pairs = unique(k), Q * k
     # Logical tensor-boundary traffic, one transfer per operand, no cache claims.
     routed_activation = pairs * (6 * H + 12 * I + 4)
-    shared_activation = k * (12 * H + 12 * I)
-    router_activation = k * (2 * H + 12 * E + 4 * Q) + 8 * (E + 1)
-    activation = routed_activation + shared_activation + router_activation
-    grouped = u * EXPERT + SHARED + ROUTER + activation
-    current = pairs * EXPERT + SHARED + ROUTER + activation
+    shared_activation = k * (10 * H + 12 * I)
+    norm_activation = k * 4 * H
+    router_activation = k * (2 * H + 16 * E + 4 * Q) + 12 * (E + 1)
+    activation = routed_activation + shared_activation + router_activation + norm_activation
+    grouped = u * EXPERT + SHARED + ROUTER + 2 * H + activation
+    current = pairs * EXPERT + SHARED + ROUTER + 2 * H + activation
     s = k * H * 2
     return {
         "k": k, "pairs": pairs, "u": u, "iid_u": unique(k, replacement=True),
@@ -61,8 +62,8 @@ def arithmetic(k: int) -> dict:
         "w13_union_local": u * W13 / P, "full_union_local": u * EXPERT / P,
         "activation": activation, "grouped_bytes": grouped, "current_bytes": current,
         "grouped_us": grouped / BW, "current_us": current / BW,
-        "policy_tasks": pairs * (36 + 40) + 173 + 70 * k,
-        "default_tasks": math.prod(default_grid(k, 2 * I)) + math.prod(default_grid(k, H)) + 353 + 70 * k,
+        "policy_tasks": pairs * (36 + 40) + 173 + 71 * k,
+        "default_tasks": math.prod(default_grid(k, 2 * I)) + math.prod(default_grid(k, H)) + 353 + 71 * k,
         "payload": s, "ring_rank": 2 * (P - 1) * s // P,
         "ring_node": 2 * (P - 1) * s,
         "a2a_pairs": 2 * pairs * (P - 1) / P * (H * 2 + 8),
@@ -89,7 +90,7 @@ def plan_routes(routes: list[list[int]]) -> dict:
     for expert in sorted(counts):
         rows = [(t, slot) for t, row in enumerate(routes) for slot, e in enumerate(row) if e == expert]
         blocks.append({"expert": expert, "owner": expert // (E // P), "offset": offset, "rows": rows,
-                       "weight_offset": expert * EXPERT, "weight_bytes": EXPERT})
+                       "row_offset": offset // SLOT, "weight_offset": expert * EXPERT, "weight_bytes": EXPERT})
         offset += len(rows) * SLOT
     return {"pairs": offset // SLOT, "bytes": len(counts) * EXPERT, "blocks": blocks,
             "w13_tasks": tile_tasks(counts, 64, 128), "w2_tasks": tile_tasks(counts, 64, 128, H)}
@@ -134,7 +135,7 @@ def fixed_target_weights() -> int:
         name, dtype, shape, *multiplicity = line.split("\t")
         if not (name.startswith("layers.") or name in ("head.weight", "norm.weight")):
             continue
-        if any(key in name for key in (".ffn.experts.", ".ffn.shared_experts.", ".ffn.gate.", ".engram.embed.")):
+        if any(key in name for key in (".ffn.experts.", ".ffn.shared_experts.", ".ffn.gate.", ".engram.embed.", ".ffn_norm.")):
             continue
         n = math.prod(map(int, shape.split(",")))
         total += n * sizes[dtype] * (int(multiplicity[0]) if multiplicity else 1) * (32 if dtype == "F8_E8M0" else 1)
@@ -181,8 +182,8 @@ def tables() -> str:
         ["k", "128-wide E[active W13 tiles]", "256-wide E[active W13 tiles]", "128-wide static W13 tasks", "256-wide static W13 tasks", "default W13 grid", "default W2 grid"],
         [[r["k"], f'{r["u"] * 36:.3f}', f'{r["u"] * 18:.3f}', r["pairs"] * 36, r["pairs"] * 18,
           str(default_grid(r["k"], 2 * I)), str(default_grid(r["k"], H))] for r in rows]),
-        "### One-card MoE verification, shared expert + routing + combine included", table(
-        ["k", "logical activation B", "grouped union total B", "grouped us/layer", "current per-pair total B", "current us/layer", "128-wide policy tasks", "default tasks", "grouped us/40 layers"],
+        "### One-card MoE verification, shared expert + norm + routing + combine included", table(
+        ["k", "logical activation+metadata B", "grouped union total B", "grouped us/layer", "current per-pair total B", "current us/layer", "128-wide policy tasks", "default tasks", "grouped us/40 layers"],
         [[r["k"], f'{r["activation"]:,}', f'{r["grouped_bytes"]:.3f}', f'{r["grouped_us"]:.3f}',
           f'{r["current_bytes"]:,}', f'{r["current_us"]:.3f}', r["policy_tasks"], r["default_tasks"],
           f'{L * r["grouped_us"]:.3f}'] for r in rows]),
@@ -203,14 +204,43 @@ def tables() -> str:
     return "\n\n".join(sections)
 
 
+def crosscheck_tables(snapshot: dict) -> str:
+    """Reconcile the archived post-commit worker-B numbers against current A."""
+    assert (snapshot["b_w13"], snapshot["b_w2"], snapshot["b_expert"], snapshot["b_shared"]) == (
+        W13, EXPERT - W13, EXPERT, SHARED)
+    rows = []
+    for ref in snapshot["rows"]:
+        k = ref["k"]
+        current = arithmetic(k)
+        metadata = 12 * E * k + 12 * (E + 1)
+        assert math.isclose(current["u"], ref["b_u"], rel_tol=0, abs_tol=1e-11)
+        assert math.isclose(current["grouped_bytes"], ref["b_bytes"] + metadata, rel_tol=0, abs_tol=1e-5)
+        assert current["current_bytes"] == ref["b_pair_bytes"] + metadata
+        assert current["activation"] == ref["b_payload"] + metadata
+        assert current["default_tasks"] == ref["b_tasks"]
+        assert current["a2a_pairs"] - ref["b_pair_network"] == 84 * k
+        rows.append([k, f'{ref["initial_a_bytes"]:.3f}', f'{current["grouped_bytes"]:.3f}',
+                     f'{ref["b_bytes"]:.3f}', metadata, ref["initial_a_tasks"], current["default_tasks"], ref["b_tasks"]])
+    return table(["k", "initial A B/layer", "corrected A B/layer", "B B/layer", "A metadata B/layer", "initial A tasks", "corrected A tasks", "B tasks"], rows) + "\n\n" + table(
+        ["quantity", "A", "B"], [
+        ["stage metadata fields", "token, slot", "token, slot, route weight"],
+        ["staging bytes per pair", SLOT, snapshot["b_row_bytes"]],
+        ["maximum per-expert capacity B", KMAX * SLOT, snapshot["b_slab_bytes"]],
+        ["per-rank worst-case arena capacity B", Q * KMAX * SLOT, snapshot["b_pool_bytes"]],
+        ["pair A2A metadata beyond B, B per k", 84, 0]])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--crosscheck-snapshot", type=Path)
     parser.add_argument("--sample", action="store_true")
     parser.add_argument("--trials", type=int, default=20000)
     parser.add_argument("--seed", type=int, default=20261026)
     parser.add_argument("--check-report", type=Path)
     args = parser.parse_args()
-    if args.check_report:
+    if args.crosscheck_snapshot:
+        print(crosscheck_tables(json.loads(args.crosscheck_snapshot.read_text())))
+    elif args.check_report:
         if tables() not in args.check_report.read_text():
             sys.exit("worker A report tables are stale")
         print("worker A report tables match the arithmetic")

@@ -35,16 +35,16 @@ def test_printed_constants_match_checkpoint_shapes():
 
 
 @pytest.mark.parametrize("k,u,grouped,current,tasks", [
-    (1, 6.0, 153690168.0, 153690168, 699),
-    (2, 11.90625, 265185640.0, 266948200, 1225),
-    (4, 23.443336486816406, 482998633.6875, 493464264, 2277),
-    (8, 45.45544859090691, 898657203.7197144, 946496392, 4381),
+    (1, 6.0, 153713724.0, 153713724, 700),
+    (2, 11.90625, 265220972.0, 266983532, 1227),
+    (4, 23.443336486816406, 483057517.6875, 493523148, 2281),
+    (8, 45.45544894854402, 898763191.7199546, 946602380, 4389),
 ])
 def test_document_reference_numbers(k, u, grouped, current, tasks):
     r = a.arithmetic(k)
     assert r["pairs"] == 6 * k
-    assert r["u"] == pytest.approx(u)
-    assert r["grouped_bytes"] == pytest.approx(grouped, abs=0.001)
+    assert r["u"] == pytest.approx(u, rel=0, abs=1e-11)
+    assert r["grouped_bytes"] == pytest.approx(grouped, rel=0, abs=0.001)
     assert r["current_bytes"] == current and r["policy_tasks"] == tasks
     assert r["grouped_us"] == pytest.approx(grouped / 2_700_000)
     assert r["ring_node"] == 143360 * k and r["a2a_fused"] == 125510 * k
@@ -71,6 +71,7 @@ def test_csr_covers_pairs_once_and_partitions_bytes_and_tiles(k, mode):
     owner_pairs = [0] * 8
     for block in plan["blocks"]:
         assert block["offset"] == len(seen) * 34312
+        assert block["row_offset"] == len(seen)
         assert block["weight_offset"] % 128 == 0
         assert block["weight_bytes"] == 18_800_640
         assert len(block["rows"]) <= 8
@@ -121,7 +122,7 @@ def test_default_and_policy_grids_reach_real_packed_registration(monkeypatch, k,
                                block_dim=(128, 1, 1), fmt="fp4", w13=w13)
         assert math.prod(pk.kn_graph.tasks[-1][1].grid) == 6 * k * (n // 128)
     # Shared, router, activation and combine counts use the actual wiring helpers.
-    extra = (2 * 128 + wire._linear_tasks(4608) // 2 + wire._linear_tasks(384) + 1
+    extra = (k + 2 * 128 + wire._linear_tasks(4608) // 2 + wire._linear_tasks(384) + 1
              + k * 6 + k * wire._linear_tasks(5120))
     # The default shared packed task count is 128 for both projections.
     assert wire._packed_rows(4608, 128) == 36
@@ -155,7 +156,33 @@ def test_monte_carlo_is_uniform_synthetic_and_matches_analytic_expectations():
     assert rows == saved
 
 
+@pytest.mark.parametrize("k", range(1, 9))
+def test_activation_ledger_against_every_real_builder_stage(k):
+    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+
+    cfg = json.loads((ROOT / "tests/server/models/checkpoints/deepseek_v4_1/config.json").read_text())
+    plan = build_v41_graph(cfg, batch=k, seq_len=2048, max_new=8)
+    ops = [op for op in plan.ops if op.layer == 0 and op.stage == "moe"]
+    assert len(ops) == 10
+    total = 0
+    for op in ops:
+        for name, shape in op.inputs.items():
+            size = 4 if name in ("topk_weight", "routing_indices", "moe_mask") else 2
+            repeats = 6 if op.name == "experts_w13" and name == "x_norm" else 1
+            total += math.prod(shape) * size * repeats
+        for name, shape in op.outputs.items():
+            total += math.prod(shape) * (4 if name in ("topk_weight", "routing_indices", "moe_mask") else 2)
+    assert total == a.arithmetic(k)["activation"] == 465_968 * k + 4_620
+
+
 @pytest.mark.parametrize("routes", [[], [[0] * 6], [[384, 1, 2, 3, 4, 5]], [list(range(6))] * 9])
 def test_policy_refuses_out_of_contract_routes(routes):
     with pytest.raises(ValueError):
         a.plan_routes(routes)
+
+
+def test_post_commit_reconciliation_matches_archived_worker_b_numbers():
+    snapshot = json.loads((ROOT / "docs/reports/dspark-tiles-worker-a-crosscheck.json").read_text())
+    result = a.crosscheck_tables(snapshot)
+    report = (ROOT / "docs/reports/dspark-tiles-worker-a-crosscheck.md").read_text()
+    assert result in report
