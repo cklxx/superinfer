@@ -191,13 +191,29 @@ def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
     return steps
 
 
-def require_engram_support(plan: Any) -> None:
-    """Refuse a plan that omits Engram, before imports, allocation or registration on any device."""
-    if "engram_layer_ids" in plan.unmodeled:
-        raise WiringError(
-            "MPK wiring: Engram refused: no wired n-gram hash producer or row gather, and no SM90 engram_gate "
-            "task; multi-card Engram additionally needs the unimplemented engram_nvshmem_get capability "
-            "(NVSHMEM with peer-connected GPUs; design target 8xH200)")
+def require_engram_support(plan: Any, *, adapter: str = "mirage") -> None:
+    """Validate the actual chain and adapter; CPU support never authorizes device registration.
+
+    The default device refusal runs before imports, allocation or registration.
+    `adapter='cpu'` also checks the CPU dispatch rather than accepting plan metadata alone.
+    """
+    from superinfer.mpk.builders.engram import engram_plan_gaps, has_engram
+
+    if not has_engram(plan):
+        return
+    gaps = engram_plan_gaps(plan)
+    if adapter == "cpu":
+        from superinfer.mpk.adapters.cpu.runtime import unsupported_ops
+
+        gaps += [f"{_label(op)}: {why}" for op, why in unsupported_ops(plan)]
+    elif adapter == "mirage":
+        gaps.append("no SM90 engram_gather kernel, no SM90 engram_gate task; remote Engram row gathering needs "
+                    "the unimplemented engram_nvshmem_get capability (NVSHMEM across the Engram group with "
+                    "peer-connected GPUs; design target 8xH200)")
+    else:
+        gaps.append(f"unknown Engram adapter {adapter}")
+    if gaps:
+        raise WiringError("MPK wiring: Engram refused: " + "; ".join(gaps))
 
 
 # -- what a glue task needs that the plan op does not give it -------------------------------------------------------
