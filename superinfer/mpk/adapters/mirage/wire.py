@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -1001,7 +1002,7 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
     length = max_seq_length or plan.seq_len + plan.max_new
     pk, meta = _register(plan, steps, weights, length=length, device="cuda",
                          configuration=get_configurations_from_gpu(index), shard=shard)
-    output_dir = tempfile.mkdtemp(prefix="mpk-v41-")
+    output_dir = tempfile.mkdtemp(prefix="mpk-v41-", dir=os.environ.get("W4A8_EIGHT_LOGS"))
     capture = {}
     if capture_logits:
         if shard is not None:

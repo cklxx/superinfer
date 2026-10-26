@@ -1,0 +1,176 @@
+"""Black-box acceptance of the node harness; no GPU, monkeypatches or rentals."""
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/bench-eight-w4a8.sh"
+
+
+def invoke(tmp_path, *args, extra=None):
+    env = dict(os.environ, PY=sys.executable, RUNS=str(tmp_path / "runs"))
+    env.pop("W4A8_EIGHT_LOGS", None)
+    env.pop("W4A8_EIGHT_MODEL_ROOT", None)
+    env.update(extra or {})
+    return subprocess.run([str(SCRIPT), *map(str, args)], cwd=ROOT, env=env, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+
+
+def verdict(done, status):
+    lines = [s for s in done.stdout.splitlines() if s.startswith("BENCH-eight-W4A8:")]
+    assert len(lines) == 1, done.stdout
+    assert done.stdout.splitlines()[-1] == lines[0]
+    assert lines[0].startswith(f"BENCH-eight-W4A8: {status} "), done.stdout
+    assert done.returncode == (0 if status == "PASS" else 1)
+
+
+def test_dry_run(tmp_path):
+    done = invoke(tmp_path, "--dry-run")
+    verdict(done, "PASS")
+    assert "dry-run planning only" in done.stdout
+    assert "TMPDIR=/workspace/tmp" in done.stdout
+    for name in ("cards", "sm90", "HBM", "fabric", "mpirun", "plan"):
+        assert f"OK {name}:" in done.stdout
+    assert '"prompt": 2048' in done.stdout and '"warmup": 100' in done.stdout
+    assert '"out": 256' in done.stdout and '"reps": 3' in done.stdout
+    sizes = re.findall(r"SHARD rank (\d): (\d+) B;", done.stdout)
+    assert len(sizes) == 8
+    assert int(sizes[0][1]) == 64_776_101_632
+    assert max(int(n) for _, n in sizes) == 64_776_101_896
+    assert "collectives/token=[81, 81, 81, 81, 81, 81, 81, 81]" in done.stdout
+    logdir = Path(re.search(r"^LOGS (.+)$", done.stdout, re.M)[1])
+    assert logdir.is_dir()
+    contents = [p.read_text() for p in logdir.iterdir() if p.is_file()]
+    assert any("UNMEASURED: dry-run, no device queries" in text for text in contents)
+    assert sum("UNMEASURED: dry-run, no MPI launch" in text for text in contents) == 8
+    assert any(done.stdout.splitlines()[-1] in text for text in contents)
+
+
+@pytest.mark.parametrize("args", [("--wat",), ("--rank", "8"), ("--rank", "0"),
+                                  ("--dry-run", "--fetch-only")])
+def test_bad_arguments(tmp_path, args):
+    verdict(invoke(tmp_path, *args), "FAIL")
+
+
+@pytest.mark.parametrize("value", [0, -1, "NaN"])
+def test_invalid_alpha(tmp_path, value):
+    path = tmp_path / "alpha.json"
+    path.write_text(json.dumps(dict(alpha_us=value, world=8, payload_bytes=10240)))
+    verdict(invoke(tmp_path, "--dry-run", "--alpha-report", path), "FAIL")
+
+
+def test_alpha_from_json_and_proxy(tmp_path):
+    path = tmp_path / "alpha.json"
+    path.write_text(json.dumps(dict(alpha_us=12.5, world=8, payload_bytes=10240)))
+    done = invoke(tmp_path, "--dry-run", "--alpha-report", path,
+                  extra={"HF_ENDPOINT": "https://example.invalid", "HTTPS_PROXY": "http://secret@invalid"})
+    verdict(done, "PASS")
+    assert "ALPHA 12.5 us" in done.stdout and "1.012" in done.stdout
+    assert "HF_ENDPOINT=https://example.invalid" in done.stdout
+    assert "HTTPS_PROXY=set" in done.stdout and "secret" not in done.stdout
+
+
+@pytest.fixture
+def endpoint():
+    # A tiny release-shaped HTTP endpoint. Record actual transfer ranges and serve
+    # sparse tensor bytes; deliberately include an expert belonging to another rank.
+    tensors = [("embed.weight", [16, 8]), ("model.head.weight", [16, 8]),
+               ("layers.0.attn.wo_b.weight", [8, 16]),
+               ("layers.0.ffn.experts.0.w1.weight", [2, 8]),
+               ("layers.0.ffn.experts.100.w1.weight", [2, 8])]
+    header = {}
+    payload = b""
+    for name, shape in tensors:
+        data = bytes([len(header) + 1]) * (shape[0] * shape[1] * 2)
+        header[name] = dict(dtype="BF16", shape=shape, data_offsets=[len(payload), len(payload) + len(data)])
+        payload += data
+    raw = json.dumps(header).encode()
+    blob = struct.pack("<Q", len(raw)) + raw + payload
+    files = {"config.json": b"{}", "tokenizer.json": b"{}", "tokenizer_config.json": b"{}",
+             "model.safetensors.index.json": json.dumps({"weight_map": {n: "model.safetensors" for n, _ in tensors}}).encode(),
+             "model.safetensors": blob}
+    state = {"ranges": [], "ignore": False, "short": False, "payload_base": 8 + len(raw)}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            data = files[self.path.rsplit("/", 1)[-1]]
+            span = self.headers.get("Range")
+            if span and not state["ignore"]:
+                lo, hi = map(int, span.removeprefix("bytes=").split("-"))
+                state["ranges"].append((lo, hi + 1))
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {lo}-{hi}/{len(data)}")
+                self.end_headers()
+                selected = data[lo:hi + 1]
+                if state["short"] and lo >= state["payload_base"]:
+                    selected = selected[:-1]
+                self.wfile.write(selected)
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", state
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def fetch_args(tmp_path):
+    return ("--fetch-only", "--rank", "0", "--model", tmp_path / "model")
+
+
+def test_rank_fetch_is_selective_and_resumable(tmp_path, endpoint):
+    url, state = endpoint
+    done = invoke(tmp_path, *fetch_args(tmp_path), extra={"HF_ENDPOINT": url, "NO_PROXY": "127.0.0.1"})
+    verdict(done, "PASS")
+    # Embedding replicated (256), head rows (32), wo_b columns (32), expert 0
+    # (32). Expert 100 and all other ranks transfer zero payload bytes.
+    assert "FETCH rank 0 before: 0/352 B" in done.stdout
+    assert "FETCH rank 0 after: 352/352 B" in done.stdout
+    assert sum(hi - lo for lo, hi in state["ranges"] if lo >= state["payload_base"]) == 352
+    state["ranges"].clear()
+    again = invoke(tmp_path, *fetch_args(tmp_path), extra={"HF_ENDPOINT": url, "NO_PROXY": "127.0.0.1"})
+    verdict(again, "PASS")
+    assert "before: 352/352 B" in again.stdout
+    assert state["ranges"] == []
+
+
+@pytest.mark.parametrize("problem", ["ignore", "short"])
+def test_range_failures_never_pass(tmp_path, endpoint, problem):
+    url, state = endpoint
+    state[problem] = True
+    done = invoke(tmp_path, *fetch_args(tmp_path), extra={"HF_ENDPOINT": url, "NO_PROXY": "127.0.0.1"})
+    verdict(done, "FAIL")
+    assert "range" in done.stdout.lower()
+    state[problem] = False
+    repaired = invoke(tmp_path, *fetch_args(tmp_path), extra={"HF_ENDPOINT": url, "NO_PROXY": "127.0.0.1"})
+    verdict(repaired, "PASS")
+    assert "after: 352/352 B" in repaired.stdout
+
+
+def test_no_cards_fails_before_download(tmp_path):
+    done = invoke(tmp_path, extra={"CUDA_VISIBLE_DEVICES": "", "HF_ENDPOINT": "http://127.0.0.1:1"})
+    verdict(done, "FAIL")
+    assert "FAIL cards:" in done.stdout
+    assert "FAIL sm90:" in done.stdout
+    assert "FAIL HBM:" in done.stdout
+    assert "FETCH rank 0 before:" not in done.stdout
+    logdir = Path(re.search(r"^LOGS (.+)$", done.stdout, re.M)[1])
+    assert any(done.stdout.splitlines()[-1] in p.read_text() for p in logdir.iterdir() if p.is_file())
