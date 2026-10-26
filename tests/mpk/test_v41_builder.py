@@ -102,8 +102,10 @@ def _check_v3_names_are_derived_and_say_from_what(plan, t):
 def _check_bytes_follow_the_config(plan, t):
     h, inter, ne, n = t["hidden_size"], t["moe_intermediate_size"], t["n_routed_experts"], t["num_hidden_layers"]
     by = {name: sum(op.param_bytes for op in plan.ops if op.name == name) for name in ("experts_w13", "experts_w2")}
-    assert by["experts_w13"] == n * ne * 2 * inter * h * 2
-    assert by["experts_w2"] == n * ne * h * inter * 2
+    # under w4a8 (the release config's default) the FP4 experts take 0.5 + 1/32 bytes per value
+    per = 0.5 + 1 / 32 if plan.weights == "w4a8" else 2
+    assert by["experts_w13"] == round(n * ne * 2 * inter * h * per)
+    assert by["experts_w2"] == round(n * ne * h * inter * per)
     assert plan.param_bytes == sum(op.param_bytes for op in plan.ops)
     assert plan.kv_cache_bytes == n * 2 * (SEQ_LEN + MAX_NEW) * t["num_key_value_heads"] * t["head_dim"] * 2
     assert plan.peak_activation_bytes == max(op.activation_bytes for op in plan.ops) > 0

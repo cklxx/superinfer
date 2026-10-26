@@ -116,8 +116,10 @@ def test_an_adapter_without_runs_shards_refuses_a_shard_with_runtime_error(tiny,
 
 @pytest.mark.portable
 def test_full_v41_plan_cuts_into_eight(tiny):
-    """The 1103 GB V4.1 plan in 8 shards: op for op the plan, every rank within 1% of an eighth."""
-    plan = build_v41_graph(json.loads(FULL_CONFIG.read_text()), seq_len=4095, max_new=1, device="cuda")
+    """The 1103 GB V4.1 plan (weights widened to BF16) in 8 shards: op for op the plan, every rank within 1% of an
+    eighth."""
+    plan = build_v41_graph(json.loads(FULL_CONFIG.read_text()), seq_len=4095, max_new=1, device="cuda",
+                           weights="bf16")
     shards = shard_plan(plan, 8)
     assert [op for shard in shards for op in shard.plan.ops] == plan.ops
     eighth = plan.param_bytes / 8
