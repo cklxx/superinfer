@@ -64,6 +64,8 @@ LAYOUTS = {1: None, 8: "(8, 8, 8)"}  # world -> the tensor- and expert-parallel 
 # runtime (`measured_on` says which)
 DEVICE_FIELDS = ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "decode_tok_s", "e2e_tok_s", "peak_hbm_bytes",
                  "torch_peak_bytes", "collective_share_of_itl")
+# The Engram-free subset is an explicit, recorded omission: only the CLI switch turns it on.
+DROP_ENGRAM = False
 FIXTURE_DIR = Path.home() / ".cache" / "superinfer" / "w4a8-fixture"
 
 
@@ -211,7 +213,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
 
         workers, _ = get_configurations_from_gpu(0)
         argmax_tasks = workers if text["vocab_size"] % workers == 0 else 1
-    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, argmax_tasks=argmax_tasks)
+    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, argmax_tasks=argmax_tasks, drop_engram_layers=DROP_ENGRAM)
     log(f"plan: {len(plan.ops)} ops, activations {plan.dtype}, weights {plan.weights}, "
         f"{plan.param_bytes / 2**30:.2f} GiB")
     t = time.perf_counter()
@@ -383,7 +385,7 @@ def release_cut(world: int = 8, protocol: Protocol | None = None) -> dict[str, A
 
     protocol = protocol or PROTOCOL
     index = weights.release_index()
-    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out)
+    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
     pmap = weights.map_parameters(index, plan)
     shards = tp_shards(plan, world, config=index.config)
     held = [device_weight_bytes(s.plan, rank_parameters(pmap, plan, s)) for s in shards]
@@ -408,7 +410,7 @@ def fixture_device_bytes() -> int:
     from superinfer.mpk.builders.weights import map_parameters
 
     index = fixture.fixture_index()
-    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out)
+    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out, drop_engram_layers=DROP_ENGRAM)
     return device_weight_bytes(plan, map_parameters(index, plan))
 
 
@@ -542,7 +544,7 @@ def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | N
 
     index = fixture.fixture_index()
     cfg = index.config
-    plan = build_v41_graph(cfg, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out)
+    plan = build_v41_graph(cfg, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out, drop_engram_layers=DROP_ENGRAM)
     log(f"DRY fixture: release layers {cfg['fixture']['release_layers']}, {len(index.tensors)} tensors, "
         f"{index.total_bytes / 2**30:.2f} GiB; plan {len(plan.ops)} ops, {plan.dtype} activations, "
         f"{plan.weights} weights")
@@ -591,7 +593,10 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     p.add_argument("--fixture", type=Path, default=FIXTURE_DIR, help=f"fixture checkpoint dir (default {FIXTURE_DIR})")
     p.add_argument("--dry-run", action="store_true", help="no device: plan checks and the protocol on the CPU")
     p.add_argument("--report", type=Path, help="also append the REPORT JSON to this file")
+    p.add_argument("--drop-engram-layers", action="store_true", help="run the recorded Engram-free subset")
     a = p.parse_args(argv)
+    global DROP_ENGRAM
+    DROP_ENGRAM = bool(a.drop_engram_layers)
     base = DRY_PROTOCOL if a.dry_run else PROTOCOL
     print(f"{tag}: protocol {json.dumps(asdict(base))}{' (dry run: no device)' if a.dry_run else ''}", flush=True)
     refused = None
@@ -658,7 +663,7 @@ def bench_plan(world: int, alpha: float) -> dict[str, Any]:
     from superinfer.mpk.builders.tp_shard import rank_bytes, rank_parameters, tp_shards
 
     index = fixture.fixture_index() if world == 1 else weights.release_index()
-    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out)
+    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out, drop_engram_layers=DROP_ENGRAM)
     pmap = weights.map_parameters(index, plan)
     if world == 1:
         plans, maps, want = [plan], [pmap], 0
@@ -754,7 +759,7 @@ def bench_eight(model: Path, protocol: Protocol) -> dict[str, Any]:
     if problem:
         raise Refused(problem)
     index = weights.open_checkpoint(model)
-    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out)
+    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
     shards = tp_shards(plan, 8, config=index.config)  # check_tp_shards fixes every rank's allreduce count
     layers = [c.get("text_config", c)["num_hidden_layers"]
               for c in (index.config, json.loads(weights.FIXTURE_CONFIG.read_text()))]
@@ -835,9 +840,13 @@ def bench(argv: list[str]) -> int:
         p.add_argument("--layout", choices=("all", "single", "eight"), default="all")
         p.add_argument("--dry-run", action="store_true", help="CPU synthetic timing; no GPU or full fixture write")
         p.add_argument("--report", type=Path, help="append the same REPORT JSON lines to this file")
+        p.add_argument("--drop-engram-layers", action="store_true", help="run the recorded Engram-free subset")
+        p.add_argument("--drop-engram-layers", action="store_true", help="run the recorded Engram-free subset")
         for name in ("prompt", "out", "warmup", "reps"):
             p.add_argument(f"--{name}", type=int)
         a = p.parse_args(argv)
+        global DROP_ENGRAM
+        DROP_ENGRAM = bool(a.drop_engram_layers)
         base = DRY_PROTOCOL if a.dry_run else PROTOCOL
         protocol = replace(base, **{k: getattr(a, k) for k in ("prompt", "out", "warmup", "reps")
                                     if getattr(a, k) is not None})
