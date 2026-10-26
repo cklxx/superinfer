@@ -1,23 +1,27 @@
 # STATUS — MPK V4.1 gates
 
-Measured on `lead3` at `526deda` (Task 3: the builder's TP/EP cut), 2026-10-26 11:15 CST.
+Measured on `lead3` at `b7d9eef` (Task 3 TP/EP cut, Task 4 world-8 CPU group, node-preflight fix), 2026-10-26 11:18 CST.
 Every number came from the command in the threshold column, run in this worktree.
 
 | gate | number | threshold | pass | commit | measured (CST) |
 |---|---|---|---|---|---|
-| G1 coverage | 901 ops, `resolve` 901 steps, `plan_gaps 0`, `UNWIRED_GLUE 0` (589 ops carry `op.kernel`, 312 glue by name) | every plan op mapped or named, full plan resolves | PASS | 526deda | 11:11 |
-| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | 526deda | 11:10 |
-| G3 wall | `0` outside `adapters/mirage/`, `87` inside | hits only under `adapters/mirage/` | PASS | 526deda | 11:10 |
-| G4 two real adapters | `fake 0`; portable `62 passed, 197 deselected` in 53.0 s; full `186 passed, 73 skipped, 0 failed` in 148.8 s | fake count 0 and `pytest -q -m portable` green | PASS | 526deda | 11:16 |
-| G5 build env | exit `1`, 4 REFUSED lines (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no python at /workspace/v312, no `libz3.so`) | refuses on the measured mismatch | PASS | 526deda | 11:10 |
-| G6 CPU path | `tests/mpk/test_serve_path.py` 2 passed | one HTTP request returns real prompt-dependent ids and writes a run log | PASS | 526deda | 11:12 |
-| G7 device smoke | preflight on the **release config** `0` violations (546 ops checked, in 2048 / out 256) and on the H200 fixture `0` (58 checked); 64.776 GB per rank over 8 ranks | tokens return and `metrics()["runtime"] == "mirage"` | PARTIAL: the pre-rental half is green on the config the rental boots; the smoke itself is still open for the real W4A8 weights | 526deda | 11:12 |
-| G8 measured run | not measured | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs device | 526deda | 11:12 |
+| G1 coverage | 901 ops, `resolve` 901 steps, `plan_gaps 0`, `UNWIRED_GLUE 0` (589 ops carry `op.kernel`, 312 glue by name) | every plan op mapped or named, full plan resolves | PASS | b7d9eef | 11:11 |
+| G2 launch path | `0` | `grep -c NotImplementedError superinfer/mpk/builders/bind.py` = 0 | PASS | b7d9eef | 11:10 |
+| G3 wall | `0` outside `adapters/mirage/`, `87` inside | hits only under `adapters/mirage/` | PASS | b7d9eef | 11:10 |
+| G4 two real adapters | `fake 0`; portable `62 passed, 197 deselected` in 44.5 s; full `186 passed, 73 skipped, 0 failed` in 116.6 s | fake count 0 and `pytest -q -m portable` green | PASS | b7d9eef | 11:16 |
+| G5 build env | exit `1`, 4 REFUSED lines (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no python at /workspace/v312, no `libz3.so`) | refuses on the measured mismatch | PASS | b7d9eef | 11:10 |
+| G6 CPU path | `tests/mpk/test_serve_path.py` 2 passed | one HTTP request returns real prompt-dependent ids and writes a run log | PASS | b7d9eef | 11:12 |
+| G7 device smoke | preflight on the **release config** `0` violations (546 ops checked, in 2048 / out 256) and on the H200 fixture `0` (58 checked); 64.776 GB per rank over 8 ranks | tokens return and `metrics()["runtime"] == "mirage"` | PARTIAL: the pre-rental half is green on the config the rental boots; the smoke itself is still open for the real W4A8 weights | b7d9eef | 11:12 |
+| G8 measured run | not measured | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs device | b7d9eef | 11:12 |
 
 ## Notes that change a decision
 
 - The `q_a_norm` 1280 compile death is gone at the config that will actually boot: `preflight-graph.py --config` the release `config.json`, `--seq-len 2048 --max-new 256`, prints `901 ops, 546 checked, 0 violations` (was 40 violations, one per layer). The 4-layer H200 fixture prints `98 ops, 58 checked, 0 violations`.
 - Two independent memory numbers agree, and the difference is nameable: `python -m superinfer.mpk.builders.tp_shard` gives `64.776 GB` per rank with `lm_head` rows cut 1/8, `scripts/8card/mem.py` gives `65.93 GB` with `lm_head` replicated. The gap is the `lm_head` replica, `1.155 GB`. 8 cards hold 66 GB each of 143 GB, so 77 GB per card is left for KV and activations.
+- The shard maths is now proven on CPU before a card is paid for: `CPUGroupRuntime` runs the (8, 8, 8) plan as 8 in-process
+  ranks holding only their own slices, and `tests/mpk/test_cpu_group.py` asserts the world-8 logits are int32-identical to
+  world 1 (`torch.equal` on the bit view, not a tolerance). The lead checked the test can fail: a dropped rank shows
+  229110 differing logits, per-head attention reverted shows 75243.
 - Ranks 3 and 7 carry 264 B more than the rest, and it is benign: `layers.14.engram.embed` has 384016682 rows, which 8 does not divide, so two ranks take one spare row (256 B of weight, 8 B of scale). The scale grid is one row by 8 blocks of 32 columns, so a row-level cut cannot straddle an FP8 scale block. `layers.1`'s table divides exactly and shows no difference.
 - `tp_shard` cuts `lm_head` rows, so logits are partial on every rank and one `argmax_allreduce` finishes them: 81 allreduce ops at 40 layers, 982 rank ops (901 + 81).
 - The W4A8 weight path is the one gate between here and a rental: the SM90 tasks read BF16 operands, so the real MXFP8/MXFP4 checkpoint still dies at `map_parameters`. `o55W4A8` is on the packed-operand patch (`scripts/mirage-native-patches/0004-v41-sm90-packed-operand-tasks.patch`), last file write 11:11.
