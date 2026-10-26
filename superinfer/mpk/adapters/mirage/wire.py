@@ -197,8 +197,16 @@ def require_engram_support(plan: Any, *, adapter: str = "mirage") -> None:
     The default device refusal runs before imports, allocation or registration.
     `adapter='cpu'` also checks the CPU dispatch rather than accepting plan metadata alone.
     """
-    from superinfer.mpk.builders.engram import engram_plan_gaps, has_engram
+    from superinfer.mpk.builders.engram import ENGRAM_OPS, engram_plan_gaps, has_engram
+    from superinfer.mpk.builders.engram_subset import subset_line
 
+    dropped = getattr(plan, "dropped_engram_layers", ())
+    if dropped:
+        if getattr(plan, "engram_layer_ids", ()) or any(op.name in ENGRAM_OPS for op in plan.ops):
+            raise WiringError("MPK wiring: Engram refused: subset still contains wired Engram ops")
+        if plan.unmodeled.get("engram_layer_ids") != subset_line(dropped):
+            raise WiringError("MPK wiring: Engram refused: dropped layers lack a matching subset record")
+        return
     if not has_engram(plan):
         return
     gaps = engram_plan_gaps(plan)
@@ -298,7 +306,8 @@ def head_only(plan: Any) -> Any:
     """The plan's embedding and head ops, re-indexed: token -> embed -> final norm -> lm_head -> argmax."""
     ops = [replace(op, index=i) for i, op in enumerate(op for op in plan.ops if op.stage in ("embed", "head"))]
     # This explicit smoke subplan has no decoder layers and therefore no Engram consumer.
-    return replace(plan, ops=ops, unmodeled={k: v for k, v in plan.unmodeled.items() if k != "engram_layer_ids"})
+    return replace(plan, ops=ops, unmodeled={k: v for k, v in plan.unmodeled.items() if k != "engram_layer_ids"},
+                   dropped_engram_layers=(), engram_layer_ids=())
 
 
 def _linear_tasks(out_dim: int) -> int:

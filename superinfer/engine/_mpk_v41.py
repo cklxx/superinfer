@@ -82,6 +82,7 @@ def map_checkpoint(config: MPKEngineConfig, builder: ModuleType) -> tuple[Any, A
     plan = builder.build_v41_graph(
         json.loads((root / "config.json").read_text()), batch=config.max_batch_size,
         seq_len=max(config.max_model_len - 1, 1), max_new=1, device="cuda",
+        drop_engram_layers=config.drop_engram_layers,
     )
     try:
         # the release's FP8/FP4 matrices stay packed; a tensor that cannot is refused by name, never widened
@@ -135,6 +136,7 @@ class V41Backend:
                 raise _MPKUnavailable(f"MPK V4.1: {exc}") from exc
             metrics = self._runner.metrics()
             emit("mpk_runtime_bound", runtime=metrics["runtime"], device=metrics["device"],
+                 excluded_engram_layers=plan.dropped_engram_layers,
                  plan_ops=metrics["plan_ops"], plan_param_bytes=plan.param_bytes,
                  resident_param_bytes=pmap.resident_bytes(), packed_tensors=len(pmap.packed),
                  kernels={row["op"]: row["kernel"] for row in metrics["kernels"]})

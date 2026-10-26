@@ -29,6 +29,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
+from superinfer.mpk.builders.engram_subset import subset_line
+
 PENDING = "pending device"
 SCHEMA_PATH = Path(__file__).with_name("run_log.schema.json")
 TYPES = ("run", "step", "kernel", "summary")
@@ -76,6 +78,8 @@ def check(record: dict[str, Any]) -> dict[str, Any]:
     if errors:
         where = "/".join(str(p) for p in errors[0].absolute_path)
         raise SchemaError(f"{kind} record{' at /' + where if where else ''}: {errors[0].message}")
+    if kind == "run" and record.get("excluded_engram_layers") and record["subset"] != subset_line(record["excluded_engram_layers"]):
+        raise SchemaError("run record: subset does not name excluded_engram_layers")
     return record
 
 
@@ -113,9 +117,12 @@ class RunLog:
         return record
 
     def run(self, *, model: dict[str, Any], commit: dict[str, Any], engine: str, runtime: str | None,
-            load: dict[str, Any], device: dict[str, Any] | str, start: str | None = None) -> dict[str, Any]:
+            load: dict[str, Any], device: dict[str, Any] | str, start: str | None = None,
+            excluded_engram_layers: Sequence[int] = ()) -> dict[str, Any]:
+        subset = ({"excluded_engram_layers": list(excluded_engram_layers), "subset": subset_line(excluded_engram_layers)}
+                  if excluded_engram_layers else {})
         return self.write("run", model=model, commit=commit, engine=engine, runtime=runtime, load=load, device=device,
-                          start=start or _time(self.clock()))
+                          start=start or _time(self.clock()), **subset)
 
     def step(self, *, request_id: str, step: int, token_id: int | None, latency_us: float | None,
              hbm_bytes: float | None) -> dict[str, Any]:
@@ -300,7 +307,8 @@ def _client_steps(record: dict[str, Any]) -> list[dict[str, Any]]:
 
 def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Path | None, gpus: int,
             lab_dir: Path | None = None, server_log: Path | None = None, probe: Path | None = None,
-            config: Path | None = None, revision: str | None = None, not_run: bool = False) -> Path:
+            config: Path | None = None, revision: str | None = None, not_run: bool = False,
+            excluded_engram_layers: Sequence[int] = ()) -> Path:
     """Write `<directory>/run.jsonl` (and copy the lab run's files next to it); returns the directory.
     `not_run`: the row's step did not reach a device, so `device` is "cpu" whatever this host has."""
     directory = Path(directory)
@@ -314,6 +322,7 @@ def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Pat
     bound = next((e for e in reversed(events) if e["event"] == "mpk_runtime_bound"), None)
     if bound is not None:
         runtime = bound.get("runtime", runtime)
+        excluded_engram_layers = bound.get("excluded_engram_layers", excluded_engram_layers)
     load = summary.get("load") if summary else (lab_load(config) if config is not None else None)
     if engine == "ref":  # §10 I-4: the external server's version string; its tree is not ours to call dirty
         commit = {"sha": ((summary or {}).get("device") or {}).get("server_version") or "unknown", "dirty": None}
@@ -327,7 +336,7 @@ def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Pat
     device = "cpu" if runtime == "cpu" or not_run else device_facts(gpus)
     with RunLog(directory) as log:
         log.run(model=model_facts(model_dir, revision), commit=commit, engine=engine, runtime=runtime,
-                load=load_facts(load), device=device, start=_lab_time(summary))
+                load=load_facts(load), device=device, start=_lab_time(summary), excluded_engram_layers=excluded_engram_layers)
         for record in records:
             if record.get("status") == "ok":
                 for step in _client_steps(record):
@@ -347,6 +356,10 @@ def collect(directory: Path, *, engine: str, runtime: str | None, model_dir: Pat
     for name in LAB_FILES if lab_dir is not None else ():
         if (Path(lab_dir) / name).is_file() and Path(lab_dir).resolve() != directory.resolve():
             shutil.copyfile(Path(lab_dir) / name, directory / name)
+    if excluded_engram_layers:
+        summary = summary or {}
+        summary.update(excluded_engram_layers=list(excluded_engram_layers), subset=subset_line(excluded_engram_layers))
+        (directory / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     return directory
 
 
@@ -371,6 +384,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     c.add_argument("--probe", type=Path, help="python -m superinfer.kernels.probe --json output")
     c.add_argument("--config", type=Path, help="lab config for load and revision when there is no lab run")
     c.add_argument("--not-run", action="store_true", help="the step did not reach a device: device is cpu")
+    c.add_argument("--excluded-engram-layers", type=int, nargs="+", default=(), help="explicitly omitted lookup layers")
     show = sub.add_parser("show", help="validate a run directory and print its run and summary records")
     show.add_argument("dir", type=Path)
     args = p.parse_args(argv)
@@ -378,7 +392,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "collect":
             print(collect(args.dir, engine=args.engine, runtime=args.runtime, model_dir=args.model, gpus=args.gpus,
                           lab_dir=args.lab, server_log=args.server_log, probe=args.probe, config=args.config,
-                          revision=args.revision, not_run=args.not_run))
+                          revision=args.revision, not_run=args.not_run, excluded_engram_layers=args.excluded_engram_layers))
         else:
             run = read_run(args.dir)
             print(json.dumps({"run": run["run"], "summary": run["summary"], "steps": len(run["steps"]),

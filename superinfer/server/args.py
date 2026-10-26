@@ -38,6 +38,7 @@ class ServerArgs:
     mpk_max_batch_size: int = 1
     mpk_ranks: int = 1
     mpk_pipeline_ranks: int = 1
+    drop_engram_layers: bool = False
     expert_dtype: str | None = None
     kv_transfer: KVTransferKind | None = None
     pd_room_timeout_s: float = 30.0
@@ -98,6 +99,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="MPK ranks of the (N, N, N) tensor- and expert-parallel cut of the V4.1 plan")
     eng.add_argument("--mpk-pipeline-ranks", type=int, default=_DEFAULTS.mpk_pipeline_ranks,
                      help="CPU only: MPK processes, one pipeline shard of the V4.1 plan each")
+    eng.add_argument("--drop-engram-layers", action="store_true",
+                     help="MPK only: explicitly run the Engram-free subset; record the omitted lookup layers")
 
     par = parser.add_argument_group("parallelism (DeepInfer: attention DP + MoE EP, optional CP; no TP)")
     par.add_argument("--dp", type=int, help="data-parallel ranks (default: ep // cp)")
@@ -168,6 +171,7 @@ def parse_args(argv: Sequence[str] | None = None) -> ServerArgs:
         mpk_max_batch_size=ns.mpk_max_batch_size,
         mpk_ranks=ns.mpk_ranks,
         mpk_pipeline_ranks=ns.mpk_pipeline_ranks,
+        drop_engram_layers=ns.drop_engram_layers,
         expert_dtype=ns.expert_dtype,
         kv_transfer=KVTransferKind(ns.kv_transfer) if ns.kv_transfer else None,
         pd_room_timeout_s=ns.pd_room_timeout_s,
@@ -186,6 +190,8 @@ def parse_args(argv: Sequence[str] | None = None) -> ServerArgs:
 
 def validate(args: ServerArgs) -> str | None:
     """Cross-flag checks argparse cannot express. Returns an error message or None."""
+    if args.drop_engram_layers and args.engine != "mpk":
+        return "--drop-engram-layers is only valid with --engine mpk"
     for name in ("worker_start_timeout_s", "pd_room_timeout_s", "pd_lease_s", "pd_cleanup_timeout_s"):
         value = getattr(args, name)
         if value is None and name == "pd_lease_s":
