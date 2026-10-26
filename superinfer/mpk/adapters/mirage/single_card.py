@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
@@ -218,6 +219,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
             world: int = 1, rank: int | None = None, barrier: Any = None,
             alpha: float = ALPHA_US) -> dict[str, Any]:
     """Load `model` on `runtime_name` ("mirage" or "cpu"), run `protocol`, return the report."""
+    commit = _commit()  # Resolve before loading weights or running an untraceable measurement.
     from superinfer.engine._safetensors import load_checkpoint
     from superinfer.mpk.builders.bind import bind_runtime
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
@@ -297,7 +299,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     return {
         "protocol": asdict(protocol), "engine": ENGINE, "runtime": runtime.metrics()["runtime"],
         "dtype": plan.dtype, "weights": plan.weights, "model": str(model), "fixture": cfg.get("fixture"),
-        "device": torch.cuda.get_device_name(runtime.device) if device else "cpu", "commit": _commit(),
+        "device": torch.cuda.get_device_name(runtime.device) if device else "cpu", "commit": commit,
         **metrics,
         "peak_hbm_bytes": max(peaks) if peaks else None,
         "torch_peak_bytes": runtime.peak_hbm_bytes() if device else None,
@@ -317,17 +319,43 @@ def _ms(seconds: float | None) -> float | None:
     return None if seconds is None else round(seconds * 1e3, 3)
 
 
-def _commit() -> str | None:
+def _known_commit(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{40}", value) is not None and value != "0" * 40
+
+
+def _commit() -> str:
+    """Packaged source first, then this checkout, then an explicit operator-supplied revision."""
+    root = Path(__file__).resolve().parents[4]
+    record = root / "SOURCE_REVISION"
     try:
-        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10,
-                              cwd=Path(__file__).resolve().parent).stdout.strip() or None
-    except OSError:
-        return None
+        lines = record.read_text().splitlines()
+    except FileNotFoundError:
+        pass
+    else:
+        if lines and _known_commit(lines[0].strip()):
+            return lines[0].strip().lower()
+        raise Refused(f"invalid source revision in {record}: expected a full 40-character commit SHA")
+    try:
+        done = subprocess.run(["git", "rev-parse", "--show-toplevel", "HEAD"], capture_output=True, text=True,
+                              timeout=10, cwd=root)
+        lines = done.stdout.strip().splitlines()
+        # A copied tree nested inside another checkout must not inherit that checkout's revision.
+        if done.returncode == 0 and len(lines) == 2 and Path(lines[0]).resolve() == root and _known_commit(lines[1]):
+            return lines[1].lower()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    commit = os.environ.get("SUPERINFER_SOURCE_COMMIT", "").strip()
+    if _known_commit(commit):
+        return commit.lower()
+    raise Refused("unknown source revision: need SOURCE_REVISION, a git checkout, or "
+                  "SUPERINFER_SOURCE_COMMIT with a full 40-character commit SHA")
 
 
 def judge(report: dict[str, Any], protocol: Protocol, *, runtime: str, collectives: int = 0) -> str | None:
     """None when the report is a complete, deterministic run of `protocol` on `runtime` with `collectives` per
     token; else the first reason."""
+    if not _known_commit(report.get("commit")):
+        return f"unknown source revision: commit={report.get('commit')!r}; expected a full 40-character SHA"
     if report["runtime"] != runtime:
         return f"runtime {report['runtime']}, expected {runtime}"
     if report["collectives_per_token"] != collectives:
@@ -683,6 +711,7 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     print(f"{tag}: protocol {json.dumps(asdict(base))}{' (dry run: no device)' if a.dry_run else ''}", flush=True)
     refused = None
     try:
+        _commit()  # Refuse unidentified source before writing a fixture or touching a device.
         if a.dry_run:
             _, report, reason, refused = dry_run(base, fixture_root=a.fixture)
         else:

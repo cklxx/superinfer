@@ -373,7 +373,8 @@ def map_parameters(index: CheckpointIndex, plan: Any, *, packed_weights: bool | 
 def _keep_packed(index: CheckpointIndex, op: Any, key: str, found: list[str], thin: list[str],
                  result: ParameterMap) -> None:
     where = f"op {op.name}#{op.index} weight {key}"
-    if op.kernel not in packed.OPERAND_KERNELS:
+    glue_fmt = packed.GLUE_OPERANDS.get((op.name, key)) if op.kernel is None else None
+    if op.kernel not in packed.OPERAND_KERNELS and glue_fmt is None:
         t = index.tensors[thin[0]]
         raise packed.PackedLayoutError(f"{where}: checkpoint tensor {thin[0]} is {t.dtype}, but {op.name} "
                                        f"({op.kernel or 'glue'}) does not read it as a GEMM operand, so it cannot "
@@ -387,6 +388,8 @@ def _keep_packed(index: CheckpointIndex, op: Any, key: str, found: list[str], th
         sname = index.resolve(packed.scale_name(name))
         sinfo = index.tensors[sname] if sname else None
         record = packed.classify(name, t.dtype, t.shape, (sinfo.dtype, sinfo.shape) if sinfo else None, where)
+        if glue_fmt is not None and record.fmt != glue_fmt:
+            raise packed.PackedLayoutError(f"{where}: checkpoint tensor {name} is {record.fmt}, needs {glue_fmt}")
         record = packed.PackedTensor(name, sname, record.fmt, record.shape)
         records.append(record)
         result.packed[name] = record

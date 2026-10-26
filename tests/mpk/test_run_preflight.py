@@ -9,8 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from superinfer.mpk.adapters.mirage import run_preflight
-from superinfer.mpk.adapters.mirage import wire
+from superinfer.mpk.adapters.mirage import run_preflight, wire
+from superinfer.mpk.adapters.mirage.engram_budget import format_budget
 from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
 from superinfer.mpk.builders.tp_shard import tp_shards
 from superinfer.mpk.builders.weights import FIXTURE_CONFIG
@@ -71,9 +71,10 @@ def test_explicit_subset_keeps_omissions_visible_and_drops_every_rank_gather(tmp
     assert json.dumps(cfg, sort_keys=True) == original
     record = tmp_path / "plan.json"
     assert run_preflight.main(["--drop-engram-layers", "--record", str(record)]) == 0
-    assert capsys.readouterr().out.strip() == line
+    output = capsys.readouterr().out.strip()
     saved = json.loads(record.read_text())
     assert saved["dropped_engram_layers"] == [1, 14] and saved["unmodeled"]["engram_layer_ids"] == line
+    assert output == line + "\n" + format_budget(subset, saved["engram_budget"])
 
 
 def test_cpu_rehearsal_records_its_wall_cap_without_changing_the_measurement_load(tmp_path):

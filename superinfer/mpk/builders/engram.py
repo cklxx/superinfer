@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from math import isqrt
+from math import isqrt, prod
 from typing import Any
 
 import numpy as np
@@ -164,17 +164,38 @@ class NgramHashMapping:
         return out.astype(np.int32)
 
 
+def _module_bytes(op: Any) -> None:
+    """Exact CPU operand bytes: int32 IDs, BF16 maths, checkpoint-width packed weights."""
+    from superinfer.mpk.builders.deepseek_v4_1 import _op_bytes
+
+    _op_bytes(op, 2)
+    integer_keys = {"ngram_token_ids", "engram_hash_ids"}
+    op.activation_bytes = sum(prod(shape) * (4 if key in integer_keys else 2)
+                              for operands in (op.inputs, op.outputs) for key, shape in operands.items())
+    if op.weight_format == "w4a8":
+        if op.name == "engram_gather":
+            rows, width = op.weights["engram.embed.weight"]
+            op.param_bytes = rows * width + rows * (width // 32)
+        elif op.name == "engram_projection":
+            rows, width = op.weights["engram.wkv"]
+            op.param_bytes = rows * width + -(-rows // 32) * (width // 32)
+
+
 def build_engram_gather_plan(config: Mapping[str, Any], *, layer: int, batch: int = 1,
-                             row_range: tuple[int, int] | None = None) -> Any:
+                             row_range: tuple[int, int] | None = None, weights: str = "bf16") -> Any:
     """An explicit Engram module subplan: host windows -> hash IDs -> local BF16 rows.
 
     This subplan does not manufacture an hc_mult trunk or claim to execute the decoder.
     `row_range` is the owning rank's [lo, hi) block, as recorded by TPShard.gathers.
     External ngram_token_ids are compressed, newest-first windows, not raw input_tokens.
+    `weights='w4a8'` keeps the release FP8 table with per-row/32-column scales;
+    the adapter widens selected rows only. `bf16` takes an already widened table.
     """
-    from superinfer.mpk.builders.deepseek_v4_1 import GraphPlan, PlanOp, _op_bytes, derive_dims
+    from superinfer.mpk.builders.deepseek_v4_1 import WEIGHT_FORMATS, GraphPlan, PlanOp, derive_dims
 
     cfg = config.get("text_config", config)
+    if weights not in WEIGHT_FORMATS:
+        raise ValueError(f"Engram weights must be one of {WEIGHT_FORMATS}")
     mapping = NgramHashMapping.from_config(config)
     if layer not in mapping.layer_ids or batch < 1:
         raise ValueError("Engram module needs a configured layer and positive batch")
@@ -188,6 +209,8 @@ def build_engram_gather_plan(config: Mapping[str, Any], *, layer: int, batch: in
     dim = int(cfg["engram_head_dim"])
     if dim < 1:
         raise ValueError("Engram head dimension must be positive")
+    if weights == "w4a8" and dim % 32:
+        raise ValueError("Packed Engram head dimension must be a multiple of 32")
     ids, gathered = (batch, order * heads), (batch, order * heads, dim)
     ops = [
         PlanOp("engram_hash", "engram", None, inputs={"ngram_token_ids": (batch, order + 1)},
@@ -198,25 +221,27 @@ def build_engram_gather_plan(config: Mapping[str, Any], *, layer: int, batch: in
     ]
     for index, op in enumerate(ops):
         op.index = index
-        _op_bytes(op, 2)
+        op.weight_format = weights
+        _module_bytes(op)
     derived = derive_dims(cfg)
     return GraphPlan(model_type="engram", batch=batch, seq_len=1, max_new=1, dtype="bf16", device="cpu",
                      target_cc=90, attention_impl="engram module", include_mtp=False, ops=ops, derived=derived,
                      unmodeled={"engram_layer_ids": "Engram rows have no wired projection or engram_gate consumer"},
-                     kv_cache_bytes=0, engram_layer_ids=(layer,))
+                     kv_cache_bytes=0, engram_layer_ids=(layer,), weights=weights)
 
 
 def build_engram_plan(config: Mapping[str, Any], *, layer: int, batch: int = 1,
-                      row_range: tuple[int, int] | None = None) -> Any:
+                      row_range: tuple[int, int] | None = None, weights: str = "bf16") -> Any:
     """Engram module: explicit host windows and [batch,hc_mult,hidden] trunk -> gated trunk.
 
     The projection and both RMSNorm weights use the released checkpoint tensor names.
+    `weights='w4a8'` also keeps projection codes with their 32x32 block scales.
     No HC mixing, decoder execution, tokenizer compression or remote gather is implied.
     """
-    from superinfer.mpk.builders.deepseek_v4_1 import PlanOp, _op_bytes
+    from superinfer.mpk.builders.deepseek_v4_1 import PlanOp
 
     cfg = config.get("text_config", config)
-    plan = build_engram_gather_plan(config, layer=layer, batch=batch, row_range=row_range)
+    plan = build_engram_gather_plan(config, layer=layer, batch=batch, row_range=row_range, weights=weights)
     hc, hidden = int(cfg["hc_mult"]), int(cfg["hidden_size"])
     if hc < 1:
         raise ValueError("Engram gate needs positive hc_mult")
@@ -232,6 +257,7 @@ def build_engram_plan(config: Mapping[str, Any], *, layer: int, batch: int = 1,
     ]
     for index, op in enumerate(plan.ops):
         op.index = index
-        _op_bytes(op, 2)
+        op.weight_format = weights
+        _module_bytes(op)
     plan.unmodeled = {}
     return plan

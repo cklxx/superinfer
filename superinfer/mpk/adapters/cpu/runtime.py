@@ -16,7 +16,7 @@ ranks sum cannot reach a BF16 bit: 8 ranks reproduce one rank's logits exactly (
 Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emits with kernel=None):
 
     embedding                 row gather from embed_tokens
-    engram_hash/gather        host n-gram windows -> hash IDs -> index_select on the owning BF16 row block
+    engram_hash/gather        host n-gram windows -> hash IDs -> select owning BF16 or FP8 row-scale rows
     engram_projection/gate    gathered rows -> KV projection -> normalized dot, signed sqrt, sigmoid and residual
     rmsnorm_hopper            x * rsqrt(mean(x^2) + rms_norm_eps) * weight
     linear_swapAB_hopper      x @ W.T; op.repeat > 1 splits input and W into that many groups (the o_groups Wv)
@@ -65,14 +65,15 @@ from typing import Any
 
 import torch
 
-from superinfer.mpk.builders.packed_weight import PackedWeight
-from superinfer.mpk.builders.weights import LOAD_DTYPES, fuse_weights
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
 from superinfer.mpk.builders.engram import NgramHashMapping, engram_plan_gaps
-from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_tensor, tp_shards
+from superinfer.mpk.builders.packed_weight import PackedWeight
+from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_slice, rank_tensor, tp_shards
+from superinfer.mpk.builders.weights import LOAD_DTYPES, fuse_weights
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
 from superinfer.mpk.builders.v41_rope import rope_inv_freq, rope_kind
+from superinfer.mpk.builders.weights import fuse_weights
 
 PAGE_SIZE = SPARSE_PAGE_SIZE
 OPERAND_TILE = 256  # rows of a packed matrix dequantised per GEMM call: the only BF16 copy that ever exists
@@ -419,21 +420,24 @@ def _engram_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int)
         raise UnsupportedOpError(f"CPU runtime: {_label(op)} needs integer row IDs")
     ids, weight = env["engram_hash_ids"].to(torch.int64), rt.weight(op)
     lo, hi = int(op.attrs["row_start"]), int(op.attrs["row_end"])
-    if weight.dtype != torch.bfloat16 or weight.shape[0] != hi - lo:
-        raise UnsupportedOpError(f"CPU runtime: {_label(op)} needs a BF16 row block [{lo}, {hi})")
+    if weight.shape[0] != hi - lo or (not isinstance(weight, PackedWeight) and weight.dtype != torch.bfloat16):
+        raise UnsupportedOpError(f"CPU runtime: {_label(op)} needs a BF16 or packed FP8 row block [{lo}, {hi})")
     outside = (ids != -1) & ((ids < lo) | (ids >= hi))
     if outside.any():
         row = int(ids[outside][0])
         raise UnsupportedOpError(f"CPU runtime: {_label(op)} row {row} is outside local block [{lo}, {hi}); "
                                  "remote Engram gathering needs engram_nvshmem_get (NVSHMEM)")
     local = torch.where(ids == -1, 0, ids - lo)
-    rows = torch.index_select(weight, 0, local.reshape(-1)).reshape(*ids.shape, weight.shape[-1])
+    rows = (weight.gather_rows(local.reshape(-1)) if isinstance(weight, PackedWeight)
+            else torch.index_select(weight, 0, local.reshape(-1)))
+    rows = rows.reshape(*ids.shape, weight.shape[-1])
     return {_out(op): rows.masked_fill((ids == -1)[..., None], 0)}
 
 
 def _engram_projection(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     rows = env["engram_rows"].flatten(1)
-    kv = torch.nn.functional.linear(rows, rt.weight(op))
+    weight = rt.weight(op)
+    kv = _packed_linear(rows, weight) if isinstance(weight, PackedWeight) else torch.nn.functional.linear(rows, weight)
     return {_out(op): kv.reshape(op.outputs[_out(op)])}
 
 

@@ -38,7 +38,10 @@ DROP_ENGRAM=${W4A8_DROP_ENGRAM:-0}  # 1 = run the recorded Engram-free subset
 export W4A8_DROP_ENGRAM=$DROP_ENGRAM
 PY=${PY:-$ROOT/.venv/bin/python}
 RUNS=${RUNS:-$ROOT/lab/runs}
-SHA=$(git rev-parse HEAD 2>/dev/null || echo nogit)
+SHA=""
+if [ -r "$ROOT/SOURCE_REVISION" ]; then IFS= read -r SHA < "$ROOT/SOURCE_REVISION"; fi
+if [[ ! "$SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then SHA=$(git rev-parse HEAD 2>/dev/null || true); fi
+if [[ ! "$SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then SHA=${SUPERINFER_SOURCE_COMMIT:-unknown}; fi
 CAP_MIN=${W4A8_CAP_MIN:-90}  # the whole run, fixture write and compile included: docs/reports/g6-single-card-protocol.md
 OUT=$RUNS/$KIND-w4a8-$(date -u +%Y%m%dT%H%M%SZ)-${SHA:0:7}
 mkdir -p "$OUT" || exit 2

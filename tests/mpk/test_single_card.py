@@ -12,10 +12,18 @@ scripts/bench-w4a8.sh).
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
 
 import pytest
 
 from superinfer.mpk.adapters.mirage import single_card as sc
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_the_protocol_is_g6() -> None:
@@ -87,7 +95,8 @@ def test_spec_report_refuses_invalid_verification_records(step: sc.VerificationS
 
 def _report(**over: object) -> dict:
     p = sc.DRY_PROTOCOL
-    base = {"runtime": "cpu", "out_lengths": [p.out] * p.reps, "out_of_vocab": [], "deterministic": True,
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    base = {"commit": commit, "runtime": "cpu", "out_lengths": [p.out] * p.reps, "out_of_vocab": [], "deterministic": True,
             "drift": [], "ttft_ms": 1.0, "itl_p50_ms": 1.0, "itl_p95_ms": 1.0, "decode_tok_s": 1.0, "e2e_tok_s": 1.0,
             "peak_hbm_bytes": None, "itl_resolution": 1.0, "collectives_per_token": 0, "first_ids": list(range(p.first_ids))}
     return {**base, **over}
@@ -104,6 +113,58 @@ def _report(**over: object) -> dict:
 def test_the_verdict_names_the_first_thing_wrong(over, runtime, reason) -> None:
     got = sc.judge(_report(**over), sc.DRY_PROTOCOL, runtime=runtime)
     assert got == reason if reason is None else reason in got
+
+
+def test_packaged_source_without_git_reports_its_recorded_revision(tmp_path) -> None:
+    # Commit the actual working source in an isolated repository, package it with the production script,
+    # then run the real two-layout CPU bench from the resulting tree. No git lookup is replaced.
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    files = set(subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).splitlines())
+    files.add("scripts/package-source.sh")
+    for name in files:
+        if (ROOT / name).is_dir():  # gitlinks have no file payload in a source archive
+            continue
+        dest = checkout / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / name, dest)
+    git = ["git", "-c", "user.name=source-test", "-c", "user.email=source-test@localhost",
+           "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "source revision CPU reproduction"]):
+        subprocess.run([*git, *args], cwd=checkout, check=True, capture_output=True, timeout=60)
+    expected = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
+    tree_hash = subprocess.check_output(["git", "rev-parse", "HEAD^{tree}"], cwd=checkout, text=True).strip()
+    archive = tmp_path / "source.tar.gz"
+    subprocess.run(["bash", "scripts/package-source.sh", str(archive)], cwd=checkout, check=True,
+                   capture_output=True, timeout=60)
+    tree = tmp_path / "tree-without-git"
+    with tarfile.open(archive) as package:
+        package.extractall(tree, filter="data")
+    assert not (tree / ".git").exists()
+    assert subprocess.run(["git", "rev-parse", "HEAD"], cwd=tree, capture_output=True).returncode != 0
+    assert (tree / "SOURCE_REVISION").read_text().splitlines() == [expected, f"tree {tree_hash}"]
+    env = {**os.environ, "PY": sys.executable, "PYTHONPATH": str(tree), "RUNS": str(tmp_path / "runs"),
+           "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
+           # The packaged record takes precedence even over a different, real operator-supplied revision.
+           "SUPERINFER_SOURCE_COMMIT": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()}
+    done = subprocess.run(["bash", "scripts/bench-w4a8.sh", "--dry-run", "--prompt", "1", "--out", "2",
+                           "--warmup", "0", "--reps", "1"], cwd=tree, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+    reports = [json.loads(line[7:]) for line in done.stdout.splitlines() if line.startswith("REPORT ")]
+    assert len(reports) == 2 and [r["cards"] for r in reports] == [1, 8]
+    assert all(r["commit"] == expected and len(r["commit"]) == 40 and r["status"] == "dry-run" for r in reports)
+    assert done.stdout.strip().splitlines()[-1].startswith("BENCH-W4A8: DRY-RUN PASS ")
+    assert f"bench-w4a8: commit {expected}," in done.stderr
+
+
+def test_judge_refuses_a_report_without_a_known_source_revision() -> None:
+    report = _report()
+    assert sc.judge(report, sc.DRY_PROTOCOL, runtime="cpu") is None
+    for commit in (None, "unknown", "", "1234567", "0" * 40, "g" * 40):
+        reason = sc.judge({**report, "commit": commit}, sc.DRY_PROTOCOL, runtime="cpu")
+        assert reason is not None and "unknown source revision" in reason and "commit=" in reason
+    del report["commit"]
+    assert "unknown source revision" in sc.judge(report, sc.DRY_PROTOCOL, runtime="cpu")
 
 
 def test_a_reduced_or_values_free_fixture_is_refused_for_the_smoke(tmp_path) -> None:
