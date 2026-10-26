@@ -81,5 +81,5 @@ Each word is replaced by the command that proves it, or by `open` plus the reaso
 ## Progress
 
 ```
-G0 python -I scripts/v41-shard-headers.py → total 510286023000 = 475.24 GiB, index diff 0 (docs/reports/g0-storage-map.md) | G1 open | G2 open | G3 open | G4 open | G5 open | G6 open | G7 waiting
+G0 python -I scripts/v41-shard-headers.py → total 510286023000 = 475.24 GiB, index diff 0 (docs/reports/g0-storage-map.md) | G1 open | G2 open | G3 open | G4 SUPERINFER_RUN_GPU=1 pytest tests/mpk/test_packed_device.py → 17 passed on SM89 against deepinfer dequantise + BF16 GEMM; wire --compile-only --glue sm_90a PASS; --register-only --packed 901/901 (docs/reports/task1-packed-operand.md) | G5 open | G6 open | G7 waiting
 ```

@@ -301,8 +301,8 @@ _UNMODELED = {
     "sliding_window": "the SWA branch is not emitted; paged_attention_hopper rejects window_size != 0",
     "kv_source_layer_ids": "cross-layer KV sharing is not modelled: every layer owns its KV cache",
     "index_topk": "the DSA indexer is V41INDEX's (attention_impl); the default dense path has none",
-    "quantization_config": "FP8/FP4 checkpoint weights are counted dequantized to the plan dtype; "
-    "the owned SM90 linear and MoE tasks are BF16-only",
+    "quantization_config": "FP8/FP4 checkpoint weights are counted dequantized to the plan dtype in param_bytes; "
+    "they stay packed on the device (v41_linear_packed_sm90, v41_moe_packed_sm90)",
 }
 
 # The sparse path plans compressed KV, the indexer and the window rows, and reads KV and index sources across

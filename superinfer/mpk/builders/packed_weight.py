@@ -60,6 +60,15 @@ class PackedWeight:
     def nbytes(self) -> int:
         return self.codes.numel() + self.scale.numel()
 
+    def row_scales(self) -> torch.Tensor:
+        """uint8 [..., N, K/32]: one scale byte per row and 32-value group, the device tasks' scale operand
+        (v41_packed_linear_hopper.cuh). FP8's 32x32 grid is copied to each of its block's rows, a lossless
+        expansion costing K/32 bytes per row (1/32 of the codes); FP4 is already per row."""
+        if self.fmt == packed.FP4:
+            return self.scale
+        rows = self.shape[-2]
+        return self.scale.repeat_interleave(packed.BLOCK, dim=-2)[..., :rows, :].contiguous()
+
     def rows(self, start: int, stop: int, expert: int | None = None) -> torch.Tensor:
         """BF16 operand tile [stop - start, K] of one matrix: the weight, or routed expert `expert`."""
         codes, scale = self.codes, self.scale
