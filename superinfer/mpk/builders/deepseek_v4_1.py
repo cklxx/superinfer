@@ -337,6 +337,12 @@ def _task_op(method: str, name: str, stage: str, batch: int, **kw: Any) -> PlanO
     return PlanOp(name, stage, task.register_name, task=task, blockers=blockers, **kw)
 
 
+def _rope_tables(context: int, rope: int) -> dict[str, tuple[int, int]]:
+    """The cos/sin tables an SM90 RoPE task reads, [position, rope / 2]: plan weights no checkpoint stores
+    (`weights.COMPUTED_WEIGHTS`), built from config.json when the weights are fused."""
+    return {"cos": (context, rope // 2), "sin": (context, rope // 2)}
+
+
 def _absent_op(key: str, name: str, stage: str, **kw: Any) -> PlanOp:
     return PlanOp(name, stage, None, blockers=(SM90_ABSENT[key], *kw.pop("blockers", ())), **kw)
 
@@ -388,8 +394,9 @@ def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
                                       page_size=SPARSE_PAGE_SIZE)
     record = shape.kv_record_bytes  # head_dim E4M3 codes + one UE8M0 byte per 32 lanes
     ratio = shape.compress_ratios[layer]
+    rope = _rope_tables(spec.context, spec.qk_rope_head_dim)
     ops = [_absent_op("swa_kv_store", "swa_kv_store", "attn", inputs={"q_a_kv": (b, ql + spec.num_kv_heads * hd)},
-                      outputs={"swa_cache": (b, shape.window, record)}, weights={"kv_norm.weight": (hd,)},
+                      outputs={"swa_cache": (b, shape.window, record)}, weights={"kv_norm.weight": (hd,), **rope},
                       notes=("the last head_dim columns of q_a_kv (Wkv.A); one ring of sliding_window records per "
                              "request",))]
     pages = width = None
@@ -407,7 +414,7 @@ def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
                                                           if ratio > 1 else "A only (mla_attn.py:86-94)"),)),
             _absent_op("kv_compress", "kv_compress", "attn", inputs={"kv_proj": (b, proj[1])},
                        outputs={"kv_cache_c": (pages, SPARSE_PAGE_SIZE, record), "kv_c": (b, hd)},
-                       weights={"compressor.norm.weight": (hd,)},
+                       weights={"compressor.norm.weight": (hd,), **rope},
                        buffers=({"kv_state": (b, ratio, proj[1])} if ratio > 1 else {}),
                        notes=(f"one compressed row per {ratio} tokens; kv_state holds the C2 window",)),
             _task_op("linear_layer", "index_k_proj", "attn", b, inputs={"kv_c": (b, hd)},
@@ -415,7 +422,7 @@ def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
                      notes=("KProject on the compressor's post-norm, pre-RoPE row (index_attn.py store_index_kv)",)),
             _absent_op("index_k_store", "index_k_store", "attn", inputs={"index_k_proj": (b, idim)},
                        outputs={"k": (pages, SPARSE_PAGE_SIZE, idim), "k_scale": (pages, SPARSE_PAGE_SIZE)},
-                       weights={"indexer.k_norm.weight": (idim,)}),
+                       weights={"indexer.k_norm.weight": (idim,), **rope}),
         ]
     if shape.is_index_source(layer):
         ih, idim = shape.index_n_heads, shape.index_head_dim
@@ -431,7 +438,7 @@ def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
                      notes=("attn.py fuses this with the compressor projection (current_hidden_proj)",)),
             _absent_op("index_q_prep", "index_q_prep", "attn",
                        inputs={"index_q_bf16": (b, ih * idim), "index_w_bf16": (b, ih)},
-                       outputs={"q": (b, ih, idim), "weights": (b, ih)}),
+                       outputs={"q": (b, ih, idim), "weights": (b, ih)}, weights=rope),
         ]
     why = "{kernel} is planned by v41_attention.py and not in the plan's task table; the runtime adapter supplies it"
     for row in rows:
@@ -541,7 +548,7 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
     ops += [op for op in attn_ops if op.name not in _BEFORE_Q_B]
     ops += [
         _absent_op("inverse_rope", "attn_inverse_rope", "attn", inputs={"attn_out": (b, heads * hd)},
-                   outputs={"attn_out": (b, heads * hd)}),
+                   outputs={"attn_out": (b, heads * hd)}, weights=_rope_tables(context, v["qk_rope_head_dim"])),
         _task_op("linear_layer", "wv_group", "attn", b, inputs={"attn_out": (b, heads * hd)},
                  outputs={"wv": (b, groups * ol)}, weights={"Wv.group": (ol, v["wv_group_dim"])}, repeat=groups,
                  notes=(f"{groups} linear tasks, one per o_group slice of attn_out",)),
