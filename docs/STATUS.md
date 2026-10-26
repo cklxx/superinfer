@@ -11,23 +11,16 @@ Every number came from the command in the threshold column, run in this worktree
 | G4 two real adapters | `fake 0`; portable `58 passed, 189 deselected` in 43.6 s; full `174 passed, 73 skipped, 0 failed` | fake count 0 and `pytest -q -m portable` green | PASS | fea7f88 | 10:24 |
 | G5 build env | exit `1`, 4 REFUSED lines (CUDA 13.4 `dim3`, gcc 16 `target_compile_features`, no py3.12 at /workspace, no `libz3.so`) | refuses on the measured mismatch | PASS | fea7f88 | 10:24 |
 | G6 CPU path | `tests/mpk/test_serve_path.py` 2 passed | one HTTP request returns real prompt-dependent ids and writes a run log | PASS | fea7f88 | 10:24 |
-| G7 device smoke | preflight: release config `40` violations, H200 fixture `0` | tokens return and `metrics()["runtime"] == "mirage"` | BLOCKED: q_a_norm 1280 | fea7f88 | 10:26 |
+| G7 device smoke | preflight: release config `0` violations (was 40), H200 fixture `0`; 8 tokens on the bf16 fixture on one H200 | tokens return and `metrics()["runtime"] == "mirage"` | PASS on the fixture; open for the real W4A8 weights | 021251e | 11:05 |
 | G8 measured run | not measured | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs device | fea7f88 | 10:26 |
 
-## The one thing that blocks the rental
+## The q_a_norm 1280 compile error is closed (lead3 `021251e`)
 
-`scripts/preflight-graph.py --config tests/server/models/checkpoints/deepseek_v4_1/config.json` reports 40
-violations, one per layer: `q_a_norm#N task_type=154 (rmsnorm_hopper)` with width 1280, `BYTES_PER_THREAD=10`
-against `rmsnorm_hopper.cuh:40`'s `static_assert(BYTES_PER_THREAD % 4 == 0)`. It is a compile error, not a
-launch fault: `NUM_THREADS` is the template default 256 (`rmsnorm_hopper.cuh:19`), so 1280 / 256 * 2 = 10 bytes
-per thread, and 10 % 16, 10 % 8 and 10 % 4 all fail. The fixture passed every earlier rental because its
-`q_lora_rank` is not 1280; the release config's is. A rental now would die in the build, before the first token.
-
-The fix has two shapes, and the cheap one is a header patch in the existing patch set: make `EVEN_SPLIT` false
-when the even split leaves fewer than 4 bytes per thread, so the copy falls back to the whole row (2560 bytes,
-128-bit copy-async, one short tile) instead of failing the assert. `scripts/mirage-native-patches/` is where
-patched vendor files already live, and this box cannot compile CUDA (G5 refuses), so the proof is
-`preflight-graph.py` at 0 violations on the release config and 0 on the fixture, plus a test that pins both.
+`rmsnorm_hopper.cuh:32-34` copies the whole row when the even split is under a 32-bit copy (1280 / 256 * 2 = 10
+bytes). The fix is in the copied runtime header, which the JIT compiles against; `scripts/mirage-native-patches/`
+patches only Mirage's own sources and would not reach it. nvcc 12.8 + g++-14 on this box: the `e89673f` header
+fails the static_assert at 1280 for sm_90a, the new one compiles. Preflight is 0 on both configs and
+`tests/mpk/test_preflight_graph.py` pins it.
 
 ## Notes that change a decision
 
@@ -44,3 +37,20 @@ patched vendor files already live, and this box cannot compile CUDA (G5 refuses)
 - The 8-card design's scripts are tracked at `scripts/8card/mem.py` and `lat.py`; rerun from the repo they give
   509.32 GB stored, and for (8,8,8) 64.78 GB per card, 3.662 GB a token, 1.520 ms.
 - Spend unchanged: $3.48 across three H200 rentals (`docs/cost-ledger.md`). No rental was made this cycle.
+
+## 2026-10-26 — the single-card smoke is done, the W4A8 path is the next gate
+
+- **Measured on one rented H200**: the V4.1 plan registers (`sm_cnt: 132`), the megakernel compiles and
+  launches, `/v1/completions` returns 8 tokens (`backend: V41Backend`). Warm decode on the 4-layer
+  fixture: 1529 / 2009 / 2372 tok/s, ITL p50 0.63 / 0.47 / 0.40 ms. The fixture is bf16 and random, so
+  these numbers prove the path, not the model (docs/reports/h200-first-tokens.md).
+- **Three real defects found and fixed on the way**: the plan declared RoPE `cos`/`sin` tables that
+  nothing built (`4e41b80`); the narrow linear tiles handed TMA a 2-byte-aligned base (`5faa8fa`); the
+  MoE grids split on the wrong axes, so experts were recomputed or skipped (`821baae`).
+- **The real checkpoint cannot load yet**: it is MXFP8 (dense) + MXFP4 (experts) with E8M0 scales, and
+  every owned SM90 task is bf16-only (docs/checkpoint-v41.md:90-96). `docs/checklist-w4a8-mpk.md` turns
+  that into gates G0–G7: measure the storage map from shard headers, one conversion script, the plan's
+  dtype policy, a decode-faithful fixture (40 layers, real shapes, one token per step), SM90 tasks that
+  take W4A8, rehearsed pre-flight scripts, a fixed single-card protocol, and only then multi-card.
+- **Branch hygiene**: main, `lead3` (the integration line) and `w4a8` (the checklist) are the only
+  branches; 3 worktrees, 2 live leads, no rented instance, $5.76 spent today.
