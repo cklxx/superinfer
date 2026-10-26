@@ -12,7 +12,7 @@
 # lab/runs/ledger.jsonl: stamp, kind, commit, step reached, failed step and line, GPU-min charged at the caps, verdict.
 #
 # Steps, in order, stopping at the first that fails:
-#   preflight   clean tree, venv, checkpoint, 8x H200, ports free
+#   preflight   Engram plan refusal (before loading), clean tree, venv, checkpoint, 8x H200, ports free
 #   deepinfer   DeepInfer server --ep 8 (8 GPUs), lab/run.py lab/configs/s3_serve.yaml, stop, collect
 #   mpk         the planned device weight bytes against MPK_WEIGHT_BUDGET_GB (refused above it, before anything loads),
 #               MPK server on GPU 0, wait /health, scripts/blackbox.py, lab/run.py lab/configs/s3_mpk.yaml, stop, collect
@@ -151,6 +151,12 @@ step() {  # step <name> <function>: run it, print the STEP line; stop the sessio
     echo "STEP $name exit=0 $(( $(date +%s) - t0 ))s PASS (not executed: row pending device)"
   elif [ $rc = $DEP_ABSENT ]; then
     echo "STEP $name exit=$rc $(( $(date +%s) - t0 ))s FAIL (dependency absent: $ABSENT); row pending device, continuing"
+  elif [ $rc = 3 ]; then
+    echo "STEP $name exit=3 $(( $(date +%s) - t0 ))s REFUSED"
+    FAILED_STEP=$name VERDICT=REFUSED
+    FAILURE=$(grep -v '^[[:space:]]*$' "$SESSION/step-$name.txt" | tail -n1)
+    echo "Logs kept: $SESSION and $RUNS/*-$TAG"
+    exit 3
   else
     echo "STEP $name exit=$rc $(( $(date +%s) - t0 ))s FAIL"
     FAILED_STEP=$name VERDICT=FAIL
@@ -166,6 +172,16 @@ step() {  # step <name> <function>: run it, print the STEP line; stop the sessio
 preflight() {
   [ -x "$PY" ] || { echo "no python at $PY (link or create .venv)"; return 1; }
   "$PY" -c "import httpx, yaml, jsonschema" || { echo "venv lacks httpx/yaml/jsonschema"; return 1; }
+  if [ $SMOKE = 0 ]; then
+    local engram_args=() rc
+    if [ $DRY = 1 ]; then engram_args+=(--dry-run); fi
+    if [ -n "$MODEL" ]; then
+      [ -f "$MODEL/config.json" ] || { echo "no $MODEL/config.json"; return 1; }
+      engram_args+=(--config "$MODEL/config.json")
+    fi
+    "$PY" -m superinfer.mpk.adapters.mirage.run_preflight "${engram_args[@]}"; rc=$?
+    [ $rc = 0 ] || return "$rc"
+  fi
   local dirty; dirty=$(git status --porcelain)
   if [ -n "$dirty" ]; then echo "git tree is dirty:"; echo "$dirty" | head -n5; return 1; fi
   echo "commit $SHA, tree clean"
