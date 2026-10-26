@@ -54,3 +54,32 @@ pytest -q -m portable
 
 Both tails are quoted in the merge commit. Logs: `/data/tmp/lead3-supervisor/hash-{mpk,portable}.log`.
 No guard, test or device claim changed. The row gather and gate remain under worker implementation/review.
+
+## CPU module review and merge
+
+`cx-engram2` through `22d7c78` was tested in `/data/tmp/lead3-supervisor/review-engram` and merged as `0474f17`.
+This includes `fdee8d4` (local BF16 gather), `3fb9ce6` (KV projection and gate) and `22d7c78` (adapter-specific validation).
+The supplied module inputs are compressed n-gram windows and an HC trunk; the full decoder is not claimed.
+
+```text
+pytest tests/mpk -q
+238 passed, 77 skipped, 2 warnings in 284.07s (0:04:44)
+pytest -q -m portable
+114 passed, 281 deselected, 2 warnings in 109.04s (0:01:49)
+```
+
+The pinned TileKernels CPU gate reference was independently executed at widths 8, 64 and 5120 with image masks.
+Widths 8 and 64 were bit-identical (256 and 2048 values); width 5120 matched 163829 of 163840 values bit-for-bit,
+with maximum difference 1 BF16 ulp. The ordinary loader and module dispatch are covered by the collision fixture.
+G1 remains 901/901; G3 and Python fake scans remain 0. Full release wiring still refuses before device imports.
+Logs: `/data/tmp/lead3-supervisor/engram-{mpk,portable}.log`.
+
+Header-only release-cut arithmetic, measured at `0f4e3c2`: 984 ops and 81 collectives per rank; Engram table rows
+384006168 + 384016682, 393227699200 bytes = 366.22 GiB total, 45.78 GiB per rank. Weight bytes give 36.32 GiB
+per rank. Exact resident bytes round to 82.09 GiB, with budget 111.62 GiB and headroom 29.52 GiB. The brief's
+82.10 GiB is the sum of already-rounded 45.78 and 36.32; it is not the rounding of the exact byte sum.
+
+The preflight assignment moved externally to CX2 on branch `cx-runpreflight`, based on `0f4e3c2`. The supervisor
+confirmed its process and branch, then held the duplicate pending CX4 prompt under `q-cx4/superseded/`; the prior
+active CX4 entry completed normally. Concrete review corrections for default refusal and rounding are queued in
+`q-cx2/01-supervisor-review.md`. No unrelated DSpark work was merged.
