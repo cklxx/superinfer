@@ -64,8 +64,8 @@ LAYOUTS = {1: None, 8: "(8, 8, 8)"}  # world -> the tensor- and expert-parallel 
 # runtime (`measured_on` says which)
 DEVICE_FIELDS = ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "decode_tok_s", "e2e_tok_s", "peak_hbm_bytes",
                  "torch_peak_bytes", "collective_share_of_itl")
-# The Engram-free subset is an explicit, recorded omission: only the CLI switch turns it on.
-DROP_ENGRAM = False
+# The Engram-free subset is an explicit, recorded omission; the wrapper script turns it on.
+DROP_ENGRAM = os.environ.get("W4A8_DROP_ENGRAM", "") == "1"
 FIXTURE_DIR = Path.home() / ".cache" / "superinfer" / "w4a8-fixture"
 
 
@@ -593,10 +593,7 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     p.add_argument("--fixture", type=Path, default=FIXTURE_DIR, help=f"fixture checkpoint dir (default {FIXTURE_DIR})")
     p.add_argument("--dry-run", action="store_true", help="no device: plan checks and the protocol on the CPU")
     p.add_argument("--report", type=Path, help="also append the REPORT JSON to this file")
-    p.add_argument("--drop-engram-layers", action="store_true", help="run the recorded Engram-free subset")
     a = p.parse_args(argv)
-    global DROP_ENGRAM
-    DROP_ENGRAM = bool(a.drop_engram_layers)
     base = DRY_PROTOCOL if a.dry_run else PROTOCOL
     print(f"{tag}: protocol {json.dumps(asdict(base))}{' (dry run: no device)' if a.dry_run else ''}", flush=True)
     refused = None
@@ -840,13 +837,9 @@ def bench(argv: list[str]) -> int:
         p.add_argument("--layout", choices=("all", "single", "eight"), default="all")
         p.add_argument("--dry-run", action="store_true", help="CPU synthetic timing; no GPU or full fixture write")
         p.add_argument("--report", type=Path, help="append the same REPORT JSON lines to this file")
-        p.add_argument("--drop-engram-layers", action="store_true", help="run the recorded Engram-free subset")
-        p.add_argument("--drop-engram-layers", action="store_true", help="run the recorded Engram-free subset")
         for name in ("prompt", "out", "warmup", "reps"):
             p.add_argument(f"--{name}", type=int)
         a = p.parse_args(argv)
-        global DROP_ENGRAM
-        DROP_ENGRAM = bool(a.drop_engram_layers)
         base = DRY_PROTOCOL if a.dry_run else PROTOCOL
         protocol = replace(base, **{k: getattr(a, k) for k in ("prompt", "out", "warmup", "reps")
                                     if getattr(a, k) is not None})
