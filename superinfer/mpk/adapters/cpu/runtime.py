@@ -39,7 +39,7 @@ from typing import Any
 
 import torch
 
-from superinfer.mpk.builders.weights import fuse_weights
+from superinfer.mpk.builders.weights import fuse_weights, rope_inv_freq
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
@@ -59,25 +59,6 @@ def _label(op: Any) -> str:
 
 
 # -- RoPE ---------------------------------------------------------------------------------------------------------
-
-def _inv_freq(cfg: Mapping[str, Any]) -> torch.Tensor:
-    """Per-pair rotation frequencies over qk_rope_head_dim lanes; DeepSeek's yarn correction when rope_scaling is
-    yarn (`precompute_freqs_cis`: low frequencies divided by factor, a linear ramp between beta_fast and beta_slow)."""
-    dim, base = cfg["qk_rope_head_dim"], float(cfg.get("rope_theta", 10000.0))
-    freqs = 1.0 / base ** (torch.arange(0, dim, 2, dtype=torch.float64) / dim)
-    scaling = cfg.get("rope_scaling") or {}
-    if scaling.get("rope_type", scaling.get("type")) == "yarn":
-        factor, original = float(scaling["factor"]), float(scaling["original_max_position_embeddings"])
-
-        def correction(rotations: float) -> float:
-            return dim * math.log(original / (rotations * 2 * math.pi)) / (2 * math.log(base))
-
-        low = max(math.floor(correction(scaling.get("beta_fast", 32))), 0)
-        high = min(math.ceil(correction(scaling.get("beta_slow", 1))), dim - 1)
-        ramp = ((torch.arange(dim // 2, dtype=torch.float64) - low) / max(high - low, 1e-3)).clamp(0, 1)
-        freqs = freqs / factor * ramp + freqs * (1 - ramp)
-    return freqs
-
 
 def _rotate(x: torch.Tensor, positions: torch.Tensor, inv_freq: torch.Tensor, *, conjugate: bool = False) -> torch.Tensor:
     """NeoX (non-interleaved) RoPE on the last 2 * len(inv_freq) lanes of x [..., rows, lanes]; positions [rows]."""
@@ -111,7 +92,7 @@ class CPURuntime(BoundRuntime):
         if config is None:
             raise RuntimeError("CPU runtime: no checkpoint config; norms, RoPE and routing read it")
         self.cfg = dict(config.get("text_config", config))
-        self._inv_freq = _inv_freq(self.cfg)
+        self._inv_freq = rope_inv_freq(self.cfg)
         self._dtype = torch.bfloat16
         self.tensors: dict[str, torch.Tensor] = {}  # checkpoint name -> host tensor, until the first step fuses them
         self._w: dict[tuple[int, str], torch.Tensor] | None = None

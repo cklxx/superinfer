@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import mmap
 import struct
 import sys
@@ -157,6 +158,7 @@ class ParameterMap:
     unmapped_ops: list[str] = field(default_factory=list)  # "<op name>#<op index>", one per op missing a tensor
     unused_tensors: list[str] = field(default_factory=list)  # checkpoint tensors no plan op reads
     reasons: dict[str, str] = field(default_factory=dict)  # unmapped op -> the weight key and what is missing
+    config: Mapping[str, Any] = field(default_factory=dict)  # the checkpoint's config.json: what COMPUTED_WEIGHTS read
 
     def covers(self, op_index: int) -> bool:
         """True when op `op_index` owns weights and every one of them is mapped."""
@@ -220,6 +222,9 @@ _NO_TENSOR = {
     "eh_proj": "the V4.1 MTP block has no eh_proj; mtp.0.main_proj is [hidden, 3*hidden] (DSpark), not modelled",
 }
 
+# Plan weights no checkpoint stores: `fuse_weights` derives them from `ParameterMap.config` (`rope_tables`).
+COMPUTED_WEIGHTS = frozenset({"cos", "sin"})
+
 
 def _layer_prefix(layer: int | None, n_main: int) -> str | None:
     if layer is None:
@@ -264,11 +269,13 @@ def map_parameters(index: CheckpointIndex, plan: Any) -> ParameterMap:
         raise DtypeMismatchError(f"checkpoint config.json dtype {index.dtype} does not match plan dtype {plan.dtype}")
     accepted = {_PLAN_DTYPE[plan.dtype]} | _WIDER
     n_main = int(index.config.get("text_config", index.config)["num_hidden_layers"])
-    result = ParameterMap()
+    result = ParameterMap(config=index.config)
     narrow: list[str] = []
     for op in plan.ops:
         label = f"{op.name}#{op.index}"
         for key, shape in op.weights.items():
+            if key in COMPUTED_WEIGHTS:
+                continue
             found, why = _resolve_weight(index, key, shape, _layer_prefix(op.layer, n_main))
             if found is None:
                 if label not in result.reasons:
@@ -299,7 +306,8 @@ _FP32_WEIGHTS = {"gate.bias", "attn_sink"}
 def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict[tuple[int, str], Any]:
     """(op index, weight key) -> one bf16 (fp32 for `_FP32_WEIGHTS`) torch tensor of the plan's shape, on the device
     the uploaded checkpoint tensors live on. Many tensors feeding one weight concatenate along dim 0 in
-    `pmap.entries` order; each source is freed as soon as its weight is built. Imports torch."""
+    `pmap.entries` order; each source is freed as soon as its weight is built. Every op's COMPUTED_WEIGHTS (the
+    RoPE cos/sin tables) are built from `pmap.config` at the shape the op declares, in float32. Imports torch."""
     import torch
 
     groups: dict[tuple[int, str], list[str]] = {}
@@ -326,7 +334,60 @@ def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict
         dtype = torch.float32 if key in _FP32_WEIGHTS else torch.bfloat16
         out[(index, key)] = fused.to(dtype).reshape(shape).contiguous()
         del parts, fused
+    device = next(iter(out.values())).device if out else "cpu"
+    tables: dict[tuple[int, int], tuple[Any, Any]] = {}
+    for op in plan.ops:
+        for key in op.weights.keys() & COMPUTED_WEIGHTS:
+            if (op.index, key) in out:
+                continue
+            shape = tuple(op.weights[key])
+            if shape not in tables:
+                label = f"op {op.name}#{op.index} (layer {'-' if op.layer is None else op.layer})"
+                tables[shape] = tuple(t.to(device) for t in rope_tables(pmap.config, shape, label=label))
+            out[(op.index, key)] = tables[shape][key == "sin"].clone()
     return out
+
+
+# --- RoPE tables: the derived plan weights (every adapter) --------------------------------------------------------
+
+def rope_inv_freq(cfg: Mapping[str, Any]) -> Any:
+    """Per-pair rotation frequencies over qk_rope_head_dim lanes, float64; DeepSeek's yarn correction when
+    rope_scaling is yarn (`precompute_freqs_cis`: low frequencies divided by factor, a linear ramp between beta_fast
+    and beta_slow). `cfg` is the text config or the whole config.json. Imports torch."""
+    import torch
+
+    cfg = cfg.get("text_config", cfg)
+    dim, base = cfg["qk_rope_head_dim"], float(cfg.get("rope_theta", 10000.0))
+    freqs = 1.0 / base ** (torch.arange(0, dim, 2, dtype=torch.float64) / dim)
+    scaling = cfg.get("rope_scaling") or {}
+    if scaling.get("rope_type", scaling.get("type")) == "yarn":
+        factor, original = float(scaling["factor"]), float(scaling["original_max_position_embeddings"])
+
+        def correction(rotations: float) -> float:
+            return dim * math.log(original / (rotations * 2 * math.pi)) / (2 * math.log(base))
+
+        low = max(math.floor(correction(scaling.get("beta_fast", 32))), 0)
+        high = min(math.ceil(correction(scaling.get("beta_slow", 1))), dim - 1)
+        ramp = ((torch.arange(dim // 2, dtype=torch.float64) - low) / max(high - low, 1e-3)).clamp(0, 1)
+        freqs = freqs / factor * ramp + freqs * (1 - ramp)
+    return freqs
+
+
+def rope_tables(cfg: Mapping[str, Any], shape: tuple[int, ...], *, label: str = "rope table") -> tuple[Any, Any]:
+    """float32 cos, sin of `shape` = [positions, qk_rope_head_dim / 2]: row p, column i is the angle p * inv_freq[i]
+    from position 0, the layout the SM90 RoPE tasks index (`cos,sin [max_position, ROTARY_DIM / 2]`, interleaved or
+    not: interleaving picks the lanes a pair rotates, not the table). Imports torch."""
+    import torch
+
+    text = cfg.get("text_config", cfg)
+    if "qk_rope_head_dim" not in text:
+        raise FusionError(f"MPK wiring: {label} needs the checkpoint config's qk_rope_head_dim; the parameter map "
+                          f"carries no config")
+    if len(shape) != 2 or 2 * shape[1] != text["qk_rope_head_dim"]:
+        raise FusionError(f"MPK wiring: {label} rope table shape {shape} is not [positions, qk_rope_head_dim / 2 = "
+                          f"{text['qk_rope_head_dim'] // 2}]")
+    angle = torch.arange(shape[0], dtype=torch.float64)[:, None] * rope_inv_freq(text)[None, :]
+    return angle.cos().float().contiguous(), angle.sin().float().contiguous()
 
 
 # --- loading (inspection and tests) ------------------------------------------------------------------------------
