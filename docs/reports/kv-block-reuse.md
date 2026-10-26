@@ -334,7 +334,7 @@ tokens. No GPU smoke pass is claimed here.
 
 ## CPU proof and reproduction
 
-`superinfer/mpk/builders/kv_reuse.py` implements only the arithmetic oracle.
+`scripts/kv_reuse.py` implements only the arithmetic oracle.
 `tests/mpk/test_kv_reuse.py` runs its CLI as a black box on both config scopes,
 loads every layer/step from JSON, and independently checks the counts against
 actual sparse plan shapes. It also tests disjoint gathers, ring overwrite,
@@ -345,8 +345,8 @@ Every shell command begins with the required TMPDIR export. Use the existing
 project environment; no installs, GPU use or rental:
 
 ```bash
-export TMPDIR=/data/tmp; CUDA_VISIBLE_DEVICES='' SUPERINFER_RUN_GPU=0 /home/ckl/projects/superinfer/.venv/bin/python -m superinfer.mpk.builders.kv_reuse --trace /data/tmp/cx-kv-trace.json
-export TMPDIR=/data/tmp; CUDA_VISIBLE_DEVICES='' SUPERINFER_RUN_GPU=0 /home/ckl/projects/superinfer/.venv/bin/python -m superinfer.mpk.builders.kv_reuse --churn --trace /data/tmp/cx-kv-churn.json
+export TMPDIR=/data/tmp; CUDA_VISIBLE_DEVICES='' SUPERINFER_RUN_GPU=0 /home/ckl/projects/superinfer/.venv/bin/python -m scripts.kv_reuse --trace /data/tmp/cx-kv-trace.json
+export TMPDIR=/data/tmp; CUDA_VISIBLE_DEVICES='' SUPERINFER_RUN_GPU=0 /home/ckl/projects/superinfer/.venv/bin/python -m scripts.kv_reuse --churn --trace /data/tmp/cx-kv-churn.json
 export TMPDIR=/data/tmp; CUDA_VISIBLE_DEVICES='' SUPERINFER_RUN_GPU=0 /home/ckl/projects/superinfer/.venv/bin/python -m pytest -q tests/mpk/test_kv_reuse.py
 ```
 
