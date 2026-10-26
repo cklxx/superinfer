@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# The W4A8 base bench: the smoke's measurement with the protocol overridable and a layout, for sweeps once
-# scripts/smoke-w4a8.sh is green. Same output layout (lab/runs/bench-w4a8-*: console.txt, report.jsonl) and the same
-# guarantee: the last line is a verdict, BENCH-W4A8: PASS | DRY-RUN PASS | REFUSED <what goes unmeasured> | FAIL <reason>.
+# Both base layouts, using the smoke's REPORT JSON and lab/runs/bench-w4a8-* logs:
+#   one card: the G3 fixture (~63 GB in use), no collectives;
+#   eight cards: the release (8,8,8) shard, 81 collectives/token.
+# Collective ms is an estimate at the measured NCCL alpha, not a Mirage measurement.
 #
-#   scripts/bench-w4a8.sh [--layout 1] [--fixture DIR] [--prompt N --out N --warmup N --reps N]
-#   scripts/bench-w4a8.sh --layout 8 --model DIR [...]       # 8 cards, the (8, 8, 8) cut of the W4A8 release
-#   scripts/bench-w4a8.sh --dry-run [--layout 1|8] [...]     # no device
-#
-# Defaults: batch 1, in 2048, out 256, greedy, 100 warmup, 3 reps (single_card.PROTOCOL). The REPORT carries TTFT,
-# ITL p50/p95, decode and e2e tok/s, peak HBM, collectives per token and their time at the measured alpha
-# 34.68 us. Layout 1 is the G3 fixture with no collectives. Layout 8 is 81 collectives per token, 2.809 ms derived.
-# Only a real card fills peak HBM, the collective share of ITL, and device timings; a dry run's timings are the CPU
-# runtime's (`measured_on`, `device_fields` in the REPORT).
-W4A8_KIND=bench exec "$(dirname "$0")/smoke-w4a8.sh" "$@"
+#   scripts/bench-w4a8.sh --dry-run
+#   scripts/bench-w4a8.sh --fixture DIR --model RELEASE_DIR
+#   ... [--layout single|eight|all] [--prompt N --out N --warmup N --reps N]
+# PY, RUNS and W4A8_CAP_MIN are the smoke wrapper's existing controls. The eight-card
+# device run needs mpirun and mpi4py; the CPU dry-run needs neither and uses tiny models.
+export TMPDIR=/data/tmp
+# The single-card run uses device 0; the eight MPI workers need all eight visible.
+export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7}
+W4A8_KIND=bench exec "$(dirname "$0")/smoke-w4a8.sh" --layout all "$@"

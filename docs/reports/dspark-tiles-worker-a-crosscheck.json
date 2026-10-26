@@ -1,0 +1,104 @@
+{
+  "worker_a_independent_commit": "9c10abb11485aa79f44148b3b8d63bdfe4619cc5",
+  "worker_b_source_status": "uncommitted files in CX4 when first consulted after worker A committed",
+  "worker_b_script": "/home/ckl/projects/superinfer-wt/CX4/scripts/dspark_tiles_crosscheck_b.py",
+  "worker_b_script_sha256": "4bcb6baef04207ac14aab0cc3c0a9135e8478252471cf8ddd6ada0e9d19e2c79",
+  "worker_b_report_sha256": "71c388ca45fe4113f4fb14d14b27cbdd11718b0c99161549b0e0275bd746d335",
+  "b_w13": 12533760,
+  "b_w2": 6266880,
+  "b_expert": 18800640,
+  "b_shared": 36495360,
+  "b_row_bytes": 34316,
+  "b_slab_bytes": 274560,
+  "b_pool_bytes": 13178880,
+  "rows": [
+    {
+      "k": 1,
+      "initial_a_bytes": 153690168.0,
+      "initial_a_tasks": 651,
+      "b_u": 6.0,
+      "b_bytes": 153704496.0,
+      "b_pair_bytes": 153704496,
+      "b_tasks": 652,
+      "b_payload": 461360,
+      "b_pair_network": 107520.0
+    },
+    {
+      "k": 2,
+      "initial_a_bytes": 265185640.0,
+      "initial_a_tasks": 721,
+      "b_u": 11.90625,
+      "b_bytes": 265207136.0,
+      "b_pair_bytes": 266969696,
+      "b_tasks": 723,
+      "b_payload": 922720,
+      "b_pair_network": 215040.0
+    },
+    {
+      "k": 3,
+      "initial_a_bytes": 374946092.0,
+      "initial_a_tasks": 761,
+      "b_u": 17.72021484375,
+      "b_bytes": 374974756.0,
+      "b_pair_bytes": 380234896,
+      "b_tasks": 764,
+      "b_payload": 1384080,
+      "b_pair_network": 322560.0
+    },
+    {
+      "k": 4,
+      "initial_a_bytes": 482998633.6875,
+      "initial_a_tasks": 849,
+      "b_u": 23.443336486816406,
+      "b_bytes": 483034465.6875,
+      "b_pair_bytes": 493500096,
+      "b_tasks": 853,
+      "b_payload": 1845440,
+      "b_pair_network": 430080.0
+    },
+    {
+      "k": 5,
+      "initial_a_bytes": 589369951.1611328,
+      "initial_a_tasks": 943,
+      "b_u": 29.0770343542099,
+      "b_bytes": 589412951.1611328,
+      "b_pair_bytes": 606765296,
+      "b_tasks": 948,
+      "b_payload": 2306800,
+      "b_pair_network": 537600.0
+    },
+    {
+      "k": 6,
+      "initial_a_bytes": 694086313.5492401,
+      "initial_a_tasks": 953,
+      "b_u": 34.62270569242537,
+      "b_bytes": 694136481.5492401,
+      "b_pair_bytes": 720030496,
+      "b_tasks": 959,
+      "b_payload": 2768160,
+      "b_pair_network": 645120.0
+    },
+    {
+      "k": 7,
+      "initial_a_bytes": 797173579.5250332,
+      "initial_a_tasks": 1053,
+      "b_u": 40.081725915981224,
+      "b_bytes": 797230915.5250332,
+      "b_pair_bytes": 833295696,
+      "b_tasks": 1060,
+      "b_payload": 3229520,
+      "b_pair_network": 752640.0
+    },
+    {
+      "k": 8,
+      "initial_a_bytes": 898657203.7199546,
+      "initial_a_tasks": 1105,
+      "b_u": 45.45544894854402,
+      "b_bytes": 898721707.7199546,
+      "b_pair_bytes": 946560896,
+      "b_tasks": 1113,
+      "b_payload": 3690880,
+      "b_pair_network": 860160.0
+    }
+  ]
+}
