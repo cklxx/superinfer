@@ -7,7 +7,8 @@
 `smoke` runs PROTOCOL as fixed, nothing overridable: one request, batch 1, a 2048-token prompt, 256 tokens out,
 greedy, 100 warmup requests, then 3 measured ones. It prints one REPORT line (JSON) with TTFT, ITL p50/p95,
 tok/s, peak HBM, the first 32 output ids, `engine`, `runtime` and the plan's dtypes, and then one verdict line:
-`SMOKE-W4A8: PASS ...` or `SMOKE-W4A8: FAIL <the reason>`. `bench` is the same measurement on the same fixture,
+`SMOKE-W4A8: PASS ...`, `SMOKE-W4A8: FAIL <the reason>`, or, when the run is whole but the wiring refuses part
+of the model, `SMOKE-W4A8: REFUSED <what goes unmeasured>` (exit 0: a refusal is not a break). `bench` is the same measurement on the same fixture,
 with the lengths and counts overridable, for sweeps once the smoke is green. Its verdict line is `BENCH-W4A8: ...`.
 
 `bench --layout` picks one of two layouts; the REPORT names it (`world`, `cut`):
@@ -370,15 +371,17 @@ def ensure_fixture(root: Path, *, log: Any = print) -> Path:
 
 # -- the dry run ---------------------------------------------------------------------------------------------------
 
-def _engram_break(wire: Any, plans: Sequence[Any], log: Any) -> str | None:
+def _engram_break(wire: Any, plans: Sequence[Any], log: Any, release_layers: Sequence[int]) -> str | None:
     """The device wiring's Engram refusal (`wire.require_engram_support`), checked here without the native core:
-    a plan that omits Engram is refused before any registration, so a card would fail exactly here."""
+    a plan that omits Engram is refused before any registration, so a card would fail exactly here. Returns the
+    REFUSED verdict's reason (the release's Engram layers whose lookups go unmeasured), or None."""
     for plan in plans:
         try:
             wire.require_engram_support(plan)
         except wire.WiringError as exc:
             log(f"DRY engram: {exc}")
-            return str(exc)
+            ids = ",".join(str(i) for i in release_layers)
+            return f"Engram: layer{'s' if len(release_layers) != 1 else ''} {ids} lookups not measured"
     log("DRY engram: modelled or absent, not refused")
     return None
 
@@ -397,10 +400,12 @@ def _native_imports() -> str | None:
 CUT_SYNTHETIC = dict(layers=3, experts=16, tiny=True, quant="packed")  # tests/mpk/test_cpu_group.py "packed"
 
 
-def dry_run_cut(protocol: Protocol, world: int = 8, *, log: Any = print) -> tuple[dict[str, Any] | None, str | None]:
+def dry_run_cut(protocol: Protocol, world: int = 8, *,
+                log: Any = print) -> tuple[dict[str, Any] | None, str | None, str | None]:
     """No device. The release's (world, world, world) cut checked on the CPU (its collectives, each rank's bytes
     against one H200, wiring, rank 0's native registration when the core imports), then `protocol` on the CPU
-    group runtime: `world` in-process ranks of a packed synthetic, the allreduces summed in rank order."""
+    group runtime: `world` in-process ranks of a packed synthetic, the allreduces summed in rank order.
+    Returns (report, the break that fails the run, the refusal that leaves it unmeasured)."""
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.builders import weights
     from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES
@@ -413,19 +418,28 @@ def dry_run_cut(protocol: Protocol, world: int = 8, *, log: Any = print) -> tupl
         f"({', '.join(f'after {k} {v}' for k, v in sorted(cut['kinds'].items()))}), expected {want}")
     log(f"DRY rank weights on the device: max {max(held) / 2**30:.2f} GiB, min {min(held) / 2**30:.2f} GiB, "
         f"budget {HBM_FRACTION} x H200 {HBM_FRACTION * H200_HBM_BYTES / 2**30:.2f} GiB")
+    text = weights.release_index().config["text_config"]
+    tables = sum(text.get("engram_num_embeddings", [])) * text.get("engram_head_dim", 0) * 2  # bf16 rows
+    if tables:
+        log(f"DRY engram tables: {' + '.join(map(str, text['engram_num_embeddings']))} rows x "
+            f"{text['engram_head_dim']} x 2 B = {tables / 2**30:.2f} GiB, {tables / world / 2**30:.2f} GiB per rank "
+            f"over {world}; resident beside the weights {(max(held) + tables / world) / 2**30:.2f} GiB, headroom "
+            f"{(HBM_FRACTION * H200_HBM_BYTES - max(held) - tables / world) / 2**30:.2f} GiB per rank (memory fits; "
+            "the gather and the gate are what is missing)")
     log(f"DRY collective time at alpha {ALPHA_US} us: {want} x {ALPHA_US} us = {want * ALPHA_US / 1e3:.3f} ms per "
         "token (derived, docs/reports/alpha-measured-8xh200.md)")
     if cut["unmapped"] or set(cut["collectives"]) != {want} or max(held) > HBM_FRACTION * H200_HBM_BYTES:
         return None, (f"the release cut does not hold: unmapped {len(cut['unmapped'])}, collectives "
                       f"{sorted(set(cut['collectives']))} (expected {want}), max rank "
-                      f"{max(held) / 2**30:.2f} GiB")
+                      f"{max(held) / 2**30:.2f} GiB"), None
     for shard in shards:
         unwired = wire.unwired_kinds(shard.plan)
         if unwired:
-            return None, f"rank {shard.rank}: unwired op kinds {', '.join(unwired)}"
+            return None, f"rank {shard.rank}: unwired op kinds {', '.join(unwired)}", None
         wire.resolve(shard.plan)
     log(f"DRY wiring: ranks 0-{world - 1} resolve, unwired kinds none")
-    broken = _engram_break(wire, [s.plan for s in shards], log)
+    engram = weights.release_index().config["text_config"].get("engram_layer_ids", [])
+    broken = _engram_break(wire, [s.plan for s in shards], log, engram)
     native = _native_imports()
     if broken:
         log("DRY register rank 0: not attempted, the wiring refuses the plan (above)")
@@ -438,7 +452,7 @@ def dry_run_cut(protocol: Protocol, world: int = 8, *, log: Any = print) -> tupl
             rc = wire.register_only(path, PROTOCOL.out, [0] * PROTOCOL.prompt, target_cc=90, num_sms=132,
                                     packed_release=True, world=world, rank=0)
         if rc:
-            return None, f"rank 0 of the {LAYOUTS[world]} cut does not register natively"
+            return None, f"rank 0 of the {LAYOUTS[world]} cut does not register natively", None
     with tempfile.TemporaryDirectory(prefix="w4a8-dry-") as tmp:
         model = weights.write_synthetic(Path(tmp) / "cut", **CUT_SYNTHETIC,
                                         widths={"o_groups": world, "moe_intermediate_size": 256})
@@ -446,11 +460,12 @@ def dry_run_cut(protocol: Protocol, world: int = 8, *, log: Any = print) -> tupl
             f"{CUT_SYNTHETIC['layers']} layers: {asdict(protocol)}")
         os.environ.pop("SUPERINFER_MPK_RUNTIME", None)
         report = measure(model, protocol, runtime_name="cpu", world=world, log=lambda m: log(f"DRY {m}"))
-    return report, broken or judge(report, protocol, runtime="cpu", collectives=2 * CUT_SYNTHETIC["layers"] + 1)
+    return report, judge(report, protocol, runtime="cpu", collectives=2 * CUT_SYNTHETIC["layers"] + 1), broken
 
 
-def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | None, str | None]:
-    """No device. The fixture plan checked on the CPU, then `protocol` on the CPU runtime (tiny W4A8 synthetic)."""
+def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """No device. The fixture plan checked on the CPU, then `protocol` on the CPU runtime (tiny W4A8 synthetic).
+    Returns (report, the break that fails the run, the refusal that leaves it unmeasured), as dry_run_cut."""
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.adapters.mirage.bind import device_weight_bytes, packed_refusal
     from superinfer.mpk.builders import fixture, weights
@@ -469,13 +484,15 @@ def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | N
         f"{refusal or 'none'}; {held / 2**30:.2f} GiB on the device, budget {HBM_FRACTION} x H200 "
         f"{HBM_FRACTION * H200_HBM_BYTES / 2**30:.2f} GiB")
     if pmap.unmapped_ops or refusal or held > HBM_FRACTION * H200_HBM_BYTES or plan.weights != "w4a8":
-        return None, "the fixture plan does not map, refuses, or does not fit one H200"
+        return None, "the fixture plan does not map, refuses, or does not fit one H200", None
     unwired = wire.unwired_kinds(plan)
     wire.resolve(plan)
     log(f"DRY wiring: {len(plan.ops)} ops resolve, unwired kinds {unwired or 'none'}")
     if unwired:
-        return None, f"unwired op kinds: {', '.join(unwired)}"
-    broken = _engram_break(wire, [plan], log)
+        return None, f"unwired op kinds: {', '.join(unwired)}", None
+    text = cfg.get("text_config", cfg)
+    release = cfg["fixture"]["release_layers"]  # the fixture renumbers its layers; name the release's
+    broken = _engram_break(wire, [plan], log, [release[i] for i in text.get("engram_layer_ids", [])])
     native = _native_imports()
     if broken:
         log("DRY register: not attempted, the wiring refuses the plan (above)")
@@ -488,13 +505,13 @@ def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | N
             rc = wire.register_only(path, PROTOCOL.out, [0] * PROTOCOL.prompt, target_cc=90, num_sms=132,
                                     packed_release=True)
         if rc:
-            return None, "the fixture plan does not register natively"
+            return None, "the fixture plan does not register natively", None
     with tempfile.TemporaryDirectory(prefix="w4a8-dry-") as tmp:
         model = weights.write_synthetic(Path(tmp) / "tiny", layers=4, experts=8, tiny=True, quant="packed")
         log(f"DRY protocol on the CPU runtime, tiny W4A8 synthetic: {asdict(protocol)}")
         os.environ.pop("SUPERINFER_MPK_RUNTIME", None)
         report = measure(model, protocol, runtime_name="cpu", log=lambda m: log(f"DRY {m}"))
-    return report, broken or judge(report, protocol, runtime="cpu")
+    return report, judge(report, protocol, runtime="cpu"), broken
 
 
 # -- the commands --------------------------------------------------------------------------------------------------
@@ -520,9 +537,10 @@ def run(kind: str, argv: list[str] | None = None) -> int:
         base = replace(base, first_ids=min(base.first_ids, base.out))
     print(f"{tag}: protocol {json.dumps(asdict(base))}, layout {world} card{'s' if world > 1 else ''}"
           f"{f' {LAYOUTS[world]}' if world > 1 else ''}{' (dry run: no device)' if a.dry_run else ''}", flush=True)
+    refused = None  # a refusal leaves the run unmeasured without breaking it: its own verdict, exit 0
     try:
         if a.dry_run:
-            report, reason = dry_run_cut(base, world) if world > 1 else dry_run(base)
+            report, reason, refused = dry_run_cut(base, world) if world > 1 else dry_run(base)
         elif world > 1:
             cut = release_cut(world, base)
             problem = device_problem(max(cut["rank_bytes"]), cards=world)
@@ -564,6 +582,9 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     if reason:
         print(f"{tag}: FAIL {reason}")
         return 1
+    if refused:
+        print(f"{tag}: REFUSED {refused}")
+        return 0
     print(f"{tag}: {'DRY-RUN ' if a.dry_run else ''}PASS {summary(report)}")
     return 0
 

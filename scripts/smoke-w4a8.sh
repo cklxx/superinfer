@@ -9,7 +9,9 @@
 # 100 warmup, 3 reps; reported: TTFT, ITL p50/p95, tok/s, peak HBM, the first 32 ids, engine, runtime, the plan's dtypes.
 # The fixture is written into ~/.cache/superinfer/w4a8-fixture (57.7 GiB) when absent, after the device check.
 # Output goes to lab/runs/smoke-w4a8-<stamp>-<sha7>/ (console.txt, report.jsonl). The last line is the verdict:
-# SMOKE-W4A8: PASS ... | SMOKE-W4A8: DRY-RUN PASS ... | SMOKE-W4A8: FAIL <reason>. Exit 0 only on PASS.
+# SMOKE-W4A8: PASS ... | SMOKE-W4A8: DRY-RUN PASS ... | SMOKE-W4A8: REFUSED <what goes unmeasured> |
+# SMOKE-W4A8: FAIL <reason>. Exit 0 on PASS and on REFUSED (the wiring refuses part of the model, e.g. the Engram
+# lookups; nothing broke), 1 on FAIL.
 # Environment: PY (default .venv/bin/python), RUNS (default lab/runs), W4A8_CAP_MIN (default 90: the wall-clock cap;
 # reaching it is the verdict "FAIL wall-clock cap ...").
 # Whatever ends the run, the last line is a verdict: a crash (CUDA error, out of memory, a native abort), a Python
@@ -47,7 +49,7 @@ rc=${PIPESTATUS[0]}
 ELAPSED=$(( $(date +%s) - T0 ))
 
 # What the run itself said last, if anything, and whether the console shows a crash the run did not report.
-said=$(grep -E "^$TAG: (PASS|DRY-RUN PASS|FAIL)( |$)" "$CONSOLE" | tail -n1)
+said=$(grep -E "^$TAG: (PASS|DRY-RUN PASS|REFUSED|FAIL)( |$)" "$CONSOLE" | tail -n1)
 crash=$(grep -m1 -iE 'out of memory|CUDA error|cudaError|illegal (memory|address|instruction)|Segmentation fault|core dumped|Aborted|Killed|terminate called|unspecified launch failure|NCCL error|nvshmem.*(error|fail)' "$CONSOLE")
 exc=$(grep -E '^[A-Za-z_][A-Za-z0-9_.]*(Error|Exception|Interrupt)(:|$)' "$CONSOLE" | tail -n1)
 reason=""

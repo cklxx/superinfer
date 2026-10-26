@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The W4A8 base bench: the smoke's measurement with the protocol overridable and a layout, for sweeps once
 # scripts/smoke-w4a8.sh is green. Same output layout (lab/runs/bench-w4a8-*: console.txt, report.jsonl) and the same
-# guarantee: the last line is a verdict, BENCH-W4A8: PASS | DRY-RUN PASS | FAIL <reason>.
+# guarantee: the last line is a verdict, BENCH-W4A8: PASS | DRY-RUN PASS | REFUSED <what goes unmeasured> | FAIL <reason>.
 #
 #   scripts/bench-w4a8.sh [--layout 1] [--fixture DIR] [--prompt N --out N --warmup N --reps N]
 #   scripts/bench-w4a8.sh --layout 8 --model DIR [...]       # 8 cards, the (8, 8, 8) cut of the W4A8 release

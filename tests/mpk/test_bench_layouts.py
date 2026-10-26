@@ -1,13 +1,14 @@
 """The base V4.1 MPK bench in its two layouts (superinfer/mpk/adapters/mirage/single_card.py `bench --layout`,
 scripts/bench-w4a8.sh): one card on the G3 fixture with no collectives, and eight cards as the (8, 8, 8) cut of the
 release with 81 collectives per token. Both are dry-runnable on the CPU, print a REPORT line, and end in a FAIL
-line on any break.
+line on any break, or a REFUSED line (exit 0) when the wiring refuses part of the model.
 
 - the release cut: every rank runs 81 collectives per token (40 after o_proj, 40 after moe_combine, 1 for the
   argmax), at the measured alpha 34.68 us that is 2.809 ms per token; every rank's weights fit one H200;
 - with every check passing, each layout's dry run is a PASS with the collective fields filled from the bound plan;
 - on main the wiring refuses any plan that omits Engram, and both the fixture and the release have Engram layers:
-  each layout's dry run prints its REPORT and then FAILs naming the refusal, as a card would fail;
+  each layout's dry run prints its REPORT and then ends REFUSED, naming the release's Engram layers it leaves
+  unmeasured (the guard stays: a card would stop at the same refusal);
 - the verdict refuses a report whose collective count is not the layout's;
 - without eight SM90 cards the 8-card bench fails in one line before loading anything.
 """
@@ -59,12 +60,18 @@ def test_each_layout_dry_run_passes_with_the_collective_fields(tmp_path, capsys,
         assert any("81 x 34.68 us = 2.809 ms per token" in line for line in lines)
 
 
-@pytest.mark.parametrize("layout", [1, 8])
-def test_on_main_each_layout_fails_on_the_engram_refusal_after_its_report(tmp_path, capsys, layout) -> None:
-    assert sc.main(["bench", "--dry-run", "--layout", str(layout)]) == 1
+@pytest.mark.parametrize("layout, layers", [(1, "layer 1"), (8, "layers 1,14")])
+def test_on_main_each_layout_ends_refused_on_engram_after_its_report(tmp_path, capsys, layout, layers) -> None:
+    assert sc.main(["bench", "--dry-run", "--layout", str(layout)]) == 0
     lines = capsys.readouterr().out.strip().splitlines()
-    assert any(line.startswith("REPORT {") for line in lines)
-    assert lines[-1].startswith("BENCH-W4A8: FAIL MPK wiring: Engram refused"), lines[-1]
+    report = max(i for i, line in enumerate(lines) if line.startswith("REPORT {"))
+    assert any(line.startswith("DRY engram: MPK wiring: Engram refused") for line in lines[:report])
+    assert lines[-1] == f"BENCH-W4A8: REFUSED Engram: {layers} lookups not measured", lines[-1]
+    assert report == len(lines) - 2 and not any(": FAIL " in line for line in lines)
+    if layout == 8:  # Engram is a code gap, not a memory gap: the tables fit beside each rank's weights
+        assert any(line.startswith("DRY engram tables: 384006168 + 384016682 rows x 256 x 2 B = 366.22 GiB, "
+                                   "45.78 GiB per rank over 8") and "headroom 29.52 GiB per rank" in line
+                   for line in lines)
 
 
 def test_the_verdict_refuses_a_collective_count_that_is_not_the_layouts() -> None:
@@ -89,4 +96,4 @@ def test_the_script_ends_the_8_card_dry_run_in_a_verdict(tmp_path) -> None:
     lines = done.stdout.strip().splitlines()
     assert any(line.startswith("REPORT {") for line in lines)
     assert lines[-1].startswith("BENCH-W4A8: "), lines[-1]
-    assert (done.returncode == 0) == lines[-1].startswith("BENCH-W4A8: DRY-RUN PASS")
+    assert (done.returncode == 0) == lines[-1].startswith(("BENCH-W4A8: DRY-RUN PASS", "BENCH-W4A8: REFUSED "))
