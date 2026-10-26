@@ -89,7 +89,7 @@ def test_the_verdict_refuses_a_collective_count_that_is_not_the_layouts() -> Non
 
 def test_without_eight_sm90_cards_the_8_card_bench_fails_in_one_line(capsys) -> None:
     cut = sc.release_cut(8)
-    if sc.device_problem(max(cut["rank_bytes"]), cards=8) is None:
+    if sc.device_problem(8, max(cut["rank_bytes"])) is None:
         pytest.skip("eight SM90 cards are visible")
     assert sc.main(["bench", "--layout", "8"]) == 1
     last = capsys.readouterr().out.strip().splitlines()[-1]
