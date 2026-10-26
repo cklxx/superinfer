@@ -36,10 +36,10 @@ done
 if [ "${#missing[@]}" = 0 ]; then say "native artefacts" "OK (${sizes[*]})"
 else say "native artefacts" "FAIL (missing ${missing[*]}) — bash scripts/build-mirage-native.sh"; FAIL=1; fi
 
-# 4. native import: persistent_kernel imports and bind reports no reason (S0.0 row 5)
+# 4. native import: persistent_kernel imports and the adapter bind reports no reason (S0.0 row 5)
 why=$($PY - 2>&1 <<'PY' | tail -1
 from pathlib import Path
-from superinfer.mpk.builders.bind import _mirage_unavailable
+from superinfer.mpk.adapters.mirage.bind import _mirage_unavailable
 from superinfer.mpk.adapters.mirage.runtime import RUNTIME_ROOT
 why = _mirage_unavailable(Path(RUNTIME_ROOT))  # checks the CUDA device before it imports the native module
 if why is None:
@@ -50,7 +50,7 @@ if why is None:
 print(str(why).replace("\n", " "))
 PY
 )
-if [ "$why" = "None" ]; then say "native import" "OK (_mirage_unavailable is None)"
+if [ "$why" = "None" ]; then say "native import" "OK (the adapter's _mirage_unavailable is None)"
 else say "native import" "FAIL ($why) — S0.0 rows 2-4, then bash scripts/build-mirage-native.sh"; FAIL=1; fi
 
 # 5. a CUDA device that is actually SM90

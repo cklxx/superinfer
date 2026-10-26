@@ -30,6 +30,9 @@ from superinfer.mpk.builders import packed
 
 INDEX = "model.safetensors.index.json"
 FIXTURE_CONFIG = Path(__file__).resolve().parents[3] / "tests/server/models/checkpoints/deepseek_v4_1/config.json"
+# The release checkpoint's text-model tensors, from its 48 shard headers at the pinned revision (name, dtype, shape,
+# and the expert count of an `.experts.{e}.` row); the vision tower is left out. docs/reports/g0-storage-map.md.
+RELEASE_TENSORS = FIXTURE_CONFIG.with_name("tensors.tsv")
 
 # safetensors dtype -> numpy storage dtype. numpy has no bf16/fp8: those come back as same-width raw bits,
 # and `TensorInfo.dtype` keeps the real type.
@@ -111,6 +114,25 @@ class CheckpointIndex:
         return None
 
 
+def release_index(config: Mapping[str, Any] | None = None) -> CheckpointIndex:
+    """A header-only CheckpointIndex of the release: every text-model tensor at its release dtype and shape
+    (`RELEASE_TENSORS`), payload offsets laid end to end in one notional shard. No payload exists, so it maps and
+    sizes plans (`map_parameters`, `ParameterMap.resident_bytes`) but loads nothing. `config` defaults to the
+    release config (`FIXTURE_CONFIG`)."""
+    tensors: dict[str, TensorInfo] = {}
+    offset = 0
+    for line in RELEASE_TENSORS.read_text().splitlines():
+        name, dtype, dims, *experts = line.split("\t")
+        shape = tuple(int(d) for d in dims.split(","))
+        nbytes = math.prod(shape) * _WIDTH[dtype]
+        for e in range(int(experts[0])) if experts else (None,):
+            tensors[name if e is None else name.replace("{e}", str(e))] = TensorInfo(
+                "release", dtype, shape, (offset, offset + nbytes))
+            offset += nbytes
+    return CheckpointIndex(RELEASE_TENSORS.parent, dict(config or json.loads(FIXTURE_CONFIG.read_text())),
+                           ["release"], tensors)
+
+
 def _read_header(path: Path) -> dict[str, Any]:
     with path.open("rb") as file:
         (length,) = struct.unpack("<Q", file.read(8))
@@ -169,6 +191,7 @@ class ParameterMap:
     scale_of: dict[str, str] = field(default_factory=dict)
     nbytes: dict[str, int] = field(default_factory=dict)  # stored bytes of every entry and scale
     config: Mapping[str, Any] = field(default_factory=dict)  # the checkpoint's config.json: what COMPUTED_WEIGHTS read
+    shapes: dict[str, tuple[str, tuple[int, ...]]] = field(default_factory=dict)  # entry and scale -> (dtype, shape)
 
     def resident_bytes(self) -> int:
         """Stored bytes a runtime of this plan keeps: every mapped tensor and scale, at its checkpoint width. For a
@@ -275,14 +298,28 @@ def _resolve_weight(index: CheckpointIndex, key: str, shape: tuple[int, ...],
     return None, f"absent from the checkpoint: {' / '.join(tried)}"
 
 
-def map_parameters(index: CheckpointIndex, plan: Any, *, packed_weights: bool = False) -> ParameterMap:
+def releases_packed(config: Mapping[str, Any]) -> bool:
+    """True when config.json declares the release's packed storage: `quantization_config` fp8 with UE8M0 scales on
+    32x32 blocks (FP4 experts or not). Those are the formats `packed.classify` keeps and the SM90 operand tasks
+    (v41_packed_linear_hopper.cuh) read; any other quantization is not recognised and stays refused."""
+    quant = config.get("quantization_config")
+    return (isinstance(quant, Mapping) and quant.get("quant_method") == "fp8" and quant.get("scale_fmt") == "ue8m0"
+            and list(quant.get("weight_block_size") or ()) == [packed.BLOCK, packed.BLOCK]
+            and quant.get("expert_dtype", "fp4") in ("fp4", "fp8"))
+
+
+def map_parameters(index: CheckpointIndex, plan: Any, *, packed_weights: bool | None = None) -> ParameterMap:
     """Bind every weight of every plan op to checkpoint tensors. Ops missing a tensor land in `unmapped_ops`.
 
     Raises DtypeMismatchError when config.json's dtype differs from `plan.dtype`. A mapped tensor stored narrower
-    than the plan (the released FP8/FP4 tensors against a BF16 plan) raises DtypeMismatchError naming the first one,
-    unless `packed_weights`: then it stays packed with its `.scale` sibling (`ParameterMap.packed`), and one that
-    cannot (no scale, wrong format, a non-GEMM op, a straddling block) raises PackedRefusalError naming it.
+    than the plan (the released FP8/FP4 tensors against a BF16 plan) stays packed with its `.scale` sibling
+    (`ParameterMap.packed`) when `packed_weights`, which defaults to `releases_packed(config)`; one that cannot (no
+    scale, wrong format, a non-GEMM op, a straddling block) raises PackedRefusalError naming it. With
+    `packed_weights=False`, or a quantization `releases_packed` does not recognise, a narrow tensor raises
+    DtypeMismatchError naming the first one.
     """
+    if packed_weights is None:
+        packed_weights = releases_packed(index.config)
     if plan.dtype not in _PLAN_DTYPE:
         raise DtypeMismatchError(f"plan dtype {plan.dtype!r}: the map knows {sorted(_PLAN_DTYPE)}")
     declared = _CONFIG_DTYPE.get(str(index.dtype), index.dtype)
@@ -305,6 +342,7 @@ def map_parameters(index: CheckpointIndex, plan: Any, *, packed_weights: bool = 
                 continue
             result.entries.update((n, (op.index, key)) for n in found)
             result.nbytes.update((n, index.tensors[n].nbytes) for n in found)
+            result.shapes.update((n, (index.tensors[n].dtype, index.tensors[n].shape)) for n in found)
             thin = [n for n in found if index.tensors[n].dtype not in accepted]
             if thin and packed_weights:
                 try:
@@ -321,7 +359,8 @@ def map_parameters(index: CheckpointIndex, plan: Any, *, packed_weights: bool = 
             f"tensors are stored narrower than the plan"
             + (f" (quantization_config {quant.get('quant_method')}, experts {quant.get('expert_dtype')})"
                if isinstance(quant, dict) else "")
-            + "; the owned SM90 linear and MoE tasks are BF16-only")
+            + ("; packed_weights=False widens nothing, so it refuses them" if releases_packed(index.config) else
+               "; only the release's fp8 / UE8M0 32x32 quantization stays packed (releases_packed)"))
     result.unused_tensors = sorted(n for n in index.tensors if n not in result.entries and n not in result.scale_of)
     return result
 
@@ -348,6 +387,7 @@ def _keep_packed(index: CheckpointIndex, op: Any, key: str, found: list[str], th
         result.packed[name] = record
         result.scale_of[sname] = name
         result.nbytes[sname] = sinfo.nbytes
+        result.shapes[sname] = (sinfo.dtype, sinfo.shape)
     packed.check_fusable(records, where)
 
 
@@ -530,11 +570,13 @@ TINY_WIDTHS = {"vocab_size": 32768, "hidden_size": 256, "moe_intermediate_size":
                "sliding_window": 16, "index_n_heads": 4, "index_head_dim": 32, "index_topk": 16}
 
 
-def synthetic_config(layers: int, experts: int, *, tiny: bool = False) -> dict[str, Any]:
+def synthetic_config(layers: int, experts: int, *, tiny: bool = False,
+                     widths: Mapping[str, int] | None = None) -> dict[str, Any]:
     """The V4.1 fixture config with `num_hidden_layers` and `n_routed_experts` reduced, per-layer lists cut.
 
     `tiny`: the widths in TINY_WIDTHS, every main layer dense (compress_ratio 0), native tokenizer compatibility.
-    The plan's compressed layers run compressor and indexer glue that no runtime executes yet."""
+    The plan's compressed layers run compressor and indexer glue that no runtime executes yet. `widths` overrides
+    text_config keys after that (o_groups 8, so a tiny checkpoint cuts over 8 tensor-parallel ranks)."""
     cfg = json.loads(FIXTURE_CONFIG.read_text())
     t = cfg["text_config"]
     if not 1 <= layers <= t["num_hidden_layers"]:
@@ -551,6 +593,7 @@ def synthetic_config(layers: int, experts: int, *, tiny: bool = False) -> dict[s
         # the release fixups put the multimodal spans at the release vocab; native keeps the tiny vocab's tokenizer
         cfg["tokenizer_compatibility"] = "native"
         t["compress_ratios"] = [0] * layers + t["compress_ratios"][layers:]
+    t |= dict(widths or {})
     return cfg
 
 
@@ -712,14 +755,14 @@ def _write_tokenizer(root: Path, t: Mapping[str, Any], cfg: Mapping[str, Any]) -
 
 
 def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed: int = 0,
-                    tiny: bool = False, quant: str | None = None) -> Path:
+                    tiny: bool = False, quant: str | None = None, widths: Mapping[str, int] | None = None) -> Path:
     """A V4.1 checkpoint with the released tensor names: config.json, shards + index, tokenizer.json. BF16 unless
     `quant` (QUANT_MODES) stores the release's narrow matrices packed or as their exact BF16 widening.
-    `tiny`: see `synthetic_config`."""
+    `tiny`, `widths`: see `synthetic_config`."""
     if quant not in QUANT_MODES:
         raise ValueError(f"quant {quant!r}; expected one of {QUANT_MODES}")
     root = Path(root)
-    cfg = synthetic_config(layers, experts, tiny=tiny)
+    cfg = synthetic_config(layers, experts, tiny=tiny, widths=widths)
     t = cfg["text_config"]
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.json").write_text(json.dumps(cfg, indent=2))

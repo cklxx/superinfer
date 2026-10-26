@@ -287,6 +287,20 @@ def _linear_tasks(out_dim: int) -> int:
                       f"slices of at most 400 (96, 64 or fewer tasks, or /256)")
 
 
+def _packed_rows(n: int, tasks: int) -> int:
+    """Rows per packed-operand task over `n` weight rows: the smallest divisor of `n` that gives at most `tasks`
+    tasks and at least 8 rows. The packed tasks load through plain pointers, so no TMA alignment applies."""
+    want = max(8, -(-n // tasks))
+    return next((d for d in range(want, n + 1) if n % d == 0), n)
+
+
+# Registrars that read a weight `fuse_weights` kept packed through the packed operand tasks instead of widening it.
+PACKED_KERNELS = {"linear_swapAB_hopper", "linear_swapAB_with_residual_hopper", "moe_w13_linear_sm90",
+                  "moe_w2_linear_sm90"}
+PACKED_LINEAR_TASKS = 128  # about one task per H200 SM (132), each a whole number of weight rows
+SM90_PACKED_FORMATS = {"fp8_block32": "fp8", "fp4_row32": "fp4"}  # packed.FP8 / packed.FP4 -> layer fmt
+
+
 # -- the registration functions: one op type each ------------------------------------------------------------------
 
 def _embedding(w: _Wiring, op: Any) -> None:
@@ -300,8 +314,29 @@ def _rmsnorm(w: _Wiring, op: Any) -> None:
                        grid_dim=(w.pk.max_num_batched_tokens, 1, 1), block_dim=BLOCK)
 
 
+def _linear_packed(w: _Wiring, x: Any, operand: tuple[Any, Any, str], out: Any, repeat: int,
+                   residual: Any = None) -> None:
+    """A linear op whose weight stayed packed: v41_linear_packed_sm90, one call per o_group slice."""
+    codes, scale, fmt = operand
+    parts = [(x, codes, scale, out, residual)]
+    if repeat > 1 and residual is not None:
+        raise WiringError(f"MPK wiring: a packed linear with {repeat} o_group slices and a residual has no split for "
+                          "the residual")
+    if repeat > 1:  # wv_group: as `_linear` splits the BF16 weight
+        parts = list(zip(w.pk.split(x, repeat, 1), w.pk.split(codes, repeat, 0), w.pk.split(scale, repeat, 0),
+                         w.pk.split(out, repeat, 1), [None] * repeat, strict=True))
+    for xs, cs, ss, ys, rs in parts:
+        tasks = ys.dim(1) // _packed_rows(ys.dim(1), PACKED_LINEAR_TASKS)
+        w.pk.v41_linear_packed_layer(input=xs, weight=cs, scale=ss, output=ys, residual=rs, grid_dim=(tasks, 1, 1),
+                                     block_dim=BLOCK, fmt=fmt)
+
+
 def _linear(w: _Wiring, op: Any) -> None:
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights
+    operand = w.packed(op, key)
+    if operand is not None:
+        _linear_packed(w, w.input(op, src), operand, w.output(op, dst), op.repeat)
+        return
     x, weight, out = w.input(op, src), w.weight(op, key), w.output(op, dst)
     if op.repeat > 1:  # wv_group: one task per o_group slice of the input, the weight rows and the output
         for xs, ws, ys in zip(w.pk.split(x, op.repeat, 1), w.pk.split(weight, op.repeat, 0),
@@ -317,6 +352,10 @@ def _linear_residual(w: _Wiring, op: Any) -> None:
     (src,) = [k for k in op.inputs if k != "residual"]
     (dst,), (key,) = op.outputs, op.weights
     residual = w.input(op, "residual")
+    operand = w.packed(op, key)
+    if operand is not None:
+        _linear_packed(w, w.input(op, src), operand, w.output(op, dst), op.repeat, residual)
+        return
     w.pk.linear_with_residual_layer(input=w.input(op, src), weight=w.weight(op, key), residual=residual,
                                     output=w.output(op, dst), grid_dim=(_linear_tasks(residual.dim(1)), 1, 1),
                                     block_dim=BLOCK)
@@ -347,7 +386,23 @@ def _moe_grid(op: Any, out_dim: int) -> tuple[int, int, int]:
     return SM90_MOE_EXPERT_STRIDE[kernel_of(op)], out_dim // MOE_TILE_COLS, 1
 
 
+def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out: Any, w13: bool) -> None:
+    """Routed experts whose weights stayed packed: v41_moe_packed_sm90. grid.x is the expert stride, one task per
+    routed (token, slot) pair up to the expert count, so at decode each active expert has its own task; grid.y
+    cuts each expert's rows so the grid stays near PACKED_LINEAR_TASKS tasks."""
+    codes, scale, fmt = operand
+    stride = min(codes.dim(0), out.dim(0) * out.dim(1))
+    rows = _packed_rows(out.dim(2), max(1, PACKED_LINEAR_TASKS // stride))
+    w.pk.v41_moe_packed_layer(input=x, weight=codes, scale=scale, moe_routing_indices=w.input(op, "routing_indices"),
+                              moe_mask=w.input(op, "moe_mask"), output=out,
+                              grid_dim=(stride, out.dim(2) // rows, 1), block_dim=BLOCK, fmt=fmt, w13=w13)
+
+
 def _moe_w13(w: _Wiring, op: Any) -> None:
+    operand = w.packed(op, "experts.w13")
+    if operand is not None:
+        _moe_packed(w, op, w.input(op, "x_norm"), operand, w.output(op, "expert_gate_up"), True)
+        return
     out = w.output(op, "expert_gate_up")
     w.pk.moe_w13_linear_layer(input=w.input(op, "x_norm"), weight=w.weight(op, "experts.w13"),
                               moe_routing_indices=w.input(op, "routing_indices"), moe_mask=w.input(op, "moe_mask"),
@@ -361,6 +416,10 @@ def _moe_silu_mul(w: _Wiring, op: Any) -> None:
 
 
 def _moe_w2(w: _Wiring, op: Any) -> None:
+    operand = w.packed(op, "experts.w2")
+    if operand is not None:
+        _moe_packed(w, op, w.input(op, "expert_act"), operand, w.output(op, "expert_out"), False)
+        return
     out = w.output(op, "expert_out")
     w.pk.moe_w2_linear_layer(input=w.input(op, "expert_act"), weight=w.weight(op, "experts.w2"),
                              moe_routing_indices=w.input(op, "routing_indices"), moe_mask=w.input(op, "moe_mask"),
@@ -597,6 +656,28 @@ class _Wiring:
             up = self.pk.attach_input(torch_tensor=tensor[half:], name=self._name(op, key + "_up"))
             return self.pk.shuffle_tensors([gate, up], 0, _linear_tasks(tensor.shape[0]) // 2, self._name(op, key))
         return self.pk.attach_input(torch_tensor=tensor, name=self._name(op, key))
+
+    def packed(self, op: Any, key: str) -> tuple[Any, Any, str] | None:
+        """(codes, row scales, "fp8" | "fp4") of a plan weight `fuse_weights` kept packed, or None for a BF16 one.
+        Codes stay as stored; the scales are one UE8M0 byte per row and 32 values (`PackedWeight.row_scales`).
+        A gate/up weight is interleaved per silu task exactly as `weight` interleaves the BF16 rows."""
+        tensor = self.weights.get((op.index, key))
+        fmt = SM90_PACKED_FORMATS.get(getattr(tensor, "fmt", None))
+        if fmt is None:
+            return None
+        parts = (tensor.codes, tensor.row_scales())
+        names = (self._name(op, key + "_codes"), self._name(op, key + "_scale"))
+        if key not in _GATE_UP:
+            codes, scale = (self.pk.attach_input(torch_tensor=t, name=n) for t, n in zip(parts, names, strict=True))
+            return codes, scale, fmt
+        groups = _linear_tasks(tensor.shape[0]) // 2
+        shuffled = []
+        for t, name in zip(parts, names, strict=True):
+            half = t.shape[0] // 2
+            gate = self.pk.attach_input(torch_tensor=t[:half], name=name + "_gate")
+            up = self.pk.attach_input(torch_tensor=t[half:], name=name + "_up")
+            shuffled.append(self.pk.shuffle_tensors([gate, up], 0, groups, name))
+        return shuffled[0], shuffled[1], fmt
 
     def rope_table(self, op: Any, key: str) -> Any:
         """The fp32 [max_seq_length, qk_rope_head_dim / 2] cos or sin table of `op`'s layer, built once per kind."""
@@ -835,9 +916,10 @@ class _Compiled(Exception):
 def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[str]:
     """Register one task of each V4.1 glue kind at the config's shapes on CPU tensors, chained the way a layer chains
     them: index query prep + index-K store -> index logits -> top-k; window store + C2 compressor + top-k -> row
-    gather -> split -> merge -> inverse RoPE; a C1 compressor, a window-only layer's store and gather, and the
-    router. This is how `--compile-only --glue` puts every glue kind through codegen and nvcc without the full
-    plan's weights."""
+    gather -> split -> merge -> inverse RoPE; a C1 compressor, a window-only layer's store and gather, the router,
+    and the packed operand tasks at the release shapes (q_a_kv and wo_b + residual on E4M3, the routed w13 -> w2
+    on E2M1, reading the router's routing and mask). This is how `--compile-only --glue` puts every glue kind
+    through codegen and nvcc without the full plan's weights."""
     t = cfg.get("text_config", cfg)
     heads, hd, rope = t["num_attention_heads"], t["head_dim"], t["qk_rope_head_dim"]
     experts, topk = t["n_routed_experts"], t["num_experts_per_tok"]
@@ -855,9 +937,9 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
         return pk.attach_input(torch_tensor=torch.zeros(shape, dtype=dtype), name=f"glue_{name}")
 
     grid = (1, 1, 1)
+    routing, mask = new("routing", (experts, 1), "int32"), new("mask", (experts + 1,), "int32")
     pk.v41_router_topk_layer(input=new("router_logits", (1, experts)), bias=attach("bias", (experts,), torch.float32),
-                             output=(new("topk_weight", (1, topk), "fp32"), new("routing", (experts, 1), "int32"),
-                                     new("mask", (experts + 1,), "int32")),
+                             output=(new("topk_weight", (1, topk), "fp32"), routing, mask),
                              grid_dim=grid, block_dim=BLOCK, routed_scaling_factor=t["routed_scaling_factor"])
     logits = new("index_logits", (1, pages * PAGE_SIZE))
     cos, sin = attach("cos", (length, rope // 2), torch.float32), attach("sin", (length, rope // 2), torch.float32)
@@ -910,7 +992,41 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     pk.v41_inverse_rope_layer(input=attn, cos=cos, sin=sin,
                               output=new("attn_out_rope", (1, heads * hd)), grid_dim=(heads // 8, 1, 1),
                               block_dim=BLOCK, head_dim=hd, rotary_dim=rope, interleaved=V41_ROPE_INTERLEAVED)
-    return sorted(set(GLUE_KERNELS.values()) - {"moe_mul_sum_add_sm100"})
+
+    def packed_weight(name: str, shape: tuple[int, ...], fp4: bool) -> tuple[Any, Any]:
+        """uint8 codes and row scales, uninitialized: registration and codegen read only dims, dtype and address,
+        and the routed experts are 4.5 GB at the release width."""
+        k = shape[-1]
+        return (pk.attach_input(torch_tensor=torch.empty((*shape[:-1], k // 2 if fp4 else k), dtype=torch.uint8),
+                                name=f"glue_{name}_codes"),
+                pk.attach_input(torch_tensor=torch.empty((*shape[:-1], k // 32), dtype=torch.uint8),
+                                name=f"glue_{name}_scale"))
+
+    hidden, inter = t["hidden_size"], t["moe_intermediate_size"]
+    o_width = t["o_groups"] * t["o_lora_rank"]
+    q_a_kv = new("packed_q_a_kv", (1, ql + hd))
+    codes, scale = packed_weight("wq_a_wkv", (ql + hd, hidden), False)
+    pk.v41_linear_packed_layer(input=new("packed_x", (1, hidden)), weight=codes, scale=scale, output=q_a_kv,
+                               grid_dim=((ql + hd) // _packed_rows(ql + hd, PACKED_LINEAR_TASKS), 1, 1),
+                               block_dim=BLOCK, fmt="fp8")
+    codes, scale = packed_weight("wo_b", (hidden, o_width), False)
+    pk.v41_linear_packed_layer(input=new("packed_wo_a_out", (1, o_width)), weight=codes, scale=scale,
+                               residual=new("packed_residual", (1, hidden)), output=new("packed_x_attn", (1, hidden)),
+                               grid_dim=(hidden // _packed_rows(hidden, PACKED_LINEAR_TASKS), 1, 1), block_dim=BLOCK,
+                               fmt="fp8")
+    stride = min(experts, topk)
+    codes, scale = packed_weight("experts_w13", (experts, 2 * inter, hidden), True)
+    rows = _packed_rows(2 * inter, PACKED_LINEAR_TASKS // stride)
+    pk.v41_moe_packed_layer(input=new("packed_x_norm", (1, hidden)), weight=codes, scale=scale,
+                            moe_routing_indices=routing, moe_mask=mask, output=new("packed_gate_up", (1, topk, 2 * inter)),
+                            grid_dim=(stride, 2 * inter // rows, 1), block_dim=BLOCK, fmt="fp4", w13=True)
+    codes, scale = packed_weight("experts_w2", (experts, hidden, inter), True)
+    rows = _packed_rows(hidden, PACKED_LINEAR_TASKS // stride)
+    pk.v41_moe_packed_layer(input=new("packed_act", (1, topk, inter)), weight=codes, scale=scale,
+                            moe_routing_indices=routing, moe_mask=mask, output=new("packed_expert_out", (1, topk, hidden)),
+                            grid_dim=(stride, hidden // rows, 1), block_dim=BLOCK, fmt="fp4", w13=False)
+    return sorted(set(GLUE_KERNELS.values()) - {"moe_mul_sum_add_sm100"}) + ["v41_linear_packed_sm90",
+                                                                          "v41_moe_packed_sm90"]
 
 
 def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
@@ -994,20 +1110,55 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     if glue:
         code = cu.read_text()
         for stem in ("router_topk", "index_logits", "index_topk", "sparse_mla_split", "sparse_mla_merge",
-                     "inverse_rope", "swa_kv_store", "kv_gather", "index_q_prep", "index_k_store", "kv_compress"):
+                     "inverse_rope", "swa_kv_store", "kv_gather", "index_q_prep", "index_k_store", "kv_compress",
+                     "linear_packed", "moe_packed"):
             print(f"COMPILE-ONLY {cu.name}: kernel::v41_{stem}_hopper_impl at line "
                   f"{code[:code.index(f'kernel::v41_{stem}_hopper_impl')].count(chr(10)) + 1}")
     print("COMPILE-ONLY PASS" if sos else "COMPILE-ONLY FAIL: no .so")
     return 0 if sos else 1
 
 
-def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int) -> int:
+def _placeholder_weights(torch: Any, plan: Any, pmap: Any) -> dict[tuple[int, str], Any]:
+    """Uninitialized plan weights at the dtypes a parameter map gives them: a `PackedWeight` of uint8 codes and
+    scale grids for each packed group, else BF16 (F32 for `_FP32_WEIGHTS`) at the plan shape. Nothing is touched but
+    the FP8 row-scale expansion (1/32 of the dense codes)."""
+    from superinfer.mpk.builders import packed
+    from superinfer.mpk.builders import weights as plan_weights
+    from superinfer.mpk.builders.packed_weight import PackedWeight
+
+    groups: dict[tuple[int, str], list[str]] = {}
+    for name, where in pmap.entries.items():
+        groups.setdefault(where, []).append(name)
+    out: dict[tuple[int, str], Any] = {}
+    for op in plan.ops:
+        for key, shape in op.weights.items():
+            shape = (op.repeat * shape[0], *shape[1:]) if op.repeat > 1 else tuple(shape)
+            names = groups.get((op.index, key), [])
+            record = next((pmap.packed[n] for n in names if n in pmap.packed), None)
+            if record is None:
+                dtype = torch.float32 if key in plan_weights._FP32_WEIGHTS else torch.bfloat16
+                out[(op.index, key)] = torch.empty(shape, dtype=dtype)
+                continue
+            k, rows = shape[-1], shape[-2]
+            lead = shape[:-2]
+            fp8 = record.fmt == packed.FP8
+            codes = torch.empty((*lead, rows, k if fp8 else k // 2), dtype=torch.uint8)
+            scale = torch.empty((*lead, -(-rows // packed.BLOCK) if fp8 else rows, k // packed.BLOCK),
+                                dtype=torch.uint8)
+            out[(op.index, key)] = PackedWeight(record.fmt, codes, scale, shape)
+    return out
+
+
+def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
+                  packed_release: bool = False) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
     (torch.empty: address space reserved, no page ever touched), since registration records only dims, strides,
     dtype and the address (the released plan's 1.1 TB fits in no host's memory, but in its address space). RoPE
-    tables, KV caches and the meta tensors are real, written CPU tensors either way. Stubs
+    tables, KV caches and the meta tensors are real, written CPU tensors either way. With `packed_release` and a
+    config.json, the plan is mapped against the release checkpoint's header table (`weights.release_index`) and every
+    FP8 / FP4 weight is a packed placeholder, so the packed operand tasks register as on the real checkpoint. Stubs
     torch.cuda.get_device_properties only."""
     import types
 
@@ -1028,7 +1179,12 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
         cfg = json.loads(source.read_text()) if shape_only else plan_weights.open_checkpoint(source).config
         plan = build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1)
         steps = resolve(plan)
-        if shape_only:
+        if shape_only and packed_release:
+            pmap = plan_weights.map_parameters(plan_weights.release_index(cfg), plan)
+            weights = _placeholder_weights(torch, plan, pmap)
+            print(f"REGISTER-ONLY release dtypes: {len(pmap.packed)} packed checkpoint tensors, "
+                  f"{sum(1 for v in weights.values() if hasattr(v, 'row_scales'))} packed plan weights")
+        elif shape_only:
             weights = {}
             for op in plan.ops:
                 for key, shape in op.weights.items():
@@ -1082,6 +1238,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--glue", action="store_true", help="with --compile-only: add one task of each V4.1 glue kind")
     p.add_argument("--register-only", type=Path, metavar="DIR|CONFIG",
                    help="no GPU: register every op of the full plan natively and stop before compile")
+    p.add_argument("--packed", action="store_true",
+                   help="with --register-only CONFIG: weights at the release checkpoint's dtypes, FP8/FP4 packed")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
@@ -1110,7 +1268,7 @@ def main(argv: list[str] | None = None) -> int:
                             num_sms=a.num_sms, glue=a.glue)
     if a.register_only:
         return register_only(a.register_only, a.tokens, [int(t) for t in a.prompt.split(",")],
-                             target_cc=a.target_cc, num_sms=a.num_sms)
+                             target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only, --register-only or --coverage")

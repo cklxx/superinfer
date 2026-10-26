@@ -21,6 +21,7 @@ from superinfer.mpk.adapters.mirage.wire import (
     REGISTRARS,
     UNWIRED_GLUE,
     WiringError,
+    _packed_rows,
     head_only,
     kernel_of,
     plan_gaps,
@@ -92,9 +93,11 @@ def test_each_glue6_kernel_has_a_header_a_tasktype_a_native_branch_and_a_layer_m
     kernel = GLUE_KERNELS[op_name]
     stem = kernel.removesuffix("_sm90")  # v41_router_topk
     task_type = f"TASK_{stem.upper()}_SM90"
-    # GLUE6's six in 0001, the front end in 0002, the view-output linear in 0003; applied in name order
+    # GLUE6's six in 0001, the front end in 0002, the view-output linear in 0003, the packed operand tasks in 0004;
+    # applied in name order
     assert [p.name for p in PATCHES] == ["0001-v41-sm90-glue-tasks.patch", "0002-v41-sm90-front-end-tasks.patch",
-                                         "0003-linear-swapab-view-output.patch"]
+                                         "0003-linear-swapab-view-output.patch",
+                                         "0004-v41-sm90-packed-operand-tasks.patch"]
     patch = "".join(p.read_text() for p in PATCHES)
     assert f'+  }} else if (name == "{kernel}") {{' in patch
     assert f"+int TaskRegister::register_{kernel}_task(" in patch
@@ -530,3 +533,97 @@ def test_the_cpu_runtime_rotates_at_the_device_tables_frequencies_on_both_layer_
         cos, sin = v41_rope_tables(torch, plan, kind, 2)  # row 1: cos and sin of each pair's frequency
         np.testing.assert_allclose(np.arctan2(sin[1].numpy(), cos[1].numpy()), layer_inv_freq(plan, op.layer).numpy(),
                                    rtol=1e-6)
+
+
+# -- the packed operand path (8card-design task 1) ---------------------------------------------------------------------
+
+PACKED_TASKS = {"v41_linear_packed_sm90": ("v41_linear_packed", "TASK_V41_LINEAR_PACKED_SM90"),
+                "v41_moe_packed_sm90": ("v41_moe_packed", "TASK_V41_MOE_PACKED_SM90")}
+
+
+@pytest.mark.parametrize("kernel", sorted(PACKED_TASKS))
+def test_each_packed_task_has_a_header_a_tasktype_a_native_branch_and_a_layer_method(kernel: str) -> None:
+    stem, task_type = PACKED_TASKS[kernel]
+    patch = (ROOT / "scripts/mirage-native-patches/0004-v41-sm90-packed-operand-tasks.patch").read_text()
+    assert f'+  }} else if (name == "{kernel}") {{' in patch
+    assert f"+int TaskRegister::register_{kernel}_task(" in patch
+    assert f"+  task_type_to_name[{task_type}] = \"{task_type}\";" in patch
+    assert f"kernel::{stem}_hopper_impl<" in patch and f"+  {task_type} = " in patch
+    assert f"  {task_type} = " in (RUNTIME / "include/mirage/persistent_kernel/runtime_header.h").read_text()
+    assert '#include "tasks/hopper/v41_packed_linear_hopper.cuh"' in (RUNTIME / "tasks/hopper/task_header.cuh").read_text()
+    assert f"{stem}_hopper_impl(" in (RUNTIME / "tasks/hopper/v41_packed_linear_hopper.cuh").read_text()
+    assert f'self._v41_task("{kernel}",' in (RUNTIME / "persistent_kernel.py").read_text()
+    if kernel == "v41_moe_packed_sm90":  # the runtime gives the task bid.x as its first active expert
+        assert "+                task_type == TASK_V41_MOE_PACKED_SM90 ||" in patch
+
+
+class _PackedRecorder(_Recorder):
+    """_Recorder plus the views and the gate/up shuffle the packed registrars build."""
+
+    def split(self, t: _Tensor, parts: int, dim: int) -> list[_Tensor]:
+        dims = list(t.dims)
+        dims[dim] //= parts
+        return [_Tensor(f"{t.name}_{i}", tuple(dims), t.dtype) for i in range(parts)]
+
+    def shuffle_tensors(self, inputs: list[_Tensor], dim: int, groups: int, name: str) -> _Tensor:
+        self.calls.append(("shuffle_tensors", {"inputs": inputs, "groups": groups, "name": name}))
+        return _Tensor(name, (sum(t.dims[0] for t in inputs), *inputs[0].dims[1:]), inputs[0].dtype)
+
+
+def test_every_weight_the_release_keeps_packed_registers_through_a_packed_task() -> None:
+    """The release plan mapped against the release's own header table: each op with a packed weight registers its
+    packed task once (once per o_group slice for wv_group), at the plan's shapes, never the BF16 task."""
+    import torch
+
+    from superinfer.mpk.adapters.mirage import wire
+
+    plan = build_v41_graph(FULL, seq_len=2048, max_new=256)
+    pmap = weights.map_parameters(weights.release_index(), plan)
+    held = wire._placeholder_weights(torch, plan, pmap)
+    packed_ops = {i for (i, _), v in held.items() if hasattr(v, "row_scales")}
+    pk = _PackedRecorder()
+    pkm = type("pkm", (), {d: d for d in ("bfloat16", "float32", "int32", "int64", "uint8")})
+    w = wire._Wiring(pk, pkm, torch, plan, held, {})
+    count = Counter()
+    for op in plan.ops:
+        if op.index not in packed_ops:
+            for key, shape in op.outputs.items():
+                w.env[key] = _Tensor(f"op{op.index}_{key}", shape, "bf16")
+            continue
+        before = len(pk.calls)
+        REGISTRARS[kernel_of(op)](w, op)
+        calls = [c for c in pk.calls[before:] if c[0] != "shuffle_tensors"]
+        (key,) = [k for k in op.weights if (op.index, k) in held and hasattr(held[(op.index, k)], "row_scales")]
+        fmt = "fp4" if key.startswith("experts.") else "fp8"
+        assert len(calls) == (op.repeat if op.repeat > 1 else 1), (op.name, calls)
+        for method, kw in calls:
+            count[method] += 1
+            k = kw["input"].dims[-1]
+            assert kw["fmt"] == fmt and kw["weight"].dtype == kw["scale"].dtype == "torch.uint8", (op.name, kw)
+            assert kw["weight"].dims[-1] == (k if fmt == "fp8" else k // 2) and kw["scale"].dims[-1] == k // 32
+            if method == "v41_moe_packed_layer":
+                experts, n = kw["weight"].dims[:2]
+                assert kw["w13"] == (op.name.endswith("w13")) and kw["output"].dims[2] == n
+                assert kw["grid_dim"][0] == min(experts, kw["output"].dims[0] * kw["output"].dims[1])
+                assert n % kw["grid_dim"][1] == 0 and kw["grid_dim"][2] == 1
+            else:
+                assert method == "v41_linear_packed_layer", method
+                assert kw["weight"].dims[0] == kw["output"].dims[1] and kw["output"].dims[1] % kw["grid_dim"][0] == 0
+                assert (kw["residual"] is not None) == ("residual" in op.inputs)
+        if key in wire._GATE_UP:  # codes and scales interleaved per silu task, the same groups as the BF16 rows
+            shuffles = [c for c in pk.calls[before:] if c[0] == "shuffle_tensors"]
+            assert [kw["groups"] for _, kw in shuffles] == [wire._linear_tasks(op.weights[key][0]) // 2] * 2
+    assert sum(count.values()) > len(packed_ops) and set(count) == {"v41_linear_packed_layer", "v41_moe_packed_layer"}
+    layers = FULL["text_config"]["num_hidden_layers"]  # the default plan has no MTP layer (include_mtp)
+    assert count["v41_moe_packed_layer"] == 2 * layers, count  # routed w13 and w2
+    # per layer q_a_kv, q_b, o_proj, shared w13 and w2, and one call per o_group slice of wv_group; + the 8 index
+    # sources' wq_b
+    assert count["v41_linear_packed_layer"] == layers * (5 + FULL["text_config"]["o_groups"]) + 8, count
+    assert len(packed_ops) == 8 * layers + 8
+
+
+def test_packed_task_rows_divide_every_release_width() -> None:
+    for n in (1792, 32768, 8192, 5120, 4608, 1024, 512, 64):
+        for tasks in (128, 21, 32):
+            rows = _packed_rows(n, tasks)
+            assert n % rows == 0 and n // rows <= max(tasks, n // 8) and rows >= min(8, n), (n, tasks, rows)

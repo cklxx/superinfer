@@ -2512,6 +2512,61 @@ class PersistentKernel:
         self._v41_task("v41_kv_compress_sm90", tensors, [(-1, -1, -1)] * len(tensors), grid_dim, block_dim,
                        [rotary_dim, ratio, self.page_size, int(interleaved), kv_group, self._v41_bits(eps)])
 
+    # -- the packed operand path (superinfer): weights as the release stores them, E4M3 codes or E2M1 pairs with
+    # one UE8M0 byte per row and 32 values; tasks/hopper/v41_packed_linear_hopper.cuh, native registration in
+    # scripts/mirage-native-patches/0004-v41-sm90-packed-operand-tasks.patch (TaskType 176, 177).
+    _V41_PACKED_FORMATS = {"fp8": 0, "fp4": 1}
+
+    def _v41_packed_operand(self, weight: DTensor, scale: DTensor, k: int, fmt: str) -> None:
+        """The operand contract task_register.cc states with assert(), checked here because the native core is a
+        Release build (NDEBUG): uint8 codes [.., N, K or K/2] and row scales [.., N, K/32], both contiguous rows."""
+        assert fmt in self._V41_PACKED_FORMATS and k % 32 == 0, (fmt, k)
+        assert weight.dtype == uint8 and scale.dtype == uint8, (weight.dtype, scale.dtype)
+        width = k if fmt == "fp8" else k // 2
+        assert weight.dim(weight.num_dims - 1) == width and scale.dim(scale.num_dims - 1) == k // 32, \
+            (fmt, k, weight.shape, scale.shape)
+        assert weight.stride[-2] == width and scale.stride[-2] == k // 32, (weight.stride, scale.stride)
+        assert all(weight.dim(i) == scale.dim(i) for i in range(weight.num_dims - 1)), (weight.shape, scale.shape)
+
+    def v41_linear_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, output: DTensor,
+                                grid_dim: tuple, block_dim: tuple, fmt: str, residual: Optional[DTensor] = None):
+        """output = input @ dequant(weight).T (+ residual), BF16 activations, FP32 accumulation. input bf16 (B, K),
+        any row stride that is a multiple of 8; weight uint8 (N, K) fp8 or (N, K / 2) fp4; scale uint8 (N, K / 32);
+        residual, output bf16 (B, N). grid.x splits the weight rows and the output columns."""
+        assert input.num_dims == 2 and weight.num_dims == 2 and scale.num_dims == 2 and output.num_dims == 2
+        assert output.dim(1) % grid_dim[0] == 0 and grid_dim[1:] == (1, 1)
+        self._v41_packed_operand(weight, scale, input.dim(1), fmt)
+        assert input.dtype == bfloat16 and output.dtype == bfloat16 and input.stride[0] % 8 == 0, input.stride
+        assert weight.dim(0) == output.dim(1) and input.dim(0) == output.dim(0), (weight.shape, output.shape)
+        assert residual is None or (residual.dtype == bfloat16 and tuple(residual.shape) == tuple(output.shape))
+        tensors = [input, weight, scale] + ([residual] if residual is not None else []) + [output]
+        maps = [(-1, -1, -1), (0, -1, -1), (0, -1, -1)] + ([(1, -1, -1)] if residual is not None else []) \
+            + [(1, -1, -1)]
+        self._v41_task("v41_linear_packed_sm90", tensors, maps, grid_dim, block_dim,
+                       [self._V41_PACKED_FORMATS[fmt], int(residual is not None)])
+
+    def v41_moe_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, moe_routing_indices: DTensor,
+                             moe_mask: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
+                             w13: bool):
+        """Routed experts on packed weights. input bf16 (B, K) for w13, (B, topk, K) for w2; weight uint8
+        (experts, N, K or K / 2); scale uint8 (experts, N, K / 32); routing int32 (experts, B); mask int32
+        (experts + 1,); output bf16 (B, topk, N). grid (expert stride, column tasks): task x walks the active
+        experts x, x + grid.x, ...; grid.y splits the expert rows and the output columns."""
+        assert weight.num_dims == 3 and scale.num_dims == 3 and output.num_dims == 3
+        assert input.num_dims == (2 if w13 else 3) and output.dim(2) % grid_dim[1] == 0 and grid_dim[2] == 1
+        k = input.dim(input.num_dims - 1)
+        self._v41_packed_operand(weight, scale, k, fmt)
+        experts, batch, topk = weight.dim(0), output.dim(0), output.dim(1)
+        assert input.dtype == bfloat16 and output.dtype == bfloat16 and input.dim(0) == batch
+        assert w13 or input.dim(1) == topk, (input.shape, output.shape)
+        assert weight.dim(1) == output.dim(2), (weight.shape, output.shape)
+        assert tuple(moe_routing_indices.shape) == (experts, batch) and tuple(moe_mask.shape) == (experts + 1,)
+        assert moe_routing_indices.dtype == int32 and moe_mask.dtype == int32
+        tensors = [input, weight, scale, moe_routing_indices, moe_mask, output]
+        maps = [(-1, -1, -1), (-1, 1, -1), (-1, 1, -1), (-1, -1, -1), (-1, -1, -1), (-1, 2, -1)]
+        self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim,
+                       [self._V41_PACKED_FORMATS[fmt], int(w13)])
+
     def splitk_linear_layer(
         self,
         input: DTensor,

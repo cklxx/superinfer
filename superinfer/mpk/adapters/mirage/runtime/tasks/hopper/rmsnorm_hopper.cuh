@@ -25,9 +25,13 @@ __device__ __forceinline__ void rms_norm_hopper_impl(void const *input_ptr,
   // static_assert(BATCH_SIZE == 1);
   extern __shared__ char smem[];
   // The copy width is one thread's contiguous slice when the row splits
-  // evenly over the threads, and the whole row when it does not -- the tile
-  // loop below then covers a short last tile.
-  constexpr bool EVEN_SPLIT = (HIDDEN_DIM % NUM_THREADS == 0);
+  // evenly over the threads into at least a 32-bit copy, and the whole row
+  // otherwise -- the tile loop below then covers a short last tile. An even
+  // split under 4 bytes a thread (q_lora_rank 1280 over 256 threads is 10 B)
+  // has no copy-async width, so it takes the whole-row path too.
+  constexpr bool EVEN_SPLIT =
+      (HIDDEN_DIM % NUM_THREADS == 0) &&
+      ((HIDDEN_DIM / NUM_THREADS) * (int)sizeof(T) % 4 == 0);
   constexpr int BYTES_PER_THREAD =
       EVEN_SPLIT ? (HIDDEN_DIM / NUM_THREADS) * (int)sizeof(T)
                  : HIDDEN_DIM * (int)sizeof(T);
