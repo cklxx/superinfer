@@ -51,6 +51,14 @@ from typing import Any
 PAGE_SIZE = 64
 BLOCK = (128, 1, 1)
 TMA_COLS = 8  # bf16 columns in 16 bytes: a TMA descriptor's base and strides are multiples of 16 bytes
+# The SM90 MoE linear task splits two ways. grid.x walks the active experts: the runtime sets expert_offset = bid.x
+# (Mirage runtime.cc:358) and the task steps it by an EXPERT_STRIDE that register_moe_linear_sm90_task hardcodes
+# (task_register.cc:3664, `w13_linear ? 5 : 4`), so grid.x must equal that stride or experts are skipped (fewer) or
+# recomputed (more). grid.y cuts the output columns: the weight's map (-1, 1, -1) and the output's (-1, 2, -1)
+# (persistent_kernel.py moe_w13_linear_layer / moe_w2_linear_layer). The upstream Hopper demo gives each task one
+# 64-row MMA tile (demo_30B_A3B_hopper.py: grid (5, 24, 1) and (4, 32, 1)).
+SM90_MOE_EXPERT_STRIDE = {"moe_w13_linear_sm90": 5, "moe_w2_linear_sm90": 4}
+MOE_TILE_COLS = 64  # moe_linear_swapAB_hopper.cuh OUTPUT_ATOM_SIZE
 
 # Glue ops the plan emits with kernel=None that a runtime task implements on SM90. Paths are under
 # superinfer/mpk/runtime/tasks/; the v41_* tasks are superinfer's (GLUE6), the others copied.
@@ -331,11 +339,19 @@ def _paged_attention(w: _Wiring, op: Any) -> None:
                                rotary_dim=w.plan.derived["qk_rope_head_dim"][0])
 
 
+def _moe_grid(op: Any, out_dim: int) -> tuple[int, int, int]:
+    """(expert stride, column tasks, 1): see SM90_MOE_EXPERT_STRIDE."""
+    if out_dim % MOE_TILE_COLS:
+        raise WiringError(f"MPK wiring: {_label(op)}: {out_dim} output columns are not whole {MOE_TILE_COLS}-row "
+                          f"MoE tiles")
+    return SM90_MOE_EXPERT_STRIDE[kernel_of(op)], out_dim // MOE_TILE_COLS, 1
+
+
 def _moe_w13(w: _Wiring, op: Any) -> None:
     out = w.output(op, "expert_gate_up")
     w.pk.moe_w13_linear_layer(input=w.input(op, "x_norm"), weight=w.weight(op, "experts.w13"),
                               moe_routing_indices=w.input(op, "routing_indices"), moe_mask=w.input(op, "moe_mask"),
-                              output=out, grid_dim=(_linear_tasks(out.dim(2)), 1, 1), block_dim=BLOCK)
+                              output=out, grid_dim=_moe_grid(op, out.dim(2)), block_dim=BLOCK)
 
 
 def _moe_silu_mul(w: _Wiring, op: Any) -> None:
@@ -348,14 +364,15 @@ def _moe_w2(w: _Wiring, op: Any) -> None:
     out = w.output(op, "expert_out")
     w.pk.moe_w2_linear_layer(input=w.input(op, "expert_act"), weight=w.weight(op, "experts.w2"),
                              moe_routing_indices=w.input(op, "routing_indices"), moe_mask=w.input(op, "moe_mask"),
-                             output=out, grid_dim=(_linear_tasks(out.dim(2)), 1, 1), block_dim=BLOCK)
+                             output=out, grid_dim=_moe_grid(op, out.dim(2)), block_dim=BLOCK)
 
 
 def _moe_combine(w: _Wiring, op: Any) -> None:
+    # moe_mul_sum_add_layer maps grid.x to the rows ((0, 1, -1) residual and output) and grid.y to the columns
     out = w.output(op, "x")
     w.pk.moe_mul_sum_add_layer(input=w.input(op, "expert_out"), weight=w.input(op, "topk_weight"),
                                residual=w.input(op, "x_shared"), output=out,
-                               grid_dim=(_linear_tasks(out.dim(1)), 1, 1), block_dim=BLOCK)
+                               grid_dim=(out.dim(0), _linear_tasks(out.dim(1)), 1), block_dim=BLOCK)
 
 
 def _router_topk(w: _Wiring, op: Any) -> None:

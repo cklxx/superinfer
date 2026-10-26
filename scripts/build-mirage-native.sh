@@ -90,6 +90,13 @@ if [[ -z "${HOST_CXX:-}" ]]; then command -v g++-14 >/dev/null 2>&1 && HOST_CXX=
 HOST_CC="${HOST_CXX/g++/gcc}"
 
 need_cmd git "clone Mirage and its submodules"
+# A fresh CUDA image has no Rust. Install it rather than refusing: the two solver crates are part of this build.
+if ! command -v "$CARGO" >/dev/null 2>&1; then
+  say "installing rust (cargo builds libabstract_subexpr.so and libformal_verifier.so)"
+  curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal > "${TMPDIR:-/tmp}/rustup.log" 2>&1 \
+    || { tail -3 "${TMPDIR:-/tmp}/rustup.log"; die "rustup install failed"; }
+  . "$HOME/.cargo/env"
+fi
 need_cmd "$CARGO" "cargo builds libabstract_subexpr.so and libformal_verifier.so"
 need_cmd rustc "Mirage's CMakeLists checks rustc --version"
 need_cmd "$CMAKE" "cmake >= 3.24 configures libmirage_runtime"
