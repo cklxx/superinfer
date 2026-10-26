@@ -91,7 +91,7 @@ def ids(value: Any) -> bool:
 
 
 def reduce_mode(record: dict[str, Any], protocol: sc.Protocol, world: int, mode: str, k: int,
-                topk: int, experts: int, layers_count: int, alpha_us: float) -> dict[str, Any]:
+                topk: int, experts: int, layers_count: int, alpha_us: float, collectives: int) -> dict[str, Any]:
     """Reduce complete request logs, never infer routing or acceptance from probability estimates."""
     require(record["mode"] == mode and record["draft_tokens"] == k, "observation policy differs from the sweep")
     reps = record["reps"]
@@ -133,7 +133,7 @@ def reduce_mode(record: dict[str, Any], protocol: sc.Protocol, world: int, mode:
             require(committed == output_ids[:len(committed)], "step tokens disagree with recorded output ids")
             require(positive(step["duration_ms"]), "decode step has no measured device duration")
             require(integer(step["collectives"]), "decode step has no measured collective count")
-            require(step["collectives"] >= (81 if world == 8 else 0) and (world != 1 or step["collectives"] == 0),
+            require(step["collectives"] >= collectives and (world != 1 or step["collectives"] == 0),
                     "decode collective count is incompatible with the release layout")
             layers = step["expert_ids"]
             require(isinstance(layers, dict) and set(layers) == {str(i) for i in range(layers_count)},
@@ -205,8 +205,7 @@ def run(args: argparse.Namespace) -> list[dict[str, Any]]:
     require(protocol.prompt > 0 and protocol.out > 1 and protocol.reps > 0 and protocol.warmup >= 0,
             "protocol requires positive prompt and reps with out at least two and nonnegative warmup")
     protocol = replace(protocol, first_ids=min(protocol.first_ids, protocol.out))
-    cut = sc.release_cut(8, protocol)
-    require(cut["collectives"] == [81] * 8 and not cut["unmapped"], "release shard does not have 81 collectives per rank")
+    cut = sc.target_plan(8, protocol)  # refuses an unmapped cut; check_tp_shards fixes its collectives
     config = weights.release_index().config["text_config"]
     topk, experts = config["num_experts_per_tok"], config["n_routed_experts"]
     observations = read_json(args.observations) if args.observations else None
@@ -219,7 +218,7 @@ def run(args: argparse.Namespace) -> list[dict[str, Any]]:
     reports = []
     for world in args.layout:
         if args.dry_run:
-            base, reason, refused = sc.dry_run_cut(protocol, world) if world == 8 else sc.dry_run(protocol)
+            base, reason, refused = sc.dry_run(protocol, world=world, cut=cut if world == 8 else None)
             require(base is not None and reason is None, reason or "base CPU rehearsal produced no report")
             report = dict(base)
             report["base"] = dict(base)
@@ -231,7 +230,8 @@ def run(args: argparse.Namespace) -> list[dict[str, Any]]:
             layout = next(row for row in observations["layouts"] if row["world"] == world)
             require(len(layout["modes"]) == len(POLICIES), "observations must contain every fixed and variable policy")
             modes = [reduce_mode(next(row for row in layout["modes"] if row["mode"] == mode and row["draft_tokens"] == k),
-                                 protocol, world, mode, k, topk, experts, config["num_hidden_layers"], alpha["alpha_us"])
+                                 protocol, world, mode, k, topk, experts, config["num_hidden_layers"], alpha["alpha_us"],
+                                 0 if world == 1 else cut["collectives"][0])
                      for mode, k in POLICIES]
             report = {key: observations[key] for key in ("engine", "runtime", "dtype", "weights", "measured_on")}
             report.update({"protocol": asdict(protocol), "world": world, "cut": sc.LAYOUTS[world],

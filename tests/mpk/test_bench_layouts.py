@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_the_release_cut_runs_81_collectives_per_rank_and_fits_one_h200_each() -> None:
     from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES
 
-    cut = sc.release_cut(8)
+    cut = sc.target_plan(8)
     assert cut["collectives"] == [81] * 8 and cut["kinds"] == {"o_proj": 40, "moe_combine": 40, "argmax": 1}
     assert cut["weights"] == "w4a8" and cut["unmapped"] == []
     assert max(cut["rank_bytes"]) <= sc.HBM_FRACTION * H200_HBM_BYTES
@@ -58,8 +58,7 @@ def test_each_layout_dry_run_passes_with_the_collective_fields(tmp_path, capsys,
 
 @pytest.mark.parametrize("layout, layers", [(1, "layer 1"), (8, "layers 1,14")])
 def test_dspark_base_rehearsals_retain_the_engram_refusal(capsys, layout, layers) -> None:
-    rehearsal = sc.dry_run if layout == 1 else sc.dry_run_cut
-    report, reason, refused = rehearsal(sc.DRY_PROTOCOL)
+    report, reason, refused = sc.dry_run(sc.DRY_PROTOCOL, world=layout)
     lines = capsys.readouterr().out.strip().splitlines()
     assert reason is None and report is not None
     assert report["runtime"] == "cpu" and report["itl_p50_ms"] > 0
@@ -79,7 +78,7 @@ def test_the_verdict_refuses_a_collective_count_that_is_not_the_layouts() -> Non
 
 
 def test_without_eight_sm90_cards_the_8_card_bench_fails_in_one_line(capsys) -> None:
-    cut = sc.release_cut(8)
+    cut = sc.target_plan(8, log=lambda _: None)
     problem = sc.device_problem(max(cut["rank_bytes"]), cards=8)
     if problem is None:
         pytest.skip("eight SM90 cards are visible")
