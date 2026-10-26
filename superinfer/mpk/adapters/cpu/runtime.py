@@ -35,9 +35,11 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
                               tiles, each with its log-sum-exp
     attend_merge              the tiles merged by log-sum-exp
     attn_inverse_rope         the conjugate RoPE at the query position on each head's last qk_rope_head_dim lanes
-    argmax_partial/_reduce    the greedy token over the logits (a rank's indices offset to the whole vocab)
+    argmax_partial/_reduce    the greedy token over the logits
+    argmax_pack/_unpack       a rank's candidates as byte lanes in its slot (the index offset to the whole vocab),
+                              and back, as v41_argmax_slots_hopper.cuh does
     allreduce                 (a group only) the ranks' `x_partial` summed in rank order, float64
-    argmax_allreduce          (a group only) every rank's (value, index) candidates, rank r's in slot r
+    argmax_allreduce          (a group only) the ranks' packed slots summed: every rank's candidates, exact
 
 An op not in either table (the compressor and indexer glue of the compressed layers), a kv_gather over compressed
 rows, or a plan input no op produces, is refused at construction with the op's name: `UnsupportedOpError`. Nothing here is random and nothing is skipped.
@@ -65,7 +67,7 @@ from superinfer.mpk.builders.packed_weight import PackedWeight
 from superinfer.mpk.builders.weights import fuse_weights
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
-from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, rank_parameters, rank_slice, tp_shards
+from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_slice, tp_shards
 from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
 from superinfer.mpk.builders.v41_rope import rope_inv_freq, rope_kind
 
@@ -317,11 +319,12 @@ class CPUGroupRuntime(CPURuntime):
                     total = total + env["x_partial"].double()
                 for env in envs:
                     env["x"] = _stored("x", total)
-            elif name == "argmax_allreduce":  # slot r holds rank r's candidates: the slotted sum is their row
-                value = torch.cat([env["partial_value"] for env in envs], dim=-1)
-                index = torch.cat([env["partial_index"] for env in envs], dim=-1)
+            elif name == "argmax_allreduce":  # rank r's byte lanes are in slot r, +0 elsewhere: the sum is exact
+                total = envs[0]["argmax_slots"].float()
+                for env in envs[1:]:
+                    total = total + env["argmax_slots"].float()
                 for env in envs:
-                    env["partial_value"], env["partial_index"] = value, index
+                    env["argmax_slots"] = _stored("argmax_slots", total)
             else:
                 for rank, op, env in zip(self.ranks, ops, envs):
                     rank._apply(op, env, slot, position)
@@ -359,7 +362,8 @@ def _unpack(packed: Mapping[str, tuple[str, tuple[int, ...], bytes]]) -> _Env:
 # -- op implementations: fn(runtime, op, env, slot, position) -> outputs --------------------------------------------
 
 _Fn = Callable[[CPURuntime, Any, _Env, int, int], _Env]
-_FP32 = {"partial", "partial_lse", "topk_weight", "logits"}  # kept in float32, as the device keeps them
+# kept in float32, as the device keeps them; partial_value is the logits' (the device's are bf16, and so its value)
+_FP32 = {"partial", "partial_lse", "topk_weight", "logits", "partial_value"}
 _FP64 = {"x_shared", "x_partial"}  # sums a rank cut splits: float64 until the op that completes them
 
 
@@ -594,7 +598,28 @@ def _inverse_rope(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
 
 def _argmax_partial(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     value, index = env["logits"].float().max(dim=-1, keepdim=True)
-    return {"partial_value": value, "partial_index": index + rt.vocab_lo}
+    return {"partial_value": value, "partial_index": index}
+
+
+def _argmax_pack(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    """This rank's candidates as SLOT_LANES byte lanes each (the value's fp32 bits, then its whole-vocab index) in
+    its slot of the world, +0 in every other slot: what v41_argmax_slots_hopper.cuh packs."""
+    value, index = env["partial_value"].float(), env["partial_index"] + rt.vocab_lo
+    world, rank = (rt.tp.world, rt.tp.rank) if rt.tp is not None else (1, 0)
+    rows, tasks = value.shape
+    words = torch.stack([value.view(torch.int32).long() & 0xFFFFFFFF, index], dim=-1)  # [rows, tasks, 2]
+    shifts = torch.arange(4) * 8
+    lanes = (words[..., None] >> shifts) & 0xFF  # [rows, tasks, 2, 4]
+    slots = torch.zeros((rows, world, tasks, SLOT_LANES), dtype=torch.float32)
+    slots[:, rank] = lanes.reshape(rows, tasks, SLOT_LANES).float()
+    return {"argmax_slots": slots.reshape(rows, -1)}
+
+
+def _argmax_unpack(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    lanes = env["argmax_slots"].float().long().reshape(env["argmax_slots"].shape[0], -1, 2, 4)
+    words = (lanes << (torch.arange(4) * 8)).sum(-1)  # [rows, candidates, 2]
+    value = words[..., 0].to(torch.int32).view(torch.float32)
+    return {"partial_value": value, "partial_index": words[..., 1]}
 
 
 def _argmax_reduce(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
@@ -622,6 +647,8 @@ _GLUE: dict[str, _Fn] = {
     "attend_split": _attend_split,
     "attend_merge": _attend_merge,
     "attn_inverse_rope": _inverse_rope,
+    "argmax_pack": _argmax_pack,
+    "argmax_unpack": _argmax_unpack,
 }
 # The ops that rotate by RoPE here, each at its layer's frequencies (`layer_inv_freq`).
 _ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope")

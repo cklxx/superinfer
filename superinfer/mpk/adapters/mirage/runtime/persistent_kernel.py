@@ -2570,6 +2570,22 @@ class PersistentKernel:
         self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim,
                        [self._V41_PACKED_FORMATS[fmt], int(w13), expert_lo])
 
+    def v41_argmax_slots_layer(self, value: DTensor, index: DTensor, slots: DTensor, *, pack: bool, world: int,
+                               rank: int, vocab_lo: int, grid_dim: tuple, block_dim: tuple):
+        """The slotted argmax across tensor-parallel ranks (tasks/hopper/v41_argmax_slots_hopper.cuh, patch 0006).
+        pack: value bf16 (B, T) and index int64 (B, T), this rank's argmax_partial over its vocab rows, into slots
+        bf16 (B, world * T * 8): 8 byte lanes per candidate, this rank's in slot `rank`, +0 elsewhere, the index
+        offset by `vocab_lo`. unpack: the allreduced slots back into value (B, world * T) and index (B, world * T)
+        for argmax_reduce."""
+        assert value.num_dims == index.num_dims == slots.num_dims == 2 and grid_dim == (1, 1, 1)
+        assert value.dtype == bfloat16 and slots.dtype == bfloat16 and index.dtype == int64
+        assert 0 <= rank < world and vocab_lo >= 0
+        tasks = value.dim(1) if pack else value.dim(1) // world
+        assert slots.dim(1) == world * tasks * 8 and index.dim(1) == value.dim(1)
+        tensors = [value, index, slots] if pack else [slots, value, index]
+        self._v41_task("v41_argmax_slots_sm90", tensors, [(-1, -1, -1)] * 3, grid_dim, block_dim,
+                       [int(pack), world, rank, vocab_lo])
+
     def splitk_linear_layer(
         self,
         input: DTensor,

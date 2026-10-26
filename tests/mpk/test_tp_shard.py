@@ -82,7 +82,7 @@ def test_rank_plans_of_the_release_config(release_shards):
     assert len(plan.ops) == 901
     for r, shard in enumerate(shards):
         ops = shard.plan.ops
-        assert len(ops) == 901 + 81 and [op.index for op in ops] == list(range(982))
+        assert len(ops) == 901 + 81 + 2 and [op.index for op in ops] == list(range(984))  # + argmax pack, unpack
         assert len(shard.allreduces) == 81
         assert sum(op.name == "allreduce" for op in ops) == 80 and sum(op.name == "argmax_allreduce" for op in ops) == 1
         first = {op.name: op for op in reversed(ops) if op.layer == 2}

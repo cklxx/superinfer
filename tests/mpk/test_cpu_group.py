@@ -67,7 +67,7 @@ def test_eight_ranks_reproduce_one_bit_for_bit(pair):
         assert group.last_tokens[-(STEPS + 1):] == [int(r.argmax()) for r in want]
     layers = SYNTHETICS[name]["layers"]
     assert group.metrics()["world"] == WORLD
-    assert len(group.ranks[3].plan.ops) == len(single.plan.ops) + 2 * layers + 1  # an allreduce per sublayer, argmax
+    assert len(group.ranks[3].plan.ops) == len(single.plan.ops) + 2 * layers + 3  # allreduce per sublayer, argmax x3
 
 
 def test_a_token_with_no_expert_on_rank_3_completes(pair, monkeypatch):
