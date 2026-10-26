@@ -30,3 +30,11 @@ Two merges land in this cycle: `cx2-integrate-main` (T6 smoke rehearsal, preflig
 - `cx1-g4-tma-plan-fix` `41ff5db` merges `main` into itself. Merging it into `lead3` drags `main` in, which is the
   lead's open ruling, so it stays unmerged. `gate-diagnostic` `fe9fd88` is based on `main` and stays unmerged too.
 - The lead session is quota-blocked until 04:02 UTC; `cx-1`, `cx-2`, `cx-3` are idle after their briefs end.
+- **The window merge is not mechanical.** I rehearsed `git merge lead3` into `main` in a throwaway worktree at
+  `/data/tmp/merge-check` (main untouched): 59 files, 5197 insertions, and five conflicted files — `single_card.py`,
+  `test_bench_layouts.py`, `cpu/runtime.py`, `dspark_bench.py`, `run_preflight.py`. `single_card.py` is a real API fork:
+  `main` has `dry_run(protocol, cut=...)` and `measured_alpha`, `lead3` has `dry_run_cut` and `release_cut`.
+  No side is a superset. A stale rerere record resolved that file to `main`'s side, which drops `release_cut` and
+  breaks `run_preflight`'s and `dspark_bench`'s imports. I moved the record to
+  `/data/tmp/quarantine/rr-stale-single_card` and aborted the rehearsal, so the window starts clean.
+  This is the lead's open ruling: which `single_card` API survives. The lead session is quota-blocked until 04:03 UTC.
