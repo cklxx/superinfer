@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
+from scripts.kv_reuse import HBM_BYTES_PER_US, PreviousStep, Reads, layer_reads
 from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
 from superinfer.mpk.builders.fixture import fixture_config
-from superinfer.mpk.builders.kv_reuse import HBM_BYTES_PER_US, PreviousStep, Reads, layer_reads
 from superinfer.mpk.builders.v41_attention import V41AttentionShape
 from superinfer.mpk.builders.weights import FIXTURE_CONFIG
 
@@ -25,7 +25,7 @@ def reuse_traces(tmp_path_factory: pytest.TempPathFactory) -> list[dict]:
     results = []
     for churn in (False, True):
         path = tmp_path_factory.mktemp("kv-reuse") / "trace.json"
-        command = [sys.executable, "-m", "superinfer.mpk.builders.kv_reuse", "--json", "--trace", str(path)]
+        command = [sys.executable, "-m", "scripts.kv_reuse", "--json", "--trace", str(path)]
         if churn:
             command.append("--churn")
         done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60,
