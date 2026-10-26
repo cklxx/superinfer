@@ -1,7 +1,7 @@
 """CPU rehearsal and reduction of recorded DSpark device steps; see docs/bench-dspark.md.
 
-No speculative runtime exists in this checkout. Dry runs execute the real base CPU runtime,
-leave speculative observations null, and validate the release layout rather than simulating DSpark.
+The CPU executor (dspark_executor) produces deterministic verification observations. Device
+durations remain unavailable on CPU; actual routing and collective counts are reduced here.
 """
 
 from __future__ import annotations
@@ -91,7 +91,7 @@ def ids(value: Any) -> bool:
 
 
 def reduce_mode(record: dict[str, Any], protocol: sc.Protocol, world: int, mode: str, k: int,
-                topk: int, experts: int, layers_count: int, alpha_us: float) -> dict[str, Any]:
+                topk: int, experts: int, layers_count: int, alpha_us: float, *, cpu: bool = False) -> dict[str, Any]:
     """Reduce complete request logs, never infer routing or acceptance from probability estimates."""
     require(record["mode"] == mode and record["draft_tokens"] == k, "observation policy differs from the sweep")
     reps = record["reps"]
@@ -103,8 +103,9 @@ def reduce_mode(record: dict[str, Any], protocol: sc.Protocol, world: int, mode:
         require(ids(base_ids) and ids(output_ids) and len(base_ids) == len(output_ids) == protocol.out,
                 "observation output length differs from the protocol")
         require(base_ids == output_ids, "speculative output differs from paired base ids")
-        require(positive(rep["ttft_ms"]), "observation has no measured TTFT")
-        elapsed = rep["ttft_ms"] / 1000
+        require(rep["ttft_ms"] is None if cpu else positive(rep["ttft_ms"]),
+                "CPU TTFT must be null; device observation needs measured TTFT")
+        elapsed = 0.0 if cpu else rep["ttft_ms"] / 1000
         timeline = [(0.0, -1), (elapsed, protocol.prompt)]
         committed = [output_ids[0]]
         require(bool(rep["steps"]), "observation contains no decode steps")
@@ -131,9 +132,10 @@ def reduce_mode(record: dict[str, Any], protocol: sc.Protocol, world: int, mode:
                     "accepted count disagrees with strict greedy verification")
             committed.extend(target[:accepted + 1])
             require(committed == output_ids[:len(committed)], "step tokens disagree with recorded output ids")
-            require(positive(step["duration_ms"]), "decode step has no measured device duration")
+            require((step["duration_ms"] is None and bool(step.get("duration_ms_note"))) if cpu else
+                    positive(step["duration_ms"]), "decode step has no measured device duration or CPU unavailability note")
             require(integer(step["collectives"]), "decode step has no measured collective count")
-            require(step["collectives"] >= (81 if world == 8 else 0) and (world != 1 or step["collectives"] == 0),
+            require(step["collectives"] >= (2 * layers_count + 1 if cpu and world == 8 else 81 if world == 8 else 0) and (world != 1 or step["collectives"] == 0),
                     "decode collective count is incompatible with the release layout")
             layers = step["expert_ids"]
             require(isinstance(layers, dict) and set(layers) == {str(i) for i in range(layers_count)},
@@ -158,14 +160,15 @@ def reduce_mode(record: dict[str, Any], protocol: sc.Protocol, world: int, mode:
             verify_hist[length] += 1
             durations.append(step["duration_ms"])
             collective_counts.append(step["collectives"])
-            elapsed += step["duration_ms"] / 1000
+            elapsed += 0.0 if cpu else step["duration_ms"] / 1000
             timeline.append((elapsed, protocol.prompt + len(committed) - 1))
         require(len(committed) == protocol.out, "observation does not finish the output budget")
-        timelines.append(sc.stats(timeline, protocol.prompt, protocol.out))
+        if not cpu:
+            timelines.append(sc.stats(timeline, protocol.prompt, protocol.out))
     report = sc.report_metrics(timelines, protocol, mode=mode, verification_steps=steps)
     accepted = report["verified_tokens"] - report["rejected_tokens"]
     committed_count = accepted + len(steps)
-    decode_ms = sum(durations)
+    decode_ms = None if cpu else sum(durations)
     collective_ms = sum(collective_counts) * alpha_us / 1000
     by_k = {}
     for length in range(k + 1):
@@ -180,15 +183,18 @@ def reduce_mode(record: dict[str, Any], protocol: sc.Protocol, world: int, mode:
             "spec_wasted_expert_token_pairs": sum(fanout[i]["wasted_expert_token_pairs"] for i in indices),
             "spec_unique_experts": [fanout[i]["unique_experts_by_layer"] for i in indices],
         }
-    return {**empty_spec(mode, k), **report, "draft_tokens": k, "spec_on_card_step": None,
+    return {**empty_spec(mode, k), **report, "draft_tokens": k, "spec_on_card_step": (
+                "record CUDA-event draft/target/verify/commit iteration durations and TTFT in the on-card DSpark step log"
+                if cpu else None),
+            "spec_collective_time_source": "executed count times measured NCCL alpha; accounting estimate, not CPU or device collective latency",
             "spec_acceptance_rate": accepted / report["verified_tokens"] if report["verified_tokens"] else None,
             "spec_tokens_per_step": committed_count / len(steps),
             "spec_verify_len_hist": verify_hist, "spec_steps": fanout, "spec_by_k": by_k,
             "spec_expert_token_pairs": sum(s["expert_token_pairs"] for s in fanout),
             "spec_wasted_expert_token_pairs": sum(s["wasted_expert_token_pairs"] for s in fanout),
             "spec_unique_experts": [s["unique_experts_by_layer"] for s in fanout],
-            "spec_decode_ms": decode_ms, "spec_ms_per_accepted_token": decode_ms / accepted if accepted else None,
-            "spec_ms_per_committed_token": decode_ms / committed_count,
+            "spec_decode_ms": decode_ms, "spec_ms_per_accepted_token": decode_ms / accepted if accepted and decode_ms is not None else None,
+            "spec_ms_per_committed_token": decode_ms / committed_count if decode_ms is not None else None,
             "spec_collectives_per_step": sum(collective_counts) / len(steps),
             "spec_collective_ms_per_step": collective_ms / len(steps),
             "spec_collective_ms_per_accepted_token": collective_ms / accepted if accepted else None,
@@ -199,7 +205,10 @@ def run(args: argparse.Namespace) -> list[dict[str, Any]]:
     from superinfer.mpk.builders import weights
 
     alpha = alpha_report(args.alpha_report)
-    protocol = replace(sc.DRY_PROTOCOL if args.dry_run else sc.PROTOCOL,
+    observations = read_json(args.observations) if args.observations else None
+    cpu = observations is not None and observations.get("runtime") == "cpu"
+    default_protocol = sc.Protocol(**observations["protocol"]) if cpu else sc.DRY_PROTOCOL if args.dry_run else sc.PROTOCOL
+    protocol = replace(default_protocol,
                        **{key: getattr(args, key) for key in ("prompt", "out", "warmup", "reps")
                           if getattr(args, key) is not None})
     require(protocol.prompt > 0 and protocol.out > 1 and protocol.reps > 0 and protocol.warmup >= 0,
@@ -209,12 +218,20 @@ def run(args: argparse.Namespace) -> list[dict[str, Any]]:
     require(cut["collectives"] == [81] * 8 and not cut["unmapped"], "release shard does not have 81 collectives per rank")
     config = weights.release_index().config["text_config"]
     topk, experts = config["num_experts_per_tok"], config["n_routed_experts"]
-    observations = read_json(args.observations) if args.observations else None
     if observations is not None:
         require(observations["protocol"] == asdict(protocol), "observation protocol differs from the requested protocol")
-        require(observations["engine"] == sc.ENGINE and observations["runtime"] == "mirage" and
-                observations["dtype"] == "bf16" and observations["weights"] == cut["weights"] and
-                observations["measured_on"] == "device", "observations must identify the actual mpk/mirage W4A8 device run")
+        if cpu:
+            require(observations["engine"] == sc.ENGINE and observations["dtype"] == "bf16" and
+                    observations["weights"] in ("bf16", "w4a8") and observations["measured_on"] == "cpu",
+                    "CPU observations must identify their actual operands and runtime")
+            config = observations["config"]
+            topk, experts = config["num_experts_per_tok"], config["n_routed_experts"]
+            require(integer(topk, 1) and integer(experts, topk) and integer(config["num_hidden_layers"], 1),
+                    "invalid CPU model routing dimensions")
+        else:
+            require(observations["engine"] == sc.ENGINE and observations["runtime"] == "mirage" and
+                    observations["dtype"] == "bf16" and observations["weights"] == cut["weights"] and
+                    observations["measured_on"] == "device", "observations must identify the actual mpk/mirage W4A8 device run")
         require(len(observations["layouts"]) == len(args.layout), "observations omit or duplicate a requested layout")
     reports = []
     for world in args.layout:
@@ -234,11 +251,14 @@ def run(args: argparse.Namespace) -> list[dict[str, Any]]:
             layout = next(row for row in observations["layouts"] if row["world"] == world)
             require(len(layout["modes"]) == len(POLICIES), "observations must contain every fixed and variable policy")
             modes = [reduce_mode(next(row for row in layout["modes"] if row["mode"] == mode and row["draft_tokens"] == k),
-                                 protocol, world, mode, k, topk, experts, config["num_hidden_layers"], alpha["alpha_us"])
+                                 protocol, world, mode, k, topk, experts, config["num_hidden_layers"], alpha["alpha_us"], cpu=cpu)
                      for mode, k in POLICIES]
             report = {key: observations[key] for key in ("engine", "runtime", "dtype", "weights", "measured_on")}
             report.update({"protocol": asdict(protocol), "world": world, "cut": sc.LAYOUTS[world],
-                           "base": None, "device_fields": list(sc.DEVICE_FIELDS), "commit": sc._commit()})
+                           "base": None, "device_fields": list(sc.DEVICE_FIELDS), "commit": sc._commit(),
+                           "measurement_scope": observations.get("measurement_scope", "device"),
+                           "duration_ms_note": observations.get("duration_ms_note"),
+                           "checkpoint_sha256": observations.get("checkpoint_sha256")})
         report.update({"alpha_us": alpha["alpha_us"], "alpha_measurement": alpha,
                        "spec_method": "dspark", "draft_tokens": VARIABLE_CAP, "spec_fixed_k": list(FIXED_K),
                        "spec_variable_cap": VARIABLE_CAP,
@@ -260,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--dry-run", action="store_true", help="real base CPU runs; DSpark device measurements stay n/a")
-    source.add_argument("--observations", type=Path, help="recorded device verification steps (docs/bench-dspark.md)")
+    source.add_argument("--observations", type=Path, help="CPU or device verification steps (docs/bench-dspark.md)")
     parser.add_argument("--layout", type=int, choices=(1, 8), action="append", help="repeat for both (default: both)")
     parser.add_argument("--alpha-report", type=Path, default=ALPHA_REPORT)
     parser.add_argument("--report", type=Path, required=True, help="write one single_card REPORT JSONL row per layout")
@@ -286,6 +306,8 @@ def main(argv: list[str] | None = None) -> int:
                                          "spec_wasted_expert_token_pairs", "spec_unique_experts", "spec_decode_ms",
                                          "spec_ms_per_accepted_token", "spec_collectives_per_step", "spec_collective_ms_per_step")))
             print(f"{mode} k={k} | " + " | ".join(fields))
+        if any(r.get("duration_ms_note") for r in reports):
+            print(reports[0]["duration_ms_note"])
         if args.dry_run:
             print(f"n/a: DSpark observations require this on-card step: {ON_CARD}")
         first = reports[0]
@@ -299,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
             values += "; " + "; ".join(f"{r['world']} cards base CPU ITL_p50={r['base']['itl_p50_ms']} ms" for r in reports)
         print(f"DSPARK-BENCH: PASS {first['engine']}/{first['runtime']} {first['dtype']} activations, "
               f"{first['weights']} weights, fixed k={','.join(map(str, FIXED_K))} and variable cap={VARIABLE_CAP} "
-              f"(measured-curve confidence policy), {'CPU rehearsal' if args.dry_run else 'recorded device steps'}, "
+              f"(measured-curve confidence policy), {'CPU rehearsal' if args.dry_run else 'recorded CPU verification steps' if first['runtime'] == 'cpu' else 'recorded device steps'}, "
               f"alpha_us={first['alpha_us']} read from report JSON, {values}, {layouts}")
         return 0
     except Exception as exc:

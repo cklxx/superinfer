@@ -1,0 +1,309 @@
+ss...................................................................... [ 13%]
+........................................................................ [ 26%]
+.......................................sssssssssssssssssssssssssssssssss [ 40%]
+ssssssssssssssssssss.................................sssssssssssssssssss [ 53%]
+s..........................................s..........................s. [ 66%]
+..................FFFF.................................................. [ 80%]
+..................................................ssssssssssssssss.sss.. [ 93%]
+....ss............................                                       [100%]
+=================================== FAILURES ===================================
+_______ test_native_v41_tma_plan_has_zero_unaligned_bases[h200-fixture-] _______
+
+label = 'h200-fixture'
+plan = GraphPlan(model_type='deepseek_v41_text', batch=1, seq_len=64, max_new=8, dtype='bf16', device='cpu', target_cc=90, at...umer"}, kv_cache_bytes=294912, weights='w4a8', engram_layer_ids=(), dropped_engram_layers=(), dropped_engram_tables=())
+tmp_path = PosixPath('/data/tmp/pytest-of-ckl/pytest-385/test_native_v41_tma_plan_has_z0')
+
+    @pytest.mark.parametrize("label,plan", _plans(), ids=lambda v: v if isinstance(v, str) else "")
+    def test_native_v41_tma_plan_has_zero_unaligned_bases(label, plan, tmp_path):
+        """1accfed baseline: H200 0/4977 violations; full 0/67289. Both must remain zero.
+    
+        That commit still emits 4112 H200 / 39784 full swapAB output slices as
+        bases. The allocation-base assertion below fails against its native core.
+        """
+>       graph, source = _emit_plan(plan)
+                        ^^^^^^^^^^^^^^^^
+
+tests/mpk/test_tma_native_plan.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/mpk/test_tma_native_plan.py:40: in _emit_plan
+    pk, pkm, meta = _planning_kernel()
+                    ^^^^^^^^^^^^^^^^^^
+tests/mpk/test_tma_native_plan.py:22: in _planning_kernel
+    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
+superinfer/mpk/adapters/mirage/runtime/persistent_kernel.py:11: in <module>
+    from ._native.core import *
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    # Copied from mirage-project/mirage@63af900 (Apache-2.0) and modified in place; see NOTICE.
+    import os
+    import ctypes
+    import z3
+    
+    def preload_so(lib_path, name_hint):
+        try:
+            ctypes.CDLL(lib_path)
+        except OSError as e:
+            raise ImportError(f"Could not preload {name_hint} ({lib_path}): {e}")
+    
+    _z3_libdir = os.path.join(os.path.dirname(z3.__file__), "lib")
+    _z3_so_path = os.path.join(_z3_libdir, "libz3.so")
+    preload_so(_z3_so_path, "libz3.so")
+    
+    _this_dir = os.path.dirname(__file__)
+    _mirage_root = os.path.abspath(os.path.join(_this_dir, ".."))
+    
+    def _find_native_lib(lib_name):
+        """Find a native .so, checking bundled location first (non-editable),
+        then build directory (editable install)."""
+        bundled = os.path.join(_this_dir, "lib", f"lib{lib_name}.so")
+        if os.path.isfile(bundled):
+            return bundled
+        editable = os.path.join(
+            _mirage_root, "build", lib_name, "release", f"lib{lib_name}.so"
+        )
+        if os.path.isfile(editable):
+            return editable
+        raise ImportError(
+            f"Could not find lib{lib_name}.so. Checked:\n"
+            f"  bundled: {bundled}\n  editable: {editable}"
+        )
+    
+    _subexpr_so_path = _find_native_lib("abstract_subexpr")
+    _formal_verifier_so_path = _find_native_lib("formal_verifier")
+    preload_so(_subexpr_so_path, "libabstract_subexpr.so")
+    preload_so(_formal_verifier_so_path, "libformal_verifier.so")
+    
+>   from .core import *
+E   ImportError: libcudart.so.12: cannot open shared object file: No such file or directory
+
+superinfer/mpk/adapters/mirage/runtime/_native/__init__.py:40: ImportError
+___________ test_native_v41_tma_plan_has_zero_unaligned_bases[full-] ___________
+
+label = 'full'
+plan = GraphPlan(model_type='deepseek_v41_text', batch=1, seq_len=2048, max_new=256, dtype='bf16', device='cpu', target_cc=90...r"}, kv_cache_bytes=188743680, weights='w4a8', engram_layer_ids=(), dropped_engram_layers=(), dropped_engram_tables=())
+tmp_path = PosixPath('/data/tmp/pytest-of-ckl/pytest-385/test_native_v41_tma_plan_has_z1')
+
+    @pytest.mark.parametrize("label,plan", _plans(), ids=lambda v: v if isinstance(v, str) else "")
+    def test_native_v41_tma_plan_has_zero_unaligned_bases(label, plan, tmp_path):
+        """1accfed baseline: H200 0/4977 violations; full 0/67289. Both must remain zero.
+    
+        That commit still emits 4112 H200 / 39784 full swapAB output slices as
+        bases. The allocation-base assertion below fails against its native core.
+        """
+>       graph, source = _emit_plan(plan)
+                        ^^^^^^^^^^^^^^^^
+
+tests/mpk/test_tma_native_plan.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/mpk/test_tma_native_plan.py:40: in _emit_plan
+    pk, pkm, meta = _planning_kernel()
+                    ^^^^^^^^^^^^^^^^^^
+tests/mpk/test_tma_native_plan.py:22: in _planning_kernel
+    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
+superinfer/mpk/adapters/mirage/runtime/persistent_kernel.py:11: in <module>
+    from ._native.core import *
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    # Copied from mirage-project/mirage@63af900 (Apache-2.0) and modified in place; see NOTICE.
+    import os
+    import ctypes
+    import z3
+    
+    def preload_so(lib_path, name_hint):
+        try:
+            ctypes.CDLL(lib_path)
+        except OSError as e:
+            raise ImportError(f"Could not preload {name_hint} ({lib_path}): {e}")
+    
+    _z3_libdir = os.path.join(os.path.dirname(z3.__file__), "lib")
+    _z3_so_path = os.path.join(_z3_libdir, "libz3.so")
+    preload_so(_z3_so_path, "libz3.so")
+    
+    _this_dir = os.path.dirname(__file__)
+    _mirage_root = os.path.abspath(os.path.join(_this_dir, ".."))
+    
+    def _find_native_lib(lib_name):
+        """Find a native .so, checking bundled location first (non-editable),
+        then build directory (editable install)."""
+        bundled = os.path.join(_this_dir, "lib", f"lib{lib_name}.so")
+        if os.path.isfile(bundled):
+            return bundled
+        editable = os.path.join(
+            _mirage_root, "build", lib_name, "release", f"lib{lib_name}.so"
+        )
+        if os.path.isfile(editable):
+            return editable
+        raise ImportError(
+            f"Could not find lib{lib_name}.so. Checked:\n"
+            f"  bundled: {bundled}\n  editable: {editable}"
+        )
+    
+    _subexpr_so_path = _find_native_lib("abstract_subexpr")
+    _formal_verifier_so_path = _find_native_lib("formal_verifier")
+    preload_so(_subexpr_so_path, "libabstract_subexpr.so")
+    preload_so(_formal_verifier_so_path, "libformal_verifier.so")
+    
+>   from .core import *
+E   ImportError: libcudart.so.12: cannot open shared object file: No such file or directory
+
+superinfer/mpk/adapters/mirage/runtime/_native/__init__.py:40: ImportError
+____ test_native_swapab_output_views_preserve_row_and_column_offsets[False] ____
+
+with_residual = False
+
+    @pytest.mark.parametrize("with_residual", [False, True])
+    def test_native_swapab_output_views_preserve_row_and_column_offsets(with_residual):
+>       pk, pkm, _ = _planning_kernel()
+                     ^^^^^^^^^^^^^^^^^^
+
+tests/mpk/test_tma_native_plan.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/mpk/test_tma_native_plan.py:22: in _planning_kernel
+    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
+superinfer/mpk/adapters/mirage/runtime/persistent_kernel.py:11: in <module>
+    from ._native.core import *
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    # Copied from mirage-project/mirage@63af900 (Apache-2.0) and modified in place; see NOTICE.
+    import os
+    import ctypes
+    import z3
+    
+    def preload_so(lib_path, name_hint):
+        try:
+            ctypes.CDLL(lib_path)
+        except OSError as e:
+            raise ImportError(f"Could not preload {name_hint} ({lib_path}): {e}")
+    
+    _z3_libdir = os.path.join(os.path.dirname(z3.__file__), "lib")
+    _z3_so_path = os.path.join(_z3_libdir, "libz3.so")
+    preload_so(_z3_so_path, "libz3.so")
+    
+    _this_dir = os.path.dirname(__file__)
+    _mirage_root = os.path.abspath(os.path.join(_this_dir, ".."))
+    
+    def _find_native_lib(lib_name):
+        """Find a native .so, checking bundled location first (non-editable),
+        then build directory (editable install)."""
+        bundled = os.path.join(_this_dir, "lib", f"lib{lib_name}.so")
+        if os.path.isfile(bundled):
+            return bundled
+        editable = os.path.join(
+            _mirage_root, "build", lib_name, "release", f"lib{lib_name}.so"
+        )
+        if os.path.isfile(editable):
+            return editable
+        raise ImportError(
+            f"Could not find lib{lib_name}.so. Checked:\n"
+            f"  bundled: {bundled}\n  editable: {editable}"
+        )
+    
+    _subexpr_so_path = _find_native_lib("abstract_subexpr")
+    _formal_verifier_so_path = _find_native_lib("formal_verifier")
+    preload_so(_subexpr_so_path, "libabstract_subexpr.so")
+    preload_so(_formal_verifier_so_path, "libformal_verifier.so")
+    
+>   from .core import *
+E   ImportError: libcudart.so.12: cannot open shared object file: No such file or directory
+
+superinfer/mpk/adapters/mirage/runtime/_native/__init__.py:40: ImportError
+____ test_native_swapab_output_views_preserve_row_and_column_offsets[True] _____
+
+with_residual = True
+
+    @pytest.mark.parametrize("with_residual", [False, True])
+    def test_native_swapab_output_views_preserve_row_and_column_offsets(with_residual):
+>       pk, pkm, _ = _planning_kernel()
+                     ^^^^^^^^^^^^^^^^^^
+
+tests/mpk/test_tma_native_plan.py:104: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/mpk/test_tma_native_plan.py:22: in _planning_kernel
+    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
+superinfer/mpk/adapters/mirage/runtime/persistent_kernel.py:11: in <module>
+    from ._native.core import *
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    # Copied from mirage-project/mirage@63af900 (Apache-2.0) and modified in place; see NOTICE.
+    import os
+    import ctypes
+    import z3
+    
+    def preload_so(lib_path, name_hint):
+        try:
+            ctypes.CDLL(lib_path)
+        except OSError as e:
+            raise ImportError(f"Could not preload {name_hint} ({lib_path}): {e}")
+    
+    _z3_libdir = os.path.join(os.path.dirname(z3.__file__), "lib")
+    _z3_so_path = os.path.join(_z3_libdir, "libz3.so")
+    preload_so(_z3_so_path, "libz3.so")
+    
+    _this_dir = os.path.dirname(__file__)
+    _mirage_root = os.path.abspath(os.path.join(_this_dir, ".."))
+    
+    def _find_native_lib(lib_name):
+        """Find a native .so, checking bundled location first (non-editable),
+        then build directory (editable install)."""
+        bundled = os.path.join(_this_dir, "lib", f"lib{lib_name}.so")
+        if os.path.isfile(bundled):
+            return bundled
+        editable = os.path.join(
+            _mirage_root, "build", lib_name, "release", f"lib{lib_name}.so"
+        )
+        if os.path.isfile(editable):
+            return editable
+        raise ImportError(
+            f"Could not find lib{lib_name}.so. Checked:\n"
+            f"  bundled: {bundled}\n  editable: {editable}"
+        )
+    
+    _subexpr_so_path = _find_native_lib("abstract_subexpr")
+    _formal_verifier_so_path = _find_native_lib("formal_verifier")
+    preload_so(_subexpr_so_path, "libabstract_subexpr.so")
+    preload_so(_formal_verifier_so_path, "libformal_verifier.so")
+    
+>   from .core import *
+E   ImportError: libcudart.so.12: cannot open shared object file: No such file or directory
+
+superinfer/mpk/adapters/mirage/runtime/_native/__init__.py:40: ImportError
+=============================== warnings summary ===============================
+../../superinfer/.venv/lib/python3.12/site-packages/starlette/testclient.py:45
+  /home/ckl/projects/superinfer/.venv/lib/python3.12/site-packages/starlette/testclient.py:45: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = Callable[[], AbstractContextManager[anyio.abc.BlockingPortal]]
+
+tests/mpk/test_fused_load.py::test_the_loaded_weights_equal_fuse_weights_and_are_views_of_one_buffer_per_part[packed]
+  /home/ckl/projects/superinfer-wt/CX3/superinfer/mpk/builders/weights.py:539: UserWarning: The given buffer is not writable, and PyTorch does not support non-writable tensors. This means you can write to the underlying (supposedly non-writable) buffer using the tensor. You may want to copy the buffer to protect its data or make it writable before converting it to a tensor. This type of warning will be suppressed for the rest of this program. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/utils/tensor_new.cpp:1556.)
+    host = torch.frombuffer(data, dtype=getattr(torch, self._TORCH[dtype]))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [2] tests/mpk/test_argmax_slots_device.py:53: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [1] tests/mpk/test_fused_load.py:115: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [6] tests/mpk/test_glue6_device.py:90: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [4] tests/mpk/test_glue6_device.py:133: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [6] tests/mpk/test_glue6_device.py:163: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [2] tests/mpk/test_glue6_device.py:210: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [6] tests/mpk/test_glue6_device.py:227: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [2] tests/mpk/test_glue6_device.py:245: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [6] tests/mpk/test_glue6_fe_device.py:123: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [4] tests/mpk/test_glue6_fe_device.py:152: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [2] tests/mpk/test_glue6_fe_device.py:174: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [4] tests/mpk/test_glue6_fe_device.py:192: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [6] tests/mpk/test_glue6_fe_device.py:217: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [4] tests/mpk/test_glue6_fe_device.py:246: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [10] tests/mpk/test_packed_device.py:149: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [6] tests/mpk/test_packed_device.py:192: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [2] tests/mpk/test_packed_device.py: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [2] tests/mpk/test_packed_device.py:245: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [1] tests/mpk/test_relaunch_memory.py:72: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [1] tests/mpk/test_single_card.py:208: needs a device: set SUPERINFER_RUN_GPU=1 on an SM90 node (docs/mpk-v41-run.md)
+SKIPPED [2] tests/server/kernels/test_attention_sm90.py:56: needs an SM90 device
+SKIPPED [3] tests/server/kernels/test_candidate_index.py:68: needs CUDA and Triton
+SKIPPED [1] tests/server/kernels/test_candidate_index.py:80: dense_gather needs deep_gemm on SM90
+SKIPPED [8] tests/server/kernels/test_decode_index.py:69: needs a device: no CUDA device visible
+SKIPPED [2] tests/server/kernels/test_decode_index.py:93: needs a device: no CUDA device visible
+SKIPPED [3] tests/server/kernels/test_index_topk.py:42: needs a device: set SUPERINFER_RUN_GPU=1 with CUDA
+SKIPPED [1] tests/server/kernels/test_rope_cast.py:47: needs a device: set SUPERINFER_RUN_GPU=1 with CUDA and Triton
+SKIPPED [1] tests/server/kernels/test_rope_cast.py:65: needs a device: set SUPERINFER_RUN_GPU=1 with CUDA and Triton
+4 failed, 436 passed, 98 skipped, 2 warnings in 458.79s (0:07:38)

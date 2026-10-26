@@ -1,0 +1,460 @@
+"""V4.1 DSpark draft/strict-verify executor on the real CPU plan runtime.
+
+The reduced fixture exercises the supported plain decoder, not release HC/compressed
+attention. No GPU imports or discovery. Device times are unavailable on CPU; measured
+host times live in a separate optional file so observations are byte deterministic.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import time
+from dataclasses import asdict, replace
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from superinfer.engine._safetensors import load_checkpoint
+from superinfer.mpk.adapters.cpu.runtime import CPUGroupRuntime, CPURuntime, _stored
+from superinfer.mpk.adapters.mirage import single_card as sc
+from superinfer.mpk.adapters.mirage.dspark_bench import POLICIES, require, selected_length
+from superinfer.mpk.builders import weights
+from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+from superinfer.mpk.builders.packed_weight import PackedWeight
+
+DEVICE_TIME_NOTE = (
+    "n/a on CPU: record CUDA-event full draft/target/verify/commit iteration durations "
+    "and launch-to-first-token TTFT in the persistent on-card DSpark step log"
+)
+
+
+def write_fixture(root: Path, seed: int) -> None:
+    """Seeded tensor checkpoint, including all three actual draft decoder layers and heads."""
+    widths = dict(
+        vocab_size=256,
+        hidden_size=64,
+        num_attention_heads=8,
+        head_dim=32,
+        qk_rope_head_dim=16,
+        q_lora_rank=32,
+        o_lora_rank=32,
+        o_groups=8,
+        moe_intermediate_size=64,
+    )
+    weights.write_synthetic(root, layers=3, experts=16, seed=seed, tiny=True, widths=widths)
+    cfg = json.loads((root / "config.json").read_text())
+    t = cfg["text_config"]
+    t.update(
+        dspark_block_size=8,
+        dspark_target_layer_ids=[0, 1, 2],
+        dspark_markov_rank=16,
+        dspark_n_routed_experts=16,
+        dspark_num_experts_per_tok=3,
+        dspark_noise_token_id=3,
+        num_nextn_predict_layers=3,
+    )
+    cfg["fixture"] = {
+        "kind": "DSpark reduced CPU plain decoder",
+        "seed": seed,
+        "scope": "seeded tensors; no release HC, compressed attention or speed claim",
+    }
+    (root / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
+    draft_cfg = draft_config(cfg)
+    tensors = {}
+    for _, entries in weights._synthetic_tensors(draft_cfg["text_config"]):
+        for name, spec in entries.items():
+            if name.startswith("layers."):
+                tensors[name.replace("layers.", "mtp.", 1)] = spec
+    h, v, r = t["hidden_size"], t["vocab_size"], t["dspark_markov_rank"]
+    tensors.update(
+        {
+            "mtp.0.main_proj.weight": ("BF16", (h, 3 * h)),
+            "mtp.0.main_norm.weight": ("BF16", (h,)),
+            "mtp.2.norm.weight": ("BF16", (h,)),
+            "mtp.2.markov_head.embed.weight": ("BF16", (v, r)),
+            "mtp.2.markov_head.head.weight": ("BF16", (v, r)),
+            "mtp.2.confidence_head.proj.weight": ("BF16", (1, h + r)),
+        }
+    )
+    shard = "dspark.safetensors"
+    weights._write_synthetic_shard(root / shard, tensors, np.random.default_rng(seed + 1), random_max=None, trained_scale=True)
+    index = json.loads((root / weights.INDEX).read_text())
+    index["weight_map"].update(dict.fromkeys(tensors, shard))
+    index["metadata"]["total_size"] += sum(np.prod(shape).item() * (2 if dtype == "BF16" else 4) for dtype, shape in tensors.values())
+    (root / weights.INDEX).write_text(json.dumps(index, indent=2) + "\n")
+
+
+def draft_config(cfg: dict) -> dict:
+    cfg = copy.deepcopy(cfg)
+    t = cfg["text_config"]
+    n = t["num_nextn_predict_layers"]
+    t.update(
+        num_hidden_layers=n,
+        n_routed_experts=t["dspark_n_routed_experts"],
+        num_experts_per_tok=t["dspark_num_experts_per_tok"],
+        first_k_dense_replace=0,
+        compress_ratios=[0] * (2 * n),
+        kv_source_layer_ids=list(range(n)),
+        index_source_layer_ids=list(range(n)),
+        engram_layer_ids=[],
+    )
+    return cfg
+
+
+def bind(index: weights.CheckpointIndex, world: int, max_len: int) -> CPURuntime:
+    plan = build_v41_graph(index.config, seq_len=max_len - 1, max_new=1)
+    pmap = weights.map_parameters(index, plan, packed_weights=True)
+    kw = dict(config=index.config, max_batch_size=1, max_model_len=max_len, weights=pmap)
+    return CPURuntime(plan, **kw) if world == 1 else CPUGroupRuntime(plan, world=world, **kw)
+
+
+def ranks(runtime: CPURuntime) -> list[CPURuntime]:
+    return runtime.ranks if isinstance(runtime, CPUGroupRuntime) else [runtime]
+
+
+def block(runtime: CPURuntime, token_ids: list[int], start: int) -> list[dict]:
+    """Run real plan ops by layer over every draft row, with bidirectional block attention.
+
+    Every KV store runs before any row gathers that layer. The group executes each
+    actual row reduction and counts it once, independent of the number of participants.
+    """
+    rs = ranks(runtime)
+    for rank in rs:
+        rank.resident_weight_bytes()
+        rank.block_start = max(0, start - rank.cfg["sliding_window"])
+        rank.block_end = start + len(token_ids)
+    envs = [[{"tokens": torch.tensor([[token]], dtype=torch.int64)} for _ in rs] for token in token_ids]
+    try:
+        with torch.inference_mode():
+            for ops in zip(*(rank.plan.ops for rank in rs), strict=True):
+                for i, row in enumerate(envs):
+                    if ops[0].name in ("allreduce", "argmax_allreduce"):
+                        runtime.collective_count += 1
+                        key = "x_partial" if ops[0].name == "allreduce" else "argmax_slots"
+                        dtype = torch.float64 if key == "x_partial" else torch.float32
+                        total = row[0][key].to(dtype)
+                        for env in row[1:]:
+                            total = total + env[key].to(dtype)
+                        for env in row:
+                            env["x" if key == "x_partial" else key] = _stored("x" if key == "x_partial" else key, total)
+                    else:
+                        for rank, op, env in zip(rs, ops, row, strict=True):
+                            rank._apply(op, env, 0, start + i)
+        return [{"hidden": row[0]["x"], "logits": torch.cat([e["logits"][0].float() for e in row])} for row in envs]
+    finally:
+        for rank in rs:
+            rank.block_start = rank.block_end = None
+
+
+class Executor:
+    def __init__(self, model: Path, world: int, max_len: int) -> None:
+        self.index = weights.open_checkpoint(model)
+        self.cfg = self.index.config
+        self.t = self.cfg["text_config"]
+        require(self.t["num_nextn_predict_layers"] == 3, "DSpark requires the three checkpoint draft layers")
+        self.features = self.t["dspark_target_layer_ids"]
+        require(
+            all(0 <= i < self.t["num_hidden_layers"] for i in self.features), "DSpark target feature layers are absent from the checkpoint"
+        )
+        self.target = bind(self.index, world, max_len)
+        self.target.observe(self.features)
+        last = self.t["num_nextn_predict_layers"] - 1
+        aliases = {"embed.weight": "embed.weight", "head.weight": "head.weight", "norm.weight": f"mtp.{last}.norm.weight"}
+        for name in self.index.tensors:
+            if name.startswith("mtp.") and name.split(".", 2)[2].startswith(("attn", "ffn", "hc_")):
+                aliases[name.replace("mtp.", "layers.", 1)] = name
+        dc = draft_config(self.cfg)
+        di = replace(
+            self.index, config=dc, tensors={name: self.index.tensors[src] for name, src in aliases.items() if src in self.index.tensors}
+        )
+        self.draft = bind(di, world, max_len)
+        reverse = {src: name for name, src in aliases.items()}
+        self.heads = {}
+        head_names = {
+            "mtp.0.main_proj.weight",
+            "mtp.0.main_norm.weight",
+            f"mtp.{last}.markov_head.embed.weight",
+            f"mtp.{last}.markov_head.head.weight",
+            f"mtp.{last}.confidence_head.proj.weight",
+        }
+
+        def consume(name: str, dtype: str, shape: tuple[int, ...], data: memoryview) -> None:
+            self.target.load_weight(name, dtype, shape, data)
+            if name in reverse:
+                self.draft.load_weight(reverse[name], dtype, shape, data)
+            if name in head_names:
+                require(dtype == "BF16", f"CPU DSpark head {name} needs BF16; packed projection is not supported")
+                self.heads[name] = torch.frombuffer(bytearray(data), dtype=torch.bfloat16).reshape(shape)
+
+        load_checkpoint(model, consume)
+        require(set(self.heads) == head_names, "checkpoint is missing DSpark projection, Markov or confidence weights")
+        self.last = last
+        self.world = world
+
+    def propose(self, golden: int, start: int, cap: int) -> tuple[list[int], list[float]]:
+        # Target features at committed positions only. No rejected suffix can reach the draft context.
+        self.draft.free(0)
+        rs = ranks(self.draft)
+        for rank in rs:
+            rank.resident_weight_bytes()
+        with torch.inference_mode():
+            for position in range(max(0, start - self.t["sliding_window"]), start):
+                fs = self.target.observations[position]["features"]
+                x = torch.cat([fs[layer] for layer in self.features], dim=-1)
+                x = torch.nn.functional.linear(x, self.heads["mtp.0.main_proj.weight"]).float()
+                x = (
+                    x
+                    * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.t["rms_norm_eps"])
+                    * self.heads["mtp.0.main_norm.weight"].float()
+                ).bfloat16()
+                # Reference main_kv_proj merges each draft layer's Wkv, applying it to projected target features.
+                for rank in rs:
+                    for op in rank.plan.ops:
+                        if op.name == "swa_kv_store":
+                            qkv_op = next(o for o in rank.plan.ops if o.layer == op.layer and o.name == "q_a_kv_proj")
+                            w = rank.weight(qkv_op)
+                            # Fused Wq.A|Wkv.A's final head_dim rows are exactly main_kv_proj's layer slice.
+                            wkv = (
+                                w.rows(w.shape[0] - self.t["head_dim"], w.shape[0])
+                                if isinstance(w, PackedWeight)
+                                else w[-self.t["head_dim"] :]
+                            )
+                            kv = torch.nn.functional.linear(x, wkv).bfloat16()
+                            qa = torch.zeros((1, self.t["q_lora_rank"]), dtype=torch.bfloat16)
+                            rank._apply(op, {"q_a_kv": torch.cat([qa, kv], dim=-1)}, 0, position)
+            rows = block(self.draft, [golden] + [self.t["dspark_noise_token_id"]] * (cap - 1), start)
+            proposals, confidences = [], []
+            previous = golden
+            for row in rows:
+                emb = self.heads[f"mtp.{self.last}.markov_head.embed.weight"][previous]
+                logits = row["logits"] + torch.nn.functional.linear(
+                    emb.float(), self.heads[f"mtp.{self.last}.markov_head.head.weight"].float()
+                )
+                # DFlash confidence uses the hidden BEFORE post_norm and the previous Markov embedding.
+                features = torch.cat([row["hidden"][0], emb]).float()
+                z = features @ self.heads[f"mtp.{self.last}.confidence_head.proj.weight"][0].float()
+                confidences.append(float(torch.sigmoid(z)))
+                previous = int(logits.argmax())
+                proposals.append(previous)
+        return proposals, confidences
+
+    def request(
+        self,
+        prompt: list[int],
+        out: int,
+        mode: str,
+        cap: int,
+        curve: list[float] | None,
+        forced_length: int | None = None,
+        step_limit: int | None = None,
+    ) -> tuple[dict, dict]:
+        target = self.target
+        target.free(0)
+        target.observe(self.features)
+        t0 = time.perf_counter()
+        output = [int(target.prefill(0, prompt).argmax())]
+        ttft = (time.perf_counter() - t0) * 1000
+        steps, host_steps = [], []
+        while len(output) < out and (step_limit is None or len(steps) < step_limit):
+            start = len(prompt) + len(output) - 1
+            before = target.collective_count + self.draft.collective_count
+            t0 = time.perf_counter()
+            draft, confidence = self.propose(output[-1], start, cap)
+            selected = cap if mode == "spec_fixed" else selected_length(confidence, curve)
+            if forced_length is not None:
+                selected = forced_length
+            length = min(selected, out - len(output) - 1)
+            draft = draft[:length]
+            target_ids = []
+            for i, token in enumerate([output[-1], *draft]):
+                logits = target.decode([0], [token], [start + i])[0]
+                target_ids.append(int(logits.argmax()))
+            accepted = next((i for i, (a, b) in enumerate(zip(draft, target_ids, strict=False)) if a != b), length)
+            expert_ids = {
+                str(layer): [target.observations[start + i]["expert_ids"][str(layer)] for i in range(length + 1)]
+                for layer in range(self.t["num_hidden_layers"])
+            }
+            output.extend(target_ids[: accepted + 1])
+            target.truncate(0, start + accepted + 1)
+            duration = (time.perf_counter() - t0) * 1000
+            count = target.collective_count + self.draft.collective_count - before
+            step = dict(
+                draft_ids=draft,
+                target_ids=target_ids,
+                confidences=confidence,
+                accepted_tokens=accepted,
+                duration_ms=None,
+                duration_ms_note=DEVICE_TIME_NOTE,
+                collectives=count,
+                expert_ids=expert_ids,
+            )
+            if mode == "spec_confidence":
+                step["measured_step_ms_by_L"] = curve
+            steps.append(step)
+            host_steps.append(duration)
+        target.free(0)
+        self.draft.free(0)
+        return dict(output_ids=output, ttft_ms=None, steps=steps), dict(ttft_ms=ttft, duration_ms=host_steps)
+
+    def base(self, prompt: list[int], out: int) -> list[int]:
+        runtime = self.target
+        runtime.free(0)
+        runtime.observe(self.features)
+        ids = [int(runtime.prefill(0, prompt).argmax())]
+        while len(ids) < out:
+            ids.append(int(runtime.decode([0], [ids[-1]], [len(prompt) + len(ids) - 1])[0].argmax()))
+        runtime.free(0)
+        return ids
+
+    def close(self) -> None:
+        self.target.close()
+        self.draft.close()
+
+
+def checkpoint_hash(index: weights.CheckpointIndex) -> str:
+    h = hashlib.sha256()
+    h.update((index.root / "config.json").read_bytes())
+    for shard in index.shards:
+        with (index.root / shard).open("rb") as stream:
+            while data := stream.read(1 << 20):
+                h.update(data)
+    return h.hexdigest()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--model", type=Path)
+    source.add_argument("--synthetic", type=Path, help="create/reuse a small real tensor checkpoint, including DSpark heads")
+    parser.add_argument("--observations", type=Path, required=True)
+    parser.add_argument("--host-timings", type=Path, help="optional nondeterministic CPU timings, separate from deterministic observations")
+    parser.add_argument("--curve", type=Path, help="persistent measured CPU scheduling curve; default: MODEL/dspark-curve-<pairing-hash>.json")
+    parser.add_argument("--layout", type=int, choices=(1, 8), action="append")
+    parser.add_argument("--policy", choices=("all", "fixed", "confidence"), default="all")
+    parser.add_argument("--k", type=int, choices=(1, 2, 4, 8), help="select a fixed cap, or 8 for the confidence policy (default: sweep)")
+    parser.add_argument("--prompt-ids", help="JSON list; overrides the seeded prompt at the requested --prompt length")
+    parser.add_argument("--seed", type=int, default=0)
+    for flag, default in [("prompt", 4), ("out", 11), ("warmup", 0), ("reps", 1)]:
+        parser.add_argument("--" + flag, type=int, default=default)
+    try:
+        args = parser.parse_args(argv)
+        require(args.prompt > 0 and args.out > 1 and args.warmup >= 0 and args.reps > 0, "invalid request protocol")
+        torch.set_num_threads(1)
+        torch.use_deterministic_algorithms(True)
+        model = args.model or args.synthetic
+        if args.synthetic and not (model / "config.json").exists():
+            write_fixture(model, args.seed)
+        index = weights.open_checkpoint(model)
+        fingerprint = checkpoint_hash(index)
+        t = index.config["text_config"]
+        protocol = replace(
+            sc.PROTOCOL,
+            prompt=args.prompt,
+            out=args.out,
+            warmup=args.warmup,
+            reps=args.reps,
+            first_ids=min(sc.PROTOCOL.first_ids, args.out),
+        )
+        prompt = json.loads(args.prompt_ids) if args.prompt_ids else sc.prompt_ids(t["vocab_size"], args.prompt, args.seed)
+        require(
+            isinstance(prompt, list) and len(prompt) == args.prompt and all(type(i) is int and 0 <= i < t["vocab_size"] for i in prompt),
+            "invalid prompt ids",
+        )
+        worlds = args.layout or [1, 8]
+        require(len(set(worlds)) == len(worlds), "duplicate layout requested")
+        policies = [(m, k) for m, k in POLICIES if (args.policy == "all" or m == "spec_" + args.policy) and (args.k is None or k == args.k)]
+        require(bool(policies), "requested policy/cap is not in the DSpark sweep")
+        profile_key = hashlib.sha256(json.dumps([fingerprint, prompt], sort_keys=True).encode()).hexdigest()
+        curve_path = args.curve or model / f"dspark-curve-{profile_key[:16]}.json"
+        needs_curve = any(mode == "spec_confidence" for mode, _ in policies)
+        profiles = json.loads(curve_path.read_text()) if needs_curve and curve_path.exists() else {}
+        if profiles:
+            require(
+                profiles["pairing_key"] == profile_key and profiles["measured_on"] == "cpu",
+                "scheduling curve checkpoint/prompt pairing differs",
+            )
+        else:
+            profiles = dict(pairing_key=profile_key, measured_on="cpu", curves={})
+        layouts, timings = [], []
+        # The graph's W4A8 policy also permits plain BF16 operands. Identify the
+        # checkpoint storage, rather than labeling a BF16-only fixture W4A8.
+        weight_format = "w4a8" if any(info.dtype in ("I8", "F8_E4M3") for info in index.tensors.values()) else "bf16"
+        for world in worlds:
+            ex = Executor(model, world, args.prompt + args.out + 8)
+            try:
+                base = ex.base(prompt, args.out)
+                modes, host_modes = [], []
+                for mode, cap in policies:
+                    curve = None
+                    key = f"{world}:{cap}"
+                    if mode == "spec_confidence":
+                        if key not in profiles["curves"]:
+                            measured = []
+                            # Each denominator measures the whole executed iteration, including capped draft work.
+                            for length in range(cap + 1):
+                                _, host = ex.request(prompt, cap + 2, "spec_fixed", cap, None, forced_length=length, step_limit=1)
+                                measured.append(host["duration_ms"][0])
+                            profiles["curves"][key] = measured
+                            curve_path.parent.mkdir(parents=True, exist_ok=True)
+                            curve_path.write_text(json.dumps(profiles, indent=2) + "\n")
+                        curve = profiles["curves"][key]
+                        require(
+                            len(curve) == cap + 1 and all(type(v) in (int, float) and np.isfinite(v) and v > 0 for v in curve),
+                            "scheduling curve needs positive finite durations for every length",
+                        )
+                    for _ in range(args.warmup):
+                        ex.request(prompt, args.out, mode, cap, curve)
+                    reps, host_reps = [], []
+                    for _ in range(args.reps):
+                        rep, host = ex.request(prompt, args.out, mode, cap, curve)
+                        require(rep["output_ids"] == base, "strict verification differs from paired greedy base")
+                        rep["base_ids"] = base
+                        reps.append(rep)
+                        host_reps.append(host)
+                    modes.append(dict(mode=mode, draft_tokens=cap, reps=reps))
+                    host_modes.append(dict(mode=mode, draft_tokens=cap, reps=host_reps))
+                layouts.append(dict(world=world, modes=modes))
+                timings.append(dict(world=world, modes=host_modes))
+            finally:
+                ex.close()
+        observation = dict(
+            engine="mpk",
+            runtime="cpu",
+            dtype="bf16",
+            weights=weight_format,
+            measured_on="cpu",
+            protocol=asdict(protocol),
+            layouts=layouts,
+            prompt_ids=prompt,
+            checkpoint_sha256=fingerprint,
+            config=t,
+            measurement_scope=index.config.get("fixture", "CPU supported decoder ops"),
+            duration_ms_note=DEVICE_TIME_NOTE,
+            collective_count_source="executed CPU row reductions, target and draft; excludes calibration/warmup/prefill",
+            scheduling_curve=(
+                {
+                    **profiles,
+                    "curves": {f"{w}:{k}": profiles["curves"][f"{w}:{k}"] for w in worlds for m, k in policies if m == "spec_confidence"},
+                }
+                if any(m == "spec_confidence" for m, _ in policies)
+                else None
+            ),
+        )
+        args.observations.parent.mkdir(parents=True, exist_ok=True)
+        args.observations.write_text(json.dumps(observation, sort_keys=True, indent=2, allow_nan=False) + "\n")
+        if args.host_timings:
+            args.host_timings.parent.mkdir(parents=True, exist_ok=True)
+            args.host_timings.write_text(json.dumps(dict(measured_on="cpu", layouts=timings), indent=2) + "\n")
+        print(f"DSPARK-EXECUTOR: PASS cpu, {len(worlds)} layouts, {len(policies)} policies; observations {args.observations}")
+        return 0
+    except Exception as exc:
+        print("DSPARK-EXECUTOR: FAIL " + " ".join(str(exc).split()))
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

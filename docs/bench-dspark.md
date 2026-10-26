@@ -1,10 +1,61 @@
 # DSpark bench
 
-The bench is CPU only: it rehearses the real MPK base runtimes and reduces recorded device
-observations. It never rents, discovers or launches a GPU. This checkout's MPK runtime still
-refuses DSpark; a card alone does not supply its missing draft/verify path or device step log.
-The default invocation fails by name until observations are supplied. A dry-run PASS means
-the CPU rehearsal and layout checks passed. It does not establish DSpark speed or acceptance.
+The CPU executor produces real DSpark verification observations for the bench. It runs
+checkpoint tensors through `CPURuntime` or the eight-rank `CPUGroupRuntime`, including
+three draft decoder layers, target features, the context projection, shared head, sequential
+Markov correction and the learned sigmoid confidence head. Neither CLI discovers or launches a GPU.
+
+```bash
+export TMPDIR=/data/tmp
+scripts/execute-dspark.sh --synthetic /data/tmp/dspark-fixture \
+  --observations /data/tmp/dspark-steps.json --host-timings /data/tmp/dspark-host.json
+scripts/bench-dspark.sh --observations /data/tmp/dspark-steps.json
+```
+
+`--synthetic DIR` creates a seeded, reduced tensor checkpoint once and reuses it. It has
+three target layers (top-6 of 16 experts), three draft layers (top-3 of 16), and all draft
+heads. It executes real CPU math. It does not establish release-model acceptance or speed:
+the existing CPU decoder has a plain residual stream and window attention, without the
+release HC/compressed-attention implementation. `--model DIR` uses an existing checkpoint;
+unsupported CPU ops or missing draft tensors fail by name. BF16 context/Markov/confidence
+heads are supported; packed context projections are refused explicitly.
+
+The executor defaults to both layouts, fixed k=1,2,4,8 and confidence cap=8. Repeat
+`--layout 1` / `--layout 8`, or select `--policy fixed --k 4` to emit one arm.
+`--prompt-ids '[1,2,3,4]'` supplies actual prompt IDs; otherwise `--seed` produces IDs.
+It also accepts `--prompt`, `--out`, `--warmup`, `--reps`. The bench infers the protocol
+from CPU observations unless overridden; a conflicting override fails. A complete bench
+requires all five policies for every requested layout.
+
+Observations are byte-identical across repeated invocations with the same checkpoint,
+prompt, caps and frozen scheduling profile. Device `duration_ms` and `ttft_ms` are null,
+with an on-card measurement note. Optional host timings go in a separate file and never
+stand in for device durations. Thus `spec_decode_ms`, `spec_ms_per_accepted_token` and
+other device throughput fields remain `n/a` on CPU. The on-card persistent DSpark logger
+must record CUDA-event durations spanning draft, target, verify and commit, plus TTFT.
+
+Confidence scheduling measures a full CPU iteration for every L=0..8 on the same prompt
+and cap, then freezes the curve in `MODEL/dspark-curve-<pairing-hash>.json`. `--curve FILE`
+selects an explicit profile. The checkpoint tensor hash and prompt bind the profile;
+changing either gets a separate default profile. Reuse that file when reproducing a
+confidence run; recalibration changes a scheduling input and can change selected lengths.
+Calibration, prefill and warmup work never enter the recorded per-step collective counts.
+
+The executor applies the strict greedy target rule: accept the longest matching prefix,
+then commit one target correction or bonus token. It caps L at remaining output minus one.
+Rejected KV rows become invisible immediately; owned CPU pages stay available for overwrite
+and return at request completion. Draft context contains committed target features only.
+Every verification row records actual routed expert IDs before rollback, including rejected
+rows. All confidence counts use `single_card.report_metrics`' existing five buckets.
+
+For the CPU group, collectives count **executed row reductions**, including the capped
+draft computation. Target verification is causal and serial on this runtime, so this is
+not the proposed batched on-card collective schedule. Replicated Markov/confidence math
+and the host assembly of vocab slices are local CPU work. No release 81/94 constant is
+substituted for observed CPU counts. Count times measured NCCL alpha remains an accounting
+estimate, explicitly labeled `spec_collective_time_source`.
+
+`--dry-run` retains the original base-only rehearsal for comparison:
 
 ```bash
 export TMPDIR=/data/tmp
@@ -30,8 +81,7 @@ single_card's shared `report_metrics`, including `mode`, `verification_steps`, `
 `rejected_tokens`, `accepted_tokens_per_step`, confidence buckets and timing fields. Absent
 observations stay JSON null and print `n/a`, with the on-card step required to fill them.
 
-The variable policy is the batch-one rule from `docs/reports/dspark-fusion.md` (available in
-Git at `0d9f51a`), also described in `docs/reports/dspark-plan.md` section 4:
+The variable policy is the batch-one rule from `docs/reports/dspark-fusion.md`, also described in `docs/reports/dspark-plan.md` section 4:
 choose L maximizing `(1 + sum_j<=L product_i<=j confidence_i) / measured_step_ms[L]` for L=0..8.
 The denominator includes draft, target verification, sampling and communication. Ties select
 the shortest prefix. No analytical byte/time curve substitutes for the measured curve.
@@ -75,7 +125,9 @@ scripts/bench-dspark.sh --observations /path/to/device-steps.json
 
 ```text
 {
-  engine: "mpk", runtime: "mirage", dtype: "bf16", weights: "w4a8", measured_on: "device",
+  engine: "mpk", runtime: "mirage" or "cpu", dtype: "bf16",
+  weights: "w4a8" or "bf16", measured_on: "device" or "cpu",
+  config: {num_hidden_layers, num_experts_per_tok, n_routed_experts, ...}, // CPU only
   protocol: {batch, prompt, out, sampling, warmup, reps, first_ids},
   layouts: [{
     world: 1 or 8,
@@ -83,11 +135,12 @@ scripts/bench-dspark.sh --observations /path/to/device-steps.json
       mode: "spec_fixed" or "spec_confidence", draft_tokens: compiled cap,
       reps: [{
         base_ids: [all paired base output ids], output_ids: [all speculative output ids],
-        ttft_ms: measured launch-to-first-token time,
+        ttft_ms: measured launch-to-first-token time (null on CPU),
         steps: [{
           draft_ids: [L scheduled proposal ids], target_ids: [L+1 target argmax ids],
           confidences: [cap raw conditional confidences], accepted_tokens: accepted prefix a,
-          duration_ms: measured full decode iteration time, collectives: actual global count,
+          duration_ms: measured device iteration time (null on CPU),
+          duration_ms_note: on-card measurement required (CPU only), collectives: actual global count,
           expert_ids: {"0": [[six expert ids per target row], ...], ... every target layer ...},
           measured_step_ms_by_L: [measured full-iteration times for L=0..cap, variable mode only]
         }]
@@ -100,7 +153,7 @@ scripts/bench-dspark.sh --observations /path/to/device-steps.json
 All requested layouts and policies are required. Each rep must complete, have all output ids
 equal to its paired base, and replay exactly from the strict greedy prefix plus correction
 or bonus. Each target layer must supply q=1+L routing rows of distinct release top-k expert
-ids in range. No uniform-expert assumption is used. The counts cover target verification,
+ids in range (CPU dimensions come from its checkpoint config). No uniform-expert assumption is used. The counts cover target verification,
 not the drafter's expert work:
 
 | REPORT field | Count or measurement |
@@ -133,5 +186,5 @@ observation files test the arithmetic and refusal paths; they are not measured b
 ```bash
 export TMPDIR=/data/tmp
 source .venv/bin/activate
-python -m pytest tests/mpk/test_bench_dspark.py -q
+python -m pytest tests/mpk/test_bench_dspark.py tests/mpk/test_dspark_executor.py -q
 ```
