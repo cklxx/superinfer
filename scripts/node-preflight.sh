@@ -1,5 +1,6 @@
 #!/bin/bash
 # Node preflight: docs/boot-execution.md §S0.0 checked in order, one line per check. Run before S0 on the rented node.
+# Checks 7-8 are the W4A8 ones (docs/checklist-w4a8-mpk.md G5): for the single-card smoke pass the fixture dir as $1.
 # Each FAIL names the S0.0 command that fixes it. Exit 0 only when every check holds.
 set -u
 MODEL="${1:-}"
@@ -76,6 +77,63 @@ if [ -n "$MODEL" ] && [ -d "$MODEL" ]; then
   fi
 else
   say "checkpoint" "SKIPPED (pass the model dir as \$1; S3 needs it)"; FAIL=1
+fi
+
+# 7. the packed SM90 operand tasks are in the built core (patch 0004; task 1, docs/reports/task1-packed-operand.md)
+core="$RT/_native/$CORE_SO"
+if [ -f "$core" ] && LC_ALL=C grep -aq v41_linear_packed_hopper_impl "$core" && LC_ALL=C grep -aq v41_moe_packed_hopper_impl "$core"; then
+  say "packed tasks" "OK (v41_linear_packed_sm90, v41_moe_packed_sm90 in $CORE_SO)"
+else say "packed tasks" "FAIL (the core has no packed SM90 task codegen) — bash scripts/build-mirage-native.sh (applies 0004)"; FAIL=1; fi
+
+# 8. dtypes (G2): the checkpoint plans W4A8, every tensor is a release dtype, the map packs FP8/FP4 with no dtype
+#    error, and the device bytes fit one card when this is the single-card fixture
+if [ -n "$MODEL" ] && [ -f "$MODEL/config.json" ]; then
+  dt=$("$PY" - "$MODEL" 2>&1 <<'PY' | tail -1
+import sys
+from superinfer.mpk.adapters.mirage.bind import device_weight_bytes
+from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES, W4A8_STORAGE, build_v41_graph, releases_packed
+from superinfer.mpk.builders.weights import map_parameters, open_checkpoint
+index = open_checkpoint(sys.argv[1])
+release = {"BF16", "F32", "F8_E4M3", "F8_E8M0", "I8"}
+odd = sorted({t.dtype for t in index.tensors.values()} - release)
+plan = build_v41_graph(index.config, seq_len=2048, max_new=256)
+why = []
+if not releases_packed(index.config) or plan.weights != "w4a8":
+    why.append(f"plan weights {plan.weights}: config.json lacks the release quantization_config")
+if odd:
+    why.append(f"dtypes outside the release's: {odd}")
+try:
+    pmap = map_parameters(index, plan)
+except Exception as exc:  # DtypeMismatchError and friends: one line each
+    print(f"FAIL ({'; '.join(why + [f'{type(exc).__name__}: {exc}'])})")
+    sys.exit()
+held = device_weight_bytes(plan, pmap)
+try:
+    import torch
+    total = torch.cuda.get_device_properties(0).total_memory if torch.cuda.is_available() else H200_HBM_BYTES
+except Exception:
+    total = H200_HBM_BYTES
+fmts = sorted({r.fmt for r in pmap.packed.values()})
+fixture = "fixture" in index.config
+if pmap.unmapped_ops:
+    why.append(f"{len(pmap.unmapped_ops)} plan ops unmapped")
+kept = {pmap.entries[n][1] for n in pmap.packed}
+wide = sorted({k for op in plan.ops for k in op.weights if k in W4A8_STORAGE} - kept)
+if wide:  # e.g. a widened BF16 checkpoint that kept the release's quantization_config
+    why.append(f"BF16 where W4A8 keeps FP8/FP4: {', '.join(wide)}")
+if fixture and held > 0.85 * total:
+    why.append(f"fixture {held / 2**30:.2f} GiB on the device exceeds 0.85 x {total / 2**30:.1f} GiB")
+scope = "fits one card" if held <= 0.85 * total else "more than one card: the single-card smoke runs the fixture"
+print(f"FAIL ({'; '.join(why)})" if why else
+      f"OK (w4a8 plan, {len(pmap.packed)} packed tensors {'/'.join(fmts)}, {held / 2**30:.2f} GiB on the device, {scope})")
+PY
+)
+  case "$dt" in
+    OK*) say "dtypes" "$dt" ;;
+    *) say "dtypes" "$dt — docs/checklist-w4a8-mpk.md G1/G2: scripts/convert-w4a8.py, or the fixture: python -m superinfer.mpk.builders.fixture --write DIR"; FAIL=1 ;;
+  esac
+else
+  say "dtypes" "SKIPPED (pass the model or fixture dir as \$1)"; FAIL=1
 fi
 
 echo

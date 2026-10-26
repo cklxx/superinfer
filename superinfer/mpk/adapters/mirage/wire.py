@@ -714,6 +714,45 @@ def _numel(shape: tuple[int, ...]) -> int:
     return n
 
 
+class _StepPoller:
+    """GPU-ONLY. Records (perf_counter, step[0]) whenever the device's step changes, until `stop`."""
+
+    def __init__(self, torch: Any, step: Any, timeline: list[tuple[float, int]]) -> None:
+        import threading
+
+        self.torch, self.step, self.timeline = torch, step, timeline
+        self.stream = torch.cuda.Stream(device=step.device)  # a pool stream: non-blocking against the launch's
+        self.host = torch.zeros(1, dtype=step.dtype, pin_memory=True)
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        import time
+
+        self.timeline.append((time.perf_counter(), -1))
+        self.thread.start()
+
+    def _run(self) -> None:
+        import time
+
+        last = -1
+        while True:
+            finishing = self.done.is_set()  # one read after the launch has synchronized: the final step
+            with self.torch.cuda.stream(self.stream):
+                self.host.copy_(self.step[:1], non_blocking=True)
+            self.stream.synchronize()
+            value = int(self.host[0])
+            if value != last:
+                self.timeline.append((time.perf_counter(), value))
+                last = value
+            if finishing:
+                return
+
+    def stop(self) -> None:
+        self.done.set()
+        self.thread.join()
+
+
 class WiredKernel:
     """GPU-ONLY. A compiled offline PersistentKernel for one request row.
 
@@ -743,8 +782,13 @@ class WiredKernel:
                      str(Path(self.output_dir) / f"task_graph_rank{pk.mpi_rank}.json"),
                      [g.block_size for g in pk.kv_groups], [g.window_size for g in pk.kv_groups])
 
-    def generate(self, prompt: list[int]) -> list[int]:
-        """Prompt plus its greedy continuation, as the device wrote it into the tokens row."""
+    def generate(self, prompt: list[int], timeline: list[tuple[float, int]] | None = None) -> list[int]:
+        """Prompt plus its greedy continuation, as the device wrote it into the tokens row.
+
+        `timeline`: appended with (perf_counter seconds, step) from the launch to the end, step being the last
+        position the device has written (offline prepare_next_batch advances it by one per iteration). A host
+        thread reads step[0] through a side stream while the launch runs: a copy engine read, no SM taken from
+        the kernel. The first entry is (launch time, -1)."""
         if not 0 < len(prompt) < self.max_seq_length:
             raise RuntimeError(f"MPK wiring: prompt of {len(prompt)} tokens outside [1, {self.max_seq_length})")
         m = self.meta
@@ -755,8 +799,16 @@ class WiredKernel:
         m["num_new_tokens"].fill_(1)
         if self.launches:
             self._reinit()
-        self.pk()
-        self.torch.cuda.synchronize()
+        poller = None if timeline is None else _StepPoller(self.torch, m["step"], timeline)
+        if poller is not None:
+            self.torch.cuda.synchronize()
+            poller.start()
+        try:
+            self.pk()
+            self.torch.cuda.synchronize()
+        finally:
+            if poller is not None:
+                poller.stop()
         self.launches += 1
         end = int(m["step"][0]) + 1
         return [int(t) for t in m["tokens"][0, :end].tolist()]
@@ -1029,6 +1081,41 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                                                                           "v41_moe_packed_sm90"]
 
 
+def _compile_through_nvcc(pk: Any, output_dir: Path) -> bool:
+    """pk.compile up to and including nvcc, into `output_dir`, then stop: codegen of test_rank0.cu, the task graph
+    json, the nvcc build (its .so copied into `output_dir`). Nothing is loaded or launched. Prints what it made."""
+    import shutil
+
+    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
+
+    real_call = pkm.subprocess.check_call
+
+    def nvcc_then_stop(cmd: list[str], *args: Any, **kw: Any) -> int:
+        print(f"COMPILE-ONLY nvcc: {' '.join(cmd[:2])} ... ({len(cmd)} args)")
+        real_call(cmd, *args, **kw)  # pkm.subprocess is the subprocess module itself
+        so = cmd[cmd.index("-o") + 1]
+        shutil.copy(so, output_dir / Path(so).name)
+        raise _Compiled
+
+    pkm.subprocess.check_call = nvcc_then_stop
+    try:
+        pk.compile(output_dir=str(output_dir))
+    except _Compiled:
+        pass
+    else:
+        print("COMPILE-ONLY: compile returned without reaching nvcc")
+        return False
+    finally:
+        pkm.subprocess.check_call = real_call
+        pk.__finalized__ = True  # nothing was loaded, so there is nothing to finalize
+    cu, graph = output_dir / "test_rank0.cu", output_dir / "task_graph_rank0.json"
+    print(f"COMPILE-ONLY {cu}: {len(cu.read_text().splitlines())} lines")
+    print(f"COMPILE-ONLY {graph}: {graph.stat().st_size} bytes")
+    for so in sorted(output_dir.glob("*.so")):
+        print(f"COMPILE-ONLY {so}: {so.stat().st_size} bytes")
+    return True
+
+
 def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
                  glue: bool = False) -> int:
     """No GPU. Wire the head-only subplan exactly as `smoke` does, on CPU tensors, and run PersistentKernel.compile
@@ -1039,7 +1126,6 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     in the runtime (persistent_kernel.py:536, and _native/utils.py get_configurations_from_gpu for the SM count),
     and persistent_kernel.subprocess.check_call, wrapped to stop after nvcc succeeds.
     """
-    import shutil
     import tempfile
     import types
 
@@ -1048,24 +1134,14 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     from superinfer.engine._safetensors import load_checkpoint
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.weights import map_parameters, open_checkpoint
-    from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
     from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
 
     print("COMPILE-ONLY: offline, not a launch")
     props = types.SimpleNamespace(major=target_cc // 10, minor=target_cc % 10, multi_processor_count=num_sms,
                                   name=f"stub sm_{target_cc} ({num_sms} SMs)", total_memory=0)
     output_dir = Path(tempfile.mkdtemp(prefix="mpk-v41-compile-only-"))
-    real_props, real_call = torch.cuda.get_device_properties, pkm.subprocess.check_call
-
-    def nvcc_then_stop(cmd: list[str], *args: Any, **kw: Any) -> int:
-        print(f"COMPILE-ONLY nvcc: {' '.join(cmd[:2])} ... ({len(cmd)} args)")
-        real_call(cmd, *args, **kw)  # pkm.subprocess is the subprocess module itself
-        so = cmd[cmd.index("-o") + 1]
-        shutil.copy(so, output_dir / Path(so).name)
-        raise _Compiled
-
+    real_props = torch.cuda.get_device_properties
     torch.cuda.get_device_properties = lambda *a, **k: props
-    pkm.subprocess.check_call = nvcc_then_stop
     try:
         configuration = get_configurations_from_gpu(0)
         index = open_checkpoint(root)
@@ -1088,25 +1164,15 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
         pk, _ = _register(head, steps, fuse_weights(head, pmap, tensors), length=len(prompt) + tokens,
                           device="cpu", configuration=configuration)
         if glue:
+            from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
+
             print(f"COMPILE-ONLY glue tasks: {', '.join(_glue_probe(pk, pkm, torch, cfg))}")
-        try:
-            pk.compile(output_dir=str(output_dir))
-        except _Compiled:
-            pass
-        else:
-            print("COMPILE-ONLY: compile returned without reaching nvcc")
+        if not _compile_through_nvcc(pk, output_dir):
             return 1
-        finally:
-            pk.__finalized__ = True  # nothing was loaded, so there is nothing to finalize
     finally:
-        torch.cuda.get_device_properties, pkm.subprocess.check_call = real_props, real_call
+        torch.cuda.get_device_properties = real_props
     cu = output_dir / "test_rank0.cu"
-    graph = output_dir / "task_graph_rank0.json"
     sos = sorted(output_dir.glob("*.so"))
-    print(f"COMPILE-ONLY {cu}: {len(cu.read_text().splitlines())} lines")
-    print(f"COMPILE-ONLY {graph}: {graph.stat().st_size} bytes")
-    for so in sos:
-        print(f"COMPILE-ONLY {so}: {so.stat().st_size} bytes")
     if glue:
         code = cu.read_text()
         for stem in ("router_topk", "index_logits", "index_topk", "sparse_mla_split", "sparse_mla_merge",
@@ -1150,7 +1216,7 @@ def _placeholder_weights(torch: Any, plan: Any, pmap: Any) -> dict[tuple[int, st
 
 
 def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
-                  packed_release: bool = False) -> int:
+                  packed_release: bool = False, compile_to: Path | None = None) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -1158,8 +1224,10 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     dtype and the address (the released plan's 1.1 TB fits in no host's memory, but in its address space). RoPE
     tables, KV caches and the meta tensors are real, written CPU tensors either way. With `packed_release` and a
     config.json, the plan is mapped against the release checkpoint's header table (`weights.release_index`) and every
-    FP8 / FP4 weight is a packed placeholder, so the packed operand tasks register as on the real checkpoint. Stubs
-    torch.cuda.get_device_properties only."""
+    FP8 / FP4 weight is a packed placeholder, so the packed operand tasks register as on the real checkpoint (a G3
+    fixture config.json maps against the fixture's headers, `fixture.fixture_index`). Stubs
+    torch.cuda.get_device_properties only. `compile_to` then compiles the registered plan through nvcc into that
+    directory (`_compile_through_nvcc`): the whole plan's megakernel built for sm_`target_cc`, never launched."""
     import types
 
     import torch
@@ -1180,7 +1248,11 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
         plan = build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1)
         steps = resolve(plan)
         if shape_only and packed_release:
-            pmap = plan_weights.map_parameters(plan_weights.release_index(cfg), plan)
+            from superinfer.mpk.builders import fixture
+
+            # a fixture config (G3) maps against the fixture's headers, the release config against the release's
+            index = fixture.fixture_index(cfg) if "fixture" in cfg else plan_weights.release_index(cfg)
+            pmap = plan_weights.map_parameters(index, plan)
             weights = _placeholder_weights(torch, plan, pmap)
             print(f"REGISTER-ONLY release dtypes: {len(pmap.packed)} packed checkpoint tensors, "
                   f"{sum(1 for v in weights.values() if hasattr(v, 'row_scales'))} packed plan weights")
@@ -1216,15 +1288,22 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             return run
 
         try:
-            _register(plan, [(op, kernel, counted(fn)) for op, kernel, fn in steps], weights,
-                      length=len(prompt) + tokens, device="cpu", configuration=configuration)
+            pk, _ = _register(plan, [(op, kernel, counted(fn)) for op, kernel, fn in steps], weights,
+                              length=len(prompt) + tokens, device="cpu", configuration=configuration)
         except WiringError as exc:
             print(f"REGISTER-ONLY refused after {done} of {len(plan.ops)} ops: {exc}")
             return 1
+        print(f"REGISTER-ONLY PASS: {done} of {len(plan.ops)} ops registered")
+        if compile_to is None:
+            pk.__finalized__ = True
+            return 0
+        Path(compile_to).mkdir(parents=True, exist_ok=True)
+        built = _compile_through_nvcc(pk, Path(compile_to))
     finally:
         torch.cuda.get_device_properties = real_props
-    print(f"REGISTER-ONLY PASS: {done} of {len(plan.ops)} ops registered")
-    return 0
+    built = built and any(Path(compile_to).glob("*.so"))
+    print(f"COMPILE-ONLY {'PASS' if built else 'FAIL'}: the {len(plan.ops)}-op plan, sm_{target_cc}")
+    return 0 if built else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1240,6 +1319,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="no GPU: register every op of the full plan natively and stop before compile")
     p.add_argument("--packed", action="store_true",
                    help="with --register-only CONFIG: weights at the release checkpoint's dtypes, FP8/FP4 packed")
+    p.add_argument("--compile-to", type=Path, metavar="DIR",
+                   help="with --register-only: then compile the registered plan through nvcc into DIR (no launch)")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
@@ -1268,7 +1349,7 @@ def main(argv: list[str] | None = None) -> int:
                             num_sms=a.num_sms, glue=a.glue)
     if a.register_only:
         return register_only(a.register_only, a.tokens, [int(t) for t in a.prompt.split(",")],
-                             target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed)
+                             target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, compile_to=a.compile_to)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only, --register-only or --coverage")

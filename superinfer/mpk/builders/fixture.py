@@ -100,6 +100,21 @@ def fixture_tensors(layers: tuple[int, ...] = SMOKE_LAYERS) -> dict[str, tuple[s
     return dict(sorted(out.items()))
 
 
+def fixture_index(config: Mapping[str, Any] | None = None) -> weights.CheckpointIndex:
+    """A header-only CheckpointIndex of the fixture `config` describes (default: SMOKE_LAYERS), as `release_index` is
+    of the release: it maps and sizes the fixture's plan, loads nothing."""
+    cfg = dict(config or fixture_config())
+    layers = tuple(cfg["fixture"]["release_layers"])
+    tensors, offset = {}, 0
+    for name, (dtype, shape, _) in fixture_tensors(layers).items():
+        if packed.expert_of(name) is not None and packed.expert_of(name) >= cfg["text_config"]["n_routed_experts"]:
+            continue
+        nbytes = int(np.prod(shape)) * weights._WIDTH[dtype]
+        tensors[name] = weights.TensorInfo("fixture", dtype, shape, (offset, offset + nbytes))
+        offset += nbytes
+    return weights.CheckpointIndex(Path("."), cfg, ["fixture"], tensors)
+
+
 # -- values --------------------------------------------------------------------------------------------------------
 
 _POOL_ROWS = 64
@@ -162,9 +177,11 @@ def _payloads(tensors: Mapping[str, tuple[str, tuple[int, ...], str]], rng: np.r
 
 
 def write_fixture(root: str | Path, *, layers: tuple[int, ...] = SMOKE_LAYERS, seed: int = 0,
-                  experts: int | None = None) -> Path:
+                  experts: int | None = None, values: bool = True) -> Path:
     """The fixture checkpoint: config.json (`fixture_config`), one shard per layer plus a global one, index,
-    tokenizer. `experts` (tests only) keeps the first `experts` routed experts per layer and says so in config.json."""
+    tokenizer. `experts` (tests only) keeps the first `experts` routed experts per layer and says so in config.json.
+    `values=False` (dry runs) writes the headers and leaves every payload a hole: sparse files of the full size,
+    all zero bytes (FP8 and FP4 code 0, scale 2^-127), no disk used."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     cfg = fixture_config(layers=layers)
@@ -173,6 +190,8 @@ def write_fixture(root: str | Path, *, layers: tuple[int, ...] = SMOKE_LAYERS, s
         tensors = {n: v for n, v in tensors.items() if (packed.expert_of(n) or 0) < experts}
         cfg["text_config"]["n_routed_experts"] = experts
         cfg["fixture"]["experts"] = experts
+    if not values:
+        cfg["fixture"]["values"] = False
     (root / "config.json").write_text(json.dumps(cfg, indent=2))
     groups: dict[str, dict[str, tuple[str, tuple[int, ...], str]]] = {}
     for name, value in tensors.items():
@@ -193,6 +212,9 @@ def write_fixture(root: str | Path, *, layers: tuple[int, ...] = SMOKE_LAYERS, s
         raw += b" " * (-len(raw) % 8)
         with (root / shard).open("wb") as f:
             f.write(struct.pack("<Q", len(raw)) + raw)
+            if not values:
+                f.truncate(8 + len(raw) + offset)
+                continue
             for _name, data in _payloads(group, rng):
                 f.write(data)
     total = sum(int(np.prod(s)) * weights._WIDTH[d] for d, s, _ in tensors.values())
@@ -206,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--write", type=Path, metavar="DIR", help="write the fixture checkpoint into DIR")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--experts", type=int, help="tests only: fewer routed experts per layer")
+    p.add_argument("--no-values", action="store_true", help="headers only, payloads sparse zero (dry runs)")
     a = p.parse_args(argv)
     cfg = fixture_config()
     tensors = fixture_tensors()
@@ -213,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({"release_layers": list(SMOKE_LAYERS), "tensors": len(tensors), "bytes": total,
                       "gib": round(total / 2**30, 2), "compress_ratios": cfg["text_config"]["compress_ratios"]}))
     if a.write:
-        write_fixture(a.write, seed=a.seed, experts=a.experts)
+        write_fixture(a.write, seed=a.seed, experts=a.experts, values=not a.no_values)
         print(f"FIXTURE written: {a.write}")
     return 0
 

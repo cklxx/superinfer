@@ -14,7 +14,6 @@ import importlib
 import json
 import sys
 import types
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -95,15 +94,21 @@ def test_the_fixture_tensors_are_the_release_dtypes_and_map_packed(plans) -> Non
     tensors = fixture.fixture_tensors()
     release = weights.release_index().tensors
     assert all((d, s) == (release[r].dtype, release[r].shape) for d, s, r in tensors.values())
-    offset, infos = 0, {}
-    for name, (dtype, shape, _) in tensors.items():
-        n = int(np.prod(shape)) * weights._WIDTH[dtype]
-        infos[name] = weights.TensorInfo("fixture", dtype, shape, (offset, offset + n))
-        offset += n
-    index = weights.CheckpointIndex(Path("."), cfg, ["fixture"], infos)
+    index = fixture.fixture_index(cfg)
+    assert {n: (t.dtype, t.shape) for n, t in index.tensors.items()} == {n: (d, s) for n, (d, s, _) in tensors.items()}
     pmap = weights.map_parameters(index, plan)
     assert pmap.unmapped_ops == [] and {r.fmt for r in pmap.packed.values()} == {packed.FP8, packed.FP4}
-    assert round(offset / 1e9, 2) == 61.95
+    assert round(index.total_bytes / 1e9, 2) == 61.95
+
+
+@pytest.mark.portable
+def test_a_values_free_fixture_is_sparse_and_opens_as_the_fixture(tmp_path) -> None:
+    root = fixture.write_fixture(tmp_path / "fx", experts=2, values=False)
+    index = weights.open_checkpoint(root)
+    assert {n: (t.dtype, t.shape) for n, t in index.tensors.items()} == {
+        n: (t.dtype, t.shape) for n, t in fixture.fixture_index(index.config).tensors.items()}
+    held = sum(f.stat().st_blocks * 512 for f in root.glob("*.safetensors"))
+    assert index.total_bytes > 3e9 and held < 1e7, (index.total_bytes, held)
 
 
 @pytest.mark.portable
