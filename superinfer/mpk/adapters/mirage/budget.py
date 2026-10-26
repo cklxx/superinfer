@@ -3,7 +3,7 @@
     python -m superinfer.mpk.adapters.mirage.budget <model-dir | config.json> [--max-model-len 4096] [--budget-gb 66]
 
 It builds the plan the engine serves (`_mpk_v41.map_checkpoint`: batch 1, seq_len max_model_len - 1, the release's
-FP8/FP4 kept packed) and lays out its weights as `MirageRuntime` loads them: `weights.PlanWeightBuffers`, every plan
+FP8/FP4 kept packed) and lays out its weights as `MirageRuntime` loads them: `weights.fused_layout`, every plan
 weight once at its fused shape, here on torch's meta device so nothing is allocated. Then it adds what wiring adds:
 the FP8 scales expanded from one byte per 32 x 32 block to one per row and 32 values (`bind.device_weight_bytes`).
 It prints one line,
@@ -50,11 +50,11 @@ def planned(source: Path, max_model_len: int) -> dict[str, Any]:
         if pmap.unmapped_ops:
             raise weights.UnmappedOpError(f"{len(pmap.unmapped_ops)} plan ops have no checkpoint tensor "
                                           f"(first: {pmap.unmapped_ops[0]})")
-    buffers = weights.PlanWeightBuffers(plan, pmap, "meta")
-    stored, device = buffers.nbytes(), device_weight_bytes(plan, pmap)
+    slots, part_bytes = weights.fused_layout(pmap)
+    stored, device = sum(part_bytes.values()), device_weight_bytes(plan, pmap)
     if stored != pmap.resident_bytes():  # the loader's layout and the map's count must agree to the byte
         raise weights.FusionError(f"weight buffers hold {stored} B, the parameter map counts {pmap.resident_bytes()}")
-    return {"device_bytes": device, "stored_bytes": stored, "slots": len(buffers._slots),
+    return {"device_bytes": device, "stored_bytes": stored, "slots": len(slots),
             "row_scale_bytes": device - stored, "ops": len(plan.ops)}
 
 
