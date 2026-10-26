@@ -733,18 +733,6 @@ def bench_cpu(world: int, protocol: Protocol, *, log: Any = print) -> dict[str, 
                 os.environ["SUPERINFER_MPK_RUNTIME"] = forced
 
 
-def eight_card_device_problem() -> str | None:
-    import torch
-
-    if not torch.cuda.is_available() or torch.cuda.device_count() != 8:
-        return f"eight-card layout needs 8 visible H200 cards; found {torch.cuda.device_count()} CUDA devices"
-    for rank in range(8):
-        props = torch.cuda.get_device_properties(rank)
-        if (props.major, props.minor) != (9, 0) or "H200" not in props.name:
-            return f"device {rank} is {props.name}, sm_{props.major}{props.minor}; eight-card layout needs H200"
-    return None
-
-
 def bench_eight(model: Path, protocol: Protocol) -> dict[str, Any]:
     """One host, eight MPI processes, one NVSHMEM PE and one sliced checkpoint per process."""
     from superinfer.mpk.adapters.mirage import wire
@@ -752,9 +740,6 @@ def bench_eight(model: Path, protocol: Protocol) -> dict[str, Any]:
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.tp_shard import tp_shards
 
-    problem = eight_card_device_problem()
-    if problem:
-        raise Refused(problem)
     index = weights.open_checkpoint(model)
     plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
     shards = tp_shards(plan, 8, config=index.config)  # check_tp_shards fixes every rank's allreduce count
@@ -869,6 +854,9 @@ def bench(argv: list[str]) -> int:
                 else:
                     if a.model is None:
                         raise Refused("eight-card device run needs --model RELEASE_DIR")
+                    problem = device_problem(report["target_mapped_weight_bytes_per_card"], cards=world)
+                    if problem:
+                        raise Refused(f"{problem}; nothing written or launched")
                     measured = bench_eight(a.model, protocol)
                 report.update(measured)
                 reason = judge(report, protocol, runtime="cpu" if a.dry_run else "mirage",
