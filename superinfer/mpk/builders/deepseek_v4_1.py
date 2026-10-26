@@ -737,6 +737,8 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
 def _unmodeled(t: Mapping[str, Any], cfg: Mapping[str, Any], table: Mapping[str, str]) -> dict[str, str]:
     """The config keys of `table` present in the config, the Engram reason with this config's largest table size."""
     out = {k: why for k, why in table.items() if k in t or k in cfg}
+    if not t.get("engram_layer_ids", cfg.get("engram_layer_ids")):
+        out.pop("engram_layer_ids", None)
     if "engram_layer_ids" in out and t.get("engram_num_embeddings") and t.get("engram_head_dim"):
         rows, dim = max(int(n) for n in t["engram_num_embeddings"]), int(t["engram_head_dim"])
         size = f" (up to {rows} x {dim} = {_gb(rows * dim * DTYPE_BYTES['bf16'])}; one H200 has {_gb(H200_HBM_BYTES)})"

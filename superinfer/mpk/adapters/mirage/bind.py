@@ -32,13 +32,14 @@ class MirageRuntime(BoundRuntime):
     name = "mirage"
 
     def __init__(self, plan: Any, *, cuda_index: int, runtime_root: Path, **kw: Any) -> None:
+        from superinfer.mpk.adapters.mirage import wire
+
+        wire.require_engram_support(plan)
         super().__init__(plan, **kw)
         refusal = packed_refusal(plan, self.weights)
         if refusal:
             raise RuntimeError(refusal)
         import torch
-
-        from superinfer.mpk.adapters.mirage import wire
 
         self._torch = torch
         self._wire = wire

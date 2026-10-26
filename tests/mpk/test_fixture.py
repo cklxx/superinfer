@@ -140,6 +140,9 @@ def test_the_device_wiring_batches_one_token_and_feeds_one_new_token_per_step(pl
     from superinfer.mpk.adapters.mirage import wire
 
     _, _, _, plan = plans
+    # Exercise the runtime's token metadata using the explicit smoke subplan. The full fixture
+    # includes Engram, which must refuse before constructing a PersistentKernel.
+    plan = wire.head_only(plan)
     seen = {}
 
     class PersistentKernel:
