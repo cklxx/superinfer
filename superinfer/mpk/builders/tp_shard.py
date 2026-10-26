@@ -261,6 +261,7 @@ def check_tp_shards(plan: Any, shards: Sequence[TPShard]) -> None:
 
 def split_axis(name: str) -> int | str | None:
     """How the cut splits checkpoint tensor `name`: 0 (rows), 1 (columns), "expert", or None (replicated)."""
+    name = name.removeprefix("model.")
     if _EXPERT.search(name):
         return "expert"
     if _ROW.search(name) or _SINK.search(name):
