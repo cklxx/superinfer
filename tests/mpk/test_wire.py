@@ -432,14 +432,17 @@ def test_linear_grid_covers_q_b_proj_and_index_weights_proj_and_keeps_every_shap
     widths = Counter(op.outputs[next(iter(op.outputs))][-1] // op.repeat for op in build_v41_graph(
         FULL, seq_len=2048, max_new=256).ops if op.kernel and op.kernel.startswith("linear_swapAB"))
     assert widths[32768] == 40 and widths[32] == 8  # q_b_proj on every layer, index_weights_proj on 8
-    assert _linear_tasks(32768) == 128 and _linear_tasks(32) == 1  # 256 columns a task; one padded task
+    # 256 columns a task; 4 tasks of 8 columns: a task's bf16 output slice is a TMA base, 16-byte aligned, so at
+    # least TMA_COLS = 8 columns a task (wire.py _linear_tasks, docs/reports/h200-run-2026-10-26.md)
+    assert _linear_tasks(32768) == 128 and _linear_tasks(32) == 4
     # models/utils.py grid_for_rmsnorm_linear_layer's answers stand: past 38400 columns /256, else 96 or 64
     for width, tasks in ((129280 * 2, 1010), (129280, 505), (4096, 64), (6144, 96), (1024, 64), (512, 64)):
         assert _linear_tasks(width) == tasks
     for width in widths:  # every linear width in the plan has a grid that tiles it exactly
         tasks = _linear_tasks(width)
         assert width % tasks == 0 and (width // tasks <= 400 or width // tasks == 256)
-    with pytest.raises(WiringError, match="no linear task count fits 100 output columns"):
+        assert (width // tasks) % 8 == 0, (width, tasks)  # every slice a 16-byte aligned TMA base
+    with pytest.raises(WiringError, match="no linear task count divides 100 output columns"):
         _linear_tasks(100)
 
 
