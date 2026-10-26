@@ -219,7 +219,7 @@ def tp_shard(plan: Any, rank: int, world: int = WORLD, *, config: Mapping[str, A
     cfg = dict((config or {}).get("text_config", config or {}))
     layers, rows = cfg.get("engram_layer_ids") or (), cfg.get("engram_num_embeddings") or ()
     for layer, n in zip(layers, rows):
-        if layer < t["num_hidden_layers"][0]:
+        if layer < t["num_hidden_layers"][0] and layer not in plan.dropped_engram_layers:
             engram.append((int(layer), _block(int(n), rank, world)))
     return TPShard(rank=rank, world=world, plan=replace(plan, ops=ops), source=tuple(source),
                    experts=(lo_e, lo_e + experts), vocab=(lo_v, lo_v + vocab), gathers=tuple(engram))

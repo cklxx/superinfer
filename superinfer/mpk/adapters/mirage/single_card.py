@@ -26,7 +26,9 @@ anything but one SM90 card with room for the fixture fails, naming what it found
 
 --dry-run needs no device. It checks the fixture's plan on the CPU at the release widths: it maps, nothing refuses,
 it fits one H200, every op has a wired task and the dataflow resolves, and when the native core imports, every op
-registers. It then runs the whole protocol path (the same generate, timeline, statistics and verdict code) on the
+registers. It reads the selected fixture's config.json when present, otherwise uses the default fixture config
+(no Engram module). Explicit Engram declarations still refuse. It then runs the whole protocol path
+(the same generate, timeline, statistics and verdict code) on the
 CPU runtime against a tiny W4A8 synthetic checkpoint at DRY_PROTOCOL's lengths.
 
 Timing. The CPU runtime is timed per token on the host. The device runs the request as one persistent-kernel launch:
@@ -463,15 +465,24 @@ def dry_run_cut(protocol: Protocol, world: int = 8, *,
     return report, judge(report, protocol, runtime="cpu", collectives=2 * CUT_SYNTHETIC["layers"] + 1), broken
 
 
-def dry_run(protocol: Protocol, *, log: Any = print) -> tuple[dict[str, Any] | None, str | None, str | None]:
-    """No device. The fixture plan checked on the CPU, then `protocol` on the CPU runtime (tiny W4A8 synthetic).
+def dry_run(protocol: Protocol, *, fixture_root: Path | None = None,
+            log: Any = print) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """No device. Check the selected fixture config (or the generated default when absent) on the CPU, then
+    `protocol` on the CPU runtime (tiny W4A8 synthetic). No checkpoint payload is read or written for the fixture.
     Returns (report, the break that fails the run, the refusal that leaves it unmeasured), as dry_run_cut."""
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.adapters.mirage.bind import device_weight_bytes, packed_refusal
     from superinfer.mpk.builders import fixture, weights
     from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES, build_v41_graph
 
-    index = fixture.fixture_index()
+    config_path = fixture_root / "config.json" if fixture_root is not None else None
+    if config_path is not None and config_path.is_file():
+        cfg = json.loads(config_path.read_text())
+        log(f"DRY config: {config_path}")
+    else:
+        cfg = None
+        log("DRY config: generated single-card fixture (no Engram module)")
+    index = fixture.fixture_index(cfg)
     cfg = index.config
     plan = build_v41_graph(cfg, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out)
     log(f"DRY fixture: release layers {cfg['fixture']['release_layers']}, {len(index.tensors)} tensors, "
@@ -540,7 +551,8 @@ def run(kind: str, argv: list[str] | None = None) -> int:
     refused = None  # a refusal leaves the run unmeasured without breaking it: its own verdict, exit 0
     try:
         if a.dry_run:
-            report, reason, refused = dry_run_cut(base, world) if world > 1 else dry_run(base)
+            report, reason, refused = (dry_run_cut(base, world) if world > 1
+                                       else dry_run(base, fixture_root=a.fixture))
         elif world > 1:
             cut = release_cut(world, base)
             problem = device_problem(max(cut["rank_bytes"]), cards=world)

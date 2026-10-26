@@ -29,6 +29,8 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from superinfer.mpk.builders.engram_subset import subset_line
+
 _PACKAGE = "superinfer.mpk.builders"
 TARGET_CC = 90
 H200_HBM_BYTES = 141 * 10**9
@@ -208,6 +210,7 @@ class GraphPlan:
     kv_cache_bytes: int
     weights: str = "bf16"  # the weight format (WEIGHT_FORMATS); `dtype` is the activations'
     engram_layer_ids: tuple[int, ...] = ()  # explicitly wired module layers, independent of omission descriptions
+    dropped_engram_layers: tuple[int, ...] = ()  # explicit operator choice; also named in unmodeled
 
     @property
     def kernels(self) -> list[str]:
@@ -648,7 +651,7 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
 def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dtype: str = "bf16",
                     device: str = "cpu", include_mtp: bool = False,
                     attention_impl: AttentionImpl | None = None, argmax_tasks: int = 1,
-                    weights: str | None = None) -> GraphPlan:
+                    weights: str | None = None, drop_engram_layers: bool = False) -> GraphPlan:
     """The decode-step plan of DeepSeek-V4.1 for the owned SM90 device runtime. No CUDA call.
 
     `dtype` is the activation dtype and `weights` the weight format (WEIGHT_FORMATS; default "w4a8" when the config
@@ -656,6 +659,8 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
 
     `argmax_tasks` is the argmax_partial width; upstream builders use `mpk.num_workers`, which only the
     device knows (132 SMs on H200 give the worker count `utils.get_configurations_from_gpu` returns).
+
+    `drop_engram_layers` explicitly opts into the incomplete decoder. The omitted lookups remain in `unmodeled`.
     """
     if dtype not in DTYPE_BYTES:
         raise ValueError(f"dtype={dtype!r}: the owned SM90 linear and MoE tasks are {sorted(DTYPE_BYTES)} only")
@@ -727,11 +732,15 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
     n_kv_layers = v["num_hidden_layers"] + (v["num_nextn_predict_layers"] if include_mtp else 0)
     # The runtime pages K and V separately; V4.1's single KV vector therefore costs two caches.
     kv_cache_bytes = n_kv_layers * 2 * b * context * v["num_key_value_heads"] * v["head_dim"] * nbytes
+    unmodeled = _unmodeled(t, cfg, _UNMODELED_SPARSE if attn is sparse_attention else _UNMODELED)
+    dropped = tuple(int(i) for i in (t.get("engram_layer_ids", cfg.get("engram_layer_ids")) or ())) if drop_engram_layers else ()
+    if dropped:
+        unmodeled["engram_layer_ids"] = subset_line(dropped)
     return GraphPlan(
         model_type=str(t.get("model_type", cfg.get("model_type", ""))), batch=b, seq_len=seq_len, max_new=max_new,
         dtype=dtype, device=device, target_cc=TARGET_CC, attention_impl=_qualname(attn),
         include_mtp=include_mtp, ops=flat, derived=d,
-        unmodeled=_unmodeled(t, cfg, _UNMODELED_SPARSE if attn is sparse_attention else _UNMODELED),
+        unmodeled=unmodeled, dropped_engram_layers=dropped,
         kv_cache_bytes=kv_cache_bytes, weights=weights,
     )
 

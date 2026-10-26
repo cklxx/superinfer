@@ -569,8 +569,15 @@ __host__ inline void fill_tma_desc_by_task(CUtensorMap *tma_desc,
         int const output_size = tensor_desc.dim[1];
         int const output_stride = (tensor_desc.stride[0]);
         int const output_tma_cp_size = output_size < 64 ? output_size : 64;
-        uint64_t gmem_shape[2] = {static_cast<uint64_t>(batch_size),
-                                  static_cast<uint64_t>(output_size)};
+        // The native emitter retains the output allocation base. The kernel
+        // supplies this task's row/column coordinates, including any write-view.
+        int const output_element_offset = task_desc.task_metadata.task_offset;
+        assert(output_element_offset >= 0);
+        int const output_column_offset = output_element_offset % output_stride;
+        int const output_row_offset = output_element_offset / output_stride;
+        assert(output_column_offset + output_size <= output_stride);
+        uint64_t gmem_shape[2] = {static_cast<uint64_t>(output_row_offset + batch_size),
+                                  static_cast<uint64_t>(output_column_offset + output_size)};
         uint64_t gmem_stride[2] = {1, static_cast<uint64_t>(output_stride)};
         uint32_t smem_shape[2] = {static_cast<uint32_t>(batch_size),
                                   static_cast<uint32_t>(output_tma_cp_size)};

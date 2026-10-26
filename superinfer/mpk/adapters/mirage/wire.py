@@ -197,8 +197,16 @@ def require_engram_support(plan: Any, *, adapter: str = "mirage") -> None:
     The default device refusal runs before imports, allocation or registration.
     `adapter='cpu'` also checks the CPU dispatch rather than accepting plan metadata alone.
     """
-    from superinfer.mpk.builders.engram import engram_plan_gaps, has_engram
+    from superinfer.mpk.builders.engram import ENGRAM_OPS, engram_plan_gaps, has_engram
+    from superinfer.mpk.builders.engram_subset import subset_line
 
+    dropped = getattr(plan, "dropped_engram_layers", ())
+    if dropped:
+        if getattr(plan, "engram_layer_ids", ()) or any(op.name in ENGRAM_OPS for op in plan.ops):
+            raise WiringError("MPK wiring: Engram refused: subset still contains wired Engram ops")
+        if plan.unmodeled.get("engram_layer_ids") != subset_line(dropped):
+            raise WiringError("MPK wiring: Engram refused: dropped layers lack a matching subset record")
+        return
     if not has_engram(plan):
         return
     gaps = engram_plan_gaps(plan)
@@ -298,15 +306,17 @@ def head_only(plan: Any) -> Any:
     """The plan's embedding and head ops, re-indexed: token -> embed -> final norm -> lm_head -> argmax."""
     ops = [replace(op, index=i) for i, op in enumerate(op for op in plan.ops if op.stage in ("embed", "head"))]
     # This explicit smoke subplan has no decoder layers and therefore no Engram consumer.
-    return replace(plan, ops=ops, unmodeled={k: v for k, v in plan.unmodeled.items() if k != "engram_layer_ids"})
+    return replace(plan, ops=ops, unmodeled={k: v for k, v in plan.unmodeled.items() if k != "engram_layer_ids"},
+                   dropped_engram_layers=(), engram_layer_ids=())
 
 
 def _linear_tasks(out_dim: int) -> int:
     """Linear task count over `out_dim` output columns: models/utils.py grid_for_rmsnorm_linear_layer's rule, with
     each task's column slice a multiple of TMA_COLS.
 
-    Each task's output (and residual) is a column slice of the bf16 row, and the swapAB task builds its TMA descriptor
-    on that slice's base (tma.cuh TASK_LINEAR_SWAPAB_HOPPER, param 2 / 3): the base must be 16-byte aligned. The
+    Each task's output (and residual) is a column slice of the bf16 row. The swapAB output descriptor retains the
+    allocation base and carries the slice in task_metadata.task_offset; the TMA store coordinate and the residual
+    descriptor's slice base must both be 16-byte aligned (tma.cuh TASK_LINEAR_SWAPAB_HOPPER, param 2 / 3). The
     upstream rule was written for Qwen3 widths; on V4.1's narrow outputs it gave 64 tasks over a 64-wide router
     (one column, a 2-byte step per task: the H200 fault, docs/reports/h200-run-2026-10-26.md). Below 96 or 64 tasks
     the count drops until every slice is aligned, down to one task for a width under 64 columns. A width of 256
@@ -634,14 +644,14 @@ def _allreduce(w: _Wiring, op: Any) -> None:
     auto_select_allreduce_implementation, which queries the local device: an H200 node has NVLink multicast."""
     if w.shard is None:
         raise WiringError(f"MPK wiring: {_label(op)} is a collective; it needs the rank's shard (world, rank)")
-    from superinfer.mpk.adapters.mirage.runtime import multigpu
+    from superinfer.mpk.adapters.mirage.runtime.multigpu import AllReduceStrategy_NvshmemTile
 
     ((src, _),), ((dst, _),) = op.inputs.items(), op.outputs.items()
     x = w.input(op, src)
     out = w.output(op, dst)
     cols = out.dim(1)
     tasks = cols // ALLREDUCE_TILE_COLS if cols % ALLREDUCE_TILE_COLS == 0 else 1
-    multigpu.AllReduceStrategy_NvshmemTile().register_tasks(
+    AllReduceStrategy_NvshmemTile().register_tasks(
         w.pk, tensors={"input": x, "output": out}, grid_dim=(tasks, 1, 1), block_dim=BLOCK,
         params=[w.shard.world, w.shard.rank])
     w.allreduce_tasks += 1

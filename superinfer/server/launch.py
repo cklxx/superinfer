@@ -188,6 +188,7 @@ def _build_mpk(args: ServerArgs) -> Runtime:
         ranks=args.mpk_ranks,
         pipeline_ranks=args.mpk_pipeline_ranks,
         rank_start_timeout_s=args.worker_start_timeout_s,
+        drop_engram_layers=args.drop_engram_layers,
     )
     MPKEngine(config)  # validates the limits before any checkpoint or tokenizer work
     _preflight(config)
