@@ -271,6 +271,32 @@ def run(args: argparse.Namespace) -> list[dict[str, Any]]:
     return reports
 
 
+def check_plan(path: Path, reports: list[dict[str, Any]]) -> list[str]:
+    """The device plan (dspark_executor --device --dry-run --plan) against this bench's own release cut."""
+    plan = read_json(path)
+    require(plan["engine"] == sc.ENGINE and plan["runtime"] == "mirage" and plan["measured_on"] == "plan",
+            "the plan file is not a dspark_executor device plan")
+    lines = []
+    for report in reports:
+        row = next((r for r in plan["layouts"] if r["world"] == report["world"]), None)
+        if row is None:
+            continue
+        require(set(row["steps"]) == {f"{m}:{k}" for m, k in POLICIES}, f"plan for {report['world']} card(s) omits a policy")
+        require(row["target_collectives"] == report["spec_release_collectives_per_token"],
+                f"plan target collectives {row['target_collectives']} differ from the release cut's "
+                f"{report['spec_release_collectives_per_token']} on {report['world']} card(s)")
+        per_step = {step["collectives"] for step in row["steps"].values()}
+        require(per_step == {row["draft_collectives"] + row["target_collectives"]}, "plan collectives per step are not draft + target")
+        step = row["steps"]["spec_fixed:1"]
+        ms = (row["draft_collectives"] + row["target_collectives"]) * report["alpha_us"] / 1000
+        lines.append(f"PLAN {report['world']} card{'s' if report['world'] > 1 else ''}: {step['collectives']} collectives/step = "
+                     f"{row['draft_collectives']} draft + {row['target_collectives']} target (release cut agrees), "
+                     f"{step['draft_tasks_per_rank']} draft + {step['target_tasks_per_rank']} target tasks/rank, "
+                     f"{ms:.5f} ms collectives/step at measured alpha (estimate)")
+    require(bool(lines), "the plan shares no layout with this run")
+    return lines
+
+
 def display(value: Any) -> str:
     return "n/a" if value is None else f"{value:.6g}" if isinstance(value, float) else str(value)
 
@@ -282,6 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--observations", type=Path, help="CPU or device verification steps (docs/bench-dspark.md)")
     parser.add_argument("--layout", type=int, choices=(1, 8), action="append", help="repeat for both (default: the observation file's layouts, else single_card.LAYOUTS)")
     parser.add_argument("--alpha-report", type=Path, default=ALPHA_REPORT)
+    parser.add_argument("--plan", type=Path, help="with --dry-run: check the device plan of dspark_executor --device --dry-run --plan")
     parser.add_argument("--report", type=Path, required=True, help="write one single_card REPORT JSONL row per layout")
     for flag in ("prompt", "out", "warmup", "reps"):
         parser.add_argument(f"--{flag}", type=int)
@@ -291,7 +318,9 @@ def main(argv: list[str] | None = None) -> int:
             args.layout = [row["world"] for row in read_json(args.observations)["layouts"]]
         args.layout = args.layout or list(sc.LAYOUTS)
         require(len(set(args.layout)) == len(args.layout), "duplicate layout requested")
+        require(args.plan is None or args.dry_run, "--plan goes with --dry-run")
         reports = run(args)
+        plan_lines = check_plan(args.plan, reports) if args.plan else []
         with args.report.open("w") as stream:
             for report in reports:
                 line = json.dumps(report, allow_nan=False)
@@ -311,6 +340,8 @@ def main(argv: list[str] | None = None) -> int:
             print(reports[0]["duration_ms_note"])
         if args.dry_run:
             print(f"n/a: DSpark observations require this on-card step: {ON_CARD}")
+        for line in plan_lines:
+            print(line)
         first = reports[0]
         layouts = "; ".join(f"{r['world']} card{'s' if r['world'] > 1 else ''} {r['cut'] or 'unsharded'}: "
                             f"{r['spec_release_collectives_per_token']} base collectives/token, "
