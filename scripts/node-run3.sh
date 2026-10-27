@@ -13,26 +13,28 @@
 #   rank-cache     3    15     bench-eight-w4a8.sh --fetch-only --world 4 into RANK_CACHE: the rank manifests the
 #                              reference checks and the benches read (run 3's ref steps ran before the bench had
 #                              built them) (RANK-CACHE:)
+#   dspark        15    30     node-dspark.sh, DSPARK_BASE=1: the in-kernel DSpark step graph at world 4 against
+#                              MPK's own non-speculative greedy on the accept prompts; its own cap is 25. It runs
+#                              before accept: copy an earlier accept run into REF_HOME/runs/accept-* (run 3's) to give
+#                              it the six prompts and their reference drafts, else one seeded prompt (DSPARK-STEP:)
+#   bench         25    95     node-run.sh four --bench-only: 2048 + 256, BENCH_WARMUP=2, the step-3 alpha when it
+#                              passed, hang watch, evidence (NODE-RUN four:)
+#   bench-tp      25    45     the bench with MPK_MOE_LAYOUT=tp (every rank a column slice of every expert) from
+#                              RANK_CACHE_TP, after the background TP cache below (NODE-RUN four:)
+#   profile       20    30     scripts/node-profile.sh, SKIP by name when absent; run 2 loaded in ~6.5 min and
+#                              compiled in ~5 before its first token (MPK-PROFILE:)
 #   ref-l2        15    25     node-reference-check.sh, layers 0-1, 64 in; the reference venv setup is its first (REFERENCE-CHECK:)
 #   ref-l4        10    15     node-reference-check.sh --layers 4, 1100 in (REFERENCE-CHECK layers 4:)
 #   accept        45    60     node-reference-check.sh --accept: DSpark acceptance (tau at k 1/2/4/5) of the release's
 #                              draft on the reference model, 6 prompts x 256 greedy ids; waits for the background
 #                              conversion below; only if the budget holds it and the later ungated steps (DSPARK-ACCEPT:)
-#   ref-full      40    45     node-reference-check.sh --full, only if the budget holds it and the later ungated steps
+#   bench-tile512 25    45     the bench with MPK_ALLREDUCE_TILE_COLS=512 (NODE-RUN four:)
 #   hop            5    10     hop_latency: per-hop cost of the megakernel's handoff, world 1 (no NVSHMEM, so no
 #                              self-test needed), a chain and a 128-wide fan, 4 builds of ~1.5 min (HOP-LATENCY:);
 #                              then hop_criteria, warm and cold (~25 s each): the hop against the one-block time
 #                              of a last-arriver hc_post (e) and merge at R 1/5/8 (HOP-CRITERIA lines, not verdicts)
-#   profile       20    30     scripts/node-profile.sh, SKIP by name when absent; run 2 loaded in ~6.5 min and
-#                              compiled in ~5 before its first token (MPK-PROFILE:)
-#   bench         25    95     node-run.sh four --bench-only: 2048 + 256, BENCH_WARMUP=2, the step-3 alpha when it
-#                              passed, hang watch, evidence (NODE-RUN four:)
-#   dspark        15    30     node-dspark.sh, DSPARK_BASE=1: the in-kernel DSpark step graph at world 4 against
-#                              MPK's own non-speculative greedy on the accept prompts; its own cap is 25 (DSPARK-STEP:)
-#   bench-tile512 25    45     the bench with MPK_ALLREDUCE_TILE_COLS=512 (NODE-RUN four:)
-#   bench-tp      25    45     the bench with MPK_MOE_LAYOUT=tp (every rank a column slice of every expert) from
-#                              RANK_CACHE_TP, after the background TP cache below (NODE-RUN four:)
-#   bench-local   25    95     the same with W4A8_DIAG_LOCAL_ALLREDUCE=1, the collective A/B (BENCH-eight-W4A8:)
+#   ref-full      40    45     node-reference-check.sh --full, only if the budget holds it and the later ungated steps
+#   bench-local   25    95     the bench with W4A8_DIAG_LOCAL_ALLREDUCE=1, the collective A/B (BENCH-eight-W4A8:)
 #   collect        3    10     node-collect.sh final, WS=MODEL_DIR (COLLECT final:)
 #
 # The world-4 megakernel steps ($MEGAKERNEL below) need the self-test's PASS: the megakernel is
@@ -78,21 +80,21 @@ mkdir -p "$RUN" || { echo "NODE-RUN3: FAIL cannot create $RUN"; exit 1; }
 exec > >(tee -a "$RUN/node-run3.txt") 2>&1
 
 # name|estimate min|timeout min|the verdict line's pattern (grep -E, no |: it is the field separator)
-STEPS=(
+STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have run
   "setup|25|35|^NODE-RUN four: "
   "selftest|2|5|^NVSHMEM-SELFTEST: "
   "alpha|3|6|^NVSHMEM-ALPHA: "
   "rank-cache|3|15|^RANK-CACHE: "
+  "dspark|15|30|^DSPARK-STEP: "
+  "bench|25|95|^NODE-RUN four: "
+  "bench-tp|25|45|^NODE-RUN four: "
+  "profile|20|30|^MPK-PROFILE: "
   "ref-l2|15|25|^REFERENCE-CHECK: "
   "ref-l4|10|15|^REFERENCE-CHECK layers 4: "
   "accept|45|60|^DSPARK-ACCEPT: [A-Z]"
-  "ref-full|40|45|^REFERENCE-CHECK full: "
-  "hop|5|10|^HOP-LATENCY: "
-  "profile|20|30|^MPK-PROFILE: "
-  "bench|25|95|^NODE-RUN four: "
-  "dspark|15|30|^DSPARK-STEP: "
   "bench-tile512|25|45|^NODE-RUN four: "
-  "bench-tp|25|45|^NODE-RUN four: "
+  "hop|5|10|^HOP-LATENCY: "
+  "ref-full|40|45|^REFERENCE-CHECK full: "
   "bench-local|25|95|^BENCH-eight-W4A8: "
   "collect|3|10|^COLLECT final: "
 )

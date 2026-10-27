@@ -44,13 +44,13 @@ def run3(tmp_path: Path, *args: str, **env: str) -> tuple[subprocess.CompletedPr
 
 
 def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_step(tmp_path):
-    done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", NODE_RUN3_BUDGET_MIN="100", **STUBS)
+    done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", NODE_RUN3_BUDGET_MIN="60", **STUBS)
     assert status == {"setup": "PASS", "selftest": "PASS", "alpha": "FAIL", "rank-cache": "PASS", "ref-l2": "PASS",
                       "ref-l4": "TIMEOUT", "accept": "SKIP", "ref-full": "SKIP", "hop": "PASS", "profile": "PASS",
                       "bench": "PASS", "dspark": "PASS", "bench-tile512": "PASS", "bench-tp": "PASS",
                       "bench-local": "PASS", "collect": "PASS"}
     assert "NODE-RUN3: plan 286 min estimated with accept and ref-full, 201 without" in done.stdout
-    assert "no time: T+0 + 45 min and the later ungated steps' estimates pass the budget T+100" in done.stdout
+    assert "no time: T+0 + 45 min and the later ungated steps' estimates pass the budget T+60" in done.stdout
     assert "CONVERT: 306.1 GB in 1200 s (255 MB/s written)" in done.stdout
     assert "STORED-CACHE: PASS 4 ranks, 46080 strided tensors" in done.stdout  # the TP rank cache, after setup
     assert f"PULL 16 collect: {next((tmp_path / 'runs').glob('node-run3-*'))}/16-collect.log" in done.stdout
@@ -64,10 +64,10 @@ def test_without_the_nvshmem_self_test_pass_the_megakernel_steps_are_skipped_by_
     line = "NVSHMEM-SELFTEST: FAIL 4 PEs, NVSHMEM job connectivity 3 is not P2P with atomics"
     done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", NODE_RUN3_BUDGET_MIN="400",
                         **{**STUBS, "NODE_RUN_SELFTEST": f"echo '{line}'; exit 1"})
-    assert [k for k, v in status.items() if v == "SKIP"] == ["ref-l2", "ref-l4", "ref-full", "profile", "bench", "dspark",
-                                                             "bench-tile512", "bench-tp"]
+    assert [k for k, v in status.items() if v == "SKIP"] == ["dspark", "bench", "bench-tp", "profile", "ref-l2", "ref-l4",
+                                                             "bench-tile512", "ref-full"]
     assert status["bench-local"] == "PASS" and status["collect"] == "PASS" and status["accept"] == "PASS"
-    assert f"STEP 11 bench: SKIP in 0 min (est 25): needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without " \
+    assert f"STEP 6 bench: SKIP in 0 min (est 25): needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without " \
            f"P2P atomics); step 2: {line}" in done.stdout
 
 
@@ -87,5 +87,5 @@ def test_unstubbed_setup_and_benches_go_through_node_run_and_fail_by_name_withou
     assert (status["setup"], status["bench"], status["bench-local"]) == ("FAIL", "FAIL", "FAIL")
     lines = {line.split(":")[0]: line for line in done.stdout.splitlines() if " min (est " in line}
     assert "(est 25): NODE-RUN four: FAIL T+30 gate: setup exited 1" in lines["STEP 1 setup"]
-    assert "(est 25): NODE-RUN four: FAIL bench: BENCH-eight-W4A8: FAIL" in lines["STEP 11 bench"]
+    assert "(est 25): NODE-RUN four: FAIL bench: BENCH-eight-W4A8: FAIL" in lines["STEP 6 bench"]
     assert "(est 25): BENCH-eight-W4A8: FAIL" in lines["STEP 15 bench-local"]
