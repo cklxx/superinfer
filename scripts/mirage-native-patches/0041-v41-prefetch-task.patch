@@ -1,8 +1,8 @@
 diff --git i/include/mirage/kernel/task_register.h w/include/mirage/kernel/task_register.h
-index cd84c20..d7f4ff0 100644
+index 5c76555..ca117ac 100644
 --- i/include/mirage/kernel/task_register.h
 +++ w/include/mirage/kernel/task_register.h
-@@ -299,9 +299,13 @@ public:
+@@ -303,9 +303,13 @@ public:
                                             std::vector<int> const &params);
    // Multi-GPU tasks end
    int register_task_variant(TaskType type, std::string const &code);
@@ -17,10 +17,10 @@ index cd84c20..d7f4ff0 100644
  
  } // namespace runtime
 diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
-index 14f41c1..4e68862 100644
+index 4ef4d34..acb527e 100644
 --- i/src/kernel/runtime.cc
 +++ w/src/kernel/runtime.cc
-@@ -1985,6 +1985,22 @@ TaskGraphResult print_task_graph(
+@@ -1987,6 +1987,22 @@ TaskGraphResult print_task_graph(
    }
    code.e("}");
  
@@ -44,7 +44,7 @@ index 14f41c1..4e68862 100644
    // std::ofstream out("task_graph.json");
    // out << json_task_graph.dump(2);
 diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
-index c794ce9..ae60f4f 100644
+index 2b4a1b1..c2fc571 100644
 --- i/src/kernel/task_register.cc
 +++ w/src/kernel/task_register.cc
 @@ -46,6 +46,12 @@ int TaskRegister::register_task_variant(runtime::TaskType type,
@@ -76,7 +76,23 @@ index c794ce9..ae60f4f 100644
  }
  
  int TaskRegister::register_v41_moe_packed_sm90_task(
-@@ -7250,8 +7263,14 @@ int TaskRegister::register_v41_linear_packed_norm_sm90_task(
+@@ -6562,7 +6575,14 @@ int TaskRegister::register_v41_moe_packed_sm90_task(
+     } else {
+       code.e("    $);", batch);
+     }
+-    return register_task_variant(TASK_V41_MOE_PACKED_SM90, code.to_string());
++    int const variant = register_task_variant(TASK_V41_MOE_PACKED_SM90, code.to_string());
++    // the shared expert's W2 rows and their scales (patch 0041); the routed experts' rows wait for the routing
++    mirage::transpiler::CodeKeeper prefetch;
++    prefetch.inc_indent();
++    prefetch.e("kernel::v41_prefetch_l2(task_desc->input_ptrs[6], $);", rows * ks);
++    prefetch.e("kernel::v41_prefetch_l2(task_desc->input_ptrs[7], $);", rows * (ks / 32));
++    register_task_prefetch(TASK_V41_MOE_PACKED_SM90, variant, prefetch.to_string());
++    return variant;
+   }
+   static_split_ops(bgraph, 5, 1, input_ops, output_ops);
+   assert(input_ops[0]->dtensor.num_dims == (w13 ? 2 : 3));
+@@ -7312,8 +7332,14 @@ int TaskRegister::register_v41_linear_packed_norm_sm90_task(
    } else {
      code.e("    $);", eps);
    }
