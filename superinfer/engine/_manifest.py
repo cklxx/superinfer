@@ -40,9 +40,12 @@ def read_tensor(manifest, name):
     entry = manifest['tensors'][name]
     cut = tuple(slice(*s) for s in entry['slice'])
     base = entry['data_start'] + entry['data_offsets'][0]
-    spans = list(ranges(entry['shape'], cut, _WIDTH[entry['dtype']]))
     fd = os.open(entry['source'], os.O_RDONLY)
     try:
+        if entry.get('stored'):  # scripts/stored_rank_cache.py: the slice's bytes, contiguous
+            lo, hi = entry['data_offsets']
+            return bytes(_pread(fd, name, entry['data_start'] + lo, hi - lo))
+        spans = list(ranges(entry['shape'], cut, _WIDTH[entry['dtype']]))
         if len(spans) <= 1:
             return bytes(_pread(fd, name, base + spans[0][0], spans[0][1] - spans[0][0])) if spans else b''
         # a strided cut (a column slice: under MPK_MOE_LAYOUT=tp each expert's w2 is 5120 runs of 288 bytes): one
