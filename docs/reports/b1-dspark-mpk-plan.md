@@ -51,7 +51,7 @@ release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
   (`attn_inverse_rope` into the merge epilogue), A3 (`index_q_prep` into the `index_q_proj` epilogue), A4
   (`swa_kv_store` into the `q_a_kv_proj` epilogue).
 
-## Merged PRs #184–#218 (GitHub, `gh pr list --state merged`)
+## Merged PRs #184–#223 (GitHub, `gh pr list --state merged`)
 
 | PR | Step |
 |---|---|
@@ -90,16 +90,21 @@ release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
 | #216 | hc tasks: an R-row plan's step computes its tokens' rows only (patch 0019) |
 | #217 | `event_audit --critical-path`: the fusion metric (`CRITICAL-PATH:`) |
 | #218 | mpk_profile: per-hop latency (dependency fired → dependent START) |
+| #219 | Docs: this tracker through #218 |
+| #220 | C7509 1/4: the NVSHMEM dependency wait spins inline (no `nvshmemi_transfer_syncapi_update_mem` extern); init traps on a proxy job |
+| #221 | C7509 2/4: megakernel built `NVSHMEM_BUILD_P2P_ONLY` (no barrier `amo_nonfetch` extern); init traps unless job connectivity is P2P with atomics |
+| #222 | C7509 3/4: `v41_pow2_scale` without `__fdiv_rn` (no division slowpath call; exhaustive bit-identical check) |
+| #223 | C7509 4/4: queue slots by mask, scheduler id in int (no 64-bit div/rem call); worker_kernel has no C7509 |
 
 ## Tracker: O1–O4 and the fusion items
 
-Status at main `95a001b` (2026-10-27, after #218). *Merged* = on main; *in flight* = merged prerequisites
+Status at main `5e1a672` (2026-10-27, after #223). *Merged* = on main; *in flight* = merged prerequisites
 exist, the deliverable itself does not; *not started* = no commit on main.
 
 | item | owner | status | evidence / next step |
 |---|---|---|---|
 | O1 reference check | si-engram (script via si-rank0) | in flight: script merged, device verdict pending | #189, #191, #196, #198, #202 merged. Next: `REFERENCE-CHECK:` on the next rental (node-run3 steps ref-l2 / ref-l4 / ref-full, #203) |
-| O2 packed linear / C7509 / profile | si-preflight; NVSHMEM externs si-manifest | in flight | Profiler #200, `MPK_PROFILE` #205, node-profile #208 merged; per-hop latency line #218 (synthetic profile recovers the simulator's 1.50 µs); printf half of C7509 #186 merged, si-manifest's four C7509 commits are in their queue gate (coordinator-reported). Open: the on-node `MPK-PROFILE:` decode of the serial chain, the packed-linear microbench at release shapes, and the NVSHMEM device-call extern removal (the O2 review calls the proposed inlining unverifiable without a compile) |
+| O2 packed linear / C7509 / profile | si-preflight; NVSHMEM externs si-manifest | in flight | Profiler #200, `MPK_PROFILE` #205, node-profile #208 merged; per-hop latency line #218 (synthetic profile recovers the simulator's 1.50 µs). C7509 extern removal **merged** #220–#223: worker_kernel goes 24 extern calls / 135 regs / C7509 → 0 calls / 132 regs / no C7509 / 0 spills (queue gate PASS at a7c63e6); the single-kernel `persistent_kernel` mode keeps C7509 and no run launches it (#223). Open: the on-node `MPK-PROFILE:` decode of the serial chain and the packed-linear microbench at release shapes. **Node risk:** the megakernel now traps unless NVSHMEM job connectivity is P2P with atomics — run `scripts/nvshmem-selftest.sh` first; it FAILs cleanly before the kernel would trap (#221) |
 | O3 batched prefill / R-row dispatch | si-world4 (si-h4) | in flight | #184, #185, #192, #193, #201, P-attn #195, P-moe (a) #210 merged. Open: P-moe (b) registrar wiring (`num_rows` defaults to BATCH, inert until wired, per #210), P-index `index_logits` half, a device chunked-prefill run |
 | O4 4-rank allreduce alpha | si-manifest | in flight: tooling merged, alpha unmeasured | #181 (tooling), #187 (per-world bench wiring), #194 (chained-latency alpha) merged. No `alpha-measured-4xh200.json` exists; run 2's collective share stays null until `WORLD=4 bash scripts/nvshmem-alpha.sh` runs on a rental |
 | Correctness: zero rows / top-k / q RoPE | si-green | merged | #206 (0016), #209 (0017), #211 (0018, b731c76); ATTN-DEVICE-CHECK PASS on sm_89 for all 11 cases × 2 block sizes (#211). Run-2 ITL predates all three |
