@@ -743,11 +743,46 @@ __device__ __forceinline__ void
   }
 }
 
+// 16 or 4 bytes global -> shared, asynchronous (sm80+); valid false writes zeros (src-size 0, nothing read)
+__device__ __forceinline__ void v41_cp_async16(void *dst, void const *src, bool valid) {
+  asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(static_cast<uint32_t>(__cvta_generic_to_shared(dst))),
+               "l"(src), "r"(valid ? 16 : 0)
+               : "memory");
+}
+__device__ __forceinline__ void v41_cp_async4(void *dst, void const *src, bool valid) {
+  asm volatile("cp.async.ca.shared.global [%0], [%1], 4, %2;" ::"r"(static_cast<uint32_t>(__cvta_generic_to_shared(dst))),
+               "l"(src), "r"(valid ? 4 : 0)
+               : "memory");
+}
+__device__ __forceinline__ void v41_cp_async_commit() {
+  asm volatile("cp.async.commit_group;" ::: "memory");
+}
+template <int N>
+__device__ __forceinline__ void v41_cp_async_wait() {
+  asm volatile("cp.async.wait_group %0;" ::"n"(N) : "memory");
+}
+
+constexpr int V41_COMBINE_RING = 3; // the combine's cp.async stages a warp (2 chunks in flight past the one in use)
+
+// v41_moe_w2_combine_mma's shared memory: the routed list, shared_y and ys, then each warp's ring (weights 1 KB and
+// scales 128 B a stage, lane-major: no bank conflicts). The routed W2 at 256 threads, BATCH 8: 65 KB.
+template <typename T, int BATCH, int ROWS, int TOPK, int LOCAL_EXPERTS>
+__host__ __device__ constexpr size_t v41_moe_w2_combine_ring_offset() {
+  constexpr int MAX_ROUTED = LOCAL_EXPERTS < BATCH * TOPK ? LOCAL_EXPERTS : BATCH * TOPK;
+  return (16 + 8 * MAX_ROUTED + 4 * ROWS * BATCH + sizeof(T) * MAX_ROUTED * ((ROWS + 15) / 16) * 16 * 8 + 15) / 16 *
+         16;
+}
+template <typename T, int BATCH, int ROWS, int TOPK, int LOCAL_EXPERTS>
+__host__ __device__ constexpr size_t v41_moe_w2_combine_smem(int num_warps) {
+  return v41_moe_w2_combine_ring_offset<T, BATCH, ROWS, TOPK, LOCAL_EXPERTS>() +
+         static_cast<size_t>(num_warps) * V41_COMBINE_RING * (1024 + 128);
+}
+
 // mma.sync path of E3's routed W2 (FP4), the operands as v41_moe_w13_act_mma's. The task's rows go in 16-row tiles
 // (40 as 3, the last half empty); a work item is one routed expert's tile over all of K, so no warp sums meet but an
 // item's own. An item's dots are rounded to bf16 into shared memory as experts_w2 stored them, and the combine sums
 // them as before: out = bf16(shared) + sum over the experts, ascending, of y * topk_weight (fp32, one rounding). The
-// shared expert's W2 (FP8, KS short) stays the SIMT row dot. smem: under 40 KB (BATCH 8: 48 experts x 48 rows).
+// shared expert's W2 (FP8, KS short) stays the SIMT row dot. smem: v41_moe_w2_combine_smem.
 template <typename T, int BATCH, int ROWS, int K, int N, int KS, int EXPERTS, int TOPK, int EXPERT_LO,
           int LOCAL_EXPERTS>
 __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t const *w, uint8_t const *s,
@@ -755,6 +790,7 @@ __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t con
                                                        uint8_t const *sw, uint8_t const *ss, T *out, int num_rows) {
   constexpr int ROW_BYTES = K / 2, G = K / 32, CHUNKS = G / 4, TILES = (ROWS + 15) / 16;
   constexpr int MAX_ROUTED = LOCAL_EXPERTS < BATCH * TOPK ? LOCAL_EXPERTS : BATCH * TOPK;
+  constexpr size_t RING_OFFSET = v41_moe_w2_combine_ring_offset<T, BATCH, ROWS, TOPK, LOCAL_EXPERTS>();
   extern __shared__ char smem[];
   int *routed_count = reinterpret_cast<int *>(smem);
   int *routed_expert = routed_count + 4;                                               // [MAX_ROUTED] local index
@@ -806,46 +842,85 @@ __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t con
   }
   __syncthreads();
   int const routed = *routed_count;
-  for (int item = warp; item < routed * TILES; item += num_warps) {
+  // A warp's items (expert, tile) in turn, chunk by chunk; each chunk's weight rows and scales come through a ring of
+  // RING stages of the warp's own (cp.async, RING - 1 chunks ahead of the math, across items), the token rows a chunk
+  // ahead in registers.
+  constexpr int RING = V41_COMBINE_RING;
+  uint4 *ring_w = reinterpret_cast<uint4 *>(smem + RING_OFFSET) + warp * RING * 64; // [warps][RING][r0 / r1][32]
+  uint32_t *ring_s = reinterpret_cast<uint32_t *>(reinterpret_cast<uint4 *>(smem + RING_OFFSET) +
+                                                  num_warps * RING * 64) + warp * RING * 32;          // [warps][RING][32]
+  int const items = routed * TILES;
+  // the issue side: item `in_item`, chunk `in_ch`
+  int in_item = warp, in_ch = 0, in_st = 0;
+  uint8_t const *in_w0 = nullptr, *in_w1 = nullptr, *in_s0 = nullptr, *in_s1 = nullptr;
+  bool in_v0 = false, in_v1 = false;
+  auto in_rows = [&]() {
+    if (in_item < items) {
+      int const i = in_item / TILES, tile = in_item % TILES;
+      size_t const er = static_cast<size_t>(routed_expert[i]) * N;
+      int const r0 = 16 * tile + quad, r1 = r0 + 8;
+      in_v0 = r0 < ROWS;
+      in_v1 = r1 < ROWS;
+      in_w0 = w + (er + (in_v0 ? r0 : 0)) * ROW_BYTES + c * 16;
+      in_w1 = w + (er + (in_v1 ? r1 : 0)) * ROW_BYTES + c * 16;
+      in_s0 = s + (er + (in_v0 ? r0 : 0)) * G;
+      in_s1 = s + (er + (in_v1 ? r1 : 0)) * G;
+    }
+  };
+  auto issue = [&]() {
+    if (in_item < items) {
+      v41_cp_async16(ring_w + in_st * 64 + lane, in_w0 + in_ch * 64, in_v0);
+      v41_cp_async16(ring_w + in_st * 64 + 32 + lane, in_w1 + in_ch * 64, in_v1);
+      // lane c 0 / 1: row r0 / r1's 4 scale bytes; c 2 / 3 zero a spare word
+      v41_cp_async4(ring_s + in_st * 32 + c * 8 + quad, (c & 1 ? in_s1 : in_s0) + 4 * in_ch, c < 2 && (c ? in_v1 : in_v0));
+      in_st = in_st + 1 == RING ? 0 : in_st + 1;
+      if (++in_ch == CHUNKS) {
+        in_ch = 0;
+        in_item += num_warps;
+        in_rows();
+      }
+    }
+    v41_cp_async_commit();
+  };
+  in_rows();
+#pragma unroll
+  for (int u = 0; u < RING - 1; u++) {
+    issue();
+  }
+  float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  int st = 0;
+  for (int item = warp; item < items; item += num_warps) {
     int const i = item / TILES, tile = item % TILES;
     uint32_t const slots = routed_slots[i];
     int const slot = quad < BATCH ? (slots >> (4 * quad)) & 15 : 0; // B token quad's slot here
-    size_t const expert_row = static_cast<size_t>(routed_expert[i]) * N;
-    int const r0 = 16 * tile + quad, r1 = r0 + 8;
-    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-#pragma unroll 2
-    for (int ch = 0; ch < CHUNKS; ch++) {
-      int const g = 4 * ch + c;
+    uint4 const *xrow = reinterpret_cast<uint4 const *>(act + (quad * TOPK + (slot ? slot - 1 : 0)) * K) + c * 4;
+    uint4 xa[4], xb[4];
+    auto load_x = [&](int ch, uint4 (&x4)[4]) {
+#pragma unroll
+      for (int j = 0; j < 4; j++) {
+        x4[j] = slot ? xrow[ch * 16 + j] : make_uint4(0, 0, 0, 0);
+      }
+    };
+    auto math = [&](uint4 const (&x4)[4]) {
+      v41_cp_async_wait<RING - 2>();
+      __syncwarp();
+      uint4 const q0 = ring_w[st * 64 + lane], q1 = ring_w[st * 64 + 32 + lane];
+      uint32_t const e0 = ((ring_s[st * 32 + quad] >> (8 * c)) & 255u) + 62u;
+      uint32_t const e1 = ((ring_s[st * 32 + 8 + quad] >> (8 * c)) & 255u) + 62u;
+      __syncwarp();
+      issue(); // into the stage the math before this one read
+      st = st + 1 == RING ? 0 : st + 1;
       uint32_t b[16];
-      if (slot) {
-        uint4 const *xp = reinterpret_cast<uint4 const *>(act + (quad * TOPK + slot - 1) * K + g * 32);
-        uint32_t const two64 = (127u + 64u) << 7 | (127u + 64u) << 23;
+      uint32_t const two64 = (127u + 64u) << 7 | (127u + 64u) << 23;
 #pragma unroll
-        for (int j = 0; j < 4; j++) {
-          uint4 const q = xp[j];
-          b[4 * j + 0] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x5410), two64);
-          b[4 * j + 1] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x7632), two64);
-          b[4 * j + 2] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x5410), two64);
-          b[4 * j + 3] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x7632), two64);
-        }
-      } else {
-#pragma unroll
-        for (int j = 0; j < 16; j++) {
-          b[j] = 0;
-        }
+      for (int j = 0; j < 4; j++) {
+        uint4 const q = x4[j];
+        b[4 * j + 0] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x5410), two64);
+        b[4 * j + 1] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x7632), two64);
+        b[4 * j + 2] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x5410), two64);
+        b[4 * j + 3] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x7632), two64);
       }
-      uint4 q0 = make_uint4(0, 0, 0, 0), q1 = make_uint4(0, 0, 0, 0);
-      uint32_t s0 = 0, s1 = 0;
-      if (r0 < ROWS) {
-        q0 = __ldg(reinterpret_cast<uint4 const *>(w + (expert_row + r0) * ROW_BYTES + g * 16));
-        uint32_t const e = static_cast<uint32_t>(s[(expert_row + r0) * G + g]) + 62u;
-        s0 = e << 7 | e << 23;
-      }
-      if (r1 < ROWS) {
-        q1 = __ldg(reinterpret_cast<uint4 const *>(w + (expert_row + r1) * ROW_BYTES + g * 16));
-        uint32_t const e = static_cast<uint32_t>(s[(expert_row + r1) * G + g]) + 62u;
-        s1 = e << 7 | e << 23;
-      }
+      uint32_t const s0 = e0 << 7 | e0 << 23, s1 = e1 << 7 | e1 << 23;
       uint32_t const wl[4] = {q0.x, q0.y, q0.z, q0.w}, wh[4] = {q1.x, q1.y, q1.z, q1.w};
 #pragma unroll
       for (int j = 0; j < 4; j++) {
@@ -862,12 +937,28 @@ __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t con
         v41_mma_bf16(acc, a1, b[4 * j + 0], b[4 * j + 1]);
         v41_mma_bf16(acc, a2, b[4 * j + 2], b[4 * j + 3]);
       }
+    };
+    load_x(0, xa);
+    int ch = 0;
+#pragma unroll 1
+    for (; ch + 2 <= CHUNKS; ch += 2) {
+      load_x(ch + 1, xb);
+      math(xa);
+      if (ch + 2 < CHUNKS) {
+        load_x(ch + 2, xa);
+      }
+      math(xb);
+    }
+    if (ch < CHUNKS) {
+      math(xa);
     }
 #pragma unroll
     for (int j = 0; j < 4; j++) { // c fragment: rows quad (+ 8 for j >= 2), tokens 2 c + (j & 1)
       ys[(i * TILES * 16 + 16 * tile + quad + (j >= 2 ? 8 : 0)) * 8 + 2 * c + (j & 1)] = T(acc[j]);
+      acc[j] = 0.0f;
     }
   }
+  v41_cp_async_wait<0>();
   __syncthreads();
   for (int t = threadIdx.x; t < ROWS * num_rows; t += blockDim.x) {
     int const r = t / num_rows, b = t % num_rows;

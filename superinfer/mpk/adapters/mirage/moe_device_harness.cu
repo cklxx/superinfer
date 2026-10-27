@@ -236,8 +236,11 @@ static int combine(void const *act, void const *w, void const *s, int const *rou
   void *dwt = up(weight, (size_t)B * TOPK * 4), *dsx = up(sx, (size_t)B * KS * 2);
   void *dsw = up(sw, (size_t)HID * KS), *dss = up(ss, (size_t)HID * (KS / 32)), *dout = up(out, (size_t)B * HID * 2);
   float ms = 0.0f;
+  // the mma path's lists, sums and rings (v41_moe_w2_combine_smem, 65 KB at BATCH 8); a fixed size, so --baseline builds
+  size_t const smem = 96 * 1024;
+  cudaFuncSetAttribute(combine_kernel<B>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
   int rc = run([&] {
-    combine_kernel<B><<<HID / COMBINE_ROWS, threads, 40 * 1024>>>(  // the mma path's lists and sums
+    combine_kernel<B><<<HID / COMBINE_ROWS, threads, smem>>>(  // the mma path's lists, sums and rings
         (bfloat16 const *)da, (uint8_t const *)dw, (uint8_t const *)ds, (int const *)dr, (float const *)dwt,
         (bfloat16 const *)dsx, (uint8_t const *)dsw, (uint8_t const *)dss, (bfloat16 *)dout, num_rows);
   }, 0, &ms);
