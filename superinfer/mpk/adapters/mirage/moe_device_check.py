@@ -17,6 +17,10 @@ experts, a task's gate rows from its column task; the FP8 linear + act on rows i
 the shared expert), against the CPU's w13 then experts_act / shared_act (both clamp by swiglu_limit 10). Each case
 counts the gate/up values past the limit and also runs the kernel unclamped (limit 0): that run must miss.
 
+Combine (patch 0031): the routed W2, the shared W2 (FP8 [5120, 576], a world-4 rank's shard) and the combine as one
+task per 40 output columns, against the CPU's experts_w2, shared_w2 (stored bf16) and moe_combine (float64, this
+rank's experts only): the rank partial within one BF16 ulp of each row's largest |output|, dead rows untouched.
+
 Timing (informational): W13 with every token routed to the same 6 local experts, at R = 1 and R = 8: the step reads
 each expert's weights once, so R = 8 costs about what R = 1 does. `--baseline REF` builds the same harness against
 REF's header (`git show REF:...`, a body without the row count) and times it too.
@@ -38,7 +42,7 @@ from types import SimpleNamespace
 
 import torch
 
-from superinfer.mpk.adapters.cpu.runtime import _experts_linear, _matmul, _silu_mul
+from superinfer.mpk.adapters.cpu.runtime import _experts_linear, _matmul, _moe_combine, _silu_mul
 from superinfer.mpk.adapters.mirage.hc_device_check import TASKS, device_arch, nvcc
 from superinfer.mpk.builders import packed
 from superinfer.mpk.builders.packed_weight import PackedWeight
@@ -49,6 +53,7 @@ HEADER = "superinfer/mpk/adapters/mirage/runtime/tasks/hopper/v41_packed_linear_
 HIDDEN, INTER, EXPERTS, TOPK = 5120, 2304, 384, 6  # the release (tests/.../deepseek_v4_1/config.json)
 LO, LOCAL = 40, 8  # this rank's experts [40, 48)
 LIN_K, LIN_N = 5120, 4096
+SHARED_INTER = 576  # the shared expert's intermediate on one of 4 ranks (2304 / 4)
 REMOTE = (3, 100, 383)  # routed experts another rank holds
 SENTINEL = 1234.0  # a dead row's output before the task: it must stay
 LIMIT = 10.0  # the release's swiglu_limit
@@ -78,6 +83,10 @@ CASES = (
     Case("R 4", "act", 4, 4),
     Case("R 8", "act", 8, 8),
     Case("R 8, 3 live", "act", 8, 3),
+    Case("R 1", "combine", 1, 1),
+    Case("R 4", "combine", 4, 4),
+    Case("R 8", "combine", 8, 8),
+    Case("R 8, 3 live", "combine", 8, 3),
 )
 
 
@@ -92,7 +101,7 @@ def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS, baseline: bo
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{tasks / 'hopper'}", f"-I{tasks / 'common'}",
            f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DMOE_HIDDEN={HIDDEN}", f"-DMOE_INTER={INTER}",
            f"-DMOE_EXPERTS={EXPERTS}", f"-DMOE_TOPK={TOPK}", f"-DMOE_LO={LO}", f"-DMOE_LOCAL={LOCAL}",
-           f"-DLIN_K={LIN_K}", f"-DLIN_N={LIN_N}", *(["-DHARNESS_NO_NUM_ROWS"] if baseline else []), str(HARNESS),
+           f"-DLIN_K={LIN_K}", f"-DLIN_N={LIN_N}", f"-DMOE_SHARED_INTER={SHARED_INTER}", *(["-DHARNESS_NO_NUM_ROWS"] if baseline else []), str(HARNESS),
            "-o", str(out)]
     host = shutil.which("g++-14")  # nvcc 12.8 rejects gcc 15
     if host:
@@ -106,6 +115,7 @@ def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS, baseline: bo
     if not baseline:
         lib.moe_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 6 + [ctypes.c_int] * 2 + [ctypes.c_float]
         lib.linear_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 4 + [ctypes.c_int] * 2 + [ctypes.c_float]
+        lib.combine_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 9 + [ctypes.c_int] * 2
     return lib
 
 
@@ -121,12 +131,15 @@ def experts(g: torch.Generator, w13: bool) -> PackedWeight:
     return PackedWeight(packed.FP4, codes, scale, (LOCAL, n, k))
 
 
-def dense(g: torch.Generator) -> PackedWeight:
+def dense_codes(g: torch.Generator, n: int, k: int) -> tuple[torch.Tensor, torch.Tensor]:
     """Random E4M3 codes (0x7F / 0xFF, NaN, cleared) on a 32x32 scale grid."""
-    codes = torch.randint(0, 256, (LIN_N, LIN_K), generator=g, dtype=torch.uint8)
+    codes = torch.randint(0, 256, (n, k), generator=g, dtype=torch.uint8)
     codes[(codes & 0x7F) == 0x7F] = 0
-    scale = torch.randint(118, 122, (LIN_N // 32, LIN_K // 32), generator=g, dtype=torch.uint8)
-    return PackedWeight(packed.FP8, codes, scale, (LIN_N, LIN_K))
+    return codes, torch.randint(118, 122, (n // 32, k // 32), generator=g, dtype=torch.uint8)
+
+
+def dense(g: torch.Generator) -> PackedWeight:
+    return PackedWeight(packed.FP8, *dense_codes(g, LIN_N, LIN_K), (LIN_N, LIN_K))
 
 
 def routing(g: torch.Generator, rows: int, live: int, shared: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
@@ -260,6 +273,32 @@ def check_act(lib: ctypes.CDLL, case: Case, weights: dict, linear: PackedWeight,
     return rows
 
 
+def check_combine(lib: ctypes.CDLL, case: Case, weights: dict, threads: int, g: torch.Generator) -> list[tuple]:
+    table, mask = routing(g, case.rows, case.live)
+    weight = weights[False]
+    act = torch.randn(case.rows, TOPK, INTER, generator=g).bfloat16()
+    topk = torch.rand(case.rows, TOPK, generator=g)
+    sx = torch.randn(case.rows, SHARED_INTER, generator=g).bfloat16()
+    shared = PackedWeight(packed.FP8, *dense_codes(g, HIDDEN, SHARED_INTER), (HIDDEN, SHARED_INTER))
+    live = slice(0, case.live)
+    expert_out = cpu_moe(weight, act[live], table[:, live].contiguous(), mask, False).bfloat16()
+    x_shared = _matmul(SimpleNamespace(weight=lambda op: shared), SimpleNamespace(weights={"w": shared.shape},
+                                                                                   repeat=1), sx[live]).bfloat16()
+    rt = SimpleNamespace(cfg={"num_experts_per_tok": TOPK}, experts=(LO, LO + LOCAL))
+    want = _moe_combine(rt, SimpleNamespace(outputs=("x",)), {
+        "expert_out": expert_out, "topk_weight": topk[live], "x_shared": x_shared,
+        "routing_indices": table[:, live].contiguous(), "moe_mask": mask}, 0, 0)["x"]
+    out = torch.full((case.rows, HIDDEN), SENTINEL, dtype=torch.bfloat16)
+    s_scale = shared.row_scales()
+    rc = lib.combine_run(case.rows, _p(act), _p(weight.codes), _p(weight.scale), _p(table), _p(topk), _p(sx),
+                         _p(shared.codes), _p(s_scale), _p(out), case.live, threads)
+    if rc != 0:
+        raise RuntimeError(f"combine_run: CUDA error {rc}")
+    got = out[live].float()
+    return [("experts_w2+shared_w2+combine", float((got - want).abs().max()),
+             max(ulps(got[t], want[t]) for t in range(case.live)), bool((out[case.live:] == SENTINEL).all()))]
+
+
 def timing(lib: ctypes.CDLL, weight: PackedWeight, linear: PackedWeight, threads: int, iters: int,
            g: torch.Generator, label: str) -> list[str]:
     ms, lin = {}, {}
@@ -322,6 +361,7 @@ def main(argv: list[str] | None = None) -> int:
                               f"{past} gate/up values past {LIMIT:g}, the unclamped kernel {unclamped:.1f} ulp off")
                     continue
                 rows = check_moe(lib, case, weights, a.threads, g) if case.kind == "moe" else \
+                    check_combine(lib, case, weights, a.threads, g) if case.kind == "combine" else \
                     check_linear(lib, case, linear, a.threads, g)
                 for task, diff, ratio, dead in rows:
                     good = ratio <= 1 and dead
@@ -343,7 +383,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"MOE-DEVICE-CHECK: FAIL {type(exc).__name__}: {' '.join(str(detail).split())[:400]}")
         return 1
     print(f"MOE-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 4, 8: v41_moe_packed (W13, W2, "
-          f"W13 + SwiGLU) and v41_linear_packed (+ SwiGLU) within one BF16 ulp of the CPU runtime, dead rows untouched, "
+          f"W13 + SwiGLU, W2 + shared W2 + combine) and v41_linear_packed (+ SwiGLU) within one BF16 ulp of the CPU runtime, dead rows untouched, "
           f"the swiglu clamp exercised")
     return 0 if ok else 1
 

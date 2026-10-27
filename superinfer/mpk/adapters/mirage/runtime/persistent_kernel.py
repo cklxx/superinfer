@@ -2723,6 +2723,33 @@ class PersistentKernel:
             params += [1, int(np.float32(limit).view(np.int32))]
         self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim, params)
 
+    def v41_moe_w2_combine_layer(self, input: DTensor, weight: DTensor, scale: DTensor,
+                                 moe_routing_indices: DTensor, topk_weight: DTensor, shared_input: DTensor,
+                                 shared_weight: DTensor, shared_scale: DTensor, output: DTensor, grid_dim: tuple,
+                                 block_dim: tuple, expert_lo: int = 0, rows_bounded: bool = False):
+        """experts_w2 + shared_w2 + moe_combine in one task (patch 0031): output (B, N), the rank partial, is
+        bf16(shared_input @ dequant(shared_weight).T) + sum over this rank's routed experts of
+        bf16(input[b, slot] @ dequant(weight[e]).T) * topk_weight[b, slot]. input bf16 (B, topk, K); weight uint8
+        (experts held, N, K / 2) FP4 and scale (experts held, N, K / 32); routing int32 (experts, B); topk_weight fp32
+        (B, topk); shared_input bf16 (B, KS); shared_weight uint8 (N, KS) FP8 and shared_scale (N, KS / 32) row
+        scales. grid.x splits N. No active list: the task scans the routing table (MPK's 8 inputs)."""
+        assert input.num_dims == 3 and weight.num_dims == 3 and output.num_dims == 2 and grid_dim[1:] == (1, 1)
+        k, n = input.dim(2), weight.dim(1)
+        self._v41_packed_operand(weight, scale, k, "fp4")
+        self._v41_packed_operand(shared_weight, shared_scale, shared_input.dim(1), "fp8")
+        batch, topk, experts = input.dim(0), input.dim(1), moe_routing_indices.dim(0)
+        assert input.dtype == bfloat16 and output.dtype == bfloat16 and shared_input.dtype == bfloat16
+        assert tuple(output.shape) == (batch, n) and shared_weight.dim(0) == n and n % grid_dim[0] == 0
+        assert tuple(moe_routing_indices.shape) == (experts, batch) and moe_routing_indices.dtype == int32
+        assert tuple(topk_weight.shape) == (batch, topk) and topk_weight.dtype == float32
+        assert 0 <= expert_lo and expert_lo + weight.dim(0) <= experts, (expert_lo, weight.shape, experts)
+        tensors = [input, weight, scale, moe_routing_indices, topk_weight, shared_input, shared_weight, shared_scale,
+                   output]
+        maps = [(-1, -1, -1), (1, -1, -1), (1, -1, -1), (-1, -1, -1), (-1, -1, -1), (-1, -1, -1), (0, -1, -1),
+                (0, -1, -1), (1, -1, -1)]
+        self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim,
+                       [self._V41_PACKED_FORMATS["fp4"], 0, expert_lo, int(rows_bounded), 0, 0, 1])
+
     def v41_argmax_slots_layer(self, value: DTensor, index: DTensor, slots: DTensor, *, pack: bool, world: int,
                                rank: int, vocab_lo: int, grid_dim: tuple, block_dim: tuple):
         """The slotted argmax across tensor-parallel ranks (tasks/hopper/v41_argmax_slots_hopper.cuh, patch 0006).

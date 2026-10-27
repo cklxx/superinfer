@@ -508,6 +508,8 @@ def _swiglu_tasks(width: int) -> tuple[int, int]:
 
 def _linear(w: _Wiring, op: Any) -> None:
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights
+    if op.name == "shared_w2" and _combine_fusion(w, op) is not None:  # experts_w2 registers it with the combine
+        return
     if key in _GATE_UP and op.name == "shared_w13" and w.weights.get((op.index, key)) is not None and \
             SM90_PACKED_FORMATS.get(getattr(w.weights[(op.index, key)], "fmt", None)) is not None:
         _shared_w13_swiglu(w, op, src, key)
@@ -597,6 +599,40 @@ def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out:
                               expert_lo=w.expert_lo, rows_bounded=_rows(w), act=act, limit=w.swiglu_limit)
 
 
+def _combine_fusion(w: _Wiring, op: Any) -> tuple[Any, Any, Any] | None:
+    """(shared_w2, experts_w2, moe_combine) of `op`'s layer when the three run as one packed task (E3): the routed
+    W2 FP4 and the shared W2 FP8 both packed, the shared W2 without a residual (the hc sub-layer) or o_group repeat.
+    shared_w2 and experts_w2 both ask, so both registrars agree."""
+    if (op.layer, "combine") in w.side_values:
+        return w.side_values[(op.layer, "combine")] or None
+    ops = {o.name: o for o in w.plan.ops if o.layer == op.layer and o.stage == op.stage and
+           o.name in ("shared_w2", "experts_w2", "moe_combine")}
+    shared, experts, combine = (ops.get(n) for n in ("shared_w2", "experts_w2", "moe_combine"))
+    ok = None not in (shared, experts, combine) and "residual" not in shared.inputs and shared.repeat == 1 and \
+        getattr(w.weights.get((experts.index, "experts.w2")), "fmt", None) == "fp4_row32" and \
+        SM90_PACKED_FORMATS.get(getattr(w.weights.get((shared.index, "shared_experts.w2")), "fmt", None)) == "fp8"
+    w.side_values[(op.layer, "combine")] = (shared, experts, combine) if ok else ()
+    return w.side_values[(op.layer, "combine")] or None
+
+
+def _moe_w2_combine(w: _Wiring, shared: Any, experts: Any, combine: Any) -> None:
+    """experts_w2 + shared_w2 + moe_combine (E3, patch 0031): one task per output slice computes the rank partial
+    moe_combine wrote, so it feeds the allreduce directly; x_shared and expert_out are never stored. Registered at
+    experts_w2 (shared_act and expert_act exist by then); shared_w2's and moe_combine's registrations add nothing."""
+    codes, scale, _fmt = w.packed(experts, "experts.w2")
+    s_codes, s_scale, _sfmt = w.packed(shared, "shared_experts.w2")
+    (dst,) = combine.outputs
+    out = w.output(combine, dst)
+    tasks = out.dim(1) // _packed_rows(out.dim(1), PACKED_LINEAR_TASKS)
+    w.fused_outputs.add(dst)
+    w.pk.v41_moe_w2_combine_layer(input=w.input(experts, "expert_act"), weight=codes, scale=scale,
+                                  moe_routing_indices=w.input(experts, "routing_indices"),
+                                  topk_weight=w.input(combine, "topk_weight"),
+                                  shared_input=w.input(shared, "shared_act"), shared_weight=s_codes,
+                                  shared_scale=s_scale, output=out, grid_dim=(tasks, 1, 1), block_dim=BLOCK,
+                                  expert_lo=w.expert_lo, rows_bounded=_rows(w))
+
+
 def _refuse_bf16_expert_cut(w: _Wiring, op: Any, key: str) -> None:
     held, routed = op.weights[key][0], op.inputs["routing_indices"][0]
     if held != routed:
@@ -632,6 +668,10 @@ def _moe_silu_mul(w: _Wiring, op: Any) -> None:
 
 
 def _moe_w2(w: _Wiring, op: Any) -> None:
+    fused = _combine_fusion(w, op)
+    if fused is not None:
+        _moe_w2_combine(w, *fused)
+        return
     operand = w.packed(op, "experts.w2")
     if operand is not None:
         _moe_packed(w, op, w.input(op, "expert_act"), operand, w.output(op, "expert_out"), False)
@@ -648,6 +688,8 @@ def _moe_combine(w: _Wiring, op: Any) -> None:
     # rank the output is the partial stream (x_partial) and x_shared is the rank's own partial (rank 0's carries the
     # residual), so every rank adds it: add_residual_once=False.
     (dst,) = op.outputs
+    if dst in w.fused_outputs and _combine_fusion(w, op) is not None:  # experts_w2 wrote it (E3)
+        return
     out = w.output(op, dst)
     rows = _rows(w)
     w.pk.moe_mul_sum_add_layer(input=w.input(op, "expert_out"), weight=w.input(op, "topk_weight"),

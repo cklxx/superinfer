@@ -217,3 +217,48 @@ extern "C" int linear_act_run(int batch, void const *x, void const *w, void cons
   return -1;
 }
 #endif
+
+#ifndef HARNESS_NO_NUM_ROWS
+constexpr int KS = MOE_SHARED_INTER, COMBINE_ROWS = 40;  // shared intermediate per rank; output columns a task
+
+template <int B>
+__global__ void combine_kernel(bfloat16 const *act, uint8_t const *w, uint8_t const *s, int const *routing,
+                               float const *weight, bfloat16 const *sx, uint8_t const *sw, uint8_t const *ss,
+                               bfloat16 *out, int num_rows) {
+  size_t const bx = blockIdx.x;
+  kernel::v41_moe_w2_combine_hopper_impl<bfloat16, B, COMBINE_ROWS, INTER, HID, KS, EXPERTS, TOPK, LO, LOCAL>(
+      act, w + bx * COMBINE_ROWS * (INTER / 2), s + bx * COMBINE_ROWS * (INTER / 32), routing, weight, sx,
+      sw + bx * COMBINE_ROWS * KS, ss + bx * COMBINE_ROWS * (KS / 32), out + bx * COMBINE_ROWS, num_rows);
+}
+
+template <int B>
+static int combine(void const *act, void const *w, void const *s, int const *routing, float const *weight,
+                   void const *sx, void const *sw, void const *ss, void *out, int num_rows, int threads) {
+  void *da = up(act, (size_t)B * TOPK * INTER * 2), *dw = up(w, (size_t)LOCAL * HID * (INTER / 2));
+  void *ds = up(s, (size_t)LOCAL * HID * (INTER / 32)), *dr = up(routing, (size_t)EXPERTS * B * 4);
+  void *dwt = up(weight, (size_t)B * TOPK * 4), *dsx = up(sx, (size_t)B * KS * 2);
+  void *dsw = up(sw, (size_t)HID * KS), *dss = up(ss, (size_t)HID * (KS / 32)), *dout = up(out, (size_t)B * HID * 2);
+  float ms = 0.0f;
+  int rc = run([&] {
+    combine_kernel<B><<<HID / COMBINE_ROWS, threads>>>(
+        (bfloat16 const *)da, (uint8_t const *)dw, (uint8_t const *)ds, (int const *)dr, (float const *)dwt,
+        (bfloat16 const *)dsx, (uint8_t const *)dsw, (uint8_t const *)dss, (bfloat16 *)dout, num_rows);
+  }, 0, &ms);
+  cudaMemcpy(out, dout, (size_t)B * HID * 2, cudaMemcpyDeviceToHost);
+  for (void *p : {da, dw, ds, dr, dwt, dsx, dsw, dss, dout}) {
+    cudaFree(p);
+  }
+  return rc;
+}
+
+extern "C" int combine_run(int batch, void const *act, void const *w, void const *s, int const *routing,
+                           float const *weight, void const *sx, void const *sw, void const *ss, void *out,
+                           int num_rows, int threads) {
+  switch (batch) {
+    case 1: return combine<1>(act, w, s, routing, weight, sx, sw, ss, out, num_rows, threads);
+    case 4: return combine<4>(act, w, s, routing, weight, sx, sw, ss, out, num_rows, threads);
+    case 8: return combine<8>(act, w, s, routing, weight, sx, sw, ss, out, num_rows, threads);
+  }
+  return -1;
+}
+#endif
