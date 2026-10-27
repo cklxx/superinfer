@@ -2,7 +2,8 @@
 # One-command setup through preflight; never launches a model or rents a device.
 #   bash scripts/node-bootstrap.sh [--cpu] [--stage single|single-real|eight] [MODEL_DIR]
 # --cpu installs CPU torch and skips only flashinfer, scripts/preflight-node.sh and the SM90 device check.
-# --stage (default single) selects the preflight-node.sh rows; eight also installs OpenMPI and mpi4py.
+# --stage (default single) selects the preflight-node.sh rows; eight also installs OpenMPI, mpi4py and NVSHMEM
+# (the nvidia-nvshmem-cu12 wheel, found by superinfer/mpk/adapters/mirage/compile_paths.py at compile time).
 # Order: venv and packages, then preflight-node.sh (stops here on any FAIL), then the native build, then
 # preflight-node.sh --built, then node-preflight.sh. Every step below was run by hand on the 8xH200 node
 # (docs/reports/eight-card-node-recipe.md).
@@ -14,7 +15,7 @@ while (( $# )); do
   case "$1" in
     --cpu) CPU=1 ;;
     --stage) STAGE=${2:-}; shift ;;
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) [[ -z "$MODEL" ]] || { echo "only one MODEL_DIR is accepted" >&2; exit 2; }; MODEL="$1" ;;
   esac
@@ -45,7 +46,12 @@ if ! "$PY" -c 'import sys, torch; assert hasattr(torch, "float8_e8m0fnu"); asser
 fi
 "$UV" pip install --python "$PY" z3-solver==4.16.0.0 'cuda-python<13' graphviz safetensors numpy httpx cmake==3.31.6
 export CMAKE="${CMAKE:-$(dirname "$PY")/cmake}"
-[[ "$STAGE" != eight ]] || "$UV" pip install --python "$PY" mpi4py
+if [[ "$STAGE" == eight ]]; then
+  "$UV" pip install --python "$PY" mpi4py nvidia-nvshmem-cu12==3.8.0
+  # nvcc links -lnvshmem_host; the wheel ships only libnvshmem_host.so.3
+  nvshmem_lib=$("$PY" -c 'import nvidia, pathlib; print(next(p for p in (pathlib.Path(d) / "nvshmem/lib" for d in nvidia.__path__) if p.is_dir()))')
+  ln -sf libnvshmem_host.so.3 "$nvshmem_lib/libnvshmem_host.so"
+fi
 if (( ! CPU )); then
   "$UV" pip install --python "$PY" flashinfer-python==0.7.2.post1
   bash "$REPO/scripts/preflight-node.sh" "$STAGE" || { echo "node-bootstrap: preflight-node FAIL; nothing built" >&2; exit 1; }
