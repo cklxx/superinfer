@@ -874,7 +874,7 @@ def _kv_gather(w: _Wiring, op: Any) -> None:
                           f"sliding_window + rows <= its {window_rows} window rows and its ring")
     w.pk.v41_kv_gather_layer(swa=w.input(op, "swa_cache"), topk=w.input(op, "out") if sparse else None,
                              cache_c=w.input(op, "kv_cache_c") if sparse else None, output=rows, valid=valid,
-                             grid_dim=(1, op.outputs["rows"][0], 1),
+                             grid_dim=(w.pk.v41_gather_chunks(op.outputs["rows"][1]), op.outputs["rows"][0], 1),
                              block_dim=BLOCK, head_dim=w.plan.derived["head_dim"][0], window_rows=window_rows,
                              sliding=sliding, pos_base=_pos_base(w, op), block=block)
 
@@ -1862,7 +1862,8 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                              state=None, grid_dim=grid, block_dim=BLOCK, rotary_dim=rope, ratio=1, eps=eps,
                              interleaved=V41_ROPE_INTERLEAVED)
     valid = new("rows_valid", (1, window + itopk), "int32")
-    pk.v41_kv_gather_layer(swa=swa, topk=topk_out, cache_c=cache_c, output=rows, valid=valid, grid_dim=grid,
+    pk.v41_kv_gather_layer(swa=swa, topk=topk_out, cache_c=cache_c, output=rows, valid=valid,
+                           grid_dim=(pk.v41_gather_chunks(window + itopk), 1, 1),
                            block_dim=BLOCK,
                            head_dim=hd, window_rows=window, sliding=window)
     # a window-only layer: its own ring (a ring feeding two gathers would fork a join producer, which the task
@@ -1873,7 +1874,8 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                               rotary_dim=rope, kv_offset=ql, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
     pk.v41_kv_gather_layer(swa=swa_w, topk=None, cache_c=None, output=new("window_rows", (1, window, hd)),
                            valid=new("window_rows_valid", (1, window), "int32"),
-                           grid_dim=grid, block_dim=BLOCK, head_dim=hd, window_rows=window, sliding=window)
+                           grid_dim=(pk.v41_gather_chunks(window), 1, 1), block_dim=BLOCK, head_dim=hd,
+                           window_rows=window, sliding=window)
     partial, lse = new("partial", (1, splits, heads, hd), "fp32"), new("lse", (1, splits, heads), "fp32")
     pk.v41_sparse_mla_split_layer(input=new("q", (1, heads, hd)), rows=rows, valid=valid, cos=cos, sin=sin,
                                   output=(partial, lse), grid_dim=(splits, 1, 1), block_dim=BLOCK,
@@ -1890,7 +1892,8 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                            topk=new("index_topk_r", (R_MAX, itopk), "int32"),
                            cache_c=new("kv_cache_c_r", (pages, PAGE_SIZE, record), "uint8"), output=rows_r,
                            valid=valid_r,
-                           grid_dim=(1, R_MAX, 1), block_dim=BLOCK, head_dim=hd, window_rows=window, sliding=window)
+                           grid_dim=(pk.v41_gather_chunks(window + itopk), R_MAX, 1), block_dim=BLOCK, head_dim=hd,
+                           window_rows=window, sliding=window)
     partial_r = new("partial_r", (R_MAX, splits, heads, hd), "fp32")
     lse_r = new("lse_r", (R_MAX, splits, heads), "fp32")
     pk.v41_sparse_mla_split_layer(input=new("q_r", (R_MAX, heads, hd)), rows=rows_r, valid=valid_r, cos=cos,
@@ -1912,7 +1915,8 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     width = 192  # window + R_MAX rounded up to the split's 64-row tiles
     rows_d, valid_d = new("rows_d", (R_MAX, width, hd)), new("rows_valid_d", (R_MAX, width), "int32")
     pk.v41_kv_gather_layer(swa=swa_d, topk=None, cache_c=None, output=rows_d, valid=valid_d,
-                           grid_dim=(1, R_MAX, 1), block_dim=BLOCK, head_dim=hd, window_rows=width, sliding=window,
+                           grid_dim=(pk.v41_gather_chunks(width), R_MAX, 1), block_dim=BLOCK, head_dim=hd,
+                           window_rows=width, sliding=window,
                            pos_base=base, block=True)
     partial_d = new("partial_d", (R_MAX, width // 64, heads, hd), "fp32")
     lse_d = new("lse_d", (R_MAX, width // 64, heads), "fp32")

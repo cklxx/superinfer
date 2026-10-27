@@ -1,0 +1,64 @@
+diff --git c/src/kernel/runtime.cc w/src/kernel/runtime.cc
+index 37d5c34..b2d5bcf 100644
+--- c/src/kernel/runtime.cc
++++ w/src/kernel/runtime.cc
+@@ -445,9 +445,13 @@ void register_mugraph(
+             // index top-k keeps the compressed rows that exist there, and a
+             // row past the pass's num_tokens returns at once (all five). The
+             // packed MoE's column task (its SwiGLU epilogue reads whole
+-            // experts) is grid.y too; expert_offset (bid.x) shares no bytes
+-            if (task_type == TASK_V41_KV_GATHER_SM90 ||
+-                task_type == TASK_V41_SPARSE_MLA_SPLIT_SM90 ||
++            // experts) is grid.y too; expert_offset (bid.x) shares no bytes.
++            // The gather runs over (row chunks, token rows): its offset is
++            // row | chunk << 16 (patch 0029)
++            if (task_type == TASK_V41_KV_GATHER_SM90) {
++              task.task_metadata.merge_task_offset = bid.y | bid.x << 16;
++            }
++            if (task_type == TASK_V41_SPARSE_MLA_SPLIT_SM90 ||
+                 task_type == TASK_V41_SPARSE_MLA_MERGE_SM90 ||
+                 task_type == TASK_V41_INDEX_LOGITS_SM90 ||
+                 task_type == TASK_V41_INDEX_TOPK_SM90 ||
+diff --git c/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 6a667eb..aa8c84e 100644
+--- c/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6022,7 +6022,9 @@ int TaskRegister::register_v41_kv_gather_sm90_task(
+   // TOPK] int32 (1 where the row holds a record the query sees; the split
+   // skips the others). grid (1, R, 1): grid.y splits the top-k, the rows and
+   // valid along dim 0, and the task's row (bid.y,
+-  // task_metadata.merge_task_offset, runtime.cc) ends its window.
++  // task_metadata.merge_task_offset, runtime.cc) ends its window. grid.x
++  // splits rows and valid along dim 1 into equal chunks of gathered rows (the
++  // task's offset is row | chunk << 16, patch 0029).
+   assert(params.size() == 8);
+   int head_dim = params[0], window_rows = params[1], has_topk = params[4];
+   int has_base = params[5], sliding = params[6], block = params[7];
+@@ -6049,13 +6051,16 @@ int TaskRegister::register_v41_kv_gather_sm90_task(
+   assert(output_ops[1]->dtensor.data_type == type::DT_INT32);
+   assert(v41_share(output_ops[1], 0) == 1);
+   assert(v41_dim(output_ops[1], 1) == window_rows + topk);
++  int chunk_rows = v41_share(output_ops[0], 1);
++  assert(v41_share(output_ops[1], 1) == chunk_rows);
++  assert((window_rows + topk) % chunk_rows == 0 && v41_dim(output_ops[0], 1) / chunk_rows < 65536);
+   assert(v41_dim(output_ops[0], 2) == head_dim);
+   mirage::transpiler::CodeKeeper code;
+   code.inc_indent();
+   if (has_base) {
+     assert(input_ops[num_inputs - 1]->dtensor.data_type == type::DT_INT32);
+   }
+-  code.e("kernel::v41_kv_gather_hopper_impl<bfloat16, $, $, $, $, $, $, $, $>(",
++  code.e("kernel::v41_kv_gather_hopper_impl<bfloat16, $, $, $, $, $, $, $, $, $>(",
+          head_dim,
+          window,
+          window_rows,
+@@ -6063,7 +6068,8 @@ int TaskRegister::register_v41_kv_gather_sm90_task(
+          slots,
+          params[2],
+          sliding,
+-         block ? "true" : "false");
++         block ? "true" : "false",
++         chunk_rows);
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    $,", has_topk ? "task_desc->input_ptrs[1]" : "nullptr");
+   code.e("    $,", has_topk ? "task_desc->input_ptrs[2]" : "nullptr");
