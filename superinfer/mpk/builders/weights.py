@@ -265,6 +265,13 @@ _LAYER_RULES: dict[str, tuple[tuple[str, ...], ...]] = {
                     ("{p}.mlp.experts.{e}.gate_proj.weight", "{p}.mlp.experts.{e}.up_proj.weight")),
     "experts.w2": (("{p}.ffn.experts.{e}.w2.weight",), ("{p}.mlp.experts.{e}.down_proj.weight",)),
     "mtp_norm.weight": (("{p}.norm.weight",), ("{p}.shared_head.norm.weight",)),
+    # the DSpark heads (builders/dspark_heads.py): main_proj/main_norm on mtp.0, the Markov and confidence heads on
+    # the last mtp block
+    "dspark.main_proj": (("{p}.main_proj.weight",),),
+    "dspark.main_norm.weight": (("{p}.main_norm.weight",),),
+    "dspark.markov_embed": (("{p}.markov_head.embed.weight",),),
+    "dspark.markov_head": (("{p}.markov_head.head.weight",),),
+    "dspark.confidence": (("{p}.confidence_head.proj.weight",),),
 }
 _GLOBAL_RULES: dict[str, tuple[tuple[str, ...], ...]] = {
     "embed_tokens": (("embed.weight",), ("embed_tokens.weight",)),
@@ -343,6 +350,8 @@ def map_parameters(index: CheckpointIndex, plan: Any, *, packed_weights: bool | 
     narrow: list[str] = []
     for op in plan.ops:
         label = f"{op.name}#{op.index}"
+        if "weight_from" in op.attrs:  # reads the weights of the op it names (a DSpark head's later rows)
+            continue
         for key, shape in op.weights.items():
             if key in COMPUTED_WEIGHTS:
                 continue

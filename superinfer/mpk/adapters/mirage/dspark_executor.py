@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import importlib.util
 import json
 import time
 from dataclasses import asdict, replace
@@ -351,12 +352,17 @@ def device_missing() -> list[str]:
     if "tasks/speculative_decoding/" not in hopper:
         missing.append("tasks/hopper/task_header.cuh includes no tasks/speculative_decoding/* (mtp_verify_strict, "
                        "mtp_accept_commit, mtp_prepare_verify are compiled for Blackwell only)")
-    kernel = (RUNTIME / "persistent_kernel.py").read_text()
-    heads = [head for head in ("main_proj", "markov_head", "confidence_head") if f"dspark_{head}" not in kernel]
-    if heads:
-        missing.append(f"no MPK task for the DSpark {', '.join(heads)}")
-    if "dspark" not in kernel.lower():
-        missing.append("no persistent-kernel graph that runs the 3 draft layers as one block and logs a step")
+    # The heads module (builders/dspark_heads.py) runs main_proj, main_norm and the Markov head on existing tasks; its
+    # two glue kinds need patch 0009's tasks, registered in wire and included in the hopper header.
+    from superinfer.mpk.adapters.mirage import wire
+
+    heads = [kind for kind in ("dspark_features", "dspark_confidence")
+             if wire.REGISTRARS.get(wire.GLUE_KERNELS.get(kind, "")) is None]
+    if heads or "tasks/hopper/v41_dspark_hopper.cuh" not in hopper:
+        missing.append(f"no MPK task for the DSpark heads' {', '.join(heads) or 'v41_dspark_hopper.cuh'}")
+    if importlib.util.find_spec("superinfer.mpk.builders.dspark_step") is None:
+        missing.append("no persistent-kernel graph that runs the 3 draft layers as one block, the heads and the "
+                       "verify tasks, and logs a step")
     return missing
 
 

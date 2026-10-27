@@ -1,0 +1,105 @@
+"""The DSpark heads of DeepSeek-V4.1 as one module plan (docs/reports/dspark-heads-sm90.md).
+
+The draft side of a DSpark step around the draft block pass, from `dspark_executor.DSparkCPU.propose`:
+
+  first shift  the residual stream entering the three `dspark_target_layer_ids` layers -> [a | b | c] (glue
+               `dspark_features`) -> `mtp.0.main_proj` (FP8 32x32 in the release) -> `mtp.0.main_norm` RMSNorm: the
+               projected target features the draft layers' window KV is built from. One committed row.
+  last shift   per draft row i, in order: the Markov embedding of the previous token (row 0: the golden token,
+               row i: row i-1's draft), its rank-`dspark_markov_rank` product added to the row's draft logits, the
+               argmax of that sum as draft i; then the confidence head (glue `dspark_confidence`),
+               sigmoid([hidden_i | e_i] . w) in fp32, over the row's pre-norm hidden and its Markov embedding.
+
+Every op is batch 1: the SM90 rmsnorm task asserts batch 1, and row i's embedding needs row i-1's argmax, so the
+`rows` draft rows are unrolled. The module's inputs (`MODULE_INPUTS`) are buffers the step graph's producers write:
+the target pass's three features, each draft row's hidden and logits, and the golden token. The draft block pass,
+the verify tasks and the window-KV store are not in this plan.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+FEATURES = tuple(f"dspark_feature_{j}" for j in range(3))
+GOLDEN = "dspark_golden"
+
+
+def hidden_of(row: int) -> str:
+    return f"dspark_hidden_{row}"
+
+
+def logits_of(row: int) -> str:
+    return f"dspark_logits_{row}"
+
+
+def module_inputs(rows: int) -> dict[str, str]:
+    """The heads plan's caller-written inputs and their dtypes, for `rows` draft rows."""
+    names = {name: "bf16" for name in FEATURES} | {GOLDEN: "int64"}
+    for row in range(rows):
+        names[hidden_of(row)] = names[logits_of(row)] = "bf16"
+    return names
+
+
+def build_dspark_heads_plan(config: Mapping[str, Any], *, rows: int | None = None, argmax_tasks: int = 1,
+                            weights: str | None = None) -> Any:
+    """The heads' ops for one committed row and `rows` draft rows (default `dspark_block_size`)."""
+    from superinfer.mpk.builders.deepseek_v4_1 import (
+        DTYPE_BYTES, GraphPlan, PlanOp, _op_bytes, _task_op, derive_dims, releases_packed)
+
+    cfg = config.get("text_config", config)
+    rows = int(cfg["dspark_block_size"]) if rows is None else rows
+    h, vocab, rank = int(cfg["hidden_size"]), int(cfg["vocab_size"]), int(cfg["dspark_markov_rank"])
+    targets = list(cfg["dspark_target_layer_ids"])
+    if len(targets) != 3 or rows < 1 or vocab % argmax_tasks:
+        raise ValueError("DSpark heads need 3 target layers, at least one draft row and argmax tasks dividing vocab")
+    weights = weights or ("w4a8" if releases_packed(dict(config)) else "bf16")
+    n_main, last = int(cfg["num_hidden_layers"]), int(cfg["num_nextn_predict_layers"]) - 1
+    first, final = n_main, n_main + last  # mtp.0 holds main_proj/main_norm, mtp.<last> the Markov/confidence heads
+    one = 1  # every op is batch 1 (module docstring)
+    ops: list[tuple[int, Any]] = [
+        (first, PlanOp("dspark_features", "dspark", None, inputs={name: (one, h) for name in FEATURES},
+                       outputs={"dspark_f": (one, 3 * h)}, attrs={"target_layers": targets})),
+        (first, _task_op("linear_layer", "dspark_main_proj", "dspark", one, inputs={"dspark_f": (one, 3 * h)},
+                         outputs={"dspark_y": (one, h)}, weights={"dspark.main_proj": (h, 3 * h)})),
+        (first, _task_op("rmsnorm_layer", "dspark_main_norm", "dspark", one, inputs={"dspark_y": (one, h)},
+                         outputs={"dspark_z": (one, h)}, weights={"dspark.main_norm.weight": (h,)})),
+    ]
+    previous = GOLDEN
+    owners: dict[str, int] = {}  # op name -> the index of row 0's op, whose weight later rows read (`weight_from`)
+    for row in range(rows):
+        e, logits, token = f"dspark_e_{row}", f"dspark_markov_logits_{row}", f"dspark_token_{row}"
+        ops += [
+            (final, _task_op("embed_layer", "dspark_markov_embed", "dspark", one, inputs={previous: (one, 1)},
+                             outputs={e: (one, rank)}, weights={"dspark.markov_embed": (vocab, rank)},
+                             attrs={"row": row})),
+            (final, _task_op("linear_with_residual_layer", "dspark_markov_head", "dspark", one,
+                             inputs={e: (one, rank), logits_of(row): (one, vocab)}, outputs={logits: (one, vocab)},
+                             weights={"dspark.markov_head": (vocab, rank)},
+                             attrs={"row": row, "residual": logits_of(row)})),
+            (final, _task_op("argmax_partial_layer", "dspark_markov_argmax", "dspark", one,
+                             inputs={logits: (one, vocab)},
+                             outputs={"partial_value": (one, argmax_tasks), "partial_index": (one, argmax_tasks)},
+                             attrs={"row": row})),
+            (final, _task_op("argmax_reduce_layer", "dspark_markov_token", "dspark", one,
+                             inputs={"partial_value": (one, argmax_tasks), "partial_index": (one, argmax_tasks)},
+                             outputs={token: (one, 1)}, attrs={"row": row})),
+            (final, PlanOp("dspark_confidence", "dspark", None, inputs={hidden_of(row): (one, h), e: (one, rank)},
+                           outputs={f"dspark_confidence_{row}": (one, 1)},
+                           weights={"dspark.confidence": (1, h + rank)}, attrs={"row": row})),
+        ]
+        previous = token
+    nbytes = DTYPE_BYTES["bf16"]
+    plan_ops = []
+    for index, (layer, op) in enumerate(ops):
+        op.index, op.layer, op.weight_format = index, layer, weights
+        op = _op_bytes(op, nbytes)
+        if op.weights and op.attrs.get("row", 0) > 0:  # one copy of each head: counted, mapped and loaded on row 0
+            op.attrs["weight_from"] = owners[op.name]
+            op.param_bytes = 0
+        elif op.weights:
+            owners[op.name] = index
+        plan_ops.append(op)
+    return GraphPlan(model_type="dspark_heads", batch=1, seq_len=1, max_new=rows, dtype="bf16", device="cpu",
+                     target_cc=90, attention_impl="dspark heads module", include_mtp=False, ops=plan_ops,
+                     derived=derive_dims(cfg), unmodeled={}, kv_cache_bytes=0, weights=weights)

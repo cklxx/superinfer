@@ -61,7 +61,7 @@ W4A8_STORAGE = {  # plan weight key -> (format, stored bytes per value on the de
     "Wq.A|Wkv.A": ("fp8_block32", 1 + 1 / 32), "Wq.B": ("fp8_block32", 1 + 1 / 32),
     "Wv.group": ("fp8_block32", 1 + 1 / 32), "out_proj": ("fp8_block32", 1 + 1 / 32),
     "shared_experts.w13": ("fp8_block32", 1 + 1 / 32), "shared_experts.w2": ("fp8_block32", 1 + 1 / 32),
-    "indexer.wq_b": ("fp8_block32", 1 + 1 / 32),
+    "indexer.wq_b": ("fp8_block32", 1 + 1 / 32), "dspark.main_proj": ("fp8_block32", 1 + 1 / 32),
 }
 
 
