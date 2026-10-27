@@ -309,3 +309,92 @@ extern "C" int attn_topk(void const *logits, void *out, int num_tokens, int kv_l
   release(m);
   return (int)cudaGetLastError();
 }
+
+// hop_criteria: the merge with its inverse RoPE (patch 0036) for a pass of `rows` token rows, kernel-only
+// microseconds per launch: us[0] on the plan's grid (H / 8 head groups, rows), us[1] one block per row over every
+// head, as the last of a row's split tasks would run it (a last-arriver merge). Zeros in (the time does not depend
+// on the values); cold: each launch timed alone after a write of twice the card's L2, else the best of 5 runs of
+// `reps` back-to-back launches, each run after ~20 ms of spinning (an idle card runs a 1-CTA kernel far slower).
+template <int G>
+__global__ void merge_rope_group_kernel(float const *partial, float const *lse, float const *sink, float const *cos,
+                                        float const *sin, bfloat16 *out, Meta m) {
+  int const g = blockIdx.x, t = blockIdx.y;
+  kernel::v41_sparse_mla_merge_rope_hopper_impl<bfloat16, float, SPLITS, G, D_, H_ * D_, H_, ROPE_, PS_, true>(
+      partial + (size_t)t * SPLITS * H_ * D_ + g * G * D_, lse + (size_t)t * SPLITS * H_ + g * G, sink + g * G, cos,
+      sin, out + (size_t)t * H_ * D_ + g * G * D_, nullptr, R_, m.qo, m.kv, m.last, t);
+}
+__global__ void spin_kernel(long long cycles) {
+  long long const t = clock64();
+  while (clock64() - t < cycles) {
+  }
+}
+template <class F> static float time_us(F launch, int reps, bool cold) {
+  cudaEvent_t a, b;
+  cudaEventCreate(&a);
+  cudaEventCreate(&b);
+  int dev = 0, l2 = 0;
+  cudaGetDevice(&dev);
+  cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, dev);
+  size_t const flush_b = 2 * (size_t)l2;
+  void *flush = cold ? up(nullptr, flush_b) : nullptr;
+  float best = 1e30f;
+  for (int run = 0; run < 5; run++) {
+    for (int i = 0; i < 10; i++) {
+      spin_kernel<<<1, 32>>>(5000000);
+    }
+    launch();
+    cudaDeviceSynchronize();
+    float ms = 0.0f;
+    if (cold) {
+      for (int i = 0; i < reps; i++) {
+        cudaMemsetAsync(flush, i & 0xff, flush_b);
+        cudaEventRecord(a);
+        launch();
+        cudaEventRecord(b);
+        cudaEventSynchronize(b);
+        float one = 0.0f;
+        cudaEventElapsedTime(&one, a, b);
+        ms += one;
+      }
+    } else {
+      cudaEventRecord(a);
+      for (int i = 0; i < reps; i++) {
+        launch();
+      }
+      cudaEventRecord(b);
+      cudaEventSynchronize(b);
+      cudaEventElapsedTime(&ms, a, b);
+    }
+    best = fminf(best, 1e3f * ms / reps);
+  }
+  cudaFree(flush);
+  cudaEventDestroy(a);
+  cudaEventDestroy(b);
+  return best;
+}
+extern "C" int attn_merge_time(float *us, int rows, int threads, int reps, int cold) {
+  size_t const partial_b = sizeof(float) * rows * SPLITS * H_ * D_, lse_b = sizeof(float) * rows * SPLITS * H_;
+  size_t const table_b = sizeof(float) * POSITIONS_ * (ROPE_ / 2);
+  Meta m = meta(rows, rows + 100);
+  float *partial = (float *)up(nullptr, partial_b), *lse = (float *)up(nullptr, lse_b);
+  float *sink = (float *)up(nullptr, sizeof(float) * H_), *cos = (float *)up(nullptr, table_b);
+  float *sin = (float *)up(nullptr, table_b);
+  bfloat16 *out = (bfloat16 *)up(nullptr, sizeof(bfloat16) * rows * H_ * D_);
+  for (int i = 0; i < 100; i++) {
+    spin_kernel<<<1, 32>>>(5000000);
+  }
+  cudaDeviceSynchronize();
+  us[0] = time_us([&] {
+    merge_rope_group_kernel<GROUP><<<dim3(H_ / GROUP, rows), threads, GROUP * (SPLITS + 1) * sizeof(float)>>>(
+        partial, lse, sink, cos, sin, out, m);
+  }, reps, cold);
+  us[1] = time_us([&] {
+    merge_rope_group_kernel<H_><<<dim3(1, rows), threads, H_ * (SPLITS + 1) * sizeof(float)>>>(partial, lse, sink,
+                                                                                            cos, sin, out, m);
+  }, reps, cold);
+  for (void *p : {(void *)partial, (void *)lse, (void *)sink, (void *)cos, (void *)sin, (void *)out}) {
+    cudaFree(p);
+  }
+  release(m);
+  return (int)cudaGetLastError();
+}
