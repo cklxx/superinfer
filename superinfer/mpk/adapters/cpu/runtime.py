@@ -87,7 +87,7 @@ import torch
 
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
-from superinfer.mpk.builders.dspark_draft import BLOCK_TOKENS
+from superinfer.mpk.builders.dspark_draft import ACCEPTED, BLOCK_TOKENS
 from superinfer.mpk.builders.engram import NgramHashMapping, engram_plan_gaps, gate_trunk
 from superinfer.mpk.builders.packed_weight import PackedWeight
 from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_slice, rank_tensor, tp_shards
@@ -812,7 +812,9 @@ def _swa_kv_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
     kv = env["q_a_kv"][:, cfg["q_lora_rank"]:].float()
     kv = kv * torch.rsqrt(kv.pow(2).mean(-1, keepdim=True) + float(cfg["rms_norm_eps"])) * rt.weight(op).float()
     positions = _positions(position, kv.shape[0])  # every row stored before any row of this layer gathers
-    for t, p in enumerate(positions):
+    # the DSpark draft-window store (dspark_draft.window_store_ops): the verify pass's accepted rows only
+    count = int(env[ACCEPTED].reshape(-1)[0]) if ACCEPTED in op.inputs else kv.shape[0]
+    for t, p in enumerate(positions[:count]):
         row = _rotate(kv[t:t + 1], torch.tensor([p]), rt._inv_freqs[op.layer])
         # the E4M3/UE8M0-32 record the device stores, read back as the split reads it (exact in BF16)
         record = dequantize_kv_records(quantize_kv_records(row[0].numpy()), cfg["head_dim"])
