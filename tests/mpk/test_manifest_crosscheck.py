@@ -1,7 +1,4 @@
-"""Independent NumPy oracle for the available rank-copy route.
-
-This does not stand in for the absent rank-manifest implementation.
-"""
+"""Independent NumPy oracle for both eight-card fetch routes: rank copy and rank manifest."""
 import importlib.util
 import json
 from pathlib import Path
@@ -11,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from superinfer.engine._manifest import read_tensor
 from superinfer.mpk.builders.tp_shard import rank_slice
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -49,10 +47,7 @@ def synthetic():
     return tensors, arrays
 
 
-@pytest.mark.parametrize("large", [False, True], ids=["many-tensors", "offset-over-int32"])
-def test_copy_bytes_against_numpy(tmp_path, monkeypatch, large):
-    bench = bench_module()
-    tensors, arrays = synthetic()
+def write_source(tmp_path, tensors, arrays, large):
     source = tmp_path / "source"
     source.mkdir()
     headers = {}
@@ -82,9 +77,55 @@ def test_copy_bytes_against_numpy(tmp_path, monkeypatch, large):
     for name in ("config.json", "tokenizer.json", "tokenizer_config.json"):
         (source / name).write_text("{}")
     (source / "model.safetensors.index.json").write_text(json.dumps({"weight_map": locations}))
+    return source, headers, locations
+
+
+def expected(tensors, arrays, rank):
+    """Plain NumPy slices of what the rank stores; MTP is excluded by fetch, not by rank_slice."""
+    for name, (_, shape) in tensors.items():
+        sl = rank_slice(name, shape, rank, 8, 4)
+        if not name.startswith("mtp.") and sl is not None:
+            yield name, sl, arrays[name][sl].tobytes(order="C")
+
+
+CUT = {"plan": SimpleNamespace(derived={"n_routed_experts": (4, "synthetic")})}
+
+
+@pytest.mark.parametrize("large", [False, True], ids=["many-tensors", "offset-over-int32"])
+def test_manifest_bytes_against_numpy(tmp_path, monkeypatch, large):
+    bench = bench_module()
+    tensors, arrays = synthetic()
+    source, headers, locations = write_source(tmp_path, tensors, arrays, large)
     monkeypatch.setattr(bench, "LOCAL_DIR", str(source))
-    cut = {"plan": SimpleNamespace(derived={"n_routed_experts": (4, "synthetic")})}
-    bench.fetch(tmp_path / "copy", cut)
+    bench.fetch(tmp_path / "view", CUT, no_copy=True)
+    checked = empty = 0
+    for rank in range(8):
+        root = tmp_path / "view" / bench.REV
+        assert not list((root / f"rank-{rank}").glob("*.safetensors"))
+        manifest = json.loads((root / f"rank-{rank}" / "manifest.json").read_text())
+        want = {name: (sl, data) for name, sl, data in expected(tensors, arrays, rank)}
+        # Exact tensor-set equality: omitted experts and MTP are absent, not empty.
+        assert set(manifest["tensors"]) == set(want), rank
+        for name, (sl, data) in want.items():
+            entry = manifest["tensors"][name]
+            base, header = headers[locations[name]]
+            assert entry["source"] == str((source / locations[name]).resolve())
+            assert (entry["data_start"], entry["data_offsets"]) == (base, header[name]["data_offsets"]), name
+            assert entry["slice"] == [[s.start, s.stop] for s in sl], name
+            got = read_tensor(manifest, name)
+            assert got == data, (rank, name, base + header[name]["data_offsets"][0])
+            checked += 1
+            empty += not data
+    print(f"manifest oracle large={large}: checked={checked}, empty={empty}")
+
+
+@pytest.mark.parametrize("large", [False, True], ids=["many-tensors", "offset-over-int32"])
+def test_copy_bytes_against_numpy(tmp_path, monkeypatch, large):
+    bench = bench_module()
+    tensors, arrays = synthetic()
+    source, headers, locations = write_source(tmp_path, tensors, arrays, large)
+    monkeypatch.setattr(bench, "LOCAL_DIR", str(source))
+    bench.fetch(tmp_path / "copy", CUT, no_copy=False)
     checked = absent = empty = 0
     for rank in range(8):
         dest = tmp_path / "copy" / bench.REV / f"rank-{rank}"
