@@ -4,7 +4,7 @@
 # Protocol and reporting live beside single_card.py, in dspark_bench.py.
 # PY, RUNS and DSPARK_CAP_MIN have the same roles as in smoke-w4a8.sh.
 set -uo pipefail
-export TMPDIR=/data/tmp
+if [ -d /data ]; then export TMPDIR=/data/tmp; else export TMPDIR=${TMPDIR:-/workspace/tmp}; fi  # a node has no /data
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
 PY=${PY:-$ROOT/.venv/bin/python}

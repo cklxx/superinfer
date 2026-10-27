@@ -161,6 +161,24 @@ def test_desktop_preflight_refuses_to_rent_without_credit(tmp_path):
     assert done.returncode == 1 and done.stdout.splitlines()[-1] == "PREFLIGHT-DESKTOP eight: FAIL"
 
 
+# --- the six failures of 2026-10-27, each produced on purpose (docs/reports/preflight-failure-modes.md) ----------
+def test_mode_tmpdir_on_a_disk_the_node_does_not_have(tmp_path):
+    done = node("single", {**_stubs(tmp_path, gpus=1), "TMPDIR": "/nonexistent-data/tmp"})
+    assert rows(done.stdout)["FAIL tmpdir"].startswith("FAIL tmpdir: TMPDIR=/nonexistent-data/tmp is not writable")
+    assert done.returncode == 1
+
+
+def test_mode_tmpdir_pinned_by_a_stage_script(tmp_path):
+    env = _stubs(tmp_path, gpus=1)
+    assert "OK tmpdir-pins" in rows(node("single", env).stdout)  # the tree as committed
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "bench-eight-w4a8.sh").write_text("#!/usr/bin/env bash\nset -euo pipefail\nexport TMPDIR=/data/tmp\n")
+    done = node("single", {**env, "PREFLIGHT_SCRIPTS": str(scripts)})
+    assert "bench-eight-w4a8.sh:3:export TMPDIR=/data/tmp" in rows(done.stdout)["FAIL tmpdir-pins"]
+    assert done.returncode == 1
+
+
 # --- merge-branch.sh, in a scratch repository -------------------------------------------------------------------
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
