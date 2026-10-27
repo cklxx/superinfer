@@ -202,11 +202,16 @@ class CPURuntime(BoundRuntime):
         self.collective_count = 0
         self.observations: dict[int, dict[str, Any]] | None = None
         self.feature_layers: tuple[int, ...] = ()
+        self._marked_features = False
 
     def observe(self, feature_layers: Sequence[int] = ()) -> None:
         """Capture actual router choices and attention inputs, keyed by token position."""
         self.observations = {}
         self.feature_layers = tuple(feature_layers)
+        # a plan with its DSpark feature producers marked (dspark_heads.mark_features) records their outputs; else
+        # the input of each feature layer's attn_norm (the same tensor)
+        self._marked_features = any(str(op.attrs.get("dspark_output", "")).startswith("dspark_feature_")
+                                    for op in self.plan.ops)
 
     def truncate(self, slot: int, length: int) -> None:
         """Rollback logical KV visibility; retain owned pages for overwrite or request completion."""
@@ -362,16 +367,22 @@ class CPURuntime(BoundRuntime):
     def _apply(self, op: Any, env: _Env, slot: int, position: int) -> None:
         """Run one plan op on `env`, its outputs stored at the width the device stores them."""
         rows = _rows(env)
-        if self.observations is not None and op.name == "attn_norm" and op.layer in self.feature_layers:
-            for t, p in enumerate(_positions(position, rows)):
-                self.observations.setdefault(p, {}).setdefault("features", {})[op.layer] = env["x"][t:t + 1].clone()
+        observe = self.observations is not None and op.layer in self.feature_layers
+        if observe and not self._marked_features and op.name == "attn_norm":
+            self._observe_features(op.layer, env["x"], position, rows)
         fn = _KERNELS[op.kernel] if op.kernel is not None else _GLUE[op.name]
         for key, value in fn(self, op, env, slot, position).items():
             env[key] = _stored(key, value)
+        if observe and self._marked_features and str(op.attrs.get("dspark_output", "")).startswith("dspark_feature_"):
+            self._observe_features(op.layer, env["x"], position, rows)
         if self.observations is not None and op.name == "router_topk":
             selected = _selected_experts(env, self.cfg["num_experts_per_tok"])
             for t, p in enumerate(_positions(position, rows)):
                 self.observations.setdefault(p, {}).setdefault("expert_ids", {})[str(op.layer)] = selected[t].tolist()
+
+    def _observe_features(self, layer: int, x: torch.Tensor, position: int, rows: int) -> None:
+        for t, p in enumerate(_positions(position, rows)):
+            self.observations.setdefault(p, {}).setdefault("features", {})[layer] = x[t:t + 1].clone()
 
     def execute(self, inputs: Mapping[str, torch.Tensor], *, slot: int = 0, position: int = 0) -> _Env:
         """Execute a module plan on supplied CPU tensors through the normal op dispatch.

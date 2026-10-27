@@ -4,15 +4,16 @@ The draft side of a DSpark step around the draft block pass, from `dspark_execut
 
   first shift  the residual stream entering the three `dspark_target_layer_ids` layers -> [a | b | c] (glue
                `dspark_features`) -> `mtp.0.main_proj` (FP8 32x32 in the release) -> `mtp.0.main_norm` RMSNorm: the
-               projected target features the draft layers' window KV is built from. One committed row.
+               projected target features the draft layers' window KV is built from, over the verify pass's rows
+               (`committed`; `mark_features` names their producers in the target plan).
   last shift   per draft row i, in order: the Markov embedding of the previous token (row 0: the golden token,
                row i: row i-1's draft), its rank-`dspark_markov_rank` product added to the row's draft logits, the
                argmax of that sum as draft i; then the confidence head (glue `dspark_confidence`),
                sigmoid([hidden_i | e_i] . w) in fp32, over the row's pre-norm hidden and its Markov embedding.
 
-Every op is batch 1: the SM90 rmsnorm task asserts batch 1, and row i's embedding needs row i-1's argmax, so the
-`rows` draft rows are unrolled. The module's inputs (`MODULE_INPUTS`) are buffers the step graph's producers write:
-the target pass's three features, each draft row's hidden and logits, and the golden token. The draft block pass,
+The last shift's ops are batch 1: row i's embedding needs row i-1's argmax, so the `rows` draft rows are unrolled.
+The module's inputs (`MODULE_INPUTS`) are buffers the step graph's producers write: the target pass's three
+features, each draft row's hidden and logits, and the golden token. The draft block pass,
 the verify tasks and the window-KV store are not in this plan.
 """
 
@@ -41,9 +42,32 @@ def module_inputs(rows: int) -> dict[str, str]:
     return names
 
 
+def mark_features(plan: Any, config: Mapping[str, Any]) -> Any:
+    """`plan` (the target pass; its verify at R = k + 1 rows) with the producer of each feature marked
+    attrs["dspark_output"] = FEATURES[j]: the last op before layer dspark_target_layer_ids[j]'s attn_norm that writes
+    x (with the hc trunk, that layer's attn-site hc_pre_apply). Its (R, H) output is the residual stream entering the
+    layer, the CPU runtime's observations[p]["features"][layer]."""
+    from dataclasses import replace
+
+    targets = list(config.get("text_config", config)["dspark_target_layer_ids"])
+    ops, last_x, marked = [replace(op, attrs=dict(op.attrs)) for op in plan.ops], None, set()
+    for op in ops:
+        if op.name == "attn_norm" and op.layer in targets and op.layer not in marked:
+            if last_x is None:
+                raise ValueError(f"no op writes x before layer {op.layer}'s attn_norm")
+            last_x.attrs["dspark_output"] = FEATURES[targets.index(op.layer)]
+            marked.add(op.layer)
+        if "x" in op.outputs:
+            last_x = op
+    if marked != set(targets):
+        raise ValueError(f"the plan lacks the DSpark feature layers {sorted(set(targets) - marked)}")
+    return replace(plan, ops=ops)
+
+
 def build_dspark_heads_plan(config: Mapping[str, Any], *, rows: int | None = None, argmax_tasks: int = 1,
-                            weights: str | None = None) -> Any:
-    """The heads' ops for one committed row and `rows` draft rows (default `dspark_block_size`)."""
+                            weights: str | None = None, committed: int = 1) -> Any:
+    """The heads' ops for `rows` draft rows (default `dspark_block_size`) and a first shift over `committed` rows:
+    1, or the verify pass's k + 1 (its features, of which the accepted ones feed the draft window)."""
     from superinfer.mpk.builders.deepseek_v4_1 import (
         DTYPE_BYTES, GraphPlan, PlanOp, _op_bytes, _task_op, derive_dims, releases_packed)
 
@@ -51,19 +75,20 @@ def build_dspark_heads_plan(config: Mapping[str, Any], *, rows: int | None = Non
     rows = int(cfg["dspark_block_size"]) if rows is None else rows
     h, vocab, rank = int(cfg["hidden_size"]), int(cfg["vocab_size"]), int(cfg["dspark_markov_rank"])
     targets = list(cfg["dspark_target_layer_ids"])
-    if len(targets) != 3 or rows < 1 or vocab % argmax_tasks:
+    if len(targets) != 3 or rows < 1 or committed < 1 or vocab % argmax_tasks:
         raise ValueError("DSpark heads need 3 target layers, at least one draft row and argmax tasks dividing vocab")
     weights = weights or ("w4a8" if releases_packed(dict(config)) else "bf16")
     n_main, last = int(cfg["num_hidden_layers"]), int(cfg["num_nextn_predict_layers"]) - 1
     first, final = n_main, n_main + last  # mtp.0 holds main_proj/main_norm, mtp.<last> the Markov/confidence heads
-    one = 1  # every op is batch 1 (module docstring)
+    one = 1  # the last shift is batch 1 (module docstring)
+    c = committed
     ops: list[tuple[int, Any]] = [
-        (first, PlanOp("dspark_features", "dspark", None, inputs={name: (one, h) for name in FEATURES},
-                       outputs={"dspark_f": (one, 3 * h)}, attrs={"target_layers": targets})),
-        (first, _task_op("linear_layer", "dspark_main_proj", "dspark", one, inputs={"dspark_f": (one, 3 * h)},
-                         outputs={"dspark_y": (one, h)}, weights={"dspark.main_proj": (h, 3 * h)})),
-        (first, _task_op("rmsnorm_layer", "dspark_main_norm", "dspark", one, inputs={"dspark_y": (one, h)},
-                         outputs={"dspark_z": (one, h)}, weights={"dspark.main_norm.weight": (h,)})),
+        (first, PlanOp("dspark_features", "dspark", None, inputs={name: (c, h) for name in FEATURES},
+                       outputs={"dspark_f": (c, 3 * h)}, attrs={"target_layers": targets})),
+        (first, _task_op("linear_layer", "dspark_main_proj", "dspark", c, inputs={"dspark_f": (c, 3 * h)},
+                         outputs={"dspark_y": (c, h)}, weights={"dspark.main_proj": (h, 3 * h)})),
+        (first, _task_op("rmsnorm_layer", "dspark_main_norm", "dspark", c, inputs={"dspark_y": (c, h)},
+                         outputs={"dspark_z": (c, h)}, weights={"dspark.main_norm.weight": (h,)})),
     ]
     previous = GOLDEN
     owners: dict[str, int] = {}  # op name -> the index of row 0's op, whose weight later rows read (`weight_from`)
@@ -102,4 +127,5 @@ def build_dspark_heads_plan(config: Mapping[str, Any], *, rows: int | None = Non
         plan_ops.append(op)
     return GraphPlan(model_type="dspark_heads", batch=1, seq_len=1, max_new=rows, dtype="bf16", device="cpu",
                      target_cc=90, attention_impl="dspark heads module", include_mtp=False, ops=plan_ops,
-                     derived=derive_dims(cfg), unmodeled={}, kv_cache_bytes=0, weights=weights)
+                     derived=derive_dims(cfg), unmodeled={}, kv_cache_bytes=0, weights=weights,
+                     rows=committed)  # the first shift's rmsnorm runs one task per row (grid max_num_batched_tokens)
