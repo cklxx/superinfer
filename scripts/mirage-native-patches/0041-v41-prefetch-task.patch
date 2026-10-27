@@ -1,0 +1,95 @@
+diff --git i/include/mirage/kernel/task_register.h w/include/mirage/kernel/task_register.h
+index cd84c20..d7f4ff0 100644
+--- i/include/mirage/kernel/task_register.h
++++ w/include/mirage/kernel/task_register.h
+@@ -299,9 +299,13 @@ public:
+                                            std::vector<int> const &params);
+   // Multi-GPU tasks end
+   int register_task_variant(TaskType type, std::string const &code);
++  // SuperInfer (patch 0041): what a worker may load into L2 for a variant before its task's inputs are ready (its
++  // weights), emitted into _prefetch_task; variants without one prefetch nothing.
++  void register_task_prefetch(TaskType type, int variant, std::string const &code);
+ 
+ public:
+   std::map<TaskType, std::vector<std::string>> all_task_variants;
++  std::map<std::pair<TaskType, int>, std::string> all_task_prefetches;
+ };
+ 
+ } // namespace runtime
+diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
+index 14f41c1..4e68862 100644
+--- i/src/kernel/runtime.cc
++++ w/src/kernel/runtime.cc
+@@ -1985,6 +1985,22 @@ TaskGraphResult print_task_graph(
+   }
+   code.e("}");
+ 
++  // SuperInfer (patch 0041): the registered prefetches, which execute_worker runs on all threads before it waits
++  // for a task's dependent event; any other variant prefetches nothing.
++  code.e("__device__ __forceinline__");
++  code.e("void _prefetch_task(TaskDesc const* task_desc) {");
++  bool first_prefetch = true;
++  for (auto const &prefetch : task_register->all_task_prefetches) {
++    code.e("$ (task_desc->task_type == $ && task_desc->variant_id == $) {",
++           first_prefetch ? "if" : "else if",
++           task_type_to_name[prefetch.first.first],
++           prefetch.first.second);
++    code.e("$", prefetch.second);
++    code.e("}");
++    first_prefetch = false;
++  }
++  code.e("}");
++
+   // Write json to output file
+   // std::ofstream out("task_graph.json");
+   // out << json_task_graph.dump(2);
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index c794ce9..ae60f4f 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -46,6 +46,12 @@ int TaskRegister::register_task_variant(runtime::TaskType type,
+   return (int)(variants.size() - 1);
+ }
+ 
++void TaskRegister::register_task_prefetch(runtime::TaskType type,
++                                          int variant,
++                                          std::string const &code) {
++  all_task_prefetches[{type, variant}] = code;
++}
++
+ int TaskRegister::register_embedding_task(threadblock::Graph const &bgraph,
+                                           std::vector<int> const &params) {
+   assert(params.size() == 1);
+@@ -6486,7 +6492,14 @@ int TaskRegister::register_v41_linear_packed_sm90_task(
+     code.e("    $,", batch);
+   }
+   code.e("    __int_as_float($));", limit_bits);
+-  return register_task_variant(TASK_V41_LINEAR_PACKED_SM90, code.to_string());
++  int const variant = register_task_variant(TASK_V41_LINEAR_PACKED_SM90, code.to_string());
++  // the task's weight rows and their scales (patch 0041)
++  mirage::transpiler::CodeKeeper prefetch;
++  prefetch.inc_indent();
++  prefetch.e("kernel::v41_prefetch_l2(task_desc->input_ptrs[1], $);", rows * (fmt == 0 ? k : k / 2));
++  prefetch.e("kernel::v41_prefetch_l2(task_desc->input_ptrs[2], $);", rows * (k / 32));
++  register_task_prefetch(TASK_V41_LINEAR_PACKED_SM90, variant, prefetch.to_string());
++  return variant;
+ }
+ 
+ int TaskRegister::register_v41_moe_packed_sm90_task(
+@@ -7250,8 +7263,14 @@ int TaskRegister::register_v41_linear_packed_norm_sm90_task(
+   } else {
+     code.e("    $);", eps);
+   }
+-  return register_task_variant(TASK_V41_LINEAR_PACKED_NORM_SM90,
+-                               code.to_string());
++  int const variant = register_task_variant(TASK_V41_LINEAR_PACKED_NORM_SM90, code.to_string());
++  // the task's weight rows and their scales (patch 0041)
++  mirage::transpiler::CodeKeeper prefetch;
++  prefetch.inc_indent();
++  prefetch.e("kernel::v41_prefetch_l2(task_desc->input_ptrs[2], $);", rows * (fmt == 0 ? k : k / 2));
++  prefetch.e("kernel::v41_prefetch_l2(task_desc->input_ptrs[3], $);", rows * (k / 32));
++  register_task_prefetch(TASK_V41_LINEAR_PACKED_NORM_SM90, variant, prefetch.to_string());
++  return variant;
+ }
+ 
+ } // namespace runtime

@@ -207,6 +207,15 @@ __device__ __forceinline__ void v41_packed_routed_dot(uint8_t const *w,
   }
 }
 
+// [p, p + bytes) into L2 by the whole block, a 128-byte line a thread at a time, fire and forget (no shared memory,
+// no registers held, nothing waits on it): a task's weights while its worker waits for the task's inputs (patch 0041's
+// _prefetch_task, before execute_worker's dependent-event spin).
+__device__ __forceinline__ void v41_prefetch_l2(void const *p, int bytes) {
+  for (int o = threadIdx.x * 128; o < bytes; o += blockDim.x * 128) {
+    asm volatile("prefetch.global.L2 [%0];" ::"l"(static_cast<char const *>(p) + o));
+  }
+}
+
 __device__ __forceinline__ float v41_packed_warp_sum(float v) {
 #pragma unroll
   for (int o = 16; o > 0; o >>= 1) {
