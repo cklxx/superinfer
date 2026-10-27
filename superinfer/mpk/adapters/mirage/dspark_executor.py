@@ -1,8 +1,12 @@
 """V4.1 DSpark draft/strict-verify executor on the real CPU plan runtime.
 
 The reduced fixture exercises the supported plain decoder, not release HC/compressed
-attention. No GPU imports or discovery. Device times are unavailable on CPU; measured
+attention. No GPU imports or discovery on the CPU path. Device times are unavailable on CPU; measured
 host times live in a separate optional file so observations are byte deterministic.
+
+--device is the MPK path. It writes the same observation contract (write_observations) or nothing:
+without a CUDA device it prints `DSPARK-EXEC: REFUSED no CUDA device`, and with one it names the MPK
+pieces that are still missing (device_missing) instead of producing a number.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from superinfer.mpk.builders import weights
 from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
 from superinfer.mpk.builders.packed_weight import PackedWeight
 
+RUNTIME = Path(__file__).resolve().parent / "runtime"
 DEVICE_TIME_NOTE = (
     "n/a on CPU: record CUDA-event full draft/target/verify/commit iteration durations "
     "and launch-to-first-token TTFT in the persistent on-card DSpark step log"
@@ -315,6 +320,53 @@ class Executor:
         self.draft.close()
 
 
+def write_observations(path: Path, observation: dict) -> None:
+    """The one writer of the steps.json contract (docs/reports/dspark-executor.md), for the CPU and the device path."""
+    on_cpu = observation["runtime"] == "cpu"
+    require(observation["engine"] == sc.ENGINE and observation["measured_on"] == ("cpu" if on_cpu else "device"),
+            "observation does not name its engine and where it was measured")
+    for layout in observation["layouts"]:
+        require(all(m["mode"].startswith("spec_") and m["reps"] for m in layout["modes"]),
+                f"layout {layout['world']} has a policy without reps")
+        for mode in layout["modes"]:
+            for rep in mode["reps"]:
+                require((rep["ttft_ms"] is None) == on_cpu, "TTFT is null on CPU and measured on the device")
+                require(all((step["duration_ms"] is None) == on_cpu for step in rep["steps"]),
+                        "step durations are null on CPU and measured on the device")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(observation, sort_keys=True, indent=2, allow_nan=False) + "\n")
+
+
+def device_missing() -> list[str]:
+    """What the MPK runtime lacks for a DSpark step on SM90, read from the runtime source, not assumed."""
+    missing = []
+    hopper = (RUNTIME / "tasks/hopper/task_header.cuh").read_text()
+    if "tasks/speculative_decoding/" not in hopper:
+        missing.append("tasks/hopper/task_header.cuh includes no tasks/speculative_decoding/* (mtp_verify_strict, "
+                       "mtp_accept_commit, mtp_prepare_verify are compiled for Blackwell only)")
+    kernel = (RUNTIME / "persistent_kernel.py").read_text()
+    heads = [head for head in ("main_proj", "markov_head", "confidence_head") if f"dspark_{head}" not in kernel]
+    if heads:
+        missing.append(f"no MPK task for the DSpark {', '.join(heads)}")
+    if "dspark" not in kernel.lower():
+        missing.append("no persistent-kernel graph that runs the 3 draft layers as one block and logs a step")
+    return missing
+
+
+def device(worlds: list[int]) -> int:
+    """The device path: refuse before loading anything when it cannot run; never a fake number."""
+    if not (torch.cuda.is_available() and torch.cuda.device_count() > 0):
+        print("DSPARK-EXEC: REFUSED no CUDA device")
+        return 0
+    problem = sc.device_problem(max(worlds), 0)
+    missing = ([problem] if problem else []) + device_missing()
+    if missing:
+        print("DSPARK-EXEC: REFUSED " + "; ".join(missing) + "; nothing loaded, launched or written")
+        return 0
+    print("DSPARK-EXEC: REFUSED the device step loop is not written; nothing loaded, launched or written")
+    return 0
+
+
 def checkpoint_hash(index: weights.CheckpointIndex) -> str:
     h = hashlib.sha256()
     h.update((index.root / "config.json").read_bytes())
@@ -331,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--model", type=Path)
     source.add_argument("--synthetic", type=Path, help="create/reuse a small real tensor checkpoint, including DSpark heads")
     parser.add_argument("--observations", type=Path, required=True)
+    parser.add_argument("--device", action="store_true", help="the MPK device path; refuses without a usable CUDA device")
     parser.add_argument("--host-timings", type=Path, help="optional nondeterministic CPU timings, separate from deterministic observations")
     parser.add_argument("--curve", type=Path, help="persistent measured CPU scheduling curve; default: MODEL/dspark-curve-<pairing-hash>.json")
     parser.add_argument("--layout", type=int, choices=(1, 8), action="append")
@@ -342,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.add_argument("--" + flag, type=int, default=default)
     try:
         args = parser.parse_args(argv)
+        if args.device:
+            return device(args.layout or [1, 8])
         require(args.prompt > 0 and args.out > 1 and args.warmup >= 0 and args.reps > 0, "invalid request protocol")
         torch.set_num_threads(1)
         torch.use_deterministic_algorithms(True)
@@ -444,8 +499,7 @@ def main(argv: list[str] | None = None) -> int:
                 else None
             ),
         )
-        args.observations.parent.mkdir(parents=True, exist_ok=True)
-        args.observations.write_text(json.dumps(observation, sort_keys=True, indent=2, allow_nan=False) + "\n")
+        write_observations(args.observations, observation)
         if args.host_timings:
             args.host_timings.parent.mkdir(parents=True, exist_ok=True)
             args.host_timings.write_text(json.dumps(dict(measured_on="cpu", layouts=timings), indent=2) + "\n")
