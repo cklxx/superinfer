@@ -40,6 +40,8 @@
 # under REFERENCE_CAP_MIN [55]; the run's ids and drafts are in REF_HOME/runs/accept-<time>/accept.json.
 # Before them, `DSPARK-ROUTES: k=5 R=6 ...`: the distinct experts each backbone layer routes a 6-row verify pass to,
 # against its 36 slots (routes.json beside accept.json; node_reference.py routes).
+# With them, ACCEPT_ALTS [3] top ids per draft call and their ACCEPT_BRANCH_DEPTH [2] branches go into accept.json, and
+# `DSPARK-TREE: K,B,L rows=.. tau=..` per tree shape and DSPARK-CONFCUT lines follow (node_reference.py tree).
 # --convert-only converts the backbone (as --full and --accept do) and stops: scripts/node-run3.sh starts it in the
 # background right after setup. Its last line is `CONVERT: <GB> in <s> s (<MB/s>), ...` or `CONVERT: FAIL <why>`
 # (REFERENCE_CAP_MIN [60]). One conversion per checkpoint at a time: each takes REF_HOME/ckpt-L<N>.lock, so a later
@@ -155,12 +157,20 @@ if [ "$ACCEPT" = 1 ]; then
   echo "accept: torchrun MP=4, ${ACCEPT_OUT:-256} ids per prompt, log $RUN/accept.log"
   timeout --kill-after=30 "$(left)" "$REF_HOME/venv/bin/torchrun" --nproc-per-node 4 scripts/node_reference.py accept \
     --ref "$REF_HOME/inference" --ckpt "$REF_HOME/ckpt-L40" --mtp "$REF_HOME/ckpt-mtp" --prompts "$RUN/prompts.json" \
-    --out "${ACCEPT_OUT:-256}" --to "$RUN/accept.json" --routes "$RUN/routes.json" > "$RUN/accept.log" 2>&1 \
+    --out "${ACCEPT_OUT:-256}" --to "$RUN/accept.json" --routes "$RUN/routes.json" \
+    --alts "${ACCEPT_ALTS:-3}" --branch-depth "${ACCEPT_BRANCH_DEPTH:-2}" > "$RUN/accept.log" 2>&1 \
     || { tail -n 5 "$RUN/accept.log"; fail "the reference DSpark run (log $RUN/accept.log)"; }
   echo "done in $(( $(date +%s) - T0 )) s after setup"
+  # --alts is fail-soft: its verdict is in accept.log, a FAIL leaves the plain accept and DSPARK-TREE: FAIL below
+  grep -a '^ACCEPT-ALTS: ' "$RUN/accept.log" | tail -n 1
   # the experts a k + 1 row verify pass routes to (MoE tasks grouped by expert); informational, not the verdict
   "$PY" scripts/node_reference.py routes --result "$RUN/accept.json" --routes "$RUN/routes.json" --k 5 \
     || echo "DSPARK-ROUTES: FAIL see $RUN/routes.json"
+  # tree verify and the confidence cut, replayed offline from the --alts top ids and branches; informational. Shape
+  # 5,0,1 is the plain chain and must equal tau's k=5. The thresholds are a first guess at the head's score scale: the
+  # first DSPARK-CONFCUT line prints its quantiles for an offline re-sweep.
+  "$PY" scripts/node_reference.py tree --result "$RUN/accept.json" --tree 5,0,1 4,0,1 3,0,1 4,1,1 4,1,2 4,2,2 5,1,2 \
+    --confidence $(seq -2 0.5 2) || echo "DSPARK-TREE: FAIL see $RUN/accept.json"
   # shellcheck disable=SC2086  # ACCEPT_K is a list
   exec "$PY" scripts/node_reference.py tau --result "$RUN/accept.json" --k ${ACCEPT_K:-1 2 4 5}
 fi
