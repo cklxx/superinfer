@@ -70,6 +70,9 @@ DEVICE_FIELDS = ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "decode_tok_s", "e2e_tok
                  "torch_peak_bytes", "collective_share_of_itl")
 # The Engram-free subset is an explicit, recorded omission; the wrapper script turns it on.
 DROP_ENGRAM = os.environ.get("W4A8_DROP_ENGRAM", "") == "1"
+# Engram with its tables in host memory: each device rank maps the unsharded tables of the W4A8_LOCAL_DIR snapshot
+# (engram_host.map_host_tables, one page-cache copy per node) and wires them into its plan (bench-eight --world 4)
+ENGRAM_HOST = os.environ.get("W4A8_ENGRAM_HOST", "") == "1"
 FIXTURE_DIR = Path.home() / ".cache" / "superinfer" / "w4a8-fixture"
 
 
@@ -236,8 +239,16 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     log(f"plan: {len(plan.ops)} ops, activations {plan.dtype}, weights {plan.weights}, "
         f"{plan.param_bytes / 2**30:.2f} GiB")
     t = time.perf_counter()
+    host = {}
+    if ENGRAM_HOST and runtime_name == "mirage":
+        from superinfer.mpk.adapters.mirage.engram_host import map_host_tables, token_table
+
+        snapshot = Path(os.environ["W4A8_LOCAL_DIR"])
+        host["host_tables"] = map_host_tables(snapshot, cfg, register=True, log=log, world=world)
+        # the compressed n-gram vocabulary: tokenizer id -> Engram id, int32 [vocab] (the decoder's engram_ngram)
+        host["extra_meta"] = {"engram_token_table": token_table(snapshot / "tokenizer.json")}
     runtime = bind_runtime(plan, device=runtime_name, max_batch_size=1, max_model_len=protocol.prompt + protocol.out,
-                           weights=map_parameters(index, plan), config=cfg, world=world, rank=rank)
+                           weights=map_parameters(index, plan), config=cfg, world=world, rank=rank, **host)
     take = rank_loader(runtime, plan, rank, world) if runtime_name == "mirage" and world > 1 else runtime.load_weight
     collectives = sum(op.name in ("allreduce", "argmax_allreduce") for op in runtime.plan.ops)
     if world > 1 and rank is None:

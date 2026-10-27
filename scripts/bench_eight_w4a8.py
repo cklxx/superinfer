@@ -386,6 +386,11 @@ def run(argv=None):
         parser.error(f"--rank {args.rank} is outside --world {args.world}")
     if args.fetch_only and args.dry_run:
         parser.error("--fetch-only and --dry-run are mutually exclusive")
+    engram_host = os.environ.get("W4A8_ENGRAM_HOST", "") == "1"
+    if engram_host and os.environ.get("W4A8_DROP_ENGRAM", "") == "1":
+        parser.error("W4A8_ENGRAM_HOST=1 runs Engram from host memory, W4A8_DROP_ENGRAM=1 drops it: set one")
+    if engram_host and args.world != 4:
+        parser.error("W4A8_ENGRAM_HOST=1 is staged for --world 4 (the four stage)")
     if args.cpu_fixture:
         if not LOCAL_DIR or args.fetch_only or args.dry_run or args.rank is not None:
             parser.error("--cpu-fixture requires W4A8_LOCAL_DIR and cannot combine with fetch/dry-run/rank")
@@ -432,6 +437,14 @@ def run(argv=None):
                 raise
             valid = cut["collectives"] == [81] * world and cut["plan"].weights == "w4a8"
             row("plan", valid, f"world={world} weights={cut['plan'].weights} collectives/token={cut['collectives']}")
+            if engram_host:
+                from superinfer.mpk.adapters.mirage.engram_host import accounting_lines, table_bytes
+
+                for line in accounting_lines(table_bytes(cut["config"], weights=cut["plan"].weights), world=world):
+                    print(line)
+                print(f"ENGRAM-HOST each of {world} ranks maps the unsharded tables of W4A8_LOCAL_DIR "
+                      f"({LOCAL_DIR or 'unset'}) with engram_host.map_host_tables(register=True): one page-cache copy "
+                      "per node, read zero-copy by the gather")
             from superinfer.mpk.adapters.mirage import wire
             resolved = {"weights": cut["plan"].weights, "collectives": cut["collectives"],
                         "dropped_engram_layers": cut["plan"].dropped_engram_layers,
@@ -467,6 +480,17 @@ def run(argv=None):
                 raise ValueError("machine/plan preflight failed")
             if cut["engram_refusal"]:
                 raise ValueError(cut["engram_refusal"])
+            if engram_host:
+                import inspect
+
+                from superinfer.mpk.builders.bind import bind_runtime
+                if not LOCAL_DIR:
+                    raise ValueError("W4A8_ENGRAM_HOST=1 maps the tables from the snapshot: export W4A8_LOCAL_DIR")
+                from superinfer.mpk.adapters.mirage import engram_host as eh
+                if not {"host_tables", "extra_meta"} <= set(inspect.signature(bind_runtime).parameters) \
+                        or not hasattr(eh, "token_table"):
+                    raise ValueError("W4A8_ENGRAM_HOST=1: bind_runtime takes no host_tables/extra_meta or engram_host "
+                                     "has no token_table, so the tables and the token lut cannot reach wire_plan")
             Path("/workspace/tmp").mkdir(parents=True, exist_ok=True)
             refuse_cache_inside_snapshot(args.model)
             model = fetch(args.model, cut, verify_release=True, no_copy=args.no_copy, world=world)
