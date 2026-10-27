@@ -22,16 +22,21 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 REV = "1bae0e1088993b9b82de08f59de5be5a34e42170"
-ALPHA = ROOT / "docs/reports/artifacts/alpha-measured-8xh200.json"
+# The allreduce latency per world: 8 the NCCL p50 (docs/reports/alpha-measured-8xh200.md); 4 the NVSHMEM NVLS tile
+# allreduce scripts/nvshmem-alpha.sh measures on the node, committed once measured (absent: alpha n/a at world 4).
+ALPHA = {8: ROOT / "docs/reports/artifacts/alpha-measured-8xh200.json",
+         4: ROOT / "docs/reports/artifacts/alpha-measured-4xh200.json"}
 CHUNK = 8 * 1024 * 1024
 
 
-def read_alpha(path):
+def read_alpha(path, world=8):
+    """(alpha_us, label) from an alpha report for `world` ranks: the 1x5120 bf16 (10,240 B) allreduce."""
     report = json.loads(path.read_text())
     alpha = float(report["alpha_us"])
-    if report["world"] != 8 or report["payload_bytes"] != 10240 or not math.isfinite(alpha) or alpha <= 0:
-        raise ValueError("alpha report must measure world 8, payload 10240, positive finite alpha_us")
-    return alpha
+    if report["world"] != world or report["payload_bytes"] != 10240 or not math.isfinite(alpha) or alpha <= 0:
+        raise ValueError(f"alpha report must measure world {world}, payload 10240, positive finite alpha_us")
+    nvshmem = "NVSHMEM" in report.get("method", "")
+    return alpha, ("NVSHMEM alpha measured outside the megakernel" if nvshmem else "NCCL alpha estimate")
 
 
 def row(name, ok, reason):
@@ -373,9 +378,9 @@ def run(argv=None):
     parser.add_argument("--fetch-only", action="store_true", help="fetch rank slices without a GPU/MPI launch")
     parser.add_argument("--rank", type=int, choices=range(8), help="fetch only this rank (requires --fetch-only)")
     parser.add_argument("--world", type=int, choices=(4, 8), default=8,
-                        help="ranks in the (N, N, N) cut; world 4 has no measured alpha (collective estimate null)")
+                        help="ranks in the (N, N, N) cut; each world reads its own alpha report (ALPHA)")
     parser.add_argument("--model", type=Path, default=Path("/workspace/w4a8-eight"), help="resumable rank cache directory")
-    parser.add_argument("--alpha-report", type=Path, default=ALPHA)
+    parser.add_argument("--alpha-report", type=Path, help="default: the --world's report in ALPHA")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--no-copy", dest="no_copy", action="store_true", default=True)
     mode.add_argument("--copy", dest="no_copy", action="store_false")
@@ -400,7 +405,10 @@ def run(argv=None):
     from superinfer.mpk.builders.tp_shard import rank_bytes
     from superinfer.mpk.builders.weights import release_index
     world = args.world
-    alpha = read_alpha(args.alpha_report) if world == 8 else None  # 8-rank alpha; not inherited by world 4
+    alpha_report = args.alpha_report or ALPHA[world]
+    # never inherited across worlds; world 4's report exists once scripts/nvshmem-alpha.sh has measured it
+    alpha, alpha_label = (None, None) if args.alpha_report is None and not alpha_report.exists() else \
+        read_alpha(alpha_report, world)
     sha = sc._commit()[:7]  # packaged source has no .git: SOURCE_REVISION first, as the REPORT commit
     from datetime import datetime, timezone
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -427,8 +435,9 @@ def run(argv=None):
             print(f"TMPDIR={os.environ.get('TMPDIR', '')}")
             print(f"FETCH route: HF_ENDPOINT={os.environ.get('HF_ENDPOINT', 'https://huggingface.co')}; "
                   f"HTTPS_PROXY={'set (used by urllib)' if os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy') else 'unset'}")
-            print(f"ALPHA {alpha} us from {args.alpha_report}; NCCL estimate, not measured Mirage time" if alpha else
-                  f"ALPHA n/a: no {world}-rank allreduce measured; {args.alpha_report} is 8-rank and is not inherited")
+            print(f"ALPHA {alpha} us from {alpha_report}; {alpha_label}, not measured Mirage time" if alpha else
+                  f"ALPHA n/a: no {world}-rank allreduce measured ({alpha_report} absent: scripts/nvshmem-alpha.sh on "
+                  "the node writes it); the 8-rank alpha is not inherited")
             print("PROTOCOL " + json.dumps(sc.asdict(sc.PROTOCOL), sort_keys=True))
             machine = hardware(out, args.dry_run or args.fetch_only, world)
             try:
@@ -503,7 +512,12 @@ def run(argv=None):
             with (out / "bench.stdout").open("w", buffering=1) as bench_log, contextlib.redirect_stdout(bench_log):
                 rc = sc.bench(["--layout", "eight" if world == 8 else "four", "--model", str(model), "--report", str(out / "report.jsonl"),
                                "--prompt", "2048", "--out", "256", "--warmup", os.environ.get("BENCH_WARMUP", "100"),
-                               "--reps", os.environ.get("BENCH_REPS", "3")], alpha=alpha)
+                               "--reps", os.environ.get("BENCH_REPS", "3")],
+                              alpha=alpha if world == 8 else None,
+                              alpha_four=None if world == 8 or alpha is None else
+                              dict(alpha_us=alpha, source=str(alpha_report.relative_to(ROOT)
+                                                              if alpha_report.is_relative_to(ROOT) else alpha_report),
+                                   label=alpha_label))
             counts = [None] * world
             for graph in out.glob("mpk-v41-*/task_graph_rank*.json"):
                 rank = int(re.search(r"rank(\d+)\.json$", graph.name)[1])
@@ -518,7 +532,7 @@ def run(argv=None):
             if len(metrics) != world:
                 raise ValueError("missing rank metrics")
             spread = max(r["itl_p50_ms"] for r in metrics) - min(r["itl_p50_ms"] for r in metrics)
-            share = (f"{report['collective_ms'] / report['itl_p50_ms']:.6%} (NCCL alpha estimate)"
+            share = (f"{report['collective_ms'] / report['itl_p50_ms']:.6%} ({alpha_label})"
                      if report["collective_ms"] is not None else f"n/a (no {world}-rank alpha measured)")
             print(f"BENCH-eight-W4A8: PASS {sc.summary(report)}; rank ITL p50 spread {spread:.6f} ms; "
                   f"collective share of ITL {share}; "
