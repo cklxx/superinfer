@@ -1,0 +1,56 @@
+NODE-RUN four: commit 0d03775, run dir /workspace/superinfer/lab/runs/node-run-four-20261027T094317Z-0d03775, T0 09:21:56 (NODE_T0)
+DEADLINES four: boot at 09:21:56
+  09:51:56  (T+30)  abort unless: NODE-PREFLIGHT: PASS and the snapshot complete (48 shards, 510,286,023,000 B)
+  11:21:56  (T+120)  abort unless: a BENCH-eight-W4A8 verdict line
+  11:31:56  (T+130)  abort unless: instance destroyed
+  11:31:56  (T+130)  hard stop: destroy the instance, whatever is running
+STEP setup: until T+30 (519 s)
+|██████████| 83/83 [08:41<00:00,  6.28s/it]
+DOWNLOAD DONE /workspace/DeepSeek-V4.1-Flash-1017 521 s
+
+flashinfer.mla         OK (both symbols present)
+z3-solver              OK (4.16.0)
+native artefacts       OK (libabstract_subexpr.so=3124408 libformal_verifier.so=3393872 deps/=182599534 core.cpython-312-x86_64-linux-gnu.so=10599280)
+native import          OK (PY=/workspace/superinfer/.venv/bin/python; persistent_kernel imported)
+sm90 device            OK (compute capability 9.0)
+checkpoint             OK (48 shards, 510286023000 bytes, tokenizer yes, config yes)
+packed tasks           OK (native codegen emitted v41_linear_packed_hopper_impl v41_moe_packed_hopper_impl (meta tensors, target_cc=90))
+dtypes                 OK (w4a8 plan, 46412 packed tensors fp4_row32/fp8_block32/fp8_row32, 278.31 GiB on the device, more than one card: the single-card smoke runs the fixture)
+
+NODE-PREFLIGHT: PASS
+263bda631805:9489:9489 [1] NVSHMEM INFO In nvshmemi_teardown_handles
+263bda631805:9489:9489 [1] NVSHMEM INFO In nvshmemi_transport_finalize
+263bda631805:9488:9488 [0] NVSHMEM INFO In nvshmemi_proxy_finalize
+263bda631805:9488:9488 [0] NVSHMEM INFO In nvshmemi_teardown_handles
+263bda631805:9488:9488 [0] NVSHMEM INFO In nvshmemi_transport_finalize
+NVSHMEM-SELFTEST: PASS 4 PEs, 40 teams, NVLS supported, max |err| 0 over 81 allreduces x 40 tiles (bf16 1x128 of stride 5120, NVLS_ONE_SHOT_PULL_NBI)
+STEP bench: LAUNCH_CAP_MIN=90 (verdict by T+120), BENCH_WARMUP=2, hang after [MPK INIT] at 600 s
+LOGS /workspace/superinfer/lab/runs/node-run-four-20261027T094317Z-0d03775/bench-eight-w4a8-20261027T094455585410Z-0d03775
+TMPDIR=/workspace/tmp
+FETCH route: HF_ENDPOINT=https://huggingface.co; HTTPS_PROXY=unset
+ALPHA n/a: no 4-rank allreduce measured; /workspace/superinfer/docs/reports/artifacts/alpha-measured-8xh200.json is 8-rank and is not inherited
+PROTOCOL {"batch": 1, "first_ids": 32, "out": 256, "prompt": 2048, "reps": 3, "sampling": "greedy", "warmup": 100}
+OK cards: 4 visible, require exactly 4
+OK sm90: [(9, 0), (9, 0), (9, 0), (9, 0)]
+OK HBM: [150121545728, 150121545728, 150121545728, 150121545728] B; minimum 140 GB
+OK fabric: all-to-all NVLink required; see topology.txt
+OK mpirun: found /usr/bin/mpirun
+DRY release cut: 40 layers, w4a8 weights, 4 ranks of 1386 ops; collectives per token per rank [81] (after argmax 1, after moe_combine 40, after o_proj 40)
+DRY map: 0 unmapped ops, 46408 packed tensors, packed refusal none; 70.97 GiB on the device (max rank; min 70.97 GiB), budget 0.85 x H200 111.62 GiB
+DRY wiring: 1386 ops resolve on each of 4 ranks, unwired kinds none
+DRY engram: modelled or absent, not refused
+DRY hc: 402 hyper-connection ops on SM90 tasks (v41_hc_hopper.cuh)
+DRY engram tables: 384006168 + 384016682 rows x 256 x 2 B = 366.22 GiB, 91.56 GiB per rank over 4; resident beside the weights 162.52 GiB, headroom -50.91 GiB per rank (does not fit on the device; the tables must stay in host memory)
+DRY collective time: 81 x alpha n/a (no 4-rank allreduce measured; the 8-rank alpha is not inherited)
+OK plan: world=4 weights=w4a8 collectives/token=[81, 81, 81, 81]
+SHARD rank 0: planned 127148460096 B
+SHARD rank 1: planned 127148460360 B
+SHARD rank 2: planned 127148460096 B
+SHARD rank 3: planned 127148460360 B
+MANIFEST rank 0: 5773122 B; payload reads/load=127148460096 B
+MANIFEST rank 1: 5780666 B; payload reads/load=127148460360 B
+MANIFEST rank 2: 5803726 B; payload reads/load=127148460096 B
+MANIFEST rank 3: 5803767 B; payload reads/load=127148460360 B
+BENCH: [MPK INIT] seen at T+34 min; waiting for warmup 1/
+BENCH-eight-W4A8: FAIL ValueError: 4-layout bench failed; see bench.stdout and rank stdout
+NODE-RUN four: FAIL bench: BENCH-eight-W4A8: FAIL ValueError: 4-layout bench failed; see bench.stdout and rank stdout

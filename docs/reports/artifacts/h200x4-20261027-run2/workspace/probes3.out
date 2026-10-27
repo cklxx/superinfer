@@ -1,0 +1,9 @@
+PROBE Q1-L1-hc-nvshmem-p16 start 10:35:09: prompt 16 out 4 W4A8_DIAG_LAYERS=1
+== /workspace/iam/Q1-L1-hc-nvshmem-p16 rc 0 10:38:03: BENCH-W4A8: PASS mpk/mirage bf16 activations, w4a8 weights, in 16 out 4: ttft 1980.33 ms, itl p50 1.017 / p95 1.197 ms, 926.43 tok/s decode (2.02 e2e), peak HBM 18.77 GB, ids [22627, 111933, 89062, 76289] [layout (4, 4, 4)]; layouts (4, 4, 4)
+REPORT {"protocol": {"batch": 1, "prompt": 16, "out": 4, "sampling": "greedy", "warmup": 0, "reps": 1, "first_ids": 4}, "engine": "mpk", "runtime": "mirage", "dtype": "bf16", "weights": "w4a8", "layout": [4, 4, 4], "cards": 4, "dry_run": false, "commit": "a7956337409178fd2d9c3cc77196e29b382c7efc", "
+FULL start 10:38:03 -> /workspace/superinfer/lab/runs/full-argmaxfix-20261027T103803Z
+FULL rc 0 end 11:01:51
+ALPHA n/a: no 4-rank allreduce measured; /workspace/superinfer/docs/reports/artifacts/alpha-measured-8xh200.json is 8-rank and is not inherited
+OK plan: world=4 weights=w4a8 collectives/token=[81, 81, 81, 81]
+BENCH-eight-W4A8: PASS mpk/mirage bf16 activations, w4a8 weights, in 2048 out 256: ttft 117815.049 ms, itl p50 57.953 / p95 58.039 ms, 17.26 tok/s decode (1.93 e2e), peak HBM 92.11 GB, ids [62655, 36757, 5136, 8060, 201, 163, 104, 11]; rank ITL p50 spread 0.004000 ms; collective share of ITL n/a (no 4-rank alpha measured); dropped Engram layers [1, 14]
+PROBES3 done 11:01:51

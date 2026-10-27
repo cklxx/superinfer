@@ -1,0 +1,502 @@
+263bda631805:9489:9489 [1] NVSHMEM INFO PE distribution has been identified as NVSHMEMI_PE_DIST_BLOCK
+263bda631805:9490:9490 [2] NVSHMEM INFO PE distribution has been identified as NVSHMEMI_PE_DIST_BLOCK
+263bda631805:9490:9490 [2] NVSHMEM INFO PE 2 (process) affinity to 96 CPUs:
+     0  2  4  6  8 10 12 14 16 18 20 22 24 26 28 30 32 34 36 38 40 42 44 46 48 50
+    54 56 58 60 62 64 66 68 70 72 74 76 78 80 82 84 86 88 90 92 94 96 98 100 102
+    106 108 110 112 114 116 118 120 122 124 126 128 130 132 134 136 138 140 142 144
+    146 148 150 152 154 156 158 160 162 164 166 168 170 172 174 176 178 180 182 184
+    186 188 190 
+263bda631805:9491:9491 [3] NVSHMEM INFO PE distribution has been identified as NVSHMEMI_PE_DIST_BLOCK
+263bda631805:9491:9491 [3] NVSHMEM INFO PE 3 (process) affinity to 96 CPUs:
+     1  3  5  7  9 11 13 15 17 19 21 23 25 27 29 31 33 35 37 39 41 43 45 47 49 51
+    55 57 59 61 63 65 67 69 71 73 75 77 79 81 83 85 87 89 91 93 95 97 99 101 103
+    107 109 111 113 115 117 119 121 123 125 127 129 131 133 135 137 139 141 143 145
+    147 149 151 153 155 157 159 161 163 165 167 169 171 173 175 177 179 181 183 185
+    187 189 191 
+263bda631805:9488:9488 [0] NVSHMEM INFO PE distribution has been identified as NVSHMEMI_PE_DIST_BLOCK
+NVSHMEM v3.8.0
+NVSHMEM configuration:
+  CUDA API                     12090
+  CUDA Runtime                 12090
+  CUDA Driver                  12080
+  Build Timestamp              Sep 16 2026 11:00:18
+263bda631805:9489:9489 [1] NVSHMEM INFO PE 1 (process) affinity to 96 CPUs:
+     1  3  5  7  9 11 13 15 17 19 21 23 25 27 29 31 33 35 37 39 41 43 45 47 49 51
+    55 57 59 61 63 65 67 69 71 73 75 77 79 81 83 85 87 89 91 93 95 97 99 101 103
+    107 109 111 113 115 117 119 121 123 125 127 129 131 133 135 137 139 141 143 145
+    147 149 151 153 155 157 159 161 163 165 167 169 171 173 175 177 179 181 183 185
+    187 189 191 
+263bda631805:9489:9489 [1] NVSHMEM INFO cudaDriverVersion 12080
+263bda631805:9490:9490 [2] NVSHMEM INFO cudaDriverVersion 12080
+263bda631805:9490:9490 [2] NVSHMEM INFO NVSHMEM symmetric heap kind = DEVICE selected
+  Build Variables             
+	NVSHMEM_ARTIFACT_VERSION=3.8.0 NVSHMEM_DEBUG=OFF NVSHMEM_DEVEL=OFF
+	NVSHMEM_DEFAULT_PMI2=OFF NVSHMEM_DEFAULT_PMIX=OFF NVSHMEM_DEFAULT_UCX=OFF
+	NVSHMEM_ENABLE_ALL_DEVICE_INLINING=OFF NVSHMEM_BUILD_P2P_ONLY=OFF
+	NVSHMEM_GPU_COLL_USE_LDST=OFF NVSHMEM_IBGDA_SUPPORT=ON
+	NVSHMEM_IBGDA_SUPPORT_GPUMEM_ONLY=OFF NVSHMEM_GPUNETIO_SUPPORT=ON
+	NVSHMEM_IBDEVX_SUPPORT=ON NVSHMEM_IBRC_SUPPORT=ON NVSHMEM_LIBFABRIC_SUPPORT=ON
+	NVSHMEM_MPI_SUPPORT=ON NVSHMEM_NVTX=ON NVSHMEM_PMIX_SUPPORT=ON
+	NVSHMEM_SHMEM_SUPPORT=ON NVSHMEM_TEST_STATIC_LIB=OFF
+	NVSHMEM_TIMEOUT_DEVICE_POLLING=OFF NVSHMEM_TRACE=OFF NVSHMEM_UCX_SUPPORT=ON
+	NVSHMEM_USE_DLMALLOC=OFF NVSHMEM_USE_NCCL=ON NVSHMEM_USE_GDRCOPY=ON
+	NVSHMEM_USE_MLX5DV=ON NVSHMEM_CFT_HANDLES_SUPPORT=OFF
+	NVSHMEM_PRIORITIZE_LOGICAL_ENDPOINT=OFF NVSHMEM_VERBOSE=OFF
+	CUDA_HOME=/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/build/cuda
+	LIBFABRIC_HOME=/data/tmp/libfabric_install MPI_HOME=/data/tmp/openmpi_install
+	NCCL_HOME=/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/nccl/build
+	NVSHMEM_PREFIX=/dvs/p4/build/sw/rel/gpgpu/toolkit/r12.9/main_nvshmem/install
+	PMIX_HOME=/data/tmp/pmix_install SHMEM_HOME=/data/tmp/openmpi_install
+	263bda631805:9489:9489 [1] NVSHMEM INFO NVSHMEM symmetric heap kind = DEVICE selected
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] nvshmemi_get_cucontext->cuCtxSynchronize->CUDA_SUCCESS) my_stream (nil)
+263bda631805:9489:9489 [1] NVSHMEM INFO in get_cucontext, queried and saved context for device: 1 context: 0x55cb53d3e6e0
+CUTLASS_HOME= UCX_HOME=/dvs/p4/build/sw/gpgpu/openucx/build
+
+Standard options:
+  NVSHMEM_VERSION              true (type: bool, default: false)
+	Print library version at startup
+  NVSHMEM_INFO                 true (type: bool, default: false)
+	Print environment variable options at startup
+  NVSHMEM_DISABLE_NVLS         false (type: bool, default: false)
+	Disable NVLS SHARP resources for collectives, even if available for platform
+  NVSHMEM_CPU_AFFINITY         "AUTO" (type: string, default: "AUTO")
+	263bda631805:9491:9491 [3] NVSHMEM INFO cudaDriverVersion 12080
+263bda631805:9491:9491 [3] NVSHMEM INFO NVSHMEM symmetric heap kind = DEVICE selected
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] nvshmemi_get_cucontext->cuCtxSynchronize->CUDA_SUCCESS) my_stream (nil)
+263bda631805:9491:9491 [3] NVSHMEM INFO in get_cucontext, queried and saved context for device: 3 context: 0x560bceb20870
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] nvshmemi_get_cucontext->cuCtxSynchronize->CUDA_SUCCESS) my_stream (nil)
+263bda631805:9490:9490 [2] NVSHMEM INFO in get_cucontext, queried and saved context for device: 2 context: 0x55c3d1ddd120
+Controls NUMA-aware CPU affinity pinning during initialization.
+	Allowed values: AUTO enables automatic NUMA-local pinning; OFF disables pinning.
+	AUTO only narrows current affinity and does not overwrite existing settings
+  NVSHMEM_SYMMETRIC_SIZE       1073741824 (type: size, default: 1073741824)
+	Specifies the size (in bytes) of the symmetric heap memory per PE. The
+	size is implementation-defined and must be at least as large as the integer
+	ceiling of the product of the numeric prefix and the scaling factor. The
+	character suffixes for the scaling factor are as follows:
+	
+	  *  k or K multiplies by 2^10 (kibibytes)
+	  *  m or M multiplies by 2^20 (mebibytes)
+	  *  g or G multiplies by 2^30 (gibibytes)
+	  *  t or T multiplies by 2^40 (tebibytes)
+	
+	For example, string '20m' is equivalent to the integer value 20971520, or 20
+	mebibytes. Similarly the string '3.1M' is equivalent to the integer value
+	3250586. Only one multiplier is recognized and any characters following the
+	multiplier are ignored, so '20kk' will not produce the same result as '20m'.
+	Usage of string '.5m' will yield the same result as the string '0.5m'.
+	An invalid value for NVSHMEM_SYMMETRIC_SIZE is an error, which the NVSHMEM
+	library shall report by either returning a nonzero value from
+	nvshmem_init_thread or causing program termination.
+  NVSHMEM_DEBUG                "INFO" (type: string, default: "")
+	Set to enable debugging messages.
+	Optional values: VERSION, WARN, INFO, ABORT, TRACE
+
+Bootstrap options:
+  NVSHMEM_BOOTSTRAP            "PMI" (type: string, default: "PMI")
+	Name of the default bootstrap that should be used to initialize NVSHMEM.
+	Allowed values: PMI, MPI, SHMEM, plugin, UID
+  NVSHMEM_BOOTSTRAP_PMI        "PMI" (type: string, default: "PMI")
+	Name of the PMI bootstrap that should be used to initialize NVSHMEM.
+	Allowed values: PMI, PMI-2, PMIX
+  NVSHMEM_BOOTSTRAP_PLUGIN     "" (type: string, default: "")
+	Absolute path to or name of the bootstrap plugin file to load when
+	NVSHMEM_BOOTSTRAP=plugin is specified
+  NVSHMEM_BOOTSTRAP_MPI_PLUGIN "nvshmem_bootstrap_mpi.so.3" (type: string, default: "nvshmem_bootstrap_mpi.so.3")
+	Absolute path to or name of the MPI bootstrap plugin file. 
+	NVSHMEM will search for the plugin based on linux linker priorities. See man
+	dlopen
+  NVSHMEM_BOOTSTRAP_SHMEM_PLUGIN "nvshmem_bootstrap_shmem.so.3" (type: string, default: "nvshmem_bootstrap_shmem.so.3")
+	Absolute path to or name of the SHMEM bootstrap plugin file. 
+	NVSHMEM will search for the plugin based on linux linker priorities. See man
+	dlopen
+  NVSHMEM_BOOTSTRAP_PMI_PLUGIN "nvshmem_bootstrap_pmi.so.3" (type: string, default: "nvshmem_bootstrap_pmi.so.3")
+	Absolute path to or name of the PMI bootstrap plugin file. 
+	NVSHMEM will search for the plugin based on linux linker priorities. See man
+	dlopen
+  NVSHMEM_BOOTSTRAP_PMI2_PLUGIN "nvshmem_bootstrap_pmi2.so.3" (type: string, default: "nvshmem_bootstrap_pmi2.so.3")
+	Absolute path to or name of the PMI-2 bootstrap plugin file. 
+	NVSHMEM will search for the plugin based on linux linker priorities. See man
+	dlopen
+  NVSHMEM_BOOTSTRAP_PMIX_PLUGIN "nvshmem_bootstrap_pmix.so.3" (type: string, default: "nvshmem_bootstrap_pmix.so.3")
+	Absolute path to or name of the PMIx bootstrap plugin file. 
+	NVSHMEM will search for the plugin based on linux linker priorities. See man
+	dlopen
+  NVSHMEM_BOOTSTRAP_UID_PLUGIN "nvshmem_bootstrap_uid.so.3" (type: string, default: "nvshmem_bootstrap_uid.so.3")
+	Absolute path to or name of the UID bootstrap plugin file. 
+	NVSHMEM will search for the plugin based on linux linker priorities. See man
+	dlopen
+
+Additional options:
+  NVSHMEM_CUDA_PATH            "" (type: string, default: "")
+	Path to directory containing libcuda.so (for use when not in default location)
+  NVSHMEM_DEBUG_ATTACH_DELAY   0 (type: int, default: 0)
+	Delay (in seconds) during the first call to NVSHMEM_INIT to allow for attaching
+	a debuggger (Default 0)
+  NVSHMEM_DEBUG_FILE           "" (type: string, default: "")
+	Debugging output filename, may contain %h for hostname and %p for pid
+  NVSHMEM_G_BUF_SIZE           4194304 (type: int, default: 4194304)
+	Size of the g_buf to perform shmem_g operations in parallel. Must be a multiple
+	of 16B.Default value means that shmem_g ops can be performed in parallel by 
+	(max #SMs) * 1024 (max #threads per SM) threads.
+  NVSHMEM_G_COALESCING_BUF_SIZE 67108864 (type: int, default: 67108864)
+	Size of buffer used for coalescing shmem_g operations. Must be a multiple of
+	256B (32 * 8).NVSHMEM requires its value to be G_BUF_SIZE * 16.
+  NVSHMEM_MAX_TEAMS            78 (type: long, default: 256)
+	Maximum number of simultaneous teams allowed
+  NVSHMEM_MAX_MEMORY_PER_GPU   274877906944 (type: size, default: 274877906944)
+	Maximum memory per GPU
+  NVSHMEM_MAX_PEER_STREAMS     16 (type: int, default: 16)
+	Maximum number of cuda streams per node
+  NVSHMEM_ENABLE_LOGICAL_ENDPOINT false (type: bool, default: false)
+	Enable logical endpoint support
+  NVSHMEM_DISABLE_CUDA_VMM     false (type: bool, default: false)
+	Disable use of CUDA VMM for P2P memory mapping. By default, CUDA VMM is enabled
+	on x86 and disabled on P9. CUDA VMM feature in NVSHMEM requires supported CUDA
+	Runtime and Driver versions.
+  NVSHMEM_DISABLE_P2P          false (type: bool, default: false)
+	Disable P2P connectivity of GPUs even when available
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] Created stream 0x560bcf6bd380 for device 3
+  NVSHMEM_DISABLE_MNNVL        false (type: bool, default: false)
+	Disable MNNVL connectivity for GPUs even when available
+  NVSHMEM_IGNORE_CUDA_MPS_ACTIVE_THREAD_PERCENTAGE false (type: bool, default: false)
+	When doing Multi-Process Per GPU (MPG) run, full API support is available only
+	if sum of CUDA_MPS_ACTIVE_THREAD_PERCENTAGE of processes running on a GPU is <=
+	100%. Through this variable, user can request NVSHMEM runtime to ignore the
+	active thread percentage and allow full MPG support. Users enable it at their
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] Created stream 0x55cb548f0260 for device 1
+	own risk as NVSHMEM might deadlock.
+  NVSHMEM_CUMEM_GRANULARITY    536870912 (type: size, default: 536870912)
+	Granularity for cuMemAlloc/cuMemCreate
+  NVSHMEM_PROXY_REQUEST_BATCH_MAX 32 (type: int, default: 32)
+	Maxmum number of requests that the proxy thread processes in a single iteration
+	of the progress loop.
+  NVSHMEM_REGION_MAX_SLOTS     4096 (type: int, default: 4096)
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] Created stream 0x55c3d29846e0 for device 2
+	Maximum number of concurrent device block regions
+  NVSHMEM_TMA_POLICY           "DISABLE" (type: string, default: "DISABLE")
+	Control TMA usage for point-to-point operations.
+	Allowed values: DISABLE, ENABLE, FORCE
+  NVSHMEM_TMA_MAX_BLOCKS       4096 (type: size, default: 4096)
+	Maximum number of CTAs that can register shared memory for TMA
+
+Collectives options:
+263bda631805:9491:9491 [3] NVSHMEM INFO target cpuset is empty.
+
+  NVSHMEM_DISABLE_NCCL         false (type: bool, default: false)
+	Disable use of NCCL for collective operations
+  NVSHMEM_BARRIER_DISSEM_KVAL  2 (type: int, default: 2)
+	Radix of the dissemination algorithm used for barriers
+  NVSHMEM_BARRIER_TG_DISSEM_KVAL 2 (type: int, default: 2)
+	Radix of the dissemination algorithm used for thread group barriers
+263bda631805:9491:9491 [3] NVSHMEM INFO Failed to set CPU affinity - skipping.
+
+  NVSHMEM_FCOLLECT_LL_THRESHOLD 2048 (type: size, default: 2048)
+	Message size threshold up to which fcollect LL algo will be used
+	
+263bda631805:9489:9489 [1] NVSHMEM INFO target cpuset is empty.
+
+  NVSHMEM_REDUCE_SCRATCH_SIZE  524288 (type: size, default: 524288)
+	Amount of symmetric heap memory (minimum 16B, multiple of 8B) reserved by
+	runtime for every team to implement reduce and reducescatter collectives
+	
+  NVSHMEM_BCAST_ALGO           0 (type: int, default: 0)
+	Broadcast algorithm to be used.
+	  * 0 - use default algorithm selection strategy
+	263bda631805:9489:9489 [1] NVSHMEM INFO Failed to set CPU affinity - skipping.
+
+263bda631805:9490:9490 [2] NVSHMEM INFO PE 2 pinned to NUMA node 0 (96 CPUs) for GPU 2
+
+  NVSHMEM_REDMAXLOC_ALGO       1 (type: int, default: 1)
+	Reduction algorithm to be used for MAXLOC operation.
+	  * 1 - default, flag alltoall algorithm
+	  * 2 - flat reduce + flat bcast
+	  * 3 - topo-aware two-level reduce + topo-aware bcast
+	
+  NVSHMEM_DISABLE_CE_COLLECTIVES true (type: bool, default: true)
+	Disable CopyEngine (CE) based on_stream collectives implementation
+
+Transport options:
+  NVSHMEM_REMOTE_TRANSPORT     "ibrc" (type: string, default: "ibrc")
+	Selected transport for remote operations: ibrc, ucx, libfabric, ibdevx,
+	gpunetio, none
+  NVSHMEM_ENABLE_MULTI_PORT    true (type: bool, default: true)
+	Enable transports to use multiple selected NICs per PE.
+  NVSHMEM_IBGDA_ENABLE_MULTI_PORT false (type: bool, default: false)
+	Deprecated compatibility alias for NVSHMEM_ENABLE_MULTI_PORT.
+  NVSHMEM_ENABLE_NIC_PE_MAPPING false (type: bool, default: false)
+	When not set or set to 0, a PE is assigned the NIC on the node that is closest
+	to it by distance. When set to 1, NVSHMEM either assigns NICs to PEs on a
+	round-robin basis or uses NVSHMEM_HCA_PE_MAPPING or NVSHMEM_HCA_LIST when they
+	are specified.
+  NVSHMEM_NETDEVS_POLICY       "AUTO" (type: string, default: "AUTO")
+	Policy for automatic NIC assignment when NVSHMEM_ENABLE_NIC_PE_MAPPING is 0.
+	AUTO preserves the default NVSHMEM behavior and balances over local NVSHMEM
+	EXTERNAL_SHARING_PCIE_SWITCH_NIC_EXCLUSIVE balances over all node-local GPUs to
+	avoid external NVSHMEM instances sharing PCIe-switch-local NICs when topology
+	permits; NICs may still be shared when there are fewer NICs than GPUs.
+  NVSHMEM_DISABLE_LOCAL_ONLY_PROXY false (type: bool, default: false)
+	When running on an NVLink-only configuaration (No-IB, No-UCX), completely
+	disable the proxy thread. This will disable device side global exit and device
+	side wait timeout polling (enabled by NVSHMEM_TIMEOUT_DEVICE_POLLING build-time
+	variable) because these are processed by the proxy thread.
+  NVSHMEM_TRANSPORT_BATCH_MAX_OPS 16 (type: int, default: 16)
+	Maximum number of consecutive proxy requests to mark with a transport batching
+	hint before ending the current transport-level batch. Applies only to
+	and operation types that implement batching hints.
+  NVSHMEM_IB_ENABLE_IBGDA      false (type: bool, default: false)
+	Set to enable GPU-initiated communication transport.
+  NVSHMEM_GPUNETIO_ENABLE_GDAKI false (type: bool, default: false)
+	Set to enable GPU-initiated communication transport via GPUNetIO.
+
+NVTX options:
+  NVSHMEM_NVTX                 "off" (type: string, default: "off")
+	Set to enable NVTX instrumentation. Accepts a comma separated list of
+	instrumentation groups. By default the NVTX instrumentation is disabled.
+	  init                : library setup
+	  alloc               : memory management
+	  launch              : kernel launch routines
+	  coll                : collective communications
+	  wait                : blocking point-to-point synchronization
+	  wait_on_stream      : point-to-point synchronization (on stream)
+	  test                : non-blocking point-to-point synchronization
+	  memorder            : memory ordering (quiet, fence)
+	  quiet_on_stream     : nvshmemx_quiet_on_stream
+	  atomic_fetch        : fetching atomic memory operations
+	  atomic_set          : non-fetchong atomic memory operations
+	  rma_blocking        : blocking remote memory access operations
+	  rma_nonblocking     : non-blocking remote memory access operations
+	  proxy               : activity of the proxy thread
+	  common              : init,alloc,launch,coll,memorder,wait,atomic_fetch,rma_blocking,proxy
+	  all                 : all groups
+	  off                 : disable all NVTX instrumentation
+
+Bootstrap Options:
+  NVSHMEM_BOOTSTRAP_UID_SOCK_IFNAME "" (type: string, default: "")
+	Name of the UID bootstrap socket interface name
+  NVSHMEM_BOOTSTRAP_UID_SOCK_FAMILY "" (type: string, default: "AF_INET")
+	Name of the UID bootstrap socket family name
+  NVSHMEM_BOOTSTRAP_UID_SESSION_ID "" (type: string, default: "")
+	Name of the UID bootstrap session identifier
+  NVSHMEM_BOOTSTRAP_SHMEM_MODE "" (type: string, default: "auto")
+	Select the OpenSHMEM bootstrap collective path.
+	Allowed values: auto, legacy, teams
+
+263bda631805:9488:9488 [0] NVSHMEM INFO PE 0 (process) affinity to 96 CPUs:
+     0  2  4  6  8 10 12 14 16 18 20 22 24 26 28 30 32 34 36 38 40 42 44 46 48 50
+    54 56 58 60 62 64 66 68 70 72 74 76 78 80 82 84 86 88 90 92 94 96 98 100 102
+    106 108 110 112 114 116 118 120 122 124 126 128 130 132 134 136 138 140 142 144
+    146 148 150 152 154 156 158 160 162 164 166 168 170 172 174 176 178 180 182 184
+    186 188 190 
+263bda631805:9488:9488 [0] NVSHMEM INFO cudaDriverVersion 12080
+263bda631805:9488:9488 [0] NVSHMEM INFO NVSHMEM symmetric heap kind = DEVICE selected
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] nvshmemi_get_cucontext->cuCtxSynchronize->CUDA_SUCCESS) my_stream (nil)
+263bda631805:9488:9488 [0] NVSHMEM INFO in get_cucontext, queried and saved context for device: 0 context: 0x55f969ff2540
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] Created stream 0x55f96abafa60 for device 0
+263bda631805:9488:9488 [0] NVSHMEM INFO PE 0 pinned to NUMA node 0 (96 CPUs) for GPU 0
+263bda631805:9489:9489 [1] NVSHMEM INFO NVLS: supported
+263bda631805:9491:9491 [3] NVSHMEM INFO NVLS: supported
+263bda631805:9490:9490 [2] NVSHMEM INFO NVLS: supported
+263bda631805:9488:9488 [0] NVSHMEM INFO NVLS: supported
+263bda631805:9489:9489 [1] NVSHMEM INFO ALGO: FCOLLECT_ALGO set to 0
+263bda631805:9489:9489 [1] NVSHMEM INFO ALGO: BCAST_ALGO set to 0
+263bda631805:9489:9489 [1] NVSHMEM INFO ALGO: REDUCE_ALGO set to 0 (0 -> 1)
+263bda631805:9489:9489 [1] NVSHMEM INFO ALGO: REDMAXLOC_ALGO set to 1
+263bda631805:9489:9489 [1] NVSHMEM INFO ALGO: REDUCESCATTER_ALGO set to 0
+263bda631805:9490:9490 [2] NVSHMEM INFO ALGO: FCOLLECT_ALGO set to 0
+263bda631805:9490:9490 [2] NVSHMEM INFO ALGO: BCAST_ALGO set to 0
+263bda631805:9490:9490 [2] NVSHMEM INFO ALGO: REDUCE_ALGO set to 0 (0 -> 1)
+263bda631805:9490:9490 [2] NVSHMEM INFO ALGO: REDMAXLOC_ALGO set to 1
+263bda631805:9490:9490 [2] NVSHMEM INFO ALGO: REDUCESCATTER_ALGO set to 0
+263bda631805:9491:9491 [3] NVSHMEM INFO ALGO: FCOLLECT_ALGO set to 0
+263bda631805:9491:9491 [3] NVSHMEM INFO ALGO: BCAST_ALGO set to 0
+263bda631805:9491:9491 [3] NVSHMEM INFO ALGO: REDUCE_ALGO set to 0 (0 -> 1)
+263bda631805:9491:9491 [3] NVSHMEM INFO ALGO: REDMAXLOC_ALGO set to 1
+263bda631805:9491:9491 [3] NVSHMEM INFO ALGO: REDUCESCATTER_ALGO set to 0
+263bda631805:9488:9488 [0] NVSHMEM INFO ALGO: FCOLLECT_ALGO set to 0
+263bda631805:9488:9488 [0] NVSHMEM INFO ALGO: BCAST_ALGO set to 0
+263bda631805:9488:9488 [0] NVSHMEM INFO ALGO: REDUCE_ALGO set to 0 (0 -> 1)
+263bda631805:9488:9488 [0] NVSHMEM INFO ALGO: REDMAXLOC_ALGO set to 1
+263bda631805:9488:9488 [0] NVSHMEM INFO ALGO: REDUCESCATTER_ALGO set to 0
+263bda631805:9491:9491 [3] NVSHMEM INFO NVML library found. libnvidia-ml.so.1
+263bda631805:9490:9490 [2] NVSHMEM INFO NVML library found. libnvidia-ml.so.1
+263bda631805:9488:9488 [0] NVSHMEM INFO NVML library found. libnvidia-ml.so.1
+263bda631805:9489:9489 [1] NVSHMEM INFO NVML library found. libnvidia-ml.so.1
+263bda631805:9488:9488 [0] NVSHMEM INFO team psync mem req 622596 bytes, team mem total req 388501672 bytes, max teams 78
+
+263bda631805:9490:9490 [2] NVSHMEM INFO team psync mem req 622596 bytes, team mem total req 388501672 bytes, max teams 78
+
+263bda631805:9491:9491 [3] NVSHMEM INFO team psync mem req 622596 bytes, team mem total req 388501672 bytes, max teams 78
+
+263bda631805:9489:9489 [1] NVSHMEM INFO team psync mem req 622596 bytes, team mem total req 388501672 bytes, max teams 78
+
+263bda631805:9491:9491 [3] NVSHMEM INFO NVSHMEM_ENABLE_MULTI_PORT = 1 (source: default)
+263bda631805:9488:9488 [0] NVSHMEM INFO NVSHMEM_ENABLE_MULTI_PORT = 1 (source: default)
+263bda631805:9490:9490 [2] NVSHMEM INFO NVSHMEM_ENABLE_MULTI_PORT = 1 (source: default)
+263bda631805:9489:9489 [1] NVSHMEM INFO NVSHMEM_ENABLE_MULTI_PORT = 1 (source: default)
+263bda631805:9490:9490 [2] NVSHMEM INFO Selected remote transport: ibrc
+./src/modules/transport/ibrc/ibrc.cpp:1952: error status: 7 (NVSHMEMX_ERROR_INTERNAL) no IB devices found
+
+263bda631805:9490:9490 [2] NVSHMEM INFO IBGDA Disabled by the environment.
+263bda631805:9491:9491 [3] NVSHMEM INFO Selected remote transport: ibrc
+263bda631805:9488:9488 [0] NVSHMEM INFO Selected remote transport: ibrc
+263bda631805:9489:9489 [1] NVSHMEM INFO Selected remote transport: ibrc
+./src/modules/transport/ibrc/ibrc.cpp:1952: error status: 7 (NVSHMEMX_ERROR_INTERNAL) no IB devices found
+
+263bda631805:9491:9491 [3] NVSHMEM INFO IBGDA Disabled by the environment.
+./src/modules/transport/ibrc/ibrc.cpp:1952: error status: 7 (NVSHMEMX_ERROR_INTERNAL) no IB devices found
+
+263bda631805:9488:9488 [0] NVSHMEM INFO IBGDA Disabled by the environment.
+./src/modules/transport/ibrc/ibrc.cpp:1952: error status: 7 (NVSHMEMX_ERROR_INTERNAL) no IB devices found
+
+263bda631805:9489:9489 [1] NVSHMEM INFO IBGDA Disabled by the environment.
+263bda631805:9491:9491 [3] NVSHMEM INFO NVML library found. libnvidia-ml.so.1
+263bda631805:9488:9488 [0] NVSHMEM INFO NVML library found. libnvidia-ml.so.1
+263bda631805:9490:9490 [2] NVSHMEM INFO NVML library found. libnvidia-ml.so.1
+263bda631805:9489:9489 [1] NVSHMEM INFO NVML library found. libnvidia-ml.so.1
+263bda631805:9488:9488 [0] NVSHMEM INFO NVSHMEM has set MAX_PEER_STREAMS to 1
+263bda631805:9489:9489 [1] NVSHMEM INFO NVSHMEM has set MAX_PEER_STREAMS to 1
+263bda631805:9490:9490 [2] NVSHMEM INFO NVSHMEM has set MAX_PEER_STREAMS to 1
+263bda631805:9491:9491 [3] NVSHMEM INFO NVSHMEM has set MAX_PEER_STREAMS to 1
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] job_connectivity: 1
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] job_connectivity: 1
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] job_connectivity: 1
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] job_connectivity: 1
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] job_connectivity: 1
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] job_connectivity: 1
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] job_connectivity: 1
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] job_connectivity: 1
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] job_connectivity: 1
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] job_connectivity: 1
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] job_connectivity: 1
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] job_connectivity: 1
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] status 0 cudaErrorInvalidValue 1 cudaErrorInvalidSymbol 13 cudaErrorInvalidMemcpyDirection 21 cudaErrorNoKernelImageForDevice 209
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] status 0 cudaErrorInvalidValue 1 cudaErrorInvalidSymbol 13 cudaErrorInvalidMemcpyDirection 21 cudaErrorNoKernelImageForDevice 209
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] status 0 cudaErrorInvalidValue 1 cudaErrorInvalidSymbol 13 cudaErrorInvalidMemcpyDirection 21 cudaErrorNoKernelImageForDevice 209
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] status 0 cudaErrorInvalidValue 1 cudaErrorInvalidSymbol 13 cudaErrorInvalidMemcpyDirection 21 cudaErrorNoKernelImageForDevice 209
+263bda631805:9489:9489 [1] NVSHMEM INFO NVSHMEM TMA policy = 0
+263bda631805:9490:9490 [2] NVSHMEM INFO NVSHMEM TMA policy = 0
+263bda631805:9491:9491 [3] NVSHMEM INFO NVSHMEM TMA policy = 0
+263bda631805:9488:9488 [0] NVSHMEM INFO NVSHMEM TMA policy = 0
+263bda631805:9489:9489 [1] NVSHMEM INFO P2P connected list: 0 1 2 3 
+263bda631805:9488:9488 [0] NVSHMEM INFO P2P connected list: 0 1 2 3 
+263bda631805:9490:9490 [2] NVSHMEM INFO P2P connected list: 0 1 2 3 
+263bda631805:9491:9491 [3] NVSHMEM INFO P2P connected list: 0 1 2 3 
+263bda631805:9489:9489 [1] NVSHMEM INFO NVSHMEM_TEAM_SHARED: start=0, stride=1, size=4
+263bda631805:9489:9489 [1] NVSHMEM INFO NVSHMEM_TEAM_MC_SHARED aliases NVSHMEM_TEAM_SHARED: start=0, stride=1, size=4
+263bda631805:9488:9488 [0] NVSHMEM INFO NVSHMEM_TEAM_SHARED: start=0, stride=1, size=4
+263bda631805:9488:9488 [0] NVSHMEM INFO NVSHMEM_TEAM_MC_SHARED aliases NVSHMEM_TEAM_SHARED: start=0, stride=1, size=4
+263bda631805:9490:9490 [2] NVSHMEM INFO NVSHMEM_TEAM_SHARED: start=0, stride=1, size=4
+263bda631805:9490:9490 [2] NVSHMEM INFO NVSHMEM_TEAM_MC_SHARED aliases NVSHMEM_TEAM_SHARED: start=0, stride=1, size=4
+263bda631805:9491:9491 [3] NVSHMEM INFO NVSHMEM_TEAM_SHARED: start=0, stride=1, size=4
+263bda631805:9491:9491 [3] NVSHMEM INFO NVSHMEM_TEAM_MC_SHARED aliases NVSHMEM_TEAM_SHARED: start=0, stride=1, size=4
+263bda631805:9491:9491 [3] NVSHMEM INFO NVSHMEMX_TEAM_NODE: start=0, stride=1, size=4
+263bda631805:9490:9490 [2] NVSHMEM INFO NVSHMEMX_TEAM_NODE: start=0, stride=1, size=4
+263bda631805:9489:9489 [1] NVSHMEM INFO NVSHMEMX_TEAM_NODE: start=0, stride=1, size=4
+263bda631805:9488:9488 [0] NVSHMEM INFO NVSHMEMX_TEAM_NODE: start=0, stride=1, size=4
+263bda631805:9488:9488 [0] NVSHMEM INFO FCOLLECT LL support: 4/4 PEs locally eligible; job-wide=1
+263bda631805:9490:9490 [2] NVSHMEM INFO NVSHMEMX_TEAM_SAME_MYPE_NODE: start=2, stride=4, size=1
+263bda631805:9489:9489 [1] NVSHMEM INFO NVSHMEMX_TEAM_SAME_MYPE_NODE: start=1, stride=4, size=1
+263bda631805:9488:9488 [0] NVSHMEM INFO NVSHMEMX_TEAM_SAME_MYPE_NODE: start=0, stride=4, size=1
+263bda631805:9491:9491 [3] NVSHMEM INFO NVSHMEMX_TEAM_SAME_MYPE_NODE: start=3, stride=4, size=1
+263bda631805:9489:9489 [1] NVSHMEM INFO NVSHMEMI_TEAM_SAME_GPU: start=1, stride=1, size=1
+263bda631805:9490:9490 [2] NVSHMEM INFO NVSHMEMI_TEAM_SAME_GPU: start=2, stride=1, size=1
+263bda631805:9491:9491 [3] NVSHMEM INFO NVSHMEMI_TEAM_SAME_GPU: start=3, stride=1, size=1
+263bda631805:9488:9488 [0] NVSHMEM INFO NVSHMEMI_TEAM_SAME_GPU: start=0, stride=1, size=1
+263bda631805:9489:9489 [1] NVSHMEM INFO NVSHMEMI_TEAM_GPU_LEADERS: start=0, stride=1, size=4
+263bda631805:9488:9488 [0] NVSHMEM INFO NVSHMEMI_TEAM_GPU_LEADERS: start=0, stride=1, size=4
+263bda631805:9491:9491 [3] NVSHMEM INFO NVSHMEMI_TEAM_GPU_LEADERS: start=0, stride=1, size=4
+263bda631805:9490:9490 [2] NVSHMEM INFO NVSHMEMI_TEAM_GPU_LEADERS: start=0, stride=1, size=4
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] cuIpcOpenMemHandle fromhandle 0x54000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] cuIpcOpenMemHandle tobuf 0x14020000000
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] cuIpcOpenMemHandle fromhandle 0x53000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] cuIpcOpenMemHandle tobuf 0x14020000000
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle fromhandle 0x53000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle tobuf 0x14020000000
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] cuIpcOpenMemHandle fromhandle 0x55000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] cuIpcOpenMemHandle tobuf 0x14020000000
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle fromhandle 0x54000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle tobuf 0x18020000000
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] cuIpcOpenMemHandle fromhandle 0x55000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] cuIpcOpenMemHandle tobuf 0x18020000000
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] cuIpcOpenMemHandle fromhandle 0x54000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] cuIpcOpenMemHandle tobuf 0x18020000000
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] cuIpcOpenMemHandle fromhandle 0x53000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] cuIpcOpenMemHandle tobuf 0x18020000000
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] cuIpcOpenMemHandle fromhandle 0x53000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] cuIpcOpenMemHandle tobuf 0x1c020000000
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle fromhandle 0x55000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle tobuf 0x1c020000000
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] cuIpcOpenMemHandle fromhandle 0x54000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] cuIpcOpenMemHandle tobuf 0x1c020000000
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] cuIpcOpenMemHandle fromhandle 0x55000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] cuIpcOpenMemHandle tobuf 0x1c020000000
+263bda631805:9489:9489 [1] NVSHMEM INFO Receiving shareable handle to PID 9489 over IPC Socket Handle 0x55cb5d97b0a0 => converted fd 133
+
+263bda631805:9491:9491 [3] NVSHMEM INFO Receiving shareable handle to PID 9491 over IPC Socket Handle 0x560bd8748250 => converted fd 133
+
+263bda631805:9490:9490 [2] NVSHMEM INFO Receiving shareable handle to PID 9490 over IPC Socket Handle 0x55c3dba0f000 => converted fd 133
+
+263bda631805:9488:9488 [0] NVSHMEM INFO Sending shareable handle from PID 9488 over IPC Socket Handle 0x55f9738f0190
+
+
+263bda631805:9491:9491 [3] ./src/host/team/team_internal.cpp:809 NVSHMEM WARN Skipping NVLINK SHARP resource initialized for team ID: 3
+
+
+263bda631805:9491:9491 [3] ./src/host/team/team_internal.cpp:809 NVSHMEM WARN Skipping NVLINK SHARP resource initialized for team ID: 4
+
+
+263bda631805:9490:9490 [2] ./src/host/team/team_internal.cpp:809 NVSHMEM WARN Skipping NVLINK SHARP resource initialized for team ID: 3
+
+
+263bda631805:9490:9490 [2] ./src/host/team/team_internal.cpp:809 NVSHMEM WARN Skipping NVLINK SHARP resource initialized for team ID: 4
+
+
+263bda631805:9488:9488 [0] ./src/host/team/team_internal.cpp:809 NVSHMEM WARN Skipping NVLINK SHARP resource initialized for team ID: 3
+
+
+263bda631805:9488:9488 [0] ./src/host/team/team_internal.cpp:809 NVSHMEM WARN Skipping NVLINK SHARP resource initialized for team ID: 4
+
+
+263bda631805:9489:9489 [1] ./src/host/team/team_internal.cpp:809 NVSHMEM WARN Skipping NVLINK SHARP resource initialized for team ID: 3
+
+
+263bda631805:9489:9489 [1] ./src/host/team/team_internal.cpp:809 NVSHMEM WARN Skipping NVLINK SHARP resource initialized for team ID: 4
+
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:9491:9491 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] job_connectivity: 1
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] job_connectivity: 1
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] job_connectivity: 1
+263bda631805:9488:9488 [0] NVSHMEM INFO [0] job_connectivity: 1
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] job_connectivity: 1
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] job_connectivity: 1
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] job_connectivity: 1
+263bda631805:9490:9490 [2] NVSHMEM INFO [2] job_connectivity: 1
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] job_connectivity: 1
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] job_connectivity: 1
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] job_connectivity: 1
+263bda631805:9489:9489 [1] NVSHMEM INFO [1] job_connectivity: 1
+NVSHMEM-SELFTEST: PASS 4 PEs, 40 teams, NVLS supported, max |err| 0 over 81 allreduces x 40 tiles (bf16 1x128 of stride 5120, NVLS_ONE_SHOT_PULL_NBI)
+263bda631805:9488:9488 [0] NVSHMEM INFO [9488] in nvshmem_finalize:
+263bda631805:9490:9490 [2] NVSHMEM INFO [9490] in nvshmem_finalize:
+263bda631805:9491:9491 [3] NVSHMEM INFO [9491] in nvshmem_finalize:
+263bda631805:9489:9489 [1] NVSHMEM INFO [9489] in nvshmem_finalize:
+263bda631805:9491:9491 [3] NVSHMEM INFO In nvshmemi_proxy_finalize
+263bda631805:9490:9490 [2] NVSHMEM INFO In nvshmemi_proxy_finalize
+263bda631805:9491:9491 [3] NVSHMEM INFO In nvshmemi_teardown_handles
+263bda631805:9490:9490 [2] NVSHMEM INFO In nvshmemi_teardown_handles
+263bda631805:9491:9491 [3] NVSHMEM INFO In nvshmemi_transport_finalize
+263bda631805:9490:9490 [2] NVSHMEM INFO In nvshmemi_transport_finalize
+263bda631805:9489:9489 [1] NVSHMEM INFO In nvshmemi_proxy_finalize
+263bda631805:9489:9489 [1] NVSHMEM INFO In nvshmemi_teardown_handles
+263bda631805:9489:9489 [1] NVSHMEM INFO In nvshmemi_transport_finalize
+263bda631805:9488:9488 [0] NVSHMEM INFO In nvshmemi_proxy_finalize
+263bda631805:9488:9488 [0] NVSHMEM INFO In nvshmemi_teardown_handles
+263bda631805:9488:9488 [0] NVSHMEM INFO In nvshmemi_transport_finalize

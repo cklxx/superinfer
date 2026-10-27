@@ -1,0 +1,83 @@
+rank 3: DIAG non-faithful diagnostic: layers 1 of 40, hc off, allreduce local copy (no NVSHMEM)
+rank 3: plan: 26 ops, activations bf16, weights w4a8, 9.35 GiB
+rank 3: layout: 4 ranks, 3 collectives per token
+/workspace/superinfer/superinfer/mpk/builders/weights.py:560: UserWarning: The given buffer is not writable, and PyTorch does not support non-writable tensors. This means you can write to the underlying (supposedly non-writable) buffer using the tensor. You may want to copy the buffer to protect its data or make it writable before converting it to a tensor. This type of warning will be suppressed for the rest of this program. (Triggered internally at /pytorch/torch/csrc/utils/tensor_new.cpp:1578.)
+  host = torch.frombuffer(data, dtype=getattr(torch, LOAD_DTYPES[dtype]))
+rank 3: loaded 602 tensors in 10.6s on mirage
+sm_cnt:  132
+Compiling megakernel using the following command line:
+['/usr/local/cuda/bin/nvcc', '/workspace/tmp/tmp0e4oyx7b/test.cu', '-O3', '-lineinfo', '-I/root/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/include/python3.12', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/tools/util/include', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/json/include', '-DMAX_WORKER_PER_SCHEDULER=9', '-DMIRAGE_USE_CUTLASS_KERNEL=1', '-gencode=arch=compute_90a,code=sm_90a', '-DMPK_ENABLE_TMA', '-DMIRAGE_GRACE_HOPPER', '-DNDEBUG', '-shared', '-std=c++20', '-rdc=false', '-use_fast_math', '-lcuda', '-lcudart', '-lstdc++fs', '-Xcompiler=-fPIC', '--expt-relaxed-constexpr', '-o', '/workspace/tmp/tmp0e4oyx7b/test.cpython-312-x86_64-linux-gnu.so', '-DMPK_TARGET_CC=90', '-DMIRAGE_BACKEND_USE_CUDA', '-DMODE_OFFLINE', '-DMPK_MAX_NUM_BATCHED_REQUESTS=1', '-DMPK_MAX_NUM_BATCHED_TOKENS=1', '-DMPK_MAX_TOKENS_PER_REQUEST=1', '-DMPK_MAX_NUM_PAGES=1', '-DMPK_NUM_KV_GROUPS=1', '-DMPK_MAX_SEQ_LENGTH=20']
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm100_blockscaled_sparse_mma_warpspecialized.hpp(902): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(layout_SFB_));
+                            ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm100_blockscaled_mma_warpspecialized.hpp(717): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(layout_SFB_));
+                            ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm100_blockscaled_mma_array_warpspecialized.hpp(716): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(layout_SFB));
+                            ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm100_blockscaled_mma_mixed_tma_cpasync_warpspecialized.hpp(554): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(layout_SFB_));
+                            ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm103_blockscaled_mma_warpspecialized.hpp(682): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(params.layout_SFB));
+                            ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm103_blockscaled_mma_array_warpspecialized.hpp(810): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(layout_SFB));
+                            ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/persistent_kernel.cuh(949): warning #177-D: variable "num_schedulers" was declared but never referenced
+    int const num_schedulers =
+              ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/persistent_kernel.cuh(951): warning #177-D: variable "num_schedulers_per_sm" was declared but never referenced
+    int const num_schedulers_per_sm = SCHEDULERS_PER_BLOCK;
+              ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/persistent_kernel.cuh(1133): warning #177-D: variable "_trace_t" was declared but never referenced
+        bool _trace_t =
+             ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/persistent_kernel.cuh(974): warning #20054-D: dynamic initialization is not supported for a function-scope static __shared__ variable within a __device__/__global__ function
+    __attribute__((shared)) TaskDesc task_descs[TASK_DESCS_BUFFER_LENGTH];
+                                     ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/persistent_kernel.cuh(1644): warning #177-D: variable "expected_num_meta" was declared but never referenced
+    size_t expected_num_meta = 7 + 1 * 4;
+           ^
+
+ptxas info    : (C7510) Potential Performance Loss: wgmma.mma_async instructions are serialized due to wgmma pipeline crossing function boundary at a function call in the function '_Z17persistent_kernelN6mirage7runtime13RuntimeConfigE'
+Saved compiled kernel to: /workspace/iam/A-L1-local-p16/mpk-v41-9hmvg5d_/mpk_launcher_rank3.cpython-312-x86_64-linux-gnu.so
+Finished megakernel compilation...
+[MPK INIT] Total tasks: 1395, Total events: 42
+rank 3: compiled the persistent kernel in 92.4s
+rank 3: warmup: 0 requests in 0.0s
+worker kernel & scheduler kernel
+smem size: 205824
+Finished Launching Persistent Kernel (Async)
+MPK-STEP: device error after step 16 (the last step observed, -1 none; 16 changes seen): AcceleratorError
+Exception in thread Thread-1 (_run):
+Traceback (most recent call last):
+  File "/root/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "/workspace/superinfer/superinfer/mpk/adapters/mirage/wire.py", line 1134, in _run
+    self.stream.synchronize()
+  File "/workspace/superinfer/.venv/lib/python3.12/site-packages/torch/cuda/streams.py", line 102, in synchronize
+    super().synchronize()
+torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
+
+BENCH-W4A8: FAIL MPI worker AcceleratorError: CUDA error: an illegal memory access was encountered

@@ -1,0 +1,251 @@
+========= COMPUTE-SANITIZER
+========= Invalid __global__ read of size 2 bytes
+=========     at void kernel::embedding_kernel<type::bfloat16_t, (int)1, (int)5120, (int)5120>(const void *, const void *, void *)+0x1380 in embedding.cuh:62
+=========     by thread (32,0,0) in block (1,0,0)
+=========     Address 0x7fe466571840 is out of bounds
+=========     and is 246880321 bytes after the nearest allocation at 0x7fe457000000 of size 10485760 bytes
+=========         Device Frame: _execute_task(const mirage::runtime::TaskDesc *, const mirage::runtime::RuntimeConfig &)+0x1280 in test.cu:309
+=========         Device Frame: execute_worker(mirage::runtime::RuntimeConfig)+0x1220 in persistent_kernel.cuh:1150
+=========         Device Frame: worker_kernel(mirage::runtime::RuntimeConfig)+0x10 in persistent_kernel.cuh:1543
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: launch_persistent_kernel [0x13451] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame:  [0x1350e] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame: cfunction_call [0x1407074] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: _PyObject_Call_Prepend [0x140fb6f] in python
+=========         Host Frame: slot_tp_call [0x1473727] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: PyEval_EvalCode [0x14723dd] in python
+=========         Host Frame: builtin_exec [0x147498b] in python
+=========         Host Frame: cfunction_vectorcall_FASTCALL_KEYWORDS [0x1405c8c] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x14188e0] in python
+=========         Host Frame: pymain_run_module [0x15893b7] in python
+=========         Host Frame: Py_RunMain [0x1588e18] in python
+=========         Host Frame: pymain_main [0x1588a8e] in python
+=========         Host Frame: main [0x15888f5] in python
+========= 
+========= Invalid __global__ read of size 2 bytes
+=========     at void kernel::embedding_kernel<type::bfloat16_t, (int)1, (int)5120, (int)5120>(const void *, const void *, void *)+0x1380 in embedding.cuh:62
+=========     by thread (33,0,0) in block (1,0,0)
+=========     Address 0x7fe466571842 is out of bounds
+=========     and is 246880323 bytes after the nearest allocation at 0x7fe457000000 of size 10485760 bytes
+=========         Device Frame: _execute_task(const mirage::runtime::TaskDesc *, const mirage::runtime::RuntimeConfig &)+0x1280 in test.cu:309
+=========         Device Frame: execute_worker(mirage::runtime::RuntimeConfig)+0x1220 in persistent_kernel.cuh:1150
+=========         Device Frame: worker_kernel(mirage::runtime::RuntimeConfig)+0x10 in persistent_kernel.cuh:1543
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: launch_persistent_kernel [0x13451] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame:  [0x1350e] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame: cfunction_call [0x1407074] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: _PyObject_Call_Prepend [0x140fb6f] in python
+=========         Host Frame: slot_tp_call [0x1473727] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: PyEval_EvalCode [0x14723dd] in python
+=========         Host Frame: builtin_exec [0x147498b] in python
+=========         Host Frame: cfunction_vectorcall_FASTCALL_KEYWORDS [0x1405c8c] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x14188e0] in python
+=========         Host Frame: pymain_run_module [0x15893b7] in python
+=========         Host Frame: Py_RunMain [0x1588e18] in python
+=========         Host Frame: pymain_main [0x1588a8e] in python
+=========         Host Frame: main [0x15888f5] in python
+========= 
+========= Invalid __global__ read of size 2 bytes
+=========     at void kernel::embedding_kernel<type::bfloat16_t, (int)1, (int)5120, (int)5120>(const void *, const void *, void *)+0x1380 in embedding.cuh:62
+=========     by thread (34,0,0) in block (1,0,0)
+=========     Address 0x7fe466571844 is out of bounds
+=========     and is 246880325 bytes after the nearest allocation at 0x7fe457000000 of size 10485760 bytes
+=========         Device Frame: _execute_task(const mirage::runtime::TaskDesc *, const mirage::runtime::RuntimeConfig &)+0x1280 in test.cu:309
+=========         Device Frame: execute_worker(mirage::runtime::RuntimeConfig)+0x1220 in persistent_kernel.cuh:1150
+=========         Device Frame: worker_kernel(mirage::runtime::RuntimeConfig)+0x10 in persistent_kernel.cuh:1543
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: launch_persistent_kernel [0x13451] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame:  [0x1350e] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame: cfunction_call [0x1407074] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: _PyObject_Call_Prepend [0x140fb6f] in python
+=========         Host Frame: slot_tp_call [0x1473727] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: PyEval_EvalCode [0x14723dd] in python
+=========         Host Frame: builtin_exec [0x147498b] in python
+=========         Host Frame: cfunction_vectorcall_FASTCALL_KEYWORDS [0x1405c8c] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x14188e0] in python
+=========         Host Frame: pymain_run_module [0x15893b7] in python
+=========         Host Frame: Py_RunMain [0x1588e18] in python
+=========         Host Frame: pymain_main [0x1588a8e] in python
+=========         Host Frame: main [0x15888f5] in python
+========= 
+========= Invalid __global__ read of size 2 bytes
+=========     at void kernel::embedding_kernel<type::bfloat16_t, (int)1, (int)5120, (int)5120>(const void *, const void *, void *)+0x1380 in embedding.cuh:62
+=========     by thread (35,0,0) in block (1,0,0)
+=========     Address 0x7fe466571846 is out of bounds
+=========     and is 246880327 bytes after the nearest allocation at 0x7fe457000000 of size 10485760 bytes
+=========         Device Frame: _execute_task(const mirage::runtime::TaskDesc *, const mirage::runtime::RuntimeConfig &)+0x1280 in test.cu:309
+=========         Device Frame: execute_worker(mirage::runtime::RuntimeConfig)+0x1220 in persistent_kernel.cuh:1150
+=========         Device Frame: worker_kernel(mirage::runtime::RuntimeConfig)+0x10 in persistent_kernel.cuh:1543
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: launch_persistent_kernel [0x13451] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame:  [0x1350e] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame: cfunction_call [0x1407074] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: _PyObject_Call_Prepend [0x140fb6f] in python
+=========         Host Frame: slot_tp_call [0x1473727] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: PyEval_EvalCode [0x14723dd] in python
+=========         Host Frame: builtin_exec [0x147498b] in python
+=========         Host Frame: cfunction_vectorcall_FASTCALL_KEYWORDS [0x1405c8c] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x14188e0] in python
+=========         Host Frame: pymain_run_module [0x15893b7] in python
+=========         Host Frame: Py_RunMain [0x1588e18] in python
+=========         Host Frame: pymain_main [0x1588a8e] in python
+=========         Host Frame: main [0x15888f5] in python
+========= 
+========= Invalid __global__ read of size 2 bytes
+=========     at void kernel::embedding_kernel<type::bfloat16_t, (int)1, (int)5120, (int)5120>(const void *, const void *, void *)+0x1380 in embedding.cuh:62
+=========     by thread (36,0,0) in block (1,0,0)
+=========     Address 0x7fe466571848 is out of bounds
+=========     and is 246880329 bytes after the nearest allocation at 0x7fe457000000 of size 10485760 bytes
+=========         Device Frame: _execute_task(const mirage::runtime::TaskDesc *, const mirage::runtime::RuntimeConfig &)+0x1280 in test.cu:309
+=========         Device Frame: execute_worker(mirage::runtime::RuntimeConfig)+0x1220 in persistent_kernel.cuh:1150
+=========         Device Frame: worker_kernel(mirage::runtime::RuntimeConfig)+0x10 in persistent_kernel.cuh:1543
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: launch_persistent_kernel [0x13451] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame:  [0x1350e] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame: cfunction_call [0x1407074] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: _PyObject_Call_Prepend [0x140fb6f] in python
+=========         Host Frame: slot_tp_call [0x1473727] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: PyEval_EvalCode [0x14723dd] in python
+=========         Host Frame: builtin_exec [0x147498b] in python
+=========         Host Frame: cfunction_vectorcall_FASTCALL_KEYWORDS [0x1405c8c] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x14188e0] in python
+=========         Host Frame: pymain_run_module [0x15893b7] in python
+=========         Host Frame: Py_RunMain [0x1588e18] in python
+=========         Host Frame: pymain_main [0x1588a8e] in python
+=========         Host Frame: main [0x15888f5] in python
+========= 
+========= Invalid __global__ read of size 2 bytes
+=========     at void kernel::embedding_kernel<type::bfloat16_t, (int)1, (int)5120, (int)5120>(const void *, const void *, void *)+0x1380 in embedding.cuh:62
+=========     by thread (37,0,0) in block (1,0,0)
+=========     Address 0x7fe46657184a is out of bounds
+=========     and is 246880331 bytes after the nearest allocation at 0x7fe457000000 of size 10485760 bytes
+=========         Device Frame: _execute_task(const mirage::runtime::TaskDesc *, const mirage::runtime::RuntimeConfig &)+0x1280 in test.cu:309
+=========         Device Frame: execute_worker(mirage::runtime::RuntimeConfig)+0x1220 in persistent_kernel.cuh:1150
+=========         Device Frame: worker_kernel(mirage::runtime::RuntimeConfig)+0x10 in persistent_kernel.cuh:1543
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: launch_persistent_kernel [0x13451] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame:  [0x1350e] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame: cfunction_call [0x1407074] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: _PyObject_Call_Prepend [0x140fb6f] in python
+=========         Host Frame: slot_tp_call [0x1473727] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: PyEval_EvalCode [0x14723dd] in python
+=========         Host Frame: builtin_exec [0x147498b] in python
+=========         Host Frame: cfunction_vectorcall_FASTCALL_KEYWORDS [0x1405c8c] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x14188e0] in python
+=========         Host Frame: pymain_run_module [0x15893b7] in python
+=========         Host Frame: Py_RunMain [0x1588e18] in python
+=========         Host Frame: pymain_main [0x1588a8e] in python
+=========         Host Frame: main [0x15888f5] in python
+========= 
+========= Invalid __global__ read of size 2 bytes
+=========     at void kernel::embedding_kernel<type::bfloat16_t, (int)1, (int)5120, (int)5120>(const void *, const void *, void *)+0x1380 in embedding.cuh:62
+=========     by thread (38,0,0) in block (1,0,0)
+=========     Address 0x7fe46657184c is out of bounds
+=========     and is 246880333 bytes after the nearest allocation at 0x7fe457000000 of size 10485760 bytes
+=========         Device Frame: _execute_task(const mirage::runtime::TaskDesc *, const mirage::runtime::RuntimeConfig &)+0x1280 in test.cu:309
+=========         Device Frame: execute_worker(mirage::runtime::RuntimeConfig)+0x1220 in persistent_kernel.cuh:1150
+=========         Device Frame: worker_kernel(mirage::runtime::RuntimeConfig)+0x10 in persistent_kernel.cuh:1543
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: launch_persistent_kernel [0x13451] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame:  [0x1350e] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame: cfunction_call [0x1407074] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: _PyObject_Call_Prepend [0x140fb6f] in python
+=========         Host Frame: slot_tp_call [0x1473727] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: PyEval_EvalCode [0x14723dd] in python
+=========         Host Frame: builtin_exec [0x147498b] in python
+=========         Host Frame: cfunction_vectorcall_FASTCALL_KEYWORDS [0x1405c8c] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x14188e0] in python
+=========         Host Frame: pymain_run_module [0x15893b7] in python
+=========         Host Frame: Py_RunMain [0x1588e18] in python
+=========         Host Frame: pymain_main [0x1588a8e] in python
+=========         Host Frame: main [0x15888f5] in python
+========= 
+========= Invalid __global__ read of size 2 bytes
+=========     at void kernel::embedding_kernel<type::bfloat16_t, (int)1, (int)5120, (int)5120>(const void *, const void *, void *)+0x1380 in embedding.cuh:62
+=========     by thread (39,0,0) in block (1,0,0)
+=========     Address 0x7fe46657184e is out of bounds
+=========     and is 246880335 bytes after the nearest allocation at 0x7fe457000000 of size 10485760 bytes
+=========         Device Frame: _execute_task(const mirage::runtime::TaskDesc *, const mirage::runtime::RuntimeConfig &)+0x1280 in test.cu:309
+=========         Device Frame: execute_worker(mirage::runtime::RuntimeConfig)+0x1220 in persistent_kernel.cuh:1150
+=========         Device Frame: worker_kernel(mirage::runtime::RuntimeConfig)+0x10 in persistent_kernel.cuh:1543
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: launch_persistent_kernel [0x13451] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame:  [0x1350e] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame: cfunction_call [0x1407074] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: _PyObject_Call_Prepend [0x140fb6f] in python
+=========         Host Frame: slot_tp_call [0x1473727] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: PyEval_EvalCode [0x14723dd] in python
+=========         Host Frame: builtin_exec [0x147498b] in python
+=========         Host Frame: cfunction_vectorcall_FASTCALL_KEYWORDS [0x1405c8c] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x14188e0] in python
+=========         Host Frame: pymain_run_module [0x15893b7] in python
+=========         Host Frame: Py_RunMain [0x1588e18] in python
+=========         Host Frame: pymain_main [0x1588a8e] in python
+=========         Host Frame: main [0x15888f5] in python
+========= 
+========= Invalid __global__ read of size 2 bytes
+=========     at void kernel::embedding_kernel<type::bfloat16_t, (int)1, (int)5120, (int)5120>(const void *, const void *, void *)+0x1380 in embedding.cuh:62
+=========     by thread (40,0,0) in block (1,0,0)
+=========     Address 0x7fe466571850 is out of bounds
+=========     and is 246880337 bytes after the nearest allocation at 0x7fe457000000 of size 10485760 bytes
+=========         Device Frame: _execute_task(const mirage::runtime::TaskDesc *, const mirage::runtime::RuntimeConfig &)+0x1280 in test.cu:309
+=========         Device Frame: execute_worker(mirage::runtime::RuntimeConfig)+0x1220 in persistent_kernel.cuh:1150
+=========         Device Frame: worker_kernel(mirage::runtime::RuntimeConfig)+0x10 in persistent_kernel.cuh:1543
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: launch_persistent_kernel [0x13451] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame:  [0x1350e] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame: cfunction_call [0x1407074] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: _PyObject_Call_Prepend [0x140fb6f] in python
+=========         Host Frame: slot_tp_call [0x1473727] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: PyEval_EvalCode [0x14723dd] in python
+=========         Host Frame: builtin_exec [0x147498b] in python
+=========         Host Frame: cfunction_vectorcall_FASTCALL_KEYWORDS [0x1405c8c] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x14188e0] in python
+=========         Host Frame: pymain_run_module [0x15893b7] in python
+=========         Host Frame: Py_RunMain [0x1588e18] in python
+=========         Host Frame: pymain_main [0x1588a8e] in python
+=========         Host Frame: main [0x15888f5] in python
+========= 
+========= Invalid __global__ read of size 2 bytes
+=========     at void kernel::embedding_kernel<type::bfloat16_t, (int)1, (int)5120, (int)5120>(const void *, const void *, void *)+0x1380 in embedding.cuh:62
+=========     by thread (41,0,0) in block (1,0,0)
+=========     Address 0x7fe466571852 is out of bounds
+=========     and is 246880339 bytes after the nearest allocation at 0x7fe457000000 of size 10485760 bytes
+=========         Device Frame: _execute_task(const mirage::runtime::TaskDesc *, const mirage::runtime::RuntimeConfig &)+0x1280 in test.cu:309
+=========         Device Frame: execute_worker(mirage::runtime::RuntimeConfig)+0x1220 in persistent_kernel.cuh:1150
+=========         Device Frame: worker_kernel(mirage::runtime::RuntimeConfig)+0x10 in persistent_kernel.cuh:1543
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========         Host Frame: launch_persistent_kernel [0x13451] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame:  [0x1350e] in test.cpython-312-x86_64-linux-gnu.so
+=========         Host Frame: cfunction_call [0x1407074] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: _PyObject_Call_Prepend [0x140fb6f] in python
+=========         Host Frame: slot_tp_call [0x1473727] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x141872e] in python
+=========         Host Frame: PyEval_EvalCode [0x14723dd] in python
+=========         Host Frame: builtin_exec [0x147498b] in python
+=========         Host Frame: cfunction_vectorcall_FASTCALL_KEYWORDS [0x1405c8c] in python
+=========         Host Frame: _PyEval_EvalFrameDefault [0x14188e0] in python
+=========         Host Frame: pymain_run_module [0x15893b7] in python
+=========         Host Frame: Py_RunMain [0x1588e18] in python
+=========         Host Frame: pymain_main [0x1588a8e] in python
+=========         Host Frame: main [0x15888f5] in python
+========= 

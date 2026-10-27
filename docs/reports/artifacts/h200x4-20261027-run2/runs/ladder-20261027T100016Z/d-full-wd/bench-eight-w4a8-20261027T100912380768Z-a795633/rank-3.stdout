@@ -1,0 +1,5 @@
+UNMEASURED: rank has not launched
+rank 3: plan: 1303 ops, activations bf16, weights w4a8, 278.03 GiB
+rank 3: layout: 4 ranks, 81 collectives per token
+/workspace/superinfer/superinfer/mpk/builders/weights.py:560: UserWarning: The given buffer is not writable, and PyTorch does not support non-writable tensors. This means you can write to the underlying (supposedly non-writable) buffer using the tensor. You may want to copy the buffer to protect its data or make it writable before converting it to a tensor. This type of warning will be suppressed for the rest of this program. (Triggered internally at /pytorch/torch/csrc/utils/tensor_new.cpp:1578.)
+  host = torch.frombuffer(data, dtype=getattr(torch, LOAD_DTYPES[dtype]))
