@@ -36,6 +36,10 @@
 #include "tasks/hopper/v41_router_topk_hopper.cuh"
 #include "tasks/hopper/v41_sparse_mla_hopper.cuh"
 #include "tasks/hopper/v41_swa_kv_store_hopper.cuh"
+// Speculative decoding: arch-neutral SIMT bodies. 63af900 includes them for blackwell only, so an sm_90a graph with
+// mtp_verify_strict / mtp_accept_commit / mtp_prepare_verify / mtp_*_scatter tasks did not compile. Unguarded, as there.
+#include "tasks/speculative_decoding/mtp_token_ops.cuh"
+#include "tasks/speculative_decoding/target_verify_mtp.cuh"
 // Blackwell task impls
 
 #include "tasks/blackwell/argmax_sm100.cuh"
