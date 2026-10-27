@@ -104,3 +104,61 @@ python -m pytest tests -q
 Result: **440 passed, 98 skipped, 2 warnings in 485.02s (0:08:05)**.
 The initial shell lacked `libcudart.so.12`; adding its existing cache directory resolved
 four native metadata-planning import failures. The acceptance run used the final source.
+
+## The observation (steps.json) contract
+
+`dspark_bench.run` and `reduce_mode` read this file, and they define the contract. Every row below is a
+`require(...)` in `superinfer/mpk/adapters/mirage/dspark_bench.py`. "CPU" means `runtime == "cpu"`, which
+`dspark_executor.py` writes today. "Device" means anything else; nothing writes it yet.
+
+Top level:
+
+| field | CPU (dspark_executor) | device (required) |
+|---|---|---|
+| `engine` | `"mpk"` | `"mpk"` |
+| `runtime` | `"cpu"` | `"mirage"` |
+| `dtype` | `"bf16"` (activations) | `"bf16"` |
+| `weights` | `"bf16"` or `"w4a8"`: the checkpoint's actual storage | `release_cut(8)["weights"]`, i.e. `"w4a8"` |
+| `measured_on` | `"cpu"` | `"device"` |
+| `protocol` | `asdict(Protocol)` of the run; the bench takes it as the default | must equal the requested protocol, default `single_card.PROTOCOL` (2048 in, 256 out, 100 warmup, 3 reps) |
+| `config` | the checkpoint's `text_config`; supplies top-k, expert count and layer count | not read: the bench uses the release (top-k 6 of 384 experts, 40 target layers) |
+| `layouts` | one row per requested `--layout`, each `{world, modes}` | the same; the default `--layout` is both 1 and 8 |
+| `measurement_scope`, `duration_ms_note`, `checkpoint_sha256` | written | optional; copied into the report |
+
+`layouts[].modes`: exactly the five `POLICIES`, each `{mode, draft_tokens, reps}`:
+`spec_fixed` with k = 1, 2, 4, 8, and `spec_confidence` with cap 8. `reps` has `protocol.reps` entries.
+Each rep has:
+
+| field | unit | rule | CPU | device |
+|---|---|---|---|---|
+| `base_ids` | token ids | `protocol.out` long, equal to `output_ids` (paired greedy base) | `Executor.base` | the base engine on the same prompt |
+| `output_ids` | token ids | `protocol.out` long; equals the concatenation of each step's committed prefix | the strict-verify loop | the device commit buffer |
+| `ttft_ms` | ms | `null` on CPU; positive on device | `null` | launch to first token, CUDA event |
+| `steps` | list | at least one; ends exactly at the output budget | `Executor.request` | the persistent on-card step log |
+
+Each step:
+
+| field | unit | rule |
+|---|---|---|
+| `draft_ids` | token ids | length L <= k; for fixed, L = min(k, remaining - 1); for confidence, L = min(`selected_length(confidences, curve)`, remaining - 1) |
+| `target_ids` | token ids | L + 1: the target argmax at the golden row and at each draft row |
+| `confidences` | probability in [0, 1] | exactly k values, the full capped draft block, not only the verified prefix |
+| `accepted_tokens` | count | equals the first mismatch of `draft_ids` against `target_ids` (strict greedy, as in `target_verify_mtp.cuh`) |
+| `duration_ms` | ms | CPU: `null` plus a non-empty `duration_ms_note`. Device: positive; one full draft/target/verify/commit iteration |
+| `collectives` | count | executed allreduces in this iteration, target and draft. World 1: 0. Device world 8: at least `release_cut(8)["collectives"][0]` (81). CPU world 8: at least 2 x layers + 1 |
+| `expert_ids` | expert ids | a key `"0"` .. `"<layers-1>"` for every target layer; each has L + 1 rows of top-k distinct ids below the expert count |
+| `measured_step_ms_by_L` | ms | `spec_confidence` only: k + 1 positive durations, one per verify length 0..k |
+
+What a device executor must emit, beyond what the CPU path already writes:
+1. `runtime: "mirage"`, `measured_on: "device"`, `weights: "w4a8"`, and the G6 protocol, not the CPU one.
+2. `ttft_ms` per rep and `duration_ms` per step, both measured with CUDA events on the card. A host timer does not
+   count, and the CPU `duration_ms_note` must not appear.
+3. `collectives` counted from the launched plan's allreduce tasks. On eight cards that is at least the 81 of the
+   base cut.
+4. `measured_step_ms_by_L` from device iterations at each forced length 0..k, the same calibration the CPU path does
+   on the host (`--curve`).
+5. `expert_ids` read back from the target's router top-k outputs, for all 40 layers.
+
+Open: the release `text_config` has `dspark_block_size: 5`, but the sweep caps at 8 (`FIXED_K`, `VARIABLE_CAP`).
+Rows 6..8 of an 8-row block are past the trained block. The CPU fixture sets its block size to 8, so it does not
+show this.
