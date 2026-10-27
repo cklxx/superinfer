@@ -72,7 +72,8 @@ def task_name(task: dict[str, Any]) -> str:
     """The task's kind: NAMES, with the fused forms that share a task type named by their operands (the json carries
     no params): pre_apply with a norm weight (patch 0021); post with the next pre_apply [and its norm] (0022);
     prenorm as one K slice of G, its mixes plus a sum of squares (0023); split_mixes from those partials (0023) and
-    with Sinkhorn on its comb, which takes the sinkhorn op's name (0034); experts_w2 + shared_w2 + combine (0031)."""
+    with Sinkhorn on its comb, which takes the sinkhorn op's name (0034); experts_w2 + shared_w2 + combine (0031); the
+    oneshot allreduce with the hc_post in its tiles and that post's norm on its own (0044)."""
     t, ins, outs = task["task_type"], task["inputs"] or [], task["outputs"] or []
     kind = NAMES.get(t, f"type {t}")
     if t == 186 and len(ins) == 3:
@@ -89,6 +90,10 @@ def task_name(task: dict[str, Any]) -> str:
         return kind + ("_sinkhorn" if "_hc_sinkhorn_" in outs[2]["base_ptr"] else "")
     if t == 177 and len(ins) == 8:
         return "v41_moe_w2_combine"
+    if t == 189 and len(ins) == 2:
+        return "v41_hc_norm"
+    if t == 303 and len(ins) == 6:
+        return "nvshmem_oneshot_allreduce_hc_post"
     return kind
 
 

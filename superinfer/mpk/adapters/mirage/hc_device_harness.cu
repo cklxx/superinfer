@@ -269,6 +269,61 @@ extern "C" int hc_post_pre_apply(void const *x, void const *trunk, void const *p
   return down(out, dout, TRUNK) | down(y, dy, X);
 }
 
+// MPK_HC_AR_POST (patch 0044): nvshmem_oneshot_allreduce_hc_post's per-column work as its tiles run it, a block per
+// tile of AR_TILE columns with the tile's operand pointers, x standing in for the sum of the ranks' partials (the
+// exchange is the oneshot allreduce's, unchanged), then the rmsnorm as v41_hc_norm's task (one per row with
+// hc_row_tasks). Must give post_pre_apply[_norm]'s bytes.
+constexpr int AR_TILE = 128;
+static_assert(HIDDEN_ % AR_TILE == 0, "whole allreduce tiles");
+__global__ void ar_post_tile_kernel(void const *x, void const *trunk, void const *post, void const *comb,
+                                    void const *pre, void *out, void *y, int rows) {
+  bfloat16 const *xt = static_cast<bfloat16 const *>(x) + blockIdx.x * AR_TILE;
+  bfloat16 const *tt = static_cast<bfloat16 const *>(trunk) + blockIdx.x * AR_TILE;
+  bfloat16 *ot = static_cast<bfloat16 *>(out) + blockIdx.x * AR_TILE;
+  bfloat16 *yt = static_cast<bfloat16 *>(y) + blockIdx.x * AR_TILE;
+  for (int i = threadIdx.x; i < rows * AR_TILE; i += blockDim.x) {
+    int const b = i / AR_TILE, c = i % AR_TILE;
+    float const sum = static_cast<float>(xt[b * HIDDEN_ + c]);
+    float tv[HC_];
+    for (int s = 0; s < HC_; s++) {
+      tv[s] = static_cast<float>(tt[(b * HC_ + s) * HIDDEN_ + c]);
+    }
+    kernel::v41_hc_post_pre_apply_col<bfloat16, HC_>(static_cast<float>(bfloat16(sum)), tv,
+                                                      static_cast<float const *>(post),
+                                                      static_cast<float const *>(comb),
+                                                      static_cast<float const *>(pre), b, ot + (b * HC_) * HIDDEN_ + c,
+                                                      HIDDEN_, yt + b * HIDDEN_ + c);
+  }
+}
+__global__ void hc_norm_kernel(void const *y, void const *w, void *out, float eps, int rows) {
+  kernel::v41_hc_norm_hopper_impl<bfloat16, BATCH_, HIDDEN_>(y, w, out, eps, rows);
+}
+__global__ void hc_norm_rows_kernel(void const *y, void const *w, void *out, float eps, int rows) {
+  kernel::v41_hc_norm_hopper_impl<bfloat16, 1, HIDDEN_>(row_of(static_cast<bfloat16 const *>(y), HIDDEN_), w,
+                                                        row_of(static_cast<bfloat16 *>(out), HIDDEN_), eps,
+                                                        blockIdx.x < rows ? 1 : 0);
+}
+
+extern "C" int hc_ar_post(void const *x, void const *trunk, void const *post, void const *comb, void const *pre,
+                          void const *w, void *out, void *y, float eps, int rows, int threads) {
+  void *dx = up(x, X), *dt = up(trunk, TRUNK), *dp = up(post, MIX), *dc = up(comb, COMB), *dpre = up(pre, MIX);
+  void *dw = w == nullptr ? nullptr : up(w, sizeof(bfloat16) * HIDDEN_), *dout = up(out, TRUNK), *dy = up(y, X);
+  void *dx2 = w == nullptr ? dy : up(y, X);  // the tiles' x, the norm's input
+  ar_post_tile_kernel<<<HIDDEN_ / AR_TILE, threads>>>(dx, dt, dp, dc, dpre, dout, dx2, rows);
+  if (w != nullptr && g_row_tasks) {
+    hc_norm_rows_kernel<<<BATCH_, threads>>>(dx2, dw, dy, eps, rows);
+  } else if (w != nullptr) {
+    hc_norm_kernel<<<1, threads>>>(dx2, dw, dy, eps, rows);
+  }
+  for (void *p : {dx, dt, dp, dc, dpre, dw}) {
+    cudaFree(p);
+  }
+  if (dx2 != dy) {
+    cudaFree(dx2);
+  }
+  return down(out, dout, TRUNK) | down(y, dy, X);
+}
+
 extern "C" int hc_post(void const *x, void const *trunk, void const *post, void const *comb, void *out, int rows,
                        int threads) {
   void *dx = up(x, X), *dt = up(trunk, TRUNK), *dp = up(post, MIX), *dc = up(comb, COMB), *dout = up(out, TRUNK);
