@@ -92,6 +92,8 @@ CASES = (
     Case("R 4", "combine", 4, 4),
     Case("R 8", "combine", 8, 8),
     Case("R 8, 3 live", "combine", 8, 3),
+    Case("R 5", "combine", 5, 5),
+    Case("R 6, 4 live", "combine", 6, 4),
 )
 
 

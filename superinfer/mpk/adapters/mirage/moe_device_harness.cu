@@ -233,7 +233,7 @@ static int combine(void const *act, void const *w, void const *s, int const *rou
   void *dsw = up(sw, (size_t)HID * KS), *dss = up(ss, (size_t)HID * (KS / 32)), *dout = up(out, (size_t)B * HID * 2);
   float ms = 0.0f;
   int rc = run([&] {
-    combine_kernel<B><<<HID / COMBINE_ROWS, threads>>>(
+    combine_kernel<B><<<HID / COMBINE_ROWS, threads, 40 * 1024>>>(  // the mma path's lists and sums
         (bfloat16 const *)da, (uint8_t const *)dw, (uint8_t const *)ds, (int const *)dr, (float const *)dwt,
         (bfloat16 const *)dsx, (uint8_t const *)dsw, (uint8_t const *)dss, (bfloat16 *)dout, num_rows);
   }, 0, &ms);
@@ -251,6 +251,8 @@ extern "C" int combine_run(int batch, void const *act, void const *w, void const
     case 1: return combine<1>(act, w, s, routing, weight, sx, sw, ss, out, num_rows, threads);
     case 4: return combine<4>(act, w, s, routing, weight, sx, sw, ss, out, num_rows, threads);
     case 8: return combine<8>(act, w, s, routing, weight, sx, sw, ss, out, num_rows, threads);
+    case 5: return combine<5>(act, w, s, routing, weight, sx, sw, ss, out, num_rows, threads);
+    case 6: return combine<6>(act, w, s, routing, weight, sx, sw, ss, out, num_rows, threads);
   }
   return -1;
 }
