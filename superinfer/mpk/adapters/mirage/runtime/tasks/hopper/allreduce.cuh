@@ -17,6 +17,7 @@
 #pragma once
 #include "device_host/nvshmem_types.h"
 #include "tasks/common/common_header.cuh"
+#include "tasks/common/plan_rows.cuh"
 
 #ifdef USE_NVSHMEM
 #include <nvshmem.h>
@@ -123,7 +124,7 @@ __device__ __forceinline__ void nvshmem_oneshot_allreduce(void const *input_ptr,
   T *out = static_cast<T *>(output_ptr);
   unsigned long long *signal =
       reinterpret_cast<unsigned long long *>(buffer + WORLD * SLOT);
-  int const n = active_tokens * OUTPUT_SIZE;
+  int const n = plan_rows<BATCH_SIZE>(active_tokens) * OUTPUT_SIZE; // common/plan_rows.cuh
   T *mine = buffer + RANK * SLOT;
   for (int i = threadIdx.x; i < n; i += blockDim.x) {
     mine[i] = in[(i / OUTPUT_SIZE) * OUTPUT_STRIDE + i % OUTPUT_SIZE];

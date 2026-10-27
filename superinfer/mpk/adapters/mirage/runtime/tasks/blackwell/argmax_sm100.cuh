@@ -15,6 +15,7 @@
  */
 #pragma once
 #include "tasks/common/utils.cuh"
+#include "tasks/common/plan_rows.cuh"
 
 #include <cutlass/arch/barrier.h>
 
@@ -96,6 +97,7 @@ __device__ __forceinline__ void
                                 void *__restrict__ output_idx_ptr,
                                 int num_active_tokens,
                                 int chunk_start = 0) {
+  num_active_tokens = plan_rows<BATCH_SIZE>(num_active_tokens); // superinfer: common/plan_rows.cuh
   T const *__restrict__ input = static_cast<T const *>(input_ptr);
   T *__restrict__ output_val = static_cast<T *>(output_val_ptr);
   long long *__restrict__ output_idx = static_cast<long long *>(output_idx_ptr);
@@ -249,6 +251,7 @@ __device__ __forceinline__ void
                                void const *__restrict__ input_idx_ptr,
                                void *__restrict__ final_output_ptr,
                                int num_active_tokens) {
+  num_active_tokens = plan_rows<BATCH_SIZE>(num_active_tokens); // superinfer: common/plan_rows.cuh
   // int step,
   // long long *tokens) {
   T const *__restrict__ partial_vals = static_cast<T const *>(input_val_ptr);
