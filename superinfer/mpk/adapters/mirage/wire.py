@@ -180,8 +180,9 @@ _MODULE_INPUTS = {"ngram_token_ids": "int64", "engram_hidden": "bf16"}
 # logits (up to 8 rows, the bench's largest k), the golden token.
 _MODULE_INPUTS |= dspark_heads.module_inputs(8) | dspark_step.MODULE_INPUTS
 # The DSpark draft block pass's (builders/dspark_draft.py): its k token rows (golden, then noise written once) and,
-# in a plan of its own, the block's first position (in the step kernel, dspark_step's commit writes it).
-_MODULE_INPUTS |= {dspark_draft.BLOCK_TOKENS: "int64", dspark_draft.POSITION: "int32"}
+# in a plan of its own, the block's first position and the draft-window store's accepted count (in the step kernel,
+# dspark_step's commit and verify write them).
+_MODULE_INPUTS |= {dspark_draft.BLOCK_TOKENS: "int64", dspark_draft.POSITION: "int32", dspark_draft.ACCEPTED: "int32"}
 _DERIVED_INPUTS = {
     "q_a": "q_a_kv",  # the first q_lora_rank columns of q_a_kv (attn.py q_a_kv_swa_proj)
     "residual": "x",  # the residual stream as it stands
@@ -2119,7 +2120,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
                   packed_release: bool = False, world: int = 1, rank: int = 0,
                   compile_to: Path | None = None, engram_host: bool = False, drop_engram: bool = False,
                   dspark_heads_rows: int | None = None, dspark_step_k: int | None = None,
-                  dspark_draft_k: int | None = None, dspark_committed: int = 1, dspark_features: bool = False, engram_windows: bool = False, engram_tokenizer: Path | None = None, rows: int = 1) -> int:
+                  dspark_draft_k: int | None = None, dspark_committed: int = 1, dspark_window: bool = False, dspark_features: bool = False, engram_windows: bool = False, engram_tokenizer: Path | None = None, rows: int = 1) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -2175,7 +2176,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
               "module over the one host copy)")
         return 1
     plan = (build_engram_host_plan(cfg) if engram_host
-            else dspark_heads.build_dspark_heads_plan(cfg, rows=dspark_heads_rows, committed=dspark_committed)
+            else dspark_heads.build_dspark_heads_plan(cfg, rows=dspark_heads_rows, committed=dspark_committed,
+                                                      window=(len(prompt), tokens) if dspark_window else None)
             if dspark_heads_rows is not None
             else dspark_step.build_dspark_step_plan(cfg, k=dspark_step_k) if dspark_step_k is not None
             else dspark_draft.build_dspark_draft_plan(cfg, k=dspark_draft_k, seq_len=len(prompt), max_new=tokens)
@@ -2371,6 +2373,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --register-only CONFIG: one DSpark speculative step's module plan for K drafts")
     p.add_argument("--dspark-committed", type=int, default=1, metavar="R",
                    help="with --dspark-heads: the first shift over R rows (the verify pass's k + 1)")
+    p.add_argument("--dspark-window", action="store_true",
+                   help="with --dspark-heads: the draft-window KV store after the first shift (dspark_draft)")
     p.add_argument("--dspark-features", action="store_true",
                    help="with --register-only CONFIG: the decoder with its DSpark feature producers marked "
                         "(dspark_heads.mark_features), the verify pass at --rows k + 1")
@@ -2409,7 +2413,8 @@ def main(argv: list[str] | None = None) -> int:
                              rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host,
                              drop_engram=a.drop_engram, dspark_heads_rows=a.dspark_heads,
                              dspark_step_k=a.dspark_step, dspark_draft_k=a.dspark_draft,
-                             dspark_committed=a.dspark_committed, dspark_features=a.dspark_features,
+                             dspark_committed=a.dspark_committed, dspark_window=a.dspark_window,
+                             dspark_features=a.dspark_features,
                              engram_windows=a.engram_windows,
                              engram_tokenizer=a.engram_tokenizer, rows=a.rows)
     if a.smoke:

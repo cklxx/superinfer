@@ -137,3 +137,33 @@ def build_dspark_draft_plan(config: Mapping[str, Any], *, k: int | None = None, 
         raise ValueError("the DSpark draft plan needs the hc trunk: its hidden is the head's hc_pre_apply output")
     return replace(plan, model_type="dspark_draft", include_mtp=False,
                    ops=[replace(op, index=i) for i, op in enumerate(ops)])
+
+
+ACCEPTED = "dspark_accepted"  # int32 (1,): mtp_verify_strict's count, accepted drafts + 1 (dspark_step)
+Z = "dspark_z"  # (R, H): the heads' first shift, main_norm(main_proj([a | b | c])) of the verify pass's rows
+
+
+def window_store_ops(config: Mapping[str, Any], *, committed: int, k: int | None = None, seq_len: int,
+                     max_new: int) -> list[Any]:
+    """The draft-window KV store of one verify pass (docs/reports/dspark-heads-sm90.md, the first shift): for each
+    draft layer, its fused q_a_kv projection over the first shift's `committed` rows `Z` (the Wkv part, its last
+    head_dim columns, is what the store keeps: `dspark_executor.DSparkCPU.propose` applies the Wkv slice alone, and
+    each output column of the linear is its own dot product), then its swa_kv_store into that layer's ring (the
+    draft pass's, as the k-row plan sizes it), rows t < `ACCEPTED` only, at the verify pass's own positions. Layer
+    ids and weights are the offset draft plan's (offset_index)."""
+    plan = build_dspark_draft_plan(config, k=k, seq_len=seq_len, max_new=max_new)
+    ops = []
+    for op in plan.ops:
+        if op.name not in ("q_a_kv_proj", "swa_kv_store"):
+            continue
+        op = replace(op, inputs=dict(op.inputs), outputs=dict(op.outputs), attrs=dict(op.attrs), index=-1)
+        op.attrs.pop("position_from", None)  # the verify pass's rows: its paged metadata places them
+        if op.name == "q_a_kv_proj":
+            (key, (_, h)), = op.inputs.items()
+            op.inputs = {Z: (committed, h)}
+            op.outputs = {key2: (committed, *shape[1:]) for key2, shape in op.outputs.items()}
+        else:
+            op.inputs = {key: (committed, *shape[1:]) for key, shape in op.inputs.items()} | {ACCEPTED: (1,)}
+        ops.append(op)
+    return ops
+

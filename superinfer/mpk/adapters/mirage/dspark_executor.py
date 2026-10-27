@@ -31,7 +31,6 @@ from superinfer.mpk.builders import weights
 from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
 from superinfer.mpk.builders.dspark_draft import BLOCK_TOKENS, build_dspark_draft_plan, draft_aliases, draft_config, draft_index
 from superinfer.mpk.builders.dspark_heads import GOLDEN, mark_features
-from superinfer.mpk.builders.packed_weight import PackedWeight
 
 RUNTIME = Path(__file__).resolve().parent / "runtime"
 DEVICE_TIME_NOTE = (
@@ -205,21 +204,17 @@ class Executor:
                     * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.t["rms_norm_eps"])
                     * self.heads["mtp.0.main_norm.weight"].float()
                 ).bfloat16()
-                # Reference main_kv_proj merges each draft layer's Wkv, applying it to projected target features.
+                # Reference main_kv_proj merges each draft layer's Wkv, applying it to projected target features: as
+                # the device's draft-window store does (dspark_draft.window_store_ops), the layer's fused Wq.A|Wkv.A
+                # projection, whose last head_dim columns are that Wkv slice's, then its store, which keeps them.
                 for rank in rs:
                     for op in rank.plan.ops:
                         if op.name == "swa_kv_store":
                             qkv_op = next(o for o in rank.plan.ops if o.layer == op.layer and o.name == "q_a_kv_proj")
-                            w = rank.weight(qkv_op)
-                            # Fused Wq.A|Wkv.A's final head_dim rows are exactly main_kv_proj's layer slice.
-                            wkv = (
-                                w.rows(w.shape[0] - self.t["head_dim"], w.shape[0])
-                                if isinstance(w, PackedWeight)
-                                else w[-self.t["head_dim"] :]
-                            )
-                            kv = torch.nn.functional.linear(x, wkv).bfloat16()
-                            qa = torch.zeros((1, self.t["q_lora_rank"]), dtype=torch.bfloat16)
-                            rank._apply(op, {"q_a_kv": torch.cat([qa, kv], dim=-1)}, 0, position)
+                            (key,) = qkv_op.inputs
+                            env = {key: x}
+                            rank._apply(qkv_op, env, 0, position)
+                            rank._apply(op, env, 0, position)
             rows = block(self.draft, [golden] + [self.t["dspark_noise_token_id"]] * (cap - 1), start)
             proposals, confidences = [], []
             previous = golden

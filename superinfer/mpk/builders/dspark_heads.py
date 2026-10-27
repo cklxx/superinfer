@@ -65,9 +65,12 @@ def mark_features(plan: Any, config: Mapping[str, Any]) -> Any:
 
 
 def build_dspark_heads_plan(config: Mapping[str, Any], *, rows: int | None = None, argmax_tasks: int = 1,
-                            weights: str | None = None, committed: int = 1) -> Any:
+                            weights: str | None = None, committed: int = 1,
+                            window: tuple[int, int] | None = None) -> Any:
     """The heads' ops for `rows` draft rows (default `dspark_block_size`) and a first shift over `committed` rows:
-    1, or the verify pass's k + 1 (its features, of which the accepted ones feed the draft window)."""
+    1, or the verify pass's k + 1 (its features, of which the accepted ones feed the draft window). `window`
+    (seq_len, max_new, the request's extent) adds the draft-window KV store after the first shift
+    (dspark_draft.window_store_ops, k = `rows`)."""
     from superinfer.mpk.builders.deepseek_v4_1 import (
         DTYPE_BYTES, GraphPlan, PlanOp, _op_bytes, _task_op, derive_dims, releases_packed)
 
@@ -90,6 +93,11 @@ def build_dspark_heads_plan(config: Mapping[str, Any], *, rows: int | None = Non
         (first, _task_op("rmsnorm_layer", "dspark_main_norm", "dspark", c, inputs={"dspark_y": (c, h)},
                          outputs={"dspark_z": (c, h)}, weights={"dspark.main_norm.weight": (h,)})),
     ]
+    if window is not None:
+        from superinfer.mpk.builders.dspark_draft import window_store_ops
+
+        ops += [(op.layer, op) for op in window_store_ops(config, committed=c, k=rows, seq_len=window[0],
+                                                         max_new=window[1])]
     previous = GOLDEN
     owners: dict[str, int] = {}  # op name -> the index of row 0's op, whose weight later rows read (`weight_from`)
     for row in range(rows):
