@@ -52,7 +52,7 @@ release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
   (`attn_inverse_rope` into the merge epilogue), A3 (`index_q_prep` into the `index_q_proj` epilogue), A4
   (`swa_kv_store` into the `q_a_kv_proj` epilogue).
 
-## Merged PRs #184–#235 (GitHub, `gh pr list --state merged`)
+## Merged PRs #184–#244 (GitHub, `gh pr list --state merged`)
 
 | PR | Step |
 |---|---|
@@ -108,10 +108,19 @@ release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
 | #233 | DSpark: the CPU executor runs the draft plan (block gathers by attrs) |
 | #234 | DSpark 1(d): mark_features into the heads' first shift over k+1 rows |
 | #235 | node-reference-check: SwiGLU pre-clamp diagnostics (names steps over `swiglu_limit` until E2 lands) |
+| #236 | Docs: this tracker, batch #224–#235 |
+| #237 | E2 (patch 0027): clamped SwiGLU fused into the w13 epilogue (shared and routed experts); CRITICAL-PATH 841 → 801 |
+| #238 | wire: DSpark-marked hc_pre_applys keep their output (no P1 norm epilogue); registration refuses a dropped DSpark output by name |
+| #239 | 1(b) (patch 0026): DSpark draft block on the device: position base, block gather, the store's accepted count |
+| #240 | P2 (patch 0022): hc_post runs the next site's hc_pre_apply (and its norm) in one task; CRITICAL-PATH 801 → 721 on its stack |
+| #241 | event_audit: a writes check, FAIL when a task reads an allocated buffer no task writes |
+| #242 | E3 (patch 0031): experts_w2 + shared_w2 + moe_combine as one packed task, rank partial straight to the allreduce; 801 → 761 on its stack |
+| #243 | E1 (patch 0025): q_b_proj with q_a_norm as its prologue (`v41_linear_packed_norm`); 801 → 801 hops alone |
+| #244 | P-fp4 (patch 0032): branch-free E2M1 decode in the packed MoE (bit-exact, kernel time roughly halved on the 4070 Ti) |
 
 ## Tracker: O1–O4 and the fusion items
 
-Status at main `9e1a740` (2026-10-27, after #235). *Merged* = on main; *in flight* = merged prerequisites
+Status at main `f236043` (2026-10-28, after #244). *Merged* = on main; *in flight* = merged prerequisites
 exist, the deliverable itself does not; *not started* = no commit on main.
 
 | item | owner | status | evidence / next step |
@@ -123,19 +132,22 @@ exist, the deliverable itself does not; *not started* = no commit on main.
 | Correctness: zero rows / top-k / q RoPE | si-green | merged | #206 (0016), #209 (0017), #211 (0018, b731c76); ATTN-DEVICE-CHECK PASS on sm_89 for all 11 cases × 2 block sizes (#211). Run-2 ITL predates all three |
 | Fusion metric CLI (`CRITICAL-PATH:`) | si-preflight | merged | #217: on the run-2 world-4 graph it prints `CRITICAL-PATH: 922 hops, 372 single-task events` (57,010 tasks, 2,208 events, rank 0), confirming the 922-hop figure this plan is costed on |
 | hc R-row row-skip | si-preflight | merged | #216, patch 0019: an R-row plan's hc tasks compute only the step's live rows; `HC-DEVICE-CHECK --rows 8 --active 3: PASS sm_89`, rows past the step unchanged |
-| P1 norm into hc_pre_apply (−80 hops) | si-preflight | merged | #231, patch 0021: full world-4 rank-0 register-only `CRITICAL-PATH 922 hops, 420 single-task events; 56,440 tasks, 2,208 events → 841 hops, 339 single-task events; 56,359 tasks, 2,127 events`; HC-DEVICE-CHECK PASS sm_89. Sonnet audit: no findings |
-| P2 hc_post + next hc_pre_apply | si-preflight | in flight | Patches 0022/0023 (coordinator's patch table): 841 → 761 hops, 1,887 events (coordinator-reported, not yet on main) |
-| P3 split_mixes + sinkhorn | si-preflight | in flight | With P2 above (0022/0023) |
-| E1 q_a_norm into q_b_proj (−40) | si-manifest (fusion patch table) | in flight | Patch 0025: 0 hops alone (the q/kv tie); pairs with A1 (coordinator-reported) |
-| E2 silu_mul into w13 epilogue (−80) | si-world4 | in flight: gating | Patch 0027: 922 → 882 hops at R=1 (−40, not −80; a shared/routed tie E3 is expected to release). **Also carries the missing SwiGLU clamp** (`swiglu_limit` 10) for routed and shared experts — an open correctness item on device until this lands; #235's reference check now names the steps over the limit |
-| E3 moe_combine into experts_w2 epilogue (−80) | si-world4 | not started | Patch 0029 in the coordinator's table |
+| P1 norm into hc_pre_apply (−80 hops) | si-preflight | merged | #231, patch 0021: full world-4 rank-0 register-only `CRITICAL-PATH 922 hops, 420 single-task events; 56,440 tasks, 2,208 events → 841 hops, 339 single-task events; 56,359 tasks, 2,127 events`; HC-DEVICE-CHECK PASS sm_89. Sonnet audit: no findings. **Regression found and fixed:** as merged, P1 broke DSpark outputs — it fused every hc_pre_apply whose x is next read only by an rmsnorm, but the DSpark heads read x after the launch (verify features at layers 37–39, the draft head's pre_apply), leaving x unwritten; plain decode unaffected. Fixed in #238 (DSpark-marked pre_applies keep their output; registration refuses a dropped DSpark output by name), and #241 adds the event_audit writes check that catches this class (`FAIL when a task reads an allocated buffer no task writes`) |
+| P2 hc_post + next hc_pre_apply | si-preflight | merged | #240, patch 0022 (DSpark-marked pre_applies keep their own task): on its stack, `CRITICAL-PATH 801 hops / 339 single-task / 52,919 tasks / 1,767 events → 721 / 259 / 52,839 / 1,687`. Stack-local: not added to E3's number below until a combined main graph is recorded |
+| P3 split_mixes + sinkhorn | si-preflight | not started | Patch 0023 in the coordinator's table; no 0023 file in `scripts/mirage-native-patches/` on main |
+| E1 q_a_norm into q_b_proj (−40) | si-manifest | merged | #243, patch 0025 (`v41_linear_packed_norm`, TaskType 191): 801 → 801 hops alone (the q and kv branches tie at the split; pairs with A1), −32 tasks/−32 events on its recheck; PRENORM-DEVICE-CHECK PASS, COMPILE-ONLY PASS with C7509=0 |
+| E2 silu_mul into w13 epilogue (−80) | si-world4 | merged | #237, patch 0027: silu_mul with the **SwiGLU clamp (`swiglu_limit` 10) fused in for shared and routed experts** (the CPU shared_act now clamps too; R=1 ids may change where an activation exceeded 10, by intent). CRITICAL-PATH world 4 rank 0: 841 → 801 hops, 2,127 → 1,767 events; MOE-DEVICE-CHECK PASS 13 cases. The clamp correctness item is closed |
+| E3 moe_combine into experts_w2 epilogue (−80) | si-world4 | merged | #242, patch 0031 (number assigned at landing): experts_w2 + shared_w2 + moe_combine accumulate into the rank partial the allreduce reads. On its stack: 801 → 761 hops, 52,919 → 45,559 tasks, 1,767 → 1,567 events; MOE-DEVICE-CHECK PASS 17 cases |
 | K1 split-K (o_proj, shared_w2, wv_group) | si-world4 | not started | Patch 0030 in the coordinator's table |
+| P-fp4 branch-free E2M1 decode | si-world4 | merged | #244, patch 0032: header-only, bit-exact (34/34 case outputs identical); warm kernel-only on the 4070 Ti — experts_w13+act 98.5 → 52.6 µs, experts_w2 64.1 → 32.9 µs, E3 fused task 76.3 → 46.5 µs |
+| Single-CTA task times (sm_89) | si-manifest | measured (4070 Ti) | Tested 2026-10-28, warm card, 256 threads, R=1, world-4 rank-0 release instantiations (`/data/tmp/si-manifest-timing/time.cu`, `run.txt`): ~3 µs launch floor per task; internal times — swa_kv_store 1.7 µs, kv_compress C2/C1 2.7/1.7 µs, index_q_prep 4.0 µs, rmsnorm (K=5120) 1.7 µs, argmax_reduce 0.6 µs; no task over 20 µs. `argmax_partial_sm100` cannot run below sm_90 (cutlass NamedBarrier → brkpt); the ampere proxy was timed at 9.8 µs instead |
+| Hop latency (sm_89) | si-manifest | measured (4070 Ti); H200 untested | Chain 1.97 µs/hop, 64-wide all-to-all 5.86 µs/hop, 128-wide 11.77 µs/hop (`/data/tmp/si-manifest-hop/hop.py`, `final.txt`); device-profile cross-check: chain 2.05 µs, fan-64 on-path median 5.12 µs. These are the first measured per-hop costs against the ~4 µs/hop budget above — on sm_89, not the H200; the same script should run on the node in run 3 |
 | rmsnorm eps from config | si-manifest | in flight | Open correctness item: `rmsnorm_hopper` hard-codes 1e-6f vs the config's `rms_norm_eps` 1e-20 (the CPU follows the config; P1's fused epilogue already uses the plan eps, #231). Fix is patch 0028 |
 | A1 kv_gather into split | si-green (design) | not started | Design only in the fusion brief |
 | A2 attn_inverse_rope into merge epilogue | si-green (design) | not started | — |
 | A3 index_q_prep into index_q_proj epilogue | si-green (design) | not started | — |
 | A4 swa_kv_store into q_a_kv_proj epilogue | si-green (design) | not started | — |
-| DSpark draft source (MTP in plan) | si-engram (draft stack) | in flight | Draft block pass plan merged #232 (`builders/dspark_draft.py`, `--dspark-draft K`), CPU executor runs it #233, mark_features over k+1 rows #234. The device draft/verify producers are still missing: `execute-dspark.sh --device --dry-run` on cbc52fd named `no k + 1-row target verify pass … and no k-row draft block pass` (multi-row producers since merged: P-attn/P-moe/P-index) |
+| DSpark draft source (MTP in plan) | si-engram (draft stack), si-green (1(b)) | in flight | Draft block pass plan merged #232 (`builders/dspark_draft.py`, `--dspark-draft K`), CPU executor runs it #233, mark_features over k+1 rows #234, and **the device draft block landed in #239** (patch 0026: position base, block gather, the store's accepted count; ATTN-DEVICE-CHECK PASS sm_89, 16 cases). The verify features survive P1 via #238. Still missing on device: the k+1-row target verify producers (dspark_target_ids and its three features) as a running step |
 | DSpark acceptance + rollback in scheduler | si-green | not started | R-ring rollback design is in [dspark-multirow.md](dspark-multirow.md) (P-rings merged as patch 0012); no scheduler acceptance code on main |
 | DSpark acceptance-rate measurement | si-green | not started | Needs a device DSpark step; no measured acceptance exists at any k |
 
@@ -145,3 +157,6 @@ exist, the deliverable itself does not; *not started* = no commit on main.
 - World-4 collective alpha and share of ITL; DSpark acceptance at any k; reference-token correctness
   (O1's device verdict). The 1000 tok/s figure is a target with the derived budget above, not a projection
   from a measured acceptance rate.
+- Engram on the device: dropped in every device run so far (layers [1,14]); its tables are planned
+  host-resident — 188.83 GiB shared host FP8, 0 B table HBM per rank (STATUS, PR #9) — with no device
+  Engram result yet.
