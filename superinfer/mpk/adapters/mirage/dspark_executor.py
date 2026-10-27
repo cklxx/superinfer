@@ -38,8 +38,15 @@ DEVICE_TIME_NOTE = (
 )
 
 
-def write_fixture(root: Path, seed: int) -> None:
-    """Seeded tensor checkpoint, including all three actual draft decoder layers and heads."""
+# The --rows-check fixture's main layers: L0 window-only, L1-L2 C2 (L1 the KV and index source), L3-L4 C1 (L3 the KV
+# source, L4 its own index source); MTP entries 0. index_topk 8 is below the compressed count the check reaches.
+COMPRESSED = dict(compress_ratios=[0, 2, 2, 1, 1, 0, 0, 0], kv_source_layer_ids=[1, 3],
+                  index_source_layer_ids=[1, 3, 4], index_topk=8)
+
+
+def write_fixture(root: Path, seed: int, compressed: bool = False) -> None:
+    """Seeded tensor checkpoint, including all three actual draft decoder layers and heads. `compressed`: five main
+    layers with COMPRESSED's CSA/HCA layout instead of three window-only ones."""
     widths = dict(
         vocab_size=256,
         hidden_size=64,
@@ -51,7 +58,9 @@ def write_fixture(root: Path, seed: int) -> None:
         o_groups=8,
         moe_intermediate_size=64,
     )
-    weights.write_synthetic(root, layers=3, experts=16, seed=seed, tiny=True, widths=widths)
+    if compressed:
+        widths |= COMPRESSED
+    weights.write_synthetic(root, layers=5 if compressed else 3, experts=16, seed=seed, tiny=True, widths=widths)
     cfg = json.loads((root / "config.json").read_text())
     t = cfg["text_config"]
     t.update(
@@ -66,7 +75,7 @@ def write_fixture(root: Path, seed: int) -> None:
     cfg["fixture"] = {
         "kind": "DSpark reduced CPU plain decoder",
         "seed": seed,
-        "scope": "seeded tensors; no release HC, compressed attention or speed claim",
+        "scope": "seeded tensors; no release HC" + ("" if compressed else ", compressed attention") + " or speed claim",
     }
     (root / "config.json").write_text(json.dumps(cfg, indent=2) + "\n")
     draft_cfg = draft_config(cfg)
@@ -338,12 +347,12 @@ def rows_check(model: Path, worlds: list[int], seed: int) -> str:
     seeded prompt and tokens, for at least 2R steps and until the committed positions pass the sliding window by R;
     step i keeps i % R + 1 rows, so every rejection position and the full accept occur, and later passes rewrite
     rejected positions. Compared: every row's logits, every committed
-    position's stored KV record in every layer, and the routed experts of every committed row. Raises on the first
-    difference."""
+    position's stored KV record in every layer, the routed experts of every committed row and, on compressed layers,
+    the compressor state, compressed rows and index K of every committed position. Raises on the first difference."""
     index = weights.open_checkpoint(model)
     vocab = index.config["text_config"]["vocab_size"]
     window = index.config["text_config"]["sliding_window"]
-    checked = positions = 0
+    checked = positions = compressed = 0
     for world in worlds:
         for r in ROWS_CHECKED:
             g = torch.Generator().manual_seed(seed * 1000 + world * 10 + r)
@@ -376,6 +385,15 @@ def rows_check(model: Path, worlds: list[int], seed: int) -> str:
                             pa, pb = a._pages[0][p // PAGE_SIZE], b._pages[0][p // PAGE_SIZE]
                             require(torch.equal(pool[pa, p % PAGE_SIZE], b._pools[layer][pb, p % PAGE_SIZE]),
                                     f"world {world} R={r}: layer {layer} KV at position {p} differs")
+                    shape = a.shape()
+                    for name in ("_c_state", "_c_rows", "_index_k"):
+                        for (layer, slot), store in getattr(a, name).items():
+                            ratio = 1 if name == "_c_state" else shape.compress_ratios[layer]
+                            other = getattr(b, name)[layer, slot]
+                            for c in range(start // ratio):
+                                require(c in store and torch.equal(store[c], other[c]),
+                                        f"world {world} R={r}: layer {layer} {name[1:]} at {c} differs")
+                                compressed += 1
                 require({p: o["expert_ids"] for p, o in one.observations.items() if p < start}
                         == {p: o["expert_ids"] for p, o in many.observations.items() if p < start},
                         f"world {world} R={r}: routed experts differ")
@@ -383,10 +401,10 @@ def rows_check(model: Path, worlds: list[int], seed: int) -> str:
             finally:
                 one.close()
                 many.close()
-    return (f"DSPARK-ROWS: PASS cpu, R-row pass equals R single-row passes bit for bit (logits, SWA KV of "
-            f"window-only layers, routed experts) at R = {', '.join(map(str, ROWS_CHECKED))}, with rejections at every "
-            f"position; layouts {', '.join(map(str, worlds))}; {checked} rows over {positions} committed positions; "
-            "not covered on CPU: compressor state, index K (the CPU runtime refuses kv_compress/index_*)")
+    return (f"DSPARK-ROWS: PASS cpu, R-row pass equals R single-row passes bit for bit (logits, SWA KV, routed "
+            f"experts, compressor state, compressed rows, index K) at R = {', '.join(map(str, ROWS_CHECKED))}, with "
+            f"rejections at every position; layouts {', '.join(map(str, worlds))}; {checked} rows over {positions} "
+            f"committed positions; {compressed} compressed-store entries")
 
 
 def write_observations(path: Path, observation: dict) -> None:
@@ -550,7 +568,7 @@ def main(argv: list[str] | None = None) -> int:
             torch.use_deterministic_algorithms(True)
             model = args.model or args.synthetic
             if args.synthetic and not (model / "config.json").exists():
-                write_fixture(model, args.seed)
+                write_fixture(model, args.seed, compressed=True)
             try:
                 print(rows_check(model, args.layout or [1, 8], args.seed))
             except Exception as exc:
