@@ -1,0 +1,394 @@
+# file	function	class	reason (KEEP: entry point and what is asserted)
+tests/mpk/test_argmax_slots_device.py	test_eight_ranks_candidates_survive_a_bf16_sum_exactly	DROP	CUDA harness for an internal task header
+tests/mpk/test_bench_dspark.py	test_dspark_dry_run_measures_real_cpu_layouts_and_keeps_device_fields_unobserved	KEEP	scripts/bench-dspark.sh dry-run; DSPARK-BENCH line, report.jsonl, console.txt
+tests/mpk/test_bench_dspark.py	test_dspark_cli_counts_real_records_and_folds_only_the_recorded_collectives	KEEP	bench-dspark.sh --observations; report.jsonl vs authored input
+tests/mpk/test_bench_dspark.py	test_dspark_cli_rejects_incomplete_or_inconsistent_device_observations	KEEP	bench-dspark.sh; exit 1, DSPARK-BENCH: FAIL, no report
+tests/mpk/test_bench_dspark.py	test_dspark_cli_always_finishes_with_one_failure_verdict	KEEP	bench-dspark.sh bad args; FAIL verdict, exit code
+tests/mpk/test_bench_dspark.py	test_dspark_cli_refuses_a_predicted_or_missing_alpha	KEEP	bench-dspark.sh --alpha-report; FAIL verdict
+tests/mpk/test_bench_dspark.py	test_dspark_zero_verified_prefix_has_no_invented_acceptance_rate	KEEP	bench-dspark.sh --observations; report.jsonl fields
+tests/mpk/test_bench_eight.py	test_dry_run	KEEP	bench-eight-w4a8.sh --dry-run; rows, verdict, LOGS files
+tests/mpk/test_bench_eight.py	test_bad_arguments	KEEP	bench-eight-w4a8.sh bad args; FAIL verdict
+tests/mpk/test_bench_eight.py	test_invalid_alpha	KEEP	bench-eight-w4a8.sh --alpha-report; FAIL verdict
+tests/mpk/test_bench_eight.py	test_alpha_from_json_and_proxy	KEEP	bench-eight-w4a8.sh; ALPHA line, proxy redaction
+tests/mpk/test_bench_eight.py	test_rank_fetch_is_selective_and_resumable	KEEP	bench-eight-w4a8.sh vs local HTTP endpoint; FETCH lines, ranges served
+tests/mpk/test_bench_eight.py	test_range_failures_never_pass	KEEP	bench-eight-w4a8.sh, broken endpoint; FAIL then PASS
+tests/mpk/test_bench_eight.py	test_no_cards_fails_before_download	KEEP	bench-eight-w4a8.sh; FAIL rows, verdict in LOGS
+tests/mpk/test_bench_eight.py	test_local_snapshot_is_linked_not_copied_and_serves_the_same_rank_bytes	MIXED	bench-eight-w4a8.sh LINK lines, symlink; rank_bytes via load_checkpoint/rank_tensor
+tests/mpk/test_bench_eight.py	test_rank_cache_inside_the_snapshot_is_refused	KEEP	bench-eight-w4a8.sh; FAIL naming W4A8_LOCAL_DIR
+tests/mpk/test_bench_eight.py	test_a_whole_file_read_of_a_weights_sized_file_is_refused	KEEP	bench-eight-w4a8.sh; FAIL whole-file read
+tests/mpk/test_bench_eight.py	test_the_wall_clock_cap_ends_the_run_with_a_verdict	KEEP	bench-eight-w4a8.sh LAUNCH_CAP_MIN; FAIL verdict
+tests/mpk/test_bench_eight_manifest.py	test_manifest_matches_copy_and_original_tensors	MIXED	scripts.bench_eight_w4a8 --fetch-only; bytes checked via read_tensor/load_checkpoint/rank_tensor
+tests/mpk/test_bench_eight_manifest.py	test_cpu_bench_reports_identical	KEEP	scripts.bench_eight_w4a8 --cpu-fixture; REPORT equality, PASS verdict
+tests/mpk/test_bench_eight_manifest.py	test_noncontiguous_expert_slice_and_short_read	DROP	calls engine._manifest.read_tensor directly
+tests/mpk/test_bench_eight_manifest.py	test_packed_storage_is_not_converted	DROP	calls read_tensor on a hand-made manifest
+tests/mpk/test_bench_eight_manifest.py	test_fetch_reads_metadata_only	MIXED	scripts.bench_eight_w4a8 --fetch-only; short read asserted via read_tensor
+tests/mpk/test_bench_eight_manifest.py	test_modes_can_share_a_cache	KEEP	scripts.bench_eight_w4a8 --fetch-only; output files (imports only REV)
+tests/mpk/test_bench_layouts.py	test_the_release_cut_runs_81_collectives_per_rank_and_fits_one_h200_each	DROP	sc.release_cut/target_plan internal dict
+tests/mpk/test_bench_layouts.py	test_each_layout_dry_run_passes_with_the_collective_fields	DROP	in-process sc.main, monkeypatched wire
+tests/mpk/test_bench_layouts.py	test_on_main_each_layout_ends_refused_on_engram_after_its_report	DROP	in-process sc.main (convertible to bench-w4a8.sh)
+tests/mpk/test_bench_layouts.py	test_explicit_drop_engram_switch_reaches_the_shared_target_plan	DROP	monkeypatches DROP_ENGRAM/wire, sc.target_plan
+tests/mpk/test_bench_layouts.py	test_the_verdict_refuses_a_collective_count_that_is_not_the_layouts	DROP	sc.judge directly
+tests/mpk/test_bench_layouts.py	test_without_eight_sm90_cards_the_8_card_bench_fails_in_one_line	DROP	in-process sc.main + device_problem (convertible)
+tests/mpk/test_bench_layouts.py	test_the_script_ends_the_8_card_dry_run_in_a_verdict	KEEP	bench-w4a8.sh --dry-run --layout 8; REPORT, verdict
+tests/mpk/test_bench_layouts.py	test_named_layout_dry_run_passes_with_the_collective_fields	DROP	in-process sc.main, monkeypatched wire
+tests/mpk/test_bench_layouts.py	test_dspark_base_rehearsals_retain_the_engram_refusal	DROP	sc.dry_run/dry_run_cut return tuple
+tests/mpk/test_bench_layouts.py	test_the_verdict_refuses_a_collective_count_that_is_not_the_layouts_named	DROP	sc.judge/sc._commit directly
+tests/mpk/test_bench_layouts.py	test_without_eight_sm90_cards_the_8_card_bench_fails_in_one_line_named	DROP	in-process sc.main + target_plan/device_problem
+tests/mpk/test_bench_layouts.py	test_the_script_ends_the_8_card_dry_run_in_a_verdict_named	KEEP	bench-w4a8.sh --dry-run --layout eight; verdict
+tests/mpk/test_bench_w4a8.py	test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha	KEEP	bench-w4a8.sh --dry-run; REPORT, report.jsonl, verdict
+tests/mpk/test_bench_w4a8.py	test_bench_shell_breaks_always_print_fail	KEEP	bench-w4a8.sh stand-in PY; FAIL verdict
+tests/mpk/test_bench_w4a8.py	test_bench_setup_failure_is_also_a_fail_line	KEEP	bench-w4a8.sh unwritable RUNS; FAIL verdict
+tests/mpk/test_bench_w4a8.py	test_bench_invalid_protocol_is_a_fail_line	DROP	in-process sc.main (convertible)
+tests/mpk/test_bench_w4a8.py	test_bench_missing_or_changed_alpha_source_fails_closed	DROP	scripts.bench_w4a8.measured_alpha as a library
+tests/mpk/test_bench_w4a8.py	test_bench_caller_supplies_alpha_to_every_report	KEEP	bench-w4a8.sh --alpha-report; REPORT fields, verdict
+tests/mpk/test_bench_w4a8.py	test_bench_invalid_injected_alpha_fails_closed	DROP	sc.bench(alpha=) directly
+tests/mpk/test_bench_w4a8.py	test_bench_changed_shard_collective_count_fails_before_measurement	DROP	monkeypatches tp_shards, sc.measure
+tests/mpk/test_bench_w4a8.py	test_bench_device_model_changed_collective_count_is_refused_before_launch	DROP	monkeypatches weights/tp_shard/wire
+tests/mpk/test_bench_w4a8.py	test_bench_live_layout_failures_both_report_and_end_in_fail	DROP	monkeypatches sc.device_problem
+tests/mpk/test_bench_w4a8.py	test_bench_rank_fused_loader_matches_the_cpu_group_slices	DROP	CPUGroupRuntime/FusedLoader internals
+tests/mpk/test_bench_w4a8.py	test_bench_engram_refusal_precedes_the_mpi_launch	DROP	monkeypatches weights.open_checkpoint
+tests/mpk/test_bench_w4a8.py	test_bench_empty_exception_still_reports_both_layout_failures	DROP	monkeypatches sc.target_plan
+tests/mpk/test_bench_w4a8.py	test_bench_wall_clock_cap_is_a_fail_verdict	KEEP	bench-w4a8.sh W4A8_CAP_MIN; FAIL verdict
+tests/mpk/test_bench_w4a8.py	test_bench_missing_interpreter_prints_fail	KEEP	bench-w4a8.sh absent PY; FAIL verdict
+tests/mpk/test_convert.py	test_every_release_tensor_has_exactly_one_rule_and_the_release_converts_losslessly	DROP	convert.dry_run/rule_of directly
+tests/mpk/test_convert.py	test_what_no_rule_takes_is_refused_by_name	DROP	convert.plan, ConversionError
+tests/mpk/test_convert.py	test_a_bf16_checkpoint_converts_to_the_release_codes_and_maps_packed	MIXED	scripts/convert-w4a8.py stdout/manifest; dequantize/map_parameters oracle
+tests/mpk/test_convert.py	test_the_release_layout_converts_to_itself_deterministically	DROP	convert.convert directly
+tests/mpk/test_convert.py	test_mxfp8_experts_requantise_to_fp4_and_the_error_is_recorded	DROP	convert.convert + packed internals
+tests/mpk/test_convert.py	test_a_nan_scale_is_refused	DROP	convert.convert, ConversionError
+tests/mpk/test_cpu_group.py	test_eight_ranks_reproduce_one_bit_for_bit	DROP	CPUGroupRuntime in-process ranks
+tests/mpk/test_cpu_group.py	test_a_token_with_no_expert_on_rank_3_completes	DROP	CPUGroupRuntime in-process ranks
+tests/mpk/test_cpu_runtime.py	test_cpu_ids_follow_the_prompt_and_repeat_across_runs	DROP	bind_runtime prefill/decode directly
+tests/mpk/test_cpu_runtime.py	test_a_plan_op_without_cpu_maths_is_refused_by_name	DROP	build_v41_graph/bind_runtime
+tests/mpk/test_cpu_runtime.py	test_engine_refuses_in_one_line_when_no_runtime_can_run	DROP	MPKEngine.start, torch monkeypatched out
+tests/mpk/test_cpu_runtime.py	test_no_python_file_mentions_the_deleted_runtime	DROP	source-grep lint
+tests/mpk/test_cpu_runtime.py	test_window_and_compressed_layers_rotate_at_deepinfers_two_different_frequencies	DROP	layer_inv_freq internal
+tests/mpk/test_cpu_runtime.py	test_a_bound_runtime_rotates_its_window_layers_at_plain_rope_theta	DROP	runtime._inv_freqs private state
+tests/mpk/test_cpu_runtime.py	test_a_layer_without_its_rope_theta_is_refused_by_name	DROP	mutated plan, bind_runtime
+tests/mpk/test_determinism.py	test_diff_covers_the_whole_256_ids_not_only_first_ids	DROP	diff helpers called directly
+tests/mpk/test_determinism.py	test_margin_comes_from_both_original_logit_rows	DROP	diff helpers called directly
+tests/mpk/test_determinism.py	test_missing_capture_is_an_error_and_never_a_zero_margin	DROP	diff helpers called directly
+tests/mpk/test_determinism.py	test_smoke_measurement_still_fails_on_a_late_warmup_flip	DROP	diff helpers called directly
+tests/mpk/test_dspark_executor.py	test_dspark_executor_real_sweep_is_lossless_and_reports_executed_routes	KEEP	execute-dspark.sh + bench-dspark.sh; observation/report files
+tests/mpk/test_dspark_executor.py	test_dspark_executor_observation_bytes_repeat_with_the_same_prompt_caps_and_profile	KEEP	execute-dspark.sh twice; identical bytes
+tests/mpk/test_dspark_executor.py	test_dspark_confidence_length_uses_raw_head_scores_and_measured_prefix_survival_curve	KEEP	execute-dspark.sh observations file
+tests/mpk/test_dspark_executor.py	test_dspark_executor_all_accepted_tied_logits_bonus_and_output_budget	KEEP	execute-dspark.sh on edited checkpoint; observations
+tests/mpk/test_dspark_executor.py	test_dspark_rejection_rollback_reuses_pages_and_preserves_sliding_context	KEEP	execute-dspark.sh --layout 1 --out 70; observations
+tests/mpk/test_dspark_executor.py	test_dspark_cpu_observation_corruption_fails_closed	KEEP	bench-dspark.sh corrupted input; FAIL verdict
+tests/mpk/test_dtype_policy.py	test_the_release_quantization_plans_w4a8_and_anything_else_bf16	DROP	plan dtype constants
+tests/mpk/test_dtype_policy.py	test_w4a8_storage_is_what_the_release_map_keeps_packed	DROP	plan dtype constants
+tests/mpk/test_dtype_policy.py	test_w4a8_param_bytes_are_the_device_bytes_not_the_widening	DROP	plan dtype constants
+tests/mpk/test_dtype_policy.py	test_the_release_maps_against_w4a8_and_is_refused_by_name_against_bf16	DROP	plan dtype constants
+tests/mpk/test_engram_budget.py	test_subset_plus_dropped_equals_wired_on_every_release_rank	DROP	TP row-cut byte accounting internals
+tests/mpk/test_engram_budget.py	test_each_dropped_table_names_every_actual_tp_owner	DROP	TP row-cut byte accounting internals
+tests/mpk/test_engram_budget.py	test_mismatched_subset_is_refused_even_when_its_components_and_total_agree	DROP	TP row-cut byte accounting internals
+tests/mpk/test_engram_budget.py	test_incorrect_printed_total_is_refused	DROP	TP row-cut byte accounting internals
+tests/mpk/test_engram_budget.py	test_incorrect_table_owner_bytes_are_refused	DROP	TP row-cut byte accounting internals
+tests/mpk/test_engram_budget.py	test_cross_rank_byte_transfer_is_refused_despite_unchanged_global_total	DROP	TP row-cut byte accounting internals
+tests/mpk/test_engram_budget.py	test_dropped_layers_cannot_print_without_a_table_record	DROP	TP row-cut byte accounting internals
+tests/mpk/test_engram_budget.py	test_capacity_audit_cannot_print_another_plans_omissions	DROP	TP row-cut byte accounting internals
+tests/mpk/test_engram_budget.py	test_omission_without_table_dimensions_fails_loudly	DROP	TP row-cut byte accounting internals
+tests/mpk/test_engram_budget.py	test_preflight_prints_two_tables_with_exact_totals_and_records_the_same_audit	DROP	TP row-cut byte accounting internals
+tests/mpk/test_engram_budget.py	test_builder_prints_each_drop_and_serializes_its_exact_table_bytes	DROP	TP row-cut byte accounting internals
+tests/mpk/test_engram_cpu.py	test_engram_rows_are_gathered_by_the_cpu_adapter_from_real_bf16_weights	DROP	ParameterMap + CPU adapter directly
+tests/mpk/test_engram_cpu.py	test_engram_row_block_subtracts_its_origin_and_refuses_remote_ids	DROP	ParameterMap + CPU adapter directly
+tests/mpk/test_engram_cpu.py	test_engram_collision_fixture_runs_gather_projection_and_gate_through_cpu	DROP	ParameterMap + CPU adapter directly
+tests/mpk/test_engram_cpu.py	test_engram_signed_sqrt_gate_handles_zero_negative_and_clamped_dots	DROP	ParameterMap + CPU adapter directly
+tests/mpk/test_engram_cpu.py	test_cpu_binder_refuses_incomplete_engram_module_before_loading_weights	DROP	ParameterMap + CPU adapter directly
+tests/mpk/test_engram_hash.py	test_engram_hash_matches_literal_deepinfer_and_tilekernels_vectors	DROP	hash reference vectors, internal function
+tests/mpk/test_engram_hash.py	test_engram_hash_compressed_vocab_seed_and_image_sentinels	DROP	hash reference vectors, internal function
+tests/mpk/test_engram_packed_cpu.py	test_release_module_maps_both_scale_layouts_and_counts_exact_operand_bytes	DROP	parameter map + CPU port directly
+tests/mpk/test_engram_packed_cpu.py	test_bf16_module_counts_integer_windows_and_hash_ids_at_their_actual_width	DROP	parameter map + CPU port directly
+tests/mpk/test_engram_packed_cpu.py	test_packed_hash_gather_projection_gate_execute_through_the_cpu_port	DROP	parameter map + CPU port directly
+tests/mpk/test_engram_packed_cpu.py	test_packed_local_block_uses_its_origin_and_refuses_every_remote_id	DROP	parameter map + CPU port directly
+tests/mpk/test_engram_packed_cpu.py	test_packed_chain_cannot_bind_without_each_real_op	DROP	parameter map + CPU port directly
+tests/mpk/test_engram_packed_cpu.py	test_block_scales_cannot_be_used_for_the_row_scaled_table	DROP	parameter map + CPU port directly
+tests/mpk/test_engram_refusal.py	test_engram_runtime_refuses_before_device_imports	DROP	wire refusal called directly
+tests/mpk/test_engram_refusal.py	test_engram_eight_rank_plans_refuse_instead_of_running_without_gathers	DROP	wire refusal called directly
+tests/mpk/test_engram_refusal.py	test_engram_register_cli_fails_by_name_without_native_runtime	DROP	wire refusal called directly
+tests/mpk/test_engram_refusal.py	test_engram_coverage_reports_omitted_feature_despite_complete_op_coverage	DROP	wire refusal called directly
+tests/mpk/test_engram_refusal.py	test_non_engram_single_card_paths_pass_engram_validation	DROP	wire refusal called directly
+tests/mpk/test_engram_refusal.py	test_complete_engram_module_is_authorized_only_for_the_cpu_adapter	DROP	wire refusal called directly
+tests/mpk/test_engram_refusal.py	test_removing_any_engram_piece_is_refused_even_without_unmodeled_metadata	DROP	wire refusal called directly
+tests/mpk/test_engram_refusal.py	test_engram_rejects_disconnected_shapes_and_unimplemented_cpu_dispatch	DROP	wire refusal called directly
+tests/mpk/test_engram_refusal.py	test_cpu_engram_does_not_authorize_device_wiring_or_import_native_code	DROP	wire refusal called directly
+tests/mpk/test_engram_selection.py	test_explicit_layer_argument_reaches_the_plan	DROP	plan selection internals
+tests/mpk/test_engram_selection.py	test_invalid_layer_argument_is_refused	DROP	plan selection internals
+tests/mpk/test_engram_selection.py	test_missing_or_repeated_layer_is_refused	DROP	plan selection internals
+tests/mpk/test_engram_selection.py	test_partial_drop_cannot_authorize_the_remaining_lookup	DROP	plan selection internals
+tests/mpk/test_engram_selection.py	test_dropped_layer_with_a_wired_consumer_fails_print_serialization_and_wiring	DROP	plan selection internals
+tests/mpk/test_engram_subset.py	test_subset_cli_choice_reaches_the_checkpoint_plan	DROP	plan flag internals
+tests/mpk/test_engram_subset.py	test_subset_run_record_summary_and_standalone_comparison_name_excluded_layers	DROP	plan flag internals
+tests/mpk/test_engram_subset_accounting.py	test_release_excluded_capacity_preserves_uneven_rows_and_total	DROP	table accounting internals
+tests/mpk/test_engram_subset_accounting.py	test_collection_names_eight_rank_capacity_and_keeps_config_hash	DROP	table accounting internals
+tests/mpk/test_fixture.py	test_default_fixture_does_not_inherit_the_release_engram_declaration	DROP	fixture builder internals
+tests/mpk/test_fixture.py	test_fixture_engram_declarations_survive_planning_without_insertion	DROP	fixture builder internals
+tests/mpk/test_fixture.py	test_the_fixture_plan_is_the_release_plan_on_its_layers_op_for_op	DROP	fixture builder internals
+tests/mpk/test_fixture.py	test_a_subset_that_drops_a_source_is_refused	DROP	fixture builder internals
+tests/mpk/test_fixture.py	test_the_fixture_tensors_are_the_release_dtypes_and_map_packed	DROP	fixture builder internals
+tests/mpk/test_fixture.py	test_a_values_free_fixture_is_sparse_and_opens_as_the_fixture	DROP	fixture builder internals
+tests/mpk/test_fixture.py	test_the_fixture_values_decode_finite_and_aligned_to_their_scales	DROP	fixture builder internals
+tests/mpk/test_fixture.py	test_the_device_wiring_batches_one_token_and_feeds_one_new_token_per_step	DROP	fixture builder internals
+tests/mpk/test_fixture.py	test_the_cpu_decode_path_runs_one_token_per_step_at_the_next_position	DROP	fixture builder internals
+tests/mpk/test_fused_load.py	test_the_loaded_weights_equal_fuse_weights_and_are_views_of_one_buffer_per_part	DROP	FusedLoader vs fuse_weights, buffer pointers
+tests/mpk/test_fused_load.py	test_a_missing_tensor_a_nan_scale_and_a_misshapen_tensor_are_refused	DROP	FusedLoader directly, FusionError
+tests/mpk/test_fused_load.py	test_on_the_card_memory_reserved_after_fusion_is_the_fused_bytes_within_the_margin	DROP	GPU-only internal probe
+tests/mpk/test_glue6_device.py	test_router_topk_matches_route_tokens	DROP	CUDA harness for internal glue task headers
+tests/mpk/test_glue6_device.py	test_inverse_rope_is_the_conjugate_rotation_of_the_last_lanes	DROP	CUDA harness for internal glue task headers
+tests/mpk/test_glue6_device.py	test_split_and_merge_equal_the_reference_attention	DROP	CUDA harness for internal glue task headers
+tests/mpk/test_glue6_device.py	test_index_logits_match_the_reference_per_token	DROP	CUDA harness for internal glue task headers
+tests/mpk/test_glue6_device.py	test_index_topk_orders_like_the_reference_with_ties	DROP	CUDA harness for internal glue task headers
+tests/mpk/test_glue6_device.py	test_logits_then_topk_equal_index_topk_end_to_end	DROP	CUDA harness for internal glue task headers
+tests/mpk/test_glue6_fe_device.py	test_swa_store_writes_deepinfers_record_at_the_ring_slot	DROP	CUDA harness for internal front-end task headers
+tests/mpk/test_glue6_fe_device.py	test_gather_dequantizes_the_window_then_the_topk_records	DROP	CUDA harness for internal front-end task headers
+tests/mpk/test_glue6_fe_device.py	test_gather_on_a_window_only_layer_shorter_than_the_window	DROP	CUDA harness for internal front-end task headers
+tests/mpk/test_glue6_fe_device.py	test_index_q_prep_ropes_casts_per_head_and_folds_the_scales	DROP	CUDA harness for internal front-end task headers
+tests/mpk/test_glue6_fe_device.py	test_index_k_store_writes_the_completed_compressed_slot_only	DROP	CUDA harness for internal front-end task headers
+tests/mpk/test_glue6_fe_device.py	test_compress_pools_normalizes_and_stores_the_completed_row	DROP	CUDA harness for internal front-end task headers
+tests/mpk/test_kv_reuse.py	test_kv_reuse_black_box_totals_match_the_report	MIXED	python -m scripts.kv_reuse --json/--trace; imports HBM_BYTES_PER_US constant
+tests/mpk/test_kv_reuse.py	test_kv_reuse_every_layer_at_all_256_steps_agrees_with_plan_shapes	MIXED	scripts.kv_reuse trace; oracle from build_v41_graph
+tests/mpk/test_kv_reuse.py	test_kv_reuse_disjoint_gathers_keep_page_hits_but_lose_record_hits	MIXED	scripts.kv_reuse --churn; V41AttentionShape oracle
+tests/mpk/test_kv_reuse.py	test_kv_reuse_ring_writes_and_request_reset_do_not_reuse_stale_records	DROP	scripts.kv_reuse as a library
+tests/mpk/test_launch.py	test_the_envelope_is_minutes_times_the_measured_rate	KEEP	python -m scripts.launch_guard envelope
+tests/mpk/test_launch.py	test_credit_refuses_below_the_envelope_and_the_blocked_stages_at_any_balance	KEEP	scripts.launch_guard credit; exit, FAIL rows
+tests/mpk/test_launch.py	test_convert_is_skipped_on_the_release_and_demanded_for_a_bf16_checkpoint	KEEP	scripts.launch_guard convert
+tests/mpk/test_launch.py	test_evidence_is_green_only_when_the_numbers_recompute_from_the_timelines	KEEP	scripts.launch_guard evidence; LAUNCH-EVIDENCE
+tests/mpk/test_launch.py	test_the_first_h200_run_is_not_evidence	KEEP	scripts.launch_guard evidence; FAIL rows
+tests/mpk/test_launch.py	test_node_preflight_rows_pass_on_a_node_shaped_environment	KEEP	preflight-node.sh stub PATH; PREFLIGHT-NODE
+tests/mpk/test_launch.py	test_node_preflight_names_each_environment_failure	KEEP	preflight-node.sh; FAIL row, PREFLIGHT-NODE FAIL
+tests/mpk/test_launch.py	test_node_preflight_refuses_the_wrong_instance_for_eight	KEEP	preflight-node.sh eight; FAIL rows
+tests/mpk/test_launch.py	test_desktop_preflight_refuses_to_rent_without_credit	KEEP	preflight-desktop.sh eight; PREFLIGHT-DESKTOP FAIL
+tests/mpk/test_launch.py	test_a_missing_branch_is_an_error_not_a_merge	KEEP	merge-branch.sh scratch repo; MERGE FAIL
+tests/mpk/test_launch.py	test_zero_ahead_is_a_noop_with_its_own_exit_code	KEEP	merge-branch.sh; MERGE NOOP exit 3
+tests/mpk/test_launch.py	test_the_owner_merges_its_region_fast_forward	KEEP	merge-branch.sh; MERGED
+tests/mpk/test_launch.py	test_another_owners_region_and_a_stale_base_are_refused	KEEP	merge-branch.sh; refusal, exit 1
+tests/mpk/test_launch.py	test_a_frozen_main_merges_nothing	KEEP	merge-branch.sh; frozen, exit 1
+tests/mpk/test_logits_capture_device.py	test_stale_cache_changes_attention_rows_and_reset_restores_them	DROP	CUDA harness for internal tasks
+tests/mpk/test_logits_capture_device.py	test_argmax_capture_compiles_sm90_and_runs_when_supported	DROP	CUDA harness for internal tasks
+tests/mpk/test_logits_capture_device.py	test_native_sm90_launcher_with_capture_binding_compiles	DROP	CUDA harness for internal tasks
+tests/mpk/test_manifest_crosscheck.py	test_copy_bytes_against_numpy	DROP	loads bench_eight_w4a8.py as a module, monkeypatches LOCAL_DIR
+tests/mpk/test_manifest_crosscheck.py	test_mtp_is_excluded_by_fetch_not_rank_slice	DROP	tp_shard.rank_slice directly
+tests/mpk/test_missing_checkpoint.py	test_startup_names_missing_checkpoint_and_builder	DROP	build_runtime/parse_args in-process, sys.modules patch
+tests/mpk/test_missing_checkpoint.py	test_cli_exits_nonzero_with_one_line	KEEP	python -m superinfer.server; exit 1, one stderr line
+tests/mpk/test_moe_grid.py	test_the_expert_tasks_are_read_from_the_kernel_table	DROP	wire.REGISTRARS vs kernel source
+tests/mpk/test_moe_grid.py	test_every_moe_grid_axis_is_one_the_kernel_splits	DROP	stubbed PersistentKernel, monkeypatch
+tests/mpk/test_moe_grid.py	test_the_expert_axis_is_the_native_stride	DROP	wire constant vs Mirage source text
+tests/mpk/test_moe_grid.py	test_the_old_grid_is_caught	DROP	stubbed kernel layer methods
+tests/mpk/test_node_bootstrap.py	test_node_defaults_do_not_depend_on_callers_directory	KEEP	sources scripts/node-env.sh; exported env
+tests/mpk/test_node_bootstrap.py	test_node_overrides_are_exported_for_children	KEEP	scripts/node-env.sh; child env
+tests/mpk/test_node_bootstrap.py	test_stale_core_diagnostic_names_each_missing_codegen_symbol	KEEP	scripts/node-env.sh packed_missing_symbols stdout
+tests/mpk/test_node_bootstrap.py	test_preflight_names_the_selected_interpreter_when_it_cannot_run	KEEP	node-preflight.sh --cpu --bootstrap; rows, exit
+tests/mpk/test_ownership.py	test_owners_cover_every_byte_once	DROP	ownership map internals (artifact is a TSV, but asserted via the module)
+tests/mpk/test_ownership.py	test_each_routed_expert_has_one_owner_holding_its_whole_codes_and_scales	DROP	ownership map internals (artifact is a TSV, but asserted via the module)
+tests/mpk/test_ownership.py	test_fp8_codes_and_scales_are_cut_on_the_same_blocks	DROP	ownership map internals (artifact is a TSV, but asserted via the module)
+tests/mpk/test_ownership.py	test_replication_is_listed_by_name_with_bytes_and_reason	DROP	ownership map internals (artifact is a TSV, but asserted via the module)
+tests/mpk/test_ownership.py	test_the_committed_map_is_what_the_code_produces	DROP	ownership map internals (artifact is a TSV, but asserted via the module)
+tests/mpk/test_ownership.py	test_todays_cut_holds_2_404_gb_of_replicas_per_rank_and_no_mtp	DROP	ownership map internals (artifact is a TSV, but asserted via the module)
+tests/mpk/test_ownership.py	test_the_serving_replicas_are_listed_by_the_collective_each_avoids	DROP	ownership map internals (artifact is a TSV, but asserted via the module)
+tests/mpk/test_packed.py	test_codecs_decode_as_deepinfer_does_and_the_operand_tile_matches	DROP	packed loader internals
+tests/mpk/test_packed.py	test_every_layout_refusal_names_the_tensor	DROP	packed loader internals
+tests/mpk/test_packed.py	test_a_packed_tensor_a_gemm_does_not_read_is_refused_at_map_time	DROP	packed loader internals
+tests/mpk/test_packed.py	test_packed_logits_equal_the_bf16_load_bit_for_bit_on_one_rank_and_on_two_pipeline_ranks	DROP	packed loader internals
+tests/mpk/test_packed.py	test_peak_host_bytes_of_the_packed_load_are_below_the_bf16_load	DROP	packed loader internals
+tests/mpk/test_packed.py	test_the_mirage_adapter_takes_packed_weights_and_refuses_by_name_where_no_packed_task_exists	DROP	packed loader internals
+tests/mpk/test_packed_device.py	test_linear_matches_dequantise_then_bf16_gemm	DROP	CUDA harness for internal packed tasks
+tests/mpk/test_packed_device.py	test_moe_matches_dequantise_then_bf16_gemm	DROP	CUDA harness for internal packed tasks
+tests/mpk/test_packed_device.py	test_moe_with_no_local_routed_rows_completes_and_writes_nothing	DROP	CUDA harness for internal packed tasks
+tests/mpk/test_packed_device.py	test_moe_on_an_expert_shard_computes_its_experts_and_zeroes_the_rest	DROP	CUDA harness for internal packed tasks
+tests/mpk/test_packed_device.py	test_moe_shard_with_no_selected_expert_completes_with_zeros	DROP	CUDA harness for internal packed tasks
+tests/mpk/test_plan41.py	test_hc_mult_stays_unmodelled_with_the_missing_glue_kind_named	DROP	GraphPlan structure
+tests/mpk/test_plan41.py	test_engram_stays_unmodelled_with_embed_layer_refused_by_name	DROP	GraphPlan structure
+tests/mpk/test_plan41.py	test_candidate_restriction_is_exact_up_to_its_block_count_and_refused_past_it	DROP	GraphPlan structure
+tests/mpk/test_plan41.py	test_a_config_without_the_candidate_keys_plans_no_restriction	DROP	GraphPlan structure
+tests/mpk/test_port.py	test_no_mirage_outside_the_adapters_and_port_imports_no_adapter	DROP	source-tree lint
+tests/mpk/test_port.py	test_every_adapter_package_satisfies_the_port	DROP	port.conformance_errors directly
+tests/mpk/test_port.py	test_a_forced_adapter_that_cannot_run_raises	DROP	port.select directly
+tests/mpk/test_port.py	test_the_tree_without_the_mirage_adapter_imports_the_port_and_passes_the_portable_tests	DROP	python -c on internals + nested pytest
+tests/mpk/test_port.py	test_automatic_selection_never_crosses_device_kinds	DROP	monkeypatches torch/port
+tests/mpk/test_preflight_graph.py	test_the_task_types_come_from_the_runtime_header	DROP	pf.task_types as a library
+tests/mpk/test_preflight_graph.py	test_the_h200_fixture_is_clean_on_the_merged_tiling_and_names_the_rented_fault_on_the_old_one	DROP	pf.violations, monkeypatched wire
+tests/mpk/test_preflight_graph.py	test_head_dim	DROP	planted op, pf.violations
+tests/mpk/test_preflight_graph.py	test_rmsnorm_bytes_per_thread	DROP	planted op, pf.violations
+tests/mpk/test_preflight_graph.py	test_rmsnorm_width_without_a_4_byte_even_split_copies_whole_rows	DROP	planted op, pf.violations
+tests/mpk/test_preflight_graph.py	test_the_release_config_and_the_h200_fixture_have_no_violations	DROP	build_v41_graph + pf.violations
+tests/mpk/test_preflight_graph.py	test_linear_task_count_exists	DROP	planted op, pf.violations
+tests/mpk/test_preflight_graph.py	test_linear_per_task_slice_keeps_a_16_byte_base	DROP	monkeypatched wire._linear_tasks
+tests/mpk/test_preflight_graph.py	test_a_width_past_63_tasks_has_a_finite_aligned_count_and_no_rule_raises	DROP	wire._linear_tasks, monkeypatch
+tests/mpk/test_preflight_graph.py	test_rows_divide_into_splits	DROP	planted op, pf.violations
+tests/mpk/test_preflight_graph.py	test_exit_status_is_zero_only_without_a_violation	MIXED	scripts/preflight-graph.py exit/stdout; expected lines from pf.violations
+tests/mpk/test_ranks.py	test_shards_are_the_single_rank_plan_op_for_op	DROP	parse_args/runtime internals
+tests/mpk/test_ranks.py	test_shard_refusals	DROP	parse_args/runtime internals
+tests/mpk/test_ranks.py	test_device_adapter_refuses_pipeline_even_with_shard_support	DROP	parse_args/runtime internals
+tests/mpk/test_ranks.py	test_full_v41_plan_cuts_into_eight	DROP	parse_args/runtime internals
+tests/mpk/test_ranks.py	test_rank_zero_logits_equal_single_rank	DROP	parse_args/runtime internals
+tests/mpk/test_ranks.py	test_rank_kill_raises	DROP	parse_args/runtime internals
+tests/mpk/test_ranks.py	test_rank_kill_before_rendezvous_raises	DROP	parse_args/runtime internals
+tests/mpk/test_ranks.py	test_http_path_returns_rank_zero_tokens	MIXED	HTTP via TestClient on --mpk-*ranks runtime; monkeypatch + internal greedy oracle
+tests/mpk/test_ranks.py	test_engine_batch_of_two_on_two_ranks	DROP	parse_args/runtime internals
+tests/mpk/test_relaunch_memory.py	test_a_relaunch_resets_the_request_and_never_reallocates	DROP	wire.WiredKernel with counting stub
+tests/mpk/test_relaunch_memory.py	test_three_launches_hold_the_first_launchs_device_bytes	DROP	GPU-only internal probe
+tests/mpk/test_request_reset.py	test_identical_requests_clear_poisoned_state_on_first_launch_and_reuse	DROP	wired kernel internals
+tests/mpk/test_request_reset.py	test_serving_prefill_after_free_relaunches_even_for_an_identical_prompt	DROP	wired kernel internals
+tests/mpk/test_request_reset.py	test_two_complete_greedy_serving_requests_reset_state_and_relaunch	DROP	wired kernel internals
+tests/mpk/test_request_reset.py	test_only_request_outputs_are_attached_for_in_place_reset	DROP	wired kernel internals
+tests/mpk/test_run_preflight.py	test_release_preflight_refuses_in_one_line_without_loading	DROP	in-process run_preflight.main, __import__ patch
+tests/mpk/test_run_preflight.py	test_preflight_dry_rehearsal_audits_the_default_device_refusal	DROP	in-process run_preflight.main (convertible)
+tests/mpk/test_run_preflight.py	test_run_script_books_early_engram_refusal_with_zero_spend	KEEP	scripts/run-v41-mpk.sh exit 3, STEP lines, ledger.jsonl
+tests/mpk/test_run_preflight.py	test_explicit_subset_keeps_omissions_visible_and_drops_every_rank_gather	DROP	graph/tp_shards/wire internals
+tests/mpk/test_run_preflight.py	test_cpu_rehearsal_records_its_wall_cap_without_changing_the_measurement_load	DROP	extracted shell fragment; lab internals
+tests/mpk/test_serve_path.py	test_mpk_v41_checkpoint_and_http_boundary	MIXED	HTTP via TestClient(create_app); ids from internal Greedy oracle
+tests/mpk/test_serve_path.py	test_mpk_v41_batch_and_stopping_boundaries	DROP	MPKEngine.generate directly
+tests/mpk/test_single_card.py	test_the_protocol_is_g6	DROP	sc.PROTOCOL constant
+tests/mpk/test_single_card.py	test_ttft_and_itl_from_coalesced_step_observations	DROP	sc.stats directly
+tests/mpk/test_single_card.py	test_spec_report_arithmetic_and_mode_timings	DROP	sc.report_metrics directly
+tests/mpk/test_single_card.py	test_spec_report_empty_buckets_and_unobserved_acceptance	DROP	sc.report_metrics directly
+tests/mpk/test_single_card.py	test_spec_report_refuses_invalid_verification_records	DROP	sc.report_metrics directly
+tests/mpk/test_single_card.py	test_the_verdict_names_the_first_thing_wrong	DROP	sc.judge directly
+tests/mpk/test_single_card.py	test_packaged_source_without_git_reports_its_recorded_revision	KEEP	package-source.sh + bench-w4a8.sh --dry-run; REPORT, BENCH-W4A8
+tests/mpk/test_single_card.py	test_judge_refuses_a_report_without_a_known_source_revision	DROP	sc.judge directly
+tests/mpk/test_single_card.py	test_a_reduced_or_values_free_fixture_is_refused_for_the_smoke	DROP	fixture.write_fixture + sc.ensure_fixture
+tests/mpk/test_single_card.py	test_without_an_sm90_card_the_smoke_fails_in_one_line_and_writes_nothing	DROP	in-process sc.main (convertible to smoke-w4a8.sh)
+tests/mpk/test_single_card.py	test_the_dry_run_passes_with_every_g6_field	DROP	in-process sc.main (report.jsonl convertible)
+tests/mpk/test_single_card.py	test_the_step_poller_observes_a_running_launch_from_a_side_stream	DROP	GPU-only, wire._StepPoller
+tests/mpk/test_smoke_rehearsal.py	test_non_http_listener_is_not_a_free_port	DROP	extracted ports_free shell fragment
+tests/mpk/test_smoke_rehearsal.py	test_invalid_ports_fail_before_device_discovery	DROP	extracted ports_free shell fragment
+tests/mpk/test_smoke_rehearsal.py	test_missing_interpreter_is_not_a_ledger_stop_rule	KEEP	run-v41-mpk.sh --smoke exit 1, stderr
+tests/mpk/test_smoke_rehearsal.py	test_smoke_does_not_silently_ignore_model_or_reference	KEEP	run-v41-mpk.sh --smoke usage exit 2
+tests/mpk/test_smoke_rehearsal.py	test_smoke_plan_audits_engram_and_enforces_the_actual_head_budget	DROP	in-process run_preflight.main
+tests/mpk/test_smoke_rehearsal.py	test_header_audit_does_not_import_torch_or_native_runtime	DROP	python -c on smoke_plan, sys.modules
+tests/mpk/test_smoke_script.py	test_a_forced_failure_ends_in_the_fail_verdict	KEEP	smoke-w4a8.sh; SMOKE-W4A8 FAIL, console.txt
+tests/mpk/test_smoke_script.py	test_the_runs_own_fail_verdict_stands_alone	KEEP	smoke-w4a8.sh; verdict lines, exit
+tests/mpk/test_smoke_script.py	test_a_pass_stays_a_pass	KEEP	smoke-w4a8.sh; PASS, exit 0
+tests/mpk/test_smoke_script.py	test_a_signal_to_the_script_is_a_verdict	KEEP	smoke-w4a8.sh SIGTERM; FAIL verdict
+tests/mpk/test_smoke_script.py	test_a_python_exception_in_the_run_is_its_own_fail_line	DROP	monkeypatches sc.dry_run, in-process
+tests/mpk/test_smoke_script.py	test_a_refusal_is_its_own_verdict_and_exits_0	KEEP	smoke-w4a8.sh; REFUSED, exit 0
+tests/mpk/test_smoke_script.py	test_a_refusal_after_a_break_is_still_a_fail	KEEP	smoke-w4a8.sh; FAIL, exit 1
+tests/mpk/test_smoke_script.py	test_the_real_dry_run_passes_without_an_engram_refusal	KEEP	smoke-w4a8.sh --dry-run; DRY-RUN PASS
+tests/mpk/test_tma_align.py	test_every_tma_operand_the_wiring_hands_over_is_16_byte_aligned	DROP	wiring alignment internals
+tests/mpk/test_tma_align.py	test_the_h200_router_is_the_op_that_faulted_and_now_tiles_aligned	DROP	wiring alignment internals
+tests/mpk/test_tma_align.py	test_the_sm90_linear_layers_refuse_a_misaligned_tiling_at_registration	DROP	wiring alignment internals
+tests/mpk/test_tma_native_plan.py	test_native_v41_tma_plan_has_zero_unaligned_bases	DROP	native PersistentKernel + wire._Wiring
+tests/mpk/test_tma_native_plan.py	test_native_swapab_output_views_preserve_row_and_column_offsets	DROP	native kernel layer calls
+tests/mpk/test_tp_bind.py	test_tp_capability_requires_an_explicit_process_rank	DROP	TP capability internals
+tests/mpk/test_tp_bind.py	test_tp_rank_bounds_are_checked_before_adapter_availability	DROP	TP capability internals
+tests/mpk/test_tp_bind.py	test_tp_binder_reaches_the_real_rank_runtime_engram_guard	DROP	TP capability internals
+tests/mpk/test_tp_ranks.py	test_mpk_ranks_8_serves_the_tp_cut_with_the_single_runtime_ids	MIXED	HTTP via TestClient on --mpk-*ranks runtime; monkeypatch + internal greedy oracle
+tests/mpk/test_tp_ranks.py	test_a_device_adapter_refuses_world_8_by_name	DROP	parse_args/runtime internals
+tests/mpk/test_tp_ranks.py	test_an_uneven_world_fails_start_with_the_shard_reason	DROP	parse_args/runtime internals
+tests/mpk/test_tp_ranks.py	test_tp_ranks_and_pipeline_ranks_are_exclusive	DROP	parse_args/runtime internals
+tests/mpk/test_tp_shard.py	test_every_rank_holds_64_78_gb	DROP	tp_shard cut internals
+tests/mpk/test_tp_shard.py	test_split_tensors_are_partitioned_and_replicated_ones_are_whole	DROP	tp_shard cut internals
+tests/mpk/test_tp_shard.py	test_rank_plans_of_the_release_config	DROP	tp_shard cut internals
+tests/mpk/test_tp_shard.py	test_an_uneven_cut_is_refused	DROP	tp_shard cut internals
+tests/mpk/test_tp_shard.py	test_rank_weights_concatenate_to_the_uncut_weights	DROP	tp_shard cut internals
+tests/mpk/test_v41_attention_equiv.py	test_attention_stages_match_independent_references	DROP	attention stage functions
+tests/mpk/test_v41_attention_equiv.py	test_decode_outputs_plans_and_failures	DROP	attention stage functions
+tests/mpk/test_v41_attention_ref.py	test_checkpoint_and_cache_format_contracts	DROP	attention reference functions
+tests/mpk/test_v41_attention_ref.py	test_index_and_reference_attention_outputs	DROP	attention reference functions
+tests/mpk/test_v41_builder.py	test_graph_plan_and_cli_contract	DROP	build_v41_graph; in-process b41.main
+tests/mpk/test_v41_builder.py	test_graph_plan_rejects_invalid_inputs	DROP	build_v41_graph directly
+tests/mpk/test_v41_kernel_names.py	test_every_emitted_op_resolves_an_owned_runtime_resource	DROP	task resource resolution internals
+tests/mpk/test_v41_moe_plan.py	test_plan_builds_for_every_decode_batch	DROP	v41_moe.build_moe_block directly
+tests/mpk/test_v41_moe_plan.py	test_cli_prints_a_plan_and_exits_zero	DROP	builder-module CLI (python -m superinfer.mpk.builders.v41_moe), not a goal entry point
+tests/mpk/test_v41_moe_plan.py	test_routing_matches_a_numpy_reference	DROP	v41_moe.route_tokens directly
+tests/mpk/test_v41_rope_tables.py	test_every_weight_the_wiring_reads_is_fused_at_the_declared_shape	DROP	fuse_weights internals
+tests/mpk/test_v41_rope_tables.py	test_map_parameters_does_not_report_the_derived_tables_unmapped	DROP	fuse_weights internals
+tests/mpk/test_v41_rope_tables.py	test_the_tables_rotate_by_position_from_zero	DROP	fuse_weights internals
+tests/mpk/test_v41_rope_tables.py	test_no_config_is_refused_naming_the_op	DROP	fuse_weights internals
+tests/mpk/test_v41_weights.py	test_index_sees_two_shards_and_reports_fp8_against_bf16	DROP	weights.open_checkpoint/map_parameters
+tests/mpk/test_v41_weights.py	test_synthetic_checkpoint_maps_every_mla_and_moe_op	DROP	map_parameters/load_tokenizer
+tests/mpk/test_v41_weights.py	test_absent_shard_is_named	DROP	weights.open_checkpoint MissingShardError
+tests/mpk/test_weight_budget.py	test_the_g3_fixture_plans_61_805_gb_within_the_budget	DROP	in-process budget.main (convertible)
+tests/mpk/test_weight_budget.py	test_the_release_on_one_card_is_refused	DROP	in-process budget.main
+tests/mpk/test_weight_budget.py	test_a_checkpoint_dir_plans_through_the_engines_mapping	DROP	budget.planned vs engine internals
+tests/mpk/test_weight_budget.py	test_the_run_script_checks_the_budget_before_charging_or_serving	DROP	source-text inspection of run-v41-mpk.sh
+tests/mpk/test_wire.py	test_every_op_maps_to_a_callable_or_is_a_front_end_glue_kind_with_a_written_reason	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_each_glue6_kernel_has_a_header_a_tasktype_a_native_branch_and_a_layer_method	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_the_full_plan_resolves_and_a_bad_kernel_is_refused_in_one_line	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_the_head_only_smoke_plan_resolves_every_op_and_every_input	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_a_same_named_tensor_of_another_size_is_refused	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_every_op_left_unwireable_has_a_written_reason_and_only_those	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_every_front_end_producer_feeds_its_consumers_on_the_source_layers	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_every_front_end_weight_key_maps_to_its_checkpoint_tensors_on_the_right_layers_only	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_the_window_store_and_row_gather_registrars_pass_the_plan_shapes_to_their_layer_methods	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_the_index_query_and_index_key_registrars_pass_the_plan_shapes_to_their_layer_methods	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_the_compressor_registrar_passes_the_plan_shapes_and_a_c2_state_to_its_layer_method	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_linear_grid_covers_q_b_proj_and_index_weights_proj_and_keeps_every_shape_the_rule_already_had	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_rope_tables_are_deepinfers_window_base_and_compressed_yarn_per_layer	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_a_rope_reader_without_its_theta_is_refused_by_name	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_the_cpu_runtime_rotates_at_the_device_tables_frequencies_on_both_layer_classes	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_each_packed_task_has_a_header_a_tasktype_a_native_branch_and_a_layer_method	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_every_weight_the_release_keeps_packed_registers_through_a_packed_task	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_packed_task_rows_divide_every_release_width	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_a_rank_registers_81_allreduces_with_its_world_and_rank	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_the_world_1_plan_has_no_collective_and_a_collective_needs_its_shard	DROP	wire tables/resolver internals
+tests/mpk/test_wire.py	test_the_argmax_slot_task_has_a_header_a_tasktype_a_native_branch_and_a_layer_method	DROP	wire tables/resolver internals
+tests/mpk/test_wired_weights.py	test_every_wired_v41_kernel_reads_the_weights_its_registrar_passes	DROP	wiring producer internals
+tests/mpk/test_wired_weights.py	test_the_release_plan_reads_every_declared_weight_of_every_wired_op	DROP	wiring producer internals
+tests/mpk/test_wired_weights.py	test_every_checkpoint_weight_read_resolves_to_release_tensors_of_its_size	DROP	wiring producer internals
+tests/mpk/test_wired_weights.py	test_every_checkpoint_weight_read_is_written_by_the_synthetic_builder	DROP	wiring producer internals
+tests/mpk/test_wired_weights.py	test_float_pointers_fuse_to_float32	DROP	wiring producer internals
+tests/mpk/test_wired_weights.py	test_every_derived_weight_read_is_built_with_its_layers_rope	DROP	wiring producer internals
+tests/server/engine/test_mpk_batch_contract.py	test_mpk_contract_and_batch_outputs	DROP	monkeypatches mpk._create_backend
+tests/server/engine/test_mpk_batch_contract.py	test_engine_startup_batch_failure_and_abort_boundaries	DROP	monkeypatched MPKEngine batches
+tests/server/http/test_routes.py	test_health_ready	KEEP	GET /health; in-process app, stub engine
+tests/server/http/test_routes.py	test_health_unavailable	KEEP	/health,/generate,/cache/flush 503; in-process app
+tests/server/http/test_routes.py	test_server_info	KEEP	GET /server_info; in-process app
+tests/server/http/test_routes.py	test_server_info_rejects_write	KEEP	POST /server_info 405
+tests/server/http/test_routes.py	test_models	KEEP	GET /v1/models
+tests/server/http/test_routes.py	test_models_rejects_write	KEEP	POST /v1/models 405
+tests/server/http/test_routes.py	test_generate_json_and_stream	KEEP	POST /generate JSON+SSE
+tests/server/http/test_routes.py	test_generate_rejects_invalid_request	KEEP	POST /generate 400s
+tests/server/http/test_routes.py	test_completion_json_and_stream	KEEP	POST /v1/completions JSON+SSE
+tests/server/http/test_routes.py	test_completion_rejects_unknown_field	KEEP	POST /v1/completions 400
+tests/server/http/test_routes.py	test_chat_json_and_stream	KEEP	POST /v1/chat/completions JSON+SSE
+tests/server/http/test_routes.py	test_chat_rejects_unknown_model	KEEP	POST /v1/chat/completions 400
+tests/server/http/test_routes.py	test_abort_running_request	KEEP	abort live stream; real uvicorn process
+tests/server/http/test_routes.py	test_abort_unknown_request	KEEP	abort 404
+tests/server/http/test_routes.py	test_flush_idle_cache	KEEP	POST /cache/flush 200
+tests/server/http/test_routes.py	test_flush_refuses_active_request	KEEP	flush 503, duplicate id 400; real uvicorn process
+tests/server/http/test_wiring.py	test_server_refuses_missing_checkpoint	DROP	build_runtime(ServerArgs) directly
+tests/server/http/test_wiring.py	test_server_refuses_invalid_config_and_logs_explicit_settings	DROP	build_runtime/parse_args; python -c observability internals
+tests/server/http/test_wiring.py	test_engine_failure_becomes_http_error	KEEP	every route's error mapping; in-process app, failing engine
+tests/server/http/test_wiring.py	test_disconnecting_client_releases_request	KEEP	/generate disconnect, /server_info load; real uvicorn
+tests/server/kernels/test_attention_sm90.py	test_sm90_attention_resolves_to_flashinfer_when_flashinfer_mla_imports	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_attention_sm90.py	test_attention_entry_raises_named_error_without_the_module	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_attention_sm90.py	test_sm90_sparse_attention_matches_numpy_reference	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_candidate_index.py	test_candidate_index_triton_matches_numpy_reference	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_candidate_index.py	test_candidate_index_dense_gather_matches_numpy_reference	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_decode_index.py	test_decode_index_matches_numpy_reference	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_decode_index.py	test_decode_index_is_one_launch	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_decode_index.py	test_decode_index_rejects_the_unpaged_call	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_index_topk.py	test_index_topk_matches_numpy_reference	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_kernel_exports.py	test_the_device_capabilities_need_triton_and_the_pure_topk_does_not	DROP	python -c hasattr probe of internals
+tests/server/kernels/test_kernel_exports.py	test_with_triton_packages_export_all_four_kernel_symbols	DROP	inline-code probe with stub triton
+tests/server/kernels/test_probe.py	test_probe_cli_reports_kernel_and_role_outputs_without_a_device	MIXED	python -m superinfer.kernels.probe --json; expected set from probe_rows()
+tests/server/kernels/test_probe.py	test_probe_cli_refuses_invalid_platforms_and_required_native_fallbacks	KEEP	kernels.probe CLI exit/stdout
+tests/server/kernels/test_probe.py	test_docs_quote_the_probe_summary	KEEP	probe CLI --summary vs docs text
+tests/server/kernels/test_rope_cast.py	test_rope_cast_resolves_to_the_triton_kernel_on_sm90_only_with_the_build_capability	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_rope_cast.py	test_rope_cast_bf16_before_the_cast_matches_the_numpy_reference	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_rope_cast.py	test_rope_cast_fp8_and_scales_match_the_numpy_reference_and_other_calls_are_rejected	DROP	kernel library function vs numpy (device)
+tests/server/kernels/test_table.py	test_kernel_table_returns_rows_from_the_selected_inventory	DROP	kernel table internals
+tests/server/kernels/test_table.py	test_kernel_table_rejects_missing_or_malformed_inventory	DROP	kernel table internals
+tests/server/lab/test_compare_report.py	test_compare_cli_verdicts_and_refusals	KEEP	lab/compare.py stdout/exit; inputs from lab/run.py --dry-run
+tests/server/lab/test_compare_report.py	test_report_cli_metrics_and_missing_artifacts	KEEP	lab/report.py stdout/exit
+tests/server/lab/test_compare_rows.py	test_rows_cli_metrics_order_and_mpk_verdicts	MIXED	mostly in-process compare.main; tail lab_cli compare --rows
+tests/server/lab/test_compare_rows.py	test_rows_cli_refuses_incompatible_or_invalid_runs	DROP	in-process compare.main (convertible to lab_cli)
+tests/server/lab/test_compare_rows.py	test_mpk_configs_run_and_compare_through_public_boundaries	MIXED	lab run/compare subprocess; tail ServeBackend in-process
+tests/server/lab/test_run.py	test_run_cli_publishes_measurements	KEEP	lab/run.py --dry-run; summary.json/records.jsonl
+tests/server/lab/test_run.py	test_run_cli_reports_refusals_failed_rules_and_aborts	DROP	monkeypatches run.git_state, in-process run.main
+tests/server/lab/test_run_log.py	test_writer_rotates_timestamps_every_record_and_refuses_off_schema	DROP	RunLog/read_run directly
+tests/server/lab/test_run_log.py	test_compare_refuses_runs_that_differ_and_names_the_field	KEEP	lab/compare.py --rows REFUSED
+tests/server/lab/test_run_log.py	test_compare_prints_pending_device_for_cpu_and_null_cells	KEEP	lab/compare.py --rows table/VERDICT
+tests/server/lab/test_run_log.py	test_ref_backend_measures_an_openai_server_and_compare_prints_its_row	MIXED	python -m superinfer.server + lab run/compare; read_run internal
+tests/server/lab/test_run_log.py	test_optimise_top_ranks_only_device_timings_and_judge_keeps_only_faster_identical_runs	MIXED	lab/optimise.py + ledger; OP_ROLES/build_v41_graph check
+tests/server/lab/test_run_log.py	test_run_script_refuses_what_the_ledger_stop_rules_forbid_and_books_every_run	MIXED	run-v41-mpk.sh stdout/exit/ledger; greps script source
+tests/server/test_disagg_transfer.py	test_transfer_limits_copy_and_refusal_boundaries	DROP	LoopbackTransfer directly
+tests/server/test_engine_contract.py	test_engine_lifecycle	DROP	StubEngine methods directly
+tests/server/test_engine_contract.py	test_generation_has_one_terminal_and_aligned_usage	DROP	StubEngine.generate deltas
+tests/server/test_engine_contract.py	test_closing_stream_releases_request	DROP	engine internals
+tests/server/test_engine_contract.py	test_abort_terminates_once	DROP	engine.abort directly
+tests/server/test_engine_contract.py	test_duplicate_request_is_refused_without_losing_original	DROP	engine.generate directly
+tests/server/test_engine_contract.py	test_context_limit_reports_prompt_too_long	DROP	engine deltas directly
+tests/server/test_engine_contract.py	test_disaggregation_requires_a_prefill_or_decode_role	MIXED	mostly engine-direct; /generate 400 in-process
+tests/server/test_engine_contract.py	test_engine_startup_refusals_are_visible	DROP	MPKEngine/RouterEngine direct, monkeypatch
