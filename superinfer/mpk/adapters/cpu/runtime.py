@@ -239,6 +239,36 @@ class CPURuntime(BoundRuntime):
         finally:
             self._decoding = None
 
+    def verify(self, slot: int, token_ids: Sequence[int], start: int) -> torch.Tensor:
+        """The R-row pass (docs/reports/dspark-multirow.md): `token_ids` at positions start .. start + R - 1 through
+        every op once, [R, vocab] float32 logits. Every row's KV is stored before any row gathers that layer; row t
+        attends causally to the window ending at its own position. Rejected rows are dropped with `truncate`, and
+        the next pass rewrites their positions before any later row reads them."""
+        history = self._history.get(slot)
+        if history is None or len(history) != start or self._cached.get(slot, 0) != start:
+            raise RuntimeError(f"CPU runtime: slot {slot} verifies from position {start} after "
+                               f"{0 if history is None else len(history)} tokens")
+        if self.shard is not None and self.shard.ranks > 1:
+            raise RuntimeError("CPU runtime: the R-row pass runs on one runtime or a tensor-parallel group")
+        history.extend(int(t) for t in token_ids)
+        self._decoding = [slot]
+        try:
+            self._prepare()
+            for t in history:
+                if not 0 <= t < self.vocab:
+                    raise ValueError(f"CPU runtime: token id {t} is outside the plan's vocab of {self.vocab}")
+            with torch.inference_mode():
+                rows = self._step_rows(slot, [int(t) for t in token_ids], start + len(token_ids) - 1)
+        finally:
+            self._decoding = None
+        self._cached[slot] = self._positions[slot] = start + len(token_ids)
+        self._steps += 1
+        return rows
+
+    def _prepare(self) -> None:
+        if self._w is None:
+            self._w = fuse_weights(self.plan, self.weights, self.tensors)
+
     def free(self, slot: int) -> None:
         self._history.pop(slot, None)
         self._cached.pop(slot, None)
@@ -280,9 +310,13 @@ class CPURuntime(BoundRuntime):
 
     def _step(self, slot: int, token: int, position: int) -> torch.Tensor:
         """One token through every op of the plan (or of this rank's shard); the float32 logits row."""
+        return self._step_rows(slot, [token], position)[0]
+
+    def _step_rows(self, slot: int, tokens: Sequence[int], position: int) -> torch.Tensor:
+        """R tokens, the last at `position`, through every op once; [R, vocab] float32 logits."""
         shard = self.shard
         if shard is None or shard.rank == 0:
-            env: _Env = {"tokens": torch.tensor([[token]], dtype=torch.int64)}
+            env: _Env = {"tokens": torch.tensor([[t] for t in tokens], dtype=torch.int64)}
         else:
             env = _unpack(self.link.receive())
         for op in self.plan.ops:
@@ -292,19 +326,22 @@ class CPURuntime(BoundRuntime):
             if shard.rank == 0:
                 env = _unpack(self.link.receive())  # the last rank's logits
             elif shard.rank < shard.ranks - 1:
-                return torch.empty(0)
-        return env["logits"][0].float()
+                return torch.empty(len(tokens), 0)
+        return env["logits"].float()
 
     def _apply(self, op: Any, env: _Env, slot: int, position: int) -> None:
         """Run one plan op on `env`, its outputs stored at the width the device stores them."""
+        rows = _rows(env)
         if self.observations is not None and op.name == "attn_norm" and op.layer in self.feature_layers:
-            self.observations.setdefault(position, {}).setdefault("features", {})[op.layer] = env["x"].clone()
+            for t, p in enumerate(_positions(position, rows)):
+                self.observations.setdefault(p, {}).setdefault("features", {})[op.layer] = env["x"][t:t + 1].clone()
         fn = _KERNELS[op.kernel] if op.kernel is not None else _GLUE[op.name]
         for key, value in fn(self, op, env, slot, position).items():
             env[key] = _stored(key, value)
         if self.observations is not None and op.name == "router_topk":
-            self.observations.setdefault(position, {}).setdefault("expert_ids", {})[str(op.layer)] = (
-                _selected_experts(env, self.cfg["num_experts_per_tok"])[0].tolist())
+            selected = _selected_experts(env, self.cfg["num_experts_per_tok"])
+            for t, p in enumerate(_positions(position, rows)):
+                self.observations.setdefault(p, {}).setdefault("expert_ids", {})[str(op.layer)] = selected[t].tolist()
 
     def execute(self, inputs: Mapping[str, torch.Tensor], *, slot: int = 0, position: int = 0) -> _Env:
         """Execute a module plan on supplied CPU tensors through the normal op dispatch.
@@ -363,8 +400,12 @@ class CPUGroupRuntime(CPURuntime):
                 rank._w = fuse_weights(rank.plan, rank.weights, rank.tensors)
         return super()._logits(tokens, positions)
 
-    def _step(self, slot: int, token: int, position: int) -> torch.Tensor:
-        envs: list[_Env] = [{"tokens": torch.tensor([[token]], dtype=torch.int64)} for _ in self.ranks]
+    def _prepare(self) -> None:
+        for rank in self.ranks:
+            rank._prepare()
+
+    def _step_rows(self, slot: int, tokens: Sequence[int], position: int) -> torch.Tensor:
+        envs: list[_Env] = [{"tokens": torch.tensor([[t] for t in tokens], dtype=torch.int64)} for _ in self.ranks]
         for ops in zip(*(rank.plan.ops for rank in self.ranks), strict=True):
             name = ops[0].name
             if name == "allreduce":  # rank 0's partial first, then each rank's in order, float64
@@ -384,8 +425,8 @@ class CPUGroupRuntime(CPURuntime):
             else:
                 for rank, op, env in zip(self.ranks, ops, envs):
                     rank._apply(op, env, slot, position)
-        self.last_tokens.append(int(envs[0]["token"][0, 0]))
-        return torch.cat([env["logits"][0].float() for env in envs])  # the vocab slices, rank order
+        self.last_tokens += [int(t) for t in envs[0]["token"][:, 0]]
+        return torch.cat([env["logits"].float() for env in envs], dim=-1)  # the vocab slices, rank order
 
     def observe(self, feature_layers: Sequence[int] = ()) -> None:
         self.ranks[0].observe(feature_layers)
@@ -450,6 +491,16 @@ def _input(env: _Env, key: str) -> torch.Tensor:
 
 def _out(op: Any) -> str:
     return next(iter(op.outputs))
+
+
+def _rows(env: _Env) -> int:
+    """R: the rows of this pass, from the token column (a module plan without tokens runs one row)."""
+    return env["tokens"].shape[0] if "tokens" in env else 1
+
+
+def _positions(position: int, rows: int) -> range:
+    """Row t of an R-row pass sits at position - R + 1 + t: `position` is the last row's."""
+    return range(position - rows + 1, position + 1)
 
 
 def _embedding(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
@@ -678,28 +729,54 @@ def _swa_kv_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
     # this position's KV row: the last head_dim columns of q_a_kv (Wkv fused after Wq.A)
     kv = env["q_a_kv"][:, cfg["q_lora_rank"]:].float()
     kv = kv * torch.rsqrt(kv.pow(2).mean(-1, keepdim=True) + float(cfg["rms_norm_eps"])) * rt.weight(op).float()
-    kv = _rotate(kv, torch.tensor([position]), rt._inv_freqs[op.layer])
-    # the E4M3/UE8M0-32 record the device stores, read back as the split reads it (exact in BF16)
-    record = dequantize_kv_records(quantize_kv_records(kv[0].numpy()), cfg["head_dim"])
-    page, offset = rt._page_slot(slot, position)
-    rt._pools[op.layer][page, offset] = torch.from_numpy(record).to(rt._dtype)
+    positions = _positions(position, kv.shape[0])  # every row stored before any row of this layer gathers
+    for t, p in enumerate(positions):
+        row = _rotate(kv[t:t + 1], torch.tensor([p]), rt._inv_freqs[op.layer])
+        # the E4M3/UE8M0-32 record the device stores, read back as the split reads it (exact in BF16)
+        record = dequantize_kv_records(quantize_kv_records(row[0].numpy()), cfg["head_dim"])
+        page, offset = rt._page_slot(slot, p)
+        rt._pools[op.layer][page, offset] = torch.from_numpy(record).to(rt._dtype)
     return {}
 
 
 def _kv_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     # the rows this query sees: the last sliding_window positions, read back through the slot's page table
+    # row t of an R-row pass: the window ending at its own position (the causal mask inside the block)
     pool, table = rt._pools[op.layer], rt._pages[slot]
     window = rt.cfg.get("sliding_window") or rt.max_model_len
-    end = rt.block_end if rt.block_end is not None else position + 1
-    start = rt.block_start if rt.block_start is not None else max(0, position - window + 1)
-    seen = range(start, end)
-    return {"rows": torch.stack([pool[table[p // PAGE_SIZE], p % PAGE_SIZE] for p in seen])[None]}  # [1, W, D]
+    gathered = []
+    for p in _positions(position, _rows(env)):
+        end = rt.block_end if rt.block_end is not None else p + 1
+        start = rt.block_start if rt.block_start is not None else max(0, p - window + 1)
+        gathered.append(torch.stack([pool[table[q // PAGE_SIZE], q % PAGE_SIZE] for q in range(start, end)]))
+    if len(gathered) == 1:
+        return {"rows": gathered[0][None]}  # [1, W, D]
+    width = max(g.shape[0] for g in gathered)  # rows shorter than the window (early positions) pad at the end
+    rows = torch.zeros((len(gathered), width, gathered[0].shape[-1]), dtype=gathered[0].dtype)
+    for t, g in enumerate(gathered):
+        rows[t, :g.shape[0]] = g
+    return {"rows": rows, "rows_valid": torch.tensor([g.shape[0] for g in gathered])}  # [R, W, D], [R]
 
 
 def _attend_split(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    if _rows(env) == 1:
+        return _attend_split_row(rt, op, env["q"], env["rows"][0], position)
+    # one query row at a time over its own valid rows: the tiles a single-row pass at that position makes
+    out = [_attend_split_row(rt, op, env["q"][t:t + 1], env["rows"][t, :int(env["rows_valid"][t])], p)
+           for t, p in enumerate(_positions(position, _rows(env)))]
+    tiles = max(o["partial"].shape[1] for o in out)
+    partial = torch.zeros((len(out), tiles, *out[0]["partial"].shape[2:]), dtype=out[0]["partial"].dtype)
+    lse = torch.full((len(out), tiles, out[0]["partial_lse"].shape[2]), -math.inf, dtype=out[0]["partial_lse"].dtype)
+    for t, o in enumerate(out):
+        partial[t, :o["partial"].shape[1]], lse[t, :o["partial_lse"].shape[1]] = o["partial"][0], o["partial_lse"][0]
+    return {"partial": partial, "partial_lse": lse,
+            "partial_tiles": torch.tensor([o["partial"].shape[1] for o in out])}  # [R, S, H, D], [R, S, H], [R]
+
+
+def _attend_split_row(rt: CPURuntime, op: Any, q: torch.Tensor, rows: torch.Tensor, position: int) -> _Env:
     heads, head_dim = op.inputs["q"][1], rt.cfg["head_dim"]  # the heads this runtime holds
-    rows = env["rows"][0].float()  # [W, D]
-    q = _rotate(env["q"].reshape(heads, head_dim), torch.tensor([position]).expand(heads),
+    rows = rows.float()  # [W, D]
+    q = _rotate(q.reshape(heads, head_dim), torch.tensor([position]).expand(heads),
                 rt._inv_freqs[op.layer])  # [H, D]
     scale = head_dim ** -0.5
     partials, lses = [], []
@@ -715,18 +792,22 @@ def _attend_split(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
 
 
 def _attend_merge(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    partial, lse = env["partial"][0], env["partial_lse"][0]  # [S, H, D], [S, H]
-    weights = torch.softmax(lse, dim=0)  # exp(lse_s - logsumexp_s lse_s)
-    out = (weights[..., None] * partial).sum(0)  # [H, D]
-    return {_out(op): out.reshape(1, -1)}
+    tiles = env["partial_tiles"].tolist() if _rows(env) > 1 else [env["partial"].shape[1]]
+    out = []
+    for t, s in enumerate(tiles):  # each row over its own tiles only
+        partial, lse = env["partial"][t, :s], env["partial_lse"][t, :s]  # [S, H, D], [S, H]
+        weights = torch.softmax(lse, dim=0)  # exp(lse_s - logsumexp_s lse_s)
+        out.append((weights[..., None] * partial).sum(0).reshape(1, -1))  # [H, D]
+    return {_out(op): torch.cat(out)}
 
 
 def _inverse_rope(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     head_dim = rt.cfg["head_dim"]
     heads = op.inputs["attn_out"][1] // head_dim
-    out = env["attn_out"].reshape(heads, head_dim)
-    out = _rotate(out, torch.tensor([position]).expand(heads), rt._inv_freqs[op.layer], conjugate=True)
-    return {_out(op): out.reshape(1, -1)}
+    out = [_rotate(env["attn_out"][t].reshape(heads, head_dim), torch.tensor([p]).expand(heads),
+                   rt._inv_freqs[op.layer], conjugate=True).reshape(1, -1)
+           for t, p in enumerate(_positions(position, env["attn_out"].shape[0]))]
+    return {_out(op): torch.cat(out)}
 
 
 def _hc_weight(rt: CPURuntime, op: Any, part: str) -> torch.Tensor:
