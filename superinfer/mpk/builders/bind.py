@@ -140,11 +140,14 @@ def _refuse_world(binder: port.RuntimeBinder, world: int, rank: int | None = Non
 
 def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, max_model_len: int,
                  runtime_root: Path | None = None, weights: Any = None, config: Any = None, shard: Any = None,
-                 link: Any = None, world: int = 1, rank: int | None = None) -> port.Runtime:
+                 link: Any = None, world: int = 1, rank: int | None = None, host_tables: Any = None,
+                 extra_meta: Any = None) -> port.Runtime:
     """A runtime for `plan`. `device`: "auto", a CUDA index (auto on it), an adapter name, "cuda[:N]".
     `config` is the checkpoint's config.json, passed through to the adapter's `bind`; `shard`/`link` bind one rank;
     `world` > 1 binds the (world, world, world) cut. An adapter with `requires_tp_rank` needs the
-    process's explicit `rank`; otherwise it runs all ranks in this process."""
+    process's explicit `rank`; otherwise it runs all ranks in this process. `host_tables` (Engram layer ->
+    `engram_host.map_host_tables`' HostTable) and `extra_meta` (meta tensors, e.g. the Engram lut
+    `engram_token_table` from `engram_host.token_table`) reach the adapter's `bind` when given."""
     if rank is not None and not 0 <= rank < world:
         raise ValueError(f"bind_runtime: rank {rank} must be in [0, {world})")
     if world > 1 and shard is not None:
@@ -178,5 +181,6 @@ def bind_runtime(plan: Any, *, device: int | str = "auto", max_batch_size: int, 
         options.update(world=world)
         if rank is not None:
             options.update(rank=rank)
+    options.update({k: v for k, v in (("host_tables", host_tables), ("extra_meta", extra_meta)) if v is not None})
     return binder.bind(plan, index=index, max_batch_size=max_batch_size, max_model_len=max_model_len,
                        weights=weights, config=config, **options)

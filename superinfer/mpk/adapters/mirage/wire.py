@@ -1223,13 +1223,16 @@ def _meta_tensors(torch: Any, max_seq_length: int, max_num_pages: int, device: s
 
 def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
               max_seq_length: int | None = None, shard: Any = None, capture_logits: bool = False,
-              host_tables: Mapping[int, Any] | None = None) -> WiredKernel:
+              host_tables: Mapping[int, Any] | None = None,
+              extra_meta: Mapping[str, Any] | None = None) -> WiredKernel:
     """GPU-ONLY. Register every plan op through REGISTRARS on one offline PersistentKernel and compile it.
 
     `weights`: (op index, weight key) -> bf16 device tensor of the plan's shape (`fuse_weights`), plus
     (op index, "cos"/"sin") for a paged attention op. `max_seq_length` defaults to seq_len + max_new.
     `shard` identifies one tensor-parallel rank in an MPI launch (one NVSHMEM PE per process).
     `host_tables`: Engram layer -> `engram_host.HostTable`, for an Engram module plan's gathers.
+    `extra_meta`: meta tensors the caller makes, copied to `device`: the Engram compression lut `engram_token_table`
+    (`engram_host.token_table`) for a plan with engram_ngram.
     Refuses, before touching the device, any plan `resolve` refuses.
     """
     require_engram_support(plan)
@@ -1248,7 +1251,8 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
     torch.cuda.set_device(index)
     length = max_seq_length or plan.seq_len + plan.max_new
     pk, meta = _register(plan, steps, weights, length=length, device="cuda",
-                         configuration=get_configurations_from_gpu(index), shard=shard, host_tables=host_tables)
+                         configuration=get_configurations_from_gpu(index), shard=shard, host_tables=host_tables,
+                         extra_meta={k: torch.as_tensor(v).to(device) for k, v in (extra_meta or {}).items()})
     output_dir = tempfile.mkdtemp(prefix="mpk-v41-", dir=os.environ.get("W4A8_EIGHT_LOGS"))
     capture = {}
     if capture_logits:
