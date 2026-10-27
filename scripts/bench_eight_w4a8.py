@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -185,10 +186,18 @@ def fetch(root, cut, ranks=None, verify_release=False, no_copy=True, world=8):
                 if not Path(entry["source"]).is_file():
                     raise ValueError(f"missing manifest source: {entry['source']}")
             path = cache / f"rank-{rank}.manifest.json"
-            path.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
+            raw = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
+            path.write_text(raw)
             link = dest / "manifest.json"
             if link.is_symlink():
                 link.unlink()
+            # scripts/stored_rank_cache.py's contiguous copy of the strided slices, while it matches this manifest
+            stored = cache / f"rank-{rank}.stored.manifest.json"
+            if stored.is_file():
+                from superinfer.mpk.builders.tp_shard import moe_layout
+                want = {"layout": moe_layout(), "world": world, "from_sha256": hashlib.sha256(raw.encode()).hexdigest()}
+                if json.loads(stored.read_text()).get("stored") == want:
+                    path = stored
             link.symlink_to(Path("..") / path.name)
             print(f"MANIFEST rank {rank}: {path.stat().st_size} B; payload reads/load={total} B", flush=True)
             continue
