@@ -202,44 +202,104 @@ def simulate(ranks: list[Rank], workers: int, stuck: tuple[int, int] | None = No
     return f"{r.label(t)} is stuck with its dependency met (audit model gap)"
 
 
-def diagnose(r: Rank, counters: list[int], workers: int) -> list[str]:
-    """What each worker of rank `r` is at, from a snapshot of its event counters (the watchdog's device read): its
-    queue's first task whose trigger event is incomplete. That task either waits on its dependent event (named, with
-    its count) or has its dependency met, so a worker is in it or just past it: a hung task shows as the place many
-    workers stop. One line per group, the earliest first."""
+def _short(r: Rank, t: int) -> str:
+    """A task's op without its layer: kind -> output name with the opN_ prefix dropped."""
+    task = r.tasks[t]
+    out = ",".join(re.sub(r"^op\d+_", "", o["base_ptr"]) for o in task["outputs"] or []) or "-"
+    kind = NAMES.get(task["task_type"], f"type {task['task_type']}")
+    return f"{kind} -> {out}"
+
+
+def _producers(r: Rank, e: int) -> str:
+    kinds = Counter(_short(r, t) for t in r.triggers.get(e, []))
+    return ", ".join(f"{k} x{n}" for k, n in kinds.most_common())
+
+
+def _root(r: Rank, e: int, done: set[int]) -> int:
+    """The unfired event at the head of the chain behind event e: while a task that triggers it waits itself on an
+    unfired event, follow that one. The returned event's triggers have their dependencies met, so they are running (or
+    queued behind their worker's earlier tasks): that is where the time goes."""
+    seen = set()
+    while e not in seen:
+        seen.add(e)
+        waiting = [d for t in r.triggers.get(e, []) if (d := r.dependent(t)) is not None and d not in done]
+        if not waiting:
+            return e
+        e = min(waiting)
+    return e
+
+
+def positions(r: Rank, counters: list[int], workers: int) -> tuple[int, set[int], list[tuple[int | None, int | None]]]:
+    """Where each worker of rank `r` is, from a snapshot of its event counters: (iteration, fired events, per worker
+    (lower, blocked)). `lower` is its queue's first task whose trigger event has not fired: the worker has not
+    finished it, or finished it while another trigger of a joined event (num_triggers > 1) is still out, so it is a
+    lower bound. `blocked` is its queue's first task whose dependent event has not fired: the worker cannot start it,
+    so it is at or before it; None when no task left in the queue waits. A worker runs its queue in order (module
+    docstring), so it is between the two."""
     need = {e: ev["num_triggers"] for e, ev in enumerate(r.events) if ev["num_triggers"] > 0 and e in r.triggers}
     iteration = 1 + min(counters[e] // n for e, n in need.items())
     done = {e for e, n in need.items() if counters[e] >= n * iteration}
     (launch,) = [e for e in r.events if e["event_type"] == LAUNCH_DEPENDENT]
     first, last = launch["first_task_id"], launch["last_task_id"]
-    inside: dict[tuple[int, str], list[int]] = defaultdict(list)
-    waiting: dict[int, list[int]] = defaultdict(list)
-    idle = 0
+    at = []
     for w in range(workers):
-        head = next((t for t in range(first + w, last, workers)
-                     if r.tasks[t]["trigger_event"] != INVALID and index(r.tasks[t]["trigger_event"]) not in done),
-                    None)
-        if head is None:
-            idle += 1
-            continue
-        e = r.dependent(head)
-        if e is not None and e not in done:
-            waiting[e].append(head)
+        queue = range(first + w, last, workers)
+        lower = next((t for t in queue
+                      if r.tasks[t]["trigger_event"] != INVALID and index(r.tasks[t]["trigger_event"]) not in done), None)
+        blocked = next((t for t in queue if (e := r.dependent(t)) is not None and e not in done), None)
+        at.append((lower, blocked))
+    return iteration, done, at
+
+
+def diagnose(r: Rank, counters: list[int], workers: int) -> list[str]:
+    """What the workers of rank `r` wait for, from a snapshot of its event counters (the watchdog's device read). Each
+    group of workers blocked at the same task kind is one line, with the event it waits for and the tasks that
+    trigger that event: a hung task shows as the producer many workers wait on. Workers no task of whose queue waits
+    are running, at or after their lower bound (positions). The earliest first."""
+    iteration, done, at = positions(r, counters, workers)
+    need = {e: ev["num_triggers"] for e, ev in enumerate(r.events) if ev["num_triggers"] > 0 and e in r.triggers}
+    blocked: dict[int, list[int]] = defaultdict(list)
+    running: dict[str, list[int]] = defaultdict(list)
+    idle = 0
+    for lower, b in at:
+        if b is not None:
+            blocked[r.dependent(b)].append(b)
+        elif lower is not None:
+            running[_short(r, lower)].append(lower)
         else:
-            task = r.tasks[head]
-            out = ",".join(o["base_ptr"] for o in task["outputs"] or []) or "-"
-            inside[(task["task_type"], out)].append(head)
+            idle += 1
     lines = [f"WATCHDOG rank {r.rank}: iteration {iteration}, {len(done)} of {len(need)} events complete; "
              f"{idle} of {workers} workers past the iteration's tasks"]
-    for (kind, out), tasks in sorted(inside.items(), key=lambda kv: min(kv[1])):
-        lines.append(f"WATCHDOG rank {r.rank}: {len(tasks)} workers at {NAMES.get(kind, f'type {kind}')} -> {out} "
-                     f"(tasks {min(tasks)}..{max(tasks)}), dependency met: in it or just past it")
-    for e, tasks in sorted(waiting.items(), key=lambda kv: min(kv[1])):
-        pending = [t for t in r.triggers[e]][:1]
-        lines.append(f"WATCHDOG rank {r.rank}: {len(tasks)} workers wait on event {e} ({counters[e]} of "
-                     f"{need[e] * iteration}), first {r.label(min(tasks))}; it is triggered by "
-                     f"{r.label(pending[0]) if pending else 'no task'}")
+    for e, tasks in sorted(blocked.items(), key=lambda kv: min(kv[1])):
+        root = _root(r, e, done)
+        lines.append(f"WATCHDOG rank {r.rank}: {len(tasks)} workers blocked at {r.label(min(tasks))}: event {e} "
+                     f"({counters[e]} of {need[e] * iteration}) waits for {_producers(r, e)}"
+                     + ("" if root == e else f"; at the head of that chain, event {root} waits for "
+                        f"{_producers(r, root)} (first {r.label(r.triggers[root][0])})"))
+    for op, tasks in sorted(running.items(), key=lambda kv: min(kv[1])):
+        lines.append(f"WATCHDOG rank {r.rank}: {len(tasks)} workers running, at or after {op} (tasks "
+                     f"{min(tasks)}..{max(tasks)}), no unmet dependency left in their queues")
     return lines
+
+
+def profile(r: Rank, readings: list[list[int]], workers: int) -> list[str]:
+    """Where the workers of rank `r` wait, over many snapshots (the watchdog's readings of one launch): worker-samples
+    per producer kind at the head of the chain each blocked worker waits behind (_root), layers merged; workers with
+    nothing to wait for count as running."""
+    waits: Counter[str] = Counter()
+    for counters in readings:
+        _, done, at = positions(r, counters, workers)
+        for _, b in at:
+            waits["running (no unmet dependency)" if b is None else _producers(r, _root(r, r.dependent(b), done))] += 1
+    total = sum(waits.values())
+    return [f"WATCHDOG-PROFILE rank {r.rank}: {n} of {total} worker-samples ({100 * n / total:.1f}%) wait for {k}"
+            for k, n in waits.most_common()]
+
+
+def readings_of(dump: Any) -> list[list[int]]:
+    """A watchdog dump's readings, oldest first: {rank: [{"t": s, "counters": [...]}, ...]} or the one-reading
+    {rank: [...]} of bb84cd9."""
+    return [x["counters"] for x in dump] if dump and isinstance(dump[0], dict) else [dump]
 
 
 def load(paths: list[Path]) -> list[Rank]:
@@ -257,7 +317,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("graphs", nargs="+", type=Path)
     p.add_argument("--workers", type=int, default=128, help="worker CTAs (get_configurations_from_gpu: 128 on H200)")
     p.add_argument("--counters", type=Path, metavar="JSON",
-                   help="a watchdog dump ({rank: event counters}): print what each rank's workers are at, no audit")
+                   help="a watchdog dump (watchdog_rank<N>.json): what each rank's workers wait for at its last "
+                   "reading, and a profile over all its readings; no audit")
     p.add_argument("--stall", metavar="RANK:TASK", help="simulate TASK on RANK never finishing, then print the "
                    "watchdog's reading of the counters it leaves (the watchdog, offline)")
     a = p.parse_args(argv)
@@ -265,7 +326,13 @@ def main(argv: list[str] | None = None) -> int:
         ranks = load(a.graphs)
         if a.counters or a.stall:
             if a.counters:
-                counters = {int(k): v for k, v in json.loads(a.counters.read_text()).items()}
+                readings = {int(k): readings_of(v) for k, v in json.loads(a.counters.read_text()).items()}
+                for r in ranks:
+                    if r.rank in readings:
+                        for line in diagnose(r, readings[r.rank][-1], a.workers) + (
+                                profile(r, readings[r.rank], a.workers) if len(readings[r.rank]) > 1 else []):
+                            print(line)
+                return 0
             else:
                 rank, task = (int(x) for x in a.stall.split(":"))
                 counters = {}
