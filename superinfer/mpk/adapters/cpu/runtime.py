@@ -16,7 +16,9 @@ ranks sum cannot reach a BF16 bit: 8 ranks reproduce one rank's logits exactly (
 Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emits with kernel=None):
 
     embedding                 row gather from embed_tokens
-    engram_hash/gather        host n-gram windows -> hash IDs -> select owning BF16 or FP8 row-scale rows
+    engram_ngram              the step's newest-first window: lut[token at position - r], lut[pad] before 0, from
+                              the tokens this runtime has stepped for the slot (lut: `engram_token_table`, or none)
+    engram_hash/gather        n-gram windows -> hash IDs -> select owning BF16 or FP8 row-scale rows
     engram_projection/gate    gathered rows -> KV projection -> normalized dot, signed sqrt, sigmoid and residual
     rmsnorm_hopper            x * rsqrt(mean(x^2) + rms_norm_eps) * weight
     linear_swapAB_hopper      x @ W.T; op.repeat > 1 splits input and W into that many groups (the o_groups Wv)
@@ -170,6 +172,8 @@ class CPURuntime(BoundRuntime):
         self._pages: dict[int, list[int]] = {}
         self._cached: dict[int, int] = {}  # slot -> positions whose KV rows are in its pages
         self._history: dict[int, list[int]] = {}
+        self._ngram: dict[int, list[int]] = {}  # slot -> the token engram_ngram saw at each position
+        self.engram_token_table: torch.Tensor | None = None  # the tokenizer's compression lut, int [vocab_size]
         self._decoding: list[int] | None = None
         self.collective_count = 0
         self.observations: dict[int, dict[str, Any]] | None = None
@@ -271,6 +275,7 @@ class CPURuntime(BoundRuntime):
 
     def free(self, slot: int) -> None:
         self._history.pop(slot, None)
+        self._ngram.pop(slot, None)
         self._cached.pop(slot, None)
         self._free_pages += self._pages.pop(slot, [])
         super().free(slot)
@@ -505,6 +510,26 @@ def _positions(position: int, rows: int) -> range:
 
 def _embedding(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     return {_out(op): rt.weight(op)[env["tokens"][:, 0]]}
+
+
+def _engram_ngram(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    # R rows: row t is at position - R + 1 + t (the device's pos = kv_len - num_tokens + t, `position` the last row)
+    tokens = [int(t) for t in env["tokens"][:, 0]]
+    first = position - len(tokens) + 1
+    seen = rt._ngram.setdefault(slot, [])
+    if first < 0 or len(seen) < first:
+        raise UnsupportedOpError(f"CPU runtime: {_label(op)} rows at {first}..{position} after {len(seen)} tokens")
+    del seen[first:]  # a rewound slot steps its positions again
+    seen += tokens
+    rows = [[seen[p - r] if p >= r else op.attrs["pad_token_id"] for r in range(op.attrs["order"])]
+            for p in range(first, position + 1)]
+    if op.attrs["compressed_vocab"]:
+        if rt.engram_token_table is None:
+            raise UnsupportedOpError(f"CPU runtime: {_label(op)} needs the tokenizer's compression table "
+                                     f"(engram_compressed_vocab_size {op.attrs['compressed_vocab']}): set "
+                                     "engram_token_table")
+        rows = [[int(rt.engram_token_table[t]) for t in row] for row in rows]
+    return {_out(op): torch.tensor(rows, dtype=torch.int64)}
 
 
 def _engram_hash(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
@@ -920,6 +945,7 @@ _GLUE: dict[str, _Fn] = {
     "attn_inverse_rope": _inverse_rope,
     "argmax_pack": _argmax_pack,
     "argmax_unpack": _argmax_unpack,
+    "engram_ngram": _engram_ngram,
     "hc_expand": _hc_expand,
     "hc_pre_apply": _hc_pre_apply,
     "hc_prenorm": _hc_prenorm,

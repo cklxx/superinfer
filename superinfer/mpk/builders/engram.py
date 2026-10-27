@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 
 ENGRAM_OPS = ("engram_hash", "engram_gather", "engram_projection", "engram_gate")
+NGRAM_OP = "engram_ngram"  # the decoder's window producer: one per plan, ahead of the first Engram layer
 
 
 def has_engram(plan: Any) -> bool:
@@ -169,7 +170,7 @@ def _module_bytes(op: Any) -> None:
     from superinfer.mpk.builders.deepseek_v4_1 import _op_bytes
 
     _op_bytes(op, 2)
-    integer_keys = {"ngram_token_ids", "engram_hash_ids"}
+    integer_keys = {"tokens", "ngram_token_ids", "engram_hash_ids"}
     op.activation_bytes = sum(prod(shape) * (4 if key in integer_keys else 2)
                               for operands in (op.inputs, op.outputs) for key, shape in operands.items())
     if op.weight_format == "w4a8":
@@ -179,6 +180,38 @@ def _module_bytes(op: Any) -> None:
         elif op.name == "engram_projection":
             rows, width = op.weights["engram.wkv"]
             op.param_bytes = rows * width + -(-rows // 32) * (width // 32)
+
+
+def ngram_attrs(config: Mapping[str, Any]) -> dict[str, int]:
+    """The window's scalars: its width (engram_max_ngram_size), the raw pad id that stands before position 0
+    (engram_pad_token_id; DeepInfer's DEEPINFER_ENGRAM_PAD_TOKEN, 2) and the compressed vocabulary (0: none)."""
+    cfg = config.get("text_config", config)
+    return {"order": int(cfg["engram_max_ngram_size"]), "pad_token_id": int(cfg.get("engram_pad_token_id", 2)),
+            "compressed_vocab": int(cfg.get("engram_compressed_vocab_size") or 0)}
+
+
+def build_ngram_op(config: Mapping[str, Any], *, batch: int = 1) -> Any:
+    """engram_ngram: the step's token -> its compressed, newest-first window, int64 [batch, engram_max_ngram_size].
+
+    window[r] = lut[token at position - r], and lut[engram_pad_token_id] where position - r < 0 (DeepInfer
+    prepare_tensor_input_zos.py:188, ngram_token_ids[q, r] = compressed_token[pos_q - r]). lut is the tokenizer's
+    compression table (CompressedTokenizer.lookup_table, int32 [vocab_size]); the identity when the config has no
+    engram_compressed_vocab_size. The runtime supplies it, as it supplies the token stream.
+
+    Where the window comes from: no host input. On the device the persistent kernel already keeps each request's
+    tokens (the `tokens` meta buffer argmax writes and embedding reads, at `step`); the task reads positions
+    step .. step - (order - 1) of it through the lut. On the CPU the runtime keeps the tokens this op has seen per
+    slot, position by position, which is the same sequence.
+    """
+    from superinfer.mpk.builders.deepseek_v4_1 import PlanOp
+
+    attrs = ngram_attrs(config)
+    if attrs["order"] < 2 or batch < 1:
+        raise ValueError("Engram windows need engram_max_ngram_size >= 2 and a positive batch")
+    op = PlanOp(NGRAM_OP, "engram", None, inputs={"tokens": (batch, 1)},
+                outputs={"ngram_token_ids": (batch, attrs["order"])}, attrs=attrs)
+    _module_bytes(op)
+    return op
 
 
 def build_engram_gather_plan(config: Mapping[str, Any], *, layer: int, batch: int = 1,
