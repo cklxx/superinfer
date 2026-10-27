@@ -15,8 +15,13 @@ constexpr int R_ = ATTN_ROWS, H_ = ATTN_HEADS, D_ = ATTN_HEAD_DIM, SLOTS_ = ATTN
 constexpr int K_ = ATTN_TOPK, C_ = ATTN_C_SLOTS, PS_ = ATTN_PAGE_SIZE, N_ = ATTN_CANDIDATES, RATIO_ = ATTN_RATIO;
 constexpr int ROPE_ = ATTN_ROTARY_DIM, POSITIONS_ = ATTN_POSITIONS;
 constexpr int IH_ = ATTN_INDEX_HEADS, ID_ = ATTN_INDEX_DIM, PAGES_ = ATTN_C_SLOTS / ATTN_PAGE_SIZE;
-constexpr int WIDTH = W_ + K_, TILE = 64, SPLITS = WIDTH / TILE, GROUP = 8, RECORD = D_ + D_ / 32;
-static_assert(WIDTH % TILE == 0 && H_ % GROUP == 0, "");
+#ifndef ATTN_SPLIT_TILE
+#define ATTN_SPLIT_TILE 64
+#endif
+// the gather's chunk (patch 0029) and the split's tile: an odd split tile is the release's odd split shares
+constexpr int WIDTH = W_ + K_, CHUNK = 64, CHUNKS = WIDTH / CHUNK, TILE = ATTN_SPLIT_TILE, SPLITS = WIDTH / TILE;
+constexpr int GROUP = 8, RECORD = D_ + D_ / 32;
+static_assert(WIDTH % CHUNK == 0 && WIDTH % TILE == 0 && H_ % GROUP == 0, "");
 
 struct Meta {
   int *qo, *kv, *last;
@@ -27,10 +32,10 @@ struct Meta {
 template <bool BLOCK>
 __global__ void gather_kernel(uint8_t const *swa, int const *topk, uint8_t const *cache_c, bfloat16 *rows,
                               int *valid, int const *base, Meta m) {
-  int const c = blockIdx.x, t = blockIdx.y;  // chunk c of the split's TILE rows (patch 0029), token row t
-  kernel::v41_kv_gather_hopper_impl<bfloat16, D_, SLOTS_, W_, K_, C_, PS_, BLOCK ? W_ - R_ : W_, BLOCK, TILE>(
-      swa, K_ ? topk + t * K_ : nullptr, K_ ? cache_c : nullptr, rows + ((size_t)t * WIDTH + c * TILE) * D_,
-      valid + t * WIDTH + c * TILE, base, R_, m.qo, m.kv, m.last, t | c << 16);
+  int const c = blockIdx.x, t = blockIdx.y;  // chunk c of CHUNK rows (patch 0029), token row t
+  kernel::v41_kv_gather_hopper_impl<bfloat16, D_, SLOTS_, W_, K_, C_, PS_, BLOCK ? W_ - R_ : W_, BLOCK, CHUNK>(
+      swa, K_ ? topk + t * K_ : nullptr, K_ ? cache_c : nullptr, rows + ((size_t)t * WIDTH + c * CHUNK) * D_,
+      valid + t * WIDTH + c * CHUNK, base, R_, m.qo, m.kv, m.last, t | c << 16);
 }
 __global__ void split_kernel(bfloat16 const *q, bfloat16 const *rows, int const *valid, float const *cos,
                              float const *sin, float *partial, float *lse, float scale, int const *base, Meta m) {
@@ -113,7 +118,7 @@ extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c
   int const merge_smem = GROUP * (SPLITS + 1) * sizeof(float);
   cudaFuncSetAttribute(split_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, split_smem);
   auto gather = block ? gather_kernel<true> : gather_kernel<false>;
-  gather<<<dim3(SPLITS, R_), threads>>>((uint8_t const *)d_swa, (int const *)d_topk, (uint8_t const *)d_cache,
+  gather<<<dim3(CHUNKS, R_), threads>>>((uint8_t const *)d_swa, (int const *)d_topk, (uint8_t const *)d_cache,
                                    (bfloat16 *)d_rows, (int *)d_valid, d_base, m);
   split_kernel<<<dim3(SPLITS, R_), threads, split_smem>>>((bfloat16 const *)d_q, (bfloat16 const *)d_rows,
                                                          (int const *)d_valid, (float const *)d_cos,

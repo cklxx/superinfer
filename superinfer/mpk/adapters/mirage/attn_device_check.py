@@ -1,6 +1,7 @@
 """ATTN-DEVICE-CHECK: the SM90 attention tasks on a CUDA device, against the CPU runtime's attention ops.
 
     python -m superinfer.mpk.adapters.mirage.attn_device_check [--config CONFIG] [--threads 128,256] [--case NAME]
+        [--split-tile N]
 
 Builds attn_device_harness.cu (runtime/tasks/hopper: v41_kv_gather, v41_sparse_mla split + merge, v41_index_logits,
 v41_index_topk; one block per task on the runtime's grids, grid.y the token row) for the local card with nvcc and runs
@@ -19,6 +20,9 @@ each case on seeded inputs against adapters/cpu/runtime.py on the same inputs:
              (grid (pages, R)), against _index_logits; each row's valid slots, bound 2^-7 of the row's max |want|.
   top-k      bf16 index logits, written slots positive, unwritten ones 0 (an unwritten index-K row scores 0) ->
              v41_index_topk, against _index_topk over each row's valid rows c < (p_t + 1) / ratio. Exact ids.
+
+Split tile: the split's rows per task (default 64, the gather's chunk). An odd one, e.g. 5 (640 = 128 x 5), is the
+release's odd split shares (13 and 9 rows): the split's last score step runs past the tile.
 
 Rows: a case runs R token rows at positions kv_len - num_tokens + t; a row t >= num_tokens must stay untouched.
 Prints one line per case and `ATTN-DEVICE-CHECK: PASS|FAIL`, or `ATTN-DEVICE-CHECK: SKIP <why>` without nvcc or a
@@ -88,12 +92,12 @@ CASES = (
 
 
 def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, window: int, topk: int,
-          rotary: int, index_heads: int, index_dim: int) -> ctypes.CDLL:
+          rotary: int, index_heads: int, index_dim: int, split_tile: int = 64) -> ctypes.CDLL:
     cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{TASKS / 'hopper'}", f"-I{TASKS / 'common'}",
            f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DATTN_ROWS={ROWS}", f"-DATTN_HEADS={heads}",
            f"-DATTN_HEAD_DIM={head_dim}", f"-DATTN_RING_SLOTS={window + R_MAX}", f"-DATTN_WINDOW={window}",
-           f"-DATTN_TOPK={topk}", f"-DATTN_C_SLOTS={C_SLOTS}", f"-DATTN_PAGE_SIZE={SPARSE_PAGE_SIZE}",
+           f"-DATTN_TOPK={topk}", f"-DATTN_SPLIT_TILE={split_tile}", f"-DATTN_C_SLOTS={C_SLOTS}", f"-DATTN_PAGE_SIZE={SPARSE_PAGE_SIZE}",
            f"-DATTN_CANDIDATES={C_SLOTS}", f"-DATTN_RATIO={RATIO}", f"-DATTN_ROTARY_DIM={rotary}",
            f"-DATTN_POSITIONS={POSITIONS}", f"-DATTN_INDEX_HEADS={index_heads}", f"-DATTN_INDEX_DIM={index_dim}",
            str(HARNESS), "-o", str(out)]
@@ -242,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--threads", default="128,256", help="blockDim.x values, each a multiple of 32")
     p.add_argument("--case", action="append", help="run only cases whose name contains this (repeatable)")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--split-tile", type=int, default=64, help="the split's rows per task; it divides window + top-k")
     a = p.parse_args(argv)
     raw = json.loads(a.config.read_text())
     cfg = dict(raw.get("text_config", raw))
@@ -257,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
             lib = build(compiler, arch, Path(tmp) / "harness.so", heads=cfg["num_attention_heads"],
                         head_dim=cfg["head_dim"], window=cfg["sliding_window"], topk=cfg["index_topk"],
                         rotary=cfg["qk_rope_head_dim"], index_heads=cfg["index_n_heads"],
-                        index_dim=cfg["index_head_dim"])
+                        index_dim=cfg["index_head_dim"], split_tile=a.split_tile)
             if lib.attn_device_count() < 1:
                 print("ATTN-DEVICE-CHECK: SKIP no CUDA device (cudaGetDeviceCount)")
                 return 0
@@ -284,7 +289,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     names = sorted(set(failed), key=[c.name for c in cases].index)
     print(f"ATTN-DEVICE-CHECK: {'FAIL' if failed else 'PASS'} sm_{arch}, {len(cases)} cases x "
-          f"{len(a.threads.split(','))} block sizes, R {ROWS} rows" + (f"; failing: {'; '.join(names)}" if failed else ""))
+          f"{len(a.threads.split(','))} block sizes, R {ROWS} rows"
+          + (f", split tile {a.split_tile}" if a.split_tile != 64 else "") + (f"; failing: {'; '.join(names)}" if failed else ""))
     return 1 if failed else 0
 
 
