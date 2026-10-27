@@ -213,8 +213,10 @@ def norm_epilogues(plan: Any) -> dict[int, Any]:
     """hc_pre_apply op index -> the rmsnorm it runs as its epilogue (patch 0021), one hop fewer per sub-layer: the
     next op touching `x` after the pre_apply is an rmsnorm_hopper reading only x, and the op touching `x` after that
     writes x without reading it (or there is none), so the pre_apply's unnormed x has no other reader. Reading `x`
-    includes `residual` (_DERIVED_INPUTS). MPK_HC_NORM_EPILOGUE=0: none (the unfused graph, for an A/B; its
-    rmsnorm_hopper tasks use their own eps, 1e-6f, the fused one the plan's rms_norm_eps)."""
+    includes `residual` (_DERIVED_INPUTS). A pre_apply marked attrs["dspark_output"] keeps its x: the DSpark heads read
+    it (the verify pass's features, dspark_heads.mark_features; the draft pass's pre-norm hidden, dspark_draft).
+    MPK_HC_NORM_EPILOGUE=0: none (the unfused graph, for an A/B; its rmsnorm_hopper tasks use their own eps, 1e-6f,
+    the fused one the plan's rms_norm_eps)."""
     if os.environ.get("MPK_HC_NORM_EPILOGUE", "1") == "0":
         return {}
 
@@ -224,7 +226,7 @@ def norm_epilogues(plan: Any) -> dict[int, Any]:
     touching = [op for op in plan.ops if reads(op) or "x" in op.outputs]
     out = {}
     for i, op in enumerate(touching):
-        if op.name != "hc_pre_apply" or i + 1 >= len(touching):
+        if op.name != "hc_pre_apply" or "dspark_output" in op.attrs or i + 1 >= len(touching):
             continue
         norm, after = touching[i + 1], touching[i + 2] if i + 2 < len(touching) else None
         if (kernel_of(norm) == "rmsnorm_hopper" and list(norm.inputs) == ["x"] and "x" not in norm.outputs
@@ -1045,6 +1047,7 @@ class _Wiring:
         self.allreduce_task_count = 0  # the tasks those registrations add (allgather: puts + reductions)
         self.allreduce_strategy = None  # MPK_ALLREDUCE as the registrations read it
         self.env: dict[str, Any] = {}
+        self.created: set[str] = set()  # the names of the tensors output() made: the DSpark output check reads them
         self.side_values: dict[tuple[str, Any], int] = {}  # scalars one registrar leaves for a later one
         self.rope: dict[str, dict[str, Any]] = {}  # "window" | "compressed" -> its cos and sin tables
         self.q_lora_rank = plan.derived["q_lora_rank"][0]
@@ -1077,6 +1080,7 @@ class _Wiring:
         dtype = "int64" if integer else dtype
         shape = dims or tuple(op.outputs[key])
         name = self._name(op, key)
+        self.created.add(name)
         if key in {"swa_cache", "kv_cache_c", "kv_state", "kv_c", "k", "k_scale"}:
             # init_request_resources resets the page allocator, not these model-owned
             # buffers. In particular, the indexer scores a fixed context range during
@@ -1501,6 +1505,13 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     wiring = _Wiring(pk, pkm, torch, plan, weights, meta, shard=shard, host_tables=host_tables)
     for op, _kernel, register in steps:
         register(wiring, op)
+    # A DSpark output (the verify pass's features, the draft pass's hidden and logits) is read after the launch or by
+    # the heads, never by a task of this graph, so no dataflow check sees it go missing; a fusion that drops it
+    # (patch 0021's norm epilogue on its pre_apply) leaves the heads reading a buffer nothing writes.
+    lost = [f"{_label(op)} ({op.attrs['dspark_output']})" for op in plan.ops if "dspark_output" in op.attrs
+            and wiring._name(op, next(iter(op.outputs))) not in wiring.created]
+    if lost:
+        raise WiringError(f"MPK wiring: no task writes the DSpark output of {', '.join(lost)}")
     pk.registered_allreduces = wiring.allreduce_tasks
     pk.registered_allreduce_tiles = wiring.allreduce_tiles
     pk.registered_allreduce_tasks = wiring.allreduce_task_count
@@ -1952,7 +1963,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
                   packed_release: bool = False, world: int = 1, rank: int = 0,
                   compile_to: Path | None = None, engram_host: bool = False, drop_engram: bool = False,
                   dspark_heads_rows: int | None = None, dspark_step_k: int | None = None,
-                  dspark_draft_k: int | None = None, dspark_committed: int = 1, engram_windows: bool = False, engram_tokenizer: Path | None = None, rows: int = 1) -> int:
+                  dspark_draft_k: int | None = None, dspark_committed: int = 1, dspark_features: bool = False, engram_windows: bool = False, engram_tokenizer: Path | None = None, rows: int = 1) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -2015,6 +2026,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             if dspark_draft_k is not None
             else build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1,
                                  drop_engram_layers=drop_engram, rows=rows, **diagnostic.plan_options()))
+    if dspark_features:
+        plan = dspark_heads.mark_features(plan, cfg)
     if engram_windows:
         from superinfer.mpk.builders.engram import build_ngram_op
 
@@ -2107,6 +2120,11 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
                   + ", ".join(f"layer {k} {tuple(t.codes.shape)}" for k, t in host_tables.items()))
         print(f"REGISTER-ONLY plan: {len(plan.ops)} ops resolve, {'uninitialized' if shape_only else 'loaded'} "
               f"weights, workers/schedulers {configuration}")
+        epilogues = norm_epilogues(plan)
+        kept = [op.attrs["dspark_output"] for op in plan.ops
+                if op.name == "hc_pre_apply" and "dspark_output" in op.attrs and op.index not in epilogues]
+        print(f"REGISTER-ONLY hc norm epilogues (patch 0021): {len(epilogues)} fused"
+              + (f"; unfused, their x read by the DSpark heads: {', '.join(kept)}" if kept else ""))
         done = 0
 
         def counted(register: Callable[..., None]) -> Callable[..., None]:
@@ -2197,6 +2215,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --register-only CONFIG: one DSpark speculative step's module plan for K drafts")
     p.add_argument("--dspark-committed", type=int, default=1, metavar="R",
                    help="with --dspark-heads: the first shift over R rows (the verify pass's k + 1)")
+    p.add_argument("--dspark-features", action="store_true",
+                   help="with --register-only CONFIG: the decoder with its DSpark feature producers marked "
+                        "(dspark_heads.mark_features), the verify pass at --rows k + 1")
     p.add_argument("--dspark-draft", type=int, metavar="K",
                    help="with --register-only CONFIG: the DSpark draft block pass over K rows (any --world)")
     p.add_argument("--target-cc", type=int, default=90)
@@ -2232,7 +2253,8 @@ def main(argv: list[str] | None = None) -> int:
                              rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host,
                              drop_engram=a.drop_engram, dspark_heads_rows=a.dspark_heads,
                              dspark_step_k=a.dspark_step, dspark_draft_k=a.dspark_draft,
-                             dspark_committed=a.dspark_committed, engram_windows=a.engram_windows,
+                             dspark_committed=a.dspark_committed, dspark_features=a.dspark_features,
+                             engram_windows=a.engram_windows,
                              engram_tokenizer=a.engram_tokenizer, rows=a.rows)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
