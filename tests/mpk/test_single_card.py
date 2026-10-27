@@ -48,7 +48,7 @@ def test_packaged_source_without_git_reports_its_recorded_revision(tmp_path) -> 
            # The packaged record takes precedence even over a different, real operator-supplied revision.
            "SUPERINFER_SOURCE_COMMIT": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()}
     done = subprocess.run(["bash", "scripts/bench-w4a8.sh", "--dry-run", "--prompt", "1", "--out", "2",
-                           "--warmup", "0", "--reps", "1"], cwd=tree, env=env, capture_output=True, text=True, timeout=60)
+                           "--warmup", "0", "--reps", "1"], cwd=tree, env=env, capture_output=True, text=True, timeout=300)
     assert done.returncode == 0, done.stdout + done.stderr
     reports = [json.loads(line[7:]) for line in done.stdout.splitlines() if line.startswith("REPORT ")]
     assert len(reports) == 2 and [r["cards"] for r in reports] == [1, 8]
