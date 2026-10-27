@@ -192,6 +192,7 @@ class AttentionSpec:
     attn_out: tuple[int, ...]  # [batch, num_heads * head_dim]
     kv_cache: tuple[int, ...]  # [context, num_kv_heads, head_dim], one per K and V in the runtime's paged layout
     cfg: Mapping[str, Any]
+    rows: int = 1  # tokens of one request in the pass (`batch` counts them all); rings grow by R_MAX when > 1
 
 
 AttentionImpl = Callable[[AttentionSpec], list[PlanOp]]
@@ -216,6 +217,7 @@ class GraphPlan:
     engram_layer_ids: tuple[int, ...] = ()  # explicitly wired module layers, independent of omission descriptions
     dropped_engram_layers: tuple[int, ...] = ()  # explicit operator choice; also named in unmodeled
     dropped_engram_tables: tuple[EngramTable, ...] = ()  # BF16 capacity removed, independent of wired-op weights
+    rows: int = 1  # R: tokens per request in one pass (docs/reports/dspark-multirow.md); `batch` counts requests
 
     @property
     def kernels(self) -> list[str]:
@@ -435,6 +437,8 @@ def dense_attention(spec: AttentionSpec) -> list[PlanOp]:
 # Compressed-KV page size of the sparse path: DeepInfer's SM90 decode_index page (lab/configs/s3_serve.yaml
 # call_facts.decode_index.page_size), the page the V41INDEX tile schedule is tested at.
 SPARSE_PAGE_SIZE = 64
+# The most rows one pass carries: the bench's largest DSpark k + 1, rounded up (docs/reports/dspark-multirow.md).
+R_MAX = 8
 
 
 def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
@@ -451,15 +455,20 @@ def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
     shape = v41.V41AttentionShape.from_config(dict(spec.cfg))
     layer, b, hd = spec.layer, spec.batch, spec.head_dim
     h, ql = _get(spec.cfg, "hidden_size"), _get(spec.cfg, "q_lora_rank")
+    requests = b // spec.rows
+    extra = R_MAX if spec.rows > 1 else 0  # ring slots a rejected row may overwrite (dspark-multirow.md, rollback)
     rows = v41.sparse_mla_decode.plan(shape, layer=layer, batch=b, context_len=spec.context,
                                       page_size=SPARSE_PAGE_SIZE)
     record = shape.kv_record_bytes  # head_dim E4M3 codes + one UE8M0 byte per 32 lanes
     ratio = shape.compress_ratios[layer]
     rope = _rope_tables(spec.context, spec.qk_rope_head_dim)
+    ring = (requests, shape.window + extra, record)
     ops = [_absent_op("swa_kv_store", "swa_kv_store", "attn", inputs={"q_a_kv": (b, ql + spec.num_kv_heads * hd)},
-                      outputs={"swa_cache": (b, shape.window, record)}, weights={"kv_norm.weight": (hd,), **rope},
+                      outputs={"swa_cache": ring}, weights={"kv_norm.weight": (hd,), **rope},
                       notes=("the last head_dim columns of q_a_kv (Wkv.A); one ring of sliding_window records per "
-                             "request",))]
+                             "request",) + ((f"{spec.rows} rows per pass: the ring holds sliding_window + R_MAX = "
+                                            f"{shape.window + extra} slots, so a rejected row never overwrites a "
+                                            "record a committed row still reads",) if extra else ()))]
     pages = width = None
     if ratio:
         pages = -(-(spec.context // ratio) // SPARSE_PAGE_SIZE)
@@ -476,7 +485,7 @@ def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
             _absent_op("kv_compress", "kv_compress", "attn", inputs={"kv_proj": (b, proj[1])},
                        outputs={"kv_cache_c": (pages, SPARSE_PAGE_SIZE, record), "kv_c": (b, hd)},
                        weights={"compressor.norm.weight": (hd,), **rope},
-                       buffers=({"kv_state": (b, ratio, proj[1])} if ratio > 1 else {}),
+                       buffers=({"kv_state": (requests, ratio + extra, proj[1])} if ratio > 1 else {}),
                        notes=(f"one compressed row per {ratio} tokens; kv_state holds the C2 window",)),
             _task_op("linear_layer", "index_k_proj", "attn", b, inputs={"kv_c": (b, hd)},
                      outputs={"index_k_proj": (b, idim)}, weights={"indexer.wk": (idim, hd)},
@@ -506,7 +515,7 @@ def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
         shapes = row["shapes"]
         if row["op"] == "attend_split":
             width = shapes["rows"][1]
-            gather = {"swa_cache": (b, shape.window, record)}
+            gather = {"swa_cache": ring}
             if ratio:
                 gather |= {"out": (b, width - min(shape.window, spec.context)),
                            "kv_cache_c": (pages, SPARSE_PAGE_SIZE, record)}
@@ -634,7 +643,7 @@ def _hc_post(site: str, stage: str, b: int, h: int, attrs: Mapping[str, Any]) ->
 def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg: Mapping[str, Any],
                    context: int, dtype: str, attn: AttentionImpl, stage_moe: str = "moe",
                    n_routed: int | None = None, topk: int | None = None,
-                   hc: Mapping[str, Any] | None = None) -> list[PlanOp]:
+                   hc: Mapping[str, Any] | None = None, rows: int = 1) -> list[PlanOp]:
     """One decoder layer. `hc` (hc_attrs): the sub-layers add no residual; each is wrapped by its hc site ops."""
     v = {k: val for k, (val, _) in d.items()}
     h, heads, kvh, hd = v["hidden_size"], v["num_attention_heads"], v["num_key_value_heads"], v["head_dim"]
@@ -664,7 +673,7 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
     ]
     spec = AttentionSpec(layer=layer, batch=b, context=context, num_heads=heads, num_kv_heads=kvh, head_dim=hd,
                          qk_rope_head_dim=v["qk_rope_head_dim"], dtype=dtype, q=(b, heads * hd), kv=(b, kvh * hd),
-                         attn_out=(b, heads * hd), kv_cache=(context, kvh, hd), cfg=cfg)
+                         attn_out=(b, heads * hd), kv_cache=(context, kvh, hd), cfg=cfg, rows=rows)
     attn_ops = attn(spec)
     ops[3:3] = [op for op in attn_ops if op.name in _BEFORE_Q_B]
     ops += [op for op in attn_ops if op.name not in _BEFORE_Q_B]
@@ -725,7 +734,7 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
                     device: str = "cpu", include_mtp: bool = False,
                     attention_impl: AttentionImpl | None = None, argmax_tasks: int = 1,
                     weights: str | None = None, drop_engram_layers: bool | tuple[int, ...] = False,
-                    hc: bool | None = None) -> GraphPlan:
+                    hc: bool | None = None, rows: int = 1) -> GraphPlan:
     """The decode-step plan of DeepSeek-V4.1 for the owned SM90 device runtime. No CUDA call.
 
     `dtype` is the activation dtype and `weights` the weight format (WEIGHT_FORMATS; default "w4a8" when the config
@@ -738,6 +747,10 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
 
     `hc` carries the hyper-connection trunk (HC_OPS) when the config has `hc_mult` > 1, the default; False leaves
     the single residual stream, and `hc_mult` stays in `unmodeled`.
+
+    `rows` (R, 1..R_MAX) is the tokens of one request in the pass: the DSpark verify (k + 1) or draft (k) block.
+    Every per-token tensor has R rows (docs/reports/dspark-multirow.md, the frozen shape table) and the SWA and
+    compressor rings gain R_MAX slots. R = 1 is the decode plan, op for op.
     """
     if dtype not in DTYPE_BYTES:
         raise ValueError(f"dtype={dtype!r}: the owned SM90 linear and MoE tasks are {sorted(DTYPE_BYTES)} only")
@@ -746,6 +759,8 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
         raise ValueError(f"weights={weights!r}: the weight formats are {WEIGHT_FORMATS}")
     if batch < 1 or seq_len < 1 or max_new < 1:
         raise ValueError(f"batch={batch}, seq_len={seq_len}, max_new={max_new} must all be >= 1")
+    if not 1 <= rows <= R_MAX or (rows > 1 and batch != 1):
+        raise ValueError(f"rows={rows}: 1..{R_MAX} rows of one request (batch={batch})")
     t = _text_config(cfg)
     d = derive_dims(t)
     v = {k: val for k, (val, _) in d.items()}
@@ -754,7 +769,7 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
     if context > _get(t, "max_position_embeddings"):
         raise ValueError(f"seq_len + max_new = {context} exceeds max_position_embeddings")
     attn = _resolve_attention_impl(attention_impl)
-    h, vocab, b = v["hidden_size"], v["vocab_size"], batch
+    h, vocab, b = v["hidden_size"], v["vocab_size"], batch * rows
     if hc is None:
         hc = int(t.get("hc_mult") or 1) > 1
     if hc and t.get("hc_shifted", True) is not True:
@@ -774,7 +789,7 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
     for layer in range(v["num_hidden_layers"]):
         stage = "mlp" if layer < v["first_k_dense_replace"] else "moe"
         layer_ops.append((layer, _decoder_layer(layer, b=b, d=d, cfg=t, context=context, dtype=dtype, attn=attn,
-                                                stage_moe=stage, hc=hca)))
+                                                stage_moe=stage, hc=hca, rows=rows)))
     head = [_absent_op("hc", "hc_pre_apply", "hc", inputs={"hc_trunk": (b, hca["hc_mult"], h),
                                                            "hc_pre_mix": (b, hca["hc_mult"])},
                        outputs={"x": (b, h)}, attrs=dict(hca, site="head"))] if hca else []
@@ -804,7 +819,8 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
                          notes=("DSpark draft semantics (dspark_block_size, dspark_markov_rank) are not modelled",)),
             ]
             mtp += _decoder_layer(layer, b=b, d=d, cfg=t, context=context, dtype=dtype, attn=attn, stage_moe="mtp",
-                                  n_routed=v.get("dspark_n_routed_experts"), topk=v.get("dspark_num_experts_per_tok"))
+                                  n_routed=v.get("dspark_n_routed_experts"), topk=v.get("dspark_num_experts_per_tok"),
+                                  rows=rows)
             mtp += [
                 _task_op("rmsnorm_layer", "mtp_norm", "mtp", b, inputs={"x": (b, h)}, outputs={"x_norm": (b, h)},
                          weights={"mtp_norm.weight": (h,)}),
@@ -821,7 +837,7 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
 
     n_kv_layers = v["num_hidden_layers"] + (v["num_nextn_predict_layers"] if include_mtp else 0)
     # The runtime pages K and V separately; V4.1's single KV vector therefore costs two caches.
-    kv_cache_bytes = n_kv_layers * 2 * b * context * v["num_key_value_heads"] * v["head_dim"] * nbytes
+    kv_cache_bytes = n_kv_layers * 2 * batch * context * v["num_key_value_heads"] * v["head_dim"] * nbytes
     unmodeled = _unmodeled(t, cfg, _UNMODELED_SPARSE if attn is sparse_attention else _UNMODELED)
     if hca:
         unmodeled.pop("hc_mult", None)
@@ -831,12 +847,12 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
         unmodeled["engram_layer_ids"] = subset_line(dropped) + (
             f"; retained Engram layers {','.join(map(str, sorted(retained)))} remain unsupported" if retained else "")
     return GraphPlan(
-        model_type=str(t.get("model_type", cfg.get("model_type", ""))), batch=b, seq_len=seq_len, max_new=max_new,
+        model_type=str(t.get("model_type", cfg.get("model_type", ""))), batch=batch, seq_len=seq_len, max_new=max_new,
         dtype=dtype, device=device, target_cc=TARGET_CC, attention_impl=_qualname(attn),
         include_mtp=include_mtp, ops=flat, derived=d,
         unmodeled=unmodeled, dropped_engram_layers=dropped,
         dropped_engram_tables=tuple(table for table in tables_from_config(cfg) if table.layer in dropped) if dropped else (),
-        kv_cache_bytes=kv_cache_bytes, weights=weights,
+        kv_cache_bytes=kv_cache_bytes, weights=weights, rows=rows,
     )
 
 
@@ -867,7 +883,7 @@ def format_plan(plan: GraphPlan, *, ranks: int = 8) -> str:
     require_drop_records(plan)
     lines = [f"model: {plan.model_type}  target_cc={plan.target_cc}  batch={plan.batch}  seq_len={plan.seq_len}  "
              f"max_new={plan.max_new}  dtype={plan.dtype}  weights={plan.weights}  device={plan.device}  "
-             f"mtp={plan.include_mtp}",
+             f"mtp={plan.include_mtp}" + (f"  rows={plan.rows}" if plan.rows > 1 else ""),
              f"attention_impl: {plan.attention_impl}", "", "derived:"]
     lines += [f"  {k} = {val}  <- {src}" for k, (val, src) in plan.derived.items()]
     lines += ["", f"ops: {len(plan.ops)}  (layer 0, the head and the first MTP layer shown; the other layers repeat them)"]
@@ -906,6 +922,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seq-len", required=True, type=int)
     p.add_argument("--max-new", required=True, type=int)
     p.add_argument("--batch", type=int, default=1)
+    p.add_argument("--rows", type=int, default=1, help="tokens of one request per pass (DSpark verify/draft block)")
     p.add_argument("--dtype", default="bf16", help="activation dtype")
     p.add_argument("--weights", choices=WEIGHT_FORMATS, help="weight format (default: w4a8 for the release quantization)")
     p.add_argument("--include-mtp", action="store_true")
@@ -917,7 +934,7 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     plan = build_v41_graph(json.loads(a.config.read_text()), batch=a.batch, seq_len=a.seq_len, max_new=a.max_new,
                            dtype=a.dtype, include_mtp=a.include_mtp, weights=a.weights,
-                           drop_engram_layers=a.drop_engram_layers)
+                           drop_engram_layers=a.drop_engram_layers, rows=a.rows)
     if a.json:
         print(json.dumps(plan.as_json(), indent=1))
     else:
