@@ -19,6 +19,7 @@
 //            sigmoid(m * scale1 + base) * post_mult [BATCH, HC], comb = m * scale2 + base [BATCH, HC * HC]
 // sinkhorn   comb  ->  comb: row softmax + eps, column normalise, then ITERS - 1 rounds of row and column
 //            normalisation (sum + eps); one warp per batch row
+// split_sinkhorn  split (or split_partial), then sinkhorn on its comb, one task (patch 0034)
 // post       x, trunk, post mix, comb  ->  trunk' [BATCH, HC * HIDDEN], trunk'[o] = post[o] * x + sum_i comb[i][o] *
 //            trunk[i]. trunk' must not alias trunk.
 // post_pre_apply  post, then the next site's pre_apply (NORM: with its rmsnorm, as pre_apply_norm) on trunk', in one
@@ -350,6 +351,29 @@ __device__ __forceinline__ void v41_hc_sinkhorn_hopper_impl(void const *in_ptr, 
       out[b * HC * HC + lane] = c;
     }
   }
+}
+
+// split (from the mixes, or from the wide prenorm's partials), then Sinkhorn on its comb in place, in one task
+// (patch 0034; wire.py fuses an hc_split_mixes the plan follows with hc_sinkhorn): the block synchronises between them
+template <int BATCH, int HC, int ITERS>
+__device__ __forceinline__ void v41_hc_split_sinkhorn_hopper_impl(void const *mixes_ptr, void const *scale_ptr,
+                                                                  void const *base_ptr, void *pre_ptr, void *post_ptr,
+                                                                  void *comb_ptr, float pre_eps, float post_mult,
+                                                                  float sinkhorn_eps, int rows = BATCH) {
+  v41_hc_split_mixes_hopper_impl<BATCH, HC>(mixes_ptr, scale_ptr, base_ptr, pre_ptr, post_ptr, comb_ptr, pre_eps,
+                                            post_mult, rows);
+  __syncthreads();
+  v41_hc_sinkhorn_hopper_impl<BATCH, HC, ITERS>(comb_ptr, comb_ptr, sinkhorn_eps, rows);
+}
+
+template <int BATCH, int HC, int HIDDEN, int G, int ITERS>
+__device__ __forceinline__ void v41_hc_split_partial_sinkhorn_hopper_impl(
+    void const *partial_ptr, void const *scale_ptr, void const *base_ptr, void *pre_ptr, void *post_ptr,
+    void *comb_ptr, float eps, float pre_eps, float post_mult, float sinkhorn_eps, int rows = BATCH) {
+  v41_hc_split_partial_hopper_impl<BATCH, HC, HIDDEN, G>(partial_ptr, scale_ptr, base_ptr, pre_ptr, post_ptr,
+                                                         comb_ptr, eps, pre_eps, post_mult, rows);
+  __syncthreads();
+  v41_hc_sinkhorn_hopper_impl<BATCH, HC, ITERS>(comb_ptr, comb_ptr, sinkhorn_eps, rows);
 }
 
 template <typename T, int BATCH, int HC, int HIDDEN>
