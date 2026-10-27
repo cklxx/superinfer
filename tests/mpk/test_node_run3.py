@@ -52,7 +52,7 @@ def test_without_the_nvshmem_self_test_pass_the_megakernel_steps_are_skipped_by_
     line = "NVSHMEM-SELFTEST: FAIL 4 PEs, NVSHMEM job connectivity 3 is not P2P with atomics"
     done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", **{**STUBS, "NODE_RUN_SELFTEST": f"echo '{line}'; exit 1"})
     assert [k for k, v in status.items() if v == "SKIP"] == ["ref-l2", "ref-l4", "ref-full", "profile", "bench"]
-    assert status["bench-local"] == "PASS" and status["collect"] == "PASS"
+    assert status["bench-local"] == "PASS" and status["collect"] == "PASS" and status["accept"] == "PASS"
     assert f"STEP 10 bench: SKIP in 0 min (est 25): needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without " \
            f"P2P atomics); step 2: {line}" in done.stdout
 
