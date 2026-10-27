@@ -146,6 +146,7 @@ enum TaskType {
   TASK_V41_ENGRAM_GATE_SM90 = 181,
   TASK_V41_DSPARK_FEATURES_SM90 = 182,
   TASK_V41_DSPARK_CONFIDENCE_SM90 = 183,
+  TASK_V41_DSPARK_GOLDEN_SM90 = 184,
   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
   // SM100 Tasks
   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task

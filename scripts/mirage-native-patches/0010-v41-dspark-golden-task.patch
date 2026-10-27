@@ -1,0 +1,85 @@
+diff --git i/include/mirage/kernel/task_register.h w/include/mirage/kernel/task_register.h
+index 084fba3..5678441 100644
+--- i/include/mirage/kernel/task_register.h
++++ w/include/mirage/kernel/task_register.h
+@@ -251,6 +251,8 @@ public:
+       std::vector<int> const &params);
+   int register_v41_dspark_confidence_sm90_task(threadblock::Graph const &bgraph,
+       std::vector<int> const &params);
++  int register_v41_dspark_golden_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
+   // the static megakernel task types (include/mirage/static_megakernel/); run
+   // only in the generated static layer
+   int register_gemm_tile_sm100_task(threadblock::Graph const &bgraph,
+diff --git i/include/mirage/persistent_kernel/runtime_header.h w/include/mirage/persistent_kernel/runtime_header.h
+index 2d18794..50a2d03 100644
+--- i/include/mirage/persistent_kernel/runtime_header.h
++++ w/include/mirage/persistent_kernel/runtime_header.h
+@@ -145,6 +145,7 @@ enum TaskType {
+   TASK_V41_ENGRAM_GATE_SM90 = 181,
+   TASK_V41_DSPARK_FEATURES_SM90 = 182,
+   TASK_V41_DSPARK_CONFIDENCE_SM90 = 183,
++  TASK_V41_DSPARK_GOLDEN_SM90 = 184,
+   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
+   // SM100 Tasks
+   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task
+diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
+index 86e9fa9..2957aa9 100644
+--- i/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -915,6 +915,11 @@ void Graph::register_task_for_op(KNOperator const *op,
+     int variant_id =
+         task_register->register_v41_dspark_confidence_sm90_task(customized->bgraph, params);
+     task_config[op] = std::make_tuple(3, 1, TASK_V41_DSPARK_CONFIDENCE_SM90, variant_id);
++  } else if (name == "v41_dspark_golden_sm90") {
++    // accepted count, verified tokens -> the step's golden token
++    int variant_id =
++        task_register->register_v41_dspark_golden_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(2, 1, TASK_V41_DSPARK_GOLDEN_SM90, variant_id);
+   } else if (name == "moe_mul_sum_add_sm100") {
+     int variant_id = task_register->register_moe_mul_sum_add_sm100_task(
+         customized->bgraph, params);
+diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
+index 75f7eb3..29bd976 100644
+--- i/src/kernel/runtime.cc
++++ w/src/kernel/runtime.cc
+@@ -1913,6 +1913,7 @@ TaskGraphResult print_task_graph(
+   task_type_to_name[TASK_V41_ENGRAM_GATE_SM90] = "TASK_V41_ENGRAM_GATE_SM90";
+   task_type_to_name[TASK_V41_DSPARK_FEATURES_SM90] = "TASK_V41_DSPARK_FEATURES_SM90";
+   task_type_to_name[TASK_V41_DSPARK_CONFIDENCE_SM90] = "TASK_V41_DSPARK_CONFIDENCE_SM90";
++  task_type_to_name[TASK_V41_DSPARK_GOLDEN_SM90] = "TASK_V41_DSPARK_GOLDEN_SM90";
+   // Multi-gpu tasks
+   task_type_to_name[TASK_NVSHMEM_ALLGATHER_STRIDED_PUT] =
+       "TASK_NVSHMEM_ALLGATHER_STRIDED_PUT";
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 8d8c1cc..0233c06 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6398,5 +6398,27 @@ int TaskRegister::register_v41_dspark_confidence_sm90_task(
+   return register_task_variant(TASK_V41_DSPARK_CONFIDENCE_SM90, code.to_string());
+ }
+ 
++int TaskRegister::register_v41_dspark_golden_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: []. inputs: accepted count [1] int32 (accepted drafts + 1, from
++  // mtp_verify_strict), verified tokens [K + 1] int64. output: [1, 1] int64,
++  // the last verified token (the bonus): the next step's golden token, the
++  // Markov head's first input. grid (1, 1, 1).
++  assert(params.empty());
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 2, 1, input_ops, output_ops);
++  assert(input_ops[0]->dtensor.data_type == type::DT_INT32);
++  assert(input_ops[1]->dtensor.data_type == type::DT_INT64);
++  assert(output_ops[0]->dtensor.data_type == type::DT_INT64);
++  int tokens = v41_dim(input_ops[1], 0);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_dspark_golden_hopper_impl<$>(", tokens);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->output_ptrs[0]);");
++  return register_task_variant(TASK_V41_DSPARK_GOLDEN_SM90, code.to_string());
++}
++
+ } // namespace runtime
+ } // namespace mirage
