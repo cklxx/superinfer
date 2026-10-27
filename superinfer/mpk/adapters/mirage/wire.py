@@ -2559,6 +2559,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
         if rows > 1:
             print(f"REGISTER-ONLY rows {rows}: max_num_batched_tokens {pk.max_num_batched_tokens}, input/output tokens "
                   f"{tuple(pk.meta_tensors['input_tokens'].shape)}/{tuple(pk.meta_tensors['output_tokens'].shape)}")
+        print(f"REGISTER-ONLY context: seq_len {plan.seq_len} + max_new {plan.max_new}")
         print(f"REGISTER-ONLY PASS: {done} of {len(plan.ops)} ops registered")
         if compile_to is None:
             pk.__finalized__ = True
@@ -2597,6 +2598,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --engram-host: the windows from engram_ngram over the token buffer (TaskType 190)")
     p.add_argument("--engram-tokenizer", type=Path, metavar="TOKENIZER_JSON",
                    help="with --engram-windows: the real compression lut (engram_host.token_table), not a placeholder")
+    p.add_argument("--seq-len", type=int, metavar="N",
+                   help="with --register-only: an N-token prompt instead of --prompt, so the plan's KV widths and "
+                        "attention splits are a decode step's at that context (the default, --prompt 0 --tokens 8, is "
+                        "a 1 + 8 token context: one split per layer); CRITICAL-PATH numbers use --seq-len 4096 "
+                        "--tokens 256")
     p.add_argument("--rows", type=int, default=1,
                    help="with --register-only: R tokens per pass (build_v41_graph rows=R, max_num_batched_tokens=R)")
     p.add_argument("--drop-engram", action="store_true",
@@ -2642,7 +2648,8 @@ def main(argv: list[str] | None = None) -> int:
         return compile_only(a.compile_only, a.tokens, [int(t) for t in a.prompt.split(",")], target_cc=a.target_cc,
                             num_sms=a.num_sms, glue=a.glue, spec=a.spec)
     if a.register_only:
-        return register_only(a.register_only, a.tokens, [int(t) for t in a.prompt.split(",")],
+        prompt = [0] * a.seq_len if a.seq_len else [int(t) for t in a.prompt.split(",")]
+        return register_only(a.register_only, a.tokens, prompt,
                              target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
                              rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host,
                              drop_engram=a.drop_engram, dspark_heads_rows=a.dspark_heads,
