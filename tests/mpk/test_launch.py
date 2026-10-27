@@ -179,6 +179,26 @@ def test_mode_tmpdir_pinned_by_a_stage_script(tmp_path):
     assert done.returncode == 1
 
 
+def _shadow(tmp_path, module, body):
+    """A PYTHONPATH entry whose `module` shadows the installed one: a node venv without it, or at another version."""
+    path = tmp_path / "shadow"
+    (path / module).mkdir(parents=True, exist_ok=True)
+    (path / module / "__init__.py").write_text(body)
+    return {"PYTHONPATH": str(path)}
+
+
+def test_mode_mpirun_missing(tmp_path):
+    done = node("eight", {**_stubs(tmp_path), "MPIRUN": str(tmp_path / "no-mpirun")})
+    assert "mpirun 'missing'" in rows(done.stdout)["FAIL mpi"] and done.returncode == 1
+
+
+def test_mode_mpi4py_missing(tmp_path):
+    env = {**_stubs(tmp_path), **_shadow(tmp_path, "mpi4py", "raise ImportError('no mpi4py on this node')\n")}
+    done = node("eight", env)
+    got = rows(done.stdout)["FAIL mpi"]
+    assert "mpirun 'mpirun (Open MPI) 4.1.6'" in got and "mpi4py 'missing'" in got and done.returncode == 1
+
+
 # --- merge-branch.sh, in a scratch repository -------------------------------------------------------------------
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()

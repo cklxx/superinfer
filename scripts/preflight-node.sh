@@ -7,7 +7,7 @@
 #   MODEL_DIR=/workspace bash scripts/preflight-node.sh single|single-real|eight
 #
 # MODEL_DIR: where the checkpoint or the fixture goes (its filesystem is the disk row) [/workspace, else $HOME].
-# PREFLIGHT_SCRIPTS overrides scripts/ for the tmpdir-pins row (tests use stubs).
+# MPIRUN and PREFLIGHT_SCRIPTS override mpirun and scripts/ (tests use stubs).
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/node-env.sh"
 cd "$REPO" || exit 2
@@ -88,7 +88,7 @@ else row FAIL python-deps "${deps:-$PY did not run} — bash scripts/node-bootst
 
 # 6. MPI, eight ranks on one host
 if [ "$STAGE" = eight ]; then
-  mpi=$(mpirun --version 2>/dev/null | head -n1)
+  mpi=$("${MPIRUN:-mpirun}" --version 2>/dev/null | head -n1)
   m4p=$("$PY" -c 'from mpi4py import MPI; print(MPI.Get_library_version().splitlines()[0])' 2>/dev/null)
   if [[ "$mpi" == *"Open MPI"* && "$m4p" == *"Open MPI"* ]]; then row OK mpi "$mpi; mpi4py on $m4p"
   else row FAIL mpi "mpirun '${mpi:-missing}', mpi4py '${m4p:-missing}' — apt-get install -y openmpi-bin libopenmpi-dev; uv pip install mpi4py"; fi
