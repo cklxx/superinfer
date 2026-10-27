@@ -223,7 +223,7 @@ tests/mpk/test_ranks.py	test_full_v41_plan_cuts_into_eight	DROP	parse_args/runti
 tests/mpk/test_ranks.py	test_rank_zero_logits_equal_single_rank	DROP	parse_args/runtime internals
 tests/mpk/test_ranks.py	test_rank_kill_raises	DROP	parse_args/runtime internals
 tests/mpk/test_ranks.py	test_rank_kill_before_rendezvous_raises	DROP	parse_args/runtime internals
-tests/mpk/test_ranks.py	test_http_path_returns_rank_zero_tokens	MIXED	HTTP via TestClient on --mpk-*ranks runtime; monkeypatch + internal greedy oracle
+tests/mpk/test_ranks.py	test_http_path_returns_rank_zero_tokens	DROP	HTTP part replaced by test_serve_path (real server, --mpk-ranks 8 / --mpk-pipeline-ranks 2 ids)
 tests/mpk/test_ranks.py	test_engine_batch_of_two_on_two_ranks	DROP	parse_args/runtime internals
 tests/mpk/test_relaunch_memory.py	test_a_relaunch_resets_the_request_and_never_reallocates	DROP	wire.WiredKernel with counting stub
 tests/mpk/test_relaunch_memory.py	test_three_launches_hold_the_first_launchs_device_bytes	DROP	GPU-only internal probe
@@ -236,8 +236,8 @@ tests/mpk/test_run_preflight.py	test_preflight_dry_rehearsal_audits_the_default_
 tests/mpk/test_run_preflight.py	test_run_script_books_early_engram_refusal_with_zero_spend	KEEP	scripts/run-v41-mpk.sh exit 3, STEP lines, ledger.jsonl
 tests/mpk/test_run_preflight.py	test_explicit_subset_keeps_omissions_visible_and_drops_every_rank_gather	DROP	graph/tp_shards/wire internals
 tests/mpk/test_run_preflight.py	test_cpu_rehearsal_records_its_wall_cap_without_changing_the_measurement_load	DROP	extracted shell fragment; lab internals
-tests/mpk/test_serve_path.py	test_mpk_v41_checkpoint_and_http_boundary	MIXED	HTTP via TestClient(create_app); ids from internal Greedy oracle
-tests/mpk/test_serve_path.py	test_mpk_v41_batch_and_stopping_boundaries	DROP	MPKEngine.generate directly
+tests/mpk/test_serve_path.py	test_mpk_v41_checkpoint_and_http_boundary	DROP	replaced by the black-box rewrite of test_serve_path
+tests/mpk/test_serve_path.py	test_mpk_v41_batch_and_stopping_boundaries	DROP	replaced by the black-box rewrite of test_serve_path
 tests/mpk/test_single_card.py	test_the_protocol_is_g6	DROP	sc.PROTOCOL constant
 tests/mpk/test_single_card.py	test_ttft_and_itl_from_coalesced_step_observations	DROP	sc.stats directly
 tests/mpk/test_single_card.py	test_spec_report_arithmetic_and_mode_timings	DROP	sc.report_metrics directly
@@ -272,7 +272,7 @@ tests/mpk/test_tma_native_plan.py	test_native_swapab_output_views_preserve_row_a
 tests/mpk/test_tp_bind.py	test_tp_capability_requires_an_explicit_process_rank	DROP	TP capability internals
 tests/mpk/test_tp_bind.py	test_tp_rank_bounds_are_checked_before_adapter_availability	DROP	TP capability internals
 tests/mpk/test_tp_bind.py	test_tp_binder_reaches_the_real_rank_runtime_engram_guard	DROP	TP capability internals
-tests/mpk/test_tp_ranks.py	test_mpk_ranks_8_serves_the_tp_cut_with_the_single_runtime_ids	MIXED	HTTP via TestClient on --mpk-*ranks runtime; monkeypatch + internal greedy oracle
+tests/mpk/test_tp_ranks.py	test_mpk_ranks_8_serves_the_tp_cut_with_the_single_runtime_ids	DROP	HTTP part replaced by test_serve_path (real server, --mpk-ranks 8 / --mpk-pipeline-ranks 2 ids)
 tests/mpk/test_tp_ranks.py	test_a_device_adapter_refuses_world_8_by_name	DROP	parse_args/runtime internals
 tests/mpk/test_tp_ranks.py	test_an_uneven_world_fails_start_with_the_shard_reason	DROP	parse_args/runtime internals
 tests/mpk/test_tp_ranks.py	test_tp_ranks_and_pipeline_ranks_are_exclusive	DROP	parse_args/runtime internals
@@ -426,3 +426,7 @@ tests/mpk/test_world4.py	test_world_4_device_run_without_4_cards_fails_before_an
 tests/mpk/test_world4.py	test_world_4_manifest_cuts_heads_by_4_and_experts_by_96	KEEP	bench-eight-w4a8.sh --fetch-only --world 4; rank manifest JSON (added on main)
 tests/mpk/test_world4.py	test_target_plan_takes_no_alpha_at_world_4	DROP	single_card.target_plan called directly (added on main)
 tests/mpk/test_smoke_script.py	test_without_an_sm90_card_the_smoke_fails_in_one_line_and_writes_nothing	KEEP	smoke-w4a8.sh without an SM90 card; FAIL "nothing written or launched", no fixture dir (moved from test_single_card in-process)
+tests/mpk/test_serve_path.py	test_one_request_returns_prompt_dependent_ids_and_repeats_them	KEEP	python -m superinfer.server --engine mpk (CPU) over HTTP; prompt-dependent, repeatable /generate ids (G6) (rewritten black-box)
+tests/mpk/test_serve_path.py	test_ranks_serve_the_single_rank_ids	KEEP	server --mpk-ranks 8 / --mpk-pipeline-ranks 2; same /generate ids as one rank (rewritten black-box)
+tests/mpk/test_serve_path.py	test_an_uneven_world_stops_startup_with_the_shard_reason	KEEP	server --mpk-ranks 8 on o_groups 2; exit 3, shard reason on stderr (rewritten black-box)
+tests/mpk/test_serve_path.py	test_tp_ranks_and_pipeline_ranks_are_exclusive	KEEP	server CLI; exit 2, exclusive-flags message (rewritten black-box)
