@@ -1,5 +1,6 @@
 """scripts/node-collect.sh, on a stand-in workspace: one tarball with the run directories and the logs next to the
-source, an environment with its secrets taken out, and a last line carrying the md5 to compare after the pull."""
+source (without the profiler's whole buffers: node-profile.sh packs rank 0's written part), an environment with its
+secrets taken out, and a last line carrying the md5 to compare after the pull."""
 
 from __future__ import annotations
 
@@ -16,6 +17,9 @@ def test_the_collection_holds_the_run_and_its_md5_names_the_tarball(tmp_path):
     run = tmp_path / "superinfer/lab/runs/node-run-four-x"
     run.mkdir(parents=True)
     (run / "node-run.txt").write_text("NODE-RUN four: FAIL bench: ...\n")
+    (run / "bench-eight-w4a8-x/mpk").mkdir(parents=True)
+    (run / "bench-eight-w4a8-x/mpk/profile_rank0.bin").write_bytes(bytes(64))
+    (run / "raw-rank0.tar.zst").write_bytes(b"raw")
     (tmp_path / "node-run.out").write_text("STEP bench\n")
     done = subprocess.run(["bash", str(ROOT / "scripts/node-collect.sh"), "final"], cwd=ROOT, capture_output=True,
                           text=True, timeout=300, env={**os.environ, "WS": str(tmp_path), "HF_TOKEN": "hf_secret"})
@@ -25,5 +29,7 @@ def test_the_collection_holds_the_run_and_its_md5_names_the_tarball(tmp_path):
     with tarfile.open(tarball) as tar:
         names = tar.getnames()
         env = tar.extractfile("final/system/env-redacted.txt").read().decode()
-    assert {"final/runs/node-run-four-x/node-run.txt", "final/workspace/node-run.out"} <= set(names)
+    assert {"final/runs/node-run-four-x/node-run.txt", "final/runs/node-run-four-x/raw-rank0.tar.zst",
+            "final/workspace/node-run.out"} <= set(names)
+    assert not [n for n in names if n.endswith("profile_rank0.bin")], names
     assert "hf_secret" not in env and "HF_TOKEN" not in env

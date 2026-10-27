@@ -10,6 +10,10 @@
 # recorded launch: per-iteration wall time, the critical path (exec, queue, latency) and its top op kinds, the
 # per-layer budget. REL / RANK_CACHE / MODEL_DIR as node-run.sh; MPK_PROFILE_MB [2048] sizes the buffer (about 1 MB
 # per iteration per rank; a full buffer stops recording); PROFILE_CAP_MIN [25] caps the bench.
+# Rank 0's raw profile goes to the run dir as raw-rank0.tar.zst (.tar.gz without zstd) for an offline replay
+# (event_audit / mpk_profile on the desktop): task_graph_rank0.json and profile_rank0.bin cut to its written entries
+# (plus one zero row a worker, so a decoder does not read the cut as a full buffer); node-collect leaves the full
+# profile_rank<N>.bin buffers out. `MPK-PROFILE raw: <file> <bytes> <md5>` before the last line.
 # Last line: `MPK-PROFILE: PASS <off> ms off, <on> ms on per position (<+x%>); <rank 0's critical path>; <run dir>`
 # or `MPK-PROFILE: FAIL <why>`.
 set -uo pipefail
@@ -45,5 +49,34 @@ print(*(f"{statistics.median(ms[k]):.3f}" if ms[k] else "-" for k in ("off", "on
 last=$(tail -n 1 "$RUNS/profile.txt")
 [[ "$last" == "MPK-PROFILE: PASS"* ]] || fail "decode: ${last:-no output} ($RUNS/profile.txt)"
 path=$(grep -m 1 "^MPK-PROFILE rank 0: median iteration" "$RUNS/profile.txt" | sed 's/^MPK-PROFILE rank 0: //')
+graph=$(find "$bench" -name task_graph_rank0.json | head -n 1)
+if [[ -n "$graph" && -f "${graph%/*}/profile_rank0.bin" ]]; then
+  raw=$RUNS/raw-rank0 && rm -rf "$raw" && mkdir -p "$raw" && cp "$graph" "$raw/" && "$PY" - "${graph%/*}" "$raw" <<'PY'
+import json, sys
+from pathlib import Path
+import numpy as np
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+buf = np.memmap(src / "profile_rank0.bin", dtype=np.uint64, mode="r")
+workers = int(json.loads((src / "profile_rank0.json").read_text()).get("workers", 128)) \
+    if (src / "profile_rank0.json").exists() else 128
+used, step = 0, 1 << 24  # the last written entry, scanning back a chunk at a time
+for end in range(len(buf), 0, -step):
+    nz = np.flatnonzero(buf[max(0, end - step):end])
+    if len(nz):
+        used = max(0, end - step) + int(nz[-1]) + 1
+        break
+row = 2 * workers  # one entry a worker and a scheduler group per row (mpk_profile.worker_records)
+keep = min(len(buf), (-(-used // row) + 1) * row)
+np.asarray(buf[:keep]).tofile(dst / "profile_rank0.bin")
+for extra in src.glob("profile_rank0.json"):
+    (dst / extra.name).write_bytes(extra.read_bytes())
+PY
+  if [ ! -s "$raw/profile_rank0.bin" ]; then echo "MPK-PROFILE raw: FAIL could not cut ${graph%/*}/profile_rank0.bin"
+  elif command -v zstd > /dev/null; then out=$RUNS/raw-rank0.tar.zst; tar -C "$RUNS" -I 'zstd -10 -T0' -cf "$out" raw-rank0
+  else out=$RUNS/raw-rank0.tar.gz; tar -C "$RUNS" -czf "$out" raw-rank0; fi && rm -rf "$raw" &&
+    echo "MPK-PROFILE raw: $out $(stat -c %s "$out") $(md5sum "$out" | cut -d' ' -f1)"
+else
+  echo "MPK-PROFILE raw: none (no task_graph_rank0.json with a profile_rank0.bin under $bench)"
+fi
 cost=$("$PY" -c "print(f'{100 * ($on - $off) / $off:+.1f}%')")
 echo "MPK-PROFILE: PASS $off ms off, $on ms on per position ($cost); rank 0 $path; $RUNS"

@@ -18,7 +18,8 @@ find "$WS" -maxdepth 1 -type f \( -name '*.log' -o -name '*.out' -o -name '*.sh'
   -o -name '*.txt' -o -name '*.py' \) -size -50M -exec cp -a {} "$D/workspace/" \; 2>/dev/null
 cp -a "$SRC/SOURCE_REVISION" "$D/workspace/" 2>/dev/null
 cp -a "$HOME"/.cache/superinfer/mirage-native/*.log "$WS"/tmp/*.log "$D/build/" 2>/dev/null
-[ -d "$SRC/lab/runs" ] && cp -a "$SRC/lab/runs/." "$D/runs/" 2>/dev/null
+# without the profiler's whole buffers (2 GB a rank): node-profile.sh packs rank 0's written part as raw-rank0.tar.*
+[ -d "$SRC/lab/runs" ] && tar -C "$SRC/lab/runs" --exclude='profile_rank*.bin' -cf - . | tar -C "$D/runs" -xf - 2>/dev/null
 nvidia-smi > "$D/system/nvidia-smi.txt" 2>&1
 nvidia-smi -q > "$D/system/nvidia-smi-q.txt" 2>&1
 nvidia-smi topo -m > "$D/system/nvidia-smi-topo.txt" 2>&1
