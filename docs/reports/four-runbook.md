@@ -109,7 +109,7 @@ through with equal md5.
 
 ## Run 3: the whole node plan, `scripts/node-run3.sh`
 
-Run 3 replaced step 5's single bench with one command that runs the steps in order; for run 4 it runs seventeen. Each step has its own timeout
+Run 3 replaced step 5's single bench with one command that runs the steps in order; for run 4 it runs eighteen. Each step has its own timeout
 and its own verdict line, and the plan goes on past a FAIL or a timeout. Steps 1–5 above and 6–8 stay as they are.
 In step 5, start this instead:
 
@@ -124,22 +124,23 @@ It prints the plan first, then `STEP <n> <name>: …` as each step starts and en
 | # | step | est min | timeout min | command | verdict line |
 |---|---|---|---|---|---|
 | 1 | setup | 25 | 35 | `node-run.sh four --setup-only` (the T+30 gate as above) | `NODE-RUN four: PASS setup: …` |
-| 2 | selftest | 2 | 5 | `nvshmem-selftest.sh`; job connectivity must be 1 (P2P with atomics), or the P2P-only megakernel's init_kernel traps: without its PASS, the world-4 megakernel steps (5–10, 13, 15) are SKIP naming its line | `NVSHMEM-SELFTEST:` |
+| 2 | selftest | 2 | 5 | `nvshmem-selftest.sh`; job connectivity must be 1 (P2P with atomics), or the P2P-only megakernel's init_kernel traps: without its PASS, the world-4 megakernel steps (5–11, 14, 16) are SKIP naming its line | `NVSHMEM-SELFTEST:` |
 | 3 | alpha | 3 | 6 | `WORLD=4 nvshmem-alpha.sh`, report `<run>/alpha-measured-4xh200.json` | `NVSHMEM-ALPHA:` |
 | 4 | rank-cache | 3 | 15 | `bench-eight-w4a8.sh --fetch-only --world 4` into RANK_CACHE: the rank manifests the reference checks read (in run 3 they ran before the bench had built them) | `RANK-CACHE:` |
 | 5 | dspark | 15 | 30 | `DSPARK_BASE=1 node-dspark.sh`: the in-kernel DSpark step graph at world 4, held to MPK's own non-speculative greedy on the accept prompts (its own cap is 25) | `DSPARK-STEP:` |
-| 6 | bench | 25 | 95 | `node-run.sh four --bench-only`: 2048 + 256, BENCH_WARMUP=2, `--alpha-report` from step 3 when it passed, the hang watch, the evidence | `NODE-RUN four:` |
-| 7 | bench-tp | 25 | 45 | the bench with `MPK_MOE_LAYOUT=tp` from RANK_CACHE_TP, after the background TP rank cache (below the table) | `NODE-RUN four:` |
-| 8 | profile | 20 | 30 | `node-profile.sh` (a load and a compile before its first token: ~6.5 + ~5 min in run 2; its own cap is 25, so its FAIL line lands before this timeout); it keeps rank 0's raw profile as `raw-rank0.tar.zst` | `MPK-PROFILE:` |
-| 9 | ref-l2 | 15 | 25 | `node-reference-check.sh` (layers 0–1, 64 in; it also installs the reference venv, tokenizers included) | `REFERENCE-CHECK:` |
-| 10 | ref-l4 | 10 | 15 | `node-reference-check.sh --layers 4` (1100 in) | `REFERENCE-CHECK layers 4:` |
-| 11 | index-fp4 | 8 | 20 | the FP4 indexer proof on the reference side: `node_reference.py indexcap` (torchrun, ckpt-L4, the L4 run's prompt) captures layer 2's indexer on every rank into `<run>/index-fp4`, then `index_fp4_proof.py` checks MPK's FP4 cast and partial scores exact against them; SKIP by name without ckpt-L4 or an L4 run | `INDEX-FP4-PROOF:` |
-| 12 | accept | 45 | 60 | `node-reference-check.sh --accept`: DSpark acceptance on the reference model (below); it waits for the background conversion of the backbone (below the table), which ref-full reuses. Only if the budget holds it and every later ungated step | `DSPARK-ACCEPT:` |
-| 13 | bench-tile512 | 25 | 45 | the bench with `MPK_ALLREDUCE_TILE_COLS=512` | `NODE-RUN four:` |
-| 14 | hop | 5 | 10 | `hop_latency --out <run>/hop`: the megakernel's per-hop handoff, world 1, a chain and a 128-wide fan | `HOP-LATENCY:` |
-| 15 | ref-full | 40 | 45 | `node-reference-check.sh --full`, only if the budget still holds it and every later ungated step | `REFERENCE-CHECK full:` |
-| 16 | bench-local | 25 | 95 | the bench with `W4A8_DIAG_LOCAL_ALLREDUCE=1`, for the collective A/B | `BENCH-eight-W4A8: … DIAG …` |
-| 17 | collect | 3 | 10 | `node-collect.sh final` | `COLLECT final: <md5> …` |
+| 6 | dspark-profile | 15 | 30 | `node-profile.sh --dspark`: the DSpark step graph in a profiling build (MPK_PROFILE=1, DSPARK_BASE=0, 64 out, prompts 2, 4 and 6 recorded), decoded by mpk_profile per verify-and-draft pass; rank 0's raw profile kept as `raw-rank0.tar.zst` | `MPK-PROFILE dspark:` |
+| 7 | bench | 25 | 95 | `node-run.sh four --bench-only`: 2048 + 256, BENCH_WARMUP=2, `--alpha-report` from step 3 when it passed, the hang watch, the evidence | `NODE-RUN four:` |
+| 8 | bench-tp | 25 | 45 | the bench with `MPK_MOE_LAYOUT=tp` from RANK_CACHE_TP, after the background TP rank cache (below the table) | `NODE-RUN four:` |
+| 9 | profile | 20 | 30 | `node-profile.sh` (a load and a compile before its first token: ~6.5 + ~5 min in run 2; its own cap is 25, so its FAIL line lands before this timeout); it keeps rank 0's raw profile as `raw-rank0.tar.zst` | `MPK-PROFILE:` |
+| 10 | ref-l2 | 15 | 25 | `node-reference-check.sh` (layers 0–1, 64 in; it also installs the reference venv, tokenizers included) | `REFERENCE-CHECK:` |
+| 11 | ref-l4 | 10 | 15 | `node-reference-check.sh --layers 4` (1100 in) | `REFERENCE-CHECK layers 4:` |
+| 12 | index-fp4 | 8 | 20 | the FP4 indexer proof on the reference side: `node_reference.py indexcap` (torchrun, ckpt-L4, the L4 run's prompt) captures layer 2's indexer on every rank into `<run>/index-fp4`, then `index_fp4_proof.py` checks MPK's FP4 cast and partial scores exact against them; SKIP by name without ckpt-L4 or an L4 run | `INDEX-FP4-PROOF:` |
+| 13 | accept | 45 | 60 | `node-reference-check.sh --accept`: DSpark acceptance on the reference model (below); it waits for the background conversion of the backbone (below the table), which ref-full reuses. Only if the budget holds it and every later ungated step | `DSPARK-ACCEPT:` |
+| 14 | bench-tile512 | 25 | 45 | the bench with `MPK_ALLREDUCE_TILE_COLS=512` | `NODE-RUN four:` |
+| 15 | hop | 5 | 10 | `hop_latency --out <run>/hop`: the megakernel's per-hop handoff, world 1, a chain and a 128-wide fan | `HOP-LATENCY:` |
+| 16 | ref-full | 40 | 45 | `node-reference-check.sh --full`, only if the budget still holds it and every later ungated step | `REFERENCE-CHECK full:` |
+| 17 | bench-local | 25 | 95 | the bench with `W4A8_DIAG_LOCAL_ALLREDUCE=1`, for the collective A/B; last, and gated by the budget like accept and ref-full | `BENCH-eight-W4A8: … DIAG …` |
+| 18 | collect | 3 | 10 | `node-collect.sh final` | `COLLECT final: <md5> …` |
 
 When setup passes, the plan starts the backbone's reference conversion in the background:
 `node-reference-check.sh --convert-only`, with its log in `<run>/convert.log`. It uses only disk and RAM. The desktop
@@ -162,42 +163,43 @@ L4, each without and with the reference's activation quant side by side: about 4
 
 After every step the plan prints `PULL <n> <step>: <log> <dirs>`: the step's log and the run directories it wrote
 (the nested node-run, reference and profile ones). The desktop can copy them as the plan goes, without waiting for
-step 17. Run 3's node vanished with 1 GB uncollected. Each step's log starts with `COMMAND: <the command it ran>`.
+step 18. Run 3's node vanished with 1 GB uncollected. Each step's log starts with `COMMAND: <the command it ran>`.
 
-The estimates add up to 209 min without accept and ref-full, 254 min with accept, and 294 min with both. Copying the
-source in and pulling the tarball out add about 15 min. At $23.93/h that is about $89 (224 min), $107 (269 min) or
-$123 (309 min); at the $14.90/h of the last France host, $56, $67 or $77. This is longer than stage four's T+130, so
-size the rental to the plan. `NODE_RUN3_BUDGET_MIN` (default 310, counted from `NODE_T0`) only decides accept and
-ref-full, in that order: each runs when T+now, plus its estimate, plus the later steps' estimates without the other
-gated one fit in the budget. Otherwise it is `SKIP no time: …`. With the estimates met, accept starts at T+151 and
-needs 151 + 45 + 58 = 254; ref-full starts at T+226 and needs 294. 180 skips both, 260 holds accept, and the
-default 310 holds both with 16 min to spare. A timeout is the step's own cap, not the plan's. Nothing in the plan destroys the instance:
+The estimates add up to 199 min without the three budget-gated steps (accept, ref-full, bench-local) and 309 min with
+them. Copying the source in and pulling the tarball out add about 15 min. At $23.93/h that is about $85 (214 min) or
+$129 (324 min); at the $14.90/h of the last France host, $53 or $80. This is longer than stage four's T+130, so
+size the rental to the plan. `NODE_RUN3_BUDGET_MIN` (default 310, counted from `NODE_T0`) only decides the gated steps,
+accept, ref-full and bench-local, in that order: each runs when T+now, plus its estimate, plus the later steps' estimates without the other
+gated ones fit in the budget. Otherwise it is `SKIP no time: …`. With the estimates met, accept starts at T+166
+and needs 166 + 45 + 33 = 244; ref-full starts at T+241 and needs 284; bench-local starts at T+281 and needs 309. The
+default 310 holds all three, bench-local with 1 min to spare: it is the first to go when an earlier step runs long.
+A timeout is the step's own cap, not the plan's. Nothing in the plan destroys the instance:
 the coordinator destroys it at the rented time, whatever is still running.
 
-Step 16's evidence check refuses the DIAG console (the `faithful` row), so its nested `NODE-RUN four:` line is a FAIL.
-That is expected: the step's verdict is the bench line. The A/B result is the difference between step 6's ITL and
-step 16's ITL. Steps 7 and 13 are A/Bs against step 6 the same way: the MoE layout, and the allreduce tile width.
+Step 17's evidence check refuses the DIAG console (the `faithful` row), so its nested `NODE-RUN four:` line is a FAIL.
+That is expected: the step's verdict is the bench line. The A/B result is the difference between step 7's ITL and
+step 17's ITL. Steps 8 and 14 are A/Bs against step 7 the same way: the MoE layout, and the allreduce tile width.
 
-The steps run by value, so a node that dies mid-plan has done the important ones: the DSpark step (5), the bench (6)
-and its TP A/B (7), the profile (8), then the reference checks. The DSpark step runs before accept, so copy an
+The steps run by value, so a node that dies mid-plan has done the important ones: the DSpark step (5) and its profile (6),
+the bench (7) and its TP A/B (8), the profile (9), then the reference checks. The DSpark step runs before accept, so copy an
 earlier accept run (run 3's `REF_HOME/runs/accept-*`) onto the node before the plan starts. That gives it the six
 prompts and their reference drafts; otherwise it decodes one seeded prompt.
 
 The end is a table with one row per step: step, status (PASS / FAIL / TIMEOUT / SKIP), estimated min, measured min,
-and the verdict line. The same table is kept in `<run>/summary.tsv` as the steps end, so step 17's tarball holds
-steps 1–16. The last line is `NODE-RUN3: <n> PASS, <n> FAIL, <n> TIMEOUT, <n> SKIP of 17 steps in <min> min; <run>`.
+and the verdict line. The same table is kept in `<run>/summary.tsv` as the steps end, so step 18's tarball holds
+steps 1–17. The last line is `NODE-RUN3: <n> PASS, <n> FAIL, <n> TIMEOUT, <n> SKIP of 18 steps in <min> min; <run>`.
 Each step's log is `<run>/<n>-<step>.log`, and the nested node-run directories sit inside the run directory. Pull
-the tarball from step 17 as in step 6. If the plan is cut short before step 17, run `node-collect.sh final` by hand.
+the tarball from step 18 as in step 6. If the plan is cut short before step 18, run `node-collect.sh final` by hand.
 
 Desktop proof: `NODE_RUN_<STEP>` (for example `NODE_RUN_SETUP`, `NODE_RUN_REF_L2`, `NODE_RUN_BENCH_LOCAL`)
 replaces a step's command, and `NODE_RUN3_TIMEOUT_S` sets every step's timeout. In `tests/mpk/test_node_run3.py`:
 
 - a stubbed plan with a FAIL, a timeout and a budget too small for accept and ref-full ends
-  `NODE-RUN3: 12 PASS, 1 FAIL, 1 TIMEOUT, 3 SKIP of 17 steps`;
+  `NODE-RUN3: 13 PASS, 1 FAIL, 1 TIMEOUT, 3 SKIP of 18 steps`;
 - with `--cpu`, the real setup fails at the T+30 gate naming the cards. Both real benches fail by name in the bench's
   preflight, and the plan still runs every step after them.
 
-### Steps 9, 10 and 15: reading the reference check
+### Steps 10, 11 and 16: reading the reference check
 
 `scripts/node-reference-check.sh` compares MPK world 4's greedy ids with DeepSeek's own reference implementation
 (`inference/` of the release repo at 1bae0e10, sha256-pinned), on the same 4 GPUs one after the other. MPK runs
@@ -207,9 +209,9 @@ release `convert.py` (MP=4), and fed MPK's ids one at a time. Each step records 
 MPK's id stands in it. By hand, from `/workspace/superinfer`:
 
 ```
-bash scripts/node-reference-check.sh               # step 9: layers 0-1, 64 in
-bash scripts/node-reference-check.sh --layers 4    # step 10: + layers 2-3 (compressed, ratio 2) and the indexer, 1100 in
-bash scripts/node-reference-check.sh --full        # step 15: the 40-layer backbone, 1100 in (30 min cap)
+bash scripts/node-reference-check.sh               # step 10: layers 0-1, 64 in
+bash scripts/node-reference-check.sh --layers 4    # step 11: + layers 2-3 (compressed, ratio 2) and the indexer, 1100 in
+bash scripts/node-reference-check.sh --full        # step 16: the 40-layer backbone, 1100 in (30 min cap)
 bash scripts/node-reference-check.sh --layers N    # a bisection cut, any N <= 40 (1100 in from N = 3)
 ```
 
@@ -258,9 +260,9 @@ Where a numeric FAIL points, by the first cut that fails:
 
 | fails first | what it adds over the cut before | suspects |
 |---|---|---|
-| step 9, 2 layers | (nothing) | embedding, the hc trunk, sliding-window attention (store, gather, split/merge, q RoPE), MoE + shared expert + SwiGLU clamp, the allreduces, the head and the world-4 argmax |
-| step 10, 4 layers | layers 2-3 | the ratio-2 compressor and its state ring, the indexer (index_logits, index_topk; at 1100 in, more than 512 candidates, so the selection branch runs), the compressed half of the gather |
-| step 15, full | layers 4-39 | ratio-2 layers 4-19, ratio-1 layers 20-39, the later index sources (8, 14, 20, 24, 28, 32, 36) and the layers reusing their selection; bisect by hand: `--layers 20` (ratio 2 only) vs `--layers 21` (the first ratio-1 layer), then halve the failing side |
+| step 10, 2 layers | (nothing) | embedding, the hc trunk, sliding-window attention (store, gather, split/merge, q RoPE), MoE + shared expert + SwiGLU clamp, the allreduces, the head and the world-4 argmax |
+| step 11, 4 layers | layers 2-3 | the ratio-2 compressor and its state ring, the indexer (index_logits, index_topk; at 1100 in, more than 512 candidates, so the selection branch runs), the compressed half of the gather |
+| step 16, full | layers 4-39 | ratio-2 layers 4-19, ratio-1 layers 20-39, the later index sources (8, 14, 20, 24, 28, 32, 36) and the layers reusing their selection; bisect by hand: `--layers 20` (ratio 2 only) vs `--layers 21` (the first ratio-1 layer), then halve the failing side |
 
 A cut converts only its own tensors, and the MPK side recompiles for each cut, so each bisection step is a full
 run under its own 10 min cap. On a FAIL, the line also gives that step's gate max and |up| max. A step whose SwiGLU inputs exceed the clamp is not a cause by itself, since both sides clamp
@@ -271,11 +273,11 @@ now. If such a step diverges, it is worth comparing the clamp sites.
 (`REFERENCE-CHECK dspark: …`). It is not in run 3's plan: the device DSpark step does not exist yet, so it would FAIL
 on the executor's REFUSED line.
 
-### Step 12: DSpark acceptance (tau) on the real model
+### Step 13: DSpark acceptance (tau) on the real model
 
 The 700 tok/s gate is tau, the ids a verify step commits. This step measures it without the in-kernel spec decode,
 on the release's own model and draft. `node-reference-check.sh --accept` loads DeepSeek's reference model whole:
-the 40-layer backbone (converted in the background after setup, kept for step 15), Engram dropped as MPK drops it, and the 3 DSpark
+the 40-layer backbone (converted in the background after setup, kept for step 16), Engram dropped as MPK drops it, and the 3 DSpark
 draft layers. The draft layers are `mtp.0-2` in the 48 shards we download, about 5 GB, converted to
 `REF_HOME/ckpt-mtp`. The step needs the same 400 GB memory and 320 GB disk as `--full`, and no MPK or NVSHMEM.
 It runs six prompts: prose, code, math, JSON, and English and Chinese chat (in the tokenizer's `<｜User｜>` /
