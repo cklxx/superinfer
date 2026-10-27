@@ -25,6 +25,10 @@
 #                              compiled in ~5 before its first token (MPK-PROFILE:)
 #   ref-l2        15    25     node-reference-check.sh, layers 0-1, 64 in; the reference venv setup is its first (REFERENCE-CHECK:)
 #   ref-l4        10    15     node-reference-check.sh --layers 4, 1100 in (REFERENCE-CHECK layers 4:)
+#   index-fp4      8    20     the FP4 indexer proof on the reference side: node_reference.py indexcap (torchrun, the
+#                              reference venv, ckpt-L4, the L4 run's prompt) captures layer 2's indexer on every
+#                              rank into <run>/index-fp4, index_fp4_proof.py (CPU) checks MPK's FP4 cast and partial
+#                              scores exact against them; SKIP by name without ckpt-L4 or an L4 run (INDEX-FP4-PROOF:)
 #   accept        45    60     node-reference-check.sh --accept: DSpark acceptance (tau at k 1/2/4/5) of the release's
 #                              draft on the reference model, 6 prompts x 256 greedy ids; waits for the background
 #                              conversion below; only if the budget holds it and the later ungated steps (DSPARK-ACCEPT:)
@@ -45,7 +49,10 @@
 # When setup passes, the backbone's reference conversion (node-reference-check.sh --convert-only, disk and RAM only,
 # ~20-30 min) starts in the background, log <run>/convert.log, so accept and ref-full find it done or wait for it
 # inside their own timeouts rather than convert again. The plan ends with its `CONVERT: <GB> in <s> s ...` line;
-# NODE_RUN_CONVERT replaces its command like a step's. Beside it starts the TP rank cache (MPK_MOE_LAYOUT=tp
+# NODE_RUN_CONVERT replaces its command like a step's. After ref-l4 leaves an L4 run with a reference.json, the CPU
+# act_quant experiment (scripts/cpu-act-quant.sh, FORCE_L4=1, nice 10: L2 then L4, each without and with the reference's
+# activation quant, ~40 min and ~2 x 30 GB RSS on a 384-core node) starts in the background into <run>/act-quant, log
+# <run>/act-quant.log; NODE_RUN_ACT_QUANT replaces it, and the plan ends with its CPU-ACT-QUANT lines. Beside it starts the TP rank cache (MPK_MOE_LAYOUT=tp
 # --fetch-only into RANK_CACHE_TP [MODEL_DIR/rank-cache-tp], then scripts/stored_rank_cache.py: each rank's expert w2
 # slices stored contiguously, ~28 GB per rank on disk, a few minutes), log <run>/tp-cache.log, under the lock
 # RANK_CACHE_TP.lock that bench-tp waits on; NODE_RUN_TP_CACHE replaces it.
@@ -54,7 +61,7 @@
 # The allreduce follows the self-test's facts: `NVLS: no` with `P2P-atomics: all pairs` (an NVL box, no NVSwitch)
 # exports MPK_ALLREDUCE=oneshot (the one-shot P2P allreduce) to those steps; else they keep the default, nvls. The
 # choice prints as `NODE-RUN3: allreduce <nvls|oneshot> (<why>)` after step 2. hop is world 1, no collective.
-# Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [300] counts from NODE_T0 and only decides accept and
+# Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [310] counts from NODE_T0 and only decides accept and
 # ref-full: each runs when T+now, its estimate and the later ungated steps' fit.
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
 # replaces a step's command, run with bash -c; NODE_RUN3_TIMEOUT_S, when set, is every step's timeout in seconds. The
@@ -67,13 +74,14 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
 MODEL_DIR=${MODEL_DIR:-/workspace}
 REL=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash-1017}
+REF_HOME=${REF_HOME:-$MODEL_DIR/ref-check}
 RANK_CACHE=${RANK_CACHE:-$MODEL_DIR/rank-cache}
 RANK_CACHE_TP=${RANK_CACHE_TP:-$MODEL_DIR/rank-cache-tp}
 export MODEL_DIR REL RANK_CACHE
 # the node runs as root, and mpirun (nvshmem-selftest.sh, nvshmem-alpha.sh, the benches) refuses root without these
 export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 T0=${NODE_T0:-$(date +%s)}
-BUDGET_MIN=${NODE_RUN3_BUDGET_MIN:-300}
+BUDGET_MIN=${NODE_RUN3_BUDGET_MIN:-310}
 SHA=$(git rev-parse --short HEAD 2>/dev/null || head -c 7 SOURCE_REVISION 2>/dev/null || echo unknown)
 RUN=${NODE_RUNS:-$REPO/lab/runs}/node-run3-$(date -u +%Y%m%dT%H%M%SZ)-$SHA
 mkdir -p "$RUN" || { echo "NODE-RUN3: FAIL cannot create $RUN"; exit 1; }
@@ -91,6 +99,7 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
   "profile|20|30|^MPK-PROFILE: "
   "ref-l2|15|25|^REFERENCE-CHECK: "
   "ref-l4|10|15|^REFERENCE-CHECK layers 4: "
+  "index-fp4|8|20|^INDEX-FP4-PROOF: "
   "accept|45|60|^DSPARK-ACCEPT: [A-Z]"
   "bench-tile512|25|45|^NODE-RUN four: "
   "hop|5|10|^HOP-LATENCY: "
@@ -116,6 +125,17 @@ command_of() {  # the step's command, for bash -c
     ref-l2) echo "bash scripts/node-reference-check.sh" ;;
     ref-l4) echo "bash scripts/node-reference-check.sh --layers 4" ;;
     accept) echo "bash scripts/node-reference-check.sh --accept" ;;
+    index-fp4)
+      local r l4
+      r=$(printf %q "$REF_HOME")
+      l4="\$(ls -d $r/runs/L4-P1100-* 2>/dev/null | sort | tail -n 1)"
+      echo "[ -f $r/ckpt-L4/stamp.json ] || { echo 'INDEX-FP4-PROOF: SKIP no converted ckpt-L4 in $REF_HOME'; exit 0; };" \
+           "L4=$l4; [ -f \"\$L4/prompt.json\" ] || { echo 'INDEX-FP4-PROOF: SKIP no L4-P1100 run with a prompt'; exit 0; };" \
+           "$r/venv/bin/torchrun --nproc-per-node 4 scripts/node_reference.py indexcap --ref $r/inference" \
+           "--ckpt $r/ckpt-L4 --layers 4 --layer 2 --prompt \"\$L4/prompt.json\" --to $(printf %q "$RUN/index-fp4")" \
+           "|| { echo \"INDEX-FP4-PROOF: FAIL indexcap rc \$?\"; exit 1; };" \
+           "source scripts/node-env.sh && \"\$PY\" scripts/index_fp4_proof.py $(printf %q "$RUN/index-fp4")" \
+           "$(printf %q "$REL/config.json")" ;;
     ref-full) echo "bash scripts/node-reference-check.sh --full" ;;
     hop) echo "source scripts/node-env.sh && \"\$PY\" -m superinfer.mpk.adapters.mirage.hop_latency --out $RUN/hop" \
               "| tee $RUN/hop-latency.txt; for c in '' --cold; do \"\$PY\" -m" \
@@ -181,6 +201,8 @@ for i in "${!STEPS[@]}"; do
       [[ $rc == 0 && "$line" =~ ^COLLECT\ final:\ [0-9a-f]{32}\  ]] && status=PASS || status=FAIL
     elif [[ "$line" =~ :\ PASS( |$) ]]; then
       status=PASS
+    elif [[ "$line" =~ :\ SKIP( |$) ]]; then  # the step's own SKIP, naming what it lacks
+      status=SKIP
     else
       status=FAIL
     fi
@@ -199,6 +221,13 @@ $(printf %q "$RANK_CACHE_TP") || { echo 'STORED-CACHE: FAIL the tp --fetch-only'
     mkdir -p "$(dirname "$RANK_CACHE_TP")"
     setsid flock "$RANK_CACHE_TP.lock" bash -c "$tp" > "$RUN/tp-cache.log" 2>&1 < /dev/null &
     echo "TP-CACHE: started in the background (pid $!), log $RUN/tp-cache.log"
+  fi
+  l4=$(ls -d "$REF_HOME"/runs/L4-P1100-* 2>/dev/null | sort | tail -n 1)
+  if [[ "$name" == ref-l4 && ( -n "${NODE_RUN_ACT_QUANT:-}" || -f "$l4/reference.json" ) ]]; then
+    aq=${NODE_RUN_ACT_QUANT:-"REL=$(printf %q "$REL") RUNS=$(printf %q "$REF_HOME/runs") OUT=$(printf %q "$RUN/act-quant") \
+THREADS=\$(nproc) FORCE_L4=1 nice -n 10 bash scripts/cpu-act-quant.sh"}
+    setsid bash -c "$aq" > "$RUN/act-quant.log" 2>&1 < /dev/null &
+    echo "CPU-ACT-QUANT: started in the background (pid $!), log $RUN/act-quant.log"
   fi
   if [[ "$name" == selftest ]]; then
     SELFTEST_LINE=$line
@@ -224,6 +253,9 @@ echo
 if [[ -f "$RUN/convert.log" ]]; then
   line=$(grep -a '^CONVERT: ' "$RUN/convert.log" | tail -n 1)
   echo "${line:-CONVERT: still running or no verdict; $RUN/convert.log}"
+fi
+if [[ -f "$RUN/act-quant.log" ]]; then
+  grep -a '^CPU-ACT-QUANT' "$RUN/act-quant.log" | tail -n 4 | grep . || echo "CPU-ACT-QUANT: still running; $RUN/act-quant.log"
 fi
 if [[ -f "$RUN/tp-cache.log" ]]; then
   line=$(grep -a '^STORED-CACHE: ' "$RUN/tp-cache.log" | tail -n 1)
