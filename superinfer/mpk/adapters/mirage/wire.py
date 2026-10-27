@@ -1443,6 +1443,17 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
     return 0 if sos else 1
 
 
+def _reserved(torch: Any, shape: tuple[int, ...], dtype: Any) -> Any:
+    """An uninitialized CPU tensor backed by a MAP_NORESERVE anonymous mapping: address space only, so a placeholder
+    larger than RAM + swap (a 384M-row Engram table) passes the kernel's heuristic overcommit check."""
+    import mmap
+
+    size = max(1, math.prod(shape) * torch.empty((), dtype=dtype).element_size())
+    noreserve = getattr(mmap, "MAP_NORESERVE", 0x4000)  # Linux's value; the constant is Python 3.13+
+    region = mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | noreserve)
+    return torch.frombuffer(region, dtype=dtype, count=math.prod(shape)).view(shape)
+
+
 def _placeholder_weights(torch: Any, plan: Any, pmap: Any) -> dict[tuple[int, str], Any]:
     """Uninitialized plan weights at the dtypes a parameter map gives them: a `PackedWeight` of uint8 codes and
     scale grids for each packed group, else BF16 (F32 for `_FP32_WEIGHTS`) at the plan shape. Nothing is touched but
@@ -1457,6 +1468,8 @@ def _placeholder_weights(torch: Any, plan: Any, pmap: Any) -> dict[tuple[int, st
     out: dict[tuple[int, str], Any] = {}
     for op in plan.ops:
         for key, shape in op.weights.items():
+            if op.name == "engram_gather":
+                continue  # the table is host-resident (HostTable), never a device weight
             shape = (op.repeat * shape[0], *shape[1:]) if op.repeat > 1 else tuple(shape)
             names = groups.get((op.index, key), [])
             record = next((pmap.packed[n] for n in names if n in pmap.packed), None)
@@ -1559,6 +1572,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             weights = {}
             for op in plan.ops:
                 for key, shape in op.weights.items():
+                    if op.name == "engram_gather":
+                        continue  # the table is host-resident (HostTable), never a device weight
                     shape = (op.repeat * shape[0], *shape[1:]) if op.repeat > 1 else tuple(shape)
                     dtype = torch.float32 if key in plan_weights._FP32_WEIGHTS else torch.bfloat16
                     weights[(op.index, key)] = torch.empty(shape, dtype=dtype)
@@ -1586,8 +1601,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
                     rows, dim = op.weights["engram.embed.weight"]
                     packed_table = plan.weights == "w4a8"
                     host_tables[op.layer] = HostTable(
-                        op.layer, torch.empty((rows, dim), dtype=torch.uint8 if packed_table else torch.bfloat16),
-                        torch.empty((rows, dim // 32), dtype=torch.uint8) if packed_table else None,
+                        op.layer, _reserved(torch, (rows, dim), torch.uint8 if packed_table else torch.bfloat16),
+                        _reserved(torch, (rows, dim // 32), torch.uint8) if packed_table else None,
                         Path("<placeholder>"))
             print(f"REGISTER-ONLY Engram host tables (placeholders): "
                   + ", ".join(f"layer {k} {tuple(t.codes.shape)}" for k, t in host_tables.items()))
