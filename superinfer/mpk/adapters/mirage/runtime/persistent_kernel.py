@@ -3127,7 +3127,10 @@ class PersistentKernel:
         output: DTensor,
         grid_dim: tuple,
         block_dim: tuple,
+        add_residual_once: bool = True,
     ):
+        # superinfer: add_residual_once as moe_mul_sum_add_layer's. False: the residual is the rank's own slice of a
+        # vocab-parallel output (the DSpark Markov head adds its draft logits slice), which every rank adds.
         # Currently assume that input/output
         assert input.num_dims == 2  # (batch_size, hidden_size / world_size)
         assert weight.num_dims == 2  # (hidden_size, hidden_size / world_size)
@@ -3151,7 +3154,7 @@ class PersistentKernel:
                 f"evenly into a multiple of 8")
         params = []
         enable_residual = 1
-        if self.world_size > 1 and self.mpi_rank != 0:
+        if add_residual_once and self.world_size > 1 and self.mpi_rank != 0:
             enable_residual = 0
         params.append(enable_residual)
         if self.target_cc >= 100 and self.target_cc < 120:
