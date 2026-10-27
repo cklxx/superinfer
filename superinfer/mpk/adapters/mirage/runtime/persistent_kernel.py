@@ -2482,12 +2482,15 @@ class PersistentKernel:
                        [(1, -1, -1), (-1, -1, -1), (-1, -1, -1), (1, -1, -1)], grid_dim, block_dim,
                        [head_dim, rotary_dim, self.page_size, int(interleaved), kv_group])
 
-    def v41_sparse_mla_split_layer(self, input: DTensor, rows: DTensor, valid: DTensor,
+    def v41_sparse_mla_split_layer(self, input: DTensor, rows: DTensor, valid: DTensor, cos: DTensor, sin: DTensor,
                                    output: tuple[DTensor, DTensor], grid_dim: tuple, block_dim: tuple,
-                                   softmax_scale: float):
+                                   softmax_scale: float, rotary_dim: int, interleaved: bool = True,
+                                   kv_group: int = 0):
         """One task per tile of gathered rows and token row (v41_sparse_mla_hopper.cuh). input bf16 q (R, heads,
-        head_dim), rows bf16 (R, width, head_dim), valid int32 (R, width) the gather's mask; output fp32 partial
-        (R, splits, heads, head_dim), fp32 lse (R, splits, heads). grid (splits, R, 1)."""
+        head_dim) before RoPE, rows bf16 (R, width, head_dim), valid int32 (R, width) the gather's mask, cos/sin
+        (max_position, rotary_dim // 2) the layer's tables; output fp32 partial (R, splits, heads, head_dim), fp32 lse
+        (R, splits, heads). grid (splits, R, 1). Each row's task rotates q at its position (interleaved pairs on the
+        last rotary_dim lanes, patch 0018), as the CPU reference does in its split."""
         import struct
 
         partial, lse = output
@@ -2495,9 +2498,12 @@ class PersistentKernel:
         assert grid_dim[0] == partial.dim(1) and rows.dim(1) % grid_dim[0] == 0
         assert grid_dim[1:] == (input.dim(0), 1) and rows.dim(0) == partial.dim(0) == lse.dim(0) == input.dim(0)
         assert valid.dtype == int32 and tuple(valid.shape) == (rows.dim(0), rows.dim(1)), valid.shape
+        assert interleaved, "the split rotates interleaved pairs only: a half-split pair spans two lanes' chunks"
+        assert cos.num_dims == 2 and sin.num_dims == 2 and cos.dim(1) == rotary_dim // 2
         scale = struct.unpack("i", struct.pack("f", softmax_scale))[0]
-        self._v41_task("v41_sparse_mla_split_sm90", [input, rows, valid, partial, lse],
-                       [(-1, 0, -1), (1, 0, -1), (1, 0, -1), (1, 0, -1), (1, 0, -1)], grid_dim, block_dim, [scale])
+        self._v41_task("v41_sparse_mla_split_sm90", [input, rows, valid, cos, sin, partial, lse],
+                       [(-1, 0, -1), (1, 0, -1), (1, 0, -1), (-1, -1, -1), (-1, -1, -1), (1, 0, -1), (1, 0, -1)],
+                       grid_dim, block_dim, [scale, rotary_dim, self.page_size, kv_group])
 
     def v41_sparse_mla_merge_layer(self, input: tuple[DTensor, DTensor], sink: Optional[DTensor], output: DTensor,
                                    grid_dim: tuple, block_dim: tuple):
