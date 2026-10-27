@@ -4,10 +4,11 @@
 # One row per check, `OK <name>: ...` or `FAIL <name>: ... — <fix>`; every row runs; the last line is
 # PREFLIGHT-NODE <stage>: PASS | FAIL. node-bootstrap.sh stops on FAIL before building anything.
 #
-#   MODEL_DIR=/workspace bash scripts/preflight-node.sh single|single-real|eight [--built]
+#   MODEL_DIR=/workspace bash scripts/preflight-node.sh single|single-real|four|eight [--built]
 #
 # MODEL_DIR: where the checkpoint or the fixture goes (its filesystem is the disk row) [/workspace, else $HOME].
-# eight: W4A8_LOCAL_DIR is the snapshot the bench links from, RANK_CACHE the --model it writes [$MODEL_DIR/rank-cache].
+# four, eight: W4A8_LOCAL_DIR is the snapshot the bench links from, RANK_CACHE the --model it writes
+# [$MODEL_DIR/rank-cache]. Both get the multi-rank rows: mpi, compile-paths, snapshot, fabric.
 # --built (after build-mirage-native.sh): the core row, core.so in the package and the libz3 it links.
 # MPIRUN, MIRAGE_RT and PREFLIGHT_SCRIPTS override mpirun, the runtime package dir and scripts/ (tests use stubs).
 set -uo pipefail
@@ -15,15 +16,18 @@ source "$(dirname "${BASH_SOURCE[0]}")/node-env.sh"
 cd "$REPO" || exit 2
 STAGE=${1:-}
 BUILT=0
-case "${2:-}" in --built) BUILT=1 ;; "") ;; *) echo "usage: $0 single|single-real|eight [--built]" >&2; exit 2 ;; esac
+case "${2:-}" in --built) BUILT=1 ;; "") ;; *) echo "usage: $0 single|single-real|four|eight [--built]" >&2; exit 2 ;; esac
 case "$STAGE" in
   single) CARDS=1 DISK_GB=80 ;;          # the 57.7 GiB fixture, the build, logs
   single-real) CARDS=1 DISK_GB=80 ;;     # one 64.8 GB rank slice
+  four) CARDS=4 DISK_GB=540 ;;           # the same snapshot; links (0 B), or 4 x 127.15 GB = 508.6 GB with --copy
   eight) CARDS=8 DISK_GB=540 ;;          # the 510.3 GB snapshot; rank dirs are links (0 B)
-  *) echo "usage: $0 single|single-real|eight [--built]" >&2; exit 2 ;;
+  *) echo "usage: $0 single|single-real|four|eight [--built]" >&2; exit 2 ;;
 esac
 MODEL_DIR=${MODEL_DIR:-$([ -d /workspace ] && echo /workspace || echo "$HOME")}
 RT=${MIRAGE_RT:-$REPO/superinfer/mpk/adapters/mirage/runtime}
+MULTI=0
+case "$STAGE" in four|eight) MULTI=1 ;; esac  # ranks under mpirun, one per card, NVSHMEM between them
 FAIL=0
 row() { echo "$1 $2: $3"; [ "$1" = OK ] || FAIL=1; }
 
@@ -93,8 +97,8 @@ if [[ "$deps" == torch\ * ]]; then
   else row FAIL python-deps "$deps: $(IFS=';'; echo "${why[*]}" | sed 's/;/; /g')"; fi
 else row FAIL python-deps "${deps:-$PY did not run} — bash scripts/node-bootstrap.sh"; fi
 
-# 6. MPI, eight ranks on one host
-if [ "$STAGE" = eight ]; then
+# 6. MPI, the stage's ranks on one host
+if (( MULTI )); then
   mpi=$("${MPIRUN:-mpirun}" --version 2>/dev/null | head -n1)
   m4p=$("$PY" -c 'from mpi4py import MPI; print(MPI.Get_library_version().splitlines()[0])' 2>/dev/null)
   if [[ "$mpi" == *"Open MPI"* && "$m4p" == *"Open MPI"* ]]; then row OK mpi "$mpi; mpi4py on $m4p"
@@ -103,14 +107,14 @@ fi
 
 # 6a. the files a world > 1 megakernel compiles against: without them `eight` fetched, then died in compile with
 # "Cannot find nvshmem.h" (63af900's default paths; found offline on the desktop, 2026-10-27)
-if [ "$STAGE" = eight ]; then
+if (( MULTI )); then
   paths=$(cd "$REPO" && "$PY" -m superinfer.mpk.adapters.mirage.compile_paths 2>&1 | tail -n1)
   if [ "$paths" = "COMPILE-PATHS: PASS" ]; then row OK compile-paths "nvshmem.h, libnvshmem_device.a, libnvshmem_host.so, mpi.h, libmpi.so, mpic++"
-  else row FAIL compile-paths "${paths#COMPILE-PATHS: FAIL } — bash scripts/node-bootstrap.sh --stage eight (NVSHMEM wheel), apt-get install -y libopenmpi-dev, or set MPK_NVSHMEM_INC/LIB, MPK_MPI_INC/LIB"; fi
+  else row FAIL compile-paths "${paths#COMPILE-PATHS: FAIL } — bash scripts/node-bootstrap.sh --stage $STAGE (NVSHMEM wheel), apt-get install -y libopenmpi-dev, or set MPK_NVSHMEM_INC/LIB, MPK_MPI_INC/LIB"; fi
 fi
 
 # 6b. the rank cache outside the snapshot: --model inside W4A8_LOCAL_DIR doubled /workspace/src (476 -> 968 GB)
-if [ "$STAGE" = eight ]; then
+if (( MULTI )); then
   cache=$(realpath -m "${RANK_CACHE:-$MODEL_DIR/rank-cache}")
   if [ -z "${W4A8_LOCAL_DIR:-}" ]; then row FAIL snapshot "W4A8_LOCAL_DIR unset: the stage links the snapshot — export W4A8_LOCAL_DIR=/workspace/src"
   else
@@ -121,15 +125,16 @@ if [ "$STAGE" = eight ]; then
   fi
 fi
 
-# 7. the cards: count, SM90, HBM (and the all-to-all NVLink fabric for eight)
+# 7. the cards: count, SM90, HBM (and the all-to-all NVLink fabric for four and eight)
 gpus=$(nvidia-smi --query-gpu=compute_cap,memory.total --format=csv,noheader,nounits 2>/dev/null)
 count=$(grep -c . <<< "$gpus")
 bad=$(awk -F', *' '$1 != "9.0" || $2 < 133514 {print NR-1}' <<< "$gpus" | tr '\n' ' ')
 if [ "$count" = "$CARDS" ] && [ -z "$bad" ]; then row OK gpus "$count x sm90, >= 133,514 MiB each"
 else row FAIL gpus "$count visible (need $CARDS), not sm90/140 GB: ${bad:-none} — wrong instance, destroy it"; fi
-if [ "$STAGE" = eight ]; then
-  links=$(nvidia-smi topo -m 2>/dev/null | awk '/^GPU[0-7][ \t]/ {for (i = 2; i <= 9; i++) if ($i != "X" && $i !~ /^NV[0-9]+$/) bad++; n++} END {print n + 0, bad + 0}')
-  if [ "$links" = "8 0" ]; then row OK fabric "all 56 peer links NVLink"
+if (( MULTI )); then
+  # GPU rows and the first CARDS columns only: the columns after them are CPU/NUMA affinity
+  links=$(nvidia-smi topo -m 2>/dev/null | awk -v c="$CARDS" '/^GPU[0-9]+[ \t]/ {for (i = 2; i <= c + 1; i++) if ($i != "X" && $i !~ /^NV[0-9]+$/) bad++; n++} END {print n + 0, bad + 0}')
+  if [ "$links" = "$CARDS 0" ]; then row OK fabric "all $((CARDS * (CARDS - 1))) peer links NVLink"
   else row FAIL fabric "nvidia-smi topo -m: '${links}' (rows, non-NVLink links) — wrong instance, destroy it"; fi
 fi
 
