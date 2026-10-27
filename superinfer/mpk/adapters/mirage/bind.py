@@ -38,6 +38,8 @@ class MirageRuntime(BoundRuntime):
         wire.require_engram_support(plan)
         self._tp_shard = tp_shard
         self._host_tables, self._extra_meta = host_tables, extra_meta  # for wire_plan: Engram tables and lut
+        if kw.get("weights") is not None:
+            kw["weights"] = without_host_tables(plan, kw["weights"])
         super().__init__(plan, **kw)
         refusal = packed_refusal(plan, self.weights)
         if refusal:
