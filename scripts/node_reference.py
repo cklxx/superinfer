@@ -16,6 +16,12 @@ repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/no
             a DSpark run (dspark_executor's steps.json): its ids must equal plain greedy MPK's exactly, as speculation
             must never change the output, and every step must commit the matching draft prefix plus one; with the
             acceptance rate and tokens per step of each k
+    prompts --tokenizer T --to F             the DSpark acceptance prompts (ACCEPT_PROMPTS), tokenized
+    accept  --ref REF --ckpt DIR --mtp DIR --prompts F --out N --to OUT    (under torchrun)
+            the whole reference model with its DSpark draft (the 3 mtp.* layers): greedy decode of N ids per prompt,
+            and at every position the draft block the release's forward_spec proposes from there
+    tau     --result OUT --k 1 2 4 5         the speculative loop over those drafts at each k: one
+            `DSPARK-ACCEPT: k=<k> tau=<x> per-token=<p> over <n> steps` line each, then the summary line
 
 The cut matches the MPK side: W4A8_DIAG_LAYERS=N plans layers 0..N-1, and W4A8_DROP_ENGRAM=1 drops Engram there,
 as engram_layer_ids=[] does here. MPK reports ids only (its argmax runs in the kernel), so agreement is measured on
@@ -27,6 +33,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import urllib.request
 from contextlib import contextmanager
@@ -91,30 +98,39 @@ def prompt(a) -> int:
     return 0
 
 
-def cut_config(cfg: dict, layers: int, max_seq_len: int = SEQ_ALIGN) -> dict:
-    """The release config.json cut to `layers` backbone layers, with no Engram, MTP/DSpark or vision. compress_ratios
-    and the source layer lists are indexed by layer id, so they stay as they are."""
-    return {**cfg, "n_layers": layers, "n_mtp_layers": 0, "dspark_block_size": 0, "dspark_target_layer_ids": [],
-            "engram_layer_ids": [], "vision_n_layers": 0, "max_batch_size": 1, "max_seq_len": max_seq_len,
-            "temperature": 0.0}
+def cut_config(cfg: dict, layers: int, max_seq_len: int = SEQ_ALIGN, dspark: bool = False) -> dict:
+    """The release config.json cut to `layers` backbone layers, with no Engram, MTP/DSpark (unless `dspark`: the
+    release's draft layers) or vision. compress_ratios and the source layer lists are indexed by layer id, so they
+    stay as they are."""
+    draft = {} if dspark else {"n_mtp_layers": 0, "dspark_block_size": 0, "dspark_target_layer_ids": []}
+    return {**cfg, "n_layers": layers, **draft, "engram_layer_ids": [], "vision_n_layers": 0, "max_batch_size": 1,
+            "max_seq_len": max_seq_len, "temperature": 0.0}
 
 
-def wanted(name: str, layers: int) -> bool:
+def wanted(name: str, layers: int, mtp: bool = False) -> bool:
     """The checkpoint tensors the cut model loads (gate.bias_vl, the routing bias of image tokens, exists only with
-    vision)."""
+    vision); with `mtp`, only the DSpark draft layers' (mtp.*) instead."""
     parts = name.removeprefix("model.").split(".")
+    if mtp:
+        return parts[0] == "mtp" and parts[-1] != "bias_vl"
     if parts[0] == "layers":
         return int(parts[1]) < layers and parts[2] != "engram" and parts[-1] != "bias_vl"
     return parts[0] in ("embed", "head", "norm")
 
 
 def convert(a) -> int:
-    stamp = {"rev": REV, "layers": a.layers, "mp": MP, "convert.py": FILES["convert.py"]}
+    stamp = {"rev": REV, "layers": a.layers, "mp": MP, "convert.py": FILES["convert.py"], **({"mtp": True} if a.mtp else {})}
+    what = "DSpark draft (mtp.*)" if a.mtp else f"{a.layers}-layer"
     if (a.to / "stamp.json").exists() and json.loads((a.to / "stamp.json").read_text()) == stamp:
-        print(f"convert: {a.to} already holds the {a.layers}-layer MP={MP} shards")
+        print(f"convert: {a.to} already holds the {what} MP={MP} shards")
         return 0
     sys.path.insert(0, str(a.ref))
     import convert as release
+
+    if a.mtp:  # it counts the routed experts from the names it sees: without the backbone's, give it the config's
+        cfg = json.loads((a.ref / "config.json").read_text())
+        release.infer_num_experts = lambda _names: (cfg["n_routed_experts"],
+                                                    cfg.get("dspark_n_routed_experts") or cfg["n_routed_experts"])
 
     # convert.py reads every *.safetensors of a directory (and checks the index when there is one): give it the
     # snapshot's shards without the index, and a safe_open whose keys() leaves out what the cut model does not load
@@ -129,7 +145,7 @@ def convert(a) -> int:
     @contextmanager
     def cut_open(path, framework, device):
         with full_open(path, framework=framework, device=device) as f:
-            keys = [k for k in f.keys() if wanted(k, a.layers)]
+            keys = [k for k in f.keys() if wanted(k, a.layers, a.mtp)]
             yield argparse.Namespace(keys=lambda: keys, get_tensor=f.get_tensor)
 
     release.safe_open = cut_open
@@ -138,7 +154,7 @@ def convert(a) -> int:
     finally:
         release.safe_open = full_open
     (a.to / "stamp.json").write_text(json.dumps(stamp) + "\n")
-    print(f"convert: {a.layers}-layer MP={MP} shards in {a.to}")
+    print(f"convert: {what} MP={MP} shards in {a.to}")
     return 0
 
 
@@ -281,6 +297,159 @@ def dspark(a) -> int:
     return 0
 
 
+# DSpark acceptance: a few kinds of text, the chat ones in the release's chat tokens when its tokenizer has them
+ACCEPT_PROMPTS = [
+    ("prose", None, TEXT),
+    ("code", None, 'import heapq\n\n\ndef merge_intervals(intervals):\n    """Merge overlapping [start, end] intervals '
+                   'and return them sorted by start."""\n'),
+    ("math", None, "Question: A train leaves a station at 9:00 at 80 km/h. A second train leaves the same station on "
+                   "the same track at 10:30 at 120 km/h. At what time does the second train catch up with the first?"
+                   "\nAnswer: Let's think step by step."),
+    ("json", None, "Here is a JSON list of eight European capitals with their country and population:\n[\n  "
+                   '{"city": "Paris",'),
+    ("chat-en", "chat", "Explain how a hash table works, including how collisions are handled, and give a short Python "
+                        "example."),
+    ("chat-zh", "chat", "请详细介绍一下长城的历史，包括修建的背景、各主要朝代的扩建，以及今天的保护情况。"),
+]
+CHAT = ("<｜User｜>", "<｜Assistant｜>")
+
+
+def prompts(a) -> int:
+    from tokenizers import Tokenizer
+
+    tok = Tokenizer.from_file(str(a.tokenizer))
+    cfg = json.loads((a.tokenizer.parent / "tokenizer_config.json").read_text())
+    bos = tok.token_to_id(cfg["bos_token"]["content"])
+    user, assistant = (tok.token_to_id(t) for t in CHAT)
+    out = []
+    for name, kind, text in ACCEPT_PROMPTS:
+        ids = tok.encode(text, add_special_tokens=False).ids
+        if kind == "chat":
+            if user is None or assistant is None:
+                print(f"prompts: {name} left out, the tokenizer has no {CHAT}")
+                continue
+            ids = [user] + ids + [assistant]
+        out.append({"name": name, "ids": [bos] + ids})
+    a.to.write_text(json.dumps(out) + "\n")
+    sizes = ", ".join(f"{p['name']} {len(p['ids'])}" for p in out)
+    print(f"prompts: {sizes} ids (BOS {bos} first) in {a.to}")
+    return 0
+
+
+def accept(a) -> int:
+    """Greedy decode of the whole reference model, one id per forward after the prompt's prefill. At every position p
+    from the prompt's last, forward_spec (the release's draft: main_proj over the layer-37..39 inputs at p, then the 3
+    draft layers over the block [t(p+1), noise...] at p+1.., the Markov head chaining greedy) proposes
+    `dspark_block_size` ids for p+2... Every position goes into the draft's window cache, as a step that commits a
+    accepted drafts plus one stores all a+1 rows (dspark_accepted). One pass serves every k."""
+    import torch
+    import torch.distributed as dist
+
+    sys.path.insert(0, str(a.ref))
+    import model as release
+    from safetensors.torch import load_model
+
+    world, rank = int(os.environ["WORLD_SIZE"]), int(os.environ["RANK"])
+    if world != MP:
+        raise SystemExit(f"accept: {world} processes; the shards are MP={MP}")
+    dist.init_process_group("nccl")
+    torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
+    torch.cuda.memory._set_allocator_settings("expandable_segments:True")
+    torch.set_default_dtype(torch.bfloat16)
+    cfg = json.loads((a.ref / "config.json").read_text())
+    block = cfg["dspark_block_size"]
+    todo = json.loads(a.prompts.read_text())
+    length = -(-(max(len(p["ids"]) for p in todo) + a.out + block + 1) // SEQ_ALIGN) * SEQ_ALIGN
+    args = release.ModelArgs(**cut_config(cfg, cfg["n_layers"], length, dspark=True))
+    with torch.device("cuda"):
+        model = release.Transformer(args)
+    missing = set()
+    for i, ckpt in enumerate((a.ckpt, a.mtp)):
+        gone, extra = load_model(model, str(ckpt / f"model{rank}-mp{world}.safetensors"), strict=False)
+        if extra:
+            raise SystemExit(f"accept: {ckpt} holds {len(extra)} tensors the model has not, e.g. {sorted(extra)[:3]}")
+        missing = set(gone) if i == 0 else missing & set(gone)
+    # the draft layers' embed/head are the backbone's own modules (tied in Transformer.__init__): loaded as those
+    missing = {n for n in missing if not re.fullmatch(r"mtp\.\d+\.(embed|head)\.weight", n)}
+    if missing:
+        raise SystemExit(f"accept: {len(missing)} tensors in neither checkpoint, e.g. {sorted(missing)[:3]}")
+    torch.set_default_device("cuda")
+    results = []
+    for p in todo:
+        tokens = torch.tensor([p["ids"]], dtype=torch.long)
+        n = tokens.size(1)
+        out, _, hidden = model.forward(tokens, 0)
+        greedy = [int(out[0])]
+        model.forward_spec(tokens[:, 0], hidden, 0)  # the prefill seeds every draft layer's window
+        drafts, confidence = [], []
+
+        def draft(pos: int, h, nxt: int) -> None:
+            ids, _, conf = model.forward_spec(torch.tensor([nxt]), h, pos)
+            drafts.append(ids[0, 1:].tolist())
+            confidence.append([round(c, 4) for c in conf[0].float().tolist()])  # the head's raw scores
+
+        draft(n - 1, hidden[:, -1:], greedy[0])
+        for t in range(a.out - 1):
+            out, _, hidden = model.forward(torch.tensor([[greedy[-1]]]), n + t)
+            greedy.append(int(out[0]))
+            draft(n + t, hidden, greedy[-1])
+        results.append({"name": p["name"], "prompt": n, "greedy": greedy, "drafts": drafts,
+                        "confidence": confidence})
+        if rank == 0:
+            print(f"accept: {p['name']}: {n} in, {len(greedy)} out", flush=True)
+    if rank == 0:
+        a.to.write_text(json.dumps({"rev": REV, "block": block, "prompts": results}) + "\n")
+    dist.destroy_process_group()
+    return 0
+
+
+def tau(a) -> int:
+    """The speculative loop at each k over accept's drafts. Committed through position c, the step drafts from
+    p = c - 1 (the verify pass's hidden at p and its bonus id t(c)), takes the first k of the block, accepts the
+    prefix m that equals greedy, and commits m + 1. greedy[j] is t(n + j) and drafts[j] is proposed from
+    p = n - 1 + j, so it guesses greedy[j + 1:]."""
+    r = json.loads(a.result.read_text())
+    block, runs = r["block"], r["prompts"]
+    lines, budget, per_prompt = [], [], {}
+    problems = [f"{x['name']}: {len(x['drafts'])} draft blocks for {len(x['greedy'])} ids" for x in runs
+                if len(x["drafts"]) != len(x["greedy"]) or any(len(d) != block for d in x["drafts"])]
+    for k in a.k:
+        if k > block:
+            print(f"DSPARK-ACCEPT: k={k} not run: the release's draft proposes {block} ids per call "
+                  f"(dspark_block_size)")
+            continue
+        steps = accepted = rejected = 0
+        for x in runs:
+            g, d = x["greedy"], x["drafts"]
+            j = s0 = a0 = 0
+            while j + k < len(g):
+                m = next((i for i in range(k) if d[j][i] != g[j + 1 + i]), k)
+                steps, accepted, rejected = steps + 1, accepted + m, rejected + (m < k)
+                s0, a0 = s0 + 1, a0 + m
+                j += m + 1
+            per_prompt.setdefault(x["name"], []).append(f"{(a0 + s0) / s0:.2f}" if s0 else "-")
+        t = (accepted + steps) / steps if steps else 0.0
+        p = accepted / (accepted + rejected) if accepted + rejected else 0.0
+        print(f"DSPARK-ACCEPT: k={k} tau={t:.2f} per-token={p:.3f} over {steps} steps")
+        lines.append(f"k={k} {t:.2f}")
+        budget.append(f"k={k} {t * 1000 / 700:.2f} ms")
+    # where the drafts line up: the first draft against the id after the input (right) and the input itself
+    first = [(x["drafts"][j][0], x["greedy"][j + 1], x["greedy"][j]) for x in runs for j in range(len(x["greedy"]) - 1)]
+    right = sum(d == g for d, g, _ in first) / len(first) if first else 0.0
+    echo = sum(d == g for d, _, g in first) / len(first) if first else 0.0
+    if not lines:
+        problems.append("no k at or under the block")
+    detail = (f"{len(runs)} prompts, {sum(len(x['greedy']) for x in runs)} greedy ids, block {block}; tau "
+              f"{', '.join(lines)}; per prompt (k={', '.join(str(k) for k in a.k if k <= block)}) "
+              f"{'; '.join(n + ' ' + '/'.join(v) for n, v in per_prompt.items())}; 700 tok/s needs a step <= "
+              f"{', '.join(budget)}; first draft = the next id {right:.3f}, = its input {echo:.3f}")
+    if problems or not runs:
+        print(f"DSPARK-ACCEPT: FAIL {problems[0] if problems else 'no prompts'}; {detail}")
+        return 1
+    print(f"DSPARK-ACCEPT: PASS {detail}")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -295,6 +464,7 @@ def main(argv=None) -> int:
     s.add_argument("--snapshot", type=Path, required=True)
     s.add_argument("--layers", type=int, required=True)
     s.add_argument("--to", type=Path, required=True)
+    s.add_argument("--mtp", action="store_true", help="the DSpark draft layers (mtp.*) only")
     s = sub.add_parser("run")
     for name in ("ref", "ckpt", "prompt", "mpk", "to"):
         s.add_argument(f"--{name}", type=Path, required=True)
@@ -308,8 +478,19 @@ def main(argv=None) -> int:
     s.add_argument("--prompt", type=Path, required=True)
     s.add_argument("--base", type=Path, required=True, help="plain greedy MPK ids from the same prompt (JSON list)")
     s.add_argument("--reference", type=Path, help="run's result on those ids: named at a divergence")
+    s = sub.add_parser("prompts")
+    s.add_argument("--tokenizer", type=Path, required=True, help="the snapshot's tokenizer.json")
+    s.add_argument("--to", type=Path, required=True)
+    s = sub.add_parser("accept")
+    for name in ("ref", "ckpt", "mtp", "prompts", "to"):
+        s.add_argument(f"--{name}", type=Path, required=True)
+    s.add_argument("--out", type=int, default=256)
+    s = sub.add_parser("tau")
+    s.add_argument("--result", type=Path, required=True)
+    s.add_argument("--k", type=int, nargs="+", default=[1, 2, 4, 5])
     a = p.parse_args(argv)
-    commands = {"fetch": fetch, "prompt": prompt, "convert": convert, "run": run, "judge": judge, "dspark": dspark}
+    commands = {"fetch": fetch, "prompt": prompt, "convert": convert, "run": run, "judge": judge, "dspark": dspark,
+                "prompts": prompts, "accept": accept, "tau": tau}
     return commands[a.cmd](a)
 
 

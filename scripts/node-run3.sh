@@ -12,6 +12,9 @@
 #   alpha          3     6     WORLD=4 nvshmem-alpha.sh, report into the run dir (NVSHMEM-ALPHA:)
 #   ref-l2        15    25     node-reference-check.sh, layers 0-1, 64 in; the reference venv setup is its first (REFERENCE-CHECK:)
 #   ref-l4        10    15     node-reference-check.sh --layers 4, 1100 in (REFERENCE-CHECK layers 4:)
+#   accept        35    50     node-reference-check.sh --accept: DSpark acceptance (tau at k 1/2/4/5) of the release's
+#                              draft on the reference model, 6 prompts x 256 greedy ids; converts the backbone for
+#                              ref-full; only if the budget still holds it and every later step (DSPARK-ACCEPT:)
 #   ref-full      40    45     node-reference-check.sh --full, only if the budget still holds it and every later step
 #   hop            5    10     hop_latency: per-hop cost of the megakernel's handoff, world 1 (no NVSHMEM, so no
 #                              self-test needed), a chain and a 128-wide fan, 4 builds of ~1.5 min (HOP-LATENCY:)
@@ -26,7 +29,9 @@
 # built P2P-only (NVSHMEM_BUILD_P2P_ONLY) and its init_kernel traps unless NVSHMEM's job connectivity is 1 (P2P with
 # atomics), which the self-test, built the same way, measures first. Without it they are SKIP, naming the self-test's
 # line; bench-local (W4A8_DIAG_LOCAL_ALLREDUCE, world size 1, no NVSHMEM) still runs.
-# Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [180] counts from NODE_T0 and only decides ref-full.
+# accept is torch and NCCL only, no megakernel, so it does not need the self-test.
+# Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [180] counts from NODE_T0 and only decides accept and
+# ref-full: each runs when T+now, its estimate and the later ungated steps' fit.
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
 # replaces a step's command, run with bash -c; NODE_RUN3_TIMEOUT_S, when set, is every step's timeout in seconds. The
 # desktop proof stubs the steps with them (tests/mpk/test_node_run3.py). --cpu goes to node-run.sh.
@@ -52,6 +57,7 @@ STEPS=(
   "alpha|3|6|^NVSHMEM-ALPHA: "
   "ref-l2|15|25|^REFERENCE-CHECK: "
   "ref-l4|10|15|^REFERENCE-CHECK layers 4: "
+  "accept|35|50|^DSPARK-ACCEPT: (PASS|FAIL)"
   "ref-full|40|45|^REFERENCE-CHECK full: "
   "hop|5|10|^HOP-LATENCY: "
   "profile|20|25|^MPK-PROFILE: "
@@ -59,6 +65,7 @@ STEPS=(
   "bench-local|25|95|^BENCH-eight-W4A8: "
   "collect|3|10|^COLLECT final: "
 )
+GATED="accept ref-full"  # run only when the budget holds them; in this order, so accept goes first
 ALPHA_JSON=$RUN/alpha-measured-4xh200.json
 command_of() {  # the step's command, for bash -c
   local over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$1")"
@@ -71,6 +78,7 @@ command_of() {  # the step's command, for bash -c
     alpha) echo "WORLD=4 ALPHA_DIR=$RUN/alpha ALPHA_JSON=$ALPHA_JSON bash scripts/nvshmem-alpha.sh" ;;
     ref-l2) echo "bash scripts/node-reference-check.sh" ;;
     ref-l4) echo "bash scripts/node-reference-check.sh --layers 4" ;;
+    accept) echo "bash scripts/node-reference-check.sh --accept" ;;
     ref-full) echo "bash scripts/node-reference-check.sh --full" ;;
     hop) echo "source scripts/node-env.sh && \"\$PY\" -m superinfer.mpk.adapters.mirage.hop_latency --out $RUN/hop" ;;
     profile) echo "bash scripts/node-profile.sh" ;;
@@ -92,7 +100,7 @@ for s in "${STEPS[@]}"; do
   total=$(( total + $(field "$s" 2) ))
   printf '%-12s %5s %8s %7s\n' "$(field "$s" 1)" "$(field "$s" 2)" "$(field "$s" 3)" "$total"
 done
-echo "NODE-RUN3: plan $total min estimated with ref-full, $(( total - 40 )) without; each step's timeout caps it"
+echo "NODE-RUN3: plan $total min estimated with accept and ref-full, $(( total - 75 )) without; each step's timeout caps it"
 
 declare -A STATUS
 printf 'step\tstatus\test_min\tmin\tverdict\n' > "$RUN/summary.tsv"
@@ -108,9 +116,9 @@ for i in "${!STEPS[@]}"; do
     status=SKIP line="needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without P2P atomics); step 2: $SELFTEST_LINE"
   elif [[ "$name" == profile && -z "${!over:-}" && ! -f scripts/node-profile.sh ]]; then
     status=SKIP line="scripts/node-profile.sh absent"
-  elif [[ "$name" == ref-full ]] && \
-       (( $(elapsed) + est + $(for t in "${STEPS[@]:i+1}"; do echo -n "+$(field "$t" 2)"; done) > BUDGET_MIN )); then
-    status=SKIP line="no time: T+$(elapsed) + $est min and the later steps' estimates pass the budget T+$BUDGET_MIN"
+  elif [[ " $GATED " == *" $name "* ]] && \
+       (( $(elapsed) + est + $(for t in "${STEPS[@]:i+1}"; do [[ " $GATED " == *" $(field "$t" 1) "* ]] || echo -n "+$(field "$t" 2)"; done) > BUDGET_MIN )); then
+    status=SKIP line="no time: T+$(elapsed) + $est min and the later ungated steps' estimates pass the budget T+$BUDGET_MIN"
   else
     limit=${NODE_RUN3_TIMEOUT_S:-$(( 60 * cap ))}
     echo "STEP $(( i + 1 )) $name: T+$(elapsed), timeout $limit s, est $est min, log $log"
