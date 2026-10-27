@@ -191,7 +191,9 @@ fetch:
   `openmpi` 5.0.11 under /data/tmp (`OMPI_CXX=g++-14`). **UNTESTED on a node**: Ubuntu's Open MPI paths, as
   `mpicc --showme` reports them.
 
-   Caveat: the compile is at prompt 1 + 8 tokens, not the bench's 2048 + 256.
+At the bench's length (`--prompt` of 2048 ids, `--tokens 256`, so MPK_MAX_SEQ_LENGTH=2304) rank 0 also compiles:
+world 8 `COMPILE-ONLY PASS: the 984-op plan, sm_90`, 21,416,408 B in 70 s; world 4 the same line, 21,604,824 B in
+72 s (experts (0, 96), vocab (0, 32320), 81 allreduces).
 
 ### Stage `eight` — 8×H200, the release
 
