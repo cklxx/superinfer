@@ -488,13 +488,41 @@ __device__ __forceinline__ void v41_linear_fp8_mma(T const *x, uint8_t const *w,
   }
 }
 
+// 16 or 4 bytes global -> shared, asynchronous (sm80+); valid false writes zeros (src-size 0, nothing read)
+__device__ __forceinline__ void v41_cp_async16(void *dst, void const *src, bool valid) {
+  asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(static_cast<uint32_t>(__cvta_generic_to_shared(dst))),
+               "l"(src), "r"(valid ? 16 : 0)
+               : "memory");
+}
+__device__ __forceinline__ void v41_cp_async4(void *dst, void const *src, bool valid) {
+  asm volatile("cp.async.ca.shared.global [%0], [%1], 4, %2;" ::"r"(static_cast<uint32_t>(__cvta_generic_to_shared(dst))),
+               "l"(src), "r"(valid ? 4 : 0)
+               : "memory");
+}
+__device__ __forceinline__ void v41_cp_async_commit() {
+  asm volatile("cp.async.commit_group;" ::: "memory");
+}
+template <int N>
+__device__ __forceinline__ void v41_cp_async_wait() {
+  asm volatile("cp.async.wait_group %0;" ::"n"(N) : "memory");
+}
+
+constexpr int V41_W13_RING = 3; // the W13 mma's cp.async stages a warp: a (chunk, pair) unit each
+
+// v41_moe_w13_act_mma's shared memory: each warp's ring (a unit's 4 rows x 16 B a lane, and their scales), the warps'
+// sums after it in the same bytes
+__host__ __device__ constexpr size_t v41_moe_w13_act_mma_smem(int num_warps) {
+  return static_cast<size_t>(num_warps) * (V41_W13_RING * (2048 + 128) > 6144 ? V41_W13_RING * (2048 + 128) : 6144);
+}
+
 constexpr int V41_MMA_SET = 6; // at most this many (gate, up) 16-row pairs' sums a warp holds at once
 
 // One routed expert's W13 + SwiGLU over this task's ROWS gate rows (w_gate, its up rows UP rows later), all its
 // live tokens (slots) at once: the warps split K, their sums meet in shared memory in warp order (deterministic),
 // then each (row, token) gets v41_packed_swiglu as the SIMT path gives it. A pass over K costs about the same for one
 // pair as for six (its loads' latency), so the pairs go in as few, even sets as fit: 9 as 5 + 4, not 4 + 4 + 1.
-// smem: warps * 6 KB.
+// A warp's (chunk, pair) units come through a ring of V41_W13_RING stages of its own (cp.async, 2 units ahead of the
+// math). smem: v41_moe_w13_act_mma_smem.
 template <typename T, int BATCH, int ROWS, int K, int TOPK, int UP, int OUT_N>
 __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w, uint8_t const *s, uint32_t slots,
                                                     T *out, float limit) {
@@ -507,7 +535,45 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
   int const quad = lane / 4, c = lane % 4;
   int const ch0 = warp * CHUNKS / num_warps, ch1 = (warp + 1) * CHUNKS / num_warps;
   bool const routed = quad < BATCH && ((slots >> (4 * quad)) & 15) != 0; // this lane's B token
+  constexpr int RING = V41_W13_RING;
+  uint4 *ring_w = reinterpret_cast<uint4 *>(smem) + warp * RING * 128;                        // [warps][RING][4 rows][32]
+  uint32_t *ring_s = reinterpret_cast<uint32_t *>(reinterpret_cast<uint4 *>(smem) + num_warps * RING * 128) +
+                     warp * RING * 32;                                                         // [warps][RING][32 rows]
   for (int p0 = 0; p0 < P; p0 += SET) {
+    int const pairs = P - p0 < SET ? P - p0 : SET;
+    // the issue side: unit (in_ch, p0 + in_i) at in_w / in_s (row 16 (p0 + in_i) + quad, lane c's bytes of chunk in_ch)
+    int in_ch = ch0, in_i = 0, in_st = 0;
+    uint8_t const *in_w = w + static_cast<size_t>(16 * p0 + quad) * ROW_BYTES + (4 * ch0 + c) * 16;
+    uint8_t const *in_s = s + (16 * p0 + quad) * G + 4 * ch0;
+    int const s_row = ((c >> 1) * UP + 8 * (c & 1)) * G;
+    auto issue = [&]() { // rows h UP + 8 hh past in_w's
+      if (in_ch < ch1) {
+#pragma unroll
+        for (int h = 0; h < 2; h++) {
+#pragma unroll
+          for (int hh = 0; hh < 2; hh++) {
+            v41_cp_async16(ring_w + (in_st * 4 + 2 * h + hh) * 32 + lane,
+                           in_w + static_cast<size_t>(h * UP + 8 * hh) * ROW_BYTES, true);
+          }
+        }
+        v41_cp_async4(ring_s + in_st * 32 + c * 8 + quad, in_s + s_row, true); // lane c: row (c / 2, c % 2)'s scales
+        in_st = in_st + 1 == RING ? 0 : in_st + 1;
+        in_w += 16 * ROW_BYTES;
+        in_s += 16 * G;
+        if (++in_i == pairs) {
+          in_i = 0;
+          in_ch++;
+          in_w += 64 - static_cast<ptrdiff_t>(pairs) * 16 * ROW_BYTES;
+          in_s += 4 - pairs * 16 * G;
+        }
+      }
+      v41_cp_async_commit();
+    };
+#pragma unroll
+    for (int u = 0; u < RING - 1; u++) {
+      issue();
+    }
+    int st = 0;
     float acc[SET][2][4];
 #pragma unroll
     for (int i = 0; i < SET; i++) {
@@ -546,18 +612,22 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
         if (p >= P) {
           break;
         }
+        v41_cp_async_wait<RING - 2>();
+        __syncwarp();
         uint4 wq[2][2];
         uint32_t sc[2][2];
 #pragma unroll
         for (int h = 0; h < 2; h++) {
 #pragma unroll
           for (int hh = 0; hh < 2; hh++) {
-            size_t const r = static_cast<size_t>(h * UP + 16 * p + quad + 8 * hh);
-            wq[h][hh] = __ldg(reinterpret_cast<uint4 const *>(w + r * ROW_BYTES + g * 16));
-            uint32_t const e = static_cast<uint32_t>(s[r * G + g]) + 62u; // 2^(S - 127) 2^126 2^-64
+            wq[h][hh] = ring_w[(st * 4 + 2 * h + hh) * 32 + lane];
+            uint32_t const e = ((ring_s[st * 32 + (2 * h + hh) * 8 + quad] >> (8 * c)) & 255u) + 62u; // 2^(S - 127) 2^126 2^-64
             sc[h][hh] = e << 7 | e << 23;
           }
         }
+        __syncwarp();
+        issue(); // into the stage the unit before this one read
+        st = st + 1 == RING ? 0 : st + 1;
 #pragma unroll
         for (int h = 0; h < 2; h++) {
           uint32_t const wl[4] = {wq[h][0].x, wq[h][0].y, wq[h][0].z, wq[h][0].w};
@@ -580,6 +650,8 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
         }
       }
     }
+    v41_cp_async_wait<0>();
+    __syncthreads(); // the rings are done before the sums take their bytes
 #pragma unroll
     for (int i = 0; i < SET; i++) {
 #pragma unroll
@@ -741,25 +813,6 @@ __device__ __forceinline__ void
       }
     }
   }
-}
-
-// 16 or 4 bytes global -> shared, asynchronous (sm80+); valid false writes zeros (src-size 0, nothing read)
-__device__ __forceinline__ void v41_cp_async16(void *dst, void const *src, bool valid) {
-  asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(static_cast<uint32_t>(__cvta_generic_to_shared(dst))),
-               "l"(src), "r"(valid ? 16 : 0)
-               : "memory");
-}
-__device__ __forceinline__ void v41_cp_async4(void *dst, void const *src, bool valid) {
-  asm volatile("cp.async.ca.shared.global [%0], [%1], 4, %2;" ::"r"(static_cast<uint32_t>(__cvta_generic_to_shared(dst))),
-               "l"(src), "r"(valid ? 4 : 0)
-               : "memory");
-}
-__device__ __forceinline__ void v41_cp_async_commit() {
-  asm volatile("cp.async.commit_group;" ::: "memory");
-}
-template <int N>
-__device__ __forceinline__ void v41_cp_async_wait() {
-  asm volatile("cp.async.wait_group %0;" ::"n"(N) : "memory");
 }
 
 constexpr int V41_COMBINE_RING = 3; // the combine's cp.async stages a warp (2 chunks in flight past the one in use)

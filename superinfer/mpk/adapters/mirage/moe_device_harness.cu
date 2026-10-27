@@ -162,8 +162,11 @@ static int moe_act(void const *x, void const *w, void const *s, int const *routi
   void *dx = up(x, xb), *dw = up(w, wb), *ds = up(s, sb), *dr = up(routing, (size_t)EXPERTS * B * 4);
   void *dm = up(mask, (EXPERTS + 1) * 4), *dout = up(out, ob);
   float ms = 0.0f;
+  // the mma path's rings and sums (v41_moe_w13_act_mma_smem, 52 KB at 256 threads); a fixed size, so --baseline builds
+  size_t const smem = 96 * 1024;
+  cudaFuncSetAttribute(moe_act_kernel<B, COLS>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
   int rc = run([&] {
-    moe_act_kernel<B, COLS><<<dim3(STRIDE, INTER / COLS), threads, threads / 32 * 6144>>>(  // the mma path's sums
+    moe_act_kernel<B, COLS><<<dim3(STRIDE, INTER / COLS), threads, smem>>>(
         (bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds, (int const *)dr, (int const *)dm,
         (bfloat16 *)dout, num_rows, limit);
   }, 0, &ms);
