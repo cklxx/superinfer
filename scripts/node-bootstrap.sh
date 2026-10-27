@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One-command setup through preflight; never launches a model or rents a device.
-#   bash scripts/node-bootstrap.sh [--cpu] [--stage single|single-real|eight] [MODEL_DIR]
+#   bash scripts/node-bootstrap.sh [--cpu] [--stage single|single-real|four|eight] [MODEL_DIR]
 # --cpu installs CPU torch and skips only flashinfer, scripts/preflight-node.sh and the SM90 device check.
-# --stage (default single) selects the preflight-node.sh rows; eight also installs OpenMPI, mpi4py and NVSHMEM
+# --stage (default single) selects the preflight-node.sh rows; four and eight also install OpenMPI, mpi4py and NVSHMEM
 # (the nvidia-nvshmem-cu12 wheel, found by superinfer/mpk/adapters/mirage/compile_paths.py at compile time).
 # Order: venv and packages, then preflight-node.sh (stops here on any FAIL), then the native build, then
 # preflight-node.sh --built, then node-preflight.sh. Every step below was run by hand on the 8xH200 node
@@ -21,7 +21,7 @@ while (( $# )); do
   esac
   shift
 done
-case "$STAGE" in single|single-real|eight) ;; *) echo "unknown stage: $STAGE" >&2; exit 2 ;; esac
+case "$STAGE" in single|single-real|four|eight) ;; *) echo "unknown stage: $STAGE" >&2; exit 2 ;; esac
 mkdir -p "$TMPDIR"
 UV="${UV:-uv}"
 if ! command -v "$UV" >/dev/null; then  # the CUDA images ship no uv; pip has it
@@ -30,7 +30,9 @@ if ! command -v "$UV" >/dev/null; then  # the CUDA images ship no uv; pip has it
 fi
 command -v "$UV" >/dev/null || { echo "node-bootstrap: uv is required" >&2; exit 1; }
 export UV
-if [[ "$STAGE" == eight ]] && ! command -v mpirun >/dev/null && [[ $(id -u) == 0 ]]; then
+MULTI=0
+case "$STAGE" in four|eight) MULTI=1 ;; esac  # ranks under mpirun, NVSHMEM between them
+if (( MULTI )) && ! command -v mpirun >/dev/null && [[ $(id -u) == 0 ]]; then
   apt-get update -qq && apt-get install -y -qq openmpi-bin libopenmpi-dev
 fi
 if [[ ! -x "$PY" ]]; then
@@ -46,7 +48,7 @@ if ! "$PY" -c 'import sys, torch; assert hasattr(torch, "float8_e8m0fnu"); asser
 fi
 "$UV" pip install --python "$PY" z3-solver==4.16.0.0 'cuda-python<13' graphviz safetensors numpy httpx cmake==3.31.6
 export CMAKE="${CMAKE:-$(dirname "$PY")/cmake}"
-if [[ "$STAGE" == eight ]]; then
+if (( MULTI )); then
   "$UV" pip install --python "$PY" mpi4py nvidia-nvshmem-cu12==3.8.0
   # nvcc links -lnvshmem_host; the wheel ships only libnvshmem_host.so.3
   nvshmem_lib=$("$PY" -c 'import nvidia, pathlib; print(next(p for p in (pathlib.Path(d) / "nvshmem/lib" for d in nvidia.__path__) if p.is_dir()))')
