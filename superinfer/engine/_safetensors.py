@@ -1,4 +1,4 @@
-"""One safetensors loader for MPK: shards from the model directory, zero-copy views.
+"""One safetensors loader for MPK: mapped shards or positional reads of rank manifests.
 
 `shard_paths` decides whether the checkpoint is present and names the first missing
 shard. `load_checkpoint` maps each shard once and hands every tensor to a consumer
@@ -60,8 +60,24 @@ def load_checkpoint(
 
     `data` is valid only during the call: it views the shard's mapping, which is
     closed when the shard is done. bytes_read counts tensor payload bytes.
+    A directory with manifest.json instead supplies already sliced shapes and
+    payloads; its consumer must not apply the rank cut a second time.
     """
     began = time.perf_counter()
+    manifest_path = Path(model_dir) / "manifest.json"
+    if manifest_path.is_file():
+        from superinfer.engine._manifest import read_tensor
+
+        manifest = json.loads(manifest_path.read_text())
+        total = 0
+        for name, entry in manifest["tensors"].items():
+            data = read_tensor(manifest, name)
+            shape = tuple(hi - lo for lo, hi in entry["slice"])
+            with memoryview(data) as view:
+                consume(name, entry["dtype"], shape, view)
+            total += len(data)
+        return LoadReport(len({e["source"] for e in manifest["tensors"].values()}),
+                          len(manifest["tensors"]), total, time.perf_counter() - began)
     paths = shard_paths(model_dir)
     tensors = 0
     total = 0

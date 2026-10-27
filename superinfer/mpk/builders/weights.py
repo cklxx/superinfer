@@ -161,6 +161,14 @@ def open_checkpoint(path: str | Path) -> CheckpointIndex:
     if not config_path.is_file():
         raise CheckpointError(f"checkpoint missing: {config_path}")
     config = json.loads(config_path.read_text())
+    manifest_path = root / "manifest.json"
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text())
+        tensors = {}
+        for shard, header in manifest["headers"].items():
+            for name, entry in _read_header(Path(header)).items():
+                tensors[name] = TensorInfo(shard, entry["dtype"], tuple(entry["shape"]), tuple(entry["data_offsets"]))
+        return CheckpointIndex(root, config, list(manifest["headers"]), tensors)
     index_path = root / INDEX
     if index_path.is_file():
         weight_map: dict[str, str] = json.loads(index_path.read_text())["weight_map"]
