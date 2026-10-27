@@ -4,7 +4,7 @@ One line per item: `done|doing|blocked|postponed` plus the confirming line and t
 
 | # | item | state | confirming line / evidence |
 |---|------|-------|----------------------------|
-| 1 | main is green | doing | real failure on main `36bc44a`: `FAILED tests/mpk/test_bench_eight.py::test_local_snapshot_is_linked_not_copied_and_serves_the_same_rank_bytes` (`python -m pytest tests -q -x`), fixed in the test; full run in progress (`/data/tmp/lead-item1-full.log`) |
+| 1 | main is green | done (si-green) | `BB-GATE: PASS at 700347d` (`bash /data/tmp/si-briefs/bb-gate.sh`); bench_eight test on the manifest route (`64e3ddd`, `700347d`); crosscheck test fixed on `si-manifest`. Full suite not run (black-box rule, 12:20) |
 | 2 | manifest cross-check | — | not started |
 | 3 | Engram host-resident | — | not started (o55PLAN owns the code) |
 | 4 | `world=4` | — | not started |
