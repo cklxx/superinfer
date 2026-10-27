@@ -1,137 +1,80 @@
 # Independent manifest crosscheck
 
-MANIFEST-CHECK: FAIL rank-manifest generation and its reader are absent from this checkout
+MANIFEST-CHECK: PASS rank manifests equal the NumPy oracle byte for byte (synthetic) and the release headers (real), 0 mismatches
 
-Audited branch `codex-crosscheck`, base commit `4f6ecce122c0ddec84875aa119980568d2956f9b`.
-CPU only; no GPU queries, device execution, checkpoint payload downloads, or installs.
-This is a failure to establish the requested equivalence, not an observed manifest byte corruption.
+Audited branch `si-manifest` at main `36bc44a`. CPU only; no GPU, no device execution, no payload downloads.
+The previous FAIL (branch `codex-crosscheck`, base `4f6ecce`) was taken on a checkout without the manifest code.
+Main now has it: `scripts/bench_eight_w4a8.py:rank_manifest` writes `rank-N.manifest.json` (default `--no-copy`) and
+`superinfer/engine/_manifest.py:read_tensor` serves a rank's slice with `os.pread`. Both were checked here.
 
-## Implementation available for examination
+## Synthetic: manifest reader against NumPy
 
-Read `rank_slice`, `split_axis`, and `rank_tensor` in
-`superinfer/mpk/builders/tp_shard.py`, `fetch` and `ranges` in
-`scripts/bench_eight_w4a8.py`, and `superinfer/engine/_safetensors.py`.
-`fetch` still creates a separate sparse safetensors file per rank and writes each
-selected range into it. Its `completed.jsonl` is a download journal, not a manifest
-consumed by an on-demand reader. `_safetensors.load_checkpoint` mmaps those files
-and passes full original tensor views to consumers. There is no rank-manifest
-producer or reader to call here. The existing `w4a8-manifest.json` belongs to the
-checkpoint quantization converter and does not implement this proposal.
+`tests/mpk/test_manifest_crosscheck.py` writes its own two-layer, four-expert, 45-tensor checkpoint over two shards
+(values depend on tensor and element position; BF16 compared as raw uint16 bits). For ranks 0–7 it calls `rank_slice`
+directly, takes the expected bytes with a plain NumPy slice, and checks the manifest route:
 
-Consequently, **every rank's manifest-to-reader comparison remains open**. No
-manifest mismatch tensor or byte offset can honestly be supplied for absent code.
-Do not interpret the passing baseline tests below as manifest acceptance.
+- the manifest's tensor set equals the expected set exactly: other ranks' experts and `mtp.*` are absent, not empty;
+- every entry's `source`, `data_start` (8 + header length), `data_offsets` and `slice` match the shard header;
+- `read_tensor(manifest, name)` equals the NumPy bytes;
+- no `*.safetensors` is created in the rank directory.
 
-## Independently constructed byte oracle
+Two variants: many tensors with nonzero offsets, and a second shard whose payloads start past `2**31 + 123`.
+Each checks **184 tensor/rank pairs, 10 of them empty cuts**: **0 mismatches** in both. Coverage is the same as the
+copy-route oracle: row cuts, strided column cuts (`wo_b`, shared `w2`), replicated norms/embedding, `model.` prefixes,
+whole-expert ownership (ranks 1, 3, 5, 7 for four experts), zero-length `attn_sink` cuts, MTP excluded.
 
-Added `tests/mpk/test_manifest_crosscheck.py`. It writes its own two-layer,
-four-expert checkpoint, with 45 named tensors distributed across two shards.
-Values depend on both tensor identity and element position, so wrong offsets and
-strides are visible. BF16 values are raw uint16 bits, F32 values use float32
-storage, and packed-like codes/scales use U8. No fixture generator, `rank_tensor`,
-or production `ranges` routine computes the expected bytes.
+The copy-route oracle is kept (`fetch(..., no_copy=False)`) and still passes: 184 checked, 176 omitted, 10 empty,
+journal intervals equal the independent byte-position oracle. Both routes equal the same NumPy bytes, so they equal
+each other. On main this test failed (2 failed) because `fetch()` now defaults to `no_copy=True` and the test read a
+copy journal that manifest mode does not write; it now passes `no_copy=False` explicitly. No assert was removed.
 
-For ranks 0–7 it calls `rank_slice` directly, obtains expected C-order bytes by
-plain NumPy slicing, then compares those bytes with the selected portions of the
-actual files written by `fetch`. A second independent oracle slices an array of
-byte positions, coalesces adjacent positions, and compares the complete expected
-`(file, absolute start, absolute end)` set against the download journal. This
-also checks absence of transfers for tensors a rank does not hold, rather than
-merely checking present tensors.
+## Real release headers: manifest against the header oracle
 
-Coverage includes row cuts (`wq_b`, `wo_a`, shared w1/w3 scales, head, Engram),
-strided column cuts (`wo_b`, shared w2), replicated embedding and norms, optional
-`model.` prefixes, whole-expert selection, uneven dimensions (19), zero-length
-sink cuts (three elements over eight ranks), and excluded MTP. With four experts
-over eight ranks the exact expert owners are ranks 1, 3, 5, 7; the other ranks
-receive `None`. Experts are separately named tensors, so the current code does
-not slice an expert axis inside an aggregated tensor.
+`scripts/manifest-crosscheck-release.py` runs `rank_manifest` for ranks 0–7 on the 48 shard headers range-fetched
+from hf-mirror at revision `1bae0e1`, 18 MB, no payload. The `/tmp/v41-headers` cache used by the earlier
+metadata audit parses to the same 48 headers, which settles that report's open provenance question. Per tensor
+and rank it checks `data_start`, `data_offsets` and `slice` against the header and `rank_slice`; the `ranges`
+intervals are ordered, disjoint, sum to the slice size, start at the slice's first element and end after its last,
+inside the tensor; the manifest survives the JSON round trip it is written with; per-rank payload equals
+`tp_shard.rank_bytes` over the header table; and every non-MTP tensor is either held whole by some rank or tiled
+exactly along its split axis by the eight cuts.
 
-The second fixture uses a sparse padding tensor to put selected payloads beyond
-`2**31 + 123` in one shard. It performs real seeks and reads without allocating
-2 GiB of padding. Both variants have many tensors with nonzero tensor offsets.
-Each variant checks **184 selected tensor/rank pairs**, including **10 empty
-slices**, and **176 omitted tensor/rank pairs** (other ranks' experts and MTP).
-Across both variants there are **zero byte or interval mismatches** in the copy
-baseline. Initial fixture debugging used an unsupported layer-0 Engram name;
-the fixture now uses the release-supported layer 1, respecting fetch's allowlist.
+| rank | tensors | payload bytes | = rank_bytes | read intervals | reads ending past 2³¹ | manifest JSON |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 12,778 | 64,776,101,632 | yes | 435,018 | 4,572 | 2,819,842 B |
+| 1 | 12,778 | 64,776,101,632 | yes | 435,018 | 5,772 | 2,826,918 B |
+| 2 | 12,778 | 64,776,101,632 | yes | 435,018 | 492 | 2,822,632 B |
+| 3 | 12,778 | 64,776,101,896 | yes | 435,018 | 1,747 | 2,832,080 B |
+| 4 | 12,778 | 64,776,101,632 | yes | 435,018 | 5,772 | 2,839,086 B |
+| 5 | 12,778 | 64,776,101,632 | yes | 435,018 | 5,772 | 2,839,086 B |
+| 6 | 12,778 | 64,776,101,632 | yes | 435,018 | 5,772 | 2,839,087 B |
+| 7 | 12,778 | 64,776,101,896 | yes | 435,018 | 5,772 | 2,839,128 B |
 
-## Offset and shard-boundary evidence
+**0 mismatches** (`docs/reports/artifacts/manifest-crosscheck-release.json`). The per-rank payload matches the
+64,776,101,6xx B per rank measured for the copy route. 95,819 text tensors; 266 vision-tower tensors (`vision.*`,
+`aligner.*`, `image_*`) are outside the text-model allowlist `weights.RELEASE_TENSORS` by design and both routes skip
+them. No other released tensor falls outside the allowlist, and no allowlisted non-MTP tensor is missing.
 
-`scripts/manifest-crosscheck-metadata.py` audits preexisting cached release
-metadata at `/tmp/v41-headers`. Its machine-readable output, including SHA256
-digests of all 49 input files, is
-`docs/reports/artifacts/manifest-crosscheck-metadata.json`.
-These cached files were not independently authenticated against the remote
-pinned revision; payload contents were not available or validated.
+Shard-boundary and offset facts from the earlier metadata audit still hold and reproduce byte-identically
+(`docs/reports/artifacts/manifest-crosscheck-metadata.json`): no tensor crosses a shard boundary; the two Engram
+shards end payloads at 101,535,150,272 and 101,537,925,968 B. Python ints carry these through JSON and `os.pread`.
 
-The cached index and all 48 shard headers agree on **96,085 tensors** and
-**510,286,023,000 payload bytes**, matching `metadata.total_size`. Every indexed
-name appears in exactly one header in exactly its indexed shard. Within every
-shard, sorted `data_offsets` tile `[0, payload_bytes)` without gaps or overlaps;
-every tensor's byte extent equals its shape product times stored dtype width.
-Thus **no tensor is split across shards in this cached release metadata**.
-An index `weight_map` alone has no offsets and would not prove this; this result
-uses the per-shard headers as well. Remote provenance remains open.
-
-Offsets are relative to each shard's payload start, and each tensor has its own
-interval in that payload. The absolute byte formula is
-`8 + header_length + tensor.data_offsets[0] + slice_relative_offset`.
-Reusing another tensor's start, omitting the header prefix, or applying the start
-twice fails the oracle. A column slice generally needs one interval per row;
-a single contiguous span would include other ranks' columns.
-
-The two large shards have the following exact payload extents:
-
-| Shard | Tensor | Relative byte interval |
-| --- | --- | --- |
-| 00047 | `layers.1.engram.embed.weight` | `[0, 98305579008)` |
-| 00047 | `layers.1.engram.embed.scale` | `[98305579008, 101377628352)` |
-| 00047 | `layers.1.engram.wkv.scale` | `[101534996672, 101535150272)` |
-| 00048 | `layers.14.engram.embed.weight` | `[0, 98308270592)` |
-| 00048 | `layers.14.engram.embed.scale` | `[98308270592, 101380404048)` |
-| 00048 | `layers.14.engram.wkv.scale` | `[101537772368, 101537925968)` |
-
-Each contains six tensors. The largest payload ends are **101,535,150,272** and
-**101,537,925,968**, respectively. Both starts and lengths must avoid 32-bit
-truncation. The copy baseline passes the synthetic >2³¹ test; representation,
-serialization, and seeking in the proposed manifest reader remain open.
-`weights.release_index()` is explicitly a notional one-shard layout generated
-from tensor shapes; its synthetic offsets are not evidence about release shards.
-
-## MTP discrepancy in the brief
-
-The cached release headers contain **2,401 MTP tensors totaling 7,932,874,632
-bytes**. The current `v41-ownership-w8.tsv` has 115 folded MTP rows with that same
-byte total, and **all 115 have owners**. Its ownership model differs from the
-serving layout. The statement that this TSV assigns those bytes to nobody is
-false in this checkout; `ownership.py` also explicitly documents their ownership.
-
-Serving `fetch` skips every name whose normalized name starts with `mtp.`.
-`rank_bytes` also excludes bare `mtp.*`. However, `rank_slice` itself does **not**
-exclude MTP: for example, `mtp.0.norm.weight` of shape `(8,)` returns `[0:8]` on
-every rank, as does its `model.`-prefixed spelling. A manifest built only by
-enumerating `rank_slice != None` would therefore differ from the copy route.
-The test verifies the existing fetch excludes the synthetic MTP tensor on all
-eight ranks. Whether the proposed route preserves this exclusion is open.
-
-## Validation and remaining acceptance
-
-Commands run locally with the existing `.venv`, no installs:
+## Commands
 
 ```sh
-OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' .venv/bin/python -m pytest -q -s tests/mpk/test_manifest_crosscheck.py
-.venv/bin/python scripts/manifest-crosscheck-metadata.py /tmp/v41-headers > docs/reports/artifacts/manifest-crosscheck-metadata.json
-OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' .venv/bin/python -m pytest -q tests/mpk/test_tp_shard.py tests/mpk/test_bench_eight.py
+export TMPDIR=/data/tmp
+OMP_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' .venv/bin/python -m pytest -q -s -p no:cacheprovider tests/mpk/test_manifest_crosscheck.py
+#   manifest oracle large=False: checked=184, empty=10 / large=True: checked=184, empty=10; 5 passed in 8.91s
+# headers: for each shard, curl -r 0-7 for the length n, then curl -r 8-$((7+n)); concatenated into <shard>.header
+.venv/bin/python scripts/manifest-crosscheck-release.py /data/tmp/si-manifest-headers /tmp/v41-headers \
+  > docs/reports/artifacts/manifest-crosscheck-release.json
+#   stderr: MANIFEST-CHECK: PASS 0 mismatches over 8 ranks of 95819 release text tensors; exit 0, 31 s
+.venv/bin/python scripts/manifest-crosscheck-metadata.py /tmp/v41-headers   # exit 0, identical to the committed JSON
 ```
 
-Independent oracle: **3 passed in 6.24s**, exit 0. Metadata audit: exit 0,
-zero errors or missing tensors. Existing sharding/fetch regression suite:
-**18 passed in 50.63s**, exit 0. `git diff --check` also passed.
+## Still open
 
-To close acceptance, the actual manifest producer and reader must be made
-available and run against this same independent NumPy oracle, including exact
-tensor-set equality, omitted MTP/experts, empty cuts, strided columns, and large
-absolute offsets. No device is needed for those checks. Actual remote checkpoint
-payload equivalence and authenticity remain open without the real data; device
-correctness and performance have not been tested.
+Payload bytes of the real checkpoint: `read_tensor` was run byte for byte only on the synthetic shards; on the
+release it was checked against headers, not against downloaded payload. Device correctness and load time on a node
+are untested. 435,018 `pread` intervals per rank (column cuts read one interval per row) is a load-time question for
+the node run, not a correctness one.
