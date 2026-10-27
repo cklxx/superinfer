@@ -8,9 +8,11 @@
 #
 # MODEL_DIR: where the checkpoint or the fixture goes (its filesystem is the disk row) [/workspace, else $HOME].
 # four, eight: W4A8_LOCAL_DIR is the snapshot the bench links from, RANK_CACHE the --model it writes
-# [$MODEL_DIR/rank-cache]. Both get the multi-rank rows: mpi, compile-paths, snapshot, fabric.
+# [$MODEL_DIR/rank-cache]. Both get the multi-rank rows: mpi, compile-paths, snapshot, fabric; four also host-memory
+# (the Engram tables pinned in RAM).
 # --built (after build-mirage-native.sh): the core row, core.so in the package and the libz3 it links.
-# MPIRUN, MIRAGE_RT and PREFLIGHT_SCRIPTS override mpirun, the runtime package dir and scripts/ (tests use stubs).
+# MPIRUN, MIRAGE_RT, PREFLIGHT_SCRIPTS and MEMINFO override mpirun, the runtime package dir, scripts/ and
+# /proc/meminfo (tests use stubs).
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/node-env.sh"
 cd "$REPO" || exit 2
@@ -122,6 +124,24 @@ if (( MULTI )); then
     if [[ "$cache" == "$snap" || "$cache" == "$snap"/* ]]; then
       row FAIL snapshot "RANK_CACHE $cache is inside W4A8_LOCAL_DIR $snap — RANK_CACHE=/workspace/rank-cache, the bench's --model"
     else row OK snapshot "rank cache $cache, snapshot $snap: apart"; fi
+  fi
+fi
+
+# 6c. host memory for the Engram tables (four): one copy per node, page-locked for the device (engram_host,
+# docs/reports/engram-host-resident.md), so it needs that much free RAM. Margin: 10% of the tables, for the rank
+# processes and the page cache around them. Not ulimit -l: cudaHostRegister pins through the nvidia driver, and
+# 2.5 GiB registered and read from the device under ulimit -l 8192 on the desktop's 4070 Ti (2026-10-27).
+if [ "$STAGE" = four ]; then
+  tables=$(cd "$REPO" && "$PY" -m superinfer.mpk.adapters.mirage.engram_host --world 4 \
+             --config "$REPO/tests/server/models/checkpoints/deepseek_v4_1/config.json" 2>/dev/null \
+           | sed -n 's/^ENGRAM-TABLES [0-9]* layers, world [0-9]*: \([0-9,]*\) B .*/\1/p' | tr -d ,)
+  if [ -z "$tables" ]; then row FAIL host-memory "engram_host printed no ENGRAM-TABLES line — bash scripts/node-bootstrap.sh"
+  else
+    need=$(( tables + tables / 10 ))
+    avail=$(( $(awk '/^MemAvailable:/ {print $2}' "${MEMINFO:-/proc/meminfo}") * 1024 ))
+    nums="Engram tables $tables B + 10% = $need B pinned; MemAvailable $avail B"
+    if (( avail >= need )); then row OK host-memory "$nums"
+    else row FAIL host-memory "$nums — a node with >= $(( need / 1000000000 + 1 )) GB free RAM"; fi
   fi
 fi
 

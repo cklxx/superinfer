@@ -24,6 +24,7 @@ are shortened to `$T`.
 | 8 a four-card stage on the wrong instance | `MODEL_DIR=/data/tmp scripts/preflight-node.sh four` on the desktop (1 x RTX 4070 Ti SUPER, sm 8.9) | `FAIL gpus: 1 visible (need 4), not sm90/140 GB: 0  — wrong instance, destroy it` and `FAIL fabric: nvidia-smi topo -m: '1 3' (rows, non-NVLink links) — wrong instance, destroy it` |
 | 8 four cards without NVLink | the same with a stub `nvidia-smi` on PATH: 4 x `9.0, 143771`, every peer link `SYS` | `FAIL fabric: nvidia-smi topo -m: '4 12' (rows, non-NVLink links) — wrong instance, destroy it` (all `NV18`: `OK fabric: all 12 peer links NVLink`) |
 | 8 four without MPI, NVSHMEM or the snapshot | `MODEL_DIR=/data/tmp scripts/preflight-node.sh four` | `FAIL mpi: mpirun 'missing', mpi4py 'missing' — …`, `FAIL compile-paths: missing … — bash scripts/node-bootstrap.sh --stage four (NVSHMEM wheel), …`, `FAIL snapshot: W4A8_LOCAL_DIR unset: …` |
+| 9 four with too little host RAM for the Engram tables | `MODEL_DIR=/data/tmp scripts/preflight-node.sh four` on the desktop (31 GB) | `FAIL host-memory: Engram tables 202758032400 B + 10% = 223033835640 B pinned; MemAvailable <free> B — a node with >= 224 GB free RAM` (a `MEMINFO` stub with 1.9 TB: `OK host-memory`) |
 
 ## What changed so each mode is caught
 
@@ -64,3 +65,8 @@ Gate: `bash /data/tmp/si-briefs/bb-gate.sh` → `BB-GATE: PASS at 86d2140` (this
   `eight`: the rank dirs link the 510.3 GB snapshot, and `--copy` would be 4 x 127.15 GB = 508.6 GB. The fabric row
   used to read eight fixed columns of `nvidia-smi topo -m`; with 4 GPUs those include the CPU/NUMA affinity
   columns, so it now reads `CARDS` columns. Stub check for eight: `OK fabric: all 56 peer links NVLink`, unchanged.
+- **9** `four` runs Engram with its tables host-resident: one copy per node, mapped from the snapshot and
+  page-locked (`engram_host`). The `host-memory` row takes the table bytes from `engram_host --config <release>
+  --world 4` (202,758,032,400 B), adds 10%, and needs that much `MemAvailable`, printing the numbers either way.
+  Not `ulimit -l`: on the desktop's 4070 Ti, 2.5 GiB was cudaHostRegister'ed and read by a kernel under
+  `ulimit -l` 8192 (the driver pins, not mlock).
