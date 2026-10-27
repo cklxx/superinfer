@@ -1172,7 +1172,7 @@ def smoke(root: Path, tokens: int, prompt: list[int]) -> int:
     vocab = cfg.get("text_config", cfg)["vocab_size"]
     workers, _ = get_configurations_from_gpu(0)
     tasks = workers if vocab % workers == 0 else 1
-    plan = build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=tasks)
+    plan = build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=tasks, hc=False)  # hc_refusal
     print(f"SMOKE full plan: {len(plan.ops)} ops, {plan.param_bytes / 1e9:.2f} GB")
     try:
         bind_runtime(plan, device="mirage", max_batch_size=1, max_model_len=len(prompt) + tokens,
@@ -1594,7 +1594,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     `dspark_heads_rows` (a config.json, world 1): the DSpark heads module plan (`build_dspark_heads_plan`) for that
     many draft rows instead of the decoder."""
     from superinfer.mpk.builders import weights as plan_weights
-    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+    from superinfer.mpk.builders.deepseek_v4_1 import HC_OPS, build_v41_graph, hc_refusal
     from superinfer.mpk.builders.engram import build_engram_host_plan
 
     shape_only = source.is_file()
@@ -1609,10 +1609,17 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
         print("REGISTER-ONLY refused: --engram-host registers from a config.json, world 1 (every rank runs the same "
               "module over the one host copy)")
         return 1
+    # the device plan carries one residual stream: the hc trunk has no SM90 task (hc_refusal), so its ops are
+    # counted from the hc plan and named as refused, like the Engram refusal, never registered
     plan = (build_engram_host_plan(cfg) if engram_host
             else dspark_heads.build_dspark_heads_plan(cfg, rows=dspark_heads_rows) if dspark_heads_rows is not None
             else build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1,
-                                 drop_engram_layers=drop_engram))
+                                 drop_engram_layers=drop_engram, hc=False))
+    hc_refused = None if engram_host else hc_refusal(cfg)
+    hc_ops = 0 if hc_refused is None else sum(op.name in HC_OPS for op in build_v41_graph(
+        cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1, drop_engram_layers=drop_engram).ops)
+    if hc_refused:
+        print(f"REGISTER-ONLY {hc_refused}: {hc_ops} hc ops not registered")
     if plan.dropped_engram_layers:
         print(f"REGISTER-ONLY Engram dropped: layers {list(plan.dropped_engram_layers)} (W4A8_DROP_ENGRAM scope)")
     try:
@@ -1716,7 +1723,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
         except WiringError as exc:
             print(f"REGISTER-ONLY refused after {done} of {len(plan.ops)} ops: {exc}")
             return 1
-        print(f"REGISTER-ONLY PASS: {done} of {len(plan.ops)} ops registered")
+        print(f"REGISTER-ONLY PASS: {done} of {len(plan.ops)} ops registered"
+              + (f"; hc_* refused ({hc_ops} ops)" if hc_ops else ""))
         if compile_to is None:
             pk.__finalized__ = True
             return 0

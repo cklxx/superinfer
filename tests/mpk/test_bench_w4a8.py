@@ -47,7 +47,9 @@ def test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha(tmp_
         assert r["measurement_scope"] == "tiny CPU synthetic" and "estimate" in r["collective_time_source"]
         assert r["deterministic"] and r["out_lengths"] == [2] and len(r["first_ids"]) == 2
         if r["cards"] == 1:
-            assert r["target_device_refusal"] is None  # generated fixture has no Engram module
+            # generated fixture has no Engram module; the device plan omits hc (hc_mult 4), recorded as refused
+            assert r["target_device_refusal"].startswith("hc refused: hc_mult 4")
+            assert "Engram refused" not in r["target_device_refusal"]
         else:
             assert "Engram refused" in r["target_device_refusal"]
     (artifact,) = (tmp_path / "runs").glob("bench-w4a8-*/report.jsonl")

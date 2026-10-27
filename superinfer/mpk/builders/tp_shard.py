@@ -162,12 +162,14 @@ def tp_shard(plan: Any, rank: int, world: int = WORLD, *, config: Mapping[str, A
             key, act = ("out_proj", "wv") if name == "o_proj" else ("shared_experts.w2", "shared_act")
             width = groups * ol if name == "o_proj" else shared
             out = "x_partial" if name == "o_proj" else "x_shared"
-            inputs = {act: (b, width)} | ({"residual": (b, h)} if first else {})
-            method = "linear_with_residual_layer" if first else "linear_layer"
+            adds = first and "residual" in op.inputs  # an hc plan's sub-layers add no residual (hc_post mixes it)
+            inputs = {act: (b, width)} | ({"residual": (b, h)} if adds else {})
+            method = "linear_with_residual_layer" if adds else "linear_layer"
             task = SM90_TASKS[method]
             cut = _cut(op, nbytes, inputs=inputs, outputs={out: (b, h)}, weights={key: (h, width)},
                        kernel=task.register_name, task=task,
-                       notes=op.notes + ((f"rank {rank}: the residual is added on rank 0 only",) if not first else
+                       notes=op.notes + (() if "residual" not in op.inputs else
+                                         (f"rank {rank}: the residual is added on rank 0 only",) if not first else
                                          ("rank 0 adds the residual once for every rank",)))
         elif name == "shared_w13":
             cut = _cut(op, nbytes, outputs={"shared_gate_up": (b, 2 * shared)},
