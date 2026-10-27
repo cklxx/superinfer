@@ -52,7 +52,7 @@ release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
   (`attn_inverse_rope` into the merge epilogue), A3 (`index_q_prep` into the `index_q_proj` epilogue), A4
   (`swa_kv_store` into the `q_a_kv_proj` epilogue).
 
-## Merged PRs #184–#244 (GitHub, `gh pr list --state merged`)
+## Merged PRs #184–#265 (GitHub, `gh pr list --state merged`)
 
 | PR | Step |
 |---|---|
@@ -117,10 +117,31 @@ release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
 | #242 | E3 (patch 0031): experts_w2 + shared_w2 + moe_combine as one packed task, rank partial straight to the allreduce; 801 → 761 on its stack |
 | #243 | E1 (patch 0025): q_b_proj with q_a_norm as its prologue (`v41_linear_packed_norm`); 801 → 801 hops alone |
 | #244 | P-fp4 (patch 0032): branch-free E2M1 decode in the packed MoE (bit-exact, kernel time roughly halved on the 4070 Ti) |
+| #245 | Docs: this tracker, batch #237–#244 |
+| #246 | hc W1 (patch 0023): hc_prenorm over 64 K-slice tasks, reduced in split (72.7 → 3.5 + 2.7 µs warm on the 4070 Ti) |
+| #247 | hc W2: Sinkhorn one warp per row with shuffles (16.4 → 3.2 µs) |
+| #248 | hc W3: 16-byte vectorised hc_pre_apply / hc_post and their fusions; per hc site ~105 → ~14 µs; full graph 681 hops / 1,487 events |
+| #249 | MoE widening (patch 0033): expert column split sized by the slots expected on this rank (w13+act 56.9 → 14.9 µs warm) |
+| #250 | DSpark 1(c): the draft-window KV store (fused q_a_kv_proj over dspark_z + swa_kv_store with the accepted count) |
+| #251 | hop_latency CLI + node-run3 hop step (MPK handoff per hop on the node) |
+| #252 | node-reference-check: SwiGLU clamp wording for E2 (both sides clamp, patch 0027) |
+| #253 | hc W2b (patch 0034): each site's Sinkhorn runs inside the split task; events 1,487 → 1,407, hops unchanged |
+| #254 | `MPK_MOE_SPLIT=held\|all` (default held): A/B switch for the 0033 expert widening |
+| #255 | Docs: four-runbook Run 3 reference checks |
+| #256 | T1 (patch 0029): kv_gather over 64-row chunks with 16 B loads (317 → 7.6 µs for the op, warm 4070 Ti) |
+| #257 | attend_split v2: reductions in flight, exact two-pass softmax, P.V streamed (88 → 49 µs/task at 64 heads) |
+| #258 | DSPARK-ACCEPT: node-reference-check `--accept` and node-run3 step 'accept' (tau for k=1/2/4/5) |
+| #259 | mpk_profile, event_audit: name the fused task forms and types 0/10/179–184/190/191/273 |
+| #260 | hc_device_check: bound floors at 1e-6, one ulp per unpinned rounding |
+| #261 | E3 combine: a warp's rows' weight loads issued together, routing scan once per warp (R1 −35% cycles) |
+| #262 | test_single_card: bench-w4a8 dry-run subprocess timeout 60 → 300 s |
+| #263 | `v41_pow2_scale` without `__fdiv_rn` again (C7509 regression from #239) |
+| #264 | rmsnorm eps from the config (patch 0028): rmsnorm_hopper and the fused q_b prenorm take `rms_norm_eps` as a task param |
+| #265 | node-run3: accept's verdict pattern, profile timeout 30 min over its 25 min cap |
 
 ## Tracker: O1–O4 and the fusion items
 
-Status at main `f236043` (2026-10-28, after #244). *Merged* = on main; *in flight* = merged prerequisites
+Status at main `e40f026` (2026-10-28, after #265). *Merged* = on main; *in flight* = merged prerequisites
 exist, the deliverable itself does not; *not started* = no commit on main.
 
 | item | owner | status | evidence / next step |
@@ -134,7 +155,12 @@ exist, the deliverable itself does not; *not started* = no commit on main.
 | hc R-row row-skip | si-preflight | merged | #216, patch 0019: an R-row plan's hc tasks compute only the step's live rows; `HC-DEVICE-CHECK --rows 8 --active 3: PASS sm_89`, rows past the step unchanged |
 | P1 norm into hc_pre_apply (−80 hops) | si-preflight | merged | #231, patch 0021: full world-4 rank-0 register-only `CRITICAL-PATH 922 hops, 420 single-task events; 56,440 tasks, 2,208 events → 841 hops, 339 single-task events; 56,359 tasks, 2,127 events`; HC-DEVICE-CHECK PASS sm_89. Sonnet audit: no findings. **Regression found and fixed:** as merged, P1 broke DSpark outputs — it fused every hc_pre_apply whose x is next read only by an rmsnorm, but the DSpark heads read x after the launch (verify features at layers 37–39, the draft head's pre_apply), leaving x unwritten; plain decode unaffected. Fixed in #238 (DSpark-marked pre_applies keep their output; registration refuses a dropped DSpark output by name), and #241 adds the event_audit writes check that catches this class (`FAIL when a task reads an allocated buffer no task writes`) |
 | P2 hc_post + next hc_pre_apply | si-preflight | merged | #240, patch 0022 (DSpark-marked pre_applies keep their own task): on its stack, `CRITICAL-PATH 801 hops / 339 single-task / 52,919 tasks / 1,767 events → 721 / 259 / 52,839 / 1,687`. Stack-local: not added to E3's number below until a combined main graph is recorded |
-| P3 split_mixes + sinkhorn | si-preflight | not started | Patch 0023 in the coordinator's table; no 0023 file in `scripts/mirage-native-patches/` on main |
+| P3 split_mixes + sinkhorn | si-preflight | dropped | Dropped by the coordinator; patch 0023 became W1 instead. The sinkhorn work landed as W2/W2b below |
+| hc W1: prenorm K-split (patch 0023) | si-preflight | merged | #246: hc_prenorm over 64 K-slice tasks, reduced in split; warm 4070 Ti 72.7 → 3.5 µs + 2.7 µs split_partial; CRITICAL-PATH unchanged |
+| hc W2: sinkhorn one warp/row | si-preflight | merged | #247: 16.4 → 3.2 µs, no graph change |
+| hc W3: vectorised pre_apply/post | si-preflight | merged | #248: post_pre_apply_norm 12.1 → 4.8 µs, pre_apply 4.3 → 2.5 µs; per hc site ~105 → ~14 µs across W1–W3 |
+| hc W2b: sinkhorn inside split (patch 0034) | si-preflight | merged | #253: split_partial + sinkhorn 2.6 + 3.1 µs in two tasks → 4.5 µs in one; events 1,487 → 1,407, hops unchanged |
+| Combined world-4 graph on main | — | measured (register-only) | **681 hops, 1,487 events** with all patches (#248; 1,407 events with W2b, #253), against run 2's 922 hops / 2,208 events. Hop-count reduction alone does not close the step budget: see the warm task-time table and the run-3 question below |
 | E1 q_a_norm into q_b_proj (−40) | si-manifest | merged | #243, patch 0025 (`v41_linear_packed_norm`, TaskType 191): 801 → 801 hops alone (the q and kv branches tie at the split; pairs with A1), −32 tasks/−32 events on its recheck; PRENORM-DEVICE-CHECK PASS, COMPILE-ONLY PASS with C7509=0 |
 | E2 silu_mul into w13 epilogue (−80) | si-world4 | merged | #237, patch 0027: silu_mul with the **SwiGLU clamp (`swiglu_limit` 10) fused in for shared and routed experts** (the CPU shared_act now clamps too; R=1 ids may change where an activation exceeded 10, by intent). CRITICAL-PATH world 4 rank 0: 841 → 801 hops, 2,127 → 1,767 events; MOE-DEVICE-CHECK PASS 13 cases. The clamp correctness item is closed |
 | E3 moe_combine into experts_w2 epilogue (−80) | si-world4 | merged | #242, patch 0031 (number assigned at landing): experts_w2 + shared_w2 + moe_combine accumulate into the rank partial the allreduce reads. On its stack: 801 → 761 hops, 52,919 → 45,559 tasks, 1,767 → 1,567 events; MOE-DEVICE-CHECK PASS 17 cases |
@@ -142,7 +168,7 @@ exist, the deliverable itself does not; *not started* = no commit on main.
 | P-fp4 branch-free E2M1 decode | si-world4 | merged | #244, patch 0032: header-only, bit-exact (34/34 case outputs identical); warm kernel-only on the 4070 Ti — experts_w13+act 98.5 → 52.6 µs, experts_w2 64.1 → 32.9 µs, E3 fused task 76.3 → 46.5 µs |
 | Single-CTA task times (sm_89) | si-manifest | measured (4070 Ti) | Tested 2026-10-28, warm card, 256 threads, R=1, world-4 rank-0 release instantiations (`/data/tmp/si-manifest-timing/time.cu`, `run.txt`): ~3 µs launch floor per task; internal times — swa_kv_store 1.7 µs, kv_compress C2/C1 2.7/1.7 µs, index_q_prep 4.0 µs, rmsnorm (K=5120) 1.7 µs, argmax_reduce 0.6 µs; no task over 20 µs. `argmax_partial_sm100` cannot run below sm_90 (cutlass NamedBarrier → brkpt); the ampere proxy was timed at 9.8 µs instead |
 | Hop latency (sm_89) | si-manifest | measured (4070 Ti); H200 untested | Chain 1.97 µs/hop, 64-wide all-to-all 5.86 µs/hop, 128-wide 11.77 µs/hop (`/data/tmp/si-manifest-hop/hop.py`, `final.txt`); device-profile cross-check: chain 2.05 µs, fan-64 on-path median 5.12 µs. These are the first measured per-hop costs against the ~4 µs/hop budget above — on sm_89, not the H200; the same script should run on the node in run 3 |
-| rmsnorm eps from config | si-manifest | in flight | Open correctness item: `rmsnorm_hopper` hard-codes 1e-6f vs the config's `rms_norm_eps` 1e-20 (the CPU follows the config; P1's fused epilogue already uses the plan eps, #231). Fix is patch 0028 |
+| rmsnorm eps from config | si-manifest | merged | #264, patch 0028: rmsnorm_hopper and the fused q_b prenorm take `rms_norm_eps` as a task param (was hard-coded 1e-6f vs the config's 1e-20). Closed |
 | A1 kv_gather into split | si-green (design) | not started | Design only in the fusion brief |
 | A2 attn_inverse_rope into merge epilogue | si-green (design) | not started | — |
 | A3 index_q_prep into index_q_proj epilogue | si-green (design) | not started | — |
@@ -150,6 +176,27 @@ exist, the deliverable itself does not; *not started* = no commit on main.
 | DSpark draft source (MTP in plan) | si-engram (draft stack), si-green (1(b)) | in flight | Draft block pass plan merged #232 (`builders/dspark_draft.py`, `--dspark-draft K`), CPU executor runs it #233, mark_features over k+1 rows #234, and **the device draft block landed in #239** (patch 0026: position base, block gather, the store's accepted count; ATTN-DEVICE-CHECK PASS sm_89, 16 cases). The verify features survive P1 via #238. Still missing on device: the k+1-row target verify producers (dspark_target_ids and its three features) as a running step |
 | DSpark acceptance + rollback in scheduler | si-green | not started | R-ring rollback design is in [dspark-multirow.md](dspark-multirow.md) (P-rings merged as patch 0012); no scheduler acceptance code on main |
 | DSpark acceptance-rate measurement | si-green | not started | Needs a device DSpark step; no measured acceptance exists at any k |
+
+## Warm task times (4070 Ti, sm_89; the night's main story)
+
+Measured warm on the local card at the release instantiations (PR bodies above); sm_89 timings, not H200.
+
+| task / op | before | after | via |
+|---|---|---|---|
+| kv_gather (the op) | 317 µs (1 task, 316.8 µs) | 7.6 µs (10 tasks at 7.5 µs) | T1, patch 0029 (#256) |
+| hc per site | ~105 µs | ~14 µs | W1–W3 (#246–#248); prenorm alone 72.7 → 3.5 + 2.7 µs |
+| FP4 experts_w13 + act | 98.5 µs | 52.6 µs | P-fp4 branch-free decode (#244) |
+| experts_w13 + act, widened | 56.9 µs (128 cols) | 14.9 µs (32 cols) | MoE widening, patch 0033 (#249; A/B switch #254) |
+| experts_w2 | 64.1 µs | 32.9 µs | P-fp4 (#244) |
+| attend_split (64 heads) | 87.7 µs/task | 49.2 µs/task | split v2 (#257); at world 4 (16 heads) v2 = v1 at 26.5 µs, follow-up to 20.5 µs reported in the same PR |
+
+Pending branch findings (si-manifest, tested on sm_89, not on main): `router_topk` row-parallel
+(bit-exact 18/18; R1/5/8 11,927/16,011/19,793 cycles vs baseline 12,861/52,234/82,394) and
+`index_q_prep` row-parallel (bit-exact 10/10; 3,400/13,517/21,129 vs 7,804/36,445/57,880). The NVL
+fallback for nvshmem-selftest (prints `NVLS: yes|no`, PASSes on all-pairs P2P atomics, node-run3 exports
+`MPK_ALLREDUCE=oneshot`) is tested at WORLD=1 and **blocked on patch 0030 adding `oneshot` to wire
+ALLREDUCE_STRATEGIES**; the 4-PE NVL behaviour is source-only until the node. A C7509 gate guard
+(compile-sm90) A/B is re-running on current main.
 
 ## Not established
 
@@ -160,3 +207,7 @@ exist, the deliverable itself does not; *not started* = no commit on main.
 - Engram on the device: dropped in every device run so far (layers [1,14]); its tables are planned
   host-resident — 188.83 GiB shared host FP8, 0 B table HBM per rank (STATUS, PR #9) — with no device
   Engram result yet.
+- The run-3 open question (coordinator): the ~24 ms gap on the H200 between the warm sm_89 task/hop
+  numbers above and a 3–4 ms step — allreduce alpha × 81, plus the wgmma-only tasks that cannot run on
+  sm_89. DSpark acceptance on the device is likewise unmeasured; #258 gives the reference-side tau tool
+  (`DSPARK-ACCEPT`, k=1/2/4/5), not a device acceptance rate.
