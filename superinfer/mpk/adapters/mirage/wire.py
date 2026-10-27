@@ -1715,7 +1715,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
                   packed_release: bool = False, world: int = 1, rank: int = 0,
                   compile_to: Path | None = None, engram_host: bool = False, drop_engram: bool = False,
                   dspark_heads_rows: int | None = None, dspark_step_k: int | None = None,
-                  engram_windows: bool = False) -> int:
+                  engram_windows: bool = False, engram_tokenizer: Path | None = None) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -1734,7 +1734,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     of the decoder, each layer's table an uninitialized CPU placeholder standing in for the pinned host mapping.
     `engram_windows` (with `engram_host`): the module's windows from engram_ngram over the runtime's token buffer
     (TaskType 190), as the decoder makes them, instead of host-fed; a compressed config's lut is an int32
-    placeholder (registration records its shape and address only).
+    placeholder (registration records its shape and address only), or with `engram_tokenizer` (a tokenizer.json)
+    the real one, `engram_host.token_table`.
     `drop_engram`: the decoder without its Engram lookups (`drop_engram_layers=True`), the scope the benches run
     under W4A8_DROP_ENGRAM=1 (single_card.release_cut); the plan records the dropped layers.
     `dspark_heads_rows` (a config.json, world 1): the DSpark heads module plan (`build_dspark_heads_plan`) for that
@@ -1756,6 +1757,9 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
         return 1
     if engram_windows and not engram_host:
         print("REGISTER-ONLY refused: --engram-windows needs --engram-host")
+        return 1
+    if engram_tokenizer is not None and not engram_windows:
+        print("REGISTER-ONLY refused: --engram-tokenizer needs --engram-windows")
         return 1
     if engram_host and (not shape_only or world != 1):
         print("REGISTER-ONLY refused: --engram-host registers from a config.json, world 1 (every rank runs the same "
@@ -1865,8 +1869,18 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             return run
 
         try:
-            lut = ({"engram_token_table": torch.zeros(plan.derived["vocab_size"][0], dtype=torch.int32)}
-                   if engram_windows else None)
+            lut = None
+            if engram_tokenizer is not None:
+                import hashlib
+
+                from superinfer.mpk.adapters.mirage.engram_host import token_table
+
+                table = token_table(engram_tokenizer)
+                lut = {"engram_token_table": torch.from_numpy(table)}
+                print(f"REGISTER-ONLY Engram lut: {engram_tokenizer.name}, {len(table):,} entries, compressed to "
+                      f"{int(table.max()) + 1:,} ids, sha256 {hashlib.sha256(table.astype('<i4').tobytes()).hexdigest()}")
+            elif engram_windows:
+                lut = {"engram_token_table": torch.zeros(plan.derived["vocab_size"][0], dtype=torch.int32)}
             pk, _ = _register(plan, [(op, kernel, counted(fn)) for op, kernel, fn in steps], weights,
                               length=len(prompt) + tokens, device="cpu", configuration=configuration, shard=shard,
                               host_tables=host_tables, extra_meta=lut)
@@ -1912,6 +1926,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --register-only CONFIG: the host-resident Engram module plan instead of the decoder")
     p.add_argument("--engram-windows", action="store_true",
                    help="with --engram-host: the windows from engram_ngram over the token buffer (TaskType 190)")
+    p.add_argument("--engram-tokenizer", type=Path, metavar="TOKENIZER_JSON",
+                   help="with --engram-windows: the real compression lut (engram_host.token_table), not a placeholder")
     p.add_argument("--drop-engram", action="store_true",
                    help="with --register-only: the decoder without its Engram lookups (the W4A8_DROP_ENGRAM scope)")
     p.add_argument("--dspark-heads", type=int, metavar="ROWS",
@@ -1950,7 +1966,8 @@ def main(argv: list[str] | None = None) -> int:
                              target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
                              rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host,
                              drop_engram=a.drop_engram, dspark_heads_rows=a.dspark_heads,
-                             dspark_step_k=a.dspark_step, engram_windows=a.engram_windows)
+                             dspark_step_k=a.dspark_step, engram_windows=a.engram_windows,
+                             engram_tokenizer=a.engram_tokenizer)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only, --register-only or --coverage")
