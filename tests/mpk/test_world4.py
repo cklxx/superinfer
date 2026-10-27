@@ -54,11 +54,12 @@ def test_bad_world_arguments(tmp_path, args):
     verdict(invoke(tmp_path, *args, extra={"W4A8_LOCAL_DIR": str(tmp_path)}), "FAIL")
 
 
-def test_world_4_device_run_is_refused_before_any_download(tmp_path):
+def test_world_4_device_run_without_4_cards_fails_before_any_download(tmp_path):
     done = invoke(tmp_path, "--world", "4", "--model", tmp_path / "model",
                   extra={"CUDA_VISIBLE_DEVICES": "", "HF_ENDPOINT": "http://127.0.0.1:1"})
     verdict(done, "FAIL")
-    assert "world 4 device run is not wired" in done.stdout
+    assert "FAIL cards: 0 visible, require exactly 4" in done.stdout
+    assert done.stdout.splitlines()[-1] == "BENCH-eight-W4A8: FAIL ValueError: machine/plan preflight failed"
     assert "FETCH rank" not in done.stdout and not (tmp_path / "model").exists()
 
 
