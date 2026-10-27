@@ -12,16 +12,23 @@
 // (superinfer/mpk/builders/v41_attention.py `_selected`). This task writes
 // them, dequantized, as the rows v41_sparse_mla_split attends over.
 //
-// Layout, one task (grid 1):
+// Layout, one task per token row of the pass (grid.y; one task at R = 1):
 //   swa     uint8 [WINDOW, RECORD]            ring, slot pos % WINDOW
-//   topk    int32 [TOPK]                      logical compressed positions,
-//                                             -1 = none (nullptr if TOPK == 0)
+//   topk    int32 [TOPK]                      this row's logical compressed
+//                                             positions, -1 = none (nullptr
+//                                             if TOPK == 0)
 //   cache_c uint8 [NUM_C_SLOTS, RECORD]       compressed records in logical
 //                                             order (nullptr if TOPK == 0)
-//   rows    T     [WINDOW_ROWS + TOPK, HEAD_DIM]
+//   rows    T     [WINDOW_ROWS + TOPK, HEAD_DIM]   this row's
+//   row     int                               the row t of the pass
 // RECORD = HEAD_DIM + HEAD_DIM / 32 ([E4M3 codes | UE8M0 per 32 lanes]).
-// Rows [0, n) are the last n = min(WINDOW_ROWS, kv_len) positions, oldest
-// first; row WINDOW_ROWS + j is compressed position topk[j]. A window row past
+// Row t's position is p_t = kv_len - num_tokens + t: the store has written
+// the whole pass, and row t attends up to p_t only (causal inside the pass;
+// docs/reports/dspark-multirow.md). Rows [0, n) are the last
+// n = min(WINDOW_ROWS, p_t + 1) positions ending at p_t, oldest first; row
+// WINDOW_ROWS + j is compressed position topk[j]. A row t >= num_tokens (a
+// pass shorter than the plan's rows, a decode step through an R-row plan)
+// returns at once, as do the split and merge of that row. A window row past
 // n, and a top-k entry that is -1 or outside the cache, is written as zeros:
 // the split counts every row, so those rows are only correct once the window
 // and the top-k are full (see docs/glue6-fe-summary.md).
@@ -43,7 +50,8 @@ __device__ __forceinline__ void
                               void *rows_ptr,
                               int const *qo_indptr_buffer_ptr,
                               int const *paged_kv_indptr_buffer_ptr,
-                              int const *paged_kv_last_page_len_buffer_ptr) {
+                              int const *paged_kv_last_page_len_buffer_ptr,
+                              int row) {
   static_assert(WINDOW_ROWS <= WINDOW, "");
   constexpr int RECORD = HEAD_DIM + HEAD_DIM / 32;
   uint8_t const *swa = static_cast<uint8_t const *>(swa_ptr);
@@ -54,14 +62,18 @@ __device__ __forceinline__ void
   int num_tokens, kv_len;
   v41_step<PAGE_SIZE>(qo_indptr_buffer_ptr, paged_kv_indptr_buffer_ptr,
                       paged_kv_last_page_len_buffer_ptr, num_tokens, kv_len);
-  int const n = min(WINDOW_ROWS, kv_len);
+  if (row >= num_tokens) {
+    return;
+  }
+  int const len = kv_len - num_tokens + row + 1;
+  int const n = min(WINDOW_ROWS, len);
   for (int k = threadIdx.x; k < (WINDOW_ROWS + TOPK) * HEAD_DIM;
        k += blockDim.x) {
     int const r = k / HEAD_DIM, d = k % HEAD_DIM;
     uint8_t const *record = nullptr;
     if (r < WINDOW_ROWS) {
       if (r < n) {
-        record = swa + ((kv_len - n + r) % WINDOW) * RECORD;
+        record = swa + ((len - n + r) % WINDOW) * RECORD;
       }
     } else {
       int const c = topk[r - WINDOW_ROWS];
