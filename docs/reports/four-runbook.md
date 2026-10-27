@@ -12,18 +12,42 @@ Every desktop shell starts with `export TMPDIR=/data/tmp` and runs from a checko
 | 1 | desktop | `LAUNCH_BALANCE_USD=<balance> bash scripts/preflight-desktop.sh four` | `PREFLIGHT-DESKTOP four: PASS` | do not rent; fix the FAIL row |
 | 2 | desktop | `bash scripts/package-source.sh $TMPDIR/superinfer-source.tar.gz` | `packaged commit <40 hex> tree <40 hex> -> …` | do not rent; commit or merge, repeat |
 | 3 | coordinator | rent offer 45686955 (or its equal: 4×H200, ≥ 600 GB on /workspace), label `mpk-four-<YYYYMMDD>`; at once `T0=$(date +%s)` and `.venv/bin/python -m scripts.launch_guard deadline four --start $T0` | `DEADLINES four: boot at …` and the T+30 / T+120 / T+130 clock times | instance not reachable over ssh by T+10: destroy (step 8) |
-| 4 | desktop | copy and unpack the source (below) | the first line of `SOURCE_REVISION` = the sha from step 2 | destroy (step 8) |
+| 4 | desktop | copy the source, check its md5, unpack (below) | the node's md5 = the desktop's, then the first line of `SOURCE_REVISION` = the sha from step 2 | md5 differs: do not unpack, send again; no match by T+20: destroy (step 8) |
 | 5 | desktop → node | start `node-run.sh four` with `NODE_T0=$T0` (below), then follow its output | last line `NODE-RUN four: PASS <bench dir>` | `NODE-RUN four: FAIL <why>`: go to step 6, then destroy. No `NODE-PREFLIGHT: PASS` by the T+30 clock time, or no last line by T+120: destroy, whatever the node prints |
 | 6 | desktop | copy the run directory back (below) | `node-run.txt`, `setup.log`, `evidence.txt` and `bench-eight-w4a8-*/` on the desktop | copy failed by T+125: destroy anyway; step 5's output is the record |
 | 7 | desktop | `.venv/bin/python -m scripts.launch_guard evidence four lab/runs/node-run-four-*/bench-eight-w4a8-*` | `LAUNCH-EVIDENCE four: GREEN …` | no GREEN: report it as not proven; it does not delay step 8 (it runs offline) |
 | 8 | coordinator | `vastai destroy instance <id>`, then `vastai show instances` | the id is no longer listed | hard stop at T+130: destroy, whatever is running |
 
-## Step 4: copy and unpack
+## Step 4: copy, check, unpack
+
+The upload from this desktop to a node ran at ~12 KB/s on instance 57932364 (2026-10-27). The 4.7 MB tarball took
+~7 min, and an interrupted scp left a truncated file on the node. Check the md5 before unpacking, every time.
 
 ```
+md5sum $TMPDIR/superinfer-source.tar.gz
 scp -P <port> $TMPDIR/superinfer-source.tar.gz root@<host>:/workspace/
+ssh -p <port> root@<host> 'md5sum /workspace/superinfer-source.tar.gz'
+```
+
+Only when the two sums are equal:
+
+```
 ssh -p <port> root@<host> 'mkdir -p /workspace/superinfer && tar -xzf /workspace/superinfer-source.tar.gz -C /workspace/superinfer && head -1 /workspace/superinfer/SOURCE_REVISION'
 ```
+
+A later tree goes up as a diff on top of the first upload (~15 KB, not 4.7 MB). `<base>` is the sha in
+`SOURCE_REVISION` on the node. The unpacked tree has no `.git`, and `git apply` works there all the same.
+
+```
+git diff --binary <base> <new> > $TMPDIR/four-<new>.patch && md5sum $TMPDIR/four-<new>.patch
+scp -P <port> $TMPDIR/four-<new>.patch root@<host>:/workspace/
+ssh -p <port> root@<host> "cd /workspace/superinfer && md5sum /workspace/four-<new>.patch && \
+  git apply --check /workspace/four-<new>.patch && git apply /workspace/four-<new>.patch && \
+  printf '%s\ntree %s\n' $(git rev-parse <new>) $(git rev-parse '<new>^{tree}') > SOURCE_REVISION"
+```
+
+Same rule: apply only when the md5 matches. A failing `git apply --check` means `<base>` is not what the node
+holds: read `SOURCE_REVISION` again, or send the full tarball.
 
 ## Step 5: the node run
 
