@@ -87,3 +87,14 @@ def test_world_4_manifest_cuts_heads_by_4_and_experts_by_96(tmp_path):
     # rank 1 of 4: head rows [4, 8), wo_b columns [4, 8), embedding whole, experts [96, 192) so 100 and not 0
     assert cut == {"embed.weight": [[0, 16], [0, 8]], "model.head.weight": [[4, 8], [0, 8]],
                    "layers.0.attn.wo_b.weight": [[0, 8], [4, 8]], "layers.0.ffn.experts.100.w1.weight": [[0, 2], [0, 8]]}
+
+
+def test_world_4_plans_a_chunked_prefill_of_8_rows_and_refuses_more(tmp_path):
+    done = invoke(tmp_path, "--dry-run", "--world", "4", extra={"W4A8_PREFILL_ROWS": "8"})
+    verdict(done, "PASS")
+    assert ("PREFILL 8 tokens per pass (W4A8_PREFILL_ROWS): a 2048-token prompt in 256 iterations, "
+            "decode one token per pass") in done.stdout.splitlines()
+    assert "collectives/token=[81, 81, 81, 81]" in done.stdout  # rows add no collective: each allreduce carries R rows
+    done = invoke(tmp_path, "--dry-run", "--world", "4", extra={"W4A8_PREFILL_ROWS": "9"})
+    verdict(done, "FAIL")
+    assert "W4A8_PREFILL_ROWS='9': 1..8 tokens per pass" in done.stdout.splitlines()[-1]

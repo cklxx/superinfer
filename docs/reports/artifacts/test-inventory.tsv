@@ -445,3 +445,4 @@ tests/mpk/test_node_collect.py	test_the_collection_holds_the_run_and_its_md5_nam
 tests/mpk/test_diagnostic.py	test_each_switch_plans_world_4_and_names_itself	KEEP	W4A8_DIAG_* dry run at world 4, the 4xH200 hang isolation (new)
 tests/mpk/test_diagnostic.py	test_a_bad_value_is_refused_by_name	KEEP	W4A8_DIAG_* dry run at world 4, the 4xH200 hang isolation (new)
 tests/mpk/test_launch.py	test_evidence_refuses_a_diagnostic_run	KEEP	launch_guard evidence: a DIAG console is never evidence (new)
+tests/mpk/test_world4.py	test_world_4_plans_a_chunked_prefill_of_8_rows_and_refuses_more	KEEP	W4A8_PREFILL_ROWS dry run at world 4 (O3 chunked prefill) (new)
