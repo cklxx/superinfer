@@ -25,6 +25,11 @@
 # REFERENCE_TOL [1.0]; REFERENCE_CAP_MIN, the cap after setup [10, --full 30]; HF_ENDPOINT is inherited.
 # --full converts the backbone in RAM (~306 GB, 76.5 GB per rank shard) and writes it to REF_HOME: it refuses when the
 # container's cgroup memory limit or MemAvailable is under 400 GB, or REF_HOME has under 320 GB free.
+# --dspark (with --full; the draft reads the main stream at layers 37-39) then runs DSPARK_CMD [execute-dspark.sh
+# --device --layout 4 on the same prompt, every k, writing dspark_executor's steps.json] under DSPARK_CAP_MIN [30] and
+# judges it: its ids must equal the greedy ids above exactly -- speculation must never change the output -- and every
+# step must commit the matching draft prefix plus one. The last line is then
+#   REFERENCE-CHECK dspark: PASS|FAIL ... k=1: acceptance <accepted/drafted>, <tokens>/step; k=2: ...
 # Setup (timed, outside the cap, once per node): the reference files, sha256-pinned, and a venv with the release's
 # requirements (torch 2.10.0+cu128, tilelang 0.1.12), apart from the bench's own venv.
 set -uo pipefail
@@ -34,16 +39,19 @@ cd "$ROOT" || exit 2
 LAYERS=2
 LABEL=""
 PROMPT=""
-usage() { echo "usage: $0 [--layers N | --full] [--prompt P]" >&2; exit 2; }
+DSPARK=0
+usage() { echo "usage: $0 [--layers N | --full [--dspark]] [--prompt P]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --layers) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage; LAYERS=$2; shift ;;
     --full) LAYERS=40 ;;
     --prompt) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage; PROMPT=$2; shift ;;
+    --dspark) DSPARK=1 ;;
     *) usage ;;
   esac
   shift
 done
+[ "$DSPARK" = 0 ] || [ "$LAYERS" = 40 ] || usage  # the draft reads the main stream at layers 37-39
 [ "$LAYERS" = 40 ] && LABEL=" full" || { [ "$LAYERS" = 2 ] || LABEL=" layers $LAYERS"; }
 PROMPT=${PROMPT:-$([ "$LAYERS" -le 2 ] && echo 64 || echo 1100)}  # layers 0-1 are sliding-window only
 say() { echo "REFERENCE-CHECK$LABEL: $*"; }
@@ -128,3 +136,20 @@ timeout --kill-after=30 "$(left)" "$REF_HOME/venv/bin/torchrun" --nproc-per-node
   || { tail -n 5 "$RUN/reference.log"; fail "the reference run (log $RUN/reference.log)"; }
 echo "done in $(( $(date +%s) - T0 )) s after setup"
 "$PY" scripts/node_reference.py judge --result "$RUN/reference.json" --tol "$TOL" --label "${LABEL# }"
+rc=$?
+[ "$DSPARK" = 1 ] || exit "$rc"
+
+# DSpark on the same prompt, against the greedy ids above (exact) and the reference; its own cap
+LABEL=" dspark"
+DSPARK_CMD=${DSPARK_CMD:-scripts/execute-dspark.sh --device --model "$RANK_CACHE/$REV/rank-0" --layout 4 \
+  --prompt "$PROMPT" --out "$OUT" --warmup 0 --reps 1 --prompt-ids "$(cat "$RUN/prompt.json")" \
+  --observations "$RUN/steps.json"}
+echo "dspark: ${DSPARK_CMD:0:200}..., log $RUN/dspark.log"
+t=$(date +%s)
+W4A8_DROP_ENGRAM=1 W4A8_LOCAL_DIR="$REL" W4A8_EIGHT_MODEL_ROOT="$RANK_CACHE/$REV" W4A8_EIGHT_LOGS="$RUN/mpk" \
+  PYTHONUNBUFFERED=1 timeout --kill-after=30 "$(( 60 * ${DSPARK_CAP_MIN:-30} ))" bash -c "$DSPARK_CMD" \
+  > "$RUN/dspark.log" 2>&1
+echo "dspark: exited $? in $(( $(date +%s) - t )) s: $(grep -a '^DSPARK-' "$RUN/dspark.log" | tail -n 1)"
+[ -s "$RUN/steps.json" ] || fail "no observations from the DSpark run (log $RUN/dspark.log)"
+"$PY" scripts/node_reference.py dspark --observations "$RUN/steps.json" --prompt "$RUN/prompt.json" \
+  --base "$RUN/mpk-ids.json" --reference "$RUN/reference.json" && exit "$rc"
