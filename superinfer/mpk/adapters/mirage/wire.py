@@ -126,7 +126,7 @@ GLUE_KERNELS: dict[str, str] = {
 # Rank-plan tensors a collective reads or writes: NVLS one-shot pull reduces through the symmetric heap, so they
 # are NVSHMEM tensors, not cuda_tensor buffers.
 _SYMMETRIC = {"x_partial", "x", "argmax_slots"}
-ALLREDUCE_TILE_COLS = 128  # columns per tile-allreduce task: 5120 -> 40 tasks
+ALLREDUCE_TILE_COLS = 128  # columns per tile-allreduce task: 5120 -> 40 tasks; MPK_ALLREDUCE_TILE_COLS overrides it
 # MPK_ALLREDUCE selects the collective: "nvls" (default) is the NVLS one-shot tile allreduce; "allgather" is the
 # runtime's NVSHMEM put allgather + local reduction, which needs no NVLink multicast. allgather is UNTESTED on SM90.
 # "oneshot" (patch 0030) puts each tile to every peer and sums locally in the same task: no multicast, one hop.
@@ -1114,9 +1114,19 @@ def _argmax_reduce(w: _Wiring, op: Any) -> None:
                              output=out, grid_dim=(1, 1, 1), block_dim=BLOCK)
 
 
+def _allreduce_tile_cols() -> int:
+    """Columns per allreduce tile task: ALLREDUCE_TILE_COLS, or MPK_ALLREDUCE_TILE_COLS for an A/B of fewer, wider
+    tiles (512: the 5120 stream as 10 tasks, not 40). Every rank must read the same value."""
+    raw = os.environ.get("MPK_ALLREDUCE_TILE_COLS") or str(ALLREDUCE_TILE_COLS)  # unset or empty: the default
+    if not raw.isdigit() or int(raw) <= 0 or int(raw) % 8:
+        raise WiringError(f"MPK_ALLREDUCE_TILE_COLS={raw!r}: a positive multiple of 8 (columns per tile task)")
+    return int(raw)
+
+
 def _allreduce(w: _Wiring, op: Any) -> None:
     """The sum over ranks of `op`'s one input (x_partial, or the argmax's slots), one tile per ALLREDUCE_TILE_COLS
-    columns, params [world, rank], by MPK_ALLREDUCE (ALLREDUCE_STRATEGIES):
+    columns (MPK_ALLREDUCE_TILE_COLS: _allreduce_tile_cols), params [world, rank], by MPK_ALLREDUCE
+    (ALLREDUCE_STRATEGIES):
     - nvls: the NVLS one-shot tile allreduce, one task per tile. Registered directly rather than through
       auto_select_allreduce_implementation, which queries the local device: an H200 node has NVLink multicast.
     - allgather: AllReduceStrategy_AllgatherReduce, world - 1 nvshmem_allgather_strided_put subtasks per tile into
@@ -1143,7 +1153,8 @@ def _allreduce(w: _Wiring, op: Any) -> None:
         w.allreduce_tasks += 1
         return
     rows, cols = out.dim(0), out.dim(1)
-    tasks = cols // ALLREDUCE_TILE_COLS if cols % ALLREDUCE_TILE_COLS == 0 else 1
+    tile = _allreduce_tile_cols()
+    tasks = cols // tile if cols % tile == 0 else 1
     params = [w.shard.world, w.shard.rank]
     if strategy == "nvls":
         AllReduceStrategy_NvshmemTile().register_tasks(
