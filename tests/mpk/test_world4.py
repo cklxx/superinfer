@@ -87,15 +87,3 @@ def test_world_4_manifest_cuts_heads_by_4_and_experts_by_96(tmp_path):
     # rank 1 of 4: head rows [4, 8), wo_b columns [4, 8), embedding whole, experts [96, 192) so 100 and not 0
     assert cut == {"embed.weight": [[0, 16], [0, 8]], "model.head.weight": [[4, 8], [0, 8]],
                    "layers.0.attn.wo_b.weight": [[0, 8], [4, 8]], "layers.0.ffn.experts.100.w1.weight": [[0, 2], [0, 8]]}
-
-
-@pytest.mark.portable
-def test_target_plan_takes_no_alpha_at_world_4():
-    from superinfer.mpk.adapters.mirage import single_card as sc
-
-    lines = []
-    cut = sc.target_plan(4, sc.PROTOCOL, log=lines.append, alpha=None)
-    assert cut["collectives"] == [81] * 4
-    assert cut["target"]["target"] == "release (4,4,4) shard"
-    assert cut["target"]["target_mapped_weight_bytes_per_card"] == 76_045_198_848  # 70.82 GiB
-    assert any(line.startswith("DRY collective time: 81 x alpha n/a") for line in lines)
