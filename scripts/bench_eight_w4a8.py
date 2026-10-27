@@ -249,8 +249,8 @@ def fetch(root, cut, ranks=None, verify_release=False, no_copy=True, world=8):
     return cache / "rank-0"
 
 
-def cpu_fixture(model, no_copy):
-    """Execute all eight CPU ranks, without pretending CPU timing predicts a device run.
+def cpu_fixture(model, no_copy, world=8):
+    """Execute all `world` (8 or 4) CPU ranks, without pretending CPU timing predicts a device run.
 
     Uses the existing REPORT fields; timing fields are null in this untimed equivalence check.
     """
@@ -267,8 +267,8 @@ def cpu_fixture(model, no_copy):
     protocol = sc.Protocol(prompt=2, out=2, warmup=0, reps=2)
     plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out)
     cut = {"plan": plan}
-    model = fetch(model, cut, no_copy=no_copy)
-    runtime = bind_runtime(plan, device="cpu", world=8, config=cfg,
+    model = fetch(model, cut, no_copy=no_copy, world=world)
+    runtime = bind_runtime(plan, device="cpu", world=world, config=cfg,
                            weights=weights.map_parameters(index, plan),
                            max_batch_size=1, max_model_len=4)
     from superinfer.mpk.builders.tp_shard import rank_tensor
@@ -276,10 +276,10 @@ def cpu_fixture(model, no_copy):
         def take(name, dtype, shape, data):
             if name not in rt.weights.entries and name not in rt.weights.scale_of:
                 return
-            part = rank_tensor(name, dtype, shape, data, rank, 8,
+            part = rank_tensor(name, dtype, shape, data, rank, world,
                                plan.derived["n_routed_experts"][0])
             rt.load_weight(name, dtype, tuple(part.shape), memoryview(part.view(torch.uint8).numpy()))
-        load_checkpoint(model.parent / f"rank-{rank}", sliced_loader(rt, plan, rank, 8) if no_copy else take)
+        load_checkpoint(model.parent / f"rank-{rank}", sliced_loader(rt, plan, rank, world) if no_copy else take)
     outputs = []
     for _ in range(protocol.reps):
         row = runtime.prefill(0, [1, 2])
@@ -288,6 +288,7 @@ def cpu_fixture(model, no_copy):
         runtime.free(0)
         outputs.append(ids)
     reps = [sc.stats([(0, -1)], protocol.prompt, protocol.out) for _ in outputs]
+    alpha = sc.ALPHA_US if world == 8 else None  # the measured alpha is 8-rank; world 4 has none
     collectives = len(runtime.shards[0].allreduces)
     report = dict(protocol=sc.asdict(protocol), engine=sc.ENGINE, runtime="cpu", dtype=plan.dtype,
                   weights=plan.weights, model=str(Path(LOCAL_DIR).resolve()), fixture=cfg.get("fixture"),
@@ -295,12 +296,15 @@ def cpu_fixture(model, no_copy):
                   peak_hbm_bytes=None, torch_peak_bytes=None, first_ids=outputs[0],
                   out_lengths=list(map(len, outputs)), deterministic=all(o == outputs[0] for o in outputs),
                   drift=[], drift_details=[], out_of_vocab=[], load_s=None, warmup_s=None,
-                  world=8, cut=sc.LAYOUTS[8], collectives_per_token=collectives, alpha_us=sc.ALPHA_US,
-                  collective_ms_per_token=round(collectives * sc.ALPHA_US / 1e3, 4),
+                  world=world, cut=sc.LAYOUTS[world], collectives_per_token=collectives, alpha_us=alpha,
+                  collective_ms_per_token=None if alpha is None else round(collectives * alpha / 1e3, 4),
                   collective_share_of_itl=None, measured_on="cpu", device_fields=list(sc.DEVICE_FIELDS))
     runtime.close()
     print("REPORT " + json.dumps(report, sort_keys=True))
-    print("BENCH-eight-W4A8: PASS dry-run planning only; device timing, determinism and fabric UNMEASURED")
+    if world != 8 and not report["deterministic"]:
+        raise ValueError(f"world {world} CPU ranks are not deterministic: {outputs}")
+    layout = "" if world == 8 else f" ({world}, {world}, {world}), {world} CPU ranks, ids {outputs[0]}"
+    print(f"BENCH-eight-W4A8: PASS dry-run planning only{layout}; device timing, determinism and fabric UNMEASURED")
     return 0
 
 
@@ -364,7 +368,7 @@ def worker(argv):
 
 def run(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cpu-fixture", action="store_true", help="untimed eight-rank CPU equivalence run on W4A8_LOCAL_DIR")
+    parser.add_argument("--cpu-fixture", action="store_true", help="untimed --world-rank CPU equivalence run on W4A8_LOCAL_DIR")
     parser.add_argument("--dry-run", action="store_true", help="CPU plans only; no downloads, GPU or MPI")
     parser.add_argument("--fetch-only", action="store_true", help="fetch rank slices without a GPU/MPI launch")
     parser.add_argument("--rank", type=int, choices=range(8), help="fetch only this rank (requires --fetch-only)")
@@ -383,9 +387,9 @@ def run(argv=None):
     if args.fetch_only and args.dry_run:
         parser.error("--fetch-only and --dry-run are mutually exclusive")
     if args.cpu_fixture:
-        if not LOCAL_DIR or args.fetch_only or args.dry_run or args.rank is not None or args.world != 8:
-            parser.error("--cpu-fixture requires W4A8_LOCAL_DIR and cannot combine with fetch/dry-run/rank/world")
-        return cpu_fixture(args.model, args.no_copy)
+        if not LOCAL_DIR or args.fetch_only or args.dry_run or args.rank is not None:
+            parser.error("--cpu-fixture requires W4A8_LOCAL_DIR and cannot combine with fetch/dry-run/rank")
+        return cpu_fixture(args.model, args.no_copy, args.world)
     from superinfer.mpk.adapters.mirage import single_card as sc
     from superinfer.mpk.builders.tp_shard import rank_bytes
     from superinfer.mpk.builders.weights import release_index
