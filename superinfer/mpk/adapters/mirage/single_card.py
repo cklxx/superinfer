@@ -77,6 +77,20 @@ ENGRAM_HOST = os.environ.get("W4A8_ENGRAM_HOST", "") == "1"
 FIXTURE_DIR = Path.home() / ".cache" / "superinfer" / "w4a8-fixture"
 
 
+def prefill_rows() -> dict[str, int]:
+    """build_v41_graph's rows=R under W4A8_PREFILL_ROWS=R (1..R_MAX): the device plan carries R tokens per pass, and
+    the offline scheduler feeds a prompt R tokens per iteration (chunked prefill; decode stays one token). Unset: {},
+    the one-row plan."""
+    from superinfer.mpk.builders.deepseek_v4_1 import R_MAX
+
+    value = os.environ.get("W4A8_PREFILL_ROWS", "")
+    if not value:
+        return {}
+    if not value.isdigit() or not 1 <= int(value) <= R_MAX:
+        raise ValueError(f"W4A8_PREFILL_ROWS={value!r}: 1..{R_MAX} tokens per pass (the rings hold R_MAX)")
+    return {"rows": int(value)} if int(value) > 1 else {}
+
+
 @dataclass(frozen=True)
 class Protocol:
     batch: int = 1
@@ -246,7 +260,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     text = cfg.get("text_config", cfg)
     argmax_tasks = _argmax_tasks(text["vocab_size"], runtime_name, world)
     plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, argmax_tasks=argmax_tasks,
-                           drop_engram_layers=DROP_ENGRAM, **diagnostic.plan_options())
+                           drop_engram_layers=DROP_ENGRAM, **diagnostic.plan_options(), **prefill_rows())
     log(f"plan: {len(plan.ops)} ops, activations {plan.dtype}, weights {plan.weights}, "
         f"{plan.param_bytes / 2**30:.2f} GiB")
     t = time.perf_counter()
@@ -541,10 +555,13 @@ def target_plan(world: int, protocol: Protocol | None = None, *, fixture_root: P
         index = weights.release_index()
     if diag := diagnostic.describe(index.config):
         log(f"DIAG {diag}")
+    if rows := prefill_rows().get("rows"):
+        log(f"PREFILL {rows} tokens per pass (W4A8_PREFILL_ROWS): a {protocol.prompt}-token prompt in "
+            f"{-(-protocol.prompt // rows)} iterations, decode one token per pass")
     cfg = diagnostic.config(index.config)
     text = cfg.get("text_config", cfg)
     plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM,
-                           **diagnostic.plan_options())
+                           **diagnostic.plan_options(), **prefill_rows())
     pmap = weights.map_parameters(index, plan)
     shards, kinds = None, {}
     if world == 1:
@@ -794,7 +811,7 @@ def bench_eight(model: Path, protocol: Protocol, *, alpha: float | None = ALPHA_
     index = weights.open_checkpoint(model)
     cfg = diagnostic.config(index.config)
     plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM,
-                           **diagnostic.plan_options())
+                           **diagnostic.plan_options(), **prefill_rows())
     shards = tp_shards(plan, world, config=cfg)  # check_tp_shards fixes every rank's allreduce count
     layers = [c.get("text_config", c)["num_hidden_layers"]
               for c in (index.config, json.loads(weights.FIXTURE_CONFIG.read_text()))]
