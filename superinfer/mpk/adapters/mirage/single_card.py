@@ -1041,7 +1041,7 @@ def bench(argv: list[str], *, alpha: float | None = None) -> int:
         refusals = []
         failures = []
         for world in worlds:
-            at = alpha if world == 8 else None  # the measured alpha is 8-rank; world 4 has none
+            at = None if world == 4 else alpha  # the measured alpha is 8-rank; world 4 has none, world 1 has no collectives
             report = {"protocol": asdict(protocol), "engine": ENGINE, "runtime": "cpu" if a.dry_run else "mirage",
                       "dtype": "bf16", "weights": "w4a8", "layout": [world] * 3, "cards": world,
                       "dry_run": a.dry_run, "commit": _commit(), "ttft_ms": None, "itl_p50_ms": None,
