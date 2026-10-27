@@ -94,6 +94,8 @@ GLUE_KERNELS: dict[str, str] = {
     "engram_gather": "v41_engram_gather_host_sm90",
     "engram_projection": "v41_engram_projection",
     "engram_gate": "v41_engram_gate_sm90",
+    # the decoder's window producer (builders/engram.py build_ngram_op): TaskType 190, its own native patch
+    "engram_ngram": "v41_engram_ngram_sm90",
     # the DSpark heads module (builders/dspark_heads.py; hopper/v41_dspark_hopper.cuh, patch 0009); main_proj,
     # main_norm and the Markov head run on the linear, rmsnorm, embedding and argmax tasks
     "dspark_features": "v41_dspark_features_sm90",
@@ -249,16 +251,18 @@ def mirage_engram_gaps(plan: Any) -> list[str]:
     """What the SM90 Engram path (docs/reports/engram-host-resident.md) still lacks for `plan`; [] when it wires.
 
     Wired: the four ops of a module plan whose gathers read a whole, host-resident table (`residency: host`,
-    `build_engram_host_plan`). Still refused: a decoder (it has no n-gram window producer and no hc_mult trunk for the
-    gate), and a device-sharded table (an off-rank row needs engram_nvshmem_get, which does not exist).
+    `build_engram_host_plan`), and a decoder that carries the hc trunk, whose Engram layers are spliced
+    (`build_decoder_engram_ops`) and fed by engram_ngram, once each of those kinds has a registration function.
+    Still refused: a decoder without the trunk (hc=False: nothing for the gate to gate), and a device-sharded table
+    (an off-rank row needs engram_nvshmem_get, which does not exist).
     """
-    from superinfer.mpk.builders.engram import ENGRAM_OPS, HOST
+    from superinfer.mpk.builders.engram import ENGRAM_OPS, HOST, NGRAM_OP
 
-    ops = [op for op in plan.ops if op.name in ENGRAM_OPS]
+    ops = [op for op in plan.ops if op.name in (*ENGRAM_OPS, NGRAM_OP)]
     if not ops:
-        return ["the decoder plan emits no Engram ops: no SM90 task produces n-gram windows from the token stream, "
-                "and no decoder op hands engram_gate the hc_mult trunk; "
-                "Engram wires only as the host-resident module plan (builders/engram.py build_engram_host_plan)"]
+        return ["the decoder plan emits no Engram ops: it was built without the hc trunk (hc=False), which "
+                "engram_gate gates; build_v41_graph with the trunk splices Engram, windows from engram_ngram, and the "
+                "host-resident module plan wires alone (builders/engram.py build_engram_host_plan)"]
     gaps = []
     for op in ops:
         if op.name == "engram_gather" and (op.attrs.get("residency") != HOST or op.attrs.get("row_start") != 0):
@@ -267,7 +271,8 @@ def mirage_engram_gaps(plan: Any) -> list[str]:
                         "capability (NVSHMEM across the Engram group); build_engram_host_plan keeps the whole table "
                         "in pinned host memory instead")
         if REGISTRARS.get(kernel_of(op) or "") is None:
-            gaps.append(f"layer {op.layer}: {op.name} has no SM90 registration function")
+            where = "the plan" if op.layer is None else f"layer {op.layer}"
+            gaps.append(f"{where}: {op.name} ({kernel_of(op)}) has no SM90 registration function")
     return gaps
 
 
@@ -785,10 +790,13 @@ def _engram_projection(w: _Wiring, op: Any) -> None:
 
 
 def _engram_gate(w: _Wiring, op: Any) -> None:
-    batch, hc, hidden = op.outputs["engram_output"]
-    w.pk.v41_engram_gate_layer(w.input(op, "engram_hidden"), w.input(op, "engram_kv"),
+    from superinfer.mpk.builders.engram import gate_trunk
+
+    trunk_in, trunk_out = gate_trunk(op)  # the module's engram_hidden -> engram_output, the decoder's hc_trunk
+    batch, hc, hidden = op.outputs[trunk_out]
+    w.pk.v41_engram_gate_layer(w.input(op, trunk_in), w.input(op, "engram_kv"),
                                w.weight(op, "engram.q_weight"), w.weight(op, "engram.k_weight"),
-                               w.output(op, "engram_output", dims=(batch, hc * hidden)),
+                               w.output(op, trunk_out, dims=(batch, hc * hidden)),
                                eps=op.attrs["eps"], clamp_value=op.attrs["clamp_value"], grid_dim=(1, 1, 1),
                                block_dim=BLOCK)
 

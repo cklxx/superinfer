@@ -740,6 +740,11 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
     `rows` (R, 1..R_MAX) is the tokens of one request in the pass: the DSpark verify (k + 1) or draft (k) block.
     Every per-token tensor has R rows (docs/reports/dspark-multirow.md, the frozen shape table) and the SWA and
     compressor rings gain R_MAX slots. R = 1 is the decode plan, op for op.
+
+    With the trunk, every configured Engram layer below num_hidden_layers that is not dropped runs Engram: one
+    engram_ngram after the embedding produces the step's window, and the layer starts with hash, host-resident
+    gather, projection and the gate on the trunk (builders/engram.py build_decoder_engram_ops). Without the trunk
+    the gate has nothing to gate, and `engram_layer_ids` stays in `unmodeled` (the refusal).
     """
     if dtype not in DTYPE_BYTES:
         raise ValueError(f"dtype={dtype!r}: the owned SM90 linear and MoE tasks are {sorted(DTYPE_BYTES)} only")
@@ -794,6 +799,16 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
                  outputs={"token": (b, 1)}),
     ]
     layer_ops.append((None, head))
+    dropped = select_layers(cfg, drop_engram_layers)
+    engram_layers = tuple(int(layer) for layer in t.get("engram_layer_ids", ())
+                          if int(layer) < v["num_hidden_layers"] and int(layer) not in dropped) if hca else ()
+    if engram_layers:
+        from superinfer.mpk.builders.engram import build_decoder_engram_ops, build_ngram_op
+
+        ops.append(build_ngram_op(cfg, batch=b))  # ops is the embed group: after hc_expand, before layer 0
+        for layer, group in layer_ops:
+            if layer in engram_layers:
+                group[0:0] = build_decoder_engram_ops(cfg, layer=layer, batch=b, weights=weights)
     if include_mtp:
         n_main = v["num_hidden_layers"]
         for k in range(v["num_nextn_predict_layers"]):
@@ -830,16 +845,17 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
     unmodeled = _unmodeled(t, cfg, _UNMODELED_SPARSE if attn is sparse_attention else _UNMODELED)
     if hca:
         unmodeled.pop("hc_mult", None)
-    dropped = select_layers(cfg, drop_engram_layers)
+    if engram_layers:
+        unmodeled.pop("engram_layer_ids", None)
     if dropped:
-        retained = set(t.get("engram_layer_ids", ())) - set(dropped)
+        retained = set(t.get("engram_layer_ids", ())) - set(dropped) - set(engram_layers)
         unmodeled["engram_layer_ids"] = subset_line(dropped) + (
             f"; retained Engram layers {','.join(map(str, sorted(retained)))} remain unsupported" if retained else "")
     return GraphPlan(
         model_type=str(t.get("model_type", cfg.get("model_type", ""))), batch=batch, seq_len=seq_len, max_new=max_new,
         dtype=dtype, device=device, target_cc=TARGET_CC, attention_impl=_qualname(attn),
         include_mtp=include_mtp, ops=flat, derived=d,
-        unmodeled=unmodeled, dropped_engram_layers=dropped,
+        unmodeled=unmodeled, dropped_engram_layers=dropped, engram_layer_ids=engram_layers,
         dropped_engram_tables=tuple(table for table in tables_from_config(cfg) if table.layer in dropped) if dropped else (),
         kv_cache_bytes=kv_cache_bytes, weights=weights, rows=rows,
     )

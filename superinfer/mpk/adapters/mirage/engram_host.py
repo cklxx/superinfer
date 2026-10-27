@@ -187,7 +187,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _plan_verdict(config: Mapping[str, Any], which: str, world: int) -> int:
-    """ENGRAM-PLAN: PASS when every op wires to an SM90 kernel with no refusal; REFUSED with the wiring's reason."""
+    """ENGRAM-PLAN: PASS when every Engram op wires to an SM90 kernel with no refusal; REFUSED with the wiring's
+    reason. `decoder` is build_v41_graph with the hc trunk, the plan Engram is spliced into."""
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.builders.engram import build_engram_host_plan
 
@@ -202,9 +203,12 @@ def _plan_verdict(config: Mapping[str, Any], which: str, world: int) -> int:
     except wire.WiringError as error:
         print(f"ENGRAM-PLAN: REFUSED {which}: {error}")
         return 1
-    for op, kernel, _ in wire.resolve(plan):
+    if which == "host":
+        wire.resolve(plan)  # the module plan is all Engram: every op wires
+    # the decoder's other kinds (the hc ops) wire or refuse on their own; this verdict is the Engram chain's
+    for op in plan.ops:
         if op.name.startswith("engram_"):
-            print(f"OP layer {op.layer} {op.name} -> {kernel} ({op.attrs.get('residency', 'device')})")
+            print(f"OP layer {op.layer} {op.name} -> {wire.kernel_of(op)} ({op.attrs.get('residency', 'device')})")
     for line in accounting_lines(table_bytes(config), world=world):
         print(line)
     names = sorted({op.name for op in plan.ops if op.name.startswith("engram_")})

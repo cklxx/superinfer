@@ -49,7 +49,7 @@ def test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha(tmp_
         if r["cards"] == 1:
             assert r["target_device_refusal"] is None  # generated fixture has no Engram module
         else:
-            assert "Engram refused" in r["target_device_refusal"]
+            assert r["target_device_refusal"] is None  # the release cut carries the spliced, host-resident Engram
     (artifact,) = (tmp_path / "runs").glob("bench-w4a8-*/report.jsonl")
     assert [json.loads(line) for line in artifact.read_text().splitlines()] == reports
     last = done.stdout.strip().splitlines()[-1]

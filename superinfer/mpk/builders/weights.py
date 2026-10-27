@@ -738,6 +738,7 @@ def synthetic_config(layers: int, experts: int, *, tiny: bool = False,
                      widths: Mapping[str, int] | None = None) -> dict[str, Any]:
     """The V4.1 fixture config with `num_hidden_layers` and `n_routed_experts` reduced, per-layer lists cut.
 
+    No Engram layer is declared (the shards hold no Engram tensors).
     `tiny`: the widths in TINY_WIDTHS, every main layer dense (compress_ratio 0), native tokenizer compatibility.
     The plan's compressed layers run compressor and indexer glue that no runtime executes yet. `widths` overrides
     text_config keys after that (o_groups 8, so a tiny checkpoint cuts over 8 tensor-parallel ranks)."""
@@ -757,6 +758,9 @@ def synthetic_config(layers: int, experts: int, *, tiny: bool = False,
         # the release fixups put the multimodal spans at the release vocab; native keeps the tiny vocab's tokenizer
         cfg["tokenizer_compatibility"] = "native"
         t["compress_ratios"] = [0] * layers + t["compress_ratios"][layers:]
+    # The synthetic shards carry no Engram tensors: declare no Engram layer. A plan with the hc trunk splices Engram
+    # into every declared layer (build_v41_graph), so the release's layers 1 and 14 would ask for 384M-row tables.
+    t["engram_layer_ids"], t["engram_num_embeddings"] = [], []
     t |= dict(widths or {})
     return cfg
 

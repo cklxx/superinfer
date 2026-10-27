@@ -31,5 +31,5 @@ def test_exit_status_is_zero_only_without_a_violation(tmp_path: Path) -> None:
     bad.write_text(json.dumps(cfg))
     done = preflight("--config", str(bad))
     assert done.returncode == 1, done.stdout + done.stderr
-    assert ("q_a_norm#8 (layer 0) task_type=154 (rmsnorm_hopper) BYTES_PER_THREAD % 4 == 0: width=767, "
+    assert ("q_a_norm#9 (layer 0) task_type=154 (rmsnorm_hopper) BYTES_PER_THREAD % 4 == 0: width=767, "
             "NUM_THREADS=256, BYTES_PER_THREAD=1534") in done.stdout.splitlines(), done.stdout

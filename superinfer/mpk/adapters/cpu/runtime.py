@@ -77,7 +77,7 @@ import torch
 
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
-from superinfer.mpk.builders.engram import NgramHashMapping, engram_plan_gaps
+from superinfer.mpk.builders.engram import NgramHashMapping, engram_plan_gaps, gate_trunk
 from superinfer.mpk.builders.packed_weight import PackedWeight
 from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_slice, rank_tensor, tp_shards
 from superinfer.mpk.builders.weights import LOAD_DTYPES, fuse_weights
@@ -592,7 +592,8 @@ def engram_gate(hidden: torch.Tensor, kv: torch.Tensor, weight_hidden: torch.Ten
 
 
 def _engram_gate(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    return {_out(op): engram_gate(env["engram_hidden"], env["engram_kv"], rt.weight(op, "engram.q_weight"),
+    trunk, _ = gate_trunk(op)  # the module's engram_hidden, or the decoder's hc_trunk
+    return {_out(op): engram_gate(env[trunk], env["engram_kv"], rt.weight(op, "engram.q_weight"),
                                  rt.weight(op, "engram.k_weight"), eps=op.attrs["eps"],
                                  clamp_value=op.attrs["clamp_value"], image_token_mask=env.get("image_token_mask"))}
 
