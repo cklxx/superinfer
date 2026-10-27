@@ -38,7 +38,7 @@ def test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha(tmp_
     assert [r["collective_ms"] for r in reports] == [0, 2.80908]
     # Report the largest card: uneven Engram row cuts put it 264 B above the design's rank-0 number.
     assert reports[1]["target_stored_bytes_per_card"] == 64_776_101_896
-    assert reports[0]["target_mapped_weight_bytes_per_card"] == 61_804_632_576
+    assert reports[0]["target_mapped_weight_bytes_per_card"] == 61_836_091_584
     for r in reports:
         for key in ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "decode_tok_s", "e2e_tok_s"):
             assert r[key] > 0, key
@@ -47,9 +47,7 @@ def test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha(tmp_
         assert r["measurement_scope"] == "tiny CPU synthetic" and "estimate" in r["collective_time_source"]
         assert r["deterministic"] and r["out_lengths"] == [2] and len(r["first_ids"]) == 2
         if r["cards"] == 1:
-            # generated fixture has no Engram module; the device plan omits hc (hc_mult 4), recorded as refused
-            assert r["target_device_refusal"].startswith("hc refused: hc_mult 4")
-            assert "Engram refused" not in r["target_device_refusal"]
+            assert r["target_device_refusal"] is None  # generated fixture has no Engram module
         else:
             assert "Engram refused" in r["target_device_refusal"]
     (artifact,) = (tmp_path / "runs").glob("bench-w4a8-*/report.jsonl")

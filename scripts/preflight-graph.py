@@ -149,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-new", type=int, default=SMOKE_MAX_NEW)
     a = p.parse_args(argv)
     cfg = json.loads(a.config.read_text()) if a.config else h200_fixture_config()
-    plan = build_v41_graph(cfg, seq_len=a.seq_len, max_new=a.max_new, hc=False)  # the device plan
+    plan = build_v41_graph(cfg, seq_len=a.seq_len, max_new=a.max_new)
     lines = violations(plan)
     for line in lines:
         print(line)

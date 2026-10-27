@@ -37,7 +37,7 @@ def test_world_4_dry_run_plans_81_collectives_on_4_ranks_with_alpha_n_a(tmp_path
     assert "collectives/token=[81, 81, 81, 81]" in done.stdout
     assert "OK cards: dry-run requirement only, UNMEASURED: exactly 4 visible" in done.stdout
     assert "all 12 peer links NVLink" in done.stdout
-    assert "70.82 GiB on the device (max rank; min 70.82 GiB)" in done.stdout
+    assert "70.97 GiB on the device (max rank; min 70.97 GiB)" in done.stdout
     assert re.search(r"^ALPHA n/a: no 4-rank allreduce measured", done.stdout, re.M)
     assert "DRY collective time: 81 x alpha n/a" in done.stdout
     assert "34.68" not in done.stdout  # the 8-rank alpha is not inherited anywhere in the output
