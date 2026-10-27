@@ -39,7 +39,7 @@ from superinfer.mpk.builders.tp_shard import _EXPERT, _WIDTH, WORLD, _block, spl
 
 BLOCK = 32  # FP8 scale block: 32 x 32 values share one F8_E8M0 exponent
 # Tensors deliberately held by more than one rank: name pattern -> why. Strict ownership keeps it empty; an entry
-# must say what it duplicates and why it cannot be owned (tests/mpk/test_ownership.py).
+# must say what it duplicates and why it cannot be owned (scripts/gate.sh ownership-replicas reads the CLI line).
 REPLICATED: dict[str, str] = {}
 # The serving cut (tp_shard) keeps every tensor it does not split whole on all ranks, 2,403,743,168 B per rank.
 # Pattern -> the collective that owning it would add (8card-design.md section 7.7); a tensor belongs to the first
@@ -168,6 +168,25 @@ def main(argv: list[str] | None = None) -> int:
     for r, b in enumerate(per):
         print(f"rank {r}: owns {b} B = {b / 1e9:.3f} GB")
     print(f"owned {sum(per)} of {total} B ({len(table)} rows); replicated by name: {len(REPLICATED)}")
+    # the serving cut (tp_shard) keeps every unsplit main-stack tensor whole on each rank: each falls under the first
+    # SERVING_REPLICAS pattern it matches, by the collective it avoids; a tensor under none is unlisted
+    from superinfer.mpk.builders.tp_shard import read_tensor_table
+
+    serving = {pattern: 0 for pattern in SERVING_REPLICAS}
+    held = unlisted = 0
+    for name, dtype, shape in read_tensor_table(a.tensors):
+        if name.startswith("mtp.") or split_axis(name) is not None:
+            continue
+        held += 1
+        pattern = next((p for p in SERVING_REPLICAS if re.search(p, name)), None)
+        if pattern is None:
+            unlisted += 1
+        else:
+            serving[pattern] += math.prod(shape) * _WIDTH[dtype]
+    for pattern, nbytes in serving.items():
+        print(f"OWNERSHIP serving replica {SERVING_REPLICAS[pattern].split(',')[0].split(':')[0]}: {nbytes:,} B ({pattern})")
+    print(f"OWNERSHIP serving replicas: {held} tensors, {sum(serving.values()):,} B per rank, unlisted: {unlisted}; "
+          f"replicated: {len(REPLICATED)}")
     return 0 if sum(per) == total else 1
 
 

@@ -7,7 +7,8 @@
 #   single-dry-run  W4A8_DROP_ENGRAM=1 scripts/smoke-w4a8.sh --dry-run verdict
 #   engram-*        engram_host --plan host: PASS with the four ops, 45.78 GiB of tables per rank at world 8;
 #                   --plan decoder: REFUSED, exit 1 (item 3)
-#   ownership-w*    the ownership CLI regenerates docs/reports/artifacts/v41-ownership-w{4,8}.tsv byte for byte (item 4)
+#   ownership-w*    the ownership CLI regenerates docs/reports/artifacts/v41-ownership-w{4,8}.tsv byte for byte (item 4);
+#                   ownership-replicas: its serving-replica line, 2,403,743,168 B per rank, unlisted 0, replicated 0
 #   manifest-check  scripts/manifest-crosscheck-release.py on the 48 real shard headers in $MANIFEST_HEADERS
 #                   (default /data/tmp/si-manifest-headers; not in the repo): MANIFEST-CHECK: PASS 0 mismatches (item 2).
 #                   Without that directory it prints `GATE SKIP manifest-check` and does not count as a pass
@@ -50,9 +51,12 @@ run --rc 1 engram-decoder '^ENGRAM-PLAN: REFUSED decoder: ' \
 ownership() {  # ownership WORLD: regenerate the strict-ownership map and compare it with the committed one
   local out="$RUNS/v41-ownership-w$1.tsv" ckpt=tests/server/models/checkpoints/deepseek_v4_1
   "$PY" -m superinfer.mpk.builders.ownership --tensors "$ckpt/tensors.tsv" --config "$ckpt/config.json" --world "$1" \
-    --out "$out" | tail -n 1 && cmp "$out" "docs/reports/artifacts/v41-ownership-w$1.tsv" && echo "OWNERSHIP w$1: identical"
+    --out "$out" && cmp "$out" "docs/reports/artifacts/v41-ownership-w$1.tsv" && echo "OWNERSHIP w$1: identical"
 }
 for w in 4 8; do run "ownership-w$w" "^OWNERSHIP w$w: identical" ownership "$w"; done
+# kailun's rule: every tensor the serving cut keeps on all ranks is listed in ownership.SERVING_REPLICAS, none silently
+run ownership-replicas '^OWNERSHIP serving replicas: [0-9]+ tensors, 2,403,743,168 B per rank, unlisted: 0; replicated: 0$' \
+  grep -h '^OWNERSHIP serving replicas' "$RUNS/ownership-w8.log"
 py_files() { git ls-files -co --exclude-standard -- "$@" | grep '[.]py$'; }
 tree_g2() { echo "TREE G2 $(grep -c NotImplementedError superinfer/mpk/builders/bind.py) NotImplementedError in bind.py"; }
 tree_g3() {
