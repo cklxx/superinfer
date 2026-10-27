@@ -363,6 +363,13 @@ def device_missing() -> list[str]:
     if importlib.util.find_spec("superinfer.mpk.builders.dspark_step") is None:
         missing.append("no persistent-kernel graph that runs the 3 draft layers as one block, the heads and the "
                        "verify tasks, and logs a step")
+    elif wire.REGISTRARS.get(wire.GLUE_KERNELS.get("dspark_golden", "")) is None:
+        missing.append("the DSpark step module's golden-token gather (v41_dspark_golden_sm90) is not registered")
+    # The step module (builders/dspark_step.py) takes these as inputs; the V4.1 decoder plan is batch 1 (the SM90
+    # rmsnorm task asserts it), so nothing produces them yet.
+    missing.append("no k + 1-row target verify pass (the step's dspark_target_ids and its three features) and no "
+                   "k-row draft block pass through the 3 draft layers (each row's hidden and logits): the V4.1 "
+                   "decoder plan is batch 1")
     return missing
 
 
