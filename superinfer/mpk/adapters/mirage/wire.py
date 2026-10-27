@@ -268,6 +268,13 @@ def sinkhorn_fusions(plan: Any) -> dict[int, Any]:
             if op.name == "hc_split_mixes" and nxt.name == "hc_sinkhorn"}
 
 
+def hc_row_grid(rows: int) -> tuple[int, int, int]:
+    """The grid of hc_pre_apply, hc_split_mixes, hc_sinkhorn and hc_post (and their fusions) in an R-row plan:
+    (1, R, 1), one task per row (patch 0035; every row's work is its own, so R rows take one row's time).
+    MPK_HC_ROW_TASKS=0: (1, 1, 1), one task over the rows (the graph before, for an A/B)."""
+    return (1, rows, 1) if rows > 1 and os.environ.get("MPK_HC_ROW_TASKS", "1") != "0" else (1, 1, 1)
+
+
 def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
     """Resolve emitted ops only; this structural audit does not validate omitted model features.
 
@@ -1086,6 +1093,8 @@ def _hc(w: _Wiring, op: Any) -> None:
     """The hc ops: the trunk is bf16 (B, HC * H), the mixes fp32, comb (B, HC * HC)."""
     a, common = op.attrs, {"grid_dim": (1, 1, 1), "block_dim": BLOCK}
     hc = a["hc_mult"]
+    # pre_apply, split, sinkhorn and post: one task per row (hc_row_grid); every output's dim 0 is the rows
+    rows = {"grid_dim": hc_row_grid(next(iter(op.outputs.values()))[0]), "block_dim": BLOCK}
     if op.name == "hc_expand":
         b, _, h = op.outputs["hc_trunk"]
         w.pk.v41_hc_expand_layer(w.input(op, "x"), w.output(op, "hc_trunk", dims=(b, hc * h)),
@@ -1096,11 +1105,11 @@ def _hc(w: _Wiring, op: Any) -> None:
         norm = w.epilogues.get(op.index)
         if norm is None:
             w.pk.v41_hc_pre_apply_layer(w.input(op, "hc_trunk"), w.input(op, "hc_pre_mix"), w.output(op, "x"),
-                                        **common)
+                                        **rows)
         else:  # its rmsnorm's output, written under the rmsnorm's name
             (dst,), (key,) = norm.outputs, norm.weights
             w.pk.v41_hc_pre_apply_layer(w.input(op, "hc_trunk"), w.input(op, "hc_pre_mix"), w.output(norm, dst),
-                                        norm_weight=w.weight(norm, key), eps=_eps(w, norm), **common)
+                                        norm_weight=w.weight(norm, key), eps=_eps(w, norm), **rows)
     elif op.name == "hc_prenorm":  # over G tasks (prenorm_split): hc_mixes holds their partials
         b, _, h = op.inputs["hc_trunk"]
         g = prenorm_split(hc, h)
@@ -1120,30 +1129,30 @@ def _hc(w: _Wiring, op: Any) -> None:
                                                                     dims=(b, hc * hc))),
                                       hc=hc, pre_eps=a["pre_eps"], post_mult=a["post_mult"],
                                       partials=0 if g == 1 else g, norm_eps=a["norm_eps"], hidden=h,
-                                      sinkhorn=None if sink is None else (a["iters"], a["sinkhorn_eps"]), **common)
+                                      sinkhorn=None if sink is None else (a["iters"], a["sinkhorn_eps"]), **rows)
     elif op.name == "hc_sinkhorn":
         if op.index in w.fused:  # run by the hc_split_mixes before it (sinkhorn_fusions)
             return
         b = op.outputs["hc_comb"][0]
         comb = w.input(op, "hc_comb")
         w.pk.v41_hc_sinkhorn_layer(comb, w.output(op, "hc_comb", dtype="fp32", dims=(b, hc * hc)), hc=hc,
-                                   iters=a["iters"], eps=a["sinkhorn_eps"], **common)
+                                   iters=a["iters"], eps=a["sinkhorn_eps"], **rows)
     else:  # hc_post: a new trunk buffer, never the one it reads
         b, _, h = op.outputs["hc_trunk"]
         x, trunk, post, comb = (w.input(op, k) for k in ("x", "hc_trunk", "hc_post_mix", "hc_comb"))
         nxt = w.posts.get(op.index)
         if nxt is None:
-            w.pk.v41_hc_post_layer(x, trunk, post, comb, w.output(op, "hc_trunk", dims=(b, hc * h)), **common)
+            w.pk.v41_hc_post_layer(x, trunk, post, comb, w.output(op, "hc_trunk", dims=(b, hc * h)), **rows)
             return
         # and the next site's pre_apply on the trunk it writes: its x, or its rmsnorm's output (norm_epilogues)
         pre, out = w.input(nxt, "hc_pre_mix"), w.output(op, "hc_trunk", dims=(b, hc * h))
         norm = w.epilogues.get(nxt.index)
         if norm is None:
-            w.pk.v41_hc_post_pre_apply_layer(x, trunk, post, comb, pre, out, w.output(nxt, "x"), **common)
+            w.pk.v41_hc_post_pre_apply_layer(x, trunk, post, comb, pre, out, w.output(nxt, "x"), **rows)
         else:
             (dst,), (key,) = norm.outputs, norm.weights
             w.pk.v41_hc_post_pre_apply_layer(x, trunk, post, comb, pre, out, w.output(norm, dst),
-                                             norm_weight=w.weight(norm, key), eps=_eps(w, norm), **common)
+                                             norm_weight=w.weight(norm, key), eps=_eps(w, norm), **rows)
 
 
 def _dspark_features(w: _Wiring, op: Any) -> None:

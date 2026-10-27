@@ -1,0 +1,221 @@
+diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
+index 6b8bffd..ccb1afb 100644
+--- i/src/kernel/runtime.cc
++++ w/src/kernel/runtime.cc
+@@ -454,6 +454,13 @@ void register_mugraph(
+                 task_type == TASK_V41_MOE_PACKED_SM90) {
+               task.task_metadata.merge_task_offset = bid.y;
+             }
++            // SuperInfer 0035: an hc task over grid.y = B runs one row each
++            // (task_register.cc v41_hc_bound)
++            if (task_type == TASK_V41_HC_PRE_APPLY_SM90 ||
++                task_type == TASK_V41_HC_MIXES_SM90 ||
++                task_type == TASK_V41_HC_POST_SM90) {
++              task.task_metadata.merge_task_offset = bid.y;
++            }
+             if (task_type == TASK_NVSHMEM_TILE_ALLREDUCE) {
+               task.task_metadata.task_offset =
+                   bid.x + bid.y * bgraph.grid_dim.x +
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 13dcd47..ac9daa2 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6643,6 +6643,28 @@ static void v41_hc_check(tb::TBInputOp const *op, type::DataType dtype, int rows
+   assert(v41_dim(op, 0) == rows && v41_dim(op, 1) == cols);
+ }
+ 
++// SuperInfer 0035: grid.y = B splits pre_apply's, the split's, Sinkhorn's and
++// post's row operands along dim 0, one task per row (bid.y,
++// task_metadata.merge_task_offset, runtime.cc). The task's BATCH is then 1 and
++// its row bound 1 while its row is below the step's tokens, else 0 (it returns
++// at once); grid.y 1 keeps BATCH B and 0019's bound.
++static int v41_hc_per(tb::TBInputOp const *op, int batch) {
++  int per = v41_share(op, 0);
++  assert(per == batch || per == 1);
++  return per;
++}
++
++static void v41_hc_bound(mirage::transpiler::CodeKeeper &code, int batch, int per) {
++  if (per == batch) {
++    code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
++           "runtime_config.qo_indptr_buffer[0]));",
++           batch);
++  } else {
++    code.e("    runtime_config.qo_indptr_buffer[1] - runtime_config.qo_indptr_buffer[0] > "
++           "(int)task_desc->task_metadata.merge_task_offset ? 1 : 0);");
++  }
++}
++
+ // SuperInfer 0019: in a plan of batch > 1 rows (chunked prefill, DSpark verify)
+ // every hc task takes a trailing row count, the step's tokens min(batch,
+ // qo_indptr[1] - qo_indptr[0]) as 0015's rmsnorm, so a 1-token step computes
+@@ -6691,6 +6713,8 @@ int TaskRegister::register_v41_hc_pre_apply_sm90_task(
+   v41_hc_check(input_ops[0], type::DT_BFLOAT16, batch, hc * hidden);
+   v41_hc_check(input_ops[1], type::DT_FLOAT32, batch, hc);
+   v41_hc_check(output_ops[0], type::DT_BFLOAT16, batch, hidden);
++  int per = v41_hc_per(output_ops[0], batch);
++  assert(v41_hc_per(input_ops[0], batch) == per && v41_hc_per(input_ops[1], batch) == per);
+   if (norm) {
+     assert(input_ops[2]->dtensor.data_type == type::DT_BFLOAT16);
+     assert(input_ops[2]->dtensor.num_dims == 1 && v41_dim(input_ops[2], 0) == hidden);
+@@ -6699,7 +6723,7 @@ int TaskRegister::register_v41_hc_pre_apply_sm90_task(
+   code.inc_indent();
+   code.e(norm ? "kernel::v41_hc_pre_apply_norm_hopper_impl<bfloat16, $, $, $>("
+               : "kernel::v41_hc_pre_apply_hopper_impl<bfloat16, $, $, $>(",
+-         batch, hc, hidden);
++         per, hc, hidden);
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    task_desc->input_ptrs[1],");
+   if (norm) {
+@@ -6707,17 +6731,13 @@ int TaskRegister::register_v41_hc_pre_apply_sm90_task(
+     code.e("    task_desc->output_ptrs[0],");
+     code.e(batch > 1 ? "    __int_as_float($)," : "    __int_as_float($));", params[0]);
+     if (batch > 1) {
+-      code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
+-             "runtime_config.qo_indptr_buffer[0]));",
+-             batch);
++      v41_hc_bound(code, batch, per);
+     }
+     return register_task_variant(TASK_V41_HC_PRE_APPLY_SM90, code.to_string());
+   }
+   if (batch > 1) {
+     code.e("    task_desc->output_ptrs[0],");
+-    code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
+-           "runtime_config.qo_indptr_buffer[0]));",
+-           batch);
++    v41_hc_bound(code, batch, per);
+   } else {
+     code.e("    task_desc->output_ptrs[0]);");
+   }
+@@ -6795,16 +6815,14 @@ int TaskRegister::register_v41_hc_mixes_sm90_task(
+   int sk_iters = sinkhorn ? params[params.size() - 2] : 0, sk_eps = sinkhorn ? params.back() : 0;
+   assert(!sinkhorn || sk_iters >= 1);
+   // the split's last scalar (post_mult), then the fused Sinkhorn's eps, then the rows bound
+-  auto tail = [&](mirage::transpiler::CodeKeeper &code, int batch, int post_mult) {
++  auto tail = [&](mirage::transpiler::CodeKeeper &code, int batch, int per, int post_mult) {
+     if (sinkhorn) {
+       code.e("    __int_as_float($),", post_mult);
+     }
+     int last = sinkhorn ? sk_eps : post_mult;
+     if (batch > 1) {
+       code.e("    __int_as_float($),", last);
+-      code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
+-             "runtime_config.qo_indptr_buffer[0]));",
+-             batch);
++      v41_hc_bound(code, batch, per);
+     } else {
+       code.e("    __int_as_float($));", last);
+     }
+@@ -6814,6 +6832,10 @@ int TaskRegister::register_v41_hc_mixes_sm90_task(
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   static_split_ops(bgraph, split ? 3 : 1, split ? 3 : 1, input_ops, output_ops);
+   int batch = v41_dim(input_ops[0], 0);
++  int per = v41_hc_per(output_ops[0], batch);
++  for (auto *op : input_ops) {
++    assert(op->dtensor.num_dims == 1 || v41_hc_per(op, batch) == per);
++  }
+   mirage::transpiler::CodeKeeper code;
+   code.inc_indent();
+   if (params[0] == 2) {
+@@ -6825,9 +6847,9 @@ int TaskRegister::register_v41_hc_mixes_sm90_task(
+     v41_hc_check(output_ops[1], type::DT_FLOAT32, batch, hc);
+     v41_hc_check(output_ops[2], type::DT_FLOAT32, batch, hc * hc);
+     if (sinkhorn) {
+-      code.e("kernel::v41_hc_split_partial_sinkhorn_hopper_impl<$, $, $, $, $>(", batch, hc, params[6], g, sk_iters);
++      code.e("kernel::v41_hc_split_partial_sinkhorn_hopper_impl<$, $, $, $, $>(", per, hc, params[6], g, sk_iters);
+     } else {
+-      code.e("kernel::v41_hc_split_partial_hopper_impl<$, $, $, $>(", batch, hc, params[6], g);
++      code.e("kernel::v41_hc_split_partial_hopper_impl<$, $, $, $>(", per, hc, params[6], g);
+     }
+     code.e("    task_desc->input_ptrs[0],");
+     code.e("    task_desc->input_ptrs[1],");
+@@ -6837,7 +6859,7 @@ int TaskRegister::register_v41_hc_mixes_sm90_task(
+     code.e("    task_desc->output_ptrs[2],");
+     code.e("    __int_as_float($),", params[5]);
+     code.e("    __int_as_float($),", params[2]);
+-    tail(code, batch, params[3]);
++    tail(code, batch, per, params[3]);
+     return register_task_variant(TASK_V41_HC_MIXES_SM90, code.to_string());
+   }
+   if (split) {
+@@ -6848,9 +6870,9 @@ int TaskRegister::register_v41_hc_mixes_sm90_task(
+     v41_hc_check(output_ops[1], type::DT_FLOAT32, batch, hc);
+     v41_hc_check(output_ops[2], type::DT_FLOAT32, batch, hc * hc);
+     if (sinkhorn) {
+-      code.e("kernel::v41_hc_split_sinkhorn_hopper_impl<$, $, $>(", batch, hc, sk_iters);
++      code.e("kernel::v41_hc_split_sinkhorn_hopper_impl<$, $, $>(", per, hc, sk_iters);
+     } else {
+-      code.e("kernel::v41_hc_split_mixes_hopper_impl<$, $>(", batch, hc);
++      code.e("kernel::v41_hc_split_mixes_hopper_impl<$, $>(", per, hc);
+     }
+     code.e("    task_desc->input_ptrs[0],");
+     code.e("    task_desc->input_ptrs[1],");
+@@ -6859,19 +6881,17 @@ int TaskRegister::register_v41_hc_mixes_sm90_task(
+     code.e("    task_desc->output_ptrs[1],");
+     code.e("    task_desc->output_ptrs[2],");
+     code.e("    __int_as_float($),", params[2]);
+-    tail(code, batch, params[3]);
++    tail(code, batch, per, params[3]);
+   } else {
+     assert(params[2] >= 1);
+     v41_hc_check(input_ops[0], type::DT_FLOAT32, batch, hc * hc);
+     v41_hc_check(output_ops[0], type::DT_FLOAT32, batch, hc * hc);
+-    code.e("kernel::v41_hc_sinkhorn_hopper_impl<$, $, $>(", batch, hc, params[2]);
++    code.e("kernel::v41_hc_sinkhorn_hopper_impl<$, $, $>(", per, hc, params[2]);
+     code.e("    task_desc->input_ptrs[0],");
+     code.e("    task_desc->output_ptrs[0],");
+     if (batch > 1) {
+       code.e("    __int_as_float($),", params[3]);
+-      code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
+-             "runtime_config.qo_indptr_buffer[0]));",
+-             batch);
++      v41_hc_bound(code, batch, per);
+     } else {
+       code.e("    __int_as_float($));", params[3]);
+     }
+@@ -6899,6 +6919,10 @@ int TaskRegister::register_v41_hc_post_sm90_task(
+   v41_hc_check(input_ops[2], type::DT_FLOAT32, batch, hc);
+   v41_hc_check(input_ops[3], type::DT_FLOAT32, batch, hc * hc);
+   v41_hc_check(output_ops[0], type::DT_BFLOAT16, batch, hc * hidden);
++  int per = v41_hc_per(output_ops[0], batch);
++  for (int i = 0; i < 4 + (fused ? 1 : 0); i++) {
++    assert(v41_hc_per(input_ops[i], batch) == per);
++  }
+   mirage::transpiler::CodeKeeper code;
+   code.inc_indent();
+   if (fused) {
+@@ -6908,7 +6932,7 @@ int TaskRegister::register_v41_hc_post_sm90_task(
+       assert(input_ops[5]->dtensor.data_type == type::DT_BFLOAT16);
+       assert(input_ops[5]->dtensor.num_dims == 1 && v41_dim(input_ops[5], 0) == hidden);
+     }
+-    code.e("kernel::v41_hc_post_pre_apply_hopper_impl<bfloat16, $, $, $, $>(", batch, hc, hidden,
++    code.e("kernel::v41_hc_post_pre_apply_hopper_impl<bfloat16, $, $, $, $>(", per, hc, hidden,
+            fused == 2 ? "true" : "false");
+     for (int i = 0; i < 5; i++) {
+       code.e("    task_desc->input_ptrs[$],", i);
+@@ -6918,22 +6942,18 @@ int TaskRegister::register_v41_hc_post_sm90_task(
+     code.e("    task_desc->output_ptrs[1],");
+     code.e(batch > 1 ? "    __int_as_float($)," : "    __int_as_float($));", fused == 2 ? params[1] : 0);
+     if (batch > 1) {
+-      code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
+-             "runtime_config.qo_indptr_buffer[0]));",
+-             batch);
++      v41_hc_bound(code, batch, per);
+     }
+     return register_task_variant(TASK_V41_HC_POST_SM90, code.to_string());
+   }
+-  code.e("kernel::v41_hc_post_hopper_impl<bfloat16, $, $, $>(", batch, hc, hidden);
++  code.e("kernel::v41_hc_post_hopper_impl<bfloat16, $, $, $>(", per, hc, hidden);
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    task_desc->input_ptrs[1],");
+   code.e("    task_desc->input_ptrs[2],");
+   code.e("    task_desc->input_ptrs[3],");
+   if (batch > 1) {
+     code.e("    task_desc->output_ptrs[0],");
+-    code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
+-           "runtime_config.qo_indptr_buffer[0]));",
+-           batch);
++    v41_hc_bound(code, batch, per);
+   } else {
+     code.e("    task_desc->output_ptrs[0]);");
+   }

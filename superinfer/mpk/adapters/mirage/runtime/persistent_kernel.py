@@ -2884,6 +2884,15 @@ class PersistentKernel:
 
         return struct.unpack("i", struct.pack("f", value))[0]
 
+    @staticmethod
+    def _v41_hc_rows(grid_dim: tuple, rows: int) -> tuple:
+        """The map of an hc task's row operands: grid (1, 1, 1), one task over every row; grid (1, R, 1) (patch 0035),
+        one task per row, dim 0 split across grid.y (the task's row is bid.y; past the step's tokens it returns)."""
+        if grid_dim == (1, 1, 1):
+            return (-1, -1, -1)
+        assert grid_dim == (1, rows, 1), (grid_dim, rows)
+        return (-1, 0, -1)
+
     def v41_hc_expand_layer(self, x: DTensor, trunk: DTensor, pre_mix: DTensor, *, grid_dim: tuple, block_dim: tuple):
         """The hyper-connection trunk from the embedding (v41_hc_hopper.cuh, patch 0011): x bf16 (B, H) -> trunk bf16
         (B, HC * H), x on every stream, and pre_mix fp32 (B, HC), one-hot on stream 0."""
@@ -2895,13 +2904,14 @@ class PersistentKernel:
         """A sub-layer's input (v41_hc_hopper.cuh, patch 0011): trunk bf16 (B, HC * H), pre_mix fp32 (B, HC) -> x
         bf16 (B, H) = sum_s pre_mix[s] * trunk[s]. With `norm_weight` bf16 (H,) (patch 0021), x is that rmsnorm of the
         sum instead: the sub-layer's norm as the epilogue."""
-        assert trunk.dtype == x.dtype == bfloat16 and pre_mix.dtype == float32 and grid_dim == (1, 1, 1)
+        assert trunk.dtype == x.dtype == bfloat16 and pre_mix.dtype == float32
+        row = self._v41_hc_rows(grid_dim, trunk.dim(0))
         if norm_weight is None:
-            self._v41_task("v41_hc_pre_apply_sm90", [trunk, pre_mix, x], [(-1, -1, -1)] * 3, grid_dim, block_dim, [])
+            self._v41_task("v41_hc_pre_apply_sm90", [trunk, pre_mix, x], [row] * 3, grid_dim, block_dim, [])
             return
         assert norm_weight.dtype == bfloat16 and eps is not None
-        self._v41_task("v41_hc_pre_apply_sm90", [trunk, pre_mix, norm_weight, x], [(-1, -1, -1)] * 4, grid_dim,
-                       block_dim, [self._f32_bits(eps)])
+        self._v41_task("v41_hc_pre_apply_sm90", [trunk, pre_mix, norm_weight, x], [row, row, (-1, -1, -1), row],
+                       grid_dim, block_dim, [self._f32_bits(eps)])
 
     def v41_hc_prenorm_layer(self, trunk: DTensor, fn: DTensor, mixes: DTensor, *, hc: int, eps: float,
                              grid_dim: tuple, block_dim: tuple):
@@ -2928,7 +2938,8 @@ class PersistentKernel:
         fp32 (3,), base fp32 ((2 + HC) * HC,) -> pre, post fp32 (B, HC), comb fp32 (B, HC * HC). partials G (patch
         0023): mixes is the wide prenorm's partials (B, G * ((2 + HC) * HC + 1)), reduced here with norm_eps over
         K = HC * hidden. sinkhorn (iters, eps) (patch 0034): comb is Sinkhorn's output, run in the same task."""
-        assert all(t.dtype == float32 for t in (mixes, scale, base, *output)) and grid_dim == (1, 1, 1)
+        assert all(t.dtype == float32 for t in (mixes, scale, base, *output))
+        row = self._v41_hc_rows(grid_dim, mixes.dim(0))
         params = [0, hc, self._f32_bits(pre_eps), self._f32_bits(post_mult)]
         if partials:
             assert norm_eps is not None and hidden is not None and mixes.dim(1) == partials * ((2 + hc) * hc + 1)
@@ -2936,14 +2947,15 @@ class PersistentKernel:
         if sinkhorn is not None:
             assert sinkhorn[0] >= 1
             params += [sinkhorn[0], self._f32_bits(sinkhorn[1])]
-        self._v41_task("v41_hc_mixes_sm90", [mixes, scale, base, *output], [(-1, -1, -1)] * 6, grid_dim, block_dim,
-                       params)
+        self._v41_task("v41_hc_mixes_sm90", [mixes, scale, base, *output], [row, (-1, -1, -1), (-1, -1, -1)] + [row] * 3,
+                       grid_dim, block_dim, params)
 
     def v41_hc_sinkhorn_layer(self, comb: DTensor, output: DTensor, *, hc: int, iters: int, eps: float,
                               grid_dim: tuple, block_dim: tuple):
         """Sinkhorn normalisation of comb (v41_hc_hopper.cuh, patch 0011): fp32 (B, HC * HC) -> fp32 (B, HC * HC)."""
-        assert comb.dtype == output.dtype == float32 and iters >= 1 and grid_dim == (1, 1, 1)
-        self._v41_task("v41_hc_mixes_sm90", [comb, output], [(-1, -1, -1)] * 2, grid_dim, block_dim,
+        assert comb.dtype == output.dtype == float32 and iters >= 1
+        self._v41_task("v41_hc_mixes_sm90", [comb, output], [self._v41_hc_rows(grid_dim, comb.dim(0))] * 2, grid_dim,
+                       block_dim,
                        [1, hc, iters, self._f32_bits(eps)])
 
     def v41_hc_post_layer(self, x: DTensor, trunk: DTensor, post_mix: DTensor, comb: DTensor, output: DTensor, *,
@@ -2951,21 +2963,23 @@ class PersistentKernel:
         """A sub-layer's output into the trunk (v41_hc_hopper.cuh, patch 0011): x bf16 (B, H), trunk bf16
         (B, HC * H), post_mix fp32 (B, HC), comb fp32 (B, HC * HC) -> output bf16 (B, HC * H), a new buffer:
         output[o] = post_mix[o] * x + sum_i comb[i][o] * trunk[i]."""
-        assert x.dtype == trunk.dtype == output.dtype == bfloat16 and grid_dim == (1, 1, 1)
+        assert x.dtype == trunk.dtype == output.dtype == bfloat16
         assert post_mix.dtype == comb.dtype == float32
-        self._v41_task("v41_hc_post_sm90", [x, trunk, post_mix, comb, output], [(-1, -1, -1)] * 5, grid_dim,
-                       block_dim, [])
+        self._v41_task("v41_hc_post_sm90", [x, trunk, post_mix, comb, output],
+                       [self._v41_hc_rows(grid_dim, x.dim(0))] * 5, grid_dim, block_dim, [])
 
     def v41_hc_post_pre_apply_layer(self, x: DTensor, trunk: DTensor, post_mix: DTensor, comb: DTensor,
                                     pre_mix: DTensor, output: DTensor, y: DTensor, *, grid_dim: tuple,
                                     block_dim: tuple, norm_weight: DTensor | None = None, eps: float | None = None):
         """v41_hc_post_layer, then the next site's v41_hc_pre_apply_layer on its output, in one task (patch 0022):
         also pre_mix fp32 (B, HC) [and norm_weight bf16 (H,)] -> y bf16 (B, H), that pre_apply's x [its rmsnorm]."""
-        assert x.dtype == trunk.dtype == output.dtype == y.dtype == bfloat16 and grid_dim == (1, 1, 1)
+        assert x.dtype == trunk.dtype == output.dtype == y.dtype == bfloat16
         assert post_mix.dtype == comb.dtype == pre_mix.dtype == float32
+        row = self._v41_hc_rows(grid_dim, x.dim(0))
         inputs = [x, trunk, post_mix, comb, pre_mix] + ([] if norm_weight is None else [norm_weight])
-        self._v41_task("v41_hc_post_sm90", inputs + [output, y], [(-1, -1, -1)] * (len(inputs) + 2), grid_dim,
-                       block_dim, [1] if norm_weight is None else [1, self._f32_bits(eps)])
+        maps = [row] * 5 + ([] if norm_weight is None else [(-1, -1, -1)]) + [row, row]
+        self._v41_task("v41_hc_post_sm90", inputs + [output, y], maps, grid_dim, block_dim,
+                       [1] if norm_weight is None else [1, self._f32_bits(eps)])
 
     def splitk_linear_layer(
         self,

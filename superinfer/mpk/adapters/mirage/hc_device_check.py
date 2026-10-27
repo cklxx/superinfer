@@ -13,7 +13,9 @@ x, then its output): the device sums in another order. The tasks are SIMT only, 
 one line per task and `HC-DEVICE-CHECK: PASS|FAIL` with the largest error, or `HC-DEVICE-CHECK: SKIP <why>`
 without nvcc or a device. --active N (< R) passes the tasks a step of N rows, as an R-row plan's step of fewer
 tokens does (patch 0019): rows below N are checked as above, rows from N on must come back as they went in.
---time instead prints each task's kernel-only microseconds (`HC-TASK-TIME`), warm.
+--time instead prints each task's kernel-only microseconds (`HC-TASK-TIME`), warm. --row-tasks runs pre_apply_norm,
+split[_partial][_sinkhorn] and post_pre_apply[_norm] as an R-row plan does by default (patch 0035): one block per
+row, BATCH 1, its operands offset to its row.
 """
 
 from __future__ import annotations
@@ -78,6 +80,7 @@ def build(compiler: str, arch: str, out: Path, *, batch: int, hc: int, hidden: i
     lib.hc_prenorm.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_split.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_sinkhorn.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int, ctypes.c_int]
+    lib.hc_row_tasks.argtypes = [ctypes.c_int]
     return lib
 
 
@@ -103,8 +106,9 @@ def worst(got: torch.Tensor, want: torch.Tensor) -> tuple[float, float]:
 
 
 # --time: hc_time's order (hc_device_harness.cu)
-HC_TIME_TASKS = ("hc_pre_apply", "hc_pre_apply_norm", "hc_prenorm", "hc_prenorm_partial (x SPLIT CTAs)", "hc_split_mixes",
-                 "hc_split_partial", "hc_sinkhorn", "hc_split_partial_sinkhorn", "hc_post", "hc_post_pre_apply_norm")
+HC_TIME_TASKS = ("hc_pre_apply", "hc_pre_apply_norm ROWS", "hc_prenorm", "hc_prenorm_partial (x SPLIT CTAs)",
+                 "hc_split_mixes", "hc_split_partial", "hc_sinkhorn", "hc_split_partial_sinkhorn ROWS", "hc_post",
+                 "hc_post_pre_apply_norm ROWS")
 SENTINEL = 7.0  # what a row past the active ones holds before and after a task (exact in BF16)
 
 
@@ -241,6 +245,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--threads", default="128,256", help="blockDim.x values, each a multiple of 32")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--split", type=int, default=64, help="G, the wide prenorm's tasks (MPK_HC_PRENORM_SPLIT) [64]")
+    p.add_argument("--row-tasks", action="store_true", help="pre_apply_norm, split[_partial][_sinkhorn] and "
+                   "post_pre_apply[_norm] as one task per row, R blocks (patch 0035)")
     p.add_argument("--time", action="store_true", help="instead of the check: kernel-only microseconds per launch of "
                    "each task at R rows, warmed up, one `HC-TASK-TIME <task> <us>` line each")
     a = p.parse_args(argv)
@@ -261,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
             if lib.hc_device_count() < 1:
                 print("HC-DEVICE-CHECK: SKIP no CUDA device (cudaGetDeviceCount)")
                 return 0
+            lib.hc_row_tasks(int(a.row_tasks))
             if a.time:
                 for threads in (int(n) for n in a.threads.split(",")):
                     us = (ctypes.c_float * len(HC_TIME_TASKS))()
@@ -268,7 +275,9 @@ def main(argv: list[str] | None = None) -> int:
                     if rc != 0:
                         raise RuntimeError(f"hc_time: CUDA error {rc}")
                     for task, t in zip(HC_TIME_TASKS, us, strict=True):
-                        print(f"HC-TASK-TIME {task.replace('SPLIT', str(a.split))} {t:.1f} us (R {a.batch}, "
+                        task = task.replace("SPLIT", str(a.split))
+                        task = task.replace(" ROWS", f" (x {a.batch} CTAs)" if a.row_tasks else "")
+                        print(f"HC-TASK-TIME {task} {t:.1f} us (R {a.batch}, "
                               f"{a.active or a.batch} active, {threads} threads, sm_{arch})")
                 print(f"HC-TASK-TIME: {len(HC_TIME_TASKS)} tasks timed, kernel only, warmed up")
                 return 0
@@ -286,7 +295,8 @@ def main(argv: list[str] | None = None) -> int:
     err, ulps = max(r[0] for r in rows), max(r[1] for r in rows)
     ok = ulps <= 1.0
     print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 12 hc tasks x {len(a.threads.split(','))} block "
-          f"sizes, hc_mult {attrs['hc_mult']}, hidden {hidden}, R {a.batch} rows"
+          f"sizes{', fused tasks one per row' if a.row_tasks else ''}, hc_mult {attrs['hc_mult']}, hidden {hidden}, "
+          f"R {a.batch} rows"
           f"{'' if a.active is None else f' (step of {a.active}, rows past it unchanged)'}: max |d| {err:.3e}, "
           f"{ulps:.3f} BF16 ulp (bound 1)")
     return 0 if ok else 1
