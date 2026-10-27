@@ -1,0 +1,164 @@
+diff --git a/src/kernel/runtime.cc b/src/kernel/runtime.cc
+index 6394263..37d5c34 100644
+--- a/src/kernel/runtime.cc
++++ b/src/kernel/runtime.cc
+@@ -443,12 +443,15 @@ void register_mugraph(
+             // superinfer V4.1 R-row pass: grid.y is the token row. The row
+             // gather ends its causal window at that row's position, the
+             // index top-k keeps the compressed rows that exist there, and a
+-            // row past the pass's num_tokens returns at once (all five)
++            // row past the pass's num_tokens returns at once (all five). The
++            // packed MoE's column task (its SwiGLU epilogue reads whole
++            // experts) is grid.y too; expert_offset (bid.x) shares no bytes
+             if (task_type == TASK_V41_KV_GATHER_SM90 ||
+                 task_type == TASK_V41_SPARSE_MLA_SPLIT_SM90 ||
+                 task_type == TASK_V41_SPARSE_MLA_MERGE_SM90 ||
+                 task_type == TASK_V41_INDEX_LOGITS_SM90 ||
+-                task_type == TASK_V41_INDEX_TOPK_SM90) {
++                task_type == TASK_V41_INDEX_TOPK_SM90 ||
++                task_type == TASK_V41_MOE_PACKED_SM90) {
+               task.task_metadata.merge_task_offset = bid.y;
+             }
+             if (task_type == TASK_NVSHMEM_TILE_ALLREDUCE) {
+diff --git a/src/kernel/task_register.cc b/src/kernel/task_register.cc
+index 9476fb1..8226c18 100644
+--- a/src/kernel/task_register.cc
++++ b/src/kernel/task_register.cc
+@@ -6186,11 +6186,16 @@ int TaskRegister::register_v41_linear_packed_sm90_task(
+   // uint8, s [N, K/32] uint8, (residual [B, N] bf16). output: [B, N] bf16.
+   // grid.x splits w, s (dim 0) and residual, output (dim 1). params[2] == 1:
+   // the rows live this step are the step's tokens (qo_indptr), so a plan of
+-  // R rows decodes one row a step (as rmsnorm, patch 0015)
+-  assert(params.size() == 2 || params.size() == 3);
++  // R rows decodes one row a step (as rmsnorm, patch 0015). params[3] == 1:
++  // the SwiGLU epilogue (no residual), params[4] its clamp limit as float bits;
++  // a task's weight rows are [gate | up] halves, its output half as wide
++  assert(params.size() >= 2 && params.size() <= 5);
+   int fmt = params[0];
+   bool residual = params[1] != 0;
+-  bool const rows_bounded = params.size() == 3 && params[2] == 1;
++  bool const rows_bounded = params.size() >= 3 && params[2] == 1;
++  bool const act = params.size() >= 4 && params[3] == 1;
++  int const limit_bits = params.size() == 5 ? params[4] : 0;
++  assert(!act || !residual);
+   assert(fmt == 0 || fmt == 1);
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   static_split_ops(bgraph, residual ? 4 : 3, 1, input_ops, output_ops);
+@@ -6206,7 +6211,8 @@ int TaskRegister::register_v41_linear_packed_sm90_task(
+   assert(v41_row_stride(input_ops[2]) == k / 32);
+   int rows = v41_share(input_ops[1], 0);
+   assert(v41_share(input_ops[2], 0) == rows);
+-  assert(v41_share(output_ops[0], 1) == rows);
++  assert(!act || rows % 2 == 0);
++  assert(v41_share(output_ops[0], 1) == (act ? rows / 2 : rows));
+   assert(v41_dim(output_ops[0], 0) == batch);
+   int x_stride = v41_row_stride(input_ops[0]);
+   assert(x_stride % 8 == 0); // 16-byte loads of x
+@@ -6217,26 +6223,28 @@ int TaskRegister::register_v41_linear_packed_sm90_task(
+   mirage::transpiler::CodeKeeper code;
+   code.inc_indent();
+   code.e("kernel::v41_linear_packed_hopper_impl<bfloat16, $, $, $, $, $, $, "
+-         "$>(",
++         "$, $>(",
+          batch,
+          rows,
+          k,
+          fmt,
+          x_stride,
+          v41_row_stride(output_ops[0]),
+-         res_stride);
++         res_stride,
++         act ? 1 : 0);
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    task_desc->input_ptrs[1],");
+   code.e("    task_desc->input_ptrs[2],");
+   code.e("    $,", residual ? "task_desc->input_ptrs[3]" : "nullptr");
++  code.e("    task_desc->output_ptrs[0],");
+   if (rows_bounded) {
+-    code.e("    task_desc->output_ptrs[0],");
+     code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
+-           "runtime_config.qo_indptr_buffer[0]));",
++           "runtime_config.qo_indptr_buffer[0]),",
+            batch);
+   } else {
+-    code.e("    task_desc->output_ptrs[0]);");
++    code.e("    $,", batch);
+   }
++  code.e("    __int_as_float($));", limit_bits);
+   return register_task_variant(TASK_V41_LINEAR_PACKED_SM90, code.to_string());
+ }
+ 
+@@ -6249,12 +6257,19 @@ int TaskRegister::register_v41_moe_packed_sm90_task(
+   // steps it by grid.x; grid.y splits w, s (dim 1) and the output (dim 2).
+   // Expert parallelism: w and s hold the L experts [expert_lo, expert_lo + L)
+   // of the E routed ones (patch 0005); world 1 is expert_lo 0, L = E.
+-  // params[3] == 1: the tokens live this step are qo_indptr's, as the linear
+-  assert(params.size() >= 2 && params.size() <= 4);
++  // params[3] == 1: the tokens live this step are qo_indptr's, as the linear.
++  // params[4] == 1: the SwiGLU epilogue (W13), params[5] its clamp limit as
++  // float bits: w and s are whole (not split), the task reads its gate rows
++  // from column task bid.y (task_metadata.merge_task_offset, runtime.cc) and
++  // their up rows N/2 later; the output is [B, TOPK, N/2], grid.y splits it
++  assert(params.size() >= 2 && params.size() <= 6);
+   int fmt = params[0];
+   bool w13 = params[1] != 0;
+   int expert_lo = params.size() >= 3 ? params[2] : 0;
+-  bool const rows_bounded = params.size() == 4 && params[3] == 1;
++  bool const rows_bounded = params.size() >= 4 && params[3] == 1;
++  bool const act = params.size() >= 5 && params[4] == 1;
++  int const limit_bits = params.size() == 6 ? params[5] : 0;
++  assert(!act || w13);
+   assert(fmt == 0 || fmt == 1);
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   static_split_ops(bgraph, 5, 1, input_ops, output_ops);
+@@ -6277,16 +6292,17 @@ int TaskRegister::register_v41_moe_packed_sm90_task(
+   assert(v41_dim(input_ops[2], 2) == k / 32);
+   assert(v41_dim(input_ops[3], 0) == experts && v41_dim(input_ops[3], 1) == batch);
+   assert(v41_dim(input_ops[4], 0) == experts + 1);
+-  assert(v41_dim(output_ops[0], 2) == n);
+-  int rows = v41_share(input_ops[1], 1);
+-  assert(v41_share(input_ops[2], 1) == rows);
++  assert(v41_dim(output_ops[0], 2) == (act ? n / 2 : n));
++  int rows = act ? v41_share(output_ops[0], 2) : v41_share(input_ops[1], 1);
++  assert(v41_share(input_ops[2], 1) == v41_share(input_ops[1], 1));
++  assert(!act || v41_share(input_ops[1], 1) == n); // whole: rows come by bid.y
+   assert(v41_share(output_ops[0], 2) == rows);
+   int expert_stride = bgraph.grid_dim.x;
+   assert(expert_stride >= 1);
+   mirage::transpiler::CodeKeeper code;
+   code.inc_indent();
+   code.e("kernel::v41_moe_packed_hopper_impl<bfloat16, $, $, $, $, $, $, $, "
+-         "$, $, $, $>(",
++         "$, $, $, $, $>(",
+          batch,
+          rows,
+          k,
+@@ -6297,21 +6313,24 @@ int TaskRegister::register_v41_moe_packed_sm90_task(
+          expert_stride,
+          w13 ? "true" : "false",
+          expert_lo,
+-         local);
++         local,
++         act ? 1 : 0);
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    task_desc->input_ptrs[1],");
+   code.e("    task_desc->input_ptrs[2],");
+   code.e("    task_desc->input_ptrs[3],");
+   code.e("    task_desc->input_ptrs[4],");
+   code.e("    task_desc->output_ptrs[0],");
++  code.e("    task_desc->task_metadata.expert_offset,");
+   if (rows_bounded) {
+-    code.e("    task_desc->task_metadata.expert_offset,");
+     code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
+-           "runtime_config.qo_indptr_buffer[0]));",
++           "runtime_config.qo_indptr_buffer[0]),",
+            batch);
+   } else {
+-    code.e("    task_desc->task_metadata.expert_offset);");
++    code.e("    $,", batch);
+   }
++  code.e("    task_desc->task_metadata.merge_task_offset,");
++  code.e("    __int_as_float($));", limit_bits);
+   return register_task_variant(TASK_V41_MOE_PACKED_SM90, code.to_string());
+ }
+ 

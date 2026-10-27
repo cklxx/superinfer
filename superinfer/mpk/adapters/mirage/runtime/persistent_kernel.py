@@ -1,4 +1,5 @@
 # Copied from mirage-project/mirage@63af900 (Apache-2.0) and modified in place; see NOTICE.
+import numpy as np
 import torch
 import os
 import tempfile
@@ -2642,32 +2643,41 @@ class PersistentKernel:
 
     def v41_linear_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, output: DTensor,
                                 grid_dim: tuple, block_dim: tuple, fmt: str, residual: Optional[DTensor] = None,
-                                rows_bounded: bool = False):
+                                rows_bounded: bool = False, act: bool = False, limit: float = 0.0):
         """output = input @ dequant(weight).T (+ residual), BF16 activations, FP32 accumulation. input bf16 (B, K),
         any row stride that is a multiple of 8; weight uint8 (N, K) fp8 or (N, K / 2) fp4; scale uint8 (N, K / 32);
         residual, output bf16 (B, N). grid.x splits the weight rows and the output columns. rows_bounded: the rows
-        live this step are the step's tokens (qo_indptr), so a plan of B rows decodes one row a step (patch 0020)."""
+        live this step are the step's tokens (qo_indptr), so a plan of B rows decodes one row a step (patch 0020).
+        act: the SwiGLU epilogue, silu(gate) * up clamped by limit > 0 (no residual): each task's weight rows are its
+        [gate | up] halves and output (B, N / 2) holds the products (patch 0027)."""
         assert input.num_dims == 2 and weight.num_dims == 2 and scale.num_dims == 2 and output.num_dims == 2
         assert output.dim(1) % grid_dim[0] == 0 and grid_dim[1:] == (1, 1)
         self._v41_packed_operand(weight, scale, input.dim(1), fmt)
         assert input.dtype == bfloat16 and output.dtype == bfloat16 and input.stride[0] % 8 == 0, input.stride
-        assert weight.dim(0) == output.dim(1) and input.dim(0) == output.dim(0), (weight.shape, output.shape)
+        assert weight.dim(0) == output.dim(1) * (2 if act else 1) and input.dim(0) == output.dim(0), \
+            (weight.shape, output.shape)
+        assert not act or residual is None
         assert residual is None or (residual.dtype == bfloat16 and tuple(residual.shape) == tuple(output.shape))
         tensors = [input, weight, scale] + ([residual] if residual is not None else []) + [output]
         maps = [(-1, -1, -1), (0, -1, -1), (0, -1, -1)] + ([(1, -1, -1)] if residual is not None else []) \
             + [(1, -1, -1)]
-        self._v41_task("v41_linear_packed_sm90", tensors, maps, grid_dim, block_dim,
-                       [self._V41_PACKED_FORMATS[fmt], int(residual is not None)] + ([1] if rows_bounded else []))
+        params = [self._V41_PACKED_FORMATS[fmt], int(residual is not None), int(rows_bounded)]
+        if act:
+            params += [1, int(np.float32(limit).view(np.int32))]
+        self._v41_task("v41_linear_packed_sm90", tensors, maps, grid_dim, block_dim, params)
 
     def v41_moe_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, moe_routing_indices: DTensor,
                              moe_mask: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
-                             w13: bool, expert_lo: int = 0, rows_bounded: bool = False):
+                             w13: bool, expert_lo: int = 0, rows_bounded: bool = False, act: bool = False,
+                             limit: float = 0.0):
         """Routed experts on packed weights. input bf16 (B, K) for w13, (B, topk, K) for w2; weight uint8
         (experts, N, K or K / 2); scale uint8 (experts, N, K / 32); routing int32 (experts, B); mask int32
         (experts + 1,); output bf16 (B, topk, N). grid (expert stride, column tasks): task x walks the active
         experts x, x + grid.x, ...; grid.y splits the expert rows and the output columns. Expert parallelism: weight
         and scale hold experts [expert_lo, expert_lo + weight.dim(0)) of the routed ones; a selected expert outside
-        them gets zeros (patch 0005). rows_bounded: only the step's tokens (qo_indptr) are routed, as the linear's."""
+        them gets zeros (patch 0005). rows_bounded: only the step's tokens (qo_indptr) are routed, as the linear's.
+        act (w13): the SwiGLU epilogue clamped by limit > 0; output (B, topk, N / 2), grid.y splits it, and each task
+        reads its gate rows and their up rows N / 2 later from the whole weight (patch 0027)."""
         assert weight.num_dims == 3 and scale.num_dims == 3 and output.num_dims == 3
         assert input.num_dims == (2 if w13 else 3) and output.dim(2) % grid_dim[1] == 0 and grid_dim[2] == 1
         k = input.dim(input.num_dims - 1)
@@ -2675,14 +2685,17 @@ class PersistentKernel:
         experts, batch, topk = moe_routing_indices.dim(0), output.dim(0), output.dim(1)  # every routed expert
         assert input.dtype == bfloat16 and output.dtype == bfloat16 and input.dim(0) == batch
         assert w13 or input.dim(1) == topk, (input.shape, output.shape)
-        assert weight.dim(1) == output.dim(2), (weight.shape, output.shape)
+        assert weight.dim(1) == output.dim(2) * (2 if act else 1) and (w13 or not act), (weight.shape, output.shape)
         assert tuple(moe_routing_indices.shape) == (experts, batch) and tuple(moe_mask.shape) == (experts + 1,)
         assert moe_routing_indices.dtype == int32 and moe_mask.dtype == int32
         assert 0 <= expert_lo and expert_lo + weight.dim(0) <= experts, (expert_lo, weight.shape, experts)
         tensors = [input, weight, scale, moe_routing_indices, moe_mask, output]
-        maps = [(-1, -1, -1), (-1, 1, -1), (-1, 1, -1), (-1, -1, -1), (-1, -1, -1), (-1, 2, -1)]
-        self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim,
-                       [self._V41_PACKED_FORMATS[fmt], int(w13), expert_lo] + ([1] if rows_bounded else []))
+        whole = (-1, -1, -1) if act else (-1, 1, -1)  # act: the task finds its rows from bid.y
+        maps = [(-1, -1, -1), whole, whole, (-1, -1, -1), (-1, -1, -1), (-1, 2, -1)]
+        params = [self._V41_PACKED_FORMATS[fmt], int(w13), expert_lo, int(rows_bounded)]
+        if act:
+            params += [1, int(np.float32(limit).view(np.int32))]
+        self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim, params)
 
     def v41_argmax_slots_layer(self, value: DTensor, index: DTensor, slots: DTensor, *, pack: bool, world: int,
                                rank: int, vocab_lo: int, grid_dim: tuple, block_dim: tuple):

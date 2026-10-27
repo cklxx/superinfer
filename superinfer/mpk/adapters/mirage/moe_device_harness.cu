@@ -1,7 +1,9 @@
 // Standalone launcher for the V4.1 packed operand tasks (moe_device_check.py): v41_moe_packed (routed experts, FP4,
 // W13 and W2) and v41_linear_packed (FP8, with and without residual), one block per task on the grids wire.py gives
 // them (the MoE (expert stride, column tasks), the linear (column tasks)), at BATCH = 1, 4 and 8, on host buffers
-// copied to and from the device. MOE_* and LIN_* come from -D. HARNESS_NO_NUM_ROWS builds against a header whose
+// copied to and from the device. The SwiGLU epilogue (ACT, patch 0027): the MoE's W13 on whole experts, a task's
+// gate rows from its column task (grid.y), and the linear on rows interleaved per task [gate | up]. MOE_* and LIN_*
+// come from -D. HARNESS_NO_NUM_ROWS builds against a header whose
 // tasks take no row count (the body before the row bound), for the timing baseline.
 #include "v41_packed_linear_hopper.cuh"
 
@@ -28,6 +30,29 @@ __global__ void moe_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s
                                      LOCAL>(x, w + by * ROWS * (K / 2), s + by * ROWS * (K / 32), routing, mask,
                                             out + by * ROWS, blockIdx.x NUM_ROWS_ARG);
 }
+
+#ifndef HARNESS_NO_NUM_ROWS
+constexpr int ACT_ROWS = 32;  // output columns a SwiGLU task writes
+
+template <int B>
+__global__ void moe_act_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s, int const *routing,
+                               int const *mask, bfloat16 *out, int num_rows, float limit) {
+  constexpr int STRIDE = EXPERTS < B * TOPK ? EXPERTS : B * TOPK;
+  size_t const by = blockIdx.y;
+  kernel::v41_moe_packed_hopper_impl<bfloat16, B, ACT_ROWS, HID, kernel::V41_PACKED_FP4, 2 * INTER, EXPERTS, TOPK,
+                                     STRIDE, true, LO, LOCAL, 1>(x, w, s, routing, mask, out + by * ACT_ROWS,
+                                                                 blockIdx.x, num_rows, blockIdx.y, limit);
+}
+
+template <int B>
+__global__ void linear_act_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s, bfloat16 *out,
+                                  int num_rows, float limit) {
+  size_t const bx = blockIdx.x;
+  kernel::v41_linear_packed_hopper_impl<bfloat16, B, 2 * ACT_ROWS, LK, kernel::V41_PACKED_FP8, LK, LN / 2, LN, 1>(
+      x, w + bx * 2 * ACT_ROWS * LK, s + bx * 2 * ACT_ROWS * (LK / 32), nullptr, out + bx * ACT_ROWS, num_rows,
+      limit);
+}
+#endif
 
 template <int B>
 __global__ void linear_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s, bfloat16 const *residual,
@@ -132,3 +157,63 @@ extern "C" int linear_run(int batch, void const *x, void const *w, void const *s
   }
   return -1;
 }
+
+#ifndef HARNESS_NO_NUM_ROWS
+template <int B>
+static int moe_act(void const *x, void const *w, void const *s, int const *routing, int const *mask, void *out,
+                   int num_rows, int threads, float limit) {
+  constexpr int STRIDE = EXPERTS < B * TOPK ? EXPERTS : B * TOPK;
+  size_t const xb = (size_t)B * HID * 2, ob = (size_t)B * TOPK * INTER * 2;
+  size_t const wb = (size_t)LOCAL * 2 * INTER * (HID / 2), sb = (size_t)LOCAL * 2 * INTER * (HID / 32);
+  void *dx = up(x, xb), *dw = up(w, wb), *ds = up(s, sb), *dr = up(routing, (size_t)EXPERTS * B * 4);
+  void *dm = up(mask, (EXPERTS + 1) * 4), *dout = up(out, ob);
+  float ms = 0.0f;
+  int rc = run([&] {
+    moe_act_kernel<B><<<dim3(STRIDE, INTER / ACT_ROWS), threads>>>(
+        (bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds, (int const *)dr, (int const *)dm,
+        (bfloat16 *)dout, num_rows, limit);
+  }, 0, &ms);
+  cudaMemcpy(out, dout, ob, cudaMemcpyDeviceToHost);
+  for (void *p : {dx, dw, ds, dr, dm, dout}) {
+    cudaFree(p);
+  }
+  return rc;
+}
+
+template <int B>
+static int linear_act(void const *x, void const *w, void const *s, void *out, int num_rows, int threads,
+                      float limit) {
+  void *dx = up(x, (size_t)B * LK * 2), *dw = up(w, (size_t)LN * LK), *ds = up(s, (size_t)LN * (LK / 32));
+  void *dout = up(out, (size_t)B * (LN / 2) * 2);
+  float ms = 0.0f;
+  int rc = run([&] {
+    linear_act_kernel<B><<<LN / (2 * ACT_ROWS), threads>>>((bfloat16 const *)dx, (uint8_t const *)dw,
+                                                           (uint8_t const *)ds, (bfloat16 *)dout, num_rows, limit);
+  }, 0, &ms);
+  cudaMemcpy(out, dout, (size_t)B * (LN / 2) * 2, cudaMemcpyDeviceToHost);
+  for (void *p : {dx, dw, ds, dout}) {
+    cudaFree(p);
+  }
+  return rc;
+}
+
+extern "C" int moe_act_run(int batch, void const *x, void const *w, void const *s, int const *routing,
+                           int const *mask, void *out, int num_rows, int threads, float limit) {
+  switch (batch) {
+    case 1: return moe_act<1>(x, w, s, routing, mask, out, num_rows, threads, limit);
+    case 4: return moe_act<4>(x, w, s, routing, mask, out, num_rows, threads, limit);
+    case 8: return moe_act<8>(x, w, s, routing, mask, out, num_rows, threads, limit);
+  }
+  return -1;
+}
+
+extern "C" int linear_act_run(int batch, void const *x, void const *w, void const *s, void *out, int num_rows,
+                              int threads, float limit) {
+  switch (batch) {
+    case 1: return linear_act<1>(x, w, s, out, num_rows, threads, limit);
+    case 4: return linear_act<4>(x, w, s, out, num_rows, threads, limit);
+    case 8: return linear_act<8>(x, w, s, out, num_rows, threads, limit);
+  }
+  return -1;
+}
+#endif

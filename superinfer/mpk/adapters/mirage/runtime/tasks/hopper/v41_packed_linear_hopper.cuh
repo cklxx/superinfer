@@ -30,6 +30,15 @@
 //   out       T     [BATCH, ROWS]     row stride OUT_STRIDE:
 //             bf16(acc), or bf16(bf16(acc) + residual) as linear_swapAB_hopper
 //
+// ACT = 1, the SwiGLU epilogue (W13 only): out = silu(g) * u per gate/up row
+// pair, g and u rounded to T as the unfused gate_up store holds them, then
+// clamped as the release's Expert.forward does when limit > 0 (u to
+// [-limit, limit], g to <= limit), one rounding of the product. The linear's
+// ROWS weight rows are a task's [gate ROWS/2 | up ROWS/2] (wire interleaves the
+// rows per task) and it writes ROWS/2 columns; the MoE task's weight is whole,
+// its ROWS gate rows start at column_task * ROWS, the up rows N_FULL / 2 later,
+// and it writes ROWS of the N_FULL / 2 columns.
+//
 // Rows: both tasks take num_rows <= BATCH, the rows live this step (a plan of
 // R rows runs a decode step of one token; the registrar passes qo_indptr's
 // count). Rows num_rows.. are neither read nor written.
@@ -187,6 +196,18 @@ __device__ __forceinline__ float v41_packed_warp_sum(float v) {
   return v;
 }
 
+// silu(g) * u of one gate/up pair's sums, clamped by limit > 0.
+template <typename T>
+__device__ __forceinline__ T v41_packed_swiglu(float gate, float up,
+                                               float limit) {
+  float g = static_cast<float>(T(gate)), u = static_cast<float>(T(up));
+  if (limit > 0.0f) {
+    g = fminf(g, limit);
+    u = fminf(fmaxf(u, -limit), limit);
+  }
+  return T(g / (1.0f + expf(-g)) * u);
+}
+
 template <typename T,
           int BATCH,
           int ROWS,
@@ -194,15 +215,19 @@ template <typename T,
           int FMT,
           int X_STRIDE,
           int OUT_STRIDE,
-          int RES_STRIDE>
+          int RES_STRIDE,
+          int ACT = 0>
 __device__ __forceinline__ void
     v41_linear_packed_hopper_impl(void const *x_ptr,
                                   void const *w_ptr,
                                   void const *s_ptr,
                                   void const *residual_ptr,
                                   void *output_ptr,
-                                  int num_rows = BATCH) {
+                                  int num_rows = BATCH,
+                                  float limit = 0.0f) {
   constexpr int ROW_BYTES = FMT == V41_PACKED_FP8 ? K : K / 2;
+  constexpr int OUTS = ACT ? ROWS / 2 : ROWS; // output columns of this task
+  static_assert(!ACT || ROWS % 2 == 0, "a SwiGLU task holds gate/up pairs");
   T const *x = static_cast<T const *>(x_ptr);
   uint8_t const *w = static_cast<uint8_t const *>(w_ptr);
   uint8_t const *s = static_cast<uint8_t const *>(s_ptr);
@@ -210,47 +235,61 @@ __device__ __forceinline__ void
   T *out = static_cast<T *>(output_ptr);
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   int const num_warps = blockDim.x / 32;
+  // out[b, r] from the sums of weight row r (and of its up row r + OUTS)
+  auto store = [&](int b, int r, float sum, float up) {
+    if (lane == 0) {
+      T y;
+      if constexpr (ACT) {
+        y = v41_packed_swiglu<T>(sum, up, limit);
+      } else {
+        y = T(sum);
+        if (residual != nullptr) {
+          y = y + residual[b * RES_STRIDE + r];
+        }
+      }
+      out[b * OUT_STRIDE + r] = y;
+    }
+  };
   if (BATCH > 1 && num_rows < BATCH) {
     // some rows live (a decode step through an R-row plan, a chunk's tail):
     // row by row, so a step of one token reads the weight once and computes
     // one row; the full-batch body below stays unpredicated
-    for (int r = warp; r < ROWS; r += num_warps) {
+    for (int r = warp; r < OUTS; r += num_warps) {
       for (int b = 0; b < num_rows; b++) {
-        float acc[1] = {0.0f};
+        float acc[1] = {0.0f}, up[1] = {0.0f};
         v41_packed_row_dot<T, FMT, K, 1>(
             w + static_cast<size_t>(r) * ROW_BYTES, s + r * (K / 32),
             x + b * X_STRIDE, X_STRIDE, lane, acc);
-        float const sum = v41_packed_warp_sum(acc[0]);
-        if (lane == 0) {
-          T y = T(sum);
-          if (residual != nullptr) {
-            y = y + residual[b * RES_STRIDE + r];
-          }
-          out[b * OUT_STRIDE + r] = y;
+        if constexpr (ACT) {
+          v41_packed_row_dot<T, FMT, K, 1>(
+              w + static_cast<size_t>(r + OUTS) * ROW_BYTES,
+              s + (r + OUTS) * (K / 32), x + b * X_STRIDE, X_STRIDE, lane, up);
         }
+        store(b, r, v41_packed_warp_sum(acc[0]),
+              ACT ? v41_packed_warp_sum(up[0]) : 0.0f);
       }
     }
     return;
   }
-  for (int r = warp; r < ROWS; r += num_warps) {
-    float acc[BATCH];
+  for (int r = warp; r < OUTS; r += num_warps) {
+    float acc[BATCH], up[BATCH];
 #pragma unroll
     for (int b = 0; b < BATCH; b++) {
       acc[b] = 0.0f;
+      up[b] = 0.0f;
     }
     v41_packed_row_dot<T, FMT, K, BATCH>(
         w + static_cast<size_t>(r) * ROW_BYTES, s + r * (K / 32), x, X_STRIDE,
         lane, acc);
+    if constexpr (ACT) {
+      v41_packed_row_dot<T, FMT, K, BATCH>(
+          w + static_cast<size_t>(r + OUTS) * ROW_BYTES,
+          s + (r + OUTS) * (K / 32), x, X_STRIDE, lane, up);
+    }
 #pragma unroll
     for (int b = 0; b < BATCH; b++) {
-      float const sum = v41_packed_warp_sum(acc[b]);
-      if (lane == 0) {
-        T y = T(sum);
-        if (residual != nullptr) {
-          y = y + residual[b * RES_STRIDE + r];
-        }
-        out[b * OUT_STRIDE + r] = y;
-      }
+      store(b, r, v41_packed_warp_sum(acc[b]),
+            ACT ? v41_packed_warp_sum(up[b]) : 0.0f);
     }
   }
 }
@@ -266,7 +305,8 @@ template <typename T,
           int EXPERT_STRIDE,
           bool W13,
           int EXPERT_LO = 0,
-          int LOCAL_EXPERTS = EXPERTS>
+          int LOCAL_EXPERTS = EXPERTS,
+          int ACT = 0>
 __device__ __forceinline__ void
     v41_moe_packed_hopper_impl(void const *x_ptr,
                                void const *w_ptr,
@@ -275,9 +315,14 @@ __device__ __forceinline__ void
                                void const *mask_ptr,
                                void *output_ptr,
                                int expert_offset,
-                               int num_rows = BATCH) {
+                               int num_rows = BATCH,
+                               int column_task = 0,
+                               float limit = 0.0f) {
   constexpr int ROW_BYTES = FMT == V41_PACKED_FP8 ? K : K / 2;
+  constexpr int OUT_N = ACT ? N_FULL / 2 : N_FULL; // an output row's width
+  constexpr int UP = N_FULL / 2;                   // gate row -> its up row
   static_assert(BATCH <= 8 && TOPK <= 15, "a token's slot is a 4-bit field");
+  static_assert(!ACT || W13, "the SwiGLU epilogue follows W13");
   T const *x = static_cast<T const *>(x_ptr);
   uint8_t const *w = static_cast<uint8_t const *>(w_ptr);
   uint8_t const *s = static_cast<uint8_t const *>(s_ptr);
@@ -308,7 +353,7 @@ __device__ __forceinline__ void
       for (int b = 0; b < BATCH; b++) {
         int const slot = (slots >> (4 * b)) & 15;
         if (slot) {
-          T *ob = out + (b * TOPK + slot - 1) * N_FULL;
+          T *ob = out + (b * TOPK + slot - 1) * OUT_N;
           for (int r = threadIdx.x; r < ROWS; r += blockDim.x) {
             ob[r] = T(0.0f);
           }
@@ -316,54 +361,58 @@ __device__ __forceinline__ void
       }
       continue;
     }
-    if constexpr (BATCH == 1) { // one token, its row fixed
-      T const *xb = W13 ? x : x + (slots - 1) * K;
-      for (int r = warp; r < ROWS; r += num_warps) {
-        size_t const row = static_cast<size_t>(e - EXPERT_LO) * N_FULL + r;
-        float acc[1] = {0.0f};
+    // this task's first weight row of e (ACT: the weight is whole)
+    size_t const base = static_cast<size_t>(e - EXPERT_LO) * N_FULL +
+                        (ACT ? static_cast<size_t>(column_task) * ROWS : 0);
+    // one live token routed here (a decode step, or an expert the others do
+    // not share): its row alone, through the batch-1 dot
+    int const lead = (__ffs(static_cast<int>(slots)) - 1) / 4;
+    int const lead_slot = (slots >> (4 * lead)) & 15;
+    bool const single = BATCH == 1 || (slots >> (4 * lead)) <= 15;
+    T const *x_lead =
+        W13 ? x + lead * K : x + (lead * TOPK + lead_slot - 1) * K;
+    T *out_lead = out + (lead * TOPK + lead_slot - 1) * OUT_N;
+    for (int r = warp; r < ROWS; r += num_warps) {
+      size_t const row = base + r;
+      if (single) {
+        float acc[1] = {0.0f}, up[1] = {0.0f};
         v41_packed_row_dot<T, FMT, K, 1>(
-            w + row * ROW_BYTES, s + row * (K / 32), xb, K, lane, acc);
+            w + row * ROW_BYTES, s + row * (K / 32), x_lead, K, lane, acc);
+        if constexpr (ACT) {
+          v41_packed_row_dot<T, FMT, K, 1>(w + (row + UP) * ROW_BYTES,
+                                           s + (row + UP) * (K / 32), x_lead,
+                                           K, lane, up);
+        }
         float const sum = v41_packed_warp_sum(acc[0]);
+        float const u = ACT ? v41_packed_warp_sum(up[0]) : 0.0f;
         if (lane == 0) {
-          out[(slots - 1) * N_FULL + r] = T(sum);
+          out_lead[r] = ACT ? v41_packed_swiglu<T>(sum, u, limit) : T(sum);
         }
+        continue;
       }
-      continue;
-    } else {
-      // one live token routed here (a decode step through an R-row plan, or
-      // an expert the others do not share): its row alone, the batch-1 dot
-      int const lead = (__ffs(static_cast<int>(slots)) - 1) / 4;
-      int const lead_slot = (slots >> (4 * lead)) & 15;
-      bool const single = (slots >> (4 * lead)) <= 15;
-      T const *x_lead =
-          W13 ? x + lead * K : x + (lead * TOPK + lead_slot - 1) * K;
-      T *out_lead = out + (lead * TOPK + lead_slot - 1) * N_FULL;
-      for (int r = warp; r < ROWS; r += num_warps) {
-        size_t const row = static_cast<size_t>(e - EXPERT_LO) * N_FULL + r;
-        if (single) {
-          float acc[1] = {0.0f};
-          v41_packed_row_dot<T, FMT, K, 1>(
-              w + row * ROW_BYTES, s + row * (K / 32), x_lead, K, lane, acc);
-          float const sum = v41_packed_warp_sum(acc[0]);
-          if (lane == 0) {
-            out_lead[r] = T(sum);
-          }
-          continue;
-        }
-        float acc[BATCH];
+      if constexpr (BATCH > 1) {
+        float acc[BATCH], up[BATCH];
 #pragma unroll
         for (int b = 0; b < BATCH; b++) {
           acc[b] = 0.0f;
+          up[b] = 0.0f;
         }
         v41_packed_routed_dot<T, FMT, K, BATCH, TOPK, W13>(
             w + row * ROW_BYTES, s + row * (K / 32), x, slots, lane, acc);
+        if constexpr (ACT) {
+          v41_packed_routed_dot<T, FMT, K, BATCH, TOPK, W13>(
+              w + (row + UP) * ROW_BYTES, s + (row + UP) * (K / 32), x, slots,
+              lane, up);
+        }
 #pragma unroll
         for (int b = 0; b < BATCH; b++) {
           int const slot = (slots >> (4 * b)) & 15;
           if (slot) {
             float const sum = v41_packed_warp_sum(acc[b]);
+            float const u = ACT ? v41_packed_warp_sum(up[b]) : 0.0f;
             if (lane == 0) {
-              out[(b * TOPK + slot - 1) * N_FULL + r] = T(sum);
+              out[(b * TOPK + slot - 1) * OUT_N + r] =
+                  ACT ? v41_packed_swiglu<T>(sum, u, limit) : T(sum);
             }
           }
         }
