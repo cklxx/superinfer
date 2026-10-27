@@ -19,7 +19,7 @@ tests/mpk/test_tma_native_plan.py::test_native_swapab_output_views_preserve_row_
 
 These CPU plan-emission tests are not device-marked and do not skip missing native dependencies. The test bodies import `persistent_kernel` through `_planning_kernel()` (`tests/mpk/test_tma_native_plan.py:22,79,104`). On a node they need the native build **and a discoverable CUDA 12 runtime** (the CUDA library paths are exported by `scripts/node-env.sh`). This run establishes an import prerequisite failure, not TMA correctness or a new TMA assertion regression. The original failing command was not rerun under a changed environment. **436 + 98 + 4 = 538 collected cases.**
 
-Full command output: [pytest-full.log](artifacts/skip-inventory-2026-10-27/pytest-full.log). The independent verbose skipped-case list is [pytest-gpu-names.log](artifacts/skip-inventory-2026-10-27/pytest-gpu-names.log); the guard/hook proof is [guard-hook-proof.log](artifacts/skip-inventory-2026-10-27/guard-hook-proof.log).
+Full command output: [pytest-full.log](../artifacts/skip-inventory-2026-10-27/pytest-full.log). The independent verbose skipped-case list is [pytest-gpu-names.log](../artifacts/skip-inventory-2026-10-27/pytest-gpu-names.log); the guard/hook proof is [guard-hook-proof.log](../artifacts/skip-inventory-2026-10-27/guard-hook-proof.log).
 
 Interpreter: `/home/ckl/projects/superinfer/.venv/bin/python`, Python 3.12.13,
 PyTorch `2.14.1+cpu`, `torch.cuda.is_available() == False`,
