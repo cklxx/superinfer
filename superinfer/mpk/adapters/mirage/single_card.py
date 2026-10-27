@@ -842,9 +842,10 @@ def bench_rank(argv: list[str]) -> int:
         return 1
 
 
-def rank_device_bytes(model: Path, rank: int, world: int, protocol: Protocol | None = None) -> int:
-    """Rank `rank`'s weight bytes on its card (`device_weight_bytes`), from `model`'s headers alone: a checkpoint
-    directory or a fetch() rank directory holding manifest.json, either way at the uncut shapes."""
+def rank_device_weights(model: Path, rank: int, world: int, protocol: Protocol | None = None) -> tuple[int, dict]:
+    """Rank `rank`'s weight bytes on its card (`device_weight_bytes`) and the stored bytes of each tensor it maps,
+    from `model`'s headers alone: a checkpoint directory or a fetch() rank directory holding manifest.json, either way
+    at the uncut shapes. Tensors it does not map (the host-resident Engram tables) stay off the card."""
     from superinfer.mpk.adapters.mirage.bind import device_weight_bytes
     from superinfer.mpk.builders import weights
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
@@ -855,15 +856,20 @@ def rank_device_bytes(model: Path, rank: int, world: int, protocol: Protocol | N
     plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
     pmap = weights.map_parameters(index, plan)
     shard = tp_shards(plan, world, config=index.config)[rank]
-    return device_weight_bytes(shard.plan, rank_parameters(pmap, plan, shard))
+    params = rank_parameters(pmap, plan, shard)
+    return device_weight_bytes(shard.plan, params), dict(params.nbytes)
 
 
 def load_only(argv: list[str]) -> int:
-    """One rank of the (8,8,8) cut, loaded alone from its manifest: no MPI, no kernel launch.
+    """One rank of the (8,8,8) cut, loaded alone from its manifest: no MPI, no NVSHMEM, no kernel launch.
 
-    --dry-run reads every tensor of the rank's manifest with read_tensor (one tensor in host memory at a time),
-    checks each against its slice size and the total against tp_shard.rank_bytes over the shard headers, and
-    predicts the rank's HBM from the plan (`rank_device_bytes`). Prints one `LOAD-ONLY:` verdict line."""
+    Reads every tensor of the rank's manifest with read_tensor, checks each against its slice size and the total
+    against tp_shard.rank_bytes over the shard headers, and predicts the rank's HBM from the plan
+    (`rank_device_weights`). --dry-run keeps one tensor in host memory at a time. Without it, the tensors the plan
+    maps are copied as stored bytes onto CUDA device 0 and held there, and the card's HBM is measured; the Mirage
+    runtime's fused buffers and FP8 row-scale expansion are not built (that needs all eight PEs), so measured HBM
+    covers stored weights plus the CUDA context. With no CUDA device it refuses and measures nothing.
+    Prints one `LOAD-ONLY:` verdict line."""
     try:
         from superinfer.engine._manifest import read_tensor
         from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES
@@ -876,8 +882,6 @@ def load_only(argv: list[str]) -> int:
         p.add_argument("--rank", type=int, required=True)
         p.add_argument("--dry-run", action="store_true", help="host reads only; no device")
         a = p.parse_args(argv)
-        if not a.dry_run:
-            raise Refused("only --dry-run is implemented")
         rank_dir = a.model / f"rank-{a.rank}"
         path = rank_dir / "manifest.json"
         if not path.is_file():
@@ -886,6 +890,24 @@ def load_only(argv: list[str]) -> int:
         world = manifest["world"]
         if manifest["rank"] != a.rank or not 0 <= a.rank < world:
             raise Refused(f"{path} is rank {manifest['rank']} of {world}, not rank {a.rank}")
+        hbm, mapped = rank_device_weights(rank_dir, a.rank, world)
+        budget = HBM_FRACTION * H200_HBM_BYTES
+        if hbm > budget:
+            raise Refused(f"rank {a.rank}: predicted HBM {hbm / 2**30:.2f} GiB exceeds {HBM_FRACTION} x "
+                          f"{H200_HBM_BYTES / 1e9:.0f} GB")
+        torch = None
+        if not a.dry_run:
+            problem = device_problem(1, hbm)
+            if problem:
+                if "no CUDA device" in problem or "does not import" in problem:
+                    print(f"LOAD-ONLY: REFUSED no CUDA device ({problem}); nothing loaded", flush=True)
+                else:
+                    print(f"LOAD-ONLY: REFUSED {problem}; nothing loaded", flush=True)
+                return 0
+            import torch
+
+            torch.cuda.set_device(0)
+            torch.cuda.reset_peak_memory_stats()
         config = json.loads((rank_dir / "config.json").read_text())
         experts = config.get("text_config", config)["n_routed_experts"]
         allowed = release_index().tensors
@@ -897,24 +919,34 @@ def load_only(argv: list[str]) -> int:
                       if n != "__metadata__" and n.removeprefix("model.") in allowed]
         want = rank_bytes(table, a.rank, world, experts)
         began = time.perf_counter()
-        total = 0
+        total = placed = 0
+        held = []
         for name, entry in manifest["tensors"].items():
             cut = rank_slice(name, entry["shape"], a.rank, world, experts)
-            size = len(read_tensor(manifest, name))
-            if cut is None or size != _WIDTH[entry["dtype"]] * int(np.prod([s.stop - s.start for s in cut])):
-                raise Refused(f"rank {a.rank}: {name} read {size} B, not its slice")
-            total += size
+            data = read_tensor(manifest, name)
+            if cut is None or len(data) != _WIDTH[entry["dtype"]] * int(np.prod([s.stop - s.start for s in cut])):
+                raise Refused(f"rank {a.rank}: {name} read {len(data)} B, not its slice")
+            total += len(data)
+            if torch is not None and name.removeprefix("model.") in mapped and data:
+                held.append(torch.frombuffer(bytearray(data), dtype=torch.uint8).to("cuda:0"))
+                placed += len(data)
+        if torch is not None:
+            torch.cuda.synchronize()
         seconds = time.perf_counter() - began
         if total != want:
             raise Refused(f"rank {a.rank}: read {total:,} B, rank_bytes over the headers says {want:,} B")
-        hbm = rank_device_bytes(rank_dir, a.rank, world)
-        budget = HBM_FRACTION * H200_HBM_BYTES
-        if hbm > budget:
-            raise Refused(f"rank {a.rank}: predicted HBM {hbm / 2**30:.2f} GiB exceeds {HBM_FRACTION} x "
+        head = f"rank {a.rank}: {len(manifest['tensors']):,} tensors, {total:,} B read in {seconds:.1f} s"
+        tail = f"predicted HBM {hbm / 2**30:.2f} GiB ({hbm:,} B) of {HBM_FRACTION} x {H200_HBM_BYTES / 1e9:.0f} GB"
+        if torch is None:
+            print(f"LOAD-ONLY: DRY-RUN PASS {head}, {tail}", flush=True)
+            return 0
+        used = _hbm_used(torch, "cuda:0")
+        peak = torch.cuda.max_memory_allocated(0)
+        if used > budget:
+            raise Refused(f"{head}: measured HBM {used / 2**30:.2f} GiB exceeds {HBM_FRACTION} x "
                           f"{H200_HBM_BYTES / 1e9:.0f} GB")
-        print(f"LOAD-ONLY: DRY-RUN PASS rank {a.rank}: {len(manifest['tensors']):,} tensors, {total:,} B read in "
-              f"{seconds:.1f} s, predicted HBM {hbm / 2**30:.2f} GiB ({hbm:,} B) of {HBM_FRACTION} x "
-              f"{H200_HBM_BYTES / 1e9:.0f} GB", flush=True)
+        print(f"LOAD-ONLY: PASS {head}, {placed:,} B stored weights on {torch.cuda.get_device_name(0)}, measured HBM "
+              f"{used / 2**30:.2f} GiB (torch peak {peak / 2**30:.2f} GiB), {tail}", flush=True)
         return 0
     except Exception as exc:
         reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
