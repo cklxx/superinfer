@@ -1,0 +1,9 @@
+[4 card(s)] DRY release cut: 40 layers, w4a8 weights, 4 ranks of 1386 ops; collectives per token per rank [81] (after argmax 1, after moe_combine 40, after o_proj 40)
+[4 card(s)] DRY map: 0 unmapped ops, 46408 packed tensors, packed refusal none; 70.97 GiB on the device (max rank; min 70.97 GiB), budget 0.85 x H200 111.62 GiB
+[4 card(s)] DRY wiring: 1386 ops resolve on each of 4 ranks, unwired kinds none
+[4 card(s)] DRY engram: modelled or absent, not refused
+[4 card(s)] DRY hc: 402 hyper-connection ops on SM90 tasks (v41_hc_hopper.cuh)
+[4 card(s)] DRY engram tables: 384006168 + 384016682 rows x 256 x 2 B = 366.22 GiB, 91.56 GiB per rank over 4; resident beside the weights 162.52 GiB, headroom -50.91 GiB per rank (does not fit on the device; the tables must stay in host memory)
+[4 card(s)] DRY collective time: 81 x alpha n/a (no 4-rank allreduce measured; the 8-rank alpha is not inherited)
+REPORT {"protocol": {"batch": 1, "prompt": 2048, "out": 256, "sampling": "greedy", "warmup": 100, "reps": 3, "first_ids": 32}, "engine": "mpk", "runtime": "mirage", "dtype": "bf16", "weights": "w4a8", "layout": [4, 4, 4], "cards": 4, "dry_run": false, "commit": "c52787eb5b774dfb47552a091424c41d9c755bc1", "ttft_ms": null, "itl_p50_ms": null, "itl_p95_ms": null, "decode_tok_s": null, "e2e_tok_s": null, "peak_hbm_bytes": null, "collective_count": 81, "collective_ms": null, "target": "release (4,4,4) shard", "target_mapped_weight_bytes_per_card": 76202493888, "target_stored_bytes_per_card": 127148460360, "target_device_refusal": null, "collective_alpha_us": null, "collective_time_source": "NCCL alpha estimate per token; not measured Mirage time", "collective_alpha_source": "docs/reports/alpha-measured-8xh200.md", "peak_hbm_scope": "max per card", "status": "fail", "reason": "layout (4,4,4): InterruptedError: signal 15"}
+BENCH-W4A8: FAIL layout (4,4,4): InterruptedError: signal 15
