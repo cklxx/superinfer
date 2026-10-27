@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The device profile of one short world-4 launch, on the node after node-run.sh's setup (one command, about 10 min):
+# The device profile of one short world-4 launch, on the node after node-run.sh's setup (one command, about 20 min:
+# run 2 loaded in 374-389 s and compiled in 295 s before its first token):
 #
 #   bash scripts/node-profile.sh
 #
@@ -8,7 +9,7 @@
 # difference of their ms per position. superinfer.mpk.adapters.mirage.mpk_profile then decodes each rank's last
 # recorded launch: per-iteration wall time, the critical path (exec, queue, latency) and its top op kinds, the
 # per-layer budget. REL / RANK_CACHE / MODEL_DIR as node-run.sh; MPK_PROFILE_MB [2048] sizes the buffer (about 1 MB
-# per iteration per rank; a full buffer stops recording); PROFILE_CAP_MIN [10] caps the bench.
+# per iteration per rank; a full buffer stops recording); PROFILE_CAP_MIN [25] caps the bench.
 # Last line: `MPK-PROFILE: PASS <off> ms off, <on> ms on per position (<+x%>); <rank 0's critical path>; <run dir>`
 # or `MPK-PROFILE: FAIL <why>`.
 set -uo pipefail
@@ -24,7 +25,7 @@ export RUNS=${NODE_RUNS:-$REPO/lab/runs}/node-profile-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$RUNS" || { echo "MPK-PROFILE: FAIL cannot create $RUNS"; exit 1; }
 fail() { echo "MPK-PROFILE: FAIL $*"; exit 1; }
 
-timeout --signal=INT --kill-after=60 "${PROFILE_CAP_MIN:-10}m" \
+timeout --signal=INT --kill-after=60 "${PROFILE_CAP_MIN:-25}m" \
   bash scripts/bench-eight-w4a8.sh --world 4 --model "$RANK_CACHE" > "$RUNS/bench.txt" 2>&1
 rc=$?
 bench=$(ls -d "$RUNS"/bench-eight-w4a8-* 2>/dev/null | tail -n 1)
