@@ -5,7 +5,7 @@
 Builds hc_device_harness.cu (runtime/tasks/hopper/v41_hc_hopper.cuh, one block per task, the config's hc_mult and
 hidden size) for the local card with nvcc, runs each task on seeded random inputs, and compares it with the op of the
 same name in adapters/cpu/runtime.py on the same inputs (pre_apply_norm, patch 0021: hc_pre_apply, then
-rmsnorm_hopper), stored at the CPU runtime's widths (trunk and x BF16, mixes fp32). The bound is one BF16 ulp of the CPU value (2^-7 |want|): the device sums in another order. The tasks are SIMT
+rmsnorm_hopper; post_pre_apply[_norm], patch 0022: hc_post, then those), stored at the CPU runtime's widths (trunk and x BF16, mixes fp32). The bound is one BF16 ulp of the CPU value (2^-7 |want|): the device sums in another order. The tasks are SIMT
 only, so an SM89 card runs them. Prints one line per task and `HC-DEVICE-CHECK: PASS|FAIL` with the largest error,
 or `HC-DEVICE-CHECK: SKIP <why>` without nvcc or a device. --active N (< R) passes the tasks a step of N rows, as an R-row
 plan's step of fewer tokens does (patch 0019): rows below N are checked as above, rows from N on must come back as
@@ -66,6 +66,7 @@ def build(compiler: str, arch: str, out: Path, *, batch: int, hc: int, hidden: i
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     lib = ctypes.CDLL(str(out))
     lib.hc_pre_apply_norm.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
+    lib.hc_post_pre_apply.argtypes = [ctypes.c_void_p] * 8 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_prenorm.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_split.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_sinkhorn.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int, ctypes.c_int]
@@ -170,6 +171,20 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
     before = out.clone()
     run("hc_post", _p(x), _p(trunk), _p(post), _p(comb), _p(out))
     compare("hc_post", "hc_trunk", out, want, before)
+
+    # post, then the next site's pre_apply on the trunk it stored, without and with the rmsnorm (patch 0022): trunk'
+    # against the CPU hc_post, x against the CPU hc_pre_apply (then rmsnorm_hopper) of the trunk' the task stored, so
+    # each step is held to its own bound (a trunk' value one rounding away would otherwise move x past it)
+    for fused, weight in (("hc_post_pre_apply", None), ("hc_post_pre_apply_norm", w["norm"])):
+        out, y = blank(*trunk.shape, dtype=torch.bfloat16), blank(batch, hidden, dtype=torch.bfloat16)
+        before, before_y = out.clone(), y.clone()
+        run("hc_post_pre_apply", _p(x), _p(trunk), _p(post), _p(comb), _p(pre),
+            None if weight is None else _p(weight), _p(out), _p(y), attrs["norm_eps"])
+        compare(fused, "hc_trunk", out, want, before)
+        want_y = cpu_op("hc_pre_apply", attrs, {"hc_trunk": out, "hc_pre_mix": pre})["x"]
+        if weight is not None:
+            want_y = _stored("x_norm", _KERNELS["rmsnorm_hopper"](rt, norm, {"x": want_y}, 0, 0)["x_norm"])
+        compare(fused, "x" if weight is None else "x_norm", y, want_y, before_y)
     return rows
 
 
@@ -213,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     err, ulps = max(r[0] for r in rows), max(r[1] for r in rows)
     ok = ulps <= 1.0
-    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 7 hc tasks x {len(a.threads.split(','))} block "
+    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 9 hc tasks x {len(a.threads.split(','))} block "
           f"sizes, hc_mult {attrs['hc_mult']}, hidden {hidden}, R {a.batch} rows"
           f"{'' if a.active is None else f' (step of {a.active}, rows past it unchanged)'}: max |d| {err:.3e}, "
           f"{ulps:.3f} BF16 ulp (bound 1)")

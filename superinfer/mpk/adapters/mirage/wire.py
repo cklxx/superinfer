@@ -235,6 +235,17 @@ def norm_epilogues(plan: Any) -> dict[int, Any]:
     return out
 
 
+def post_fusions(plan: Any) -> dict[int, Any]:
+    """hc_post op index -> the hc_pre_apply right after it in the plan, which it runs in the same task (patch 0022):
+    between sub-layers one task mixes the sub-layer's output into the trunk and reads the next input from it. Not a
+    pre_apply whose output a DSpark pass reads (attrs dspark_output: the verify pass's features, the draft head's
+    hidden), which keeps its own task. MPK_HC_POST_FUSION=0: none (the unfused graph, for an A/B)."""
+    if os.environ.get("MPK_HC_POST_FUSION", "1") == "0":
+        return {}
+    return {op.index: nxt for op, nxt in zip(plan.ops, plan.ops[1:], strict=False)
+            if op.name == "hc_post" and nxt.name == "hc_pre_apply" and "dspark_output" not in nxt.attrs}
+
+
 def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
     """Resolve emitted ops only; this structural audit does not validate omitted model features.
 
@@ -951,6 +962,8 @@ def _hc(w: _Wiring, op: Any) -> None:
         w.pk.v41_hc_expand_layer(w.input(op, "x"), w.output(op, "hc_trunk", dims=(b, hc * h)),
                                  w.output(op, "hc_pre_mix", dtype="fp32"), **common)
     elif op.name == "hc_pre_apply":
+        if op.index in w.fused:  # run by the hc_post before it (post_fusions)
+            return
         norm = w.epilogues.get(op.index)
         if norm is None:
             w.pk.v41_hc_pre_apply_layer(w.input(op, "hc_trunk"), w.input(op, "hc_pre_mix"), w.output(op, "x"),
@@ -978,7 +991,19 @@ def _hc(w: _Wiring, op: Any) -> None:
     else:  # hc_post: a new trunk buffer, never the one it reads
         b, _, h = op.outputs["hc_trunk"]
         x, trunk, post, comb = (w.input(op, k) for k in ("x", "hc_trunk", "hc_post_mix", "hc_comb"))
-        w.pk.v41_hc_post_layer(x, trunk, post, comb, w.output(op, "hc_trunk", dims=(b, hc * h)), **common)
+        nxt = w.posts.get(op.index)
+        if nxt is None:
+            w.pk.v41_hc_post_layer(x, trunk, post, comb, w.output(op, "hc_trunk", dims=(b, hc * h)), **common)
+            return
+        # and the next site's pre_apply on the trunk it writes: its x, or its rmsnorm's output (norm_epilogues)
+        pre, out = w.input(nxt, "hc_pre_mix"), w.output(op, "hc_trunk", dims=(b, hc * h))
+        norm = w.epilogues.get(nxt.index)
+        if norm is None:
+            w.pk.v41_hc_post_pre_apply_layer(x, trunk, post, comb, pre, out, w.output(nxt, "x"), **common)
+        else:
+            (dst,), (key,) = norm.outputs, norm.weights
+            w.pk.v41_hc_post_pre_apply_layer(x, trunk, post, comb, pre, out, w.output(norm, dst),
+                                             norm_weight=w.weight(norm, key), eps=_eps(w, norm), **common)
 
 
 def _dspark_features(w: _Wiring, op: Any) -> None:
@@ -1107,7 +1132,9 @@ class _Wiring:
         self.rope: dict[str, dict[str, Any]] = {}  # "window" | "compressed" -> its cos and sin tables
         self.q_lora_rank = plan.derived["q_lora_rank"][0]
         self.epilogues = norm_epilogues(plan)  # hc_pre_apply index -> its fused rmsnorm (patch 0021)
-        self.fused = {norm.index for norm in self.epilogues.values()}  # their registrations add no task
+        self.posts = post_fusions(plan)  # hc_post index -> the hc_pre_apply it runs (patch 0022)
+        # registrations that add no task: the fused rmsnorms and the hc_pre_applys run by an hc_post
+        self.fused = {norm.index for norm in self.epilogues.values()} | {op.index for op in self.posts.values()}
         self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
 
