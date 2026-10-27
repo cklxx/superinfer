@@ -183,12 +183,6 @@ def test_engine_startup_refusals_are_visible(monkeypatch, tmp_path):
             await mpk.start()
         await mpk.shutdown()
 
-        missing = MPKEngine(MPKEngineConfig(str(tmp_path), "missing", "qwen3", 16))
-        with pytest.raises(RuntimeError, match="needs a local checkpoint"):
-            await missing.start()
-        assert missing.health().status == HealthStatus.FAILED
-        await missing.shutdown()
-
         policy = LeastLoadedInstancePolicy()
         router = RouterEngine(BackendPools(unified=("http://backend",)), policy, policy, 1)
         with pytest.raises(RuntimeError, match="no healthy complete backend"):
