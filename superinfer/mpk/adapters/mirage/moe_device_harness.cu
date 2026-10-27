@@ -3,8 +3,7 @@
 // them (the MoE (expert stride, column tasks), the linear (column tasks)), at BATCH = 1, 4 and 8, on host buffers
 // copied to and from the device. The SwiGLU epilogue (ACT, patch 0027): the MoE's W13 on whole experts, a task's
 // gate rows from its column task (grid.y), and the linear on rows interleaved per task [gate | up]. MOE_* and LIN_*
-// come from -D. HARNESS_NO_NUM_ROWS builds against a header whose
-// tasks take no row count (the body before the row bound), for the timing baseline.
+// come from -D.
 #include "v41_packed_linear_hopper.cuh"
 
 #include <cuda_runtime.h>
@@ -14,12 +13,6 @@ using kernel::bfloat16;
 constexpr int HID = MOE_HIDDEN, INTER = MOE_INTER, EXPERTS = MOE_EXPERTS, TOPK = MOE_TOPK;
 constexpr int LO = MOE_LO, LOCAL = MOE_LOCAL, ROWS = 64, LK = LIN_K, LN = LIN_N;
 
-#ifdef HARNESS_NO_NUM_ROWS
-#define NUM_ROWS_ARG
-#else
-#define NUM_ROWS_ARG , num_rows
-#endif
-
 template <int B, bool W13>
 __global__ void moe_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s, int const *routing,
                            int const *mask, bfloat16 *out, int num_rows) {
@@ -28,10 +21,9 @@ __global__ void moe_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s
   size_t const by = blockIdx.y;
   kernel::v41_moe_packed_hopper_impl<bfloat16, B, ROWS, K, kernel::V41_PACKED_FP4, N, EXPERTS, TOPK, STRIDE, W13, LO,
                                      LOCAL>(x, w + by * ROWS * (K / 2), s + by * ROWS * (K / 32), routing, mask,
-                                            out + by * ROWS, blockIdx.x NUM_ROWS_ARG);
+                                            out + by * ROWS, blockIdx.x, num_rows);
 }
 
-#ifndef HARNESS_NO_NUM_ROWS
 constexpr int ACT_ROWS = 32;  // output columns a SwiGLU task writes
 
 template <int B>
@@ -52,15 +44,14 @@ __global__ void linear_act_kernel(bfloat16 const *x, uint8_t const *w, uint8_t c
       x, w + bx * 2 * ACT_ROWS * LK, s + bx * 2 * ACT_ROWS * (LK / 32), nullptr, out + bx * ACT_ROWS, num_rows,
       limit);
 }
-#endif
 
 template <int B>
 __global__ void linear_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s, bfloat16 const *residual,
                               bfloat16 *out, int num_rows) {
   size_t const bx = blockIdx.x;
   kernel::v41_linear_packed_hopper_impl<bfloat16, B, ROWS, LK, kernel::V41_PACKED_FP8, LK, LN, LN>(
-      x, w + bx * ROWS * LK, s + bx * ROWS * (LK / 32), residual ? residual + bx * ROWS : nullptr, out + bx * ROWS
-      NUM_ROWS_ARG);
+      x, w + bx * ROWS * LK, s + bx * ROWS * (LK / 32), residual ? residual + bx * ROWS : nullptr, out + bx * ROWS,
+      num_rows);
 }
 
 static void *up(void const *host, size_t bytes) {
@@ -158,7 +149,6 @@ extern "C" int linear_run(int batch, void const *x, void const *w, void const *s
   return -1;
 }
 
-#ifndef HARNESS_NO_NUM_ROWS
 template <int B>
 static int moe_act(void const *x, void const *w, void const *s, int const *routing, int const *mask, void *out,
                    int num_rows, int threads, float limit) {
@@ -216,9 +206,7 @@ extern "C" int linear_act_run(int batch, void const *x, void const *w, void cons
   }
   return -1;
 }
-#endif
 
-#ifndef HARNESS_NO_NUM_ROWS
 constexpr int KS = MOE_SHARED_INTER, COMBINE_ROWS = 40;  // shared intermediate per rank; output columns a task
 
 template <int B>
@@ -261,4 +249,3 @@ extern "C" int combine_run(int batch, void const *act, void const *w, void const
   }
   return -1;
 }
-#endif

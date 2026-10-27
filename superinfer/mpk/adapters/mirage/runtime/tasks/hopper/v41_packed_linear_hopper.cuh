@@ -81,15 +81,26 @@ __device__ __forceinline__ float2 v41_packed_e4m3x2(uint32_t pair) {
   return __half22float2(*reinterpret_cast<__half2 *>(&h));
 }
 
-// One E2M1 code -> float: e = 0 is 0 or 0.5, else (2 + m) * 2^e / 4.
-__device__ __forceinline__ float v41_packed_e2m1(uint32_t c) {
-  uint32_t const e = (c >> 1) & 3, m = c & 1;
-  float const mag = e ? static_cast<float>((2 + m) << e) * 0.25f
-                      : 0.5f * static_cast<float>(m);
-  return (c & 8) ? -mag : mag;
+// Four E2M1 codes (bytes b0 b1 of a word, low nibble first) -> two half2
+// holding them times 2^-14, branch-free: the 3-bit magnitude e1 e0 m placed
+// at FP16 bits 11..9 reads as 2^(e - 15) (1 + m / 2) for e > 0 and as the
+// subnormal m * 2^-15 for e = 0, i.e. the E2M1 value times 2^-14 exactly; the
+// sign bit goes to bit 15. Caller multiplies the group scale by 2^14.
+__device__ __forceinline__ void v41_packed_e2m1x4(uint32_t w, float2 &a,
+                                                  float2 &b) {
+  // codes 0, 1 of the byte pair -> half lanes 0, 1; codes 2, 3 -> the other
+  uint32_t const lo = ((w & 0x7u) << 9) | ((w & 0x8u) << 12) |
+                      ((w & 0x70u) << 21) | ((w & 0x80u) << 24);
+  uint32_t const hi = ((w & 0x700u) << 1) | ((w & 0x800u) << 4) |
+                      ((w & 0x7000u) << 13) | ((w & 0x8000u) << 16);
+  a = __half22float2(*reinterpret_cast<__half2 const *>(&lo));
+  b = __half22float2(*reinterpret_cast<__half2 const *>(&hi));
 }
 
-// The 32 weight values of group g of one row, unscaled.
+// 2^14: the factor v41_packed_group's FP4 values carry less than the codes
+constexpr float V41_PACKED_FP4_UNIT = 16384.0f;
+
+// The 32 weight values of group g of one row, unscaled (FP4: times 2^-14).
 template <int FMT>
 __device__ __forceinline__ void v41_packed_group(uint8_t const *row, int g,
                                                  float (&v)[32]) {
@@ -112,8 +123,13 @@ __device__ __forceinline__ void v41_packed_group(uint8_t const *row, int g,
 #pragma unroll
     for (int i = 0; i < 4; i++) {
 #pragma unroll
-      for (int j = 0; j < 8; j++) {
-        v[8 * i + j] = v41_packed_e2m1((words[i] >> (4 * j)) & 15);
+      for (int j = 0; j < 2; j++) { // the word's two byte pairs
+        float2 a, b;
+        v41_packed_e2m1x4(words[i] >> (16 * j), a, b);
+        v[8 * i + 4 * j] = a.x;
+        v[8 * i + 4 * j + 1] = a.y;
+        v[8 * i + 4 * j + 2] = b.x;
+        v[8 * i + 4 * j + 3] = b.y;
       }
     }
   }
@@ -151,7 +167,8 @@ __device__ __forceinline__ void v41_packed_row_dot(uint8_t const *w,
   for (int g = lane; g < GROUPS; g += 32) {
     float v[32];
     v41_packed_group<FMT>(w, g, v);
-    float const scale = v41_packed_ue8m0(s[g]);
+    float const scale =
+        v41_packed_ue8m0(s[g]) * (FMT == V41_PACKED_FP4 ? V41_PACKED_FP4_UNIT : 1.0f);
 #pragma unroll
     for (int b = 0; b < BATCH; b++) {
       acc[b] = fmaf(v41_packed_dot32(v, x + b * x_stride + g * 32), scale,
@@ -176,7 +193,8 @@ __device__ __forceinline__ void v41_packed_routed_dot(uint8_t const *w,
   for (int g = lane; g < GROUPS; g += 32) {
     float v[32];
     v41_packed_group<FMT>(w, g, v);
-    float const scale = v41_packed_ue8m0(s[g]);
+    float const scale =
+        v41_packed_ue8m0(s[g]) * (FMT == V41_PACKED_FP4 ? V41_PACKED_FP4_UNIT : 1.0f);
 #pragma unroll
     for (int b = 0; b < BATCH; b++) {
       int const slot = (slots >> (4 * b)) & 15;

@@ -23,7 +23,8 @@ rank's experts only): the rank partial within one BF16 ulp of each row's largest
 
 Timing (informational): W13 with every token routed to the same 6 local experts, at R = 1 and R = 8: the step reads
 each expert's weights once, so R = 8 costs about what R = 1 does. `--baseline REF` builds the same harness against
-REF's header (`git show REF:...`, a body without the row count) and times it too.
+REF's header (`git show REF:...`; the same task API, E3 or later), runs every case on it with the same inputs and
+times it too: the outputs must be bit-identical to REF's (a change that keeps the arithmetic, e.g. a decode).
 
 Prints one line per case, the timing lines, and `MOE-DEVICE-CHECK: PASS|FAIL`, or `MOE-DEVICE-CHECK: SKIP <why>`
 without nvcc or a device. The tasks are SIMT only, so an SM89 card runs them.
@@ -55,6 +56,7 @@ LO, LOCAL = 40, 8  # this rank's experts [40, 48)
 LIN_K, LIN_N = 5120, 4096
 SHARED_INTER = 576  # the shared expert's intermediate on one of 4 ranks (2304 / 4)
 REMOTE = (3, 100, 383)  # routed experts another rank holds
+OUTPUTS: list[torch.Tensor] = []  # every device output of a run, in order: --baseline compares two runs bitwise
 SENTINEL = 1234.0  # a dead row's output before the task: it must stay
 LIMIT = 10.0  # the release's swiglu_limit
 ACT_ROWS = 32  # moe_device_harness.cu: output columns a SwiGLU task writes
@@ -96,12 +98,12 @@ def ulps(got: torch.Tensor, want: torch.Tensor) -> float:
     return d / max(float(want.abs().max()) * 2**-7, 2**-133)
 
 
-def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS, baseline: bool = False) -> ctypes.CDLL:
+def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS) -> ctypes.CDLL:
     cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{tasks / 'hopper'}", f"-I{tasks / 'common'}",
            f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DMOE_HIDDEN={HIDDEN}", f"-DMOE_INTER={INTER}",
            f"-DMOE_EXPERTS={EXPERTS}", f"-DMOE_TOPK={TOPK}", f"-DMOE_LO={LO}", f"-DMOE_LOCAL={LOCAL}",
-           f"-DLIN_K={LIN_K}", f"-DLIN_N={LIN_N}", f"-DMOE_SHARED_INTER={SHARED_INTER}", *(["-DHARNESS_NO_NUM_ROWS"] if baseline else []), str(HARNESS),
+           f"-DLIN_K={LIN_K}", f"-DLIN_N={LIN_N}", f"-DMOE_SHARED_INTER={SHARED_INTER}", str(HARNESS),
            "-o", str(out)]
     host = shutil.which("g++-14")  # nvcc 12.8 rejects gcc 15
     if host:
@@ -112,10 +114,9 @@ def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS, baseline: bo
         + [ctypes.POINTER(ctypes.c_float)]
     lib.linear_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 5 + [ctypes.c_int] * 3 \
         + [ctypes.POINTER(ctypes.c_float)]
-    if not baseline:
-        lib.moe_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 6 + [ctypes.c_int] * 2 + [ctypes.c_float]
-        lib.linear_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 4 + [ctypes.c_int] * 2 + [ctypes.c_float]
-        lib.combine_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 9 + [ctypes.c_int] * 2
+    lib.moe_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 6 + [ctypes.c_int] * 2 + [ctypes.c_float]
+    lib.linear_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 4 + [ctypes.c_int] * 2 + [ctypes.c_float]
+    lib.combine_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 9 + [ctypes.c_int] * 2
     return lib
 
 
@@ -198,6 +199,7 @@ def check_moe(lib: ctypes.CDLL, case: Case, weights: dict, threads: int, g: torc
                          _p(out), case.live, threads, 0, ctypes.byref(ms))
         if rc != 0:
             raise RuntimeError(f"moe_run: CUDA error {rc}")
+        OUTPUTS.append(out.clone())
         want = cpu_moe(weight, x[: case.live], table[:, : case.live].contiguous(), mask, w13)
         got = out[: case.live].float()
         ratio = max(ulps(got[t, j], want[t, j]) for t in range(case.live) for j in range(TOPK))
@@ -216,6 +218,7 @@ def check_linear(lib: ctypes.CDLL, case: Case, weight: PackedWeight, threads: in
                         ctypes.byref(ms))
     if rc != 0:
         raise RuntimeError(f"linear_run: CUDA error {rc}")
+    OUTPUTS.append(out.clone())
     op = SimpleNamespace(weights={"w": (LIN_N, LIN_K)}, repeat=1)
     want = _matmul(SimpleNamespace(weight=lambda op: weight), op, x[: case.live])
     if res is not None:  # bf16(bf16(acc) + residual), as the task and linear_swapAB_hopper round
@@ -249,6 +252,7 @@ def check_act(lib: ctypes.CDLL, case: Case, weights: dict, linear: PackedWeight,
                              case.live, threads, limit)
         if rc != 0:
             raise RuntimeError(f"moe_act_run: CUDA error {rc}")
+        OUTPUTS.append(out.clone())
         got = out[: case.live].float()
         res.append((float((got - want).abs().max()),
                     max(ulps(got[t, j], want[t, j]) for t in range(case.live) for j in range(TOPK)),
@@ -266,6 +270,7 @@ def check_act(lib: ctypes.CDLL, case: Case, weights: dict, linear: PackedWeight,
         rc = lib.linear_act_run(case.rows, _p(xl), _p(codes), _p(scale), _p(out), case.live, threads, limit)
         if rc != 0:
             raise RuntimeError(f"linear_act_run: CUDA error {rc}")
+        OUTPUTS.append(out.clone())
         got = out[: case.live].float()
         res.append((float((got - want).abs().max()), max(ulps(got[t], want[t]) for t in range(case.live)),
                     bool((out[case.live:] == SENTINEL).all())))
@@ -294,6 +299,7 @@ def check_combine(lib: ctypes.CDLL, case: Case, weights: dict, threads: int, g: 
                          _p(shared.codes), _p(s_scale), _p(out), case.live, threads)
     if rc != 0:
         raise RuntimeError(f"combine_run: CUDA error {rc}")
+    OUTPUTS.append(out.clone())
     got = out[live].float()
     return [("experts_w2+shared_w2+combine", float((got - want).abs().max()),
              max(ulps(got[t], want[t]) for t in range(case.live)), bool((out[case.live:] == SENTINEL).all()))]
@@ -330,10 +336,37 @@ def timing(lib: ctypes.CDLL, weight: PackedWeight, linear: PackedWeight, threads
             line("linear_packed FP8", LIN_N * LIN_K * 33 / 32 / 1e6, lin)]
 
 
+def cases(lib: ctypes.CDLL, arch: str, a: argparse.Namespace, g: torch.Generator, weights: dict,
+          linear: PackedWeight, show: bool) -> bool:
+    """Every case on `lib`; True when all pass. `show`: print each case's line."""
+    ok = True
+    show and print(f"MOE-DEVICE-CHECK: sm_{arch}, {a.threads} threads, experts {LO}..{LO + LOCAL - 1} of {EXPERTS} "
+          f"held (FP4), top-{TOPK}; linear FP8 [{LIN_N}, {LIN_K}]")
+    for case in CASES:
+        if case.kind == "act":
+            for task, diff, ratio, dead, past, unclamped in check_act(lib, case, weights, linear, a.threads,
+                                                                      g):
+                good = ratio <= 1 and dead and (past == 0 or unclamped > 1)
+                ok &= good
+                show and print(f"MOE-DEVICE-CHECK {task} {case.name}: {'ok' if good else 'FAIL'} max |d| {diff:.3e}, "
+                      f"{ratio:.2f} of one BF16 ulp; dead rows {'untouched' if dead else 'WRITTEN'}; "
+                      f"{past} gate/up values past {LIMIT:g}, the unclamped kernel {unclamped:.1f} ulp off")
+            continue
+        rows = check_moe(lib, case, weights, a.threads, g) if case.kind == "moe" else \
+            check_combine(lib, case, weights, a.threads, g) if case.kind == "combine" else \
+            check_linear(lib, case, linear, a.threads, g)
+        for task, diff, ratio, dead in rows:
+            good = ratio <= 1 and dead
+            ok &= good
+            show and print(f"MOE-DEVICE-CHECK {task} {case.name}: {'ok' if good else 'FAIL'} max |d| {diff:.3e}, "
+                  f"{ratio:.2f} of one BF16 ulp; dead rows {'untouched' if dead else 'WRITTEN'}")
+    return ok
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--threads", type=int, default=128, help="block size: wire.BLOCK")
-    p.add_argument("--baseline", help="also time the task body at this git ref")
+    p.add_argument("--baseline", help="also run every case and time the task body at this git ref: outputs bit-identical")
     p.add_argument("--iters", type=int, default=200)
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args(argv)
@@ -347,27 +380,7 @@ def main(argv: list[str] | None = None) -> int:
             g = torch.Generator().manual_seed(a.seed)
             weights = {True: experts(g, True), False: experts(g, False)}
             linear = dense(g)
-            ok = True
-            print(f"MOE-DEVICE-CHECK: sm_{arch}, {a.threads} threads, experts {LO}..{LO + LOCAL - 1} of {EXPERTS} "
-                  f"held (FP4), top-{TOPK}; linear FP8 [{LIN_N}, {LIN_K}]")
-            for case in CASES:
-                if case.kind == "act":
-                    for task, diff, ratio, dead, past, unclamped in check_act(lib, case, weights, linear, a.threads,
-                                                                              g):
-                        good = ratio <= 1 and dead and (past == 0 or unclamped > 1)
-                        ok &= good
-                        print(f"MOE-DEVICE-CHECK {task} {case.name}: {'ok' if good else 'FAIL'} max |d| {diff:.3e}, "
-                              f"{ratio:.2f} of one BF16 ulp; dead rows {'untouched' if dead else 'WRITTEN'}; "
-                              f"{past} gate/up values past {LIMIT:g}, the unclamped kernel {unclamped:.1f} ulp off")
-                    continue
-                rows = check_moe(lib, case, weights, a.threads, g) if case.kind == "moe" else \
-                    check_combine(lib, case, weights, a.threads, g) if case.kind == "combine" else \
-                    check_linear(lib, case, linear, a.threads, g)
-                for task, diff, ratio, dead in rows:
-                    good = ratio <= 1 and dead
-                    ok &= good
-                    print(f"MOE-DEVICE-CHECK {task} {case.name}: {'ok' if good else 'FAIL'} max |d| {diff:.3e}, "
-                          f"{ratio:.2f} of one BF16 ulp; dead rows {'untouched' if dead else 'WRITTEN'}")
+            ok = cases(lib, arch, a, g, weights, linear, True)
             print("\n".join(timing(lib, weights[True], linear, a.threads, a.iters, g, "this tree")))
             if a.baseline:
                 base = Path(tmp) / "base"
@@ -376,7 +389,17 @@ def main(argv: list[str] | None = None) -> int:
                 (base / "hopper" / Path(HEADER).name).write_bytes(subprocess.run(
                     ["git", "show", f"{a.baseline}:{HEADER}"], check=True, capture_output=True,
                     cwd=HERE.parents[3]).stdout)
-                old = build(compiler, arch, Path(tmp) / "base.so", tasks=base, baseline=True)
+                old = build(compiler, arch, Path(tmp) / "base.so", tasks=base)
+                ours = OUTPUTS[:]
+                OUTPUTS.clear()
+                g = torch.Generator().manual_seed(a.seed)
+                weights = {True: experts(g, True), False: experts(g, False)}
+                cases(old, arch, a, g, weights, dense(g), False)
+                same = sum(bool((x.view(torch.int16) == y.view(torch.int16)).all()) for x, y in zip(ours, OUTPUTS))
+                exact = same == len(ours) == len(OUTPUTS)
+                ok &= exact
+                print(f"MOE-DEVICE-CHECK bit-exact vs {a.baseline}: {same} of {len(ours)} case outputs identical "
+                      f"({'ok' if exact else 'FAIL'})")
                 print("\n".join(timing(old, weights[True], linear, a.threads, a.iters, g, f"baseline {a.baseline}")))
     except (subprocess.CalledProcessError, RuntimeError, OSError) as exc:
         detail = getattr(exc, "stderr", "") or str(exc)
