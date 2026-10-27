@@ -7,6 +7,7 @@
 #   MODEL_DIR=/workspace bash scripts/preflight-node.sh single|single-real|eight
 #
 # MODEL_DIR: where the checkpoint or the fixture goes (its filesystem is the disk row) [/workspace, else $HOME].
+# PREFLIGHT_SCRIPTS overrides scripts/ for the tmpdir-pins row (tests use stubs).
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/node-env.sh"
 cd "$REPO" || exit 2
@@ -49,6 +50,11 @@ if [ -n "$probe" ] && echo ok > "$probe"; then
   if [ "$free" -ge 20 ]; then row OK tmpdir "TMPDIR=$TMPDIR writable, ${free} GB free"
   else row FAIL tmpdir "TMPDIR=$TMPDIR has ${free} GB free, need 20 — export TMPDIR=/workspace/tmp"; fi
 else row FAIL tmpdir "TMPDIR=$TMPDIR is not writable (no $(dirname "$TMPDIR")?) — export TMPDIR=/workspace/tmp"; fi
+
+# 3b. no stage script pins TMPDIR to the desktop's disk (bench-eight-w4a8.sh and bench-dspark.sh did, 2026-10-27)
+pins=$(grep -HnE '^[[:space:]]*export TMPDIR=/data' "${PREFLIGHT_SCRIPTS:-$REPO/scripts}"/*.sh 2>/dev/null | head -n3 | tr '\n' ' ')
+if [ -z "$pins" ]; then row OK tmpdir-pins "no script exports TMPDIR=/data unconditionally"
+else row FAIL tmpdir-pins "${pins}— use: if [ -d /data ]; then export TMPDIR=/data/tmp; else export TMPDIR=\${TMPDIR:-/workspace/tmp}; fi"; fi
 
 # 4. disk for the checkpoint
 if [ -d "$MODEL_DIR" ]; then
