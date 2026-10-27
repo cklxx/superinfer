@@ -374,7 +374,7 @@ def device_missing() -> list[str]:
 
 
 def device(worlds: list[int]) -> int:
-    """The device path: refuse before loading anything when it cannot run; never a fake number."""
+    """The device path: refuse before loading anything when it cannot run; never an invented number."""
     if not (torch.cuda.is_available() and torch.cuda.device_count() > 0):
         print("DSPARK-EXEC: REFUSED no CUDA device")
         return 0
