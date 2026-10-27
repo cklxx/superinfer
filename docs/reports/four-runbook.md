@@ -131,7 +131,7 @@ It prints the plan first, then `STEP <n> <name>: …` as each step starts and en
 | 6 | accept | 35 | 50 | `node-reference-check.sh --accept`: DSpark acceptance on the reference model (below); it converts the backbone ref-full reuses. Only if the budget holds it and every later ungated step | `DSPARK-ACCEPT:` |
 | 7 | ref-full | 40 | 45 | `node-reference-check.sh --full`, only if the budget still holds it and every later ungated step | `REFERENCE-CHECK full:` |
 | 8 | hop | 5 | 10 | `hop_latency --out <run>/hop`: the megakernel's per-hop handoff, world 1, a chain and a 128-wide fan | `HOP-LATENCY:` |
-| 9 | profile | 20 | 25 | `node-profile.sh` (a load and a compile before its first token: ~6.5 + ~5 min in run 2), SKIP when it is not in the tree | `MPK-PROFILE:` |
+| 9 | profile | 20 | 30 | `node-profile.sh` (a load and a compile before its first token: ~6.5 + ~5 min in run 2; its own cap is 25, so its FAIL line lands before this timeout), SKIP when it is not in the tree | `MPK-PROFILE:` |
 | 10 | bench | 25 | 95 | `node-run.sh four --bench-only`: 2048 + 256, BENCH_WARMUP=2, `--alpha-report` from step 3 when it passed, the hang watch, the evidence | `NODE-RUN four:` |
 | 11 | bench-local | 25 | 95 | the same with `W4A8_DIAG_LOCAL_ALLREDUCE=1`, for the collective A/B | `BENCH-eight-W4A8: … DIAG …` |
 | 12 | collect | 3 | 10 | `node-collect.sh final` | `COLLECT final: <md5> …` |

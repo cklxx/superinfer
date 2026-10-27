@@ -14,11 +14,11 @@
 #   ref-l4        10    15     node-reference-check.sh --layers 4, 1100 in (REFERENCE-CHECK layers 4:)
 #   accept        35    50     node-reference-check.sh --accept: DSpark acceptance (tau at k 1/2/4/5) of the release's
 #                              draft on the reference model, 6 prompts x 256 greedy ids; converts the backbone for
-#                              ref-full; only if the budget still holds it and every later step (DSPARK-ACCEPT:)
-#   ref-full      40    45     node-reference-check.sh --full, only if the budget still holds it and every later step
+#                              ref-full; only if the budget holds it and the later ungated steps (DSPARK-ACCEPT:)
+#   ref-full      40    45     node-reference-check.sh --full, only if the budget holds it and the later ungated steps
 #   hop            5    10     hop_latency: per-hop cost of the megakernel's handoff, world 1 (no NVSHMEM, so no
 #                              self-test needed), a chain and a 128-wide fan, 4 builds of ~1.5 min (HOP-LATENCY:)
-#   profile       20    25     scripts/node-profile.sh, SKIP by name when absent; run 2 loaded in ~6.5 min and
+#   profile       20    30     scripts/node-profile.sh, SKIP by name when absent; run 2 loaded in ~6.5 min and
 #                              compiled in ~5 before its first token (MPK-PROFILE:)
 #   bench         25    95     node-run.sh four --bench-only: 2048 + 256, BENCH_WARMUP=2, the step-3 alpha when it
 #                              passed, hang watch, evidence (NODE-RUN four:)
@@ -50,17 +50,17 @@ RUN=${NODE_RUNS:-$REPO/lab/runs}/node-run3-$(date -u +%Y%m%dT%H%M%SZ)-$SHA
 mkdir -p "$RUN" || { echo "NODE-RUN3: FAIL cannot create $RUN"; exit 1; }
 exec > >(tee -a "$RUN/node-run3.txt") 2>&1
 
-# name|estimate min|timeout min|the verdict line's pattern (grep -E)
+# name|estimate min|timeout min|the verdict line's pattern (grep -E, no |: it is the field separator)
 STEPS=(
   "setup|25|35|^NODE-RUN four: "
   "selftest|2|5|^NVSHMEM-SELFTEST: "
   "alpha|3|6|^NVSHMEM-ALPHA: "
   "ref-l2|15|25|^REFERENCE-CHECK: "
   "ref-l4|10|15|^REFERENCE-CHECK layers 4: "
-  "accept|35|50|^DSPARK-ACCEPT: (PASS|FAIL)"
+  "accept|35|50|^DSPARK-ACCEPT: [A-Z]"
   "ref-full|40|45|^REFERENCE-CHECK full: "
   "hop|5|10|^HOP-LATENCY: "
-  "profile|20|25|^MPK-PROFILE: "
+  "profile|20|30|^MPK-PROFILE: "
   "bench|25|95|^NODE-RUN four: "
   "bench-local|25|95|^BENCH-eight-W4A8: "
   "collect|3|10|^COLLECT final: "
@@ -136,7 +136,7 @@ for i in "${!STEPS[@]}"; do
       status=FAIL
     fi
     last=$(grep -v '^\s*$' "$log" | tail -n 1)
-    [[ -n "$line" ]] || line="exit $rc, no verdict line; ${last:+last: $last}${last:-empty log}"
+    [[ -n "$line" ]] || line="exit $rc, no verdict line; ${last:+last: $last}"; [[ -n "$last" ]] || line+="empty log"
   fi
   STATUS[$name]=$status
   [[ "$name" == selftest ]] && SELFTEST_LINE=$line
