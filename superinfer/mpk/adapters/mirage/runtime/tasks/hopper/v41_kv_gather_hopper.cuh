@@ -20,6 +20,8 @@
 //   cache_c uint8 [NUM_C_SLOTS, RECORD]       compressed records in logical
 //                                             order (nullptr if TOPK == 0)
 //   rows    T     [WINDOW_ROWS + TOPK, HEAD_DIM]   this row's
+//   valid   int32 [WINDOW_ROWS + TOPK]        1 where rows holds a record the
+//                                             query sees, else 0 (and rows 0)
 //   row     int                               the row t of the pass
 // RECORD = HEAD_DIM + HEAD_DIM / 32 ([E4M3 codes | UE8M0 per 32 lanes]).
 // Row t's position is p_t = kv_len - num_tokens + t: the store has written
@@ -29,9 +31,9 @@
 // WINDOW_ROWS + j is compressed position topk[j]. A row t >= num_tokens (a
 // pass shorter than the plan's rows, a decode step through an R-row plan)
 // returns at once, as do the split and merge of that row. A window row past
-// n, and a top-k entry that is -1 or outside the cache, is written as zeros:
-// the split counts every row, so those rows are only correct once the window
-// and the top-k are full (see docs/glue6-fe-summary.md).
+// n, and a top-k entry that is -1 or outside the cache, is written as zeros
+// with valid 0: the split skips it, as the CPU reference gathers only the rows
+// that exist (adapters/cpu/runtime.py _kv_gather).
 // No shared memory. Any blockDim.x.
 
 namespace kernel {
@@ -48,6 +50,7 @@ __device__ __forceinline__ void
                               void const *topk_ptr,
                               void const *cache_c_ptr,
                               void *rows_ptr,
+                              void *valid_ptr,
                               int const *qo_indptr_buffer_ptr,
                               int const *paged_kv_indptr_buffer_ptr,
                               int const *paged_kv_last_page_len_buffer_ptr,
@@ -58,6 +61,7 @@ __device__ __forceinline__ void
   int const *topk = static_cast<int const *>(topk_ptr);
   uint8_t const *cache_c = static_cast<uint8_t const *>(cache_c_ptr);
   T *rows = static_cast<T *>(rows_ptr);
+  int *valid = static_cast<int *>(valid_ptr);
 
   int num_tokens, kv_len;
   v41_step<PAGE_SIZE>(qo_indptr_buffer_ptr, paged_kv_indptr_buffer_ptr,
@@ -83,6 +87,9 @@ __device__ __forceinline__ void
     }
     rows[k] = static_cast<T>(record ? v41_record_value<HEAD_DIM>(record, d)
                                     : 0.0f);
+    if (d == 0) {
+      valid[r] = record != nullptr;
+    }
   }
 }
 

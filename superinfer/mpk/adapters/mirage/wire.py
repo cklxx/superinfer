@@ -603,8 +603,8 @@ def _attend_split(w: _Wiring, op: Any) -> None:
     rows, splits, heads = op.outputs["partial"][:3]  # one task per tile and token row
     lse = w.side_buffer(op, "partial_lse", (rows, splits, heads))
     w.pk.v41_sparse_mla_split_layer(input=w.input(op, "q", view=True), rows=w.input(op, "rows"),
-                                    output=(partial, lse), grid_dim=(splits, rows, 1), block_dim=BLOCK,
-                                    softmax_scale=w.plan.derived["head_dim"][0] ** -0.5)
+                                    valid=w.env["rows_valid"], output=(partial, lse), grid_dim=(splits, rows, 1),
+                                    block_dim=BLOCK, softmax_scale=w.plan.derived["head_dim"][0] ** -0.5)
 
 
 def _attend_merge(w: _Wiring, op: Any) -> None:
@@ -659,8 +659,9 @@ def _swa_kv_store(w: _Wiring, op: Any) -> None:
 def _kv_gather(w: _Wiring, op: Any) -> None:
     sparse = "kv_cache_c" in op.inputs
     rows = w.output(op, "rows")
+    valid = w.side_buffer(op, "rows_valid", op.outputs["rows"][:2], dtype="int32")  # the split's mask
     w.pk.v41_kv_gather_layer(swa=w.input(op, "swa_cache"), topk=w.input(op, "out") if sparse else None,
-                             cache_c=w.input(op, "kv_cache_c") if sparse else None, output=rows,
+                             cache_c=w.input(op, "kv_cache_c") if sparse else None, output=rows, valid=valid,
                              grid_dim=(1, op.outputs["rows"][0], 1),
                              block_dim=BLOCK, head_dim=w.plan.derived["head_dim"][0],
                              window_rows=op.outputs["rows"][1] - (op.inputs["out"][1] if sparse else 0))
@@ -1041,9 +1042,10 @@ class _Wiring:
         self.env[key] = t
         return t
 
-    def side_buffer(self, op: Any, key: str, dims: tuple[int, ...]) -> Any:
-        """An fp32 buffer a task writes beside its plan output, for a later task (the split pass's LSE)."""
-        t = self.pk.new_tensor(dims=dims, dtype=self.pkm.float32, name=self._name(op, key), io_category="cuda_tensor")
+    def side_buffer(self, op: Any, key: str, dims: tuple[int, ...], dtype: str = "fp32") -> Any:
+        """A buffer a task writes beside its plan output, for a later task (the split pass's LSE, the gather's mask)."""
+        t = self.pk.new_tensor(dims=dims, dtype=getattr(self.pkm, _PK_DTYPES[dtype]), name=self._name(op, key),
+                               io_category="cuda_tensor")
         self.env[key] = t
         return t
 
@@ -1599,7 +1601,9 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                              output=(new("kv_cache_c1", (pages, PAGE_SIZE, record), "uint8"), new("kv_c1", (1, hd))),
                              state=None, grid_dim=grid, block_dim=BLOCK, rotary_dim=rope, ratio=1, eps=eps,
                              interleaved=V41_ROPE_INTERLEAVED)
-    pk.v41_kv_gather_layer(swa=swa, topk=topk_out, cache_c=cache_c, output=rows, grid_dim=grid, block_dim=BLOCK,
+    valid = new("rows_valid", (1, window + itopk), "int32")
+    pk.v41_kv_gather_layer(swa=swa, topk=topk_out, cache_c=cache_c, output=rows, valid=valid, grid_dim=grid,
+                           block_dim=BLOCK,
                            head_dim=hd, window_rows=window)
     # a window-only layer: its own ring (a ring feeding two gathers would fork a join producer, which the task
     # graph refuses; the plan's ring has one reader, its layer's gather)
@@ -1608,9 +1612,10 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                               cos=cos, sin=sin, output=swa_w, grid_dim=grid, block_dim=BLOCK, head_dim=hd,
                               rotary_dim=rope, kv_offset=ql, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
     pk.v41_kv_gather_layer(swa=swa_w, topk=None, cache_c=None, output=new("window_rows", (1, window, hd)),
+                           valid=new("window_rows_valid", (1, window), "int32"),
                            grid_dim=grid, block_dim=BLOCK, head_dim=hd, window_rows=window)
     partial, lse = new("partial", (1, splits, heads, hd), "fp32"), new("lse", (1, splits, heads), "fp32")
-    pk.v41_sparse_mla_split_layer(input=new("q", (1, heads, hd)), rows=rows, output=(partial, lse),
+    pk.v41_sparse_mla_split_layer(input=new("q", (1, heads, hd)), rows=rows, valid=valid, output=(partial, lse),
                                   grid_dim=(splits, 1, 1), block_dim=BLOCK, softmax_scale=hd ** -0.5)
     attn = new("attn_out", (1, heads * hd))
     pk.v41_sparse_mla_merge_layer(input=(partial, lse), sink=attach("sink", (heads,), torch.float32), output=attn,
@@ -1619,14 +1624,16 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                               output=new("attn_out_rope", (1, heads * hd)), grid_dim=(heads // 8, 1, 1),
                               block_dim=BLOCK, head_dim=hd, rotary_dim=rope, interleaved=V41_ROPE_INTERLEAVED)
     # the R-row chain at R_MAX token rows (patch 0014): one gather, split and merge task per row, grid.y
-    rows_r = new("rows_r", (R_MAX, window + itopk, hd))
+    rows_r, valid_r = new("rows_r", (R_MAX, window + itopk, hd)), new("rows_valid_r", (R_MAX, window + itopk), "int32")
     pk.v41_kv_gather_layer(swa=new("swa_cache_r", (1, window + R_MAX, record), "uint8"),
                            topk=new("index_topk_r", (R_MAX, itopk), "int32"),
                            cache_c=new("kv_cache_c_r", (pages, PAGE_SIZE, record), "uint8"), output=rows_r,
+                           valid=valid_r,
                            grid_dim=(1, R_MAX, 1), block_dim=BLOCK, head_dim=hd, window_rows=window)
     partial_r = new("partial_r", (R_MAX, splits, heads, hd), "fp32")
     lse_r = new("lse_r", (R_MAX, splits, heads), "fp32")
-    pk.v41_sparse_mla_split_layer(input=new("q_r", (R_MAX, heads, hd)), rows=rows_r, output=(partial_r, lse_r),
+    pk.v41_sparse_mla_split_layer(input=new("q_r", (R_MAX, heads, hd)), rows=rows_r, valid=valid_r,
+                                  output=(partial_r, lse_r),
                                   grid_dim=(splits, R_MAX, 1), block_dim=BLOCK, softmax_scale=hd ** -0.5)
     pk.v41_sparse_mla_merge_layer(input=(partial_r, lse_r), sink=attach("sink_r", (heads,), torch.float32),
                                   output=new("attn_out_r", (R_MAX, heads * hd)), grid_dim=(heads // 8, R_MAX, 1),
