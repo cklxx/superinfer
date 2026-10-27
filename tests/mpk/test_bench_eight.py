@@ -228,10 +228,16 @@ def test_local_snapshot_is_read_through_a_manifest_and_serves_the_same_rank_byte
     rank0 = next((tmp_path / "view").glob("*/rank-0"))
     assert not list(rank0.glob("*.safetensors"))
     manifest = rank0 / "manifest.json"
-    tensors = json.loads(manifest.read_text())["tensors"]
+    assert manifest.is_symlink()
+    data = json.loads(manifest.read_text())
+    assert data["rank"] == 0 and data["world"] == 8
+    tensors = data["tensors"]
     assert {Path(e["source"]) for e in tensors.values()} == {(src / "model.safetensors").resolve()}
     sparse = rank_bytes(next((tmp_path / "http").glob("*/rank-0")))
     assert sparse and {name: read_tensor(manifest, name) for name in tensors} == sparse
+    # the announced per-load read is exactly the bytes the sparse HTTP fetch hands the same rank
+    served = int(re.search(r"payload reads/load=(\d+) B", viewed.stdout).group(1))
+    assert served == sum(map(len, sparse.values()))
 
 
 def test_rank_cache_inside_the_snapshot_is_refused(tmp_path):
