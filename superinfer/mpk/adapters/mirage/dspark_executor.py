@@ -12,13 +12,13 @@ pieces that are still missing (device_missing) instead of producing a number.
 from __future__ import annotations
 
 import argparse
-import copy
 import hashlib
 import importlib.util
 import json
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
@@ -29,6 +29,8 @@ from superinfer.mpk.adapters.mirage import single_card as sc
 from superinfer.mpk.adapters.mirage.dspark_bench import POLICIES, require, selected_length
 from superinfer.mpk.builders import weights
 from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+from superinfer.mpk.builders.dspark_draft import BLOCK_TOKENS, build_dspark_draft_plan, draft_aliases, draft_config, draft_index
+from superinfer.mpk.builders.dspark_heads import GOLDEN
 from superinfer.mpk.builders.packed_weight import PackedWeight
 
 RUNTIME = Path(__file__).resolve().parent / "runtime"
@@ -103,39 +105,8 @@ def write_fixture(root: Path, seed: int, compressed: bool = False) -> None:
     (root / weights.INDEX).write_text(json.dumps(index, indent=2) + "\n")
 
 
-def draft_config(cfg: dict) -> dict:
-    cfg = copy.deepcopy(cfg)
-    t = cfg["text_config"]
-    n = t["num_nextn_predict_layers"]
-    t.update(
-        num_hidden_layers=n,
-        n_routed_experts=t["dspark_n_routed_experts"],
-        num_experts_per_tok=t["dspark_num_experts_per_tok"],
-        first_k_dense_replace=0,
-        compress_ratios=[0] * (2 * n),
-        kv_source_layer_ids=list(range(n)),
-        index_source_layer_ids=list(range(n)),
-        engram_layer_ids=[],
-    )
-    return cfg
-
-
-def draft_aliases(tensors, last: int) -> dict[str, str]:
-    """Draft-plan tensor name -> checkpoint name: the mtp.* layers as layers.*, the shared embedding and head."""
-    aliases = {"embed.weight": "embed.weight", "head.weight": "head.weight", "norm.weight": f"mtp.{last}.norm.weight"}
-    for name in tensors:
-        if name.startswith("mtp.") and name.split(".", 2)[2].startswith(("attn", "ffn", "hc_")):
-            aliases[name.replace("mtp.", "layers.", 1)] = name
-    return aliases
-
-
-def draft_index(index: weights.CheckpointIndex, aliases: dict[str, str]) -> weights.CheckpointIndex:
-    return replace(index, config=draft_config(index.config),
-                   tensors={name: index.tensors[src] for name, src in aliases.items() if src in index.tensors})
-
-
-def bind(index: weights.CheckpointIndex, world: int, max_len: int, rows: int = 1) -> CPURuntime:
-    plan = build_v41_graph(index.config, seq_len=max_len - 1, max_new=1, rows=rows)
+def bind(index: weights.CheckpointIndex, world: int, max_len: int, rows: int = 1, plan: Any = None) -> CPURuntime:
+    plan = plan or build_v41_graph(index.config, seq_len=max_len - 1, max_new=1, rows=rows)
     pmap = weights.map_parameters(index, plan, packed_weights=True)
     kw = dict(config=index.config, max_batch_size=1, max_model_len=max_len, weights=pmap)
     return CPURuntime(plan, **kw) if world == 1 else CPUGroupRuntime(plan, world=world, **kw)
@@ -146,8 +117,9 @@ def ranks(runtime: CPURuntime) -> list[CPURuntime]:
 
 
 def block(runtime: CPURuntime, token_ids: list[int], start: int) -> list[dict]:
-    """The draft block as one R-row pass (R = len(token_ids)) through the real plan ops, with bidirectional block
-    attention: every row gathers the same window, the committed context and the whole block.
+    """The draft block as one R-row pass (R = len(token_ids)) through the draft plan's ops (build_dspark_draft_plan),
+    with bidirectional block attention (its block gathers): every row gathers the same window, the committed context
+    and the whole block. token_ids[0] is the golden token, which the plan's scatter puts in slot 0.
 
     Every row's KV store runs before any row gathers that layer. The group executes each reduction once for all
     rows, as the device's one pass does, and counts it once.
@@ -155,30 +127,25 @@ def block(runtime: CPURuntime, token_ids: list[int], start: int) -> list[dict]:
     rs = ranks(runtime)
     for rank in rs:
         rank.resident_weight_bytes()
-        rank.block_start = max(0, start - rank.cfg["sliding_window"])
-        rank.block_end = start + len(token_ids)
-    envs = [{"tokens": torch.tensor([[token] for token in token_ids], dtype=torch.int64)} for _ in rs]
+    envs = [{BLOCK_TOKENS: torch.tensor([[0]] + [[token] for token in token_ids[1:]], dtype=torch.int64),
+             GOLDEN: torch.tensor([[token_ids[0]]], dtype=torch.int64)} for _ in rs]
     last = start + len(token_ids) - 1  # the R-row pass names its last row's position
-    try:
-        with torch.inference_mode():
-            for ops in zip(*(rank.plan.ops for rank in rs), strict=True):
-                if ops[0].name in ("allreduce", "argmax_allreduce"):
-                    runtime.collective_count += 1
-                    key = "x_partial" if ops[0].name == "allreduce" else "argmax_slots"
-                    dtype = torch.float64 if key == "x_partial" else torch.float32
-                    total = envs[0][key].to(dtype)
-                    for env in envs[1:]:
-                        total = total + env[key].to(dtype)
-                    for env in envs:
-                        env["x" if key == "x_partial" else key] = _stored("x" if key == "x_partial" else key, total)
-                else:
-                    for rank, op, env in zip(rs, ops, envs, strict=True):
-                        rank._apply(op, env, 0, last)
-        return [{"hidden": envs[0]["x"][t:t + 1], "logits": torch.cat([e["logits"][t].float() for e in envs])}
-                for t in range(len(token_ids))]
-    finally:
-        for rank in rs:
-            rank.block_start = rank.block_end = None
+    with torch.inference_mode():
+        for ops in zip(*(rank.plan.ops for rank in rs), strict=True):
+            if ops[0].name in ("allreduce", "argmax_allreduce"):
+                runtime.collective_count += 1
+                key = "x_partial" if ops[0].name == "allreduce" else "argmax_slots"
+                dtype = torch.float64 if key == "x_partial" else torch.float32
+                total = envs[0][key].to(dtype)
+                for env in envs[1:]:
+                    total = total + env[key].to(dtype)
+                for env in envs:
+                    env["x" if key == "x_partial" else key] = _stored("x" if key == "x_partial" else key, total)
+            else:
+                for rank, op, env in zip(rs, ops, envs, strict=True):
+                    rank._apply(op, env, 0, last)
+    return [{"hidden": envs[0]["x"][t:t + 1], "logits": torch.cat([e["logits"][t].float() for e in envs])}
+            for t in range(len(token_ids))]
 
 
 class Executor:
@@ -195,7 +162,9 @@ class Executor:
         self.target.observe(self.features)
         last = self.t["num_nextn_predict_layers"] - 1
         aliases = draft_aliases(self.index.tensors, last)
-        self.draft = bind(draft_index(self.index, aliases), world, max_len)
+        dindex = draft_index(self.index, aliases)
+        self.draft = bind(dindex, world, max_len, plan=build_dspark_draft_plan(
+            self.cfg, k=self.t["dspark_block_size"], seq_len=max_len - 1, max_new=1, offset=False))
         reverse = {src: name for name, src in aliases.items()}
         self.heads = {}
         head_names = {
@@ -485,7 +454,7 @@ def device_plan(worlds: list[int], protocol: sc.Protocol) -> dict:
     t = index.config["text_config"]
     last = t["num_nextn_predict_layers"] - 1
     dindex = draft_index(index, draft_aliases(index.tensors, last))
-    dplan = build_v41_graph(dindex.config, seq_len=protocol.prompt, max_new=protocol.out)
+    dplan = build_dspark_draft_plan(index.config, seq_len=protocol.prompt, max_new=protocol.out, offset=False)
     dmap = weights.map_parameters(dindex, dplan)
     require(not dmap.unmapped_ops, f"draft plan ops without release tensors: {dmap.unmapped_ops[:3]}")
     heads = {name: [index.tensors[name].dtype, list(index.tensors[name].shape)] for name in HEAD_TENSORS}

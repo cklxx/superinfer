@@ -24,7 +24,7 @@ norm mtp.<last>.norm.
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -56,7 +56,7 @@ def draft_config(cfg: Mapping[str, Any]) -> dict:
     return cfg
 
 
-def draft_aliases(tensors, last: int) -> dict[str, str]:
+def draft_aliases(tensors: Iterable[str], last: int) -> dict[str, str]:
     """Draft-plan tensor name -> checkpoint name, for a plan of its own (layers 0..2): the mtp.* layers as layers.*,
     the shared embedding and head."""
     aliases = {"embed.weight": "embed.weight", "head.weight": "head.weight", "norm.weight": f"mtp.{last}.norm.weight"}

@@ -237,11 +237,13 @@ def tp_shards(plan: Any, world: int = WORLD, *, config: Mapping[str, Any] | None
 
 def check_tp_shards(plan: Any, shards: Sequence[TPShard]) -> None:
     """ShardError unless every rank plan is the plan op for op (each source once, in order) plus one allreduce after
-    every o_proj and every moe_combine and the argmax one, the ranks run the same op sequence, and their expert and
+    every o_proj and every moe_combine and the argmax one (if any), the ranks run the same op sequence, and their expert and
     vocab ranges tile the plan's exactly."""
     world = len(shards)
     v = {k: val for k, (val, _) in plan.derived.items()}
-    want = sum(op.name in ("o_proj", "moe_combine") for op in plan.ops) + 1
+    # the argmax one when the plan has an argmax (the DSpark draft pass ends at its rank-local logits)
+    want = sum(op.name in ("o_proj", "moe_combine") for op in plan.ops)
+    want += any(op.name == "argmax_partial" for op in plan.ops)
     for shard in shards:
         cut = [i for i in shard.source if i is not None]
         if cut != [op.index for op in plan.ops]:
