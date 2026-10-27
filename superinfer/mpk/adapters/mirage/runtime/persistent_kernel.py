@@ -3493,12 +3493,18 @@ class PersistentKernel:
         self,
         *,
         deps_path=None,
-        nvshmem_inc_path="/usr/include/nvshmem_12/",
-        nvshmem_lib_path="/usr/lib/x86_64-linux-gnu/",
-        mpi_inc_path="/usr/include/",
-        mpi_lib_path="/usr/lib/",
+        nvshmem_inc_path=None,
+        nvshmem_lib_path=None,
+        mpi_inc_path=None,
+        mpi_lib_path=None,
         **kwargs,
     ):
+        # superinfer: a world > 1 build needs nvshmem.h, libnvshmem_device.a, mpi.h and libmpi.so. An argument wins,
+        # then MPK_NVSHMEM_INC / MPK_NVSHMEM_LIB / MPK_MPI_INC / MPK_MPI_LIB, then 63af900's defaults.
+        nvshmem_inc_path = nvshmem_inc_path or os.environ.get("MPK_NVSHMEM_INC") or "/usr/include/nvshmem_12/"
+        nvshmem_lib_path = nvshmem_lib_path or os.environ.get("MPK_NVSHMEM_LIB") or "/usr/lib/x86_64-linux-gnu/"
+        mpi_inc_path = mpi_inc_path or os.environ.get("MPK_MPI_INC") or "/usr/include/"
+        mpi_lib_path = mpi_lib_path or os.environ.get("MPK_MPI_LIB") or "/usr/lib/"
         if self._planning_only:
             raise ValueError("Cannot compile a task graph with meta tensor operands")
         assert not self._is_compiled
@@ -3563,14 +3569,15 @@ class PersistentKernel:
         MPI_INC_PATH = mpi_inc_path if self.use_nvshmem else None
         MPI_LIB_PATH = mpi_lib_path if self.use_nvshmem else None
         if self.use_nvshmem:
-            for directory, filename, argument in (
-                (NVSHMEM_INC_PATH, "nvshmem.h", "nvshmem_inc_path"),
-                (NVSHMEM_LIB_PATH, "libnvshmem_device.a", "nvshmem_lib_path"),
-                (MPI_INC_PATH, "mpi.h", "mpi_inc_path"),
-                (MPI_LIB_PATH, "libmpi.so", "mpi_lib_path"),
+            for directory, filename, argument, env in (
+                (NVSHMEM_INC_PATH, "nvshmem.h", "nvshmem_inc_path", "MPK_NVSHMEM_INC"),
+                (NVSHMEM_LIB_PATH, "libnvshmem_device.a", "nvshmem_lib_path", "MPK_NVSHMEM_LIB"),
+                (MPI_INC_PATH, "mpi.h", "mpi_inc_path", "MPK_MPI_INC"),
+                (MPI_LIB_PATH, "libmpi.so", "mpi_lib_path", "MPK_MPI_LIB"),
             ):
                 if directory is None or not os.path.isfile(os.path.join(directory, filename)):
-                    raise RuntimeError(f"Cannot find {filename}; pass {argument} to compile()")
+                    raise RuntimeError(f"Cannot find {filename} in {directory}; set {env} or pass {argument} "
+                                       "to compile()")
 
         cc_cmd = get_compile_command(
             mpk=self,
