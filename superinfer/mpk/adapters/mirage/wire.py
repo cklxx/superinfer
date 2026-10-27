@@ -106,6 +106,13 @@ GLUE_KERNELS: dict[str, str] = {
     "dspark_draft_scatter": "mtp_token_scatter",
     "dspark_confidence_scatter": "mtp_float_scatter",
     "dspark_prepare_verify": "mtp_prepare_verify",
+    # the hyper-connection trunk (builders/deepseek_v4_1.py _hc_site, _hc_post; hopper/v41_hc_hopper.cuh, patch 0011)
+    "hc_expand": "v41_hc_expand_sm90",
+    "hc_pre_apply": "v41_hc_pre_apply_sm90",
+    "hc_prenorm": "v41_hc_prenorm_sm90",
+    "hc_split_mixes": "v41_hc_mixes_sm90",
+    "hc_sinkhorn": "v41_hc_mixes_sm90",
+    "hc_post": "v41_hc_post_sm90",
 }
 # Rank-plan tensors a collective reads or writes: NVLS one-shot pull reduces through the symmetric heap, so they
 # are NVSHMEM tensors, not cuda_tensor buffers.
@@ -766,6 +773,38 @@ def _engram_gate(w: _Wiring, op: Any) -> None:
                                block_dim=BLOCK)
 
 
+def _hc(w: _Wiring, op: Any) -> None:
+    """The hc ops: the trunk is bf16 (B, HC * H), the mixes fp32, comb (B, HC * HC)."""
+    a, common = op.attrs, {"grid_dim": (1, 1, 1), "block_dim": BLOCK}
+    hc = a["hc_mult"]
+    if op.name == "hc_expand":
+        b, _, h = op.outputs["hc_trunk"]
+        w.pk.v41_hc_expand_layer(w.input(op, "x"), w.output(op, "hc_trunk", dims=(b, hc * h)),
+                                 w.output(op, "hc_pre_mix", dtype="fp32"), **common)
+    elif op.name == "hc_pre_apply":
+        w.pk.v41_hc_pre_apply_layer(w.input(op, "hc_trunk"), w.input(op, "hc_pre_mix"), w.output(op, "x"), **common)
+    elif op.name == "hc_prenorm":
+        w.pk.v41_hc_prenorm_layer(w.input(op, "hc_trunk"), w.weight(op, f"hc_{a['site']}_fn"),
+                                  w.output(op, "hc_mixes", dtype="fp32"), hc=hc, eps=a["norm_eps"], **common)
+    elif op.name == "hc_split_mixes":
+        b = op.outputs["hc_comb"][0]
+        mixes, scale, base = (w.input(op, "hc_mixes"), w.weight(op, f"hc_{a['site']}_scale"),
+                              w.weight(op, f"hc_{a['site']}_base"))
+        w.pk.v41_hc_split_mixes_layer(mixes, scale, base, (w.output(op, "hc_pre_mix", dtype="fp32"),
+                                                           w.output(op, "hc_post_mix", dtype="fp32"),
+                                                           w.output(op, "hc_comb", dtype="fp32", dims=(b, hc * hc))),
+                                      hc=hc, pre_eps=a["pre_eps"], post_mult=a["post_mult"], **common)
+    elif op.name == "hc_sinkhorn":
+        b = op.outputs["hc_comb"][0]
+        comb = w.input(op, "hc_comb")
+        w.pk.v41_hc_sinkhorn_layer(comb, w.output(op, "hc_comb", dtype="fp32", dims=(b, hc * hc)), hc=hc,
+                                   iters=a["iters"], eps=a["sinkhorn_eps"], **common)
+    else:  # hc_post: a new trunk buffer, never the one it reads
+        b, _, h = op.outputs["hc_trunk"]
+        x, trunk, post, comb = (w.input(op, k) for k in ("x", "hc_trunk", "hc_post_mix", "hc_comb"))
+        w.pk.v41_hc_post_layer(x, trunk, post, comb, w.output(op, "hc_trunk", dims=(b, hc * h)), **common)
+
+
 def _dspark_features(w: _Wiring, op: Any) -> None:
     (dst,) = op.outputs
     w.pk.v41_dspark_features_layer(tuple(w.input(op, k) for k in op.inputs), w.output(op, dst), grid_dim=(1, 1, 1),
@@ -854,6 +893,11 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "v41_dspark_features_sm90": _dspark_features,
     "v41_dspark_confidence_sm90": _dspark_confidence,
     "v41_dspark_golden_sm90": _dspark_golden,
+    "v41_hc_expand_sm90": _hc,
+    "v41_hc_pre_apply_sm90": _hc,
+    "v41_hc_prenorm_sm90": _hc,
+    "v41_hc_mixes_sm90": _hc,
+    "v41_hc_post_sm90": _hc,
     "mtp_verify_strict": _spec_verify,
     "mtp_accept_commit": _spec_commit,
     "mtp_token_scatter": _spec_scatter,

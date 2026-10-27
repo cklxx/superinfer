@@ -2664,6 +2664,59 @@ class PersistentKernel:
         self._v41_task("v41_dspark_golden_sm90", [accepted, verified, output], [(-1, -1, -1)] * 3, grid_dim,
                        block_dim, [])
 
+    @staticmethod
+    def _f32_bits(value: float) -> int:
+        import struct
+
+        return struct.unpack("i", struct.pack("f", value))[0]
+
+    def v41_hc_expand_layer(self, x: DTensor, trunk: DTensor, pre_mix: DTensor, *, grid_dim: tuple, block_dim: tuple):
+        """The hyper-connection trunk from the embedding (v41_hc_hopper.cuh, patch 0011): x bf16 (B, H) -> trunk bf16
+        (B, HC * H), x on every stream, and pre_mix fp32 (B, HC), one-hot on stream 0."""
+        assert x.dtype == trunk.dtype == bfloat16 and pre_mix.dtype == float32 and grid_dim == (1, 1, 1)
+        self._v41_task("v41_hc_expand_sm90", [x, trunk, pre_mix], [(-1, -1, -1)] * 3, grid_dim, block_dim, [])
+
+    def v41_hc_pre_apply_layer(self, trunk: DTensor, pre_mix: DTensor, x: DTensor, *, grid_dim: tuple,
+                               block_dim: tuple):
+        """A sub-layer's input (v41_hc_hopper.cuh, patch 0011): trunk bf16 (B, HC * H), pre_mix fp32 (B, HC) -> x
+        bf16 (B, H) = sum_s pre_mix[s] * trunk[s]."""
+        assert trunk.dtype == x.dtype == bfloat16 and pre_mix.dtype == float32 and grid_dim == (1, 1, 1)
+        self._v41_task("v41_hc_pre_apply_sm90", [trunk, pre_mix, x], [(-1, -1, -1)] * 3, grid_dim, block_dim, [])
+
+    def v41_hc_prenorm_layer(self, trunk: DTensor, fn: DTensor, mixes: DTensor, *, hc: int, eps: float,
+                             grid_dim: tuple, block_dim: tuple):
+        """A site's raw mixes (v41_hc_hopper.cuh, patch 0011): trunk bf16 (B, HC * H), fn fp32 ((2 + HC) * HC,
+        HC * H) -> mixes fp32 (B, (2 + HC) * HC) = trunk @ fn^T * rsqrt(mean(trunk^2) + eps)."""
+        assert trunk.dtype == bfloat16 and fn.dtype == mixes.dtype == float32 and grid_dim == (1, 1, 1)
+        self._v41_task("v41_hc_prenorm_sm90", [trunk, fn, mixes], [(-1, -1, -1)] * 3, grid_dim, block_dim,
+                       [hc, self._f32_bits(eps)])
+
+    def v41_hc_split_mixes_layer(self, mixes: DTensor, scale: DTensor, base: DTensor,
+                                 output: tuple[DTensor, DTensor, DTensor], *, hc: int, pre_eps: float,
+                                 post_mult: float, grid_dim: tuple, block_dim: tuple):
+        """A site's pre, post and comb mixes (v41_hc_hopper.cuh, patch 0011): mixes fp32 (B, (2 + HC) * HC), scale
+        fp32 (3,), base fp32 ((2 + HC) * HC,) -> pre, post fp32 (B, HC), comb fp32 (B, HC * HC)."""
+        assert all(t.dtype == float32 for t in (mixes, scale, base, *output)) and grid_dim == (1, 1, 1)
+        self._v41_task("v41_hc_mixes_sm90", [mixes, scale, base, *output], [(-1, -1, -1)] * 6, grid_dim, block_dim,
+                       [0, hc, self._f32_bits(pre_eps), self._f32_bits(post_mult)])
+
+    def v41_hc_sinkhorn_layer(self, comb: DTensor, output: DTensor, *, hc: int, iters: int, eps: float,
+                              grid_dim: tuple, block_dim: tuple):
+        """Sinkhorn normalisation of comb (v41_hc_hopper.cuh, patch 0011): fp32 (B, HC * HC) -> fp32 (B, HC * HC)."""
+        assert comb.dtype == output.dtype == float32 and iters >= 1 and grid_dim == (1, 1, 1)
+        self._v41_task("v41_hc_mixes_sm90", [comb, output], [(-1, -1, -1)] * 2, grid_dim, block_dim,
+                       [1, hc, iters, self._f32_bits(eps)])
+
+    def v41_hc_post_layer(self, x: DTensor, trunk: DTensor, post_mix: DTensor, comb: DTensor, output: DTensor, *,
+                          grid_dim: tuple, block_dim: tuple):
+        """A sub-layer's output into the trunk (v41_hc_hopper.cuh, patch 0011): x bf16 (B, H), trunk bf16
+        (B, HC * H), post_mix fp32 (B, HC), comb fp32 (B, HC * HC) -> output bf16 (B, HC * H), a new buffer:
+        output[o] = post_mix[o] * x + sum_i comb[i][o] * trunk[i]."""
+        assert x.dtype == trunk.dtype == output.dtype == bfloat16 and grid_dim == (1, 1, 1)
+        assert post_mix.dtype == comb.dtype == float32
+        self._v41_task("v41_hc_post_sm90", [x, trunk, post_mix, comb, output], [(-1, -1, -1)] * 5, grid_dim,
+                       block_dim, [])
+
     def splitk_linear_layer(
         self,
         input: DTensor,

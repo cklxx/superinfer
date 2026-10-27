@@ -1,0 +1,241 @@
+diff --git i/include/mirage/kernel/task_register.h w/include/mirage/kernel/task_register.h
+index 5678441..3faafad 100644
+--- i/include/mirage/kernel/task_register.h
++++ w/include/mirage/kernel/task_register.h
+@@ -253,6 +253,16 @@ public:
+       std::vector<int> const &params);
+   int register_v41_dspark_golden_sm90_task(threadblock::Graph const &bgraph,
+       std::vector<int> const &params);
++  int register_v41_hc_expand_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_hc_pre_apply_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_hc_prenorm_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_hc_mixes_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_hc_post_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
+   // the static megakernel task types (include/mirage/static_megakernel/); run
+   // only in the generated static layer
+   int register_gemm_tile_sm100_task(threadblock::Graph const &bgraph,
+diff --git i/include/mirage/persistent_kernel/runtime_header.h w/include/mirage/persistent_kernel/runtime_header.h
+index 50a2d03..584a1e3 100644
+--- i/include/mirage/persistent_kernel/runtime_header.h
++++ w/include/mirage/persistent_kernel/runtime_header.h
+@@ -146,6 +146,11 @@ enum TaskType {
+   TASK_V41_DSPARK_FEATURES_SM90 = 182,
+   TASK_V41_DSPARK_CONFIDENCE_SM90 = 183,
+   TASK_V41_DSPARK_GOLDEN_SM90 = 184,
++  TASK_V41_HC_EXPAND_SM90 = 185,
++  TASK_V41_HC_PRE_APPLY_SM90 = 186,
++  TASK_V41_HC_PRENORM_SM90 = 187,
++  TASK_V41_HC_MIXES_SM90 = 188,
++  TASK_V41_HC_POST_SM90 = 189,
+   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
+   // SM100 Tasks
+   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task
+diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
+index 2957aa9..50efc82 100644
+--- i/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -920,6 +920,32 @@ void Graph::register_task_for_op(KNOperator const *op,
+     int variant_id =
+         task_register->register_v41_dspark_golden_sm90_task(customized->bgraph, params);
+     task_config[op] = std::make_tuple(2, 1, TASK_V41_DSPARK_GOLDEN_SM90, variant_id);
++  } else if (name == "v41_hc_expand_sm90") {
++    // x -> trunk, pre mix
++    int variant_id =
++        task_register->register_v41_hc_expand_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(1, 2, TASK_V41_HC_EXPAND_SM90, variant_id);
++  } else if (name == "v41_hc_pre_apply_sm90") {
++    // trunk, pre mix -> x
++    int variant_id =
++        task_register->register_v41_hc_pre_apply_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(2, 1, TASK_V41_HC_PRE_APPLY_SM90, variant_id);
++  } else if (name == "v41_hc_prenorm_sm90") {
++    // trunk, fn -> mixes
++    int variant_id =
++        task_register->register_v41_hc_prenorm_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(2, 1, TASK_V41_HC_PRENORM_SM90, variant_id);
++  } else if (name == "v41_hc_mixes_sm90") {
++    // params[0]: 0 split (mixes, scale, base -> pre, post, comb), 1 Sinkhorn (comb -> comb)
++    int variant_id =
++        task_register->register_v41_hc_mixes_sm90_task(customized->bgraph, params);
++    bool split = !params.empty() && params[0] == 0;
++    task_config[op] = std::make_tuple(split ? 3 : 1, split ? 3 : 1, TASK_V41_HC_MIXES_SM90, variant_id);
++  } else if (name == "v41_hc_post_sm90") {
++    // x, trunk, post mix, comb -> trunk
++    int variant_id =
++        task_register->register_v41_hc_post_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(4, 1, TASK_V41_HC_POST_SM90, variant_id);
+   } else if (name == "moe_mul_sum_add_sm100") {
+     int variant_id = task_register->register_moe_mul_sum_add_sm100_task(
+         customized->bgraph, params);
+diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
+index 29bd976..38a29fb 100644
+--- i/src/kernel/runtime.cc
++++ w/src/kernel/runtime.cc
+@@ -1914,6 +1914,11 @@ TaskGraphResult print_task_graph(
+   task_type_to_name[TASK_V41_DSPARK_FEATURES_SM90] = "TASK_V41_DSPARK_FEATURES_SM90";
+   task_type_to_name[TASK_V41_DSPARK_CONFIDENCE_SM90] = "TASK_V41_DSPARK_CONFIDENCE_SM90";
+   task_type_to_name[TASK_V41_DSPARK_GOLDEN_SM90] = "TASK_V41_DSPARK_GOLDEN_SM90";
++  task_type_to_name[TASK_V41_HC_EXPAND_SM90] = "TASK_V41_HC_EXPAND_SM90";
++  task_type_to_name[TASK_V41_HC_PRE_APPLY_SM90] = "TASK_V41_HC_PRE_APPLY_SM90";
++  task_type_to_name[TASK_V41_HC_PRENORM_SM90] = "TASK_V41_HC_PRENORM_SM90";
++  task_type_to_name[TASK_V41_HC_MIXES_SM90] = "TASK_V41_HC_MIXES_SM90";
++  task_type_to_name[TASK_V41_HC_POST_SM90] = "TASK_V41_HC_POST_SM90";
+   // Multi-gpu tasks
+   task_type_to_name[TASK_NVSHMEM_ALLGATHER_STRIDED_PUT] =
+       "TASK_NVSHMEM_ALLGATHER_STRIDED_PUT";
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 0233c06..e31d772 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6420,5 +6420,146 @@ int TaskRegister::register_v41_dspark_golden_sm90_task(
+   return register_task_variant(TASK_V41_DSPARK_GOLDEN_SM90, code.to_string());
+ }
+ 
++// ---- DeepSeek-V4.1 hyper-connections, shifted form (tasks/hopper/v41_hc_hopper.cuh). The trunk is bf16
++// [B, HC * H], the mixes fp32; one task each, grid (1, 1, 1).
++static void v41_hc_check(tb::TBInputOp const *op, type::DataType dtype, int rows, int cols) {
++  assert(op->dtensor.num_dims == 2 && op->dtensor.data_type == dtype);
++  assert(v41_dim(op, 0) == rows && v41_dim(op, 1) == cols);
++}
++
++int TaskRegister::register_v41_hc_expand_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: []. input: x [B, H] bf16. outputs: trunk [B, HC * H] bf16, pre
++  // mix [B, HC] fp32 (one-hot on stream 0).
++  assert(params.empty());
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 1, 2, input_ops, output_ops);
++  int batch = v41_dim(input_ops[0], 0), hidden = v41_dim(input_ops[0], 1);
++  int hc = v41_dim(output_ops[1], 1);
++  v41_hc_check(input_ops[0], type::DT_BFLOAT16, batch, hidden);
++  v41_hc_check(output_ops[0], type::DT_BFLOAT16, batch, hc * hidden);
++  v41_hc_check(output_ops[1], type::DT_FLOAT32, batch, hc);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_hc_expand_hopper_impl<bfloat16, $, $, $>(", batch, hc, hidden);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    task_desc->output_ptrs[1]);");
++  return register_task_variant(TASK_V41_HC_EXPAND_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_hc_pre_apply_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: []. inputs: trunk [B, HC * H] bf16, pre mix [B, HC] fp32. output:
++  // x [B, H] bf16.
++  assert(params.empty());
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 2, 1, input_ops, output_ops);
++  int batch = v41_dim(output_ops[0], 0), hidden = v41_dim(output_ops[0], 1);
++  int hc = v41_dim(input_ops[1], 1);
++  v41_hc_check(input_ops[0], type::DT_BFLOAT16, batch, hc * hidden);
++  v41_hc_check(input_ops[1], type::DT_FLOAT32, batch, hc);
++  v41_hc_check(output_ops[0], type::DT_BFLOAT16, batch, hidden);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_hc_pre_apply_hopper_impl<bfloat16, $, $, $>(", batch, hc, hidden);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->output_ptrs[0]);");
++  return register_task_variant(TASK_V41_HC_PRE_APPLY_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_hc_prenorm_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [hc, eps bits]. inputs: trunk [B, HC * H] bf16, fn [MIXES, HC * H]
++  // fp32. output: mixes [B, MIXES] fp32, MIXES = (2 + HC) * HC.
++  assert(params.size() == 2);
++  int hc = params[0], mixes = (2 + hc) * hc;
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 2, 1, input_ops, output_ops);
++  int batch = v41_dim(input_ops[0], 0), width = v41_dim(input_ops[0], 1);
++  assert(hc >= 1 && width % hc == 0);
++  v41_hc_check(input_ops[0], type::DT_BFLOAT16, batch, width);
++  v41_hc_check(input_ops[1], type::DT_FLOAT32, mixes, width);
++  v41_hc_check(output_ops[0], type::DT_FLOAT32, batch, mixes);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_hc_prenorm_hopper_impl<bfloat16, $, $, $, $>(", batch, hc, width / hc, mixes);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    __int_as_float($));", params[1]); // the exact fp32 bits
++  return register_task_variant(TASK_V41_HC_PRENORM_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_hc_mixes_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // split, params [0, hc, pre_eps bits, post_mult bits]: inputs mixes
++  // [B, MIXES], scale [3], base [MIXES] fp32; outputs pre, post [B, HC], comb
++  // [B, HC * HC] fp32. Sinkhorn, params [1, hc, iters, eps bits]: comb ->
++  // comb, fp32 [B, HC * HC].
++  assert(params.size() == 4 && (params[0] == 0 || params[0] == 1));
++  bool split = params[0] == 0;
++  int hc = params[1], mixes = (2 + hc) * hc;
++  assert(hc >= 1);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, split ? 3 : 1, split ? 3 : 1, input_ops, output_ops);
++  int batch = v41_dim(input_ops[0], 0);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  if (split) {
++    v41_hc_check(input_ops[0], type::DT_FLOAT32, batch, mixes);
++    assert(input_ops[1]->dtensor.data_type == type::DT_FLOAT32 && v41_dim(input_ops[1], 0) == 3);
++    assert(input_ops[2]->dtensor.data_type == type::DT_FLOAT32 && v41_dim(input_ops[2], 0) == mixes);
++    v41_hc_check(output_ops[0], type::DT_FLOAT32, batch, hc);
++    v41_hc_check(output_ops[1], type::DT_FLOAT32, batch, hc);
++    v41_hc_check(output_ops[2], type::DT_FLOAT32, batch, hc * hc);
++    code.e("kernel::v41_hc_split_mixes_hopper_impl<$, $>(", batch, hc);
++    code.e("    task_desc->input_ptrs[0],");
++    code.e("    task_desc->input_ptrs[1],");
++    code.e("    task_desc->input_ptrs[2],");
++    code.e("    task_desc->output_ptrs[0],");
++    code.e("    task_desc->output_ptrs[1],");
++    code.e("    task_desc->output_ptrs[2],");
++    code.e("    __int_as_float($),", params[2]);
++    code.e("    __int_as_float($));", params[3]);
++  } else {
++    assert(params[2] >= 1);
++    v41_hc_check(input_ops[0], type::DT_FLOAT32, batch, hc * hc);
++    v41_hc_check(output_ops[0], type::DT_FLOAT32, batch, hc * hc);
++    code.e("kernel::v41_hc_sinkhorn_hopper_impl<$, $, $>(", batch, hc, params[2]);
++    code.e("    task_desc->input_ptrs[0],");
++    code.e("    task_desc->output_ptrs[0],");
++    code.e("    __int_as_float($));", params[3]);
++  }
++  return register_task_variant(TASK_V41_HC_MIXES_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_hc_post_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: []. inputs: x [B, H] bf16, trunk [B, HC * H] bf16, post mix
++  // [B, HC] fp32, comb [B, HC * HC] fp32. output: trunk [B, HC * H] bf16, not
++  // the input trunk.
++  assert(params.empty());
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 4, 1, input_ops, output_ops);
++  int batch = v41_dim(input_ops[0], 0), hidden = v41_dim(input_ops[0], 1);
++  int hc = v41_dim(input_ops[2], 1);
++  v41_hc_check(input_ops[0], type::DT_BFLOAT16, batch, hidden);
++  v41_hc_check(input_ops[1], type::DT_BFLOAT16, batch, hc * hidden);
++  v41_hc_check(input_ops[2], type::DT_FLOAT32, batch, hc);
++  v41_hc_check(input_ops[3], type::DT_FLOAT32, batch, hc * hc);
++  v41_hc_check(output_ops[0], type::DT_BFLOAT16, batch, hc * hidden);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_hc_post_hopper_impl<bfloat16, $, $, $>(", batch, hc, hidden);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->input_ptrs[2],");
++  code.e("    task_desc->input_ptrs[3],");
++  code.e("    task_desc->output_ptrs[0]);");
++  return register_task_variant(TASK_V41_HC_POST_SM90, code.to_string());
++}
++
+ } // namespace runtime
+ } // namespace mirage
