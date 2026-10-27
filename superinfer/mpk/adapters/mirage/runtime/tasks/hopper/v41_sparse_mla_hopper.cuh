@@ -338,4 +338,94 @@ __device__ __forceinline__ void
   }
 }
 
+// merge with the inverse RoPE as its epilogue (patch 0036): out holds what merge then v41_inverse_rope wrote, bit
+// for bit. Lanes [0, HEAD_DIM - ROTARY_DIM) of a head are merge's; each rotated pair is merged in both lanes, rounded
+// to T as merge stores it, then rotated as v41_inverse_rope rotates it (the conjugate, at the row's position:
+// v41_step's kv_len - num_tokens + row, or pos_base[0] + row in the DSpark draft pass). One plan hop fewer.
+// cos, sin TC [max_position, ROTARY_DIM / 2]. Shared memory as merge's.
+template <typename T,
+          typename TC,
+          int NUM_SPLITS,
+          int NUM_HEADS,
+          int HEAD_DIM,
+          int PARTIAL_SPLIT_STRIDE,
+          int LSE_SPLIT_STRIDE,
+          int ROTARY_DIM,
+          int PAGE_SIZE,
+          bool INTERLEAVED>
+__device__ __forceinline__ void
+    v41_sparse_mla_merge_rope_hopper_impl(void const *partial_ptr,
+                                          void const *lse_ptr,
+                                          void const *sink_ptr,
+                                          void const *cos_ptr,
+                                          void const *sin_ptr,
+                                          void *output_ptr,
+                                          int const *pos_base,
+                                          int pass_rows,
+                                          int const *qo_indptr,
+                                          int const *paged_kv_indptr,
+                                          int const *paged_kv_last_page_len,
+                                          int row) {
+  static_assert(ROTARY_DIM % 2 == 0 && ROTARY_DIM <= HEAD_DIM, "");
+  constexpr int HALF = ROTARY_DIM / 2, PASS = HEAD_DIM - ROTARY_DIM, ITEMS = PASS + HALF;
+  if (row >= qo_indptr[1] - qo_indptr[0]) {
+    return;
+  }
+  extern __shared__ char smem[];
+  float *weight = reinterpret_cast<float *>(smem); // [NUM_HEADS][NUM_SPLITS]
+  float *inv_den = weight + NUM_HEADS * NUM_SPLITS; // [NUM_HEADS]
+  float const *partial = static_cast<float const *>(partial_ptr);
+  float const *lse = static_cast<float const *>(lse_ptr);
+  float const *sink = static_cast<float const *>(sink_ptr);
+  T *out = static_cast<T *>(output_ptr);
+
+  for (int h = threadIdx.x; h < NUM_HEADS; h += blockDim.x) {
+    float peak = -INFINITY;
+    for (int j = 0; j < NUM_SPLITS; ++j) {
+      peak = fmaxf(peak, lse[j * LSE_SPLIT_STRIDE + h]);
+    }
+    float total = 0.0f;
+    float const top = sink != nullptr ? fmaxf(peak, sink[h]) : peak;
+    float const safe = isinf(top) ? 0.0f : top;
+    for (int j = 0; j < NUM_SPLITS; ++j) {
+      float const w = expf(lse[j * LSE_SPLIT_STRIDE + h] - safe);
+      weight[h * NUM_SPLITS + j] = w;
+      total += w;
+    }
+    float const den = total + (sink != nullptr ? expf(sink[h] - safe) : 0.0f);
+    inv_den[h] = isinf(peak) ? 0.0f : 1.0f / den;
+  }
+  __syncthreads();
+  // merge's value of lane k (h = k / HEAD_DIM), rounded as merge stores it
+  auto merged = [&](int h, int k) {
+    float sum = 0.0f;
+#pragma unroll
+    for (int j = 0; j < NUM_SPLITS; ++j) {
+      sum = fmaf(weight[h * NUM_SPLITS + j], partial[j * PARTIAL_SPLIT_STRIDE + k], sum);
+    }
+    return static_cast<T>(sum * inv_den[h]);
+  };
+  int num_tokens, kv_len;
+  v41_step<PAGE_SIZE>(pos_base, pass_rows, qo_indptr, paged_kv_indptr, paged_kv_last_page_len, num_tokens, kv_len);
+  int const pos = kv_len - num_tokens + row;
+  TC const *c_row = static_cast<TC const *>(cos_ptr) + pos * HALF;
+  TC const *s_row = static_cast<TC const *>(sin_ptr) + pos * HALF;
+  for (int k = threadIdx.x; k < NUM_HEADS * ITEMS; k += blockDim.x) {
+    int const h = k / ITEMS, j = k % ITEMS, head = h * HEAD_DIM;
+    if (j < PASS) {
+      out[head + j] = merged(h, head + j);
+      continue;
+    }
+    int const i = j - PASS;
+    int const ia = PASS + (INTERLEAVED ? 2 * i : i);
+    int const ib = PASS + (INTERLEAVED ? 2 * i + 1 : i + HALF);
+    float const c = static_cast<float>(c_row[i]);
+    float const s = static_cast<float>(s_row[i]);
+    float const a = static_cast<float>(merged(h, head + ia));
+    float const b = static_cast<float>(merged(h, head + ib));
+    out[head + ia] = static_cast<T>(a * c + b * s);
+    out[head + ib] = static_cast<T>(b * c - a * s);
+  }
+}
+
 } // namespace kernel

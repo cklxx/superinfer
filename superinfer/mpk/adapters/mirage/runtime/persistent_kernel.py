@@ -2539,10 +2539,11 @@ class PersistentKernel:
                        grid_dim, block_dim, [scale, rotary_dim, self.page_size, kv_group, len(base)])
 
     def v41_sparse_mla_merge_layer(self, input: tuple[DTensor, DTensor], sink: Optional[DTensor], output: DTensor,
-                                   grid_dim: tuple, block_dim: tuple):
+                                   grid_dim: tuple, block_dim: tuple, rope: Optional[dict] = None):
         """LSE merge of the split partials, with the per-head sink if given (v41_sparse_mla_hopper.cuh). partial
         (R, splits, heads, head_dim), lse (R, splits, heads); output bf16 (R, heads * head_dim); grid.x splits the
-        heads, grid.y the rows."""
+        heads, grid.y the rows. rope (patch 0036): v41_inverse_rope_layer's cos, sin, rotary_dim, interleaved,
+        kv_group and pos_base, run as the epilogue; output is then the inverse RoPE's."""
         partial, lse = input
         assert partial.num_dims == 4 and lse.num_dims == 3 and output.num_dims == 2
         assert partial.dim(2) % grid_dim[0] == 0 and grid_dim[1:] == (partial.dim(0), 1)
@@ -2550,8 +2551,16 @@ class PersistentKernel:
         tensors, maps = [partial, lse], [(2, 0, -1), (2, 0, -1)]
         if sink is not None:
             tensors, maps = tensors + [sink], maps + [(0, -1, -1)]
+        params = [int(sink is not None)]
+        if rope is not None:
+            cos, sin = rope["cos"], rope["sin"]
+            assert cos.num_dims == sin.num_dims == 2 and cos.dim(1) == rope["rotary_dim"] // 2
+            base = self._v41_base(rope.get("pos_base"))
+            tensors, maps = tensors + [cos, sin, *base], maps + [(-1, -1, -1)] * (2 + len(base))
+            params += [1, rope["rotary_dim"], self.page_size, int(rope["interleaved"]), rope.get("kv_group", 0),
+                       len(base)]
         self._v41_task("v41_sparse_mla_merge_sm90", tensors + [output], maps + [(1, 0, -1)], grid_dim, block_dim,
-                       [int(sink is not None)])
+                       params)
 
     def v41_index_logits_layer(self, input: DTensor, weights: DTensor, k: DTensor, k_scale: DTensor, output: DTensor,
                                grid_dim: tuple, block_dim: tuple):

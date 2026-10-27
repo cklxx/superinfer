@@ -1,0 +1,98 @@
+diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
+index 2deccc2..080144b 100644
+--- i/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -846,7 +846,8 @@ void Graph::register_task_for_op(KNOperator const *op,
+   } else if (name == "v41_sparse_mla_merge_sm90") {
+     int variant_id =
+         task_register->register_v41_sparse_mla_merge_sm90_task(customized->bgraph, params);
+-    task_config[op] = std::make_tuple((params.size() > 0 && params[0] ? 3 : 2), 1, TASK_V41_SPARSE_MLA_MERGE_SM90, variant_id);
++    // SuperInfer 0036: params past has_sink, the inverse RoPE epilogue's cos, sin [and position base]
++    task_config[op] = std::make_tuple((params.size() > 0 && params[0] ? 3 : 2) + (params.size() > 1 ? 2 + params[6] : 0), 1, TASK_V41_SPARSE_MLA_MERGE_SM90, variant_id);
+   } else if (name == "v41_index_logits_sm90") {
+     int variant_id =
+         task_register->register_v41_index_logits_sm90_task(customized->bgraph, params);
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index e135b27..2956549 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -5862,8 +5862,14 @@ int TaskRegister::register_v41_sparse_mla_merge_sm90_task(
+   // params: [has_sink]. inputs: partial [R, S, H, D] fp32, lse [R, S, H] fp32,
+   // (sink [H] fp32). output: [R, H * D] bf16. grid.x splits the heads, grid.y
+   // the rows (dim 0, one per task).
+-  assert(params.size() == 1);
+-  int num_inputs = params[0] ? 3 : 2;
++  // SuperInfer 0036, params [has_sink, 1, rotary_dim, page_size, interleaved,
++  // kv_group, has_base]: v41_inverse_rope as the epilogue (the output is its
++  // output); inputs then cos, sin [max_pos, rotary_dim / 2] (fp32 or bf16)
++  // and with has_base the position base [1] int32 after the sink.
++  assert(params.size() == 1 || (params.size() == 7 && params[1] == 1));
++  bool rope = params.size() == 7;
++  int has_base = rope ? params[6] : 0;
++  int num_inputs = (params[0] ? 3 : 2) + (rope ? 2 + has_base : 0);
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   static_split_ops(bgraph, num_inputs, 1, input_ops, output_ops);
+   assert(input_ops[0]->dtensor.num_dims == 4 && v41_share(input_ops[0], 0) == 1);
+@@ -5873,19 +5879,55 @@ int TaskRegister::register_v41_sparse_mla_merge_sm90_task(
+   assert(v41_dim(input_ops[1], 1) == splits && v41_dim(input_ops[1], 2) == heads);
+   int share = v41_share(input_ops[0], 2);
+   assert(v41_share(output_ops[0], 1) == share * head_dim);
++  int first_rope = params[0] ? 3 : 2;  // cos, then sin, then the base
+   mirage::transpiler::CodeKeeper code;
+   code.inc_indent();
+-  code.e("kernel::v41_sparse_mla_merge_hopper_impl<bfloat16, $, $, $, $, $>(",
+-         splits,
+-         share,
+-         head_dim,
+-         heads * head_dim,
+-         heads);
++  if (rope) {
++    tb::TBInputOp const *cos = input_ops[first_rope];
++    assert(cos->dtensor.num_dims == 2 && v41_dim(cos, 1) == params[2] / 2);
++    assert(cos->dtensor.data_type == input_ops[first_rope + 1]->dtensor.data_type);
++    if (has_base) {
++      assert(input_ops[first_rope + 2]->dtensor.data_type == type::DT_INT32);
++    }
++    code.e("kernel::v41_sparse_mla_merge_rope_hopper_impl<bfloat16, $, $, $, $, $, $, $, $, $>(",
++           cos->dtensor.data_type == type::DT_FLOAT32 ? "float" : "bfloat16",
++           splits,
++           share,
++           head_dim,
++           heads * head_dim,
++           heads,
++           params[2],
++           params[3],
++           params[4] ? "true" : "false");
++  } else {
++    code.e("kernel::v41_sparse_mla_merge_hopper_impl<bfloat16, $, $, $, $, $>(",
++           splits,
++           share,
++           head_dim,
++           heads * head_dim,
++           heads);
++  }
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    task_desc->input_ptrs[1],");
+   code.e("    $,", params[0] ? "task_desc->input_ptrs[2]" : "nullptr");
++  if (rope) {
++    code.e("    task_desc->input_ptrs[$],", first_rope);
++    code.e("    task_desc->input_ptrs[$],", first_rope + 1);
++  }
+   code.e("    task_desc->output_ptrs[0],");
+-  code.e("    runtime_config.qo_indptr_buffer,");
++  if (rope) {
++    if (has_base) {
++      code.e("    (int const *)task_desc->input_ptrs[$],", first_rope + 2);
++    } else {
++      code.e("    nullptr,");
++    }
++    code.e("    $,", v41_dim(output_ops[0], 0));
++    code.e("    runtime_config.qo_indptr_buffer,");
++    code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[5]);
++    code.e("    runtime_config.paged_kv_last_page_len_buffer[$],", params[5]);
++  } else {
++    code.e("    runtime_config.qo_indptr_buffer,");
++  }
+   code.e("    task_desc->task_metadata.merge_task_offset);");
+   return register_task_variant(TASK_V41_SPARSE_MLA_MERGE_SM90,
+                                code.to_string());

@@ -6,6 +6,7 @@
 #include "v41_kv_gather_hopper.cuh"
 #include "v41_sparse_mla_hopper.cuh"
 #include "v41_index_hopper.cuh"
+#include "v41_inverse_rope_hopper.cuh"
 
 #include <cuda_runtime.h>
 
@@ -55,6 +56,21 @@ __global__ void merge_kernel(float const *partial, float const *lse, float const
       partial + (size_t)t * SPLITS * H_ * D_ + g * GROUP * D_, lse + (size_t)t * SPLITS * H_ + g * GROUP,
       sink + g * GROUP, out + (size_t)t * H_ * D_ + g * GROUP * D_, m.qo, t);
 }
+// merge then v41_inverse_rope (one task per head group and row, as the plan's grid.x = H / 8 splits them), and the
+// two as one task (patch 0036), at the split's tables and positions
+__global__ void inverse_rope_kernel(bfloat16 const *in, float const *cos, float const *sin, bfloat16 *out,
+                                    int const *base, Meta m) {
+  int const g = blockIdx.x;  // one task over every row, as the plan's
+  kernel::v41_inverse_rope_hopper_impl<bfloat16, float, GROUP, D_, ROPE_, H_ * D_, PS_, true>(
+      in + g * GROUP * D_, cos, sin, out + g * GROUP * D_, base, R_, m.qo, m.kv, m.last);
+}
+__global__ void merge_rope_kernel(float const *partial, float const *lse, float const *sink, float const *cos,
+                                  float const *sin, bfloat16 *out, int const *base, Meta m) {
+  int const g = blockIdx.x, t = blockIdx.y;
+  kernel::v41_sparse_mla_merge_rope_hopper_impl<bfloat16, float, SPLITS, GROUP, D_, H_ * D_, H_, ROPE_, PS_, true>(
+      partial + (size_t)t * SPLITS * H_ * D_ + g * GROUP * D_, lse + (size_t)t * SPLITS * H_ + g * GROUP,
+      sink + g * GROUP, cos, sin, out + (size_t)t * H_ * D_ + g * GROUP * D_, base, R_, m.qo, m.kv, m.last, t);
+}
 __global__ void logits_kernel(uint8_t const *q, float const *w, uint8_t const *k, float const *k_scale,
                               bfloat16 *out, Meta m) {
   int const p = blockIdx.x, t = blockIdx.y;
@@ -103,10 +119,13 @@ extern "C" int attn_device_count() {
 
 // gather -> split -> merge for a pass of num_tokens rows ending at kv_len; rows_out [R, WIDTH, D] and out [R, H * D].
 // base >= 0: the gather and split get a position base tensor holding it (their R rows at base + t, the metadata
-// ignored); block: the block gather, the block's records in block_buf [R, RECORD] (slot pos % R).
+// ignored); block: the block gather, the block's records in block_buf [R, RECORD] (slot pos % R). rope_out,
+// fused_out [R, H * D] (or null): v41_inverse_rope on out, and merge with it as its epilogue (patch 0036), both
+// with that base.
 extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c, void const *block_buf,
                           void const *q, void const *sink, void const *cos, void const *sin, void *rows_out, void *out,
-                          int num_tokens, int kv_len, float scale, int threads, int base, int block) {
+                          int num_tokens, int kv_len, float scale, int threads, int base, int block, void *rope_out,
+                          void *fused_out) {
   size_t const swa_b = (size_t)SLOTS_ * RECORD, topk_b = sizeof(int) * R_ * (K_ ? K_ : 1);
   size_t const cache_b = (size_t)(C_ ? C_ : 1) * RECORD, q_b = sizeof(bfloat16) * R_ * H_ * D_;
   size_t const rows_b = sizeof(bfloat16) * R_ * WIDTH * D_, partial_b = sizeof(float) * R_ * SPLITS * H_ * D_;
@@ -131,6 +150,19 @@ extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c
                                                          scale, d_base, m);
   merge_kernel<<<dim3(H_ / GROUP, R_), threads, merge_smem>>>((float const *)d_partial, (float const *)d_lse,
                                                               (float const *)d_sink, (bfloat16 *)d_out, m);
+  if (rope_out != nullptr) {
+    void *d_rope = up(nullptr, out_b), *d_fused = up(nullptr, out_b);
+    inverse_rope_kernel<<<H_ / GROUP, threads>>>((bfloat16 const *)d_out, (float const *)d_cos,
+                                                 (float const *)d_sin, (bfloat16 *)d_rope, d_base, m);
+    merge_rope_kernel<<<dim3(H_ / GROUP, R_), threads, merge_smem>>>(
+        (float const *)d_partial, (float const *)d_lse, (float const *)d_sink, (float const *)d_cos,
+        (float const *)d_sin, (bfloat16 *)d_fused, d_base, m);
+    cudaDeviceSynchronize();
+    down(rope_out, d_rope, out_b);
+    down(fused_out, d_fused, out_b);
+    cudaFree(d_rope);
+    cudaFree(d_fused);
+  }
   cudaDeviceSynchronize();
   down(rows_out, d_rows, rows_b);
   down(out, d_out, out_b);
