@@ -4,6 +4,7 @@ over real HTTP. The checkpoint is the tiny 4-layer synthetic one, every weight s
 - one /generate returns prompt-dependent ids, and the same prompt returns the same ids again;
 - `--mpk-ranks 8` (the (8, 8, 8) cut in process) and `--mpk-pipeline-ranks 2` (two rank processes) serve exactly the
   single-rank ids;
+- a pipeline rank process killed from outside fails the next request (500) and /health names the dead rank, at once;
 - a world the plan does not divide stops startup with the shard's reason (exit 3); `--mpk-ranks` with
   `--mpk-pipeline-ranks` is refused on the command line (exit 2).
 SUPERINFER_MPK_RUNTIME=cpu keeps a device node on the CPU adapter too.
@@ -13,9 +14,11 @@ from __future__ import annotations
 
 import contextlib
 import os
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -49,14 +52,18 @@ def _command(model: Path, *extra: str, port: int = 0) -> list[str]:
 
 @contextlib.contextmanager
 def serve(model: Path, *extra: str):
+    """The server process and an HTTP client to it, once /health is 200; the server is always killed."""
     port = _port()
-    proc = subprocess.Popen(_command(model, *extra, port=port), cwd=ROOT, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, env={**os.environ, "SUPERINFER_MPK_RUNTIME": "cpu"})
+    log = tempfile.TemporaryFile("w+")
+    proc = subprocess.Popen(_command(model, *extra, port=port), cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+                            text=True, env={**os.environ, "SUPERINFER_MPK_RUNTIME": "cpu"})
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=60) as client:
             deadline = time.monotonic() + 120
             while True:
-                assert proc.poll() is None, proc.stdout.read()
+                if proc.poll() is not None:
+                    log.seek(0)
+                    raise AssertionError(f"the server exited {proc.returncode}: {log.read()[-2000:]}")
                 try:
                     if client.get("/health").status_code == 200:
                         break
@@ -64,10 +71,11 @@ def serve(model: Path, *extra: str):
                     pass
                 assert time.monotonic() < deadline, "the server did not answer /health in 120 s"
                 time.sleep(0.25)
-            yield client
+            yield client, proc
     finally:
         proc.kill()
         proc.wait()
+        log.close()
 
 
 def generate(client: httpx.Client, prompt: list[int]) -> list[int]:
@@ -81,7 +89,7 @@ def generate(client: httpx.Client, prompt: list[int]) -> list[int]:
 
 @pytest.mark.portable
 def test_one_request_returns_prompt_dependent_ids_and_repeats_them(checkpoints):
-    with serve(checkpoints["plain"]) as client:
+    with serve(checkpoints["plain"]) as (client, _):
         first = [generate(client, p) for p in PROMPTS]
         again = [generate(client, p) for p in PROMPTS]
     assert first == again
@@ -91,10 +99,35 @@ def test_one_request_returns_prompt_dependent_ids_and_repeats_them(checkpoints):
 @pytest.mark.portable
 @pytest.mark.parametrize("ranks", [("--mpk-ranks", "8"), ("--mpk-pipeline-ranks", "2")])
 def test_ranks_serve_the_single_rank_ids(checkpoints, ranks):
-    with serve(checkpoints["cut"]) as client:
+    with serve(checkpoints["cut"]) as (client, _):
         want = [generate(client, p) for p in PROMPTS]
-    with serve(checkpoints["cut"], *ranks) as client:
+    with serve(checkpoints["cut"], *ranks) as (client, _):
         assert [generate(client, p) for p in PROMPTS] == want
+
+
+def _rank_processes(pid: int) -> list[int]:
+    """The server's multiprocessing rank children, in start order (the resource tracker is not a rank)."""
+    ranks = []
+    for child in subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split():
+        if "spawn_main" in Path(f"/proc/{child}/cmdline").read_text():
+            ranks.append(int(child))
+    return sorted(ranks)
+
+
+@pytest.mark.portable
+@pytest.mark.parametrize("victim", [0, 1])
+def test_a_killed_pipeline_rank_fails_the_request_and_health_names_it(checkpoints, victim):
+    with serve(checkpoints["cut"], "--mpk-pipeline-ranks", "2") as (client, proc):
+        generate(client, PROMPTS[0])
+        ranks = _rank_processes(proc.pid)
+        assert len(ranks) == 2, ranks
+        os.kill(ranks[victim], signal.SIGKILL)
+        response = client.post("/generate", json={"input_ids": PROMPTS[1], "sampling": {"max_new_tokens": 4}},
+                               timeout=30)  # a hang is the failure this guards against
+        assert response.status_code == 500, response.text
+        health = client.get("/health")
+    assert health.status_code == 503 and health.json()["status"] == "failed", health.text
+    assert f"(pid {ranks[victim]}) died" in health.json()["detail"], health.text
 
 
 @pytest.mark.portable
