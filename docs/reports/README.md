@@ -13,6 +13,7 @@ Last commit date is the committer date from `git log -1 --format=%cs -- <path>`,
 | [8card-design.md](8card-design.md) | Initial eight-card design before the revised measured-alpha strategy. | superseded by [parallel-strategy.md](parallel-strategy.md) | 2026-10-26 |
 | [alpha-measured-8xh200.md](alpha-measured-8xh200.md) | Measured eight-H200 NCCL allreduce latency and topology. | current | 2026-10-26 |
 | [audit-main-2026-10-26.md](audit-main-2026-10-26.md) | Dated integration audit of main 5066503..da724a2. | historical record | 2026-10-26 |
+| [b1-dspark-mpk-plan.md](b1-dspark-mpk-plan.md) | Batch-1 DSpark-in-MPK target toward 1000 tok/s: step arithmetic, ranked work tracks, PRs #184–#211 and the O1–O4/fusion tracker. | current | 2026-10-27 |
 | [bench-harness-dryrun.md](bench-harness-dryrun.md) | Integrated historical bench-harness rehearsal snapshots. | historical record | 2026-10-27 |
 | [boot-decision.md](archive/boot-decision.md) | CPU boot decision and outstanding device checks at 083f315. | historical record | 2026-10-25 |
 | [code-audit-2026-10-27.md](code-audit-2026-10-27.md) | Original code-growth and off-goal-module audit. | superseded by [non-goal-removed.md](non-goal-removed.md) | 2026-10-27 |
