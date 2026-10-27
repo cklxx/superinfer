@@ -37,6 +37,14 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
                               tiles, each with its log-sum-exp
     attend_merge              the tiles merged by log-sum-exp
     attn_inverse_rope         the conjugate RoPE at the query position on each head's last qk_rope_head_dim lanes
+    hc_expand                 the hyper-connection trunk: hc_mult copies of the embedding, pre mix one-hot on 0
+    hc_pre_apply              the sub-layer input: sum_j pre_mix[j] * trunk[j] (the previous site's pre mix)
+    hc_prenorm                trunk.flatten @ fn.T * rsqrt(mean(trunk^2) + rms_norm_eps), float32
+    hc_split_mixes            sigmoid(m * scale0 + base) + hc_eps; sigmoid(m * scale1 + base) * post_mult; comb
+                              logits m * scale2 + base (tile_kernels mhc/pre_split_mixes_cuda.py:54-64)
+    hc_sinkhorn               row softmax + eps, then column, then hc_sinkhorn_iters - 1 rounds of row and column
+                              normalisation, each + eps (mhc/sinkhorn_cuda.py:33-52)
+    hc_post                   trunk[o] = post[o] * x + sum_i comb[i, o] * trunk[i] (mhc/post_cuda.py:53-58)
     argmax_partial/_reduce    the greedy token over the logits
     argmax_pack/_unpack       a rank's candidates as byte lanes in its slot (the index offset to the whole vocab),
                               and back, as v41_argmax_slots_hopper.cuh does
@@ -326,12 +334,13 @@ class CPUGroupRuntime(CPURuntime):
     pages, and runs every op but the allreduces, which the group runs across them."""
 
     name = "cpu"
+    rank_class: type[CPURuntime] = CPURuntime  # each rank's runtime
 
     def __init__(self, plan: Any, *, world: int, config: Mapping[str, Any] | None = None, **kw: Any) -> None:
         super().__init__(plan, config=config, **kw)
         self.world = world
         self.shards = tp_shards(plan, world, config=config)
-        self.ranks = [CPURuntime(shard.plan, config=config, tp=shard, max_batch_size=self.max_batch_size,
+        self.ranks = [self.rank_class(shard.plan, config=config, tp=shard, max_batch_size=self.max_batch_size,
                                  max_model_len=self.max_model_len,
                                  weights=rank_parameters(self.weights, plan, shard))
                       for shard in self.shards]
@@ -419,7 +428,8 @@ def _unpack(packed: Mapping[str, tuple[str, tuple[int, ...], bytes]]) -> _Env:
 
 _Fn = Callable[[CPURuntime, Any, _Env, int, int], _Env]
 # kept in float32, as the device keeps them; partial_value is the logits' (the device's are bf16, and so its value)
-_FP32 = {"partial", "partial_lse", "topk_weight", "logits", "partial_value"}
+_FP32 = {"partial", "partial_lse", "topk_weight", "logits", "partial_value", "hc_mixes", "hc_pre_mix", "hc_post_mix",
+         "hc_comb"}
 _FP64 = {"x_shared", "x_partial"}  # sums a rank cut splits: float64 until the op that completes them
 
 
@@ -719,6 +729,54 @@ def _inverse_rope(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
     return {_out(op): out.reshape(1, -1)}
 
 
+def _hc_weight(rt: CPURuntime, op: Any, part: str) -> torch.Tensor:
+    return rt.weight(op, f"hc_{op.attrs['site']}_{part}").float()
+
+
+def _hc_expand(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    x, hc = env["x"], op.attrs["hc_mult"]
+    pre = torch.zeros((x.shape[0], hc), dtype=torch.float32)
+    pre[:, 0] = 1.0
+    return {"hc_trunk": x.unsqueeze(1).expand(-1, hc, -1).clone(), "hc_pre_mix": pre}
+
+
+def _hc_pre_apply(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    trunk, mix = env["hc_trunk"].float(), env["hc_pre_mix"].float()
+    return {"x": (mix.unsqueeze(-1) * trunk).sum(1)}
+
+
+def _hc_prenorm(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    flat = env["hc_trunk"].float().flatten(1)
+    rms = torch.rsqrt(flat.pow(2).mean(-1, keepdim=True) + op.attrs["norm_eps"])
+    return {"hc_mixes": (flat @ _hc_weight(rt, op, "fn").T) * rms}
+
+
+def _hc_split_mixes(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    m, hc = env["hc_mixes"].float(), op.attrs["hc_mult"]
+    scale, base = _hc_weight(rt, op, "scale"), _hc_weight(rt, op, "base")
+    pre = torch.sigmoid(m[:, :hc] * scale[0] + base[:hc]) + op.attrs["pre_eps"]
+    post = torch.sigmoid(m[:, hc:2 * hc] * scale[1] + base[hc:2 * hc]) * op.attrs["post_mult"]
+    comb = (m[:, 2 * hc:] * scale[2] + base[2 * hc:]).reshape(-1, hc, hc)
+    return {"hc_pre_mix": pre, "hc_post_mix": post, "hc_comb": comb}
+
+
+def _hc_sinkhorn(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    c, eps = env["hc_comb"].float(), op.attrs["sinkhorn_eps"]
+    c = torch.exp(c - c.amax(-1, keepdim=True))
+    c = c / c.sum(-1, keepdim=True) + eps
+    c = c / (c.sum(-2, keepdim=True) + eps)
+    for _ in range(op.attrs["iters"] - 1):
+        c = c / (c.sum(-1, keepdim=True) + eps)
+        c = c / (c.sum(-2, keepdim=True) + eps)
+    return {"hc_comb": c}
+
+
+def _hc_post(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    x, trunk = env["x"].float(), env["hc_trunk"].float()
+    post, comb = env["hc_post_mix"].float(), env["hc_comb"].float()
+    return {"hc_trunk": post.unsqueeze(-1) * x.unsqueeze(1) + torch.einsum("bio,bih->boh", comb, trunk)}
+
+
 def _argmax_partial(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     value, index = env["logits"].float().max(dim=-1, keepdim=True)
     return {"partial_value": value, "partial_index": index}
@@ -776,6 +834,12 @@ _GLUE: dict[str, _Fn] = {
     "attn_inverse_rope": _inverse_rope,
     "argmax_pack": _argmax_pack,
     "argmax_unpack": _argmax_unpack,
+    "hc_expand": _hc_expand,
+    "hc_pre_apply": _hc_pre_apply,
+    "hc_prenorm": _hc_prenorm,
+    "hc_split_mixes": _hc_split_mixes,
+    "hc_sinkhorn": _hc_sinkhorn,
+    "hc_post": _hc_post,
 }
 # The ops that rotate by RoPE here, each at its layer's frequencies (`layer_inv_freq`).
 _ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope")
