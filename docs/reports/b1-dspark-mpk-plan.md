@@ -16,7 +16,7 @@ decoding running inside the MPK megakernel. Multi-user batching is not a goal. E
 | Required step shrink | ~15–19× | derived: 57.953 ms / 3–4 ms, before counting the extra accepted tokens |
 | Weight bytes per decode token, rank 0 | 3.81 GB average, 4.80 GB busiest rank | derived: recomputed from the run-2 `task_graph_rank0.json` per-tensor sums (independent O2 review, `/data/tmp/si-briefs/opt-review-verdicts.txt`) |
 | Weight floor | 0.79–1.00 ms per token at 4.8 TB/s per H200 | derived from the row above. Weights-only: it excludes the 81 allreduces/token and the serial event-chain latency, so the real floor is this plus 81 × alpha (world-4 alpha unmeasured) |
-| Critical path | 922 tasks, ~23 hops/layer × 40 layers | derived: si-preflight's count on the run-2 graph (fusion brief, 2026-10-27 ~21:30) |
+| Critical path | 922 tasks, ~23 hops/layer × 40 layers, 372 single-task events | derived: `event_audit --critical-path` (#217) on the run-2 world-4 graph |
 | Cost per hop today | ~63 µs | derived: 57.953 ms / 922. A 3–4 ms verify step needs ~4 µs/hop (3–4 ms / 922 = 3.3–4.3 µs) |
 | Graph size per token | 57,010 tasks over 2,208 events | **measured**: run-2 rank-0 log (`Total tasks: 57010, Total events: 2208`). 57.953 ms / 2,207 ≈ 26 µs per event is a derived mean over concurrent branches, not a per-hop latency |
 | Collectives | 81 allreduces/token; world-4 alpha, time and share all null in run 2 | **measured** (run-2 `report.jsonl`). The 8-rank NCCL alpha (34.68 µs, [alpha-measured-8xh200.md](alpha-measured-8xh200.md)) is never inherited for world 4; 81 × 34.68 µs = 2.81 ms would already eat most of a 3–4 ms step, which is why the world-4 NVSHMEM alpha must be measured, not assumed |
@@ -51,7 +51,7 @@ release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
   (`attn_inverse_rope` into the merge epilogue), A3 (`index_q_prep` into the `index_q_proj` epilogue), A4
   (`swa_kv_store` into the `q_a_kv_proj` epilogue).
 
-## Merged PRs #184–#211 (GitHub, `gh pr list --state merged`)
+## Merged PRs #184–#218 (GitHub, `gh pr list --state merged`)
 
 | PR | Step |
 |---|---|
@@ -83,21 +83,29 @@ release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
 | #209 | Attn correctness 2 (patch 0017): index_topk uses a runtime per-row valid count, not the plan extent |
 | #210 | P-moe (a): packed MoE reads each expert's weights once per step (weight rows outer, live tokens inner) |
 | #211 | Attn correctness 3 (patch 0018): the split rotates the attention query (RoPE was never applied to q on the device) |
+| #212 | Docs: this plan (target arithmetic, tracks, owners, tracker) |
+| #213 | Docs: run 2, all three device attention deviations fixed and device-checked |
+| #214 | Docs: README current status refreshed |
+| #215 | Docs: STATUS current-main update through PR #213 |
+| #216 | hc tasks: an R-row plan's step computes its tokens' rows only (patch 0019) |
+| #217 | `event_audit --critical-path`: the fusion metric (`CRITICAL-PATH:`) |
+| #218 | mpk_profile: per-hop latency (dependency fired → dependent START) |
 
 ## Tracker: O1–O4 and the fusion items
 
-Status at main `cbc52fd` (2026-10-27, after #211). *Merged* = on main; *in flight* = merged prerequisites
+Status at main `95a001b` (2026-10-27, after #218). *Merged* = on main; *in flight* = merged prerequisites
 exist, the deliverable itself does not; *not started* = no commit on main.
 
 | item | owner | status | evidence / next step |
 |---|---|---|---|
 | O1 reference check | si-engram (script via si-rank0) | in flight: script merged, device verdict pending | #189, #191, #196, #198, #202 merged. Next: `REFERENCE-CHECK:` on the next rental (node-run3 steps ref-l2 / ref-l4 / ref-full, #203) |
-| O2 packed linear / C7509 / profile | si-preflight; NVSHMEM externs si-manifest | in flight | Profiler #200, `MPK_PROFILE` #205, node-profile #208 merged; printf half of C7509 #186 merged. Open: the on-node `MPK-PROFILE:` decode of the serial chain, the packed-linear microbench at release shapes, and the NVSHMEM device-call extern removal (the O2 review calls the proposed inlining unverifiable without a compile) |
+| O2 packed linear / C7509 / profile | si-preflight; NVSHMEM externs si-manifest | in flight | Profiler #200, `MPK_PROFILE` #205, node-profile #208 merged; per-hop latency line #218 (synthetic profile recovers the simulator's 1.50 µs); printf half of C7509 #186 merged, si-manifest's four C7509 commits are in their queue gate (coordinator-reported). Open: the on-node `MPK-PROFILE:` decode of the serial chain, the packed-linear microbench at release shapes, and the NVSHMEM device-call extern removal (the O2 review calls the proposed inlining unverifiable without a compile) |
 | O3 batched prefill / R-row dispatch | si-world4 (si-h4) | in flight | #184, #185, #192, #193, #201, P-attn #195, P-moe (a) #210 merged. Open: P-moe (b) registrar wiring (`num_rows` defaults to BATCH, inert until wired, per #210), P-index `index_logits` half, a device chunked-prefill run |
 | O4 4-rank allreduce alpha | si-manifest | in flight: tooling merged, alpha unmeasured | #181 (tooling), #187 (per-world bench wiring), #194 (chained-latency alpha) merged. No `alpha-measured-4xh200.json` exists; run 2's collective share stays null until `WORLD=4 bash scripts/nvshmem-alpha.sh` runs on a rental |
 | Correctness: zero rows / top-k / q RoPE | si-green | merged | #206 (0016), #209 (0017), #211 (0018, b731c76); ATTN-DEVICE-CHECK PASS on sm_89 for all 11 cases × 2 block sizes (#211). Run-2 ITL predates all three |
-| Fusion metric CLI (`CRITICAL-PATH:`) | si-preflight | not started | No `CRITICAL-PATH` line in `scripts/`, `superinfer/` or the runbook on main; every fusion PR must report hops before/after through it |
-| P1 norm into hc_pre_apply (−80 hops) | si-preflight | not started | No patch past 0018 on main |
+| Fusion metric CLI (`CRITICAL-PATH:`) | si-preflight | merged | #217: on the run-2 world-4 graph it prints `CRITICAL-PATH: 922 hops, 372 single-task events` (57,010 tasks, 2,208 events, rank 0), confirming the 922-hop figure this plan is costed on |
+| hc R-row row-skip | si-preflight | merged | #216, patch 0019: an R-row plan's hc tasks compute only the step's live rows; `HC-DEVICE-CHECK --rows 8 --active 3: PASS sm_89`, rows past the step unchanged |
+| P1 norm into hc_pre_apply (−80 hops) | si-preflight | in flight | Patch 0020 coming (coordinator-reported): measured offline at 922 → 841 hops through the #217 CLI; not yet on main |
 | P2 hc_post + next hc_pre_apply | si-preflight | not started | — |
 | P3 split_mixes + sinkhorn | si-preflight | not started | — |
 | E1 q_a_norm into q_b_proj (−40) | si-world4 | not started | — |
