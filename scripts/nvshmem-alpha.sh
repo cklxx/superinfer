@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# NVSHMEM allreduce latency (alpha) on the node, about a minute, for the bench's collective share of ITL:
+#   scripts/nvshmem-alpha.sh                 # build, then mpirun -n ${WORLD:-4} under timeout ${ALPHA_TIMEOUT:-180}
+#   scripts/nvshmem-alpha.sh --compile-only  # build only (any host with nvcc, the NVSHMEM wheel and mpic++)
+# scripts/nvshmem-alpha.cu times the megakernel's own collectives at WORLD PEs: the NVLS tile allreduce of the
+# 1x5120 bf16 stream (40 tiles on 40 teams), the 1x32 argmax variant, and MPK_ALLREDUCE=allgather's put + reduction.
+# It writes the report the bench reads to ${ALPHA_JSON:-<out>/alpha-measured-<WORLD>xh200.json}; commit it as
+# docs/reports/artifacts/alpha-measured-4xh200.json for bench-eight-w4a8.sh --world 4. Last line:
+#   NVSHMEM-ALPHA: PASS|FAIL <PEs>: nvls ... p50 <us>, argmax ... p50 <us>, allgather ... p50 <us>; max |err| ...
+#   NVSHMEM-ALPHA: COMPILED <binary> (sm_90a, <bytes> B)                                         (--compile-only)
+# The NVSHMEM and MPI directories resolve as the megakernel's compile does (superinfer.mpk.adapters.mirage.compile_paths).
+set -uo pipefail
+if [ -d /data ]; then export TMPDIR=/data/tmp; else export TMPDIR=${TMPDIR:-/workspace/tmp}; fi  # a node has no /data
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PY=${PY:-$ROOT/.venv/bin/python}
+RT=$ROOT/superinfer/mpk/adapters/mirage/runtime
+say() { echo "NVSHMEM-ALPHA: $*"; }
+compile_only=0
+case "${1:-}" in
+  --compile-only) compile_only=1 ;;
+  "") ;;
+  *) say "FAIL usage: $0 [--compile-only]"; exit 2 ;;
+esac
+NVCC=${CUDA_HOME:+$CUDA_HOME/bin/}nvcc
+command -v "$NVCC" > /dev/null || { say "FAIL no nvcc ($NVCC; set CUDA_HOME)"; exit 1; }
+paths=$("$PY" -c 'from superinfer.mpk.adapters.mirage import compile_paths as c; r = c.resolve(); print(" ".join(r[k] for k in ("nvshmem_inc_path", "nvshmem_lib_path", "mpi_inc_path", "mpi_lib_path")))') \
+  || { say "FAIL compile_paths did not resolve"; exit 1; }
+read -r NVSHMEM_INC NVSHMEM_LIB MPI_INC MPI_LIB <<< "$paths"
+OUT=${ALPHA_DIR:-$(mktemp -d "$TMPDIR/nvshmem-alpha.XXXXXX")}
+mkdir -p "$OUT"
+BIN=$OUT/nvshmem-alpha
+log=$OUT/nvcc.log
+if ! "$NVCC" "$ROOT/scripts/nvshmem-alpha.cu" -o "$BIN" -O3 -std=c++17 -rdc=true -ccbin=mpic++ \
+    -gencode=arch=compute_90a,code=sm_90a -DUSE_NVSHMEM -DMPK_TARGET_CC=90 -DMIRAGE_BACKEND_USE_CUDA -DNDEBUG \
+    --expt-relaxed-constexpr --extended-lambda -I"$RT" -I"$RT/include" -I"$RT/include/mirage/persistent_kernel" \
+    -I"$RT/deps/cutlass/include" -I"$RT/deps/cutlass/tools/util/include" -I"$NVSHMEM_INC" -I"$MPI_INC" \
+    -L"$NVSHMEM_LIB" -L"$MPI_LIB" -lnvshmem_host -lnvshmem_device -lmpi -lcuda \
+    -Xlinker --disable-new-dtags -Xlinker -rpath -Xlinker "$NVSHMEM_LIB" -Xlinker -rpath -Xlinker "$MPI_LIB" \
+    > "$log" 2>&1; then
+  tail -n 5 "$log"
+  say "FAIL nvcc (log $log)"
+  exit 1
+fi
+if [ "$compile_only" = 1 ]; then
+  say "COMPILED $BIN (sm_90a, $(stat -c %s "$BIN") B)"
+  exit 0
+fi
+command -v mpirun > /dev/null || { say "FAIL mpirun missing from PATH"; exit 1; }
+WORLD=${WORLD:-4}
+limit=${ALPHA_TIMEOUT:-180}
+run=$OUT/run.log
+timeout --signal=TERM --kill-after=10 "$limit" mpirun -n "$WORLD" "$BIN" > "$run" 2>&1
+rc=$?
+grep -v '^NVSHMEM-ALPHA' "$run" | tail -n 5
+line=$(grep '^NVSHMEM-ALPHA:' "$run" | tail -n 1)
+if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+  say "FAIL timed out after $limit s at $WORLD PEs (log $run)"
+  exit 1
+fi
+json=$(grep '^NVSHMEM-ALPHA-JSON ' "$run" | tail -n 1)
+if [ -n "$json" ]; then
+  dest=${ALPHA_JSON:-$OUT/alpha-measured-${WORLD}xh200.json}
+  "$PY" -c 'import json, sys; json.dump(json.loads(sys.argv[1]), open(sys.argv[2], "w"), indent=2); open(sys.argv[2], "a").write("\n")' \
+    "${json#NVSHMEM-ALPHA-JSON }" "$dest" || { say "FAIL the alpha JSON did not parse (log $run)"; exit 1; }
+  echo "ALPHA-REPORT $dest"
+fi
+if [ -n "$line" ]; then
+  echo "$line"
+  [ "$rc" -eq 0 ] && [[ "$line" == "NVSHMEM-ALPHA: PASS"* ]] && exit 0
+  exit 1
+fi
+say "FAIL mpirun exited $rc with no verdict (log $run)"
+exit 1
