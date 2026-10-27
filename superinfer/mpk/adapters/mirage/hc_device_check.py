@@ -3,13 +3,17 @@
     python -m superinfer.mpk.adapters.mirage.hc_device_check [--config CONFIG] [--rows R] [--active N] [--threads 128,256]
 
 Builds hc_device_harness.cu (runtime/tasks/hopper/v41_hc_hopper.cuh, one block per task, the config's hc_mult and
-hidden size) for the local card with nvcc, runs each task on seeded random inputs, and compares it with the op of the
-same name in adapters/cpu/runtime.py on the same inputs (pre_apply_norm, patch 0021: hc_pre_apply, then
-rmsnorm_hopper; post_pre_apply[_norm], patch 0022: hc_post, then those), stored at the CPU runtime's widths (trunk and x BF16, mixes fp32). The bound is one BF16 ulp of the CPU value (2^-7 |want|): the device sums in another order. The tasks are SIMT
-only, so an SM89 card runs them. Prints one line per task and `HC-DEVICE-CHECK: PASS|FAIL` with the largest error,
-or `HC-DEVICE-CHECK: SKIP <why>` without nvcc or a device. --active N (< R) passes the tasks a step of N rows, as an R-row
-plan's step of fewer tokens does (patch 0019): rows below N are checked as above, rows from N on must come back as
-they went in.
+hidden size) for the local card with nvcc, runs each task on seeded random inputs, and compares it with the op of
+the same name in adapters/cpu/runtime.py on the same inputs, stored at the CPU runtime's widths (trunk and x BF16,
+mixes fp32). A fused task is compared with its ops in turn: pre_apply_norm (patch 0021) hc_pre_apply then
+rmsnorm_hopper; post_pre_apply[_norm] (0022) hc_post then those; prenorm_wide (0023) hc_prenorm over --split tasks
+then hc_split_mixes; split_sinkhorn and prenorm_wide_sinkhorn (0034) those then hc_sinkhorn. The bound is one BF16
+ulp of the CPU value (2^-7 |want|, at least 1e-6) per rounding the reference cannot pin (two for a fused norm: its
+x, then its output): the device sums in another order. The tasks are SIMT only, so an SM89 card runs them. Prints
+one line per task and `HC-DEVICE-CHECK: PASS|FAIL` with the largest error, or `HC-DEVICE-CHECK: SKIP <why>`
+without nvcc or a device. --active N (< R) passes the tasks a step of N rows, as an R-row plan's step of fewer
+tokens does (patch 0019): rows below N are checked as above, rows from N on must come back as they went in.
+--time instead prints each task's kernel-only microseconds (`HC-TASK-TIME`), warm.
 """
 
 from __future__ import annotations
@@ -88,10 +92,13 @@ def cpu_op(name: str, attrs: dict, env: dict, weights: dict | None = None) -> di
     return {k: _stored(k, v) for k, v in _GLUE[name](rt, op, env, 0, 0).items()}
 
 
+FLOOR = 1e-6  # the bound's floor: where fp32 sums cancel to near zero, the order of the sum shows, not an ulp
+
+
 def worst(got: torch.Tensor, want: torch.Tensor) -> tuple[float, float]:
-    """(max |got - want|, max of that over one BF16 ulp of want); the second <= 1 passes."""
+    """(max |got - want|, max of that over one BF16 ulp of want, at least FLOOR); the second <= 1 passes."""
     d = (got.double() - want.double()).abs()
-    ulp = (want.double().abs() * 2**-7).clamp_min(2**-133)
+    ulp = (want.double().abs() * 2**-7).clamp_min(FLOOR)
     return float(d.max()), float((d / ulp).max())
 
 
@@ -124,11 +131,15 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
     def blank(*shape: int, dtype: torch.dtype = torch.float32) -> torch.Tensor:
         return torch.full(shape, SENTINEL, dtype=dtype)
 
-    def compare(task: str, key: str, got: torch.Tensor, want: torch.Tensor, before: torch.Tensor) -> None:
-        """Rows below n against the CPU op; rows from n on as they went in."""
+    def compare(task: str, key: str, got: torch.Tensor, want: torch.Tensor, before: torch.Tensor,
+                steps: int = 1) -> None:
+        """Rows below n against the CPU op; rows from n on as they went in. `steps`: the BF16 roundings in the task
+        that the reference cannot pin (a fused norm rounds its x, then its output), one ulp of bound each; the ulps
+        reported are per step."""
         if not torch.equal(got[n:], before[n:]):
             raise RuntimeError(f"{task} {key}: wrote a row at or past the active {n} of {batch}")
-        rows.append((task, key, *worst(got[:n], want[:n])))
+        err, ulps = worst(got[:n], want[:n])
+        rows.append((task, key, err, ulps / steps))
 
     want = cpu_op("hc_expand", attrs, {"x": x})
     got = {"hc_trunk": blank(*trunk.shape, dtype=torch.bfloat16), "hc_pre_mix": blank(batch, hc)}
@@ -152,7 +163,7 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
     out = blank(batch, hidden, dtype=torch.bfloat16)
     before = out.clone()
     run("hc_pre_apply_norm", _p(trunk), _p(pre), _p(w["norm"]), _p(out), attrs["norm_eps"])
-    compare("hc_pre_apply_norm", "x_norm", out, want, before)
+    compare("hc_pre_apply_norm", "x_norm", out, want, before, steps=2)
 
     want = cpu_op("hc_prenorm", attrs, {"hc_trunk": trunk}, w)["hc_mixes"]
     out = blank(batch, mixes)
@@ -216,7 +227,7 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
         want_y = cpu_op("hc_pre_apply", attrs, {"hc_trunk": out, "hc_pre_mix": pre})["x"]
         if weight is not None:
             want_y = _stored("x_norm", _KERNELS["rmsnorm_hopper"](rt, norm, {"x": want_y}, 0, 0)["x_norm"])
-        compare(fused, "x" if weight is None else "x_norm", y, want_y, before_y)
+        compare(fused, "x" if weight is None else "x_norm", y, want_y, before_y, steps=1 if weight is None else 2)
     return rows
 
 
