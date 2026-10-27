@@ -14,6 +14,10 @@
 #   NVSHMEM-ALPHA-ONESHOT: PASS|FAIL <PEs> PEs, latency (pipelined) p50: oneshot ... <us> (<us>) vs nvls ...
 #   NVSHMEM-ALPHA: PASS|FAIL <PEs> PEs, latency (pipelined) p50: nvls ... <us> (<us>; ...), argmax ..., allgather ...
 #   NVSHMEM-ALPHA: COMPILED <binary> (sm_90a, <bytes> B)                                         (--compile-only)
+# ALPHA_TILES="128 512 640" (default 128) also builds and runs the binary at each further tile width (columns per tile
+# task: 10 tiles of 512, 8 of 640 against wire.py's 40 of 128), after the main run, each printed as
+#   NVSHMEM-ALPHA-TILE <cols>: <its NVSHMEM-ALPHA-ONESHOT line> | <its NVSHMEM-ALPHA line>
+# for the A/B of fewer, bigger tiles; they do not change the report or the exit status.
 # The NVSHMEM and MPI directories resolve as the megakernel's compile does (superinfer.mpk.adapters.mirage.compile_paths).
 set -uo pipefail
 if [ -d /data ]; then export TMPDIR=/data/tmp; else export TMPDIR=${TMPDIR:-/workspace/tmp}; fi  # a node has no /data
@@ -34,9 +38,10 @@ paths=$("$PY" -c 'from superinfer.mpk.adapters.mirage import compile_paths as c;
 read -r NVSHMEM_INC NVSHMEM_LIB MPI_INC MPI_LIB <<< "$paths"
 OUT=${ALPHA_DIR:-$(mktemp -d "$TMPDIR/nvshmem-alpha.XXXXXX")}
 mkdir -p "$OUT"
-BIN=$OUT/nvshmem-alpha
-log=$OUT/nvcc.log
-if ! "$NVCC" "$ROOT/scripts/nvshmem-alpha.cu" -o "$BIN" -O3 -std=c++17 -rdc=true -ccbin=mpic++ \
+read -r -a TILES <<< "${ALPHA_TILES:-128}"
+build() {  # build TILE -> $OUT/nvshmem-alpha-<TILE>
+  local bin=$OUT/nvshmem-alpha-$1 log=$OUT/nvcc-$1.log
+  if ! "$NVCC" "$ROOT/scripts/nvshmem-alpha.cu" -o "$bin" -DALPHA_TILE="$1" -O3 -std=c++17 -rdc=true -ccbin=mpic++ \
     -gencode=arch=compute_90a,code=sm_90a -DUSE_NVSHMEM -DNVSHMEM_BUILD_P2P_ONLY -DMPK_TARGET_CC=90 \
     -DMIRAGE_BACKEND_USE_CUDA -DNDEBUG \
     --expt-relaxed-constexpr --extended-lambda -I"$RT" -I"$RT/include" -I"$RT/include/mirage/persistent_kernel" \
@@ -44,12 +49,19 @@ if ! "$NVCC" "$ROOT/scripts/nvshmem-alpha.cu" -o "$BIN" -O3 -std=c++17 -rdc=true
     -L"$NVSHMEM_LIB" -L"$MPI_LIB" -lnvshmem_host -lnvshmem_device -lmpi -lcuda \
     -Xlinker --disable-new-dtags -Xlinker -rpath -Xlinker "$NVSHMEM_LIB" -Xlinker -rpath -Xlinker "$MPI_LIB" \
     > "$log" 2>&1; then
-  tail -n 5 "$log"
-  say "FAIL nvcc (log $log)"
-  exit 1
-fi
+    tail -n 5 "$log"
+    say "FAIL nvcc at tile $1 (log $log)"
+    return 1
+  fi
+}
+for t in "${TILES[@]}"; do
+  build "$t" || exit 1
+done
+BIN=$OUT/nvshmem-alpha-${TILES[0]}
 if [ "$compile_only" = 1 ]; then
-  say "COMPILED $BIN (sm_90a, $(stat -c %s "$BIN") B)"
+  for t in "${TILES[@]}"; do
+    say "COMPILED $OUT/nvshmem-alpha-$t (sm_90a, $(stat -c %s "$OUT/nvshmem-alpha-$t") B, tile $t)"
+  done
   exit 0
 fi
 command -v mpirun > /dev/null || { say "FAIL mpirun missing from PATH"; exit 1; }
@@ -75,6 +87,11 @@ if [ -n "$json" ]; then
     "${json#NVSHMEM-ALPHA-JSON }" "$dest" || { say "FAIL the alpha JSON did not parse (log $run)"; exit 1; }
   echo "ALPHA-REPORT $dest"
 fi
+for t in "${TILES[@]:1}"; do  # the further tile widths: informational
+  trun=$OUT/run-$t.log
+  timeout --signal=TERM --kill-after=10 "$limit" mpirun -n "$WORLD" "$OUT/nvshmem-alpha-$t" > "$trun" 2>&1
+  echo "NVSHMEM-ALPHA-TILE $t: $(grep '^NVSHMEM-ALPHA-ONESHOT:' "$trun" | tail -n 1) | $(grep '^NVSHMEM-ALPHA:' "$trun" | tail -n 1) (log $trun)"
+done
 if [ -n "$line" ]; then
   echo "${oneshot:-NVSHMEM-ALPHA-ONESHOT: FAIL no verdict (mpirun exited $rc; log $run)}"
   echo "$line"
