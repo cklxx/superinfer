@@ -117,8 +117,8 @@ def _stubs(tmp_path, gpus=8, cc="9.0"):
             "TMPDIR": str(tmp_path / "tmp"), "PY": sys.executable, "UV": "uv", "CMAKE": "cmake"}
 
 
-def node(stage, env):
-    return subprocess.run(["bash", str(ROOT / "scripts/preflight-node.sh"), stage], cwd=ROOT, capture_output=True,
+def node(stage, env, *flags):
+    return subprocess.run(["bash", str(ROOT / "scripts/preflight-node.sh"), stage, *flags], cwd=ROOT, capture_output=True,
                           text=True, timeout=120, env={**os.environ, **env})
 
 
@@ -197,6 +197,40 @@ def test_mode_mpi4py_missing(tmp_path):
     done = node("eight", env)
     got = rows(done.stdout)["FAIL mpi"]
     assert "mpirun 'mpirun (Open MPI) 4.1.6'" in got and "mpi4py 'missing'" in got and done.returncode == 1
+
+
+def _runtime(tmp_path, *, core=True, linked="4.16", shipped=True):
+    """A runtime package dir: _native/core.so naming libz3.so.<linked> (as its DT_NEEDED string), and that lib."""
+    rt = tmp_path / "runtime"
+    (rt / "_native/lib").mkdir(parents=True)
+    if core:
+        (rt / "_native/core.cpython-312-x86_64-linux-gnu.so").write_bytes(b"\x7fELF\0libz3.so." + linked.encode() + b"\0")
+    if shipped:
+        (rt / f"_native/lib/libz3.so.{linked}").write_bytes(b"\x7fELF")
+    return {"MIRAGE_RT": str(rt)}
+
+
+def test_mode_z3_415_against_a_core_that_links_416(tmp_path):
+    env = {**_stubs(tmp_path, gpus=1), **_shadow(tmp_path, "z3", "def get_version_string():\n    return '4.15.3.0'\n")}
+    done = node("single", env)
+    assert "z3 4.15.3.0" in rows(done.stdout)["FAIL python-deps"]
+    assert "the core links libz3.so.4.16 — uv pip install z3-solver==4.16.0.0" in rows(done.stdout)["FAIL python-deps"]
+    done = node("single", {**env, **_runtime(tmp_path)}, "--built")
+    assert "links libz3.so.4.16, python imports z3 4.15.3.0" in rows(done.stdout)["FAIL core"]
+    assert done.returncode == 1
+
+
+def test_mode_core_so_absent_from_the_package(tmp_path):
+    env = _stubs(tmp_path, gpus=1)
+    done = node("single", {**env, **_runtime(tmp_path / "a", core=False)}, "--built")
+    assert "/_native/core.cpython-*.so — bash scripts/build-mirage-native.sh" in rows(done.stdout)["FAIL core"]
+    done = node("single", {**env, **_runtime(tmp_path / "b", shipped=False)}, "--built")
+    assert "links libz3.so.4.16, absent from" in rows(done.stdout)["FAIL core"]
+    z3 = subprocess.run([sys.executable, "-c", "import z3; print(z3.get_version_string())"], capture_output=True,
+                        text=True).stdout.strip()
+    linked = ".".join(z3.split(".")[:2])
+    done = node("single", {**env, **_runtime(tmp_path / "c", linked=linked)}, "--built")
+    assert f"OK core: core.cpython-312-x86_64-linux-gnu.so links libz3.so.{linked}" in done.stdout, done.stdout
 
 
 # --- merge-branch.sh, in a scratch repository -------------------------------------------------------------------
