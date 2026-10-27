@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# The in-kernel DSpark step graph on the node, world 4, after node-run.sh's setup (one command, about 20 min: the
+# bench's ~6.5 min load and ~5 min compile, then one launch per prompt):
+#
+#   bash scripts/node-dspark.sh [--dry-run]
+#
+# superinfer.mpk.adapters.mirage.dspark_launch: 4 MPI ranks, each the step graph (target verify over k + 1 rows,
+# accept, the heads' first shift and draft-window store, the draft block, the Markov chain, eagle3_commit) cut for its
+# rank, the main stack from RANK_CACHE/rank-<r>, mtp.* from REL; greedy decode of each prompt in one launch. It prints
+# the accepted tokens per decode pass (tau) and the ITL per prompt and overall. The prompts are the newest accept run's
+# (REF_HOME/runs/accept-*/prompts.json, node-reference-check.sh --accept), its accept.json the reference for the
+# greedy prefix; without one, DSPARK_PROMPT [2048] seeded ids. Engram dropped (the bench's W4A8_DROP_ENGRAM scope).
+# DSPARK_K [5], DSPARK_OUT [256]; DSPARK_CAP_MIN [25] caps the run, inside node-run3's 30 min step, so a cap still
+# prints the verdict. REL / RANK_CACHE / MODEL_DIR / REF_HOME as node-run.sh and node-reference-check.sh;
+# MPK_ALLREDUCE as node-run3 exports it. --dry-run: CPU only, every rank cut, mapped against the release headers and
+# registered, no MPI and no GPU.
+# Last line: `DSPARK-STEP: PASS tau=<tokens/pass> itl=<ms>ms tok/s=<n> ...` or `DSPARK-STEP: [DRY-RUN ]FAIL <why>`.
+set -uo pipefail
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO" || exit 2
+source scripts/node-env.sh
+MODEL_DIR=${MODEL_DIR:-/workspace}
+REL=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash-1017}
+RANK_CACHE=${RANK_CACHE:-$MODEL_DIR/rank-cache}
+REF_HOME=${REF_HOME:-$MODEL_DIR/ref-check}
+RUN=${NODE_RUNS:-$REPO/lab/runs}/node-dspark-$(date -u +%Y%m%dT%H%M%SZ)
+args=(--k "${DSPARK_K:-5}" --out "${DSPARK_OUT:-256}" --prompt "${DSPARK_PROMPT:-2048}")
+case "${1:-}" in
+  --dry-run) exec "$PY" -m superinfer.mpk.adapters.mirage.dspark_launch --dry-run "${args[@]}" ;;
+  "") ;;
+  *) echo "usage: $0 [--dry-run]" >&2; exit 2 ;;
+esac
+mkdir -p "$RUN" || { echo "DSPARK-STEP: FAIL cannot create $RUN"; exit 1; }
+# the rank cache's fetch keeps one directory per release revision (bench_eight_w4a8.py fetch: RANK_CACHE/<rev>/rank-r)
+cache=$(dirname "$(ls -d "$RANK_CACHE"/rank-0 "$RANK_CACHE"/*/rank-0 2>/dev/null | head -n 1)")
+[[ -d "$cache/rank-0" ]] || { echo "DSPARK-STEP: FAIL no rank cache under $RANK_CACHE (node-run.sh four --setup-only)"; exit 1; }
+accept=$(ls -d "$REF_HOME"/runs/accept-* 2>/dev/null | tail -n 1)
+if [[ -n "$accept" && -f "$accept/prompts.json" ]]; then
+  args+=(--prompts "$accept/prompts.json")
+  [[ -f "$accept/accept.json" ]] && args+=(--reference "$accept/accept.json")
+  echo "DSPARK-STEP prompts: $accept"
+else
+  echo "DSPARK-STEP prompts: no accept run under $REF_HOME/runs; one seeded prompt of ${DSPARK_PROMPT:-2048} ids"
+fi
+timeout --signal=INT --kill-after=60 "${DSPARK_CAP_MIN:-25}m" \
+  "$PY" -m superinfer.mpk.adapters.mirage.dspark_launch --rank-cache "$cache" --release "$REL" --logs "$RUN" \
+  "${args[@]}" > "$RUN/launch.txt" 2>&1
+rc=$?
+grep -v "^DSPARK-STEP: " "$RUN/launch.txt" | tail -n 20
+last=$(grep "^DSPARK-STEP: " "$RUN/launch.txt" | tail -n 1)
+if [[ -n "$last" ]]; then
+  [[ "$last" == *"$RUN"* ]] || last+="; $RUN"
+  echo "$last"
+  [[ "$last" == "DSPARK-STEP: PASS"* ]]
+  exit
+fi
+(( rc == 124 || rc == 130 )) && echo "DSPARK-STEP: FAIL capped at ${DSPARK_CAP_MIN:-25} min; $RUN" \
+  || echo "DSPARK-STEP: FAIL exit $rc with no verdict; $RUN/launch.txt"
+exit 1
