@@ -1,6 +1,6 @@
 # MPKWEIGHT — summary
 
-Branch `mpk-weight`, from `6fdaabd`. Nothing pushed or merged. Brief: `docs/brief-mpkweight.md`. Where the brief
+Branch `mpk-weight`, from `6fdaabd`. Nothing pushed or merged. Brief: `docs/archive/brief-mpkweight.md`. Where the brief
 and the lead's interface section (`docs/mpk-v41-run.md` §10 I-2, on branch `lead3`) disagree, the lead's section
 was followed, as the lead instructed during the run.
 

@@ -1,6 +1,6 @@
 # MPKLOGCMP summary: logs, comparison, the one command
 
-Branch `mpk-logcmp`, from `6fdaabd`. Not pushed, not merged. Brief: `docs/brief-mpklogcmp.md`. Where it
+Branch `mpk-logcmp`, from `6fdaabd`. Not pushed, not merged. Brief: `docs/archive/brief-mpklogcmp.md`. Where it
 disagreed with the lead's contract (`docs/mpk-v41-run.md` §10, received mid-run from the lead session), the
 contract won, as §10 says.
 

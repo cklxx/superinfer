@@ -1,6 +1,6 @@
 # NOFAKE — the fake runtime deleted, a real CPU adapter in its place (branch `no-fake`)
 
-Brief: `docs/brief-nofake.md`. Base `33afcb2`. Not pushed, not merged. Run on 2026-10-26, on a CPU-only host.
+Brief: `docs/archive/brief-nofake.md`. Base `33afcb2`. Not pushed, not merged. Run on 2026-10-26, on a CPU-only host.
 
 ## Acceptance
 

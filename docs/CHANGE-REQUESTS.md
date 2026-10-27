@@ -194,7 +194,7 @@ The branches were deleted to keep one branch alive; the guard they carried is no
     after `triton_candidate_mqa_logits` with `probe = "deep_gemm.fp8_fp4_mqa_logits"`, `when = { index_dtype = ["fp8"] }`,
     and `index_attn.py:396-408` gains its dispatch branch (today it knows only the torch and triton names). No
     change until measured; the command is in docs/kernel-matrix-v41.md.
-* **FIXSERVE (black-box serving tests; docs/brief-fixserve.md):** no production code changed. Two requests:
+* **FIXSERVE (black-box serving tests; docs/archive/brief-fixserve.md):** no production code changed. Two requests:
   - CR-FIXSERVE-1, product, "MPK load refuses unused checkpoint tensors": `superinfer/mpk/builders/bind.py:76-77`
     (`BoundRuntime.load_weight`) raises `KeyError` for a tensor not in `ParameterMap.entries`, while
     `superinfer/engine/_safetensors.py:57` (`load_checkpoint`) streams every tensor of every shard header. The map
