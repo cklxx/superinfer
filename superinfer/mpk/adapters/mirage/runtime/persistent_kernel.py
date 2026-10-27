@@ -2655,6 +2655,15 @@ class PersistentKernel:
         self._v41_task("v41_dspark_confidence_sm90", [hidden, embedding, weight, output], [(-1, -1, -1)] * 4,
                        grid_dim, block_dim, [])
 
+    def v41_dspark_golden_layer(self, accepted: DTensor, verified: DTensor, output: DTensor, *, grid_dim: tuple,
+                                block_dim: tuple):
+        """The step's golden token (v41_dspark_hopper.cuh, patch 0010): accepted int32 (1,) from mtp_verify_strict
+        (accepted drafts + 1), verified int64 (K + 1,) -> output int64 (1, 1) = verified[accepted - 1]."""
+        assert accepted.dtype == int32 and verified.dtype == int64 and output.dtype == int64
+        assert grid_dim == (1, 1, 1)
+        self._v41_task("v41_dspark_golden_sm90", [accepted, verified, output], [(-1, -1, -1)] * 3, grid_dim,
+                       block_dim, [])
+
     def splitk_linear_layer(
         self,
         input: DTensor,

@@ -5,7 +5,7 @@
 
 // ============ DeepSeek-V4.1 DSpark heads (docs/reports/dspark-heads-sm90.md) ============
 //
-// Two tasks; main_proj, main_norm and the Markov head run on the existing packed linear, rmsnorm, embedding,
+// Three tasks; main_proj, main_norm and the Markov head run on the existing packed linear, rmsnorm, embedding,
 // linear-with-residual and argmax tasks.
 //
 // features    a, b, c bf16 [BATCH, HIDDEN]: the residual stream entering each dspark_target_layer_ids layer  ->
@@ -13,7 +13,10 @@
 // confidence  hidden bf16 [BATCH, HIDDEN] (the last draft layer's output, before its norm), e bf16 [BATCH, RANK]
 //             (the row's Markov embedding), w bf16 [1, HIDDEN + RANK]  ->  fp32 [BATCH, 1] =
 //             sigmoid([hidden | e] . w), fp32 throughout, as DSparkCPU.propose.
-// One task each, any blockDim.x that is a multiple of 32. Neither uses shared memory.
+// golden      accepted int32 [1] (accepted drafts + 1, mtp_verify_strict's count), verified int64 [TOKENS]  ->
+//             int64 [1, 1] = verified[accepted - 1], the bonus token: the next step's golden token, which the
+//             Markov head embeds first (patch 0010).
+// One task each, any blockDim.x that is a multiple of 32. None uses shared memory.
 
 namespace kernel {
 
@@ -61,6 +64,17 @@ __device__ __forceinline__ void v41_dspark_confidence_hopper_impl(void const *hi
     if (lane == 0) {
       out[b] = 1.0f / (1.0f + expf(-z));
     }
+  }
+}
+
+template <int TOKENS>
+__device__ __forceinline__ void v41_dspark_golden_hopper_impl(void const *accepted_ptr,
+                                                              void const *verified_ptr,
+                                                              void *golden_ptr) {
+  if (threadIdx.x == 0) {
+    int const accepted = static_cast<int const *>(accepted_ptr)[0];
+    int const last = accepted < 1 ? 0 : (accepted > TOKENS ? TOKENS - 1 : accepted - 1);
+    static_cast<long long *>(golden_ptr)[0] = static_cast<long long const *>(verified_ptr)[last];
   }
 }
 
