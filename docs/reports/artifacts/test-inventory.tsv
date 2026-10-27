@@ -38,8 +38,8 @@ tests/mpk/test_bench_layouts.py	test_the_script_ends_the_8_card_dry_run_in_a_ver
 tests/mpk/test_bench_w4a8.py	test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha	KEEP	bench-w4a8.sh --dry-run; REPORT, report.jsonl, verdict
 tests/mpk/test_bench_w4a8.py	test_bench_shell_breaks_always_print_fail	KEEP	bench-w4a8.sh stand-in PY; FAIL verdict
 tests/mpk/test_bench_w4a8.py	test_bench_setup_failure_is_also_a_fail_line	KEEP	bench-w4a8.sh unwritable RUNS; FAIL verdict
-tests/mpk/test_bench_w4a8.py	test_bench_invalid_protocol_is_a_fail_line	DROP	in-process sc.main (convertible)
-tests/mpk/test_bench_w4a8.py	test_bench_missing_or_changed_alpha_source_fails_closed	DROP	scripts.bench_w4a8.measured_alpha as a library
+tests/mpk/test_bench_w4a8.py	test_bench_invalid_protocol_is_a_fail_line	KEEP	rewritten: bench-w4a8.sh --dry-run bad protocol args; FAIL verdict, exit 1
+tests/mpk/test_bench_w4a8.py	test_bench_missing_or_changed_alpha_source_fails_closed	KEEP	rewritten: bench-w4a8.sh --alpha-report absent/unreadable/0; FAIL verdict naming it
 tests/mpk/test_bench_w4a8.py	test_bench_caller_supplies_alpha_to_every_report	KEEP	bench-w4a8.sh --alpha-report; REPORT fields, verdict
 tests/mpk/test_bench_w4a8.py	test_bench_invalid_injected_alpha_fails_closed	DROP	sc.bench(alpha=) directly
 tests/mpk/test_bench_w4a8.py	test_bench_changed_shard_collective_count_fails_before_measurement	DROP	monkeypatches tp_shards, sc.measure
@@ -51,10 +51,7 @@ tests/mpk/test_bench_w4a8.py	test_bench_empty_exception_still_reports_both_layou
 tests/mpk/test_bench_w4a8.py	test_bench_wall_clock_cap_is_a_fail_verdict	KEEP	bench-w4a8.sh W4A8_CAP_MIN; FAIL verdict
 tests/mpk/test_bench_w4a8.py	test_bench_missing_interpreter_prints_fail	KEEP	bench-w4a8.sh absent PY; FAIL verdict
 tests/mpk/test_convert.py	test_every_release_tensor_has_exactly_one_rule_and_the_release_converts_losslessly	DROP	convert.dry_run/rule_of directly
-tests/mpk/test_convert.py	test_what_no_rule_takes_is_refused_by_name	DROP	convert.plan, ConversionError
-tests/mpk/test_convert.py	test_a_bf16_checkpoint_converts_to_the_release_codes_and_maps_packed	MIXED	scripts/convert-w4a8.py stdout/manifest; dequantize/map_parameters oracle
-tests/mpk/test_convert.py	test_the_release_layout_converts_to_itself_deterministically	DROP	convert.convert directly
-tests/mpk/test_convert.py	test_mxfp8_experts_requantise_to_fp4_and_the_error_is_recorded	DROP	convert.convert + packed internals
+tests/mpk/test_convert.py	test_a_bf16_checkpoint_converts_to_the_release_codes_and_maps_packed	DROP	white-box part removed in the black-box rewrite of this file
 tests/mpk/test_convert.py	test_a_nan_scale_is_refused	DROP	convert.convert, ConversionError
 tests/mpk/test_cpu_group.py	test_eight_ranks_reproduce_one_bit_for_bit	DROP	CPUGroupRuntime in-process ranks
 tests/mpk/test_cpu_group.py	test_a_token_with_no_expert_on_rank_3_completes	DROP	CPUGroupRuntime in-process ranks
@@ -430,3 +427,7 @@ tests/mpk/test_serve_path.py	test_one_request_returns_prompt_dependent_ids_and_r
 tests/mpk/test_serve_path.py	test_ranks_serve_the_single_rank_ids	KEEP	server --mpk-ranks 8 / --mpk-pipeline-ranks 2; same /generate ids as one rank (rewritten black-box)
 tests/mpk/test_serve_path.py	test_an_uneven_world_stops_startup_with_the_shard_reason	KEEP	server --mpk-ranks 8 on o_groups 2; exit 3, shard reason on stderr (rewritten black-box)
 tests/mpk/test_serve_path.py	test_tp_ranks_and_pipeline_ranks_are_exclusive	KEEP	server CLI; exit 2, exclusive-flags message (rewritten black-box)
+tests/mpk/test_convert.py	test_a_bf16_checkpoint_converts_to_the_release_codes	KEEP	convert-w4a8.py BF16 -> W4A8; CONVERT PASS, manifest groups exact (rewritten black-box)
+tests/mpk/test_convert.py	test_the_release_layout_converts_to_itself_deterministically	KEEP	convert-w4a8.py twice; identical manifest and shard bytes, non-empty out refused (rewritten black-box)
+tests/mpk/test_convert.py	test_mxfp8_experts_requantise_to_fp4_and_the_error_is_recorded	KEEP	convert-w4a8.py MXFP8 -> FP4; manifest lossy, error > 0 (rewritten black-box)
+tests/mpk/test_convert.py	test_what_no_rule_takes_is_refused_by_name	KEEP	convert-w4a8.py; CONVERT FAIL naming the tensor (unknown, orphan scale, wrong dtype, NaN scale) (rewritten black-box)
