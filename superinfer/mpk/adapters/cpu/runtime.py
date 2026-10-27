@@ -38,6 +38,8 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
     kv_compress               C2: each position's fp32 [score | latent] into the state, a completed block softmax-pooled
                               to bf16; C1: the bf16 projection. RMSNorm by compressor.norm, RoPE at index * ratio,
                               E4M3 with one UE8M0 scale per 32 lanes, stored dequantized by compressed index
+    index_k_store             a completed row's index K: RMSNorm by indexer.k_norm, RoPE at index * ratio, E4M3 with
+                              one fp32 power-of-two scale per row
     attend_split              RoPE on q, then one KV head (K = V) over the gathered rows, in ATTN_KV_TILE-row
                               tiles, each with its log-sum-exp
     attend_merge              the tiles merged by log-sum-exp, the per-head attn_sink logit joined in the denominator:
@@ -181,11 +183,12 @@ class CPURuntime(BoundRuntime):
         self._free_pages = list(range(pages))
         self._pages: dict[int, list[int]] = {}
         self._cached: dict[int, int] = {}  # slot -> positions whose KV rows are in its pages
-        # compressed-layer stores, (layer, slot) -> position-keyed rows: C2 compressor state by token position and
-        # compressed KV rows (dequantized records) by compressed position. Keyed by position, so a rejected row is
-        # simply rewritten by the next pass before any committed row reads it.
+        # compressed-layer stores, (layer, slot) -> position-keyed rows: C2 compressor state by token position,
+        # compressed KV rows (dequantized records) and index K (decoded codes times scale) by compressed position.
+        # Keyed by position, so a rejected row is simply rewritten by the next pass before any committed row reads it.
         self._c_state: dict[tuple[int, int], dict[int, torch.Tensor]] = {}
         self._c_rows: dict[tuple[int, int], dict[int, torch.Tensor]] = {}
+        self._index_k: dict[tuple[int, int], dict[int, torch.Tensor]] = {}
         self._attn_shape = None
         self._history: dict[int, list[int]] = {}
         self._ngram: dict[int, list[int]] = {}  # slot -> the token engram_ngram saw at each position
@@ -293,7 +296,7 @@ class CPURuntime(BoundRuntime):
         self._history.pop(slot, None)
         self._ngram.pop(slot, None)
         self._cached.pop(slot, None)
-        for store in (self._c_state, self._c_rows):
+        for store in (self._c_state, self._c_rows, self._index_k):
             for key in [k for k in store if k[1] == slot]:
                 del store[key]
         self._free_pages += self._pages.pop(slot, [])
@@ -1016,6 +1019,24 @@ def _kv_compress(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -
     return {"kv_c": kv_c, "kv_cache_c": _handle(op.layer)}
 
 
+def _index_k_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    """index_attn.py:221 store_index_kv: KProject(kv_c) through RMSNorm by indexer.k_norm, RoPE at compressed
+    index * ratio, E4M3 with one fp32 power-of-two scale per token (FP8_FLOAT32_SF_INDEX_KV_FORMAT), stored at the
+    compressed index, for a completing row only (as v41_index_k_store_hopper.cuh)."""
+    ratio = rt.shape().compress_ratios[op.layer]
+    k_in = env["index_k_proj"].float()
+    store = rt._index_k.setdefault((op.layer, slot), {})
+    for t, p in enumerate(_positions(position, k_in.shape[0])):
+        if (p + 1) % ratio:
+            continue
+        c = p // ratio
+        row = _rmsnorm_rows(k_in[t:t + 1], rt.weight(op, "indexer.k_norm.weight"), float(rt.cfg["rms_norm_eps"]))
+        row = _rope_rows(row, torch.tensor([c * ratio]), rt._inv_freqs[op.layer])
+        codes, sf = _cast_pow2(row, row.shape[-1])
+        store[c] = codes[0] * sf[0]  # dequantized index K, fp32
+    return {"k": _handle(op.layer), "k_scale": _handle(op.layer)}
+
+
 _KERNELS: dict[str, _Fn] = {
     "embedding": _embedding,
     "rmsnorm_hopper": _rmsnorm,
@@ -1038,6 +1059,7 @@ _GLUE: dict[str, _Fn] = {
     "swa_kv_store": _swa_kv_store,
     "kv_gather": _kv_gather,
     "kv_compress": _kv_compress,
+    "index_k_store": _index_k_store,
     "attend_split": _attend_split,
     "attend_merge": _attend_merge,
     "attn_inverse_rope": _inverse_rope,
@@ -1052,7 +1074,7 @@ _GLUE: dict[str, _Fn] = {
     "hc_post": _hc_post,
 }
 # The ops that rotate by RoPE here, each at its layer's frequencies (`layer_inv_freq`).
-_ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope", "kv_compress")
+_ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope", "kv_compress", "index_k_store")
 # Plan inputs produced inside the CPU runtime rather than by a plan op.
 _RUNTIME_INPUTS = {"tokens", "q_a", "residual"}
 
