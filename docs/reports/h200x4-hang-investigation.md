@@ -2,6 +2,10 @@
 
 Offline investigation log maintained by si-clean. Baseline: main `58b8754`; assignment: `/data/tmp/si-briefs/hang.md`. The [run report](h200x4-run-2026-10-27.md) records the device observations; this log separates those observations from proposed causes. No new rental or device run is authorized by this investigation; the user decides the next rental.
 
+## Run 2 follow-up
+
+The coordinator's 18:05 CST update reports a new four-H200 run: the original silent hang is replaced by an explicit illegal-memory-access failure after allocation of 40 teams and async launch. The self-test reportedly passes; no release request completes. See [run 2 evidence and investigation](h200x4-run2-2026-10-27.md) for node revisions, rank-log lines and ladder status. The entries below preserve what was known during the first investigation; their earlier “device untested” limits are historical, not a denial that run 2 occurred.
+
 ## Established observations
 
 - Release W4A8, 40 layers, world 4, (4,4,4) cut, 1386 ops/rank, 81 collectives/token/rank, hc enabled (402 plan ops), Engram dropped. Evidence: `docs/reports/h200x4-run-2026-10-27.md:46–51`.
