@@ -2564,9 +2564,10 @@ class PersistentKernel:
 
     def v41_index_logits_layer(self, input: DTensor, weights: DTensor, k: DTensor, k_scale: DTensor, output: DTensor,
                                grid_dim: tuple, block_dim: tuple):
-        """sum_h relu(q_h . k_t) w_h per index-K token, one task per page and token row (v41_index_hopper.cuh).
-        input uint8 E4M3 (R, heads, dim), weights fp32 (R, heads), k uint8 E4M3 (pages, page_size, dim), k_scale
-        fp32 (pages, page_size); output bf16 (R, pages * page_size). grid (pages, R, 1) (patch 0024)."""
+        """The release reference's bf16 index scores on FP4 q and k (relu(q_h . k_t) w_h summed over the heads), one
+        task per page and token row (v41_index_hopper.cuh). input uint8 FP4 (R, heads, dim), weights fp32 (R, heads),
+        k uint8 FP4 (pages, page_size, dim), both in the index byte layout; k_scale fp32 (pages, page_size), not read;
+        output bf16 (R, pages * page_size). grid (pages, R, 1) (patch 0024)."""
         assert input.num_dims == 3 and weights.num_dims == 2 and k.num_dims == 3 and k_scale.num_dims == 2
         assert grid_dim == (k.dim(0), input.dim(0), 1) and output.dim(1) == k.dim(0) * k.dim(1)
         assert weights.dim(0) == output.dim(0) == input.dim(0), (weights.shape, output.shape, input.shape)
@@ -2664,9 +2665,9 @@ class PersistentKernel:
     def v41_index_q_prep_layer(self, input: tuple[DTensor, DTensor], cos: DTensor, sin: DTensor,
                                output: tuple[DTensor, DTensor], grid_dim: tuple, block_dim: tuple, head_dim: int,
                                rotary_dim: int, interleaved: bool = True, kv_group: int = 0):
-        """RoPE + per-head E4M3 cast of the index query, the head scales folded into the head weights
-        (v41_index_q_prep_hopper.cuh). input bf16 q (1, heads * head_dim), bf16 weights (1, heads); output uint8 q
-        (1, heads, head_dim), fp32 weights (1, heads)."""
+        """RoPE + FP4 cast of the index query (blocks of 32, E8M0 scales: the index byte layout) and the head weights
+        times softmax_scale * heads^-0.5 (v41_index_q_prep_hopper.cuh). input bf16 q (1, heads * head_dim), bf16
+        weights (1, heads); output uint8 q (1, heads, head_dim), fp32 weights (1, heads)."""
         q, weights = input
         q_out, w_out = output
         assert q.num_dims == 2 and weights.num_dims == 2 and q_out.num_dims == 3 and grid_dim == (1, 1, 1)
@@ -2676,9 +2677,9 @@ class PersistentKernel:
     def v41_index_k_store_layer(self, input: DTensor, weight: DTensor, cos: DTensor, sin: DTensor,
                                 output: tuple[DTensor, DTensor], grid_dim: tuple, block_dim: tuple, rotary_dim: int,
                                 ratio: int, eps: float, interleaved: bool = True, kv_group: int = 0):
-        """k_norm + RoPE + per-token E4M3 cast of the index key into the index-K cache at the compressed position,
-        on a token that completes one (v41_index_k_store_hopper.cuh). input bf16 (1, head_dim); output uint8
-        (pages, page_size, head_dim), fp32 (pages, page_size)."""
+        """k_norm + RoPE + FP4 cast of the index key (the index byte layout) into the index-K cache at the compressed
+        position, on a token that completes one (v41_index_k_store_hopper.cuh). input bf16 (1, head_dim); output
+        uint8 (pages, page_size, head_dim), fp32 (pages, page_size), the latter not written."""
         k, k_scale = output
         assert input.num_dims == 2 and k.num_dims == 3 and k_scale.num_dims == 2 and grid_dim == (1, 1, 1)
         self._v41_task("v41_index_k_store_sm90", [input, weight, cos, sin, k, k_scale], [(-1, -1, -1)] * 6,

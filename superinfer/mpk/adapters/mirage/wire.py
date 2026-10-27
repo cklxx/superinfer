@@ -205,9 +205,9 @@ _DERIVED_INPUTS = {
 _NO_PRODUCER = {
     ("attend_split", "rows"): "the plan has no op that writes the KV cache, compresses it, or gathers the top-k + "
                               "window rows (dequantized FP8 records) the split attends over",
-    ("index_logits", "q"): "the plan has no index-query projection (its own wq_b branch, RoPE, E4M3 cast)",
+    ("index_logits", "q"): "the plan has no index-query projection (its own wq_b branch, RoPE, FP4 cast)",
     ("index_logits", "k"): "the plan has no op that projects, compresses or caches the index keys",
-    ("index_logits", "weights"): "the plan has no index head-weight projection (weights_proj, q scales folded in)",
+    ("index_logits", "weights"): "the plan has no index head-weight projection (weights_proj)",
     ("index_logits", "k_scale"): "the plan has no index-key cache, so no per-token key scale",
 }
 

@@ -22,8 +22,8 @@ each case on seeded inputs against adapters/cpu/runtime.py on the same inputs:
              rows. The window is sliding_window - R - 3, so 3 of the sliding_window gather rows are padding over
              live ring records (they must stay masked), and the block's rows come from a block buffer while their
              ring slots hold stale records (patch 0038: the draft pass's rows never enter the ring).
-  logits     E4M3 index queries with fp32 head weights and E4M3 index K with per-row scales -> v41_index_logits
-             (grid (pages, R)), against _index_logits; each row's valid slots, bound 2^-7 of the row's max |want|.
+  logits     FP4 index queries and index K (the CPU's `_pack_fp4`: the index byte layout) with bf16 head weights ->
+             v41_index_logits (grid (pages, R)), against _index_logits; each row's valid slots, bit for bit.
   top-k      bf16 index logits, written slots positive, unwritten ones 0 (an unwritten index-K row scores 0) ->
              v41_index_topk, against _index_topk over each row's valid rows c < (p_t + 1) / ratio. Exact ids.
 
@@ -57,7 +57,7 @@ from typing import Any
 import numpy as np
 import torch
 
-from superinfer.mpk.adapters.cpu.runtime import _GLUE, _stored, layer_inv_freq
+from superinfer.mpk.adapters.cpu.runtime import _GLUE, _pack_fp4, _stored, layer_inv_freq
 from superinfer.mpk.adapters.mirage.hc_device_check import RELEASE, TASKS, device_arch, nvcc
 from superinfer.mpk.adapters.mirage.wire import v41_rope_tables
 from superinfer.mpk.builders.deepseek_v4_1 import R_MAX, SPARSE_PAGE_SIZE, build_v41_graph
@@ -223,41 +223,30 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
     return worst
 
 
-def _e4m3(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """x [..., n] -> (E4M3 codes as uint8, one power-of-two fp32 scale per row [...]), as the index casts do."""
-    amax = x.abs().amax(dim=-1).clamp_min(1e-4)
-    scale = torch.exp2(torch.ceil(torch.log2(amax / 448.0)))
-    codes = (x / scale[..., None]).to(torch.float8_e4m3fn)
-    return codes.view(torch.uint8), scale
-
-
 def logits_case(lib: ctypes.CDLL, cfg: dict, case: Case, threads: int, seed: int) -> tuple[float, float]:
+    """(how many logits differ from the CPU's bits, 0.0 when none else 2.0: past the bound of 1)."""
     heads, dim, rows_n = cfg["index_n_heads"], cfg["index_head_dim"], case.num_tokens
     g = torch.Generator().manual_seed(seed)
     first = case.kv_len - rows_n
     valid = [(first + t + 1) // RATIO for t in range(rows_n)]
-    k_codes, k_scale = _e4m3(torch.randn(C_SLOTS, dim, generator=g))
-    q_codes, _ = _e4m3(torch.randn(ROWS, heads, dim, generator=g).reshape(ROWS * heads, dim))
-    q_codes = q_codes.reshape(ROWS, heads, dim)
-    w = torch.randn(ROWS, heads, generator=g)
-    k_float = k_codes.view(torch.float8_e4m3fn).float() * k_scale[:, None]
+    k = _pack_fp4(torch.randn(C_SLOTS, dim, generator=g).bfloat16().float(), dim)
+    q = _pack_fp4(torch.randn(ROWS * heads, dim, generator=g).bfloat16().float(), dim).reshape(ROWS, heads, dim)
+    w = (torch.randn(ROWS, heads, generator=g) * 2.0 ** -6).bfloat16().float()
+    k_scale = torch.zeros(C_SLOTS)  # not read
     rt = SimpleNamespace(shape=lambda: SimpleNamespace(compress_ratios={LAYER: RATIO}),
-                         _index_k={(LAYER, 0): dict(enumerate(k_float[:max(valid)]))})
-    env = {"k": torch.tensor([LAYER]), "q": q_codes[:rows_n].view(torch.float8_e4m3fn).float(), "weights": w[:rows_n]}
+                         _index_k={(LAYER, 0): dict(enumerate(k[:max(valid)]))})
+    env = {"k": torch.tensor([LAYER]), "q": q[:rows_n], "weights": w[:rows_n]}
     want = _GLUE["index_logits"](rt, None, env, 0, case.kv_len - 1)["out"]
     out = torch.zeros(ROWS, C_SLOTS, dtype=torch.bfloat16)
-    rc = lib.attn_logits(_p(q_codes.contiguous()), _p(w), _p(k_codes.contiguous()), _p(k_scale), _p(out), rows_n,
+    rc = lib.attn_logits(_p(q.contiguous()), _p(w), _p(k.contiguous()), _p(k_scale), _p(out), rows_n,
                          case.kv_len, threads)
     if rc != 0:
         raise RuntimeError(f"attn_logits: CUDA error {rc}")
     if out[rows_n:].abs().sum() > 0:  # a row past num_tokens: the task must not write it
         return math.inf, math.inf
-    err = ratio = 0.0
-    for t, n in enumerate(valid):
-        d = (out[t, :n].double() - want[t, :n].double()).abs()
-        bound = float(want[t, :n].double().abs().max()) * 2**-7
-        err, ratio = max(err, float(d.max())), max(ratio, float(d.max()) / bound)
-    return err, ratio
+    bad = sum(int((out[t, :n].view(torch.int16) != want[t, :n].bfloat16().view(torch.int16)).sum())
+              for t, n in enumerate(valid))
+    return float(bad), 0.0 if bad == 0 else 2.0
 
 
 def topk_case(lib: ctypes.CDLL, cfg: dict, case: Case, threads: int, seed: int) -> tuple[int, int]:
@@ -329,6 +318,8 @@ def main(argv: list[str] | None = None) -> int:
                         ok = ratio <= 1.0
                         what = (f"max |d| {err:.3e}, {ratio:.3f} of the bound" if math.isfinite(ratio)
                                 else "wrote a row past num_tokens")
+                        if case.kind == "logits" and math.isfinite(ratio):
+                            what = f"{err:.0f} logits differ from the CPU's bits"
                     print(f"ATTN-DEVICE-CHECK {case.kind} '{case.name}' ({threads} threads): "
                           f"{'PASS' if ok else 'FAIL'} {what}")
                     if not ok:

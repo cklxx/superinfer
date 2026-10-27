@@ -12,18 +12,29 @@
 // `v41_sm90_index_topk_merge`), after torch_candidate_mqa_logits.
 //
 // logits, one task per page of PAGE_SIZE index-K tokens (grid.x = pages) and
-// token row t of the pass (grid.y; `row` = t; a row past num_tokens returns):
-//   q        uint8 [NUM_HEADS, HEAD_DIM]     E4M3FN codes of the index query
-//   w        fp32  [NUM_HEADS]               head weights, q scales folded in
-//   k        uint8 [PAGE_SIZE, HEAD_DIM]     E4M3FN codes, this task's page
-//   k_scale  fp32  [PAGE_SIZE]               one scale per index-K token
-//   out      T     [PAGE_SIZE]               bf16(sum_h relu(q_h . k_t) w_h)
-// with k_t = codes * k_scale[t]. Pages are in logical order: the page-table
-// indirection happens where the index-K pages are gathered, not here. Every
-// token of the page is scored; the top-k task masks positions >= NUM_VALID.
-// Shared memory: (NUM_HEADS * (HEAD_DIM + 4) + PAGE_SIZE * HEAD_DIM) * 4 bytes
-// (49.7 KB for 32 heads, 128 dims, 64 tokens). Lane = head, warp = 8 tokens at
-// a time; each dot is one fmaf chain over d in order.
+// token row t of the pass (grid.y; `row` = t; a row past num_tokens returns),
+// the release reference's Indexer.forward scores (inference/model.py at
+// 1bae0e1) on its FP4 q and k:
+//   q        uint8 [NUM_HEADS, HEAD_DIM]     the index query, index byte layout
+//   w        fp32  [NUM_HEADS]               head weights (T values)
+//   k        uint8 [PAGE_SIZE, HEAD_DIM]     index K, this task's page, the same
+//   k_scale  fp32  [PAGE_SIZE]               not read (the scales are in k)
+//   out      T     [PAGE_SIZE]
+// (index byte layout: v41_kv_common_hopper.cuh v41_fp4_pack_warp.) Per head h
+// and token t: each block of 32 an exact integer dot of twice the E2M1 values
+// (dp4a), times 2^(e_q + e_k - 2) in fp32 (exact), the 4 block terms added
+// in fp32 in order and rounded to T; relu; times w_h, rounded to T. fp32
+// results below 2^-126 flush to 0, as the megakernel's -use_fast_math does.
+// Then the REF_MP groups of NUM_HEADS / REF_MP heads (the reference's
+// tensor-parallel ranks) each summed in fp32 in head order and rounded to T,
+// and the group sums added in fp32 from 0 and rounded to T (the reference
+// sums them with a bf16 all_reduce: at most an ulp apart). As
+// adapters/cpu/runtime.py _fp4_scores, bit for bit. Pages are in logical
+// order: the page-table indirection happens where the index-K pages are
+// gathered, not here. Every token of the page is scored; the top-k task masks
+// positions >= NUM_VALID. Shared memory: (NUM_HEADS * (HEAD_DIM / 4 + 5) +
+// PAGE_SIZE * (HEAD_DIM / 4 + 4)) * 4 bytes (13.6 KB for 32 heads, 128 dims,
+// 64 tokens). Lane = head, a warp a token at a time; q and k 4-byte aligned.
 //
 // top-k, one task per token row t of the pass (grid.y; `row` = t):
 //   logits   T     [N]          logical positions 0..N-1, first num_valid valid
@@ -47,13 +58,19 @@
 
 namespace kernel {
 
-__device__ __forceinline__ float v41_e4m3_to_float(uint8_t code) {
-  __nv_fp8_e4m3 v;
-  v.__x = code;
-  return static_cast<float>(v);
+// 4 E2M1 codes (the low 16 bits, element order) -> 4 int8 lanes of twice their values
+__device__ __forceinline__ uint32_t v41_e2m1x4_to_s8x4(uint32_t nibbles) {
+  uint32_t out = 0;
+#pragma unroll
+  for (int j = 0; j < 4; ++j) {
+    uint32_t const c = nibbles >> (4 * j) & 15;
+    int const mag = 0xC8643210u >> (4 * (c & 7)) & 15; // 0 1 2 3 4 6 8 12
+    out |= static_cast<uint32_t>((c & 8 ? -mag : mag) & 0xFF) << (8 * j);
+  }
+  return out;
 }
 
-template <typename T, int NUM_HEADS, int HEAD_DIM, int PAGE_SIZE>
+template <typename T, int NUM_HEADS, int HEAD_DIM, int PAGE_SIZE, int REF_MP = 4>
 __device__ __forceinline__ void
     v41_index_logits_hopper_impl(void const *q_ptr,
                                  void const *w_ptr,
@@ -65,98 +82,91 @@ __device__ __forceinline__ void
   if (row >= qo_indptr[1] - qo_indptr[0]) {
     return;
   }
-  // q rows padded by 4 floats: 16-byte aligned, and lane h's 4-float reads
-  // fall in distinct banks
-  constexpr int QS = HEAD_DIM + 4;
-  constexpr int TB = 8; // tokens a warp scores together: a q read feeds 8 dots
-  static_assert(PAGE_SIZE % TB == 0 && HEAD_DIM % 16 == 0, "");
+  static_assert(NUM_HEADS == 32 && HEAD_DIM == 128, "lane = head; 4 blocks of 32 per head");
+  static_assert(NUM_HEADS % REF_MP == 0, "the reference's ranks hold NUM_HEADS / REF_MP heads each");
+  constexpr int GROUP = NUM_HEADS / REF_MP;
+  static_assert((GROUP & (GROUP - 1)) == 0, "a group is lanes [base, base + GROUP)");
+  constexpr int WORDS = HEAD_DIM / 4; // int8x4 words of a head or row
+  constexpr int BLOCKS = HEAD_DIM / 32;
+  constexpr int QS = WORDS + 1;       // q rows padded: lane h's word d sits in bank (h + d) % 32
+  constexpr int ROWS = NUM_HEADS + PAGE_SIZE;
   extern __shared__ char smem[];
-  float *q_s = reinterpret_cast<float *>(smem); // [NUM_HEADS][QS]
-  float *k_s = q_s + NUM_HEADS * QS;            // [PAGE_SIZE][HEAD_DIM]
+  uint32_t *q_s = reinterpret_cast<uint32_t *>(smem); // [NUM_HEADS][QS]
+  uint32_t *k_s = q_s + NUM_HEADS * QS;               // [PAGE_SIZE][WORDS]
+  int *e_s = reinterpret_cast<int *>(k_s + PAGE_SIZE * WORDS); // [ROWS][BLOCKS], q's heads first
   uint8_t const *q = static_cast<uint8_t const *>(q_ptr);
   float const *w = static_cast<float const *>(w_ptr);
   uint8_t const *k = static_cast<uint8_t const *>(k_ptr);
-  float const *k_scale = static_cast<float const *>(k_scale_ptr);
+  (void)k_scale_ptr;
   T *out = static_cast<T *>(output_ptr);
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   int const num_warps = blockDim.x / 32;
 
-  // the codes as floats, 16 a thread at a time when q and k are 16-byte aligned
-  auto codes16 = [](uint8_t const *src, float *dst) {
-    uint4 const raw = *reinterpret_cast<uint4 const *>(src);
-    uint8_t const *b = reinterpret_cast<uint8_t const *>(&raw);
+  // decode: each code word (8 codes) into two int8x4 words; each row's scale bytes
+  for (int i = threadIdx.x; i < ROWS * (WORDS / 2 + 1); i += blockDim.x) {
+    int const r = i / (WORDS / 2 + 1), j = i % (WORDS / 2 + 1);
+    uint8_t const *src = r < NUM_HEADS ? q + r * HEAD_DIM : k + (r - NUM_HEADS) * HEAD_DIM;
+    uint32_t const word = *reinterpret_cast<uint32_t const *>(src + 4 * j);
+    if (j < WORDS / 2) {
+      uint32_t *dst = r < NUM_HEADS ? q_s + r * QS : k_s + (r - NUM_HEADS) * WORDS;
+      dst[2 * j] = v41_e2m1x4_to_s8x4(word & 0xFFFF);
+      dst[2 * j + 1] = v41_e2m1x4_to_s8x4(word >> 16);
+    } else {
 #pragma unroll
-    for (int j = 0; j < 16; j += 4) {
-      *reinterpret_cast<float4 *>(dst + j) =
-          make_float4(v41_e4m3_to_float(b[j]), v41_e4m3_to_float(b[j + 1]),
-                      v41_e4m3_to_float(b[j + 2]), v41_e4m3_to_float(b[j + 3]));
-    }
-  };
-  if ((reinterpret_cast<uintptr_t>(q) | reinterpret_cast<uintptr_t>(k)) % 16 ==
-      0) {
-    for (int v = threadIdx.x; v < NUM_HEADS * HEAD_DIM / 16; v += blockDim.x) {
-      int const i = v * 16;
-      codes16(q + i, q_s + (i / HEAD_DIM) * QS + i % HEAD_DIM);
-    }
-    for (int v = threadIdx.x; v < PAGE_SIZE * HEAD_DIM / 16; v += blockDim.x) {
-      codes16(k + v * 16, k_s + v * 16);
-    }
-  } else {
-    for (int i = threadIdx.x; i < NUM_HEADS * HEAD_DIM; i += blockDim.x) {
-      q_s[(i / HEAD_DIM) * QS + i % HEAD_DIM] = v41_e4m3_to_float(q[i]);
-    }
-    for (int i = threadIdx.x; i < PAGE_SIZE * HEAD_DIM; i += blockDim.x) {
-      k_s[i] = v41_e4m3_to_float(k[i]);
+      for (int b = 0; b < BLOCKS; ++b) {
+        e_s[r * BLOCKS + b] = static_cast<int>(word >> (8 * b) & 0xFF);
+      }
     }
   }
   __syncthreads();
 
-  // a warp scores TB tokens, lane h head h (then h + 32, ...): each dot one
-  // fmaf chain over d in order, as one token at a time would
-  for (int t0 = warp * TB; t0 < PAGE_SIZE; t0 += num_warps * TB) {
-    float sum[TB];
+  uint32_t qr[WORDS];
 #pragma unroll
-    for (int i = 0; i < TB; ++i) {
-      sum[i] = 0.0f;
+  for (int d = 0; d < WORDS; ++d) {
+    qr[d] = q_s[lane * QS + d];
+  }
+  int qe[BLOCKS];
+#pragma unroll
+  for (int b = 0; b < BLOCKS; ++b) {
+    qe[b] = e_s[lane * BLOCKS + b];
+  }
+  float const wh = w[lane];
+  for (int t = warp; t < PAGE_SIZE; t += num_warps) {
+    uint32_t const *kt = k_s + t * WORDS;
+    int const *ke = e_s + (NUM_HEADS + t) * BLOCKS;
+    float dot = 0.0f;
+#pragma unroll
+    for (int b = 0; b < BLOCKS; ++b) {
+      int isum = 0;
+#pragma unroll
+      for (int d = 0; d < 8; ++d) {
+        isum = __dp4a(static_cast<int>(qr[8 * b + d]), static_cast<int>(kt[8 * b + d]), isum);
+      }
+      // times 2^(e_q - 127 + e_k - 127 - 2), exact (|isum| < 2^13) but at the ends of the fp32 range, where
+      // it departs from the reference (which neither clamps nor flushes): the factor's exponent byte clamped
+      // to [0, 254] (0: a factor below 2^-126 is 0, so a term up to ~2^-115 is dropped; both block scales
+      // would have to be below ~2^-60), and the megakernel's -ftz flushes a product below 2^-126 to a signed 0
+      int const f = min(max(qe[b] + ke[b] - 129, 0), 254);
+      float const term = __fmul_rn(static_cast<float>(isum), __int_as_float(f << 23));
+      dot = b == 0 ? term : __fadd_rn(dot, term);
     }
-    for (int h = lane; h < NUM_HEADS; h += 32) {
-      float const *qh = q_s + h * QS;
-      float dot[TB];
+    float const d = v41_round<T>(dot);
+    float const m = v41_round<T>(__fmul_rn(d > 0.0f ? d : 0.0f, wh));
+    // each reference rank's heads in head order, from its first head's product
+    int const base = lane & ~(GROUP - 1);
+    float part = __shfl_sync(0xffffffff, m, base);
 #pragma unroll
-      for (int i = 0; i < TB; ++i) {
-        dot[i] = 0.0f;
-      }
-#pragma unroll 4
-      for (int d = 0; d < HEAD_DIM; d += 4) {
-        float4 const qv = *reinterpret_cast<float4 const *>(qh + d);
-#pragma unroll
-        for (int i = 0; i < TB; ++i) {
-          float4 const kv =
-              *reinterpret_cast<float4 const *>(k_s + (t0 + i) * HEAD_DIM + d);
-          dot[i] = fmaf(qv.x, kv.x, dot[i]);
-          dot[i] = fmaf(qv.y, kv.y, dot[i]);
-          dot[i] = fmaf(qv.z, kv.z, dot[i]);
-          dot[i] = fmaf(qv.w, kv.w, dot[i]);
-        }
-      }
-      float const wh = w[h];
-#pragma unroll
-      for (int i = 0; i < TB; ++i) {
-        sum[i] += fmaxf(dot[i] * k_scale[t0 + i], 0.0f) * wh;
-      }
+    for (int j = 1; j < GROUP; ++j) {
+      part = __fadd_rn(part, __shfl_sync(0xffffffff, m, base + j));
     }
+    part = v41_round<T>(part);
+    float total = 0.0f;
 #pragma unroll
-    for (int i = 0; i < TB; ++i) {
-#pragma unroll
-      for (int offset = 16; offset > 0; offset /= 2) {
-        sum[i] += __shfl_xor_sync(0xffffffff, sum[i], offset);
-      }
+    for (int g = 0; g < NUM_HEADS; g += GROUP) {
+      total = __fadd_rn(total, __shfl_sync(0xffffffff, part, g));
     }
     if (lane == 0) {
-#pragma unroll
-      for (int i = 0; i < TB; ++i) {
-        out[t0 + i] = static_cast<T>(sum[i]);
-      }
+      out[t] = static_cast<T>(total);
     }
   }
 }
