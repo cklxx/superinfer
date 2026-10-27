@@ -17,7 +17,7 @@
 #                   outside superinfer/mpk/adapters/mirage/; no .py under superinfer/ or tests/ naming the deleted runtime
 #                   (tracked and untracked-unignored files)
 #   collect         `pytest --collect-only -q tests` collects every test file with no error
-#   pytest          the KEEP tests of docs/reports/artifacts/test-inventory.tsv (scripts and HTTP routes, black-box)
+#   pytest          every tests/**/test_*.py: they drive scripts, lab CLIs and the HTTP server only (black-box)
 set -uo pipefail
 export TMPDIR=${TMPDIR:-/data/tmp}
 cd "$(dirname "$0")/.."
@@ -81,14 +81,13 @@ else
   echo "GATE SKIP manifest-check: no header directory $HEADERS (set MANIFEST_HEADERS)"
 fi
 run collect '^[0-9]+ tests collected in ' "$PY" -m pytest --collect-only -q -p no:cacheprovider tests
-# one pytest process per file, GATE_JOBS at a time (default 6); each file's KEEP tests by node id
-pytest_keep() {
+# every test file, one pytest process each, GATE_JOBS at a time (default 6); every test left is black-box
+pytest_all() {
   local dir="$RUNS/pytest" rc=0 log
   mkdir -p "$dir"
-  awk -F'\t' '$3 == "KEEP" { print $1 "::" $2 }' docs/reports/artifacts/test-inventory.tsv | sort > "$dir/ids"
-  cut -d: -f1 "$dir/ids" | uniq | GATE_DIR=$dir xargs -P "${GATE_JOBS:-6}" -I{} bash -c '
+  git ls-files -co --exclude-standard -- 'tests/*test_*.py' | sort | GATE_DIR=$dir xargs -P "${GATE_JOBS:-6}" -I{} bash -c '
     log="$GATE_DIR/$(echo "$1" | tr / _).log"
-    grep "^$1::" "$GATE_DIR/ids" | xargs "$PY" -m pytest -q -p no:cacheprovider > "$log" 2>&1 || echo "FAILED $1" >> "$GATE_DIR/failed"' _ {}
+    "$PY" -m pytest -q -p no:cacheprovider "$1" > "$log" 2>&1 || echo "FAILED $1" >> "$GATE_DIR/failed"' _ {}
   for log in "$dir"/*.log; do tail -n 1 "$log"; done | python3 -c '
 import re, sys
 n = {"passed": 0, "failed": 0, "error": 0, "skipped": 0}
@@ -99,6 +98,6 @@ print("%(passed)d passed, %(failed)d failed, %(error)d errors, %(skipped)d skipp
   [ -e "$dir/failed" ] && { cat "$dir/failed"; rc=1; }
   return $rc
 }
-run pytest ' passed, 0 failed, 0 errors' pytest_keep
+run pytest ' passed, 0 failed, 0 errors' pytest_all
 echo "GATE: $([ "$fail" = 0 ] && echo PASS || echo FAIL) at $(git rev-parse --short HEAD)$(git status --porcelain --untracked-files=no | grep -q . && echo ' +uncommitted') in $((SECONDS - start)) s (logs $RUNS)"
 exit "$fail"
