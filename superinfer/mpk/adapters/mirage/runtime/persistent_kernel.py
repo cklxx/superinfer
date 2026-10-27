@@ -425,7 +425,8 @@ def get_compile_command(
         ]
     
     if profiling:
-        flags = flags + ["-DMPK_ENABLE_PROFILING"]
+        # SuperInfer: the profiler writes at most the buffer's entries (profiler.h); a full buffer stops recording.
+        flags = flags + ["-DMPK_ENABLE_PROFILING", f"-DMPK_PROFILE_ENTRIES={mpk.profiler_tensor.numel()}"]
 
     return common_cmd + specific_cmd + flags
 
@@ -3990,18 +3991,9 @@ class PersistentKernel:
         else:
             raise ValueError("Invalid stream object")
         self.launch_func(stream_ptr)
-        if self.profiler_tensor is not None:
-            from .profiler_persistent import export_to_csv, export_to_perfetto_trace
-
-            if self.trace_name:
-                stem = self.trace_name
-            else:
-                stem = f"mirage_{self.mpi_rank}"
-
-            export_to_perfetto_trace(
-                self.profiler_tensor, stem + ".perfetto-trace"
-            )
-            export_to_csv(self.profiler_tensor, stem + ".csv")
+        # SuperInfer: the launch is asynchronous, so the profile is read by the caller after it synchronizes
+        # (wire.WiredKernel, MPK_PROFILE=1; mpk_profile decodes it). The upstream exporter (profiler_persistent) read
+        # the buffer here and was not copied.
 
     def __del__(self):
         if not self.__finalized__:
