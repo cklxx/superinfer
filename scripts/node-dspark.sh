@@ -12,7 +12,9 @@
 # greedy prefix; without one, DSPARK_PROMPT [2048] seeded ids. Engram dropped (the bench's W4A8_DROP_ENGRAM scope).
 # DSPARK_K [5], DSPARK_OUT [256]; DSPARK_CAP_MIN [25] caps the run, inside node-run3's 30 min step, so a cap still
 # prints the verdict. REL / RANK_CACHE / MODEL_DIR / REF_HOME as node-run.sh and node-reference-check.sh;
-# MPK_ALLREDUCE as node-run3 exports it. --dry-run: CPU only, every rank cut, mapped against the release headers and
+# MPK_ALLREDUCE as node-run3 exports it. DSPARK_BASE [1]: first MPK's non-speculative decoder on the same prompts
+# (DSPARK-BASE:, its own load and compile, ~5 min), then the step graph held to its ids: every decoded id must equal
+# them (strict verify commits the target's own argmax); 0 skips it. --dry-run: CPU only, every rank cut, mapped against the release headers and
 # registered, no MPI and no GPU.
 # Last line: `DSPARK-STEP: PASS tau=<tokens/pass> itl=<ms>ms tok/s=<n> ...` or `DSPARK-STEP: [DRY-RUN ]FAIL <why>`.
 set -uo pipefail
@@ -42,7 +44,21 @@ if [[ -n "$accept" && -f "$accept/prompts.json" ]]; then
 else
   echo "DSPARK-STEP prompts: no accept run under $REF_HOME/runs; one seeded prompt of ${DSPARK_PROMPT:-2048} ids"
 fi
-timeout --signal=INT --kill-after=60 "${DSPARK_CAP_MIN:-25}m" \
+start=$(date +%s)
+if [[ "${DSPARK_BASE:-1}" == 1 ]]; then
+  timeout --signal=INT --kill-after=60 "${DSPARK_CAP_MIN:-25}m" \
+    "$PY" -m superinfer.mpk.adapters.mirage.dspark_launch --base --rank-cache "$cache" --release "$REL" \
+    --logs "$RUN/base" "${args[@]}" > "$RUN/base.txt" 2>&1
+  grep "^DSPARK-BASE: " "$RUN/base.txt" | tail -n 1
+  if grep -q "^DSPARK-BASE: PASS" "$RUN/base.txt"; then
+    args+=(--baseline "$RUN/base/result.json")
+  else
+    echo "DSPARK-STEP: the non-speculative run failed ($RUN/base.txt); the step graph runs without its ids"
+  fi
+fi
+left=$(( ${DSPARK_CAP_MIN:-25} * 60 - ($(date +%s) - start) ))
+(( left > 60 )) || { echo "DSPARK-STEP: FAIL capped at ${DSPARK_CAP_MIN:-25} min by the non-speculative run; $RUN"; exit 1; }
+timeout --signal=INT --kill-after=60 "${left}s" \
   "$PY" -m superinfer.mpk.adapters.mirage.dspark_launch --rank-cache "$cache" --release "$REL" --logs "$RUN" \
   "${args[@]}" > "$RUN/launch.txt" 2>&1
 rc=$?
