@@ -1746,7 +1746,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     `engram_windows` (with `engram_host`): the module's windows from engram_ngram over the runtime's token buffer
     (TaskType 190), as the decoder makes them, instead of host-fed; a compressed config's lut is an int32
     placeholder (registration records its shape and address only), or with `engram_tokenizer` (a tokenizer.json)
-    the real one, `engram_host.token_table`.
+    the real one, `engram_host.token_table`. The decoder's own engram_ngram gets the same placeholder.
     `drop_engram`: the decoder without its Engram lookups (`drop_engram_layers=True`), the scope the benches run
     under W4A8_DROP_ENGRAM=1 (single_card.release_cut); the plan records the dropped layers.
     `dspark_heads_rows` (a config.json, world 1): the DSpark heads module plan (`build_dspark_heads_plan`) for that
@@ -1853,7 +1853,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             load_checkpoint(source, keep)
             weights = fuse_weights(plan, pmap, tensors)
         host_tables = None
-        if engram_host:
+        if engram_host or any(op.name == "engram_gather" for op in plan.ops):  # the decoder's spliced Engram too
             from superinfer.mpk.adapters.mirage.engram_host import HostTable
 
             host_tables = {}
@@ -1890,7 +1890,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
                 lut = {"engram_token_table": torch.from_numpy(table)}
                 print(f"REGISTER-ONLY Engram lut: {engram_tokenizer.name}, {len(table):,} entries, compressed to "
                       f"{int(table.max()) + 1:,} ids, sha256 {hashlib.sha256(table.astype('<i4').tobytes()).hexdigest()}")
-            elif engram_windows:
+            elif engram_windows or any(op.name == "engram_ngram" for op in plan.ops):
+                # registration records the lut's shape and address only: an int32 placeholder, as for the tables
                 lut = {"engram_token_table": torch.zeros(plan.derived["vocab_size"][0], dtype=torch.int32)}
             pk, _ = _register(plan, [(op, kernel, counted(fn)) for op, kernel, fn in steps], weights,
                               length=len(prompt) + tokens, device="cpu", configuration=configuration, shard=shard,
