@@ -38,6 +38,8 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
                               E4M3 with one UE8M0 scale per 32 lanes, stored dequantized by compressed index
     index_k_store             a completed row's index K: RMSNorm by indexer.k_norm, RoPE at index * ratio, E4M3 with
                               one fp32 power-of-two scale per row
+    index_q_prep              RoPE per index head at the position, E4M3 with a power-of-two scale per head, the scales
+                              folded into the head weights
     attend_split              RoPE on q, then one KV head (K = V) over the gathered rows, in ATTN_KV_TILE-row
                               tiles, each with its log-sum-exp
     attend_merge              the tiles merged by log-sum-exp, the per-head attn_sink logit joined in the denominator:
@@ -498,7 +500,7 @@ def _unpack(packed: Mapping[str, tuple[str, tuple[int, ...], bytes]]) -> _Env:
 _Fn = Callable[[CPURuntime, Any, _Env, int, int], _Env]
 # kept in float32, as the device keeps them; partial_value is the logits' (the device's are bf16, and so its value)
 _FP32 = {"partial", "partial_lse", "topk_weight", "logits", "partial_value", "hc_mixes", "hc_pre_mix", "hc_post_mix",
-         "hc_comb", "kv_proj"}
+         "hc_comb", "kv_proj", "weights"}
 _FP64 = {"x_shared", "x_partial"}  # sums a rank cut splits: float64 until the op that completes them
 
 
@@ -1011,6 +1013,21 @@ def _index_k_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int)
     return {"k": _handle(op.layer), "k_scale": _handle(op.layer)}
 
 
+def _index_q_prep(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    """index_attn.py:252 _quantize_q: RoPE on each index head at the token's position, E4M3 with one fp32
+    power-of-two scale per head; :56 non_mx_index_query folds the scales into the head weights,
+    w = float(weights_proj(x)) * q_scale (as v41_index_q_prep_hopper.cuh)."""
+    heads, idim = op.outputs["q"][1:]
+    q_in, w_in = env["index_q_bf16"].float(), env["index_w_bf16"].float()
+    qs, ws = [], []
+    for t, p in enumerate(_positions(position, q_in.shape[0])):
+        rows = _rope_rows(q_in[t].reshape(heads, idim), torch.tensor([p]).expand(heads), rt._inv_freqs[op.layer])
+        codes, sf = _cast_pow2(rows, idim)  # [heads, idim], [heads, 1]
+        qs.append(codes)
+        ws.append(w_in[t] * sf[:, 0])
+    return {"q": torch.stack(qs), "weights": torch.stack(ws)}
+
+
 _KERNELS: dict[str, _Fn] = {
     "embedding": _embedding,
     "rmsnorm_hopper": _rmsnorm,
@@ -1034,6 +1051,7 @@ _GLUE: dict[str, _Fn] = {
     "kv_gather": _kv_gather,
     "kv_compress": _kv_compress,
     "index_k_store": _index_k_store,
+    "index_q_prep": _index_q_prep,
     "attend_split": _attend_split,
     "attend_merge": _attend_merge,
     "attn_inverse_rope": _inverse_rope,
@@ -1047,7 +1065,7 @@ _GLUE: dict[str, _Fn] = {
     "hc_post": _hc_post,
 }
 # The ops that rotate by RoPE here, each at its layer's frequencies (`layer_inv_freq`).
-_ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope", "kv_compress", "index_k_store")
+_ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope", "kv_compress", "index_k_store", "index_q_prep")
 # Plan inputs produced inside the CPU runtime rather than by a plan op.
 _RUNTIME_INPUTS = {"tokens", "q_a", "residual"}
 
