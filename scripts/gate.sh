@@ -5,6 +5,8 @@
 #   smoke-*         scripts/black_box_smoke.py serve|short|speculation (SYNTHETIC; no device)
 #   eight-dry-run   scripts/bench-eight-w4a8.sh --dry-run verdict
 #   single-dry-run  W4A8_DROP_ENGRAM=1 scripts/smoke-w4a8.sh --dry-run verdict
+#   engram-*        engram_host --plan host: PASS with the four ops, 45.78 GiB of tables per rank at world 8;
+#                   --plan decoder: REFUSED, exit 1 (item 3)
 #   pytest          the KEEP tests of docs/reports/artifacts/test-inventory.tsv (scripts and HTTP routes, black-box)
 set -uo pipefail
 export TMPDIR=${TMPDIR:-/data/tmp}
@@ -13,12 +15,14 @@ PY="${PYTHON:-$( [ -x .venv/bin/python ] && echo .venv/bin/python || echo python
 export PY
 export RUNS=${RUNS:-$(mktemp -d "$TMPDIR/gate-runs.XXXXXX")}
 start=$SECONDS fail=0
-run() {
+run() {  # run [--rc N] NAME REGEX CMD...: PASS when CMD exits N (default 0) and a line matches REGEX
+  local expect=0
+  if [ "$1" = --rc ]; then expect=$2; shift 2; fi
   local name=$1 want=$2; shift 2
   local log="$RUNS/$name.log" t0=$SECONDS rc line
   "$@" > "$log" 2>&1; rc=$?
   line=$(grep -E "$want" "$log" | tail -n 1)
-  if [ "$rc" -eq 0 ] && [ -n "$line" ]; then
+  if [ "$rc" -eq "$expect" ] && [ -n "$line" ]; then
     echo "GATE PASS $name ($((SECONDS - t0)) s): $line"
   else
     echo "GATE FAIL $name rc=$rc ($((SECONDS - t0)) s): $(tail -n 3 "$log" | tr '\n' ' ' | cut -c1-300)"
@@ -29,6 +33,13 @@ run http-contract '^blackbox: [0-9]+ passed, 0 failed' "$PY" scripts/blackbox.py
 for s in serve short speculation; do run "smoke-$s" '"expectation": "PASS"' "$PY" scripts/black_box_smoke.py "$s"; done
 run eight-dry-run '^BENCH-eight-W4A8: PASS dry-run' bash scripts/bench-eight-w4a8.sh --dry-run
 run single-dry-run '^SMOKE-W4A8: (DRY-RUN PASS|REFUSED)' env W4A8_DROP_ENGRAM=1 bash scripts/smoke-w4a8.sh --dry-run
+RELEASE=tests/server/models/checkpoints/deepseek_v4_1/config.json
+run engram-host '^ENGRAM-PLAN: PASS host: .*ops engram_gate, engram_gather, engram_hash, engram_projection, no refusal' \
+  "$PY" -m superinfer.mpk.adapters.mirage.engram_host --plan host --config "$RELEASE"
+run engram-tables '^ENGRAM-TABLES 2 layers, world 8: .* = 49,153,462,400 B \(45\.78 GiB\) per rank$' \
+  "$PY" -m superinfer.mpk.adapters.mirage.engram_host --plan host --config "$RELEASE"
+run --rc 1 engram-decoder '^ENGRAM-PLAN: REFUSED decoder: ' \
+  "$PY" -m superinfer.mpk.adapters.mirage.engram_host --plan decoder --config "$RELEASE"
 # one pytest process per file, GATE_JOBS at a time (default 6); each file's KEEP tests by node id
 pytest_keep() {
   local dir="$RUNS/pytest" rc=0 log
