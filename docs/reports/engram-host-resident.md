@@ -111,16 +111,20 @@ still refused; only the refusal's text changed, to name what is missing.
 
 `wire.require_engram_support` (`mirage_engram_gaps`) still refuses:
 
-1. **A decoder that declares Engram** (`build_v41_graph`). It has no Engram ops, because two producers are missing:
-   - **n-gram windows from the token stream.** The device would need the last 3 tokens, mapped to compressed ids
-     through a 129,280-entry LUT (`engram_compressed_vocab_size` 99,092). No task keeps that ring, and the LUT is not
-     exported from DeepInfer's tokenizer compression.
-   - **the hc_mult trunk** [B, 4, 5120] that `engram_gate` reads. Hyper-connections are unmodelled (`deepseek_v4_1.py`,
-     `hc_mult` in `_UNMODELED`).
+1. **A decoder without the hc trunk** (`build_v41_graph(hc=False)`; no device plan since the hc trunk landed on
+   the device plans). `engram_gate` gates the trunk, so there is nothing to splice into. Refusal:
+   `the decoder plan emits no Engram ops: it was built without the hc trunk (hc=False), which engram_gate gates; …`.
 
-   Refusal: `the decoder plan emits no Engram ops: no SM90 task produces n-gram windows … hc_mult trunk …`.
-   Tests: `test_a_decoder_that_declares_engram_has_no_hash_producer_and_is_refused` and every case in
-   `test_engram_refusal.py`.
+   With the trunk (`hc` on, the default when the config has `hc_mult` > 1) the decoder carries Engram (B2,
+   2026-10-27). `engram_ngram` follows the embedding: window[r] = lut[token at position − r], and lut[pad] before
+   position 0. Each Engram layer then starts with hash, host gather, projection and the gate on `hc_trunk`, which is
+   where DeepInfer runs its `hc_post_intervention` (`decoder_layer.py:111-143`). On the device the windows come from
+   the runtime's own token buffer (`tokens` at `step`), not from the host: TaskType 190, patch 0013,
+   `v41_engram_ngram_hopper_impl`. The compression LUT is meta `engram_token_table`; a compressed config without it
+   is refused when the window is registered. Proof on the CPU: `python -m superinfer.mpk.adapters.cpu.engram_check`
+   → `ENGRAM-CHECK: PASS`. Verdict: `engram_host --plan decoder` → `ENGRAM-PLAN: PASS decoder: layers [1, 14], ops
+   engram_gate, engram_gather, engram_hash, engram_ngram, engram_projection, no refusal`. The device plans
+   (single_card, bench-eight, preflight-graph) carry the trunk and so the spliced Engram. Device execution is untested.
 2. **A device-sharded table block** (`build_engram_plan(row_range=…)`, `tp_shard` gathers): off-rank rows still need
    `engram_nvshmem_get`. Tests: `test_a_device_sharded_table_still_needs_nvshmem`,
    `test_cpu_engram_does_not_authorize_device_wiring_or_import_native_code`.
@@ -131,7 +135,7 @@ still refused; only the refusal's text changed, to name what is missing.
 5. **Launching a module plan** — not refused, absent. `WiredKernel` drives a decoder (`next_token`). Nothing writes a
    module's windows and trunk and launches it once, so the wired module has no run entry point yet.
 
-`W4A8_DROP_ENGRAM=1` remains the eight-card bench's scope until items 1 and 5 exist.
+`W4A8_DROP_ENGRAM=1` remains the eight-card bench's scope until the hc tasks exist (item 1) and item 5 does.
 
 ## 5. What ran, on the desktop, CPU only
 
