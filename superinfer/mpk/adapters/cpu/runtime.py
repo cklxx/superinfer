@@ -29,7 +29,7 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
     moe_combine               x_shared + sum_k topk_weight[k] * expert_out[k], float64, over the experts this
                               runtime holds (all of them, but on a rank of a group)
     swa_kv_store              this position's KV row (the last head_dim columns of q_a_kv): RMSNorm by kv_norm,
-                              RoPE on the last qk_rope_head_dim lanes at the layer's frequencies (`layer_inv_freq`:
+                              interleaved RoPE on the last qk_rope_head_dim lanes at the layer's frequencies (`layer_inv_freq`:
                               base at rope_theta on a window layer, YaRN at compress_rope_theta on a compressed one),
                               E4M3 with one UE8M0 scale per 32 lanes, stored dequantized into the slot's pages
     kv_gather                 the last sliding_window rows read back from the pages (window-only layers)
@@ -110,15 +110,20 @@ def layer_inv_freq(plan: Any, layer: int | None) -> torch.Tensor:
 
 
 def _rotate(x: torch.Tensor, positions: torch.Tensor, inv_freq: torch.Tensor, *, conjugate: bool = False) -> torch.Tensor:
-    """NeoX (non-interleaved) RoPE on the last 2 * len(inv_freq) lanes of x [..., rows, lanes]; positions [rows]."""
+    """Interleaved RoPE on the last 2 * len(inv_freq) lanes of x [..., rows, lanes]; positions [rows]: pair i is lanes
+    (2i, 2i + 1), a' = a cos - b sin, b' = a sin + b cos. V4.1 rotates interleaved pairs: DeepInfer
+    (hugging_face/config.py:36 rope_interleaved True -> v4_modules/utils.py:45 is_neox_style=False) and the device
+    (wire.V41_ROPE_INTERLEAVED, v41_kv_common_hopper.cuh v41_rope_inplace) alike. cos/sin are the device's tables:
+    float64 angles rounded to float32 (weights.rope_tables)."""
     rope = 2 * inv_freq.numel()
     angle = positions.to(torch.float64)[:, None] * inv_freq[None, :]
     cos, sin = angle.cos().float(), angle.sin().float()
     if conjugate:
         sin = -sin
     keep, rot = x[..., :-rope], x[..., -rope:].float()
-    a, b = rot[..., : rope // 2], rot[..., rope // 2:]
-    return torch.cat([keep.float(), a * cos - b * sin, b * cos + a * sin], dim=-1)
+    a, b = rot[..., 0::2], rot[..., 1::2]
+    pairs = torch.stack([a * cos - b * sin, b * cos + a * sin], dim=-1).flatten(-2)
+    return torch.cat([keep.float(), pairs], dim=-1)
 
 
 # -- the runtime ----------------------------------------------------------------------------------------------------
