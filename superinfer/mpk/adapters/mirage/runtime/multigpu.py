@@ -75,6 +75,10 @@ def get_collective_capabilities(num_devices: int, device_id: int = 0) -> Collect
 def allocate_nvshmem_teams(mpk, num: int):
     # These outputs configure the external NVSHMEM library from the graph size;
     # they are not user configuration or environment-derived defaults.
+    # superinfer: each tile task of an allreduce uses teams[task_offset], so the count is the widest allreduce's grid
+    # over every registration. It was the last one's: a 1-tile argmax allreduce after the 40-tile ones left 1 team
+    # for offsets 0..39, and the 4xH200 run hung after MPK INIT (2026-10-27).
+    num = max(num, getattr(mpk, "allocate_nvshmem_teams", 0) or 0)
     os.environ["NVSHMEM_MAX_TEAMS"] = str(num + 6 + 32)
     os.environ["NVSHMEM_MAX_CTAS"] = "1"
     mpk.allocate_nvshmem_teams = num
