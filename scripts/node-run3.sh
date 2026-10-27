@@ -20,6 +20,10 @@
 #   bench-local   25    95     the same with W4A8_DIAG_LOCAL_ALLREDUCE=1, the collective A/B (BENCH-eight-W4A8:)
 #   collect        3    10     node-collect.sh final, WS=MODEL_DIR (COLLECT final:)
 #
+# The world-4 megakernel steps (ref-l2, ref-l4, ref-full, profile, bench) need the self-test's PASS: the megakernel is
+# built P2P-only (NVSHMEM_BUILD_P2P_ONLY) and its init_kernel traps unless NVSHMEM's job connectivity is 1 (P2P with
+# atomics), which the self-test, built the same way, measures first. Without it they are SKIP, naming the self-test's
+# line; bench-local (W4A8_DIAG_LOCAL_ALLREDUCE, world size 1, no NVSHMEM) still runs.
 # Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [180] counts from NODE_T0 and only decides ref-full.
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
 # replaces a step's command, run with bash -c; NODE_RUN3_TIMEOUT_S, when set, is every step's timeout in seconds. The
@@ -96,7 +100,9 @@ for i in "${!STEPS[@]}"; do
   cmd=$(command_of "$name")
   over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$name")"
   line=""
-  if [[ "$name" == profile && -z "${!over:-}" && ! -f scripts/node-profile.sh ]]; then
+  if [[ " ref-l2 ref-l4 ref-full profile bench " == *" $name "* && "${STATUS[selftest]}" != PASS ]]; then
+    status=SKIP line="needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without P2P atomics); step 2: $SELFTEST_LINE"
+  elif [[ "$name" == profile && -z "${!over:-}" && ! -f scripts/node-profile.sh ]]; then
     status=SKIP line="scripts/node-profile.sh absent"
   elif [[ "$name" == ref-full ]] && \
        (( $(elapsed) + est + $(for t in "${STEPS[@]:i+1}"; do echo -n "+$(field "$t" 2)"; done) > BUDGET_MIN )); then
@@ -121,6 +127,7 @@ for i in "${!STEPS[@]}"; do
     [[ -n "$line" ]] || line="exit $rc, no verdict line; ${last:+last: $last}${last:-empty log}"
   fi
   STATUS[$name]=$status
+  [[ "$name" == selftest ]] && SELFTEST_LINE=$line
   min=$(( ($(date +%s) - start + 30) / 60 ))
   printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$status" "$est" "$min" "$line" >> "$RUN/summary.tsv"
   echo "STEP $(( i + 1 )) $name: $status in $min min (est $est): $line"
