@@ -12,6 +12,10 @@ repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/no
             the reference model, cut the same way, prefills the prompt in one forward, then is fed MPK's output
             ids one at a time (teacher forcing): for every step, its fp32 top-5 and where MPK's token stands in it
     judge   --result OUT --tol X [--label L] the one verdict line
+    dspark  --observations STEPS --prompt F --base F [--reference OUT]
+            a DSpark run (dspark_executor's steps.json): its ids must equal plain greedy MPK's exactly, as speculation
+            must never change the output, and every step must commit the matching draft prefix plus one; with the
+            acceptance rate and tokens per step of each k
 
 The cut matches the MPK side: W4A8_DIAG_LAYERS=N plans layers 0..N-1, and W4A8_DROP_ENGRAM=1 drops Engram there,
 as engram_layer_ids=[] does here. MPK reports ids only (its argmax runs in the kernel), so agreement is measured on
@@ -204,6 +208,53 @@ def judge(a) -> int:
     return 0
 
 
+def dspark(a) -> int:
+    """A DSpark run (dspark_executor's steps.json) against plain greedy MPK ids from the same prompt: committed ids
+    must equal them exactly, and every step must commit what its own verify rows say."""
+    obs = json.loads(a.observations.read_text())
+    base = json.loads(a.base.read_text())
+    ref = json.loads(a.reference.read_text())["steps"] if a.reference else None
+    n = len(base)
+    problems, per_k = [], []
+    if obs.get("prompt_ids") != json.loads(a.prompt.read_text()):
+        problems.append("the observation's prompt_ids are not the prompt")
+    for layout in obs["layouts"]:
+        for mode in layout["modes"]:
+            name = f"{'k' if mode['mode'] == 'spec_fixed' else 'confidence cap '}={mode['draft_tokens']}"
+            drafted = accepted = steps = 0
+            for r, rep in enumerate(mode["reps"]):
+                where = f"world {layout['world']} {name} rep {r}"
+                out = rep["output_ids"]
+                committed = out[:1]
+                for i, step in enumerate(rep["steps"]):
+                    draft, target, took = step["draft_ids"], step["target_ids"], step["accepted_tokens"]
+                    match = next((j for j, (d, t) in enumerate(zip(draft, target)) if d != t), len(draft))
+                    if len(target) != len(draft) + 1 or took != match:
+                        problems.append(f"{where} step {i}: {len(draft)} drafts, {len(target)} verify rows, "
+                                        f"accepted {took}, the matching prefix is {match}")
+                    committed += target[: took + 1]
+                    drafted, accepted, steps = drafted + len(draft), accepted + took, steps + 1
+                if committed[: len(out)] != out:
+                    problems.append(f"{where}: output_ids are not the first id plus each step's committed ids")
+                if out[:n] != base:
+                    at = next((j for j in range(min(n, len(out))) if out[j] != base[j]), min(n, len(out)))
+                    seen = f"DSpark {out[at] if at < len(out) else 'nothing'}, greedy {base[at]}"
+                    if ref is not None:
+                        top = ref[at]
+                        gap = top["top_logits"][0] - top["mpk_logit"]
+                        seen += f", reference top {top['top']} (greedy's deficit {gap:.3f})"
+                    problems.append(f"{where}: ids differ from greedy at {at} ({seen}); {len(out)} ids")
+            per_k.append(f"{name}: acceptance {accepted / drafted if drafted else 0:.3f} ({accepted}/{drafted}), "
+                         f"{(accepted + steps) / steps if steps else 0:.2f} tokens/step")
+    detail = (f"{len(per_k)} policies, {n} greedy ids compared exactly; " + "; ".join(per_k))
+    if problems or not per_k:
+        print(f"REFERENCE-CHECK dspark: FAIL {problems[0] if problems else 'no policies'}"
+              f"{f' (+{len(problems) - 1} more)' if len(problems) > 1 else ''}; {detail}")
+        return 1
+    print(f"REFERENCE-CHECK dspark: PASS {detail}")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -226,8 +277,14 @@ def main(argv=None) -> int:
     s.add_argument("--result", type=Path, required=True)
     s.add_argument("--tol", type=float, required=True)
     s.add_argument("--label", default="")
+    s = sub.add_parser("dspark")
+    s.add_argument("--observations", type=Path, required=True, help="dspark_executor's steps.json")
+    s.add_argument("--prompt", type=Path, required=True)
+    s.add_argument("--base", type=Path, required=True, help="plain greedy MPK ids from the same prompt (JSON list)")
+    s.add_argument("--reference", type=Path, help="run's result on those ids: named at a divergence")
     a = p.parse_args(argv)
-    return {"fetch": fetch, "prompt": prompt, "convert": convert, "run": run, "judge": judge}[a.cmd](a)
+    commands = {"fetch": fetch, "prompt": prompt, "convert": convert, "run": run, "judge": judge, "dspark": dspark}
+    return commands[a.cmd](a)
 
 
 if __name__ == "__main__":
