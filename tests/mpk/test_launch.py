@@ -36,9 +36,13 @@ def test_credit_refuses_below_the_envelope_and_the_blocked_stages_at_any_balance
     assert short.returncode == 1 and "need $132.57" in short.stdout
     assert guard("credit", "eight", "--balance", "132.57").returncode == 0
     assert guard("credit", "single", env={"LAUNCH_BALANCE_USD": "9.47"}).returncode == 0
-    for stage in ("single-real", "dspark"):
-        done = guard("credit", stage, "--balance", "1000000")
-        assert done.returncode == 1 and "FAIL stage:" in done.stdout and "REFUSED" in done.stdout
+    # single-real has a device command since single_card load-only: refused only below its envelope
+    for stage, need in (("single-real", "6.19"), ("four", "64.81")):
+        short = guard("credit", stage, "--balance", f"{float(need) - 0.01:.2f}")
+        assert short.returncode == 1 and f"need ${need}" in short.stdout and "OK stage:" in short.stdout
+        assert guard("credit", stage, "--balance", need).returncode == 0
+    done = guard("credit", "dspark", "--balance", "1000000")
+    assert done.returncode == 1 and "FAIL stage:" in done.stdout and "REFUSED" in done.stdout
 
 
 def test_convert_is_skipped_on_the_release_and_demanded_for_a_bf16_checkpoint(tmp_path):
