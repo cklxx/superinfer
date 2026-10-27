@@ -20,6 +20,10 @@ cp -a "$SRC/SOURCE_REVISION" "$D/workspace/" 2>/dev/null
 cp -a "$HOME"/.cache/superinfer/mirage-native/*.log "$WS"/tmp/*.log "$D/build/" 2>/dev/null
 # without the profiler's whole buffers (2 GB a rank): node-profile.sh packs rank 0's written part as raw-rank0.tar.*
 [ -d "$SRC/lab/runs" ] && tar -C "$SRC/lab/runs" --exclude='profile_rank*.bin' -cf - . | tar -C "$D/runs" -xf - 2>/dev/null
+# the reference runs (node-reference-check.sh: accept-*/accept.json and routes.json, L*-P*/reference.json, logs)
+REF_RUNS=${REF_HOME:-$WS/ref-check}/runs
+[ -d "$REF_RUNS" ] && mkdir -p "$D/ref-runs" && tar -C "$REF_RUNS" --exclude='*.safetensors' --exclude='*.bin' -cf - . \
+  | tar -C "$D/ref-runs" -xf - 2>/dev/null
 nvidia-smi > "$D/system/nvidia-smi.txt" 2>&1
 nvidia-smi -q > "$D/system/nvidia-smi-q.txt" 2>&1
 nvidia-smi topo -m > "$D/system/nvidia-smi-topo.txt" 2>&1
