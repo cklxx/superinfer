@@ -603,7 +603,10 @@ _WIDE_WEIGHTS = {"out_proj", "shared_experts.w2"}
 
 def _matmul(rt: CPURuntime, op: Any, x: torch.Tensor) -> torch.Tensor:
     """x @ W.T: float32 from a BF16 GEMM, float64 (exact BF16 products, float64 sums) for `_WIDE_WEIGHTS`. op.repeat
-    groups multiply one at a time, so a rank holding some of the groups computes them as a single runtime does."""
+    groups multiply one at a time, so a rank holding some of the groups computes them as a single runtime does. Rows of
+    an R-row pass multiply one at a time too: a row's sums never depend on the rows beside it (the device's acc[BATCH])."""
+    if x.shape[0] > 1:
+        return torch.cat([_matmul(rt, op, x[t:t + 1]) for t in range(x.shape[0])])
     key = next(iter(op.weights))
     w = rt.weight(op)
     wide = key in _WIDE_WEIGHTS
@@ -829,7 +832,9 @@ def _hc_pre_apply(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
 def _hc_prenorm(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     flat = env["hc_trunk"].float().flatten(1)
     rms = torch.rsqrt(flat.pow(2).mean(-1, keepdim=True) + op.attrs["norm_eps"])
-    return {"hc_mixes": (flat @ _hc_weight(rt, op, "fn").T) * rms}
+    fn = _hc_weight(rt, op, "fn")
+    mixes = torch.cat([flat[t:t + 1] @ fn.T for t in range(flat.shape[0])])  # one row at a time, as in _matmul
+    return {"hc_mixes": mixes * rms}
 
 
 def _hc_split_mixes(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
