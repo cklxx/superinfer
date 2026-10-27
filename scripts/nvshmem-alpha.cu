@@ -36,8 +36,12 @@
 #include "tasks/hopper/allreduce.cuh"
 
 constexpr int HIDDEN = 5120;          // the allreduce row, 10,240 B of bf16
-constexpr int TILE = 128;             // wire.py ALLREDUCE_TILE_COLS
-constexpr int TEAMS = HIDDEN / TILE;  // 40 tile tasks, task_offset 0..39
+#ifndef ALPHA_TILE
+#define ALPHA_TILE 128                // wire.py ALLREDUCE_TILE_COLS; nvshmem-alpha.sh ALPHA_TILES builds others
+#endif
+constexpr int TILE = ALPHA_TILE;
+static_assert(HIDDEN % TILE == 0, "whole tiles");
+constexpr int TEAMS = HIDDEN / TILE;  // 40 tile tasks at 128 columns, task_offset 0..TEAMS - 1
 constexpr int SLOTS = 32;             // the argmax allreduce row: WORLD * 1 * 8 lanes at world 4
 constexpr int ALLREDUCES = 81;        // per decode token on a world-4 rank
 constexpr int THREADS = 128;
@@ -355,7 +359,7 @@ int main(int argc, char **argv) {
            "\"allgather_pipelined_us\": %.3f, \"max_abs_err\": %g, "
            "\"scope\": \"the collective alone, outside the megakernel: no task dispatch, no concurrent tasks\"}\n",
            alpha[0].p50_us, nvls_here ? "nvls" : "oneshot", npes, HIDDEN * 2,
-           nvls_here ? "NVSHMEM NVLS one-shot tile allreduce (tasks/hopper/allreduce.cuh) on 40 teams"
+           nvls_here ? "NVSHMEM NVLS one-shot tile allreduce (tasks/hopper/allreduce.cuh), one team a tile"
                      : "no NVLS on this node: the P2P one-shot allreduce (MPK_ALLREDUCE=oneshot, tasks/hopper/"
                        "allreduce.cuh nvshmem_oneshot_allreduce)",
            ALLREDUCES, ROUNDS, npes, prop.name, alpha[0].min_us, alpha[1].p50_us,
