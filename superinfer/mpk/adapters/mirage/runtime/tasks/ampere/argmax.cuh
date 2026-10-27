@@ -23,7 +23,9 @@ __device__ __forceinline__ void warp_reduce_max_idx(T &val, long long &idx) {
     float tmp = __shfl_down_sync(0xffffffff, (float)val, offset);
     T other_val = (T)tmp;
     long long other_idx = __shfl_down_sync(0xffffffff, idx, offset);
-    if (other_val > val) {
+    // an exact tie keeps the lower index: argmax_reduce's (candidate, index)
+    // packing orders it as the global id, so the lowest id (torch.argmax)
+    if (other_val > val || (other_val == val && other_idx < idx)) {
       val = other_val;
       idx = other_idx;
     }
