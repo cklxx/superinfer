@@ -2600,7 +2600,8 @@ class PersistentKernel:
 
     def v41_kv_gather_layer(self, swa: DTensor, topk: Optional[DTensor], cache_c: Optional[DTensor], output: DTensor,
                             valid: DTensor, grid_dim: tuple, block_dim: tuple, head_dim: int, window_rows: int,
-                            sliding: int, kv_group: int = 0, pos_base: Optional[DTensor] = None, block: bool = False):
+                            sliding: int, kv_group: int = 0, pos_base: Optional[DTensor] = None, block: bool = False,
+                            block_buffer: Optional[DTensor] = None):
         """Per token row t of the pass, the last `sliding` positions of the ring up to t's own, then (with topk)
         row t's top-k compressed records, dequantized into the split's rows (v41_kv_gather_hopper.cuh). swa uint8
         (1, window, record), topk int32 (R, k), cache_c uint8 (pages, page_size, record); output bf16
@@ -2609,20 +2610,23 @@ class PersistentKernel:
         (patch 0029, `v41_gather_chunks`) and token row (patch 0014). sliding <= window_rows
         is the model's window; window rows past it stay invalid. Patch 0026: pos_base int32 (1,) puts row t at
         pos_base[0] + t; block (the DSpark draft block): every row sees the last min(sliding + R, kv_len) positions,
-        the committed window and the whole block, as CPU dspark_executor.block does."""
+        the committed window and the whole block, as CPU dspark_executor.block does. block_buffer uint8
+        (1, slots, record): the block's own records, slot pos % slots, so the ring holds the window only (patch 0038).
+        """
         assert swa.num_dims == 3 and output.num_dims == 3 and grid_dim[1:] == (output.dim(0), 1)
         assert output.dim(1) % grid_dim[0] == 0, (output.shape, grid_dim)
         assert 0 < sliding <= window_rows, (sliding, window_rows)
         assert (topk is None) == (cache_c is None)
         assert topk is None or topk.dim(0) == output.dim(0), (topk.shape, output.shape)
         assert valid.dtype == int32 and tuple(valid.shape) == (output.dim(0), output.dim(1)), valid.shape
-        base = self._v41_base(pos_base)
-        tensors = [swa] + ([topk, cache_c] if topk is not None else []) + base + [output, valid]
-        maps = ([(-1, -1, -1)] + ([(-1, 0, -1), (-1, -1, -1)] if topk is not None else []) + [(-1, -1, -1)] * len(base)
-                + [(1, 0, -1)] * 2)
+        assert block_buffer is None or (block and block_buffer.num_dims == 3), "a block buffer is the block's"
+        base, buf = self._v41_base(pos_base), [block_buffer] if block_buffer is not None else []
+        tensors = [swa] + ([topk, cache_c] if topk is not None else []) + buf + base + [output, valid]
+        maps = ([(-1, -1, -1)] + ([(-1, 0, -1), (-1, -1, -1)] if topk is not None else [])
+                + [(-1, -1, -1)] * (len(buf) + len(base)) + [(1, 0, -1)] * 2)
         self._v41_task("v41_kv_gather_sm90", tensors, maps, grid_dim, block_dim,
                        [head_dim, window_rows, self.page_size, kv_group, int(topk is not None), len(base), sliding,
-                        int(block)])
+                        int(block), len(buf)])
 
     @staticmethod
     def v41_gather_chunks(width: int) -> int:

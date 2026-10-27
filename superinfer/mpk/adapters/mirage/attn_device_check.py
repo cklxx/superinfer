@@ -15,7 +15,9 @@ each case on seeded inputs against adapters/cpu/runtime.py on the same inputs:
   block      the DSpark draft block (the CPU's _kv_gather with attrs["block"]): R rows at a position base tensor
              (the metadata the device gets is off by 57 positions, so only the base can place them), every row
              attending the window before the block and the whole block, at the layer's frequencies, no compressed
-             rows. The window is sliding_window - R, so the window and the block fill the sliding_window gather rows.
+             rows. The window is sliding_window - R - 3, so 3 of the sliding_window gather rows are padding over
+             live ring records (they must stay masked), and the block's rows come from a block buffer while their
+             ring slots hold stale records (patch 0038: the draft pass's rows never enter the ring).
   logits     E4M3 index queries with fp32 head weights and E4M3 index K with per-row scales -> v41_index_logits
              (grid (pages, R)), against _index_logits; each row's valid slots, bound 2^-7 of the row's max |want|.
   top-k      bf16 index logits, written slots positive, unwritten ones 0 (an unwritten index-K row scores 0) ->
@@ -81,7 +83,7 @@ CASES = (
     Case("q RoPE at p 300", "rope", 301),
     Case("q RoPE, 4 token rows at 1096..1099", "rope", 1100, 4),
     Case("DSpark block at base 1096, 4 rows", "block", 1100, 4),
-    Case("DSpark block at base 124, 4 rows (window from 0)", "block", 128, 4),
+    Case("DSpark block at base 124, 4 rows (window from position 3)", "block", 128, 4),
     Case("DSpark block at base 2, 4 rows (short context)", "block", 6, 4),
     Case("index logits, 1 row at p 300", "logits", 301),
     Case("index logits, 4 token rows at 1096..1099", "logits", 1100, 4),
@@ -106,7 +108,7 @@ def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, win
         cmd[1:1] = ["-ccbin", host]
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     lib = ctypes.CDLL(str(out))
-    lib.attn_chain.argtypes = [ctypes.c_void_p] * 9 + [ctypes.c_int, ctypes.c_int, ctypes.c_float] + [ctypes.c_int] * 3
+    lib.attn_chain.argtypes = [ctypes.c_void_p] * 10 + [ctypes.c_int, ctypes.c_int, ctypes.c_float] + [ctypes.c_int] * 3
     lib.attn_topk.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 3
     lib.attn_logits.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int] * 3
     return lib
@@ -130,9 +132,13 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
     first = case.kv_len - rows_n  # row t's position: first + t
     records, pooled = _records(g, case.kv_len, hd)
     ring = np.zeros((slots, records.shape[1]), dtype=np.uint8)
+    block = case.kind == "block"
+    block_buf = np.zeros((ROWS, records.shape[1]), dtype=np.uint8)
+    stale = _records(g, rows_n, hd)[0] if block else None  # drawn for block cases only: the others keep their seeds
     for p in range(case.kv_len):  # the store's ring slot p % slots, later positions over earlier ones
         ring[p % slots] = records[p]
-    block = case.kind == "block"
+        if block and p >= first:  # a block row: in the block buffer; its ring slot holds something stale
+            block_buf[p % ROWS], ring[p % slots] = records[p], stale[p - first]
     valid = [0 if block else (first + t + 1) // RATIO for t in range(rows_n)]  # a draft layer has no compressed rows
     c_records, c_rows = _records(g, max(valid), hd)
     cache = np.zeros((C_SLOTS, records.shape[1]), dtype=np.uint8)
@@ -154,7 +160,7 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
     else:  # no rotation on either side
         freq = torch.zeros(half, dtype=torch.float64)
         cos, sin = torch.ones(POSITIONS, half), torch.zeros(POSITIONS, half)
-    block_window = window - ROWS  # the block cases' window: it and the block fill the window rows
+    block_window = window - ROWS - 3  # the block cases' window: it and the block leave 3 padded window rows
     rt = SimpleNamespace(cfg=cfg | {"sliding_window": block_window} if block else cfg, max_model_len=case.kv_len,
                          _pools={LAYER: pool}, _pages={0: list(range(pages))}, _inv_freqs={LAYER: freq},
                          _c_rows={(LAYER, 0): dict(enumerate(c_rows))},
@@ -169,7 +175,8 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
 
     rows_out = torch.zeros(ROWS, window + k, hd, dtype=torch.bfloat16)
     out = torch.zeros(ROWS, heads * hd, dtype=torch.bfloat16)
-    rc = lib.attn_chain(ctypes.c_void_p(ring.ctypes.data), _p(topk), ctypes.c_void_p(cache.ctypes.data), _p(q),
+    rc = lib.attn_chain(ctypes.c_void_p(ring.ctypes.data), _p(topk), ctypes.c_void_p(cache.ctypes.data),
+                        ctypes.c_void_p(block_buf.ctypes.data), _p(q),
                         _p(sink), _p(cos.contiguous()), _p(sin.contiguous()), _p(rows_out), _p(out), rows_n,
                         case.kv_len + (57 if block else 0), hd ** -0.5, threads, first if block else -1, block)
     if rc != 0:
