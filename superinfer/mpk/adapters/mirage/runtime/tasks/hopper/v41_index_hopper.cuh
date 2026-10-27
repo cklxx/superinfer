@@ -11,7 +11,8 @@
 // `v41_sm90_index_logits_fp8`, one per index-K page, then
 // `v41_sm90_index_topk_merge`), after torch_candidate_mqa_logits.
 //
-// logits, one task per page of PAGE_SIZE index-K tokens (grid.x = pages):
+// logits, one task per page of PAGE_SIZE index-K tokens (grid.x = pages) and
+// token row t of the pass (grid.y; `row` = t; a row past num_tokens returns):
 //   q        uint8 [NUM_HEADS, HEAD_DIM]     E4M3FN codes of the index query
 //   w        fp32  [NUM_HEADS]               head weights, q scales folded in
 //   k        uint8 [PAGE_SIZE, HEAD_DIM]     E4M3FN codes, this task's page
@@ -53,7 +54,12 @@ __device__ __forceinline__ void
                                  void const *w_ptr,
                                  void const *k_ptr,
                                  void const *k_scale_ptr,
-                                 void *output_ptr) {
+                                 void *output_ptr,
+                                 int const *qo_indptr,
+                                 int row) {
+  if (row >= qo_indptr[1] - qo_indptr[0]) {
+    return;
+  }
   constexpr int QS = HEAD_DIM + 1; // padded: lane h reads q[h][d] bank-free
   extern __shared__ char smem[];
   float *q_s = reinterpret_cast<float *>(smem);  // [NUM_HEADS][QS]

@@ -67,8 +67,8 @@ Proof commands are under "Verdict lines" below.
 | kv_compress (4) | `v41_kv_compress_sm90` | C2 state ring `pos % RATIO` (`kv_state (1, RATIO, 2·HD)`) | loops R tokens; a block completing mid-pass is handled in order. **State ring of RATIO + R_MAX slots** (rollback below) | template value | **P-rings**: patch 0012, `STATE_SLOTS` = the builder's `kv_state` slots, slot `pos % STATE_SLOTS`, block members at `(c·RATIO + j) % STATE_SLOTS` |
 | index_k_store (4) | `v41_index_k_store_sm90` | none: loops, stores when `(pos + 1) % RATIO == 0` | R rows; a rejected completion is rewritten before any row can read it (below) | exists | none |
 | index_q_prep (8) | `v41_index_q_prep_sm90` | none: loops | q `(R, 32, 128)`, w `(R, 32)` | exists | none |
-| index_logits (8) | `v41_index_logits_sm90` | asserts `q` dim 0 == 1 | grid (pages, R) | rows param | **P-index** |
-| index_topk (8) | `v41_index_topk_sm90` | `NUM_VALID` compile-time (plan-time count) | row t: `NUM_VALID_t = (p_t + 1) / RATIO` at run time, so no row sees a compressed row a later row completes | rows param, runtime valid count from the metadata and `ROW` | **P-index** |
+| index_logits (8) | `v41_index_logits_sm90` | asserts `q` dim 0 == 1 | grid (pages, R) | grid.y over dim 0 of q, weights and the logits; the row is `merge_task_offset` = bid.y, a row past `num_tokens` returns | **P-index**: patch 0024 |
+| index_topk (8) | `v41_index_topk_sm90` | `NUM_VALID` compile-time (plan-time count) | row t: `NUM_VALID_t = (p_t + 1) / RATIO` at run time, so no row sees a compressed row a later row completes | rows param, runtime valid count from the metadata and `ROW` | **P-index**: patch 0017 |
 | argmax_partial, argmax_reduce (1/1) | `argmax_partial_sm100`, `argmax_reduce` | output to `output_tokens` [1, 1] | batch R; the R ids go to a plan tensor, the step's `dspark_target_ids` (k + 1) | rows param (exists) | none: wire |
 | (runtime) | `PersistentKernel` | `max_num_batched_tokens=1`, `qo_indptr` of one token | `max_num_batched_tokens = R_MAX`; `num_new_tokens` = k + 1 from `mtp_prepare_verify` drives `qo_indptr` | runtime config | none expected; verified by the first R-row register (below) |
 

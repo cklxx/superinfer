@@ -2529,13 +2529,14 @@ class PersistentKernel:
 
     def v41_index_logits_layer(self, input: DTensor, weights: DTensor, k: DTensor, k_scale: DTensor, output: DTensor,
                                grid_dim: tuple, block_dim: tuple):
-        """sum_h relu(q_h . k_t) w_h per index-K token, one task per page (v41_index_hopper.cuh). input uint8 E4M3
-        (1, heads, dim), weights fp32 (1, heads), k uint8 E4M3 (pages, page_size, dim), k_scale fp32
-        (pages, page_size); output bf16 (1, pages * page_size)."""
+        """sum_h relu(q_h . k_t) w_h per index-K token, one task per page and token row (v41_index_hopper.cuh).
+        input uint8 E4M3 (R, heads, dim), weights fp32 (R, heads), k uint8 E4M3 (pages, page_size, dim), k_scale
+        fp32 (pages, page_size); output bf16 (R, pages * page_size). grid (pages, R, 1) (patch 0024)."""
         assert input.num_dims == 3 and weights.num_dims == 2 and k.num_dims == 3 and k_scale.num_dims == 2
-        assert grid_dim[0] == k.dim(0) and output.dim(1) == k.dim(0) * k.dim(1)
+        assert grid_dim == (k.dim(0), input.dim(0), 1) and output.dim(1) == k.dim(0) * k.dim(1)
+        assert weights.dim(0) == output.dim(0) == input.dim(0), (weights.shape, output.shape, input.shape)
         self._v41_task("v41_index_logits_sm90", [input, weights, k, k_scale, output],
-                       [(-1, -1, -1), (-1, -1, -1), (0, -1, -1), (0, -1, -1), (1, -1, -1)], grid_dim, block_dim, [])
+                       [(-1, 0, -1), (-1, 0, -1), (0, -1, -1), (0, -1, -1), (1, 0, -1)], grid_dim, block_dim, [])
 
     def v41_index_topk_layer(self, input: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple,
                              num_valid: int, ratio: int, kv_group: int = 0):

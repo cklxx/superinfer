@@ -32,8 +32,8 @@ therefore the step-time work; DSpark supplies the accepted tokens that turn a 3�
    si-engram's reference check (script merged; device verdict pending the next rental).
 2. **Step time** — si-preflight's device profile (profiler and node scripts merged), then fixes along the
    serial chain; si-manifest removes the NVSHMEM externs behind ptxas C7509.
-3. **Multi-row verify, R = k+1** — P-attn merged (#195); P-moe (a) merged (#210); P-index half merged
-   (top-k in #209, `index_logits` R-row grid open); si-world4's R-row dispatch/runtime wiring merged (#184).
+3. **Multi-row verify, R = k+1** — P-attn merged (#195); P-moe (a) merged (#210); P-index: top-k in #209,
+   `index_logits` R-row grid in patch 0024; si-world4's R-row dispatch/runtime wiring merged (#184).
 4. **DSpark in the kernel** — si-green, after the correctness fixes: the draft source (MTP layer in the
    plan), acceptance and rollback in the scheduler, acceptance-rate measurement on the device. None of the
    three is started; `execute-dspark.sh --device --dry-run` still ends `SM90 missing 1: no k + 1-row target
