@@ -17,12 +17,9 @@ tests/mpk/test_bench_eight.py	test_local_snapshot_is_linked_not_copied_and_serve
 tests/mpk/test_bench_eight.py	test_rank_cache_inside_the_snapshot_is_refused	KEEP	bench-eight-w4a8.sh; FAIL naming W4A8_LOCAL_DIR
 tests/mpk/test_bench_eight.py	test_a_whole_file_read_of_a_weights_sized_file_is_refused	KEEP	bench-eight-w4a8.sh; FAIL whole-file read
 tests/mpk/test_bench_eight.py	test_the_wall_clock_cap_ends_the_run_with_a_verdict	KEEP	bench-eight-w4a8.sh LAUNCH_CAP_MIN; FAIL verdict
-tests/mpk/test_bench_eight_manifest.py	test_manifest_matches_copy_and_original_tensors	MIXED	scripts.bench_eight_w4a8 --fetch-only; bytes checked via read_tensor/load_checkpoint/rank_tensor
-tests/mpk/test_bench_eight_manifest.py	test_cpu_bench_reports_identical	KEEP	scripts.bench_eight_w4a8 --cpu-fixture; REPORT equality, PASS verdict
+tests/mpk/test_bench_eight_manifest.py	test_manifest_matches_copy_and_original_tensors	DROP	white-box part removed in the black-box rewrite of this file
 tests/mpk/test_bench_eight_manifest.py	test_noncontiguous_expert_slice_and_short_read	DROP	calls engine._manifest.read_tensor directly
 tests/mpk/test_bench_eight_manifest.py	test_packed_storage_is_not_converted	DROP	calls read_tensor on a hand-made manifest
-tests/mpk/test_bench_eight_manifest.py	test_fetch_reads_metadata_only	MIXED	scripts.bench_eight_w4a8 --fetch-only; short read asserted via read_tensor
-tests/mpk/test_bench_eight_manifest.py	test_modes_can_share_a_cache	KEEP	scripts.bench_eight_w4a8 --fetch-only; output files (imports only REV)
 tests/mpk/test_bench_layouts.py	test_the_release_cut_runs_81_collectives_per_rank_and_fits_one_h200_each	DROP	sc.release_cut/target_plan internal dict
 tests/mpk/test_bench_layouts.py	test_each_layout_dry_run_passes_with_the_collective_fields	DROP	in-process sc.main, monkeypatched wire
 tests/mpk/test_bench_layouts.py	test_on_main_each_layout_ends_refused_on_engram_after_its_report	DROP	in-process sc.main (convertible to bench-w4a8.sh)
@@ -432,3 +429,7 @@ tests/mpk/test_convert.py	test_the_release_layout_converts_to_itself_determinist
 tests/mpk/test_convert.py	test_mxfp8_experts_requantise_to_fp4_and_the_error_is_recorded	KEEP	convert-w4a8.py MXFP8 -> FP4; manifest lossy, error > 0 (rewritten black-box)
 tests/mpk/test_convert.py	test_what_no_rule_takes_is_refused_by_name	KEEP	convert-w4a8.py; CONVERT FAIL naming the tensor (unknown, orphan scale, wrong dtype, NaN scale) (rewritten black-box)
 tests/mpk/test_serve_path.py	test_a_killed_pipeline_rank_fails_the_request_and_health_names_it	KEEP	server --mpk-pipeline-ranks 2, a rank pid SIGKILLed from outside; /generate 500, /health 503 naming the pid (replaces test_ranks rank-kill)
+tests/mpk/test_bench_eight_manifest.py	test_manifest_and_copy_describe_the_same_rank_cut	KEEP	scripts.bench_eight_w4a8 --fetch-only, manifest and --copy; rank manifests (rank/world, expert block, slices in bounds, sources), no payload in the view (rewritten black-box)
+tests/mpk/test_bench_eight_manifest.py	test_cpu_bench_reports_identical	KEEP	scripts.bench_eight_w4a8 --cpu-fixture --no-copy vs --copy; identical REPORT, PASS (rewritten black-box)
+tests/mpk/test_bench_eight_manifest.py	test_fetch_reads_metadata_only	KEEP	scripts.bench_eight_w4a8 --fetch-only on a header-only snapshot; PASS, manifest written (rewritten black-box)
+tests/mpk/test_bench_eight_manifest.py	test_modes_can_share_a_cache	KEEP	scripts.bench_eight_w4a8 --fetch-only copy/no-copy/copy in one cache; manifest.json presence (rewritten black-box)
