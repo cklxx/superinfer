@@ -1875,6 +1875,39 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
     return WiredKernel(pk, torch, meta, output_dir, length)
 
 
+# the DSpark step graph's inputs the host writes: the draft block's noise rows, the previous drafts, the histogram
+STEP_GRAPH_HOST_INPUTS = frozenset({dspark_draft.BLOCK_TOKENS, dspark_step.PREV_DRAFTS, dspark_step.ACCEPT_HIST})
+
+
+def wire_step_graph(parts: list[tuple[Any, Mapping[tuple[int, str], Any], Any]], *, k: int, device: str,
+                    max_seq_length: int) -> WiredKernel:
+    """GPU-ONLY, UNTESTED on a device. The DSpark step graph (builders/dspark_graph.py) as one compiled kernel: its
+    parts, each (plan, weights, shard or None), registered in order (`_register`'s `more`) under MPK_SPEC_DECODE with
+    k drafts, as `step_graph_register` registers them offline. The first part's shard sets the kernel's world and
+    rank. Refuses a cross-part input left on its host buffer outside STEP_GRAPH_HOST_INPUTS. The caller writes those
+    before each launch: the block's noise rows, zeroed previous drafts and histogram (meta, by name)."""
+    import tempfile
+
+    import torch
+
+    from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
+
+    for plan, _, shard in parts:
+        require_engram_support(plan)
+        if shard is not None and shard.plan is not plan:
+            raise WiringError("MPK wiring: a step-graph part's shard does not own its plan")
+    index = torch.device(device).index or 0
+    torch.cuda.set_device(index)
+    entries = [(plan, resolve(plan), weights, shard) for plan, weights, shard in parts]
+    pk, meta = _register(*entries[0][:3], length=max_seq_length, device="cuda",
+                         configuration=get_configurations_from_gpu(index), shard=entries[0][3],
+                         more=tuple(entries[1:]), spec_k=k)
+    if unbound := sorted(pk.module_inputs_fed - STEP_GRAPH_HOST_INPUTS):
+        raise WiringError(f"MPK wiring: no producer bound for {', '.join(unbound)}")
+    output_dir = tempfile.mkdtemp(prefix="mpk-dspark-", dir=os.environ.get("W4A8_EIGHT_LOGS"))
+    pk.compile(output_dir=output_dir)
+    return WiredKernel(pk, torch, meta, output_dir, max_seq_length)
+
 
 def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weights: Mapping[tuple[int, str], Any],
               *, length: int, device: str, configuration: tuple[int, int],
@@ -2756,7 +2789,7 @@ def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *,
                   f"allreduces, {pk.registered_allreduce_tasks} tasks ({pk.allreduce_strategy}), NVSHMEM teams "
                   f"{pk.allocate_nvshmem_teams} >= {pk.registered_allreduce_tiles}")
         # every other cross-part name binds to its producer: a heads input left on its zeroed buffer reads nothing
-        host = {dspark_draft.BLOCK_TOKENS, dspark_step.PREV_DRAFTS, dspark_step.ACCEPT_HIST}
+        host = STEP_GRAPH_HOST_INPUTS
         print(f"REGISTER-ONLY step graph host-fed inputs: {', '.join(sorted(pk.module_inputs_fed))}")
         if pk.module_inputs_fed - host:
             print(f"REGISTER-ONLY refused: no producer bound for {', '.join(sorted(pk.module_inputs_fed - host))}")
