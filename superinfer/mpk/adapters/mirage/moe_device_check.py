@@ -69,6 +69,7 @@ class Case:
     rows: int  # R, the plan's rows (the task's BATCH)
     live: int  # num_tokens this step
     residual: bool = False
+    cols: int = 32  # act: the MoE SwiGLU task's output columns (wire's width at R; the linear's stays ACT_ROWS)
 
 
 CASES = (
@@ -85,6 +86,8 @@ CASES = (
     Case("R 4", "act", 4, 4),
     Case("R 8", "act", 8, 8),
     Case("R 8, 3 live", "act", 8, 3),
+    Case("R 5, 144-column tasks", "act", 5, 5, cols=144),
+    Case("R 6, 192-column tasks, 4 live", "act", 6, 4, cols=192),
     Case("R 1", "combine", 1, 1),
     Case("R 4", "combine", 4, 4),
     Case("R 8", "combine", 8, 8),
@@ -114,7 +117,7 @@ def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS) -> ctypes.CD
         + [ctypes.POINTER(ctypes.c_float)]
     lib.linear_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 5 + [ctypes.c_int] * 3 \
         + [ctypes.POINTER(ctypes.c_float)]
-    lib.moe_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 6 + [ctypes.c_int] * 2 + [ctypes.c_float]
+    lib.moe_act_run.argtypes = [ctypes.c_int] * 2 + [ctypes.c_void_p] * 6 + [ctypes.c_int] * 2 + [ctypes.c_float]
     lib.linear_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 4 + [ctypes.c_int] * 2 + [ctypes.c_float]
     lib.combine_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 9 + [ctypes.c_int] * 2
     return lib
@@ -248,8 +251,8 @@ def check_act(lib: ctypes.CDLL, case: Case, weights: dict, linear: PackedWeight,
     res = []
     for limit in (LIMIT, 0.0):
         out = torch.full((case.rows, TOPK, INTER), SENTINEL, dtype=torch.bfloat16)
-        rc = lib.moe_act_run(case.rows, _p(x), _p(weight.codes), _p(weight.scale), _p(table), _p(mask), _p(out),
-                             case.live, threads, limit)
+        rc = lib.moe_act_run(case.rows, case.cols, _p(x), _p(weight.codes), _p(weight.scale), _p(table), _p(mask),
+                             _p(out), case.live, threads, limit)
         if rc != 0:
             raise RuntimeError(f"moe_act_run: CUDA error {rc}")
         OUTPUTS.append(out.clone())
@@ -405,7 +408,7 @@ def main(argv: list[str] | None = None) -> int:
         detail = getattr(exc, "stderr", "") or str(exc)
         print(f"MOE-DEVICE-CHECK: FAIL {type(exc).__name__}: {' '.join(str(detail).split())[:400]}")
         return 1
-    print(f"MOE-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 4, 8: v41_moe_packed (W13, W2, "
+    print(f"MOE-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 4, 5, 6, 8: v41_moe_packed (W13, W2, "
           f"W13 + SwiGLU, W2 + shared W2 + combine) and v41_linear_packed (+ SwiGLU) within one BF16 ulp of the CPU runtime, dead rows untouched, "
           f"the swiglu clamp exercised")
     return 0 if ok else 1
