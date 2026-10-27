@@ -1,5 +1,5 @@
 // Standalone launcher for the V4.1 attention tasks (attn_device_check.py): the row gather, the sparse MLA split and
-// merge, and the index top-k, one block per task on the grids the MPK runtime gives them (the gather (1, R), the split
+// merge, and the index top-k, one block per task on the grids the MPK runtime gives them (the gather (row chunks, R), the split
 // (splits, R), the merge (head groups, R), the top-k (1, R); grid.y is the token row), on host buffers copied to and
 // from the device. ATTN_* come from -D (prefixed: the task headers use HEAD_DIM, WINDOW and TOPK as template
 // parameter names). The other V4.1 task headers first, as tasks/hopper/task_header.cuh includes them.
@@ -27,10 +27,10 @@ struct Meta {
 template <bool BLOCK>
 __global__ void gather_kernel(uint8_t const *swa, int const *topk, uint8_t const *cache_c, bfloat16 *rows,
                               int *valid, int const *base, Meta m) {
-  int const t = blockIdx.y;
-  kernel::v41_kv_gather_hopper_impl<bfloat16, D_, SLOTS_, W_, K_, C_, PS_, BLOCK ? W_ - R_ : W_, BLOCK>(
-      swa, K_ ? topk + t * K_ : nullptr, K_ ? cache_c : nullptr, rows + (size_t)t * WIDTH * D_, valid + t * WIDTH,
-      base, R_, m.qo, m.kv, m.last, t);
+  int const c = blockIdx.x, t = blockIdx.y;  // chunk c of the split's TILE rows (patch 0029), token row t
+  kernel::v41_kv_gather_hopper_impl<bfloat16, D_, SLOTS_, W_, K_, C_, PS_, BLOCK ? W_ - R_ : W_, BLOCK, TILE>(
+      swa, K_ ? topk + t * K_ : nullptr, K_ ? cache_c : nullptr, rows + ((size_t)t * WIDTH + c * TILE) * D_,
+      valid + t * WIDTH + c * TILE, base, R_, m.qo, m.kv, m.last, t | c << 16);
 }
 __global__ void split_kernel(bfloat16 const *q, bfloat16 const *rows, int const *valid, float const *cos,
                              float const *sin, float *partial, float *lse, float scale, int const *base, Meta m) {
@@ -112,7 +112,7 @@ extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c
   int const split_smem = TILE * D_ * sizeof(bfloat16), merge_smem = GROUP * (SPLITS + 1) * sizeof(float);
   cudaFuncSetAttribute(split_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, split_smem);
   auto gather = block ? gather_kernel<true> : gather_kernel<false>;
-  gather<<<dim3(1, R_), threads>>>((uint8_t const *)d_swa, (int const *)d_topk, (uint8_t const *)d_cache,
+  gather<<<dim3(SPLITS, R_), threads>>>((uint8_t const *)d_swa, (int const *)d_topk, (uint8_t const *)d_cache,
                                    (bfloat16 *)d_rows, (int *)d_valid, d_base, m);
   split_kernel<<<dim3(SPLITS, R_), threads, split_smem>>>((bfloat16 const *)d_q, (bfloat16 const *)d_rows,
                                                          (int const *)d_valid, (float const *)d_cos,

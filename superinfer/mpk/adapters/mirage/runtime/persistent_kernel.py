@@ -2593,11 +2593,13 @@ class PersistentKernel:
         row t's top-k compressed records, dequantized into the split's rows (v41_kv_gather_hopper.cuh). swa uint8
         (1, window, record), topk int32 (R, k), cache_c uint8 (pages, page_size, record); output bf16
         (R, window_rows + k, head_dim), valid int32 (R, window_rows + k): 1 where the row holds a record the query
-        sees, else 0, for the split's mask. grid (1, R, 1): one task per row (patch 0014). sliding <= window_rows
+        sees, else 0, for the split's mask. grid (chunks, R, 1): one task per chunk of width // chunks gathered rows
+        (patch 0029, `v41_gather_chunks`) and token row (patch 0014). sliding <= window_rows
         is the model's window; window rows past it stay invalid. Patch 0026: pos_base int32 (1,) puts row t at
         pos_base[0] + t; block (the DSpark draft block): every row sees the last min(sliding + R, kv_len) positions,
         the committed window and the whole block, as CPU dspark_executor.block does."""
-        assert swa.num_dims == 3 and output.num_dims == 3 and grid_dim == (1, output.dim(0), 1)
+        assert swa.num_dims == 3 and output.num_dims == 3 and grid_dim[1:] == (output.dim(0), 1)
+        assert output.dim(1) % grid_dim[0] == 0, (output.shape, grid_dim)
         assert 0 < sliding <= window_rows, (sliding, window_rows)
         assert (topk is None) == (cache_c is None)
         assert topk is None or topk.dim(0) == output.dim(0), (topk.shape, output.shape)
@@ -2605,10 +2607,17 @@ class PersistentKernel:
         base = self._v41_base(pos_base)
         tensors = [swa] + ([topk, cache_c] if topk is not None else []) + base + [output, valid]
         maps = ([(-1, -1, -1)] + ([(-1, 0, -1), (-1, -1, -1)] if topk is not None else []) + [(-1, -1, -1)] * len(base)
-                + [(-1, 0, -1)] * 2)
+                + [(1, 0, -1)] * 2)
         self._v41_task("v41_kv_gather_sm90", tensors, maps, grid_dim, block_dim,
                        [head_dim, window_rows, self.page_size, kv_group, int(topk is not None), len(base), sliding,
                         int(block)])
+
+    @staticmethod
+    def v41_gather_chunks(width: int) -> int:
+        """The gather's grid.x for `width` rows: one task per 64 rows (the split's tile) when that divides the width
+        evenly (640 -> 10, 128 -> 2, 135 -> 3), else one task."""
+        chunks = -(-width // 64)
+        return chunks if width % chunks == 0 else 1
 
     def v41_index_q_prep_layer(self, input: tuple[DTensor, DTensor], cos: DTensor, sin: DTensor,
                                output: tuple[DTensor, DTensor], grid_dim: tuple, block_dim: tuple, head_dim: int,

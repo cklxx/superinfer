@@ -12,20 +12,22 @@
 // (superinfer/mpk/builders/v41_attention.py `_selected`). This task writes
 // them, dequantized, as the rows v41_sparse_mla_split attends over.
 //
-// Layout, one task per token row of the pass (grid.y; one task at R = 1):
+// Layout, one task per chunk of CHUNK_ROWS gathered rows (grid.x) and token row
+// of the pass (grid.y): the task's offset is row | chunk << 16 (runtime.cc,
+// task_metadata.merge_task_offset; patch 0029):
 //   swa     uint8 [WINDOW, RECORD]            ring, slot pos % WINDOW
 //   topk    int32 [TOPK]                      this row's logical compressed
 //                                             positions, -1 = none (nullptr
 //                                             if TOPK == 0)
 //   cache_c uint8 [NUM_C_SLOTS, RECORD]       compressed records in logical
 //                                             order (nullptr if TOPK == 0)
-//   rows    T     [WINDOW_ROWS + TOPK, HEAD_DIM]   this row's
-//   valid   int32 [WINDOW_ROWS + TOPK]        1 where rows holds a record the
+//   rows    T     [CHUNK_ROWS, HEAD_DIM]      this row's, this chunk's
+//   valid   int32 [CHUNK_ROWS]                1 where rows holds a record the
 //                                             query sees, else 0 (and rows 0)
 //   pos_base int32 [1] or nullptr            the DSpark draft pass: ROWS
 //                                             rows at pos_base[0] + t
 //                                             (v41_step, patch 0026)
-//   row     int                               the row t of the pass
+//   offset  int                               row t of the pass | chunk << 16
 // RECORD = HEAD_DIM + HEAD_DIM / 32 ([E4M3 codes | UE8M0 per 32 lanes]).
 // Row t's position is p_t = kv_len - num_tokens + t: the store has written
 // the whole pass, and row t attends up to p_t only (causal inside the pass;
@@ -34,8 +36,9 @@
 // WINDOW_ROWS + j is compressed position topk[j]. SLIDING is the model's
 // sliding window, WINDOW_ROWS the rows the plan holds (>= SLIDING; a padded
 // width's tail is invalid; the width may pass the ring, the window may not:
-// n is also capped at WINDOW, so a ring slot is never read twice). BLOCK (the DSpark draft block, CPU
-// dspark_executor.block): every row sees the same rows, the last
+// n is also capped at WINDOW, so a ring slot is never read twice). BLOCK (the
+// DSpark draft block, CPU _kv_gather with attrs["block"]): every row sees the
+// same rows, the last
 // n = min(SLIDING + num_tokens, kv_len) positions, i.e. the committed context
 // window and the whole block, bidirectionally. A row t >= num_tokens (a
 // pass shorter than the plan's rows, a decode step through an R-row plan)
@@ -43,6 +46,11 @@
 // n, and a top-k entry that is -1 or outside the cache, is written as zeros
 // with valid 0: the split skips it, as the CPU reference gathers only the rows
 // that exist (adapters/cpu/runtime.py _kv_gather).
+// A thread dequantizes 16 lanes of a record at a time: one 16 B load of E4M3
+// codes, their UE8M0 byte, two 16 B stores, exactly as v41_record_value (a
+// power-of-two scale is a multiply; ldexpf outside the normal exponents).
+// That needs 16 B aligned records (RECORD = 33 * 16 at HEAD_DIM 512); other
+// head dims take one lane at a time.
 // No shared memory. Any blockDim.x.
 
 namespace kernel {
@@ -55,7 +63,8 @@ template <typename T,
           int NUM_C_SLOTS,
           int PAGE_SIZE,
           int SLIDING,
-          bool BLOCK>
+          bool BLOCK,
+          int CHUNK_ROWS>
 __device__ __forceinline__ void
     v41_kv_gather_hopper_impl(void const *swa_ptr,
                               void const *topk_ptr,
@@ -67,9 +76,16 @@ __device__ __forceinline__ void
                               int const *qo_indptr_buffer_ptr,
                               int const *paged_kv_indptr_buffer_ptr,
                               int const *paged_kv_last_page_len_buffer_ptr,
-                              int row) {
+                              int offset) {
   static_assert(SLIDING <= WINDOW_ROWS && SLIDING <= WINDOW, "");
+  static_assert((WINDOW_ROWS + TOPK) % CHUNK_ROWS == 0, "equal chunks");
+  static_assert(HEAD_DIM % 32 == 0 && sizeof(T) == 2, "");
   constexpr int RECORD = HEAD_DIM + HEAD_DIM / 32;
+  // 16 lanes per step when records stay 16 B aligned (HEAD_DIM % 512 == 0);
+  // else one lane per step (the same values, scalar)
+  constexpr bool VECTOR = RECORD % 16 == 0;
+  constexpr int VEC = VECTOR ? 16 : 1, PER_ROW = HEAD_DIM / VEC;
+  int const row = offset & 0xffff, chunk = offset >> 16;
   uint8_t const *swa = static_cast<uint8_t const *>(swa_ptr);
   int const *topk = static_cast<int const *>(topk_ptr);
   uint8_t const *cache_c = static_cast<uint8_t const *>(cache_c_ptr);
@@ -87,9 +103,9 @@ __device__ __forceinline__ void
   int const len = BLOCK ? kv_len : kv_len - num_tokens + row + 1;
   int const n = min(min(WINDOW_ROWS, WINDOW),
                     min(BLOCK ? SLIDING + num_tokens : SLIDING, len));
-  for (int k = threadIdx.x; k < (WINDOW_ROWS + TOPK) * HEAD_DIM;
-       k += blockDim.x) {
-    int const r = k / HEAD_DIM, d = k % HEAD_DIM;
+  for (int u = threadIdx.x; u < CHUNK_ROWS * PER_ROW; u += blockDim.x) {
+    int const lr = u / PER_ROW, j = u % PER_ROW;
+    int const r = chunk * CHUNK_ROWS + lr; // the row of the whole gather
     uint8_t const *record = nullptr;
     if (r < WINDOW_ROWS) {
       if (r < n) {
@@ -101,10 +117,36 @@ __device__ __forceinline__ void
         record = cache_c + c * RECORD;
       }
     }
-    rows[k] = static_cast<T>(record ? v41_record_value<HEAD_DIM>(record, d)
-                                    : 0.0f);
-    if (d == 0) {
-      valid[r] = record != nullptr;
+    if constexpr (!VECTOR) {
+      rows[lr * HEAD_DIM + j] = static_cast<T>(
+          record ? v41_record_value<HEAD_DIM>(record, j) : 0.0f);
+    } else {
+      uint4 out[2] = {};
+      if (record != nullptr) {
+        uint4 const codes =
+            *reinterpret_cast<uint4 const *>(record + j * VEC);
+        uint8_t const *code = reinterpret_cast<uint8_t const *>(&codes);
+        int const e = static_cast<int>(record[HEAD_DIM + j * VEC / 32]) - 127;
+        T *o = reinterpret_cast<T *>(out);
+        if (e >= -126 && e <= 127) {
+          float const scale = __int_as_float((e + 127) << 23);
+#pragma unroll
+          for (int i = 0; i < VEC; ++i) {
+            o[i] = static_cast<T>(v41_from_e4m3(code[i]) * scale);
+          }
+        } else {
+#pragma unroll
+          for (int i = 0; i < VEC; ++i) {
+            o[i] = static_cast<T>(ldexpf(v41_from_e4m3(code[i]), e));
+          }
+        }
+      }
+      uint4 *dst = reinterpret_cast<uint4 *>(rows + lr * HEAD_DIM + j * VEC);
+      dst[0] = out[0];
+      dst[1] = out[1];
+    }
+    if (j == 0) {
+      valid[lr] = record != nullptr;
     }
   }
 }
