@@ -431,3 +431,4 @@ tests/mpk/test_convert.py	test_a_bf16_checkpoint_converts_to_the_release_codes	K
 tests/mpk/test_convert.py	test_the_release_layout_converts_to_itself_deterministically	KEEP	convert-w4a8.py twice; identical manifest and shard bytes, non-empty out refused (rewritten black-box)
 tests/mpk/test_convert.py	test_mxfp8_experts_requantise_to_fp4_and_the_error_is_recorded	KEEP	convert-w4a8.py MXFP8 -> FP4; manifest lossy, error > 0 (rewritten black-box)
 tests/mpk/test_convert.py	test_what_no_rule_takes_is_refused_by_name	KEEP	convert-w4a8.py; CONVERT FAIL naming the tensor (unknown, orphan scale, wrong dtype, NaN scale) (rewritten black-box)
+tests/mpk/test_serve_path.py	test_a_killed_pipeline_rank_fails_the_request_and_health_names_it	KEEP	server --mpk-pipeline-ranks 2, a rank pid SIGKILLed from outside; /generate 500, /health 503 naming the pid (replaces test_ranks rank-kill)
