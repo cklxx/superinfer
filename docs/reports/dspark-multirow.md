@@ -171,8 +171,9 @@ Order:
 What slice B covers on the CPU, and what it does not:
 - `build_v41_graph(rows=R)` emits the table's shapes; R = 1 is the decode plan op for op.
 - `CPURuntime.verify` / `CPUGroupRuntime.verify` run R rows through every op once; the DSpark executor's verify and
-  draft block each run as one pass (world-8 collectives per step on the synthetic fixture: 7 + 7, from
-  7 x (draft + accepted + 1) one row at a time).
+  draft block each run as one pass (world-8 collectives per step on the synthetic fixture: 6 + 7, from
+  7 x (draft + accepted + 1) one row at a time; the draft pass, builders/dspark_draft.py, ends at its logits, with no
+  argmax allreduce).
 - Bit for bit against R single-row passes: logits, the stored SWA KV records, routed experts. On the CPU the SWA
   window is pages by position, not a ring, so the 136-slot ring itself is a device property (slice A, P-rings).
 - Since the CSA/HCA CPU reference, also on compressed layers: the C2 compressor state, the compressed records and

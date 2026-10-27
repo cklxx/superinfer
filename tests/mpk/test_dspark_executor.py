@@ -99,8 +99,9 @@ def test_dspark_executor_real_sweep_is_lossless_and_reports_executed_routes(exec
                 accepted += a
                 verified += length
                 # Count the actual CPU row reductions, including every generated draft row.
-                # one draft block pass and one verify pass, each 7 reductions on the 3-layer fixture
-                expected_collectives = 0 if layout["world"] == 1 else 7 * 2
+                # one draft block pass (6 reductions on the 3-layer fixture: it ends at its logits, no argmax)
+                # and one verify pass (7: the argmax too)
+                expected_collectives = 0 if layout["world"] == 1 else 6 + 7
                 assert step["collectives"] == expected_collectives
                 collectives += step["collectives"]
                 assert step["duration_ms"] is None and "on-card" in step["duration_ms_note"]

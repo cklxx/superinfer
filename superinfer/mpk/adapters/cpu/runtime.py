@@ -87,6 +87,7 @@ import torch
 
 from superinfer.mpk.builders.bind import BoundRuntime
 from superinfer.mpk.builders.deepseek_v4_1 import SPARSE_PAGE_SIZE
+from superinfer.mpk.builders.dspark_draft import BLOCK_TOKENS
 from superinfer.mpk.builders.engram import NgramHashMapping, engram_plan_gaps, gate_trunk
 from superinfer.mpk.builders.packed_weight import PackedWeight
 from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_slice, rank_tensor, tp_shards
@@ -201,8 +202,6 @@ class CPURuntime(BoundRuntime):
         self.collective_count = 0
         self.observations: dict[int, dict[str, Any]] | None = None
         self.feature_layers: tuple[int, ...] = ()
-        self.block_end: int | None = None
-        self.block_start: int | None = None
 
     def observe(self, feature_layers: Sequence[int] = ()) -> None:
         """Capture actual router choices and attention inputs, keyed by token position."""
@@ -531,8 +530,10 @@ def _out(op: Any) -> str:
 
 
 def _rows(env: _Env) -> int:
-    """R: the rows of this pass, from the token column (a module plan without tokens runs one row)."""
-    return env["tokens"].shape[0] if "tokens" in env else 1
+    """R: the rows of this pass, from the token column, the runtime's or the DSpark draft block's (a module plan
+    without tokens runs one row)."""
+    tokens = env.get("tokens", env.get(BLOCK_TOKENS))
+    return 1 if tokens is None else tokens.shape[0]
 
 
 def _positions(position: int, rows: int) -> range:
@@ -541,7 +542,16 @@ def _positions(position: int, rows: int) -> range:
 
 
 def _embedding(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    return {_out(op): rt.weight(op)[env["tokens"][:, 0]]}
+    (src,) = op.inputs  # the runtime's tokens, or the DSpark draft block's token rows
+    return {_out(op): rt.weight(op)[env[src][:, 0]]}
+
+
+def _dspark_scatter(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    # the draft block's golden token into slot `slot` of its token rows (builders/dspark_draft.py)
+    (src,), (dst,) = op.inputs, op.outputs
+    out = env[dst].clone()
+    out.view(-1)[op.attrs["slot"]] = env[src].view(-1)[0]
+    return {dst: out}
 
 
 def _engram_ngram(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
@@ -802,14 +812,17 @@ def _swa_kv_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
 
 def _kv_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     # the rows this query sees: the last sliding_window positions, read back through the slot's page table
-    # row t of an R-row pass: the window ending at its own position (the causal mask inside the block)
+    # row t of an R-row pass: the window ending at its own position (the causal mask inside the block); a block
+    # gather (the DSpark draft pass, attrs["block"]): every row the window before the block and the whole block
     pool, table = rt._pools[op.layer], rt._pages[slot]
     window = rt.cfg.get("sliding_window") or rt.max_model_len
     gathered = []
     compressed = rt._c_rows.get((int(env["kv_cache_c"][0]), slot), {}) if "kv_cache_c" in op.inputs else None
+    block = op.attrs.get("block", False)
+    first = position - _rows(env) + 1
     for t, p in enumerate(_positions(position, _rows(env))):
-        end = rt.block_end if rt.block_end is not None else p + 1
-        start = rt.block_start if rt.block_start is not None else max(0, p - window + 1)
+        end = position + 1 if block else p + 1
+        start = max(0, first - window) if block else max(0, p - window + 1)
         rows = [pool[table[q // PAGE_SIZE], q % PAGE_SIZE] for q in range(start, end)]
         if compressed is not None:  # then the row's top-k compressed rows, in top-k order, -1 skipped
             rows += [compressed[int(c)] for c in env["out"][t] if c >= 0]
@@ -1139,6 +1152,7 @@ _GLUE: dict[str, _Fn] = {
     "hc_split_mixes": _hc_split_mixes,
     "hc_sinkhorn": _hc_sinkhorn,
     "hc_post": _hc_post,
+    "dspark_draft_scatter": _dspark_scatter,
 }
 # The ops that rotate by RoPE here, each at its layer's frequencies (`layer_inv_freq`).
 _ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope", "kv_compress", "index_k_store", "index_q_prep")
