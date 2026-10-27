@@ -233,6 +233,19 @@ def test_mode_core_so_absent_from_the_package(tmp_path):
     assert f"OK core: core.cpython-312-x86_64-linux-gnu.so links libz3.so.{linked}" in done.stdout, done.stdout
 
 
+def test_mode_rank_cache_inside_the_snapshot(tmp_path):
+    env = {**_stubs(tmp_path), "W4A8_LOCAL_DIR": str(tmp_path / "src")}
+    for cache in (tmp_path / "src", tmp_path / "src/rank-cache"):
+        got = rows(node("eight", {**env, "RANK_CACHE": str(cache)}).stdout)
+        assert f"FAIL snapshot: RANK_CACHE {cache} is inside W4A8_LOCAL_DIR {tmp_path / 'src'}" in got["FAIL snapshot"]
+    assert "OK snapshot" in rows(node("eight", {**env, "RANK_CACHE": str(tmp_path / "rank-cache")}).stdout)
+    unset = {k: v for k, v in env.items() if k != "W4A8_LOCAL_DIR"}
+    got = rows(subprocess.run(["bash", str(ROOT / "scripts/preflight-node.sh"), "eight"], cwd=ROOT, capture_output=True,
+                              text=True, timeout=120,
+                              env={k: v for k, v in {**os.environ, **unset}.items() if k != "W4A8_LOCAL_DIR"}).stdout)
+    assert "FAIL snapshot: W4A8_LOCAL_DIR unset" in got["FAIL snapshot"]
+
+
 # --- merge-branch.sh, in a scratch repository -------------------------------------------------------------------
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()

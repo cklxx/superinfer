@@ -7,6 +7,7 @@
 #   MODEL_DIR=/workspace bash scripts/preflight-node.sh single|single-real|eight [--built]
 #
 # MODEL_DIR: where the checkpoint or the fixture goes (its filesystem is the disk row) [/workspace, else $HOME].
+# eight: W4A8_LOCAL_DIR is the snapshot the bench links from, RANK_CACHE the --model it writes [$MODEL_DIR/rank-cache].
 # --built (after build-mirage-native.sh): the core row, core.so in the package and the libz3 it links.
 # MPIRUN, MIRAGE_RT and PREFLIGHT_SCRIPTS override mpirun, the runtime package dir and scripts/ (tests use stubs).
 set -uo pipefail
@@ -98,6 +99,18 @@ if [ "$STAGE" = eight ]; then
   m4p=$("$PY" -c 'from mpi4py import MPI; print(MPI.Get_library_version().splitlines()[0])' 2>/dev/null)
   if [[ "$mpi" == *"Open MPI"* && "$m4p" == *"Open MPI"* ]]; then row OK mpi "$mpi; mpi4py on $m4p"
   else row FAIL mpi "mpirun '${mpi:-missing}', mpi4py '${m4p:-missing}' — apt-get install -y openmpi-bin libopenmpi-dev; uv pip install mpi4py"; fi
+fi
+
+# 6b. the rank cache outside the snapshot: --model inside W4A8_LOCAL_DIR doubled /workspace/src (476 -> 968 GB)
+if [ "$STAGE" = eight ]; then
+  cache=$(realpath -m "${RANK_CACHE:-$MODEL_DIR/rank-cache}")
+  if [ -z "${W4A8_LOCAL_DIR:-}" ]; then row FAIL snapshot "W4A8_LOCAL_DIR unset: the stage links the snapshot — export W4A8_LOCAL_DIR=/workspace/src"
+  else
+    snap=$(realpath -m "$W4A8_LOCAL_DIR")
+    if [[ "$cache" == "$snap" || "$cache" == "$snap"/* ]]; then
+      row FAIL snapshot "RANK_CACHE $cache is inside W4A8_LOCAL_DIR $snap — RANK_CACHE=/workspace/rank-cache, the bench's --model"
+    else row OK snapshot "rank cache $cache, snapshot $snap: apart"; fi
+  fi
 fi
 
 # 7. the cards: count, SM90, HBM (and the all-to-all NVLink fabric for eight)
