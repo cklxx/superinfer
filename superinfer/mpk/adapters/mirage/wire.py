@@ -1151,9 +1151,14 @@ class _StepPoller:
         last = -1
         while True:
             finishing = self.done.is_set()  # one read after the launch has synchronized: the final step
-            with self.torch.cuda.stream(self.stream):
-                self.host.copy_(self.step[:1], non_blocking=True)
-            self.stream.synchronize()
+            try:
+                with self.torch.cuda.stream(self.stream):
+                    self.host.copy_(self.step[:1], non_blocking=True)
+                self.stream.synchronize()
+            except Exception as exc:  # a device fault: where the request was is the first clue (prefill or decode)
+                print(f"MPK-STEP: device error after step {last} (the last step observed, -1 none; "
+                      f"{len(self.timeline) - 1} changes seen): {type(exc).__name__}", flush=True)
+                raise
             value = int(self.host[0])
             if value != last:
                 self.timeline.append((time.perf_counter(), value))
