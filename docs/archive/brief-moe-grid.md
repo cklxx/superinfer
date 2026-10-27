@@ -1,7 +1,7 @@
 # Brief: the SM90 MoE tasks may not be split across the grid
 
 Branch `fix/moe-grid`. CPU only. This is the second finding from the TMA work
-(`docs/brief-tma-align.md`); the code was not verified.
+(`docs/archive/brief-tma-align.md`); the code was not verified.
 
 ## The claim to verify
 

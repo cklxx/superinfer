@@ -1,6 +1,6 @@
 # MPKBIND — summary
 
-Branch `mpk-bind`, based on `6fdaabd`. Not pushed, not merged. The brief is `docs/brief-mpkbind.md`. The lead's
+Branch `mpk-bind`, based on `6fdaabd`. Not pushed, not merged. The brief is `docs/archive/brief-mpkbind.md`. The lead's
 interface section (`lead3:docs/mpk-v41-run.md` §10, I-1..I-3) overrides the brief where they differ.
 
 ## Done

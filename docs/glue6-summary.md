@@ -1,6 +1,6 @@
 # GLUE6 summary: the six glue kernels blocking the V4.1 MPK run
 
-Branch `glue6`, from `41ca5d3`. Not pushed, not merged. Brief: `docs/brief-glue6.md`.
+Branch `glue6`, from `41ca5d3`. Not pushed, not merged. Brief: `docs/archive/brief-glue6.md`.
 
 ## Result
 

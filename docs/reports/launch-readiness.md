@@ -64,7 +64,7 @@ All other §2 numbers recompute: 81 × 34.68 = 2.80908 ms; 170 × 34.68 = 5.8956
 
 | Bug | Effect | Fix |
 |---|---|---|
-| `scripts/build-mirage-native.sh:254` used `$ROOT` and `$Z3LIB`, which are never set; with `set -u` it exited before the install step | the "red on arrival" of `MORNING.md`; the reason core.so had to be copied by hand on the node | the check now runs after install, from `$REPO`, with the node's `$PY` (the build venv has no torch) |
+| `scripts/build-mirage-native.sh:254` used `$ROOT` and `$Z3LIB`, which are never set; with `set -u` it exited before the install step | the "red on arrival" of `docs/archive/MORNING.md`; the reason core.so had to be copied by hand on the node | the check now runs after install, from `$REPO`, with the node's `$PY` (the build venv has no torch) |
 | core.so needs `libz3.so.4.16`, its runpath is `$ORIGIN/lib`, and nothing put libz3 there | a node venv with z3 4.15 could not import the core (the node had to set `LD_LIBRARY_PATH=$Z3LIB`) | the build installs `libz3.so.4.16` into `_native/lib`, beside `libcudart.so.12` |
 | `scripts/node-preflight.sh` row 7 still byte-searched core.so for the packed names | the same false FAIL the build gate had, on every real build | it now runs `check-mirage-packed.py` only |
 | `scripts/node-env.sh` defaulted `TMPDIR=/data/tmp`; `scripts/bench-w4a8.sh` forced it | on a node with no /data, nvcc fails with `Could not open output file` | default is /data/tmp only if /data exists, else /workspace/tmp, else /tmp |
