@@ -1175,13 +1175,17 @@ class _Watchdog:
     """GPU-ONLY, UNTESTED on a device. Once a launch has run `after` seconds (MPK_WATCHDOG_S, default 120; 0 off),
     and every `after` seconds from then until it returns, reads the event counters through a side stream
     (event_counters_func, a copy engine read) and prints what this rank's workers are at, from the task graph the
-    compile wrote (event_audit.diagnose: the stuck task, or the event many workers wait on). Each reading is also
-    written to `output_dir`/watchdog_rank<N>.json, which `event_audit <graphs> --counters FILE` reads offline."""
+    compile wrote (event_audit.diagnose: what the blocked workers wait for, a hung task as the producer many wait on).
+    Every reading of the launch is kept in `output_dir`/watchdog_rank<N>.json ({rank: [{"t": s, "counters": [...]}]}),
+    which `event_audit <graphs> --counters FILE` reads offline into a profile of where the workers wait."""
 
     def __init__(self, pk: Any, torch: Any, output_dir: str, after: float) -> None:
         import threading
 
         self.pk, self.torch, self.output_dir, self.after = pk, torch, Path(output_dir), after
+        # A new thread starts on device 0: on rank r > 0 the side stream was device 0's and the copy of device r's
+        # counters failed "invalid argument" (run 2, ranks 1-3). The launching thread's device is the kernel's.
+        self.device = torch.cuda.current_device()
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
 
@@ -1193,16 +1197,18 @@ class _Watchdog:
 
         from superinfer.mpk.adapters.mirage import event_audit
 
-        t0, rank, graph = time.perf_counter(), self.pk.mpi_rank, None
+        self.torch.cuda.set_device(self.device)
+        t0, rank, graph, readings = time.perf_counter(), self.pk.mpi_rank, None, []
         while not self.done.wait(self.after):
             try:
                 if graph is None:
                     graph = event_audit.Rank(self.output_dir / f"task_graph_rank{rank}.json")
-                    stream = self.torch.cuda.Stream()  # a pool stream: non-blocking against the launch's
+                    stream = self.torch.cuda.Stream(device=self.device)  # non-blocking against the launch's
                     host = self.torch.zeros(len(graph.events), dtype=self.torch.int64, pin_memory=True)
                 n = self.pk.event_counters_func(stream.cuda_stream, host.data_ptr())
                 counters = [int(c) for c in host[:n].tolist()]
-                (self.output_dir / f"watchdog_rank{rank}.json").write_text(json.dumps({rank: counters}))
+                readings.append({"t": round(time.perf_counter() - t0, 3), "counters": counters})
+                (self.output_dir / f"watchdog_rank{rank}.json").write_text(json.dumps({rank: readings}))
                 print(f"WATCHDOG rank {rank}: the launch has run {time.perf_counter() - t0:.0f} s", flush=True)
                 for line in event_audit.diagnose(graph, counters, self.pk.num_workers):
                     print(line, flush=True)
