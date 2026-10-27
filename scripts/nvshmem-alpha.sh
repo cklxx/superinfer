@@ -7,6 +7,8 @@
 # then (after that verdict, so a hang there loses nothing) MPK_ALLREDUCE=oneshot's put + local sum (patch 0030),
 # each as latency (chained: each allreduce's input from the previous output; the report's alpha_us) and pipelined
 # (back to back, steady-state throughput).
+# Without NVLS (an H200 NVL node: NVLink bridges, no NVSwitch) nvls and argmax are n/a and oneshot, the collective
+# such a node runs, is timed in the main pass instead: the report's alpha_us is oneshot's ("collective": "oneshot").
 # It writes the report the bench reads to ${ALPHA_JSON:-<out>/alpha-measured-<WORLD>xh200.json}; commit it as
 # docs/reports/artifacts/alpha-measured-4xh200.json for bench-eight-w4a8.sh --world 4. Last line:
 #   NVSHMEM-ALPHA-ONESHOT: PASS|FAIL <PEs> PEs, latency (pipelined) p50: oneshot ... <us> (<us>) vs nvls ...
