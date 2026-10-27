@@ -433,3 +433,8 @@ tests/mpk/test_bench_eight_manifest.py	test_manifest_and_copy_describe_the_same_
 tests/mpk/test_bench_eight_manifest.py	test_cpu_bench_reports_identical	KEEP	scripts.bench_eight_w4a8 --cpu-fixture --no-copy vs --copy; identical REPORT, PASS (rewritten black-box)
 tests/mpk/test_bench_eight_manifest.py	test_fetch_reads_metadata_only	KEEP	scripts.bench_eight_w4a8 --fetch-only on a header-only snapshot; PASS, manifest written (rewritten black-box)
 tests/mpk/test_bench_eight_manifest.py	test_modes_can_share_a_cache	KEEP	scripts.bench_eight_w4a8 --fetch-only copy/no-copy/copy in one cache; manifest.json presence (rewritten black-box)
+tests/mpk/test_node_run.py	test_the_desktop_rehearsal_stops_at_the_t30_gate_naming_the_cards	KEEP	scripts/node-run.sh four --cpu; FAIL at the T+30 gate naming the preflight rows (gpus) (new)
+tests/mpk/test_node_run.py	test_past_setup_the_bench_runs_capped_and_fails_for_lack_of_cards	KEEP	node-run.sh with a stub setup; capped bench, FAIL cards, bench dir inside the run dir (new)
+tests/mpk/test_node_run.py	test_a_setup_still_running_at_t30_is_stopped_by_name	KEEP	node-run.sh, setup past T+30; FAIL T+30 by name (new)
+tests/mpk/test_node_run.py	test_a_start_after_t30_is_refused_before_setup	KEEP	node-run.sh started after T+30; refused before setup (new)
+tests/mpk/test_node_run.py	test_unknown_stages_and_options_are_refused	KEEP	node-run.sh bad args; usage, exit 2 (new)
