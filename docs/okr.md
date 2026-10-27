@@ -1,7 +1,7 @@
 # superinfer OKR
 
-最后更新：2026-10-25，开机就绪轮（`docs/brief-boot.md`）。状态列按 V1–V4 实测改写（`docs/verify/V1.md`…`V4.md`），
-本轮修掉的缺陷标了修复 commit；开机判定见 `docs/readiness-to-boot.md`。
+最后更新：2026-10-27，按 main `f7ad8b6` 与已合并 PR #2–#17 刷新 MPK 状态及证据；未重测的 V1–V4 历史记录保留，不当作今日实测。
+PR 来源：`gh pr list --repo cklxx/superinfer --state merged --limit 50 --json number,title,body,mergeCommit`。目标不变；完整模型、多卡设备时延与 Engram decoder 未验证。
 每个任务项有一行状态、一行证据。证据是 commit 短哈希，或一条可重跑的命令。
 状态只有三种：**完成**、**部分**、**未开始**。
 
@@ -35,7 +35,7 @@ Kimi-K3 延后，不占当前范围。
 | 结构化请求日志（0 行 → 生命周期 + 阶段计时 + 关联 id） | 部分 | `efc456c`；V3：阶段计时恒为 null。`6456bb2` 填上 queue/prefill/max batch；`handoff_ms` 仍需 seam 改动（CHANGE-REQUESTS BOOT-V3） |
 | 请求体严格校验、拒绝 `n>1`、服务端 stop_token_ids | 完成 | `af44b3a` `7fed004` |
 
-判定命令：`scripts/gate.sh`。V1 实测时为 724 passed / 72 skipped（855 是旧报告数字，不再引用）；本轮末见 `docs/readiness-to-boot.md`。
+判定证据：PR #4/#5 修复 manifest 本地快照契约并记录黑盒门。`bash /data/tmp/si-briefs/bb-gate.sh`：HTTP `14 passed, 0 failed`、三项 synthetic smoke 与两项 CPU dry-run 通过；不代表真实 checkpoint 的设备服务已通过。原 V1 的 724 passed / 72 skipped 仅是历史记录。
 
 ---
 
@@ -48,7 +48,7 @@ Kimi-K3 延后，不占当前范围。
 | Kimi-K3 层规划 93 = 69 KDA + 24 MLA + 1 dense | 完成 | `52eb456` |
 | GLM-5.3-Flash 运行时（权重、KDA、mHC、采样） | 未开始 | 缺口 1500–3500 行，属 engine；runtime factory 仍是 `superinfer/models/ports/worker.py:8` 的 TODO（V2）。dry-run：精度 FP8 128×128 原生可用，EP8 下 54.5 GB 权重 + 33.3 GB KV/state，放得下 |
 | Kimi-K3 运行时 | 未开始 | 老板决定延后。dry-run 新发现：非专家 BF16 权重每个 DP rank 一份约 114 GB，EP64 时单卡权重仍 136.97 GB > 119.85 GB，**此引擎布局下 H200 放不下**，需要 TP 或非专家权重 FP8 |
-| V4.1 统一服务（真引擎 + 8 路由） | 部分 | `23b79b6`，代码在，H200 未验。真实 checkpoint（`engram_layer_ids=[1,14]`）在 SM90 曾被精度层整体拒绝，`b196f3a` 修复；`--dry-run --ep 8`：权重 81.96 GB/卡 + KV 2.69 GB，预算 119.85 GB |
+| V4.1 统一服务（真引擎 + 8 路由） | 部分 | PR #4/#5：HTTP 黑盒 `14 passed, 0 failed`；`W4A8_DROP_ENGRAM=1 bash scripts/smoke-w4a8.sh --dry-run` → `SMOKE-W4A8: DRY-RUN PASS`（CPU/子集，非完整模型）。PR #8/#9 的 Engram host 模块可规划，完整 decoder 仍因 hash/trunk producer 缺失而拒绝 |
 
 ---
 
@@ -101,14 +101,14 @@ Kimi-K3 延后，不占当前范围。
 
 | 任务项 | 状态 | 证据 / 缺口 |
 |---|---|---|
-| MPKEngine 走后端契约，CPU 全绿 | 部分 | `9de6d06`；V4：只有注入假后端时可用，`superinfer/engine/mpk.py` `_create_backend` 无条件抛错，正常启动 STARTING→FAILED |
-| 深度审计：真实调用面、上游 API 对位 | 完成 | `68114ef` |
-| 真实 Mirage 设备后端 | 未开始 | 缺口 400–800 行 |
-| 目标模型 builder（V4.1 / GLM-5.3） | 未开始 | 上游没有，缺口 2000–5000 行/模型 |
-| Hopper 上的 MLA / KDA / FP8 MoE 任务路径 | 未开始 | 缺口 4000–10000 行 |
-| Qwen3 便宜路线（先证明 MPK 到底快不快） | 未开始 | 2300–5450 行 + 1 GPU-小时 |
+| MPKEngine 走后端契约，CPU 全绿 | 部分 | 已接真实 CPU/Mirage 适配器，不再是假后端；PR #4/#5 的 HTTP 黑盒与 CPU smoke 通过。`W4A8_DROP_ENGRAM=1 bash scripts/smoke-w4a8.sh --dry-run` → `SMOKE-W4A8: DRY-RUN PASS`；完整 Engram decoder 仍拒绝 |
+| 深度审计：真实调用面、上游 API 对位 | 完成 | `68114ef`；PR #2/#3 记录工作树/分支清单并归档 14 份历史文档，索引见 `docs/README.md` |
+| 真实 Mirage 设备后端 | 部分 | `superinfer/mpk/adapters/mirage/` 已实现接线、权重绑定和 launch；历史 H200 W4A8 子集确有执行，但该次确定性失败（`docs/reports/h200-w4a8-first-device-run.md`）。PR #8/#9 增加 host-resident Engram 四算子，设备路径未测、decoder 仍拒绝 |
+| 目标模型 builder（V4.1 / GLM-5.3） | 部分 | V4.1 builder 与 W4A8 映射已实现；PR #6/#7 的真实 48 shard headers 交叉检查：`MANIFEST-CHECK: PASS 0 mismatches over 8 ranks of 95819 release text tensors`（命令见 `docs/reports/manifest-crosscheck.md`，非 payload 数值验证）。PR #10：`bash scripts/bench-eight-w4a8.sh --dry-run --world 4` → `[81]×4`、70.82 GiB/卡、alpha n/a；world 8 为 `[81]×8`。GLM 搁置 |
+| Hopper 上的 MLA / KDA / FP8 MoE 任务路径 | 部分 | V4.1 的 SM90 attention/MoE/glue 已有接线与编译/子集执行证据（`docs/glue6-summary.md`、`docs/reports/task1-packed-operand.md`）；PR #8/#9 的 `python -m superinfer.mpk.adapters.mirage.engram_host --plan host --config tests/server/models/checkpoints/deepseek_v4_1/config.json` → `ENGRAM-PLAN: PASS host`；改为 `--plan decoder` → `ENGRAM-PLAN: REFUSED decoder`。GLM KDA 不属当前范围 |
+| Qwen3 便宜路线（先证明 MPK 到底快不快） | 未开始 | 未采用；当前已合并的实现与 dry-run 证据走 V4.1 W4A8 子集，不是 Qwen3 性能对照 |
 
-结论句：MPK 现在 7 个方法里 6 个是 host 逻辑，Mirage 调用 0 次。目标模型差 9000–22000 行。
+当前证据：MPK 已有 builder、CPU/Mirage 适配器与 W4A8 规划/执行路径；不再是「Mirage 调用 0 次」。完整 Engram decoder 的 token-window/hc_mult trunk producer 仍缺，host 模块 PASS 不等于整模 PASS；多卡性能与逐 token 对照仍无结果。
 
 ---
 
@@ -116,7 +116,7 @@ Kimi-K3 延后，不占当前范围。
 
 | 任务项 | 状态 | 需要什么 | 本地能先做什么 |
 |---|---|---|---|
-| 8×H200 单节点开机 | 未开始 | 8×H200（141 GB/卡），单节点 NVLink | 无 |
+| 8×H200 单节点开机 | 未开始 | 8×H200（141 GB/卡），单节点 NVLink；设备运行按决定延后 | PR #10：`bash scripts/bench-eight-w4a8.sh --dry-run` → `BENCH-eight-W4A8: PASS dry-run planning only`。PR #11–#17 的六项前置拒绝已逐项构造并记录 FAIL，命令见 `docs/reports/preflight-failure-modes.md`；未开机 |
 | 基线一：同 superinfer `--engine deepinfer` | 未开始 | 上述 8 卡 + V4.1-Flash 权重 | stub 引擎下 8 条路由已全量黑盒通过 |
 | 基线二：`examples/offline_inference.py` | 未开始 | 同上 | 无 |
 | 外部对照：vLLM / SGLang H200 recipe | 未开始 | 同上（独立环境） | 无 |
@@ -141,7 +141,7 @@ Kimi-K3 延后，不占当前范围。
 | Kimi-K3 运行时 | 老板决定延后 | 16×H200 两节点 + 1.48 TB MXFP4 权重，且非专家权重需 TP 或 FP8（dry-run：EP64 单卡仍 136.97 GB） | 能：层规划、dry-run 显存估算（已完成） |
 | 跨进程/跨节点 PD | 同进程回环 | 2 台各 8×H200 + NVLink 或 RDMA，加原生 block table 桥 | 能：房间状态机与失败路径（已完成） |
 | 前缀复用 | 如实报零命中 | 原生 block table / checkpoint 接口 | 能：索引与指纹逻辑（已完成） |
-| MPK 真实性能 | 后端为空（`_create_backend` 无条件抛错，V4） | 1×H200 + Mirage `mpk` 分支编译；先用 Qwen3 验证收益 | 能：生命周期与取消语义（已完成） |
+| MPK 真实性能 | 后端已实现，CPU/子集证据不等于完整模型性能；PR #8/#9 的 host Engram 模块 PASS、decoder REFUSED | H200 + 真实权重 + 已验证的 Mirage 构建；完整 decoder 尚缺 token-window/trunk producer；8 卡运行延后 | 能：PR #4/#5 黑盒门、PR #6/#7 manifest 对照、PR #10 四/八卡规划与 PR #11–#17 六项前置拒绝；无多卡 ITL/TTFT/确定性测量 |
 | 两批重叠（TBO） | 未实现 | 8×H200 + 暴露的 EP 通信时间线 | 无 |
 
 判据不变：p95 token 间隔比值 ≤0.80 且输出逐 token 一致，才算 MPK 有价值。
