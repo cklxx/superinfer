@@ -123,7 +123,7 @@ def tp_shard(plan: Any, rank: int, world: int = WORLD, *, config: Mapping[str, A
         raise ShardError("the plan carries MTP layers; the tensor-parallel cut covers the main stack only")
     v = {k: val for k, (val, _) in plan.derived.items()}
     nbytes = DTYPE_BYTES[plan.dtype]
-    b, h, hd = plan.batch, v["hidden_size"], v["head_dim"]
+    b, h, hd = plan.batch * plan.rows, v["hidden_size"], v["head_dim"]  # token rows: R per request in a pass
     heads = _even("num_attention_heads", v["num_attention_heads"], world)
     groups = _even("o_groups", v["o_groups"], world)
     shared = _even("n_shared_experts*moe_intermediate_size", v["n_shared_experts"] * v["moe_intermediate_size"], world)
