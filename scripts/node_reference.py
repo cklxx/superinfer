@@ -20,8 +20,12 @@ repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/no
     accept  --ref REF --ckpt DIR --mtp DIR --prompts F --out N --to OUT    (under torchrun)
             the whole reference model with its DSpark draft (the 3 mtp.* layers): greedy decode of N ids per prompt,
             and at every position the draft block the release's forward_spec proposes from there
+            [--routes F]: also every MoE gate's routed experts, per decode forward (the backbone) and per
+            forward_spec call (the draft layers)
     tau     --result OUT --k 1 2 4 5         the speculative loop over those drafts at each k: one
             `DSPARK-ACCEPT: k=<k> tau=<x> per-token=<p> over <n> steps` line each, then the summary line
+    routes  --result OUT --routes F --k 5    distinct routed experts per layer in a k + 1 row verify pass (and per EP
+            rank), against the k + 1 rows x top-k slots it routes: what grouping the experts' tasks by expert saves
 
 The cut matches the MPK side: W4A8_DIAG_LAYERS=N plans layers 0..N-1, and W4A8_DROP_ENGRAM=1 drops Engram there,
 as engram_layer_ids=[] does here. MPK reports ids only (its argmax runs in the kernel), so agreement is measured on
@@ -377,6 +381,21 @@ def accept(a) -> int:
     if missing:
         raise SystemExit(f"accept: {len(missing)} tensors in neither checkpoint, e.g. {sorted(missing)[:3]}")
     torch.set_default_device("cuda")
+    # every gate's top-k per call, rank 0, while `phase` names the list it goes to
+    gates = sorted(((n, m) for n, m in model.named_modules() if isinstance(m, release.Gate)),
+                   key=lambda x: [int(v) if v.isdigit() else v for v in re.split(r"(\d+)", x[0])])
+    phase: list = [None]
+
+    def hook(name):
+        def record(module, args, out):
+            if phase[0] is not None and rank == 0:
+                phase[0].setdefault(name, out[1].tolist())
+        return record
+
+    for name, m in gates:
+        m.register_forward_hook(hook(name))
+    routes = {"gates": [n for n, _ in gates], "experts": cfg["n_routed_experts"], "topk": cfg["n_activated_experts"],
+              "main": {}, "draft": {}}
     results = []
     for p in todo:
         tokens = torch.tensor([p["ids"]], dtype=torch.long)
@@ -386,14 +405,22 @@ def accept(a) -> int:
         model.forward_spec(tokens[:, 0], hidden, 0)  # the prefill seeds every draft layer's window
         drafts, confidence = [], []
 
+        main, spec = routes["main"].setdefault(p["name"], []), routes["draft"].setdefault(p["name"], [])
+
         def draft(pos: int, h, nxt: int) -> None:
+            phase[0] = {}
             ids, _, conf = model.forward_spec(torch.tensor([nxt]), h, pos)
+            spec.append(phase[0])
+            phase[0] = None
             drafts.append(ids[0, 1:].tolist())
             confidence.append([round(c, 4) for c in conf[0].float().tolist()])  # the head's raw scores
 
         draft(n - 1, hidden[:, -1:], greedy[0])
         for t in range(a.out - 1):
+            phase[0] = {}
             out, _, hidden = model.forward(torch.tensor([[greedy[-1]]]), n + t)
+            main.append(phase[0])
+            phase[0] = None
             greedy.append(int(out[0]))
             draft(n + t, hidden, greedy[-1])
         results.append({"name": p["name"], "prompt": n, "greedy": greedy, "drafts": drafts,
@@ -402,6 +429,8 @@ def accept(a) -> int:
             print(f"accept: {p['name']}: {n} in, {len(greedy)} out", flush=True)
     if rank == 0:
         a.to.write_text(json.dumps({"rev": REV, "block": block, "prompts": results}) + "\n")
+        if a.routes:
+            a.routes.write_text(json.dumps(routes) + "\n")
     dist.destroy_process_group()
     return 0
 
@@ -453,6 +482,52 @@ def tau(a) -> int:
     return 0
 
 
+def routes(a) -> int:
+    """How many distinct experts a k + 1 row verify pass routes to, per backbone layer, against its (k + 1) x top-k
+    slots. The pass committed through greedy[j] runs greedy[j] and drafts[j][:k]; rows 0..m (m the accepted prefix)
+    are greedy ids on the greedy prefix, so they route as accept's own decode forwards main[j..j+m] did. The rejected
+    rows m+1..k were never run: `low` counts them as adding no expert, `high` as k - m rows of new ones, and `window`
+    routes them as the greedy ids at those positions (main[j+m+1..j+k]). Steps follow tau's loop. Per EP rank (window
+    rows): the busiest rank's slots and its distinct experts, each the max over the ranks. The draft layers: each forward_spec
+    call's rows."""
+    r, g = json.loads(a.result.read_text()), json.loads(a.routes.read_text())
+    E, topk, k, world = g["experts"], g["topk"], a.k, a.world
+    slots = (k + 1) * topk
+    main_gates = [n for n in g["gates"] if not n.startswith("mtp.")]
+    agg = {"low": [], "high": [], "window": [], "rank": [], "rank_slots": [], "draft": [], "draft_slots": []}
+    for x in r["prompts"]:
+        G, D, M = x["greedy"], x["drafts"], g["main"].get(x["name"], [])
+        j = 0
+        while j + k < len(M):
+            m = next((i for i in range(k) if D[j][i] != G[j + 1 + i]), k)
+            for n in main_gates:
+                known = {e for i in range(m + 1) for row in M[j + i][n] for e in row}
+                window = {e for i in range(k + 1) for row in M[j + i][n] for e in row}
+                agg["low"].append(len(known))
+                agg["high"].append(min(E, len(known) + (k - m) * topk))
+                agg["window"].append(len(window))
+                rows = [e for i in range(k + 1) for row in M[j + i][n] for e in row]
+                agg["rank"].append(max(sum(1 for e in window if e * world // E == q) for q in range(world)))
+                agg["rank_slots"].append(max(sum(1 for e in rows if e * world // E == q) for q in range(world)))
+            j += m + 1
+        for call in g["draft"].get(x["name"], []):
+            for rows in call.values():
+                agg["draft"].append(len({e for row in rows for e in row}))
+                agg["draft_slots"].append(len(rows) * topk)
+    mean = lambda v: sum(v) / len(v) if v else 0.0
+    if not agg["window"]:
+        print("DSPARK-ROUTES: FAIL no verify steps in the routes")
+        return 1
+    w = mean(agg["window"])
+    print(f"DSPARK-ROUTES: k={k} R={k + 1}, {len(main_gates)} backbone layers x {len(agg['window']) // len(main_gates)} "
+          f"steps: {slots} slots route to {w:.1f} distinct experts (window; {mean(agg['low']):.1f} .. "
+          f"{mean(agg['high']):.1f} with the rejected rows unknown) = {slots / w:.2f} slots per expert; the busiest of "
+          f"{world} EP ranks {mean(agg['rank_slots']):.1f} slots -> {mean(agg['rank']):.1f} distinct (window); draft "
+          f"layers "
+          f"{mean(agg['draft_slots']):.0f} slots -> {mean(agg['draft']):.1f} distinct")
+    return 0
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -488,12 +563,18 @@ def main(argv=None) -> int:
     for name in ("ref", "ckpt", "mtp", "prompts", "to"):
         s.add_argument(f"--{name}", type=Path, required=True)
     s.add_argument("--out", type=int, default=256)
+    s.add_argument("--routes", type=Path, help="every gate's routed experts per decode forward and draft call")
     s = sub.add_parser("tau")
     s.add_argument("--result", type=Path, required=True)
     s.add_argument("--k", type=int, nargs="+", default=[1, 2, 4, 5])
+    s = sub.add_parser("routes")
+    s.add_argument("--result", type=Path, required=True, help="accept's OUT")
+    s.add_argument("--routes", type=Path, required=True)
+    s.add_argument("--k", type=int, default=5)
+    s.add_argument("--world", type=int, default=MP, help="EP ranks: rank r holds experts [r E/world, (r+1) E/world)")
     a = p.parse_args(argv)
     commands = {"fetch": fetch, "prompt": prompt, "convert": convert, "run": run, "judge": judge, "dspark": dspark,
-                "prompts": prompts, "accept": accept, "tau": tau}
+                "prompts": prompts, "accept": accept, "tau": tau, "routes": routes}
     return commands[a.cmd](a)
 
 

@@ -38,6 +38,8 @@
 #   DSPARK-ACCEPT: k=<k> tau=<mean accepted + 1> per-token=<accepted / (accepted + rejections)> over <n> steps
 #   DSPARK-ACCEPT: PASS|FAIL <n> prompts, ...; tau k=1 ..., per prompt ..., 700 tok/s needs a step <= ...
 # under REFERENCE_CAP_MIN [55]; the run's ids and drafts are in REF_HOME/runs/accept-<time>/accept.json.
+# Before them, `DSPARK-ROUTES: k=5 R=6 ...`: the distinct experts each backbone layer routes a 6-row verify pass to,
+# against its 36 slots (routes.json beside accept.json; node_reference.py routes).
 # --convert-only converts the backbone (as --full and --accept do) and stops: scripts/node-run3.sh starts it in the
 # background right after setup. Its last line is `CONVERT: <GB> in <s> s (<MB/s>), ...` or `CONVERT: FAIL <why>`
 # (REFERENCE_CAP_MIN [60]). One conversion per checkpoint at a time: each takes REF_HOME/ckpt-L<N>.lock, so a later
@@ -153,9 +155,12 @@ if [ "$ACCEPT" = 1 ]; then
   echo "accept: torchrun MP=4, ${ACCEPT_OUT:-256} ids per prompt, log $RUN/accept.log"
   timeout --kill-after=30 "$(left)" "$REF_HOME/venv/bin/torchrun" --nproc-per-node 4 scripts/node_reference.py accept \
     --ref "$REF_HOME/inference" --ckpt "$REF_HOME/ckpt-L40" --mtp "$REF_HOME/ckpt-mtp" --prompts "$RUN/prompts.json" \
-    --out "${ACCEPT_OUT:-256}" --to "$RUN/accept.json" > "$RUN/accept.log" 2>&1 \
+    --out "${ACCEPT_OUT:-256}" --to "$RUN/accept.json" --routes "$RUN/routes.json" > "$RUN/accept.log" 2>&1 \
     || { tail -n 5 "$RUN/accept.log"; fail "the reference DSpark run (log $RUN/accept.log)"; }
   echo "done in $(( $(date +%s) - T0 )) s after setup"
+  # the experts a k + 1 row verify pass routes to (MoE tasks grouped by expert); informational, not the verdict
+  "$PY" scripts/node_reference.py routes --result "$RUN/accept.json" --routes "$RUN/routes.json" --k 5 \
+    || echo "DSPARK-ROUTES: FAIL see $RUN/routes.json"
   # shellcheck disable=SC2086  # ACCEPT_K is a list
   exec "$PY" scripts/node_reference.py tau --result "$RUN/accept.json" --k ${ACCEPT_K:-1 2 4 5}
 fi
