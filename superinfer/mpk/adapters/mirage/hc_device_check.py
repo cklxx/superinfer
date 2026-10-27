@@ -68,7 +68,8 @@ def build(compiler: str, arch: str, out: Path, *, batch: int, hc: int, hidden: i
     lib = ctypes.CDLL(str(out))
     lib.hc_pre_apply_norm.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_post_pre_apply.argtypes = [ctypes.c_void_p] * 8 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
-    lib.hc_prenorm_wide.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_float] * 3 + [ctypes.c_int, ctypes.c_int]
+    lib.hc_prenorm_wide.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_float] * 4 + [ctypes.c_int, ctypes.c_int]
+    lib.hc_split_sinkhorn.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_float] * 3 + [ctypes.c_int, ctypes.c_int]
     lib.hc_time.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
     lib.hc_prenorm.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_split.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int]
@@ -96,7 +97,7 @@ def worst(got: torch.Tensor, want: torch.Tensor) -> tuple[float, float]:
 
 # --time: hc_time's order (hc_device_harness.cu)
 HC_TIME_TASKS = ("hc_pre_apply", "hc_pre_apply_norm", "hc_prenorm", "hc_prenorm_partial (x SPLIT CTAs)", "hc_split_mixes",
-                 "hc_split_partial", "hc_sinkhorn", "hc_post", "hc_post_pre_apply_norm")
+                 "hc_split_partial", "hc_sinkhorn", "hc_split_partial_sinkhorn", "hc_post", "hc_post_pre_apply_norm")
 SENTINEL = 7.0  # what a row past the active ones holds before and after a task (exact in BF16)
 
 
@@ -159,16 +160,30 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
     run("hc_prenorm", _p(trunk), _p(w["fn"]), _p(out), attrs["norm_eps"])
     compare("hc_prenorm", "hc_mixes", out, want, before)
 
-    # prenorm over the K-split tasks, then the split from their partials (patch 0023): against the CPU prenorm and
-    # split_mixes in turn (the mixes stay fp32 between them, as the partials do)
-    want = cpu_op("hc_split_mixes", attrs, {"hc_mixes": cpu_op("hc_prenorm", attrs, {"hc_trunk": trunk}, w)["hc_mixes"]},
-                  w)
+    # prenorm over the K-split tasks, then the split from their partials (patch 0023), without and with Sinkhorn in
+    # the split's task (patch 0034): against the CPU prenorm, split_mixes and hc_sinkhorn in turn (the mixes stay fp32
+    # between them, as the partials do)
+    split = cpu_op("hc_split_mixes", attrs, {"hc_mixes": cpu_op("hc_prenorm", attrs, {"hc_trunk": trunk}, w)["hc_mixes"]},
+                   w)
+    sunk = dict(split, hc_comb=cpu_op("hc_sinkhorn", attrs, {"hc_comb": split["hc_comb"]})["hc_comb"])
+    for task, want, sk_eps in (("hc_prenorm_wide", split, -1.0), ("hc_prenorm_wide_sinkhorn", sunk,
+                                                                   attrs["sinkhorn_eps"])):
+        got = {"hc_pre_mix": blank(batch, hc), "hc_post_mix": blank(batch, hc), "hc_comb": blank(batch, hc, hc)}
+        before = {k: v.clone() for k, v in got.items()}
+        run("hc_prenorm_wide", _p(trunk), _p(w["fn"]), _p(w["scale"]), _p(w["base"]), *(_p(got[k]) for k in got),
+            attrs["norm_eps"], attrs["pre_eps"], attrs["post_mult"], sk_eps)
+        for k in want:
+            compare(task, k, got[k], want[k], before[k])
+
+    # the split with Sinkhorn on its comb in the same task (patch 0034)
+    split = cpu_op("hc_split_mixes", attrs, {"hc_mixes": m}, w)
+    want = dict(split, hc_comb=cpu_op("hc_sinkhorn", attrs, {"hc_comb": split["hc_comb"]})["hc_comb"])
     got = {"hc_pre_mix": blank(batch, hc), "hc_post_mix": blank(batch, hc), "hc_comb": blank(batch, hc, hc)}
     before = {k: v.clone() for k, v in got.items()}
-    run("hc_prenorm_wide", _p(trunk), _p(w["fn"]), _p(w["scale"]), _p(w["base"]), *(_p(got[k]) for k in got),
-        attrs["norm_eps"], attrs["pre_eps"], attrs["post_mult"])
+    run("hc_split_sinkhorn", _p(m), _p(w["scale"]), _p(w["base"]), *(_p(got[k]) for k in got), attrs["pre_eps"],
+        attrs["post_mult"], attrs["sinkhorn_eps"])
     for k in want:
-        compare("hc_prenorm_wide", k, got[k], want[k], before[k])
+        compare("hc_split_sinkhorn", k, got[k], want[k], before[k])
 
     want = cpu_op("hc_split_mixes", attrs, {"hc_mixes": m}, w)
     got = {"hc_pre_mix": blank(batch, hc), "hc_post_mix": blank(batch, hc), "hc_comb": blank(batch, hc, hc)}
@@ -259,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     err, ulps = max(r[0] for r in rows), max(r[1] for r in rows)
     ok = ulps <= 1.0
-    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 10 hc tasks x {len(a.threads.split(','))} block "
+    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 12 hc tasks x {len(a.threads.split(','))} block "
           f"sizes, hc_mult {attrs['hc_mult']}, hidden {hidden}, R {a.batch} rows"
           f"{'' if a.active is None else f' (step of {a.active}, rows past it unchanged)'}: max |d| {err:.3e}, "
           f"{ulps:.3f} BF16 ulp (bound 1)")

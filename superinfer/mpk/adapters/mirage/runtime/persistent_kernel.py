@@ -2901,16 +2901,20 @@ class PersistentKernel:
     def v41_hc_split_mixes_layer(self, mixes: DTensor, scale: DTensor, base: DTensor,
                                  output: tuple[DTensor, DTensor, DTensor], *, hc: int, pre_eps: float,
                                  post_mult: float, grid_dim: tuple, block_dim: tuple, partials: int = 0,
-                                 norm_eps: float | None = None, hidden: int | None = None):
+                                 norm_eps: float | None = None, hidden: int | None = None,
+                                 sinkhorn: tuple[int, float] | None = None):
         """A site's pre, post and comb mixes (v41_hc_hopper.cuh, patch 0011): mixes fp32 (B, (2 + HC) * HC), scale
         fp32 (3,), base fp32 ((2 + HC) * HC,) -> pre, post fp32 (B, HC), comb fp32 (B, HC * HC). partials G (patch
         0023): mixes is the wide prenorm's partials (B, G * ((2 + HC) * HC + 1)), reduced here with norm_eps over
-        K = HC * hidden."""
+        K = HC * hidden. sinkhorn (iters, eps) (patch 0034): comb is Sinkhorn's output, run in the same task."""
         assert all(t.dtype == float32 for t in (mixes, scale, base, *output)) and grid_dim == (1, 1, 1)
         params = [0, hc, self._f32_bits(pre_eps), self._f32_bits(post_mult)]
         if partials:
             assert norm_eps is not None and hidden is not None and mixes.dim(1) == partials * ((2 + hc) * hc + 1)
             params = [2, *params[1:], partials, self._f32_bits(norm_eps), hidden]
+        if sinkhorn is not None:
+            assert sinkhorn[0] >= 1
+            params += [sinkhorn[0], self._f32_bits(sinkhorn[1])]
         self._v41_task("v41_hc_mixes_sm90", [mixes, scale, base, *output], [(-1, -1, -1)] * 6, grid_dim, block_dim,
                        params)
 

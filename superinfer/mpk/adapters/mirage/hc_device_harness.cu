@@ -63,6 +63,18 @@ __global__ void split_partial_kernel(void const *partial, void const *scale, voi
                                                                          pre_eps, post_mult, rows);
 }
 
+__global__ void split_partial_sinkhorn_kernel(void const *partial, void const *scale, void const *base, void *pre,
+                                              void *post, void *comb, float eps, float pre_eps, float post_mult,
+                                              float sk_eps, int rows) {
+  kernel::v41_hc_split_partial_sinkhorn_hopper_impl<BATCH_, HC_, HIDDEN_, SPLIT_, ITERS_>(
+      partial, scale, base, pre, post, comb, eps, pre_eps, post_mult, sk_eps, rows);
+}
+__global__ void split_sinkhorn_kernel(void const *mixes, void const *scale, void const *base, void *pre, void *post,
+                                      void *comb, float pre_eps, float post_mult, float sk_eps, int rows) {
+  kernel::v41_hc_split_sinkhorn_hopper_impl<BATCH_, HC_, ITERS_>(mixes, scale, base, pre, post, comb, pre_eps,
+                                                                 post_mult, sk_eps, rows);
+}
+
 static void *up(void const *host, size_t bytes) {
   void *dev = nullptr;
   cudaMalloc(&dev, bytes);
@@ -118,20 +130,38 @@ extern "C" int hc_prenorm(void const *trunk, void const *fn, void *mixes, float 
 }
 
 // prenorm over SPLIT_ tasks, then the split from their partials (patch 0023)
+// sk_eps >= 0: the split also runs Sinkhorn on its comb (patch 0034), with that eps
 extern "C" int hc_prenorm_wide(void const *trunk, void const *fn, void const *scale, void const *base, void *pre,
-                               void *post, void *comb, float eps, float pre_eps, float post_mult, int rows,
-                               int threads) {
+                               void *post, void *comb, float eps, float pre_eps, float post_mult, float sk_eps,
+                               int rows, int threads) {
   size_t const fn_bytes = sizeof(float) * MIXES * HC_ * HIDDEN_;
   void *dt = up(trunk, TRUNK), *df = up(fn, fn_bytes), *ds = up(scale, 3 * sizeof(float));
   void *db = up(base, sizeof(float) * MIXES), *dpart = up(nullptr, sizeof(float) * BATCH_ * SPLIT_ * (MIXES + 1));
   void *dpre = up(pre, MIX), *dpost = up(post, MIX), *dc = up(comb, COMB);
   prenorm_partial_kernel<<<SPLIT_, threads>>>(dt, df, dpart, rows);
-  split_partial_kernel<<<1, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, rows);
+  if (sk_eps >= 0.0f) {
+    split_partial_sinkhorn_kernel<<<1, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, sk_eps,
+                                                  rows);
+  } else {
+    split_partial_kernel<<<1, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, rows);
+  }
   cudaFree(dt);
   cudaFree(df);
   cudaFree(ds);
   cudaFree(db);
   cudaFree(dpart);
+  return down(pre, dpre, MIX) | down(post, dpost, MIX) | down(comb, dc, COMB);
+}
+
+extern "C" int hc_split_sinkhorn(void const *mixes, void const *scale, void const *base, void *pre, void *post,
+                                 void *comb, float pre_eps, float post_mult, float sk_eps, int rows, int threads) {
+  void *dm = up(mixes, sizeof(float) * BATCH_ * MIXES), *ds = up(scale, 3 * sizeof(float));
+  void *db = up(base, sizeof(float) * MIXES);
+  void *dpre = up(pre, MIX), *dpost = up(post, MIX), *dc = up(comb, COMB);
+  split_sinkhorn_kernel<<<1, threads>>>(dm, ds, db, dpre, dpost, dc, pre_eps, post_mult, sk_eps, rows);
+  cudaFree(dm);
+  cudaFree(ds);
+  cudaFree(db);
   return down(pre, dpre, MIX) | down(post, dpost, MIX) | down(comb, dc, COMB);
 }
 
@@ -247,6 +277,9 @@ extern "C" int hc_time(float *us, int rows, int threads, int reps) {
     split_partial_kernel<<<1, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f, rows);
   }, reps);
   us[n++] = time_us([&] { sinkhorn_kernel<<<1, threads>>>(comb, comb, 1e-6f, rows); }, reps);
+  us[n++] = time_us([&] {
+    split_partial_sinkhorn_kernel<<<1, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f, 1e-6f, rows);
+  }, reps);
   us[n++] = time_us([&] { post_kernel<<<1, threads>>>(x, t, post, comb, t2, rows); }, reps);
   us[n++] = time_us([&] {
     post_pre_apply_kernel<true><<<1, threads>>>(x, t, post, comb, pre, w, t2, y, 1e-6f, rows);

@@ -258,6 +258,15 @@ def prenorm_split(hc: int, hidden: int) -> int:
     return g
 
 
+def sinkhorn_fusions(plan: Any) -> dict[int, Any]:
+    """hc_split_mixes op index -> the hc_sinkhorn right after it, run in the split's task (patch 0034): one task and
+    one hop fewer per hc site. MPK_HC_SINKHORN_FUSION=0: none (the unfused graph, for an A/B)."""
+    if os.environ.get("MPK_HC_SINKHORN_FUSION", "1") == "0":
+        return {}
+    return {op.index: nxt for op, nxt in zip(plan.ops, plan.ops[1:], strict=False)
+            if op.name == "hc_split_mixes" and nxt.name == "hc_sinkhorn"}
+
+
 def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
     """Resolve emitted ops only; this structural audit does not validate omitted model features.
 
@@ -1085,12 +1094,17 @@ def _hc(w: _Wiring, op: Any) -> None:
                               w.weight(op, f"hc_{a['site']}_base"))
         h = w.plan.derived["hidden_size"][0]
         g = prenorm_split(hc, h)
+        sink = w.sinkhorns.get(op.index)  # its comb is then Sinkhorn's, under the hc_sinkhorn's name
         w.pk.v41_hc_split_mixes_layer(mixes, scale, base, (w.output(op, "hc_pre_mix", dtype="fp32"),
                                                            w.output(op, "hc_post_mix", dtype="fp32"),
-                                                           w.output(op, "hc_comb", dtype="fp32", dims=(b, hc * hc))),
+                                                           w.output(sink or op, "hc_comb", dtype="fp32",
+                                                                    dims=(b, hc * hc))),
                                       hc=hc, pre_eps=a["pre_eps"], post_mult=a["post_mult"],
-                                      partials=0 if g == 1 else g, norm_eps=a["norm_eps"], hidden=h, **common)
+                                      partials=0 if g == 1 else g, norm_eps=a["norm_eps"], hidden=h,
+                                      sinkhorn=None if sink is None else (a["iters"], a["sinkhorn_eps"]), **common)
     elif op.name == "hc_sinkhorn":
+        if op.index in w.fused:  # run by the hc_split_mixes before it (sinkhorn_fusions)
+            return
         b = op.outputs["hc_comb"][0]
         comb = w.input(op, "hc_comb")
         w.pk.v41_hc_sinkhorn_layer(comb, w.output(op, "hc_comb", dtype="fp32", dims=(b, hc * hc)), hc=hc,
@@ -1240,8 +1254,11 @@ class _Wiring:
         self.q_lora_rank = plan.derived["q_lora_rank"][0]
         self.epilogues = norm_epilogues(plan)  # hc_pre_apply index -> its fused rmsnorm (patch 0021)
         self.posts = post_fusions(plan)  # hc_post index -> the hc_pre_apply it runs (patch 0022)
-        # registrations that add no task: the fused rmsnorms and the hc_pre_applys run by an hc_post
-        self.fused = {norm.index for norm in self.epilogues.values()} | {op.index for op in self.posts.values()}
+        self.sinkhorns = sinkhorn_fusions(plan)  # hc_split_mixes index -> the hc_sinkhorn it runs (patch 0034)
+        # registrations that add no task: the fused rmsnorms, the hc_pre_applys run by an hc_post and the hc_sinkhorns
+        # run by an hc_split_mixes
+        self.fused = ({norm.index for norm in self.epilogues.values()} | {op.index for op in self.posts.values()}
+                      | {op.index for op in self.sinkhorns.values()})
         self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
         self.prenorm: dict[int, tuple[Any, Any]] = {}  # a packed linear's op index -> (its norm's input, weight)
