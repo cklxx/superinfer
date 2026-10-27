@@ -12,7 +12,10 @@ WORK=${WORK:-/workspace}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 MIRAGE_SRC=${MIRAGE_SRC:-$WORK/mirage}
 PIN=${MIRAGE_PIN:-mpk}
-PY=${PY:-$WORK/v312/bin/python}
+if [ -z "${PY:-}" ]; then  # the node's 3.12 venv, else this checkout's own .venv (the recipe links one to the other)
+  PY=$WORK/v312/bin/python
+  [ -x "$PY" ] || PY=$REPO/.venv/bin/python
+fi
 DEST="$REPO/superinfer/mpk/adapters/mirage/runtime/_native"
 
 refuse() { echo "REFUSED: $*"; MISSING=$((MISSING+1)); }
