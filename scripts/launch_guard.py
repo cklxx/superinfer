@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -184,6 +185,19 @@ def evidence(stage: str, run: Path) -> int:
     r = json.loads(reports[-1])
     protocol = sc.asdict(sc.PROTOCOL)
     world = 8 if stage == "eight" else 1
+    # a stale verdict: the bench line names the layout its numbers are from (ffb0643), and the numbers are this report's
+    layout = f"[layout {(world, world, world)}]"
+    ttft = re.search(r"\bttft (\S+) ms", last)
+    try:
+        same_run = ttft is not None and float(ttft.group(1)) == float(r.get("ttft_ms"))
+    except (TypeError, ValueError):
+        same_run = False
+    stale = [why for bad, why in (
+        (last.startswith("BENCH-W4A8: ") and layout not in last, f"no {layout} in the BENCH-W4A8 line"),
+        (not same_run, f"the line's ttft {ttft.group(1) if ttft else 'none'} ms is not report.jsonl's "
+                       f"{r.get('ttft_ms')} ms")) if bad]
+    ok &= row("layout", not stale, "; ".join(stale) + ": console.txt is from another layout or run" if stale else
+              f"the verdict carries this report's numbers{f' and {layout}' if last.startswith('BENCH-W4A8: ') else ''}")
     ok &= row("commit", sc._known_commit(r.get("commit")), f"commit {r.get('commit')!r}")
     ok &= row("protocol", r.get("protocol") == protocol, f"{r.get('protocol')} vs PROTOCOL {protocol}")
     ok &= row("device", r.get("measured_on") == "device" and "H200" in str(r.get("device")),
