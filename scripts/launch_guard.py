@@ -57,11 +57,11 @@ STAGES = {
          (120, "a BENCH-W4A8 verdict line"), (130, "instance destroyed"))),
     "single-real": Stage(
         1, 3.4967, "vast.ai 1xH200, docs/cost-ledger.md row 1a",
-        (("boot, node-bootstrap.sh", 30), ("fetch rank 0 by byte range (64,776,101,632 B)", 15),
-         ("load rank 0 on one card", 30), ("teardown", 10)),
-        ((30, "NODE-PREFLIGHT: PASS printed"), (45, "FETCH rank 0 after: N/N B"), (85, "instance destroyed")),
-        blocked="no entry point loads one rank of the (8,8,8) cut on one card: bench_rank needs eight MPI ranks; "
-                "the CPU half (fetch --rank 0, wire --register-only --world 8 --rank 0) needs no card"),
+        (("boot, node-bootstrap.sh", 30),
+         ("bench-eight-w4a8.sh --fetch-only --copy --rank 0, by byte range (64,776,101,632 B)", 15),
+         ("single_card load-only --rank 0 onto one card, console.txt", 30), ("teardown", 10)),
+        ((30, "NODE-PREFLIGHT: PASS printed"), (45, "FETCH rank 0 after: N/N B"), (75, "a LOAD-ONLY verdict line"),
+         (85, "instance destroyed"))),
     "eight": Stage(
         8, 48.95, "8xH200 NV18, docs/reports/eight-card-node-recipe.md (9,410 s = $128)",
         (("boot, node-bootstrap.sh --eight, with the 476 GB download in parallel", 30),
@@ -175,6 +175,11 @@ def evidence(stage: str, run: Path) -> int:
     console = run / "console.txt"
     lines = console.read_text().splitlines() if console.is_file() else []
     last = lines[-1] if lines else ""
+    if stage == "single-real":  # load-only writes no REPORT: its verdict line carries the measured numbers
+        ok &= row("verdict", last.startswith("LOAD-ONLY: PASS rank 0: ") and "H200" in last and "measured HBM" in last,
+                  f"last line of console.txt: {last[:160]!r}")
+        print(f"LAUNCH-EVIDENCE {stage}: {'GREEN ' + last.removeprefix('LOAD-ONLY: PASS ') if ok else 'NOT GREEN'}")
+        return 0 if ok else 1
     ok &= row("verdict", any(last.startswith(f"{t}: PASS ") for t in TAGS[stage]) and "dry-run" not in last.lower(),
               f"last line of console.txt: {last[:160]!r}")
     reports = (run / "report.jsonl").read_text().splitlines() if (run / "report.jsonl").is_file() else []
