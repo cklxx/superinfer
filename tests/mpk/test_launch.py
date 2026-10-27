@@ -54,7 +54,7 @@ def test_convert_is_skipped_on_the_release_and_demanded_for_a_bf16_checkpoint(tm
     assert done.returncode == 1 and "need requantisation" in done.stdout
 
 
-def _device_run(tmp_path, *, tamper=None):
+def _device_run(tmp_path, *, tamper=None, verdict=None):
     """A run directory shaped like a device PASS, its metrics produced by the same functions as measure()."""
     from superinfer.mpk.adapters.mirage import single_card as sc
 
@@ -69,7 +69,10 @@ def _device_run(tmp_path, *, tamper=None):
     run = tmp_path / "run"
     run.mkdir()
     (run / "report.jsonl").write_text(json.dumps(report) + "\n")
-    (run / "console.txt").write_text("REPORT ...\nBENCH-W4A8: PASS mpk/mirage 1 card ...\n")
+    verdict = verdict or (f"BENCH-W4A8: PASS mpk/mirage bf16 activations, w4a8 weights, in {p.prompt} out {p.out}: "
+                          f"ttft {report['ttft_ms']} ms, itl p50 {report['itl_p50_ms']} ... [layout (1, 1, 1)]; "
+                          "layouts (1, 1, 1)")
+    (run / "console.txt").write_text(f"REPORT ...\n{verdict}\n")
     return run, report
 
 
@@ -270,6 +273,27 @@ def test_mode_stale_layout_verdict_in_the_desktop_rehearsal(tmp_path, rehearsal,
         assert "OK rehearsal" in got, got
     else:
         assert got["FAIL rehearsal"].startswith("FAIL rehearsal: exit 0; last line BENCH-W4A8: "), got
+
+
+def test_mode_stale_layout_verdict_as_evidence(tmp_path):
+    run, report = _device_run(tmp_path, verdict=f"BENCH-W4A8: PASS mpk/mirage ... ttft {19300.0} ms ... "
+                                                "[layout (8, 8, 8)]; layouts (1, 1, 1), (8, 8, 8)")
+    done = guard("evidence", "single", run)
+    got = rows(done.stdout)["FAIL layout"]
+    assert "no [layout (1, 1, 1)] in the BENCH-W4A8 line" in got and f"report.jsonl's {report['ttft_ms']} ms" in got
+    assert done.returncode == 1 and done.stdout.splitlines()[-1] == "LAUNCH-EVIDENCE single: NOT GREEN"
+
+
+@pytest.mark.parametrize("ttft, verdict_ttft, ok", [
+    (19335.600000000002, "19335.600000000002", True),  # repr, as summary() and json.dumps print it
+    (19335.600000000002, "19335.6", False),            # a different float, though it reads the same
+    (19335.6, "19335.60", True),                        # the same float, written another way
+])
+def test_the_layout_row_compares_ttft_as_a_number(tmp_path, ttft, verdict_ttft, ok):
+    run, _ = _device_run(tmp_path, tamper={"ttft_ms": ttft},
+                         verdict=f"BENCH-W4A8: PASS mpk/mirage ... ttft {verdict_ttft} ms ... [layout (1, 1, 1)]; layouts (1, 1, 1)")
+    got = rows(guard("evidence", "single", run).stdout)
+    assert ("OK layout" in got) is ok and ("FAIL layout" in got) is not ok, got
 
 
 # --- merge-branch.sh, in a scratch repository -------------------------------------------------------------------
