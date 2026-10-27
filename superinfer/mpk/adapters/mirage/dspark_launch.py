@@ -15,7 +15,11 @@ counts the passes that committed a tokens, prefill passes included) and the step
 - decode passes: the histogram's passes less the prefill's, ceil(prompt / (k + 1)) (a prefill pass commits its rows)
 - tau: tokens decoded per decode pass, (ids - prompt) / decode passes, the accepted drafts + 1
 - ITL: decode wall time per decoded token, from the first step past the prompt to the launch's end
-The ranks must commit the same ids. With --reference (the accept run's accept.json, node_reference.py), each prompt
+The ranks must commit the same ids. --base runs the same prompts through MPK's own non-speculative decoder (the target
+plan at one row a pass, no draft: the bench's kernel) and writes its ids; --baseline (that run's result.json) then
+holds the step graph to them: strict verify commits the target's own argmax, so every decoded id must equal the
+non-speculative run's, and the verdict fails on the first difference. That is the accept/rollback's correctness
+proof. With --reference (the accept run's accept.json, node_reference.py), each prompt
 also reports how many of its decoded ids match the reference's greedy ids before the first difference (a near tie
 can split W4A8 from the reference: the prefix is the evidence, not the full match).
 The last line is `DSPARK-STEP: PASS|FAIL ...`, or `DSPARK-STEP: DRY-RUN PASS|FAIL ...`.
@@ -43,18 +47,27 @@ WORLD = 4
 OUT = 256
 
 
-def _cut(cfg: dict, *, k: int, seq_len: int, max_new: int, world: int, rank: int, index: Any) -> list[tuple]:
-    """(name, plan, parameter map, shard or None) per step-graph part for rank `rank`, as step_graph_register cuts."""
+def _cut(cfg: dict, *, k: int, seq_len: int, max_new: int, world: int, rank: int, index: Any,
+         base: bool = False) -> list[tuple]:
+    """(name, plan, parameter map, shard or None) per step-graph part for rank `rank`, as step_graph_register cuts;
+    `base`: the one part of MPK's non-speculative decoder, the target plan at one row."""
     from superinfer.mpk.adapters.mirage import single_card as sc
     from superinfer.mpk.builders import dspark_draft, dspark_graph
     from superinfer.mpk.builders import weights as plan_weights
     from superinfer.mpk.builders.tp_shard import rank_parameters, tp_shard
 
     text = cfg.get("text_config", cfg)
-    graph = dspark_graph.build_dspark_graph(cfg, k=k, seq_len=seq_len, max_new=max_new, drop_engram_layers=True,
-                                            argmax_tasks=sc._argmax_tasks(text["vocab_size"], "mirage", world))
+    tasks = sc._argmax_tasks(text["vocab_size"], "mirage", world)
+    if base:
+        from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+
+        named = [("target", build_v41_graph(cfg, seq_len=seq_len, max_new=max_new, argmax_tasks=tasks,
+                                            drop_engram_layers=True))]
+    else:
+        named = list(dspark_graph.build_dspark_graph(cfg, k=k, seq_len=seq_len, max_new=max_new,
+                                                     drop_engram_layers=True, argmax_tasks=tasks).parts)
     parts = []
-    for name, whole in graph.parts:
+    for name, whole in named:
         pmap = plan_weights.map_parameters(dspark_draft.offset_index(index) if name == "draft" else index, whole)
         shard = None
         if world > 1 and name != "front":
@@ -185,7 +198,8 @@ def _rank(args: argparse.Namespace, rank: int, world: int, comm: Any) -> dict | 
     prompts = _prompts(args, text["vocab_size"])
     seq_len = max(len(p["ids"]) for p in prompts)
     index = plan_weights.release_index(cfg)
-    parts = _cut(cfg, k=args.k, seq_len=seq_len, max_new=args.out, world=world, rank=rank, index=index)
+    parts = _cut(cfg, k=args.k, seq_len=seq_len, max_new=args.out, world=world, rank=rank, index=index,
+                 base=args.base)
     held = sum(device_weight_bytes(plan, pmap) for _, plan, pmap, _ in parts)
     total = torch.cuda.get_device_properties(rank).total_memory
     say(f"step graph k={args.k}: " + ", ".join(f"{n} {len(p.ops)} ops" for n, p, _, _ in parts)
@@ -223,18 +237,22 @@ def _rank(args: argparse.Namespace, rank: int, world: int, comm: Any) -> dict | 
     for (_, plan, pmap, shard), loader in zip(parts, loaders, strict=True):
         fused.append((plan, wire.fuse_loaded(plan, pmap, loader.buffers, loader.written), shard))
     t = time.perf_counter()
-    kernel = wire.wire_step_graph(fused, k=args.k, device=device, max_seq_length=seq_len + args.out)
+    kernel = wire.wire_step_graph(fused, k=None if args.base else args.k, device=device,
+                                  max_seq_length=seq_len + args.out)
     say(f"compiled in {time.perf_counter() - t:.1f} s, {kernel.output_dir}")
     meta = kernel.meta
     runs = []
     for prompt in prompts:
-        meta[dspark_draft.BLOCK_TOKENS].fill_(int(text["dspark_noise_token_id"]))  # slot 0 the scatter writes
-        meta[dspark_step.PREV_DRAFTS].zero_()
-        meta[dspark_step.ACCEPT_HIST].zero_()
+        if not args.base:
+            meta[dspark_draft.BLOCK_TOKENS].fill_(int(text["dspark_noise_token_id"]))  # slot 0 the scatter writes
+            meta[dspark_step.PREV_DRAFTS].zero_()
+            meta[dspark_step.ACCEPT_HIST].zero_()
         comm.Barrier()
         timeline: list[tuple[float, int]] = []
         ids = kernel.generate(prompt["ids"], timeline)
-        hist = [int(v) for v in meta[dspark_step.ACCEPT_HIST].reshape(-1).tolist()]
+        # the non-speculative kernel: one committed id a pass, as a histogram of passes that commit 1
+        hist = ([0, len(ids) - len(prompt["ids"]) + -(-len(prompt["ids"]) // (args.k + 1))] if args.base else
+                [int(v) for v in meta[dspark_step.ACCEPT_HIST].reshape(-1).tolist()])
         row = {"name": prompt["name"], **metrics(ids, len(prompt["ids"]), hist, timeline, args.k),
                "ids": ids[len(prompt["ids"]):]}
         say(f"{prompt['name']}: " + ", ".join(f"{key} {value}" for key, value in row.items() if key != "ids"))
@@ -242,19 +260,29 @@ def _rank(args: argparse.Namespace, rank: int, world: int, comm: Any) -> dict | 
     gathered = comm.gather([r["ids"] for r in runs], root=0)
     if rank != 0:
         return None
-    return {"world": world, "k": args.k, "runs": runs, "ranks_agree": all(g == gathered[0] for g in gathered),
+    return {"world": world, "k": args.k, "base": args.base, "runs": runs, "ranks_agree": all(g == gathered[0] for g in gathered),
             "weights_gb": held / 1e9, "output_dir": kernel.output_dir}
 
 
 # -- the launcher (no MPI) -------------------------------------------------------------------------------------------
 
-def verdict(result: dict, reference: dict | None) -> tuple[bool, str]:
-    """The DSPARK-STEP line for rank 0's result (`rank_main`), and whether it passes."""
+def verdict(result: dict, reference: dict | None, baseline: dict | None = None) -> tuple[bool, str]:
+    """The DSPARK-STEP line for rank 0's result (`rank_main`), and whether it passes. `baseline`: the --base run's
+    result, whose ids every decoded id must equal."""
     runs, k = result["runs"], result["k"]
     greedy = {p["name"]: p["greedy"] for p in (reference or {}).get("prompts", [])}
     why = []
     if not result["ranks_agree"]:
         why.append("the ranks committed different ids")
+    base = ""
+    if baseline is not None:
+        want = {r["name"]: r["ids"] for r in baseline["runs"]}
+        pairs = [(r["name"], _match(r["ids"], want[r["name"]]), min(len(r["ids"]), len(want[r["name"]])))
+                 for r in runs if r["name"] in want]
+        split = [f"{name} at decoded id {m}" for name, m, n in pairs if m < n]
+        if len(pairs) < len(runs) or split:
+            why.append("ids differ from the non-speculative run: " + (", ".join(split) or "a prompt it lacks"))
+        base = f"; equal to non-speculative MPK {sum(m for _, m, _ in pairs)}/{sum(n for _, _, n in pairs)} ids"
     decoded = sum(r["decoded"] for r in runs)
     passes = sum(r["decode_passes"] for r in runs)
     timed = [r for r in runs if r["itl_ms"] is not None]
@@ -274,7 +302,7 @@ def verdict(result: dict, reference: dict | None) -> tuple[bool, str]:
         match = f"; reference greedy prefix {sum(m for m, _ in pairs)}/{sum(n for _, n in pairs)} ids"
     line = (f"tau={tau:.3f} itl={itl:.3f}ms tok/s={1e3 / itl if itl == itl and itl > 0 else float('nan'):.1f} "
             f"k={k} world={result['world']} decoded={decoded} decode_passes={passes} prompts={len(runs)} "
-            f"[{per}]{match}; weights {result['weights_gb']:.1f} GB/rank")
+            f"[{per}]{base}{match}; weights {result['weights_gb']:.1f} GB/rank")
     return not why, (f"PASS {line}" if not why else f"FAIL {'; '.join(why)}; {line}")
 
 
@@ -336,24 +364,25 @@ def dry_run(args: argparse.Namespace) -> int:
 
 def launch(args: argparse.Namespace) -> int:
     """mpirun of `world` ranks; prints the verdict from rank 0's result."""
+    tag = "DSPARK-BASE" if args.base else "DSPARK-STEP"
     launcher = shutil.which("mpirun")
     if launcher is None:
-        print("DSPARK-STEP: FAIL mpirun is not on PATH")
+        print(f"{tag}: FAIL mpirun is not on PATH")
         return 1
     for rank in range(args.world):
         if not (args.rank_cache / f"rank-{rank}").is_dir():
-            print(f"DSPARK-STEP: FAIL no rank cache {args.rank_cache / f'rank-{rank}'} (node-run.sh four --setup-only)")
+            print(f"{tag}: FAIL no rank cache {args.rank_cache / f'rank-{rank}'} (node-run.sh four --setup-only)")
             return 1
     logs = Path(args.logs)
     logs.mkdir(parents=True, exist_ok=True)
-    print(f"DSPARK-STEP logs {logs}", flush=True)
+    print(f"{tag} logs {logs}", flush=True)
     env = dict(os.environ, W4A8_EIGHT_LOGS=str(logs))
     if os.geteuid() == 0:
         env.setdefault("OMPI_ALLOW_RUN_AS_ROOT", "1")
         env.setdefault("OMPI_ALLOW_RUN_AS_ROOT_CONFIRM", "1")
     command = [launcher, "-n", str(args.world), sys.executable, "-m", "superinfer.mpk.adapters.mirage.dspark_launch",
                "--rank-main", "--logs", str(logs), "--rank-cache", str(args.rank_cache), "--release", str(args.release),
-               "--k", str(args.k), "--out", str(args.out), "--prompt", str(args.prompt)]
+               "--k", str(args.k), "--out", str(args.out), "--prompt", str(args.prompt)] + (["--base"] if args.base else [])
     if args.prompts:
         command += ["--prompts", str(args.prompts)]
     with (logs / "mpirun.txt").open("w") as out:
@@ -371,15 +400,23 @@ def launch(args: argparse.Namespace) -> int:
         if not first:  # a rank that died before its log opened (an import): mpirun's own output
             errors = [x for x in (logs / "mpirun.txt").read_text(errors="replace").splitlines() if "Error" in x]
             first = errors[-1].strip() if errors else ""
-        print(f"DSPARK-STEP: FAIL mpirun exited {done.returncode}" + (f": {first}" if first else "")
+        print(f"{tag}: FAIL mpirun exited {done.returncode}" + (f": {first}" if first else "")
               + f"; see {logs}")
         return 1
     result = json.loads(result_path.read_text())
     for r in result["runs"]:
         print(f"DSPARK-STEP {r['name']}: prompt {r['prompt']}, decoded {r['decoded']} in {r['decode_passes']} passes "
               f"(tau {r['tau']}), ITL {r['itl_ms']} ms, TTFT {r['ttft_ms']} ms, hist {r['hist']}")
+    if args.base:
+        timed = [r for r in result["runs"] if r["itl_ms"] is not None]
+        itl = sum(r["itl_ms"] * r["decoded"] for r in timed) / max(1, sum(r["decoded"] for r in timed))
+        ok = result["ranks_agree"] and bool(timed)
+        print(f"DSPARK-BASE: {'PASS' if ok else 'FAIL the ranks committed different ids or no timeline'} "
+              f"non-speculative ids of {len(result['runs'])} prompts, itl={itl:.3f}ms; {result_path}", flush=True)
+        return 0 if ok else 1
     reference = json.loads(args.reference.read_text()) if args.reference else None
-    ok, line = verdict(result, reference)
+    baseline = json.loads(args.baseline.read_text()) if args.baseline else None
+    ok, line = verdict(result, reference, baseline)
     print(f"DSPARK-STEP: {line}", flush=True)
     return 0 if ok else 1
 
@@ -394,6 +431,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--release", type=Path, default=Path(os.environ.get("REL", "/workspace/DeepSeek-V4.1-Flash-1017")))
     p.add_argument("--prompts", type=Path, help="[{name, ids}] (the accept run's prompts.json)")
     p.add_argument("--reference", type=Path, help="the accept run's accept.json: report the greedy prefix match")
+    p.add_argument("--base", action="store_true", help="MPK's non-speculative decoder on the same prompts (DSPARK-BASE)")
+    p.add_argument("--baseline", type=Path, help="a --base run's result.json: every decoded id must equal its ids")
     p.add_argument("--k", type=int, default=K)
     p.add_argument("--world", type=int, default=WORLD)
     p.add_argument("--prompt", type=int, default=2048, help="the seeded prompt's length, without --prompts")
@@ -408,7 +447,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return dry_run(a) if a.dry_run else launch(a)
     except (Exception, KeyboardInterrupt) as exc:  # the cap's SIGINT too: the verdict line still prints
-        print(f"DSPARK-STEP: {'DRY-RUN ' if a.dry_run else ''}FAIL {type(exc).__name__}: "
+        print(f"{'DSPARK-BASE' if a.base else 'DSPARK-STEP'}: {'DRY-RUN ' if a.dry_run else ''}FAIL {type(exc).__name__}: "
               f"{str(exc).splitlines()[0] if str(exc) else ''}", flush=True)
         return 1
 
