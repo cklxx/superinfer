@@ -1,0 +1,15 @@
+PROBE A-L1-local-p16 start 10:13:05: prompt 16 out 4 W4A8_DIAG_LAYERS=1 W4A8_DIAG_LOCAL_ALLREDUCE=1 W4A8_DIAG_HC=0
+== /workspace/iam/A-L1-local-p16 rc 1 10:15:06: BENCH-W4A8: FAIL layout (4,4,4): Refused: 4-rank MPI run exited 1
+BENCH-W4A8: FAIL MPI worker AcceleratorError: CUDA error: an illegal memory access was encountered
+BENCH-W4A8: FAIL MPI worker AcceleratorError: CUDA error: an illegal memory access was encountered
+BENCH-W4A8: FAIL MPI worker AcceleratorError: CUDA error: an illegal memory access was encountered
+PROBE B-san-L1-local-p16 start 10:15:06: prompt 16 out 4 W4A8_DIAG_LAYERS=1 W4A8_DIAG_LOCAL_ALLREDUCE=1 W4A8_DIAG_HC=0
+== /workspace/iam/B-san-L1-local-p16 rc 1 10:17:14: BENCH-W4A8: FAIL layout (4,4,4): Refused: 4-rank MPI run exited 1
+SAN rank-0:
+/workspace/san/rank-1.log:========= ERROR SUMMARY: 4 errors
+PROBE C-L1-local-p2048 start 10:17:14: prompt 2048 out 4 W4A8_DIAG_LAYERS=1 W4A8_DIAG_LOCAL_ALLREDUCE=1 W4A8_DIAG_HC=0
+== /workspace/iam/C-L1-local-p2048 rc 1 10:19:15: BENCH-W4A8: FAIL layout (4,4,4): Refused: 4-rank MPI run exited 1
+BENCH-W4A8: FAIL MPI worker AcceleratorError: CUDA error: an illegal memory access was encountered
+BENCH-W4A8: FAIL MPI worker AcceleratorError: CUDA error: an illegal memory access was encountered
+BENCH-W4A8: FAIL MPI worker AcceleratorError: CUDA error: an illegal memory access was encountered
+PROBES done 10:19:15

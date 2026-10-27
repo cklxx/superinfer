@@ -1,0 +1,148 @@
+UNMEASURED: rank has not launched
+rank 3: plan: 1303 ops, activations bf16, weights w4a8, 278.03 GiB
+rank 3: layout: 4 ranks, 81 collectives per token
+/workspace/superinfer/superinfer/mpk/builders/weights.py:560: UserWarning: The given buffer is not writable, and PyTorch does not support non-writable tensors. This means you can write to the underlying (supposedly non-writable) buffer using the tensor. You may want to copy the buffer to protect its data or make it writable before converting it to a tensor. This type of warning will be suppressed for the rest of this program. (Triggered internally at /pytorch/torch/csrc/utils/tensor_new.cpp:1578.)
+  host = torch.frombuffer(data, dtype=getattr(torch, LOAD_DTYPES[dtype]))
+rank 3: loaded 24298 tensors in 347.7s on mirage
+sm_cnt:  132
+Compiling megakernel using the following command line:
+['/usr/local/cuda/bin/nvcc', '/workspace/tmp/tmpicbr77vj/test.cu', '-O3', '-lineinfo', '-I/root/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/include/python3.12', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/tools/util/include', '-I/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/json/include', '-DMAX_WORKER_PER_SCHEDULER=9', '-DMIRAGE_USE_CUTLASS_KERNEL=1', '-I/workspace/superinfer/.venv/lib/python3.12/site-packages/nvidia/nvshmem/include', '-I/usr/lib/x86_64-linux-gnu/openmpi/include', '-L/workspace/superinfer/.venv/lib/python3.12/site-packages/nvidia/nvshmem/lib', '-L/usr/lib/x86_64-linux-gnu/openmpi/lib', '-gencode=arch=compute_90a,code=sm_90a', '-DMPK_ENABLE_TMA', '-DMIRAGE_GRACE_HOPPER', '-DNDEBUG', '-shared', '-std=c++20', '-rdc=true', '-use_fast_math', '-lcuda', '-lcudart', '-lstdc++fs', '-Xcompiler=-fPIC', '--expt-relaxed-constexpr', '-o', '/workspace/tmp/tmpicbr77vj/test.cpython-312-x86_64-linux-gnu.so', '-DMPK_TARGET_CC=90', '-DMIRAGE_BACKEND_USE_CUDA', '-DMODE_OFFLINE', '-DMPK_MAX_NUM_BATCHED_REQUESTS=1', '-DMPK_MAX_NUM_BATCHED_TOKENS=1', '-DMPK_MAX_TOKENS_PER_REQUEST=1', '-DMPK_MAX_NUM_PAGES=36', '-DMPK_NUM_KV_GROUPS=1', '-DMPK_MAX_SEQ_LENGTH=2304', '-DUSE_NVSHMEM', '-ccbin=mpic++', '-lnvshmem_host', '-lnvshmem_device', '-lmpi', '-Xlinker', '--disable-new-dtags', '-Xlinker', '-rpath', '-Xlinker', '/workspace/superinfer/.venv/lib/python3.12/site-packages/nvidia/nvshmem/lib', '-Xlinker', '-rpath', '-Xlinker', '/usr/lib/x86_64-linux-gnu/openmpi/lib']
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm100_blockscaled_sparse_mma_warpspecialized.hpp(902): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(layout_SFB_));
+                            ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm100_blockscaled_mma_warpspecialized.hpp(717): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(layout_SFB_));
+                            ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm100_blockscaled_mma_array_warpspecialized.hpp(716): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(layout_SFB));
+                            ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm100_blockscaled_mma_mixed_tma_cpasync_warpspecialized.hpp(554): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(layout_SFB_));
+                            ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm103_blockscaled_mma_warpspecialized.hpp(682): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(params.layout_SFB));
+                            ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/deps/cutlass/include/cutlass/gemm/collective/sm103_blockscaled_mma_array_warpspecialized.hpp(810): warning #2908-D: the implicit by-copy capture of "this" is deprecated
+          Tensor mSFB_tmp = observed_tma_load_sfb_->get_tma_tensor(shape(layout_SFB));
+                            ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/persistent_kernel.cuh(949): warning #177-D: variable "num_schedulers" was declared but never referenced
+    int const num_schedulers =
+              ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/persistent_kernel.cuh(951): warning #177-D: variable "num_schedulers_per_sm" was declared but never referenced
+    int const num_schedulers_per_sm = SCHEDULERS_PER_BLOCK;
+              ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/persistent_kernel.cuh(1133): warning #177-D: variable "_trace_t" was declared but never referenced
+        bool _trace_t =
+             ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/persistent_kernel.cuh(974): warning #20054-D: dynamic initialization is not supported for a function-scope static __shared__ variable within a __device__/__global__ function
+    __attribute__((shared)) TaskDesc task_descs[TASK_DESCS_BUFFER_LENGTH];
+                                     ^
+
+/workspace/superinfer/superinfer/mpk/adapters/mirage/runtime/include/mirage/persistent_kernel/persistent_kernel.cuh(1644): warning #177-D: variable "expected_num_meta" was declared but never referenced
+    size_t expected_num_meta = 7 + 1 * 4;
+           ^
+
+ptxas info    : (C7509) Potential Performance Loss: wgmma.mma_async instructions are serialized due to the presence of Extern calls in the function '_Z13worker_kernelN6mirage7runtime13RuntimeConfigE'
+ptxas info    : (C7509) Potential Performance Loss: wgmma.mma_async instructions are serialized due to the presence of Extern calls in the function '_Z17persistent_kernelN6mirage7runtime13RuntimeConfigE'
+Saved compiled kernel to: /workspace/superinfer/lab/runs/node-run-four-20261027T094317Z-0d03775/bench-eight-w4a8-20261027T094455585410Z-0d03775/mpk-v41-vrwcvmw6/mpk_launcher_rank3.cpython-312-x86_64-linux-gnu.so
+Finished megakernel compilation...
+263bda631805:10256:10256 [3] NVSHMEM INFO PE distribution has been identified as NVSHMEMI_PE_DIST_BLOCK
+263bda631805:10256:10256 [3] NVSHMEM INFO PE 3 (process) affinity to 96 CPUs:
+     1  3  5  7  9 11 13 15 17 19 21 23 25 27 29 31 33 35 37 39 41 43 45 47 49 51
+    55 57 59 61 63 65 67 69 71 73 75 77 79 81 83 85 87 89 91 93 95 97 99 101 103
+    107 109 111 113 115 117 119 121 123 125 127 129 131 133 135 137 139 141 143 145
+    147 149 151 153 155 157 159 161 163 165 167 169 171 173 175 177 179 181 183 185
+    187 189 191 
+263bda631805:10256:10256 [3] NVSHMEM INFO cudaDriverVersion 12080
+263bda631805:10256:10256 [3] NVSHMEM INFO NVSHMEM symmetric heap kind = DEVICE selected
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] nvshmemi_get_cucontext->cuCtxSynchronize->CUDA_SUCCESS) my_stream (nil)
+263bda631805:10256:10256 [3] NVSHMEM INFO in get_cucontext, queried and saved context for device: 3 context: 0xba22a50
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] Created stream 0x1cf5e1a0 for device 3
+263bda631805:10256:10256 [3] NVSHMEM INFO target cpuset is empty.
+
+263bda631805:10256:10256 [3] NVSHMEM INFO Failed to set CPU affinity - skipping.
+
+263bda631805:10256:10256 [3] NVSHMEM INFO NVLS: supported
+263bda631805:10256:10256 [3] NVSHMEM INFO ALGO: FCOLLECT_ALGO set to 0
+263bda631805:10256:10256 [3] NVSHMEM INFO ALGO: BCAST_ALGO set to 0
+263bda631805:10256:10256 [3] NVSHMEM INFO ALGO: REDUCE_ALGO set to 0 (0 -> 1)
+263bda631805:10256:10256 [3] NVSHMEM INFO ALGO: REDMAXLOC_ALGO set to 1
+263bda631805:10256:10256 [3] NVSHMEM INFO ALGO: REDUCESCATTER_ALGO set to 0
+263bda631805:10256:10256 [3] NVSHMEM INFO NVML library found. libnvidia-ml.so.1
+263bda631805:10256:10256 [3] NVSHMEM INFO team psync mem req 622596 bytes, team mem total req 388501672 bytes, max teams 78
+
+263bda631805:10256:10256 [3] NVSHMEM INFO NVSHMEM_ENABLE_MULTI_PORT = 1 (source: default)
+263bda631805:10256:10256 [3] NVSHMEM INFO Selected remote transport: ibrc
+./src/modules/transport/ibrc/ibrc.cpp:1952: error status: 7 (NVSHMEMX_ERROR_INTERNAL) no IB devices found
+
+263bda631805:10256:10256 [3] NVSHMEM INFO IBGDA Disabled by the environment.
+263bda631805:10256:10256 [3] NVSHMEM INFO NVML library found. libnvidia-ml.so.1
+263bda631805:10256:10256 [3] NVSHMEM INFO NVSHMEM has set MAX_PEER_STREAMS to 1
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] status 0 cudaErrorInvalidValue 1 cudaErrorInvalidSymbol 13 cudaErrorInvalidMemcpyDirection 21 cudaErrorNoKernelImageForDevice 209
+263bda631805:10256:10256 [3] NVSHMEM INFO NVSHMEM TMA policy = 0
+263bda631805:10256:10256 [3] NVSHMEM INFO P2P connected list: 0 1 2 3 
+263bda631805:10256:10256 [3] NVSHMEM INFO NVSHMEM_TEAM_SHARED: start=0, stride=1, size=4
+263bda631805:10256:10256 [3] NVSHMEM INFO NVSHMEM_TEAM_MC_SHARED aliases NVSHMEM_TEAM_SHARED: start=0, stride=1, size=4
+263bda631805:10256:10256 [3] NVSHMEM INFO NVSHMEMX_TEAM_NODE: start=0, stride=1, size=4
+263bda631805:10256:10256 [3] NVSHMEM INFO NVSHMEMX_TEAM_SAME_MYPE_NODE: start=3, stride=4, size=1
+263bda631805:10256:10256 [3] NVSHMEM INFO NVSHMEMI_TEAM_SAME_GPU: start=3, stride=1, size=1
+263bda631805:10256:10256 [3] NVSHMEM INFO NVSHMEMI_TEAM_GPU_LEADERS: start=0, stride=1, size=4
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle fromhandle 0x55000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle tobuf 0x14020000000
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle fromhandle 0x56000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle tobuf 0x18020000000
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle fromhandle 0x57000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] cuIpcOpenMemHandle tobuf 0x1c020000000
+263bda631805:10256:10256 [3] NVSHMEM INFO Receiving shareable handle to PID 10256 over IPC Socket Handle 0x4884d7f0 => converted fd 135
+
+
+263bda631805:10256:10256 [3] ./src/host/team/team_internal.cpp:809 NVSHMEM WARN Skipping NVLINK SHARP resource initialized for team ID: 3
+
+
+263bda631805:10256:10256 [3] ./src/host/team/team_internal.cpp:809 NVSHMEM WARN Skipping NVLINK SHARP resource initialized for team ID: 4
+
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] job_connectivity: 1
+263bda631805:10256:10256 [3] NVSHMEM INFO [3] job_connectivity: 1
+MPK: Rank3 is Ready. Worldsize=4
+MPK: Rank3 is allocating 40 nvshmem teams. The more gpus involved, the longer this takes.
+MPK: Rank3 finished allocating nvshmem teams
+[MPK INIT] Total tasks: 57010, Total events: 2208
+rank 3: compiled the persistent kernel in 298.2s
+worker kernel & scheduler kernel
+smem size: 205824
+Finished Launching Persistent Kernel (Async)
+Exception in thread Thread-1 (_run):
+Traceback (most recent call last):
+  File "/root/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "/root/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "/workspace/superinfer/superinfer/mpk/adapters/mirage/wire.py", line 1127, in _run
+    self.stream.synchronize()
+  File "/workspace/superinfer/.venv/lib/python3.12/site-packages/torch/cuda/streams.py", line 102, in synchronize
+    super().synchronize()
+torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+Compile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.
+
+BENCH-W4A8: FAIL MPI worker AcceleratorError: CUDA error: an illegal memory access was encountered
