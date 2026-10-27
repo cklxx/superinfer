@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from superinfer.mpk import port
+from superinfer.mpk.builders import dspark_heads
 from superinfer.mpk.port import WiringError
 
 PAGE_SIZE = 64
@@ -93,6 +94,10 @@ GLUE_KERNELS: dict[str, str] = {
     "engram_gather": "v41_engram_gather_host_sm90",
     "engram_projection": "v41_engram_projection",
     "engram_gate": "v41_engram_gate_sm90",
+    # the DSpark heads module (builders/dspark_heads.py; hopper/v41_dspark_hopper.cuh, patch 0009); main_proj,
+    # main_norm and the Markov head run on the linear, rmsnorm, embedding and argmax tasks
+    "dspark_features": "v41_dspark_features_sm90",
+    "dspark_confidence": "v41_dspark_confidence_sm90",
 }
 # Rank-plan tensors a collective reads or writes: NVLS one-shot pull reduces through the symmetric heap, so they
 # are NVSHMEM tensors, not cuda_tensor buffers.
@@ -149,6 +154,9 @@ _META_INPUTS = {"tokens"}  # the runtime's input_tokens meta tensor
 # An Engram module plan's host-fed inputs (builders/engram.py): the caller's compressed, newest-first token windows
 # and the HC trunk. Each is a buffer the caller writes before the launch; no decoder op reads either.
 _MODULE_INPUTS = {"ngram_token_ids": "int64", "engram_hidden": "bf16"}
+# The DSpark heads module's (builders/dspark_heads.py): the target pass's three features, each draft row's hidden and
+# logits (up to 8 rows, the bench's largest k), the golden token.
+_MODULE_INPUTS |= dspark_heads.module_inputs(8)
 _DERIVED_INPUTS = {
     "q_a": "q_a_kv",  # the first q_lora_rank columns of q_a_kv (attn.py q_a_kv_swa_proj)
     "residual": "x",  # the residual stream as it stands
@@ -384,7 +392,8 @@ SM90_PACKED_FORMATS = {"fp8_block32": "fp8", "fp4_row32": "fp4"}  # packed.FP8 /
 # -- the registration functions: one op type each ------------------------------------------------------------------
 
 def _embedding(w: _Wiring, op: Any) -> None:
-    w.pk.embed_layer(input=w.input(op, "tokens"), weight=w.weight(op, "embed_tokens"), output=w.output(op, "x"),
+    (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights  # tokens -> x, or a DSpark row's id -> its e
+    w.pk.embed_layer(input=w.input(op, src), weight=w.weight(op, key), output=w.output(op, dst),
                      grid_dim=(1, 1, 1), block_dim=BLOCK, input_source=1)
 
 
@@ -429,9 +438,10 @@ def _linear(w: _Wiring, op: Any) -> None:
 
 
 def _linear_residual(w: _Wiring, op: Any) -> None:
-    (src,) = [k for k in op.inputs if k != "residual"]
+    res = op.attrs.get("residual", "residual")  # the stream, or the input a DSpark Markov head adds to
+    (src,) = [k for k in op.inputs if k != res]
     (dst,), (key,) = op.outputs, op.weights
-    residual = w.input(op, "residual")
+    residual = w.input(op, res)
     operand = w.packed(op, key)
     if operand is not None:
         _linear_packed(w, w.input(op, src), operand, w.output(op, dst), op.repeat, residual)
@@ -651,15 +661,18 @@ def _compress_ratio(w: _Wiring, op: Any) -> int:
 
 
 def _argmax_partial(w: _Wiring, op: Any) -> None:
+    (src,) = op.inputs  # logits, or a DSpark row's Markov logits
     value = w.output(op, "partial_value")
     index = w.output(op, "partial_index", integer=True)
-    w.pk.argmax_partial_layer(input=w.input(op, "logits"), output=(value, index), grid_dim=(value.dim(1), 1, 1),
-                              block_dim=BLOCK, vocab_size=op.inputs["logits"][1])  # a rank's rows, on a rank
+    w.pk.argmax_partial_layer(input=w.input(op, src), output=(value, index), grid_dim=(value.dim(1), 1, 1),
+                              block_dim=BLOCK, vocab_size=op.inputs[src][1])  # a rank's rows, on a rank
 
 
 def _argmax_reduce(w: _Wiring, op: Any) -> None:
+    (dst,) = op.outputs  # the runtime's output token, or a DSpark draft token the next row embeds
+    out = w.output_tokens(op) if dst == "token" else w.output(op, dst, integer=True)
     w.pk.argmax_reduce_layer(input=(w.input(op, "partial_value"), w.input(op, "partial_index")),
-                             output=w.output_tokens(op), grid_dim=(1, 1, 1), block_dim=BLOCK)
+                             output=out, grid_dim=(1, 1, 1), block_dim=BLOCK)
 
 
 def _allreduce(w: _Wiring, op: Any) -> None:
@@ -744,6 +757,18 @@ def _engram_gate(w: _Wiring, op: Any) -> None:
                                block_dim=BLOCK)
 
 
+def _dspark_features(w: _Wiring, op: Any) -> None:
+    (dst,) = op.outputs
+    w.pk.v41_dspark_features_layer(tuple(w.input(op, k) for k in op.inputs), w.output(op, dst), grid_dim=(1, 1, 1),
+                                   block_dim=BLOCK)
+
+
+def _dspark_confidence(w: _Wiring, op: Any) -> None:
+    (hidden, e), (dst,), (key,) = op.inputs, op.outputs, op.weights
+    w.pk.v41_dspark_confidence_layer(w.input(op, hidden), w.input(op, e), w.weight(op, key),
+                                     w.output(op, dst, dtype="fp32"), grid_dim=(1, 1, 1), block_dim=BLOCK)
+
+
 REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "embedding": _embedding,
     "rmsnorm_hopper": _rmsnorm,
@@ -774,6 +799,8 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "v41_engram_gather_host_sm90": _engram_gather,
     "v41_engram_projection": _engram_projection,
     "v41_engram_gate_sm90": _engram_gate,
+    "v41_dspark_features_sm90": _dspark_features,
+    "v41_dspark_confidence_sm90": _dspark_confidence,
 }
 
 
@@ -851,7 +878,7 @@ class _Wiring:
         return t
 
     def weight(self, op: Any, key: str) -> Any:
-        tensor = self.weights.get((op.index, key))
+        tensor = self.weights.get((op.attrs.get("weight_from", op.index), key))  # a DSpark head row reads row 0's
         if tensor is None and key in ("cos", "sin") and op.name in V41_ROPE_OPS:
             return self.pk.attach_input(torch_tensor=self.rope_table(op, key), name=self._name(op, key))
         if tensor is None:
@@ -1523,8 +1550,8 @@ def _placeholder_weights(torch: Any, plan: Any, pmap: Any) -> dict[tuple[int, st
     out: dict[tuple[int, str], Any] = {}
     for op in plan.ops:
         for key, shape in op.weights.items():
-            if op.name == "engram_gather":
-                continue  # the table is host-resident (HostTable), never a device weight
+            if op.name == "engram_gather" or "weight_from" in op.attrs:
+                continue  # a host-resident table (HostTable), or another op's weight
             shape = (op.repeat * shape[0], *shape[1:]) if op.repeat > 1 else tuple(shape)
             names = groups.get((op.index, key), [])
             record = next((pmap.packed[n] for n in names if n in pmap.packed), None)
@@ -1544,7 +1571,8 @@ def _placeholder_weights(torch: Any, plan: Any, pmap: Any) -> dict[tuple[int, st
 
 def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
                   packed_release: bool = False, world: int = 1, rank: int = 0,
-                  compile_to: Path | None = None, engram_host: bool = False, drop_engram: bool = False) -> int:
+                  compile_to: Path | None = None, engram_host: bool = False, drop_engram: bool = False,
+                  dspark_heads_rows: int | None = None) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -1562,7 +1590,9 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     `engram_host` (a config.json, world 1): the host-resident Engram module plan (`build_engram_host_plan`) instead
     of the decoder, each layer's table an uninitialized CPU placeholder standing in for the pinned host mapping.
     `drop_engram`: the decoder without its Engram lookups (`drop_engram_layers=True`), the scope the benches run
-    under W4A8_DROP_ENGRAM=1 (single_card.release_cut); the plan records the dropped layers."""
+    under W4A8_DROP_ENGRAM=1 (single_card.release_cut); the plan records the dropped layers.
+    `dspark_heads_rows` (a config.json, world 1): the DSpark heads module plan (`build_dspark_heads_plan`) for that
+    many draft rows instead of the decoder."""
     from superinfer.mpk.builders import weights as plan_weights
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.engram import build_engram_host_plan
@@ -1572,11 +1602,15 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     if engram_host and drop_engram:
         print("REGISTER-ONLY refused: --engram-host and --drop-engram are exclusive")
         return 1
+    if dspark_heads_rows is not None and (not shape_only or world != 1 or engram_host or drop_engram):
+        print("REGISTER-ONLY refused: --dspark-heads registers from a config.json, world 1, without the Engram flags")
+        return 1
     if engram_host and (not shape_only or world != 1):
         print("REGISTER-ONLY refused: --engram-host registers from a config.json, world 1 (every rank runs the same "
               "module over the one host copy)")
         return 1
     plan = (build_engram_host_plan(cfg) if engram_host
+            else dspark_heads.build_dspark_heads_plan(cfg, rows=dspark_heads_rows) if dspark_heads_rows is not None
             else build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1,
                                  drop_engram_layers=drop_engram))
     if plan.dropped_engram_layers:
@@ -1627,8 +1661,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             weights = {}
             for op in plan.ops:
                 for key, shape in op.weights.items():
-                    if op.name == "engram_gather":
-                        continue  # the table is host-resident (HostTable), never a device weight
+                    if op.name == "engram_gather" or "weight_from" in op.attrs:
+                        continue  # a host-resident table (HostTable), or another op's weight
                     shape = (op.repeat * shape[0], *shape[1:]) if op.repeat > 1 else tuple(shape)
                     dtype = torch.float32 if key in plan_weights._FP32_WEIGHTS else torch.bfloat16
                     weights[(op.index, key)] = torch.empty(shape, dtype=dtype)
@@ -1718,6 +1752,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --register-only CONFIG: the host-resident Engram module plan instead of the decoder")
     p.add_argument("--drop-engram", action="store_true",
                    help="with --register-only: the decoder without its Engram lookups (the W4A8_DROP_ENGRAM scope)")
+    p.add_argument("--dspark-heads", type=int, metavar="ROWS",
+                   help="with --register-only CONFIG: the DSpark heads module plan for ROWS draft rows")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
@@ -1749,7 +1785,7 @@ def main(argv: list[str] | None = None) -> int:
         return register_only(a.register_only, a.tokens, [int(t) for t in a.prompt.split(",")],
                              target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
                              rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host,
-                             drop_engram=a.drop_engram)
+                             drop_engram=a.drop_engram, dspark_heads_rows=a.dspark_heads)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only, --register-only or --coverage")
