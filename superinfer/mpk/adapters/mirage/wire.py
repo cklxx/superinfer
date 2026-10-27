@@ -643,12 +643,14 @@ def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out:
                 act: bool = False) -> None:
     """Routed experts whose weights stayed packed: v41_moe_packed_sm90. grid.x is the expert stride, one task per
     routed (token, slot) pair up to the expert count, so at decode each active expert has its own task; grid.y
-    cuts each expert's rows so the grid stays near PACKED_LINEAR_TASKS tasks. act: experts_act fused (E2), `out` the
-    (B, top-k, I) activation, grid.y cutting its I columns."""
+    cuts each expert's rows so the busy tasks stay near PACKED_LINEAR_TASKS (patch 0033): a slot whose expert another
+    rank holds exits at once, so the cut counts the slots expected here, stride x held / experts (1.5 of 6 at R 1
+    on a world-4 rank: 72 column tasks, not 18). act: experts_act fused (E2), `out` the (B, top-k, I) activation,
+    grid.y cutting its I columns."""
     codes, scale, fmt = operand
     routing = w.input(op, "routing_indices")
     stride = min(routing.dim(0), out.dim(0) * out.dim(1))  # the active experts are global ids, held here or not
-    rows = _packed_rows(out.dim(2), max(1, PACKED_LINEAR_TASKS // stride))
+    rows = _packed_rows(out.dim(2), max(1, PACKED_LINEAR_TASKS * routing.dim(0) // (stride * codes.dim(0))))
     w.pk.v41_moe_packed_layer(input=x, weight=codes, scale=scale, moe_routing_indices=routing,
                               moe_mask=w.input(op, "moe_mask"), output=out,
                               grid_dim=(stride, out.dim(2) // rows, 1), block_dim=BLOCK, fmt=fmt, w13=w13,
