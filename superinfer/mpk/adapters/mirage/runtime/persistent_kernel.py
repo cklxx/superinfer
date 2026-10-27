@@ -2636,6 +2636,25 @@ class PersistentKernel:
         self._v41_task("v41_engram_gate_sm90", [hidden, kv, q_weight, k_weight, output], [(-1, -1, -1)] * 5,
                        grid_dim, block_dim, bits)
 
+    def v41_dspark_features_layer(self, features: tuple[DTensor, DTensor, DTensor], output: DTensor, *,
+                                  grid_dim: tuple, block_dim: tuple):
+        """DSpark main_proj's input (v41_dspark_hopper.cuh, patch 0009): the residual stream entering each of the
+        three dspark_target_layer_ids layers, bf16 (B, H) each -> output bf16 (B, 3 * H), [a | b | c]."""
+        assert len(features) == 3 and output.num_dims == 2 and grid_dim == (1, 1, 1)
+        assert all(f.num_dims == 2 and f.dtype == bfloat16 for f in features) and output.dtype == bfloat16
+        assert output.dim(1) == 3 * features[0].dim(1)
+        self._v41_task("v41_dspark_features_sm90", [*features, output], [(-1, -1, -1)] * 4, grid_dim, block_dim, [])
+
+    def v41_dspark_confidence_layer(self, hidden: DTensor, embedding: DTensor, weight: DTensor, output: DTensor, *,
+                                    grid_dim: tuple, block_dim: tuple):
+        """The DSpark confidence head (v41_dspark_hopper.cuh, patch 0009): hidden bf16 (B, H), the row's Markov
+        embedding bf16 (B, R), weight bf16 (1, H + R) -> output fp32 (B, 1), sigmoid([hidden | e] . w)."""
+        assert hidden.num_dims == embedding.num_dims == weight.num_dims == output.num_dims == 2
+        assert grid_dim == (1, 1, 1) and output.dtype == float32
+        assert weight.dim(1) == hidden.dim(1) + embedding.dim(1)
+        self._v41_task("v41_dspark_confidence_sm90", [hidden, embedding, weight, output], [(-1, -1, -1)] * 4,
+                       grid_dim, block_dim, [])
+
     def splitk_linear_layer(
         self,
         input: DTensor,
