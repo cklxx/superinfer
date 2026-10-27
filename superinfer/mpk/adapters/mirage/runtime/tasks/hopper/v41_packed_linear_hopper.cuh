@@ -485,59 +485,139 @@ __device__ __forceinline__ void
   uint8_t const *sw = static_cast<uint8_t const *>(sw_ptr);
   uint8_t const *ss = static_cast<uint8_t const *>(ss_ptr);
   T *out = static_cast<T *>(output_ptr);
+  // Rows of a warp whose weight loads go out together: 5 (a 40-column task's
+  // 5 rows a warp at 256 threads) at one row, where a row's few dependent
+  // load rounds left the warp waiting (18.9 -> 13.0 us warm, sm_89); 2 past
+  // it, where the task is issue-bound and more rows only add code.
+  constexpr int RW = BATCH == 1 ? 5 : 2;
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   int const num_warps = blockDim.x / 32;
-  for (int r = warp; r < ROWS; r += num_warps) {
-    float total[BATCH], acc[BATCH];
+  // This rank's routed experts, once per warp (not per row): lane l of word i
+  // holds expert 32 i + l's live tokens, 4 bits each; routed[i] the ballot.
+  constexpr int WORDS = (LOCAL_EXPERTS + 31) / 32;
+  uint32_t mine[WORDS], routed[WORDS];
 #pragma unroll
-    for (int b = 0; b < BATCH; b++) {
-      acc[b] = 0.0f;
-    }
-    // the shared expert: x_shared as shared_w2 stored it
-    v41_packed_row_dot<T, V41_PACKED_FP8, KS, BATCH>(
-        sw + static_cast<size_t>(r) * KS, ss + r * (KS / 32), sx, KS, lane,
-        acc);
+  for (int i = 0; i < WORDS; i++) {
+    mine[i] = 0;
+    if (32 * i + lane < LOCAL_EXPERTS) {
+      int const e = EXPERT_LO + 32 * i + lane;
 #pragma unroll
-    for (int b = 0; b < BATCH; b++) {
-      total[b] = static_cast<float>(T(v41_packed_warp_sum(acc[b])));
-    }
-    for (int base = 0; base < LOCAL_EXPERTS; base += 32) {
-      int const e = EXPERT_LO + base + lane;
-      uint32_t mine = 0; // lane's expert: the live tokens routed to it
-      if (base + lane < LOCAL_EXPERTS) {
-#pragma unroll
-        for (int b = 0; b < BATCH; b++) {
-          int const slot = b < num_rows ? routing[e * BATCH + b] : 0;
-          if (slot > 0) {
-            mine |= static_cast<uint32_t>(slot) << (4 * b);
-          }
+      for (int b = 0; b < BATCH; b++) {
+        int const slot = b < num_rows ? routing[e * BATCH + b] : 0;
+        if (slot > 0) {
+          mine[i] |= static_cast<uint32_t>(slot) << (4 * b);
         }
       }
-      uint32_t routed = __ballot_sync(0xffffffff, mine != 0);
-      while (routed) {
-        int const l = __ffs(static_cast<int>(routed)) - 1;
-        routed &= routed - 1;
-        uint32_t const slots = __shfl_sync(0xffffffff, mine, l);
-        size_t const row = static_cast<size_t>(base + l) * N + r;
+    }
+    routed[i] = __ballot_sync(0xffffffff, mine[i] != 0);
+  }
+  // RW of the warp's rows at a time (rows warp, warp + num_warps,
+  // ...), their weight loads issued together: a row's dot is a few dependent
+  // load rounds, so one row at a time left the warp waiting on memory. Each
+  // row's sums run in the order they did one row at a time (bit-identical).
+  for (int r0 = warp; r0 < ROWS; r0 += RW * num_warps) {
+    float total[RW][BATCH];
+    bool live[RW];
 #pragma unroll
-        for (int b = 0; b < BATCH; b++) {
-          acc[b] = 0.0f;
+    for (int k = 0; k < RW; k++) {
+      int const r = r0 + k * num_warps;
+      live[k] = r < ROWS;
+      float acc[BATCH];
+#pragma unroll
+      for (int b = 0; b < BATCH; b++) {
+        acc[b] = 0.0f;
+      }
+      // the shared expert: x_shared as shared_w2 stored it
+      if (live[k]) {
+        v41_packed_row_dot<T, V41_PACKED_FP8, KS, BATCH>(
+            sw + static_cast<size_t>(r) * KS, ss + r * (KS / 32), sx, KS, lane,
+            acc);
+      }
+#pragma unroll
+      for (int b = 0; b < BATCH; b++) {
+        total[k][b] = static_cast<float>(T(v41_packed_warp_sum(acc[b])));
+      }
+    }
+#pragma unroll
+    for (int i = 0; i < WORDS; i++) {
+      uint32_t left = routed[i];
+      while (left) {
+        int const l = __ffs(static_cast<int>(left)) - 1;
+        left &= left - 1;
+        uint32_t const slots = __shfl_sync(0xffffffff, mine[i], l);
+        size_t const expert_row = static_cast<size_t>(32 * i + l) * N;
+        float acc[RW][BATCH];
+#pragma unroll
+        for (int k = 0; k < RW; k++) {
+#pragma unroll
+          for (int b = 0; b < BATCH; b++) {
+            acc[k][b] = 0.0f;
+          }
         }
-        v41_packed_routed_dot<T, V41_PACKED_FP4, K, BATCH, TOPK, false>(
-            w + row * ROW_BYTES, s + row * (K / 32), act, slots, lane, acc);
+        constexpr int GROUPS = K / 32;
+#pragma unroll 2
+        for (int g = lane; g < GROUPS; g += 32) {
+          uint4 q[RW];
+          uint8_t sc[RW];
 #pragma unroll
-        for (int b = 0; b < BATCH; b++) {
-          int const slot = (slots >> (4 * b)) & 15;
-          if (slot) {
-            float const y = static_cast<float>(T(v41_packed_warp_sum(acc[b])));
-            total[b] = fmaf(y, weight[b * TOPK + slot - 1], total[b]);
+          for (int k = 0; k < RW; k++) {
+            size_t const row = expert_row + r0 + k * num_warps;
+            if (live[k]) {
+              q[k] = __ldg(reinterpret_cast<uint4 const *>(w + row * ROW_BYTES + g * 16));
+              sc[k] = s[row * (K / 32) + g];
+            }
+          }
+#pragma unroll
+          for (int k = 0; k < RW; k++) {
+            if (!live[k]) {
+              continue;
+            }
+            float v[32];
+            uint32_t const words[4] = {q[k].x, q[k].y, q[k].z, q[k].w};
+#pragma unroll
+            for (int wi = 0; wi < 4; wi++) {
+#pragma unroll
+              for (int j = 0; j < 2; j++) {
+                float2 a2, b2;
+                v41_packed_e2m1x4(words[wi] >> (16 * j), a2, b2);
+                v[8 * wi + 4 * j] = a2.x;
+                v[8 * wi + 4 * j + 1] = a2.y;
+                v[8 * wi + 4 * j + 2] = b2.x;
+                v[8 * wi + 4 * j + 3] = b2.y;
+              }
+            }
+            float const scale = v41_packed_ue8m0(sc[k]) * V41_PACKED_FP4_UNIT;
+#pragma unroll
+            for (int b = 0; b < BATCH; b++) {
+              int const slot = (slots >> (4 * b)) & 15;
+              if (slot) {
+                acc[k][b] = fmaf(v41_packed_dot32(v, act + (b * TOPK + slot - 1) * K + g * 32), scale,
+                                 acc[k][b]);
+              }
+            }
+          }
+        }
+#pragma unroll
+        for (int k = 0; k < RW; k++) {
+#pragma unroll
+          for (int b = 0; b < BATCH; b++) {
+            int const slot = (slots >> (4 * b)) & 15;
+            if (slot) {
+              float const y = static_cast<float>(T(v41_packed_warp_sum(acc[k][b])));
+              total[k][b] = fmaf(y, weight[b * TOPK + slot - 1], total[k][b]);
+            }
           }
         }
       }
     }
     if (lane == 0) {
-      for (int b = 0; b < num_rows; b++) {
-        out[b * N + r] = T(total[b]);
+#pragma unroll
+      for (int k = 0; k < RW; k++) {
+        if (live[k]) {
+          for (int b = 0; b < num_rows; b++) {
+            out[b * N + r0 + k * num_warps] = T(total[k][b]);
+          }
+        }
       }
     }
   }
