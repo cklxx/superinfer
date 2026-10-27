@@ -3,7 +3,7 @@
 # One row per check, `OK <name>: ...` or `FAIL <name>: ...`; every row runs; the last line is
 # PREFLIGHT-DESKTOP <stage>: PASS | FAIL. Exit 0 only on PASS. One FAIL means: do not rent.
 #
-#   LAUNCH_BALANCE_USD=<balance> scripts/preflight-desktop.sh single|single-real|eight|dspark
+#   LAUNCH_BALANCE_USD=<balance> scripts/preflight-desktop.sh single|single-real|four|eight|dspark
 #
 # PREFLIGHT_PYTEST (default: the full suite) is the tests row's command; tests override it so they do not recurse.
 # PREFLIGHT_REHEARSAL (default: the stage's dry run) is the rehearsal row's command; tests feed it stale verdicts.
@@ -11,7 +11,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 STAGE=${1:-}
-case "$STAGE" in single|single-real|eight|dspark) ;; *) echo "usage: $0 single|single-real|eight|dspark" >&2; exit 2 ;; esac
+case "$STAGE" in single|single-real|four|eight|dspark) ;; *) echo "usage: $0 single|single-real|four|eight|dspark" >&2; exit 2 ;; esac
 PY="${PYTHON:-$( [ -x .venv/bin/python ] && echo .venv/bin/python || echo python3 )}"
 export TMPDIR="${TMPDIR:-/data/tmp}"
 mkdir -p "$TMPDIR"
@@ -61,6 +61,7 @@ check convert '^OK convert:' "$PY" -m scripts.launch_guard convert docs/reports/
 case "$STAGE" in
   single) pattern='^BENCH-W4A8: DRY-RUN PASS .*\[layout \(1, 1, 1\)\]'; cmd=(scripts/bench-w4a8.sh --dry-run --layout single) ;;
   single-real|eight) pattern='^BENCH-eight-W4A8: PASS dry-run'; cmd=(scripts/bench-eight-w4a8.sh --dry-run) ;;
+  four) pattern='^BENCH-eight-W4A8: PASS dry-run'; cmd=(scripts/bench-eight-w4a8.sh --dry-run --world 4) ;;
   dspark) pattern='^DSPARK-BENCH: PASS'; cmd=(scripts/bench-dspark.sh --dry-run) ;;
 esac
 if [ -n "${PREFLIGHT_REHEARSAL:-}" ]; then cmd=(bash -c "$PREFLIGHT_REHEARSAL"); fi
