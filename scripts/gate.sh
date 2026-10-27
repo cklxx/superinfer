@@ -11,6 +11,8 @@
 #   manifest-check  scripts/manifest-crosscheck-release.py on the 48 real shard headers in $MANIFEST_HEADERS
 #                   (default /data/tmp/si-manifest-headers; not in the repo): MANIFEST-CHECK: PASS 0 mismatches (item 2).
 #                   Without that directory it prints `GATE SKIP manifest-check` and does not count as a pass
+#   tree-G2/G3      docs/STATUS.md source gates: no NotImplementedError in builders/bind.py; no `mirage` in superinfer/
+#                   outside superinfer/mpk/adapters/ (tracked and untracked-unignored .py)
 #   pytest          the KEEP tests of docs/reports/artifacts/test-inventory.tsv (scripts and HTTP routes, black-box)
 set -uo pipefail
 export TMPDIR=${TMPDIR:-/data/tmp}
@@ -50,6 +52,14 @@ ownership() {  # ownership WORLD: regenerate the strict-ownership map and compar
     --out "$out" | tail -n 1 && cmp "$out" "docs/reports/artifacts/v41-ownership-w$1.tsv" && echo "OWNERSHIP w$1: identical"
 }
 for w in 4 8; do run "ownership-w$w" "^OWNERSHIP w$w: identical" ownership "$w"; done
+py_files() { git ls-files -co --exclude-standard -- "$@" | grep '[.]py$'; }
+tree_g2() { echo "TREE G2 $(grep -c NotImplementedError superinfer/mpk/builders/bind.py) NotImplementedError in bind.py"; }
+tree_g3() {
+  local hits; hits=$(py_files superinfer | grep -v '^superinfer/mpk/adapters/' | xargs grep -il mirage)
+  echo "TREE G3 $(printf '%s' "$hits" | grep -c .) files name mirage outside superinfer/mpk/adapters/ ${hits//$'\n'/ }"
+}
+run tree-G2 '^TREE G2 0 ' tree_g2
+run tree-G3 '^TREE G3 0 ' tree_g3
 HEADERS=${MANIFEST_HEADERS:-/data/tmp/si-manifest-headers}
 if [ -d "$HEADERS" ]; then
   run manifest-check '^MANIFEST-CHECK: PASS 0 mismatches' "$PY" scripts/manifest-crosscheck-release.py "$HEADERS"
