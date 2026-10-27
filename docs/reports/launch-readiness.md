@@ -11,7 +11,7 @@ for this report.
 |---|---|---:|---|
 | `single` | 1×H200, fixture | 130 min, **$7.58** (start at ≥ $9.47) | PASSed once, but **no log of that pass is in the repo**; rerun needed for evidence |
 | `single-real` | 1×H200, rank-0 shard | 85 min, $4.95 (start at ≥ $6.19) | `single_card load-only` exists; CPU dry run PASS on the real headers; device path UNTESTED |
-| `four` | 4×H200, release (4,4,4) | 130 min, **$51.85** (start at ≥ $64.81) | CPU proof PASS (`--cpu-fixture --world 4`); device run UNTESTED; node-bootstrap has no `four` stage yet |
+| `four` | 4×H200, release (4,4,4) | 130 min, **$51.85** (start at ≥ $64.81) | CPU proof PASS (`--cpu-fixture --world 4`); device run UNTESTED; bootstrap/preflight support `four` (PRs #62/#63; `scripts/node-bootstrap.sh:24`, `scripts/preflight-node.sh:23`) |
 | `eight` | 8×H200, release | 130 min, **$106.06** (start at ≥ $132.57) | never produced a device number; every guard below is in place |
 | `dspark` | inside `eight` | — | **BLOCKED**: `--device` refuses; SM90 lacks the speculative tasks and the DSpark heads (§3). CPU executor, plan and contract only |
 
@@ -237,9 +237,14 @@ rank-0..3.stdout, topology).
 Abort points (`launch_guard envelope four`, 130 min, $51.85): T+30 `NODE-PREFLIGHT: PASS` and the snapshot complete;
 T+120 a `BENCH-eight-W4A8` verdict line; T+130 instance destroyed.
 
-**Blocked on the node scripts:** `node-bootstrap.sh --stage` and `preflight-node.sh` accept only
-single|single-real|eight, so `four` has no bootstrap row set yet (4 cards, OpenMPI and mpi4py, ~540 GB disk); until
-they do, `--stage eight` would demand 8 cards.
+**Node scripts support `four`** (main `075fee6`): use `node-bootstrap.sh --stage four` and
+`preflight-node.sh four`, not `--stage eight`. PR #62 (`ca01373`, found with
+`git log -S'four)' --oneline -- scripts/preflight-node.sh`) adds `four) CARDS=4 DISK_GB=540`
+at `scripts/preflight-node.sh:23`; line 30 selects the MPI, compile-paths, snapshot and fabric checks.
+PR #63 (`aca3d72`) adds bootstrap acceptance at `scripts/node-bootstrap.sh:24` and the multi-rank branch at
+lines 34–36: install OpenMPI when running as root and `mpirun` is absent. Lines 51–55 install `mpi4py` and
+`nvidia-nvshmem-cu12==3.8.0` and create the `libnvshmem_host.so` link; lines 59/63 run the `four` preflights
+before and after the native build. These source checks establish stage support, not a device-run result.
 
 **UNTESTED on a device:** the `mpirun -n 4` launch, `bench-rank --world 4`, NVSHMEM with 4 PEs, the 70.82 GiB per
 card load, and every timing. On this desktop the device run stops at `BENCH-eight-W4A8: FAIL ValueError:
