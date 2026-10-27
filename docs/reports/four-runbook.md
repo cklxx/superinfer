@@ -124,7 +124,7 @@ It prints the plan first, then `STEP <n> <name>: …` as each step starts and en
 | # | step | est min | timeout min | command | verdict line |
 |---|---|---|---|---|---|
 | 1 | setup | 25 | 35 | `node-run.sh four --setup-only` (the T+30 gate as above) | `NODE-RUN four: PASS setup: …` |
-| 2 | selftest | 2 | 5 | `nvshmem-selftest.sh` | `NVSHMEM-SELFTEST:` |
+| 2 | selftest | 2 | 5 | `nvshmem-selftest.sh`; job connectivity must be 1 (P2P with atomics), or the P2P-only megakernel's init_kernel traps: without its PASS, steps 4–8 are SKIP naming its line (step 9, world size 1, still runs) | `NVSHMEM-SELFTEST:` |
 | 3 | alpha | 3 | 6 | `WORLD=4 nvshmem-alpha.sh`, report `<run>/alpha-measured-4xh200.json` | `NVSHMEM-ALPHA:` |
 | 4 | ref-l2 | 15 | 25 | `node-reference-check.sh` (layers 0–1, 64 in; it also installs the reference venv) | `REFERENCE-CHECK:` |
 | 5 | ref-l4 | 10 | 15 | `node-reference-check.sh --layers 4` (1100 in) | `REFERENCE-CHECK layers 4:` |

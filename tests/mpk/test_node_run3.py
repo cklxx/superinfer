@@ -45,6 +45,15 @@ def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_s
     assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 7 PASS, 1 FAIL, 1 TIMEOUT, 1 SKIP of 10 steps")
 
 
+def test_without_the_nvshmem_self_test_pass_the_megakernel_steps_are_skipped_by_name(tmp_path):
+    line = "NVSHMEM-SELFTEST: FAIL 4 PEs, NVSHMEM job connectivity 3 is not P2P with atomics"
+    done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", **{**STUBS, "NODE_RUN_SELFTEST": f"echo '{line}'; exit 1"})
+    assert [k for k, v in status.items() if v == "SKIP"] == ["ref-l2", "ref-l4", "ref-full", "profile", "bench"]
+    assert status["bench-local"] == "PASS" and status["collect"] == "PASS"
+    assert f"STEP 8 bench: SKIP in 0 min (est 25): needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without " \
+           f"P2P atomics); step 2: {line}" in done.stdout
+
+
 def _four_sm90_cards() -> bool:
     if shutil.which("nvidia-smi") is None:
         return False
@@ -56,6 +65,7 @@ def _four_sm90_cards() -> bool:
 @pytest.mark.skipif(_four_sm90_cards(), reason="needs a device-poor box: four SM90 cards would run the real steps")
 def test_unstubbed_setup_and_benches_go_through_node_run_and_fail_by_name_without_cards(tmp_path):
     stubs = {k: "true" for k in STUBS if k not in ("NODE_RUN_SETUP", "NODE_RUN_BENCH", "NODE_RUN_BENCH_LOCAL")}
+    stubs["NODE_RUN_SELFTEST"] = STUBS["NODE_RUN_SELFTEST"]  # the benches need its PASS
     done, status = run3(tmp_path, "--cpu", **stubs)
     assert (status["setup"], status["bench"], status["bench-local"]) == ("FAIL", "FAIL", "FAIL")
     lines = {line.split(":")[0]: line for line in done.stdout.splitlines() if " min (est " in line}
