@@ -224,17 +224,20 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     commit = _commit()  # Resolve before loading weights or running an untraceable measurement.
     from superinfer.engine._safetensors import load_checkpoint
     from superinfer.mpk.builders.bind import bind_runtime
-    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph, hc_refusal
     from superinfer.mpk.builders.weights import map_parameters, open_checkpoint
 
     index = open_checkpoint(model)
     cfg = index.config
     text = cfg.get("text_config", cfg)
     argmax_tasks = _argmax_tasks(text["vocab_size"], runtime_name, world)
+    # the hc trunk runs on the CPU runtime only; a device plan carries one residual stream (hc_refusal)
     plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, argmax_tasks=argmax_tasks,
-                           drop_engram_layers=DROP_ENGRAM)
+                           drop_engram_layers=DROP_ENGRAM, hc=None if runtime_name == "cpu" else False)
     log(f"plan: {len(plan.ops)} ops, activations {plan.dtype}, weights {plan.weights}, "
         f"{plan.param_bytes / 2**30:.2f} GiB")
+    if runtime_name != "cpu" and hc_refusal(cfg):
+        log(f"plan: {hc_refusal(cfg)}")
     t = time.perf_counter()
     runtime = bind_runtime(plan, device=runtime_name, max_batch_size=1, max_model_len=protocol.prompt + protocol.out,
                            weights=map_parameters(index, plan), config=cfg, world=world, rank=rank)
@@ -427,7 +430,8 @@ def release_cut(world: int = 8, protocol: Protocol | None = None) -> dict[str, A
 
     protocol = protocol or PROTOCOL
     index = weights.release_index()
-    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
+    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM,
+                           hc=False)  # the device plan: one residual stream (hc_refusal)
     pmap = weights.map_parameters(index, plan)
     shards = tp_shards(plan, world, config=index.config)
     held = [device_weight_bytes(s.plan, rank_parameters(pmap, plan, s)) for s in shards]
@@ -452,7 +456,8 @@ def fixture_device_bytes() -> int:
     from superinfer.mpk.builders.weights import map_parameters
 
     index = fixture.fixture_index()
-    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out, drop_engram_layers=DROP_ENGRAM)
+    plan = build_v41_graph(index.config, seq_len=PROTOCOL.prompt, max_new=PROTOCOL.out, drop_engram_layers=DROP_ENGRAM,
+                           hc=False)  # the device plan (hc_refusal)
     return device_weight_bytes(plan, map_parameters(index, plan))
 
 
@@ -500,7 +505,7 @@ def target_plan(world: int, protocol: Protocol | None = None, *, fixture_root: P
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.adapters.mirage.bind import device_weight_bytes, packed_refusal
     from superinfer.mpk.builders import fixture, weights
-    from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES, build_v41_graph
+    from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES, build_v41_graph, hc_refusal
     from superinfer.mpk.builders.tp_shard import rank_bytes, rank_parameters, tp_shards
 
     protocol = protocol or PROTOCOL
@@ -514,7 +519,8 @@ def target_plan(world: int, protocol: Protocol | None = None, *, fixture_root: P
         index = weights.release_index()
     cfg = index.config
     text = cfg.get("text_config", cfg)
-    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
+    # the device plan: one residual stream; the hc trunk is refused and recorded (hc_refusal), like Engram
+    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM, hc=False)
     pmap = weights.map_parameters(index, plan)
     shards, kinds = None, {}
     if world == 1:
@@ -568,6 +574,8 @@ def target_plan(world: int, protocol: Protocol | None = None, *, fixture_root: P
             engram_refusal = str(exc)
             break
     log(f"DRY engram: {engram_refusal}" if engram_refusal else "DRY engram: modelled or absent, not refused")
+    hc_refused = hc_refusal(cfg)
+    log(f"DRY hc: {hc_refused.removeprefix('hc ')}" if hc_refused else "DRY hc: absent from the config, not refused")
     release = cfg["fixture"]["release_layers"] if world == 1 else range(text["num_hidden_layers"])
     tables = sum(text.get("engram_num_embeddings", [])) * text.get("engram_head_dim", 0) * 2  # bf16 rows
     if world > 1 and tables:
@@ -589,11 +597,13 @@ def target_plan(world: int, protocol: Protocol | None = None, *, fixture_root: P
     return {"plan": plan, "pmap": pmap, "shards": shards, "plans": plans, "maps": maps, "rank_bytes": held,
             "unmapped": unmapped, "collectives": collectives, "kinds": kinds, "weights": plan.weights,
             "layers": text["num_hidden_layers"], "config": cfg, "engram_refusal": engram_refusal,
+            "hc_refusal": hc_refused,
             "engram_layers": [release[i] for i in text.get("engram_layer_ids", [])],
             "target": {"layout": [world, world, world], "cards": world,
                        "target": "G3 fixture (~63 GB in use)" if world == 1 else f"release ({world},{world},{world}) shard",
                        "target_mapped_weight_bytes_per_card": max(held), "target_stored_bytes_per_card": stored,
-                       "target_device_refusal": engram_refusal.splitlines()[0] if engram_refusal else None,
+                       "target_device_refusal": "; ".join(r for r in (
+                           engram_refusal.splitlines()[0] if engram_refusal else None, hc_refused) if r) or None,
                        "collective_count": collectives[0]}}
 
 
@@ -760,7 +770,8 @@ def bench_eight(model: Path, protocol: Protocol, *, alpha: float | None = ALPHA_
     from superinfer.mpk.builders.tp_shard import tp_shards
 
     index = weights.open_checkpoint(model)
-    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
+    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM,
+                           hc=False)  # the device plan (hc_refusal)
     shards = tp_shards(plan, world, config=index.config)  # check_tp_shards fixes every rank's allreduce count
     layers = [c.get("text_config", c)["num_hidden_layers"]
               for c in (index.config, json.loads(weights.FIXTURE_CONFIG.read_text()))]
@@ -859,7 +870,8 @@ def rank_device_weights(model: Path, rank: int, world: int, protocol: Protocol |
 
     protocol = protocol or PROTOCOL
     index = weights.open_checkpoint(model)
-    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
+    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM,
+                           hc=False)  # the device plan (hc_refusal)
     pmap = weights.map_parameters(index, plan)
     shard = tp_shards(plan, world, config=index.config)[rank]
     params = rank_parameters(pmap, plan, shard)

@@ -278,6 +278,9 @@ _GLOBAL_RULES: dict[str, tuple[tuple[str, ...], ...]] = {
     "norm.weight": (("norm.weight",),),
     "lm_head": (("head.weight",), ("lm_head.weight",)),
 }
+# the hyper-connection fn (norm weight folded in), scale and base of each sub-layer, F32 (deepinfer hugging_face)
+_LAYER_RULES.update({f"hc_{site}_{part}": ((f"{{p}}.hc_{site}_{part}",),)
+                     for site in ("attn", "ffn") for part in ("fn", "scale", "base")})
 _LAYER_RULES["engram.embed.weight"] = (("{p}.engram.embed.weight",),)
 _LAYER_RULES["engram.wkv"] = (("{p}.engram.wkv.weight",),)
 _LAYER_RULES["engram.q_weight"] = (("{p}.engram.q_weight",),)
@@ -420,7 +423,8 @@ def _keep_packed(index: CheckpointIndex, op: Any, key: str, found: list[str], th
 # --- fusion: checkpoint tensors -> plan weights (every adapter) ---------------------------------------------------
 
 # Plan weights a task reads as fp32 (the router's correction bias, the attention sinks): never rounded to bf16.
-_FP32_WEIGHTS = {"gate.bias", "attn_sink"}
+_FP32_WEIGHTS = {"gate.bias", "attn_sink"} | {f"hc_{site}_{part}" for site in ("attn", "ffn")
+                                               for part in ("fn", "scale", "base")}
 
 
 def fuse_weights(plan: Any, pmap: ParameterMap, tensors: dict[str, Any]) -> dict[tuple[int, str], Any]:
@@ -793,7 +797,7 @@ def _synthetic_tensors(t: Mapping[str, Any]) -> list[tuple[str, dict[str, tuple[
         if ratio and layer in t.get("index_source_layer_ids", ()):  # the index query and head weights
             tensors |= {f"{p}.attn.indexer.wq_b.weight": ("BF16", (ih * idim, ql)),
                         f"{p}.attn.indexer.weights_proj.weight": ("BF16", (ih, h))}
-        for site in ("attn", "ffn"):  # hyper-connection mixers, unused by the plan
+        for site in ("attn", "ffn"):  # hyper-connection mixers (the hc ops; a hc=False device plan leaves them unused)
             tensors |= {f"{p}.hc_{site}_base": ("F32", ((2 + hc) * hc,)),
                         f"{p}.hc_{site}_fn": ("F32", ((2 + hc) * hc, hc * h)), f"{p}.hc_{site}_scale": ("F32", (3,))}
         shards.append(tensors)

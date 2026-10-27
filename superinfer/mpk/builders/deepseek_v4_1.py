@@ -143,6 +143,8 @@ SM90_ABSENT: dict[str, str] = {
     "index_q_prep": "not in the plan's task table: the runtime adapter supplies RoPE on the index query's last rope "
                     "lanes, E4M3 with one fp32 scale per head, the scales folded into the head weights "
                     "(index_attn.py _quantize_q, non_mx_index_query)",
+    "hc": "not in the plan's task table: no SM90 task computes the hyper-connection mixes (an fp32 prenorm GEMM of "
+          "(2+hc_mult)*hc_mult columns, sigmoid pre/post mixes, Sinkhorn) or applies them to the hc_mult trunk",
     "kv_gather": "not in the plan's task table: the runtime adapter supplies the sliding-window records, then on a "
                  "sparse layer the top-k compressed records, dequantized into the rows the split attends over "
                  "(attn.py forward, v41_attention.attend_topk)",
@@ -374,6 +376,8 @@ def weight_bytes_per_value(op: PlanOp, key: str, nbytes: int) -> float:
     """Device bytes per value of weight `key` of `op` under its weight format (the policy above)."""
     if op.weight_format == "w4a8" and key in W4A8_STORAGE:
         return W4A8_STORAGE[key][1]
+    if key.startswith("hc_"):  # the hyper-connection fn, scale and base are read in fp32
+        return 4
     return nbytes
 
 
@@ -570,9 +574,67 @@ def _resolve_attention_impl(attention_impl: AttentionImpl | None) -> AttentionIm
     return sparse_attention
 
 
+# Hyper-connections (V4.1 `hc_mult`, `hc_shifted`): the residual is hc_mult bf16 streams, the trunk [b, hc, h].
+# Around each sub-layer (site attn, then ffn) DeepInfer's HCLayerMixin._hc_pre (v4_modules/hc.py:360-386) runs, with
+# the shifted half-layer offset: the sub-layer's input is the trunk mixed by the PREVIOUS site's pre mix (the first
+# site's is one-hot on stream 0, hc.py:46-50), and this site's mixes are computed from the trunk it reads: an fp32
+# prenorm GEMM (mixes = trunk @ fn.T * rsqrt(mean(trunk^2) + rms_norm_eps); fn has the norm weight folded in),
+# sigmoid pre/post mixes and the comb logits (tile_kernels mhc/pre_split_mixes_cuda.py:54-64), Sinkhorn over the
+# hc x hc comb (mhc/sinkhorn_cuda.py:33-52). After the sub-layer, post (mhc/post_cuda.py:53-58) writes it back:
+# trunk[o] = post[o] * out + sum_i comb[i, o] * trunk[i]. The sub-layer adds no residual of its own. The last pre
+# mix folds the trunk to one stream before final_norm (deepseek.py:229-233; V4.1 stores no hc_head).
+HC_SITE_OPS = ("hc_pre_apply", "hc_prenorm", "hc_split_mixes", "hc_sinkhorn")
+HC_OPS = frozenset({"hc_expand", "hc_post", *HC_SITE_OPS})
+
+
+def hc_attrs(t: Mapping[str, Any]) -> dict[str, Any]:
+    """The hc scalars of one config: DeepInfer hugging_face/config.py (hc_post_mult_value 2.0 by default) and
+    v4_modules/hc_blocks.py:87-90, 45-47 (pre and Sinkhorn eps are hc_eps, the prenorm eps rms_norm_eps)."""
+    return {"hc_mult": int(t["hc_mult"]), "iters": int(t["hc_sinkhorn_iters"]), "pre_eps": float(t["hc_eps"]),
+            "sinkhorn_eps": float(t["hc_eps"]), "norm_eps": float(t["rms_norm_eps"]),
+            "post_mult": float(t.get("hc_post_mult_value", 2.0))}
+
+
+def hc_refusal(cfg: Mapping[str, Any]) -> str | None:
+    """Why a device plan of this config leaves the hc trunk out, or None when it has none. A device path builds its
+    plan with hc=False (one residual stream) and records this line, as it records the Engram refusal: the numbers
+    it produces are not the faithful model's."""
+    t = _text_config(cfg)
+    if int(t.get("hc_mult") or 1) <= 1:
+        return None
+    return (f"hc refused: hc_mult {t['hc_mult']}, no SM90 task for {', '.join(sorted(HC_OPS))}; the device plan "
+            "carries one residual stream instead of the hyper-connection trunk (non-faithful)")
+
+
+def _hc_site(site: str, stage: str, b: int, h: int, attrs: Mapping[str, Any]) -> list[PlanOp]:
+    """The four ops ahead of sub-layer `site` (attn | ffn): apply the previous pre mix, then this site's mixes."""
+    hc = attrs["hc_mult"]
+    mixes = (2 + hc) * hc
+    kw = {"attrs": dict(attrs, site=site)}
+    return [
+        _absent_op("hc", "hc_pre_apply", stage, inputs={"hc_trunk": (b, hc, h), "hc_pre_mix": (b, hc)},
+                   outputs={"x": (b, h)}, **kw),
+        _absent_op("hc", "hc_prenorm", stage, inputs={"hc_trunk": (b, hc, h)}, outputs={"hc_mixes": (b, mixes)},
+                   weights={f"hc_{site}_fn": (mixes, hc * h)}, **kw),
+        _absent_op("hc", "hc_split_mixes", stage, inputs={"hc_mixes": (b, mixes)},
+                   outputs={"hc_pre_mix": (b, hc), "hc_post_mix": (b, hc), "hc_comb": (b, hc, hc)},
+                   weights={f"hc_{site}_scale": (3,), f"hc_{site}_base": (mixes,)}, **kw),
+        _absent_op("hc", "hc_sinkhorn", stage, inputs={"hc_comb": (b, hc, hc)}, outputs={"hc_comb": (b, hc, hc)}, **kw),
+    ]
+
+
+def _hc_post(site: str, stage: str, b: int, h: int, attrs: Mapping[str, Any]) -> PlanOp:
+    hc = attrs["hc_mult"]
+    return _absent_op("hc", "hc_post", stage, inputs={"x": (b, h), "hc_trunk": (b, hc, h), "hc_post_mix": (b, hc),
+                                                      "hc_comb": (b, hc, hc)},
+                      outputs={"hc_trunk": (b, hc, h)}, attrs=dict(attrs, site=site))
+
+
 def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg: Mapping[str, Any],
                    context: int, dtype: str, attn: AttentionImpl, stage_moe: str = "moe",
-                   n_routed: int | None = None, topk: int | None = None) -> list[PlanOp]:
+                   n_routed: int | None = None, topk: int | None = None,
+                   hc: Mapping[str, Any] | None = None) -> list[PlanOp]:
+    """One decoder layer. `hc` (hc_attrs): the sub-layers add no residual; each is wrapped by its hc site ops."""
     v = {k: val for k, (val, _) in d.items()}
     h, heads, kvh, hd = v["hidden_size"], v["num_attention_heads"], v["num_key_value_heads"], v["head_dim"]
     ql, groups, ol = v["q_lora_rank"], v["o_groups"], v["o_lora_rank"]
@@ -582,6 +644,9 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
     shared = v["n_shared_experts"]
     act_blocker = ((f"swiglu_limit={cfg['swiglu_limit']} clamp is not applied by silu_mul_task_impl",)
                    if cfg.get("swiglu_limit") else ())
+    residual = {} if hc else {"residual": (b, h)}
+    residual_layer = "linear_layer" if hc else "linear_with_residual_layer"
+    tail = [_hc_post("ffn", stage_moe, b, h, hc)] if hc else []
 
     ops = [
         _task_op("rmsnorm_layer", "attn_norm", "attn", b, inputs={"x": (b, h)}, outputs={"x_norm": (b, h)},
@@ -602,14 +667,17 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
     attn_ops = attn(spec)
     ops[3:3] = [op for op in attn_ops if op.name in _BEFORE_Q_B]
     ops += [op for op in attn_ops if op.name not in _BEFORE_Q_B]
+    if hc:
+        ops[0:0] = _hc_site("attn", "attn", b, h, hc)
     ops += [
         _absent_op("inverse_rope", "attn_inverse_rope", "attn", inputs={"attn_out": (b, heads * hd)},
                    outputs={"attn_out": (b, heads * hd)}, weights=_rope_tables(context, v["qk_rope_head_dim"])),
         _task_op("linear_layer", "wv_group", "attn", b, inputs={"attn_out": (b, heads * hd)},
                  outputs={"wv": (b, groups * ol)}, weights={"Wv.group": (ol, v["wv_group_dim"])}, repeat=groups,
                  notes=(f"{groups} linear tasks, one per o_group slice of attn_out",)),
-        _task_op("linear_with_residual_layer", "o_proj", "attn", b, inputs={"wv": (b, groups * ol), "residual": (b, h)},
+        _task_op(residual_layer, "o_proj", "attn", b, inputs={"wv": (b, groups * ol)} | residual,
                  outputs={"x": (b, h)}, weights={"out_proj": (h, groups * ol)}),
+        *([_hc_post("attn", "attn", b, h, hc), *_hc_site("ffn", stage_moe, b, h, hc)] if hc else []),
         _task_op("rmsnorm_layer", "ffn_norm", stage_moe, b, inputs={"x": (b, h)}, outputs={"x_norm": (b, h)},
                  weights={"ffn_norm.weight": (h,)}),
     ]
@@ -620,9 +688,9 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
                      weights={"mlp.w13": (2 * di, h)}),
             _task_op("silu_mul_layer", "mlp_act", "mlp", b, inputs={"gate_up": (b, 2 * di)},
                      outputs={"act": (b, di)}, blockers=act_blocker),
-            _task_op("linear_with_residual_layer", "mlp_w2", "mlp", b, inputs={"act": (b, di), "residual": (b, h)},
+            _task_op(residual_layer, "mlp_w2", "mlp", b, inputs={"act": (b, di)} | residual,
                      outputs={"x": (b, h)}, weights={"mlp.w2": (h, di)}),
-        ]
+        ] + tail
     return ops + [
         _task_op("linear_layer", "router_gate", stage_moe, b, inputs={"x_norm": (b, h)},
                  outputs={"router_logits": (b, n_routed)}, weights={"gate.weight": (n_routed, h)}),
@@ -634,8 +702,8 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
                  weights={"shared_experts.w13": (2 * shared * inter, h)}),
         _task_op("silu_mul_layer", "shared_act", stage_moe, b, inputs={"shared_gate_up": (b, 2 * shared * inter)},
                  outputs={"shared_act": (b, shared * inter)}, blockers=act_blocker),
-        _task_op("linear_with_residual_layer", "shared_w2", stage_moe, b,
-                 inputs={"shared_act": (b, shared * inter), "residual": (b, h)}, outputs={"x_shared": (b, h)},
+        _task_op(residual_layer, "shared_w2", stage_moe, b,
+                 inputs={"shared_act": (b, shared * inter)} | residual, outputs={"x_shared": (b, h)},
                  weights={"shared_experts.w2": (h, shared * inter)}),
         _task_op("moe_w13_linear_layer", "experts_w13", stage_moe, b,
                  inputs={"x_norm": (b, h), "routing_indices": (n_routed, b), "moe_mask": (n_routed + 1,)},
@@ -649,13 +717,14 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
         _absent_op("moe_combine", "moe_combine", stage_moe,
                    inputs={"expert_out": (b, topk, h), "topk_weight": (b, topk), "x_shared": (b, h)},
                    outputs={"x": (b, h)}),
-    ]
+    ] + tail
 
 
 def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dtype: str = "bf16",
                     device: str = "cpu", include_mtp: bool = False,
                     attention_impl: AttentionImpl | None = None, argmax_tasks: int = 1,
-                    weights: str | None = None, drop_engram_layers: bool | tuple[int, ...] = False) -> GraphPlan:
+                    weights: str | None = None, drop_engram_layers: bool | tuple[int, ...] = False,
+                    hc: bool | None = None) -> GraphPlan:
     """The decode-step plan of DeepSeek-V4.1 for the owned SM90 device runtime. No CUDA call.
 
     `dtype` is the activation dtype and `weights` the weight format (WEIGHT_FORMATS; default "w4a8" when the config
@@ -665,6 +734,9 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
     device knows (132 SMs on H200 give the worker count `utils.get_configurations_from_gpu` returns).
 
     `drop_engram_layers` explicitly opts into the incomplete decoder. The omitted lookups remain in `unmodeled`.
+
+    `hc` carries the hyper-connection trunk (HC_OPS) when the config has `hc_mult` > 1, the default; False leaves
+    the single residual stream, and `hc_mult` stays in `unmodeled`.
     """
     if dtype not in DTYPE_BYTES:
         raise ValueError(f"dtype={dtype!r}: the owned SM90 linear and MoE tasks are {sorted(DTYPE_BYTES)} only")
@@ -682,17 +754,30 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
         raise ValueError(f"seq_len + max_new = {context} exceeds max_position_embeddings")
     attn = _resolve_attention_impl(attention_impl)
     h, vocab, b = v["hidden_size"], v["vocab_size"], batch
+    if hc is None:
+        hc = int(t.get("hc_mult") or 1) > 1
+    if hc and t.get("hc_shifted", True) is not True:
+        raise ValueError("hc_shifted false needs the hc_head tensors (DeepInfer HCHead); this plan models the shifted "
+                         "form V4.1 ships")
+    hca = hc_attrs(t) if hc else None
 
     ops: list[PlanOp] = [
         _task_op("embed_layer", "embedding", "embed", b, inputs={"tokens": (b, 1)}, outputs={"x": (b, h)},
                  weights={"embed_tokens": (vocab, h)}),
     ]
+    if hca:  # hc.py expand_to_mhc and _make_identity_pre_mix: every stream the embedding, pre mix one-hot on 0
+        ops.append(_absent_op("hc", "hc_expand", "hc", inputs={"x": (b, h)},
+                              outputs={"hc_trunk": (b, hca["hc_mult"], h), "hc_pre_mix": (b, hca["hc_mult"])},
+                              attrs=dict(hca)))
     layer_ops: list[tuple[int | None, list[PlanOp]]] = [(None, ops)]
     for layer in range(v["num_hidden_layers"]):
         stage = "mlp" if layer < v["first_k_dense_replace"] else "moe"
         layer_ops.append((layer, _decoder_layer(layer, b=b, d=d, cfg=t, context=context, dtype=dtype, attn=attn,
-                                                stage_moe=stage)))
-    head = [
+                                                stage_moe=stage, hc=hca)))
+    head = [_absent_op("hc", "hc_pre_apply", "hc", inputs={"hc_trunk": (b, hca["hc_mult"], h),
+                                                           "hc_pre_mix": (b, hca["hc_mult"])},
+                       outputs={"x": (b, h)}, attrs=dict(hca, site="head"))] if hca else []
+    head += [
         _task_op("rmsnorm_layer", "final_norm", "head", b, inputs={"x": (b, h)}, outputs={"x_norm": (b, h)},
                  weights={"norm.weight": (h,)}),
         _task_op("linear_layer", "lm_head", "head", b, inputs={"x_norm": (b, h)}, outputs={"logits": (b, vocab)},
@@ -737,6 +822,8 @@ def build_v41_graph(cfg: dict, *, batch: int = 1, seq_len: int, max_new: int, dt
     # The runtime pages K and V separately; V4.1's single KV vector therefore costs two caches.
     kv_cache_bytes = n_kv_layers * 2 * b * context * v["num_key_value_heads"] * v["head_dim"] * nbytes
     unmodeled = _unmodeled(t, cfg, _UNMODELED_SPARSE if attn is sparse_attention else _UNMODELED)
+    if hca:
+        unmodeled.pop("hc_mult", None)
     dropped = select_layers(cfg, drop_engram_layers)
     if dropped:
         retained = set(t.get("engram_layer_ids", ())) - set(dropped)

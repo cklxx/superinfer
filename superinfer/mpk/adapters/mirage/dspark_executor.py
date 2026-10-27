@@ -399,12 +399,13 @@ def device_plan(worlds: list[int], protocol: sc.Protocol) -> dict:
     t = index.config["text_config"]
     last = t["num_nextn_predict_layers"] - 1
     dindex = draft_index(index, draft_aliases(index.tensors, last))
-    dplan = build_v41_graph(dindex.config, seq_len=protocol.prompt, max_new=protocol.out)
+    dplan = build_v41_graph(dindex.config, seq_len=protocol.prompt, max_new=protocol.out, hc=False)  # device plans
     dmap = weights.map_parameters(dindex, dplan)
     require(not dmap.unmapped_ops, f"draft plan ops without release tensors: {dmap.unmapped_ops[:3]}")
     heads = {name: [index.tensors[name].dtype, list(index.tensors[name].shape)] for name in HEAD_TENSORS}
     layouts = []
-    tplan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=sc.DROP_ENGRAM)
+    tplan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=sc.DROP_ENGRAM,
+                            hc=False)
     for world in worlds:
         cut = sc.release_cut(world, protocol) if world > 1 else None
         target_ops = len(cut["shards"][0].plan.ops) if cut else len(tplan.ops)
