@@ -246,6 +246,32 @@ def test_mode_rank_cache_inside_the_snapshot(tmp_path):
     assert "FAIL snapshot: W4A8_LOCAL_DIR unset" in got["FAIL snapshot"]
 
 
+def desktop(stage, rehearsal, tmp_path):
+    return subprocess.run(["bash", str(ROOT / "scripts/preflight-desktop.sh"), stage], cwd=ROOT, capture_output=True,
+                          text=True, timeout=300,
+                          env={**os.environ, "PREFLIGHT_PYTEST": "echo '500 passed, 3 skipped in 1.0s'",
+                               "PREFLIGHT_REHEARSAL": rehearsal, "LAUNCH_BALANCE_USD": "1000",
+                               "RUNS": str(tmp_path / "runs")})
+
+
+STALE = "BENCH-W4A8: DRY-RUN PASS mpk/cpu ... ttft 9.1 ms [layout (8, 8, 8)]; layouts (1, 1, 1), (8, 8, 8)"
+FRESH = "BENCH-W4A8: DRY-RUN PASS mpk/cpu ... ttft 9.1 ms [layout (1, 1, 1)]; layouts (1, 1, 1)"
+
+
+@pytest.mark.parametrize("rehearsal, ok", [
+    (f"echo '{FRESH}'", True),
+    (f"echo '{STALE}'", False),                                                  # the eight-card numbers
+    ("echo 'BENCH-W4A8: DRY-RUN PASS mpk/cpu ... ttft 9.1 ms; layouts (1, 1, 1)'", False),  # code before ffb0643
+    (f"echo '{FRESH}'; echo 'BENCH-W4A8: FAIL RuntimeError: boom'", False),     # a verdict that is not the last line
+])
+def test_mode_stale_layout_verdict_in_the_desktop_rehearsal(tmp_path, rehearsal, ok):
+    got = rows(desktop("single", rehearsal, tmp_path).stdout)
+    if ok:
+        assert "OK rehearsal" in got, got
+    else:
+        assert got["FAIL rehearsal"].startswith("FAIL rehearsal: exit 0; last line BENCH-W4A8: "), got
+
+
 # --- merge-branch.sh, in a scratch repository -------------------------------------------------------------------
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()

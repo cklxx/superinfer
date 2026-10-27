@@ -6,6 +6,7 @@
 #   LAUNCH_BALANCE_USD=<balance> scripts/preflight-desktop.sh single|single-real|eight|dspark
 #
 # PREFLIGHT_PYTEST (default: the full suite) is the tests row's command; tests override it so they do not recurse.
+# PREFLIGHT_REHEARSAL (default: the stage's dry run) is the rehearsal row's command; tests feed it stale verdicts.
 # LAUNCH_TESTS_FLOOR (default 479) is the fewest passed tests that count as green (the count on 2026-10-27).
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
@@ -18,14 +19,15 @@ LOG=$(mktemp -d)
 trap 'rm -rf "$LOG"' EXIT
 FAIL=0
 row() { echo "$1 $2: $3"; [ "$1" = OK ] || FAIL=1; }
-# check <name> <expected last-line regex> <command...>: OK when the command exits 0 and its output matches
+# check <name> <expected last-line regex> <command...>: OK when the command exits 0 and its LAST line matches;
+# a matching line earlier in the output is a stale verdict (a later row failed, or a previous run's log)
 check() {
   local name=$1 pattern=$2; shift 2
   "$@" > "$LOG/$name" 2>&1
   local rc=$? line
-  line=$(grep -E "$pattern" "$LOG/$name" | tail -n1)
-  if [ "$rc" = 0 ] && [ -n "$line" ]; then row OK "$name" "$line"
-  else row FAIL "$name" "exit $rc; $(tail -n1 "$LOG/$name")"; fi
+  line=$(grep -v '^[[:space:]]*$' "$LOG/$name" | tail -n1)
+  if [ "$rc" = 0 ] && grep -qE "$pattern" <<< "$line"; then row OK "$name" "$line"
+  else row FAIL "$name" "exit $rc; last line ${line:-<none>}; want /$pattern/"; fi
 }
 
 # 1. the tree is committed: the report's commit must name exactly what ran
@@ -54,12 +56,15 @@ else row FAIL tests "exit $rc; ${summary:-no pytest summary}; need >= ${LAUNCH_T
 # 5. conversion: the release is already W4A8 (0 requantised groups), so no stage converts
 check convert '^OK convert:' "$PY" -m scripts.launch_guard convert docs/reports/artifacts/v41-w4a8-dry-run-manifest.json
 
-# 6. the stage's CPU rehearsal prints the verdict line the node run will print
+# 6. the stage's CPU rehearsal prints the verdict line the node run will print; single names its layout, since a
+#    verdict without [layout (1, 1, 1)] is either the eight-card numbers or the code from before ffb0643
 case "$STAGE" in
-  single) check rehearsal '^SMOKE-W4A8: DRY-RUN PASS' scripts/smoke-w4a8.sh --dry-run ;;
-  single-real|eight) check rehearsal '^BENCH-eight-W4A8: PASS dry-run' scripts/bench-eight-w4a8.sh --dry-run ;;
-  dspark) check rehearsal '^DSPARK-BENCH: PASS' scripts/bench-dspark.sh --dry-run ;;
+  single) pattern='^BENCH-W4A8: DRY-RUN PASS .*\[layout \(1, 1, 1\)\]'; cmd=(scripts/bench-w4a8.sh --dry-run --layout single) ;;
+  single-real|eight) pattern='^BENCH-eight-W4A8: PASS dry-run'; cmd=(scripts/bench-eight-w4a8.sh --dry-run) ;;
+  dspark) pattern='^DSPARK-BENCH: PASS'; cmd=(scripts/bench-dspark.sh --dry-run) ;;
 esac
+if [ -n "${PREFLIGHT_REHEARSAL:-}" ]; then cmd=(bash -c "$PREFLIGHT_REHEARSAL"); fi
+check rehearsal "$pattern" "${cmd[@]}"
 
 # 7. the stage has a device command, and the balance covers 1.25 x its envelope
 check credit '^CREDIT-GUARD .*: PASS' "$PY" -m scripts.launch_guard credit "$STAGE"
