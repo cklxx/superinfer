@@ -10,7 +10,7 @@ for this report.
 | Stage | Device | Envelope | State today |
 |---|---|---:|---|
 | `single` | 1×H200, fixture | 130 min, **$7.58** (start at ≥ $9.47) | PASSed once, but **no log of that pass is in the repo**; rerun needed for evidence |
-| `single-real` | 1×H200, rank-0 shard | 85 min, $4.95 | **BLOCKED**: no entry point loads one rank on one card. Do not rent |
+| `single-real` | 1×H200, rank-0 shard | 85 min, $4.95 (start at ≥ $6.19) | `single_card load-only` exists; CPU dry run PASS on the real headers; device path UNTESTED |
 | `eight` | 8×H200, release | 130 min, **$106.06** (start at ≥ $132.57) | never produced a device number; every guard below is in place |
 | `dspark` | inside `eight` | — | **BLOCKED**: no device executor exists. CPU rehearsal only |
 
@@ -132,25 +132,48 @@ Files touched:
 - `~/.cache/superinfer/w4a8-fixture` (57.7 GiB)
 - `lab/runs/bench-w4a8-*`
 
-### Stage `single-real` — BLOCKED
+### Stage `single-real` — 1×H200, rank 0 of the (8,8,8) cut
 
-**Would prove:** one rank of the (8,8,8) cut loads and fits on one card.
+**Would prove:** one rank of the (8,8,8) cut loads and fits on one card, with measured HBM.
 
-**Why it is blocked:** `bench_rank` needs eight MPI ranks on one host, and there is no load-only entry point.
-`launch_guard credit single-real` refuses at any balance.
+**Must NOT:** launch MPI, NVSHMEM or a kernel; convert; fetch more than rank 0.
 
-The two halves that exist need no card. Run them on the desktop:
-1. `HF_ENDPOINT=https://hf-mirror.com bash scripts/bench-eight-w4a8.sh --fetch-only --rank 0 --model /data/rank-cache`
-   → `FETCH rank 0 after: 64776101632/64776101632 B`. **UNTESTED at full size**: it is tested against a stub endpoint
-   (`test_rank_fetch_is_selective_and_resumable`).
-2. `python -m superinfer.mpk.adapters.mirage.wire --register-only tests/server/models/checkpoints/deepseek_v4_1/config.json --packed --world 8 --rank 0 --compile-to $TMPDIR/rank0`
-   **Executed here, and it refuses.** It printed `REGISTER-ONLY refused: MPK wiring: Engram refused: …`, because the
-   wire CLI has no equivalent of `W4A8_DROP_ENGRAM`. The rank-0 compile of the Engram-free plan that `eight` runs has
-   therefore never been done offline.
+The entry point is `single_card load-only` (no MPI, one rank). On the desktop, CPU only:
 
-Work to unblock:
-- a `--drop-engram` flag on `wire --register-only`, so the eight-card rank plan compiles offline (CPU);
-- a `--load-only` mode in `single_card.py` that maps rank r's shard onto one card and reports peak HBM.
+```
+export TMPDIR=/data/tmp
+python -m superinfer.mpk.adapters.mirage.single_card load-only --model CACHE/REV --rank 0 --dry-run
+```
+
+It reads every tensor of the rank through `read_tensor`, checks each against its slice and the total against
+`tp_shard.rank_bytes` over the shard headers, and predicts HBM from the plan. Executed on the 48 real headers with
+sparse, zero-filled shards (476 GB apparent, 11 MB on disk; payload values are not checked):
+`LOAD-ONLY: DRY-RUN PASS rank 0: 12,778 tensors, 64,776,101,632 B read in 116.9 s, predicted HBM 36.32 GiB
+(38,994,460,928 B) of 0.85 x 141 GB`. The prediction equals `release_cut(8)` rank 0. The other ~25.8 GB read is
+not mapped onto the card (24.6 GB of it is the host-resident Engram embedding).
+
+Node:
+1. `HF_ENDPOINT=https://hf-mirror.com bash scripts/bench-eight-w4a8.sh --fetch-only --copy --rank 0 --model /workspace/rank-cache`
+   → `FETCH rank 0 after: 64776101632/64776101632 B`. A one-card node has no snapshot, so `--copy` (65 GB over
+   HTTP); with `W4A8_LOCAL_DIR` the default manifest mode reads the snapshot in place instead.
+   **UNTESTED at full size**.
+2. `python -m superinfer.mpk.adapters.mirage.single_card load-only --model /workspace/rank-cache/<REV> --rank 0`
+   → `LOAD-ONLY: PASS rank 0: 12,778 tensors, 64,776,101,632 B read in <s> s, 38,958,947,328 B stored weights on
+   NVIDIA H200, measured HBM <x> GiB (torch peak <y> GiB), predicted HBM 36.32 GiB …`.
+   A `--copy` directory loads only if `completed.jsonl` covers every held byte (else `LOAD-ONLY: FAIL … was never
+   fetched`). Without a CUDA device it prints `LOAD-ONLY: REFUSED no CUDA device (…)`, exit 0, nothing loaded.
+
+**UNTESTED on a device.** The device path holds the mapped tensors on card 0 as stored bytes; Mirage's fused
+buffers and FP8 row-scale expansion (35.5 MB of the prediction) are not built, since that needs all eight PEs. It
+proves the rank's weights fit and read correctly from the cache, not that the rank's kernel runs.
+
+Run step 2 as `… | tee $RUN/console.txt`, then `python -m scripts.launch_guard evidence single-real $RUN`
+→ `LAUNCH-EVIDENCE single-real: GREEN rank 0: …`, only when the last line is a device `LOAD-ONLY: PASS rank 0:`
+naming an H200 and measured HBM (a DRY-RUN or REFUSED line is NOT GREEN).
+`launch_guard credit single-real` refuses only on balance now: need $6.19 = 1.25 x $4.95 (85 min).
+
+Still open: `wire --register-only … --world 8 --rank 0` refuses on Engram (no `--drop-engram` flag), so the
+rank-0 compile of the Engram-free plan that `eight` runs has never been done offline.
 
 ### Stage `eight` — 8×H200, the release
 
