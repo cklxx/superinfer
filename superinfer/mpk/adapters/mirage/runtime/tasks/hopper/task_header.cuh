@@ -42,6 +42,9 @@
 // mtp_verify_strict / mtp_accept_commit / mtp_prepare_verify / mtp_*_scatter tasks did not compile. Unguarded, as there.
 #include "tasks/speculative_decoding/mtp_token_ops.cuh"
 #include "tasks/speculative_decoding/target_verify_mtp.cuh"
+// copy_layer_kernel (TASK_COPY), likewise blackwell-only in 63af900: W4A8_DIAG_LOCAL_ALLREDUCE registers each allreduce
+// as a local copy (superinfer/mpk/adapters/mirage/diagnostic.py)
+#include "tasks/speculative_decoding/eagle3_ops.cuh"
 // Blackwell task impls
 
 #include "tasks/blackwell/argmax_sm100.cuh"

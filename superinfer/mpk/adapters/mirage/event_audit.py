@@ -42,7 +42,8 @@ HC_TYPES = range(185, 190)  # TASK_V41_HC_*_SM90 (patch 0011)
 NAMES = {101: "embedding", 111: "argmax_reduce", 118: "silu_mul", 154: "rmsnorm", 155: "linear_swapAB",
          176: "v41_linear_packed", 177: "v41_moe_packed", 185: "v41_hc_expand", 186: "v41_hc_pre_apply",
          187: "v41_hc_prenorm", 188: "v41_hc_mixes", 189: "v41_hc_post", 259: "argmax_partial",
-         261: "moe_mul_sum_add", 302: "nvshmem_tile_allreduce"}
+         261: "moe_mul_sum_add", 302: "nvshmem_tile_allreduce",
+         232: "copy (W4A8_DIAG_LOCAL_ALLREDUCE)"}
 
 
 def index(event: int) -> int:

@@ -55,6 +55,8 @@ def shard_paths(model_dir: str | Path) -> list[Path]:
 def load_checkpoint(
     model_dir: str | Path,
     consume: Callable[[str, str, tuple[int, ...], memoryview], None],
+    *,
+    wanted: Callable[[str], bool] | None = None,
 ) -> LoadReport:
     """Call consume(name, dtype, shape, data) once per tensor, shard by shard.
 
@@ -62,6 +64,7 @@ def load_checkpoint(
     closed when the shard is done. bytes_read counts tensor payload bytes.
     A directory with manifest.json instead supplies already sliced shapes and
     payloads; its consumer must not apply the rank cut a second time.
+    `wanted`: a tensor it rejects is skipped before its bytes are read (a diagnostic plan of a few layers).
     """
     began = time.perf_counter()
     manifest_path = Path(model_dir) / "manifest.json"
@@ -70,14 +73,16 @@ def load_checkpoint(
 
         manifest = json.loads(manifest_path.read_text())
         total = 0
-        for name, entry in manifest["tensors"].items():
+        names = [n for n in manifest["tensors"] if wanted is None or wanted(n)]
+        for name in names:
+            entry = manifest["tensors"][name]
             data = read_tensor(manifest, name)
             shape = tuple(hi - lo for lo, hi in entry["slice"])
             with memoryview(data) as view:
                 consume(name, entry["dtype"], shape, view)
             total += len(data)
-        return LoadReport(len({e["source"] for e in manifest["tensors"].values()}),
-                          len(manifest["tensors"]), total, time.perf_counter() - began)
+        return LoadReport(len({manifest["tensors"][n]["source"] for n in names}),
+                          len(names), total, time.perf_counter() - began)
     paths = shard_paths(model_dir)
     tensors = 0
     total = 0
@@ -88,7 +93,7 @@ def load_checkpoint(
             base = 8 + length
             with memoryview(mapped) as whole:
                 for name, entry in header.items():
-                    if name == "__metadata__":
+                    if name == "__metadata__" or (wanted is not None and not wanted(name)):
                         continue
                     start, end = entry["data_offsets"]
                     with whole[base + start:base + end] as data:

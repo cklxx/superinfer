@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from superinfer.mpk import port
+from superinfer.mpk.adapters.mirage import diagnostic
 from superinfer.mpk.builders import dspark_heads, dspark_step
 from superinfer.mpk.port import WiringError
 
@@ -709,6 +710,10 @@ def _allreduce(w: _Wiring, op: Any) -> None:
     ((src, _),), ((dst, _),) = op.inputs.items(), op.outputs.items()
     x = w.input(op, src)
     out = w.output(op, dst)
+    if diagnostic.local_allreduce():  # non-faithful: the rank's own partial, no NVSHMEM and no wait on another rank
+        w.pk.copy_layer(x, out, grid_dim=(1, 1, 1), block_dim=BLOCK)
+        w.allreduce_tasks += 1
+        return
     cols = out.dim(1)
     tasks = cols // ALLREDUCE_TILE_COLS if cols % ALLREDUCE_TILE_COLS == 0 else 1
     AllReduceStrategy_NvshmemTile().register_tasks(
@@ -946,6 +951,7 @@ class _Wiring:
         self.pk, self.pkm, self.torch, self.plan, self.weights, self.meta = pk, pkm, torch, plan, weights, meta
         self.host_tables = host_tables  # Engram layer -> engram_host.HostTable (pinned, mapped, never uploaded)
         self.shard = shard  # a tp_shard.TPShard: this kernel is rank shard.rank of shard.world
+        self.local = diagnostic.local_allreduce()  # W4A8_DIAG_LOCAL_ALLREDUCE: no symmetric (NVSHMEM) tensors
         self.expert_lo = shard.experts[0] if shard is not None else 0  # the first routed expert this rank holds
         self.allreduce_tasks = 0  # allreduce registrations, for --register-only's count
         self.allreduce_tiles = 0  # the widest allreduce's tile tasks: task_offset 0..tiles-1 index the NVSHMEM teams
@@ -992,7 +998,7 @@ class _Wiring:
             t = self.pk.attach_input(torch_tensor=tensor, name=name)
             self.env[key] = t
             return t
-        symmetric = self.shard is not None and self.shard.world > 1 and key in _SYMMETRIC and (
+        symmetric = self.shard is not None and self.shard.world > 1 and not self.local and key in _SYMMETRIC and (
             op.name in ("o_proj", "moe_combine", "argmax_pack") or kernel_of(op) == "nvshmem_tile_allreduce")
         t = self.pk.new_tensor(dims=shape, dtype=getattr(self.pkm, _PK_DTYPES[dtype]),
                                name=name, io_category="nvshmem_tensor" if symmetric else "cuda_tensor")
@@ -1288,9 +1294,11 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
                 flat = (shape[0], math.prod(shape[1:]))  # the gate reads the trunk as [B, HC * H]
                 meta[key] = torch.zeros(flat, dtype=getattr(torch, _PK_DTYPES[_MODULE_INPUTS[key]]), device=device)
     workers, schedulers = configuration
+    # W4A8_DIAG_LOCAL_ALLREDUCE: the rank's kernel alone (world_size 1), so NVSHMEM is not compiled in (use_nvshmem)
+    alone = shard is None or diagnostic.local_allreduce()
     pk = pkm.PersistentKernel(
-        mode="offline", world_size=shard.world if shard is not None else 1,
-        mpi_rank=shard.rank if shard is not None else 0, num_workers=workers, num_local_schedulers=schedulers,
+        mode="offline", world_size=1 if alone else shard.world,
+        mpi_rank=0 if alone else shard.rank, num_workers=workers, num_local_schedulers=schedulers,
         num_remote_schedulers=0, max_seq_length=length, max_num_batched_requests=1, max_num_batched_tokens=1,
         max_num_pages=pages, page_size=PAGE_SIZE, meta_tensors=meta, profiler_tensor=None, trace_name="",
         spec_decode_config=None, use_cutlass_kernel=True)
@@ -1758,6 +1766,9 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
 
     shape_only = source.is_file()
     cfg = json.loads(source.read_text()) if shape_only else plan_weights.open_checkpoint(source).config
+    if diag := diagnostic.describe(cfg):
+        print(f"REGISTER-ONLY DIAG {diag}")
+    cfg = diagnostic.config(cfg)
     if engram_host and drop_engram:
         print("REGISTER-ONLY refused: --engram-host and --drop-engram are exclusive")
         return 1
@@ -1780,7 +1791,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             else dspark_heads.build_dspark_heads_plan(cfg, rows=dspark_heads_rows) if dspark_heads_rows is not None
             else dspark_step.build_dspark_step_plan(cfg, k=dspark_step_k) if dspark_step_k is not None
             else build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1,
-                                 drop_engram_layers=drop_engram))
+                                 drop_engram_layers=drop_engram, **diagnostic.plan_options()))
     if engram_windows:
         from superinfer.mpk.builders.engram import build_ngram_op
 
@@ -1897,10 +1908,13 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
                               length=len(prompt) + tokens, device="cpu", configuration=configuration, shard=shard,
                               host_tables=host_tables, extra_meta=lut)
             if shard is not None:
+                kind = "local copies (W4A8_DIAG_LOCAL_ALLREDUCE)" if diagnostic.local_allreduce() else \
+                    "nvshmem_tile_allreduce tasks"
                 print(f"REGISTER-ONLY world_size {pk.world_size} mpi_rank {pk.mpi_rank}: "
-                      f"{pk.registered_allreduces} nvshmem_tile_allreduce tasks registered")
-                print(f"REGISTER-ONLY NVSHMEM teams {pk.allocate_nvshmem_teams} >= max task_offset+1 "
-                      f"{pk.registered_allreduce_tiles}")
+                      f"{pk.registered_allreduces} {kind} registered")
+                if not diagnostic.local_allreduce():
+                    print(f"REGISTER-ONLY NVSHMEM teams {pk.allocate_nvshmem_teams} >= max task_offset+1 "
+                          f"{pk.registered_allreduce_tiles}")
         except WiringError as exc:
             print(f"REGISTER-ONLY refused after {done} of {len(plan.ops)} ops: {exc}")
             return 1

@@ -390,3 +390,12 @@ def test_the_snapshot_already_on_the_disk_counts_toward_the_disk_row(tmp_path):
     got = rows(node("four", env).stdout)
     if free < 530:
         assert f"already in {tmp_path / 'src'}, so {free + 10} more) — rent a larger disk" in got["FAIL disk"]
+
+
+def test_evidence_refuses_a_diagnostic_run(tmp_path):
+    run, _ = _device_run(tmp_path)
+    console = run / "console.txt"
+    console.write_text("DIAG non-faithful diagnostic: layers 4 of 40, hc off\n" + console.read_text())
+    done = guard("evidence", "single", run)
+    assert done.returncode == 1 and done.stdout.splitlines()[-1] == "LAUNCH-EVIDENCE single: NOT GREEN"
+    assert "a diagnostic configuration is never evidence" in rows(done.stdout)["FAIL faithful"]

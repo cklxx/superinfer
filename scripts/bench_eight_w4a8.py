@@ -395,6 +395,7 @@ def run(argv=None):
         if not LOCAL_DIR or args.fetch_only or args.dry_run or args.rank is not None:
             parser.error("--cpu-fixture requires W4A8_LOCAL_DIR and cannot combine with fetch/dry-run/rank")
         return cpu_fixture(args.model, args.no_copy, args.world)
+    from superinfer.mpk.adapters.mirage import diagnostic
     from superinfer.mpk.adapters.mirage import single_card as sc
     from superinfer.mpk.builders.tp_shard import rank_bytes
     from superinfer.mpk.builders.weights import release_index
@@ -435,7 +436,8 @@ def run(argv=None):
             except Exception as exc:
                 row("plan", False, str(exc))
                 raise
-            valid = cut["collectives"] == [81] * world and cut["plan"].weights == "w4a8"
+            diag = diagnostic.describe(release_index().config)  # W4A8_DIAG_*: non-faithful, never evidence
+            valid = cut["collectives"] == [2 * cut["layers"] + 1] * world and cut["plan"].weights == "w4a8"
             row("plan", valid, f"world={world} weights={cut['plan'].weights} collectives/token={cut['collectives']}")
             if engram_host:
                 from superinfer.mpk.adapters.mirage.engram_host import accounting_lines, table_bytes
@@ -469,7 +471,8 @@ def run(argv=None):
                 (out / "report.jsonl").touch()
                 layout = "eight" if world == 8 else "four"
                 print(f"COMMAND bench --layout {layout} --model <rank-cache>/rank-0 --prompt 2048 --out 256 --warmup 100 --reps 3")
-                print("BENCH-eight-W4A8: PASS dry-run planning only; device timing, determinism and fabric UNMEASURED")
+                print("BENCH-eight-W4A8: PASS dry-run planning only; device timing, determinism and fabric UNMEASURED"
+                      + (f"; DIAG {diag}" if diag else ""))
                 return 0
             if args.fetch_only:
                 refuse_cache_inside_snapshot(args.model)
@@ -519,7 +522,7 @@ def run(argv=None):
                      if report["collective_ms"] is not None else f"n/a (no {world}-rank alpha measured)")
             print(f"BENCH-eight-W4A8: PASS {sc.summary(report)}; rank ITL p50 spread {spread:.6f} ms; "
                   f"collective share of ITL {share}; "
-                  f"dropped Engram layers {list(cut['plan'].dropped_engram_layers)}")
+                  f"dropped Engram layers {list(cut['plan'].dropped_engram_layers)}" + (f"; DIAG {diag}" if diag else ""))
             return 0
 
 
