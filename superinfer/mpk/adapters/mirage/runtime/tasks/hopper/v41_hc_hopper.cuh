@@ -24,7 +24,8 @@
 // post_pre_apply  post, then the next site's pre_apply (NORM: with its rmsnorm, as pre_apply_norm) on trunk', in one
 //            task (patch 0022; wire.py fuses an hc_post the plan follows with that pre_apply): x' from the T-rounded
 //            trunk' as a separate pre_apply would read it
-// One task each, grid (1, 1, 1), any blockDim.x that is a multiple of 32; no shared memory.
+// One task each, grid (1, 1, 1), any blockDim.x that is a multiple of 32; no shared memory. The elementwise tasks
+// (pre_apply, post and their fusions) take 8 lanes of hidden per thread in 16-byte loads and stores.
 // rows (default BATCH): the rows this step holds. A plan of BATCH > 1 rows (chunked prefill, DSpark verify) passes
 // the step's tokens (patch 0019: min(BATCH, qo_indptr[1] - qo_indptr[0])), so a 1-token step computes one row; rows
 // past it are left as they are, as their readers are bounded the same way.
@@ -45,23 +46,6 @@ __device__ __forceinline__ void v41_hc_expand_hopper_impl(void const *x_ptr, voi
   }
 }
 
-template <typename T, int BATCH, int HC, int HIDDEN>
-__device__ __forceinline__ void v41_hc_pre_apply_hopper_impl(void const *trunk_ptr, void const *pre_ptr,
-                                                             void *x_ptr, int rows = BATCH) {
-  T const *trunk = static_cast<T const *>(trunk_ptr);
-  float const *pre = static_cast<float const *>(pre_ptr);
-  T *x = static_cast<T *>(x_ptr);
-  for (int i = threadIdx.x; i < rows * HIDDEN; i += blockDim.x) {
-    int const b = i / HIDDEN, j = i % HIDDEN;
-    float acc = 0.0f;
-#pragma unroll
-    for (int s = 0; s < HC; s++) {
-      acc += pre[b * HC + s] * static_cast<float>(trunk[(b * HC + s) * HIDDEN + j]);
-    }
-    x[i] = T(acc);
-  }
-}
-
 __device__ __forceinline__ float v41_hc_warp_sum(float v) {
 #pragma unroll
   for (int o = 16; o > 0; o >>= 1) {
@@ -70,39 +54,113 @@ __device__ __forceinline__ float v41_hc_warp_sum(float v) {
   return v;
 }
 
-// x rounded to T as pre_apply stores it, then T(x * (rsqrt(mean(x^2) + eps) * w)) as rms_norm_hopper_impl: x goes to
-// `out` first, every warp sums its squares there itself (no shared memory), then each thread scales the values it
-// wrote.
+// 8 consecutive T (16 bytes) to and from fp32: the wide tasks' loads and stores
+template <typename T>
+__device__ __forceinline__ void v41_hc_load8(T const *p, float (&v)[8]) {
+  static_assert(sizeof(T) == 2, "8 x T is one 16-byte load");
+  uint4 const u = *reinterpret_cast<uint4 const *>(p);
+  T const *t = reinterpret_cast<T const *>(&u);
+#pragma unroll
+  for (int e = 0; e < 8; e++) {
+    v[e] = static_cast<float>(t[e]);
+  }
+}
+
+template <typename T>
+__device__ __forceinline__ void v41_hc_store8(T *p, float const (&v)[8]) {
+  uint4 u;
+  T *t = reinterpret_cast<T *>(&u);
+#pragma unroll
+  for (int e = 0; e < 8; e++) {
+    t[e] = T(v[e]);
+  }
+  *reinterpret_cast<uint4 *>(p) = u;
+}
+
+// rmsnorm of the row y (HIDDEN values of T, written by this block) in place, as rms_norm_hopper_impl: every warp
+// sums the squares itself (no shared memory), then each thread scales its 8-lane vectors
+template <typename T, int HIDDEN>
+__device__ __forceinline__ void v41_hc_norm_row(T *y, T const *weight, float eps) {
+  int const lane = threadIdx.x % 32;
+  __syncthreads();
+  float ss = 0.0f;
+  for (int j = 8 * lane; j < HIDDEN; j += 8 * 32) {
+    float v[8];
+    v41_hc_load8(y + j, v);
+#pragma unroll
+    for (int e = 0; e < 8; e++) {
+      ss += v[e] * v[e];
+    }
+  }
+  float const rms = rsqrtf(v41_hc_warp_sum(ss) / float(HIDDEN) + eps);
+  __syncthreads();  // every warp has read y before any thread overwrites it
+  for (int j = 8 * threadIdx.x; j < HIDDEN; j += 8 * blockDim.x) {
+    float v[8], w[8];
+    v41_hc_load8(y + j, v);
+    v41_hc_load8(weight + j, w);
+#pragma unroll
+    for (int e = 0; e < 8; e++) {
+      v[e] *= rms * w[e];
+    }
+    v41_hc_store8(y + j, v);
+  }
+}
+
+// pre_apply's sum over the streams for 8 lanes of hidden at j, rounded to T as stored
+template <typename T, int HC, int HIDDEN>
+__device__ __forceinline__ void v41_hc_pre_apply8(T const *trunk, float const *pre, int b, int j, float (&acc)[8]) {
+  float t[8];
+#pragma unroll
+  for (int e = 0; e < 8; e++) {
+    acc[e] = 0.0f;
+  }
+#pragma unroll
+  for (int s = 0; s < HC; s++) {
+    v41_hc_load8(trunk + (b * HC + s) * HIDDEN + j, t);
+#pragma unroll
+    for (int e = 0; e < 8; e++) {
+      acc[e] += pre[b * HC + s] * t[e];
+    }
+  }
+#pragma unroll
+  for (int e = 0; e < 8; e++) {
+    acc[e] = static_cast<float>(T(acc[e]));
+  }
+}
+
+template <typename T, int BATCH, int HC, int HIDDEN>
+__device__ __forceinline__ void v41_hc_pre_apply_hopper_impl(void const *trunk_ptr, void const *pre_ptr,
+                                                             void *x_ptr, int rows = BATCH) {
+  static_assert(HIDDEN % 8 == 0, "whole 16-byte vectors");
+  T const *trunk = static_cast<T const *>(trunk_ptr);
+  float const *pre = static_cast<float const *>(pre_ptr);
+  T *x = static_cast<T *>(x_ptr);
+  for (int b = 0; b < rows; b++) {
+    for (int j = 8 * threadIdx.x; j < HIDDEN; j += 8 * blockDim.x) {
+      float acc[8];
+      v41_hc_pre_apply8<T, HC, HIDDEN>(trunk, pre, b, j, acc);
+      v41_hc_store8(x + b * HIDDEN + j, acc);
+    }
+  }
+}
+
+// x rounded to T as pre_apply stores it goes to `out`, then v41_hc_norm_row: T(x * (rsqrt(mean(x^2) + eps) * w)).
 template <typename T, int BATCH, int HC, int HIDDEN>
 __device__ __forceinline__ void v41_hc_pre_apply_norm_hopper_impl(void const *trunk_ptr, void const *pre_ptr,
                                                                   void const *weight_ptr, void *out_ptr, float eps,
                                                                   int rows = BATCH) {
+  static_assert(HIDDEN % 8 == 0, "whole 16-byte vectors");
   T const *trunk = static_cast<T const *>(trunk_ptr);
   float const *pre = static_cast<float const *>(pre_ptr);
-  T const *weight = static_cast<T const *>(weight_ptr);
   T *out = static_cast<T *>(out_ptr);
-  int const lane = threadIdx.x % 32;
   for (int b = 0; b < rows; b++) {
     T *x = out + static_cast<size_t>(b) * HIDDEN;
-    for (int j = threadIdx.x; j < HIDDEN; j += blockDim.x) {
-      float acc = 0.0f;
-#pragma unroll
-      for (int s = 0; s < HC; s++) {
-        acc += pre[b * HC + s] * static_cast<float>(trunk[(b * HC + s) * HIDDEN + j]);
-      }
-      x[j] = T(acc);
+    for (int j = 8 * threadIdx.x; j < HIDDEN; j += 8 * blockDim.x) {
+      float acc[8];
+      v41_hc_pre_apply8<T, HC, HIDDEN>(trunk, pre, b, j, acc);
+      v41_hc_store8(x + j, acc);
     }
-    __syncthreads();
-    float ss = 0.0f;
-    for (int j = lane; j < HIDDEN; j += 32) {
-      float const v = static_cast<float>(x[j]);
-      ss += v * v;
-    }
-    float const rms = rsqrtf(v41_hc_warp_sum(ss) / float(HIDDEN) + eps);
-    __syncthreads();  // every warp has read x before any thread overwrites it
-    for (int j = threadIdx.x; j < HIDDEN; j += blockDim.x) {
-      x[j] = T(static_cast<float>(x[j]) * (rms * static_cast<float>(weight[j])));
-    }
+    v41_hc_norm_row<T, HIDDEN>(x, static_cast<T const *>(weight_ptr), eps);
   }
 }
 
@@ -298,19 +356,34 @@ template <typename T, int BATCH, int HC, int HIDDEN>
 __device__ __forceinline__ void v41_hc_post_hopper_impl(void const *x_ptr, void const *trunk_ptr,
                                                         void const *post_ptr, void const *comb_ptr, void *out_ptr,
                                                         int rows = BATCH) {
+  static_assert(HIDDEN % 8 == 0, "whole 16-byte vectors");
   T const *x = static_cast<T const *>(x_ptr);
   T const *trunk = static_cast<T const *>(trunk_ptr);
   float const *post = static_cast<float const *>(post_ptr);
   float const *comb = static_cast<float const *>(comb_ptr);
   T *out = static_cast<T *>(out_ptr);
-  for (int i = threadIdx.x; i < rows * HC * HIDDEN; i += blockDim.x) {
-    int const b = i / (HC * HIDDEN), o = (i / HIDDEN) % HC, j = i % HIDDEN;
-    float acc = post[b * HC + o] * static_cast<float>(x[b * HIDDEN + j]);
+  for (int b = 0; b < rows; b++) {
+    for (int j = 8 * threadIdx.x; j < HIDDEN; j += 8 * blockDim.x) {
+      float xv[8], tv[HC][8];
+      v41_hc_load8(x + b * HIDDEN + j, xv);
 #pragma unroll
-    for (int s = 0; s < HC; s++) {
-      acc += comb[(b * HC + s) * HC + o] * static_cast<float>(trunk[(b * HC + s) * HIDDEN + j]);
+      for (int s = 0; s < HC; s++) {
+        v41_hc_load8(trunk + (b * HC + s) * HIDDEN + j, tv[s]);
+      }
+#pragma unroll
+      for (int o = 0; o < HC; o++) {
+        float t[8];
+#pragma unroll
+        for (int e = 0; e < 8; e++) {
+          t[e] = post[b * HC + o] * xv[e];
+#pragma unroll
+          for (int s = 0; s < HC; s++) {
+            t[e] += comb[(b * HC + s) * HC + o] * tv[s][e];
+          }
+        }
+        v41_hc_store8(out + (b * HC + o) * HIDDEN + j, t);
+      }
     }
-    out[i] = T(acc);
   }
 }
 
@@ -320,44 +393,45 @@ __device__ __forceinline__ void v41_hc_post_pre_apply_hopper_impl(void const *x_
                                                                   void const *pre_ptr, void const *weight_ptr,
                                                                   void *trunk_out_ptr, void *x_out_ptr, float eps,
                                                                   int rows = BATCH) {
+  static_assert(HIDDEN % 8 == 0, "whole 16-byte vectors");
   T const *x = static_cast<T const *>(x_ptr);
   T const *trunk = static_cast<T const *>(trunk_ptr);
   float const *post = static_cast<float const *>(post_ptr);
   float const *comb = static_cast<float const *>(comb_ptr);
   float const *pre = static_cast<float const *>(pre_ptr);
   T *trunk_out = static_cast<T *>(trunk_out_ptr);
-  int const lane = threadIdx.x % 32;
   for (int b = 0; b < rows; b++) {
     T *y = static_cast<T *>(x_out_ptr) + static_cast<size_t>(b) * HIDDEN;
-    for (int j = threadIdx.x; j < HIDDEN; j += blockDim.x) {
-      float const xj = static_cast<float>(x[b * HIDDEN + j]);
-      float acc = 0.0f;
+    for (int j = 8 * threadIdx.x; j < HIDDEN; j += 8 * blockDim.x) {
+      float xv[8], tv[HC][8], acc[8];
+      v41_hc_load8(x + b * HIDDEN + j, xv);
+#pragma unroll
+      for (int s = 0; s < HC; s++) {
+        v41_hc_load8(trunk + (b * HC + s) * HIDDEN + j, tv[s]);
+      }
+#pragma unroll
+      for (int e = 0; e < 8; e++) {
+        acc[e] = 0.0f;
+      }
 #pragma unroll
       for (int o = 0; o < HC; o++) {
-        float t = post[b * HC + o] * xj;
+        float t[8];
 #pragma unroll
-        for (int s = 0; s < HC; s++) {
-          t += comb[(b * HC + s) * HC + o] * static_cast<float>(trunk[(b * HC + s) * HIDDEN + j]);
+        for (int e = 0; e < 8; e++) {
+          t[e] = post[b * HC + o] * xv[e];
+#pragma unroll
+          for (int s = 0; s < HC; s++) {
+            t[e] += comb[(b * HC + s) * HC + o] * tv[s][e];
+          }
+          t[e] = static_cast<float>(T(t[e]));  // as stored: the pre_apply reads trunk'
+          acc[e] += pre[b * HC + o] * t[e];
         }
-        T const stored = T(t);
-        trunk_out[(b * HC + o) * HIDDEN + j] = stored;
-        acc += pre[b * HC + o] * static_cast<float>(stored);
+        v41_hc_store8(trunk_out + (b * HC + o) * HIDDEN + j, t);
       }
-      y[j] = T(acc);
+      v41_hc_store8(y + j, acc);
     }
     if constexpr (NORM) {
-      T const *weight = static_cast<T const *>(weight_ptr);
-      __syncthreads();
-      float ss = 0.0f;
-      for (int j = lane; j < HIDDEN; j += 32) {
-        float const v = static_cast<float>(y[j]);
-        ss += v * v;
-      }
-      float const rms = rsqrtf(v41_hc_warp_sum(ss) / float(HIDDEN) + eps);
-      __syncthreads();  // every warp has read y before any thread overwrites it
-      for (int j = threadIdx.x; j < HIDDEN; j += blockDim.x) {
-        y[j] = T(static_cast<float>(y[j]) * (rms * static_cast<float>(weight[j])));
-      }
+      v41_hc_norm_row<T, HIDDEN>(y, static_cast<T const *>(weight_ptr), eps);
     }
   }
 }
