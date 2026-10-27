@@ -511,7 +511,7 @@ def run(argv=None):
             # this wrapper emits a verdict to the supervisor's stdout.
             with (out / "bench.stdout").open("w", buffering=1) as bench_log, contextlib.redirect_stdout(bench_log):
                 rc = sc.bench(["--layout", "eight" if world == 8 else "four", "--model", str(model), "--report", str(out / "report.jsonl"),
-                               "--prompt", "2048", "--out", "256", "--warmup", os.environ.get("BENCH_WARMUP", "100"),
+                               "--prompt", os.environ.get("BENCH_PROMPT", "2048"), "--out", os.environ.get("BENCH_OUT", "256"), "--warmup", os.environ.get("BENCH_WARMUP", "100"),
                                "--reps", os.environ.get("BENCH_REPS", "3")],
                               alpha=alpha if world == 8 else None,
                               alpha_four=None if world == 8 or alpha is None else

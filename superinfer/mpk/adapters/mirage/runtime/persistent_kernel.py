@@ -228,6 +228,21 @@ static PyObject *event_counters_func(PyObject *self, PyObject *args) {
   return PyLong_FromLong(n);
 }
 
+// SuperInfer: the profiler buffer the next launch records into (a profiling build, -DMPK_ENABLE_PROFILING); 0 turns
+// recording off for it. The launch passes global_runtime_config by value, so it takes effect at the next launch.
+static PyObject *profile_func(PyObject *self, PyObject *args) {
+  PyObject *py_buffer;
+  if (!PyArg_ParseTuple(args, "O", &py_buffer)) {
+    return NULL;
+  }
+  void *buffer = PyLong_AsVoidPtr(py_buffer);
+  if (PyErr_Occurred()) {
+    return NULL;
+  }
+  global_runtime_config.profiler_buffer = buffer;
+  Py_RETURN_NONE;
+}
+
 static PyMethodDef ModuleMethods[] = {
   {"init_func", init_func, METH_VARARGS, "initialize persistent kernel"},
   {"init_request_func", init_request_func, METH_VARARGS, "initialize request resources"},
@@ -237,6 +252,7 @@ static PyMethodDef ModuleMethods[] = {
   {"load_i32_acquire", load_i32_acquire, METH_VARARGS, "acquire-load int32"},
   {"store_i32_release", store_i32_release, METH_VARARGS, "release-store int32"},
   {"event_counters_func", event_counters_func, METH_VARARGS, "copy the event counters on a side stream"},
+  {"profile_func", profile_func, METH_VARARGS, "set the profiler buffer of the next launch (0: off)"},
   {NULL, NULL, 0, NULL} // sentinel
 };
 
@@ -3787,6 +3803,7 @@ class PersistentKernel:
         self.load_i32_acquire = getattr(mod, "load_i32_acquire")
         self.store_i32_release = getattr(mod, "store_i32_release")
         self.event_counters_func = getattr(mod, "event_counters_func", None)  # SuperInfer: the hang watchdog
+        self.profile_func = getattr(mod, "profile_func", None)  # SuperInfer: MPK_PROFILE (wire.WiredKernel)
         print("Finished megakernel compilation...")
 
         _paged_kv_keys = []
@@ -3922,6 +3939,7 @@ class PersistentKernel:
         self.load_i32_acquire = getattr(mod, "load_i32_acquire")
         self.store_i32_release = getattr(mod, "store_i32_release")
         self.event_counters_func = getattr(mod, "event_counters_func", None)  # SuperInfer: the hang watchdog
+        self.profile_func = getattr(mod, "profile_func", None)  # SuperInfer: MPK_PROFILE (wire.WiredKernel)
         
         # Prepare meta tensors
         meta_tensors = list()
