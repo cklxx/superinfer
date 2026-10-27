@@ -289,26 +289,56 @@ __global__ void spin_kernel(long long cycles) {
   }
 }
 
-// the best of 5 runs of `reps` launches, each after ~20 ms of spinning, so the clocks have not dropped in between
+// --cold: every timed launch starts from a flushed L2 (a write of twice the card's L2 between launches, outside the
+// timed span), as a task whose operands were last touched a layer ago finds them
+static bool g_cold = false;
+static void *g_flush = nullptr;
+static size_t g_flush_bytes = 0;
+extern "C" void hc_cold(int on) {
+  g_cold = on != 0;
+}
+
+// the best of 5 runs of `reps` launches, each after ~20 ms of spinning, so the clocks have not dropped in between;
+// cold, the mean of `reps` launches each timed alone after an L2 flush
 template <class F> static float time_us(F launch, int reps) {
   cudaEvent_t a, b;
   cudaEventCreate(&a);
   cudaEventCreate(&b);
   float best = 1e30f;
+  if (g_cold && g_flush == nullptr) {
+    int dev = 0, l2 = 0;
+    cudaGetDevice(&dev);
+    cudaDeviceGetAttribute(&l2, cudaDevAttrL2CacheSize, dev);
+    g_flush_bytes = 2 * (size_t)l2;
+    cudaMalloc(&g_flush, g_flush_bytes);
+  }
   for (int run = 0; run < 5; run++) {
     for (int i = 0; i < 10; i++) {
       spin_kernel<<<1, 32>>>(5000000);
     }
     launch();
     cudaDeviceSynchronize();
-    cudaEventRecord(a);
-    for (int i = 0; i < reps; i++) {
-      launch();
-    }
-    cudaEventRecord(b);
-    cudaEventSynchronize(b);
     float ms = 0.0f;
-    cudaEventElapsedTime(&ms, a, b);
+    if (g_cold) {
+      for (int i = 0; i < reps; i++) {
+        cudaMemsetAsync(g_flush, i & 0xff, g_flush_bytes);
+        cudaEventRecord(a);
+        launch();
+        cudaEventRecord(b);
+        cudaEventSynchronize(b);
+        float one = 0.0f;
+        cudaEventElapsedTime(&one, a, b);
+        ms += one;
+      }
+    } else {
+      cudaEventRecord(a);
+      for (int i = 0; i < reps; i++) {
+        launch();
+      }
+      cudaEventRecord(b);
+      cudaEventSynchronize(b);
+      cudaEventElapsedTime(&ms, a, b);
+    }
     best = fminf(best, 1e3f * ms / reps);
   }
   cudaEventDestroy(a);
