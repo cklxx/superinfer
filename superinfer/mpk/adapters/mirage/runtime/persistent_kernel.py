@@ -2603,6 +2603,39 @@ class PersistentKernel:
         self._v41_task("v41_argmax_slots_sm90", tensors, [(-1, -1, -1)] * 3, grid_dim, block_dim,
                        [int(pack), world, rank, vocab_lo])
 
+    def v41_engram_hash_layer(self, windows: DTensor, constants: DTensor, ids: DTensor, grid_dim: tuple,
+                              block_dim: tuple):
+        """Engram n-gram hash ids on the device (tasks/hopper/v41_engram_hopper.cuh, patch 0008). windows int64
+        (B, ORDER) newest first, constants int64 (ORDER + 2 * (ORDER - 1) * HEADS,): multipliers, primes, row
+        offsets; ids int32 (B, (ORDER - 1) * HEADS)."""
+        assert windows.num_dims == ids.num_dims == 2 and constants.num_dims == 1 and grid_dim == (1, 1, 1)
+        assert windows.dtype == int64 and constants.dtype == int64 and ids.dtype == int32
+        self._v41_task("v41_engram_hash_sm90", [windows, constants, ids], [(-1, -1, -1)] * 3, grid_dim, block_dim,
+                       [])
+
+    def v41_engram_gather_host_layer(self, ids: DTensor, table: DTensor, scale: DTensor | None, rows: DTensor, *,
+                                     row_start: int, grid_dim: tuple, block_dim: tuple):
+        """Engram rows read zero-copy from a table in mapped pinned host memory (v41_engram_hopper.cuh, patch
+        0008). ids int32 (B, IDS); table (ROWS, DIM): uint8 E4M3 codes with uint8 UE8M0 `scale` (ROWS, DIM / 32),
+        or bf16 with `scale` None; rows bf16 (B, IDS, DIM)."""
+        assert ids.num_dims == 2 and table.num_dims == 2 and rows.num_dims == 3 and grid_dim == (1, 1, 1)
+        assert ids.dtype == int32 and rows.dtype == bfloat16 and row_start >= 0
+        packed = scale is not None
+        tensors = [ids, table, scale, rows] if packed else [ids, table, rows]
+        self._v41_task("v41_engram_gather_host_sm90", tensors, [(-1, -1, -1)] * len(tensors), grid_dim, block_dim,
+                       [int(packed), row_start])
+
+    def v41_engram_gate_layer(self, hidden: DTensor, kv: DTensor, q_weight: DTensor, k_weight: DTensor,
+                              output: DTensor, *, eps: float, clamp_value: float, grid_dim: tuple, block_dim: tuple):
+        """The Engram gate (v41_engram_hopper.cuh, patch 0008): hidden bf16 (B, HC * H), kv bf16 (B, (HC + 1) * H),
+        q/k weights bf16 (HC, H) -> output bf16 (B, HC * H). eps and clamp_value pass as their fp32 bits."""
+        import struct
+
+        assert hidden.num_dims == kv.num_dims == output.num_dims == 2 and grid_dim == (1, 1, 1)
+        bits = [struct.unpack("i", struct.pack("f", v))[0] for v in (eps, clamp_value)]
+        self._v41_task("v41_engram_gate_sm90", [hidden, kv, q_weight, k_weight, output], [(-1, -1, -1)] * 5,
+                       grid_dim, block_dim, bits)
+
     def splitk_linear_layer(
         self,
         input: DTensor,

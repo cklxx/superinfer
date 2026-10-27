@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from collections.abc import Callable, Mapping
@@ -86,6 +87,12 @@ GLUE_KERNELS: dict[str, str] = {
     "argmax_allreduce": "nvshmem_tile_allreduce",
     "argmax_pack": "v41_argmax_slots_sm90",
     "argmax_unpack": "v41_argmax_slots_sm90",
+    # the host-resident Engram module (builders/engram.py build_engram_host_plan; hopper/v41_engram_hopper.cuh,
+    # patch 0008); the projection runs on the linear tasks (BF16 linear_swapAB_hopper or v41_linear_packed_sm90)
+    "engram_hash": "v41_engram_hash_sm90",
+    "engram_gather": "v41_engram_gather_host_sm90",
+    "engram_projection": "v41_engram_projection",
+    "engram_gate": "v41_engram_gate_sm90",
 }
 # Rank-plan tensors a collective reads or writes: NVLS one-shot pull reduces through the symmetric heap, so they
 # are NVSHMEM tensors, not cuda_tensor buffers.
@@ -139,6 +146,9 @@ def _label(op: Any) -> str:
 # -- dataflow: where each op input comes from ------------------------------------------------------------------------
 # An input is the latest output of that name, or one of these. Anything else has no producer and is refused.
 _META_INPUTS = {"tokens"}  # the runtime's input_tokens meta tensor
+# An Engram module plan's host-fed inputs (builders/engram.py): the caller's compressed, newest-first token windows
+# and the HC trunk. Each is a buffer the caller writes before the launch; no decoder op reads either.
+_MODULE_INPUTS = {"ngram_token_ids": "int64", "engram_hidden": "bf16"}
 _DERIVED_INPUTS = {
     "q_a": "q_a_kv",  # the first q_lora_rank columns of q_a_kv (attn.py q_a_kv_swa_proj)
     "residual": "x",  # the residual stream as it stands
@@ -159,7 +169,7 @@ _NO_PRODUCER = {
 
 
 def _source(key: str, produced: set[str]) -> str:
-    if key in produced or key in _META_INPUTS:
+    if key in produced or key in _META_INPUTS or key in _MODULE_INPUTS:
         return key
     if key in _DERIVED_INPUTS and _DERIVED_INPUTS[key] in produced:
         return _DERIVED_INPUTS[key]
@@ -206,12 +216,36 @@ def require_engram_support(plan: Any, *, adapter: str = "mirage") -> None:
 
             gaps += [f"{_label(op)}: {why}" for op, why in unsupported_ops(plan)]
         elif adapter == "mirage":
-            gaps.append("no SM90 engram_gather kernel, no SM90 engram_gate task; remote Engram row gathering needs "
-                        "the unimplemented engram_nvshmem_get capability (NVSHMEM across the Engram group with "
-                        "peer-connected GPUs; design target 8xH200)")
+            gaps += mirage_engram_gaps(plan)
         else:
             gaps.append(f"unknown Engram adapter {adapter}")
     port.require_engram_support(plan, capability_gaps=gaps)
+
+
+def mirage_engram_gaps(plan: Any) -> list[str]:
+    """What the SM90 Engram path (docs/reports/engram-host-resident.md) still lacks for `plan`; [] when it wires.
+
+    Wired: the four ops of a module plan whose gathers read a whole, host-resident table (`residency: host`,
+    `build_engram_host_plan`). Still refused: a decoder (it has no n-gram window producer and no hc_mult trunk for the
+    gate), and a device-sharded table (an off-rank row needs engram_nvshmem_get, which does not exist).
+    """
+    from superinfer.mpk.builders.engram import ENGRAM_OPS, HOST
+
+    ops = [op for op in plan.ops if op.name in ENGRAM_OPS]
+    if not ops:
+        return ["the decoder plan emits no Engram ops: no SM90 task produces n-gram windows from the token stream, "
+                "and engram_gate needs the hc_mult trunk the plan does not carry (hyper-connections are unmodelled); "
+                "Engram wires only as the host-resident module plan (builders/engram.py build_engram_host_plan)"]
+    gaps = []
+    for op in ops:
+        if op.name == "engram_gather" and (op.attrs.get("residency") != HOST or op.attrs.get("row_start") != 0):
+            gaps.append(f"layer {op.layer}: engram_gather reads a device-sharded table block [{op.attrs.get('row_start')}, "
+                        f"{op.attrs.get('row_end')}); off-rank rows need the unimplemented engram_nvshmem_get "
+                        "capability (NVSHMEM across the Engram group); build_engram_host_plan keeps the whole table "
+                        "in pinned host memory instead")
+        if REGISTRARS.get(kernel_of(op) or "") is None:
+            gaps.append(f"layer {op.layer}: {op.name} has no SM90 registration function")
+    return gaps
 
 
 # -- what a glue task needs that the plan op does not give it -------------------------------------------------------
@@ -660,6 +694,56 @@ def _argmax_slots(w: _Wiring, op: Any) -> None:
                                     w.input(op, "argmax_slots"), pack=False, **common)
 
 
+def _engram_hash(w: _Wiring, op: Any) -> None:
+    """The layer's multipliers, primes and row offsets (op.attrs, from NgramHashMapping) as one int64 constant."""
+    torch = w.torch
+    constants = torch.tensor([*op.attrs["multipliers"], *op.attrs["primes"], *op.attrs["offsets"]],
+                             dtype=torch.int64, device=w.meta["tokens"].device)
+    w.meta.setdefault("engram_constants", {})[op.layer] = constants
+    w.pk.v41_engram_hash_layer(w.input(op, "ngram_token_ids"),
+                               w.pk.attach_input(torch_tensor=constants, name=w._name(op, "constants")),
+                               w.output(op, "engram_hash_ids", dtype="int32"), grid_dim=(1, 1, 1), block_dim=BLOCK)
+
+
+def _engram_gather(w: _Wiring, op: Any) -> None:
+    """Rows read zero-copy from the layer's pinned host table (engram_host.map_host_tables), never uploaded."""
+    table = (w.host_tables or {}).get(op.layer)
+    if table is None:
+        raise WiringError(f"MPK wiring: {_label(op)} has no host table for layer {op.layer}: map it with "
+                          "superinfer.mpk.adapters.mirage.engram_host.map_host_tables and pass host_tables")
+    rows, dim = op.weights["engram.embed.weight"]
+    if tuple(table.codes.shape) != (rows, dim):
+        raise WiringError(f"MPK wiring: {_label(op)} host table is {tuple(table.codes.shape)}, the plan's "
+                          f"{(rows, dim)}")
+    codes = w.pk.attach_input(torch_tensor=table.codes, name=w._name(op, "table"))
+    scale = (None if table.scales is None
+             else w.pk.attach_input(torch_tensor=table.scales, name=w._name(op, "table_scale")))
+    w.pk.v41_engram_gather_host_layer(w.input(op, "engram_hash_ids"), codes, scale, w.output(op, "engram_rows"),
+                                      row_start=op.attrs["row_start"], grid_dim=(1, 1, 1), block_dim=BLOCK)
+
+
+def _engram_projection(w: _Wiring, op: Any) -> None:
+    """The KV projection on the linear tasks: rows [B, IDS, DIM] viewed [B, IDS * DIM] -> kv [B, (HC + 1) * H]."""
+    batch, ids, dim = op.inputs["engram_rows"]
+    x = w.pk.view(w.input(op, "engram_rows"), [batch, ids * dim])
+    out = w.output(op, "engram_kv", dims=(batch, math.prod(op.outputs["engram_kv"][1:])))
+    operand = w.packed(op, "engram.wkv")
+    if operand is not None:
+        _linear_packed(w, x, operand, out, 1)
+        return
+    w.pk.linear_layer(input=x, weight=w.weight(op, "engram.wkv"), output=out,
+                      grid_dim=(_linear_tasks(out.dim(1)), 1, 1), block_dim=BLOCK)
+
+
+def _engram_gate(w: _Wiring, op: Any) -> None:
+    batch, hc, hidden = op.outputs["engram_output"]
+    w.pk.v41_engram_gate_layer(w.input(op, "engram_hidden"), w.input(op, "engram_kv"),
+                               w.weight(op, "engram.q_weight"), w.weight(op, "engram.k_weight"),
+                               w.output(op, "engram_output", dims=(batch, hc * hidden)),
+                               eps=op.attrs["eps"], clamp_value=op.attrs["clamp_value"], grid_dim=(1, 1, 1),
+                               block_dim=BLOCK)
+
+
 REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "embedding": _embedding,
     "rmsnorm_hopper": _rmsnorm,
@@ -686,6 +770,10 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "argmax_reduce": _argmax_reduce,
     "nvshmem_tile_allreduce": _allreduce,
     "v41_argmax_slots_sm90": _argmax_slots,
+    "v41_engram_hash_sm90": _engram_hash,
+    "v41_engram_gather_host_sm90": _engram_gather,
+    "v41_engram_projection": _engram_projection,
+    "v41_engram_gate_sm90": _engram_gate,
 }
 
 
@@ -695,8 +783,9 @@ class _Wiring:
     """What a registration function sees: the PersistentKernel and the plan's buffers by name."""
 
     def __init__(self, pk: Any, pkm: Any, torch: Any, plan: Any, weights: Mapping[tuple[int, str], Any],
-                 meta: dict[str, Any], shard: Any = None) -> None:
+                 meta: dict[str, Any], shard: Any = None, host_tables: Mapping[int, Any] | None = None) -> None:
         self.pk, self.pkm, self.torch, self.plan, self.weights, self.meta = pk, pkm, torch, plan, weights, meta
+        self.host_tables = host_tables  # Engram layer -> engram_host.HostTable (pinned, mapped, never uploaded)
         self.shard = shard  # a tp_shard.TPShard: this kernel is rank shard.rank of shard.world
         self.expert_lo = shard.experts[0] if shard is not None else 0  # the first routed expert this rank holds
         self.allreduce_tasks = 0  # allreduce registrations, for --register-only's count
@@ -718,6 +807,8 @@ class _Wiring:
             raise WiringError(f"MPK wiring: {_label(op)} input {key} has no producer earlier in the plan") from None
         if source == "tokens":
             return self.pk.attach_input(torch_tensor=self.meta["input_tokens"], name="input_token")
+        if source in _MODULE_INPUTS and source not in self.env:  # the buffer _register made; the caller writes it
+            self.env[source] = self.pk.attach_input(torch_tensor=self.meta[source], name=source)
         if key == "q_a":
             return self.pk.narrow(self.env["q_a_kv"], 1, 0, self.q_lora_rank)
         if view:
@@ -966,12 +1057,14 @@ def _meta_tensors(torch: Any, max_seq_length: int, max_num_pages: int, device: s
 
 
 def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
-              max_seq_length: int | None = None, shard: Any = None, capture_logits: bool = False) -> WiredKernel:
+              max_seq_length: int | None = None, shard: Any = None, capture_logits: bool = False,
+              host_tables: Mapping[int, Any] | None = None) -> WiredKernel:
     """GPU-ONLY. Register every plan op through REGISTRARS on one offline PersistentKernel and compile it.
 
     `weights`: (op index, weight key) -> bf16 device tensor of the plan's shape (`fuse_weights`), plus
     (op index, "cos"/"sin") for a paged attention op. `max_seq_length` defaults to seq_len + max_new.
     `shard` identifies one tensor-parallel rank in an MPI launch (one NVSHMEM PE per process).
+    `host_tables`: Engram layer -> `engram_host.HostTable`, for an Engram module plan's gathers.
     Refuses, before touching the device, any plan `resolve` refuses.
     """
     require_engram_support(plan)
@@ -990,7 +1083,7 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
     torch.cuda.set_device(index)
     length = max_seq_length or plan.seq_len + plan.max_new
     pk, meta = _register(plan, steps, weights, length=length, device="cuda",
-                         configuration=get_configurations_from_gpu(index), shard=shard)
+                         configuration=get_configurations_from_gpu(index), shard=shard, host_tables=host_tables)
     output_dir = tempfile.mkdtemp(prefix="mpk-v41-", dir=os.environ.get("W4A8_EIGHT_LOGS"))
     capture = {}
     if capture_logits:
@@ -1005,7 +1098,7 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
 
 def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weights: Mapping[tuple[int, str], Any],
               *, length: int, device: str, configuration: tuple[int, int],
-              shard: Any = None) -> tuple[Any, dict[str, Any]]:
+              shard: Any = None, host_tables: Mapping[int, Any] | None = None) -> tuple[Any, dict[str, Any]]:
     """One offline PersistentKernel with every step registered; meta tensors on `device`. `shard` (a
     tp_shard.TPShard, whose plan `plan` is) makes it rank shard.rank of shard.world: world_size and mpi_rank come
     from it, and its allreduce ops register as collectives."""
@@ -1016,6 +1109,11 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
 
     pages = -(-length // PAGE_SIZE)
     meta = _meta_tensors(torch, length, pages, device)
+    for op in plan.ops:  # an Engram module's host-fed inputs: zeroed buffers the caller writes before each launch
+        for key, shape in op.inputs.items():
+            if key in _MODULE_INPUTS and key not in meta:
+                flat = (shape[0], math.prod(shape[1:]))  # the gate reads the trunk as [B, HC * H]
+                meta[key] = torch.zeros(flat, dtype=getattr(torch, _PK_DTYPES[_MODULE_INPUTS[key]]), device=device)
     workers, schedulers = configuration
     pk = pkm.PersistentKernel(
         mode="offline", world_size=shard.world if shard is not None else 1,
@@ -1023,7 +1121,7 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
         num_remote_schedulers=0, max_seq_length=length, max_num_batched_requests=1, max_num_batched_tokens=1,
         max_num_pages=pages, page_size=PAGE_SIZE, meta_tensors=meta, profiler_tensor=None, trace_name="",
         spec_decode_config=None, use_cutlass_kernel=True)
-    wiring = _Wiring(pk, pkm, torch, plan, weights, meta, shard=shard)
+    wiring = _Wiring(pk, pkm, torch, plan, weights, meta, shard=shard, host_tables=host_tables)
     for op, _kernel, register in steps:
         register(wiring, op)
     pk.registered_allreduces = wiring.allreduce_tasks
@@ -1378,7 +1476,7 @@ def _placeholder_weights(torch: Any, plan: Any, pmap: Any) -> dict[tuple[int, st
 
 def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
                   packed_release: bool = False, world: int = 1, rank: int = 0,
-                  compile_to: Path | None = None) -> int:
+                  compile_to: Path | None = None, engram_host: bool = False) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -1392,13 +1490,21 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     its slices of the weights, world_size and mpi_rank from the shard, and its allreduce ops registered as NVLS tile
     allreduces, counted. Stubs torch.cuda.get_device_properties only. `compile_to` then compiles the registered plan
     through nvcc into that directory (`_compile_through_nvcc`): the whole plan's megakernel built for sm_`target_cc`,
-    never launched."""
+    never launched.
+    `engram_host` (a config.json, world 1): the host-resident Engram module plan (`build_engram_host_plan`) instead
+    of the decoder, each layer's table an uninitialized CPU placeholder standing in for the pinned host mapping."""
     from superinfer.mpk.builders import weights as plan_weights
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+    from superinfer.mpk.builders.engram import build_engram_host_plan
 
     shape_only = source.is_file()
     cfg = json.loads(source.read_text()) if shape_only else plan_weights.open_checkpoint(source).config
-    plan = build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1)
+    if engram_host and (not shape_only or world != 1):
+        print("REGISTER-ONLY refused: --engram-host registers from a config.json, world 1 (every rank runs the same "
+              "module over the one host copy)")
+        return 1
+    plan = (build_engram_host_plan(cfg) if engram_host
+            else build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1))
     try:
         require_engram_support(plan)
     except WiringError as exc:
@@ -1461,6 +1567,22 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
 
             load_checkpoint(source, keep)
             weights = fuse_weights(plan, pmap, tensors)
+        host_tables = None
+        if engram_host:
+            from superinfer.mpk.adapters.mirage.engram_host import HostTable
+
+            host_tables = {}
+            for op in plan.ops:
+                if op.name == "engram_gather":
+                    weights.pop((op.index, "engram.embed.weight"), None)  # never a device weight
+                    rows, dim = op.weights["engram.embed.weight"]
+                    packed_table = plan.weights == "w4a8"
+                    host_tables[op.layer] = HostTable(
+                        op.layer, torch.empty((rows, dim), dtype=torch.uint8 if packed_table else torch.bfloat16),
+                        torch.empty((rows, dim // 32), dtype=torch.uint8) if packed_table else None,
+                        Path("<placeholder>"))
+            print(f"REGISTER-ONLY Engram host tables (placeholders): "
+                  + ", ".join(f"layer {k} {tuple(t.codes.shape)}" for k, t in host_tables.items()))
         print(f"REGISTER-ONLY plan: {len(plan.ops)} ops resolve, {'uninitialized' if shape_only else 'loaded'} "
               f"weights, workers/schedulers {configuration}")
         done = 0
@@ -1474,7 +1596,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
 
         try:
             pk, _ = _register(plan, [(op, kernel, counted(fn)) for op, kernel, fn in steps], weights,
-                              length=len(prompt) + tokens, device="cpu", configuration=configuration, shard=shard)
+                              length=len(prompt) + tokens, device="cpu", configuration=configuration, shard=shard,
+                              host_tables=host_tables)
             if shard is not None:
                 print(f"REGISTER-ONLY world_size {pk.world_size} mpi_rank {pk.mpi_rank}: "
                       f"{pk.registered_allreduces} nvshmem_tile_allreduce tasks registered")
@@ -1511,6 +1634,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rank", type=int, default=0, help="with --world: the rank to register")
     p.add_argument("--compile-to", type=Path, metavar="DIR",
                    help="with --register-only: then compile the registered plan through nvcc into DIR (no launch)")
+    p.add_argument("--engram-host", action="store_true",
+                   help="with --register-only CONFIG: the host-resident Engram module plan instead of the decoder")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
@@ -1541,7 +1666,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.register_only:
         return register_only(a.register_only, a.tokens, [int(t) for t in a.prompt.split(",")],
                              target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
-                             rank=a.rank, compile_to=a.compile_to)
+                             rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only, --register-only or --coverage")
