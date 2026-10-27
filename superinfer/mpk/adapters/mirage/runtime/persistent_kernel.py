@@ -479,6 +479,14 @@ def _page_stride_rows(*caches):
     return rows[0]
 
 
+def _f32_bits(x: float) -> int:
+    """x as float32, its bits as an int task param; the emitter writes __int_as_float(bits), exact where a decimal
+    literal is not (1e-20 printed with $f is 0)."""
+    import struct
+
+    return struct.unpack("i", struct.pack("f", x))[0]
+
+
 class PersistentKernel:
     def __init__(
         self,
@@ -948,10 +956,12 @@ class PersistentKernel:
         grid_dim: tuple,
         block_dim: tuple,
         rows_bounded: bool = False,
+        eps: Optional[float] = None,
     ):
         # Currently assume that the input/output are 2D tensors
         # superinfer: rows_bounded (Hopper, grid.x 1): the task's rows are the step's tokens, read from qo_indptr at
-        # run time (scripts/mirage-native-patches/0014), so a plan of R rows decoding one token normalizes one row
+        # run time (scripts/mirage-native-patches/0014), so a plan of R rows decoding one token normalizes one row.
+        # eps (Hopper): the model's rms_norm_eps, passed as its float bits (patch 0028); None keeps the emitter's 1e-6f
         assert input.num_dims == 2
         assert output.num_dims == 2
         assert not rows_bounded or (self.target_cc >= 90 and grid_dim[0] == 1)
@@ -960,8 +970,10 @@ class PersistentKernel:
         tb_graph.new_input(weight, (-1, -1, -1), 0, True)
         tb_graph.new_input(output, (0, -1, -1), 1, True)
         self.kn_graph.customized([input, weight, output], tb_graph)
-        if rows_bounded:
-            self.kn_graph.register_task(tb_graph, "rmsnorm_hopper", [1])
+        assert eps is None or self.target_cc >= 90, "rmsnorm (pre-Hopper) keeps its own eps"
+        if rows_bounded or eps is not None:
+            self.kn_graph.register_task(tb_graph, "rmsnorm_hopper",
+                                        [int(rows_bounded)] + ([_f32_bits(eps)] if eps is not None else []))
         else:
             self.kn_graph.register_task(tb_graph, "rmsnorm_hopper" if self.target_cc >= 90 else "rmsnorm")
 
@@ -2694,13 +2706,12 @@ class PersistentKernel:
 
     def v41_linear_packed_norm_layer(self, input: DTensor, gamma: DTensor, weight: DTensor, scale: DTensor,
                                      output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
-                                     rows_bounded: bool = False):
+                                     rows_bounded: bool = False, eps: Optional[float] = None):
         """output = rmsnorm(input, gamma) @ dequant(weight).T, the norm recomputed in each task
         (tasks/hopper/v41_linear_packed_norm_hopper.cuh, TaskType 191, patch 0025; E1:
         q_b_proj with q_a_norm as its prologue).
         input bf16 (B, K), any row stride that is a multiple of 8 (q_a, a view of q_a_kv); gamma bf16 (K,); weight,
-        scale and output as v41_linear_packed_layer. rows_bounded: the live rows are the step's tokens (qo_indptr), as
-        rmsnorm_layer's."""
+        scale and output as v41_linear_packed_layer. rows_bounded and eps as rmsnorm_layer's."""
         assert input.num_dims == 2 and weight.num_dims == 2 and scale.num_dims == 2 and output.num_dims == 2
         assert output.dim(1) % grid_dim[0] == 0 and grid_dim[1:] == (1, 1)
         k = input.dim(1)
@@ -2710,7 +2721,8 @@ class PersistentKernel:
         assert weight.dim(0) == output.dim(1) and input.dim(0) == output.dim(0), (weight.shape, output.shape)
         self._v41_task("v41_linear_packed_norm_sm90", [input, gamma, weight, scale, output],
                        [(-1, -1, -1), (-1, -1, -1), (0, -1, -1), (0, -1, -1), (1, -1, -1)], grid_dim, block_dim,
-                       [self._V41_PACKED_FORMATS[fmt], int(rows_bounded)])
+                       [self._V41_PACKED_FORMATS[fmt], int(rows_bounded)]
+                       + ([_f32_bits(eps)] if eps is not None else []))
 
     def v41_moe_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, moe_routing_indices: DTensor,
                              moe_mask: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,

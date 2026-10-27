@@ -11,7 +11,8 @@ Each case runs seeded inputs and random packed codes and checks:
          v41_linear_packed on its output: bit-identical (the prologue is rms_norm_hopper_impl itself)
   cpu    against adapters/cpu/runtime.py: rmsnorm (x * rsqrt(mean(x^2) + rms_norm_eps) * weight, rounded to BF16 at the
          op boundary as the device's) then `_matmul`, within one BF16 ulp of the row's largest |output| (2^-7 max
-         |want|). The device's eps is the rmsnorm emitter's 1e-6, the CPU's the release's rms_norm_eps.
+         |want|). Both take the config's rms_norm_eps, as wire passes it (patch 0028); the `small x` cases (|x| ~ 1e-5,
+         mean(x^2) ~ 1e-10) are where the emitter's old fixed 1e-6 against the release's 1e-20 shows.
   rows   R rows with num_tokens of them live: a row t >= num_tokens stays untouched.
 
 Prints one line per case and `PRENORM-DEVICE-CHECK: PASS|FAIL`, or `PRENORM-DEVICE-CHECK: SKIP <why>` without nvcc or
@@ -48,10 +49,11 @@ class Case:
     name: str
     rows: int  # R, the plan's rows (the task's BATCH)
     live: int  # num_tokens this step
+    scale: float = 1.0  # of x
 
 
 CASES = (Case("R 1", 1, 1), Case("R 4", 4, 4), Case("R 8", 8, 8), Case("R 8, 3 live", 8, 3),
-         Case("R 8, 1 live (a decode step)", 8, 1))
+         Case("R 8, 1 live (a decode step)", 8, 1), Case("R 1, small x", 1, 1, 1e-5), Case("R 4, small x", 4, 4, 1e-5))
 
 
 def build(compiler: str, arch: str, out: Path) -> ctypes.CDLL:
@@ -64,7 +66,7 @@ def build(compiler: str, arch: str, out: Path) -> ctypes.CDLL:
         cmd[1:1] = ["-ccbin", host]
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     lib = ctypes.CDLL(str(out))
-    lib.prenorm_run.argtypes = [ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 5 + [ctypes.c_int]
+    lib.prenorm_run.argtypes = [ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 5 + [ctypes.c_float, ctypes.c_int]
     return lib
 
 
@@ -80,16 +82,18 @@ def weight(g: torch.Generator) -> PackedWeight:
     return PackedWeight(packed.FP8, codes, scale, (N, K))
 
 
-def check(lib: ctypes.CDLL, case: Case, w: PackedWeight, eps: float, g: torch.Generator) -> tuple[float, float, bool]:
+def check(lib: ctypes.CDLL, case: Case, w: PackedWeight, eps: float, g: torch.Generator,
+          device_eps: float | None = None) -> tuple[float, float, bool]:
     """(max |fused - pair|, the CPU ulp ratio, dead rows untouched) for one case."""
-    x = torch.randn(case.rows, X_STRIDE, generator=g).bfloat16()
+    x = (case.scale * torch.randn(case.rows, X_STRIDE, generator=g)).bfloat16()
     x[:, K:] = 1e4  # q_a_kv's kv columns: outside the norm
     gamma = (1 + 0.25 * torch.randn(K, generator=g)).bfloat16()
     scale = w.row_scales()  # held: _p takes the address only
+    dev_eps = eps if device_eps is None else device_eps
     outs = {}
     for fused in (1, 0):
         out = torch.full((case.rows, N), SENTINEL, dtype=torch.bfloat16)
-        rc = lib.prenorm_run(case.rows, fused, _p(x), _p(gamma), _p(w.codes), _p(scale), _p(out), case.live)
+        rc = lib.prenorm_run(case.rows, fused, _p(x), _p(gamma), _p(w.codes), _p(scale), _p(out), dev_eps, case.live)
         if rc != 0:
             raise RuntimeError(f"prenorm_run(fused={fused}): CUDA error {rc}")
         outs[fused] = out
@@ -107,6 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--config", type=Path, default=RELEASE, help="config.json: rms_norm_eps")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--device-eps", type=float, default=None, help="the device's eps instead of the config's (a mutant)")
     a = p.parse_args(argv)
     compiler, arch = nvcc(), device_arch()
     if compiler is None or arch is None:
@@ -114,6 +119,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     cfg = json.loads(a.config.read_text())
     eps = float(cfg.get("text_config", cfg)["rms_norm_eps"])
+    device_eps = a.device_eps
     ok = True
     try:
         with tempfile.TemporaryDirectory(prefix="prenorm-device-check.") as tmp:
@@ -121,9 +127,9 @@ def main(argv: list[str] | None = None) -> int:
             g = torch.Generator().manual_seed(a.seed)
             w = weight(g)
             print(f"PRENORM-DEVICE-CHECK: sm_{arch}, 256 threads; q_b_proj FP8 [{N}, {K}], x row stride {X_STRIDE}, "
-                  f"CPU rms_norm_eps {eps:g}")
+                  f"rms_norm_eps {eps:g} (CPU), {eps if device_eps is None else device_eps:g} (device)")
             for case in CASES:
-                diff, ratio, dead = check(lib, case, w, eps, g)
+                diff, ratio, dead = check(lib, case, w, eps, g, device_eps)
                 good = diff == 0 and ratio <= 1 and dead
                 ok &= good
                 print(f"PRENORM-DEVICE-CHECK {case.name}: {'ok' if good else 'FAIL'} pair max |d| {diff:.3e}"
