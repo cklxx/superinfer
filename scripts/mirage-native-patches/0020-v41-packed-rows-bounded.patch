@@ -1,0 +1,67 @@
+diff --git a/src/kernel/task_register.cc b/src/kernel/task_register.cc
+index 7245250..7b01766 100644
+--- a/src/kernel/task_register.cc
++++ b/src/kernel/task_register.cc
+@@ -6146,10 +6146,13 @@ int TaskRegister::register_v41_linear_packed_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+   // params: [format, has_residual]. inputs: x [B, K] bf16, w [N, K or K/2]
+   // uint8, s [N, K/32] uint8, (residual [B, N] bf16). output: [B, N] bf16.
+-  // grid.x splits w, s (dim 0) and residual, output (dim 1).
+-  assert(params.size() == 2);
++  // grid.x splits w, s (dim 0) and residual, output (dim 1). params[2] == 1:
++  // the rows live this step are the step's tokens (qo_indptr), so a plan of
++  // R rows decodes one row a step (as rmsnorm, patch 0015)
++  assert(params.size() == 2 || params.size() == 3);
+   int fmt = params[0];
+   bool residual = params[1] != 0;
++  bool const rows_bounded = params.size() == 3 && params[2] == 1;
+   assert(fmt == 0 || fmt == 1);
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   static_split_ops(bgraph, residual ? 4 : 3, 1, input_ops, output_ops);
+@@ -6188,7 +6191,14 @@ int TaskRegister::register_v41_linear_packed_sm90_task(
+   code.e("    task_desc->input_ptrs[1],");
+   code.e("    task_desc->input_ptrs[2],");
+   code.e("    $,", residual ? "task_desc->input_ptrs[3]" : "nullptr");
+-  code.e("    task_desc->output_ptrs[0]);");
++  if (rows_bounded) {
++    code.e("    task_desc->output_ptrs[0],");
++    code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
++           "runtime_config.qo_indptr_buffer[0]));",
++           batch);
++  } else {
++    code.e("    task_desc->output_ptrs[0]);");
++  }
+   return register_task_variant(TASK_V41_LINEAR_PACKED_SM90, code.to_string());
+ }
+ 
+@@ -6201,10 +6211,12 @@ int TaskRegister::register_v41_moe_packed_sm90_task(
+   // steps it by grid.x; grid.y splits w, s (dim 1) and the output (dim 2).
+   // Expert parallelism: w and s hold the L experts [expert_lo, expert_lo + L)
+   // of the E routed ones (patch 0005); world 1 is expert_lo 0, L = E.
+-  assert(params.size() == 2 || params.size() == 3);
++  // params[3] == 1: the tokens live this step are qo_indptr's, as the linear
++  assert(params.size() >= 2 && params.size() <= 4);
+   int fmt = params[0];
+   bool w13 = params[1] != 0;
+-  int expert_lo = params.size() == 3 ? params[2] : 0;
++  int expert_lo = params.size() >= 3 ? params[2] : 0;
++  bool const rows_bounded = params.size() == 4 && params[3] == 1;
+   assert(fmt == 0 || fmt == 1);
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   static_split_ops(bgraph, 5, 1, input_ops, output_ops);
+@@ -6254,7 +6266,14 @@ int TaskRegister::register_v41_moe_packed_sm90_task(
+   code.e("    task_desc->input_ptrs[3],");
+   code.e("    task_desc->input_ptrs[4],");
+   code.e("    task_desc->output_ptrs[0],");
+-  code.e("    task_desc->task_metadata.expert_offset);");
++  if (rows_bounded) {
++    code.e("    task_desc->task_metadata.expert_offset,");
++    code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
++           "runtime_config.qo_indptr_buffer[0]));",
++           batch);
++  } else {
++    code.e("    task_desc->task_metadata.expert_offset);");
++  }
+   return register_task_variant(TASK_V41_MOE_PACKED_SM90, code.to_string());
+ }
+ 

@@ -452,7 +452,7 @@ def _linear_packed(w: _Wiring, x: Any, operand: tuple[Any, Any, str], out: Any, 
     for xs, cs, ss, ys, rs in parts:
         tasks = ys.dim(1) // _packed_rows(ys.dim(1), PACKED_LINEAR_TASKS)
         w.pk.v41_linear_packed_layer(input=xs, weight=cs, scale=ss, output=ys, residual=rs, grid_dim=(tasks, 1, 1),
-                                     block_dim=BLOCK, fmt=fmt)
+                                     block_dim=BLOCK, fmt=fmt, rows_bounded=_rows(w))
 
 
 def _linear(w: _Wiring, op: Any) -> None:
@@ -522,7 +522,7 @@ def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out:
     w.pk.v41_moe_packed_layer(input=x, weight=codes, scale=scale, moe_routing_indices=routing,
                               moe_mask=w.input(op, "moe_mask"), output=out,
                               grid_dim=(stride, out.dim(2) // rows, 1), block_dim=BLOCK, fmt=fmt, w13=w13,
-                              expert_lo=w.expert_lo)
+                              expert_lo=w.expert_lo, rows_bounded=_rows(w))
 
 
 def _refuse_bf16_expert_cut(w: _Wiring, op: Any, key: str) -> None:

@@ -2640,10 +2640,12 @@ class PersistentKernel:
         assert all(weight.dim(i) == scale.dim(i) for i in range(weight.num_dims - 1)), (weight.shape, scale.shape)
 
     def v41_linear_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, output: DTensor,
-                                grid_dim: tuple, block_dim: tuple, fmt: str, residual: Optional[DTensor] = None):
+                                grid_dim: tuple, block_dim: tuple, fmt: str, residual: Optional[DTensor] = None,
+                                rows_bounded: bool = False):
         """output = input @ dequant(weight).T (+ residual), BF16 activations, FP32 accumulation. input bf16 (B, K),
         any row stride that is a multiple of 8; weight uint8 (N, K) fp8 or (N, K / 2) fp4; scale uint8 (N, K / 32);
-        residual, output bf16 (B, N). grid.x splits the weight rows and the output columns."""
+        residual, output bf16 (B, N). grid.x splits the weight rows and the output columns. rows_bounded: the rows
+        live this step are the step's tokens (qo_indptr), so a plan of B rows decodes one row a step (patch 0020)."""
         assert input.num_dims == 2 and weight.num_dims == 2 and scale.num_dims == 2 and output.num_dims == 2
         assert output.dim(1) % grid_dim[0] == 0 and grid_dim[1:] == (1, 1)
         self._v41_packed_operand(weight, scale, input.dim(1), fmt)
@@ -2654,17 +2656,17 @@ class PersistentKernel:
         maps = [(-1, -1, -1), (0, -1, -1), (0, -1, -1)] + ([(1, -1, -1)] if residual is not None else []) \
             + [(1, -1, -1)]
         self._v41_task("v41_linear_packed_sm90", tensors, maps, grid_dim, block_dim,
-                       [self._V41_PACKED_FORMATS[fmt], int(residual is not None)])
+                       [self._V41_PACKED_FORMATS[fmt], int(residual is not None)] + ([1] if rows_bounded else []))
 
     def v41_moe_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, moe_routing_indices: DTensor,
                              moe_mask: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
-                             w13: bool, expert_lo: int = 0):
+                             w13: bool, expert_lo: int = 0, rows_bounded: bool = False):
         """Routed experts on packed weights. input bf16 (B, K) for w13, (B, topk, K) for w2; weight uint8
         (experts, N, K or K / 2); scale uint8 (experts, N, K / 32); routing int32 (experts, B); mask int32
         (experts + 1,); output bf16 (B, topk, N). grid (expert stride, column tasks): task x walks the active
         experts x, x + grid.x, ...; grid.y splits the expert rows and the output columns. Expert parallelism: weight
         and scale hold experts [expert_lo, expert_lo + weight.dim(0)) of the routed ones; a selected expert outside
-        them gets zeros (patch 0005)."""
+        them gets zeros (patch 0005). rows_bounded: only the step's tokens (qo_indptr) are routed, as the linear's."""
         assert weight.num_dims == 3 and scale.num_dims == 3 and output.num_dims == 3
         assert input.num_dims == (2 if w13 else 3) and output.dim(2) % grid_dim[1] == 0 and grid_dim[2] == 1
         k = input.dim(input.num_dims - 1)
@@ -2679,7 +2681,7 @@ class PersistentKernel:
         tensors = [input, weight, scale, moe_routing_indices, moe_mask, output]
         maps = [(-1, -1, -1), (-1, 1, -1), (-1, 1, -1), (-1, -1, -1), (-1, -1, -1), (-1, 2, -1)]
         self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim,
-                       [self._V41_PACKED_FORMATS[fmt], int(w13), expert_lo])
+                       [self._V41_PACKED_FORMATS[fmt], int(w13), expert_lo] + ([1] if rows_bounded else []))
 
     def v41_argmax_slots_layer(self, value: DTensor, index: DTensor, slots: DTensor, *, pack: bool, world: int,
                                rank: int, vocab_lo: int, grid_dim: tuple, block_dim: tuple):
