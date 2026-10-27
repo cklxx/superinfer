@@ -163,6 +163,16 @@ __global__ void init_kernel(RuntimeConfig config) {
   assert(gridDim.z == 1);
   // Only a single thread that initializes everything
   if (threadIdx.x == 0) {
+#if defined(USE_NVSHMEM)
+    // worker_kernel's NVSHMEM waits leave out the proxy (network) transport's
+    // consistency op (the dependency wait); refuse a job that needs it
+    if (nvshmemi_device_state_d.job_connectivity > NVSHMEMI_JOB_GPU_PROXY) {
+      printf("[MPK] NVSHMEM job connectivity %d is a proxy (network) job; the "
+             "megakernel needs one NVLink node\n",
+             nvshmemi_device_state_d.job_connectivity);
+      __trap();
+    }
+#endif
     // initialize metadata
 #if defined(MODE_OFFLINE) || defined(MODE_ONLINE) || defined(MODE_ONLINE_PINNED)
     for (int i = 0; i < config.total_num_requests; i++) {
@@ -1097,23 +1107,24 @@ __device__ __forceinline__ void execute_worker(RuntimeConfig config) {
                 config.all_event_num_triggers[event_index]) *
             get_task_iteration_num(task_ids[queue_pos]);
         EventCounter actual_counts = 0;
-        if (is_nvshmem_event(event_id)) {
-#if defined(USE_NVSHMEM)
-          // >=, as the local branch below: the counter only grows, and a peer
-          // that signals a later iteration first would make == never hold.
-          nvshmem_signal_wait_until(
-              reinterpret_cast<uint64_t *>(
-                  &config.all_event_counters[event_index]),
-              NVSHMEM_CMP_GE,
-              needed_counts);
-#endif
-        } else {
-          while (actual_counts < needed_counts) {
-            actual_counts =
-                ld_acquire_sys_u64(&config.all_event_counters[event_index]);
-            __nanosleep(10);
-          }
+        // >=: the counter only grows, and a peer that signals a later
+        // iteration first would make == never hold.
+        while (actual_counts < needed_counts) {
+          actual_counts =
+              ld_acquire_sys_u64(&config.all_event_counters[event_index]);
+          __nanosleep(10);
         }
+#if defined(USE_NVSHMEM)
+        if (is_nvshmem_event(event_id)) {
+          // nvshmem_signal_wait_until(GE) inline: its wait, then
+          // nvshmemi_transfer_syncapi_update_mem, which is __threadfence plus,
+          // on a proxy-transport (network) job only, a consistency op. That
+          // call is an extern call, and any extern call in worker_kernel makes
+          // ptxas serialize every wgmma (C7509). init_kernel refuses a proxy
+          // job: the megakernel runs on one NVLink node.
+          __threadfence();
+        }
+#endif
       }
     }
     __syncthreads();
