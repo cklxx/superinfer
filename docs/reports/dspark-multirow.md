@@ -13,7 +13,9 @@ R = k = 5 rows through the 3 draft layers. The V4.1 decoder plan is built for on
 - the patch;
 - the verdict line that proves it.
 
-Numbering reserved here: TaskType 190–197 and patches 0012+. si-preflight owns 185–189 and patch 0011 (the hc tasks).
+Numbering: TaskTypes 191–197 are reserved here (si-preflight owns 185–189 for the hc tasks, si-engram 190). Native
+patches are named below by content (P-rings, P-attn, P-moe, P-index). Each gets the next free file number on main
+when it lands, generated against every patch already there.
 
 Facts the table rests on (read from the tasks, main `bd062cd`):
 - **Stores and preps already loop over the step's tokens.** These five tasks read `num_tokens` and `kv_len` from
@@ -47,23 +49,25 @@ Proof commands are under "Verdict lines" below.
 | q_a_kv_proj, q_b_proj, wv_group, o_proj, shared_w13, shared_w2, index_q_proj (40 each; 8) | `v41_linear_packed_sm90` | none: `BATCH` template, `acc[BATCH]`, each weight row read once | BATCH = R ≤ 16 | rows param (exists) | none |
 | router_gate, index_weights_proj, kv_compress_proj, lm_head (40/8/4/1) | `linear_swapAB_hopper` (BF16) | none: `batch <= 16` | batch R | rows param (exists) | none |
 | shared_act, experts_act (40/40) | `silu_mul` | none | batch R | exists | none |
-| swa_kv_store (40) | `v41_swa_kv_store_sm90` | ring slot `pos % WINDOW`, WINDOW = 128 | loops R tokens already. **Ring of WINDOW + R_MAX = 136 slots** so rejected rows never overwrite a live record (rollback below) | template value | **0012**: `WINDOW` → `SLOTS` in the slot index |
-| kv_gather (40) | `v41_kv_gather_sm90` | one window `[kv_len - n, kv_len)` for one query | row t: window ending at `p_t = kv_len - R + t` (causal inside the block), top-k from row t's indexer; output `(R, W + TOPK, D)` | rows param: R registrations per layer, each with `ROW = t` | **0013** |
-| attend_split (40) | `v41_sparse_mla_split_sm90` | asserts `q` dim 0 == 1 | `q (R, 64, 512)`, rows `(R, W + TOPK, 512)`; grid (splits, R): the task's dim-0 share is 1 row | rows param | **0013** |
-| attend_merge (40) | `v41_sparse_mla_merge_sm90` | asserts partial dim 0 == 1 | partial `(R, S, 64, 512)`, grid (head groups, R) | rows param | **0013** |
+| swa_kv_store (40) | `v41_swa_kv_store_sm90` | ring slot `pos % WINDOW`, WINDOW = 128 | loops R tokens already. **Ring of WINDOW + R_MAX = 136 slots** so rejected rows never overwrite a live record (rollback below) | template value | **P-rings**: `WINDOW` → `SLOTS` in the slot index |
+| kv_gather (40) | `v41_kv_gather_sm90` | one window `[kv_len - n, kv_len)` for one query | row t: window ending at `p_t = kv_len - R + t` (causal inside the block), top-k from row t's indexer; output `(R, W + TOPK, D)` | rows param: R registrations per layer, each with `ROW = t` | **P-attn** |
+| attend_split (40) | `v41_sparse_mla_split_sm90` | asserts `q` dim 0 == 1 | `q (R, 64, 512)`, rows `(R, W + TOPK, 512)`; grid (splits, R): the task's dim-0 share is 1 row | rows param | **P-attn** |
+| attend_merge (40) | `v41_sparse_mla_merge_sm90` | asserts partial dim 0 == 1 | partial `(R, S, 64, 512)`, grid (head groups, R) | rows param | **P-attn** |
 | attn_inverse_rope (40) | `v41_inverse_rope_sm90` | none: loops `num_tokens` | R rows | exists | none |
 | router_topk (40) | `v41_router_topk_sm90` | none: `num_rows` from the input | `routing_indices (E, R)`; the active list is the union of experts | exists | none |
-| experts_w13, experts_w2 (40/40) | `v41_moe_packed_sm90` | weights read once per (expert, token) | swap the loops: per expert, each weight row once, `acc[BATCH]` over the expert's routed tokens | rows param (body change) | **0014** |
+| experts_w13, experts_w2 (40/40) | `v41_moe_packed_sm90` | weights read once per (expert, token) | swap the loops: per expert, each weight row once, `acc[BATCH]` over the expert's routed tokens | rows param (body change) | **P-moe** |
 | moe_combine (40) | `moe_mul_sum_add_sm100` | none | batch R | exists | none |
-| kv_compress (4) | `v41_kv_compress_sm90` | C2 state ring `pos % RATIO` (`kv_state (1, RATIO, 2·HD)`) | loops R tokens; a block completing mid-pass is handled in order. **State ring of RATIO + R_MAX slots** (rollback below) | template value | **0012** |
+| kv_compress (4) | `v41_kv_compress_sm90` | C2 state ring `pos % RATIO` (`kv_state (1, RATIO, 2·HD)`) | loops R tokens; a block completing mid-pass is handled in order. **State ring of RATIO + R_MAX slots** (rollback below) | template value | **P-rings** |
 | index_k_store (4) | `v41_index_k_store_sm90` | none: loops, stores when `(pos + 1) % RATIO == 0` | R rows; a rejected completion is rewritten before any row can read it (below) | exists | none |
 | index_q_prep (8) | `v41_index_q_prep_sm90` | none: loops | q `(R, 32, 128)`, w `(R, 32)` | exists | none |
-| index_logits (8) | `v41_index_logits_sm90` | asserts `q` dim 0 == 1 | grid (pages, R) | rows param | **0015** |
-| index_topk (8) | `v41_index_topk_sm90` | `NUM_VALID` compile-time (plan-time count) | row t: `NUM_VALID_t = (p_t + 1) / RATIO` at run time, so no row sees a compressed row a later row completes | rows param, runtime valid count from the metadata and `ROW` | **0015** |
+| index_logits (8) | `v41_index_logits_sm90` | asserts `q` dim 0 == 1 | grid (pages, R) | rows param | **P-index** |
+| index_topk (8) | `v41_index_topk_sm90` | `NUM_VALID` compile-time (plan-time count) | row t: `NUM_VALID_t = (p_t + 1) / RATIO` at run time, so no row sees a compressed row a later row completes | rows param, runtime valid count from the metadata and `ROW` | **P-index** |
 | argmax_partial, argmax_reduce (1/1) | `argmax_partial_sm100`, `argmax_reduce` | output to `output_tokens` [1, 1] | batch R; the R ids go to a plan tensor, the step's `dspark_target_ids` (k + 1) | rows param (exists) | none: wire |
 | (runtime) | `PersistentKernel` | `max_num_batched_tokens=1`, `qo_indptr` of one token | `max_num_batched_tokens = R_MAX`; `num_new_tokens` = k + 1 from `mtp_prepare_verify` drives `qo_indptr` | runtime config | none expected; verified by the first R-row register (below) |
 
-New TaskTypes: none are needed. Every change is a rows parameter or a template value on an existing task. 190–197
+New TaskTypes: none are needed. Every change is a rows parameter or a template value on an existing task. Rows
+parameters go on `v41_kv_gather`, `v41_sparse_mla_split`, `v41_sparse_mla_merge`, `v41_index_logits`,
+`v41_index_topk` and `v41_moe_packed`; template values on `v41_swa_kv_store` and `v41_kv_compress`. 191–197
 stay reserved for anything the slices turn up (for example a separate rollback task, should the ring sizing below be
 ruled out).
 
@@ -93,7 +97,7 @@ reads row t's top-k.
 **MoE with R tokens.** `router_topk` already builds `routing_indices (E, R)` and the ascending active list, which is
 the union of the R tokens' experts: at most `min(384, 6R)` = 36 at R = 6. The bytes are the point. Each expert is
 18.80 MB per layer at W4A8 (`build_v41_graph`, `param_bytes / 40 / 384`). A batched pass reads each active expert once
-after patch 0014; the current packed body reads it once per token.
+after P-moe; the current packed body reads it once per token.
 
 **Rollback: what "commit-only stores" means here.** A verify pass writes all R rows' state; only rows 0..a (golden +
 accepted, `mtp_verify_strict`'s count) are kept. Rejected positions are always the highest ones, and the next pass
@@ -102,11 +106,11 @@ rewrites them from position P + 1 (P = last committed) before any later row read
   inside the next row's window (P + 1 − 127 ≤ P + j − 128 for j ≥ 2), so the window is corrupted. With
   WINDOW + R_MAX slots (R_MAX = 8, the bench's largest k + 1 rounded up), P + j's slot belongs to P + j − 136, which
   is outside every future window. So rejected rows cost nothing: no copy, no restore. This is the "commit-only"
-  property: a rejected row's store is never visible to a committed row. Patch 0012 changes the ring size and its
+  property: a rejected row's store is never visible to a committed row. P-rings changes the ring size and its
   readers (`v41_kv_gather`: `% SLOTS`).
 - **Compressor state ring.** With RATIO slots, a rejected token can overwrite the state of a committed token whose
   block is still open. Example: P even, P + 2 rejected → slot 0 holds P + 2, and the next pass recomputes P + 1 with
-  P's state gone. With RATIO + R_MAX slots, every open block's committed members survive. Patch 0012.
+  P's state gone. With RATIO + R_MAX slots, every open block's committed members survive. P-rings.
 - **Compressed records and index K.** A rejected completion writes compressed row c and its index K. Row c is
   rewritten by the next pass's token at c's completing position, which runs the store before any attention in its
   layer. Until then `NUM_VALID_t` hides it from every row whose position precedes that completion. No restore needed.
@@ -121,7 +125,7 @@ CPU pass must equal R single-row passes after rejections, bit for bit (see the v
 
 The verify runs as R = k + 1 single-row decode steps through today's plan, and the draft as k single-row passes. It
 is correct with no task change at all: today's ring sizes are wrong for it too, because a rejected row still
-overwrites (rollback above), so patch 0012 is needed either way. But it gives no speedup.
+overwrites (rollback above), so P-rings is needed either way. But it gives no speedup.
 
 Estimate, not a measurement. Roofline at 4.8 TB/s per H200 and the measured 34.68 µs allreduce
 (`docs/reports/alpha-measured-8xh200.md`), at 8 cards with bytes split evenly. The plan's own bytes: 9.76 GB dense
@@ -130,7 +134,7 @@ Estimate, not a measurement. Roofline at 4.8 TB/s per H200 and the measured 34.6
 | per step, 8 cards | target bytes / rank | target collectives | draft collectives | estimate |
 |---|---|---|---|---|
 | plain decode, 1 token | (9.76 + 40·6·0.0188) / 8 = 1.78 GB → 0.37 ms | 81 → 2.81 ms | — | **3.18 ms / token** |
-| batched verify, R = 6 (after 0014), k = 5 | (9.76 + 40·36·0.0188) / 8 = 4.60 GB → 0.96 ms (36 = disjoint worst case) | 81 → 2.81 ms | 7 → 0.24 ms | **~4.0 ms / step** for a + 1 tokens |
+| batched verify, R = 6 (after P-moe), k = 5 | (9.76 + 40·36·0.0188) / 8 = 4.60 GB → 0.96 ms (36 = disjoint worst case) | 81 → 2.81 ms | 7 → 0.24 ms | **~4.0 ms / step** for a + 1 tokens |
 | sequential, 6 + 5 passes | 6 × 1.78 GB → 2.23 ms | 486 → 16.85 ms | 35 → 1.21 ms | **~20.3 ms / step** for a + 1 ≤ 6 tokens |
 
 Sequential at full acceptance makes 6 tokens in about 20.3 ms, i.e. 3.4 ms per token, slower than plain decode
@@ -145,7 +149,7 @@ consume. It is frozen by this note; any change goes through the coordinator.
 
 | slice | owner | files | delivers |
 |---|---|---|---|
-| A: SM90 tasks and wiring | si-green | `scripts/mirage-native-patches/0012..0015`, `runtime/tasks/hopper/v41_{swa_kv_store,kv_gather,sparse_mla,index,packed_linear,kv_compress}_hopper.cuh`, `runtime/include/.../runtime_header.h`, `runtime/persistent_kernel.py`, `adapters/mirage/wire.py` | patches 0012–0015, the registrars at R rows, `wire --register-only/--compile-to --rows R` |
+| A: SM90 tasks and wiring | si-green | `scripts/mirage-native-patches/` (four new files), `runtime/tasks/hopper/v41_{swa_kv_store,kv_gather,sparse_mla,index,packed_linear,kv_compress}_hopper.cuh`, `runtime/include/.../runtime_header.h`, `runtime/persistent_kernel.py`, `adapters/mirage/wire.py` | P-rings, P-attn, P-moe, P-index, the registrars at R rows, `wire --register-only/--compile-to --rows R` |
 | B: CPU reference and plan | second worker | `builders/deepseek_v4_1.py` (a `rows` parameter: shapes `(R, ...)`, ring and state sizes), `adapters/cpu/runtime.py` (an R-row pass with the masks above), `adapters/mirage/dspark_executor.py` (CPU step on the R-row pass), `scripts/execute-dspark.sh` | the R-row plan, the CPU equivalence check and its verdict line |
 
 Order:
@@ -161,7 +165,7 @@ the producers after both slices land.
 - **A, per patch**: `wire --register-only <release config> --packed --drop-engram --rows 6` →
   `REGISTER-ONLY PASS: N of N ops registered` at R = 6. The same with `--compile-to DIR` →
   `COMPILE-ONLY PASS: the N-op plan, sm_90` (nvcc sm_90a). R = 1 stays 901 of 901, which shows the change keeps one
-  row. Patch 0014 adds `--world 8 --rank 0 --rows 6` → `984 of 984`.
+  row. P-moe adds `--world 8 --rank 0 --rows 6` → `984 of 984`.
 - **B**: `scripts/execute-dspark.sh --synthetic DIR --rows-check` → `DSPARK-ROWS: PASS cpu, R-row pass equals R
   single-row passes bit for bit (logits, SWA ring, compressor state, index K) at R = 2, 5, 6, with rejections at every
   position`. The existing `DSPARK-EXECUTOR: PASS` and `DSPARK-BENCH: PASS` lines stay unchanged.
