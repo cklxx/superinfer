@@ -24,7 +24,7 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
     linear_swapAB_hopper      x @ W.T; op.repeat > 1 splits input and W into that many groups (the o_groups Wv)
     ..._with_residual_hopper  x @ W.T + residual (the stream `x` as it stands); out_proj and shared_experts.w2 in
                               float64
-    silu_mul / moe_silu_mul   silu(gate) * up over [gate | up]; moe_silu_mul clamps by swiglu_limit
+    silu_mul / moe_silu_mul   silu(gate) * up over [gate | up], clamped by swiglu_limit (Expert.forward, both FFNs)
     router_topk               scoring_func (sigmoid | softmax | sqrtsoftplus), top-k on score + gate.bias for
                               noaux_tc, norm_topk_prob, routed_scaling_factor; v41_moe.route_tokens' encoding
     moe_w13/w2_linear_sm90    per selected expert, x @ W[e].T, the expert read from routing_indices
@@ -721,8 +721,8 @@ def _silu_mul(x: torch.Tensor, limit: float | None) -> torch.Tensor:
 
 
 def _shared_act(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    (key,) = op.inputs
-    return {_out(op): _silu_mul(_input(env, key), None)}
+    (key,) = op.inputs  # the shared expert clamps as the routed ones (Expert(..., swiglu_limit), model.py:883)
+    return {_out(op): _silu_mul(_input(env, key), rt.cfg.get("swiglu_limit"))}
 
 
 def _experts_act(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:

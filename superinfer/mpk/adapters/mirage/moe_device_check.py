@@ -12,6 +12,11 @@ Rows: a case runs a plan of R rows with num_tokens of them live. A live row matc
 largest |output| of its (token, slot) row (2^-7 max |want|; a zero row exactly). A row t >= num_tokens stays
 untouched, and an expert that only such rows route to is never read.
 
+SwiGLU (patch 0027): the same W13 cases with the clamped silu_mul fused into the epilogue (experts_w13 + act on whole
+experts, a task's gate rows from its column task; the FP8 linear + act on rows interleaved per task [gate | up], as
+the shared expert), against the CPU's w13 then experts_act / shared_act (both clamp by swiglu_limit 10). Each case
+counts the gate/up values past the limit and also runs the kernel unclamped (limit 0): that run must miss.
+
 Timing (informational): W13 with every token routed to the same 6 local experts, at R = 1 and R = 8: the step reads
 each expert's weights once, so R = 8 costs about what R = 1 does. `--baseline REF` builds the same harness against
 REF's header (`git show REF:...`, a body without the row count) and times it too.
@@ -33,7 +38,7 @@ from types import SimpleNamespace
 
 import torch
 
-from superinfer.mpk.adapters.cpu.runtime import _experts_linear, _matmul
+from superinfer.mpk.adapters.cpu.runtime import _experts_linear, _matmul, _silu_mul
 from superinfer.mpk.adapters.mirage.hc_device_check import TASKS, device_arch, nvcc
 from superinfer.mpk.builders import packed
 from superinfer.mpk.builders.packed_weight import PackedWeight
@@ -46,6 +51,8 @@ LO, LOCAL = 40, 8  # this rank's experts [40, 48)
 LIN_K, LIN_N = 5120, 4096
 REMOTE = (3, 100, 383)  # routed experts another rank holds
 SENTINEL = 1234.0  # a dead row's output before the task: it must stay
+LIMIT = 10.0  # the release's swiglu_limit
+ACT_ROWS = 32  # moe_device_harness.cu: output columns a SwiGLU task writes
 
 
 @dataclass(frozen=True)
@@ -67,6 +74,10 @@ CASES = (
     Case("R 4, residual", "linear", 4, 4, True),
     Case("R 8", "linear", 8, 8),
     Case("R 8, 3 live, residual", "linear", 8, 3, True),
+    Case("R 1", "act", 1, 1),
+    Case("R 4", "act", 4, 4),
+    Case("R 8", "act", 8, 8),
+    Case("R 8, 3 live", "act", 8, 3),
 )
 
 
@@ -92,6 +103,9 @@ def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS, baseline: bo
         + [ctypes.POINTER(ctypes.c_float)]
     lib.linear_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 5 + [ctypes.c_int] * 3 \
         + [ctypes.POINTER(ctypes.c_float)]
+    if not baseline:
+        lib.moe_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 6 + [ctypes.c_int] * 2 + [ctypes.c_float]
+        lib.linear_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 4 + [ctypes.c_int] * 2 + [ctypes.c_float]
     return lib
 
 
@@ -198,6 +212,54 @@ def check_linear(lib: ctypes.CDLL, case: Case, weight: PackedWeight, threads: in
     return [("linear_packed", float((got - want).abs().max()), ratio, bool((out[case.live:] == SENTINEL).all()))]
 
 
+def interleave(t: torch.Tensor, cols: int) -> torch.Tensor:
+    """Rows [gate | up] -> per task [gate cols | up cols] (wire's shuffle of a gate/up weight, one group a task)."""
+    half = t.shape[0] // 2
+    g, u = t[:half].reshape(-1, cols, *t.shape[1:]), t[half:].reshape(-1, cols, *t.shape[1:])
+    return torch.cat([g, u], dim=1).reshape(t.shape).contiguous()
+
+
+def check_act(lib: ctypes.CDLL, case: Case, weights: dict, linear: PackedWeight, threads: int,
+              g: torch.Generator) -> list[tuple]:
+    """(task, max |d|, ulps, dead untouched, values past the limit, ulps of the unclamped kernel)."""
+    rows = []
+    table, mask = routing(g, case.rows, case.live)
+    weight = weights[True]
+    x = torch.randn(case.rows, HIDDEN, generator=g).bfloat16()
+    gate_up = cpu_moe(weight, x[: case.live], table[:, : case.live].contiguous(), mask, True)
+    want = _silu_mul(gate_up, LIMIT)
+    past = int((gate_up[..., :INTER] > LIMIT).sum() + (gate_up[..., INTER:].abs() > LIMIT).sum())
+    res = []
+    for limit in (LIMIT, 0.0):
+        out = torch.full((case.rows, TOPK, INTER), SENTINEL, dtype=torch.bfloat16)
+        rc = lib.moe_act_run(case.rows, _p(x), _p(weight.codes), _p(weight.scale), _p(table), _p(mask), _p(out),
+                             case.live, threads, limit)
+        if rc != 0:
+            raise RuntimeError(f"moe_act_run: CUDA error {rc}")
+        got = out[: case.live].float()
+        res.append((float((got - want).abs().max()),
+                    max(ulps(got[t, j], want[t, j]) for t in range(case.live) for j in range(TOPK)),
+                    bool((out[case.live:] == SENTINEL).all())))
+    rows.append(("experts_w13+act", res[0][0], res[0][1], res[0][2], past, res[1][1]))
+    xl = torch.randn(case.rows, LIN_K, generator=g).bfloat16()
+    gate_up = _matmul(SimpleNamespace(weight=lambda op: linear), SimpleNamespace(weights={"w": (LIN_N, LIN_K)},
+                                                                                  repeat=1), xl[: case.live])
+    want = _silu_mul(gate_up.bfloat16().float(), LIMIT)
+    past = int((gate_up[:, : LIN_N // 2] > LIMIT).sum() + (gate_up[:, LIN_N // 2:].abs() > LIMIT).sum())
+    codes, scale = interleave(linear.codes, ACT_ROWS), interleave(linear.row_scales(), ACT_ROWS)
+    res = []
+    for limit in (LIMIT, 0.0):
+        out = torch.full((case.rows, LIN_N // 2), SENTINEL, dtype=torch.bfloat16)
+        rc = lib.linear_act_run(case.rows, _p(xl), _p(codes), _p(scale), _p(out), case.live, threads, limit)
+        if rc != 0:
+            raise RuntimeError(f"linear_act_run: CUDA error {rc}")
+        got = out[: case.live].float()
+        res.append((float((got - want).abs().max()), max(ulps(got[t], want[t]) for t in range(case.live)),
+                    bool((out[case.live:] == SENTINEL).all())))
+    rows.append(("linear_packed+act", res[0][0], res[0][1], res[0][2], past, res[1][1]))
+    return rows
+
+
 def timing(lib: ctypes.CDLL, weight: PackedWeight, linear: PackedWeight, threads: int, iters: int,
            g: torch.Generator, label: str) -> list[str]:
     ms, lin = {}, {}
@@ -250,6 +312,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"MOE-DEVICE-CHECK: sm_{arch}, {a.threads} threads, experts {LO}..{LO + LOCAL - 1} of {EXPERTS} "
                   f"held (FP4), top-{TOPK}; linear FP8 [{LIN_N}, {LIN_K}]")
             for case in CASES:
+                if case.kind == "act":
+                    for task, diff, ratio, dead, past, unclamped in check_act(lib, case, weights, linear, a.threads,
+                                                                              g):
+                        good = ratio <= 1 and dead and (past == 0 or unclamped > 1)
+                        ok &= good
+                        print(f"MOE-DEVICE-CHECK {task} {case.name}: {'ok' if good else 'FAIL'} max |d| {diff:.3e}, "
+                              f"{ratio:.2f} of one BF16 ulp; dead rows {'untouched' if dead else 'WRITTEN'}; "
+                              f"{past} gate/up values past {LIMIT:g}, the unclamped kernel {unclamped:.1f} ulp off")
+                    continue
                 rows = check_moe(lib, case, weights, a.threads, g) if case.kind == "moe" else \
                     check_linear(lib, case, linear, a.threads, g)
                 for task, diff, ratio, dead in rows:
@@ -271,8 +342,9 @@ def main(argv: list[str] | None = None) -> int:
         detail = getattr(exc, "stderr", "") or str(exc)
         print(f"MOE-DEVICE-CHECK: FAIL {type(exc).__name__}: {' '.join(str(detail).split())[:400]}")
         return 1
-    print(f"MOE-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 4, 8: v41_moe_packed (W13, W2) "
-          f"and v41_linear_packed within one BF16 ulp of the CPU runtime, dead rows untouched")
+    print(f"MOE-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 4, 8: v41_moe_packed (W13, W2, "
+          f"W13 + SwiGLU) and v41_linear_packed (+ SwiGLU) within one BF16 ulp of the CPU runtime, dead rows untouched, "
+          f"the swiglu clamp exercised")
     return 0 if ok else 1
 
 

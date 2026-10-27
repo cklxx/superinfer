@@ -487,8 +487,18 @@ def _linear_packed(w: _Wiring, x: Any, operand: tuple[Any, Any, str], out: Any, 
                                      block_dim=BLOCK, fmt=fmt, rows_bounded=_rows(w))
 
 
+def _swiglu_tasks(width: int) -> tuple[int, int]:
+    """(tasks, output columns a task) of a fused SwiGLU over `width` = the gate/up rows / 2."""
+    cols = _packed_rows(width, PACKED_LINEAR_TASKS)
+    return width // cols, cols
+
+
 def _linear(w: _Wiring, op: Any) -> None:
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights
+    if key in _GATE_UP and op.name == "shared_w13" and w.weights.get((op.index, key)) is not None and \
+            SM90_PACKED_FORMATS.get(getattr(w.weights[(op.index, key)], "fmt", None)) is not None:
+        _shared_w13_swiglu(w, op, src, key)
+        return
     operand = w.packed(op, key)
     if operand is not None:
         _linear_packed(w, w.input(op, src), operand, w.output(op, dst), op.repeat)
@@ -518,8 +528,23 @@ def _linear_residual(w: _Wiring, op: Any) -> None:
                                     block_dim=BLOCK)
 
 
+def _shared_w13_swiglu(w: _Wiring, op: Any, src: str, key: str) -> None:
+    """shared_w13 with shared_act fused (E2): v41_linear_packed_sm90's SwiGLU epilogue writes shared_act, clamped by
+    swiglu_limit as the release's Expert.forward; shared_gate_up is never stored and shared_act's op registers
+    nothing. Each task's weight rows are its [gate | up] halves (the shuffle in `packed`, one group a task)."""
+    rows, x = op.outputs["shared_gate_up"], w.input(op, src)
+    tasks, _cols = _swiglu_tasks(rows[1] // 2)
+    codes, scale, fmt = w.packed(op, key, groups=tasks)
+    out = w.output(op, "shared_act", dims=(rows[0], rows[1] // 2))
+    w.fused_outputs.add("shared_act")
+    w.pk.v41_linear_packed_layer(input=x, weight=codes, scale=scale, output=out, grid_dim=(tasks, 1, 1),
+                                 block_dim=BLOCK, fmt=fmt, rows_bounded=_rows(w), act=True, limit=w.swiglu_limit)
+
+
 def _silu_mul(w: _Wiring, op: Any) -> None:
     (src,), (dst,) = op.inputs, op.outputs
+    if dst in w.fused_outputs:  # its w13 wrote it (E2)
+        return
     x = w.input(op, src)
     w.pk.silu_mul_layer(input=x, output=w.output(op, dst), grid_dim=(_linear_tasks(x.dim(1)) // 2, 1, 1),
                         block_dim=BLOCK)
@@ -543,10 +568,12 @@ def _moe_grid(op: Any, out_dim: int) -> tuple[int, int, int]:
     return SM90_MOE_EXPERT_STRIDE[kernel_of(op)], out_dim // MOE_TILE_COLS, 1
 
 
-def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out: Any, w13: bool) -> None:
+def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out: Any, w13: bool,
+                act: bool = False) -> None:
     """Routed experts whose weights stayed packed: v41_moe_packed_sm90. grid.x is the expert stride, one task per
     routed (token, slot) pair up to the expert count, so at decode each active expert has its own task; grid.y
-    cuts each expert's rows so the grid stays near PACKED_LINEAR_TASKS tasks."""
+    cuts each expert's rows so the grid stays near PACKED_LINEAR_TASKS tasks. act: experts_act fused (E2), `out` the
+    (B, top-k, I) activation, grid.y cutting its I columns."""
     codes, scale, fmt = operand
     routing = w.input(op, "routing_indices")
     stride = min(routing.dim(0), out.dim(0) * out.dim(1))  # the active experts are global ids, held here or not
@@ -554,7 +581,7 @@ def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out:
     w.pk.v41_moe_packed_layer(input=x, weight=codes, scale=scale, moe_routing_indices=routing,
                               moe_mask=w.input(op, "moe_mask"), output=out,
                               grid_dim=(stride, out.dim(2) // rows, 1), block_dim=BLOCK, fmt=fmt, w13=w13,
-                              expert_lo=w.expert_lo, rows_bounded=_rows(w))
+                              expert_lo=w.expert_lo, rows_bounded=_rows(w), act=act, limit=w.swiglu_limit)
 
 
 def _refuse_bf16_expert_cut(w: _Wiring, op: Any, key: str) -> None:
@@ -568,7 +595,11 @@ def _refuse_bf16_expert_cut(w: _Wiring, op: Any, key: str) -> None:
 def _moe_w13(w: _Wiring, op: Any) -> None:
     operand = w.packed(op, "experts.w13")
     if operand is not None:
-        _moe_packed(w, op, w.input(op, "x_norm"), operand, w.output(op, "expert_gate_up"), True)
+        # experts_act fused (E2): the clamped SwiGLU in the epilogue, expert_gate_up never stored
+        b, k, n = op.outputs["expert_gate_up"]
+        out = w.output(op, "expert_act", dims=(b, k, n // 2))
+        w.fused_outputs.add("expert_act")
+        _moe_packed(w, op, w.input(op, "x_norm"), operand, out, True, act=True)
         return
     _refuse_bf16_expert_cut(w, op, "experts.w13")
     out = w.output(op, "expert_gate_up")
@@ -578,6 +609,8 @@ def _moe_w13(w: _Wiring, op: Any) -> None:
 
 
 def _moe_silu_mul(w: _Wiring, op: Any) -> None:
+    if "expert_act" in w.fused_outputs:  # experts_w13 wrote it (E2)
+        return
     x = w.input(op, "expert_gate_up")
     rows = _rows(w)  # one task over the contiguous (R, top-k, 2I): its live rows come first
     w.pk.moe_silu_mul_layer(input=x, output=w.output(op, "expert_act"),
@@ -1050,6 +1083,8 @@ class _Wiring:
         self.q_lora_rank = plan.derived["q_lora_rank"][0]
         self.epilogues = norm_epilogues(plan)  # hc_pre_apply index -> its fused rmsnorm (patch 0021)
         self.fused = {norm.index for norm in self.epilogues.values()}  # their registrations add no task
+        self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
+        self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
 
     @staticmethod
     def _name(op: Any, key: str) -> str:
@@ -1128,10 +1163,11 @@ class _Wiring:
             return self.pk.shuffle_tensors([gate, up], 0, _linear_tasks(tensor.shape[0]) // 2, self._name(op, key))
         return self.pk.attach_input(torch_tensor=tensor, name=self._name(op, key))
 
-    def packed(self, op: Any, key: str) -> tuple[Any, Any, str] | None:
+    def packed(self, op: Any, key: str, groups: int | None = None) -> tuple[Any, Any, str] | None:
         """(codes, row scales, "fp8" | "fp4") of a plan weight `fuse_weights` kept packed, or None for a BF16 one.
         Codes stay as stored; the scales are one UE8M0 byte per row and 32 values (`PackedWeight.row_scales`).
-        A gate/up weight is interleaved per silu task exactly as `weight` interleaves the BF16 rows."""
+        A gate/up weight is interleaved per silu task exactly as `weight` interleaves the BF16 rows, or in `groups`
+        groups (the fused SwiGLU tasks, `_swiglu_tasks`)."""
         tensor = self.weights.get((op.index, key))
         fmt = SM90_PACKED_FORMATS.get(getattr(tensor, "fmt", None))
         if fmt is None:
@@ -1141,7 +1177,7 @@ class _Wiring:
         if key not in _GATE_UP:
             codes, scale = (self.pk.attach_input(torch_tensor=t, name=n) for t, n in zip(parts, names, strict=True))
             return codes, scale, fmt
-        groups = _linear_tasks(tensor.shape[0]) // 2
+        groups = groups or _linear_tasks(tensor.shape[0]) // 2
         shuffled = []
         for t, name in zip(parts, names, strict=True):
             half = t.shape[0] // 2

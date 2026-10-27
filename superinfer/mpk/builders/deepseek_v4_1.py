@@ -312,6 +312,8 @@ def derive_dims(cfg: Mapping[str, Any]) -> dict[str, tuple[int | float, str]]:
             d[key] = (_get(t, key), key)
     if "routed_scaling_factor" in t:  # not a dimension: the router multiplies its normalised weights by it
         d["routed_scaling_factor"] = (float(t["routed_scaling_factor"]), "routed_scaling_factor")
+    if t.get("swiglu_limit"):  # not a dimension: Expert.forward clamps up to [-l, l] and gate to <= l (both FFNs)
+        d["swiglu_limit"] = (float(t["swiglu_limit"]), "swiglu_limit")
     if "rms_norm_eps" in t:  # not a dimension: the KV front end's RMSNorms (kv_norm, compressor, index k) read it
         d["rms_norm_eps"] = (float(t["rms_norm_eps"]), "rms_norm_eps")
     # not dimensions: the RoPE tables the KV front end and the inverse RoPE read (DeepInfer hugging_face/config.py:
@@ -643,7 +645,8 @@ def _decoder_layer(layer: int, *, b: int, d: Mapping[str, tuple[int, str]], cfg:
     topk = topk or v["num_experts_per_tok"]
     inter = v["moe_intermediate_size"]
     shared = v["n_shared_experts"]
-    act_blocker = ((f"swiglu_limit={cfg['swiglu_limit']} clamp is not applied by silu_mul_task_impl",)
+    act_blocker = ((f"swiglu_limit={cfg['swiglu_limit']} clamp is not applied by silu_mul_task_impl (BF16 "
+                    "weights); packed weights fuse it into the w13 epilogue",)
                    if cfg.get("swiglu_limit") else ())
     residual = {} if hc else {"residual": (b, h)}
     residual_layer = "linear_layer" if hc else "linear_with_residual_layer"
