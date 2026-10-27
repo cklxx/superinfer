@@ -362,7 +362,7 @@ tests/server/kernels/test_decode_index.py	test_decode_index_rejects_the_unpaged_
 tests/server/kernels/test_index_topk.py	test_index_topk_matches_numpy_reference	DROP	kernel library function vs numpy (device)
 tests/server/kernels/test_kernel_exports.py	test_the_device_capabilities_need_triton_and_the_pure_topk_does_not	DROP	python -c hasattr probe of internals
 tests/server/kernels/test_kernel_exports.py	test_with_triton_packages_export_all_four_kernel_symbols	DROP	inline-code probe with stub triton
-tests/server/kernels/test_probe.py	test_probe_cli_reports_kernel_and_role_outputs_without_a_device	MIXED	python -m superinfer.kernels.probe --json; expected set from probe_rows()
+tests/server/kernels/test_probe.py	test_probe_cli_reports_kernel_and_role_outputs_without_a_device	KEEP	stripped: kernels.probe --json rows, unique kernel pairs; internal probe_rows oracle removed
 tests/server/kernels/test_probe.py	test_probe_cli_refuses_invalid_platforms_and_required_native_fallbacks	KEEP	kernels.probe CLI exit/stdout
 tests/server/kernels/test_probe.py	test_docs_quote_the_probe_summary	KEEP	probe CLI --summary vs docs text
 tests/server/kernels/test_rope_cast.py	test_rope_cast_resolves_to_the_triton_kernel_on_sm90_only_with_the_build_capability	DROP	kernel library function vs numpy (device)
