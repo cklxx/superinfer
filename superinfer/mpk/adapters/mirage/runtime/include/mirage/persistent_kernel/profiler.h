@@ -18,6 +18,9 @@
 #pragma once
 
 #include <stdint.h>
+// SuperInfer: every write is bounded by MPK_PROFILE_ENTRIES (the buffer's uint64 entries, -D from
+// persistent_kernel.py): a full buffer stops recording instead of writing past its end, and a null buffer
+// (profile_func(0): recording off for a launch) records nothing.
 namespace tb {
 
 __device__ __forceinline__ uint32_t get_block_idx() {
@@ -117,7 +120,8 @@ struct ProfilerEntry {
 
 #define PROFILER_INIT(                                                         \
     profiler_buffer, group_idx, num_groups, write_thread_predicate)            \
-  if (tb::get_block_idx() == 0 && tb::get_thread_idx() == 0) {                 \
+  if (profiler_buffer != nullptr && tb::get_block_idx() == 0 &&               \
+      tb::get_thread_idx() == 0) {                                             \
     entry.nblocks = tb::get_num_blocks();                                      \
     entry.ngroups = num_groups;                                                \
     profiler_buffer[0] = entry.raw;                                            \
@@ -125,7 +129,9 @@ struct ProfilerEntry {
   profiler_write_ptr =                                                         \
       profiler_buffer + 1 + tb::get_block_idx() * num_groups + group_idx;      \
   profiler_write_stride = tb::get_num_blocks() * num_groups;                   \
-  profiler_write_end = profiler_buffer + MPK_PROFILE_ENTRIES;                  \
+  profiler_write_end = profiler_buffer == nullptr                              \
+                           ? profiler_write_ptr                                \
+                           : profiler_buffer + MPK_PROFILE_ENTRIES;            \
   profiler_entry_tag_base =                                                    \
       tb::encode_tag(tb::get_block_idx() * num_groups + group_idx, 0, 0);      \
   profiler_write_thread_predicate = write_thread_predicate;

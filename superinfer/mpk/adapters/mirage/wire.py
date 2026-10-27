@@ -1140,6 +1140,15 @@ def _numel(shape: tuple[int, ...]) -> int:
     return n
 
 
+def _profiler_tensor(torch: Any, device: str) -> Any:
+    """MPK_PROFILE=1: the device profiler's buffer, MPK_PROFILE_MB [2048] of uint64 entries, which makes the build a
+    profiling one (-DMPK_ENABLE_PROFILING, persistent_kernel.get_compile_command); None otherwise."""
+    if os.environ.get("MPK_PROFILE") != "1":
+        return None
+    entries = int(float(os.environ.get("MPK_PROFILE_MB", "2048")) * 2**20) // 8
+    return torch.zeros(entries, dtype=torch.int64, device=device)
+
+
 class _StepPoller:
     """GPU-ONLY. Records (perf_counter, step[0]) whenever the device's step changes, until `stop`."""
 
@@ -1288,6 +1297,16 @@ class WiredKernel:
         after = float(os.environ.get("MPK_WATCHDOG_S", "120"))
         watchdog = (_Watchdog(self.pk, self.torch, self.output_dir, after)
                     if after > 0 and getattr(self.pk, "event_counters_func", None) else None)
+        # MPK_PROFILE=1: launches alternate recording off (even) and on (odd), one load and build for the A/B
+        profile = getattr(self.pk, "profiler_tensor", None)
+        record = profile is not None and self.launches % 2 == 1
+        if profile is not None:
+            if record:
+                profile.zero_()
+            self.pk.profile_func(profile.data_ptr() if record else 0)
+        import time
+
+        t0 = time.perf_counter()
         try:
             if watchdog is not None:
                 watchdog.start()
@@ -1298,9 +1317,25 @@ class WiredKernel:
                 watchdog.stop()
             if poller is not None:
                 poller.stop()
-        self.launches += 1
+        seconds = time.perf_counter() - t0
         end = int(m["step"][0]) + 1
+        if profile is not None:
+            self._profiled(profile, record, seconds, end)
+        self.launches += 1
         return [int(t) for t in m["tokens"][0, :end].tolist()]
+
+    def _profiled(self, profile: Any, record: bool, seconds: float, positions: int) -> None:
+        """One line per launch of a profiling build (node-profile.sh reads them); a recorded launch's buffer goes to
+        `output_dir`/profile_rank<N>.bin with the worker count beside it, for `mpk_profile` to decode."""
+        rank = self.pk.mpi_rank
+        print(f"MPK-PROFILE launch {self.launches} rank {rank} recording {'on' if record else 'off'}: "
+              f"{positions} positions in {seconds:.3f} s, {1e3 * seconds / max(1, positions - 1):.3f} ms per position",
+              flush=True)
+        if record:
+            out = Path(self.output_dir) / f"profile_rank{rank}.bin"
+            profile.cpu().numpy().tofile(out)
+            out.with_suffix(".json").write_text(json.dumps({"workers": self.pk.num_workers, "launch": self.launches,
+                                                            "entries": profile.numel()}))
 
     def next_token(self, history: list[int]) -> int:
         n = len(history)
@@ -1404,7 +1439,8 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
         num_remote_schedulers=0, max_seq_length=length, max_num_batched_requests=1,
         # R tokens per iteration: offline prepare_next_batch feeds a prefill min(R, prompt left) tokens a pass
         max_num_batched_tokens=getattr(plan, "rows", 1),
-        max_num_pages=pages, page_size=PAGE_SIZE, meta_tensors=meta, profiler_tensor=None, trace_name="",
+        max_num_pages=pages, page_size=PAGE_SIZE, meta_tensors=meta, profiler_tensor=_profiler_tensor(torch, device),
+        trace_name="",
         spec_decode_config=None, use_cutlass_kernel=True)
     wiring = _Wiring(pk, pkm, torch, plan, weights, meta, shard=shard, host_tables=host_tables)
     for op, _kernel, register in steps:
