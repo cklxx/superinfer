@@ -33,6 +33,9 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
                               base at rope_theta on a window layer, YaRN at compress_rope_theta on a compressed one),
                               E4M3 with one UE8M0 scale per 32 lanes, stored dequantized into the slot's pages
     kv_gather                 the last sliding_window rows read back from the pages (window-only layers)
+    kv_compress               C2: each position's fp32 [score | latent] into the state, a completed block softmax-pooled
+                              to bf16; C1: the bf16 projection. RMSNorm by compressor.norm, RoPE at index * ratio,
+                              E4M3 with one UE8M0 scale per 32 lanes, stored dequantized by compressed index
     attend_split              RoPE on q, then one KV head (K = V) over the gathered rows, in ATTN_KV_TILE-row
                               tiles, each with its log-sum-exp
     attend_merge              the tiles merged by log-sum-exp, the per-head attn_sink logit joined in the denominator:
@@ -52,7 +55,7 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
     allreduce                 (a group only) the ranks' `x_partial` summed in rank order, float64
     argmax_allreduce          (a group only) the ranks' packed slots summed: every rank's candidates, exact
 
-An op not in either table (the compressor and indexer glue of the compressed layers), a kv_gather over compressed
+An op not in either table (the indexer glue of the compressed layers), a kv_gather over compressed
 rows, or a plan input no op produces, is refused at construction with the op's name: `UnsupportedOpError`. Nothing here is random and nothing is skipped.
 
 A plan shard (`builders.shard.PlanShard`, one rank of a pipeline) runs its slice of the ops per position: rank 0
@@ -80,7 +83,8 @@ from superinfer.mpk.builders.engram import NgramHashMapping, engram_plan_gaps
 from superinfer.mpk.builders.packed_weight import PackedWeight
 from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_slice, rank_tensor, tp_shards
 from superinfer.mpk.builders.weights import LOAD_DTYPES, fuse_weights
-from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE, dequantize_kv_records, quantize_kv_records
+from superinfer.mpk.builders.v41_attention import (ATTN_KV_TILE, V41AttentionShape, dequantize_kv_records,
+                                                   quantize_kv_records)
 from superinfer.mpk.builders.v41_rope import rope_inv_freq, rope_kind
 
 PAGE_SIZE = SPARSE_PAGE_SIZE
@@ -175,6 +179,12 @@ class CPURuntime(BoundRuntime):
         self._free_pages = list(range(pages))
         self._pages: dict[int, list[int]] = {}
         self._cached: dict[int, int] = {}  # slot -> positions whose KV rows are in its pages
+        # compressed-layer stores, (layer, slot) -> position-keyed rows: C2 compressor state by token position and
+        # compressed KV rows (dequantized records) by compressed position. Keyed by position, so a rejected row is
+        # simply rewritten by the next pass before any committed row reads it.
+        self._c_state: dict[tuple[int, int], dict[int, torch.Tensor]] = {}
+        self._c_rows: dict[tuple[int, int], dict[int, torch.Tensor]] = {}
+        self._attn_shape = None
         self._history: dict[int, list[int]] = {}
         self._decoding: list[int] | None = None
         self.collective_count = 0
@@ -278,6 +288,9 @@ class CPURuntime(BoundRuntime):
     def free(self, slot: int) -> None:
         self._history.pop(slot, None)
         self._cached.pop(slot, None)
+        for store in (self._c_state, self._c_rows):
+            for key in [k for k in store if k[1] == slot]:
+                del store[key]
         self._free_pages += self._pages.pop(slot, [])
         super().free(slot)
 
@@ -367,6 +380,12 @@ class CPURuntime(BoundRuntime):
 
     def weight(self, op: Any, key: str | None = None) -> torch.Tensor:
         return self._w[(op.index, key if key is not None else next(iter(op.weights)))]
+
+    def shape(self) -> Any:
+        """V41AttentionShape of the checkpoint config: compress ratios, KV/index sources, index_topk."""
+        if self._attn_shape is None:
+            self._attn_shape = V41AttentionShape.from_config(self.cfg)
+        return self._attn_shape
 
 
 class CPUGroupRuntime(CPURuntime):
@@ -476,7 +495,7 @@ def _unpack(packed: Mapping[str, tuple[str, tuple[int, ...], bytes]]) -> _Env:
 _Fn = Callable[[CPURuntime, Any, _Env, int, int], _Env]
 # kept in float32, as the device keeps them; partial_value is the logits' (the device's are bf16, and so its value)
 _FP32 = {"partial", "partial_lse", "topk_weight", "logits", "partial_value", "hc_mixes", "hc_pre_mix", "hc_post_mix",
-         "hc_comb"}
+         "hc_comb", "kv_proj"}
 _FP64 = {"x_shared", "x_partial"}  # sums a rank cut splits: float64 until the op that completes them
 
 
@@ -604,7 +623,7 @@ def _packed_linear(x: torch.Tensor, w: PackedWeight, expert: int | None = None, 
 
 
 # Weights whose input columns a tensor-parallel cut splits: their GEMM accumulates in float64 (`_matmul`).
-_WIDE_WEIGHTS = {"out_proj", "shared_experts.w2"}
+_WIDE_WEIGHTS = {"out_proj", "shared_experts.w2", "compressor.wgate|compressor.wkv"}
 
 
 def _matmul(rt: CPURuntime, op: Any, x: torch.Tensor) -> torch.Tensor:
@@ -901,6 +920,76 @@ def _argmax_reduce(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int)
     return {"token": env["partial_index"].gather(-1, best)}
 
 
+# -- the compressed (CSA/HCA) layers: compressor, index K and Q, indexer, top-k gather -------------------------------
+# DeepInfer is the reference (v4_modules/compress.py, index_attn.py, tilelang_ops/fused_transform.py through
+# superinfer/kernels/fused/reference.py); each function names where the device task differs.
+
+def _rmsnorm_rows(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+    """bf16(bf16(x * rsqrt(mean(x^2) + eps)) * w), fp32 statistics, per row: rmsnorm_ref (reference.py:47), the
+    fused transform's NormArgs; the device's v41_rmsnorm_inplace rounds the same two places."""
+    x = x.float()
+    y = (x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)).to(torch.bfloat16)
+    return (y * weight.to(torch.bfloat16)).float()
+
+
+def _rope_rows(x: torch.Tensor, positions: torch.Tensor, inv_freq: torch.Tensor) -> torch.Tensor:
+    """RoPE on the last rotary lanes, fp32 maths, bf16 result (rope_ref, reference.py:70)."""
+    return _rotate(x, positions, inv_freq).to(torch.bfloat16).float()
+
+
+def _cast_pow2(x: torch.Tensor, group: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """[rows, n] -> (E4M3 values decoded to fp32, [rows, n / group] fp32 power-of-two scales): per_token_cast_ref
+    (reference.py:30) with round_sf, tile_kernels' amax clamp 1e-4, saturation at +-448; the device's
+    v41_pow2_scale / v41_cast_row_warp compute the same scale."""
+    rows, n = x.shape
+    blocks = x.float().reshape(rows, n // group, group)
+    amax = blocks.abs().amax(-1, keepdim=True).clamp(min=1e-4)
+    sf = amax / 448.0
+    sf = ((sf.view(torch.int32) + 0x007FFFFF) & 0x7F800000).view(torch.float32)
+    codes = (blocks * (1.0 / sf)).clamp(-448.0, 448.0).to(torch.float8_e4m3fn).float()
+    return codes.reshape(rows, n), sf.reshape(rows, n // group)
+
+
+def _handle(layer: int) -> torch.Tensor:
+    """What a store op leaves in the env under its cache name: the layer whose store a later op reads (the plan's
+    dataflow: a layer that is not a source reads the latest tensor of the name, its source's)."""
+    return torch.tensor([layer], dtype=torch.int64)
+
+
+def _kv_compress(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    """The compressor, every row in order. C2 (compress.py:93-111, tilelang compress.py:213
+    compress_and_update_state_decode_ref): each token's fp32 [score | latent] into the state by position; a token
+    with pos % 2 == 1 ends a block, row = bf16(sum_j latent_j * softmax_j(score_j)). C1: the bf16 projection is the
+    row. A completing row: RMSNorm by compressor.norm -> kv_c (post-norm, pre-RoPE, compress.py:131 out_stage
+    "norm"), RoPE at compressed index * ratio, an E4M3 record with a UE8M0 scale per 32 lanes, stored at the
+    compressed index. Device difference: v41_kv_compress_hopper.cuh reads a bf16 C2 projection (DeepInfer: fp32,
+    attn.py make_projection use_fp32_output=not is_c1) and pools with its own exp/fma order."""
+    ratio, hd = rt.shape().compress_ratios[op.layer], rt.cfg["head_dim"]
+    proj = env["kv_proj"].float() if ratio > 1 else env["kv_proj"].to(torch.bfloat16).float()
+    state = rt._c_state.setdefault((op.layer, slot), {}) if ratio > 1 else {}  # C1 keeps no state
+    store = rt._c_rows.setdefault((op.layer, slot), {})
+    kv_c = torch.zeros((proj.shape[0], hd), dtype=torch.float32)
+    for t, p in enumerate(_positions(position, proj.shape[0])):
+        if p % ratio != ratio - 1:
+            if ratio > 1:
+                state[p] = proj[t].clone()
+            continue
+        if ratio > 1:
+            state[p] = proj[t].clone()
+            block = torch.stack([state[q] for q in range(p - ratio + 1, p + 1)])  # [ratio, 2 * hd]
+            score, latent = block[:, :hd], block[:, hd:]
+            row = (latent * score.softmax(dim=0)).sum(dim=0).to(torch.bfloat16).float()[None]
+        else:
+            row = proj[t:t + 1]
+        c = p // ratio
+        row = _rmsnorm_rows(row, rt.weight(op, "compressor.norm.weight"), float(rt.cfg["rms_norm_eps"]))
+        kv_c[t] = row[0]
+        row = _rope_rows(row, torch.tensor([c * ratio]), rt._inv_freqs[op.layer])
+        codes, sf = _cast_pow2(row, 32)
+        store[c] = (codes * sf.repeat_interleave(32, dim=-1))[0].to(rt._dtype)
+    return {"kv_c": kv_c, "kv_cache_c": _handle(op.layer)}
+
+
 _KERNELS: dict[str, _Fn] = {
     "embedding": _embedding,
     "rmsnorm_hopper": _rmsnorm,
@@ -922,6 +1011,7 @@ _GLUE: dict[str, _Fn] = {
     "moe_combine": _moe_combine,
     "swa_kv_store": _swa_kv_store,
     "kv_gather": _kv_gather,
+    "kv_compress": _kv_compress,
     "attend_split": _attend_split,
     "attend_merge": _attend_merge,
     "attn_inverse_rope": _inverse_rope,
@@ -935,7 +1025,7 @@ _GLUE: dict[str, _Fn] = {
     "hc_post": _hc_post,
 }
 # The ops that rotate by RoPE here, each at its layer's frequencies (`layer_inv_freq`).
-_ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope")
+_ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope", "kv_compress")
 # Plan inputs produced inside the CPU runtime rather than by a plan op.
 _RUNTIME_INPUTS = {"tokens", "q_a", "residual"}
 
