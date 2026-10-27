@@ -1,13 +1,21 @@
 // SuperInfer task for the copied Mirage runtime (Apache-2.0); see NOTICE.
 #pragma once
 #include "../common/utils.cuh"
+#include "v41_kv_common_hopper.cuh"
 #include <cuda_fp8.h>
 #include <stdint.h>
 
 // ============ DeepSeek-V4.1 Engram, host-resident tables (docs/reports/engram-host-resident.md) ============
 //
-// Three tasks; the fourth Engram op, the KV projection, runs on the existing linear tasks.
+// Three tasks; the fourth Engram op, the KV projection, runs on the existing linear tasks. A fourth task makes the
+// decoder's windows.
 //
+// ngram   the request's token buffer int64 [requests, MAX_SEQ_LEN] (the runtime's `tokens`: the prompt, then each
+//         sampled token at its position, this step's at step ..) and the tokenizer's compression lut int32 [vocab]
+//         ->  windows int64 [ROWS, ORDER]: row t of the step at pos = kv_len - num_tokens + t (request 0's paged-KV
+//         metadata, as the store tasks), window[r] = lut[tokens[pos - r]], lut[PAD] where pos - r < 0 (DeepInfer
+//         prepare_tensor_input_zos.py:188). Rows past num_tokens are left as they are. builders/engram.py
+//         build_ngram_op; the CPU twin is adapters/cpu/runtime.py _engram_ngram.
 // hash    windows int64 [BATCH, ORDER] (compressed token ids, newest first) and the layer's constants int64
 //         [ORDER multipliers | (ORDER-1)*HEADS primes | (ORDER-1)*HEADS row offsets]  ->  ids int32
 //         [BATCH, (ORDER-1)*HEADS]. builders/engram.py NgramHashMapping.hash_ids: products token*multiplier,
@@ -138,6 +146,29 @@ __device__ __forceinline__ void v41_engram_gate_hopper_impl(void const *hidden_p
     for (int i = threadIdx.x; i < HIDDEN; i += blockDim.x) {
       out[static_cast<size_t>(stream) * HIDDEN + i] = T(static_cast<float>(x[i]) + gate * static_cast<float>(v[i]));
     }
+  }
+}
+
+template <int ROWS, int ORDER, int PAD, int PAGE_SIZE>
+__device__ __forceinline__ void
+    v41_engram_ngram_hopper_impl(void const *tokens_ptr,
+                                 void const *lut_ptr,
+                                 void *windows_ptr,
+                                 int const *qo_indptr_buffer_ptr,
+                                 int const *paged_kv_indptr_buffer_ptr,
+                                 int const *paged_kv_last_page_len_buffer_ptr) {
+  static_assert(ORDER >= 2 && ROWS >= 1, "Engram windows need order >= 2 and a row");
+  long long const *tokens = static_cast<long long const *>(tokens_ptr); // request 0's row
+  int const *lut = static_cast<int const *>(lut_ptr);
+  long long *windows = static_cast<long long *>(windows_ptr);
+  int num_tokens, kv_len;
+  v41_step<PAGE_SIZE>(qo_indptr_buffer_ptr, paged_kv_indptr_buffer_ptr,
+                      paged_kv_last_page_len_buffer_ptr, num_tokens, kv_len);
+  int const rows = num_tokens < ROWS ? num_tokens : ROWS;
+  for (int i = threadIdx.x; i < rows * ORDER; i += blockDim.x) {
+    int const t = i / ORDER, r = i % ORDER;
+    int const pos = kv_len - num_tokens + t - r;
+    windows[i] = lut[pos >= 0 ? tokens[pos] : PAD];
   }
 }
 

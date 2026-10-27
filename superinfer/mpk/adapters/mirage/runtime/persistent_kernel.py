@@ -2638,6 +2638,16 @@ class PersistentKernel:
         self._v41_task("v41_engram_gate_sm90", [hidden, kv, q_weight, k_weight, output], [(-1, -1, -1)] * 5,
                        grid_dim, block_dim, bits)
 
+    def v41_engram_ngram_layer(self, tokens: DTensor, lut: DTensor, windows: DTensor, *, order: int, pad_token_id: int,
+                               grid_dim: tuple, block_dim: tuple, kv_group: int = 0):
+        """The decoder's Engram windows (v41_engram_hopper.cuh, TaskType 190): tokens int64 (requests, max_seq_len),
+        the runtime's own buffer; lut int32 (vocab,); windows int64 (ROWS, order), row t of the step at
+        pos = kv_len - num_tokens + t, window[r] = lut[tokens[pos - r]], lut[pad_token_id] before position 0."""
+        assert tokens.num_dims == 2 and lut.num_dims == 1 and windows.num_dims == 2 and grid_dim == (1, 1, 1)
+        assert tokens.dtype == int64 and lut.dtype == int32 and windows.dtype == int64 and windows.dim(1) == order
+        self._v41_task("v41_engram_ngram_sm90", [tokens, lut, windows], [(-1, -1, -1)] * 3, grid_dim, block_dim,
+                       [order, pad_token_id, self.page_size, kv_group])
+
     def v41_dspark_features_layer(self, features: tuple[DTensor, DTensor, DTensor], output: DTensor, *,
                                   grid_dim: tuple, block_dim: tuple):
         """DSpark main_proj's input (v41_dspark_hopper.cuh, patch 0009): the residual stream entering each of the

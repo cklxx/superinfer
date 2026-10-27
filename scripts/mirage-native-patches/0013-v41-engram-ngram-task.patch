@@ -1,0 +1,95 @@
+diff --git a/include/mirage/kernel/task_register.h b/include/mirage/kernel/task_register.h
+index 3faafad..a010cb7 100644
+--- a/include/mirage/kernel/task_register.h
++++ b/include/mirage/kernel/task_register.h
+@@ -263,6 +263,8 @@ public:
+       std::vector<int> const &params);
+   int register_v41_hc_post_sm90_task(threadblock::Graph const &bgraph,
+       std::vector<int> const &params);
++  int register_v41_engram_ngram_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
+   // the static megakernel task types (include/mirage/static_megakernel/); run
+   // only in the generated static layer
+   int register_gemm_tile_sm100_task(threadblock::Graph const &bgraph,
+diff --git a/include/mirage/persistent_kernel/runtime_header.h b/include/mirage/persistent_kernel/runtime_header.h
+index 584a1e3..0863ab7 100644
+--- a/include/mirage/persistent_kernel/runtime_header.h
++++ b/include/mirage/persistent_kernel/runtime_header.h
+@@ -151,6 +151,7 @@ enum TaskType {
+   TASK_V41_HC_PRENORM_SM90 = 187,
+   TASK_V41_HC_MIXES_SM90 = 188,
+   TASK_V41_HC_POST_SM90 = 189,
++  TASK_V41_ENGRAM_NGRAM_SM90 = 190,
+   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
+   // SM100 Tasks
+   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task
+diff --git a/src/kernel/graph.cc b/src/kernel/graph.cc
+index 50efc82..716c6e6 100644
+--- a/src/kernel/graph.cc
++++ b/src/kernel/graph.cc
+@@ -946,6 +946,11 @@ void Graph::register_task_for_op(KNOperator const *op,
+     int variant_id =
+         task_register->register_v41_hc_post_sm90_task(customized->bgraph, params);
+     task_config[op] = std::make_tuple(4, 1, TASK_V41_HC_POST_SM90, variant_id);
++  } else if (name == "v41_engram_ngram_sm90") {
++    // the request's token buffer, the compression lut -> the step's windows
++    int variant_id =
++        task_register->register_v41_engram_ngram_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(2, 1, TASK_V41_ENGRAM_NGRAM_SM90, variant_id);
+   } else if (name == "moe_mul_sum_add_sm100") {
+     int variant_id = task_register->register_moe_mul_sum_add_sm100_task(
+         customized->bgraph, params);
+diff --git a/src/kernel/runtime.cc b/src/kernel/runtime.cc
+index 38a29fb..0555d3a 100644
+--- a/src/kernel/runtime.cc
++++ b/src/kernel/runtime.cc
+@@ -1919,6 +1919,7 @@ TaskGraphResult print_task_graph(
+   task_type_to_name[TASK_V41_HC_PRENORM_SM90] = "TASK_V41_HC_PRENORM_SM90";
+   task_type_to_name[TASK_V41_HC_MIXES_SM90] = "TASK_V41_HC_MIXES_SM90";
+   task_type_to_name[TASK_V41_HC_POST_SM90] = "TASK_V41_HC_POST_SM90";
++  task_type_to_name[TASK_V41_ENGRAM_NGRAM_SM90] = "TASK_V41_ENGRAM_NGRAM_SM90";
+   // Multi-gpu tasks
+   task_type_to_name[TASK_NVSHMEM_ALLGATHER_STRIDED_PUT] =
+       "TASK_NVSHMEM_ALLGATHER_STRIDED_PUT";
+diff --git a/src/kernel/task_register.cc b/src/kernel/task_register.cc
+index 3740652..0e5cfb4 100644
+--- a/src/kernel/task_register.cc
++++ b/src/kernel/task_register.cc
+@@ -6562,5 +6562,37 @@ int TaskRegister::register_v41_hc_post_sm90_task(
+   return register_task_variant(TASK_V41_HC_POST_SM90, code.to_string());
+ }
+ 
++int TaskRegister::register_v41_engram_ngram_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [order, pad token id, page size, kv group]. inputs: the request
++  // token buffer [requests, max_seq_len] int64 (runtime meta `tokens`), the
++  // compression lut [vocab] int32. output: windows [ROWS, ORDER] int64, row t
++  // of the step at pos = kv_len - num_tokens + t, window[r] = lut[tokens[pos -
++  // r]] and lut[pad] before position 0. grid (1, 1, 1).
++  assert(params.size() == 4);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 2, 1, input_ops, output_ops);
++  assert(input_ops[0]->dtensor.data_type == type::DT_INT64);
++  assert(input_ops[1]->dtensor.data_type == type::DT_INT32);
++  assert(output_ops[0]->dtensor.data_type == type::DT_INT64);
++  int order = params[0];
++  assert(order >= 2 && v41_dim(output_ops[0], 1) == order);
++  assert(params[1] >= 0 && params[1] < v41_dim(input_ops[1], 0));
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_engram_ngram_hopper_impl<$, $, $, $>(",
++         v41_dim(output_ops[0], 0),
++         order,
++         params[1],
++         params[2]);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    runtime_config.qo_indptr_buffer,");
++  code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[3]);
++  code.e("    runtime_config.paged_kv_last_page_len_buffer[$]);", params[3]);
++  return register_task_variant(TASK_V41_ENGRAM_NGRAM_SM90, code.to_string());
++}
++
+ } // namespace runtime
+ } // namespace mirage

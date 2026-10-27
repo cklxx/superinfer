@@ -736,6 +736,24 @@ def _engram_hash(w: _Wiring, op: Any) -> None:
                                w.output(op, "engram_hash_ids", dtype="int32"), grid_dim=(1, 1, 1), block_dim=BLOCK)
 
 
+def _engram_ngram(w: _Wiring, op: Any) -> None:
+    """The step's windows from the runtime's own token buffer (meta `tokens`), through the compression lut: meta
+    `engram_token_table` (the tokenizer's CompressedTokenizer.lookup_table, int32 [vocab]), the identity when the
+    config compresses nothing."""
+    torch = w.torch
+    lut = w.meta.get("engram_token_table")
+    if lut is None:
+        if op.attrs["compressed_vocab"]:
+            raise WiringError(f"MPK wiring: {_label(op)} needs the tokenizer's compression table "
+                              f"(engram_compressed_vocab_size {op.attrs['compressed_vocab']}) as meta "
+                              "engram_token_table, int32 [vocab_size]")
+        lut = torch.arange(w.plan.derived["vocab_size"][0], dtype=torch.int32, device=w.meta["tokens"].device)
+        w.meta["engram_token_table"] = lut
+    w.pk.v41_engram_ngram_layer(w.runtime_meta("tokens"), w.pk.attach_input(torch_tensor=lut, name=w._name(op, "lut")),
+                                w.output(op, "ngram_token_ids", integer=True), order=op.attrs["order"],
+                                pad_token_id=op.attrs["pad_token_id"], grid_dim=(1, 1, 1), block_dim=BLOCK)
+
+
 def _engram_gather(w: _Wiring, op: Any) -> None:
     """Rows read zero-copy from the layer's pinned host table (engram_host.map_host_tables), never uploaded."""
     table = (w.host_tables or {}).get(op.layer)
@@ -892,6 +910,7 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "v41_engram_gather_host_sm90": _engram_gather,
     "v41_engram_projection": _engram_projection,
     "v41_engram_gate_sm90": _engram_gate,
+    "v41_engram_ngram_sm90": _engram_ngram,
     "v41_dspark_features_sm90": _dspark_features,
     "v41_dspark_confidence_sm90": _dspark_confidence,
     "v41_dspark_golden_sm90": _dspark_golden,
@@ -1236,17 +1255,19 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
 
 def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weights: Mapping[tuple[int, str], Any],
               *, length: int, device: str, configuration: tuple[int, int],
-              shard: Any = None, host_tables: Mapping[int, Any] | None = None) -> tuple[Any, dict[str, Any]]:
+              shard: Any = None, host_tables: Mapping[int, Any] | None = None,
+              extra_meta: Mapping[str, Any] | None = None) -> tuple[Any, dict[str, Any]]:
     """One offline PersistentKernel with every step registered; meta tensors on `device`. `shard` (a
     tp_shard.TPShard, whose plan `plan` is) makes it rank shard.rank of shard.world: world_size and mpi_rank come
-    from it, and its allreduce ops register as collectives."""
+    from it, and its allreduce ops register as collectives. `extra_meta`: caller-made meta tensors (the Engram
+    compression lut, `engram_token_table`)."""
     require_engram_support(plan)
     import torch
 
     from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
 
     pages = -(-length // PAGE_SIZE)
-    meta = _meta_tensors(torch, length, pages, device)
+    meta = _meta_tensors(torch, length, pages, device) | dict(extra_meta or {})
     for op in plan.ops:  # an Engram module's host-fed inputs: zeroed buffers the caller writes before each launch
         for key, shape in op.inputs.items():
             if key in _MODULE_INPUTS and key not in meta:
@@ -1685,7 +1706,8 @@ def _placeholder_weights(torch: Any, plan: Any, pmap: Any) -> dict[tuple[int, st
 def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
                   packed_release: bool = False, world: int = 1, rank: int = 0,
                   compile_to: Path | None = None, engram_host: bool = False, drop_engram: bool = False,
-                  dspark_heads_rows: int | None = None, dspark_step_k: int | None = None) -> int:
+                  dspark_heads_rows: int | None = None, dspark_step_k: int | None = None,
+                  engram_windows: bool = False) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -1702,6 +1724,9 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     never launched.
     `engram_host` (a config.json, world 1): the host-resident Engram module plan (`build_engram_host_plan`) instead
     of the decoder, each layer's table an uninitialized CPU placeholder standing in for the pinned host mapping.
+    `engram_windows` (with `engram_host`): the module's windows from engram_ngram over the runtime's token buffer
+    (TaskType 190), as the decoder makes them, instead of host-fed; a compressed config's lut is an int32
+    placeholder (registration records its shape and address only).
     `drop_engram`: the decoder without its Engram lookups (`drop_engram_layers=True`), the scope the benches run
     under W4A8_DROP_ENGRAM=1 (single_card.release_cut); the plan records the dropped layers.
     `dspark_heads_rows` (a config.json, world 1): the DSpark heads module plan (`build_dspark_heads_plan`) for that
@@ -1721,6 +1746,9 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
         print("REGISTER-ONLY refused: --dspark-heads / --dspark-step (one of them) register from a config.json, "
               "world 1, without the Engram flags")
         return 1
+    if engram_windows and not engram_host:
+        print("REGISTER-ONLY refused: --engram-windows needs --engram-host")
+        return 1
     if engram_host and (not shape_only or world != 1):
         print("REGISTER-ONLY refused: --engram-host registers from a config.json, world 1 (every rank runs the same "
               "module over the one host copy)")
@@ -1730,6 +1758,11 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             else dspark_step.build_dspark_step_plan(cfg, k=dspark_step_k) if dspark_step_k is not None
             else build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1,
                                  drop_engram_layers=drop_engram))
+    if engram_windows:
+        from superinfer.mpk.builders.engram import build_ngram_op
+
+        plan = replace(plan, ops=[replace(op, index=i) for i, op in enumerate([build_ngram_op(cfg), *plan.ops])])
+        print(f"REGISTER-ONLY Engram windows: engram_ngram over the token buffer, order {plan.ops[0].attrs['order']}")
     if plan.dropped_engram_layers:
         print(f"REGISTER-ONLY Engram dropped: layers {list(plan.dropped_engram_layers)} (W4A8_DROP_ENGRAM scope)")
     try:
@@ -1824,9 +1857,11 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             return run
 
         try:
+            lut = ({"engram_token_table": torch.zeros(plan.derived["vocab_size"][0], dtype=torch.int32)}
+                   if engram_windows else None)
             pk, _ = _register(plan, [(op, kernel, counted(fn)) for op, kernel, fn in steps], weights,
                               length=len(prompt) + tokens, device="cpu", configuration=configuration, shard=shard,
-                              host_tables=host_tables)
+                              host_tables=host_tables, extra_meta=lut)
             if shard is not None:
                 print(f"REGISTER-ONLY world_size {pk.world_size} mpi_rank {pk.mpi_rank}: "
                       f"{pk.registered_allreduces} nvshmem_tile_allreduce tasks registered")
@@ -1867,6 +1902,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --register-only: then compile the registered plan through nvcc into DIR (no launch)")
     p.add_argument("--engram-host", action="store_true",
                    help="with --register-only CONFIG: the host-resident Engram module plan instead of the decoder")
+    p.add_argument("--engram-windows", action="store_true",
+                   help="with --engram-host: the windows from engram_ngram over the token buffer (TaskType 190)")
     p.add_argument("--drop-engram", action="store_true",
                    help="with --register-only: the decoder without its Engram lookups (the W4A8_DROP_ENGRAM scope)")
     p.add_argument("--dspark-heads", type=int, metavar="ROWS",
@@ -1905,7 +1942,7 @@ def main(argv: list[str] | None = None) -> int:
                              target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
                              rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host,
                              drop_engram=a.drop_engram, dspark_heads_rows=a.dspark_heads,
-                             dspark_step_k=a.dspark_step)
+                             dspark_step_k=a.dspark_step, engram_windows=a.engram_windows)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only, --register-only or --coverage")
