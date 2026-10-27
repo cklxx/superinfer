@@ -21,8 +21,16 @@ KINDS = ("window", "compressed")
 
 
 def rope_kind(plan: Any, layer: int | None) -> tuple[str | None, str]:
-    """(None, kind) for `layer`, or (why the plan cannot give its RoPE, "")."""
-    compressed = any(op.name == "kv_compress" and op.layer == layer for op in plan.ops)
+    """(None, kind) for `layer`, or (why the plan cannot give its RoPE, ""). A main layer with compress_ratios[layer]
+    > 0 is compressed, every op of it (SWA store, attention, inverse RoPE, compressor, indexer); an MTP layer is
+    not: DeepInfer's rule (hugging_face/config.py `_compress_spec`) and `weights.rope_layer`'s, which builds the
+    device tables. A plan without compress_ratios falls back to the layer having a kv_compress op."""
+    ratios = plan.derived.get("compress_ratios", (None, ""))[0]
+    if ratios is not None:
+        layers = plan.derived["num_hidden_layers"][0]
+        compressed = layer is not None and layer < layers and ratios[layer] > 0
+    else:
+        compressed = any(op.name == "kv_compress" and op.layer == layer for op in plan.ops)
     theta = "compress_rope_theta" if compressed else "rope_theta"
     if theta not in plan.derived:
         return f"the plan carries no {theta} for layer {layer}'s RoPE table (config.json lacks it)", ""
