@@ -401,7 +401,9 @@ __device__ __forceinline__ void
 // for bit. Lanes [0, HEAD_DIM - ROTARY_DIM) of a head are merge's; each rotated pair is merged in both lanes, rounded
 // to T as merge stores it, then rotated as v41_inverse_rope rotates it (the conjugate, at the row's position:
 // v41_step's kv_len - num_tokens + row, or pos_base[0] + row in the DSpark draft pass). One plan hop fewer.
-// cos, sin TC [max_position, ROTARY_DIM / 2]. Shared memory as merge's.
+// cos, sin TC [max_position, ROTARY_DIM / 2]. Shared memory as merge's. Interleaved, at lane counts that are
+// multiples of 4 (the release's), a thread takes 4 lanes a step: 16-byte partial loads, the next step's issued before
+// this step's stores, so a task's ~160 KB of partials stream instead of one round trip per item (the same sums).
 template <typename T,
           typename TC,
           int NUM_SPLITS,
@@ -469,6 +471,63 @@ __device__ __forceinline__ void
   int const pos = kv_len - num_tokens + row;
   TC const *c_row = static_cast<TC const *>(cos_ptr) + pos * HALF;
   TC const *s_row = static_cast<TC const *>(sin_ptr) + pos * HALF;
+  // (a quad of rotated lanes is two whole pairs: PASS a multiple of 4; every split's quads 16-byte aligned: the
+  // stride a multiple of 4 floats and the task's partial pointer aligned, else the item loop below)
+  if (INTERLEAVED && HEAD_DIM % 4 == 0 && PASS % 4 == 0 && PARTIAL_SPLIT_STRIDE % 4 == 0 &&
+      reinterpret_cast<uintptr_t>(partial) % 16 == 0) {
+    // 4 lanes a step (16-byte partial loads; a rotated quad is two whole pairs), each lane's sum and rounding as
+    // merged's; the next step's loads issue before this step's stores (they may alias as far as the compiler knows)
+    constexpr int QUADS = NUM_HEADS * HEAD_DIM / 4;
+    float4 cur[NUM_SPLITS], nxt[NUM_SPLITS];
+    auto load = [&](float4 (&p)[NUM_SPLITS], int q) {
+#pragma unroll
+      for (int j = 0; j < NUM_SPLITS; ++j) {
+        p[j] = reinterpret_cast<float4 const *>(partial + j * PARTIAL_SPLIT_STRIDE)[q];
+      }
+    };
+    int q = threadIdx.x;
+    if (q < QUADS) {
+      load(cur, q);
+    }
+    for (; q < QUADS; q += blockDim.x) {
+      if (q + (int)blockDim.x < QUADS) {
+        load(nxt, q + blockDim.x);
+      }
+      int const h = (4 * q) / HEAD_DIM, l = 4 * q - h * HEAD_DIM;
+      float v[4];
+#pragma unroll
+      for (int e = 0; e < 4; ++e) {
+        float sum = 0.0f;
+#pragma unroll
+        for (int j = 0; j < NUM_SPLITS; ++j) {
+          float const pj = e == 0 ? cur[j].x : e == 1 ? cur[j].y : e == 2 ? cur[j].z : cur[j].w;
+          sum = fmaf(weight[h * NUM_SPLITS + j], pj, sum);
+        }
+        v[e] = static_cast<float>(static_cast<T>(sum * inv_den[h]));
+      }
+      T *o = out + h * HEAD_DIM + l;
+      if (l < PASS) {
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+          o[e] = static_cast<T>(v[e]);
+        }
+      } else {
+#pragma unroll
+        for (int e = 0; e < 4; e += 2) {
+          int const i = (l - PASS + e) / 2;
+          float const c = static_cast<float>(c_row[i]);
+          float const sn = static_cast<float>(s_row[i]);
+          o[e] = static_cast<T>(v[e] * c + v[e + 1] * sn);
+          o[e + 1] = static_cast<T>(v[e + 1] * c - v[e] * sn);
+        }
+      }
+#pragma unroll
+      for (int j = 0; j < NUM_SPLITS; ++j) {
+        cur[j] = nxt[j];
+      }
+    }
+    return;
+  }
   for (int k = threadIdx.x; k < NUM_HEADS * ITEMS; k += blockDim.x) {
     int const h = k / ITEMS, j = k % ITEMS, head = h * HEAD_DIM;
     if (j < PASS) {
