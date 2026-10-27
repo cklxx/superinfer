@@ -26,13 +26,15 @@ __device__ __forceinline__ void
     mul_sum_add_sm100_task_impl(void const *input_ptr,
                                 void const *weight_ptr,
                                 void const *residual_ptr,
-                                void *output_ptr) {
+                                void *output_ptr,
+                                int num_rows = BATCH_SIZE) {
+  // num_rows: the rows this step holds, as rms_norm_hopper_impl (patch 0014)
   T const *__restrict__ d_input = static_cast<T const *>(input_ptr);
   T const *__restrict__ d_residual = static_cast<T const *>(residual_ptr);
   float const *__restrict__ d_weight = static_cast<float const *>(weight_ptr);
   T *__restrict__ d_output = static_cast<T *>(output_ptr);
 
-  for (int row_idx = 0; row_idx < BATCH_SIZE; ++row_idx) {
+  for (int row_idx = 0; row_idx < num_rows; ++row_idx) {
     for (int i = threadIdx.x; i < OUTPUT_SIZE; i += blockDim.x) {
       float sum_val = (d_residual != nullptr)
                           ? float(d_residual[row_idx * OUTPUT_STRIDE + i])

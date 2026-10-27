@@ -422,10 +422,19 @@ def _embedding(w: _Wiring, op: Any) -> None:
                      grid_dim=(1, 1, 1), block_dim=BLOCK, input_source=1)
 
 
+def _rows(w: _Wiring) -> bool:
+    """A plan of R > 1 rows (a chunked prefill or a DSpark block): its per-row elementwise tasks run as one task over
+    the R rows, bounded at run time by the step's tokens (qo_indptr; patch 0014), so a decode step of one token
+    neither schedules R tasks nor computes R rows."""
+    return getattr(w.plan, "rows", 1) > 1
+
+
 def _rmsnorm(w: _Wiring, op: Any) -> None:
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights
+    rows = _rows(w)
     w.pk.rmsnorm_layer(input=w.input(op, src), weight=w.weight(op, key), output=w.output(op, dst),
-                       grid_dim=(w.pk.max_num_batched_tokens, 1, 1), block_dim=BLOCK)
+                       grid_dim=(1 if rows else w.pk.max_num_batched_tokens, 1, 1), block_dim=BLOCK,
+                       rows_bounded=rows)
 
 
 def _linear_packed(w: _Wiring, x: Any, operand: tuple[Any, Any, str], out: Any, repeat: int,
@@ -537,8 +546,10 @@ def _moe_w13(w: _Wiring, op: Any) -> None:
 
 def _moe_silu_mul(w: _Wiring, op: Any) -> None:
     x = w.input(op, "expert_gate_up")
-    w.pk.moe_silu_mul_layer(input=x, output=w.output(op, "expert_act"), grid_dim=(x.dim(0), x.dim(1), 1),
-                            block_dim=BLOCK)
+    rows = _rows(w)  # one task over the contiguous (R, top-k, 2I): its live rows come first
+    w.pk.moe_silu_mul_layer(input=x, output=w.output(op, "expert_act"),
+                            grid_dim=(1, 1, 1) if rows else (x.dim(0), x.dim(1), 1), block_dim=BLOCK,
+                            rows_bounded=rows)
 
 
 def _moe_w2(w: _Wiring, op: Any) -> None:
@@ -559,10 +570,11 @@ def _moe_combine(w: _Wiring, op: Any) -> None:
     # residual), so every rank adds it: add_residual_once=False.
     (dst,) = op.outputs
     out = w.output(op, dst)
+    rows = _rows(w)
     w.pk.moe_mul_sum_add_layer(input=w.input(op, "expert_out"), weight=w.input(op, "topk_weight"),
                                residual=w.input(op, "x_shared"), output=out,
-                               grid_dim=(out.dim(0), _linear_tasks(out.dim(1)), 1), block_dim=BLOCK,
-                               add_residual_once=w.shard is None)
+                               grid_dim=(1 if rows else out.dim(0), _linear_tasks(out.dim(1)), 1), block_dim=BLOCK,
+                               add_residual_once=w.shard is None, rows_bounded=rows)
 
 
 def _router_topk(w: _Wiring, op: Any) -> None:
