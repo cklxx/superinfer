@@ -715,6 +715,7 @@ def _allreduce(w: _Wiring, op: Any) -> None:
         w.pk, tensors={"input": x, "output": out}, grid_dim=(tasks, 1, 1), block_dim=BLOCK,
         params=[w.shard.world, w.shard.rank])
     w.allreduce_tasks += 1
+    w.allreduce_tiles = max(w.allreduce_tiles, tasks)
 
 
 def _argmax_slots(w: _Wiring, op: Any) -> None:
@@ -947,6 +948,7 @@ class _Wiring:
         self.shard = shard  # a tp_shard.TPShard: this kernel is rank shard.rank of shard.world
         self.expert_lo = shard.experts[0] if shard is not None else 0  # the first routed expert this rank holds
         self.allreduce_tasks = 0  # allreduce registrations, for --register-only's count
+        self.allreduce_tiles = 0  # the widest allreduce's tile tasks: task_offset 0..tiles-1 index the NVSHMEM teams
         self.env: dict[str, Any] = {}
         self.side_values: dict[tuple[str, Any], int] = {}  # scalars one registrar leaves for a later one
         self.rope: dict[str, dict[str, Any]] = {}  # "window" | "compressed" -> its cos and sin tables
@@ -1296,6 +1298,11 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     for op, _kernel, register in steps:
         register(wiring, op)
     pk.registered_allreduces = wiring.allreduce_tasks
+    pk.registered_allreduce_tiles = wiring.allreduce_tiles
+    # allreduce.cuh indexes teams[task_offset]; init_persistent_kernel creates allocate_nvshmem_teams of them
+    if pk.allocate_nvshmem_teams < wiring.allreduce_tiles:
+        raise WiringError(f"MPK wiring: {pk.allocate_nvshmem_teams} NVSHMEM teams for allreduce task offsets "
+                          f"0..{wiring.allreduce_tiles - 1}: a tile task would read a team past the allocated array")
     return pk, meta
 
 
@@ -1891,6 +1898,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             if shard is not None:
                 print(f"REGISTER-ONLY world_size {pk.world_size} mpi_rank {pk.mpi_rank}: "
                       f"{pk.registered_allreduces} nvshmem_tile_allreduce tasks registered")
+                print(f"REGISTER-ONLY NVSHMEM teams {pk.allocate_nvshmem_teams} >= max task_offset+1 "
+                      f"{pk.registered_allreduce_tiles}")
         except WiringError as exc:
             print(f"REGISTER-ONLY refused after {done} of {len(plan.ops)} ops: {exc}")
             return 1
