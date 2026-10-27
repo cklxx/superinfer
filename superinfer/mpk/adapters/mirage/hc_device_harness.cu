@@ -193,23 +193,31 @@ __global__ void spin_kernel(long long cycles) {
   }
 }
 
+// the best of 5 runs of `reps` launches, each after ~20 ms of spinning, so the clocks have not dropped in between
 template <class F> static float time_us(F launch, int reps) {
   cudaEvent_t a, b;
   cudaEventCreate(&a);
   cudaEventCreate(&b);
-  launch();
-  cudaDeviceSynchronize();
-  cudaEventRecord(a);
-  for (int i = 0; i < reps; i++) {
+  float best = 1e30f;
+  for (int run = 0; run < 5; run++) {
+    for (int i = 0; i < 10; i++) {
+      spin_kernel<<<1, 32>>>(5000000);
+    }
     launch();
+    cudaDeviceSynchronize();
+    cudaEventRecord(a);
+    for (int i = 0; i < reps; i++) {
+      launch();
+    }
+    cudaEventRecord(b);
+    cudaEventSynchronize(b);
+    float ms = 0.0f;
+    cudaEventElapsedTime(&ms, a, b);
+    best = fminf(best, 1e3f * ms / reps);
   }
-  cudaEventRecord(b);
-  cudaEventSynchronize(b);
-  float ms = 0.0f;
-  cudaEventElapsedTime(&ms, a, b);
   cudaEventDestroy(a);
   cudaEventDestroy(b);
-  return 1e3f * ms / reps;
+  return best;
 }
 
 static void *zeros(size_t bytes) {
