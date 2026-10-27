@@ -137,34 +137,36 @@ def ranks(runtime: CPURuntime) -> list[CPURuntime]:
 
 
 def block(runtime: CPURuntime, token_ids: list[int], start: int) -> list[dict]:
-    """Run real plan ops by layer over every draft row, with bidirectional block attention.
+    """The draft block as one R-row pass (R = len(token_ids)) through the real plan ops, with bidirectional block
+    attention: every row gathers the same window, the committed context and the whole block.
 
-    Every KV store runs before any row gathers that layer. The group executes each
-    actual row reduction and counts it once, independent of the number of participants.
+    Every row's KV store runs before any row gathers that layer. The group executes each reduction once for all
+    rows, as the device's one pass does, and counts it once.
     """
     rs = ranks(runtime)
     for rank in rs:
         rank.resident_weight_bytes()
         rank.block_start = max(0, start - rank.cfg["sliding_window"])
         rank.block_end = start + len(token_ids)
-    envs = [[{"tokens": torch.tensor([[token]], dtype=torch.int64)} for _ in rs] for token in token_ids]
+    envs = [{"tokens": torch.tensor([[token] for token in token_ids], dtype=torch.int64)} for _ in rs]
+    last = start + len(token_ids) - 1  # the R-row pass names its last row's position
     try:
         with torch.inference_mode():
             for ops in zip(*(rank.plan.ops for rank in rs), strict=True):
-                for i, row in enumerate(envs):
-                    if ops[0].name in ("allreduce", "argmax_allreduce"):
-                        runtime.collective_count += 1
-                        key = "x_partial" if ops[0].name == "allreduce" else "argmax_slots"
-                        dtype = torch.float64 if key == "x_partial" else torch.float32
-                        total = row[0][key].to(dtype)
-                        for env in row[1:]:
-                            total = total + env[key].to(dtype)
-                        for env in row:
-                            env["x" if key == "x_partial" else key] = _stored("x" if key == "x_partial" else key, total)
-                    else:
-                        for rank, op, env in zip(rs, ops, row, strict=True):
-                            rank._apply(op, env, 0, start + i)
-        return [{"hidden": row[0]["x"], "logits": torch.cat([e["logits"][0].float() for e in row])} for row in envs]
+                if ops[0].name in ("allreduce", "argmax_allreduce"):
+                    runtime.collective_count += 1
+                    key = "x_partial" if ops[0].name == "allreduce" else "argmax_slots"
+                    dtype = torch.float64 if key == "x_partial" else torch.float32
+                    total = envs[0][key].to(dtype)
+                    for env in envs[1:]:
+                        total = total + env[key].to(dtype)
+                    for env in envs:
+                        env["x" if key == "x_partial" else key] = _stored("x" if key == "x_partial" else key, total)
+                else:
+                    for rank, op, env in zip(rs, ops, envs, strict=True):
+                        rank._apply(op, env, 0, last)
+        return [{"hidden": envs[0]["x"][t:t + 1], "logits": torch.cat([e["logits"][t].float() for e in envs])}
+                for t in range(len(token_ids))]
     finally:
         for rank in rs:
             rank.block_start = rank.block_end = None
@@ -282,10 +284,8 @@ class Executor:
                 selected = forced_length
             length = min(selected, out - len(output) - 1)
             draft = draft[:length]
-            target_ids = []
-            for i, token in enumerate([output[-1], *draft]):
-                logits = target.decode([0], [token], [start + i])[0]
-                target_ids.append(int(logits.argmax()))
+            # the verify: golden + draft as one (length + 1)-row pass
+            target_ids = [int(row.argmax()) for row in target.verify(0, [output[-1], *draft], start)]
             accepted = next((i for i, (a, b) in enumerate(zip(draft, target_ids, strict=False)) if a != b), length)
             expert_ids = {
                 str(layer): [target.observations[start + i]["expert_ids"][str(layer)] for i in range(length + 1)]
