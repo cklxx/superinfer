@@ -2743,6 +2743,22 @@ class PersistentKernel:
             params += [1, int(np.float32(limit).view(np.int32))]
         self._v41_task("v41_linear_packed_sm90", tensors, maps, grid_dim, block_dim, params)
 
+    def v41_linear_bf16_layer(self, input: DTensor, weight: DTensor, output: DTensor, grid_dim: tuple,
+                              block_dim: tuple, rows_bounded: bool = False):
+        """output = input @ weight.T, a BF16 weight a few rows a task (tasks/hopper/v41_linear_bf16_hopper.cuh,
+        v41_linear_packed_sm90 format 2, patch 0043): the router gate. input bf16 (B, K), any row stride that is a
+        multiple of 8; weight bf16 (N, K) contiguous rows; output bf16 (B, N). grid.x splits the weight rows and the
+        output columns. rows_bounded as v41_linear_packed_layer's."""
+        assert input.num_dims == 2 and weight.num_dims == 2 and output.num_dims == 2
+        assert output.dim(1) % grid_dim[0] == 0 and grid_dim[1:] == (1, 1)
+        assert input.dtype == bfloat16 and weight.dtype == bfloat16 and output.dtype == bfloat16
+        assert input.stride[0] % 8 == 0 and input.dim(1) % 8 == 0 and weight.stride[0] == weight.dim(1), \
+            (input.stride, weight.stride)
+        assert weight.dim(1) == input.dim(1) and weight.dim(0) == output.dim(1) and input.dim(0) == output.dim(0), \
+            (input.shape, weight.shape, output.shape)
+        self._v41_task("v41_linear_packed_sm90", [input, weight, output], [(-1, -1, -1), (0, -1, -1), (1, -1, -1)],
+                       grid_dim, block_dim, [2, 0, int(rows_bounded)])
+
     def v41_linear_packed_norm_layer(self, input: DTensor, gamma: DTensor, weight: DTensor, scale: DTensor,
                                      output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
                                      rows_bounded: bool = False, eps: Optional[float] = None):
