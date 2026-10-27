@@ -25,8 +25,8 @@
 // Unlike the GLM router the logits are left unchanged (the V4.1 gate linear is
 // not split-k) and the active list is in ascending id order, as route_tokens
 // and the v41_permute helper write it. One task (grid 1,1,1); any blockDim.x
-// that is a multiple of 32, at most 256. Shared memory: NUM_EXPERTS * 8 + 64
-// bytes.
+// that is a multiple of 32; one warp per row (rows past the warps wrap), each
+// row's scores in its lanes' registers. No shared memory.
 
 namespace kernel {
 
@@ -46,11 +46,7 @@ __device__ __forceinline__ void
                                 float routed_scaling_factor) {
   static_assert(TOPK >= 1 && TOPK <= NUM_EXPERTS, "");
   static_assert(LOGITS_STRIDE >= NUM_EXPERTS, "");
-  extern __shared__ char smem[];
-  float *score = reinterpret_cast<float *>(smem);  // [NUM_EXPERTS]
-  float *choice = score + NUM_EXPERTS;             // [NUM_EXPERTS]
-  float *red_val = choice + NUM_EXPERTS;           // [8] one per warp
-  int *red_idx = reinterpret_cast<int *>(red_val + 8); // [8]
+  constexpr int PER_LANE = (NUM_EXPERTS + 31) / 32; // expert e = lane + 32 * j
 
   T const *logits = static_cast<T const *>(logits_ptr);
   float const *bias = static_cast<float const *>(bias_ptr);
@@ -68,25 +64,29 @@ __device__ __forceinline__ void
   }
   __syncthreads();
 
-  for (int row = 0; row < num_rows; ++row) {
+  // one warp per row, the row's scores in registers: no block barrier between rows or picks
+  for (int row = warp; row < num_rows; row += num_warps) {
     T const *lrow = logits + row * LOGITS_STRIDE;
-    for (int e = threadIdx.x; e < NUM_EXPERTS; e += blockDim.x) {
-      score[e] = v41_sqrt_softplus(static_cast<float>(lrow[e]));
-      choice[e] = score[e] + bias[e];
+    float score[PER_LANE], choice[PER_LANE];
+#pragma unroll
+    for (int j = 0; j < PER_LANE; ++j) {
+      int const e = lane + 32 * j;
+      score[j] = e < NUM_EXPERTS ? v41_sqrt_softplus(static_cast<float>(lrow[e])) : 0.0f;
+      choice[j] = e < NUM_EXPERTS ? score[j] + bias[e] : -INFINITY;
     }
-    __syncthreads();
     float denominator = 0.0f;
     float picked[TOPK];
     int picked_id[TOPK];
 #pragma unroll 1
     for (int slot = 0; slot < TOPK; ++slot) {
-      // block argmax of choice[], ties to the lower expert id
+      // warp argmax of choice[], ties to the lower expert id
       float best = -INFINITY;
       int best_id = NUM_EXPERTS;
-      for (int e = threadIdx.x; e < NUM_EXPERTS; e += blockDim.x) {
-        if (choice[e] > best) { // ascending e: strict > keeps the lowest id
-          best = choice[e];
-          best_id = e;
+#pragma unroll
+      for (int j = 0; j < PER_LANE; ++j) {
+        if (choice[j] > best) { // ascending e: strict > keeps the lowest id
+          best = choice[j];
+          best_id = lane + 32 * j;
         }
       }
 #pragma unroll
@@ -98,29 +98,20 @@ __device__ __forceinline__ void
           best_id = id;
         }
       }
-      if (lane == 0) {
-        red_val[warp] = best;
-        red_idx[warp] = best_id;
-      }
-      __syncthreads();
-      best = red_val[0];
-      best_id = red_idx[0];
-      for (int w = 1; w < num_warps; ++w) {
-        if (red_val[w] > best || (red_val[w] == best && red_idx[w] < best_id)) {
-          best = red_val[w];
-          best_id = red_idx[w];
+      // the pick's unbiased score from the lane holding it, which then drops it from choice[]
+      float mine = 0.0f;
+#pragma unroll
+      for (int j = 0; j < PER_LANE; ++j) {
+        if (lane + 32 * j == best_id) {
+          mine = score[j];
+          choice[j] = -INFINITY;
         }
       }
       picked_id[slot] = best_id;
-      picked[slot] = score[best_id];
+      picked[slot] = __shfl_sync(0xffffffff, mine, best_id % 32);
       denominator += picked[slot];
-      __syncthreads(); // everyone read red_* and choice[best_id]
-      if (threadIdx.x == 0) {
-        choice[best_id] = -INFINITY;
-      }
-      __syncthreads();
     }
-    if (threadIdx.x == 0) {
+    if (lane == 0) {
 #pragma unroll
       for (int slot = 0; slot < TOPK; ++slot) {
         // divide first: scale / denominator can overflow for tiny scores
@@ -129,8 +120,8 @@ __device__ __forceinline__ void
         indices[picked_id[slot] * num_rows + row] = slot + 1;
       }
     }
-    __syncthreads();
   }
+  __syncthreads();
 
   // active expert ids, ascending: one warp scans the routing map in order
   if (warp == 0) {
