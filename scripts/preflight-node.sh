@@ -101,6 +101,14 @@ if [ "$STAGE" = eight ]; then
   else row FAIL mpi "mpirun '${mpi:-missing}', mpi4py '${m4p:-missing}' — apt-get install -y openmpi-bin libopenmpi-dev; uv pip install mpi4py"; fi
 fi
 
+# 6a. the files a world > 1 megakernel compiles against: without them `eight` fetched, then died in compile with
+# "Cannot find nvshmem.h" (63af900's default paths; found offline on the desktop, 2026-10-27)
+if [ "$STAGE" = eight ]; then
+  paths=$(cd "$REPO" && "$PY" -m superinfer.mpk.adapters.mirage.compile_paths 2>&1 | tail -n1)
+  if [ "$paths" = "COMPILE-PATHS: PASS" ]; then row OK compile-paths "nvshmem.h, libnvshmem_device.a, libnvshmem_host.so, mpi.h, libmpi.so, mpic++"
+  else row FAIL compile-paths "${paths#COMPILE-PATHS: FAIL } — bash scripts/node-bootstrap.sh --stage eight (NVSHMEM wheel), apt-get install -y libopenmpi-dev, or set MPK_NVSHMEM_INC/LIB, MPK_MPI_INC/LIB"; fi
+fi
+
 # 6b. the rank cache outside the snapshot: --model inside W4A8_LOCAL_DIR doubled /workspace/src (476 -> 968 GB)
 if [ "$STAGE" = eight ]; then
   cache=$(realpath -m "${RANK_CACHE:-$MODEL_DIR/rank-cache}")
