@@ -910,15 +910,20 @@ __host__ __device__ constexpr size_t v41_moe_w2_combine_smem(int num_warps) {
 
 // mma.sync path of E3's routed W2 (FP4), the operands as v41_moe_w13_act_mma's. The task's rows go in 16-row tiles
 // (40 as 3, the last half empty); a work item is one routed expert's tile over all of K, so no warp sums meet but an
-// item's own. An item's dots are rounded to bf16 into shared memory as experts_w2 stored them, and the combine sums
-// them as before: out = bf16(shared) + sum over the experts, ascending, of y * topk_weight (fp32, one rounding). The
-// shared expert's W2 (FP8, KS short) stays the SIMT row dot. smem: v41_moe_w2_combine_smem.
+// item's own. K is whole 32-groups: a last chunk of fewer than 4 (a TP-in-expert rank's slice, K 576 = 4.5 chunks)
+// gets zeros for its missing groups (cp.async zero-fill, no x read); scale rows that are not whole words (K / 32 % 4)
+// are read a byte a lane, a chunk ahead, instead of through the ring. An item's dots are rounded to bf16 into shared
+// memory as experts_w2 stored them, and the combine sums them as before: out = bf16(shared) + sum over the experts,
+// ascending, of y * topk_weight (fp32, one rounding). The shared expert's W2 (FP8, KS short) stays the SIMT row dot.
+// smem: v41_moe_w2_combine_smem.
 template <typename T, int BATCH, int ROWS, int K, int N, int KS, int EXPERTS, int TOPK, int EXPERT_LO,
           int LOCAL_EXPERTS>
 __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t const *w, uint8_t const *s,
                                                        int const *routing, float const *weight, T const *sx,
                                                        uint8_t const *sw, uint8_t const *ss, T *out, int num_rows) {
-  constexpr int ROW_BYTES = K / 2, G = K / 32, CHUNKS = G / 4, TILES = (ROWS + 15) / 16;
+  constexpr int ROW_BYTES = K / 2, G = K / 32, CHUNKS = (G + 3) / 4, TILES = (ROWS + 15) / 16;
+  constexpr bool WORD_SCALES = G % 4 == 0; // a chunk's 4 scale bytes of a row are one aligned word
+  static_assert(K % 32 == 0, "whole 32-groups");
   constexpr int MAX_ROUTED = LOCAL_EXPERTS < BATCH * TOPK ? LOCAL_EXPERTS : BATCH * TOPK;
   constexpr size_t RING_OFFSET = v41_moe_w2_combine_ring_offset<T, BATCH, ROWS, TOPK, LOCAL_EXPERTS>();
   extern __shared__ char smem[];
@@ -999,10 +1004,13 @@ __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t con
   };
   auto issue = [&]() {
     if (in_item < items) {
-      v41_cp_async16(ring_w + in_st * 64 + lane, in_w0 + in_ch * 64, in_v0);
-      v41_cp_async16(ring_w + in_st * 64 + 32 + lane, in_w1 + in_ch * 64, in_v1);
-      // lane c 0 / 1: row r0 / r1's 4 scale bytes; c 2 / 3 zero a spare word
-      v41_cp_async4(ring_s + in_st * 32 + c * 8 + quad, (c & 1 ? in_s1 : in_s0) + 4 * in_ch, c < 2 && (c ? in_v1 : in_v0));
+      bool const group = 4 * in_ch + c < G; // lane c's group of the chunk exists
+      v41_cp_async16(ring_w + in_st * 64 + lane, in_w0 + in_ch * 64, in_v0 && group);
+      v41_cp_async16(ring_w + in_st * 64 + 32 + lane, in_w1 + in_ch * 64, in_v1 && group);
+      if constexpr (WORD_SCALES) { // lane c 0 / 1: row r0 / r1's 4 scale bytes; c 2 / 3 zero a spare word
+        v41_cp_async4(ring_s + in_st * 32 + c * 8 + quad, (c & 1 ? in_s1 : in_s0) + 4 * in_ch,
+                      c < 2 && (c ? in_v1 : in_v0));
+      }
       in_st = in_st + 1 == RING ? 0 : in_st + 1;
       if (++in_ch == CHUNKS) {
         in_ch = 0;
@@ -1024,19 +1032,35 @@ __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t con
     uint32_t const slots = routed_slots[i];
     int const slot = quad < BATCH ? (slots >> (4 * quad)) & 15 : 0; // B token quad's slot here
     uint4 const *xrow = reinterpret_cast<uint4 const *>(act + (quad * TOPK + (slot ? slot - 1 : 0)) * K) + c * 4;
+    // !WORD_SCALES: rows r0 / r1's scale bytes of lane c's groups, from global
+    size_t const er = static_cast<size_t>(routed_expert[i]) * N;
+    int const r0 = 16 * tile + quad, r1 = r0 + 8;
+    uint8_t const *srow0 = s + (er + (r0 < ROWS ? r0 : 0)) * G + c, *srow1 = s + (er + (r1 < ROWS ? r1 : 0)) * G + c;
     uint4 xa[4], xb[4];
-    auto load_x = [&](int ch, uint4 (&x4)[4]) {
+    uint32_t sa[2], sb[2];
+    auto load_x = [&](int ch, uint4 (&x4)[4], uint32_t (&s2)[2]) {
+      bool const group = 4 * ch + c < G;
 #pragma unroll
       for (int j = 0; j < 4; j++) {
-        x4[j] = slot ? xrow[ch * 16 + j] : make_uint4(0, 0, 0, 0);
+        x4[j] = slot && group ? xrow[ch * 16 + j] : make_uint4(0, 0, 0, 0);
+      }
+      if constexpr (!WORD_SCALES) {
+        s2[0] = group && r0 < ROWS ? static_cast<uint32_t>(__ldg(srow0 + 4 * ch)) : 0u;
+        s2[1] = group && r1 < ROWS ? static_cast<uint32_t>(__ldg(srow1 + 4 * ch)) : 0u;
       }
     };
-    auto math = [&](uint4 const (&x4)[4]) {
+    auto math = [&](uint4 const (&x4)[4], uint32_t const (&s2)[2]) {
       v41_cp_async_wait<RING - 2>();
       __syncwarp();
       uint4 const q0 = ring_w[st * 64 + lane], q1 = ring_w[st * 64 + 32 + lane];
-      uint32_t const e0 = ((ring_s[st * 32 + quad] >> (8 * c)) & 255u) + 62u;
-      uint32_t const e1 = ((ring_s[st * 32 + 8 + quad] >> (8 * c)) & 255u) + 62u;
+      uint32_t e0, e1;
+      if constexpr (WORD_SCALES) {
+        e0 = ((ring_s[st * 32 + quad] >> (8 * c)) & 255u) + 62u;
+        e1 = ((ring_s[st * 32 + 8 + quad] >> (8 * c)) & 255u) + 62u;
+      } else {
+        e0 = s2[0] + 62u;
+        e1 = s2[1] + 62u;
+      }
       __syncwarp();
       issue(); // into the stage the math before this one read
       st = st + 1 == RING ? 0 : st + 1;
@@ -1068,19 +1092,19 @@ __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t con
         v41_mma_bf16(acc, a2, b[4 * j + 2], b[4 * j + 3]);
       }
     };
-    load_x(0, xa);
+    load_x(0, xa, sa);
     int ch = 0;
 #pragma unroll 1
     for (; ch + 2 <= CHUNKS; ch += 2) {
-      load_x(ch + 1, xb);
-      math(xa);
+      load_x(ch + 1, xb, sb);
+      math(xa, sa);
       if (ch + 2 < CHUNKS) {
-        load_x(ch + 2, xa);
+        load_x(ch + 2, xa, sa);
       }
-      math(xb);
+      math(xb, sb);
     }
     if (ch < CHUNKS) {
-      math(xa);
+      math(xa, sa);
     }
 #pragma unroll
     for (int j = 0; j < 4; j++) { // c fragment: rows quad (+ 8 for j >= 2), tokens 2 c + (j & 1)
@@ -1150,7 +1174,7 @@ __device__ __forceinline__ void
   uint8_t const *sw = static_cast<uint8_t const *>(sw_ptr);
   uint8_t const *ss = static_cast<uint8_t const *>(ss_ptr);
   T *out = static_cast<T *>(output_ptr);
-  if constexpr (K % 128 == 0) { // the routed W2 on tensor cores
+  if constexpr (K % 32 == 0) { // the routed W2 on tensor cores
     v41_moe_w2_combine_mma<T, BATCH, ROWS, K, N, KS, EXPERTS, TOPK, EXPERT_LO, LOCAL_EXPERTS>(
         act, w, s, routing, weight, sx, sw, ss, out, num_rows);
     return;

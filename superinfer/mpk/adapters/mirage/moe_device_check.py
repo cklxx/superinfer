@@ -1,6 +1,6 @@
 """MOE-DEVICE-CHECK: the SM90 packed operand tasks on a CUDA device, against the CPU runtime's ops, at R = 1, 4 and 8.
 
-    python -m superinfer.mpk.adapters.mirage.moe_device_check [--threads 128] [--baseline REF] [--iters 20]
+    python -m superinfer.mpk.adapters.mirage.moe_device_check [--threads 128] [--baseline REF] [--iters 20] [--inter 576]
 
 Builds moe_device_harness.cu (runtime/tasks/hopper/v41_packed_linear_hopper.cuh: v41_moe_packed on the release's
 FP4 experts, W13 [2 * 2304, 5120] and W2 [5120, 2304], 384 routed, top-6, this rank holding experts 40..47; and
@@ -25,6 +25,10 @@ Timing (informational): W13 with every token routed to the same 6 local experts,
 each expert's weights once, so R = 8 costs about what R = 1 does. `--baseline REF` builds the same harness against
 REF's header (`git show REF:...`; the same task API, E3 or later), runs every case on it with the same inputs and
 times it too: the outputs must be bit-identical to REF's (a change that keeps the arithmetic, e.g. a decode).
+
+`--inter 576`: every case on experts of a world-4 TP-in-expert rank's slice (MPK_MOE_LAYOUT=tp: rank r holds
+intermediate columns [576 r, 576 r + 576) of every expert), W13 [2 * 576, 5120] and W2 [5120, 576]. The combine's K is
+then 4.5 mma chunks, its scale rows 18 bytes: the tail chunk and the byte-read scales.
 
 Prints one line per case, the timing lines, and `MOE-DEVICE-CHECK: PASS|FAIL`, or `MOE-DEVICE-CHECK: SKIP <why>`
 without nvcc or a device. The tasks are SIMT only, so an SM89 card runs them.
@@ -101,8 +105,11 @@ CASES = (
 
 
 def ulps(got: torch.Tensor, want: torch.Tensor) -> float:
-    """max |got - want| over one BF16 ulp of the row's largest |want| (2^-7 max |want|); a zero row must match exactly."""
+    """max |got - want| over one BF16 ulp of the row's largest |want| (2^-7 max |want|); a zero row must match exactly.
+    A NaN is infinitely off (Python's max over the rows would skip it)."""
     d = float((got.double() - want.double()).abs().max())
+    if d != d:
+        return float("inf")
     return d / max(float(want.abs().max()) * 2**-7, 2**-133)
 
 
@@ -372,12 +379,16 @@ def cases(lib: ctypes.CDLL, arch: str, a: argparse.Namespace, g: torch.Generator
 
 
 def main(argv: list[str] | None = None) -> int:
+    global INTER
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--threads", type=int, default=128, help="block size: wire.BLOCK")
     p.add_argument("--baseline", help="also run every case and time the task body at this git ref: outputs bit-identical")
     p.add_argument("--iters", type=int, default=200)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--inter", type=int, default=INTER,
+                   help="an expert's intermediate size: 2304 whole (EP), 576 a world-4 TP-in-expert slice")
     a = p.parse_args(argv)
+    INTER = a.inter
     compiler, arch = nvcc(), device_arch()
     if compiler is None or arch is None:
         print(f"MOE-DEVICE-CHECK: SKIP {'no nvcc' if compiler is None else 'no CUDA device'}")
@@ -415,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"MOE-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 4, 5, 6, 8: v41_moe_packed (W13, W2, "
           f"W13 + SwiGLU, W2 + shared W2 + combine) and v41_linear_packed (+ SwiGLU) within one BF16 ulp of the CPU runtime, dead rows untouched, "
-          f"the swiglu clamp exercised")
+          f"the swiglu clamp exercised; expert intermediate {INTER}")
     return 0 if ok else 1
 
 
