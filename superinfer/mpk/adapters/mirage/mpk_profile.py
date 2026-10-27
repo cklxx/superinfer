@@ -197,9 +197,10 @@ def report(p: Profile) -> list[str]:
     for k, (e, wait, q, n) in sorted(by.items(), key=lambda kv: -sum(kv[1][:3]))[:12]:
         lines.append(f"MPK-PROFILE rank {r.rank}:   {(e + wait + q) / 1e6:7.3f} ms  {k} x{n} (exec {e / 1e6:.3f}, "
                      f"holding its queue {q / 1e6:.3f}, latency {wait / 1e6:.3f})")
-    # per-layer budget: the critical path's time between attn_norm tasks (one per layer)
+    # per-layer budget: the critical path's time between the tasks writing attn_norm (one per layer: the rmsnorm, or
+    # the hc_pre_apply it is fused into, patch 0021)
     marks = sorted(p.start[i, t] for q in p.queues for t in q
-                   if (i, t) in p.start and r.tasks[t]["task_type"] == 154 and "attn_norm" in kind(r, t))
+                   if (i, t) in p.start and r.tasks[t]["task_type"] in (154, 186) and "attn_norm" in kind(r, t))
     if len(marks) > 1:
         layers = [(b - a) / 1e3 for a, b in zip(marks, marks[1:], strict=False)]
         lines.append(f"MPK-PROFILE rank {r.rank}: per layer (attn_norm to attn_norm, {len(layers)} layers) median "

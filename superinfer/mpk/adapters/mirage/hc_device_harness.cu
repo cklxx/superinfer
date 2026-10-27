@@ -23,6 +23,10 @@ __global__ void expand_kernel(void const *x, void *trunk, void *pre, int rows) {
 __global__ void pre_apply_kernel(void const *trunk, void const *pre, void *x, int rows) {
   kernel::v41_hc_pre_apply_hopper_impl<bfloat16, BATCH_, HC_, HIDDEN_>(trunk, pre, x, rows);
 }
+__global__ void pre_apply_norm_kernel(void const *trunk, void const *pre, void const *w, void *out, float eps,
+                                      int rows) {
+  kernel::v41_hc_pre_apply_norm_hopper_impl<bfloat16, BATCH_, HC_, HIDDEN_>(trunk, pre, w, out, eps, rows);
+}
 __global__ void prenorm_kernel(void const *trunk, void const *fn, void *mixes, float eps, int rows) {
   kernel::v41_hc_prenorm_hopper_impl<bfloat16, BATCH_, HC_, HIDDEN_, MIXES>(trunk, fn, mixes, eps, rows);
 }
@@ -71,6 +75,16 @@ extern "C" int hc_pre_apply(void const *trunk, void const *pre, void *x, int row
   cudaFree(dt);
   cudaFree(dp);
   return down(x, dx, X);
+}
+
+extern "C" int hc_pre_apply_norm(void const *trunk, void const *pre, void const *w, void *out, float eps, int rows,
+                                 int threads) {
+  void *dt = up(trunk, TRUNK), *dp = up(pre, MIX), *dw = up(w, sizeof(bfloat16) * HIDDEN_), *dout = up(out, X);
+  pre_apply_norm_kernel<<<1, threads>>>(dt, dp, dw, dout, eps, rows);
+  cudaFree(dt);
+  cudaFree(dp);
+  cudaFree(dw);
+  return down(out, dout, X);
 }
 
 extern "C" int hc_prenorm(void const *trunk, void const *fn, void *mixes, float eps, int rows, int threads) {

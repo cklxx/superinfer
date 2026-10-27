@@ -4,8 +4,8 @@
 
 Builds hc_device_harness.cu (runtime/tasks/hopper/v41_hc_hopper.cuh, one block per task, the config's hc_mult and
 hidden size) for the local card with nvcc, runs each task on seeded random inputs, and compares it with the op of the
-same name in adapters/cpu/runtime.py on the same inputs, stored at the CPU runtime's widths (trunk and x BF16, mixes
-fp32). The bound is one BF16 ulp of the CPU value (2^-7 |want|): the device sums in another order. The tasks are SIMT
+same name in adapters/cpu/runtime.py on the same inputs (pre_apply_norm, patch 0021: hc_pre_apply, then
+rmsnorm_hopper), stored at the CPU runtime's widths (trunk and x BF16, mixes fp32). The bound is one BF16 ulp of the CPU value (2^-7 |want|): the device sums in another order. The tasks are SIMT
 only, so an SM89 card runs them. Prints one line per task and `HC-DEVICE-CHECK: PASS|FAIL` with the largest error,
 or `HC-DEVICE-CHECK: SKIP <why>` without nvcc or a device. --active N (< R) passes the tasks a step of N rows, as an R-row
 plan's step of fewer tokens does (patch 0019): rows below N are checked as above, rows from N on must come back as
@@ -27,7 +27,7 @@ from typing import Any
 
 import torch
 
-from superinfer.mpk.adapters.cpu.runtime import _GLUE, _stored
+from superinfer.mpk.adapters.cpu.runtime import _GLUE, _KERNELS, _stored
 from superinfer.mpk.builders.deepseek_v4_1 import hc_attrs
 
 HERE = Path(__file__).resolve().parent
@@ -65,6 +65,7 @@ def build(compiler: str, arch: str, out: Path, *, batch: int, hc: int, hidden: i
         cmd[1:1] = ["-ccbin", host]
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     lib = ctypes.CDLL(str(out))
+    lib.hc_pre_apply_norm.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_prenorm.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_split.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_sinkhorn.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int, ctypes.c_int]
@@ -100,7 +101,7 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
     x = torch.randn(batch, hidden, generator=g).bfloat16()
     trunk = torch.randn(batch, hc, hidden, generator=g).bfloat16()
     w = {"fn": torch.randn(mixes, hc * hidden, generator=g) * 0.02, "scale": torch.rand(3, generator=g) + 0.5,
-         "base": torch.randn(mixes, generator=g)}
+         "base": torch.randn(mixes, generator=g), "norm": (torch.rand(hidden, generator=g) + 0.5).bfloat16()}
     m = torch.randn(batch, mixes, generator=g)
     pre = torch.rand(batch, hc, generator=g)
     post = torch.rand(batch, hc, generator=g) * 2
@@ -133,6 +134,17 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
     before = out.clone()
     run("hc_pre_apply", _p(trunk), _p(pre), _p(out))
     compare("hc_pre_apply", "x", out, want, before)
+
+    # pre_apply with its sub-layer's rmsnorm as the epilogue (patch 0021): the CPU's hc_pre_apply, stored, then its
+    # rmsnorm_hopper op
+    x_pre = cpu_op("hc_pre_apply", attrs, {"hc_trunk": trunk, "hc_pre_mix": pre})["x"]
+    norm = SimpleNamespace(inputs={"x": None}, outputs={"x_norm": None})
+    rt = SimpleNamespace(cfg={"rms_norm_eps": attrs["norm_eps"]}, weight=lambda op: w["norm"])
+    want = _stored("x_norm", _KERNELS["rmsnorm_hopper"](rt, norm, {"x": x_pre}, 0, 0)["x_norm"])
+    out = blank(batch, hidden, dtype=torch.bfloat16)
+    before = out.clone()
+    run("hc_pre_apply_norm", _p(trunk), _p(pre), _p(w["norm"]), _p(out), attrs["norm_eps"])
+    compare("hc_pre_apply_norm", "x_norm", out, want, before)
 
     want = cpu_op("hc_prenorm", attrs, {"hc_trunk": trunk}, w)["hc_mixes"]
     out = blank(batch, mixes)
@@ -201,7 +213,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     err, ulps = max(r[0] for r in rows), max(r[1] for r in rows)
     ok = ulps <= 1.0
-    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 6 hc tasks x {len(a.threads.split(','))} block "
+    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 7 hc tasks x {len(a.threads.split(','))} block "
           f"sizes, hc_mult {attrs['hc_mult']}, hidden {hidden}, R {a.batch} rows"
           f"{'' if a.active is None else f' (step of {a.active}, rows past it unchanged)'}: max |d| {err:.3e}, "
           f"{ulps:.3f} BF16 ulp (bound 1)")
