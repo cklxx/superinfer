@@ -13,7 +13,7 @@ tests/mpk/test_bench_eight.py	test_alpha_from_json_and_proxy	KEEP	bench-eight-w4
 tests/mpk/test_bench_eight.py	test_rank_fetch_is_selective_and_resumable	KEEP	bench-eight-w4a8.sh vs local HTTP endpoint; FETCH lines, ranges served
 tests/mpk/test_bench_eight.py	test_range_failures_never_pass	KEEP	bench-eight-w4a8.sh, broken endpoint; FAIL then PASS
 tests/mpk/test_bench_eight.py	test_no_cards_fails_before_download	KEEP	bench-eight-w4a8.sh; FAIL rows, verdict in LOGS
-tests/mpk/test_bench_eight.py	test_local_snapshot_is_linked_not_copied_and_serves_the_same_rank_bytes	MIXED	bench-eight-w4a8.sh LINK lines, symlink; rank_bytes via load_checkpoint/rank_tensor
+tests/mpk/test_bench_eight.py	test_local_snapshot_is_linked_not_copied_and_serves_the_same_rank_bytes	DROP	renamed on main to ..._read_through_a_manifest_...
 tests/mpk/test_bench_eight.py	test_rank_cache_inside_the_snapshot_is_refused	KEEP	bench-eight-w4a8.sh; FAIL naming W4A8_LOCAL_DIR
 tests/mpk/test_bench_eight.py	test_a_whole_file_read_of_a_weights_sized_file_is_refused	KEEP	bench-eight-w4a8.sh; FAIL whole-file read
 tests/mpk/test_bench_eight.py	test_the_wall_clock_cap_ends_the_run_with_a_verdict	KEEP	bench-eight-w4a8.sh LAUNCH_CAP_MIN; FAIL verdict
@@ -145,9 +145,9 @@ tests/mpk/test_glue6_fe_device.py	test_gather_on_a_window_only_layer_shorter_tha
 tests/mpk/test_glue6_fe_device.py	test_index_q_prep_ropes_casts_per_head_and_folds_the_scales	DROP	CUDA harness for internal front-end task headers
 tests/mpk/test_glue6_fe_device.py	test_index_k_store_writes_the_completed_compressed_slot_only	DROP	CUDA harness for internal front-end task headers
 tests/mpk/test_glue6_fe_device.py	test_compress_pools_normalizes_and_stores_the_completed_row	DROP	CUDA harness for internal front-end task headers
-tests/mpk/test_kv_reuse.py	test_kv_reuse_black_box_totals_match_the_report	MIXED	python -m scripts.kv_reuse --json/--trace; imports HBM_BYTES_PER_US constant
-tests/mpk/test_kv_reuse.py	test_kv_reuse_every_layer_at_all_256_steps_agrees_with_plan_shapes	MIXED	scripts.kv_reuse trace; oracle from build_v41_graph
-tests/mpk/test_kv_reuse.py	test_kv_reuse_disjoint_gathers_keep_page_hits_but_lose_record_hits	MIXED	scripts.kv_reuse --churn; V41AttentionShape oracle
+tests/mpk/test_kv_reuse.py	test_kv_reuse_black_box_totals_match_the_report	DROP	file deleted on main (item 7) before step 3
+tests/mpk/test_kv_reuse.py	test_kv_reuse_every_layer_at_all_256_steps_agrees_with_plan_shapes	DROP	file deleted on main (item 7) before step 3
+tests/mpk/test_kv_reuse.py	test_kv_reuse_disjoint_gathers_keep_page_hits_but_lose_record_hits	DROP	file deleted on main (item 7) before step 3
 tests/mpk/test_kv_reuse.py	test_kv_reuse_ring_writes_and_request_reset_do_not_reuse_stale_records	DROP	scripts.kv_reuse as a library
 tests/mpk/test_launch.py	test_the_envelope_is_minutes_times_the_measured_rate	KEEP	python -m scripts.launch_guard envelope
 tests/mpk/test_launch.py	test_credit_refuses_below_the_envelope_and_the_blocked_stages_at_any_balance	KEEP	scripts.launch_guard credit; exit, FAIL rows
@@ -390,5 +390,38 @@ tests/server/test_engine_contract.py	test_closing_stream_releases_request	DROP	e
 tests/server/test_engine_contract.py	test_abort_terminates_once	DROP	engine.abort directly
 tests/server/test_engine_contract.py	test_duplicate_request_is_refused_without_losing_original	DROP	engine.generate directly
 tests/server/test_engine_contract.py	test_context_limit_reports_prompt_too_long	DROP	engine deltas directly
-tests/server/test_engine_contract.py	test_disaggregation_requires_a_prefill_or_decode_role	MIXED	mostly engine-direct; /generate 400 in-process
+tests/server/test_engine_contract.py	test_disaggregation_requires_a_prefill_or_decode_role	DROP	file deleted in step 3c; the /generate 400 cases are in test_routes
 tests/server/test_engine_contract.py	test_engine_startup_refusals_are_visible	DROP	MPKEngine/RouterEngine direct, monkeypatch
+tests/mpk/test_bench_eight.py	test_no_copy_without_a_local_snapshot_is_refused	KEEP	bench-eight-w4a8.sh --no-copy without W4A8_LOCAL_DIR; FAIL verdict (added on main)
+tests/mpk/test_bench_eight.py	test_local_snapshot_is_read_through_a_manifest_and_serves_the_same_rank_bytes	MIXED	bench-eight-w4a8.sh manifest route; bytes checked via internal read_tensor (added on main)
+tests/mpk/test_engram_host_device.py	test_hash_on_the_device_equals_the_host_hash	DROP	CUDA harness for internal Engram tasks (added on main)
+tests/mpk/test_engram_host_device.py	test_gather_reads_pinned_host_rows_zero_copy	DROP	CUDA harness for internal Engram tasks (added on main)
+tests/mpk/test_engram_host_device.py	test_gate_equals_the_cpu_gate	DROP	CUDA harness for internal Engram tasks (added on main)
+tests/mpk/test_engram_host_resident.py	test_two_engram_layers_plan_the_four_ops_and_wire_without_a_refusal	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_engram_host_resident.py	test_the_mirage_check_imports_no_device_code	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_engram_host_resident.py	test_per_rank_table_bytes_are_the_brief_arithmetic	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_engram_host_resident.py	test_a_decoder_that_declares_engram_has_no_hash_producer_and_is_refused	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_engram_host_resident.py	test_a_module_without_its_hash_is_refused	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_engram_host_resident.py	test_a_device_sharded_table_still_needs_nvshmem	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_engram_host_resident.py	test_the_hash_constants_reproduce_the_host_hash	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_engram_host_resident.py	test_the_host_plan_runs_on_the_cpu_port_as_each_layer_alone	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_engram_host_resident.py	test_map_host_tables_views_each_table_and_prints_the_accounting	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_engram_host_resident.py	test_map_host_tables_reads_no_payload	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_engram_host_resident.py	test_map_host_tables_refuses_a_wrong_shape_and_a_missing_scale	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_engram_host_resident.py	test_the_host_plan_registers_on_the_native_core	DROP	builders/engram + wire internals; item 3 criteria are gate checks engram-host/-tables/-decoder (added on main)
+tests/mpk/test_launch.py	test_mode_tmpdir_on_a_disk_the_node_does_not_have	KEEP	preflight-node.sh with stub env; FAIL row, PREFLIGHT-NODE verdict (item 6 mode; added on main)
+tests/mpk/test_launch.py	test_mode_tmpdir_pinned_by_a_stage_script	KEEP	preflight-node.sh with stub env; FAIL row, PREFLIGHT-NODE verdict (item 6 mode; added on main)
+tests/mpk/test_launch.py	test_mode_mpirun_missing	KEEP	preflight-node.sh with stub env; FAIL row, PREFLIGHT-NODE verdict (item 6 mode; added on main)
+tests/mpk/test_launch.py	test_mode_mpi4py_missing	KEEP	preflight-node.sh with stub env; FAIL row, PREFLIGHT-NODE verdict (item 6 mode; added on main)
+tests/mpk/test_launch.py	test_mode_z3_415_against_a_core_that_links_416	KEEP	preflight-node.sh with stub env; FAIL row, PREFLIGHT-NODE verdict (item 6 mode; added on main)
+tests/mpk/test_launch.py	test_mode_core_so_absent_from_the_package	KEEP	preflight-node.sh with stub env; FAIL row, PREFLIGHT-NODE verdict (item 6 mode; added on main)
+tests/mpk/test_launch.py	test_mode_rank_cache_inside_the_snapshot	KEEP	preflight-node.sh with stub env; FAIL row, PREFLIGHT-NODE verdict (item 6 mode; added on main)
+tests/mpk/test_launch.py	test_mode_stale_layout_verdict_in_the_desktop_rehearsal	KEEP	preflight-desktop.sh rehearsal; FAIL row (item 6 mode 6; added on main)
+tests/mpk/test_launch.py	test_mode_stale_layout_verdict_as_evidence	KEEP	scripts.launch_guard evidence; FAIL row (item 6 mode 6; added on main)
+tests/mpk/test_launch.py	test_the_layout_row_compares_ttft_as_a_number	KEEP	scripts.launch_guard evidence; layout row (added on main)
+tests/mpk/test_manifest_crosscheck.py	test_manifest_bytes_against_numpy	DROP	bench_eight_w4a8 loaded as a module, monkeypatched (added on main)
+tests/mpk/test_world4.py	test_world_4_dry_run_plans_81_collectives_on_4_ranks_with_alpha_n_a	KEEP	bench-eight-w4a8.sh --dry-run --world 4; plan/ALPHA n/a lines, collectives.txt (added on main)
+tests/mpk/test_world4.py	test_bad_world_arguments	KEEP	bench-eight-w4a8.sh bad --world args; FAIL verdict (added on main)
+tests/mpk/test_world4.py	test_world_4_device_run_without_4_cards_fails_before_any_download	KEEP	bench-eight-w4a8.sh --world 4 without cards; FAIL cards row and verdict, nothing fetched (added on main)
+tests/mpk/test_world4.py	test_world_4_manifest_cuts_heads_by_4_and_experts_by_96	KEEP	bench-eight-w4a8.sh --fetch-only --world 4; rank manifest JSON (added on main)
+tests/mpk/test_world4.py	test_target_plan_takes_no_alpha_at_world_4	DROP	single_card.target_plan called directly (added on main)
