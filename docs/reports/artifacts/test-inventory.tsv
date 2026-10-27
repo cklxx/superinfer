@@ -387,7 +387,7 @@ tests/server/test_engine_contract.py	test_context_limit_reports_prompt_too_long	
 tests/server/test_engine_contract.py	test_disaggregation_requires_a_prefill_or_decode_role	DROP	file deleted in step 3c; the /generate 400 cases are in test_routes
 tests/server/test_engine_contract.py	test_engine_startup_refusals_are_visible	DROP	MPKEngine/RouterEngine direct, monkeypatch
 tests/mpk/test_bench_eight.py	test_no_copy_without_a_local_snapshot_is_refused	KEEP	bench-eight-w4a8.sh --no-copy without W4A8_LOCAL_DIR; FAIL verdict (added on main)
-tests/mpk/test_bench_eight.py	test_local_snapshot_is_read_through_a_manifest_and_serves_the_same_rank_bytes	MIXED	bench-eight-w4a8.sh manifest route; bytes checked via internal read_tensor (added on main)
+tests/mpk/test_bench_eight.py	test_local_snapshot_is_read_through_a_manifest_and_serves_the_same_rank_bytes	KEEP	stripped: bench-eight-w4a8.sh manifest route; MANIFEST line, no payload, symlink, payload reads/load = FETCH after bytes; internal byte oracle removed
 tests/mpk/test_engram_host_device.py	test_hash_on_the_device_equals_the_host_hash	DROP	CUDA harness for internal Engram tasks (added on main)
 tests/mpk/test_engram_host_device.py	test_gather_reads_pinned_host_rows_zero_copy	DROP	CUDA harness for internal Engram tasks (added on main)
 tests/mpk/test_engram_host_device.py	test_gate_equals_the_cpu_gate	DROP	CUDA harness for internal Engram tasks (added on main)
