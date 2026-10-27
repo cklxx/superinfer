@@ -1913,7 +1913,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
                   packed_release: bool = False, world: int = 1, rank: int = 0,
                   compile_to: Path | None = None, engram_host: bool = False, drop_engram: bool = False,
                   dspark_heads_rows: int | None = None, dspark_step_k: int | None = None,
-                  dspark_draft_k: int | None = None, engram_windows: bool = False, engram_tokenizer: Path | None = None, rows: int = 1) -> int:
+                  dspark_draft_k: int | None = None, dspark_committed: int = 1, engram_windows: bool = False, engram_tokenizer: Path | None = None, rows: int = 1) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -1937,7 +1937,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     `drop_engram`: the decoder without its Engram lookups (`drop_engram_layers=True`), the scope the benches run
     under W4A8_DROP_ENGRAM=1 (single_card.release_cut); the plan records the dropped layers.
     `dspark_heads_rows` (a config.json, world 1): the DSpark heads module plan (`build_dspark_heads_plan`) for that
-    many draft rows instead of the decoder; `dspark_step_k` the DSpark step module plan (`build_dspark_step_plan`)
+    many draft rows (its first shift over `dspark_committed` rows) instead of the decoder; `dspark_step_k` the DSpark step module plan (`build_dspark_step_plan`)
     for k drafts; `dspark_draft_k` the DSpark draft block pass (`build_dspark_draft_plan`) over k rows, at any world,
     its weights the release's mtp.* tensors."""
     from superinfer.mpk.builders import weights as plan_weights
@@ -1969,7 +1969,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
               "module over the one host copy)")
         return 1
     plan = (build_engram_host_plan(cfg) if engram_host
-            else dspark_heads.build_dspark_heads_plan(cfg, rows=dspark_heads_rows) if dspark_heads_rows is not None
+            else dspark_heads.build_dspark_heads_plan(cfg, rows=dspark_heads_rows, committed=dspark_committed)
+            if dspark_heads_rows is not None
             else dspark_step.build_dspark_step_plan(cfg, k=dspark_step_k) if dspark_step_k is not None
             else dspark_draft.build_dspark_draft_plan(cfg, k=dspark_draft_k, seq_len=len(prompt), max_new=tokens)
             if dspark_draft_k is not None
@@ -2155,6 +2156,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --register-only CONFIG: the DSpark heads module plan for ROWS draft rows")
     p.add_argument("--dspark-step", type=int, metavar="K",
                    help="with --register-only CONFIG: one DSpark speculative step's module plan for K drafts")
+    p.add_argument("--dspark-committed", type=int, default=1, metavar="R",
+                   help="with --dspark-heads: the first shift over R rows (the verify pass's k + 1)")
     p.add_argument("--dspark-draft", type=int, metavar="K",
                    help="with --register-only CONFIG: the DSpark draft block pass over K rows (any --world)")
     p.add_argument("--target-cc", type=int, default=90)
@@ -2189,7 +2192,8 @@ def main(argv: list[str] | None = None) -> int:
                              target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
                              rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host,
                              drop_engram=a.drop_engram, dspark_heads_rows=a.dspark_heads,
-                             dspark_step_k=a.dspark_step, dspark_draft_k=a.dspark_draft, engram_windows=a.engram_windows,
+                             dspark_step_k=a.dspark_step, dspark_draft_k=a.dspark_draft,
+                             dspark_committed=a.dspark_committed, engram_windows=a.engram_windows,
                              engram_tokenizer=a.engram_tokenizer, rows=a.rows)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])

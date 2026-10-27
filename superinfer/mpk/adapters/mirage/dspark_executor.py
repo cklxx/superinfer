@@ -30,7 +30,7 @@ from superinfer.mpk.adapters.mirage.dspark_bench import POLICIES, require, selec
 from superinfer.mpk.builders import weights
 from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
 from superinfer.mpk.builders.dspark_draft import BLOCK_TOKENS, build_dspark_draft_plan, draft_aliases, draft_config, draft_index
-from superinfer.mpk.builders.dspark_heads import GOLDEN
+from superinfer.mpk.builders.dspark_heads import GOLDEN, mark_features
 from superinfer.mpk.builders.packed_weight import PackedWeight
 
 RUNTIME = Path(__file__).resolve().parent / "runtime"
@@ -158,7 +158,8 @@ class Executor:
         require(
             all(0 <= i < self.t["num_hidden_layers"] for i in self.features), "DSpark target feature layers are absent from the checkpoint"
         )
-        self.target = bind(self.index, world, max_len)
+        self.target = bind(self.index, world, max_len, plan=mark_features(
+            build_v41_graph(self.cfg, seq_len=max_len - 1, max_new=1), self.cfg))
         self.target.observe(self.features)
         last = self.t["num_nextn_predict_layers"] - 1
         aliases = draft_aliases(self.index.tensors, last)
