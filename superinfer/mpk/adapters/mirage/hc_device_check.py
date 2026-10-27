@@ -13,7 +13,8 @@ x, then its output): the device sums in another order. The tasks are SIMT only, 
 one line per task and `HC-DEVICE-CHECK: PASS|FAIL` with the largest error, or `HC-DEVICE-CHECK: SKIP <why>`
 without nvcc or a device. --active N (< R) passes the tasks a step of N rows, as an R-row plan's step of fewer
 tokens does (patch 0019): rows below N are checked as above, rows from N on must come back as they went in.
---time instead prints each task's kernel-only microseconds (`HC-TASK-TIME`), warm. --row-tasks runs pre_apply_norm,
+--time instead prints each task's kernel-only microseconds (`HC-TASK-TIME`), warm; with --cold each launch starts
+from a flushed L2 (twice the card's L2 written between launches, untimed). --row-tasks runs pre_apply_norm,
 split[_partial][_sinkhorn] and post_pre_apply[_norm] as an R-row plan does by default (patch 0035): one block per
 row, BATCH 1, its operands offset to its row.
 """
@@ -81,6 +82,7 @@ def build(compiler: str, arch: str, out: Path, *, batch: int, hc: int, hidden: i
     lib.hc_split.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_sinkhorn.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_row_tasks.argtypes = [ctypes.c_int]
+    lib.hc_cold.argtypes = [ctypes.c_int]
     return lib
 
 
@@ -249,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
                    "post_pre_apply[_norm] as one task per row, R blocks (patch 0035)")
     p.add_argument("--time", action="store_true", help="instead of the check: kernel-only microseconds per launch of "
                    "each task at R rows, warmed up, one `HC-TASK-TIME <task> <us>` line each")
+    p.add_argument("--cold", action="store_true", help="with --time: each launch after an L2 flush (warm otherwise)")
     a = p.parse_args(argv)
     if a.active is not None and not 1 <= a.active <= a.batch:
         print(f"HC-DEVICE-CHECK: FAIL --active {a.active} outside [1, R = {a.batch}]")
@@ -268,6 +271,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("HC-DEVICE-CHECK: SKIP no CUDA device (cudaGetDeviceCount)")
                 return 0
             lib.hc_row_tasks(int(a.row_tasks))
+            lib.hc_cold(int(a.cold))
             if a.time:
                 for threads in (int(n) for n in a.threads.split(",")):
                     us = (ctypes.c_float * len(HC_TIME_TASKS))()
@@ -278,8 +282,9 @@ def main(argv: list[str] | None = None) -> int:
                         task = task.replace("SPLIT", str(a.split))
                         task = task.replace(" ROWS", f" (x {a.batch} CTAs)" if a.row_tasks else "")
                         print(f"HC-TASK-TIME {task} {t:.1f} us (R {a.batch}, "
-                              f"{a.active or a.batch} active, {threads} threads, sm_{arch})")
-                print(f"HC-TASK-TIME: {len(HC_TIME_TASKS)} tasks timed, kernel only, warmed up")
+                              f"{a.active or a.batch} active, {threads} threads, sm_{arch}{', cold L2' if a.cold else ''})")
+                print(f"HC-TASK-TIME: {len(HC_TIME_TASKS)} tasks timed, kernel only, warmed up"
+                      f"{', each launch after an L2 flush' if a.cold else ''}")
                 return 0
             rows = []
             for threads in (int(n) for n in a.threads.split(",")):
