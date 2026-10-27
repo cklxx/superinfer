@@ -35,6 +35,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
@@ -124,6 +125,7 @@ def convert(a) -> int:
     if (a.to / "stamp.json").exists() and json.loads((a.to / "stamp.json").read_text()) == stamp:
         print(f"convert: {a.to} already holds the {what} MP={MP} shards")
         return 0
+    t = time.monotonic()
     sys.path.insert(0, str(a.ref))
     import convert as release
 
@@ -153,8 +155,9 @@ def convert(a) -> int:
         release.main(str(src), str(a.to), MP, "fp4")
     finally:
         release.safe_open = full_open
-    (a.to / "stamp.json").write_text(json.dumps(stamp) + "\n")
-    print(f"convert: {what} MP={MP} shards in {a.to}")
+    (a.to / "stamp.json").write_text(json.dumps(stamp) + "\n")  # last: only a complete conversion has it
+    s, gb = time.monotonic() - t, sum(f.stat().st_size for f in a.to.glob("model*-mp*.safetensors")) / 1e9
+    print(f"CONVERT: {gb:.1f} GB in {s:.0f} s ({gb * 1000 / max(s, 1e-9):.0f} MB/s written), {what} MP={MP} shards in {a.to}")
     return 0
 
 
