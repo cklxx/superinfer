@@ -26,6 +26,8 @@
 #                   $GATE_COMPILE_ENV (default /data/tmp/si-rank0/env.sh: CUDA 12.8, g++-14, z3, NVSHMEM/MPI headers)
 #                   and the worktree's native core built for the tree's patch series (build-mirage-native.sh's
 #                   _native/.superinfer-patches); otherwise `GATE SKIP compile-sm90: <why>`
+#   act-quant       act_quant_check: the CPU runtime's SI_CPU_ACT_QUANT=1 activation quant equals the release
+#                   reference's act_quant formula value by value (no GPU, seconds)
 #   collect         `pytest --collect-only -q tests` collects every test file with no error
 #   pytest          every tests/**/test_*.py: they drive scripts, lab CLIs and the HTTP server only (black-box)
 set -uo pipefail
@@ -127,6 +129,7 @@ elif [ -n "$stale" ]; then
 else
   run compile-sm90 '^COMPILE-ONLY PASS: ' compile_sm90
 fi
+run act-quant '^ACT-QUANT-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.act_quant_check
 run collect '^[0-9]+ tests collected in ' "$PY" -m pytest --collect-only -q -p no:cacheprovider tests
 # every test file, one pytest process each, GATE_JOBS at a time (default 6); every test left is black-box
 pytest_all() {
