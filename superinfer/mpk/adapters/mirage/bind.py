@@ -171,6 +171,7 @@ def packed_refusal(plan: Any, pmap: Any) -> str | None:
     to avoid, so it is refused."""
     from superinfer.mpk.adapters.mirage import wire
 
+    pmap = without_host_tables(plan, pmap)
     held = getattr(pmap, "packed", None) or {}
     ops = {op.index: op for op in plan.ops}
     for name, record in held.items():
@@ -190,12 +191,34 @@ def device_weight_bytes(plan: Any, pmap: Any) -> int:
     at the plan dtype."""
     if pmap is None or not hasattr(pmap, "resident_bytes"):
         return plan.param_bytes
+    pmap = without_host_tables(plan, pmap)
     extra = 0
     for record in getattr(pmap, "packed", {}).values():
         if record.fmt == "fp8_block32":
             rows, cols = record.shape
             extra += rows * (cols // 32) - pmap.nbytes[record.scale]
     return pmap.resident_bytes() + extra
+
+
+def without_host_tables(plan: Any, pmap: Any) -> Any:
+    """`pmap` minus the host-resident Engram tables (engram_gather, residency host) and their scales: those stay in
+    pinned host memory (`engram_host.map_host_tables`), so neither the device loader nor the HBM budget sees them;
+    the loader streams them past as unused."""
+    from dataclasses import replace
+
+    if not hasattr(pmap, "entries"):
+        return pmap
+    host = {op.index for op in plan.ops if op.name == "engram_gather" and op.attrs.get("residency") == "host"}
+    names = {name for name, (index, _) in pmap.entries.items() if index in host}
+    names |= {scale for scale, code in pmap.scale_of.items() if code in names}
+    if not names:
+        return pmap
+    return replace(pmap, entries={k: v for k, v in pmap.entries.items() if k not in names},
+                   packed={k: v for k, v in pmap.packed.items() if k not in names},
+                   scale_of={k: v for k, v in pmap.scale_of.items() if k not in names},
+                   nbytes={k: v for k, v in pmap.nbytes.items() if k not in names},
+                   shapes={k: v for k, v in pmap.shapes.items() if k not in names},
+                   unused_tensors=[*pmap.unused_tensors, *sorted(names)])
 
 
 class MirageBinder:
