@@ -734,11 +734,18 @@ TINY_WIDTHS = {"vocab_size": 32768, "hidden_size": 256, "moe_intermediate_size":
                "sliding_window": 16, "index_n_heads": 4, "index_head_dim": 32, "index_topk": 16}
 
 
+# A tiny Engram (synthetic_config engram=True): layer 1, bigrams and trigrams, 2 heads of 32 columns, tables of the
+# smallest primes above 64 (every hash bucket is a row: engram_num_embeddings is their sum), no tokenizer compression.
+TINY_ENGRAM = {"engram_layer_ids": [1], "engram_max_ngram_size": 3, "engram_n_heads": 2, "engram_head_dim": 32,
+               "engram_vocab_size": 64, "engram_compressed_vocab_size": 0, "engram_pad_token_id": 2}
+
+
 def synthetic_config(layers: int, experts: int, *, tiny: bool = False,
-                     widths: Mapping[str, int] | None = None) -> dict[str, Any]:
+                     widths: Mapping[str, int] | None = None, engram: bool = False) -> dict[str, Any]:
     """The V4.1 fixture config with `num_hidden_layers` and `n_routed_experts` reduced, per-layer lists cut.
 
-    No Engram layer is declared (the shards hold no Engram tensors).
+    No Engram layer is declared (the shards hold no Engram tensors), unless `engram`: TINY_ENGRAM, which needs
+    `tiny` and two layers, and write_synthetic then writes layer 1's table, projection and gate weights.
     `tiny`: the widths in TINY_WIDTHS, every main layer dense (compress_ratio 0), native tokenizer compatibility.
     The plan's compressed layers run compressor and indexer glue that no runtime executes yet. `widths` overrides
     text_config keys after that (o_groups 8, so a tiny checkpoint cuts over 8 tensor-parallel ranks)."""
@@ -761,6 +768,14 @@ def synthetic_config(layers: int, experts: int, *, tiny: bool = False,
     # The synthetic shards carry no Engram tensors: declare no Engram layer. A plan with the hc trunk splices Engram
     # into every declared layer (build_v41_graph), so the release's layers 1 and 14 would ask for 384M-row tables.
     t["engram_layer_ids"], t["engram_num_embeddings"] = [], []
+    if engram:
+        if not tiny or layers < 2:
+            raise ValueError("a synthetic Engram layer needs tiny widths and at least 2 layers (it is layer 1)")
+        from superinfer.mpk.builders.engram import NgramHashMapping
+
+        t |= TINY_ENGRAM
+        sizes = NgramHashMapping.from_config(t).vocab_sizes
+        t["engram_num_embeddings"] = [int(np.sum(layer)) for layer in sizes]
     t |= dict(widths or {})
     return cfg
 
@@ -801,6 +816,12 @@ def _synthetic_tensors(t: Mapping[str, Any]) -> list[tuple[str, dict[str, tuple[
         if ratio and layer in t.get("index_source_layer_ids", ()):  # the index query and head weights
             tensors |= {f"{p}.attn.indexer.wq_b.weight": ("BF16", (ih * idim, ql)),
                         f"{p}.attn.indexer.weights_proj.weight": ("BF16", (ih, h))}
+        if layer in t.get("engram_layer_ids", ()):  # the release names and shapes (tensors.tsv layers.1.engram.*)
+            rows = t["engram_num_embeddings"][t["engram_layer_ids"].index(layer)]
+            dim, ids = t["engram_head_dim"], (t["engram_max_ngram_size"] - 1) * t["engram_n_heads"]
+            tensors |= {f"{p}.engram.embed.weight": ("BF16", (rows, dim)),
+                        f"{p}.engram.wkv.weight": ("BF16", ((hc + 1) * h, ids * dim)),
+                        f"{p}.engram.q_weight": ("BF16", (hc, h)), f"{p}.engram.k_weight": ("BF16", (hc, h))}
         for site in ("attn", "ffn"):  # hyper-connection mixers (the hc ops; a hc=False device plan leaves them unused)
             tensors |= {f"{p}.hc_{site}_base": ("F32", ((2 + hc) * hc,)),
                         f"{p}.hc_{site}_fn": ("F32", ((2 + hc) * hc, hc * h)), f"{p}.hc_{site}_scale": ("F32", (3,))}
@@ -923,14 +944,15 @@ def _write_tokenizer(root: Path, t: Mapping[str, Any], cfg: Mapping[str, Any]) -
 
 
 def write_synthetic(root: str | Path, *, layers: int = 2, experts: int = 8, seed: int = 0,
-                    tiny: bool = False, quant: str | None = None, widths: Mapping[str, int] | None = None) -> Path:
+                    tiny: bool = False, quant: str | None = None, widths: Mapping[str, int] | None = None,
+                    engram: bool = False) -> Path:
     """A V4.1 checkpoint with the released tensor names: config.json, shards + index, tokenizer.json. BF16 unless
     `quant` (QUANT_MODES) stores the release's narrow matrices packed or as their exact BF16 widening.
-    `tiny`, `widths`: see `synthetic_config`."""
+    `tiny`, `widths`, `engram`: see `synthetic_config`."""
     if quant not in QUANT_MODES:
         raise ValueError(f"quant {quant!r}; expected one of {QUANT_MODES}")
     root = Path(root)
-    cfg = synthetic_config(layers, experts, tiny=tiny, widths=widths)
+    cfg = synthetic_config(layers, experts, tiny=tiny, widths=widths, engram=engram)
     t = cfg["text_config"]
     root.mkdir(parents=True, exist_ok=True)
     (root / "config.json").write_text(json.dumps(cfg, indent=2))
