@@ -3,11 +3,15 @@
     python -m superinfer.mpk.adapters.mirage.engram_host --config CONFIG [--world 8]   # byte accounting only
     python -m superinfer.mpk.adapters.mirage.engram_host --map CHECKPOINT_DIR          # map every table, no copy
     python -m superinfer.mpk.adapters.mirage.engram_host --plan host|decoder --config CONFIG  # the wiring verdict
+    python -m superinfer.mpk.adapters.mirage.engram_host --lut TOKENIZER_JSON --config CONFIG  # the compression lut
 
 Each table stays where the checkpoint stores it: `layers.N.engram.embed.weight` (and its `.scale` when FP8) is mmapped
 read-only out of its safetensors shard. Every rank process maps the same file, so the node holds one copy in the page
 cache, whatever the world size. `register=True` page-locks that range for the device (cudaHostRegister, mapped,
 portable, read-only) so the gather task reads rows through the host address (UVA). Nothing is uploaded to HBM.
+
+`token_table` builds the window's other host input, the tokenizer compression lut that engram_ngram reads as the
+meta tensor `engram_token_table`.
 """
 
 from __future__ import annotations
@@ -163,17 +167,93 @@ def _register(table: HostTable) -> None:
     table.registered = True
 
 
+def token_table(tokenizer: Path) -> Any:
+    """The Engram compression lut, int32 [vocab]: raw token id -> compressed id, for meta `engram_token_table`.
+
+    DeepInfer's CompressedVocabulary (deepinfer/model_executor/models/v4_modules/engram_metadata.py:24-52), which
+    CompressedTokenizer.initialize (engram.py:45-53) takes as lookup_table: decode each id alone with its special
+    tokens, normalize the text (NFKC, NFD, strip accents, lowercase, collapse whitespace, strip, a lone space kept),
+    and number the distinct keys in id order. A piece that is not valid UTF-8 keys on its raw vocabulary spelling.
+    """
+    import numpy as np
+    from tokenizers import Regex, Tokenizer, normalizers
+
+    tok = Tokenizer.from_file(str(tokenizer))
+    pad = tok.token_to_id("<\uff5c\u2581pad\u2581\uff5c>")
+    if pad != 2:
+        raise ValueError(f"{tokenizer}: the pad token is id {pad}; DeepInfer's compression expects 2")
+    sentinel = "\ue000"
+    normalizer = normalizers.Sequence([
+        normalizers.NFKC(), normalizers.NFD(), normalizers.StripAccents(), normalizers.Lowercase(),
+        normalizers.Replace(Regex(r"[ \t\r\n]+"), " "), normalizers.Replace(Regex(r"^ $"), sentinel),
+        normalizers.Strip(), normalizers.Replace(sentinel, " ")])
+    keys: dict[str, int] = {}
+    table = []
+    for token_id in range(tok.get_vocab_size()):
+        text = tok.decode([token_id], skip_special_tokens=False)
+        key = tok.id_to_token(token_id) if "\ufffd" in text else (normalizer.normalize_str(text) or text)
+        table.append(keys.setdefault(key, len(keys)))
+    return np.asarray(table, dtype=np.int32)
+
+
+def _deepinfer_table(tokenizer: Path) -> Any:
+    """DeepInfer's own lookup_table on the same file. engram_metadata imports tile_kernels at module level and never
+    uses it for the vocabulary, so a missing one is stood in by an empty module for this import."""
+    import importlib.util
+    import types
+
+    if importlib.util.find_spec("tile_kernels") is None:
+        sys.modules.setdefault("tile_kernels", types.ModuleType("tile_kernels"))
+    from deepinfer.model_executor.models.v4_modules.engram_metadata import CompressedVocabulary
+
+    return CompressedVocabulary(str(tokenizer)).lookup_table
+
+
+def _lut_verdict(tokenizer: Path, config: Mapping[str, Any]) -> int:
+    """ENGRAM-LUT: PASS when token_table equals DeepInfer's computation on the same file and fits the config."""
+    import hashlib
+
+    import numpy as np
+
+    cfg = config.get("text_config", config)
+    ours, theirs = token_table(tokenizer), _deepinfer_table(tokenizer)
+    ids = int(ours.max()) + 1
+    digest = hashlib.sha256(ours.astype("<i4").tobytes()).hexdigest()
+    want_ids, vocab = int(cfg.get("engram_compressed_vocab_size") or 0), int(cfg["vocab_size"])
+    pad = int(cfg.get("engram_pad_token_id", 2))
+    equal = ours.shape == theirs.shape and bool(np.array_equal(ours, theirs))
+    off = []
+    if not equal:
+        off.append(f"differs from DeepInfer's CompressedVocabulary at "
+                   f"{int((ours != theirs).sum()) if ours.shape == theirs.shape else 'every'} ids")
+    if ids != want_ids:
+        off.append(f"{ids} compressed ids, config engram_compressed_vocab_size {want_ids}")
+    if len(ours) > vocab:
+        off.append(f"{len(ours)} entries, config vocab_size {vocab}")
+    print(f"ENGRAM-LUT: {'FAIL ' + '; '.join(off) + '; ' if off else 'PASS '}{len(ours):,} entries, compressed to "
+          f"{ids:,} ids, sha256 {digest}; pad {pad} -> {int(ours[pad])}; DeepInfer's CompressedVocabulary "
+          f"(engram_metadata.py:24-52) on the same file {'equal' if equal else 'NOT equal'}"
+          f"; config vocab_size {vocab}, engram_compressed_vocab_size {want_ids}")
+    return 1 if off else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m superinfer.mpk.adapters.mirage.engram_host",
                                 description=__doc__.splitlines()[0])
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--config", type=Path, help="config.json: the table byte accounting only")
     src.add_argument("--map", type=Path, metavar="DIR", help="a checkpoint: map every Engram table, no copy")
+    p.add_argument("--lut", type=Path, metavar="TOKENIZER_JSON",
+                   help="with --config: build the compression lut and check it against DeepInfer's on the same file")
     p.add_argument("--world", type=int, default=8)
     p.add_argument("--weights", choices=("w4a8", "bf16"), default="w4a8", help="with --config: the table format")
     p.add_argument("--plan", choices=("host", "decoder"),
                    help="with --config: plan the host-resident module or the decoder and print the SM90 wiring verdict")
     a = p.parse_args(argv)
+    if a.lut:
+        if not a.config:
+            p.error("--lut needs --config")
+        return _lut_verdict(a.lut, json.loads(a.config.read_text()))
     if a.plan:
         if not a.config:
             p.error("--plan needs --config")
