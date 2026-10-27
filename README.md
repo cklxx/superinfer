@@ -8,9 +8,9 @@ superinfer develops DeepSeek-V4.1-Flash inference on NVIDIA Hopper (H200, `sm_90
 
 ## Current status — 2026-10-27
 
-The single-card **8-layer fixture ran on an H200 on 2026-10-26**, without hyper-connections or NVSHMEM. The subsequent **4×H200 release run hung after MPK INIT** on all four ranks; no first request completed. See the [device run report](docs/reports/h200x4-run-2026-10-27.md).
+The **4×H200 release run 2 completed the full 40-layer, four-rank W4A8 benchmark** on 2026-10-27 after the NVSHMEM team-allocation and world>1 argmax fixes: decode ITL p50 57.953 ms, TTFT 117.8 s, with hc and NVSHMEM on and **Engram layers [1,14] dropped**. See the [run-2 report](docs/reports/h200x4-run2-2026-10-27.md). The first 4×H200 run hung after MPK INIT; the [hang investigation](docs/reports/h200x4-hang-investigation.md) records the causes found.
 
-The [hang investigation](docs/reports/h200x4-hang-investigation.md) identifies NVSHMEM team underallocation and records the fix and offline checks. Its role in the device hang, and the fix's effectiveness on four H200s, still require device confirmation. **No ITL, TTFT or tok/s result exists for the release model.** Fixture results and compile-only checks are not full-model acceptance.
+That ITL is a historical measurement of a faulty implementation, not the corrected model's baseline: three device attention deviations found after the run (unfilled zero rows in softmax, static top-k validity, RoPE never applied to q) are now fixed and device-checked on sm_89 (PRs #206/#209/#211), and **no post-fix ITL, reference-token correctness verdict, or four-rank collective alpha exists yet**. The batch-1 DSpark target, its step arithmetic and the work tracker are in the [B1 DSpark + MPK plan](docs/reports/b1-dspark-mpk-plan.md).
 
 ## Verification and runbooks
 
