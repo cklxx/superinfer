@@ -143,8 +143,9 @@ SM90_ABSENT: dict[str, str] = {
     "index_q_prep": "not in the plan's task table: the runtime adapter supplies RoPE on the index query's last rope "
                     "lanes, E4M3 with one fp32 scale per head, the scales folded into the head weights "
                     "(index_attn.py _quantize_q, non_mx_index_query)",
-    "hc": "not in the plan's task table: no SM90 task computes the hyper-connection mixes (an fp32 prenorm GEMM of "
-          "(2+hc_mult)*hc_mult columns, sigmoid pre/post mixes, Sinkhorn) or applies them to the hc_mult trunk",
+    "hc": "not in the plan's task table: the runtime adapter supplies the hyper-connection mixes (an fp32 prenorm "
+          "GEMV of (2+hc_mult)*hc_mult columns, sigmoid pre/post mixes, Sinkhorn) and their applies to the hc_mult "
+          "trunk (SIMT tasks, v41_hc_hopper.cuh)",
     "kv_gather": "not in the plan's task table: the runtime adapter supplies the sliding-window records, then on a "
                  "sparse layer the top-k compressed records, dequantized into the rows the split attends over "
                  "(attn.py forward, v41_attention.attend_topk)",
