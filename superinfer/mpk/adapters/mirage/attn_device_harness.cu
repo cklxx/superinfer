@@ -14,6 +14,7 @@ using kernel::bfloat16;
 constexpr int R_ = ATTN_ROWS, H_ = ATTN_HEADS, D_ = ATTN_HEAD_DIM, SLOTS_ = ATTN_RING_SLOTS, W_ = ATTN_WINDOW;
 constexpr int K_ = ATTN_TOPK, C_ = ATTN_C_SLOTS, PS_ = ATTN_PAGE_SIZE, N_ = ATTN_CANDIDATES, RATIO_ = ATTN_RATIO;
 constexpr int ROPE_ = ATTN_ROTARY_DIM, POSITIONS_ = ATTN_POSITIONS;
+constexpr int IH_ = ATTN_INDEX_HEADS, ID_ = ATTN_INDEX_DIM, PAGES_ = ATTN_C_SLOTS / ATTN_PAGE_SIZE;
 constexpr int WIDTH = W_ + K_, TILE = 64, SPLITS = WIDTH / TILE, GROUP = 8, RECORD = D_ + D_ / 32;
 static_assert(WIDTH % TILE == 0 && H_ % GROUP == 0, "");
 
@@ -41,6 +42,13 @@ __global__ void merge_kernel(float const *partial, float const *lse, float const
   kernel::v41_sparse_mla_merge_hopper_impl<bfloat16, SPLITS, GROUP, D_, H_ * D_, H_>(
       partial + (size_t)t * SPLITS * H_ * D_ + g * GROUP * D_, lse + (size_t)t * SPLITS * H_ + g * GROUP,
       sink + g * GROUP, out + (size_t)t * H_ * D_ + g * GROUP * D_, m.qo, t);
+}
+__global__ void logits_kernel(uint8_t const *q, float const *w, uint8_t const *k, float const *k_scale,
+                              bfloat16 *out, Meta m) {
+  int const p = blockIdx.x, t = blockIdx.y;
+  kernel::v41_index_logits_hopper_impl<bfloat16, IH_, ID_, PS_>(
+      q + (size_t)t * IH_ * ID_, w + t * IH_, k + (size_t)p * PS_ * ID_, k_scale + p * PS_,
+      out + (size_t)t * N_ + p * PS_, m.qo, t);
 }
 __global__ void topk_kernel(bfloat16 const *logits, int *out, Meta m) {
   int const t = blockIdx.y;
@@ -109,6 +117,26 @@ extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c
   down(rows_out, d_rows, rows_b);
   down(out, d_out, out_b);
   for (void *p : {d_swa, d_topk, d_cache, d_q, d_sink, d_rows, d_partial, d_lse, d_out, d_valid, d_cos, d_sin}) {
+    cudaFree(p);
+  }
+  release(m);
+  return (int)cudaGetLastError();
+}
+
+// the index logits of R rows of index queries over PAGES_ pages of index K, a pass of num_tokens rows; out [R, N]
+extern "C" int attn_logits(void const *q, void const *w, void const *k, void const *k_scale, void *out,
+                           int num_tokens, int kv_len, int threads) {
+  size_t const q_b = (size_t)R_ * IH_ * ID_, w_b = sizeof(float) * R_ * IH_, k_b = (size_t)PAGES_ * PS_ * ID_;
+  size_t const s_b = sizeof(float) * PAGES_ * PS_, out_b = sizeof(bfloat16) * R_ * N_;
+  Meta m = meta(num_tokens, kv_len);
+  void *d_q = up(q, q_b), *d_w = up(w, w_b), *d_k = up(k, k_b), *d_s = up(k_scale, s_b), *d_out = up(nullptr, out_b);
+  int const smem = (IH_ * (ID_ + 1) + PS_ * ID_) * sizeof(float);
+  cudaFuncSetAttribute(logits_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
+  logits_kernel<<<dim3(PAGES_, R_), threads, smem>>>((uint8_t const *)d_q, (float const *)d_w, (uint8_t const *)d_k,
+                                                    (float const *)d_s, (bfloat16 *)d_out, m);
+  cudaDeviceSynchronize();
+  down(out, d_out, out_b);
+  for (void *p : {d_q, d_w, d_k, d_s, d_out}) {
     cudaFree(p);
   }
   release(m);

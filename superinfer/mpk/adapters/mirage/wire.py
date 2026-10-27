@@ -624,11 +624,11 @@ def _index_logits(w: _Wiring, op: Any) -> None:
     if why:
         raise WiringError(f"MPK wiring: {_label(op)}: {why}")
     k = w.input(op, "k")
-    pages, page_size = op.inputs["k"][0], op.inputs["k"][1]
-    out = w.output(op, "out", dims=(1, pages * page_size))  # every slot of every page; the top-k masks the tail
+    pages, page_size, rows = op.inputs["k"][0], op.inputs["k"][1], op.inputs["q"][0]
+    out = w.output(op, "out", dims=(rows, pages * page_size))  # every slot of every page; the top-k masks the tail
     w.side_values[("index_valid", op.layer)] = op.outputs["out"][1]
     w.pk.v41_index_logits_layer(input=w.input(op, "q"), weights=w.input(op, "weights"), k=k,
-                                k_scale=w.input(op, "k_scale"), output=out, grid_dim=(pages, 1, 1),
+                                k_scale=w.input(op, "k_scale"), output=out, grid_dim=(pages, rows, 1),
                                 block_dim=BLOCK)
 
 

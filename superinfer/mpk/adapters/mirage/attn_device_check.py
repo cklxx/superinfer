@@ -2,15 +2,17 @@
 
     python -m superinfer.mpk.adapters.mirage.attn_device_check [--config CONFIG] [--threads 128,256] [--case NAME]
 
-Builds attn_device_harness.cu (runtime/tasks/hopper: v41_kv_gather, v41_sparse_mla split + merge, v41_index_topk; one
-block per task on the runtime's grids, grid.y the token row) for the local card with nvcc and runs each case on seeded
-inputs against adapters/cpu/runtime.py on the same inputs:
+Builds attn_device_harness.cu (runtime/tasks/hopper: v41_kv_gather, v41_sparse_mla split + merge, v41_index_logits,
+v41_index_topk; one block per task on the runtime's grids, grid.y the token row) for the local card with nvcc and runs
+each case on seeded inputs against adapters/cpu/runtime.py on the same inputs:
 
   attention  window records and compressed records (E4M3/UE8M0-32, the CPU pool holds them dequantized), each row's
              top-k (its valid compressed rows, then -1), q and the sinks -> kv_gather -> split -> merge, against
              _kv_gather -> _attend_split -> _attend_merge. `rope` cases rotate q at the layer's frequencies (layer 2, a
              compressed layer); the others give the CPU zero frequencies, so q's rotation is the identity and only the
              rows the query sees differ. Bound: one BF16 ulp of the row's largest output (2^-7 max |want|).
+  logits     E4M3 index queries with fp32 head weights and E4M3 index K with per-row scales -> v41_index_logits
+             (grid (pages, R)), against _index_logits; each row's valid slots, bound 2^-7 of the row's max |want|.
   top-k      bf16 index logits, written slots positive, unwritten ones 0 (an unwritten index-K row scores 0) ->
              v41_index_topk, against _index_topk over each row's valid rows c < (p_t + 1) / ratio. Exact ids.
 
@@ -70,6 +72,8 @@ CASES = (
     Case("q RoPE at p 1099, nothing masked", "rope", 1100),
     Case("q RoPE at p 300", "rope", 301),
     Case("q RoPE, 4 token rows at 1096..1099", "rope", 1100, 4),
+    Case("index logits, 1 row at p 300", "logits", 301),
+    Case("index logits, 4 token rows at 1096..1099", "logits", 1100, 4),
     Case("top-k of 20 valid", "topk", 41),
     Case("top-k of 550 valid (control)", "topk", 1100),
     Case("top-k, 4 token rows at 37..40", "topk", 41, 4),
@@ -77,14 +81,15 @@ CASES = (
 
 
 def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, window: int, topk: int,
-          rotary: int) -> ctypes.CDLL:
+          rotary: int, index_heads: int, index_dim: int) -> ctypes.CDLL:
     cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{TASKS / 'hopper'}", f"-I{TASKS / 'common'}",
            f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DATTN_ROWS={ROWS}", f"-DATTN_HEADS={heads}",
            f"-DATTN_HEAD_DIM={head_dim}", f"-DATTN_RING_SLOTS={window + R_MAX}", f"-DATTN_WINDOW={window}",
            f"-DATTN_TOPK={topk}", f"-DATTN_C_SLOTS={C_SLOTS}", f"-DATTN_PAGE_SIZE={SPARSE_PAGE_SIZE}",
            f"-DATTN_CANDIDATES={C_SLOTS}", f"-DATTN_RATIO={RATIO}", f"-DATTN_ROTARY_DIM={rotary}",
-           f"-DATTN_POSITIONS={POSITIONS}", str(HARNESS), "-o", str(out)]
+           f"-DATTN_POSITIONS={POSITIONS}", f"-DATTN_INDEX_HEADS={index_heads}", f"-DATTN_INDEX_DIM={index_dim}",
+           str(HARNESS), "-o", str(out)]
     host = os.environ.get("NVCC_CCBIN") or shutil.which("g++-14")  # nvcc 12.8 rejects gcc 15
     if host:
         cmd[1:1] = ["-ccbin", host]
@@ -92,6 +97,7 @@ def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, win
     lib = ctypes.CDLL(str(out))
     lib.attn_chain.argtypes = [ctypes.c_void_p] * 9 + [ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_int]
     lib.attn_topk.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 3
+    lib.attn_logits.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int] * 3
     return lib
 
 
@@ -162,6 +168,43 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
     return float(d.max()), float((d / bound).max())
 
 
+def _e4m3(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """x [..., n] -> (E4M3 codes as uint8, one power-of-two fp32 scale per row [...]), as the index casts do."""
+    amax = x.abs().amax(dim=-1).clamp_min(1e-4)
+    scale = torch.exp2(torch.ceil(torch.log2(amax / 448.0)))
+    codes = (x / scale[..., None]).to(torch.float8_e4m3fn)
+    return codes.view(torch.uint8), scale
+
+
+def logits_case(lib: ctypes.CDLL, cfg: dict, case: Case, threads: int, seed: int) -> tuple[float, float]:
+    heads, dim, rows_n = cfg["index_n_heads"], cfg["index_head_dim"], case.num_tokens
+    g = torch.Generator().manual_seed(seed)
+    first = case.kv_len - rows_n
+    valid = [(first + t + 1) // RATIO for t in range(rows_n)]
+    k_codes, k_scale = _e4m3(torch.randn(C_SLOTS, dim, generator=g))
+    q_codes, _ = _e4m3(torch.randn(ROWS, heads, dim, generator=g).reshape(ROWS * heads, dim))
+    q_codes = q_codes.reshape(ROWS, heads, dim)
+    w = torch.randn(ROWS, heads, generator=g)
+    k_float = k_codes.view(torch.float8_e4m3fn).float() * k_scale[:, None]
+    rt = SimpleNamespace(shape=lambda: SimpleNamespace(compress_ratios={LAYER: RATIO}),
+                         _index_k={(LAYER, 0): dict(enumerate(k_float[:max(valid)]))})
+    env = {"k": torch.tensor([LAYER]), "q": q_codes[:rows_n].view(torch.float8_e4m3fn).float(), "weights": w[:rows_n]}
+    want = _GLUE["index_logits"](rt, None, env, 0, case.kv_len - 1)["out"]
+    out = torch.zeros(ROWS, C_SLOTS, dtype=torch.bfloat16)
+    rc = lib.attn_logits(_p(q_codes.contiguous()), _p(w), _p(k_codes.contiguous()), _p(k_scale), _p(out), rows_n,
+                         case.kv_len, threads)
+    if rc != 0:
+        raise RuntimeError(f"attn_logits: CUDA error {rc}")
+    if out[rows_n:].abs().sum() > 0:  # a row past num_tokens: the task must not write it
+        return math.inf, math.inf
+    err = ratio = 0.0
+    for t, n in enumerate(valid):
+        d = (out[t, :n].double() - want[t, :n].double()).abs()
+        bound = float(want[t, :n].double().abs().max()) * 2**-7
+        err, ratio = max(err, float(d.max())), max(ratio, float(d.max()) / bound)
+    return err, ratio
+
+
 def topk_case(lib: ctypes.CDLL, cfg: dict, case: Case, threads: int, seed: int) -> tuple[int, int]:
     k = cfg["index_topk"]
     g = torch.Generator().manual_seed(seed)
@@ -204,7 +247,8 @@ def main(argv: list[str] | None = None) -> int:
         with tempfile.TemporaryDirectory(prefix="attn-device-") as tmp:
             lib = build(compiler, arch, Path(tmp) / "harness.so", heads=cfg["num_attention_heads"],
                         head_dim=cfg["head_dim"], window=cfg["sliding_window"], topk=cfg["index_topk"],
-                        rotary=cfg["qk_rope_head_dim"])
+                        rotary=cfg["qk_rope_head_dim"], index_heads=cfg["index_n_heads"],
+                        index_dim=cfg["index_head_dim"])
             if lib.attn_device_count() < 1:
                 print("ATTN-DEVICE-CHECK: SKIP no CUDA device (cudaGetDeviceCount)")
                 return 0
@@ -214,7 +258,8 @@ def main(argv: list[str] | None = None) -> int:
                         wrong, stray = topk_case(lib, cfg, case, threads, a.seed)
                         ok, what = wrong == 0 and stray == 0, f"{wrong} wrong ids, {stray} rows past num_tokens written"
                     else:
-                        err, ratio = attention(lib, plan, cfg, case, threads, a.seed)
+                        err, ratio = (logits_case(lib, cfg, case, threads, a.seed) if case.kind == "logits"
+                                      else attention(lib, plan, cfg, case, threads, a.seed))
                         ok = ratio <= 1.0
                         what = (f"max |d| {err:.3e}, {ratio:.3f} of the bound" if math.isfinite(ratio)
                                 else "wrote a row past num_tokens")
