@@ -7,11 +7,17 @@
 //             kernel::nvshmem_allgather_strided_put to one peer (signal ADD on the peer's counter), and one block
 //             waits for the WORLD - 1 signals (>=, persistent_kernel.cuh) and runs kernel::reduction_kernel
 //             (tasks/ampere/allreduce.cuh), as the put subtasks and the reduction task run on separate workers
-// Every source is filled before the timed launch; each timed launch runs ALLREDUCES (81) allreduces back to back on
-// their own symmetric buffers, as a token's plan ops do, and one round's time / ALLREDUCES is one alpha sample.
-// ROUNDS rounds after WARMUP, an nvshmem_barrier_all between rounds; alpha = the p50 over rounds of the slowest PE.
-// Every round checks every element of dst against the exact sum. Output: one NVSHMEM-ALPHA-JSON line (the report
-// the bench reads) and the NVSHMEM-ALPHA verdict line, rank 0.
+// Each timed launch runs ALLREDUCES (81) allreduces on their own symmetric rows (row it of src and dst), as a token's
+// plan ops do, and one round's time / ALLREDUCES is one alpha sample. Two schedules per collective:
+//   latency    (alpha_us) row it + 1's src is computed from row it's dst, as a token's next layer is from this
+//              layer's output: a serial dependency on every PE, so a sample is one allreduce's latency
+//   pipelined  every src filled before the launch and the allreduces issued back to back: the NVLS pull has an entry
+//              barrier and no exit barrier, and the allgather puts do not wait, so this is steady-state throughput
+// No src row is written while a peer may read it: a row is written before its allreduce's entry barrier (or, for
+// allgather, before its puts), and every PE has finished the round before the next (nvshmem_barrier_all between).
+// ROUNDS rounds after WARMUP; a sample is the slowest PE's; reported: the p50 over rounds. Every round checks every
+// element of dst against the exact sum. Output: one NVSHMEM-ALPHA-JSON line (the report the bench reads) and the
+// NVSHMEM-ALPHA verdict line, rank 0.
 #include <mpi.h>
 #include <nvshmem.h>
 #include <nvshmemx.h>
@@ -55,48 +61,76 @@ __global__ void check(__nv_bfloat16 const *dst, int npes, int cols, float *max_e
   atomicMax(reinterpret_cast<int *>(max_err), __float_as_int(err));  // err >= 0: int order is float order
 }
 
-__global__ void nvls(__nv_bfloat16 *src, __nv_bfloat16 *dst, nvshmem_team_t *teams) {
-  int k = blockIdx.x;  // task_offset
-  for (int it = 0; it < ALLREDUCES; it++) {
-    size_t row = size_t(it) * HIDDEN + k * TILE;
-    kernel::nvshmem_tile_allreduce<__nv_bfloat16, 1, TILE, HIDDEN>(src + row, dst + row, teams, k, 1);
+// The latency schedule's dependency: row it + 1's src (n columns from col0) from row it's allreduce output, exactly
+// value(pe, it + 1, col) when that output is right (a wrong sum carries into the next row and fails the check).
+__device__ inline void chain(__nv_bfloat16 *next, __nv_bfloat16 const *out, int pe, int npes, int it, int col0, int n) {
+  __syncthreads();
+  for (int c = threadIdx.x; c < n; c += blockDim.x) {
+    float sum = 0.f;
+    for (int p = 0; p < npes; p++) sum += value(p, it, col0 + c);
+    next[c] = __float2bfloat16(__bfloat162float(out[c]) - sum + value(pe, it + 1, col0 + c));
   }
+  __syncthreads();
 }
 
-__global__ void argmax(__nv_bfloat16 *src, __nv_bfloat16 *dst, nvshmem_team_t *teams) {
+// block k on teams[k] reduces columns k * T .. k * T + T of each COLS-wide row: nvls <HIDDEN, TILE> on TEAMS blocks,
+// argmax <SLOTS, SLOTS> on one
+template <int COLS, int T, bool CHAIN>
+__global__ void tile_allreduce(__nv_bfloat16 *src, __nv_bfloat16 *dst, nvshmem_team_t *teams, int pe, int npes) {
+  int k = blockIdx.x;  // task_offset
   for (int it = 0; it < ALLREDUCES; it++) {
-    kernel::nvshmem_tile_allreduce<__nv_bfloat16, 1, SLOTS, SLOTS>(src + it * SLOTS, dst + it * SLOTS, teams, 0, 1);
+    size_t row = size_t(it) * COLS + k * T;
+    kernel::nvshmem_tile_allreduce<__nv_bfloat16, 1, T, COLS>(src + row, dst + row, teams, k, 1);
+    if (CHAIN && it + 1 < ALLREDUCES) chain(src + row + COLS, dst + row, pe, npes, it, k * T, T);
   }
 }
 
 // grid TEAMS * WORLD: block (k, j), j < WORLD - 1 puts tile k to the j-th other PE; j = WORLD - 1 reduces tile k.
-template <int WORLD, int ME>
+// `launch` counts allgather launches from 1: the signal counters reach launch * (WORLD - 1), the done flags launch.
+// CHAIN: the reducer writes row it + 1's src tile from its output and raises done[it][k]; the puts of row it + 1
+// wait for it, as the kernel's put tasks wait on the previous layer.
+template <int WORLD, int ME, bool CHAIN>
 __global__ void allgather(__nv_bfloat16 *src, __nv_bfloat16 *dst, __nv_bfloat16 *buf, uint64_t *sig,
-                          uint64_t expected) {
+                          unsigned *done, unsigned launch) {
   int k = blockIdx.x / WORLD, j = blockIdx.x % WORLD;
+  uint64_t expected = uint64_t(launch) * (WORLD - 1);
   for (int it = 0; it < ALLREDUCES; it++) {
     __nv_bfloat16 *s = src + size_t(it) * HIDDEN, *d = dst + size_t(it) * HIDDEN;
     __nv_bfloat16 *b = buf + size_t(it) * WORLD * HIDDEN;  // [WORLD, 1, HIDDEN]: slot p holds PE p's row
     uint64_t *counter = sig + it * TEAMS + k;
     if (j < WORLD - 1) {
       int peer = j < ME ? j : j + 1;
+      if (CHAIN && it > 0) {
+        if (threadIdx.x == 0)
+          while (*reinterpret_cast<unsigned volatile *>(done + (it - 1) * TEAMS + k) < launch) {
+          }
+        __syncthreads();
+        __threadfence();
+      }
       kernel::nvshmem_allgather_strided_put<__nv_bfloat16, 1, TILE, HIDDEN>(b + ME * HIDDEN + k * TILE,
                                                                             s + k * TILE, counter, 0, peer, 1);
     } else {
       if (threadIdx.x == 0) nvshmem_signal_wait_until(counter, NVSHMEM_CMP_GE, expected);
       __syncthreads();
       kernel::reduction_kernel<__nv_bfloat16, WORLD, ME, 1, TILE, HIDDEN>(s + k * TILE, b + k * TILE, d + k * TILE, 1);
+      if (CHAIN && it + 1 < ALLREDUCES) {
+        chain(s + HIDDEN + k * TILE, d + k * TILE, ME, WORLD, it, k * TILE, TILE);
+        __threadfence();
+        if (threadIdx.x == 0) *reinterpret_cast<unsigned volatile *>(done + it * TEAMS + k) = launch;
+      }
     }
   }
 }
 
-template <int WORLD>
+template <int WORLD, bool CHAIN>
 static void launch_allgather(int pe, __nv_bfloat16 *src, __nv_bfloat16 *dst, __nv_bfloat16 *buf, uint64_t *sig,
-                             uint64_t expected) {
+                             unsigned *done, unsigned launch) {
   dim3 grid(TEAMS * WORLD);
   switch (pe) {
 #define MPK_AG_CASE(P) \
-  case P: if constexpr (P < WORLD) allgather<WORLD, P><<<grid, THREADS>>>(src, dst, buf, sig, expected); break;
+  case P:                                                                                                \
+    if constexpr (P < WORLD) allgather<WORLD, P, CHAIN><<<grid, THREADS>>>(src, dst, buf, sig, done, launch); \
+    break;
     MPK_AG_CASE(0) MPK_AG_CASE(1) MPK_AG_CASE(2) MPK_AG_CASE(3)
     MPK_AG_CASE(4) MPK_AG_CASE(5) MPK_AG_CASE(6) MPK_AG_CASE(7)
 #undef MPK_AG_CASE
@@ -198,6 +232,9 @@ int main(int argc, char **argv) {
   auto *buf = static_cast<__nv_bfloat16 *>(nvshmem_malloc(row_bytes * npes));
   auto *sig = static_cast<uint64_t *>(nvshmem_malloc(size_t(ALLREDUCES) * TEAMS * sizeof(uint64_t)));
   if (!teams || !src || !dst || !src32 || !dst32 || !buf || !sig) return fail(rank, "nvshmem_malloc failed");
+  unsigned *done;  // local: the allgather reducer's per (row, tile) launch number (CHAIN)
+  CHECK_CUDA(cudaMalloc(&done, size_t(ALLREDUCES) * TEAMS * sizeof(unsigned)));
+  CHECK_CUDA(cudaMemset(done, 0, size_t(ALLREDUCES) * TEAMS * sizeof(unsigned)));
   CHECK_CUDA(cudaMemcpy(teams, teams_host.data(), TEAMS * sizeof(nvshmem_team_t), cudaMemcpyHostToDevice));
   CHECK_CUDA(cudaMemset(sig, 0, size_t(ALLREDUCES) * TEAMS * sizeof(uint64_t)));
   int nvls_ok = 1;
@@ -209,41 +246,65 @@ int main(int argc, char **argv) {
   fill<<<64, 256>>>(src32, pe, SLOTS);
   CHECK_CUDA(cudaDeviceSynchronize());
 
-  Result r_nvls, r_argmax, r_allgather;
-  if (timed(rank, npes, HIDDEN, dst, [&](int) { nvls<<<TEAMS, THREADS>>>(src, dst, teams); }, r_nvls)) return 1;
-  if (timed(rank, npes, SLOTS, dst32, [&](int) { argmax<<<1, THREADS>>>(src32, dst32, teams); }, r_argmax)) return 1;
-  auto ag = [&](int round) {
-    uint64_t expected = uint64_t(round + 1) * (npes - 1);  // the counters only grow, one ADD per peer per round
-    switch (npes) {
-      case 2: launch_allgather<2>(pe, src, dst, buf, sig, expected); break;
-      case 4: launch_allgather<4>(pe, src, dst, buf, sig, expected); break;
-      case 8: launch_allgather<8>(pe, src, dst, buf, sig, expected); break;
-    }
-  };
   if (npes != 2 && npes != 4 && npes != 8) return fail(rank, std::to_string(npes) + " PEs: allgather times 2, 4 or 8");
-  if (timed(rank, npes, HIDDEN, dst, ag, r_allgather)) return 1;
+  // [schedule]: 0 latency (chained), 1 pipelined (back to back)
+  Result r_nvls[2], r_argmax[2], r_allgather[2];
+  unsigned launches = 0;  // allgather launches: the signal counters and done flags only grow
+  auto ag = [&](bool chained) {
+    return [&, chained](int) {
+      launches++;
+#define MPK_AG_WORLD(W)                                                              \
+  case W:                                                                            \
+    if (chained) launch_allgather<W, true>(pe, src, dst, buf, sig, done, launches);  \
+    else launch_allgather<W, false>(pe, src, dst, buf, sig, done, launches);         \
+    break;
+      switch (npes) { MPK_AG_WORLD(2) MPK_AG_WORLD(4) MPK_AG_WORLD(8) }
+#undef MPK_AG_WORLD
+    };
+  };
+  for (int pipelined = 0; pipelined < 2; pipelined++) {
+    auto nvls = [&](int) {
+      if (pipelined) tile_allreduce<HIDDEN, TILE, false><<<TEAMS, THREADS>>>(src, dst, teams, pe, npes);
+      else tile_allreduce<HIDDEN, TILE, true><<<TEAMS, THREADS>>>(src, dst, teams, pe, npes);
+    };
+    auto argmax = [&](int) {
+      if (pipelined) tile_allreduce<SLOTS, SLOTS, false><<<1, THREADS>>>(src32, dst32, teams, pe, npes);
+      else tile_allreduce<SLOTS, SLOTS, true><<<1, THREADS>>>(src32, dst32, teams, pe, npes);
+    };
+    if (timed(rank, npes, HIDDEN, dst, nvls, r_nvls[pipelined])) return 1;
+    if (timed(rank, npes, SLOTS, dst32, argmax, r_argmax[pipelined])) return 1;
+    if (timed(rank, npes, HIDDEN, dst, ag(!pipelined), r_allgather[pipelined])) return 1;
+  }
   nvshmem_barrier_all();
+  float err = 0.f;
+  for (int i = 0; i < 2; i++) err = fmaxf(err, fmaxf(r_nvls[i].err, fmaxf(r_argmax[i].err, r_allgather[i].err)));
 
   if (rank == 0) {
     cudaDeviceProp prop;
     cudaGetDeviceProperties(&prop, local_rank);
-    bool pass = r_nvls.err == 0.f && r_argmax.err == 0.f && r_allgather.err == 0.f;
+    bool pass = err == 0.f;
     printf("NVSHMEM-ALPHA-JSON {\"alpha_us\": %.3f, \"world\": %d, \"payload_bytes\": %d, "
            "\"method\": \"NVSHMEM NVLS one-shot tile allreduce (tasks/hopper/allreduce.cuh), 40 tiles of 1x128 bf16 "
-           "on 40 teams, %d back-to-back per launch, CUDA events, p50 over %d rounds of the slowest PE\", "
+           "on 40 teams, latency: %d chained per launch (each src from the previous output), CUDA events, p50 over "
+           "%d rounds of the slowest PE\", "
            "\"measured_on\": \"%dx%s\", \"source\": \"scripts/nvshmem-alpha.sh\", "
-           "\"alpha_min_us\": %.3f, \"argmax_alpha_us\": %.3f, \"argmax_payload_bytes\": %d, "
-           "\"allgather_alpha_us\": %.3f, \"max_abs_err\": %g, "
+           "\"alpha_min_us\": %.3f, \"alpha_pipelined_us\": %.3f, \"argmax_alpha_us\": %.3f, "
+           "\"argmax_pipelined_us\": %.3f, \"argmax_payload_bytes\": %d, \"allgather_alpha_us\": %.3f, "
+           "\"allgather_pipelined_us\": %.3f, \"max_abs_err\": %g, "
            "\"scope\": \"the collective alone, outside the megakernel: no task dispatch, no concurrent tasks\"}\n",
-           r_nvls.p50_us, npes, HIDDEN * 2, ALLREDUCES, ROUNDS, npes, prop.name, r_nvls.min_us, r_argmax.p50_us,
-           SLOTS * 2, r_allgather.p50_us, fmaxf(r_nvls.err, fmaxf(r_argmax.err, r_allgather.err)));
-    printf("NVSHMEM-ALPHA: %s %d PEs: nvls 1x%d bf16 (%d tiles) p50 %.3f us (min %.3f), argmax 1x%d p50 %.3f us, "
-           "allgather 1x%d p50 %.3f us; max |err| %g over %d rounds x %d allreduces each\n",
-           pass ? "PASS" : "FAIL", npes, HIDDEN, TEAMS, r_nvls.p50_us, r_nvls.min_us, SLOTS, r_argmax.p50_us, HIDDEN,
-           r_allgather.p50_us, fmaxf(r_nvls.err, fmaxf(r_argmax.err, r_allgather.err)), ROUNDS, ALLREDUCES);
+           r_nvls[0].p50_us, npes, HIDDEN * 2, ALLREDUCES, ROUNDS, npes, prop.name, r_nvls[0].min_us,
+           r_nvls[1].p50_us, r_argmax[0].p50_us, r_argmax[1].p50_us, SLOTS * 2, r_allgather[0].p50_us,
+           r_allgather[1].p50_us, err);
+    printf("NVSHMEM-ALPHA: %s %d PEs, latency (pipelined) p50: nvls 1x%d bf16 (%d tiles) %.3f us (%.3f; latency min "
+           "%.3f), argmax 1x%d %.3f us (%.3f), allgather 1x%d %.3f us (%.3f); max |err| %g over %d rounds x %d "
+           "allreduces each\n",
+           pass ? "PASS" : "FAIL", npes, HIDDEN, TEAMS, r_nvls[0].p50_us, r_nvls[1].p50_us, r_nvls[0].min_us, SLOTS,
+           r_argmax[0].p50_us, r_argmax[1].p50_us, HIDDEN, r_allgather[0].p50_us, r_allgather[1].p50_us, err, ROUNDS,
+           ALLREDUCES);
     fflush(stdout);
   }
   nvshmem_barrier_all();
+  cudaFree(done);
   nvshmem_free(sig);
   nvshmem_free(buf);
   nvshmem_free(dst32);
@@ -253,5 +314,5 @@ int main(int argc, char **argv) {
   nvshmem_free(teams);
   nvshmem_finalize();
   MPI_Finalize();
-  return (r_nvls.err == 0.f && r_argmax.err == 0.f && r_allgather.err == 0.f) ? 0 : 1;
+  return err == 0.f ? 0 : 1;
 }
