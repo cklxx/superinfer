@@ -1,6 +1,7 @@
 """EVENT-AUDIT: can a compiled MPK task graph run to its end? Offline, over the task_graph_rank*.json files.
 
     python -m superinfer.mpk.adapters.mirage.event_audit GRAPH [GRAPH ...] [--workers 128]
+    python -m superinfer.mpk.adapters.mirage.event_audit GRAPH [GRAPH ...] --critical-path
 
 GRAPH is a task_graph_rank<N>.json (the persistent kernel's input, written by the compile next to test_rank<N>.cu), or
 a directory holding them; all ranks of one run are audited together. The model is the runtime's
@@ -21,6 +22,11 @@ Checks, each printed as one line:
   (transitively), so it never reads a buffer before its producer finished;
 - schedule: one iteration simulated on all ranks at once; every task finishes.
 `EVENT-AUDIT: PASS` or `EVENT-AUDIT: FAIL <check>: <the first unsatisfiable event or stuck task, with its tasks>`.
+
+--critical-path instead prints the longest dependency chain of one iteration (task -> its trigger event -> the tasks
+that wait on it), the hop count every fusion reports: per rank its op kinds, then `CRITICAL-PATH: <hops> hops, <n>
+single-task events; <tasks> tasks, <events> events` for the longest rank. A single-task event (num_triggers 1) is a
+hop a fusion into the producer removes. Register-only graphs suffice; no device.
 """
 
 from __future__ import annotations
@@ -40,7 +46,10 @@ TERMINATION = 911
 ALLREDUCE = 302  # TASK_NVSHMEM_TILE_ALLREDUCE
 HC_TYPES = range(185, 190)  # TASK_V41_HC_*_SM90 (patch 0011)
 NAMES = {101: "embedding", 111: "argmax_reduce", 118: "silu_mul", 154: "rmsnorm", 155: "linear_swapAB",
-         176: "v41_linear_packed", 177: "v41_moe_packed", 185: "v41_hc_expand", 186: "v41_hc_pre_apply",
+         165: "v41_router_topk", 166: "v41_inverse_rope", 167: "v41_sparse_mla_split", 168: "v41_sparse_mla_merge",
+         169: "v41_index_logits", 170: "v41_index_topk", 171: "v41_swa_kv_store", 172: "v41_kv_gather",
+         173: "v41_index_q_prep", 174: "v41_index_k_store", 175: "v41_kv_compress", 176: "v41_linear_packed",
+         177: "v41_moe_packed", 178: "v41_argmax_slots", 185: "v41_hc_expand", 186: "v41_hc_pre_apply",
          187: "v41_hc_prenorm", 188: "v41_hc_mixes", 189: "v41_hc_post", 259: "argmax_partial",
          261: "moe_mul_sum_add", 302: "nvshmem_tile_allreduce",
          232: "copy (W4A8_DIAG_LOCAL_ALLREDUCE)"}
@@ -202,6 +211,34 @@ def simulate(ranks: list[Rank], workers: int, stuck: tuple[int, int] | None = No
     return f"{r.label(t)} is stuck with its dependency met (audit model gap)"
 
 
+def critical_path(r: Rank) -> list[int]:
+    """The longest chain of tasks, each waiting on the event its predecessor triggers; its first task waits on
+    nothing (or on an event no task triggers)."""
+    depth = [0] * len(r.tasks)
+    via: list[int | None] = [None] * len(r.tasks)
+    best: dict[int, int] = {}  # event -> its deepest trigger so far
+    pending = Counter({e: len(ts) for e, ts in r.triggers.items()})
+    for t in range(len(r.tasks)):
+        e = r.dependent(t)
+        if e is not None and e in r.triggers:
+            if pending[e]:
+                raise ValueError(f"{r.label(t)} waits on event {e}, triggered by a later task {r.triggers[e][-1]}")
+            via[t] = best[e]
+            depth[t] = depth[best[e]] + 1
+        f = r.tasks[t]["trigger_event"]
+        if f != INVALID:
+            f = index(f)
+            if f not in best or depth[t] > depth[best[f]]:
+                best[f] = t
+            pending[f] -= 1
+    t: int | None = max(range(len(r.tasks)), key=depth.__getitem__)
+    path = []
+    while t is not None:
+        path.append(t)
+        t = via[t]
+    return path[::-1]
+
+
 def _short(r: Rank, t: int) -> str:
     """A task's op without its layer: kind -> output name with the opN_ prefix dropped."""
     task = r.tasks[t]
@@ -319,11 +356,27 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--counters", type=Path, metavar="JSON",
                    help="a watchdog dump (watchdog_rank<N>.json): what each rank's workers wait for at its last "
                    "reading, and a profile over all its readings; no audit")
+    p.add_argument("--critical-path", action="store_true", help="the longest dependency chain per rank (the hop "
+                   "count fusions report); no audit")
     p.add_argument("--stall", metavar="RANK:TASK", help="simulate TASK on RANK never finishing, then print the "
                    "watchdog's reading of the counters it leaves (the watchdog, offline)")
     a = p.parse_args(argv)
     try:
         ranks = load(a.graphs)
+        if a.critical_path:
+            longest = None
+            for r in ranks:
+                path = critical_path(r)
+                single = sum(r.events[r.dependent(t)]["num_triggers"] == 1 for t in path[1:])
+                kinds = Counter(NAMES.get(r.tasks[t]["task_type"], f"type {r.tasks[t]['task_type']}") for t in path)
+                print(f"CRITICAL-PATH rank {r.rank}: {len(path)} hops, {single} single-task events; "
+                      + ", ".join(f"{k} x{n}" for k, n in kinds.most_common()))
+                if longest is None or len(path) > longest[0]:
+                    longest = (len(path), single, r)
+            n, single, r = longest
+            print(f"CRITICAL-PATH: {n} hops, {single} single-task events; {len(r.tasks)} tasks, {len(r.events)} "
+                  f"events (rank {r.rank})")
+            return 0
         if a.counters or a.stall:
             if a.counters:
                 readings = {int(k): readings_of(v) for k, v in json.loads(a.counters.read_text()).items()}
