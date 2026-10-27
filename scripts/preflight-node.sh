@@ -146,7 +146,7 @@ if [ "$STAGE" = four ]; then
   if [ -z "$tables" ]; then row FAIL host-memory "engram_host printed no ENGRAM-TABLES line — bash scripts/node-bootstrap.sh"
   else
     need=$(( tables + tables / 10 ))
-    avail=$(( $(awk '/^MemAvailable:/ {print $2}' "${MEMINFO:-/proc/meminfo}") * 1024 ))
+    avail=$(( $(awk '/^MemAvailable:/ {printf "%.0f\n", $2}' "${MEMINFO:-/proc/meminfo}") * 1024 ))
     nums="Engram tables $tables B + 10% = $need B pinned; MemAvailable $avail B"
     if (( avail >= need )); then row OK host-memory "$nums"
     else row FAIL host-memory "$nums — a node with >= $(( need / 1000000000 + 1 )) GB free RAM"; fi
