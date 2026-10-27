@@ -137,8 +137,10 @@ def check_hc(ranks: list[Rank]) -> tuple[str | None, int]:
     return None, checked
 
 
-def simulate(ranks: list[Rank], workers: int) -> str | None:
-    """One iteration of every rank's LAUNCH_DEPENDENT_TASKS range, all ranks at once."""
+def simulate(ranks: list[Rank], workers: int, stuck: tuple[int, int] | None = None,
+             counters: dict[int, list[int]] | None = None) -> str | None:
+    """One iteration of every rank's LAUNCH_DEPENDENT_TASKS range, all ranks at once. `stuck` (rank, task): that task
+    starts and never finishes, as a hung task would; `counters` then receives each rank's event counters."""
     state = []
     for r in ranks:
         launch = [e for e in r.events if e["event_type"] == LAUNCH_DEPENDENT]
@@ -159,6 +161,8 @@ def simulate(ranks: list[Rank], workers: int) -> str | None:
                     e = r.dependent(t)
                     if e is not None and s["count"][e] < r.events[e]["num_triggers"]:
                         break
+                    if stuck == (r.rank, t):
+                        break
                     k = s["order"].get(t)
                     if k is not None and k not in done_ar:
                         s["arrived"].add(k)
@@ -171,6 +175,9 @@ def simulate(ranks: list[Rank], workers: int) -> str | None:
                     if r.tasks[t]["trigger_event"] != INVALID:
                         s["count"][index(r.tasks[t]["trigger_event"])] += 1
                     progress = True
+    if counters is not None:
+        for r, s in zip(ranks, state, strict=True):
+            counters[r.rank] = [s["count"][e] for e in range(len(r.events))]
     if all(s["left"] == 0 for s in state):
         return None
     # the stuck task with the lowest position, and why
@@ -194,6 +201,46 @@ def simulate(ranks: list[Rank], workers: int) -> str | None:
     return f"{r.label(t)} is stuck with its dependency met (audit model gap)"
 
 
+def diagnose(r: Rank, counters: list[int], workers: int) -> list[str]:
+    """What each worker of rank `r` is at, from a snapshot of its event counters (the watchdog's device read): its
+    queue's first task whose trigger event is incomplete. That task either waits on its dependent event (named, with
+    its count) or has its dependency met, so a worker is in it or just past it: a hung task shows as the place many
+    workers stop. One line per group, the earliest first."""
+    need = {e: ev["num_triggers"] for e, ev in enumerate(r.events) if ev["num_triggers"] > 0 and e in r.triggers}
+    iteration = 1 + min(counters[e] // n for e, n in need.items())
+    done = {e for e, n in need.items() if counters[e] >= n * iteration}
+    (launch,) = [e for e in r.events if e["event_type"] == LAUNCH_DEPENDENT]
+    first, last = launch["first_task_id"], launch["last_task_id"]
+    inside: dict[tuple[int, str], list[int]] = defaultdict(list)
+    waiting: dict[int, list[int]] = defaultdict(list)
+    idle = 0
+    for w in range(workers):
+        head = next((t for t in range(first + w, last, workers)
+                     if r.tasks[t]["trigger_event"] != INVALID and index(r.tasks[t]["trigger_event"]) not in done),
+                    None)
+        if head is None:
+            idle += 1
+            continue
+        e = r.dependent(head)
+        if e is not None and e not in done:
+            waiting[e].append(head)
+        else:
+            task = r.tasks[head]
+            out = ",".join(o["base_ptr"] for o in task["outputs"] or []) or "-"
+            inside[(task["task_type"], out)].append(head)
+    lines = [f"WATCHDOG rank {r.rank}: iteration {iteration}, {len(done)} of {len(need)} events complete; "
+             f"{idle} of {workers} workers past the iteration's tasks"]
+    for (kind, out), tasks in sorted(inside.items(), key=lambda kv: min(kv[1])):
+        lines.append(f"WATCHDOG rank {r.rank}: {len(tasks)} workers at {NAMES.get(kind, f'type {kind}')} -> {out} "
+                     f"(tasks {min(tasks)}..{max(tasks)}), dependency met: in it or just past it")
+    for e, tasks in sorted(waiting.items(), key=lambda kv: min(kv[1])):
+        pending = [t for t in r.triggers[e]][:1]
+        lines.append(f"WATCHDOG rank {r.rank}: {len(tasks)} workers wait on event {e} ({counters[e]} of "
+                     f"{need[e] * iteration}), first {r.label(min(tasks))}; it is triggered by "
+                     f"{r.label(pending[0]) if pending else 'no task'}")
+    return lines
+
+
 def load(paths: list[Path]) -> list[Rank]:
     files = []
     for p in paths:
@@ -208,9 +255,24 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("graphs", nargs="+", type=Path)
     p.add_argument("--workers", type=int, default=128, help="worker CTAs (get_configurations_from_gpu: 128 on H200)")
+    p.add_argument("--counters", type=Path, metavar="JSON",
+                   help="a watchdog dump ({rank: event counters}): print what each rank's workers are at, no audit")
+    p.add_argument("--stall", metavar="RANK:TASK", help="simulate TASK on RANK never finishing, then print the "
+                   "watchdog's reading of the counters it leaves (the watchdog, offline)")
     a = p.parse_args(argv)
     try:
         ranks = load(a.graphs)
+        if a.counters or a.stall:
+            if a.counters:
+                counters = {int(k): v for k, v in json.loads(a.counters.read_text()).items()}
+            else:
+                rank, task = (int(x) for x in a.stall.split(":"))
+                counters = {}
+                print(f"EVENT-AUDIT stall {ranks[rank].label(task)}: {simulate(ranks, a.workers, (rank, task), counters)}")
+            for r in ranks:
+                for line in diagnose(r, counters[r.rank], a.workers):
+                    print(line)
+            return 0
         print(f"EVENT-AUDIT ranks {[r.rank for r in ranks]}: {len(ranks[0].tasks)} tasks, {len(ranks[0].events)} "
               f"events, {len(ranks[0].allreduces)} allreduce tasks per rank (rank 0); {a.workers} workers")
         failed = None
