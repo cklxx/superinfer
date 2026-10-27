@@ -20,6 +20,7 @@ are shortened to `$T`.
 | 6 stale `[layout …]` verdict, rehearsal | `PREFLIGHT_REHEARSAL="echo '…[layout (8, 8, 8)]; layouts (1, 1, 1), (8, 8, 8)'" scripts/preflight-desktop.sh single` | `FAIL rehearsal: exit 0; last line BENCH-W4A8: DRY-RUN PASS mpk/cpu ... ttft 9.1 ms [layout (8, 8, 8)]; layouts (1, 1, 1), (8, 8, 8); want /^BENCH-W4A8: DRY-RUN PASS .*\[layout \(1, 1, 1\)\]/` |
 | 6 a PASS that is not the last line | `PREFLIGHT_REHEARSAL="echo '<PASS [layout (1, 1, 1)]>'; echo 'BENCH-W4A8: FAIL RuntimeError: boom'" …` | `FAIL rehearsal: exit 0; last line BENCH-W4A8: FAIL RuntimeError: boom; want /^BENCH-W4A8: DRY-RUN PASS .*\[layout \(1, 1, 1\)\]/` |
 | 6 stale verdict as evidence | `python -m scripts.launch_guard evidence single $T/run` (console.txt ends `[layout (8, 8, 8)]`, another run's ttft) | `FAIL layout: no [layout (1, 1, 1)] in the BENCH-W4A8 line; the line's ttft 19300.0 ms is not report.jsonl's 19300.1 ms: console.txt is from another layout or run` |
+| 7 NVSHMEM/MPI compile files missing | `scripts/preflight-node.sh eight` on the desktop as it is (no NVSHMEM, no mpicc) | `FAIL compile-paths: missing /usr/include/nvshmem_12/nvshmem.h, /usr/lib/x86_64-linux-gnu/libnvshmem_device.a, /usr/lib/x86_64-linux-gnu/libnvshmem_host.so, /usr/include/mpi.h, /usr/lib/libmpi.so, mpic++ (nvcc -ccbin) — bash scripts/node-bootstrap.sh --stage eight (NVSHMEM wheel), apt-get install -y libopenmpi-dev, or set MPK_NVSHMEM_INC/LIB, MPK_MPI_INC/LIB` |
 
 ## What changed so each mode is caught
 
@@ -48,3 +49,10 @@ are shortened to `$T`.
 Tests (black-box; each drives a preflight script or `launch_guard` and asserts on the line it prints):
 `.venv/bin/python -m pytest -q -p no:cacheprovider tests/mpk/test_launch.py` → `32 passed in 33.74s`.
 Gate: `bash /data/tmp/si-briefs/bb-gate.sh` → `BB-GATE: PASS at 86d2140` (this doc uncommitted at the time).
+- **7** found offline on 2026-10-27 by compiling rank 0 of the (8, 8, 8) cut for sm_90a: a world > 1 build needs
+  nvshmem.h, libnvshmem_device.a, libnvshmem_host.so, mpi.h, libmpi.so and mpic++, and 63af900 looks for them at fixed
+  paths that nothing installed. `compile_paths.py` resolves them (MPK_* env, then the nvidia-nvshmem wheel and
+  `mpicc --showme`, then the defaults), `node-bootstrap.sh --stage eight` installs the wheel, and the
+  `compile-paths` row asks that same resolver. With the wheel and an Open MPI on PATH/PYTHONPATH the row is
+  `OK compile-paths: nvshmem.h, libnvshmem_device.a, libnvshmem_host.so, mpi.h, libmpi.so, mpic++`. Captured from
+  the CLI, not a test (the 12:20 black-box rule).
