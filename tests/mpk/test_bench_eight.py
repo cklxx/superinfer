@@ -36,7 +36,7 @@ def test_dry_run(tmp_path):
     done = invoke(tmp_path, "--dry-run")
     verdict(done, "PASS")
     assert "dry-run planning only" in done.stdout
-    assert "TMPDIR=/workspace/tmp" in done.stdout
+    assert "TMPDIR=/data/tmp" in done.stdout
     for name in ("cards", "sm90", "HBM", "fabric", "mpirun", "plan"):
         assert f"OK {name}:" in done.stdout
     assert '"prompt": 2048' in done.stdout and '"warmup": 100' in done.stdout
@@ -133,7 +133,7 @@ def endpoint():
 
 
 def fetch_args(tmp_path):
-    return ("--fetch-only", "--rank", "0", "--model", tmp_path / "model")
+    return ("--copy", "--fetch-only", "--rank", "0", "--model", tmp_path / "model")
 
 
 def test_rank_fetch_is_selective_and_resumable(tmp_path, endpoint):
