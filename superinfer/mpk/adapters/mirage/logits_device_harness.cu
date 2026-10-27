@@ -31,7 +31,7 @@ static void *up(void const *host, size_t bytes) {
   return dev;
 }
 
-// q [rows, HEADS, DIM] E4M3 codes, w [rows, HEADS] fp32, k [pages * 64, DIM] E4M3 codes, k_scale [pages * 64] fp32
+// q [rows, HEADS, DIM] and k [pages * 64, DIM] in the index byte layout, w [rows, HEADS] fp32, k_scale [pages * 64] fp32
 // -> out [rows, pages * 64] bf16 (given; rows past num_tokens keep it). The tasks run reps times (the later ones
 // warm); *cycles gets the last launch's clock64 span of task (0, 0)'s thread 0. Returns the CUDA error.
 extern "C" int logits_run(int threads, int pages, int rows, int num_tokens, void const *q, void const *w,

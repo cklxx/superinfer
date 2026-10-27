@@ -530,9 +530,9 @@ def plan_sparse_mla_decode(shape: V41AttentionShape, *, layer: int, batch: int, 
                     k_scale=(pages, page_size),
                     out=(batch, compressed),
                 ),
-                dtype="fp8_e4m3->bf16",
+                dtype="fp4_e2m1->bf16",
                 index_k_layer=shape.index_k_layer(layer),
-                read_bytes=batch * compressed * (shape.index_head_dim + 4),
+                read_bytes=batch * compressed * (shape.index_head_dim // 2 + shape.index_head_dim // 32),
             )
         )
         ops.append(

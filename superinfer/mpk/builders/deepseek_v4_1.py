@@ -138,11 +138,11 @@ SM90_ABSENT: dict[str, str] = {
                    "compressed row (compress.py Compressor.forward_store_kv_cache); kv_c is the post-norm, "
                    "pre-RoPE row",
     "index_k_store": "not in the plan's task table: the runtime adapter supplies indexer.k_norm RMSNorm, RoPE on the "
-                     "last rope lanes, E4M3 with one fp32 scale per token, stored in the index-K cache "
-                     "(index_attn.py store_index_kv)",
+                     "last rope lanes, FP4 per 32 with E8M0 scales (the release reference's fp4_act_quant), stored "
+                     "in the index-K cache, k_scale unused (model.py Indexer.forward)",
     "index_q_prep": "not in the plan's task table: the runtime adapter supplies RoPE on the index query's last rope "
-                    "lanes, E4M3 with one fp32 scale per head, the scales folded into the head weights "
-                    "(index_attn.py _quantize_q, non_mx_index_query)",
+                    "lanes, FP4 per 32 with E8M0 scales, and the head weights times softmax_scale * heads^-0.5 "
+                    "(model.py Indexer.forward)",
     "hc": "not in the plan's task table: the runtime adapter supplies the hyper-connection mixes (an fp32 prenorm "
           "GEMV of (2+hc_mult)*hc_mult columns, sigmoid pre/post mixes, Sinkhorn) and their applies to the hc_mult "
           "trunk (SIMT tasks, v41_hc_hopper.cuh)",

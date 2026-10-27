@@ -7,6 +7,8 @@
 #   single-dry-run  W4A8_DROP_ENGRAM=1 scripts/smoke-w4a8.sh --dry-run verdict
 #   dspark-rows     execute-dspark.sh --rows-check --layout 1: the R-row CPU pass equals R single-row passes, R = 2, 5, 6,
 #                   compressed layers included
+#   index-fp4       index_fp4_check: the CPU runtime's FP4 indexer cast and scores equal the release reference's
+#                   formulas bit for bit (no GPU, seconds)
 #   engram-*        engram_host --plan host: PASS with the four ops, 45.78 GiB of tables per rank at world 8;
 #                   --plan decoder (the hc trunk, Engram spliced, windows from engram_ngram): PASS with the five ops
 #   engram-lut      engram_host --lut on the release tokenizer.json in $ENGRAM_TOKENIZER (default
@@ -55,6 +57,7 @@ run eight-dry-run '^BENCH-eight-W4A8: PASS dry-run' bash scripts/bench-eight-w4a
 run single-dry-run '^SMOKE-W4A8: (DRY-RUN PASS|REFUSED)' env W4A8_DROP_ENGRAM=1 bash scripts/smoke-w4a8.sh --dry-run
 run dspark-rows '^DSPARK-ROWS: PASS cpu, R-row pass equals R single-row passes bit for bit' \
   bash scripts/execute-dspark.sh --synthetic "$RUNS/dspark-rows-fixture" --rows-check --layout 1
+run index-fp4 '^INDEX-FP4-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.index_fp4_check
 RELEASE=tests/server/models/checkpoints/deepseek_v4_1/config.json
 run engram-host '^ENGRAM-PLAN: PASS host: .*ops engram_gate, engram_gather, engram_hash, engram_projection, no refusal' \
   "$PY" -m superinfer.mpk.adapters.mirage.engram_host --plan host --config "$RELEASE"

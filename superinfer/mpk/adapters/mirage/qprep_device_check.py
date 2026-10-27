@@ -3,14 +3,16 @@
     python -m superinfer.mpk.adapters.mirage.qprep_device_check [--baseline REF] [--time]
 
 Builds qprep_device_harness.cu (runtime/tasks/hopper/v41_index_q_prep_hopper.cuh) for the local card at the release's
-shape (32 index heads of 128, RoPE on the last 64 lanes, interleaved, bf16 cos/sin tables) and runs one task over a
-step of `live` tokens of an R-row plan ending at position 1099, at 256 threads (the Hopper worker) and with 2 warps.
-Each case is checked against a replica of the task's arithmetic in torch on the same inputs (adapters/cpu/runtime.py
-_index_q_prep's RoPE, then _cast_pow2 per head; the RoPE from the same bf16 tables):
-  codes    the E4M3 codes of every live head equal the replica's, but for at most 1 in 1000 (an fp32 FMA the device
-           may contract can move a bf16 rounding of a rotated lane, and so a code, by one step)
-  weights  w_out = w * scale of every live head within 1e-6 relative of the replica's
+shape (32 index heads of 128, RoPE on the last 64 lanes, interleaved, fp32 cos/sin tables as wire builds them) and
+runs one task over a step of `live` tokens of an R-row plan ending at position 1099, at 256 threads (the Hopper
+worker) and with 2 warps. Each case is checked against the CPU runtime's _index_q_prep on the same inputs: the RoPE
+(each product and sum rounded on its own, then bf16), then `_pack_fp4` per head (the release reference's FP4 cast in
+the index byte layout):
+  bytes    every live head's 128 bytes equal the CPU's
+  weights  w_out = bf16(w * 2^-6) of every live head equal the CPU's bits
   rows     rows past `live` stay as they were (the step's count bounds the task)
+Inputs: randn * 3 rows, a head of tiny values (1e-6 times: the amax clamp is 6 * 2^-126, so it keeps its own scale),
+and a head of exact rounding ties (amax 6: scale 1; every E2M1 midpoint).
 
 `--baseline REF` builds the same harness against REF's header (`git show REF:...`) and runs every case on it with the
 same inputs: codes and weights must be bit-identical. `--time` prints `QPREP-TASK-TIME R <r>: <cycles> cycles` per R
@@ -30,6 +32,7 @@ from pathlib import Path
 
 import torch
 
+from superinfer.mpk.adapters.cpu.runtime import _pack_fp4
 from superinfer.mpk.adapters.mirage.hc_device_check import TASKS, device_arch, nvcc
 
 HERE = Path(__file__).resolve().parent
@@ -53,7 +56,7 @@ CASES = (Case("R 1", 1, 1), Case("R 5", 5, 5), Case("R 8", 8, 8), Case("R 8, 3 l
 
 
 def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS) -> ctypes.CDLL:
-    cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
+    cmd = [compiler, "-O2", "-std=c++17", "-use_fast_math", "-shared", "-Xcompiler", "-fPIC",
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{tasks / 'hopper'}", f"-I{tasks / 'common'}",
            f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DQP_HEADS={HEADS}", f"-DQP_DIM={DIM}",
            f"-DQP_ROPE={ROPE}", str(HARNESS), "-o", str(out)]
@@ -72,15 +75,16 @@ def _p(t: torch.Tensor) -> ctypes.c_void_p:
 
 
 def tables() -> tuple[torch.Tensor, torch.Tensor]:
-    """bf16 cos/sin [POSITIONS, ROPE / 2] at a V4.1-like base (the values only need to be a rotation)."""
+    """fp32 cos/sin [POSITIONS, ROPE / 2] at a V4.1-like base, float64 angles rounded once (wire.v41_rope_tables)."""
     inv = 1.0 / (10000.0 ** (torch.arange(0, ROPE, 2, dtype=torch.float64) / ROPE))
     ang = torch.arange(POSITIONS, dtype=torch.float64)[:, None] * inv[None]
-    return ang.cos().bfloat16(), ang.sin().bfloat16()
+    return ang.cos().float(), ang.sin().float()
 
 
 def inputs(case: Case, g: torch.Generator) -> tuple[torch.Tensor, torch.Tensor]:
     q = (3 * torch.randn(case.rows, HEADS * DIM, generator=g)).bfloat16()
-    q[:, :DIM] *= 1e-6  # a head below the amax clamp (1e-4)
+    q[:, :DIM] *= 1e-6  # tiny values
+    q[:, DIM:DIM + DIM - ROPE] = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0, 6.0] * ((DIM - ROPE) // 8))
     return q, torch.randn(case.rows, HEADS, generator=g).bfloat16()
 
 
@@ -98,20 +102,18 @@ def run(lib: ctypes.CDLL, case: Case, q: torch.Tensor, w: torch.Tensor, cos: tor
 
 def reference(q: torch.Tensor, w: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
               live: int) -> tuple[torch.Tensor, torch.Tensor]:
-    """The task's arithmetic: fp32 rows, interleaved RoPE on the last ROPE lanes rounded to bf16, then one power-of-two
-    scale per head (runtime._cast_pow2) and E4M3 codes; w * scale."""
+    """The CPU runtime's _index_q_prep: fp32 rows, interleaved RoPE on the last ROPE lanes (each product and sum
+    rounded, as torch does them) rounded to bf16, then `_pack_fp4` per head; bf16(w * 2^-6)."""
     codes, weights = [], []
     for t in range(live):
         pos = KV_LEN - live + t
         rows = q[t].float().reshape(HEADS, DIM).clone()
-        c, s = cos[pos].float(), sin[pos].float()
+        c, s = cos[pos], sin[pos]
         a, b = rows[:, DIM - ROPE::2].clone(), rows[:, DIM - ROPE + 1::2].clone()
         rows[:, DIM - ROPE::2] = (a * c - b * s).bfloat16().float()
-        rows[:, DIM - ROPE + 1::2] = (a * s + b * c).bfloat16().float()
-        amax = rows.abs().amax(-1, keepdim=True).clamp(min=1e-4)
-        sf = ((amax / 448.0).view(torch.int32) + 0x007FFFFF & 0x7F800000).view(torch.float32)
-        codes.append((rows * (1.0 / sf)).clamp(-448.0, 448.0).to(torch.float8_e4m3fn).view(torch.uint8).reshape(-1))
-        weights.append(w[t].float() * sf[:, 0])
+        rows[:, DIM - ROPE + 1::2] = (b * c + a * s).bfloat16().float()
+        codes.append(_pack_fp4(rows, DIM).reshape(-1))
+        weights.append((w[t].float() * (DIM * HEADS) ** -0.5).bfloat16().float())
     return torch.stack(codes), torch.stack(weights)
 
 
@@ -121,10 +123,10 @@ def check(lib: ctypes.CDLL, case: Case, g: torch.Generator, cos: torch.Tensor,
     q_out, w_out, _ = run(lib, case, q, w, cos, sin)
     codes, weights = reference(q, w, cos, sin, case.live)
     off = int((q_out[:case.live] != codes).sum())
-    rel = float(((w_out[:case.live] - weights).abs() / weights.abs().clamp(min=1e-30)).max())
+    woff = int((w_out[:case.live].view(torch.int32) != weights.view(torch.int32)).sum())
     dead = bool((q_out[case.live:] == SENTINEL).all() and (w_out[case.live:] == -7.0).all())
-    ok = off <= codes.numel() // 1000 and rel <= 1e-6 and dead
-    line = (f"codes {off} of {codes.numel()} off; weights max rel {rel:.1e}; dead rows "
+    ok = off == 0 and woff == 0 and dead
+    line = (f"bytes {off} of {codes.numel()} differ; weights {woff} of {weights.numel()} differ; dead rows "
             f"{'untouched' if dead else 'WRITTEN'}")
     return ok, line, [q_out, w_out]
 
@@ -191,8 +193,8 @@ def main(argv: list[str] | None = None) -> int:
         detail = getattr(exc, "stderr", "") or str(exc)
         print(f"QPREP-DEVICE-CHECK: FAIL {type(exc).__name__}: {' '.join(str(detail).split())[:400]}")
         return 1
-    print(f"QPREP-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 5, 8: v41_index_q_prep's codes "
-          f"and weights against the task's arithmetic in torch, dead rows untouched")
+    print(f"QPREP-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 5, 8: v41_index_q_prep's FP4 "
+          f"bytes and weights equal the CPU runtime's bit for bit, dead rows untouched")
     return 0 if ok else 1
 
 

@@ -4,20 +4,21 @@
 
 // ================= DeepSeek-V4.1 index query prep ============================
 //
-// Reference: deepinfer/model_executor/models/v4_modules/index_attn.py:252
-// `_quantize_q`: RoPE on the last ROTARY_DIM lanes of each index head at the
-// token's position (rope_offset = head_dim - rope_dim), then E4M3 with one fp32
-// power-of-two scale per head (FP8_FLOAT32_SF_INDEX_KV_FORMAT: 128 elements
-// per scale, round_sf); then :56 `non_mx_index_query` folds the scales into
-// the head weights: w = float(weights_proj(x)) * q_scale. Helpers and
-// rounding: v41_kv_common_hopper.cuh.
+// Reference: the release's inference/model.py Indexer.forward (1bae0e1):
+// RoPE on the last ROTARY_DIM lanes of each index head at the token's
+// position (rope_offset = head_dim - rope_dim), then fp4_act_quant(q, 32):
+// FP4 per 32 elements with E8M0 scales, stored in the index byte layout
+// (v41_fp4_pack_warp); the head weights are T(weights_proj(x) *
+// softmax_scale * HEADS^-0.5), no scales folded in. As
+// adapters/cpu/runtime.py _index_q_prep, bit for bit. Helpers and rounding:
+// v41_kv_common_hopper.cuh.
 //
 // Layout, one task (grid 1):
 //   q_in    T     [num_tokens, HEADS * HEAD_DIM]   indexer.wq_b(q_a_norm)
 //   w_in    T     [num_tokens, HEADS]              indexer.weights_proj(x)
 //   cos,sin TC    [max_position, ROTARY_DIM / 2]
-//   q_out   uint8 [num_tokens, HEADS * HEAD_DIM]   E4M3FN codes
-//   w_out   fp32  [num_tokens, HEADS]
+//   q_out   uint8 [num_tokens, HEADS * HEAD_DIM]   index byte layout per head
+//   w_out   fp32  [num_tokens, HEADS]              T values
 // No shared memory (wire still reserves HEADS * HEAD_DIM * 4 bytes). blockDim.x a multiple
 // of 32; warps take (token, head) rows, each lane 4 consecutive lanes of one in registers.
 
@@ -47,6 +48,14 @@ __device__ __forceinline__ void
   constexpr int HALF = ROTARY_DIM / 2;
   constexpr int OFFSET = HEAD_DIM - ROTARY_DIM;
   constexpr int BATCH = 4; // (token, head) rows a warp has in flight
+  // softmax_scale * HEADS^-0.5 = (HEAD_DIM * HEADS)^-0.5, exact: a power of 4 under the root
+  static_assert((HEADS * HEAD_DIM & (HEADS * HEAD_DIM - 1)) == 0 && (HEADS * HEAD_DIM & 0x55555555) != 0,
+                "HEADS * HEAD_DIM a power of 4");
+  float w_scale = 1.0f;
+#pragma unroll
+  for (int n = HEADS * HEAD_DIM; n > 1; n /= 4) {
+    w_scale *= 0.5f;
+  }
   T const *q_in = static_cast<T const *>(q_in_ptr);
   T const *w_in = static_cast<T const *>(w_in_ptr);
   TC const *cos_table = static_cast<TC const *>(cos_ptr);
@@ -93,46 +102,24 @@ __device__ __forceinline__ void
         cs[b][0][0] = cs[b][0][1] = cs[b][1][0] = cs[b][1][1] = wk[b] = 0.0f;
       }
     }
-    // the BATCH rows side by side: RoPE, then every row's amax reduced in one shuffle sequence, then the codes
-    float amax[BATCH];
+    // the BATCH rows side by side: RoPE, then each row's FP4 bytes
 #pragma unroll
     for (int b = 0; b < BATCH; ++b) {
-      if (4 * lane >= OFFSET) { // v41_rope_inplace on this lane's pairs
+      if (4 * lane >= OFFSET) { // RoPE on this lane's pairs
 #pragma unroll
         for (int j = 0; j < 2; ++j) {
-          float const c = cs[b][j][0], s = cs[b][j][1];
-          float const a = v[b][2 * j], bb = v[b][2 * j + 1];
-          v[b][2 * j] = v41_round<T>(a * c - bb * s);
-          v[b][2 * j + 1] = v41_round<T>(a * s + bb * c);
+          v41_rope_pair_rn<T>(v[b][2 * j], v[b][2 * j + 1], cs[b][j][0], cs[b][j][1]);
         }
-      }
-      amax[b] = 0.0f; // v41_cast_row_warp: one power-of-two scale over the row
-#pragma unroll
-      for (int j = 0; j < 4; ++j) {
-        amax[b] = fmaxf(amax[b], fabsf(v[b][j]));
-      }
-    }
-#pragma unroll
-    for (int o = 16; o > 0; o /= 2) {
-#pragma unroll
-      for (int b = 0; b < BATCH; ++b) {
-        amax[b] = fmaxf(amax[b], __shfl_xor_sync(0xffffffff, amax[b], o));
       }
     }
 #pragma unroll
     for (int b = 0; b < BATCH; ++b) {
       int const k = k0 + b;
-      float const sf = v41_pow2_scale(amax[b]);
-      float const inv = 1.0f / sf;
-      uint32_t codes = 0;
-#pragma unroll
-      for (int j = 0; j < 4; ++j) {
-        codes |= static_cast<uint32_t>(v41_to_e4m3(v[b][j] * inv)) << (8 * j);
-      }
+      uint32_t const word = v41_fp4_pack_warp(v[b]);
       if (k < pairs) {
-        *reinterpret_cast<uint32_t *>(q_out + k * HEAD_DIM + 4 * lane) = codes;
+        *reinterpret_cast<uint32_t *>(q_out + k * HEAD_DIM + 4 * lane) = word;
         if (lane == 0) {
-          w_out[k] = wk[b] * sf;
+          w_out[k] = v41_round<T>(wk[b] * w_scale);
         }
       }
     }

@@ -20,6 +20,8 @@
 // The position of token t of request 0 is the one paged attention uses
 // (multitoken_paged_attention_hopper.cuh:111): kv_len - num_tokens + t.
 
+#include <cuda_fp16.h>
+
 namespace kernel {
 
 constexpr float V41_FP8_MAX = 448.0f;
@@ -209,6 +211,77 @@ __device__ __forceinline__ float v41_cast_row_warp(float const *row,
     codes[i] = v41_to_e4m3(row[i] * inv);
   }
   return sf;
+}
+
+// ---- FP4, as the release reference's indexer casts q and k (inference/model.py Indexer.forward,
+// kernel.py fp4_quant_kernel: blocks of 32, E8M0 scales). The index byte layout of a 128-element head or
+// row: byte j holds E2M1 codes of elements 2j (low nibble) and 2j + 1 (sign << 3 | magnitude code
+// 0..7 for 0, .5, 1, 1.5, 2, 3, 4, 6), bytes 64..67 the 4 blocks' E8M0 scale bytes, bytes 68..127 zero
+// (adapters/cpu/runtime.py _pack_fp4).
+
+// one RoPE pair (a, b) by (c, s), T-rounded: a' = a c - b s, b' = a s + b c with every product and sum
+// rounded on its own (no FMA), as torch computes it on the CPU (adapters/cpu/runtime.py _rotate)
+template <typename T>
+__device__ __forceinline__ void v41_rope_pair_rn(float &a, float &b, float c, float s) {
+  float const x = v41_round<T>(__fsub_rn(__fmul_rn(a, c), __fmul_rn(b, s)));
+  b = v41_round<T>(__fadd_rn(__fmul_rn(b, c), __fmul_rn(a, s)));
+  a = x;
+}
+
+// the E8M0 byte of a block's scale s = 2^ceil(log2(max(amax, 6 * 2^-126) * fp32(1/6))): the reference's
+// fast_round_scale, a product and its exponent rounded up
+__device__ __forceinline__ int v41_fp4_scale_byte(float amax) {
+  float const a = fmaxf(amax, 6.0f * 1.17549435e-38f);
+  return ((__float_as_int(a * (1.0f / 6.0f)) + 0x007FFFFF) >> 23) & 0xFF;
+}
+
+// the E2M1 code of y = x / s: round to nearest, ties to the even code, saturating at 6; the sign is y's
+__device__ __forceinline__ uint32_t v41_to_e2m1(float y) {
+  float const a = fabsf(y);
+  uint32_t const c = (a > 0.25f) + (a >= 0.75f) + (a > 1.25f) + (a >= 1.75f) + (a > 2.5f) +
+                     (a >= 3.5f) + (a > 5.0f);
+  return c | (__float_as_uint(y) >> 31 << 3);
+}
+
+// the E2M1 codes of y0 (low nibble) and y1 (high) as v41_to_e2m1, both at once in half2: |y| <= 6 with at most
+// 8 significant bits (a bf16 value times a power of two) is exact in half, and so is every midpoint; a value
+// below half's range is below 0.25 and keeps its sign as -0
+__device__ __forceinline__ uint32_t v41_to_e2m1x2(float y0, float y1) {
+  __half2 const h = __floats2half2_rn(y0, y1);
+  __half2 const a = __habs2(h);
+  uint32_t c = 0;
+  c += __hgt2_mask(a, __float2half2_rn(0.25f)) & 0x00010001u;
+  c += __hge2_mask(a, __float2half2_rn(0.75f)) & 0x00010001u;
+  c += __hgt2_mask(a, __float2half2_rn(1.25f)) & 0x00010001u;
+  c += __hge2_mask(a, __float2half2_rn(1.75f)) & 0x00010001u;
+  c += __hgt2_mask(a, __float2half2_rn(2.5f)) & 0x00010001u;
+  c += __hge2_mask(a, __float2half2_rn(3.5f)) & 0x00010001u;
+  c += __hgt2_mask(a, __float2half2_rn(5.0f)) & 0x00010001u;
+  uint32_t const sign = (__float_as_uint(y0) >> 31 << 3) | (__float_as_uint(y1) >> 31 << 7);
+  return (c & 7) | (c >> 16 & 7) << 4 | sign;
+}
+
+// a 128-element head or row, lane l holding elements 4l .. 4l + 3, called by the whole warp -> lane l's
+// word of the index byte layout (to store at byte 4l): lanes 0..15 the codes, lane 16 the scale bytes,
+// lanes 17..31 zero. 1 / s is exact (a power of two), so x * (1 / s) is the reference's x / s.
+__device__ __forceinline__ uint32_t v41_fp4_pack_warp(float const (&v)[4]) {
+  int const lane = threadIdx.x % 32;
+  float amax = fmaxf(fmaxf(fabsf(v[0]), fabsf(v[1])), fmaxf(fabsf(v[2]), fabsf(v[3])));
+#pragma unroll
+  for (int o = 4; o > 0; o /= 2) { // the block: 8 lanes
+    amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, o));
+  }
+  int const e = v41_fp4_scale_byte(amax);
+  float const inv = __int_as_float((254 - e) << 23);
+  uint32_t const half = v41_to_e2m1x2(v[0] * inv, v[1] * inv) | v41_to_e2m1x2(v[2] * inv, v[3] * inv) << 8;
+  uint32_t const lo = __shfl_sync(0xffffffff, half, (2 * lane) & 31);
+  uint32_t const hi = __shfl_sync(0xffffffff, half, (2 * lane + 1) & 31);
+  uint32_t scales = 0;
+#pragma unroll
+  for (int b = 0; b < 4; ++b) {
+    scales |= static_cast<uint32_t>(__shfl_sync(0xffffffff, e, 8 * b)) << (8 * b);
+  }
+  return lane < 16 ? (lo | hi << 16) : lane == 16 ? scales : 0u;
 }
 
 } // namespace kernel

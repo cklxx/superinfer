@@ -4,13 +4,14 @@
 
 Builds logits_device_harness.cu (runtime/tasks/hopper/v41_index_hopper.cuh) for the local card at the release's
 shape (index_n_heads 32 of index_head_dim 128, config.json; pages of 64 index-K tokens) and runs the tasks on grid
-(pages, rows) over seeded E4M3 codes, head weights and per-token scales, at 256 threads (the Hopper worker) and 128,
-against the CPU runtime's formula (adapters/cpu/runtime.py _index_logits) in float64 on the same dequantized values:
-out[t] = sum_h relu(q_h . k_t * scale_t) * w_h, within 1 bf16 rounding of the device's bf16 output; rows past the
-step's num_tokens untouched. Cases: 18 pages x 1 row, 6 rows (the DSpark verify pass) of 4 pages with 5 live, 128
-threads, a page with negative and zero scores (the relu), and codes drawn from all 254 E4M3 values (2^-9 to 448) with
-head weights +-1 that cancel: the fp32 dots round, and the cancellation carries that into the bf16 logits, so the
-products' order shows in the bits.
+(pages, rows) over seeded FP4 q and k (the CPU runtime's `_pack_fp4` of random bf16 rows: the index byte layout) and
+bf16 head weights, at 256 threads (the Hopper worker) and 128, against the CPU runtime's scores
+(adapters/cpu/runtime.py `_fp4_scores`, the release reference's bf16 expression): the bf16 logits must be equal bit
+for bit; rows past the step's num_tokens untouched. Cases: 18 pages x 1 row, 6 rows (the DSpark verify pass) of 4
+pages with 5 live, 128 threads, a page with negative and zero scores (the relu), rows whose 32-element blocks span
+2^-20 to 2^20 (scale exponents far apart: the block terms round to fp32, so their order shows) with head weights +-1
+that cancel (the group and rank sums round, so theirs does), and blocks at 2^-66..2^-58, whose terms straddle 2^-126:
+the harness builds with -use_fast_math as the megakernel does, so they flush to 0 as the CPU's `_ftz` says.
 
 `--baseline REF` builds the same harness against REF's header (`git show REF:...`) and runs every case on it with the
 same inputs: the bf16 logits must be bit-identical. `--time` prints `LOGITS-TASK-TIME: <cycles> cycles` (clock64 of
@@ -31,6 +32,7 @@ from pathlib import Path
 
 import torch
 
+from superinfer.mpk.adapters.cpu.runtime import _fp4_scores, _pack_fp4
 from superinfer.mpk.adapters.mirage.hc_device_check import RELEASE, TASKS, device_arch, nvcc
 
 HERE = Path(__file__).resolve().parent
@@ -47,16 +49,18 @@ class Case:
     rows: int = 1
     live: int = 1
     threads: int = 256
-    kind: str = "random"  # random, mixed (negative and zero scores), full (every E4M3 code)
+    kind: str = "random"  # random, mixed (negative and zero scores), wide (block scales far apart, cancelling
+    # heads), tiny (block terms around the fp32 normal limit)
 
 
 CASES = (Case("18 pages, 1 row", 18), Case("4 pages, 6 rows, 5 live", 4, 6, 5),
          Case("4 pages, 6 rows, 128 threads", 4, 6, 6, threads=128), Case("mixed signs", 2, kind="mixed"),
-         Case("every E4M3 code, cancelling heads", 18, 6, 6, kind="full"))
+         Case("block scales 2^-20..2^20, cancelling heads", 18, 6, 6, kind="wide"),
+         Case("block scales 2^-66..2^-58: products near 2^-126 flush", 4, 2, 2, kind="tiny"))
 
 
 def build(compiler: str, arch: str, heads: int, dim: int, out: Path, tasks: Path = TASKS) -> ctypes.CDLL:
-    cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
+    cmd = [compiler, "-O2", "-std=c++17", "-use_fast_math", "-shared", "-Xcompiler", "-fPIC",
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{tasks / 'hopper'}", f"-I{tasks / 'common'}",
            f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DLG_HEADS={heads}", f"-DLG_DIM={dim}",
            str(HARNESS), "-o", str(out)]
@@ -74,23 +78,25 @@ def _p(t: torch.Tensor) -> ctypes.c_void_p:
     return ctypes.c_void_p(t.data_ptr())
 
 
-def _codes(shape: tuple[int, ...], g: torch.Generator, full: bool) -> torch.Tensor:
-    if full:  # every byte but the two NaNs (0x7f, 0xff)
-        b = torch.randint(0, 254, shape, generator=g, dtype=torch.int32)
-        return (b + (b >= 0x7f).int()).to(torch.uint8)
-    return (2.0 * torch.randn(*shape, generator=g)).to(torch.float8_e4m3fn).view(torch.uint8)
+def _fp4(rows: int, dim: int, g: torch.Generator, lo: int = 0, hi: int = 0) -> torch.Tensor:
+    """FP4 rows of randn, each block of 32 times 2^[lo, hi]."""
+    x = torch.randn(rows, dim, generator=g)
+    x = x * torch.pow(2.0, torch.randint(lo, hi + 1, (rows, dim // 32), generator=g).float()).repeat_interleave(32, 1)
+    return _pack_fp4(x.bfloat16().float(), dim)
 
 
 def inputs(case: Case, heads: int, dim: int, g: torch.Generator) -> tuple[torch.Tensor, ...]:
-    q = _codes((case.rows, heads, dim), g, case.kind == "full")
-    k = _codes((case.pages * PAGE, dim), g, case.kind == "full")
-    w = torch.randn(case.rows, heads, generator=g) * 0.1
-    if case.kind == "full":  # +-1 by head: the heads cancel, so the dots' fp32 rounding reaches the bf16 logits
+    wide = case.kind == "wide"
+    span = {"wide": (-20, 20), "tiny": (-66, -58)}.get(case.kind, (0, 0))
+    q = _fp4(case.rows * heads, dim, g, *span).reshape(case.rows, heads, dim)
+    k = _fp4(case.pages * PAGE, dim, g, *span)
+    w = (torch.randn(case.rows, heads, generator=g) * 2.0 ** -6).bfloat16().float()
+    if wide:  # +-1 by head: the heads cancel, so the sums' roundings reach the bf16 logits
         w = torch.ones(case.rows, heads)
         w[:, 1::2] = -1.0
-    scale = torch.rand(case.pages * PAGE, generator=g) * 0.05 + 0.01
+    scale = torch.zeros(case.pages * PAGE)  # k_scale: not read
     if case.kind == "mixed":
-        k[::3] = 0  # zero scores
+        k[::3] = _pack_fp4(torch.zeros(1, dim), dim)  # zero scores
         w[:, ::2] *= -1  # negative weights: negative logits
     return q, w, k, scale
 
@@ -107,11 +113,8 @@ def run(lib: ctypes.CDLL, case: Case, x: tuple[torch.Tensor, ...], reps: int = 1
 
 
 def reference(x: tuple[torch.Tensor, ...]) -> torch.Tensor:
-    q, w, k, scale = x
-    qf = q.view(torch.float8_e4m3fn).double()
-    kf = k.view(torch.float8_e4m3fn).double() * scale.double()[:, None]
-    scores = torch.einsum("rhd,td->rht", qf, kf).relu() * w.double()[:, :, None]
-    return scores.sum(dim=1)  # [rows, tokens]
+    q, w, k, _ = x
+    return torch.stack([_fp4_scores(q[t], w[t], k) for t in range(q.shape[0])])  # [rows, tokens]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -144,17 +147,15 @@ def main(argv: list[str] | None = None) -> int:
             for case in CASES:
                 x = inputs(case, heads, dim, g)
                 out, _ = run(lib, case, x)
-                want = reference(x)[:case.live]
-                got = out[:case.live].double()
-                ulp = (want.abs().clamp(min=1e-30).log2().floor() - 7).exp2()  # one bf16 step at each value
-                worst = float(((got - want).abs() / ulp).max())
+                want = reference(x)[:case.live].bfloat16().view(torch.int16)
+                bad = int((out[:case.live].view(torch.int16) != want).sum())
                 dead = bool((out[case.live:] == SENTINEL).all())
-                good = worst <= 1.0 and dead
+                good = bad == 0 and dead
                 ok &= good
                 ours.append(out)
                 rest = "untouched" if dead else "WRITTEN"
                 print(f"LOGITS-DEVICE-CHECK {case.name} ({case.threads} threads): {'ok' if good else 'FAIL'} "
-                      f"max {worst:.2f} bf16 steps from float64; rows past the step {rest}")
+                      f"{bad} of {want.numel()} logits differ from the CPU's bits; rows past the step {rest}")
             if a.time:
                 timing(lib, "this tree")
             if a.baseline:
@@ -178,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"LOGITS-DEVICE-CHECK: FAIL {type(exc).__name__}: {' '.join(str(detail).split())[:400]}")
         return 1
     print(f"LOGITS-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases: v41_index_logits against the CPU "
-          f"runtime's sum_h relu(q_h . k_t) w_h in float64, within one bf16 step")
+          f"runtime's FP4 scores (_fp4_scores), bit for bit")
     return 0 if ok else 1
 
 

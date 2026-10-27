@@ -22,6 +22,12 @@ repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/no
             and at every position the draft block the release's forward_spec proposes from there
     tau     --result OUT --k 1 2 4 5         the speculative loop over those drafts at each k: one
             `DSPARK-ACCEPT: k=<k> tau=<x> per-token=<p> over <n> steps` line each, then the summary line
+    indexcap --ref REF --ckpt DIR --layers N --layer L --prompt F --to DIR    (under torchrun)
+            the reference model prefills the prompt; each rank saves what layer L's indexer computes
+            (rank<r>.pt): wq_b's output before RoPE, q and k before and after fp4_act_quant, the head weights, its
+            index_score before and after the all_reduce, and q again through wq_b without the activation quant
+            (the FP8 weight dequantized, a bf16 GEMM, as MPK runs it), rotated as the reference rotates.
+            scripts/index_fp4_proof.py scores MPK's FP4 indexer against them
 
 The cut matches the MPK side: W4A8_DIAG_LAYERS=N plans layers 0..N-1, and W4A8_DROP_ENGRAM=1 drops Engram there,
 as engram_layer_ids=[] does here. MPK reports ids only (its argmax runs in the kernel), so agreement is measured on
@@ -216,6 +222,88 @@ def run(a) -> int:
     if rank == 0:
         a.to.write_text(json.dumps({"layers": a.layers, "rev": REV, "prompt": ids, "steps": steps,
                                     "swiglu_limit": args.swiglu_limit}) + "\n")
+    dist.destroy_process_group()
+    return 0
+
+
+def indexcap(a) -> int:
+    import torch
+    import torch.distributed as dist
+    import torch.nn.functional as F
+
+    sys.path.insert(0, str(a.ref))
+    import model as release
+    from safetensors.torch import load_model
+
+    world, rank = int(os.environ["WORLD_SIZE"]), int(os.environ["RANK"])
+    if world != MP:
+        raise SystemExit(f"indexcap: {world} processes; the shards are MP={MP}")
+    dist.init_process_group("nccl")
+    torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
+    torch.set_default_dtype(torch.bfloat16)
+    ids = json.loads(a.prompt.read_text())
+    length = -(-(len(ids) + 1) // SEQ_ALIGN) * SEQ_ALIGN
+    args = release.ModelArgs(**cut_config(json.loads((a.ref / "config.json").read_text()), a.layers, length))
+    with torch.device("cuda"):
+        model = release.Transformer(args)
+    load_model(model, str(a.ckpt / f"model{rank}-mp{world}.safetensors"))
+    torch.set_default_device("cuda")
+    indexer = model.layers[a.layer].attn.indexer
+    if indexer is None or indexer.wq_b.weight.dtype != torch.float8_e4m3fn:
+        raise SystemExit(f"indexcap: layer {a.layer} has no indexer with an FP8 wq_b")
+    cap, live = {}, [False]
+    quant, reduce = release.fp4_act_quant, release.dist.all_reduce
+
+    def fp4(x, *args, **kw):  # q is [b, s, heads, d], k [b, n, d]
+        if live[0]:
+            cap["q_in" if x.dim() == 4 else "k_in"] = x.detach().clone().cpu()
+        out = quant(x, *args, **kw)
+        if live[0]:
+            cap["q_fp4" if x.dim() == 4 else "k_fp4"] = x.detach().clone().cpu()
+        return out
+
+    def all_reduce(t, *args, **kw):
+        if live[0] and "score_rank" not in cap:
+            cap["score_rank"] = t.detach().clone().cpu()
+            out = reduce(t, *args, **kw)
+            cap["score"] = t.detach().clone().cpu()
+            return out
+        return reduce(t, *args, **kw)
+
+    forward = indexer.forward
+
+    def wrapped(x, qr, latent, start_pos, offset):
+        live[0] = start_pos == 0
+        try:
+            return forward(x, qr, latent, start_pos, offset)
+        finally:
+            if live[0]:
+                with torch.no_grad():
+                    rd, end = indexer.rope_head_dim, start_pos + x.size(1)
+                    cap["q_pre_rope"] = indexer.wq_b(qr).unflatten(-1, (indexer.n_local_heads, -1)).cpu()
+                    w, s = indexer.wq_b.weight, indexer.wq_b.weight.scale
+                    dq = (w.float() * s.float().repeat_interleave(32, 0)[: w.size(0)]
+                          .repeat_interleave(32, 1)[:, : w.size(1)]).bfloat16()
+                    q = F.linear(qr, dq).unflatten(-1, (indexer.n_local_heads, -1))
+                    release.apply_rotary_emb(q[..., -rd:], indexer.freqs_cis[start_pos:end])
+                    cap["q_noaq_in"] = q.cpu()
+                    cap["weights"] = (indexer.weights_proj(x) * (indexer.softmax_scale * indexer.n_heads**-0.5)).cpu()
+                    cap["ratio"] = indexer.compress_ratio
+                    cap["freqs"] = indexer.freqs_cis[start_pos:end].cpu()  # complex64 [s, rope / 2]
+            live[0] = False
+
+    indexer.forward = wrapped
+    release.fp4_act_quant, release.dist.all_reduce = fp4, all_reduce
+    try:
+        with torch.no_grad():
+            model.forward(torch.tensor([ids], dtype=torch.long), 0)
+    finally:
+        release.fp4_act_quant, release.dist.all_reduce = quant, reduce
+    missing = {"q_in", "q_fp4", "k_in", "k_fp4", "score_rank", "score", "q_noaq_in"} - set(cap)
+    if missing:
+        raise SystemExit(f"indexcap: rank {rank} captured no {sorted(missing)}")
+    a.to.mkdir(parents=True, exist_ok=True)
+    torch.save({**cap, "rank": rank, "world": world, "layer": a.layer, "rev": REV}, a.to / f"rank{rank}.pt")
     dist.destroy_process_group()
     return 0
 
@@ -472,6 +560,11 @@ def main(argv=None) -> int:
     for name in ("ref", "ckpt", "prompt", "mpk", "to"):
         s.add_argument(f"--{name}", type=Path, required=True)
     s.add_argument("--layers", type=int, required=True)
+    s = sub.add_parser("indexcap")
+    for name in ("ref", "ckpt", "prompt", "to"):
+        s.add_argument(f"--{name}", type=Path, required=True)
+    s.add_argument("--layers", type=int, required=True)
+    s.add_argument("--layer", type=int, default=2, help="an index source layer of the cut")
     s = sub.add_parser("judge")
     s.add_argument("--result", type=Path, required=True)
     s.add_argument("--tol", type=float, required=True)
@@ -493,7 +586,7 @@ def main(argv=None) -> int:
     s.add_argument("--k", type=int, nargs="+", default=[1, 2, 4, 5])
     a = p.parse_args(argv)
     commands = {"fetch": fetch, "prompt": prompt, "convert": convert, "run": run, "judge": judge, "dspark": dspark,
-                "prompts": prompts, "accept": accept, "tau": tau}
+                "prompts": prompts, "accept": accept, "tau": tau, "indexcap": indexcap}
     return commands[a.cmd](a)
 
 

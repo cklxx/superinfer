@@ -10,10 +10,10 @@ using kernel::bfloat16;
 constexpr int PAGE = 64;
 __device__ long long qprep_cycles;
 
-__global__ void qprep_kernel(bfloat16 const *q, bfloat16 const *w, bfloat16 const *cos, bfloat16 const *sin,
+__global__ void qprep_kernel(bfloat16 const *q, bfloat16 const *w, float const *cos, float const *sin,
                              uint8_t *q_out, float *w_out, int const *qo, int const *kv, int const *last) {
   long long const c0 = clock64();
-  kernel::v41_index_q_prep_hopper_impl<bfloat16, bfloat16, QP_HEADS, QP_DIM, QP_ROPE, PAGE, true>(
+  kernel::v41_index_q_prep_hopper_impl<bfloat16, float, QP_HEADS, QP_DIM, QP_ROPE, PAGE, true>(
       q, w, cos, sin, q_out, w_out, qo, kv, last);
   __syncthreads();
   if (threadIdx.x == 0) {
@@ -28,20 +28,20 @@ static void *up(void const *host, size_t bytes) {
   return dev;
 }
 
-// q [rows, HEADS * DIM] bf16, w [rows, HEADS] bf16, cos/sin [positions, ROPE / 2] bf16 -> q_out [rows, HEADS * DIM]
-// E4M3 codes, w_out [rows, HEADS] fp32 (the QP_ prefixes dropped; rows past `live` are left as given). The task runs
+// q [rows, HEADS * DIM] bf16, w [rows, HEADS] bf16, cos/sin [positions, ROPE / 2] fp32 -> q_out [rows, HEADS * DIM]
+// index byte layout per head, w_out [rows, HEADS] fp32 (the QP_ prefixes dropped; rows past `live` are left as given). The task runs
 // reps times (the later ones warm); *cycles gets the last launch's clock64 span of thread 0. Returns the CUDA error.
 extern "C" int qprep_run(int threads, int rows, int live, int kv_len, int positions, void const *q, void const *w,
                          void const *cos, void const *sin, void *q_out, void *w_out, int reps, long long *cycles) {
   size_t const nq = (size_t)rows * QP_HEADS * QP_DIM, nw = (size_t)rows * QP_HEADS;
   size_t const nt = (size_t)positions * (QP_ROPE / 2);
   int const qo[2] = {0, live}, kv[2] = {0, (kv_len + PAGE - 1) / PAGE}, last[1] = {kv_len - (kv[1] - 1) * PAGE};
-  void *dq = up(q, nq * 2), *dw = up(w, nw * 2), *dc = up(cos, nt * 2), *ds = up(sin, nt * 2);
+  void *dq = up(q, nq * 2), *dw = up(w, nw * 2), *dc = up(cos, nt * 4), *ds = up(sin, nt * 4);
   void *dqo = up(q_out, nq), *dwo = up(w_out, nw * 4);
   void *dqi = up(qo, sizeof qo), *dkv = up(kv, sizeof kv), *dl = up(last, sizeof last);
   for (int r = 0; r < reps; r++) {
     qprep_kernel<<<1, threads, QP_HEADS * QP_DIM * 4>>>((bfloat16 const *)dq, (bfloat16 const *)dw,
-                                                        (bfloat16 const *)dc, (bfloat16 const *)ds, (uint8_t *)dqo,
+                                                        (float const *)dc, (float const *)ds, (uint8_t *)dqo,
                                                         (float *)dwo, (int const *)dqi, (int const *)dkv,
                                                         (int const *)dl);
   }

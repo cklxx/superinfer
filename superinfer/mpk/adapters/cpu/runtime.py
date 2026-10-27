@@ -39,11 +39,12 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
     kv_compress               C2: each position's fp32 [score | latent] into the state, a completed block softmax-pooled
                               to bf16; C1: the bf16 projection. RMSNorm by compressor.norm, RoPE at index * ratio,
                               E4M3 with one UE8M0 scale per 32 lanes, stored dequantized by compressed index
-    index_k_store             a completed row's index K: RMSNorm by indexer.k_norm, RoPE at index * ratio, E4M3 with
-                              one fp32 power-of-two scale per row
-    index_q_prep              RoPE per index head at the position, E4M3 with a power-of-two scale per head, the scales
-                              folded into the head weights
-    index_logits              sum_h relu(q_h . k) * w_h in fp32 over the compressed rows c < (p + 1) / ratio of row p
+    index_k_store             a completed row's index K: RMSNorm by indexer.k_norm, RoPE at index * ratio, FP4 per 32
+                              with E8M0 scales (the release reference's), as bytes in the index layout (`_pack_fp4`)
+    index_q_prep              RoPE per index head at the position, FP4 the same; head weights * softmax_scale *
+                              heads^-0.5
+    index_logits              the reference's bf16 scores sum_h relu(q_h . k) * w_h (`_fp4_scores`) over the compressed
+                              rows c < (p + 1) / ratio of row p
     index_topk                the index_topk highest, highest first, ties to the lower position, -1 past the valid count
     attend_split              RoPE on q, then one KV head (K = V) over the gathered rows, in ATTN_KV_TILE-row
                               tiles, each with its log-sum-exp
@@ -1017,6 +1018,87 @@ def _cast_pow2(x: torch.Tensor, group: int) -> tuple[torch.Tensor, torch.Tensor]
     return codes.reshape(rows, n), sf.reshape(rows, n // group)
 
 
+
+# The release reference's indexer quantizes q and k to FP4 (inference/model.py Indexer.forward, kernel.py
+# fp4_quant_kernel); index_q_prep and index_k_store store that as bytes in each 128-byte head / row: E2M1 codes two to
+# a byte (element 2j in byte j's low nibble, sign << 3 | magnitude code), then one E8M0 exponent byte per 32 elements,
+# then zeros. INDEX_REF_MP: the reference's tensor-parallel width, whose per-rank head sums (in bf16) index_logits
+# reproduces.
+INDEX_REF_MP = 4
+_FP4_MIDS = (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0)  # between the E2M1 magnitudes 0, .5, 1, 1.5, 2, 3, 4, 6
+_FP4_TWICE = torch.tensor([0, 1, 2, 3, 4, 6, 8, 12])  # twice each magnitude: integers
+
+
+def _cast_fp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """[rows, n] -> (E2M1 nibbles [rows, n] int, E8M0 exponents e [rows, n / 32] int, scale 2^e): fp4_quant_kernel
+    (block 32, E8M0): amax = max(|x|, 6 * 2^-126), s = 2^ceil(log2(amax * fp32(1/6))), x / s to E2M1 round to nearest
+    even, saturating at 6. The sign bit is x's (-0 for a small negative)."""
+    rows, n = x.shape
+    blocks = x.float().reshape(rows, n // 32, 32)
+    amax = blocks.abs().amax(-1, keepdim=True).clamp(min=6 * 2.0 ** -126)
+    sf = amax * torch.tensor(1 / 6, dtype=torch.float32)
+    bits = (sf.view(torch.int32) + 0x007FFFFF) & 0x7F800000
+    a = (blocks / bits.view(torch.float32)).abs()
+    code = sum((a > m) if i % 2 == 0 else (a >= m) for i, m in enumerate(_FP4_MIDS))  # ties to the even code
+    nib = code.int() | (torch.signbit(blocks).int() << 3)
+    return nib.reshape(rows, n), ((bits >> 23) - 127).reshape(rows, n // 32)
+
+
+def _pack_fp4(x: torch.Tensor, width: int) -> torch.Tensor:
+    """[rows, n] -> [rows, width] uint8, the index byte layout (above) of _cast_fp4(x)."""
+    nib, exp = _cast_fp4(x)
+    rows, n = nib.shape
+    out = torch.zeros(rows, width, dtype=torch.uint8)
+    out[:, :n // 2] = (nib[:, 0::2] | (nib[:, 1::2] << 4)).to(torch.uint8)
+    out[:, n // 2:n // 2 + n // 32] = (exp + 127).to(torch.uint8)
+    return out
+
+
+def _unpack_fp4(b: torch.Tensor, n: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """[..., width] uint8 -> (twice the E2M1 values [..., n] int64, exponents [..., n / 32] int64)."""
+    codes = b[..., :n // 2].long()
+    nib = torch.stack([codes & 15, codes >> 4], dim=-1).flatten(-2)
+    val = _FP4_TWICE[nib & 7] * (1 - 2 * (nib >> 3))
+    return val, b[..., n // 2:n // 2 + n // 32].long() - 127
+
+
+def _bf16(x: torch.Tensor) -> torch.Tensor:
+    return x.to(torch.bfloat16).float()
+
+
+def _ftz(x: torch.Tensor) -> torch.Tensor:
+    """fp32 results below 2^-126 flushed to a signed 0, as the megakernel's -use_fast_math (-ftz) does."""
+    return torch.where(x.abs() < 2.0 ** -126, x * 0.0, x)
+
+
+def _fp4_scores(q: torch.Tensor, w: torch.Tensor, k: torch.Tensor, group: int | None = None) -> torch.Tensor:
+    """One row's index logits (_index_logits): q [heads, idim] and k [n, idim] in the index byte layout, w [heads]
+    -> [n] fp32 holding bf16 values. Every fp32 operation flushes as the device's (`_ftz`); a block term's factor
+    2^(e_q + e_k - 2) has its fp32 exponent byte clamped to [0, 254] as v41_index_logits does (0: the factor is 0).
+    `group`: heads per reference rank (default heads / INDEX_REF_MP)."""
+    heads, idim = q.shape
+    n = k.shape[0]
+    if group is None:
+        group = heads // INDEX_REF_MP if heads % INDEX_REF_MP == 0 else heads  # the device asserts the former
+    (qv, qe), (kv, ke) = _unpack_fp4(q, idim), _unpack_fp4(k, idim)
+    isum = torch.einsum("hbd,tbd->htb", qv.reshape(heads, -1, 32), kv.reshape(n, -1, 32))  # exact integers
+    field = (qe[:, None] + ke[None] + 125).clamp(0, 254)
+    factor = torch.where(field > 0, torch.pow(2.0, (field - 127).double()), 0.0)
+    terms = _ftz((isum.double() * factor).float())  # exact: |isum| < 2^13
+    dot = terms[..., 0]
+    for b in range(1, terms.shape[-1]):
+        dot = _ftz(dot + terms[..., b])
+    d = _bf16(dot)
+    m = _bf16(_ftz(torch.where(d > 0, d, 0.0) * w.float()[:, None]))  # [heads, n]; relu
+    total = torch.zeros(n)
+    for g in range(0, heads, group):
+        part = m[g]
+        for h in range(g + 1, g + group):
+            part = _ftz(part + m[h])
+        total = _ftz(total + _bf16(part))
+    return _bf16(total)
+
+
 def _handle(layer: int) -> torch.Tensor:
     """What a store op leaves in the env under its cache name: the layer whose store a later op reads (the plan's
     dataflow: a layer that is not a source reads the latest tensor of the name, its source's)."""
@@ -1058,9 +1140,9 @@ def _kv_compress(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -
 
 
 def _index_k_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    """index_attn.py:221 store_index_kv: KProject(kv_c) through RMSNorm by indexer.k_norm, RoPE at compressed
-    index * ratio, E4M3 with one fp32 power-of-two scale per token (FP8_FLOAT32_SF_INDEX_KV_FORMAT), stored at the
-    compressed index, for a completing row only (as v41_index_k_store_hopper.cuh)."""
+    """The release reference's index K (model.py Indexer.forward): KProject(kv_c) through RMSNorm by indexer.k_norm,
+    RoPE at compressed index * ratio, then FP4 (fp4_act_quant(k, 32)) as `_pack_fp4`'s bytes, stored at the compressed
+    index, for a completing row only (as v41_index_k_store_hopper.cuh). k_scale is not written."""
     ratio = rt.shape().compress_ratios[op.layer]
     k_in = env["index_k_proj"].float()
     store = rt._index_k.setdefault((op.layer, slot), {})
@@ -1070,46 +1152,45 @@ def _index_k_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int)
         c = p // ratio
         row = _rmsnorm_rows(k_in[t:t + 1], rt.weight(op, "indexer.k_norm.weight"), float(rt.cfg["rms_norm_eps"]))
         row = _rope_rows(row, torch.tensor([c * ratio]), rt._inv_freqs[op.layer])
-        codes, sf = _cast_pow2(row, row.shape[-1])
-        store[c] = codes[0] * sf[0]  # dequantized index K, fp32
+        store[c] = _pack_fp4(_bf16(row), row.shape[-1])[0]
     return {"k": _handle(op.layer), "k_scale": _handle(op.layer)}
 
 
 def _index_q_prep(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    """index_attn.py:252 _quantize_q: RoPE on each index head at the token's position, E4M3 with one fp32
-    power-of-two scale per head; :56 non_mx_index_query folds the scales into the head weights,
-    w = float(weights_proj(x)) * q_scale (as v41_index_q_prep_hopper.cuh)."""
+    """The release reference's index query (model.py Indexer.forward): RoPE on each index head at the token's
+    position, then FP4 (fp4_act_quant(q, 32)) as `_pack_fp4`'s bytes per head; the head weights
+    bf16(weights_proj(x) * softmax_scale * heads^-0.5) (as v41_index_q_prep_hopper.cuh)."""
     heads, idim = op.outputs["q"][1:]
     q_in, w_in = env["index_q_bf16"].float(), env["index_w_bf16"].float()
-    qs, ws = [], []
+    scale = torch.tensor(idim ** -0.5 * heads ** -0.5, dtype=torch.float32)
+    qs = []
     for t, p in enumerate(_positions(position, q_in.shape[0])):
         rows = _rope_rows(q_in[t].reshape(heads, idim), torch.tensor([p]).expand(heads), rt._inv_freqs[op.layer])
-        codes, sf = _cast_pow2(rows, idim)  # [heads, idim], [heads, 1]
-        qs.append(codes)
-        ws.append(w_in[t] * sf[:, 0])
-    return {"q": torch.stack(qs), "weights": torch.stack(ws)}
+        qs.append(_pack_fp4(rows, idim))
+    return {"q": torch.stack(qs), "weights": _bf16(_bf16(w_in) * scale)}
 
 
 def _index_logits(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    """Each row scores every index-K row it may see: sum_h relu(q_h . k_t) * w_h in fp32 (index_attn.py:120-125,
-    torch_candidate_mqa_logits; DeepInfer keeps fp32 logits). Row t at p_t sees compressed rows c < (p_t + 1) /
-    ratio (dspark-multirow.md, the per-row NUM_VALID). Device difference: v41_index_hopper.cuh rounds the logits to
-    bf16 before the top-k, which can change ties."""
+    """Each row scores every index-K row it may see, as the release reference's Indexer.forward does in bf16 on FP4 q
+    and k (model.py: einsum, relu, * weights, sum over a rank's heads, all_reduce): per head the exact dot of the E2M1
+    values (block sums of integers times 2^(e_q + e_k), the 4 block terms added in fp32 in order) rounded to bf16, relu,
+    times w_h rounded to bf16; the INDEX_REF_MP groups of heads each summed in fp32 in head order and rounded to bf16,
+    then the group sums added in fp32 and rounded to bf16 (the reference's NCCL bf16 sum may differ by an ulp). Row t
+    at p_t sees compressed rows c < (p_t + 1) / ratio (dspark-multirow.md, the per-row NUM_VALID). As
+    v41_index_hopper.cuh, bit for bit."""
     shape = rt.shape()
     source = int(env["k"][0])
     ratio = shape.compress_ratios[source]
     store = rt._index_k.get((source, slot), {})
-    q, w = env["q"].float(), env["weights"].float()
-    rows = q.shape[0]
+    q, w = env["q"], env["weights"].float()
+    rows = w.shape[0]
     valid = [(p + 1) // ratio for p in _positions(position, rows)]
     width = max(valid)
     out = torch.full((rows, max(width, 1)), -math.inf, dtype=torch.float32)
     if width:
-        keys = torch.stack([store[c] for c in range(width)])  # [N, idim]
+        keys = torch.stack([store[c] for c in range(width)])
         for t in range(rows):
-            n = valid[t]
-            scores = torch.einsum("hd,td->ht", q[t], keys[:n]).relu() * w[t][:, None]
-            out[t, :n] = scores.sum(dim=0)
+            out[t, :valid[t]] = _fp4_scores(q[t], w[t], keys[:valid[t]])
     return {"out": out, "out_valid": torch.tensor(valid)}
 
 
