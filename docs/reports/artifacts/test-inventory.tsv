@@ -442,3 +442,6 @@ tests/mpk/test_launch.py	test_the_snapshot_already_on_the_disk_counts_toward_the
 tests/mpk/test_node_run.py	test_a_kernel_that_never_reaches_its_first_warmup_is_stopped_by_name	KEEP	node-run.sh hang watch after [MPK INIT] (new)
 tests/mpk/test_node_run.py	test_a_kernel_that_reaches_its_first_warmup_runs_to_the_verdict	KEEP	node-run.sh hang watch after [MPK INIT] (new)
 tests/mpk/test_node_collect.py	test_the_collection_holds_the_run_and_its_md5_names_the_tarball	KEEP	node-collect.sh: run dirs, redacted env, md5 last line (new)
+tests/mpk/test_diagnostic.py	test_each_switch_plans_world_4_and_names_itself	KEEP	W4A8_DIAG_* dry run at world 4, the 4xH200 hang isolation (new)
+tests/mpk/test_diagnostic.py	test_a_bad_value_is_refused_by_name	KEEP	W4A8_DIAG_* dry run at world 4, the 4xH200 hang isolation (new)
+tests/mpk/test_launch.py	test_evidence_refuses_a_diagnostic_run	KEEP	launch_guard evidence: a DIAG console is never evidence (new)

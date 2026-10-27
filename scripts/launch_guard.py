@@ -189,6 +189,9 @@ def evidence(stage: str, run: Path) -> int:
         return 0 if ok else 1
     ok &= row("verdict", any(last.startswith(f"{t}: PASS ") for t in TAGS[stage]) and "dry-run" not in last.lower(),
               f"last line of console.txt: {last[:160]!r}")
+    diag = next((line for line in lines if line.startswith("DIAG ")), None)  # W4A8_DIAG_*, diagnostic.py
+    ok &= row("faithful", diag is None, f"{diag}: a diagnostic configuration is never evidence" if diag else
+              "no DIAG line: the release configuration")
     reports = (run / "report.jsonl").read_text().splitlines() if (run / "report.jsonl").is_file() else []
     if not reports:
         row("report", False, f"no report.jsonl lines in {run}")

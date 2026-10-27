@@ -59,6 +59,7 @@ from typing import Any
 
 import numpy as np
 
+from superinfer.mpk.adapters.mirage import diagnostic
 from superinfer.mpk.adapters.mirage.bind import HBM_FRACTION
 
 ENGINE = "mpk"
@@ -231,11 +232,13 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     from superinfer.mpk.builders.weights import map_parameters, open_checkpoint
 
     index = open_checkpoint(model)
-    cfg = index.config
+    if diag := diagnostic.describe(index.config):
+        log(f"DIAG {diag}")
+    cfg = diagnostic.config(index.config)
     text = cfg.get("text_config", cfg)
     argmax_tasks = _argmax_tasks(text["vocab_size"], runtime_name, world)
     plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, argmax_tasks=argmax_tasks,
-                           drop_engram_layers=DROP_ENGRAM)
+                           drop_engram_layers=DROP_ENGRAM, **diagnostic.plan_options())
     log(f"plan: {len(plan.ops)} ops, activations {plan.dtype}, weights {plan.weights}, "
         f"{plan.param_bytes / 2**30:.2f} GiB")
     t = time.perf_counter()
@@ -254,7 +257,9 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     if world > 1 and rank is None:
         collectives = len(runtime.shards[0].allreduces)
     log(f"layout: {world} rank{'s' if world > 1 else ''}, {collectives} collectives per token")
-    report = load_checkpoint(model, take)
+    # a diagnostic plan leaves layers or the hc weights out: their bytes are not read at all
+    wanted = None if diag is None else (lambda name: name in runtime.weights.entries or name in runtime.weights.scale_of)
+    report = load_checkpoint(model, take, wanted=wanted)
     load_s = time.perf_counter() - t
     log(f"loaded {report.tensors} tensors in {load_s:.1f}s on {runtime.metrics()['runtime']}")
     device = runtime_name == "mirage"
@@ -524,9 +529,12 @@ def target_plan(world: int, protocol: Protocol | None = None, *, fixture_root: P
         index = fixture.fixture_index(cfg)
     else:
         index = weights.release_index()
-    cfg = index.config
+    if diag := diagnostic.describe(index.config):
+        log(f"DIAG {diag}")
+    cfg = diagnostic.config(index.config)
     text = cfg.get("text_config", cfg)
-    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
+    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM,
+                           **diagnostic.plan_options())
     pmap = weights.map_parameters(index, plan)
     shards, kinds = None, {}
     if world == 1:
@@ -774,15 +782,17 @@ def bench_eight(model: Path, protocol: Protocol, *, alpha: float | None = ALPHA_
     from superinfer.mpk.builders.tp_shard import tp_shards
 
     index = weights.open_checkpoint(model)
-    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
-    shards = tp_shards(plan, world, config=index.config)  # check_tp_shards fixes every rank's allreduce count
+    cfg = diagnostic.config(index.config)
+    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM,
+                           **diagnostic.plan_options())
+    shards = tp_shards(plan, world, config=cfg)  # check_tp_shards fixes every rank's allreduce count
     layers = [c.get("text_config", c)["num_hidden_layers"]
               for c in (index.config, json.loads(weights.FIXTURE_CONFIG.read_text()))]
     if layers[0] != layers[1] or plan.weights != "w4a8":
         raise Refused(f"{world}-card model must be the {layers[1]}-layer W4A8 release; it has {layers[0]} layers and "
                       f"{plan.weights} weights")
     counts = [len(s.allreduces) for s in shards]
-    want = 2 * layers[1] + 1
+    want = 2 * cfg.get("text_config", cfg)["num_hidden_layers"] + 1  # W4A8_DIAG_LAYERS cuts the plan, not the model
     if counts != [want] * world:
         raise Refused(f"device model collective counts {counts}; expected {want} collectives per rank/token")
     wire.require_engram_support(shards[0].plan)  # before an MPI launch or any weight upload
@@ -844,7 +854,10 @@ def bench_rank(argv: list[str]) -> int:
         reports = comm.gather(report, root=0)
         if rank == 0:
             if any(r["first_ids"] != report["first_ids"] for r in reports):
-                raise Refused(f"first output ids differ across the {world} ranks")
+                if not diagnostic.local_allreduce():
+                    raise Refused(f"first output ids differ across the {world} ranks")
+                # each rank decodes from its own partial sums: their ids are expected to differ
+                print(f"DIAG first ids per rank (local allreduce): {[r['first_ids'] for r in reports]}", flush=True)
             report["peak_hbm_bytes"] = max(r["peak_hbm_bytes"] for r in reports)
             report["torch_peak_bytes"] = max(r["torch_peak_bytes"] for r in reports)
             report["timing_rank"] = 0
