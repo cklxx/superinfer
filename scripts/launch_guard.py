@@ -1,4 +1,4 @@
-"""Launch guards for the four stages of docs/reports/launch-readiness.md. CPU only; nothing here queries a device.
+"""Launch guards for the stages of docs/reports/launch-readiness.md. CPU only; nothing here queries a device.
 
     python -m scripts.launch_guard envelope STAGE                 # minutes, dollars and abort points of a stage
     python -m scripts.launch_guard credit STAGE [--balance USD]   # refuse to start below 1.25 x the envelope
@@ -7,7 +7,7 @@
     python -m scripts.launch_guard evidence STAGE RUNDIR          # the one line that turns a stage green
 
 Every row prints `OK <name>: ...` or `FAIL <name>: ...`; exit 0 only when every row is OK.
-STAGE is one of single, single-real, eight, dspark.
+STAGE is one of single, single-real, four, eight, dspark.
 """
 
 from __future__ import annotations
@@ -71,6 +71,13 @@ STAGES = {
          (35, "OK plan: world=8 weights=w4a8 collectives/token=[81]*8 and LINK rank 0..7"),
          (75, "[MPK INIT] in all eight rank-*.stdout (100 warmups must fit before T+120)"), (120, "a BENCH-eight-W4A8 verdict line"),
          (130, "instance destroyed"))),
+    "four": Stage(
+        4, 23.93, "vast.ai 4xH200 offer 45686955 at $23.93/h, HANDOFF-superinfer.md section 11 (not yet rented)",
+        (("boot, node-bootstrap.sh, with the 476 GB download in parallel", 30),
+         ("bench-eight-w4a8.sh --world 4, W4A8_LOCAL_DIR linked, LAUNCH_CAP_MIN", 90),
+         ("copy lab/runs off, node-clean-check.sh, destroy", 10)),
+        ((30, "NODE-PREFLIGHT: PASS and the snapshot complete (48 shards, 510,286,023,000 B)"),
+         (120, "a BENCH-eight-W4A8 verdict line"), (130, "instance destroyed"))),
     "dspark": Stage(
         8, 48.95, "the eight-card rate; DSpark runs inside the eight-card engine",
         (("none: no device executor", 0),), (),
@@ -159,7 +166,7 @@ def convert_needed(src: Path) -> int:
 
 
 # --- evidence ------------------------------------------------------------------------------------------------------
-TAGS = {"single": ("SMOKE-W4A8", "BENCH-W4A8"), "eight": ("BENCH-eight-W4A8",)}
+TAGS = {"single": ("SMOKE-W4A8", "BENCH-W4A8"), "four": ("BENCH-eight-W4A8",), "eight": ("BENCH-eight-W4A8",)}
 RECOMPUTED = ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "decode_tok_s", "e2e_tok_s")
 
 
@@ -189,7 +196,7 @@ def evidence(stage: str, run: Path) -> int:
         return 1
     r = json.loads(reports[-1])
     protocol = sc.asdict(sc.PROTOCOL)
-    world = 8 if stage == "eight" else 1
+    world = {"four": 4, "eight": 8}.get(stage, 1)
     # a stale verdict: the bench line names the layout its numbers are from (ffb0643), and the numbers are this report's
     layout = f"[layout {(world, world, world)}]"
     ttft = re.search(r"\bttft (\S+) ms", last)
@@ -223,11 +230,12 @@ def evidence(stage: str, run: Path) -> int:
                   + (f"; differ (reported, recomputed): {diff}" if diff else ": equal"))
     if stage == "eight":
         ok &= row("collectives", r.get("collectives_per_token") == 81, f"{r.get('collectives_per_token')} per token")
+    if world > 1:
         ranks = r.get("rank_metrics") or []
-        ok &= row("ranks", len(ranks) == 8, f"{len(ranks)} rank_metrics")
-        stdout = [run / f"rank-{i}.stdout" for i in range(8)]
+        ok &= row("ranks", len(ranks) == world, f"{len(ranks)} rank_metrics")
+        stdout = [run / f"rank-{i}.stdout" for i in range(world)]
         ok &= row("rank logs", all(p.is_file() and not p.read_text().startswith("UNMEASURED") for p in stdout),
-                  "rank-0..7.stdout written by the launched ranks")
+                  f"rank-0..{world - 1}.stdout written by the launched ranks")
         topo = run / "topology.txt"
         ok &= row("topology", topo.is_file() and "UNMEASURED" not in topo.read_text(), "nvidia-smi topo -m captured")
     verdict = "GREEN" if ok else "NOT GREEN"
