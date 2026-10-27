@@ -1476,7 +1476,7 @@ def _placeholder_weights(torch: Any, plan: Any, pmap: Any) -> dict[tuple[int, st
 
 def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
                   packed_release: bool = False, world: int = 1, rank: int = 0,
-                  compile_to: Path | None = None, engram_host: bool = False) -> int:
+                  compile_to: Path | None = None, engram_host: bool = False, drop_engram: bool = False) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -1492,19 +1492,27 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     through nvcc into that directory (`_compile_through_nvcc`): the whole plan's megakernel built for sm_`target_cc`,
     never launched.
     `engram_host` (a config.json, world 1): the host-resident Engram module plan (`build_engram_host_plan`) instead
-    of the decoder, each layer's table an uninitialized CPU placeholder standing in for the pinned host mapping."""
+    of the decoder, each layer's table an uninitialized CPU placeholder standing in for the pinned host mapping.
+    `drop_engram`: the decoder without its Engram lookups (`drop_engram_layers=True`), the scope the benches run
+    under W4A8_DROP_ENGRAM=1 (single_card.release_cut); the plan records the dropped layers."""
     from superinfer.mpk.builders import weights as plan_weights
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.engram import build_engram_host_plan
 
     shape_only = source.is_file()
     cfg = json.loads(source.read_text()) if shape_only else plan_weights.open_checkpoint(source).config
+    if engram_host and drop_engram:
+        print("REGISTER-ONLY refused: --engram-host and --drop-engram are exclusive")
+        return 1
     if engram_host and (not shape_only or world != 1):
         print("REGISTER-ONLY refused: --engram-host registers from a config.json, world 1 (every rank runs the same "
               "module over the one host copy)")
         return 1
     plan = (build_engram_host_plan(cfg) if engram_host
-            else build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1))
+            else build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1,
+                                 drop_engram_layers=drop_engram))
+    if plan.dropped_engram_layers:
+        print(f"REGISTER-ONLY Engram dropped: layers {list(plan.dropped_engram_layers)} (W4A8_DROP_ENGRAM scope)")
     try:
         require_engram_support(plan)
     except WiringError as exc:
@@ -1636,6 +1644,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --register-only: then compile the registered plan through nvcc into DIR (no launch)")
     p.add_argument("--engram-host", action="store_true",
                    help="with --register-only CONFIG: the host-resident Engram module plan instead of the decoder")
+    p.add_argument("--drop-engram", action="store_true",
+                   help="with --register-only: the decoder without its Engram lookups (the W4A8_DROP_ENGRAM scope)")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
@@ -1666,7 +1676,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.register_only:
         return register_only(a.register_only, a.tokens, [int(t) for t in a.prompt.split(",")],
                              target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
-                             rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host)
+                             rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host,
+                             drop_engram=a.drop_engram)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only, --register-only or --coverage")
