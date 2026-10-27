@@ -26,7 +26,8 @@
 // not split-k) and the active list is in ascending id order, as route_tokens
 // and the v41_permute helper write it. One task (grid 1,1,1); any blockDim.x
 // that is a multiple of 32; one warp per row (rows past the warps wrap), each
-// row's scores in its lanes' registers. No shared memory.
+// row's scores in its lanes' registers. Shared memory: one bit per expert,
+// (NUM_EXPERTS + 31) / 32 words, the experts any row picked.
 
 namespace kernel {
 
@@ -55,6 +56,13 @@ __device__ __forceinline__ void
   int *active = static_cast<int *>(active_ptr);
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   int const num_warps = blockDim.x / 32;
+  // the experts any row picked, a bit each, in shared memory: the active list without re-reading indices
+  constexpr int WORDS = (NUM_EXPERTS + 31) / 32;
+  extern __shared__ char smem[];
+  unsigned *used_bits = reinterpret_cast<unsigned *>(smem);
+  for (int i = threadIdx.x; i < WORDS; i += blockDim.x) {
+    used_bits[i] = 0u;
+  }
 
   for (int i = threadIdx.x; i < NUM_EXPERTS * num_rows; i += blockDim.x) {
     indices[i] = 0;
@@ -111,6 +119,12 @@ __device__ __forceinline__ void
       picked[slot] = __shfl_sync(0xffffffff, mine, best_id % 32);
       denominator += picked[slot];
     }
+#pragma unroll
+    for (int slot = 0; slot < TOPK; ++slot) { // lane slot marks pick slot (off the picks' dependency chain)
+      if (lane == slot % 32) {
+        atomicOr(&used_bits[picked_id[slot] / 32], 1u << (picked_id[slot] % 32));
+      }
+    }
     if (lane == 0) {
 #pragma unroll
       for (int slot = 0; slot < TOPK; ++slot) {
@@ -123,18 +137,14 @@ __device__ __forceinline__ void
   }
   __syncthreads();
 
-  // active expert ids, ascending: one warp scans the routing map in order
+  // active expert ids, ascending: one warp scans the picked bits in order (re-reading the routing map from global
+  // memory was num_rows dependent round trips per 32 experts)
   if (warp == 0) {
     int count = 0;
     for (int base = 0; base < NUM_EXPERTS; base += 32) {
-      int e = base + lane;
-      bool used = false;
-      if (e < NUM_EXPERTS) {
-        for (int row = 0; row < num_rows; ++row) {
-          used = used || indices[e * num_rows + row] != 0;
-        }
-      }
-      unsigned mask = __ballot_sync(0xffffffff, used);
+      int const e = base + lane;
+      unsigned const mask = used_bits[base / 32];
+      bool const used = (mask >> lane) & 1u;
       if (used) {
         active[count + __popc(mask & ((1u << lane) - 1))] = e;
       }
