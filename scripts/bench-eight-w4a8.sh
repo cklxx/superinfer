@@ -7,7 +7,7 @@
 # Node: W4A8_LOCAL_DIR=/workspace/src scripts/bench-eight-w4a8.sh --model /workspace/rank-cache  (links, 0 B copied)
 set -euo pipefail
 trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "BENCH-eight-W4A8: FAIL shell setup exited $rc"; fi' EXIT
-export TMPDIR=/workspace/tmp
+export TMPDIR=/data/tmp
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 # LAUNCH_CAP_MIN (default 90) caps the whole run, fetch or link included; TERM reaches mpirun through the process

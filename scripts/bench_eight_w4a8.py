@@ -1,14 +1,13 @@
-"""Fetch only each serving rank's byte ranges, then run the existing eight-layout bench.
+"""Describe local rank views by default, or copy rank byte ranges with --copy.
 
-Sparse safetensors retain original headers/shapes: the existing rank loader takes the
-same slices as the downloader. Holes are never uploaded. Each rank has its own directory;
-no complete release is downloaded. Completed chunks are durable and resumable.
+Manifest mode reads only snapshot metadata during fetch. Each loader later preads
+its selected payload ranges from that snapshot. Copy mode retains durable,
+resumable sparse safetensors and can fetch ranges over HTTP.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
-import itertools
 import json
 import math
 import os
@@ -40,18 +39,7 @@ def row(name, ok, reason):
     return ok
 
 
-def ranges(shape, cut, width):
-    """Contiguous byte intervals of a rectangular rank slice, without allocating tensors."""
-    if cut is None:
-        return
-    pivot = len(shape) - 1
-    while pivot > 0 and cut[pivot].start == 0 and cut[pivot].stop == shape[pivot]:
-        pivot -= 1
-    stride = math.prod(shape[pivot + 1:]) * width
-    strides = [math.prod(shape[i + 1:]) for i in range(pivot)]
-    for coords in itertools.product(*(range(s.start, s.stop) for s in cut[:pivot])):
-        base = sum(c * s for c, s in zip(coords, strides)) * width
-        yield base + cut[pivot].start * stride, base + cut[pivot].stop * stride
+from superinfer.engine._manifest import ranges, read_tensor
 
 
 LOCAL_DIR = os.environ.get("W4A8_LOCAL_DIR")  # a snapshot already on the node: read bytes, do not re-download
@@ -106,15 +94,45 @@ def safe_name(name):
     return name
 
 
-def fetch(root, cut, ranks=range(8), verify_release=False):
+def rank_manifest(headers, source_dir, cache, rank, experts):
+    """Describe a rank from headers alone; does not read or create payloads."""
+    from superinfer.mpk.builders.tp_shard import rank_slice
+    from superinfer.mpk.builders.weights import _WIDTH, release_index
+
+    allowed = release_index().tensors
+    manifest = {"rank": rank, "world": 8, "headers": {}, "tensors": {}}
+    total = 0
+    for name, (raw, header) in headers.items():
+        source = str((Path(source_dir) / name).resolve())
+        manifest["headers"][name] = str((cache / (name + ".header")).resolve())
+        for tensor, entry in header.items():
+            canonical = tensor.removeprefix("model.")
+            if canonical not in allowed or canonical.startswith("mtp."):
+                continue
+            shape = entry["shape"]
+            sl = rank_slice(tensor, shape, rank, 8, experts)
+            if sl is None:
+                continue
+            width = _WIDTH[entry["dtype"]]
+            if entry["data_offsets"][1] - entry["data_offsets"][0] != math.prod(shape) * width:
+                raise ValueError(f"invalid stored shape for {tensor}")
+            manifest["tensors"][tensor] = dict(entry, source=source, data_start=len(raw),
+                                                slice=[[s.start, s.stop] for s in sl])
+            total += sum(hi - lo for lo, hi in ranges(shape, sl, width))
+    return manifest, total
+
+
+def fetch(root, cut, ranks=range(8), verify_release=False, no_copy=True):
     from superinfer.mpk.builders.tp_shard import rank_slice
     from superinfer.mpk.builders.weights import _WIDTH
 
+    if no_copy and not LOCAL_DIR:
+        raise ValueError("--no-copy requires W4A8_LOCAL_DIR pointing to the local snapshot")
     endpoint = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
     base = f"{endpoint}/{REPO}/resolve/{REV}"
     cache = root / REV
     cache.mkdir(parents=True, exist_ok=True)
-    # Only metadata is shared; tensor payloads are fetched independently for each rank.
+    # Metadata is shared. Manifest mode leaves every payload in the source snapshot.
     for name in ("config.json", "model.safetensors.index.json", "tokenizer.json", "tokenizer_config.json"):
         path = cache / name
         if not path.exists():
@@ -148,22 +166,27 @@ def fetch(root, cut, ranks=range(8), verify_release=False):
             entry = actual.get(name)
             if entry is None or tuple(entry["shape"]) != tensor.shape or entry["dtype"] != tensor.dtype:
                 raise ValueError(f"release header differs from pinned byte plan: {name}")
-    experts = cut["plan"].derived["n_routed_experts"][0]
+    config = json.loads((cache / "config.json").read_text())
+    experts = config.get("text_config", config).get("n_routed_experts", cut["plan"].derived["n_routed_experts"][0])
     for rank in ranks:
         dest = cache / f"rank-{rank}"
         dest.mkdir(exist_ok=True)
         for name in ("config.json", "model.safetensors.index.json", "tokenizer.json", "tokenizer_config.json"):
             shutil.copyfile(cache / name, dest / name)
-        if LOCAL_DIR:
-            # The rank loader reads only its slices (rank_tensor) out of an mmap, and a sparse rank file keeps the
-            # source's header and offsets, so the source shard itself serves the same bytes: link, never copy.
-            for name in headers:
-                link = dest / name
-                if link.is_symlink() or link.exists():
-                    link.unlink()
-                link.symlink_to(Path(LOCAL_DIR).resolve() / name)
-            print(f"LINK rank {rank}: {len(headers)} shards -> {LOCAL_DIR}; 0 B copied", flush=True)
+        if no_copy:
+            manifest, total = rank_manifest(headers, LOCAL_DIR, cache, rank, experts)
+            for entry in manifest["tensors"].values():
+                if not Path(entry["source"]).is_file():
+                    raise ValueError(f"missing manifest source: {entry['source']}")
+            path = cache / f"rank-{rank}.manifest.json"
+            path.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
+            link = dest / "manifest.json"
+            if link.is_symlink():
+                link.unlink()
+            link.symlink_to(Path("..") / path.name)
+            print(f"MANIFEST rank {rank}: {path.stat().st_size} B; payload reads/load={total} B", flush=True)
             continue
+        (dest / "manifest.json").unlink(missing_ok=True)
         journal = dest / "completed.jsonl"
         completed = set()
         if journal.exists():
@@ -225,6 +248,61 @@ def fetch(root, cut, ranks=range(8), verify_release=False):
     return cache / "rank-0"
 
 
+def cpu_fixture(model, no_copy):
+    """Execute all eight CPU ranks, without pretending CPU timing predicts a device run.
+
+    Uses the existing REPORT fields; timing fields are null in this untimed equivalence check.
+    """
+    import torch
+    from superinfer.engine._safetensors import load_checkpoint
+    from superinfer.mpk.adapters.mirage import single_card as sc
+    from superinfer.mpk.builders import weights
+    from superinfer.mpk.builders.bind import bind_runtime
+    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+
+    torch.set_num_threads(1)
+    index = weights.open_checkpoint(LOCAL_DIR)
+    cfg = index.config
+    protocol = sc.Protocol(prompt=2, out=2, warmup=0, reps=2)
+    plan = build_v41_graph(cfg, seq_len=protocol.prompt, max_new=protocol.out)
+    cut = {"plan": plan}
+    model = fetch(model, cut, no_copy=no_copy)
+    runtime = bind_runtime(plan, device="cpu", world=8, config=cfg,
+                           weights=weights.map_parameters(index, plan),
+                           max_batch_size=1, max_model_len=4)
+    from superinfer.mpk.builders.tp_shard import rank_tensor
+    for rank, rt in enumerate(runtime.ranks):
+        def take(name, dtype, shape, data):
+            if name not in rt.weights.entries and name not in rt.weights.scale_of:
+                return
+            part = rank_tensor(name, dtype, shape, data, rank, 8,
+                               plan.derived["n_routed_experts"][0])
+            rt.load_weight(name, dtype, tuple(part.shape), memoryview(part.view(torch.uint8).numpy()))
+        load_checkpoint(model.parent / f"rank-{rank}", sliced_loader(rt, plan, rank, 8) if no_copy else take)
+    outputs = []
+    for _ in range(protocol.reps):
+        row = runtime.prefill(0, [1, 2])
+        ids = [int(row.argmax())]
+        ids.append(int(runtime.decode([0], [ids[-1]], [2])[0].argmax()))
+        runtime.free(0)
+        outputs.append(ids)
+    reps = [sc.stats([(0, -1)], protocol.prompt, protocol.out) for _ in outputs]
+    collectives = len(runtime.shards[0].allreduces)
+    report = dict(protocol=sc.asdict(protocol), engine=sc.ENGINE, runtime="cpu", dtype=plan.dtype,
+                  weights=plan.weights, model=str(Path(LOCAL_DIR).resolve()), fixture=cfg.get("fixture"),
+                  device="cpu", commit=sc._commit(), **sc.report_metrics(reps, protocol),
+                  peak_hbm_bytes=None, torch_peak_bytes=None, first_ids=outputs[0],
+                  out_lengths=list(map(len, outputs)), deterministic=all(o == outputs[0] for o in outputs),
+                  drift=[], drift_details=[], out_of_vocab=[], load_s=None, warmup_s=None,
+                  world=8, cut=sc.LAYOUTS[8], collectives_per_token=collectives, alpha_us=sc.ALPHA_US,
+                  collective_ms_per_token=round(collectives * sc.ALPHA_US / 1e3, 4),
+                  collective_share_of_itl=None, measured_on="cpu", device_fields=list(sc.DEVICE_FIELDS))
+    runtime.close()
+    print("REPORT " + json.dumps(report, sort_keys=True))
+    print("BENCH-eight-W4A8: PASS dry-run planning only; device timing, determinism and fabric UNMEASURED")
+    return 0
+
+
 def hardware(out, dry):
     if dry:
         for name, requirement in (("cards", "exactly 8 visible"), ("sm90", "all compute capability 9.0"),
@@ -260,6 +338,14 @@ def hardware(out, dry):
     return good
 
 
+def sliced_loader(runtime, plan, rank, world):
+    """Consumer for manifest bytes: the reader has already applied the TP cut."""
+    def take(name, dtype, shape, data):
+        if name in runtime.weights.entries or name in runtime.weights.scale_of:
+            runtime.load_weight(name, dtype, shape, data)
+    return take
+
+
 def worker(argv):
     # MPI creates each worker before importing torch/native code. Capture even a
     # native abort in the rank's stdout/stderr file, inherited by subprocesses.
@@ -268,22 +354,33 @@ def worker(argv):
     with (out / f"rank-{rank}.stdout").open("a", buffering=1) as log:
         os.dup2(log.fileno(), 1)
         os.dup2(log.fileno(), 2)
-        from superinfer.mpk.adapters.mirage.single_card import bench_rank
-        return bench_rank(argv)
+        from superinfer.mpk.adapters.mirage import single_card as sc
+        model = Path(os.environ["W4A8_EIGHT_MODEL_ROOT"]) / f"rank-{rank}"
+        if (model / "manifest.json").is_file():
+            sc.rank_loader = sliced_loader
+        return sc.bench_rank(argv)
 
 
 def run(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cpu-fixture", action="store_true", help="untimed eight-rank CPU equivalence run on W4A8_LOCAL_DIR")
     parser.add_argument("--dry-run", action="store_true", help="CPU plans only; no downloads, GPU or MPI")
     parser.add_argument("--fetch-only", action="store_true", help="fetch rank slices without a GPU/MPI launch")
     parser.add_argument("--rank", type=int, choices=range(8), help="fetch only this rank (requires --fetch-only)")
     parser.add_argument("--model", type=Path, default=Path("/workspace/w4a8-eight"), help="resumable rank cache directory")
     parser.add_argument("--alpha-report", type=Path, default=ALPHA)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--no-copy", dest="no_copy", action="store_true", default=True)
+    mode.add_argument("--copy", dest="no_copy", action="store_false")
     args = parser.parse_args(argv)
     if args.rank is not None and not args.fetch_only:
         parser.error("--rank requires --fetch-only")
     if args.fetch_only and args.dry_run:
         parser.error("--fetch-only and --dry-run are mutually exclusive")
+    if args.cpu_fixture:
+        if not LOCAL_DIR or args.fetch_only or args.dry_run or args.rank is not None:
+            parser.error("--cpu-fixture requires W4A8_LOCAL_DIR and cannot combine with fetch/dry-run/rank")
+        return cpu_fixture(args.model, args.no_copy)
     from superinfer.mpk.adapters.mirage import single_card as sc
     from superinfer.mpk.builders.tp_shard import rank_bytes
     from superinfer.mpk.builders.weights import release_index
@@ -311,7 +408,7 @@ def run(argv=None):
                 sys.__stdout__.flush()
                 console.flush()
         with contextlib.redirect_stdout(Tee()):
-            print("TMPDIR=/workspace/tmp")
+            print("TMPDIR=/data/tmp")
             print(f"FETCH route: HF_ENDPOINT={os.environ.get('HF_ENDPOINT', 'https://huggingface.co')}; "
                   f"HTTPS_PROXY={'set (used by urllib)' if os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy') else 'unset'}")
             print(f"ALPHA {alpha} us from {args.alpha_report}; NCCL estimate, not measured Mirage time")
@@ -351,7 +448,7 @@ def run(argv=None):
                 return 0
             if args.fetch_only:
                 refuse_cache_inside_snapshot(args.model)
-                fetch(args.model, cut, [args.rank] if args.rank is not None else range(8))
+                fetch(args.model, cut, [args.rank] if args.rank is not None else range(8), no_copy=args.no_copy)
                 print("BENCH-eight-W4A8: PASS fetch-only; device benchmark UNMEASURED")
                 return 0
             if not machine or not valid:
@@ -360,7 +457,7 @@ def run(argv=None):
                 raise ValueError(cut["engram_refusal"])
             Path("/workspace/tmp").mkdir(parents=True, exist_ok=True)
             refuse_cache_inside_snapshot(args.model)
-            model = fetch(args.model, cut, verify_release=True)
+            model = fetch(args.model, cut, verify_release=True, no_copy=args.no_copy)
             os.environ["W4A8_EIGHT_MODEL_ROOT"] = str(model.parent.resolve())
             # Preserve the existing bench's output verbatim in its own log; only
             # this wrapper emits a verdict to the supervisor's stdout.
