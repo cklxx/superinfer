@@ -277,7 +277,9 @@ int main(int argc, char **argv) {
   for (int i = 0; i < TEAMS; i++) nvls_ok &= nvshmemx_mc_ptr(teams_host[i], src) != nullptr;
   int nvls_all;
   MPI_Allreduce(&nvls_ok, &nvls_all, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD);
-  if (!nvls_all) return fail(rank, std::to_string(npes) + " PEs, NVLS missing: nvshmemx_mc_ptr is null");
+  // No NVLS (H200 NVL: NVLink bridges, no NVSwitch): nvls and argmax n/a; the report's alpha is oneshot's, the
+  // collective such a node runs (MPK_ALLREDUCE=oneshot), timed with allgather in the main pass.
+  bool const nvls_here = nvls_all != 0;
   fill<<<64, 256>>>(src, pe, HIDDEN);
   fill<<<64, 256>>>(src32, pe, SLOTS);
   CHECK_CUDA(cudaDeviceSynchronize());
@@ -298,6 +300,22 @@ int main(int argc, char **argv) {
 #undef MPK_AG_WORLD
     };
   };
+  auto time_oneshot = [&]() {
+    for (int pipelined = 0; pipelined < 2; pipelined++) {
+      auto os = [&](int) {
+#define MPK_OS_WORLD(W)                                                   \
+  case W:                                                                 \
+    if (pipelined) launch_oneshot<W, false>(pe, src, dst, obuf);          \
+    else launch_oneshot<W, true>(pe, src, dst, obuf);                     \
+    break;
+        switch (npes) { MPK_OS_WORLD(2) MPK_OS_WORLD(4) MPK_OS_WORLD(8) }
+#undef MPK_OS_WORLD
+      };
+      if (timed(rank, npes, HIDDEN, dst, os, r_oneshot[pipelined])) return 1;
+    }
+    nvshmem_barrier_all();
+    return 0;
+  };
   for (int pipelined = 0; pipelined < 2; pipelined++) {
     auto nvls = [&](int) {
       if (pipelined) tile_allreduce<HIDDEN, TILE, false><<<TEAMS, THREADS>>>(src, dst, teams, pe, npes);
@@ -307,60 +325,71 @@ int main(int argc, char **argv) {
       if (pipelined) tile_allreduce<SLOTS, SLOTS, false><<<1, THREADS>>>(src32, dst32, teams, pe, npes);
       else tile_allreduce<SLOTS, SLOTS, true><<<1, THREADS>>>(src32, dst32, teams, pe, npes);
     };
-    if (timed(rank, npes, HIDDEN, dst, nvls, r_nvls[pipelined])) return 1;
-    if (timed(rank, npes, SLOTS, dst32, argmax, r_argmax[pipelined])) return 1;
+    if (nvls_here && timed(rank, npes, HIDDEN, dst, nvls, r_nvls[pipelined])) return 1;
+    if (nvls_here && timed(rank, npes, SLOTS, dst32, argmax, r_argmax[pipelined])) return 1;
     if (timed(rank, npes, HIDDEN, dst, ag(!pipelined), r_allgather[pipelined])) return 1;
   }
   nvshmem_barrier_all();
+  if (!nvls_here && time_oneshot()) return 1;
   float err = 0.f;
-  for (int i = 0; i < 2; i++) err = fmaxf(err, fmaxf(r_nvls[i].err, fmaxf(r_argmax[i].err, r_allgather[i].err)));
+  for (int i = 0; i < 2; i++)
+    err = fmaxf(err, fmaxf(fmaxf(r_nvls[i].err, r_oneshot[i].err), fmaxf(r_argmax[i].err, r_allgather[i].err)));
+  Result const *alpha = nvls_here ? r_nvls : r_oneshot;  // the node's collective
+  auto num = [](bool here, double v) {  // a JSON number, or null when the collective is n/a here
+    char b[32];
+    if (here) snprintf(b, sizeof b, "%.3f", v);
+    else snprintf(b, sizeof b, "null");
+    return std::string(b);
+  };
 
   if (rank == 0) {
     cudaDeviceProp prop;
     cudaGetDeviceProperties(&prop, local_rank);
     bool pass = err == 0.f;
-    printf("NVSHMEM-ALPHA-JSON {\"alpha_us\": %.3f, \"world\": %d, \"payload_bytes\": %d, "
-           "\"method\": \"NVSHMEM NVLS one-shot tile allreduce (tasks/hopper/allreduce.cuh), 40 tiles of 1x128 bf16 "
-           "on 40 teams, latency: %d chained per launch (each src from the previous output), CUDA events, p50 over "
-           "%d rounds of the slowest PE\", "
+    printf("NVSHMEM-ALPHA-JSON {\"alpha_us\": %.3f, \"collective\": \"%s\", \"world\": %d, \"payload_bytes\": %d, "
+           "\"method\": \"%s, 40 tiles of 1x128 bf16, latency: %d chained per launch (each src from the previous "
+           "output), CUDA events, p50 over %d rounds of the slowest PE\", "
            "\"measured_on\": \"%dx%s\", \"source\": \"scripts/nvshmem-alpha.sh\", "
-           "\"alpha_min_us\": %.3f, \"alpha_pipelined_us\": %.3f, \"argmax_alpha_us\": %.3f, "
-           "\"argmax_pipelined_us\": %.3f, \"argmax_payload_bytes\": %d, \"allgather_alpha_us\": %.3f, "
+           "\"alpha_min_us\": %.3f, \"alpha_pipelined_us\": %.3f, \"argmax_alpha_us\": %s, "
+           "\"argmax_pipelined_us\": %s, \"argmax_payload_bytes\": %d, \"allgather_alpha_us\": %.3f, "
            "\"allgather_pipelined_us\": %.3f, \"max_abs_err\": %g, "
            "\"scope\": \"the collective alone, outside the megakernel: no task dispatch, no concurrent tasks\"}\n",
-           r_nvls[0].p50_us, npes, HIDDEN * 2, ALLREDUCES, ROUNDS, npes, prop.name, r_nvls[0].min_us,
-           r_nvls[1].p50_us, r_argmax[0].p50_us, r_argmax[1].p50_us, SLOTS * 2, r_allgather[0].p50_us,
-           r_allgather[1].p50_us, err);
-    printf("NVSHMEM-ALPHA: %s %d PEs, latency (pipelined) p50: nvls 1x%d bf16 (%d tiles) %.3f us (%.3f; latency min "
-           "%.3f), argmax 1x%d %.3f us (%.3f), allgather 1x%d %.3f us (%.3f); max |err| %g over %d rounds x %d "
-           "allreduces each\n",
-           pass ? "PASS" : "FAIL", npes, HIDDEN, TEAMS, r_nvls[0].p50_us, r_nvls[1].p50_us, r_nvls[0].min_us, SLOTS,
-           r_argmax[0].p50_us, r_argmax[1].p50_us, HIDDEN, r_allgather[0].p50_us, r_allgather[1].p50_us, err, ROUNDS,
-           ALLREDUCES);
+           alpha[0].p50_us, nvls_here ? "nvls" : "oneshot", npes, HIDDEN * 2,
+           nvls_here ? "NVSHMEM NVLS one-shot tile allreduce (tasks/hopper/allreduce.cuh) on 40 teams"
+                     : "no NVLS on this node: the P2P one-shot allreduce (MPK_ALLREDUCE=oneshot, tasks/hopper/"
+                       "allreduce.cuh nvshmem_oneshot_allreduce)",
+           ALLREDUCES, ROUNDS, npes, prop.name, alpha[0].min_us, alpha[1].p50_us,
+           num(nvls_here, r_argmax[0].p50_us).c_str(), num(nvls_here, r_argmax[1].p50_us).c_str(), SLOTS * 2,
+           r_allgather[0].p50_us, r_allgather[1].p50_us, err);
+    if (nvls_here)
+      printf("NVSHMEM-ALPHA: %s %d PEs, latency (pipelined) p50: nvls 1x%d bf16 (%d tiles) %.3f us (%.3f; latency min "
+             "%.3f), argmax 1x%d %.3f us (%.3f), allgather 1x%d %.3f us (%.3f); max |err| %g over %d rounds x %d "
+             "allreduces each\n",
+             pass ? "PASS" : "FAIL", npes, HIDDEN, TEAMS, r_nvls[0].p50_us, r_nvls[1].p50_us, r_nvls[0].min_us, SLOTS,
+             r_argmax[0].p50_us, r_argmax[1].p50_us, HIDDEN, r_allgather[0].p50_us, r_allgather[1].p50_us, err,
+             ROUNDS, ALLREDUCES);
+    else
+      printf("NVSHMEM-ALPHA: %s %d PEs, latency (pipelined) p50: nvls n/a (no NVLS on this node), oneshot 1x%d bf16 "
+             "(%d tiles) %.3f us (%.3f; latency min %.3f), argmax n/a, allgather 1x%d %.3f us (%.3f); max |err| %g "
+             "over %d rounds x %d allreduces each\n",
+             pass ? "PASS" : "FAIL", npes, HIDDEN, TEAMS, r_oneshot[0].p50_us, r_oneshot[1].p50_us,
+             r_oneshot[0].min_us, HIDDEN, r_allgather[0].p50_us, r_allgather[1].p50_us, err, ROUNDS, ALLREDUCES);
     fflush(stdout);
   }
   // oneshot after the report: a hang or abort there leaves nvls's alpha already printed (nvshmem-alpha.sh keeps it)
   verdict_tag = "NVSHMEM-ALPHA-ONESHOT";
-  for (int pipelined = 0; pipelined < 2; pipelined++) {
-    auto os = [&](int) {
-#define MPK_OS_WORLD(W)                                                   \
-  case W:                                                                 \
-    if (pipelined) launch_oneshot<W, false>(pe, src, dst, obuf);          \
-    else launch_oneshot<W, true>(pe, src, dst, obuf);                     \
-    break;
-      switch (npes) { MPK_OS_WORLD(2) MPK_OS_WORLD(4) MPK_OS_WORLD(8) }
-#undef MPK_OS_WORLD
-    };
-    if (timed(rank, npes, HIDDEN, dst, os, r_oneshot[pipelined])) return 1;
-  }
-  nvshmem_barrier_all();
-
+  if (nvls_here && time_oneshot()) return 1;
   if (rank == 0) {
-    printf("NVSHMEM-ALPHA-ONESHOT: %s %d PEs, latency (pipelined) p50: oneshot 1x%d bf16 (%d tiles) %.3f us (%.3f) vs "
-           "nvls %.3f us (%.3f): MPK_ALLREDUCE=oneshot %s\n",
-           r_oneshot[0].err == 0.f && r_oneshot[1].err == 0.f ? "PASS" : "FAIL", npes, HIDDEN, TEAMS,
-           r_oneshot[0].p50_us, r_oneshot[1].p50_us, r_nvls[0].p50_us, r_nvls[1].p50_us,
-           r_oneshot[0].p50_us < r_nvls[0].p50_us ? "faster" : "not faster");
+    bool const ok = r_oneshot[0].err == 0.f && r_oneshot[1].err == 0.f;
+    if (nvls_here)
+      printf("NVSHMEM-ALPHA-ONESHOT: %s %d PEs, latency (pipelined) p50: oneshot 1x%d bf16 (%d tiles) %.3f us (%.3f) "
+             "vs nvls %.3f us (%.3f): MPK_ALLREDUCE=oneshot %s\n",
+             ok ? "PASS" : "FAIL", npes, HIDDEN, TEAMS, r_oneshot[0].p50_us, r_oneshot[1].p50_us, r_nvls[0].p50_us,
+             r_nvls[1].p50_us, r_oneshot[0].p50_us < r_nvls[0].p50_us ? "faster" : "not faster");
+    else
+      printf("NVSHMEM-ALPHA-ONESHOT: %s %d PEs, latency (pipelined) p50: oneshot 1x%d bf16 (%d tiles) %.3f us (%.3f), "
+             "no NVLS on this node: MPK_ALLREDUCE=oneshot is its collective\n",
+             ok ? "PASS" : "FAIL", npes, HIDDEN, TEAMS, r_oneshot[0].p50_us, r_oneshot[1].p50_us);
     fflush(stdout);
   }
   nvshmem_barrier_all();
