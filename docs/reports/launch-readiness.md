@@ -172,8 +172,26 @@ Run step 2 as `… | tee $RUN/console.txt`, then `python -m scripts.launch_guard
 naming an H200 and measured HBM (a DRY-RUN or REFUSED line is NOT GREEN).
 `launch_guard credit single-real` refuses only on balance now: need $6.19 = 1.25 x $4.95 (85 min).
 
-Still open: `wire --register-only … --world 8 --rank 0` refuses on Engram (no `--drop-engram` flag), so the
-rank-0 compile of the Engram-free plan that `eight` runs has never been done offline.
+The rank-0 compile of the Engram-free plan that `eight` runs, offline on the desktop, never launched:
+
+```
+python -m superinfer.mpk.adapters.mirage.wire --register-only tests/server/models/checkpoints/deepseek_v4_1/config.json --packed --world 8 --rank 0 --drop-engram --compile-to $TMPDIR/rank0
+```
+
+**Executed here, and it passes** (2026-10-27): `REGISTER-ONLY PASS: 984 of 984 ops registered` (81
+nvshmem_tile_allreduce), then `COMPILE-ONLY PASS: the 984-op plan, sm_90`. The .so is 21,420,504 B, built in 59–83 s.
+`--drop-engram` is the `W4A8_DROP_ENGRAM=1` scope `eight` runs; without it the decoder is still refused
+(`Engram refused: …`). Two fixes were needed first, and both would also have stopped `eight` on the node after the
+fetch:
+- 63af900 never includes `tasks/hopper/allreduce.cuh` for SM90, so every world > 1 sm_90a build failed in nvcc with
+  `namespace "kernel" has no member "nvshmem_tile_allreduce"`. The hopper task header now includes it.
+- The build needs nvshmem.h, libnvshmem_device.a, libnvshmem_host.so, mpi.h, libmpi.so and mpic++, at paths nothing
+  installed. `compile_paths.py` resolves them, `node-bootstrap.sh --stage eight` installs the nvidia-nvshmem-cu12
+  wheel, and `preflight-node.sh eight` has a `compile-paths` row. On the desktop they came from the wheel and PyPI
+  `openmpi` 5.0.11 under /data/tmp (`OMPI_CXX=g++-14`). **UNTESTED on a node**: Ubuntu's Open MPI paths, as
+  `mpicc --showme` reports them.
+
+   Caveat: the compile is at prompt 1 + 8 tokens, not the bench's 2048 + 256.
 
 ### Stage `eight` — 8×H200, the release
 
