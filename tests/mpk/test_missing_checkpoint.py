@@ -1,4 +1,4 @@
-"""MPK startup and CLI name missing checkpoints/builders without falling back."""
+"""`python -m superinfer.server --engine mpk` names a missing checkpoint or shard in one stderr line and exits 1."""
 
 from __future__ import annotations
 
@@ -8,58 +8,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 
-from superinfer.server.args import parse_args
-from superinfer.server.launch import build_runtime
 from tests.mpk._checkpoint import SHARDS, write_checkpoint, write_shard
 
 _REPO = Path(__file__).resolve().parents[2]
-BUILDER_MODULE = "superinfer.mpk.builders.deepseek_v4_1"
 SECOND = list(SHARDS)[1]
-
-
-def build(model):
-    return build_runtime(parse_args(["--engine", "mpk", "--model", str(model), "--max-model-len", "64"]))
-
-
-def test_startup_names_missing_checkpoint_and_builder(tmp_path, monkeypatch):
-    shard = write_checkpoint(tmp_path / "shard", skip=(SECOND,))
-    directory = tmp_path / "DeepSeek-V4.1-Flash"
-    bare = write_checkpoint(tmp_path / "bare")
-    for path in bare.glob("*.safetensors*"):
-        path.unlink()
-    for case, model, expected in (
-        ("missing shard", shard, (f"checkpoint shard missing: {shard / SECOND}", "1 of 2 shards")),
-        ("missing directory", directory, (f"checkpoint missing: {directory / 'config.json'}",)),
-        ("missing index and shards", bare, (f"checkpoint missing: {bare / 'model.safetensors.index.json'}",)),
-    ):
-        try:
-            with pytest.raises(RuntimeError) as failure:
-                build(model)
-            message = str(failure.value)
-            assert "\n" not in message
-            assert all(part in message for part in expected), message
-        except BaseException as exc:
-            exc.add_note(f"startup case: {case}")
-            raise
-
-    # No tokenizer files are supplied: preflight must fail before attempting to load one.
-    model = write_checkpoint(tmp_path / "builder")
-    for case, module, expected in (
-        ("absent builder", None, ("V41BUILD builder absent", "refusing to fall back")),
-    ):
-        try:
-            with monkeypatch.context() as patch:
-                patch.setitem(sys.modules, BUILDER_MODULE, module)
-                with pytest.raises(RuntimeError) as failure:
-                    build(model)
-            message = str(failure.value)
-            assert "\n" not in message
-            assert all(part in message for part in expected), message
-        except BaseException as exc:
-            exc.add_note(f"startup case: {case}")
-            raise
 
 
 FP8_TENSOR = "layers.0.attn.wq_a.weight"

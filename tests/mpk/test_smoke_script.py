@@ -8,7 +8,9 @@ interpreter that fails one way.
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -91,17 +93,6 @@ def test_a_signal_to_the_script_is_a_verdict(tmp_path) -> None:
     assert out.strip().splitlines()[-1].startswith("SMOKE-W4A8: FAIL "), out
 
 
-def test_a_python_exception_in_the_run_is_its_own_fail_line(monkeypatch, capsys) -> None:
-    from superinfer.mpk.adapters.mirage import single_card as sc
-
-    def boom(*a: object, **k: object) -> None:
-        raise RuntimeError("CUDA error: out of memory\nmore")
-
-    monkeypatch.setattr(sc, "dry_run", boom)
-    assert sc.main(["smoke", "--dry-run"]) == 1
-    assert capsys.readouterr().out.strip().splitlines()[-1] == "SMOKE-W4A8: FAIL RuntimeError: CUDA error: out of memory"
-
-
 @pytest.mark.portable
 def test_a_refusal_is_its_own_verdict_and_exits_0(tmp_path) -> None:
     done = _run(tmp_path, "echo 'DRY engram: MPK wiring: Engram refused: ...'; echo 'REPORT {}'\n"
@@ -129,3 +120,37 @@ def test_the_real_dry_run_passes_without_an_engram_refusal(tmp_path) -> None:
     assert done.returncode == 0
     last_dry = max(i for i, line in enumerate(lines) if line.startswith("DRY "))
     assert last_dry < len(lines) - 1 and not any(line.startswith("SMOKE-W4A8: FAIL") for line in lines)
+    assert lines[-1].startswith("SMOKE-W4A8: DRY-RUN PASS mpk/cpu 1 card, bf16 activations, w4a8 weights, in 16 out 8")
+    assert any(line.startswith("DRY map: 0 unmapped ops") and "packed refusal none" in line for line in lines)
+    assert any(line.startswith("DRY wiring: ") and "unwired kinds none" in line for line in lines)
+    # the G6 REPORT the script writes (docs/reports/g6-single-card-protocol.md), base mode on the CPU runtime
+    (path,) = (tmp_path / "runs").glob("smoke-w4a8-*/report.jsonl")
+    report = json.loads(path.read_text().splitlines()[-1])
+    for field in ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "decode_tok_s", "e2e_tok_s", "peak_hbm_bytes", "first_ids",
+                  "engine", "runtime", "dtype", "weights", "protocol", "mode", "accepted_tokens_per_step",
+                  "acceptance_rate_by_confidence_bucket", "verified_tokens", "rejected_tokens"):
+        assert field in report, field
+    assert report["mode"] == "base" and report["accepted_tokens_per_step"] == 0
+    assert report["verified_tokens"] == report["rejected_tokens"] == 0
+    assert all(b["verified_tokens"] == 0 and b["acceptance_rate"] is None
+               for b in report["acceptance_rate_by_confidence_bucket"])
+    assert (report["engine"], report["runtime"], report["dtype"], report["weights"]) == ("mpk", "cpu", "bf16", "w4a8")
+    assert len(report["first_ids"]) == 8 and report["deterministic"] and report["itl_resolution"] == 1.0
+
+
+def _sm90_visible() -> bool:
+    if shutil.which("nvidia-smi") is None:
+        return False
+    caps = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], capture_output=True,
+                          text=True).stdout.split()
+    return "9.0" in caps
+
+
+@pytest.mark.skipif(_sm90_visible(), reason="needs a device without SM90: an SM90 card would run the real smoke")
+def test_without_an_sm90_card_the_smoke_fails_in_one_line_and_writes_nothing(tmp_path) -> None:
+    env = {**os.environ, "RUNS": str(tmp_path / "runs")}
+    done = subprocess.run(["bash", str(SCRIPT), "--fixture", str(tmp_path / "fx")], capture_output=True, text=True,
+                          env=env, cwd=ROOT, timeout=600)
+    last = done.stdout.strip().splitlines()[-1]
+    assert done.returncode == 1 and last.startswith("SMOKE-W4A8: FAIL ") and "nothing written or launched" in last
+    assert not (tmp_path / "fx").exists()

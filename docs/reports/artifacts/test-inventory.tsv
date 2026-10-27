@@ -263,7 +263,7 @@ tests/mpk/test_smoke_script.py	test_a_signal_to_the_script_is_a_verdict	KEEP	smo
 tests/mpk/test_smoke_script.py	test_a_python_exception_in_the_run_is_its_own_fail_line	DROP	monkeypatches sc.dry_run, in-process
 tests/mpk/test_smoke_script.py	test_a_refusal_is_its_own_verdict_and_exits_0	KEEP	smoke-w4a8.sh; REFUSED, exit 0
 tests/mpk/test_smoke_script.py	test_a_refusal_after_a_break_is_still_a_fail	KEEP	smoke-w4a8.sh; FAIL, exit 1
-tests/mpk/test_smoke_script.py	test_the_real_dry_run_passes_without_an_engram_refusal	KEEP	smoke-w4a8.sh --dry-run; DRY-RUN PASS
+tests/mpk/test_smoke_script.py	test_the_real_dry_run_passes_without_an_engram_refusal	KEEP	smoke-w4a8.sh --dry-run; DRY-RUN PASS, DRY map/wiring lines, every G6 field of report.jsonl (fields moved from test_single_card)
 tests/mpk/test_tma_align.py	test_every_tma_operand_the_wiring_hands_over_is_16_byte_aligned	DROP	wiring alignment internals
 tests/mpk/test_tma_align.py	test_the_h200_router_is_the_op_that_faulted_and_now_tiles_aligned	DROP	wiring alignment internals
 tests/mpk/test_tma_align.py	test_the_sm90_linear_layers_refuse_a_misaligned_tiling_at_registration	DROP	wiring alignment internals
@@ -425,3 +425,4 @@ tests/mpk/test_world4.py	test_bad_world_arguments	KEEP	bench-eight-w4a8.sh bad -
 tests/mpk/test_world4.py	test_world_4_device_run_without_4_cards_fails_before_any_download	KEEP	bench-eight-w4a8.sh --world 4 without cards; FAIL cards row and verdict, nothing fetched (added on main)
 tests/mpk/test_world4.py	test_world_4_manifest_cuts_heads_by_4_and_experts_by_96	KEEP	bench-eight-w4a8.sh --fetch-only --world 4; rank manifest JSON (added on main)
 tests/mpk/test_world4.py	test_target_plan_takes_no_alpha_at_world_4	DROP	single_card.target_plan called directly (added on main)
+tests/mpk/test_smoke_script.py	test_without_an_sm90_card_the_smoke_fails_in_one_line_and_writes_nothing	KEEP	smoke-w4a8.sh without an SM90 card; FAIL "nothing written or launched", no fixture dir (moved from test_single_card in-process)
