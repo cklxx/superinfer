@@ -147,13 +147,14 @@ def v41_rope_kind(plan: Any, op: Any) -> tuple[str | None, str]:
 
 
 def v41_rope_tables(torch: Any, plan: Any, kind: str, length: int) -> tuple[Any, Any]:
-    """(cos, sin), each fp32 [length, qk_rope_head_dim / 2]: row p, column i is the rotation of pair i at p."""
+    """(cos, sin), each fp32 [length, qk_rope_head_dim / 2]: row p, column i is the rotation of pair i at p. The
+    angle p * inv_freq[i] is float64 and rounded once, after cos/sin, as the CPU reference's _rotate does: a float32
+    angle drifts by about p * 2^-24 rad (2.4e-3 to 3.4e-3 in cos at p = 65535, near a BF16 ulp)."""
     from superinfer.mpk.builders.v41_rope import rope_inv_freq
 
-    inv_freq = rope_inv_freq(torch, plan.derived, kind, torch.float)
-    freqs = torch.outer(torch.arange(length, dtype=torch.float), inv_freq)
-    cis = torch.polar(torch.ones_like(freqs), freqs)
-    return cis.real.contiguous(), cis.imag.contiguous()
+    inv_freq = rope_inv_freq(torch, plan.derived, kind, torch.float64)
+    angle = torch.outer(torch.arange(length, dtype=torch.float64), inv_freq)
+    return angle.cos().float().contiguous(), angle.sin().float().contiguous()
 
 
 # Plan weights whose rows are [gate | up] and feed a silu_mul: interleaved per silu task, as Qwen3Builder does.
