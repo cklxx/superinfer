@@ -166,8 +166,9 @@ def run(a) -> int:
     load_model(model, str(a.ckpt / f"model{rank}-mp{world}.safetensors"))  # strict: every tensor, nothing extra
     torch.set_default_device("cuda")
     tokens = torch.tensor([ids + mpk], dtype=torch.long)
-    # the SwiGLU inputs before Expert.forward clamps them (swiglu_limit, routed and shared experts): MPK's device
-    # silu_mul does not clamp yet, so a step whose gate or |up| exceeds the limit can diverge for that reason
+    # the SwiGLU inputs before Expert.forward clamps them (swiglu_limit, routed and shared experts). MPK clamps them
+    # too (E2, patch 0027: the w13 epilogue), so a step over the limit is where the two clamps meet, worth a look when
+    # it diverges
     peak = torch.zeros(2, device="cuda")  # max gate, max |up| over every expert of every layer in one forward
 
     def watch(j: int):
@@ -215,7 +216,7 @@ def judge(a) -> int:
     label = f" {a.label}" if a.label else ""
     limit = r.get("swiglu_limit") or 0
     over = [i for i, s in enumerate(steps) if limit and max(s.get("gate_max", 0), s.get("up_absmax", 0)) > limit]
-    clamp = (f"; SwiGLU inputs over the clamp {limit:g} (the reference clamps, MPK does not yet) at {len(over)} "
+    clamp = (f"; SwiGLU inputs over the clamp {limit:g} (both sides clamp: the reference, MPK's E2) at {len(over)} "
              f"steps {over[:8]}" if limit else "")
     if far and limit:
         s = steps[far[0]]
