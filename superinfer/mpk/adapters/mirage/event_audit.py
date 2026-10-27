@@ -57,7 +57,8 @@ NAMES = {0: "terminate", 10: "begin_task_graph", 101: "embedding", 111: "argmax_
          177: "v41_moe_packed", 178: "v41_argmax_slots", 179: "v41_engram_hash", 180: "v41_engram_gather_host",
          181: "v41_engram_gate", 182: "v41_dspark_features", 183: "v41_dspark_confidence", 184: "v41_dspark_golden",
          185: "v41_hc_expand", 186: "v41_hc_pre_apply", 187: "v41_hc_prenorm", 188: "v41_hc_mixes", 189: "v41_hc_post",
-         190: "v41_engram_ngram", 191: "v41_linear_packed_norm", 259: "argmax_partial",
+         190: "v41_engram_ngram", 191: "v41_linear_packed_norm",
+         192: "v41_dspark_accept", 193: "v41_dspark_collect", 259: "argmax_partial",
          261: "moe_mul_sum_add", 273: "mtp_token_scatter", 302: "nvshmem_tile_allreduce",
          303: "nvshmem_oneshot_allreduce",
          232: "copy (W4A8_DIAG_LOCAL_ALLREDUCE)"}

@@ -4,9 +4,9 @@ the step graph): four module plans registered in order into a kernel of k + 1 ba
   target  the V4.1 decoder over k + 1 rows (the golden token and the previous step's k drafts, tokens[step ..
           step + k]), its three DSpark features marked (dspark_heads.mark_features); its argmax ids are the
           verify's `dspark_step.TARGET_IDS`
-  front   dspark_step up to the heads' last shift: verify, commit (the block's position, `dspark_draft.POSITION`),
-          golden, then the first shift over the k + 1 rows and the draft-window store of the accepted ones
-          (dspark_draft.window_store_ops into each draft layer's ring, `dspark_draft.RING`)
+  front   dspark_step up to the heads' last shift: the accept (count, golden, the block's position
+          `dspark_draft.POSITION`), then the first shift over the k + 1 rows and the draft-window store of all of
+          them (dspark_draft.window_store_ops into each draft layer's ring, `dspark_draft.RING`; why all, below)
   draft   the k-row draft block pass (dspark_draft.build_dspark_draft_plan): [golden, noise x (k - 1)] through the
           three draft layers at the block's position; its hidden and logits (`dspark_draft.HIDDEN`, `LOGITS`)
   back    dspark_step's last shift: per row the Markov chain over the draft's hidden and logits rows
@@ -62,6 +62,16 @@ def build_dspark_graph(config: Mapping[str, Any], *, k: int | None = None, seq_l
     step = dspark_step.build_dspark_step_plan(config, k=k, argmax_tasks=argmax_tasks, weights=weights,
                                               committed=k + 1, window=(seq_len, max_new))
     last = next(i for i, op in enumerate(step.ops) if op.name == "dspark_markov_embed")
+    # The window store keeps all k + 1 rows, not the accepted count's: a rejected row sits at a position >= the
+    # block's (step + accepted), which the block gather never reads from the ring (its window is below the block,
+    # the block comes from the block buffer), it displaces only a position more than the window below the block
+    # (the ring is window + R_MAX slots, P-rings), and the next verify pass rewrites it. Without the count the
+    # stores read only their projections: the accept task feeding them as well as the golden token's consumers
+    # would be a fork and a join producer at once, which the annotated graph cannot represent (one
+    # dependent_event a task).
+    step = replace(step, ops=[replace(op, inputs={key: shape for key, shape in op.inputs.items()
+                                                  if key != dspark_draft.ACCEPTED})
+                              if op.name == "swa_kv_store" else op for op in step.ops])
     draft = dspark_draft.build_dspark_draft_plan(config, k=k, seq_len=seq_len, max_new=max_new, weights=weights)
     return StepGraph(k, (("target", target), ("front", _renumber(step, step.ops[:last])), ("draft", draft),
                          ("back", _renumber(step, step.ops[last:]))))

@@ -22,6 +22,8 @@
 //             mtp_verify_strict, mtp_accept_commit's position and golden in one task (patch 0040). The step graph
 //             runs in every pass, so a prefill chunk takes all its rows: the draft window stores them, and the last
 //             chunk's golden (its last row's argmax) sits at prompt_length, where eagle3_commit puts it.
+// collect     golden int64 [1, 1], the K Markov tokens int64 [1, 1] each  ->  chain int64 [K, 1] = golden,
+//             t_0 .. t_{K-2} (the Markov embeddings' inputs), drafts int64 [1, K] = t_0 .. t_{K-1} (patch 0040).
 // One task each, any blockDim.x that is a multiple of 32. None uses shared memory.
 
 namespace kernel {
@@ -114,6 +116,23 @@ __device__ __forceinline__ void v41_dspark_accept_hopper_impl(void const *drafts
     static_cast<int *>(accepted_ptr)[0] = accepted;
     static_cast<long long *>(golden_ptr)[0] = ids[accepted - 1];
     static_cast<int *>(position_ptr)[0] = s + accepted;
+  }
+}
+
+template <int K>
+__device__ __forceinline__ void v41_dspark_collect_hopper_impl(void const *golden_ptr,
+                                                               void const *const *token_ptrs,
+                                                               void *chain_ptr,
+                                                               void *drafts_ptr) {
+  int const i = threadIdx.x;
+  if (i < K) {
+    long long const t = static_cast<long long const *>(token_ptrs[i])[0];
+    static_cast<long long *>(drafts_ptr)[i] = t;
+    if (i + 1 < K) {
+      static_cast<long long *>(chain_ptr)[i + 1] = t;
+    }
+  } else if (i == K) {
+    static_cast<long long *>(chain_ptr)[0] = static_cast<long long const *>(golden_ptr)[0];
   }
 }
 

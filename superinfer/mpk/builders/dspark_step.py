@@ -9,8 +9,9 @@ In persistent-kernel order, for k = `dspark_block_size` drafts:
             v41_dspark_golden_sm90
   heads     builders/dspark_heads.py: features -> main_proj -> main_norm, then per row the Markov chain and the
             confidence head (k draft ids, k confidences)
-  scatter   mtp_token_scatter / mtp_float_scatter: each row's draft id and confidence into slot i of the step's
-            [1, k] buffers (the step log reads the confidences)
+  collect   the heads' v41_dspark_collect (patch 0040): the k draft ids into the step's [1, k] drafts (and the
+            chain the confidence's embeddings are taken over; its one task writes all k confidences, [k, 1], which
+            the step log reads)
   hand off  eagle3_commit (MPK_SPEC_DECODE): the target's ids 0..accepted-1 (the accepted drafts, then the bonus,
             the golden token) into the runtime's token row at step + 1, the k drafts after them, new_token_nums =
             accepted (prepare_next_batch advances step by it and feeds tokens[step .. step + k], the next verify
@@ -63,18 +64,10 @@ def build_dspark_step_plan(config: Mapping[str, Any], *, k: int | None = None, a
                outputs={accepted: (1,), dspark_heads.GOLDEN: (1, 1), "dspark_new_position": (1,)},
                attrs={"k": k}),
     ]
-    after = []
-    for row in range(k):
-        after += [
-            PlanOp("dspark_draft_scatter", "dspark", None, inputs={f"dspark_token_{row}": (1, 1)},
-                   outputs={"dspark_drafts": (1, k)}, attrs={"k": k, "slot": row}),
-            PlanOp("dspark_confidence_scatter", "dspark", None, inputs={f"dspark_confidence_{row}": (1, 1)},
-                   outputs={"dspark_confidences": (1, k)}, attrs={"k": k, "slot": row}),
-        ]
-    after.append(PlanOp("dspark_handoff", "dspark", None,
-                        inputs={TARGET_IDS: (k + 1,), "dspark_drafts": (1, k), accepted: (1,),
+    after = [PlanOp("dspark_handoff", "dspark", None,
+                        inputs={TARGET_IDS: (k + 1,), dspark_heads.DRAFTS: (1, k), accepted: (1,),
                                 ACCEPT_HIST: (accept_hist_size(k),)},
-                        outputs={PREV_DRAFTS: (k,)}, attrs={"k": k}))
+                        outputs={PREV_DRAFTS: (k,)}, attrs={"k": k})]
     ops = []
     for op in before + heads.ops + after:
         attrs = dict(op.attrs)
