@@ -24,7 +24,7 @@ import numpy as np
 import torch
 
 from superinfer.engine._safetensors import load_checkpoint
-from superinfer.mpk.adapters.cpu.runtime import CPUGroupRuntime, CPURuntime, _stored
+from superinfer.mpk.adapters.cpu.runtime import PAGE_SIZE, CPUGroupRuntime, CPURuntime, _stored
 from superinfer.mpk.adapters.mirage import single_card as sc
 from superinfer.mpk.adapters.mirage.dspark_bench import POLICIES, require, selected_length
 from superinfer.mpk.builders import weights
@@ -125,8 +125,8 @@ def draft_index(index: weights.CheckpointIndex, aliases: dict[str, str]) -> weig
                    tensors={name: index.tensors[src] for name, src in aliases.items() if src in index.tensors})
 
 
-def bind(index: weights.CheckpointIndex, world: int, max_len: int) -> CPURuntime:
-    plan = build_v41_graph(index.config, seq_len=max_len - 1, max_new=1)
+def bind(index: weights.CheckpointIndex, world: int, max_len: int, rows: int = 1) -> CPURuntime:
+    plan = build_v41_graph(index.config, seq_len=max_len - 1, max_new=1, rows=rows)
     pmap = weights.map_parameters(index, plan, packed_weights=True)
     kw = dict(config=index.config, max_batch_size=1, max_model_len=max_len, weights=pmap)
     return CPURuntime(plan, **kw) if world == 1 else CPUGroupRuntime(plan, world=world, **kw)
@@ -328,6 +328,67 @@ class Executor:
         self.draft.close()
 
 
+ROWS_CHECKED = (2, 5, 6)
+
+
+def rows_check(model: Path, worlds: list[int], seed: int) -> str:
+    """The R-row pass against R single-row passes, bit for bit (docs/reports/dspark-multirow.md, slice B).
+
+    For each R a runtime of the rows = R plan runs `verify` and one of the one-row plan runs R decodes, on the same
+    seeded prompt and tokens, for at least 2R steps and until the committed positions pass the sliding window by R;
+    step i keeps i % R + 1 rows, so every rejection position and the full accept occur, and later passes rewrite
+    rejected positions. Compared: every row's logits, every committed
+    position's stored KV record in every layer, and the routed experts of every committed row. Raises on the first
+    difference."""
+    index = weights.open_checkpoint(model)
+    vocab = index.config["text_config"]["vocab_size"]
+    window = index.config["text_config"]["sliding_window"]
+    checked = positions = 0
+    for world in worlds:
+        for r in ROWS_CHECKED:
+            g = torch.Generator().manual_seed(seed * 1000 + world * 10 + r)
+            prompt = torch.randint(0, vocab, (4,), generator=g).tolist()
+            max_len = len(prompt) + (3 * r + window + 1) * r + 1
+            runtimes = []
+            for rows in (1, r):
+                rt = bind(index, world, max_len, rows)
+                load_checkpoint(model, rt.load_weight)
+                rt.observe(range(index.config["text_config"]["num_hidden_layers"]))
+                runtimes.append(rt)
+            one, many = runtimes
+            try:
+                require(torch.equal(one.prefill(0, prompt), many.prefill(0, prompt)), "prefill logits differ")
+                start, step = len(prompt), 0
+                while step < 2 * r or start <= window + r:
+                    tokens = torch.randint(0, vocab, (r,), generator=g).tolist()
+                    single = torch.stack([one.decode([0], [t], [start + i])[0] for i, t in enumerate(tokens)])
+                    batched = many.verify(0, tokens, start)
+                    require(torch.equal(single, batched), f"world {world} R={r} step {step}: logits differ")
+                    checked += r
+                    keep = step % r + 1  # rows 0 .. keep - 1 committed, the rest rejected
+                    one.truncate(0, start + keep)
+                    many.truncate(0, start + keep)
+                    start += keep
+                    step += 1
+                for a, b in zip(ranks(one), ranks(many), strict=True):
+                    for layer, pool in a._pools.items():
+                        for p in range(start):
+                            pa, pb = a._pages[0][p // PAGE_SIZE], b._pages[0][p // PAGE_SIZE]
+                            require(torch.equal(pool[pa, p % PAGE_SIZE], b._pools[layer][pb, p % PAGE_SIZE]),
+                                    f"world {world} R={r}: layer {layer} KV at position {p} differs")
+                require({p: o["expert_ids"] for p, o in one.observations.items() if p < start}
+                        == {p: o["expert_ids"] for p, o in many.observations.items() if p < start},
+                        f"world {world} R={r}: routed experts differ")
+                positions += start
+            finally:
+                one.close()
+                many.close()
+    return (f"DSPARK-ROWS: PASS cpu, R-row pass equals R single-row passes bit for bit (logits, SWA KV of "
+            f"window-only layers, routed experts) at R = {', '.join(map(str, ROWS_CHECKED))}, with rejections at every "
+            f"position; layouts {', '.join(map(str, worlds))}; {checked} rows over {positions} committed positions; "
+            "not covered on CPU: compressor state, index K (the CPU runtime refuses kv_compress/index_*)")
+
+
 def write_observations(path: Path, observation: dict) -> None:
     """The one writer of the steps.json contract (docs/reports/dspark-executor.md), for the CPU and the device path."""
     on_cpu = observation["runtime"] == "cpu"
@@ -461,6 +522,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--k", type=int, choices=(1, 2, 4, 8), help="select a fixed cap, or 8 for the confidence policy (default: sweep)")
     parser.add_argument("--prompt-ids", help="JSON list; overrides the seeded prompt at the requested --prompt length")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--rows-check", action="store_true",
+                        help="R-row pass vs R single-row passes, bit for bit, at R = 2, 5, 6 (DSPARK-ROWS)")
     cpu_protocol = dict(prompt=4, out=11, warmup=0, reps=1)  # the device plan defaults to single_card.PROTOCOL
     for flag in cpu_protocol:
         parser.add_argument("--" + flag, type=int)
@@ -481,6 +544,19 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.device:
             return device(args.layout or [1, 8])
+        if args.rows_check:
+            require((args.model or args.synthetic) is not None, "--rows-check needs --model or --synthetic")
+            torch.set_num_threads(1)
+            torch.use_deterministic_algorithms(True)
+            model = args.model or args.synthetic
+            if args.synthetic and not (model / "config.json").exists():
+                write_fixture(model, args.seed)
+            try:
+                print(rows_check(model, args.layout or [1, 8], args.seed))
+            except Exception as exc:
+                print("DSPARK-ROWS: FAIL " + " ".join(str(exc).split()))
+                return 1
+            return 0
         require(args.observations is not None and (args.model or args.synthetic) is not None,
                 "the CPU path needs --model or --synthetic, and --observations")
         for flag, default in cpu_protocol.items():
