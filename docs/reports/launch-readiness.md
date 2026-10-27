@@ -12,7 +12,7 @@ for this report.
 | `single` | 1×H200, fixture | 130 min, **$7.58** (start at ≥ $9.47) | PASSed once, but **no log of that pass is in the repo**; rerun needed for evidence |
 | `single-real` | 1×H200, rank-0 shard | 85 min, $4.95 (start at ≥ $6.19) | `single_card load-only` exists; CPU dry run PASS on the real headers; device path UNTESTED |
 | `eight` | 8×H200, release | 130 min, **$106.06** (start at ≥ $132.57) | never produced a device number; every guard below is in place |
-| `dspark` | inside `eight` | — | **BLOCKED**: no device executor exists. CPU rehearsal only |
+| `dspark` | inside `eight` | — | **BLOCKED**: `--device` refuses; SM90 lacks the speculative tasks and the DSpark heads (§3). CPU executor, plan and contract only |
 
 The account holds $0. `python -m scripts.launch_guard credit eight` refuses (executed here: `CREDIT-GUARD eight: REFUSED`).
 
@@ -240,12 +240,54 @@ Files touched:
 
 **Would prove:** variable-length, confidence-scheduled verification inside the eight-card engine.
 
-**Exists today**, CPU only:
-- `scripts/execute-dspark.sh --synthetic DIR --observations steps.json`
-- `scripts/bench-dspark.sh --dry-run` → `DSPARK-BENCH: PASS` (executed here, 22.9 s)
+**Exists today**, all CPU; the steps.json contract is written down in `docs/reports/dspark-executor.md`:
+- `scripts/execute-dspark.sh --synthetic DIR --observations steps.json` →
+  `DSPARK-EXECUTOR: PASS cpu, 2 layouts, 5 policies` (23 s). Feeding the result to
+  `scripts/bench-dspark.sh --observations steps.json` gives `DSPARK-BENCH: PASS … recorded CPU verification steps`.
+- `scripts/execute-dspark.sh --device --dry-run --plan plan.json` → `DSPARK-PLAN: PASS device plan from release
+  headers …; 8 cards: draft 77 + target 984 tasks/rank + 3 verify/commit, 7 + 81 = 88 collectives/step at every k;
+  timings UNMEASURED; SM90 missing 3: …` (3 s).
+- `scripts/bench-dspark.sh --dry-run --plan plan.json` → `PLAN 8 cards: 88 collectives/step = 7 draft + 81 target
+  (release cut agrees), … 3.05184 ms collectives/step at measured alpha (estimate)`, then `DSPARK-BENCH: PASS` (74 s).
+- `scripts/execute-dspark.sh --device …` with no card → `DSPARK-EXEC: REFUSED no CUDA device`, exit 0, nothing
+  written.
 
-**Missing:** a device executor that writes the same `steps.json` contract. Do not rent for it. It follows a green
-`eight`.
+**The node command**, after a green `eight`, on the same node and snapshot:
+
+```bash
+bash scripts/execute-dspark.sh --device --model /workspace/src --layout 8 --observations lab/runs/dspark/steps.json
+bash scripts/bench-dspark.sh --observations lab/runs/dspark/steps.json --layout 8
+```
+
+Today, on an H200, the first line prints `DSPARK-EXEC: REFUSED tasks/hopper/task_header.cuh includes no
+tasks/speculative_decoding/* …; no MPK task for the DSpark main_proj, markov_head, confidence_head; no
+persistent-kernel graph …; nothing loaded, launched or written`. Do not rent for it.
+
+**What an H200 DSpark run needs** (`dspark_executor.device_missing()` reads the first three from source):
+
+| need | where it stands | work |
+|---|---|---|
+| speculative task bodies on SM90 | the bodies are architecture-neutral CUDA (they include only `tasks/common/common_header.cuh`), but only `tasks/blackwell/task_header.cuh:63-65` includes them; `tasks/hopper/task_header.cuh` does not. `persistent_kernel.py` registers them anyway, and `$MIRAGE_SRC/src/kernel/task_register.cc:5018` emits the calls | add the 3 includes to the hopper header; compile-check an sm_90a build |
+| `mtp_verify_strict` (strict first-mismatch verify) | `target_verify_mtp.cuh:47`; `persistent_kernel.py:3342` | include on SM90 (above) |
+| `mtp_accept_commit` | `target_verify_mtp.cuh:258`; `persistent_kernel.py:3362` | include on SM90 |
+| `mtp_prepare_verify` (golden + drafts into the verify batch) | `mtp_token_ops.cuh:87`; `persistent_kernel.py:3197` | include on SM90 |
+| `mtp_token_scatter`, `mtp_float_scatter` (draft ids, confidences into the step log) | `mtp_token_ops.cuh:40`, `:57`; `persistent_kernel.py:3180`, `:3259` | include on SM90 |
+| `eagle3_*` | `eagle3_ops.cuh:105`, `:160` | not needed: DSpark drafts with its own 3 layers, not an EAGLE-3 head |
+| DSpark `main_proj` + `main_norm` | release `mtp.0.main_proj.weight` is F8_E4M3 (5120 × 15360) with an E8M0 scale; the CPU executor accepts BF16 heads only | a packed FP8 linear task over the 3 concatenated target features (layers 37, 38, 39), then RMSNorm; existing hopper linear tasks may cover it |
+| DSpark `markov_head` | BF16 embed and head, 129280 × 256 each | new task: an embedding row of the previous token, then a rank-256 gemv added to the draft logits |
+| DSpark `confidence_head` | BF16 1 × 5376 (hidden + Markov rank) | new task: a dot product and a sigmoid per row |
+| the DSpark step graph | none | the persistent-kernel graph: one draft block pass (k rows, bidirectional block attention), heads, one target pass over k + 1 rows, verify, commit, rollback of rejected KV; plus the step log the contract needs (CUDA-event duration, executed collectives, router top-k ids) |
+
+**Block size 5 vs cap 8.** The release `text_config` has `dspark_block_size: 5`; the bench sweeps k = 1, 2, 4, 8 and
+cap 8. The release wins: the draft was trained to fill 5 rows, so rows 6..8 are positions it never learned. Strict
+verification keeps the output exact, but the k = 8 and cap 8 acceptance numbers would measure untrained rows.
+Before a device run, cap the sweep at `dspark_block_size` (k = 1, 2, 4 and cap 5). That changes `FIXED_K`,
+`VARIABLE_CAP` and the report's `spec_fixed` list, so it is a decision for the owner, not made here. The CPU fixture
+sets its block to 8 and so does not show the problem.
+
+**UNTESTED:** the `--device` branch with a card (this desktop has no CUDA torch); every row of the table above; any
+device timing, acceptance or collective count. The 88 collectives/step is a plan count (rows of one pass share a
+collective), not a measurement.
 
 ## 4. Preflight
 
