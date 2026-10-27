@@ -1,16 +1,16 @@
-# Lead status — V4.1 MPK/W4A8 line (branch `o55-lead`, base main `36bc44a`)
+# Lead status — V4.1 MPK/W4A8 line (main; items merged by PR on cklxx/superinfer, 2026-10-27)
 
 One line per item: `done|doing|blocked|postponed` plus the confirming line and the command that produced it.
 
 | # | item | state | confirming line / evidence |
 |---|------|-------|----------------------------|
-| 1 | main is green | done (si-green) | `BB-GATE: PASS at 700347d` (`bash /data/tmp/si-briefs/bb-gate.sh`); bench_eight test on the manifest route (`64e3ddd`, `700347d`); crosscheck test fixed on `si-manifest`. Full suite not run (black-box rule, 12:20) |
-| 2 | manifest cross-check | — | not started |
-| 3 | Engram host-resident | — | not started (o55PLAN owns the code) |
+| 1 | main is green | done (si-green) | `bash scripts/gate.sh` (black-box since PR #51) at main `b3131fa` → `GATE PASS pytest (99 s): 149 passed, 0 failed, 0 errors, 0 skipped`, `GATE: PASS at b3131fa in 114 s`. Main's two failures fixed: the local-snapshot test follows the manifest route (PR #4) and the crosscheck test pins the copy route (PR #6). Three cross-branch regressions the repo gate caught after merging were fixed in PRs #67-#69 |
+| 2 | manifest cross-check | done (si-manifest) | `.venv/bin/python scripts/manifest-crosscheck-release.py /data/tmp/si-manifest-headers /tmp/v41-headers` at `b3131fa` → `MANIFEST-CHECK: PASS 0 mismatches over 8 ranks of 95819 release text tensors` (13 s; the 48 release headers, rev `1bae0e1`, are not in the repo). PRs #6, #7; `docs/reports/manifest-crosscheck.md` |
+| 3 | Engram host-resident | done (si-engram) | gate checks at `b3131fa`: `ENGRAM-PLAN: PASS host: layers [1, 14], ops engram_gate, engram_gather, engram_hash, engram_projection, no refusal`; `ENGRAM-TABLES 2 layers, world 8: 202,758,032,400 B (188.83 GiB) in pinned host memory, one copy for all 8 ranks; per rank 0 B of HBM` (45.78 GiB per rank is the BF16-widened figure); `ENGRAM-PLAN: REFUSED decoder: …` (rc 1). PRs #8, #9. Device path UNTESTED; the decoder plan still refuses Engram (it needs a device n-gram producer and the hc trunk) |
 | 4 | `world=4` | done (si-world4) | in main since `6a44326` (PR #10): `--world {4,8}` at `scripts/bench_eight_w4a8.py:375`. `bash scripts/bench-eight-w4a8.sh --dry-run --world 4` at `cf09a96` → `OK plan: world=4 weights=w4a8 collectives/token=[81, 81, 81, 81]`, `70.82 GiB on the device (max rank; min 70.82 GiB), budget 0.85 x H200 111.62 GiB`, `ALPHA n/a: no 4-rank allreduce measured`, `BENCH-eight-W4A8: PASS dry-run planning only`; `--world 8` → `[81, 81, 81, 81, 81, 81, 81, 81]`. 70.82 = 2 × 36.32 − 1.81 GiB replicated per rank (`docs/reports/world4.md`). 4-card device run UNMEASURED |
 | 5 | eight-card device run | postponed | kailun's decision; no GPU, no `vastai` calls |
-| 6 | preflights catch old failures | — | not started |
-| 7 | delete non-goal code | — | not started |
+| 6 | preflights catch old failures | done (si-preflight; rows 7-8 si-engram) | every mode produced on purpose, 16 FAIL rows with command and line in `docs/reports/preflight-failure-modes.md` (the six modes, plus compile paths and the four stage); the black-box mode tests in `tests/mpk/test_launch.py` pass in the gate. PRs #11-#17, #47, #62-#64 |
+| 7 | delete non-goal code | done (si-green) | `docs/reports/non-goal-removed.md`: 15 audit modules deleted whole, 2 in part, 2 kept with reasons (GLM/Kimi planners for the server dry run; `convert-w4a8.py`'s BF16 path); 3,091 lines plus 30 interface-surface entries; local tag `archive/pre-item7` = `f7ad8b6`. PRs #22, #26, #27, #32, #35, #36, #39, #43, #45 |
 
 ## Item 1 notes
 
