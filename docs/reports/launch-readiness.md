@@ -350,11 +350,11 @@ eight) is committed under `docs/reports/artifacts/` the same day.
 |---|---|---|
 | 65 min `convert-w4a8.py` producing a byte copy | `launch_guard convert` → "0 requantised: do not run convert-w4a8.py"; no stage command calls convert | `scripts/launch_guard.py`; desktop row 5; `test_convert_is_skipped_on_the_release_and_demanded_for_a_bf16_checkpoint` |
 | 25 min copying 518 GB of rank slices | `W4A8_LOCAL_DIR` links the shards, 0 B copied | `scripts/bench_eight_w4a8.py` `fetch`; `test_local_snapshot_is_linked_not_copied_and_serves_the_same_rank_bytes` |
-| snapshot doubled 476 → 968 GB | `--model` inside `W4A8_LOCAL_DIR` refused | `refuse_cache_inside_snapshot`; `test_rank_cache_inside_the_snapshot_is_refused` |
+| snapshot doubled 476 → 968 GB | `--model` inside `W4A8_LOCAL_DIR` refused; `RANK_CACHE` inside it refused before the build | `refuse_cache_inside_snapshot`; `preflight-node.sh` row snapshot; `test_rank_cache_inside_the_snapshot_is_refused`, `test_mode_rank_cache_inside_the_snapshot` |
 | 45 min environment churn | `node-bootstrap.sh --stage S` installs uv/OpenMPI/mpi4py/httpx/cmake, then `preflight-node.sh` stops before the build | `scripts/node-bootstrap.sh`, `scripts/preflight-node.sh`; `test_node_preflight_*` |
-| core.so not copied into the package | build no longer dies before install (`$ROOT`/`$Z3LIB`) | `scripts/build-mirage-native.sh` |
-| z3 4.15 vs 4.16 | libz3.so.4.16 shipped in `_native/lib`; preflight row python-deps requires 4.16 | build script; `preflight-node.sh` row 5 |
-| `TMPDIR=/data/tmp` killing nvcc | node default follows the disk that exists; tmpdir row write-tests it | `scripts/node-env.sh`, `scripts/bench-w4a8.sh`, `preflight-node.sh` row 3; `test_node_preflight_names_each_environment_failure[…tmpdir]` |
+| core.so not copied into the package | build no longer dies before install (`$ROOT`/`$Z3LIB`); `preflight-node.sh --built` row core after the build | `scripts/build-mirage-native.sh`, `scripts/node-bootstrap.sh`; `test_mode_core_so_absent_from_the_package` |
+| z3 4.15 vs 4.16 | libz3.so.4.16 shipped in `_native/lib`; preflight row python-deps requires 4.16; `--built` row core matches python z3 to the libz3 core.so names | build script; `preflight-node.sh` rows 5 and 9; `test_mode_z3_415_against_a_core_that_links_416` |
+| `TMPDIR=/data/tmp` killing nvcc | node default follows the disk that exists; tmpdir row write-tests it; no script exports `TMPDIR=/data` unconditionally | `scripts/node-env.sh`, `scripts/bench-*.sh`, `preflight-node.sh` rows tmpdir and tmpdir-pins; `test_node_preflight_names_each_environment_failure[…tmpdir]`, `test_mode_tmpdir_pinned_by_a_stage_script` |
 | OOM: 101 GB shard read whole | an unranged local read over 256 MiB is refused | `bench_eight_w4a8.request`; `test_a_whole_file_read_of_a_weights_sized_file_is_refused` |
 | byte-searching core.so for emitted names | build and node-preflight both run `check-mirage-packed.py` instead | build script; `node-preflight.sh` row 7 |
 | reverted `pytest.skip("needs a device")` | conftest fails any non-device skip; the tests floor (≥ 479 passed) catches a guard turned red | `tests/mpk/conftest.py` (owner `lead`); desktop row 4 |
@@ -362,6 +362,7 @@ eight) is committed under `docs/reports/artifacts/` the same day.
 | silent no-op merge of a missing branch | missing = exit 1, 0 ahead = exit 3 | `scripts/merge-branch.sh`; `test_a_missing_branch_is_an_error_not_a_merge`, `test_zero_ahead_is_a_noop_with_its_own_exit_code` |
 | merging into a moving main | `FREEZE` on main blocks merges; rebase-on-main required | `scripts/merge-branch.sh`; `test_a_frozen_main_merges_nothing` |
 | node ran until the balance hit $0 | credit guard (balance ≥ 1.25 × envelope), wall-clock caps, printed deadlines | `launch_guard credit/deadline`; `LAUNCH_CAP_MIN` in `bench-eight-w4a8.sh`; `test_credit_refuses_…`, `test_the_wall_clock_cap_ends_the_run_with_a_verdict` |
+| a verdict naming another layout or run | desktop rehearsal matches the last line and `[layout (1, 1, 1)]`; evidence row layout | `preflight-desktop.sh` row 6, `launch_guard evidence`; `test_mode_stale_layout_verdict_*` |
 | report with `commit: null`, numbers not re-derivable | `timelines_s` in every report; evidence check recomputes the numbers | `single_card.measure`; `launch_guard evidence`; `test_evidence_is_green_only_when_the_numbers_recompute_from_the_timelines` |
 
 ## 9. First thing tomorrow, in order
