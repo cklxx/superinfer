@@ -1340,6 +1340,43 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     return sorted(probed) + ["v41_linear_packed_sm90", "v41_moe_packed_sm90"]
 
 
+SPEC_KERNELS = ("mtp_token_scatter_kernel", "mtp_float_scatter_kernel", "mtp_prepare_verify_input_kernel",
+                "target_verify_strict_kernel", "mtp_accept_commit_kernel")
+
+
+def _spec_probe(pk: Any, pkm: Any, k: int, seq: int) -> list[str]:
+    """Register one DSpark/MTP verify step with k drafts on CPU tensors: a draft id and its confidence scattered into
+    the step's buffers, the golden token and the drafts into the verify batch, strict verify against the target's
+    k + 1 argmax ids, and the commit. These bodies are SIMT in tasks/speculative_decoding/, which the hopper header
+    includes since 3dfeb06; this is how `--compile-only --spec K` puts them through codegen and nvcc."""
+
+    def new(name: str, dims: tuple[int, ...], dtype: str) -> Any:
+        return pk.new_tensor(dims=dims, dtype=getattr(pkm, _PK_DTYPES[dtype]), name=f"spec_{name}",
+                             io_category="cuda_tensor")
+
+    one = (1, 1, 1)
+    drafts = new("draft_ids", (1, k), "int64")
+    pk.mtp_token_scatter_layer(src=new("draft_argmax", (1, 1), "int64"), dst=drafts, grid_dim=one, block_dim=BLOCK,
+                               batch_size=1, num_slots=k, slot_idx=0)
+    pk.mtp_float_scatter_layer(src=new("confidence", (1, 1), "fp32"), dst=new("confidences", (1, k), "fp32"),
+                               grid_dim=one, block_dim=BLOCK, batch_size=1, num_slots=k, slot_idx=0)
+    pk.mtp_prepare_verify_layer(main_token=new("golden", (1,), "int64"), draft_tokens=drafts,
+                                tokens_buffer=new("tokens", (1, seq), "int64"), step=new("step", (1,), "int32"),
+                                num_new_tokens=new("verify_rows", (1,), "int32"), grid_dim=one, block_dim=BLOCK,
+                                num_draft_tokens=k, max_seq_len=seq)
+    accepted, verified = new("accepted", (1,), "int32"), new("verified", (k + 1,), "int64")
+    pk.mtp_verify_strict_layer(draft_token_ids=new("verify_drafts", (k,), "int64"),
+                               target_token_ids=new("target_ids", (k + 1,), "int64"), accepted_count=accepted,
+                               output_tokens=verified, grid_dim=one, block_dim=BLOCK, num_draft_tokens=k)
+    pk.mtp_accept_commit_layer(accepted_count=accepted, output_tokens=verified,
+                               current_position=new("position", (1,), "int32"),
+                               new_position=new("new_position", (1,), "int32"),
+                               final_output=new("committed", (1, seq), "int64"),
+                               num_new_tokens=new("committed_count", (1,), "int32"), grid_dim=one, block_dim=BLOCK,
+                               num_draft_tokens=k)
+    return [name.removesuffix("_kernel") for name in SPEC_KERNELS]
+
+
 def _compile_through_nvcc(pk: Any, output_dir: Path) -> bool:
     """pk.compile up to and including nvcc, into `output_dir`, then stop: codegen of test_rank0.cu, the task graph
     json, the nvcc build (its .so copied into `output_dir`). Nothing is loaded or launched. Prints what it made."""
@@ -1376,10 +1413,11 @@ def _compile_through_nvcc(pk: Any, output_dir: Path) -> bool:
 
 
 def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
-                 glue: bool = False) -> int:
+                 glue: bool = False, spec: int | None = None) -> int:
     """No GPU. Wire the head-only subplan exactly as `smoke` does, on CPU tensors, and run PersistentKernel.compile
     up to and including nvcc: codegen of test_rank0.cu, the task graph json, the sm_90a build. Never launches.
-    `glue` adds one task of each V4.1 glue kind (`_glue_probe`) to the same kernel.
+    `glue` adds one task of each V4.1 glue kind (`_glue_probe`) to the same kernel, `spec` one MTP verify step with
+    that many drafts (`_spec_probe`).
 
     Stubbed inside this function only, restored on return: torch.cuda.get_device_properties, the one device read
     in the runtime (persistent_kernel.py:536, and _native/utils.py get_configurations_from_gpu for the SM count),
@@ -1426,6 +1464,11 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
             from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
 
             print(f"COMPILE-ONLY glue tasks: {', '.join(_glue_probe(pk, pkm, torch, cfg))}")
+        if spec:
+            from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
+
+            print(f"COMPILE-ONLY spec tasks (k={spec}): "
+                  f"{', '.join(_spec_probe(pk, pkm, spec, len(prompt) + tokens + spec + 1))}")
         if not _compile_through_nvcc(pk, output_dir):
             return 1
     finally:
@@ -1439,8 +1482,20 @@ def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, 
                      "linear_packed", "moe_packed", "argmax_slot_pack", "argmax_slot_unpack"):
             print(f"COMPILE-ONLY {cu.name}: kernel::v41_{stem}_hopper_impl at line "
                   f"{code[:code.index(f'kernel::v41_{stem}_hopper_impl')].count(chr(10)) + 1}")
-    print("COMPILE-ONLY PASS" if sos else "COMPILE-ONLY FAIL: no .so")
-    return 0 if sos else 1
+    missing = []
+    if spec:
+        code = cu.read_text()
+        for name in SPEC_KERNELS:
+            if f"kernel::{name}<" in code:
+                print(f"COMPILE-ONLY {cu.name}: kernel::{name} at line "
+                      f"{code[:code.index(f'kernel::{name}<')].count(chr(10)) + 1}")
+            else:
+                missing.append(name)
+    if not sos or missing:
+        print("COMPILE-ONLY FAIL: " + ("no .so" if not sos else f"not emitted: {', '.join(missing)}"))
+        return 1
+    print("COMPILE-ONLY PASS")
+    return 0
 
 
 def _reserved(torch: Any, shape: tuple[int, ...], dtype: Any) -> Any:
@@ -1649,6 +1704,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--compile-only", type=Path, metavar="DIR",
                    help="no GPU: wire the head-only smoke subplan and stop after nvcc; never launches")
     p.add_argument("--glue", action="store_true", help="with --compile-only: add one task of each V4.1 glue kind")
+    p.add_argument("--spec", type=int, metavar="K",
+                   help="with --compile-only: add one MTP verify step with K drafts (scatter, prepare, verify, commit)")
     p.add_argument("--register-only", type=Path, metavar="DIR|CONFIG",
                    help="no GPU: register every op of the full plan natively and stop before compile")
     p.add_argument("--packed", action="store_true",
@@ -1687,7 +1744,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.compile_only:
         return compile_only(a.compile_only, a.tokens, [int(t) for t in a.prompt.split(",")], target_cc=a.target_cc,
-                            num_sms=a.num_sms, glue=a.glue)
+                            num_sms=a.num_sms, glue=a.glue, spec=a.spec)
     if a.register_only:
         return register_only(a.register_only, a.tokens, [int(t) for t in a.prompt.split(",")],
                              target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
