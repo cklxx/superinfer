@@ -247,9 +247,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--case", action="append", help="run only cases whose name contains this (repeatable)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--split-tile", type=int, default=64, help="the split's rows per task; it divides window + top-k")
+    p.add_argument("--heads", type=int, help="attention heads per task (default the config's; 16 is a world-4 rank's)")
     a = p.parse_args(argv)
     raw = json.loads(a.config.read_text())
     cfg = dict(raw.get("text_config", raw))
+    if a.heads:
+        cfg["num_attention_heads"] = a.heads
     compiler, arch = nvcc(), device_arch()
     if compiler is None or arch is None:
         print(f"ATTN-DEVICE-CHECK: SKIP {'no nvcc (CUDA_HOME, PATH, ~/.cache/superinfer/cuda-12.8)' if compiler is None else 'no CUDA device (nvidia-smi)'}")
