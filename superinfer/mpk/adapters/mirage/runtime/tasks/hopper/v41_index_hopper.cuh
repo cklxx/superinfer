@@ -1,6 +1,7 @@
 // SuperInfer task for the copied Mirage runtime (Apache-2.0); see NOTICE.
 #pragma once
 #include "../common/utils.cuh"
+#include "v41_kv_common_hopper.cuh"
 #include <cuda_fp8.h>
 #include <stdint.h>
 
@@ -22,10 +23,16 @@
 // Shared memory: (NUM_HEADS * (HEAD_DIM + 1) + PAGE_SIZE * HEAD_DIM) * 4 bytes
 // (49.5 KB for 32 heads, 128 dims, 64 tokens). Lane = head, warp = token.
 //
-// top-k, one task per request row:
-//   logits   T     [N]          logical positions 0..N-1, first NUM_VALID valid
+// top-k, one task per token row t of the pass (grid.y; `row` = t):
+//   logits   T     [N]          logical positions 0..N-1, first num_valid valid
 //   out      int32 [TOPK]       positions, highest logit first, ties to the
-//                               lower position; -1 past min(NUM_VALID, TOPK)
+//                               lower position; -1 past min(num_valid, TOPK)
+// num_valid = min(MAX_VALID, (p_t + 1) / RATIO) at run time, p_t = kv_len -
+// num_tokens + t from request 0's paged-KV metadata: the compressed rows that
+// exist at row t's position (adapters/cpu/runtime.py _index_logits), not the
+// plan extent, so an unwritten slot (index logit 0) is never picked and no row
+// sees a compressed row a later row of the pass completes. A row t >=
+// num_tokens returns at once.
 // Exact radix select on the 16-bit order-preserving key of each bf16 logit
 // (two 8-bit histogram passes), an ordered compaction of the ties at the
 // threshold, then a rank sort of the TOPK survivors. -0 equals +0; NaN ranks
@@ -101,12 +108,24 @@ __device__ __forceinline__ uint32_t v41_bf16_key(uint16_t bits) {
   return (bits & 0x8000) ? (~bits & 0xffffu) : (bits | 0x8000u);
 }
 
-template <typename T, int N, int TOPK, int NUM_VALID>
+template <typename T, int N, int TOPK, int MAX_VALID, int RATIO, int PAGE_SIZE>
 __device__ __forceinline__ void
-    v41_index_topk_hopper_impl(void const *logits_ptr, void *output_ptr) {
+    v41_index_topk_hopper_impl(void const *logits_ptr,
+                               void *output_ptr,
+                               int const *qo_indptr_buffer_ptr,
+                               int const *paged_kv_indptr_buffer_ptr,
+                               int const *paged_kv_last_page_len_buffer_ptr,
+                               int row) {
   static_assert(sizeof(T) == 2, "bf16 logits");
-  static_assert(NUM_VALID >= 0 && NUM_VALID <= N, "");
-  constexpr int K = TOPK < NUM_VALID ? TOPK : NUM_VALID; // positions kept
+  static_assert(MAX_VALID >= 0 && MAX_VALID <= N && RATIO >= 1, "");
+  int num_tokens, kv_len;
+  v41_step<PAGE_SIZE>(qo_indptr_buffer_ptr, paged_kv_indptr_buffer_ptr,
+                      paged_kv_last_page_len_buffer_ptr, num_tokens, kv_len);
+  if (row >= num_tokens) {
+    return;
+  }
+  int const NUM_VALID = min(MAX_VALID, (kv_len - num_tokens + row + 1) / RATIO);
+  int const K = min(TOPK, NUM_VALID); // positions kept
   extern __shared__ char smem[];
   int *hist = reinterpret_cast<int *>(smem);   // [256]
   int *warp_count = hist + 256;                // [32]

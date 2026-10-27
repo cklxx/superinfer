@@ -42,7 +42,8 @@ __global__ void merge_kernel(float const *partial, float const *lse, float const
 }
 __global__ void topk_kernel(bfloat16 const *logits, int *out, Meta m) {
   int const t = blockIdx.y;
-  kernel::v41_index_topk_hopper_impl<bfloat16, N_, K_, N_>(logits + (size_t)t * N_, out + (size_t)t * K_);
+  kernel::v41_index_topk_hopper_impl<bfloat16, N_, K_, N_, RATIO_, PS_>(logits + (size_t)t * N_, out + (size_t)t * K_,
+                                                                      m.qo, m.kv, m.last, t);
 }
 
 static void *up(void const *host, size_t bytes) {

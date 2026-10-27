@@ -2525,12 +2525,15 @@ class PersistentKernel:
                        [(-1, -1, -1), (-1, -1, -1), (0, -1, -1), (0, -1, -1), (1, -1, -1)], grid_dim, block_dim, [])
 
     def v41_index_topk_layer(self, input: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple,
-                             num_valid: int):
+                             num_valid: int, ratio: int, kv_group: int = 0):
         """Top-k logical positions of the index logits, ties to the lower position, -1 fill
-        (v41_index_hopper.cuh). input bf16 (batch, n), output int32 (batch, k); one task per batch row."""
-        assert input.num_dims == 2 and output.num_dims == 2 and grid_dim[0] == input.dim(0)
-        self._v41_task("v41_index_topk_sm90", [input, output], [(0, -1, -1), (0, -1, -1)], grid_dim, block_dim,
-                       [num_valid])
+        (v41_index_hopper.cuh). input bf16 (R, n), output int32 (R, k); grid (1, R, 1), one task per token row.
+        Row t keeps min(num_valid, (p_t + 1) // ratio) positions at run time (patch 0017): the compressed rows of
+        the index-K source (compress ratio `ratio`) that exist at its position, not the plan extent."""
+        assert input.num_dims == 2 and output.num_dims == 2 and grid_dim == (1, input.dim(0), 1)
+        assert output.dim(0) == input.dim(0) and 0 <= num_valid <= input.dim(1) and ratio >= 1
+        self._v41_task("v41_index_topk_sm90", [input, output], [(-1, 0, -1), (-1, 0, -1)], grid_dim, block_dim,
+                       [num_valid, ratio, self.page_size, kv_group])
 
     @staticmethod
     def _v41_bits(x: float) -> int:
