@@ -49,13 +49,34 @@ def test_the_desktop_rehearsal_stops_at_the_t30_gate_naming_the_cards(tmp_path):
 def test_past_setup_the_bench_runs_capped_and_fails_for_lack_of_cards(tmp_path):
     done = node_run(tmp_path, "four", "--cpu", NODE_RUN_SETUP="echo 'NODE-PREFLIGHT: PASS'")
     assert done.returncode == 1
-    assert "STEP bench: LAUNCH_CAP_MIN=90 (verdict by T+120)" in done.stdout
+    assert "STEP bench: LAUNCH_CAP_MIN=90 (verdict by T+120), BENCH_WARMUP=2, hang after [MPK INIT] at 600 s" in done.stdout
     assert "FAIL cards: 0 visible, require exactly 4" in done.stdout
     assert done.stdout.strip().splitlines()[-1] == \
         "NODE-RUN four: FAIL bench: BENCH-eight-W4A8: FAIL ValueError: machine/plan preflight failed"
     (run,) = (tmp_path / "runs").glob("node-run-four-*")
     (bench,) = run.glob("bench-eight-w4a8-*")  # the bench's console, report and rank logs go into the run dir
     assert (bench / "console.txt").is_file() and (bench / "report.jsonl").is_file()
+
+
+# a bench stand-in: its run directory under $RUNS, the kernel's init line in a rank log, then whatever follows
+STAND_IN_BENCH = 'd=$RUNS/bench-eight-w4a8-standin; mkdir -p $d; echo "[MPK INIT] Total tasks: 1" > $d/rank-0.stdout; '
+
+
+def test_a_kernel_that_never_reaches_its_first_warmup_is_stopped_by_name(tmp_path):
+    t = time.monotonic()
+    done = node_run(tmp_path, "four", "--cpu", NODE_RUN_SETUP="echo 'NODE-PREFLIGHT: PASS'",
+                    NODE_RUN_BENCH=STAND_IN_BENCH + "sleep 300", NODE_RUN_HANG_S="3", NODE_RUN_POLL_S="1")
+    assert done.returncode == 1 and time.monotonic() - t < 60
+    assert "BENCH: [MPK INIT] seen at T+0 min; waiting for warmup 1/" in done.stdout
+    assert done.stdout.strip().splitlines()[-1] == ("NODE-RUN four: FAIL bench: no 'warmup 1/' line within 3 s of "
+                                                    "[MPK INIT]: the kernel hangs; collect, then destroy the instance")
+
+
+def test_a_kernel_that_reaches_its_first_warmup_runs_to_the_verdict(tmp_path):
+    done = node_run(tmp_path, "four", "--cpu", NODE_RUN_SETUP="echo 'NODE-PREFLIGHT: PASS'", NODE_RUN_HANG_S="3",
+                    NODE_RUN_POLL_S="1", NODE_RUN_BENCH=STAND_IN_BENCH + "echo 'warmup 1/2: 0.1s' >> $d/rank-0.stdout; "
+                    "sleep 6; echo 'BENCH-eight-W4A8: FAIL stand-in' > $d/console.txt")
+    assert done.stdout.strip().splitlines()[-1] == "NODE-RUN four: FAIL bench: BENCH-eight-W4A8: FAIL stand-in"
 
 
 def test_a_setup_still_running_at_t30_is_stopped_by_name(tmp_path):
