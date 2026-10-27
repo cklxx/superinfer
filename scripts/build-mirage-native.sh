@@ -257,6 +257,8 @@ install_file() {  # SRC DEST
   else mkdir -p "$(dirname "$2")"; cp -f "$1" "$2"; say "install ${2#"$REPO"/}: copied"; fi
 }
 install_file "$EXT" "$RUNTIME/_native/$CORE_SO"
+# the series this core was built from, for scripts/gate.sh compile-sm90 (a core older than the tree's patches is skipped)
+{ echo "series $series"; for patch in "${PATCHES[@]}"; do basename "$patch"; done; } > "$RUNTIME/_native/.superinfer-patches"
 install_file "$SRC/build/abstract_subexpr/release/libabstract_subexpr.so" "$RUNTIME/_native/lib/libabstract_subexpr.so"
 install_file "$SRC/build/formal_verifier/release/libformal_verifier.so" "$RUNTIME/_native/lib/libformal_verifier.so"
 # The extension has a DT_NEEDED for CUDA 12 even for CPU plan emission. Its

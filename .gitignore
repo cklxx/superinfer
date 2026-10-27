@@ -102,4 +102,5 @@ lab/runs/
 
 # Native MPK build dependencies and generated kernel output
 superinfer/mpk/adapters/mirage/runtime/deps/
+superinfer/mpk/adapters/mirage/runtime/_native/.superinfer-patches
 permanent_output_dir/

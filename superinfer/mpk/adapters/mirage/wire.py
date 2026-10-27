@@ -44,6 +44,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import replace
@@ -2056,17 +2057,44 @@ def _spec_probe(pk: Any, pkm: Any, k: int, seq: int) -> list[str]:
     return [name.removesuffix("_kernel") for name in SPEC_KERNELS]
 
 
+def _worker_calls(nvcc: str, so: Path) -> int | None:
+    """CALL instructions in worker_kernel's SASS (cuobjdump beside nvcc, else on PATH), None when it cannot be read. Any call there,
+    an extern or a CUDA helper (__fdiv_rn's slowpath, 64-bit div/rem), makes ptxas serialise every wgmma of the
+    kernel (C7509: 127ee45, a1bebc6, and a6db5c2 bringing __fdiv_rn back)."""
+    import shutil
+    import subprocess
+
+    tool = Path(nvcc).parent / "cuobjdump"
+    tool = str(tool) if tool.exists() else shutil.which("cuobjdump")
+    if tool is None:
+        return None
+    done = subprocess.run([tool, "-sass", str(so)], capture_output=True, text=True)
+    calls, inside = None, False
+    for line in done.stdout.splitlines() if done.returncode == 0 else []:
+        if "Function : " in line:
+            inside = "worker_kernel" in line
+            if inside and calls is None:
+                calls = 0
+        elif inside and re.search(r"\bCALL\.", line):
+            calls += 1
+    return calls
+
+
 def _compile_through_nvcc(pk: Any, output_dir: Path) -> bool:
     """pk.compile up to and including nvcc, into `output_dir`, then stop: codegen of test_rank0.cu, the task graph
-    json, the nvcc build (its .so copied into `output_dir`). Nothing is loaded or launched. Prints what it made."""
+    json, the nvcc build (its .so copied into `output_dir`). Nothing is loaded or launched. Prints what it made. An
+    sm_90 build fails when worker_kernel has a CALL (`_worker_calls`)."""
     import shutil
 
     from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
 
     real_call = pkm.subprocess.check_call
 
+    nvcc: list[str] = []
+
     def nvcc_then_stop(cmd: list[str], *args: Any, **kw: Any) -> int:
         print(f"COMPILE-ONLY nvcc: {' '.join(cmd[:2])} ... ({len(cmd)} args)")
+        nvcc.append(cmd[0])
         real_call(cmd, *args, **kw)  # pkm.subprocess is the subprocess module itself
         so = cmd[cmd.index("-o") + 1]
         shutil.copy(so, output_dir / Path(so).name)
@@ -2086,9 +2114,15 @@ def _compile_through_nvcc(pk: Any, output_dir: Path) -> bool:
     cu, graph = output_dir / "test_rank0.cu", output_dir / "task_graph_rank0.json"
     print(f"COMPILE-ONLY {cu}: {len(cu.read_text().splitlines())} lines")
     print(f"COMPILE-ONLY {graph}: {graph.stat().st_size} bytes")
-    for so in sorted(output_dir.glob("*.so")):
+    sos = sorted(output_dir.glob("*.so"))
+    for so in sos:
         print(f"COMPILE-ONLY {so}: {so.stat().st_size} bytes")
-    return True
+    if pk.target_cc != 90 or not sos:
+        return True
+    calls = _worker_calls(nvcc[0], sos[0])
+    print(f"COMPILE-ONLY worker_kernel: {'unreadable (no cuobjdump?)' if calls is None else f'{calls} CALLs'}"
+          f"{' (C7509: ptxas serialises its wgmma)' if calls else ''}")
+    return calls == 0
 
 
 def compile_only(root: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
