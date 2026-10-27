@@ -399,7 +399,8 @@ def _packed_rows(n: int, tasks: int) -> int:
 
 # Registrars that read a weight `fuse_weights` kept packed through the packed operand tasks instead of widening it.
 PACKED_KERNELS = {"linear_swapAB_hopper", "linear_swapAB_with_residual_hopper", "moe_w13_linear_sm90",
-                  "moe_w2_linear_sm90"}
+                  "moe_w2_linear_sm90",
+                  "v41_engram_projection"}  # its registrar runs a packed wkv on the packed linear tasks
 PACKED_LINEAR_TASKS = 128  # about one task per H200 SM (132), each a whole number of weight rows
 SM90_PACKED_FORMATS = {"fp8_block32": "fp8", "fp4_row32": "fp4"}  # packed.FP8 / packed.FP4 -> layer fmt
 
