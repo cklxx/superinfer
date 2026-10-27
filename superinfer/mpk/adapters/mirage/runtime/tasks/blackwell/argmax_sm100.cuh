@@ -34,7 +34,9 @@ __device__ __forceinline__ void warp_reduce_max_idx_sm100(T &val,
     float tmp = __shfl_down_sync(0xffffffff, (float)val, offset);
     T other_val = (T)tmp;
     long long other_idx = __shfl_down_sync(0xffffffff, idx, offset);
-    if (other_val > val) {
+    // an exact tie keeps the lower index: argmax_reduce's (candidate, index)
+    // packing orders it as the global id, so the lowest id (torch.argmax)
+    if (other_val > val || (other_val == val && other_idx < idx)) {
       val = other_val;
       idx = other_idx;
     }
@@ -114,28 +116,129 @@ __device__ __forceinline__ void
   }
 #endif
 
-  if (tidx < NUM_THREADS) {
+  // Every worker thread scans (the old body used NUM_THREADS, 128 of the Hopper
+  // worker's 256): a row's chunk as 16-byte loads, ARGMAX_LOADS of them in
+  // flight per thread, each thread visiting its elements in increasing index,
+  // so a strict > keeps its lowest index of the max (bf16: a vector's __hmax2
+  // maximum, then its first element equal to it). A warp then reduces each
+  // row in registers, lowest index on a tie (torch.argmax's first maximum),
+  // and one barrier per ARGMAX_ROWS rows lets warp g reduce row g's warps.
+  // Values at or below T(-inf) never win (index -1), as before. An unaligned
+  // chunk or row stride scans element by element.
+  constexpr int VEC = 16 / sizeof(T);
+  constexpr int ARGMAX_LOADS = 8;
+  constexpr int ARGMAX_ROWS = BATCH_SIZE < 8 ? BATCH_SIZE : 8;
+  constexpr size_t ROW_STRIDE = size_t(CHUNK_SIZE) * NUM_PARTIAL_TASKS;
+  float const floor_val = float(T(-inf));
+  int const nthreads = blockDim.x, warp = tidx / 32, lane = tidx % 32;
+  int const num_warps = nthreads / 32;
+  bool const vec = reinterpret_cast<uintptr_t>(input) % 16 == 0 &&
+                   ROW_STRIDE * sizeof(T) % 16 == 0;
+  int const num_vecs = vec ? valid_len / VEC : 0;
+  extern __shared__ char smem[];
+  float *warp_val =
+      reinterpret_cast<float *>((reinterpret_cast<uintptr_t>(smem) + 127) / 128 * 128);
+  int *warp_idx = reinterpret_cast<int *>(warp_val + ARGMAX_ROWS * 32);
 
-// TODO: try vectorize
+  for (int r0 = 0; r0 < num_active_tokens; r0 += ARGMAX_ROWS) {
+    int const rows = min(ARGMAX_ROWS, num_active_tokens - r0);
+    for (int g = 0; g < rows; g++) {
+      T const *row = input + (r0 + g) * ROW_STRIDE;
+      float best = floor_val;
+      int at = -1;
+      for (int v0 = tidx; v0 < num_vecs; v0 += nthreads * ARGMAX_LOADS) {
+        uint4 raw[ARGMAX_LOADS];
 #pragma unroll
-    for (int batch_idx = 0; batch_idx < num_active_tokens; batch_idx++) {
-      T local_max = T(-inf);
-      long long local_idx = -1;
+        for (int u = 0; u < ARGMAX_LOADS; u++) {
+          int const v = v0 + u * nthreads;
+          if (v < num_vecs) {
+            raw[u] = reinterpret_cast<uint4 const *>(row)[v];
+          }
+        }
 #pragma unroll
-      for (int i = tidx; i < valid_len; i += NUM_THREADS) {
-        T val = input[i + batch_idx * CHUNK_SIZE * NUM_PARTIAL_TASKS];
-        if (val > local_max) {
-          local_max = val;
-          local_idx = i;
+        for (int u = 0; u < ARGMAX_LOADS; u++) {
+          int const v = v0 + u * nthreads;
+          if (v < num_vecs) {
+            if constexpr (std::is_same_v<T, bfloat16>) {
+              // the vector's max by packed bf16 max; `at` keeps the vector,
+              // resolved to its first maximum below
+              __nv_bfloat162 const *h = reinterpret_cast<__nv_bfloat162 const *>(&raw[u]);
+              __nv_bfloat162 const m2 = __hmax2(__hmax2(h[0], h[1]), __hmax2(h[2], h[3]));
+              float const x = fmaxf(__low2float(m2), __high2float(m2));
+              if (x > best) {
+                best = x;
+                at = v;
+              }
+            } else {
+              T const *e = reinterpret_cast<T const *>(&raw[u]);
+#pragma unroll
+              for (int j = 0; j < VEC; j++) {
+                float const x = float(e[j]);
+                if (x > best) {
+                  best = x;
+                  at = v * VEC + j;
+                }
+              }
+            }
+          }
         }
       }
-
-      block_reduce_max_idx_sm100<T>(local_max, local_idx);
-
-      if (tidx == 0) {
-        output_val[batch_idx * NUM_PARTIAL_TASKS] = local_max;
-        output_idx[batch_idx * NUM_PARTIAL_TASKS] = local_idx;
+      if constexpr (std::is_same_v<T, bfloat16>) {
+        if (at >= 0) { // the first element of the winning vector equal to its max
+          uint4 const raw = reinterpret_cast<uint4 const *>(row)[at];
+          T const *e = reinterpret_cast<T const *>(&raw);
+          int j = VEC - 1;
+#pragma unroll
+          for (int k = VEC - 1; k >= 0; k--) {
+            if (float(e[k]) == best) {
+              j = k;
+            }
+          }
+          best = float(e[j]);
+          at = at * VEC + j;
+        }
       }
+      for (int i = num_vecs * VEC + tidx; i < valid_len; i += nthreads) {
+        float const x = float(row[i]);
+        if (x > best) {
+          best = x;
+          at = i;
+        }
+      }
+#pragma unroll
+      for (int offset = 16; offset > 0; offset /= 2) {
+        float const ov = __shfl_xor_sync(0xffffffff, best, offset);
+        int const oi = __shfl_xor_sync(0xffffffff, at, offset);
+        if (ov > best || (ov == best && oi < at)) {
+          best = ov;
+          at = oi;
+        }
+      }
+      if (lane == 0) {
+        warp_val[g * 32 + warp] = best;
+        warp_idx[g * 32 + warp] = at;
+      }
+    }
+    __syncthreads();
+    for (int g = warp; g < rows; g += num_warps) {
+      float best = lane < num_warps ? warp_val[g * 32 + lane] : floor_val;
+      int at = lane < num_warps ? warp_idx[g * 32 + lane] : -1;
+#pragma unroll
+      for (int offset = 16; offset > 0; offset /= 2) {
+        float const ov = __shfl_xor_sync(0xffffffff, best, offset);
+        int const oi = __shfl_xor_sync(0xffffffff, at, offset);
+        if (ov > best || (ov == best && oi < at)) {
+          best = ov;
+          at = oi;
+        }
+      }
+      if (lane == 0) {
+        output_val[(r0 + g) * NUM_PARTIAL_TASKS] = T(best);
+        output_idx[(r0 + g) * NUM_PARTIAL_TASKS] = at;
+      }
+    }
+    if (r0 + ARGMAX_ROWS < num_active_tokens) {
+      __syncthreads();
     }
   }
 }
