@@ -1,6 +1,7 @@
 // SuperInfer task for the copied Mirage runtime (Apache-2.0); see NOTICE.
 #pragma once
 #include "../common/utils.cuh"
+#include "v41_kv_common_hopper.cuh"
 
 // ================= DeepSeek-V4.1 inverse RoPE on the attention output =======
 //
@@ -22,7 +23,9 @@
 // Lanes [0, HEAD_DIM - ROTARY_DIM) of each head are copied unchanged.
 // The position of token t is the one paged attention uses
 // (multitoken_paged_attention_hopper.cuh:111): kv length - num_tokens + t, read
-// from the paged-KV metadata of request 0 (the wired plan runs one request).
+// from the paged-KV metadata of request 0 (the wired plan runs one request),
+// or with pos_base (int32 [1], the DSpark draft pass; nullptr otherwise)
+// pos_base[0] + t for the ROWS rows of the input (v41_step, patch 0026).
 // Any blockDim.x. No shared memory.
 
 namespace kernel {
@@ -40,6 +43,8 @@ __device__ __forceinline__ void
                                  void const *cos_ptr,
                                  void const *sin_ptr,
                                  void *output_ptr,
+                                 int const *pos_base,
+                                 int pass_rows,
                                  int const *qo_indptr_buffer_ptr,
                                  int const *paged_kv_indptr_buffer_ptr,
                                  int const *paged_kv_last_page_len_buffer_ptr) {
@@ -51,11 +56,10 @@ __device__ __forceinline__ void
   TC const *cos_table = static_cast<TC const *>(cos_ptr);
   TC const *sin_table = static_cast<TC const *>(sin_ptr);
 
-  int const num_tokens = qo_indptr_buffer_ptr[1] - qo_indptr_buffer_ptr[0];
-  int const num_pages =
-      paged_kv_indptr_buffer_ptr[1] - paged_kv_indptr_buffer_ptr[0];
-  int const kv_len =
-      (num_pages - 1) * PAGE_SIZE + paged_kv_last_page_len_buffer_ptr[0];
+  int num_tokens, kv_len;
+  v41_step<PAGE_SIZE>(pos_base, pass_rows, qo_indptr_buffer_ptr,
+                      paged_kv_indptr_buffer_ptr,
+                      paged_kv_last_page_len_buffer_ptr, num_tokens, kv_len);
 
   for (int t = 0; t < num_tokens; ++t) {
     int const pos = kv_len - num_tokens + t;

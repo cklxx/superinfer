@@ -663,7 +663,8 @@ def _inverse_rope(w: _Wiring, op: Any) -> None:
     w.pk.v41_inverse_rope_layer(input=w.input(op, src), cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
                                 output=w.output(op, dst), grid_dim=(heads // 8 if heads % 8 == 0 else 1, 1, 1),
                                 block_dim=BLOCK, head_dim=w.plan.derived["head_dim"][0],
-                                rotary_dim=w.plan.derived["qk_rope_head_dim"][0], interleaved=V41_ROPE_INTERLEAVED)
+                                rotary_dim=w.plan.derived["qk_rope_head_dim"][0], interleaved=V41_ROPE_INTERLEAVED,
+                                pos_base=_pos_base(w, op))
 
 
 def _attend_split(w: _Wiring, op: Any) -> None:
@@ -673,7 +674,8 @@ def _attend_split(w: _Wiring, op: Any) -> None:
     w.pk.v41_sparse_mla_split_layer(input=w.input(op, "q", view=True), rows=w.input(op, "rows"),
                                     valid=w.env["rows_valid"], cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
                                     output=(partial, lse), grid_dim=(splits, rows, 1), block_dim=BLOCK,
-                                    softmax_scale=w.plan.derived["head_dim"][0] ** -0.5, **_rope_args(w))
+                                    softmax_scale=w.plan.derived["head_dim"][0] ** -0.5,
+                                    pos_base=_pos_base(w, op), **_rope_args(w))
 
 
 def _attend_merge(w: _Wiring, op: Any) -> None:
@@ -715,6 +717,18 @@ def _index_topk(w: _Wiring, op: Any) -> None:
                               ratio=_compress_ratio(w, store))
 
 
+def _optional(w: _Wiring, op: Any, key: str) -> Any:
+    """The op's input `key` if the plan gives it one (the DSpark position base and accepted count), else None."""
+    return w.input(op, key) if key in op.inputs else None
+
+
+def _pos_base(w: _Wiring, op: Any) -> Any:
+    """The DSpark draft block's position base, int32 (1,), if the op reads one (attrs["position_from"], the tensor
+    builders/dspark_draft.py names): its rows sit at base + t, not at the metadata's positions (patch 0026)."""
+    source = op.attrs.get("position_from")
+    return w.input(op, source) if source else None
+
+
 def _rope_args(w: _Wiring) -> dict[str, Any]:
     return {"rotary_dim": w.plan.derived["qk_rope_head_dim"][0], "interleaved": V41_ROPE_INTERLEAVED}
 
@@ -731,6 +745,7 @@ def _swa_kv_store(w: _Wiring, op: Any) -> None:
                                 cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
                                 output=w.output(op, "swa_cache", dtype="uint8"), grid_dim=(1, 1, 1), block_dim=BLOCK,
                                 head_dim=w.plan.derived["head_dim"][0], kv_offset=w.q_lora_rank, eps=_eps(w, op),
+                                pos_base=_pos_base(w, op), count=_optional(w, op, "dspark_accepted"),
                                 **_rope_args(w))
 
 
@@ -738,11 +753,18 @@ def _kv_gather(w: _Wiring, op: Any) -> None:
     sparse = "kv_cache_c" in op.inputs
     rows = w.output(op, "rows")
     valid = w.side_buffer(op, "rows_valid", op.outputs["rows"][:2], dtype="int32")  # the split's mask
+    window_rows = op.outputs["rows"][1] - (op.inputs["out"][1] if sparse else 0)
+    # the model's window: the window rows, unless the plan pads them (the DSpark draft block's split shares)
+    sliding, block = op.attrs.get("sliding_window", window_rows), bool(op.attrs.get("block"))
+    if block and ("sliding_window" not in op.attrs
+                  or sliding + op.outputs["rows"][0] > min(window_rows, op.inputs["swa_cache"][1])):
+        raise WiringError(f"MPK wiring: {_label(op)}: a block gather needs attrs['sliding_window'] and "
+                          f"sliding_window + rows <= its {window_rows} window rows and its ring")
     w.pk.v41_kv_gather_layer(swa=w.input(op, "swa_cache"), topk=w.input(op, "out") if sparse else None,
                              cache_c=w.input(op, "kv_cache_c") if sparse else None, output=rows, valid=valid,
                              grid_dim=(1, op.outputs["rows"][0], 1),
-                             block_dim=BLOCK, head_dim=w.plan.derived["head_dim"][0],
-                             window_rows=op.outputs["rows"][1] - (op.inputs["out"][1] if sparse else 0))
+                             block_dim=BLOCK, head_dim=w.plan.derived["head_dim"][0], window_rows=window_rows,
+                             sliding=sliding, pos_base=_pos_base(w, op), block=block)
 
 
 def _index_q_prep(w: _Wiring, op: Any) -> None:
@@ -1520,7 +1542,9 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     pages = -(-length // PAGE_SIZE)
     meta = _meta_tensors(torch, length, pages, device, rows=getattr(plan, "rows", 1)) | dict(extra_meta or {})
     for op in plan.ops:  # an Engram module's host-fed inputs: zeroed buffers the caller writes before each launch
-        for key, shape in op.inputs.items():
+        # an op's position base (attrs["position_from"], patch 0026) is a module input too, int32 (1,)
+        base = {op.attrs["position_from"]: (1,)} if op.attrs.get("position_from") else {}
+        for key, shape in (op.inputs | base).items():
             if key in _MODULE_INPUTS and key not in meta:
                 flat = (shape[0], math.prod(shape[1:]))  # the gate reads the trunk as [B, HC * H]
                 meta[key] = torch.zeros(flat, dtype=getattr(torch, _PK_DTYPES[_MODULE_INPUTS[key]]), device=device)
@@ -1705,7 +1729,7 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     valid = new("rows_valid", (1, window + itopk), "int32")
     pk.v41_kv_gather_layer(swa=swa, topk=topk_out, cache_c=cache_c, output=rows, valid=valid, grid_dim=grid,
                            block_dim=BLOCK,
-                           head_dim=hd, window_rows=window)
+                           head_dim=hd, window_rows=window, sliding=window)
     # a window-only layer: its own ring (a ring feeding two gathers would fork a join producer, which the task
     # graph refuses; the plan's ring has one reader, its layer's gather)
     swa_w = new("swa_cache_w", (1, window + R_MAX, record), "uint8")
@@ -1714,7 +1738,7 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                               rotary_dim=rope, kv_offset=ql, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
     pk.v41_kv_gather_layer(swa=swa_w, topk=None, cache_c=None, output=new("window_rows", (1, window, hd)),
                            valid=new("window_rows_valid", (1, window), "int32"),
-                           grid_dim=grid, block_dim=BLOCK, head_dim=hd, window_rows=window)
+                           grid_dim=grid, block_dim=BLOCK, head_dim=hd, window_rows=window, sliding=window)
     partial, lse = new("partial", (1, splits, heads, hd), "fp32"), new("lse", (1, splits, heads), "fp32")
     pk.v41_sparse_mla_split_layer(input=new("q", (1, heads, hd)), rows=rows, valid=valid, cos=cos, sin=sin,
                                   output=(partial, lse), grid_dim=(splits, 1, 1), block_dim=BLOCK,
@@ -1731,7 +1755,7 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                            topk=new("index_topk_r", (R_MAX, itopk), "int32"),
                            cache_c=new("kv_cache_c_r", (pages, PAGE_SIZE, record), "uint8"), output=rows_r,
                            valid=valid_r,
-                           grid_dim=(1, R_MAX, 1), block_dim=BLOCK, head_dim=hd, window_rows=window)
+                           grid_dim=(1, R_MAX, 1), block_dim=BLOCK, head_dim=hd, window_rows=window, sliding=window)
     partial_r = new("partial_r", (R_MAX, splits, heads, hd), "fp32")
     lse_r = new("lse_r", (R_MAX, splits, heads), "fp32")
     pk.v41_sparse_mla_split_layer(input=new("q_r", (R_MAX, heads, hd)), rows=rows_r, valid=valid_r, cos=cos,
@@ -1740,6 +1764,33 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     pk.v41_sparse_mla_merge_layer(input=(partial_r, lse_r), sink=attach("sink_r", (heads,), torch.float32),
                                   output=new("attn_out_r", (R_MAX, heads * hd)), grid_dim=(heads // 8, R_MAX, 1),
                                   block_dim=BLOCK)
+    # the DSpark draft block (patch 0026): R_MAX rows at a position base, one window ring, the block gather (the
+    # window and the whole block, padded to equal split shares), the split and inverse RoPE at the base; and the
+    # draft-window store of a verify pass's accepted rows (the count)
+    base = new("position_base", (1,), "int32")
+    swa_d = new("swa_cache_d", (1, window + R_MAX, record), "uint8")
+    pk.v41_swa_kv_store_layer(input=new("q_a_kv_d", (R_MAX, ql + hd)),
+                              weight=attach("kv_norm_d", (hd,), torch.bfloat16), cos=cos, sin=sin, output=swa_d,
+                              grid_dim=grid, block_dim=BLOCK, head_dim=hd, rotary_dim=rope, kv_offset=ql, eps=eps,
+                              interleaved=V41_ROPE_INTERLEAVED, pos_base=base,
+                              count=new("dspark_accepted", (1,), "int32"))
+    width = 192  # window + R_MAX rounded up to the split's 64-row tiles
+    rows_d, valid_d = new("rows_d", (R_MAX, width, hd)), new("rows_valid_d", (R_MAX, width), "int32")
+    pk.v41_kv_gather_layer(swa=swa_d, topk=None, cache_c=None, output=rows_d, valid=valid_d,
+                           grid_dim=(1, R_MAX, 1), block_dim=BLOCK, head_dim=hd, window_rows=width, sliding=window,
+                           pos_base=base, block=True)
+    partial_d = new("partial_d", (R_MAX, width // 64, heads, hd), "fp32")
+    lse_d = new("lse_d", (R_MAX, width // 64, heads), "fp32")
+    pk.v41_sparse_mla_split_layer(input=new("q_d", (R_MAX, heads, hd)), rows=rows_d, valid=valid_d, cos=cos,
+                                  sin=sin, output=(partial_d, lse_d), grid_dim=(width // 64, R_MAX, 1),
+                                  block_dim=BLOCK, softmax_scale=hd ** -0.5, rotary_dim=rope,
+                                  interleaved=V41_ROPE_INTERLEAVED, pos_base=base)
+    attn_d = new("attn_out_d", (R_MAX, heads * hd))
+    pk.v41_sparse_mla_merge_layer(input=(partial_d, lse_d), sink=attach("sink_d", (heads,), torch.float32),
+                                  output=attn_d, grid_dim=(heads // 8, R_MAX, 1), block_dim=BLOCK)
+    pk.v41_inverse_rope_layer(input=attn_d, cos=cos, sin=sin, output=new("attn_out_rope_d", (R_MAX, heads * hd)),
+                              grid_dim=(heads // 8, 1, 1), block_dim=BLOCK, head_dim=hd, rotary_dim=rope,
+                              interleaved=V41_ROPE_INTERLEAVED, pos_base=base)
 
     def packed_weight(name: str, shape: tuple[int, ...], fp4: bool) -> tuple[Any, Any]:
         """uint8 codes and row scales, uninitialized: registration and codegen read only dims, dtype and address,

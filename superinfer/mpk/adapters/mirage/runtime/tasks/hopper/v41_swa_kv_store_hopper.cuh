@@ -19,6 +19,10 @@
 //   cos,sin TC    [max_position, ROTARY_DIM / 2]
 //   cache   uint8 [WINDOW, HEAD_DIM + HEAD_DIM / 32]   the request's ring of
 //                 [codes | UE8M0 scales] records
+//   pos_base int32 [1] or nullptr   the DSpark draft pass: the input's ROWS rows
+//                 sit at pos_base[0] + t (v41_step, patch 0026)
+//   count   int32 [1] or nullptr    store rows t < count[0] only (the DSpark
+//                 draft-window store keeps the accepted rows of a verify pass)
 // Shared memory: (HEAD_DIM + 32) * 4 bytes. blockDim.x a multiple of 32.
 
 namespace kernel {
@@ -38,6 +42,9 @@ __device__ __forceinline__ void
                                  void const *cos_ptr,
                                  void const *sin_ptr,
                                  void *cache_ptr,
+                                 int const *pos_base,
+                                 int pass_rows,
+                                 int const *count,
                                  int const *qo_indptr_buffer_ptr,
                                  int const *paged_kv_indptr_buffer_ptr,
                                  int const *paged_kv_last_page_len_buffer_ptr,
@@ -51,9 +58,11 @@ __device__ __forceinline__ void
   uint8_t *cache = static_cast<uint8_t *>(cache_ptr);
 
   int num_tokens, kv_len;
-  v41_step<PAGE_SIZE>(qo_indptr_buffer_ptr, paged_kv_indptr_buffer_ptr,
+  v41_step<PAGE_SIZE>(pos_base, pass_rows, qo_indptr_buffer_ptr,
+                      paged_kv_indptr_buffer_ptr,
                       paged_kv_last_page_len_buffer_ptr, num_tokens, kv_len);
-  for (int t = 0; t < num_tokens; ++t) {
+  int const stored = count != nullptr ? min(count[0], num_tokens) : num_tokens;
+  for (int t = 0; t < stored; ++t) {
     int const pos = kv_len - num_tokens + t;
     T const *kv = input + t * IN_STRIDE + KV_OFFSET;
     for (int i = threadIdx.x; i < HEAD_DIM; i += blockDim.x) {

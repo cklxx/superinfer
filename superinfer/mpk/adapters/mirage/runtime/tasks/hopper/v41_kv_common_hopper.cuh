@@ -30,24 +30,10 @@ __device__ __forceinline__ float v41_round(float x) {
   return static_cast<float>(static_cast<T>(x));
 }
 
-// the dequant scale of a group with this amax: a power of two, as fp32.
-// 2^ceil(log2(RN(a / 448))) without the division: __fdiv_rn is an
-// out-of-line slowpath call, and any call in worker_kernel makes ptxas
-// serialize every wgmma (C7509). For normal a, RN(a / 448) <= 2^k iff
-// a <= 448 * 2^k (the rounding margin above 448 * 2^k is 0.875 ulp of a, so
-// no fp32 a falls in it): the scale is the least power of two p with
-// 448 p >= a, which the rounded product estimates to within one step.
-// Bit-identical to the __fdiv_rn form for every fp32 a >= 1e-4 (exhaustive).
+// the dequant scale of a group with this amax: a power of two, as fp32
 __device__ __forceinline__ float v41_pow2_scale(float amax) {
-  float const a = fmaxf(amax, V41_AMAX_CLAMP);
-  float sf = __int_as_float(
-      (__float_as_int(a * (1.0f / V41_FP8_MAX)) + 0x007FFFFF) & 0x7F800000);
-  if (V41_FP8_MAX * sf < a) {
-    sf *= 2.0f;
-  } else if (V41_FP8_MAX * (0.5f * sf) >= a) {
-    sf *= 0.5f;
-  }
-  return sf;
+  float const sf = __fdiv_rn(fmaxf(amax, V41_AMAX_CLAMP), V41_FP8_MAX);
+  return __int_as_float((__float_as_int(sf) + 0x007FFFFF) & 0x7F800000);
 }
 
 // the UE8M0 byte of a power-of-two scale
@@ -82,6 +68,25 @@ __device__ __forceinline__ void v41_step(int const *qo_indptr,
   num_tokens = qo_indptr[1] - qo_indptr[0];
   int const pages = kv_indptr[1] - kv_indptr[0];
   kv_len = (pages - 1) * PAGE_SIZE + last_page_len[0];
+}
+
+// the same with a position base (the DSpark draft pass; nullptr: the metadata
+// as above): ROWS tokens at base[0] .. base[0] + ROWS - 1, so every
+// p_t = kv_len - num_tokens + t formula gives base[0] + t
+template <int PAGE_SIZE>
+__device__ __forceinline__ void v41_step(int const *base,
+                                         int rows,
+                                         int const *qo_indptr,
+                                         int const *kv_indptr,
+                                         int const *last_page_len,
+                                         int &num_tokens,
+                                         int &kv_len) {
+  if (base != nullptr) {
+    num_tokens = rows;
+    kv_len = base[0] + rows;
+    return;
+  }
+  v41_step<PAGE_SIZE>(qo_indptr, kv_indptr, last_page_len, num_tokens, kv_len);
 }
 
 // block-wide sum; `scratch` holds 32 floats; every thread gets the total

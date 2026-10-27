@@ -91,6 +91,24 @@ mask is the gather's per-row window end: row t never reads rows t + 1.. . The dr
 `block_end = start + k`). So in the draft pass every row gathers the same `128 + k` rows; it is one gather shared
 by the k rows, not R windows.
 
+On the device (patch 0026) the draft pass runs the same tasks with two additions:
+- **Position base.** An op with `attrs["position_from"]` reads that int32 `(1,)` tensor as its position base. This
+  applies to `swa_kv_store`, `kv_gather`, `attend_split` and `attn_inverse_rope`; `builders/dspark_draft.py`
+  names `dspark_new_position`. With it, `v41_step` gives `num_tokens = R` (the plan's rows) and
+  `kv_len = position_base + R`. Every `p_t = kv_len - num_tokens + t` formula then places row t at
+  `position_base + t`, whatever the verify pass left in the paged metadata. The step writes it: the golden token's
+  position.
+- **Block gather.** `kv_gather.attrs["block"]` makes every row see the last `min(sliding_window + R, kv_len)`
+  positions, oldest first. `attrs["sliding_window"]` is the model's window (the draft builder sets it). The gather's rows may be padded past
+  `sliding_window + R` to equal split shares, and the padded tail is invalid. The causal gather also caps at
+  `sliding_window`, not the padded width.
+- **Accepted count.** `swa_kv_store` takes an optional `dspark_accepted` `(1,)` and stores rows `t < count` only.
+  This is the draft-window store of a verify pass's accepted rows.
+
+The merge needs no base: in the step, the verify pass's `num_tokens` (k + 1) covers the draft's k rows.
+`ATTN-DEVICE-CHECK` checks the block cases against the CPU's block gather (`_kv_gather` with `attrs["block"]`). The metadata is 57 positions
+off in those cases, so only the base can place the rows.
+
 **CSA/HCA compressor completing mid-block.** The release config has C2 (ratio 2: layers 2–19) and C1 (ratio 1:
 layers 20–39). Only the 4 KV source layers carry the compressor; the others read through `kv_source_layer_ids`. With
 R = 6 a C2 layer completes 3 compressed rows inside the block. `v41_kv_compress` processes the tokens in order:
