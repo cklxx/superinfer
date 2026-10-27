@@ -598,6 +598,146 @@ __device__ __forceinline__ void
   }
 }
 
+// mma.sync path of E3's routed W2 (FP4), the operands as v41_moe_w13_act_mma's. The task's rows go in 16-row tiles
+// (40 as 3, the last half empty); a work item is one routed expert's tile over all of K, so no warp sums meet but an
+// item's own. An item's dots are rounded to bf16 into shared memory as experts_w2 stored them, and the combine sums
+// them as before: out = bf16(shared) + sum over the experts, ascending, of y * topk_weight (fp32, one rounding). The
+// shared expert's W2 (FP8, KS short) stays the SIMT row dot. smem: under 40 KB (BATCH 8: 48 experts x 48 rows).
+template <typename T, int BATCH, int ROWS, int K, int N, int KS, int EXPERTS, int TOPK, int EXPERT_LO,
+          int LOCAL_EXPERTS>
+__device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t const *w, uint8_t const *s,
+                                                       int const *routing, float const *weight, T const *sx,
+                                                       uint8_t const *sw, uint8_t const *ss, T *out, int num_rows) {
+  constexpr int ROW_BYTES = K / 2, G = K / 32, CHUNKS = G / 4, TILES = (ROWS + 15) / 16;
+  constexpr int MAX_ROUTED = LOCAL_EXPERTS < BATCH * TOPK ? LOCAL_EXPERTS : BATCH * TOPK;
+  extern __shared__ char smem[];
+  int *routed_count = reinterpret_cast<int *>(smem);
+  int *routed_expert = routed_count + 4;                                               // [MAX_ROUTED] local index
+  uint32_t *routed_slots = reinterpret_cast<uint32_t *>(routed_expert + MAX_ROUTED);  // [MAX_ROUTED]
+  float *shared_y = reinterpret_cast<float *>(routed_slots + MAX_ROUTED);             // [ROWS][BATCH]
+  T *ys = reinterpret_cast<T *>(shared_y + ROWS * BATCH);                              // [MAX_ROUTED][TILES 16][8]
+  int const warp = threadIdx.x / 32, lane = threadIdx.x % 32, num_warps = blockDim.x / 32;
+  int const quad = lane / 4, c = lane % 4;
+  if (warp == 0) { // this rank's routed experts, ascending, with their live tokens' slots (4 bits each)
+    int count = 0;
+    for (int base = 0; base < LOCAL_EXPERTS; base += 32) {
+      uint32_t mine = 0;
+      if (base + lane < LOCAL_EXPERTS) {
+#pragma unroll
+        for (int b = 0; b < BATCH; b++) {
+          int const slot = b < num_rows ? routing[(EXPERT_LO + base + lane) * BATCH + b] : 0;
+          if (slot > 0) {
+            mine |= static_cast<uint32_t>(slot) << (4 * b);
+          }
+        }
+      }
+      uint32_t const ballot = __ballot_sync(0xffffffff, mine != 0);
+      if (mine != 0) {
+        int const at = count + __popc(ballot & ((1u << lane) - 1u));
+        routed_expert[at] = base + lane;
+        routed_slots[at] = mine;
+      }
+      count += __popc(ballot);
+    }
+    if (lane == 0) {
+      *routed_count = count;
+    }
+  }
+  for (int r = warp; r < ROWS; r += num_warps) { // the shared expert: x_shared as shared_w2 stored it
+    float acc[BATCH];
+#pragma unroll
+    for (int b = 0; b < BATCH; b++) {
+      acc[b] = 0.0f;
+    }
+    v41_packed_row_dot<T, V41_PACKED_FP8, KS, BATCH>(sw + static_cast<size_t>(r) * KS, ss + r * (KS / 32), sx, KS,
+                                                    lane, acc);
+#pragma unroll
+    for (int b = 0; b < BATCH; b++) {
+      float const y = static_cast<float>(T(v41_packed_warp_sum(acc[b])));
+      if (lane == 0) {
+        shared_y[r * BATCH + b] = y;
+      }
+    }
+  }
+  __syncthreads();
+  int const routed = *routed_count;
+  for (int item = warp; item < routed * TILES; item += num_warps) {
+    int const i = item / TILES, tile = item % TILES;
+    uint32_t const slots = routed_slots[i];
+    int const slot = quad < BATCH ? (slots >> (4 * quad)) & 15 : 0; // B token quad's slot here
+    size_t const expert_row = static_cast<size_t>(routed_expert[i]) * N;
+    int const r0 = 16 * tile + quad, r1 = r0 + 8;
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+#pragma unroll 2
+    for (int ch = 0; ch < CHUNKS; ch++) {
+      int const g = 4 * ch + c;
+      uint32_t b[16];
+      if (slot) {
+        uint4 const *xp = reinterpret_cast<uint4 const *>(act + (quad * TOPK + slot - 1) * K + g * 32);
+        uint32_t const two64 = (127u + 64u) << 7 | (127u + 64u) << 23;
+#pragma unroll
+        for (int j = 0; j < 4; j++) {
+          uint4 const q = xp[j];
+          b[4 * j + 0] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x5410), two64);
+          b[4 * j + 1] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x7632), two64);
+          b[4 * j + 2] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x5410), two64);
+          b[4 * j + 3] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x7632), two64);
+        }
+      } else {
+#pragma unroll
+        for (int j = 0; j < 16; j++) {
+          b[j] = 0;
+        }
+      }
+      uint4 q0 = make_uint4(0, 0, 0, 0), q1 = make_uint4(0, 0, 0, 0);
+      uint32_t s0 = 0, s1 = 0;
+      if (r0 < ROWS) {
+        q0 = __ldg(reinterpret_cast<uint4 const *>(w + (expert_row + r0) * ROW_BYTES + g * 16));
+        uint32_t const e = static_cast<uint32_t>(s[(expert_row + r0) * G + g]) + 62u;
+        s0 = e << 7 | e << 23;
+      }
+      if (r1 < ROWS) {
+        q1 = __ldg(reinterpret_cast<uint4 const *>(w + (expert_row + r1) * ROW_BYTES + g * 16));
+        uint32_t const e = static_cast<uint32_t>(s[(expert_row + r1) * G + g]) + 62u;
+        s1 = e << 7 | e << 23;
+      }
+      uint32_t const wl[4] = {q0.x, q0.y, q0.z, q0.w}, wh[4] = {q1.x, q1.y, q1.z, q1.w};
+#pragma unroll
+      for (int j = 0; j < 4; j++) {
+        uint32_t al[4], ah[4];
+        v41_e2m1x8_bf16(wl[j], al);
+        v41_e2m1x8_bf16(wh[j], ah);
+#pragma unroll
+        for (int t = 0; t < 4; t++) {
+          al[t] = v41_bf16x2_mul(al[t], s0);
+          ah[t] = v41_bf16x2_mul(ah[t], s1);
+        }
+        uint32_t const a1[4] = {al[0], ah[0], al[1], ah[1]};
+        uint32_t const a2[4] = {al[2], ah[2], al[3], ah[3]};
+        v41_mma_bf16(acc, a1, b[4 * j + 0], b[4 * j + 1]);
+        v41_mma_bf16(acc, a2, b[4 * j + 2], b[4 * j + 3]);
+      }
+    }
+#pragma unroll
+    for (int j = 0; j < 4; j++) { // c fragment: rows quad (+ 8 for j >= 2), tokens 2 c + (j & 1)
+      ys[(i * TILES * 16 + 16 * tile + quad + (j >= 2 ? 8 : 0)) * 8 + 2 * c + (j & 1)] = T(acc[j]);
+    }
+  }
+  __syncthreads();
+  for (int t = threadIdx.x; t < ROWS * num_rows; t += blockDim.x) {
+    int const r = t / num_rows, b = t % num_rows;
+    float total = shared_y[r * BATCH + b];
+    for (int i = 0; i < routed; i++) {
+      int const slot = (routed_slots[i] >> (4 * b)) & 15;
+      if (slot) {
+        float const y = static_cast<float>(ys[(i * TILES * 16 + r) * 8 + b]);
+        total = fmaf(y, weight[b * TOPK + slot - 1], total);
+      }
+    }
+    out[b * N + r] = T(total);
+  }
+}
+
 // E3 (patch 0031): the routed experts' W2, the shared expert's W2 and the combine, one task per ROWS output columns.
 //   out[b, c] = bf16(shared[b, c]) + sum over this rank's experts e routed to token b at slot j of
 //               bf16(w2_e[c] . act[b, j]) * topk_weight[b, j]           (fp32 sum, one rounding)
@@ -644,6 +784,11 @@ __device__ __forceinline__ void
   uint8_t const *sw = static_cast<uint8_t const *>(sw_ptr);
   uint8_t const *ss = static_cast<uint8_t const *>(ss_ptr);
   T *out = static_cast<T *>(output_ptr);
+  if constexpr (K % 128 == 0) { // the routed W2 on tensor cores
+    v41_moe_w2_combine_mma<T, BATCH, ROWS, K, N, KS, EXPERTS, TOPK, EXPERT_LO, LOCAL_EXPERTS>(
+        act, w, s, routing, weight, sx, sw, ss, out, num_rows);
+    return;
+  }
   // Rows of a warp whose weight loads go out together: 5 (a 40-column task's
   // 5 rows a warp at 256 threads) at one row, where a row's few dependent
   // load rounds left the warp waiting (18.9 -> 13.0 us warm, sm_89); 2 past
