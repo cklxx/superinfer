@@ -30,9 +30,16 @@
 //   out       T     [BATCH, ROWS]     row stride OUT_STRIDE:
 //             bf16(acc), or bf16(bf16(acc) + residual) as linear_swapAB_hopper
 //
+// Rows: both tasks take num_rows <= BATCH, the rows live this step (a plan of
+// R rows runs a decode step of one token; the registrar passes qo_indptr's
+// count). Rows num_rows.. are neither read nor written.
+//
 // MoE, grid (EXPERT_STRIDE, column tasks): task (bx, by) walks active experts
 // bx, bx + EXPERT_STRIDE, ... and computes rows [by * ROWS, by * ROWS + ROWS) of
-// each, as moe_linear_sm90_task_impl does:
+// each, as moe_linear_sm90_task_impl does. Each weight row is read once per
+// expert and step: it is dotted with every live token routed to the expert
+// (acc[BATCH]), so R tokens cost the bytes of one; an expert only dead rows
+// route to is skipped.
 //   x        T     W13: [BATCH, K]; W2: [BATCH, TOPK, K]
 //   w        uint8 [LOCAL_EXPERTS, N_FULL, K or K/2]   offset to this task's rows
 //   s        uint8 [LOCAL_EXPERTS, N_FULL, K / 32]     same
@@ -103,6 +110,24 @@ __device__ __forceinline__ void v41_packed_group(uint8_t const *row, int g,
   }
 }
 
+// w_g . x over the 32 values of one group, x 16-byte aligned.
+template <typename T>
+__device__ __forceinline__ float v41_packed_dot32(float const (&v)[32],
+                                                  T const *x) {
+  uint4 const *xp = reinterpret_cast<uint4 const *>(x);
+  float p = 0.0f;
+#pragma unroll
+  for (int i = 0; i < 4; i++) {
+    uint4 const q = xp[i];
+    T const *xs = reinterpret_cast<T const *>(&q);
+#pragma unroll
+    for (int j = 0; j < 8; j++) {
+      p = fmaf(v[8 * i + j], static_cast<float>(xs[j]), p);
+    }
+  }
+  return p;
+}
+
 // acc[b] += sum over this lane's groups of scale_g * (w_g . x_b,g).
 template <typename T, int FMT, int K, int BATCH>
 __device__ __forceinline__ void v41_packed_row_dot(uint8_t const *w,
@@ -120,19 +145,36 @@ __device__ __forceinline__ void v41_packed_row_dot(uint8_t const *w,
     float const scale = v41_packed_ue8m0(s[g]);
 #pragma unroll
     for (int b = 0; b < BATCH; b++) {
-      uint4 const *xp =
-          reinterpret_cast<uint4 const *>(x + b * x_stride + g * 32);
-      float p = 0.0f;
+      acc[b] = fmaf(v41_packed_dot32(v, x + b * x_stride + g * 32), scale,
+                    acc[b]);
+    }
+  }
+}
+
+// The routed experts' row dot: token b's top-k slot (1-based, 0 = not routed
+// to this expert) is the 4-bit field b of `slots`. x is token b's row for W13,
+// its slot's row of [BATCH, TOPK, K] otherwise.
+template <typename T, int FMT, int K, int BATCH, int TOPK, bool W13>
+__device__ __forceinline__ void v41_packed_routed_dot(uint8_t const *w,
+                                                      uint8_t const *s,
+                                                      T const *x,
+                                                      uint32_t slots,
+                                                      int lane,
+                                                      float (&acc)[BATCH]) {
+  static_assert(K % 32 == 0, "K must be whole 32-value scale groups");
+  constexpr int GROUPS = K / 32;
+#pragma unroll 2
+  for (int g = lane; g < GROUPS; g += 32) {
+    float v[32];
+    v41_packed_group<FMT>(w, g, v);
+    float const scale = v41_packed_ue8m0(s[g]);
 #pragma unroll
-      for (int i = 0; i < 4; i++) {
-        uint4 const q = xp[i];
-        T const *xs = reinterpret_cast<T const *>(&q);
-#pragma unroll
-        for (int j = 0; j < 8; j++) {
-          p = fmaf(v[8 * i + j], static_cast<float>(xs[j]), p);
-        }
+    for (int b = 0; b < BATCH; b++) {
+      int const slot = (slots >> (4 * b)) & 15;
+      if (slot) {
+        T const *xb = W13 ? x + b * K : x + (b * TOPK + slot - 1) * K;
+        acc[b] = fmaf(v41_packed_dot32(v, xb + g * 32), scale, acc[b]);
       }
-      acc[b] = fmaf(p, scale, acc[b]);
     }
   }
 }
@@ -158,7 +200,8 @@ __device__ __forceinline__ void
                                   void const *w_ptr,
                                   void const *s_ptr,
                                   void const *residual_ptr,
-                                  void *output_ptr) {
+                                  void *output_ptr,
+                                  int num_rows = BATCH) {
   constexpr int ROW_BYTES = FMT == V41_PACKED_FP8 ? K : K / 2;
   T const *x = static_cast<T const *>(x_ptr);
   uint8_t const *w = static_cast<uint8_t const *>(w_ptr);
@@ -167,6 +210,28 @@ __device__ __forceinline__ void
   T *out = static_cast<T *>(output_ptr);
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   int const num_warps = blockDim.x / 32;
+  if (BATCH > 1 && num_rows < BATCH) {
+    // some rows live (a decode step through an R-row plan, a chunk's tail):
+    // row by row, so a step of one token reads the weight once and computes
+    // one row; the full-batch body below stays unpredicated
+    for (int r = warp; r < ROWS; r += num_warps) {
+      for (int b = 0; b < num_rows; b++) {
+        float acc[1] = {0.0f};
+        v41_packed_row_dot<T, FMT, K, 1>(
+            w + static_cast<size_t>(r) * ROW_BYTES, s + r * (K / 32),
+            x + b * X_STRIDE, X_STRIDE, lane, acc);
+        float const sum = v41_packed_warp_sum(acc[0]);
+        if (lane == 0) {
+          T y = T(sum);
+          if (residual != nullptr) {
+            y = y + residual[b * RES_STRIDE + r];
+          }
+          out[b * OUT_STRIDE + r] = y;
+        }
+      }
+    }
+    return;
+  }
   for (int r = warp; r < ROWS; r += num_warps) {
     float acc[BATCH];
 #pragma unroll
@@ -209,8 +274,10 @@ __device__ __forceinline__ void
                                void const *routing_ptr,
                                void const *mask_ptr,
                                void *output_ptr,
-                               int expert_offset) {
+                               int expert_offset,
+                               int num_rows = BATCH) {
   constexpr int ROW_BYTES = FMT == V41_PACKED_FP8 ? K : K / 2;
+  static_assert(BATCH <= 8 && TOPK <= 15, "a token's slot is a 4-bit field");
   T const *x = static_cast<T const *>(x_ptr);
   uint8_t const *w = static_cast<uint8_t const *>(w_ptr);
   uint8_t const *s = static_cast<uint8_t const *>(s_ptr);
@@ -224,20 +291,33 @@ __device__ __forceinline__ void
   int const active = mask[EXPERTS];
   for (int a = expert_offset; a < active; a += EXPERT_STRIDE) {
     int const e = mask[a];
-    bool const local = e >= EXPERT_LO && e < EXPERT_LO + LOCAL_EXPERTS;
+    uint32_t slots = 0; // the live tokens routed to e, 4 bits each
+#pragma unroll
     for (int b = 0; b < BATCH; b++) {
-      int const slot = routing[e * BATCH + b];
-      if (slot <= 0) {
-        continue;
+      int const slot = b < num_rows ? routing[e * BATCH + b] : 0;
+      if (slot > 0) {
+        slots |= static_cast<uint32_t>(slot) << (4 * b);
       }
-      T const *xb = W13 ? x + b * K : x + (b * TOPK + slot - 1) * K;
-      T *ob = out + (b * TOPK + slot - 1) * N_FULL;
-      if (!local) { // another rank holds e: its slot contributes zero here
-        for (int r = threadIdx.x; r < ROWS; r += blockDim.x) {
-          ob[r] = T(0.0f);
+    }
+    if (slots == 0) { // only dead rows route here: no weight to read
+      continue;
+    }
+    if (e < EXPERT_LO || e >= EXPERT_LO + LOCAL_EXPERTS) {
+      // another rank holds e: its slots contribute zero here
+#pragma unroll
+      for (int b = 0; b < BATCH; b++) {
+        int const slot = (slots >> (4 * b)) & 15;
+        if (slot) {
+          T *ob = out + (b * TOPK + slot - 1) * N_FULL;
+          for (int r = threadIdx.x; r < ROWS; r += blockDim.x) {
+            ob[r] = T(0.0f);
+          }
         }
-        continue;
       }
+      continue;
+    }
+    if constexpr (BATCH == 1) { // one token, its row fixed
+      T const *xb = W13 ? x : x + (slots - 1) * K;
       for (int r = warp; r < ROWS; r += num_warps) {
         size_t const row = static_cast<size_t>(e - EXPERT_LO) * N_FULL + r;
         float acc[1] = {0.0f};
@@ -245,7 +325,47 @@ __device__ __forceinline__ void
             w + row * ROW_BYTES, s + row * (K / 32), xb, K, lane, acc);
         float const sum = v41_packed_warp_sum(acc[0]);
         if (lane == 0) {
-          ob[r] = T(sum);
+          out[(slots - 1) * N_FULL + r] = T(sum);
+        }
+      }
+      continue;
+    } else {
+      // one live token routed here (a decode step through an R-row plan, or
+      // an expert the others do not share): its row alone, the batch-1 dot
+      int const lead = (__ffs(static_cast<int>(slots)) - 1) / 4;
+      int const lead_slot = (slots >> (4 * lead)) & 15;
+      bool const single = (slots >> (4 * lead)) <= 15;
+      T const *x_lead =
+          W13 ? x + lead * K : x + (lead * TOPK + lead_slot - 1) * K;
+      T *out_lead = out + (lead * TOPK + lead_slot - 1) * N_FULL;
+      for (int r = warp; r < ROWS; r += num_warps) {
+        size_t const row = static_cast<size_t>(e - EXPERT_LO) * N_FULL + r;
+        if (single) {
+          float acc[1] = {0.0f};
+          v41_packed_row_dot<T, FMT, K, 1>(
+              w + row * ROW_BYTES, s + row * (K / 32), x_lead, K, lane, acc);
+          float const sum = v41_packed_warp_sum(acc[0]);
+          if (lane == 0) {
+            out_lead[r] = T(sum);
+          }
+          continue;
+        }
+        float acc[BATCH];
+#pragma unroll
+        for (int b = 0; b < BATCH; b++) {
+          acc[b] = 0.0f;
+        }
+        v41_packed_routed_dot<T, FMT, K, BATCH, TOPK, W13>(
+            w + row * ROW_BYTES, s + row * (K / 32), x, slots, lane, acc);
+#pragma unroll
+        for (int b = 0; b < BATCH; b++) {
+          int const slot = (slots >> (4 * b)) & 15;
+          if (slot) {
+            float const sum = v41_packed_warp_sum(acc[b]);
+            if (lane == 0) {
+              out[(b * TOPK + slot - 1) * N_FULL + r] = T(sum);
+            }
+          }
         }
       }
     }

@@ -1,0 +1,280 @@
+"""MOE-DEVICE-CHECK: the SM90 packed operand tasks on a CUDA device, against the CPU runtime's ops, at R = 1, 4 and 8.
+
+    python -m superinfer.mpk.adapters.mirage.moe_device_check [--threads 128] [--baseline REF] [--iters 20]
+
+Builds moe_device_harness.cu (runtime/tasks/hopper/v41_packed_linear_hopper.cuh: v41_moe_packed on the release's
+FP4 experts, W13 [2 * 2304, 5120] and W2 [5120, 2304], 384 routed, top-6, this rank holding experts 40..47; and
+v41_linear_packed on an FP8 [4096, 5120] matrix, with and without residual; one block per task on wire.py's grids)
+for the local card with nvcc. Each case runs seeded inputs and random packed codes against adapters/cpu/runtime.py
+on the same inputs (`_experts_linear`, whose slot of an expert held elsewhere stays zero; `_matmul`).
+
+Rows: a case runs a plan of R rows with num_tokens of them live. A live row matches the CPU within one BF16 ulp of the
+largest |output| of its (token, slot) row (2^-7 max |want|; a zero row exactly). A row t >= num_tokens stays
+untouched, and an expert that only such rows route to is never read.
+
+Timing (informational): W13 with every token routed to the same 6 local experts, at R = 1 and R = 8: the step reads
+each expert's weights once, so R = 8 costs about what R = 1 does. `--baseline REF` builds the same harness against
+REF's header (`git show REF:...`, a body without the row count) and times it too.
+
+Prints one line per case, the timing lines, and `MOE-DEVICE-CHECK: PASS|FAIL`, or `MOE-DEVICE-CHECK: SKIP <why>`
+without nvcc or a device. The tasks are SIMT only, so an SM89 card runs them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+
+from superinfer.mpk.adapters.cpu.runtime import _experts_linear, _matmul
+from superinfer.mpk.adapters.mirage.hc_device_check import TASKS, device_arch, nvcc
+from superinfer.mpk.builders import packed
+from superinfer.mpk.builders.packed_weight import PackedWeight
+
+HERE = Path(__file__).resolve().parent
+HARNESS = HERE / "moe_device_harness.cu"
+HEADER = "superinfer/mpk/adapters/mirage/runtime/tasks/hopper/v41_packed_linear_hopper.cuh"
+HIDDEN, INTER, EXPERTS, TOPK = 5120, 2304, 384, 6  # the release (tests/.../deepseek_v4_1/config.json)
+LO, LOCAL = 40, 8  # this rank's experts [40, 48)
+LIN_K, LIN_N = 5120, 4096
+REMOTE = (3, 100, 383)  # routed experts another rank holds
+SENTINEL = 1234.0  # a dead row's output before the task: it must stay
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    kind: str  # "moe" or "linear"
+    rows: int  # R, the plan's rows (the task's BATCH)
+    live: int  # num_tokens this step
+    residual: bool = False
+
+
+CASES = (
+    Case("R 1", "moe", 1, 1),
+    Case("R 4", "moe", 4, 4),
+    Case("R 8", "moe", 8, 8),
+    Case("R 8, 3 live, the dead rows' experts unread", "moe", 8, 3),
+    Case("R 8, 1 live (a decode step)", "moe", 8, 1),
+    Case("R 1", "linear", 1, 1),
+    Case("R 4, residual", "linear", 4, 4, True),
+    Case("R 8", "linear", 8, 8),
+    Case("R 8, 3 live, residual", "linear", 8, 3, True),
+)
+
+
+def ulps(got: torch.Tensor, want: torch.Tensor) -> float:
+    """max |got - want| over one BF16 ulp of the row's largest |want| (2^-7 max |want|); a zero row must match exactly."""
+    d = float((got.double() - want.double()).abs().max())
+    return d / max(float(want.abs().max()) * 2**-7, 2**-133)
+
+
+def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS, baseline: bool = False) -> ctypes.CDLL:
+    cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
+           f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{tasks / 'hopper'}", f"-I{tasks / 'common'}",
+           f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DMOE_HIDDEN={HIDDEN}", f"-DMOE_INTER={INTER}",
+           f"-DMOE_EXPERTS={EXPERTS}", f"-DMOE_TOPK={TOPK}", f"-DMOE_LO={LO}", f"-DMOE_LOCAL={LOCAL}",
+           f"-DLIN_K={LIN_K}", f"-DLIN_N={LIN_N}", *(["-DHARNESS_NO_NUM_ROWS"] if baseline else []), str(HARNESS),
+           "-o", str(out)]
+    host = shutil.which("g++-14")  # nvcc 12.8 rejects gcc 15
+    if host:
+        cmd[1:1] = ["-ccbin", host]
+    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    lib = ctypes.CDLL(str(out))
+    lib.moe_run.argtypes = [ctypes.c_int, ctypes.c_int] + [ctypes.c_void_p] * 6 + [ctypes.c_int] * 3 \
+        + [ctypes.POINTER(ctypes.c_float)]
+    lib.linear_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 5 + [ctypes.c_int] * 3 \
+        + [ctypes.POINTER(ctypes.c_float)]
+    return lib
+
+
+def _p(t: torch.Tensor | None) -> ctypes.c_void_p:
+    return ctypes.c_void_p(None if t is None else t.data_ptr())
+
+
+def experts(g: torch.Generator, w13: bool) -> PackedWeight:
+    """Random FP4 codes (every nibble is a value) and scales 2^-7..2^-4 for this rank's experts."""
+    n, k = (2 * INTER, HIDDEN) if w13 else (HIDDEN, INTER)
+    codes = torch.randint(0, 256, (LOCAL, n, k // 2), generator=g, dtype=torch.uint8)
+    scale = torch.randint(120, 124, (LOCAL, n, k // 32), generator=g, dtype=torch.uint8)
+    return PackedWeight(packed.FP4, codes, scale, (LOCAL, n, k))
+
+
+def dense(g: torch.Generator) -> PackedWeight:
+    """Random E4M3 codes (0x7F / 0xFF, NaN, cleared) on a 32x32 scale grid."""
+    codes = torch.randint(0, 256, (LIN_N, LIN_K), generator=g, dtype=torch.uint8)
+    codes[(codes & 0x7F) == 0x7F] = 0
+    scale = torch.randint(118, 122, (LIN_N // 32, LIN_K // 32), generator=g, dtype=torch.uint8)
+    return PackedWeight(packed.FP8, codes, scale, (LIN_N, LIN_K))
+
+
+def routing(g: torch.Generator, rows: int, live: int, shared: bool = False) -> tuple[torch.Tensor, torch.Tensor]:
+    """(routing_indices [E, R], moe_mask [E + 1]) as router_topk builds them over all R rows: live rows pick 6 of the
+    local experts and REMOTE; dead rows pick experts no live row picks (local ones among them), so a task that read a
+    dead row would read an expert nothing live needs."""
+    pool = list(range(LO, LO + LOCAL)) + list(REMOTE)
+    picks = []
+    for t in range(rows):
+        if shared:
+            picks.append(list(range(LO, LO + TOPK)))
+        elif t < live:
+            order = torch.randperm(len(pool), generator=g)[:TOPK]
+            picks.append([pool[i] for i in order])
+        else:
+            unused = sorted({e for e in range(LO - 2, LO + LOCAL + 4)} - {e for p in picks[:live] for e in p})
+            order = torch.randperm(len(unused), generator=g)[:TOPK]
+            picks.append([unused[i] for i in order])
+    table = torch.zeros(EXPERTS, rows, dtype=torch.int32)
+    for t, p in enumerate(picks):
+        for j, e in enumerate(p):
+            table[e, t] = j + 1
+    active = torch.unique(torch.tensor(picks).flatten())
+    mask = torch.zeros(EXPERTS + 1, dtype=torch.int32)
+    mask[: active.numel()] = active.to(torch.int32)
+    mask[-1] = active.numel()
+    return table, mask
+
+
+def cpu_moe(weight: PackedWeight, x: torch.Tensor, table: torch.Tensor, mask: torch.Tensor, w13: bool) -> torch.Tensor:
+    """adapters/cpu/runtime.py's experts_w13 / experts_w2 on this rank's experts."""
+    key = "experts.w13" if w13 else "experts.w2"
+    tiles: dict[int, torch.Tensor] = {}  # each expert dequantised once
+
+    def expert_linear(op: object, e: int, xe: torch.Tensor) -> torch.Tensor:
+        if e not in tiles:
+            tiles[e] = weight.rows(0, weight.shape[-2], e)
+        return torch.nn.functional.linear(xe[None].bfloat16(), tiles[e]).float()[0]
+
+    rt = SimpleNamespace(cfg={"num_experts_per_tok": TOPK}, experts=(LO, LO + LOCAL), expert_linear=expert_linear)
+    op = SimpleNamespace(name=key, inputs=("x", "routing_indices", "moe_mask"), outputs=("out",),
+                         weights={key: (LOCAL, weight.shape[-2])})
+    return _experts_linear(rt, op, {"x": x, "routing_indices": table, "moe_mask": mask}, 0, 0)["out"]
+
+
+def check_moe(lib: ctypes.CDLL, case: Case, weights: dict, threads: int, g: torch.Generator) -> list[tuple]:
+    rows = []
+    table, mask = routing(g, case.rows, case.live)
+    for w13 in (True, False):
+        weight = weights[w13]
+        k, n = weight.shape[-1], weight.shape[-2]
+        x = torch.randn((case.rows, k) if w13 else (case.rows, TOPK, k), generator=g).bfloat16()
+        out = torch.full((case.rows, TOPK, n), SENTINEL, dtype=torch.bfloat16)
+        ms = ctypes.c_float(0.0)
+        rc = lib.moe_run(case.rows, int(w13), _p(x), _p(weight.codes), _p(weight.scale), _p(table), _p(mask),
+                         _p(out), case.live, threads, 0, ctypes.byref(ms))
+        if rc != 0:
+            raise RuntimeError(f"moe_run: CUDA error {rc}")
+        want = cpu_moe(weight, x[: case.live], table[:, : case.live].contiguous(), mask, w13)
+        got = out[: case.live].float()
+        ratio = max(ulps(got[t, j], want[t, j]) for t in range(case.live) for j in range(TOPK))
+        dead = bool((out[case.live:] == SENTINEL).all())
+        rows.append((f"experts_{'w13' if w13 else 'w2'}", float((got - want).abs().max()), ratio, dead))
+    return rows
+
+
+def check_linear(lib: ctypes.CDLL, case: Case, weight: PackedWeight, threads: int, g: torch.Generator) -> list[tuple]:
+    x = torch.randn(case.rows, LIN_K, generator=g).bfloat16()
+    res = torch.randn(case.rows, LIN_N, generator=g).bfloat16() if case.residual else None
+    out = torch.full((case.rows, LIN_N), SENTINEL, dtype=torch.bfloat16)
+    scale = weight.row_scales()  # held: _p takes the address only
+    ms = ctypes.c_float(0.0)
+    rc = lib.linear_run(case.rows, _p(x), _p(weight.codes), _p(scale), _p(res), _p(out), case.live, threads, 0,
+                        ctypes.byref(ms))
+    if rc != 0:
+        raise RuntimeError(f"linear_run: CUDA error {rc}")
+    op = SimpleNamespace(weights={"w": (LIN_N, LIN_K)}, repeat=1)
+    want = _matmul(SimpleNamespace(weight=lambda op: weight), op, x[: case.live])
+    if res is not None:  # bf16(bf16(acc) + residual), as the task and linear_swapAB_hopper round
+        want = (want.bfloat16() + res[: case.live]).float()
+    got = out[: case.live].float()
+    ratio = max(ulps(got[t], want[t]) for t in range(case.live))
+    return [("linear_packed", float((got - want).abs().max()), ratio, bool((out[case.live:] == SENTINEL).all()))]
+
+
+def timing(lib: ctypes.CDLL, weight: PackedWeight, linear: PackedWeight, threads: int, iters: int,
+           g: torch.Generator, label: str) -> list[str]:
+    ms, lin = {}, {}
+    for r, live in ((1, 1), (8, 8), (8, 1)):  # (8, 1): a decode step through an 8-row plan
+        table, mask = routing(g, r, r, shared=True)
+        x = torch.randn(r, HIDDEN, generator=g).bfloat16()
+        out = torch.empty(r, TOPK, 2 * INTER, dtype=torch.bfloat16)
+        t = ctypes.c_float(0.0)
+        rc = lib.moe_run(r, 1, _p(x), _p(weight.codes), _p(weight.scale), _p(table), _p(mask), _p(out), live,
+                         threads, iters, ctypes.byref(t))
+        if rc != 0:
+            raise RuntimeError(f"moe_run: CUDA error {rc}")
+        ms[r, live] = t.value
+        x = torch.randn(r, LIN_K, generator=g).bfloat16()
+        out = torch.empty(r, LIN_N, dtype=torch.bfloat16)
+        scale = linear.row_scales()
+        rc = lib.linear_run(r, _p(x), _p(linear.codes), _p(scale), None, _p(out), live, threads, iters,
+                            ctypes.byref(t))
+        if rc != 0:
+            raise RuntimeError(f"linear_run: CUDA error {rc}")
+        lin[r, live] = t.value
+
+    def line(what: str, mb: float, t: dict) -> str:
+        return (f"MOE-DEVICE-CHECK time {label}: {what} ({mb:.1f} MB): R 1 {1e3 * t[1, 1]:.0f} us, R 8 "
+                f"{1e3 * t[8, 8]:.0f} us ({t[8, 8] / t[1, 1]:.2f}x), R 8 with 1 live {1e3 * t[8, 1]:.0f} us "
+                f"({t[8, 1] / t[1, 1]:.2f}x)")
+
+    return [line("experts_w13, 6 shared experts", TOPK * 2 * INTER * (HIDDEN // 2 + HIDDEN // 32) / 1e6, ms),
+            line("linear_packed FP8", LIN_N * LIN_K * 33 / 32 / 1e6, lin)]
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--threads", type=int, default=128, help="block size: wire.BLOCK")
+    p.add_argument("--baseline", help="also time the task body at this git ref")
+    p.add_argument("--iters", type=int, default=200)
+    p.add_argument("--seed", type=int, default=0)
+    a = p.parse_args(argv)
+    compiler, arch = nvcc(), device_arch()
+    if compiler is None or arch is None:
+        print(f"MOE-DEVICE-CHECK: SKIP {'no nvcc' if compiler is None else 'no CUDA device'}")
+        return 0
+    try:
+        with tempfile.TemporaryDirectory(prefix="moe-device-check.") as tmp:
+            lib = build(compiler, arch, Path(tmp) / "harness.so")
+            g = torch.Generator().manual_seed(a.seed)
+            weights = {True: experts(g, True), False: experts(g, False)}
+            linear = dense(g)
+            ok = True
+            print(f"MOE-DEVICE-CHECK: sm_{arch}, {a.threads} threads, experts {LO}..{LO + LOCAL - 1} of {EXPERTS} "
+                  f"held (FP4), top-{TOPK}; linear FP8 [{LIN_N}, {LIN_K}]")
+            for case in CASES:
+                rows = check_moe(lib, case, weights, a.threads, g) if case.kind == "moe" else \
+                    check_linear(lib, case, linear, a.threads, g)
+                for task, diff, ratio, dead in rows:
+                    good = ratio <= 1 and dead
+                    ok &= good
+                    print(f"MOE-DEVICE-CHECK {task} {case.name}: {'ok' if good else 'FAIL'} max |d| {diff:.3e}, "
+                          f"{ratio:.2f} of one BF16 ulp; dead rows {'untouched' if dead else 'WRITTEN'}")
+            print("\n".join(timing(lib, weights[True], linear, a.threads, a.iters, g, "this tree")))
+            if a.baseline:
+                base = Path(tmp) / "base"
+                shutil.copytree(TASKS / "common", base / "common")
+                (base / "hopper").mkdir()
+                (base / "hopper" / Path(HEADER).name).write_bytes(subprocess.run(
+                    ["git", "show", f"{a.baseline}:{HEADER}"], check=True, capture_output=True,
+                    cwd=HERE.parents[3]).stdout)
+                old = build(compiler, arch, Path(tmp) / "base.so", tasks=base, baseline=True)
+                print("\n".join(timing(old, weights[True], linear, a.threads, a.iters, g, f"baseline {a.baseline}")))
+    except (subprocess.CalledProcessError, RuntimeError, OSError) as exc:
+        detail = getattr(exc, "stderr", "") or str(exc)
+        print(f"MOE-DEVICE-CHECK: FAIL {type(exc).__name__}: {' '.join(str(detail).split())[:400]}")
+        return 1
+    print(f"MOE-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 4, 8: v41_moe_packed (W13, W2) "
+          f"and v41_linear_packed within one BF16 ulp of the CPU runtime, dead rows untouched")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
