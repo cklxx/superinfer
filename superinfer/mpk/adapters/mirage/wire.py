@@ -52,7 +52,7 @@ from typing import Any
 
 from superinfer.mpk import port
 from superinfer.mpk.adapters.mirage import diagnostic
-from superinfer.mpk.builders import dspark_heads, dspark_step
+from superinfer.mpk.builders import dspark_draft, dspark_heads, dspark_step
 from superinfer.mpk.port import WiringError
 
 PAGE_SIZE = 64
@@ -178,6 +178,9 @@ _MODULE_INPUTS = {"ngram_token_ids": "int64", "engram_hidden": "bf16"}
 # The DSpark heads module's (builders/dspark_heads.py): the target pass's three features, each draft row's hidden and
 # logits (up to 8 rows, the bench's largest k), the golden token.
 _MODULE_INPUTS |= dspark_heads.module_inputs(8) | dspark_step.MODULE_INPUTS
+# The DSpark draft block pass's (builders/dspark_draft.py): its k token rows (golden, then noise written once) and,
+# in a plan of its own, the block's first position (in the step kernel, dspark_step's commit writes it).
+_MODULE_INPUTS |= {dspark_draft.BLOCK_TOKENS: "int64", dspark_draft.POSITION: "int32"}
 _DERIVED_INPUTS = {
     "q_a": "q_a_kv",  # the first q_lora_rank columns of q_a_kv (attn.py q_a_kv_swa_proj)
     "residual": "x",  # the residual stream as it stands
@@ -921,11 +924,13 @@ def _spec_commit(w: _Wiring, op: Any) -> None:
 
 
 def _spec_scatter(w: _Wiring, op: Any) -> None:
-    """Slot `slot` of the step's [1, k] buffer; slot 0's op makes the buffer, the later slots write into it."""
+    """Slot `slot` of the step's [1, k] buffer; slot 0's op makes the buffer, the later slots write into it. A module
+    input buffer (the draft block's token rows) is the caller's: every slot writes into it."""
     (src,), (dst,) = op.inputs, op.outputs
     tokens = op.name == "dspark_draft_scatter"
     slot, k = op.attrs["slot"], op.attrs["k"]
-    out = w.env[dst] if slot else (w.output(op, dst, integer=True) if tokens else w.output(op, dst, dtype="fp32"))
+    out = (w.input(op, dst) if dst in _MODULE_INPUTS else w.env[dst] if slot
+           else w.output(op, dst, integer=True) if tokens else w.output(op, dst, dtype="fp32"))
     layer = w.pk.mtp_token_scatter_layer if tokens else w.pk.mtp_float_scatter_layer
     layer(src=w.input(op, src), dst=out, grid_dim=(1, 1, 1), block_dim=BLOCK, batch_size=1, num_slots=k,
           slot_idx=slot)
@@ -1908,7 +1913,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
                   packed_release: bool = False, world: int = 1, rank: int = 0,
                   compile_to: Path | None = None, engram_host: bool = False, drop_engram: bool = False,
                   dspark_heads_rows: int | None = None, dspark_step_k: int | None = None,
-                  engram_windows: bool = False, engram_tokenizer: Path | None = None, rows: int = 1) -> int:
+                  dspark_draft_k: int | None = None, engram_windows: bool = False, engram_tokenizer: Path | None = None, rows: int = 1) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -1933,7 +1938,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     under W4A8_DROP_ENGRAM=1 (single_card.release_cut); the plan records the dropped layers.
     `dspark_heads_rows` (a config.json, world 1): the DSpark heads module plan (`build_dspark_heads_plan`) for that
     many draft rows instead of the decoder; `dspark_step_k` the DSpark step module plan (`build_dspark_step_plan`)
-    for k drafts."""
+    for k drafts; `dspark_draft_k` the DSpark draft block pass (`build_dspark_draft_plan`) over k rows, at any world,
+    its weights the release's mtp.* tensors."""
     from superinfer.mpk.builders import weights as plan_weights
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.engram import build_engram_host_plan
@@ -1946,10 +1952,11 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     if engram_host and drop_engram:
         print("REGISTER-ONLY refused: --engram-host and --drop-engram are exclusive")
         return 1
-    dspark = [x for x in (dspark_heads_rows, dspark_step_k) if x is not None]
-    if dspark and (len(dspark) > 1 or not shape_only or world != 1 or engram_host or drop_engram):
-        print("REGISTER-ONLY refused: --dspark-heads / --dspark-step (one of them) register from a config.json, "
-              "world 1, without the Engram flags")
+    dspark = [x for x in (dspark_heads_rows, dspark_step_k, dspark_draft_k) if x is not None]
+    if dspark and (len(dspark) > 1 or not shape_only or (world != 1 and dspark_draft_k is None) or engram_host
+                   or drop_engram):
+        print("REGISTER-ONLY refused: --dspark-heads / --dspark-step / --dspark-draft (one of them) register from a "
+              "config.json, without the Engram flags, the first two at world 1")
         return 1
     if engram_windows and not engram_host:
         print("REGISTER-ONLY refused: --engram-windows needs --engram-host")
@@ -1964,6 +1971,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     plan = (build_engram_host_plan(cfg) if engram_host
             else dspark_heads.build_dspark_heads_plan(cfg, rows=dspark_heads_rows) if dspark_heads_rows is not None
             else dspark_step.build_dspark_step_plan(cfg, k=dspark_step_k) if dspark_step_k is not None
+            else dspark_draft.build_dspark_draft_plan(cfg, k=dspark_draft_k, seq_len=len(prompt), max_new=tokens)
+            if dspark_draft_k is not None
             else build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1,
                                  drop_engram_layers=drop_engram, rows=rows, **diagnostic.plan_options()))
     if engram_windows:
@@ -1998,7 +2007,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
 
             if not shape_only:
                 raise WiringError("MPK wiring: --world > 1 registers from a config.json (shapes only)")
-            shard = tp_shard(plan, rank, world, config=cfg)
+            shard = tp_shard(plan, rank, world,
+                             config=dspark_draft.draft_config(cfg) if dspark_draft_k is not None else cfg)
             plan = shard.plan
             print(f"REGISTER-ONLY rank {rank} of {world}: {len(plan.ops)} rank ops ({len(whole.ops)} plan ops + "
                   f"{len(shard.allreduces)} allreduce + 2 argmax slot ops), experts {shard.experts}, "
@@ -2009,6 +2019,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
 
             # a fixture config (G3) maps against the fixture's headers, the release config against the release's
             index = fixture.fixture_index(cfg) if "fixture" in cfg else plan_weights.release_index(cfg)
+            if dspark_draft_k is not None:
+                index = dspark_draft.offset_index(index)
             pmap = plan_weights.map_parameters(index, whole)
             if shard is not None:
                 pmap = rank_parameters(pmap, whole, shard)
@@ -2143,6 +2155,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --register-only CONFIG: the DSpark heads module plan for ROWS draft rows")
     p.add_argument("--dspark-step", type=int, metavar="K",
                    help="with --register-only CONFIG: one DSpark speculative step's module plan for K drafts")
+    p.add_argument("--dspark-draft", type=int, metavar="K",
+                   help="with --register-only CONFIG: the DSpark draft block pass over K rows (any --world)")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
@@ -2175,7 +2189,7 @@ def main(argv: list[str] | None = None) -> int:
                              target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
                              rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host,
                              drop_engram=a.drop_engram, dspark_heads_rows=a.dspark_heads,
-                             dspark_step_k=a.dspark_step, engram_windows=a.engram_windows,
+                             dspark_step_k=a.dspark_step, dspark_draft_k=a.dspark_draft, engram_windows=a.engram_windows,
                              engram_tokenizer=a.engram_tokenizer, rows=a.rows)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
