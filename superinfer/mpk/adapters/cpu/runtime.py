@@ -37,7 +37,8 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
     kv_gather                 the last sliding_window rows read back from the pages (window-only layers)
     attend_split              RoPE on q, then one KV head (K = V) over the gathered rows, in ATTN_KV_TILE-row
                               tiles, each with its log-sum-exp
-    attend_merge              the tiles merged by log-sum-exp
+    attend_merge              the tiles merged by log-sum-exp, the per-head attn_sink logit joined in the denominator:
+                              out = sum_s e^lse_s o_s / (sum_s e^lse_s + e^sink)
     attn_inverse_rope         the conjugate RoPE at the query position on each head's last qk_rope_head_dim lanes
     hc_expand                 the hyper-connection trunk: hc_mult copies of the embedding, pre mix one-hot on 0
     hc_pre_apply              the sub-layer input: sum_j pre_mix[j] * trunk[j] (the previous site's pre mix)
@@ -827,10 +828,11 @@ def _attend_split_row(rt: CPURuntime, op: Any, q: torch.Tensor, rows: torch.Tens
 
 def _attend_merge(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     tiles = env["partial_tiles"].tolist() if _rows(env) > 1 else [env["partial"].shape[1]]
+    sink = rt.weight(op, "attn_sink").float()  # [H] fp32 logits, this runtime's heads
     out = []
     for t, s in enumerate(tiles):  # each row over its own tiles only
         partial, lse = env["partial"][t, :s], env["partial_lse"][t, :s]  # [S, H, D], [S, H]
-        weights = torch.softmax(lse, dim=0)  # exp(lse_s - logsumexp_s lse_s)
+        weights = torch.exp(lse - torch.logaddexp(torch.logsumexp(lse, dim=0), sink))  # the sink joins the denominator
         out.append((weights[..., None] * partial).sum(0).reshape(1, -1))  # [H, D]
     return {_out(op): torch.cat(out)}
 
