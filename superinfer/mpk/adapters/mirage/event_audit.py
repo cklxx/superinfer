@@ -20,6 +20,10 @@ Checks, each printed as one line:
 - allreduce: every rank has the same number of allreduce tasks, each the same width;
 - hc: every input of the hc tasks (TaskType 185-189) is written, if at all earlier, by a task the hc task waits on
   (transitively), so it never reads a buffer before its producer finished;
+- writes: every buffer the kernel allocates itself (cudaMalloc / nvshmem_malloc in test_rank<N>.cu beside the graph)
+  and does not fill at load (cudaMemcpy*, cudaMemset*) is written by some task if any task reads it; a read of a buffer
+  nothing writes is uninitialised memory (a fusion that dropped the producer of a tensor still read). Skipped without
+  test_rank<N>.cu (a graph from --register-only alone);
 - schedule: one iteration simulated on all ranks at once; every task finishes.
 `EVENT-AUDIT: PASS` or `EVENT-AUDIT: FAIL <check>: <the first unsatisfiable event or stuck task, with its tasks>`.
 
@@ -145,6 +149,30 @@ def check_hc(ranks: list[Rank]) -> tuple[str | None, int]:
             if missing:
                 return f"{r.label(t)} reads what {r.label(missing[0])} writes without waiting on it", checked
     return None, checked
+
+
+def check_writes(ranks: list[Rank]) -> tuple[str | None, str]:
+    """(why, what was checked): the first rank's buffers that tasks read and nothing writes, with their first reader."""
+    checked = []
+    for r in ranks:
+        cu = r.path.with_name(f"test_rank{r.rank}.cu")
+        if not cu.exists():
+            return None, f"skipped, no {cu.name} beside the graph"
+        text = cu.read_text()
+        allocated = set(re.findall(r"cudaMalloc\(&(\w+)", text)) | set(re.findall(r"(\w+) = nvshmem_malloc\(", text))
+        filled = set(re.findall(r"cudaMem(?:cpy|set)\w*\((?:reinterpret_cast<void \*>\()?(\w+)", text))
+        written = {o["base_ptr"] for task in r.tasks for o in task["outputs"] or []}
+        readers: dict[str, int] = {}
+        for t, task in enumerate(r.tasks):
+            for i in task["inputs"] or []:
+                readers.setdefault(i["base_ptr"], t)
+        unwritten = sorted((t, name) for name, t in readers.items()
+                           if name in allocated and name not in filled and name not in written)
+        if unwritten:
+            return (f"rank {r.rank}: {len(unwritten)} allocated buffer(s) read and never written: "
+                    + "; ".join(f"{name} (first read by {r.label(t)})" for t, name in unwritten[:3])), ""
+        checked.append(sum(name in allocated for name in readers))
+    return None, f"{sum(checked)} allocated buffers read over {len(ranks)} rank(s), each written by a task"
 
 
 def simulate(ranks: list[Rank], workers: int, stuck: tuple[int, int] | None = None,
@@ -398,12 +426,16 @@ def main(argv: list[str] | None = None) -> int:
               f"events, {len(ranks[0].allreduces)} allreduce tasks per rank (rank 0); {a.workers} workers")
         failed = None
         for name, check in (("triggers", lambda: check_triggers(ranks)), ("allreduce", lambda: check_allreduce(ranks)),
-                            ("hc", lambda: check_hc(ranks)), ("schedule", lambda: simulate(ranks, a.workers))):
+                            ("hc", lambda: check_hc(ranks)), ("writes", lambda: check_writes(ranks)),
+                            ("schedule", lambda: simulate(ranks, a.workers))):
             why = check()
             extra = ""
             if name == "hc":
                 why, n = why
                 extra = f" ({n} hc tasks)"
+            elif name == "writes":
+                why, what = why
+                extra = f" ({what})" if what else ""
             print(f"EVENT-AUDIT {name}: {'ok' if why is None else 'FAIL'}{extra}{'' if why is None else ': ' + why}")
             failed = failed or (None if why is None else f"{name}: {why}")
     except Exception as exc:  # one verdict line, whatever failed
