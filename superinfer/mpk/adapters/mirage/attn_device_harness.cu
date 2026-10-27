@@ -182,7 +182,7 @@ extern "C" int attn_logits(void const *q, void const *w, void const *k, void con
   size_t const s_b = sizeof(float) * PAGES_ * PS_, out_b = sizeof(bfloat16) * R_ * N_;
   Meta m = meta(num_tokens, kv_len);
   void *d_q = up(q, q_b), *d_w = up(w, w_b), *d_k = up(k, k_b), *d_s = up(k_scale, s_b), *d_out = up(nullptr, out_b);
-  int const smem = (IH_ * (ID_ + 1) + PS_ * ID_) * sizeof(float);
+  int const smem = (IH_ * (ID_ + 4) + PS_ * ID_) * sizeof(float);
   cudaFuncSetAttribute(logits_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
   logits_kernel<<<dim3(PAGES_, R_), threads, smem>>>((uint8_t const *)d_q, (float const *)d_w, (uint8_t const *)d_k,
                                                     (float const *)d_s, (bfloat16 *)d_out, m);
