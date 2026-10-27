@@ -27,6 +27,10 @@ each case on seeded inputs against adapters/cpu/runtime.py on the same inputs:
   top-k      bf16 index logits, written slots positive, unwritten ones 0 (an unwritten index-K row scores 0) ->
              v41_index_topk, against _index_topk over each row's valid rows c < (p_t + 1) / ratio. Exact ids.
 
+Top-k and window padding (--topk 511 --window-pad 1): a short context's top-k, below index_topk, with the
+padding window rows v41_attention adds for equal split shares (128 + 1 + 511 = 640 over 10); the padding rows
+are past the model's window, so they must stay invalid.
+
 Split tile: the split's rows per task (default 64, the gather's chunk). An odd one, e.g. 5 (640 = 128 x 5), is the
 release's odd split shares (13 and 9 rows): the split's last score step runs past the tile.
 
@@ -98,12 +102,12 @@ CASES = (
 
 
 def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, window: int, topk: int,
-          rotary: int, index_heads: int, index_dim: int, split_tile: int = 64) -> ctypes.CDLL:
+          rotary: int, index_heads: int, index_dim: int, split_tile: int = 64, window_pad: int = 0) -> ctypes.CDLL:
     cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{TASKS / 'hopper'}", f"-I{TASKS / 'common'}",
            f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DATTN_ROWS={ROWS}", f"-DATTN_HEADS={heads}",
            f"-DATTN_HEAD_DIM={head_dim}", f"-DATTN_RING_SLOTS={window + R_MAX}", f"-DATTN_WINDOW={window}",
-           f"-DATTN_TOPK={topk}", f"-DATTN_SPLIT_TILE={split_tile}", f"-DATTN_C_SLOTS={C_SLOTS}", f"-DATTN_PAGE_SIZE={SPARSE_PAGE_SIZE}",
+           f"-DATTN_TOPK={topk}", f"-DATTN_SPLIT_TILE={split_tile}", f"-DATTN_WINDOW_PAD={window_pad}", f"-DATTN_C_SLOTS={C_SLOTS}", f"-DATTN_PAGE_SIZE={SPARSE_PAGE_SIZE}",
            f"-DATTN_CANDIDATES={C_SLOTS}", f"-DATTN_RATIO={RATIO}", f"-DATTN_ROTARY_DIM={rotary}",
            f"-DATTN_POSITIONS={POSITIONS}", f"-DATTN_INDEX_HEADS={index_heads}", f"-DATTN_INDEX_DIM={index_dim}",
            str(HARNESS), "-o", str(out)]
@@ -181,7 +185,7 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
     env |= _GLUE["attend_split"](rt, op, env, 0, case.kv_len - 1)
     want = _stored("attn_out", _GLUE["attend_merge"](rt, op, env, 0, case.kv_len - 1)["attn_out"])
 
-    rows_out = torch.zeros(ROWS, window + k, hd, dtype=torch.bfloat16)
+    rows_out = torch.zeros(ROWS, window + cfg.get("window_pad", 0) + k, hd, dtype=torch.bfloat16)
     out, rope, fused = (torch.zeros(ROWS, heads * hd, dtype=torch.bfloat16) for _ in range(3))
     rc = lib.attn_chain(ctypes.c_void_p(ring.ctypes.data), _p(topk), ctypes.c_void_p(cache.ctypes.data),
                         ctypes.c_void_p(block_buf.ctypes.data), _p(q),
@@ -286,11 +290,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--split-tile", type=int, default=64, help="the split's rows per task; it divides window + top-k")
     p.add_argument("--heads", type=int, help="attention heads per task (default the config's; 16 is a world-4 rank's)")
+    p.add_argument("--topk", type=int, help="top-k rows (default the config's index_topk; below it, the candidates of a "
+                                            "short context, e.g. 511)")
+    p.add_argument("--window-pad", type=int, default=0,
+                   help="padding window rows past the model's window (v41_attention's equal split shares), invalid")
     a = p.parse_args(argv)
     raw = json.loads(a.config.read_text())
     cfg = dict(raw.get("text_config", raw))
     if a.heads:
         cfg["num_attention_heads"] = a.heads
+    if a.topk:
+        cfg["index_topk"] = a.topk
+    cfg["window_pad"] = a.window_pad
     compiler, arch = nvcc(), device_arch()
     if compiler is None or arch is None:
         print(f"ATTN-DEVICE-CHECK: SKIP {'no nvcc (CUDA_HOME, PATH, ~/.cache/superinfer/cuda-12.8)' if compiler is None else 'no CUDA device (nvidia-smi)'}")
@@ -303,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
             lib = build(compiler, arch, Path(tmp) / "harness.so", heads=cfg["num_attention_heads"],
                         head_dim=cfg["head_dim"], window=cfg["sliding_window"], topk=cfg["index_topk"],
                         rotary=cfg["qk_rope_head_dim"], index_heads=cfg["index_n_heads"],
-                        index_dim=cfg["index_head_dim"], split_tile=a.split_tile)
+                        index_dim=cfg["index_head_dim"], split_tile=a.split_tile, window_pad=a.window_pad)
             if lib.attn_device_count() < 1:
                 print("ATTN-DEVICE-CHECK: SKIP no CUDA device (cudaGetDeviceCount)")
                 return 0
@@ -331,7 +342,8 @@ def main(argv: list[str] | None = None) -> int:
     names = sorted(set(failed), key=[c.name for c in cases].index)
     print(f"ATTN-DEVICE-CHECK: {'FAIL' if failed else 'PASS'} sm_{arch}, {len(cases)} cases x "
           f"{len(a.threads.split(','))} block sizes, R {ROWS} rows"
-          + (f", split tile {a.split_tile}" if a.split_tile != 64 else "") + (f"; failing: {'; '.join(names)}" if failed else ""))
+          + (f", split tile {a.split_tile}" if a.split_tile != 64 else "")
+          + (f", top-k {a.topk} + {a.window_pad} padding window rows" if a.topk or a.window_pad else "") + (f"; failing: {'; '.join(names)}" if failed else ""))
     return 1 if failed else 0
 
 
