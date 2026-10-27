@@ -399,6 +399,11 @@ def get_compile_command(
                          "-Xlinker", f"-rpath", "-Xlinker", mpi_lib_path]
         common_cmd = common_cmd + nvshmem_cmd
         flags = flags + nvshmem_flags
+        # SuperInfer: a debug build names PE, task_offset and rc before the
+        # allreduce trap (tasks/hopper/allreduce.cuh); off by default, as the
+        # printf serializes wgmma (ptxas C7509).
+        if os.environ.get("MPK_TRAP_PRINTF") == "1":
+            flags = flags + ["-DMPK_TRAP_PRINTF"]
 
     if target_cc == 90:
         specific_cmd = [

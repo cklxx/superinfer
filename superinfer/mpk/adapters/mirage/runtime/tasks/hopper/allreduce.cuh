@@ -59,7 +59,11 @@ __device__ __forceinline__ void nvshmem_tile_allreduce(void *input_ptr,
   // A non-zero rc means dst was never written: no multicast pointer for the
   // team (no NVLS: nvshmemi_mc_ptr returns NULL, NVSHMEM 3.8 reduce.cuh:2291)
   // or an invalid tile. Stop the kernel rather than return wrong tokens.
+  // The printf is a debug build's (-DMPK_TRAP_PRINTF): vprintf is an extern
+  // call, and any extern call in worker_kernel makes ptxas serialize every
+  // wgmma in it (C7509).
   if (rc != 0) {
+#ifdef MPK_TRAP_PRINTF
     if (threadIdx.x == 0) {
       printf("MPK: nvshmem_tile_allreduce failed on PE %d, task_offset %d, "
              "rc %d (NVLS multicast unavailable?)\n",
@@ -67,6 +71,7 @@ __device__ __forceinline__ void nvshmem_tile_allreduce(void *input_ptr,
              task_offset,
              rc);
     }
+#endif
     __trap();
   }
 
