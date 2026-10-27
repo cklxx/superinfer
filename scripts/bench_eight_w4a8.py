@@ -369,7 +369,7 @@ def run(argv=None):
     parser.add_argument("--fetch-only", action="store_true", help="fetch rank slices without a GPU/MPI launch")
     parser.add_argument("--rank", type=int, choices=range(8), help="fetch only this rank (requires --fetch-only)")
     parser.add_argument("--world", type=int, choices=(4, 8), default=8,
-                        help="ranks in the (N, N, N) cut; 4 plans and fetches, its device run and alpha are unmeasured")
+                        help="ranks in the (N, N, N) cut; world 4 has no measured alpha (collective estimate null)")
     parser.add_argument("--model", type=Path, default=Path("/workspace/w4a8-eight"), help="resumable rank cache directory")
     parser.add_argument("--alpha-report", type=Path, default=ALPHA)
     mode = parser.add_mutually_exclusive_group()
@@ -450,10 +450,8 @@ def run(argv=None):
                 for rank in range(world):
                     (out / f"rank-{rank}.stdout").write_text("UNMEASURED: dry-run, no MPI launch\n")
                 (out / "report.jsonl").touch()
-                if world != 8:
-                    print(f"COMMAND n/a: the device bench (bench_rank) is 8-rank only; world {world} is planned, not run")
-                else:
-                    print("COMMAND bench --layout eight --model <rank-cache>/rank-0 --prompt 2048 --out 256 --warmup 100 --reps 3")
+                layout = "eight" if world == 8 else "four"
+                print(f"COMMAND bench --layout {layout} --model <rank-cache>/rank-0 --prompt 2048 --out 256 --warmup 100 --reps 3")
                 print("BENCH-eight-W4A8: PASS dry-run planning only; device timing, determinism and fabric UNMEASURED")
                 return 0
             if args.fetch_only:
@@ -461,22 +459,20 @@ def run(argv=None):
                 fetch(args.model, cut, [args.rank] if args.rank is not None else None, no_copy=args.no_copy, world=world)
                 print("BENCH-eight-W4A8: PASS fetch-only; device benchmark UNMEASURED")
                 return 0
-            if world != 8:
-                raise ValueError(f"world {world} device run is not wired (bench_rank is 8-rank, alpha n/a); use --dry-run or --fetch-only")
             if not machine or not valid:
                 raise ValueError("machine/plan preflight failed")
             if cut["engram_refusal"]:
                 raise ValueError(cut["engram_refusal"])
             Path("/workspace/tmp").mkdir(parents=True, exist_ok=True)
             refuse_cache_inside_snapshot(args.model)
-            model = fetch(args.model, cut, verify_release=True, no_copy=args.no_copy)
+            model = fetch(args.model, cut, verify_release=True, no_copy=args.no_copy, world=world)
             os.environ["W4A8_EIGHT_MODEL_ROOT"] = str(model.parent.resolve())
             # Preserve the existing bench's output verbatim in its own log; only
             # this wrapper emits a verdict to the supervisor's stdout.
             with (out / "bench.stdout").open("w", buffering=1) as bench_log, contextlib.redirect_stdout(bench_log):
-                rc = sc.bench(["--layout", "eight", "--model", str(model), "--report", str(out / "report.jsonl"),
+                rc = sc.bench(["--layout", "eight" if world == 8 else "four", "--model", str(model), "--report", str(out / "report.jsonl"),
                                "--prompt", "2048", "--out", "256", "--warmup", "100", "--reps", "3"], alpha=alpha)
-            counts = [None] * 8
+            counts = [None] * world
             for graph in out.glob("mpk-v41-*/task_graph_rank*.json"):
                 rank = int(re.search(r"rank(\d+)\.json$", graph.name)[1])
                 counts[rank] = len(json.loads(graph.read_text())["all_tasks"])
@@ -484,15 +480,16 @@ def run(argv=None):
             resolved["task_count_scope"] = "Compiled native task graph counts; null means compilation did not reach graph output"
             (out / "plan.json").write_text(json.dumps(resolved, indent=2, default=str))
             if rc:
-                raise ValueError("eight-layout bench failed; see bench.stdout and rank stdout")
+                raise ValueError(f"{world}-layout bench failed; see bench.stdout and rank stdout")
             report = json.loads((out / "report.jsonl").read_text().splitlines()[-1])
             metrics = report["rank_metrics"]
-            if len(metrics) != 8:
+            if len(metrics) != world:
                 raise ValueError("missing rank metrics")
             spread = max(r["itl_p50_ms"] for r in metrics) - min(r["itl_p50_ms"] for r in metrics)
-            share = report["collective_ms"] / report["itl_p50_ms"]
+            share = (f"{report['collective_ms'] / report['itl_p50_ms']:.6%} (NCCL alpha estimate)"
+                     if report["collective_ms"] is not None else f"n/a (no {world}-rank alpha measured)")
             print(f"BENCH-eight-W4A8: PASS {sc.summary(report)}; rank ITL p50 spread {spread:.6f} ms; "
-                  f"collective share of ITL {share:.6%} (NCCL alpha estimate); "
+                  f"collective share of ITL {share}; "
                   f"dropped Engram layers {list(cut['plan'].dropped_engram_layers)}")
             return 0
 

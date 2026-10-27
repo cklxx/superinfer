@@ -218,8 +218,9 @@ def _hbm_used(torch: Any, device: str) -> int:
 
 def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = print,
             world: int = 1, rank: int | None = None, barrier: Any = None,
-            alpha: float = ALPHA_US) -> dict[str, Any]:
-    """Load `model` on `runtime_name` ("mirage" or "cpu"), run `protocol`, return the report."""
+            alpha: float | None = ALPHA_US) -> dict[str, Any]:
+    """Load `model` on `runtime_name` ("mirage" or "cpu"), run `protocol`, return the report. `alpha` None: no
+    allreduce latency measured at this world (4), so the collective estimate is null."""
     commit = _commit()  # Resolve before loading weights or running an untraceable measurement.
     from superinfer.engine._safetensors import load_checkpoint
     from superinfer.mpk.builders.bind import bind_runtime
@@ -297,7 +298,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         log(f"rep {i}: {len(ids)} ids, ttft {_ms(r['ttft_s'])} ms, {len(timeline) - 1} step observations")
     vocab = text["vocab_size"]
     metrics = report_metrics(reps, protocol)
-    collective_ms = round(collectives * alpha / 1e3, 4)
+    collective_ms = None if alpha is None else round(collectives * alpha / 1e3, 4)
     itl_p50 = metrics["itl_p50_ms"]
     return {
         "protocol": asdict(protocol), "engine": ENGINE, "runtime": runtime.metrics()["runtime"],
@@ -313,7 +314,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         "load_s": round(load_s, 1), "warmup_s": round(warmup_s, 1),
         "world": world, "cut": LAYOUTS[world], "collectives_per_token": collectives, "alpha_us": alpha,
         "collective_ms_per_token": collective_ms,
-        "collective_share_of_itl": round(collective_ms / itl_p50, 4) if device and itl_p50 else None,
+        "collective_share_of_itl": round(collective_ms / itl_p50, 4) if device and itl_p50 and collective_ms else None,
         "measured_on": "device" if device else "cpu", "device_fields": list(DEVICE_FIELDS),
         "timelines_s": timelines,
     }
@@ -751,8 +752,8 @@ def rank_loader(runtime: Any, plan: Any, rank: int, world: int) -> Any:
     return take
 
 
-def bench_eight(model: Path, protocol: Protocol, *, alpha: float = ALPHA_US) -> dict[str, Any]:
-    """One host, eight MPI processes, one NVSHMEM PE and one sliced checkpoint per process."""
+def bench_eight(model: Path, protocol: Protocol, *, alpha: float | None = ALPHA_US, world: int = 8) -> dict[str, Any]:
+    """One host, `world` (8 or 4) MPI processes, one NVSHMEM PE and one sliced checkpoint per process."""
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.builders import weights
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
@@ -760,26 +761,28 @@ def bench_eight(model: Path, protocol: Protocol, *, alpha: float = ALPHA_US) -> 
 
     index = weights.open_checkpoint(model)
     plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
-    shards = tp_shards(plan, 8, config=index.config)  # check_tp_shards fixes every rank's allreduce count
+    shards = tp_shards(plan, world, config=index.config)  # check_tp_shards fixes every rank's allreduce count
     layers = [c.get("text_config", c)["num_hidden_layers"]
               for c in (index.config, json.loads(weights.FIXTURE_CONFIG.read_text()))]
     if layers[0] != layers[1] or plan.weights != "w4a8":
-        raise Refused(f"eight-card model must be the {layers[1]}-layer W4A8 release; it has {layers[0]} layers and "
+        raise Refused(f"{world}-card model must be the {layers[1]}-layer W4A8 release; it has {layers[0]} layers and "
                       f"{plan.weights} weights")
     counts = [len(s.allreduces) for s in shards]
     want = 2 * layers[1] + 1
-    if counts != [want] * 8:
+    if counts != [want] * world:
         raise Refused(f"device model collective counts {counts}; expected {want} collectives per rank/token")
     wire.require_engram_support(shards[0].plan)  # before an MPI launch or any weight upload
     wire.resolve(shards[0].plan)
     launcher = shutil.which("mpirun")
     if launcher is None:
-        raise Refused("eight-card device run needs mpirun and mpi4py")
+        raise Refused(f"{world}-card device run needs mpirun and mpi4py")
     with tempfile.TemporaryDirectory(prefix="bench-w4a8-mpi-") as tmp:
         report_path = Path(tmp) / "report.jsonl"
-        command = [launcher, "-n", "8", sys.executable, "-m", "superinfer.mpk.adapters.mirage.single_card", "bench-rank", "--model", str(model.resolve()),
+        command = [launcher, "-n", str(world), sys.executable, "-m", "superinfer.mpk.adapters.mirage.single_card", "bench-rank", "--model", str(model.resolve()),
                    "--protocol-json", json.dumps(asdict(protocol)), "--alpha-us", str(alpha), "--report", str(report_path),
                    "--collectives", str(len(shards[0].allreduces))]
+        if world != 8:
+            command += ["--world", str(world)]
         if os.environ.get("W4A8_EIGHT_LOGS"):
             command[4:7] = ["-m", "scripts.bench_eight_w4a8", "worker"]
             report_path = Path(os.environ["W4A8_EIGHT_LOGS"]) / "mpi-report.jsonl"
@@ -790,7 +793,7 @@ def bench_eight(model: Path, protocol: Protocol, *, alpha: float = ALPHA_US) -> 
         else:
             done = subprocess.run(command, check=False)
         if done.returncode:
-            raise Refused(f"eight-rank MPI run exited {done.returncode}")
+            raise Refused(f"{world}-rank MPI run exited {done.returncode}")
         return json.loads(report_path.read_text())
 
 
@@ -802,16 +805,18 @@ def bench_rank(argv: list[str]) -> int:
         from mpi4py import MPI
 
         comm = MPI.COMM_WORLD
-        rank, world = comm.Get_rank(), comm.Get_size()
-        if world != 8 or comm.Split_type(MPI.COMM_TYPE_SHARED).Get_size() != 8:
-            raise Refused("bench-rank needs exactly eight MPI ranks on one host")
         p = argparse.ArgumentParser()
         p.add_argument("--model", type=Path, required=True)
         p.add_argument("--protocol-json", required=True)
-        p.add_argument("--alpha-us", type=float, default=ALPHA_US)
+        p.add_argument("--alpha-us", type=lambda v: None if v == "None" else float(v), default=ALPHA_US,
+                       help="'None': no allreduce latency measured at this world")
         p.add_argument("--report", type=Path, required=True)
         p.add_argument("--collectives", type=int, required=True, help="the shard's allreduces per token")
+        p.add_argument("--world", type=int, choices=(4, 8), default=8)
         a = p.parse_args(argv)
+        rank, world = comm.Get_rank(), comm.Get_size()
+        if world != a.world or comm.Split_type(MPI.COMM_TYPE_SHARED).Get_size() != a.world:
+            raise Refused(f"bench-rank needs exactly {a.world} MPI ranks on one host")
         if os.environ.get("W4A8_EIGHT_MODEL_ROOT"):
             a.model = Path(os.environ["W4A8_EIGHT_MODEL_ROOT"]) / f"rank-{rank}"
         protocol = Protocol(**json.loads(a.protocol_json))
@@ -825,7 +830,7 @@ def bench_rank(argv: list[str]) -> int:
         reports = comm.gather(report, root=0)
         if rank == 0:
             if any(r["first_ids"] != report["first_ids"] for r in reports):
-                raise Refused("first output ids differ across the eight ranks")
+                raise Refused(f"first output ids differ across the {world} ranks")
             report["peak_hbm_bytes"] = max(r["peak_hbm_bytes"] for r in reports)
             report["torch_peak_bytes"] = max(r["torch_peak_bytes"] for r in reports)
             report["timing_rank"] = 0
@@ -1015,8 +1020,8 @@ def bench(argv: list[str], *, alpha: float | None = None) -> int:
     try:
         p = BenchParser(description="W4A8 base bench: single-card fixture and eight-card (8,8,8) release shard")
         p.add_argument("--fixture", type=Path, default=FIXTURE_DIR)
-        p.add_argument("--model", type=Path, help="full release checkpoint for the eight-card device run")
-        p.add_argument("--layout", choices=("all", "single", "eight", "1", "8"), default="all")
+        p.add_argument("--model", type=Path, help="full release checkpoint for the eight- or four-card device run")
+        p.add_argument("--layout", choices=("all", "single", "eight", "four", "1", "8", "4"), default="all")
         p.add_argument("--dry-run", action="store_true", help="CPU synthetic timing; no GPU or full fixture write")
         p.add_argument("--report", type=Path, help="append the same REPORT JSON lines to this file")
         for name in ("prompt", "out", "warmup", "reps"):
@@ -1031,30 +1036,32 @@ def bench(argv: list[str], *, alpha: float | None = None) -> int:
         alpha = ALPHA_US if alpha is None else alpha
         if not np.isfinite(alpha) or alpha <= 0:
             raise Refused(f"invalid measured alpha {alpha}")
-        worlds = (1, 8) if a.layout == "all" else (1,) if a.layout in ("single", "1") else (8,)
+        worlds = ((1, 8) if a.layout == "all" else (1,) if a.layout in ("single", "1") else
+                  (4,) if a.layout in ("four", "4") else (8,))
         refusals = []
         failures = []
         for world in worlds:
+            at = alpha if world == 8 else None  # the measured alpha is 8-rank; world 4 has none
             report = {"protocol": asdict(protocol), "engine": ENGINE, "runtime": "cpu" if a.dry_run else "mirage",
                       "dtype": "bf16", "weights": "w4a8", "layout": [world] * 3, "cards": world,
                       "dry_run": a.dry_run, "commit": _commit(), "ttft_ms": None, "itl_p50_ms": None,
                       "itl_p95_ms": None, "decode_tok_s": None, "e2e_tok_s": None, "peak_hbm_bytes": None,
                       "collective_count": None, "collective_ms": None}
             try:
-                log = print if a.layout in ("1", "8") else lambda message: print(f"[{world} card(s)] {message}")
-                cut = target_plan(world, protocol, fixture_root=a.fixture, log=log, alpha=alpha)
+                log = print if a.layout in ("1", "8", "4") else lambda message: print(f"[{world} card(s)] {message}")
+                cut = target_plan(world, protocol, fixture_root=a.fixture, log=log, alpha=at)
                 report.update(cut["target"])
-                report.update(collective_ms=round(cut["target"]["collective_count"] * alpha / 1000, 8),
-                              collective_alpha_us=alpha,
+                report.update(collective_ms=None if at is None else round(cut["target"]["collective_count"] * at / 1000, 8),
+                              collective_alpha_us=at,
                               collective_time_source="NCCL alpha estimate per token; not measured Mirage time",
                               collective_alpha_source="docs/reports/alpha-measured-8xh200.md",
                               peak_hbm_scope="max per card")
                 if a.dry_run:
                     measured, dry_reason, refusal = dry_run(protocol, world=world,
-                        cut=release_cut(world, protocol) if a.layout == "8" else cut, log=log, alpha=alpha)
+                        cut=release_cut(world, protocol) if a.layout in ("8", "4") else cut, log=log, alpha=at)
                     if dry_reason:
                         raise Refused(dry_reason)
-                    if refusal and a.layout in ("1", "8"):
+                    if refusal and a.layout in ("1", "8", "4"):
                         refusals.append(refusal)
                 elif world == 1:
                     problem = device_problem(1, fixture_device_bytes())
@@ -1065,14 +1072,14 @@ def bench(argv: list[str], *, alpha: float | None = None) -> int:
                     measured = measure(ensure_fixture(a.fixture), protocol, runtime_name="mirage", alpha=alpha)
                 else:
                     if a.model is None:
-                        raise Refused("eight-card device run needs --model RELEASE_DIR; nothing loaded or launched")
+                        raise Refused(f"{world}-card device run needs --model RELEASE_DIR; nothing loaded or launched")
                     problem = device_problem(world, report["target_mapped_weight_bytes_per_card"])
                     if problem:
                         raise Refused(f"{problem}; nothing written or launched; nothing loaded or launched")
-                    measured = bench_eight(a.model, protocol, alpha=alpha)
+                    measured = bench_eight(a.model, protocol, alpha=at, world=world)
                 report.update(measured)
                 reason = judge(report, protocol, runtime="cpu" if a.dry_run else "mirage",
-                               collectives=7 if a.dry_run and a.layout == "8" else report["collective_count"])
+                               collectives=7 if a.dry_run and a.layout in ("8", "4") else report["collective_count"])
                 if reason:
                     raise Refused(reason)
                 report["status"] = "dry-run" if a.dry_run else "pass"
