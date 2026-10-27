@@ -108,6 +108,7 @@ struct ProfilerEntry {
 #define PROFILER_CLOSURE_PARAMS_DECL                                           \
   volatile tb::ProfilerEntry entry;                                            \
   uint64_t *profiler_write_ptr;                                                \
+  uint64_t *profiler_write_end;                                                \
   uint32_t profiler_write_stride;                                              \
   uint32_t profiler_entry_tag_base;                                            \
   bool profiler_write_thread_predicate;
@@ -124,12 +125,14 @@ struct ProfilerEntry {
   profiler_write_ptr =                                                         \
       profiler_buffer + 1 + tb::get_block_idx() * num_groups + group_idx;      \
   profiler_write_stride = tb::get_num_blocks() * num_groups;                   \
+  profiler_write_end = profiler_buffer + MPK_PROFILE_ENTRIES;                  \
   profiler_entry_tag_base =                                                    \
       tb::encode_tag(tb::get_block_idx() * num_groups + group_idx, 0, 0);      \
   profiler_write_thread_predicate = write_thread_predicate;
 
 #define PROFILER_EVENT_START(event, event_no)                                  \
-  if (profiler_write_thread_predicate) {                                       \
+  if (profiler_write_thread_predicate &&                                       \
+      profiler_write_ptr < profiler_write_end) {                               \
     entry.tag =                                                                \
         tb::make_event_tag_start(profiler_entry_tag_base, event, event_no);    \
     entry.delta_time = tb::get_timestamp();                                    \
@@ -140,7 +143,8 @@ struct ProfilerEntry {
 
 #define PROFILER_EVENT_END(event, event_no)                                    \
   __threadfence_block();                                                       \
-  if (profiler_write_thread_predicate) {                                       \
+  if (profiler_write_thread_predicate &&                                       \
+      profiler_write_ptr < profiler_write_end) {                               \
     entry.tag =                                                                \
         tb::make_event_tag_end(profiler_entry_tag_base, event, event_no);      \
     entry.delta_time = tb::get_timestamp();                                    \
@@ -150,7 +154,8 @@ struct ProfilerEntry {
 
 #define PROFILER_EVENT_INSTANT(event, event_no)                                \
   __threadfence_block();                                                       \
-  if (profiler_write_thread_predicate) {                                       \
+  if (profiler_write_thread_predicate &&                                       \
+      profiler_write_ptr < profiler_write_end) {                               \
     entry.tag =                                                                \
         tb::make_event_tag_instant(profiler_entry_tag_base, event, event_no);  \
     entry.delta_time = tb::get_timestamp();                                    \

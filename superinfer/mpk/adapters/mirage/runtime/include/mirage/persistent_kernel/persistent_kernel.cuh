@@ -980,9 +980,11 @@ __device__ __forceinline__ void execute_worker(RuntimeConfig config) {
 
 #ifdef MPK_ENABLE_PROFILING
   PROFILER_CLOSURE_PARAMS_DECL;
+  // SuperInfer: workers write group 0's slots, schedulers group 1's: worker_kernel and scheduler_kernel are
+  // separate grids, and with one group both started at slot 1 of the same buffer.
   PROFILER_INIT(static_cast<uint64_t *>(config.profiler_buffer),
                 0,
-                1,
+                2,
                 (threadIdx.x % WORKER_NUM_THREADS == 0));
 
 #endif
@@ -1285,10 +1287,10 @@ __device__ __forceinline__ void execute_scheduler(RuntimeConfig config,
 
 #ifdef MPK_ENABLE_PROFILING
     // Up to 4 scheduler warps share one block but the profiler has one
-    // slot per block (num_groups=1).  Only warp 0 writes so events from
-    // different warps don't interleave.
+    // slot per block (group 1 of 2: the workers write group 0).  Only warp 0
+    // writes so events from different warps don't interleave.
     PROFILER_INIT(
-        static_cast<uint64_t *>(config.profiler_buffer), 0, 1, (warp_id == 0));
+        static_cast<uint64_t *>(config.profiler_buffer), 1, 2, (warp_id == 0));
     uint32_t sched_profiling_cnt = 0;
 #endif
 
