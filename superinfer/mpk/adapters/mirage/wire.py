@@ -547,6 +547,22 @@ def _packed_rows(n: int, tasks: int) -> int:
     return next((d for d in range(want, n + 1) if n % d == 0), n)
 
 
+def packed_split(n: int, tasks: int, reserve: int, workers: int = 128) -> list[tuple[int, int]] | None:
+    """[(tasks, rows a task), ...] for a packed linear of `n` weight rows in `tasks` equal tasks whose launch event also
+    starts `reserve` other tasks, when tasks + reserve pass the `workers` (one task each): then two tasks share a
+    worker and the later waits for the earlier, on the critical path. The rows go to workers - reserve tasks instead,
+    most of them as wide as before and the rest 16 rows wider (the mma path's tile), so every task of the event has
+    a worker of its own. None: no change (they fit, or no such split). MPK_QB_SPLIT=0: never (for an A/B)."""
+    rows = n // tasks
+    if os.environ.get("MPK_QB_SPLIT", "1") == "0" or reserve <= 0 or tasks + reserve <= workers or rows % 16:
+        return None
+    t = workers - reserve
+    wide, rest = divmod(n - rows * t, 16)
+    if t < 1 or rest or wide > t:
+        return None
+    return [(wide, rows + 16), (t - wide, rows)] if wide else [(t, rows)]
+
+
 # Registrars that read a weight `fuse_weights` kept packed through the packed operand tasks instead of widening it.
 PACKED_KERNELS = {"linear_swapAB_hopper", "linear_swapAB_with_residual_hopper", "moe_w13_linear_sm90",
                   "moe_w2_linear_sm90",
@@ -623,6 +639,9 @@ def _rmsnorm(w: _Wiring, op: Any) -> None:
     # one task over the R rows steps them by the width (rms_norm_hopper_impl): an input whose rows are further apart
     # (q_a, a narrow of q_a_kv) keeps one row a task, the split honouring the view
     rows = _rows(w) and x.stride[0] == x.dim(1)
+    if target is not None:  # it reads what its prenorm linear reads: the same launch event (packed_split)
+        w.colaunch[target.index] = w.colaunch.get(target.index, 0) + (
+            1 if rows else getattr(w.plan, "rows", w.pk.max_num_batched_tokens))
     # one task a row: the plan's rows (in the step graph the draft pass has k of the kernel's k + 1)
     w.pk.rmsnorm_layer(input=x, weight=gamma, output=w.output(op, dst),
                        grid_dim=(1 if rows else getattr(w.plan, "rows", w.pk.max_num_batched_tokens), 1, 1),
@@ -653,6 +672,29 @@ def _swiglu_tasks(width: int) -> tuple[int, int]:
     return width // cols, cols
 
 
+def _store_colaunch(w: _Wiring, op: Any) -> int:
+    """The tasks of op's layer's swa_kv_store that start with op, both reading q_a_kv: the store's one task, or with
+    the store fused into its kv_gather (store_fusions) the gather's, unless the gather's top-k comes from op's own
+    layer (an indexer layer's top-k comes later, so its gather starts later)."""
+    gathers = {store.index: g for g, store in w.stores.items()}
+    out = 0
+    for store in w.plan.ops:
+        if store.name != "swa_kv_store" or store.layer != op.layer or "q_a_kv" not in store.inputs:
+            continue
+        g = gathers.get(store.index)
+        if g is None:
+            out += 1
+            continue
+        gather = w.plan.ops[g]
+        if "out" in gather.inputs:  # the top-k's writer: the last op before the gather that writes it
+            writer = next((o for o in reversed(w.plan.ops[:g]) if "out" in o.outputs), None)
+            if writer is not None and writer.layer == op.layer:
+                continue
+        rows, width = gather.outputs["rows"][:2]
+        out += w.pk.v41_gather_chunks(width) * rows
+    return out
+
+
 def _linear(w: _Wiring, op: Any) -> None:
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights
     if op.name == "shared_w2" and _combine_fusion(w, op) is not None:  # experts_w2 registers it with the combine
@@ -666,9 +708,18 @@ def _linear(w: _Wiring, op: Any) -> None:
         x, gamma, eps = w.prenorm.pop(op.index)
         codes, scale, fmt = operand
         out = w.output(op, dst)
-        w.pk.v41_linear_packed_norm_layer(input=x, gamma=gamma, weight=codes, scale=scale, output=out,
-                                          grid_dim=(out.dim(1) // _packed_rows(out.dim(1), PACKED_LINEAR_TASKS), 1, 1),
-                                          block_dim=BLOCK, fmt=fmt, rows_bounded=_rows(w), eps=eps)
+        n = out.dim(1)
+        tasks = n // _packed_rows(n, PACKED_LINEAR_TASKS)
+        parts = packed_split(n, tasks, w.colaunch.get(op.index, 0) + _store_colaunch(w, op), PACKED_LINEAR_TASKS)
+        if parts is None:
+            parts, views = [(tasks, n // tasks)], [(codes, scale, out)]
+        else:  # one registration a width, each a uniform grid over its rows (packed_split)
+            sizes = [t * r for t, r in parts]
+            views = list(zip(w.pk.split(codes, sizes, 0), w.pk.split(scale, sizes, 0), w.pk.split(out, sizes, 1),
+                             strict=True))
+        for (t, _), (cs, ss, ys) in zip(parts, views, strict=True):
+            w.pk.v41_linear_packed_norm_layer(input=x, gamma=gamma, weight=cs, scale=ss, output=ys, grid_dim=(t, 1, 1),
+                                              block_dim=BLOCK, fmt=fmt, rows_bounded=_rows(w), eps=eps)
         return
     if operand is not None:
         _linear_packed(w, w.input(op, src), operand, w.output(op, dst), op.repeat)
@@ -1439,6 +1490,7 @@ class _Wiring:
         self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
         self.prenorm: dict[int, tuple[Any, Any, Any]] = {}  # a packed linear's op index -> its norm's x, weight, eps
+        self.colaunch: dict[int, int] = {}  # a prenorm linear's op index -> other tasks its launch event starts
 
     def _name(self, op: Any, key: str) -> str:
         safe = "".join(c if c.isalnum() else "_" for c in key)
