@@ -22,8 +22,14 @@ constexpr int IH_ = ATTN_INDEX_HEADS, ID_ = ATTN_INDEX_DIM, PAGES_ = ATTN_C_SLOT
 #ifndef ATTN_SPLIT_TILE
 #define ATTN_SPLIT_TILE 64
 #endif
+#ifndef ATTN_WINDOW_PAD
+#define ATTN_WINDOW_PAD 0
+#endif
+// the gather's window rows: the model's window W_ and ATTN_WINDOW_PAD padding rows past it (v41_attention pads the
+// rows to equal split shares: 128 + 511 top-k + 1 = 640 over 10), invalid
+constexpr int WR_ = W_ + ATTN_WINDOW_PAD;
 // the gather's chunk (patch 0029) and the split's tile: an odd split tile is the release's odd split shares
-constexpr int WIDTH = W_ + K_, CHUNK = 64, CHUNKS = WIDTH / CHUNK, TILE = ATTN_SPLIT_TILE, SPLITS = WIDTH / TILE;
+constexpr int WIDTH = WR_ + K_, CHUNK = 64, CHUNKS = WIDTH / CHUNK, TILE = ATTN_SPLIT_TILE, SPLITS = WIDTH / TILE;
 constexpr int GROUP = 8, RECORD = D_ + D_ / 32;
 static_assert(WIDTH % CHUNK == 0 && WIDTH % TILE == 0 && H_ % GROUP == 0, "");
 
@@ -39,7 +45,7 @@ template <bool BLOCK>
 __global__ void gather_kernel(uint8_t const *swa, int const *topk, uint8_t const *cache_c, uint8_t const *block_buf,
                               bfloat16 *rows, int *valid, int const *base, Meta m) {
   int const c = blockIdx.x, t = blockIdx.y;  // chunk c of CHUNK rows (patch 0029), token row t
-  kernel::v41_kv_gather_hopper_impl<bfloat16, D_, SLOTS_, W_, K_, C_, PS_, BLOCK ? W_ - R_ - BLOCK_PAD_ : W_, BLOCK,
+  kernel::v41_kv_gather_hopper_impl<bfloat16, D_, SLOTS_, WR_, K_, C_, PS_, BLOCK ? W_ - R_ - BLOCK_PAD_ : W_, BLOCK,
                                     CHUNK, BLOCK ? R_ : 0>(
       swa, K_ ? topk + t * K_ : nullptr, K_ ? cache_c : nullptr, BLOCK ? block_buf : nullptr,
       rows + ((size_t)t * WIDTH + c * CHUNK) * D_, valid + t * WIDTH + c * CHUNK, base, R_, m.qo, m.kv, m.last,
@@ -58,7 +64,7 @@ __global__ void store_gather_kernel(bfloat16 const *kv_in, bfloat16 const *w, fl
                                     uint8_t *swa, int const *topk, uint8_t const *cache_c, uint8_t *block_buf,
                                     bfloat16 *rows, int *valid, int const *base, float eps, Meta m) {
   int const c = blockIdx.x, t = blockIdx.y;
-  kernel::v41_swa_store_gather_hopper_impl<bfloat16, float, D_, ROPE_, D_, 0, true, R_, SLOTS_, W_, K_, C_, PS_,
+  kernel::v41_swa_store_gather_hopper_impl<bfloat16, float, D_, ROPE_, D_, 0, true, R_, SLOTS_, WR_, K_, C_, PS_,
                                            BLOCK ? W_ - R_ - BLOCK_PAD_ : W_, BLOCK, CHUNK, BLOCK ? R_ : 0>(
       kv_in, w, cos, sin, swa, K_ ? topk + t * K_ : nullptr, K_ ? cache_c : nullptr, BLOCK ? block_buf : nullptr,
       rows + ((size_t)t * WIDTH + c * CHUNK) * D_, valid + t * WIDTH + c * CHUNK, base, m.qo, m.kv, m.last, eps,
