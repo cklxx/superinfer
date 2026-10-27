@@ -11,6 +11,7 @@ for this report.
 |---|---|---:|---|
 | `single` | 1×H200, fixture | 130 min, **$7.58** (start at ≥ $9.47) | PASSed once, but **no log of that pass is in the repo**; rerun needed for evidence |
 | `single-real` | 1×H200, rank-0 shard | 85 min, $4.95 (start at ≥ $6.19) | `single_card load-only` exists; CPU dry run PASS on the real headers; device path UNTESTED |
+| `four` | 4×H200, release (4,4,4) | 130 min, **$51.85** (start at ≥ $64.81) | CPU proof PASS (`--cpu-fixture --world 4`); device run UNTESTED; node-bootstrap has no `four` stage yet |
 | `eight` | 8×H200, release | 130 min, **$106.06** (start at ≥ $132.57) | never produced a device number; every guard below is in place |
 | `dspark` | inside `eight` | — | **BLOCKED**: no device executor exists. CPU rehearsal only |
 
@@ -174,6 +175,55 @@ naming an H200 and measured HBM (a DRY-RUN or REFUSED line is NOT GREEN).
 
 Still open: `wire --register-only … --world 8 --rank 0` refuses on Engram (no `--drop-engram` flag), so the
 rank-0 compile of the Engram-free plan that `eight` runs has never been done offline.
+
+### Stage `four` — 4×H200, the release on the (4, 4, 4) cut
+
+**Proves:** the release runs on a real multi-card MPI launch at a quarter of the eight-card rate: ITL p50/p95, TTFT,
+tok/s, determinism, identical first ids on all 4 ranks, and peak HBM per card. Scope: Engram dropped. No collective
+time: no 4-rank allreduce has been measured, so `collective_ms` is null and the verdict says `n/a`.
+
+**Must NOT:** convert; copy slices; run Engram; run without the cap; start below $64.81 (`launch_guard credit four`).
+
+Per rank at (4, 4, 4): 127,148,460,096 B stored (ranks 1 and 3: +264 B), 70.82 GiB mapped onto the card against
+the 111.62 GiB budget, 81 collectives per token (`bench-eight-w4a8.sh --dry-run --world 4`). The Engram tables
+(366.22 GiB, 91.56 GiB per rank) do not fit beside the weights and stay out of this stage.
+
+Desktop:
+1. `LAUNCH_BALANCE_USD=<balance> scripts/preflight-desktop.sh four` → `PREFLIGHT-DESKTOP four: PASS`. Its rehearsal
+   row is `bench-eight-w4a8.sh --dry-run --world 4` → `BENCH-eight-W4A8: PASS dry-run …`, with
+   `COMMAND bench --layout four …`.
+2. The CPU proof of the four-rank path, on a small fixture:
+
+   ```
+   W4A8_LOCAL_DIR=<write_synthetic dir> python -m scripts.bench_eight_w4a8 --cpu-fixture --world 4 --model $TMPDIR/cf4
+   ```
+
+   → `BENCH-eight-W4A8: PASS dry-run planning only (4, 4, 4), 4 CPU ranks, ids [15, 46]; …` (the world-8 run of the
+   same fixture gives the same ids).
+3. `scripts/package-source.sh $TMPDIR/superinfer-source.tar.gz`; rent offer 45686955 (4×H200, $23.93/h, 8.6 TB disk)
+   or its equal, then `python -m scripts.launch_guard deadline four`.
+
+Node: as `eight` steps 4–7 (download, unpack, bootstrap, `node-preflight.sh $REL`), then
+
+```
+W4A8_DROP_ENGRAM=1 W4A8_LOCAL_DIR=$REL LAUNCH_CAP_MIN=90 bash scripts/bench-eight-w4a8.sh --world 4 --model /workspace/rank-cache
+```
+
+Expect `OK plan: world=4 weights=w4a8 collectives/token=[81, 81, 81, 81]`, `ALPHA n/a`, the hardware rows for 4
+cards, and the last line `BENCH-eight-W4A8: PASS … collective share of ITL n/a (no 4-rank alpha measured) …`.
+Then `python -m scripts.launch_guard evidence four <run dir>` → `LAUNCH-EVIDENCE four: GREEN …` (4 rank_metrics,
+rank-0..3.stdout, topology).
+
+Abort points (`launch_guard envelope four`, 130 min, $51.85): T+30 `NODE-PREFLIGHT: PASS` and the snapshot complete;
+T+120 a `BENCH-eight-W4A8` verdict line; T+130 instance destroyed.
+
+**Blocked on the node scripts:** `node-bootstrap.sh --stage` and `preflight-node.sh` accept only
+single|single-real|eight, so `four` has no bootstrap row set yet (4 cards, OpenMPI and mpi4py, ~540 GB disk); until
+they do, `--stage eight` would demand 8 cards.
+
+**UNTESTED on a device:** the `mpirun -n 4` launch, `bench-rank --world 4`, NVSHMEM with 4 PEs, the 70.82 GiB per
+card load, and every timing. On this desktop the device run stops at `BENCH-eight-W4A8: FAIL ValueError:
+machine/plan preflight failed` (no cards), before any fetch.
 
 ### Stage `eight` — 8×H200, the release
 
