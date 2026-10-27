@@ -166,18 +166,36 @@ def run(a) -> int:
     load_model(model, str(a.ckpt / f"model{rank}-mp{world}.safetensors"))  # strict: every tensor, nothing extra
     torch.set_default_device("cuda")
     tokens = torch.tensor([ids + mpk], dtype=torch.long)
+    # the SwiGLU inputs before Expert.forward clamps them (swiglu_limit, routed and shared experts): MPK's device
+    # silu_mul does not clamp yet, so a step whose gate or |up| exceeds the limit can diverge for that reason
+    peak = torch.zeros(2, device="cuda")  # max gate, max |up| over every expert of every layer in one forward
+
+    def watch(j: int):
+        def hook(_module, _inputs, out) -> None:  # returns None: the output stays as it is
+            if out.numel():
+                peak[j] = torch.maximum(peak[j], out.float().max() if j == 0 else out.float().abs().max())
+        return hook
+
+    for module in model.modules():
+        if isinstance(module, release.Expert):
+            module.w1.register_forward_hook(watch(0))
+            module.w3.register_forward_hook(watch(1))
     steps = []
     for t, token in enumerate(mpk):
         start = 0 if t == 0 else len(ids) + t - 1
+        peak.zero_()
         _, logits, _ = model.forward(tokens[:, start : len(ids) + t], start)
+        dist.all_reduce(peak, op=dist.ReduceOp.MAX)  # each rank holds a quarter of the routed experts
         logits = logits[0].float()
         logprobs = logits.log_softmax(-1)
         top = logits.topk(TOP)
         steps.append({"mpk": token, "top": top.indices.tolist(), "top_logits": top.values.tolist(),
                       "mpk_logit": logits[token].item(), "mpk_rank": int((logits > logits[token]).sum()),
-                      "mpk_logprob": logprobs[token].item(), "top_logprob": logprobs[top.indices[0]].item()})
+                      "mpk_logprob": logprobs[token].item(), "top_logprob": logprobs[top.indices[0]].item(),
+                      "gate_max": peak[0].item(), "up_absmax": peak[1].item()})
     if rank == 0:
-        a.to.write_text(json.dumps({"layers": a.layers, "rev": REV, "prompt": ids, "steps": steps}) + "\n")
+        a.to.write_text(json.dumps({"layers": a.layers, "rev": REV, "prompt": ids, "steps": steps,
+                                    "swiglu_limit": args.swiglu_limit}) + "\n")
     dist.destroy_process_group()
     return 0
 
@@ -195,11 +213,18 @@ def judge(a) -> int:
     worst = max(range(n), key=lambda i: deficit[i])
     mean = lambda key: sum(s[key] for s in steps) / n  # noqa: E731
     label = f" {a.label}" if a.label else ""
+    limit = r.get("swiglu_limit") or 0
+    over = [i for i, s in enumerate(steps) if limit and max(s.get("gate_max", 0), s.get("up_absmax", 0)) > limit]
+    clamp = (f"; SwiGLU inputs over the clamp {limit:g} (the reference clamps, MPK does not yet) at {len(over)} "
+             f"steps {over[:8]}" if limit else "")
+    if far and limit:
+        s = steps[far[0]]
+        clamp += f", at step {far[0]}: gate max {s['gate_max']:.2f}, |up| max {s['up_absmax']:.2f}"
     detail = (f"{r['layers']} layers, {len(r['prompt'])} in {n} out: ids equal {n - len(ties) - len(far)}/{n} "
               f"(matched prefix {prefix}), near ties {len(ties)} {ties[:8]}, MPK id in the reference top-{TOP} "
               f"{in_top}/{n}, max logit deficit {deficit[worst]:.3f} at step {worst} (MPK {steps[worst]['mpk']} "
               f"rank {steps[worst]['mpk_rank']}, reference {steps[worst]['top'][0]}), mean log-prob of MPK's ids "
-              f"{mean('mpk_logprob'):.3f} vs the reference argmax {mean('top_logprob'):.3f}; tol {a.tol}")
+              f"{mean('mpk_logprob'):.3f} vs the reference argmax {mean('top_logprob'):.3f}; tol {a.tol}{clamp}")
     if not n or far:
         bad = f"step {far[0]}: MPK {steps[far[0]]['mpk']}, reference top {steps[far[0]]['top']}; " if far else ""
         print(f"REFERENCE-CHECK{label}: FAIL {bad}{detail}")
