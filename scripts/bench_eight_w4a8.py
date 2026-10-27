@@ -400,7 +400,7 @@ def run(argv=None):
     from superinfer.mpk.builders.weights import release_index
     world = args.world
     alpha = read_alpha(args.alpha_report) if world == 8 else None  # 8-rank alpha; not inherited by world 4
-    sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+    sha = sc._commit()[:7]  # packaged source has no .git: SOURCE_REVISION first, as the REPORT commit
     from datetime import datetime, timezone
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     out = Path(os.environ.get("RUNS", ROOT / "lab/runs")) / f"bench-eight-w4a8-{stamp}-{sha}"
