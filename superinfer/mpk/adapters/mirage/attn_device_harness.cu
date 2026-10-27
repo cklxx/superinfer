@@ -160,7 +160,8 @@ extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c
   void *d_cos = up(cos, table_b), *d_sin = up(sin, table_b);
   int const *d_base = base >= 0 ? (int const *)up(&base, sizeof(int)) : nullptr;
   void *d_block = up(block ? block_buf : nullptr, (size_t)R_ * RECORD);
-  int const split_smem = TILE * D_ * sizeof(bfloat16) + H_ * TILE * sizeof(float);  // the tile, then the scores
+  int const split_smem = TILE * D_ * sizeof(bfloat16) + H_ * TILE * sizeof(float) + 16 * (D_ + 8) * sizeof(bfloat16);
+  // the tile, the scores, then a 16-head tile of q
   int const merge_smem = GROUP * (SPLITS + 1) * sizeof(float);
   cudaFuncSetAttribute(split_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, split_smem);
   auto gather = block ? gather_kernel<true> : gather_kernel<false>;
