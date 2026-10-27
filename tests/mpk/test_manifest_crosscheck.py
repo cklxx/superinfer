@@ -98,7 +98,12 @@ def test_copy_bytes_against_numpy(tmp_path, monkeypatch, large):
             want = arrays[name][sl].tobytes(order="C")
             base, header = headers[locations[name]]
             start, end = header[name]["data_offsets"]
-            with (dest / locations[name]).open("rb") as file:
+            # Manifest mode serves the payload from the source snapshot; the copy route keeps a
+            # rank-local shard. Read whichever file this rank actually points at.
+            served = dest / locations[name]
+            if not served.exists():
+                served = source / locations[name]
+            with served.open("rb") as file:
                 file.seek(base + start)
                 data = file.read(end - start)
             got = np.frombuffer(data, dtype=arrays[name].dtype).reshape(shape)[sl].tobytes(order="C")

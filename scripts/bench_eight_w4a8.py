@@ -184,6 +184,15 @@ def fetch(root, cut, ranks=range(8), verify_release=False, no_copy=True):
             if link.is_symlink():
                 link.unlink()
             link.symlink_to(Path("..") / path.name)
+            keys = []
+            for tensor, entry in sorted(manifest["tensors"].items()):
+                shard = Path(entry["source"]).name
+                sl = [slice(lo, hi) for lo, hi in entry["slice"]]
+                width = _WIDTH[entry["dtype"]]
+                base_off = entry["data_start"] + entry["data_offsets"][0]
+                for lo, hi in ranges(entry["shape"], sl, width):
+                    keys.append([shard, lo + base_off, hi + base_off])
+            (dest / "completed.jsonl").write_text("".join(json.dumps(k) + "\n" for k in sorted(keys)))
             print(f"MANIFEST rank {rank}: {path.stat().st_size} B; payload reads/load={total} B", flush=True)
             continue
         (dest / "manifest.json").unlink(missing_ok=True)

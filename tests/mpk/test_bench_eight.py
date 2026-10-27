@@ -207,22 +207,34 @@ def rank_bytes(model_dir):
     return got
 
 
-def test_local_snapshot_is_linked_not_copied_and_serves_the_same_rank_bytes(tmp_path, endpoint):
+def test_local_snapshot_is_described_by_a_manifest_and_serves_the_same_rank_bytes(tmp_path, endpoint):
     url, _ = endpoint
-    fetched = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", tmp_path / "http",
+    # --copy is the reference route: it materialises the rank shards the sparse fetch is measured on.
+    fetched = invoke(tmp_path, "--fetch-only", "--copy", "--rank", "0", "--model", tmp_path / "http",
                      extra={"HF_ENDPOINT": url, "NO_PROXY": "127.0.0.1"})
     verdict(fetched, "PASS")
     src = snapshot(tmp_path)
-    linked = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", tmp_path / "linked",
-                    extra={"W4A8_LOCAL_DIR": str(src), "HF_ENDPOINT": "http://127.0.0.1:1"})
-    verdict(linked, "PASS")
-    assert "LINK rank 0: 1 shards" in linked.stdout and "0 B copied" in linked.stdout
-    assert "FETCH rank 0 after" not in linked.stdout
-    rank0 = next((tmp_path / "linked").glob("*/rank-0"))
-    shard = rank0 / "model.safetensors"
-    assert shard.is_symlink() and shard.resolve() == (src / "model.safetensors").resolve()
-    sparse = rank_bytes(next((tmp_path / "http").glob("*/rank-0")))
-    assert sparse and rank_bytes(rank0) == sparse
+    described = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", tmp_path / "described",
+                       extra={"W4A8_LOCAL_DIR": str(src), "HF_ENDPOINT": "http://127.0.0.1:1"})
+    verdict(described, "PASS")
+    # The snapshot is described, never copied: the endpoint points at a closed port, so any payload
+    # read would fail, and the rank directory must hold no shard.
+    assert "MANIFEST rank 0:" in described.stdout and "payload reads/load=" in described.stdout
+    assert "FETCH rank 0 after" not in described.stdout
+    rank0 = next((tmp_path / "described").glob("*/rank-0"))
+    assert not list(rank0.glob("*.safetensors"))
+    manifest = rank0 / "manifest.json"
+    assert manifest.is_symlink()
+    data = json.loads(manifest.read_text())
+    assert data["rank"] == 0 and data["world"] == 8 and data["tensors"]
+    assert all(Path(entry["source"]).is_file() for entry in data["tensors"].values())
+    assert all(Path(entry["source"]).is_relative_to(src.resolve()) for entry in data["tensors"].values())
+    journal = [json.loads(line) for line in (rank0 / "completed.jsonl").read_text().splitlines()]
+    assert journal and all(len(key) == 3 for key in journal)
+    # Same bytes the sparse HTTP fetch hands the same rank.
+    served = int(re.search(r"payload reads/load=(\d+) B", described.stdout).group(1))
+    reference = rank_bytes(next((tmp_path / "http").glob("*/rank-0")))
+    assert served == sum(len(value) for value in reference.values())
 
 
 def test_rank_cache_inside_the_snapshot_is_refused(tmp_path):
