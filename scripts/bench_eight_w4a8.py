@@ -414,7 +414,7 @@ def run(argv=None):
                 sys.__stdout__.flush()
                 console.flush()
         with contextlib.redirect_stdout(Tee()):
-            print("TMPDIR=/data/tmp")
+            print(f"TMPDIR={os.environ.get('TMPDIR', '')}")
             print(f"FETCH route: HF_ENDPOINT={os.environ.get('HF_ENDPOINT', 'https://huggingface.co')}; "
                   f"HTTPS_PROXY={'set (used by urllib)' if os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy') else 'unset'}")
             print(f"ALPHA {alpha} us from {args.alpha_report}; NCCL estimate, not measured Mirage time" if alpha else
