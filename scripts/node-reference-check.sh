@@ -30,6 +30,14 @@
 # judges it: its ids must equal the greedy ids above exactly -- speculation must never change the output -- and every
 # step must commit the matching draft prefix plus one. The last line is then
 #   REFERENCE-CHECK dspark: PASS|FAIL ... k=1: acceptance <accepted/drafted>, <tokens>/step; k=2: ...
+# --accept measures DSpark acceptance on the real model instead, with no MPK run: the whole reference model (backbone
+# converted as --full does, Engram dropped as MPK drops it) and the release's draft (the 3 mtp.* layers, converted to
+# REF_HOME/ckpt-mtp, ~5 GB) decode each of ACCEPT_PROMPTS greedy for ACCEPT_OUT [256] ids, and at every position the
+# draft proposes its block (dspark_block_size 5). The speculative loop over those drafts at each of ACCEPT_K [1 2 4 5]
+# (more than the block is named, not run) prints
+#   DSPARK-ACCEPT: k=<k> tau=<mean accepted + 1> per-token=<accepted / (accepted + rejections)> over <n> steps
+#   DSPARK-ACCEPT: PASS|FAIL <n> prompts, ...; tau k=1 ..., per prompt ..., 700 tok/s needs a step <= ...
+# under REFERENCE_CAP_MIN [45]; the run's ids and drafts are in REF_HOME/runs/accept-<time>/accept.json.
 # Setup (timed, outside the cap, once per node): the reference files, sha256-pinned, and a venv with the release's
 # requirements (torch 2.10.0+cu128, tilelang 0.1.12), apart from the bench's own venv.
 set -uo pipefail
@@ -40,13 +48,15 @@ LAYERS=2
 LABEL=""
 PROMPT=""
 DSPARK=0
-usage() { echo "usage: $0 [--layers N | --full [--dspark]] [--prompt P]" >&2; exit 2; }
+ACCEPT=0
+usage() { echo "usage: $0 [--layers N | --full [--dspark] | --accept] [--prompt P]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --layers) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage; LAYERS=$2; shift ;;
     --full) LAYERS=40 ;;
     --prompt) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage; PROMPT=$2; shift ;;
     --dspark) DSPARK=1 ;;
+    --accept) ACCEPT=1 LAYERS=40 ;;
     *) usage ;;
   esac
   shift
@@ -54,7 +64,7 @@ done
 [ "$DSPARK" = 0 ] || [ "$LAYERS" = 40 ] || usage  # the draft reads the main stream at layers 37-39
 [ "$LAYERS" = 40 ] && LABEL=" full" || { [ "$LAYERS" = 2 ] || LABEL=" layers $LAYERS"; }
 PROMPT=${PROMPT:-$([ "$LAYERS" -le 2 ] && echo 64 || echo 1100)}  # layers 0-1 are sliding-window only
-say() { echo "REFERENCE-CHECK$LABEL: $*"; }
+say() { if [ "$ACCEPT" = 1 ]; then echo "DSPARK-ACCEPT: $*"; else echo "REFERENCE-CHECK$LABEL: $*"; fi; }
 fail() { say "FAIL $*"; exit 1; }
 export CUDA_HOME=${CUDA_HOME:-/usr/local/cuda}  # before node-env.sh, whose default is the desktop's
 source scripts/node-env.sh
@@ -68,7 +78,7 @@ TOL=${REFERENCE_TOL:-1.0}
 OUT=32
 [ "$LAYERS" -le 40 ] || fail "--layers $LAYERS: the backbone has 40"
 [ -f "$REL/tokenizer.json" ] || fail "no release snapshot at REL=$REL"
-[ -d "$RANK_CACHE/$REV/rank-0" ] || fail "no W4A8 rank shards at $RANK_CACHE/$REV"
+[ "$ACCEPT" = 1 ] || [ -d "$RANK_CACHE/$REV/rank-0" ] || fail "no W4A8 rank shards at $RANK_CACHE/$REV"
 mkdir -p "$REF_HOME" || fail "cannot create $REF_HOME"
 cg=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup 2> /dev/null)  # cgroup v2: this process's group, else v1
 limit=$(cat "/sys/fs/cgroup$cg/memory.max" 2> /dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2> /dev/null || echo unknown)
@@ -80,7 +90,7 @@ if [ "$LAYERS" = 40 ]; then
   [ "$avail" -ge 400000000000 ] || fail "$(( avail / 1000000000 )) GB of memory available; the conversion holds ~306 GB"
   [ "$free_gb" -ge 320 ] || [ -f "$REF_HOME/ckpt-L40/stamp.json" ] || fail "$free_gb GB free in $REF_HOME; the converted backbone needs 320"
 fi
-RUN=$REF_HOME/runs/L$LAYERS-P$PROMPT-$(date -u +%Y%m%dT%H%M%SZ)
+RUN=$REF_HOME/runs/$([ "$ACCEPT" = 1 ] && echo accept || echo "L$LAYERS-P$PROMPT")-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$RUN/mpk" || fail "cannot create $RUN"
 echo "run dir $RUN"
 
@@ -97,9 +107,30 @@ if ! "$RPY" -c 'import torch, tilelang, safetensors, sympy, PIL, tqdm' 2> /dev/n
     > "$RUN/setup.log" 2>&1 || { tail -n 5 "$RUN/setup.log"; fail "the reference venv did not install (log $RUN/setup.log)"; }
 fi
 echo "setup: $(( $(date +%s) - t )) s; $("$RPY" -c 'import torch, tilelang; print("torch", torch.__version__, "tilelang", getattr(tilelang, "__version__", "?"))')"
-CAP=$(( 60 * ${REFERENCE_CAP_MIN:-$([ "$LAYERS" = 40 ] && echo 30 || echo 10)} ))
+CAP=$(( 60 * ${REFERENCE_CAP_MIN:-$([ "$ACCEPT" = 1 ] && echo 45 || { [ "$LAYERS" = 40 ] && echo 30 || echo 10; })} ))
 T0=$(date +%s)
 left() { local s=$(( T0 + CAP - $(date +%s) )); echo $(( s > 0 ? s : 1 )); }  # timeout 0 would mean none
+
+if [ "$ACCEPT" = 1 ]; then
+  "$PY" scripts/node_reference.py prompts --tokenizer "$REL/tokenizer.json" --to "$RUN/prompts.json" \
+    || fail "the prompts did not tokenize"
+  for part in "--layers 40 --to $REF_HOME/ckpt-L40" "--layers 40 --mtp --to $REF_HOME/ckpt-mtp"; do
+    echo "convert: $part, log $RUN/convert.log"
+    # shellcheck disable=SC2086  # $part is the flags above, word-split on purpose
+    timeout --kill-after=10 "$(left)" "$RPY" scripts/node_reference.py convert --ref "$REF_HOME/inference" \
+      --snapshot "$REL" $part >> "$RUN/convert.log" 2>&1 \
+      || { tail -n 5 "$RUN/convert.log"; fail "the reference conversion (log $RUN/convert.log)"; }
+    tail -n 1 "$RUN/convert.log"
+  done
+  echo "accept: torchrun MP=4, ${ACCEPT_OUT:-256} ids per prompt, log $RUN/accept.log"
+  timeout --kill-after=30 "$(left)" "$REF_HOME/venv/bin/torchrun" --nproc-per-node 4 scripts/node_reference.py accept \
+    --ref "$REF_HOME/inference" --ckpt "$REF_HOME/ckpt-L40" --mtp "$REF_HOME/ckpt-mtp" --prompts "$RUN/prompts.json" \
+    --out "${ACCEPT_OUT:-256}" --to "$RUN/accept.json" > "$RUN/accept.log" 2>&1 \
+    || { tail -n 5 "$RUN/accept.log"; fail "the reference DSpark run (log $RUN/accept.log)"; }
+  echo "done in $(( $(date +%s) - T0 )) s after setup"
+  # shellcheck disable=SC2086  # ACCEPT_K is a list
+  exec "$PY" scripts/node_reference.py tau --result "$RUN/accept.json" --k ${ACCEPT_K:-1 2 4 5}
+fi
 
 "$PY" scripts/node_reference.py prompt --tokenizer "$REL/tokenizer.json" --to "$RUN/prompt.json" --n "$PROMPT" \
   || fail "the prompt did not tokenize"
