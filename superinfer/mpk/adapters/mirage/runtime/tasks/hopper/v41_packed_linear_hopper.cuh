@@ -101,13 +101,22 @@ __device__ __forceinline__ void v41_packed_e2m1x4(uint32_t w, float2 &a,
 // 2^14: the factor v41_packed_group's FP4 values carry less than the codes
 constexpr float V41_PACKED_FP4_UNIT = 16384.0f;
 
-// The 32 weight values of group g of one row, unscaled (FP4: times 2^-14).
+// The codes of group g of one row: FP8 32 bytes (q[0], q[1]), FP4 16 bytes (q[0]).
 template <int FMT>
-__device__ __forceinline__ void v41_packed_group(uint8_t const *row, int g,
-                                                 float (&v)[32]) {
+__device__ __forceinline__ void v41_packed_group_codes(uint8_t const *row, int g, uint4 (&q)[2]) {
   if constexpr (FMT == V41_PACKED_FP8) {
     uint4 const *p = reinterpret_cast<uint4 const *>(row + g * 32);
-    uint4 const q[2] = {__ldg(p), __ldg(p + 1)};
+    q[0] = __ldg(p);
+    q[1] = __ldg(p + 1);
+  } else {
+    q[0] = __ldg(reinterpret_cast<uint4 const *>(row + g * 16));
+  }
+}
+
+// Those codes' 32 weight values, unscaled (FP4: times 2^-14).
+template <int FMT>
+__device__ __forceinline__ void v41_packed_group_values(uint4 const (&q)[2], float (&v)[32]) {
+  if constexpr (FMT == V41_PACKED_FP8) {
     uint32_t const *words = reinterpret_cast<uint32_t const *>(q);
 #pragma unroll
     for (int i = 0; i < 8; i++) {
@@ -119,8 +128,7 @@ __device__ __forceinline__ void v41_packed_group(uint8_t const *row, int g,
       v[4 * i + 3] = hi.y;
     }
   } else {
-    uint4 const q = __ldg(reinterpret_cast<uint4 const *>(row + g * 16));
-    uint32_t const words[4] = {q.x, q.y, q.z, q.w};
+    uint32_t const words[4] = {q[0].x, q[0].y, q[0].z, q[0].w};
 #pragma unroll
     for (int i = 0; i < 4; i++) {
 #pragma unroll
@@ -134,6 +142,15 @@ __device__ __forceinline__ void v41_packed_group(uint8_t const *row, int g,
       }
     }
   }
+}
+
+// The 32 weight values of group g of one row, unscaled (FP4: times 2^-14).
+template <int FMT>
+__device__ __forceinline__ void v41_packed_group(uint8_t const *row, int g,
+                                                 float (&v)[32]) {
+  uint4 q[2];
+  v41_packed_group_codes<FMT>(row, g, q);
+  v41_packed_group_values<FMT>(q, v);
 }
 
 // w_g . x over the 32 values of one group, x 16-byte aligned.
@@ -174,6 +191,35 @@ __device__ __forceinline__ void v41_packed_row_dot(uint8_t const *w,
     for (int b = 0; b < BATCH; b++) {
       acc[b] = fmaf(v41_packed_dot32(v, x + b * x_stride + g * 32), scale,
                     acc[b]);
+    }
+  }
+}
+
+// v41_packed_row_dot (BATCH 1) of RU rows at once, rows row0 .. row0 + RU - 1 (those past `rows` repeat the last
+// row and are not stored by the caller): every row's codes and scale of a group are loaded before any is used, so a
+// warp has RU rows' loads in flight, not one (a row costs K / 1024 dependent load rounds, about 1 us each from HBM).
+// Each row's sum is v41_packed_row_dot's, term for term in the same order.
+template <typename T, int FMT, int K, int RU>
+__device__ __forceinline__ void v41_packed_rows_dot(uint8_t const *w, uint8_t const *s, int row0, int rows, T const *x,
+                                                    int lane, float (&acc)[RU]) {
+  static_assert(K % 32 == 0, "K must be whole 32-value scale groups");
+  constexpr int GROUPS = K / 32, ROW_BYTES = FMT == V41_PACKED_FP8 ? K : K / 2;
+  for (int g = lane; g < GROUPS; g += 32) {
+    uint4 q[RU][2];
+    uint32_t sb[RU];
+#pragma unroll
+    for (int u = 0; u < RU; u++) {
+      int const r = row0 + u < rows ? row0 + u : rows - 1;
+      v41_packed_group_codes<FMT>(w + static_cast<size_t>(r) * ROW_BYTES, g, q[u]);
+      sb[u] = s[r * GROUPS + g];
+    }
+#pragma unroll
+    for (int u = 0; u < RU; u++) {
+      float v[32];
+      v41_packed_group_values<FMT>(q[u], v);
+      float const scale =
+          v41_packed_ue8m0(sb[u]) * (FMT == V41_PACKED_FP4 ? V41_PACKED_FP4_UNIT : 1.0f);
+      acc[u] = fmaf(v41_packed_dot32(v, x + g * 32), scale, acc[u]);
     }
   }
 }
@@ -317,6 +363,28 @@ __device__ __forceinline__ void
         }
         store(b, r, v41_packed_warp_sum(acc[0]),
               ACT ? v41_packed_warp_sum(up[0]) : 0.0f);
+      }
+    }
+    return;
+  }
+  // one token row, no epilogue pair: RU of a warp's output rows at once (v41_packed_rows_dot), the rows a 256-thread
+  // block gives a warp when that is at most 5, else 4 (H200, cold: q_b 64 x 1280 25.4 us -> 15.5 at RU 4, 16.6 at
+  // RU 8; o_proj 40 x 2048 16.1 -> 13.4 at RU 5, 15.2 at RU 4); the same sums as the row-at-a-time loop below
+  constexpr int RU_WARP = (OUTS + 7) / 8;
+  constexpr int RU = BATCH == 1 && !ACT ? (RU_WARP <= 5 ? RU_WARP : 4) : 1;
+  if constexpr (RU > 1) {
+    for (int r0 = warp * RU; r0 < OUTS; r0 += num_warps * RU) {
+      float acc[RU];
+#pragma unroll
+      for (int u = 0; u < RU; u++) {
+        acc[u] = 0.0f;
+      }
+      v41_packed_rows_dot<T, FMT, K, RU>(w, s, r0, OUTS, x, lane, acc);
+#pragma unroll
+      for (int u = 0; u < RU; u++) {
+        if (r0 + u < OUTS) {
+          store(0, r0 + u, v41_packed_warp_sum(acc[u]), 0.0f);
+        }
       }
     }
     return;
