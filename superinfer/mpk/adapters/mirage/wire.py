@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from superinfer.mpk import port
-from superinfer.mpk.builders import dspark_heads
+from superinfer.mpk.builders import dspark_heads, dspark_step
 from superinfer.mpk.port import WiringError
 
 PAGE_SIZE = 64
@@ -98,6 +98,14 @@ GLUE_KERNELS: dict[str, str] = {
     # main_norm and the Markov head run on the linear, rmsnorm, embedding and argmax tasks
     "dspark_features": "v41_dspark_features_sm90",
     "dspark_confidence": "v41_dspark_confidence_sm90",
+    # the DSpark step module (builders/dspark_step.py): verify, commit and the verify batch run on the speculative
+    # tasks the hopper header includes since 3dfeb06; the golden token's gather is patch 0010
+    "dspark_verify": "mtp_verify_strict",
+    "dspark_commit": "mtp_accept_commit",
+    "dspark_golden": "v41_dspark_golden_sm90",
+    "dspark_draft_scatter": "mtp_token_scatter",
+    "dspark_confidence_scatter": "mtp_float_scatter",
+    "dspark_prepare_verify": "mtp_prepare_verify",
 }
 # Rank-plan tensors a collective reads or writes: NVLS one-shot pull reduces through the symmetric heap, so they
 # are NVSHMEM tensors, not cuda_tensor buffers.
@@ -156,7 +164,7 @@ _META_INPUTS = {"tokens"}  # the runtime's input_tokens meta tensor
 _MODULE_INPUTS = {"ngram_token_ids": "int64", "engram_hidden": "bf16"}
 # The DSpark heads module's (builders/dspark_heads.py): the target pass's three features, each draft row's hidden and
 # logits (up to 8 rows, the bench's largest k), the golden token.
-_MODULE_INPUTS |= dspark_heads.module_inputs(8)
+_MODULE_INPUTS |= dspark_heads.module_inputs(8) | dspark_step.MODULE_INPUTS
 _DERIVED_INPUTS = {
     "q_a": "q_a_kv",  # the first q_lora_rank columns of q_a_kv (attn.py q_a_kv_swa_proj)
     "residual": "x",  # the residual stream as it stands
@@ -769,6 +777,49 @@ def _dspark_confidence(w: _Wiring, op: Any) -> None:
                                      w.output(op, dst, dtype="fp32"), grid_dim=(1, 1, 1), block_dim=BLOCK)
 
 
+def _dspark_golden(w: _Wiring, op: Any) -> None:
+    (accepted, verified), (dst,) = op.inputs, op.outputs
+    w.pk.v41_dspark_golden_layer(w.input(op, accepted), w.input(op, verified), w.output(op, dst, integer=True),
+                                 grid_dim=(1, 1, 1), block_dim=BLOCK)
+
+
+def _spec_verify(w: _Wiring, op: Any) -> None:
+    (drafts, targets), (accepted, verified) = op.inputs, op.outputs
+    w.pk.mtp_verify_strict_layer(draft_token_ids=w.input(op, drafts), target_token_ids=w.input(op, targets),
+                                 accepted_count=w.output(op, accepted, dtype="int32"),
+                                 output_tokens=w.output(op, verified, integer=True), grid_dim=(1, 1, 1),
+                                 block_dim=BLOCK, num_draft_tokens=op.attrs["k"])
+
+
+def _spec_commit(w: _Wiring, op: Any) -> None:
+    (accepted, verified), (position, committed, count) = op.inputs, op.outputs
+    w.pk.mtp_accept_commit_layer(accepted_count=w.input(op, accepted), output_tokens=w.input(op, verified),
+                                 current_position=w.runtime_meta("step"),
+                                 new_position=w.output(op, position, dtype="int32"),
+                                 final_output=w.output(op, committed, integer=True),
+                                 num_new_tokens=w.output(op, count, dtype="int32"), grid_dim=(1, 1, 1),
+                                 block_dim=BLOCK, num_draft_tokens=op.attrs["k"])
+
+
+def _spec_scatter(w: _Wiring, op: Any) -> None:
+    """Slot `slot` of the step's [1, k] buffer; slot 0's op makes the buffer, the later slots write into it."""
+    (src,), (dst,) = op.inputs, op.outputs
+    tokens = op.name == "dspark_draft_scatter"
+    slot, k = op.attrs["slot"], op.attrs["k"]
+    out = w.env[dst] if slot else (w.output(op, dst, integer=True) if tokens else w.output(op, dst, dtype="fp32"))
+    layer = w.pk.mtp_token_scatter_layer if tokens else w.pk.mtp_float_scatter_layer
+    layer(src=w.input(op, src), dst=out, grid_dim=(1, 1, 1), block_dim=BLOCK, batch_size=1, num_slots=k,
+          slot_idx=slot)
+
+
+def _spec_prepare(w: _Wiring, op: Any) -> None:
+    golden, drafts = op.inputs
+    w.pk.mtp_prepare_verify_layer(main_token=w.input(op, golden), draft_tokens=w.input(op, drafts),
+                                  tokens_buffer=w.runtime_meta("tokens"), step=w.runtime_meta("step"),
+                                  num_new_tokens=w.runtime_meta("num_new_tokens"), grid_dim=(1, 1, 1),
+                                  block_dim=BLOCK, num_draft_tokens=op.attrs["k"], max_seq_len=w.pk.max_seq_length)
+
+
 REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "embedding": _embedding,
     "rmsnorm_hopper": _rmsnorm,
@@ -801,6 +852,12 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "v41_engram_gate_sm90": _engram_gate,
     "v41_dspark_features_sm90": _dspark_features,
     "v41_dspark_confidence_sm90": _dspark_confidence,
+    "v41_dspark_golden_sm90": _dspark_golden,
+    "mtp_verify_strict": _spec_verify,
+    "mtp_accept_commit": _spec_commit,
+    "mtp_token_scatter": _spec_scatter,
+    "mtp_float_scatter": _spec_scatter,
+    "mtp_prepare_verify": _spec_prepare,
 }
 
 
@@ -871,6 +928,13 @@ class _Wiring:
         t = self.pk.new_tensor(dims=dims, dtype=self.pkm.float32, name=self._name(op, key), io_category="cuda_tensor")
         self.env[key] = t
         return t
+
+    def runtime_meta(self, key: str) -> Any:
+        """The runtime's own meta tensor `key` (tokens, step, num_new_tokens), attached once."""
+        name = f"meta_{key}"
+        if name not in self.env:
+            self.env[name] = self.pk.attach_input(torch_tensor=self.meta[key], name=name)
+        return self.env[name]
 
     def output_tokens(self, op: Any) -> Any:
         t = self.pk.attach_input(torch_tensor=self.meta["output_tokens"], name="output_token")
@@ -1572,7 +1636,7 @@ def _placeholder_weights(torch: Any, plan: Any, pmap: Any) -> dict[tuple[int, st
 def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: int, num_sms: int,
                   packed_release: bool = False, world: int = 1, rank: int = 0,
                   compile_to: Path | None = None, engram_host: bool = False, drop_engram: bool = False,
-                  dspark_heads_rows: int | None = None) -> int:
+                  dspark_heads_rows: int | None = None, dspark_step_k: int | None = None) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -1592,7 +1656,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     `drop_engram`: the decoder without its Engram lookups (`drop_engram_layers=True`), the scope the benches run
     under W4A8_DROP_ENGRAM=1 (single_card.release_cut); the plan records the dropped layers.
     `dspark_heads_rows` (a config.json, world 1): the DSpark heads module plan (`build_dspark_heads_plan`) for that
-    many draft rows instead of the decoder."""
+    many draft rows instead of the decoder; `dspark_step_k` the DSpark step module plan (`build_dspark_step_plan`)
+    for k drafts."""
     from superinfer.mpk.builders import weights as plan_weights
     from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
     from superinfer.mpk.builders.engram import build_engram_host_plan
@@ -1602,8 +1667,10 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     if engram_host and drop_engram:
         print("REGISTER-ONLY refused: --engram-host and --drop-engram are exclusive")
         return 1
-    if dspark_heads_rows is not None and (not shape_only or world != 1 or engram_host or drop_engram):
-        print("REGISTER-ONLY refused: --dspark-heads registers from a config.json, world 1, without the Engram flags")
+    dspark = [x for x in (dspark_heads_rows, dspark_step_k) if x is not None]
+    if dspark and (len(dspark) > 1 or not shape_only or world != 1 or engram_host or drop_engram):
+        print("REGISTER-ONLY refused: --dspark-heads / --dspark-step (one of them) register from a config.json, "
+              "world 1, without the Engram flags")
         return 1
     if engram_host and (not shape_only or world != 1):
         print("REGISTER-ONLY refused: --engram-host registers from a config.json, world 1 (every rank runs the same "
@@ -1611,6 +1678,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
         return 1
     plan = (build_engram_host_plan(cfg) if engram_host
             else dspark_heads.build_dspark_heads_plan(cfg, rows=dspark_heads_rows) if dspark_heads_rows is not None
+            else dspark_step.build_dspark_step_plan(cfg, k=dspark_step_k) if dspark_step_k is not None
             else build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1,
                                  drop_engram_layers=drop_engram))
     if plan.dropped_engram_layers:
@@ -1754,6 +1822,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --register-only: the decoder without its Engram lookups (the W4A8_DROP_ENGRAM scope)")
     p.add_argument("--dspark-heads", type=int, metavar="ROWS",
                    help="with --register-only CONFIG: the DSpark heads module plan for ROWS draft rows")
+    p.add_argument("--dspark-step", type=int, metavar="K",
+                   help="with --register-only CONFIG: one DSpark speculative step's module plan for K drafts")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
@@ -1785,7 +1855,8 @@ def main(argv: list[str] | None = None) -> int:
         return register_only(a.register_only, a.tokens, [int(t) for t in a.prompt.split(",")],
                              target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
                              rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host,
-                             drop_engram=a.drop_engram, dspark_heads_rows=a.dspark_heads)
+                             drop_engram=a.drop_engram, dspark_heads_rows=a.dspark_heads,
+                             dspark_step_k=a.dspark_step)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only, --register-only or --coverage")
