@@ -21,7 +21,10 @@ template <typename T, int BATCH_SIZE, int HIDDEN_DIM, int NUM_THREADS = 256>
 __device__ __forceinline__ void rms_norm_hopper_impl(void const *input_ptr,
                                                      void const *weight_ptr,
                                                      void *output_ptr,
-                                                     float eps) {
+                                                     float eps,
+                                                     int num_rows = BATCH_SIZE) {
+  // num_rows: the rows this step holds (a chunked-prefill plan of BATCH_SIZE
+  // rows decodes one; patch 0014 passes the step's tokens from qo_indptr)
   // static_assert(BATCH_SIZE == 1);
   extern __shared__ char smem[];
   // The copy width is one thread's contiguous slice when the row splits
@@ -77,7 +80,7 @@ __device__ __forceinline__ void rms_norm_hopper_impl(void const *input_ptr,
   T *shared_output_buffer = (T *)(smem + SHARED_OUTPUT_BUFFER_OFFSET);
   float *reduce_smem = reinterpret_cast<float *>(smem + REDUCE_BUFFER_OFFSET);
 
-  for (int batch_idx = 0; batch_idx < BATCH_SIZE; batch_idx++) {
+  for (int batch_idx = 0; batch_idx < num_rows; batch_idx++) {
     // get the current batch input, weight, and output pointers
     T const *__restrict__ curr_d_input =
         static_cast<T const *>(input_ptr) + batch_idx * HIDDEN_DIM;

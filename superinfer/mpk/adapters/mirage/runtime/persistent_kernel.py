@@ -922,16 +922,23 @@ class PersistentKernel:
         output: DTensor,
         grid_dim: tuple,
         block_dim: tuple,
+        rows_bounded: bool = False,
     ):
         # Currently assume that the input/output are 2D tensors
+        # superinfer: rows_bounded (Hopper, grid.x 1): the task's rows are the step's tokens, read from qo_indptr at
+        # run time (scripts/mirage-native-patches/0014), so a plan of R rows decoding one token normalizes one row
         assert input.num_dims == 2
         assert output.num_dims == 2
+        assert not rows_bounded or (self.target_cc >= 90 and grid_dim[0] == 1)
         tb_graph = TBGraph(CyTBGraph(grid_dim, block_dim, 1, 64))
         tb_graph.new_input(input, (0, -1, -1), 1, True)
         tb_graph.new_input(weight, (-1, -1, -1), 0, True)
         tb_graph.new_input(output, (0, -1, -1), 1, True)
         self.kn_graph.customized([input, weight, output], tb_graph)
-        self.kn_graph.register_task(tb_graph, "rmsnorm_hopper" if self.target_cc >= 90 else "rmsnorm")
+        if rows_bounded:
+            self.kn_graph.register_task(tb_graph, "rmsnorm_hopper", [1])
+        else:
+            self.kn_graph.register_task(tb_graph, "rmsnorm_hopper" if self.target_cc >= 90 else "rmsnorm")
 
     def rmsnorm_linear_layer(
         self,
@@ -2293,15 +2300,18 @@ class PersistentKernel:
         output: DTensor,
         grid_dim: tuple,
         block_dim: tuple,
+        rows_bounded: bool = False,
     ):
         # Currently assume that input/output
         assert input.num_dims == 3 # (batch_size, num_expert_per_tok, 2 * intermediate_size)
         assert output.num_dims == 3 # (batch_size, num_expert_per_tok, intermediate_size)
+        # superinfer: rows_bounded (grid.x 1): the active rows are the step's tokens (patch 0014)
+        assert not rows_bounded or grid_dim[0] == 1
         tb_graph = TBGraph(CyTBGraph(grid_dim, block_dim, 1, 64))
         tb_graph.new_input(input, (0, 1, -1), -1, True)
         tb_graph.new_input(output, (0, 1, -1), -1, True)
         self.kn_graph.customized([input, output], tb_graph)
-        self.kn_graph.register_task(tb_graph, "moe_silu_mul")
+        self.kn_graph.register_task(tb_graph, "moe_silu_mul", [1] if rows_bounded else [])
 
     def moe_clamped_swiglu_layer(
         self,
@@ -2384,6 +2394,7 @@ class PersistentKernel:
         grid_dim: tuple,
         block_dim: tuple,
         add_residual_once: bool = True,
+        rows_bounded: bool = False,
     ):
         # Currently assume that input/output
         assert input.num_dims == 3  # (batch_size, num_experts_per_tok, hidden_size)
@@ -2412,8 +2423,10 @@ class PersistentKernel:
         enable_residual = 1
         if add_residual_once and self.world_size > 1 and self.mpi_rank != 0:
             enable_residual = 0
+        # superinfer: rows_bounded (grid.x 1): rows bounded by the step's tokens, as rmsnorm_layer (patch 0014)
+        assert not rows_bounded or grid_dim[0] == 1
         self.kn_graph.register_task(
-            tb_graph, "moe_mul_sum_add_sm100", [enable_residual])
+            tb_graph, "moe_mul_sum_add_sm100", [enable_residual] + ([1] if rows_bounded else []))
 
     # -- DeepSeek-V4.1 glue (superinfer): SIMT tasks in tasks/hopper/v41_*.cuh, native registration in
     # scripts/mirage-native-patches/0001-v41-sm90-glue-tasks.patch. Hopper builds only: tasks/hopper/task_header.cuh
