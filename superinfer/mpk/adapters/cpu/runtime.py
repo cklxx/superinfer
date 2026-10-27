@@ -1,4 +1,4 @@
-"""Execute a V4.1 `GraphPlan` op by op on the CPU with torch: the same plan the Mirage adapter compiles.
+"""Execute a V4.1 `GraphPlan` op by op on the CPU with torch: the same plan the device adapter compiles.
 
 One request row runs at a time; a prompt runs token by token, so every position writes its KV row into the slot's
 pages before the next attends. Weights are the checkpoint tensors the `ParameterMap` names, fused exactly as

@@ -13,7 +13,7 @@
 #                   (default /data/tmp/si-manifest-headers; not in the repo): MANIFEST-CHECK: PASS 0 mismatches (item 2).
 #                   Without that directory it prints `GATE SKIP manifest-check` and does not count as a pass
 #   tree-G2/G3/G4   docs/STATUS.md source gates: no NotImplementedError in builders/bind.py; no `mirage` in superinfer/
-#                   outside superinfer/mpk/adapters/; no .py under superinfer/ or tests/ naming the deleted runtime
+#                   outside superinfer/mpk/adapters/mirage/; no .py under superinfer/ or tests/ naming the deleted runtime
 #                   (tracked and untracked-unignored files)
 #   collect         `pytest --collect-only -q tests` collects every test file with no error
 #   pytest          the KEEP tests of docs/reports/artifacts/test-inventory.tsv (scripts and HTTP routes, black-box)
@@ -61,8 +61,8 @@ run ownership-replicas '^OWNERSHIP serving replicas: [0-9]+ tensors, 2,403,743,1
 py_files() { git ls-files -co --exclude-standard -- "$@" | grep '[.]py$'; }
 tree_g2() { echo "TREE G2 $(grep -c NotImplementedError superinfer/mpk/builders/bind.py) NotImplementedError in bind.py"; }
 tree_g3() {
-  local hits; hits=$(py_files superinfer | grep -v '^superinfer/mpk/adapters/' | xargs grep -il mirage)
-  echo "TREE G3 $(printf '%s' "$hits" | grep -c .) files name mirage outside superinfer/mpk/adapters/ ${hits//$'\n'/ }"
+  local hits; hits=$(py_files superinfer | grep -v '^superinfer/mpk/adapters/mirage/' | xargs grep -il mirage)
+  echo "TREE G3 $(printf '%s' "$hits" | grep -c .) files name mirage outside superinfer/mpk/adapters/mirage/ ${hits//$'\n'/ }"
 }
 tree_g4() {  # the word is spelled by code point so this script passes its own check
   local word hits; word=$(printf '\x66\x61\x6b\x65'); hits=$(py_files superinfer tests | xargs grep -li "$word")
