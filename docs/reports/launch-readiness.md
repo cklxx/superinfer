@@ -246,7 +246,7 @@ Files touched:
   `scripts/bench-dspark.sh --observations steps.json` gives `DSPARK-BENCH: PASS … recorded CPU verification steps`.
 - `scripts/execute-dspark.sh --device --dry-run --plan plan.json` → `DSPARK-PLAN: PASS device plan from release
   headers …; 8 cards: draft 77 + target 984 tasks/rank + 3 verify/commit, 7 + 81 = 88 collectives/step at every k;
-  timings UNMEASURED; SM90 missing 3: …` (3 s).
+  timings UNMEASURED; SM90 missing 2: …` (3 s).
 - `scripts/bench-dspark.sh --dry-run --plan plan.json` → `PLAN 8 cards: 88 collectives/step = 7 draft + 81 target
   (release cut agrees), … 3.05184 ms collectives/step at measured alpha (estimate)`, then `DSPARK-BENCH: PASS` (74 s).
 - `scripts/execute-dspark.sh --device …` with no card → `DSPARK-EXEC: REFUSED no CUDA device`, exit 0, nothing
