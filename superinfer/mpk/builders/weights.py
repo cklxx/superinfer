@@ -747,7 +747,7 @@ def synthetic_config(layers: int, experts: int, *, tiny: bool = False,
     No Engram layer is declared (the shards hold no Engram tensors), unless `engram`: TINY_ENGRAM, which needs
     `tiny` and two layers, and write_synthetic then writes layer 1's table, projection and gate weights.
     `tiny`: the widths in TINY_WIDTHS, every main layer dense (compress_ratio 0), native tokenizer compatibility.
-    The plan's compressed layers run compressor and indexer glue that no runtime executes yet. `widths` overrides
+    The CPU runtime executes the compressed layers too (compress_ratios through `widths`). `widths` overrides
     text_config keys after that (o_groups 8, so a tiny checkpoint cuts over 8 tensor-parallel ranks)."""
     cfg = json.loads(FIXTURE_CONFIG.read_text())
     t = cfg["text_config"]

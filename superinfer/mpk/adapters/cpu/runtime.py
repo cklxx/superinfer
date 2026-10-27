@@ -34,7 +34,8 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
                               interleaved RoPE on the last qk_rope_head_dim lanes at the layer's frequencies (`layer_inv_freq`:
                               base at rope_theta on a window layer, YaRN at compress_rope_theta on a compressed one),
                               E4M3 with one UE8M0 scale per 32 lanes, stored dequantized into the slot's pages
-    kv_gather                 the last sliding_window rows read back from the pages (window-only layers)
+    kv_gather                 the last sliding_window rows read back from the pages; on a compressed layer then the
+                              row's top-k compressed rows, in top-k order, -1 skipped
     kv_compress               C2: each position's fp32 [score | latent] into the state, a completed block softmax-pooled
                               to bf16; C1: the bf16 projection. RMSNorm by compressor.norm, RoPE at index * ratio,
                               E4M3 with one UE8M0 scale per 32 lanes, stored dequantized by compressed index
@@ -63,8 +64,7 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
     allreduce                 (a group only) the ranks' `x_partial` summed in rank order, float64
     argmax_allreduce          (a group only) the ranks' packed slots summed: every rank's candidates, exact
 
-An op not in either table, a kv_gather over compressed
-rows, or a plan input no op produces, is refused at construction with the op's name: `UnsupportedOpError`. Nothing here is random and nothing is skipped.
+An op not in either table, or a plan input no op produces, is refused at construction with the op's name: `UnsupportedOpError`. Nothing here is random and nothing is skipped.
 
 A plan shard (`builders.shard.PlanShard`, one rank of a pipeline) runs its slice of the ops per position: rank 0
 starts from the token, a later rank from the tensors `link.receive()` returns (the shard's `receives`), and each rank
@@ -806,10 +806,14 @@ def _kv_gather(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> 
     pool, table = rt._pools[op.layer], rt._pages[slot]
     window = rt.cfg.get("sliding_window") or rt.max_model_len
     gathered = []
-    for p in _positions(position, _rows(env)):
+    compressed = rt._c_rows.get((int(env["kv_cache_c"][0]), slot), {}) if "kv_cache_c" in op.inputs else None
+    for t, p in enumerate(_positions(position, _rows(env))):
         end = rt.block_end if rt.block_end is not None else p + 1
         start = rt.block_start if rt.block_start is not None else max(0, p - window + 1)
-        gathered.append(torch.stack([pool[table[q // PAGE_SIZE], q % PAGE_SIZE] for q in range(start, end)]))
+        rows = [pool[table[q // PAGE_SIZE], q % PAGE_SIZE] for q in range(start, end)]
+        if compressed is not None:  # then the row's top-k compressed rows, in top-k order, -1 skipped
+            rows += [compressed[int(c)] for c in env["out"][t] if c >= 0]
+        gathered.append(torch.stack(rows))
     if len(gathered) == 1:
         return {"rows": gathered[0][None]}  # [1, W, D]
     width = max(g.shape[0] for g in gathered)  # rows shorter than the window (early positions) pad at the end
@@ -1155,8 +1159,6 @@ def unsupported_ops(plan: Any, receives: Sequence[str] = (), *, group: bool = Fa
             missing = [k for k in op.inputs if _ALIASES.get(k, k) not in produced and k not in _RUNTIME_INPUTS]
             why = f"input {missing[0]} has no producer in the plan" if missing else "no CPU implementation"
             refused.append((op, f"glue op {op.name}: {why}"))
-        elif op.name == "kv_gather" and "kv_cache_c" in op.inputs:
-            refused.append((op, "glue op kv_gather: the top-k compressed rows have no CPU maths"))
         elif op.name in _ROPE_OPS and rope_kind(plan, op.layer)[0]:
             refused.append((op, f"glue op {op.name}: {rope_kind(plan, op.layer)[0]}"))
         produced |= set(op.outputs)

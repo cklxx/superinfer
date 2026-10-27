@@ -151,8 +151,8 @@ seeded random (normal × 0.02). Reading a hole costs memory once a consumer copi
 Because embed and head are zeros there, a real forward returns id 0 for every prompt. `--tiny` writes the checkpoint
 the CPU adapter runs: the widths in `weights.TINY_WIDTHS` (hidden 256, vocab 32,768, which covers the lab load's
 prompt ids 1000..30000), every tensor seeded random (about 40 MB; norm weights near 1, matrices at std
-1/sqrt(fan_in), so attention really moves the residual stream), every main layer dense (the compressed layers'
-compressor and indexer glue has no CPU maths), and `tokenizer_compatibility: native`.
+1/sqrt(fan_in), so attention really moves the residual stream), every main layer dense (a compressed layout:
+compress_ratios and the source ids through `widths`), and `tokenizer_compatibility: native`.
 
 ## Download (on the node)
 
