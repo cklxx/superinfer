@@ -33,7 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
-from superinfer.mpk.adapters.mirage.event_audit import LAUNCH_DEPENDENT, NAMES, Rank
+from superinfer.mpk.adapters.mirage.event_audit import LAUNCH_DEPENDENT, Rank, task_name
 
 BEGIN, END = 0, 1
 TASK_BEGIN_TASK_GRAPH, TASK_SCHD_EVENTS = 10, 201
@@ -158,7 +158,7 @@ class Profile:
 def kind(r: Rank, t: int) -> str:
     task = r.tasks[t]
     out = ",".join(re.sub(r"^op\d+_", "", o["base_ptr"]) for o in task["outputs"] or []) or "-"
-    return f"{NAMES.get(task['task_type'], f'type {task['task_type']}')} -> {out}"
+    return f"{task_name(task)} -> {out}"
 
 
 def report(p: Profile) -> list[str]:
