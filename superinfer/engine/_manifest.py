@@ -40,17 +40,29 @@ def read_tensor(manifest, name):
     entry = manifest['tensors'][name]
     cut = tuple(slice(*s) for s in entry['slice'])
     base = entry['data_start'] + entry['data_offsets'][0]
-    result = bytearray()
+    spans = list(ranges(entry['shape'], cut, _WIDTH[entry['dtype']]))
     fd = os.open(entry['source'], os.O_RDONLY)
     try:
-        for lo, hi in ranges(entry['shape'], cut, _WIDTH[entry['dtype']]):
-            pos = lo
-            while pos < hi:
-                chunk = os.pread(fd, min(8 * 1024 * 1024, hi - pos), base + pos)
-                if not chunk:
-                    raise ValueError(f'short manifest read: {name}')
-                result.extend(chunk)
-                pos += len(chunk)
+        if len(spans) <= 1:
+            return bytes(_pread(fd, name, base + spans[0][0], spans[0][1] - spans[0][0])) if spans else b''
+        # a strided cut (a column slice: under MPK_MOE_LAYOUT=tp each expert's w2 is 5120 runs of 288 bytes): one
+        # read of the covering span, then the runs gathered in memory, instead of a positional read per run
+        import numpy as np
+
+        lo, hi = spans[0][0], spans[-1][1]
+        run = spans[0][1] - spans[0][0]
+        span = np.frombuffer(_pread(fd, name, base + lo, hi - lo), dtype=np.uint8)
+        starts = np.fromiter((a - lo for a, _ in spans), dtype=np.int64, count=len(spans))
+        return span[starts[:, None] + np.arange(run, dtype=np.int64)].tobytes()
     finally:
         os.close(fd)
-    return bytes(result)
+
+
+def _pread(fd, name, offset, size):
+    result = bytearray()
+    while len(result) < size:
+        chunk = os.pread(fd, min(8 * 1024 * 1024, size - len(result)), offset + len(result))
+        if not chunk:
+            raise ValueError(f'short manifest read: {name}')
+        result.extend(chunk)
+    return result

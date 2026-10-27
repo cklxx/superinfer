@@ -11,7 +11,8 @@ owner rank, docs/reports/8card-design.md section 7. A test artifact, not a servi
 
 The rules, per tensor:
 * the cuts `tp_shard` already makes stand: heads (`Wq.B` rows, sinks), o_groups (`wo_a` rows, `wo_b` columns),
-  shared-expert columns, lm_head and Engram table rows, and routed experts as whole tensors, [r E/N, (r+1) E/N);
+  shared-expert columns, lm_head and Engram table rows, and routed experts as whole tensors, [r E/N, (r+1) E/N)
+  (MPK_MOE_LAYOUT=ep), or every expert's intermediate columns [r I/N, (r+1) I/N), w1/w3 rows and w2 columns (tp);
 * every tensor `tp_shard` replicates gets contiguous element ranges along dim 0, [r n/N, (r+1) n/N): the KV path
   (`wq_a`, `wkv`, compressor, indexer), every norm, the router (`gate.weight` rows and both biases, which then fall
   on the rank that holds those experts), the hyper-connection mixers, the Engram projections, the embedding and the
@@ -35,7 +36,7 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from superinfer.mpk.builders.tp_shard import _EXPERT, _WIDTH, WORLD, _block, split_axis
+from superinfer.mpk.builders.tp_shard import _EXPERT, _WIDTH, MOE_LAYOUTS, WORLD, _block, moe_layout, split_axis
 
 BLOCK = 32  # FP8 scale block: 32 x 32 values share one F8_E8M0 exponent
 # Tensors deliberately held by more than one rank: name pattern -> why. Strict ownership keeps it empty; an entry
@@ -82,8 +83,9 @@ class OwnedTensor:
         return sum((hi - lo) * width for r, lo, hi in self.ranges if r == rank) * self.count
 
 
-def _split(name: str, dtype: str, shape: tuple[int, ...], world: int) -> tuple[int, tuple[tuple[int, int, int], ...]]:
-    axis = split_axis(name)
+def _split(name: str, dtype: str, shape: tuple[int, ...], world: int, layout: str | None = None
+           ) -> tuple[int, tuple[tuple[int, int, int], ...]]:
+    axis = split_axis(name, layout)
     if axis is None:  # replicated by tp_shard: own it by rows, so every owner computes whole dot products
         axis = 0
     unit = 1
@@ -94,27 +96,33 @@ def _split(name: str, dtype: str, shape: tuple[int, ...], world: int) -> tuple[i
     return axis, ranges
 
 
-def owners(name: str, dtype: str, shape: Sequence[int], world: int = WORLD, experts: int = 384
-           ) -> tuple[tuple[int, Cut], ...]:
+def owners(name: str, dtype: str, shape: Sequence[int], world: int = WORLD, experts: int = 384,
+           layout: str | None = None) -> tuple[tuple[int, Cut], ...]:
     """The owner of every element of one checkpoint tensor: (rank, slices) pairs, disjoint and covering it. A rank
     owning none of the tensor is absent."""
     shape = tuple(shape)
     full = tuple(slice(0, d) for d in shape)
     m = _EXPERT.search(name)
-    if m:
+    if m and moe_layout(layout) == "ep":
         e = int(m.group(1))
         return tuple((r, full) for r in range(world) if _block(experts, r, world)[0] <= e < _block(experts, r, world)[1])
-    axis, ranges = _split(name, dtype, shape, world)
+    axis, ranges = _split(name, dtype, shape, world, layout)
     return tuple((r, tuple(slice(lo, hi) if i == axis else s for i, s in enumerate(full)))
                  for r, lo, hi in ranges if hi > lo)
 
 
 def ownership_table(rows: Iterable[tuple[str, str, Sequence[int], int]], world: int = WORLD, *, n_main: int = 384,
-                    n_mtp: int = 128) -> list[OwnedTensor]:
-    """One OwnedTensor per (name, dtype, shape, count) tensors.tsv row; an `{e}` row's experts split in blocks."""
+                    n_mtp: int = 128, layout: str | None = None) -> list[OwnedTensor]:
+    """One OwnedTensor per (name, dtype, shape, count) tensors.tsv row; an `{e}` row's experts split in blocks (ep),
+    or each expert's tensor along its axis (tp)."""
     out = []
+    layout = moe_layout(layout)
     for name, dtype, shape, count in rows:
         shape = tuple(shape)
+        if "{e}" in name and layout == "tp":
+            axis, ranges = _split(name.format(e=0), dtype, shape, world, layout)
+            out.append(OwnedTensor(name, dtype, shape, axis, tuple(x for x in ranges if x[2] > x[1]), count))
+            continue
         if "{e}" in name:
             n = n_mtp if name.startswith("mtp.") else n_main
             if count != n:
@@ -155,18 +163,20 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", required=True, help="config.json")
     p.add_argument("--world", type=int, default=WORLD)
     p.add_argument("--out", help="write the map (TSV) here")
+    p.add_argument("--moe-layout", choices=MOE_LAYOUTS, help="the routed experts' layout [MPK_MOE_LAYOUT, else ep]")
     a = p.parse_args(argv)
+    layout = moe_layout(a.moe_layout)
     t = json.loads(open(a.config).read())
     t = t.get("text_config", t)
     table = ownership_table(read_rows(a.tensors), a.world, n_main=t["n_routed_experts"],
-                            n_mtp=t.get("dspark_n_routed_experts", t["n_routed_experts"]))
+                            n_mtp=t.get("dspark_n_routed_experts", t["n_routed_experts"]), layout=layout)
     if a.out:
         with open(a.out, "w") as file:
             file.write(format_table(table))
     total = sum(x.nbytes for x in table)
     per = [sum(x.rank_bytes(r) for x in table) for r in range(a.world)]
     for r, b in enumerate(per):
-        print(f"rank {r}: owns {b} B = {b / 1e9:.3f} GB")
+        print(f"rank {r}: owns {b} B = {b / 1e9:.3f} GB (MoE layout {layout})")
     print(f"owned {sum(per)} of {total} B ({len(table)} rows); replicated by name: {len(REPLICATED)}")
     # the serving cut (tp_shard) keeps every unsplit main-stack tensor whole on each rank: each falls under the first
     # SERVING_REPLICAS pattern it matches, by the collective it avoids; a tensor under none is unlisted
@@ -175,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     serving = {pattern: 0 for pattern in SERVING_REPLICAS}
     held = unlisted = 0
     for name, dtype, shape in read_tensor_table(a.tensors):
-        if name.startswith("mtp.") or split_axis(name) is not None:
+        if name.startswith("mtp.") or split_axis(name, layout) is not None:
             continue
         held += 1
         pattern = next((p for p in SERVING_REPLICAS if re.search(p, name)), None)
