@@ -1099,10 +1099,12 @@ __device__ __forceinline__ void execute_worker(RuntimeConfig config) {
         EventCounter actual_counts = 0;
         if (is_nvshmem_event(event_id)) {
 #if defined(USE_NVSHMEM)
+          // >=, as the local branch below: the counter only grows, and a peer
+          // that signals a later iteration first would make == never hold.
           nvshmem_signal_wait_until(
               reinterpret_cast<uint64_t *>(
                   &config.all_event_counters[event_index]),
-              NVSHMEM_CMP_EQ,
+              NVSHMEM_CMP_GE,
               needed_counts);
 #endif
         } else {
