@@ -1,0 +1,134 @@
+// Standalone launcher for the V4.1 packed operand tasks (moe_device_check.py): v41_moe_packed (routed experts, FP4,
+// W13 and W2) and v41_linear_packed (FP8, with and without residual), one block per task on the grids wire.py gives
+// them (the MoE (expert stride, column tasks), the linear (column tasks)), at BATCH = 1, 4 and 8, on host buffers
+// copied to and from the device. MOE_* and LIN_* come from -D. HARNESS_NO_NUM_ROWS builds against a header whose
+// tasks take no row count (the body before the row bound), for the timing baseline.
+#include "v41_packed_linear_hopper.cuh"
+
+#include <cuda_runtime.h>
+
+using kernel::bfloat16;
+
+constexpr int HID = MOE_HIDDEN, INTER = MOE_INTER, EXPERTS = MOE_EXPERTS, TOPK = MOE_TOPK;
+constexpr int LO = MOE_LO, LOCAL = MOE_LOCAL, ROWS = 64, LK = LIN_K, LN = LIN_N;
+
+#ifdef HARNESS_NO_NUM_ROWS
+#define NUM_ROWS_ARG
+#else
+#define NUM_ROWS_ARG , num_rows
+#endif
+
+template <int B, bool W13>
+__global__ void moe_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s, int const *routing,
+                           int const *mask, bfloat16 *out, int num_rows) {
+  constexpr int K = W13 ? HID : INTER, N = W13 ? 2 * INTER : HID;
+  constexpr int STRIDE = EXPERTS < B * TOPK ? EXPERTS : B * TOPK;  // wire._moe_packed's expert stride
+  size_t const by = blockIdx.y;
+  kernel::v41_moe_packed_hopper_impl<bfloat16, B, ROWS, K, kernel::V41_PACKED_FP4, N, EXPERTS, TOPK, STRIDE, W13, LO,
+                                     LOCAL>(x, w + by * ROWS * (K / 2), s + by * ROWS * (K / 32), routing, mask,
+                                            out + by * ROWS, blockIdx.x NUM_ROWS_ARG);
+}
+
+template <int B>
+__global__ void linear_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s, bfloat16 const *residual,
+                              bfloat16 *out, int num_rows) {
+  size_t const bx = blockIdx.x;
+  kernel::v41_linear_packed_hopper_impl<bfloat16, B, ROWS, LK, kernel::V41_PACKED_FP8, LK, LN, LN>(
+      x, w + bx * ROWS * LK, s + bx * ROWS * (LK / 32), residual ? residual + bx * ROWS : nullptr, out + bx * ROWS
+      NUM_ROWS_ARG);
+}
+
+static void *up(void const *host, size_t bytes) {
+  void *dev = nullptr;
+  cudaMalloc(&dev, bytes);
+  cudaMemcpy(dev, host, bytes, cudaMemcpyHostToDevice);
+  return dev;
+}
+
+// iters > 0: time that many launches after the checked one and as many untimed ones (an idle card clocks up over
+// them); *ms is the mean.
+template <typename Launch>
+static int run(Launch launch, int iters, float *ms) {
+  launch();
+  int rc = cudaDeviceSynchronize();
+  if (rc != 0 || iters <= 0) {
+    return rc;
+  }
+  for (int i = 0; i < iters; i++) {
+    launch();
+  }
+  cudaEvent_t a, b;
+  cudaEventCreate(&a);
+  cudaEventCreate(&b);
+  cudaEventRecord(a);
+  for (int i = 0; i < iters; i++) {
+    launch();
+  }
+  cudaEventRecord(b);
+  cudaEventSynchronize(b);
+  cudaEventElapsedTime(ms, a, b);
+  *ms /= iters;
+  cudaEventDestroy(a);
+  cudaEventDestroy(b);
+  return cudaGetLastError();
+}
+
+template <int B, bool W13>
+static int moe(void const *x, void const *w, void const *s, int const *routing, int const *mask, void *out,
+               int num_rows, int threads, int iters, float *ms) {
+  constexpr int K = W13 ? HID : INTER, N = W13 ? 2 * INTER : HID;
+  constexpr int STRIDE = EXPERTS < B * TOPK ? EXPERTS : B * TOPK;
+  size_t const xb = (W13 ? (size_t)B * K : (size_t)B * TOPK * K) * 2, ob = (size_t)B * TOPK * N * 2;
+  size_t const wb = (size_t)LOCAL * N * (K / 2), sb = (size_t)LOCAL * N * (K / 32);
+  void *dx = up(x, xb), *dw = up(w, wb), *ds = up(s, sb), *dr = up(routing, (size_t)EXPERTS * B * 4);
+  void *dm = up(mask, (EXPERTS + 1) * 4), *dout = up(out, ob);
+  int rc = run([&] {
+    moe_kernel<B, W13><<<dim3(STRIDE, N / ROWS), threads>>>((bfloat16 const *)dx, (uint8_t const *)dw,
+                                                            (uint8_t const *)ds, (int const *)dr, (int const *)dm,
+                                                            (bfloat16 *)dout, num_rows);
+  }, iters, ms);
+  cudaMemcpy(out, dout, ob, cudaMemcpyDeviceToHost);
+  for (void *p : {dx, dw, ds, dr, dm, dout}) {
+    cudaFree(p);
+  }
+  return rc;
+}
+
+template <int B>
+static int linear(void const *x, void const *w, void const *s, void const *residual, void *out, int num_rows,
+                  int threads, int iters, float *ms) {
+  void *dx = up(x, (size_t)B * LK * 2), *dw = up(w, (size_t)LN * LK), *ds = up(s, (size_t)LN * (LK / 32));
+  void *dres = residual ? up(residual, (size_t)B * LN * 2) : nullptr, *dout = up(out, (size_t)B * LN * 2);
+  int rc = run([&] {
+    linear_kernel<B><<<LN / ROWS, threads>>>((bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds,
+                                             (bfloat16 const *)dres, (bfloat16 *)dout, num_rows);
+  }, iters, ms);
+  cudaMemcpy(out, dout, (size_t)B * LN * 2, cudaMemcpyDeviceToHost);
+  for (void *p : {dx, dw, ds, dres, dout}) {
+    cudaFree(p);
+  }
+  return rc;
+}
+
+extern "C" int moe_run(int batch, int w13, void const *x, void const *w, void const *s, int const *routing,
+                       int const *mask, void *out, int num_rows, int threads, int iters, float *ms) {
+  switch (batch * 2 + (w13 != 0)) {
+    case 3: return moe<1, true>(x, w, s, routing, mask, out, num_rows, threads, iters, ms);
+    case 2: return moe<1, false>(x, w, s, routing, mask, out, num_rows, threads, iters, ms);
+    case 9: return moe<4, true>(x, w, s, routing, mask, out, num_rows, threads, iters, ms);
+    case 8: return moe<4, false>(x, w, s, routing, mask, out, num_rows, threads, iters, ms);
+    case 17: return moe<8, true>(x, w, s, routing, mask, out, num_rows, threads, iters, ms);
+    case 16: return moe<8, false>(x, w, s, routing, mask, out, num_rows, threads, iters, ms);
+  }
+  return -1;
+}
+
+extern "C" int linear_run(int batch, void const *x, void const *w, void const *s, void const *residual, void *out,
+                          int num_rows, int threads, int iters, float *ms) {
+  switch (batch) {
+    case 1: return linear<1>(x, w, s, residual, out, num_rows, threads, iters, ms);
+    case 4: return linear<4>(x, w, s, residual, out, num_rows, threads, iters, ms);
+    case 8: return linear<8>(x, w, s, residual, out, num_rows, threads, iters, ms);
+  }
+  return -1;
+}
