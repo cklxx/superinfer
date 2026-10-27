@@ -4,10 +4,12 @@
 #   scripts/nvshmem-alpha.sh --compile-only  # build only (any host with nvcc, the NVSHMEM wheel and mpic++)
 # scripts/nvshmem-alpha.cu times the megakernel's own collectives at WORLD PEs: the NVLS tile allreduce of the
 # 1x5120 bf16 stream (40 tiles on 40 teams), the 1x32 argmax variant, and MPK_ALLREDUCE=allgather's put + reduction,
+# then (after that verdict, so a hang there loses nothing) MPK_ALLREDUCE=oneshot's put + local sum (patch 0030),
 # each as latency (chained: each allreduce's input from the previous output; the report's alpha_us) and pipelined
 # (back to back, steady-state throughput).
 # It writes the report the bench reads to ${ALPHA_JSON:-<out>/alpha-measured-<WORLD>xh200.json}; commit it as
 # docs/reports/artifacts/alpha-measured-4xh200.json for bench-eight-w4a8.sh --world 4. Last line:
+#   NVSHMEM-ALPHA-ONESHOT: PASS|FAIL <PEs> PEs, latency (pipelined) p50: oneshot ... <us> (<us>) vs nvls ...
 #   NVSHMEM-ALPHA: PASS|FAIL <PEs> PEs, latency (pipelined) p50: nvls ... <us> (<us>; ...), argmax ..., allgather ...
 #   NVSHMEM-ALPHA: COMPILED <binary> (sm_90a, <bytes> B)                                         (--compile-only)
 # The NVSHMEM and MPI directories resolve as the megakernel's compile does (superinfer.mpk.adapters.mirage.compile_paths).
@@ -56,9 +58,13 @@ timeout --signal=TERM --kill-after=10 "$limit" mpirun -n "$WORLD" "$BIN" > "$run
 rc=$?
 grep -v '^NVSHMEM-ALPHA' "$run" | tail -n 5
 line=$(grep '^NVSHMEM-ALPHA:' "$run" | tail -n 1)
+oneshot=$(grep '^NVSHMEM-ALPHA-ONESHOT:' "$run" | tail -n 1)
 if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
-  say "FAIL timed out after $limit s at $WORLD PEs (log $run)"
-  exit 1
+  if [ -z "$line" ]; then
+    say "FAIL timed out after $limit s at $WORLD PEs (log $run)"
+    exit 1
+  fi
+  oneshot=${oneshot:-"NVSHMEM-ALPHA-ONESHOT: FAIL timed out after $limit s, after the nvls verdict (log $run)"}
 fi
 json=$(grep '^NVSHMEM-ALPHA-JSON ' "$run" | tail -n 1)
 if [ -n "$json" ]; then
@@ -68,8 +74,10 @@ if [ -n "$json" ]; then
   echo "ALPHA-REPORT $dest"
 fi
 if [ -n "$line" ]; then
+  echo "${oneshot:-NVSHMEM-ALPHA-ONESHOT: FAIL no verdict (mpirun exited $rc; log $run)}"
   echo "$line"
-  [ "$rc" -eq 0 ] && [[ "$line" == "NVSHMEM-ALPHA: PASS"* ]] && exit 0
+  # the main verdict is printed after its own measurements and checks: a later oneshot failure does not undo it
+  [[ "$line" == "NVSHMEM-ALPHA: PASS"* ]] && exit 0
   exit 1
 fi
 say "FAIL mpirun exited $rc with no verdict (log $run)"

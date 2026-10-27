@@ -12,8 +12,8 @@ a directory holding them; all ranks of one run are audited together. The model i
 - the EVENT_LAUNCH_DEPENDENT_TASKS event hands its task range to the workers round-robin (execute_scheduler: position
   first + i * workers + j goes to worker j), and a worker runs its queue in order, so a task also waits for the one
   `workers` positions before it;
-- TASK_NVSHMEM_TILE_ALLREDUCE blocks inside the task until the same allreduce (by its order among the rank's
-  allreduce tasks) has started on every rank.
+- TASK_NVSHMEM_TILE_ALLREDUCE (and patch 0030's TASK_NVSHMEM_ONESHOT_ALLREDUCE) blocks inside the task until the
+  same allreduce (by its order among the rank's allreduce tasks) has started on every rank.
 
 Checks, each printed as one line:
 - triggers: every event has exactly num_triggers tasks that trigger it (the termination event excepted);
@@ -47,7 +47,7 @@ INVALID = 0x7FFFFFFFFFFFFFFE
 NVSHMEM_TAG = 0x1E00000000000000
 LAUNCH_DEPENDENT = 903
 TERMINATION = 911
-ALLREDUCE = 302  # TASK_NVSHMEM_TILE_ALLREDUCE
+ALLREDUCE = (302, 303)  # TASK_NVSHMEM_TILE_ALLREDUCE, TASK_NVSHMEM_ONESHOT_ALLREDUCE (patch 0030)
 HC_TYPES = range(185, 190)  # TASK_V41_HC_*_SM90 (patch 0011)
 NAMES = {0: "terminate", 10: "begin_task_graph", 101: "embedding", 111: "argmax_reduce", 118: "silu_mul",
          154: "rmsnorm", 155: "linear_swapAB",
@@ -59,6 +59,7 @@ NAMES = {0: "terminate", 10: "begin_task_graph", 101: "embedding", 111: "argmax_
          185: "v41_hc_expand", 186: "v41_hc_pre_apply", 187: "v41_hc_prenorm", 188: "v41_hc_mixes", 189: "v41_hc_post",
          190: "v41_engram_ngram", 191: "v41_linear_packed_norm", 259: "argmax_partial",
          261: "moe_mul_sum_add", 273: "mtp_token_scatter", 302: "nvshmem_tile_allreduce",
+         303: "nvshmem_oneshot_allreduce",
          232: "copy (W4A8_DIAG_LOCAL_ALLREDUCE)"}
 
 
@@ -103,7 +104,7 @@ class Rank:
         for t, task in enumerate(self.tasks):
             if task["trigger_event"] != INVALID:
                 self.triggers[index(task["trigger_event"])].append(t)
-        self.allreduces = [t for t, task in enumerate(self.tasks) if task["task_type"] == ALLREDUCE]
+        self.allreduces = [t for t, task in enumerate(self.tasks) if task["task_type"] in ALLREDUCE]
 
     def label(self, t: int) -> str:
         task = self.tasks[t]

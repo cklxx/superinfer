@@ -172,6 +172,29 @@ class AllReduceStrategy_AllgatherReduce(AllReduceStrategy):
         mpk.kn_graph.register_task(reduction_tb_graph, "reduction", params)
 
 
+class AllReduceStrategy_NvshmemOneshot(AllReduceStrategy):
+    """One-shot P2P allreduce (superinfer patch 0030): per tile, put to every peer's symmetric buffer with a signal,
+    wait, sum locally (tasks/hopper/allreduce.cuh nvshmem_oneshot_allreduce). buffer: [tiles, world * rows * tile +
+    32] bf16, the 32 trailing values each tile's uint64 signal."""
+
+    def __init__(self):
+        super().__init__("nvshmem_oneshot_allreduce")
+
+    def register_tasks(self, mpk, tensors: Dict, grid_dim: Tuple,
+                      block_dim: Tuple, params: List[int]) -> None:
+        assert len(params) == 2, "params should contain [world_size, rank]"
+        input_tensor = tensors.pop("input")
+        output_tensor = tensors.pop("output")
+        buffer_tensor = tensors.pop("buffer")
+        assert not tensors, tensors.keys()
+        tb_graph = TBGraph(CyTBGraph(grid_dim, block_dim, 1, 64))
+        tb_graph.new_input(input_tensor, (1, -1, -1), -1, True)
+        tb_graph.new_input(buffer_tensor, (0, -1, -1), -1, True)
+        tb_graph.new_input(output_tensor, (1, -1, -1), -1, True)
+        mpk.kn_graph.customized([input_tensor, buffer_tensor, output_tensor], tb_graph)
+        mpk.kn_graph.register_task(tb_graph, "nvshmem_oneshot_allreduce", params)
+
+
 class AllReduceStrategy_NvshmemTile(AllReduceStrategy):
     """AllReduce using NVSHMEM tile-based operations (for SM >= 90)."""
     

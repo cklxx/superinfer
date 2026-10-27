@@ -81,6 +81,81 @@ __device__ __forceinline__ void nvshmem_tile_allreduce(void *input_ptr,
   //     0);
 }
 
+// One-shot P2P allreduce (MPK_ALLREDUCE=oneshot, superinfer patch 0030), one
+// task per tile of OUTPUT_SIZE columns: the rank packs its partial's
+// active_tokens rows into slot RANK of its tile of the symmetric buffer, one
+// warp per peer puts that slot into the same slot of the peer's buffer with a
+// signal add of 1, the task waits until its own tile signal reaches WORLD - 1,
+// then sums the WORLD slots in rank order in fp32: every rank gets the same
+// bits. buffer: this tile's [WORLD * BATCH_SIZE * OUTPUT_SIZE + 32] T, the 32
+// T at the end the tile's uint64 signal (zeroed at allocation, patch 0030's
+// runtime.cc). The task sets the signal back to 0 after its wait: a peer's
+// next put into this tile comes from the same allreduce one step later, after
+// it has used this rank's later partials, so after this reset. The wait
+// spins inline (ld.acquire.sys), as the kernel's NVSHMEM event wait does: an
+// nvshmem wait call is an extern call in worker_kernel (C7509). Peer puts are
+// NVLink stores under NVSHMEM_BUILD_P2P_ONLY.
+__device__ __forceinline__ unsigned long long
+    oneshot_ld_acquire_sys_u64(unsigned long long const *p) {
+  unsigned long long v;
+  asm volatile("ld.acquire.sys.global.u64 %0, [%1];"
+               : "=l"(v)
+               : "l"(p)
+               : "memory");
+  return v;
+}
+
+template <typename T,
+          int BATCH_SIZE,
+          int OUTPUT_SIZE,
+          int OUTPUT_STRIDE,
+          int WORLD,
+          int RANK>
+__device__ __forceinline__ void nvshmem_oneshot_allreduce(void const *input_ptr,
+                                                          void *buffer_ptr,
+                                                          void *output_ptr,
+                                                          int active_tokens) {
+  static_assert(WORLD >= 2 && 0 <= RANK && RANK < WORLD, "rank outside the world");
+  static_assert(sizeof(T) == 2, "bf16 partials");
+  constexpr int SLOT = BATCH_SIZE * OUTPUT_SIZE;
+  T const *in = static_cast<T const *>(input_ptr);
+  T *buffer = static_cast<T *>(buffer_ptr);
+  T *out = static_cast<T *>(output_ptr);
+  unsigned long long *signal =
+      reinterpret_cast<unsigned long long *>(buffer + WORLD * SLOT);
+  int const n = active_tokens * OUTPUT_SIZE;
+  T *mine = buffer + RANK * SLOT;
+  for (int i = threadIdx.x; i < n; i += blockDim.x) {
+    mine[i] = in[(i / OUTPUT_SIZE) * OUTPUT_STRIDE + i % OUTPUT_SIZE];
+  }
+  __syncthreads();
+  for (int j = threadIdx.x / 32; j < WORLD - 1; j += blockDim.x / 32) {
+    nvshmemx_putmem_signal_nbi_warp(mine,
+                                    mine,
+                                    n * sizeof(T),
+                                    reinterpret_cast<uint64_t *>(signal),
+                                    1,
+                                    NVSHMEM_SIGNAL_ADD,
+                                    j < RANK ? j : j + 1);
+  }
+  if (threadIdx.x == 0) {
+    while (oneshot_ld_acquire_sys_u64(signal) < WORLD - 1) {
+      __nanosleep(10);
+    }
+    *signal = 0;
+    __threadfence();
+  }
+  __syncthreads();
+  for (int i = threadIdx.x; i < n; i += blockDim.x) {
+    float sum = 0.0f;
+#pragma unroll
+    for (int p = 0; p < WORLD; p++) {
+      sum += float(buffer[p * SLOT + i]);
+    }
+    out[(i / OUTPUT_SIZE) * OUTPUT_STRIDE + i % OUTPUT_SIZE] = T(sum);
+  }
+}
+
 #endif // USE_NVSHMEM
 
 } // namespace kernel

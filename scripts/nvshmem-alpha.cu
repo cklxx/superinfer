@@ -7,6 +7,9 @@
 //             kernel::nvshmem_allgather_strided_put to one peer (signal ADD on the peer's counter), and one block
 //             waits for the WORLD - 1 signals (>=, persistent_kernel.cuh) and runs kernel::reduction_kernel
 //             (tasks/ampere/allreduce.cuh), as the put subtasks and the reduction task run on separate workers
+//   oneshot   MPK_ALLREDUCE=oneshot (patch 0030): 40 tile blocks, block k runs kernel::nvshmem_oneshot_allreduce
+//             <bf16, 1, 128, 5120, WORLD, PE> on its own [WORLD * 128 + 32] slice of a symmetric buffer per row, as
+//             the megakernel's tile tasks: put to every peer with a signal, an inline wait, the local sum of WORLD
 // Each timed launch runs ALLREDUCES (81) allreduces on their own symmetric rows (row it of src and dst), as a token's
 // plan ops do, and one round's time / ALLREDUCES is one alpha sample. Two schedules per collective:
 //   latency    (alpha_us) row it + 1's src is computed from row it's dst, as a token's next layer is from this
@@ -137,8 +140,38 @@ static void launch_allgather(int pe, __nv_bfloat16 *src, __nv_bfloat16 *dst, __n
   }
 }
 
+// oneshot: block k on tile k of each row, (row, tile)'s buffer slice [WORLD * TILE + 32] (the signal last, zeroed once:
+// the task resets it after its wait).
+constexpr size_t oneshot_slice(int world) { return size_t(world) * TILE + 32; }
+
+template <int WORLD, int ME, bool CHAIN>
+__global__ void oneshot(__nv_bfloat16 *src, __nv_bfloat16 *dst, __nv_bfloat16 *obuf) {
+  int k = blockIdx.x;
+  for (int it = 0; it < ALLREDUCES; it++) {
+    size_t row = size_t(it) * HIDDEN + k * TILE;
+    kernel::nvshmem_oneshot_allreduce<__nv_bfloat16, 1, TILE, HIDDEN, WORLD, ME>(
+        src + row, obuf + (size_t(it) * TEAMS + k) * oneshot_slice(WORLD), dst + row, 1);
+    if (CHAIN && it + 1 < ALLREDUCES) chain(src + row + HIDDEN, dst + row, ME, WORLD, it, k * TILE, TILE);
+  }
+}
+
+template <int WORLD, bool CHAIN>
+static void launch_oneshot(int pe, __nv_bfloat16 *src, __nv_bfloat16 *dst, __nv_bfloat16 *obuf) {
+  switch (pe) {
+#define MPK_OS_CASE(P) \
+  case P:                                                                                      \
+    if constexpr (P < WORLD) oneshot<WORLD, P, CHAIN><<<TEAMS, THREADS>>>(src, dst, obuf);   \
+    break;
+    MPK_OS_CASE(0) MPK_OS_CASE(1) MPK_OS_CASE(2) MPK_OS_CASE(3)
+    MPK_OS_CASE(4) MPK_OS_CASE(5) MPK_OS_CASE(6) MPK_OS_CASE(7)
+#undef MPK_OS_CASE
+  }
+}
+
+static char const *verdict_tag = "NVSHMEM-ALPHA";  // NVSHMEM-ALPHA-ONESHOT once the main verdict is out
+
 static int fail(int rank, const std::string &why) {
-  if (rank == 0) printf("NVSHMEM-ALPHA: FAIL %s\n", why.c_str());
+  if (rank == 0) printf("%s: FAIL %s\n", verdict_tag, why.c_str());
   fflush(stdout);
   MPI_Abort(MPI_COMM_WORLD, 1);
   return 1;
@@ -231,12 +264,15 @@ int main(int argc, char **argv) {
   auto *dst32 = static_cast<__nv_bfloat16 *>(nvshmem_malloc(slot_bytes));
   auto *buf = static_cast<__nv_bfloat16 *>(nvshmem_malloc(row_bytes * npes));
   auto *sig = static_cast<uint64_t *>(nvshmem_malloc(size_t(ALLREDUCES) * TEAMS * sizeof(uint64_t)));
-  if (!teams || !src || !dst || !src32 || !dst32 || !buf || !sig) return fail(rank, "nvshmem_malloc failed");
+  size_t obuf_bytes = size_t(ALLREDUCES) * TEAMS * oneshot_slice(npes) * sizeof(__nv_bfloat16);
+  auto *obuf = static_cast<__nv_bfloat16 *>(nvshmem_malloc(obuf_bytes));
+  if (!teams || !src || !dst || !src32 || !dst32 || !buf || !sig || !obuf) return fail(rank, "nvshmem_malloc failed");
   unsigned *done;  // local: the allgather reducer's per (row, tile) launch number (CHAIN)
   CHECK_CUDA(cudaMalloc(&done, size_t(ALLREDUCES) * TEAMS * sizeof(unsigned)));
   CHECK_CUDA(cudaMemset(done, 0, size_t(ALLREDUCES) * TEAMS * sizeof(unsigned)));
   CHECK_CUDA(cudaMemcpy(teams, teams_host.data(), TEAMS * sizeof(nvshmem_team_t), cudaMemcpyHostToDevice));
   CHECK_CUDA(cudaMemset(sig, 0, size_t(ALLREDUCES) * TEAMS * sizeof(uint64_t)));
+  CHECK_CUDA(cudaMemset(obuf, 0, obuf_bytes));  // the signals; timed()'s barrier precedes any put
   int nvls_ok = 1;
   for (int i = 0; i < TEAMS; i++) nvls_ok &= nvshmemx_mc_ptr(teams_host[i], src) != nullptr;
   int nvls_all;
@@ -248,7 +284,7 @@ int main(int argc, char **argv) {
 
   if (npes != 2 && npes != 4 && npes != 8) return fail(rank, std::to_string(npes) + " PEs: allgather times 2, 4 or 8");
   // [schedule]: 0 latency (chained), 1 pipelined (back to back)
-  Result r_nvls[2], r_argmax[2], r_allgather[2];
+  Result r_nvls[2], r_argmax[2], r_allgather[2], r_oneshot[2];
   unsigned launches = 0;  // allgather launches: the signal counters and done flags only grow
   auto ag = [&](bool chained) {
     return [&, chained](int) {
@@ -303,8 +339,33 @@ int main(int argc, char **argv) {
            ALLREDUCES);
     fflush(stdout);
   }
+  // oneshot after the report: a hang or abort there leaves nvls's alpha already printed (nvshmem-alpha.sh keeps it)
+  verdict_tag = "NVSHMEM-ALPHA-ONESHOT";
+  for (int pipelined = 0; pipelined < 2; pipelined++) {
+    auto os = [&](int) {
+#define MPK_OS_WORLD(W)                                                   \
+  case W:                                                                 \
+    if (pipelined) launch_oneshot<W, false>(pe, src, dst, obuf);          \
+    else launch_oneshot<W, true>(pe, src, dst, obuf);                     \
+    break;
+      switch (npes) { MPK_OS_WORLD(2) MPK_OS_WORLD(4) MPK_OS_WORLD(8) }
+#undef MPK_OS_WORLD
+    };
+    if (timed(rank, npes, HIDDEN, dst, os, r_oneshot[pipelined])) return 1;
+  }
+  nvshmem_barrier_all();
+
+  if (rank == 0) {
+    printf("NVSHMEM-ALPHA-ONESHOT: %s %d PEs, latency (pipelined) p50: oneshot 1x%d bf16 (%d tiles) %.3f us (%.3f) vs "
+           "nvls %.3f us (%.3f): MPK_ALLREDUCE=oneshot %s\n",
+           r_oneshot[0].err == 0.f && r_oneshot[1].err == 0.f ? "PASS" : "FAIL", npes, HIDDEN, TEAMS,
+           r_oneshot[0].p50_us, r_oneshot[1].p50_us, r_nvls[0].p50_us, r_nvls[1].p50_us,
+           r_oneshot[0].p50_us < r_nvls[0].p50_us ? "faster" : "not faster");
+    fflush(stdout);
+  }
   nvshmem_barrier_all();
   cudaFree(done);
+  nvshmem_free(obuf);
   nvshmem_free(sig);
   nvshmem_free(buf);
   nvshmem_free(dst32);
