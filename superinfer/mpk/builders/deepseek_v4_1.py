@@ -344,8 +344,7 @@ _UNMODELED = {
                         "from one device's table, and a layer's table is engram_num_embeddings x engram_head_dim bf16, "
                         "sharded over the engram group and fetched through DeepEP EngramBuffer (engram.py:221); and the "
                         "lookup's one consumer, glue kind engram_gate (tile_kernels engram_gate_fwd, engram.py:150-152), "
-                        "has no SM90 task and gates the hc_mult trunk, which the device plan does not carry (hc ops have "
-                        "no SM90 task). The wired "
+                        "has no SM90 task and gates the hc_mult trunk, which no decoder op hands it. The wired "
                         "embedding task does take an id tensor (upstream task_register.cc:81-85 reads int64 row ids from "
                         "input_ptrs[0]), so the (engram_max_ngram_size-1)*engram_n_heads hash ids per token fit as its "
                         "batch, but the hash has no producer: the runtime's one host-fed id tensor is input_tokens "
@@ -604,17 +603,6 @@ def hc_attrs(t: Mapping[str, Any]) -> dict[str, Any]:
     return {"hc_mult": int(t["hc_mult"]), "iters": int(t["hc_sinkhorn_iters"]), "pre_eps": float(t["hc_eps"]),
             "sinkhorn_eps": float(t["hc_eps"]), "norm_eps": float(t["rms_norm_eps"]),
             "post_mult": float(t.get("hc_post_mult_value", 2.0))}
-
-
-def hc_refusal(cfg: Mapping[str, Any]) -> str | None:
-    """Why a device plan of this config leaves the hc trunk out, or None when it has none. A device path builds its
-    plan with hc=False (one residual stream) and records this line, as it records the Engram refusal: the numbers
-    it produces are not the faithful model's."""
-    t = _text_config(cfg)
-    if int(t.get("hc_mult") or 1) <= 1:
-        return None
-    return (f"hc refused: hc_mult {t['hc_mult']}, no SM90 task for {', '.join(sorted(HC_OPS))}; the device plan "
-            "carries one residual stream instead of the hyper-connection trunk (non-faithful)")
 
 
 def _hc_site(site: str, stage: str, b: int, h: int, attrs: Mapping[str, Any]) -> list[PlanOp]:
