@@ -27,6 +27,9 @@
 //   out      T    [NUM_HEADS * HEAD_DIM]
 //   out = sum_j e^(lse_j - M) o_j / (sum_j e^(lse_j - M) + e^(sink - M)), 0 if
 //   no split saw a row. Shared memory: NUM_HEADS * (NUM_SPLITS + 1) * 4 bytes.
+// Both run one task per token row of the pass (grid.y; one at R = 1): `row` is
+// that row, and a row past the pass's num_tokens (qo_indptr) returns at once,
+// so a decode step through an R-row plan attends one row, not R (patch 0014).
 // Any blockDim.x that is a multiple of 32.
 
 namespace kernel {
@@ -41,7 +44,12 @@ __device__ __forceinline__ void
                                      void const *rows_ptr,
                                      void *partial_ptr,
                                      void *lse_ptr,
-                                     float softmax_scale) {
+                                     float softmax_scale,
+                                     int const *qo_indptr,
+                                     int row) {
+  if (row >= qo_indptr[1] - qo_indptr[0]) {
+    return;
+  }
   static_assert(sizeof(T) == 2, "16-bit rows");
   static_assert(HEAD_DIM % 256 == 0, "a lane owns whole 8-element chunks");
   static_assert(NUM_HEADS % HEADS_PER_PASS == 0, "");
@@ -140,7 +148,12 @@ __device__ __forceinline__ void
     v41_sparse_mla_merge_hopper_impl(void const *partial_ptr,
                                      void const *lse_ptr,
                                      void const *sink_ptr,
-                                     void *output_ptr) {
+                                     void *output_ptr,
+                                     int const *qo_indptr,
+                                     int row) {
+  if (row >= qo_indptr[1] - qo_indptr[0]) {
+    return;
+  }
   extern __shared__ char smem[];
   float *weight = reinterpret_cast<float *>(smem); // [NUM_HEADS][NUM_SPLITS]
   float *inv_den = weight + NUM_HEADS * NUM_SPLITS; // [NUM_HEADS]

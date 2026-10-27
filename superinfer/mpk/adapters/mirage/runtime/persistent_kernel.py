@@ -2454,28 +2454,32 @@ class PersistentKernel:
 
     def v41_sparse_mla_split_layer(self, input: DTensor, rows: DTensor, output: tuple[DTensor, DTensor],
                                    grid_dim: tuple, block_dim: tuple, softmax_scale: float):
-        """One task per tile of gathered rows (v41_sparse_mla_hopper.cuh). input bf16 q (1, heads, head_dim), rows
-        bf16 (1, width, head_dim); output fp32 partial (1, splits, heads, head_dim), fp32 lse (1, splits, heads)."""
+        """One task per tile of gathered rows and token row (v41_sparse_mla_hopper.cuh). input bf16 q (R, heads,
+        head_dim), rows bf16 (R, width, head_dim); output fp32 partial (R, splits, heads, head_dim), fp32 lse
+        (R, splits, heads). grid (splits, R, 1)."""
         import struct
 
         partial, lse = output
         assert input.num_dims == 3 and rows.num_dims == 3 and partial.num_dims == 4 and lse.num_dims == 3
         assert grid_dim[0] == partial.dim(1) and rows.dim(1) % grid_dim[0] == 0
+        assert grid_dim[1:] == (input.dim(0), 1) and rows.dim(0) == partial.dim(0) == lse.dim(0) == input.dim(0)
         scale = struct.unpack("i", struct.pack("f", softmax_scale))[0]
         self._v41_task("v41_sparse_mla_split_sm90", [input, rows, partial, lse],
-                       [(-1, -1, -1), (1, -1, -1), (1, -1, -1), (1, -1, -1)], grid_dim, block_dim, [scale])
+                       [(-1, 0, -1), (1, 0, -1), (1, 0, -1), (1, 0, -1)], grid_dim, block_dim, [scale])
 
     def v41_sparse_mla_merge_layer(self, input: tuple[DTensor, DTensor], sink: Optional[DTensor], output: DTensor,
                                    grid_dim: tuple, block_dim: tuple):
-        """LSE merge of the split partials, with the per-head sink if given (v41_sparse_mla_hopper.cuh). output bf16
-        (1, heads * head_dim); grid.x splits the heads."""
+        """LSE merge of the split partials, with the per-head sink if given (v41_sparse_mla_hopper.cuh). partial
+        (R, splits, heads, head_dim), lse (R, splits, heads); output bf16 (R, heads * head_dim); grid.x splits the
+        heads, grid.y the rows."""
         partial, lse = input
         assert partial.num_dims == 4 and lse.num_dims == 3 and output.num_dims == 2
-        assert partial.dim(2) % grid_dim[0] == 0
-        tensors, maps = [partial, lse], [(2, -1, -1), (2, -1, -1)]
+        assert partial.dim(2) % grid_dim[0] == 0 and grid_dim[1:] == (partial.dim(0), 1)
+        assert lse.dim(0) == output.dim(0) == partial.dim(0), (lse.shape, output.shape, partial.shape)
+        tensors, maps = [partial, lse], [(2, 0, -1), (2, 0, -1)]
         if sink is not None:
             tensors, maps = tensors + [sink], maps + [(0, -1, -1)]
-        self._v41_task("v41_sparse_mla_merge_sm90", tensors + [output], maps + [(1, -1, -1)], grid_dim, block_dim,
+        self._v41_task("v41_sparse_mla_merge_sm90", tensors + [output], maps + [(1, 0, -1)], grid_dim, block_dim,
                        [int(sink is not None)])
 
     def v41_index_logits_layer(self, input: DTensor, weights: DTensor, k: DTensor, k_scale: DTensor, output: DTensor,
@@ -2515,13 +2519,16 @@ class PersistentKernel:
 
     def v41_kv_gather_layer(self, swa: DTensor, topk: Optional[DTensor], cache_c: Optional[DTensor], output: DTensor,
                             grid_dim: tuple, block_dim: tuple, head_dim: int, window_rows: int, kv_group: int = 0):
-        """The last window_rows positions of the ring, then (with topk) the top-k compressed records, dequantized
-        into the split's rows (v41_kv_gather_hopper.cuh). swa uint8 (1, window, record), topk int32 (1, k), cache_c
-        uint8 (pages, page_size, record); output bf16 (1, window_rows + k, head_dim)."""
-        assert swa.num_dims == 3 and output.num_dims == 3 and grid_dim == (1, 1, 1)
+        """Per token row t of the pass, the last window_rows positions of the ring up to t's own, then (with topk)
+        row t's top-k compressed records, dequantized into the split's rows (v41_kv_gather_hopper.cuh). swa uint8
+        (1, window, record), topk int32 (R, k), cache_c uint8 (pages, page_size, record); output bf16
+        (R, window_rows + k, head_dim). grid (1, R, 1): one task per row (patch 0014)."""
+        assert swa.num_dims == 3 and output.num_dims == 3 and grid_dim == (1, output.dim(0), 1)
         assert (topk is None) == (cache_c is None)
+        assert topk is None or topk.dim(0) == output.dim(0), (topk.shape, output.shape)
         tensors = [swa] + ([topk, cache_c] if topk is not None else []) + [output]
-        self._v41_task("v41_kv_gather_sm90", tensors, [(-1, -1, -1)] * len(tensors), grid_dim, block_dim,
+        maps = [(-1, -1, -1)] + ([(-1, 0, -1), (-1, -1, -1)] if topk is not None else []) + [(-1, 0, -1)]
+        self._v41_task("v41_kv_gather_sm90", tensors, maps, grid_dim, block_dim,
                        [head_dim, window_rows, self.page_size, kv_group, int(topk is not None)])
 
     def v41_index_q_prep_layer(self, input: tuple[DTensor, DTensor], cos: DTensor, sin: DTensor,

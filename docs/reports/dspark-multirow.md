@@ -57,9 +57,9 @@ Proof commands are under "Verdict lines" below.
 | router_gate, index_weights_proj, kv_compress_proj, lm_head (40/8/4/1) | `linear_swapAB_hopper` (BF16) | none: `batch <= 16` | batch R | rows param (exists) | none |
 | shared_act, experts_act (40/40) | `silu_mul` | none | batch R | exists | none |
 | swa_kv_store (40) | `v41_swa_kv_store_sm90` | ring slot `pos % WINDOW`, WINDOW = 128 | loops R tokens already. **Ring of WINDOW + R_MAX = 136 slots** so rejected rows never overwrite a live record (rollback below) | ring dims | **P-rings**, no task change: the builder's ring is 136 slots at R > 1 (c65c681); the store's and the gather's `WINDOW` are its dim 1; `window_rows` stays 128 |
-| kv_gather (40) | `v41_kv_gather_sm90` | one window `[kv_len - n, kv_len)` for one query | row t: window ending at `p_t = kv_len - R + t` (causal inside the block), top-k from row t's indexer; output `(R, W + TOPK, D)` | rows param: R registrations per layer, each with `ROW = t` | **P-attn** |
-| attend_split (40) | `v41_sparse_mla_split_sm90` | asserts `q` dim 0 == 1 | `q (R, 64, 512)`, rows `(R, W + TOPK, 512)`; grid (splits, R): the task's dim-0 share is 1 row | rows param | **P-attn** |
-| attend_merge (40) | `v41_sparse_mla_merge_sm90` | asserts partial dim 0 == 1 | partial `(R, S, 64, 512)`, grid (head groups, R) | rows param | **P-attn** |
+| kv_gather (40) | `v41_kv_gather_sm90` | one window `[kv_len - n, kv_len)` for one query | row t: window ending at `p_t = kv_len - R + t` (causal inside the block), top-k from row t's indexer; output `(R, W + TOPK, D)` | grid (1, R): one task per row; the row is `task_metadata.merge_task_offset` = bid.y (runtime.cc) | **P-attn**: patch 0014 |
+| attend_split (40) | `v41_sparse_mla_split_sm90` | asserts `q` dim 0 == 1 | `q (R, 64, 512)`, rows `(R, W + TOPK, 512)`; grid (splits, R): the task's dim-0 share is 1 row | grid.y over dim 0 | **P-attn**: patch 0014 |
+| attend_merge (40) | `v41_sparse_mla_merge_sm90` | asserts partial dim 0 == 1 | partial `(R, S, 64, 512)`, grid (head groups, R) | grid.y over dim 0 | **P-attn**: patch 0014 |
 | attn_inverse_rope (40) | `v41_inverse_rope_sm90` | none: loops `num_tokens` | R rows | exists | none |
 | router_topk (40) | `v41_router_topk_sm90` | none: `num_rows` from the input | `routing_indices (E, R)`; the active list is the union of experts | exists | none |
 | experts_w13, experts_w2 (40/40) | `v41_moe_packed_sm90` | weights read once per (expert, token) | swap the loops: per expert, each weight row once, `acc[BATCH]` over the expert's routed tokens | rows param (body change) | **P-moe** |
@@ -77,6 +77,10 @@ parameters go on `v41_kv_gather`, `v41_sparse_mla_split`, `v41_sparse_mla_merge`
 `v41_index_topk` and `v41_moe_packed`; template values on `v41_swa_kv_store` and `v41_kv_compress`. 191–197
 stay reserved for anything the slices turn up (for example a separate rollback task, should the ring sizing below be
 ruled out).
+
+**A row past the pass's `num_tokens` does no work.** Chunked prefill (si-world4, O3) runs decode through the same
+R-row kernel with `num_tokens` = 1. So the gather, split and merge of a row t >= `num_tokens` (`qo_indptr`) return at
+once (patch 0014), and so must every R-row task: P-index, P-moe's active-expert union, and the hc tasks.
 
 ## State, explicitly
 

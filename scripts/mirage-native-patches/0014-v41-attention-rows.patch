@@ -1,0 +1,121 @@
+diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
+index 0555d3a..03cfaa8 100644
+--- i/src/kernel/runtime.cc
++++ w/src/kernel/runtime.cc
+@@ -440,6 +440,14 @@ void register_mugraph(
+             if (task_type == TASK_QUANTIZE_FP8_SM100) {
+               task.task_metadata.request_id = bid.x;
+             }
++            // superinfer V4.1 R-row pass: grid.y is the token row. The row
++            // gather ends its causal window at that row's position, and a
++            // row past the pass's num_tokens returns at once (all three)
++            if (task_type == TASK_V41_KV_GATHER_SM90 ||
++                task_type == TASK_V41_SPARSE_MLA_SPLIT_SM90 ||
++                task_type == TASK_V41_SPARSE_MLA_MERGE_SM90) {
++              task.task_metadata.merge_task_offset = bid.y;
++            }
+             if (task_type == TASK_NVSHMEM_TILE_ALLREDUCE) {
+               task.task_metadata.task_offset =
+                   bid.x + bid.y * bgraph.grid_dim.x +
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 0e5cfb4..63fea0f 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -5761,14 +5761,17 @@ int TaskRegister::register_v41_inverse_rope_sm90_task(
+ 
+ int TaskRegister::register_v41_sparse_mla_split_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+-  // params: [softmax_scale bits]. inputs: q [1, H, D] bf16, rows [1, W, D]
+-  // bf16. outputs: partial [1, S, H, D] fp32, lse [1, S, H] fp32.
+-  // grid (S, 1, 1) splits rows, partial and lse along dim 1.
++  // params: [softmax_scale bits]. inputs: q [R, H, D] bf16, rows [R, W, D]
++  // bf16. outputs: partial [R, S, H, D] fp32, lse [R, S, H] fp32.
++  // grid (S, R, 1) splits rows, partial and lse along dim 1, and every
++  // operand along dim 0: one row per task, bid.y (runtime.cc), which returns
++  // when past the pass's num_tokens.
+   assert(params.size() == 1);
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   static_split_ops(bgraph, 2, 2, input_ops, output_ops);
+-  assert(input_ops[0]->dtensor.num_dims == 3 && v41_dim(input_ops[0], 0) == 1);
+-  assert(input_ops[1]->dtensor.num_dims == 3);
++  assert(input_ops[0]->dtensor.num_dims == 3 && v41_share(input_ops[0], 0) == 1);
++  assert(input_ops[1]->dtensor.num_dims == 3 && v41_share(input_ops[1], 0) == 1);
++  assert(v41_share(output_ops[0], 0) == 1 && v41_share(output_ops[1], 0) == 1);
+   int heads = v41_dim(input_ops[0], 1), head_dim = v41_dim(input_ops[0], 2);
+   assert(v41_dim(input_ops[1], 2) == head_dim);
+   assert(v41_share(output_ops[0], 1) == 1 && v41_share(output_ops[1], 1) == 1);
+@@ -5783,20 +5786,24 @@ int TaskRegister::register_v41_sparse_mla_split_sm90_task(
+   code.e("    task_desc->input_ptrs[1],");
+   code.e("    task_desc->output_ptrs[0],");
+   code.e("    task_desc->output_ptrs[1],");
+-  code.e("    __int_as_float($));", params[0]); // the exact fp32 bits
++  code.e("    __int_as_float($),", params[0]); // the exact fp32 bits
++  code.e("    runtime_config.qo_indptr_buffer,");
++  code.e("    task_desc->task_metadata.merge_task_offset);");
+   return register_task_variant(TASK_V41_SPARSE_MLA_SPLIT_SM90,
+                                code.to_string());
+ }
+ 
+ int TaskRegister::register_v41_sparse_mla_merge_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+-  // params: [has_sink]. inputs: partial [1, S, H, D] fp32, lse [1, S, H] fp32,
+-  // (sink [H] fp32). output: [1, H * D] bf16. grid.x splits the heads.
++  // params: [has_sink]. inputs: partial [R, S, H, D] fp32, lse [R, S, H] fp32,
++  // (sink [H] fp32). output: [R, H * D] bf16. grid.x splits the heads, grid.y
++  // the rows (dim 0, one per task).
+   assert(params.size() == 1);
+   int num_inputs = params[0] ? 3 : 2;
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   static_split_ops(bgraph, num_inputs, 1, input_ops, output_ops);
+-  assert(input_ops[0]->dtensor.num_dims == 4 && v41_dim(input_ops[0], 0) == 1);
++  assert(input_ops[0]->dtensor.num_dims == 4 && v41_share(input_ops[0], 0) == 1);
++  assert(v41_share(input_ops[1], 0) == 1 && v41_share(output_ops[0], 0) == 1);
+   int splits = v41_dim(input_ops[0], 1), heads = v41_dim(input_ops[0], 2);
+   int head_dim = v41_dim(input_ops[0], 3);
+   assert(v41_dim(input_ops[1], 1) == splits && v41_dim(input_ops[1], 2) == heads);
+@@ -5813,7 +5820,9 @@ int TaskRegister::register_v41_sparse_mla_merge_sm90_task(
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    task_desc->input_ptrs[1],");
+   code.e("    $,", params[0] ? "task_desc->input_ptrs[2]" : "nullptr");
+-  code.e("    task_desc->output_ptrs[0]);");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    runtime_config.qo_indptr_buffer,");
++  code.e("    task_desc->task_metadata.merge_task_offset);");
+   return register_task_variant(TASK_V41_SPARSE_MLA_MERGE_SM90,
+                                code.to_string());
+ }
+@@ -5915,8 +5924,10 @@ int TaskRegister::register_v41_kv_gather_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+   // params: [head_dim, window_rows, page_size, kv_group, has_topk]. inputs:
+   // the window ring [1, WINDOW, RECORD] uint8, then with has_topk the top-k
+-  // [1, TOPK] int32 and the compressed records [P, PS, RECORD] uint8. output:
+-  // rows [1, window_rows + TOPK, head_dim] bf16. grid (1, 1, 1).
++  // [R, TOPK] int32 and the compressed records [P, PS, RECORD] uint8. output:
++  // rows [R, window_rows + TOPK, head_dim] bf16. grid (1, R, 1): grid.y splits
++  // the top-k and the rows along dim 0, and the task's row (bid.y,
++  // task_metadata.merge_task_offset, runtime.cc) ends its window.
+   assert(params.size() == 5);
+   int head_dim = params[0], window_rows = params[1], has_topk = params[4];
+   int num_inputs = has_topk ? 3 : 1;
+@@ -5932,9 +5943,11 @@ int TaskRegister::register_v41_kv_gather_sm90_task(
+     assert(input_ops[1]->dtensor.data_type == type::DT_INT32);
+     assert(input_ops[2]->dtensor.num_dims == 3);
+     assert(v41_dim(input_ops[2], 2) == record);
++    assert(v41_share(input_ops[1], 0) == 1);
+     topk = v41_dim(input_ops[1], 1);
+     slots = v41_dim(input_ops[2], 0) * v41_dim(input_ops[2], 1);
+   }
++  assert(v41_share(output_ops[0], 0) == 1);
+   assert(v41_dim(output_ops[0], 1) == window_rows + topk);
+   assert(v41_dim(output_ops[0], 2) == head_dim);
+   mirage::transpiler::CodeKeeper code;
+@@ -5952,7 +5965,8 @@ int TaskRegister::register_v41_kv_gather_sm90_task(
+   code.e("    task_desc->output_ptrs[0],");
+   code.e("    runtime_config.qo_indptr_buffer,");
+   code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[3]);
+-  code.e("    runtime_config.paged_kv_last_page_len_buffer[$]);", params[3]);
++  code.e("    runtime_config.paged_kv_last_page_len_buffer[$],", params[3]);
++  code.e("    task_desc->task_metadata.merge_task_offset);");
+   return register_task_variant(TASK_V41_KV_GATHER_SM90, code.to_string());
+ }
+ 

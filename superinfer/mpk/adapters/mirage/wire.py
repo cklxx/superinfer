@@ -588,10 +588,10 @@ def _inverse_rope(w: _Wiring, op: Any) -> None:
 
 def _attend_split(w: _Wiring, op: Any) -> None:
     partial = w.output(op, "partial", dtype="fp32")
-    splits, heads = op.outputs["partial"][1], op.outputs["partial"][2]
-    lse = w.side_buffer(op, "partial_lse", (1, splits, heads))
+    rows, splits, heads = op.outputs["partial"][:3]  # one task per tile and token row
+    lse = w.side_buffer(op, "partial_lse", (rows, splits, heads))
     w.pk.v41_sparse_mla_split_layer(input=w.input(op, "q", view=True), rows=w.input(op, "rows"),
-                                    output=(partial, lse), grid_dim=(splits, 1, 1), block_dim=BLOCK,
+                                    output=(partial, lse), grid_dim=(splits, rows, 1), block_dim=BLOCK,
                                     softmax_scale=w.plan.derived["head_dim"][0] ** -0.5)
 
 
@@ -599,10 +599,10 @@ def _attend_merge(w: _Wiring, op: Any) -> None:
     why = _check_merge(w.plan, op)
     if why:
         raise WiringError(f"MPK wiring: {_label(op)}: {why}")
-    heads = op.inputs["partial"][2]
+    rows, heads = op.inputs["partial"][0], op.inputs["partial"][2]
     w.pk.v41_sparse_mla_merge_layer(input=(w.input(op, "partial"), w.env["partial_lse"]),
                                     sink=w.weight(op, "attn_sink"), output=w.output(op, "attn_out"),
-                                    grid_dim=(heads // 8 if heads % 8 == 0 else 1, 1, 1), block_dim=BLOCK)
+                                    grid_dim=(heads // 8 if heads % 8 == 0 else 1, rows, 1), block_dim=BLOCK)
 
 
 def _index_logits(w: _Wiring, op: Any) -> None:
@@ -648,7 +648,8 @@ def _kv_gather(w: _Wiring, op: Any) -> None:
     sparse = "kv_cache_c" in op.inputs
     rows = w.output(op, "rows")
     w.pk.v41_kv_gather_layer(swa=w.input(op, "swa_cache"), topk=w.input(op, "out") if sparse else None,
-                             cache_c=w.input(op, "kv_cache_c") if sparse else None, output=rows, grid_dim=(1, 1, 1),
+                             cache_c=w.input(op, "kv_cache_c") if sparse else None, output=rows,
+                             grid_dim=(1, op.outputs["rows"][0], 1),
                              block_dim=BLOCK, head_dim=w.plan.derived["head_dim"][0],
                              window_rows=op.outputs["rows"][1] - (op.inputs["out"][1] if sparse else 0))
 
@@ -1483,7 +1484,8 @@ class _Compiled(Exception):
 def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[str]:
     """Register one task of each V4.1 glue kind at the config's shapes on CPU tensors, chained the way a layer chains
     them: index query prep + index-K store -> index logits -> top-k; window store + C2 compressor + top-k -> row
-    gather -> split -> merge -> inverse RoPE; a C1 compressor, a window-only layer's store and gather, the router,
+    gather -> split -> merge -> inverse RoPE, and the gather -> split -> merge chain again at R_MAX token rows; a C1
+    compressor, a window-only layer's store and gather, the router,
     and the packed operand tasks at the release shapes (q_a_kv and wo_b + residual on E4M3, the routed w13 -> w2
     on E2M1, reading the router's routing and mask, and w2 again on rank 3 of an 8-way expert cut), and rank 3's
     argmax slot pack and unpack. This is how `--compile-only --glue` puts every glue kind
@@ -1562,6 +1564,19 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     pk.v41_inverse_rope_layer(input=attn, cos=cos, sin=sin,
                               output=new("attn_out_rope", (1, heads * hd)), grid_dim=(heads // 8, 1, 1),
                               block_dim=BLOCK, head_dim=hd, rotary_dim=rope, interleaved=V41_ROPE_INTERLEAVED)
+    # the R-row chain at R_MAX token rows (patch 0014): one gather, split and merge task per row, grid.y
+    rows_r = new("rows_r", (R_MAX, window + itopk, hd))
+    pk.v41_kv_gather_layer(swa=new("swa_cache_r", (1, window + R_MAX, record), "uint8"),
+                           topk=new("index_topk_r", (R_MAX, itopk), "int32"),
+                           cache_c=new("kv_cache_c_r", (pages, PAGE_SIZE, record), "uint8"), output=rows_r,
+                           grid_dim=(1, R_MAX, 1), block_dim=BLOCK, head_dim=hd, window_rows=window)
+    partial_r = new("partial_r", (R_MAX, splits, heads, hd), "fp32")
+    lse_r = new("lse_r", (R_MAX, splits, heads), "fp32")
+    pk.v41_sparse_mla_split_layer(input=new("q_r", (R_MAX, heads, hd)), rows=rows_r, output=(partial_r, lse_r),
+                                  grid_dim=(splits, R_MAX, 1), block_dim=BLOCK, softmax_scale=hd ** -0.5)
+    pk.v41_sparse_mla_merge_layer(input=(partial_r, lse_r), sink=attach("sink_r", (heads,), torch.float32),
+                                  output=new("attn_out_r", (R_MAX, heads * hd)), grid_dim=(heads // 8, R_MAX, 1),
+                                  block_dim=BLOCK)
 
     def packed_weight(name: str, shape: tuple[int, ...], fp4: bool) -> tuple[Any, Any]:
         """uint8 codes and row scales, uninitialized: registration and codegen read only dims, dtype and address,
