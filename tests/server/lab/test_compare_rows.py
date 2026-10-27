@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-import io
 import json
 import math
+import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 import yaml
-
-from lab import compare
-from lab.backends import Refused, ServeBackend
-from lab.config import load
 
 pytestmark = pytest.mark.portable  # CR-MPKRT-2: needs no device runtime adapter
 
@@ -50,11 +47,17 @@ def with_p95(p95: float | None) -> dict:
     return run
 
 
+def compare(*arguments) -> tuple[int, str]:
+    """lab/compare.py as a process: its exit code and stdout."""
+    done = subprocess.run([sys.executable, str(ROOT / "lab" / "compare.py"), *map(str, arguments)], cwd=ROOT,
+                          capture_output=True, text=True, timeout=60)
+    return done.returncode, done.stdout
+
+
 def rows(tmp_path: Path, names: str = "serve,mpk,ref", **runs: dict) -> tuple[int, str]:
     paths = [str(write_run(tmp_path / str(i), name if name in ("serve", "mpk", "ref") else "ref", runs.get(name)))
              for i, name in enumerate(names.split(","))]
-    out = io.StringIO()
-    return compare.main(["--rows", names, *paths], stdout=out), out.getvalue()
+    return compare("--rows", names, *paths)
 
 
 def test_rows_cli_metrics_order_and_mpk_verdicts(tmp_path, lab_cli):
@@ -147,9 +150,8 @@ def test_rows_cli_refuses_incompatible_or_invalid_runs(tmp_path):
             assert code == 3 and message in out, out
 
     paths = [str(write_run(tmp_path / "count" / row, row)) for row in ("serve", "mpk")]
-    out = io.StringIO()
-    assert compare.main(["--rows", "serve,mpk,ref", *paths], stdout=out) == 3
-    assert "names 3 rows but 2 run directories" in out.getvalue()
+    code, out = compare("--rows", "serve,mpk,ref", *paths)
+    assert code == 3 and "names 3 rows but 2 run directories" in out, out
 
 
 def test_mpk_configs_run_and_compare_through_public_boundaries(tmp_path, lab_cli, experiment_run):
@@ -206,14 +208,3 @@ def test_mpk_configs_run_and_compare_through_public_boundaries(tmp_path, lab_cli
 
     result = lab_cli("run", CONFIGS / "m1_mpk.yaml", "--backend", "cpu", "--allow-dirty", "--out", tmp_path / "refused")
     assert result.returncode == 3 and "engine mpk" in result.stdout, result.stdout + result.stderr
-
-    from fastapi.testclient import TestClient
-
-    from superinfer.engine.stub import StubEngine
-    from superinfer.models.registry import ModelFamily, spec_for
-    from superinfer.models.tokenizer import ByteTokenizer
-    from superinfer.server.app import create_app
-
-    app = create_app(StubEngine(model_id="stub-model", max_model_len=64), ByteTokenizer(), spec_for(ModelFamily.DEEPSEEK_V4_1))
-    with TestClient(app) as client, pytest.raises(Refused, match="reports engine 'stub'; s3_mpk measures engine 'mpk'"):
-        ServeBackend("http://testserver", client=client).open(load(CONFIGS / "s3_mpk.yaml"))

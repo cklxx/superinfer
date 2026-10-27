@@ -366,17 +366,17 @@ tests/server/kernels/test_table.py	test_kernel_table_returns_rows_from_the_selec
 tests/server/kernels/test_table.py	test_kernel_table_rejects_missing_or_malformed_inventory	DROP	kernel table internals
 tests/server/lab/test_compare_report.py	test_compare_cli_verdicts_and_refusals	KEEP	lab/compare.py stdout/exit; inputs from lab/run.py --dry-run
 tests/server/lab/test_compare_report.py	test_report_cli_metrics_and_missing_artifacts	KEEP	lab/report.py stdout/exit
-tests/server/lab/test_compare_rows.py	test_rows_cli_metrics_order_and_mpk_verdicts	MIXED	mostly in-process compare.main; tail lab_cli compare --rows
-tests/server/lab/test_compare_rows.py	test_rows_cli_refuses_incompatible_or_invalid_runs	DROP	in-process compare.main (convertible to lab_cli)
-tests/server/lab/test_compare_rows.py	test_mpk_configs_run_and_compare_through_public_boundaries	MIXED	lab run/compare subprocess; tail ServeBackend in-process
+tests/server/lab/test_compare_rows.py	test_rows_cli_metrics_order_and_mpk_verdicts	KEEP	rewritten: lab/compare.py --rows as a process; table, MPK KEEP/STOP verdicts, exit codes
+tests/server/lab/test_compare_rows.py	test_rows_cli_refuses_incompatible_or_invalid_runs	KEEP	rewritten: lab/compare.py --rows as a process; REFUSED lines, exit 3
+tests/server/lab/test_compare_rows.py	test_mpk_configs_run_and_compare_through_public_boundaries	KEEP	stripped: lab run/compare processes and their artifacts; in-process ServeBackend refusal moved to test_run_log
 tests/server/lab/test_run.py	test_run_cli_publishes_measurements	KEEP	lab/run.py --dry-run; summary.json/records.jsonl
 tests/server/lab/test_run.py	test_run_cli_reports_refusals_failed_rules_and_aborts	DROP	monkeypatches run.git_state, in-process run.main
 tests/server/lab/test_run_log.py	test_writer_rotates_timestamps_every_record_and_refuses_off_schema	DROP	RunLog/read_run directly
 tests/server/lab/test_run_log.py	test_compare_refuses_runs_that_differ_and_names_the_field	KEEP	lab/compare.py --rows REFUSED
 tests/server/lab/test_run_log.py	test_compare_prints_pending_device_for_cpu_and_null_cells	KEEP	lab/compare.py --rows table/VERDICT
-tests/server/lab/test_run_log.py	test_ref_backend_measures_an_openai_server_and_compare_prints_its_row	MIXED	python -m superinfer.server + lab run/compare; read_run internal
-tests/server/lab/test_run_log.py	test_optimise_top_ranks_only_device_timings_and_judge_keeps_only_faster_identical_runs	MIXED	lab/optimise.py + ledger; OP_ROLES/build_v41_graph check
-tests/server/lab/test_run_log.py	test_run_script_refuses_what_the_ledger_stop_rules_forbid_and_books_every_run	MIXED	run-v41-mpk.sh stdout/exit/ledger; greps script source
+tests/server/lab/test_run_log.py	test_ref_backend_measures_an_openai_server_and_compare_prints_its_row	KEEP	stripped: real stub server, lab run --backend ref/serve, run_log collect, compare row; serve backend refuses engine stub (exit 3)
+tests/server/lab/test_run_log.py	test_optimise_top_ranks_only_device_timings_and_judge_keeps_only_faster_identical_runs	KEEP	stripped: lab/optimise.py top/judge stdout and ledger; OP_ROLES vs plan check removed
+tests/server/lab/test_run_log.py	test_run_script_refuses_what_the_ledger_stop_rules_forbid_and_books_every_run	KEEP	stripped: run-v41-mpk.sh stdout/exit/ledger; script source greps removed
 tests/server/test_disagg_transfer.py	test_transfer_limits_copy_and_refusal_boundaries	DROP	LoopbackTransfer directly
 tests/server/test_engine_contract.py	test_engine_lifecycle	DROP	StubEngine methods directly
 tests/server/test_engine_contract.py	test_generation_has_one_terminal_and_aligned_usage	DROP	StubEngine.generate deltas
