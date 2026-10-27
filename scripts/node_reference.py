@@ -3,7 +3,8 @@
 repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/node-reference-check.sh drives it:
 
     fetch   --to REF                         the reference files, each checked against its pinned sha256
-    prompt  --tokenizer T --to F [--n 64]    the fixed text, tokenized (BOS first), as a JSON list of ids
+    prompt  --tokenizer T --to F [--n 64]    the fixed text, tokenized (BOS first; the paragraph repeats up to n
+                                             ids), as a JSON list of ids
     convert --ref REF --snapshot S --layers N --to DIR
             the release convert.py, MP=4, over the snapshot's tensors that an N-layer, Engram-free, MTP-free,
             vision-free model loads (N=40: the whole backbone); the other tensors are never read
@@ -41,7 +42,7 @@ FILES = {  # inference/<name> at REV
 }
 MP = 4
 TOP = 5
-MAX_SEQ_LEN = 128  # prompt + out; the reference sizes its KV caches from it, its rope does not depend on it
+SEQ_ALIGN = 128  # max_seq_len, prompt + out rounded up: the reference sizes its KV caches from it, not its rope
 TEXT = (
     "The history of the printing press begins in the fifteenth century, when Johannes Gutenberg combined movable "
     "metal type, oil-based ink and a wooden screw press into a system that could produce books quickly and "
@@ -77,20 +78,20 @@ def prompt(a) -> int:
     tok = Tokenizer.from_file(str(a.tokenizer))
     cfg = json.loads((a.tokenizer.parent / "tokenizer_config.json").read_text())
     bos = tok.token_to_id(cfg["bos_token"]["content"])
+    text = tok.encode(" " + TEXT, add_special_tokens=False).ids  # one paragraph is ~90 ids; a long prompt repeats it
     ids = [bos] + tok.encode(TEXT, add_special_tokens=False).ids
-    if len(ids) < a.n:
-        print(f"prompt: the text is {len(ids)} ids, fewer than {a.n}", file=sys.stderr)
-        return 1
+    while len(ids) < a.n:
+        ids += text
     a.to.write_text(json.dumps(ids[: a.n]) + "\n")
-    print(f"prompt: {a.n} ids (BOS {bos} first) in {a.to}: {tok.decode(ids[: a.n])!r}")
+    print(f"prompt: {a.n} ids (BOS {bos} first) in {a.to}: {tok.decode(ids[: min(a.n, 64)])!r}...")
     return 0
 
 
-def cut_config(cfg: dict, layers: int) -> dict:
+def cut_config(cfg: dict, layers: int, max_seq_len: int = SEQ_ALIGN) -> dict:
     """The release config.json cut to `layers` backbone layers, with no Engram, MTP/DSpark or vision. compress_ratios
     and the source layer lists are indexed by layer id, so they stay as they are."""
     return {**cfg, "n_layers": layers, "n_mtp_layers": 0, "dspark_block_size": 0, "dspark_target_layer_ids": [],
-            "engram_layer_ids": [], "vision_n_layers": 0, "max_batch_size": 1, "max_seq_len": MAX_SEQ_LEN,
+            "engram_layer_ids": [], "vision_n_layers": 0, "max_batch_size": 1, "max_seq_len": max_seq_len,
             "temperature": 0.0}
 
 
@@ -152,15 +153,14 @@ def run(a) -> int:
     torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
     torch.cuda.memory._set_allocator_settings("expandable_segments:True")
     torch.set_default_dtype(torch.bfloat16)
-    args = release.ModelArgs(**cut_config(json.loads((a.ref / "config.json").read_text()), a.layers))
+    ids = json.loads(a.prompt.read_text())
+    mpk = json.loads(a.mpk.read_text())
+    length = -(-(len(ids) + len(mpk)) // SEQ_ALIGN) * SEQ_ALIGN
+    args = release.ModelArgs(**cut_config(json.loads((a.ref / "config.json").read_text()), a.layers, length))
     with torch.device("cuda"):
         model = release.Transformer(args)
     load_model(model, str(a.ckpt / f"model{rank}-mp{world}.safetensors"))  # strict: every tensor, nothing extra
     torch.set_default_device("cuda")
-    ids = json.loads(a.prompt.read_text())
-    mpk = json.loads(a.mpk.read_text())
-    if len(ids) + len(mpk) > MAX_SEQ_LEN:
-        raise SystemExit(f"run: {len(ids)} + {len(mpk)} ids exceed max_seq_len {MAX_SEQ_LEN}")
     tokens = torch.tensor([ids + mpk], dtype=torch.long)
     steps = []
     for t, token in enumerate(mpk):
