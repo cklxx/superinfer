@@ -72,4 +72,3 @@ Live contracts, plans and runbooks stay at this level. Dated task briefs and rel
 - [boot/](boot/) — boot workstream instructions and evidence.
 - [archive/](archive/) — completed one-off briefs, dated snapshots and relay notes.
 - [site/](site/) — documentation site.
-- [prototypes/](prototypes/) — illustrative integration prototypes.

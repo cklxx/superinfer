@@ -9,7 +9,7 @@ Status today, measured (`docs/reports/arch-intent.md`):
 |---|---|---|
 | DeepInfer is reused, not replaced | 部分符合 | 17 of 218 `.py` files touched, +1029/−75 of 47,307 LOC = 2.3% |
 | Engine layer shaped for a persistent kernel | 不符合 | per-token `step(request_id)` at `superinfer/engine/mpk.py:50`, `max_batch_size = 1` at `:26`, KV counters fixed at 0 at `:251` |
-| vLLM can drive the layer above | 部分符合 | UNIFIED prototype passes `tests/server/engine_contract.py:check_engine` with vLLM absent (`docs/prototypes/vllm_engine.py`, 320 lines) |
+| vLLM can drive the layer above | 部分符合 | UNIFIED prototype passes `tests/server/engine_contract.py:check_engine` with vLLM absent (`docs/prototypes/vllm_engine.py`, 320 lines; removed in item 7 as off-goal, kept at tag `archive/pre-item7`) |
 | No duplicated owner | 不符合 | two owners for prefix cache and for PD transport (below) |
 
 ## The four handoff points
@@ -43,8 +43,7 @@ Status today, measured (`docs/reports/arch-intent.md`):
 ## Acceptance for "seam ready"
 
 ```sh
-# 1. the prototype still satisfies our contract with vLLM absent
-.venv/bin/python -m pytest -q docs/prototypes/test_vllm_engine.py
+# 1. (the vLLM prototype check was removed with docs/prototypes/ in item 7)
 # 2. the boundary is batch-capable, not per-token
 grep -n "max_batch_size" superinfer/engine/mpk.py        # must be > 1 with a real buffer surface
 # 3. no upward import from the substrate
