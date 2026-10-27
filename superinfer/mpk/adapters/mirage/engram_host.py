@@ -2,6 +2,7 @@
 
     python -m superinfer.mpk.adapters.mirage.engram_host --config CONFIG [--world 8]   # byte accounting only
     python -m superinfer.mpk.adapters.mirage.engram_host --map CHECKPOINT_DIR          # map every table, no copy
+    python -m superinfer.mpk.adapters.mirage.engram_host --plan host|decoder --config CONFIG  # the wiring verdict
 
 Each table stays where the checkpoint stores it: `layers.N.engram.embed.weight` (and its `.scale` when FP8) is mmapped
 read-only out of its safetensors shard. Every rank process maps the same file, so the node holds one copy in the page
@@ -170,12 +171,44 @@ def main(argv: list[str] | None = None) -> int:
     src.add_argument("--map", type=Path, metavar="DIR", help="a checkpoint: map every Engram table, no copy")
     p.add_argument("--world", type=int, default=8)
     p.add_argument("--weights", choices=("w4a8", "bf16"), default="w4a8", help="with --config: the table format")
+    p.add_argument("--plan", choices=("host", "decoder"),
+                   help="with --config: plan the host-resident module or the decoder and print the SM90 wiring verdict")
     a = p.parse_args(argv)
+    if a.plan:
+        if not a.config:
+            p.error("--plan needs --config")
+        return _plan_verdict(json.loads(a.config.read_text()), a.plan, a.world)
     if a.config:
         for line in accounting_lines(table_bytes(json.loads(a.config.read_text()), weights=a.weights), world=a.world):
             print(line)
         return 0
     map_host_tables(a.map, world=a.world)
+    return 0
+
+
+def _plan_verdict(config: Mapping[str, Any], which: str, world: int) -> int:
+    """ENGRAM-PLAN: PASS when every op wires to an SM90 kernel with no refusal; REFUSED with the wiring's reason."""
+    from superinfer.mpk.adapters.mirage import wire
+    from superinfer.mpk.builders.engram import build_engram_host_plan
+
+    if which == "host":
+        plan = build_engram_host_plan(config)
+    else:
+        from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+
+        plan = build_v41_graph(dict(config), seq_len=8, max_new=1)
+    try:
+        wire.require_engram_support(plan)
+    except wire.WiringError as error:
+        print(f"ENGRAM-PLAN: REFUSED {which}: {error}")
+        return 1
+    for op, kernel, _ in wire.resolve(plan):
+        if op.name.startswith("engram_"):
+            print(f"OP layer {op.layer} {op.name} -> {kernel} ({op.attrs.get('residency', 'device')})")
+    for line in accounting_lines(table_bytes(config), world=world):
+        print(line)
+    names = sorted({op.name for op in plan.ops if op.name.startswith("engram_")})
+    print(f"ENGRAM-PLAN: PASS {which}: layers {list(plan.engram_layer_ids)}, ops {', '.join(names)}, no refusal")
     return 0
 
 
