@@ -3500,11 +3500,16 @@ class PersistentKernel:
         **kwargs,
     ):
         # superinfer: a world > 1 build needs nvshmem.h, libnvshmem_device.a, mpi.h and libmpi.so. An argument wins,
-        # then MPK_NVSHMEM_INC / MPK_NVSHMEM_LIB / MPK_MPI_INC / MPK_MPI_LIB, then 63af900's defaults.
-        nvshmem_inc_path = nvshmem_inc_path or os.environ.get("MPK_NVSHMEM_INC") or "/usr/include/nvshmem_12/"
-        nvshmem_lib_path = nvshmem_lib_path or os.environ.get("MPK_NVSHMEM_LIB") or "/usr/lib/x86_64-linux-gnu/"
-        mpi_inc_path = mpi_inc_path or os.environ.get("MPK_MPI_INC") or "/usr/include/"
-        mpi_lib_path = mpi_lib_path or os.environ.get("MPK_MPI_LIB") or "/usr/lib/"
+        # then MPK_NVSHMEM_INC / MPK_NVSHMEM_LIB / MPK_MPI_INC / MPK_MPI_LIB, then the nvidia-nvshmem wheel and
+        # `mpicc --showme`, then 63af900's defaults (superinfer/mpk/adapters/mirage/compile_paths.py).
+        if self.use_nvshmem:
+            from superinfer.mpk.adapters.mirage.compile_paths import resolve
+
+            found = resolve()
+            nvshmem_inc_path = nvshmem_inc_path or found["nvshmem_inc_path"]
+            nvshmem_lib_path = nvshmem_lib_path or found["nvshmem_lib_path"]
+            mpi_inc_path = mpi_inc_path or found["mpi_inc_path"]
+            mpi_lib_path = mpi_lib_path or found["mpi_lib_path"]
         if self._planning_only:
             raise ValueError("Cannot compile a task graph with meta tensor operands")
         assert not self._is_compiled
