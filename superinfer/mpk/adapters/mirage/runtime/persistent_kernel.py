@@ -392,7 +392,14 @@ def get_compile_command(
             f"-L{nvshmem_lib_path}",
             f"-L{mpi_lib_path}",
         ]
-        nvshmem_flags = ["-DUSE_NVSHMEM",
+        # SuperInfer: NVSHMEM_BUILD_P2P_ONLY folds NVSHMEM's device-side path
+        # predicates to the P2P (NVLink load/store) path and stubs the
+        # transport calls, so worker_kernel calls no NVSHMEM extern (the
+        # barrier's nvshmemi_transfer_amo_nonfetch); any extern call makes
+        # ptxas serialize every wgmma (C7509). The wheel's library is built
+        # without it; the device state is the same struct either way, and
+        # init_kernel refuses a job that is not P2P with atomics.
+        nvshmem_flags = ["-DUSE_NVSHMEM", "-DNVSHMEM_BUILD_P2P_ONLY",
                          "-ccbin=mpic++", "-lnvshmem_host", "-lnvshmem_device", "-lmpi",
                          "-Xlinker", "--disable-new-dtags",
                          "-Xlinker", f"-rpath", "-Xlinker", nvshmem_lib_path,

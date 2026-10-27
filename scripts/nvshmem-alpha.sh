@@ -33,7 +33,8 @@ mkdir -p "$OUT"
 BIN=$OUT/nvshmem-alpha
 log=$OUT/nvcc.log
 if ! "$NVCC" "$ROOT/scripts/nvshmem-alpha.cu" -o "$BIN" -O3 -std=c++17 -rdc=true -ccbin=mpic++ \
-    -gencode=arch=compute_90a,code=sm_90a -DUSE_NVSHMEM -DMPK_TARGET_CC=90 -DMIRAGE_BACKEND_USE_CUDA -DNDEBUG \
+    -gencode=arch=compute_90a,code=sm_90a -DUSE_NVSHMEM -DNVSHMEM_BUILD_P2P_ONLY -DMPK_TARGET_CC=90 \
+    -DMIRAGE_BACKEND_USE_CUDA -DNDEBUG \
     --expt-relaxed-constexpr --extended-lambda -I"$RT" -I"$RT/include" -I"$RT/include/mirage/persistent_kernel" \
     -I"$RT/deps/cutlass/include" -I"$RT/deps/cutlass/tools/util/include" -I"$NVSHMEM_INC" -I"$MPI_INC" \
     -L"$NVSHMEM_LIB" -L"$MPI_LIB" -lnvshmem_host -lnvshmem_device -lmpi -lcuda \
