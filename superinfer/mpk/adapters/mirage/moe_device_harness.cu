@@ -117,8 +117,9 @@ static int linear(void const *x, void const *w, void const *s, void const *resid
   void *dx = up(x, (size_t)B * LK * 2), *dw = up(w, (size_t)LN * LK), *ds = up(s, (size_t)LN * (LK / 32));
   void *dres = residual ? up(residual, (size_t)B * LN * 2) : nullptr, *dout = up(out, (size_t)B * LN * 2);
   int rc = run([&] {
-    linear_kernel<B><<<LN / ROWS, threads>>>((bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds,
-                                             (bfloat16 const *)dres, (bfloat16 *)dout, num_rows);
+    linear_kernel<B><<<LN / ROWS, threads, kernel::v41_linear_fp8_mma_smem<B, ROWS>(threads / 32)>>>(
+        (bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds, (bfloat16 const *)dres, (bfloat16 *)dout,
+        num_rows);
   }, iters, ms);
   cudaMemcpy(out, dout, (size_t)B * LN * 2, cudaMemcpyDeviceToHost);
   for (void *p : {dx, dw, ds, dres, dout}) {
@@ -146,6 +147,8 @@ extern "C" int linear_run(int batch, void const *x, void const *w, void const *s
     case 1: return linear<1>(x, w, s, residual, out, num_rows, threads, iters, ms);
     case 4: return linear<4>(x, w, s, residual, out, num_rows, threads, iters, ms);
     case 8: return linear<8>(x, w, s, residual, out, num_rows, threads, iters, ms);
+    case 5: return linear<5>(x, w, s, residual, out, num_rows, threads, iters, ms);
+    case 6: return linear<6>(x, w, s, residual, out, num_rows, threads, iters, ms);
   }
   return -1;
 }
@@ -178,8 +181,9 @@ static int linear_act(void const *x, void const *w, void const *s, void *out, in
   void *dout = up(out, (size_t)B * (LN / 2) * 2);
   float ms = 0.0f;
   int rc = run([&] {
-    linear_act_kernel<B><<<LN / (2 * ACT_ROWS), threads>>>((bfloat16 const *)dx, (uint8_t const *)dw,
-                                                           (uint8_t const *)ds, (bfloat16 *)dout, num_rows, limit);
+    linear_act_kernel<B><<<LN / (2 * ACT_ROWS), threads,
+                           kernel::v41_linear_fp8_mma_smem<B, 2 * ACT_ROWS>(threads / 32)>>>(
+        (bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds, (bfloat16 *)dout, num_rows, limit);
   }, 0, &ms);
   cudaMemcpy(out, dout, (size_t)B * (LN / 2) * 2, cudaMemcpyDeviceToHost);
   for (void *p : {dx, dw, ds, dout}) {

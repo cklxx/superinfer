@@ -53,7 +53,8 @@ class Case:
 
 
 CASES = (Case("R 1", 1, 1), Case("R 4", 4, 4), Case("R 8", 8, 8), Case("R 8, 3 live", 8, 3),
-         Case("R 8, 1 live (a decode step)", 8, 1), Case("R 1, small x", 1, 1, 1e-5), Case("R 4, small x", 4, 4, 1e-5))
+         Case("R 8, 1 live (a decode step)", 8, 1), Case("R 1, small x", 1, 1, 1e-5), Case("R 4, small x", 4, 4, 1e-5),
+         Case("R 5", 5, 5), Case("R 6, 4 live", 6, 4))
 
 
 def build(compiler: str, arch: str, out: Path) -> ctypes.CDLL:
@@ -139,7 +140,7 @@ def main(argv: list[str] | None = None) -> int:
         detail = getattr(exc, "stderr", "") or str(exc)
         print(f"PRENORM-DEVICE-CHECK: FAIL {type(exc).__name__}: {' '.join(str(detail).split())[:400]}")
         return 1
-    print(f"PRENORM-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 4, 8: v41_linear_packed_norm "
+    print(f"PRENORM-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 4, 5, 6, 8: v41_linear_packed_norm "
           "bit-identical to rmsnorm + v41_linear_packed, within one BF16 ulp of the CPU runtime, dead rows untouched")
     return 0 if ok else 1
 
