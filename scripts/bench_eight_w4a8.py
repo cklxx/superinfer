@@ -94,13 +94,13 @@ def safe_name(name):
     return name
 
 
-def rank_manifest(headers, source_dir, cache, rank, experts):
+def rank_manifest(headers, source_dir, cache, rank, experts, world=8):
     """Describe a rank from headers alone; does not read or create payloads."""
     from superinfer.mpk.builders.tp_shard import rank_slice
     from superinfer.mpk.builders.weights import _WIDTH, release_index
 
     allowed = release_index().tensors
-    manifest = {"rank": rank, "world": 8, "headers": {}, "tensors": {}}
+    manifest = {"rank": rank, "world": world, "headers": {}, "tensors": {}}
     total = 0
     for name, (raw, header) in headers.items():
         source = str((Path(source_dir) / name).resolve())
@@ -110,7 +110,7 @@ def rank_manifest(headers, source_dir, cache, rank, experts):
             if canonical not in allowed or canonical.startswith("mtp."):
                 continue
             shape = entry["shape"]
-            sl = rank_slice(tensor, shape, rank, 8, experts)
+            sl = rank_slice(tensor, shape, rank, world, experts)
             if sl is None:
                 continue
             width = _WIDTH[entry["dtype"]]
@@ -122,10 +122,11 @@ def rank_manifest(headers, source_dir, cache, rank, experts):
     return manifest, total
 
 
-def fetch(root, cut, ranks=range(8), verify_release=False, no_copy=True):
+def fetch(root, cut, ranks=None, verify_release=False, no_copy=True, world=8):
     from superinfer.mpk.builders.tp_shard import rank_slice
     from superinfer.mpk.builders.weights import _WIDTH
 
+    ranks = range(world) if ranks is None else ranks
     if no_copy and not LOCAL_DIR:
         raise ValueError("--no-copy requires W4A8_LOCAL_DIR pointing to the local snapshot")
     endpoint = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
@@ -174,7 +175,7 @@ def fetch(root, cut, ranks=range(8), verify_release=False, no_copy=True):
         for name in ("config.json", "model.safetensors.index.json", "tokenizer.json", "tokenizer_config.json"):
             shutil.copyfile(cache / name, dest / name)
         if no_copy:
-            manifest, total = rank_manifest(headers, LOCAL_DIR, cache, rank, experts)
+            manifest, total = rank_manifest(headers, LOCAL_DIR, cache, rank, experts, world)
             for entry in manifest["tensors"].values():
                 if not Path(entry["source"]).is_file():
                     raise ValueError(f"missing manifest source: {entry['source']}")
@@ -211,7 +212,7 @@ def fetch(root, cut, ranks=range(8), verify_release=False, no_copy=True):
                 # Fetch the complete serving shard, including replicated tensors. The
                 # ownership analysis TSV deliberately has different replication rules.
                 shape = entry["shape"]
-                sl = rank_slice(tensor, shape, rank, 8, experts)
+                sl = rank_slice(tensor, shape, rank, world, experts)
                 if sl is None:
                     continue
                 width = _WIDTH[entry["dtype"]]
@@ -303,10 +304,10 @@ def cpu_fixture(model, no_copy):
     return 0
 
 
-def hardware(out, dry):
+def hardware(out, dry, world=8):
     if dry:
-        for name, requirement in (("cards", "exactly 8 visible"), ("sm90", "all compute capability 9.0"),
-                                  ("HBM", "each >=140000000000 B"), ("fabric", "all 56 peer links NVLink"),
+        for name, requirement in (("cards", f"exactly {world} visible"), ("sm90", "all compute capability 9.0"),
+                                  ("HBM", "each >=140000000000 B"), ("fabric", f"all {world * (world - 1)} peer links NVLink"),
                                   ("mpirun", "executable present")):
             row(name, True, f"dry-run requirement only, UNMEASURED: {requirement}")
         return True
@@ -314,11 +315,11 @@ def hardware(out, dry):
     try:
         import torch
         count = torch.cuda.device_count()
-        good &= row("cards", count == 8, f"{count} visible, require exactly 8")
+        good &= row("cards", count == world, f"{count} visible, require exactly {world}")
         caps = [torch.cuda.get_device_capability(i) for i in range(count)]
-        good &= row("sm90", count == 8 and all(c == (9, 0) for c in caps), str(caps))
+        good &= row("sm90", count == world and all(c == (9, 0) for c in caps), str(caps))
         memory = [torch.cuda.get_device_properties(i).total_memory for i in range(count)]
-        good &= row("HBM", count == 8 and all(m >= 140_000_000_000 for m in memory), f"{memory} B; minimum 140 GB")
+        good &= row("HBM", count == world and all(m >= 140_000_000_000 for m in memory), f"{memory} B; minimum 140 GB")
     except Exception as exc:
         for name in ("cards", "sm90", "HBM"):
             row(name, False, str(exc))
@@ -326,8 +327,8 @@ def hardware(out, dry):
     try:
         topo = subprocess.check_output(["nvidia-smi", "topo", "-m"], text=True, stderr=subprocess.STDOUT)
         (out / "topology.txt").write_text(topo)
-        peers = [line.split()[1:9] for line in topo.splitlines() if re.match(r"^GPU[0-7]\s", line.strip())]
-        linked = len(peers) == 8 and all(len(p) == 8 and all(v == "X" if i == j else bool(re.fullmatch(r"NV\d+", v))
+        peers = [line.split()[1:world + 1] for line in topo.splitlines() if re.match(r"^GPU\d+\s", line.strip())]
+        linked = len(peers) == world and all(len(p) == world and all(v == "X" if i == j else bool(re.fullmatch(r"NV\d+", v))
                      for j, v in enumerate(p)) for i, p in enumerate(peers))
         good &= row("fabric", linked, "all-to-all NVLink required; see topology.txt")
     except Exception as exc:
@@ -367,6 +368,8 @@ def run(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="CPU plans only; no downloads, GPU or MPI")
     parser.add_argument("--fetch-only", action="store_true", help="fetch rank slices without a GPU/MPI launch")
     parser.add_argument("--rank", type=int, choices=range(8), help="fetch only this rank (requires --fetch-only)")
+    parser.add_argument("--world", type=int, choices=(4, 8), default=8,
+                        help="ranks in the (N, N, N) cut; 4 plans and fetches, its device run and alpha are unmeasured")
     parser.add_argument("--model", type=Path, default=Path("/workspace/w4a8-eight"), help="resumable rank cache directory")
     parser.add_argument("--alpha-report", type=Path, default=ALPHA)
     mode = parser.add_mutually_exclusive_group()
@@ -375,16 +378,19 @@ def run(argv=None):
     args = parser.parse_args(argv)
     if args.rank is not None and not args.fetch_only:
         parser.error("--rank requires --fetch-only")
+    if args.rank is not None and args.rank >= args.world:
+        parser.error(f"--rank {args.rank} is outside --world {args.world}")
     if args.fetch_only and args.dry_run:
         parser.error("--fetch-only and --dry-run are mutually exclusive")
     if args.cpu_fixture:
-        if not LOCAL_DIR or args.fetch_only or args.dry_run or args.rank is not None:
-            parser.error("--cpu-fixture requires W4A8_LOCAL_DIR and cannot combine with fetch/dry-run/rank")
+        if not LOCAL_DIR or args.fetch_only or args.dry_run or args.rank is not None or args.world != 8:
+            parser.error("--cpu-fixture requires W4A8_LOCAL_DIR and cannot combine with fetch/dry-run/rank/world")
         return cpu_fixture(args.model, args.no_copy)
     from superinfer.mpk.adapters.mirage import single_card as sc
     from superinfer.mpk.builders.tp_shard import rank_bytes
     from superinfer.mpk.builders.weights import release_index
-    alpha = read_alpha(args.alpha_report)
+    world = args.world
+    alpha = read_alpha(args.alpha_report) if world == 8 else None  # 8-rank alpha; not inherited by world 4
     sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
     from datetime import datetime, timezone
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -392,7 +398,7 @@ def run(argv=None):
     out.mkdir(parents=True)
     (out / "report.jsonl").touch()
     (out / "topology.txt").write_text("UNMEASURED: device query has not completed\n")
-    for rank in range(8):
+    for rank in range(world):
         (out / f"rank-{rank}.stdout").write_text("UNMEASURED: rank has not launched\n")
     os.environ["W4A8_EIGHT_LOGS"] = str(out.resolve())
     if os.geteuid() == 0:
@@ -411,16 +417,17 @@ def run(argv=None):
             print("TMPDIR=/data/tmp")
             print(f"FETCH route: HF_ENDPOINT={os.environ.get('HF_ENDPOINT', 'https://huggingface.co')}; "
                   f"HTTPS_PROXY={'set (used by urllib)' if os.environ.get('HTTPS_PROXY') or os.environ.get('https_proxy') else 'unset'}")
-            print(f"ALPHA {alpha} us from {args.alpha_report}; NCCL estimate, not measured Mirage time")
+            print(f"ALPHA {alpha} us from {args.alpha_report}; NCCL estimate, not measured Mirage time" if alpha else
+                  f"ALPHA n/a: no {world}-rank allreduce measured; {args.alpha_report} is 8-rank and is not inherited")
             print("PROTOCOL " + json.dumps(sc.asdict(sc.PROTOCOL), sort_keys=True))
-            machine = hardware(out, args.dry_run or args.fetch_only)
+            machine = hardware(out, args.dry_run or args.fetch_only, world)
             try:
-                cut = sc.target_plan(8, sc.PROTOCOL, alpha=alpha)
+                cut = sc.target_plan(world, sc.PROTOCOL, alpha=alpha)
             except Exception as exc:
                 row("plan", False, str(exc))
                 raise
-            valid = cut["collectives"] == [81] * 8 and cut["plan"].weights == "w4a8"
-            row("plan", valid, f"world=8 weights={cut['plan'].weights} collectives/token={cut['collectives']}")
+            valid = cut["collectives"] == [81] * world and cut["plan"].weights == "w4a8"
+            row("plan", valid, f"world={world} weights={cut['plan'].weights} collectives/token={cut['collectives']}")
             from superinfer.mpk.adapters.mirage import wire
             resolved = {"weights": cut["plan"].weights, "collectives": cut["collectives"],
                         "dropped_engram_layers": cut["plan"].dropped_engram_layers,
@@ -434,23 +441,28 @@ def run(argv=None):
             (out / "collectives.txt").write_text(json.dumps(cut["collectives"]) + "\n")
             index = release_index()
             tensors = [(n, t.dtype, t.shape) for n, t in index.tensors.items()]
-            for rank in range(8):
-                total = rank_bytes(tensors, rank, 8, cut["plan"].derived["n_routed_experts"][0])
+            for rank in range(world):
+                total = rank_bytes(tensors, rank, world, cut["plan"].derived["n_routed_experts"][0])
                 print(f"SHARD rank {rank}: {total} B; before=UNMEASURED after=UNMEASURED" if args.dry_run else
                       f"SHARD rank {rank}: planned {total} B")
             if args.dry_run:
                 (out / "topology.txt").write_text("UNMEASURED: dry-run, no device queries\n")
-                for rank in range(8):
+                for rank in range(world):
                     (out / f"rank-{rank}.stdout").write_text("UNMEASURED: dry-run, no MPI launch\n")
                 (out / "report.jsonl").touch()
-                print("COMMAND bench --layout eight --model <rank-cache>/rank-0 --prompt 2048 --out 256 --warmup 100 --reps 3")
+                if world != 8:
+                    print(f"COMMAND n/a: the device bench (bench_rank) is 8-rank only; world {world} is planned, not run")
+                else:
+                    print("COMMAND bench --layout eight --model <rank-cache>/rank-0 --prompt 2048 --out 256 --warmup 100 --reps 3")
                 print("BENCH-eight-W4A8: PASS dry-run planning only; device timing, determinism and fabric UNMEASURED")
                 return 0
             if args.fetch_only:
                 refuse_cache_inside_snapshot(args.model)
-                fetch(args.model, cut, [args.rank] if args.rank is not None else range(8), no_copy=args.no_copy)
+                fetch(args.model, cut, [args.rank] if args.rank is not None else None, no_copy=args.no_copy, world=world)
                 print("BENCH-eight-W4A8: PASS fetch-only; device benchmark UNMEASURED")
                 return 0
+            if world != 8:
+                raise ValueError(f"world {world} device run is not wired (bench_rank is 8-rank, alpha n/a); use --dry-run or --fetch-only")
             if not machine or not valid:
                 raise ValueError("machine/plan preflight failed")
             if cut["engram_refusal"]:

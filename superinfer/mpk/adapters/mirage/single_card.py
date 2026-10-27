@@ -62,7 +62,7 @@ from superinfer.mpk.adapters.mirage.bind import HBM_FRACTION
 
 ENGINE = "mpk"
 ALPHA_US = 34.68  # one 10,240 B allreduce over 8 H200s, NCCL p50 (docs/reports/alpha-measured-8xh200.md)
-LAYOUTS = {1: None, 8: "(8, 8, 8)"}  # world -> the tensor- and expert-parallel cut, none on one card
+LAYOUTS = {1: None, 4: "(4, 4, 4)", 8: "(8, 8, 8)"}  # world -> the tensor- and expert-parallel cut, none on one card
 # REPORT fields that only a real card fills; on the CPU (the dry run) they are null, or host timings of the CPU
 # runtime (`measured_on` says which)
 DEVICE_FIELDS = ("ttft_ms", "itl_p50_ms", "itl_p95_ms", "decode_tok_s", "e2e_tok_s", "peak_hbm_bytes",
@@ -487,14 +487,14 @@ BENCH_WIDTHS = {"vocab_size": 256, "hidden_size": 64, "head_dim": 32, "q_lora_ra
 
 
 def target_plan(world: int, protocol: Protocol | None = None, *, fixture_root: Path | None = None,
-                log: Any = print, alpha: float = ALPHA_US) -> dict[str, Any]:
+                log: Any = print, alpha: float | None = ALPHA_US) -> dict[str, Any]:
     """The layout's target checked on the CPU from its tensor headers alone, nothing allocated: the G3 fixture on one
     card, the release's (world, world, world) cut on `world`, at the protocol's lengths. Refused unless every rank's
     plan maps, nothing refuses, every rank's weights fit one H200, every op has a wired task and every rank's dataflow
     resolves. The wiring's Engram refusal is recorded (`engram_refusal`), not raised. Returns the plan, each rank's
     plan and map (`plans`, `maps`; `shards` on world > 1), device weight bytes (`rank_bytes`), collectives per token
     (`collectives`, fixed by check_tp_shards), the allreduces by the plan op they follow (`kinds`), and the bench
-    REPORT's target fields (`target`)."""
+    REPORT's target fields (`target`). `alpha` None: no allreduce latency measured at this world (4), logged n/a."""
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.adapters.mirage.bind import device_weight_bytes, packed_refusal
     from superinfer.mpk.builders import fixture, weights
@@ -572,9 +572,13 @@ def target_plan(world: int, protocol: Protocol | None = None, *, fixture_root: P
         log(f"DRY engram tables: {' + '.join(map(str, text['engram_num_embeddings']))} rows x "
             f"{text['engram_head_dim']} x 2 B = {tables / 2**30:.2f} GiB, {tables / world / 2**30:.2f} GiB per rank "
             f"over {world}; resident beside the weights {(max(held) + tables / world) / 2**30:.2f} GiB, headroom "
-            f"{(budget - max(held) - tables / world) / 2**30:.2f} GiB per rank (memory fits; "
-            "the gather and the gate are what is missing)")
-    if world > 1:
+            f"{(budget - max(held) - tables / world) / 2**30:.2f} GiB per rank "
+            + ("(memory fits; the gather and the gate are what is missing)" if max(held) + tables / world <= budget
+               else "(does not fit on the device; the tables must stay in host memory)"))
+    if world > 1 and alpha is None:
+        log(f"DRY collective time: {collectives[0]} x alpha n/a (no {world}-rank allreduce measured; the 8-rank "
+            "alpha is not inherited)")
+    elif world > 1:
         log(f"DRY collective time at alpha {alpha} us: {collectives[0]} x {alpha} us = "
             f"{collectives[0] * alpha / 1e3:.3f} ms per token (derived, docs/reports/alpha-measured-8xh200.md)")
     tensors = [(n, info.dtype, info.shape) for n, info in index.tensors.items()]
@@ -585,7 +589,7 @@ def target_plan(world: int, protocol: Protocol | None = None, *, fixture_root: P
             "layers": text["num_hidden_layers"], "config": cfg, "engram_refusal": engram_refusal,
             "engram_layers": [release[i] for i in text.get("engram_layer_ids", [])],
             "target": {"layout": [world, world, world], "cards": world,
-                       "target": "G3 fixture (~63 GB in use)" if world == 1 else "release (8,8,8) shard",
+                       "target": "G3 fixture (~63 GB in use)" if world == 1 else f"release ({world},{world},{world}) shard",
                        "target_mapped_weight_bytes_per_card": max(held), "target_stored_bytes_per_card": stored,
                        "target_device_refusal": engram_refusal.splitlines()[0] if engram_refusal else None,
                        "collective_count": collectives[0]}}
