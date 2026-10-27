@@ -5,7 +5,8 @@
 #   smoke-*         scripts/black_box_smoke.py serve|short|speculation (SYNTHETIC; no device)
 #   eight-dry-run   scripts/bench-eight-w4a8.sh --dry-run verdict
 #   single-dry-run  W4A8_DROP_ENGRAM=1 scripts/smoke-w4a8.sh --dry-run verdict
-#   dspark-rows     execute-dspark.sh --rows-check --layout 1: the R-row CPU pass equals R single-row passes, R = 2, 5, 6
+#   dspark-rows     execute-dspark.sh --rows-check --layout 1: the R-row CPU pass equals R single-row passes, R = 2, 5, 6,
+#                   compressed layers included
 #   engram-*        engram_host --plan host: PASS with the four ops, 45.78 GiB of tables per rank at world 8;
 #                   --plan decoder (the hc trunk, Engram spliced, windows from engram_ngram): PASS with the five ops
 #   engram-lut      engram_host --lut on the release tokenizer.json in $ENGRAM_TOKENIZER (default

@@ -171,9 +171,10 @@ What slice B covers on the CPU, and what it does not:
   7 x (draft + accepted + 1) one row at a time).
 - Bit for bit against R single-row passes: logits, the stored SWA KV records, routed experts. On the CPU the SWA
   window is pages by position, not a ring, so the 136-slot ring itself is a device property (slice A, P-rings).
-- **Not covered**: the compressor state ring, compressed records and index K. The CPU runtime refuses
-  `kv_compress`, `index_*` and a `kv_gather` over compressed rows, so no CPU reference exists for the CSA/HCA layers
-  at any R.
+- Since the CSA/HCA CPU reference, also on compressed layers: the C2 compressor state, the compressed records and
+  index K of every committed position, on a five-layer fixture (`dspark_executor.COMPRESSED`: L0 window-only, L1-L2
+  C2, L3-L4 C1, index_topk 8 below the compressed count reached). The state is keyed by position on the CPU, so the
+  ring of RATIO + R_MAX slots is a device property, like the SWA ring.
 
 The hc tasks stay with si-preflight, with the R-row requirement above. `builders/dspark_step.py` (si-green) picks up
 the producers after both slices land.
@@ -185,9 +186,9 @@ the producers after both slices land.
   `COMPILE-ONLY PASS: the N-op plan, sm_90` (nvcc sm_90a). R = 1 stays 901 of 901, which shows the change keeps one
   row. P-moe adds `--world 8 --rank 0 --rows 6` → `984 of 984`.
 - **B**: `scripts/execute-dspark.sh --synthetic DIR --rows-check` → `DSPARK-ROWS: PASS cpu, R-row pass equals R
-  single-row passes bit for bit (logits, SWA KV of window-only layers, routed experts) at R = 2, 5, 6, with
-  rejections at every position; layouts 1, 8; 284 rows over 198 committed positions; not covered on CPU: compressor
-  state, index K (the CPU runtime refuses kv_compress/index_*)`. The existing `DSPARK-EXECUTOR: PASS` and
+  single-row passes bit for bit (logits, SWA KV, routed experts, compressor state, compressed rows, index K) at
+  R = 2, 5, 6, with rejections at every position; layouts 1, 8; 284 rows over 198 committed positions; 3555
+  compressed-store entries`. The existing `DSPARK-EXECUTOR: PASS` and
   `DSPARK-BENCH: PASS` lines stay unchanged. `scripts/gate.sh` runs it at layout 1 (`dspark-rows`).
 - **Both**: `GATE_JOBS=3 nice -n 10 bash scripts/gate.sh` → `GATE: PASS`, and
   `execute-dspark.sh --device --dry-run` drops the multi-row item from `SM90 missing`.
