@@ -1,100 +1,42 @@
-# DeepInfer
+# superinfer
 
-DeepInfer is the high-performance inference framework that powers DeepSeek's large-scale production services. This open-source release provides offline inference with the core features needed for serving at scale.
+superinfer develops DeepSeek-V4.1-Flash inference on NVIDIA Hopper (H200, `sm_90`). It contains:
 
-Supported models:
+- An MPK persistent-kernel decode path in [superinfer/mpk](superinfer/mpk/).
+- An OpenAI-compatible HTTP server in [superinfer/server](superinfer/server/); see the [API contract](docs/api.md) for supported routes and limits.
+- DSpark speculative-decoding code, including a CPU draft/strict-verify executor; see the [DSpark report](docs/reports/dspark-executor.md). This is not a claim of device speedup.
 
-- DeepSeek-V4.1-Flash
+## Current status — 2026-10-27
 
-Supported features:
+The single-card **8-layer fixture ran on an H200 on 2026-10-26**, without hyper-connections or NVSHMEM. The subsequent **4×H200 release run hung after MPK INIT** on all four ranks; no first request completed. See the [device run report](docs/reports/h200x4-run-2026-10-27.md).
 
-- Optimized kernels, model and sampler runtime
-- Parallelism: Attention DP / balanced CP, MoE EP + EPLB
-- DSpark and confidence-scheduled verification
-- SWA bounded replay
-- Asynchronous scheduling (zero-overhead batch scheduler)
-- Batch-invariant inference
-- Deterministic sampling
-- Structured outputs
+The [hang investigation](docs/reports/h200x4-hang-investigation.md) identifies NVSHMEM team underallocation and records the fix and offline checks. Its role in the device hang, and the fix's effectiveness on four H200s, still require device confirmation. **No ITL, TTFT or tok/s result exists for the release model.** Fixture results and compile-only checks are not full-model acceptance.
 
-<details>
-<summary>Feature details and configuration</summary>
+## Verification and runbooks
 
-- **Optimized kernels:** [FlashMLA](https://github.com/deepseek-ai/FlashMLA), [DeepGEMM](https://github.com/deepseek-ai/DeepGEMM), [DeepEP](https://github.com/deepseek-ai/DeepEP), [TileKernels](https://github.com/deepseek-ai/TileKernels), [DeepSelect](https://github.com/deepseek-ai/DeepSelect), and custom [TileLang kernels](deepinfer/model_executor/layers/tilelang_ops).
-- **DSpark and confidence-scheduled verification:** accelerate decoding with draft tokens and use confidence estimates to schedule verification. Set `DEEPINFER_ENABLE_MTP_VARLEN=1`; `DEEPINFER_USE_NEXTN_DECODE` controls the maximum draft length (default: 5).
-- **Decoder SWA bounded replay:** reduce decoder prefill work by replaying only a bounded suffix. Set `DEEPINFER_YOCO_PREFILL_TRUNCATION_MODE=compact` and `DEEPINFER_YOCO_PREFILL_KEEP_TOKENS=140` for the default V4.1 settings; the retained suffix must cover the SWA window plus the maximum backtracking length.
-- **Asynchronous scheduling:** overlap CPU batch scheduling with device execution. Enabled by default.
-- **Batch-invariant inference:** keep model results identical across different batch compositions. Enable with `DEEPINFER_BATCH_INVARIANT=1` (NVIDIA only).
-- **Deterministic sampling:** produce identical outputs for identical input tokens and sampling parameters. Set `DEEPINFER_BATCH_INVARIANT=1 DEEPINFER_ENABLE_MTP_VARLEN=0` and pass a fixed `seq_seed` to `SamplingParams` (NVIDIA only).
-- **Structured outputs:** constrain generation to a regex, JSON schema, or EBNF grammar. Pass `so_args={"schema_type": ..., "schema": ...}` to `SamplingParams`; see [examples](examples/_structured_output.py).
+From the repository root, with the project's Python environment and dependencies available:
 
-</details>
-
-Supported hardware:
-
-- NVIDIA SM100 GPUs
-- Huawei Ascend 950 NPUs
-
-Required for a complete inference service (not included in this release):
-
-- A KV cache system
-- VE/Prefill/Decode disaggregation (most required engine functionality is already implemented)
-- Load balancing across data-parallel replicas for both prefill and decode
-
-## Getting started
-
-### Prerequisites
-
-- Linux
-- GCC >= 13.0
-- Python 3.12
-- CUDA 13 (NVIDIA only)
-- CANN 9.2 (Ascend only)
-
-### Build from source
-
-Before building DeepInfer, please create and activate an empty Python 3.12 environment.
-
-``` bash
-# Use `ascend` instead for the Ascend platform
-# Keep it exported in the environment where you run DeepInfer
-export DEEPINFER_ACCELERATOR=nvidia
-./build.sh
+```bash
+export TMPDIR=/data/tmp
+bash scripts/gate.sh
 ```
 
-### Offline inference
+The gate runs device-free black-box checks and prints `GATE: PASS` or `GATE: FAIL` with the revision. It prefers `.venv/bin/python`; `PYTHON` can override the interpreter. Checks requiring external release headers or tokenizer files can report `GATE SKIP` when those files are absent; a skip is not a pass. The gate does not establish H200 correctness or performance.
 
-The default checkpoint, [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017), is
-downloaded into the Hugging Face cache on the first run; set `DEEPINFER_HF_MODEL_DIR=/path/to/DeepSeek-V4.1-Flash-1017` to
-run from a local copy instead.
+- [Real-checkpoint runbook](docs/runbook-real-v41.md)
+- [Boot execution and evidence requirements](docs/boot-execution.md)
+- [Four-card runbook](docs/reports/four-runbook.md)
+- [Documentation index](docs/README.md)
 
-``` bash
-python examples/offline_inference.py
-```
+## Why `deepinfer/` is still here
 
-See [examples](examples/README.md) for details.
+[deepinfer/](deepinfer/) is DeepSeek's upstream [DeepInfer](https://github.com/deepseek-ai/DeepInfer) engine, vendored in this repository at `d585e65`, with local changes including `platform.py` and `kernels.toml`. Remaining users include the serving adapter (`superinfer/engine/deepinfer_adapter.py`), the H200 kernel-table/profile port (`superinfer/models/ports/h200.py`), the Engram host module's comparison against `CompressedVocabulary`, and benchmark/lab code. It also remains the baseline engine in the real-checkpoint runbook. Its removal is planned separately; it has not been removed or fully decoupled from superinfer.
 
-## Performance benchmarks
+## License and attribution
 
-| Prefill | Decode |
-| :---: | :---: |
-| [![Prefill: non-cached input throughput vs. latency](doc/images/prefill_pareto.png)](doc/images/prefill_pareto.png) | [![Decode: output throughput vs. per-user speed](doc/images/decode_pareto.png)](doc/images/decode_pareto.png) |
+DeepInfer is released under the Apache License 2.0; see [LICENSE](LICENSE). Retained upstream copyright and license notices still apply. [NOTICE](NOTICE) records the vendored MPK runtime and other attribution; individual vendored components retain their own notices.
 
-Measured on 4 SM100 GPUs for prefill and 64 for decode — each within one scale-up domain. To reproduce the benchmarks, see [run_sweep.sh](examples/sweep/run_sweep.sh).
-
-## Evaluation benchmarks
-
-See [eval/README.md](eval/README.md).
-
-## License
-
-DeepInfer is released under the Apache License 2.0. See [LICENSE](LICENSE) for details.
-
-## Acknowledgments
-
-DeepInfer was originally built primarily on [vLLM](https://github.com/vllm-project/vllm), with additional inspiration from [SGLang](https://github.com/sgl-project/sglang) and [TensorRT-LLM](https://github.com/NVIDIA/TensorRT-LLM). We thank their developers.
-
-## Citation
+DeepInfer was originally built primarily on [vLLM](https://github.com/vllm-project/vllm), with additional inspiration from [SGLang](https://github.com/sgl-project/sglang) and [TensorRT-LLM](https://github.com/NVIDIA/TensorRT-LLM). We retain acknowledgment of their developers and the upstream citation:
 
 ```bibtex
 @misc{deepinfer2026,
