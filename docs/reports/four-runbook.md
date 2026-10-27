@@ -159,6 +159,80 @@ replaces a step's command, and `NODE_RUN3_TIMEOUT_S` sets every step's timeout. 
 - with `--cpu`, the real setup fails at the T+30 gate naming the cards. Both real benches fail by name in the bench's
   preflight, and the plan still runs every step after them.
 
+### Steps 4–6: reading the reference check
+
+`scripts/node-reference-check.sh` compares MPK world 4's greedy ids with DeepSeek's own reference implementation
+(`inference/` of the release repo at 1bae0e10, sha256-pinned), on the same 4 GPUs one after the other. MPK runs
+`single_card bench --layout 4` on a fixed tokenized prompt (W4A8_PROMPT_IDS) for 32 ids, with Engram dropped and,
+below 40 layers, `W4A8_DIAG_LAYERS=N`. The reference model is cut the same way, converted from the snapshot by the
+release `convert.py` (MP=4), and fed MPK's ids one at a time. Each step records the reference's fp32 top-5 and where
+MPK's id stands in it. By hand, from `/workspace/superinfer`:
+
+```
+bash scripts/node-reference-check.sh               # step 4: layers 0-1, 64 in
+bash scripts/node-reference-check.sh --layers 4    # step 5: + layers 2-3 (compressed, ratio 2) and the indexer, 1100 in
+bash scripts/node-reference-check.sh --full        # step 6: the 40-layer backbone, 1100 in (30 min cap)
+bash scripts/node-reference-check.sh --layers N    # a bisection cut, any N <= 40 (1100 in from N = 3)
+```
+
+Defaults: `REL=/workspace/DeepSeek-V4.1-Flash-1017`, `RANK_CACHE=/workspace/rank-cache`, and
+`REF_HOME=/workspace/ref-check`, which holds the reference venv, its code, the converted shards and `runs/`. The
+first run installs the venv (torch 2.10.0+cu128, tilelang 0.1.12) and prints `setup: <s> s`. That time is outside the
+cap. `--full` refuses unless the cgroup memory limit and MemAvailable are at least 400 GB and REF_HOME has 320 GB free
+(the converted backbone is ~306 GB, 76.5 GB per rank).
+
+A PASS line looks like this:
+
+```
+REFERENCE-CHECK: PASS 2 layers, 64 in 32 out: ids equal 32/32 (matched prefix 32), near ties 0 [], MPK id in the
+reference top-5 32/32, max logit deficit 0.000 at step 0 (...), mean log-prob of MPK's ids ... vs the reference
+argmax ...; tol 1.0[; SwiGLU inputs over the clamp 10 (both sides clamp: the reference, MPK's E2) at N steps [...]]
+```
+
+PASS means that at every step, MPK's id is the reference's argmax, or a near tie: the reference ranks it lower, but
+within 1.0 fp32 logit of its top. That tolerance was fixed before any run. The two sides differ by construction: the
+reference quantizes activations to FP8, runs FP4 experts and an fp32 head; MPK runs W4A8 on bf16 activations, a bf16
+head, and sums bf16 partials over NVLS. Read these numbers even on a PASS:
+- the matched prefix (free-running agreement);
+- the near-tie steps;
+- the max deficit.
+
+A numeric FAIL names the first step past the tolerance: `FAIL step S: MPK <id>, reference top [...]`. The other FAIL
+lines are infrastructure, not numerics; the log named in the line says why:
+- `the reference files did not fetch` / `the reference venv did not install` / `the prompt did not tokenize`;
+- `the MPK run: <the bench's line>`;
+- `no first_ids`;
+- `the reference conversion`;
+- `the reference run`;
+- `no release snapshot` / `no W4A8 rank shards`;
+- the memory/disk refusals.
+
+The run directory is `REF_HOME/runs/L<N>-P<prompt>-<time>/` and holds:
+- `prompt.json`;
+- `mpk/` (the bench console and rank logs, `report.jsonl`);
+- `mpk-ids.json`;
+- `convert.log`;
+- `reference.log`;
+- `reference.json` (per step: the top-5 ids and logits, MPK's id, rank, logit and log-prob, and the max gate and |up|
+  before the clamp).
+
+Where a numeric FAIL points, by the first cut that fails:
+
+| fails first | what it adds over the cut before | suspects |
+|---|---|---|
+| step 4, 2 layers | (nothing) | embedding, the hc trunk, sliding-window attention (store, gather, split/merge, q RoPE), MoE + shared expert + SwiGLU clamp, the allreduces, the head and the world-4 argmax |
+| step 5, 4 layers | layers 2-3 | the ratio-2 compressor and its state ring, the indexer (index_logits, index_topk; at 1100 in, more than 512 candidates, so the selection branch runs), the compressed half of the gather |
+| step 6, full | layers 4-39 | ratio-2 layers 4-19, ratio-1 layers 20-39, the later index sources (8, 14, 20, 24, 28, 32, 36) and the layers reusing their selection; bisect by hand: `--layers 20` (ratio 2 only) vs `--layers 21` (the first ratio-1 layer), then halve the failing side |
+
+A cut converts only its own tensors, and the MPK side recompiles for each cut, so each bisection step is a full
+run under its own 10 min cap. On a FAIL, the line also gives that step's gate max and |up| max. A step whose SwiGLU inputs exceed the clamp is not a cause by itself, since both sides clamp
+now. If such a step diverges, it is worth comparing the clamp sites.
+
+`--full --dspark` adds a DSpark run on the same prompt (DSPARK_CMD; by default `execute-dspark.sh --device --layout
+4`). Its ids must equal the greedy ids exactly, and it prints acceptance and tokens/step per k
+(`REFERENCE-CHECK dspark: …`). It is not in run 3's plan: the device DSpark step does not exist yet, so it would FAIL
+on the executor's REFUSED line.
+
 ## The desktop rehearsal
 
 ```
