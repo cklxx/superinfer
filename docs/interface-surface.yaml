@@ -1637,61 +1637,6 @@ keep:
   semantics: Run warmup + timed runs; print one JSON line per timed run and the BENCH summary. Returns an exit code.
   invariant: Read-only with respect to serving state; retain provenance and distinguish synthetic from device evidence.
   reason: Experiment contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.cache.prefix_index.PrefixHit
-  signature: 'class(); @dataclass(frozen=True, slots=True); num_tokens: int = <required>; block_ids: tuple[int, ...] = <required>; state_slot:
-    int | None = <required>'
-  verdict: keep
-  semantics: PrefixHit value/schema for state.
-  invariant: Keep rank-local block ownership and checkpoint/fingerprint validation; release each owned resource once.
-  reason: State contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.cache.prefix_index.PrefixIndex
-  signature: 'class(); init def (self, block_size: int, state_kind: StateKind, tail_margin: int, capacity_blocks: int) -> None'
-  verdict: keep
-  semantics: PrefixIndex value/schema for state.
-  invariant: Keep rank-local block ownership and checkpoint/fingerprint validation; release each owned resource once.
-  reason: State contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.cache.prefix_index.PrefixIndex.clear
-  signature: def (self) -> tuple[list[int], list[int]]
-  verdict: keep
-  semantics: PrefixIndex.clear operation in superinfer.cache.prefix_index.
-  invariant: Keep rank-local block ownership and checkpoint/fingerprint validation; release each owned resource once.
-  reason: State contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.cache.prefix_index.PrefixIndex.evict
-  signature: 'def (self, num_blocks: int) -> tuple[list[int], list[int]]'
-  verdict: keep
-  semantics: PrefixIndex.evict operation in superinfer.cache.prefix_index.
-  invariant: Keep rank-local block ownership and checkpoint/fingerprint validation; release each owned resource once.
-  reason: State contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.cache.prefix_index.PrefixIndex.insert
-  signature: 'def (self, token_ids: tuple[int, ...], block_ids: tuple[int, ...], checkpoints: dict[int, int]) -> None'
-  verdict: keep
-  semantics: PrefixIndex.insert operation in superinfer.cache.prefix_index.
-  invariant: Keep rank-local block ownership and checkpoint/fingerprint validation; release each owned resource once.
-  reason: State contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.cache.prefix_index.PrefixIndex.lookup
-  signature: 'def (self, token_ids: tuple[int, ...]) -> PrefixHit'
-  verdict: keep
-  semantics: PrefixIndex.lookup operation in superinfer.cache.prefix_index.
-  invariant: Keep rank-local block ownership and checkpoint/fingerprint validation; release each owned resource once.
-  reason: State contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.cache.prefix_index.PrefixIndex.num_cached_blocks
-  signature: '@property def (self) -> int'
-  verdict: keep
-  semantics: PrefixIndex.num_cached_blocks operation in superinfer.cache.prefix_index.
-  invariant: Keep rank-local block ownership and checkpoint/fingerprint validation; release each owned resource once.
-  reason: State contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.cache.prefix_index.PrefixIndex.release
-  signature: 'def (self, hit: PrefixHit) -> None'
-  verdict: keep
-  semantics: PrefixIndex.release operation in superinfer.cache.prefix_index.
-  invariant: Keep rank-local block ownership and checkpoint/fingerprint validation; release each owned resource once.
-  reason: State contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.cache.prefix_index.chain_hashes
-  signature: 'def (token_ids: tuple[int, ...], block_size: int) -> list[int]'
-  verdict: keep
-  semantics: Stable 64-bit BLAKE2 hash chain; ignore a partial final block.
-  invariant: Keep rank-local block ownership and checkpoint/fingerprint validation; release each owned resource once.
-  reason: State contract or value shared across owners; retain its current semantics.
 - symbol: superinfer.disagg.transfer.KVExport
   signature: 'class(); @dataclass(frozen=True, slots=True); room: int = <required>; request_id: str = <required>; block_ids: tuple[int, ...] =
     <required>; state_slot: int | None = <required>; num_tokens: int = <required>; first_token_id: int = <required>; fingerprint: str = '''''
@@ -5459,12 +5404,6 @@ counts:
     merge: 0
     hide: 66
     delete: 0
-  superinfer.cache:
-    total: 9
-    keep: 9
-    merge: 0
-    hide: 0
-    delete: 0
   superinfer.disagg:
     total: 22
     keep: 13
@@ -5532,8 +5471,8 @@ counts:
     hide: 29
     delete: 1
 totals:
-  total: 815
-  keep: 419
+  total: 806
+  keep: 410
   merge: 3
   hide: 389
   delete: 4

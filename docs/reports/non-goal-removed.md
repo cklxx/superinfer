@@ -25,8 +25,9 @@ whose eight-card check runs `bash scripts/bench-eight-w4a8.sh --dry-run`.
 | `scripts/8card/mem.py` | 63 | move → deleted | 0 executable consumers; byte arithmetic behind the same report | f2c0468 |
 | `scripts/single-card-memory.py` | 230 | move → deleted | 0 callers in scripts/tests/superinfer; prints headroom, no pass/fail | f2c0468 |
 | `scripts/check_vocabulary.py` | 180 | delete → deleted | 0 gate/build callers (`scripts/gate.sh` no longer runs it) | f2c0468 |
-| `docs/prototypes/vllm_engine.py` | 320 | move → deleted | 0 importers in superinfer/tests; vLLM backend, not MPK | step 7 |
-| `docs/prototypes/test_vllm_engine.py` | 168 | move → deleted | the prototype's own test, outside `tests/`; `docs/vllm-seam.md` acceptance step 1 and the `docs/README.md` link removed | step 7 |
+| `docs/prototypes/vllm_engine.py` | 320 | move → deleted | 0 importers in superinfer/tests; vLLM backend, not MPK | 28f5cb6 |
+| `docs/prototypes/test_vllm_engine.py` | 168 | move → deleted | the prototype's own test, outside `tests/`; `docs/vllm-seam.md` acceptance step 1 and the `docs/README.md` link removed | 28f5cb6 |
+| `superinfer/cache/prefix_index.py` (+ empty `__init__.py`) | 160 | delete → deleted | 0 code callers, 0 test importers (`tests/server/cache/` is already gone); 9 `interface-surface.yaml` entries removed (totals 815 → 806); `internal-api.md` §7, `vllm-seam.md`, `convergence.md` updated | step 8 |
 
 Reports under `docs/reports/` and `docs/archive/` that cite a removed path are records of past runs and are left as
 written; the commit under `archive/pre-item7` still has every file they name.

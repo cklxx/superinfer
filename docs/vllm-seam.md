@@ -18,7 +18,7 @@ Status today, measured (`docs/reports/arch-intent.md`):
 |---|---|---|---|---|
 | 1 | Worker entry | process, ranks, CUDA context, model config | one object with `start / execute_step / shutdown`, batch > 1 | `_DeviceBackend` in `mpk.py:39-61` (per-request, batch 1 — must widen) |
 | 2 | Attention backend | paged KV cache tensors, block table, seq lens, page size | one attention call per layer that reads/writes that cache in place | `deepinfer/model_executor/layers/attention_backend.py:130,185` |
-| 3 | KV cache | block pool, prefix cache, eviction | no second cache. Read the block table; never own pages | we own `superinfer/cache/prefix_index.py` today — **this duplicates vLLM** |
+| 3 | KV cache | block pool, prefix cache, eviction | no second cache. Read the block table; never own pages | `superinfer/cache/prefix_index.py` had no caller and was removed in item 7; no second cache remains |
 | 4 | Sampling hand-off | logits or sampled ids per step | logits or ids for the whole batch, aligned to request ids | `TokenDelta` per token (`types.py:98-107`) |
 
 ## The gaps, named, with the file that proves each
