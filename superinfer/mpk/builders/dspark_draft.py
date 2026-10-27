@@ -32,6 +32,8 @@ from superinfer.mpk.builders import dspark_heads
 
 BLOCK_TOKENS = "dspark_block_tokens"  # int64 (k, 1): golden, then noise; a module input, the noise written once
 POSITION = "dspark_new_position"  # int32 [1]: the block's first position, dspark_step's commit output
+RING = "dspark_swa_l"  # + the draft layer: its window ring; the first shift's store writes it, the block gather reads
+BLOCK = "swa_block"  # (1, k, record): the draft block's own KV records, slot pos % k (patch 0038)
 HIDDEN, LOGITS = "dspark_hidden", "dspark_logits"  # (k, H) and (k, vocab)
 # ops whose task reads a token position (RoPE, ring slot, window end): in the draft pass it comes from POSITION
 POSITION_OPS = ("swa_kv_store", "kv_gather", "attend_split", "attn_inverse_rope", "kv_compress", "index_q_prep",
@@ -115,7 +117,12 @@ def build_dspark_draft_plan(config: Mapping[str, Any], *, k: int | None = None, 
             op.layer += n_main
         if op.name == "embedding":
             op.inputs = {BLOCK_TOKENS: op.inputs.pop("tokens")}
+        if op.name == "swa_kv_store":  # the block's own records, never the ring (patch 0038)
+            ((_, (_, _, record)),) = op.outputs.items()
+            op.outputs = {BLOCK: (1, k, record)}
         if op.name == "kv_gather":
+            ring = op.inputs.pop("swa_cache")  # the layer's draft window; the heads' first shift writes it
+            op.inputs[f"{RING}{op.layer}"], op.inputs[BLOCK] = ring, (1, k, ring[2])
             rows, width, dim = op.outputs["rows"]
             op.outputs["rows"] = (rows, block_width(width + k), dim)
             op.attrs["block"] = True
@@ -148,10 +155,11 @@ def window_store_ops(config: Mapping[str, Any], *, committed: int, k: int | None
     """The draft-window KV store of one verify pass (docs/reports/dspark-heads-sm90.md, the first shift): for each
     draft layer, its fused q_a_kv projection over the first shift's `committed` rows `Z` (the Wkv part, its last
     head_dim columns, is what the store keeps: `dspark_executor.DSparkCPU.propose` applies the Wkv slice alone, and
-    each output column of the linear is its own dot product), then its swa_kv_store into that layer's ring (the
-    draft pass's, as the k-row plan sizes it), rows t < `ACCEPTED` only, at the verify pass's own positions. Layer
-    ids and weights are the offset draft plan's (offset_index)."""
+    each output column of the linear is its own dot product), then its swa_kv_store into that layer's ring
+    (`RING` + layer, the ring the draft pass's block gather reads, as the k-row plan sizes it), rows t < `ACCEPTED`
+    only, at the verify pass's own positions. Layer ids and weights are the offset draft plan's (offset_index)."""
     plan = build_dspark_draft_plan(config, k=k, seq_len=seq_len, max_new=max_new)
+    rings = {op.layer: op.inputs[f"{RING}{op.layer}"] for op in plan.ops if op.name == "kv_gather"}
     ops = []
     for op in plan.ops:
         if op.name not in ("q_a_kv_proj", "swa_kv_store"):
@@ -164,6 +172,7 @@ def window_store_ops(config: Mapping[str, Any], *, committed: int, k: int | None
             op.outputs = {key2: (committed, *shape[1:]) for key2, shape in op.outputs.items()}
         else:
             op.inputs = {key: (committed, *shape[1:]) for key, shape in op.inputs.items()} | {ACCEPTED: (1,)}
+            op.outputs = {f"{RING}{op.layer}": rings[op.layer]}  # the ring, not the draft pass's block buffer
         ops.append(op)
     return ops
 

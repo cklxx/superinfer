@@ -1,0 +1,82 @@
+diff --git c/src/kernel/graph.cc w/src/kernel/graph.cc
+index 2deccc2..1337e4f 100644
+--- c/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -862,7 +862,7 @@ void Graph::register_task_for_op(KNOperator const *op,
+   } else if (name == "v41_kv_gather_sm90") {
+     int variant_id =
+         task_register->register_v41_kv_gather_sm90_task(customized->bgraph, params);
+-    task_config[op] = std::make_tuple((params[4] ? 3 : 1) + params[5], 2, TASK_V41_KV_GATHER_SM90, variant_id);
++    task_config[op] = std::make_tuple((params[4] ? 3 : 1) + params[8] + params[5], 2, TASK_V41_KV_GATHER_SM90, variant_id);
+   } else if (name == "v41_index_q_prep_sm90") {
+     int variant_id =
+         task_register->register_v41_index_q_prep_sm90_task(customized->bgraph, params);
+diff --git c/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 3f3ebe4..c7618ab 100644
+--- c/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6012,10 +6012,11 @@ int TaskRegister::register_v41_swa_kv_store_sm90_task(
+ int TaskRegister::register_v41_kv_gather_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+   // params: [head_dim, window_rows, page_size, kv_group, has_topk, has_base,
+-  // sliding, block]. inputs: the window ring [1, WINDOW, RECORD] uint8, then
+-  // with has_topk the top-k [R, TOPK] int32 and the compressed records
+-  // [P, PS, RECORD] uint8, then with has_base the position base [1] int32
+-  // (row t at base + t). sliding: the model's window (<= window_rows); block:
++  // sliding, block, has_block]. inputs: the window ring [1, WINDOW, RECORD]
++  // uint8, then with has_topk the top-k [R, TOPK] int32 and the compressed
++  // records [P, PS, RECORD] uint8, then with has_block the DSpark draft
++  // block's records [1, SLOTS, RECORD] uint8 (slot pos % SLOTS; patch 0038),
++  // then with has_base the position base [1] int32 (row t at base + t). sliding: the model's window (<= window_rows); block:
+   // every row sees the last min(sliding + R, kv_len) positions (the DSpark
+   // draft block), not its own causal window. outputs:
+   // rows [R, window_rows + TOPK, head_dim] bf16, then valid [R, window_rows +
+@@ -6025,10 +6026,13 @@ int TaskRegister::register_v41_kv_gather_sm90_task(
+   // task_metadata.merge_task_offset, runtime.cc) ends its window. grid.x
+   // splits rows and valid along dim 1 into equal chunks of gathered rows (the
+   // task's offset is row | chunk << 16, patch 0029).
+-  assert(params.size() == 8);
++  assert(params.size() == 9);
+   int head_dim = params[0], window_rows = params[1], has_topk = params[4];
+   int has_base = params[5], sliding = params[6], block = params[7];
+-  int num_inputs = (has_topk ? 3 : 1) + has_base;
++  int has_block = params[8];
++  assert(!has_block || block);
++  int block_input = has_topk ? 3 : 1; // the block buffer's slot, if any
++  int num_inputs = block_input + has_block + has_base;
+   assert(0 < sliding && sliding <= window_rows);
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   static_split_ops(bgraph, num_inputs, 2, input_ops, output_ops);
+@@ -6060,7 +6064,13 @@ int TaskRegister::register_v41_kv_gather_sm90_task(
+   if (has_base) {
+     assert(input_ops[num_inputs - 1]->dtensor.data_type == type::DT_INT32);
+   }
+-  code.e("kernel::v41_kv_gather_hopper_impl<bfloat16, $, $, $, $, $, $, $, $, $>(",
++  int block_slots = 0;
++  if (has_block) {
++    assert(input_ops[block_input]->dtensor.data_type == type::DT_UINT8);
++    assert(v41_dim(input_ops[block_input], 2) == record);
++    block_slots = v41_dim(input_ops[block_input], 1);
++  }
++  code.e("kernel::v41_kv_gather_hopper_impl<bfloat16, $, $, $, $, $, $, $, $, $, $>(",
+          head_dim,
+          window,
+          window_rows,
+@@ -6069,10 +6079,16 @@ int TaskRegister::register_v41_kv_gather_sm90_task(
+          params[2],
+          sliding,
+          block ? "true" : "false",
+-         chunk_rows);
++         chunk_rows,
++         block_slots);
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    $,", has_topk ? "task_desc->input_ptrs[1]" : "nullptr");
+   code.e("    $,", has_topk ? "task_desc->input_ptrs[2]" : "nullptr");
++  if (has_block) {
++    code.e("    task_desc->input_ptrs[$],", block_input);
++  } else {
++    code.e("    nullptr,");
++  }
+   code.e("    task_desc->output_ptrs[0],");
+   code.e("    task_desc->output_ptrs[1],");
+   if (has_base) {

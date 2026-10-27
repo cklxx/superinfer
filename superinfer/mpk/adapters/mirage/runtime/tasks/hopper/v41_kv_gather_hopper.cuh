@@ -21,6 +21,9 @@
 //                                             if TOPK == 0)
 //   cache_c uint8 [NUM_C_SLOTS, RECORD]       compressed records in logical
 //                                             order (nullptr if TOPK == 0)
+//   block   uint8 [BLOCK_SLOTS, RECORD]       the DSpark draft block's own
+//                                             records, slot pos % BLOCK_SLOTS
+//                                             (nullptr if BLOCK_SLOTS == 0)
 //   rows    T     [CHUNK_ROWS, HEAD_DIM]      this row's, this chunk's
 //   valid   int32 [CHUNK_ROWS]                1 where rows holds a record the
 //                                             query sees, else 0 (and rows 0)
@@ -40,7 +43,12 @@
 // DSpark draft block, CPU _kv_gather with attrs["block"]): every row sees the
 // same rows, the last
 // n = min(SLIDING + num_tokens, kv_len) positions, i.e. the committed context
-// window and the whole block, bidirectionally. A row t >= num_tokens (a
+// window and the whole block, bidirectionally. With BLOCK_SLOTS > 0 the
+// block's positions (kv_len - num_tokens ..) come from `block`, the window's
+// from the ring (patch 0038): the draft pass stores its rows there, so they
+// never enter the ring, and the ring's last writer is the store of the
+// committed rows (the step graph's first shift), which the gather then waits
+// for. A row t >= num_tokens (a
 // pass shorter than the plan's rows, a decode step through an R-row plan)
 // returns at once, as do the split and merge of that row. A window row past
 // n, and a top-k entry that is -1 or outside the cache, is written as zeros
@@ -64,11 +72,13 @@ template <typename T,
           int PAGE_SIZE,
           int SLIDING,
           bool BLOCK,
-          int CHUNK_ROWS>
+          int CHUNK_ROWS,
+          int BLOCK_SLOTS = 0>
 __device__ __forceinline__ void
     v41_kv_gather_hopper_impl(void const *swa_ptr,
                               void const *topk_ptr,
                               void const *cache_c_ptr,
+                              void const *block_ptr,
                               void *rows_ptr,
                               void *valid_ptr,
                               int const *pos_base,
@@ -78,6 +88,7 @@ __device__ __forceinline__ void
                               int const *paged_kv_last_page_len_buffer_ptr,
                               int offset) {
   static_assert(SLIDING <= WINDOW_ROWS && SLIDING <= WINDOW, "");
+  static_assert(BLOCK_SLOTS == 0 || BLOCK, "a block buffer is the block's");
   static_assert((WINDOW_ROWS + TOPK) % CHUNK_ROWS == 0, "equal chunks");
   static_assert(HEAD_DIM % 32 == 0 && sizeof(T) == 2, "");
   constexpr int RECORD = HEAD_DIM + HEAD_DIM / 32;
@@ -89,6 +100,7 @@ __device__ __forceinline__ void
   uint8_t const *swa = static_cast<uint8_t const *>(swa_ptr);
   int const *topk = static_cast<int const *>(topk_ptr);
   uint8_t const *cache_c = static_cast<uint8_t const *>(cache_c_ptr);
+  uint8_t const *block = static_cast<uint8_t const *>(block_ptr);
   T *rows = static_cast<T *>(rows_ptr);
   int *valid = static_cast<int *>(valid_ptr);
 
@@ -101,15 +113,21 @@ __device__ __forceinline__ void
   }
   // the window ends at len (exclusive): the row's own position, or the block's
   int const len = BLOCK ? kv_len : kv_len - num_tokens + row + 1;
-  int const n = min(min(WINDOW_ROWS, WINDOW),
+  // the ring holds every position read (n <= WINDOW), or with a block buffer
+  // the window part (<= SLIDING <= WINDOW) and the buffer the block's
+  int const n = min(min(WINDOW_ROWS, BLOCK_SLOTS > 0 ? WINDOW_ROWS : WINDOW),
                     min(BLOCK ? SLIDING + num_tokens : SLIDING, len));
+  int const first_block = kv_len - num_tokens; // the block's first position
   for (int u = threadIdx.x; u < CHUNK_ROWS * PER_ROW; u += blockDim.x) {
     int const lr = u / PER_ROW, j = u % PER_ROW;
     int const r = chunk * CHUNK_ROWS + lr; // the row of the whole gather
     uint8_t const *record = nullptr;
     if (r < WINDOW_ROWS) {
       if (r < n) {
-        record = swa + ((len - n + r) % WINDOW) * RECORD;
+        int const q = len - n + r; // the position
+        record = BLOCK_SLOTS > 0 && q >= first_block
+                     ? block + (q % (BLOCK_SLOTS > 0 ? BLOCK_SLOTS : 1)) * RECORD
+                     : swa + (q % WINDOW) * RECORD;
       }
     } else {
       int const c = topk[r - WINDOW_ROWS];

@@ -104,6 +104,13 @@ On the device (patch 0026) the draft pass runs the same tasks with two additions
   `sliding_window`, not the padded width.
 - **Accepted count.** `swa_kv_store` takes an optional `dspark_accepted` `(1,)` and stores rows `t < count` only.
   This is the draft-window store of a verify pass's accepted rows.
+- **Block buffer (patch 0038).** The draft pass's `swa_kv_store` writes `swa_block (1, k, record)`, slot
+  `pos % k`, and the block gather reads positions `>= kv_len - num_tokens` from it and the window from the draft
+  layer's ring `dspark_swa_l<layer>` (written only by the heads' first shift). Without it the block store and the
+  first-shift store both write the ring; the annotated graph binds a read to the most recent writer and adds no
+  write-after-write edge, so the order of the two writes was unconstrained. The ring then needs the window only.
+  `ATTN-DEVICE-CHECK`'s block cases fill the block's ring slots with stale records, so a gather that reads the block
+  from the ring fails (about 100x the bound).
 
 The merge needs no base: in the step, the verify pass's `num_tokens` (k + 1) covers the draft's k rows.
 `ATTN-DEVICE-CHECK` checks the block cases against the CPU's block gather (`_kv_gather` with `attrs["block"]`). The metadata is 57 positions

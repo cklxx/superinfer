@@ -203,8 +203,11 @@ _NO_PRODUCER = {
 }
 
 
+DSPARK_RING = dspark_draft.RING  # + the draft layer: its window ring, beside the block buffer (patch 0038)
+
+
 def _source(key: str, produced: set[str]) -> str:
-    if key in produced or key in _META_INPUTS or key in _MODULE_INPUTS:
+    if key in produced or key in _META_INPUTS or key in _MODULE_INPUTS or key.startswith(DSPARK_RING):
         return key
     if key in _DERIVED_INPUTS and _DERIVED_INPUTS[key] in produced:
         return _DERIVED_INPUTS[key]
@@ -878,7 +881,8 @@ def _eps(w: _Wiring, op: Any) -> float:
 def _swa_kv_store(w: _Wiring, op: Any) -> None:
     w.pk.v41_swa_kv_store_layer(input=w.input(op, "q_a_kv"), weight=w.weight(op, "kv_norm.weight"),
                                 cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
-                                output=w.output(op, "swa_cache", dtype="uint8"), grid_dim=(1, 1, 1), block_dim=BLOCK,
+                                output=w.output(op, next(iter(op.outputs)), dtype="uint8"), grid_dim=(1, 1, 1),
+                                block_dim=BLOCK,
                                 head_dim=w.plan.derived["head_dim"][0], kv_offset=w.q_lora_rank, eps=_eps(w, op),
                                 pos_base=_pos_base(w, op), count=_optional(w, op, "dspark_accepted"),
                                 **_rope_args(w))
@@ -889,17 +893,26 @@ def _kv_gather(w: _Wiring, op: Any) -> None:
     rows = w.output(op, "rows")
     valid = w.side_buffer(op, "rows_valid", op.outputs["rows"][:2], dtype="int32")  # the split's mask
     window_rows = op.outputs["rows"][1] - (op.inputs["out"][1] if sparse else 0)
+    # the ring: swa_cache, or with a block buffer (patch 0038) the draft layer's own, dspark_swa_l<layer>: the step
+    # graph's first-shift store writes it; the draft plan alone reads it zeroed
+    ring = next(key for key in op.inputs if key == "swa_cache" or key.startswith(DSPARK_RING))
     # the model's window: the window rows, unless the plan pads them (the DSpark draft block's split shares)
     sliding, block = op.attrs.get("sliding_window", window_rows), bool(op.attrs.get("block"))
-    if block and ("sliding_window" not in op.attrs
-                  or sliding + op.outputs["rows"][0] > min(window_rows, op.inputs["swa_cache"][1])):
+    # the draft block's own records (patch 0038): then the ring holds the window only
+    buffer = dspark_draft.BLOCK in op.inputs
+    if block and ("sliding_window" not in op.attrs or sliding + op.outputs["rows"][0] > window_rows
+                  or (sliding if buffer else sliding + op.outputs["rows"][0]) > op.inputs[ring][1]):
         raise WiringError(f"MPK wiring: {_label(op)}: a block gather needs attrs['sliding_window'] and "
-                          f"sliding_window + rows <= its {window_rows} window rows and its ring")
-    w.pk.v41_kv_gather_layer(swa=w.input(op, "swa_cache"), topk=w.input(op, "out") if sparse else None,
+                          f"sliding_window + rows <= its {window_rows} window rows, and its ring the window "
+                          f"(and the block, without a block buffer)")
+    if ring.startswith(DSPARK_RING) and ring not in w.env:
+        w.output(op, ring, dtype="uint8", dims=tuple(op.inputs[ring]))
+    w.pk.v41_kv_gather_layer(swa=w.input(op, ring), topk=w.input(op, "out") if sparse else None,
                              cache_c=w.input(op, "kv_cache_c") if sparse else None, output=rows, valid=valid,
                              grid_dim=(w.pk.v41_gather_chunks(op.outputs["rows"][1]), op.outputs["rows"][0], 1),
                              block_dim=BLOCK, head_dim=w.plan.derived["head_dim"][0], window_rows=window_rows,
-                             sliding=sliding, pos_base=_pos_base(w, op), block=block)
+                             sliding=sliding, pos_base=_pos_base(w, op), block=block,
+                             block_buffer=w.input(op, dspark_draft.BLOCK) if buffer else None)
 
 
 def _index_q_prep(w: _Wiring, op: Any) -> None:
@@ -1318,7 +1331,7 @@ class _Wiring:
         shape = dims or tuple(op.outputs[key])
         name = self._name(op, key)
         self.created.add(name)
-        if key in {"swa_cache", "kv_cache_c", "kv_state", "kv_c", "k", "k_scale"}:
+        if key in {"swa_cache", "kv_cache_c", "kv_state", "kv_c", "k", "k_scale"} or key.startswith(DSPARK_RING):
             # init_request_resources resets the page allocator, not these model-owned
             # buffers. In particular, the indexer scores a fixed context range during
             # prefill, including cache rows the current request has not written yet.
@@ -1951,9 +1964,10 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     # window and the whole block, padded to equal split shares), the split and inverse RoPE at the base; and the
     # draft-window store of a verify pass's accepted rows (the count)
     base = new("position_base", (1,), "int32")
-    swa_d = new("swa_cache_d", (1, window + R_MAX, record), "uint8")
+    swa_d, block_d = new("swa_cache_d", (1, window + R_MAX, record), "uint8"), new("swa_block_d", (1, R_MAX, record),
+                                                                                   "uint8")
     pk.v41_swa_kv_store_layer(input=new("q_a_kv_d", (R_MAX, ql + hd)),
-                              weight=attach("kv_norm_d", (hd,), torch.bfloat16), cos=cos, sin=sin, output=swa_d,
+                              weight=attach("kv_norm_d", (hd,), torch.bfloat16), cos=cos, sin=sin, output=block_d,
                               grid_dim=grid, block_dim=BLOCK, head_dim=hd, rotary_dim=rope, kv_offset=ql, eps=eps,
                               interleaved=V41_ROPE_INTERLEAVED, pos_base=base,
                               count=new("dspark_accepted", (1,), "int32"))
@@ -1962,7 +1976,7 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     pk.v41_kv_gather_layer(swa=swa_d, topk=None, cache_c=None, output=rows_d, valid=valid_d,
                            grid_dim=(pk.v41_gather_chunks(width), R_MAX, 1), block_dim=BLOCK, head_dim=hd,
                            window_rows=width, sliding=window,
-                           pos_base=base, block=True)
+                           pos_base=base, block=True, block_buffer=block_d)
     partial_d = new("partial_d", (R_MAX, width // 64, heads, hd), "fp32")
     lse_d = new("lse_d", (R_MAX, width // 64, heads), "fp32")
     pk.v41_sparse_mla_split_layer(input=new("q_d", (R_MAX, heads, hd)), rows=rows_d, valid=valid_d, cos=cos,
