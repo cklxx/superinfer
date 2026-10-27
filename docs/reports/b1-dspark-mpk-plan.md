@@ -1,0 +1,120 @@
+# B1 DSpark + MPK: batch-1 decode toward 1000 tok/s
+
+Target set by the user 2026-10-27 ~20:30: batch-1, per-user decode toward 1000 tok/s, with DSpark speculative
+decoding running inside the MPK megakernel. Multi-user batching is not a goal. Every number below is labelled
+**measured** (a device or log record), **derived** (arithmetic on measured/stated inputs), or **estimated**
+(a roofline/model, not a measurement).
+
+## Arithmetic
+
+| quantity | value | kind / source |
+|---|---|---|
+| Target rate, batch 1 | 1000 tok/s for one user | user target |
+| Accepted tokens per DSpark step (assumption) | ~3–4 | stated in the target brief; no device acceptance rate is measured yet. The k sweep stays 1/2/4/8 until the user rules |
+| Verify-step budget | ~3–4 ms | derived: step time = accepted / rate = 3–4 tokens / 1000 tok/s |
+| Today's step | ITL p50 57.953 ms, p95 58.039 ms (17.26 tok/s decode) | **measured**, 4×H200 run 2 ([h200x4-run2-2026-10-27.md](h200x4-run2-2026-10-27.md)); pre-fix and faulty: it predates the three attention fixes below, so it is not the corrected model's baseline |
+| Required step shrink | ~15–19× | derived: 57.953 ms / 3–4 ms, before counting the extra accepted tokens |
+| Weight bytes per decode token, rank 0 | 3.81 GB average, 4.80 GB busiest rank | derived: recomputed from the run-2 `task_graph_rank0.json` per-tensor sums (independent O2 review, `/data/tmp/si-briefs/opt-review-verdicts.txt`) |
+| Weight floor | 0.79–1.00 ms per token at 4.8 TB/s per H200 | derived from the row above. Weights-only: it excludes the 81 allreduces/token and the serial event-chain latency, so the real floor is this plus 81 × alpha (world-4 alpha unmeasured) |
+| Critical path | 922 tasks, ~23 hops/layer × 40 layers | derived: si-preflight's count on the run-2 graph (fusion brief, 2026-10-27 ~21:30) |
+| Cost per hop today | ~63 µs | derived: 57.953 ms / 922. A 3–4 ms verify step needs ~4 µs/hop (3–4 ms / 922 = 3.3–4.3 µs) |
+| Graph size per token | 57,010 tasks over 2,208 events | **measured**: run-2 rank-0 log (`Total tasks: 57010, Total events: 2208`). 57.953 ms / 2,207 ≈ 26 µs per event is a derived mean over concurrent branches, not a per-hop latency |
+| Collectives | 81 allreduces/token; world-4 alpha, time and share all null in run 2 | **measured** (run-2 `report.jsonl`). The 8-rank NCCL alpha (34.68 µs, [alpha-measured-8xh200.md](alpha-measured-8xh200.md)) is never inherited for world 4; 81 × 34.68 µs = 2.81 ms would already eat most of a 3–4 ms step, which is why the world-4 NVSHMEM alpha must be measured, not assumed |
+| Batched-verify estimate (for scale) | R = 6 (k = 5): ~4.0 ms/step for a + 1 tokens on 8 cards | **estimated**, [dspark-multirow.md](dspark-multirow.md): 4.8 TB/s roofline + the 8-rank 34.68 µs alpha, draft compute excluded. Break-even at a + 1 = 1.3, 4.7× at full acceptance. Not a measurement, and not at world 4 |
+
+Reading: the weight floor (~1 ms) leaves ~2–3 ms of the step budget for the 922-hop serial chain and
+81 collectives. Hop removal (fusion) and hop-cost removal (profile-driven fixes, collective latency) are
+therefore the step-time work; DSpark supplies the accepted tokens that turn a 3–4 ms step into 1000 tok/s.
+
+## Work tracks, ranked (target brief order)
+
+1. **Correctness first** — si-green's zero-row, top-k and q-RoPE fixes (all merged, see tracker), plus
+   si-engram's reference check (script merged; device verdict pending the next rental).
+2. **Step time** — si-preflight's device profile (profiler and node scripts merged), then fixes along the
+   serial chain; si-manifest removes the NVSHMEM externs behind ptxas C7509.
+3. **Multi-row verify, R = k+1** — P-attn merged (#195); P-moe (a) merged (#210); P-index half merged
+   (top-k in #209, `index_logits` R-row grid open); si-world4's R-row dispatch/runtime wiring merged (#184).
+4. **DSpark in the kernel** — si-green, after the correctness fixes: the draft source (MTP layer in the
+   plan), acceptance and rollback in the scheduler, acceptance-rate measurement on the device. None of the
+   three is started; `execute-dspark.sh --device --dry-run` still ends `SM90 missing 1: no k + 1-row target
+   verify pass … and no k-row draft block pass` (run on main cbc52fd, 2026-10-27).
+
+Fusion tracks (fusion brief, 2026-10-27 ~21:30; metric: critical-path hops before/after on the world-4
+release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
+
+- si-preflight: P1 (attn/ffn norm into `hc_pre_apply`, −80 hops), P2 (`hc_post` + next `hc_pre_apply`, one
+  residual-mix task), P3 (`split_mixes`+`sinkhorn` into one task or prenorm's tail).
+- si-world4: E1 (`q_a_norm` as `q_b_proj` prologue, −40 hops), E2 (`silu_mul` into the w13 epilogue, −80),
+  E3 (`moe_combine` into the `experts_w2` epilogue feeding the allreduce, up to −80), K1 (split-K for
+  `o_proj`/`shared_w2`/`wv_group` against 132 SMs, reduction landing in the allreduce partial where possible).
+- Attention side, si-green owns the files, designs until taken: A1 (`kv_gather` into the split), A2
+  (`attn_inverse_rope` into the merge epilogue), A3 (`index_q_prep` into the `index_q_proj` epilogue), A4
+  (`swa_kv_store` into the `q_a_kv_proj` epilogue).
+
+## Merged PRs #184–#211 (GitHub, `gh pr list --state merged`)
+
+| PR | Step |
+|---|---|
+| #184 | O3 runtime: wire registers `max_num_batched_tokens = plan.rows`, (R,1) token tensors, `--register-only --rows R` |
+| #185 | tp_shard: per-token shapes cut at batch×rows (world 4 at rows 8 was refused) |
+| #186 | Allreduce trap: printf only in debug builds (`MPK_TRAP_PRINTF=1`), `__trap()` stays |
+| #187 | Bench reads the per-world measured alpha (world 4 reads `alpha-measured-4xh200.json`); 8-rank alpha never inherited |
+| #188 | Docs: O4 bench wiring gate recorded (device alpha unmeasured) |
+| #189 | Bench: `W4A8_PROMPT_IDS=<file>` replaces the seeded prompt with given token ids (O1) |
+| #190 | Docs: run-2 caveat, device attention over zero rows |
+| #191 | `node-reference-check.sh`: MPK world-4 ids vs DeepSeek's release `inference/` code (O1) |
+| #192 | Bench: `W4A8_PREFILL_ROWS=R` (1..8) builds the device plan at rows=R (O3; not for a device run until P-attn/P-index/P-moe land) |
+| #193 | CPU `prefill_check`: 8-row prefill passes equal token-by-token prefill (ids and logits) |
+| #194 | nvshmem-alpha: latency from chained allreduces (`alpha_us`), pipelined throughput beside it |
+| #195 | DSpark multi-row slice A step 2 (P-attn, patch 0014): kv_gather, sparse MLA split and merge run one task per token row |
+| #196 | node-reference-check review fixes (1100-id default prompt, stated tolerance, `--full` checks) |
+| #197 | Watchdog: name where workers are blocked, keep every reading, read on rank > 0 |
+| #198 | node-run / node-reference-check default to the pinned DeepSeek-V4.1-Flash-1017 @ 1bae0e10 |
+| #199 | ATTN-DEVICE-CHECK: gather/split/merge/index-top-k on the local card vs the CPU runtime (FAILs on that day's kernels) |
+| #200 | Profiler runtime: disjoint worker/scheduler slots, bounded writes, off by default |
+| #201 | O3 (a): at R > 1, rmsnorm / moe_silu_mul / moe_mul_sum_add run as one task over R rows (patch 0015) |
+| #202 | node-reference-check `--full --dspark`: a device DSpark run judged against plain greedy MPK ids |
+| #203 | `node-run3.sh`: the run-3 node plan, 10 steps with per-step timeouts and verdicts |
+| #204 | Docs: four-runbook Run 3 section |
+| #205 | `MPK_PROFILE=1`: alternating off/on profiled launches, the critical-path decoder, `node-profile.sh` |
+| #206 | Attn correctness 1 (patch 0016): the split masks rows the gather did not fill |
+| #207 | node-run3: profile step waits for `MPK-PROFILE` (est 20 / timeout 25 min); test stub fixed |
+| #208 | node-profile.sh: cap 25 min, not 10 |
+| #209 | Attn correctness 2 (patch 0017): index_topk uses a runtime per-row valid count, not the plan extent |
+| #210 | P-moe (a): packed MoE reads each expert's weights once per step (weight rows outer, live tokens inner) |
+| #211 | Attn correctness 3 (patch 0018): the split rotates the attention query (RoPE was never applied to q on the device) |
+
+## Tracker: O1–O4 and the fusion items
+
+Status at main `cbc52fd` (2026-10-27, after #211). *Merged* = on main; *in flight* = merged prerequisites
+exist, the deliverable itself does not; *not started* = no commit on main.
+
+| item | owner | status | evidence / next step |
+|---|---|---|---|
+| O1 reference check | si-engram (script via si-rank0) | in flight: script merged, device verdict pending | #189, #191, #196, #198, #202 merged. Next: `REFERENCE-CHECK:` on the next rental (node-run3 steps ref-l2 / ref-l4 / ref-full, #203) |
+| O2 packed linear / C7509 / profile | si-preflight; NVSHMEM externs si-manifest | in flight | Profiler #200, `MPK_PROFILE` #205, node-profile #208 merged; printf half of C7509 #186 merged. Open: the on-node `MPK-PROFILE:` decode of the serial chain, the packed-linear microbench at release shapes, and the NVSHMEM device-call extern removal (the O2 review calls the proposed inlining unverifiable without a compile) |
+| O3 batched prefill / R-row dispatch | si-world4 (si-h4) | in flight | #184, #185, #192, #193, #201, P-attn #195, P-moe (a) #210 merged. Open: P-moe (b) registrar wiring (`num_rows` defaults to BATCH, inert until wired, per #210), P-index `index_logits` half, a device chunked-prefill run |
+| O4 4-rank allreduce alpha | si-manifest | in flight: tooling merged, alpha unmeasured | #181 (tooling), #187 (per-world bench wiring), #194 (chained-latency alpha) merged. No `alpha-measured-4xh200.json` exists; run 2's collective share stays null until `WORLD=4 bash scripts/nvshmem-alpha.sh` runs on a rental |
+| Correctness: zero rows / top-k / q RoPE | si-green | merged | #206 (0016), #209 (0017), #211 (0018, b731c76); ATTN-DEVICE-CHECK PASS on sm_89 for all 11 cases × 2 block sizes (#211). Run-2 ITL predates all three |
+| Fusion metric CLI (`CRITICAL-PATH:`) | si-preflight | not started | No `CRITICAL-PATH` line in `scripts/`, `superinfer/` or the runbook on main; every fusion PR must report hops before/after through it |
+| P1 norm into hc_pre_apply (−80 hops) | si-preflight | not started | No patch past 0018 on main |
+| P2 hc_post + next hc_pre_apply | si-preflight | not started | — |
+| P3 split_mixes + sinkhorn | si-preflight | not started | — |
+| E1 q_a_norm into q_b_proj (−40) | si-world4 | not started | — |
+| E2 silu_mul into w13 epilogue (−80) | si-world4 | not started | — |
+| E3 moe_combine into experts_w2 epilogue (−80) | si-world4 | not started | — |
+| K1 split-K (o_proj, shared_w2, wv_group) | si-world4 | not started | — |
+| A1 kv_gather into split | si-green (design) | not started | Design only in the fusion brief |
+| A2 attn_inverse_rope into merge epilogue | si-green (design) | not started | — |
+| A3 index_q_prep into index_q_proj epilogue | si-green (design) | not started | — |
+| A4 swa_kv_store into q_a_kv_proj epilogue | si-green (design) | not started | — |
+| DSpark draft source (MTP in plan) | si-green | not started | `execute-dspark.sh --device --dry-run` on cbc52fd: `SM90 missing 1: no k + 1-row target verify pass … and no k-row draft block pass` |
+| DSpark acceptance + rollback in scheduler | si-green | not started | R-ring rollback design is in [dspark-multirow.md](dspark-multirow.md) (P-rings merged as patch 0012); no scheduler acceptance code on main |
+| DSpark acceptance-rate measurement | si-green | not started | Needs a device DSpark step; no measured acceptance exists at any k |
+
+## Not established
+
+- Any corrected-model ITL/TTFT: the first post-fix device run has not happened (run 3, #203/#204).
+- World-4 collective alpha and share of ITL; DSpark acceptance at any k; reference-token correctness
+  (O1's device verdict). The 1000 tok/s figure is a target with the derived budget above, not a projection
+  from a measured acceptance rate.
