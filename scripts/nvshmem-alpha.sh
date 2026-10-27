@@ -3,10 +3,12 @@
 #   scripts/nvshmem-alpha.sh                 # build, then mpirun -n ${WORLD:-4} under timeout ${ALPHA_TIMEOUT:-180}
 #   scripts/nvshmem-alpha.sh --compile-only  # build only (any host with nvcc, the NVSHMEM wheel and mpic++)
 # scripts/nvshmem-alpha.cu times the megakernel's own collectives at WORLD PEs: the NVLS tile allreduce of the
-# 1x5120 bf16 stream (40 tiles on 40 teams), the 1x32 argmax variant, and MPK_ALLREDUCE=allgather's put + reduction.
+# 1x5120 bf16 stream (40 tiles on 40 teams), the 1x32 argmax variant, and MPK_ALLREDUCE=allgather's put + reduction,
+# each as latency (chained: each allreduce's input from the previous output; the report's alpha_us) and pipelined
+# (back to back, steady-state throughput).
 # It writes the report the bench reads to ${ALPHA_JSON:-<out>/alpha-measured-<WORLD>xh200.json}; commit it as
 # docs/reports/artifacts/alpha-measured-4xh200.json for bench-eight-w4a8.sh --world 4. Last line:
-#   NVSHMEM-ALPHA: PASS|FAIL <PEs>: nvls ... p50 <us>, argmax ... p50 <us>, allgather ... p50 <us>; max |err| ...
+#   NVSHMEM-ALPHA: PASS|FAIL <PEs> PEs, latency (pipelined) p50: nvls ... <us> (<us>; ...), argmax ..., allgather ...
 #   NVSHMEM-ALPHA: COMPILED <binary> (sm_90a, <bytes> B)                                         (--compile-only)
 # The NVSHMEM and MPI directories resolve as the megakernel's compile does (superinfer.mpk.adapters.mirage.compile_paths).
 set -uo pipefail
