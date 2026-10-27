@@ -148,6 +148,14 @@ __device__ __forceinline__ size_t get_task_position_index(TaskId task_id) {
   return (task_id & 0xffffffff);
 }
 
+// pos % len for a queue length, a power of two (init_persistent_kernel's
+// static_assert): a 64-bit % is an out-of-line call (__cuda_sm20_rem_u64),
+// and any call in worker_kernel makes ptxas serialize every wgmma (C7509)
+__device__ __forceinline__ unsigned long long int
+    queue_slot(unsigned long long int pos, unsigned long long int len) {
+  return pos & (len - 1);
+}
+
 __device__ __forceinline__ TaskId compute_task_id(size_t iteration_num,
                                                   size_t position_index) {
   return ((iteration_num << 32) | position_index);
@@ -883,8 +891,8 @@ __device__ __forceinline__ int get_rand_sched_id(size_t event_index,
   // x *= worker_id;
   //  x *= 0xed5ad4bb;
   // x ^= x >> 11;
-  size_t x = worker_id;
-  return x / ((num_workers + num_schedulers - 1) / num_schedulers);
+  // int, not size_t: a 64-bit / is an out-of-line call (C7509, queue_slot)
+  return worker_id / ((num_workers + num_schedulers - 1) / num_schedulers);
 }
 
 __device__ __forceinline__ void
@@ -914,7 +922,8 @@ __device__ __forceinline__ void terminate_schedulers(RuntimeConfig config) {
     size_t last_event_id =
         atom_add_release_gpu_u64(&config.sched_queue_next_free_event_id[i], 1);
     st_relaxed_gpu_u64(
-        &config.sched_queues[i][last_event_id % config.per_sched_queue_len], 0);
+        &config.sched_queues[i][queue_slot(last_event_id, config.per_sched_queue_len)],
+        0);
     // Use st.relaxed to make sure sched_queue updates are visible to scheduler
     // CTAs before incrementing its last_ready_event_id
     size_t old;
@@ -1055,8 +1064,9 @@ __device__ __forceinline__ void execute_worker(RuntimeConfig config) {
       // Load task ids
       if (threadIdx.x < num_loaded_tasks) {
         task_ids[threadIdx.x] = ld_relaxed_gpu_u64(
-            &worker_queues[queue_idx][(next_task_pos[queue_idx] + threadIdx.x) %
-                                      config.per_worker_queue_len]);
+            &worker_queues[queue_idx][queue_slot(
+                next_task_pos[queue_idx] + threadIdx.x,
+                config.per_worker_queue_len)]);
       }
       __syncthreads();
       if (threadIdx.x == 0) {
@@ -1237,8 +1247,8 @@ __device__ __forceinline__ void execute_worker(RuntimeConfig config) {
             size_t last_event_pos = atom_add_release_gpu_u64(
                 &config.sched_queue_next_free_event_id[sched_id], 1);
             st_relaxed_gpu_u64(
-                &config.sched_queues[sched_id][last_event_pos %
-                                               config.per_sched_queue_len],
+                &config.sched_queues[sched_id][queue_slot(
+                    last_event_pos, config.per_sched_queue_len)],
                 event_index);
             // Use st.relaxed to make sure that the updated event_index is
             // visible to the scheduler CTA before updating its
@@ -1380,7 +1390,8 @@ __device__ __forceinline__ void execute_scheduler(RuntimeConfig config,
       // Use ld.acquire to read latest events
       EventId event_id = ld_relaxed_gpu_u64(
           &sched_queues[queue_idx]
-                       [cur_event_pos[queue_idx] % config.per_sched_queue_len]);
+                       [queue_slot(cur_event_pos[queue_idx],
+                                   config.per_sched_queue_len)]);
       EventDesc e = config.all_events[event_id];
       if (is_termination_event(event_id, e)) {
         // terminate all workers
@@ -1389,8 +1400,8 @@ __device__ __forceinline__ void execute_scheduler(RuntimeConfig config,
             size_t last_task_id =
                 worker_queue_next_free_task_pos[i - my_first_worker]++;
             st_relaxed_gpu_u64(
-                &config.worker_queues[i][last_task_id %
-                                         config.per_worker_queue_len],
+                &config.worker_queues[i][queue_slot(
+                    last_task_id, config.per_worker_queue_len)],
                 0);
             atom_add_release_gpu_u64(&config.worker_queue_last_ready_task_id[i],
                                      1);
@@ -1425,7 +1436,8 @@ __device__ __forceinline__ void execute_scheduler(RuntimeConfig config,
               worker_queue_next_free_task_pos[next_worker - my_first_worker]++;
           st_relaxed_gpu_u64(
               &config.worker_queues[next_worker]
-                                   [last_task_id % config.per_worker_queue_len],
+                                   [queue_slot(last_task_id,
+                                               config.per_worker_queue_len)],
               compute_task_id(iteration_num + 1, 1 /*begin_task_graph*/));
           // Use st.relaxed to make sure writes to worker_queues is visible to
           // worker CTAs before we increase its last_ready_task_id
@@ -1463,8 +1475,8 @@ __device__ __forceinline__ void execute_scheduler(RuntimeConfig config,
                                                   my_first_worker]++;
               st_relaxed_gpu_u64(
                   &config
-                       .worker_queues[next_worker][last_task_id %
-                                                   config.per_worker_queue_len],
+                       .worker_queues[next_worker][queue_slot(
+                           last_task_id, config.per_worker_queue_len)],
                   compute_task_id(iteration_num, position_index));
               // Use st.relaxed to make sure writes to worker_queues is visible
               // to worker CTAs before we increase its last_ready_task_id
@@ -1518,7 +1530,8 @@ __device__ __forceinline__ void execute_scheduler(RuntimeConfig config,
               worker_queue_next_free_task_pos[next_worker - my_first_worker]++;
           st_relaxed_gpu_u64(
               &config.worker_queues[next_worker]
-                                   [last_task_id % config.per_worker_queue_len],
+                                   [queue_slot(last_task_id,
+                                               config.per_worker_queue_len)],
               compute_task_id(iteration_num, i));
           // Use st.relaxed to make sure writes to worker_queues is visible to
           // worker CTAs before we increase its last_ready_task_id
@@ -1811,8 +1824,13 @@ extern "C" void
   // MoE m-split (grid_dim.y>1) multiplies per-worker dispatch count — w2 at
   // Y=14 adds ~28 tasks per worker per MoE layer per iter, so 2048 is not
   // enough at 21 layers × multiple iters. Bump to 8192.
-  global_runtime_config.per_worker_queue_len = 8192;
-  global_runtime_config.per_sched_queue_len = 4096;
+  constexpr unsigned long long int WORKER_QUEUE_LEN = 8192,
+                                   SCHED_QUEUE_LEN = 4096;
+  static_assert((WORKER_QUEUE_LEN & (WORKER_QUEUE_LEN - 1)) == 0 &&
+                    (SCHED_QUEUE_LEN & (SCHED_QUEUE_LEN - 1)) == 0,
+                "queue_slot masks: the queue lengths are powers of two");
+  global_runtime_config.per_worker_queue_len = WORKER_QUEUE_LEN;
+  global_runtime_config.per_sched_queue_len = SCHED_QUEUE_LEN;
   global_runtime_config.num_gpus = npes;
   global_runtime_config.my_gpu_id = mype;
   global_runtime_config.num_graphs = 1;
