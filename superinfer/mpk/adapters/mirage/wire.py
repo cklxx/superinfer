@@ -1293,8 +1293,9 @@ class WiredKernel:
         return self._sequence[n]
 
 
-def _meta_tensors(torch: Any, max_seq_length: int, max_num_pages: int, device: str) -> dict[str, Any]:
-    """One request row, one batched token: mpk.py compensate_meta_tensors' defaults at those sizes. The indices
+def _meta_tensors(torch: Any, max_seq_length: int, max_num_pages: int, device: str, rows: int = 1) -> dict[str, Any]:
+    """One request row, `rows` batched tokens (the plan's R: a prefill chunk or a DSpark block): mpk.py
+    compensate_meta_tensors' defaults at those sizes, input/output tokens one per batched token. The indices
     snapshot is passed too, so PersistentKernel does not allocate it itself (persistent_kernel.py:519)."""
     def i32(*shape: int, fill: int = 0) -> Any:
         return torch.full(shape, fill, dtype=torch.int32, device=device)
@@ -1302,7 +1303,8 @@ def _meta_tensors(torch: Any, max_seq_length: int, max_num_pages: int, device: s
     def i64(*shape: int) -> Any:
         return torch.zeros(shape, dtype=torch.int64, device=device)
 
-    return {"step": i32(1), "tokens": i64(1, max_seq_length), "input_tokens": i64(1, 1), "output_tokens": i64(1, 1),
+    return {"step": i32(1), "tokens": i64(1, max_seq_length), "input_tokens": i64(rows, 1),
+            "output_tokens": i64(rows, 1),
             "num_new_tokens": i32(1, fill=1), "prompt_lengths": i32(1), "qo_indptr_buffer": i32(2),
             "paged_kv_indptr_buffer": i32(2), "paged_kv_indices_buffer": i32(max_num_pages),
             "paged_kv_last_page_len_buffer": i32(1), "paged_kv_indices_snapshot": i32(max_num_pages)}
@@ -1366,7 +1368,7 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
 
     pages = -(-length // PAGE_SIZE)
-    meta = _meta_tensors(torch, length, pages, device) | dict(extra_meta or {})
+    meta = _meta_tensors(torch, length, pages, device, rows=getattr(plan, "rows", 1)) | dict(extra_meta or {})
     for op in plan.ops:  # an Engram module's host-fed inputs: zeroed buffers the caller writes before each launch
         for key, shape in op.inputs.items():
             if key in _MODULE_INPUTS and key not in meta:
@@ -1380,7 +1382,9 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     pk = pkm.PersistentKernel(
         mode="offline", world_size=1 if alone else shard.world,
         mpi_rank=shard.rank if shard is not None else 0, num_workers=workers, num_local_schedulers=schedulers,
-        num_remote_schedulers=0, max_seq_length=length, max_num_batched_requests=1, max_num_batched_tokens=1,
+        num_remote_schedulers=0, max_seq_length=length, max_num_batched_requests=1,
+        # R tokens per iteration: offline prepare_next_batch feeds a prefill min(R, prompt left) tokens a pass
+        max_num_batched_tokens=getattr(plan, "rows", 1),
         max_num_pages=pages, page_size=PAGE_SIZE, meta_tensors=meta, profiler_tensor=None, trace_name="",
         spec_decode_config=None, use_cutlass_kernel=True)
     wiring = _Wiring(pk, pkm, torch, plan, weights, meta, shard=shard, host_tables=host_tables)
@@ -1817,7 +1821,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
                   packed_release: bool = False, world: int = 1, rank: int = 0,
                   compile_to: Path | None = None, engram_host: bool = False, drop_engram: bool = False,
                   dspark_heads_rows: int | None = None, dspark_step_k: int | None = None,
-                  engram_windows: bool = False, engram_tokenizer: Path | None = None) -> int:
+                  engram_windows: bool = False, engram_tokenizer: Path | None = None, rows: int = 1) -> int:
     """No GPU. Register every op of the full plan on one offline native PersistentKernel, as `wire_plan` does,
     and stop before compile. `source` is a checkpoint directory (its tensors loaded and fused, as on the device) or
     a bare config.json: then every plan weight is an uninitialized CPU tensor of the plan's shape and dtype
@@ -1874,7 +1878,7 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             else dspark_heads.build_dspark_heads_plan(cfg, rows=dspark_heads_rows) if dspark_heads_rows is not None
             else dspark_step.build_dspark_step_plan(cfg, k=dspark_step_k) if dspark_step_k is not None
             else build_v41_graph(cfg, seq_len=len(prompt), max_new=tokens, argmax_tasks=1,
-                                 drop_engram_layers=drop_engram, **diagnostic.plan_options()))
+                                 drop_engram_layers=drop_engram, rows=rows, **diagnostic.plan_options()))
     if engram_windows:
         from superinfer.mpk.builders.engram import build_ngram_op
 
@@ -2003,6 +2007,9 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
         except WiringError as exc:
             print(f"REGISTER-ONLY refused after {done} of {len(plan.ops)} ops: {exc}")
             return 1
+        if rows > 1:
+            print(f"REGISTER-ONLY rows {rows}: max_num_batched_tokens {pk.max_num_batched_tokens}, input/output tokens "
+                  f"{tuple(pk.meta_tensors['input_tokens'].shape)}/{tuple(pk.meta_tensors['output_tokens'].shape)}")
         print(f"REGISTER-ONLY PASS: {done} of {len(plan.ops)} ops registered")
         if compile_to is None:
             pk.__finalized__ = True
@@ -2041,6 +2048,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="with --engram-host: the windows from engram_ngram over the token buffer (TaskType 190)")
     p.add_argument("--engram-tokenizer", type=Path, metavar="TOKENIZER_JSON",
                    help="with --engram-windows: the real compression lut (engram_host.token_table), not a placeholder")
+    p.add_argument("--rows", type=int, default=1,
+                   help="with --register-only: R tokens per pass (build_v41_graph rows=R, max_num_batched_tokens=R)")
     p.add_argument("--drop-engram", action="store_true",
                    help="with --register-only: the decoder without its Engram lookups (the W4A8_DROP_ENGRAM scope)")
     p.add_argument("--dspark-heads", type=int, metavar="ROWS",
@@ -2080,7 +2089,7 @@ def main(argv: list[str] | None = None) -> int:
                              rank=a.rank, compile_to=a.compile_to, engram_host=a.engram_host,
                              drop_engram=a.drop_engram, dspark_heads_rows=a.dspark_heads,
                              dspark_step_k=a.dspark_step, engram_windows=a.engram_windows,
-                             engram_tokenizer=a.engram_tokenizer)
+                             engram_tokenizer=a.engram_tokenizer, rows=a.rows)
     if a.smoke:
         return smoke(a.smoke, a.tokens, [int(t) for t in a.prompt.split(",")])
     p.error("one of --smoke, --compile-only, --register-only or --coverage")
