@@ -13,6 +13,8 @@
 //            pre_apply's epilogue (patch 0021; wire.py fuses an rmsnorm that is x's only reader)
 // prenorm    trunk, fn fp32 [MIXES, HC * HIDDEN]  ->  mixes fp32 [BATCH, MIXES] = trunk @ fn^T * rsqrt(mean(trunk^2)
 //            + eps); MIXES = (2 + HC) * HC
+// prenorm_partial / split_partial  prenorm over G tasks, each a K slice: partial dots and squares, reduced by the
+//            split (patch 0023; wire.py, MPK_HC_PRENORM_SPLIT)
 // split      mixes, scale fp32 [3], base fp32 [MIXES]  ->  pre = sigmoid(m * scale0 + base) + pre_eps, post =
 //            sigmoid(m * scale1 + base) * post_mult [BATCH, HC], comb = m * scale2 + base [BATCH, HC * HC]
 // sinkhorn   comb  ->  comb: row softmax + eps, column normalise, then ITERS - 1 rounds of row and column
@@ -156,6 +158,88 @@ __device__ __forceinline__ void v41_hc_split_mixes_hopper_impl(void const *mixes
       post[b * HC + m - HC] = 1.0f / (1.0f + expf(-(v * scale[1] + base[m]))) * post_mult;
     } else {
       comb[b * HC * HC + m - 2 * HC] = v * scale[2] + base[m];
+    }
+  }
+}
+
+// prenorm, wide (patch 0023): G tasks, each a CHUNK = HC * HIDDEN / G slice of the trunk's K columns, write per row
+// the slice's MIXES partial dots with fn and its partial sum of squares: partial [BATCH, G * (MIXES + 1)], task g's
+// MIXES + 1 at column g * (MIXES + 1); the pointers come offset to the task's slice (MPK's (1, -1, -1) maps), the row
+// strides are the full widths. One warp per mix, 16-byte fn loads; every warp sums the squares itself.
+template <typename T, int BATCH, int HC, int HIDDEN, int MIXES, int G>
+__device__ __forceinline__ void v41_hc_prenorm_partial_hopper_impl(void const *trunk_ptr, void const *fn_ptr,
+                                                                   void *partial_ptr, int rows = BATCH) {
+  constexpr int K = HC * HIDDEN, CHUNK = K / G, STRIDE = G * (MIXES + 1);
+  static_assert(K % G == 0 && CHUNK % 4 == 0, "a slice is whole 16-byte fn loads");
+  T const *trunk = static_cast<T const *>(trunk_ptr);
+  float const *fn = static_cast<float const *>(fn_ptr);
+  float *partial = static_cast<float *>(partial_ptr);
+  int const warp = threadIdx.x / 32, lane = threadIdx.x % 32, warps = blockDim.x / 32;
+  for (int b = 0; b < rows; b++) {
+    T const *t = trunk + static_cast<size_t>(b) * K;
+    float ss = 0.0f;
+    for (int k = lane; k < CHUNK; k += 32) {
+      float const v = static_cast<float>(t[k]);
+      ss += v * v;
+    }
+    ss = v41_hc_warp_sum(ss);
+    for (int m = warp; m < MIXES; m += warps) {
+      float const *f = fn + static_cast<size_t>(m) * K;
+      float acc = 0.0f;
+      for (int k = 4 * lane; k < CHUNK; k += 128) {
+        float4 const w = *reinterpret_cast<float4 const *>(f + k);
+        acc += static_cast<float>(t[k]) * w.x + static_cast<float>(t[k + 1]) * w.y +
+               static_cast<float>(t[k + 2]) * w.z + static_cast<float>(t[k + 3]) * w.w;
+      }
+      acc = v41_hc_warp_sum(acc);
+      if (lane == 0) {
+        partial[b * STRIDE + m] = acc;
+      }
+    }
+    if (threadIdx.x == 0) {
+      partial[b * STRIDE + MIXES] = ss;
+    }
+  }
+}
+
+// split, from prenorm's G partials (patch 0023): mixes[m] = sum_g dot[g][m] * rsqrt(sum_g ss[g] / K + eps), then
+// split_mixes_impl's formulas. One warp per mix; every warp reduces the squares itself.
+template <int BATCH, int HC, int HIDDEN, int G>
+__device__ __forceinline__ void v41_hc_split_partial_hopper_impl(void const *partial_ptr, void const *scale_ptr,
+                                                                 void const *base_ptr, void *pre_ptr, void *post_ptr,
+                                                                 void *comb_ptr, float eps, float pre_eps,
+                                                                 float post_mult, int rows = BATCH) {
+  constexpr int K = HC * HIDDEN, MIXES = (2 + HC) * HC, STRIDE = G * (MIXES + 1);
+  float const *partial = static_cast<float const *>(partial_ptr);
+  float const *scale = static_cast<float const *>(scale_ptr);
+  float const *base = static_cast<float const *>(base_ptr);
+  float *pre = static_cast<float *>(pre_ptr);
+  float *post = static_cast<float *>(post_ptr);
+  float *comb = static_cast<float *>(comb_ptr);
+  int const warp = threadIdx.x / 32, lane = threadIdx.x % 32, warps = blockDim.x / 32;
+  for (int b = 0; b < rows; b++) {
+    float const *p = partial + b * STRIDE;
+    float ss = 0.0f;
+    for (int g = lane; g < G; g += 32) {
+      ss += p[g * (MIXES + 1) + MIXES];
+    }
+    float const rms = rsqrtf(v41_hc_warp_sum(ss) / K + eps);
+    for (int m = warp; m < MIXES; m += warps) {
+      float acc = 0.0f;
+      for (int g = lane; g < G; g += 32) {
+        acc += p[g * (MIXES + 1) + m];
+      }
+      acc = v41_hc_warp_sum(acc);
+      if (lane == 0) {
+        float const v = acc * rms;
+        if (m < HC) {
+          pre[b * HC + m] = 1.0f / (1.0f + expf(-(v * scale[0] + base[m]))) + pre_eps;
+        } else if (m < 2 * HC) {
+          post[b * HC + m - HC] = 1.0f / (1.0f + expf(-(v * scale[1] + base[m]))) * post_mult;
+        } else {
+          comb[b * HC * HC + m - 2 * HC] = v * scale[2] + base[m];
+        }
+      }
     }
   }
 }

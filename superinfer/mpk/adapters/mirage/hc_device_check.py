@@ -55,11 +55,12 @@ def device_arch() -> str | None:
     return f"{major}{minor}" + ("a" if major == "9" else "")
 
 
-def build(compiler: str, arch: str, out: Path, *, batch: int, hc: int, hidden: int, iters: int) -> ctypes.CDLL:
+def build(compiler: str, arch: str, out: Path, *, batch: int, hc: int, hidden: int, iters: int,
+          split: int = 64) -> ctypes.CDLL:
     cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{TASKS / 'hopper'}", f"-I{TASKS / 'common'}",
            f"-I{HERE / 'runtime/include/mirage/persistent_kernel'}", f"-DHC_BATCH={batch}", f"-DHC_MULT={hc}",
-           f"-DHC_HIDDEN={hidden}", f"-DHC_ITERS={iters}", str(HARNESS), "-o", str(out)]
+           f"-DHC_HIDDEN={hidden}", f"-DHC_ITERS={iters}", f"-DHC_SPLIT={split}", str(HARNESS), "-o", str(out)]
     host = os.environ.get("NVCC_CCBIN") or shutil.which("g++-14")  # nvcc 12.8 rejects gcc 15
     if host:
         cmd[1:1] = ["-ccbin", host]
@@ -67,6 +68,8 @@ def build(compiler: str, arch: str, out: Path, *, batch: int, hc: int, hidden: i
     lib = ctypes.CDLL(str(out))
     lib.hc_pre_apply_norm.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_post_pre_apply.argtypes = [ctypes.c_void_p] * 8 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
+    lib.hc_prenorm_wide.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_float] * 3 + [ctypes.c_int, ctypes.c_int]
+    lib.hc_time.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
     lib.hc_prenorm.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_split.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_sinkhorn.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int, ctypes.c_int]
@@ -91,6 +94,9 @@ def worst(got: torch.Tensor, want: torch.Tensor) -> tuple[float, float]:
     return float(d.max()), float((d / ulp).max())
 
 
+# --time: hc_time's order (hc_device_harness.cu)
+HC_TIME_TASKS = ("hc_pre_apply", "hc_pre_apply_norm", "hc_prenorm", "hc_prenorm_partial (x SPLIT CTAs)", "hc_split_mixes",
+                 "hc_split_partial", "hc_sinkhorn", "hc_post", "hc_post_pre_apply_norm")
 SENTINEL = 7.0  # what a row past the active ones holds before and after a task (exact in BF16)
 
 
@@ -153,6 +159,17 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
     run("hc_prenorm", _p(trunk), _p(w["fn"]), _p(out), attrs["norm_eps"])
     compare("hc_prenorm", "hc_mixes", out, want, before)
 
+    # prenorm over the K-split tasks, then the split from their partials (patch 0023): against the CPU prenorm and
+    # split_mixes in turn (the mixes stay fp32 between them, as the partials do)
+    want = cpu_op("hc_split_mixes", attrs, {"hc_mixes": cpu_op("hc_prenorm", attrs, {"hc_trunk": trunk}, w)["hc_mixes"]},
+                  w)
+    got = {"hc_pre_mix": blank(batch, hc), "hc_post_mix": blank(batch, hc), "hc_comb": blank(batch, hc, hc)}
+    before = {k: v.clone() for k, v in got.items()}
+    run("hc_prenorm_wide", _p(trunk), _p(w["fn"]), _p(w["scale"]), _p(w["base"]), *(_p(got[k]) for k in got),
+        attrs["norm_eps"], attrs["pre_eps"], attrs["post_mult"])
+    for k in want:
+        compare("hc_prenorm_wide", k, got[k], want[k], before[k])
+
     want = cpu_op("hc_split_mixes", attrs, {"hc_mixes": m}, w)
     got = {"hc_pre_mix": blank(batch, hc), "hc_post_mix": blank(batch, hc), "hc_comb": blank(batch, hc, hc)}
     before = {k: v.clone() for k, v in got.items()}
@@ -197,6 +214,9 @@ def main(argv: list[str] | None = None) -> int:
                    "from N on must come back unchanged [R]")
     p.add_argument("--threads", default="128,256", help="blockDim.x values, each a multiple of 32")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--split", type=int, default=64, help="G, the wide prenorm's tasks (MPK_HC_PRENORM_SPLIT) [64]")
+    p.add_argument("--time", action="store_true", help="instead of the check: kernel-only microseconds per launch of "
+                   "each task at R rows, warmed up, one `HC-TASK-TIME <task> <us>` line each")
     a = p.parse_args(argv)
     if a.active is not None and not 1 <= a.active <= a.batch:
         print(f"HC-DEVICE-CHECK: FAIL --active {a.active} outside [1, R = {a.batch}]")
@@ -211,9 +231,20 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with tempfile.TemporaryDirectory(prefix="hc-device-") as tmp:
             lib = build(compiler, arch, Path(tmp) / "harness.so", batch=a.batch, hc=attrs["hc_mult"], hidden=hidden,
-                        iters=attrs["iters"])
+                        iters=attrs["iters"], split=a.split)
             if lib.hc_device_count() < 1:
                 print("HC-DEVICE-CHECK: SKIP no CUDA device (cudaGetDeviceCount)")
+                return 0
+            if a.time:
+                for threads in (int(n) for n in a.threads.split(",")):
+                    us = (ctypes.c_float * len(HC_TIME_TASKS))()
+                    rc = lib.hc_time(ctypes.addressof(us), a.active or a.batch, threads, 200)
+                    if rc != 0:
+                        raise RuntimeError(f"hc_time: CUDA error {rc}")
+                    for task, t in zip(HC_TIME_TASKS, us, strict=True):
+                        print(f"HC-TASK-TIME {task.replace('SPLIT', str(a.split))} {t:.1f} us (R {a.batch}, "
+                              f"{a.active or a.batch} active, {threads} threads, sm_{arch})")
+                print(f"HC-TASK-TIME: {len(HC_TIME_TASKS)} tasks timed, kernel only, warmed up")
                 return 0
             rows = []
             for threads in (int(n) for n in a.threads.split(",")):
@@ -228,7 +259,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     err, ulps = max(r[0] for r in rows), max(r[1] for r in rows)
     ok = ulps <= 1.0
-    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 9 hc tasks x {len(a.threads.split(','))} block "
+    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 10 hc tasks x {len(a.threads.split(','))} block "
           f"sizes, hc_mult {attrs['hc_mult']}, hidden {hidden}, R {a.batch} rows"
           f"{'' if a.active is None else f' (step of {a.active}, rows past it unchanged)'}: max |d| {err:.3e}, "
           f"{ulps:.3f} BF16 ulp (bound 1)")

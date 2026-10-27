@@ -246,6 +246,17 @@ def post_fusions(plan: Any) -> dict[int, Any]:
             if op.name == "hc_post" and nxt.name == "hc_pre_apply" and "dspark_output" not in nxt.attrs}
 
 
+def prenorm_split(hc: int, hidden: int) -> int:
+    """G, the tasks one hc_prenorm runs over (patch 0023): MPK_HC_PRENORM_SPLIT [64], each a K = hc * hidden slice
+    of whole 16-byte fn loads; 1 is the one-task prenorm. Its partials are reduced in hc_split_mixes, the next task,
+    so the site keeps its hops; on a 4070 Ti 78.5 us becomes 3.5 + 2.8 (hc_device_check --time)."""
+    g = int(os.environ.get("MPK_HC_PRENORM_SPLIT", "64"))
+    k = hc * hidden
+    if g < 1 or k % g or (k // g) % 4:
+        raise WiringError(f"MPK wiring: MPK_HC_PRENORM_SPLIT {g} does not split K = {k} into slices of 4n columns")
+    return g
+
+
 def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
     """Resolve emitted ops only; this structural audit does not validate omitted model features.
 
@@ -1014,17 +1025,23 @@ def _hc(w: _Wiring, op: Any) -> None:
             (dst,), (key,) = norm.outputs, norm.weights
             w.pk.v41_hc_pre_apply_layer(w.input(op, "hc_trunk"), w.input(op, "hc_pre_mix"), w.output(norm, dst),
                                         norm_weight=w.weight(norm, key), eps=_eps(w, norm), **common)
-    elif op.name == "hc_prenorm":
-        w.pk.v41_hc_prenorm_layer(w.input(op, "hc_trunk"), w.weight(op, f"hc_{a['site']}_fn"),
-                                  w.output(op, "hc_mixes", dtype="fp32"), hc=hc, eps=a["norm_eps"], **common)
+    elif op.name == "hc_prenorm":  # over G tasks (prenorm_split): hc_mixes holds their partials
+        b, _, h = op.inputs["hc_trunk"]
+        g = prenorm_split(hc, h)
+        mixes = w.output(op, "hc_mixes", dtype="fp32", dims=None if g == 1 else (b, g * ((2 + hc) * hc + 1)))
+        w.pk.v41_hc_prenorm_layer(w.input(op, "hc_trunk"), w.weight(op, f"hc_{a['site']}_fn"), mixes, hc=hc,
+                                  eps=a["norm_eps"], grid_dim=(g, 1, 1), block_dim=BLOCK)
     elif op.name == "hc_split_mixes":
         b = op.outputs["hc_comb"][0]
         mixes, scale, base = (w.input(op, "hc_mixes"), w.weight(op, f"hc_{a['site']}_scale"),
                               w.weight(op, f"hc_{a['site']}_base"))
+        h = w.plan.derived["hidden_size"][0]
+        g = prenorm_split(hc, h)
         w.pk.v41_hc_split_mixes_layer(mixes, scale, base, (w.output(op, "hc_pre_mix", dtype="fp32"),
                                                            w.output(op, "hc_post_mix", dtype="fp32"),
                                                            w.output(op, "hc_comb", dtype="fp32", dims=(b, hc * hc))),
-                                      hc=hc, pre_eps=a["pre_eps"], post_mult=a["post_mult"], **common)
+                                      hc=hc, pre_eps=a["pre_eps"], post_mult=a["post_mult"],
+                                      partials=0 if g == 1 else g, norm_eps=a["norm_eps"], hidden=h, **common)
     elif op.name == "hc_sinkhorn":
         b = op.outputs["hc_comb"][0]
         comb = w.input(op, "hc_comb")

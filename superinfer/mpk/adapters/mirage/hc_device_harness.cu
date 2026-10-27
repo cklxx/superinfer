@@ -11,7 +11,7 @@
 
 using kernel::bfloat16;
 
-constexpr int BATCH_ = HC_BATCH, HC_ = HC_MULT, HIDDEN_ = HC_HIDDEN, ITERS_ = HC_ITERS;
+constexpr int BATCH_ = HC_BATCH, HC_ = HC_MULT, HIDDEN_ = HC_HIDDEN, ITERS_ = HC_ITERS, SPLIT_ = HC_SPLIT;
 
 constexpr int MIXES = (2 + HC_) * HC_;
 constexpr size_t TRUNK = sizeof(bfloat16) * BATCH_ * HC_ * HIDDEN_, X = sizeof(bfloat16) * BATCH_ * HIDDEN_;
@@ -47,6 +47,20 @@ __global__ void post_pre_apply_kernel(void const *x, void const *trunk, void con
                                       void const *pre, void const *w, void *out, void *y, float eps, int rows) {
   kernel::v41_hc_post_pre_apply_hopper_impl<bfloat16, BATCH_, HC_, HIDDEN_, NORM>(x, trunk, post, comb, pre, w, out,
                                                                                   y, eps, rows);
+}
+
+// the wide prenorm: task g of SPLIT_ gets its K slice and its partial columns, as MPK's (1, -1, -1) maps hand them
+constexpr int CHUNK = HC_ * HIDDEN_ / SPLIT_;
+__global__ void prenorm_partial_kernel(void const *trunk, void const *fn, void *partial, int rows) {
+  int const g = blockIdx.x;
+  kernel::v41_hc_prenorm_partial_hopper_impl<bfloat16, BATCH_, HC_, HIDDEN_, MIXES, SPLIT_>(
+      static_cast<bfloat16 const *>(trunk) + g * CHUNK, static_cast<float const *>(fn) + g * CHUNK,
+      static_cast<float *>(partial) + g * (MIXES + 1), rows);
+}
+__global__ void split_partial_kernel(void const *partial, void const *scale, void const *base, void *pre, void *post,
+                                     void *comb, float eps, float pre_eps, float post_mult, int rows) {
+  kernel::v41_hc_split_partial_hopper_impl<BATCH_, HC_, HIDDEN_, SPLIT_>(partial, scale, base, pre, post, comb, eps,
+                                                                         pre_eps, post_mult, rows);
 }
 
 static void *up(void const *host, size_t bytes) {
@@ -103,6 +117,24 @@ extern "C" int hc_prenorm(void const *trunk, void const *fn, void *mixes, float 
   return down(mixes, dm, out);
 }
 
+// prenorm over SPLIT_ tasks, then the split from their partials (patch 0023)
+extern "C" int hc_prenorm_wide(void const *trunk, void const *fn, void const *scale, void const *base, void *pre,
+                               void *post, void *comb, float eps, float pre_eps, float post_mult, int rows,
+                               int threads) {
+  size_t const fn_bytes = sizeof(float) * MIXES * HC_ * HIDDEN_;
+  void *dt = up(trunk, TRUNK), *df = up(fn, fn_bytes), *ds = up(scale, 3 * sizeof(float));
+  void *db = up(base, sizeof(float) * MIXES), *dpart = up(nullptr, sizeof(float) * BATCH_ * SPLIT_ * (MIXES + 1));
+  void *dpre = up(pre, MIX), *dpost = up(post, MIX), *dc = up(comb, COMB);
+  prenorm_partial_kernel<<<SPLIT_, threads>>>(dt, df, dpart, rows);
+  split_partial_kernel<<<1, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, rows);
+  cudaFree(dt);
+  cudaFree(df);
+  cudaFree(ds);
+  cudaFree(db);
+  cudaFree(dpart);
+  return down(pre, dpre, MIX) | down(post, dpost, MIX) | down(comb, dc, COMB);
+}
+
 extern "C" int hc_split(void const *mixes, void const *scale, void const *base, void *pre, void *post, void *comb,
                         float pre_eps, float post_mult, int rows, int threads) {
   void *dm = up(mixes, sizeof(float) * BATCH_ * MIXES), *ds = up(scale, 3 * sizeof(float));
@@ -150,4 +182,69 @@ extern "C" int hc_post(void const *x, void const *trunk, void const *post, void 
   cudaFree(dp);
   cudaFree(dc);
   return down(out, dout, TRUNK);
+}
+
+// --time: kernel-only microseconds per launch of each task at `rows`, on device buffers (zeros; the tasks' time does
+// not depend on the values), after a warm-up that brings the card out of its idle clocks (an idle card runs a 1-CTA
+// kernel ~8x slower). us[] in the order of HC_TIME_TASKS in hc_device_check.py.
+__global__ void spin_kernel(long long cycles) {
+  long long const t = clock64();
+  while (clock64() - t < cycles) {
+  }
+}
+
+template <class F> static float time_us(F launch, int reps) {
+  cudaEvent_t a, b;
+  cudaEventCreate(&a);
+  cudaEventCreate(&b);
+  launch();
+  cudaDeviceSynchronize();
+  cudaEventRecord(a);
+  for (int i = 0; i < reps; i++) {
+    launch();
+  }
+  cudaEventRecord(b);
+  cudaEventSynchronize(b);
+  float ms = 0.0f;
+  cudaEventElapsedTime(&ms, a, b);
+  cudaEventDestroy(a);
+  cudaEventDestroy(b);
+  return 1e3f * ms / reps;
+}
+
+static void *zeros(size_t bytes) {
+  void *p = nullptr;
+  cudaMalloc(&p, bytes);
+  cudaMemset(p, 0, bytes);
+  return p;
+}
+
+extern "C" int hc_time(float *us, int rows, int threads, int reps) {
+  void *t = zeros(TRUNK), *t2 = zeros(TRUNK), *x = zeros(X), *y = zeros(X), *w = zeros(sizeof(bfloat16) * HIDDEN_);
+  void *pre = zeros(MIX), *post = zeros(MIX), *comb = zeros(COMB), *mixes = zeros(sizeof(float) * BATCH_ * MIXES);
+  void *fn = zeros(sizeof(float) * MIXES * HC_ * HIDDEN_), *scale = zeros(3 * sizeof(float));
+  void *base = zeros(sizeof(float) * MIXES), *part = zeros(sizeof(float) * BATCH_ * SPLIT_ * (MIXES + 1));
+  for (int i = 0; i < 100; i++) {
+    spin_kernel<<<1, 32>>>(5000000);
+  }
+  cudaDeviceSynchronize();
+  int n = 0;
+  us[n++] = time_us([&] { pre_apply_kernel<<<1, threads>>>(t, pre, x, rows); }, reps);
+  us[n++] = time_us([&] { pre_apply_norm_kernel<<<1, threads>>>(t, pre, w, x, 1e-6f, rows); }, reps);
+  us[n++] = time_us([&] { prenorm_kernel<<<1, threads>>>(t, fn, mixes, 1e-6f, rows); }, reps);
+  us[n++] = time_us([&] { prenorm_partial_kernel<<<SPLIT_, threads>>>(t, fn, part, rows); }, reps);
+  us[n++] = time_us([&] { split_kernel<<<1, threads>>>(mixes, scale, base, pre, post, comb, 0.0f, 2.0f, rows); },
+                    reps);
+  us[n++] = time_us([&] {
+    split_partial_kernel<<<1, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f, rows);
+  }, reps);
+  us[n++] = time_us([&] { sinkhorn_kernel<<<1, threads>>>(comb, comb, 1e-6f, rows); }, reps);
+  us[n++] = time_us([&] { post_kernel<<<1, threads>>>(x, t, post, comb, t2, rows); }, reps);
+  us[n++] = time_us([&] {
+    post_pre_apply_kernel<true><<<1, threads>>>(x, t, post, comb, pre, w, t2, y, 1e-6f, rows);
+  }, reps);
+  for (void *p : {t, t2, x, y, w, pre, post, comb, mixes, fn, scale, base, part}) {
+    cudaFree(p);
+  }
+  return (int)cudaGetLastError();
 }
