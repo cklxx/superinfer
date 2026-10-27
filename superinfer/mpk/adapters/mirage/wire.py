@@ -216,8 +216,8 @@ def norm_epilogues(plan: Any) -> dict[int, Any]:
     writes x without reading it (or there is none), so the pre_apply's unnormed x has no other reader. Reading `x`
     includes `residual` (_DERIVED_INPUTS). A pre_apply marked attrs["dspark_output"] keeps its x: the DSpark heads read
     it (the verify pass's features, dspark_heads.mark_features; the draft pass's pre-norm hidden, dspark_draft).
-    MPK_HC_NORM_EPILOGUE=0: none (the unfused graph, for an A/B; its rmsnorm_hopper tasks use their own eps, 1e-6f,
-    the fused one the plan's rms_norm_eps)."""
+    MPK_HC_NORM_EPILOGUE=0: none (the unfused graph, for an A/B; its rmsnorm_hopper tasks take the plan's
+    rms_norm_eps too, patch 0028)."""
     if os.environ.get("MPK_HC_NORM_EPILOGUE", "1") == "0":
         return {}
 
@@ -528,9 +528,10 @@ def _rmsnorm(w: _Wiring, op: Any) -> None:
         return
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights
     x, gamma = w.input(op, src), w.weight(op, key)
+    eps = w.plan.derived["rms_norm_eps"][0] if "rms_norm_eps" in w.plan.derived else None  # None: the task's 1e-6f
     target, keep = _prenorm(w, op)
     if target is not None:
-        w.prenorm[target.index] = (x, gamma)
+        w.prenorm[target.index] = (x, gamma, eps)
         if not keep:
             return
     # one task over the R rows steps them by the width (rms_norm_hopper_impl): an input whose rows are further apart
@@ -538,7 +539,7 @@ def _rmsnorm(w: _Wiring, op: Any) -> None:
     rows = _rows(w) and x.stride[0] == x.dim(1)
     w.pk.rmsnorm_layer(input=x, weight=gamma, output=w.output(op, dst),
                        grid_dim=(1 if rows else w.pk.max_num_batched_tokens, 1, 1), block_dim=BLOCK,
-                       rows_bounded=rows)
+                       rows_bounded=rows, eps=eps)
 
 
 def _linear_packed(w: _Wiring, x: Any, operand: tuple[Any, Any, str], out: Any, repeat: int,
@@ -574,12 +575,12 @@ def _linear(w: _Wiring, op: Any) -> None:
         return
     operand = w.packed(op, key)
     if operand is not None and op.index in w.prenorm:  # q_b_proj with q_a_norm as its prologue (PRENORM)
-        x, gamma = w.prenorm.pop(op.index)
+        x, gamma, eps = w.prenorm.pop(op.index)
         codes, scale, fmt = operand
         out = w.output(op, dst)
         w.pk.v41_linear_packed_norm_layer(input=x, gamma=gamma, weight=codes, scale=scale, output=out,
                                           grid_dim=(out.dim(1) // _packed_rows(out.dim(1), PACKED_LINEAR_TASKS), 1, 1),
-                                          block_dim=BLOCK, fmt=fmt, rows_bounded=_rows(w))
+                                          block_dim=BLOCK, fmt=fmt, rows_bounded=_rows(w), eps=eps)
         return
     if operand is not None:
         _linear_packed(w, w.input(op, src), operand, w.output(op, dst), op.repeat)
@@ -1266,7 +1267,7 @@ class _Wiring:
                       | {op.index for op in self.sinkhorns.values()})
         self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
-        self.prenorm: dict[int, tuple[Any, Any]] = {}  # a packed linear's op index -> (its norm's input, weight)
+        self.prenorm: dict[int, tuple[Any, Any, Any]] = {}  # a packed linear's op index -> its norm's x, weight, eps
 
     @staticmethod
     def _name(op: Any, key: str) -> str:
