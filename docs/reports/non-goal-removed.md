@@ -47,7 +47,7 @@ both trees). Only the MISSING text changed: `runtime factory (superinfer/models/
 
 19 audit modules: 15 deleted whole, 2 deleted in part (the executor classes in `glm53`/`kimi_k3`), 2 kept (`plan.py` for the
 dry-run, `csrc/asc_utils.cpp`). 3,091 lines of deleted files and classes, plus 6 test lines and 21 + 9 interface-surface
-entries. The audit counted 3,216 lines; the difference is the kept `glm53`/`kimi_k3`/`plan.py` remainder (101 + 159
-lines) and test files the audit did not count (`test_kv_reuse.py` 128). Every step: `BB-GATE: PASS`, with
+entries. The audit counted 3,216 lines over its 19 modules. Kept from those: `plan.py` 159 and the `glm53`/`kimi_k3`
+`build_plan` remainder (50 + 50). Added beyond the audit: `test_kv_reuse.py` 128. Every step: `BB-GATE: PASS`, with
 `BENCH-eight-W4A8: PASS dry-run planning only` (`bash /data/tmp/si-briefs/bb-gate.sh`). The full `pytest tests` suite
 named in `delete.md` was not run (black-box rule, 12:20).
