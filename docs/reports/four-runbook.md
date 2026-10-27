@@ -107,6 +107,58 @@ build logs), `system/` (nvidia-smi, topology, NVLink, packages, the environment 
 `generated/` (the kernel sources and plans the run wrote). On 2026-10-27 the tarball was 116 MB, and the pull went
 through with equal md5.
 
+## Run 3: the whole node plan, `scripts/node-run3.sh`
+
+Run 3 replaces step 5's single bench with one command that runs ten steps in order. Each step has its own timeout
+and its own verdict line, and the plan goes on past a FAIL or a timeout. Steps 1–5 above and 6–8 stay as they are.
+In step 5, start this instead:
+
+```
+ssh -p <port> root@<host> "cd /workspace/superinfer && export TMPDIR=/workspace/tmp CUDA_HOME=/usr/local/cuda \
+  MIRAGE_SRC=/workspace/mirage MODEL_DIR=/workspace && mkdir -p \$TMPDIR && \
+  NODE_T0=$T0 NODE_RUN3_BUDGET_MIN=<min> nohup bash scripts/node-run3.sh > /workspace/node-run3.out 2>&1 &"
+```
+
+It prints the plan first, then `STEP <n> <name>: …` as each step starts and ends:
+
+| # | step | est min | timeout min | command | verdict line |
+|---|---|---|---|---|---|
+| 1 | setup | 25 | 35 | `node-run.sh four --setup-only` (the T+30 gate as above) | `NODE-RUN four: PASS setup: …` |
+| 2 | selftest | 2 | 5 | `nvshmem-selftest.sh` | `NVSHMEM-SELFTEST:` |
+| 3 | alpha | 3 | 6 | `WORLD=4 nvshmem-alpha.sh`, report `<run>/alpha-measured-4xh200.json` | `NVSHMEM-ALPHA:` |
+| 4 | ref-l2 | 15 | 25 | `node-reference-check.sh` (layers 0–1, 64 in; it also installs the reference venv) | `REFERENCE-CHECK:` |
+| 5 | ref-l4 | 10 | 15 | `node-reference-check.sh --layers 4` (1100 in) | `REFERENCE-CHECK layers 4:` |
+| 6 | ref-full | 40 | 45 | `node-reference-check.sh --full`, only if the budget still holds it and every later step | `REFERENCE-CHECK full:` |
+| 7 | profile | 10 | 15 | `node-profile.sh`, SKIP when it is not in the tree | its PASS/FAIL line |
+| 8 | bench | 25 | 95 | `node-run.sh four --bench-only`: 2048 + 256, BENCH_WARMUP=2, `--alpha-report` from step 3 when it passed, the hang watch, the evidence | `NODE-RUN four:` |
+| 9 | bench-local | 25 | 95 | the same with `W4A8_DIAG_LOCAL_ALLREDUCE=1`, for the collective A/B | `BENCH-eight-W4A8: … DIAG …` |
+| 10 | collect | 3 | 10 | `node-collect.sh final` | `COLLECT final: <md5> …` |
+
+The estimates add up to 118 min without ref-full and 158 min with it. Copying the source in and pulling the tarball
+out add about 15 min. At $23.93/h that is about $53 (133 min) or $69 (173 min). This is longer than stage four's
+T+130, so size the rental to the plan. `NODE_RUN3_BUDGET_MIN` (default 180, counted from `NODE_T0`) only decides
+ref-full: the step runs when T+now, plus its 40 min, plus the later steps' estimates fit in the budget. Otherwise it
+is `SKIP no time: …`. A timeout is the step's own cap, not the plan's. Nothing in the plan destroys the instance:
+the coordinator destroys it at the rented time, whatever is still running.
+
+Step 9's evidence check refuses the DIAG console (the `faithful` row), so its nested `NODE-RUN four:` line is a FAIL.
+That is expected: the step's verdict is the bench line. The A/B result is the difference between step 8's ITL and
+step 9's ITL.
+
+The end is a table with one row per step: step, status (PASS / FAIL / TIMEOUT / SKIP), estimated min, measured min,
+and the verdict line. The same table is kept in `<run>/summary.tsv` as the steps end, so step 10's tarball holds
+steps 1–9. The last line is `NODE-RUN3: <n> PASS, <n> FAIL, <n> TIMEOUT, <n> SKIP of 10 steps in <min> min; <run>`.
+Each step's log is `<run>/<n>-<step>.log`, and the nested node-run directories sit inside the run directory. Pull
+the tarball from step 10 as in step 6. If the plan is cut short before step 10, run `node-collect.sh final` by hand.
+
+Desktop proof: `NODE_RUN_<STEP>` (for example `NODE_RUN_SETUP`, `NODE_RUN_REF_L2`, `NODE_RUN_BENCH_LOCAL`)
+replaces a step's command, and `NODE_RUN3_TIMEOUT_S` sets every step's timeout. In `tests/mpk/test_node_run3.py`:
+
+- a stubbed plan with a FAIL, a timeout and a budget too small for ref-full ends
+  `NODE-RUN3: 6 PASS, 1 FAIL, 1 TIMEOUT, 2 SKIP of 10 steps`;
+- with `--cpu`, the real setup fails at the T+30 gate naming the cards. Both real benches fail by name in the bench's
+  preflight, and the plan still runs every step after them.
+
 ## The desktop rehearsal
 
 ```
