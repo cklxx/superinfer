@@ -110,6 +110,20 @@ def draft_config(cfg: dict) -> dict:
     return cfg
 
 
+def draft_aliases(tensors, last: int) -> dict[str, str]:
+    """Draft-plan tensor name -> checkpoint name: the mtp.* layers as layers.*, the shared embedding and head."""
+    aliases = {"embed.weight": "embed.weight", "head.weight": "head.weight", "norm.weight": f"mtp.{last}.norm.weight"}
+    for name in tensors:
+        if name.startswith("mtp.") and name.split(".", 2)[2].startswith(("attn", "ffn", "hc_")):
+            aliases[name.replace("mtp.", "layers.", 1)] = name
+    return aliases
+
+
+def draft_index(index: weights.CheckpointIndex, aliases: dict[str, str]) -> weights.CheckpointIndex:
+    return replace(index, config=draft_config(index.config),
+                   tensors={name: index.tensors[src] for name, src in aliases.items() if src in index.tensors})
+
+
 def bind(index: weights.CheckpointIndex, world: int, max_len: int) -> CPURuntime:
     plan = build_v41_graph(index.config, seq_len=max_len - 1, max_new=1)
     pmap = weights.map_parameters(index, plan, packed_weights=True)
@@ -168,15 +182,8 @@ class Executor:
         self.target = bind(self.index, world, max_len)
         self.target.observe(self.features)
         last = self.t["num_nextn_predict_layers"] - 1
-        aliases = {"embed.weight": "embed.weight", "head.weight": "head.weight", "norm.weight": f"mtp.{last}.norm.weight"}
-        for name in self.index.tensors:
-            if name.startswith("mtp.") and name.split(".", 2)[2].startswith(("attn", "ffn", "hc_")):
-                aliases[name.replace("mtp.", "layers.", 1)] = name
-        dc = draft_config(self.cfg)
-        di = replace(
-            self.index, config=dc, tensors={name: self.index.tensors[src] for name, src in aliases.items() if src in self.index.tensors}
-        )
-        self.draft = bind(di, world, max_len)
+        aliases = draft_aliases(self.index.tensors, last)
+        self.draft = bind(draft_index(self.index, aliases), world, max_len)
         reverse = {src: name for name, src in aliases.items()}
         self.heads = {}
         head_names = {
@@ -367,6 +374,54 @@ def device(worlds: list[int]) -> int:
     return 0
 
 
+HEAD_TENSORS = ("mtp.0.main_proj.weight", "mtp.0.main_norm.weight", "mtp.2.markov_head.embed.weight",
+                "mtp.2.markov_head.head.weight", "mtp.2.confidence_head.proj.weight")
+VERIFY_TASKS = ("mtp_prepare_verify", "mtp_verify_strict", "mtp_accept_commit")  # persistent_kernel.py *_layer
+
+
+def device_plan(worlds: list[int], protocol: sc.Protocol) -> dict:
+    """What the device path would launch per speculative step, from the release headers alone (no payload, no card).
+
+    One step: one draft block pass over the k rows (golden + k-1 noise) through the 3 draft layers, the three heads
+    per row, one target pass over the golden row and the k verified drafts (k + 1 rows), and the verify/commit tasks.
+    Rows of one pass share each collective, so the count per step does not grow with k.
+    """
+    from superinfer.mpk.adapters.mirage.bind import device_weight_bytes
+    from superinfer.mpk.builders.tp_shard import rank_parameters, tp_shards
+
+    index = weights.release_index()
+    t = index.config["text_config"]
+    last = t["num_nextn_predict_layers"] - 1
+    dindex = draft_index(index, draft_aliases(index.tensors, last))
+    dplan = build_v41_graph(dindex.config, seq_len=protocol.prompt, max_new=protocol.out)
+    dmap = weights.map_parameters(dindex, dplan)
+    require(not dmap.unmapped_ops, f"draft plan ops without release tensors: {dmap.unmapped_ops[:3]}")
+    heads = {name: [index.tensors[name].dtype, list(index.tensors[name].shape)] for name in HEAD_TENSORS}
+    layouts = []
+    tplan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=sc.DROP_ENGRAM)
+    for world in worlds:
+        cut = sc.release_cut(world, protocol) if world > 1 else None
+        target_ops = len(cut["shards"][0].plan.ops) if cut else len(tplan.ops)
+        target_coll = cut["collectives"][0] if cut else 0
+        if world > 1:
+            shard = tp_shards(dplan, world, config=dindex.config)[0]
+            draft_ops, draft_coll = len(shard.plan.ops), len(shard.allreduces)
+            draft_bytes = device_weight_bytes(shard.plan, rank_parameters(dmap, dplan, shard))
+        else:
+            draft_ops, draft_coll, draft_bytes = len(dplan.ops), 0, device_weight_bytes(dplan, dmap)
+        steps = {}
+        for mode, k in POLICIES:
+            steps[f"{mode}:{k}"] = dict(
+                draft_rows=k, draft_tasks_per_rank=draft_ops, head_rows=k, target_rows=k + 1,
+                target_tasks_per_rank=target_ops, verify_tasks=len(VERIFY_TASKS),
+                collectives=draft_coll + target_coll)
+        layouts.append(dict(world=world, draft_collectives=draft_coll, target_collectives=target_coll,
+                            draft_weight_bytes_per_card=draft_bytes, steps=steps))
+    return dict(engine=sc.ENGINE, runtime="mirage", measured_on="plan", weights=dplan.weights,
+                protocol=asdict(protocol), block_size=t["dspark_block_size"], heads=heads,
+                verify_tasks=list(VERIFY_TASKS), layouts=layouts, missing_on_sm90=device_missing())
+
+
 def checkpoint_hash(index: weights.CheckpointIndex) -> str:
     h = hashlib.sha256()
     h.update((index.root / "config.json").read_bytes())
@@ -379,11 +434,13 @@ def checkpoint_hash(index: weights.CheckpointIndex) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    source = parser.add_mutually_exclusive_group(required=True)
+    source = parser.add_mutually_exclusive_group()
     source.add_argument("--model", type=Path)
     source.add_argument("--synthetic", type=Path, help="create/reuse a small real tensor checkpoint, including DSpark heads")
-    parser.add_argument("--observations", type=Path, required=True)
+    parser.add_argument("--observations", type=Path)
     parser.add_argument("--device", action="store_true", help="the MPK device path; refuses without a usable CUDA device")
+    parser.add_argument("--dry-run", action="store_true", help="with --device: print the device plan per step (CPU, release headers)")
+    parser.add_argument("--plan", type=Path, help="with --device --dry-run: write the plan JSON here, for bench-dspark.sh --dry-run --plan")
     parser.add_argument("--host-timings", type=Path, help="optional nondeterministic CPU timings, separate from deterministic observations")
     parser.add_argument("--curve", type=Path, help="persistent measured CPU scheduling curve; default: MODEL/dspark-curve-<pairing-hash>.json")
     parser.add_argument("--layout", type=int, choices=(1, 8), action="append")
@@ -391,12 +448,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--k", type=int, choices=(1, 2, 4, 8), help="select a fixed cap, or 8 for the confidence policy (default: sweep)")
     parser.add_argument("--prompt-ids", help="JSON list; overrides the seeded prompt at the requested --prompt length")
     parser.add_argument("--seed", type=int, default=0)
-    for flag, default in [("prompt", 4), ("out", 11), ("warmup", 0), ("reps", 1)]:
-        parser.add_argument("--" + flag, type=int, default=default)
+    cpu_protocol = dict(prompt=4, out=11, warmup=0, reps=1)  # the device plan defaults to single_card.PROTOCOL
+    for flag in cpu_protocol:
+        parser.add_argument("--" + flag, type=int)
     try:
         args = parser.parse_args(argv)
+        if args.device and args.dry_run:
+            protocol = replace(sc.PROTOCOL, **{f: getattr(args, f) for f in cpu_protocol if getattr(args, f) is not None})
+            plan = device_plan(args.layout or [1, 8], protocol)
+            if args.plan:
+                args.plan.parent.mkdir(parents=True, exist_ok=True)
+                args.plan.write_text(json.dumps(plan, sort_keys=True, indent=2) + "\n")
+            per = "; ".join(f"{row['world']} card{'s' if row['world'] > 1 else ''}: draft {row['steps']['spec_fixed:1']['draft_tasks_per_rank']} "
+                            f"+ target {row['steps']['spec_fixed:1']['target_tasks_per_rank']} tasks/rank + "
+                            f"{len(VERIFY_TASKS)} verify/commit, {row['draft_collectives']} + {row['target_collectives']} "
+                            f"= {row['steps']['spec_fixed:1']['collectives']} collectives/step at every k" for row in plan["layouts"])
+            print(f"DSPARK-PLAN: PASS device plan from release headers, k=1,2,4,8 and cap 8, block size {plan['block_size']}: "
+                  f"{per}; timings UNMEASURED; SM90 missing {len(plan['missing_on_sm90'])}: {'; '.join(plan['missing_on_sm90'])}")
+            return 0
         if args.device:
             return device(args.layout or [1, 8])
+        require(args.observations is not None and (args.model or args.synthetic) is not None,
+                "the CPU path needs --model or --synthetic, and --observations")
+        for flag, default in cpu_protocol.items():
+            setattr(args, flag, default if getattr(args, flag) is None else getattr(args, flag))
         require(args.prompt > 0 and args.out > 1 and args.warmup >= 0 and args.reps > 0, "invalid request protocol")
         torch.set_num_threads(1)
         torch.use_deterministic_algorithms(True)
