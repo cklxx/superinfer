@@ -1,0 +1,226 @@
+"""ATTN-DEVICE-CHECK: the SM90 attention tasks on a CUDA device, against the CPU runtime's attention ops.
+
+    python -m superinfer.mpk.adapters.mirage.attn_device_check [--config CONFIG] [--threads 128,256] [--case NAME]
+
+Builds attn_device_harness.cu (runtime/tasks/hopper: v41_kv_gather, v41_sparse_mla split + merge, v41_index_topk; one
+block per task on the runtime's grids, grid.y the token row) for the local card with nvcc and runs each case on seeded
+inputs against adapters/cpu/runtime.py on the same inputs:
+
+  attention  window records and compressed records (E4M3/UE8M0-32, the CPU pool holds them dequantized), each row's
+             top-k (its valid compressed rows, then -1), q and the sinks -> kv_gather -> split -> merge, against
+             _kv_gather -> _attend_split -> _attend_merge. `rope` cases rotate q at the layer's frequencies (layer 2, a
+             compressed layer); the others give the CPU zero frequencies, so q's rotation is the identity and only the
+             rows the query sees differ. Bound: one BF16 ulp of the row's largest output (2^-7 max |want|).
+  top-k      bf16 index logits, written slots positive, unwritten ones 0 (an unwritten index-K row scores 0) ->
+             v41_index_topk, against _index_topk over each row's valid rows c < (p_t + 1) / ratio. Exact ids.
+
+Rows: a case runs R token rows at positions kv_len - num_tokens + t; a row t >= num_tokens must stay untouched.
+Prints one line per case and `ATTN-DEVICE-CHECK: PASS|FAIL`, or `ATTN-DEVICE-CHECK: SKIP <why>` without nvcc or a
+device. The tasks are SIMT only, so an SM89 card runs them.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import math
+import os
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import torch
+
+from superinfer.mpk.adapters.cpu.runtime import _GLUE, _stored, layer_inv_freq
+from superinfer.mpk.adapters.mirage.hc_device_check import RELEASE, TASKS, device_arch, nvcc
+from superinfer.mpk.builders.deepseek_v4_1 import R_MAX, SPARSE_PAGE_SIZE, build_v41_graph
+from superinfer.mpk.builders.v41_attention import dequantize_kv_records, quantize_kv_records
+
+HERE = Path(__file__).resolve().parent
+HARNESS = HERE / "attn_device_harness.cu"
+ROWS = 4  # the harness's R: every case runs on the same R-row grids
+C_SLOTS = 18 * SPARSE_PAGE_SIZE  # compressed slots the harness holds (1152: kv_len up to 2304 at ratio 2)
+RATIO = 2  # the cases' compressed layer is C2 (layer 2)
+LAYER = 2
+
+
+@dataclass(frozen=True)
+class Case:
+    name: str
+    kind: str  # "attention", "rope" or "topk"
+    kv_len: int  # the pass ends here: row t sits at kv_len - num_tokens + t
+    num_tokens: int = 1
+
+
+CASES = (
+    Case("window 1 row, top-k empty", "attention", 1),
+    Case("window 41 rows, top-k 20", "attention", 41),
+    Case("window full, top-k 150", "attention", 301),
+    Case("window full, top-k full (control)", "attention", 1100),
+    Case("4 token rows at 37..40", "attention", 41, 4),
+    Case("q RoPE at p 1099, nothing masked", "rope", 1100),
+    Case("q RoPE at p 300", "rope", 301),
+    Case("q RoPE, 4 token rows at 1096..1099", "rope", 1100, 4),
+    Case("top-k of 20 valid", "topk", 41),
+    Case("top-k of 550 valid (control)", "topk", 1100),
+    Case("top-k, 4 token rows at 37..40", "topk", 41, 4),
+)
+
+
+def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, window: int, topk: int) -> ctypes.CDLL:
+    cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
+           f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{TASKS / 'hopper'}", f"-I{TASKS / 'common'}",
+           f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DATTN_ROWS={ROWS}", f"-DATTN_HEADS={heads}",
+           f"-DATTN_HEAD_DIM={head_dim}", f"-DATTN_RING_SLOTS={window + R_MAX}", f"-DATTN_WINDOW={window}",
+           f"-DATTN_TOPK={topk}", f"-DATTN_C_SLOTS={C_SLOTS}", f"-DATTN_PAGE_SIZE={SPARSE_PAGE_SIZE}",
+           f"-DATTN_CANDIDATES={C_SLOTS}", f"-DATTN_RATIO={RATIO}", str(HARNESS), "-o", str(out)]
+    host = os.environ.get("NVCC_CCBIN") or shutil.which("g++-14")  # nvcc 12.8 rejects gcc 15
+    if host:
+        cmd[1:1] = ["-ccbin", host]
+    subprocess.run(cmd, check=True, capture_output=True, text=True)
+    lib = ctypes.CDLL(str(out))
+    lib.attn_chain.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_int]
+    lib.attn_topk.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 3
+    return lib
+
+
+def _p(t: torch.Tensor) -> ctypes.c_void_p:
+    return ctypes.c_void_p(t.data_ptr())
+
+
+def _records(g: torch.Generator, n: int, head_dim: int) -> tuple[np.ndarray, torch.Tensor]:
+    """n random latent rows as the device stores them (E4M3/UE8M0-32 records) and as the CPU pool holds them."""
+    latent = torch.randn(max(n, 1), head_dim, generator=g).numpy()[:n]
+    records = quantize_kv_records(latent) if n else np.zeros((0, head_dim + head_dim // 32), dtype=np.uint8)
+    return records, torch.from_numpy(dequantize_kv_records(records, head_dim)).bfloat16()
+
+
+def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, seed: int) -> tuple[float, float]:
+    heads, hd, window, k = cfg["num_attention_heads"], cfg["head_dim"], cfg["sliding_window"], cfg["index_topk"]
+    slots, rows_n = window + R_MAX, case.num_tokens
+    g = torch.Generator().manual_seed(seed)
+    first = case.kv_len - rows_n  # row t's position: first + t
+    records, pooled = _records(g, case.kv_len, hd)
+    ring = np.zeros((slots, records.shape[1]), dtype=np.uint8)
+    for p in range(case.kv_len):  # the store's ring slot p % slots, later positions over earlier ones
+        ring[p % slots] = records[p]
+    valid = [(first + t + 1) // RATIO for t in range(rows_n)]
+    c_records, c_rows = _records(g, max(valid), hd)
+    cache = np.zeros((C_SLOTS, records.shape[1]), dtype=np.uint8)
+    cache[:len(c_records)] = c_records
+    topk = torch.full((ROWS, k), -1, dtype=torch.int32)
+    for t, n in enumerate(valid):  # each row's top-k: some of its valid compressed rows, then -1
+        pick = torch.randperm(n, generator=g)[:k]
+        topk[t, :len(pick)] = pick.int()
+    q = (torch.randn(ROWS, heads, hd, generator=g) * 0.5).bfloat16()
+    sink = torch.randn(heads, generator=g)
+
+    pages = math.ceil(case.kv_len / SPARSE_PAGE_SIZE)
+    pool = torch.zeros(pages, SPARSE_PAGE_SIZE, hd, dtype=torch.bfloat16)
+    pool.view(-1, hd)[:case.kv_len] = pooled
+    freq = layer_inv_freq(plan, LAYER) if case.kind == "rope" else torch.zeros(cfg["qk_rope_head_dim"] // 2,
+                                                                                 dtype=torch.float64)
+    rt = SimpleNamespace(cfg=cfg, max_model_len=case.kv_len, block_start=None, block_end=None,
+                         _pools={LAYER: pool}, _pages={0: list(range(pages))}, _inv_freqs={LAYER: freq},
+                         _c_rows={(LAYER, 0): dict(enumerate(c_rows))},
+                         weight=lambda op, key: sink)
+    op = SimpleNamespace(name="attend", layer=LAYER, attrs={}, inputs={"q": (rows_n, heads, hd), "kv_cache_c": None},
+                         outputs={"attn_out": None})
+    env = {"tokens": torch.zeros(rows_n, 1, dtype=torch.int64), "kv_cache_c": torch.tensor([LAYER]),
+           "out": topk[:rows_n].long(), "q": q[:rows_n]}
+    env |= _GLUE["kv_gather"](rt, op, env, 0, case.kv_len - 1)
+    env |= _GLUE["attend_split"](rt, op, env, 0, case.kv_len - 1)
+    want = _stored("attn_out", _GLUE["attend_merge"](rt, op, env, 0, case.kv_len - 1)["attn_out"])
+
+    rows_out = torch.zeros(ROWS, window + k, hd, dtype=torch.bfloat16)
+    out = torch.zeros(ROWS, heads * hd, dtype=torch.bfloat16)
+    rc = lib.attn_chain(ctypes.c_void_p(ring.ctypes.data), _p(topk), ctypes.c_void_p(cache.ctypes.data), _p(q),
+                        _p(sink), _p(rows_out), _p(out), rows_n, case.kv_len, hd ** -0.5, threads)
+    if rc != 0:
+        raise RuntimeError(f"attn_chain: CUDA error {rc}")
+    if out[rows_n:].abs().sum() > 0:  # a row past num_tokens: the merge must not write it
+        return math.inf, math.inf
+    d = (out[:rows_n].double() - want.double()).abs()
+    bound = want.double().abs().amax(dim=-1, keepdim=True) * 2**-7
+    return float(d.max()), float((d / bound).max())
+
+
+def topk_case(lib: ctypes.CDLL, cfg: dict, case: Case, threads: int, seed: int) -> tuple[int, int]:
+    k = cfg["index_topk"]
+    g = torch.Generator().manual_seed(seed)
+    first = case.kv_len - case.num_tokens
+    valid = [(first + t + 1) // RATIO for t in range(case.num_tokens)]
+    logits = torch.zeros(ROWS, C_SLOTS, dtype=torch.bfloat16)
+    for t, n in enumerate(valid):  # written slots score above 0; an unwritten index-K row scores exactly 0
+        logits[t, :n] = (torch.rand(n, generator=g) + 0.01).bfloat16()
+    rt = SimpleNamespace(shape=lambda: SimpleNamespace(index_topk=k))
+    cpu_logits = logits[:case.num_tokens].float().clone()
+    for t, n in enumerate(valid):
+        cpu_logits[t, n:] = -math.inf
+    want = _GLUE["index_topk"](rt, None, {"out": cpu_logits, "out_valid": torch.tensor(valid)}, 0, 0)["out"]
+    out = torch.full((ROWS, k), -1, dtype=torch.int32)
+    rc = lib.attn_topk(_p(logits), _p(out), case.num_tokens, case.kv_len, threads)
+    if rc != 0:
+        raise RuntimeError(f"attn_topk: CUDA error {rc}")
+    wrong = int((out[:case.num_tokens].long() != want).sum())
+    stray = int((out[case.num_tokens:] != -1).any(dim=-1).sum())  # rows past num_tokens the task wrote
+    return wrong, stray
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--config", type=Path, default=RELEASE, help="config.json: heads, head_dim, window, top-k, RoPE")
+    p.add_argument("--threads", default="128,256", help="blockDim.x values, each a multiple of 32")
+    p.add_argument("--case", action="append", help="run only cases whose name contains this (repeatable)")
+    p.add_argument("--seed", type=int, default=0)
+    a = p.parse_args(argv)
+    raw = json.loads(a.config.read_text())
+    cfg = dict(raw.get("text_config", raw))
+    compiler, arch = nvcc(), device_arch()
+    if compiler is None or arch is None:
+        print(f"ATTN-DEVICE-CHECK: SKIP {'no nvcc (CUDA_HOME, PATH, ~/.cache/superinfer/cuda-12.8)' if compiler is None else 'no CUDA device (nvidia-smi)'}")
+        return 0
+    cases = [c for c in CASES if not a.case or any(s in c.name for s in a.case)]
+    plan = build_v41_graph(raw, seq_len=1, max_new=1)
+    failed = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="attn-device-") as tmp:
+            lib = build(compiler, arch, Path(tmp) / "harness.so", heads=cfg["num_attention_heads"],
+                        head_dim=cfg["head_dim"], window=cfg["sliding_window"], topk=cfg["index_topk"])
+            if lib.attn_device_count() < 1:
+                print("ATTN-DEVICE-CHECK: SKIP no CUDA device (cudaGetDeviceCount)")
+                return 0
+            for case in cases:
+                for threads in (int(n) for n in a.threads.split(",")):
+                    if case.kind == "topk":
+                        wrong, stray = topk_case(lib, cfg, case, threads, a.seed)
+                        ok, what = wrong == 0 and stray == 0, f"{wrong} wrong ids, {stray} rows past num_tokens written"
+                    else:
+                        err, ratio = attention(lib, plan, cfg, case, threads, a.seed)
+                        ok = ratio <= 1.0
+                        what = (f"max |d| {err:.3e}, {ratio:.3f} of the bound" if math.isfinite(ratio)
+                                else "wrote a row past num_tokens")
+                    print(f"ATTN-DEVICE-CHECK {case.kind} '{case.name}' ({threads} threads): "
+                          f"{'PASS' if ok else 'FAIL'} {what}")
+                    if not ok:
+                        failed.append(case.name)
+    except subprocess.CalledProcessError as exc:
+        print(f"ATTN-DEVICE-CHECK: FAIL nvcc: {' '.join(exc.stderr.split())[:400]}")
+        return 1
+    except Exception as exc:  # one verdict line, whatever failed
+        print(f"ATTN-DEVICE-CHECK: FAIL {type(exc).__name__}: {' '.join(str(exc).split())}")
+        return 1
+    names = sorted(set(failed), key=[c.name for c in cases].index)
+    print(f"ATTN-DEVICE-CHECK: {'FAIL' if failed else 'PASS'} sm_{arch}, {len(cases)} cases x "
+          f"{len(a.threads.split(','))} block sizes, R {ROWS} rows" + (f"; failing: {'; '.join(names)}" if failed else ""))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

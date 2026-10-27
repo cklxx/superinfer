@@ -1,0 +1,123 @@
+// Standalone launcher for the V4.1 attention tasks (attn_device_check.py): the row gather, the sparse MLA split and
+// merge, and the index top-k, one block per task on the grids the MPK runtime gives them (the gather (1, R), the split
+// (splits, R), the merge (head groups, R), the top-k (1, R); grid.y is the token row), on host buffers copied to and
+// from the device. ATTN_* come from -D (prefixed: the task headers use HEAD_DIM, WINDOW and TOPK as template
+// parameter names). The other V4.1 task headers first, as tasks/hopper/task_header.cuh includes them.
+#include "v41_kv_gather_hopper.cuh"
+#include "v41_sparse_mla_hopper.cuh"
+#include "v41_index_hopper.cuh"
+
+#include <cuda_runtime.h>
+
+using kernel::bfloat16;
+
+constexpr int R_ = ATTN_ROWS, H_ = ATTN_HEADS, D_ = ATTN_HEAD_DIM, SLOTS_ = ATTN_RING_SLOTS, W_ = ATTN_WINDOW;
+constexpr int K_ = ATTN_TOPK, C_ = ATTN_C_SLOTS, PS_ = ATTN_PAGE_SIZE, N_ = ATTN_CANDIDATES, RATIO_ = ATTN_RATIO;
+constexpr int WIDTH = W_ + K_, TILE = 64, SPLITS = WIDTH / TILE, GROUP = 8, RECORD = D_ + D_ / 32;
+static_assert(WIDTH % TILE == 0 && H_ % GROUP == 0, "");
+
+struct Meta {
+  int *qo, *kv, *last;
+};
+
+__global__ void gather_kernel(uint8_t const *swa, int const *topk, uint8_t const *cache_c, bfloat16 *rows, Meta m) {
+  int const t = blockIdx.y;
+  kernel::v41_kv_gather_hopper_impl<bfloat16, D_, SLOTS_, W_, K_, C_, PS_>(
+      swa, K_ ? topk + t * K_ : nullptr, K_ ? cache_c : nullptr, rows + (size_t)t * WIDTH * D_, m.qo, m.kv, m.last,
+      t);
+}
+__global__ void split_kernel(bfloat16 const *q, bfloat16 const *rows, float *partial, float *lse, float scale,
+                             Meta m) {
+  int const s = blockIdx.x, t = blockIdx.y;
+  kernel::v41_sparse_mla_split_hopper_impl<bfloat16, H_, D_, TILE>(
+      q + (size_t)t * H_ * D_, rows + ((size_t)t * WIDTH + s * TILE) * D_, partial + ((size_t)t * SPLITS + s) * H_ * D_,
+      lse + ((size_t)t * SPLITS + s) * H_, scale, m.qo, t);
+}
+__global__ void merge_kernel(float const *partial, float const *lse, float const *sink, bfloat16 *out, Meta m) {
+  int const g = blockIdx.x, t = blockIdx.y;
+  kernel::v41_sparse_mla_merge_hopper_impl<bfloat16, SPLITS, GROUP, D_, H_ * D_, H_>(
+      partial + (size_t)t * SPLITS * H_ * D_ + g * GROUP * D_, lse + (size_t)t * SPLITS * H_ + g * GROUP,
+      sink + g * GROUP, out + (size_t)t * H_ * D_ + g * GROUP * D_, m.qo, t);
+}
+__global__ void topk_kernel(bfloat16 const *logits, int *out, Meta m) {
+  int const t = blockIdx.y;
+  kernel::v41_index_topk_hopper_impl<bfloat16, N_, K_, N_>(logits + (size_t)t * N_, out + (size_t)t * K_);
+}
+
+static void *up(void const *host, size_t bytes) {
+  void *dev = nullptr;
+  cudaMalloc(&dev, bytes);
+  if (host != nullptr) {
+    cudaMemcpy(dev, host, bytes, cudaMemcpyHostToDevice);
+  } else {
+    cudaMemset(dev, 0, bytes);
+  }
+  return dev;
+}
+
+static void down(void *host, void const *dev, size_t bytes) {
+  cudaMemcpy(host, dev, bytes, cudaMemcpyDeviceToHost);
+}
+
+// request 0's runtime metadata for a pass of num_tokens tokens ending at kv_len
+static Meta meta(int num_tokens, int kv_len) {
+  int const pages = (kv_len + PS_ - 1) / PS_;
+  int const qo[2] = {0, num_tokens}, kv[2] = {0, pages}, last[1] = {kv_len - (pages - 1) * PS_};
+  return Meta{(int *)up(qo, sizeof(qo)), (int *)up(kv, sizeof(kv)), (int *)up(last, sizeof(last))};
+}
+
+static void release(Meta m) {
+  cudaFree(m.qo);
+  cudaFree(m.kv);
+  cudaFree(m.last);
+}
+
+extern "C" int attn_device_count() {
+  int n = 0;
+  return cudaGetDeviceCount(&n) == cudaSuccess ? n : 0;
+}
+
+// gather -> split -> merge for a pass of num_tokens rows ending at kv_len; rows_out [R, WIDTH, D] and out [R, H * D]
+extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c, void const *q, void const *sink,
+                          void *rows_out, void *out, int num_tokens, int kv_len, float scale, int threads) {
+  size_t const swa_b = (size_t)SLOTS_ * RECORD, topk_b = sizeof(int) * R_ * (K_ ? K_ : 1);
+  size_t const cache_b = (size_t)(C_ ? C_ : 1) * RECORD, q_b = sizeof(bfloat16) * R_ * H_ * D_;
+  size_t const rows_b = sizeof(bfloat16) * R_ * WIDTH * D_, partial_b = sizeof(float) * R_ * SPLITS * H_ * D_;
+  size_t const lse_b = sizeof(float) * R_ * SPLITS * H_, out_b = sizeof(bfloat16) * R_ * H_ * D_;
+  Meta m = meta(num_tokens, kv_len);
+  void *d_swa = up(swa, swa_b), *d_topk = up(topk, topk_b), *d_cache = up(cache_c, cache_b), *d_q = up(q, q_b);
+  void *d_sink = up(sink, sizeof(float) * H_), *d_rows = up(nullptr, rows_b), *d_partial = up(nullptr, partial_b);
+  void *d_lse = up(nullptr, lse_b), *d_out = up(nullptr, out_b);
+  int const split_smem = TILE * D_ * sizeof(bfloat16), merge_smem = GROUP * (SPLITS + 1) * sizeof(float);
+  cudaFuncSetAttribute(split_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, split_smem);
+  gather_kernel<<<dim3(1, R_), threads>>>((uint8_t const *)d_swa, (int const *)d_topk, (uint8_t const *)d_cache,
+                                          (bfloat16 *)d_rows, m);
+  split_kernel<<<dim3(SPLITS, R_), threads, split_smem>>>((bfloat16 const *)d_q, (bfloat16 const *)d_rows,
+                                                         (float *)d_partial, (float *)d_lse, scale, m);
+  merge_kernel<<<dim3(H_ / GROUP, R_), threads, merge_smem>>>((float const *)d_partial, (float const *)d_lse,
+                                                              (float const *)d_sink, (bfloat16 *)d_out, m);
+  cudaDeviceSynchronize();
+  down(rows_out, d_rows, rows_b);
+  down(out, d_out, out_b);
+  for (void *p : {d_swa, d_topk, d_cache, d_q, d_sink, d_rows, d_partial, d_lse, d_out}) {
+    cudaFree(p);
+  }
+  release(m);
+  return (int)cudaGetLastError();
+}
+
+// the index top-k of R rows of N_ bf16 logits, a pass of num_tokens rows ending at kv_len; out [R, K]
+extern "C" int attn_topk(void const *logits, void *out, int num_tokens, int kv_len, int threads) {
+  size_t const logits_b = sizeof(bfloat16) * R_ * N_, out_b = sizeof(int) * R_ * K_;
+  Meta m = meta(num_tokens, kv_len);
+  void *d_logits = up(logits, logits_b), *d_out = up(nullptr, out_b);
+  cudaMemset(d_out, 0xff, out_b);  // -1: a row the task skips stays -1
+  int const smem = 256 * 4 + 32 * 4 + K_ * 8 + 16;
+  topk_kernel<<<dim3(1, R_), threads, smem>>>((bfloat16 const *)d_logits, (int *)d_out, m);
+  cudaDeviceSynchronize();
+  down(out, d_out, out_b);
+  cudaFree(d_logits);
+  cudaFree(d_out);
+  release(m);
+  return (int)cudaGetLastError();
+}
