@@ -224,7 +224,8 @@ __device__ __forceinline__ void v41_hc_split_mixes_hopper_impl(void const *mixes
 // prenorm, wide (patch 0023): G tasks, each a CHUNK = HC * HIDDEN / G slice of the trunk's K columns, write per row
 // the slice's MIXES partial dots with fn and its partial sum of squares: partial [BATCH, G * (MIXES + 1)], task g's
 // MIXES + 1 at column g * (MIXES + 1); the pointers come offset to the task's slice (MPK's (1, -1, -1) maps), the row
-// strides are the full widths. One warp per mix, 16-byte fn loads; every warp sums the squares itself.
+// strides are the full widths. One warp per mix, 16-byte fn loads, each serving every row (fn is read once per task,
+// not once per row); warp b % warps sums row b's squares.
 template <typename T, int BATCH, int HC, int HIDDEN, int MIXES, int G>
 __device__ __forceinline__ void v41_hc_prenorm_partial_hopper_impl(void const *trunk_ptr, void const *fn_ptr,
                                                                    void *partial_ptr, int rows = BATCH) {
@@ -234,7 +235,36 @@ __device__ __forceinline__ void v41_hc_prenorm_partial_hopper_impl(void const *t
   float const *fn = static_cast<float const *>(fn_ptr);
   float *partial = static_cast<float *>(partial_ptr);
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32, warps = blockDim.x / 32;
-  for (int b = 0; b < rows; b++) {
+  for (int m = warp; m < MIXES; m += warps) {
+    float const *f = fn + static_cast<size_t>(m) * K;
+    float acc[BATCH];
+#pragma unroll
+    for (int b = 0; b < BATCH; b++) {
+      acc[b] = 0.0f;
+    }
+    for (int k = 4 * lane; k < CHUNK; k += 128) {
+      float4 const w = *reinterpret_cast<float4 const *>(f + k);
+#pragma unroll
+      for (int b = 0; b < BATCH; b++) {
+        if (b < rows) {
+          T x[4];
+          *reinterpret_cast<uint2 *>(x) = *reinterpret_cast<uint2 const *>(trunk + static_cast<size_t>(b) * K + k);
+          acc[b] += static_cast<float>(x[0]) * w.x + static_cast<float>(x[1]) * w.y +
+                    static_cast<float>(x[2]) * w.z + static_cast<float>(x[3]) * w.w;
+        }
+      }
+    }
+#pragma unroll
+    for (int b = 0; b < BATCH; b++) {
+      if (b < rows) {
+        float const dot = v41_hc_warp_sum(acc[b]);
+        if (lane == 0) {
+          partial[b * STRIDE + m] = dot;
+        }
+      }
+    }
+  }
+  for (int b = warp; b < rows; b += warps) {
     T const *t = trunk + static_cast<size_t>(b) * K;
     float ss = 0.0f;
     for (int k = lane; k < CHUNK; k += 32) {
@@ -242,20 +272,7 @@ __device__ __forceinline__ void v41_hc_prenorm_partial_hopper_impl(void const *t
       ss += v * v;
     }
     ss = v41_hc_warp_sum(ss);
-    for (int m = warp; m < MIXES; m += warps) {
-      float const *f = fn + static_cast<size_t>(m) * K;
-      float acc = 0.0f;
-      for (int k = 4 * lane; k < CHUNK; k += 128) {
-        float4 const w = *reinterpret_cast<float4 const *>(f + k);
-        acc += static_cast<float>(t[k]) * w.x + static_cast<float>(t[k + 1]) * w.y +
-               static_cast<float>(t[k + 2]) * w.z + static_cast<float>(t[k + 3]) * w.w;
-      }
-      acc = v41_hc_warp_sum(acc);
-      if (lane == 0) {
-        partial[b * STRIDE + m] = acc;
-      }
-    }
-    if (threadIdx.x == 0) {
+    if (lane == 0) {
       partial[b * STRIDE + MIXES] = ss;
     }
   }
