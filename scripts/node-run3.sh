@@ -13,7 +13,8 @@
 #   ref-l2        15    25     node-reference-check.sh, layers 0-1, 64 in; the reference venv setup is its first (REFERENCE-CHECK:)
 #   ref-l4        10    15     node-reference-check.sh --layers 4, 1100 in (REFERENCE-CHECK layers 4:)
 #   ref-full      40    45     node-reference-check.sh --full, only if the budget still holds it and every later step
-#   profile       10    15     scripts/node-profile.sh, SKIP by name when absent (its own PASS/FAIL line)
+#   profile       20    25     scripts/node-profile.sh, SKIP by name when absent; run 2 loaded in ~6.5 min and
+#                              compiled in ~5 before its first token (MPK-PROFILE:)
 #   bench         25    95     node-run.sh four --bench-only: 2048 + 256, BENCH_WARMUP=2, the step-3 alpha when it
 #                              passed, hang watch, evidence (NODE-RUN four:)
 #   bench-local   25    95     the same with W4A8_DIAG_LOCAL_ALLREDUCE=1, the collective A/B (BENCH-eight-W4A8:)
@@ -46,7 +47,7 @@ STEPS=(
   "ref-l2|15|25|^REFERENCE-CHECK: "
   "ref-l4|10|15|^REFERENCE-CHECK layers 4: "
   "ref-full|40|45|^REFERENCE-CHECK full: "
-  "profile|10|15|^[A-Z][A-Z0-9-]*( [^:]*)?: (PASS|FAIL)"
+  "profile|20|25|^MPK-PROFILE: "
   "bench|25|95|^NODE-RUN four: "
   "bench-local|25|95|^BENCH-eight-W4A8: "
   "collect|3|10|^COLLECT final: "
