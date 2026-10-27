@@ -12,8 +12,9 @@
 #   manifest-check  scripts/manifest-crosscheck-release.py on the 48 real shard headers in $MANIFEST_HEADERS
 #                   (default /data/tmp/si-manifest-headers; not in the repo): MANIFEST-CHECK: PASS 0 mismatches (item 2).
 #                   Without that directory it prints `GATE SKIP manifest-check` and does not count as a pass
-#   tree-G2/G3      docs/STATUS.md source gates: no NotImplementedError in builders/bind.py; no `mirage` in superinfer/
-#                   outside superinfer/mpk/adapters/ (tracked and untracked-unignored .py)
+#   tree-G2/G3/G4   docs/STATUS.md source gates: no NotImplementedError in builders/bind.py; no `mirage` in superinfer/
+#                   outside superinfer/mpk/adapters/; no .py under superinfer/ or tests/ naming the deleted runtime
+#                   (tracked and untracked-unignored files)
 #   collect         `pytest --collect-only -q tests` collects every test file with no error
 #   pytest          the KEEP tests of docs/reports/artifacts/test-inventory.tsv (scripts and HTTP routes, black-box)
 set -uo pipefail
@@ -63,8 +64,13 @@ tree_g3() {
   local hits; hits=$(py_files superinfer | grep -v '^superinfer/mpk/adapters/' | xargs grep -il mirage)
   echo "TREE G3 $(printf '%s' "$hits" | grep -c .) files name mirage outside superinfer/mpk/adapters/ ${hits//$'\n'/ }"
 }
+tree_g4() {  # the word is spelled by code point so this script passes its own check
+  local word hits; word=$(printf '\x66\x61\x6b\x65'); hits=$(py_files superinfer tests | xargs grep -li "$word")
+  echo "TREE G4 $(printf '%s' "$hits" | grep -c .) .py files name the deleted runtime ${hits//$'\n'/ }"
+}
 run tree-G2 '^TREE G2 0 ' tree_g2
 run tree-G3 '^TREE G3 0 ' tree_g3
+run tree-G4 '^TREE G4 0 ' tree_g4
 HEADERS=${MANIFEST_HEADERS:-/data/tmp/si-manifest-headers}
 if [ -d "$HEADERS" ]; then
   run manifest-check '^MANIFEST-CHECK: PASS 0 mismatches' "$PY" scripts/manifest-crosscheck-release.py "$HEADERS"
