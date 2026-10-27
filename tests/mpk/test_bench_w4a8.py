@@ -25,7 +25,8 @@ def _bench(tmp_path: Path, *args: str, py: str | Path = sys.executable, runs: Pa
         "OPENBLAS_NUM_THREADS": "1",
         "CUDA_VISIBLE_DEVICES": "",
     }
-    return subprocess.run(["bash", str(SCRIPT), *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+    # 300 s: a gate running beside another slowed the dry run past 60 s
+    return subprocess.run(["bash", str(SCRIPT), *args], cwd=ROOT, env=env, capture_output=True, text=True, timeout=300)
 
 
 def test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha(tmp_path: Path) -> None:
