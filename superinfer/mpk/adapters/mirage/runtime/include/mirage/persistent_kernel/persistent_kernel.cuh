@@ -164,12 +164,16 @@ __global__ void init_kernel(RuntimeConfig config) {
   // Only a single thread that initializes everything
   if (threadIdx.x == 0) {
 #if defined(USE_NVSHMEM)
-    // worker_kernel's NVSHMEM waits leave out the proxy (network) transport's
-    // consistency op (the dependency wait); refuse a job that needs it
-    if (nvshmemi_device_state_d.job_connectivity > NVSHMEMI_JOB_GPU_PROXY) {
-      printf("[MPK] NVSHMEM job connectivity %d is a proxy (network) job; the "
-             "megakernel needs one NVLink node\n",
-             nvshmemi_device_state_d.job_connectivity);
+    // The kernel is built NVSHMEM_BUILD_P2P_ONLY (persistent_kernel.py): every
+    // peer reached by NVLink load/store with atomics, no transport, and
+    // worker_kernel's NVSHMEM waits leave out the proxy transport's
+    // consistency op (the dependency wait). Refuse a job that is anything else.
+    if (nvshmemi_device_state_d.job_connectivity >
+        NVSHMEMI_JOB_GPU_LDST_ATOMICS) {
+      printf("[MPK] NVSHMEM job connectivity %d is not P2P with atomics (%d); "
+             "the megakernel is built P2P-only for one NVLink node\n",
+             nvshmemi_device_state_d.job_connectivity,
+             NVSHMEMI_JOB_GPU_LDST_ATOMICS);
       __trap();
     }
 #endif

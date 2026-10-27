@@ -1,7 +1,8 @@
 // NVSHMEM allreduce self-test for the 4xH200 node, run before the release load and compile (scripts/nvshmem-selftest.sh).
 // It drives the megakernel's own allreduce device function, kernel::nvshmem_tile_allreduce<bf16, 1, 128, 5120>
 // (superinfer/mpk/adapters/mirage/runtime/tasks/hopper/allreduce.cuh: tile_sum_reduce_block, NVLS_ONE_SHOT_PULL_NBI),
-// set up as the megakernel sets it up:
+// set up and built as the megakernel is:
+//   - NVSHMEM_BUILD_P2P_ONLY (runtime/persistent_kernel.py), so the job must be P2P with atomics, as init_kernel requires
 //   - NVSHMEM_MAX_TEAMS = teams + 6 + 32, NVSHMEM_MAX_CTAS = 1 (runtime/multigpu.py allocate_nvshmem_teams)
 //   - nvshmemx_init_attr over MPI_COMM_WORLD, then one nvshmem_team_split_strided(NVSHMEM_TEAM_WORLD, 0, 1, npes) per
 //     team, the handles copied into an nvshmem_malloc'd array (persistent_kernel.cuh:1725-1756)
@@ -26,6 +27,8 @@ constexpr int TILE = 128;              // OUTPUT_SIZE: wire.py ALLREDUCE_TILE_CO
 constexpr int TEAMS = HIDDEN / TILE;   // 40 tasks, task_offset 0..39
 constexpr int ALLREDUCES = 81;         // per decode step on a world-4 rank (80 x allreduce + argmax_allreduce)
 constexpr int THREADS = 128;
+
+__global__ void connectivity(int *out) { *out = nvshmemi_device_state_d.job_connectivity; }
 
 __host__ __device__ inline float value(int pe, int it, int col) {  // small integers: every bf16 sum is exact
   return float((pe + 1) * (1 + col % 4) + it % 5);
@@ -105,6 +108,17 @@ int main(int argc, char **argv) {
   if (!nvls_all)
     return fail(rank, std::to_string(npes) + " PEs, " + std::to_string(TEAMS) +
                           " teams, NVLS missing: nvshmemx_mc_ptr is null, so NVLS_ONE_SHOT_PULL_NBI cannot run");
+
+  int *conn_d, conn, conn_max;
+  CHECK_CUDA(cudaMalloc(&conn_d, sizeof(int)));
+  connectivity<<<1, 1>>>(conn_d);
+  CHECK_CUDA(cudaMemcpy(&conn, conn_d, sizeof(int), cudaMemcpyDeviceToHost));
+  cudaFree(conn_d);
+  MPI_Allreduce(&conn, &conn_max, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+  if (rank == 0) printf("NVSHMEM job connectivity %d (P2P with atomics is %d)\n", conn_max, NVSHMEMI_JOB_GPU_LDST_ATOMICS);
+  if (conn_max > NVSHMEMI_JOB_GPU_LDST_ATOMICS)
+    return fail(rank, std::to_string(npes) + " PEs, NVSHMEM job connectivity " + std::to_string(conn_max) +
+                          " is not P2P with atomics: the P2P-only megakernel's init_kernel would trap");
 
   float *max_err;
   CHECK_CUDA(cudaMalloc(&max_err, sizeof(float)));
