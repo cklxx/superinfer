@@ -842,6 +842,86 @@ def bench_rank(argv: list[str]) -> int:
         return 1
 
 
+def rank_device_bytes(model: Path, rank: int, world: int, protocol: Protocol | None = None) -> int:
+    """Rank `rank`'s weight bytes on its card (`device_weight_bytes`), from `model`'s headers alone: a checkpoint
+    directory or a fetch() rank directory holding manifest.json, either way at the uncut shapes."""
+    from superinfer.mpk.adapters.mirage.bind import device_weight_bytes
+    from superinfer.mpk.builders import weights
+    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+    from superinfer.mpk.builders.tp_shard import rank_parameters, tp_shards
+
+    protocol = protocol or PROTOCOL
+    index = weights.open_checkpoint(model)
+    plan = build_v41_graph(index.config, seq_len=protocol.prompt, max_new=protocol.out, drop_engram_layers=DROP_ENGRAM)
+    pmap = weights.map_parameters(index, plan)
+    shard = tp_shards(plan, world, config=index.config)[rank]
+    return device_weight_bytes(shard.plan, rank_parameters(pmap, plan, shard))
+
+
+def load_only(argv: list[str]) -> int:
+    """One rank of the (8,8,8) cut, loaded alone from its manifest: no MPI, no kernel launch.
+
+    --dry-run reads every tensor of the rank's manifest with read_tensor (one tensor in host memory at a time),
+    checks each against its slice size and the total against tp_shard.rank_bytes over the shard headers, and
+    predicts the rank's HBM from the plan (`rank_device_bytes`). Prints one `LOAD-ONLY:` verdict line."""
+    try:
+        from superinfer.engine._manifest import read_tensor
+        from superinfer.mpk.builders.deepseek_v4_1 import H200_HBM_BYTES
+        from superinfer.mpk.builders.tp_shard import rank_bytes, rank_slice
+        from superinfer.mpk.builders.weights import _WIDTH, release_index
+
+        p = BenchParser(prog="python -m superinfer.mpk.adapters.mirage.single_card load-only",
+                        description="load one rank's manifest (scripts/bench_eight_w4a8.py --fetch-only)")
+        p.add_argument("--model", type=Path, required=True, help="fetch() cache dir holding rank-R/manifest.json")
+        p.add_argument("--rank", type=int, required=True)
+        p.add_argument("--dry-run", action="store_true", help="host reads only; no device")
+        a = p.parse_args(argv)
+        if not a.dry_run:
+            raise Refused("only --dry-run is implemented")
+        rank_dir = a.model / f"rank-{a.rank}"
+        path = rank_dir / "manifest.json"
+        if not path.is_file():
+            raise Refused(f"no manifest at {path}; run scripts/bench_eight_w4a8.py --fetch-only first")
+        manifest = json.loads(path.read_text())
+        world = manifest["world"]
+        if manifest["rank"] != a.rank or not 0 <= a.rank < world:
+            raise Refused(f"{path} is rank {manifest['rank']} of {world}, not rank {a.rank}")
+        config = json.loads((rank_dir / "config.json").read_text())
+        experts = config.get("text_config", config)["n_routed_experts"]
+        allowed = release_index().tensors
+        table = []
+        for header_path in manifest["headers"].values():
+            raw = Path(header_path).read_bytes()
+            header = json.loads(raw[8:8 + int.from_bytes(raw[:8], "little")])
+            table += [(n.removeprefix("model."), e["dtype"], e["shape"]) for n, e in header.items()
+                      if n != "__metadata__" and n.removeprefix("model.") in allowed]
+        want = rank_bytes(table, a.rank, world, experts)
+        began = time.perf_counter()
+        total = 0
+        for name, entry in manifest["tensors"].items():
+            cut = rank_slice(name, entry["shape"], a.rank, world, experts)
+            size = len(read_tensor(manifest, name))
+            if cut is None or size != _WIDTH[entry["dtype"]] * int(np.prod([s.stop - s.start for s in cut])):
+                raise Refused(f"rank {a.rank}: {name} read {size} B, not its slice")
+            total += size
+        seconds = time.perf_counter() - began
+        if total != want:
+            raise Refused(f"rank {a.rank}: read {total:,} B, rank_bytes over the headers says {want:,} B")
+        hbm = rank_device_bytes(rank_dir, a.rank, world)
+        budget = HBM_FRACTION * H200_HBM_BYTES
+        if hbm > budget:
+            raise Refused(f"rank {a.rank}: predicted HBM {hbm / 2**30:.2f} GiB exceeds {HBM_FRACTION} x "
+                          f"{H200_HBM_BYTES / 1e9:.0f} GB")
+        print(f"LOAD-ONLY: DRY-RUN PASS rank {a.rank}: {len(manifest['tensors']):,} tensors, {total:,} B read in "
+              f"{seconds:.1f} s, predicted HBM {hbm / 2**30:.2f} GiB ({hbm:,} B) of {HBM_FRACTION} x "
+              f"{H200_HBM_BYTES / 1e9:.0f} GB", flush=True)
+        return 0
+    except Exception as exc:
+        reason = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        print(f"LOAD-ONLY: FAIL {reason}", flush=True)
+        return 1
+
+
 class BenchParser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         raise Refused(message)
@@ -947,6 +1027,8 @@ def main(argv: list[str] | None = None) -> int:
         return bench_rank(argv[1:])
     if argv and argv[0] == "bench":
         return bench(argv[1:])
+    if argv and argv[0] == "load-only":
+        return load_only(argv[1:])
     if not argv or argv[0] != "smoke":
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
