@@ -1,0 +1,216 @@
+diff --git c/src/kernel/graph.cc w/src/kernel/graph.cc
+index 3689481..c8bfe66 100644
+--- c/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -838,11 +838,11 @@ void Graph::register_task_for_op(KNOperator const *op,
+   } else if (name == "v41_inverse_rope_sm90") {
+     int variant_id =
+         task_register->register_v41_inverse_rope_sm90_task(customized->bgraph, params);
+-    task_config[op] = std::make_tuple(3, 1, TASK_V41_INVERSE_ROPE_SM90, variant_id);
++    task_config[op] = std::make_tuple(3 + params[5], 1, TASK_V41_INVERSE_ROPE_SM90, variant_id);
+   } else if (name == "v41_sparse_mla_split_sm90") {
+     int variant_id =
+         task_register->register_v41_sparse_mla_split_sm90_task(customized->bgraph, params);
+-    task_config[op] = std::make_tuple(5, 2, TASK_V41_SPARSE_MLA_SPLIT_SM90, variant_id);
++    task_config[op] = std::make_tuple(5 + params[4], 2, TASK_V41_SPARSE_MLA_SPLIT_SM90, variant_id);
+   } else if (name == "v41_sparse_mla_merge_sm90") {
+     int variant_id =
+         task_register->register_v41_sparse_mla_merge_sm90_task(customized->bgraph, params);
+@@ -858,11 +858,11 @@ void Graph::register_task_for_op(KNOperator const *op,
+   } else if (name == "v41_swa_kv_store_sm90") {
+     int variant_id =
+         task_register->register_v41_swa_kv_store_sm90_task(customized->bgraph, params);
+-    task_config[op] = std::make_tuple(4, 1, TASK_V41_SWA_KV_STORE_SM90, variant_id);
++    task_config[op] = std::make_tuple(4 + params[7] + params[8], 1, TASK_V41_SWA_KV_STORE_SM90, variant_id);
+   } else if (name == "v41_kv_gather_sm90") {
+     int variant_id =
+         task_register->register_v41_kv_gather_sm90_task(customized->bgraph, params);
+-    task_config[op] = std::make_tuple((params.size() > 4 && params[4] ? 3 : 1), 2, TASK_V41_KV_GATHER_SM90, variant_id);
++    task_config[op] = std::make_tuple((params[4] ? 3 : 1) + params[5], 2, TASK_V41_KV_GATHER_SM90, variant_id);
+   } else if (name == "v41_index_q_prep_sm90") {
+     int variant_id =
+         task_register->register_v41_index_q_prep_sm90_task(customized->bgraph, params);
+diff --git c/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 362cb8a..e977998 100644
+--- c/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -5752,13 +5752,19 @@ int TaskRegister::register_v41_router_topk_sm90_task(
+ 
+ int TaskRegister::register_v41_inverse_rope_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+-  // params: [head_dim, rotary_dim, page_size, interleaved, kv_group]. inputs:
+-  // x [rows, heads * head_dim] bf16, cos, sin [max_pos, rotary_dim / 2] (fp32
+-  // or bf16). output: [rows, heads * head_dim] bf16. grid.x splits the heads.
+-  assert(params.size() == 5);
++  // params: [head_dim, rotary_dim, page_size, interleaved, kv_group,
++  // has_base]. inputs: x [rows, heads * head_dim] bf16, cos, sin [max_pos,
++  // rotary_dim / 2] (fp32 or bf16), then with has_base the position base
++  // [1] int32 (the rows sit at base + t, not at the metadata's positions).
++  // output: [rows, heads * head_dim] bf16. grid.x splits the heads.
++  assert(params.size() == 6);
+   int head_dim = params[0], rotary_dim = params[1], page_size = params[2];
++  int has_base = params[5];
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+-  static_split_ops(bgraph, 3, 1, input_ops, output_ops);
++  static_split_ops(bgraph, 3 + has_base, 1, input_ops, output_ops);
++  if (has_base) {
++    assert(input_ops[3]->dtensor.data_type == type::DT_INT32);
++  }
+   assert(input_ops[0]->dtensor.num_dims == 2);
+   assert(input_ops[1]->dtensor.num_dims == 2);
+   assert(v41_dim(input_ops[1], 1) == rotary_dim / 2);
+@@ -5781,6 +5787,8 @@ int TaskRegister::register_v41_inverse_rope_sm90_task(
+   code.e("    task_desc->input_ptrs[1],");
+   code.e("    task_desc->input_ptrs[2],");
+   code.e("    task_desc->output_ptrs[0],");
++  code.e("    $,", has_base ? "(int const *)task_desc->input_ptrs[3]" : "nullptr");
++  code.e("    $,", v41_dim(input_ops[0], 0));
+   code.e("    runtime_config.qo_indptr_buffer,");
+   code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[4]);
+   code.e("    runtime_config.paged_kv_last_page_len_buffer[$]);", params[4]);
+@@ -5789,16 +5797,21 @@ int TaskRegister::register_v41_inverse_rope_sm90_task(
+ 
+ int TaskRegister::register_v41_sparse_mla_split_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+-  // params: [softmax_scale bits, rotary_dim, page_size, kv_group]. inputs:
+-  // q [R, H, D] bf16 (before RoPE), rows [R, W, D] bf16, valid [R, W] int32
+-  // (the gather's mask), cos, sin [max_pos, rotary_dim / 2] (the layer's
+-  // tables). outputs: partial [R, S, H, D] fp32, lse [R, S, H] fp32.
++  // params: [softmax_scale bits, rotary_dim, page_size, kv_group, has_base].
++  // inputs: q [R, H, D] bf16 (before RoPE), rows [R, W, D] bf16, valid [R, W]
++  // int32 (the gather's mask), cos, sin [max_pos, rotary_dim / 2] (the
++  // layer's tables), then with has_base the position base [1] int32 (row t
++  // at base + t). outputs: partial [R, S, H, D] fp32, lse [R, S, H] fp32.
+   // grid (S, R, 1) splits rows, partial and lse along dim 1, and every
+   // per-row operand along dim 0: one row per task, bid.y (runtime.cc), which
+   // rotates q at its position and returns when past the pass's num_tokens.
+-  assert(params.size() == 4);
++  assert(params.size() == 5);
++  int has_base = params[4];
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+-  static_split_ops(bgraph, 5, 2, input_ops, output_ops);
++  static_split_ops(bgraph, 5 + has_base, 2, input_ops, output_ops);
++  if (has_base) {
++    assert(input_ops[5]->dtensor.data_type == type::DT_INT32);
++  }
+   int rotary_dim = params[1];
+   assert(input_ops[3]->dtensor.data_type == input_ops[4]->dtensor.data_type);
+   assert(v41_dim(input_ops[3], 1) == rotary_dim / 2);
+@@ -5830,6 +5843,8 @@ int TaskRegister::register_v41_sparse_mla_split_sm90_task(
+   code.e("    task_desc->output_ptrs[0],");
+   code.e("    task_desc->output_ptrs[1],");
+   code.e("    __int_as_float($),", params[0]); // the exact fp32 bits
++  code.e("    $,", has_base ? "(int const *)task_desc->input_ptrs[5]" : "nullptr");
++  code.e("    $,", v41_dim(input_ops[0], 0));
+   code.e("    runtime_config.qo_indptr_buffer,");
+   code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[3]);
+   code.e("    runtime_config.paged_kv_last_page_len_buffer[$],", params[3]);
+@@ -5940,12 +5955,19 @@ int TaskRegister::register_v41_index_topk_sm90_task(
+ int TaskRegister::register_v41_swa_kv_store_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+   // params: [head_dim, rotary_dim, kv_offset, page_size, interleaved, kv_group,
+-  // eps bits]. inputs: q_a_kv [rows, STRIDE] bf16, kv_norm [head_dim] bf16,
+-  // cos, sin [max_pos, rotary_dim / 2]. output: the sliding-window ring
+-  // [1, WINDOW, head_dim + head_dim / 32] uint8. grid (1, 1, 1).
+-  assert(params.size() == 7);
++  // eps bits, has_base, has_count]. inputs: q_a_kv [rows, STRIDE] bf16,
++  // kv_norm [head_dim] bf16, cos, sin [max_pos, rotary_dim / 2], then with
++  // has_base the position base [1] int32 (row t at base + t), then with
++  // has_count the row count [1] int32 (rows t >= count are not stored).
++  // output: the sliding-window ring [1, WINDOW, head_dim + head_dim / 32]
++  // uint8. grid (1, 1, 1).
++  assert(params.size() == 9);
++  int has_base = params[7], has_count = params[8];
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+-  static_split_ops(bgraph, 4, 1, input_ops, output_ops);
++  static_split_ops(bgraph, 4 + has_base + has_count, 1, input_ops, output_ops);
++  for (int i = 4; i < 4 + has_base + has_count; i++) {
++    assert(input_ops[i]->dtensor.data_type == type::DT_INT32);
++  }
+   int head_dim = params[0], rotary_dim = params[1], kv_offset = params[2];
+   assert(input_ops[0]->dtensor.num_dims == 2);
+   assert(v41_dim(input_ops[1], 0) == head_dim);
+@@ -5973,6 +5995,13 @@ int TaskRegister::register_v41_swa_kv_store_sm90_task(
+   code.e("    task_desc->input_ptrs[2],");
+   code.e("    task_desc->input_ptrs[3],");
+   code.e("    task_desc->output_ptrs[0],");
++  code.e("    $,", has_base ? "(int const *)task_desc->input_ptrs[4]" : "nullptr");
++  code.e("    $,", v41_dim(input_ops[0], 0));
++  if (has_count) {
++    code.e("    (int const *)task_desc->input_ptrs[$],", 4 + has_base);
++  } else {
++    code.e("    nullptr,");
++  }
+   code.e("    runtime_config.qo_indptr_buffer,");
+   code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[5]);
+   code.e("    runtime_config.paged_kv_last_page_len_buffer[$],", params[5]);
+@@ -5982,17 +6011,23 @@ int TaskRegister::register_v41_swa_kv_store_sm90_task(
+ 
+ int TaskRegister::register_v41_kv_gather_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+-  // params: [head_dim, window_rows, page_size, kv_group, has_topk]. inputs:
+-  // the window ring [1, WINDOW, RECORD] uint8, then with has_topk the top-k
+-  // [R, TOPK] int32 and the compressed records [P, PS, RECORD] uint8. outputs:
++  // params: [head_dim, window_rows, page_size, kv_group, has_topk, has_base,
++  // sliding, block]. inputs: the window ring [1, WINDOW, RECORD] uint8, then
++  // with has_topk the top-k [R, TOPK] int32 and the compressed records
++  // [P, PS, RECORD] uint8, then with has_base the position base [1] int32
++  // (row t at base + t). sliding: the model's window (<= window_rows); block:
++  // every row sees the last min(sliding + R, kv_len) positions (the DSpark
++  // draft block), not its own causal window. outputs:
+   // rows [R, window_rows + TOPK, head_dim] bf16, then valid [R, window_rows +
+   // TOPK] int32 (1 where the row holds a record the query sees; the split
+   // skips the others). grid (1, R, 1): grid.y splits the top-k, the rows and
+   // valid along dim 0, and the task's row (bid.y,
+   // task_metadata.merge_task_offset, runtime.cc) ends its window.
+-  assert(params.size() == 5);
++  assert(params.size() == 8);
+   int head_dim = params[0], window_rows = params[1], has_topk = params[4];
+-  int num_inputs = has_topk ? 3 : 1;
++  int has_base = params[5], sliding = params[6], block = params[7];
++  int num_inputs = (has_topk ? 3 : 1) + has_base;
++  assert(0 < sliding && sliding <= window_rows);
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   static_split_ops(bgraph, num_inputs, 2, input_ops, output_ops);
+   int record = head_dim + head_dim / 32;
+@@ -6000,7 +6035,7 @@ int TaskRegister::register_v41_kv_gather_sm90_task(
+   assert(input_ops[0]->dtensor.data_type == type::DT_UINT8);
+   assert(v41_dim(input_ops[0], 2) == record);
+   int window = v41_dim(input_ops[0], 1), topk = 0, slots = 0;
+-  assert(window_rows <= window);
++  assert(sliding <= window); // the window rows may be padded past the ring
+   if (has_topk) {
+     assert(input_ops[1]->dtensor.data_type == type::DT_INT32);
+     assert(input_ops[2]->dtensor.num_dims == 3);
+@@ -6017,18 +6052,29 @@ int TaskRegister::register_v41_kv_gather_sm90_task(
+   assert(v41_dim(output_ops[0], 2) == head_dim);
+   mirage::transpiler::CodeKeeper code;
+   code.inc_indent();
+-  code.e("kernel::v41_kv_gather_hopper_impl<bfloat16, $, $, $, $, $, $>(",
++  if (has_base) {
++    assert(input_ops[num_inputs - 1]->dtensor.data_type == type::DT_INT32);
++  }
++  code.e("kernel::v41_kv_gather_hopper_impl<bfloat16, $, $, $, $, $, $, $, $>(",
+          head_dim,
+          window,
+          window_rows,
+          topk,
+          slots,
+-         params[2]);
++         params[2],
++         sliding,
++         block ? "true" : "false");
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    $,", has_topk ? "task_desc->input_ptrs[1]" : "nullptr");
+   code.e("    $,", has_topk ? "task_desc->input_ptrs[2]" : "nullptr");
+   code.e("    task_desc->output_ptrs[0],");
+   code.e("    task_desc->output_ptrs[1],");
++  if (has_base) {
++    code.e("    (int const *)task_desc->input_ptrs[$],", num_inputs - 1);
++  } else {
++    code.e("    nullptr,");
++  }
++  code.e("    $,", v41_dim(output_ops[0], 0));
+   code.e("    runtime_config.qo_indptr_buffer,");
+   code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[3]);
+   code.e("    runtime_config.paged_kv_last_page_len_buffer[$],", params[3]);

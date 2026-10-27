@@ -2481,24 +2481,35 @@ class PersistentKernel:
 
     def v41_inverse_rope_layer(self, input: DTensor, cos: DTensor, sin: DTensor, output: DTensor, grid_dim: tuple,
                                block_dim: tuple, head_dim: int, rotary_dim: int, interleaved: bool = True,
-                               kv_group: int = 0):
+                               kv_group: int = 0, pos_base: Optional[DTensor] = None):
         """Conjugate RoPE on the last rotary_dim lanes of each head (v41_inverse_rope_hopper.cuh). input/output bf16
-        (rows, heads * head_dim); cos/sin (max_position, rotary_dim // 2); grid.x splits the heads."""
+        (rows, heads * head_dim); cos/sin (max_position, rotary_dim // 2); grid.x splits the heads. pos_base int32
+        (1,): the rows sit at pos_base[0] + t, not at the metadata's positions (the DSpark draft pass, patch 0026)."""
         assert input.num_dims == 2 and output.num_dims == 2 and cos.num_dims == 2 and sin.num_dims == 2
         assert (input.dim(1) // head_dim) % grid_dim[0] == 0
-        self._v41_task("v41_inverse_rope_sm90", [input, cos, sin, output],
-                       [(1, -1, -1), (-1, -1, -1), (-1, -1, -1), (1, -1, -1)], grid_dim, block_dim,
-                       [head_dim, rotary_dim, self.page_size, int(interleaved), kv_group])
+        base = self._v41_base(pos_base)
+        self._v41_task("v41_inverse_rope_sm90", [input, cos, sin, *base, output],
+                       [(1, -1, -1), (-1, -1, -1), (-1, -1, -1), *[(-1, -1, -1)] * len(base), (1, -1, -1)],
+                       grid_dim, block_dim,
+                       [head_dim, rotary_dim, self.page_size, int(interleaved), kv_group, len(base)])
+
+    def _v41_base(self, pos_base: Optional[DTensor]) -> list:
+        """The optional position-base input (patch 0026): [] or [pos_base], an int32 (1,) tensor every task reads."""
+        if pos_base is None:
+            return []
+        assert pos_base.dtype == int32 and all(d == 1 for d in pos_base.shape), pos_base.shape
+        return [pos_base]
 
     def v41_sparse_mla_split_layer(self, input: DTensor, rows: DTensor, valid: DTensor, cos: DTensor, sin: DTensor,
                                    output: tuple[DTensor, DTensor], grid_dim: tuple, block_dim: tuple,
                                    softmax_scale: float, rotary_dim: int, interleaved: bool = True,
-                                   kv_group: int = 0):
+                                   kv_group: int = 0, pos_base: Optional[DTensor] = None):
         """One task per tile of gathered rows and token row (v41_sparse_mla_hopper.cuh). input bf16 q (R, heads,
         head_dim) before RoPE, rows bf16 (R, width, head_dim), valid int32 (R, width) the gather's mask, cos/sin
         (max_position, rotary_dim // 2) the layer's tables; output fp32 partial (R, splits, heads, head_dim), fp32 lse
         (R, splits, heads). grid (splits, R, 1). Each row's task rotates q at its position (interleaved pairs on the
-        last rotary_dim lanes, patch 0018), as the CPU reference does in its split."""
+        last rotary_dim lanes, patch 0018), as the CPU reference does in its split. pos_base int32 (1,): row t
+        sits at pos_base[0] + t (the DSpark draft pass, patch 0026)."""
         import struct
 
         partial, lse = output
@@ -2509,9 +2520,11 @@ class PersistentKernel:
         assert interleaved, "the split rotates interleaved pairs only: a half-split pair spans two lanes' chunks"
         assert cos.num_dims == 2 and sin.num_dims == 2 and cos.dim(1) == rotary_dim // 2
         scale = struct.unpack("i", struct.pack("f", softmax_scale))[0]
-        self._v41_task("v41_sparse_mla_split_sm90", [input, rows, valid, cos, sin, partial, lse],
-                       [(-1, 0, -1), (1, 0, -1), (1, 0, -1), (-1, -1, -1), (-1, -1, -1), (1, 0, -1), (1, 0, -1)],
-                       grid_dim, block_dim, [scale, rotary_dim, self.page_size, kv_group])
+        base = self._v41_base(pos_base)
+        self._v41_task("v41_sparse_mla_split_sm90", [input, rows, valid, cos, sin, *base, partial, lse],
+                       [(-1, 0, -1), (1, 0, -1), (1, 0, -1), (-1, -1, -1), (-1, -1, -1), *[(-1, -1, -1)] * len(base),
+                        (1, 0, -1), (1, 0, -1)],
+                       grid_dim, block_dim, [scale, rotary_dim, self.page_size, kv_group, len(base)])
 
     def v41_sparse_mla_merge_layer(self, input: tuple[DTensor, DTensor], sink: Optional[DTensor], output: DTensor,
                                    grid_dim: tuple, block_dim: tuple):
@@ -2558,31 +2571,44 @@ class PersistentKernel:
 
     def v41_swa_kv_store_layer(self, input: DTensor, weight: DTensor, cos: DTensor, sin: DTensor, output: DTensor,
                                grid_dim: tuple, block_dim: tuple, head_dim: int, rotary_dim: int, kv_offset: int,
-                               eps: float, interleaved: bool = True, kv_group: int = 0):
+                               eps: float, interleaved: bool = True, kv_group: int = 0,
+                               pos_base: Optional[DTensor] = None, count: Optional[DTensor] = None):
         """kv_norm + RoPE + E4M3/UE8M0-32 record of the KV row of q_a_kv into the sliding-window ring at
         pos % window (v41_swa_kv_store_hopper.cuh). input bf16 (rows, stride), the row at kv_offset; weight bf16
-        (head_dim,); cos/sin (max_position, rotary_dim // 2); output uint8 (1, window, head_dim + head_dim // 32)."""
+        (head_dim,); cos/sin (max_position, rotary_dim // 2); output uint8 (1, window, head_dim + head_dim // 32).
+        pos_base int32 (1,): row t sits at pos_base[0] + t (the DSpark draft pass); count int32 (1,): only rows
+        t < count[0] are stored (the DSpark draft-window store keeps a verify pass's accepted rows). Patch 0026."""
         assert input.num_dims == 2 and weight.num_dims == 1 and output.num_dims == 3 and grid_dim == (1, 1, 1)
-        self._v41_task("v41_swa_kv_store_sm90", [input, weight, cos, sin, output], [(-1, -1, -1)] * 5, grid_dim,
+        base = self._v41_base(pos_base)
+        counts = self._v41_base(count)
+        tensors = [input, weight, cos, sin, *base, *counts, output]
+        self._v41_task("v41_swa_kv_store_sm90", tensors, [(-1, -1, -1)] * len(tensors), grid_dim,
                        block_dim, [head_dim, rotary_dim, kv_offset, self.page_size, int(interleaved), kv_group,
-                                   self._v41_bits(eps)])
+                                   self._v41_bits(eps), len(base), len(counts)])
 
     def v41_kv_gather_layer(self, swa: DTensor, topk: Optional[DTensor], cache_c: Optional[DTensor], output: DTensor,
                             valid: DTensor, grid_dim: tuple, block_dim: tuple, head_dim: int, window_rows: int,
-                            kv_group: int = 0):
-        """Per token row t of the pass, the last window_rows positions of the ring up to t's own, then (with topk)
+                            sliding: int, kv_group: int = 0, pos_base: Optional[DTensor] = None, block: bool = False):
+        """Per token row t of the pass, the last `sliding` positions of the ring up to t's own, then (with topk)
         row t's top-k compressed records, dequantized into the split's rows (v41_kv_gather_hopper.cuh). swa uint8
         (1, window, record), topk int32 (R, k), cache_c uint8 (pages, page_size, record); output bf16
         (R, window_rows + k, head_dim), valid int32 (R, window_rows + k): 1 where the row holds a record the query
-        sees, else 0, for the split's mask. grid (1, R, 1): one task per row (patch 0014)."""
+        sees, else 0, for the split's mask. grid (1, R, 1): one task per row (patch 0014). sliding <= window_rows
+        is the model's window; window rows past it stay invalid. Patch 0026: pos_base int32 (1,) puts row t at
+        pos_base[0] + t; block (the DSpark draft block): every row sees the last min(sliding + R, kv_len) positions,
+        the committed window and the whole block, as CPU dspark_executor.block does."""
         assert swa.num_dims == 3 and output.num_dims == 3 and grid_dim == (1, output.dim(0), 1)
+        assert 0 < sliding <= window_rows, (sliding, window_rows)
         assert (topk is None) == (cache_c is None)
         assert topk is None or topk.dim(0) == output.dim(0), (topk.shape, output.shape)
         assert valid.dtype == int32 and tuple(valid.shape) == (output.dim(0), output.dim(1)), valid.shape
-        tensors = [swa] + ([topk, cache_c] if topk is not None else []) + [output, valid]
-        maps = [(-1, -1, -1)] + ([(-1, 0, -1), (-1, -1, -1)] if topk is not None else []) + [(-1, 0, -1)] * 2
+        base = self._v41_base(pos_base)
+        tensors = [swa] + ([topk, cache_c] if topk is not None else []) + base + [output, valid]
+        maps = ([(-1, -1, -1)] + ([(-1, 0, -1), (-1, -1, -1)] if topk is not None else []) + [(-1, -1, -1)] * len(base)
+                + [(-1, 0, -1)] * 2)
         self._v41_task("v41_kv_gather_sm90", tensors, maps, grid_dim, block_dim,
-                       [head_dim, window_rows, self.page_size, kv_group, int(topk is not None)])
+                       [head_dim, window_rows, self.page_size, kv_group, int(topk is not None), len(base), sliding,
+                        int(block)])
 
     def v41_index_q_prep_layer(self, input: tuple[DTensor, DTensor], cos: DTensor, sin: DTensor,
                                output: tuple[DTensor, DTensor], grid_dim: tuple, block_dim: tuple, head_dim: int,

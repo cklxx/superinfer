@@ -11,6 +11,10 @@ each case on seeded inputs against adapters/cpu/runtime.py on the same inputs:
              _kv_gather -> _attend_split -> _attend_merge. `rope` cases rotate q at the layer's frequencies (layer 2, a
              compressed layer); the others give the CPU zero frequencies, so q's rotation is the identity and only the
              rows the query sees differ. Bound: one BF16 ulp of the row's largest output (2^-7 max |want|).
+  block      the DSpark draft block (the CPU's _kv_gather with attrs["block"]): R rows at a position base tensor
+             (the metadata the device gets is off by 57 positions, so only the base can place them), every row
+             attending the window before the block and the whole block, at the layer's frequencies, no compressed
+             rows. The window is sliding_window - R, so the window and the block fill the sliding_window gather rows.
   logits     E4M3 index queries with fp32 head weights and E4M3 index K with per-row scales -> v41_index_logits
              (grid (pages, R)), against _index_logits; each row's valid slots, bound 2^-7 of the row's max |want|.
   top-k      bf16 index logits, written slots positive, unwritten ones 0 (an unwritten index-K row scores 0) ->
@@ -58,7 +62,7 @@ LAYER = 2
 @dataclass(frozen=True)
 class Case:
     name: str
-    kind: str  # "attention", "rope" or "topk"
+    kind: str  # "attention", "rope", "block", "logits" or "topk"
     kv_len: int  # the pass ends here: row t sits at kv_len - num_tokens + t
     num_tokens: int = 1
 
@@ -72,6 +76,9 @@ CASES = (
     Case("q RoPE at p 1099, nothing masked", "rope", 1100),
     Case("q RoPE at p 300", "rope", 301),
     Case("q RoPE, 4 token rows at 1096..1099", "rope", 1100, 4),
+    Case("DSpark block at base 1096, 4 rows", "block", 1100, 4),
+    Case("DSpark block at base 124, 4 rows (window from 0)", "block", 128, 4),
+    Case("DSpark block at base 2, 4 rows (short context)", "block", 6, 4),
     Case("index logits, 1 row at p 300", "logits", 301),
     Case("index logits, 4 token rows at 1096..1099", "logits", 1100, 4),
     Case("top-k of 20 valid", "topk", 41),
@@ -95,7 +102,7 @@ def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, win
         cmd[1:1] = ["-ccbin", host]
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     lib = ctypes.CDLL(str(out))
-    lib.attn_chain.argtypes = [ctypes.c_void_p] * 9 + [ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_int]
+    lib.attn_chain.argtypes = [ctypes.c_void_p] * 9 + [ctypes.c_int, ctypes.c_int, ctypes.c_float] + [ctypes.c_int] * 3
     lib.attn_topk.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 3
     lib.attn_logits.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int] * 3
     return lib
@@ -121,7 +128,8 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
     ring = np.zeros((slots, records.shape[1]), dtype=np.uint8)
     for p in range(case.kv_len):  # the store's ring slot p % slots, later positions over earlier ones
         ring[p % slots] = records[p]
-    valid = [(first + t + 1) // RATIO for t in range(rows_n)]
+    block = case.kind == "block"
+    valid = [0 if block else (first + t + 1) // RATIO for t in range(rows_n)]  # a draft layer has no compressed rows
     c_records, c_rows = _records(g, max(valid), hd)
     cache = np.zeros((C_SLOTS, records.shape[1]), dtype=np.uint8)
     cache[:len(c_records)] = c_records
@@ -136,18 +144,19 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
     pool = torch.zeros(pages, SPARSE_PAGE_SIZE, hd, dtype=torch.bfloat16)
     pool.view(-1, hd)[:case.kv_len] = pooled
     half = cfg["qk_rope_head_dim"] // 2
-    if case.kind == "rope":  # the CPU's frequencies, and the tables the device reads (wire.rope_table)
+    if case.kind in ("rope", "block"):  # the CPU's frequencies, and the tables the device reads (wire.rope_table)
         freq = layer_inv_freq(plan, LAYER)
         cos, sin = v41_rope_tables(torch, plan, rope_kind(plan, LAYER)[1], POSITIONS)
     else:  # no rotation on either side
         freq = torch.zeros(half, dtype=torch.float64)
         cos, sin = torch.ones(POSITIONS, half), torch.zeros(POSITIONS, half)
-    rt = SimpleNamespace(cfg=cfg, max_model_len=case.kv_len, block_start=None, block_end=None,
+    block_window = window - ROWS  # the block cases' window: it and the block fill the window rows
+    rt = SimpleNamespace(cfg=cfg | {"sliding_window": block_window} if block else cfg, max_model_len=case.kv_len,
                          _pools={LAYER: pool}, _pages={0: list(range(pages))}, _inv_freqs={LAYER: freq},
                          _c_rows={(LAYER, 0): dict(enumerate(c_rows))},
                          weight=lambda op, key: sink)
-    op = SimpleNamespace(name="attend", layer=LAYER, attrs={}, inputs={"q": (rows_n, heads, hd), "kv_cache_c": None},
-                         outputs={"attn_out": None})
+    op = SimpleNamespace(name="attend", layer=LAYER, attrs={"block": block},  # the CPU's block gather by attrs
+                         inputs={"q": (rows_n, heads, hd), "kv_cache_c": None}, outputs={"attn_out": None})
     env = {"tokens": torch.zeros(rows_n, 1, dtype=torch.int64), "kv_cache_c": torch.tensor([LAYER]),
            "out": topk[:rows_n].long(), "q": q[:rows_n]}
     env |= _GLUE["kv_gather"](rt, op, env, 0, case.kv_len - 1)
@@ -158,7 +167,7 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
     out = torch.zeros(ROWS, heads * hd, dtype=torch.bfloat16)
     rc = lib.attn_chain(ctypes.c_void_p(ring.ctypes.data), _p(topk), ctypes.c_void_p(cache.ctypes.data), _p(q),
                         _p(sink), _p(cos.contiguous()), _p(sin.contiguous()), _p(rows_out), _p(out), rows_n,
-                        case.kv_len, hd ** -0.5, threads)
+                        case.kv_len + (57 if block else 0), hd ** -0.5, threads, first if block else -1, block)
     if rc != 0:
         raise RuntimeError(f"attn_chain: CUDA error {rc}")
     if out[rows_n:].abs().sum() > 0:  # a row past num_tokens: the merge must not write it

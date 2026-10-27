@@ -39,6 +39,8 @@
 // Both run one task per token row of the pass (grid.y; one at R = 1): `row` is
 // that row, and a row past the pass's num_tokens (qo_indptr) returns at once,
 // so a decode step through an R-row plan attends one row, not R (patch 0014).
+// With pos_base (int32 [1], the DSpark draft pass; nullptr otherwise) the
+// split's ROWS rows sit at pos_base[0] + t instead (v41_step, patch 0026).
 // Any blockDim.x that is a multiple of 32.
 
 namespace kernel {
@@ -60,6 +62,8 @@ __device__ __forceinline__ void
                                      void *partial_ptr,
                                      void *lse_ptr,
                                      float softmax_scale,
+                                     int const *pos_base,
+                                     int pass_rows,
                                      int const *qo_indptr,
                                      int const *paged_kv_indptr,
                                      int const *paged_kv_last_page_len,
@@ -67,8 +71,8 @@ __device__ __forceinline__ void
   static_assert(ROTARY_DIM % 16 == 0 && ROTARY_DIM <= HEAD_DIM,
                 "rotary pairs stay inside a lane's 8-element chunks");
   int num_tokens, kv_len;
-  v41_step<PAGE_SIZE>(qo_indptr, paged_kv_indptr, paged_kv_last_page_len,
-                      num_tokens, kv_len);
+  v41_step<PAGE_SIZE>(pos_base, pass_rows, qo_indptr, paged_kv_indptr,
+                      paged_kv_last_page_len, num_tokens, kv_len);
   if (row >= num_tokens) {
     return;
   }

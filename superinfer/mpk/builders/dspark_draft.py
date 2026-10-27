@@ -119,6 +119,7 @@ def build_dspark_draft_plan(config: Mapping[str, Any], *, k: int | None = None, 
             rows, width, dim = op.outputs["rows"]
             op.outputs["rows"] = (rows, block_width(width + k), dim)
             op.attrs["block"] = True
+            op.attrs["sliding_window"] = width  # the model's window; the padded width's tail is invalid
         if op.name == "attend_split":
             rows, width, dim = op.inputs["rows"]
             op.inputs["rows"] = (rows, block_width(width + k), dim)
