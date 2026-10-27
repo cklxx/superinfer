@@ -10,10 +10,12 @@ each case on seeded inputs against adapters/cpu/runtime.py on the same inputs:
   attention  window records and compressed records (E4M3/UE8M0-32, the CPU pool holds them dequantized), each row's
              top-k (its valid compressed rows, then -1), q and the sinks -> kv_gather -> split -> merge, against
              _kv_gather -> _attend_split -> _attend_merge; and merge with the inverse RoPE as its epilogue (patch 0036)
-             against _inverse_rope of that, and bit for bit against v41_inverse_rope on the merge's output. `rope` cases
-             rotate q at the layer's frequencies (layer 2, a compressed layer); the others give the CPU zero
-             frequencies, so q's rotation is the identity and only the rows the query sees differ. Bound: one BF16 ulp
-             of the row's largest output (2^-7 max |want|).
+             against _inverse_rope of that, and bit for bit against v41_inverse_rope on the merge's output. And the
+             store of the pass's KV rows with the gather as one task (patch 0039) against v41_swa_kv_store then
+             v41_kv_gather: every byte of rows, valid, the ring and the block buffer, the pass's slots stale first.
+             `rope` cases rotate q at the layer's frequencies (layer 2, a compressed layer); the others give the CPU
+             zero frequencies, so q's rotation is the identity and only the rows the query sees differ. Bound: one BF16
+             ulp of the row's largest output (2^-7 max |want|).
   block      the DSpark draft block (the CPU's _kv_gather with attrs["block"]): R rows at a position base tensor
              (the metadata the device gets is off by 57 positions, so only the base can place them), every row
              attending the window before the block and the whole block, at the layer's frequencies, no compressed
@@ -112,6 +114,8 @@ def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, win
     lib = ctypes.CDLL(str(out))
     lib.attn_chain.argtypes = ([ctypes.c_void_p] * 10 + [ctypes.c_int, ctypes.c_int, ctypes.c_float]
                                + [ctypes.c_int] * 3 + [ctypes.c_void_p] * 2)
+    lib.attn_store_gather.argtypes = ([ctypes.c_void_p] * 8 + [ctypes.c_float] + [ctypes.c_int] * 5
+                                      + [ctypes.c_void_p])
     lib.attn_topk.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 3
     lib.attn_logits.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int] * 3
     return lib
@@ -187,6 +191,18 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
         raise RuntimeError(f"attn_chain: CUDA error {rc}")
     if out[rows_n:].abs().sum() > 0 or fused[rows_n:].abs().sum() > 0:  # a row past num_tokens: merge must not write it
         return math.inf, math.inf
+    # patch 0039: the store of the pass's KV rows (random, before kv_norm) and the gather as one task, against
+    # v41_swa_kv_store then v41_kv_gather on the same buffers, every byte of rows, valid, ring and block buffer
+    kv_in = (torch.randn(ROWS, hd, generator=g) * 2).bfloat16()
+    kv_w = (1 + 0.1 * torch.randn(hd, generator=g)).bfloat16()
+    diff = ctypes.c_int(-1)
+    rc = lib.attn_store_gather(ctypes.c_void_p(ring.ctypes.data), _p(topk), ctypes.c_void_p(cache.ctypes.data),
+                               ctypes.c_void_p(block_buf.ctypes.data), _p(kv_in), _p(kv_w), _p(cos.contiguous()),
+                               _p(sin.contiguous()), 1e-6, rows_n, case.kv_len + (57 if block else 0), threads,
+                               first if block else -1, block, ctypes.byref(diff))
+    if rc != 0 or diff.value != 0:
+        raise RuntimeError(f"{case.name}: store_gather differs from store then gather in {diff.value} bytes"
+                           f"{f' (CUDA error {rc})' if rc else ''}")
     if not torch.equal(fused[:rows_n], rope[:rows_n]):  # patch 0036: merge with the inverse RoPE as its epilogue
         raise RuntimeError(f"{case.name}: merge_rope differs from merge then inverse_rope in "
                            f"{int((fused[:rows_n] != rope[:rows_n]).sum())} lanes")

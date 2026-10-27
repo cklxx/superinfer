@@ -7,8 +7,11 @@
 #include "v41_sparse_mla_hopper.cuh"
 #include "v41_index_hopper.cuh"
 #include "v41_inverse_rope_hopper.cuh"
+#include "v41_kv_store_gather_hopper.cuh"
 
 #include <cuda_runtime.h>
+#include <cstdlib>
+#include <cstring>
 
 using kernel::bfloat16;
 
@@ -40,6 +43,25 @@ __global__ void gather_kernel(uint8_t const *swa, int const *topk, uint8_t const
                                     CHUNK, BLOCK ? R_ : 0>(
       swa, K_ ? topk + t * K_ : nullptr, K_ ? cache_c : nullptr, BLOCK ? block_buf : nullptr,
       rows + ((size_t)t * WIDTH + c * CHUNK) * D_, valid + t * WIDTH + c * CHUNK, base, R_, m.qo, m.kv, m.last,
+      t | c << 16);
+}
+// the store of the pass's KV rows (kv_in [R, D] bf16, before kv_norm) into the ring or, BLOCK, the block buffer; and
+// the store and the gather as one task (patch 0039), on the gather's grid
+template <int STORE_SLOTS>
+__global__ void store_kernel(bfloat16 const *kv_in, bfloat16 const *w, float const *cos, float const *sin,
+                             uint8_t *buf, int const *base, float eps, Meta m) {
+  kernel::v41_swa_kv_store_hopper_impl<bfloat16, float, D_, ROPE_, D_, 0, STORE_SLOTS, PS_, true>(
+      kv_in, w, cos, sin, buf, base, R_, nullptr, m.qo, m.kv, m.last, eps);
+}
+template <bool BLOCK>
+__global__ void store_gather_kernel(bfloat16 const *kv_in, bfloat16 const *w, float const *cos, float const *sin,
+                                    uint8_t *swa, int const *topk, uint8_t const *cache_c, uint8_t *block_buf,
+                                    bfloat16 *rows, int *valid, int const *base, float eps, Meta m) {
+  int const c = blockIdx.x, t = blockIdx.y;
+  kernel::v41_swa_store_gather_hopper_impl<bfloat16, float, D_, ROPE_, D_, 0, true, R_, SLOTS_, W_, K_, C_, PS_,
+                                           BLOCK ? W_ - R_ - BLOCK_PAD_ : W_, BLOCK, CHUNK, BLOCK ? R_ : 0>(
+      kv_in, w, cos, sin, swa, K_ ? topk + t * K_ : nullptr, K_ ? cache_c : nullptr, BLOCK ? block_buf : nullptr,
+      rows + ((size_t)t * WIDTH + c * CHUNK) * D_, valid + t * WIDTH + c * CHUNK, base, m.qo, m.kv, m.last, eps,
       t | c << 16);
 }
 __global__ void split_kernel(bfloat16 const *q, bfloat16 const *rows, int const *valid, float const *cos,
@@ -169,6 +191,83 @@ extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c
   cudaFree((void *)d_base);
   cudaFree(d_block);
   for (void *p : {d_swa, d_topk, d_cache, d_q, d_sink, d_rows, d_partial, d_lse, d_out, d_valid, d_cos, d_sin}) {
+    cudaFree(p);
+  }
+  release(m);
+  return (int)cudaGetLastError();
+}
+
+// v41_swa_kv_store then v41_kv_gather, and the two as one task (patch 0039), from the same ring, top-k, compressed
+// records and block buffer, with the pass's slots of the store's buffer (the ring's, or the whole block buffer)
+// stale first: every byte of rows, valid, the ring and the block buffer must agree. *diff: the bytes that differ.
+extern "C" int attn_store_gather(void const *swa, void const *topk, void const *cache_c, void const *block_buf,
+                                 void const *kv_in, void const *w, void const *cos, void const *sin, float eps,
+                                 int num_tokens, int kv_len, int threads, int base, int block, int *diff) {
+  size_t const swa_b = (size_t)SLOTS_ * RECORD, topk_b = sizeof(int) * R_ * (K_ ? K_ : 1);
+  size_t const cache_b = (size_t)(C_ ? C_ : 1) * RECORD, block_b = (size_t)R_ * RECORD;
+  size_t const rows_b = sizeof(bfloat16) * R_ * WIDTH * D_, valid_b = sizeof(int) * R_ * WIDTH;
+  size_t const table_b = sizeof(float) * POSITIONS_ * (ROPE_ / 2);
+  Meta m = meta(num_tokens, kv_len);
+  // the pass's rows: with a base, R_ rows at base + t (v41_step), else num_tokens ending at kv_len
+  int const first = base >= 0 ? base : kv_len - num_tokens, pass_rows = base >= 0 ? R_ : num_tokens;
+  // the store's buffer: the pass's slots stale
+  uint8_t *h_swa = (uint8_t *)malloc(swa_b), *h_block = (uint8_t *)malloc(block_b);
+  memcpy(h_swa, swa, swa_b);
+  memcpy(h_block, block_buf, block_b);
+  for (int t = 0; t < pass_rows; ++t) {
+    memset(block ? h_block + ((first + t) % R_) * RECORD : h_swa + ((first + t) % SLOTS_) * RECORD, 0xA5, RECORD);
+  }
+  void *d_topk = up(topk, topk_b), *d_cache = up(cache_c, cache_b), *d_kv = up(kv_in, sizeof(bfloat16) * R_ * D_);
+  void *d_w = up(w, sizeof(bfloat16) * D_), *d_cos = up(cos, table_b), *d_sin = up(sin, table_b);
+  int const *d_base = base >= 0 ? (int const *)up(&base, sizeof(int)) : nullptr;
+  void *swa_d[2], *block_d[2], *rows_d[2], *valid_d[2];
+  for (int k = 0; k < 2; k++) {
+    swa_d[k] = up(h_swa, swa_b);
+    block_d[k] = up(h_block, block_b);
+    rows_d[k] = up(nullptr, rows_b);
+    valid_d[k] = up(nullptr, valid_b);
+  }
+  int const store_smem = (D_ + 32) * sizeof(float);
+  int const fused_smem = (R_ * RECORD + 15) / 16 * 16 + store_smem;
+  auto gather = block ? gather_kernel<true> : gather_kernel<false>;
+  if (block) {
+    store_kernel<R_><<<1, threads, store_smem>>>((bfloat16 const *)d_kv, (bfloat16 const *)d_w, (float const *)d_cos,
+                                                 (float const *)d_sin, (uint8_t *)block_d[0], d_base, eps, m);
+  } else {
+    store_kernel<SLOTS_><<<1, threads, store_smem>>>((bfloat16 const *)d_kv, (bfloat16 const *)d_w,
+                                                     (float const *)d_cos, (float const *)d_sin, (uint8_t *)swa_d[0],
+                                                     d_base, eps, m);
+  }
+  gather<<<dim3(CHUNKS, R_), threads>>>((uint8_t const *)swa_d[0], (int const *)d_topk, (uint8_t const *)d_cache,
+                                        (uint8_t const *)block_d[0], (bfloat16 *)rows_d[0], (int *)valid_d[0], d_base,
+                                        m);
+  auto fused = block ? store_gather_kernel<true> : store_gather_kernel<false>;
+  fused<<<dim3(CHUNKS, R_), threads, fused_smem>>>((bfloat16 const *)d_kv, (bfloat16 const *)d_w,
+                                                   (float const *)d_cos, (float const *)d_sin, (uint8_t *)swa_d[1],
+                                                   (int const *)d_topk, (uint8_t const *)d_cache,
+                                                   (uint8_t *)block_d[1], (bfloat16 *)rows_d[1], (int *)valid_d[1],
+                                                   d_base, eps, m);
+  cudaDeviceSynchronize();
+  int n = 0;
+  size_t const sizes[4] = {swa_b, block_b, rows_b, valid_b};
+  void **bufs[4] = {swa_d, block_d, rows_d, valid_d};
+  for (int b = 0; b < 4; b++) {
+    uint8_t *x = (uint8_t *)malloc(sizes[b]), *y = (uint8_t *)malloc(sizes[b]);
+    down(x, bufs[b][0], sizes[b]);
+    down(y, bufs[b][1], sizes[b]);
+    for (size_t i = 0; i < sizes[b]; i++) {
+      n += x[i] != y[i];
+    }
+    free(x);
+    free(y);
+    cudaFree(bufs[b][0]);
+    cudaFree(bufs[b][1]);
+  }
+  *diff = n;
+  free(h_swa);
+  free(h_block);
+  cudaFree((void *)d_base);
+  for (void *p : {d_topk, d_cache, d_kv, d_w, d_cos, d_sin}) {
     cudaFree(p);
   }
   release(m);
