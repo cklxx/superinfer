@@ -169,7 +169,7 @@ extern "C" int attn_topk(void const *logits, void *out, int num_tokens, int kv_l
   Meta m = meta(num_tokens, kv_len);
   void *d_logits = up(logits, logits_b), *d_out = up(nullptr, out_b);
   cudaMemset(d_out, 0xff, out_b);  // -1: a row the task skips stays -1
-  int const smem = 256 * 4 + 32 * 4 + K_ * 8 + 16;
+  int const smem = (256 + ((N_ + 31) / 32 + 3) / 4 * 4 + 4 + (K_ + 63) / 64 * 64) * 4 + N_ * 2;  // the header's
   topk_kernel<<<dim3(1, R_), threads, smem>>>((bfloat16 const *)d_logits, (int *)d_out, m);
   cudaDeviceSynchronize();
   down(out, d_out, out_b);
