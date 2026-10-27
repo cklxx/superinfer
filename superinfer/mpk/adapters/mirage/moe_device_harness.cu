@@ -26,13 +26,14 @@ __global__ void moe_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s
 
 constexpr int ACT_ROWS = 32;  // output columns a SwiGLU task writes
 
-template <int B>
+// the MoE's SwiGLU task at COLS output columns (wire's width: 32 at R 1, 144 at R 5, 192 at R 6 on a world-4 rank)
+template <int B, int COLS>
 __global__ void moe_act_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s, int const *routing,
                                int const *mask, bfloat16 *out, int num_rows, float limit) {
   constexpr int STRIDE = EXPERTS < B * TOPK ? EXPERTS : B * TOPK;
   size_t const by = blockIdx.y;
-  kernel::v41_moe_packed_hopper_impl<bfloat16, B, ACT_ROWS, HID, kernel::V41_PACKED_FP4, 2 * INTER, EXPERTS, TOPK,
-                                     STRIDE, true, LO, LOCAL, 1>(x, w, s, routing, mask, out + by * ACT_ROWS,
+  kernel::v41_moe_packed_hopper_impl<bfloat16, B, COLS, HID, kernel::V41_PACKED_FP4, 2 * INTER, EXPERTS, TOPK,
+                                     STRIDE, true, LO, LOCAL, 1>(x, w, s, routing, mask, out + by * COLS,
                                                                  blockIdx.x, num_rows, blockIdx.y, limit);
 }
 
@@ -149,7 +150,7 @@ extern "C" int linear_run(int batch, void const *x, void const *w, void const *s
   return -1;
 }
 
-template <int B>
+template <int B, int COLS>
 static int moe_act(void const *x, void const *w, void const *s, int const *routing, int const *mask, void *out,
                    int num_rows, int threads, float limit) {
   constexpr int STRIDE = EXPERTS < B * TOPK ? EXPERTS : B * TOPK;
@@ -159,7 +160,7 @@ static int moe_act(void const *x, void const *w, void const *s, int const *routi
   void *dm = up(mask, (EXPERTS + 1) * 4), *dout = up(out, ob);
   float ms = 0.0f;
   int rc = run([&] {
-    moe_act_kernel<B><<<dim3(STRIDE, INTER / ACT_ROWS), threads>>>(
+    moe_act_kernel<B, COLS><<<dim3(STRIDE, INTER / COLS), threads, threads / 32 * 6144>>>(  // the mma path's sums
         (bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds, (int const *)dr, (int const *)dm,
         (bfloat16 *)dout, num_rows, limit);
   }, 0, &ms);
@@ -187,12 +188,14 @@ static int linear_act(void const *x, void const *w, void const *s, void *out, in
   return rc;
 }
 
-extern "C" int moe_act_run(int batch, void const *x, void const *w, void const *s, int const *routing,
+extern "C" int moe_act_run(int batch, int cols, void const *x, void const *w, void const *s, int const *routing,
                            int const *mask, void *out, int num_rows, int threads, float limit) {
-  switch (batch) {
-    case 1: return moe_act<1>(x, w, s, routing, mask, out, num_rows, threads, limit);
-    case 4: return moe_act<4>(x, w, s, routing, mask, out, num_rows, threads, limit);
-    case 8: return moe_act<8>(x, w, s, routing, mask, out, num_rows, threads, limit);
+  switch (batch * 1000 + cols) {
+    case 1032: return moe_act<1, ACT_ROWS>(x, w, s, routing, mask, out, num_rows, threads, limit);
+    case 4032: return moe_act<4, ACT_ROWS>(x, w, s, routing, mask, out, num_rows, threads, limit);
+    case 8032: return moe_act<8, ACT_ROWS>(x, w, s, routing, mask, out, num_rows, threads, limit);
+    case 5144: return moe_act<5, 144>(x, w, s, routing, mask, out, num_rows, threads, limit);
+    case 6192: return moe_act<6, 192>(x, w, s, routing, mask, out, num_rows, threads, limit);
   }
   return -1;
 }
@@ -203,6 +206,8 @@ extern "C" int linear_act_run(int batch, void const *x, void const *w, void cons
     case 1: return linear_act<1>(x, w, s, out, num_rows, threads, limit);
     case 4: return linear_act<4>(x, w, s, out, num_rows, threads, limit);
     case 8: return linear_act<8>(x, w, s, out, num_rows, threads, limit);
+    case 5: return linear_act<5>(x, w, s, out, num_rows, threads, limit);
+    case 6: return linear_act<6>(x, w, s, out, num_rows, threads, limit);
   }
   return -1;
 }

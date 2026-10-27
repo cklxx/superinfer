@@ -1,6 +1,7 @@
 // SuperInfer task for the copied Mirage runtime (Apache-2.0); see NOTICE.
 #pragma once
 #include "../common/utils.cuh"
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_fp8.h>
 #include <stdint.h>
@@ -312,6 +313,159 @@ __device__ __forceinline__ void
   }
 }
 
+// mma.sync path of the routed experts' W13 + SwiGLU (FP4): tensor cores for the dots, sm80+. The SIMT dot spent
+// about 5 instructions a weight value (decode, bf16 -> f32, FMA) and was issue-bound past one row.
+//   A  16 weight rows x 16 k, bf16: an E2M1 nibble's magnitude bits at bf16 bits 6..8 and its sign at 15 read as
+//      the value times 2^-126 (0.5 the subnormal), times its group's UE8M0 scale and 2^62 (one bf16 multiply, exact:
+//      a power of two), so a value is w * scale * 2^-64.
+//   B  16 k x 8 tokens: the token rows x times 2^64 (exact), so products are w * scale * x in fp32's normal range.
+// k order: a 4-group chunk (128 k) gives lane c of a quad group 4 ch + c whole (16 bytes a row, coalesced); word j
+// of it (k 8 j .. 8 j + 7) pairs nibbles (i, i + 4) into bf16x2, two k16 steps a word; B pairs the same k.
+__device__ __forceinline__ void v41_mma_bf16(float (&c)[4], uint32_t const (&a)[4], uint32_t b0, uint32_t b1) {
+  asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
+               "{%0,%1,%2,%3};"
+               : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
+               : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+
+__device__ __forceinline__ uint32_t v41_bf16x2_mul(uint32_t a, uint32_t b) {
+  __nv_bfloat162 const r =
+      __hmul2(*reinterpret_cast<__nv_bfloat162 const *>(&a), *reinterpret_cast<__nv_bfloat162 const *>(&b));
+  return *reinterpret_cast<uint32_t const *>(&r);
+}
+
+// 8 nibbles -> 4 bf16x2 (nibbles i, i + 4), values times 2^-126
+__device__ __forceinline__ void v41_e2m1x8_bf16(uint32_t w, uint32_t (&o)[4]) {
+  uint32_t const m = w & 0x77777777u, s = w & 0x88888888u;
+  o[0] = ((m << 6) & 0x01C001C0u) | ((s << 12) & 0x80008000u);
+  o[1] = ((m << 2) & 0x01C001C0u) | ((s << 8) & 0x80008000u);
+  o[2] = ((m >> 2) & 0x01C001C0u) | ((s << 4) & 0x80008000u);
+  o[3] = ((m >> 6) & 0x01C001C0u) | (s & 0x80008000u);
+}
+
+constexpr int V41_MMA_SET = 6; // at most this many (gate, up) 16-row pairs' sums a warp holds at once
+
+// One routed expert's W13 + SwiGLU over this task's ROWS gate rows (w_gate, its up rows UP rows later), all its
+// live tokens (slots) at once: the warps split K, their sums meet in shared memory in warp order (deterministic),
+// then each (row, token) gets v41_packed_swiglu as the SIMT path gives it. A pass over K costs about the same for one
+// pair as for six (its loads' latency), so the pairs go in as few, even sets as fit: 9 as 5 + 4, not 4 + 4 + 1.
+// smem: warps * 6 KB.
+template <typename T, int BATCH, int ROWS, int K, int TOPK, int UP, int OUT_N>
+__device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w, uint8_t const *s, uint32_t slots,
+                                                    T *out, float limit) {
+  static_assert(ROWS % 16 == 0 && K % 128 == 0 && BATCH <= 8, "the mma tiles");
+  constexpr int P = ROWS / 16, G = K / 32, CHUNKS = G / 4, ROW_BYTES = K / 2;
+  constexpr int SETS = (P + V41_MMA_SET - 1) / V41_MMA_SET, SET = (P + SETS - 1) / SETS;
+  extern __shared__ char smem[];
+  float *part = reinterpret_cast<float *>(smem); // [warps][SET][2][32 lanes][4]
+  int const warp = threadIdx.x / 32, lane = threadIdx.x % 32, num_warps = blockDim.x / 32;
+  int const quad = lane / 4, c = lane % 4;
+  int const ch0 = warp * CHUNKS / num_warps, ch1 = (warp + 1) * CHUNKS / num_warps;
+  bool const routed = quad < BATCH && ((slots >> (4 * quad)) & 15) != 0; // this lane's B token
+  for (int p0 = 0; p0 < P; p0 += SET) {
+    float acc[SET][2][4];
+#pragma unroll
+    for (int i = 0; i < SET; i++) {
+#pragma unroll
+      for (int h = 0; h < 2; h++) {
+#pragma unroll
+        for (int j = 0; j < 4; j++) {
+          acc[i][h][j] = 0.0f;
+        }
+      }
+    }
+#pragma unroll 2
+    for (int ch = ch0; ch < ch1; ch++) {
+      int const g = 4 * ch + c; // this lane's group
+      uint32_t b[16];
+      if (routed) {
+        uint4 const *xp = reinterpret_cast<uint4 const *>(x + quad * K + g * 32);
+        uint32_t const two64 = (127u + 64u) << 7 | (127u + 64u) << 23;
+#pragma unroll
+        for (int j = 0; j < 4; j++) {
+          uint4 const q = xp[j]; // x 8 j .. 8 j + 7: (x0 x1) (x2 x3) (x4 x5) (x6 x7)
+          b[4 * j + 0] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x5410), two64); // x0, x4
+          b[4 * j + 1] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x7632), two64); // x1, x5
+          b[4 * j + 2] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x5410), two64); // x2, x6
+          b[4 * j + 3] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x7632), two64); // x3, x7
+        }
+      } else {
+#pragma unroll
+        for (int j = 0; j < 16; j++) {
+          b[j] = 0;
+        }
+      }
+#pragma unroll
+      for (int i = 0; i < SET; i++) {
+        int const p = p0 + i;
+        if (p >= P) {
+          break;
+        }
+        uint4 wq[2][2];
+        uint32_t sc[2][2];
+#pragma unroll
+        for (int h = 0; h < 2; h++) {
+#pragma unroll
+          for (int hh = 0; hh < 2; hh++) {
+            size_t const r = static_cast<size_t>(h * UP + 16 * p + quad + 8 * hh);
+            wq[h][hh] = __ldg(reinterpret_cast<uint4 const *>(w + r * ROW_BYTES + g * 16));
+            uint32_t const e = static_cast<uint32_t>(s[r * G + g]) + 62u; // 2^(S - 127) 2^126 2^-64
+            sc[h][hh] = e << 7 | e << 23;
+          }
+        }
+#pragma unroll
+        for (int h = 0; h < 2; h++) {
+          uint32_t const wl[4] = {wq[h][0].x, wq[h][0].y, wq[h][0].z, wq[h][0].w};
+          uint32_t const wh[4] = {wq[h][1].x, wq[h][1].y, wq[h][1].z, wq[h][1].w};
+#pragma unroll
+          for (int j = 0; j < 4; j++) {
+            uint32_t al[4], ah[4];
+            v41_e2m1x8_bf16(wl[j], al);
+            v41_e2m1x8_bf16(wh[j], ah);
+#pragma unroll
+            for (int t = 0; t < 4; t++) {
+              al[t] = v41_bf16x2_mul(al[t], sc[h][0]);
+              ah[t] = v41_bf16x2_mul(ah[t], sc[h][1]);
+            }
+            uint32_t const a1[4] = {al[0], ah[0], al[1], ah[1]};
+            uint32_t const a2[4] = {al[2], ah[2], al[3], ah[3]};
+            v41_mma_bf16(acc[i][h], a1, b[4 * j + 0], b[4 * j + 1]);
+            v41_mma_bf16(acc[i][h], a2, b[4 * j + 2], b[4 * j + 3]);
+          }
+        }
+      }
+    }
+#pragma unroll
+    for (int i = 0; i < SET; i++) {
+#pragma unroll
+      for (int h = 0; h < 2; h++) {
+#pragma unroll
+        for (int j = 0; j < 4; j++) {
+          part[(((warp * SET + i) * 2 + h) * 32 + lane) * 4 + j] = acc[i][h][j];
+        }
+      }
+    }
+    __syncthreads();
+    // (pair i, lane l, j): the c fragment's row l / 4 (+ 8 for j >= 2), token 2 (l % 4) + (j & 1)
+    for (int t = threadIdx.x; t < SET * 128; t += blockDim.x) {
+      int const i = t / 128, l = (t / 4) % 32, j = t % 4;
+      int const tok = 2 * (l % 4) + (j & 1);
+      int const slot = tok < BATCH ? (slots >> (4 * tok)) & 15 : 0;
+      if (p0 + i >= P || slot == 0) {
+        continue;
+      }
+      float gate = 0.0f, up = 0.0f;
+      for (int v = 0; v < num_warps; v++) {
+        gate += part[(((v * SET + i) * 2 + 0) * 32 + l) * 4 + j];
+        up += part[(((v * SET + i) * 2 + 1) * 32 + l) * 4 + j];
+      }
+      int const row = 16 * (p0 + i) + l / 4 + (j >= 2 ? 8 : 0);
+      out[(tok * TOPK + slot - 1) * OUT_N + row] = v41_packed_swiglu<T>(gate, up, limit);
+    }
+    __syncthreads();
+  }
+}
+
 template <typename T,
           int BATCH,
           int ROWS,
@@ -382,6 +536,11 @@ __device__ __forceinline__ void
     // this task's first weight row of e (ACT: the weight is whole)
     size_t const base = static_cast<size_t>(e - EXPERT_LO) * N_FULL +
                         (ACT ? static_cast<size_t>(column_task) * ROWS : 0);
+    if constexpr (ACT && FMT == V41_PACKED_FP4 && ROWS % 16 == 0 && K % 128 == 0) {
+      v41_moe_w13_act_mma<T, BATCH, ROWS, K, TOPK, UP, OUT_N>(
+          x, w + base * ROW_BYTES, s + base * (K / 32), slots, out, limit);
+      continue;
+    }
     // one live token routed here (a decode step, or an expert the others do
     // not share): its row alone, through the batch-1 dot
     int const lead = (__ffs(static_cast<int>(slots)) - 1) / 4;
