@@ -19,6 +19,8 @@ from superinfer.mpk.adapters.mirage import single_card as sc
 
 ROOT = Path(__file__).resolve().parents[4]
 ALPHA_REPORT = ROOT / "docs/reports/artifacts/alpha-measured-8xh200.json"
+# DSpark runs inside the one- and eight-card engines; single_card.LAYOUTS also has world 4, which DSpark does not run
+LAYOUTS = (1, 8)
 FIXED_K = (1, 2, 4, 8)
 VARIABLE_CAP = max(FIXED_K)
 VARIABLE_POLICY = "argmax_L (1 + sum_j<=L prod_i<=j confidence_i) / measured_step_ms[L]"
@@ -306,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--dry-run", action="store_true", help="real base CPU runs; DSpark device measurements stay n/a")
     source.add_argument("--observations", type=Path, help="CPU or device verification steps (docs/bench-dspark.md)")
-    parser.add_argument("--layout", type=int, choices=(1, 8), action="append", help="repeat for both (default: the observation file's layouts, else single_card.LAYOUTS)")
+    parser.add_argument("--layout", type=int, choices=(1, 8), action="append", help="repeat for both (default: the observation file's layouts, else 1 and 8)")
     parser.add_argument("--alpha-report", type=Path, default=ALPHA_REPORT)
     parser.add_argument("--plan", type=Path, help="with --dry-run: check the device plan of dspark_executor --device --dry-run --plan")
     parser.add_argument("--report", type=Path, required=True, help="write one single_card REPORT JSONL row per layout")
@@ -316,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
         if not args.layout and args.observations:  # a recorded file names its own layouts; LAYOUTS grew a 4
             args.layout = [row["world"] for row in read_json(args.observations)["layouts"]]
-        args.layout = args.layout or list(sc.LAYOUTS)
+        args.layout = args.layout or list(LAYOUTS)
         require(len(set(args.layout)) == len(args.layout), "duplicate layout requested")
         require(args.plan is None or args.dry_run, "--plan goes with --dry-run")
         reports = run(args)
