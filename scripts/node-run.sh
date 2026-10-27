@@ -4,7 +4,7 @@
 # boot (NODE_T0): no `NODE-PREFLIGHT: PASS` by T+30 stops the run by name, and the bench is capped so its verdict
 # line exists by T+120. The last line is `NODE-RUN <stage>: PASS <run dir>` or `NODE-RUN <stage>: FAIL <why>`.
 #
-#   NODE_T0=<boot epoch> bash scripts/node-run.sh four|eight [--cpu]
+#   NODE_T0=<boot epoch> bash scripts/node-run.sh four|eight [--cpu] [--setup-only | --bench-only]
 #
 # REL        the release snapshot the bench links from (W4A8_LOCAL_DIR) [$MODEL_DIR/DeepSeek-V4.1-Flash-1017]: the
 #            pinned deepseek-ai/DeepSeek-V4.1-Flash-1017 @ 1bae0e10 (docs/checkpoint-v41.md), as every run used it
@@ -13,6 +13,8 @@
 # NODE_RUNS  where the run directory goes [lab/runs]
 # --cpu      the desktop rehearsal: no download, no install, no build (the venv is left as it is); setup is
 #            preflight-node.sh STAGE alone, which fails by name without the cards
+# --setup-only  stop after NODE-PREFLIGHT: PASS (`NODE-RUN <stage>: PASS setup`); --bench-only  no setup: the bench
+#            and the evidence alone, on a node already set up (scripts/node-run3.sh runs its steps through both)
 # NODE_RUN_SETUP and NODE_RUN_BENCH override the setup and bench commands (tests use them to reach the bench without
 # a node); NODE_RUN_HANG_S [600] and NODE_RUN_POLL_S [10] time the hang watch; BENCH_WARMUP [2].
 # Setup, by default: the snapshot download in the background (when REL does not hold 48 shards), then
@@ -20,8 +22,13 @@
 set -uo pipefail
 STAGE=${1:-}
 CPU=0
-case "${2:-}" in --cpu) CPU=1 ;; "") ;; *) echo "usage: $0 four|eight [--cpu]" >&2; exit 2 ;; esac
-case "$STAGE" in four) WORLD=4 ;; eight) WORLD=8 ;; *) echo "usage: $0 four|eight [--cpu]" >&2; exit 2 ;; esac
+ONLY=""
+usage() { echo "usage: $0 four|eight [--cpu] [--setup-only | --bench-only]" >&2; exit 2; }
+for a in "${@:2}"; do
+  case "$a" in --cpu) CPU=1 ;; --setup-only) ONLY=${ONLY:+x}setup ;; --bench-only) ONLY=${ONLY:+x}bench ;; *) usage ;; esac
+done
+[[ "$ONLY" == x* ]] && usage
+case "$STAGE" in four) WORLD=4 ;; eight) WORLD=8 ;; *) usage ;; esac
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
 source scripts/node-env.sh
@@ -75,23 +82,28 @@ s("deepseek-ai/DeepSeek-V4.1-Flash-1017", revision="1bae0e1088993b9b82de08f59de5
   fi
   bash scripts/node-preflight.sh "$REL"
 }
-budget=$(left "$SETUP_MIN")
-(( budget > 0 )) || verdict FAIL "T+$SETUP_MIN passed before setup started: no NODE-PREFLIGHT: PASS; destroy the instance"
-echo "STEP setup: until T+$SETUP_MIN ($budget s)"
-if [[ -n "${NODE_RUN_SETUP:-}" ]]; then
-  timeout --signal=TERM --kill-after=30 "$budget" bash -c "$NODE_RUN_SETUP" > "$RUN/setup.log" 2>&1; rc=$?
+if [[ "$ONLY" == bench ]]; then
+  echo "STEP setup: skipped (--bench-only)"
 else
-  export -f setup_default; export STAGE CPU REL RUN
-  timeout --signal=TERM --kill-after=30 "$budget" bash -c setup_default > "$RUN/setup.log" 2>&1; rc=$?
-fi
-cat "$RUN/setup.log"
-if (( rc == 124 || rc == 137 )); then
-  verdict FAIL "T+$SETUP_MIN: setup still running at the abort point, no NODE-PREFLIGHT: PASS; destroy the instance"
-fi
-if (( rc != 0 )) || ! grep -q '^NODE-PREFLIGHT: PASS' "$RUN/setup.log"; then
-  rows=$(sed -nE 's/^FAIL ([a-z0-9-]+):.*/\1/p' "$RUN/setup.log" | paste -sd, - | sed 's/,/, /g')
-  last=$(grep -E '^(PREFLIGHT-NODE|NODE-PREFLIGHT)[ :].*FAIL|^node-bootstrap: |^SETUP download: FAIL' "$RUN/setup.log" | tail -n 1)
-  verdict FAIL "T+$SETUP_MIN gate: setup exited $rc without NODE-PREFLIGHT: PASS: ${last:-see $RUN/setup.log}${rows:+ (FAIL rows: $rows)}"
+  budget=$(left "$SETUP_MIN")
+  (( budget > 0 )) || verdict FAIL "T+$SETUP_MIN passed before setup started: no NODE-PREFLIGHT: PASS; destroy the instance"
+  echo "STEP setup: until T+$SETUP_MIN ($budget s)"
+  if [[ -n "${NODE_RUN_SETUP:-}" ]]; then
+    timeout --signal=TERM --kill-after=30 "$budget" bash -c "$NODE_RUN_SETUP" > "$RUN/setup.log" 2>&1; rc=$?
+  else
+    export -f setup_default; export STAGE CPU REL RUN
+    timeout --signal=TERM --kill-after=30 "$budget" bash -c setup_default > "$RUN/setup.log" 2>&1; rc=$?
+  fi
+  cat "$RUN/setup.log"
+  if (( rc == 124 || rc == 137 )); then
+    verdict FAIL "T+$SETUP_MIN: setup still running at the abort point, no NODE-PREFLIGHT: PASS; destroy the instance"
+  fi
+  if (( rc != 0 )) || ! grep -q '^NODE-PREFLIGHT: PASS' "$RUN/setup.log"; then
+    rows=$(sed -nE 's/^FAIL ([a-z0-9-]+):.*/\1/p' "$RUN/setup.log" | paste -sd, - | sed 's/,/, /g')
+    last=$(grep -E '^(PREFLIGHT-NODE|NODE-PREFLIGHT)[ :].*FAIL|^node-bootstrap: |^SETUP download: FAIL' "$RUN/setup.log" | tail -n 1)
+    verdict FAIL "T+$SETUP_MIN gate: setup exited $rc without NODE-PREFLIGHT: PASS: ${last:-see $RUN/setup.log}${rows:+ (FAIL rows: $rows)}"
+  fi
+  [[ "$ONLY" == setup ]] && verdict PASS "setup: NODE-PREFLIGHT: PASS at T+$(( ($(date +%s) - T0) / 60 )) min"
 fi
 
 # 2. the bench, capped so that its verdict line exists by T+VERDICT_MIN (2 min kept for the wrapper's own lines)

@@ -1,0 +1,63 @@
+"""scripts/node-run3.sh on the desktop: every step runs under its own timeout and verdict line, a FAIL or a timeout
+does not stop the plan, and the summary table ends it. The steps are stubbed (NODE_RUN_<STEP>) but for setup and
+the two benches in the second test, which reach node-run.sh --setup-only / --bench-only --cpu."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/node-run3.sh"
+STUBS = {
+    "NODE_RUN_SETUP": "echo 'NODE-RUN four: PASS setup: NODE-PREFLIGHT: PASS at T+0 min'",
+    "NODE_RUN_SELFTEST": "echo 'NVSHMEM-SELFTEST: PASS 4 PEs'",
+    "NODE_RUN_ALPHA": "echo 'NVSHMEM-ALPHA: FAIL 4 PEs'; exit 1",
+    "NODE_RUN_REF_L2": "echo 'REFERENCE-CHECK: PASS 2 layers'",
+    "NODE_RUN_REF_L4": "echo started; sleep 60",
+    "NODE_RUN_REF_FULL": "echo 'REFERENCE-CHECK full: PASS 40 layers'",
+    "NODE_RUN_BENCH": "echo 'NODE-RUN four: PASS /bench'",
+    "NODE_RUN_BENCH_LOCAL": "echo 'BENCH-eight-W4A8: PASS DIAG local allreduce'; echo 'NODE-RUN four: FAIL evidence'; exit 1",
+    "NODE_RUN_COLLECT": "echo 'COLLECT final: 0123456789abcdef0123456789abcdef  /w/collect-final.tar.gz 1G'",
+}
+
+
+def run3(tmp_path: Path, *args: str, **env: str) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
+    done = subprocess.run(["bash", str(SCRIPT), *args], cwd=ROOT, capture_output=True, text=True, timeout=600,
+                          env={**os.environ, "MODEL_DIR": str(tmp_path), "NODE_RUNS": str(tmp_path / "runs"), **env})
+    (run,) = (tmp_path / "runs").glob("node-run3-*")
+    rows = [r.split("\t") for r in (run / "summary.tsv").read_text().splitlines()[1:]]
+    return done, {r[0]: r[1] for r in rows}
+
+
+def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_step(tmp_path):
+    done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", NODE_RUN3_BUDGET_MIN="100", **STUBS)
+    assert status == {"setup": "PASS", "selftest": "PASS", "alpha": "FAIL", "ref-l2": "PASS", "ref-l4": "TIMEOUT",
+                      "ref-full": "SKIP", "profile": "SKIP", "bench": "PASS", "bench-local": "PASS", "collect": "PASS"}
+    assert "NODE-RUN3: plan 158 min estimated with ref-full, 118 without" in done.stdout
+    assert "no time: T+0 + 40 min and the later steps' estimates pass the budget T+100" in done.stdout
+    assert done.returncode == 1
+    assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 6 PASS, 1 FAIL, 1 TIMEOUT, 2 SKIP of 10 steps")
+
+
+def _four_sm90_cards() -> bool:
+    if shutil.which("nvidia-smi") is None:
+        return False
+    caps = subprocess.run(["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"], capture_output=True,
+                          text=True).stdout.split()
+    return caps.count("9.0") >= 4
+
+
+@pytest.mark.skipif(_four_sm90_cards(), reason="needs a device-poor box: four SM90 cards would run the real steps")
+def test_unstubbed_setup_and_benches_go_through_node_run_and_fail_by_name_without_cards(tmp_path):
+    stubs = {k: "true" for k in STUBS if k not in ("NODE_RUN_SETUP", "NODE_RUN_BENCH", "NODE_RUN_BENCH_LOCAL")}
+    done, status = run3(tmp_path, "--cpu", **stubs)
+    assert (status["setup"], status["bench"], status["bench-local"]) == ("FAIL", "FAIL", "FAIL")
+    lines = {line.split(":")[0]: line for line in done.stdout.splitlines() if " min (est " in line}
+    assert "(est 25): NODE-RUN four: FAIL T+30 gate: setup exited 1" in lines["STEP 1 setup"]
+    assert "(est 25): NODE-RUN four: FAIL bench: BENCH-eight-W4A8: FAIL" in lines["STEP 8 bench"]
+    assert "(est 25): BENCH-eight-W4A8: FAIL" in lines["STEP 9 bench-local"]
