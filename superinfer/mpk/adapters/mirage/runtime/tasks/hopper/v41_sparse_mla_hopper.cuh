@@ -25,11 +25,12 @@
 //   lse      fp32 [NUM_HEADS]                      m_j + log(sum_t p_t)
 // with p_t = exp(s_t - m_j), s_t = softmax_scale * q . row_t, m_j = max_t s_t,
 // over the valid rows t; a tile with none gives partial 0, lse -inf.
-// Each warp owns HEADS_PER_PASS heads at a time; a lane owns HEAD_DIM / 32
-// contiguous-by-8 lanes of every row. Three steps per head group, fp32: the
-// scores (HEADS_PER_PASS x 2 rows of dot products, their shuffle reductions
-// in flight together), an exact two-pass softmax over the tile (max, then
-// exp and sum), then sum_t p_t v_t as plain FMAs over the staged rows.
+// Each warp owns HPP heads at a time (HEADS_PER_PASS, or NUM_HEADS / 8 when
+// that is fewer); a lane owns HEAD_DIM / 32 contiguous-by-8 lanes of every
+// row. Three steps per head group, fp32: the scores (16 dot products per step,
+// HPP heads x 16 / HPP rows, their shuffle reductions in flight together), an
+// exact two-pass softmax over the tile (max, then exp and sum), then
+// sum_t p_t v_t as plain FMAs over the staged rows.
 // Shared memory: the tile, TILE_ROWS * HEAD_DIM * sizeof(T) bytes, then the
 // scores, NUM_HEADS * TILE_ROWS * 4 (64 + 16 KB at 64 rows of 512 bf16 and
 // 64 heads).
@@ -87,7 +88,13 @@ __device__ __forceinline__ void
   TC const *sin_row = static_cast<TC const *>(sin_ptr) + pos * HALF;
   static_assert(sizeof(T) == 2, "16-bit rows");
   static_assert(HEAD_DIM % 256 == 0, "a lane owns whole 8-element chunks");
-  static_assert(NUM_HEADS % HEADS_PER_PASS == 0, "");
+  // heads per warp pass: up to HEADS_PER_PASS, fewer when the task has fewer
+  // heads than 8 warps x HEADS_PER_PASS (16 at world 4), so every warp of a
+  // 256-thread task has heads
+  constexpr int HPP = NUM_HEADS / 8 >= HEADS_PER_PASS ? HEADS_PER_PASS
+                      : NUM_HEADS / 8 >= 1            ? NUM_HEADS / 8
+                                                      : 1;
+  static_assert(NUM_HEADS % HPP == 0, "");
   constexpr int CHUNKS = HEAD_DIM / 256; // 8-element chunks per lane
   constexpr int EPL = CHUNKS * 8;        // elements per lane
   extern __shared__ char smem[];
@@ -113,16 +120,16 @@ __device__ __forceinline__ void
   // the scores of this task's rows, [NUM_HEADS][TILE_ROWS] fp32, after the tile;
   // a warp writes and reads only its own heads' rows (no block barrier)
   float *score = reinterpret_cast<float *>(tile + TILE_ROWS * HEAD_DIM);
-  constexpr int RB = 2; // rows per step of the scores: HEADS_PER_PASS * RB
+  constexpr int RB = 16 / HPP; // rows per step of the scores: HPP * RB = 16
                         // independent shuffle reductions in flight; a last
                         // step past TILE_ROWS (odd split shares) re-reads
                         // the last row and writes no score for it
 
-  for (int h0 = warp * HEADS_PER_PASS; h0 < NUM_HEADS;
-       h0 += num_warps * HEADS_PER_PASS) {
-    float qr[HEADS_PER_PASS][EPL];
+  for (int h0 = warp * HPP; h0 < NUM_HEADS;
+       h0 += num_warps * HPP) {
+    float qr[HPP][EPL];
 #pragma unroll
-    for (int h = 0; h < HEADS_PER_PASS; ++h) {
+    for (int h = 0; h < HPP; ++h) {
 #pragma unroll
       for (int c = 0; c < CHUNKS; ++c) {
         uint4 v = reinterpret_cast<uint4 const *>(
@@ -164,9 +171,9 @@ __device__ __forceinline__ void
           }
         }
       }
-      float dot[HEADS_PER_PASS][RB];
+      float dot[HPP][RB];
 #pragma unroll
-      for (int h = 0; h < HEADS_PER_PASS; ++h) {
+      for (int h = 0; h < HPP; ++h) {
 #pragma unroll
         for (int b = 0; b < RB; ++b) {
           float d = 0.0f;
@@ -180,7 +187,7 @@ __device__ __forceinline__ void
 #pragma unroll
       for (int offset = 16; offset > 0; offset /= 2) {
 #pragma unroll
-        for (int h = 0; h < HEADS_PER_PASS; ++h) {
+        for (int h = 0; h < HPP; ++h) {
 #pragma unroll
           for (int b = 0; b < RB; ++b) {
             dot[h][b] += __shfl_xor_sync(0xffffffff, dot[h][b], offset);
@@ -189,7 +196,7 @@ __device__ __forceinline__ void
       }
       if (lane == 0) {
 #pragma unroll
-        for (int h = 0; h < HEADS_PER_PASS; ++h) {
+        for (int h = 0; h < HPP; ++h) {
 #pragma unroll
           for (int b = 0; b < RB; ++b) {
             if (r0 + b < TILE_ROWS) {
@@ -202,9 +209,9 @@ __device__ __forceinline__ void
     }
     __syncwarp();
     // 2. per head: m = max_r s, p_r = exp(s_r - m) (into score), l = sum_r p_r
-    float m[HEADS_PER_PASS], l[HEADS_PER_PASS];
+    float m[HPP], l[HPP];
 #pragma unroll
-    for (int h = 0; h < HEADS_PER_PASS; ++h) {
+    for (int h = 0; h < HPP; ++h) {
       float *sh = score + (h0 + h) * TILE_ROWS;
       float mx = -INFINITY;
       for (int r = lane; r < TILE_ROWS; r += 32) {
@@ -229,9 +236,9 @@ __device__ __forceinline__ void
     }
     __syncwarp();
     // 3. o_h = sum_r p_r row_r / l over the valid rows
-    float acc[HEADS_PER_PASS][EPL];
+    float acc[HPP][EPL];
 #pragma unroll
-    for (int h = 0; h < HEADS_PER_PASS; ++h) {
+    for (int h = 0; h < HPP; ++h) {
 #pragma unroll
       for (int e = 0; e < EPL; ++e) {
         acc[h][e] = 0.0f;
@@ -254,7 +261,7 @@ __device__ __forceinline__ void
         }
       }
 #pragma unroll
-      for (int h = 0; h < HEADS_PER_PASS; ++h) {
+      for (int h = 0; h < HPP; ++h) {
         float const pr = score[(h0 + h) * TILE_ROWS + r];
 #pragma unroll
         for (int e = 0; e < EPL; ++e) {
@@ -263,7 +270,7 @@ __device__ __forceinline__ void
       }
     }
 #pragma unroll
-    for (int h = 0; h < HEADS_PER_PASS; ++h) {
+    for (int h = 0; h < HPP; ++h) {
       float const inv = l[h] > 0.0f ? 1.0f / l[h] : 0.0f;
 #pragma unroll
       for (int e = 0; e < EPL; ++e) {
