@@ -59,6 +59,9 @@
 // power-of-two scale is a multiply; ldexpf outside the normal exponents).
 // That needs 16 B aligned records (RECORD = 33 * 16 at HEAD_DIM 512); other
 // head dims take one lane at a time.
+// pass_records (patch 0039, v41_swa_store_gather): the records of the pass's rows, row t at t * RECORD, which the
+// fused store+gather computed itself; positions >= kv_len - num_tokens read them instead of the ring or the block
+// buffer (the same bytes the store writes there). nullptr: as above.
 // No shared memory. Any blockDim.x.
 
 namespace kernel {
@@ -86,7 +89,8 @@ __device__ __forceinline__ void
                               int const *qo_indptr_buffer_ptr,
                               int const *paged_kv_indptr_buffer_ptr,
                               int const *paged_kv_last_page_len_buffer_ptr,
-                              int offset) {
+                              int offset,
+                              uint8_t const *pass_records = nullptr) {
   static_assert(SLIDING <= WINDOW_ROWS && SLIDING <= WINDOW, "");
   static_assert(BLOCK_SLOTS == 0 || BLOCK, "a block buffer is the block's");
   static_assert((WINDOW_ROWS + TOPK) % CHUNK_ROWS == 0, "equal chunks");
@@ -125,7 +129,9 @@ __device__ __forceinline__ void
     if (r < WINDOW_ROWS) {
       if (r < n) {
         int const q = len - n + r; // the position
-        record = BLOCK_SLOTS > 0 && q >= first_block
+        record = pass_records != nullptr && q >= first_block
+                     ? pass_records + (q - first_block) * RECORD
+                 : BLOCK_SLOTS > 0 && q >= first_block
                      ? block + (q % (BLOCK_SLOTS > 0 ? BLOCK_SLOTS : 1)) * RECORD
                      : swa + (q % WINDOW) * RECORD;
       }

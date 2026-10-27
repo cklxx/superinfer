@@ -295,6 +295,34 @@ def rope_fusions(plan: Any) -> dict[int, Any]:
     return out
 
 
+def store_fusions(plan: Any) -> dict[int, Any]:
+    """kv_gather op index -> the swa_kv_store whose buffer it reads (the ring, or the DSpark block buffer), run in
+    the gather's tasks (patch 0039): one hop fewer per attention block. Only when the gather is the buffer's one
+    reader until it is written again, the store keeps every row (no dspark_accepted count), both take the same
+    rows and position base, and neither is marked a DSpark output. MPK_KV_STORE_FUSION=0: none (for an A/B)."""
+    if os.environ.get("MPK_KV_STORE_FUSION", "1") == "0":
+        return {}
+    out = {}
+    for i, op in enumerate(plan.ops):
+        if op.name != "swa_kv_store" or "dspark_accepted" in op.inputs or op.attrs.get("dspark_output"):
+            continue
+        (name,) = op.outputs
+        readers = []
+        for later in plan.ops[i + 1:]:
+            if name in later.inputs:
+                readers.append(later)
+            if name in later.outputs:
+                break
+        if len(readers) != 1 or readers[0].name != "kv_gather" or readers[0].attrs.get("dspark_output"):
+            continue
+        gather = readers[0]
+        if (op.inputs["q_a_kv"][0] != gather.outputs["rows"][0]
+                or op.attrs.get("position_from") != gather.attrs.get("position_from")):
+            continue
+        out[gather.index] = op
+    return out
+
+
 def hc_row_grid(rows: int) -> tuple[int, int, int]:
     """The grid of hc_pre_apply, hc_split_mixes, hc_sinkhorn and hc_post (and their fusions) in an R-row plan:
     (1, R, 1), one task per row (patch 0035; every row's work is its own, so R rows take one row's time).
@@ -911,6 +939,8 @@ def _eps(w: _Wiring, op: Any) -> float:
 
 
 def _swa_kv_store(w: _Wiring, op: Any) -> None:
+    if op.index in w.fused:  # run by the kv_gather that reads its buffer (store_fusions)
+        return
     w.pk.v41_swa_kv_store_layer(input=w.input(op, "q_a_kv"), weight=w.weight(op, "kv_norm.weight"),
                                 cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
                                 output=w.output(op, next(iter(op.outputs)), dtype="uint8"), grid_dim=(1, 1, 1),
@@ -937,6 +967,13 @@ def _kv_gather(w: _Wiring, op: Any) -> None:
         raise WiringError(f"MPK wiring: {_label(op)}: a block gather needs attrs['sliding_window'] and "
                           f"sliding_window + rows <= its {window_rows} window rows, and its ring the window "
                           f"(and the block, without a block buffer)")
+    store, fused = w.stores.get(op.index), None
+    if store is not None:  # the store in the same tasks: it writes its buffer here (store_fusions)
+        (written,) = store.outputs
+        w.output(store, written, dtype="uint8")  # the ring or the block buffer the gather is handed below
+        fused = {"input": w.input(store, "q_a_kv"), "weight": w.weight(store, "kv_norm.weight"),
+                 "cos": w.weight(store, "cos"), "sin": w.weight(store, "sin"), "eps": _eps(w, store),
+                 "kv_offset": w.q_lora_rank, **_rope_args(w)}
     if ring.startswith(DSPARK_RING) and ring not in w.env:
         w.output(op, ring, dtype="uint8", dims=tuple(op.inputs[ring]))
     w.pk.v41_kv_gather_layer(swa=w.input(op, ring), topk=w.input(op, "out") if sparse else None,
@@ -944,7 +981,7 @@ def _kv_gather(w: _Wiring, op: Any) -> None:
                              grid_dim=(w.pk.v41_gather_chunks(op.outputs["rows"][1]), op.outputs["rows"][0], 1),
                              block_dim=BLOCK, head_dim=w.plan.derived["head_dim"][0], window_rows=window_rows,
                              sliding=sliding, pos_base=_pos_base(w, op), block=block,
-                             block_buffer=w.input(op, dspark_draft.BLOCK) if buffer else None)
+                             block_buffer=w.input(op, dspark_draft.BLOCK) if buffer else None, store=fused)
 
 
 def _index_q_prep(w: _Wiring, op: Any) -> None:
@@ -1329,10 +1366,13 @@ class _Wiring:
         self.posts = post_fusions(plan)  # hc_post index -> the hc_pre_apply it runs (patch 0022)
         self.sinkhorns = sinkhorn_fusions(plan)  # hc_split_mixes index -> the hc_sinkhorn it runs (patch 0034)
         self.ropes = rope_fusions(plan)  # attend_merge index -> the attn_inverse_rope it runs (patch 0036)
+        self.stores = store_fusions(plan)  # kv_gather index -> the swa_kv_store it runs (patch 0039)
         # registrations that add no task: the fused rmsnorms, the hc_pre_applys run by an hc_post, the hc_sinkhorns
-        # run by an hc_split_mixes and the attn_inverse_ropes run by an attend_merge
+        # run by an hc_split_mixes, the attn_inverse_ropes run by an attend_merge and the swa_kv_stores run by a
+        # kv_gather
         self.fused = ({norm.index for norm in self.epilogues.values()} | {op.index for op in self.posts.values()}
-                      | {op.index for op in self.sinkhorns.values()} | {op.index for op in self.ropes.values()})
+                      | {op.index for op in self.sinkhorns.values()} | {op.index for op in self.ropes.values()}
+                      | {op.index for op in self.stores.values()})
         self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
         self.prenorm: dict[int, tuple[Any, Any, Any]] = {}  # a packed linear's op index -> its norm's x, weight, eps

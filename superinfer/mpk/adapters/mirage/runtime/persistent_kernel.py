@@ -2610,7 +2610,7 @@ class PersistentKernel:
     def v41_kv_gather_layer(self, swa: DTensor, topk: Optional[DTensor], cache_c: Optional[DTensor], output: DTensor,
                             valid: DTensor, grid_dim: tuple, block_dim: tuple, head_dim: int, window_rows: int,
                             sliding: int, kv_group: int = 0, pos_base: Optional[DTensor] = None, block: bool = False,
-                            block_buffer: Optional[DTensor] = None):
+                            block_buffer: Optional[DTensor] = None, store: Optional[dict] = None):
         """Per token row t of the pass, the last `sliding` positions of the ring up to t's own, then (with topk)
         row t's top-k compressed records, dequantized into the split's rows (v41_kv_gather_hopper.cuh). swa uint8
         (1, window, record), topk int32 (R, k), cache_c uint8 (pages, page_size, record); output bf16
@@ -2621,6 +2621,9 @@ class PersistentKernel:
         pos_base[0] + t; block (the DSpark draft block): every row sees the last min(sliding + R, kv_len) positions,
         the committed window and the whole block, as CPU dspark_executor.block does. block_buffer uint8
         (1, slots, record): the block's own records, slot pos % slots, so the ring holds the window only (patch 0038).
+        store (patch 0039): v41_swa_kv_store_layer's input, weight, cos, sin, eps, kv_offset, rotary_dim and
+        interleaved, run in the same tasks (v41_kv_store_gather_hopper.cuh); it writes swa, or with a block buffer
+        the block buffer, and every task reads the pass's records from its own copy.
         """
         assert swa.num_dims == 3 and output.num_dims == 3 and grid_dim[1:] == (output.dim(0), 1)
         assert output.dim(1) % grid_dim[0] == 0, (output.shape, grid_dim)
@@ -2630,6 +2633,20 @@ class PersistentKernel:
         assert valid.dtype == int32 and tuple(valid.shape) == (output.dim(0), output.dim(1)), valid.shape
         assert block_buffer is None or (block and block_buffer.num_dims == 3), "a block buffer is the block's"
         base, buf = self._v41_base(pos_base), [block_buffer] if block_buffer is not None else []
+        if store is not None:
+            kv = store["input"]
+            assert kv.num_dims == 2 and kv.dim(0) == output.dim(0), (kv.shape, output.shape)
+            assert store["kv_offset"] + head_dim <= kv.dim(1)
+            whole, written = [(-1, -1, -1)], block_buffer if block_buffer is not None else swa
+            tensors = ([kv, store["weight"], store["cos"], store["sin"]] + ([swa] if buf else [])
+                       + ([topk, cache_c] if topk is not None else []) + base + [output, valid, written])
+            maps = (whole * (4 + len(buf)) + ([(-1, 0, -1), (-1, -1, -1)] if topk is not None else [])
+                    + whole * len(base) + [(1, 0, -1)] * 2 + whole)
+            self._v41_task("v41_kv_gather_sm90", tensors, maps, grid_dim, block_dim,
+                           [head_dim, window_rows, self.page_size, kv_group, int(topk is not None), len(base),
+                            sliding, int(block), len(buf), 1, store["rotary_dim"], store["kv_offset"],
+                            int(store["interleaved"]), self._v41_bits(store["eps"])])
+            return
         tensors = [swa] + ([topk, cache_c] if topk is not None else []) + buf + base + [output, valid]
         maps = ([(-1, -1, -1)] + ([(-1, 0, -1), (-1, -1, -1)] if topk is not None else [])
                 + [(-1, -1, -1)] * (len(buf) + len(base)) + [(1, 0, -1)] * 2)
