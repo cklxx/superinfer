@@ -932,9 +932,10 @@ def _argmax_partial(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int
 
 
 def _argmax_pack(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    """This rank's candidates as SLOT_LANES byte lanes each (the value's fp32 bits, then its whole-vocab index) in
-    its slot of the world, +0 in every other slot: what v41_argmax_slots_hopper.cuh packs."""
-    value, index = env["partial_value"].float(), env["partial_index"] + rt.vocab_lo
+    """This rank's candidates as SLOT_LANES byte lanes each (the value's fp32 bits, then its rank-local index) in
+    its slot of the world, +0 in every other slot: what v41_argmax_slots_hopper.cuh packs. argmax_reduce adds the
+    rank's vocab offset, as the device's does."""
+    value, index = env["partial_value"].float(), env["partial_index"]
     world, rank = (rt.tp.world, rt.tp.rank) if rt.tp is not None else (1, 0)
     rows, tasks = value.shape
     words = torch.stack([value.view(torch.int32).long() & 0xFFFFFFFF, index], dim=-1)  # [rows, tasks, 2]
@@ -953,8 +954,11 @@ def _argmax_unpack(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int)
 
 
 def _argmax_reduce(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    """The device's argmax_reduce_kernel (ampere/argmax.cuh:143-155): the winning candidate i's index plus
+    i * CHUNK_SIZE, the rows each candidate covers (a rank's V/N after argmax_unpack, one candidate otherwise)."""
     best = env["partial_value"].argmax(dim=-1, keepdim=True)
-    return {"token": env["partial_index"].gather(-1, best)}
+    chunk = rt.tp.vocab[1] - rt.tp.vocab[0] if rt.tp is not None and env["partial_value"].shape[-1] > 1 else 0
+    return {"token": env["partial_index"].gather(-1, best) + best * chunk}
 
 
 # -- the compressed (CSA/HCA) layers: compressor, index K and Q, indexer, top-k gather -------------------------------

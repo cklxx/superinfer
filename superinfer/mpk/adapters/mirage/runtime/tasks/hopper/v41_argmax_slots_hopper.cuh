@@ -12,7 +12,11 @@
 // survive bf16, nor does a value's position among equal bf16 maxima once ranks are compared.
 //
 // So each candidate is written as 8 bf16 lanes, each holding one byte (0..255, exact in bf16): lanes 0-3 the
-// value's fp32 bits (a bf16 value widens to fp32 exactly), lanes 4-7 its whole-vocab index, little-endian. Rank r
+// value's fp32 bits (a bf16 value widens to fp32 exactly), lanes 4-7 its rank-local index, little-endian. The
+// index stays rank-local because argmax_reduce_kernel (ampere/argmax.cuh) returns winning_chunk * CHUNK_SIZE +
+// index, and with one task per rank chunk r is slot r and CHUNK_SIZE the rank's V/N rows: VOCAB_LO is added there.
+// (Adding it here too sent rank r's winner to 2 r V/N + index: rank 1 a wrong id, ranks 2-3 ids past the vocab, and
+// the next step's embedding row read out of bounds, the 2026-10-27 world-4 illegal memory access.) Rank r
 // writes its TASKS candidates in slot r of WORLD and +0 in every other slot, so the bf16 allreduce (a sum in which
 // every other rank adds +0) hands every rank all WORLD * TASKS candidates exactly; unpack turns them back into the
 // (value, index) pairs argmax_reduce reads, slot r's first, so ties go to the lowest rank and so the lowest index.
@@ -30,6 +34,7 @@ __device__ __forceinline__ void v41_argmax_slot_pack_hopper_impl(void const *val
                                                                  void const *index_ptr,
                                                                  void *slots_ptr) {
   static_assert(0 <= RANK && RANK < WORLD, "rank outside the world");
+  static_assert(VOCAB_LO >= 0, "VOCAB_LO is argmax_reduce's chunk offset, not added here");
   T const *value = static_cast<T const *>(value_ptr);
   long long const *index = static_cast<long long const *>(index_ptr);
   T *slots = static_cast<T *>(slots_ptr);
@@ -42,7 +47,7 @@ __device__ __forceinline__ void v41_argmax_slot_pack_hopper_impl(void const *val
       int const t = candidate % TASKS;
       uint32_t const word =
           lane < 4 ? __float_as_uint(static_cast<float>(value[b * TASKS + t]))
-                   : static_cast<uint32_t>(index[b * TASKS + t] + VOCAB_LO);
+                   : static_cast<uint32_t>(index[b * TASKS + t]);  // rank-local: see above
       byte = (word >> (8 * (lane % 4))) & 0xFF;
     }
     slots[i] = T(static_cast<float>(byte));
