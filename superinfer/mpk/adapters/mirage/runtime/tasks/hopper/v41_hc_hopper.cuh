@@ -18,7 +18,7 @@
 // split      mixes, scale fp32 [3], base fp32 [MIXES]  ->  pre = sigmoid(m * scale0 + base) + pre_eps, post =
 //            sigmoid(m * scale1 + base) * post_mult [BATCH, HC], comb = m * scale2 + base [BATCH, HC * HC]
 // sinkhorn   comb  ->  comb: row softmax + eps, column normalise, then ITERS - 1 rounds of row and column
-//            normalisation (sum + eps); one thread per batch row
+//            normalisation (sum + eps); one warp per batch row
 // post       x, trunk, post mix, comb  ->  trunk' [BATCH, HC * HIDDEN], trunk'[o] = post[o] * x + sum_i comb[i][o] *
 //            trunk[i]. trunk' must not alias trunk.
 // post_pre_apply  post, then the next site's pre_apply (NORM: with its rmsnorm, as pre_apply_norm) on trunk', in one
@@ -244,69 +244,52 @@ __device__ __forceinline__ void v41_hc_split_partial_hopper_impl(void const *par
   }
 }
 
-// comb[i][o] at i * HC + o: row i is input stream i (tile_kernels mhc/sinkhorn_cuda.py:34-52). Reads the whole
-// matrix before writing, so out may alias in.
+// comb[i][o] at i * HC + o: row i is input stream i (tile_kernels mhc/sinkhorn_cuda.py:34-52). One warp per batch
+// row, lane i * HC + o holding comb[i][o]: a row's sums are shuffles within HC lanes, a column's across lanes HC
+// apart, so an iteration is a few shuffles and two divisions instead of a thread's serial HC x HC: 16.4 -> 3.2 us,
+// about a launch, for 20 iterations on a 4070 Ti (hc_device_check --time). Each lane reads its value before it
+// writes, so out may alias in.
 template <int BATCH, int HC, int ITERS>
 __device__ __forceinline__ void v41_hc_sinkhorn_hopper_impl(void const *in_ptr, void *out_ptr, float eps,
                                                             int rows = BATCH) {
   static_assert(ITERS >= 1, "Sinkhorn needs an iteration");
+  static_assert((HC & (HC - 1)) == 0 && HC * HC <= 32, "a power-of-two HC whose HC x HC fits a warp");
   float const *in = static_cast<float const *>(in_ptr);
   float *out = static_cast<float *>(out_ptr);
-  for (int b = threadIdx.x; b < rows; b += blockDim.x) {
-    float c[HC][HC];
+  int const warp = threadIdx.x / 32, lane = threadIdx.x % 32, warps = blockDim.x / 32;
+  bool const mine = lane < HC * HC;
+  for (int b = warp; b < rows; b += warps) {
+    float c = mine ? in[b * HC * HC + lane] : 0.0f;
+    float mx = c;
 #pragma unroll
-    for (int i = 0; i < HC; i++) {
-      float mx = -INFINITY;
-#pragma unroll
-      for (int o = 0; o < HC; o++) {
-        c[i][o] = in[(b * HC + i) * HC + o];
-        mx = fmaxf(mx, c[i][o]);
-      }
-      float sum = 0.0f;
-#pragma unroll
-      for (int o = 0; o < HC; o++) {
-        c[i][o] = expf(c[i][o] - mx);
-        sum += c[i][o];
-      }
-#pragma unroll
-      for (int o = 0; o < HC; o++) {
-        c[i][o] = c[i][o] / sum + eps;
-      }
+    for (int d = 1; d < HC; d <<= 1) {
+      mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, d));
     }
+    c = expf(c - mx);
+    float sum = c;
+#pragma unroll
+    for (int d = 1; d < HC; d <<= 1) {
+      sum += __shfl_xor_sync(0xffffffff, sum, d);
+    }
+    c = c / sum + eps;
     for (int it = 0; it < ITERS; it++) {
       if (it > 0) {
+        sum = c;
 #pragma unroll
-        for (int i = 0; i < HC; i++) {
-          float sum = 0.0f;
-#pragma unroll
-          for (int o = 0; o < HC; o++) {
-            sum += c[i][o];
-          }
-#pragma unroll
-          for (int o = 0; o < HC; o++) {
-            c[i][o] = c[i][o] / (sum + eps);
-          }
+        for (int d = 1; d < HC; d <<= 1) {
+          sum += __shfl_xor_sync(0xffffffff, sum, d);
         }
+        c = c / (sum + eps);
       }
+      sum = c;
 #pragma unroll
-      for (int o = 0; o < HC; o++) {
-        float sum = 0.0f;
-#pragma unroll
-        for (int i = 0; i < HC; i++) {
-          sum += c[i][o];
-        }
-#pragma unroll
-        for (int i = 0; i < HC; i++) {
-          c[i][o] = c[i][o] / (sum + eps);
-        }
+      for (int d = HC; d < HC * HC; d <<= 1) {
+        sum += __shfl_xor_sync(0xffffffff, sum, d);
       }
+      c = c / (sum + eps);
     }
-#pragma unroll
-    for (int i = 0; i < HC; i++) {
-#pragma unroll
-      for (int o = 0; o < HC; o++) {
-        out[(b * HC + i) * HC + o] = c[i][o];
-      }
+    if (mine) {
+      out[b * HC * HC + lane] = c;
     }
   }
 }
