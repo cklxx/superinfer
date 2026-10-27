@@ -562,7 +562,7 @@ def _prerequisites(report: _Report, directory: Path, spec: ModelSpec | None, lay
         if not found:
             report.missing.append(f"python package {package}")
     if spec is not None and spec.engine_architecture is None:
-        report.missing.append(f"{spec.family} runtime factory (superinfer/models/ports/worker.py; engine_architecture is None)")
+        report.missing.append(f"{spec.family} runtime (no port executor; engine_architecture is None)")
     if needed is not None and layout.gpus < needed:
         report.missing.append(f"GPUs: layout has {layout.gpus}, {spec.family if spec else 'model'} needs ≥ {needed}")
 

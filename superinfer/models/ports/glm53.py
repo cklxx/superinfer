@@ -1,4 +1,4 @@
-"""GLM-5.3-Flash topology and hybrid decoder port.
+"""GLM-5.3-Flash topology plan (read by superinfer/server/dryrun.py's memory estimate).
 
 Source: zai-org/GLM-5.3-Flash config.json, transcribed in research-glm53 §1.
 The kernel selections below follow docs/kernels.md's GLM rows, including the SM90 fallbacks.
@@ -11,7 +11,6 @@ from superinfer.models.ports.plan import (
     Attention, ExpertConfig, IndexerConfig, KDAConfig, LayerPlan, MLAConfig, ModelPlan,
     ResidualConfig, layer_schedule, text_config,
 )
-from superinfer.models.ports.runtime import HybridPort, PortRuntime
 from superinfer.models.registry import ModelFamily, resolve_family
 
 
@@ -50,7 +49,3 @@ def build_plan(hf_config: dict) -> ModelPlan:
                               text["index_kpool"], text["index_kpool_compress"], text["index_kpool_always_select_tail"]),
     )
 
-
-class Glm5NextForConditionalGeneration(HybridPort):
-    def __init__(self, hf_config: dict, runtime: PortRuntime) -> None:
-        super().__init__(build_plan(hf_config), runtime)

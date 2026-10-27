@@ -334,12 +334,9 @@ def resolve_family(hf_config: dict) -> ModelSpec          [E]
 ```
 
 `engine_architecture` names the class resolved by DeepInfer's worker-local model registry.
-Owner D-2 allows ports in `superinfer/models/ports/`, imported at runtime only by the engine
-worker. `ports.worker.register_models(runtime_factory)` extends that registry in memory; it
-never changes files under `deepinfer/`. The deepinfer-import allowlist includes that directory,
-while the ban on module-level heavy imports remains (see `docs/CHANGE-REQUESTS.md`). CPU tests
-may inspect the pure topology plans without loading a GPU stack. The runtime factory must own
-the family checkpoint, kernels, metadata and cache integration; topology alone is not serving.
+Owner D-2 allows ports in `superinfer/models/ports/`. They now hold only the pure topology plans and H200 profiles, which
+the server dry-run inspects on the CPU without loading a GPU stack. The worker registration (`ports.worker`) and hybrid
+executor (`ports.runtime`) had no caller and were removed in item 7 (tag `archive/pre-item7`). Topology alone is not serving.
 It is `None` for GLM-5.3 and Kimi-K3 until their ports run (decision D-2). `DeepInferEngine.start`
 must fail fast with a `ValueError` when it is `None`.
 

@@ -1,6 +1,4 @@
-"""Worker model ports. Importing the package loads no GPU libraries.
+"""GLM-5.3 / Kimi-K3 model plans and H200 kernel/precision profiles. Importing the package loads no GPU libraries.
 
-Pure configuration plans may be inspected on the CPU. Runtime registration is performed by
-the engine worker through ``worker.register_models`` with its checkpoint/cache runtime factory.
-The HTTP process must never register or instantiate these ports.
+Pure configuration plans, inspected on the CPU by the server dry-run. There is no port executor or runtime registration.
 """
