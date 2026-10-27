@@ -2,6 +2,7 @@
 
     python -m superinfer.mpk.adapters.mirage.engram_host --config CONFIG [--world 8]   # byte accounting only
     python -m superinfer.mpk.adapters.mirage.engram_host --map CHECKPOINT_DIR          # map every table, no copy
+    python -m superinfer.mpk.adapters.mirage.engram_host --stage CHECKPOINT_DIR --to SHM_DIR  # tables -> tmpfs, once
     python -m superinfer.mpk.adapters.mirage.engram_host --plan host|decoder --config CONFIG  # the wiring verdict
     python -m superinfer.mpk.adapters.mirage.engram_host --lut TOKENIZER_JSON --config CONFIG  # the compression lut
 
@@ -9,6 +10,9 @@ Each table stays where the checkpoint stores it: `layers.N.engram.embed.weight` 
 read-only out of its safetensors shard. Every rank process maps the same file, so the node holds one copy in the page
 cache, whatever the world size. `register=True` page-locks that range for the device (cudaHostRegister, mapped,
 portable, read-only) so the gather task reads rows through the host address (UVA). Nothing is uploaded to HBM.
+A device that cannot register a read-only mapping (cudaDevAttrHostRegisterReadOnlySupported 0) cannot register a file
+mapping either, only shared tmpfs pages: `stage_host_tables` then copies the tables once per node into one file on a
+tmpfs (/dev/shm), and every rank maps that file shared and writable, still one copy for the node.
 
 `token_table` builds the window's other host input, the tokenizer compression lut that engram_ngram reads as the
 meta tensor `engram_token_table`.
@@ -70,6 +74,9 @@ def accounting_lines(tables: list[TableBytes], *, world: int) -> list[str]:
     return lines
 
 
+STAGED = "engram-tables.safetensors"  # stage_host_tables' file: every Engram table and scale, nothing else
+
+
 @dataclass
 class HostTable:
     layer: int
@@ -90,7 +97,8 @@ def map_host_tables(checkpoint: Path, config: Mapping[str, Any] | None = None, *
     """layer -> HostTable for every configured Engram layer of `checkpoint`, viewing its shard bytes, no copy.
 
     Shapes are checked against engram_num_embeddings x engram_head_dim; an FP8 table needs its `.scale`.
-    `register` (GPU-ONLY, UNTESTED: no device run yet) page-locks each table range with cudaHostRegister.
+    `register` (GPU-ONLY, UNTESTED: no device run yet) page-locks each table range with cudaHostRegister: read-only
+    when the device supports it, else only a `stage_host_tables` directory (mapped shared and writable) registers.
     """
     import torch
 
@@ -101,14 +109,23 @@ def map_host_tables(checkpoint: Path, config: Mapping[str, Any] | None = None, *
     where = (json.loads(index.read_text())["weight_map"] if index.is_file()
              else {name: p.name for p in checkpoint.glob("*.safetensors") for name in _header(p)[1]})
     maps: dict[str, mmap.mmap] = {}
+    staged = (checkpoint / STAGED).is_file()
+    read_only = True
+    if register:
+        read_only = _read_only_supported()
+        if not read_only and not staged:
+            raise RuntimeError(f"Engram host tables: this device cannot register a read-only mapping "
+                               f"(cudaDevAttrHostRegisterReadOnlySupported 0), so {checkpoint}'s shards cannot be "
+                               f"registered; stage them once per node with engram_host.stage_host_tables(checkpoint, "
+                               f"<tmpfs dir>) and map that directory")
 
     def view(name: str) -> tuple[Any, str, Path]:
         shard = checkpoint / where[name]
         base, header = _header(shard)
         entry = header[name]
         if shard.name not in maps:
-            with shard.open("rb") as f:
-                maps[shard.name] = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+            with shard.open("r+b" if staged else "rb") as f:  # a staged tmpfs file is shared and writable
+                maps[shard.name] = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_WRITE if staged else mmap.ACCESS_READ)
         lo, hi = entry["data_offsets"]
         dtype = torch.bfloat16 if entry["dtype"] == "BF16" else torch.uint8
         with warnings.catch_warnings():  # read-only by design: the tables are never written
@@ -138,7 +155,7 @@ def map_host_tables(checkpoint: Path, config: Mapping[str, Any] | None = None, *
             raise ValueError(f"Engram layer {layer}: table dtype {dtype}; the gather reads F8_E4M3 or BF16")
         table = HostTable(int(layer), codes, scales, shard)
         if register:
-            _register(table)
+            _register(table, read_only=read_only and not staged)
         tables[int(layer)] = table
     weights = "w4a8" if any(t.scales is not None for t in tables.values()) else "bf16"
     for line in accounting_lines(table_bytes(config, weights=weights), world=world):
@@ -146,11 +163,74 @@ def map_host_tables(checkpoint: Path, config: Mapping[str, Any] | None = None, *
     return tables
 
 
-def _register(table: HostTable) -> None:
-    """GPU-ONLY, UNTESTED. Page-lock and map the table's ranges; the device must read them at the host address."""
+def stage_host_tables(checkpoint: Path, out_dir: Path, config: Mapping[str, Any] | None = None, *,
+                      log: Callable[[str], None] = print) -> Path:
+    """Once per node, before the ranks map: every Engram table (and FP8 scale) of `checkpoint` copied into one
+    safetensors file `out_dir`/engram-tables.safetensors, with config.json beside it, so `map_host_tables(out_dir)`
+    maps it. `out_dir` is a tmpfs (/dev/shm) for a device without read-only registration. Written under a temporary
+    name and renamed, so a rank never maps a half-written file. Returns the file."""
+    import os
+    import shutil
+    import time
+
+    checkpoint, out_dir = Path(checkpoint), Path(out_dir)
+    config = config or json.loads((checkpoint / "config.json").read_text())
+    cfg = config.get("text_config", config)
+    index = checkpoint / "model.safetensors.index.json"
+    where = (json.loads(index.read_text())["weight_map"] if index.is_file()
+             else {name: p.name for p in checkpoint.glob("*.safetensors") for name in _header(p)[1]})
+    names = [name for layer in cfg["engram_layer_ids"] for p in (f"layers.{layer}.engram.embed",
+                                                                 f"model.layers.{layer}.engram.embed")
+             for name in (f"{p}.weight", f"{p}.scale") if name in where]
+    sources, header, offset = [], {}, 0
+    for name in names:
+        shard = checkpoint / where[name]
+        base, entries = _header(shard)
+        lo, hi = entries[name]["data_offsets"]
+        header[name] = {"dtype": entries[name]["dtype"], "shape": entries[name]["shape"],
+                        "data_offsets": [offset, offset + hi - lo]}
+        sources.append((shard, base + lo, hi - lo))
+        offset += hi - lo
+    raw = json.dumps(header, separators=(",", ":")).encode()
+    raw += b" " * (-len(raw) % 8)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    final, tmp = out_dir / STAGED, out_dir / f".{STAGED}.{os.getpid()}"
+    t0 = time.monotonic()
+    with tmp.open("wb") as out:
+        out.write(struct.pack("<Q", len(raw)) + raw)
+        for shard, start, size in sources:
+            with shard.open("rb") as f:
+                f.seek(start)
+                left = size
+                while left:
+                    chunk = f.read(min(left, 64 << 20))
+                    if not chunk:
+                        raise OSError(f"{shard}: short read at {start + size - left:,}")
+                    out.write(chunk)
+                    left -= len(chunk)
+    os.replace(tmp, final)
+    shutil.copyfile(checkpoint / "config.json", out_dir / "config.json")
+    log(f"ENGRAM-STAGE: {len(names)} tensors, {offset:,} B ({offset / GIB:.2f} GiB) -> {final} in "
+        f"{time.monotonic() - t0:.1f} s")
+    return final
+
+
+def _read_only_supported() -> bool:
+    """GPU-ONLY. cudaDevAttrHostRegisterReadOnlySupported on device 0."""
     from cuda.bindings import runtime as cudart
 
-    flags = (cudart.cudaHostRegisterMapped | cudart.cudaHostRegisterPortable | cudart.cudaHostRegisterReadOnly)
+    err, value = cudart.cudaDeviceGetAttribute(cudart.cudaDeviceAttr.cudaDevAttrHostRegisterReadOnlySupported, 0)
+    return err == cudart.cudaError_t.cudaSuccess and bool(value)
+
+
+def _register(table: HostTable, *, read_only: bool = True) -> None:
+    """GPU-ONLY, UNTESTED. Page-lock and map the table's ranges; the device must read them at the host address.
+    `read_only` adds cudaHostRegisterReadOnly, which a read-only file mapping needs; a staged tmpfs file goes without."""
+    from cuda.bindings import runtime as cudart
+
+    flags = cudart.cudaHostRegisterMapped | cudart.cudaHostRegisterPortable
+    if read_only:
+        flags |= cudart.cudaHostRegisterReadOnly
     err, same = cudart.cudaDeviceGetAttribute(cudart.cudaDeviceAttr.cudaDevAttrCanUseHostPointerForRegisteredMem, 0)
     if err != cudart.cudaError_t.cudaSuccess or not same:
         raise RuntimeError("this device cannot read registered host memory at its host address; the gather task "
@@ -243,6 +323,8 @@ def main(argv: list[str] | None = None) -> int:
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--config", type=Path, help="config.json: the table byte accounting only")
     src.add_argument("--map", type=Path, metavar="DIR", help="a checkpoint: map every Engram table, no copy")
+    src.add_argument("--stage", type=Path, metavar="DIR", help="a checkpoint: copy its Engram tables to --to, once")
+    p.add_argument("--to", type=Path, metavar="SHM_DIR", help="with --stage: the tmpfs directory to write")
     p.add_argument("--lut", type=Path, metavar="TOKENIZER_JSON",
                    help="with --config: build the compression lut and check it against DeepInfer's on the same file")
     p.add_argument("--world", type=int, default=8)
@@ -262,8 +344,31 @@ def main(argv: list[str] | None = None) -> int:
         for line in accounting_lines(table_bytes(json.loads(a.config.read_text()), weights=a.weights), world=a.world):
             print(line)
         return 0
+    if a.stage:
+        if not a.to:
+            p.error("--stage needs --to")
+        stage_host_tables(a.stage, a.to)
+        return _stage_verdict(a.stage, a.to)
     map_host_tables(a.map, world=a.world)
     return 0
+
+
+def _stage_verdict(checkpoint: Path, staged: Path) -> int:
+    """ENGRAM-STAGE: PASS when every staged table and scale equals the checkpoint's, byte for byte."""
+    import torch
+
+    quiet: Callable[[str], None] = lambda _: None
+    source, copy = map_host_tables(checkpoint, log=quiet), map_host_tables(staged, log=quiet)
+    off = [f"layer {k} {part}" for k, t in source.items() for part, a, b in
+           (("codes", t.codes, copy[k].codes if k in copy else None),
+            ("scales", t.scales, copy[k].scales if k in copy else None))
+           if (a is None) != (b is None) or a is not None and not torch.equal(a.view(torch.uint8), b.view(torch.uint8))]
+    stored = sum(t.codes.numel() * t.codes.element_size() + (0 if t.scales is None else t.scales.numel())
+                 for t in source.values())
+    print(f"ENGRAM-STAGE: {'FAIL' if off else 'PASS'} layers {sorted(source)}, {stored:,} B staged in "
+          f"{staged / STAGED}: " + (f"{', '.join(off)} differ from {checkpoint}'s" if off
+                                    else f"equal to {checkpoint}'s tables byte for byte"))
+    return 1 if off else 0
 
 
 def _plan_verdict(config: Mapping[str, Any], which: str, world: int) -> int:
