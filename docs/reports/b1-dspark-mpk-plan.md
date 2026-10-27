@@ -44,14 +44,15 @@ release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
 
 - si-preflight: P1 (attn/ffn norm into `hc_pre_apply`, −80 hops), P2 (`hc_post` + next `hc_pre_apply`, one
   residual-mix task), P3 (`split_mixes`+`sinkhorn` into one task or prenorm's tail).
-- si-world4: E1 (`q_a_norm` as `q_b_proj` prologue, −40 hops), E2 (`silu_mul` into the w13 epilogue, −80),
-  E3 (`moe_combine` into the `experts_w2` epilogue feeding the allreduce, up to −80), K1 (split-K for
-  `o_proj`/`shared_w2`/`wv_group` against 132 SMs, reduction landing in the allreduce partial where possible).
+- si-world4: E2 (`silu_mul` into the w13 epilogue, −80), E3 (`moe_combine` into the `experts_w2` epilogue
+  feeding the allreduce, up to −80), K1 (split-K for `o_proj`/`shared_w2`/`wv_group` against 132 SMs,
+  reduction landing in the allreduce partial where possible); E1 (`q_a_norm` as `q_b_proj` prologue, −40)
+  is patch-owned by si-manifest in the coordinator's updated patch table.
 - Attention side, si-green owns the files, designs until taken: A1 (`kv_gather` into the split), A2
   (`attn_inverse_rope` into the merge epilogue), A3 (`index_q_prep` into the `index_q_proj` epilogue), A4
   (`swa_kv_store` into the `q_a_kv_proj` epilogue).
 
-## Merged PRs #184–#223 (GitHub, `gh pr list --state merged`)
+## Merged PRs #184–#235 (GitHub, `gh pr list --state merged`)
 
 | PR | Step |
 |---|---|
@@ -95,33 +96,46 @@ release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
 | #221 | C7509 2/4: megakernel built `NVSHMEM_BUILD_P2P_ONLY` (no barrier `amo_nonfetch` extern); init traps unless job connectivity is P2P with atomics |
 | #222 | C7509 3/4: `v41_pow2_scale` without `__fdiv_rn` (no division slowpath call; exhaustive bit-identical check) |
 | #223 | C7509 4/4: queue slots by mask, scheduler id in int (no 64-bit div/rem call); worker_kernel has no C7509 |
+| #224 | Rope tables: float64 angle, rounded once after cos/sin (matches the CPU `_rotate`) |
+| #225 | Docs: this tracker, C7509 stack |
+| #226 | P-moe (b): packed linear and MoE tasks bounded by the step's tokens at R > 1 (patch 0020) |
+| #227 | q_a_norm at R > 1: rmsnorm on a strided view keeps grid R (fixes 0015; NORM-DEVICE-CHECK PASS) |
+| #228 | P-index (patch 0024): index logits for R token rows, one task per page and row |
+| #229 | test_bench_w4a8: dry-run subprocess timeout 60 → 300 s |
+| #230 | node-run3: world-4 megakernel steps SKIP without `NVSHMEM-SELFTEST: PASS` |
+| #231 | P1 (patch 0021): attn_norm/ffn_norm as hc_pre_apply's norm epilogue, CRITICAL-PATH 922 → 841 hops |
+| #232 | DSpark: the draft block pass plan (`builders/dspark_draft.py`) + `wire --register-only --dspark-draft K` |
+| #233 | DSpark: the CPU executor runs the draft plan (block gathers by attrs) |
+| #234 | DSpark 1(d): mark_features into the heads' first shift over k+1 rows |
+| #235 | node-reference-check: SwiGLU pre-clamp diagnostics (names steps over `swiglu_limit` until E2 lands) |
 
 ## Tracker: O1–O4 and the fusion items
 
-Status at main `5e1a672` (2026-10-27, after #223). *Merged* = on main; *in flight* = merged prerequisites
+Status at main `9e1a740` (2026-10-27, after #235). *Merged* = on main; *in flight* = merged prerequisites
 exist, the deliverable itself does not; *not started* = no commit on main.
 
 | item | owner | status | evidence / next step |
 |---|---|---|---|
 | O1 reference check | si-engram (script via si-rank0) | in flight: script merged, device verdict pending | #189, #191, #196, #198, #202 merged. Next: `REFERENCE-CHECK:` on the next rental (node-run3 steps ref-l2 / ref-l4 / ref-full, #203) |
-| O2 packed linear / C7509 / profile | si-preflight; NVSHMEM externs si-manifest | in flight | Profiler #200, `MPK_PROFILE` #205, node-profile #208 merged; per-hop latency line #218 (synthetic profile recovers the simulator's 1.50 µs). C7509 extern removal **merged** #220–#223: worker_kernel goes 24 extern calls / 135 regs / C7509 → 0 calls / 132 regs / no C7509 / 0 spills (queue gate PASS at a7c63e6); the single-kernel `persistent_kernel` mode keeps C7509 and no run launches it (#223). Open: the on-node `MPK-PROFILE:` decode of the serial chain and the packed-linear microbench at release shapes. **Node risk:** the megakernel now traps unless NVSHMEM job connectivity is P2P with atomics — run `scripts/nvshmem-selftest.sh` first; it FAILs cleanly before the kernel would trap (#221) |
-| O3 batched prefill / R-row dispatch | si-world4 (si-h4) | in flight | #184, #185, #192, #193, #201, P-attn #195, P-moe (a) #210 merged. Open: P-moe (b) registrar wiring (`num_rows` defaults to BATCH, inert until wired, per #210), P-index `index_logits` half, a device chunked-prefill run |
+| O2 packed linear / C7509 / profile | si-preflight; NVSHMEM externs si-manifest | in flight | Profiler #200, `MPK_PROFILE` #205, node-profile #208 merged; per-hop latency line #218 (synthetic profile recovers the simulator's 1.50 µs). C7509 extern removal **merged** #220–#223: worker_kernel goes 24 extern calls / 135 regs / C7509 → 0 calls / 132 regs / no C7509 / 0 spills (queue gate PASS at a7c63e6); the single-kernel `persistent_kernel` mode keeps C7509 and no run launches it (#223). Open: the on-node `MPK-PROFILE:` decode of the serial chain and the packed-linear microbench at release shapes. **Node risk:** the megakernel now traps unless NVSHMEM job connectivity is P2P with atomics — run `scripts/nvshmem-selftest.sh` first; it FAILs cleanly before the kernel would trap (#221), and node-run3 now SKIPs its world-4 steps by name without `NVSHMEM-SELFTEST: PASS` (#230) |
+| O3 batched prefill / R-row dispatch | si-world4 (si-h4) | in flight | #184, #185, #192, #193, #201, P-attn #195, P-moe (a) #210 merged; **P-moe (b) merged** #226 (patch 0020, tasks bounded by the step's tokens), the 0015 strided-view `q_a_norm` bug at R>1 fixed in #227 (old layout 281.76 ulp; NORM-DEVICE-CHECK PASS), and **P-index merged** #228 (patch 0024, ATTN-DEVICE-CHECK PASS at 13 cases). Sonnet audit of #226/#227/#228: no findings. Open: a device chunked-prefill run |
 | O4 4-rank allreduce alpha | si-manifest | in flight: tooling merged, alpha unmeasured | #181 (tooling), #187 (per-world bench wiring), #194 (chained-latency alpha) merged. No `alpha-measured-4xh200.json` exists; run 2's collective share stays null until `WORLD=4 bash scripts/nvshmem-alpha.sh` runs on a rental |
 | Correctness: zero rows / top-k / q RoPE | si-green | merged | #206 (0016), #209 (0017), #211 (0018, b731c76); ATTN-DEVICE-CHECK PASS on sm_89 for all 11 cases × 2 block sizes (#211). Run-2 ITL predates all three |
 | Fusion metric CLI (`CRITICAL-PATH:`) | si-preflight | merged | #217: on the run-2 world-4 graph it prints `CRITICAL-PATH: 922 hops, 372 single-task events` (57,010 tasks, 2,208 events, rank 0), confirming the 922-hop figure this plan is costed on |
 | hc R-row row-skip | si-preflight | merged | #216, patch 0019: an R-row plan's hc tasks compute only the step's live rows; `HC-DEVICE-CHECK --rows 8 --active 3: PASS sm_89`, rows past the step unchanged |
-| P1 norm into hc_pre_apply (−80 hops) | si-preflight | in flight | Patch 0020 coming (coordinator-reported): measured offline at 922 → 841 hops through the #217 CLI; not yet on main |
-| P2 hc_post + next hc_pre_apply | si-preflight | not started | — |
-| P3 split_mixes + sinkhorn | si-preflight | not started | — |
-| E1 q_a_norm into q_b_proj (−40) | si-world4 | not started | — |
-| E2 silu_mul into w13 epilogue (−80) | si-world4 | not started | — |
-| E3 moe_combine into experts_w2 epilogue (−80) | si-world4 | not started | — |
-| K1 split-K (o_proj, shared_w2, wv_group) | si-world4 | not started | — |
+| P1 norm into hc_pre_apply (−80 hops) | si-preflight | merged | #231, patch 0021: full world-4 rank-0 register-only `CRITICAL-PATH 922 hops, 420 single-task events; 56,440 tasks, 2,208 events → 841 hops, 339 single-task events; 56,359 tasks, 2,127 events`; HC-DEVICE-CHECK PASS sm_89. Sonnet audit: no findings |
+| P2 hc_post + next hc_pre_apply | si-preflight | in flight | Patches 0022/0023 (coordinator's patch table): 841 → 761 hops, 1,887 events (coordinator-reported, not yet on main) |
+| P3 split_mixes + sinkhorn | si-preflight | in flight | With P2 above (0022/0023) |
+| E1 q_a_norm into q_b_proj (−40) | si-manifest (fusion patch table) | in flight | Patch 0025: 0 hops alone (the q/kv tie); pairs with A1 (coordinator-reported) |
+| E2 silu_mul into w13 epilogue (−80) | si-world4 | in flight: gating | Patch 0027: 922 → 882 hops at R=1 (−40, not −80; a shared/routed tie E3 is expected to release). **Also carries the missing SwiGLU clamp** (`swiglu_limit` 10) for routed and shared experts — an open correctness item on device until this lands; #235's reference check now names the steps over the limit |
+| E3 moe_combine into experts_w2 epilogue (−80) | si-world4 | not started | Patch 0029 in the coordinator's table |
+| K1 split-K (o_proj, shared_w2, wv_group) | si-world4 | not started | Patch 0030 in the coordinator's table |
+| rmsnorm eps from config | si-manifest | in flight | Open correctness item: `rmsnorm_hopper` hard-codes 1e-6f vs the config's `rms_norm_eps` 1e-20 (the CPU follows the config; P1's fused epilogue already uses the plan eps, #231). Fix is patch 0028 |
 | A1 kv_gather into split | si-green (design) | not started | Design only in the fusion brief |
 | A2 attn_inverse_rope into merge epilogue | si-green (design) | not started | — |
 | A3 index_q_prep into index_q_proj epilogue | si-green (design) | not started | — |
 | A4 swa_kv_store into q_a_kv_proj epilogue | si-green (design) | not started | — |
-| DSpark draft source (MTP in plan) | si-green | not started | `execute-dspark.sh --device --dry-run` on cbc52fd: `SM90 missing 1: no k + 1-row target verify pass … and no k-row draft block pass` |
+| DSpark draft source (MTP in plan) | si-engram (draft stack) | in flight | Draft block pass plan merged #232 (`builders/dspark_draft.py`, `--dspark-draft K`), CPU executor runs it #233, mark_features over k+1 rows #234. The device draft/verify producers are still missing: `execute-dspark.sh --device --dry-run` on cbc52fd named `no k + 1-row target verify pass … and no k-row draft block pass` (multi-row producers since merged: P-attn/P-moe/P-index) |
 | DSpark acceptance + rollback in scheduler | si-green | not started | R-ring rollback design is in [dspark-multirow.md](dspark-multirow.md) (P-rings merged as patch 0012); no scheduler acceptance code on main |
 | DSpark acceptance-rate measurement | si-green | not started | Needs a device DSpark step; no measured acceptance exists at any k |
 
