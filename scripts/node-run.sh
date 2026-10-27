@@ -4,9 +4,10 @@
 # boot (NODE_T0): no `NODE-PREFLIGHT: PASS` by T+30 stops the run by name, and the bench is capped so its verdict
 # line exists by T+120. The last line is `NODE-RUN <stage>: PASS <run dir>` or `NODE-RUN <stage>: FAIL <why>`.
 #
-#   NODE_T0=<boot epoch> REL=/workspace/DeepSeek-V4.1-Flash bash scripts/node-run.sh four|eight [--cpu]
+#   NODE_T0=<boot epoch> bash scripts/node-run.sh four|eight [--cpu]
 #
-# REL        the release snapshot the bench links from (W4A8_LOCAL_DIR) [/workspace/DeepSeek-V4.1-Flash]
+# REL        the release snapshot the bench links from (W4A8_LOCAL_DIR) [$MODEL_DIR/DeepSeek-V4.1-Flash-1017]: the
+#            pinned deepseek-ai/DeepSeek-V4.1-Flash-1017 @ 1bae0e10 (docs/checkpoint-v41.md), as every run used it
 # RANK_CACHE the bench's --model, outside REL [$MODEL_DIR/rank-cache]; MODEL_DIR [/workspace]
 # NODE_T0    epoch seconds of the boot; the abort times count from it [now]
 # NODE_RUNS  where the run directory goes [lab/runs]
@@ -25,7 +26,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
 source scripts/node-env.sh
 MODEL_DIR=${MODEL_DIR:-/workspace}
-REL=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash}
+REL=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash-1017}
 RANK_CACHE=${RANK_CACHE:-$MODEL_DIR/rank-cache}
 export MODEL_DIR RANK_CACHE W4A8_LOCAL_DIR=$REL
 (( CPU )) && export CUDA_VISIBLE_DEVICES=""
@@ -60,7 +61,10 @@ setup_default() {
   fi
   if [[ $(ls "$REL"/*.safetensors 2>/dev/null | wc -l) != 48 ]]; then
     echo "SETUP download: $REL has $(ls "$REL"/*.safetensors 2>/dev/null | wc -l) of 48 shards; downloading, log $RUN/download.log"
-    python3 -c 'import sys; from huggingface_hub import snapshot_download as s; s("deepseek-ai/DeepSeek-V4.1-Flash", local_dir=sys.argv[1])' \
+    # the pinned release, 16 workers; hf_transfer when the node has it (the runs of 2026-10-27)
+    python3 -c 'import importlib.util, os; os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1" if importlib.util.find_spec("hf_transfer") else "0"
+import sys; from huggingface_hub import snapshot_download as s
+s("deepseek-ai/DeepSeek-V4.1-Flash-1017", revision="1bae0e1088993b9b82de08f59de5be5a34e42170", local_dir=sys.argv[1], max_workers=16)' \
       "$REL" > "$RUN/download.log" 2>&1 &
     download=$!
   fi

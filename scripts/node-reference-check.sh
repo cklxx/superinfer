@@ -12,7 +12,7 @@
 #   REFERENCE-CHECK[ layers N| full]: PASS|FAIL <N> layers, 64 in 32 out: ids equal .../32 (matched prefix ...), ...
 # PASS: at every step MPK's id is the reference's argmax, or a near tie (within REFERENCE_TOL logits of it).
 #
-# MODEL_DIR [/workspace]; REL, the release snapshot [$MODEL_DIR/DeepSeek-V4.1-Flash]; RANK_CACHE, the W4A8 rank
+# MODEL_DIR [/workspace]; REL, the release snapshot [$MODEL_DIR/DeepSeek-V4.1-Flash-1017]; RANK_CACHE, the W4A8 rank
 # shards [$MODEL_DIR/rank-cache]; REF_HOME, the reference's venv, code and converted shards [$MODEL_DIR/ref-check];
 # REFERENCE_TOL [1.0]; REFERENCE_CAP_MIN, the cap after setup [10, --full 30]; HF_ENDPOINT is inherited.
 # Setup (timed, outside the cap, once per node): the reference files, sha256-pinned, and a venv with the release's
@@ -37,7 +37,7 @@ source scripts/node-env.sh
 export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 REV=1bae0e1088993b9b82de08f59de5be5a34e42170
 MODEL_DIR=${MODEL_DIR:-/workspace}
-REL=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash}
+REL=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash-1017}  # the pinned release at $REV, as scripts/node-run.sh
 RANK_CACHE=${RANK_CACHE:-$MODEL_DIR/rank-cache}
 REF_HOME=${REF_HOME:-$MODEL_DIR/ref-check}
 TOL=${REFERENCE_TOL:-1.0}
