@@ -284,6 +284,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
                 drift_details.append({"request": drift[-1], **token_diff(reference, ids)})
         if device:
             held.append(_hbm_used(torch, runtime.device))
+        log(f"warmup {i + 1}/{protocol.warmup}: {time.perf_counter() - t:.1f}s since the first")
     warmup_s = time.perf_counter() - t
     log(f"warmup: {protocol.warmup} requests in {warmup_s:.1f}s")
     if held:
