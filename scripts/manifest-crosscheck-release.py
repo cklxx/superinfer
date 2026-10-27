@@ -1,6 +1,9 @@
 """Check the rank-manifest route against the real release shard headers, without payload bytes.
 
-Usage: python scripts/manifest-crosscheck-release.py HEADER_DIR [CACHED_JSON_DIR]
+Usage: python scripts/manifest-crosscheck-release.py HEADER_DIR [CACHED_JSON_DIR] [--world N]
+
+--world (default 8) is the number of ranks cut; MPK_MOE_LAYOUT (ep, the default, or tp) the routed experts' layout,
+which every cut function reads (tp_shard.moe_layout): whole experts per rank, or a column slice of every expert.
 
 HEADER_DIR holds config.json and the 48 `<shard>.header` files exactly as fetch() caches them: the 8-byte length
 prefix followed by the header JSON, range-fetched from the pinned revision. CACHED_JSON_DIR (optional) is the older
@@ -18,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from superinfer.engine._manifest import ranges  # noqa: E402
-from superinfer.mpk.builders.tp_shard import rank_bytes, rank_slice  # noqa: E402
+from superinfer.mpk.builders.tp_shard import moe_layout, rank_bytes, rank_slice  # noqa: E402
 from superinfer.mpk.builders.weights import _WIDTH, release_index  # noqa: E402
 
 
@@ -37,6 +40,11 @@ def flat(index, shape):
 
 
 def main(argv):
+    world = 8
+    if "--world" in argv:
+        at = argv.index("--world")
+        world = int(argv[at + 1])
+        argv = argv[:at] + argv[at + 2:]
     root = Path(argv[0])
     cached = Path(argv[1]) if len(argv) > 1 else None
     errors = []
@@ -68,12 +76,12 @@ def main(argv):
     cache = Path("/nonexistent-cache")
     held = {}
     summary = {"shards": len(headers), "tensors": len(table), "experts": experts, "ranks": {},
-               "vision_tensors_skipped": len(vision)}
-    for rank in range(8):
-        manifest, total = bench.rank_manifest(headers, "/nonexistent-source", cache, rank, experts)
+               "vision_tensors_skipped": len(vision), "world": world, "moe_layout": moe_layout()}
+    for rank in range(world):
+        manifest, total = bench.rank_manifest(headers, "/nonexistent-source", cache, rank, experts, world)
         manifest = json.loads(json.dumps(manifest, sort_keys=True, separators=(",", ":")))  # as written to disk
         want = {t for t, _, shape in table if not t.removeprefix("model.").startswith("mtp.")
-                and rank_slice(t, shape, rank, 8, experts) is not None}
+                and rank_slice(t, shape, rank, world, experts) is not None}
         if set(manifest["tensors"]) != want:
             errors.append([rank, "tensor set", sorted(set(manifest["tensors"]) ^ want)[:10]])
         intervals = high = 0
@@ -81,7 +89,7 @@ def main(argv):
             shard = Path(entry["source"]).name
             raw, header = headers[shard]
             shape, width = entry["shape"], _WIDTH[entry["dtype"]]
-            sl = rank_slice(tensor, shape, rank, 8, experts)
+            sl = rank_slice(tensor, shape, rank, world, experts)
             if entry["data_start"] != 8 + struct.unpack("<Q", raw[:8])[0] or entry["data_offsets"] != \
                     header[tensor]["data_offsets"] or entry["slice"] != [[s.start, s.stop] for s in sl]:
                 errors.append([rank, tensor, "entry differs from header/rank_slice"])
@@ -100,7 +108,7 @@ def main(argv):
                 high += entry["data_start"] + entry["data_offsets"][0] + spans[-1][1] > 2**31
             intervals += len(spans)
             held.setdefault(tensor, []).append(sl)
-        oracle = rank_bytes([(t.removeprefix("model."), d, s) for t, d, s in table], rank, 8, experts)
+        oracle = rank_bytes([(t.removeprefix("model."), d, s) for t, d, s in table], rank, world, experts)
         if total != oracle:
             errors.append([rank, "payload bytes", total, oracle])
         summary["ranks"][rank] = dict(tensors=len(manifest["tensors"]), payload_bytes=total,
@@ -129,8 +137,9 @@ def main(argv):
     summary["errors"] = errors[:50]
     print(json.dumps(summary, indent=1, sort_keys=True))
     verdict = "PASS" if not errors else "FAIL"
-    print(f"MANIFEST-CHECK: {verdict} {len(errors)} mismatches over 8 ranks of {len(table)} release text tensors",
-          file=sys.stderr)
+    per = ", ".join(f"{r['payload_bytes'] / 1e9:.3f}" for r in summary["ranks"].values())
+    print(f"MANIFEST-CHECK: {verdict} {len(errors)} mismatches over {world} ranks of {len(table)} release text tensors; "
+          f"MoE layout {moe_layout()}; payload GB per rank {per}", file=sys.stderr)
     return 1 if errors else 0
 
 
