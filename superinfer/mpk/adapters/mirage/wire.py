@@ -1368,11 +1368,13 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
                 flat = (shape[0], math.prod(shape[1:]))  # the gate reads the trunk as [B, HC * H]
                 meta[key] = torch.zeros(flat, dtype=getattr(torch, _PK_DTYPES[_MODULE_INPUTS[key]]), device=device)
     workers, schedulers = configuration
-    # W4A8_DIAG_LOCAL_ALLREDUCE: the rank's kernel alone (world_size 1), so NVSHMEM is not compiled in (use_nvshmem)
+    # W4A8_DIAG_LOCAL_ALLREDUCE: the rank's kernel alone (world_size 1), so NVSHMEM is not compiled in (use_nvshmem).
+    # mpi_rank stays the shard's: the runtime selects its card with cudaSetDevice(my_rank) (persistent_kernel.cuh
+    # init), and rank 0 there put ranks 1-3 on GPU 0 with pointers into their own cards (init_kernel out of bounds).
     alone = shard is None or diagnostic.local_allreduce()
     pk = pkm.PersistentKernel(
         mode="offline", world_size=1 if alone else shard.world,
-        mpi_rank=0 if alone else shard.rank, num_workers=workers, num_local_schedulers=schedulers,
+        mpi_rank=shard.rank if shard is not None else 0, num_workers=workers, num_local_schedulers=schedulers,
         num_remote_schedulers=0, max_seq_length=length, max_num_batched_requests=1, max_num_batched_tokens=1,
         max_num_pages=pages, page_size=PAGE_SIZE, meta_tensors=meta, profiler_tensor=None, trace_name="",
         spec_decode_config=None, use_cutlass_kernel=True)
