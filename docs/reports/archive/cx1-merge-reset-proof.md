@@ -40,10 +40,10 @@ logits. This is CPU evidence, not H200 kernel-determinism acceptance.
 
 There is no divergence at which to compute a logit margin.
 The diagnostic's `commit` field is the pre-merge HEAD `9f94976`; it executed
-with the merged working tree. [source.json](artifacts/cx1-merge-reset/source.json)
+with the merged working tree. [source.json](../artifacts/cx1-merge-reset/source.json)
 records both merge parents and hashes of the executed sources.
-[comparison.json](artifacts/cx1-merge-reset/comparison.json) and
-[requests.json](artifacts/cx1-merge-reset/requests.json) retain the comparisons,
+[comparison.json](../artifacts/cx1-merge-reset/comparison.json) and
+[requests.json](../artifacts/cx1-merge-reset/requests.json) retain the comparisons,
 all four full ID arrays, paths to the original logits and their SHA256 hashes.
 The raw logits remain under `/data/tmp/cx1-merge-determinism/`.
 
@@ -92,8 +92,8 @@ assert [24, 25, 26] == [17, 18, 19]
 At index 0 diff: 24 != 17
 ```
 
-The transcripts are [reset-enabled.txt](artifacts/cx1-merge-reset/reset-enabled.txt)
-and [reset-removed.txt](artifacts/cx1-merge-reset/reset-removed.txt).
+The transcripts are [reset-enabled.txt](../artifacts/cx1-merge-reset/reset-enabled.txt)
+and [reset-removed.txt](../artifacts/cx1-merge-reset/reset-removed.txt).
 All four request-reset tests passed with the reset enabled in the merged tree.
 
 ## Merge validation
@@ -106,7 +106,7 @@ TMPDIR=/data/tmp python -m pytest tests -q
 
 Exit **0**: **389 passed, 103 skipped, 2 warnings in 760.92s (12m40s)**.
 `python` is the repository's existing `.venv` interpreter. The complete output
-is [pytest.txt](artifacts/cx1-merge-reset/pytest.txt). The warnings concern a
+is [pytest.txt](../artifacts/cx1-merge-reset/pytest.txt). The warnings concern a
 Starlette deprecation and PyTorch's non-writable source-buffer handling.
 `git diff --check` and `git diff --cached --check` passed. Ruff `E9,F,I,B`
 passed on the five changed Python files with inherited `B023,B905` excluded.

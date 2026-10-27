@@ -105,9 +105,9 @@ per-allocation rounding are not measurements for this protocol. They are not
 used in this table. Full measured-peak acceptance remains unverified under
 the no-card constraint.
 
-Evidence is in [summary.json](artifacts/single-card-memory/summary.json),
-[fuse-buffers.tsv](artifacts/single-card-memory/fuse-buffers.tsv), and
-[native-allocations.tsv](artifacts/single-card-memory/native-allocations.tsv).
+Evidence is in [summary.json](../artifacts/single-card-memory/summary.json),
+[fuse-buffers.tsv](../artifacts/single-card-memory/fuse-buffers.tsv), and
+[native-allocations.tsv](../artifacts/single-card-memory/native-allocations.tsv).
 The summary records input config, protocol, source hashes, native source hash,
 ABI sizes, counts, versions, and unknown physical-memory fields as `null`.
 Independent sums of both TSV files matched the summary. Ruff and
