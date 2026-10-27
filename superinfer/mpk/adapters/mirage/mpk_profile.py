@@ -111,11 +111,12 @@ class Profile:
         ends = [(self.end[i, t], (i, t)) for t in self.r.triggers.get(e, []) if (i, t) in self.end]
         return max(ends) if ends else (0, None)
 
-    def critical(self, i: int) -> list[tuple[tuple[int, int], int, int, str]]:
-        """Iteration i's critical path, last task first: (task, exec, latency, via) per step. A step is entered from
-        the later task it held up: 'dependency' (it triggered the event the later task waited on) or 'queue' (only
-        its place before the later task in their worker's queue). latency: from the step before it finishing to its
-        START. The steps' exec + latency add up to the path's span."""
+    def critical(self, i: int) -> list[tuple[tuple[int, int], int, int, str, str]]:
+        """Iteration i's critical path, last task first: (task, exec, latency, via, ready) per step. A step is entered
+        from the later task it held up: via 'dependency' (it triggered the event the later task waited on) or 'queue'
+        (only its place before the later task in their worker's queue). latency: from the step before it finishing to
+        its START; ready says which came last, its dependency firing or its worker finishing the task before it. The
+        steps' exec + latency add up to the path's span."""
         tasks = [t for q in self.queues for t in q]
         cur = max(((i, t) for t in tasks if (i, t) in self.end), key=lambda k: self.end[k])
         path, seen, via = [], set(), "end"
@@ -128,11 +129,25 @@ class Profile:
             prev = self.prev.get(cur)
             prev_t = self.end[prev] if prev is not None and prev[0] == cur[0] else 0
             ready = max(dep_t, prev_t, t0)
-            path.append((cur, e - s, max(0, s - ready), via))
+            path.append((cur, e - s, max(0, s - ready), via, "dependency" if dep_t >= prev_t else "queue"))
             if ready == t0:
                 break
             cur, via = (prev, "queue") if prev_t >= dep_t else (dep_who, "dependency")
         return path
+
+    def hop_latency(self, i: int) -> list[int]:
+        """Iteration i, every task whose dependency fired after its worker was free: dependency fired -> its START, the
+        cost of one hop (event trigger, scheduler, worker poll) whatever the task."""
+        out = []
+        for (j, t), s in self.start.items():
+            if j != i or (d := self.r.dependent(t)) is None:
+                continue
+            dep_t, _ = self.fired(i, d)
+            prev = self.prev.get((i, t))
+            prev_t = self.end[prev] if prev is not None and prev[0] == i else 0
+            if dep_t and dep_t >= prev_t:
+                out.append(s - dep_t)
+        return out
 
     def wall(self, i: int) -> int | None:
         if i + 1 < len(self.begins):
@@ -164,8 +179,17 @@ def report(p: Profile) -> list[str]:
              f"MPK-PROFILE rank {r.rank}: median iteration {i}: critical path {len(path)} tasks, "
              f"{ex + que + lat:.3f} ms = exec {ex:.3f} (on a dependency) + {que:.3f} (holding a later task of its "
              f"worker's queue) + latency {lat:.3f}"]
+    hops = sorted(x[2] for x in path if x[4] == "dependency")
+    every = sorted(p.hop_latency(i))
+    if hops and every:
+        def pct(xs: list[int], q: float) -> float:
+            return xs[min(len(xs) - 1, int(q * len(xs)))] / 1e3
+        lines.append(f"MPK-PROFILE rank {r.rank}: per hop (dependency fired -> dependent START): on the path median "
+                     f"{pct(hops, 0.5):.2f} us, p90 {pct(hops, 0.9):.2f} us over {len(hops)} hops ({sum(hops) / 1e6:.3f} "
+                     f"ms); every task of the iteration median {pct(every, 0.5):.2f} us, p90 {pct(every, 0.9):.2f} us "
+                     f"over {len(every)}")
     by: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0, 0])
-    for (_, t), e, wait, via in path:
+    for (_, t), e, wait, via, _ready in path:
         acc = by[kind(r, t)]
         acc[2 if via == "queue" else 0] += e
         acc[1] += wait
