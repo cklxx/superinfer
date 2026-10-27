@@ -21,10 +21,12 @@ whose eight-card check runs `bash scripts/bench-eight-w4a8.sh --dry-run`.
 | `scripts/kv_reuse.py` | 170 | move → deleted | 0 production callers; arithmetic report oracle | e74f125 |
 | `tests/mpk/test_kv_reuse.py` | 128 | test for the deleted script | imports and runs only `scripts.kv_reuse` | e74f125 |
 | `csrc/asc_utils.cpp` | 0 | move → **kept** | the audit's 1 line is an include-path change in deepinfer's Ascend NPU extension (`setup.py:45`); deleting the file breaks the NPU build, and the old `third_party/acl/inc/` path does not exist in the tree | — |
-| `scripts/8card/lat.py` | 41 | move → deleted | 0 executable consumers; design-search arithmetic behind `docs/reports/8card-design.md` | step 6 |
-| `scripts/8card/mem.py` | 63 | move → deleted | 0 executable consumers; byte arithmetic behind the same report | step 6 |
-| `scripts/single-card-memory.py` | 230 | move → deleted | 0 callers in scripts/tests/superinfer; prints headroom, no pass/fail | step 6 |
-| `scripts/check_vocabulary.py` | 180 | delete → deleted | 0 gate/build callers (`scripts/gate.sh` no longer runs it) | step 6 |
+| `scripts/8card/lat.py` | 41 | move → deleted | 0 executable consumers; design-search arithmetic behind `docs/reports/8card-design.md` | f2c0468 |
+| `scripts/8card/mem.py` | 63 | move → deleted | 0 executable consumers; byte arithmetic behind the same report | f2c0468 |
+| `scripts/single-card-memory.py` | 230 | move → deleted | 0 callers in scripts/tests/superinfer; prints headroom, no pass/fail | f2c0468 |
+| `scripts/check_vocabulary.py` | 180 | delete → deleted | 0 gate/build callers (`scripts/gate.sh` no longer runs it) | f2c0468 |
+| `docs/prototypes/vllm_engine.py` | 320 | move → deleted | 0 importers in superinfer/tests; vLLM backend, not MPK | step 7 |
+| `docs/prototypes/test_vllm_engine.py` | 168 | move → deleted | the prototype's own test, outside `tests/`; `docs/vllm-seam.md` acceptance step 1 and the `docs/README.md` link removed | step 7 |
 
 Reports under `docs/reports/` and `docs/archive/` that cite a removed path are records of past runs and are left as
 written; the commit under `archive/pre-item7` still has every file they name.
