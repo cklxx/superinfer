@@ -121,6 +121,9 @@ GLUE_KERNELS: dict[str, str] = {
 # are NVSHMEM tensors, not cuda_tensor buffers.
 _SYMMETRIC = {"x_partial", "x", "argmax_slots"}
 ALLREDUCE_TILE_COLS = 128  # columns per tile-allreduce task: 5120 -> 40 tasks
+# MPK_ALLREDUCE selects the collective: "nvls" (default) is the NVLS one-shot tile allreduce; "allgather" is the
+# runtime's NVSHMEM put allgather + local reduction, which needs no NVLink multicast. allgather is UNTESTED on SM90.
+ALLREDUCE_STRATEGIES = ("nvls", "allgather")
 
 # Glue ops with kernel=None and no SM90 task, with why. Empty since glue6-fe: the five front-end kinds glue6-kv
 # planned (window store, row gather, index-query prep, index-K store, compressor) have tasks, and `plan_gaps` is empty.
@@ -700,13 +703,21 @@ def _argmax_reduce(w: _Wiring, op: Any) -> None:
 
 
 def _allreduce(w: _Wiring, op: Any) -> None:
-    """The sum over ranks of `op`'s one input (x_partial, or the argmax's slots): NVLS one-shot tile allreduce,
-    one task per ALLREDUCE_TILE_COLS columns, params [world, rank]. Registered directly rather than through
-    auto_select_allreduce_implementation, which queries the local device: an H200 node has NVLink multicast."""
+    """The sum over ranks of `op`'s one input (x_partial, or the argmax's slots), one tile per ALLREDUCE_TILE_COLS
+    columns, params [world, rank], by MPK_ALLREDUCE (ALLREDUCE_STRATEGIES):
+    - nvls: the NVLS one-shot tile allreduce, one task per tile. Registered directly rather than through
+      auto_select_allreduce_implementation, which queries the local device: an H200 node has NVLink multicast.
+    - allgather: AllReduceStrategy_AllgatherReduce, world - 1 nvshmem_allgather_strided_put subtasks per tile into
+      a symmetric [world, rows, cols] buffer on each peer, then a reduction task per tile (fp32 in rank order,
+      tasks/ampere/allreduce.cuh). Plain NVSHMEM puts and signals, no multicast. UNTESTED on SM90."""
     if w.shard is None:
         raise WiringError(f"MPK wiring: {_label(op)} is a collective; it needs the rank's shard (world, rank)")
-    from superinfer.mpk.adapters.mirage.runtime.multigpu import AllReduceStrategy_NvshmemTile
+    from superinfer.mpk.adapters.mirage.runtime.multigpu import (AllReduceStrategy_AllgatherReduce,
+                                                                 AllReduceStrategy_NvshmemTile)
 
+    strategy = os.environ.get("MPK_ALLREDUCE", "nvls")
+    if strategy not in ALLREDUCE_STRATEGIES:
+        raise WiringError(f"MPK wiring: MPK_ALLREDUCE={strategy!r}; expected one of {ALLREDUCE_STRATEGIES}")
     ((src, _),), ((dst, _),) = op.inputs.items(), op.outputs.items()
     x = w.input(op, src)
     out = w.output(op, dst)
@@ -714,13 +725,23 @@ def _allreduce(w: _Wiring, op: Any) -> None:
         w.pk.copy_layer(x, out, grid_dim=(1, 1, 1), block_dim=BLOCK)
         w.allreduce_tasks += 1
         return
-    cols = out.dim(1)
+    rows, cols = out.dim(0), out.dim(1)
     tasks = cols // ALLREDUCE_TILE_COLS if cols % ALLREDUCE_TILE_COLS == 0 else 1
-    AllReduceStrategy_NvshmemTile().register_tasks(
-        w.pk, tensors={"input": x, "output": out}, grid_dim=(tasks, 1, 1), block_dim=BLOCK,
-        params=[w.shard.world, w.shard.rank])
+    params = [w.shard.world, w.shard.rank]
+    if strategy == "nvls":
+        AllReduceStrategy_NvshmemTile().register_tasks(
+            w.pk, tensors={"input": x, "output": out}, grid_dim=(tasks, 1, 1), block_dim=BLOCK, params=params)
+        w.allreduce_task_count += tasks
+        w.allreduce_tiles = max(w.allreduce_tiles, tasks)  # only the tile allreduce indexes NVSHMEM teams
+    else:
+        buffer = w.pk.new_tensor(dims=(w.shard.world, rows, cols), dtype=w.pkm.bfloat16,
+                                 name=w._name(op, "allgather_buffer"), io_category="nvshmem_tensor")
+        AllReduceStrategy_AllgatherReduce().register_tasks(
+            w.pk, tensors={"input": x, "output": out, "buffer": buffer}, grid_dim=(tasks, 1, 1), block_dim=BLOCK,
+            params=params)
+        w.allreduce_task_count += tasks * (w.shard.world - 1) + tasks  # put subtasks, then the reductions
+    w.allreduce_strategy = strategy
     w.allreduce_tasks += 1
-    w.allreduce_tiles = max(w.allreduce_tiles, tasks)
 
 
 def _argmax_slots(w: _Wiring, op: Any) -> None:
@@ -955,6 +976,8 @@ class _Wiring:
         self.expert_lo = shard.experts[0] if shard is not None else 0  # the first routed expert this rank holds
         self.allreduce_tasks = 0  # allreduce registrations, for --register-only's count
         self.allreduce_tiles = 0  # the widest allreduce's tile tasks: task_offset 0..tiles-1 index the NVSHMEM teams
+        self.allreduce_task_count = 0  # the tasks those registrations add (allgather: puts + reductions)
+        self.allreduce_strategy = None  # MPK_ALLREDUCE as the registrations read it
         self.env: dict[str, Any] = {}
         self.side_values: dict[tuple[str, Any], int] = {}  # scalars one registrar leaves for a later one
         self.rope: dict[str, dict[str, Any]] = {}  # "window" | "compressed" -> its cos and sin tables
@@ -1358,6 +1381,8 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
         register(wiring, op)
     pk.registered_allreduces = wiring.allreduce_tasks
     pk.registered_allreduce_tiles = wiring.allreduce_tiles
+    pk.registered_allreduce_tasks = wiring.allreduce_task_count
+    pk.allreduce_strategy = wiring.allreduce_strategy
     # allreduce.cuh indexes teams[task_offset]; init_persistent_kernel creates allocate_nvshmem_teams of them
     if pk.allocate_nvshmem_teams < wiring.allreduce_tiles:
         raise WiringError(f"MPK wiring: {pk.allocate_nvshmem_teams} NVSHMEM teams for allreduce task offsets "
@@ -1966,6 +1991,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
                 if not diagnostic.local_allreduce():
                     print(f"REGISTER-ONLY NVSHMEM teams {pk.allocate_nvshmem_teams} >= max task_offset+1 "
                           f"{pk.registered_allreduce_tiles}")
+                    print(f"REGISTER-ONLY allreduce strategy {pk.allreduce_strategy}: {pk.registered_allreduces} "
+                          f"allreduces, {pk.registered_allreduce_tasks} tasks")
         except WiringError as exc:
             print(f"REGISTER-ONLY refused after {done} of {len(plan.ops)} ops: {exc}")
             return 1
