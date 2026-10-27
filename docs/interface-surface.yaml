@@ -2342,72 +2342,6 @@ keep:
   semantics: ResidualConfig value/schema for engine.
   invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
   reason: Engine contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.models.ports.runtime.PortRuntime
-  signature: class(Protocol)
-  verdict: keep
-  semantics: PortRuntime value/schema for engine.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Engine contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.models.ports.runtime.PortRuntime.begin_residual
-  signature: 'def (self, hidden: Any, plan: ModelPlan) -> Any'
-  verdict: keep
-  semantics: PortRuntime.begin_residual operation in superinfer.models.ports.runtime.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Engine contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.models.ports.runtime.PortRuntime.complete
-  signature: 'def (self, output: Any, residual: Any, layer: LayerPlan, sublayer: str) -> tuple[Any, Any]'
-  verdict: keep
-  semantics: PortRuntime.complete operation in superinfer.models.ports.runtime.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Engine contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.models.ports.runtime.PortRuntime.dense_mlp
-  signature: 'def (self, hidden: Any, layer: LayerPlan, metadata: Any) -> Any'
-  verdict: keep
-  semantics: PortRuntime.dense_mlp operation in superinfer.models.ports.runtime.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Engine contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.models.ports.runtime.PortRuntime.embed
-  signature: 'def (self, metadata: Any) -> Any'
-  verdict: keep
-  semantics: PortRuntime.embed operation in superinfer.models.ports.runtime.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Engine contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.models.ports.runtime.PortRuntime.gated_mla
-  signature: 'def (self, hidden: Any, layer: LayerPlan, caches: Any, metadata: Any) -> Any'
-  verdict: keep
-  semantics: PortRuntime.gated_mla operation in superinfer.models.ports.runtime.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Engine contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.models.ports.runtime.PortRuntime.head
-  signature: 'def (self, hidden: Any, residual: Any, metadata: Any) -> Any'
-  verdict: keep
-  semantics: PortRuntime.head operation in superinfer.models.ports.runtime.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Engine contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.models.ports.runtime.PortRuntime.kda
-  signature: 'def (self, hidden: Any, layer: LayerPlan, caches: Any, metadata: Any) -> Any'
-  verdict: keep
-  semantics: PortRuntime.kda operation in superinfer.models.ports.runtime.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Engine contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.models.ports.runtime.PortRuntime.moe
-  signature: 'def (self, hidden: Any, layer: LayerPlan, metadata: Any) -> Any'
-  verdict: keep
-  semantics: PortRuntime.moe operation in superinfer.models.ports.runtime.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Engine contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.models.ports.runtime.PortRuntime.prepare
-  signature: 'def (self, hidden: Any, residual: Any, layer: LayerPlan, sublayer: str) -> Any'
-  verdict: keep
-  semantics: PortRuntime.prepare operation in superinfer.models.ports.runtime.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Engine contract or value shared across owners; retain its current semantics.
-- symbol: superinfer.models.ports.runtime.PortRuntime.sparse_mla
-  signature: 'def (self, hidden: Any, layer: LayerPlan, caches: Any, metadata: Any) -> Any'
-  verdict: keep
-  semantics: PortRuntime.sparse_mla operation in superinfer.models.ports.runtime.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Engine contract or value shared across owners; retain its current semantics.
 - symbol: superinfer.models.registry.AttentionKind
   signature: 'class(enum.StrEnum); SPARSE_MLA_SWA: <inferred> = ''sparse_mla_swa''; KDA_SPARSE_MLA: <inferred> = ''kda_sparse_mla''; KDA_MLA_ATTNRES:
     <inferred> = ''kda_mla_attnres'''
@@ -4585,12 +4519,6 @@ debt:
   semantics: TOOL_PARSERS data/alias in superinfer.models.parsers.
   invariant: Keep request-local streaming state, token ordering and cancellation; no native device ownership.
   reason: Family implementation or marker table; retain tokenizer/encoder/parser protocols as the seam.
-- symbol: superinfer.models.ports.glm53.Glm5NextForConditionalGeneration
-  signature: 'class(HybridPort); init def (self, hf_config: dict, runtime: PortRuntime) -> None'
-  verdict: hide
-  semantics: Glm5NextForConditionalGeneration value/schema for engine.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Worker port implementation detail; retain model plan/runtime and profile contracts.
 - symbol: superinfer.models.ports.h200.H200Profile.select
   signature: 'def (self, available: set[str]) -> dict[str, str]'
   verdict: merge
@@ -4610,12 +4538,6 @@ debt:
   semantics: KernelChoice.select operation in superinfer.models.ports.h200.
   invariant: Preserve explicit precision/kernel/cache dependencies and reject unsupported combinations; selection is not execution proof.
   reason: Use KernelSet.select availability filtering; preserve fallback refusal.
-- symbol: superinfer.models.ports.kimi_k3.KimiK3ForConditionalGeneration
-  signature: 'class(HybridPort); init def (self, hf_config: dict, runtime: PortRuntime) -> None'
-  verdict: hide
-  semantics: KimiK3ForConditionalGeneration value/schema for engine.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Worker port implementation detail; retain model plan/runtime and profile contracts.
 - symbol: superinfer.models.ports.plan.layer_schedule
   signature: 'def (text: dict, *, one_based: bool) -> tuple[tuple[int, ...], tuple[int, ...]]'
   verdict: hide
@@ -4626,55 +4548,6 @@ debt:
   signature: 'def (config: dict) -> dict'
   verdict: hide
   semantics: Accept both the conditional-generation wrapper and a standalone text config.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Worker port implementation detail; retain model plan/runtime and profile contracts.
-- symbol: superinfer.models.ports.runtime.HybridPort
-  signature: 'class(); init def (self, plan: ModelPlan, runtime: PortRuntime) -> None; instance attributes: plan, runtime'
-  verdict: hide
-  semantics: HybridPort value/schema for engine.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Worker port implementation detail; retain model plan/runtime and profile contracts.
-- symbol: superinfer.models.ports.runtime.HybridPort.forward
-  signature: 'def (self, kv_caches: Any, input_metadata: Any, hidden_states: Any=None) -> Any'
-  verdict: hide
-  semantics: HybridPort.forward operation in superinfer.models.ports.runtime.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Worker port implementation detail; retain model plan/runtime and profile contracts.
-- symbol: superinfer.models.ports.worker.register_models
-  signature: 'def (runtime_factory: Callable, *, expert_parallel: bool=False) -> dict[str, type]'
-  verdict: hide
-  semantics: Extend ModelRegistry in this worker's memory; never modify deepinfer files. Repeated registration with the same factory is safe.
-    A different factory is rejected so a second engine cannot silently replace the...
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Worker port implementation detail; retain model plan/runtime and profile contracts.
-- symbol: superinfer.models.ports.worker.register_models.<locals>.WorkerModel
-  signature: 'class(nn.Module); init def (self, hf_config, runtime) -> <unannotated>; instance attributes: port, runtime'
-  verdict: hide
-  semantics: register_models value/schema for engine.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Worker port implementation detail; retain model plan/runtime and profile contracts.
-- symbol: superinfer.models.ports.worker.register_models.<locals>.WorkerModel.allocate_output
-  signature: def (self, num_tokens) -> <unannotated>
-  verdict: hide
-  semantics: register_models.<locals>.WorkerModel.allocate_output operation in superinfer.models.ports.worker.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Worker port implementation detail; retain model plan/runtime and profile contracts.
-- symbol: superinfer.models.ports.worker.register_models.<locals>.WorkerModel.forward
-  signature: def (self, kv_caches, input_metadata, hidden_states=None) -> <unannotated>
-  verdict: hide
-  semantics: register_models.<locals>.WorkerModel.forward operation in superinfer.models.ports.worker.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Worker port implementation detail; retain model plan/runtime and profile contracts.
-- symbol: superinfer.models.ports.worker.register_models.<locals>.WorkerModel.load_model
-  signature: '@classmethod def (cls, model_path, model_cfg, skip_load=False) -> <unannotated>'
-  verdict: hide
-  semantics: register_models.<locals>.WorkerModel.load_model operation in superinfer.models.ports.worker.
-  invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
-  reason: Worker port implementation detail; retain model plan/runtime and profile contracts.
-- symbol: superinfer.models.ports.worker.register_models.<locals>.WorkerModel.sample
-  signature: def (self, *args, **kwargs) -> <unannotated>
-  verdict: hide
-  semantics: register_models.<locals>.WorkerModel.sample operation in superinfer.models.ports.worker.
   invariant: No HTTP or Mirage types cross Engine; preserve terminal-delta, cancellation and ownership semantics.
   reason: Worker port implementation detail; retain model plan/runtime and profile contracts.
 - symbol: superinfer.models.registry.MODEL_SPECS
@@ -5635,10 +5508,10 @@ counts:
     hide: 31
     delete: 0
   superinfer.models.ports:
-    total: 49
-    keep: 34
+    total: 28
+    keep: 23
     merge: 3
-    hide: 12
+    hide: 2
     delete: 0
   superinfer.observability:
     total: 22
@@ -5659,10 +5532,10 @@ counts:
     hide: 29
     delete: 1
 totals:
-  total: 836
-  keep: 430
+  total: 815
+  keep: 419
   merge: 3
-  hide: 399
+  hide: 389
   delete: 4
 source_loaders:
   superinfer/kernels/indexer/reference.py:

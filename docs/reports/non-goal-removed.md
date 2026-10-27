@@ -16,9 +16,11 @@ whose eight-card check runs `bash scripts/bench-eight-w4a8.sh --dry-run`.
 | `bench/small/situ_and_mul.py` | 70 | move → deleted | Kimi SiTU op; also cited by `lab/configs/m_fusion.yaml` as its fused "SiLU + multiply", which it is not (SiTU) — the citation is dropped | step 2 |
 | `bench/small/causal_conv1d.py` | 86 | move → deleted | GLM/Kimi KDA conv; 0 importers | step 2 |
 
-Step 1 notes: deleting the GLM/Kimi plans too would mean removing both families from the server registry, the dry-run,
-fixtures and chat/parser routing. That is beyond the audit's 19 modules and is left for the coordinator to rule on. The
-dry-run verdicts are unchanged against `archive/pre-item7` (`python -m superinfer.server --dry-run --engine deepinfer
+Step 1 notes: the GLM/Kimi plans stay. Coordinator ruling (superinfer-43, after PR #22): GLM-5.3-Flash is in the OKR's
+top goal, and removing a model family is a product decision beyond the audit. So `glm53`/`kimi_k3`/`plan.py`, the registry
+families, the dry-run, fixtures and chat routing are kept. `docs/interface-surface.yaml` dropped the 21 entries for the
+deleted symbols (`ports.runtime.*`, `ports.worker.*`, the two executor classes; step 3). Its `totals` were already one
+short of its entry count before (837 entries, total 836). The dry-run verdicts are unchanged against `archive/pre-item7` (`python -m superinfer.server --dry-run --engine deepinfer
 --model tests/server/models/fixtures/{glm_5_3,kimi_k3}` → `DRY-RUN: CONFIG OK` / `DRY-RUN: CONFIG FAIL — precision` on
 both trees). Only the MISSING text changed: `runtime factory (superinfer/models/ports/worker.py; ...)` became
 `runtime (no port executor; ...)`.
