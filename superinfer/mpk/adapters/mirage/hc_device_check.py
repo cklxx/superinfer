@@ -1,13 +1,15 @@
 """HC-DEVICE-CHECK: the SM90 hyper-connection tasks on a CUDA device, against the CPU runtime's hc ops.
 
-    python -m superinfer.mpk.adapters.mirage.hc_device_check [--config CONFIG] [--rows R] [--threads 128,256]
+    python -m superinfer.mpk.adapters.mirage.hc_device_check [--config CONFIG] [--rows R] [--active N] [--threads 128,256]
 
 Builds hc_device_harness.cu (runtime/tasks/hopper/v41_hc_hopper.cuh, one block per task, the config's hc_mult and
 hidden size) for the local card with nvcc, runs each task on seeded random inputs, and compares it with the op of the
 same name in adapters/cpu/runtime.py on the same inputs, stored at the CPU runtime's widths (trunk and x BF16, mixes
 fp32). The bound is one BF16 ulp of the CPU value (2^-7 |want|): the device sums in another order. The tasks are SIMT
 only, so an SM89 card runs them. Prints one line per task and `HC-DEVICE-CHECK: PASS|FAIL` with the largest error,
-or `HC-DEVICE-CHECK: SKIP <why>` without nvcc or a device.
+or `HC-DEVICE-CHECK: SKIP <why>` without nvcc or a device. --active N (< R) passes the tasks a step of N rows, as an R-row
+plan's step of fewer tokens does (patch 0019): rows below N are checked as above, rows from N on must come back as
+they went in.
 """
 
 from __future__ import annotations
@@ -63,9 +65,9 @@ def build(compiler: str, arch: str, out: Path, *, batch: int, hc: int, hidden: i
         cmd[1:1] = ["-ccbin", host]
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     lib = ctypes.CDLL(str(out))
-    lib.hc_prenorm.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_float, ctypes.c_int]
-    lib.hc_split.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_float, ctypes.c_float, ctypes.c_int]
-    lib.hc_sinkhorn.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int]
+    lib.hc_prenorm.argtypes = [ctypes.c_void_p] * 3 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
+    lib.hc_split.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_float, ctypes.c_float, ctypes.c_int, ctypes.c_int]
+    lib.hc_sinkhorn.argtypes = [ctypes.c_void_p, ctypes.c_float, ctypes.c_int, ctypes.c_int]
     return lib
 
 
@@ -87,7 +89,12 @@ def worst(got: torch.Tensor, want: torch.Tensor) -> tuple[float, float]:
     return float(d.max()), float((d / ulp).max())
 
 
-def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, seed: int) -> list[tuple]:
+SENTINEL = 7.0  # what a row past the active ones holds before and after a task (exact in BF16)
+
+
+def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, seed: int,
+          active: int | None = None) -> list[tuple]:
+    n = batch if active is None else active
     hc, mixes = attrs["hc_mult"], (2 + attrs["hc_mult"]) * attrs["hc_mult"]
     g = torch.Generator().manual_seed(seed)
     x = torch.randn(batch, hidden, generator=g).bfloat16()
@@ -101,41 +108,56 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
     rows = []
 
     def run(fn: str, *args: Any) -> None:
-        rc = getattr(lib, fn)(*args, threads)
+        rc = getattr(lib, fn)(*args, n, threads)
         if rc != 0:
             raise RuntimeError(f"{fn}: CUDA error {rc}")
 
+    def blank(*shape: int, dtype: torch.dtype = torch.float32) -> torch.Tensor:
+        return torch.full(shape, SENTINEL, dtype=dtype)
+
+    def compare(task: str, key: str, got: torch.Tensor, want: torch.Tensor, before: torch.Tensor) -> None:
+        """Rows below n against the CPU op; rows from n on as they went in."""
+        if not torch.equal(got[n:], before[n:]):
+            raise RuntimeError(f"{task} {key}: wrote a row at or past the active {n} of {batch}")
+        rows.append((task, key, *worst(got[:n], want[:n])))
+
     want = cpu_op("hc_expand", attrs, {"x": x})
-    got = {"hc_trunk": torch.empty_like(trunk), "hc_pre_mix": torch.empty(batch, hc)}
+    got = {"hc_trunk": blank(*trunk.shape, dtype=torch.bfloat16), "hc_pre_mix": blank(batch, hc)}
+    before = {k: v.clone() for k, v in got.items()}
     run("hc_expand", _p(x), _p(got["hc_trunk"]), _p(got["hc_pre_mix"]))
-    rows += [("hc_expand", k, *worst(got[k], want[k])) for k in want]
+    for k in want:
+        compare("hc_expand", k, got[k], want[k], before[k])
 
     want = cpu_op("hc_pre_apply", attrs, {"hc_trunk": trunk, "hc_pre_mix": pre})["x"]
-    out = torch.empty(batch, hidden, dtype=torch.bfloat16)
+    out = blank(batch, hidden, dtype=torch.bfloat16)
+    before = out.clone()
     run("hc_pre_apply", _p(trunk), _p(pre), _p(out))
-    rows.append(("hc_pre_apply", "x", *worst(out, want)))
+    compare("hc_pre_apply", "x", out, want, before)
 
     want = cpu_op("hc_prenorm", attrs, {"hc_trunk": trunk}, w)["hc_mixes"]
-    out = torch.empty(batch, mixes)
+    out = blank(batch, mixes)
+    before = out.clone()
     run("hc_prenorm", _p(trunk), _p(w["fn"]), _p(out), attrs["norm_eps"])
-    rows.append(("hc_prenorm", "hc_mixes", *worst(out, want)))
+    compare("hc_prenorm", "hc_mixes", out, want, before)
 
     want = cpu_op("hc_split_mixes", attrs, {"hc_mixes": m}, w)
-    got = {"hc_pre_mix": torch.empty(batch, hc), "hc_post_mix": torch.empty(batch, hc),
-           "hc_comb": torch.empty(batch, hc, hc)}
+    got = {"hc_pre_mix": blank(batch, hc), "hc_post_mix": blank(batch, hc), "hc_comb": blank(batch, hc, hc)}
+    before = {k: v.clone() for k, v in got.items()}
     run("hc_split", _p(m), _p(w["scale"]), _p(w["base"]), *(_p(got[k]) for k in got), attrs["pre_eps"],
         attrs["post_mult"])
-    rows += [("hc_split_mixes", k, *worst(got[k], want[k])) for k in want]
+    for k in want:
+        compare("hc_split_mixes", k, got[k], want[k], before[k])
 
     want = cpu_op("hc_sinkhorn", attrs, {"hc_comb": comb})["hc_comb"]
     out = comb.clone()
     run("hc_sinkhorn", _p(out), attrs["sinkhorn_eps"])
-    rows.append(("hc_sinkhorn", "hc_comb", *worst(out, want)))
+    compare("hc_sinkhorn", "hc_comb", out, want, comb)
 
     want = cpu_op("hc_post", attrs, {"x": x, "hc_trunk": trunk, "hc_post_mix": post, "hc_comb": comb})["hc_trunk"]
-    out = torch.empty_like(trunk)
+    out = blank(*trunk.shape, dtype=torch.bfloat16)
+    before = out.clone()
     run("hc_post", _p(x), _p(trunk), _p(post), _p(comb), _p(out))
-    rows.append(("hc_post", "hc_trunk", *worst(out, want)))
+    compare("hc_post", "hc_trunk", out, want, before)
     return rows
 
 
@@ -144,9 +166,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", type=Path, default=RELEASE, help="config.json for hc_mult, hidden_size and the eps")
     p.add_argument("--rows", "--batch", dest="batch", type=int, default=2,
                    help="R, the trunk's rows (the plan's batch; DSpark multi-row runs R = 6)")
+    p.add_argument("--active", type=int, help="N < R: the tasks run a step of N rows (patch 0019's row count); rows "
+                   "from N on must come back unchanged [R]")
     p.add_argument("--threads", default="128,256", help="blockDim.x values, each a multiple of 32")
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args(argv)
+    if a.active is not None and not 1 <= a.active <= a.batch:
+        print(f"HC-DEVICE-CHECK: FAIL --active {a.active} outside [1, R = {a.batch}]")
+        return 1
     cfg = json.loads(a.config.read_text())
     t = cfg.get("text_config", cfg)
     attrs, hidden = hc_attrs(t), int(t["hidden_size"])
@@ -163,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             rows = []
             for threads in (int(n) for n in a.threads.split(",")):
-                for task, key, err, ulps in check(lib, attrs, a.batch, hidden, threads, a.seed):
+                for task, key, err, ulps in check(lib, attrs, a.batch, hidden, threads, a.seed, a.active):
                     rows.append((err, ulps))
                     print(f"HC-DEVICE-CHECK {task} {key} ({threads} threads): max |d| {err:.3e}, {ulps:.3f} BF16 ulp")
     except subprocess.CalledProcessError as exc:
@@ -175,7 +202,8 @@ def main(argv: list[str] | None = None) -> int:
     err, ulps = max(r[0] for r in rows), max(r[1] for r in rows)
     ok = ulps <= 1.0
     print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 6 hc tasks x {len(a.threads.split(','))} block "
-          f"sizes, hc_mult {attrs['hc_mult']}, hidden {hidden}, R {a.batch} rows: max |d| {err:.3e}, "
+          f"sizes, hc_mult {attrs['hc_mult']}, hidden {hidden}, R {a.batch} rows"
+          f"{'' if a.active is None else f' (step of {a.active}, rows past it unchanged)'}: max |d| {err:.3e}, "
           f"{ulps:.3f} BF16 ulp (bound 1)")
     return 0 if ok else 1
 

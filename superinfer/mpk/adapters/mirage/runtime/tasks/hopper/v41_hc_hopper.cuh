@@ -18,29 +18,33 @@
 // post       x, trunk, post mix, comb  ->  trunk' [BATCH, HC * HIDDEN], trunk'[o] = post[o] * x + sum_i comb[i][o] *
 //            trunk[i]. trunk' must not alias trunk.
 // One task each, grid (1, 1, 1), any blockDim.x that is a multiple of 32; no shared memory.
+// rows (default BATCH): the rows this step holds. A plan of BATCH > 1 rows (chunked prefill, DSpark verify) passes
+// the step's tokens (patch 0019: min(BATCH, qo_indptr[1] - qo_indptr[0])), so a 1-token step computes one row; rows
+// past it are left as they are, as their readers are bounded the same way.
 
 namespace kernel {
 
 template <typename T, int BATCH, int HC, int HIDDEN>
-__device__ __forceinline__ void v41_hc_expand_hopper_impl(void const *x_ptr, void *trunk_ptr, void *pre_ptr) {
+__device__ __forceinline__ void v41_hc_expand_hopper_impl(void const *x_ptr, void *trunk_ptr, void *pre_ptr,
+                                                          int rows = BATCH) {
   T const *x = static_cast<T const *>(x_ptr);
   T *trunk = static_cast<T *>(trunk_ptr);
   float *pre = static_cast<float *>(pre_ptr);
-  for (int i = threadIdx.x; i < BATCH * HC * HIDDEN; i += blockDim.x) {
+  for (int i = threadIdx.x; i < rows * HC * HIDDEN; i += blockDim.x) {
     trunk[i] = x[(i / (HC * HIDDEN)) * HIDDEN + i % HIDDEN];
   }
-  for (int i = threadIdx.x; i < BATCH * HC; i += blockDim.x) {
+  for (int i = threadIdx.x; i < rows * HC; i += blockDim.x) {
     pre[i] = i % HC == 0 ? 1.0f : 0.0f;
   }
 }
 
 template <typename T, int BATCH, int HC, int HIDDEN>
 __device__ __forceinline__ void v41_hc_pre_apply_hopper_impl(void const *trunk_ptr, void const *pre_ptr,
-                                                             void *x_ptr) {
+                                                             void *x_ptr, int rows = BATCH) {
   T const *trunk = static_cast<T const *>(trunk_ptr);
   float const *pre = static_cast<float const *>(pre_ptr);
   T *x = static_cast<T *>(x_ptr);
-  for (int i = threadIdx.x; i < BATCH * HIDDEN; i += blockDim.x) {
+  for (int i = threadIdx.x; i < rows * HIDDEN; i += blockDim.x) {
     int const b = i / HIDDEN, j = i % HIDDEN;
     float acc = 0.0f;
 #pragma unroll
@@ -62,13 +66,13 @@ __device__ __forceinline__ float v41_hc_warp_sum(float v) {
 // One warp per mix; every warp also sums the squares itself, so the task needs no shared memory.
 template <typename T, int BATCH, int HC, int HIDDEN, int MIXES>
 __device__ __forceinline__ void v41_hc_prenorm_hopper_impl(void const *trunk_ptr, void const *fn_ptr,
-                                                           void *mixes_ptr, float eps) {
+                                                           void *mixes_ptr, float eps, int rows = BATCH) {
   constexpr int K = HC * HIDDEN;
   T const *trunk = static_cast<T const *>(trunk_ptr);
   float const *fn = static_cast<float const *>(fn_ptr);
   float *mixes = static_cast<float *>(mixes_ptr);
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32, warps = blockDim.x / 32;
-  for (int b = 0; b < BATCH; b++) {
+  for (int b = 0; b < rows; b++) {
     T const *t = trunk + static_cast<size_t>(b) * K;
     float ss = 0.0f;
     for (int k = lane; k < K; k += 32) {
@@ -93,7 +97,8 @@ __device__ __forceinline__ void v41_hc_prenorm_hopper_impl(void const *trunk_ptr
 template <int BATCH, int HC>
 __device__ __forceinline__ void v41_hc_split_mixes_hopper_impl(void const *mixes_ptr, void const *scale_ptr,
                                                                void const *base_ptr, void *pre_ptr, void *post_ptr,
-                                                               void *comb_ptr, float pre_eps, float post_mult) {
+                                                               void *comb_ptr, float pre_eps, float post_mult,
+                                                               int rows = BATCH) {
   constexpr int MIXES = (2 + HC) * HC;
   float const *mixes = static_cast<float const *>(mixes_ptr);
   float const *scale = static_cast<float const *>(scale_ptr);
@@ -101,7 +106,7 @@ __device__ __forceinline__ void v41_hc_split_mixes_hopper_impl(void const *mixes
   float *pre = static_cast<float *>(pre_ptr);
   float *post = static_cast<float *>(post_ptr);
   float *comb = static_cast<float *>(comb_ptr);
-  for (int i = threadIdx.x; i < BATCH * MIXES; i += blockDim.x) {
+  for (int i = threadIdx.x; i < rows * MIXES; i += blockDim.x) {
     int const b = i / MIXES, m = i % MIXES;
     float const v = mixes[i];
     if (m < HC) {
@@ -117,11 +122,12 @@ __device__ __forceinline__ void v41_hc_split_mixes_hopper_impl(void const *mixes
 // comb[i][o] at i * HC + o: row i is input stream i (tile_kernels mhc/sinkhorn_cuda.py:34-52). Reads the whole
 // matrix before writing, so out may alias in.
 template <int BATCH, int HC, int ITERS>
-__device__ __forceinline__ void v41_hc_sinkhorn_hopper_impl(void const *in_ptr, void *out_ptr, float eps) {
+__device__ __forceinline__ void v41_hc_sinkhorn_hopper_impl(void const *in_ptr, void *out_ptr, float eps,
+                                                            int rows = BATCH) {
   static_assert(ITERS >= 1, "Sinkhorn needs an iteration");
   float const *in = static_cast<float const *>(in_ptr);
   float *out = static_cast<float *>(out_ptr);
-  for (int b = threadIdx.x; b < BATCH; b += blockDim.x) {
+  for (int b = threadIdx.x; b < rows; b += blockDim.x) {
     float c[HC][HC];
 #pragma unroll
     for (int i = 0; i < HC; i++) {
@@ -182,13 +188,14 @@ __device__ __forceinline__ void v41_hc_sinkhorn_hopper_impl(void const *in_ptr, 
 
 template <typename T, int BATCH, int HC, int HIDDEN>
 __device__ __forceinline__ void v41_hc_post_hopper_impl(void const *x_ptr, void const *trunk_ptr,
-                                                        void const *post_ptr, void const *comb_ptr, void *out_ptr) {
+                                                        void const *post_ptr, void const *comb_ptr, void *out_ptr,
+                                                        int rows = BATCH) {
   T const *x = static_cast<T const *>(x_ptr);
   T const *trunk = static_cast<T const *>(trunk_ptr);
   float const *post = static_cast<float const *>(post_ptr);
   float const *comb = static_cast<float const *>(comb_ptr);
   T *out = static_cast<T *>(out_ptr);
-  for (int i = threadIdx.x; i < BATCH * HC * HIDDEN; i += blockDim.x) {
+  for (int i = threadIdx.x; i < rows * HC * HIDDEN; i += blockDim.x) {
     int const b = i / (HC * HIDDEN), o = (i / HIDDEN) % HC, j = i % HIDDEN;
     float acc = post[b * HC + o] * static_cast<float>(x[b * HIDDEN + j]);
 #pragma unroll
