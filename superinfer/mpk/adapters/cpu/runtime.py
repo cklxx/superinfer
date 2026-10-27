@@ -42,6 +42,8 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
                               one fp32 power-of-two scale per row
     index_q_prep              RoPE per index head at the position, E4M3 with a power-of-two scale per head, the scales
                               folded into the head weights
+    index_logits              sum_h relu(q_h . k) * w_h in fp32 over the compressed rows c < (p + 1) / ratio of row p
+    index_topk                the index_topk highest, highest first, ties to the lower position, -1 past the valid count
     attend_split              RoPE on q, then one KV head (K = V) over the gathered rows, in ATTN_KV_TILE-row
                               tiles, each with its log-sum-exp
     attend_merge              the tiles merged by log-sum-exp, the per-head attn_sink logit joined in the denominator:
@@ -61,7 +63,7 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
     allreduce                 (a group only) the ranks' `x_partial` summed in rank order, float64
     argmax_allreduce          (a group only) the ranks' packed slots summed: every rank's candidates, exact
 
-An op not in either table (the indexer glue of the compressed layers), a kv_gather over compressed
+An op not in either table, a kv_gather over compressed
 rows, or a plan input no op produces, is refused at construction with the op's name: `UnsupportedOpError`. Nothing here is random and nothing is skipped.
 
 A plan shard (`builders.shard.PlanShard`, one rank of a pipeline) runs its slice of the ops per position: rank 0
@@ -505,7 +507,7 @@ def _unpack(packed: Mapping[str, tuple[str, tuple[int, ...], bytes]]) -> _Env:
 _Fn = Callable[[CPURuntime, Any, _Env, int, int], _Env]
 # kept in float32, as the device keeps them; partial_value is the logits' (the device's are bf16, and so its value)
 _FP32 = {"partial", "partial_lse", "topk_weight", "logits", "partial_value", "hc_mixes", "hc_pre_mix", "hc_post_mix",
-         "hc_comb", "kv_proj", "weights"}
+         "hc_comb", "kv_proj", "weights", "out"}
 _FP64 = {"x_shared", "x_partial"}  # sums a rank cut splits: float64 until the op that completes them
 
 
@@ -1054,6 +1056,43 @@ def _index_q_prep(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) 
     return {"q": torch.stack(qs), "weights": torch.stack(ws)}
 
 
+def _index_logits(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    """Each row scores every index-K row it may see: sum_h relu(q_h . k_t) * w_h in fp32 (index_attn.py:120-125,
+    torch_candidate_mqa_logits; DeepInfer keeps fp32 logits). Row t at p_t sees compressed rows c < (p_t + 1) /
+    ratio (dspark-multirow.md, the per-row NUM_VALID). Device difference: v41_index_hopper.cuh rounds the logits to
+    bf16 before the top-k, which can change ties."""
+    shape = rt.shape()
+    source = int(env["k"][0])
+    ratio = shape.compress_ratios[source]
+    store = rt._index_k.get((source, slot), {})
+    q, w = env["q"].float(), env["weights"].float()
+    rows = q.shape[0]
+    valid = [(p + 1) // ratio for p in _positions(position, rows)]
+    width = max(valid)
+    out = torch.full((rows, max(width, 1)), -math.inf, dtype=torch.float32)
+    if width:
+        keys = torch.stack([store[c] for c in range(width)])  # [N, idim]
+        for t in range(rows):
+            n = valid[t]
+            scores = torch.einsum("hd,td->ht", q[t], keys[:n]).relu() * w[t][:, None]
+            out[t, :n] = scores.sum(dim=0)
+    return {"out": out, "out_valid": torch.tensor(valid)}
+
+
+def _index_topk(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
+    """Per row, the index_topk highest logits among its valid compressed rows, highest first, ties to the lower
+    position (v41_index_hopper.cuh's order; DeepInfer's deep_select leaves ties unordered), -1 past the valid count."""
+    k = rt.shape().index_topk
+    logits, valid = env["out"], env["out_valid"]
+    out = torch.full((logits.shape[0], k), -1, dtype=torch.int64)
+    for t in range(logits.shape[0]):
+        n = int(valid[t])
+        positions = torch.arange(n)
+        order = sorted(range(n), key=lambda i: (-float(logits[t, i]), i))[:k]
+        out[t, :len(order)] = positions[order]
+    return {"out": out}
+
+
 _KERNELS: dict[str, _Fn] = {
     "embedding": _embedding,
     "rmsnorm_hopper": _rmsnorm,
@@ -1078,6 +1117,8 @@ _GLUE: dict[str, _Fn] = {
     "kv_compress": _kv_compress,
     "index_k_store": _index_k_store,
     "index_q_prep": _index_q_prep,
+    "index_logits": _index_logits,
+    "index_topk": _index_topk,
     "attend_split": _attend_split,
     "attend_merge": _attend_merge,
     "attn_inverse_rope": _inverse_rope,
@@ -1095,6 +1136,8 @@ _GLUE: dict[str, _Fn] = {
 _ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope", "kv_compress", "index_k_store", "index_q_prep")
 # Plan inputs produced inside the CPU runtime rather than by a plan op.
 _RUNTIME_INPUTS = {"tokens", "q_a", "residual"}
+# Plan input names that read another op's output: index_topk's candidates are index_logits' out.
+_ALIASES = {"candidates": "out"}
 
 
 def unsupported_ops(plan: Any, receives: Sequence[str] = (), *, group: bool = False) -> list[tuple[Any, str]]:
@@ -1109,7 +1152,7 @@ def unsupported_ops(plan: Any, receives: Sequence[str] = (), *, group: bool = Fa
         elif op.kernel is not None and op.kernel not in _KERNELS:
             refused.append((op, f"kernel {op.kernel} has no CPU implementation"))
         elif op.kernel is None and op.name not in _GLUE:
-            missing = [k for k in op.inputs if k not in produced and k not in _RUNTIME_INPUTS]
+            missing = [k for k in op.inputs if _ALIASES.get(k, k) not in produced and k not in _RUNTIME_INPUTS]
             why = f"input {missing[0]} has no producer in the plan" if missing else "no CPU implementation"
             refused.append((op, f"glue op {op.name}: {why}"))
         elif op.name == "kv_gather" and "kv_cache_c" in op.inputs:
