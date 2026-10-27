@@ -1,0 +1,36 @@
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index e31d772..3740652 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6044,8 +6044,8 @@ int TaskRegister::register_v41_kv_compress_sm90_task(
+   // inputs: the projection [1, ratio > 1 ? 2 * head_dim : head_dim] bf16
+   // ([Gate | A] for C2), compressor.norm [head_dim] bf16, cos, sin
+   // [max_pos, rotary_dim / 2]. outputs: compressed records [P, PS, RECORD]
+-  // uint8, kv_c [1, head_dim] bf16, then for C2 the state [ratio, 2 * head_dim]
+-  // fp32. grid (1, 1, 1).
++  // uint8, kv_c [1, head_dim] bf16, then for C2 the state ring
++  // [slots >= ratio, 2 * head_dim] fp32 (slot pos % slots). grid (1, 1, 1).
+   assert(params.size() == 6);
+   int rotary_dim = params[0], ratio = params[1];
+   assert(ratio == 1 || ratio == 2);
+@@ -6061,17 +6061,18 @@ int TaskRegister::register_v41_kv_compress_sm90_task(
+   assert(v41_dim(output_ops[0], 2) == head_dim + head_dim / 32);
+   if (ratio > 1) {
+     assert(output_ops[2]->dtensor.data_type == type::DT_FLOAT32);
+-    assert(v41_dim(output_ops[2], 0) == ratio);
++    assert(v41_dim(output_ops[2], 0) >= ratio);
+     assert(v41_dim(output_ops[2], 1) == 2 * head_dim);
+   }
+   bool fp32_tables = input_ops[2]->dtensor.data_type == type::DT_FLOAT32;
+   mirage::transpiler::CodeKeeper code;
+   code.inc_indent();
+-  code.e("kernel::v41_kv_compress_hopper_impl<bfloat16, $, $, $, $, $, $, $>(",
++  code.e("kernel::v41_kv_compress_hopper_impl<bfloat16, $, $, $, $, $, $, $, $>(",
+          fp32_tables ? "float" : "bfloat16",
+          head_dim,
+          rotary_dim,
+          ratio,
++         ratio > 1 ? v41_dim(output_ops[2], 0) : 1,
+          v41_dim(output_ops[0], 0) * v41_dim(output_ops[0], 1),
+          params[2],
+          params[3] ? "true" : "false");
