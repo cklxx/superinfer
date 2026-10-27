@@ -9,9 +9,11 @@ each case on seeded inputs against adapters/cpu/runtime.py on the same inputs:
 
   attention  window records and compressed records (E4M3/UE8M0-32, the CPU pool holds them dequantized), each row's
              top-k (its valid compressed rows, then -1), q and the sinks -> kv_gather -> split -> merge, against
-             _kv_gather -> _attend_split -> _attend_merge. `rope` cases rotate q at the layer's frequencies (layer 2, a
-             compressed layer); the others give the CPU zero frequencies, so q's rotation is the identity and only the
-             rows the query sees differ. Bound: one BF16 ulp of the row's largest output (2^-7 max |want|).
+             _kv_gather -> _attend_split -> _attend_merge; and merge with the inverse RoPE as its epilogue (patch 0036)
+             against _inverse_rope of that, and bit for bit against v41_inverse_rope on the merge's output. `rope` cases
+             rotate q at the layer's frequencies (layer 2, a compressed layer); the others give the CPU zero
+             frequencies, so q's rotation is the identity and only the rows the query sees differ. Bound: one BF16 ulp
+             of the row's largest output (2^-7 max |want|).
   block      the DSpark draft block (the CPU's _kv_gather with attrs["block"]): R rows at a position base tensor
              (the metadata the device gets is off by 57 positions, so only the base can place them), every row
              attending the window before the block and the whole block, at the layer's frequencies, no compressed
@@ -108,7 +110,8 @@ def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, win
         cmd[1:1] = ["-ccbin", host]
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     lib = ctypes.CDLL(str(out))
-    lib.attn_chain.argtypes = [ctypes.c_void_p] * 10 + [ctypes.c_int, ctypes.c_int, ctypes.c_float] + [ctypes.c_int] * 3
+    lib.attn_chain.argtypes = ([ctypes.c_void_p] * 10 + [ctypes.c_int, ctypes.c_int, ctypes.c_float]
+                               + [ctypes.c_int] * 3 + [ctypes.c_void_p] * 2)
     lib.attn_topk.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 3
     lib.attn_logits.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int] * 3
     return lib
@@ -174,18 +177,29 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
     want = _stored("attn_out", _GLUE["attend_merge"](rt, op, env, 0, case.kv_len - 1)["attn_out"])
 
     rows_out = torch.zeros(ROWS, window + k, hd, dtype=torch.bfloat16)
-    out = torch.zeros(ROWS, heads * hd, dtype=torch.bfloat16)
+    out, rope, fused = (torch.zeros(ROWS, heads * hd, dtype=torch.bfloat16) for _ in range(3))
     rc = lib.attn_chain(ctypes.c_void_p(ring.ctypes.data), _p(topk), ctypes.c_void_p(cache.ctypes.data),
                         ctypes.c_void_p(block_buf.ctypes.data), _p(q),
                         _p(sink), _p(cos.contiguous()), _p(sin.contiguous()), _p(rows_out), _p(out), rows_n,
-                        case.kv_len + (57 if block else 0), hd ** -0.5, threads, first if block else -1, block)
+                        case.kv_len + (57 if block else 0), hd ** -0.5, threads, first if block else -1, block,
+                        _p(rope), _p(fused))
     if rc != 0:
         raise RuntimeError(f"attn_chain: CUDA error {rc}")
-    if out[rows_n:].abs().sum() > 0:  # a row past num_tokens: the merge must not write it
+    if out[rows_n:].abs().sum() > 0 or fused[rows_n:].abs().sum() > 0:  # a row past num_tokens: merge must not write it
         return math.inf, math.inf
-    d = (out[:rows_n].double() - want.double()).abs()
-    bound = want.double().abs().amax(dim=-1, keepdim=True) * 2**-7
-    return float(d.max()), float((d / bound).max())
+    if not torch.equal(fused[:rows_n], rope[:rows_n]):  # patch 0036: merge with the inverse RoPE as its epilogue
+        raise RuntimeError(f"{case.name}: merge_rope differs from merge then inverse_rope in "
+                           f"{int((fused[:rows_n] != rope[:rows_n]).sum())} lanes")
+    inv = SimpleNamespace(name="attn_inverse_rope", layer=LAYER, inputs={"attn_out": (rows_n, heads * hd)},
+                          outputs={"attn_out_rope": None})
+    want_rope = _stored("attn_out_rope", _GLUE["attn_inverse_rope"](rt, inv, {"attn_out": want}, 0,
+                                                                     case.kv_len - 1)["attn_out_rope"])
+    worst = (0.0, 0.0)
+    for got, ref in ((out, want), (fused, want_rope)):
+        d = (got[:rows_n].double() - ref.double()).abs()
+        bound = ref.double().abs().amax(dim=-1, keepdim=True) * 2**-7
+        worst = max(worst, (float(d.max()), float((d / bound).max())), key=lambda w: w[1])
+    return worst
 
 
 def _e4m3(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:

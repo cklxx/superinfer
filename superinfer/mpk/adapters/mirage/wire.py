@@ -272,6 +272,29 @@ def sinkhorn_fusions(plan: Any) -> dict[int, Any]:
             if op.name == "hc_split_mixes" and nxt.name == "hc_sinkhorn"}
 
 
+def rope_fusions(plan: Any) -> dict[int, Any]:
+    """attend_merge op index -> the attn_inverse_rope right after it, run as the merge's epilogue (patch 0036): one
+    task and one hop fewer per attention block. Only when the rope is the merge output's one reader and neither is
+    marked a DSpark output. MPK_ATTN_ROPE_FUSION=0: none (the unfused graph, for an A/B)."""
+    if os.environ.get("MPK_ATTN_ROPE_FUSION", "1") == "0":
+        return {}
+    out = {}
+    for i, (op, nxt) in enumerate(zip(plan.ops, plan.ops[1:], strict=False)):
+        if op.name != "attend_merge" or nxt.name != "attn_inverse_rope" or list(nxt.inputs) != list(op.outputs):
+            continue
+        if op.attrs.get("dspark_output") or nxt.attrs.get("dspark_output"):
+            continue
+        (name,) = op.outputs
+        readers = 0
+        for later in plan.ops[i + 1:]:  # until the next op that writes that name
+            readers += name in later.inputs
+            if name in later.outputs:
+                break
+        if readers == 1:
+            out[op.index] = nxt
+    return out
+
+
 def hc_row_grid(rows: int) -> tuple[int, int, int]:
     """The grid of hc_pre_apply, hc_split_mixes, hc_sinkhorn and hc_post (and their fusions) in an R-row plan:
     (1, R, 1), one task per row (patch 0035; every row's work is its own, so R rows take one row's time).
@@ -797,6 +820,8 @@ def _router_topk(w: _Wiring, op: Any) -> None:
 
 
 def _inverse_rope(w: _Wiring, op: Any) -> None:
+    if op.index in w.fused:  # run by the attend_merge before it (rope_fusions)
+        return
     (src,), (dst,) = op.inputs, op.outputs
     heads = w.plan.derived["num_attention_heads"][0]
     w.pk.v41_inverse_rope_layer(input=w.input(op, src), cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
@@ -822,9 +847,15 @@ def _attend_merge(w: _Wiring, op: Any) -> None:
     if why:
         raise WiringError(f"MPK wiring: {_label(op)}: {why}")
     rows, heads = op.inputs["partial"][0], op.inputs["partial"][2]
+    rope, out = w.ropes.get(op.index), w.output(op, "attn_out")
+    if rope is not None:  # the inverse RoPE as the epilogue: its output, under its name (rope_fusions)
+        (dst,) = rope.outputs
+        out, rope = w.output(rope, dst), {"cos": w.weight(rope, "cos"), "sin": w.weight(rope, "sin"),
+                                          "pos_base": _pos_base(w, rope), **_rope_args(w)}
     w.pk.v41_sparse_mla_merge_layer(input=(w.input(op, "partial"), w.env["partial_lse"]),
-                                    sink=w.weight(op, "attn_sink"), output=w.output(op, "attn_out"),
-                                    grid_dim=(heads // 8 if heads % 8 == 0 else 1, rows, 1), block_dim=BLOCK)
+                                    sink=w.weight(op, "attn_sink"), output=out,
+                                    grid_dim=(heads // 8 if heads % 8 == 0 else 1, rows, 1), block_dim=BLOCK,
+                                    rope=rope)
 
 
 def _index_logits(w: _Wiring, op: Any) -> None:
@@ -1297,10 +1328,11 @@ class _Wiring:
         self.epilogues = norm_epilogues(plan)  # hc_pre_apply index -> its fused rmsnorm (patch 0021)
         self.posts = post_fusions(plan)  # hc_post index -> the hc_pre_apply it runs (patch 0022)
         self.sinkhorns = sinkhorn_fusions(plan)  # hc_split_mixes index -> the hc_sinkhorn it runs (patch 0034)
-        # registrations that add no task: the fused rmsnorms, the hc_pre_applys run by an hc_post and the hc_sinkhorns
-        # run by an hc_split_mixes
+        self.ropes = rope_fusions(plan)  # attend_merge index -> the attn_inverse_rope it runs (patch 0036)
+        # registrations that add no task: the fused rmsnorms, the hc_pre_applys run by an hc_post, the hc_sinkhorns
+        # run by an hc_split_mixes and the attn_inverse_ropes run by an attend_merge
         self.fused = ({norm.index for norm in self.epilogues.values()} | {op.index for op in self.posts.values()}
-                      | {op.index for op in self.sinkhorns.values()})
+                      | {op.index for op in self.sinkhorns.values()} | {op.index for op in self.ropes.values()})
         self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
         self.prenorm: dict[int, tuple[Any, Any, Any]] = {}  # a packed linear's op index -> its norm's x, weight, eps
