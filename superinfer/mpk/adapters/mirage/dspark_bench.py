@@ -280,13 +280,15 @@ def main(argv: list[str] | None = None) -> int:
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--dry-run", action="store_true", help="real base CPU runs; DSpark device measurements stay n/a")
     source.add_argument("--observations", type=Path, help="CPU or device verification steps (docs/bench-dspark.md)")
-    parser.add_argument("--layout", type=int, choices=(1, 8), action="append", help="repeat for both (default: both)")
+    parser.add_argument("--layout", type=int, choices=(1, 8), action="append", help="repeat for both (default: the observation file's layouts, else single_card.LAYOUTS)")
     parser.add_argument("--alpha-report", type=Path, default=ALPHA_REPORT)
     parser.add_argument("--report", type=Path, required=True, help="write one single_card REPORT JSONL row per layout")
     for flag in ("prompt", "out", "warmup", "reps"):
         parser.add_argument(f"--{flag}", type=int)
     try:
         args = parser.parse_args(argv)
+        if not args.layout and args.observations:  # a recorded file names its own layouts; LAYOUTS grew a 4
+            args.layout = [row["world"] for row in read_json(args.observations)["layouts"]]
         args.layout = args.layout or list(sc.LAYOUTS)
         require(len(set(args.layout)) == len(args.layout), "duplicate layout requested")
         reports = run(args)
