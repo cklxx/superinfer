@@ -22,7 +22,8 @@
 //   out     T     [BATCH, ROWS] row stride OUT_STRIDE
 // num_rows <= BATCH rows live this step; rows num_rows.. are neither read nor
 // written. Shared memory: the norm's 3 * K * sizeof(T) + its reduction, then
-// BATCH * K * sizeof(T) of normalised rows. blockDim.x = NUM_THREADS.
+// BATCH * K * sizeof(T) of normalised rows, then the linear's mma sums
+// (v41_linear_fp8_mma_smem). blockDim.x = NUM_THREADS.
 
 namespace kernel {
 
@@ -55,7 +56,8 @@ __device__ __forceinline__ void
         x + b * X_STRIDE, gamma_ptr, rows + b * K, eps);
     __syncthreads();
   }
-  v41_linear_packed_hopper_impl<T, BATCH, ROWS, K, FMT, K, OUT_STRIDE, 0>(
+  constexpr size_t MMA_OFFSET = ROWS_OFFSET + (BATCH * K * sizeof(T) + 15) / 16 * 16;
+  v41_linear_packed_hopper_impl<T, BATCH, ROWS, K, FMT, K, OUT_STRIDE, 0, 0, MMA_OFFSET>(
       rows, w_ptr, s_ptr, nullptr, output_ptr, num_rows);
 }
 

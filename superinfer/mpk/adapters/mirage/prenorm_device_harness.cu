@@ -12,7 +12,8 @@ constexpr int K = PK, N = PN, X_STRIDE = PX_STRIDE, ROWS = 64, THREADS = 256;
 
 template <int B>
 constexpr size_t fused_smem() {
-  return (3 * sizeof(bfloat16) * K + sizeof(float) * (THREADS / 32) + 15) / 16 * 16 + B * K * sizeof(bfloat16);
+  return (3 * sizeof(bfloat16) * K + sizeof(float) * (THREADS / 32) + 15) / 16 * 16 +
+         (B * K * sizeof(bfloat16) + 15) / 16 * 16 + kernel::v41_linear_fp8_mma_smem<B, ROWS>(THREADS / 32);
 }
 
 template <int B>
@@ -59,7 +60,7 @@ static int run(int fused, void const *x, void const *gamma, void const *w, void 
     cudaMalloc(&dn, (size_t)B * K * 2);
     norm_kernel<<<num_rows, THREADS, 3 * K * 2 + 4 * (THREADS / 32)>>>((bfloat16 const *)dx, (bfloat16 const *)dg,
                                                                        (bfloat16 *)dn, eps);
-    linear_kernel<B><<<N / ROWS, THREADS>>>((bfloat16 const *)dn, (uint8_t const *)dw, (uint8_t const *)ds,
+    linear_kernel<B><<<N / ROWS, THREADS, kernel::v41_linear_fp8_mma_smem<B, ROWS>(THREADS / 32)>>>((bfloat16 const *)dn, (uint8_t const *)dw, (uint8_t const *)ds,
                                             (bfloat16 *)dout, num_rows);
   }
   int rc = cudaDeviceSynchronize();
@@ -76,6 +77,8 @@ extern "C" int prenorm_run(int batch, int fused, void const *x, void const *gamm
     case 1: return run<1>(fused, x, gamma, w, s, out, eps, num_rows);
     case 4: return run<4>(fused, x, gamma, w, s, out, eps, num_rows);
     case 8: return run<8>(fused, x, gamma, w, s, out, eps, num_rows);
+    case 5: return run<5>(fused, x, gamma, w, s, out, eps, num_rows);
+    case 6: return run<6>(fused, x, gamma, w, s, out, eps, num_rows);
   }
   return -1;
 }
