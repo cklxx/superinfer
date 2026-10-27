@@ -52,6 +52,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
 MODEL_DIR=${MODEL_DIR:-/workspace}
 export MODEL_DIR
+# the node runs as root, and mpirun (nvshmem-selftest.sh, nvshmem-alpha.sh, the benches) refuses root without these
+export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 T0=${NODE_T0:-$(date +%s)}
 BUDGET_MIN=${NODE_RUN3_BUDGET_MIN:-180}
 SHA=$(git rev-parse --short HEAD 2>/dev/null || head -c 7 SOURCE_REVISION 2>/dev/null || echo unknown)
