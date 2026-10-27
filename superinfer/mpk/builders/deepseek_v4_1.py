@@ -519,11 +519,14 @@ def sparse_attention(spec: AttentionSpec) -> list[PlanOp]:
         shapes = row["shapes"]
         if row["op"] == "attend_split":
             width = shapes["rows"][1]
+            window, topk = min(shape.window, spec.context), min(shape.index_topk, spec.context // ratio) if ratio else 0
             gather = {"swa_cache": ring}
             if ratio:
-                gather |= {"out": (b, width - min(shape.window, spec.context)),
-                           "kv_cache_c": (pages, SPARSE_PAGE_SIZE, record)}
+                gather |= {"out": (b, topk), "kv_cache_c": (pages, SPARSE_PAGE_SIZE, record)}
+            # v41_attention pads the rows to equal split shares: the padding is window rows past the model's window
+            padded = {"sliding_window": window} if width > window + topk else {}
             ops.append(_absent_op("kv_gather", "kv_gather", "attn", inputs=gather, outputs={"rows": shapes["rows"]},
+                                  attrs=padded,
                                   notes=((f"window rows then the top-k rows of layer {shape.kv_layer(layer)}'s "
                                           f"compressed cache, at layer {shape.index_layer(layer)}'s top-k",)
                                          if ratio else ("window rows only: this layer has no compressed KV",))))

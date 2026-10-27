@@ -546,6 +546,10 @@ def plan_sparse_mla_decode(shape: V41AttentionShape, *, layer: int, batch: int, 
             )
         )
     splits = math.ceil(width / ATTN_KV_TILE)
+    # equal shares: v41_sparse_mla_split asserts rows % splits == 0, which window + top-k alone meets only by
+    # chance below index_topk candidates (990 + 32: 128 + 511 = 639 rows over 10 splits). The rows past
+    # window + top-k are padding window rows, invalid (the gather's sliding window ends before them)
+    width = splits * math.ceil(width / splits)
     ops.append(
         dict(
             op="attend_split",
