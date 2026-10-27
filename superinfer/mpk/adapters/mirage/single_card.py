@@ -111,7 +111,15 @@ class Refused(Exception):
 # -- the measurement -----------------------------------------------------------------------------------------------
 
 def prompt_ids(vocab: int, n: int, seed: int = 0) -> list[int]:
-    """The protocol's prompt: `n` seeded ids, the same on every run."""
+    """The protocol's prompt: `n` seeded ids, the same on every run; or, when W4A8_PROMPT_IDS names a file, the JSON
+    list of ids in it (tokenized text, scripts/node-reference-check.sh), which must hold exactly `n` ids below `vocab`."""
+    path = os.environ.get("W4A8_PROMPT_IDS", "")
+    if path:
+        ids = [int(t) for t in json.loads(Path(path).read_text())]
+        if len(ids) != n or not all(0 <= t < vocab for t in ids):
+            raise Refused(f"W4A8_PROMPT_IDS={path}: {len(ids)} ids in [{min(ids, default=None)}, "
+                          f"{max(ids, default=None)}]; the protocol needs {n} ids below {vocab}")
+        return ids
     return [int(t) for t in np.random.default_rng(seed).integers(0, vocab, n)]
 
 
@@ -273,6 +281,8 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         runtime.kernel()
         log(f"compiled the persistent kernel in {time.perf_counter() - t:.1f}s")
     prompt = prompt_ids(text["vocab_size"], protocol.prompt)
+    if os.environ.get("W4A8_PROMPT_IDS"):
+        log(f"prompt: {len(prompt)} ids from W4A8_PROMPT_IDS={os.environ['W4A8_PROMPT_IDS']}, {prompt[:8]}...")
     reference: list[int] | None = None
     drift: list[str] = []
     drift_details: list[dict[str, Any]] = []
