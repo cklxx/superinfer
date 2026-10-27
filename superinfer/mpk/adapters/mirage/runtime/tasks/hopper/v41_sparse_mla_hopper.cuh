@@ -26,8 +26,13 @@
 // with p_t = exp(s_t - m_j), s_t = softmax_scale * q . row_t, m_j = max_t s_t,
 // over the valid rows t; a tile with none gives partial 0, lse -inf.
 // Each warp owns HEADS_PER_PASS heads at a time; a lane owns HEAD_DIM / 32
-// contiguous-by-8 lanes of every row. The tile is staged in shared memory:
-// TILE_ROWS * HEAD_DIM * sizeof(T) bytes (64 KB for 64 rows of 512 bf16).
+// contiguous-by-8 lanes of every row. Three steps per head group, fp32: the
+// scores (HEADS_PER_PASS x 2 rows of dot products, their shuffle reductions
+// in flight together), an exact two-pass softmax over the tile (max, then
+// exp and sum), then sum_t p_t v_t as plain FMAs over the staged rows.
+// Shared memory: the tile, TILE_ROWS * HEAD_DIM * sizeof(T) bytes, then the
+// scores, NUM_HEADS * TILE_ROWS * 4 (64 + 16 KB at 64 rows of 512 bf16 and
+// 64 heads).
 //
 // merge, grid.x splits the heads (NUM_HEADS here is the task's share):
 //   partial  fp32 [NUM_SPLITS, *, HEAD_DIM]  split stride PARTIAL_SPLIT_STRIDE floats
@@ -52,7 +57,7 @@ template <typename T,
           int TILE_ROWS,
           int ROTARY_DIM,
           int PAGE_SIZE,
-          int HEADS_PER_PASS = 2>
+          int HEADS_PER_PASS = 8>
 __device__ __forceinline__ void
     v41_sparse_mla_split_hopper_impl(void const *q_ptr,
                                      void const *rows_ptr,
@@ -105,18 +110,27 @@ __device__ __forceinline__ void
   // element e (0 <= e < EPL) of this lane is column col(e) of a head
   auto col = [&](int e) { return (e / 8) * 256 + lane * 8 + e % 8; };
 
+  // the scores of this task's rows, [NUM_HEADS][TILE_ROWS] fp32, after the tile;
+  // a warp writes and reads only its own heads' rows (no block barrier)
+  float *score = reinterpret_cast<float *>(tile + TILE_ROWS * HEAD_DIM);
+  constexpr int RB = 2; // rows per step of the scores: HEADS_PER_PASS * RB
+                        // independent shuffle reductions in flight
+  static_assert(TILE_ROWS % RB == 0, "");
+
   for (int h0 = warp * HEADS_PER_PASS; h0 < NUM_HEADS;
        h0 += num_warps * HEADS_PER_PASS) {
-    float qr[HEADS_PER_PASS][EPL], acc[HEADS_PER_PASS][EPL];
-    float m[HEADS_PER_PASS], l[HEADS_PER_PASS];
+    float qr[HEADS_PER_PASS][EPL];
 #pragma unroll
     for (int h = 0; h < HEADS_PER_PASS; ++h) {
-      m[h] = -INFINITY;
-      l[h] = 0.0f;
 #pragma unroll
-      for (int e = 0; e < EPL; ++e) {
-        qr[h][e] = static_cast<float>(q[(h0 + h) * HEAD_DIM + col(e)]);
-        acc[h][e] = 0.0f;
+      for (int c = 0; c < CHUNKS; ++c) {
+        uint4 v = reinterpret_cast<uint4 const *>(
+            q + (h0 + h) * HEAD_DIM + c * 256 + lane * 8)[0];
+        T const *t8 = reinterpret_cast<T const *>(&v);
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+          qr[h][c * 8 + i] = static_cast<float>(t8[i]);
+        }
       }
 #pragma unroll
       for (int e = 0; e < EPL; e += 2) { // (e, e + 1): one pair, one lane
@@ -131,7 +145,95 @@ __device__ __forceinline__ void
         }
       }
     }
+    // 1. s[h][r] = softmax_scale * q_h . row_r, -inf for an invalid row
 #pragma unroll 1
+    for (int r0 = 0; r0 < TILE_ROWS; r0 += RB) {
+      float kr[RB][EPL];
+#pragma unroll
+      for (int b = 0; b < RB; ++b) {
+#pragma unroll
+        for (int c = 0; c < CHUNKS; ++c) {
+          uint4 v = reinterpret_cast<uint4 const *>(
+              tile + (r0 + b) * HEAD_DIM + c * 256 + lane * 8)[0];
+          T const *t8 = reinterpret_cast<T const *>(&v);
+#pragma unroll
+          for (int i = 0; i < 8; ++i) {
+            kr[b][c * 8 + i] = static_cast<float>(t8[i]);
+          }
+        }
+      }
+      float dot[HEADS_PER_PASS][RB];
+#pragma unroll
+      for (int h = 0; h < HEADS_PER_PASS; ++h) {
+#pragma unroll
+        for (int b = 0; b < RB; ++b) {
+          float d = 0.0f;
+#pragma unroll
+          for (int e = 0; e < EPL; ++e) {
+            d = fmaf(qr[h][e], kr[b][e], d);
+          }
+          dot[h][b] = d;
+        }
+      }
+#pragma unroll
+      for (int offset = 16; offset > 0; offset /= 2) {
+#pragma unroll
+        for (int h = 0; h < HEADS_PER_PASS; ++h) {
+#pragma unroll
+          for (int b = 0; b < RB; ++b) {
+            dot[h][b] += __shfl_xor_sync(0xffffffff, dot[h][b], offset);
+          }
+        }
+      }
+      if (lane == 0) {
+#pragma unroll
+        for (int h = 0; h < HEADS_PER_PASS; ++h) {
+#pragma unroll
+          for (int b = 0; b < RB; ++b) {
+            score[(h0 + h) * TILE_ROWS + r0 + b] =
+                valid[r0 + b] ? dot[h][b] * softmax_scale : -INFINITY;
+          }
+        }
+      }
+    }
+    __syncwarp();
+    // 2. per head: m = max_r s, p_r = exp(s_r - m) (into score), l = sum_r p_r
+    float m[HEADS_PER_PASS], l[HEADS_PER_PASS];
+#pragma unroll
+    for (int h = 0; h < HEADS_PER_PASS; ++h) {
+      float *sh = score + (h0 + h) * TILE_ROWS;
+      float mx = -INFINITY;
+      for (int r = lane; r < TILE_ROWS; r += 32) {
+        mx = fmaxf(mx, sh[r]);
+      }
+#pragma unroll
+      for (int offset = 16; offset > 0; offset /= 2) {
+        mx = fmaxf(mx, __shfl_xor_sync(0xffffffff, mx, offset));
+      }
+      float sum = 0.0f;
+      for (int r = lane; r < TILE_ROWS; r += 32) {
+        float const pr = mx == -INFINITY ? 0.0f : expf(sh[r] - mx);
+        sh[r] = pr;
+        sum += pr;
+      }
+#pragma unroll
+      for (int offset = 16; offset > 0; offset /= 2) {
+        sum += __shfl_xor_sync(0xffffffff, sum, offset);
+      }
+      m[h] = mx;
+      l[h] = sum;
+    }
+    __syncwarp();
+    // 3. o_h = sum_r p_r row_r / l over the valid rows
+    float acc[HEADS_PER_PASS][EPL];
+#pragma unroll
+    for (int h = 0; h < HEADS_PER_PASS; ++h) {
+#pragma unroll
+      for (int e = 0; e < EPL; ++e) {
+        acc[h][e] = 0.0f;
+      }
+    }
+#pragma unroll 2
     for (int r = 0; r < TILE_ROWS; ++r) {
       if (!valid[r]) {
         continue; // warp-uniform: every lane reads the same flag
@@ -149,25 +251,11 @@ __device__ __forceinline__ void
       }
 #pragma unroll
       for (int h = 0; h < HEADS_PER_PASS; ++h) {
-        float dot = 0.0f;
+        float const pr = score[(h0 + h) * TILE_ROWS + r];
 #pragma unroll
         for (int e = 0; e < EPL; ++e) {
-          dot = fmaf(qr[h][e], kr[e], dot);
+          acc[h][e] = fmaf(pr, kr[e], acc[h][e]);
         }
-#pragma unroll
-        for (int offset = 16; offset > 0; offset /= 2) {
-          dot += __shfl_xor_sync(0xffffffff, dot, offset);
-        }
-        float const s = dot * softmax_scale;
-        float const m_new = fmaxf(m[h], s);
-        float const corr = expf(m[h] - m_new); // 0 while m is -inf
-        float const p = expf(s - m_new);
-        l[h] = l[h] * corr + p;
-#pragma unroll
-        for (int e = 0; e < EPL; ++e) {
-          acc[h][e] = fmaf(acc[h][e], corr, p * kr[e]);
-        }
-        m[h] = m_new;
       }
     }
 #pragma unroll

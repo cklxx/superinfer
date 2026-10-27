@@ -109,7 +109,8 @@ extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c
   size_t const table_b = sizeof(float) * POSITIONS_ * (ROPE_ / 2);
   void *d_cos = up(cos, table_b), *d_sin = up(sin, table_b);
   int const *d_base = base >= 0 ? (int const *)up(&base, sizeof(int)) : nullptr;
-  int const split_smem = TILE * D_ * sizeof(bfloat16), merge_smem = GROUP * (SPLITS + 1) * sizeof(float);
+  int const split_smem = TILE * D_ * sizeof(bfloat16) + H_ * TILE * sizeof(float);  // the tile, then the scores
+  int const merge_smem = GROUP * (SPLITS + 1) * sizeof(float);
   cudaFuncSetAttribute(split_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, split_smem);
   auto gather = block ? gather_kernel<true> : gather_kernel<false>;
   gather<<<dim3(SPLITS, R_), threads>>>((uint8_t const *)d_swa, (int const *)d_topk, (uint8_t const *)d_cache,
