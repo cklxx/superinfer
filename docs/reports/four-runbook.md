@@ -13,10 +13,10 @@ Every desktop shell starts with `export TMPDIR=/data/tmp` and runs from a checko
 | 2 | desktop | `bash scripts/package-source.sh $TMPDIR/superinfer-source.tar.gz` | `packaged commit <40 hex> tree <40 hex> -> …` | do not rent; commit or merge, repeat |
 | 3 | coordinator | rent offer 45686955 (or its equal: 4×H200, ≥ 600 GB on /workspace), label `mpk-four-<YYYYMMDD>`; at once `T0=$(date +%s)` and `.venv/bin/python -m scripts.launch_guard deadline four --start $T0` | `DEADLINES four: boot at …` and the T+30 / T+120 / T+130 clock times | instance not reachable over ssh by T+10: destroy (step 8) |
 | 4 | desktop | copy the source, check its md5, unpack (below) | the node's md5 = the desktop's, then the first line of `SOURCE_REVISION` = the sha from step 2 | md5 differs: do not unpack, send again; no match by T+20: destroy (step 8) |
-| 5 | desktop → node | start `node-run.sh four` with `NODE_T0=$T0` (below), then follow its output | last line `NODE-RUN four: PASS <bench dir>` | `NODE-RUN four: FAIL <why>`: go to step 6, then destroy. No `NODE-PREFLIGHT: PASS` by the T+30 clock time, or no last line by T+120: destroy, whatever the node prints |
-| 6 | desktop | copy the run directory back (below) | `node-run.txt`, `setup.log`, `evidence.txt` and `bench-eight-w4a8-*/` on the desktop | copy failed by T+125: destroy anyway; step 5's output is the record |
-| 7 | desktop | `.venv/bin/python -m scripts.launch_guard evidence four lab/runs/node-run-four-*/bench-eight-w4a8-*` | `LAUNCH-EVIDENCE four: GREEN …` | no GREEN: report it as not proven; it does not delay step 8 (it runs offline) |
-| 8 | coordinator | `vastai destroy instance <id>`, then `vastai show instances` | the id is no longer listed | hard stop at T+130: destroy, whatever is running |
+| 5 | desktop → node | start `node-run.sh four` with `NODE_T0=$T0` (below), then follow its output | last line `NODE-RUN four: PASS <bench dir>` | `NODE-RUN four: FAIL <why>` (a hang after `[MPK INIT]` is one, by name): go to step 6, then destroy. No `NODE-PREFLIGHT: PASS` by the T+30 clock time, or no last line by T+120: destroy, whatever the node prints |
+| 6 | desktop → node | `bash scripts/node-collect.sh final` on the node, pull its tarball, compare md5 on both sides (below) | `COLLECT final: <md5> …` on the node, the same md5 on the desktop | md5 differs: pull again; no match by T+125: destroy anyway; step 5's output is the record |
+| 7 | desktop | `.venv/bin/python -m scripts.launch_guard evidence four $TMPDIR/four-collect/final/runs/node-run-four-*/bench-eight-w4a8-*` | `LAUNCH-EVIDENCE four: GREEN …` | no GREEN: report it as not proven; it does not delay step 8 (it runs offline) |
+| 8 | coordinator | `vastai destroy instance <id> -y`, then `vastai show instances` | the id is no longer listed | hard stop at T+130: destroy, whatever is running. Every destroy, the safety timer's too, carries `-y`: without it this CLI answers its own prompt `Aborted.` and the instance keeps running |
 
 ## Step 4: copy, check, unpack
 
@@ -68,11 +68,13 @@ ssh -p <port> root@<host> 'tail -f /workspace/node-run.out'
 - `STEP setup: until T+30 (<s> s)`; the download starts in the background (`SETUP download: … of 48 shards`) while
   `node-bootstrap.sh --stage four` installs and builds;
 - `PREFLIGHT-NODE four: PASS`, then `checkpoint OK (48 shards, 510286023000 bytes …)` and `NODE-PREFLIGHT: PASS`;
-- `STEP bench: LAUNCH_CAP_MIN=<min> (verdict by T+120)`; the cap is the time left before T+120, less 2 min, at
-  most 90;
+- `STEP bench: LAUNCH_CAP_MIN=<min> (verdict by T+120), BENCH_WARMUP=2, hang after [MPK INIT] at 600 s`; the cap is
+  the time left before T+120, less 2 min, at most 90. Two warmups, not 100: the 100 × 2048+256 protocol takes about
+  an hour and prints nothing until it ends;
+- `BENCH: [MPK INIT] seen at T+<min> min; waiting for warmup 1/`, then the bench's `warmup 1/2: …` line;
 - `OK plan: world=4 weights=w4a8 collectives/token=[81, 81, 81, 81]`, `ALPHA n/a`, then
   `BENCH-eight-W4A8: PASS … collective share of ITL n/a (no 4-rank alpha measured) …`;
-- `LAUNCH-EVIDENCE four: GREEN …`, `COPY BACK: scp -r <node>:<run dir> .`, `NODE-RUN four: PASS <bench dir>`.
+- `LAUNCH-EVIDENCE four: GREEN …`, `COLLECT: bash scripts/node-collect.sh final, …`, `NODE-RUN four: PASS <bench dir>`.
 
 The FAIL verdicts and what they mean:
 
@@ -81,19 +83,29 @@ The FAIL verdicts and what they mean:
 - `NODE-RUN four: FAIL T+30: setup still running at the abort point, …`: the setup was stopped at T+30;
 - `NODE-RUN four: FAIL T+120 gate: <n> min left for the bench, need >= 5; …`: the setup ended too late for a capped
   bench;
+- `NODE-RUN four: FAIL bench: no 'warmup 1/' line within 600 s of [MPK INIT]: the kernel hangs; …`: the bench was
+  killed 10 min after `[MPK INIT]` with no first warmup (the hang of 2026-10-27,
+  `docs/reports/h200x4-run-2026-10-27.md`);
 - `NODE-RUN four: FAIL bench: <the bench's last line>`, or `NODE-RUN four: FAIL evidence: <the evidence line>`.
 
 After any FAIL, copy back (step 6) and destroy (step 8). Do not debug on the clock.
 
-## Step 6: copy back
+## Step 6: collect, pull, check
 
 ```
-mkdir -p lab/runs && scp -r -P <port> 'root@<host>:/workspace/superinfer/lab/runs/node-run-four-*' lab/runs/
+ssh -p <port> root@<host> 'cd /workspace/superinfer && bash scripts/node-collect.sh final'
+scp -P <port> root@<host>:/workspace/collect-final.tar.gz $TMPDIR/
+md5sum $TMPDIR/collect-final.tar.gz
+mkdir -p $TMPDIR/four-collect && tar -xzf $TMPDIR/collect-final.tar.gz -C $TMPDIR/four-collect
 ```
 
-The run directory holds `node-run.txt` (the whole output), `setup.log`, `download.log`, `evidence.txt`, and
-`bench-eight-w4a8-<stamp>-<sha>/` with `console.txt`, `report.jsonl`, `rank-0..3.stdout`, `topology.txt` and
-`plan.json`. This is the input for `launch_guard evidence`.
+Compare the md5 on the `COLLECT final:` line with the desktop's. Destroy only once they are equal (or at T+125
+whatever happens). The tarball holds `runs/` (the node-run directory: `node-run.txt`, `setup.log`, `download.log`,
+`evidence.txt`, and `bench-eight-w4a8-<stamp>-<sha>/` with `console.txt`, `report.jsonl`, `rank-0..3.stdout`,
+`topology.txt`, `plan.json`), `workspace/` (`node-run.out`, the patches, `SOURCE_REVISION`), `build/` (the native
+build logs), `system/` (nvidia-smi, topology, NVLink, packages, the environment with secrets removed, ps, dmesg) and
+`generated/` (the kernel sources and plans the run wrote). On 2026-10-27 the tarball was 116 MB, and the pull went
+through with equal md5.
 
 ## The desktop rehearsal
 

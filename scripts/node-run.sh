@@ -12,7 +12,8 @@
 # NODE_RUNS  where the run directory goes [lab/runs]
 # --cpu      the desktop rehearsal: no download, no install, no build (the venv is left as it is); setup is
 #            preflight-node.sh STAGE alone, which fails by name without the cards
-# NODE_RUN_SETUP overrides the setup command (tests use it to reach the bench without a node).
+# NODE_RUN_SETUP and NODE_RUN_BENCH override the setup and bench commands (tests use them to reach the bench without
+# a node); NODE_RUN_HANG_S [600] and NODE_RUN_POLL_S [10] time the hang watch; BENCH_WARMUP [2].
 # Setup, by default: the snapshot download in the background (when REL does not hold 48 shards), then
 # node-bootstrap.sh --stage STAGE, then, once the download has ended, node-preflight.sh REL.
 set -uo pipefail
@@ -93,8 +94,31 @@ fi
 cap=$(( ($(left "$VERDICT_MIN") - 120) / 60 ))
 (( cap > 90 )) && cap=90
 (( cap >= 5 )) || verdict FAIL "T+$VERDICT_MIN gate: $cap min left for the bench, need >= 5; destroy the instance"
-echo "STEP bench: LAUNCH_CAP_MIN=$cap (verdict by T+$VERDICT_MIN)"
-W4A8_DROP_ENGRAM=1 LAUNCH_CAP_MIN=$cap RUNS="$RUN" bash scripts/bench-eight-w4a8.sh --world "$WORLD" --model "$RANK_CACHE"
+# A first-number run: 2 warmups, not the 100 x 2048+256 protocol (about an hour with no line until it ends). After
+# [MPK INIT] the first `warmup 1/` line must follow within NODE_RUN_HANG_S (10 min); on 2026-10-27 the kernel hung
+# there and nothing told a hang from slow warmups.
+export BENCH_WARMUP=${BENCH_WARMUP:-2}
+HANG_S=${NODE_RUN_HANG_S:-600}
+echo "STEP bench: LAUNCH_CAP_MIN=$cap (verdict by T+$VERDICT_MIN), BENCH_WARMUP=$BENCH_WARMUP, hang after [MPK INIT] at $HANG_S s"
+export W4A8_DROP_ENGRAM=1 LAUNCH_CAP_MIN=$cap RUNS="$RUN" WORLD
+setsid bash -c "${NODE_RUN_BENCH:-bash scripts/bench-eight-w4a8.sh --world \"\$WORLD\" --model \"\$RANK_CACHE\"}" &
+pid=$!
+trap 'kill -TERM -- -$pid 2>/dev/null; verdict FAIL "interrupted by a signal at T+$(( ($(date +%s) - T0) / 60 )) min; see $RUN/node-run.txt"' INT TERM HUP
+init_at=""
+while kill -0 "$pid" 2>/dev/null; do
+  sleep "${NODE_RUN_POLL_S:-10}"
+  logs=$(ls -d "$RUN"/bench-eight-w4a8-* 2>/dev/null | tail -n 1)
+  [[ -n "$logs" ]] || continue
+  if [[ -z "$init_at" ]] && grep -qs '\[MPK INIT\]' "$logs"/console.txt "$logs"/rank-*.stdout; then
+    init_at=$(date +%s); echo "BENCH: [MPK INIT] seen at T+$(( (init_at - T0) / 60 )) min; waiting for warmup 1/"
+  fi
+  if [[ -n "$init_at" ]] && ! grep -qs 'warmup 1/' "$logs"/console.txt "$logs"/rank-*.stdout \
+     && (( $(date +%s) - init_at >= HANG_S )); then
+    kill -TERM -- -"$pid" 2>/dev/null; sleep 5; kill -KILL -- -"$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    verdict FAIL "bench: no 'warmup 1/' line within $HANG_S s of [MPK INIT]: the kernel hangs; collect, then destroy the instance"
+  fi
+done
+wait "$pid"
 bench=$(ls -d "$RUN"/bench-eight-w4a8-* 2>/dev/null | tail -n 1)
 line=$(tail -n 1 "$bench/console.txt" 2>/dev/null)
 [[ "$line" == "BENCH-eight-W4A8: PASS "* ]] || verdict FAIL "bench: ${line:-no verdict line in ${bench:-$RUN}/console.txt}"
@@ -104,5 +128,5 @@ line=$(tail -n 1 "$bench/console.txt" 2>/dev/null)
 cat "$RUN/evidence.txt"
 green=$(tail -n 1 "$RUN/evidence.txt")
 [[ "$green" == "LAUNCH-EVIDENCE $STAGE: GREEN"* ]] || verdict FAIL "evidence: ${green:-no LAUNCH-EVIDENCE line}"
-echo "COPY BACK: scp -r <node>:$RUN ."
+echo "COLLECT: bash scripts/node-collect.sh final, pull its tarball, compare md5, then destroy"
 verdict PASS "$bench"
