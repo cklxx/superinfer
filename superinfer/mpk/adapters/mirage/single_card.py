@@ -42,6 +42,7 @@ excluding the correction/bonus token. Confidence buckets use raw scores and only
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import os
 import re
@@ -860,8 +861,53 @@ def rank_device_weights(model: Path, rank: int, world: int, protocol: Protocol |
     return device_weight_bytes(shard.plan, params), dict(params.nbytes)
 
 
+def copy_manifest(rank_dir: Path, rank: int, world: int, experts: int) -> dict[str, Any]:
+    """The manifest of a `--copy` rank directory (bench_eight_w4a8.py fetch(no_copy=False)): its sparse shards keep
+    the release header and offsets, so each held slice is read in place. Refused unless the fetch journal covers
+    every byte of every slice, since an unfetched hole reads back as zeros."""
+    from superinfer.engine._manifest import ranges
+    from superinfer.mpk.builders.tp_shard import rank_slice
+    from superinfer.mpk.builders.weights import _WIDTH, release_index
+
+    allowed = release_index().tensors
+    manifest: dict[str, Any] = {"rank": rank, "world": world, "headers": {}, "tensors": {}}
+    journal = rank_dir / "completed.jsonl"
+    done: dict[str, list[tuple[int, int]]] = {}
+    for line in journal.read_text().splitlines() if journal.is_file() else ():
+        name, lo, hi = json.loads(line)
+        done.setdefault(name, []).append((lo, hi))
+    for path in sorted(rank_dir.glob("*.safetensors")):
+        with path.open("rb") as file:
+            length = int.from_bytes(file.read(8), "little")
+            header = json.loads(file.read(length))
+        manifest["headers"][path.name] = str(path.resolve())
+        covered = sorted(done.get(path.name, ()))
+        starts = [lo for lo, _ in covered]
+        for tensor, entry in header.items():
+            canonical = tensor.removeprefix("model.")
+            if tensor == "__metadata__" or canonical not in allowed or canonical.startswith("mtp."):
+                continue
+            cut = rank_slice(tensor, entry["shape"], rank, world, experts)
+            if cut is None:
+                continue
+            base = 8 + length + entry["data_offsets"][0]
+            for lo, hi in ranges(entry["shape"], cut, _WIDTH[entry["dtype"]]):
+                lo, hi = lo + base, hi + base
+                while lo < hi:  # journal chunks are contiguous pieces of each interval
+                    i = bisect.bisect_right(starts, lo) - 1
+                    if i < 0 or covered[i][1] <= lo:
+                        break
+                    lo = covered[i][1]
+                if lo < hi:
+                    raise Refused(f"{path.name}: {tensor} byte {lo:,} was never fetched ({journal.name})")
+            manifest["tensors"][tensor] = dict(entry, source=str(path.resolve()), data_start=8 + length,
+                                               slice=[[c.start, c.stop] for c in cut])
+    return manifest
+
+
 def load_only(argv: list[str]) -> int:
-    """One rank of the (8,8,8) cut, loaded alone from its manifest: no MPI, no NVSHMEM, no kernel launch.
+    """One rank of the (8,8,8) cut, loaded alone from its manifest (or its `--copy` shards): no MPI, no NVSHMEM,
+    no kernel launch.
 
     Reads every tensor of the rank's manifest with read_tensor, checks each against its slice size and the total
     against tp_shard.rank_bytes over the shard headers, and predicts the rank's HBM from the plan
@@ -880,13 +926,18 @@ def load_only(argv: list[str]) -> int:
                         description="load one rank's manifest (scripts/bench_eight_w4a8.py --fetch-only)")
         p.add_argument("--model", type=Path, required=True, help="fetch() cache dir holding rank-R/manifest.json")
         p.add_argument("--rank", type=int, required=True)
+        p.add_argument("--world", type=int, default=8, help="the cut of a --copy rank directory (a manifest names its own)")
         p.add_argument("--dry-run", action="store_true", help="host reads only; no device")
         a = p.parse_args(argv)
         rank_dir = a.model / f"rank-{a.rank}"
         path = rank_dir / "manifest.json"
-        if not path.is_file():
-            raise Refused(f"no manifest at {path}; run scripts/bench_eight_w4a8.py --fetch-only first")
-        manifest = json.loads(path.read_text())
+        if path.is_file():
+            manifest = json.loads(path.read_text())
+        elif list(rank_dir.glob("*.safetensors")):
+            config = json.loads((rank_dir / "config.json").read_text())
+            manifest = copy_manifest(rank_dir, a.rank, a.world, config.get("text_config", config)["n_routed_experts"])
+        else:
+            raise Refused(f"no manifest or shards in {rank_dir}; run scripts/bench_eight_w4a8.py --fetch-only first")
         world = manifest["world"]
         if manifest["rank"] != a.rank or not 0 <= a.rank < world:
             raise Refused(f"{path} is rank {manifest['rank']} of {world}, not rank {a.rank}")
