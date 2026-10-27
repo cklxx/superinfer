@@ -242,7 +242,8 @@ def mirage_engram_gaps(plan: Any) -> list[str]:
     ops = [op for op in plan.ops if op.name in ENGRAM_OPS]
     if not ops:
         return ["the decoder plan emits no Engram ops: no SM90 task produces n-gram windows from the token stream, "
-                "and engram_gate needs the hc_mult trunk the plan does not carry (hyper-connections are unmodelled); "
+                "and engram_gate needs the hc_mult trunk, which the device plan does not carry "
+                "(hyper-connections have no SM90 task); "
                 "Engram wires only as the host-resident module plan (builders/engram.py build_engram_host_plan)"]
     gaps = []
     for op in ops:
