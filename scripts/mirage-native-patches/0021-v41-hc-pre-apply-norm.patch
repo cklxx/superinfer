@@ -1,0 +1,66 @@
+diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
+index 3689481..c2ba47e 100644
+--- i/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -926,10 +926,11 @@ void Graph::register_task_for_op(KNOperator const *op,
+         task_register->register_v41_hc_expand_sm90_task(customized->bgraph, params);
+     task_config[op] = std::make_tuple(1, 2, TASK_V41_HC_EXPAND_SM90, variant_id);
+   } else if (name == "v41_hc_pre_apply_sm90") {
+-    // trunk, pre mix -> x
++    // trunk, pre mix -> x; params [eps bits] (SuperInfer 0021): trunk, pre mix,
++    // norm weight -> the sub-layer's rmsnorm of x
+     int variant_id =
+         task_register->register_v41_hc_pre_apply_sm90_task(customized->bgraph, params);
+-    task_config[op] = std::make_tuple(2, 1, TASK_V41_HC_PRE_APPLY_SM90, variant_id);
++    task_config[op] = std::make_tuple(params.empty() ? 2 : 3, 1, TASK_V41_HC_PRE_APPLY_SM90, variant_id);
+   } else if (name == "v41_hc_prenorm_sm90") {
+     // trunk, fn -> mixes
+     int variant_id =
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 954d569..35b3542 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6539,19 +6539,40 @@ int TaskRegister::register_v41_hc_pre_apply_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+   // params: []. inputs: trunk [B, HC * H] bf16, pre mix [B, HC] fp32. output:
+   // x [B, H] bf16.
+-  assert(params.empty());
++  // SuperInfer 0021, params [eps bits]: a third input, the norm weight [H]
++  // bf16, and the output is rmsnorm(x) (the sub-layer's attn_norm / ffn_norm
++  // as an epilogue, one hop fewer).
++  assert(params.size() <= 1);
++  bool norm = params.size() == 1;
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+-  static_split_ops(bgraph, 2, 1, input_ops, output_ops);
++  static_split_ops(bgraph, norm ? 3 : 2, 1, input_ops, output_ops);
+   int batch = v41_dim(output_ops[0], 0), hidden = v41_dim(output_ops[0], 1);
+   int hc = v41_dim(input_ops[1], 1);
+   v41_hc_check(input_ops[0], type::DT_BFLOAT16, batch, hc * hidden);
+   v41_hc_check(input_ops[1], type::DT_FLOAT32, batch, hc);
+   v41_hc_check(output_ops[0], type::DT_BFLOAT16, batch, hidden);
++  if (norm) {
++    assert(input_ops[2]->dtensor.data_type == type::DT_BFLOAT16);
++    assert(input_ops[2]->dtensor.num_dims == 1 && v41_dim(input_ops[2], 0) == hidden);
++  }
+   mirage::transpiler::CodeKeeper code;
+   code.inc_indent();
+-  code.e("kernel::v41_hc_pre_apply_hopper_impl<bfloat16, $, $, $>(", batch, hc, hidden);
++  code.e(norm ? "kernel::v41_hc_pre_apply_norm_hopper_impl<bfloat16, $, $, $>("
++              : "kernel::v41_hc_pre_apply_hopper_impl<bfloat16, $, $, $>(",
++         batch, hc, hidden);
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    task_desc->input_ptrs[1],");
++  if (norm) {
++    code.e("    task_desc->input_ptrs[2],");
++    code.e("    task_desc->output_ptrs[0],");
++    code.e(batch > 1 ? "    __int_as_float($)," : "    __int_as_float($));", params[0]);
++    if (batch > 1) {
++      code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
++             "runtime_config.qo_indptr_buffer[0]));",
++             batch);
++    }
++    return register_task_variant(TASK_V41_HC_PRE_APPLY_SM90, code.to_string());
++  }
+   if (batch > 1) {
+     code.e("    task_desc->output_ptrs[0],");
+     code.e("    min($, runtime_config.qo_indptr_buffer[1] - "

@@ -206,6 +206,30 @@ def _source(key: str, produced: set[str]) -> str:
     raise KeyError(key)
 
 
+def norm_epilogues(plan: Any) -> dict[int, Any]:
+    """hc_pre_apply op index -> the rmsnorm it runs as its epilogue (patch 0021), one hop fewer per sub-layer: the
+    next op touching `x` after the pre_apply is an rmsnorm_hopper reading only x, and the op touching `x` after that
+    writes x without reading it (or there is none), so the pre_apply's unnormed x has no other reader. Reading `x`
+    includes `residual` (_DERIVED_INPUTS). MPK_HC_NORM_EPILOGUE=0: none (the unfused graph, for an A/B; its
+    rmsnorm_hopper tasks use their own eps, 1e-6f, the fused one the plan's rms_norm_eps)."""
+    if os.environ.get("MPK_HC_NORM_EPILOGUE", "1") == "0":
+        return {}
+
+    def reads(op: Any) -> bool:
+        return any(_DERIVED_INPUTS.get(k, k) == "x" for k in op.inputs)
+
+    touching = [op for op in plan.ops if reads(op) or "x" in op.outputs]
+    out = {}
+    for i, op in enumerate(touching):
+        if op.name != "hc_pre_apply" or i + 1 >= len(touching):
+            continue
+        norm, after = touching[i + 1], touching[i + 2] if i + 2 < len(touching) else None
+        if (kernel_of(norm) == "rmsnorm_hopper" and list(norm.inputs) == ["x"] and "x" not in norm.outputs
+                and (after is None or not reads(after))):
+            out[op.index] = norm
+    return out
+
+
 def resolve(plan: Any) -> list[tuple[Any, str, Callable[..., None]]]:
     """Resolve emitted ops only; this structural audit does not validate omitted model features.
 
@@ -431,6 +455,8 @@ def _rows(w: _Wiring) -> bool:
 
 
 def _rmsnorm(w: _Wiring, op: Any) -> None:
+    if op.index in w.fused:  # the epilogue of the hc_pre_apply before it (norm_epilogues)
+        return
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights
     rows = _rows(w)
     w.pk.rmsnorm_layer(input=w.input(op, src), weight=w.weight(op, key), output=w.output(op, dst),
@@ -862,7 +888,14 @@ def _hc(w: _Wiring, op: Any) -> None:
         w.pk.v41_hc_expand_layer(w.input(op, "x"), w.output(op, "hc_trunk", dims=(b, hc * h)),
                                  w.output(op, "hc_pre_mix", dtype="fp32"), **common)
     elif op.name == "hc_pre_apply":
-        w.pk.v41_hc_pre_apply_layer(w.input(op, "hc_trunk"), w.input(op, "hc_pre_mix"), w.output(op, "x"), **common)
+        norm = w.epilogues.get(op.index)
+        if norm is None:
+            w.pk.v41_hc_pre_apply_layer(w.input(op, "hc_trunk"), w.input(op, "hc_pre_mix"), w.output(op, "x"),
+                                        **common)
+        else:  # its rmsnorm's output, written under the rmsnorm's name
+            (dst,), (key,) = norm.outputs, norm.weights
+            w.pk.v41_hc_pre_apply_layer(w.input(op, "hc_trunk"), w.input(op, "hc_pre_mix"), w.output(norm, dst),
+                                        norm_weight=w.weight(norm, key), eps=_eps(w, norm), **common)
     elif op.name == "hc_prenorm":
         w.pk.v41_hc_prenorm_layer(w.input(op, "hc_trunk"), w.weight(op, f"hc_{a['site']}_fn"),
                                   w.output(op, "hc_mixes", dtype="fp32"), hc=hc, eps=a["norm_eps"], **common)
@@ -1007,6 +1040,8 @@ class _Wiring:
         self.side_values: dict[tuple[str, Any], int] = {}  # scalars one registrar leaves for a later one
         self.rope: dict[str, dict[str, Any]] = {}  # "window" | "compressed" -> its cos and sin tables
         self.q_lora_rank = plan.derived["q_lora_rank"][0]
+        self.epilogues = norm_epilogues(plan)  # hc_pre_apply index -> its fused rmsnorm (patch 0021)
+        self.fused = {norm.index for norm in self.epilogues.values()}  # their registrations add no task
 
     @staticmethod
     def _name(op: Any, key: str) -> str:

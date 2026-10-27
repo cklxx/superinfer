@@ -9,6 +9,8 @@
 //
 // expand     x [BATCH, HIDDEN]  ->  trunk (x on every stream), pre mix [BATCH, HC] one-hot on stream 0
 // pre_apply  trunk, pre mix  ->  x [BATCH, HIDDEN] = sum_s pre[s] * trunk[s]
+// pre_apply_norm  trunk, pre mix, weight bf16 [HIDDEN]  ->  rmsnorm(x): the sub-layer's attn_norm / ffn_norm as
+//            pre_apply's epilogue (patch 0021; wire.py fuses an rmsnorm that is x's only reader)
 // prenorm    trunk, fn fp32 [MIXES, HC * HIDDEN]  ->  mixes fp32 [BATCH, MIXES] = trunk @ fn^T * rsqrt(mean(trunk^2)
 //            + eps); MIXES = (2 + HC) * HC
 // split      mixes, scale fp32 [3], base fp32 [MIXES]  ->  pre = sigmoid(m * scale0 + base) + pre_eps, post =
@@ -61,6 +63,42 @@ __device__ __forceinline__ float v41_hc_warp_sum(float v) {
     v += __shfl_xor_sync(0xffffffff, v, o);
   }
   return v;
+}
+
+// x rounded to T as pre_apply stores it, then T(x * (rsqrt(mean(x^2) + eps) * w)) as rms_norm_hopper_impl: x goes to
+// `out` first, every warp sums its squares there itself (no shared memory), then each thread scales the values it
+// wrote.
+template <typename T, int BATCH, int HC, int HIDDEN>
+__device__ __forceinline__ void v41_hc_pre_apply_norm_hopper_impl(void const *trunk_ptr, void const *pre_ptr,
+                                                                  void const *weight_ptr, void *out_ptr, float eps,
+                                                                  int rows = BATCH) {
+  T const *trunk = static_cast<T const *>(trunk_ptr);
+  float const *pre = static_cast<float const *>(pre_ptr);
+  T const *weight = static_cast<T const *>(weight_ptr);
+  T *out = static_cast<T *>(out_ptr);
+  int const lane = threadIdx.x % 32;
+  for (int b = 0; b < rows; b++) {
+    T *x = out + static_cast<size_t>(b) * HIDDEN;
+    for (int j = threadIdx.x; j < HIDDEN; j += blockDim.x) {
+      float acc = 0.0f;
+#pragma unroll
+      for (int s = 0; s < HC; s++) {
+        acc += pre[b * HC + s] * static_cast<float>(trunk[(b * HC + s) * HIDDEN + j]);
+      }
+      x[j] = T(acc);
+    }
+    __syncthreads();
+    float ss = 0.0f;
+    for (int j = lane; j < HIDDEN; j += 32) {
+      float const v = static_cast<float>(x[j]);
+      ss += v * v;
+    }
+    float const rms = rsqrtf(v41_hc_warp_sum(ss) / float(HIDDEN) + eps);
+    __syncthreads();  // every warp has read x before any thread overwrites it
+    for (int j = threadIdx.x; j < HIDDEN; j += blockDim.x) {
+      x[j] = T(static_cast<float>(x[j]) * (rms * static_cast<float>(weight[j])));
+    }
+  }
 }
 
 // One warp per mix; every warp also sums the squares itself, so the task needs no shared memory.

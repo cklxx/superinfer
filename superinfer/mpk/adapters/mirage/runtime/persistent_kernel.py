@@ -2781,11 +2781,17 @@ class PersistentKernel:
         self._v41_task("v41_hc_expand_sm90", [x, trunk, pre_mix], [(-1, -1, -1)] * 3, grid_dim, block_dim, [])
 
     def v41_hc_pre_apply_layer(self, trunk: DTensor, pre_mix: DTensor, x: DTensor, *, grid_dim: tuple,
-                               block_dim: tuple):
+                               block_dim: tuple, norm_weight: DTensor | None = None, eps: float | None = None):
         """A sub-layer's input (v41_hc_hopper.cuh, patch 0011): trunk bf16 (B, HC * H), pre_mix fp32 (B, HC) -> x
-        bf16 (B, H) = sum_s pre_mix[s] * trunk[s]."""
+        bf16 (B, H) = sum_s pre_mix[s] * trunk[s]. With `norm_weight` bf16 (H,) (patch 0021), x is that rmsnorm of the
+        sum instead: the sub-layer's norm as the epilogue."""
         assert trunk.dtype == x.dtype == bfloat16 and pre_mix.dtype == float32 and grid_dim == (1, 1, 1)
-        self._v41_task("v41_hc_pre_apply_sm90", [trunk, pre_mix, x], [(-1, -1, -1)] * 3, grid_dim, block_dim, [])
+        if norm_weight is None:
+            self._v41_task("v41_hc_pre_apply_sm90", [trunk, pre_mix, x], [(-1, -1, -1)] * 3, grid_dim, block_dim, [])
+            return
+        assert norm_weight.dtype == bfloat16 and eps is not None
+        self._v41_task("v41_hc_pre_apply_sm90", [trunk, pre_mix, norm_weight, x], [(-1, -1, -1)] * 4, grid_dim,
+                       block_dim, [self._f32_bits(eps)])
 
     def v41_hc_prenorm_layer(self, trunk: DTensor, fn: DTensor, mixes: DTensor, *, hc: int, eps: float,
                              grid_dim: tuple, block_dim: tuple):
