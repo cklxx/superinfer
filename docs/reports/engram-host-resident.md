@@ -100,7 +100,7 @@ That needs the two producers of §4.
 | `superinfer/mpk/adapters/mirage/runtime/persistent_kernel.py` | `v41_engram_hash_layer`, `v41_engram_gather_host_layer`, `v41_engram_gate_layer` |
 | `superinfer/mpk/adapters/mirage/runtime/include/.../runtime_header.h`, `tasks/hopper/task_header.cuh` | TaskTypes 179-181; the header include |
 | `scripts/mirage-native-patches/0008-v41-engram-host-tasks.patch` | native registration: enum, `graph.cc` branch, `task_register.cc` codegen, `runtime.cc` names |
-| `superinfer/mpk/adapters/mirage/engram_host.py` | the table loader and the byte accounting (`python -m … --config CFG`) |
+| `superinfer/mpk/adapters/mirage/engram_host.py` | the table loader and the byte accounting (`python -m … --config CFG`), the wiring verdict (`--plan host|decoder --config CFG`) |
 | `tests/mpk/test_engram_host_resident.py` (13), `test_engram_host_device.py` (8, gpu), `_engram_harness.cu` | below |
 | `tests/mpk/test_engram_refusal.py`, `test_wire.py` | the refusal text now names what is missing; the native-task structure test covers 0008 |
 
@@ -138,6 +138,8 @@ still refused; only the refusal's text changed, to name what is missing.
 | Check | Result |
 |---|---|
 | `pytest tests/mpk/test_engram_host_resident.py` | 13 passed |
+| `python -m superinfer.mpk.adapters.mirage.engram_host --plan host --config tests/server/models/checkpoints/deepseek_v4_1/config.json` | `ENGRAM-PLAN: PASS host: layers [1, 14], ops engram_gate, engram_gather, engram_hash, engram_projection, no refusal`, after one `OP` line per op and the `ENGRAM-TABLES` accounting (45.78 GiB per rank BF16-widened, 188.83 GiB FP8 stored on the host, 0 B HBM) |
+| same with `--plan decoder` | `ENGRAM-PLAN: REFUSED decoder: MPK wiring: Engram refused: no wired n-gram hash producer or row gather; …`, exit 1 |
 | two-layer plan, Mirage adapter | `require_engram_support` passes; `resolve` gives hash, gather_host, projection, gate × 2; the check imports no torch or native code |
 | per-rank bytes, release config | BF16 393,227,699,200 B = 366.22 GiB, /8 = 45.78 GiB; stored 202,758,032,400 B = 188.83 GiB (`test_per_rank_table_bytes_are_the_brief_arithmetic`) |
 | device hash constants | the `.cuh` loop, run in Python over `op.attrs`, equals `NgramHashMapping.hash_ids` (`test_the_hash_constants_reproduce_the_host_hash`) |
