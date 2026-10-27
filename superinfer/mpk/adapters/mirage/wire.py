@@ -432,8 +432,11 @@ def _rows(w: _Wiring) -> bool:
 
 def _rmsnorm(w: _Wiring, op: Any) -> None:
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights
-    rows = _rows(w)
-    w.pk.rmsnorm_layer(input=w.input(op, src), weight=w.weight(op, key), output=w.output(op, dst),
+    x = w.input(op, src)
+    # one task over the R rows steps them by the width (rms_norm_hopper_impl): an input whose rows are further apart
+    # (q_a, a narrow of q_a_kv) keeps one row a task, the split honouring the view
+    rows = _rows(w) and x.stride[0] == x.dim(1)
+    w.pk.rmsnorm_layer(input=x, weight=w.weight(op, key), output=w.output(op, dst),
                        grid_dim=(1 if rows else w.pk.max_num_batched_tokens, 1, 1), block_dim=BLOCK,
                        rows_bounded=rows)
 
