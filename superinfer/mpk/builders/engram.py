@@ -53,23 +53,26 @@ def engram_plan_gaps(plan: Any) -> list[str]:
             "engram_projection": ({"engram_rows"}, {"engram_kv"}, {"engram.wkv"}),
             "engram_gate": ({"engram_hidden", "engram_kv"}, {"engram_output"}, {"engram.q_weight", "engram.k_weight"}),
         }
+        if "hc_trunk" in by_name["engram_gate"].inputs:  # the decoder's gate: the hc trunk in place
+            contracts["engram_gate"] = ({"hc_trunk", "engram_kv"}, {"hc_trunk"}, {"engram.q_weight", "engram.k_weight"})
+        trunk_in, trunk_out = gate_trunk(by_name["engram_gate"])
         for op in ops:
             inputs, outputs, weights = contracts[op.name]
             if op.kernel is not None or set(op.inputs) != inputs or set(op.outputs) != outputs or set(op.weights) != weights:
                 gaps.append(f"layer {layer}: {op.name} has no matching CPU glue operand contract")
             for key, shape in op.inputs.items():
-                if key not in ("ngram_token_ids", "engram_hidden") and produced.get(key) != shape:
+                if key not in ("ngram_token_ids", "engram_hidden", "hc_trunk") and produced.get(key) != shape:
                     gaps.append(f"layer {layer}: {op.name} input {key} has no matching earlier producer")
             produced.update(op.outputs)
         try:
             hashed, gather, project, gate = (by_name[name] for name in ENGRAM_OPS)
             batch, heads = hashed.outputs["engram_hash_ids"]
-            tokens, hc, hidden = gate.outputs["engram_output"]
+            tokens, hc, hidden = gate.outputs[trunk_out]
             rows = gather.weights["engram.embed.weight"]
             windows = hashed.inputs["ngram_token_ids"]
             if (batch != plan.batch or tokens != batch or min(batch, heads, hc, hidden, *rows) < 1
                     or len(windows) != 2 or windows[0] != batch or windows[1] < 2 or heads % (windows[1] - 1)
-                    or gate.inputs["engram_hidden"] != (batch, hc, hidden)
+                    or gate.inputs[trunk_in] != (batch, hc, hidden)
                     or gate.inputs["engram_kv"] != (batch, hc + 1, hidden)
                     or project.weights["engram.wkv"] != ((hc + 1) * hidden, heads * rows[1])
                     or gather.outputs["engram_rows"] != (batch, heads, rows[1])
@@ -82,6 +85,12 @@ def engram_plan_gaps(plan: Any) -> list[str]:
         except (KeyError, TypeError, ValueError):
             gaps.append(f"layer {layer}: incomplete engram_gather/projection/gate addressing metadata")
     return gaps
+
+
+def gate_trunk(op: Any) -> tuple[str, str]:
+    """(input, output) names of an engram_gate's trunk: the module's engram_hidden -> engram_output, or the
+    decoder's hc_trunk in place (`build_decoder_engram_ops`)."""
+    return ("hc_trunk", "hc_trunk") if "hc_trunk" in op.inputs else ("engram_hidden", "engram_output")
 
 
 def _next_prime(start: int) -> int:
@@ -325,3 +334,22 @@ def build_engram_host_plan(config: Mapping[str, Any], *, batch: int = 1, weights
             attrs = {**op.attrs, "residency": HOST} if op.name == "engram_gather" else op.attrs
             ops.append(replace(op, index=len(ops), attrs=attrs))
     return replace(plans[0], ops=ops, engram_layer_ids=layers, unmodeled={})
+
+
+def build_decoder_engram_ops(config: Mapping[str, Any], *, layer: int, batch: int = 1, weights: str = "bf16") -> list:
+    """Decoder layer `layer`'s Engram: `build_engram_plan`'s hash, gather, projection and gate, the gather's table
+    whole and host-resident (`residency: host`, as `build_engram_host_plan`), and the gate on the hc trunk itself:
+    it reads `hc_trunk` and writes it back. DeepInfer runs it as the layer's hc_post_intervention, after the previous
+    sub-layer's post and before this layer's attention pre (decoder_layer.py:111-143, hc.py:240), so the decoder
+    places these four ops ahead of the layer's attn hc site. The windows are the plan's engram_ngram output."""
+    from dataclasses import replace
+
+    out = []
+    for op in build_engram_plan(config, layer=layer, batch=batch, weights=weights).ops:
+        if op.name == "engram_gather":
+            op = replace(op, attrs={**op.attrs, "residency": HOST})
+        elif op.name == "engram_gate":
+            op = replace(op, inputs={"hc_trunk": op.inputs["engram_hidden"], "engram_kv": op.inputs["engram_kv"]},
+                         outputs={"hc_trunk": op.outputs["engram_output"]})
+        out.append(op)
+    return out

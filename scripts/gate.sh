@@ -7,7 +7,7 @@
 #   single-dry-run  W4A8_DROP_ENGRAM=1 scripts/smoke-w4a8.sh --dry-run verdict
 #   dspark-rows     execute-dspark.sh --rows-check --layout 1: the R-row CPU pass equals R single-row passes, R = 2, 5, 6
 #   engram-*        engram_host --plan host: PASS with the four ops, 45.78 GiB of tables per rank at world 8;
-#                   --plan decoder: REFUSED, exit 1 (item 3)
+#                   --plan decoder (the hc trunk, Engram spliced, windows from engram_ngram): PASS with the five ops
 #   ownership-w*    the ownership CLI regenerates docs/reports/artifacts/v41-ownership-w{4,8}.tsv byte for byte (item 4);
 #                   ownership-replicas: its serving-replica line, 2,403,743,168 B per rank, unlisted 0, replicated 0
 #   manifest-check  scripts/manifest-crosscheck-release.py on the 48 real shard headers in $MANIFEST_HEADERS
@@ -50,7 +50,7 @@ run engram-host '^ENGRAM-PLAN: PASS host: .*ops engram_gate, engram_gather, engr
   "$PY" -m superinfer.mpk.adapters.mirage.engram_host --plan host --config "$RELEASE"
 run engram-tables '^ENGRAM-TABLES 2 layers, world 8: .* = 49,153,462,400 B \(45\.78 GiB\) per rank$' \
   "$PY" -m superinfer.mpk.adapters.mirage.engram_host --plan host --config "$RELEASE"
-run --rc 1 engram-decoder '^ENGRAM-PLAN: REFUSED decoder: ' \
+run engram-decoder '^ENGRAM-PLAN: PASS decoder: layers \[1, 14\], ops engram_gate, engram_gather, engram_hash, engram_ngram, engram_projection, no refusal' \
   "$PY" -m superinfer.mpk.adapters.mirage.engram_host --plan decoder --config "$RELEASE"
 ownership() {  # ownership WORLD: regenerate the strict-ownership map and compare it with the committed one
   local out="$RUNS/v41-ownership-w$1.tsv" ckpt=tests/server/models/checkpoints/deepseek_v4_1
