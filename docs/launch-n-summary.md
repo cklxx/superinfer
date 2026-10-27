@@ -92,7 +92,7 @@ The plan has 901 ops and 1103.05 GB of parameters (BF16). `shard_plan(plan, 8)` 
    - In the full plan, a cut also carries index_topk's `out` (1×512) and kv_compress's `kv_cache_c` (32×64×528 or 64×64×528), because later layers read the latest producer of those names.
    - From rank 4 on, a cut also carries index_k_store's `k` (64×64×128) and `k_scale` (64×64). For example, layer 20's `kv_cache_c` is read up to layer 39.
    - Moving whole caches every token would be expensive. A device run should either check whether those reads are meant to cross layers (the same open question as item 4 of `docs/glue6-fe-summary.md`), or replicate the cache producer on each rank.
-   - None of this runs on CPU: the compressed layers' glue has no CPU maths, so only the tiny dense, window-only plan executes end to end.
+   - The compressed layers' glue has CPU maths since the CSA/HCA reference (`adapters/cpu/runtime.py`); a pipeline cut of a compressed plan has not been run on CPU.
 4. **Pipeline only.** One token goes through the ranks one after another, so N ranks add memory, not speed. Tensor or expert parallelism inside a rank is not attempted.
 
 ## Full-plan registration: 901 of 901 ops (no GPU)

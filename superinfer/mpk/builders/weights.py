@@ -739,7 +739,7 @@ def synthetic_config(layers: int, experts: int, *, tiny: bool = False,
     """The V4.1 fixture config with `num_hidden_layers` and `n_routed_experts` reduced, per-layer lists cut.
 
     `tiny`: the widths in TINY_WIDTHS, every main layer dense (compress_ratio 0), native tokenizer compatibility.
-    The plan's compressed layers run compressor and indexer glue that no runtime executes yet. `widths` overrides
+    The CPU runtime executes the compressed layers too (compress_ratios through `widths`). `widths` overrides
     text_config keys after that (o_groups 8, so a tiny checkpoint cuts over 8 tensor-parallel ranks)."""
     cfg = json.loads(FIXTURE_CONFIG.read_text())
     t = cfg["text_config"]
