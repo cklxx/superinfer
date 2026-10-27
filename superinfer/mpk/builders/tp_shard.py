@@ -30,6 +30,10 @@ What rank r of N holds (design section 3, the (8,8,8) row):
   vocab), +0 elsewhere; `argmax_allreduce` sums the slots, which delivers every rank's candidates exactly (the
   device collectives move bf16 only, and a byte is exact in bf16); `argmax_unpack` hands them to argmax_reduce,
   slot 0 first, so a tie goes to the lowest index. Embedding and final norm are replicated.
+* the DSpark heads' Markov chain (builders/dspark_heads.py, the step graph's back part): it reads the draft pass's
+  logits, which the cut leaves vocab-parallel, so each row's Markov head holds the same rows [r V/N, (r+1) V/N) of
+  its weight and adds them to the rank's logits slice, and its argmax takes the slotted allreduce as the head's
+  does. Its embeddings, the confidence head and the collect read whole tokens: replicated.
 * Engram: rows [r n/N, (r+1) n/N) of each layer's table (`gathers` names the layers). The plan has no Engram op
   (`_UNMODELED_SPARSE["engram_layer_ids"]`), so the two gathers are named here and are not plan ops; the tables'
   bytes are counted in `rank_bytes`.
@@ -52,6 +56,9 @@ from superinfer.mpk.builders.deepseek_v4_1 import DTYPE_BYTES, SM90_TASKS, PlanO
 from superinfer.mpk.builders.shard import ShardError
 
 WORLD = 8
+# The vocab-parallel argmax ops and their DSpark Markov-chain counterparts (one row each, builders/dspark_heads.py).
+ARGMAX_PARTIAL = ("argmax_partial", "dspark_markov_argmax")
+ARGMAX_REDUCE = ("argmax_reduce", "dspark_markov_token")
 # The ops inserted into a rank plan. `allreduce` sums the stream's partials; `argmax_allreduce` the slotted argmax.
 ALLREDUCE_OPS = ("allreduce", "argmax_allreduce")
 # The slotted argmax's other inserted ops, and the bf16 byte lanes of one candidate: 4 for the value's fp32 bits, 4
@@ -60,13 +67,14 @@ ARGMAX_SLOT_OPS = ("argmax_pack", "argmax_unpack")
 SLOT_LANES = 8
 
 # Checkpoint tensors (release names; a scale cuts like its codes) cut along rows, along columns, by expert, by head.
-_ROW = re.compile(r"\.attn\.wq_b\.|\.attn\.wo_a\.|\.shared_experts\.w[13]\.|^head\.|\.engram\.embed\.")
+_ROW = re.compile(r"\.attn\.wq_b\.|\.attn\.wo_a\.|\.shared_experts\.w[13]\.|^head\.|\.engram\.embed\.|"
+                  r"\.markov_head\.head\.")
 _COL = re.compile(r"\.attn\.wo_b\.|\.shared_experts\.w2\.")
 _SINK = re.compile(r"\.attn\.attn_sink$")
 _EXPERT = re.compile(r"\.experts\.(\d+)\.")
 # Plan weights the cut changes; a mapped tensor feeding one must match a rule above, or the rank would hold it whole.
 _CUT_WEIGHTS = {"Wq.B", "Wv.group", "out_proj", "attn_sink", "shared_experts.w13", "shared_experts.w2",
-                "experts.w13", "experts.w2", "lm_head"}
+                "experts.w13", "experts.w2", "lm_head", "dspark.markov_head"}
 _WIDTH = {"BF16": 2, "F16": 2, "F32": 4, "F8_E4M3": 1, "I8": 1, "U8": 1, "F8_E8M0": 1}
 
 
@@ -188,32 +196,41 @@ def tp_shard(plan: Any, rank: int, world: int = WORLD, *, config: Mapping[str, A
         elif name == "lm_head":
             cut = _cut(op, nbytes, outputs={"logits": (b, vocab)}, weights={"lm_head": (vocab, h)},
                        notes=(f"vocab rows [{lo_v}, {lo_v + vocab})",))
-        elif name == "argmax_partial":
+        elif name == "dspark_markov_head":
+            res = op.attrs["residual"]  # the draft's logits row: this rank's slice
+            (e,) = [key for key in op.inputs if key != res]
+            (dst,) = op.outputs
+            rows = op.outputs[dst][0]
+            cut = _cut(op, nbytes, inputs={e: op.inputs[e], res: (rows, vocab)}, outputs={dst: (rows, vocab)},
+                       weights={"dspark.markov_head": (vocab, op.weights["dspark.markov_head"][1])},
+                       notes=(f"vocab rows [{lo_v}, {lo_v + vocab}), added to the rank's logits slice",))
+        elif name in ARGMAX_PARTIAL:
             tasks = op.outputs["partial_value"][1]
             if vocab % tasks:
                 raise ShardError(f"world={world}: {vocab} vocab rows per rank do not split over {tasks} argmax tasks")
-            cut = _cut(op, nbytes, inputs={"logits": (b, vocab)},
+            ((src, (rows, _)),) = op.inputs.items()
+            cut = _cut(op, nbytes, inputs={src: (rows, vocab)},
                        notes=(f"indices into this rank's rows; argmax_pack offsets them by {lo_v}",))
-        elif name == "argmax_reduce":
-            tasks = op.inputs["partial_value"][1]
-            slots = {"partial_value": (b, world * tasks), "partial_index": (b, world * tasks)}
+        elif name in ARGMAX_REDUCE:
+            rows, tasks = op.inputs["partial_value"]
+            slots = {"partial_value": (rows, world * tasks), "partial_index": (rows, world * tasks)}
             cut = _cut(op, nbytes, inputs=slots)
         emit(cut if cut is not None else op, op.index)
         if name in ("o_proj", "moe_combine"):
             emit(_op_bytes(_allreduce(op, world, b, h), nbytes), None)
-        elif name == "argmax_partial":
-            tasks = op.outputs["partial_value"][1]
+        elif name in ARGMAX_PARTIAL:
+            rows, tasks = op.outputs["partial_value"]
             width = world * tasks * SLOT_LANES
-            whole = {"partial_value": (b, world * tasks), "partial_index": (b, world * tasks)}
+            whole = {"partial_value": (rows, world * tasks), "partial_index": (rows, world * tasks)}
             for inserted in (
-                    PlanOp("argmax_pack", op.stage, None, inputs=dict(op.outputs), outputs={"argmax_slots": (b, width)},
-                           layer=op.layer,
+                    PlanOp("argmax_pack", op.stage, None, inputs=dict(op.outputs),
+                           outputs={"argmax_slots": (rows, width)}, layer=op.layer,
                            notes=(f"rank {rank}'s {tasks} (value, index) candidates as {SLOT_LANES} byte lanes each "
                                   f"in slot {rank} of {world}, +0 elsewhere; indices offset by {lo_v}",)),
-                    PlanOp("argmax_allreduce", op.stage, None, inputs={"argmax_slots": (b, width)},
-                           outputs={"argmax_slots": (b, width)}, layer=op.layer,
+                    PlanOp("argmax_allreduce", op.stage, None, inputs={"argmax_slots": (rows, width)},
+                           outputs={"argmax_slots": (rows, width)}, layer=op.layer,
                            notes=("a bf16 sum in which every other rank adds +0: every byte lane arrives exact",)),
-                    PlanOp("argmax_unpack", op.stage, None, inputs={"argmax_slots": (b, width)}, outputs=whole,
+                    PlanOp("argmax_unpack", op.stage, None, inputs={"argmax_slots": (rows, width)}, outputs=whole,
                            layer=op.layer, notes=("every rank's candidates, slot order, for argmax_reduce",))):
                 emit(_op_bytes(inserted, nbytes), None)
     ops = [replace(op, index=i) for i, op in enumerate(ops)]
@@ -237,13 +254,13 @@ def tp_shards(plan: Any, world: int = WORLD, *, config: Mapping[str, Any] | None
 
 def check_tp_shards(plan: Any, shards: Sequence[TPShard]) -> None:
     """ShardError unless every rank plan is the plan op for op (each source once, in order) plus one allreduce after
-    every o_proj and every moe_combine and the argmax one (if any), the ranks run the same op sequence, and their expert and
+    every o_proj and every moe_combine and one per argmax (the head's, if any, and each Markov row's), the ranks run the same op sequence, and their expert and
     vocab ranges tile the plan's exactly."""
     world = len(shards)
     v = {k: val for k, (val, _) in plan.derived.items()}
-    # the argmax one when the plan has an argmax (the DSpark draft pass ends at its rank-local logits)
-    want = sum(op.name in ("o_proj", "moe_combine") for op in plan.ops)
-    want += any(op.name == "argmax_partial" for op in plan.ops)
+    # one per argmax: the head's when the plan has one (the DSpark draft pass ends at its rank-local logits), and
+    # each row's of the DSpark Markov chain
+    want = sum(op.name in ("o_proj", "moe_combine", *ARGMAX_PARTIAL) for op in plan.ops)
     for shard in shards:
         cut = [i for i in shard.source if i is not None]
         if cut != [op.index for op in plan.ops]:
@@ -251,7 +268,7 @@ def check_tp_shards(plan: Any, shards: Sequence[TPShard]) -> None:
                              "in order")
         if len(shard.allreduces) != want:
             raise ShardError(f"rank {shard.rank}: {len(shard.allreduces)} allreduce ops, expected {want} (one per "
-                             "o_proj and per moe_combine, plus the argmax)")
+                             "o_proj and per moe_combine, plus one per argmax)")
         names = [(op.name, op.layer) for op in shard.plan.ops]
         if names != [(op.name, op.layer) for op in shards[0].plan.ops]:
             raise ShardError(f"rank {shard.rank}: its op sequence differs from rank 0's; ranks run in lockstep")

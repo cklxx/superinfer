@@ -693,9 +693,10 @@ def _linear_residual(w: _Wiring, op: Any) -> None:
     if operand is not None:
         _linear_packed(w, w.input(op, src), operand, w.output(op, dst), op.repeat, residual)
         return
+    # on a rank, the stream's residual is added once (rank 0), a Markov head's logits slice by every rank
     w.pk.linear_with_residual_layer(input=w.input(op, src), weight=w.weight(op, key), residual=residual,
                                     output=w.output(op, dst), grid_dim=(_linear_tasks(residual.dim(1)), 1, 1),
-                                    block_dim=BLOCK)
+                                    block_dim=BLOCK, add_residual_once=res == "residual")
 
 
 def _shared_w13_swiglu(w: _Wiring, op: Any, src: str, key: str) -> None:
@@ -1874,6 +1875,7 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
     return WiredKernel(pk, torch, meta, output_dir, length)
 
 
+
 def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weights: Mapping[tuple[int, str], Any],
               *, length: int, device: str, configuration: tuple[int, int],
               shard: Any = None, host_tables: Mapping[int, Any] | None = None,
@@ -1885,19 +1887,20 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     from it, and its allreduce ops register as collectives. `extra_meta`: caller-made meta tensors (the Engram
     compression lut, `engram_token_table`). `more`: further (plan, steps, weights) registered after `plan`'s into
     the same kernel, each with its own wiring (its plan's dims and weights) over one tensor namespace, so a part's
-    input binds to an earlier part's output of that name (the DSpark step graph, builders/dspark_graph.py).
+    input binds to an earlier part's output of that name (the DSpark step graph, builders/dspark_graph.py); a fourth
+    element is the part's own shard (None: replicated), else it shares `shard`. The allreduce counts are the parts'.
     `spec_k`: the kernel runs MPK_SPEC_DECODE with k drafts (Eagle3Config), batched tokens the widest part's rows."""
-    parts = ((plan, steps, weights), *more)
-    for part, _, _ in parts:
+    parts = [(plan, steps, weights, shard), *(entry if len(entry) == 4 else (*entry, shard) for entry in more)]
+    for part, *_ in parts:
         require_engram_support(part)
     import torch
 
     from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
 
     pages = -(-length // PAGE_SIZE)
-    rows = max(getattr(part, "rows", 1) for part, _, _ in parts)
+    rows = max(getattr(part, "rows", 1) for part, *_ in parts)
     meta = _meta_tensors(torch, length, pages, device, rows=rows) | dict(extra_meta or {})
-    for op in (op for part, _, _ in parts for op in part.ops):  # an Engram module's host-fed inputs: zeroed buffers
+    for op in (op for part, *_ in parts for op in part.ops):  # an Engram module's host-fed inputs: zeroed buffers
         # the caller writes before each launch
         # an op's position base (attrs["position_from"], patch 0026) is a module input too, int32 (1,)
         base = {op.attrs["position_from"]: (1,)} if op.attrs.get("position_from") else {}
@@ -1922,11 +1925,12 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     env: dict[str, Any] = {}
     created: set[str] = set()
     pk.module_inputs_fed = fed = set()
-    for n, (part, part_steps, part_weights) in enumerate(parts):
-        w = _Wiring(pk, pkm, torch, part, part_weights, meta, shard=shard, host_tables=host_tables)
+    wirings = []
+    for n, (part, part_steps, part_weights, part_shard) in enumerate(parts):
+        w = _Wiring(pk, pkm, torch, part, part_weights, meta, shard=part_shard, host_tables=host_tables)
         w.env, w.created, w.fed = env, created, fed  # one namespace: a later part reads an earlier part's outputs
         w.prefix = f"p{n}_" if n else ""
-        wiring = wiring if part is not plan else w  # the first part's counts (its allreduces) are the kernel's
+        wirings.append(w)
         for op, _kernel, register in part_steps:
             register(w, op)
         if spec_k is not None and "token" in env:  # the verify pass's argmax ids are the step's target ids
@@ -1938,14 +1942,14 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
                 and w._name(op, next(iter(op.outputs))) not in created]
         if lost:
             raise WiringError(f"MPK wiring: no task writes the DSpark output of {', '.join(lost)}")
-    pk.registered_allreduces = wiring.allreduce_tasks
-    pk.registered_allreduce_tiles = wiring.allreduce_tiles
-    pk.registered_allreduce_tasks = wiring.allreduce_task_count
-    pk.allreduce_strategy = wiring.allreduce_strategy
+    pk.registered_allreduces = sum(w.allreduce_tasks for w in wirings)
+    pk.registered_allreduce_tiles = tiles = max(w.allreduce_tiles for w in wirings)
+    pk.registered_allreduce_tasks = sum(w.allreduce_task_count for w in wirings)
+    pk.allreduce_strategy = next((w.allreduce_strategy for w in wirings if w.allreduce_strategy), None)
     # allreduce.cuh indexes teams[task_offset]; init_persistent_kernel creates allocate_nvshmem_teams of them
-    if pk.allocate_nvshmem_teams < wiring.allreduce_tiles:
+    if pk.allocate_nvshmem_teams < tiles:
         raise WiringError(f"MPK wiring: {pk.allocate_nvshmem_teams} NVSHMEM teams for allreduce task offsets "
-                          f"0..{wiring.allreduce_tiles - 1}: a tile task would read a team past the allocated array")
+                          f"0..{tiles - 1}: a tile task would read a team past the allocated array")
     return pk, meta
 
 
@@ -2675,11 +2679,14 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
 
 def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *, target_cc: int = 90,
                         num_sms: int = 132, compile_to: Path | None = None, drop_engram: bool = False,
-                        packed_release: bool = False) -> int:
+                        packed_release: bool = False, world: int = 1, rank: int = 0) -> int:
     """`--register-only CONFIG --packed --dspark-graph K`: the DSpark step graph (builders/dspark_graph.py) registered
-    into one offline kernel of K + 1 batched tokens under MPK_SPEC_DECODE (Eagle3Config), world 1, from a config.json
+    into one offline kernel of K + 1 batched tokens under MPK_SPEC_DECODE (Eagle3Config), from a config.json
     against the release headers (packed placeholders, as register_only), the draft part's weights the release's
     mtp.* tensors (dspark_draft.offset_index). Each part resolves on its own plan; the parts share one namespace.
+    `world` > 1: rank `rank` of the (world, world, world) cut. The target, the draft and the back part are cut
+    (tp_shard: the draft at its own experts, the back's Markov chain vocab-parallel over the draft's logits slice),
+    the front is replicated (its inputs are whole after the target's allreduces), each part's weights its slices.
     `compile_to` then compiles the kernel through nvcc (`_compile_through_nvcc`), never launched."""
     import types
 
@@ -2694,13 +2701,23 @@ def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *,
     cfg = json.loads(source.read_text())
     graph = dspark_graph.build_dspark_graph(cfg, k=k, seq_len=len(prompt), max_new=tokens,
                                             drop_engram_layers=drop_engram)
+    shards: dict[str, Any] = {}
+    if world > 1:
+        from superinfer.mpk.builders.tp_shard import tp_shard
+
+        for name, plan in graph.parts:
+            if name != "front":
+                shards[name] = tp_shard(plan, rank, world,
+                                        config=dspark_draft.draft_config(cfg) if name == "draft" else cfg)
+        print(f"REGISTER-ONLY rank {rank} of {world}: "
+              + ", ".join(f"{name} experts {shard.experts} vocab {shard.vocab} {len(shard.allreduces)} allreduces"
+                          for name, shard in shards.items()) + ", front replicated")
     print(f"REGISTER-ONLY: offline, no compile, no launch; DSpark step graph k={k}: "
           + ", ".join(f"{name} {len(plan.ops)} ops" for name, plan in graph.parts))
     props = types.SimpleNamespace(major=target_cc // 10, minor=target_cc % 10, multi_processor_count=num_sms,
                                   name=f"stub sm_{target_cc} ({num_sms} SMs)", total_memory=0)
     real_props = torch.cuda.get_device_properties
     torch.cuda.get_device_properties = lambda *a, **kw: props
-    total = sum(len(plan.ops) for _, plan in graph.parts)
     done = 0
 
     def counted(register: Callable[..., None]) -> Callable[..., None]:
@@ -2714,18 +2731,30 @@ def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *,
         configuration = get_configurations_from_gpu(0)
         index = plan_weights.release_index(cfg)
         parts = []
-        for name, plan in graph.parts:
+        for name, whole in graph.parts:
             part_index = dspark_draft.offset_index(index) if name == "draft" else index
-            weights = _placeholder_weights(torch, plan, plan_weights.map_parameters(part_index, plan))
-            parts.append((plan, [(op, kernel, counted(fn)) for op, kernel, fn in resolve(plan)], weights))
+            pmap = plan_weights.map_parameters(part_index, whole)
+            shard = shards.get(name)
+            plan = whole if shard is None else shard.plan
+            if shard is not None:
+                from superinfer.mpk.builders.tp_shard import rank_parameters
+
+                pmap = rank_parameters(pmap, whole, shard)
+            weights = _placeholder_weights(torch, plan, pmap)
+            parts.append((plan, [(op, kernel, counted(fn)) for op, kernel, fn in resolve(plan)], weights, shard))
+        total = sum(len(plan.ops) for plan, *_ in parts)
         try:
-            pk, _ = _register(*parts[0], length=len(prompt) + tokens, device="cpu", configuration=configuration,
-                              more=tuple(parts[1:]), spec_k=k)
+            pk, _ = _register(*parts[0][:3], length=len(prompt) + tokens, device="cpu", configuration=configuration,
+                              shard=parts[0][3], more=tuple(parts[1:]), spec_k=k)
         except WiringError as exc:
             print(f"REGISTER-ONLY refused after {done} of {total} ops: {exc}")
             return 1
         print(f"REGISTER-ONLY step graph: max_num_batched_tokens {pk.max_num_batched_tokens}, spec decode "
               f"{pk.spec_decode_config.method} k={pk.spec_decode_config.spec_length}")
+        if shards:
+            print(f"REGISTER-ONLY world_size {pk.world_size} mpi_rank {pk.mpi_rank}: {pk.registered_allreduces} "
+                  f"allreduces, {pk.registered_allreduce_tasks} tasks ({pk.allreduce_strategy}), NVSHMEM teams "
+                  f"{pk.allocate_nvshmem_teams} >= {pk.registered_allreduce_tiles}")
         # every other cross-part name binds to its producer: a heads input left on its zeroed buffer reads nothing
         host = {dspark_draft.BLOCK_TOKENS, dspark_step.PREV_DRAFTS, dspark_step.ACCEPT_HIST}
         print(f"REGISTER-ONLY step graph host-fed inputs: {', '.join(sorted(pk.module_inputs_fed))}")
@@ -2791,7 +2820,7 @@ def main(argv: list[str] | None = None) -> int:
                         "(dspark_heads.mark_features), the verify pass at --rows k + 1")
     p.add_argument("--dspark-graph", type=int, metavar="K",
                    help="with --register-only CONFIG --packed: the DSpark step graph for K drafts (builders/"
-                        "dspark_graph.py), one kernel of K + 1 batched tokens under MPK_SPEC_DECODE, world 1")
+                        "dspark_graph.py), one kernel of K + 1 batched tokens under MPK_SPEC_DECODE (any --world)")
     p.add_argument("--dspark-draft", type=int, metavar="K",
                    help="with --register-only CONFIG: the DSpark draft block pass over K rows (any --world)")
     p.add_argument("--target-cc", type=int, default=90)
@@ -2824,7 +2853,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.register_only and a.dspark_graph is not None:
         return step_graph_register(a.register_only, a.dspark_graph, a.tokens, [int(t) for t in a.prompt.split(",")],
                                    target_cc=a.target_cc, num_sms=a.num_sms, compile_to=a.compile_to,
-                                   drop_engram=a.drop_engram, packed_release=a.packed)
+                                   drop_engram=a.drop_engram, packed_release=a.packed, world=a.world, rank=a.rank)
     if a.register_only:
         prompt = [0] * a.seq_len if a.seq_len else [int(t) for t in a.prompt.split(",")]
         return register_only(a.register_only, a.tokens, prompt,
