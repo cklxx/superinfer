@@ -457,15 +457,52 @@ def _rows(w: _Wiring) -> bool:
     return getattr(w.plan, "rows", 1) > 1
 
 
+# A norm the packed linear reading it recomputes as its prologue (v41_linear_packed_norm_sm90, E1): q_a_norm into
+# q_b_proj. The linear then waits for the norm's input, not for a norm task, one hop less per layer on the decode
+# chain; the norm task stays only for another reader (index_q_proj on an index layer), off q_b_proj's path.
+# MPK_PRENORM=0 keeps the two tasks (the A/B of the hop it saves).
+PRENORM = {"q_a_norm": "q_b_proj"}
+
+
+def _prenorm(w: _Wiring, op: Any) -> tuple[Any | None, bool]:
+    """(the packed linear that takes `op` as its prologue, whether another op still reads `op`'s output), or
+    (None, True) to register `op` as it is."""
+    if os.environ.get("MPK_PRENORM", "1") not in ("0", "1"):
+        raise WiringError(f"MPK wiring: MPK_PRENORM={os.environ['MPK_PRENORM']!r}; expected 0 or 1")
+    if os.environ.get("MPK_PRENORM", "1") == "0":
+        return None, True
+    (dst,) = op.outputs
+    ops = w.plan.ops
+    at = op.index if op.index < len(ops) and ops[op.index] is op else next(i for i, o in enumerate(ops) if o is op)
+    readers = []
+    for later in ops[at + 1:]:
+        if dst in later.inputs:
+            readers.append(later)
+        if dst in later.outputs:
+            break
+    target = next((r for r in readers if r.name == PRENORM.get(op.name)), None)
+    if target is None or target.repeat > 1:
+        return None, True
+    (wkey,) = target.weights
+    if SM90_PACKED_FORMATS.get(getattr(w.weights.get((target.index, wkey)), "fmt", None)) is None:
+        return None, True  # a BF16 weight: linear_swapAB, no prologue
+    return target, len(readers) > 1
+
+
 def _rmsnorm(w: _Wiring, op: Any) -> None:
     if op.index in w.fused:  # the epilogue of the hc_pre_apply before it (norm_epilogues)
         return
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights
-    x = w.input(op, src)
+    x, gamma = w.input(op, src), w.weight(op, key)
+    target, keep = _prenorm(w, op)
+    if target is not None:
+        w.prenorm[target.index] = (x, gamma)
+        if not keep:
+            return
     # one task over the R rows steps them by the width (rms_norm_hopper_impl): an input whose rows are further apart
     # (q_a, a narrow of q_a_kv) keeps one row a task, the split honouring the view
     rows = _rows(w) and x.stride[0] == x.dim(1)
-    w.pk.rmsnorm_layer(input=x, weight=w.weight(op, key), output=w.output(op, dst),
+    w.pk.rmsnorm_layer(input=x, weight=gamma, output=w.output(op, dst),
                        grid_dim=(1 if rows else w.pk.max_num_batched_tokens, 1, 1), block_dim=BLOCK,
                        rows_bounded=rows)
 
@@ -500,6 +537,14 @@ def _linear(w: _Wiring, op: Any) -> None:
         _shared_w13_swiglu(w, op, src, key)
         return
     operand = w.packed(op, key)
+    if operand is not None and op.index in w.prenorm:  # q_b_proj with q_a_norm as its prologue (PRENORM)
+        x, gamma = w.prenorm.pop(op.index)
+        codes, scale, fmt = operand
+        out = w.output(op, dst)
+        w.pk.v41_linear_packed_norm_layer(input=x, gamma=gamma, weight=codes, scale=scale, output=out,
+                                          grid_dim=(out.dim(1) // _packed_rows(out.dim(1), PACKED_LINEAR_TASKS), 1, 1),
+                                          block_dim=BLOCK, fmt=fmt, rows_bounded=_rows(w))
+        return
     if operand is not None:
         _linear_packed(w, w.input(op, src), operand, w.output(op, dst), op.repeat)
         return
@@ -1085,6 +1130,7 @@ class _Wiring:
         self.fused = {norm.index for norm in self.epilogues.values()}  # their registrations add no task
         self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
+        self.prenorm: dict[int, tuple[Any, Any]] = {}  # a packed linear's op index -> (its norm's input, weight)
 
     @staticmethod
     def _name(op: Any, key: str) -> str:
