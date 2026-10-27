@@ -7,9 +7,9 @@ Over every tensor of tensors.tsv (the main stack and mtp.*, `{e}` rows expanded 
 (c) every tensor deliberately replicated is listed by name in REPLICATED with the bytes it duplicates and why;
     strict ownership lists none;
 and: every tensor the serving cut replicates is listed in SERVING_REPLICAS under the collective it avoids;
-FP8 codes and their scales are cut on the same 32-row blocks; the committed map
-(docs/reports/artifacts/v41-ownership-w8.tsv) is what the code produces; today's tp_shard cut, for the record,
-holds 2,403,743,168 B per rank that every other rank also holds.
+FP8 codes and their scales are cut on the same 32-row blocks; today's tp_shard cut, for the record, holds
+2,403,743,168 B per rank that every other rank also holds. That the committed maps (v41-ownership-w{4,8}.tsv) are
+what the code produces is a scripts/gate.sh check (ownership-w4, ownership-w8).
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from superinfer.mpk.builders.tp_shard import _WIDTH, rank_slice, read_tensor_tab
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKPOINT = ROOT / "tests/server/models/checkpoints/deepseek_v4_1"
-ARTIFACT = ROOT / "docs/reports/artifacts/v41-ownership-w8.tsv"
 T = json.loads((CHECKPOINT / "config.json").read_text())["text_config"]
 WORLD = 8
 TOTAL = 509_315_486_040  # every tensor of tensors.tsv at its stored width
@@ -128,19 +127,6 @@ def test_replication_is_listed_by_name_with_bytes_and_reason(tensors):
         hits = [(n, d, s) for n, d, s in tensors if re.search(pattern, n)]
         assert hits and reason.strip(), pattern
     assert all(len(ownership.owners(n, d, s, WORLD, _experts(n))) <= WORLD for n, d, s in tensors[:2000])
-
-
-@pytest.mark.portable
-@pytest.mark.parametrize("world", [4, 8])
-def test_the_committed_map_is_what_the_code_produces(world):
-    table = ownership.ownership_table(ownership.read_rows(str(CHECKPOINT / "tensors.tsv")), world,
-                                      n_main=T["n_routed_experts"], n_mtp=T["dspark_n_routed_experts"])
-    assert ARTIFACT.with_name(f"v41-ownership-w{world}.tsv").read_text() == ownership.format_table(table)
-    assert sum(t.nbytes for t in table) == TOTAL
-    per_rank = [sum(t.rank_bytes(r) for t in table) for r in range(world)]
-    assert sum(per_rank) == TOTAL
-    # strict ownership at world 4: 127.329 GB each, twice world 8's 63.664
-    assert all(abs(b / 1e9 - {4: 127.329, 8: 63.664}[world]) < 0.001 for b in per_rank), per_rank
 
 
 @pytest.mark.portable
