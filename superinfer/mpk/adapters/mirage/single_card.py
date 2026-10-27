@@ -604,7 +604,7 @@ def target_plan(world: int, protocol: Protocol | None = None, *, fixture_root: P
             "alpha is not inherited)")
     elif world > 1:
         log(f"DRY collective time at alpha {alpha} us: {collectives[0]} x {alpha} us = "
-            f"{collectives[0] * alpha / 1e3:.3f} ms per token (derived, docs/reports/alpha-measured-8xh200.md)")
+            f"{collectives[0] * alpha / 1e3:.3f} ms per token (derived from the {world}-rank alpha report)")
     tensors = [(n, info.dtype, info.shape) for n, info in index.tensors.items()]
     experts = plan.derived["n_routed_experts"][0]
     stored = max(rank_bytes(tensors, rank, world, experts) for rank in range(world))
@@ -1042,8 +1042,10 @@ class BenchParser(argparse.ArgumentParser):
         raise Refused(message)
 
 
-def bench(argv: list[str], *, alpha: float | None = None) -> int:
-    """Run both layouts and emit exactly one smoke-compatible REPORT JSON line per attempted layout."""
+def bench(argv: list[str], *, alpha: float | None = None, alpha_four: dict[str, Any] | None = None) -> int:
+    """Run both layouts and emit exactly one smoke-compatible REPORT JSON line per attempted layout. `alpha` is the
+    8-rank alpha; `alpha_four` {alpha_us, source, label} the measured 4-rank one (scripts/nvshmem-alpha.sh), else
+    world 4's collective time is n/a."""
     try:
         p = BenchParser(description="W4A8 base bench: single-card fixture and eight-card (8,8,8) release shard")
         p.add_argument("--fixture", type=Path, default=FIXTURE_DIR)
@@ -1068,7 +1070,9 @@ def bench(argv: list[str], *, alpha: float | None = None) -> int:
         refusals = []
         failures = []
         for world in worlds:
-            at = None if world == 4 else alpha  # the measured alpha is 8-rank; world 4 has none, world 1 has no collectives
+            # each world its own alpha, never inherited; world 1 has no collectives
+            at = (alpha_four["alpha_us"] if alpha_four else None) if world == 4 else alpha
+            four = world == 4 and alpha_four is not None
             report = {"protocol": asdict(protocol), "engine": ENGINE, "runtime": "cpu" if a.dry_run else "mirage",
                       "dtype": "bf16", "weights": "w4a8", "layout": [world] * 3, "cards": world,
                       "dry_run": a.dry_run, "commit": _commit(), "ttft_ms": None, "itl_p50_ms": None,
@@ -1080,8 +1084,10 @@ def bench(argv: list[str], *, alpha: float | None = None) -> int:
                 report.update(cut["target"])
                 report.update(collective_ms=None if at is None else round(cut["target"]["collective_count"] * at / 1000, 8),
                               collective_alpha_us=at,
-                              collective_time_source="NCCL alpha estimate per token; not measured Mirage time",
-                              collective_alpha_source="docs/reports/alpha-measured-8xh200.md",
+                              collective_time_source=(f"{alpha_four['label']} per token" if four else
+                                                      "NCCL alpha estimate per token") + "; not measured Mirage time",
+                              collective_alpha_source=alpha_four["source"] if four else
+                              "docs/reports/alpha-measured-8xh200.md",
                               peak_hbm_scope="max per card")
                 if a.dry_run:
                     measured, dry_reason, refusal = dry_run(protocol, world=world,
