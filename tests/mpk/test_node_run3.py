@@ -20,6 +20,7 @@ STUBS = {
     "NODE_RUN_REF_L2": "echo 'REFERENCE-CHECK: PASS 2 layers'",
     "NODE_RUN_REF_L4": "echo started; sleep 60",
     "NODE_RUN_REF_FULL": "echo 'REFERENCE-CHECK full: PASS 40 layers'",
+    "NODE_RUN_PROFILE": "echo 'MPK-PROFILE: PASS'",
     "NODE_RUN_BENCH": "echo 'NODE-RUN four: PASS /bench'",
     "NODE_RUN_BENCH_LOCAL": "echo 'BENCH-eight-W4A8: PASS DIAG local allreduce'; echo 'NODE-RUN four: FAIL evidence'; exit 1",
     "NODE_RUN_COLLECT": "echo 'COLLECT final: 0123456789abcdef0123456789abcdef  /w/collect-final.tar.gz 1G'",
@@ -37,11 +38,11 @@ def run3(tmp_path: Path, *args: str, **env: str) -> tuple[subprocess.CompletedPr
 def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_step(tmp_path):
     done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", NODE_RUN3_BUDGET_MIN="100", **STUBS)
     assert status == {"setup": "PASS", "selftest": "PASS", "alpha": "FAIL", "ref-l2": "PASS", "ref-l4": "TIMEOUT",
-                      "ref-full": "SKIP", "profile": "SKIP", "bench": "PASS", "bench-local": "PASS", "collect": "PASS"}
-    assert "NODE-RUN3: plan 158 min estimated with ref-full, 118 without" in done.stdout
+                      "ref-full": "SKIP", "profile": "PASS", "bench": "PASS", "bench-local": "PASS", "collect": "PASS"}
+    assert "NODE-RUN3: plan 168 min estimated with ref-full, 128 without" in done.stdout
     assert "no time: T+0 + 40 min and the later steps' estimates pass the budget T+100" in done.stdout
     assert done.returncode == 1
-    assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 6 PASS, 1 FAIL, 1 TIMEOUT, 2 SKIP of 10 steps")
+    assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 7 PASS, 1 FAIL, 1 TIMEOUT, 1 SKIP of 10 steps")
 
 
 def _four_sm90_cards() -> bool:

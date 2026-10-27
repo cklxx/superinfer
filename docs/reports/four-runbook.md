@@ -129,13 +129,13 @@ It prints the plan first, then `STEP <n> <name>: …` as each step starts and en
 | 4 | ref-l2 | 15 | 25 | `node-reference-check.sh` (layers 0–1, 64 in; it also installs the reference venv) | `REFERENCE-CHECK:` |
 | 5 | ref-l4 | 10 | 15 | `node-reference-check.sh --layers 4` (1100 in) | `REFERENCE-CHECK layers 4:` |
 | 6 | ref-full | 40 | 45 | `node-reference-check.sh --full`, only if the budget still holds it and every later step | `REFERENCE-CHECK full:` |
-| 7 | profile | 10 | 15 | `node-profile.sh`, SKIP when it is not in the tree | its PASS/FAIL line |
+| 7 | profile | 20 | 25 | `node-profile.sh` (a load and a compile before its first token: ~6.5 + ~5 min in run 2), SKIP when it is not in the tree | `MPK-PROFILE:` |
 | 8 | bench | 25 | 95 | `node-run.sh four --bench-only`: 2048 + 256, BENCH_WARMUP=2, `--alpha-report` from step 3 when it passed, the hang watch, the evidence | `NODE-RUN four:` |
 | 9 | bench-local | 25 | 95 | the same with `W4A8_DIAG_LOCAL_ALLREDUCE=1`, for the collective A/B | `BENCH-eight-W4A8: … DIAG …` |
 | 10 | collect | 3 | 10 | `node-collect.sh final` | `COLLECT final: <md5> …` |
 
-The estimates add up to 118 min without ref-full and 158 min with it. Copying the source in and pulling the tarball
-out add about 15 min. At $23.93/h that is about $53 (133 min) or $69 (173 min). This is longer than stage four's
+The estimates add up to 128 min without ref-full and 168 min with it. Copying the source in and pulling the tarball
+out add about 15 min. At $23.93/h that is about $57 (143 min) or $73 (183 min); at the $14.90/h of the last France host, $36 or $45. This is longer than stage four's
 T+130, so size the rental to the plan. `NODE_RUN3_BUDGET_MIN` (default 180, counted from `NODE_T0`) only decides
 ref-full: the step runs when T+now, plus its 40 min, plus the later steps' estimates fit in the budget. Otherwise it
 is `SKIP no time: …`. A timeout is the step's own cap, not the plan's. Nothing in the plan destroys the instance:
@@ -155,7 +155,7 @@ Desktop proof: `NODE_RUN_<STEP>` (for example `NODE_RUN_SETUP`, `NODE_RUN_REF_L2
 replaces a step's command, and `NODE_RUN3_TIMEOUT_S` sets every step's timeout. In `tests/mpk/test_node_run3.py`:
 
 - a stubbed plan with a FAIL, a timeout and a budget too small for ref-full ends
-  `NODE-RUN3: 6 PASS, 1 FAIL, 1 TIMEOUT, 2 SKIP of 10 steps`;
+  `NODE-RUN3: 7 PASS, 1 FAIL, 1 TIMEOUT, 1 SKIP of 10 steps`;
 - with `--cpu`, the real setup fails at the T+30 gate naming the cards. Both real benches fail by name in the bench's
   preflight, and the plan still runs every step after them.
 
