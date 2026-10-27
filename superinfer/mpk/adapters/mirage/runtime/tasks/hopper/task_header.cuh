@@ -8,6 +8,8 @@
 
 #ifdef USE_NVSHMEM
 #include "tasks/ampere/allreduce.cuh"
+// nvshmem_tile_allreduce: 63af900 includes it for blackwell only, so a world > 1 sm_90a build did not compile
+#include "tasks/hopper/allreduce.cuh"
 #endif // USE_NVSHMEM
 
 // Hopper task impls
