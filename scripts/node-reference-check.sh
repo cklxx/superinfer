@@ -20,7 +20,7 @@
 # MPK runs W4A8 weights on bf16 activations, a bf16 head, and sums bf16 partials over NVLS -- so a step whose top two
 # logits are closer than that can flip, and a step farther apart cannot.
 #
-# MODEL_DIR [/workspace]; REL, the release snapshot [$MODEL_DIR/DeepSeek-V4.1-Flash]; RANK_CACHE, the W4A8 rank
+# MODEL_DIR [/workspace]; REL, the release snapshot [$MODEL_DIR/DeepSeek-V4.1-Flash-1017]; RANK_CACHE, the W4A8 rank
 # shards [$MODEL_DIR/rank-cache]; REF_HOME, the reference's venv, code and converted shards [$MODEL_DIR/ref-check];
 # REFERENCE_TOL [1.0]; REFERENCE_CAP_MIN, the cap after setup [10, --full 30]; HF_ENDPOINT is inherited.
 # --full converts the backbone in RAM (~306 GB, 76.5 GB per rank shard) and writes it to REF_HOME: it refuses when the
@@ -53,7 +53,7 @@ source scripts/node-env.sh
 export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 REV=1bae0e1088993b9b82de08f59de5be5a34e42170
 MODEL_DIR=${MODEL_DIR:-/workspace}
-REL=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash}
+REL=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash-1017}  # the pinned release at $REV, as scripts/node-run.sh
 RANK_CACHE=${RANK_CACHE:-$MODEL_DIR/rank-cache}
 REF_HOME=${REF_HOME:-$MODEL_DIR/ref-check}
 TOL=${REFERENCE_TOL:-1.0}
