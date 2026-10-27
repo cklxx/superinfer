@@ -31,11 +31,13 @@ class MirageRuntime(BoundRuntime):
 
     name = "mirage"
 
-    def __init__(self, plan: Any, *, cuda_index: int, runtime_root: Path, tp_shard: Any = None, **kw: Any) -> None:
+    def __init__(self, plan: Any, *, cuda_index: int, runtime_root: Path, tp_shard: Any = None,
+                 host_tables: Any = None, extra_meta: Any = None, **kw: Any) -> None:
         from superinfer.mpk.adapters.mirage import wire
 
         wire.require_engram_support(plan)
         self._tp_shard = tp_shard
+        self._host_tables, self._extra_meta = host_tables, extra_meta  # for wire_plan: Engram tables and lut
         super().__init__(plan, **kw)
         refusal = packed_refusal(plan, self.weights)
         if refusal:
@@ -113,7 +115,8 @@ class MirageRuntime(BoundRuntime):
             weights = self._wire.fuse_loaded(self.plan, self.weights, self._loader.buffers, self._loader.written)
             self._wired = self._wire.wire_plan(self.plan, weights, device=self.device,
                                                max_seq_length=self.max_model_len, shard=self._tp_shard,
-                                               capture_logits=capture_logits)
+                                               capture_logits=capture_logits, host_tables=self._host_tables,
+                                               extra_meta=self._extra_meta)
         elif capture_logits and "logits_trace" not in self._wired.meta:
             raise RuntimeError("Mirage runtime: enable logits capture before the first kernel compilation")
         return self._wired
@@ -236,7 +239,8 @@ class MirageBinder:
 
     def bind(self, plan: Any, *, index: int, max_batch_size: int, max_model_len: int, weights: Any = None,
              runtime_root: Path | None = None, config: Any = None, world: int = 1,
-             rank: int | None = None, **_: Any) -> MirageRuntime:
+             rank: int | None = None, host_tables: Any = None, extra_meta: Any = None,
+             **_: Any) -> MirageRuntime:
         shard = None
         if world > 1:
             from superinfer.mpk.builders.tp_shard import rank_parameters, tp_shard
@@ -248,7 +252,8 @@ class MirageBinder:
             plan, index = shard.plan, rank
         root = Path(runtime_root) if runtime_root is not None else default_runtime_root()
         return MirageRuntime(plan, cuda_index=index, runtime_root=root, max_batch_size=max_batch_size,
-                             max_model_len=max_model_len, weights=weights, tp_shard=shard)
+                             max_model_len=max_model_len, weights=weights, tp_shard=shard,
+                             host_tables=host_tables, extra_meta=extra_meta)
 
     def family_backend(self, model_family: str) -> type | None:
         return None  # DeepSeek-V4.1 binds through superinfer.engine._mpk_v41; no other family is wired
