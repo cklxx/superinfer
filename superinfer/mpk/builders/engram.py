@@ -214,7 +214,11 @@ def build_engram_gather_plan(config: Mapping[str, Any], *, layer: int, batch: in
     ids, gathered = (batch, order * heads), (batch, order * heads, dim)
     ops = [
         PlanOp("engram_hash", "engram", None, inputs={"ngram_token_ids": (batch, order + 1)},
-               outputs={"engram_hash_ids": ids}, layer=layer),
+               outputs={"engram_hash_ids": ids}, layer=layer,
+               # the device hash's constants (v41_engram_hopper.cuh): this layer's odd multipliers, the primes in
+               # (order, head) order and their exclusive row offsets
+               attrs={"multipliers": list(mapping.multipliers[layer_index]), "primes": [int(p) for p in sizes.flat],
+                      "offsets": [int(o) for o in mapping.offsets[layer_index]]}),
         PlanOp("engram_gather", "engram", None, inputs={"engram_hash_ids": ids},
                outputs={"engram_rows": gathered}, weights={"engram.embed.weight": (hi - lo, dim)},
                layer=layer, attrs={"row_start": lo, "row_end": hi}),
@@ -261,3 +265,30 @@ def build_engram_plan(config: Mapping[str, Any], *, layer: int, batch: int = 1,
         _module_bytes(op)
     plan.unmodeled = {}
     return plan
+
+
+HOST = "host"  # gather attrs["residency"]: the whole table in pinned host memory, read zero-copy by every rank
+
+
+def build_engram_host_plan(config: Mapping[str, Any], *, batch: int = 1, weights: str | None = None) -> Any:
+    """The four Engram ops for every configured layer, each table whole and host-resident.
+
+    One module plan, layers in config order, each `build_engram_plan`'s chain: host-fed windows and HC trunk ->
+    hash -> gather -> projection -> gate. Every gather reads rows [0, engram_num_embeddings) of its layer's table
+    and is marked `residency: host` (docs/reports/engram-host-resident.md): one pinned host copy serves every rank,
+    so no row is remote and no engram_nvshmem_get is needed. `weights` defaults to the config's format (w4a8 when
+    it declares the release quantization).
+    """
+    from dataclasses import replace
+
+    from superinfer.mpk.builders.deepseek_v4_1 import releases_packed
+
+    weights = weights or ("w4a8" if releases_packed(dict(config)) else "bf16")
+    layers = NgramHashMapping.from_config(config).layer_ids
+    plans = [build_engram_plan(config, layer=layer, batch=batch, weights=weights) for layer in layers]
+    ops = []
+    for plan in plans:
+        for op in plan.ops:
+            attrs = {**op.attrs, "residency": HOST} if op.name == "engram_gather" else op.attrs
+            ops.append(replace(op, index=len(ops), attrs=attrs))
+    return replace(plans[0], ops=ops, engram_layer_ids=layers, unmodeled={})

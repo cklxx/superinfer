@@ -87,20 +87,26 @@ def test_every_op_maps_to_a_callable_or_is_a_front_end_glue_kind_with_a_written_
             assert not front, front
 
 
-@pytest.mark.parametrize("op_name", sorted(set(GLUE6) | FRONT_WIRED))
+# the host-resident Engram module's own tasks (patch 0008); its projection runs on the linear tasks
+ENGRAM_TASKS = {"engram_hash", "engram_gather", "engram_gate"}
+
+
+@pytest.mark.parametrize("op_name", sorted(set(GLUE6) | FRONT_WIRED | ENGRAM_TASKS))
 def test_each_glue6_kernel_has_a_header_a_tasktype_a_native_branch_and_a_layer_method(op_name: str) -> None:
     """Covered means compilable: a REGISTRARS entry alone would fail at register_task on the node."""
     kernel = GLUE_KERNELS[op_name]
     stem = kernel.removesuffix("_sm90")  # v41_router_topk
     task_type = f"TASK_{stem.upper()}_SM90"
     # GLUE6's six in 0001, the front end in 0002, the view-output linear in 0003, the packed operand tasks in 0004,
-    # their expert range in 0005, the tensor-parallel argmax slots in 0006; applied in name order
+    # their expert range in 0005, the tensor-parallel argmax slots in 0006, the host-resident Engram tasks in 0008;
+    # applied in name order
     assert [p.name for p in PATCHES] == ["0001-v41-sm90-glue-tasks.patch", "0002-v41-sm90-front-end-tasks.patch",
                                          "0003-linear-swapab-view-output.patch",
                                          "0004-v41-sm90-packed-operand-tasks.patch",
                                          "0005-v41-moe-packed-expert-range.patch",
                                          "0006-v41-argmax-slots-task.patch",
-                                         "0007-linear-swapab-allocation-base.patch"]
+                                         "0007-linear-swapab-allocation-base.patch",
+                                         "0008-v41-engram-host-tasks.patch"]
     patch = "".join(p.read_text() for p in PATCHES)
     assert f'+  }} else if (name == "{kernel}") {{' in patch
     assert f"+int TaskRegister::register_{kernel}_task(" in patch

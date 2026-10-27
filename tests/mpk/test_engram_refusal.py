@@ -29,10 +29,11 @@ def no_device_imports(monkeypatch):
 
 
 def assert_engram_reason(message):
+    # A decoder: the SM90 Engram tasks exist (patch 0008) but only the host-resident module plan reaches them
     assert "Engram refused" in message
     assert "no wired n-gram hash producer or row gather" in message
-    assert "no SM90 engram_gate task" in message
-    assert "engram_nvshmem_get" in message and "NVSHMEM" in message and "8xH200" in message
+    assert "no SM90 task produces n-gram windows" in message and "hc_mult trunk" in message
+    assert "build_engram_host_plan" in message
     assert "\n" not in message
 
 
@@ -146,9 +147,10 @@ def test_engram_rejects_disconnected_shapes_and_unimplemented_cpu_dispatch():
 
 def test_cpu_engram_does_not_authorize_device_wiring_or_import_native_code(no_device_imports):
     plan = cpu_engram_plan()
-    expected = ("MPK wiring: Engram refused: no SM90 engram_gather kernel, no SM90 engram_gate task; "
-                "remote Engram row gathering needs the unimplemented engram_nvshmem_get capability "
-                "(NVSHMEM across the Engram group with peer-connected GPUs; design target 8xH200)")
+    # a module whose gather has no host residency reads a device-sharded block: off-rank rows need NVSHMEM
+    expected = ("MPK wiring: Engram refused: layer 1: engram_gather reads a device-sharded table block [0, 72); "
+                "off-rank rows need the unimplemented engram_nvshmem_get capability (NVSHMEM across the Engram "
+                "group); build_engram_host_plan keeps the whole table in pinned host memory instead")
     with pytest.raises(wire.WiringError) as error:
         wire.wire_plan(plan, {}, device="cuda:0")
     assert str(error.value) == expected
