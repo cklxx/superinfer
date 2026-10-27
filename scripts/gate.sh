@@ -20,6 +20,12 @@
 #   tree-G2/G3/G4   docs/STATUS.md source gates: no NotImplementedError in builders/bind.py; no `mirage` in superinfer/
 #                   outside superinfer/mpk/adapters/mirage/; no .py under superinfer/ or tests/ naming the deleted runtime
 #                   (tracked and untracked-unignored files)
+#   compile-sm90    wire --register-only on the release config, world 4 rank 0, --compile-to: the megakernel through
+#                   nvcc for sm_90a, then COMPILE-ONLY PASS only with 0 CALLs in worker_kernel's SASS (a call makes
+#                   ptxas serialise every wgmma, C7509; a6db5c2 brought one back unseen). Needs the compile env
+#                   $GATE_COMPILE_ENV (default /data/tmp/si-rank0/env.sh: CUDA 12.8, g++-14, z3, NVSHMEM/MPI headers)
+#                   and the worktree's native core built for the tree's patch series (build-mirage-native.sh's
+#                   _native/.superinfer-patches); otherwise `GATE SKIP compile-sm90: <why>`
 #   collect         `pytest --collect-only -q tests` collects every test file with no error
 #   pytest          every tests/**/test_*.py: they drive scripts, lab CLIs and the HTTP server only (black-box)
 set -uo pipefail
@@ -97,6 +103,29 @@ if [ -d "$HEADERS" ]; then
   run manifest-check '^MANIFEST-CHECK: PASS 0 mismatches' "$PY" scripts/manifest-crosscheck-release.py "$HEADERS"
 else
   echo "GATE SKIP manifest-check: no header directory $HEADERS (set MANIFEST_HEADERS)"
+fi
+COMPILE_ENV=${GATE_COMPILE_ENV:-/data/tmp/si-rank0/env.sh}
+native_stale() {  # empty when the installed core was built for the tree's patch series
+  local stamp=superinfer/mpk/adapters/mirage/runtime/_native/.superinfer-patches patches series
+  patches=(scripts/mirage-native-patches/*.patch)
+  series=$(cat /dev/null "${patches[@]}" | sha256sum | cut -d' ' -f1)
+  [ -f "$stamp" ] || { echo "native core unstamped (run scripts/build-mirage-native.sh)"; return; }
+  [ "$(head -n 1 "$stamp")" = "series $series" ] ||
+    echo "native core stale (built for $(($(wc -l < "$stamp") - 1)) patches, tree has ${#patches[@]})"
+}
+compile_sm90() (  # a subshell: the env's PATH and PYTHONPATH stay out of the later checks
+  # shellcheck disable=SC1090
+  source "$COMPILE_ENV" > /dev/null 2>&1
+  "$PY" -m superinfer.mpk.adapters.mirage.wire --register-only "$RELEASE" --packed --world 4 --rank 0 --drop-engram \
+    --compile-to "$RUNS/compile-sm90"
+)
+stale=$(native_stale)
+if [ ! -f "$COMPILE_ENV" ]; then
+  echo "GATE SKIP compile-sm90: no compile env $COMPILE_ENV (set GATE_COMPILE_ENV)"
+elif [ -n "$stale" ]; then
+  echo "GATE SKIP compile-sm90: $stale"
+else
+  run compile-sm90 '^COMPILE-ONLY PASS: ' compile_sm90
 fi
 run collect '^[0-9]+ tests collected in ' "$PY" -m pytest --collect-only -q -p no:cacheprovider tests
 # every test file, one pytest process each, GATE_JOBS at a time (default 6); every test left is black-box
