@@ -123,7 +123,8 @@ _SYMMETRIC = {"x_partial", "x", "argmax_slots"}
 ALLREDUCE_TILE_COLS = 128  # columns per tile-allreduce task: 5120 -> 40 tasks
 # MPK_ALLREDUCE selects the collective: "nvls" (default) is the NVLS one-shot tile allreduce; "allgather" is the
 # runtime's NVSHMEM put allgather + local reduction, which needs no NVLink multicast. allgather is UNTESTED on SM90.
-ALLREDUCE_STRATEGIES = ("nvls", "allgather")
+# "oneshot" (patch 0030) puts each tile to every peer and sums locally in the same task: no multicast, one hop.
+ALLREDUCE_STRATEGIES = ("nvls", "allgather", "oneshot")
 
 # Glue ops with kernel=None and no SM90 task, with why. Empty since glue6-fe: the five front-end kinds glue6-kv
 # planned (window store, row gather, index-query prep, index-K store, compressor) have tasks, and `plan_gaps` is empty.
@@ -950,10 +951,15 @@ def _allreduce(w: _Wiring, op: Any) -> None:
       auto_select_allreduce_implementation, which queries the local device: an H200 node has NVLink multicast.
     - allgather: AllReduceStrategy_AllgatherReduce, world - 1 nvshmem_allgather_strided_put subtasks per tile into
       a symmetric [world, rows, cols] buffer on each peer, then a reduction task per tile (fp32 in rank order,
-      tasks/ampere/allreduce.cuh). Plain NVSHMEM puts and signals, no multicast. UNTESTED on SM90."""
+      tasks/ampere/allreduce.cuh). Plain NVSHMEM puts and signals, no multicast. UNTESTED on SM90.
+    - oneshot (patch 0030): nvshmem_oneshot_allreduce, one task per tile: the rank's tile partial put into a
+      symmetric [tiles, world * rows * tile + 32] buffer's slot on every peer with a signal, a wait for world - 1
+      signals, then the sum of the world slots in rank order (tasks/hopper/allreduce.cuh). One task and one hop per
+      tile like nvls, P2P stores instead of a multicast pull: the A/B for the NVLS one-shot's latency."""
     if w.shard is None:
         raise WiringError(f"MPK wiring: {_label(op)} is a collective; it needs the rank's shard (world, rank)")
     from superinfer.mpk.adapters.mirage.runtime.multigpu import (AllReduceStrategy_AllgatherReduce,
+                                                                 AllReduceStrategy_NvshmemOneshot,
                                                                  AllReduceStrategy_NvshmemTile)
 
     strategy = os.environ.get("MPK_ALLREDUCE", "nvls")
@@ -974,6 +980,13 @@ def _allreduce(w: _Wiring, op: Any) -> None:
             w.pk, tensors={"input": x, "output": out}, grid_dim=(tasks, 1, 1), block_dim=BLOCK, params=params)
         w.allreduce_task_count += tasks
         w.allreduce_tiles = max(w.allreduce_tiles, tasks)  # only the tile allreduce indexes NVSHMEM teams
+    elif strategy == "oneshot":
+        buffer = w.pk.new_tensor(dims=(tasks, w.shard.world * rows * (cols // tasks) + 32), dtype=w.pkm.bfloat16,
+                                 name=w._name(op, "oneshot_buffer"), io_category="nvshmem_tensor")
+        AllReduceStrategy_NvshmemOneshot().register_tasks(
+            w.pk, tensors={"input": x, "output": out, "buffer": buffer}, grid_dim=(tasks, 1, 1), block_dim=BLOCK,
+            params=params)
+        w.allreduce_task_count += tasks
     else:
         buffer = w.pk.new_tensor(dims=(w.shard.world, rows, cols), dtype=w.pkm.bfloat16,
                                  name=w._name(op, "allgather_buffer"), io_category="nvshmem_tensor")

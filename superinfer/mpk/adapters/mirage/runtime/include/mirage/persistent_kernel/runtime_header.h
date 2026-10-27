@@ -232,6 +232,7 @@ enum TaskType {
   TASK_MULTIGPU_TASK_BEGIN = 300, // begin placeholder, not a real task
   TASK_NVSHMEM_ALLGATHER_STRIDED_PUT = 301,
   TASK_NVSHMEM_TILE_ALLREDUCE = 302,
+  TASK_NVSHMEM_ONESHOT_ALLREDUCE = 303, // superinfer patch 0030
   TASK_MULTIGPU_TASK_END = 349, // end placeholder, not a real task
   // Inkling (Thinking Machines) tasks, SM100
   TASK_INKLING_TASK_BEGIN = 350, // begin placeholder, not a real task

@@ -1164,6 +1164,7 @@ __device__ __forceinline__ void execute_worker(RuntimeConfig config) {
           task_desc->task_type == 277 || task_desc->task_type == 287 ||
           task_desc->task_type == 288 || task_desc->task_type == 248 ||
           task_desc->task_type == 249 || task_desc->task_type == 302 ||
+          task_desc->task_type == 303 ||
           task_desc->task_type == 278 || task_desc->task_type == 154 ||
           task_desc->task_type == 280 || task_desc->task_type == 118 ||
           task_desc->task_type == 281 || task_desc->task_type == 253 ||
