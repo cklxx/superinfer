@@ -75,6 +75,54 @@ __global__ void split_sinkhorn_kernel(void const *mixes, void const *scale, void
                                                                  post_mult, sk_eps, rows);
 }
 
+// one task per row (patch 0035): block b runs row b with BATCH 1, its operands offset to row b as MPK's (-1, 0, -1)
+// maps hand them, and returns at once past the active rows (the task's row bound is then 0)
+static bool g_row_tasks = false;
+extern "C" void hc_row_tasks(int on) {
+  g_row_tasks = on != 0;
+}
+template <class P> __device__ P *row_of(P *p, size_t n) {
+  return p == nullptr ? p : static_cast<P *>(p) + blockIdx.x * n;
+}
+__global__ void pre_apply_norm_rows_kernel(void const *trunk, void const *pre, void const *w, void *out, float eps,
+                                           int rows) {
+  kernel::v41_hc_pre_apply_norm_hopper_impl<bfloat16, 1, HC_, HIDDEN_>(
+      row_of(static_cast<bfloat16 const *>(trunk), HC_ * HIDDEN_), row_of(static_cast<float const *>(pre), HC_), w,
+      row_of(static_cast<bfloat16 *>(out), HIDDEN_), eps, blockIdx.x < rows ? 1 : 0);
+}
+template <bool NORM>
+__global__ void post_pre_apply_rows_kernel(void const *x, void const *trunk, void const *post, void const *comb,
+                                           void const *pre, void const *w, void *out, void *y, float eps, int rows) {
+  kernel::v41_hc_post_pre_apply_hopper_impl<bfloat16, 1, HC_, HIDDEN_, NORM>(
+      row_of(static_cast<bfloat16 const *>(x), HIDDEN_), row_of(static_cast<bfloat16 const *>(trunk), HC_ * HIDDEN_),
+      row_of(static_cast<float const *>(post), HC_), row_of(static_cast<float const *>(comb), HC_ * HC_),
+      row_of(static_cast<float const *>(pre), HC_), w, row_of(static_cast<bfloat16 *>(out), HC_ * HIDDEN_),
+      row_of(static_cast<bfloat16 *>(y), HIDDEN_), eps, blockIdx.x < rows ? 1 : 0);
+}
+__global__ void split_partial_rows_kernel(void const *partial, void const *scale, void const *base, void *pre,
+                                          void *post, void *comb, float eps, float pre_eps, float post_mult, int rows) {
+  kernel::v41_hc_split_partial_hopper_impl<1, HC_, HIDDEN_, SPLIT_>(
+      row_of(static_cast<float const *>(partial), SPLIT_ * (MIXES + 1)), scale, base,
+      row_of(static_cast<float *>(pre), HC_), row_of(static_cast<float *>(post), HC_),
+      row_of(static_cast<float *>(comb), HC_ * HC_), eps, pre_eps, post_mult, blockIdx.x < rows ? 1 : 0);
+}
+__global__ void split_partial_sinkhorn_rows_kernel(void const *partial, void const *scale, void const *base, void *pre,
+                                                   void *post, void *comb, float eps, float pre_eps, float post_mult,
+                                                   float sk_eps, int rows) {
+  kernel::v41_hc_split_partial_sinkhorn_hopper_impl<1, HC_, HIDDEN_, SPLIT_, ITERS_>(
+      row_of(static_cast<float const *>(partial), SPLIT_ * (MIXES + 1)), scale, base,
+      row_of(static_cast<float *>(pre), HC_), row_of(static_cast<float *>(post), HC_),
+      row_of(static_cast<float *>(comb), HC_ * HC_), eps, pre_eps, post_mult, sk_eps, blockIdx.x < rows ? 1 : 0);
+}
+__global__ void split_sinkhorn_rows_kernel(void const *mixes, void const *scale, void const *base, void *pre,
+                                           void *post, void *comb, float pre_eps, float post_mult, float sk_eps,
+                                           int rows) {
+  kernel::v41_hc_split_sinkhorn_hopper_impl<1, HC_, ITERS_>(
+      row_of(static_cast<float const *>(mixes), MIXES), scale, base, row_of(static_cast<float *>(pre), HC_),
+      row_of(static_cast<float *>(post), HC_), row_of(static_cast<float *>(comb), HC_ * HC_), pre_eps, post_mult,
+      sk_eps, blockIdx.x < rows ? 1 : 0);
+}
+
 static void *up(void const *host, size_t bytes) {
   void *dev = nullptr;
   cudaMalloc(&dev, bytes);
@@ -113,7 +161,11 @@ extern "C" int hc_pre_apply(void const *trunk, void const *pre, void *x, int row
 extern "C" int hc_pre_apply_norm(void const *trunk, void const *pre, void const *w, void *out, float eps, int rows,
                                  int threads) {
   void *dt = up(trunk, TRUNK), *dp = up(pre, MIX), *dw = up(w, sizeof(bfloat16) * HIDDEN_), *dout = up(out, X);
-  pre_apply_norm_kernel<<<1, threads>>>(dt, dp, dw, dout, eps, rows);
+  if (g_row_tasks) {
+    pre_apply_norm_rows_kernel<<<BATCH_, threads>>>(dt, dp, dw, dout, eps, rows);
+  } else {
+    pre_apply_norm_kernel<<<1, threads>>>(dt, dp, dw, dout, eps, rows);
+  }
   cudaFree(dt);
   cudaFree(dp);
   cudaFree(dw);
@@ -139,9 +191,15 @@ extern "C" int hc_prenorm_wide(void const *trunk, void const *fn, void const *sc
   void *db = up(base, sizeof(float) * MIXES), *dpart = up(nullptr, sizeof(float) * BATCH_ * SPLIT_ * (MIXES + 1));
   void *dpre = up(pre, MIX), *dpost = up(post, MIX), *dc = up(comb, COMB);
   prenorm_partial_kernel<<<SPLIT_, threads>>>(dt, df, dpart, rows);
-  if (sk_eps >= 0.0f) {
+  int const blocks = g_row_tasks ? BATCH_ : 1;
+  if (sk_eps >= 0.0f && g_row_tasks) {
+    split_partial_sinkhorn_rows_kernel<<<blocks, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult,
+                                                            sk_eps, rows);
+  } else if (sk_eps >= 0.0f) {
     split_partial_sinkhorn_kernel<<<1, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, sk_eps,
                                                   rows);
+  } else if (g_row_tasks) {
+    split_partial_rows_kernel<<<blocks, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, rows);
   } else {
     split_partial_kernel<<<1, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, rows);
   }
@@ -158,7 +216,11 @@ extern "C" int hc_split_sinkhorn(void const *mixes, void const *scale, void cons
   void *dm = up(mixes, sizeof(float) * BATCH_ * MIXES), *ds = up(scale, 3 * sizeof(float));
   void *db = up(base, sizeof(float) * MIXES);
   void *dpre = up(pre, MIX), *dpost = up(post, MIX), *dc = up(comb, COMB);
-  split_sinkhorn_kernel<<<1, threads>>>(dm, ds, db, dpre, dpost, dc, pre_eps, post_mult, sk_eps, rows);
+  if (g_row_tasks) {
+    split_sinkhorn_rows_kernel<<<BATCH_, threads>>>(dm, ds, db, dpre, dpost, dc, pre_eps, post_mult, sk_eps, rows);
+  } else {
+    split_sinkhorn_kernel<<<1, threads>>>(dm, ds, db, dpre, dpost, dc, pre_eps, post_mult, sk_eps, rows);
+  }
   cudaFree(dm);
   cudaFree(ds);
   cudaFree(db);
@@ -189,8 +251,12 @@ extern "C" int hc_post_pre_apply(void const *x, void const *trunk, void const *p
                                  void const *pre, void const *w, void *out, void *y, float eps, int rows, int threads) {
   void *dx = up(x, X), *dt = up(trunk, TRUNK), *dp = up(post, MIX), *dc = up(comb, COMB), *dpre = up(pre, MIX);
   void *dw = w == nullptr ? nullptr : up(w, sizeof(bfloat16) * HIDDEN_), *dout = up(out, TRUNK), *dy = up(y, X);
-  if (w == nullptr) {
+  if (w == nullptr && g_row_tasks) {
+    post_pre_apply_rows_kernel<false><<<BATCH_, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows);
+  } else if (w == nullptr) {
     post_pre_apply_kernel<false><<<1, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows);
+  } else if (g_row_tasks) {
+    post_pre_apply_rows_kernel<true><<<BATCH_, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows);
   } else {
     post_pre_apply_kernel<true><<<1, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows);
   }
@@ -268,7 +334,13 @@ extern "C" int hc_time(float *us, int rows, int threads, int reps) {
   cudaDeviceSynchronize();
   int n = 0;
   us[n++] = time_us([&] { pre_apply_kernel<<<1, threads>>>(t, pre, x, rows); }, reps);
-  us[n++] = time_us([&] { pre_apply_norm_kernel<<<1, threads>>>(t, pre, w, x, 1e-6f, rows); }, reps);
+  us[n++] = time_us([&] {
+    if (g_row_tasks) {
+      pre_apply_norm_rows_kernel<<<BATCH_, threads>>>(t, pre, w, x, 1e-6f, rows);
+    } else {
+      pre_apply_norm_kernel<<<1, threads>>>(t, pre, w, x, 1e-6f, rows);
+    }
+  }, reps);
   us[n++] = time_us([&] { prenorm_kernel<<<1, threads>>>(t, fn, mixes, 1e-6f, rows); }, reps);
   us[n++] = time_us([&] { prenorm_partial_kernel<<<SPLIT_, threads>>>(t, fn, part, rows); }, reps);
   us[n++] = time_us([&] { split_kernel<<<1, threads>>>(mixes, scale, base, pre, post, comb, 0.0f, 2.0f, rows); },
@@ -278,11 +350,21 @@ extern "C" int hc_time(float *us, int rows, int threads, int reps) {
   }, reps);
   us[n++] = time_us([&] { sinkhorn_kernel<<<1, threads>>>(comb, comb, 1e-6f, rows); }, reps);
   us[n++] = time_us([&] {
-    split_partial_sinkhorn_kernel<<<1, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f, 1e-6f, rows);
+    if (g_row_tasks) {
+      split_partial_sinkhorn_rows_kernel<<<BATCH_, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f,
+                                                              1e-6f, rows);
+    } else {
+      split_partial_sinkhorn_kernel<<<1, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f, 1e-6f,
+                                                    rows);
+    }
   }, reps);
   us[n++] = time_us([&] { post_kernel<<<1, threads>>>(x, t, post, comb, t2, rows); }, reps);
   us[n++] = time_us([&] {
-    post_pre_apply_kernel<true><<<1, threads>>>(x, t, post, comb, pre, w, t2, y, 1e-6f, rows);
+    if (g_row_tasks) {
+      post_pre_apply_rows_kernel<true><<<BATCH_, threads>>>(x, t, post, comb, pre, w, t2, y, 1e-6f, rows);
+    } else {
+      post_pre_apply_kernel<true><<<1, threads>>>(x, t, post, comb, pre, w, t2, y, 1e-6f, rows);
+    }
   }, reps);
   for (void *p : {t, t2, x, y, w, pre, post, comb, mixes, fn, scale, base, part}) {
     cudaFree(p);
