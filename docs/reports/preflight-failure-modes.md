@@ -21,6 +21,9 @@ are shortened to `$T`.
 | 6 a PASS that is not the last line | `PREFLIGHT_REHEARSAL="echo '<PASS [layout (1, 1, 1)]>'; echo 'BENCH-W4A8: FAIL RuntimeError: boom'" …` | `FAIL rehearsal: exit 0; last line BENCH-W4A8: FAIL RuntimeError: boom; want /^BENCH-W4A8: DRY-RUN PASS .*\[layout \(1, 1, 1\)\]/` |
 | 6 stale verdict as evidence | `python -m scripts.launch_guard evidence single $T/run` (console.txt ends `[layout (8, 8, 8)]`, another run's ttft) | `FAIL layout: no [layout (1, 1, 1)] in the BENCH-W4A8 line; the line's ttft 19300.0 ms is not report.jsonl's 19300.1 ms: console.txt is from another layout or run` |
 | 7 NVSHMEM/MPI compile files missing | `scripts/preflight-node.sh eight` on the desktop as it is (no NVSHMEM, no mpicc) | `FAIL compile-paths: missing /usr/include/nvshmem_12/nvshmem.h, /usr/lib/x86_64-linux-gnu/libnvshmem_device.a, /usr/lib/x86_64-linux-gnu/libnvshmem_host.so, /usr/include/mpi.h, /usr/lib/libmpi.so, mpic++ (nvcc -ccbin) — bash scripts/node-bootstrap.sh --stage eight (NVSHMEM wheel), apt-get install -y libopenmpi-dev, or set MPK_NVSHMEM_INC/LIB, MPK_MPI_INC/LIB` |
+| 8 a four-card stage on the wrong instance | `MODEL_DIR=/data/tmp scripts/preflight-node.sh four` on the desktop (1 x RTX 4070 Ti SUPER, sm 8.9) | `FAIL gpus: 1 visible (need 4), not sm90/140 GB: 0  — wrong instance, destroy it` and `FAIL fabric: nvidia-smi topo -m: '1 3' (rows, non-NVLink links) — wrong instance, destroy it` |
+| 8 four cards without NVLink | the same with a stub `nvidia-smi` on PATH: 4 x `9.0, 143771`, every peer link `SYS` | `FAIL fabric: nvidia-smi topo -m: '4 12' (rows, non-NVLink links) — wrong instance, destroy it` (all `NV18`: `OK fabric: all 12 peer links NVLink`) |
+| 8 four without MPI, NVSHMEM or the snapshot | `MODEL_DIR=/data/tmp scripts/preflight-node.sh four` | `FAIL mpi: mpirun 'missing', mpi4py 'missing' — …`, `FAIL compile-paths: missing … — bash scripts/node-bootstrap.sh --stage four (NVSHMEM wheel), …`, `FAIL snapshot: W4A8_LOCAL_DIR unset: …` |
 
 ## What changed so each mode is caught
 
@@ -56,3 +59,8 @@ Gate: `bash /data/tmp/si-briefs/bb-gate.sh` → `BB-GATE: PASS at 86d2140` (this
   `compile-paths` row asks that same resolver. With the wheel and an Open MPI on PATH/PYTHONPATH the row is
   `OK compile-paths: nvshmem.h, libnvshmem_device.a, libnvshmem_host.so, mpi.h, libmpi.so, mpic++`. Captured from
   the CLI, not a test (the 12:20 black-box rule).
+- **8** `four` (4×H200) is a stage of `preflight-node.sh` and `node-bootstrap.sh --stage`, with the rows `eight`
+  has: mpi, compile-paths, snapshot, and the NVLink fabric for 4 cards (12 peer links). Its disk is 540 GB, like
+  `eight`: the rank dirs link the 510.3 GB snapshot, and `--copy` would be 4 x 127.15 GB = 508.6 GB. The fabric row
+  used to read eight fixed columns of `nvidia-smi topo -m`; with 4 GPUs those include the CPU/NUMA affinity
+  columns, so it now reads `CARDS` columns. Stub check for eight: `OK fabric: all 56 peer links NVLink`, unchanged.
