@@ -49,14 +49,45 @@ LAUNCH_DEPENDENT = 903
 TERMINATION = 911
 ALLREDUCE = 302  # TASK_NVSHMEM_TILE_ALLREDUCE
 HC_TYPES = range(185, 190)  # TASK_V41_HC_*_SM90 (patch 0011)
-NAMES = {101: "embedding", 111: "argmax_reduce", 118: "silu_mul", 154: "rmsnorm", 155: "linear_swapAB",
+NAMES = {0: "terminate", 10: "begin_task_graph", 101: "embedding", 111: "argmax_reduce", 118: "silu_mul",
+         154: "rmsnorm", 155: "linear_swapAB",
          165: "v41_router_topk", 166: "v41_inverse_rope", 167: "v41_sparse_mla_split", 168: "v41_sparse_mla_merge",
          169: "v41_index_logits", 170: "v41_index_topk", 171: "v41_swa_kv_store", 172: "v41_kv_gather",
          173: "v41_index_q_prep", 174: "v41_index_k_store", 175: "v41_kv_compress", 176: "v41_linear_packed",
-         177: "v41_moe_packed", 178: "v41_argmax_slots", 185: "v41_hc_expand", 186: "v41_hc_pre_apply",
-         187: "v41_hc_prenorm", 188: "v41_hc_mixes", 189: "v41_hc_post", 259: "argmax_partial",
-         261: "moe_mul_sum_add", 302: "nvshmem_tile_allreduce",
+         177: "v41_moe_packed", 178: "v41_argmax_slots", 179: "v41_engram_hash", 180: "v41_engram_gather_host",
+         181: "v41_engram_gate", 182: "v41_dspark_features", 183: "v41_dspark_confidence", 184: "v41_dspark_golden",
+         185: "v41_hc_expand", 186: "v41_hc_pre_apply", 187: "v41_hc_prenorm", 188: "v41_hc_mixes", 189: "v41_hc_post",
+         190: "v41_engram_ngram", 191: "v41_linear_packed_norm", 259: "argmax_partial",
+         261: "moe_mul_sum_add", 273: "mtp_token_scatter", 302: "nvshmem_tile_allreduce",
          232: "copy (W4A8_DIAG_LOCAL_ALLREDUCE)"}
+
+
+def _width(t: dict[str, Any]) -> int:
+    return t["dims"][-1]
+
+
+def task_name(task: dict[str, Any]) -> str:
+    """The task's kind: NAMES, with the fused forms that share a task type named by their operands (the json carries
+    no params): pre_apply with a norm weight (patch 0021); post with the next pre_apply [and its norm] (0022);
+    prenorm as one K slice of G, its mixes plus a sum of squares (0023); split_mixes from those partials (0023) and
+    with Sinkhorn on its comb, which takes the sinkhorn op's name (0034); experts_w2 + shared_w2 + combine (0031)."""
+    t, ins, outs = task["task_type"], task["inputs"] or [], task["outputs"] or []
+    kind = NAMES.get(t, f"type {t}")
+    if t == 186 and len(ins) == 3:
+        return "v41_hc_pre_apply_norm"
+    if t == 189 and len(ins) > 4:
+        return "v41_hc_post_pre_apply" + ("_norm" if len(ins) == 6 else "")
+    if t == 187 and any((2 + h) * h + 1 == _width(outs[0]) for h in range(1, 17)):
+        return "v41_hc_prenorm_partial"
+    if t == 188:
+        if len(outs) == 1:
+            return "v41_hc_sinkhorn"
+        hc = round(_width(outs[2]) ** 0.5)
+        kind = "v41_hc_split_partial" if _width(ins[0]) != (2 + hc) * hc else "v41_hc_split_mixes"
+        return kind + ("_sinkhorn" if "_hc_sinkhorn_" in outs[2]["base_ptr"] else "")
+    if t == 177 and len(ins) == 8:
+        return "v41_moe_w2_combine"
+    return kind
 
 
 def index(event: int) -> int:
@@ -76,7 +107,7 @@ class Rank:
 
     def label(self, t: int) -> str:
         task = self.tasks[t]
-        kind = NAMES.get(task["task_type"], f"type {task['task_type']}")
+        kind = task_name(task)
         out = ",".join(o["base_ptr"] for o in task["outputs"] or []) or "-"
         return f"rank {self.rank} task {t} ({kind} -> {out})"
 
@@ -271,8 +302,7 @@ def _short(r: Rank, t: int) -> str:
     """A task's op without its layer: kind -> output name with the opN_ prefix dropped."""
     task = r.tasks[t]
     out = ",".join(re.sub(r"^op\d+_", "", o["base_ptr"]) for o in task["outputs"] or []) or "-"
-    kind = NAMES.get(task["task_type"], f"type {task['task_type']}")
-    return f"{kind} -> {out}"
+    return f"{task_name(task)} -> {out}"
 
 
 def _producers(r: Rank, e: int) -> str:
@@ -396,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
             for r in ranks:
                 path = critical_path(r)
                 single = sum(r.events[r.dependent(t)]["num_triggers"] == 1 for t in path[1:])
-                kinds = Counter(NAMES.get(r.tasks[t]["task_type"], f"type {r.tasks[t]['task_type']}") for t in path)
+                kinds = Counter(task_name(r.tasks[t]) for t in path)
                 print(f"CRITICAL-PATH rank {r.rank}: {len(path)} hops, {single} single-task events; "
                       + ", ".join(f"{k} x{n}" for k, n in kinds.most_common()))
                 if longest is None or len(path) > longest[0]:
