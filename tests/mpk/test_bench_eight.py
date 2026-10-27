@@ -207,22 +207,31 @@ def rank_bytes(model_dir):
     return got
 
 
-def test_local_snapshot_is_linked_not_copied_and_serves_the_same_rank_bytes(tmp_path, endpoint):
+def test_no_copy_without_a_local_snapshot_is_refused(tmp_path):
+    done = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", tmp_path / "model")
+    verdict(done, "FAIL")
+    assert "--no-copy requires W4A8_LOCAL_DIR" in done.stdout
+
+
+def test_local_snapshot_is_read_through_a_manifest_and_serves_the_same_rank_bytes(tmp_path, endpoint):
+    from superinfer.engine._manifest import read_tensor
+
     url, _ = endpoint
-    fetched = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", tmp_path / "http",
+    fetched = invoke(tmp_path, *fetch_args(tmp_path)[:-1], tmp_path / "http",
                      extra={"HF_ENDPOINT": url, "NO_PROXY": "127.0.0.1"})
     verdict(fetched, "PASS")
     src = snapshot(tmp_path)
-    linked = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", tmp_path / "linked",
+    viewed = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", tmp_path / "view",
                     extra={"W4A8_LOCAL_DIR": str(src), "HF_ENDPOINT": "http://127.0.0.1:1"})
-    verdict(linked, "PASS")
-    assert "LINK rank 0: 1 shards" in linked.stdout and "0 B copied" in linked.stdout
-    assert "FETCH rank 0 after" not in linked.stdout
-    rank0 = next((tmp_path / "linked").glob("*/rank-0"))
-    shard = rank0 / "model.safetensors"
-    assert shard.is_symlink() and shard.resolve() == (src / "model.safetensors").resolve()
+    verdict(viewed, "PASS")
+    assert "MANIFEST rank 0:" in viewed.stdout and "FETCH rank 0" not in viewed.stdout
+    rank0 = next((tmp_path / "view").glob("*/rank-0"))
+    assert not list(rank0.glob("*.safetensors"))
+    manifest = rank0 / "manifest.json"
+    tensors = json.loads(manifest.read_text())["tensors"]
+    assert {Path(e["source"]) for e in tensors.values()} == {(src / "model.safetensors").resolve()}
     sparse = rank_bytes(next((tmp_path / "http").glob("*/rank-0")))
-    assert sparse and rank_bytes(rank0) == sparse
+    assert sparse and {name: read_tensor(manifest, name) for name in tensors} == sparse
 
 
 def test_rank_cache_inside_the_snapshot_is_refused(tmp_path):
