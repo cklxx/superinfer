@@ -2692,6 +2692,26 @@ class PersistentKernel:
             params += [1, int(np.float32(limit).view(np.int32))]
         self._v41_task("v41_linear_packed_sm90", tensors, maps, grid_dim, block_dim, params)
 
+    def v41_linear_packed_norm_layer(self, input: DTensor, gamma: DTensor, weight: DTensor, scale: DTensor,
+                                     output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
+                                     rows_bounded: bool = False):
+        """output = rmsnorm(input, gamma) @ dequant(weight).T, the norm recomputed in each task
+        (tasks/hopper/v41_linear_packed_norm_hopper.cuh, TaskType 191, patch 0025; E1:
+        q_b_proj with q_a_norm as its prologue).
+        input bf16 (B, K), any row stride that is a multiple of 8 (q_a, a view of q_a_kv); gamma bf16 (K,); weight,
+        scale and output as v41_linear_packed_layer. rows_bounded: the live rows are the step's tokens (qo_indptr), as
+        rmsnorm_layer's."""
+        assert input.num_dims == 2 and weight.num_dims == 2 and scale.num_dims == 2 and output.num_dims == 2
+        assert output.dim(1) % grid_dim[0] == 0 and grid_dim[1:] == (1, 1)
+        k = input.dim(1)
+        self._v41_packed_operand(weight, scale, k, fmt)
+        assert input.dtype == bfloat16 and output.dtype == bfloat16 and input.stride[0] % 8 == 0, input.stride
+        assert gamma.dtype == bfloat16 and gamma.num_dims == 1 and gamma.dim(0) == k, gamma.shape
+        assert weight.dim(0) == output.dim(1) and input.dim(0) == output.dim(0), (weight.shape, output.shape)
+        self._v41_task("v41_linear_packed_norm_sm90", [input, gamma, weight, scale, output],
+                       [(-1, -1, -1), (-1, -1, -1), (0, -1, -1), (0, -1, -1), (1, -1, -1)], grid_dim, block_dim,
+                       [self._V41_PACKED_FORMATS[fmt], int(rows_bounded)])
+
     def v41_moe_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, moe_routing_indices: DTensor,
                              moe_mask: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
                              w13: bool, expert_lo: int = 0, rows_bounded: bool = False, act: bool = False,

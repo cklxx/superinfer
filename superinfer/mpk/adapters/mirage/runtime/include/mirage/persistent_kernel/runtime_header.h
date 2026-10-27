@@ -153,6 +153,7 @@ enum TaskType {
   TASK_V41_HC_MIXES_SM90 = 188,
   TASK_V41_HC_POST_SM90 = 189,
   TASK_V41_ENGRAM_NGRAM_SM90 = 190,
+  TASK_V41_LINEAR_PACKED_NORM_SM90 = 191,
   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
   // SM100 Tasks
   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task
