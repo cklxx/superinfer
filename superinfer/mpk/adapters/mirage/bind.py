@@ -228,6 +228,4 @@ class MirageBinder:
                              max_model_len=max_model_len, weights=weights, tp_shard=shard)
 
     def family_backend(self, model_family: str) -> type | None:
-        from superinfer.mpk.adapters.mirage import qwen3
-
-        return qwen3._MirageBackend if model_family in qwen3._BUILDERS else None
+        return None  # DeepSeek-V4.1 binds through superinfer.engine._mpk_v41; no other family is wired

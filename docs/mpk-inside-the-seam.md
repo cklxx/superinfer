@@ -3,11 +3,10 @@
 The frozen public boundary is `engine.base.Engine`: **seven methods plus `info`**.
 `MPKEngine` implements that protocol; callers never select a different route or request schema.
 Its concrete class/config names are hide debt in the freeze; retain their behavior behind Engine.
-`_create_backend` now builds the owned Mirage runtime (`superinfer/mpk/adapters/mirage/runtime`, qwen3 only,
-greedy, batch 1); any other family still fails startup. CPU tests prove host lifecycle/streaming
-against a double of upstream `OnlinePinnedRuntime`; no Mirage inference has run on SM90 yet
-([source](../superinfer/mpk/adapters/mirage/qwen3.py), [report](reports/mpk-vendor.md), [audit](reviews/mpk.md),
-[V4](verify/V4.md)).
+`_create_backend` builds the DeepSeek-V4.1 backend (`superinfer/engine/_mpk_v41.py`) on the owned Mirage runtime
+(`superinfer/mpk/adapters/mirage/runtime`); any other family fails startup. The earlier qwen3-only backend was removed
+in item 7 (`docs/reports/non-goal-removed.md`). CPU tests prove host lifecycle/streaming; no Mirage inference has run
+on SM90 yet ([report](reports/mpk-vendor.md), [audit](reviews/mpk.md), [V4](verify/V4.md)).
 
 | Engine member | Required behavior and permitted refusal |
 | --- | --- |

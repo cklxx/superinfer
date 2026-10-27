@@ -12,14 +12,17 @@ whose eight-card check runs `bash scripts/bench-eight-w4a8.sh --dry-run`.
 | `superinfer/models/ports/glm53.py` | 6 of 56 | move → executor class deleted, `build_plan` kept | `superinfer/server/dryrun.py:273` calls `glm53.build_plan` for the GLM memory estimate (audit missed this caller) | 6a13a41 |
 | `superinfer/models/ports/kimi_k3.py` | 6 of 56 | move → executor class deleted, `build_plan` kept | same, `kimi_k3.build_plan` | 6a13a41 |
 | `superinfer/models/ports/plan.py` | 0 of 159 | move → **kept** | `ModelPlan` and its configs are what `build_plan` returns to `dryrun.py` | 6a13a41 |
-| `bench/small/kpool_compress.py` | 139 | move → deleted | GLM index-pool op; `run_all.py` discovers `bench/small/*.py` by glob, no list to edit | step 2 |
-| `bench/small/situ_and_mul.py` | 70 | move → deleted | Kimi SiTU op; also cited by `lab/configs/m_fusion.yaml` as its fused "SiLU + multiply", which it is not (SiTU) — the citation is dropped | step 2 |
-| `bench/small/causal_conv1d.py` | 86 | move → deleted | GLM/Kimi KDA conv; 0 importers | step 2 |
+| `bench/small/kpool_compress.py` | 139 | move → deleted | GLM index-pool op; `run_all.py` discovers `bench/small/*.py` by glob, no list to edit | af812bb |
+| `bench/small/situ_and_mul.py` | 70 | move → deleted | Kimi SiTU op; also cited by `lab/configs/m_fusion.yaml` as its fused "SiLU + multiply", which it is not (SiTU) — the citation is dropped | af812bb |
+| `bench/small/causal_conv1d.py` | 86 | move → deleted | GLM/Kimi KDA conv; 0 importers | af812bb |
+| `superinfer/mpk/adapters/mirage/qwen3.py` | 472 | move → deleted | only caller `bind.py:231` `family_backend`, now `return None`; the server CLI refuses `--model-family qwen3` before any engine (`'qwen3' is not a valid ModelFamily`, before and after) | step 4 |
+| `superinfer/mpk/adapters/mirage/runtime/models/qwen3/` | 698 | move → deleted | loaded only by `qwen3.py:267`; `NOTICE` copy line removed | step 4 |
+| `tests/server/test_engine_contract.py` | 6 | test for the deleted backend | the `qwen3` "needs a local checkpoint" block, which only the removed backend raised | step 4 |
 
 Step 1 notes: the GLM/Kimi plans stay. Coordinator ruling (superinfer-43, after PR #22): GLM-5.3-Flash is in the OKR's
 top goal, and removing a model family is a product decision beyond the audit. So `glm53`/`kimi_k3`/`plan.py`, the registry
 families, the dry-run, fixtures and chat routing are kept. `docs/interface-surface.yaml` dropped the 21 entries for the
-deleted symbols (`ports.runtime.*`, `ports.worker.*`, the two executor classes; step 3). Its `totals` were already one
+deleted symbols (`ports.runtime.*`, `ports.worker.*`, the two executor classes; a2f1cd2). Its `totals` were already one
 short of its entry count before (837 entries, total 836). The dry-run verdicts are unchanged against `archive/pre-item7` (`python -m superinfer.server --dry-run --engine deepinfer
 --model tests/server/models/fixtures/{glm_5_3,kimi_k3}` → `DRY-RUN: CONFIG OK` / `DRY-RUN: CONFIG FAIL — precision` on
 both trees). Only the MISSING text changed: `runtime factory (superinfer/models/ports/worker.py; ...)` became

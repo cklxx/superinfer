@@ -141,7 +141,6 @@ Copied files (upstream path -> path relative to superinfer/mpk/adapters/mirage/r
   python/mirage/mpk/model_registry.py -> model_registry.py
   python/mirage/mpk/models/__init__.py -> models/__init__.py
   python/mirage/mpk/models/graph_builder.py -> models/graph_builder.py
-  python/mirage/mpk/models/qwen3/builder.py -> models/qwen3/builder.py
   python/mirage/mpk/models/utils.py -> models/utils.py
   python/mirage/mpk/mpk.py -> mpk.py
   python/mirage/mpk/multigpu.py -> multigpu.py
