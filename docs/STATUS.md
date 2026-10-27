@@ -14,6 +14,34 @@ Worktree `/data/tmp/wt-merge3`. Environment: `PYTHONPATH=. SUPERINFER_RUN_GPU=0 
 | G7 device smoke | plan half `4 passed` at `d3deae5`, where the native core is built; on `1787dce` the same four skip until `scripts/build-mirage-native.sh` installs `libabstract_subexpr.so`. Device half unchanged: 8 tokens at 4 layers, 427.57 tok/s warm | tokens return and the peak stays inside 0.85 x 141 GB | PLAN MEASURED at d3deae5, DEVICE BLOCKED: needs card | 1787dce | 05:48 |
 | G8 measured run | `scripts/bench-eight-w4a8.sh` landed from `codex-eight` (`bae744a`); the four metrics, the per-kernel table and the 32-token diff still need the eight cards | four metrics + per-kernel table + 32-token diff on 8 cards | BLOCKED: needs a card | 1787dce | 06:15 |
 
+## 2026-10-27 PR merges
+
+Snapshot through PR #20, from `gh pr list --repo cklxx/superinfer --state merged --limit 100 --json number,title,mergedAt,body,mergeCommit`. Verdicts below are the merged PRs' recorded evidence, not new device runs. The original gate table above is historical and unchanged.
+
+| PR | Merged step | Recorded verdict / limit |
+|---|---|---|
+| [#2](https://github.com/cklxx/superinfer/pull/2) | Repository inventory and archive tags | `ARCHIVE-TAGS: PASS`: 14 tips preserved; 19 worktrees, zero removals |
+| [#3](https://github.com/cklxx/superinfer/pull/3) | Archive briefs and index docs | 14 moves, 56 valid links, 46 root docs indexed; docs only |
+| [#4](https://github.com/cklxx/superinfer/pull/4) | Local snapshot follows manifest route | `BB-GATE: PASS at 700347d`; payload checks follow the default no-copy route |
+| [#5](https://github.com/cklxx/superinfer/pull/5) | Gate status and tracked-file fake scan | `BB-GATE: PASS at 69e7189`; ignored runtime dependencies excluded from the scan |
+| [#6](https://github.com/cklxx/superinfer/pull/6) | Copy oracle plus manifest payload oracle | Historical targeted run: 5 passed; 184 tensor/rank pairs per variant, zero mismatches |
+| [#7](https://github.com/cklxx/superinfer/pull/7) | Real release-header manifest cross-check | `MANIFEST-CHECK: PASS 0 mismatches over 8 ranks of 95819 release text tensors`; headers, not payload numerics |
+| [#8](https://github.com/cklxx/superinfer/pull/8) | Four host-resident Engram ops | `BB-GATE: PASS at ea4519f`; SM90 registration/compile only, device path UNTESTED |
+| [#9](https://github.com/cklxx/superinfer/pull/9) | Host/decoder Engram CLI verdict | `ENGRAM-PLAN: PASS host`; `ENGRAM-PLAN: REFUSED decoder`; 188.83 GiB host FP8, 0 B table HBM/rank |
+| [#10](https://github.com/cklxx/superinfer/pull/10) | World 4/8 planning | `BENCH-eight-W4A8: PASS dry-run planning only`; `[81]×4`, 70.82 GiB device weights/rank, four-rank alpha n/a; world-4 device run refused |
+| [#11](https://github.com/cklxx/superinfer/pull/11) | Node TMPDIR selection and refusal | Deliberately invalid TMPDIR produces FAIL; `BB-GATE: PASS at 86d2140` |
+| [#12](https://github.com/cklxx/superinfer/pull/12) | MPI failure coverage | Missing mpirun or mpi4py produces FAIL; script-boundary evidence in `reports/preflight-failure-modes.md` |
+| [#13](https://github.com/cklxx/superinfer/pull/13) | Built core and linked z3 checks | Missing core.so and incompatible z3 produce FAIL; same report |
+| [#14](https://github.com/cklxx/superinfer/pull/14) | Snapshot/cache separation | Cache inside W4A8_LOCAL_DIR produces FAIL before build; same report |
+| [#15](https://github.com/cklxx/superinfer/pull/15) | Desktop final-line layout verdict | Trailing noise or wrong single-card layout fails rehearsal; same report |
+| [#16](https://github.com/cklxx/superinfer/pull/16) | Stale layout evidence guard | Another layout/run's verdict produces FAIL; same report |
+| [#17](https://github.com/cklxx/superinfer/pull/17) | Preflight failure evidence table | All six failures captured; 32 script-boundary checks passed, `BB-GATE: PASS at 86d2140` |
+| [#18](https://github.com/cklxx/superinfer/pull/18) | Test reduction inventory | 393 functions classified: 87 keep, 18 mixed, 288 drop; no deletions in this step |
+| [#19](https://github.com/cklxx/superinfer/pull/19) | Actual TMPDIR in bench log | `TMPDIR=/data/tmp` from environment; `BENCH-eight-W4A8: PASS dry-run planning only` |
+| [#20](https://github.com/cklxx/superinfer/pull/20) | Explicit Engram-drop rank registration | `REGISTER-ONLY PASS: 984 of 984 ops registered`, 81 allreduces; no flag still refuses; `BB-GATE: PASS at 86d61b7` |
+
+Current limits: Engram's host module exists, but the full decoder still lacks token-window/trunk producers; the older blanket code-gap note below does not describe the module. Eight-card device timing/determinism/fabric remain unmeasured and the device run is postponed. Synthetic smokes and CPU dry-runs do not close those gaps.
+
 ## Notes that change a decision
 
 - The merge ruling held: `single_card.py` keeps main's one `dry_run(protocol, *, world, cut, ...)`, one `target_plan`, one `device_problem(cards, need_bytes)` and one `bench()`; lead3's `release_cut(world, protocol)` is unchanged and `dry_run_cut` is a two-line wrapper onto `dry_run`. `tests/mpk/test_bench_layouts.py` went from 9 to 12 test functions and lost none. `run_preflight.py` keeps both `--ranks` and `--smoke-checkpoint`.
