@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/node-run3.sh"
 STUBS = {
     "NODE_RUN_SETUP": "echo 'NODE-RUN four: PASS setup: NODE-PREFLIGHT: PASS at T+0 min'",
-    "NODE_RUN_SELFTEST": "echo 'NVSHMEM-SELFTEST: PASS 4 PEs'",
+    "NODE_RUN_SELFTEST": "echo 'NVLS: no'; echo 'P2P-atomics: all pairs'; echo 'NVSHMEM-SELFTEST: PASS 4 PEs'",  # NVL box
     "NODE_RUN_ALPHA": "echo 'NVSHMEM-ALPHA: FAIL 4 PEs'; exit 1",
-    "NODE_RUN_REF_L2": "echo 'REFERENCE-CHECK: PASS 2 layers'",
+    "NODE_RUN_REF_L2": "echo \"REFERENCE-CHECK: PASS 2 layers, MPK_ALLREDUCE=${MPK_ALLREDUCE:-unset}\"",
     "NODE_RUN_REF_L4": "echo started; sleep 60",
     "NODE_RUN_CONVERT": "echo 'CONVERT: 306.1 GB in 1200 s (255 MB/s written), 40-layer MP=4 shards in /w'",
     "NODE_RUN_ACCEPT": "echo 'DSPARK-ACCEPT: PASS 6 prompts'",
@@ -46,6 +46,7 @@ def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_s
     assert "NODE-RUN3: plan 218 min estimated with accept and ref-full, 133 without" in done.stdout
     assert "no time: T+0 + 45 min and the later ungated steps' estimates pass the budget T+100" in done.stdout
     assert "CONVERT: 306.1 GB in 1200 s (255 MB/s written)" in done.stdout
+    assert "REFERENCE-CHECK: PASS 2 layers, MPK_ALLREDUCE=oneshot" in done.stdout  # NVLS no, P2P atomics all pairs
     assert done.returncode == 1
     assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 8 PASS, 1 FAIL, 1 TIMEOUT, 2 SKIP of 12 steps")
 

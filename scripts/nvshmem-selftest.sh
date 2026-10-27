@@ -5,8 +5,13 @@
 # scripts/nvshmem-selftest.cu runs the megakernel's own nvshmem_tile_allreduce (tasks/hopper/allreduce.cuh) on 40
 # teams split as persistent_kernel.cuh does, 81 allreduces per team, and checks every sum. Built NVSHMEM_BUILD_P2P_ONLY
 # as the megakernel is (persistent_kernel.py); it prints the job's NVSHMEM connectivity and fails one that is not P2P
-# with atomics, which the megakernel's init_kernel would trap on. Last line:
-#   NVSHMEM-SELFTEST: PASS|FAIL <PEs>, <teams>, NVLS supported|missing, max |err| ...   (run)
+# with atomics, which the megakernel's init_kernel would trap on. Two facts first, each its own line:
+#   NVLS: yes|no                              NVLink multicast on the job's teams
+#   P2P-atomics: all pairs|missing <a-b> ...  device atomics into every other PE's memory, exact both ways
+# then the last line:
+#   NVSHMEM-SELFTEST: PASS|FAIL <PEs>, ..., NVLS yes, ..., allreduce nvls, max |err| ...   (run, NVSwitch box)
+#   NVSHMEM-SELFTEST: PASS <PEs>, NVLS no, P2P atomics all pairs ...: allreduce oneshot ... (run, NVL box: no NVLS,
+#                     which the one-shot P2P allreduce, MPK_ALLREDUCE=oneshot, does not need)
 #   NVSHMEM-SELFTEST: COMPILED <binary> (sm_90a, <bytes> B)                            (--compile-only)
 # The NVSHMEM and MPI directories resolve as the megakernel's compile does (superinfer.mpk.adapters.mirage.compile_paths:
 # MPK_NVSHMEM_INC/LIB, MPK_MPI_INC/LIB, else the nvidia-nvshmem wheel and mpicc --showme); nvcc is $CUDA_HOME/bin/nvcc.
@@ -53,7 +58,8 @@ limit=${SELFTEST_TIMEOUT:-120}
 run=$OUT/run.log
 timeout --signal=TERM --kill-after=10 "$limit" mpirun -n "$WORLD" "$BIN" > "$run" 2>&1
 rc=$?
-grep -v '^NVSHMEM-SELFTEST:' "$run" | tail -n 5
+grep -vE '^(NVSHMEM-SELFTEST|NVLS|P2P-atomics):' "$run" | tail -n 5
+grep -E '^(NVLS|P2P-atomics): ' "$run"
 line=$(grep '^NVSHMEM-SELFTEST:' "$run" | tail -n 1)
 if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
   say "FAIL timed out after $limit s: $WORLD PEs, 40 teams, the allreduce or its setup hangs (log $run)"

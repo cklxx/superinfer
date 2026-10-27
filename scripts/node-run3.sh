@@ -34,6 +34,9 @@
 # ~20-30 min) starts in the background, log <run>/convert.log, so accept and ref-full find it done or wait for it
 # inside their own timeouts rather than convert again. The plan ends with its `CONVERT: <GB> in <s> s ...` line;
 # NODE_RUN_CONVERT replaces its command like a step's.
+# The allreduce follows the self-test's facts: `NVLS: no` with `P2P-atomics: all pairs` (an NVL box, no NVSwitch)
+# exports MPK_ALLREDUCE=oneshot (the one-shot P2P allreduce) to those steps; else they keep the default, nvls. The
+# choice prints as `NODE-RUN3: allreduce <nvls|oneshot> (<why>)` after step 2. hop is world 1, no collective.
 # Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [180] counts from NODE_T0 and only decides accept and
 # ref-full: each runs when T+now, its estimate and the later ungated steps' fit.
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
@@ -116,6 +119,8 @@ for i in "${!STEPS[@]}"; do
   log=$RUN/$(( i + 1 ))-$name.log
   start=$(date +%s)
   cmd=$(command_of "$name")
+  [[ " ref-l2 ref-l4 ref-full profile bench " == *" $name "* && "${ALLREDUCE:-nvls}" == oneshot ]] && \
+    cmd="export MPK_ALLREDUCE=oneshot; $cmd"
   over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$name")"
   line=""
   if [[ " ref-l2 ref-l4 ref-full profile bench " == *" $name "* && "${STATUS[selftest]}" != PASS ]]; then
@@ -150,10 +155,19 @@ for i in "${!STEPS[@]}"; do
     setsid bash -c "$convert" > "$RUN/convert.log" 2>&1 < /dev/null &
     echo "CONVERT: started in the background (pid $!), log $RUN/convert.log"
   fi
-  [[ "$name" == selftest ]] && SELFTEST_LINE=$line
+  if [[ "$name" == selftest ]]; then
+    SELFTEST_LINE=$line
+    if [[ $status == PASS ]] && grep -qx 'NVLS: no' "$log" && grep -qx 'P2P-atomics: all pairs' "$log"; then
+      ALLREDUCE=oneshot why="NVLS: no, P2P-atomics: all pairs"
+    else
+      ALLREDUCE=nvls why=$(grep -E '^NVLS: ' "$log" | tail -n 1)
+      why=${why:-"the default; the self-test printed no NVLS fact"}
+    fi
+  fi
   min=$(( ($(date +%s) - start + 30) / 60 ))
   printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$status" "$est" "$min" "$line" >> "$RUN/summary.tsv"
   echo "STEP $(( i + 1 )) $name: $status in $min min (est $est): $line"
+  [[ "$name" == selftest ]] && echo "NODE-RUN3: allreduce $ALLREDUCE ($why) for ref-l2, ref-l4, ref-full, profile, bench"
 done
 
 echo
