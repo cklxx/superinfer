@@ -465,8 +465,8 @@ DeepInfer's own C++ scheduler does the batching.</p>
   <div class="node"><b>LLMEngine.step</b> lockstep<code>has_unfinished_requests</code> all-reduces over DP<br><code>llm_engine.py:665</code></div>
 </div>
 <div class="pins">
-  <p><b>Implements</b> <code>superinfer/router/</code>, <code>superinfer/balance/policy.py</code>, <code>superinfer/cache/prefix_index.py</code> (index only)</p>
-  <p><b>Pinned by</b> <code>tests/server/router/</code> (39), <code>tests/server/balance/test_policy.py</code> (15), <code>tests/server/cache/test_prefix_index.py</code> (25)</p>
+  <p><b>Implements</b> <code>superinfer/router/</code>, <code>superinfer/balance/policy.py</code></p>
+  <p><b>Pinned by</b> <code>tests/server/router/</code> (39), <code>tests/server/balance/test_policy.py</code> (15)</p>
   <p><b>Today</b> prefix reuse is off: DeepInfer does not expose the block table (C-1, <code>deepinfer_adapter.py:598</code>).</p>
 </div>
 

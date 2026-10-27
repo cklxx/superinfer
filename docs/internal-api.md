@@ -340,7 +340,7 @@ executor (`ports.runtime`) had no caller and were removed in item 7 (tag `archiv
 It is `None` for GLM-5.3 and Kimi-K3 until their ports run (decision D-2). `DeepInferEngine.start`
 must fail fast with a `ValueError` when it is `None`.
 
-## 7. Balancing and prefix index: `superinfer/balance/`, `superinfer/cache/` (group D)
+## 7. Balancing: `superinfer/balance/` (group D)
 
 ```python
 # balance/policy.py: pure functions of (request, load snapshot)
@@ -350,23 +350,9 @@ class DPRankPolicy(Protocol):   def choose(self, request: EngineRequest, ranks: 
 class InstancePolicy(Protocol): def choose(self, request: EngineRequest, instances: Sequence[InstanceLoad]) -> str
 RoundRobinRankPolicy() / PrefillQuotaRankPolicy() / DecodeBalanceRankPolicy(short_request_tokens: int)   [D]
 LeastLoadedInstancePolicy()                                                                              [D]
-
-# cache/prefix_index.py: one instance per DP rank, owned by the worker (group C calls it)
-PrefixHit(num_tokens: int, block_ids: tuple[int, ...], state_slot: int | None)
-def chain_hashes(token_ids: tuple[int, ...], block_size: int) -> list[int]                         [D]
-class PrefixIndex:
-    def __init__(self, block_size: int, state_kind: StateKind, tail_margin: int, capacity_blocks: int)   [D]
-    def lookup(self, token_ids: tuple[int, ...]) -> PrefixHit       # pins until release()
-    def release(self, hit: PrefixHit) -> None
-    def insert(self, token_ids: tuple[int, ...], block_ids: tuple[int, ...], checkpoints: dict[int, int]) -> None
-    def evict(self, num_blocks: int) -> tuple[list[int], list[int]]   # (blocks, state slots) freed
-    def clear(self) -> tuple[list[int], list[int]]
-    num_cached_blocks: int (property)
 ```
 
-`PrefixIndex` is pure Python bookkeeping. It owns no device memory. Group C wires its results into
-DeepInfer's block manager (`fork_seq`/`pin_blocks` in `csrc/engine/scheduler.hpp` and
-`block_manager.hpp`) without editing DeepInfer. The pin/retain gap is decision D-11.
+The prefix index (`superinfer/cache/prefix_index.py`) had no caller and was removed in item 7 (tag `archive/pre-item7`).
 
 ## 8. Router: `superinfer/router/` (group D)
 
