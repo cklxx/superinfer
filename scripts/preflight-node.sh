@@ -67,11 +67,19 @@ pins=$(grep -HnE '^[[:space:]]*export TMPDIR=/data' "${PREFLIGHT_SCRIPTS:-$REPO/
 if [ -z "$pins" ]; then row OK tmpdir-pins "no script exports TMPDIR=/data unconditionally"
 else row FAIL tmpdir-pins "${pins}— use: if [ -d /data ]; then export TMPDIR=/data/tmp; else export TMPDIR=\${TMPDIR:-/workspace/tmp}; fi"; fi
 
-# 4. disk for the checkpoint
+# 4. disk for the checkpoint. The bytes already in W4A8_LOCAL_DIR on the same disk count toward the need: a 700 GB
+# disk holding (or still downloading) the 476 GB snapshot failed a flat 540 GB free on 2026-10-27.
 if [ -d "$MODEL_DIR" ]; then
   free=$(df -B1G --output=avail "$MODEL_DIR" | tail -n1 | tr -d ' ')
-  if [ "$free" -ge "$DISK_GB" ]; then row OK disk "$MODEL_DIR has ${free} GB free, $STAGE needs $DISK_GB"
-  else row FAIL disk "$MODEL_DIR has ${free} GB free, $STAGE needs $DISK_GB — rent a larger disk"; fi
+  need=$DISK_GB held=""
+  if [ -n "${W4A8_LOCAL_DIR:-}" ] && [ -d "$W4A8_LOCAL_DIR" ] \
+     && [ "$(stat -c %d "$W4A8_LOCAL_DIR")" = "$(stat -c %d "$MODEL_DIR")" ]; then
+    have=$(( $(du -sb --apparent-size "$W4A8_LOCAL_DIR" | cut -f1) / 1024 ** 3 ))
+    need=$(( DISK_GB > have ? DISK_GB - have : 0 ))
+    held=" ($have GB of it already in $W4A8_LOCAL_DIR, so $need more)"
+  fi
+  if [ "$free" -ge "$need" ]; then row OK disk "$MODEL_DIR has ${free} GB free, $STAGE needs $DISK_GB$held"
+  else row FAIL disk "$MODEL_DIR has ${free} GB free, $STAGE needs $DISK_GB$held — rent a larger disk"; fi
 else row FAIL disk "MODEL_DIR=$MODEL_DIR does not exist"; fi
 
 # 5. python packages, and z3 at the 4.16 ABI the core links (libz3.so.4.16)

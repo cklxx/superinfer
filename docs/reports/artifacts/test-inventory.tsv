@@ -438,3 +438,4 @@ tests/mpk/test_node_run.py	test_past_setup_the_bench_runs_capped_and_fails_for_l
 tests/mpk/test_node_run.py	test_a_setup_still_running_at_t30_is_stopped_by_name	KEEP	node-run.sh, setup past T+30; FAIL T+30 by name (new)
 tests/mpk/test_node_run.py	test_a_start_after_t30_is_refused_before_setup	KEEP	node-run.sh started after T+30; refused before setup (new)
 tests/mpk/test_node_run.py	test_unknown_stages_and_options_are_refused	KEEP	node-run.sh bad args; usage, exit 2 (new)
+tests/mpk/test_launch.py	test_the_snapshot_already_on_the_disk_counts_toward_the_disk_row	KEEP	preflight-node disk row; snapshot bytes on the same disk count toward the 540 GB (new)

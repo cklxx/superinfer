@@ -375,3 +375,18 @@ def test_a_frozen_main_merges_nothing(repo):
     change(repo, "w5", "docs/reports/z.md")
     done = merge(repo, "w5", "eight")
     assert done.returncode == 1 and "is frozen: freeze" in done.stdout
+
+
+def test_the_snapshot_already_on_the_disk_counts_toward_the_disk_row(tmp_path):
+    env = {**_stubs(tmp_path), "W4A8_LOCAL_DIR": str(tmp_path / "src")}
+    (tmp_path / "src").mkdir()
+    free = shutil.disk_usage(tmp_path).free // 1024 ** 3
+    shard = tmp_path / "src/model-00001-of-00048.safetensors"
+    with shard.open("wb") as f:  # sparse: the apparent size is what the download leaves, without the blocks
+        f.truncate(max(540 - free, 0) * 1024 ** 3)
+    assert "OK disk" in rows(node("four", env).stdout)
+    with shard.open("r+b") as f:  # a snapshot short of what the free space can take
+        f.truncate(max(540 - free - 10, 0) * 1024 ** 3)
+    got = rows(node("four", env).stdout)
+    if free < 530:
+        assert f"already in {tmp_path / 'src'}, so {free + 10} more) — rent a larger disk" in got["FAIL disk"]
