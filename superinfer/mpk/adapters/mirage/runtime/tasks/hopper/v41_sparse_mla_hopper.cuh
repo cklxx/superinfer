@@ -114,8 +114,9 @@ __device__ __forceinline__ void
   // a warp writes and reads only its own heads' rows (no block barrier)
   float *score = reinterpret_cast<float *>(tile + TILE_ROWS * HEAD_DIM);
   constexpr int RB = 2; // rows per step of the scores: HEADS_PER_PASS * RB
-                        // independent shuffle reductions in flight
-  static_assert(TILE_ROWS % RB == 0, "");
+                        // independent shuffle reductions in flight; a last
+                        // step past TILE_ROWS (odd split shares) re-reads
+                        // the last row and writes no score for it
 
   for (int h0 = warp * HEADS_PER_PASS; h0 < NUM_HEADS;
        h0 += num_warps * HEADS_PER_PASS) {
@@ -153,8 +154,9 @@ __device__ __forceinline__ void
       for (int b = 0; b < RB; ++b) {
 #pragma unroll
         for (int c = 0; c < CHUNKS; ++c) {
+          int const r = r0 + b < TILE_ROWS ? r0 + b : TILE_ROWS - 1;
           uint4 v = reinterpret_cast<uint4 const *>(
-              tile + (r0 + b) * HEAD_DIM + c * 256 + lane * 8)[0];
+              tile + r * HEAD_DIM + c * 256 + lane * 8)[0];
           T const *t8 = reinterpret_cast<T const *>(&v);
 #pragma unroll
           for (int i = 0; i < 8; ++i) {
@@ -190,8 +192,10 @@ __device__ __forceinline__ void
         for (int h = 0; h < HEADS_PER_PASS; ++h) {
 #pragma unroll
           for (int b = 0; b < RB; ++b) {
-            score[(h0 + h) * TILE_ROWS + r0 + b] =
-                valid[r0 + b] ? dot[h][b] * softmax_scale : -INFINITY;
+            if (r0 + b < TILE_ROWS) {
+              score[(h0 + h) * TILE_ROWS + r0 + b] =
+                  valid[r0 + b] ? dot[h][b] * softmax_scale : -INFINITY;
+            }
           }
         }
       }
