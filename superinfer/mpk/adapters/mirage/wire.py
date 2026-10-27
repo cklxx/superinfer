@@ -136,7 +136,7 @@ V41_ROPE_INTERLEAVED = True  # superinfer/kernels/fused/rope_cast.py: the SM90 i
 # _compress_spec; layers/rotary_embedding.py). A window-only layer rotates at rope_theta, base RoPE (the gpt-level
 # rope_variant "base"); a compressed layer, its compressor and its indexer at compress_rope_theta, YaRN when the
 # config has rope_scaling (mscale False, so unit magnitude). fp32 throughout, positions 0..max_seq_length - 1.
-V41_ROPE_OPS = ("swa_kv_store", "attn_inverse_rope", "kv_compress", "index_q_prep", "index_k_store")
+V41_ROPE_OPS = ("swa_kv_store", "attend_split", "attn_inverse_rope", "kv_compress", "index_q_prep", "index_k_store")
 
 
 def v41_rope_kind(plan: Any, op: Any) -> tuple[str | None, str]:
@@ -603,8 +603,9 @@ def _attend_split(w: _Wiring, op: Any) -> None:
     rows, splits, heads = op.outputs["partial"][:3]  # one task per tile and token row
     lse = w.side_buffer(op, "partial_lse", (rows, splits, heads))
     w.pk.v41_sparse_mla_split_layer(input=w.input(op, "q", view=True), rows=w.input(op, "rows"),
-                                    valid=w.env["rows_valid"], output=(partial, lse), grid_dim=(splits, rows, 1),
-                                    block_dim=BLOCK, softmax_scale=w.plan.derived["head_dim"][0] ** -0.5)
+                                    valid=w.env["rows_valid"], cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
+                                    output=(partial, lse), grid_dim=(splits, rows, 1), block_dim=BLOCK,
+                                    softmax_scale=w.plan.derived["head_dim"][0] ** -0.5, **_rope_args(w))
 
 
 def _attend_merge(w: _Wiring, op: Any) -> None:
@@ -1624,8 +1625,9 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                            valid=new("window_rows_valid", (1, window), "int32"),
                            grid_dim=grid, block_dim=BLOCK, head_dim=hd, window_rows=window)
     partial, lse = new("partial", (1, splits, heads, hd), "fp32"), new("lse", (1, splits, heads), "fp32")
-    pk.v41_sparse_mla_split_layer(input=new("q", (1, heads, hd)), rows=rows, valid=valid, output=(partial, lse),
-                                  grid_dim=(splits, 1, 1), block_dim=BLOCK, softmax_scale=hd ** -0.5)
+    pk.v41_sparse_mla_split_layer(input=new("q", (1, heads, hd)), rows=rows, valid=valid, cos=cos, sin=sin,
+                                  output=(partial, lse), grid_dim=(splits, 1, 1), block_dim=BLOCK,
+                                  softmax_scale=hd ** -0.5, rotary_dim=rope, interleaved=V41_ROPE_INTERLEAVED)
     attn = new("attn_out", (1, heads * hd))
     pk.v41_sparse_mla_merge_layer(input=(partial, lse), sink=attach("sink", (heads,), torch.float32), output=attn,
                                   grid_dim=(heads // 8, 1, 1), block_dim=BLOCK)
@@ -1641,9 +1643,9 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                            grid_dim=(1, R_MAX, 1), block_dim=BLOCK, head_dim=hd, window_rows=window)
     partial_r = new("partial_r", (R_MAX, splits, heads, hd), "fp32")
     lse_r = new("lse_r", (R_MAX, splits, heads), "fp32")
-    pk.v41_sparse_mla_split_layer(input=new("q_r", (R_MAX, heads, hd)), rows=rows_r, valid=valid_r,
-                                  output=(partial_r, lse_r),
-                                  grid_dim=(splits, R_MAX, 1), block_dim=BLOCK, softmax_scale=hd ** -0.5)
+    pk.v41_sparse_mla_split_layer(input=new("q_r", (R_MAX, heads, hd)), rows=rows_r, valid=valid_r, cos=cos,
+                                  sin=sin, output=(partial_r, lse_r), grid_dim=(splits, R_MAX, 1), block_dim=BLOCK,
+                                  softmax_scale=hd ** -0.5, rotary_dim=rope, interleaved=V41_ROPE_INTERLEAVED)
     pk.v41_sparse_mla_merge_layer(input=(partial_r, lse_r), sink=attach("sink_r", (heads,), torch.float32),
                                   output=new("attn_out_r", (R_MAX, heads * hd)), grid_dim=(heads // 8, R_MAX, 1),
                                   block_dim=BLOCK)

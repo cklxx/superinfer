@@ -1,6 +1,7 @@
 // SuperInfer task for the copied Mirage runtime (Apache-2.0); see NOTICE.
 #pragma once
 #include "../common/utils.cuh"
+#include "v41_kv_common_hopper.cuh"
 #include <math.h>
 
 // ================= DeepSeek-V4.1 sparse MLA decode: split + merge ===========
@@ -10,7 +11,13 @@
 // latent KV head, K = V: every query head attends over the same gathered rows.
 //
 // split, one task per tile of TILE_ROWS gathered rows (grid.x = splits):
-//   q        T    [NUM_HEADS, HEAD_DIM]            whole latent query, RoPE applied
+//   q        T    [NUM_HEADS, HEAD_DIM]            whole latent query, before RoPE
+//   cos,sin  TC   [max_position, ROTARY_DIM / 2]   the layer's tables
+// The split rotates the query: interleaved RoPE on the last ROTARY_DIM lanes of
+// each head at the row's position p_t = kv_len - num_tokens + t (pair i is
+// lanes (2i, 2i + 1) of that span), in fp32, unrounded, as the CPU reference
+// rotates it in _attend_split_row (adapters/cpu/runtime.py _rotate); the
+// output is un-rotated by v41_inverse_rope.
 //   rows     T    [TILE_ROWS, HEAD_DIM]            this task's rows (dequantized)
 //   valid    int32 [TILE_ROWS]                     the gather's mask: a row with
 //                                                   0 gets no softmax weight
@@ -37,22 +44,38 @@
 namespace kernel {
 
 template <typename T,
+          typename TC,
           int NUM_HEADS,
           int HEAD_DIM,
           int TILE_ROWS,
+          int ROTARY_DIM,
+          int PAGE_SIZE,
           int HEADS_PER_PASS = 2>
 __device__ __forceinline__ void
     v41_sparse_mla_split_hopper_impl(void const *q_ptr,
                                      void const *rows_ptr,
                                      void const *valid_ptr,
+                                     void const *cos_ptr,
+                                     void const *sin_ptr,
                                      void *partial_ptr,
                                      void *lse_ptr,
                                      float softmax_scale,
                                      int const *qo_indptr,
+                                     int const *paged_kv_indptr,
+                                     int const *paged_kv_last_page_len,
                                      int row) {
-  if (row >= qo_indptr[1] - qo_indptr[0]) {
+  static_assert(ROTARY_DIM % 16 == 0 && ROTARY_DIM <= HEAD_DIM,
+                "rotary pairs stay inside a lane's 8-element chunks");
+  int num_tokens, kv_len;
+  v41_step<PAGE_SIZE>(qo_indptr, paged_kv_indptr, paged_kv_last_page_len,
+                      num_tokens, kv_len);
+  if (row >= num_tokens) {
     return;
   }
+  int const pos = kv_len - num_tokens + row;
+  constexpr int HALF = ROTARY_DIM / 2, ROPE_FROM = HEAD_DIM - ROTARY_DIM;
+  TC const *cos_row = static_cast<TC const *>(cos_ptr) + pos * HALF;
+  TC const *sin_row = static_cast<TC const *>(sin_ptr) + pos * HALF;
   static_assert(sizeof(T) == 2, "16-bit rows");
   static_assert(HEAD_DIM % 256 == 0, "a lane owns whole 8-element chunks");
   static_assert(NUM_HEADS % HEADS_PER_PASS == 0, "");
@@ -90,6 +113,18 @@ __device__ __forceinline__ void
       for (int e = 0; e < EPL; ++e) {
         qr[h][e] = static_cast<float>(q[(h0 + h) * HEAD_DIM + col(e)]);
         acc[h][e] = 0.0f;
+      }
+#pragma unroll
+      for (int e = 0; e < EPL; e += 2) { // (e, e + 1): one pair, one lane
+        int const c = col(e);
+        if (c >= ROPE_FROM) {
+          int const i = (c - ROPE_FROM) / 2;
+          float const cs = static_cast<float>(cos_row[i]);
+          float const sn = static_cast<float>(sin_row[i]);
+          float const a = qr[h][e], b = qr[h][e + 1];
+          qr[h][e] = a * cs - b * sn;
+          qr[h][e + 1] = b * cs + a * sn;
+        }
       }
     }
 #pragma unroll 1

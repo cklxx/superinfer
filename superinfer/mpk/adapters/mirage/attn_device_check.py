@@ -39,14 +39,17 @@ import torch
 
 from superinfer.mpk.adapters.cpu.runtime import _GLUE, _stored, layer_inv_freq
 from superinfer.mpk.adapters.mirage.hc_device_check import RELEASE, TASKS, device_arch, nvcc
+from superinfer.mpk.adapters.mirage.wire import v41_rope_tables
 from superinfer.mpk.builders.deepseek_v4_1 import R_MAX, SPARSE_PAGE_SIZE, build_v41_graph
 from superinfer.mpk.builders.v41_attention import dequantize_kv_records, quantize_kv_records
+from superinfer.mpk.builders.v41_rope import rope_kind
 
 HERE = Path(__file__).resolve().parent
 HARNESS = HERE / "attn_device_harness.cu"
 ROWS = 4  # the harness's R: every case runs on the same R-row grids
 C_SLOTS = 18 * SPARSE_PAGE_SIZE  # compressed slots the harness holds (1152: kv_len up to 2304 at ratio 2)
 RATIO = 2  # the cases' compressed layer is C2 (layer 2)
+POSITIONS = 2 * C_SLOTS  # RoPE table rows: every position a case reaches
 LAYER = 2
 
 
@@ -73,19 +76,21 @@ CASES = (
 )
 
 
-def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, window: int, topk: int) -> ctypes.CDLL:
+def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, window: int, topk: int,
+          rotary: int) -> ctypes.CDLL:
     cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{TASKS / 'hopper'}", f"-I{TASKS / 'common'}",
            f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DATTN_ROWS={ROWS}", f"-DATTN_HEADS={heads}",
            f"-DATTN_HEAD_DIM={head_dim}", f"-DATTN_RING_SLOTS={window + R_MAX}", f"-DATTN_WINDOW={window}",
            f"-DATTN_TOPK={topk}", f"-DATTN_C_SLOTS={C_SLOTS}", f"-DATTN_PAGE_SIZE={SPARSE_PAGE_SIZE}",
-           f"-DATTN_CANDIDATES={C_SLOTS}", f"-DATTN_RATIO={RATIO}", str(HARNESS), "-o", str(out)]
+           f"-DATTN_CANDIDATES={C_SLOTS}", f"-DATTN_RATIO={RATIO}", f"-DATTN_ROTARY_DIM={rotary}",
+           f"-DATTN_POSITIONS={POSITIONS}", str(HARNESS), "-o", str(out)]
     host = os.environ.get("NVCC_CCBIN") or shutil.which("g++-14")  # nvcc 12.8 rejects gcc 15
     if host:
         cmd[1:1] = ["-ccbin", host]
     subprocess.run(cmd, check=True, capture_output=True, text=True)
     lib = ctypes.CDLL(str(out))
-    lib.attn_chain.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_int]
+    lib.attn_chain.argtypes = [ctypes.c_void_p] * 9 + [ctypes.c_int, ctypes.c_int, ctypes.c_float, ctypes.c_int]
     lib.attn_topk.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 3
     return lib
 
@@ -124,8 +129,13 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
     pages = math.ceil(case.kv_len / SPARSE_PAGE_SIZE)
     pool = torch.zeros(pages, SPARSE_PAGE_SIZE, hd, dtype=torch.bfloat16)
     pool.view(-1, hd)[:case.kv_len] = pooled
-    freq = layer_inv_freq(plan, LAYER) if case.kind == "rope" else torch.zeros(cfg["qk_rope_head_dim"] // 2,
-                                                                                 dtype=torch.float64)
+    half = cfg["qk_rope_head_dim"] // 2
+    if case.kind == "rope":  # the CPU's frequencies, and the tables the device reads (wire.rope_table)
+        freq = layer_inv_freq(plan, LAYER)
+        cos, sin = v41_rope_tables(torch, plan, rope_kind(plan, LAYER)[1], POSITIONS)
+    else:  # no rotation on either side
+        freq = torch.zeros(half, dtype=torch.float64)
+        cos, sin = torch.ones(POSITIONS, half), torch.zeros(POSITIONS, half)
     rt = SimpleNamespace(cfg=cfg, max_model_len=case.kv_len, block_start=None, block_end=None,
                          _pools={LAYER: pool}, _pages={0: list(range(pages))}, _inv_freqs={LAYER: freq},
                          _c_rows={(LAYER, 0): dict(enumerate(c_rows))},
@@ -141,7 +151,8 @@ def attention(lib: ctypes.CDLL, plan: Any, cfg: dict, case: Case, threads: int, 
     rows_out = torch.zeros(ROWS, window + k, hd, dtype=torch.bfloat16)
     out = torch.zeros(ROWS, heads * hd, dtype=torch.bfloat16)
     rc = lib.attn_chain(ctypes.c_void_p(ring.ctypes.data), _p(topk), ctypes.c_void_p(cache.ctypes.data), _p(q),
-                        _p(sink), _p(rows_out), _p(out), rows_n, case.kv_len, hd ** -0.5, threads)
+                        _p(sink), _p(cos.contiguous()), _p(sin.contiguous()), _p(rows_out), _p(out), rows_n,
+                        case.kv_len, hd ** -0.5, threads)
     if rc != 0:
         raise RuntimeError(f"attn_chain: CUDA error {rc}")
     if out[rows_n:].abs().sum() > 0:  # a row past num_tokens: the merge must not write it
@@ -192,7 +203,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with tempfile.TemporaryDirectory(prefix="attn-device-") as tmp:
             lib = build(compiler, arch, Path(tmp) / "harness.so", heads=cfg["num_attention_heads"],
-                        head_dim=cfg["head_dim"], window=cfg["sliding_window"], topk=cfg["index_topk"])
+                        head_dim=cfg["head_dim"], window=cfg["sliding_window"], topk=cfg["index_topk"],
+                        rotary=cfg["qk_rope_head_dim"])
             if lib.attn_device_count() < 1:
                 print("ATTN-DEVICE-CHECK: SKIP no CUDA device (cudaGetDeviceCount)")
                 return 0
