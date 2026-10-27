@@ -81,7 +81,7 @@ def test_a_pass_stays_a_pass(tmp_path) -> None:
 
 @pytest.mark.portable
 def test_a_signal_to_the_script_is_a_verdict(tmp_path) -> None:
-    env = {**os.environ, "PY": str(_stand_in(tmp_path, "echo started; sleep 30")), "RUNS": str(tmp_path / "runs")}
+    env = {**os.environ, "PY": str(_stand_in(tmp_path, "echo started; sleep 5")), "RUNS": str(tmp_path / "runs")}
     proc = subprocess.Popen(["bash", str(SCRIPT)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                             env=env, cwd=ROOT, start_new_session=True)
     time.sleep(1.5)

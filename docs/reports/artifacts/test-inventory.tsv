@@ -34,7 +34,7 @@ tests/mpk/test_bench_layouts.py	test_named_layout_dry_run_passes_with_the_collec
 tests/mpk/test_bench_layouts.py	test_dspark_base_rehearsals_retain_the_engram_refusal	DROP	sc.dry_run/dry_run_cut return tuple
 tests/mpk/test_bench_layouts.py	test_the_verdict_refuses_a_collective_count_that_is_not_the_layouts_named	DROP	sc.judge/sc._commit directly
 tests/mpk/test_bench_layouts.py	test_without_eight_sm90_cards_the_8_card_bench_fails_in_one_line_named	DROP	in-process sc.main + target_plan/device_problem
-tests/mpk/test_bench_layouts.py	test_the_script_ends_the_8_card_dry_run_in_a_verdict_named	KEEP	bench-w4a8.sh --dry-run --layout eight; verdict
+tests/mpk/test_bench_layouts.py	test_the_script_ends_the_8_card_dry_run_in_a_verdict_named	DROP	redundant: same script and assertions as ..._in_a_verdict (--layout 8), 114 s vs 20 s
 tests/mpk/test_bench_w4a8.py	test_bench_two_cpu_layouts_emit_the_smoke_fields_and_the_measured_alpha	KEEP	bench-w4a8.sh --dry-run; REPORT, report.jsonl, verdict
 tests/mpk/test_bench_w4a8.py	test_bench_shell_breaks_always_print_fail	KEEP	bench-w4a8.sh stand-in PY; FAIL verdict
 tests/mpk/test_bench_w4a8.py	test_bench_setup_failure_is_also_a_fail_line	KEEP	bench-w4a8.sh unwritable RUNS; FAIL verdict
