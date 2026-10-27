@@ -190,23 +190,6 @@ def snapshot(tmp_path):
     return src
 
 
-def rank_bytes(model_dir):
-    """What the rank loader takes: rank_tensor of every tensor load_checkpoint hands it."""
-    import torch
-
-    from superinfer.engine._safetensors import load_checkpoint
-    from superinfer.mpk.builders.tp_shard import rank_tensor
-
-    got = {}
-
-    def take(name, dtype, shape, data):
-        part = rank_tensor(name.removeprefix("model."), dtype, shape, data, 0, 8, 384)
-        if part is not None:
-            got[name] = part.contiguous().view(torch.uint8).numpy().tobytes()
-    load_checkpoint(model_dir, take)
-    return got
-
-
 def test_no_copy_without_a_local_snapshot_is_refused(tmp_path):
     done = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", tmp_path / "model")
     verdict(done, "FAIL")
@@ -214,8 +197,6 @@ def test_no_copy_without_a_local_snapshot_is_refused(tmp_path):
 
 
 def test_local_snapshot_is_read_through_a_manifest_and_serves_the_same_rank_bytes(tmp_path, endpoint):
-    from superinfer.engine._manifest import read_tensor
-
     url, _ = endpoint
     fetched = invoke(tmp_path, *fetch_args(tmp_path)[:-1], tmp_path / "http",
                      extra={"HF_ENDPOINT": url, "NO_PROXY": "127.0.0.1"})
@@ -233,11 +214,11 @@ def test_local_snapshot_is_read_through_a_manifest_and_serves_the_same_rank_byte
     assert data["rank"] == 0 and data["world"] == 8
     tensors = data["tensors"]
     assert {Path(e["source"]) for e in tensors.values()} == {(src / "model.safetensors").resolve()}
-    sparse = rank_bytes(next((tmp_path / "http").glob("*/rank-0")))
-    assert sparse and {name: read_tensor(manifest, name) for name in tensors} == sparse
-    # the announced per-load read is exactly the bytes the sparse HTTP fetch hands the same rank
+    # the announced per-load read is exactly the bytes the sparse HTTP fetch transferred for the same rank
+    # (byte-for-byte equality of the two routes: test_bench_eight_manifest.py::test_cpu_bench_reports_identical)
+    fetched_bytes = int(re.search(r"^FETCH rank 0 after: (\d+)/\1 B$", fetched.stdout, re.M).group(1))
     served = int(re.search(r"payload reads/load=(\d+) B", viewed.stdout).group(1))
-    assert served == sum(map(len, sparse.values()))
+    assert served == fetched_bytes == 352
 
 
 def test_rank_cache_inside_the_snapshot_is_refused(tmp_path):
