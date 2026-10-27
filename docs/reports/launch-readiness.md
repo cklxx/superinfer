@@ -259,19 +259,18 @@ bash scripts/execute-dspark.sh --device --model /workspace/src --layout 8 --obse
 bash scripts/bench-dspark.sh --observations lab/runs/dspark/steps.json --layout 8
 ```
 
-Today, on an H200, the first line prints `DSPARK-EXEC: REFUSED tasks/hopper/task_header.cuh includes no
-tasks/speculative_decoding/* …; no MPK task for the DSpark main_proj, markov_head, confidence_head; no
-persistent-kernel graph …; nothing loaded, launched or written`. Do not rent for it.
+Today, on an H200, the first line prints `DSPARK-EXEC: REFUSED no MPK task for the DSpark main_proj, markov_head,
+confidence_head; no persistent-kernel graph …; nothing loaded, launched or written`. Do not rent for it.
 
-**What an H200 DSpark run needs** (`dspark_executor.device_missing()` reads the first three from source):
+**What an H200 DSpark run needs** (`dspark_executor.device_missing()` reads the open rows from source):
 
 | need | where it stands | work |
 |---|---|---|
-| speculative task bodies on SM90 | the bodies are architecture-neutral CUDA (they include only `tasks/common/common_header.cuh`), but only `tasks/blackwell/task_header.cuh:63-65` includes them; `tasks/hopper/task_header.cuh` does not. `persistent_kernel.py` registers them anyway, and `$MIRAGE_SRC/src/kernel/task_register.cc:5018` emits the calls | add the 3 includes to the hopper header; compile-check an sm_90a build |
-| `mtp_verify_strict` (strict first-mismatch verify) | `target_verify_mtp.cuh:47`; `persistent_kernel.py:3342` | include on SM90 (above) |
-| `mtp_accept_commit` | `target_verify_mtp.cuh:258`; `persistent_kernel.py:3362` | include on SM90 |
-| `mtp_prepare_verify` (golden + drafts into the verify batch) | `mtp_token_ops.cuh:87`; `persistent_kernel.py:3197` | include on SM90 |
-| `mtp_token_scatter`, `mtp_float_scatter` (draft ids, confidences into the step log) | `mtp_token_ops.cuh:40`, `:57`; `persistent_kernel.py:3180`, `:3259` | include on SM90 |
+| speculative task bodies on SM90 | **done** (3dfeb06): `tasks/hopper/task_header.cuh` now includes `mtp_token_ops.cuh` and `target_verify_mtp.cuh`, unguarded like `tasks/blackwell/task_header.cuh:63-65`. The bodies are architecture-neutral SIMT. With them, a compile-only sm_90a head plan + glue + one prepare → verify → commit chain (k = 4) emits `kernel::target_verify_strict_kernel<4>`, `mtp_accept_commit_kernel<4>`, `mtp_prepare_verify_input_kernel<4, 64>` and gives `COMPILE-ONLY PASS` (.so 2,185,080 B, 29 s). Without them, the same plan fails: `error: namespace "kernel" has no member "target_verify_strict_kernel"` (and the same for the other two). The rank-0 world-8 plan still gives `COMPILE-ONLY PASS: the 984-op plan, sm_90` (.so 21,420,504 B, unchanged) | launch-test on a card (UNTESTED) |
+| `mtp_verify_strict` (strict first-mismatch verify) | `target_verify_mtp.cuh:47`; `persistent_kernel.py:3342`; compiles for sm_90a | none before a launch |
+| `mtp_accept_commit` | `target_verify_mtp.cuh:258`; `persistent_kernel.py:3362`; compiles for sm_90a | none before a launch |
+| `mtp_prepare_verify` (golden + drafts into the verify batch) | `mtp_token_ops.cuh:87`; `persistent_kernel.py:3197`; compiles for sm_90a | none before a launch |
+| `mtp_token_scatter`, `mtp_float_scatter` (draft ids, confidences into the step log) | `mtp_token_ops.cuh:40`, `:57`; `persistent_kernel.py:3180`, `:3259`; included, not yet instantiated in a compile | instantiate in a compile with the step log |
 | `eagle3_*` | `eagle3_ops.cuh:105`, `:160` | not needed: DSpark drafts with its own 3 layers, not an EAGLE-3 head |
 | DSpark `main_proj` + `main_norm` | release `mtp.0.main_proj.weight` is F8_E4M3 (5120 × 15360) with an E8M0 scale; the CPU executor accepts BF16 heads only | a packed FP8 linear task over the 3 concatenated target features (layers 37, 38, 39), then RMSNorm; existing hopper linear tasks may cover it |
 | DSpark `markov_head` | BF16 embed and head, 129280 × 256 each | new task: an embedding row of the previous token, then a rank-256 gemv added to the draft logits |
