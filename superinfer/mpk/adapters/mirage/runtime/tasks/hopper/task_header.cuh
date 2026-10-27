@@ -33,6 +33,7 @@
 #include "tasks/hopper/v41_packed_linear_hopper.cuh"
 #include "tasks/hopper/v41_argmax_slots_hopper.cuh"
 #include "tasks/hopper/v41_engram_hopper.cuh"
+#include "tasks/hopper/v41_dspark_hopper.cuh"
 #include "tasks/hopper/v41_router_topk_hopper.cuh"
 #include "tasks/hopper/v41_sparse_mla_hopper.cuh"
 #include "tasks/hopper/v41_swa_kv_store_hopper.cuh"

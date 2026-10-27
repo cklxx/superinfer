@@ -1,0 +1,124 @@
+diff --git i/include/mirage/kernel/task_register.h w/include/mirage/kernel/task_register.h
+index 3ebbb40..084fba3 100644
+--- i/include/mirage/kernel/task_register.h
++++ w/include/mirage/kernel/task_register.h
+@@ -247,6 +247,10 @@ public:
+       threadblock::Graph const &bgraph, std::vector<int> const &params);
+   int register_v41_engram_gate_sm90_task(threadblock::Graph const &bgraph,
+       std::vector<int> const &params);
++  int register_v41_dspark_features_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
++  int register_v41_dspark_confidence_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
+   // the static megakernel task types (include/mirage/static_megakernel/); run
+   // only in the generated static layer
+   int register_gemm_tile_sm100_task(threadblock::Graph const &bgraph,
+diff --git i/include/mirage/persistent_kernel/runtime_header.h w/include/mirage/persistent_kernel/runtime_header.h
+index 08f1457..2d18794 100644
+--- i/include/mirage/persistent_kernel/runtime_header.h
++++ w/include/mirage/persistent_kernel/runtime_header.h
+@@ -143,6 +143,8 @@ enum TaskType {
+   TASK_V41_ENGRAM_HASH_SM90 = 179,
+   TASK_V41_ENGRAM_GATHER_HOST_SM90 = 180,
+   TASK_V41_ENGRAM_GATE_SM90 = 181,
++  TASK_V41_DSPARK_FEATURES_SM90 = 182,
++  TASK_V41_DSPARK_CONFIDENCE_SM90 = 183,
+   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
+   // SM100 Tasks
+   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task
+diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
+index 6ba9331..86e9fa9 100644
+--- i/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -905,6 +905,16 @@ void Graph::register_task_for_op(KNOperator const *op,
+     int variant_id =
+         task_register->register_v41_engram_gate_sm90_task(customized->bgraph, params);
+     task_config[op] = std::make_tuple(4, 1, TASK_V41_ENGRAM_GATE_SM90, variant_id);
++  } else if (name == "v41_dspark_features_sm90") {
++    // three target-layer features -> their concatenation
++    int variant_id =
++        task_register->register_v41_dspark_features_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(3, 1, TASK_V41_DSPARK_FEATURES_SM90, variant_id);
++  } else if (name == "v41_dspark_confidence_sm90") {
++    // hidden, Markov embedding, confidence weight -> confidence
++    int variant_id =
++        task_register->register_v41_dspark_confidence_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(3, 1, TASK_V41_DSPARK_CONFIDENCE_SM90, variant_id);
+   } else if (name == "moe_mul_sum_add_sm100") {
+     int variant_id = task_register->register_moe_mul_sum_add_sm100_task(
+         customized->bgraph, params);
+diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
+index 363b418..75f7eb3 100644
+--- i/src/kernel/runtime.cc
++++ w/src/kernel/runtime.cc
+@@ -1911,6 +1911,8 @@ TaskGraphResult print_task_graph(
+   task_type_to_name[TASK_V41_ENGRAM_HASH_SM90] = "TASK_V41_ENGRAM_HASH_SM90";
+   task_type_to_name[TASK_V41_ENGRAM_GATHER_HOST_SM90] = "TASK_V41_ENGRAM_GATHER_HOST_SM90";
+   task_type_to_name[TASK_V41_ENGRAM_GATE_SM90] = "TASK_V41_ENGRAM_GATE_SM90";
++  task_type_to_name[TASK_V41_DSPARK_FEATURES_SM90] = "TASK_V41_DSPARK_FEATURES_SM90";
++  task_type_to_name[TASK_V41_DSPARK_CONFIDENCE_SM90] = "TASK_V41_DSPARK_CONFIDENCE_SM90";
+   // Multi-gpu tasks
+   task_type_to_name[TASK_NVSHMEM_ALLGATHER_STRIDED_PUT] =
+       "TASK_NVSHMEM_ALLGATHER_STRIDED_PUT";
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 7096988..8d8c1cc 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6346,5 +6346,57 @@ int TaskRegister::register_v41_engram_gate_sm90_task(
+   return register_task_variant(TASK_V41_ENGRAM_GATE_SM90, code.to_string());
+ }
+ 
++// ---- DeepSeek-V4.1 DSpark heads (tasks/hopper/v41_dspark_hopper.cuh;
++// docs/reports/dspark-heads-sm90.md). main_proj, main_norm and the Markov head
++// run on the existing linear, rmsnorm, embedding and argmax tasks.
++int TaskRegister::register_v41_dspark_features_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: []. inputs: the residual stream entering each of the three DSpark
++  // target layers, [B, H] bf16 each. output: [B, 3 * H] bf16, in input order.
++  // grid (1, 1, 1).
++  assert(params.empty());
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 3, 1, input_ops, output_ops);
++  int batch = v41_dim(input_ops[0], 0), hidden = v41_dim(input_ops[0], 1);
++  for (int i = 1; i < 3; i++) {
++    assert(v41_dim(input_ops[i], 0) == batch && v41_dim(input_ops[i], 1) == hidden);
++  }
++  assert(v41_dim(output_ops[0], 0) == batch && v41_dim(output_ops[0], 1) == 3 * hidden);
++  assert(hidden % 8 == 0);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_dspark_features_hopper_impl<bfloat16, $, $>(", batch, hidden);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->input_ptrs[2],");
++  code.e("    task_desc->output_ptrs[0]);");
++  return register_task_variant(TASK_V41_DSPARK_FEATURES_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_dspark_confidence_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: []. inputs: hidden [B, H] bf16 (the last draft layer's output
++  // before its norm), the Markov embedding [B, R] bf16, the confidence weight
++  // [1, H + R] bf16. output: [B, 1] fp32, sigmoid([hidden | e] . w).
++  // grid (1, 1, 1).
++  assert(params.empty());
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 3, 1, input_ops, output_ops);
++  int batch = v41_dim(input_ops[0], 0), hidden = v41_dim(input_ops[0], 1);
++  int rank = v41_dim(input_ops[1], 1);
++  assert(v41_dim(input_ops[1], 0) == batch);
++  assert(v41_dim(input_ops[2], 0) == 1 && v41_dim(input_ops[2], 1) == hidden + rank);
++  assert(output_ops[0]->dtensor.data_type == type::DT_FLOAT32);
++  assert(v41_dim(output_ops[0], 0) == batch && v41_dim(output_ops[0], 1) == 1);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  code.e("kernel::v41_dspark_confidence_hopper_impl<bfloat16, $, $, $>(", batch, hidden, rank);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    task_desc->input_ptrs[1],");
++  code.e("    task_desc->input_ptrs[2],");
++  code.e("    task_desc->output_ptrs[0]);");
++  return register_task_variant(TASK_V41_DSPARK_CONFIDENCE_SM90, code.to_string());
++}
++
+ } // namespace runtime
+ } // namespace mirage
