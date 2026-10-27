@@ -1,0 +1,67 @@
+"""One DSpark speculative step of DeepSeek-V4.1 as one persistent kernel's graph (docs/reports/dspark-heads-sm90.md,
+the step graph): four module plans registered in order into a kernel of k + 1 batched tokens under MPK_SPEC_DECODE.
+
+  target  the V4.1 decoder over k + 1 rows (the golden token and the previous step's k drafts, tokens[step ..
+          step + k]), its three DSpark features marked (dspark_heads.mark_features); its argmax ids are the
+          verify's `dspark_step.TARGET_IDS`
+  front   dspark_step up to the heads' last shift: verify, commit (the block's position, `dspark_draft.POSITION`),
+          golden, then the first shift over the k + 1 rows and the draft-window store of the accepted ones
+          (dspark_draft.window_store_ops into each draft layer's ring, `dspark_draft.RING`)
+  draft   the k-row draft block pass (dspark_draft.build_dspark_draft_plan): [golden, noise x (k - 1)] through the
+          three draft layers at the block's position; its hidden and logits (`dspark_draft.HIDDEN`, `LOGITS`)
+  back    dspark_step's last shift: per row the Markov chain over the draft's hidden and logits rows
+          (`dspark_heads.hidden_of`, `logits_of`), the confidence head, the scatters, and the eagle3_commit handoff
+
+Each part keeps its own plan: the draft's config (dspark_draft.draft_config: its experts, window-only) and weight
+names (dspark_draft.offset_index) are not the target's. The wiring shares one tensor namespace across the parts, so
+a name a later part reads binds to the earlier part's producer.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from typing import Any
+
+PARTS = ("target", "front", "draft", "back")
+
+
+@dataclass(frozen=True)
+class StepGraph:
+    k: int
+    parts: tuple[tuple[str, Any], ...]  # (name, plan) in registration order, `PARTS`
+
+    def plan(self, name: str) -> Any:
+        return dict(self.parts)[name]
+
+
+def _renumber(plan: Any, ops: list[Any]) -> Any:
+    """`ops` of `plan` as a plan of their own, indices 0.., a head row's `weight_from` moved with its owner."""
+    index = {op.index: i for i, op in enumerate(ops)}
+    out = []
+    for i, op in enumerate(ops):
+        attrs = dict(op.attrs)
+        if "weight_from" in attrs:
+            attrs["weight_from"] = index[attrs["weight_from"]]  # the owner is in the same part
+        out.append(replace(op, index=i, attrs=attrs))
+    return replace(plan, ops=out)
+
+
+def build_dspark_graph(config: Mapping[str, Any], *, k: int | None = None, seq_len: int, max_new: int,
+                       argmax_tasks: int = 1, weights: str | None = None, **target_options: Any) -> StepGraph:
+    """The step graph for k drafts (default `dspark_block_size`); `seq_len + max_new` the request's extent.
+    `target_options`: build_v41_graph's own (drop_engram_layers, ...)."""
+    from superinfer.mpk.builders import dspark_draft, dspark_heads, dspark_step
+    from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
+
+    cfg = config.get("text_config", config)
+    k = int(cfg["dspark_block_size"]) if k is None else k
+    target = dspark_heads.mark_features(
+        build_v41_graph(config, seq_len=seq_len, max_new=max_new, rows=k + 1, argmax_tasks=argmax_tasks,
+                        weights=weights, **target_options), config)
+    step = dspark_step.build_dspark_step_plan(config, k=k, argmax_tasks=argmax_tasks, weights=weights,
+                                              committed=k + 1, window=(seq_len, max_new))
+    last = next(i for i, op in enumerate(step.ops) if op.name == "dspark_markov_embed")
+    draft = dspark_draft.build_dspark_draft_plan(config, k=k, seq_len=seq_len, max_new=max_new, weights=weights)
+    return StepGraph(k, (("target", target), ("front", _renumber(step, step.ops[:last])), ("draft", draft),
+                         ("back", _renumber(step, step.ops[last:]))))

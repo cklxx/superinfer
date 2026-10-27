@@ -53,7 +53,9 @@ from typing import Any
 
 from superinfer.mpk import port
 from superinfer.mpk.adapters.mirage import diagnostic
-from superinfer.mpk.builders import dspark_draft, dspark_heads, dspark_step
+import re
+
+from superinfer.mpk.builders import dspark_draft, dspark_graph, dspark_heads, dspark_step
 from superinfer.mpk.port import WiringError
 
 PAGE_SIZE = 64
@@ -110,6 +112,7 @@ GLUE_KERNELS: dict[str, str] = {
     "dspark_draft_scatter": "mtp_token_scatter",
     "dspark_confidence_scatter": "mtp_float_scatter",
     "dspark_prepare_verify": "mtp_prepare_verify",
+    "dspark_handoff": "eagle3_commit",  # the step graph's handoff to MPK_SPEC_DECODE's prepare_next_batch
     # the hyper-connection trunk (builders/deepseek_v4_1.py _hc_site, _hc_post; hopper/v41_hc_hopper.cuh, patch 0011)
     "hc_expand": "v41_hc_expand_sm90",
     "hc_pre_apply": "v41_hc_pre_apply_sm90",
@@ -185,6 +188,9 @@ _MODULE_INPUTS |= dspark_heads.module_inputs(8) | dspark_step.MODULE_INPUTS
 # in a plan of its own, the block's first position and the draft-window store's accepted count (in the step kernel,
 # dspark_step's commit and verify write them).
 _MODULE_INPUTS |= {dspark_draft.BLOCK_TOKENS: "int64", dspark_draft.POSITION: "int32", dspark_draft.ACCEPTED: "int32"}
+# The step graph's heads read draft row r of the draft pass's hidden / logits (dspark_heads.hidden_of, logits_of).
+_DRAFT_ROW = re.compile(r"dspark_(hidden|logits)_(\d+)")
+_DRAFT_ROWS = {"hidden": dspark_draft.HIDDEN, "logits": dspark_draft.LOGITS}
 _DERIVED_INPUTS = {
     "q_a": "q_a_kv",  # the first q_lora_rank columns of q_a_kv (attn.py q_a_kv_swa_proj)
     "residual": "x",  # the residual stream as it stands
@@ -547,6 +553,13 @@ def _embedding(w: _Wiring, op: Any) -> None:
                      grid_dim=(1, 1, 1), block_dim=BLOCK, input_source=1)
 
 
+def _narrow(w: _Wiring) -> bool:
+    """A plan of fewer rows than the kernel's batched tokens: the step graph's k-row draft pass in a kernel of k + 1
+    (builders/dspark_graph.py). Its tasks must bound their rows by the plan's (a shape, `rows_bounded`'s
+    min(rows, qo_indptr), or the position base's pass rows), never by qo_indptr alone, which counts k + 1."""
+    return getattr(w.plan, "rows", 1) < w.pk.max_num_batched_tokens
+
+
 def _rows(w: _Wiring) -> bool:
     """A plan of R > 1 rows (a chunked prefill or a DSpark block): its per-row elementwise tasks run as one task over
     the R rows, bounded at run time by the step's tokens (qo_indptr; patch 0014), so a decode step of one token
@@ -600,8 +613,10 @@ def _rmsnorm(w: _Wiring, op: Any) -> None:
     # one task over the R rows steps them by the width (rms_norm_hopper_impl): an input whose rows are further apart
     # (q_a, a narrow of q_a_kv) keeps one row a task, the split honouring the view
     rows = _rows(w) and x.stride[0] == x.dim(1)
+    # one task a row: the plan's rows (in the step graph the draft pass has k of the kernel's k + 1)
     w.pk.rmsnorm_layer(input=x, weight=gamma, output=w.output(op, dst),
-                       grid_dim=(1 if rows else w.pk.max_num_batched_tokens, 1, 1), block_dim=BLOCK,
+                       grid_dim=(1 if rows else getattr(w.plan, "rows", w.pk.max_num_batched_tokens), 1, 1),
+                       block_dim=BLOCK,
                        rows_bounded=rows, eps=eps)
 
 
@@ -690,6 +705,10 @@ def _silu_mul(w: _Wiring, op: Any) -> None:
     (src,), (dst,) = op.inputs, op.outputs
     if dst in w.fused_outputs:  # its w13 wrote it (E2)
         return
+    if _narrow(w):
+        raise WiringError(f"MPK wiring: {_label(op)}: silu_mul_hopper runs the step's qo_indptr tokens "
+                          f"({w.pk.max_num_batched_tokens}), not its plan's {w.plan.rows} rows: row "
+                          f"{w.plan.rows} would be read and written past its buffers (a packed w13 fuses it, E2)")
     x = w.input(op, src)
     w.pk.silu_mul_layer(input=x, output=w.output(op, dst), grid_dim=(_linear_tasks(x.dim(1)) // 2, 1, 1),
                         block_dim=BLOCK)
@@ -1286,6 +1305,19 @@ def _spec_scatter(w: _Wiring, op: Any) -> None:
           slot_idx=slot)
 
 
+def _spec_handoff(w: _Wiring, op: Any) -> None:
+    """eagle3_commit: the step's hand-off to MPK_SPEC_DECODE (dspark_step module docstring). The token row, step,
+    prompt length and new_token_nums are the runtime's; the drafts snapshot `PREV_DRAFTS` is the next verify's
+    input buffer, written in place; the histogram a zeroed buffer the host reads."""
+    (targets, drafts, accepted, hist), (prev,) = op.inputs, op.outputs
+    w.pk.eagle3_commit_layer(target_argmax=w.input(op, targets), draft_tokens_new=w.input(op, drafts),
+                             accepted_count=w.input(op, accepted), tokens_buffer=w.runtime_meta("tokens"),
+                             num_new_tokens=w.runtime_meta("num_new_tokens"), drafts_prev=w.input(op, prev),
+                             accept_hist=w.input(op, hist), grid_dim=(1, 1, 1), block_dim=BLOCK,
+                             num_draft_tokens=op.attrs["k"], batch_size=w.pk.max_num_batched_tokens,
+                             max_seq_len=w.pk.max_seq_length)
+
+
 def _spec_prepare(w: _Wiring, op: Any) -> None:
     golden, drafts = op.inputs
     w.pk.mtp_prepare_verify_layer(main_token=w.input(op, golden), draft_tokens=w.input(op, drafts),
@@ -1338,6 +1370,7 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "mtp_token_scatter": _spec_scatter,
     "mtp_float_scatter": _spec_scatter,
     "mtp_prepare_verify": _spec_prepare,
+    "eagle3_commit": _spec_handoff,
 }
 
 
@@ -1359,6 +1392,7 @@ class _Wiring:
         self.allreduce_strategy = None  # MPK_ALLREDUCE as the registrations read it
         self.env: dict[str, Any] = {}
         self.created: set[str] = set()  # the names of the tensors output() made: the DSpark output check reads them
+        self.fed: set[str] = set()  # the module inputs read from their caller-written buffers, no producer bound
         self.side_values: dict[tuple[str, Any], int] = {}  # scalars one registrar leaves for a later one
         self.rope: dict[str, dict[str, Any]] = {}  # "window" | "compressed" -> its cos and sin tables
         self.q_lora_rank = plan.derived["q_lora_rank"][0]
@@ -1384,6 +1418,9 @@ class _Wiring:
 
     def input(self, op: Any, key: str, *, view: bool = False) -> Any:
         """The latest tensor named `key`; with `view`, reshaped to the op's input shape (same element count)."""
+        if (row := _DRAFT_ROW.fullmatch(key)) and _DRAFT_ROWS[row[1]] in self.env:
+            # the step graph: the heads' row r of the draft pass's hidden or logits, a view of row r
+            return self.pk.narrow(self.env[_DRAFT_ROWS[row[1]]], 0, int(row[2]), 1)
         try:
             source = _source(key, set(self.env))
         except KeyError:
@@ -1392,6 +1429,7 @@ class _Wiring:
             return self.pk.attach_input(torch_tensor=self.meta["input_tokens"], name="input_token")
         if source in _MODULE_INPUTS and source not in self.env:  # the buffer _register made; the caller writes it
             self.env[source] = self.pk.attach_input(torch_tensor=self.meta[source], name=source)
+            self.fed.add(source)
         if key == "q_a":
             return self.pk.narrow(self.env["q_a_kv"], 1, 0, self.q_lora_rank)
         if view:
@@ -1415,12 +1453,20 @@ class _Wiring:
             self.meta.setdefault("request_buffers", {})[name] = tensor
             t = self.pk.attach_input(torch_tensor=tensor, name=name)
             self.env[key] = t
-            return t
+            return self._dspark_alias(op, key, t)
         symmetric = self.shard is not None and self.shard.world > 1 and not self.local and key in _SYMMETRIC and (
             op.name in ("o_proj", "moe_combine", "argmax_pack") or kernel_of(op) == "nvshmem_tile_allreduce")
         t = self.pk.new_tensor(dims=shape, dtype=getattr(self.pkm, _PK_DTYPES[dtype]),
                                name=name, io_category="nvshmem_tensor" if symmetric else "cuda_tensor")
         self.env[key] = t
+        return self._dspark_alias(op, key, t)
+
+    def _dspark_alias(self, op: Any, key: str, t: Any) -> Any:
+        """A DSpark output (attrs["dspark_output"], its op's first output) is also named by that attr: in the step
+        graph the heads read the verify pass's features and the draft pass's hidden and logits by it, after later
+        ops have overwritten the plain name (`x`)."""
+        if "dspark_output" in op.attrs and key == next(iter(op.outputs)):
+            self.env[op.attrs["dspark_output"]] = t
         return t
 
     def side_buffer(self, op: Any, key: str, dims: tuple[int, ...], dtype: str = "fp32") -> Any:
@@ -1731,6 +1777,15 @@ class WiredKernel:
         return self._sequence[n]
 
 
+def _eagle3(k: int | None) -> Any:
+    """MPK_SPEC_DECODE with k drafts (persistent_kernel._spec_decode_enabled reads the method), or None."""
+    if k is None:
+        return None
+    from superinfer.mpk.adapters.mirage.runtime.speculative import Eagle3Config
+
+    return Eagle3Config(spec_length=k)
+
+
 def _meta_tensors(torch: Any, max_seq_length: int, max_num_pages: int, device: str, rows: int = 1) -> dict[str, Any]:
     """One request row, `rows` batched tokens (the plan's R: a prefill chunk or a DSpark block): mpk.py
     compensate_meta_tensors' defaults at those sizes, input/output tokens one per batched token. The indices
@@ -1795,19 +1850,28 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
 def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weights: Mapping[tuple[int, str], Any],
               *, length: int, device: str, configuration: tuple[int, int],
               shard: Any = None, host_tables: Mapping[int, Any] | None = None,
-              extra_meta: Mapping[str, Any] | None = None) -> tuple[Any, dict[str, Any]]:
+              extra_meta: Mapping[str, Any] | None = None,
+              more: tuple[tuple[Any, list[tuple[Any, str, Callable[..., None]]], Mapping[tuple[int, str], Any]], ...]
+              = (), spec_k: int | None = None) -> tuple[Any, dict[str, Any]]:
     """One offline PersistentKernel with every step registered; meta tensors on `device`. `shard` (a
     tp_shard.TPShard, whose plan `plan` is) makes it rank shard.rank of shard.world: world_size and mpi_rank come
     from it, and its allreduce ops register as collectives. `extra_meta`: caller-made meta tensors (the Engram
-    compression lut, `engram_token_table`)."""
-    require_engram_support(plan)
+    compression lut, `engram_token_table`). `more`: further (plan, steps, weights) registered after `plan`'s into
+    the same kernel, each with its own wiring (its plan's dims and weights) over one tensor namespace, so a part's
+    input binds to an earlier part's output of that name (the DSpark step graph, builders/dspark_graph.py).
+    `spec_k`: the kernel runs MPK_SPEC_DECODE with k drafts (Eagle3Config), batched tokens the widest part's rows."""
+    parts = ((plan, steps, weights), *more)
+    for part, _, _ in parts:
+        require_engram_support(part)
     import torch
 
     from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
 
     pages = -(-length // PAGE_SIZE)
-    meta = _meta_tensors(torch, length, pages, device, rows=getattr(plan, "rows", 1)) | dict(extra_meta or {})
-    for op in plan.ops:  # an Engram module's host-fed inputs: zeroed buffers the caller writes before each launch
+    rows = max(getattr(part, "rows", 1) for part, _, _ in parts)
+    meta = _meta_tensors(torch, length, pages, device, rows=rows) | dict(extra_meta or {})
+    for op in (op for part, _, _ in parts for op in part.ops):  # an Engram module's host-fed inputs: zeroed buffers
+        # the caller writes before each launch
         # an op's position base (attrs["position_from"], patch 0026) is a module input too, int32 (1,)
         base = {op.attrs["position_from"]: (1,)} if op.attrs.get("position_from") else {}
         for key, shape in (op.inputs | base).items():
@@ -1824,20 +1888,28 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
         mpi_rank=shard.rank if shard is not None else 0, num_workers=workers, num_local_schedulers=schedulers,
         num_remote_schedulers=0, max_seq_length=length, max_num_batched_requests=1,
         # R tokens per iteration: offline prepare_next_batch feeds a prefill min(R, prompt left) tokens a pass
-        max_num_batched_tokens=getattr(plan, "rows", 1),
+        max_num_batched_tokens=rows,
         max_num_pages=pages, page_size=PAGE_SIZE, meta_tensors=meta, profiler_tensor=_profiler_tensor(torch, device),
         trace_name="",
-        spec_decode_config=None, use_cutlass_kernel=True)
-    wiring = _Wiring(pk, pkm, torch, plan, weights, meta, shard=shard, host_tables=host_tables)
-    for op, _kernel, register in steps:
-        register(wiring, op)
-    # A DSpark output (the verify pass's features, the draft pass's hidden and logits) is read after the launch or by
-    # the heads, never by a task of this graph, so no dataflow check sees it go missing; a fusion that drops it
-    # (patch 0021's norm epilogue on its pre_apply) leaves the heads reading a buffer nothing writes.
-    lost = [f"{_label(op)} ({op.attrs['dspark_output']})" for op in plan.ops if "dspark_output" in op.attrs
-            and wiring._name(op, next(iter(op.outputs))) not in wiring.created]
-    if lost:
-        raise WiringError(f"MPK wiring: no task writes the DSpark output of {', '.join(lost)}")
+        spec_decode_config=_eagle3(spec_k), use_cutlass_kernel=True)
+    env: dict[str, Any] = {}
+    created: set[str] = set()
+    pk.module_inputs_fed = fed = set()
+    for part, part_steps, part_weights in parts:
+        w = _Wiring(pk, pkm, torch, part, part_weights, meta, shard=shard, host_tables=host_tables)
+        w.env, w.created, w.fed = env, created, fed  # one namespace: a later part reads an earlier part's outputs
+        wiring = wiring if part is not plan else w  # the first part's counts (its allreduces) are the kernel's
+        for op, _kernel, register in part_steps:
+            register(w, op)
+        if spec_k is not None and "token" in env:  # the verify pass's argmax ids are the step's target ids
+            env.setdefault(dspark_step.TARGET_IDS, env["token"])
+        # A DSpark output (the verify pass's features, the draft pass's hidden and logits) is read after the launch
+        # or by the heads, never by a task of its own plan, so no dataflow check sees it go missing; a fusion that
+        # drops it (patch 0021's norm epilogue on its pre_apply) leaves the heads reading a buffer nothing writes.
+        lost = [f"{_label(op)} ({op.attrs['dspark_output']})" for op in part.ops if "dspark_output" in op.attrs
+                and w._name(op, next(iter(op.outputs))) not in created]
+        if lost:
+            raise WiringError(f"MPK wiring: no task writes the DSpark output of {', '.join(lost)}")
     pk.registered_allreduces = wiring.allreduce_tasks
     pk.registered_allreduce_tiles = wiring.allreduce_tiles
     pk.registered_allreduce_tasks = wiring.allreduce_task_count
@@ -2572,6 +2644,77 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     return 0 if built else 1
 
 
+def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *, target_cc: int = 90,
+                        num_sms: int = 132, compile_to: Path | None = None, drop_engram: bool = False,
+                        packed_release: bool = False) -> int:
+    """`--register-only CONFIG --packed --dspark-graph K`: the DSpark step graph (builders/dspark_graph.py) registered
+    into one offline kernel of K + 1 batched tokens under MPK_SPEC_DECODE (Eagle3Config), world 1, from a config.json
+    against the release headers (packed placeholders, as register_only), the draft part's weights the release's
+    mtp.* tensors (dspark_draft.offset_index). Each part resolves on its own plan; the parts share one namespace.
+    `compile_to` then compiles the kernel through nvcc (`_compile_through_nvcc`), never launched."""
+    import types
+
+    import torch
+
+    from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
+    from superinfer.mpk.builders import weights as plan_weights
+
+    if not (source.is_file() and packed_release):
+        print("REGISTER-ONLY refused: --dspark-graph registers from a config.json with --packed (release headers)")
+        return 1
+    cfg = json.loads(source.read_text())
+    graph = dspark_graph.build_dspark_graph(cfg, k=k, seq_len=len(prompt), max_new=tokens,
+                                            drop_engram_layers=drop_engram)
+    print(f"REGISTER-ONLY: offline, no compile, no launch; DSpark step graph k={k}: "
+          + ", ".join(f"{name} {len(plan.ops)} ops" for name, plan in graph.parts))
+    props = types.SimpleNamespace(major=target_cc // 10, minor=target_cc % 10, multi_processor_count=num_sms,
+                                  name=f"stub sm_{target_cc} ({num_sms} SMs)", total_memory=0)
+    real_props = torch.cuda.get_device_properties
+    torch.cuda.get_device_properties = lambda *a, **kw: props
+    total = sum(len(plan.ops) for _, plan in graph.parts)
+    done = 0
+
+    def counted(register: Callable[..., None]) -> Callable[..., None]:
+        def run(wiring: _Wiring, op: Any) -> None:
+            nonlocal done
+            register(wiring, op)
+            done += 1
+        return run
+
+    try:
+        configuration = get_configurations_from_gpu(0)
+        index = plan_weights.release_index(cfg)
+        parts = []
+        for name, plan in graph.parts:
+            part_index = dspark_draft.offset_index(index) if name == "draft" else index
+            weights = _placeholder_weights(torch, plan, plan_weights.map_parameters(part_index, plan))
+            parts.append((plan, [(op, kernel, counted(fn)) for op, kernel, fn in resolve(plan)], weights))
+        try:
+            pk, _ = _register(*parts[0], length=len(prompt) + tokens, device="cpu", configuration=configuration,
+                              more=tuple(parts[1:]), spec_k=k)
+        except WiringError as exc:
+            print(f"REGISTER-ONLY refused after {done} of {total} ops: {exc}")
+            return 1
+        print(f"REGISTER-ONLY step graph: max_num_batched_tokens {pk.max_num_batched_tokens}, spec decode "
+              f"{pk.spec_decode_config.method} k={pk.spec_decode_config.spec_length}")
+        # every other cross-part name binds to its producer: a heads input left on its zeroed buffer reads nothing
+        host = {dspark_draft.BLOCK_TOKENS, dspark_step.PREV_DRAFTS, dspark_step.ACCEPT_HIST}
+        print(f"REGISTER-ONLY step graph host-fed inputs: {', '.join(sorted(pk.module_inputs_fed))}")
+        if pk.module_inputs_fed - host:
+            print(f"REGISTER-ONLY refused: no producer bound for {', '.join(sorted(pk.module_inputs_fed - host))}")
+            return 1
+        print(f"REGISTER-ONLY PASS: {done} of {total} ops registered")
+        if compile_to is None:
+            pk.__finalized__ = True
+            return 0
+        Path(compile_to).mkdir(parents=True, exist_ok=True)
+        built = _compile_through_nvcc(pk, Path(compile_to)) and any(Path(compile_to).glob("*.so"))
+    finally:
+        torch.cuda.get_device_properties = real_props
+    print(f"COMPILE-ONLY {'PASS' if built else 'FAIL'}: the {total}-op step graph, sm_{target_cc}")
+    return 0 if built else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m superinfer.mpk.adapters.mirage.wire", description=__doc__.splitlines()[0])
     p.add_argument("--smoke", type=Path, metavar="DIR", help="GPU-ONLY: first smoke on a synthetic checkpoint")
@@ -2612,6 +2755,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dspark-features", action="store_true",
                    help="with --register-only CONFIG: the decoder with its DSpark feature producers marked "
                         "(dspark_heads.mark_features), the verify pass at --rows k + 1")
+    p.add_argument("--dspark-graph", type=int, metavar="K",
+                   help="with --register-only CONFIG --packed: the DSpark step graph for K drafts (builders/"
+                        "dspark_graph.py), one kernel of K + 1 batched tokens under MPK_SPEC_DECODE, world 1")
     p.add_argument("--dspark-draft", type=int, metavar="K",
                    help="with --register-only CONFIG: the DSpark draft block pass over K rows (any --world)")
     p.add_argument("--target-cc", type=int, default=90)
@@ -2641,6 +2787,10 @@ def main(argv: list[str] | None = None) -> int:
     if a.compile_only:
         return compile_only(a.compile_only, a.tokens, [int(t) for t in a.prompt.split(",")], target_cc=a.target_cc,
                             num_sms=a.num_sms, glue=a.glue, spec=a.spec)
+    if a.register_only and a.dspark_graph is not None:
+        return step_graph_register(a.register_only, a.dspark_graph, a.tokens, [int(t) for t in a.prompt.split(",")],
+                                   target_cc=a.target_cc, num_sms=a.num_sms, compile_to=a.compile_to,
+                                   drop_engram=a.drop_engram, packed_release=a.packed)
     if a.register_only:
         return register_only(a.register_only, a.tokens, [int(t) for t in a.prompt.split(",")],
                              target_cc=a.target_cc, num_sms=a.num_sms, packed_release=a.packed, world=a.world,
