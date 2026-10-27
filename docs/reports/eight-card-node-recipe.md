@@ -48,7 +48,7 @@ LD_LIBRARY_PATH=$Z3LIB PY=/workspace/v312/bin/python W4A8_DROP_ENGRAM=1 W4A8_LOC
 ```
 OK cards: 8 visible          OK sm90: (9,0) x8      OK HBM: 150,111,715,328 B each
 OK fabric: all-to-all NVLink OK plan: world=8 weights=w4a8 collectives/token=[81]*8
-SHARD rank 0..6: 64,776,101,632 B; rank 7: 64,776,101,896 B   (byte-identical to v41-ownership-w8.tsv)
+SHARD ranks 0,1,2,4,5,6: 64,776,101,632 B; ranks 3,7: 64,776,101,896 B   (corrected 2026-10-27, launch-readiness.md §1)
 DRY map: 0 unmapped ops, 46,408 packed tensors, 36.32 GiB on the device per rank, budget 111.62 GiB
 DRY collective time at alpha 34.68 us: 81 x 34.68 us = 2.809 ms per token
 ```

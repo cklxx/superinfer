@@ -1,0 +1,238 @@
+"""The launch guards of docs/reports/launch-readiness.md, with no device, no rental call and no network."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+GUARD = [sys.executable, "-m", "scripts.launch_guard"]
+
+
+def guard(*args, env=None):
+    return subprocess.run([*GUARD, *map(str, args)], cwd=ROOT, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, **(env or {})})
+
+
+def rows(out):
+    return {line.split(":", 1)[0]: line for line in out.splitlines() if line.startswith(("OK ", "FAIL "))}
+
+
+@pytest.mark.parametrize("stage, dollars", [("single", "7.58"), ("eight", "106.06")])
+def test_the_envelope_is_minutes_times_the_measured_rate(stage, dollars):
+    done = guard("envelope", stage)
+    assert done.returncode == 0 and f"= ${dollars};" in done.stdout and "abort at T+" in done.stdout
+
+
+def test_credit_refuses_below_the_envelope_and_the_blocked_stages_at_any_balance():
+    assert guard("credit", "eight", "--balance", "0").returncode == 1
+    short = guard("credit", "eight", "--balance", "132.56")
+    assert short.returncode == 1 and "need $132.57" in short.stdout
+    assert guard("credit", "eight", "--balance", "132.57").returncode == 0
+    assert guard("credit", "single", env={"LAUNCH_BALANCE_USD": "9.47"}).returncode == 0
+    for stage in ("single-real", "dspark"):
+        done = guard("credit", stage, "--balance", "1000000")
+        assert done.returncode == 1 and "FAIL stage:" in done.stdout and "REFUSED" in done.stdout
+
+
+def test_convert_is_skipped_on_the_release_and_demanded_for_a_bf16_checkpoint(tmp_path):
+    from superinfer.mpk.builders import weights
+
+    for src in ("release", ROOT / "docs/reports/artifacts/v41-w4a8-dry-run-manifest.json"):
+        done = guard("convert", src)
+        assert done.returncode == 0 and "0 requantised: already W4A8" in done.stdout, done.stdout
+    weights.write_synthetic(tmp_path / "packed", layers=2, experts=8, tiny=True, quant="packed")
+    weights.write_synthetic(tmp_path / "widened", layers=2, experts=8, tiny=True, quant="widened")
+    assert guard("convert", tmp_path / "packed").returncode == 0
+    done = guard("convert", tmp_path / "widened")
+    assert done.returncode == 1 and "need requantisation" in done.stdout
+
+
+def _device_run(tmp_path, *, tamper=None):
+    """A run directory shaped like a device PASS, its metrics produced by the same functions as measure()."""
+    from superinfer.mpk.adapters.mirage import single_card as sc
+
+    p = sc.PROTOCOL
+    timelines = [[[0.0, -1]] + [[19.3 + 0.0095 * i + 0.0001 * rep, p.prompt + i] for i in range(p.out)]
+                 for rep in range(p.reps)]
+    metrics = sc.report_metrics([sc.stats(t, p.prompt, p.out) for t in timelines], p)
+    report = {"protocol": sc.asdict(p), "commit": "a" * 40, "measured_on": "device", "device": "NVIDIA H200",
+              "runtime": "mirage", "weights": "w4a8", "world": 1, "deterministic": True, "drift": [],
+              "out_lengths": [p.out] * p.reps, "peak_hbm_bytes": 62_830_000_000, "timelines_s": timelines, **metrics}
+    report.update(tamper or {})
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "report.jsonl").write_text(json.dumps(report) + "\n")
+    (run / "console.txt").write_text("REPORT ...\nBENCH-W4A8: PASS mpk/mirage 1 card ...\n")
+    return run, report
+
+
+def test_evidence_is_green_only_when_the_numbers_recompute_from_the_timelines(tmp_path):
+    run, report = _device_run(tmp_path)
+    done = guard("evidence", "single", run)
+    assert done.returncode == 0, done.stdout
+    assert done.stdout.splitlines()[-1].startswith(f"LAUNCH-EVIDENCE single: GREEN commit={'a' * 40} "
+                                                   f"decode={report['decode_tok_s']} tok/s")
+    for tamper, name in ([{"decode_tok_s": report["decode_tok_s"] + 1}, "re-derive"], [{"commit": None}, "commit"],
+                         [{"deterministic": False}, "determinism"], [{"timelines_s": None}, "re-derive"],
+                         [{"measured_on": "cpu"}, "device"]):
+        shutil.rmtree(run)
+        run, _ = _device_run(tmp_path, tamper=tamper)
+        done = guard("evidence", "single", run)
+        assert done.returncode == 1 and rows(done.stdout)[f"FAIL {name}"], (tamper, done.stdout)
+
+
+def test_the_first_h200_run_is_not_evidence():
+    # docs/reports/artifacts/h200-w4a8-20261026T140140Z: commit null, deterministic false, no timelines
+    done = guard("evidence", "single", ROOT / "docs/reports/artifacts/h200-w4a8-20261026T140140Z")
+    assert done.returncode == 1
+    for name in ("verdict", "commit", "determinism", "re-derive"):
+        assert f"FAIL {name}" in rows(done.stdout), done.stdout
+
+
+# --- preflight-node.sh, with stub tools in front of PATH --------------------------------------------------------
+def _stubs(tmp_path, gpus=8, cc="9.0"):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(parents=True)
+    topo = "\n".join(f"GPU{i}\t" + "\t".join("X" if i == j else "NV18" for j in range(8)) + "\t0-95\t0" for i in range(8))
+    scripts = {
+        "nvidia-smi": f'[ "$1" = topo ] && {{ printf "%s\\n" "{topo}"; exit 0; }}\n'
+                      f'for i in $(seq {gpus}); do echo "{cc}, 143771"; done',
+        "mpirun": 'echo "mpirun (Open MPI) 4.1.6"', "uv": "exit 0",
+        "cmake": 'echo "cmake version 3.31.6"', "g++-14": 'echo 14'}
+    for name, body in scripts.items():
+        (bin_ / name).write_text(f"#!/bin/bash\n{body}\n")
+        (bin_ / name).chmod(0o755)
+    cuda = tmp_path / "cuda/bin"
+    cuda.mkdir(parents=True)
+    (cuda / "nvcc").write_text("#!/bin/bash\necho 'Cuda compilation tools, release 12.8, V12.8.93'\n")
+    (cuda / "nvcc").chmod(0o755)
+    return {"PATH": f"{bin_}:{os.environ['PATH']}", "CUDA_HOME": str(tmp_path / "cuda"), "MODEL_DIR": str(tmp_path),
+            "TMPDIR": str(tmp_path / "tmp"), "PY": sys.executable, "UV": "uv", "CMAKE": "cmake"}
+
+
+def node(stage, env):
+    return subprocess.run(["bash", str(ROOT / "scripts/preflight-node.sh"), stage], cwd=ROOT, capture_output=True,
+                          text=True, timeout=120, env={**os.environ, **env})
+
+
+def test_node_preflight_rows_pass_on_a_node_shaped_environment(tmp_path):
+    done = node("single", _stubs(tmp_path, gpus=1))
+    got = rows(done.stdout)
+    for name in ("python", "tools", "tmpdir", "gpus", "source"):
+        assert f"OK {name}" in got, done.stdout
+    assert done.stdout.splitlines()[-1].startswith("PREFLIGHT-NODE single: ")
+    eight = rows(node("eight", _stubs(tmp_path / "8", gpus=8)).stdout)
+    assert "OK fabric" in eight and "OK gpus" in eight
+
+
+@pytest.mark.parametrize("change, failed", [
+    ({"TMPDIR": "/nonexistent-disk/tmp"}, "tmpdir"),             # the nvcc 'Could not open output file' node
+    ({"PY": "/usr/bin/false"}, "python"),                        # no 3.12 interpreter
+    ({"CUDA_HOME": "/nonexistent-cuda"}, "tools"),
+])
+def test_node_preflight_names_each_environment_failure(tmp_path, change, failed):
+    done = node("single", {**_stubs(tmp_path, gpus=1), **change})
+    assert done.returncode == 1 and f"FAIL {failed}" in rows(done.stdout), done.stdout
+    assert done.stdout.splitlines()[-1] == "PREFLIGHT-NODE single: FAIL"
+
+
+def test_node_preflight_refuses_the_wrong_instance_for_eight(tmp_path):
+    env = _stubs(tmp_path, gpus=4, cc="8.9")
+    (tmp_path / "bin/mpirun").unlink()
+    got = rows(node("eight", env).stdout)
+    assert "FAIL gpus" in got and "FAIL mpi" in got
+
+
+def test_desktop_preflight_refuses_to_rent_without_credit(tmp_path):
+    done = subprocess.run(["bash", str(ROOT / "scripts/preflight-desktop.sh"), "eight"], cwd=ROOT, capture_output=True,
+                          text=True, timeout=300,
+                          env={**os.environ, "PREFLIGHT_PYTEST": "echo '500 passed, 3 skipped in 1.0s'",
+                               "LAUNCH_BALANCE_USD": "0", "RUNS": str(tmp_path / "runs")})
+    got = rows(done.stdout)
+    assert "OK tests" in got and "OK convert" in got and "OK rehearsal" in got, done.stdout
+    assert "FAIL credit" in got
+    assert done.returncode == 1 and done.stdout.splitlines()[-1] == "PREFLIGHT-DESKTOP eight: FAIL"
+
+
+# --- merge-branch.sh, in a scratch repository -------------------------------------------------------------------
+def git(repo, *args):
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path):
+    r = tmp_path / "repo"
+    r.mkdir()
+    git(r, "init", "-q", "-b", "main")
+    git(r, "config", "user.email", "t@t")
+    git(r, "config", "user.name", "t")
+    (r / "docs").mkdir()
+    shutil.copy(ROOT / "docs/owners.tsv", r / "docs/owners.tsv")
+    (r / "scripts").mkdir()
+    shutil.copy(ROOT / "scripts/merge-branch.sh", r / "scripts/merge-branch.sh")
+    git(r, "add", "-A")
+    git(r, "commit", "-qm", "base")
+    git(r, "checkout", "-q", "--detach")  # main is checked out nowhere: the ref moves atomically
+    return r
+
+
+def merge(repo, branch, owner):
+    return subprocess.run(["bash", "scripts/merge-branch.sh", branch, owner], cwd=repo, capture_output=True, text=True)
+
+
+def change(repo, branch, path, start="main"):
+    git(repo, "checkout", "-q", "-B", branch, start)
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(branch + "\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", branch)
+    git(repo, "checkout", "-q", "--detach")
+
+
+@pytest.mark.portable
+def test_a_missing_branch_is_an_error_not_a_merge(repo):
+    done = merge(repo, "spec", "bench")
+    assert done.returncode == 1 and done.stdout.startswith("MERGE FAIL spec: no local branch")
+
+
+@pytest.mark.portable
+def test_zero_ahead_is_a_noop_with_its_own_exit_code(repo):
+    git(repo, "branch", "spent", "main")
+    done = merge(repo, "spent", "bench")
+    assert done.returncode == 3 and done.stdout.startswith("MERGE NOOP spent")
+
+
+@pytest.mark.portable
+def test_the_owner_merges_its_region_fast_forward(repo):
+    change(repo, "w1", "superinfer/mpk/adapters/mirage/single_card.py")
+    done = merge(repo, "w1", "bench")
+    assert done.returncode == 0 and done.stdout.startswith("MERGED w1: 1 commit(s)")
+    assert git(repo, "rev-parse", "main") == git(repo, "rev-parse", "w1")
+
+
+@pytest.mark.portable
+def test_another_owners_region_and_a_stale_base_are_refused(repo):
+    change(repo, "w2", "scripts/bench-w4a8.sh")
+    done = merge(repo, "w2", "eight")
+    assert done.returncode == 1 and "scripts/bench-w4a8.sh (bench)" in done.stdout
+    change(repo, "w3", "docs/reports/x.md")
+    change(repo, "w4", "docs/reports/y.md")
+    assert merge(repo, "w3", "eight").returncode == 0
+    done = merge(repo, "w4", "eight")  # forked before w3 landed
+    assert done.returncode == 1 and "not rebased" in done.stdout
+
+
+@pytest.mark.portable
+def test_a_frozen_main_merges_nothing(repo):
+    change(repo, "freeze", "FREEZE")
+    git(repo, "update-ref", "refs/heads/main", "freeze")
+    change(repo, "w5", "docs/reports/z.md")
+    done = merge(repo, "w5", "eight")
+    assert done.returncode == 1 and "is frozen: freeze" in done.stdout

@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Node preflight, BEFORE the native build: the environment rows that cost 45 minutes of an 8xH200 on 2026-10-27
+# (no uv, python 3.11, no OpenMPI/mpi4py/httpx/graphviz, z3 4.15 vs 4.16, TMPDIR=/data/tmp with no /data).
+# One row per check, `OK <name>: ...` or `FAIL <name>: ... — <fix>`; every row runs; the last line is
+# PREFLIGHT-NODE <stage>: PASS | FAIL. node-bootstrap.sh stops on FAIL before building anything.
+#
+#   MODEL_DIR=/workspace bash scripts/preflight-node.sh single|single-real|eight
+#
+# MODEL_DIR: where the checkpoint or the fixture goes (its filesystem is the disk row) [/workspace, else $HOME].
+set -uo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/node-env.sh"
+cd "$REPO" || exit 2
+STAGE=${1:-}
+case "$STAGE" in
+  single) CARDS=1 DISK_GB=80 ;;          # the 57.7 GiB fixture, the build, logs
+  single-real) CARDS=1 DISK_GB=80 ;;     # one 64.8 GB rank slice
+  eight) CARDS=8 DISK_GB=540 ;;          # the 510.3 GB snapshot; rank dirs are links (0 B)
+  *) echo "usage: $0 single|single-real|eight" >&2; exit 2 ;;
+esac
+MODEL_DIR=${MODEL_DIR:-$([ -d /workspace ] && echo /workspace || echo "$HOME")}
+FAIL=0
+row() { echo "$1 $2: $3"; [ "$1" = OK ] || FAIL=1; }
+
+# 1. the interpreter the core is built for
+v=$("$PY" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)
+if [ "$v" = 3.12 ]; then row OK python "$PY is 3.12"
+else row FAIL python "PY=$PY is '${v:-not runnable}', need 3.12 — uv venv --python 3.12 $REPO/.venv"; fi
+
+# 2. tools the build and the run call
+missing=()
+for t in "${UV:-uv}" git make curl nvidia-smi; do command -v "$t" >/dev/null 2>&1 || missing+=("$t"); done
+cmake_bin=${CMAKE:-cmake}
+cmake_ver=$("$cmake_bin" --version 2>/dev/null | head -n1 | awk '{print $3}')
+[[ -n "$cmake_ver" && "$(printf '%s\n3.24\n' "$cmake_ver" | sort -V | head -n1)" == 3.24 ]] || missing+=("cmake>=3.24(${cmake_ver:-none})")
+cxx=$(command -v g++-14 || command -v g++ || true)
+cxx_major=$([ -n "$cxx" ] && "$cxx" -dumpversion | cut -d. -f1)
+[[ -n "$cxx_major" && "$cxx_major" -le 14 ]] || missing+=("g++<=14(${cxx_major:-none})")
+nvcc_ver=$("$CUDA_HOME/bin/nvcc" --version 2>/dev/null | sed -n 's/.*release \([0-9.]*\),.*/\1/p')
+[[ "$nvcc_ver" == 12.* ]] || missing+=("nvcc 12.x at CUDA_HOME=$CUDA_HOME(${nvcc_ver:-none})")
+if [ ${#missing[@]} = 0 ]; then row OK tools "uv git make curl nvidia-smi, cmake $cmake_ver, $cxx $cxx_major, nvcc $nvcc_ver"
+else row FAIL tools "missing ${missing[*]} — python3 -m pip install uv; CMAKE=.venv/bin/cmake; CUDA_HOME=/usr/local/cuda"; fi
+
+# 3. TMPDIR: nvcc writes its temporaries there; a TMPDIR on a disk that does not exist failed every compile
+probe=""
+if [ -d "$(dirname "$TMPDIR")" ] && mkdir -p "$TMPDIR" 2>/dev/null; then probe=$(mktemp "$TMPDIR/preflight.XXXXXX" 2>/dev/null); fi
+if [ -n "$probe" ] && echo ok > "$probe"; then
+  free=$(df -B1G --output=avail "$TMPDIR" | tail -n1 | tr -d ' ')
+  rm -f "$probe"
+  if [ "$free" -ge 20 ]; then row OK tmpdir "TMPDIR=$TMPDIR writable, ${free} GB free"
+  else row FAIL tmpdir "TMPDIR=$TMPDIR has ${free} GB free, need 20 — export TMPDIR=/workspace/tmp"; fi
+else row FAIL tmpdir "TMPDIR=$TMPDIR is not writable (no $(dirname "$TMPDIR")?) — export TMPDIR=/workspace/tmp"; fi
+
+# 4. disk for the checkpoint
+if [ -d "$MODEL_DIR" ]; then
+  free=$(df -B1G --output=avail "$MODEL_DIR" | tail -n1 | tr -d ' ')
+  if [ "$free" -ge "$DISK_GB" ]; then row OK disk "$MODEL_DIR has ${free} GB free, $STAGE needs $DISK_GB"
+  else row FAIL disk "$MODEL_DIR has ${free} GB free, $STAGE needs $DISK_GB — rent a larger disk"; fi
+else row FAIL disk "MODEL_DIR=$MODEL_DIR does not exist"; fi
+
+# 5. python packages, and z3 at the 4.16 ABI the core links (libz3.so.4.16)
+deps=$("$PY" - 2>&1 <<'PY' | tail -n1
+import importlib
+need = ["torch", "z3", "cuda.bindings.driver", "graphviz", "safetensors", "numpy", "httpx"]
+bad = []
+for name in need:
+    try:
+        importlib.import_module(name)
+    except Exception as exc:
+        bad.append(f"{name} ({type(exc).__name__})")
+if bad:
+    print("missing " + ", ".join(bad))
+else:
+    import torch, z3
+    print(f"torch {torch.__version__} cuda {torch.version.cuda}; z3 {z3.get_version_string()}")
+PY
+)
+if [[ "$deps" == torch\ * ]]; then
+  if [[ "$deps" != *"cuda 12."* ]]; then row FAIL python-deps "$deps: need a CUDA 12 torch — uv pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu126"
+  elif [[ "$deps" != *"z3 4.16."* ]]; then row FAIL python-deps "$deps: the core links libz3.so.4.16 — uv pip install z3-solver==4.16.0.0"
+  else row OK python-deps "$deps"; fi
+else row FAIL python-deps "${deps:-$PY did not run} — bash scripts/node-bootstrap.sh"; fi
+
+# 6. MPI, eight ranks on one host
+if [ "$STAGE" = eight ]; then
+  mpi=$(mpirun --version 2>/dev/null | head -n1)
+  m4p=$("$PY" -c 'from mpi4py import MPI; print(MPI.Get_library_version().splitlines()[0])' 2>/dev/null)
+  if [[ "$mpi" == *"Open MPI"* && "$m4p" == *"Open MPI"* ]]; then row OK mpi "$mpi; mpi4py on $m4p"
+  else row FAIL mpi "mpirun '${mpi:-missing}', mpi4py '${m4p:-missing}' — apt-get install -y openmpi-bin libopenmpi-dev; uv pip install mpi4py"; fi
+fi
+
+# 7. the cards: count, SM90, HBM (and the all-to-all NVLink fabric for eight)
+gpus=$(nvidia-smi --query-gpu=compute_cap,memory.total --format=csv,noheader,nounits 2>/dev/null)
+count=$(grep -c . <<< "$gpus")
+bad=$(awk -F', *' '$1 != "9.0" || $2 < 133514 {print NR-1}' <<< "$gpus" | tr '\n' ' ')
+if [ "$count" = "$CARDS" ] && [ -z "$bad" ]; then row OK gpus "$count x sm90, >= 133,514 MiB each"
+else row FAIL gpus "$count visible (need $CARDS), not sm90/140 GB: ${bad:-none} — wrong instance, destroy it"; fi
+if [ "$STAGE" = eight ]; then
+  links=$(nvidia-smi topo -m 2>/dev/null | awk '/^GPU[0-7][ \t]/ {for (i = 2; i <= 9; i++) if ($i != "X" && $i !~ /^NV[0-9]+$/) bad++; n++} END {print n + 0, bad + 0}')
+  if [ "$links" = "8 0" ]; then row OK fabric "all 56 peer links NVLink"
+  else row FAIL fabric "nvidia-smi topo -m: '${links}' (rows, non-NVLink links) — wrong instance, destroy it"; fi
+fi
+
+# 8. the source revision the report will carry
+sha=$(head -n1 SOURCE_REVISION 2>/dev/null || git rev-parse HEAD 2>/dev/null)
+if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then row OK source "$sha"
+else row FAIL source "no SOURCE_REVISION and no git HEAD — ship scripts/package-source.sh's archive"; fi
+
+if [ "$FAIL" = 0 ]; then echo "PREFLIGHT-NODE $STAGE: PASS"; exit 0; fi
+echo "PREFLIGHT-NODE $STAGE: FAIL"
+exit 1

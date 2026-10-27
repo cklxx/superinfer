@@ -1,0 +1,21 @@
+# One owner per file region (scripts/merge-branch.sh). First matching glob wins; `*` as owner means anyone.
+# Owners are roles; kailun assigns a person to each role. A branch merges only if every path it changes is its owner's.
+# glob	owner
+superinfer/mpk/adapters/mirage/single_card.py	bench
+scripts/bench-w4a8.sh	bench
+scripts/bench_w4a8.py	bench
+scripts/smoke-w4a8.sh	bench
+scripts/bench-eight-w4a8.sh	eight
+scripts/bench_eight_w4a8.py	eight
+superinfer/mpk/adapters/mirage/dspark_*	dspark
+scripts/*dspark*	dspark
+scripts/build-mirage-native.sh	node
+scripts/mirage-native-patches/*	node
+scripts/node-*	node
+scripts/preflight-*	node
+scripts/launch_guard.py	node
+tests/mpk/conftest.py	lead
+docs/owners.tsv	lead
+docs/reports/*	*
+tests/*	*
+*	lead

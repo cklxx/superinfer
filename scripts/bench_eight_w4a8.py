@@ -80,6 +80,14 @@ def request(url, lo=None, hi=None):
     return data
 
 
+def refuse_cache_inside_snapshot(model):
+    """--model inside W4A8_LOCAL_DIR doubled the snapshot on the node (476 GB -> 968 GB): refuse it."""
+    if LOCAL_DIR:
+        snapshot, cache = Path(LOCAL_DIR).resolve(), Path(model).resolve()
+        if cache == snapshot or snapshot in cache.parents:
+            raise ValueError(f"--model {model} is inside W4A8_LOCAL_DIR {LOCAL_DIR}; give the rank cache its own directory")
+
+
 def safe_name(name):
     if Path(name).name != name or name in ("", ".", ".."):
         raise ValueError("unsafe checkpoint filename")
@@ -439,6 +447,7 @@ def run(argv=None):
                 print("BENCH-eight-W4A8: PASS dry-run planning only; device timing, determinism and fabric UNMEASURED")
                 return 0
             if args.fetch_only:
+                refuse_cache_inside_snapshot(args.model)
                 fetch(args.model, cut, [args.rank] if args.rank is not None else range(8), no_copy=args.no_copy)
                 print("BENCH-eight-W4A8: PASS fetch-only; device benchmark UNMEASURED")
                 return 0
@@ -446,7 +455,8 @@ def run(argv=None):
                 raise ValueError("machine/plan preflight failed")
             if cut["engram_refusal"]:
                 raise ValueError(cut["engram_refusal"])
-            Path("/data/tmp").mkdir(parents=True, exist_ok=True)
+            Path("/workspace/tmp").mkdir(parents=True, exist_ok=True)
+            refuse_cache_inside_snapshot(args.model)
             model = fetch(args.model, cut, verify_release=True, no_copy=args.no_copy)
             os.environ["W4A8_EIGHT_MODEL_ROOT"] = str(model.parent.resolve())
             # Preserve the existing bench's output verbatim in its own log; only
