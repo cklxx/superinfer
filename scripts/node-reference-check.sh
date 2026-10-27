@@ -37,7 +37,12 @@
 # (more than the block is named, not run) prints
 #   DSPARK-ACCEPT: k=<k> tau=<mean accepted + 1> per-token=<accepted / (accepted + rejections)> over <n> steps
 #   DSPARK-ACCEPT: PASS|FAIL <n> prompts, ...; tau k=1 ..., per prompt ..., 700 tok/s needs a step <= ...
-# under REFERENCE_CAP_MIN [45]; the run's ids and drafts are in REF_HOME/runs/accept-<time>/accept.json.
+# under REFERENCE_CAP_MIN [55]; the run's ids and drafts are in REF_HOME/runs/accept-<time>/accept.json.
+# --convert-only converts the backbone (as --full and --accept do) and stops: scripts/node-run3.sh starts it in the
+# background right after setup. Its last line is `CONVERT: <GB> in <s> s (<MB/s>), ...` or `CONVERT: FAIL <why>`
+# (REFERENCE_CAP_MIN [60]). One conversion per checkpoint at a time: each takes REF_HOME/ckpt-L<N>.lock, so a later
+# --accept or --full waits for a running one (inside its own cap) and then finds its stamp; the stamp is written only
+# when the conversion completes. The venv setup takes REF_HOME/setup.lock the same way.
 # Setup (timed, outside the cap, once per node): the reference files, sha256-pinned, and a venv with the release's
 # requirements (torch 2.10.0+cu128, tilelang 0.1.12), apart from the bench's own venv.
 set -uo pipefail
@@ -49,7 +54,8 @@ LABEL=""
 PROMPT=""
 DSPARK=0
 ACCEPT=0
-usage() { echo "usage: $0 [--layers N | --full [--dspark] | --accept] [--prompt P]" >&2; exit 2; }
+CONVERT=0
+usage() { echo "usage: $0 [--layers N | --full [--dspark] | --accept | --convert-only] [--prompt P]" >&2; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --layers) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage; LAYERS=$2; shift ;;
@@ -57,6 +63,7 @@ while [ $# -gt 0 ]; do
     --prompt) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage; PROMPT=$2; shift ;;
     --dspark) DSPARK=1 ;;
     --accept) ACCEPT=1 LAYERS=40 ;;
+    --convert-only) CONVERT=1 LAYERS=40 ;;
     *) usage ;;
   esac
   shift
@@ -64,7 +71,10 @@ done
 [ "$DSPARK" = 0 ] || [ "$LAYERS" = 40 ] || usage  # the draft reads the main stream at layers 37-39
 [ "$LAYERS" = 40 ] && LABEL=" full" || { [ "$LAYERS" = 2 ] || LABEL=" layers $LAYERS"; }
 PROMPT=${PROMPT:-$([ "$LAYERS" -le 2 ] && echo 64 || echo 1100)}  # layers 0-1 are sliding-window only
-say() { if [ "$ACCEPT" = 1 ]; then echo "DSPARK-ACCEPT: $*"; else echo "REFERENCE-CHECK$LABEL: $*"; fi; }
+say() {
+  if [ "$ACCEPT" = 1 ]; then echo "DSPARK-ACCEPT: $*"; elif [ "$CONVERT" = 1 ]; then echo "CONVERT: $*"
+  else echo "REFERENCE-CHECK$LABEL: $*"; fi
+}
 fail() { say "FAIL $*"; exit 1; }
 export CUDA_HOME=${CUDA_HOME:-/usr/local/cuda}  # before node-env.sh, whose default is the desktop's
 source scripts/node-env.sh
@@ -78,7 +88,7 @@ TOL=${REFERENCE_TOL:-1.0}
 OUT=32
 [ "$LAYERS" -le 40 ] || fail "--layers $LAYERS: the backbone has 40"
 [ -f "$REL/tokenizer.json" ] || fail "no release snapshot at REL=$REL"
-[ "$ACCEPT" = 1 ] || [ -d "$RANK_CACHE/$REV/rank-0" ] || fail "no W4A8 rank shards at $RANK_CACHE/$REV"
+[ "$ACCEPT$CONVERT" != 00 ] || [ -d "$RANK_CACHE/$REV/rank-0" ] || fail "no W4A8 rank shards at $RANK_CACHE/$REV"
 mkdir -p "$REF_HOME" || fail "cannot create $REF_HOME"
 cg=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup 2> /dev/null)  # cgroup v2: this process's group, else v1
 limit=$(cat "/sys/fs/cgroup$cg/memory.max" 2> /dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2> /dev/null || echo unknown)
@@ -90,12 +100,14 @@ if [ "$LAYERS" = 40 ]; then
   [ "$avail" -ge 400000000000 ] || fail "$(( avail / 1000000000 )) GB of memory available; the conversion holds ~306 GB"
   [ "$free_gb" -ge 320 ] || [ -f "$REF_HOME/ckpt-L40/stamp.json" ] || fail "$free_gb GB free in $REF_HOME; the converted backbone needs 320"
 fi
-RUN=$REF_HOME/runs/$([ "$ACCEPT" = 1 ] && echo accept || echo "L$LAYERS-P$PROMPT")-$(date -u +%Y%m%dT%H%M%SZ)
+RUN=$REF_HOME/runs/$([ "$ACCEPT" = 1 ] && echo accept || { [ "$CONVERT" = 1 ] && echo convert || echo "L$LAYERS-P$PROMPT"; })-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$RUN/mpk" || fail "cannot create $RUN"
 echo "run dir $RUN"
 
-# setup, timed and outside the cap
+# setup, timed and outside the cap; one at a time (a background --convert-only may be installing the venv)
 t=$(date +%s)
+exec 9> "$REF_HOME/setup.lock"
+flock 9
 python3 -I scripts/node_reference.py fetch --to "$REF_HOME/inference" || fail "the reference files did not fetch"
 RPY=$REF_HOME/venv/bin/python
 if ! "$RPY" -c 'import torch, tilelang, safetensors, sympy, PIL, tqdm' 2> /dev/null; then
@@ -106,19 +118,35 @@ if ! "$RPY" -c 'import torch, tilelang, safetensors, sympy, PIL, tqdm' 2> /dev/n
     && "$UV" pip install --python "$RPY" tilelang==0.1.12 'safetensors>=0.7.0' numpy sympy Pillow tqdm; } \
     > "$RUN/setup.log" 2>&1 || { tail -n 5 "$RUN/setup.log"; fail "the reference venv did not install (log $RUN/setup.log)"; }
 fi
+flock -u 9
 echo "setup: $(( $(date +%s) - t )) s; $("$RPY" -c 'import torch, tilelang; print("torch", torch.__version__, "tilelang", getattr(tilelang, "__version__", "?"))')"
-CAP=$(( 60 * ${REFERENCE_CAP_MIN:-$([ "$ACCEPT" = 1 ] && echo 45 || { [ "$LAYERS" = 40 ] && echo 30 || echo 10; })} ))
+CAP=$(( 60 * ${REFERENCE_CAP_MIN:-$([ "$ACCEPT" = 1 ] && echo 55 || { [ "$CONVERT" = 1 ] && echo 60 || { [ "$LAYERS" = 40 ] && echo 30 || echo 10; }; })} ))
 T0=$(date +%s)
 left() { local s=$(( T0 + CAP - $(date +%s) )); echo $(( s > 0 ? s : 1 )); }  # timeout 0 would mean none
+
+# the release convert.py under the checkpoint's lock: a running conversion of the same checkpoint is waited for
+convert() {  # <dir> <convert flags...>
+  local dir=$1
+  shift
+  timeout --kill-after=10 "$(left)" flock "$dir.lock" "$RPY" scripts/node_reference.py convert \
+    --ref "$REF_HOME/inference" --snapshot "$REL" --to "$dir" "$@"
+}
+
+if [ "$CONVERT" = 1 ]; then
+  echo "convert: $REF_HOME/ckpt-L40, log $RUN/convert.log"
+  convert "$REF_HOME/ckpt-L40" --layers 40 > "$RUN/convert.log" 2>&1 \
+    || { tail -n 5 "$RUN/convert.log"; fail "the reference conversion (log $RUN/convert.log)"; }
+  tail -n 1 "$RUN/convert.log"
+  exit 0
+fi
 
 if [ "$ACCEPT" = 1 ]; then
   "$PY" scripts/node_reference.py prompts --tokenizer "$REL/tokenizer.json" --to "$RUN/prompts.json" \
     || fail "the prompts did not tokenize"
-  for part in "--layers 40 --to $REF_HOME/ckpt-L40" "--layers 40 --mtp --to $REF_HOME/ckpt-mtp"; do
-    echo "convert: $part, log $RUN/convert.log"
-    # shellcheck disable=SC2086  # $part is the flags above, word-split on purpose
-    timeout --kill-after=10 "$(left)" "$RPY" scripts/node_reference.py convert --ref "$REF_HOME/inference" \
-      --snapshot "$REL" $part >> "$RUN/convert.log" 2>&1 \
+  for part in "ckpt-L40" "ckpt-mtp --mtp"; do
+    echo "convert: $REF_HOME/$part (waits for a running one), log $RUN/convert.log"
+    # shellcheck disable=SC2086  # $part is the directory and its flags, word-split on purpose
+    convert $REF_HOME/$part --layers 40 >> "$RUN/convert.log" 2>&1 \
       || { tail -n 5 "$RUN/convert.log"; fail "the reference conversion (log $RUN/convert.log)"; }
     tail -n 1 "$RUN/convert.log"
   done
@@ -136,8 +164,7 @@ fi
   || fail "the prompt did not tokenize"
 CKPT=$REF_HOME/ckpt-L$LAYERS
 echo "convert: $CKPT in the background, log $RUN/convert.log"
-timeout --kill-after=10 "$(left)" "$RPY" scripts/node_reference.py convert --ref "$REF_HOME/inference" --snapshot "$REL" \
-  --layers "$LAYERS" --to "$CKPT" > "$RUN/convert.log" 2>&1 &
+convert "$CKPT" --layers "$LAYERS" > "$RUN/convert.log" 2>&1 &
 convert=$!
 
 diag=()

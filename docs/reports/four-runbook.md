@@ -128,7 +128,7 @@ It prints the plan first, then `STEP <n> <name>: …` as each step starts and en
 | 3 | alpha | 3 | 6 | `WORLD=4 nvshmem-alpha.sh`, report `<run>/alpha-measured-4xh200.json` | `NVSHMEM-ALPHA:` |
 | 4 | ref-l2 | 15 | 25 | `node-reference-check.sh` (layers 0–1, 64 in; it also installs the reference venv) | `REFERENCE-CHECK:` |
 | 5 | ref-l4 | 10 | 15 | `node-reference-check.sh --layers 4` (1100 in) | `REFERENCE-CHECK layers 4:` |
-| 6 | accept | 35 | 50 | `node-reference-check.sh --accept`: DSpark acceptance on the reference model (below); it converts the backbone ref-full reuses. Only if the budget holds it and every later ungated step | `DSPARK-ACCEPT:` |
+| 6 | accept | 45 | 60 | `node-reference-check.sh --accept`: DSpark acceptance on the reference model (below); it waits for the background conversion of the backbone (below the table), which ref-full reuses. Only if the budget holds it and every later ungated step | `DSPARK-ACCEPT:` |
 | 7 | ref-full | 40 | 45 | `node-reference-check.sh --full`, only if the budget still holds it and every later ungated step | `REFERENCE-CHECK full:` |
 | 8 | hop | 5 | 10 | `hop_latency --out <run>/hop`: the megakernel's per-hop handoff, world 1, a chain and a 128-wide fan | `HOP-LATENCY:` |
 | 9 | profile | 20 | 30 | `node-profile.sh` (a load and a compile before its first token: ~6.5 + ~5 min in run 2; its own cap is 25, so its FAIL line lands before this timeout), SKIP when it is not in the tree | `MPK-PROFILE:` |
@@ -136,13 +136,21 @@ It prints the plan first, then `STEP <n> <name>: …` as each step starts and en
 | 11 | bench-local | 25 | 95 | the same with `W4A8_DIAG_LOCAL_ALLREDUCE=1`, for the collective A/B | `BENCH-eight-W4A8: … DIAG …` |
 | 12 | collect | 3 | 10 | `node-collect.sh final` | `COLLECT final: <md5> …` |
 
-The estimates add up to 133 min without accept and ref-full, 168 min with accept, and 208 min with both. Copying the
-source in and pulling the tarball out add about 15 min. At $23.93/h that is about $59 (148 min), $73 (183 min) or
-$89 (223 min); at the $14.90/h of the last France host, $37, $45 or $55. This is longer than stage four's T+130, so
+When setup passes, the plan starts the backbone's reference conversion in the background:
+`node-reference-check.sh --convert-only`, with its log in `<run>/convert.log`. It uses only disk and RAM. The desktop
+measured the release convert.py as I/O-bound: one stream at 163 MB/s cold and 255 MB/s warm, with CPU at 15-17% of
+wall. That puts the 306 GB at about 20-30 min, which overlaps steps 2-5. Each conversion holds the checkpoint's
+lock, so accept and ref-full wait for a running one inside their own timeouts and then find its stamp. The stamp is
+written only when the conversion completes. The plan ends with the conversion's
+`CONVERT: <GB> in <s> s (<MB/s> written), …` line, the node's real disk number.
+
+The estimates add up to 133 min without accept and ref-full, 178 min with accept, and 218 min with both. Copying the
+source in and pulling the tarball out add about 15 min. At $23.93/h that is about $59 (148 min), $77 (193 min) or
+$93 (233 min); at the $14.90/h of the last France host, $37, $48 or $58. This is longer than stage four's T+130, so
 size the rental to the plan. `NODE_RUN3_BUDGET_MIN` (default 180, counted from `NODE_T0`) only decides accept and
 ref-full, in that order: each runs when T+now, plus its estimate, plus the later steps' estimates without the other
 gated one fit in the budget. Otherwise it is `SKIP no time: …`. With the default 180 and the estimates met, accept
-runs and ref-full is SKIP; 210 holds both. A timeout is the step's own cap, not the plan's. Nothing in the plan destroys the instance:
+runs and ref-full is SKIP; 230 holds both with 12 min to spare. A timeout is the step's own cap, not the plan's. Nothing in the plan destroys the instance:
 the coordinator destroys it at the rented time, whatever is still running.
 
 Step 11's evidence check refuses the DIAG console (the `faithful` row), so its nested `NODE-RUN four:` line is a FAIL.
@@ -241,7 +249,7 @@ on the executor's REFUSED line.
 
 The 700 tok/s gate is tau, the ids a verify step commits. This step measures it without the in-kernel spec decode,
 on the release's own model and draft. `node-reference-check.sh --accept` loads DeepSeek's reference model whole:
-the 40-layer backbone (converted as `--full` does, kept for step 7), Engram dropped as MPK drops it, and the 3 DSpark
+the 40-layer backbone (converted in the background after setup, kept for step 7), Engram dropped as MPK drops it, and the 3 DSpark
 draft layers. The draft layers are `mtp.0-2` in the 48 shards we download, about 5 GB, converted to
 `REF_HOME/ckpt-mtp`. The step needs the same 400 GB memory and 320 GB disk as `--full`, and no MPK or NVSHMEM.
 It runs six prompts: prose, code, math, JSON, and English and Chinese chat (in the tokenizer's `<｜User｜>` /
