@@ -320,6 +320,8 @@ def derive_dims(cfg: Mapping[str, Any]) -> dict[str, tuple[int | float, str]]:
     for key in ("rope_theta", "compress_rope_theta"):
         if key in t:
             d[key] = (float(t[key]), key)
+    if "compress_ratios" in t:  # per layer, main layers then MTP: which layers rotate at compress_rope_theta
+        d["compress_ratios"] = (tuple(int(r) for r in t["compress_ratios"]), "compress_ratios")
     scaling = t.get("rope_scaling") or {}
     if scaling.get("rope_type", scaling.get("type")) == "yarn":
         for key in ("factor", "original_max_position_embeddings", "beta_fast", "beta_slow"):
