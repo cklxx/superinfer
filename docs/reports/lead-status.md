@@ -12,6 +12,23 @@ One line per item: `done|doing|blocked|postponed` plus the confirming line and t
 | 6 | preflights catch old failures | done (si-preflight; rows 7-8 si-engram) | every mode produced on purpose, 16 FAIL rows with command and line in `docs/reports/preflight-failure-modes.md` (the six modes, plus compile paths and the four stage); the black-box mode tests in `tests/mpk/test_launch.py` pass in the gate. PRs #11-#17, #47, #62-#64 |
 | 7 | delete non-goal code | done (si-green) | `docs/reports/non-goal-removed.md`: 15 audit modules deleted whole, 2 in part, 2 kept with reasons (GLM/Kimi planners for the server dry run; `convert-w4a8.py`'s BF16 path); 3,091 lines plus 30 interface-surface entries; local tag `archive/pre-item7` = `f7ad8b6`. PRs #22, #26, #27, #32, #35, #36, #39, #43, #45 |
 
+## Beyond the seven items
+
+Merged PR evidence, read with `gh pr view N --repo cklxx/superinfer --json number,title,body,mergedAt` for N=83…90. These are the PR bodies' confirming lines, not fresh measurements from this docs-only update.
+
+| PR | Step | Confirming line / remaining limit |
+|---|---|---|
+| [#83](https://github.com/cklxx/superinfer/pull/83) | Hyper-connections B1: CPU runtime glue | Queue gate: `GATE PASS pytest (162 s): 173 passed, 0 failed, 0 errors, 0 skipped`; `GATE: PASS at 0a3bc26 in 178 s`. CPU ops are inert until the builder emits them |
+| [#84](https://github.com/cklxx/superinfer/pull/84) | Hyper-connections B1: builder emission and explicit device refusal | Release CPU plan: 1303 ops, all 240 hc tensors mapped. Device plan: `REGISTER-ONLY PASS: 984 of 984 ops registered`; hc refused (402 ops), `COMPILE-ONLY PASS`. Eight-card dry run remains `BENCH-eight-W4A8: PASS dry-run planning only`; no SM90 hc tasks |
+| [#85](https://github.com/cklxx/superinfer/pull/85) | Hyper-connections B1: fp64 reference CLI | `python -m superinfer.mpk.adapters.cpu.hc_check` → `HC-CHECK: PASS world 1`, max hc difference 1.276e-06 (atol 0.001), max logits difference 2.344e-02 within one BF16 step 3.540e-02; ids equal over prefill + 8 decode steps. `--world 8` has identical per-step lines |
+| [#86](https://github.com/cklxx/superinfer/pull/86) | Hyper-connections B1: accurate Engram refusal | Decoder refusal now says `engram_gate needs the hc_mult trunk, which the device plan does not carry (hyper-connections have no SM90 task)`, not that hc is unmodelled. Shared queue verdict: `GATE: PASS at 0a3bc26 in 178 s` |
+| [#87](https://github.com/cklxx/superinfer/pull/87) | DSpark step graph: golden-token gather | TaskType 184 (`v41_dspark_golden_sm90`, patch 0010) gathers `verified[accepted - 1]`. Queue gate: `GATE PASS pytest (138 s): 180 passed, 0 failed, 0 errors, 0 skipped`; `GATE: PASS at 8a92490 in 154 s` |
+| [#88](https://github.com/cklxx/superinfer/pull/88) | DSpark step graph: verify/commit/golden/heads/scatter/prepare module | `wire --register-only <release config> --packed --dspark-step 5` → `REGISTER-ONLY PASS: 42 of 42 ops registered`; `--compile-to DIR` → `COMPILE-ONLY PASS: the 42-op plan, sm_90`. Device dry-run: `DSPARK-PLAN: PASS`, but still missing the k+1-row target verify and k-row draft block passes; no device execution |
+| [#89](https://github.com/cklxx/superinfer/pull/89) | Test reduction 3h: lab compare/run-log CLI boundaries | Removed one white-box function and stripped five; lab compare runs as a process, stub-server refusal uses real HTTP. Queue gate: `GATE PASS pytest (138 s): 180 passed, 0 failed, 0 errors, 0 skipped`; `GATE: PASS at 8a92490 in 154 s` |
+| [#90](https://github.com/cklxx/superinfer/pull/90) | Test reduction 3i: manifest-route test asserts CLI output | Payload totals compare CLI lines (352 B), with route byte equality guarded by identical eight-rank REPORT in `test_cpu_bench_reports_identical`. Queue verdict: `GATE: PASS at 8a92490 in 154 s` |
+
+CPU hyper-connections are implemented; device hc remains refused. The DSpark step module compiles offline, but the multi-row decoder passes remain missing. Neither milestone establishes H200 numerical parity, DSpark acceptance or device timing.
+
 ## Item 1 notes
 
 - Failure 1 is real on main. `codex-manifest` (6f88f89) made `--no-copy` the default and the 0677015 merge dropped the
