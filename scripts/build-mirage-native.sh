@@ -265,6 +265,9 @@ install_file "$SRC/build/formal_verifier/release/libformal_verifier.so" "$RUNTIM
 # $ORIGIN/lib runpath must resolve that dependency without the caller sourcing
 # node-env.sh (or a CUDA-enabled torch having loaded it first).
 install_file "$CUDART_SO" "$RUNTIME/_native/lib/libcudart.so.12"
+# The core is linked against the build venv's libz3.so.4.16. Ship it beside the core so $ORIGIN/lib resolves it,
+# whatever z3-solver the node's own venv carries (a 4.15 there failed the import on the 8xH200 node).
+for z3so in "$Z3_PATH"/lib/libz3.so.*; do install_file "$z3so" "$RUNTIME/_native/lib/$(basename "$z3so")"; done
 
 # --- the packed-codegen check: after the install, with the repo interpreter --------------------------------------
 # scripts/check-mirage-packed.py imports torch and superinfer, which the build-only venv does not have by design.
@@ -287,6 +290,10 @@ else
   echo "$stamp" > "$RUNTIME/deps/.submodules"
   say "install superinfer/mpk/adapters/mirage/runtime/deps: copied"
 fi
+
+# The honest test already ran above, on the installed core, with the repo interpreter.
+echo "$series $(digest "$EXT")" > "$EXT_STAMP"
+report "$CORE_SO" "$before" "$(digest "$EXT")"
 
 # --- the installed artefacts ------------------------------------------------------------------------------------
 say "artefacts (bytes):"

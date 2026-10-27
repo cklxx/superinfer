@@ -92,6 +92,14 @@ def request(url, lo=None, hi=None):
     return data
 
 
+def refuse_cache_inside_snapshot(model):
+    """--model inside W4A8_LOCAL_DIR doubled the snapshot on the node (476 GB -> 968 GB): refuse it."""
+    if LOCAL_DIR:
+        snapshot, cache = Path(LOCAL_DIR).resolve(), Path(model).resolve()
+        if cache == snapshot or snapshot in cache.parents:
+            raise ValueError(f"--model {model} is inside W4A8_LOCAL_DIR {LOCAL_DIR}; give the rank cache its own directory")
+
+
 def safe_name(name):
     if Path(name).name != name or name in ("", ".", ".."):
         raise ValueError("unsafe checkpoint filename")
@@ -146,6 +154,16 @@ def fetch(root, cut, ranks=range(8), verify_release=False):
         dest.mkdir(exist_ok=True)
         for name in ("config.json", "model.safetensors.index.json", "tokenizer.json", "tokenizer_config.json"):
             shutil.copyfile(cache / name, dest / name)
+        if LOCAL_DIR:
+            # The rank loader reads only its slices (rank_tensor) out of an mmap, and a sparse rank file keeps the
+            # source's header and offsets, so the source shard itself serves the same bytes: link, never copy.
+            for name in headers:
+                link = dest / name
+                if link.is_symlink() or link.exists():
+                    link.unlink()
+                link.symlink_to(Path(LOCAL_DIR).resolve() / name)
+            print(f"LINK rank {rank}: {len(headers)} shards -> {LOCAL_DIR}; 0 B copied", flush=True)
+            continue
         journal = dest / "completed.jsonl"
         completed = set()
         if journal.exists():
@@ -332,6 +350,7 @@ def run(argv=None):
                 print("BENCH-eight-W4A8: PASS dry-run planning only; device timing, determinism and fabric UNMEASURED")
                 return 0
             if args.fetch_only:
+                refuse_cache_inside_snapshot(args.model)
                 fetch(args.model, cut, [args.rank] if args.rank is not None else range(8))
                 print("BENCH-eight-W4A8: PASS fetch-only; device benchmark UNMEASURED")
                 return 0
@@ -340,6 +359,7 @@ def run(argv=None):
             if cut["engram_refusal"]:
                 raise ValueError(cut["engram_refusal"])
             Path("/workspace/tmp").mkdir(parents=True, exist_ok=True)
+            refuse_cache_inside_snapshot(args.model)
             model = fetch(args.model, cut, verify_release=True)
             os.environ["W4A8_EIGHT_MODEL_ROOT"] = str(model.parent.resolve())
             # Preserve the existing bench's output verbatim in its own log; only

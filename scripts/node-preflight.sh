@@ -119,16 +119,17 @@ else
 fi
 fi
 
-# 7. the packed SM90 operand tasks are in the built core (patch 0004; task 1, docs/reports/task1-packed-operand.md)
+# 7. the packed SM90 operand tasks are in the built core (patch 0004; task 1, docs/reports/task1-packed-operand.md).
+#    The names are emitted CUDA, never bytes of the extension, so only the emitted code can answer
+#    (the same byte search failed every build until build-mirage-native.sh stopped using it).
 core="$RT/_native/$CORE_SO"
-missing_symbols=$(packed_missing_symbols "$core")
-if [[ -z "$missing_symbols" ]]; then
-  if emitted=$("$PY" - < "$REPO/scripts/check-mirage-packed.py" 2>&1); then
-    say "packed tasks" "OK ($emitted)"
-  else
-    say "packed tasks" "FAIL (PY=$PY; expected ${PACKED_CODEGEN_SYMBOLS[*]}; ${emitted##*$'\n'}) — bash scripts/build-mirage-native.sh"; FAIL=1
-  fi
-else say "packed tasks" "FAIL ($core missing codegen symbol(s): ${missing_symbols//$'\n'/, }) — bash scripts/build-mirage-native.sh (applies 0004 and rebuilds stale cores)"; FAIL=1; fi
+if [[ ! -f "$core" ]]; then
+  say "packed tasks" "FAIL ($core missing) — bash scripts/build-mirage-native.sh"; FAIL=1
+elif emitted=$("$PY" - < "$REPO/scripts/check-mirage-packed.py" 2>&1); then
+  say "packed tasks" "OK ($emitted)"
+else
+  say "packed tasks" "FAIL (PY=$PY; expected ${PACKED_CODEGEN_SYMBOLS[*]}; ${emitted##*$'\n'}) — bash scripts/build-mirage-native.sh (applies 0004 and rebuilds stale cores)"; FAIL=1
+fi
 
 if (( ! BOOTSTRAP )); then
 # 8. dtypes (G2): the checkpoint plans W4A8, every tensor is a release dtype, the map packs FP8/FP4 with no dtype

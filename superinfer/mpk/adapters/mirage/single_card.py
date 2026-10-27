@@ -276,7 +276,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
     if held:
         log(f"warmup device bytes in use: after launch 1 {held[0]}, after launch {len(held)} {held[-1]}, "
             f"max {max(held)} (+{max(held) - held[0]} over launch 1)")
-    reps, outputs, peaks = [], [], []
+    reps, outputs, peaks, timelines = [], [], [], []
     for i in range(protocol.reps):
         if barrier is not None:
             barrier()
@@ -288,6 +288,8 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
                 drift_details.append({"request": drift[-1], **token_diff(reference, ids)})
         outputs.append(ids)
         reps.append(stats(timeline, protocol.prompt, protocol.out))
+        # Seconds after the launch: stats() of this list gives the same floats, so the report can be re-derived.
+        timelines.append([[t - timeline[0][0], step] for t, step in timeline])
         if device:
             peaks.append(_hbm_used(torch, runtime.device))
         r = reps[-1]
@@ -312,6 +314,7 @@ def measure(model: Path, protocol: Protocol, *, runtime_name: str, log: Any = pr
         "collective_ms_per_token": collective_ms,
         "collective_share_of_itl": round(collective_ms / itl_p50, 4) if device and itl_p50 else None,
         "measured_on": "device" if device else "cpu", "device_fields": list(DEVICE_FIELDS),
+        "timelines_s": timelines,
     }
 
 

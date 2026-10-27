@@ -1,22 +1,36 @@
 #!/usr/bin/env bash
 # One-command setup through preflight; never launches a model or rents a device.
-#   bash scripts/node-bootstrap.sh [--cpu] [MODEL_DIR]
-# --cpu installs CPU torch and skips only flashinfer and the SM90 device check.
+#   bash scripts/node-bootstrap.sh [--cpu] [--stage single|single-real|eight] [MODEL_DIR]
+# --cpu installs CPU torch and skips only flashinfer, scripts/preflight-node.sh and the SM90 device check.
+# --stage (default single) selects the preflight-node.sh rows; eight also installs OpenMPI and mpi4py.
+# Order: venv and packages, then preflight-node.sh (stops here on any FAIL), then the native build, then
+# node-preflight.sh. Every step below was run by hand on the 8xH200 node (docs/reports/eight-card-node-recipe.md).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/node-env.sh"
 cd "$REPO"
-CPU=0 MODEL=""
-for arg in "$@"; do
-  case "$arg" in
+CPU=0 MODEL="" STAGE=single
+while (( $# )); do
+  case "$1" in
     --cpu) CPU=1 ;;
-    -h|--help) sed -n '2,4p' "$0"; exit 0 ;;
-    -*) echo "unknown option: $arg" >&2; exit 2 ;;
-    *) [[ -z "$MODEL" ]] || { echo "only one MODEL_DIR is accepted" >&2; exit 2; }; MODEL="$arg" ;;
+    --stage) STAGE=${2:-}; shift ;;
+    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+    -*) echo "unknown option: $1" >&2; exit 2 ;;
+    *) [[ -z "$MODEL" ]] || { echo "only one MODEL_DIR is accepted" >&2; exit 2; }; MODEL="$1" ;;
   esac
+  shift
 done
+case "$STAGE" in single|single-real|eight) ;; *) echo "unknown stage: $STAGE" >&2; exit 2 ;; esac
 mkdir -p "$TMPDIR"
 UV="${UV:-uv}"
+if ! command -v "$UV" >/dev/null; then  # the CUDA images ship no uv; pip has it
+  python3 -m pip install -q uv
+  UV="$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')/uv"
+fi
 command -v "$UV" >/dev/null || { echo "node-bootstrap: uv is required" >&2; exit 1; }
+export UV
+if [[ "$STAGE" == eight ]] && ! command -v mpirun >/dev/null && [[ $(id -u) == 0 ]]; then
+  apt-get update -qq && apt-get install -y -qq openmpi-bin libopenmpi-dev
+fi
 if [[ ! -x "$PY" ]]; then
   [[ "$PY" == "$REPO/.venv/bin/python" ]] || { echo "node-bootstrap: no interpreter at PY=$PY" >&2; exit 1; }
   "$UV" venv --python 3.12 "$REPO/.venv"
@@ -28,9 +42,12 @@ if ! "$PY" -c 'import sys, torch; assert hasattr(torch, "float8_e8m0fnu"); asser
   else torch_index=https://download.pytorch.org/whl/cu126; fi
   "$UV" pip install --python "$PY" --index-url "$torch_index" torch==2.8.0
 fi
-"$UV" pip install --python "$PY" z3-solver==4.16.0.0 'cuda-python<13' graphviz safetensors numpy
+"$UV" pip install --python "$PY" z3-solver==4.16.0.0 'cuda-python<13' graphviz safetensors numpy httpx cmake==3.31.6
+export CMAKE="${CMAKE:-$(dirname "$PY")/cmake}"
+[[ "$STAGE" != eight ]] || "$UV" pip install --python "$PY" mpi4py
 if (( ! CPU )); then
   "$UV" pip install --python "$PY" flashinfer-python==0.7.2.post1
+  bash "$REPO/scripts/preflight-node.sh" "$STAGE" || { echo "node-bootstrap: preflight-node FAIL; nothing built" >&2; exit 1; }
 fi
 bash "$REPO/scripts/build-mirage-native.sh"
 flags=()
