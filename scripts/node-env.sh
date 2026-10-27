@@ -4,7 +4,12 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PY="${PY:-$REPO/.venv/bin/python}"
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda-12.4}"
 export MIRAGE_SRC="${MIRAGE_SRC:-$HOME/projects/mirage-mpk}"
-export TMPDIR="${TMPDIR:-/data/tmp}"
+# /data exists on the desktop only. On a node /data/tmp made nvcc fail with "Could not open output file", so the
+# default follows the disk that exists; scripts/preflight-node.sh refuses a TMPDIR it cannot write.
+if [[ -z "${TMPDIR:-}" ]]; then
+  if [[ -d /data ]]; then TMPDIR=/data/tmp; elif [[ -d /workspace ]]; then TMPDIR=/workspace/tmp; else TMPDIR=/tmp; fi
+fi
+export TMPDIR
 export PATH="$CUDA_HOME/bin:$PATH:$HOME/.local/bin:$HOME/.cargo/bin"
 export LD_LIBRARY_PATH="$CUDA_HOME/lib64:$CUDA_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 

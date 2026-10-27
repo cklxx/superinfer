@@ -78,10 +78,8 @@ def test_alpha_from_json_and_proxy(tmp_path):
     assert "HTTPS_PROXY=set" in done.stdout and "secret" not in done.stdout
 
 
-@pytest.fixture
-def endpoint():
-    # A tiny release-shaped HTTP endpoint. Record actual transfer ranges and serve
-    # sparse tensor bytes; deliberately include an expert belonging to another rank.
+def release_files():
+    """A tiny release-shaped checkpoint, {filename: bytes}, and its payload offset; one expert belongs to another rank."""
     tensors = [("embed.weight", [16, 8]), ("model.head.weight", [16, 8]),
                ("layers.0.attn.wo_b.weight", [8, 16]),
                ("layers.0.ffn.experts.0.w1.weight", [2, 8]),
@@ -97,7 +95,15 @@ def endpoint():
     files = {"config.json": b"{}", "tokenizer.json": b"{}", "tokenizer_config.json": b"{}",
              "model.safetensors.index.json": json.dumps({"weight_map": {n: "model.safetensors" for n, _ in tensors}}).encode(),
              "model.safetensors": blob}
-    state = {"ranges": [], "ignore": False, "short": False, "payload_base": 8 + len(raw)}
+    return files, 8 + len(raw)
+
+
+@pytest.fixture
+def endpoint():
+    # A tiny release-shaped HTTP endpoint. Record actual transfer ranges and serve
+    # sparse tensor bytes; deliberately include an expert belonging to another rank.
+    files, payload_base = release_files()
+    state = {"ranges": [], "ignore": False, "short": False, "payload_base": payload_base}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -174,3 +180,71 @@ def test_no_cards_fails_before_download(tmp_path):
     assert "FETCH rank 0 before:" not in done.stdout
     logdir = Path(re.search(r"^LOGS (.+)$", done.stdout, re.M)[1])
     assert any(done.stdout.splitlines()[-1] in p.read_text() for p in logdir.iterdir() if p.is_file())
+
+
+def snapshot(tmp_path):
+    src = tmp_path / "snapshot"
+    src.mkdir()
+    for name, data in release_files()[0].items():
+        (src / name).write_bytes(data)
+    return src
+
+
+def rank_bytes(model_dir):
+    """What the rank loader takes: rank_tensor of every tensor load_checkpoint hands it."""
+    import torch
+
+    from superinfer.engine._safetensors import load_checkpoint
+    from superinfer.mpk.builders.tp_shard import rank_tensor
+
+    got = {}
+
+    def take(name, dtype, shape, data):
+        part = rank_tensor(name.removeprefix("model."), dtype, shape, data, 0, 8, 384)
+        if part is not None:
+            got[name] = part.contiguous().view(torch.uint8).numpy().tobytes()
+    load_checkpoint(model_dir, take)
+    return got
+
+
+def test_local_snapshot_is_linked_not_copied_and_serves_the_same_rank_bytes(tmp_path, endpoint):
+    url, _ = endpoint
+    fetched = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", tmp_path / "http",
+                     extra={"HF_ENDPOINT": url, "NO_PROXY": "127.0.0.1"})
+    verdict(fetched, "PASS")
+    src = snapshot(tmp_path)
+    linked = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", tmp_path / "linked",
+                    extra={"W4A8_LOCAL_DIR": str(src), "HF_ENDPOINT": "http://127.0.0.1:1"})
+    verdict(linked, "PASS")
+    assert "LINK rank 0: 1 shards" in linked.stdout and "0 B copied" in linked.stdout
+    assert "FETCH rank 0 after" not in linked.stdout
+    rank0 = next((tmp_path / "linked").glob("*/rank-0"))
+    shard = rank0 / "model.safetensors"
+    assert shard.is_symlink() and shard.resolve() == (src / "model.safetensors").resolve()
+    sparse = rank_bytes(next((tmp_path / "http").glob("*/rank-0")))
+    assert sparse and rank_bytes(rank0) == sparse
+
+
+def test_rank_cache_inside_the_snapshot_is_refused(tmp_path):
+    src = snapshot(tmp_path)
+    done = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", src / "cache",
+                  extra={"W4A8_LOCAL_DIR": str(src)})
+    verdict(done, "FAIL")
+    assert "inside W4A8_LOCAL_DIR" in done.stdout
+    assert not (src / "cache").exists()
+
+
+def test_a_whole_file_read_of_a_weights_sized_file_is_refused(tmp_path):
+    src = snapshot(tmp_path)
+    with (src / "config.json").open("wb") as f:  # sparse: 257 MiB that occupy no disk
+        f.truncate(257 * 1024 * 1024)
+    done = invoke(tmp_path, "--fetch-only", "--rank", "0", "--model", tmp_path / "cache",
+                  extra={"W4A8_LOCAL_DIR": str(src)})
+    verdict(done, "FAIL")
+    assert "refusing a whole-file read" in done.stdout
+
+
+def test_the_wall_clock_cap_ends_the_run_with_a_verdict(tmp_path):
+    done = invoke(tmp_path, "--dry-run", extra={"LAUNCH_CAP_MIN": "0.02"})  # 1.2 s; the dry run takes ~5 s
+    assert done.returncode == 124  # timeout's own code: the cap, not the run, ended it
+    assert done.stdout.splitlines()[-1] == "BENCH-eight-W4A8: FAIL InterruptedError: signal 15"
