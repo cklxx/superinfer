@@ -18,9 +18,16 @@ whose eight-card check runs `bash scripts/bench-eight-w4a8.sh --dry-run`.
 | `superinfer/mpk/adapters/mirage/qwen3.py` | 472 | move → deleted | only caller `bind.py:231` `family_backend`, now `return None`; the server CLI refuses `--model-family qwen3` before any engine (`'qwen3' is not a valid ModelFamily`, before and after) | 02a8d15 |
 | `superinfer/mpk/adapters/mirage/runtime/models/qwen3/` | 698 | move → deleted | loaded only by `qwen3.py:267`; `NOTICE` copy line removed | 02a8d15 |
 | `tests/server/test_engine_contract.py` | 6 | test for the deleted backend | the `qwen3` "needs a local checkpoint" block, which only the removed backend raised | 02a8d15 |
-| `scripts/kv_reuse.py` | 170 | move → deleted | 0 production callers; arithmetic report oracle | step 5 |
-| `tests/mpk/test_kv_reuse.py` | 128 | test for the deleted script | imports and runs only `scripts.kv_reuse` | step 5 |
+| `scripts/kv_reuse.py` | 170 | move → deleted | 0 production callers; arithmetic report oracle | e74f125 |
+| `tests/mpk/test_kv_reuse.py` | 128 | test for the deleted script | imports and runs only `scripts.kv_reuse` | e74f125 |
 | `csrc/asc_utils.cpp` | 0 | move → **kept** | the audit's 1 line is an include-path change in deepinfer's Ascend NPU extension (`setup.py:45`); deleting the file breaks the NPU build, and the old `third_party/acl/inc/` path does not exist in the tree | — |
+| `scripts/8card/lat.py` | 41 | move → deleted | 0 executable consumers; design-search arithmetic behind `docs/reports/8card-design.md` | step 6 |
+| `scripts/8card/mem.py` | 63 | move → deleted | 0 executable consumers; byte arithmetic behind the same report | step 6 |
+| `scripts/single-card-memory.py` | 230 | move → deleted | 0 callers in scripts/tests/superinfer; prints headroom, no pass/fail | step 6 |
+| `scripts/check_vocabulary.py` | 180 | delete → deleted | 0 gate/build callers (`scripts/gate.sh` no longer runs it) | step 6 |
+
+Reports under `docs/reports/` and `docs/archive/` that cite a removed path are records of past runs and are left as
+written; the commit under `archive/pre-item7` still has every file they name.
 
 Step 1 notes: the GLM/Kimi plans stay. Coordinator ruling (superinfer-43, after PR #22): GLM-5.3-Flash is in the OKR's
 top goal, and removing a model family is a product decision beyond the audit. So `glm53`/`kimi_k3`/`plan.py`, the registry
