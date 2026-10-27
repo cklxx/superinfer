@@ -32,6 +32,7 @@
 #include "tasks/hopper/v41_kv_gather_hopper.cuh"
 #include "tasks/hopper/v41_kv_store_gather_hopper.cuh"
 #include "tasks/hopper/v41_packed_linear_hopper.cuh"
+#include "tasks/hopper/v41_linear_bf16_hopper.cuh"
 #include "tasks/hopper/v41_linear_packed_norm_hopper.cuh"
 #include "tasks/hopper/v41_argmax_slots_hopper.cuh"
 #include "tasks/hopper/v41_engram_hopper.cuh"

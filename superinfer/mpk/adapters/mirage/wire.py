@@ -695,6 +695,30 @@ def _store_colaunch(w: _Wiring, op: Any) -> int:
     return out
 
 
+ROUTER_GATE = {"bf16x8": 8, "bf16": 4}  # MPK_ROUTER_GATE: weight rows a v41_linear_bf16 task; "swapab": linear_swapAB
+
+
+def _router_gate(w: _Wiring, op: Any, x: Any, weight: Any, out: Any) -> bool:
+    """The router gate (a BF16 [experts, hidden] weight) on v41_linear_bf16 (patch 0043): 48 tasks of 8 rows at 384
+    experts, each one memory round trip, where linear_swapAB's 48 TMA tasks of 8 rows took 14.8 us each on the H200.
+    With shared_w13's 72 tasks on the same launch event they fit the 128 workers in one wave (96 tasks of 4 rows would
+    queue 40 behind them). Its fp32 sums run in another order than linear_swapAB's, so the logits can differ in their
+    last bits. MPK_ROUTER_GATE: bf16x8 (default), bf16 (96 tasks of 4 rows) or swapab (linear_swapAB, the A/B).
+    False: not taken."""
+    mode = os.environ.get("MPK_ROUTER_GATE") or "bf16x8"
+    if mode not in (*ROUTER_GATE, "swapab"):
+        raise WiringError(f"MPK wiring: MPK_ROUTER_GATE={mode!r}; expected one of {(*ROUTER_GATE, 'swapab')}")
+    if mode == "swapab" or op.repeat > 1 or w.pk.target_cc != 90:
+        return False
+    rows = ROUTER_GATE[mode]
+    n = out.dim(1)
+    if n % rows or x.dim(1) % 8 or x.stride[0] % 8:
+        return False
+    w.pk.v41_linear_bf16_layer(input=x, weight=weight, output=out, grid_dim=(n // rows, 1, 1), block_dim=BLOCK,
+                               rows_bounded=_rows(w))
+    return True
+
+
 def _linear(w: _Wiring, op: Any) -> None:
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights
     if op.name == "shared_w2" and _combine_fusion(w, op) is not None:  # experts_w2 registers it with the combine
@@ -725,6 +749,8 @@ def _linear(w: _Wiring, op: Any) -> None:
         _linear_packed(w, w.input(op, src), operand, w.output(op, dst), op.repeat)
         return
     x, weight, out = w.input(op, src), w.weight(op, key), w.output(op, dst)
+    if op.name == "router_gate" and _router_gate(w, op, x, weight, out):
+        return
     if op.repeat > 1:  # wv_group: one task per o_group slice of the input, the weight rows and the output
         for xs, ws, ys in zip(w.pk.split(x, op.repeat, 1), w.pk.split(weight, op.repeat, 0),
                               w.pk.split(out, op.repeat, 1), strict=True):
