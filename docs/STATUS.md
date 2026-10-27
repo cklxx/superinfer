@@ -16,7 +16,7 @@ Worktree `/data/tmp/wt-merge3`. Environment: `PYTHONPATH=. SUPERINFER_RUN_GPU=0 
 
 ## 2026-10-27 PR merges
 
-Snapshot through PR #20, from `gh pr list --repo cklxx/superinfer --state merged --limit 100 --json number,title,mergedAt,body,mergeCommit`. Verdicts below are the merged PRs' recorded evidence, not new device runs. The original gate table above is historical and unchanged.
+Snapshot through PR #49, from `gh pr list --repo cklxx/superinfer --state merged --limit 100 --json number,title,mergedAt,body,mergeCommit`. Verdicts below are the merged PRs' recorded evidence, not new device runs. The original gate table above is historical and unchanged.
 
 | PR | Merged step | Recorded verdict / limit |
 |---|---|---|
@@ -39,6 +39,35 @@ Snapshot through PR #20, from `gh pr list --repo cklxx/superinfer --state merged
 | [#18](https://github.com/cklxx/superinfer/pull/18) | Test reduction inventory | 393 functions classified: 87 keep, 18 mixed, 288 drop; no deletions in this step |
 | [#19](https://github.com/cklxx/superinfer/pull/19) | Actual TMPDIR in bench log | `TMPDIR=/data/tmp` from environment; `BENCH-eight-W4A8: PASS dry-run planning only` |
 | [#20](https://github.com/cklxx/superinfer/pull/20) | Explicit Engram-drop rank registration | `REGISTER-ONLY PASS: 984 of 984 ops registered`, 81 allreduces; no flag still refuses; `BB-GATE: PASS at 86d61b7` |
+| [#21](https://github.com/cklxx/superinfer/pull/21) | DSpark observation contract | Docs-only fields/units/producers checked against reducer requirements; release block size 5 vs cap 8 flagged |
+| [#22](https://github.com/cklxx/superinfer/pull/22) | Remove unused GLM/Kimi executors | `BB-GATE: PASS at 6a13a41`; memory planners retained for server dry-run callers |
+| [#23](https://github.com/cklxx/superinfer/pull/23) | Release-shape host Engram placeholders | `REGISTER-ONLY PASS: 8 of 8 ops registered`; MAP_NORESERVE avoids allocation refusal, full rank decoder still lacks producers |
+| [#24](https://github.com/cklxx/superinfer/pull/24) | OKR evidence refresh | `BB-GATE: PASS`; goals unchanged, host Engram PASS distinguished from decoder REFUSED |
+| [#25](https://github.com/cklxx/superinfer/pull/25) | Initial merged-PR ledger | 19 merged PRs #2–#20 checked against GitHub metadata; historical gate table unchanged |
+| [#26](https://github.com/cklxx/superinfer/pull/26) | Remove three off-goal small benches | `BB-GATE: PASS at af812bb`; eight-card dry-run PASS, 295 lines removed |
+| [#27](https://github.com/cklxx/superinfer/pull/27) | Remove deleted port interface entries | `BB-GATE: PASS at a2f1cd2`; 21 entries removed, GLM/Kimi planner keep ruling recorded |
+| [#28](https://github.com/cklxx/superinfer/pull/28) | Single-rank manifest load-only dry run | `LOAD-ONLY: DRY-RUN PASS rank 0`: 12,778 tensors, 64,776,101,632 B; short slice FAIL; sparse data, no device |
+| [#29](https://github.com/cklxx/superinfer/pull/29) | DSpark device entry and shared observations writer | `DSPARK-EXEC: REFUSED no CUDA device`; CPU observations byte-identical, with-card branch UNTESTED |
+| [#30](https://github.com/cklxx/superinfer/pull/30) | DSpark uses observations' own layouts | `DSPARK-BENCH: PASS` with observation file and no explicit layout; dry-run layouts remain 1/4/8 |
+| [#31](https://github.com/cklxx/superinfer/pull/31) | Single-rank CUDA load-only path | `LOAD-ONLY: REFUSED no CUDA device`; CPU upload-set check 38,958,947,328 B, zero mismatches; device UNTESTED |
+| [#32](https://github.com/cklxx/superinfer/pull/32) | Remove unused Qwen3 MPK backend/builder | `BB-GATE: PASS at 02a8d15`; single/eight dry-runs PASS, Qwen3 CLI already refused before deletion |
+| [#33](https://github.com/cklxx/superinfer/pull/33) | DSpark device-plan dry run | `DSPARK-PLAN: PASS`: 8-rank draft 77 + target 984 tasks/rank, 88 collectives/step; 3 SM90 task bodies missing, timing UNMEASURED |
+| [#34](https://github.com/cklxx/superinfer/pull/34) | Load-only supports sparse copy rank directories | `LOAD-ONLY: DRY-RUN PASS rank 2`; missing fetch-journal coverage gives FAIL instead of reading holes as valid bytes |
+| [#35](https://github.com/cklxx/superinfer/pull/35) | Remove KV reuse arithmetic oracle/test | `BB-GATE: PASS at e74f125`; 298 lines removed, unrelated Ascend extension retained with reason |
+| [#36](https://github.com/cklxx/superinfer/pull/36) | Remove four unused arithmetic scripts | `BB-GATE: PASS at f2c0468`; eight-card dry-run PASS, 514 lines removed |
+| [#37](https://github.com/cklxx/superinfer/pull/37) | NVSHMEM/MPI compile-path overrides | Missing nvshmem.h names `MPK_NVSHMEM_INC` remedy; explicit compile arguments still override environment |
+| [#38](https://github.com/cklxx/superinfer/pull/38) | Include Hopper allreduce task body | `COMPILE-ONLY PASS`: 984-op rank-0 plan, 21,420,504 B library; 1+8 tokens, not bench 2048+256; no device launch |
+| [#39](https://github.com/cklxx/superinfer/pull/39) | Remove unused vLLM engine prototype | `BB-GATE: PASS at 28f5cb6`; eight-card dry-run PASS, 488 prototype/test lines removed |
+| [#40](https://github.com/cklxx/superinfer/pull/40) | Single-real budget and load-only evidence | Credit $6.18 REFUSED / $6.19 PASS; DRY-RUN and REFUSED load-only lines remain `LAUNCH-EVIDENCE single-real: NOT GREEN` |
+| [#41](https://github.com/cklxx/superinfer/pull/41) | Four-card launch stage | Credit $64.80 REFUSED / $64.81 PASS; `BB-GATE: PASS at f9a2448`; CPU rehearsal only, no device run |
+| [#42](https://github.com/cklxx/superinfer/pull/42) | Single-real launch instructions | Docs-only commands/evidence/limits recorded; stored-byte loading is not Mirage fused-buffer execution, device UNTESTED |
+| [#43](https://github.com/cklxx/superinfer/pull/43) | Remove unused prefix index | `BB-GATE: PASS at b5ad293`; 160 lines and 9 interface entries removed, all 19 audit modules handled |
+| [#44](https://github.com/cklxx/superinfer/pull/44) | Shared compile-path resolver and CLI | Bare desktop `COMPILE-PATHS: FAIL`; wheel/OpenMPI PASS; autodiscovered rank-0 `COMPILE-ONLY PASS`, no device launch |
+| [#45](https://github.com/cklxx/superinfer/pull/45) | Non-goal deletion summary and keep rulings | `BB-GATE: PASS at 5e878c4`; 15 modules deleted whole, 2 partly, 2 retained; 3,091 lines plus 30 interface entries removed |
+| [#46](https://github.com/cklxx/superinfer/pull/46) | Bootstrap NVSHMEM wheel | Fresh local venv `COMPILE-PATHS: PASS`; wheel 3.8.0 and host-library link installed; `BB-GATE: PASS at 7eae10b` |
+| [#47](https://github.com/cklxx/superinfer/pull/47) | Node compile-dependency preflight | Bare desktop `FAIL compile-paths`; wheel/OpenMPI `OK compile-paths`; actual Ubuntu node discovery UNTESTED |
+| [#48](https://github.com/cklxx/superinfer/pull/48) | DSpark plan/cut cross-check | `DSPARK-BENCH: PASS` with 88 collectives/step (7 draft + 81 target); tampered target count 80 gives FAIL; timing is an estimate |
+| [#49](https://github.com/cklxx/superinfer/pull/49) | H200 DSpark requirements | Docs-only SM90 missing-body/head/step-graph checklist; release block size 5 vs cap-8 decision remains open, no device evidence |
 
 Current limits: Engram's host module exists, but the full decoder still lacks token-window/trunk producers; the older blanket code-gap note below does not describe the module. Eight-card device timing/determinism/fabric remain unmeasured and the device run is postponed. Synthetic smokes and CPU dry-runs do not close those gaps.
 
