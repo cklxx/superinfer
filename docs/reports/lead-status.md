@@ -7,7 +7,7 @@ One line per item: `done|doing|blocked|postponed` plus the confirming line and t
 | 1 | main is green | done (si-green) | `BB-GATE: PASS at 700347d` (`bash /data/tmp/si-briefs/bb-gate.sh`); bench_eight test on the manifest route (`64e3ddd`, `700347d`); crosscheck test fixed on `si-manifest`. Full suite not run (black-box rule, 12:20) |
 | 2 | manifest cross-check | — | not started |
 | 3 | Engram host-resident | — | not started (o55PLAN owns the code) |
-| 4 | `world=4` | — | not started |
+| 4 | `world=4` | done (si-world4) | in main since `6a44326` (PR #10): `--world {4,8}` at `scripts/bench_eight_w4a8.py:375`. `bash scripts/bench-eight-w4a8.sh --dry-run --world 4` at `cf09a96` → `OK plan: world=4 weights=w4a8 collectives/token=[81, 81, 81, 81]`, `70.82 GiB on the device (max rank; min 70.82 GiB), budget 0.85 x H200 111.62 GiB`, `ALPHA n/a: no 4-rank allreduce measured`, `BENCH-eight-W4A8: PASS dry-run planning only`; `--world 8` → `[81, 81, 81, 81, 81, 81, 81, 81]`. 70.82 = 2 × 36.32 − 1.81 GiB replicated per rank (`docs/reports/world4.md`). 4-card device run UNMEASURED |
 | 5 | eight-card device run | postponed | kailun's decision; no GPU, no `vastai` calls |
 | 6 | preflights catch old failures | — | not started |
 | 7 | delete non-goal code | — | not started |
