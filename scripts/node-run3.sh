@@ -17,7 +17,9 @@
 #                              conversion below; only if the budget holds it and the later ungated steps (DSPARK-ACCEPT:)
 #   ref-full      40    45     node-reference-check.sh --full, only if the budget holds it and the later ungated steps
 #   hop            5    10     hop_latency: per-hop cost of the megakernel's handoff, world 1 (no NVSHMEM, so no
-#                              self-test needed), a chain and a 128-wide fan, 4 builds of ~1.5 min (HOP-LATENCY:)
+#                              self-test needed), a chain and a 128-wide fan, 4 builds of ~1.5 min (HOP-LATENCY:);
+#                              then hop_criteria, warm and cold (~25 s each): the hop against the one-block time
+#                              of a last-arriver hc_post (e) and merge at R 1/5/8 (HOP-CRITERIA lines, not verdicts)
 #   profile       20    30     scripts/node-profile.sh, SKIP by name when absent; run 2 loaded in ~6.5 min and
 #                              compiled in ~5 before its first token (MPK-PROFILE:)
 #   bench         25    95     node-run.sh four --bench-only: 2048 + 256, BENCH_WARMUP=2, the step-3 alpha when it
@@ -87,7 +89,9 @@ command_of() {  # the step's command, for bash -c
     ref-l4) echo "bash scripts/node-reference-check.sh --layers 4" ;;
     accept) echo "bash scripts/node-reference-check.sh --accept" ;;
     ref-full) echo "bash scripts/node-reference-check.sh --full" ;;
-    hop) echo "source scripts/node-env.sh && \"\$PY\" -m superinfer.mpk.adapters.mirage.hop_latency --out $RUN/hop" ;;
+    hop) echo "source scripts/node-env.sh && \"\$PY\" -m superinfer.mpk.adapters.mirage.hop_latency --out $RUN/hop" \
+              "| tee $RUN/hop-latency.txt; for c in '' --cold; do \"\$PY\" -m" \
+              "superinfer.mpk.adapters.mirage.hop_criteria --hop-log $RUN/hop-latency.txt \$c; done" ;;
     profile) echo "bash scripts/node-profile.sh" ;;
     bench)
       local alpha=""

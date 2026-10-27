@@ -118,6 +118,7 @@ def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, win
                                       + [ctypes.c_void_p])
     lib.attn_topk.argtypes = [ctypes.c_void_p] * 2 + [ctypes.c_int] * 3
     lib.attn_logits.argtypes = [ctypes.c_void_p] * 5 + [ctypes.c_int] * 3
+    lib.attn_merge_time.argtypes = [ctypes.c_void_p] + [ctypes.c_int] * 4
     return lib
 
 
