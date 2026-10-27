@@ -131,12 +131,16 @@ def test_replication_is_listed_by_name_with_bytes_and_reason(tensors):
 
 
 @pytest.mark.portable
-def test_the_committed_map_is_what_the_code_produces():
-    table = ownership.ownership_table(ownership.read_rows(str(CHECKPOINT / "tensors.tsv")), WORLD,
+@pytest.mark.parametrize("world", [4, 8])
+def test_the_committed_map_is_what_the_code_produces(world):
+    table = ownership.ownership_table(ownership.read_rows(str(CHECKPOINT / "tensors.tsv")), world,
                                       n_main=T["n_routed_experts"], n_mtp=T["dspark_n_routed_experts"])
-    assert ARTIFACT.read_text() == ownership.format_table(table)
+    assert ARTIFACT.with_name(f"v41-ownership-w{world}.tsv").read_text() == ownership.format_table(table)
     assert sum(t.nbytes for t in table) == TOTAL
-    assert sum(t.rank_bytes(r) for t in table for r in range(WORLD)) == TOTAL
+    per_rank = [sum(t.rank_bytes(r) for t in table) for r in range(world)]
+    assert sum(per_rank) == TOTAL
+    # strict ownership at world 4: 127.329 GB each, twice world 8's 63.664
+    assert all(abs(b / 1e9 - {4: 127.329, 8: 63.664}[world]) < 0.001 for b in per_rank), per_rank
 
 
 @pytest.mark.portable
