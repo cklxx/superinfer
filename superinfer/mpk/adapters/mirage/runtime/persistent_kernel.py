@@ -2908,6 +2908,17 @@ class PersistentKernel:
         self._v41_task("v41_dspark_golden_sm90", [accepted, verified, output], [(-1, -1, -1)] * 3, grid_dim,
                        block_dim, [])
 
+    def v41_dspark_accept_layer(self, drafts: DTensor, ids: DTensor, accepted: DTensor, golden: DTensor,
+                                position: DTensor, *, grid_dim: tuple, block_dim: tuple):
+        """The step's accept (v41_dspark_hopper.cuh, patch 0040): drafts int64 (K,) the previous step's, ids int64
+        (K + 1, ...) the verify pass's argmax -> accepted int32 (1,) (accepted drafts + 1; a prefill pass: its
+        rows), golden int64 (1, 1) = ids[accepted - 1], position int32 (1,) = step + accepted. The runtime's step,
+        prompt length, request and qo_indptr are read in the task."""
+        assert drafts.dtype == ids.dtype == golden.dtype == int64 and accepted.dtype == position.dtype == int32
+        assert ids.dim(0) == drafts.dim(0) + 1 and grid_dim == (1, 1, 1)
+        self._v41_task("v41_dspark_accept_sm90", [drafts, ids, accepted, golden, position], [(-1, -1, -1)] * 5,
+                       grid_dim, block_dim, [])
+
     @staticmethod
     def _f32_bits(value: float) -> int:
         import struct
