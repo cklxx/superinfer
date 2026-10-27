@@ -200,6 +200,34 @@ static PyObject *store_i32_release(PyObject *self, PyObject *args) {
   Py_RETURN_NONE;
 }
 
+// SuperInfer: the event counters, copied on `stream` (a side stream: a copy engine read while the kernel runs) into
+// `host` (num_events x 8 bytes); returns num_events. The hang watchdog's view (wire._Watchdog).
+static PyObject *event_counters_func(PyObject *self, PyObject *args) {
+  PyObject *py_stream, *py_host;
+  if (!PyArg_ParseTuple(args, "OO", &py_stream, &py_host)) {
+    return NULL;
+  }
+  cudaStream_t stream = (cudaStream_t)PyLong_AsVoidPtr(py_stream);
+  void *host = PyLong_AsVoidPtr(py_host);
+  if (PyErr_Occurred()) {
+    return NULL;
+  }
+  int n = global_runtime_config.num_events;
+  cudaError_t err;
+  Py_BEGIN_ALLOW_THREADS
+  err = cudaMemcpyAsync(host, global_runtime_config.all_event_counters, sizeof(EventCounter) * n,
+                        cudaMemcpyDeviceToHost, stream);
+  if (err == cudaSuccess) {
+    err = cudaStreamSynchronize(stream);
+  }
+  Py_END_ALLOW_THREADS
+  if (err != cudaSuccess) {
+    PyErr_Format(PyExc_RuntimeError, "event counters: %s", cudaGetErrorString(err));
+    return NULL;
+  }
+  return PyLong_FromLong(n);
+}
+
 static PyMethodDef ModuleMethods[] = {
   {"init_func", init_func, METH_VARARGS, "initialize persistent kernel"},
   {"init_request_func", init_request_func, METH_VARARGS, "initialize request resources"},
@@ -208,6 +236,7 @@ static PyMethodDef ModuleMethods[] = {
   {"finalize_func", finalize_func, METH_VARARGS, "finalize persistent kernel"},
   {"load_i32_acquire", load_i32_acquire, METH_VARARGS, "acquire-load int32"},
   {"store_i32_release", store_i32_release, METH_VARARGS, "release-store int32"},
+  {"event_counters_func", event_counters_func, METH_VARARGS, "copy the event counters on a side stream"},
   {NULL, NULL, 0, NULL} // sentinel
 };
 
@@ -3731,6 +3760,7 @@ class PersistentKernel:
         self.finalize_func = getattr(mod, "finalize_func")
         self.load_i32_acquire = getattr(mod, "load_i32_acquire")
         self.store_i32_release = getattr(mod, "store_i32_release")
+        self.event_counters_func = getattr(mod, "event_counters_func", None)  # SuperInfer: the hang watchdog
         print("Finished megakernel compilation...")
 
         _paged_kv_keys = []
@@ -3865,6 +3895,7 @@ class PersistentKernel:
         self.finalize_func = getattr(mod, "finalize_func")
         self.load_i32_acquire = getattr(mod, "load_i32_acquire")
         self.store_i32_release = getattr(mod, "store_i32_release")
+        self.event_counters_func = getattr(mod, "event_counters_func", None)  # SuperInfer: the hang watchdog
         
         # Prepare meta tensors
         meta_tensors = list()

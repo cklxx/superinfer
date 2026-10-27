@@ -1143,6 +1143,50 @@ class _StepPoller:
         self.thread.join()
 
 
+class _Watchdog:
+    """GPU-ONLY, UNTESTED on a device. Once a launch has run `after` seconds (MPK_WATCHDOG_S, default 120; 0 off),
+    and every `after` seconds from then until it returns, reads the event counters through a side stream
+    (event_counters_func, a copy engine read) and prints what this rank's workers are at, from the task graph the
+    compile wrote (event_audit.diagnose: the stuck task, or the event many workers wait on). Each reading is also
+    written to `output_dir`/watchdog_rank<N>.json, which `event_audit <graphs> --counters FILE` reads offline."""
+
+    def __init__(self, pk: Any, torch: Any, output_dir: str, after: float) -> None:
+        import threading
+
+        self.pk, self.torch, self.output_dir, self.after = pk, torch, Path(output_dir), after
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def _run(self) -> None:
+        import time
+
+        from superinfer.mpk.adapters.mirage import event_audit
+
+        t0, rank, graph = time.perf_counter(), self.pk.mpi_rank, None
+        while not self.done.wait(self.after):
+            try:
+                if graph is None:
+                    graph = event_audit.Rank(self.output_dir / f"task_graph_rank{rank}.json")
+                    stream = self.torch.cuda.Stream()  # a pool stream: non-blocking against the launch's
+                    host = self.torch.zeros(len(graph.events), dtype=self.torch.int64, pin_memory=True)
+                n = self.pk.event_counters_func(stream.cuda_stream, host.data_ptr())
+                counters = [int(c) for c in host[:n].tolist()]
+                (self.output_dir / f"watchdog_rank{rank}.json").write_text(json.dumps({rank: counters}))
+                print(f"WATCHDOG rank {rank}: the launch has run {time.perf_counter() - t0:.0f} s", flush=True)
+                for line in event_audit.diagnose(graph, counters, self.pk.num_workers):
+                    print(line, flush=True)
+            except Exception as exc:  # the watchdog never takes the run down
+                print(f"WATCHDOG rank {rank}: no reading: {type(exc).__name__}: {exc}", flush=True)
+                return
+
+    def stop(self) -> None:
+        self.done.set()
+        self.thread.join()
+
+
 class WiredKernel:
     """GPU-ONLY. A compiled offline PersistentKernel for one request row.
 
@@ -1194,10 +1238,17 @@ class WiredKernel:
         if poller is not None:
             self.torch.cuda.synchronize()
             poller.start()
+        after = float(os.environ.get("MPK_WATCHDOG_S", "120"))
+        watchdog = (_Watchdog(self.pk, self.torch, self.output_dir, after)
+                    if after > 0 and getattr(self.pk, "event_counters_func", None) else None)
         try:
+            if watchdog is not None:
+                watchdog.start()
             self.pk()
             self.torch.cuda.synchronize()
         finally:
+            if watchdog is not None:
+                watchdog.stop()
             if poller is not None:
                 poller.stop()
         self.launches += 1
