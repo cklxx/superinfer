@@ -15,9 +15,12 @@ whose eight-card check runs `bash scripts/bench-eight-w4a8.sh --dry-run`.
 | `bench/small/kpool_compress.py` | 139 | move → deleted | GLM index-pool op; `run_all.py` discovers `bench/small/*.py` by glob, no list to edit | af812bb |
 | `bench/small/situ_and_mul.py` | 70 | move → deleted | Kimi SiTU op; also cited by `lab/configs/m_fusion.yaml` as its fused "SiLU + multiply", which it is not (SiTU) — the citation is dropped | af812bb |
 | `bench/small/causal_conv1d.py` | 86 | move → deleted | GLM/Kimi KDA conv; 0 importers | af812bb |
-| `superinfer/mpk/adapters/mirage/qwen3.py` | 472 | move → deleted | only caller `bind.py:231` `family_backend`, now `return None`; the server CLI refuses `--model-family qwen3` before any engine (`'qwen3' is not a valid ModelFamily`, before and after) | step 4 |
-| `superinfer/mpk/adapters/mirage/runtime/models/qwen3/` | 698 | move → deleted | loaded only by `qwen3.py:267`; `NOTICE` copy line removed | step 4 |
-| `tests/server/test_engine_contract.py` | 6 | test for the deleted backend | the `qwen3` "needs a local checkpoint" block, which only the removed backend raised | step 4 |
+| `superinfer/mpk/adapters/mirage/qwen3.py` | 472 | move → deleted | only caller `bind.py:231` `family_backend`, now `return None`; the server CLI refuses `--model-family qwen3` before any engine (`'qwen3' is not a valid ModelFamily`, before and after) | 02a8d15 |
+| `superinfer/mpk/adapters/mirage/runtime/models/qwen3/` | 698 | move → deleted | loaded only by `qwen3.py:267`; `NOTICE` copy line removed | 02a8d15 |
+| `tests/server/test_engine_contract.py` | 6 | test for the deleted backend | the `qwen3` "needs a local checkpoint" block, which only the removed backend raised | 02a8d15 |
+| `scripts/kv_reuse.py` | 170 | move → deleted | 0 production callers; arithmetic report oracle | step 5 |
+| `tests/mpk/test_kv_reuse.py` | 128 | test for the deleted script | imports and runs only `scripts.kv_reuse` | step 5 |
+| `csrc/asc_utils.cpp` | 0 | move → **kept** | the audit's 1 line is an include-path change in deepinfer's Ascend NPU extension (`setup.py:45`); deleting the file breaks the NPU build, and the old `third_party/acl/inc/` path does not exist in the tree | — |
 
 Step 1 notes: the GLM/Kimi plans stay. Coordinator ruling (superinfer-43, after PR #22): GLM-5.3-Flash is in the OKR's
 top goal, and removing a model family is a product decision beyond the audit. So `glm53`/`kimi_k3`/`plan.py`, the registry
