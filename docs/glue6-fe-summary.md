@@ -53,7 +53,7 @@ Each task is one SIMT task (grid 1). It reads the position from request 0's page
 1. **The split counts every row.**
    - `v41_sparse_mla_split` assumed every row is valid (its header said so).
    - Until the window holds 128 positions and the top-k holds 512 compressed tokens, the gather writes zero rows for the missing ones. Each zero row got softmax weight.
-   - `index_topk`'s `num_valid` is the plan's static final count, so early steps can also pick empty compressed slots.
+   - `index_topk`'s `num_valid` was the plan's static final count, so early steps could also pick empty compressed slots. Fixed (patch 0017): each row keeps `min(plan count, (p_t + 1) / ratio)` positions at run time.
    - Fixed for the split (patch 0016): the gather writes a per-row valid mask, and the split skips the rows it marks 0. `python -m superinfer.mpk.adapters.mirage.attn_device_check` measures it on a card against the CPU runtime.
 2. **Nothing fills the cos/sin tables.** Four of the new registrars, like `attn_inverse_rope`, read `weights[(op.index, "cos"/"sin")]`, and no wiring path fills them yet. `wire_plan` would refuse at the first such op with "weight cos was not loaded".
 3. **The full plan stops at a pre-existing linear grid rule.**

@@ -632,9 +632,18 @@ def _index_logits(w: _Wiring, op: Any) -> None:
 
 def _index_topk(w: _Wiring, op: Any) -> None:
     logits = w.input(op, "candidates")
+    store = None  # the logits read the latest index K, so the latest index_k_store's layer is their source
+    for earlier in w.plan.ops:
+        if earlier is op:
+            break
+        if earlier.name == "index_k_store":
+            store = earlier
+    if store is None:
+        raise WiringError(f"MPK wiring: {_label(op)}: no index_k_store earlier in the plan, so no compress ratio")
     w.pk.v41_index_topk_layer(input=logits, output=w.output(op, "out", dtype="int32"),
-                              grid_dim=(op.inputs["candidates"][0], 1, 1), block_dim=BLOCK,
-                              num_valid=w.side_values.get(("index_valid", op.layer), op.inputs["candidates"][1]))
+                              grid_dim=(1, op.inputs["candidates"][0], 1), block_dim=BLOCK,
+                              num_valid=w.side_values.get(("index_valid", op.layer), op.inputs["candidates"][1]),
+                              ratio=_compress_ratio(w, store))
 
 
 def _rope_args(w: _Wiring) -> dict[str, Any]:
@@ -1585,7 +1594,7 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                               grid_dim=(pages, 1, 1), block_dim=BLOCK)
     topk_out = new("index_topk", (1, itopk), "int32")
     pk.v41_index_topk_layer(input=logits, output=topk_out, grid_dim=grid, block_dim=BLOCK,
-                            num_valid=pages * PAGE_SIZE)
+                            num_valid=pages * PAGE_SIZE, ratio=2)
     swa = new("swa_cache", (1, window + R_MAX, record), "uint8")
     pk.v41_swa_kv_store_layer(input=new("q_a_kv", (1, ql + hd)), weight=attach("kv_norm", (hd,), torch.bfloat16),
                               cos=cos, sin=sin, output=swa, grid_dim=grid, block_dim=BLOCK, head_dim=hd,
