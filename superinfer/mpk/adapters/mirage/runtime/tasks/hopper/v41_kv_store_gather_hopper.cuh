@@ -19,6 +19,8 @@
 // pass and the compressed rows come from the ring and cache_c as before. Chunk 0 of row t stores row t's record,
 // so each row is stored once. A store never lands on a slot a gather of the same pass reads: the ring holds
 // SLIDING + R_MAX >= SLIDING + ROWS slots, and the block buffer is read only through pass_records.
+// The pass's records: with interleaved RoPE (the release) a warp per row (v41_kv_record_warp, one barrier), else
+// the rows one at a time with the block-wide helpers.
 // Shared memory: ROWS * RECORD + (HEAD_DIM + 32) * 4 bytes. blockDim.x a multiple of 32.
 
 namespace kernel {
@@ -83,7 +85,20 @@ __device__ __forceinline__ void
   // the pass rows this chunk reads: window rows [lo, hi) are positions len - n + r
   int const lo = chunk * CHUNK_ROWS, hi = min(min(lo + CHUNK_ROWS, WINDOW_ROWS), n);
   int const t_lo = max(0, len - n + lo - first), t_hi = max(t_lo, len - n + hi - first);
-  for (int t = 0; t < num_tokens; ++t) { // uniform over the block: every thread runs each store
+  if constexpr (INTERLEAVED) { // a warp per row, v41_kv_record_warp
+    // the warp index from lane 0: warp-uniform, so the shuffles inline (C7509)
+    int const warp = __shfl_sync(0xffffffff, threadIdx.x / 32, 0), num_warps = blockDim.x / 32;
+    for (int t = warp; t < num_tokens; t += num_warps) {
+      if ((chunk == 0 && t == row) || (t >= t_lo && t < t_hi)) {
+        v41_kv_record_warp<T, TC, HEAD_DIM, ROTARY_DIM>(
+            input + t * IN_STRIDE + KV_OFFSET, static_cast<T const *>(weight_ptr),
+            static_cast<TC const *>(cos_ptr), static_cast<TC const *>(sin_ptr),
+            first + t, eps, pass + t * RECORD);
+      }
+    }
+    __syncthreads();
+  }
+  for (int t = 0; t < (INTERLEAVED ? 0 : num_tokens); ++t) { // uniform over the block: every thread runs each store
     bool const own = chunk == 0 && t == row;
     if (!(own || (t >= t_lo && t < t_hi))) {
       continue;
