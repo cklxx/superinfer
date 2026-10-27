@@ -5,6 +5,7 @@
 #   smoke-*         scripts/black_box_smoke.py serve|short|speculation (SYNTHETIC; no device)
 #   eight-dry-run   scripts/bench-eight-w4a8.sh --dry-run verdict
 #   single-dry-run  W4A8_DROP_ENGRAM=1 scripts/smoke-w4a8.sh --dry-run verdict
+#   dspark-rows     execute-dspark.sh --rows-check --layout 1: the R-row CPU pass equals R single-row passes, R = 2, 5, 6
 #   engram-*        engram_host --plan host: PASS with the four ops, 45.78 GiB of tables per rank at world 8;
 #                   --plan decoder: REFUSED, exit 1 (item 3)
 #   ownership-w*    the ownership CLI regenerates docs/reports/artifacts/v41-ownership-w{4,8}.tsv byte for byte (item 4)
@@ -39,6 +40,8 @@ run http-contract '^blackbox: [0-9]+ passed, 0 failed' "$PY" scripts/blackbox.py
 for s in serve short speculation; do run "smoke-$s" '"expectation": "PASS"' "$PY" scripts/black_box_smoke.py "$s"; done
 run eight-dry-run '^BENCH-eight-W4A8: PASS dry-run' bash scripts/bench-eight-w4a8.sh --dry-run
 run single-dry-run '^SMOKE-W4A8: (DRY-RUN PASS|REFUSED)' env W4A8_DROP_ENGRAM=1 bash scripts/smoke-w4a8.sh --dry-run
+run dspark-rows '^DSPARK-ROWS: PASS cpu, R-row pass equals R single-row passes bit for bit' \
+  bash scripts/execute-dspark.sh --synthetic "$RUNS/dspark-rows-fixture" --rows-check --layout 1
 RELEASE=tests/server/models/checkpoints/deepseek_v4_1/config.json
 run engram-host '^ENGRAM-PLAN: PASS host: .*ops engram_gate, engram_gather, engram_hash, engram_projection, no refusal' \
   "$PY" -m superinfer.mpk.adapters.mirage.engram_host --plan host --config "$RELEASE"
