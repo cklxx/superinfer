@@ -97,6 +97,39 @@ Under the (8, 8, 8) cut the heads are replicated: every rank holds all 211.1 MB 
 gemv on every rank. A vocab-sharded variant, reusing `argmax_pack`/`argmax_unpack`, would cut its 66 MB per rank to 8 MB.
 It is not planned.
 
+### On the device: one kernel, four plans (builders/dspark_graph.py)
+
+`build_dspark_graph(config, k=K, ...)` gives the step as four plans registered in order into one offline kernel of
+K + 1 batched tokens with `Eagle3Config` (so `-DMPK_SPEC_DECODE`); `wire --register-only CONFIG --packed --drop-engram
+--dspark-graph K [--compile-to DIR]` registers it (world 1).
+
+| part | plan | what it adds |
+|---|---|---|
+| target | `build_v41_graph(rows=K + 1)` + `mark_features` | the verify pass; its argmax ids are `dspark_target_ids` |
+| front | `dspark_step` up to the last shift | `dspark_accept` (patch 0040, below), the first shift over the K + 1 rows, the draft-window store of the accepted ones into `dspark_swa_l<layer>` |
+| draft | `build_dspark_draft_plan(k=K)` | the block pass at `dspark_new_position`, its block KV in `swa_block` (patch 0038) |
+| back | `dspark_step`'s last shift | per row the Markov chain over views of the draft's hidden and logits rows, confidence, the scatters, `dspark_handoff` |
+
+Each part keeps its own wiring (the draft's `draft_config` and `offset_index` weights are not the target's) over
+one tensor namespace. A `dspark_output` is also bound under that name (the features' `x` is overwritten by later
+layers); `dspark_hidden_<r>` / `dspark_logits_<r>` are row views of the draft's hidden and logits. Register-only
+refuses the graph if any cross-part input falls back to a zeroed module buffer: only `dspark_block_tokens`,
+`dspark_prev_drafts` and `dspark_accept_hist` are host-fed.
+
+**Accept and rollback.** `dspark_accept` (TaskType 192, patch 0040): strict verify of the previous drafts against
+the K + 1 ids -> accepted `a` (accepted drafts + 1), golden `ids[a - 1]`, the block's position `step + a`; in a
+prefill pass `a` is the pass's rows, since the graph runs every pass. `dspark_handoff` is upstream `eagle3_commit`:
+`tokens[step + 1 .. step + a] = ids[0 .. a - 1]`, the K drafts at `step + a + 1 ..`, `new_token_nums = a` (MPK_SPEC_DECODE's
+prepare_next_batch advances step by it and feeds `tokens[step .. step + K]`), the drafts into `dspark_prev_drafts`.
+`mtp_prepare_verify` does not fit this runtime: it puts the golden token at `step + 1` and `new_token_nums = K + 1`.
+Rollback costs nothing: rejected rows' KV sits past the next `kv_len`, and the SWA and compressor-state rings are
+sized `+ R_MAX` (P-rings) so their writes never reach a committed row.
+
+**Rows.** The draft pass runs K rows in a kernel whose step has K + 1 (qo_indptr). Its tasks bound rows by their
+own shape, `rows_bounded`'s `min(rows, qo)` or the position base; `silu_mul_hopper` loops qo's tokens, so wire
+refuses it in a narrower plan (the release's packed `shared_w13` fuses it away), and one-row-a-task rmsnorms take
+the plan's rows for their grid.
+
 ## Step (2): what gets implemented, and the proof
 
 Builder (`superinfer/mpk/builders/`): a `dspark_heads` op group with plan ops `dspark_feature_copy` (×3),

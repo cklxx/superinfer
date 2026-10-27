@@ -2,10 +2,11 @@
 
 In persistent-kernel order, for k = `dspark_block_size` drafts:
 
-  verify    mtp_verify_strict: the previous step's k drafts against the target pass's k + 1 argmax ids -> the
-            accepted count (accepted drafts + 1) and the k + 1 verified tokens (accepted drafts, then the bonus)
-  commit    mtp_accept_commit at the runtime's step: the new position and the committed tokens
-  golden    v41_dspark_golden_sm90: verified[accepted - 1], the bonus token, which the Markov head embeds first
+  accept    v41_dspark_accept_sm90 (patch 0040): the previous step's k drafts against the target pass's k + 1
+            argmax ids -> the accepted count (accepted drafts + 1, mtp_verify_strict's rule; in a prefill pass all
+            its rows), the golden token ids[accepted - 1] (the bonus, which the Markov head embeds first) and the
+            draft block's position step + accepted: one task for mtp_verify_strict, mtp_accept_commit and
+            v41_dspark_golden_sm90
   heads     builders/dspark_heads.py: features -> main_proj -> main_norm, then per row the Markov chain and the
             confidence head (k draft ids, k confidences)
   scatter   mtp_token_scatter / mtp_float_scatter: each row's draft id and confidence into slot i of the step's
@@ -56,15 +57,11 @@ def build_dspark_step_plan(config: Mapping[str, Any], *, k: int | None = None, a
     heads = dspark_heads.build_dspark_heads_plan(config, rows=k, argmax_tasks=argmax_tasks, weights=weights,
                                                  committed=committed, window=window)
     final = max(op.layer for op in heads.ops)
-    accepted, verified = "dspark_accepted", "dspark_verified"
+    accepted = "dspark_accepted"
     before = [
-        PlanOp("dspark_verify", "dspark", None, inputs={PREV_DRAFTS: (k,), TARGET_IDS: (k + 1,)},
-               outputs={accepted: (1,), verified: (k + 1,)}, attrs={"k": k}),
-        PlanOp("dspark_commit", "dspark", None, inputs={accepted: (1,), verified: (k + 1,)},
-               outputs={"dspark_new_position": (1,), "dspark_committed": (k + 1,), "dspark_committed_count": (1,)},
+        PlanOp("dspark_accept", "dspark", None, inputs={PREV_DRAFTS: (k,), TARGET_IDS: (k + 1,)},
+               outputs={accepted: (1,), dspark_heads.GOLDEN: (1, 1), "dspark_new_position": (1,)},
                attrs={"k": k}),
-        PlanOp("dspark_golden", "dspark", None, inputs={accepted: (1,), verified: (k + 1,)},
-               outputs={dspark_heads.GOLDEN: (1, 1)}),
     ]
     after = []
     for row in range(k):

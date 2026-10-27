@@ -109,6 +109,7 @@ GLUE_KERNELS: dict[str, str] = {
     "dspark_verify": "mtp_verify_strict",
     "dspark_commit": "mtp_accept_commit",
     "dspark_golden": "v41_dspark_golden_sm90",
+    "dspark_accept": "v41_dspark_accept_sm90",  # the step graph's verify, prefill count, golden and position
     "dspark_draft_scatter": "mtp_token_scatter",
     "dspark_confidence_scatter": "mtp_float_scatter",
     "dspark_prepare_verify": "mtp_prepare_verify",
@@ -1274,6 +1275,13 @@ def _dspark_golden(w: _Wiring, op: Any) -> None:
                                  grid_dim=(1, 1, 1), block_dim=BLOCK)
 
 
+def _dspark_accept(w: _Wiring, op: Any) -> None:
+    (drafts, ids), (accepted, golden, position) = op.inputs, op.outputs
+    w.pk.v41_dspark_accept_layer(w.input(op, drafts), w.input(op, ids), w.output(op, accepted, dtype="int32"),
+                                 w.output(op, golden, integer=True), w.output(op, position, dtype="int32"),
+                                 grid_dim=(1, 1, 1), block_dim=BLOCK)
+
+
 def _spec_verify(w: _Wiring, op: Any) -> None:
     (drafts, targets), (accepted, verified) = op.inputs, op.outputs
     w.pk.mtp_verify_strict_layer(draft_token_ids=w.input(op, drafts), target_token_ids=w.input(op, targets),
@@ -1360,6 +1368,7 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "v41_dspark_features_sm90": _dspark_features,
     "v41_dspark_confidence_sm90": _dspark_confidence,
     "v41_dspark_golden_sm90": _dspark_golden,
+    "v41_dspark_accept_sm90": _dspark_accept,
     "v41_hc_expand_sm90": _hc,
     "v41_hc_pre_apply_sm90": _hc,
     "v41_hc_prenorm_sm90": _hc,

@@ -16,6 +16,12 @@
 // golden      accepted int32 [1] (accepted drafts + 1, mtp_verify_strict's count), verified int64 [TOKENS]  ->
 //             int64 [1, 1] = verified[accepted - 1], the bonus token: the next step's golden token, which the
 //             Markov head embeds first (patch 0010).
+// accept      the previous step's drafts int64 [K], the verify pass's argmax ids int64 [K + 1]  ->  accepted
+//             int32 [1] (accepted drafts + 1, mtp_verify_strict's rule; in a prefill pass, every one of the pass's
+//             rows), golden int64 [1, 1] = ids[accepted - 1], the draft block's position int32 [1] = step + accepted:
+//             mtp_verify_strict, mtp_accept_commit's position and golden in one task (patch 0040). The step graph
+//             runs in every pass, so a prefill chunk takes all its rows: the draft window stores them, and the last
+//             chunk's golden (its last row's argmax) sits at prompt_length, where eagle3_commit puts it.
 // One task each, any blockDim.x that is a multiple of 32. None uses shared memory.
 
 namespace kernel {
@@ -75,6 +81,39 @@ __device__ __forceinline__ void v41_dspark_golden_hopper_impl(void const *accept
     int const accepted = static_cast<int const *>(accepted_ptr)[0];
     int const last = accepted < 1 ? 0 : (accepted > TOKENS ? TOKENS - 1 : accepted - 1);
     static_cast<long long *>(golden_ptr)[0] = static_cast<long long const *>(verified_ptr)[last];
+  }
+}
+
+template <int K>
+__device__ __forceinline__ void v41_dspark_accept_hopper_impl(void const *drafts_ptr,
+                                                              void const *ids_ptr,
+                                                              void *accepted_ptr,
+                                                              void *golden_ptr,
+                                                              void *position_ptr,
+                                                              int const *step,
+                                                              int const *prompt_length,
+                                                              int const *request_ids,
+                                                              int const *qo_indptr) {
+  if (threadIdx.x == 0) {
+    long long const *drafts = static_cast<long long const *>(drafts_ptr);
+    long long const *ids = static_cast<long long const *>(ids_ptr);
+    int const request = request_ids[0], s = step[request];
+    int const rows = qo_indptr[1] - qo_indptr[0];
+    int accepted = K + 1;
+    if (s < prompt_length[request]) {
+      accepted = rows; // a prefill chunk: its rows are the prompt's
+    } else {
+      for (int i = 0; i < K; ++i) {
+        if (drafts[i] != ids[i]) {
+          accepted = i + 1;
+          break;
+        }
+      }
+    }
+    accepted = max(1, min(accepted, min(rows, K + 1)));
+    static_cast<int *>(accepted_ptr)[0] = accepted;
+    static_cast<long long *>(golden_ptr)[0] = ids[accepted - 1];
+    static_cast<int *>(position_ptr)[0] = s + accepted;
   }
 }
 
