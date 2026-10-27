@@ -1,7 +1,7 @@
 # Pre-registration only: --dry-run executes synthetic plumbing. Native backends refuse before CUDA.
 # Planned small-op sequence: residual add + RMSNorm (including returned residual), or SiLU + multiply.
 # Off uses separate torch primitives; on uses the corresponding single fused implementation in
-# bench/small/rmsnorm.py or bench/small/situ_and_mul.py. This does not change engine dispatch.
+# bench/small/rmsnorm.py; bench/small has no fused SiLU + multiply. This does not change engine dispatch.
 # Inputs are seeded BF16 tensors; compare all outputs against the same FP32 reference, epsilon=1e-6.
 # Norm weights use 1+0.1*N(0,1); inputs/residual/SiLU gate use N(0,1), shared between off and on.
 name: m_fusion
@@ -15,7 +15,7 @@ decision: >-
   geometric-mean latency by >= 5%, with >= 80% of seed/operation/width/batch pairs improving.
   Synthetic success checks the harness only; eventual native success screens adapters and does
   not establish end-to-end serving benefit or change the production fusion policy.
-source: docs/brief-cx-expts.md; bench/small/rmsnorm.py; bench/small/situ_and_mul.py; planned native adapter
+source: docs/brief-cx-expts.md; bench/small/rmsnorm.py; planned native adapter
 kind: kernel
 step: fusion
 model:

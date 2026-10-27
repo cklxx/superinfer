@@ -7,11 +7,14 @@ whose eight-card check runs `bash scripts/bench-eight-w4a8.sh --dry-run`.
 
 | path | lines | ruling | caller check | commit |
 |---|---|---|---|---|
-| `superinfer/models/ports/worker.py` | 97 | move → deleted | `rg -n "register_models\|ports\.worker" superinfer tests scripts lab bench`: only its own def | step 1 |
-| `superinfer/models/ports/runtime.py` | 51 | move → deleted | `PortRuntime`/`HybridPort` used only by the two executor classes below | step 1 |
-| `superinfer/models/ports/glm53.py` | 5 of 56 | move → executor class deleted, `build_plan` kept | `superinfer/server/dryrun.py:273` calls `glm53.build_plan` for the GLM memory estimate (audit missed this caller) | step 1 |
-| `superinfer/models/ports/kimi_k3.py` | 5 of 56 | move → executor class deleted, `build_plan` kept | same, `kimi_k3.build_plan` | step 1 |
-| `superinfer/models/ports/plan.py` | 0 of 159 | move → **kept** | `ModelPlan` and its configs are what `build_plan` returns to `dryrun.py` | step 1 |
+| `superinfer/models/ports/worker.py` | 97 | move → deleted | `rg -n "register_models\|ports\.worker" superinfer tests scripts lab bench`: only its own def | 6a13a41 |
+| `superinfer/models/ports/runtime.py` | 51 | move → deleted | `PortRuntime`/`HybridPort` used only by the two executor classes below | 6a13a41 |
+| `superinfer/models/ports/glm53.py` | 6 of 56 | move → executor class deleted, `build_plan` kept | `superinfer/server/dryrun.py:273` calls `glm53.build_plan` for the GLM memory estimate (audit missed this caller) | 6a13a41 |
+| `superinfer/models/ports/kimi_k3.py` | 6 of 56 | move → executor class deleted, `build_plan` kept | same, `kimi_k3.build_plan` | 6a13a41 |
+| `superinfer/models/ports/plan.py` | 0 of 159 | move → **kept** | `ModelPlan` and its configs are what `build_plan` returns to `dryrun.py` | 6a13a41 |
+| `bench/small/kpool_compress.py` | 139 | move → deleted | GLM index-pool op; `run_all.py` discovers `bench/small/*.py` by glob, no list to edit | step 2 |
+| `bench/small/situ_and_mul.py` | 70 | move → deleted | Kimi SiTU op; also cited by `lab/configs/m_fusion.yaml` as its fused "SiLU + multiply", which it is not (SiTU) — the citation is dropped | step 2 |
+| `bench/small/causal_conv1d.py` | 86 | move → deleted | GLM/Kimi KDA conv; 0 importers | step 2 |
 
 Step 1 notes: deleting the GLM/Kimi plans too would mean removing both families from the server registry, the dry-run,
 fixtures and chat/parser routing. That is beyond the audit's 19 modules and is left for the coordinator to rule on. The
