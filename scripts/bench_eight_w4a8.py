@@ -475,7 +475,8 @@ def run(argv=None):
             # this wrapper emits a verdict to the supervisor's stdout.
             with (out / "bench.stdout").open("w", buffering=1) as bench_log, contextlib.redirect_stdout(bench_log):
                 rc = sc.bench(["--layout", "eight" if world == 8 else "four", "--model", str(model), "--report", str(out / "report.jsonl"),
-                               "--prompt", "2048", "--out", "256", "--warmup", "100", "--reps", "3"], alpha=alpha)
+                               "--prompt", "2048", "--out", "256", "--warmup", os.environ.get("BENCH_WARMUP", "100"),
+                               "--reps", os.environ.get("BENCH_REPS", "3")], alpha=alpha)
             counts = [None] * world
             for graph in out.glob("mpk-v41-*/task_graph_rank*.json"):
                 rank = int(re.search(r"rank(\d+)\.json$", graph.name)[1])
