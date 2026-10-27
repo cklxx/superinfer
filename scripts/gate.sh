@@ -13,6 +13,7 @@
 #                   Without that directory it prints `GATE SKIP manifest-check` and does not count as a pass
 #   tree-G2/G3      docs/STATUS.md source gates: no NotImplementedError in builders/bind.py; no `mirage` in superinfer/
 #                   outside superinfer/mpk/adapters/ (tracked and untracked-unignored .py)
+#   collect         `pytest --collect-only -q tests` collects every test file with no error
 #   pytest          the KEEP tests of docs/reports/artifacts/test-inventory.tsv (scripts and HTTP routes, black-box)
 set -uo pipefail
 export TMPDIR=${TMPDIR:-/data/tmp}
@@ -66,6 +67,7 @@ if [ -d "$HEADERS" ]; then
 else
   echo "GATE SKIP manifest-check: no header directory $HEADERS (set MANIFEST_HEADERS)"
 fi
+run collect '^[0-9]+ tests collected in ' "$PY" -m pytest --collect-only -q -p no:cacheprovider tests
 # one pytest process per file, GATE_JOBS at a time (default 6); each file's KEEP tests by node id
 pytest_keep() {
   local dir="$RUNS/pytest" rc=0 log
