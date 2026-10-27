@@ -146,4 +146,4 @@ REGISTER-ONLY PASS: 901 of 901 ops registered  (tests/server/models/checkpoints/
 
 After the fix the two layer classes differ by up to 234.75x (pair 31). On the tiny checkpoint, 2 of 8 window pairs were wrong (0.53125 at pair 7). The 7,8,9 greedy ids now differ at the sixth token: 8865 before, 17094 after.
 
-**Found, not changed:** the CPU `_rotate` rotates NeoX halves. DeepInfer's V4.1 is interleaved (`rope_interleaved: True`, hugging_face/config.py:36), and so is the device (`V41_ROPE_INTERLEAVED`).
+**CPU RoPE pairs, since fixed:** the CPU `_rotate` rotated NeoX halves. DeepInfer's V4.1 is interleaved (`rope_interleaved: True`, hugging_face/config.py:36 -> v4_modules/utils.py:45 `is_neox_style=False`), and so is the device (`V41_ROPE_INTERLEAVED`). `_rotate` now rotates interleaved pairs (2i, 2i + 1) for every V4.1 op (swa_kv_store, attend_split, attn_inverse_rope), so every CPU logit moved; the commit that changed it lists the expectations it updated.
