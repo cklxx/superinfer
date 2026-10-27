@@ -2843,6 +2843,17 @@ class PersistentKernel:
         self._v41_task("v41_hc_post_sm90", [x, trunk, post_mix, comb, output], [(-1, -1, -1)] * 5, grid_dim,
                        block_dim, [])
 
+    def v41_hc_post_pre_apply_layer(self, x: DTensor, trunk: DTensor, post_mix: DTensor, comb: DTensor,
+                                    pre_mix: DTensor, output: DTensor, y: DTensor, *, grid_dim: tuple,
+                                    block_dim: tuple, norm_weight: DTensor | None = None, eps: float | None = None):
+        """v41_hc_post_layer, then the next site's v41_hc_pre_apply_layer on its output, in one task (patch 0022):
+        also pre_mix fp32 (B, HC) [and norm_weight bf16 (H,)] -> y bf16 (B, H), that pre_apply's x [its rmsnorm]."""
+        assert x.dtype == trunk.dtype == output.dtype == y.dtype == bfloat16 and grid_dim == (1, 1, 1)
+        assert post_mix.dtype == comb.dtype == pre_mix.dtype == float32
+        inputs = [x, trunk, post_mix, comb, pre_mix] + ([] if norm_weight is None else [norm_weight])
+        self._v41_task("v41_hc_post_sm90", inputs + [output, y], [(-1, -1, -1)] * (len(inputs) + 2), grid_dim,
+                       block_dim, [1] if norm_weight is None else [1, self._f32_bits(eps)])
+
     def splitk_linear_layer(
         self,
         input: DTensor,

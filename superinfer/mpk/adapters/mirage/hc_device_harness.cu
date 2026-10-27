@@ -42,6 +42,13 @@ __global__ void post_kernel(void const *x, void const *trunk, void const *post, 
   kernel::v41_hc_post_hopper_impl<bfloat16, BATCH_, HC_, HIDDEN_>(x, trunk, post, comb, out, rows);
 }
 
+template <bool NORM>
+__global__ void post_pre_apply_kernel(void const *x, void const *trunk, void const *post, void const *comb,
+                                      void const *pre, void const *w, void *out, void *y, float eps, int rows) {
+  kernel::v41_hc_post_pre_apply_hopper_impl<bfloat16, BATCH_, HC_, HIDDEN_, NORM>(x, trunk, post, comb, pre, w, out,
+                                                                                  y, eps, rows);
+}
+
 static void *up(void const *host, size_t bytes) {
   void *dev = nullptr;
   cudaMalloc(&dev, bytes);
@@ -113,6 +120,25 @@ extern "C" int hc_sinkhorn(void *comb, float eps, int rows, int threads) {
   void *dc = up(comb, COMB);
   sinkhorn_kernel<<<1, threads>>>(dc, dc, eps, rows);
   return down(comb, dc, COMB);
+}
+
+// w null: post + pre_apply; else post + pre_apply + rmsnorm (patch 0022)
+extern "C" int hc_post_pre_apply(void const *x, void const *trunk, void const *post, void const *comb,
+                                 void const *pre, void const *w, void *out, void *y, float eps, int rows, int threads) {
+  void *dx = up(x, X), *dt = up(trunk, TRUNK), *dp = up(post, MIX), *dc = up(comb, COMB), *dpre = up(pre, MIX);
+  void *dw = w == nullptr ? nullptr : up(w, sizeof(bfloat16) * HIDDEN_), *dout = up(out, TRUNK), *dy = up(y, X);
+  if (w == nullptr) {
+    post_pre_apply_kernel<false><<<1, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows);
+  } else {
+    post_pre_apply_kernel<true><<<1, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows);
+  }
+  cudaFree(dx);
+  cudaFree(dt);
+  cudaFree(dp);
+  cudaFree(dc);
+  cudaFree(dpre);
+  cudaFree(dw);
+  return down(out, dout, TRUNK) | down(y, dy, X);
 }
 
 extern "C" int hc_post(void const *x, void const *trunk, void const *post, void const *comb, void *out, int rows,
