@@ -1,0 +1,84 @@
+# Stage `four` runbook: the desktop side
+
+One 4×H200 run of the release on the (4, 4, 4) cut, from the desktop. The coordinator runs every `vastai` command;
+workers run none. The node does all of its work in one command, `scripts/node-run.sh four`. It stops itself at the
+guard's abort points and writes everything into one run directory. Envelope (`launch_guard envelope four`):
+130 min, $51.85 at $23.93/h; start only with a balance ≥ $64.81.
+
+Every desktop shell starts with `export TMPDIR=/data/tmp` and runs from a checkout of the merged commit.
+
+| # | Who | Step | Expected line | Abort action |
+|---|---|---|---|---|
+| 1 | desktop | `LAUNCH_BALANCE_USD=<balance> bash scripts/preflight-desktop.sh four` | `PREFLIGHT-DESKTOP four: PASS` | do not rent; fix the FAIL row |
+| 2 | desktop | `bash scripts/package-source.sh $TMPDIR/superinfer-source.tar.gz` | `packaged commit <40 hex> tree <40 hex> -> …` | do not rent; commit or merge, repeat |
+| 3 | coordinator | rent offer 45686955 (or its equal: 4×H200, ≥ 600 GB on /workspace), label `mpk-four-<YYYYMMDD>`; at once `T0=$(date +%s)` and `.venv/bin/python -m scripts.launch_guard deadline four --start $T0` | `DEADLINES four: boot at …` and the T+30 / T+120 / T+130 clock times | instance not reachable over ssh by T+10: destroy (step 8) |
+| 4 | desktop | copy and unpack the source (below) | the first line of `SOURCE_REVISION` = the sha from step 2 | destroy (step 8) |
+| 5 | desktop → node | start `node-run.sh four` with `NODE_T0=$T0` (below), then follow its output | last line `NODE-RUN four: PASS <bench dir>` | `NODE-RUN four: FAIL <why>`: go to step 6, then destroy. No `NODE-PREFLIGHT: PASS` by the T+30 clock time, or no last line by T+120: destroy, whatever the node prints |
+| 6 | desktop | copy the run directory back (below) | `node-run.txt`, `setup.log`, `evidence.txt` and `bench-eight-w4a8-*/` on the desktop | copy failed by T+125: destroy anyway; step 5's output is the record |
+| 7 | desktop | `.venv/bin/python -m scripts.launch_guard evidence four lab/runs/node-run-four-*/bench-eight-w4a8-*` | `LAUNCH-EVIDENCE four: GREEN …` | no GREEN: report it as not proven; it does not delay step 8 (it runs offline) |
+| 8 | coordinator | `vastai destroy instance <id>`, then `vastai show instances` | the id is no longer listed | hard stop at T+130: destroy, whatever is running |
+
+## Step 4: copy and unpack
+
+```
+scp -P <port> $TMPDIR/superinfer-source.tar.gz root@<host>:/workspace/
+ssh -p <port> root@<host> 'mkdir -p /workspace/superinfer && tar -xzf /workspace/superinfer-source.tar.gz -C /workspace/superinfer && head -1 /workspace/superinfer/SOURCE_REVISION'
+```
+
+## Step 5: the node run
+
+T0 is the moment of the rental (step 3), not the container's boot. Billing starts there, and `uptime` inside the
+container shows the host's boot.
+
+```
+ssh -p <port> root@<host> "cd /workspace/superinfer && export TMPDIR=/workspace/tmp CUDA_HOME=/usr/local/cuda \
+  MIRAGE_SRC=/workspace/mirage MODEL_DIR=/workspace && mkdir -p \$TMPDIR && \
+  NODE_T0=$T0 nohup bash scripts/node-run.sh four > /workspace/node-run.out 2>&1 &"
+ssh -p <port> root@<host> 'tail -f /workspace/node-run.out'
+```
+
+`nohup` keeps the run alive if the ssh session drops (a hang-up otherwise ends it with
+`NODE-RUN four: FAIL interrupted by a signal …`). Reconnect with the same `tail -f`. The lines to see, in order:
+
+- `DEADLINES four: boot at …`, the same clock times as step 3;
+- `STEP setup: until T+30 (<s> s)`; the download starts in the background (`SETUP download: … of 48 shards`) while
+  `node-bootstrap.sh --stage four` installs and builds;
+- `PREFLIGHT-NODE four: PASS`, then `checkpoint OK (48 shards, 510286023000 bytes …)` and `NODE-PREFLIGHT: PASS`;
+- `STEP bench: LAUNCH_CAP_MIN=<min> (verdict by T+120)`; the cap is the time left before T+120, less 2 min, at
+  most 90;
+- `OK plan: world=4 weights=w4a8 collectives/token=[81, 81, 81, 81]`, `ALPHA n/a`, then
+  `BENCH-eight-W4A8: PASS … collective share of ITL n/a (no 4-rank alpha measured) …`;
+- `LAUNCH-EVIDENCE four: GREEN …`, `COPY BACK: scp -r <node>:<run dir> .`, `NODE-RUN four: PASS <bench dir>`.
+
+The FAIL verdicts and what they mean:
+
+- `NODE-RUN four: FAIL T+30 gate: setup exited <rc> without NODE-PREFLIGHT: PASS: <last FAIL line> (FAIL rows: …)`:
+  the named preflight rows failed;
+- `NODE-RUN four: FAIL T+30: setup still running at the abort point, …`: the setup was stopped at T+30;
+- `NODE-RUN four: FAIL T+120 gate: <n> min left for the bench, need >= 5; …`: the setup ended too late for a capped
+  bench;
+- `NODE-RUN four: FAIL bench: <the bench's last line>`, or `NODE-RUN four: FAIL evidence: <the evidence line>`.
+
+After any FAIL, copy back (step 6) and destroy (step 8). Do not debug on the clock.
+
+## Step 6: copy back
+
+```
+mkdir -p lab/runs && scp -r -P <port> 'root@<host>:/workspace/superinfer/lab/runs/node-run-four-*' lab/runs/
+```
+
+The run directory holds `node-run.txt` (the whole output), `setup.log`, `download.log`, `evidence.txt`, and
+`bench-eight-w4a8-<stamp>-<sha>/` with `console.txt`, `report.jsonl`, `rank-0..3.stdout`, `topology.txt` and
+`plan.json`. This is the input for `launch_guard evidence`.
+
+## The desktop rehearsal
+
+```
+MODEL_DIR=$TMPDIR/si-noderun NODE_RUNS=$TMPDIR/si-noderun/runs bash scripts/node-run.sh four --cpu
+```
+
+→ `NODE-RUN four: FAIL T+30 gate: setup exited 1 without NODE-PREFLIGHT: PASS: PREFLIGHT-NODE four: FAIL (FAIL rows:
+tools, disk, python-deps, mpi, compile-paths, gpus, fabric)`. `--cpu` downloads, installs and builds nothing, so the
+shared venv is left as it is. `tests/mpk/test_node_run.py` covers the other stops: past setup the bench runs capped
+and fails with `FAIL cards: 0 visible, require exactly 4`; a setup still running at T+30 is stopped by name; a start
+after T+30 is refused before setup.
