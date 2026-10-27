@@ -160,7 +160,7 @@ def test_node_preflight_refuses_the_wrong_instance_for_eight(tmp_path):
 def test_desktop_preflight_refuses_to_rent_without_credit(tmp_path):
     done = subprocess.run(["bash", str(ROOT / "scripts/preflight-desktop.sh"), "eight"], cwd=ROOT, capture_output=True,
                           text=True, timeout=300,
-                          env={**os.environ, "PREFLIGHT_PYTEST": "echo '500 passed, 3 skipped in 1.0s'",
+                          env={**os.environ, "PREFLIGHT_GATE": "echo 'GATE: PASS at 0000000 in 1 s'",
                                "LAUNCH_BALANCE_USD": "0", "RUNS": str(tmp_path / "runs")})
     got = rows(done.stdout)
     assert "OK tests" in got and "OK convert" in got and "OK rehearsal" in got, done.stdout
@@ -256,7 +256,7 @@ def test_mode_rank_cache_inside_the_snapshot(tmp_path):
 def desktop(stage, rehearsal, tmp_path):
     return subprocess.run(["bash", str(ROOT / "scripts/preflight-desktop.sh"), stage], cwd=ROOT, capture_output=True,
                           text=True, timeout=300,
-                          env={**os.environ, "PREFLIGHT_PYTEST": "echo '500 passed, 3 skipped in 1.0s'",
+                          env={**os.environ, "PREFLIGHT_GATE": "echo 'GATE: PASS at 0000000 in 1 s'",
                                "PREFLIGHT_REHEARSAL": rehearsal, "LAUNCH_BALANCE_USD": "1000",
                                "RUNS": str(tmp_path / "runs")})
 

@@ -5,9 +5,9 @@
 #
 #   LAUNCH_BALANCE_USD=<balance> scripts/preflight-desktop.sh single|single-real|four|eight|dspark
 #
-# PREFLIGHT_PYTEST (default: the full suite) is the tests row's command; tests override it so they do not recurse.
+# PREFLIGHT_GATE (default: bash scripts/gate.sh, the black-box gate) is the tests row's command; tests override it so
+# they do not recurse.
 # PREFLIGHT_REHEARSAL (default: the stage's dry run) is the rehearsal row's command; tests feed it stale verdicts.
-# LAUNCH_TESTS_FLOOR (default 479) is the fewest passed tests that count as green (the count on 2026-10-27).
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 STAGE=${1:-}
@@ -45,13 +45,8 @@ if git cat-file -e "${LAUNCH_MAIN:-main}:FREEZE" 2>/dev/null; then
   row FAIL freeze "$(git show "${LAUNCH_MAIN:-main}:FREEZE" | head -n1) — wait for its MEASURED commit, or end it"
 else row OK freeze "no FREEZE on ${LAUNCH_MAIN:-main}"; fi
 
-# 4. the tests, with a floor on the passed count (a skip guard reverted shows up as fewer passed or as failed)
-if [ -n "${PREFLIGHT_PYTEST:-}" ]; then bash -c "$PREFLIGHT_PYTEST" > "$LOG/tests" 2>&1; rc=$?
-else "$PY" -m pytest -q -p no:cacheprovider tests > "$LOG/tests" 2>&1; rc=$?; fi
-summary=$(grep -E '^[0-9]+ (passed|failed)|^=+ .*(passed|failed)' "$LOG/tests" | tail -n1 | tr -d '=')
-passed=$(sed -nE 's/.*\b([0-9]+) passed.*/\1/p' <<< "$summary")
-if [ "$rc" = 0 ] && [ "${passed:-0}" -ge "${LAUNCH_TESTS_FLOOR:-479}" ]; then row OK tests "$summary"
-else row FAIL tests "exit $rc; ${summary:-no pytest summary}; need >= ${LAUNCH_TESTS_FLOOR:-479} passed and 0 failed"; fi
+# 4. the tests: the black-box gate (docs/reports/test-reduction.md) ends in `GATE: PASS at <sha> ...`
+check tests '^GATE: PASS at ' bash -c "${PREFLIGHT_GATE:-bash scripts/gate.sh}"
 
 # 5. conversion: the release is already W4A8 (0 requantised groups), so no stage converts
 check convert '^OK convert:' "$PY" -m scripts.launch_guard convert docs/reports/artifacts/v41-w4a8-dry-run-manifest.json

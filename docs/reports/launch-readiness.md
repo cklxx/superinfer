@@ -370,7 +370,7 @@ means: do not rent.
 | tree | `git status --porcelain` is empty |
 | pushed | HEAD is on a remote branch |
 | freeze | main has no `FREEZE` file |
-| tests | `pytest tests` exits 0 with ≥ 479 passed (`LAUNCH_TESTS_FLOOR`) |
+| tests | `bash scripts/gate.sh` (the black-box gate) ends `GATE: PASS at <sha> ...` (`PREFLIGHT_GATE` overrides it in tests) |
 | convert | `launch_guard convert` on the header manifest: 0 requantised |
 | rehearsal | the stage's CPU dry run prints its verdict: `SMOKE-W4A8: DRY-RUN PASS` (9.7 s), `BENCH-eight-W4A8: PASS dry-run` (4.6 s) or `DSPARK-BENCH: PASS` (22.9 s); all executed here |
 | credit | `launch_guard credit STAGE` passes: the stage is not blocked, and balance ≥ 1.25 × envelope |
@@ -491,7 +491,7 @@ eight) is committed under `docs/reports/artifacts/` the same day.
 | `TMPDIR=/data/tmp` killing nvcc | node default follows the disk that exists; tmpdir row write-tests it; no script exports `TMPDIR=/data` unconditionally | `scripts/node-env.sh`, `scripts/bench-*.sh`, `preflight-node.sh` rows tmpdir and tmpdir-pins; `test_node_preflight_names_each_environment_failure[…tmpdir]`, `test_mode_tmpdir_pinned_by_a_stage_script` |
 | OOM: 101 GB shard read whole | an unranged local read over 256 MiB is refused | `bench_eight_w4a8.request`; `test_a_whole_file_read_of_a_weights_sized_file_is_refused` |
 | byte-searching core.so for emitted names | build and node-preflight both run `check-mirage-packed.py` instead | build script; `node-preflight.sh` row 7 |
-| reverted `pytest.skip("needs a device")` | conftest fails any non-device skip; the tests floor (≥ 479 passed) catches a guard turned red | `tests/mpk/conftest.py` (owner `lead`); desktop row 4 |
+| reverted `pytest.skip("needs a device")` | conftest fails any non-device skip; a guard turned red fails the gate's pytest step | `tests/mpk/conftest.py` (owner `lead`); desktop row 4 |
 | 20+ branches conflicting on two files | one owner per region | `docs/owners.tsv`, `scripts/merge-branch.sh`; `test_another_owners_region_and_a_stale_base_are_refused` |
 | silent no-op merge of a missing branch | missing = exit 1, 0 ahead = exit 3 | `scripts/merge-branch.sh`; `test_a_missing_branch_is_an_error_not_a_merge`, `test_zero_ahead_is_a_noop_with_its_own_exit_code` |
 | merging into a moving main | `FREEZE` on main blocks merges; rebase-on-main required | `scripts/merge-branch.sh`; `test_a_frozen_main_merges_nothing` |
