@@ -46,7 +46,7 @@ if ! "$PY" -c 'import sys, torch; assert hasattr(torch, "float8_e8m0fnu"); asser
   else torch_index=https://download.pytorch.org/whl/cu126; fi
   "$UV" pip install --python "$PY" --index-url "$torch_index" torch==2.8.0
 fi
-"$UV" pip install --python "$PY" z3-solver==4.16.0.0 'cuda-python<13' graphviz safetensors numpy httpx cmake==3.31.6
+"$UV" pip install --python "$PY" z3-solver==4.16.0.0 'cuda-python<13' graphviz safetensors numpy httpx cmake==3.31.6 tokenizers
 export CMAKE="${CMAKE:-$(dirname "$PY")/cmake}"
 if (( MULTI )); then
   "$UV" pip install --python "$PY" mpi4py nvidia-nvshmem-cu12==3.8.0

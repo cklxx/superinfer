@@ -84,12 +84,18 @@ def fetch(a) -> int:
     return 0
 
 
+def bos_token(cfg: dict) -> str:
+    """tokenizer_config.json's bos_token: a string, or an AddedToken dict with its content."""
+    bos = cfg["bos_token"]
+    return bos["content"] if isinstance(bos, dict) else bos
+
+
 def prompt(a) -> int:
     from tokenizers import Tokenizer
 
     tok = Tokenizer.from_file(str(a.tokenizer))
     cfg = json.loads((a.tokenizer.parent / "tokenizer_config.json").read_text())
-    bos = tok.token_to_id(cfg["bos_token"]["content"])
+    bos = tok.token_to_id(bos_token(cfg))
     text = tok.encode(" " + TEXT, add_special_tokens=False).ids  # one paragraph is ~90 ids; a long prompt repeats it
     ids = [bos] + tok.encode(TEXT, add_special_tokens=False).ids
     while len(ids) < a.n:
@@ -322,7 +328,7 @@ def prompts(a) -> int:
 
     tok = Tokenizer.from_file(str(a.tokenizer))
     cfg = json.loads((a.tokenizer.parent / "tokenizer_config.json").read_text())
-    bos = tok.token_to_id(cfg["bos_token"]["content"])
+    bos = tok.token_to_id(bos_token(cfg))
     user, assistant = (tok.token_to_id(t) for t in CHAT)
     out = []
     for name, kind, text in ACCEPT_PROMPTS:
