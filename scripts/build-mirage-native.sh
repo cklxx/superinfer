@@ -5,6 +5,7 @@
 #   3. deps/{cutlass,json,z3}                 headers from Mirage's submodules at the recorded commits
 #   4. _native/core.cpython-312-x86_64-linux-gnu.so   the cython extension, against CUDA 12.x (13.x fails on dim3)
 #   5. _native/lib/libcudart.so.12        the selected toolkit's shared runtime, found through core's $ORIGIN/lib
+#   6. _native/lib/libz3.so.4.16         the build venv's solver, matching core's DT_NEEDED
 # The Mirage tree is the pinned commit plus scripts/mirage-native-patches/*.patch (superinfer native task
 # registrations). Replaces the manual recipe of docs/mpk-v41-run.md section 2. Idempotent: a second run rebuilds and
 # copies nothing, and says so per artefact. Exits non-zero naming the first missing prerequisite.
@@ -19,12 +20,14 @@
 #   PY           node interpreter, also used to select the build ABI [repo .venv/bin/python]
 #   BUILD_ROOT   scratch: source checkout, build tree, build-only venv [~/.cache/superinfer/mirage-native]
 #   HOST_CXX     host compiler; CUDA 12.8 nvcc accepts gcc <= 14 [g++-14 if present, else g++]
-#   CMAKE CARGO UV JOBS                                [cmake, cargo, uv on PATH or ~/.local/bin; nproc]
-# Build-only Python deps (Cython, setuptools, z3-solver) go into BUILD_ROOT/venv, never into the repo .venv.
+#   CMAKE        optional CMake 3.31 executable [pinned 3.31.10 in the build-only venv]
+#   CARGO UV JOBS                                     [cargo, uv on PATH or ~/.local/bin; nproc]
+# Build-only Python deps (Cython, setuptools, z3-solver, cmake) go into BUILD_ROOT/venv, never into the repo .venv.
 set -euo pipefail
 
 MIRAGE_COMMIT=63af900000d8928a885f7af7889a3448621e18a9
 Z3_SOLVER=z3-solver==4.16.0.0
+CMAKE_PACKAGE=cmake==3.31.10
 CUDA12_REDIST=12.8.1
 CUDA12_COMPONENTS=(cuda_nvcc cuda_cudart cuda_cccl libcublas libcurand cuda_nvrtc cuda_profiler_api cuda_nvtx)
 
@@ -85,7 +88,9 @@ fi
 
 # --- prerequisites, in order; the first missing one stops the script ------------------------------------------
 BUILD_ROOT="${BUILD_ROOT:-$HOME/.cache/superinfer/mirage-native}"
-CMAKE="${CMAKE:-cmake}" CARGO="${CARGO:-cargo}" UV="${UV:-uv}" JOBS="${JOBS:-$(nproc)}"
+SRC="$BUILD_ROOT/src" VENV="$BUILD_ROOT/venv"
+CMAKE="${CMAKE:-$VENV/bin/cmake}" CARGO="${CARGO:-cargo}" UV="${UV:-uv}" JOBS="${JOBS:-$(nproc)}"
+mkdir -p "$TMPDIR"
 if [[ -z "${HOST_CXX:-}" ]]; then command -v g++-14 >/dev/null 2>&1 && HOST_CXX=g++-14 || HOST_CXX=g++; fi
 HOST_CC="${HOST_CXX/g++/gcc}"
 
@@ -99,9 +104,6 @@ if ! command -v "$CARGO" >/dev/null 2>&1; then
 fi
 need_cmd "$CARGO" "cargo builds libabstract_subexpr.so and libformal_verifier.so"
 need_cmd rustc "Mirage's CMakeLists checks rustc --version"
-need_cmd "$CMAKE" "cmake >= 3.24 configures libmirage_runtime"
-cmake_ver=$("$CMAKE" --version | head -1 | awk '{print $3}')
-[[ "$(printf '%s\n3.24\n' "$cmake_ver" | sort -V | head -1)" == 3.24 ]] || die "cmake >= 3.24 (found $cmake_ver)"
 need_cmd make "the cmake Makefile generator"
 need_cmd "$HOST_CXX" "host C++ compiler"; need_cmd "$HOST_CC" "host C compiler"
 host_major=$("$HOST_CXX" -dumpversion | cut -d. -f1)
@@ -131,9 +133,8 @@ fi
 git -C "$MIRAGE_SRC" cat-file -e "$MIRAGE_COMMIT^{commit}" 2>/dev/null \
   || die "Mirage commit $MIRAGE_COMMIT in MIRAGE_SRC=$MIRAGE_SRC (git clone -b mpk https://github.com/mirage-project/mirage $MIRAGE_SRC)"
 [[ -f "$RUNTIME/persistent_kernel.py" && -d "$RUNTIME/_native" ]] || die "the copied runtime at $RUNTIME"
-say "prerequisites ok: PY=$PY, CUDA $cuda_ver ($CUDA_HOME), $HOST_CXX $host_major, cmake $cmake_ver, $("$CARGO" --version)"
+say "prerequisites ok: PY=$PY, CUDA $cuda_ver ($CUDA_HOME), $HOST_CXX $host_major, TMPDIR=$TMPDIR, $("$CARGO" --version)"
 
-SRC="$BUILD_ROOT/src" VENV="$BUILD_ROOT/venv"
 export PATH="$CUDA_HOME/bin:$PATH" CUDA_HOME CC="$HOST_CC" CXX="$HOST_CXX" CUDACXX="$CUDA_HOME/bin/nvcc"
 mkdir -p "$BUILD_ROOT"
 
@@ -172,8 +173,14 @@ fi
 if [[ ! -x "$VENV/bin/python" ]]; then
   "$UV" venv --quiet --python "$PY" "$VENV"
 fi
-"$UV" pip install --quiet --python "$VENV/bin/python" "cython>=3" setuptools "$Z3_SOLVER"
+"$UV" pip install --quiet --python "$VENV/bin/python" "cython>=3" setuptools "$Z3_SOLVER" "$CMAKE_PACKAGE"
+need_cmd "$CMAKE" "CMake 3.31 configures the pinned Mirage/CUTLASS tree; CMake 4.x is unsupported"
+cmake_ver=$("$CMAKE" --version | head -1 | awk '{print $3}')
+[[ "$cmake_ver" == 3.31.* ]] || die "CMake 3.31 (CMAKE=$CMAKE is $cmake_ver; unset CMAKE to use the pinned build venv)"
+say "build tools: cmake $cmake_ver ($CMAKE)"
 Z3_PATH=$("$VENV/bin/python" -c 'import os, z3; print(os.path.dirname(z3.__file__))')
+Z3_SO="$Z3_PATH/lib/libz3.so.4.16"
+[[ -f "$Z3_SO" ]] || die "$Z3_SO (the build venv's z3-solver 4.16 runtime)"
 
 # change detection: an artefact counts as rebuilt only if its bytes changed
 digest() { [[ -f "$1" ]] && sha256sum "$1" | cut -d' ' -f1 || echo none; }
@@ -196,42 +203,46 @@ build_rust formal_verifier src/search/verification/formal_verifier_equiv
 # --- libmirage_runtime.a (static; linked into the cython extension) ---------------------------------------------
 LIBRT="$SRC/build/libmirage_runtime.a"
 before=$(digest "$LIBRT")
-if [[ ! -f "$SRC/build/Makefile" ]]; then
+# Always configure with the selected tools; an old Makefile does not certify
+# its compiler, backend or Z3 paths. Remove a cache made by CMake 4.x first.
+if [[ -f "$SRC/build/CMakeCache.txt" ]] && ! grep -q '^CMAKE_CACHE_MAJOR_VERSION:INTERNAL=3$' "$SRC/build/CMakeCache.txt"; then
   rm -f "$SRC/build/CMakeCache.txt"; rm -rf "$SRC/build/CMakeFiles"
-  "$CMAKE" -S "$SRC" -B "$SRC/build" -DCMAKE_BUILD_TYPE=Release \
+fi
+"$CMAKE" -S "$SRC" -B "$SRC/build" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
     -DCMAKE_CUDA_COMPILER="$CUDA_HOME/bin/nvcc" -DCMAKE_CUDA_HOST_COMPILER="$HOST_CXX" \
     -DCUDAToolkit_ROOT="$CUDA_HOME" -DCUDA_TOOLKIT_ROOT_DIR="$CUDA_HOME" \
-    -DZ3_CXX_INCLUDE_DIRS="$Z3_PATH/include/" -DZ3_LIBRARIES="$Z3_PATH/lib/libz3.so" \
+    -DZ3_CXX_INCLUDE_DIRS="$Z3_PATH/include/" -DZ3_LIBRARIES="$Z3_SO" \
     -DABSTRACT_SUBEXPR_LIB="$SRC/build/abstract_subexpr/release" \
     -DABSTRACT_SUBEXPR_LIBRARIES="$SRC/build/abstract_subexpr/release/libabstract_subexpr.so" \
     -DFORMAL_VERIFIER_LIB="$SRC/build/formal_verifier/release" \
     -DFORMAL_VERIFIER_LIBRARIES="$SRC/build/formal_verifier/release/libformal_verifier.so" \
     > "$BUILD_ROOT/cmake-configure.log" 2>&1 || { tail -30 "$BUILD_ROOT/cmake-configure.log" >&2; exit 1; }
-fi
+# Provenance controls reuse. Codegen strings need not survive optimization as
+# contiguous ELF bytes; only invoking the installed emitter proves emission.
+runtime_config=$(printf '%s\n' packed-emission-v1 "$series" "$CUDA_HOME" "$cuda_ver" \
+  "$("$HOST_CXX" --version | head -1)" "$cmake_ver" "$Z3_PATH" | sha256sum | cut -d' ' -f1)
+RUNTIME_STAMP="$BUILD_ROOT/.runtime-config"
 cmake_build_flags=()
-if [[ -f "$LIBRT" && -n "$(packed_missing_symbols "$LIBRT")" ]]; then
-  say "rebuilding stale archive: missing codegen symbol(s): $(packed_missing_symbols "$LIBRT" | tr '\n' ' ')"
+if [[ -f "$LIBRT" && "$(cat "$RUNTIME_STAMP" 2>/dev/null)" != "$runtime_config $(digest "$LIBRT")" ]]; then
+  say "rebuilding stale archive: build provenance changed or missing"
   cmake_build_flags+=(--clean-first)
 fi
 "$CMAKE" --build "$SRC/build" --target mirage_runtime "${cmake_build_flags[@]}" -j "$JOBS" > "$BUILD_ROOT/cmake-build.log" 2>&1 \
   || { grep -m5 -B2 -A5 'error' "$BUILD_ROOT/cmake-build.log" >&2; exit 1; }
 report "libmirage_runtime.a" "$before" "$(digest "$LIBRT")"
+echo "$runtime_config $(digest "$LIBRT")" > "$RUNTIME_STAMP"
 
 # --- 4: the cython extension ------------------------------------------------------------------------------------
 EXT="$SRC/python/mirage/$CORE_SO"
 before=$(digest "$EXT")
 stale=0
 [[ -f "$EXT" ]] || stale=1
-# A source stamp does not certify a cached extension. Check both its patch-series
-# provenance and the actual codegen strings, even when mtimes suggest it is fresh.
+# Include the linked archive and build configuration, even when mtimes suggest
+# the extension is fresh. Actual packed emission is checked after installation.
 EXT_STAMP="$BUILD_ROOT/.core-patches"
-[[ "$(cat "$EXT_STAMP" 2>/dev/null)" == "$series $(digest "$EXT")" ]] || stale=1
-missing_symbols=$(packed_missing_symbols "$EXT")
-if [[ -n "$missing_symbols" ]]; then
-  say "rebuilding $CORE_SO: missing codegen symbol(s): ${missing_symbols//$'\n'/, }"
-  stale=1
-fi
+ext_config="$runtime_config $(digest "$LIBRT")"
+[[ "$(cat "$EXT_STAMP" 2>/dev/null)" == "$ext_config $(digest "$EXT")" ]] || stale=1
 for dep in "$LIBRT" "$SRC"/python/mirage/_cython/core.pyx "$SRC"/python/mirage/_cython/CCore.pxd \
            "$SRC/build/abstract_subexpr/release/libabstract_subexpr.so" \
            "$SRC/build/formal_verifier/release/libformal_verifier.so"; do
@@ -243,9 +254,6 @@ if (( stale )); then
     > "$BUILD_ROOT/cython-build.log" 2>&1 || { grep -m5 -B2 -A5 'error' "$BUILD_ROOT/cython-build.log" >&2; exit 1; }
   [[ -f "$EXT" ]] || { echo "setup.py build_ext did not produce $EXT (see $BUILD_ROOT/cython-build.log)" >&2; exit 1; }
 fi
-missing_symbols=$(packed_missing_symbols "$EXT")
-[[ -z "$missing_symbols" ]] || { echo "build-mirage-native: FAIL ($EXT missing codegen symbol(s): ${missing_symbols//$'\n'/, })" >&2; exit 1; }
-echo "$series $(digest "$EXT")" > "$EXT_STAMP"
 report "$CORE_SO" "$before" "$(digest "$EXT")"
 
 # --- install into the copied runtime ----------------------------------------------------------------------------
@@ -260,6 +268,7 @@ install_file "$SRC/build/formal_verifier/release/libformal_verifier.so" "$RUNTIM
 # $ORIGIN/lib runpath must resolve that dependency without the caller sourcing
 # node-env.sh (or a CUDA-enabled torch having loaded it first).
 install_file "$CUDART_SO" "$RUNTIME/_native/lib/libcudart.so.12"
+install_file "$Z3_SO" "$RUNTIME/_native/lib/libz3.so.4.16"
 
 # deps: persistent_kernel.py and kernel.get_key_paths read RUNTIME_ROOT/deps/{cutlass,json}; z3 rides along as in
 # the manual recipe. A stamp of the three submodule commits makes the copy idempotent.
@@ -275,11 +284,23 @@ else
   say "install superinfer/mpk/adapters/mirage/runtime/deps: copied"
 fi
 
+# Run in a fresh process against the installed core. No ELF-string precondition:
+# fail on missing dispatch, missing packed CUDA calls, or build-only trap tasks.
+if emitted=$(packed_codegen_check --dry-run --output-dir "$BUILD_ROOT/packed-codegen" 2>&1); then
+  say "packed tasks: $emitted"
+else
+  echo "build-mirage-native: FAIL (installed packed fixture emission; PY=$PY)" >&2
+  echo "$emitted" >&2
+  exit 1
+fi
+echo "$ext_config $(digest "$EXT")" > "$EXT_STAMP"
+
 # --- the installed artefacts ------------------------------------------------------------------------------------
 say "artefacts (bytes):"
 printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libabstract_subexpr.so")" "superinfer/mpk/adapters/mirage/runtime/_native/lib/libabstract_subexpr.so"
 printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libformal_verifier.so")" "superinfer/mpk/adapters/mirage/runtime/_native/lib/libformal_verifier.so"
 printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libcudart.so.12")" "superinfer/mpk/adapters/mirage/runtime/_native/lib/libcudart.so.12"
+printf '  %12d  %s\n' "$(stat -c %s "$RUNTIME/_native/lib/libz3.so.4.16")" "superinfer/mpk/adapters/mirage/runtime/_native/lib/libz3.so.4.16"
 printf '  %12d  %s (%d headers: cutlass %s, json %s, z3 %s)\n' "$(du -sb "$RUNTIME/deps" | cut -f1)" "superinfer/mpk/adapters/mirage/runtime/deps/" \
   "$(find "$RUNTIME/deps" -name '*.h' -o -name '*.hpp' -o -name '*.cuh' | wc -l)" \
   $(git -C "$SRC" submodule status deps/cutlass deps/json deps/z3 | awk '{print substr($1, 1, 7)}' | tr -d '+-')
