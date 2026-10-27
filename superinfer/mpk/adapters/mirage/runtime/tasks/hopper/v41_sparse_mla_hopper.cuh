@@ -11,11 +11,13 @@
 //
 // split, one task per tile of TILE_ROWS gathered rows (grid.x = splits):
 //   q        T    [NUM_HEADS, HEAD_DIM]            whole latent query, RoPE applied
-//   rows     T    [TILE_ROWS, HEAD_DIM]            this task's rows (dequantized,
-//                                                   every row valid)
+//   rows     T    [TILE_ROWS, HEAD_DIM]            this task's rows (dequantized)
+//   valid    int32 [TILE_ROWS]                     the gather's mask: a row with
+//                                                   0 gets no softmax weight
 //   partial  fp32 [NUM_HEADS, HEAD_DIM]            o_j = sum_t p_t v_t / sum_t p_t
 //   lse      fp32 [NUM_HEADS]                      m_j + log(sum_t p_t)
-// with p_t = exp(s_t - m_j), s_t = softmax_scale * q . row_t, m_j = max_t s_t.
+// with p_t = exp(s_t - m_j), s_t = softmax_scale * q . row_t, m_j = max_t s_t,
+// over the valid rows t; a tile with none gives partial 0, lse -inf.
 // Each warp owns HEADS_PER_PASS heads at a time; a lane owns HEAD_DIM / 32
 // contiguous-by-8 lanes of every row. The tile is staged in shared memory:
 // TILE_ROWS * HEAD_DIM * sizeof(T) bytes (64 KB for 64 rows of 512 bf16).
@@ -42,6 +44,7 @@ template <typename T,
 __device__ __forceinline__ void
     v41_sparse_mla_split_hopper_impl(void const *q_ptr,
                                      void const *rows_ptr,
+                                     void const *valid_ptr,
                                      void *partial_ptr,
                                      void *lse_ptr,
                                      float softmax_scale,
@@ -60,6 +63,7 @@ __device__ __forceinline__ void
 
   T const *q = static_cast<T const *>(q_ptr);
   uint4 const *rows = static_cast<uint4 const *>(rows_ptr);
+  int const *valid = static_cast<int const *>(valid_ptr);
   float *partial = static_cast<float *>(partial_ptr);
   float *lse = static_cast<float *>(lse_ptr);
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
@@ -90,6 +94,9 @@ __device__ __forceinline__ void
     }
 #pragma unroll 1
     for (int r = 0; r < TILE_ROWS; ++r) {
+      if (!valid[r]) {
+        continue; // warp-uniform: every lane reads the same flag
+      }
       float kr[EPL];
 #pragma unroll
       for (int c = 0; c < CHUNKS; ++c) {

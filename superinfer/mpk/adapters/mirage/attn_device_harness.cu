@@ -20,18 +20,19 @@ struct Meta {
   int *qo, *kv, *last;
 };
 
-__global__ void gather_kernel(uint8_t const *swa, int const *topk, uint8_t const *cache_c, bfloat16 *rows, Meta m) {
+__global__ void gather_kernel(uint8_t const *swa, int const *topk, uint8_t const *cache_c, bfloat16 *rows,
+                              int *valid, Meta m) {
   int const t = blockIdx.y;
   kernel::v41_kv_gather_hopper_impl<bfloat16, D_, SLOTS_, W_, K_, C_, PS_>(
-      swa, K_ ? topk + t * K_ : nullptr, K_ ? cache_c : nullptr, rows + (size_t)t * WIDTH * D_, m.qo, m.kv, m.last,
-      t);
+      swa, K_ ? topk + t * K_ : nullptr, K_ ? cache_c : nullptr, rows + (size_t)t * WIDTH * D_, valid + t * WIDTH,
+      m.qo, m.kv, m.last, t);
 }
-__global__ void split_kernel(bfloat16 const *q, bfloat16 const *rows, float *partial, float *lse, float scale,
-                             Meta m) {
+__global__ void split_kernel(bfloat16 const *q, bfloat16 const *rows, int const *valid, float *partial, float *lse,
+                             float scale, Meta m) {
   int const s = blockIdx.x, t = blockIdx.y;
   kernel::v41_sparse_mla_split_hopper_impl<bfloat16, H_, D_, TILE>(
-      q + (size_t)t * H_ * D_, rows + ((size_t)t * WIDTH + s * TILE) * D_, partial + ((size_t)t * SPLITS + s) * H_ * D_,
-      lse + ((size_t)t * SPLITS + s) * H_, scale, m.qo, t);
+      q + (size_t)t * H_ * D_, rows + ((size_t)t * WIDTH + s * TILE) * D_, valid + t * WIDTH + s * TILE,
+      partial + ((size_t)t * SPLITS + s) * H_ * D_, lse + ((size_t)t * SPLITS + s) * H_, scale, m.qo, t);
 }
 __global__ void merge_kernel(float const *partial, float const *lse, float const *sink, bfloat16 *out, Meta m) {
   int const g = blockIdx.x, t = blockIdx.y;
@@ -87,19 +88,20 @@ extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c
   Meta m = meta(num_tokens, kv_len);
   void *d_swa = up(swa, swa_b), *d_topk = up(topk, topk_b), *d_cache = up(cache_c, cache_b), *d_q = up(q, q_b);
   void *d_sink = up(sink, sizeof(float) * H_), *d_rows = up(nullptr, rows_b), *d_partial = up(nullptr, partial_b);
-  void *d_lse = up(nullptr, lse_b), *d_out = up(nullptr, out_b);
+  void *d_lse = up(nullptr, lse_b), *d_out = up(nullptr, out_b), *d_valid = up(nullptr, sizeof(int) * R_ * WIDTH);
   int const split_smem = TILE * D_ * sizeof(bfloat16), merge_smem = GROUP * (SPLITS + 1) * sizeof(float);
   cudaFuncSetAttribute(split_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, split_smem);
   gather_kernel<<<dim3(1, R_), threads>>>((uint8_t const *)d_swa, (int const *)d_topk, (uint8_t const *)d_cache,
-                                          (bfloat16 *)d_rows, m);
+                                          (bfloat16 *)d_rows, (int *)d_valid, m);
   split_kernel<<<dim3(SPLITS, R_), threads, split_smem>>>((bfloat16 const *)d_q, (bfloat16 const *)d_rows,
-                                                         (float *)d_partial, (float *)d_lse, scale, m);
+                                                         (int const *)d_valid, (float *)d_partial, (float *)d_lse,
+                                                         scale, m);
   merge_kernel<<<dim3(H_ / GROUP, R_), threads, merge_smem>>>((float const *)d_partial, (float const *)d_lse,
                                                               (float const *)d_sink, (bfloat16 *)d_out, m);
   cudaDeviceSynchronize();
   down(rows_out, d_rows, rows_b);
   down(out, d_out, out_b);
-  for (void *p : {d_swa, d_topk, d_cache, d_q, d_sink, d_rows, d_partial, d_lse, d_out}) {
+  for (void *p : {d_swa, d_topk, d_cache, d_q, d_sink, d_rows, d_partial, d_lse, d_out, d_valid}) {
     cudaFree(p);
   }
   release(m);

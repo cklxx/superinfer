@@ -51,10 +51,10 @@ Each task is one SIMT task (grid 1). It reads the position from request 0's page
 ## Still between this and a full-plan launch (found, not changed)
 
 1. **The split counts every row.**
-   - `v41_sparse_mla_split` assumes every row is valid (its header says so).
-   - Until the window holds 128 positions and the top-k holds 512 compressed tokens, the gather writes zero rows for the missing ones. Each zero row still gets softmax weight.
+   - `v41_sparse_mla_split` assumed every row is valid (its header said so).
+   - Until the window holds 128 positions and the top-k holds 512 compressed tokens, the gather writes zero rows for the missing ones. Each zero row got softmax weight.
    - `index_topk`'s `num_valid` is the plan's static final count, so early steps can also pick empty compressed slots.
-   - The fix is a valid-row count from the gather into the split. That changes an existing GLUE6 kernel, so it is not done here.
+   - Fixed for the split (patch 0016): the gather writes a per-row valid mask, and the split skips the rows it marks 0. `python -m superinfer.mpk.adapters.mirage.attn_device_check` measures it on a card against the CPU runtime.
 2. **Nothing fills the cos/sin tables.** Four of the new registrars, like `attn_inverse_rope`, read `weights[(op.index, "cos"/"sin")]`, and no wiring path fills them yet. `wire_plan` would refuse at the first such op with "weight cos was not loaded".
 3. **The full plan stops at a pre-existing linear grid rule.**
    - Registering the 4-layer plan on CPU stops at layer 0's `q_b_proj`: `no linear task count divides 32768 output columns` (`wire._linear_tasks`). This happens before any front-end task.
