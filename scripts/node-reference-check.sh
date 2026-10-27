@@ -92,7 +92,7 @@ OUT=32
 mkdir -p "$REF_HOME" || fail "cannot create $REF_HOME"
 cg=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup 2> /dev/null)  # cgroup v2: this process's group, else v1
 limit=$(cat "/sys/fs/cgroup$cg/memory.max" 2> /dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2> /dev/null || echo unknown)
-avail=$(awk '/MemAvailable/ {print $2 * 1024}' /proc/meminfo)
+avail=$(awk '/MemAvailable/ {printf "%.0f\n", $2 * 1024}' /proc/meminfo)  # not print: mawk prints integers with %d, clipped at 2^31
 free_gb=$(( $(df -k --output=avail "$REF_HOME" | tail -n 1) / 1000000 ))
 echo "memory: cgroup limit $limit, $(( avail / 1000000000 )) GB available; $free_gb GB free in $REF_HOME"
 if [ "$LAYERS" = 40 ]; then
@@ -110,12 +110,12 @@ exec 9> "$REF_HOME/setup.lock"
 flock 9
 python3 -I scripts/node_reference.py fetch --to "$REF_HOME/inference" || fail "the reference files did not fetch"
 RPY=$REF_HOME/venv/bin/python
-if ! "$RPY" -c 'import torch, tilelang, safetensors, sympy, PIL, tqdm' 2> /dev/null; then
+if ! "$RPY" -c 'import torch, tilelang, safetensors, sympy, PIL, tqdm, tokenizers' 2> /dev/null; then
   command -v uv > /dev/null || python3 -m pip install -q uv  # the CUDA images ship no uv; pip has it
   UV=$(command -v uv || echo "$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')/uv")
   { "$UV" venv --python 3.12 "$REF_HOME/venv" \
     && "$UV" pip install --python "$RPY" --index-url https://download.pytorch.org/whl/cu128 torch==2.10.0 \
-    && "$UV" pip install --python "$RPY" tilelang==0.1.12 'safetensors>=0.7.0' numpy sympy Pillow tqdm; } \
+    && "$UV" pip install --python "$RPY" tilelang==0.1.12 'safetensors>=0.7.0' numpy sympy Pillow tqdm tokenizers; } \
     > "$RUN/setup.log" 2>&1 || { tail -n 5 "$RUN/setup.log"; fail "the reference venv did not install (log $RUN/setup.log)"; }
 fi
 flock -u 9
@@ -141,7 +141,7 @@ if [ "$CONVERT" = 1 ]; then
 fi
 
 if [ "$ACCEPT" = 1 ]; then
-  "$PY" scripts/node_reference.py prompts --tokenizer "$REL/tokenizer.json" --to "$RUN/prompts.json" \
+  "$RPY" scripts/node_reference.py prompts --tokenizer "$REL/tokenizer.json" --to "$RUN/prompts.json" \
     || fail "the prompts did not tokenize"
   for part in "ckpt-L40" "ckpt-mtp --mtp"; do
     echo "convert: $REF_HOME/$part (waits for a running one), log $RUN/convert.log"
@@ -160,7 +160,7 @@ if [ "$ACCEPT" = 1 ]; then
   exec "$PY" scripts/node_reference.py tau --result "$RUN/accept.json" --k ${ACCEPT_K:-1 2 4 5}
 fi
 
-"$PY" scripts/node_reference.py prompt --tokenizer "$REL/tokenizer.json" --to "$RUN/prompt.json" --n "$PROMPT" \
+"$RPY" scripts/node_reference.py prompt --tokenizer "$REL/tokenizer.json" --to "$RUN/prompt.json" --n "$PROMPT" \
   || fail "the prompt did not tokenize"
 CKPT=$REF_HOME/ckpt-L$LAYERS
 echo "convert: $CKPT in the background, log $RUN/convert.log"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The run-3 node plan as one command: the steps below in order, each under its own timeout with its own verdict
+# The node plan (run 4) as one command: the steps below in order, each under its own timeout with its own verdict
 # line, continuing past a FAIL. It prints the plan with an estimate per step (to size the rental) before step 1, keeps
 # summary.tsv in the run directory as the steps end, and ends with the table of every verdict. The last line is
 # `NODE-RUN3: <n> PASS, <n> FAIL, <n> TIMEOUT, <n> SKIP of <steps> steps in <min> min; <run dir>`.
@@ -10,6 +10,9 @@
 #   setup         25    35     node-run.sh four --setup-only: snapshot, bootstrap, NODE-PREFLIGHT (NODE-RUN four:)
 #   selftest       2     5     nvshmem-selftest.sh (NVSHMEM-SELFTEST:)
 #   alpha          3     6     WORLD=4 nvshmem-alpha.sh, report into the run dir (NVSHMEM-ALPHA:)
+#   rank-cache     3    15     bench-eight-w4a8.sh --fetch-only --world 4 into RANK_CACHE: the rank manifests the
+#                              reference checks and the benches read (run 3's ref steps ran before the bench had
+#                              built them) (RANK-CACHE:)
 #   ref-l2        15    25     node-reference-check.sh, layers 0-1, 64 in; the reference venv setup is its first (REFERENCE-CHECK:)
 #   ref-l4        10    15     node-reference-check.sh --layers 4, 1100 in (REFERENCE-CHECK layers 4:)
 #   accept        45    60     node-reference-check.sh --accept: DSpark acceptance (tau at k 1/2/4/5) of the release's
@@ -24,10 +27,15 @@
 #                              compiled in ~5 before its first token (MPK-PROFILE:)
 #   bench         25    95     node-run.sh four --bench-only: 2048 + 256, BENCH_WARMUP=2, the step-3 alpha when it
 #                              passed, hang watch, evidence (NODE-RUN four:)
+#   dspark        15    30     node-dspark.sh, DSPARK_BASE=1: the in-kernel DSpark step graph at world 4 against
+#                              MPK's own non-speculative greedy on the accept prompts; its own cap is 25 (DSPARK-STEP:)
+#   bench-tile512 25    45     the bench with MPK_ALLREDUCE_TILE_COLS=512 (NODE-RUN four:)
+#   bench-tp      25    45     the bench with MPK_MOE_LAYOUT=tp (every rank a column slice of every expert) from
+#                              RANK_CACHE_TP, after the background TP cache below (NODE-RUN four:)
 #   bench-local   25    95     the same with W4A8_DIAG_LOCAL_ALLREDUCE=1, the collective A/B (BENCH-eight-W4A8:)
 #   collect        3    10     node-collect.sh final, WS=MODEL_DIR (COLLECT final:)
 #
-# The world-4 megakernel steps (ref-l2, ref-l4, ref-full, profile, bench) need the self-test's PASS: the megakernel is
+# The world-4 megakernel steps ($MEGAKERNEL below) need the self-test's PASS: the megakernel is
 # built P2P-only (NVSHMEM_BUILD_P2P_ONLY) and its init_kernel traps unless NVSHMEM's job connectivity is 1 (P2P with
 # atomics), which the self-test, built the same way, measures first. Without it they are SKIP, naming the self-test's
 # line; bench-local (W4A8_DIAG_LOCAL_ALLREDUCE, world size 1, no NVSHMEM) still runs.
@@ -35,11 +43,16 @@
 # When setup passes, the backbone's reference conversion (node-reference-check.sh --convert-only, disk and RAM only,
 # ~20-30 min) starts in the background, log <run>/convert.log, so accept and ref-full find it done or wait for it
 # inside their own timeouts rather than convert again. The plan ends with its `CONVERT: <GB> in <s> s ...` line;
-# NODE_RUN_CONVERT replaces its command like a step's.
+# NODE_RUN_CONVERT replaces its command like a step's. Beside it starts the TP rank cache (MPK_MOE_LAYOUT=tp
+# --fetch-only into RANK_CACHE_TP [MODEL_DIR/rank-cache-tp], then scripts/stored_rank_cache.py: each rank's expert w2
+# slices stored contiguously, ~28 GB per rank on disk, a few minutes), log <run>/tp-cache.log, under the lock
+# RANK_CACHE_TP.lock that bench-tp waits on; NODE_RUN_TP_CACHE replaces it.
+# Pulling as it goes: after every step a `PULL <n> <step>: <log> <dirs>` line names that step's log and the run
+# directories it wrote, so the desktop can copy them before the node goes (run 3's vanished with 1 GB uncollected).
 # The allreduce follows the self-test's facts: `NVLS: no` with `P2P-atomics: all pairs` (an NVL box, no NVSwitch)
 # exports MPK_ALLREDUCE=oneshot (the one-shot P2P allreduce) to those steps; else they keep the default, nvls. The
 # choice prints as `NODE-RUN3: allreduce <nvls|oneshot> (<why>)` after step 2. hop is world 1, no collective.
-# Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [180] counts from NODE_T0 and only decides accept and
+# Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [300] counts from NODE_T0 and only decides accept and
 # ref-full: each runs when T+now, its estimate and the later ungated steps' fit.
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
 # replaces a step's command, run with bash -c; NODE_RUN3_TIMEOUT_S, when set, is every step's timeout in seconds. The
@@ -51,11 +64,14 @@ case "${1:-}" in --cpu) CPU=--cpu ;; "") ;; *) echo "usage: $0 [--cpu]" >&2; exi
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
 MODEL_DIR=${MODEL_DIR:-/workspace}
-export MODEL_DIR
+REL=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash-1017}
+RANK_CACHE=${RANK_CACHE:-$MODEL_DIR/rank-cache}
+RANK_CACHE_TP=${RANK_CACHE_TP:-$MODEL_DIR/rank-cache-tp}
+export MODEL_DIR REL RANK_CACHE
 # the node runs as root, and mpirun (nvshmem-selftest.sh, nvshmem-alpha.sh, the benches) refuses root without these
 export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 T0=${NODE_T0:-$(date +%s)}
-BUDGET_MIN=${NODE_RUN3_BUDGET_MIN:-180}
+BUDGET_MIN=${NODE_RUN3_BUDGET_MIN:-300}
 SHA=$(git rev-parse --short HEAD 2>/dev/null || head -c 7 SOURCE_REVISION 2>/dev/null || echo unknown)
 RUN=${NODE_RUNS:-$REPO/lab/runs}/node-run3-$(date -u +%Y%m%dT%H%M%SZ)-$SHA
 mkdir -p "$RUN" || { echo "NODE-RUN3: FAIL cannot create $RUN"; exit 1; }
@@ -66,6 +82,7 @@ STEPS=(
   "setup|25|35|^NODE-RUN four: "
   "selftest|2|5|^NVSHMEM-SELFTEST: "
   "alpha|3|6|^NVSHMEM-ALPHA: "
+  "rank-cache|3|15|^RANK-CACHE: "
   "ref-l2|15|25|^REFERENCE-CHECK: "
   "ref-l4|10|15|^REFERENCE-CHECK layers 4: "
   "accept|45|60|^DSPARK-ACCEPT: [A-Z]"
@@ -73,10 +90,14 @@ STEPS=(
   "hop|5|10|^HOP-LATENCY: "
   "profile|20|30|^MPK-PROFILE: "
   "bench|25|95|^NODE-RUN four: "
+  "dspark|15|30|^DSPARK-STEP: "
+  "bench-tile512|25|45|^NODE-RUN four: "
+  "bench-tp|25|45|^NODE-RUN four: "
   "bench-local|25|95|^BENCH-eight-W4A8: "
   "collect|3|10|^COLLECT final: "
 )
 GATED="accept ref-full"  # run only when the budget holds them; in this order, so accept goes first
+MEGAKERNEL="ref-l2 ref-l4 ref-full profile bench dspark bench-tile512 bench-tp"  # world 4: need the self-test
 ALPHA_JSON=$RUN/alpha-measured-4xh200.json
 command_of() {  # the step's command, for bash -c
   local over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$1")"
@@ -87,6 +108,9 @@ command_of() {  # the step's command, for bash -c
     setup) echo "$clean NODE_T0=$T0 bash scripts/node-run.sh four $CPU --setup-only" ;;
     selftest) echo "WORLD=4 SELFTEST_DIR=$RUN/selftest bash scripts/nvshmem-selftest.sh" ;;
     alpha) echo "WORLD=4 ALPHA_DIR=$RUN/alpha ALPHA_JSON=$ALPHA_JSON bash scripts/nvshmem-alpha.sh" ;;
+    rank-cache) echo "RUNS=$(printf %q "$RUN") W4A8_LOCAL_DIR=$(printf %q "$REL") bash scripts/bench-eight-w4a8.sh --fetch-only --world 4" \
+                     "--model $(printf %q "$RANK_CACHE") && echo 'RANK-CACHE: PASS 4 rank manifests in $RANK_CACHE'" \
+                     "|| { echo 'RANK-CACHE: FAIL bench-eight-w4a8.sh --fetch-only'; exit 1; }" ;;
     ref-l2) echo "bash scripts/node-reference-check.sh" ;;
     ref-l4) echo "bash scripts/node-reference-check.sh --layers 4" ;;
     accept) echo "bash scripts/node-reference-check.sh --accept" ;;
@@ -95,10 +119,15 @@ command_of() {  # the step's command, for bash -c
               "| tee $RUN/hop-latency.txt; for c in '' --cold; do \"\$PY\" -m" \
               "superinfer.mpk.adapters.mirage.hop_criteria --hop-log $RUN/hop-latency.txt \$c; done" ;;
     profile) echo "bash scripts/node-profile.sh" ;;
-    bench)
-      local alpha=""
+    bench|bench-tile512|bench-tp)
+      local alpha="" env=""
       [[ "${STATUS[alpha]:-}" == PASS && -f "$ALPHA_JSON" ]] && alpha=" --alpha-report $ALPHA_JSON"
-      echo "$clean NODE_T0=\$(date +%s) BENCH_WARMUP=2 NODE_RUN_BENCH='bash scripts/bench-eight-w4a8.sh --world 4 --model \"\$RANK_CACHE\"$alpha' bash scripts/node-run.sh four $CPU --bench-only" ;;
+      [[ "$1" == bench-tile512 ]] && env="MPK_ALLREDUCE_TILE_COLS=512 "
+      # the TP cache is built in the background after setup: wait for its lock, inside this step's timeout
+      [[ "$1" == bench-tp ]] && env="MPK_MOE_LAYOUT=tp RANK_CACHE=$(printf %q "$RANK_CACHE_TP") " && \
+        echo -n "flock $(printf %q "$RANK_CACHE_TP.lock") true && "
+      echo "$clean ${env}NODE_T0=\$(date +%s) BENCH_WARMUP=2 NODE_RUN_BENCH='bash scripts/bench-eight-w4a8.sh --world 4 --model \"\$RANK_CACHE\"$alpha' bash scripts/node-run.sh four $CPU --bench-only" ;;
+    dspark) echo "DSPARK_BASE=1 bash scripts/node-dspark.sh" ;;
     bench-local) echo "$clean NODE_T0=\$(date +%s) BENCH_WARMUP=2 W4A8_DIAG_LOCAL_ALLREDUCE=1 bash scripts/node-run.sh four $CPU --bench-only" ;;
     collect) echo "WS=$MODEL_DIR SRC=$REPO bash scripts/node-collect.sh final" ;;
   esac
@@ -125,11 +154,11 @@ for i in "${!STEPS[@]}"; do
   log=$RUN/$(( i + 1 ))-$name.log
   start=$(date +%s)
   cmd=$(command_of "$name")
-  [[ " ref-l2 ref-l4 ref-full profile bench " == *" $name "* && "${ALLREDUCE:-nvls}" == oneshot ]] && \
+  [[ " $MEGAKERNEL " == *" $name "* && "${ALLREDUCE:-nvls}" == oneshot ]] && \
     cmd="export MPK_ALLREDUCE=oneshot; $cmd"
   over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$name")"
   line=""
-  if [[ " ref-l2 ref-l4 ref-full profile bench " == *" $name "* && "${STATUS[selftest]}" != PASS ]]; then
+  if [[ " $MEGAKERNEL " == *" $name "* && "${STATUS[selftest]}" != PASS ]]; then
     status=SKIP line="needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without P2P atomics); step 2: $SELFTEST_LINE"
   elif [[ "$name" == profile && -z "${!over:-}" && ! -f scripts/node-profile.sh ]]; then
     status=SKIP line="scripts/node-profile.sh absent"
@@ -140,7 +169,8 @@ for i in "${!STEPS[@]}"; do
     limit=${NODE_RUN3_TIMEOUT_S:-$(( 60 * cap ))}
     echo "STEP $(( i + 1 )) $name: T+$(elapsed), timeout $limit s, est $est min, log $log"
     # timeout signals its whole process group, so the TERM reaches mpirun and the ranks
-    timeout --signal=TERM --kill-after=30 "$limit" bash -c "$cmd" > "$log" 2>&1; rc=$?
+    echo "COMMAND: $cmd" > "$log"
+    timeout --signal=TERM --kill-after=30 "$limit" bash -c "$cmd" >> "$log" 2>&1; rc=$?
     tail -n 5 "$log"
     line=$(grep -E "$pat" "$log" | tail -n 1)
     if (( rc == 124 || rc == 137 )); then
@@ -160,6 +190,13 @@ for i in "${!STEPS[@]}"; do
     convert=${NODE_RUN_CONVERT:-bash scripts/node-reference-check.sh --convert-only}
     setsid bash -c "$convert" > "$RUN/convert.log" 2>&1 < /dev/null &
     echo "CONVERT: started in the background (pid $!), log $RUN/convert.log"
+    tp=${NODE_RUN_TP_CACHE:-"source scripts/node-env.sh && export MPK_MOE_LAYOUT=tp W4A8_LOCAL_DIR=$(printf %q "$REL") && \
+export RUNS=$(printf %q "$RUN") && { bash scripts/bench-eight-w4a8.sh --fetch-only --world 4 --model \
+$(printf %q "$RANK_CACHE_TP") || { echo 'STORED-CACHE: FAIL the tp --fetch-only'; exit 1; }; } && \
+\"\$PY\" scripts/stored_rank_cache.py --model $(printf %q "$RANK_CACHE_TP") --world 4"}
+    mkdir -p "$(dirname "$RANK_CACHE_TP")"
+    setsid flock "$RANK_CACHE_TP.lock" bash -c "$tp" > "$RUN/tp-cache.log" 2>&1 < /dev/null &
+    echo "TP-CACHE: started in the background (pid $!), log $RUN/tp-cache.log"
   fi
   if [[ "$name" == selftest ]]; then
     SELFTEST_LINE=$line
@@ -173,13 +210,22 @@ for i in "${!STEPS[@]}"; do
   min=$(( ($(date +%s) - start + 30) / 60 ))
   printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$status" "$est" "$min" "$line" >> "$RUN/summary.tsv"
   echo "STEP $(( i + 1 )) $name: $status in $min min (est $est): $line"
-  [[ "$name" == selftest ]] && echo "NODE-RUN3: allreduce $ALLREDUCE ($why) for ref-l2, ref-l4, ref-full, profile, bench"
+  # what to pull now: the step's log and the run directories it names (the nested node-run, reference, profile ones)
+  dirs=$( [[ -f "$log" ]] && grep -aoE '/[A-Za-z0-9_.:/-]+' "$log" | sort -u | while read -r d; do
+            [[ -d "$d" && ( "$d" == "$RUN"/* || "$d" == "$MODEL_DIR"/*/runs/* || "$d" == "$REPO"/lab/runs/* ) ]] && echo "$d"
+          done | head -n 8 | tr '\n' ' ')
+  echo "PULL $(( i + 1 )) $name: $log${dirs:+ $dirs}"
+  [[ "$name" == selftest ]] && echo "NODE-RUN3: allreduce $ALLREDUCE ($why) for ${MEGAKERNEL// /, }"
 done
 
 echo
 if [[ -f "$RUN/convert.log" ]]; then
   line=$(grep -a '^CONVERT: ' "$RUN/convert.log" | tail -n 1)
   echo "${line:-CONVERT: still running or no verdict; $RUN/convert.log}"
+fi
+if [[ -f "$RUN/tp-cache.log" ]]; then
+  line=$(grep -a '^STORED-CACHE: ' "$RUN/tp-cache.log" | tail -n 1)
+  echo "${line:-STORED-CACHE: still running or no verdict; $RUN/tp-cache.log}"
 fi
 echo "NODE-RUN3 summary (T+$(elapsed) min, $RUN/summary.tsv):"
 awk -F'\t' '{printf "%-12s %-8s %6s %5s  %s\n", $1, $2, $3, $4, $5}' "$RUN/summary.tsv"
