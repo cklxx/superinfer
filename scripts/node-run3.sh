@@ -13,6 +13,8 @@
 #   ref-l2        15    25     node-reference-check.sh, layers 0-1, 64 in; the reference venv setup is its first (REFERENCE-CHECK:)
 #   ref-l4        10    15     node-reference-check.sh --layers 4, 1100 in (REFERENCE-CHECK layers 4:)
 #   ref-full      40    45     node-reference-check.sh --full, only if the budget still holds it and every later step
+#   hop            5    10     hop_latency: per-hop cost of the megakernel's handoff, world 1 (no NVSHMEM, so no
+#                              self-test needed), a chain and a 128-wide fan, 4 builds of ~1.5 min (HOP-LATENCY:)
 #   profile       20    25     scripts/node-profile.sh, SKIP by name when absent; run 2 loaded in ~6.5 min and
 #                              compiled in ~5 before its first token (MPK-PROFILE:)
 #   bench         25    95     node-run.sh four --bench-only: 2048 + 256, BENCH_WARMUP=2, the step-3 alpha when it
@@ -51,6 +53,7 @@ STEPS=(
   "ref-l2|15|25|^REFERENCE-CHECK: "
   "ref-l4|10|15|^REFERENCE-CHECK layers 4: "
   "ref-full|40|45|^REFERENCE-CHECK full: "
+  "hop|5|10|^HOP-LATENCY: "
   "profile|20|25|^MPK-PROFILE: "
   "bench|25|95|^NODE-RUN four: "
   "bench-local|25|95|^BENCH-eight-W4A8: "
@@ -69,6 +72,7 @@ command_of() {  # the step's command, for bash -c
     ref-l2) echo "bash scripts/node-reference-check.sh" ;;
     ref-l4) echo "bash scripts/node-reference-check.sh --layers 4" ;;
     ref-full) echo "bash scripts/node-reference-check.sh --full" ;;
+    hop) echo "source scripts/node-env.sh && \"\$PY\" -m superinfer.mpk.adapters.mirage.hop_latency --out $RUN/hop" ;;
     profile) echo "bash scripts/node-profile.sh" ;;
     bench)
       local alpha=""
