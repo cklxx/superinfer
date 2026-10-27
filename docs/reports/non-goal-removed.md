@@ -1,0 +1,21 @@
+# Non-goal code removed (item 7)
+
+Source of the rulings: `docs/reports/code-audit-2026-10-27.md`, "Non-goal findings and suspect rulings". The archive is
+git history at the local tag `archive/pre-item7` (= main `f7ad8b6`); nothing is copied into the tree. Lines are the
+removed lines from `git diff --numstat archive/pre-item7`. Each step is verified by `bash /data/tmp/si-briefs/bb-gate.sh`,
+whose eight-card check runs `bash scripts/bench-eight-w4a8.sh --dry-run`.
+
+| path | lines | ruling | caller check | commit |
+|---|---|---|---|---|
+| `superinfer/models/ports/worker.py` | 97 | move → deleted | `rg -n "register_models\|ports\.worker" superinfer tests scripts lab bench`: only its own def | step 1 |
+| `superinfer/models/ports/runtime.py` | 51 | move → deleted | `PortRuntime`/`HybridPort` used only by the two executor classes below | step 1 |
+| `superinfer/models/ports/glm53.py` | 5 of 56 | move → executor class deleted, `build_plan` kept | `superinfer/server/dryrun.py:273` calls `glm53.build_plan` for the GLM memory estimate (audit missed this caller) | step 1 |
+| `superinfer/models/ports/kimi_k3.py` | 5 of 56 | move → executor class deleted, `build_plan` kept | same, `kimi_k3.build_plan` | step 1 |
+| `superinfer/models/ports/plan.py` | 0 of 159 | move → **kept** | `ModelPlan` and its configs are what `build_plan` returns to `dryrun.py` | step 1 |
+
+Step 1 notes: deleting the GLM/Kimi plans too would mean removing both families from the server registry, the dry-run,
+fixtures and chat/parser routing. That is beyond the audit's 19 modules and is left for the coordinator to rule on. The
+dry-run verdicts are unchanged against `archive/pre-item7` (`python -m superinfer.server --dry-run --engine deepinfer
+--model tests/server/models/fixtures/{glm_5_3,kimi_k3}` → `DRY-RUN: CONFIG OK` / `DRY-RUN: CONFIG FAIL — precision` on
+both trees). Only the MISSING text changed: `runtime factory (superinfer/models/ports/worker.py; ...)` became
+`runtime (no port executor; ...)`.

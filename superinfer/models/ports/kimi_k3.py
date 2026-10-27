@@ -1,4 +1,4 @@
-"""Kimi-K3 topology and hybrid decoder port.
+"""Kimi-K3 topology plan (read by superinfer/server/dryrun.py's memory estimate).
 
 Source: moonshotai/Kimi-K3 config.json and modeling_kimi_linear.py, recorded in
 research-kimi-k3 §1. Checkpoint layer numbers are ONE-based, unlike GLM's. Dense describes
@@ -11,7 +11,6 @@ from superinfer.models.ports.plan import (
     Attention, ExpertConfig, KDAConfig, LayerPlan, MLAConfig, ModelPlan, ResidualConfig,
     layer_schedule, text_config,
 )
-from superinfer.models.ports.runtime import HybridPort, PortRuntime
 from superinfer.models.registry import ModelFamily, resolve_family
 
 
@@ -50,7 +49,3 @@ def build_plan(hf_config: dict) -> ModelPlan:
         residual=ResidualConfig("attn_res", block_size=block_size),
     )
 
-
-class KimiK3ForConditionalGeneration(HybridPort):
-    def __init__(self, hf_config: dict, runtime: PortRuntime) -> None:
-        super().__init__(build_plan(hf_config), runtime)
