@@ -80,6 +80,7 @@ Its logits row is the ranks' vocab slices side by side (a host gather; the token
 from __future__ import annotations
 
 import math
+import os
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -663,12 +664,29 @@ def _q_a(rt: CPURuntime, env: _Env) -> torch.Tensor:
     return env["q_a_kv"][:, : rt.cfg["q_lora_rank"]]
 
 
+# The release reference's linear() quantizes the activation before every FP8/FP4 GEMM (act_quant: E4M3 per 32
+# along K, UE8M0 scale; model.py:181-205); MPK's linears keep bf16 activations. SI_CPU_ACT_QUANT=1 does it here, an
+# experiment for the fidelity gap against the reference, not what the device computes.
+ACT_QUANT = os.environ.get("SI_CPU_ACT_QUANT") == "1"
+
+
+def _act_quant(x: torch.Tensor) -> torch.Tensor:
+    """x [..., K] -> bf16 values of act_quant(x, 32, "ue8m0") dequantized (kernel.py:41, inplace=True): amax clamped to
+    1e-4, s = 2^ceil(log2(amax * fp32(1/448))), bf16(fp32(e4m3(clamp(x / s, +-448))) * s)."""
+    blocks = x.to(torch.bfloat16).float().reshape(*x.shape[:-1], -1, 32)
+    amax = blocks.abs().amax(-1, keepdim=True).clamp(min=1e-4)
+    sf = amax * torch.tensor(1.0 / 448.0, dtype=torch.float32)
+    sf = ((sf.view(torch.int32) + 0x007FFFFF) & 0x7F800000).view(torch.float32)
+    y = (blocks / sf).clamp(-448.0, 448.0).to(torch.float8_e4m3fn).float() * sf
+    return y.reshape(x.shape).to(torch.bfloat16)
+
+
 def _packed_linear(x: torch.Tensor, w: PackedWeight, expert: int | None = None, start: int = 0,
                    stop: int | None = None, *, wide: bool = False) -> torch.Tensor:
     """x [R, K] @ rows [start, stop) of a packed matrix .T, dequantising OPERAND_TILE rows per GEMM call; `wide`:
     the GEMM in float64 (`_WIDE_WEIGHTS`)."""
     stop = w.shape[-2] if stop is None else stop
-    xb = x.to(torch.bfloat16)
+    xb = _act_quant(x) if ACT_QUANT else x.to(torch.bfloat16)
     if wide:
         return torch.cat([torch.nn.functional.linear(xb.double(), w.rows(a, min(a + OPERAND_TILE, stop), expert).double())
                           for a in range(start, stop, OPERAND_TILE)], dim=-1)
