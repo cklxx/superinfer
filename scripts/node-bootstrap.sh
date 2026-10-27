@@ -4,7 +4,8 @@
 # --cpu installs CPU torch and skips only flashinfer, scripts/preflight-node.sh and the SM90 device check.
 # --stage (default single) selects the preflight-node.sh rows; eight also installs OpenMPI and mpi4py.
 # Order: venv and packages, then preflight-node.sh (stops here on any FAIL), then the native build, then
-# node-preflight.sh. Every step below was run by hand on the 8xH200 node (docs/reports/eight-card-node-recipe.md).
+# preflight-node.sh --built, then node-preflight.sh. Every step below was run by hand on the 8xH200 node
+# (docs/reports/eight-card-node-recipe.md).
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/node-env.sh"
 cd "$REPO"
@@ -13,7 +14,7 @@ while (( $# )); do
   case "$1" in
     --cpu) CPU=1 ;;
     --stage) STAGE=${2:-}; shift ;;
-    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) [[ -z "$MODEL" ]] || { echo "only one MODEL_DIR is accepted" >&2; exit 2; }; MODEL="$1" ;;
   esac
@@ -50,6 +51,9 @@ if (( ! CPU )); then
   bash "$REPO/scripts/preflight-node.sh" "$STAGE" || { echo "node-bootstrap: preflight-node FAIL; nothing built" >&2; exit 1; }
 fi
 bash "$REPO/scripts/build-mirage-native.sh"
+if (( ! CPU )); then  # core.so missing from the package, or linking a libz3 the venv does not import
+  bash "$REPO/scripts/preflight-node.sh" "$STAGE" --built || { echo "node-bootstrap: preflight-node --built FAIL" >&2; exit 1; }
+fi
 flags=()
 (( CPU )) && flags+=(--cpu)
 if [[ -n "$MODEL" ]]; then flags+=("$MODEL"); else flags+=(--bootstrap); fi

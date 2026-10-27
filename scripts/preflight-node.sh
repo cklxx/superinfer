@@ -4,21 +4,25 @@
 # One row per check, `OK <name>: ...` or `FAIL <name>: ... — <fix>`; every row runs; the last line is
 # PREFLIGHT-NODE <stage>: PASS | FAIL. node-bootstrap.sh stops on FAIL before building anything.
 #
-#   MODEL_DIR=/workspace bash scripts/preflight-node.sh single|single-real|eight
+#   MODEL_DIR=/workspace bash scripts/preflight-node.sh single|single-real|eight [--built]
 #
 # MODEL_DIR: where the checkpoint or the fixture goes (its filesystem is the disk row) [/workspace, else $HOME].
-# MPIRUN and PREFLIGHT_SCRIPTS override mpirun and scripts/ (tests use stubs).
+# --built (after build-mirage-native.sh): the core row, core.so in the package and the libz3 it links.
+# MPIRUN, MIRAGE_RT and PREFLIGHT_SCRIPTS override mpirun, the runtime package dir and scripts/ (tests use stubs).
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/node-env.sh"
 cd "$REPO" || exit 2
 STAGE=${1:-}
+BUILT=0
+case "${2:-}" in --built) BUILT=1 ;; "") ;; *) echo "usage: $0 single|single-real|eight [--built]" >&2; exit 2 ;; esac
 case "$STAGE" in
   single) CARDS=1 DISK_GB=80 ;;          # the 57.7 GiB fixture, the build, logs
   single-real) CARDS=1 DISK_GB=80 ;;     # one 64.8 GB rank slice
   eight) CARDS=8 DISK_GB=540 ;;          # the 510.3 GB snapshot; rank dirs are links (0 B)
-  *) echo "usage: $0 single|single-real|eight" >&2; exit 2 ;;
+  *) echo "usage: $0 single|single-real|eight [--built]" >&2; exit 2 ;;
 esac
 MODEL_DIR=${MODEL_DIR:-$([ -d /workspace ] && echo /workspace || echo "$HOME")}
+RT=${MIRAGE_RT:-$REPO/superinfer/mpk/adapters/mirage/runtime}
 FAIL=0
 row() { echo "$1 $2: $3"; [ "$1" = OK ] || FAIL=1; }
 
@@ -81,9 +85,11 @@ else:
 PY
 )
 if [[ "$deps" == torch\ * ]]; then
-  if [[ "$deps" != *"cuda 12."* ]]; then row FAIL python-deps "$deps: need a CUDA 12 torch — uv pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu126"
-  elif [[ "$deps" != *"z3 4.16."* ]]; then row FAIL python-deps "$deps: the core links libz3.so.4.16 — uv pip install z3-solver==4.16.0.0"
-  else row OK python-deps "$deps"; fi
+  why=()  # name every problem, so a CPU torch does not hide the z3 one behind it
+  [[ "$deps" == *"cuda 12."* ]] || why+=("need a CUDA 12 torch — uv pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu126")
+  [[ "$deps" == *"z3 4.16."* ]] || why+=("the core links libz3.so.4.16 — uv pip install z3-solver==4.16.0.0")
+  if [ ${#why[@]} = 0 ]; then row OK python-deps "$deps"
+  else row FAIL python-deps "$deps: $(IFS=';'; echo "${why[*]}" | sed 's/;/; /g')"; fi
 else row FAIL python-deps "${deps:-$PY did not run} — bash scripts/node-bootstrap.sh"; fi
 
 # 6. MPI, eight ranks on one host
@@ -110,6 +116,21 @@ fi
 sha=$(head -n1 SOURCE_REVISION 2>/dev/null || git rev-parse HEAD 2>/dev/null)
 if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then row OK source "$sha"
 else row FAIL source "no SOURCE_REVISION and no git HEAD — ship scripts/package-source.sh's archive"; fi
+
+# 9. after the build: core.so is in the package, and the libz3 it links is shipped beside it and imported by python
+if (( BUILT )); then
+  core=$(ls "$RT"/_native/core.cpython-*.so 2>/dev/null | head -n1)
+  z3v=$("$PY" -c 'import z3; print(z3.get_version_string())' 2>/dev/null)
+  if [ -z "$core" ]; then row FAIL core "no $RT/_native/core.cpython-*.so — bash scripts/build-mirage-native.sh, then check its install step ran"
+  else
+    linked=$(LC_ALL=C grep -aoE 'libz3\.so\.[0-9]+\.[0-9]+' "$core" | head -n1)
+    if [ -z "$linked" ]; then row FAIL core "$core names no libz3.so.X.Y — rebuild: bash scripts/build-mirage-native.sh"
+    elif [ ! -e "$RT/_native/lib/$linked" ]; then row FAIL core "$core links $linked, absent from $RT/_native/lib — bash scripts/build-mirage-native.sh"
+    elif [[ "${z3v:-none}" != "${linked#libz3.so.}".* ]]; then
+      row FAIL core "$core links $linked, python imports z3 ${z3v:-none} — uv pip install z3-solver==${linked#libz3.so.}.0.0"
+    else row OK core "$(basename "$core") links $linked, shipped in _native/lib; python z3 $z3v"; fi
+  fi
+fi
 
 if [ "$FAIL" = 0 ]; then echo "PREFLIGHT-NODE $STAGE: PASS"; exit 0; fi
 echo "PREFLIGHT-NODE $STAGE: FAIL"
