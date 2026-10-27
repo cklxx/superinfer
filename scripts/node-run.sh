@@ -68,11 +68,17 @@ setup_default() {
   fi
   if [[ $(ls "$REL"/*.safetensors 2>/dev/null | wc -l) != 48 ]]; then
     echo "SETUP download: $REL has $(ls "$REL"/*.safetensors 2>/dev/null | wc -l) of 48 shards; downloading, log $RUN/download.log"
+    # the CUDA images ship neither (pytorch/pytorch:2.7.0-cuda12.8, run 3 attempt 1: ModuleNotFoundError at T+3)
+    # hub below 1.0 still uses hf_transfer (1.x moved to Xet); a PEP 668 system python needs the second try
+    python3 -c 'import huggingface_hub, hf_transfer' 2>/dev/null \
+      || python3 -m pip install -q 'huggingface_hub<1' hf_transfer > "$RUN/download.log" 2>&1 \
+      || python3 -m pip install -q --break-system-packages 'huggingface_hub<1' hf_transfer >> "$RUN/download.log" 2>&1 \
+      || echo "SETUP download: pip could not install huggingface_hub hf_transfer, see $RUN/download.log"
     # the pinned release, 16 workers; hf_transfer when the node has it (the runs of 2026-10-27)
     python3 -c 'import importlib.util, os; os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1" if importlib.util.find_spec("hf_transfer") else "0"
 import sys; from huggingface_hub import snapshot_download as s
 s("deepseek-ai/DeepSeek-V4.1-Flash-1017", revision="1bae0e1088993b9b82de08f59de5be5a34e42170", local_dir=sys.argv[1], max_workers=16)' \
-      "$REL" > "$RUN/download.log" 2>&1 &
+      "$REL" >> "$RUN/download.log" 2>&1 &
     download=$!
   fi
   bash scripts/node-bootstrap.sh --stage "$STAGE" || { [[ -n "$download" ]] && kill "$download"; return 1; }
