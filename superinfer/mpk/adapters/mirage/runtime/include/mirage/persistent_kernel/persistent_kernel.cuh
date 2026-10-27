@@ -122,6 +122,8 @@ static_assert(MPK_MAX_TOKENS_PER_REQUEST >= 1 &&
 __device__ __forceinline__ void
     _execute_task(TaskDesc const *task_desc,
                   RuntimeConfig const &runtime_config);
+// SuperInfer (patch 0041): the task's registered L2 prefetch (its weights), a no-op for any other variant
+__device__ __forceinline__ void _prefetch_task(TaskDesc const *task_desc);
 
 __device__ __forceinline__ bool is_termination_event(size_t event_loc,
                                                      EventDesc e) {
@@ -1111,6 +1113,11 @@ __device__ __forceinline__ void execute_worker(RuntimeConfig config) {
       queue_len = num_loaded_tasks;
     }
     TaskDesc *task_desc = task_descs + queue_pos;
+    // SuperInfer (patch 0041): a prelaunched task's weights go to L2 while thread 0 waits for its inputs below, so the
+    // DRAM round trip overlaps the wait (fire and forget: no shared memory, no wait of its own)
+    if (task_desc->dependent_event != EVENT_INVALID_ID) {
+      _prefetch_task(task_desc);
+    }
     // Make sure task is ready before start execution
     if (threadIdx.x == 0) {
       if (task_desc->dependent_event != EVENT_INVALID_ID) {
