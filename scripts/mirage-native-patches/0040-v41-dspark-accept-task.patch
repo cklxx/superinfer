@@ -1,33 +1,36 @@
 diff --git i/include/mirage/kernel/task_register.h w/include/mirage/kernel/task_register.h
-index cd84c20..c2436fc 100644
+index cd84c20..5c76555 100644
 --- i/include/mirage/kernel/task_register.h
 +++ w/include/mirage/kernel/task_register.h
-@@ -253,6 +253,8 @@ public:
+@@ -253,6 +253,10 @@ public:
        std::vector<int> const &params);
    int register_v41_dspark_golden_sm90_task(threadblock::Graph const &bgraph,
        std::vector<int> const &params);
 +  int register_v41_dspark_accept_sm90_task(threadblock::Graph const &bgraph,
 +      std::vector<int> const &params);
++  int register_v41_dspark_collect_sm90_task(threadblock::Graph const &bgraph,
++      std::vector<int> const &params);
    int register_v41_hc_expand_sm90_task(threadblock::Graph const &bgraph,
        std::vector<int> const &params);
    int register_v41_hc_pre_apply_sm90_task(threadblock::Graph const &bgraph,
 diff --git i/include/mirage/persistent_kernel/runtime_header.h w/include/mirage/persistent_kernel/runtime_header.h
-index 5140173..f44a077 100644
+index 5140173..fcedc73 100644
 --- i/include/mirage/persistent_kernel/runtime_header.h
 +++ w/include/mirage/persistent_kernel/runtime_header.h
-@@ -153,6 +153,7 @@ enum TaskType {
+@@ -153,6 +153,8 @@ enum TaskType {
    TASK_V41_HC_POST_SM90 = 189,
    TASK_V41_ENGRAM_NGRAM_SM90 = 190,
    TASK_V41_LINEAR_PACKED_NORM_SM90 = 191,
 +  TASK_V41_DSPARK_ACCEPT_SM90 = 192,
++  TASK_V41_DSPARK_COLLECT_SM90 = 193,
    TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
    // SM100 Tasks
    TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task
 diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
-index fe12648..1949b02 100644
+index fe12648..0175907 100644
 --- i/src/kernel/graph.cc
 +++ w/src/kernel/graph.cc
-@@ -922,6 +922,11 @@ void Graph::register_task_for_op(KNOperator const *op,
+@@ -922,6 +922,16 @@ void Graph::register_task_for_op(KNOperator const *op,
      int variant_id =
          task_register->register_v41_dspark_golden_sm90_task(customized->bgraph, params);
      task_config[op] = std::make_tuple(2, 1, TASK_V41_DSPARK_GOLDEN_SM90, variant_id);
@@ -36,26 +39,32 @@ index fe12648..1949b02 100644
 +    int variant_id =
 +        task_register->register_v41_dspark_accept_sm90_task(customized->bgraph, params);
 +    task_config[op] = std::make_tuple(2, 3, TASK_V41_DSPARK_ACCEPT_SM90, variant_id);
++  } else if (name == "v41_dspark_collect_sm90") {
++    // golden, the K Markov tokens -> the chain, the drafts
++    int variant_id =
++        task_register->register_v41_dspark_collect_sm90_task(customized->bgraph, params);
++    task_config[op] = std::make_tuple(1 + params[0], 2, TASK_V41_DSPARK_COLLECT_SM90, variant_id);
    } else if (name == "v41_hc_expand_sm90") {
      // x -> trunk, pre mix
      int variant_id =
 diff --git i/src/kernel/runtime.cc w/src/kernel/runtime.cc
-index 14f41c1..2f13e2d 100644
+index 14f41c1..4ef4d34 100644
 --- i/src/kernel/runtime.cc
 +++ w/src/kernel/runtime.cc
-@@ -1949,6 +1949,7 @@ TaskGraphResult print_task_graph(
+@@ -1949,6 +1949,8 @@ TaskGraphResult print_task_graph(
    task_type_to_name[TASK_V41_DSPARK_FEATURES_SM90] = "TASK_V41_DSPARK_FEATURES_SM90";
    task_type_to_name[TASK_V41_DSPARK_CONFIDENCE_SM90] = "TASK_V41_DSPARK_CONFIDENCE_SM90";
    task_type_to_name[TASK_V41_DSPARK_GOLDEN_SM90] = "TASK_V41_DSPARK_GOLDEN_SM90";
 +  task_type_to_name[TASK_V41_DSPARK_ACCEPT_SM90] = "TASK_V41_DSPARK_ACCEPT_SM90";
++  task_type_to_name[TASK_V41_DSPARK_COLLECT_SM90] = "TASK_V41_DSPARK_COLLECT_SM90";
    task_type_to_name[TASK_V41_HC_EXPAND_SM90] = "TASK_V41_HC_EXPAND_SM90";
    task_type_to_name[TASK_V41_HC_PRE_APPLY_SM90] = "TASK_V41_HC_PRE_APPLY_SM90";
    task_type_to_name[TASK_V41_HC_PRENORM_SM90] = "TASK_V41_HC_PRENORM_SM90";
 diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
-index a575a0e..b1fb4da 100644
+index a575a0e..28fe02e 100644
 --- i/src/kernel/task_register.cc
 +++ w/src/kernel/task_register.cc
-@@ -6710,6 +6710,38 @@ int TaskRegister::register_v41_dspark_golden_sm90_task(
+@@ -6710,6 +6710,68 @@ int TaskRegister::register_v41_dspark_golden_sm90_task(
    return register_task_variant(TASK_V41_DSPARK_GOLDEN_SM90, code.to_string());
  }
  
@@ -89,6 +98,36 @@ index a575a0e..b1fb4da 100644
 +  code.e("    runtime_config.request_ids,");
 +  code.e("    runtime_config.qo_indptr_buffer);");
 +  return register_task_variant(TASK_V41_DSPARK_ACCEPT_SM90, code.to_string());
++}
++
++int TaskRegister::register_v41_dspark_collect_sm90_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  // params: [K]. inputs: golden [1, 1] int64, the K Markov tokens [1, 1]
++  // int64 each. outputs: the chain [K, 1] int64 (golden, t_0 .. t_{K-2}),
++  // the drafts [1, K] int64. grid (1, 1, 1), blockDim.x > K. Patch 0040.
++  assert(params.size() == 1);
++  int k = params[0];
++  assert(k >= 1 && k <= 8);
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 1 + k, 2, input_ops, output_ops);
++  for (auto *op : input_ops) {
++    assert(op->dtensor.data_type == type::DT_INT64);
++  }
++  assert(v41_dim(output_ops[0], 0) == k && v41_dim(output_ops[1], 1) == k);
++  mirage::transpiler::CodeKeeper code;
++  code.inc_indent();
++  std::string tokens;
++  for (int i = 0; i < k; i++) {
++    tokens += (i ? ", " : "") + std::string("task_desc->input_ptrs[") +
++              std::to_string(1 + i) + "]";
++  }
++  code.e("void const *tokens[$] = {$};", k, tokens);
++  code.e("kernel::v41_dspark_collect_hopper_impl<$>(", k);
++  code.e("    task_desc->input_ptrs[0],");
++  code.e("    tokens,");
++  code.e("    task_desc->output_ptrs[0],");
++  code.e("    task_desc->output_ptrs[1]);");
++  return register_task_variant(TASK_V41_DSPARK_COLLECT_SM90, code.to_string());
 +}
 +
  // ---- DeepSeek-V4.1 hyper-connections, shifted form (tasks/hopper/v41_hc_hopper.cuh). The trunk is bf16

@@ -2919,6 +2919,17 @@ class PersistentKernel:
         self._v41_task("v41_dspark_accept_sm90", [drafts, ids, accepted, golden, position], [(-1, -1, -1)] * 5,
                        grid_dim, block_dim, [])
 
+    def v41_dspark_collect_layer(self, golden: DTensor, tokens: list, chain: DTensor, drafts: DTensor, *,
+                                 grid_dim: tuple, block_dim: tuple):
+        """The step's draft ids (v41_dspark_hopper.cuh, patch 0040): golden int64 (1, 1) and the K Markov tokens
+        int64 (1, 1) each -> chain int64 (K, 1) = [golden, t_0 .. t_{K-2}], drafts int64 (1, K) = [t_0 .. t_{K-1}].
+        One reader of all K tokens, ordered after the last (each token reaches the next through the chain)."""
+        k = len(tokens)
+        assert golden.dtype == chain.dtype == drafts.dtype == int64 and all(t.dtype == int64 for t in tokens)
+        assert 1 <= k <= 8 and chain.dim(0) == k and drafts.dim(1) == k and grid_dim == (1, 1, 1)
+        self._v41_task("v41_dspark_collect_sm90", [golden, *tokens, chain, drafts], [(-1, -1, -1)] * (k + 3),
+                       grid_dim, block_dim, [k])
+
     @staticmethod
     def _f32_bits(value: float) -> int:
         import struct

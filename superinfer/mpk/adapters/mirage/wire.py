@@ -110,6 +110,7 @@ GLUE_KERNELS: dict[str, str] = {
     "dspark_commit": "mtp_accept_commit",
     "dspark_golden": "v41_dspark_golden_sm90",
     "dspark_accept": "v41_dspark_accept_sm90",  # the step graph's verify, prefill count, golden and position
+    "dspark_collect": "v41_dspark_collect_sm90",  # the golden token and the drafts -> the chain and the drafts
     "dspark_draft_scatter": "mtp_token_scatter",
     "dspark_confidence_scatter": "mtp_float_scatter",
     "dspark_prepare_verify": "mtp_prepare_verify",
@@ -215,6 +216,8 @@ DSPARK_RING = dspark_draft.RING  # + the draft layer: its window ring, beside th
 
 
 def _source(key: str, produced: set[str]) -> str:
+    if (row := _DRAFT_ROW.fullmatch(key)) and _DRAFT_ROWS[row[1]] in produced:  # a row view of its buffer
+        return _DRAFT_ROWS[row[1]]
     if key in produced or key in _META_INPUTS or key in _MODULE_INPUTS or key.startswith(DSPARK_RING):
         return key
     if key in _DERIVED_INPUTS and _DERIVED_INPUTS[key] in produced:
@@ -306,7 +309,8 @@ def store_fusions(plan: Any) -> dict[int, Any]:
     """kv_gather op index -> the swa_kv_store whose buffer it reads (the ring, or the DSpark block buffer), run in
     the gather's tasks (patch 0039): one hop fewer per attention block. Only when the gather is the buffer's one
     reader until it is written again, the store keeps every row (no dspark_accepted count), both take the same
-    rows and position base, and neither is marked a DSpark output. MPK_KV_STORE_FUSION=0: none (for an A/B)."""
+    rows and position base, neither is marked a DSpark output, and the gather reads no draft-layer ring (another
+    plan's store writes it in the step graph). MPK_KV_STORE_FUSION=0: none (for an A/B)."""
     if os.environ.get("MPK_KV_STORE_FUSION", "1") == "0":
         return {}
     out = {}
@@ -321,6 +325,11 @@ def store_fusions(plan: Any) -> dict[int, Any]:
             if name in later.outputs:
                 break
         if len(readers) != 1 or readers[0].name != "kv_gather" or readers[0].attrs.get("dspark_output"):
+            continue
+        # a DSpark draft gather whose ring (dspark_swa_l<layer>) another plan's store writes, in the step graph:
+        # fused, the task would join that store with its q_a_kv projection while the projection also feeds the
+        # q_a norm, a fork and a join producer at once, which the annotated graph cannot represent
+        if any(key.startswith(DSPARK_RING) for key in readers[0].inputs):
             continue
         gather = readers[0]
         if (op.inputs["q_a_kv"][0] != gather.outputs["rows"][0]
@@ -1282,6 +1291,14 @@ def _dspark_accept(w: _Wiring, op: Any) -> None:
                                  grid_dim=(1, 1, 1), block_dim=BLOCK)
 
 
+def _dspark_collect(w: _Wiring, op: Any) -> None:
+    golden, *tokens = op.inputs
+    chain, drafts = op.outputs
+    w.pk.v41_dspark_collect_layer(w.input(op, golden), [w.input(op, t) for t in tokens],
+                                  w.output(op, chain, integer=True), w.output(op, drafts, integer=True),
+                                  grid_dim=(1, 1, 1), block_dim=BLOCK)
+
+
 def _spec_verify(w: _Wiring, op: Any) -> None:
     (drafts, targets), (accepted, verified) = op.inputs, op.outputs
     w.pk.mtp_verify_strict_layer(draft_token_ids=w.input(op, drafts), target_token_ids=w.input(op, targets),
@@ -1369,6 +1386,7 @@ REGISTRARS: dict[str, Callable[[_Wiring, Any], None]] = {
     "v41_dspark_confidence_sm90": _dspark_confidence,
     "v41_dspark_golden_sm90": _dspark_golden,
     "v41_dspark_accept_sm90": _dspark_accept,
+    "v41_dspark_collect_sm90": _dspark_collect,
     "v41_hc_expand_sm90": _hc,
     "v41_hc_pre_apply_sm90": _hc,
     "v41_hc_prenorm_sm90": _hc,
@@ -1402,6 +1420,7 @@ class _Wiring:
         self.env: dict[str, Any] = {}
         self.created: set[str] = set()  # the names of the tensors output() made: the DSpark output check reads them
         self.fed: set[str] = set()  # the module inputs read from their caller-written buffers, no producer bound
+        self.prefix = ""  # of every tensor name: a kernel of several plans (`_register`'s `more`) numbers ops per plan
         self.side_values: dict[tuple[str, Any], int] = {}  # scalars one registrar leaves for a later one
         self.rope: dict[str, dict[str, Any]] = {}  # "window" | "compressed" -> its cos and sin tables
         self.q_lora_rank = plan.derived["q_lora_rank"][0]
@@ -1420,10 +1439,9 @@ class _Wiring:
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
         self.prenorm: dict[int, tuple[Any, Any, Any]] = {}  # a packed linear's op index -> its norm's x, weight, eps
 
-    @staticmethod
-    def _name(op: Any, key: str) -> str:
+    def _name(self, op: Any, key: str) -> str:
         safe = "".join(c if c.isalnum() else "_" for c in key)
-        return f"op{op.index}_{op.name}_{safe}"
+        return f"{self.prefix}op{op.index}_{op.name}_{safe}"
 
     def input(self, op: Any, key: str, *, view: bool = False) -> Any:
         """The latest tensor named `key`; with `view`, reshaped to the op's input shape (same element count)."""
@@ -1904,9 +1922,10 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     env: dict[str, Any] = {}
     created: set[str] = set()
     pk.module_inputs_fed = fed = set()
-    for part, part_steps, part_weights in parts:
+    for n, (part, part_steps, part_weights) in enumerate(parts):
         w = _Wiring(pk, pkm, torch, part, part_weights, meta, shard=shard, host_tables=host_tables)
         w.env, w.created, w.fed = env, created, fed  # one namespace: a later part reads an earlier part's outputs
+        w.prefix = f"p{n}_" if n else ""
         wiring = wiring if part is not plan else w  # the first part's counts (its allreduces) are the kernel's
         for op, _kernel, register in part_steps:
             register(w, op)

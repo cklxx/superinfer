@@ -24,6 +24,10 @@ from typing import Any
 
 FEATURES = tuple(f"dspark_feature_{j}" for j in range(3))
 GOLDEN = "dspark_golden"
+HIDDEN = "dspark_hidden"  # (rows, H): the draft rows' pre-norm hidden (dspark_draft.HIDDEN), the confidence's input
+CHAIN = "dspark_chain"  # int64 (rows, 1): the Markov chain's inputs, the golden token then drafts 0 .. rows - 2
+DRAFTS = "dspark_drafts"  # int64 (1, rows): the drafts, the step's hand-off reads them
+EMBEDS = "dspark_e"  # (rows, H_rank): the chain's Markov embeddings, the confidence's input
 
 
 def hidden_of(row: int) -> str:
@@ -36,7 +40,7 @@ def logits_of(row: int) -> str:
 
 def module_inputs(rows: int) -> dict[str, str]:
     """The heads plan's caller-written inputs and their dtypes, for `rows` draft rows."""
-    names = {name: "bf16" for name in FEATURES} | {GOLDEN: "int64"}
+    names = {name: "bf16" for name in FEATURES} | {GOLDEN: "int64", HIDDEN: "bf16"}
     for row in range(rows):
         names[hidden_of(row)] = names[logits_of(row)] = "bf16"
     return names
@@ -117,11 +121,23 @@ def build_dspark_heads_plan(config: Mapping[str, Any], *, rows: int | None = Non
             (final, _task_op("argmax_reduce_layer", "dspark_markov_token", "dspark", one,
                              inputs={"partial_value": (one, argmax_tasks), "partial_index": (one, argmax_tasks)},
                              outputs={token: (one, 1)}, attrs={"row": row})),
-            (final, PlanOp("dspark_confidence", "dspark", None, inputs={hidden_of(row): (one, h), e: (one, rank)},
-                           outputs={f"dspark_confidence_{row}": (one, 1)},
-                           weights={"dspark.confidence": (1, h + rank)}, attrs={"row": row})),
         ]
         previous = token
+    # After the chain: the collect (patch 0040) gathers the golden token and the drafts into the chain and the
+    # drafts buffer, the chain's embeddings are recomputed in one batched task, and one confidence task runs over
+    # all rows. Per row, the confidence would join the draft's hidden with the row's embedding while both also feed
+    # another task (row 0: the final norm, the Markov head), which the annotated graph cannot represent; and k
+    # scatters into one buffer are k full writers, of which a reader is ordered after the last only.
+    tokens = {f"dspark_token_{row}": (one, 1) for row in range(rows)}
+    ops += [
+        (final, PlanOp("dspark_collect", "dspark", None, inputs={GOLDEN: (one, 1)} | tokens,
+                       outputs={CHAIN: (rows, 1), DRAFTS: (1, rows)}, attrs={"k": rows})),
+        (final, _task_op("embed_layer", "dspark_markov_embed", "dspark", rows, inputs={CHAIN: (rows, 1)},
+                         outputs={EMBEDS: (rows, rank)}, weights={"dspark.markov_embed": (vocab, rank)},
+                         attrs={"row": rows})),  # weight_from row 0's embed (below)
+        (final, PlanOp("dspark_confidence", "dspark", None, inputs={HIDDEN: (rows, h), EMBEDS: (rows, rank)},
+                       outputs={"dspark_confidences": (rows, 1)}, weights={"dspark.confidence": (1, h + rank)})),
+    ]
     nbytes = DTYPE_BYTES["bf16"]
     plan_ops = []
     for index, (layer, op) in enumerate(ops):
