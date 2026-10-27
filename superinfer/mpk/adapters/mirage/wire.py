@@ -661,7 +661,9 @@ def _index_k_store(w: _Wiring, op: Any) -> None:
 
 def _kv_compress(w: _Wiring, op: Any) -> None:
     ratio, hd = _compress_ratio(w, op), w.plan.derived["head_dim"][0]
-    state = w.output(op, "kv_state", dtype="fp32", dims=(ratio, 2 * hd)) if ratio > 1 else None
+    # the plan's ring: ratio slots, ratio + R_MAX at R > 1 rows (patch 0012; docs/reports/dspark-multirow.md)
+    slots = op.buffers["kv_state"][1] if ratio > 1 else 0
+    state = w.output(op, "kv_state", dtype="fp32", dims=(slots, 2 * hd)) if ratio > 1 else None
     w.pk.v41_kv_compress_layer(input=w.input(op, "kv_proj"), weight=w.weight(op, "compressor.norm.weight"),
                                cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
                                output=(w.output(op, "kv_cache_c", dtype="uint8"), w.output(op, "kv_c")), state=state,
@@ -1349,7 +1351,9 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     and the packed operand tasks at the release shapes (q_a_kv and wo_b + residual on E4M3, the routed w13 -> w2
     on E2M1, reading the router's routing and mask, and w2 again on rank 3 of an 8-way expert cut), and rank 3's
     argmax slot pack and unpack. This is how `--compile-only --glue` puts every glue kind
-    through codegen and nvcc without the full plan's weights."""
+    through codegen and nvcc without the full plan's weights. The rings are the R > 1 plan's, R_MAX slots over."""
+    from superinfer.mpk.builders.deepseek_v4_1 import R_MAX
+
     t = cfg.get("text_config", cfg)
     heads, hd, rope = t["num_attention_heads"], t["head_dim"], t["qk_rope_head_dim"]
     experts, topk = t["n_routed_experts"], t["num_experts_per_tok"]
@@ -1388,7 +1392,7 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     topk_out = new("index_topk", (1, itopk), "int32")
     pk.v41_index_topk_layer(input=logits, output=topk_out, grid_dim=grid, block_dim=BLOCK,
                             num_valid=pages * PAGE_SIZE)
-    swa = new("swa_cache", (1, window, record), "uint8")
+    swa = new("swa_cache", (1, window + R_MAX, record), "uint8")
     pk.v41_swa_kv_store_layer(input=new("q_a_kv", (1, ql + hd)), weight=attach("kv_norm", (hd,), torch.bfloat16),
                               cos=cos, sin=sin, output=swa, grid_dim=grid, block_dim=BLOCK, head_dim=hd,
                               rotary_dim=rope, kv_offset=ql, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
@@ -1396,7 +1400,7 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
     cache_c = new("kv_cache_c", (pages, PAGE_SIZE, record), "uint8")
     pk.v41_kv_compress_layer(input=new("kv_proj", (1, 2 * hd)), weight=attach("compressor_norm", (hd,), torch.bfloat16),
                              cos=cos, sin=sin, output=(cache_c, new("kv_c", (1, hd))),
-                             state=new("kv_state", (2, 2 * hd), "fp32"), grid_dim=grid, block_dim=BLOCK,
+                             state=new("kv_state", (2 + R_MAX, 2 * hd), "fp32"), grid_dim=grid, block_dim=BLOCK,
                              rotary_dim=rope, ratio=2, eps=eps, interleaved=V41_ROPE_INTERLEAVED)
     pk.v41_kv_compress_layer(input=new("kv_proj_c1", (1, hd)),
                              weight=attach("compressor_norm_c1", (hd,), torch.bfloat16), cos=cos, sin=sin,
@@ -1407,7 +1411,7 @@ def _glue_probe(pk: Any, pkm: Any, torch: Any, cfg: Mapping[str, Any]) -> list[s
                            head_dim=hd, window_rows=window)
     # a window-only layer: its own ring (a ring feeding two gathers would fork a join producer, which the task
     # graph refuses; the plan's ring has one reader, its layer's gather)
-    swa_w = new("swa_cache_w", (1, window, record), "uint8")
+    swa_w = new("swa_cache_w", (1, window + R_MAX, record), "uint8")
     pk.v41_swa_kv_store_layer(input=new("q_a_kv_w", (1, ql + hd)), weight=attach("kv_norm_w", (hd,), torch.bfloat16),
                               cos=cos, sin=sin, output=swa_w, grid_dim=grid, block_dim=BLOCK, head_dim=hd,
                               rotary_dim=rope, kv_offset=ql, eps=eps, interleaved=V41_ROPE_INTERLEAVED)

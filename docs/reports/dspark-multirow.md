@@ -33,8 +33,15 @@ Facts the table rests on (read from the tasks, main `bd062cd`):
   (`v41_packed_linear_hopper.cuh:193`) loops `b < BATCH` outside the weight rows and calls
   `v41_packed_row_dot<..., 1>`. R tokens that share an expert read its weights R times. The dense packed linear
   instead keeps `acc[BATCH]` and reads each weight row once.
-- **The hc ops have no SM90 task on main** (`hc_refusal`; si-preflight's patch 0011). Their trunk is
-  `(1, hc_mult, hidden)` per row. The R-row shapes below are a requirement on those tasks, not work in this design.
+- **The hc ops have SM90 tasks on main** (si-preflight's patch 0011, TaskType 185–189, PR #104), on a trunk of
+  `(R, hc_mult · hidden)` = `(R, 4·5120)`. si-preflight's device plans carry them. They are si-preflight's, not
+  work in this design.
+- **Known device deviation: the C2 projection is BF16 on SM90.** DeepInfer writes `compressor.wgate|wkv` in fp32
+  (`attn.py make_projection`, `use_fp32_output=not is_c1`), and the CPU reference follows it. On the device,
+  `kv_compress_proj` runs on `linear_swapAB_hopper` (the compressor weights are BF16 in the release), whose epilogue
+  rounds to bf16 in shared memory and stores through a bf16 `TMA_OUT`. `v41_kv_compress` then reads a bf16 `[Gate | A]`;
+  only its state ring is fp32. The fix is its own patch at landing order: an fp32 output on the swapAB epilogue and a
+  projection type on `v41_kv_compress`. The packed linear task has no fp32 output either, and does not run this op.
 
 ## Per op kind
 
@@ -49,7 +56,7 @@ Proof commands are under "Verdict lines" below.
 | q_a_kv_proj, q_b_proj, wv_group, o_proj, shared_w13, shared_w2, index_q_proj (40 each; 8) | `v41_linear_packed_sm90` | none: `BATCH` template, `acc[BATCH]`, each weight row read once | BATCH = R ≤ 16 | rows param (exists) | none |
 | router_gate, index_weights_proj, kv_compress_proj, lm_head (40/8/4/1) | `linear_swapAB_hopper` (BF16) | none: `batch <= 16` | batch R | rows param (exists) | none |
 | shared_act, experts_act (40/40) | `silu_mul` | none | batch R | exists | none |
-| swa_kv_store (40) | `v41_swa_kv_store_sm90` | ring slot `pos % WINDOW`, WINDOW = 128 | loops R tokens already. **Ring of WINDOW + R_MAX = 136 slots** so rejected rows never overwrite a live record (rollback below) | template value | **P-rings**: `WINDOW` → `SLOTS` in the slot index |
+| swa_kv_store (40) | `v41_swa_kv_store_sm90` | ring slot `pos % WINDOW`, WINDOW = 128 | loops R tokens already. **Ring of WINDOW + R_MAX = 136 slots** so rejected rows never overwrite a live record (rollback below) | ring dims | **P-rings**, no task change: the builder's ring is 136 slots at R > 1 (c65c681); the store's and the gather's `WINDOW` are its dim 1; `window_rows` stays 128 |
 | kv_gather (40) | `v41_kv_gather_sm90` | one window `[kv_len - n, kv_len)` for one query | row t: window ending at `p_t = kv_len - R + t` (causal inside the block), top-k from row t's indexer; output `(R, W + TOPK, D)` | rows param: R registrations per layer, each with `ROW = t` | **P-attn** |
 | attend_split (40) | `v41_sparse_mla_split_sm90` | asserts `q` dim 0 == 1 | `q (R, 64, 512)`, rows `(R, W + TOPK, 512)`; grid (splits, R): the task's dim-0 share is 1 row | rows param | **P-attn** |
 | attend_merge (40) | `v41_sparse_mla_merge_sm90` | asserts partial dim 0 == 1 | partial `(R, S, 64, 512)`, grid (head groups, R) | rows param | **P-attn** |
@@ -57,7 +64,7 @@ Proof commands are under "Verdict lines" below.
 | router_topk (40) | `v41_router_topk_sm90` | none: `num_rows` from the input | `routing_indices (E, R)`; the active list is the union of experts | exists | none |
 | experts_w13, experts_w2 (40/40) | `v41_moe_packed_sm90` | weights read once per (expert, token) | swap the loops: per expert, each weight row once, `acc[BATCH]` over the expert's routed tokens | rows param (body change) | **P-moe** |
 | moe_combine (40) | `moe_mul_sum_add_sm100` | none | batch R | exists | none |
-| kv_compress (4) | `v41_kv_compress_sm90` | C2 state ring `pos % RATIO` (`kv_state (1, RATIO, 2·HD)`) | loops R tokens; a block completing mid-pass is handled in order. **State ring of RATIO + R_MAX slots** (rollback below) | template value | **P-rings** |
+| kv_compress (4) | `v41_kv_compress_sm90` | C2 state ring `pos % RATIO` (`kv_state (1, RATIO, 2·HD)`) | loops R tokens; a block completing mid-pass is handled in order. **State ring of RATIO + R_MAX slots** (rollback below) | template value | **P-rings**: patch 0012, `STATE_SLOTS` = the builder's `kv_state` slots, slot `pos % STATE_SLOTS`, block members at `(c·RATIO + j) % STATE_SLOTS` |
 | index_k_store (4) | `v41_index_k_store_sm90` | none: loops, stores when `(pos + 1) % RATIO == 0` | R rows; a rejected completion is rewritten before any row can read it (below) | exists | none |
 | index_q_prep (8) | `v41_index_q_prep_sm90` | none: loops | q `(R, 32, 128)`, w `(R, 32)` | exists | none |
 | index_logits (8) | `v41_index_logits_sm90` | asserts `q` dim 0 == 1 | grid (pages, R) | rows param | **P-index** |
@@ -106,8 +113,8 @@ rewrites them from position P + 1 (P = last committed) before any later row read
   inside the next row's window (P + 1 − 127 ≤ P + j − 128 for j ≥ 2), so the window is corrupted. With
   WINDOW + R_MAX slots (R_MAX = 8, the bench's largest k + 1 rounded up), P + j's slot belongs to P + j − 136, which
   is outside every future window. So rejected rows cost nothing: no copy, no restore. This is the "commit-only"
-  property: a rejected row's store is never visible to a committed row. P-rings changes the ring size and its
-  readers (`v41_kv_gather`: `% SLOTS`).
+  property: a rejected row's store is never visible to a committed row. P-rings changes the ring size; the store and
+  `v41_kv_gather` already index `% WINDOW` with WINDOW the ring's dim 1.
 - **Compressor state ring.** With RATIO slots, a rejected token can overwrite the state of a committed token whose
   block is still open. Example: P even, P + 2 rejected → slot 0 holds P + 2, and the next pass recomputes P + 1 with
   P's state gone. With RATIO + R_MAX slots, every open block's committed members survive. P-rings.
