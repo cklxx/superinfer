@@ -42,7 +42,18 @@ if [[ -n "$accept" && -f "$accept/prompts.json" ]]; then
   [[ -f "$accept/accept.json" ]] && args+=(--reference "$accept/accept.json")
   echo "DSPARK-STEP prompts: $accept"
 else
-  echo "DSPARK-STEP prompts: no accept run under $REF_HOME/runs; one seeded prompt of ${DSPARK_PROMPT:-2048} ids"
+  # no accept run on this node yet (it runs later in node-run3): the same six prompts, tokenized here, so the
+  # non-speculative comparison runs on them; the reference-greedy prefix waits for an accept run
+  for py in "$PY" "$REF_HOME/venv/bin/python"; do
+    "$py" -c 'import tokenizers' 2> /dev/null && "$py" scripts/node_reference.py prompts --tokenizer "$REL/tokenizer.json" \
+      --to "$RUN/prompts.json" && break
+  done
+  if [[ -s "$RUN/prompts.json" ]]; then
+    args+=(--prompts "$RUN/prompts.json")
+    echo "DSPARK-STEP prompts: no accept run under $REF_HOME/runs; the accept prompts in $RUN/prompts.json, no reference"
+  else
+    echo "DSPARK-STEP prompts: no accept run under $REF_HOME/runs and no tokenizers; one seeded prompt of ${DSPARK_PROMPT:-2048} ids"
+  fi
 fi
 start=$(date +%s)
 if [[ "${DSPARK_BASE:-1}" == 1 ]]; then
