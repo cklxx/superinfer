@@ -6,7 +6,7 @@ Archive check: `git grep -l -F <report-basename> -- .` plus a tracked/untracked 
 
 `current` means a maintained reference for its stated scope, not device acceptance. `historical record` preserves evidence at the revision named inside the report. `superseded by` identifies the later status/implementation report; the original measurements remain historical evidence. Active `dspark-*`, `engram-*` and `test-reduction.md` files are not moved by this cleanup.
 
-Last commit date is the committer date from `git log -1 --format=%cs -- <path>`, captured before this index/archival pass. Classification does not rewrite report content.
+Last commit date is the committer date from `git log -1 --format=%cs -- <path>`, captured when an entry is added. Classification does not rewrite report content. Report additions since the previous index are found with `git log --diff-filter=A --name-only <last-index-commit>..main -- docs/reports`; PRs #94/#96 add the multi-row design below (67 report/artifact entries now).
 
 | Report | One-line topic | State | Last commit date |
 |---|---|---|---|
@@ -23,6 +23,7 @@ Last commit date is the committer date from `git log -1 --format=%cs -- <path>`,
 | [dspark-executor.md](dspark-executor.md) | Observation contract, CPU executor and device-path limits. | current | 2026-10-27 |
 | [dspark-fusion.md](dspark-fusion.md) | Original one-engine speculative-fusion design and gaps. | historical record | 2026-10-26 |
 | [dspark-heads-sm90.md](dspark-heads-sm90.md) | Release DSpark head shapes, math and SM90 task design. | current | 2026-10-27 |
+| [dspark-multirow.md](dspark-multirow.md) | Multi-row target/draft pass design, row-dependent tasks and rollback requirements (PRs #94/#96). | current | 2026-10-27 |
 | [dspark-plan.md](dspark-plan.md) | DSpark speculative-decoding objectives and design. | current | 2026-10-26 |
 | [dspark-tiles-crosscheck-b.md](dspark-tiles-crosscheck-b.md) | Worker B post-commit reconciliation of tile estimates. | historical record | 2026-10-26 |
 | [dspark-tiles-worker-a-crosscheck.json](dspark-tiles-worker-a-crosscheck.json) | Machine-readable worker A reconciliation evidence. | historical record | 2026-10-26 |

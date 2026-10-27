@@ -76,6 +76,9 @@ Live contracts, plans and runbooks stay at this level. Dated task briefs and rel
 - [reports/preflight-failure-modes.md](reports/preflight-failure-modes.md) — deliberately produced preflight failures, including missing compile dependencies.
 - [reports/test-reduction.md](reports/test-reduction.md) — black-box test classification, baseline counts and per-file disposition.
 - [reports/non-goal-removed.md](reports/non-goal-removed.md) — removed off-goal modules, retained callers and deletion totals.
+- [reports/README.md](reports/README.md) — complete report index with current/historical status and commit dates (PR #93).
+- [reports/dspark-heads-sm90.md](reports/dspark-heads-sm90.md) — release DSpark head math, shapes and SM90 task mapping (PR #60).
+- [reports/dspark-multirow.md](reports/dspark-multirow.md) — target/draft multi-row pass design and rollback requirements (PRs #94/#96).
 - [reports/dspark-executor.md](reports/dspark-executor.md) — CPU executor evidence and the device executor's steps.json observation contract.
 - [reports/launch-readiness.md](reports/launch-readiness.md) — launch commands, budgets, single-rank load-only evidence and remaining H200 DSpark requirements.
 - [reports/artifacts/manifest-crosscheck-release.json](reports/artifacts/manifest-crosscheck-release.json) — machine-readable release-header cross-check output.
