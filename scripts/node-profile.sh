@@ -3,6 +3,7 @@
 # run 2 loaded in 374-389 s and compiled in 295 s before its first token):
 #
 #   bash scripts/node-profile.sh
+#   bash scripts/node-profile.sh --dspark   # the DSpark step graph instead (node-dspark.sh, DSPARK_BASE=0)
 #
 # One profiling build (MPK_PROFILE=1: -DMPK_ENABLE_PROFILING) runs prompt 64 + out 32 for BENCH_WARMUP [1] + BENCH_REPS
 # [2] launches; wire.WiredKernel records every other launch (off, on, off, ...), so the profiler's own cost is the
@@ -16,26 +17,40 @@
 # profile_rank<N>.bin buffers out. `MPK-PROFILE raw: <file> <bytes> <md5>` before the last line.
 # Last line: `MPK-PROFILE: PASS <off> ms off, <on> ms on per position (<+x%>); <rank 0's critical path>; <run dir>`
 # or `MPK-PROFILE: FAIL <why>`.
+# --dspark profiles the DSpark step graph the same way: node-dspark.sh with DSPARK_BASE=0 and DSPARK_OUT [64] on its
+# prompts, one launch a prompt, so prompts 2, 4, 6 are recorded (its run dir, the rank logs and the kernel dirs, under
+# <run dir>); an "iteration" is then one verify-and-draft pass. Its lines read `MPK-PROFILE dspark: ...`.
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
 source scripts/node-env.sh
+DSPARK=0
+case "${1:-}" in --dspark) DSPARK=1 ;; "") ;; *) echo "usage: $0 [--dspark]" >&2; exit 2 ;; esac
+TAG=MPK-PROFILE$( ((DSPARK)) && echo " dspark")
 MODEL_DIR=${MODEL_DIR:-/workspace}
 export W4A8_LOCAL_DIR=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash-1017}
 RANK_CACHE=${RANK_CACHE:-$MODEL_DIR/rank-cache}
 export W4A8_DROP_ENGRAM=${W4A8_DROP_ENGRAM:-1} MPK_PROFILE=1 MPK_PROFILE_MB=${MPK_PROFILE_MB:-2048}
 export BENCH_PROMPT=64 BENCH_OUT=32 BENCH_WARMUP=${BENCH_WARMUP:-1} BENCH_REPS=${BENCH_REPS:-2}
-export RUNS=${NODE_RUNS:-$REPO/lab/runs}/node-profile-$(date -u +%Y%m%dT%H%M%SZ)
-mkdir -p "$RUNS" || { echo "MPK-PROFILE: FAIL cannot create $RUNS"; exit 1; }
-fail() { echo "MPK-PROFILE: FAIL $*"; exit 1; }
+export RUNS=${NODE_RUNS:-$REPO/lab/runs}/node-$( ((DSPARK)) && echo dspark-)profile-$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p "$RUNS" || { echo "$TAG: FAIL cannot create $RUNS"; exit 1; }
+fail() { echo "$TAG: FAIL $*"; exit 1; }
 
-timeout --signal=INT --kill-after=60 "${PROFILE_CAP_MIN:-25}m" \
-  bash scripts/bench-eight-w4a8.sh --world 4 --model "$RANK_CACHE" > "$RUNS/bench.txt" 2>&1
-rc=$?
-bench=$(ls -d "$RUNS"/bench-eight-w4a8-* 2>/dev/null | tail -n 1)
+if ((DSPARK)); then  # node-dspark.sh caps itself (DSPARK_CAP_MIN), and prints its verdict when capped
+  NODE_RUNS=$RUNS DSPARK_BASE=0 DSPARK_OUT=${DSPARK_OUT:-64} \
+    DSPARK_CAP_MIN=${PROFILE_CAP_MIN:-25} bash scripts/node-dspark.sh > "$RUNS/bench.txt" 2>&1
+  rc=$?
+  bench=$RUNS  # the launch logs (node-dspark-*/rank-<r>.stdout) and the kernel dirs both sit under it
+else
+  timeout --signal=INT --kill-after=60 "${PROFILE_CAP_MIN:-25}m" \
+    bash scripts/bench-eight-w4a8.sh --world 4 --model "$RANK_CACHE" > "$RUNS/bench.txt" 2>&1
+  rc=$?
+  bench=$(ls -d "$RUNS"/bench-eight-w4a8-* 2>/dev/null | tail -n 1)
+fi
 [[ -n "$bench" ]] || fail "no bench directory in $RUNS (exit $rc; $RUNS/bench.txt)"
+rank0=$(find "$bench" -name rank-0.stdout 2>/dev/null | sort | tail -n 1)
 # "MPK-PROFILE launch N rank 0 recording on|off: P positions in S s, X ms per position", rank 0's medians
-read -r off on < <(grep -h "^MPK-PROFILE launch [0-9]* rank 0 recording" "$bench"/rank-0.stdout 2>/dev/null | "$PY" -c '
+read -r off on < <(grep -h "^MPK-PROFILE launch [0-9]* rank 0 recording" "$rank0" 2>/dev/null | "$PY" -c '
 import re, statistics, sys
 ms = {"off": [], "on": []}
 for line in sys.stdin:
@@ -44,7 +59,7 @@ for line in sys.stdin:
         ms[m[1]].append(float(m[2]))
 print(*(f"{statistics.median(ms[k]):.3f}" if ms[k] else "-" for k in ("off", "on")))')
 [[ "${off:--}" != - && "${on:--}" != - ]] \
-  || fail "no recording off/on launch pair in $bench/rank-0.stdout (bench exit $rc; $RUNS/bench.txt)"
+  || fail "no recording off/on launch pair in ${rank0:-$bench/rank-0.stdout} (exit $rc; $RUNS/bench.txt)"
 "$PY" -m superinfer.mpk.adapters.mirage.mpk_profile "$bench" > "$RUNS/profile.txt" 2>&1
 last=$(tail -n 1 "$RUNS/profile.txt")
 [[ "$last" == "MPK-PROFILE: PASS"* ]] || fail "decode: ${last:-no output} ($RUNS/profile.txt)"
@@ -71,12 +86,12 @@ np.asarray(buf[:keep]).tofile(dst / "profile_rank0.bin")
 for extra in src.glob("profile_rank0.json"):
     (dst / extra.name).write_bytes(extra.read_bytes())
 PY
-  if [ ! -s "$raw/profile_rank0.bin" ]; then echo "MPK-PROFILE raw: FAIL could not cut ${graph%/*}/profile_rank0.bin"
+  if [ ! -s "$raw/profile_rank0.bin" ]; then echo "$TAG raw: FAIL could not cut ${graph%/*}/profile_rank0.bin"
   elif command -v zstd > /dev/null; then out=$RUNS/raw-rank0.tar.zst; tar -C "$RUNS" -I 'zstd -10 -T0' -cf "$out" raw-rank0
   else out=$RUNS/raw-rank0.tar.gz; tar -C "$RUNS" -czf "$out" raw-rank0; fi && rm -rf "$raw" &&
-    echo "MPK-PROFILE raw: $out $(stat -c %s "$out") $(md5sum "$out" | cut -d' ' -f1)"
+    echo "$TAG raw: $out $(stat -c %s "$out") $(md5sum "$out" | cut -d' ' -f1)"
 else
-  echo "MPK-PROFILE raw: none (no task_graph_rank0.json with a profile_rank0.bin under $bench)"
+  echo "$TAG raw: none (no task_graph_rank0.json with a profile_rank0.bin under $bench)"
 fi
 cost=$("$PY" -c "print(f'{100 * ($on - $off) / $off:+.1f}%')")
-echo "MPK-PROFILE: PASS $off ms off, $on ms on per position ($cost); rank 0 $path; $RUNS"
+echo "$TAG: PASS $off ms off, $on ms on per position ($cost); rank 0 $path; $RUNS"
