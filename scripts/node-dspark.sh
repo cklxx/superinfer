@@ -10,6 +10,10 @@
 # the accepted tokens per decode pass (tau) and the ITL per prompt and overall. The prompts are the newest accept run's
 # (REF_HOME/runs/accept-*/prompts.json, node-reference-check.sh --accept), its accept.json the reference for the
 # greedy prefix; without one, DSPARK_PROMPT [2048] seeded ids. Engram dropped (the bench's W4A8_DROP_ENGRAM scope).
+# DSPARK_PROMPTS [accept] the set: agent or all take the newest accept-<set>-* run (node-reference-check.sh --accept
+# with ACCEPT_SET=<set>) and its reference, or without one tokenize the set here by PY (node_reference.py prompts
+# --set, chat.py's encoder: the coding-agent sessions), at most DSPARK_MAX_IDS [4096] ids each, no reference; no
+# seeded fallback for them.
 # DSPARK_WORLD [4] the ranks (mpirun -n), 8 on an eight-card node after node-run.sh eight: the rank cache must be
 # that world's cut.
 # DSPARK_K [5], DSPARK_OUT [256]; DSPARK_CAP_MIN [25] caps the run, inside node-run3's 30 min step, so a cap still
@@ -48,7 +52,12 @@ w=${DSPARK_WORLD:-4}
 TPY=""
 for py in "$PY" "$REF_HOME/venv/bin/python"; do "$py" -c 'import tokenizers' 2> /dev/null && TPY=$py && break; done
 think() { [[ -n "$TPY" ]] && "$TPY" scripts/node_reference.py thinkcheck --tokenizer "$REL/tokenizer.json" --prompts "$1"; }
-accept=$(ls -d "$REF_HOME"/runs/accept-* 2>/dev/null | tail -n 1)
+SET=${DSPARK_PROMPTS:-accept}
+case "$SET" in
+  accept) accept=$(ls -d "$REF_HOME"/runs/accept-2* 2>/dev/null | tail -n 1) ;;  # accept-<time>, not accept-agent-*
+  agent|all) accept=$(ls -d "$REF_HOME/runs/accept-$SET-"* 2>/dev/null | tail -n 1) ;;
+  *) echo "DSPARK-STEP: FAIL DSPARK_PROMPTS=$SET: accept, agent or all"; exit 1 ;;
+esac
 if [[ -n "$accept" && -f "$accept/prompts.json" ]] && think "$accept/prompts.json"; then
   args+=(--prompts "$accept/prompts.json")
   [[ -f "$accept/accept.json" ]] && args+=(--reference "$accept/accept.json")
@@ -58,10 +67,13 @@ else
   # prompts, tokenized here, so the non-speculative comparison runs on them; the reference-greedy prefix waits for an
   # accept run on them
   [[ -n "$accept" ]] && echo "DSPARK-STEP prompts: $accept's prompts fail the THINK-CHECK (or no tokenizers); not used"
-  if [[ -n "$TPY" ]] && "$TPY" scripts/node_reference.py prompts --tokenizer "$REL/tokenizer.json" \
-       --to "$RUN/prompts.json" && think "$RUN/prompts.json"; then
+  tok=("$TPY" scripts/node_reference.py prompts)
+  [[ $SET == accept ]] || tok=("$PY" scripts/node_reference.py prompts --set "$SET" --max-ids "${DSPARK_MAX_IDS:-4096}")
+  if [[ -n "$TPY" ]] && "${tok[@]}" --tokenizer "$REL/tokenizer.json" --to "$RUN/prompts.json" && think "$RUN/prompts.json"; then
     args+=(--prompts "$RUN/prompts.json")
-    echo "DSPARK-STEP prompts: no accept run with <think> under $REF_HOME/runs; the accept prompts in $RUN/prompts.json, no reference"
+    echo "DSPARK-STEP prompts: no $SET accept run with <think> under $REF_HOME/runs; the $SET prompts in $RUN/prompts.json, no reference"
+  elif [[ $SET != accept ]]; then
+    echo "DSPARK-STEP: FAIL the $SET prompts did not tokenize or fail the THINK-CHECK; $RUN"; exit 1
   else
     echo "DSPARK-STEP prompts: no accept run under $REF_HOME/runs and no tokenizers; one seeded prompt of ${DSPARK_PROMPT:-2048} ids (ending <｜Assistant｜><think>)"
   fi
