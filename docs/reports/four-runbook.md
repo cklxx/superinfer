@@ -158,7 +158,8 @@ reads of 288 bytes, 157.8 M per rank. bench-tp waits on its lock. The plan ends 
 
 After ref-l4 leaves an L4 run with a `reference.json`, the CPU act_quant experiment starts in the background
 (`scripts/cpu-act-quant.sh`, FORCE_L4=1, nice 10, into `<run>/act-quant`, log `<run>/act-quant.log`). It runs L2, then
-L4, each without and with the reference's activation quant side by side: about 40 min and 2 × 30 GB RSS on a
+L4, each without and with the reference's activation quant side by side, then L4 again with the reference's
+compressed-KV FP4 (`L4-kv-*`, SI_CPU_KV_FP4=1): about 60 min and 2 × 30 GB RSS on a
 384-core node. The plan ends with its `CPU-ACT-QUANT` lines. A step may also SKIP itself, naming what it lacks
 (index-fp4 without ckpt-L4).
 

@@ -30,6 +30,8 @@
 #                   _native/.superinfer-patches); otherwise `GATE SKIP compile-sm90: <why>`
 #   act-quant       act_quant_check: the CPU runtime's SI_CPU_ACT_QUANT=1 activation quant equals the release
 #                   reference's act_quant formula value by value (no GPU, seconds)
+#   kv-fp4          kv_fp4_check: the CPU runtime's SI_CPU_KV_FP4=1 compressed-KV FP4 equals the release reference's
+#                   fp4_act_quant (16 lanes, E4M3 scale) formula value by value (no GPU, seconds)
 #   collect         `pytest --collect-only -q tests` collects every test file with no error
 #   pytest          every tests/**/test_*.py: they drive scripts, lab CLIs and the HTTP server only (black-box)
 set -uo pipefail
@@ -133,6 +135,7 @@ else
   run compile-sm90 '^COMPILE-ONLY PASS: ' compile_sm90
 fi
 run act-quant '^ACT-QUANT-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.act_quant_check
+run kv-fp4 '^KV-FP4-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.kv_fp4_check
 run collect '^[0-9]+ tests collected in ' "$PY" -m pytest --collect-only -q -p no:cacheprovider tests
 # every test file, one pytest process each, GATE_JOBS at a time (default 6); every test left is black-box
 pytest_all() {

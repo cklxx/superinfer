@@ -2,11 +2,13 @@
 # The CPU-only act_quant experiment (scripts/cpu_act_quant.py) on the reference-check cuts, without and with the
 # reference's activation quant side by side (THREADS/2 torch threads each):
 #   scripts/cpu-act-quant.sh            # the newest L2-P64-* run in RUNS, then L4-P1100-* if its estimate fits
+# With KV_FP4=1 (the default) the L4 pair runs again with the reference's compressed-KV FP4 (SI_CPU_KV_FP4=1, L4-kv-*;
+# the L2 cut has no compressed layers).
 # The L4 estimate is the L2 per-row time x 2 (layers) x 1.5 (the compressed layers' extra work) x its rows; it runs when
-# that is at most LIMIT_MIN, or with FORCE_L4=1. Writes OUT/L<N>-aq<0|1>.json and .log; the last lines are the runs'
+# that is at most LIMIT_MIN, or with FORCE_L4=1. Writes OUT/L<N>[-kv]-aq<0|1>.json and .log; the last lines are the runs'
 # CPU-ACT-QUANT summaries.
 # REL [/workspace/DeepSeek-V4.1-Flash-1017]; RUNS [/workspace/ref-check/runs]; OUT [$RUNS/act-quant-<time>];
-# THREADS [nproc]; WORLD [4]; LIMIT_MIN [60]; PY [.venv/bin/python].
+# THREADS [nproc]; WORLD [4]; LIMIT_MIN [60]; KV_FP4 [1]; PY [.venv/bin/python].
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 2
@@ -16,13 +18,14 @@ OUT=${OUT:-$RUNS/act-quant-$(date -u +%Y%m%dT%H%M%SZ)}
 THREADS=${THREADS:-$(nproc)}
 WORLD=${WORLD:-4}
 LIMIT_MIN=${LIMIT_MIN:-60}
+KV_FP4=${KV_FP4:-1}
 PY=${PY:-.venv/bin/python}
 mkdir -p "$OUT" || exit 2
 
-pair() {  # $1 the run dir, $2 the label: without and with, at once
-  local run=$1 label=$2 pids=() rc=0
+pair() {  # $1 the run dir, $2 the label, $3 SI_CPU_KV_FP4 [0]: without and with act_quant, at once
+  local run=$1 label=$2 kv=${3:-0} pids=() rc=0
   for aq in 0 1; do
-    SI_CPU_ACT_QUANT=$aq PYTHONPATH=$ROOT "$PY" scripts/cpu_act_quant.py "$REL" "$run" "$OUT/$label-aq$aq.json" \
+    SI_CPU_ACT_QUANT=$aq SI_CPU_KV_FP4=$kv PYTHONPATH=$ROOT "$PY" scripts/cpu_act_quant.py "$REL" "$run" "$OUT/$label-aq$aq.json" \
       --world "$WORLD" --threads $((THREADS / 2)) >"$OUT/$label-aq$aq.log" 2>&1 &
     pids+=($!)
   done
@@ -45,6 +48,9 @@ print(round((a['load_s'] * 2 + per * 2 * 1.5 * rows) / 60))" "$OUT/L2-aq0.json" 
 echo "CPU-ACT-QUANT: L4 estimate ${est} min (limit $LIMIT_MIN)"
 if [ "$est" -le "$LIMIT_MIN" ] || [ "${FORCE_L4:-0}" = 1 ]; then
   pair "$l4" L4 || { echo "CPU-ACT-QUANT: FAIL L4 (logs in $OUT)"; exit 1; }
+  if [ "$KV_FP4" = 1 ]; then
+    pair "$l4" L4-kv 1 || { echo "CPU-ACT-QUANT: FAIL L4-kv (logs in $OUT)"; exit 1; }
+  fi
 else
   echo "CPU-ACT-QUANT: L4 skipped, over the limit (FORCE_L4=1 runs it)"
 fi
