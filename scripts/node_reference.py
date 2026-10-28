@@ -499,6 +499,7 @@ def accept(a) -> int:
     routes = {"gates": [n for n, _ in gates], "experts": cfg["n_routed_experts"], "topk": cfg["n_activated_experts"],
               "main": {}, "draft": {}}
     results = []
+    alts_err: list = [None]
     for p in todo:
         tokens = torch.tensor([p["ids"]], dtype=torch.long)
         n = tokens.size(1)
@@ -516,13 +517,20 @@ def accept(a) -> int:
             phase[0] = None
             drafts.append(ids[0, 1:].tolist())
             confidence.append([round(c, 4) for c in conf[0].float().tolist()])  # the head's raw scores
-            if a.alts > 1:  # every rank runs it: the Markov head's embedding and head are collectives
-                markov = model.mtp[-1].markov_head
-                with torch.inference_mode():
-                    t, b = branch_chains(logits[0].float(), ids[0].tolist(),
-                                         lambda i: markov(torch.tensor([i]))[0][0].float(), a.alts, a.branch_depth)
-                top.append(t)
-                branches.append(b)
+            # every rank runs it, on the same all-gathered logits, so the same ids and the same Markov-head
+            # collectives in the same order; fail-soft: an error (raised alike on every rank) turns alts off
+            if alts_err[0] is None and a.alts > 1:
+                try:
+                    markov = model.mtp[-1].markov_head
+                    with torch.inference_mode():
+                        t, b = branch_chains(logits[0].float(), ids[0].tolist(),
+                                             lambda i: markov(torch.tensor([i]))[0][0].float(), a.alts, a.branch_depth)
+                    top.append(t)
+                    branches.append(b)
+                except Exception as exc:  # noqa: BLE001  (whatever it is, the plain accept goes on)
+                    alts_err[0] = f"{type(exc).__name__}: {' '.join(str(exc).split())[:200]}"
+                    if rank == 0:
+                        print(f"ACCEPT-ALTS: FAIL {alts_err[0]}; the run goes on without alts", flush=True)
 
         draft(n - 1, hidden[:, -1:], greedy[0])
         for t in range(a.out - 1):
@@ -533,12 +541,19 @@ def accept(a) -> int:
             greedy.append(int(out[0]))
             draft(n + t, hidden, greedy[-1])
         results.append({"name": p["name"], "prompt": n, "greedy": greedy, "drafts": drafts,
-                        "confidence": confidence, **({"top": top, "branches": branches} if a.alts > 1 else {})})
+                        "confidence": confidence, "top": top, "branches": branches})
         if rank == 0:
             print(f"accept: {p['name']}: {n} in, {len(greedy)} out", flush=True)
     if rank == 0:
+        alts = a.alts > 1 and alts_err[0] is None
+        if not alts:
+            for x in results:
+                x.pop("top"), x.pop("branches")
+        else:
+            print(f"ACCEPT-ALTS: PASS top-{a.alts} and branches at depth {a.branch_depth} on every draft call", flush=True)
         a.to.write_text(json.dumps({"rev": REV, "block": block, "prompts": results,
-                                    **({"alts": a.alts, "branch_depth": a.branch_depth} if a.alts > 1 else {})}) + "\n")
+                                    **({"alts": a.alts, "branch_depth": a.branch_depth} if alts else {}),
+                                    **({"alts_error": alts_err[0]} if alts_err[0] else {})}) + "\n")
         if a.routes:
             a.routes.write_text(json.dumps(routes) + "\n")
     dist.destroy_process_group()
