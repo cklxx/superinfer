@@ -105,3 +105,18 @@ def test_unstubbed_setup_and_benches_go_through_node_run_and_fail_by_name_withou
     assert "(est 25): NODE-RUN four: FAIL T+30 gate: setup exited 1" in lines["STEP 1 setup"]
     assert "(est 25): NODE-RUN four: FAIL bench: BENCH-eight-W4A8: FAIL" in lines["STEP 11 bench"]
     assert "(est 25): BENCH-eight-W4A8: FAIL" in lines["STEP 21 bench-local"]
+
+
+def test_run5_runs_its_nine_steps_in_plan_order_with_both_prompt_sets(tmp_path):
+    stubs = {**STUBS, "NODE_RUN_ACCEPT": "echo \"DSPARK-ACCEPT: PASS set $ACCEPT_SET\"",
+             "NODE_RUN_DSPARK": "echo \"DSPARK-STEP: PASS prompts $DSPARK_PROMPTS\""}
+    done, status = run3(tmp_path, "--run5", NODE_RUN3_TIMEOUT_S="3", **stubs)
+    assert list(status) == ["setup", "selftest", "rank-cache", "accept", "dspark", "dspark-k", "bench", "ref-engram",
+                            "collect"]
+    assert "DSPARK-ACCEPT: PASS set all" in done.stdout and "DSPARK-STEP: PASS prompts all" in done.stdout
+    assert "STEP 4 accept: T+0, timeout 3 s, est 60 min" in done.stdout
+    assert "NODE-RUN3: plan 185 min estimated" in done.stdout
+    assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 9 PASS, 0 FAIL, 0 TIMEOUT, 0 SKIP of 9 steps")
+    done = subprocess.run(["bash", str(SCRIPT)], cwd=ROOT, capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "MODEL_DIR": str(tmp_path), "NODE_RUN3_STEPS": "setup bench-tp"})
+    assert done.returncode == 1 and "NODE-RUN3: FAIL NODE_RUN3_STEPS names bench-tp, not a step of the plan" in done.stdout
