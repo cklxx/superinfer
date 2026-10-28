@@ -117,7 +117,8 @@ RPY=$REF_HOME/venv/bin/python
 if ! "$RPY" -c 'import torch, tilelang, safetensors, sympy, PIL, tqdm, tokenizers' 2> /dev/null; then
   command -v uv > /dev/null || python3 -m pip install -q uv  # the CUDA images ship no uv; pip has it
   UV=$(command -v uv || echo "$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')/uv")
-  { "$UV" venv --python 3.12 "$REF_HOME/venv" \
+  # --allow-existing: a venv from before tokenizers joined the check (recent uv, 0.13 here, refuses to overwrite one)
+  { "$UV" venv --allow-existing --python 3.12 "$REF_HOME/venv" \
     && "$UV" pip install --python "$RPY" --index-url https://download.pytorch.org/whl/cu128 torch==2.10.0 \
     && "$UV" pip install --python "$RPY" tilelang==0.1.12 'safetensors>=0.7.0' numpy sympy Pillow tqdm tokenizers; } \
     > "$RUN/setup.log" 2>&1 || { tail -n 5 "$RUN/setup.log"; fail "the reference venv did not install (log $RUN/setup.log)"; }
