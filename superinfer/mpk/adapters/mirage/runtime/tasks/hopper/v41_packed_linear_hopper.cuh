@@ -691,16 +691,23 @@ constexpr int V41_MMA_SET = 6; // at most this many (gate, up) 16-row pairs' sum
 // math). smem: v41_moe_w13_act_mma_smem.
 // FP8 (patch 0047): x is FP8 rows (v41_fp8_row_bytes(K)). FP8 2: out is the whole actq, FP8 rows of OUT_N values:
 // the task's activations are staged in shared memory past the sums (BATCH x ROWS T), then quantized a 32-group at a
-// time (ROWS % 32 == 0) into its columns column_task * ROWS .. + ROWS of each routed (token, slot) row. FP8 1: out
-// stays T, as without FP8 (the harness's reference for 2's actq: the same sums).
-template <typename T, int BATCH, int ROWS, int K, int TOPK, int UP, int OUT_N, int AQ = 0, int FP8 = 0>
+// time (ROWS % 32 == 0) into its columns col0 .. + ROWS of each routed (token, slot) row. FP8 1: out stays T, as
+// without FP8 (the harness's reference for 2's actq: the same sums).
+// SPLIT (patch 0049): the task's rows <= ROWS (a multiple of 32) come at run time; ROWS sizes the sums. A pair's sum
+// does not depend on which pairs share its set, so the act is the same bits however the rows are cut.
+template <typename T, int BATCH, int ROWS, int K, int TOPK, int UP, int OUT_N, int AQ = 0, int FP8 = 0, int SPLIT = 0>
 __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w, uint8_t const *s, uint32_t slots,
-                                                    T *out, float limit, int column_task = 0) {
+                                                    T *out, float limit, int col0 = 0, int rows = ROWS) {
   static_assert(!(AQ && FP8), "FP8 B is quantized by its producer");
   static_assert(FP8 != 2 || (ROWS % 32 == 0 && OUT_N % 32 == 0), "actq: whole 32-groups a task");
   static_assert(ROWS % 16 == 0 && K % 128 == 0 && BATCH <= 8, "the mma tiles");
-  constexpr int P = ROWS / 16, G = K / 32, CHUNKS = G / 4, ROW_BYTES = K / 2;
-  constexpr int SETS = (P + V41_MMA_SET - 1) / V41_MMA_SET, SET = (P + SETS - 1) / SETS;
+  static_assert(!SPLIT || ROWS % 32 == 0, "SPLIT: whole 32-row groups");
+  constexpr int PM = ROWS / 16, G = K / 32, CHUNKS = G / 4, ROW_BYTES = K / 2;
+  constexpr int SETS = (PM + V41_MMA_SET - 1) / V41_MMA_SET;
+  // SPLIT: up to V41_MMA_SET pairs a set, sized at run time as the constexpr SET is
+  constexpr int SET = SPLIT ? (PM < V41_MMA_SET ? PM : V41_MMA_SET) : (PM + SETS - 1) / SETS;
+  int const P = SPLIT ? rows / 16 : PM;
+  int const set = SPLIT ? (P + (P + V41_MMA_SET - 1) / V41_MMA_SET - 1) / ((P + V41_MMA_SET - 1) / V41_MMA_SET) : SET;
   extern __shared__ char smem[];
   float *part = reinterpret_cast<float *>(smem); // [warps][SET][2][32 lanes][4]
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32, num_warps = blockDim.x / 32;
@@ -712,8 +719,8 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
   uint4 *ring_w = reinterpret_cast<uint4 *>(smem) + warp * RING * 128;                        // [warps][RING][4 rows][32]
   uint32_t *ring_s = reinterpret_cast<uint32_t *>(reinterpret_cast<uint4 *>(smem) + num_warps * RING * 128) +
                      warp * RING * 32;                                                         // [warps][RING][32 rows]
-  for (int p0 = 0; p0 < P; p0 += SET) {
-    int const pairs = P - p0 < SET ? P - p0 : SET;
+  for (int p0 = 0; p0 < P; p0 += set) {
+    int const pairs = P - p0 < set ? P - p0 : set;
     // the issue side: unit (in_ch, p0 + in_i) at in_w / in_s (row 16 (p0 + in_i) + quad, lane c's bytes of chunk in_ch)
     int in_ch = ch0, in_i = 0, in_st = 0;
     uint8_t const *in_w = w + static_cast<size_t>(16 * p0 + quad) * ROW_BYTES + (4 * ch0 + c) * 16;
@@ -781,8 +788,7 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
         uint32_t const xs1 = r1 ? *reinterpret_cast<uint32_t const *>(xq + t1 * XS + K + 4 * ch) : 0u;
 #pragma unroll
         for (int i = 0; i < SET; i++) {
-          int const p = p0 + i;
-          if (p >= P) {
+          if (i >= pairs) {
             break;
           }
           v41_cp_async_wait<RING - 2>();
@@ -855,8 +861,7 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
         }
   #pragma unroll
         for (int i = 0; i < SET; i++) {
-          int const p = p0 + i;
-          if (p >= P) {
+          if (i >= pairs) {
             break;
           }
           v41_cp_async_wait<RING - 2>();
@@ -916,7 +921,7 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
       int const i = t / 128, l = (t / 4) % 32, j = t % 4;
       int const tok = 2 * (l % 4) + (j & 1);
       int const slot = tok < BATCH ? (slots >> (4 * tok)) & 15 : 0;
-      if (p0 + i >= P || slot == 0) {
+      if (i >= pairs || slot == 0) {
         continue;
       }
       float gate = 0.0f, up = 0.0f;
@@ -934,7 +939,8 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
     __syncthreads();
   }
   if constexpr (FP8 == 2) { // the staged activations -> actq: unit (token, group), 4 lanes of 8 values; whole warps
-    constexpr int XS = v41_fp8_row_bytes(OUT_N), GROUPS = ROWS / 32;
+    constexpr int XS = v41_fp8_row_bytes(OUT_N);
+    int const GROUPS = rows / 32;
     uint8_t *aq = reinterpret_cast<uint8_t *>(out);
     for (int base = warp * 32; base < BATCH * GROUPS * 4; base += blockDim.x) {
       int const t = base + lane, unit = t / 4, q = t % 4;
@@ -949,7 +955,7 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
       uint2 const codes = v41_fp8_quant8(v, scale);
       if (slot) {
         uint8_t *row = aq + static_cast<size_t>(tok * TOPK + slot - 1) * XS;
-        int const col = column_task * ROWS + gi * 32;
+        int const col = col0 + gi * 32;
         *reinterpret_cast<uint2 *>(row + col + 8 * q) = codes;
         if (q == 0) {
           row[OUT_N + col / 32] = static_cast<uint8_t>(scale);
@@ -958,6 +964,26 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
     }
     __syncthreads(); // stage is the next expert's
   }
+}
+
+// SPLIT's task -> (expert, columns) (patch 0049): `tasks` tasks over n useful experts of `groups` 32-column groups
+// each. Every expert gets c = min(groups, tasks / n) chunks, chunk j its groups [j groups / c, (j + 1) groups / c):
+// task i takes expert k = i % n, chunk i / n, and is idle (false) from i = n c on. So each (expert, group) has one
+// task, and a chunk is at most ceil(groups / c) groups: no more than a static split's groups / Y whenever n <=
+// tasks / Y. moe_device_check proves both for every n up to 48 on this code.
+__host__ __device__ __forceinline__ bool v41_moe_split_chunk(int i, int n, int tasks, int groups, int &k, int &g0,
+                                                             int &g1) {
+  if (n <= 0) {
+    return false;
+  }
+  int const c = tasks / n < groups ? tasks / n : groups, j = i / n;
+  if (j >= c) {
+    return false;
+  }
+  k = i % n;
+  g0 = j * groups / c;
+  g1 = (j + 1) * groups / c;
+  return true;
 }
 
 template <typename T,
@@ -974,7 +1000,8 @@ template <typename T,
           int LOCAL_EXPERTS = EXPERTS,
           int ACT = 0,
           int AQ = 0,
-          int FP8 = 0>
+          int FP8 = 0,
+          int SPLIT = 0>
 __device__ __forceinline__ void
     v41_moe_packed_hopper_impl(void const *x_ptr,
                                void const *w_ptr,
@@ -1006,6 +1033,70 @@ __device__ __forceinline__ void
   static_assert(EXPERT_LO >= 0 && EXPERT_LO + LOCAL_EXPERTS <= EXPERTS,
                 "the local experts must lie inside the routed range");
   int const active = mask[EXPERTS];
+  if constexpr (SPLIT) {
+    // patch 0049 (MPK_MOE_SPLIT=active): the EXPERT_STRIDE x OUT_N / ROWS tasks cut the step's useful experts (held
+    // here, a live token routed) by v41_moe_split_chunk, not one mask entry and a fixed ROWS each. out is the
+    // whole act. Another rank's expert gets no task: nothing reads its slots' act (the combine and the W2 take this
+    // rank's experts only).
+    static_assert(ACT && FMT == V41_PACKED_FP4 && ROWS % 32 == 0 && OUT_N % ROWS == 0 && K % 128 == 0,
+                  "SPLIT is on the W13 + SwiGLU mma path, whole 32-row groups");
+    extern __shared__ char smem[];
+    // the useful experts in mask order, as every task of the layer sees them: thread a tests mask entry a (the mask
+    // holds at most EXPERT_STRIDE = R x top-k), one round of loads; then a warp prefix. The list sits past the mma's
+    // rings, sums and the FP8 2 stage, so it outlives the call. smem: [0, 1] the two warps' counts, then the experts,
+    // then their slots.
+    static_assert(EXPERT_STRIDE <= 64, "the scan: two warps of mask entries");
+    // wire's block is 128, so two warps cover the mask; a shorter block cannot see every entry of a longer one
+    if (blockDim.x < active && blockDim.x < EXPERT_STRIDE) {
+      if (threadIdx.x == 0) {
+        asm("trap;");
+      }
+      return;
+    }
+    int *useful = reinterpret_cast<int *>(smem + v41_moe_w13_act_mma_smem(num_warps) +
+                                          (FP8 == 2 ? sizeof(T) * BATCH * ROWS : 0));
+    uint32_t *useful_slots = reinterpret_cast<uint32_t *>(useful + 2 + EXPERT_STRIDE);
+    int const a = threadIdx.x;
+    uint32_t mine = 0;
+    int e_a = 0;
+    if (a < active && a < EXPERT_STRIDE) {
+      e_a = mask[a];
+      if (e_a >= EXPERT_LO && e_a < EXPERT_LO + LOCAL_EXPERTS) {
+#pragma unroll
+        for (int b = 0; b < BATCH; b++) {
+          int const slot = b < num_rows ? routing[e_a * BATCH + b] : 0;
+          if (slot > 0) {
+            mine |= static_cast<uint32_t>(slot) << (4 * b);
+          }
+        }
+      }
+    }
+    unsigned const ballot = __ballot_sync(0xffffffffu, mine != 0);
+    if (warp < 2 && lane == 0) {
+      useful[warp] = __popc(ballot);
+    }
+    __syncthreads();
+    if (mine != 0) {
+      int const at = (warp ? useful[0] : 0) + __popc(ballot & ((1u << lane) - 1));
+      useful[2 + at] = e_a;
+      useful_slots[at] = mine;
+    }
+    __syncthreads();
+    int k, g0, g1;
+    bool const busy = v41_moe_split_chunk(column_task * EXPERT_STRIDE + expert_offset, useful[0] + useful[1],
+                                          EXPERT_STRIDE * (OUT_N / ROWS), OUT_N / 32, k, g0, g1);
+    int const e = busy ? useful[2 + k] : 0;
+    uint32_t const slots = busy ? useful_slots[k] : 0;
+    if (!busy) {
+      return;
+    }
+    int const col0 = 32 * g0;
+    size_t const base = static_cast<size_t>(e - EXPERT_LO) * N_FULL + col0;
+    v41_moe_w13_act_mma<T, BATCH, ROWS, K, TOPK, UP, OUT_N, AQ, FP8, 1>(
+        x, w + base * ROW_BYTES, s + base * (K / 32), slots, FP8 == 2 ? out : out + col0, limit, col0,
+        32 * (g1 - g0));
+    return;
+  } else
   for (int a = expert_offset; a < active; a += EXPERT_STRIDE) {
     int const e = mask[a];
     uint32_t slots = 0; // the live tokens routed to e, 4 bits each
@@ -1044,7 +1135,7 @@ __device__ __forceinline__ void
                         (ACT ? static_cast<size_t>(column_task) * ROWS : 0);
     if constexpr (ACT && FMT == V41_PACKED_FP4 && ROWS % 16 == 0 && K % 128 == 0) {
       v41_moe_w13_act_mma<T, BATCH, ROWS, K, TOPK, UP, OUT_N, AQ, FP8>(
-          x, w + base * ROW_BYTES, s + base * (K / 32), slots, out, limit, column_task);
+          x, w + base * ROW_BYTES, s + base * (K / 32), slots, out, limit, column_task * ROWS);
       continue;
     }
     // one live token routed here (a decode step, or an expert the others do
@@ -1102,7 +1193,7 @@ __device__ __forceinline__ void
       }
     }
   }
-}
+} // SPLIT 0: one mask entry and a fixed ROWS
 
 constexpr int V41_COMBINE_RING = 3; // the combine's cp.async stages a warp (2 chunks in flight past the one in use)
 

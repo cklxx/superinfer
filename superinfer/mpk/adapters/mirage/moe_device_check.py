@@ -143,12 +143,14 @@ def miss(got: torch.Tensor, want: torch.Tensor, plain: torch.Tensor) -> float:
     return float((got - plain).abs().mean()) / max(float((got - want).abs().mean()), 2**-133)
 
 
-def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS) -> ctypes.CDLL:
+def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS, split: bool = True) -> ctypes.CDLL:
+    """The harness on `tasks`' header; split: with the MPK_MOE_SPLIT=active entry points (headers from patch 0049)."""
     cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{tasks / 'hopper'}", f"-I{tasks / 'common'}",
            f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DMOE_HIDDEN={HIDDEN}", f"-DMOE_INTER={INTER}",
            f"-DMOE_EXPERTS={EXPERTS}", f"-DMOE_TOPK={TOPK}", f"-DMOE_LO={LO}", f"-DMOE_LOCAL={LOCAL}",
-           f"-DLIN_K={LIN_K}", f"-DLIN_N={LIN_N}", f"-DMOE_SHARED_INTER={SHARED_INTER}", f"-DMOE_AQ={int(AQ)}", f"-DMOE_FP8={int(FP8)}", str(HARNESS),
+           f"-DLIN_K={LIN_K}", f"-DLIN_N={LIN_N}", f"-DMOE_SHARED_INTER={SHARED_INTER}", f"-DMOE_AQ={int(AQ)}", f"-DMOE_FP8={int(FP8)}",
+           f"-DMOE_SPLIT={int(split)}", str(HARNESS),
            "-o", str(out)]
     host = shutil.which("g++-14")  # nvcc 12.8 rejects gcc 15
     if host:
@@ -164,7 +166,35 @@ def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS) -> ctypes.CD
         lib.moe_act_ref_run.argtypes = lib.moe_act_run.argtypes
     lib.linear_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 4 + [ctypes.c_int] * 2 + [ctypes.c_float]
     lib.combine_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 9 + [ctypes.c_int] * 2
+    if split:
+        lib.moe_act_split_run.argtypes = lib.moe_act_run.argtypes
+        lib.moe_split_cover.argtypes = [ctypes.c_int] * 3 + [ctypes.c_void_p]
+    lib.split = split
     return lib
+
+
+def split_cover(lib: ctypes.CDLL) -> tuple[bool, str]:
+    """MPK_MOE_SPLIT=active's mapping (v41_moe_split_chunk, the header's code): for every n of 1 .. 48 useful experts,
+    T of 108 / 480 tasks (world-4 TP, EP R 5) and G of 18 / 72 32-column groups (I 576 / 2304), each (expert, group)
+    is taken by exactly one task, the tail chunks and the idle tasks past n c included; and for each static split of Y
+    column tasks a W13 grid could have (Y | G, Y | T), no chunk is wider than G / Y when n <= T / Y, so the task's
+    ROWS (the static width) bounds it."""
+    bad, bounds = [], 0
+    for tasks in (108, 480):
+        for groups in (18, 72):
+            for n in range(1, 49):
+                count = torch.zeros(n * groups, dtype=torch.int32)
+                most = lib.moe_split_cover(tasks, groups, n, _p(count))
+                if not bool((count == 1).all()):
+                    bad.append(f"T {tasks} G {groups} n {n}: {int((count == 0).sum())} unwritten, "
+                               f"{int((count > 1).sum())} written twice")
+                for y in (y for y in range(1, groups + 1) if groups % y == 0 and tasks % y == 0):
+                    if n <= tasks // y:
+                        bounds += 1
+                        if most > groups // y:
+                            bad.append(f"T {tasks} G {groups} n {n}: a {most}-group chunk past Y {y}'s {groups // y}")
+    return not bad, (f"every (expert, group) one task for n 1..48, T 108 / 480, G 18 / 72; chunks within the static "
+                     f"width in {bounds} (T, G, Y, n)" if not bad else "; ".join(bad[:4]))
 
 
 def _p(t: torch.Tensor | None) -> ctypes.c_void_p:
@@ -306,6 +336,8 @@ def check_act(lib: ctypes.CDLL, case: Case, weights: dict, linear: PackedWeight,
     for e, t in table[LO:LO + LOCAL].nonzero().tolist():
         local[t, int(table[LO + e, t]) - 1] = True
     actq = [0, True]  # bytes off fp8_rows(the bf16 act), dead rows untouched
+    split = [0, True]  # SPLIT: bytes off the static split's on held live slots, the other slots untouched
+    held = local & (torch.arange(case.rows) < case.live)[:, None]
     for limit in (LIMIT, 0.0):
         out = torch.full((case.rows, TOPK, INTER), SENTINEL, dtype=torch.bfloat16)
         # FP8: the FP8 mma with a bf16 act out (the header's FP8 1), then its actq epilogue against that act
@@ -332,9 +364,25 @@ def check_act(lib: ctypes.CDLL, case: Case, weights: dict, linear: PackedWeight,
             n = INTER + INTER // 32  # the codes and scales (the padding past them is no one's)
             actq[0] += int((aq[: case.live, :, :n] != ref[..., :n]).sum())
             actq[1] &= bool((aq[case.live:] == FP8_FILL).all())
+        if lib.split:  # MPK_MOE_SPLIT=active (patch 0049): the same bits, whatever the cut
+            ref = aq if FP8 else out
+            fill = FP8_FILL if FP8 else SENTINEL
+            n = INTER + INTER // 32 if FP8 else INTER  # actq: the codes and scales
+            bits = (lambda t: t[..., :n]) if FP8 else (lambda t: t.view(torch.int16))
+            # the case's width (chunks of a group or two here), then one column task a slot (chunks of many)
+            for width in (192 if case.cols % 32 else case.cols, INTER):
+                sp = torch.full_like(ref, fill)
+                rc = lib.moe_act_split_run(case.rows, width, _p(xd), _p(weight.codes), _p(weight.scale), _p(table),
+                                           _p(mask), _p(sp), case.live, threads, limit)
+                if rc != 0:
+                    raise RuntimeError(f"moe_act_split_run: CUDA error {rc}")
+                split[0] += int((bits(sp)[held] != bits(ref)[held]).sum())
+                split[1] &= bool((sp[~held] == fill).all())
     rows.append(("experts_w13+act", res[0][0], res[0][1], res[0][2], past, res[1][1]))
     if FP8:
         rows.append(("experts_w13+act actq", actq[0], 0.0, actq[1], 0, 0.0))
+    if lib.split:
+        rows.append(("experts_w13+act split", split[0], 0.0, split[1], 0, 0.0))
     xl = torch.randn(case.rows, LIN_K, generator=g).bfloat16()
     gate_up = _matmul(SimpleNamespace(weight=lambda op: linear), SimpleNamespace(weights={"w": (LIN_N, LIN_K)},
                                                                                   repeat=1), xl[: case.live])
@@ -431,12 +479,14 @@ def cases(lib: ctypes.CDLL, arch: str, a: argparse.Namespace, g: torch.Generator
         if case.kind == "act":
             for task, diff, ratio, dead, past, unclamped in check_act(lib, case, weights, linear, a.threads,
                                                                       g):
-                if task.endswith("actq"):  # diff: bytes off
+                if task.endswith(("actq", "split")):  # diff: bytes off
                     good = diff == 0 and dead
                     ok &= good
-                    show and print(f"MOE-DEVICE-CHECK {task} {case.name}: {'ok' if good else 'FAIL'} {diff} bytes "
-                          f"off fp8_rows(the FP8 mma's bf16 act), clamped and not; dead rows "
-                          f"{'untouched' if dead else 'WRITTEN'}")
+                    show and print(f"MOE-DEVICE-CHECK {task} {case.name}: {'ok' if good else 'FAIL'} {diff} "
+                          + ("bytes off fp8_rows(the FP8 mma's bf16 act), clamped and not; dead rows "
+                             f"{'untouched' if dead else 'WRITTEN'}" if task.endswith("actq") else
+                             f"values off the static split's (MPK_MOE_SPLIT=active, the case's width and one task "
+                             f"a slot) on the live slots this rank holds, clamped and not; the other slots {'untouched' if dead else 'WRITTEN'}"))
                     continue
                 good = ratio <= BOUND and dead and (past == 0 or unclamped > 1)
                 ok &= good
@@ -485,6 +535,9 @@ def main(argv: list[str] | None = None) -> int:
             weights = {True: experts(g, True), False: experts(g, False)}
             linear = dense(g)
             ok = cases(lib, arch, a, g, weights, linear, True)
+            covered, detail = split_cover(lib)
+            ok &= covered
+            print(f"MOE-DEVICE-CHECK split mapping: {'ok' if covered else 'FAIL'} {detail}")
             if AQ:
                 missed = min(AQ_MISS)
                 ok &= missed >= 2
@@ -498,7 +551,7 @@ def main(argv: list[str] | None = None) -> int:
                 (base / "hopper" / Path(HEADER).name).write_bytes(subprocess.run(
                     ["git", "show", f"{a.baseline}:{HEADER}"], check=True, capture_output=True,
                     cwd=HERE.parents[3]).stdout)
-                old = build(compiler, arch, Path(tmp) / "base.so", tasks=base)
+                old = build(compiler, arch, Path(tmp) / "base.so", tasks=base, split=False)
                 ours = OUTPUTS[:]
                 OUTPUTS.clear()
                 g = torch.Generator().manual_seed(a.seed)
