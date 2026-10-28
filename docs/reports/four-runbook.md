@@ -132,7 +132,7 @@ It prints the plan first, then `STEP <n> <name>: …` as each step starts and en
 | 7 | dspark | 15 | 30 | `DSPARK_BASE=1 node-dspark.sh`: the in-kernel DSpark step graph at world 4, held to MPK's own non-speculative greedy on step 6's prompts, its greedy prefix against step 6's reference (its own cap is 25) | `DSPARK-STEP:` |
 | 8 | dspark-k | 22 | 40 | `node-dspark-k.sh`: the step graph again at k=4 and k=3 (`DSPARK_BASE=0`, held to step 7's non-speculative ids through `DSPARK_BASELINE`), one launch each, its own load (warm in the page cache after step 7) and compile, `DSPARK_CAP_MIN` 18 each: step(R) at R = 5 and 4 beside step 7's R = 6 and its base's R = 1 | `DSPARK-K:` (after `DSPARK-K <k>: DSPARK-STEP: …` lines) |
 | 9 | dspark-profile | 15 | 30 | `node-profile.sh --dspark`: the DSpark step graph in a profiling build (MPK_PROFILE=1, DSPARK_BASE=0, 64 out, prompts 2, 4 and 6 recorded), decoded by mpk_profile per verify-and-draft pass; rank 0's raw profile kept as `raw-rank0.tar.zst` | `MPK-PROFILE dspark:` |
-| 10 | prefill-skip | 30 | 45 | `node-dspark.sh` twice, `MPK_PREFILL_SKIP=0` then `=1` (`DSPARK_BASE=0`, held to step 7's non-speculative ids, cap 20 each), then `prefill_skip_ab.py`: a prefill pass before the prompt's last skipping the draft and back parts (`wire.prefill_skip`, DeepInfer's prefill_only draft) must leave every decoded id and the accept histogram as they were, TTFT beside; gated by the budget like ref-full | `PREFILL-SKIP-AB:` |
+| 10 | prefill-skip | 45 | 65 | `node-dspark.sh` three times, `MPK_PREFILL_SKIP=0`, `=1`, then `=1` with `MPK_PREFILL_ROWS=8` (`DSPARK_BASE=0`, held to step 7's non-speculative ids, cap 20 each), then `prefill_skip_ab.py --rows`: a prefill pass before the prompt's last skipping the draft and back parts (`wire.prefill_skip`, DeepInfer's prefill_only draft) must leave every decoded id and the accept histogram as they were; 8-row prefill chunks (the target and the front at 8 rows, a verify pass still k + 1) every decoded id and the decode passes' histogram (`decode_hist`); TTFT and the 8-row plan's ITL beside, the ITL deciding whether `MPK_PREFILL_ROWS=8` becomes the default; gated by the budget like ref-full | `PREFILL-SKIP-AB:` |
 | 11 | bench | 25 | 95 | `node-run.sh four --bench-only`: 2048 + 256, BENCH_WARMUP=2, `--alpha-report` from step 3 when it passed, the hang watch, the evidence; the default MoE layout, so it waits for the background TP rank cache | `NODE-RUN four:` |
 | 12 | bench-ep | 25 | 45 | the bench with `MPK_MOE_LAYOUT=ep` (whole experts per rank) from RANK_CACHE, the plain `--fetch-only` | `NODE-RUN four:` |
 | 13 | profile | 20 | 30 | `node-profile.sh` (a load and a compile before its first token: ~6.5 + ~5 min in run 2; its own cap is 25, so its FAIL line lands before this timeout); it keeps rank 0's raw profile as `raw-rank0.tar.zst` | `MPK-PROFILE:` |
@@ -176,15 +176,15 @@ The background jobs have no step of their own: before the summary, `PULL backgro
 tp-cache.log, act-quant.log and `<run>/act-quant/` (the L2, L4 and L4-kv json the act_quant scoring reads).
 
 The estimates add up to 267 min without the four budget-gated steps (prefill-skip, ref-full, profile-prefetch,
-bench-local) and 382 min with them; the default budget runs 297 of them. Copying the source in and pulling the tarball
-out add about 15 min. At $23.93/h that is about $124 (312 min) or $158 (397 min); at the $14.90/h of the last France
-host, $77 or $99. This is longer than stage four's T+130, so size the rental to the plan. `NODE_RUN3_BUDGET_MIN`
-(default 310, counted from `NODE_T0`) only decides the gated steps, prefill-skip, ref-full, profile-prefetch and
+bench-local) and 397 min with them; the default budget runs 312 of them. Copying the source in and pulling the tarball
+out add about 15 min. At $23.93/h that is about $130 (327 min) or $164 (412 min); at the $14.90/h of the last France
+host, $81 or $102. This is longer than stage four's T+130, so size the rental to the plan. `NODE_RUN3_BUDGET_MIN`
+(default 315, counted from `NODE_T0`) only decides the gated steps, prefill-skip, ref-full, profile-prefetch and
 bench-local, in that order: each runs when T+now, plus its estimate, plus the later steps' estimates without the other
 gated ones fit in the budget. Otherwise it is `SKIP no time: …`. With the estimates met, prefill-skip starts at T+131
-and needs 131 + 30 + 136 = 297; ref-full (337), profile-prefetch (317) and bench-local (322) would start at T+294, so
-at the default 310 they are skipped. When an earlier step runs long, prefill-skip goes too, and ref-full takes its
-place if it then fits (T+307). `NODE_RUN3_BUDGET_MIN=382` runs them all.
+and needs 131 + 45 + 136 = 312; ref-full (352), profile-prefetch (332) and bench-local (337) would start at T+309, so
+at the default 315 they are skipped. When an earlier step runs long, prefill-skip goes too, and ref-full takes its
+place if it then fits (T+307). `NODE_RUN3_BUDGET_MIN=397` runs them all.
 A timeout is the step's own cap, not the plan's. Nothing in the plan destroys the instance:
 the coordinator destroys it at the rented time, whatever is still running.
 

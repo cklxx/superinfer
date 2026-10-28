@@ -72,6 +72,13 @@ static_assert(MPK_MAX_TOKENS_PER_REQUEST >= 1 &&
 // Room left for one request in a batch that already holds `num_tokens` rows.
 #define MPK_TOKEN_ROOM(num_tokens)                                             \
   min(MPK_MAX_TOKENS_PER_REQUEST, MPK_MAX_NUM_BATCHED_TOKENS - (num_tokens))
+// SuperInfer (MPK_PREFILL_ROWS): a spec-decode verify pass's rows, K + 1, when
+// the kernel is wider than that for its prefill chunks (the DSpark step graph
+// at 8 rows: prefill feeds 8 prompt tokens a pass, decode K + 1). Default: the
+// request's room, as before.
+#ifndef MPK_SPEC_DECODE_ROWS
+#define MPK_SPEC_DECODE_ROWS MPK_MAX_TOKENS_PER_REQUEST
+#endif
 
 #if defined(MIRAGE_GRACE_HOPPER)
 #define WORKER_NUM_THREADS 256
@@ -491,11 +498,12 @@ __device__ __forceinline__ bool
         // Decode requests
 #ifdef MPK_SPEC_DECODE
         // Eagle3 / spec-decode: feed K+1 candidate tokens (1 bonus + K drafts)
-        // per decode iter. mbt is compile-time set to K+1.
+        // per decode iter: MPK_SPEC_DECODE_ROWS, mbt unless prefill is wider.
         // SuperInfer: no further than the sequence's end: the tokens past
         // max_seq_length are the next request's row (and pages past the
         // request's own); the finalize commits at most up to it (v41_committed)
-        num_new_tokens = min(MPK_TOKEN_ROOM(num_tokens), config.max_seq_length - step);
+        num_new_tokens = min(min(MPK_SPEC_DECODE_ROWS, MPK_TOKEN_ROOM(num_tokens)),
+                             config.max_seq_length - step);
 #else
         num_new_tokens = min(1, MPK_TOKEN_ROOM(num_tokens));
 #endif
