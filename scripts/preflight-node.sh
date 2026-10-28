@@ -161,9 +161,12 @@ if [ "$count" = "$CARDS" ] && [ -z "$bad" ]; then row OK gpus "$count x sm90, >=
 else row FAIL gpus "$count visible (need $CARDS), not sm90/140 GB: ${bad:-none} — wrong instance, destroy it"; fi
 if (( MULTI )); then
   # GPU rows and the first CARDS columns only: the columns after them are CPU/NUMA affinity
-  links=$(nvidia-smi topo -m 2>/dev/null | awk -v c="$CARDS" '/^GPU[0-9]+[ \t]/ {for (i = 2; i <= c + 1; i++) if ($i != "X" && $i !~ /^NV[0-9]+$/) bad++; n++} END {print n + 0, bad + 0}')
+  topo=$(nvidia-smi topo -m 2>/dev/null)
+  links=$(awk -v c="$CARDS" '/^GPU[0-9]+[ \t]/ {for (i = 2; i <= c + 1; i++) if ($i != "X" && $i !~ /^NV[0-9]+$/) bad++; n++} END {print n + 0, bad + 0}' <<< "$topo")
+  # the GPU-to-GPU block of the matrix on one line in the FAIL row, so setup.log shows the host's fabric (run 5: pairs)
+  matrix=$(awk -v c="$CARDS" '/^GPU[0-9]+[ \t]/ {printf "%s%s", sep, $1; for (i = 2; i <= c + 1; i++) printf " %s", $i; sep = " | "}' <<< "$topo")
   if [ "$links" = "$CARDS 0" ]; then row OK fabric "all $((CARDS * (CARDS - 1))) peer links NVLink"
-  else row FAIL fabric "nvidia-smi topo -m: '${links}' (rows, non-NVLink links) — wrong instance, destroy it"; fi
+  else row FAIL fabric "${links% *} GPU rows, ${links#* } peer links not NVLink: ${matrix:-no topo matrix} — wrong instance, destroy it"; fi
 fi
 
 # 8. the source revision the report will carry
