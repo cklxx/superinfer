@@ -24,7 +24,7 @@ index 354463ab..ae4987ec 100644
    // SM100 Tasks
    TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task
 diff --git a/src/kernel/graph.cc b/src/kernel/graph.cc
-index 8e03920e..8ec43b4f 100644
+index 1ba55762..57bb6791 100644
 --- a/src/kernel/graph.cc
 +++ b/src/kernel/graph.cc
 @@ -834,7 +834,8 @@ void Graph::register_task_for_op(KNOperator const *op,
@@ -54,7 +54,7 @@ index 8e03920e..8ec43b4f 100644
    } else if (name == "v41_linear_packed_sm90") {
      int variant_id =
          task_register->register_v41_linear_packed_sm90_task(customized->bgraph, params);
-@@ -933,6 +937,11 @@ void Graph::register_task_for_op(KNOperator const *op,
+@@ -935,6 +939,11 @@ void Graph::register_task_for_op(KNOperator const *op,
      int variant_id =
          task_register->register_v41_dspark_accept_sm90_task(customized->bgraph, params);
      task_config[op] = std::make_tuple(2, 3, TASK_V41_DSPARK_ACCEPT_SM90, variant_id);
@@ -66,7 +66,7 @@ index 8e03920e..8ec43b4f 100644
    } else if (name == "v41_prefetch_sm90") {
      // a dependency token and the weights to prefetch -> a dummy output (patch 0046)
      int variant_id =
-@@ -1174,16 +1183,18 @@ void Graph::register_task_for_op(KNOperator const *op,
+@@ -1176,16 +1185,18 @@ void Graph::register_task_for_op(KNOperator const *op,
    } else if (name == "nvshmem_oneshot_allreduce") { // superinfer patch 0030
      int variant_id = task_register->register_nvshmem_oneshot_allreduce_task(
          customized->bgraph, params);
@@ -88,7 +88,7 @@ index 8e03920e..8ec43b4f 100644
      // a DSpark Markov step's argmax slots, the buffer, the markov embed table
      // -> the step's token, the next step's embedding row: a variant of the
 diff --git a/src/kernel/task_register.cc b/src/kernel/task_register.cc
-index 3034ca62..02f3c0ec 100644
+index 97857497..5eb4cb12 100644
 --- a/src/kernel/task_register.cc
 +++ b/src/kernel/task_register.cc
 @@ -4711,10 +4711,14 @@ int TaskRegister::register_nvshmem_allgather_strided_put_task(
@@ -143,8 +143,8 @@ index 3034ca62..02f3c0ec 100644
 -  // [E, rows] int32, active experts [E + 1] int32. grid (1, 1, 1).
 +  // params: [routed_scaling_factor bits]. inputs: logits [rows, STRIDE] bf16, correction bias [E] fp32, and with the
 +  // confidence cap (patch 0051) the live row count int32 (1,). outputs: weights [rows, K] fp32, routing indices
-+  // [E, rows] int32, active experts [E + 1] int32. grid (1, 1, 1). With the cap, the live rows are the previous
-+  // launch's kept count, so rows past it route to nothing and the experts skip them.
++  // [E, rows] int32, active experts [E + 1] int32. grid (1, 1, 1). With the cap, a wide plan routes only
++  // min(kept count, the pass's tokens) rows; the rest route to nothing and the experts skip them.
    assert(params.size() == 1);
 +  bool const cap = bgraph.operators.size() == 6; // the count tensor is the third input
    std::vector<tb::TBInputOp *> input_ops, output_ops;
@@ -153,22 +153,25 @@ index 3034ca62..02f3c0ec 100644
    assert(input_ops[0]->dtensor.num_dims == 2);
    assert(input_ops[1]->dtensor.num_dims == 1);
    assert(input_ops[1]->dtensor.data_type == type::DT_FLOAT32);
-@@ -5803,7 +5816,13 @@ int TaskRegister::register_v41_router_topk_sm90_task(
+@@ -5803,8 +5816,16 @@ int TaskRegister::register_v41_router_topk_sm90_task(
    code.e("    task_desc->output_ptrs[0],");
    code.e("    task_desc->output_ptrs[1],");
    code.e("    task_desc->output_ptrs[2],");
--  code.e("    $,", rows);
++  // rows stays the routing map's stride; the cap only bounds the rows routed (on a wide plan, see the header)
+   code.e("    $,", rows);
+-  code.e("    __int_as_float($));", params[0]); // the exact fp32 bits
++  code.e("    __int_as_float($),", params[0]); // the exact fp32 bits
 +  if (cap) {
 +    assert(input_ops[2]->dtensor.data_type == type::DT_INT32);
 +    code.e("    static_cast<int const *>(task_desc->input_ptrs[2]),");
 +  } else {
-+    // batch 1: the first request starts at token 0, so qo_indptr[1] is the pass's row count (v41_step)
-+    code.e("    runtime_config.qo_indptr_buffer + 1,");
++    code.e("    nullptr,");
 +  }
-   code.e("    __int_as_float($));", params[0]); // the exact fp32 bits
++  code.e("    runtime_config.qo_indptr_buffer);");
    return register_task_variant(TASK_V41_ROUTER_TOPK_SM90, code.to_string());
  }
-@@ -6324,12 +6343,13 @@ int TaskRegister::register_v41_index_q_prep_sm90_task(
+ 
+@@ -6324,12 +6345,13 @@ int TaskRegister::register_v41_index_q_prep_sm90_task(
  int TaskRegister::register_v41_index_k_store_sm90_task(
      threadblock::Graph const &bgraph, std::vector<int> const &params) {
    // params: [rotary_dim, ratio, page_size, interleaved, kv_group, eps bits].
@@ -186,7 +189,7 @@ index 3034ca62..02f3c0ec 100644
    int head_dim = v41_dim(input_ops[0], 1), rotary_dim = params[0];
    assert(v41_dim(input_ops[1], 0) == head_dim);
    assert(v41_dim(input_ops[2], 1) == rotary_dim / 2);
-@@ -6361,13 +6381,20 @@ int TaskRegister::register_v41_index_k_store_sm90_task(
+@@ -6361,13 +6383,20 @@ int TaskRegister::register_v41_index_k_store_sm90_task(
    code.e("    runtime_config.qo_indptr_buffer,");
    code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[4]);
    code.e("    runtime_config.paged_kv_last_page_len_buffer[$],", params[4]);
@@ -208,7 +211,7 @@ index 3034ca62..02f3c0ec 100644
    // inputs: the projection [1, ratio > 1 ? 2 * head_dim : head_dim] bf16
    // ([Gate | A] for C2), compressor.norm [head_dim] bf16, cos, sin
    // [max_pos, rotary_dim / 2]. outputs: compressed records [P, PS, RECORD]
-@@ -6376,8 +6403,11 @@ int TaskRegister::register_v41_kv_compress_sm90_task(
+@@ -6376,8 +6405,11 @@ int TaskRegister::register_v41_kv_compress_sm90_task(
    assert(params.size() == 6);
    int rotary_dim = params[0], ratio = params[1];
    assert(ratio == 1 || ratio == 2);
@@ -221,7 +224,7 @@ index 3034ca62..02f3c0ec 100644
    int head_dim = v41_dim(output_ops[1], 1);
    assert(v41_dim(input_ops[0], 1) == (ratio > 1 ? 2 : 1) * head_dim);
    assert(v41_dim(input_ops[1], 0) == head_dim);
-@@ -6413,7 +6443,13 @@ int TaskRegister::register_v41_kv_compress_sm90_task(
+@@ -6413,7 +6445,13 @@ int TaskRegister::register_v41_kv_compress_sm90_task(
    code.e("    runtime_config.qo_indptr_buffer,");
    code.e("    runtime_config.paged_kv_indptr_buffer[$],", params[4]);
    code.e("    runtime_config.paged_kv_last_page_len_buffer[$],", params[4]);
@@ -236,7 +239,7 @@ index 3034ca62..02f3c0ec 100644
    return register_task_variant(TASK_V41_KV_COMPRESS_SM90, code.to_string());
  }
  
-@@ -6870,6 +6906,35 @@ int TaskRegister::register_v41_dspark_confidence_sm90_task(
+@@ -6925,6 +6963,35 @@ int TaskRegister::register_v41_dspark_confidence_sm90_task(
    return register_task_variant(TASK_V41_DSPARK_CONFIDENCE_SM90, code.to_string());
  }
  
@@ -272,7 +275,7 @@ index 3034ca62..02f3c0ec 100644
  int TaskRegister::register_v41_dspark_golden_sm90_task(
      threadblock::Graph const &bgraph, std::vector<int> const &params) {
    // params: []. inputs: accepted count [1] int32 (accepted drafts + 1, from
-@@ -7347,9 +7412,16 @@ int TaskRegister::register_v41_hc_norm_sm90_task(
+@@ -7402,9 +7469,16 @@ int TaskRegister::register_v41_hc_norm_sm90_task(
  // H], tiled as the partial. params [world, rank]. A variant of 0030's type.
  int TaskRegister::register_nvshmem_oneshot_allreduce_hc_post_task(
      threadblock::Graph const &bgraph, std::vector<int> const &params) {
@@ -290,7 +293,7 @@ index 3034ca62..02f3c0ec 100644
    for (int i : {0, 2}) {
      assert(input_ops[i]->input_map.x == 1 && input_ops[i]->input_map.y == -1 &&
             input_ops[i]->input_map.z == -1);
-@@ -7384,16 +7456,18 @@ int TaskRegister::register_nvshmem_oneshot_allreduce_hc_post_task(
+@@ -7439,16 +7513,18 @@ int TaskRegister::register_nvshmem_oneshot_allreduce_hc_post_task(
    int output_stride = static_cast<int>(kn_input_op->input_strides[0]);
    mirage::transpiler::CodeKeeper c;
    c.inc_indent();
@@ -313,8 +316,12 @@ index 3034ca62..02f3c0ec 100644
    }
    c.e("  task_desc->output_ptrs[0],");
    c.e("  task_desc->output_ptrs[1],");
-@@ -7404,8 +7478,9 @@ int TaskRegister::register_nvshmem_oneshot_allreduce_hc_post_task(
-         "runtime_config.qo_indptr_buffer[0]));",
+@@ -7456,11 +7532,12 @@ int TaskRegister::register_nvshmem_oneshot_allreduce_hc_post_task(
+   // the hc tasks' row bound (0019); batch 1: 1
+   if (batch_size > 1) {
+     c.e("  min($, runtime_config.qo_indptr_buffer[1] - "
+-        "runtime_config.qo_indptr_buffer[0]));",
++        "runtime_config.qo_indptr_buffer[0]),",
          batch_size);
    } else {
 -    c.e("  1);");
@@ -324,3 +331,15 @@ index 3034ca62..02f3c0ec 100644
    return register_task_variant(TASK_NVSHMEM_ONESHOT_ALLREDUCE, c.to_string());
  }
  
+diff --git a/src/kernel/runtime.cc b/src/kernel/runtime.cc
+index b630231d..278c426e 100644
+--- a/src/kernel/runtime.cc
++++ b/src/kernel/runtime.cc
+@@ -1952,6 +1952,7 @@ TaskGraphResult print_task_graph(
+   task_type_to_name[TASK_V41_DSPARK_ACCEPT_SM90] = "TASK_V41_DSPARK_ACCEPT_SM90";
+   task_type_to_name[TASK_V41_DSPARK_COLLECT_SM90] = "TASK_V41_DSPARK_COLLECT_SM90";
+   task_type_to_name[TASK_V41_PREFETCH_SM90] = "TASK_V41_PREFETCH_SM90";
++  task_type_to_name[TASK_V41_DSPARK_CONF_CAP_SM90] = "TASK_V41_DSPARK_CONF_CAP_SM90";
+   task_type_to_name[TASK_V41_HC_EXPAND_SM90] = "TASK_V41_HC_EXPAND_SM90";
+   task_type_to_name[TASK_V41_HC_PRE_APPLY_SM90] = "TASK_V41_HC_PRE_APPLY_SM90";
+   task_type_to_name[TASK_V41_HC_PRENORM_SM90] = "TASK_V41_HC_PRENORM_SM90";
