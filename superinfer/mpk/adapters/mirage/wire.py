@@ -139,6 +139,9 @@ UNWIRED_GLUE: dict[str, str] = {}
 
 # V4.1 constants the wiring needs that the plan does not carry as dimensions.
 V41_ROPE_INTERLEAVED = True  # superinfer/kernels/fused/rope_cast.py: the SM90 inverse RoPE is interleaved
+# heads per attend_merge task (grid.x = heads / ATTN_MERGE_HEADS): a head's merge reads only its own partials, so the
+# grid spreads the same sums over more tasks (16 heads a rank: 8 tasks a row, 4070 cold 4.90 -> 2.33 us a task)
+ATTN_MERGE_HEADS = 2
 
 # The V4.1 glue ops that read a RoPE table, and the tables: DeepInfer's (hugging_face/config.py _win_spec,
 # _compress_spec; layers/rotary_embedding.py). A window-only layer rotates at rope_theta, base RoPE (the gpt-level
@@ -1166,10 +1169,14 @@ def _attend_merge(w: _Wiring, op: Any) -> None:
         (dst,) = rope.outputs
         out, rope = w.output(rope, dst), {"cos": w.weight(rope, "cos"), "sin": w.weight(rope, "sin"),
                                           "pos_base": _pos_base(w, rope), **_rope_args(w)}
-    w.pk.v41_sparse_mla_merge_layer(input=(w.input(op, "partial"), w.env["partial_lse"]),
-                                    sink=w.weight(op, "attn_sink"), output=out,
-                                    grid_dim=(heads // 8 if heads % 8 == 0 else 1, rows, 1), block_dim=BLOCK,
-                                    rope=rope)
+    w.pk.v41_sparse_mla_merge_layer(
+        input=(w.input(op, "partial"), w.env["partial_lse"]),
+        sink=w.weight(op, "attn_sink"),
+        output=out,
+        grid_dim=(heads // ATTN_MERGE_HEADS if heads % ATTN_MERGE_HEADS == 0 else 1, rows, 1),
+        block_dim=BLOCK,
+        rope=rope,
+    )
 
 
 def _index_logits(w: _Wiring, op: Any) -> None:
