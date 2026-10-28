@@ -304,6 +304,29 @@ __device__ __forceinline__ int
   return first_live_token / block_size;
 }
 
+// SuperInfer: a step commits `advance` tokens at row[step + 1 .. step +
+// advance] (a spec-decode step its whole accepted block); the request ends at
+// the first EOS among them, not only an EOS in the last. The offset of that
+// first EOS past the prompt and inside the sequence, 0 if none.
+__device__ __forceinline__ int v41_first_eos(RuntimeConfig const &config,
+                                             long long const *row,
+                                             int step,
+                                             int advance,
+                                             int prompt_len) {
+  for (int j = 1; j <= advance && step + j < config.max_seq_length; j++) {
+    if (step + j >= prompt_len && row[step + j] == config.eos_token_id) {
+      return j;
+    }
+  }
+  return 0;
+}
+
+// SuperInfer: a step's committed count clamped to the sequence, so the step
+// stops at max_seq_length - 1 (a spec-decode step's K + 1 overshot it).
+__device__ __forceinline__ int v41_committed(RuntimeConfig const &config, int step, int advance) {
+  return min(advance, config.max_seq_length - 1 - step);
+}
+
 #ifdef MODE_OFFLINE
 // TODO: parallelize this processing
 __device__ __forceinline__ bool
@@ -354,15 +377,22 @@ __device__ __forceinline__ bool
       config.step[request_id] = step + num_tokens;
       int step_advance = num_tokens;
 #endif
+      // SuperInfer: the committed tokens stop at max_seq_length - 1
+      // (v41_committed), and an EOS anywhere in them ends the request there,
+      // the step truncated to it (v41_first_eos)
+      step_advance = v41_committed(config, step, step_advance);
+      int const eos_at = v41_first_eos(
+          config, config.tokens + request_id * MPK_MAX_SEQ_LENGTH, step, step_advance, prompt_len);
+      if (eos_at > 0) {
+        step_advance = eos_at;
+      }
+      config.step[request_id] = step + step_advance;
       // SuperInfer: MPK_ENABLE_PROFILING records only; it must not end a request after one iteration (upstream did,
       // so a profiling launch stopped after its first iteration with no output ids). MPK_TEST_MODE still does.
 #if defined(MPK_TEST_MODE)
       if (true)
 #else
-      if ((step + step_advance + 1 >= config.max_seq_length) ||
-          ((config.tokens[request_id * MPK_MAX_SEQ_LENGTH + step +
-                          step_advance] == config.eos_token_id) &&
-           (step + step_advance >= prompt_len)))
+      if ((step + step_advance + 1 >= config.max_seq_length) || eos_at > 0)
 #endif
       {
         // Request is done
@@ -575,10 +605,14 @@ __device__ __forceinline__ bool
   }
   printf("\n");
 #endif
-  config.step[0] = step + config.new_token_nums[0];
+  // SuperInfer: the new tokens stop at max_seq_length - 1 (v41_committed),
+  // and any of them, not only the first, ends the step at that EOS
+  // (v41_first_eos; no prompt here: every new token counts)
+  int const advance = v41_committed(config, step, config.new_token_nums[0]);
+  int const eos_at = v41_first_eos(config, config.tokens, step, advance, 0);
+  config.step[0] = step + (eos_at > 0 ? eos_at : advance);
 
-  if ((step + 2 >= config.max_seq_length) ||
-      (config.tokens[step + 1] == config.eos_token_id)) {
+  if ((step + 2 >= config.max_seq_length) || eos_at > 0) {
     return false;
   } else {
     return true;
@@ -650,17 +684,21 @@ __device__ __forceinline__ bool
             config.output_tokens[qo_indptr + j];
       }
     }
-    config.step[row] = step + num_tokens;
+    // SuperInfer: the committed tokens stop at max_seq_length - 1
+    // (v41_committed), and an EOS anywhere in them ends the request there,
+    // the step truncated to it (v41_first_eos)
+    int const committed = v41_committed(config, step, num_tokens);
+    int const eos_at = v41_first_eos(
+        config, config.tokens + row * MPK_MAX_SEQ_LENGTH, step, committed, prompt_len);
+    int const advance = eos_at > 0 ? eos_at : committed;
+    config.step[row] = step + advance;
 
     // Per-step notification: release store so that all token buffer
     // writes happen-before, guaranteeing CPU sees complete token data
     // when it observes the updated step.
-    st_release_sys_i32(&config.pinned_step[row], (int32_t)(step + num_tokens));
+    st_release_sys_i32(&config.pinned_step[row], (int32_t)(step + advance));
 
-    bool done = (step + num_tokens + 1 >= config.max_seq_length) ||
-                ((config.tokens[row * MPK_MAX_SEQ_LENGTH + step + num_tokens] ==
-                  config.eos_token_id) &&
-                 (step + num_tokens >= prompt_len));
+    bool done = (step + advance + 1 >= config.max_seq_length) || eos_at > 0;
 
     if (done) {
       int rid = config.request_rids[i];
@@ -673,7 +711,7 @@ __device__ __forceinline__ bool
       }
       config.pinned_comp_request_id[comp_slot] = (int32_t)rid;
       config.pinned_comp_buffer_row[comp_slot] = (int32_t)row;
-      config.pinned_comp_final_step[comp_slot] = (int32_t)(step + num_tokens);
+      config.pinned_comp_final_step[comp_slot] = (int32_t)(step + advance);
       st_release_sys_i32(&config.pinned_comp_ready[comp_slot], 1);
       gpu_comp_tail++;
 

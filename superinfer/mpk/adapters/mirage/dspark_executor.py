@@ -47,6 +47,12 @@ COMPRESSED = dict(compress_ratios=[0, 2, 2, 1, 1, 0, 0, 0], kv_source_layer_ids=
                   index_source_layer_ids=[1, 3, 4], index_topk=8)
 
 
+def through_eos(ids: list[int], eos: int | None) -> list[int]:
+    """`ids` up to and including the first `eos`, all of them if none: the device ends a request at the first EOS
+    a step commits, wherever it sits in the accepted block (persistent_kernel.cuh v41_first_eos)."""
+    return ids if eos is None or eos not in ids else ids[:ids.index(eos) + 1]
+
+
 def write_fixture(root: Path, seed: int, compressed: bool = False) -> None:
     """Seeded tensor checkpoint, including all three actual draft decoder layers and heads. `compressed`: five main
     layers with COMPRESSED's CSA/HCA layout instead of three window-only ones."""
@@ -242,6 +248,7 @@ class Executor:
         curve: list[float] | None,
         forced_length: int | None = None,
         step_limit: int | None = None,
+        eos: int | None = None,
     ) -> tuple[dict, dict]:
         target = self.target
         target.free(0)
@@ -250,7 +257,8 @@ class Executor:
         output = [int(target.prefill(0, prompt).argmax())]
         ttft = (time.perf_counter() - t0) * 1000
         steps, host_steps = [], []
-        while len(output) < out and (step_limit is None or len(steps) < step_limit):
+        while (len(output) < out and (step_limit is None or len(steps) < step_limit)
+               and (eos is None or output[-1] != eos)):
             start = len(prompt) + len(output) - 1
             before = target.collective_count + self.draft.collective_count
             t0 = time.perf_counter()
@@ -273,7 +281,7 @@ class Executor:
                 str(layer): [target.observations[start + i]["expert_ids"][str(layer)] for i in range(length + 1)]
                 for layer in range(self.t["num_hidden_layers"])
             }
-            output.extend(target_ids[: accepted + 1])
+            output = through_eos(output + target_ids[: accepted + 1], eos)
             target.truncate(0, start + accepted + 1)
             duration = (time.perf_counter() - t0) * 1000
             count = target.collective_count + self.draft.collective_count - before
@@ -296,12 +304,12 @@ class Executor:
         self.draft.free(0)
         return dict(output_ids=output, ttft_ms=None, steps=steps), dict(ttft_ms=ttft, duration_ms=host_steps)
 
-    def base(self, prompt: list[int], out: int) -> list[int]:
+    def base(self, prompt: list[int], out: int, eos: int | None = None) -> list[int]:
         runtime = self.target
         runtime.free(0)
         runtime.observe(self.features)
         ids = [int(runtime.prefill(0, prompt).argmax())]
-        while len(ids) < out:
+        while len(ids) < out and (eos is None or ids[-1] != eos):
             ids.append(int(runtime.decode([0], [ids[-1]], [len(prompt) + len(ids) - 1])[0].argmax()))
         runtime.free(0)
         return ids
