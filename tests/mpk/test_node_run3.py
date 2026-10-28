@@ -35,6 +35,7 @@ STUBS = {
     "NODE_RUN_DSPARK_PROFILE": "echo 'MPK-PROFILE dspark: PASS 5.1 ms off, 5.3 ms on per position'",
     "NODE_RUN_BENCH_TILE512": "echo 'NODE-RUN four: PASS /bench-tile512'",
     "NODE_RUN_BENCH_TP": "echo 'NODE-RUN four: PASS /bench-tp'",
+    "NODE_RUN_PROFILE_PREFETCH": "echo 'NEXT-PREFETCH-AB: PASS 4 kinds and 1 prefetch kind(s)'",
     "NODE_RUN_BENCH_LOCAL": "echo 'BENCH-eight-W4A8: PASS DIAG local allreduce'; echo 'NODE-RUN four: FAIL evidence'; exit 1",
     "NODE_RUN_COLLECT": "echo 'COLLECT final: 0123456789abcdef0123456789abcdef  /w/collect-final.tar.gz 1G'",
 }
@@ -53,19 +54,19 @@ def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_s
     assert status == {"setup": "PASS", "selftest": "PASS", "alpha": "FAIL", "alpha-split": "PASS", "rank-cache": "PASS",
                       "ref-l2": "PASS", "ref-l4": "TIMEOUT", "index-fp4": "SKIP", "accept": "SKIP", "ref-full": "SKIP", "hop": "PASS", "profile": "PASS",
                       "bench": "PASS", "dspark": "PASS", "dspark-profile": "PASS", "bench-tile512": "PASS", "bench-tp": "PASS",
-                      "bench-local": "PASS", "collect": "PASS"}
-    assert "NODE-RUN3: plan 310 min estimated with the budget-gated accept, ref-full, bench-local, 200 without" in done.stdout
+                      "profile-prefetch": "PASS", "bench-local": "PASS", "collect": "PASS"}
+    assert "NODE-RUN3: plan 330 min estimated with the budget-gated accept, ref-full, profile-prefetch, bench-local, 200 without" in done.stdout
     assert "no time: T+0 + 45 min and the later ungated steps' estimates pass the budget T+30" in done.stdout
     assert "CONVERT: 306.1 GB in 1200 s (255 MB/s written)" in done.stdout
     assert "STORED-CACHE: PASS 4 ranks, 46080 strided tensors" in done.stdout  # the TP rank cache, after setup
     assert "CPU-ACT-QUANT: act_quant 1, layers 4 (stub)" in done.stdout  # started after ref-l4
     run = next((tmp_path / "runs").glob("node-run3-*"))
-    assert f"PULL 19 collect: {run}/19-collect.log" in done.stdout
+    assert f"PULL 20 collect: {run}/20-collect.log" in done.stdout
     assert f"PULL background: {run}/convert.log {run}/tp-cache.log {run}/act-quant.log {run}/act-quant\n" in done.stdout
     assert "REFERENCE-CHECK: PASS 2 layers, MPK_ALLREDUCE=oneshot" in done.stdout  # NVLS no, P2P atomics all pairs
     assert "NVSHMEM-SELFTEST: PASS 4 PEs, root 11" in done.stdout  # mpirun may run as root in every step
     assert done.returncode == 1
-    assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 14 PASS, 1 FAIL, 1 TIMEOUT, 3 SKIP of 19 steps")
+    assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 15 PASS, 1 FAIL, 1 TIMEOUT, 3 SKIP of 20 steps")
 
 
 def test_without_the_nvshmem_self_test_pass_the_megakernel_steps_are_skipped_by_name(tmp_path):
@@ -73,7 +74,8 @@ def test_without_the_nvshmem_self_test_pass_the_megakernel_steps_are_skipped_by_
     done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", NODE_RUN3_BUDGET_MIN="400",
                         **{**STUBS, "NODE_RUN_SELFTEST": f"echo '{line}'; exit 1"})
     assert [k for k, v in status.items() if v == "SKIP"] == ["dspark", "dspark-profile", "bench", "bench-tp", "profile",
-                                                             "ref-l2", "ref-l4", "index-fp4", "bench-tile512", "ref-full"]
+                                                             "ref-l2", "ref-l4", "index-fp4", "bench-tile512", "ref-full",
+                                                             "profile-prefetch"]
     assert status["bench-local"] == "PASS" and status["collect"] == "PASS" and status["accept"] == "PASS"
     assert f"accept.log {tmp_path}/ref-check/runs/accept-x " in done.stdout  # the PULL line: accept.json's directory
     assert f"STEP 8 bench: SKIP in 0 min (est 25): needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without " \
@@ -97,4 +99,4 @@ def test_unstubbed_setup_and_benches_go_through_node_run_and_fail_by_name_withou
     lines = {line.split(":")[0]: line for line in done.stdout.splitlines() if " min (est " in line}
     assert "(est 25): NODE-RUN four: FAIL T+30 gate: setup exited 1" in lines["STEP 1 setup"]
     assert "(est 25): NODE-RUN four: FAIL bench: BENCH-eight-W4A8: FAIL" in lines["STEP 8 bench"]
-    assert "(est 25): BENCH-eight-W4A8: FAIL" in lines["STEP 18 bench-local"]
+    assert "(est 25): BENCH-eight-W4A8: FAIL" in lines["STEP 19 bench-local"]

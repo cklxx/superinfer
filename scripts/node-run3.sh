@@ -43,6 +43,9 @@
 #                              then hop_criteria, warm and cold (~25 s each): the hop against the one-block time
 #                              of a last-arriver hc_post (e) and merge at R 1/5/8 (HOP-CRITERIA lines, not verdicts)
 #   ref-full      40    45     node-reference-check.sh --full, only if the budget holds it and the later ungated steps
+#   profile-prefetch 20 30     node-profile.sh again with MPK_NEXT_PREFETCH=1 (patch 0046), then prefetch_ab.py: the
+#                              prefetched kinds' exec per task off (profile) vs on, the prefetch task's own, the step;
+#                              gated by the budget like accept and ref-full (NEXT-PREFETCH-AB:)
 #   bench-local   25    95     the bench with W4A8_DIAG_LOCAL_ALLREDUCE=1, the collective A/B; last and gated by the
 #                              budget like accept and ref-full (BENCH-eight-W4A8:)
 #   collect        3    10     node-collect.sh final, WS=MODEL_DIR (COLLECT final:)
@@ -68,7 +71,9 @@
 # exports MPK_ALLREDUCE=oneshot (the one-shot P2P allreduce) to those steps; else they keep the default, nvls. The
 # choice prints as `NODE-RUN3: allreduce <nvls|oneshot> (<why>)` after step 2. hop is world 1, no collective.
 # Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [310] counts from NODE_T0 and only decides the gated steps
-# (accept, ref-full, bench-local): each runs when T+now, its estimate and the later ungated steps' fit.
+# (accept, ref-full, profile-prefetch, bench-local): each runs when T+now, its estimate and the later ungated steps'
+# fit. At the default 310, with the estimates met, profile-prefetch runs (it needs T+305) and bench-local is the one
+# skipped (it would need T+330); NODE_RUN3_BUDGET_MIN=330 runs both.
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
 # replaces a step's command, run with bash -c; NODE_RUN3_TIMEOUT_S, when set, is every step's timeout in seconds. The
 # desktop proof stubs the steps with them (tests/mpk/test_node_run3.py). --cpu goes to node-run.sh.
@@ -112,11 +117,12 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
   "bench-tile512|25|45|^NODE-RUN four: "
   "hop|5|10|^HOP-LATENCY: "
   "ref-full|40|45|^REFERENCE-CHECK full: "
+  "profile-prefetch|20|30|^NEXT-PREFETCH-AB: [A-Z]"
   "bench-local|25|95|^BENCH-eight-W4A8: "
   "collect|3|10|^COLLECT final: "
 )
-GATED="accept ref-full bench-local"  # run only when the budget holds them, in plan order
-MEGAKERNEL="ref-l2 ref-l4 ref-full profile bench dspark dspark-profile bench-tile512 bench-tp"  # world 4: need the self-test
+GATED="accept ref-full profile-prefetch bench-local"  # run only when the budget holds them, in plan order
+MEGAKERNEL="ref-l2 ref-l4 ref-full profile profile-prefetch bench dspark dspark-profile bench-tile512 bench-tp"  # world 4: need the self-test
 ALPHA_JSON=$RUN/alpha-measured-4xh200.json
 command_of() {  # the step's command, for bash -c
   local over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$1")"
@@ -149,7 +155,13 @@ command_of() {  # the step's command, for bash -c
     hop) echo "source scripts/node-env.sh && \"\$PY\" -m superinfer.mpk.adapters.mirage.hop_latency --out $RUN/hop" \
               "| tee $RUN/hop-latency.txt; for c in '' --cold; do \"\$PY\" -m" \
               "superinfer.mpk.adapters.mirage.hop_criteria --hop-log $RUN/hop-latency.txt \$c; done" ;;
-    profile) echo "bash scripts/node-profile.sh" ;;
+    profile) echo "NODE_RUNS=$(printf %q "$RUN") bash scripts/node-profile.sh" ;;
+    profile-prefetch)
+      local r
+      r=$(printf %q "$RUN")
+      echo "NODE_RUNS=$r MPK_NEXT_PREFETCH=1 PROFILE_TAG=prefetch bash scripts/node-profile.sh;" \
+           "source scripts/node-env.sh && \"\$PY\" scripts/prefetch_ab.py --off \"\$(ls -d $r/node-profile-* | tail -n 1)\"" \
+           "--on \"\$(ls -d $r/node-prefetch-profile-* | tail -n 1)\"" ;;
     bench|bench-tile512|bench-tp)
       local alpha="" env=""
       [[ "${STATUS[alpha]:-}" == PASS && -f "$ALPHA_JSON" ]] && alpha=" --alpha-report $ALPHA_JSON"
@@ -192,7 +204,7 @@ for i in "${!STEPS[@]}"; do
   line=""
   if [[ " $MEGAKERNEL " == *" $name "* && "${STATUS[selftest]}" != PASS ]]; then
     status=SKIP line="needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without P2P atomics); step 2: $SELFTEST_LINE"
-  elif [[ "$name" == profile && -z "${!over:-}" && ! -f scripts/node-profile.sh ]]; then
+  elif [[ "$name" == profile* && -z "${!over:-}" && ! -f scripts/node-profile.sh ]]; then
     status=SKIP line="scripts/node-profile.sh absent"
   elif [[ " $GATED " == *" $name "* ]] && \
        (( $(elapsed) + est + $(for t in "${STEPS[@]:i+1}"; do [[ " $GATED " == *" $(field "$t" 1) "* ]] || echo -n "+$(field "$t" 2)"; done) > BUDGET_MIN )); then
