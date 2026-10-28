@@ -3392,9 +3392,20 @@ def main(argv: list[str] | None = None) -> int:
         return compile_only(a.compile_only, a.tokens, [int(t) for t in a.prompt.split(",")], target_cc=a.target_cc,
                             num_sms=a.num_sms, glue=a.glue, spec=a.spec)
     if a.register_only and a.dspark_graph is not None:
-        return step_graph_register(a.register_only, a.dspark_graph, a.tokens, [int(t) for t in a.prompt.split(",")],
-                                   target_cc=a.target_cc, num_sms=a.num_sms, compile_to=a.compile_to,
-                                   drop_engram=a.drop_engram, packed_release=a.packed, world=a.world, rank=a.rank)
+        prompt = [0] * a.seq_len if a.seq_len else [int(t) for t in a.prompt.split(",")]
+        return step_graph_register(
+            a.register_only,
+            a.dspark_graph,
+            a.tokens,
+            prompt,
+            target_cc=a.target_cc,
+            num_sms=a.num_sms,
+            compile_to=a.compile_to,
+            drop_engram=a.drop_engram,
+            packed_release=a.packed,
+            world=a.world,
+            rank=a.rank,
+        )
     if a.register_only:
         prompt = [0] * a.seq_len if a.seq_len else [int(t) for t in a.prompt.split(",")]
         return register_only(a.register_only, a.tokens, prompt,
