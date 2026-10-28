@@ -3,6 +3,7 @@
 // 64 index-K tokens and the request's step `num_tokens` rows (rows past it return).
 #include "v41_index_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using kernel::bfloat16;
@@ -43,8 +44,8 @@ extern "C" int logits_run(int threads, int pages, int rows, int num_tokens, void
   void *dqo = up(qo, sizeof qo);
   cudaFuncSetAttribute(logits_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM);
   for (int r = 0; r < reps; r++) {
-    logits_kernel<<<dim3(pages, rows), threads, SMEM>>>((uint8_t const *)dq, (float const *)dw, (uint8_t const *)dk,
-                                                        (float const *)ds, (bfloat16 *)dout, (int const *)dqo, pages);
+    SI_CUDA_LAUNCH(logits_kernel<<<dim3(pages, rows), threads, SMEM>>>((uint8_t const *)dq, (float const *)dw, (uint8_t const *)dk,
+                                                        (float const *)ds, (bfloat16 *)dout, (int const *)dqo, pages));
   }
   int rc = cudaDeviceSynchronize();
   cudaMemcpyFromSymbol(cycles, logits_cycles, sizeof(long long));

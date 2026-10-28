@@ -5,6 +5,7 @@
 #include "../common/copy_sm80.cuh"  // load_smem, as tasks/hopper/task_header.cuh includes it first
 #include "rmsnorm_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using kernel::bfloat16;
@@ -31,10 +32,10 @@ extern "C" int norm_run(void const *x, void const *w, void *out, float eps, int 
   cudaMemcpy(dout, out, sizeof(bfloat16) * R_ * W_, cudaMemcpyHostToDevice);
   if (per_row_layout) {
     cudaFuncSetAttribute(per_row, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM);
-    per_row<<<R_, THREADS, SMEM>>>((bfloat16 const *)dx, (bfloat16 const *)dw, (bfloat16 *)dout, eps);
+    SI_CUDA_LAUNCH(per_row<<<R_, THREADS, SMEM>>>((bfloat16 const *)dx, (bfloat16 const *)dw, (bfloat16 *)dout, eps));
   } else {
     cudaFuncSetAttribute(one_task, cudaFuncAttributeMaxDynamicSharedMemorySize, SMEM);
-    one_task<<<1, THREADS, SMEM>>>((bfloat16 const *)dx, (bfloat16 const *)dw, (bfloat16 *)dout, eps, live);
+    SI_CUDA_LAUNCH(one_task<<<1, THREADS, SMEM>>>((bfloat16 const *)dx, (bfloat16 const *)dw, (bfloat16 *)dout, eps, live));
   }
   int rc = cudaDeviceSynchronize();
   cudaMemcpy(out, dout, sizeof(bfloat16) * R_ * W_, cudaMemcpyDeviceToHost);

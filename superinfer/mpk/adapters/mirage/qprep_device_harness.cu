@@ -3,6 +3,7 @@
 // come from -D; the paged metadata is one request of `live` tokens ending at position kv_len - 1 (page size 64).
 #include "v41_index_q_prep_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using kernel::bfloat16;
@@ -40,10 +41,10 @@ extern "C" int qprep_run(int threads, int rows, int live, int kv_len, int positi
   void *dqo = up(q_out, nq), *dwo = up(w_out, nw * 4);
   void *dqi = up(qo, sizeof qo), *dkv = up(kv, sizeof kv), *dl = up(last, sizeof last);
   for (int r = 0; r < reps; r++) {
-    qprep_kernel<<<1, threads, QP_HEADS * QP_DIM * 4>>>((bfloat16 const *)dq, (bfloat16 const *)dw,
+    SI_CUDA_LAUNCH(qprep_kernel<<<1, threads, QP_HEADS * QP_DIM * 4>>>((bfloat16 const *)dq, (bfloat16 const *)dw,
                                                         (float const *)dc, (float const *)ds, (uint8_t *)dqo,
                                                         (float *)dwo, (int const *)dqi, (int const *)dkv,
-                                                        (int const *)dl);
+                                                        (int const *)dl));
   }
   int rc = cudaDeviceSynchronize();
   cudaMemcpyFromSymbol(cycles, qprep_cycles, sizeof(long long));

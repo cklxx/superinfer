@@ -18,6 +18,8 @@
 // Missing P2P atomics FAIL (the P2P-only megakernel's init_kernel traps). Without NVLS, the NVLS allreduce above
 // cannot run and is not: the box is an NVL one, and P2P atomics on all pairs is what si-world4's one-shot P2P
 // allreduce (MPK_ALLREDUCE=oneshot) needs, so it PASSes naming that allreduce.
+#include "../superinfer/mpk/adapters/mirage/harness_launch.cuh"
+
 #include <mpi.h>
 #include <nvshmem.h>
 #include <nvshmemx.h>
@@ -152,7 +154,7 @@ int main(int argc, char **argv) {
   CHECK_CUDA(cudaMemcpy(peer_d, peer.data(), npes * sizeof(int *), cudaMemcpyHostToDevice));
   CHECK_CUDA(cudaDeviceSynchronize());
   nvshmem_barrier_all();
-  pair_atomics<<<npes, 256>>>(peer_d, pe);
+  SI_CUDA_LAUNCH(pair_atomics<<<npes, 256>>>(peer_d, pe));
   CHECK_CUDA(cudaGetLastError());
   CHECK_CUDA(cudaDeviceSynchronize());
   nvshmem_barrier_all();
@@ -176,7 +178,7 @@ int main(int argc, char **argv) {
 
   int *conn_d, conn, conn_max;
   CHECK_CUDA(cudaMalloc(&conn_d, sizeof(int)));
-  connectivity<<<1, 1>>>(conn_d);
+  SI_CUDA_LAUNCH(connectivity<<<1, 1>>>(conn_d));
   CHECK_CUDA(cudaMemcpy(&conn, conn_d, sizeof(int), cudaMemcpyDeviceToHost));
   cudaFree(conn_d);
   MPI_Allreduce(&conn, &conn_max, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
@@ -206,7 +208,7 @@ int main(int argc, char **argv) {
   CHECK_CUDA(cudaMalloc(&max_err, sizeof(float)));
   CHECK_CUDA(cudaMemset(max_err, 0, sizeof(float)));
   nvshmem_barrier_all();
-  selftest<<<TEAMS, THREADS>>>(src, dst, teams, pe, npes, max_err);  // a plain launch, as worker_kernel's
+  SI_CUDA_LAUNCH(selftest<<<TEAMS, THREADS>>>(src, dst, teams, pe, npes, max_err));  // a plain launch, as worker_kernel's
   CHECK_CUDA(cudaGetLastError());
   CHECK_CUDA(cudaDeviceSynchronize());
   float err, err_all;

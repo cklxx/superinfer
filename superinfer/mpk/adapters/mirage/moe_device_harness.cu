@@ -6,6 +6,7 @@
 // come from -D; MOE_AQ=1 builds the routed W13 + SwiGLU and W2 + combine with act_quant (patch 0045).
 #include "v41_packed_linear_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using kernel::bfloat16;
@@ -130,9 +131,9 @@ static int moe(void const *x, void const *w, void const *s, int const *routing, 
   void *dx = up(x, xb), *dw = up(w, wb), *ds = up(s, sb), *dr = up(routing, (size_t)EXPERTS * B * 4);
   void *dm = up(mask, (EXPERTS + 1) * 4), *dout = up(out, ob);
   int rc = run([&] {
-    moe_kernel<B, W13><<<dim3(STRIDE, N / ROWS), threads>>>((bfloat16 const *)dx, (uint8_t const *)dw,
+    SI_CUDA_LAUNCH(moe_kernel<B, W13><<<dim3(STRIDE, N / ROWS), threads>>>((bfloat16 const *)dx, (uint8_t const *)dw,
                                                             (uint8_t const *)ds, (int const *)dr, (int const *)dm,
-                                                            (bfloat16 *)dout, num_rows);
+                                                            (bfloat16 *)dout, num_rows));
   }, iters, ms);
   cudaMemcpy(out, dout, ob, cudaMemcpyDeviceToHost);
   for (void *p : {dx, dw, ds, dr, dm, dout}) {
@@ -147,9 +148,9 @@ static int linear(void const *x, void const *w, void const *s, void const *resid
   void *dx = up(x, (size_t)B * LK * 2), *dw = up(w, (size_t)LN * LK), *ds = up(s, (size_t)LN * (LK / 32));
   void *dres = residual ? up(residual, (size_t)B * LN * 2) : nullptr, *dout = up(out, (size_t)B * LN * 2);
   int rc = run([&] {
-    linear_kernel<B><<<LN / ROWS, threads, kernel::v41_linear_fp8_mma_smem<B, ROWS>(threads / 32)>>>(
+    SI_CUDA_LAUNCH(linear_kernel<B><<<LN / ROWS, threads, kernel::v41_linear_fp8_mma_smem<B, ROWS>(threads / 32)>>>(
         (bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds, (bfloat16 const *)dres, (bfloat16 *)dout,
-        num_rows);
+        num_rows));
   }, iters, ms);
   cudaMemcpy(out, dout, (size_t)B * LN * 2, cudaMemcpyDeviceToHost);
   for (void *p : {dx, dw, ds, dres, dout}) {
@@ -197,9 +198,9 @@ static int moe_act(void const *x, void const *w, void const *s, int const *routi
   size_t const smem = 96 * 1024;
   cudaFuncSetAttribute(moe_act_kernel<B, COLS, FP8, SPLIT>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
   int rc = run([&] {
-    moe_act_kernel<B, COLS, FP8, SPLIT><<<dim3(STRIDE, INTER / COLS), threads, smem>>>(
+    SI_CUDA_LAUNCH(moe_act_kernel<B, COLS, FP8, SPLIT><<<dim3(STRIDE, INTER / COLS), threads, smem>>>(
         (bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds, (int const *)dr, (int const *)dm,
-        (bfloat16 *)dout, num_rows, limit);
+        (bfloat16 *)dout, num_rows, limit));
   }, 0, &ms);
   cudaMemcpy(out, dout, ob, cudaMemcpyDeviceToHost);
   for (void *p : {dx, dw, ds, dr, dm, dout}) {
@@ -215,9 +216,9 @@ static int linear_act(void const *x, void const *w, void const *s, void *out, in
   void *dout = up(out, (size_t)B * (LN / 2) * 2);
   float ms = 0.0f;
   int rc = run([&] {
-    linear_act_kernel<B><<<LN / (2 * ACT_ROWS), threads,
+    SI_CUDA_LAUNCH(linear_act_kernel<B><<<LN / (2 * ACT_ROWS), threads,
                            kernel::v41_linear_fp8_mma_smem<B, 2 * ACT_ROWS>(threads / 32)>>>(
-        (bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds, (bfloat16 *)dout, num_rows, limit);
+        (bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds, (bfloat16 *)dout, num_rows, limit));
   }, 0, &ms);
   cudaMemcpy(out, dout, (size_t)B * (LN / 2) * 2, cudaMemcpyDeviceToHost);
   for (void *p : {dx, dw, ds, dout}) {
@@ -333,9 +334,9 @@ static int combine(void const *act, void const *w, void const *s, int const *rou
   size_t const smem = 96 * 1024;
   cudaFuncSetAttribute(combine_kernel<B>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
   int rc = run([&] {
-    combine_kernel<B><<<HID / COMBINE_ROWS, threads, smem>>>(  // the mma path's lists, sums and rings
+    SI_CUDA_LAUNCH(combine_kernel<B><<<HID / COMBINE_ROWS, threads, smem>>>(  // the mma path's lists, sums and rings
         (bfloat16 const *)da, (uint8_t const *)dw, (uint8_t const *)ds, (int const *)dr, (float const *)dwt,
-        (bfloat16 const *)dsx, (uint8_t const *)dsw, (uint8_t const *)dss, (bfloat16 *)dout, num_rows);
+        (bfloat16 const *)dsx, (uint8_t const *)dsw, (uint8_t const *)dss, (bfloat16 *)dout, num_rows));
   }, 0, &ms);
   cudaMemcpy(out, dout, (size_t)B * HID * 2, cudaMemcpyDeviceToHost);
   for (void *p : {da, dw, ds, dr, dwt, dsx, dsw, dss, dout}) {

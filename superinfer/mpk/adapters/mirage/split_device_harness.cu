@@ -4,6 +4,7 @@
 // `num_tokens` rows ending at position kv_len - 1 (page size 64).
 #include "v41_sparse_mla_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using kernel::bfloat16;
@@ -63,12 +64,12 @@ extern "C" int split_run(int threads, int rows, int tiles, int num_tokens, int k
   long long total = 0;
   for (int r = 0; r < reps; r++) {
     if (cold) {
-      l2_flush<<<1024, 256>>>(flush, 64 << 20);
+      SI_CUDA_LAUNCH(l2_flush<<<1024, 256>>>(flush, 64 << 20));
     }
-    split_kernel<<<dim3(tiles, rows), threads, SMEM>>>((bfloat16 const *)dq, (bfloat16 const *)dr, (int const *)dv,
+    SI_CUDA_LAUNCH(split_kernel<<<dim3(tiles, rows), threads, SMEM>>>((bfloat16 const *)dq, (bfloat16 const *)dr, (int const *)dv,
                                                        (float const *)dc, (float const *)ds, (float *)dp,
                                                        (float *)dl, scale, tiles, (int const *)dqo,
-                                                       (int const *)dkv, (int const *)dlast);
+                                                       (int const *)dkv, (int const *)dlast));
     long long c = 0;
     cudaMemcpyFromSymbol(&c, split_cycles, sizeof c);
     total += r > 0 ? c : 0;
