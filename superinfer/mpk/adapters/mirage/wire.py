@@ -611,20 +611,22 @@ def _rows(w: _Wiring) -> bool:
     return getattr(w.plan, "rows", 1) > 1
 
 
-# A norm the packed linear reading it recomputes as its prologue (v41_linear_packed_norm_sm90, E1): q_a_norm into
-# q_b_proj. The linear then waits for the norm's input, not for a norm task, one hop less per layer on the decode
-# chain; the norm task stays only for another reader (index_q_proj on an index layer), off q_b_proj's path.
-# MPK_PRENORM=0 keeps the two tasks (the A/B of the hop it saves).
-PRENORM = {"q_a_norm": "q_b_proj"}
+# A norm the packed linears reading it recompute as their prologue (v41_linear_packed_norm_sm90, E1): q_a_norm into
+# q_b_proj and, on an index layer, index_q_proj. Each linear then waits for the norm's input, not for a norm task, one
+# hop less per layer on the decode chain (and on the index chain); the norm task stays only for another reader. With
+# both, index_q_proj also leaves q_b_proj's depth + 1 and takes the task positions before q_b_proj's (the native
+# order is depth, then plan order), so q_b_proj's tasks, not the index chain's, wait for a shared worker.
+# MPK_PRENORM=0 keeps the tasks (the A/B of the hop it saves); MPK_PRENORM_INDEX_Q=0 keeps index_q_proj off it.
+PRENORM = {"q_a_norm": ("q_b_proj", "index_q_proj")}
 
 
-def _prenorm(w: _Wiring, op: Any) -> tuple[Any | None, bool]:
-    """(the packed linear that takes `op` as its prologue, whether another op still reads `op`'s output), or
-    (None, True) to register `op` as it is."""
+def _prenorm(w: _Wiring, op: Any) -> tuple[list[Any], bool]:
+    """(the packed linears that take `op` as their prologue, whether another op still reads `op`'s output), or
+    ([], True) to register `op` as it is."""
     if os.environ.get("MPK_PRENORM", "1") not in ("0", "1"):
         raise WiringError(f"MPK wiring: MPK_PRENORM={os.environ['MPK_PRENORM']!r}; expected 0 or 1")
     if os.environ.get("MPK_PRENORM", "1") == "0":
-        return None, True
+        return [], True
     (dst,) = op.outputs
     ops = w.plan.ops
     at = op.index if op.index < len(ops) and ops[op.index] is op else next(i for i, o in enumerate(ops) if o is op)
@@ -634,13 +636,15 @@ def _prenorm(w: _Wiring, op: Any) -> tuple[Any | None, bool]:
             readers.append(later)
         if dst in later.outputs:
             break
-    target = next((r for r in readers if r.name == PRENORM.get(op.name)), None)
-    if target is None or target.repeat > 1:
-        return None, True
-    (wkey,) = target.weights
-    if SM90_PACKED_FORMATS.get(getattr(w.weights.get((target.index, wkey)), "fmt", None)) is None:
-        return None, True  # a BF16 weight: linear_swapAB, no prologue
-    return target, len(readers) > 1
+    names = PRENORM.get(op.name, ())
+    if os.environ.get("MPK_PRENORM_INDEX_Q", "1") == "0":
+        names = tuple(n for n in names if n != "index_q_proj")
+
+    def packed(r: Any) -> bool:  # a BF16 weight runs linear_swapAB, no prologue
+        (wkey,) = r.weights
+        return SM90_PACKED_FORMATS.get(getattr(w.weights.get((r.index, wkey)), "fmt", None)) is not None
+    targets = [r for r in readers if r.name in names and r.repeat == 1 and packed(r)]
+    return targets, len(readers) > len(targets)
 
 
 def _rmsnorm(w: _Wiring, op: Any) -> None:
@@ -649,15 +653,15 @@ def _rmsnorm(w: _Wiring, op: Any) -> None:
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights
     x, gamma = w.input(op, src), w.weight(op, key)
     eps = w.plan.derived["rms_norm_eps"][0] if "rms_norm_eps" in w.plan.derived else None  # None: the task's 1e-6f
-    target, keep = _prenorm(w, op)
-    if target is not None:
-        w.prenorm[target.index] = (x, gamma, eps)
-        if not keep:
-            return
+    targets, keep = _prenorm(w, op)
+    for target in targets:
+        w.prenorm[target.index] = (x, gamma, eps, len(targets))
+    if targets and not keep:
+        return
     # one task over the R rows steps them by the width (rms_norm_hopper_impl): an input whose rows are further apart
     # (q_a, a narrow of q_a_kv) keeps one row a task, the split honouring the view
     rows = _rows(w) and x.stride[0] == x.dim(1)
-    if target is not None:  # it reads what its prenorm linear reads: the same launch event (packed_split)
+    for target in targets:  # it reads what its prenorm linears read: the same launch event (packed_split)
         w.colaunch[target.index] = w.colaunch.get(target.index, 0) + (
             1 if rows else getattr(w.plan, "rows", w.pk.max_num_batched_tokens))
     # one task a row: the plan's rows (in the step graph the draft pass has k of the kernel's k + 1)
@@ -746,13 +750,15 @@ def _linear(w: _Wiring, op: Any) -> None:
         _shared_w13_swiglu(w, op, src, key)
         return
     operand = w.packed(op, key)
-    if operand is not None and op.index in w.prenorm:  # q_b_proj with q_a_norm as its prologue (PRENORM)
-        x, gamma, eps = w.prenorm.pop(op.index)
+    if operand is not None and op.index in w.prenorm:  # q_b_proj (index_q_proj) with q_a_norm's prologue (PRENORM)
+        x, gamma, eps, siblings = w.prenorm.pop(op.index)
         codes, scale, fmt = operand
         out = w.output(op, dst)
         n = out.dim(1)
         tasks = n // _packed_rows(n, PACKED_LINEAR_TASKS)
-        parts = packed_split(n, tasks, w.colaunch.get(op.index, 0) + _store_colaunch(w, op), PACKED_LINEAR_TASKS)
+        # with a sibling prenorm linear (index_q_proj beside q_b_proj) the launch event holds both: no split fits
+        parts = None if siblings > 1 else packed_split(n, tasks, w.colaunch.get(op.index, 0) + _store_colaunch(w, op),
+                                                       PACKED_LINEAR_TASKS)
         if parts is None:
             parts, views = [(tasks, n // tasks)], [(codes, scale, out)]
         else:  # one registration a width, each a uniform grid over its rows (packed_split)
@@ -1662,7 +1668,8 @@ class _Wiring:
                       | {op.index for op in self.stores.values()})
         self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
-        self.prenorm: dict[int, tuple[Any, Any, Any]] = {}  # a packed linear's op index -> its norm's x, weight, eps
+        self.prenorm: dict[int, tuple[Any, Any, Any, int]] = {}  # a packed linear's op index -> its norm's x, weight,
+        # eps and how many linears take that norm as their prologue
         self.colaunch: dict[int, int] = {}  # a prenorm linear's op index -> other tasks its launch event starts
 
     def _name(self, op: Any, key: str) -> str:
