@@ -55,7 +55,7 @@
 # inside their own timeouts rather than convert again. The plan ends with its `CONVERT: <GB> in <s> s ...` line;
 # NODE_RUN_CONVERT replaces its command like a step's. After ref-l4 leaves an L4 run with a reference.json, the CPU
 # act_quant experiment (scripts/cpu-act-quant.sh, FORCE_L4=1, nice 10: L2 then L4, each without and with the reference's
-# activation quant, ~40 min and ~2 x 30 GB RSS on a 384-core node) starts in the background into <run>/act-quant, log
+# activation quant, then L4 again with its compressed-KV FP4, ~60 min and ~2 x 30 GB RSS on a 384-core node) starts in the background into <run>/act-quant, log
 # <run>/act-quant.log; NODE_RUN_ACT_QUANT replaces it, and the plan ends with its CPU-ACT-QUANT lines. Beside it starts the TP rank cache (MPK_MOE_LAYOUT=tp
 # --fetch-only into RANK_CACHE_TP [MODEL_DIR/rank-cache-tp], then scripts/stored_rank_cache.py: each rank's expert w2
 # slices stored contiguously, ~28 GB per rank on disk, a few minutes), log <run>/tp-cache.log, under the lock
@@ -263,7 +263,7 @@ if [[ -f "$RUN/convert.log" ]]; then
   echo "${line:-CONVERT: still running or no verdict; $RUN/convert.log}"
 fi
 if [[ -f "$RUN/act-quant.log" ]]; then
-  grep -a '^CPU-ACT-QUANT' "$RUN/act-quant.log" | tail -n 4 | grep . || echo "CPU-ACT-QUANT: still running; $RUN/act-quant.log"
+  grep -a '^CPU-ACT-QUANT' "$RUN/act-quant.log" | tail -n 7 | grep . || echo "CPU-ACT-QUANT: still running; $RUN/act-quant.log"
 fi
 if [[ -f "$RUN/tp-cache.log" ]]; then
   line=$(grep -a '^STORED-CACHE: ' "$RUN/tp-cache.log" | tail -n 1)

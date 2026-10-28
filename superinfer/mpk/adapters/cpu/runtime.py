@@ -1128,8 +1128,8 @@ def _kv_compress(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -
     compress_and_update_state_decode_ref): each token's fp32 [score | latent] into the state by position; a token
     with pos % 2 == 1 ends a block, row = bf16(sum_j latent_j * softmax_j(score_j)). C1: the bf16 projection is the
     row. A completing row: RMSNorm by compressor.norm -> kv_c (post-norm, pre-RoPE, compress.py:131 out_stage
-    "norm"), RoPE at compressed index * ratio, an E4M3 record with a UE8M0 scale per 32 lanes, stored at the
-    compressed index. Device difference: v41_kv_compress_hopper.cuh reads a bf16 C2 projection (DeepInfer: fp32,
+    "norm"), RoPE at compressed index * ratio, an E4M3 record with a UE8M0 scale per 32 lanes (SI_CPU_KV_FP4=1: the
+    reference's FP4, `_kv_fp4`), stored at the compressed index. Device difference: v41_kv_compress_hopper.cuh reads a bf16 C2 projection (DeepInfer: fp32,
     attn.py make_projection use_fp32_output=not is_c1) and pools with its own exp/fma order."""
     ratio, hd = rt.shape().compress_ratios[op.layer], rt.cfg["head_dim"]
     proj = env["kv_proj"].float() if ratio > 1 else env["kv_proj"].to(torch.bfloat16).float()
@@ -1152,9 +1152,33 @@ def _kv_compress(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -
         row = _rmsnorm_rows(row, rt.weight(op, "compressor.norm.weight"), float(rt.cfg["rms_norm_eps"]))
         kv_c[t] = row[0]
         row = _rope_rows(row, torch.tensor([c * ratio]), rt._inv_freqs[op.layer])
-        codes, sf = _cast_pow2(row, 32)
-        store[c] = (codes * sf.repeat_interleave(32, dim=-1))[0].to(rt._dtype)
+        if KV_FP4:
+            store[c] = _kv_fp4(row)[0].to(rt._dtype)
+        else:
+            codes, sf = _cast_pow2(row, 32)
+            store[c] = (codes * sf.repeat_interleave(32, dim=-1))[0].to(rt._dtype)
     return {"kv_c": kv_c, "kv_cache_c": _handle(op.layer)}
+
+
+# The release reference stores a compressed KV row as FP4 (model.py:761, fp4_act_quant(latent, 16, True,
+# scale_dtype=float8_e4m3fn)); MPK keeps an E4M3 record with a UE8M0 scale per 32 lanes. SI_CPU_KV_FP4=1 stores the
+# reference's values here, an experiment for the fidelity gap against the reference, not what the device computes.
+KV_FP4 = os.environ.get("SI_CPU_KV_FP4") == "1"
+
+
+def _kv_fp4(x: torch.Tensor) -> torch.Tensor:
+    """[rows, n] -> bf16 values of fp4_quant_kernel's E4M3-scale mode dequantized (kernel.py:160-171), per 16 lanes:
+    amax = max(|x|, 6 * 2^-9), s = fp32(e4m3(amax / 6)), bf16(fp32(e2m1(clamp(x / s, +-6))) * s); s is not a power of
+    two, so x / s rounds in fp32, and E2M1 is round to nearest even."""
+    rows, n = x.shape
+    blocks = x.to(torch.bfloat16).float().reshape(rows, n // 16, 16)
+    amax = blocks.abs().amax(-1, keepdim=True).clamp(min=6 * 2.0 ** -9)
+    s = (amax / 6).to(torch.float8_e4m3fn).float()
+    v = (blocks / s).clamp(-6.0, 6.0)
+    a = v.abs()
+    code = sum((a > m) if i % 2 == 0 else (a >= m) for i, m in enumerate(_FP4_MIDS))  # ties to the even code
+    y = torch.copysign(_FP4_TWICE[code].float() * 0.5, v) * s
+    return y.reshape(rows, n).to(torch.bfloat16)
 
 
 def _index_k_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:

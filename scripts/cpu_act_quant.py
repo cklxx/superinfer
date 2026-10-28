@@ -1,14 +1,15 @@
-"""The CPU runtime on a reference-check cut of the release, without or with the reference's activation quant, scored
-against that cut's reference.json (scripts/node-reference-check.sh writes it):
+"""The CPU runtime on a reference-check cut of the release, without or with the reference's activation quant
+(SI_CPU_ACT_QUANT) and its compressed-KV FP4 (SI_CPU_KV_FP4), scored against that cut's reference.json
+(scripts/node-reference-check.sh writes it):
 
-  SI_CPU_ACT_QUANT=0|1 python scripts/cpu_act_quant.py REL RUN_DIR OUT.json [--world 4] [--threads N]
+  SI_CPU_ACT_QUANT=0|1 SI_CPU_KV_FP4=0|1 python scripts/cpu_act_quant.py REL RUN_DIR OUT.json [--world 4] [--threads N]
 
 RUN_DIR is a reference-check run (reference.json: its layer count, prompt and per-step fp32 top-5; mpk-ids.json: the
 device's 32 greedy ids, which both sides were fed). The plan is cut to those layers with Engram dropped, as the device
 run was, and runs the same ids at the same positions. Per step it records our logits at the reference's top-5 ids,
 our argmax and its reference logit when it is in the top-5, and how far the reference's argmax is from ours. Last
 line:
-  CPU-ACT-QUANT: act_quant 0|1, layers N, P in S steps: argmax = reference's S'/S, = device's D/S, max |dlogit| top-5
+  CPU-ACT-QUANT: act_quant 0|1, kv_fp4 0|1, layers N, P in S steps: argmax = reference's S'/S, = device's D/S, max |dlogit| top-5
   ..., mean ..., max deficit ... at step ..., margin error max ..., <s> s (<s/row> per row)
 """
 
@@ -56,8 +57,8 @@ def main() -> int:
     load_checkpoint(args.rel, rt.load_weight,
                     wanted=lambda name: name in rt.weights.entries or name in rt.weights.scale_of)
     t1 = time.perf_counter()
-    print(f"loaded {ref['layers']} layers, world {args.world}, in {t1 - t0:.0f} s; act_quant {int(cpu.ACT_QUANT)}",
-          flush=True)
+    print(f"loaded {ref['layers']} layers, world {args.world}, in {t1 - t0:.0f} s; act_quant {int(cpu.ACT_QUANT)}, "
+          f"kv_fp4 {int(cpu.KV_FP4)}", flush=True)
 
     rows = []
     for s, step in enumerate(steps):
@@ -82,14 +83,14 @@ def main() -> int:
     n = len(rows)
     absd = [abs(d) for r in rows for d in r["dlogit"]]
     worst = max(rows, key=lambda r: r["deficit"])
-    summary = (f"CPU-ACT-QUANT: act_quant {int(cpu.ACT_QUANT)}, layers {ref['layers']}, {len(prompt)} in {n} steps: "
+    summary = (f"CPU-ACT-QUANT: act_quant {int(cpu.ACT_QUANT)}, kv_fp4 {int(cpu.KV_FP4)}, layers {ref['layers']}, {len(prompt)} in {n} steps: "
                f"argmax = reference's {sum(r['argmax'] == r['ref_argmax'] for r in rows)}/{n}, "
                f"= device's {sum(r['argmax'] == r['device'] for r in rows)}/{n}, "
                f"max |dlogit| top-5 {max(absd):.3f}, mean {sum(absd) / len(absd):.3f}, "
                f"max deficit {worst['deficit']:.3f} at step {worst['step']}, "
                f"margin error max {max(abs(r['margin_err']) for r in rows):.3f}, "
                f"{wall:.0f} s ({wall / (len(prompt) + n - 1):.2f} s per row)")
-    args.out.write_text(json.dumps({"act_quant": cpu.ACT_QUANT, "layers": ref["layers"], "world": args.world,
+    args.out.write_text(json.dumps({"act_quant": cpu.ACT_QUANT, "kv_fp4": cpu.KV_FP4, "layers": ref["layers"], "world": args.world,
                                     "prompt": len(prompt), "load_s": t1 - t0, "wall_s": wall,
                                     "summary": summary, "steps": rows}, indent=1) + "\n")
     print(summary, flush=True)
