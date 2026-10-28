@@ -123,22 +123,25 @@ def test_run5_runs_its_nine_steps_in_plan_order_with_both_prompt_sets(tmp_path):
     assert done.returncode == 1 and "NODE-RUN3: FAIL NODE_RUN3_STEPS names bench-tp, not a step of the plan" in done.stdout
 
 
-@pytest.mark.parametrize(("budget", "prefill_skip"), [({}, "SKIP"), ({"NODE_RUN3_BUDGET_MIN": "195"}, "PASS")])
+@pytest.mark.parametrize(("budget", "prefill_skip"), [({"NODE_RUN3_BUDGET_MIN": "230"}, "SKIP"), ({"NODE_RUN3_BUDGET_MIN": "247"}, "PASS")])
 def test_calib_runs_topology_first_and_the_r1_profile_before_the_gated_prefill_skip(tmp_path, budget, prefill_skip):
-    """At the estimates prefill-skip starts at T+146 (146 + 45 + collect's 3 = 194): past the default budget 180, inside
-    195 (a minute of slack). NODE_T0 146 min ago stands for a run on its estimates; the plan is 194 min, 149 without
-    prefill-skip."""
+    """The full plan puts ref-engram before optional prefill-skip: 198 + 45 + collect's 3 = 246 min.
+    Explicit step selection must accept dspark-k and ref-engram, not reject them before topology."""
     stubs = {**STUBS, "NODE_RUN_TOPO": "echo 'NODE-TOPO: PASS 4 GPUs, all 12 peer links NVLink: GPU0 X NV18 NV18 NV18'",
              "NODE_RUN_ALPHA_LL": "echo 'NVSHMEM-ALPHA-LL: SKIP nvshmem-alpha.sh has no --variant ll'",
-             "NODE_RUN_ACCEPT": "echo \"DSPARK-ACCEPT: PASS set $ACCEPT_SET\""}
-    t0 = str(int(time.time()) - 146 * 60)
-    done, status = run3(tmp_path, "--calib", NODE_RUN3_TIMEOUT_S="3", NODE_T0=t0, **budget, **stubs)
-    assert list(status) == ["topo", "setup", "selftest", "alpha", "alpha-ll", "rank-cache", "accept", "dspark",
-                            "dspark-profile", "profile", "prefill-skip", "collect"]
+             "NODE_RUN_ACCEPT": "echo \"DSPARK-ACCEPT: PASS set $ACCEPT_SET\"",
+             "NODE_RUN_DSPARK_K": "echo \"DSPARK-K: PASS requested $DSPARK_KS\""}
+    steps = "topo setup selftest alpha alpha-ll rank-cache accept dspark dspark-k dspark-profile profile ref-engram prefill-skip collect"
+    t0 = str(int(time.time()) - 198 * 60)
+    done, status = run3(tmp_path, "--calib", NODE_RUN3_TIMEOUT_S="3", NODE_T0=t0, NODE_RUN3_STEPS=steps,
+                        DSPARK_KS="4", **budget, **stubs)
+    assert list(status) == steps.split()
+    assert status["dspark-k"] == status["ref-engram"] == "PASS"
+    assert "DSPARK-K: PASS requested 4" in done.stdout
     assert status["alpha-ll"] == "SKIP" and status["prefill-skip"] == prefill_skip
-    assert f"budget T+{budget.get('NODE_RUN3_BUDGET_MIN', 180)}" in done.stdout
-    assert "DSPARK-ACCEPT: PASS set all" in done.stdout and "STEP 7 accept: T+146, timeout 3 s, est 60 min" in done.stdout
-    assert "NODE-RUN3: plan 194 min estimated with the budget-gated prefill-skip" in done.stdout
+    assert f"budget T+{budget['NODE_RUN3_BUDGET_MIN']}" in done.stdout
+    assert "DSPARK-ACCEPT: PASS set all" in done.stdout and "STEP 7 accept: T+198, timeout 3 s, est 60 min" in done.stdout
+    assert "NODE-RUN3: plan 246 min estimated with the budget-gated prefill-skip" in done.stdout
 
 
 def test_real_setup_uses_the_adaptive_ceiling_not_the_old_35_minute_cap(tmp_path):

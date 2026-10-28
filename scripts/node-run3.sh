@@ -101,12 +101,12 @@
 # refused). --run5 is the short plan of run 5 (~185 min): setup selftest rank-cache accept dspark dspark-k bench
 # ref-engram collect, with accept on the six prompts and the coding-agent set (ACCEPT_SET=all, <= 4096 ids each: 10
 # prompts, accept 60/75 min) and the DSpark steps on that run's prompts and reference (DSPARK_PROMPTS=all).
-# --calib is the short H200 calibration run (149 min estimated, 194 with prefill-skip), in this order: topo
+# --calib is the H200 calibration run (201 min estimated, 246 with prefill-skip), in this order: topo
 # (scripts/node-topo.sh, 1/2 min, NODE-TOPO:, before setup: on its FAIL the plan ends there, destroy the instance), setup
 # selftest alpha alpha-ll (WORLD=4 nvshmem-alpha.sh --variant ll, 2/5 min, NVSHMEM-ALPHA-LL:, its own SKIP when the script
-# has no ll variant, before patch 0056) rank-cache accept dspark dspark-profile profile prefill-skip collect: accept and
-# the DSpark steps on both prompt sets as --run5, the R1 profile before the gated prefill-skip, and NODE_RUN3_BUDGET_MIN
-# [180] (195 runs prefill-skip on the estimates).
+# has no ll variant, before patch 0056) rank-cache accept dspark dspark-k dspark-profile profile ref-engram prefill-skip
+# collect: accept and the DSpark steps on both prompt sets as --run5; ref-engram before optional prefill-skip.
+# NODE_RUN3_BUDGET_MIN [180] gates prefill-skip only (246 runs it on the estimates); DSPARK_KS=4 limits the k sweep.
 # REL, RANK_CACHE, MODEL_DIR [/workspace] and NODE_RUNS [lab/runs] as node-run.sh reads them.
 set -uo pipefail
 CPU=""
@@ -173,7 +173,7 @@ if [[ -n "$CALIB" ]]; then  # the calibration run: its own order, the topology b
   BUDGET_MIN=${NODE_RUN3_BUDGET_MIN:-180}
   STEPS+=("topo|1|2|^NODE-TOPO: " "alpha-ll|2|5|^NVSHMEM-ALPHA-LL: ")
   calib=()
-  for want in topo setup selftest alpha alpha-ll rank-cache accept dspark dspark-profile profile prefill-skip collect; do
+  for want in topo setup selftest alpha alpha-ll rank-cache accept dspark dspark-k dspark-profile profile ref-engram prefill-skip collect; do
     for s in "${STEPS[@]}"; do [[ "${s%%|*}" == "$want" ]] && calib+=("${s/#accept|45|60|/accept|60|75|}"); done
   done
   STEPS=("${calib[@]}")
