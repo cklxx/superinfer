@@ -835,8 +835,9 @@ def _moe_combine(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -
 
 def _swa_kv_store(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
     cfg = rt.cfg
-    # this position's KV row: the last head_dim columns of q_a_kv (Wkv fused after Wq.A)
-    kv = env["q_a_kv"][:, cfg["q_lora_rank"]:].float()
+    # this position's KV row: the last head_dim columns of q_a_kv (Wkv fused after Wq.A, or Wkv alone in the DSpark
+    # front's draft-window store)
+    kv = env["q_a_kv"][:, -cfg["head_dim"] :].float()
     kv = kv * torch.rsqrt(kv.pow(2).mean(-1, keepdim=True) + float(cfg["rms_norm_eps"])) * rt.weight(op).float()
     positions = _positions(position, kv.shape[0])  # every row stored before any row of this layer gathers
     # the DSpark draft-window store (dspark_draft.window_store_ops): the verify pass's accepted rows only

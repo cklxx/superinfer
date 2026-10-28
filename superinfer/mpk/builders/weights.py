@@ -235,16 +235,19 @@ class ParameterMap:
 # released V4.1 name, the rest DeepSeek-V3 HF aliases.
 _LAYER_RULES: dict[str, tuple[tuple[str, ...], ...]] = {
     "attn_norm.weight": (("{p}.attn_norm.weight",), ("{p}.input_layernorm.weight",)),
-    "Wq.A|Wkv.A": (("{p}.attn.wq_a.weight", "{p}.attn.wkv.weight"),
-                   ("{p}.self_attn.q_a_proj.weight", "{p}.self_attn.kv_a_proj_with_mqa.weight")),
+    "Wq.A|Wkv.A": (
+        ("{p}.attn.wq_a.weight", "{p}.attn.wkv.weight"),
+        ("{p}.self_attn.q_a_proj.weight", "{p}.self_attn.kv_a_proj_with_mqa.weight"),
+    ),
+    # the KV half alone: the DSpark front's draft-window projection (dspark_draft.window_store_ops)
+    "Wkv.A": (("{p}.attn.wkv.weight",), ("{p}.self_attn.kv_a_proj_with_mqa.weight",)),
     "Wq.norm.weight": (("{p}.attn.q_norm.weight",), ("{p}.self_attn.q_a_layernorm.weight",)),
     "Wq.B": (("{p}.attn.wq_b.weight",), ("{p}.self_attn.q_b_proj.weight",)),
     "kv_norm.weight": (("{p}.attn.kv_norm.weight",), ("{p}.self_attn.kv_a_layernorm.weight",)),
     "Wv.group": (("{p}.attn.wo_a.weight",),),
     "out_proj": (("{p}.attn.wo_b.weight",), ("{p}.self_attn.o_proj.weight",)),
     "ffn_norm.weight": (("{p}.ffn_norm.weight",), ("{p}.post_attention_layernorm.weight",)),
-    "mlp.w13": (("{p}.ffn.w1.weight", "{p}.ffn.w3.weight"),
-                ("{p}.mlp.gate_proj.weight", "{p}.mlp.up_proj.weight")),
+    "mlp.w13": (("{p}.ffn.w1.weight", "{p}.ffn.w3.weight"), ("{p}.mlp.gate_proj.weight", "{p}.mlp.up_proj.weight")),
     "mlp.w2": (("{p}.ffn.w2.weight",), ("{p}.mlp.down_proj.weight",)),
     "gate.weight": (("{p}.ffn.gate.weight",), ("{p}.mlp.gate.weight",)),
     "gate.bias": (("{p}.ffn.gate.bias",), ("{p}.mlp.gate.e_score_correction_bias",)),
@@ -258,11 +261,15 @@ _LAYER_RULES: dict[str, tuple[tuple[str, ...], ...]] = {
     "indexer.weights_proj": (("{p}.attn.indexer.weights_proj.weight",),),
     "indexer.wk": (("{p}.attn.indexer.wk.weight",),),
     "indexer.k_norm.weight": (("{p}.attn.indexer.k_norm.weight",),),
-    "shared_experts.w13": (("{p}.ffn.shared_experts.w1.weight", "{p}.ffn.shared_experts.w3.weight"),
-                           ("{p}.mlp.shared_experts.gate_proj.weight", "{p}.mlp.shared_experts.up_proj.weight")),
+    "shared_experts.w13": (
+        ("{p}.ffn.shared_experts.w1.weight", "{p}.ffn.shared_experts.w3.weight"),
+        ("{p}.mlp.shared_experts.gate_proj.weight", "{p}.mlp.shared_experts.up_proj.weight"),
+    ),
     "shared_experts.w2": (("{p}.ffn.shared_experts.w2.weight",), ("{p}.mlp.shared_experts.down_proj.weight",)),
-    "experts.w13": (("{p}.ffn.experts.{e}.w1.weight", "{p}.ffn.experts.{e}.w3.weight"),
-                    ("{p}.mlp.experts.{e}.gate_proj.weight", "{p}.mlp.experts.{e}.up_proj.weight")),
+    "experts.w13": (
+        ("{p}.ffn.experts.{e}.w1.weight", "{p}.ffn.experts.{e}.w3.weight"),
+        ("{p}.mlp.experts.{e}.gate_proj.weight", "{p}.mlp.experts.{e}.up_proj.weight"),
+    ),
     "experts.w2": (("{p}.ffn.experts.{e}.w2.weight",), ("{p}.mlp.experts.{e}.down_proj.weight",)),
     "mtp_norm.weight": (("{p}.norm.weight",), ("{p}.shared_head.norm.weight",)),
     # the DSpark heads (builders/dspark_heads.py): main_proj/main_norm on mtp.0, the Markov and confidence heads on

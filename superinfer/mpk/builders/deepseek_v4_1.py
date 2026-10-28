@@ -57,11 +57,17 @@ DTYPE_BYTES = {"bf16": 2}
 # weights.map_parameters keeps narrow tensors packed exactly when the plan is "w4a8".
 WEIGHT_FORMATS = ("bf16", "w4a8")
 W4A8_STORAGE = {  # plan weight key -> (format, stored bytes per value on the device)
-    "experts.w13": ("fp4_row32", 0.5 + 1 / 32), "experts.w2": ("fp4_row32", 0.5 + 1 / 32),
-    "Wq.A|Wkv.A": ("fp8_block32", 1 + 1 / 32), "Wq.B": ("fp8_block32", 1 + 1 / 32),
-    "Wv.group": ("fp8_block32", 1 + 1 / 32), "out_proj": ("fp8_block32", 1 + 1 / 32),
-    "shared_experts.w13": ("fp8_block32", 1 + 1 / 32), "shared_experts.w2": ("fp8_block32", 1 + 1 / 32),
-    "indexer.wq_b": ("fp8_block32", 1 + 1 / 32), "dspark.main_proj": ("fp8_block32", 1 + 1 / 32),
+    "experts.w13": ("fp4_row32", 0.5 + 1 / 32),
+    "experts.w2": ("fp4_row32", 0.5 + 1 / 32),
+    "Wq.A|Wkv.A": ("fp8_block32", 1 + 1 / 32),
+    "Wkv.A": ("fp8_block32", 1 + 1 / 32),
+    "Wq.B": ("fp8_block32", 1 + 1 / 32),
+    "Wv.group": ("fp8_block32", 1 + 1 / 32),
+    "out_proj": ("fp8_block32", 1 + 1 / 32),
+    "shared_experts.w13": ("fp8_block32", 1 + 1 / 32),
+    "shared_experts.w2": ("fp8_block32", 1 + 1 / 32),
+    "indexer.wq_b": ("fp8_block32", 1 + 1 / 32),
+    "dspark.main_proj": ("fp8_block32", 1 + 1 / 32),
 }
 
 

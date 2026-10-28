@@ -153,13 +153,15 @@ Z = "dspark_z"  # (R, H): the heads' first shift, main_norm(main_proj([a | b | c
 def window_store_ops(config: Mapping[str, Any], *, committed: int, k: int | None = None, seq_len: int,
                      max_new: int) -> list[Any]:
     """The draft-window KV store of one verify pass (docs/reports/dspark-heads-sm90.md, the first shift): for each
-    draft layer, its fused q_a_kv projection over the first shift's `committed` rows `Z` (the Wkv part, its last
-    head_dim columns, is what the store keeps: `dspark_executor.DSparkCPU.propose` applies the Wkv slice alone, and
-    each output column of the linear is its own dot product), then its swa_kv_store into that layer's ring
-    (`RING` + layer, the ring the draft pass's block gather reads, as the k-row plan sizes it), rows t < `ACCEPTED`
-    only, at the verify pass's own positions. Layer ids and weights are the offset draft plan's (offset_index)."""
+    draft layer, its Wkv projection alone (`Wkv.A`, DeepInfer's prefill_only main_kv_proj) over the first shift's
+    `committed` rows `Z`: the store keeps only the KV columns of q_a_kv, each output column of the linear is its own
+    dot product, and `dspark_executor.DSparkCPU.propose` applies the Wkv slice alone; then its swa_kv_store into
+    that layer's ring (`RING` + layer, the ring the draft pass's block gather reads, as the k-row plan sizes it), rows
+    t < `ACCEPTED` only, at the verify pass's own positions. Layer ids and weights are the offset draft plan's
+    (offset_index)."""
     plan = build_dspark_draft_plan(config, k=k, seq_len=seq_len, max_new=max_new)
     rings = {op.layer: op.inputs[f"{RING}{op.layer}"] for op in plan.ops if op.name == "kv_gather"}
+    ql = int(config.get("text_config", config)["q_lora_rank"])
     ops = []
     for op in plan.ops:
         if op.name not in ("q_a_kv_proj", "swa_kv_store"):
@@ -168,10 +170,13 @@ def window_store_ops(config: Mapping[str, Any], *, committed: int, k: int | None
         op.attrs.pop("position_from", None)  # the verify pass's rows: its paged metadata places them
         if op.name == "q_a_kv_proj":
             (key, (_, h)), = op.inputs.items()
+            ((rows, _),) = op.weights.values()  # Wq.A|Wkv.A: q_lora_rank + the KV head's columns
             op.inputs = {Z: (committed, h)}
-            op.outputs = {key2: (committed, *shape[1:]) for key2, shape in op.outputs.items()}
+            op.outputs = {key2: (committed, rows - ql) for key2 in op.outputs}
+            op.weights = {"Wkv.A": (rows - ql, h)}
         else:
             op.inputs = {key: (committed, *shape[1:]) for key, shape in op.inputs.items()} | {ACCEPTED: (1,)}
+            op.inputs["q_a_kv"] = (committed, op.inputs["q_a_kv"][1] - ql)
             op.outputs = {f"{RING}{op.layer}": rings[op.layer]}  # the ring, not the draft pass's block buffer
         ops.append(op)
     return ops

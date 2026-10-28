@@ -1231,18 +1231,34 @@ def _eps(w: _Wiring, op: Any) -> float:
     return w.plan.derived["rms_norm_eps"][0]
 
 
+def _kv_offset(w: _Wiring, store: Any) -> int:
+    """The KV row's first column in the store's q_a_kv: its last head_dim columns (q_lora_rank in the fused q_a_kv, 0 in
+    the DSpark front's Wkv-only projection, dspark_draft.window_store_ops)."""
+    return store.inputs["q_a_kv"][1] - w.plan.derived["head_dim"][0]
+
+
 def _swa_kv_store(w: _Wiring, op: Any) -> None:
     if op.index in w.fused:  # run by the kv_gather that reads its buffer (store_fusions)
         return
-    w.pk.v41_swa_kv_store_layer(input=w.input(op, "q_a_kv"), weight=w.weight(op, "kv_norm.weight"),
-                                cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
-                                output=w.output(op, next(iter(op.outputs)), dtype="uint8"), grid_dim=(1, 1, 1),
-                                block_dim=BLOCK,
-                                head_dim=w.plan.derived["head_dim"][0], kv_offset=w.q_lora_rank, eps=_eps(w, op),
-                                pos_base=_pos_base(w, op),
-                                count=(w.env["dspark_cap_count"] if _conf_cap(w) and not any(
-                                    k.startswith(DSPARK_RING) for k in op.outputs) else _optional(w, op, "dspark_accepted")),
-                                **_rope_args(w))
+    w.pk.v41_swa_kv_store_layer(
+        input=w.input(op, "q_a_kv"),
+        weight=w.weight(op, "kv_norm.weight"),
+        cos=w.weight(op, "cos"),
+        sin=w.weight(op, "sin"),
+        output=w.output(op, next(iter(op.outputs)), dtype="uint8"),
+        grid_dim=(1, 1, 1),
+        block_dim=BLOCK,
+        head_dim=w.plan.derived["head_dim"][0],
+        kv_offset=_kv_offset(w, op),
+        eps=_eps(w, op),
+        pos_base=_pos_base(w, op),
+        count=(
+            w.env["dspark_cap_count"]
+            if _conf_cap(w) and not any(k.startswith(DSPARK_RING) for k in op.outputs)
+            else _optional(w, op, "dspark_accepted")
+        ),
+        **_rope_args(w),
+    )
 
 
 def _kv_gather(w: _Wiring, op: Any) -> None:
@@ -1266,9 +1282,15 @@ def _kv_gather(w: _Wiring, op: Any) -> None:
     if store is not None:  # the store in the same tasks: it writes its buffer here (store_fusions)
         (written,) = store.outputs
         w.output(store, written, dtype="uint8")  # the ring or the block buffer the gather is handed below
-        fused = {"input": w.input(store, "q_a_kv"), "weight": w.weight(store, "kv_norm.weight"),
-                 "cos": w.weight(store, "cos"), "sin": w.weight(store, "sin"), "eps": _eps(w, store),
-                 "kv_offset": w.q_lora_rank, **_rope_args(w)}
+        fused = {
+            "input": w.input(store, "q_a_kv"),
+            "weight": w.weight(store, "kv_norm.weight"),
+            "cos": w.weight(store, "cos"),
+            "sin": w.weight(store, "sin"),
+            "eps": _eps(w, store),
+            "kv_offset": _kv_offset(w, store),
+            **_rope_args(w),
+        }
     if ring.startswith(DSPARK_RING) and ring not in w.env:
         w.output(op, ring, dtype="uint8", dims=tuple(op.inputs[ring]))
     w.pk.v41_kv_gather_layer(swa=w.input(op, ring), topk=w.input(op, "out") if sparse else None,
