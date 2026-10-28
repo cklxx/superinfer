@@ -10,6 +10,8 @@
 #   setup         25    35     node-run.sh four --setup-only: snapshot, bootstrap, NODE-PREFLIGHT (NODE-RUN four:)
 #   selftest       2     5     nvshmem-selftest.sh (NVSHMEM-SELFTEST:)
 #   alpha          3     6     WORLD=4 nvshmem-alpha.sh, report into the run dir (NVSHMEM-ALPHA:)
+#   alpha-split    1     4     WORLD=4 nvshmem-alpha.sh --variant split: the oneshot's 1x5120 allreduce as put only,
+#                              pack + put and the full oneshot, one launch (NVSHMEM-ALPHA-SPLIT:)
 #   rank-cache     3    15     bench-eight-w4a8.sh --fetch-only --world 4 into RANK_CACHE: the rank manifests the
 #                              reference checks and the benches read (run 3's ref steps ran before the bench had
 #                              built them) (RANK-CACHE:)
@@ -96,6 +98,7 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
   "setup|25|35|^NODE-RUN four: "
   "selftest|2|5|^NVSHMEM-SELFTEST: "
   "alpha|3|6|^NVSHMEM-ALPHA: "
+  "alpha-split|1|4|^NVSHMEM-ALPHA-SPLIT: "
   "rank-cache|3|15|^RANK-CACHE: "
   "dspark|15|30|^DSPARK-STEP: "
   "dspark-profile|15|30|^MPK-PROFILE dspark: "
@@ -124,6 +127,7 @@ command_of() {  # the step's command, for bash -c
     setup) echo "$clean NODE_T0=$T0 bash scripts/node-run.sh four $CPU --setup-only" ;;
     selftest) echo "WORLD=4 SELFTEST_DIR=$RUN/selftest bash scripts/nvshmem-selftest.sh" ;;
     alpha) echo "WORLD=4 ALPHA_DIR=$RUN/alpha ALPHA_JSON=$ALPHA_JSON bash scripts/nvshmem-alpha.sh" ;;
+    alpha-split) echo "WORLD=4 ALPHA_DIR=$RUN/alpha bash scripts/nvshmem-alpha.sh --variant split" ;;
     rank-cache) echo "RUNS=$(printf %q "$RUN") W4A8_LOCAL_DIR=$(printf %q "$REL") bash scripts/bench-eight-w4a8.sh --fetch-only --world 4" \
                      "--model $(printf %q "$RANK_CACHE") && echo 'RANK-CACHE: PASS 4 rank manifests in $RANK_CACHE'" \
                      "|| { echo 'RANK-CACHE: FAIL bench-eight-w4a8.sh --fetch-only'; exit 1; }" ;;
