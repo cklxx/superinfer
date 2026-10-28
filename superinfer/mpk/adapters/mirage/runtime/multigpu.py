@@ -186,12 +186,17 @@ class AllReduceStrategy_NvshmemOneshot(AllReduceStrategy):
         input_tensor = tensors.pop("input")
         output_tensor = tensors.pop("output")
         buffer_tensor = tensors.pop("buffer")
+        # cap (patch 0051): the live row count, int32 (1,), present on every registration when the cap is on
+        cap = tensors.pop("cap", None)
         assert not tensors, tensors.keys()
         tb_graph = TBGraph(CyTBGraph(grid_dim, block_dim, 1, 64))
         tb_graph.new_input(input_tensor, (1, -1, -1), -1, True)
         tb_graph.new_input(buffer_tensor, (0, -1, -1), -1, True)
+        if cap is not None:
+            tb_graph.new_input(cap, (-1, -1, -1), -1, True)
         tb_graph.new_input(output_tensor, (1, -1, -1), -1, True)
-        mpk.kn_graph.customized([input_tensor, buffer_tensor, output_tensor], tb_graph)
+        mpk.kn_graph.customized([input_tensor, buffer_tensor, *([cap] if cap is not None else []), output_tensor],
+                                tb_graph)
         mpk.kn_graph.register_task(tb_graph, "nvshmem_oneshot_allreduce", params)
 
 
@@ -207,14 +212,21 @@ class AllReduceStrategy_NvshmemOneshotHcPost(AllReduceStrategy):
     def register_tasks(self, mpk, tensors: Dict, grid_dim: Tuple,
                       block_dim: Tuple, params: List[int]) -> None:
         assert len(params) == 2, "params should contain [world_size, rank]"
+        # cap (patch 0051): the live row count, after the buffer, on every registration when the cap is on
+        cap = tensors.pop("cap", None)
         order = ("input", "buffer", "trunk", "post", "comb", "pre", "trunk_out", "y")
         maps = ((1, -1, -1), (0, -1, -1), (1, -1, -1), (-1, -1, -1), (-1, -1, -1), (-1, -1, -1), (1, -1, -1),
                 (1, -1, -1))
         assert sorted(tensors) == sorted(order), tensors.keys()
+        keys = ["input", "buffer", *(["cap"] if cap is not None else []), "trunk", "post", "comb", "pre",
+                "trunk_out", "y"]
+        capmap = {**dict(zip(order, maps)), "cap": (-1, -1, -1)}
+        if cap is not None:
+            tensors["cap"] = cap
         tb_graph = TBGraph(CyTBGraph(grid_dim, block_dim, 1, 64))
-        for key, input_map in zip(order, maps):
-            tb_graph.new_input(tensors[key], input_map, -1, True)
-        mpk.kn_graph.customized([tensors[key] for key in order], tb_graph)
+        for key in keys:
+            tb_graph.new_input(tensors[key], capmap[key], -1, True)
+        mpk.kn_graph.customized([tensors[key] for key in keys], tb_graph)
         mpk.kn_graph.register_task(tb_graph, "nvshmem_oneshot_allreduce_hc_post", params)
 
 

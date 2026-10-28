@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -27,6 +28,7 @@ from superinfer.engine._safetensors import load_checkpoint
 from superinfer.mpk.adapters.cpu.runtime import PAGE_SIZE, CPUGroupRuntime, CPURuntime, _stored
 from superinfer.mpk.adapters.mirage import single_card as sc
 from superinfer.mpk.adapters.mirage.dspark_bench import POLICIES, require, selected_length
+from superinfer.mpk.dspark_cap import cap_threshold, capped_prefix
 from superinfer.mpk.builders import weights
 from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
 from superinfer.mpk.builders.dspark_draft import BLOCK_TOKENS, build_dspark_draft_plan, draft_aliases, draft_config, draft_index
@@ -253,7 +255,13 @@ class Executor:
             before = target.collective_count + self.draft.collective_count
             t0 = time.perf_counter()
             draft, confidence = self.propose(output[-1], start, cap)
-            selected = cap if mode == "spec_fixed" else selected_length(confidence, curve)
+            cap_rows = None
+            if os.environ.get("MPK_CONF_CAP") == "1":
+                # the device's rule: verify the kept drafts plus the bonus row (patch 0051)
+                cap_rows = capped_prefix(confidence, cap_threshold()) + 1
+                selected = cap_rows - 1
+            else:
+                selected = cap if mode == "spec_fixed" else selected_length(confidence, curve)
             if forced_length is not None:
                 selected = forced_length
             length = min(selected, out - len(output) - 1)
@@ -273,6 +281,7 @@ class Executor:
                 draft_ids=draft,
                 target_ids=target_ids,
                 confidences=confidence,
+                **({"cap_rows": cap_rows} if cap_rows is not None else {}),
                 accepted_tokens=accepted,
                 duration_ms=None,
                 duration_ms_note=DEVICE_TIME_NOTE,

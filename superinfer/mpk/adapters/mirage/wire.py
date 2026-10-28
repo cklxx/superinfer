@@ -56,6 +56,7 @@ from superinfer.mpk.adapters.mirage import diagnostic
 import re
 
 from superinfer.mpk.builders import dspark_draft, dspark_graph, dspark_heads, dspark_step
+from superinfer.mpk.dspark_cap import cap_threshold
 from superinfer.mpk.port import WiringError
 
 PAGE_SIZE = 64
@@ -671,6 +672,33 @@ def _embedding(w: _Wiring, op: Any) -> None:
                      grid_dim=(1, 1, 1), block_dim=BLOCK, input_source=1)
 
 
+def _conf_cap_on() -> bool:
+    """MPK_CONF_CAP=1 (patch 0051, default 0): the draft pass's confidence caps the next launch's verify rows."""
+    mode = os.environ.get("MPK_CONF_CAP") or "0"
+    if mode not in ("0", "1"):
+        raise WiringError(f"MPK wiring: MPK_CONF_CAP={mode!r}; expected 0 or 1")
+    return mode == "1"
+
+
+def _conf_cap(w: _Wiring) -> bool:
+    """The cap bounds a wide plan only. A narrow plan is a fixed-row module (the draft block, the Markov chain) and
+    reads its own row count, never the cap's."""
+    return _conf_cap_on() and not _narrow(w)
+
+
+def _cap_count(w: _Wiring):
+    """The cap's count tensor when the cap is on, else None. Every registration of a capped task takes it, the narrow
+    plans included, so the task type's input count stays constant; a narrow plan's task ignores the value."""
+    return w.env.get("dspark_cap_count") if _conf_cap_on() else None
+
+
+def _conf_threshold() -> float:
+    try:
+        return cap_threshold()  # the CPU reference reads the same knob
+    except ValueError as e:
+        raise WiringError(f"MPK wiring: {e}") from None
+
+
 def _narrow(w: _Wiring) -> bool:
     """A plan of fewer rows than the kernel's batched tokens: the step graph's k-row draft pass in a kernel of k + 1
     (builders/dspark_graph.py). Its tasks must bound their rows by the plan's (a shape, `rows_bounded`'s
@@ -1102,7 +1130,7 @@ def _router_topk(w: _Wiring, op: Any) -> None:
                                        w.output(op, "routing_indices", dtype="int32"),
                                        w.output(op, "moe_mask", dtype="int32")),
                                grid_dim=(1, 1, 1), block_dim=BLOCK,
-                               routed_scaling_factor=w.plan.derived["routed_scaling_factor"][0])
+                               routed_scaling_factor=w.plan.derived["routed_scaling_factor"][0], cap=_cap_count(w))
 
 
 def _inverse_rope(w: _Wiring, op: Any) -> None:
@@ -1204,7 +1232,9 @@ def _swa_kv_store(w: _Wiring, op: Any) -> None:
                                 output=w.output(op, next(iter(op.outputs)), dtype="uint8"), grid_dim=(1, 1, 1),
                                 block_dim=BLOCK,
                                 head_dim=w.plan.derived["head_dim"][0], kv_offset=w.q_lora_rank, eps=_eps(w, op),
-                                pos_base=_pos_base(w, op), count=_optional(w, op, "dspark_accepted"),
+                                pos_base=_pos_base(w, op),
+                                count=(w.env["dspark_cap_count"] if _conf_cap(w) and not any(
+                                    k.startswith(DSPARK_RING) for k in op.outputs) else _optional(w, op, "dspark_accepted")),
                                 **_rope_args(w))
 
 
@@ -1255,7 +1285,7 @@ def _index_k_store(w: _Wiring, op: Any) -> None:
                                  cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
                                  output=(w.output(op, "k", dtype="uint8"), w.output(op, "k_scale", dtype="fp32")),
                                  grid_dim=(1, 1, 1), block_dim=BLOCK, ratio=_compress_ratio(w, op), eps=_eps(w, op),
-                                 **_rope_args(w))
+                                 cap=_cap_count(w), **_rope_args(w))
 
 
 def _kv_compress(w: _Wiring, op: Any) -> None:
@@ -1266,7 +1296,8 @@ def _kv_compress(w: _Wiring, op: Any) -> None:
     w.pk.v41_kv_compress_layer(input=w.input(op, "kv_proj"), weight=w.weight(op, "compressor.norm.weight"),
                                cos=w.weight(op, "cos"), sin=w.weight(op, "sin"),
                                output=(w.output(op, "kv_cache_c", dtype="uint8"), w.output(op, "kv_c")), state=state,
-                               grid_dim=(1, 1, 1), block_dim=BLOCK, ratio=ratio, eps=_eps(w, op), **_rope_args(w))
+                               grid_dim=(1, 1, 1), block_dim=BLOCK, ratio=ratio, eps=_eps(w, op), cap=_cap_count(w),
+                               **_rope_args(w))
 
 
 def _compress_ratio(w: _Wiring, op: Any) -> int:
@@ -1355,9 +1386,10 @@ def _allreduce(w: _Wiring, op: Any) -> None:
     elif strategy == "oneshot":
         buffer = w.pk.new_tensor(dims=(tasks, w.shard.world * rows * (cols // tasks) + 32), dtype=w.pkm.bfloat16,
                                  name=w._name(op, "oneshot_buffer"), io_category="nvshmem_tensor")
+        cap = _cap_count(w)
         AllReduceStrategy_NvshmemOneshot().register_tasks(
-            w.pk, tensors={"input": x, "output": out, "buffer": buffer}, grid_dim=(tasks, 1, 1), block_dim=BLOCK,
-            params=params)
+            w.pk, tensors={"input": x, "output": out, "buffer": buffer, **({"cap": cap} if cap is not None else {})},
+            grid_dim=(tasks, 1, 1), block_dim=BLOCK, params=params)
         w.allreduce_task_count += tasks
     else:
         buffer = w.pk.new_tensor(dims=(w.shard.world, rows, cols), dtype=w.pkm.bfloat16,
@@ -1441,9 +1473,11 @@ def _allreduce_hc_post(w: _Wiring, op: Any, x: Any, rows: int, cols: int, tasks:
     w.ar_x[post.index] = y
     buffer = w.pk.new_tensor(dims=(tasks, w.shard.world * rows * (cols // tasks) + 32), dtype=w.pkm.bfloat16,
                              name=w._name(op, "oneshot_buffer"), io_category="nvshmem_tensor")
+    cap = _cap_count(w)
     AllReduceStrategy_NvshmemOneshotHcPost().register_tasks(
         w.pk, tensors={"input": x, "buffer": buffer, "trunk": w.pk.view(trunk, [b * hc, h]), "post": mix,
-                       "comb": comb, "pre": pre, "trunk_out": w.pk.view(trunk_out, [b * hc, h]), "y": y},
+                       "comb": comb, "pre": pre, "trunk_out": w.pk.view(trunk_out, [b * hc, h]), "y": y,
+                       **({"cap": cap} if cap is not None else {})},
         grid_dim=(tasks, 1, 1), block_dim=BLOCK, params=params)
     w.allreduce_task_count += tasks
     w.allreduce_strategy = "oneshot"
@@ -1662,6 +1696,22 @@ def _dspark_features(w: _Wiring, op: Any) -> None:
     (dst,) = op.outputs
     w.pk.v41_dspark_features_layer(tuple(w.input(op, k) for k in op.inputs), w.output(op, dst), grid_dim=(1, 1, 1),
                                    block_dim=BLOCK)
+
+
+def _conf_cap_task(w: _Wiring) -> None:
+    """The cap task at the end of the draft pass (patch 0051): the confidence scores -> rank 0's kept count, written
+    into the count tensor for the next launch's verify. Only the part that holds the
+    confidence head gets it."""
+    if not _conf_cap_on() or "dspark_confidences" not in w.env:
+        return
+    if w.shard is None:
+        raise WiringError("MPK wiring: the confidence cap's part has no shard")
+    world = w.shard.world
+    buffer = w.pk.new_tensor(dims=(1, world + 2), dtype=w.pkm.int32, name=w.prefix + "dspark_cap_oneshot_buffer",
+                             io_category="nvshmem_tensor")
+    w.pk.v41_dspark_conf_cap_layer(w.env["dspark_confidences"], buffer, w.env["dspark_cap_count"],
+                                   grid_dim=(1, 1, 1), block_dim=BLOCK, world=world, rank=w.shard.rank,
+                                   threshold=_conf_threshold())
 
 
 def _dspark_confidence(w: _Wiring, op: Any) -> None:
@@ -2360,6 +2410,14 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     env: dict[str, Any] = {}
     created: set[str] = set()
     pk.module_inputs_fed = fed = set()
+    if _conf_cap_on():
+        shard = parts[0][3]
+        if shard is None or shard.world < 2:
+            raise WiringError("MPK wiring: MPK_CONF_CAP=1 needs a world of 2 or more (the cap count is rank 0's)")
+        # the verify rows, so the first launch, before any draft, verifies and stores everything; the cap task
+        # overwrites it with the kept count at the end of each draft pass
+        env["dspark_cap_count"] = pk.attach_input(
+            torch_tensor=torch.full((1,), rows, dtype=torch.int32, device=device), name="dspark_cap_count")
     wirings = []
     for n, (part, part_steps, part_weights, part_shard) in enumerate(parts):
         w = _Wiring(pk, pkm, torch, part, part_weights, meta, shard=part_shard, host_tables=host_tables)
@@ -2368,6 +2426,7 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
         wirings.append(w)
         for op, _kernel, register in part_steps:
             register(w, op)
+        _conf_cap_task(w)
         if spec_k is not None and "token" in env:  # the verify pass's argmax ids are the step's target ids
             env.setdefault(dspark_step.TARGET_IDS, env["token"])
         # A DSpark output (the verify pass's features, the draft pass's hidden and logits) is read after the launch

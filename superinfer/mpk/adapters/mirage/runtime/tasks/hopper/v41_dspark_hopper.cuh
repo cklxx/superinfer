@@ -105,7 +105,9 @@ __device__ __forceinline__ void v41_dspark_accept_hopper_impl(void const *drafts
     if (s < prompt_length[request]) {
       accepted = rows; // a prefill chunk: its rows are the prompt's
     } else {
-      for (int i = 0; i < K; ++i) {
+      // the cap (patch 0051) verifies `rows` tokens, so only the first rows - 1 drafts were checked; a draft at
+      // or past that has no verified id. With no cap, rows == K + 1 and the bound is K, as before.
+      for (int i = 0; i < min(K, rows - 1); ++i) {
         if (drafts[i] != ids[i]) {
           accepted = i + 1;
           break;
@@ -133,6 +135,53 @@ __device__ __forceinline__ void v41_dspark_collect_hopper_impl(void const *golde
     }
   } else if (i == K) {
     static_cast<long long *>(chain_ptr)[0] = static_cast<long long const *>(golden_ptr)[0];
+  }
+}
+
+// The confidence cap (patch 0051, MPK_CONF_CAP). The draft pass writes one confidence score per draft row; this task
+// keeps the longest prefix whose score stays at or above the threshold and publishes the kept count into
+// the count tensor, which the next launch's verify pass reads as its live row count. Every rank computes its
+// own count and writes it into its own slot, but every rank publishes rank 0's: the confidence head reads the draft
+// hidden and the Markov embedding, which are identical across ranks only while both are post-allreduce, and a rank
+// that published a different count would bound the oneshot tail differently and deadlock it (run 3's iteration-1
+// hang). threshold is the logit cut; the stored scores are sigmoids, so the compare is against sigmoid(threshold).
+//
+// The buffer is one int per rank and then one signal word, the oneshot layout (tasks/hopper/allreduce.cuh): rank r
+// puts its slot to every peer and adds 1 to the signal, and every rank waits for WORLD - 1, resets the signal, then
+// reads slot 0. The signal word sits at slots + WORLD, never at slots + K: K is the draft count, and a signal that
+// moved with it would land inside a peer's slot. This task does not touch nvshmem_oneshot_exchange; the Markov
+// steps' exchange (0048) keeps its own n.
+template <int K, int WORLD, int RANK>
+__device__ __forceinline__ void v41_dspark_conf_cap_hopper_impl(void const *scores_ptr,
+                                                               void *buffer_ptr,
+                                                               void *count_ptr,
+                                                               float threshold) {
+  static_assert(WORLD >= 2 && 0 <= RANK && RANK < WORLD, "rank outside the world");
+  float const *scores = static_cast<float const *>(scores_ptr);
+  float const cut = 1.0f / (1.0f + expf(-threshold)); // sigmoid of the logit threshold
+  int kept = K;
+  for (int i = 0; i < K; ++i) {
+    if (scores[i] < cut) { kept = i; break; }
+  }
+  int *slots = static_cast<int *>(buffer_ptr);
+  unsigned long long *signal = reinterpret_cast<unsigned long long *>(slots + WORLD);
+  int *mine = slots + RANK;
+  if (threadIdx.x == 0) {
+    *mine = kept;
+  }
+  __syncthreads();
+  for (int j = threadIdx.x / 32; j < WORLD - 1; j += blockDim.x / 32) {
+    nvshmemx_putmem_signal_nbi_warp(mine, mine, sizeof(int),
+                                    reinterpret_cast<uint64_t *>(signal), 1, NVSHMEM_SIGNAL_ADD,
+                                    j < RANK ? j : j + 1);
+  }
+  if (threadIdx.x == 0) {
+    while (oneshot_ld_acquire_sys_u64(signal) < WORLD - 1) { __nanosleep(10); }
+    *signal = 0;
+    __threadfence();
+    // the verify rows: the bonus row plus rank 0's kept drafts. The count tensor is what the next launch reads:
+    // the kernel takes RuntimeConfig by value, so a write to a field of it would die with this launch.
+    static_cast<int *>(count_ptr)[0] = slots[0] + 1;
   }
 }
 

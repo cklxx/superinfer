@@ -41,7 +41,8 @@ __device__ __forceinline__ void
                                   int const *qo_indptr_buffer_ptr,
                                   int const *paged_kv_indptr_buffer_ptr,
                                   int const *paged_kv_last_page_len_buffer_ptr,
-                                  float eps) {
+                                  float eps,
+                                  int const *cap_rows = nullptr) {
   static_assert(HEAD_DIM == 128 && INTERLEAVED && (HEAD_DIM - ROTARY_DIM) % 4 == 0,
                 "a lane holds 4 consecutive lanes of the 128-lane row, its rotated pairs among them");
   constexpr int HALF = ROTARY_DIM / 2;
@@ -58,7 +59,11 @@ __device__ __forceinline__ void
   int num_tokens, kv_len;
   v41_step<PAGE_SIZE>(qo_indptr_buffer_ptr, paged_kv_indptr_buffer_ptr,
                       paged_kv_last_page_len_buffer_ptr, num_tokens, kv_len);
-  for (int t = 0; t < num_tokens; ++t) {
+  // the confidence cap (patch 0051): store only the kept rows. The positions stay computed from the full
+  // num_tokens, so a kept row lands where it always did and a row past the cap writes nothing.
+  int const cap = cap_rows != nullptr ? cap_rows[0] : 0;
+  int const stored = cap > 0 ? min(cap, num_tokens) : num_tokens;
+  for (int t = 0; t < stored; ++t) {
     int const pos = kv_len - num_tokens + t;
     int const c = pos / RATIO;
     if ((pos + 1) % RATIO != 0 || c >= NUM_SLOTS) {
