@@ -17,8 +17,12 @@ repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/no
             a DSpark run (dspark_executor's steps.json): its ids must equal plain greedy MPK's exactly, as speculation
             must never change the output, and every step must commit the matching draft prefix plus one; with the
             acceptance rate and tokens per step of each k
-    prompts --tokenizer T --to F             the DSpark acceptance prompts (ACCEPT_PROMPTS), each a user turn in
-                                             the same chat framing, tokenized
+    prompts --tokenizer T --to F [--set accept|agent|all] [--max-ids N]
+            the DSpark acceptance prompts, tokenized: accept (the default) is ACCEPT_PROMPTS, each a user turn in
+            the same chat framing; agent is scripts/agent_prompts.py's coding-agent sessions (system prompt, tool
+            schemas, multi-turn tool calls and results, ~1k to ~16k ids) encoded as served traffic is, by
+            superinfer/models/chat.py's DeepSeekV41ChatEncoder with thinking on, so it needs superinfer's python;
+            all is both. --max-ids N drops (and names) the prompts longer than N ids
     thinkcheck --tokenizer T --prompts F     `THINK-CHECK: PASS|FAIL`: every prompt in F (prompts' or prompt's
                                              output) ends in the generation prefix <｜Assistant｜><think>
     accept  --ref REF --ckpt DIR --mtp DIR --prompts F --out N --to OUT    (under torchrun)
@@ -443,6 +447,35 @@ ACCEPT_PROMPTS = [
 ]
 
 
+class ReleaseTokenizer:
+    """The tokenizers.Tokenizer behind chat.py's seam as the server's DeepSeek tokenizer is: every part through
+    encode (it has no encode_ordinary, so text spelling a special token would encode as that token)."""
+
+    def __init__(self, tok) -> None:
+        self.tok = tok
+
+    def encode(self, text: str, add_special_tokens: bool) -> list[int]:
+        return self.tok.encode(text, add_special_tokens=add_special_tokens).ids
+
+
+def agent_set(tok) -> list[dict]:
+    """agent_prompts' sessions through DeepSeekV41ChatEncoder, each with the sha256 of the stdlib sources it read."""
+    sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
+    import agent_prompts
+    from pydantic import TypeAdapter
+
+    from superinfer.models.chat import DeepSeekV41ChatEncoder
+    from superinfer.server.protocol import ChatMessage, Tool
+
+    encoder, messages = DeepSeekV41ChatEncoder(ReleaseTokenizer(tok)), TypeAdapter(list[ChatMessage])
+    out = []
+    for name, chat, tools, sources in agent_prompts.conversations():
+        encoded = encoder.encode(messages.validate_python(chat), [Tool.model_validate(t) for t in tools], "auto",
+                                 "high")
+        out.append({"name": name, "ids": list(encoded.input_ids), "sources": sources})
+    return out
+
+
 def prompts(a) -> int:
     from tokenizers import Tokenizer
 
@@ -450,11 +483,22 @@ def prompts(a) -> int:
     cfg = json.loads((a.tokenizer.parent / "tokenizer_config.json").read_text())
     bos = tok.token_to_id(bos_token(cfg))
     user, assistant, think = chat_ids(tok)
-    out = [{"name": name, "ids": [bos, user] + tok.encode(text, add_special_tokens=False).ids + [assistant, think]}
-           for name, text in ACCEPT_PROMPTS]
+    out = []
+    if a.set in ("accept", "all"):
+        out += [{"name": name, "ids": [bos, user] + tok.encode(text, add_special_tokens=False).ids + [assistant, think]}
+                for name, text in ACCEPT_PROMPTS]
+    if a.set in ("agent", "all"):
+        out += agent_set(tok)
+    dropped = [f"{p['name']} {len(p['ids'])}" for p in out if a.max_ids and len(p["ids"]) > a.max_ids]
+    out = [p for p in out if not a.max_ids or len(p["ids"]) <= a.max_ids]
+    if not out:
+        print(f"prompts: every {a.set} prompt is longer than --max-ids {a.max_ids} ({', '.join(dropped)})",
+              file=sys.stderr)
+        return 1
     a.to.write_text(json.dumps(out) + "\n")
     sizes = ", ".join(f"{p['name']} {len(p['ids'])}" for p in out)
-    print(f"prompts: {sizes} ids (BOS {bos} <｜User｜> first, <｜Assistant｜><think> last) in {a.to}")
+    over = f"; over --max-ids {a.max_ids}, dropped: {', '.join(dropped)}" if dropped else ""
+    print(f"prompts: {a.set}: {sizes} ids (BOS {bos} first, <｜Assistant｜><think> last) in {a.to}{over}")
     return 0
 
 
@@ -840,6 +884,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("prompts")
     s.add_argument("--tokenizer", type=Path, required=True, help="the snapshot's tokenizer.json")
     s.add_argument("--to", type=Path, required=True)
+    s.add_argument("--set", choices=("accept", "agent", "all"), default="accept")
+    s.add_argument("--max-ids", type=int, help="drop the prompts longer than this")
     s = sub.add_parser("thinkcheck")
     s.add_argument("--tokenizer", type=Path, required=True, help="the snapshot's tokenizer.json")
     s.add_argument("--prompts", type=Path, required=True, help="prompts' or prompt's output")
