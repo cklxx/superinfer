@@ -454,7 +454,10 @@ __device__ __forceinline__ bool
 #ifdef MPK_SPEC_DECODE
         // Eagle3 / spec-decode: feed K+1 candidate tokens (1 bonus + K drafts)
         // per decode iter. mbt is compile-time set to K+1.
-        num_new_tokens = MPK_TOKEN_ROOM(num_tokens);
+        // SuperInfer: no further than the sequence's end: the tokens past
+        // max_seq_length are the next request's row (and pages past the
+        // request's own); the finalize commits at most up to it (v41_committed)
+        num_new_tokens = min(MPK_TOKEN_ROOM(num_tokens), config.max_seq_length - step);
 #else
         num_new_tokens = min(1, MPK_TOKEN_ROOM(num_tokens));
 #endif

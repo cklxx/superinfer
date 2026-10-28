@@ -11,7 +11,9 @@ graph's eagle3_commit would: new_token_nums K + 1 (every block fully accepted) a
 EOS at position 2 + p, p = 0..K (row p of the first decode block: the prompt's iteration ends at step 1). The
 request must end with step 2 + p, the EOS its last token. Before T5 the finalize read only a block's last token:
 every p < K ran to max_seq_length. With no EOS the request must end at step max_seq_length - 1 exactly: before,
-the last K + 1 block overshot it (step 67 of a 64-token row).
+the last K + 1 block overshot it (step 67 of a 64-token row). That run's last block starts 3 tokens from the end,
+so its input feed must stop at the row's end: the token row is row 0 of a two-row tensor whose row 1 holds a
+canary, and no canary may reach input_tokens (before, the feed read K + 1 tokens past the row).
 
 CPU (`--cpu-fixture`, dspark_executor's seeded synthetic checkpoint): the greedy base and the spec_fixed request
 with `eos` set to the token at each position of the base: both must end at that token's first occurrence. Prints
@@ -25,7 +27,7 @@ from pathlib import Path
 
 import torch
 
-EOS, FILL = 7, 3  # neither is 0: the prompt's iteration writes output_tokens' zeros at position 1
+EOS, FILL, CANARY = 7, 3, 11  # none is 0: the prompt's iteration writes output_tokens' zeros at position 1
 
 
 def device(k: int, length: int, workers: int, scheds: int, out: Path) -> list[tuple[str, bool]]:
@@ -39,7 +41,10 @@ def device(k: int, length: int, workers: int, scheds: int, out: Path) -> list[tu
                   max_num_batched_tokens=k + 1, max_num_pages=pages, page_size=64, kv_groups=None,
                   spec_decode_config=Eagle3Config(spec_length=k), eos_token_id=EOS,
                   meta_tensors=_meta_tensors(torch, length, pages, "cuda", rows=k + 1))
+    rows = torch.full((2, length), CANARY, dtype=torch.int64, device="cuda")  # row 1: the next request's
+    params["meta_tensors"]["tokens"] = rows[:1]
     pk = pkm.PersistentKernel(**params)
+    pk.eos_rows = rows  # the generated code holds its pointer
     x = pk.attach_input(torch.ones(1, 64, dtype=torch.bfloat16, device="cuda"), "x0")
     pk.out = torch.zeros(1, 64, dtype=torch.bfloat16, device="cuda")
     pk.identity_layer(input=x, output=pk.attach_input(pk.out, "out"), grid_dim=(1, 1, 1), block_dim=(128, 1, 1))
@@ -57,8 +62,9 @@ def device(k: int, length: int, workers: int, scheds: int, out: Path) -> list[tu
         step = int(m["step"][0])
         row = m["tokens"][0, :step + 1].tolist()
         if p is None:
-            ok = step == length - 1 and EOS not in row
-            want = f"{length - 1}, the row's last, no EOS"
+            fed = m["input_tokens"].flatten().tolist()
+            ok = step == length - 1 and EOS not in row and CANARY not in fed
+            want = f"{length - 1}, the row's last, no EOS, last feed {fed} without the next row's {CANARY}"
         else:
             ok = step == 2 + p and row[-1] == EOS and EOS not in row[:-1]
             want = f"{2 + p}, ends in EOS"
