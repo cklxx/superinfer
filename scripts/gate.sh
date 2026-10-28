@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Black-box gate: public boundaries only (docs/reports/test-reduction.md). One `GATE PASS|FAIL <check>` line per check,
-# then `GATE: PASS|FAIL at <sha> in <s> s`; exit 0 only on PASS. Device-free; target under 3 minutes on an idle box.
+# then `GATE: PASS|FAIL at <sha> in <s> s`; exit 0 only on PASS. Device-free; compiles run serially to leave a worker slot.
 #   http-contract   scripts/blackbox.py: a real `python -m superinfer.server --engine stub` over HTTP, openapi schemas
 #   smoke-*         scripts/black_box_smoke.py serve|short|speculation (SYNTHETIC; no device)
 #   eight-dry-run   scripts/bench-eight-w4a8.sh --dry-run verdict
@@ -28,6 +28,9 @@
 #                   $GATE_COMPILE_ENV (default /data/tmp/si-rank0/env.sh: CUDA 12.8, g++-14, z3, NVSHMEM/MPI headers)
 #                   and the worktree's native core built for the tree's patch series (build-mirage-native.sh's
 #                   _native/.superinfer-patches); otherwise `GATE SKIP compile-sm90: <why>`
+#   compile-dspark-w1/w4  DSpark k=5 step graphs, --seq-len 128 --tokens 64, default feature flags (oneshot at w4),
+#                   each through nvcc and the same 0-CALL check; the same env and native-series requirements.
+#                   Serial with compile-sm90: at most one heavy compile from the gate at a time.
 #   act-quant       act_quant_check: the CPU runtime's SI_CPU_ACT_QUANT=1 activation quant equals the release
 #                   reference's act_quant formula value by value (no GPU, seconds)
 #   kv-fp4          kv_fp4_check: the CPU runtime's SI_CPU_KV_FP4=1 compressed-KV FP4 equals the release reference's
@@ -126,13 +129,31 @@ compile_sm90() (  # a subshell: the env's PATH and PYTHONPATH stay out of the la
   "$PY" -m superinfer.mpk.adapters.mirage.wire --register-only "$RELEASE" --packed --world 4 --rank 0 --drop-engram \
     --compile-to "$RUNS/compile-sm90"
 )
+compile_dspark() (  # compile_dspark WORLD: default feature flags, independent of the caller's experiment
+  local world=$1 flag
+  # shellcheck disable=SC1090
+  source "$COMPILE_ENV" > /dev/null 2>&1 || return
+  for flag in "${!MPK_@}" "${!W4A8_@}"; do
+    case "$flag" in
+      MPK_NVSHMEM_INC|MPK_NVSHMEM_LIB|MPK_MPI_INC|MPK_MPI_LIB) ;;  # toolchain paths, not feature switches
+      *) unset "$flag" ;;
+    esac
+  done
+  [ "$world" -eq 4 ] && export MPK_ALLREDUCE=oneshot
+  "$PY" -m superinfer.mpk.adapters.mirage.wire --register-only "$RELEASE" --packed --world "$world" --rank 0 \
+    --drop-engram --dspark-graph 5 --seq-len 128 --tokens 64 --compile-to "$RUNS/compile-dspark-w$world"
+)
 stale=$(native_stale)
 if [ ! -f "$COMPILE_ENV" ]; then
-  echo "GATE SKIP compile-sm90: no compile env $COMPILE_ENV (set GATE_COMPILE_ENV)"
+  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4; do
+    echo "GATE SKIP $name: no compile env $COMPILE_ENV (set GATE_COMPILE_ENV)"
+  done
 elif [ -n "$stale" ]; then
-  echo "GATE SKIP compile-sm90: $stale"
+  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4; do echo "GATE SKIP $name: $stale"; done
 else
   run compile-sm90 '^COMPILE-ONLY PASS: ' compile_sm90
+  run compile-dspark-w1 '^COMPILE-ONLY PASS: ' compile_dspark 1
+  run compile-dspark-w4 '^COMPILE-ONLY PASS: ' compile_dspark 4
 fi
 run act-quant '^ACT-QUANT-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.act_quant_check
 run kv-fp4 '^KV-FP4-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.kv_fp4_check
