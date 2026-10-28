@@ -39,10 +39,10 @@
 #   DSPARK-ACCEPT: PASS|FAIL <n> prompts, ...; tau k=1 ..., per prompt ..., 700 tok/s needs a step <= ...
 # under REFERENCE_CAP_MIN [55]; the run's ids and drafts are in REF_HOME/runs/accept-<time>/accept.json.
 # ACCEPT_SET [accept] the prompts (node_reference.py prompts --set): accept the six; agent the coding-agent sessions
-# (scripts/agent_prompts.py: tool schemas, tool calls and results, 1.5k-15k ids) or all, tokenized by the bench's PY
-# (chat.py's encoder and pydantic; the stdlib sources its Python's), at most ACCEPT_MAX_IDS [4096] ids each (the
-# longer ones are named and dropped); their runs are accept-<set>-<time>, which node-dspark.sh DSPARK_PROMPTS=<set>
-# reads.
+# (scripts/agent_prompts.py: tool schemas, tool calls and results, 1.5k-15k ids) or all, tokenized by the reference
+# venv (chat.py's encoder: tokenizers and pydantic; the stdlib sources its Python's), so accept needs no bench setup,
+# at most ACCEPT_MAX_IDS [4096] ids each (the longer ones are named and dropped); their runs are accept-<set>-<time>,
+# which node-dspark.sh DSPARK_PROMPTS=<set> reads.
 # Before them, `DSPARK-ROUTES: k=5 R=6 ...`: the distinct experts each backbone layer routes a 6-row verify pass to,
 # against its 36 slots (routes.json beside accept.json; node_reference.py routes).
 # With them, ACCEPT_ALTS [3] top ids per draft call and their ACCEPT_BRANCH_DEPTH [2] branches go into accept.json, and
@@ -56,7 +56,7 @@
 # copy, so it refuses under 3 x the tables (+ 400 GB for --full) of MemAvailable, or REF_HOME free under the tables
 # (+ 320 GB). The verdict line is `REFERENCE-CHECK[ layers N| full] engram: ...`.
 # --agent NAME takes the prompt from the coding-agent sessions (node_reference.py prompts --set agent, tokenized by
-# PY) instead of the fixed text: NAME, e.g. agent-fnmatch (2373 ids at 1bae0e10), at its own length (no --prompt).
+# the reference venv as accept's) instead of the fixed text: NAME, e.g. agent-fnmatch (2373 ids at 1bae0e10), at its own length (no --prompt).
 # --convert-only converts the backbone (as --full and --accept do) and stops: scripts/node-run3.sh starts it in the
 # background right after setup. Its last line is `CONVERT: <GB> in <s> s (<MB/s>), ...` or `CONVERT: FAIL <why>`
 # (REFERENCE_CAP_MIN [60]). One conversion per checkpoint at a time: each takes REF_HOME/ckpt-L<N>.lock, so a later
@@ -156,13 +156,14 @@ exec 9> "$REF_HOME/setup.lock"
 flock 9
 python3 -I scripts/node_reference.py fetch --to "$REF_HOME/inference" || fail "the reference files did not fetch"
 RPY=$REF_HOME/venv/bin/python
-if ! "$RPY" -c 'import torch, tilelang, safetensors, sympy, PIL, tqdm, tokenizers' 2> /dev/null; then
+if ! "$RPY" -c 'import torch, tilelang, safetensors, sympy, PIL, tqdm, tokenizers, pydantic' 2> /dev/null; then
   command -v uv > /dev/null || python3 -m pip install -q uv  # the CUDA images ship no uv; pip has it
   UV=$(command -v uv || echo "$(python3 -c 'import sysconfig; print(sysconfig.get_path("scripts"))')/uv")
   # --allow-existing: a venv from before tokenizers joined the check (recent uv, 0.13 here, refuses to overwrite one)
   { "$UV" venv --allow-existing --python 3.12 "$REF_HOME/venv" \
     && "$UV" pip install --python "$RPY" --index-url https://download.pytorch.org/whl/cu128 torch==2.10.0 \
-    && "$UV" pip install --python "$RPY" tilelang==0.1.12 'safetensors>=0.7.0' numpy sympy Pillow tqdm tokenizers; } \
+    && "$UV" pip install --python "$RPY" tilelang==0.1.12 'safetensors>=0.7.0' numpy sympy Pillow tqdm tokenizers \
+      pydantic==2.14.1; } \
     > "$RUN/setup.log" 2>&1 || { tail -n 5 "$RUN/setup.log"; fail "the reference venv did not install (log $RUN/setup.log)"; }
 fi
 flock -u 9
@@ -188,9 +189,10 @@ if [ "$CONVERT" = 1 ]; then
 fi
 
 if [ "$ACCEPT" = 1 ]; then
-  # the six need only tokenizers (the reference venv); agent and all chat.py's encoder, the bench's venv
+  # the reference venv tokenizes every set (agent and all: chat.py's encoder needs tokenizers and pydantic, both here),
+  # so accept runs on a node whose setup, and so the bench's venv, never finished (run 5's host: fabric FAIL)
   tok=("$RPY" scripts/node_reference.py prompts)
-  [ "$SET" = accept ] || tok=("$PY" scripts/node_reference.py prompts --set "$SET" --max-ids "${ACCEPT_MAX_IDS:-4096}")
+  [ "$SET" = accept ] || tok+=(--set "$SET" --max-ids "${ACCEPT_MAX_IDS:-4096}")
   "${tok[@]}" --tokenizer "$REL/tokenizer.json" --to "$RUN/prompts.json" \
     && "$RPY" scripts/node_reference.py thinkcheck --tokenizer "$REL/tokenizer.json" --prompts "$RUN/prompts.json" \
     || fail "the prompts did not tokenize or fail the THINK-CHECK"
@@ -222,13 +224,13 @@ if [ "$ACCEPT" = 1 ]; then
   exec "$PY" scripts/node_reference.py tau --result "$RUN/accept.json" --k ${ACCEPT_K:-1 2 4 5}
 fi
 
-if [ -n "$AGENT" ]; then  # one coding-agent session, tokenized as served traffic is (chat.py's encoder: PY)
-  "$PY" scripts/node_reference.py prompts --set agent --tokenizer "$REL/tokenizer.json" --to "$RUN/agent.json" \
-    && "$PY" -c 'import json, sys
+if [ -n "$AGENT" ]; then  # one coding-agent session, tokenized as served traffic is, by the venv accept tokenizes in
+  "$RPY" scripts/node_reference.py prompts --set agent --tokenizer "$REL/tokenizer.json" --to "$RUN/agent.json" \
+    && "$RPY" -c 'import json, sys
 ids = next((p["ids"] for p in json.load(open(sys.argv[1])) if p["name"] == sys.argv[2]), None)
 sys.exit(f"no {sys.argv[2]} in {sys.argv[1]}") if ids is None else json.dump(ids, open(sys.argv[3], "w"))' \
       "$RUN/agent.json" "$AGENT" "$RUN/prompt.json" || fail "the agent prompt $AGENT did not tokenize"
-  PROMPT=$("$PY" -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$RUN/prompt.json")
+  PROMPT=$("$RPY" -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$RUN/prompt.json")
   echo "prompt: $AGENT, $PROMPT ids"
 else
   "$RPY" scripts/node_reference.py prompt --tokenizer "$REL/tokenizer.json" --to "$RUN/prompt.json" --n "$PROMPT" \
