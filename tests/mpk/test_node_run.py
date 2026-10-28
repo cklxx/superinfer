@@ -99,3 +99,22 @@ def test_a_start_after_t30_is_refused_before_setup(tmp_path):
 def test_unknown_stages_and_options_are_refused(args):
     done = subprocess.run(["bash", str(SCRIPT), *args], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert done.returncode == 2 and "usage: " in done.stderr
+
+
+# the download's ingress check: NODE_RUN_RX counts rx bytes off the clock, so the rate is known (ns / 10: 100 MB/s)
+def test_a_download_below_the_minimum_rate_stops_setup_by_name(tmp_path):
+    t = time.monotonic()
+    done = node_run(tmp_path, "four", NODE_RUN_DOWNLOAD="sleep 60", NODE_RUN_BOOTSTRAP="sleep 60",
+                    NODE_RUN_RX="echo $(( $(date +%s%N) / 10 ))", DOWNLOAD_RATE_S="2")
+    assert done.returncode == 1 and time.monotonic() - t < 30
+    assert re.search(r"^SETUP download: FAIL (9\d|10\d) < 600 MB/s: destroy the instance$", done.stdout, re.M), done.stdout
+    assert re.match(r"NODE-RUN four: FAIL T\+30 gate: setup exited \d+ without NODE-PREFLIGHT: PASS: SETUP download: "
+                    r"FAIL (9\d|10\d) < 600 MB/s: destroy the instance$", done.stdout.strip().splitlines()[-1])
+
+
+def test_a_download_at_rate_prints_it_and_goes_on(tmp_path):
+    done = node_run(tmp_path, "four", NODE_RUN_DOWNLOAD="sleep 4; exit 1", NODE_RUN_BOOTSTRAP="true",
+                    NODE_RUN_RX="echo $(date +%s%N)", DOWNLOAD_RATE_S="2")
+    assert re.search(r"^SETUP download: (99\d|10\d\d) MB/s over 2 s \(rx \S+\)$", done.stdout, re.M), done.stdout
+    (run,) = (tmp_path / "runs").glob("node-run-four-*")
+    assert done.stdout.strip().splitlines()[-1].endswith(f"SETUP download: FAIL, see {run}/download.log")

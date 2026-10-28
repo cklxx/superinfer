@@ -17,8 +17,12 @@
 #            and the evidence alone, on a node already set up (scripts/node-run3.sh runs its steps through both)
 # NODE_RUN_SETUP and NODE_RUN_BENCH override the setup and bench commands (tests use them to reach the bench without
 # a node); NODE_RUN_HANG_S [600] and NODE_RUN_POLL_S [10] time the hang watch; BENCH_WARMUP [2].
-# Setup, by default: the snapshot download in the background (when REL does not hold 48 shards), then
-# node-bootstrap.sh --stage STAGE, then, once the download has ended, node-preflight.sh REL.
+# Setup, by default: the snapshot download in the background (when REL does not hold 48 shards; hf_xet
+# high-performance, else hf_transfer), then node-bootstrap.sh --stage STAGE, then, once the download has ended,
+# node-preflight.sh REL. DOWNLOAD_RATE_S [60] after the download starts, `SETUP download: <MB/s> MB/s over 60 s (rx
+# <iface>)` from the default route's /proc/net/dev rx bytes; below DOWNLOAD_MIN_MBS [600], `SETUP download: FAIL
+# <MB/s> < 600 MB/s: destroy the instance` and the setup stops. NODE_RUN_DOWNLOAD, NODE_RUN_BOOTSTRAP and NODE_RUN_RX
+# (a command printing an rx byte count) stand in for the download, the bootstrap and the counter in the tests.
 set -uo pipefail
 STAGE=${1:-}
 CPU=0
@@ -58,6 +62,25 @@ echo "NODE-RUN $STAGE: commit $SHA, run dir $RUN, T0 $(date -d "@$T0" +%H:%M:%S)
 python3 -m scripts.launch_guard deadline "$STAGE" --start "$T0"
 
 # 1. setup, killed at T+SETUP_MIN; it must end in NODE-PREFLIGHT: PASS
+rate_watch() {  # <download pid>: one rate line, or a FAIL that stops the setup
+  local s=${DOWNLOAD_RATE_S:-60} min=${DOWNLOAD_MIN_MBS:-600} iface rx0 rx1 mbs
+  iface=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route 2>/dev/null)
+  rx() { if [[ -n "${NODE_RUN_RX:-}" ]]; then bash -c "$NODE_RUN_RX"
+         else sed -n "s/^ *$iface: *//p" /proc/net/dev | awk '{print $1}'; fi; }
+  while [[ ! -e "$RUN/download.started" ]]; do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done
+  rx0=$(rx)
+  sleep "$s"
+  kill -0 "$1" 2>/dev/null || return 0  # done already: nothing to judge
+  rx1=$(rx)
+  [[ "$rx0" =~ ^[0-9]+$ && "$rx1" =~ ^[0-9]+$ ]] || { echo "SETUP download: no rx counter for '${iface:-?}'"; return 0; }
+  mbs=$(( (rx1 - rx0) / 1000000 / s ))
+  if (( mbs < min )); then
+    echo "SETUP download: FAIL $mbs < $min MB/s: destroy the instance"
+    kill -TERM 0  # the setup's process group (timeout's): the download, the bootstrap, setup itself
+  else
+    echo "SETUP download: $mbs MB/s over $s s (rx ${iface:-?})"
+  fi
+}
 setup_default() {
   local download=""
   if (( CPU )); then
@@ -68,23 +91,40 @@ setup_default() {
   fi
   if [[ $(ls "$REL"/*.safetensors 2>/dev/null | wc -l) != 48 ]]; then
     echo "SETUP download: $REL has $(ls "$REL"/*.safetensors 2>/dev/null | wc -l) of 48 shards; downloading, log $RUN/download.log"
-    # the CUDA images ship neither (pytorch/pytorch:2.7.0-cuda12.8, run 3 attempt 1: ModuleNotFoundError at T+3)
-    # hub below 1.0 still uses hf_transfer (1.x moved to Xet); a PEP 668 system python needs the second try
-    python3 -c 'import huggingface_hub, hf_transfer' 2>/dev/null \
-      || python3 -m pip install -q 'huggingface_hub<1' hf_transfer > "$RUN/download.log" 2>&1 \
-      || python3 -m pip install -q --break-system-packages 'huggingface_hub<1' hf_transfer >> "$RUN/download.log" 2>&1 \
-      || echo "SETUP download: pip could not install huggingface_hub hf_transfer, see $RUN/download.log"
-    # the pinned release, 16 workers; hf_transfer when the node has it (the runs of 2026-10-27)
-    python3 -c 'import importlib.util, os; os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "1" if importlib.util.find_spec("hf_transfer") else "0"
-import sys; from huggingface_hub import snapshot_download as s
+    # NODE_RUN_DOWNLOAD stands in for the whole of it in the tests; its lines go to the setup log by fd 3
+    ( [[ -z "${NODE_RUN_DOWNLOAD:-}" ]] || { : > "$RUN/download.started"; exec bash -c "$NODE_RUN_DOWNLOAD"; }
+      # the CUDA images ship neither (pytorch/pytorch:2.7.0-cuda12.8, run 3 attempt 1: ModuleNotFoundError at T+3); hub
+      # 0.36 downloads Xet-backed repos with hf_xet, hf_transfer is the fallback; a PEP 668 python needs the second try
+      python3 -c 'import huggingface_hub, hf_xet, hf_transfer' 2>/dev/null \
+        || python3 -m pip install -q 'huggingface_hub[hf_xet]<1' hf_transfer \
+        || python3 -m pip install -q --break-system-packages 'huggingface_hub[hf_xet]<1' hf_transfer \
+        || echo "SETUP download: pip could not install huggingface_hub hf_xet hf_transfer, see $RUN/download.log" >&3
+      # the pinned release, 16 workers. hf_xet high-performance: 1097-1111 MB/s on 10 GbE hosts against hf_transfer's
+      # 898-902 (/data/tmp/probe/findings.md, 2026-10-28); without hf_xet, hf_transfer as in the runs of 2026-10-27
+      if python3 -c 'import hf_xet' 2>/dev/null; then
+        echo "SETUP download: hf_xet, HF_XET_HIGH_PERFORMANCE=1, 16 workers" >&3
+        export HF_HUB_ENABLE_HF_TRANSFER=0 HF_XET_HIGH_PERFORMANCE=1
+      else
+        echo "SETUP download: no hf_xet: hf_transfer, 16 workers" >&3
+        export HF_HUB_ENABLE_HF_TRANSFER=$(python3 -c 'import hf_transfer' 2>/dev/null && echo 1 || echo 0)
+      fi
+      exec 3>&-
+      : > "$RUN/download.started"  # the rate window starts here, after the pip install
+      exec python3 -c 'import sys; from huggingface_hub import snapshot_download as s
 s("deepseek-ai/DeepSeek-V4.1-Flash-1017", revision="1bae0e1088993b9b82de08f59de5be5a34e42170", local_dir=sys.argv[1], max_workers=16)' \
-      "$REL" >> "$RUN/download.log" 2>&1 &
+        "$REL" ) 3>&1 > "$RUN/download.log" 2>&1 &
     download=$!
+    # the node's ingress over DOWNLOAD_RATE_S [60] from the snapshot_download's start: the rx bytes of the default route's interface. Below
+    # DOWNLOAD_MIN_MBS [600] (476 GiB in 15 min needs 568) the whole setup stops: its process group, under timeout
+    rate_watch "$download" &
+    watch=$!
   fi
-  bash scripts/node-bootstrap.sh --stage "$STAGE" || { [[ -n "$download" ]] && kill "$download"; return 1; }
+  bash -c "${NODE_RUN_BOOTSTRAP:-bash scripts/node-bootstrap.sh --stage $STAGE}" \
+    || { [[ -n "$download" ]] && kill "$download"; return 1; }
   if [[ -n "$download" ]]; then
     echo "SETUP download: waiting for pid $download"
     wait "$download" || { echo "SETUP download: FAIL, see $RUN/download.log"; tail -n 3 "$RUN/download.log"; return 1; }
+    kill "$watch" 2>/dev/null
   fi
   bash scripts/node-preflight.sh "$REL"
 }
@@ -97,7 +137,7 @@ else
   if [[ -n "${NODE_RUN_SETUP:-}" ]]; then
     timeout --signal=TERM --kill-after=30 "$budget" bash -c "$NODE_RUN_SETUP" > "$RUN/setup.log" 2>&1; rc=$?
   else
-    export -f setup_default; export STAGE CPU REL RUN
+    export -f setup_default rate_watch; export STAGE CPU REL RUN
     timeout --signal=TERM --kill-after=30 "$budget" bash -c setup_default > "$RUN/setup.log" 2>&1; rc=$?
   fi
   cat "$RUN/setup.log"
