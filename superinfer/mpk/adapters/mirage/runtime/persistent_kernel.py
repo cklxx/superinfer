@@ -2942,6 +2942,20 @@ class PersistentKernel:
         self._v41_task("v41_dspark_accept_sm90", [drafts, ids, accepted, golden, position], [(-1, -1, -1)] * 5,
                        grid_dim, block_dim, [])
 
+    def v41_prefetch_layer(self, dependency: DTensor, tensors: list, output: DTensor, grid_dim: tuple,
+                           block_dim: tuple):
+        """L2 prefetch tasks (patch 0046): each of grid.x tasks issues its dim-0 share of every tensor in `tensors`
+        (at most 7, row-major) and ends. `dependency` (rows, cols) is never read: task t starts when the producers of
+        its dim-1 share are done. A share, not the whole: a whole-tensor reader would join the producer's tasks into
+        one event for every reader, the allreduce tiles' too (each would wait for all 128 combine tasks, not its 16).
+        `output` (grid.x, 1) is a dummy nothing reads and the tasks never write."""
+        assert 1 <= len(tensors) <= 7 and grid_dim[1:] == (1, 1) and output.dim(0) == grid_dim[0]
+        assert dependency.num_dims == 2 and dependency.dim(1) % grid_dim[0] == 0
+        assert all(t.dim(0) % grid_dim[0] == 0 for t in tensors)
+        maps = [(1, -1, -1)] + [(0, -1, -1)] * len(tensors) + [(0, -1, -1)]
+        self._v41_task("v41_prefetch_sm90", [dependency, *tensors, output], maps, grid_dim, block_dim,
+                       [1 + len(tensors)])
+
     def v41_dspark_collect_layer(self, golden: DTensor, tokens: list, chain: DTensor, drafts: DTensor, *,
                                  grid_dim: tuple, block_dim: tuple):
         """The step's draft ids (v41_dspark_hopper.cuh, patch 0040): golden int64 (1, 1) and the K Markov tokens

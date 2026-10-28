@@ -1227,6 +1227,7 @@ def _allreduce(w: _Wiring, op: Any) -> None:
     params = [w.shard.world, w.shard.rank]
     if op.index in w.ar_posts:
         _allreduce_hc_post(w, op, x, rows, cols, tasks, params)
+        _next_prefetch(w, op, x)
         return
     if strategy == "nvls":
         AllReduceStrategy_NvshmemTile().register_tasks(
@@ -1249,6 +1250,52 @@ def _allreduce(w: _Wiring, op: Any) -> None:
         w.allreduce_task_count += tasks * (w.shard.world - 1) + tasks  # put subtasks, then the reductions
     w.allreduce_strategy = strategy
     w.allreduce_tasks += 1
+    _next_prefetch(w, op, x)
+
+
+# The next layer's weights 0046 prefetches, (op, weight key), in the order the layer reads them
+NEXT_PREFETCH_WEIGHTS = (("q_a_kv_proj", "Wq.A|Wkv.A"), ("q_b_proj", "Wq.B"), ("wv_group", "Wv.group"),
+                         ("o_proj", "out_proj"), ("router_gate", "gate.weight"))
+NEXT_PREFETCH_TASKS = 16  # ~2.7 MB a task on a world-4 rank
+
+
+def _next_prefetch(w: _Wiring, op: Any, x: Any) -> None:
+    """MPK_NEXT_PREFETCH=1 (patch 0046, default 0): after a layer's MoE allreduce, NEXT_PREFETCH_TASKS
+    v41_prefetch tasks bring the next layer's attention and router weights (NEXT_PREFETCH_WEIGHTS, 42.5 MB on a
+    world-4 rank) into L2. Task t waits on its column share of the allreduce's input, the combine tasks the tiles of
+    those columns wait on (a whole-input reader would join every tile's event into one), so they start with the
+    tiles, after the MoE has streamed its experts (anything issued earlier would be evicted), and before the next
+    layer reads them, while the workers wait on the other ranks. Registered after the tiles, they take workers the tiles do not. 0041's own
+    prefetch covers a task's weights only once its worker reaches it, too late for the links whose workers are busy
+    until just before. Each task issues its rows of every weight and ends; nothing reads its output (the step's end
+    event counts it, finished long before). The last layer has none."""
+    mode = os.environ.get("MPK_NEXT_PREFETCH") or "0"
+    if mode not in ("0", "1"):
+        raise WiringError(f"MPK wiring: MPK_NEXT_PREFETCH={mode!r}; expected 0 or 1")
+    if mode == "0" or op.stage != "moe" or op.layer is None:
+        return
+    later = [o for o in w.plan.ops if o.layer is not None and o.layer > op.layer]
+    if not later:
+        return
+    layer = min(o.layer for o in later)
+    ops = {o.name: o for o in later if o.layer == layer}
+    tensors = []
+    for name, key in NEXT_PREFETCH_WEIGHTS:
+        other = ops.get(name)
+        weight = None if other is None else w.weights.get((other.index, key))
+        if weight is None:
+            continue
+        weight = getattr(weight, "codes", weight)  # a PackedWeight's codes (its scales are 1/32 of them)
+        if weight.shape[0] % NEXT_PREFETCH_TASKS:
+            raise WiringError(f"MPK wiring: {_label(other)} {key}: {weight.shape[0]} rows are not "
+                              f"{NEXT_PREFETCH_TASKS} prefetch tasks; MPK_NEXT_PREFETCH=0")
+        tensors.append(w.pk.attach_input(torch_tensor=weight, name=w._name(other, key + "_prefetch")))
+    if not tensors:
+        return
+    done = w.pk.new_tensor(dims=(NEXT_PREFETCH_TASKS, 1), dtype=w.pkm.int32, name=w._name(op, "prefetch_done"),
+                           io_category="cuda_tensor")
+    w.pk.v41_prefetch_layer(x, tensors, done, grid_dim=(NEXT_PREFETCH_TASKS, 1, 1), block_dim=BLOCK)
+    w.prefetch_tasks += NEXT_PREFETCH_TASKS
 
 
 def _allreduce_hc_post(w: _Wiring, op: Any, x: Any, rows: int, cols: int, tasks: int, params: list[int]) -> None:
@@ -1592,6 +1639,7 @@ class _Wiring:
         self.allreduce_tiles = 0  # the widest allreduce's tile tasks: task_offset 0..tiles-1 index the NVSHMEM teams
         self.allreduce_task_count = 0  # the tasks those registrations add (allgather: puts + reductions)
         self.allreduce_strategy = None  # MPK_ALLREDUCE as the registrations read it
+        self.prefetch_tasks = 0  # MPK_NEXT_PREFETCH's v41_prefetch tasks
         self.env: dict[str, Any] = {}
         self.created: set[str] = set()  # the names of the tensors output() made: the DSpark output check reads them
         self.fed: set[str] = set()  # the module inputs read from their caller-written buffers, no producer bound
@@ -2155,6 +2203,7 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     pk.registered_allreduces = sum(w.allreduce_tasks for w in wirings)
     pk.registered_allreduce_tiles = tiles = max(w.allreduce_tiles for w in wirings)
     pk.registered_allreduce_tasks = sum(w.allreduce_task_count for w in wirings)
+    pk.registered_prefetch_tasks = sum(w.prefetch_tasks for w in wirings)
     pk.allreduce_strategy = next((w.allreduce_strategy for w in wirings if w.allreduce_strategy), None)
     # allreduce.cuh indexes teams[task_offset]; init_persistent_kernel creates allocate_nvshmem_teams of them
     if pk.allocate_nvshmem_teams < tiles:
@@ -2874,6 +2923,8 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
             print(f"REGISTER-ONLY rows {rows}: max_num_batched_tokens {pk.max_num_batched_tokens}, input/output tokens "
                   f"{tuple(pk.meta_tensors['input_tokens'].shape)}/{tuple(pk.meta_tensors['output_tokens'].shape)}")
         print(f"REGISTER-ONLY context: seq_len {plan.seq_len} + max_new {plan.max_new}")
+        if pk.registered_prefetch_tasks:
+            print(f"REGISTER-ONLY next-layer prefetch (MPK_NEXT_PREFETCH=1): {pk.registered_prefetch_tasks} tasks")
         print(f"REGISTER-ONLY PASS: {done} of {len(plan.ops)} ops registered")
         if compile_to is None:
             pk.__finalized__ = True
