@@ -2115,7 +2115,8 @@ class _Wiring:
         self.markov_heads = markov_head_fusions(plan, self.markov_steps)  # head index -> partial, pack, AR (0050)
         self.markov_head_ar = {ar.index: partial for partial, _, ar in self.markov_heads.values()}
         self.head_slots: dict[int, Any] = {}  # such an AR's index -> the slots its head wrote (0050)
-        self.target_heads = target_argmax_fusions(plan)  # lm_head index -> partial, pack, AR, unpack, reduce (0054)
+        self.target_heads = {} if meta.get("capture_target_top2") else target_argmax_fusions(plan)
+        # Diagnostic capture needs the unmodified bf16 logits, not the fused head's argmax lanes (0054).
         heads = {op.index: op for op in plan.ops if op.index in self.target_heads}
         self.target_ar = {ar.index: (heads[h], p, pk, u, r) for h, (p, pk, ar, u, r) in self.target_heads.items()}
         # registrations that add no task: the fused rmsnorms, the hc_pre_applys run by an hc_post, the hc_sinkhorns
@@ -2167,6 +2168,13 @@ class _Wiring:
         shape = dims or tuple(op.outputs[key])
         name = self._name(op, key)
         self.created.add(name)
+        if self.meta.get("capture_target_top2") and not self.prefix and op.name == "lm_head" and key == "logits":
+            tensor = self.torch.empty(shape, dtype=self.torch.bfloat16, device=self.meta["tokens"].device)
+            self.meta["target_logits_source"] = tensor
+            self.meta["target_vocab"] = op.outputs[key][1]
+            t = self.pk.attach_input(torch_tensor=tensor, name="__v41_target_logits_source")
+            self.env[key] = t
+            return self._dspark_alias(op, key, t)
         if key in {"swa_cache", "kv_cache_c", "kv_state", "kv_c", "k", "k_scale"} or key.startswith(DSPARK_RING):
             # init_request_resources resets the page allocator, not these model-owned
             # buffers. In particular, the indexer scores a fixed context range during
@@ -2431,6 +2439,8 @@ class WiredKernel:
             buffer.zero_()
         if "logits_trace" in m:
             m["logits_trace"].fill_(float("nan"))
+        if "target_logits_trace" in m:
+            m["target_logits_trace"].fill_(float("nan"))
         m["tokens"].zero_()
         m["tokens"][0, :len(prompt)] = self.torch.tensor(prompt, dtype=self.torch.int64)
         m["prompt_lengths"].fill_(len(prompt))
@@ -2649,8 +2659,14 @@ def prefill_skip(graph: Mapping[str, Any], *, say: Callable[[str], None] = print
     return skip
 
 
-def wire_step_graph(parts: list[tuple[Any, Mapping[tuple[int, str], Any], Any]], *, k: int, device: str,
-                    max_seq_length: int) -> WiredKernel:
+def wire_step_graph(
+    parts: list[tuple[Any, Mapping[tuple[int, str], Any], Any]],
+    *,
+    k: int | None,
+    device: str,
+    max_seq_length: int,
+    capture_target_top2: bool = False,
+) -> WiredKernel:
     """GPU-ONLY, UNTESTED on a device. The DSpark step graph (builders/dspark_graph.py) as one compiled kernel: its
     parts, each (plan, weights, shard or None), registered in order (`_register`'s `more`) under MPK_SPEC_DECODE with
     k drafts, as `step_graph_register` registers them offline. The first part's shard sets the kernel's world and
@@ -2668,16 +2684,28 @@ def wire_step_graph(parts: list[tuple[Any, Mapping[tuple[int, str], Any], Any]],
             raise WiringError("MPK wiring: a step-graph part's shard does not own its plan")
     index = torch.device(device).index or 0
     torch.cuda.set_device(index)
+    capture = {}
     entries = [(plan, resolve(plan), weights, shard) for plan, weights, shard in parts]
-    pk, meta = _register(*entries[0][:3], length=max_seq_length, device="cuda",
-                         configuration=get_configurations_from_gpu(index), shard=entries[0][3],
-                         more=tuple(entries[1:]), spec_k=k)
+    pk, meta = _register(
+        *entries[0][:3],
+        length=max_seq_length,
+        device="cuda",
+        configuration=get_configurations_from_gpu(index),
+        shard=entries[0][3],
+        more=tuple(entries[1:]),
+        spec_k=k,
+        extra_meta={"capture_target_top2": True} if capture_target_top2 else None,
+    )
     if unbound := sorted(pk.module_inputs_fed - STEP_GRAPH_HOST_INPUTS):
         raise WiringError(f"MPK wiring: no producer bound for {', '.join(unbound)}")
     if os.environ.get("MPK_PREFILL_SKIP") == "1":  # off by default until a node A/B holds ids and accept counts
         pk.prefill_skip = prefill_skip
+    if capture_target_top2:
+        trace = torch.empty((max_seq_length, meta["target_vocab"]), dtype=torch.bfloat16, device=device)
+        meta["target_logits_trace"] = trace
+        capture["target_logits_trace"] = trace
     output_dir = tempfile.mkdtemp(prefix="mpk-dspark-", dir=os.environ.get("W4A8_EIGHT_LOGS"))
-    pk.compile(output_dir=output_dir)
+    pk.compile(output_dir=output_dir, **capture)
     return WiredKernel(pk, torch, meta, output_dir, max_seq_length)
 
 
@@ -2702,6 +2730,11 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
 
     from superinfer.mpk.adapters.mirage.runtime import persistent_kernel as pkm
 
+    if (extra_meta or {}).get("capture_target_top2"):
+        vocab = next(op.outputs["logits"][1] for op in plan.ops if op.name == "lm_head")
+        trace_bytes = length * vocab * 2
+        if trace_bytes > 512 * 1024**2:
+            raise WiringError(f"target top2 trace requires {trace_bytes} bytes/rank; cap is 512 MiB/rank")
     pages = -(-length // PAGE_SIZE)
     rows = max(getattr(part, "rows", 1) for part, *_ in parts)
     meta = _meta_tensors(torch, length, pages, device, rows=rows) | dict(extra_meta or {})
@@ -3091,7 +3124,7 @@ def _worker_calls(nvcc: str, so: Path) -> int | None:
     return calls
 
 
-def _compile_through_nvcc(pk: Any, output_dir: Path) -> bool:
+def _compile_through_nvcc(pk: Any, output_dir: Path, **capture: Any) -> bool:
     """pk.compile up to and including nvcc, into `output_dir`, then stop: codegen of test_rank0.cu, the task graph
     json, the nvcc build (its .so copied into `output_dir`). Nothing is loaded or launched. Prints what it made. An
     sm_90 build fails when worker_kernel has a CALL (`_worker_calls`)."""
@@ -3113,7 +3146,7 @@ def _compile_through_nvcc(pk: Any, output_dir: Path) -> bool:
 
     pkm.subprocess.check_call = nvcc_then_stop
     try:
-        pk.compile(output_dir=str(output_dir))
+        pk.compile(output_dir=str(output_dir), **capture)
     except _Compiled:
         pass
     else:
@@ -3131,8 +3164,10 @@ def _compile_through_nvcc(pk: Any, output_dir: Path) -> bool:
     if pk.target_cc != 90 or not sos:
         return True
     calls = _worker_calls(nvcc[0], sos[0])
-    print(f"COMPILE-ONLY worker_kernel: {'unreadable (no cuobjdump?)' if calls is None else f'{calls} CALLs'}"
-          f"{' (C7509: ptxas serialises its wgmma)' if calls else ''}")
+    print(
+        f"COMPILE-ONLY worker_kernel: {'unreadable (no cuobjdump?)' if calls is None else f'{calls} CALLs'}"
+        f"{' (C7509: ptxas serialises its wgmma)' if calls else ''}"
+    )
     return calls == 0
 
 
@@ -3491,9 +3526,21 @@ def register_only(source: Path, tokens: int, prompt: list[int], *, target_cc: in
     return 0 if built else 1
 
 
-def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *, target_cc: int = 90,
-                        num_sms: int = 132, compile_to: Path | None = None, drop_engram: bool = False,
-                        packed_release: bool = False, world: int = 1, rank: int = 0) -> int:
+def step_graph_register(
+    source: Path,
+    k: int,
+    tokens: int,
+    prompt: list[int],
+    *,
+    target_cc: int = 90,
+    num_sms: int = 132,
+    compile_to: Path | None = None,
+    drop_engram: bool = False,
+    packed_release: bool = False,
+    world: int = 1,
+    rank: int = 0,
+    capture_target_top2: bool = False,
+) -> int:
     """`--register-only CONFIG --packed --dspark-graph K`: the DSpark step graph (builders/dspark_graph.py) registered
     into one offline kernel of K + 1 batched tokens under MPK_SPEC_DECODE (Eagle3Config), from a config.json
     against the release headers (packed placeholders, as register_only), the draft part's weights the release's
@@ -3522,15 +3569,25 @@ def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *,
 
         for name, plan in graph.parts:
             if name != "front":
-                shards[name] = tp_shard(plan, rank, world,
-                                        config=dspark_draft.draft_config(cfg) if name == "draft" else cfg)
-        print(f"REGISTER-ONLY rank {rank} of {world}: "
-              + ", ".join(f"{name} experts {shard.experts} vocab {shard.vocab} {len(shard.allreduces)} allreduces"
-                          for name, shard in shards.items()) + ", front replicated")
-    print(f"REGISTER-ONLY: offline, no compile, no launch; DSpark step graph k={k}: "
-          + ", ".join(f"{name} {len(plan.ops)} ops" for name, plan in graph.parts))
-    props = types.SimpleNamespace(major=target_cc // 10, minor=target_cc % 10, multi_processor_count=num_sms,
-                                  name=f"stub sm_{target_cc} ({num_sms} SMs)", total_memory=0)
+                shards[name] = tp_shard(plan, rank, world, config=dspark_draft.draft_config(cfg) if name == "draft" else cfg)
+        print(
+            f"REGISTER-ONLY rank {rank} of {world}: "
+            + ", ".join(
+                f"{name} experts {shard.experts} vocab {shard.vocab} {len(shard.allreduces)} allreduces" for name, shard in shards.items()
+            )
+            + ", front replicated"
+        )
+    print(
+        f"REGISTER-ONLY: offline, no compile, no launch; DSpark step graph k={k}: "
+        + ", ".join(f"{name} {len(plan.ops)} ops" for name, plan in graph.parts)
+    )
+    props = types.SimpleNamespace(
+        major=target_cc // 10,
+        minor=target_cc % 10,
+        multi_processor_count=num_sms,
+        name=f"stub sm_{target_cc} ({num_sms} SMs)",
+        total_memory=0,
+    )
     real_props = torch.cuda.get_device_properties
     torch.cuda.get_device_properties = lambda *a, **kw: props
     done = 0
@@ -3540,6 +3597,7 @@ def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *,
             nonlocal done
             register(wiring, op)
             done += 1
+
         return run
 
     try:
@@ -3559,17 +3617,29 @@ def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *,
             parts.append((plan, [(op, kernel, counted(fn)) for op, kernel, fn in resolve(plan)], weights, shard))
         total = sum(len(plan.ops) for plan, *_ in parts)
         try:
-            pk, _ = _register(*parts[0][:3], length=len(prompt) + tokens, device="cpu", configuration=configuration,
-                              shard=parts[0][3], more=tuple(parts[1:]), spec_k=k)
+            pk, meta = _register(
+                *parts[0][:3],
+                length=len(prompt) + tokens,
+                device="cpu",
+                configuration=configuration,
+                shard=parts[0][3],
+                more=tuple(parts[1:]),
+                spec_k=k,
+                extra_meta={"capture_target_top2": True} if capture_target_top2 else None,
+            )
         except WiringError as exc:
             print(f"REGISTER-ONLY refused after {done} of {total} ops: {exc}")
             return 1
-        print(f"REGISTER-ONLY step graph: max_num_batched_tokens {pk.max_num_batched_tokens}, spec decode "
-              f"{pk.spec_decode_config.method} k={pk.spec_decode_config.spec_length}")
+        print(
+            f"REGISTER-ONLY step graph: max_num_batched_tokens {pk.max_num_batched_tokens}, spec decode "
+            f"{pk.spec_decode_config.method} k={pk.spec_decode_config.spec_length}"
+        )
         if shards:
-            print(f"REGISTER-ONLY world_size {pk.world_size} mpi_rank {pk.mpi_rank}: {pk.registered_allreduces} "
-                  f"allreduces, {pk.registered_allreduce_tasks} tasks ({pk.allreduce_strategy}), NVSHMEM teams "
-                  f"{pk.allocate_nvshmem_teams} >= {pk.registered_allreduce_tiles}")
+            print(
+                f"REGISTER-ONLY world_size {pk.world_size} mpi_rank {pk.mpi_rank}: {pk.registered_allreduces} "
+                f"allreduces, {pk.registered_allreduce_tasks} tasks ({pk.allreduce_strategy}), NVSHMEM teams "
+                f"{pk.allocate_nvshmem_teams} >= {pk.registered_allreduce_tiles}"
+            )
         # every other cross-part name binds to its producer: a heads input left on its zeroed buffer reads nothing
         host = STEP_GRAPH_HOST_INPUTS
         print(f"REGISTER-ONLY step graph host-fed inputs: {', '.join(sorted(pk.module_inputs_fed))}")
@@ -3583,7 +3653,11 @@ def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *,
         if os.environ.get("MPK_PREFILL_SKIP") == "1":  # as wire_step_graph
             pk.prefill_skip = prefill_skip
         Path(compile_to).mkdir(parents=True, exist_ok=True)
-        built = _compile_through_nvcc(pk, Path(compile_to)) and any(Path(compile_to).glob("*.so"))
+        capture = {}
+        if capture_target_top2:
+            size = (len(prompt) + tokens, meta["target_vocab"])
+            capture["target_logits_trace"] = torch.empty(size, dtype=torch.bfloat16)
+        built = _compile_through_nvcc(pk, Path(compile_to), **capture) and any(Path(compile_to).glob("*.so"))
     finally:
         torch.cuda.get_device_properties = real_props
     print(f"COMPILE-ONLY {'PASS' if built else 'FAIL'}: the {total}-op step graph, sm_{target_cc}")
@@ -3640,9 +3714,12 @@ def main(argv: list[str] | None = None) -> int:
                         "dspark_graph.py), one kernel of K + 1 batched tokens under MPK_SPEC_DECODE (any --world)")
     p.add_argument("--dspark-draft", type=int, metavar="K",
                    help="with --register-only CONFIG: the DSpark draft block pass over K rows (any --world)")
+    p.add_argument("--target-top2", action="store_true", help="with --dspark-graph: compile target-logit diagnostic capture")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
+    if a.target_top2 and (not a.register_only or a.dspark_graph is None):
+        p.error("--target-top2 requires --register-only CONFIG --dspark-graph K")
     if a.coverage:
         from superinfer.mpk.builders.deepseek_v4_1 import build_v41_graph
 
@@ -3681,6 +3758,7 @@ def main(argv: list[str] | None = None) -> int:
             packed_release=a.packed,
             world=a.world,
             rank=a.rank,
+            capture_target_top2=a.target_top2,
         )
     if a.register_only:
         prompt = [0] * a.seq_len if a.seq_len else [int(t) for t in a.prompt.split(",")]

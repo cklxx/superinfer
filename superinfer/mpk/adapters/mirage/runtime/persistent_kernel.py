@@ -4068,7 +4068,25 @@ class PersistentKernel:
             if self.world_size != 1 or logits_trace.ndim != 2 or logits_trace.dtype != torch.bfloat16:
                 raise ValueError("logits capture requires a single-rank bf16 [output positions, vocab] tensor")
             self._model_tensors["__v41_diagnostic_logits"] = logits_trace
-        
+
+        target_trace = kwargs.get("target_logits_trace")
+        if target_trace is not None:
+            if logits_trace is not None or target_trace.ndim != 2 or target_trace.dtype != torch.bfloat16:
+                raise ValueError("target capture requires a separate bf16 [absolute positions, local vocab] tensor")
+            if "__v41_target_logits_source" not in self._model_tensors:
+                raise ValueError("target capture requires the unfused target logits source")
+            source = self._model_tensors["__v41_target_logits_source"]
+            if (
+                not target_trace.is_contiguous()
+                or not source.is_contiguous()
+                or source.dtype != torch.bfloat16
+                or source.ndim != 2
+                or target_trace.shape != (self.max_seq_length, source.shape[1])
+                or target_trace.device != source.device
+                or target_trace.numel() * 2 > 512 * 1024**2
+            ):
+                raise ValueError("target capture requires contiguous matching bf16 source/trace, full sequence and <=512 MiB/rank")
+            self._model_tensors["__v41_target_logits_trace"] = target_trace
         output_dir = kwargs.get("output_dir", None)
 
         MIRAGE_ROOT, INCLUDE_PATH, DEPS_PATH = get_key_paths()
@@ -4097,6 +4115,16 @@ class PersistentKernel:
         with open(json_file_path, "w") as f:
             f.write(results["json_file"])
         hard_code = HARD_CODE
+        if target_trace is not None:
+            capture_init = """
+  auto *target_trace = static_cast<uint16_t *>(global_model_tensors.at("__v41_target_logits_trace"));
+  auto *target_source = static_cast<uint16_t const *>(global_model_tensors.at("__v41_target_logits_source"));
+  auto *target_step = static_cast<int const *>(meta_tensors[0]);
+  CUDA_CHECK(cudaMemcpyToSymbol(kernel::v41_target_logits_trace, &target_trace, sizeof(target_trace)));
+  CUDA_CHECK(cudaMemcpyToSymbol(kernel::v41_target_logits_source, &target_source, sizeof(target_source)));
+  CUDA_CHECK(cudaMemcpyToSymbol(kernel::v41_target_logits_step, &target_step, sizeof(target_step)));
+"""
+            hard_code = hard_code.replace("  Py_RETURN_NONE;", capture_init + "  Py_RETURN_NONE;", 1)
         with open(cuda_code_path, "w") as f:
             f.write(results["cuda_code"] + skip_code + hard_code)
             
@@ -4165,6 +4193,12 @@ class PersistentKernel:
             cc_cmd += ["-DMPK_CAPTURE_LOGITS", f"-DMPK_CAPTURE_LOGITS_START={int(kwargs['logits_trace_start'])}",
                        f"-DMPK_CAPTURE_LOGITS_ROWS={logits_trace.shape[0]}",
                        f"-DMPK_CAPTURE_LOGITS_COLS={logits_trace.shape[1]}"]
+        if target_trace is not None:
+            cc_cmd += [
+                "-DMPK_CAPTURE_TARGET_LOGITS",
+                f"-DMPK_TARGET_LOGITS_ROWS={target_trace.shape[0]}",
+                f"-DMPK_TARGET_LOGITS_COLS={target_trace.shape[1]}",
+            ]
         print(cc_cmd)
         subprocess.check_call(cc_cmd)
         

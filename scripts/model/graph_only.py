@@ -21,7 +21,7 @@ class _Stop(Exception):
     pass
 
 
-def graph_only(pk: Any, output_dir: Path) -> NoReturn:
+def graph_only(pk: Any, output_dir: Path, **capture: Any) -> NoReturn:
     """pk.compile up to its nvcc call (codegen and the task graph json written), then stop."""
     real = pkm.subprocess.check_call
 
@@ -30,7 +30,7 @@ def graph_only(pk: Any, output_dir: Path) -> NoReturn:
 
     pkm.subprocess.check_call = stop
     try:
-        pk.compile(output_dir=str(output_dir))
+        pk.compile(output_dir=str(output_dir), **capture)
     except _Stop:
         g = Path(output_dir) / "task_graph_rank0.json"
         if not g.is_file():

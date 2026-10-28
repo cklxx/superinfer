@@ -27,6 +27,17 @@ also reports how many of its decoded ids match the reference's greedy ids before
 can split W4A8 from the reference: the prefix is the evidence, not the full match).
 The last line is `DSPARK-STEP: PASS|FAIL ...`, or `DSPARK-STEP: DRY-RUN PASS|FAIL ...`.
 
+--target-top2 (default off): save target_top2 per decoded position in each result.json run, with absolute position,
+zero-based decoded_index, committed token, two global ids/values (bf16 logits, descending value, lowest id on ties),
+and their margin. This diagnostic disables target-head argmax fusion; it is not an identity or throughput claim for
+that fused path. Each rank holds a full local-vocab bf16 trace, capped at 512 MiB before registration/launch, then
+reduces it in 64-position chunks and gathers only its top-two candidates. Later verifies overwrite rejected suffixes;
+committed positions are never revisited. Compare histories only through the first divergent token. Missing/nonfinite
+logits or a captured winner different from the committed id FAIL. The diagnostic metadata labels timing overhead.
+CPU --metrics-json --target-top2 takes target_trace={vocab_size, shards:[{vocab:[lo,hi], positions:[{position,ids,values}]}]}
+and uses the same final rank merge/alignment checks; it does not prove GPU capture. --dry-run supports step capture
+compilation, not base capture; the latter is available in live --base launches and CPU metrics replay.
+
 --dry-run (no GPU, no MPI): every rank's cut and parameter map against the release headers, the tensors it would
 read from the rank cache and from the release, each at the dtype and shape its slot takes (the load's own routing,
 every slot filled), its device weight bytes, and its registration (step_graph_register);
@@ -37,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -182,6 +194,78 @@ def metrics(ids: list[int], prompt: int, hist: list[int], timeline: list[tuple[f
     }
 
 
+def target_top2(ids: list[int], prompt: int, trace: dict) -> list[dict]:
+    """Merge rank-local top-two candidates; ties use the target argmax's lowest global id."""
+    shards = sorted(trace["shards"], key=lambda s: s["vocab"][0])
+    end = 0
+    for shard in shards:
+        lo, hi = shard["vocab"]
+        if lo != end or hi - lo < 2 or len(shard["positions"]) != len(ids) - prompt:
+            raise ValueError("target top2 trace has missing/overlapping vocab or positions")
+        end = hi
+    if end != trace["vocab_size"] or not shards:
+        raise ValueError("target top2 trace does not cover the vocabulary")
+    out = []
+    for index, token in enumerate(ids[prompt:]):
+        position = prompt + index
+        candidates = []
+        for shard in shards:
+            row = shard["positions"][index]
+            tokens, values = row["ids"], row["values"]
+            lo, hi = shard["vocab"]
+            if (
+                row["position"] != position
+                or len(tokens) != 2
+                or len(values) != 2
+                or len(set(tokens)) != 2
+                or any(type(t) is not int or not lo <= t < hi for t in tokens)
+                or any(not math.isfinite(v) for v in values)
+            ):
+                raise ValueError(f"target top2 invalid candidates at position {position}")
+            pair = list(zip(tokens, values, strict=True))
+            if pair != sorted(pair, key=lambda p: (-p[1], p[0])):
+                raise ValueError(f"target top2 unordered candidates at position {position}")
+            candidates.extend(pair)
+        best = sorted(candidates, key=lambda p: (-p[1], p[0]))[:2]
+        if token != best[0][0]:
+            raise ValueError(f"target top2 winner {best[0][0]} != committed id {token} at position {position}")
+        out.append(
+            {
+                "position": position,
+                "decoded_index": index,
+                "token": token,
+                "ids": [p[0] for p in best],
+                "values": [p[1] for p in best],
+                "margin": best[0][1] - best[1][1],
+            }
+        )
+    return out
+
+
+def _local_target_top2(meta: dict, prompt: int, end: int, lo: int) -> dict:
+    """GPU-ONLY. Reduce the final trace, after rejected suffixes have been overwritten by later verifies."""
+    import torch
+
+    trace = meta["target_logits_trace"]
+    positions = []
+    for start in range(prompt, end, 64):
+        logits = trace[start : min(start + 64, end)].float()
+        if not bool(torch.isfinite(logits).all()):
+            raise ValueError("target top2 trace contains unwritten or non-finite logits")
+        values, indices = [], []
+        for _ in range(2):
+            # torch.max returns the first index on a tie; topk does not promise that.
+            value, index = logits.max(dim=1)
+            values.append(value.cpu().tolist())
+            indices.append((index + lo).cpu().tolist())
+            logits.scatter_(1, index[:, None], float("-inf"))
+        positions.extend(
+            {"position": start + i, "ids": [indices[0][i], indices[1][i]], "values": [values[0][i], values[1][i]]}
+            for i in range(logits.shape[0])
+        )
+    return {"vocab": [lo, lo + trace.shape[1]], "positions": positions}
+
+
 def launch_metrics(
     ids: list[int],
     prompt: int,
@@ -191,12 +275,16 @@ def launch_metrics(
     *,
     base: bool = False,
     rows: int | None = None,
+    target_trace: dict | None = None,
 ) -> dict:
     """Account for a completed launch; the base decoder prefills and commits one row per pass."""
     if base:
         hist = [0, len(ids)]  # prompt one-row passes plus one pass per decoded id
         rows = 1
-    return metrics(ids, prompt, hist, timeline, k, rows)
+    result = metrics(ids, prompt, hist, timeline, k, rows)
+    if target_trace is not None:
+        result["target_top2"] = target_top2(ids, prompt, target_trace)
+    return result
 
 
 def failure_detail(exc: BaseException) -> str:
@@ -296,8 +384,9 @@ def _rank(args: argparse.Namespace, rank: int, world: int, comm: Any) -> dict | 
     for (_, plan, pmap, shard), loader in zip(parts, loaders, strict=True):
         fused.append((plan, wire.fuse_loaded(plan, pmap, loader.buffers, loader.written), shard))
     t = time.perf_counter()
-    kernel = wire.wire_step_graph(fused, k=None if args.base else args.k, device=device,
-                                  max_seq_length=seq_len + args.out)
+    kernel = wire.wire_step_graph(
+        fused, k=None if args.base else args.k, device=device, max_seq_length=seq_len + args.out, capture_target_top2=args.target_top2
+    )
     say(f"compiled in {time.perf_counter() - t:.1f} s, {kernel.output_dir}")
     meta = kernel.meta
     runs = []
@@ -310,6 +399,13 @@ def _rank(args: argparse.Namespace, rank: int, world: int, comm: Any) -> dict | 
         timeline: list[tuple[float, int]] = []
         ids = kernel.generate(prompt["ids"], timeline)
         hist = [] if args.base else [int(v) for v in meta[dspark_step.ACCEPT_HIST].reshape(-1).tolist()]
+        target_trace = None
+        if args.target_top2:
+            shard = parts[0][3]
+            local_trace = _local_target_top2(meta, len(prompt["ids"]), len(ids), shard.vocab[0] if shard else 0)
+            traces = comm.gather(local_trace, root=0)
+            if rank == 0:
+                target_trace = {"vocab_size": text["vocab_size"], "shards": traces}
         row = {
             "name": prompt["name"],
             **launch_metrics(
@@ -320,16 +416,33 @@ def _rank(args: argparse.Namespace, rank: int, world: int, comm: Any) -> dict | 
                 args.k,
                 base=args.base,
                 rows=max(args.k + 1, dspark_graph.prefill_rows() or 0),
+                target_trace=target_trace,
             ),
             "ids": ids[len(prompt["ids"]) :],
         }
-        say(f"{prompt['name']}: " + ", ".join(f"{key} {value}" for key, value in row.items() if key != "ids"))
+        say(f"{prompt['name']}: " + ", ".join(f"{key} {value}" for key, value in row.items() if key not in {"ids", "target_top2"}))
         runs.append(row)
     gathered = comm.gather([r["ids"] for r in runs], root=0)
     if rank != 0:
         return None
-    return {"world": world, "k": args.k, "base": args.base, "runs": runs, "ranks_agree": all(g == gathered[0] for g in gathered),
-            "weights_gb": held / 1e9, "output_dir": kernel.output_dir}
+    result = {
+        "world": world,
+        "k": args.k,
+        "base": args.base,
+        "runs": runs,
+        "ranks_agree": all(g == gathered[0] for g in gathered),
+        "weights_gb": held / 1e9,
+        "output_dir": kernel.output_dir,
+    }
+    if args.target_top2:
+        result["target_top2_diagnostic"] = {
+            "head": "unfused",
+            "logits_dtype": "bf16",
+            "trace_cap_bytes_per_rank": 512 * 1024**2,
+            "history": "committed prefix; compare runs only through their first divergent token",
+            "timing": "diagnostic capture overhead included; not a throughput measurement",
+        }
+    return result
 
 
 # -- the launcher (no MPI) -------------------------------------------------------------------------------------------
@@ -417,8 +530,18 @@ def dry_run(args: argparse.Namespace) -> int:
         if held > 0.85 * 141e9:
             problems.append(f"rank {rank}: {held / 1e9:.1f} GB of weights exceed 0.85 x an H200's 141 GB")
         compile_to = Path(args.compile) / f"rank-{rank}" if args.compile else None
-        rc = wire.step_graph_register(config, args.k, args.out, prompt, compile_to=compile_to, drop_engram=True,
-                                      packed_release=True, world=args.world, rank=rank)
+        rc = wire.step_graph_register(
+            config,
+            args.k,
+            args.out,
+            prompt,
+            compile_to=compile_to,
+            drop_engram=True,
+            packed_release=True,
+            world=args.world,
+            rank=rank,
+            capture_target_top2=args.target_top2,
+        )
         if rc:
             problems.append(f"rank {rank}: {'compile' if compile_to else 'registration'} failed")
     head = f"k={args.k} world={args.world} prompt={args.prompt} out={args.out}"
@@ -453,6 +576,8 @@ def launch(args: argparse.Namespace) -> int:
     command = [launcher, "-n", str(args.world), sys.executable, "-m", "superinfer.mpk.adapters.mirage.dspark_launch",
                "--rank-main", "--logs", str(logs), "--rank-cache", str(args.rank_cache), "--release", str(args.release),
                "--k", str(args.k), "--out", str(args.out), "--prompt", str(args.prompt)] + (["--base"] if args.base else [])
+    if args.target_top2:
+        command += ["--target-top2"]
     if args.prompts:
         command += ["--prompts", str(args.prompts)]
     with (logs / "mpirun.txt").open("w") as out:
@@ -494,7 +619,10 @@ def launch(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m superinfer.mpk.adapters.mirage.dspark_launch",
                                 description=__doc__.splitlines()[0])
-    p.add_argument("--metrics-json", type=Path, help="CPU replay: JSON with ids, prompt length, hist, timeline and optional rows")
+    p.add_argument(
+        "--target-top2", action="store_true", help="diagnostic: unfused target head, top2 per decoded position; 512 MiB trace cap/rank"
+    )
+    p.add_argument("--metrics-json", type=Path, help="CPU replay: JSON with ids, prompt length, hist, timeline, optional rows/target_trace")
     p.add_argument("--dry-run", action="store_true", help="CPU only: cut, map and register every rank")
     p.add_argument("--compile", type=Path, metavar="DIR", help="with --dry-run: also compile each rank into DIR/rank-<r>")
     p.add_argument("--config", type=Path, help="with --dry-run: the release config.json [the repo's copy]")
@@ -511,6 +639,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--logs", default=os.environ.get("DSPARK_LOGS", "lab/runs/dspark-step-" + time.strftime("%Y%m%dT%H%M%S")))
     p.add_argument("--rank-main", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args(argv)
+    if a.target_top2 and a.base and a.dry_run:
+        p.error("--base --target-top2 has no dry-run path; use the live base decoder or --metrics-json replay")
     if a.compile and not a.dry_run:
         p.error("--compile needs --dry-run")
     if a.rank_main:
@@ -518,6 +648,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if a.metrics_json:
             data = json.loads(a.metrics_json.read_text())
+            if a.target_top2 and not isinstance(data.get("target_trace"), dict):
+                raise ValueError("--target-top2 requires a non-null target_trace object")
             result = launch_metrics(
                 data["ids"],
                 data["prompt"],
@@ -526,6 +658,7 @@ def main(argv: list[str] | None = None) -> int:
                 a.k,
                 base=a.base,
                 rows=data.get("rows"),
+                target_trace=data["target_trace"] if a.target_top2 else None,
             )
             print("DSPARK-METRICS: " + json.dumps(result, sort_keys=True))
             return 0

@@ -20,6 +20,11 @@
 #include <cutlass/arch/barrier.h>
 
 namespace kernel {
+#ifdef MPK_CAPTURE_TARGET_LOGITS
+__device__ uint16_t *v41_target_logits_trace;
+__device__ uint16_t const *v41_target_logits_source;
+__device__ int const *v41_target_logits_step;
+#endif
 #ifdef MPK_CAPTURE_LOGITS
 // Diagnostic only: one request row, copied before reduction. No sampling or
 // reduction changes; the host reads this after the complete launch synchronizes.
@@ -106,6 +111,23 @@ __device__ __forceinline__ void
   // Positions at/after VOCAB_SIZE are lm_head padding rows; keep them out of
   // the reduction so a padding logit can never win the argmax.
   int const valid_len = min(CHUNK_SIZE, VOCAB_SIZE - chunk_start);
+
+#ifdef MPK_CAPTURE_TARGET_LOGITS
+  // Pointer identity excludes the draft and Markov heads, even with the same
+  // template shape. A later verify overwrites only previously rejected rows:
+  // the runtime advances step past every committed row before the next pass.
+  if (reinterpret_cast<uint16_t const *>(input) == v41_target_logits_source + chunk_start) {
+    for (int r = 0; r < num_active_tokens; ++r) {
+      int const pos = *v41_target_logits_step + r + 1;
+      if (pos >= 0 && pos < MPK_TARGET_LOGITS_ROWS) {
+        for (int i = tidx; i < valid_len; i += blockDim.x) {
+          v41_target_logits_trace[size_t(pos) * MPK_TARGET_LOGITS_COLS + chunk_start + i] =
+              reinterpret_cast<uint16_t const *>(input)[size_t(r) * CHUNK_SIZE * NUM_PARTIAL_TASKS + i];
+        }
+      }
+    }
+  }
+#endif
 
 #ifdef MPK_CAPTURE_LOGITS
   static_assert(BATCH_SIZE == 1 && VOCAB_SIZE == MPK_CAPTURE_LOGITS_COLS);
