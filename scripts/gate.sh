@@ -42,6 +42,9 @@
 #                   reference's act_quant formula value by value (no GPU, seconds)
 #   kv-fp4          kv_fp4_check: the CPU runtime's SI_CPU_KV_FP4=1 compressed-KV FP4 equals the release reference's
 #                   fp4_act_quant (16 lanes, E4M3 scale) formula value by value (no GPU, seconds)
+#   flags           superinfer.mpk.flags (docs/core-standards.md C2): every MPK_*/W4A8_* switch named under
+#                   superinfer/mpk/ has one registry entry (default, owner, what it changes, off-identity) and every
+#                   entry has a reader: FLAGS-CHECK: PASS
 #   collect         `pytest --collect-only -q tests` collects every test file with no error
 #   pytest          every tests/**/test_*.py: they drive scripts, lab CLIs and the HTTP server only (black-box)
 set -uo pipefail
@@ -72,6 +75,7 @@ run single-dry-run '^SMOKE-W4A8: (DRY-RUN PASS|REFUSED)' env W4A8_DROP_ENGRAM=1 
 run dspark-rows '^DSPARK-ROWS: PASS cpu, R-row pass equals R single-row passes bit for bit' \
   bash scripts/execute-dspark.sh --synthetic "$RUNS/dspark-rows-fixture" --rows-check --layout 1
 run index-fp4 '^INDEX-FP4-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.index_fp4_check
+run flags '^FLAGS-CHECK: PASS' "$PY" -m superinfer.mpk.flags
 RELEASE=tests/server/models/checkpoints/deepseek_v4_1/config.json
 run engram-host '^ENGRAM-PLAN: PASS host: .*ops engram_gate, engram_gather, engram_hash, engram_projection, no refusal' \
   "$PY" -m superinfer.mpk.adapters.mirage.engram_host --plan host --config "$RELEASE"
