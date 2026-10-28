@@ -3212,6 +3212,24 @@ class PersistentKernel:
         else:
             assert False, f"Unsupported compute capability: {self.target_cc}"
 
+    def linear_argmax_lanes_layer(self, input: DTensor, weight: DTensor, output: DTensor, grid_dim: tuple,
+                                  block_dim: tuple):
+        """linear_layer on SM90 (linear_swapAB_hopper) whose tasks also find their argmax (superinfer patch 0054,
+        tasks/hopper/v41_tile_argmax.cuh): each task's candidate over its column slice, argmax_partial's rules, is
+        written as argmax_pack's 8 byte lanes over the first 8 columns of that slice of every row; the other
+        columns are the logits. nvshmem_oneshot_argmax_lanes_step reads them. Every task's slice is whole 64-column
+        atoms, at most 5 (the kernel's output slots)."""
+        assert input.num_dims == weight.num_dims == output.num_dims == 2 and 90 <= self.target_cc < 100
+        cols = output.dim(1) // grid_dim[0]
+        assert output.dim(1) % grid_dim[0] == 0 and cols % 64 == 0 and cols // 64 <= 5, (output.dim(1), grid_dim)
+        assert output.dim(0) <= 16
+        tb_graph = TBGraph(CyTBGraph(grid_dim, block_dim, 1, 64))
+        tb_graph.new_input(input, (-1, -1, -1), 1, True)
+        tb_graph.new_input(weight, (0, -1, -1), 1, True)
+        tb_graph.new_input(output, (1, -1, -1), -1, True)
+        self.kn_graph.customized([input, weight, output], tb_graph)
+        self.kn_graph.register_task(tb_graph, "linear_swapAB_hopper", [1])
+
     def linear_with_residual_layer(
         self,
         input: DTensor,

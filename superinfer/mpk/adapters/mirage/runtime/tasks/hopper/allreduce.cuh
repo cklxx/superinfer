@@ -90,6 +90,19 @@ __device__ __forceinline__ void v41_argmax_step_tail(T const *buffer,
   }
 }
 
+// superinfer patch 0054: the target lm_head's argmax lanes (v41_tile_argmax.cuh: the first 8 columns of each
+// swapAB task's slice of a logits row, TASKS tasks of CHUNK columns) gathered into the compact slot row 0050's
+// head writes, the front of nvshmem_oneshot_argmax_lanes_step below. No NVSHMEM, so a one-card harness can check
+// it.
+template <typename T, int TASKS, int CHUNK, int STRIDE>
+__device__ __forceinline__ void v41_argmax_lanes_gather(T const *logits, T *slots, int rows) {
+  constexpr int ROW = TASKS * 8;
+  for (int i = threadIdx.x; i < rows * ROW; i += blockDim.x) {
+    int const b = i / ROW, t = (i % ROW) / 8, j = i % 8;
+    slots[i] = logits[b * STRIDE + t * CHUNK + j];
+  }
+}
+
 
 #ifdef USE_NVSHMEM
 
@@ -351,6 +364,27 @@ __device__ __forceinline__ void
   v41_argmax_step_tail<T, BATCH_SIZE, OUTPUT_SIZE, WORLD, TASKS, CHUNK, DIM, EMBED>(
       buffer, static_cast<T const *>(table_ptr), static_cast<long long *>(token_ptr), static_cast<T *>(e_ptr),
       rows);
+}
+
+// superinfer patch 0054 (wire.py MPK_TARGET_ARGMAX_FUSED): a target lm_head
+// argmax's partial, argmax_pack, argmax_allreduce, argmax_unpack and
+// argmax_reduce as one task after the lm_head's swapAB tasks wrote their
+// candidates' lanes into the logits (linear_swapAB_kernel_hopper Argmax):
+// the lanes gathered into `slots` (a scratch row of TASKS * 8), then
+// exchanged and tailed exactly as 0048's step on 0050's compact slots,
+// writing the reduce's token. The slots pointer stands in for the step's
+// table and embedding row: with EMBED false the tail reads and writes neither.
+template <typename T, int BATCH_SIZE, int TASKS, int CHUNK, int STRIDE, int WORLD, int RANK>
+__device__ __forceinline__ void nvshmem_oneshot_argmax_lanes_step(void const *logits_ptr,
+                                                                  void *slots_ptr,
+                                                                  void *buffer_ptr,
+                                                                  void *token_ptr,
+                                                                  int active_tokens) {
+  v41_argmax_lanes_gather<T, TASKS, CHUNK, STRIDE>(static_cast<T const *>(logits_ptr), static_cast<T *>(slots_ptr),
+                                                   plan_rows<BATCH_SIZE>(active_tokens));
+  __syncthreads(); // the exchange copies the slots with other threads than wrote them
+  nvshmem_oneshot_argmax_step<T, BATCH_SIZE, TASKS * 8, TASKS * 8, WORLD, RANK, TASKS, CHUNK, 1, false>(
+      slots_ptr, buffer_ptr, slots_ptr, token_ptr, slots_ptr, active_tokens);
 }
 
 #endif // USE_NVSHMEM
