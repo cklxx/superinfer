@@ -3,6 +3,7 @@
 // ROUTER_STRIDE come from -D. The launch gives the task wire's dynamic shared memory, EXPERTS * 8 + 64 bytes.
 #include "v41_router_topk_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using kernel::bfloat16;
@@ -37,8 +38,8 @@ extern "C" int router_run(int threads, void const *logits, void const *bias, voi
   void *dw = up(weights, (size_t)rows * ROUTER_TOPK * 4), *di = up(indices, (size_t)ROUTER_EXPERTS * rows * 4);
   void *da = up(active, (size_t)(ROUTER_EXPERTS + 1) * 4);
   for (int r = 0; r < reps; r++) {
-    router_kernel<<<1, threads, ROUTER_EXPERTS * 8 + 64>>>((bfloat16 const *)dl, (float const *)db, (float *)dw,
-                                                           (int *)di, (int *)da, rows, scale);
+    SI_CUDA_LAUNCH(router_kernel<<<1, threads, ROUTER_EXPERTS * 8 + 64>>>((bfloat16 const *)dl, (float const *)db, (float *)dw,
+                                                           (int *)di, (int *)da, rows, scale));
   }
   int rc = cudaDeviceSynchronize();
   cudaMemcpyFromSymbol(cycles, router_cycles, sizeof(long long));

@@ -3,6 +3,7 @@
 // from -D. The launch gives a task warps * ROWS * BATCH floats of dynamic shared memory.
 #include "v41_linear_bf16_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using bf16 = __nv_bfloat16;
@@ -24,8 +25,8 @@ template <int B, int ROWS>
 static int gate(void const *x, void const *w, void *out, int num_rows, int threads) {
   void *dx = up(x, (size_t)B * GATE_K * 2), *dw = up(w, (size_t)GATE_N * GATE_K * 2);
   void *dout = up(out, (size_t)B * GATE_N * 2);
-  gate_kernel<B, ROWS><<<GATE_N / ROWS, threads, threads / 32 * ROWS * B * 4>>>(
-      (bf16 const *)dx, (bf16 const *)dw, (bf16 *)dout, num_rows);
+  SI_CUDA_LAUNCH(gate_kernel<B, ROWS><<<GATE_N / ROWS, threads, threads / 32 * ROWS * B * 4>>>(
+      (bf16 const *)dx, (bf16 const *)dw, (bf16 *)dout, num_rows));
   int rc = cudaDeviceSynchronize();
   cudaMemcpy(out, dout, (size_t)B * GATE_N * 2, cudaMemcpyDeviceToHost);
   for (void *p : {dx, dw, dout}) {

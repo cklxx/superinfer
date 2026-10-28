@@ -183,6 +183,11 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
         err, ulps = worst(got[:n], want[:n])
         rows.append((task, key, err, ulps / steps))
 
+    def same_bytes(task: str, fused: dict, separate: dict) -> None:
+        for key, value in fused.items():
+            same = torch.equal(value.view(torch.uint8), separate[key].view(torch.uint8))
+            rows.append((task, f"{key} bytes = unfused", 0.0 if same else float("inf"), 0.0 if same else float("inf")))
+
     want = cpu_op("hc_expand", attrs, {"x": x})
     got = {"hc_trunk": blank(*trunk.shape, dtype=torch.bfloat16), "hc_pre_mix": blank(batch, hc)}
     before = {k: v.clone() for k, v in got.items()}
@@ -227,6 +232,11 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
             attrs["norm_eps"], attrs["pre_eps"], attrs["post_mult"], sk_eps)
         for k in want:
             compare(task, k, got[k], want[k], before[k])
+        if sk_eps < 0:
+            separate_wide = {key: value.clone() for key, value in got.items()}
+            run("hc_sinkhorn", _p(separate_wide["hc_comb"]), attrs["sinkhorn_eps"])
+        else:
+            same_bytes("hc_prenorm_wide_sinkhorn identity", got, separate_wide)
 
     # the split with Sinkhorn on its comb in the same task (patch 0034)
     split = cpu_op("hc_split_mixes", attrs, {"hc_mixes": m}, w)
@@ -237,6 +247,7 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
         attrs["post_mult"], attrs["sinkhorn_eps"])
     for k in want:
         compare("hc_split_sinkhorn", k, got[k], want[k], before[k])
+    fused_split = {key: value.clone() for key, value in got.items()}
 
     want = cpu_op("hc_split_mixes", attrs, {"hc_mixes": m}, w)
     got = {"hc_pre_mix": blank(batch, hc), "hc_post_mix": blank(batch, hc), "hc_comb": blank(batch, hc, hc)}
@@ -245,6 +256,8 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
         attrs["post_mult"])
     for k in want:
         compare("hc_split_mixes", k, got[k], want[k], before[k])
+    run("hc_sinkhorn", _p(got["hc_comb"]), attrs["sinkhorn_eps"])
+    same_bytes("hc_split_sinkhorn identity", fused_split, got)
 
     want = cpu_op("hc_sinkhorn", attrs, {"hc_comb": comb})["hc_comb"]
     out = comb.clone()

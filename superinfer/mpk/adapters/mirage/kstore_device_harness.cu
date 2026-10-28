@@ -4,6 +4,7 @@
 // of `live` tokens ending at position kv_len - 1 (page size 64).
 #include "v41_index_k_store_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using kernel::bfloat16;
@@ -43,9 +44,9 @@ extern "C" int kstore_run(int threads, int live, int kv_len, int positions, void
   void *dout = up(k_out, no), *dsc = up(k_scale, ns);
   void *dqo = up(qo, sizeof qo), *dkv = up(kv, sizeof kv), *dl = up(last, sizeof last);
   for (int r = 0; r < reps; r++) {
-    kstore_kernel<<<1, threads, (DIM + 32) * 4>>>((bfloat16 const *)dk, (bfloat16 const *)dw, (float const *)dc,
+    SI_CUDA_LAUNCH(kstore_kernel<<<1, threads, (DIM + 32) * 4>>>((bfloat16 const *)dk, (bfloat16 const *)dw, (float const *)dc,
                                                   (float const *)ds, (uint8_t *)dout, (float *)dsc,
-                                                  (int const *)dqo, (int const *)dkv, (int const *)dl, eps);
+                                                  (int const *)dqo, (int const *)dkv, (int const *)dl, eps));
   }
   int rc = cudaDeviceSynchronize();
   cudaMemcpyFromSymbol(cycles, kstore_cycles, sizeof(long long));

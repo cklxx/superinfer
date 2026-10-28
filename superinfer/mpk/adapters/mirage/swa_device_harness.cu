@@ -4,6 +4,7 @@
 // (page size 64); the ring holds SLIDING + R_MAX records of 512 E4M3 codes + 16 UE8M0 scales.
 #include "v41_kv_store_gather_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using kernel::bfloat16;
@@ -71,12 +72,12 @@ extern "C" int swa_run(int fused, int threads, int rows, int kv_len, int positio
   Meta m{(int const *)dqo, (int const *)dkv, (int const *)dlast};
   for (int r = 0; r < reps; r++) {
     if (fused) {
-      fused_kernel<<<dim3(CHUNKS, rows), threads, FUSED_SMEM>>>((bfloat16 const *)din, (bfloat16 const *)dw,
+      SI_CUDA_LAUNCH(fused_kernel<<<dim3(CHUNKS, rows), threads, FUSED_SMEM>>>((bfloat16 const *)din, (bfloat16 const *)dw,
                                                                 (bfloat16 const *)dc, (bfloat16 const *)ds,
-                                                                (uint8_t *)dring, (bfloat16 *)drows, (int *)dvalid, m);
+                                                                (uint8_t *)dring, (bfloat16 *)drows, (int *)dvalid, m));
     } else {
-      store_kernel<<<1, threads, STORE_SMEM>>>((bfloat16 const *)din, (bfloat16 const *)dw, (bfloat16 const *)dc,
-                                               (bfloat16 const *)ds, (uint8_t *)dring, rows, m);
+      SI_CUDA_LAUNCH(store_kernel<<<1, threads, STORE_SMEM>>>((bfloat16 const *)din, (bfloat16 const *)dw, (bfloat16 const *)dc,
+                                               (bfloat16 const *)ds, (uint8_t *)dring, rows, m));
     }
   }
   int rc = cudaDeviceSynchronize();

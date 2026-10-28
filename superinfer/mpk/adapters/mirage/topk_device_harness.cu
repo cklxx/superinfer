@@ -4,6 +4,7 @@
 // position kv_len - 1 (page size 64).
 #include "v41_index_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using kernel::bfloat16;
@@ -39,8 +40,8 @@ extern "C" int topk_run(int threads, int rows, int num_tokens, int kv_len, void 
   void *dqo = up(qo, sizeof qo), *dkv = up(kv, sizeof kv), *dlast = up(last, sizeof last);
   int const smem = (256 + ((TK_N + 31) / 32 + 3) / 4 * 4 + 4 + (TK_K + 63) / 64 * 64) * 4 + TK_N * 2;  // the header's
   for (int r = 0; r < reps; r++) {
-    topk_kernel<<<dim3(1, rows), threads, smem>>>((bfloat16 const *)dl, (int *)dout, (int const *)dqo,
-                                                  (int const *)dkv, (int const *)dlast);
+    SI_CUDA_LAUNCH(topk_kernel<<<dim3(1, rows), threads, smem>>>((bfloat16 const *)dl, (int *)dout, (int const *)dqo,
+                                                  (int const *)dkv, (int const *)dlast));
   }
   int rc = cudaDeviceSynchronize();
   cudaMemcpyFromSymbol(cycles, topk_cycles, sizeof(long long));
