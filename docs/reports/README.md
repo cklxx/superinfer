@@ -11,7 +11,7 @@ Last commit date is the committer date from `git log -1 --format=%cs -- <path>`,
 | Report | One-line topic | State | Last commit date |
 |---|---|---|---|
 | [8card-design.md](8card-design.md) | Initial eight-card design before the revised measured-alpha strategy. | superseded by [parallel-strategy.md](parallel-strategy.md) | 2026-10-26 |
-| [alpha-measured-8xh200.md](alpha-measured-8xh200.md) | Measured eight-H200 NCCL allreduce latency and topology. | current | 2026-10-26 |
+| [alpha-measured-8xh200.md](alpha-measured-8xh200.md) | Measured eight-H200 allreduce latency: NCCL 34.68 µs (history), Mirage NVSHMEM NVLS 4.543 µs on run 8 (2026-10-28), plus a 4-rank NVSwitch report. | current | 2026-10-28 |
 | [audit-main-2026-10-26.md](audit-main-2026-10-26.md) | Dated integration audit of main 5066503..da724a2. | historical record | 2026-10-26 |
 | [b1-dspark-mpk-plan.md](b1-dspark-mpk-plan.md) | Batch-1 DSpark-in-MPK staged target (700 then 1000 tok/s): step arithmetic, ranked work tracks, PRs #184–#316 and the O1–O4/fusion tracker; run 3 (2026-10-28) at 166.8 tok/s DSpark. | current | 2026-10-28 |
 | [bench-harness-dryrun.md](bench-harness-dryrun.md) | Integrated historical bench-harness rehearsal snapshots. | historical record | 2026-10-27 |

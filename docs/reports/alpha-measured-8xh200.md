@@ -41,3 +41,30 @@ published number is that low for an 8-way barrier-and-reduce. The honest next st
 ## Cost
 
 8×H200 cost $42.94/h; the round took 20 minutes on the node, **$14.30** (credit 146.25 → 144.02).
+
+## Measured on Mirage's path, 2026-10-28
+
+Run 8 (8×H200 HGX NV18 NVSwitch, Vast 56919023) measured the path the design actually runs —
+Mirage's own NVSHMEM NVLS one-shot tile allreduce (`scripts/nvshmem-alpha.sh`, 81 chained per
+launch, p50 of the slowest PE over 20 rounds; `artifacts/alpha-measured-8xh200-nvshmem.json` —
+the NCCL-era `alpha-measured-8xh200.json` is left byte-identical, since the bench still reads it). The
+34.68 µs above remains the measured NCCL alpha; it is no longer the number to cost the kernel by.
+
+| path (1×5120 bf16, 40 tiles) | α p50 µs |
+| --- | --- |
+| nvls | **4.543** (pipelined 4.230, min 4.513) |
+| oneshot | 7.537 |
+| argmax (1×32, 64 B) | 4.345 |
+| allgather | 9.452 |
+
+Wider tiles are slower, not faster: nvls at 512 is 4.879 µs and at 640 is 5.111 µs.
+
+Against the 1.92 µs strict-ownership threshold from section 3 of the design: nvls at 4.54 µs is
+now **2.4×** away, not 18×. And 81 collectives at α 4.54 µs are **0.37 ms per token**, not the
+2.81 ms the NCCL number implied — collective latency is no longer the step budget's dominant
+term on this path, though it still does not clear the strict-ownership threshold.
+
+At 4 ranks on the same NVSwitch box, oneshot is 3.936 µs (`artifacts/alpha-measured-4xh200-nvswitch.json`,
+nvls 4.374 µs there) — the same as run 3's 4×H200 NVL node (oneshot 3.87 µs, 2026-10-28). Source:
+`/data/tmp/run8/findings.md`; NVSHMEM-SELFTEST PASS on all 8 PEs (NVLS yes, P2P atomics all
+pairs, max |err| 0 over 81 allreduces × 40 tiles).

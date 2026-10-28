@@ -1,0 +1,18 @@
+{
+  "alpha_us": 4.374,
+  "collective": "nvls",
+  "world": 4,
+  "payload_bytes": 10240,
+  "method": "NVSHMEM NVLS one-shot tile allreduce (tasks/hopper/allreduce.cuh), one team a tile, 40 tiles of 1x128 bf16, latency: 81 chained per launch (each src from the previous output), CUDA events, p50 over 20 rounds of the slowest PE",
+  "measured_on": "4xNVIDIA H200",
+  "source": "scripts/nvshmem-alpha.sh",
+  "alpha_min_us": 4.354,
+  "alpha_pipelined_us": 4.119,
+  "argmax_alpha_us": 4.068,
+  "argmax_pipelined_us": 3.812,
+  "argmax_payload_bytes": 64,
+  "allgather_alpha_us": 7.531,
+  "allgather_pipelined_us": 3.569,
+  "max_abs_err": 0,
+  "scope": "the collective alone, outside the megakernel: no task dispatch, no concurrent tasks"
+}
