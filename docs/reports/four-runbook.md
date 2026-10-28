@@ -186,6 +186,23 @@ gated ones fit in the budget. Otherwise it is `SKIP no time: …`. With the esti
 and needs 131 + 45 + 141 = 317; bench-tile512 would start at T+279 and need 342, ref-full (357), profile-prefetch (337)
 and bench-local (342) at T+284, so at the default 320 they are skipped. When an earlier step runs long, prefill-skip goes
 too, and bench-tile512 takes its place if it then fits (T+297). `NODE_RUN3_BUDGET_MIN=427` runs them all.
+**Run 5, the short plan:** `NODE_T0=<boot epoch> bash scripts/node-run3.sh --run5` runs nine steps, ~185 min (about
+$78 at $23.52/h with the 15 min in and out), in plan order, most valuable first and Engram last:
+
+| step | est | timeout | why |
+|---|---|---|---|
+| setup | 25 | 35 | snapshot (the 600 MB/s gate), bootstrap, NODE-PREFLIGHT; starts the backbone conversion and the TP rank cache in the background |
+| selftest | 2 | 5 | the megakernel steps need its PASS |
+| rank-cache | 3 | 15 | the rank manifests (TP, the default layout) |
+| accept | 60 | 75 | `ACCEPT_SET=all`: the six prompts and the coding-agent sessions up to 4096 ids (10 prompts x 256 ids), into `accept-all-<time>` |
+| dspark | 15 | 30 | k=5 on accept's 10 prompts and reference (`DSPARK_PROMPTS=all`), its base R1 beside |
+| dspark-k | 22 | 40 | k=4 and 3: step(R) at R 1/4/5/6 |
+| bench | 25 | 95 | R1 ITL, 2048 + 256, TP |
+| ref-engram | 30 | 45 | Engram on both sides, layers 0-1, agent-fnmatch |
+| collect | 3 | 10 | the tarball |
+
+`NODE_RUN3_STEPS="<step> ..."` picks any other subset the same way; a name not in the plan is refused.
+
 A timeout is the step's own cap, not the plan's. Nothing in the plan destroys the instance:
 the coordinator destroys it at the rented time, whatever is still running.
 

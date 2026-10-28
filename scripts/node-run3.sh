@@ -94,10 +94,17 @@
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
 # replaces a step's command, run with bash -c; NODE_RUN3_TIMEOUT_S, when set, is every step's timeout in seconds. The
 # desktop proof stubs the steps with them (tests/mpk/test_node_run3.py). --cpu goes to node-run.sh.
+# NODE_RUN3_STEPS="<step> ...": run only those steps, in plan order (the rest leave the plan; a name not in it is
+# refused). --run5 is the short plan of run 5 (~185 min): setup selftest rank-cache accept dspark dspark-k bench
+# ref-engram collect, with accept on the six prompts and the coding-agent set (ACCEPT_SET=all, <= 4096 ids each: 10
+# prompts, accept 60/75 min) and the DSpark steps on that run's prompts and reference (DSPARK_PROMPTS=all).
 # REL, RANK_CACHE, MODEL_DIR [/workspace] and NODE_RUNS [lab/runs] as node-run.sh reads them.
 set -uo pipefail
 CPU=""
-case "${1:-}" in --cpu) CPU=--cpu ;; "") ;; *) echo "usage: $0 [--cpu]" >&2; exit 2 ;; esac
+RUN5=""
+for arg in "$@"; do
+  case "$arg" in --cpu) CPU=--cpu ;; --run5) RUN5=1 ;; *) echo "usage: $0 [--cpu] [--run5]" >&2; exit 2 ;; esac
+done
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
 MODEL_DIR=${MODEL_DIR:-/workspace}
@@ -143,6 +150,20 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
 )
 GATED="prefill-skip bench-tile512 ref-full profile-prefetch bench-local"  # run only when the budget holds them, in plan order
 MEGAKERNEL="ref-l2 ref-l4 ref-full ref-engram profile profile-prefetch bench dspark dspark-k dspark-profile prefill-skip bench-tile512 bench-ep"  # world 4: need the self-test
+if [[ -n "$RUN5" ]]; then  # run 5: the six and the agent set in accept, the DSpark steps on them, Engram last
+  export ACCEPT_SET=all DSPARK_PROMPTS=all
+  NODE_RUN3_STEPS=${NODE_RUN3_STEPS:-setup selftest rank-cache accept dspark dspark-k bench ref-engram collect}
+  STEPS=("${STEPS[@]/#accept|45|60|/accept|60|75|}")  # 10 prompts x 256 ids, not 6
+fi
+if [[ -n "${NODE_RUN3_STEPS:-}" ]]; then
+  keep=()
+  for want in $NODE_RUN3_STEPS; do
+    printf '%s\n' "${STEPS[@]}" | cut -d'|' -f1 | grep -qx "$want" \
+      || { echo "NODE-RUN3: FAIL NODE_RUN3_STEPS names $want, not a step of the plan"; exit 1; }
+  done
+  for s in "${STEPS[@]}"; do [[ " $NODE_RUN3_STEPS " == *" ${s%%|*} "* ]] && keep+=("$s"); done
+  STEPS=("${keep[@]}")
+fi
 ALPHA_JSON=$RUN/alpha-measured-4xh200.json
 command_of() {  # the step's command, for bash -c
   local over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$1")"
@@ -223,6 +244,7 @@ done
 echo "NODE-RUN3: plan $total min estimated with the budget-gated ${GATED// /, }, $(( total - gated )) without; each step's timeout caps it"
 
 declare -A STATUS
+SELFTEST_LINE="selftest is not in this plan"
 printf 'step\tstatus\test_min\tmin\tverdict\n' > "$RUN/summary.tsv"
 for i in "${!STEPS[@]}"; do
   s=${STEPS[$i]}
@@ -234,7 +256,7 @@ for i in "${!STEPS[@]}"; do
     cmd="export MPK_ALLREDUCE=oneshot; $cmd"
   over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$name")"
   line=""
-  if [[ " $MEGAKERNEL " == *" $name "* && "${STATUS[selftest]}" != PASS ]]; then
+  if [[ " $MEGAKERNEL " == *" $name "* && "${STATUS[selftest]:-}" != PASS ]]; then
     status=SKIP line="needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without P2P atomics); step 2: $SELFTEST_LINE"
   elif [[ "$name" == profile* && -z "${!over:-}" && ! -f scripts/node-profile.sh ]]; then
     status=SKIP line="scripts/node-profile.sh absent"
