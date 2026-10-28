@@ -27,6 +27,8 @@
 #                   core's ruff check count at most scripts/ruff-core-baseline.txt
 #   harness-launch  scripts/harness_launch.py: every CUDA launch in MPK *_harness.cu and scripts/*.cu uses the shared
 #                   immediate launch-error check; device-free, FAIL with file:line for an unchecked launch (C6)
+#   harness-build   compile every MPK *_device_harness.cu for sm_89 using its release-shape build recipe, GATE_JOBS
+#                   jobs (default6), no GPU required; FAIL (never SKIP) on missing nvcc, unknown recipe or build error
 #   compile-sm90    wire --register-only on the release config, world 4 rank 0, --compile-to: the megakernel through
 #                   nvcc for sm_90a, then COMPILE-ONLY PASS only with 0 CALLs in worker_kernel's SASS (a call makes
 #                   ptxas serialise every wgmma, C7509; a6db5c2 brought one back unseen). Needs the compile env
@@ -123,6 +125,8 @@ run tree-G3 '^TREE G3 0 ' tree_g3
 run tree-G4 '^TREE G4 0 ' tree_g4
 run ruff-core '^RUFF-CORE: PASS ' "$PY" scripts/ruff_core.py
 run harness-launch '^HARNESS-LAUNCH: PASS ' "$PY" scripts/harness_launch.py
+run harness-build '^HARNESS-BUILD: PASS ' "$PY" -m superinfer.mpk.adapters.mirage.harness_build \
+  --out "$RUNS/harness-build" --jobs "${GATE_JOBS:-6}"
 HEADERS=${MANIFEST_HEADERS:-/data/tmp/si-manifest-headers}
 if [ -d "$HEADERS" ]; then
   run manifest-check '^MANIFEST-CHECK: PASS 0 mismatches' "$PY" scripts/manifest-crosscheck-release.py "$HEADERS"
