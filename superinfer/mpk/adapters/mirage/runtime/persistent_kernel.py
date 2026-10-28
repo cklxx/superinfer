@@ -21,6 +21,15 @@ from .multigpu import (
 from typing import Optional
 from .kv_planner import KVGroupSpec
 
+def prefill_skip_code(positions: list[int]) -> str:
+    """SuperInfer: `mpk_prefill_skip_bits`, bit p of word p / 32 set for each task position in `positions`."""
+    words = [0] * (max(positions) // 32 + 1)
+    for p in positions:
+        words[p >> 5] |= 1 << (p & 31)
+    body = ",".join(str(w) for w in words)
+    return f"\n__device__ unsigned int mpk_prefill_skip_bits[{len(words)}] = {{{body}}};\n"
+
+
 HARD_CODE = """
 #include <Python.h>
 #include <cstdint>
@@ -401,6 +410,8 @@ def get_compile_command(
 
     if _spec_decode_enabled(mpk):
         flags = flags + ["-DMPK_SPEC_DECODE"]
+        if getattr(mpk, "prefill_skip_tasks", None):  # SuperInfer: the table compile() appended (prefill_skip_code)
+            flags = flags + ["-DMPK_PREFILL_SKIP"]
 
     if use_nvshmem:
         nvshmem_cmd = [
@@ -4026,6 +4037,11 @@ class PersistentKernel:
             tempdir = tempdir_obj.name
         os.makedirs(tempdir, exist_ok=True)
         results = self.kn_graph.generate_task_graph(num_gpus=self.world_size, my_gpu_id=self.mpi_rank)
+        # SuperInfer (MPK_PREFILL_SKIP): a caller's choice of task positions over this graph (wire.prefill_skip, set
+        # as `prefill_skip`), compiled in as the bit table persistent_kernel.cuh's prefill_skipped reads
+        choose = getattr(self, "prefill_skip", None)
+        self.prefill_skip_tasks = choose(json.loads(results["json_file"])) if choose is not None else None
+        skip_code = prefill_skip_code(self.prefill_skip_tasks) if self.prefill_skip_tasks else ""
 
         cuda_code_path = os.path.join(tempdir, "test.cu")
         so_path = os.path.join(tempdir, "test" + sysconfig.get_config_var("EXT_SUFFIX"))
@@ -4037,7 +4053,7 @@ class PersistentKernel:
             f.write(results["json_file"])
         hard_code = HARD_CODE
         with open(cuda_code_path, "w") as f:
-            f.write(results["cuda_code"] + hard_code)
+            f.write(results["cuda_code"] + skip_code + hard_code)
             
         if output_dir is not None:
             os.makedirs(output_dir, exist_ok=True)

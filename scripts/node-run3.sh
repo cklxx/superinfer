@@ -15,16 +15,24 @@
 #   rank-cache     3    15     bench-eight-w4a8.sh --fetch-only --world 4 into RANK_CACHE: the rank manifests the
 #                              reference checks and the benches read (run 3's ref steps ran before the bench had
 #                              built them) (RANK-CACHE:)
+#   accept        45    60     node-reference-check.sh --accept: DSpark acceptance (tau at k 1/2/4/5) of the release's
+#                              draft on the reference model, 6 prompts x 256 greedy ids, each prompt ending in
+#                              <｜Assistant｜><think> (THINK-CHECK); waits for the background conversion below. Every
+#                              tau before 2026-10-28's think fix was measured without <think>, so it runs every time,
+#                              before the DSpark steps: they take its prompts and reference greedy (DSPARK-ACCEPT:)
 #   dspark        15    30     node-dspark.sh, DSPARK_BASE=1: the in-kernel DSpark step graph at world 4 against
-#                              MPK's own non-speculative greedy on the accept prompts; its own cap is 25. It runs
-#                              before accept: copy an earlier accept run into REF_HOME/runs/accept-* (mpk-dspark4's) to give
-#                              it the six prompts and their reference drafts, else one seeded prompt (DSPARK-STEP:)
+#                              MPK's own non-speculative greedy on accept's prompts, its greedy prefix against accept's
+#                              reference; its own cap is 25 (DSPARK-STEP:)
 #   dspark-k      22    40     node-dspark-k.sh: the step graph again at k=4 and k=3 (DSPARK_BASE=0, held to the k=5
 #                              run's non-speculative ids), one load (warm) and compile each: step(R) at R = 4, 5 beside
 #                              dspark's R = 6 and its base's R = 1 (DSPARK-K:)
 #   dspark-profile 15   30     node-profile.sh --dspark: the DSpark step graph in a profiling build (MPK_PROFILE=1,
 #                              DSPARK_BASE=0, 64 out), decoded by mpk_profile, rank 0's raw profile kept as
 #                              raw-rank0.tar.zst (MPK-PROFILE dspark:)
+#   prefill-skip  30    45     node-dspark.sh twice, MPK_PREFILL_SKIP=0 then 1 (DSPARK_BASE=0, held to dspark's base
+#                              ids, cap 20 each): a prefill pass before the prompt's last skipping the draft and back
+#                              parts must leave every decoded id and the accept histogram as they were, and its TTFT
+#                              beside; gated by the budget like ref-full (PREFILL-SKIP-AB:)
 #   bench         25    95     node-run.sh four --bench-only: 2048 + 256, BENCH_WARMUP=2, the step-3 alpha when it
 #                              passed, hang watch, evidence (NODE-RUN four:)
 #   bench-tp      25    45     the bench with MPK_MOE_LAYOUT=tp (every rank a column slice of every expert) from
@@ -48,10 +56,6 @@
 #                              gated by the budget like ref-full (NEXT-PREFETCH-AB:)
 #   bench-local   25    95     the bench with W4A8_DIAG_LOCAL_ALLREDUCE=1, the collective A/B; gated by the budget
 #                              like ref-full (BENCH-eight-W4A8:)
-#   accept        45    60     node-reference-check.sh --accept: DSpark acceptance (tau at k 1/2/4/5) of the release's
-#                              draft on the reference model, 6 prompts x 256 greedy ids; waits for the background
-#                              conversion below; last and gated: mpk-dspark4 measured it on 2026-10-28, so it runs
-#                              only when the budget has room (DSPARK-ACCEPT:)
 #   collect        3    10     node-collect.sh final, WS=MODEL_DIR (COLLECT final:)
 #
 # The world-4 megakernel steps ($MEGAKERNEL below) need the self-test's PASS: the megakernel is
@@ -75,9 +79,9 @@
 # exports MPK_ALLREDUCE=oneshot (the one-shot P2P allreduce) to those steps; else they keep the default, nvls. The
 # choice prints as `NODE-RUN3: allreduce <nvls|oneshot> (<why>)` after step 2. hop is world 1, no collective.
 # Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [310] counts from NODE_T0 and only decides the gated steps
-# (ref-full, profile-prefetch, bench-local, accept): each runs when T+now, its estimate and the later ungated steps'
-# fit. At the default 310, with the estimates met, bench-local ends at T+304 and accept is the one skipped (it would
-# need T+352); NODE_RUN3_BUDGET_MIN=352 runs it too.
+# (prefill-skip, ref-full, profile-prefetch, bench-local): each runs when T+now, its estimate and the later ungated
+# steps' fit. At the default 310, with the estimates met, prefill-skip ends at T+161; ref-full (T+337), profile-prefetch
+# (T+317) and bench-local (T+322) are skipped (all of them need NODE_RUN3_BUDGET_MIN=382).
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
 # replaces a step's command, run with bash -c; NODE_RUN3_TIMEOUT_S, when set, is every step's timeout in seconds. The
 # desktop proof stubs the steps with them (tests/mpk/test_node_run3.py). --cpu goes to node-run.sh.
@@ -109,9 +113,11 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
   "alpha|3|6|^NVSHMEM-ALPHA: "
   "alpha-split|1|4|^NVSHMEM-ALPHA-SPLIT: "
   "rank-cache|3|15|^RANK-CACHE: "
+  "accept|45|60|^DSPARK-ACCEPT: [A-Z]"
   "dspark|15|30|^DSPARK-STEP: "
   "dspark-k|22|40|^DSPARK-K: [A-Z]"
   "dspark-profile|15|30|^MPK-PROFILE dspark: "
+  "prefill-skip|30|45|^PREFILL-SKIP-AB: [A-Z]"
   "bench|25|95|^NODE-RUN four: "
   "bench-tp|25|45|^NODE-RUN four: "
   "profile|20|30|^MPK-PROFILE: "
@@ -123,11 +129,10 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
   "ref-full|40|45|^REFERENCE-CHECK full: "
   "profile-prefetch|20|30|^NEXT-PREFETCH-AB: [A-Z]"
   "bench-local|25|95|^BENCH-eight-W4A8: "
-  "accept|45|60|^DSPARK-ACCEPT: [A-Z]"
   "collect|3|10|^COLLECT final: "
 )
-GATED="ref-full profile-prefetch bench-local accept"  # run only when the budget holds them, in plan order
-MEGAKERNEL="ref-l2 ref-l4 ref-full profile profile-prefetch bench dspark dspark-k dspark-profile bench-tile512 bench-tp"  # world 4: need the self-test
+GATED="prefill-skip ref-full profile-prefetch bench-local"  # run only when the budget holds them, in plan order
+MEGAKERNEL="ref-l2 ref-l4 ref-full profile profile-prefetch bench dspark dspark-k dspark-profile prefill-skip bench-tile512 bench-tp"  # world 4: need the self-test
 ALPHA_JSON=$RUN/alpha-measured-4xh200.json
 command_of() {  # the step's command, for bash -c
   local over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$1")"
@@ -179,6 +184,13 @@ command_of() {  # the step's command, for bash -c
     dspark-k) echo "NODE_RUNS=$(printf %q "$RUN") DSPARK_BASELINE=\"\$(ls $(printf %q "$RUN")/node-dspark-*/base/result.json" \
                    "2>/dev/null | head -n 1)\" bash scripts/node-dspark-k.sh" ;;
     dspark-profile) echo "NODE_RUNS=$(printf %q "$RUN") bash scripts/node-profile.sh --dspark" ;;
+    prefill-skip)  # the step graph with MPK_PREFILL_SKIP 0, then 1, on the same prompts, held to the dspark run's base ids
+      local r base
+      r=$(printf %q "$RUN")
+      base="DSPARK_BASELINE=\"\$(ls $r/node-dspark-*/base/result.json 2>/dev/null | head -n 1)\""
+      echo "for s in 0 1; do NODE_RUNS=$r/prefill-skip-\$s DSPARK_BASE=0 DSPARK_CAP_MIN=20 MPK_PREFILL_SKIP=\$s $base" \
+           "bash scripts/node-dspark.sh; done; source scripts/node-env.sh && \"\$PY\" scripts/prefill_skip_ab.py" \
+           "--off \"\$(ls -d $r/prefill-skip-0/node-dspark-* | tail -n 1)\" --on \"\$(ls -d $r/prefill-skip-1/node-dspark-* | tail -n 1)\"" ;;
     bench-local) echo "$clean NODE_T0=\$(date +%s) BENCH_WARMUP=2 W4A8_DIAG_LOCAL_ALLREDUCE=1 bash scripts/node-run.sh four $CPU --bench-only" ;;
     collect) echo "WS=$MODEL_DIR SRC=$REPO bash scripts/node-collect.sh final" ;;
   esac
