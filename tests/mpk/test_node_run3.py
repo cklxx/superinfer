@@ -22,7 +22,7 @@ STUBS = {
     "NODE_RUN_REF_L2": "echo \"REFERENCE-CHECK: PASS 2 layers, MPK_ALLREDUCE=${MPK_ALLREDUCE:-unset}\"",
     "NODE_RUN_REF_L4": "echo started; sleep 60",
     "NODE_RUN_INDEX_FP4": "echo 'INDEX-FP4-PROOF: SKIP no converted ckpt-L4'",
-    "NODE_RUN_ACT_QUANT": "echo 'CPU-ACT-QUANT: act_quant 1, layers 4 (stub)'",
+    "NODE_RUN_ACT_QUANT": "for d in $NODE_RUNS/node-run3-*; do mkdir -p $d/act-quant; done; echo 'CPU-ACT-QUANT: act_quant 1, layers 4 (stub)'",
     "NODE_RUN_CONVERT": "echo 'CONVERT: 306.1 GB in 1200 s (255 MB/s written), 40-layer MP=4 shards in /w'",
     "NODE_RUN_TP_CACHE": "echo 'STORED-CACHE: PASS 4 ranks, 46080 strided tensors'",
     "NODE_RUN_ACCEPT": "d=$MODEL_DIR/ref-check/runs/accept-x; mkdir -p $d; touch $d/accept.log; echo \"log $d/accept.log\"; "
@@ -59,7 +59,9 @@ def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_s
     assert "CONVERT: 306.1 GB in 1200 s (255 MB/s written)" in done.stdout
     assert "STORED-CACHE: PASS 4 ranks, 46080 strided tensors" in done.stdout  # the TP rank cache, after setup
     assert "CPU-ACT-QUANT: act_quant 1, layers 4 (stub)" in done.stdout  # started after ref-l4
-    assert f"PULL 19 collect: {next((tmp_path / 'runs').glob('node-run3-*'))}/19-collect.log" in done.stdout
+    run = next((tmp_path / "runs").glob("node-run3-*"))
+    assert f"PULL 19 collect: {run}/19-collect.log" in done.stdout
+    assert f"PULL background: {run}/convert.log {run}/tp-cache.log {run}/act-quant.log {run}/act-quant\n" in done.stdout
     assert "REFERENCE-CHECK: PASS 2 layers, MPK_ALLREDUCE=oneshot" in done.stdout  # NVLS no, P2P atomics all pairs
     assert "NVSHMEM-SELFTEST: PASS 4 PEs, root 11" in done.stdout  # mpirun may run as root in every step
     assert done.returncode == 1

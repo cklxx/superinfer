@@ -273,6 +273,10 @@ if [[ -f "$RUN/tp-cache.log" ]]; then
   line=$(grep -a '^STORED-CACHE: ' "$RUN/tp-cache.log" | tail -n 1)
   echo "${line:-STORED-CACHE: still running or no verdict; $RUN/tp-cache.log}"
 fi
+# the background jobs have no step of their own: their logs and act-quant's directory (the L2, L4 and L4-kv json)
+bg=$(for f in "$RUN/convert.log" "$RUN/tp-cache.log" "$RUN/act-quant.log" "$RUN/act-quant"; do
+       [[ -e "$f" ]] && echo "$f"; done | tr '\n' ' ')
+[[ -n "$bg" ]] && echo "PULL background: ${bg% }"
 echo "NODE-RUN3 summary (T+$(elapsed) min, $RUN/summary.tsv):"
 awk -F'\t' '{printf "%-12s %-8s %6s %5s  %s\n", $1, $2, $3, $4, $5}' "$RUN/summary.tsv"
 counts=""
