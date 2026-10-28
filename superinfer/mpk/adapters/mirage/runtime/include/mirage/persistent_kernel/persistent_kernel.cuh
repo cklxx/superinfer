@@ -163,6 +163,44 @@ __device__ __forceinline__ TaskId compute_task_id(size_t iteration_num,
   return ((iteration_num << 32) | position_index);
 }
 
+#if defined(MPK_PREFILL_SKIP) && defined(MPK_SPEC_DECODE) && defined(MODE_OFFLINE)
+// SuperInfer (MPK_PREFILL_SKIP, wire.prefill_skip): one bit a task position,
+// set for the DSpark step graph's draft and back tasks. In a prefill pass
+// whose rows are all prompt tokens with more prompt to come, a worker fires
+// such a task's event without running it: no task that runs reads its outputs
+// (the commit writes its drafts only past the prompt, which the last prefill
+// pass rewrites). The last prefill pass drafts: its k drafts are the first
+// decode step's. The table is appended to the generated code.
+extern __device__ unsigned int mpk_prefill_skip_bits[];
+
+__device__ __forceinline__ bool prefill_skip_bit(TaskId task_id) {
+  size_t const pos = get_task_position_index(task_id);
+  return (__ldg(&mpk_prefill_skip_bits[pos >> 5]) >> (pos & 31)) & 1u;
+}
+
+// Whether this pass skips: every request of the batch prepare_next_batch made
+// for it has all its rows in the prompt with more prompt after them
+// (step + its rows < prompt_length), so a second request or a later prefill
+// in the same launch keys on its own state. Read after a task's dependency
+// wait, as a task reads the batch.
+__device__ __forceinline__ bool prefill_skip_pass(RuntimeConfig const &config) {
+  bool any = false;
+  for (int i = 0; i < MPK_MAX_NUM_BATCHED_REQUESTS; i++) {
+    int const req = config.request_ids[i];
+    if (req < 0) {
+      continue;
+    }
+    int const rows =
+        config.qo_indptr_buffer[i + 1] - config.qo_indptr_buffer[i];
+    if (config.step[req] + rows >= config.prompt_length[req]) {
+      return false;
+    }
+    any = true;
+  }
+  return any;
+}
+#endif
+
 __global__ void init_kernel(RuntimeConfig config) {
   // Sets up device printf before the worker launch (avoids sm90 hang).
   if (gridDim.x != 1) {
@@ -1034,6 +1072,12 @@ __device__ __forceinline__ void execute_worker(RuntimeConfig config) {
   __shared__ TaskDesc task_descs[TASK_DESCS_BUFFER_LENGTH];
   __shared__ TaskId task_ids[TASK_DESCS_BUFFER_LENGTH];
   __shared__ TaskId *worker_queues[2];
+#if defined(MPK_PREFILL_SKIP) && defined(MPK_SPEC_DECODE) && defined(MODE_OFFLINE)
+  // prefill_skip_pass for iteration skip_iter (iterations count from 1): read
+  // once a worker and iteration, at its first task with a skip bit
+  size_t skip_iter = 0;
+  bool skip_pass = false;
+#endif
   __shared__ int worker_queue_ids[2];
   __shared__ size_t next_task_pos[2];
   __shared__ size_t last_task_pos[2];
@@ -1148,6 +1192,10 @@ __device__ __forceinline__ void execute_worker(RuntimeConfig config) {
       queue_len = num_loaded_tasks;
     }
     TaskDesc *task_desc = task_descs + queue_pos;
+#if defined(MPK_PREFILL_SKIP) && defined(MPK_SPEC_DECODE) && defined(MODE_OFFLINE)
+    // the table never changes: read before the dependency wait, under it
+    bool const skip_bit = prefill_skip_bit(task_ids[queue_pos]);
+#endif
     // SuperInfer (patch 0041): a prelaunched task's weights go to L2 while thread 0 waits for its inputs below, so the
     // DRAM round trip overlaps the wait (fire and forget: no shared memory, no wait of its own)
     if (task_desc->dependent_event != EVENT_INVALID_ID) {
@@ -1219,7 +1267,17 @@ __device__ __forceinline__ void execute_worker(RuntimeConfig config) {
                task_desc->task_type);
       }
 #endif
-      _execute_task(task_desc, config);
+#if defined(MPK_PREFILL_SKIP) && defined(MPK_SPEC_DECODE) && defined(MODE_OFFLINE)
+      if (skip_bit) {
+        size_t const iteration = get_task_iteration_num(task_ids[queue_pos]);
+        if (iteration != skip_iter) {
+          skip_pass = prefill_skip_pass(config);
+          skip_iter = iteration;
+        }
+      }
+      if (!(skip_bit && skip_pass))
+#endif
+        _execute_task(task_desc, config);
     }
     __syncthreads();
 

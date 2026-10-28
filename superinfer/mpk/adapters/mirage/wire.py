@@ -2329,6 +2329,43 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
 
 # the DSpark step graph's inputs the host writes: the draft block's noise rows, the previous drafts, the histogram
 STEP_GRAPH_HOST_INPUTS = frozenset({dspark_draft.BLOCK_TOKENS, dspark_step.PREV_DRAFTS, dspark_step.ACCEPT_HIST})
+# the step graph's parts a prefill pass before the prompt's last skips (MPK_PREFILL_SKIP, prefill_skip)
+PREFILL_SKIP_PARTS = ("draft", "back")
+
+
+def prefill_skip(graph: Mapping[str, Any], *, say: Callable[[str], None] = print) -> list[int]:
+    """The task positions of a DSpark step graph's task graph (task_graph_rank<r>.json) that a prefill pass whose
+    rows are all prompt tokens with more prompt to come skips, its event still fired (persistent_kernel.cuh
+    prefill_skipped, MPK_PREFILL_SKIP): every task whose outputs are all the draft or back part's (`_register` names a
+    part's tensors p<n>_..., n its place in dspark_graph.PARTS) or the draft block's token row (dspark_draft.
+    BLOCK_TOKENS, from the accept's golden token). DeepInfer's prefill_only draft: such a pass runs the target and the
+    front (the accept, main_proj and main_norm, and the store of every row into the draft window), not the draft
+    block, the Markov chain or the confidence head. eagle3_commit runs: it advances step. Refuses a task that runs
+    and reads a skipped task's output, but the commit's drafts, which it writes only past the prompt (eagle3_commit
+    guards pos >= prompt_len) and the last prefill pass rewrites."""
+    prefixes = tuple(f"p{dspark_graph.PARTS.index(name)}_" for name in PREFILL_SKIP_PARTS)
+    tasks = graph["all_tasks"]
+
+    def names(task: Mapping[str, Any], key: str) -> list[str]:
+        return [t["base_ptr"] for t in task.get(key) or []]
+
+    skip = [i for i, t in enumerate(tasks)
+            if (out := names(t, "outputs")) and all(n.startswith(prefixes) or n == dspark_draft.BLOCK_TOKENS for n in out)]
+    dead = {n for i in skip for n in names(tasks[i], "outputs")}
+    skipped = set(skip)
+    for i, t in enumerate(tasks):
+        if i in skipped or dspark_step.PREV_DRAFTS in names(t, "outputs"):
+            continue
+        if read := sorted(set(names(t, "inputs")) & dead):
+            raise WiringError(f"MPK wiring: prefill skip: task {i} (type {t['task_type']}, writes "
+                              f"{', '.join(names(t, 'outputs')) or '-'}) runs and reads {', '.join(read)}, which a "
+                              "skipped task writes")
+    by = {name: sum(1 for i in skip if names(tasks[i], "outputs")[0].startswith(prefix))
+          for name, prefix in zip(PREFILL_SKIP_PARTS, prefixes, strict=True)}
+    say(f"PREFILL-SKIP: {len(skip)} of {len(tasks)} tasks skip in a prefill pass before the prompt's last ("
+        + ", ".join(f"{name} {n}" for name, n in by.items())
+        + f", block tokens {len(skip) - sum(by.values())}); the target, the front and eagle3_commit run")
+    return skip
 
 
 def wire_step_graph(parts: list[tuple[Any, Mapping[tuple[int, str], Any], Any]], *, k: int, device: str,
@@ -2356,6 +2393,8 @@ def wire_step_graph(parts: list[tuple[Any, Mapping[tuple[int, str], Any], Any]],
                          more=tuple(entries[1:]), spec_k=k)
     if unbound := sorted(pk.module_inputs_fed - STEP_GRAPH_HOST_INPUTS):
         raise WiringError(f"MPK wiring: no producer bound for {', '.join(unbound)}")
+    if os.environ.get("MPK_PREFILL_SKIP") == "1":  # off by default until a node A/B holds ids and accept counts
+        pk.prefill_skip = prefill_skip
     output_dir = tempfile.mkdtemp(prefix="mpk-dspark-", dir=os.environ.get("W4A8_EIGHT_LOGS"))
     pk.compile(output_dir=output_dir)
     return WiredKernel(pk, torch, meta, output_dir, max_seq_length)
@@ -3262,6 +3301,8 @@ def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *,
         if compile_to is None:
             pk.__finalized__ = True
             return 0
+        if os.environ.get("MPK_PREFILL_SKIP") == "1":  # as wire_step_graph
+            pk.prefill_skip = prefill_skip
         Path(compile_to).mkdir(parents=True, exist_ok=True)
         built = _compile_through_nvcc(pk, Path(compile_to)) and any(Path(compile_to).glob("*.so"))
     finally:
