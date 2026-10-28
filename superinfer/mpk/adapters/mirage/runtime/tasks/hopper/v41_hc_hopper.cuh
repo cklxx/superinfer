@@ -1,6 +1,7 @@
 // SuperInfer task for the copied Mirage runtime (Apache-2.0); see NOTICE.
 #pragma once
 #include "../common/utils.cuh"
+#include "v41_packed_linear_hopper.cuh"
 
 // ============ DeepSeek-V4.1 hyper-connections, shifted form (builders/deepseek_v4_1.py _hc_site, _hc_post) ============
 //
@@ -82,8 +83,12 @@ __device__ __forceinline__ void v41_hc_store8(T *p, float const (&v)[8]) {
 
 // rmsnorm of the row y (HIDDEN values of T) into out, as rms_norm_hopper_impl: every warp sums the squares itself
 // (no shared memory), then each thread scales its 8-lane vectors. out may be y (v41_hc_norm_row).
-template <typename T, int HIDDEN>
-__device__ __forceinline__ void v41_hc_norm_row_to(T const *y, T *out, T const *weight, float eps) {
+// XQ (patch 0047): also act_quant of the stored row into xq, an FP8 row (v41_fp8_row_bytes(HIDDEN)): a quad of
+// lanes holds one 32-group, and a warp's 256 values are whole groups (HIDDEN % 256 == 0: its lanes go together).
+template <typename T, int HIDDEN, int XQ = 0>
+__device__ __forceinline__ void v41_hc_norm_row_to(T const *y, T *out, T const *weight, float eps,
+                                                   uint8_t *xq = nullptr) {
+  static_assert(!XQ || HIDDEN % 256 == 0, "xq: a warp's 8-value vectors cover whole 32-groups");
   int const lane = threadIdx.x % 32;
   __syncthreads();
   float ss = 0.0f;
@@ -106,6 +111,17 @@ __device__ __forceinline__ void v41_hc_norm_row_to(T const *y, T *out, T const *
       v[e] *= rms * w[e];
     }
     v41_hc_store8(out + j, v);
+    if constexpr (XQ) { // the values as stored
+#pragma unroll
+      for (int e = 0; e < 8; e++) {
+        v[e] = static_cast<float>(T(v[e]));
+      }
+      uint32_t scale;
+      *reinterpret_cast<uint2 *>(xq + j) = v41_fp8_quant8(v, scale);
+      if (lane % 4 == 0) {
+        xq[HIDDEN + j / 32] = static_cast<uint8_t>(scale);
+      }
+    }
   }
 }
 
@@ -117,14 +133,18 @@ __device__ __forceinline__ void v41_hc_norm_row(T *y, T const *weight, float eps
 
 // norm (patch 0044): the rmsnorm of the x an allreduce's tiles wrote (v41_hc_post_pre_apply_col), the same code as
 // post_pre_apply's NORM epilogue, so its output has the same bits. y and out [BATCH, HIDDEN] T, weight [HIDDEN] T.
-template <typename T, int BATCH, int HIDDEN>
+// XQ (patch 0047, MPK_MOE_MMA=fp8): xq uint8 [BATCH, v41_fp8_row_bytes(HIDDEN)], out's FP8 rows for the routed W13.
+template <typename T, int BATCH, int HIDDEN, int XQ = 0>
 __device__ __forceinline__ void v41_hc_norm_hopper_impl(void const *y_ptr, void const *weight_ptr, void *out_ptr,
-                                                        float eps, int rows = BATCH) {
+                                                        float eps, int rows = BATCH, void *xq_ptr = nullptr) {
   static_assert(HIDDEN % 8 == 0, "whole 16-byte vectors");
   for (int b = 0; b < rows; b++) {
-    v41_hc_norm_row_to<T, HIDDEN>(static_cast<T const *>(y_ptr) + static_cast<size_t>(b) * HIDDEN,
-                                  static_cast<T *>(out_ptr) + static_cast<size_t>(b) * HIDDEN,
-                                  static_cast<T const *>(weight_ptr), eps);
+    v41_hc_norm_row_to<T, HIDDEN, XQ>(static_cast<T const *>(y_ptr) + static_cast<size_t>(b) * HIDDEN,
+                                      static_cast<T *>(out_ptr) + static_cast<size_t>(b) * HIDDEN,
+                                      static_cast<T const *>(weight_ptr), eps,
+                                      XQ ? static_cast<uint8_t *>(xq_ptr) + static_cast<size_t>(b) *
+                                                                                v41_fp8_row_bytes(HIDDEN)
+                                         : nullptr);
   }
 }
 

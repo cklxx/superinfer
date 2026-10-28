@@ -304,6 +304,29 @@ __global__ void hc_norm_rows_kernel(void const *y, void const *w, void *out, flo
                                                         blockIdx.x < rows ? 1 : 0);
 }
 
+// the norm task with its xq output (patch 0047): y [R, HIDDEN] in, out the rmsnorm, xq its FP8 rows
+constexpr size_t XQ_ROW = kernel::v41_fp8_row_bytes(HIDDEN_);
+__global__ void hc_norm_xq_kernel(void const *y, void const *w, void *out, void *xq, float eps, int rows) {
+  kernel::v41_hc_norm_hopper_impl<bfloat16, BATCH_, HIDDEN_, 1>(y, w, out, eps, rows, xq);
+}
+__global__ void hc_norm_xq_rows_kernel(void const *y, void const *w, void *out, void *xq, float eps, int rows) {
+  kernel::v41_hc_norm_hopper_impl<bfloat16, 1, HIDDEN_, 1>(row_of(static_cast<bfloat16 const *>(y), HIDDEN_), w,
+                                                           row_of(static_cast<bfloat16 *>(out), HIDDEN_), eps,
+                                                           blockIdx.x < rows ? 1 : 0,
+                                                           row_of(static_cast<uint8_t *>(xq), XQ_ROW));
+}
+extern "C" int hc_norm_xq(void const *y, void const *w, void *out, void *xq, float eps, int rows, int threads) {
+  void *dx = up(y, X), *dw = up(w, sizeof(bfloat16) * HIDDEN_), *dout = up(out, X), *dq = up(xq, BATCH_ * XQ_ROW);
+  if (g_row_tasks) {
+    hc_norm_xq_rows_kernel<<<BATCH_, threads>>>(dx, dw, dout, dq, eps, rows);
+  } else {
+    hc_norm_xq_kernel<<<1, threads>>>(dx, dw, dout, dq, eps, rows);
+  }
+  cudaFree(dx);
+  cudaFree(dw);
+  return down(out, dout, X) | down(xq, dq, BATCH_ * XQ_ROW);
+}
+
 extern "C" int hc_ar_post(void const *x, void const *trunk, void const *post, void const *comb, void const *pre,
                           void const *w, void *out, void *y, float eps, int rows, int threads) {
   void *dx = up(x, X), *dt = up(trunk, TRUNK), *dp = up(post, MIX), *dc = up(comb, COMB), *dpre = up(pre, MIX);
