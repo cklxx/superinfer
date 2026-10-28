@@ -29,10 +29,11 @@
 #   dspark-profile 15   30     node-profile.sh --dspark: the DSpark step graph in a profiling build (MPK_PROFILE=1,
 #                              DSPARK_BASE=0, 64 out), decoded by mpk_profile, rank 0's raw profile kept as
 #                              raw-rank0.tar.zst (MPK-PROFILE dspark:)
-#   prefill-skip  30    45     node-dspark.sh twice, MPK_PREFILL_SKIP=0 then 1 (DSPARK_BASE=0, held to dspark's base
-#                              ids, cap 20 each): a prefill pass before the prompt's last skipping the draft and back
-#                              parts must leave every decoded id and the accept histogram as they were, and its TTFT
-#                              beside; gated by the budget like ref-full (PREFILL-SKIP-AB:)
+#   prefill-skip  45    65     node-dspark.sh three times, MPK_PREFILL_SKIP=0, 1, then 1 with MPK_PREFILL_ROWS=8
+#                              (DSPARK_BASE=0, held to dspark's base ids, cap 20 each): a prefill pass before the
+#                              prompt's last skipping the draft and back parts must leave every decoded id and the
+#                              accept histogram as they were, 8-row prefill chunks every id and decode pass's accept,
+#                              TTFT and the 8-row plan's ITL beside; gated by the budget like ref-full (PREFILL-SKIP-AB:)
 #   bench         25    95     node-run.sh four --bench-only: 2048 + 256, BENCH_WARMUP=2, the step-3 alpha when it
 #                              passed, hang watch, evidence; the default MoE layout (every rank a column slice of
 #                              every expert), so it needs the TP rank cache below (NODE-RUN four:)
@@ -79,10 +80,10 @@
 # The allreduce follows the self-test's facts: `NVLS: no` with `P2P-atomics: all pairs` (an NVL box, no NVSwitch)
 # exports MPK_ALLREDUCE=oneshot (the one-shot P2P allreduce) to those steps; else they keep the default, nvls. The
 # choice prints as `NODE-RUN3: allreduce <nvls|oneshot> (<why>)` after step 2. hop is world 1, no collective.
-# Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [310] counts from NODE_T0 and only decides the gated steps
+# Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [315] counts from NODE_T0 and only decides the gated steps
 # (prefill-skip, ref-full, profile-prefetch, bench-local): each runs when T+now, its estimate and the later ungated
-# steps' fit. At the default 310, with the estimates met, prefill-skip ends at T+161; ref-full (T+337), profile-prefetch
-# (T+317) and bench-local (T+322) are skipped (all of them need NODE_RUN3_BUDGET_MIN=382).
+# steps' fit. At the default 315, with the estimates met, prefill-skip ends at T+176; ref-full (T+352), profile-prefetch
+# (T+332) and bench-local (T+337) are skipped (all of them need NODE_RUN3_BUDGET_MIN=397).
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
 # replaces a step's command, run with bash -c; NODE_RUN3_TIMEOUT_S, when set, is every step's timeout in seconds. The
 # desktop proof stubs the steps with them (tests/mpk/test_node_run3.py). --cpu goes to node-run.sh.
@@ -101,7 +102,7 @@ export MODEL_DIR REL RANK_CACHE
 # the node runs as root, and mpirun (nvshmem-selftest.sh, nvshmem-alpha.sh, the benches) refuses root without these
 export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 T0=${NODE_T0:-$(date +%s)}
-BUDGET_MIN=${NODE_RUN3_BUDGET_MIN:-310}
+BUDGET_MIN=${NODE_RUN3_BUDGET_MIN:-315}
 SHA=$(git rev-parse --short HEAD 2>/dev/null || head -c 7 SOURCE_REVISION 2>/dev/null || echo unknown)
 RUN=${NODE_RUNS:-$REPO/lab/runs}/node-run3-$(date -u +%Y%m%dT%H%M%SZ)-$SHA
 mkdir -p "$RUN" || { echo "NODE-RUN3: FAIL cannot create $RUN"; exit 1; }
@@ -118,7 +119,7 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
   "dspark|15|30|^DSPARK-STEP: "
   "dspark-k|22|40|^DSPARK-K: [A-Z]"
   "dspark-profile|15|30|^MPK-PROFILE dspark: "
-  "prefill-skip|30|45|^PREFILL-SKIP-AB: [A-Z]"
+  "prefill-skip|45|65|^PREFILL-SKIP-AB: [A-Z]"
   "bench|25|95|^NODE-RUN four: "
   "bench-ep|25|45|^NODE-RUN four: "
   "profile|20|30|^MPK-PROFILE: "
@@ -186,13 +187,14 @@ command_of() {  # the step's command, for bash -c
     dspark-k) echo "NODE_RUNS=$(printf %q "$RUN") DSPARK_BASELINE=\"\$(ls $(printf %q "$RUN")/node-dspark-*/base/result.json" \
                    "2>/dev/null | head -n 1)\" bash scripts/node-dspark-k.sh" ;;
     dspark-profile) echo "NODE_RUNS=$(printf %q "$RUN") bash scripts/node-profile.sh --dspark" ;;
-    prefill-skip)  # the step graph with MPK_PREFILL_SKIP 0, then 1, on the same prompts, held to the dspark run's base ids
-      local r base
+    prefill-skip)  # the step graph with MPK_PREFILL_SKIP 0, 1, then 1 at MPK_PREFILL_ROWS=8, on the same prompts, held
+      local r base  # to the dspark run's base ids
       r=$(printf %q "$RUN")
       base="DSPARK_BASELINE=\"\$(ls $r/node-dspark-*/base/result.json 2>/dev/null | head -n 1)\""
-      echo "for s in 0 1; do NODE_RUNS=$r/prefill-skip-\$s DSPARK_BASE=0 DSPARK_CAP_MIN=20 MPK_PREFILL_SKIP=\$s $base" \
-           "bash scripts/node-dspark.sh; done; source scripts/node-env.sh && \"\$PY\" scripts/prefill_skip_ab.py" \
-           "--off \"\$(ls -d $r/prefill-skip-0/node-dspark-* | tail -n 1)\" --on \"\$(ls -d $r/prefill-skip-1/node-dspark-* | tail -n 1)\"" ;;
+      echo "for s in 0 1 8; do NODE_RUNS=$r/prefill-skip-\$s DSPARK_BASE=0 DSPARK_CAP_MIN=20 MPK_PREFILL_SKIP=\$(( s > 0 ))" \
+           "MPK_PREFILL_ROWS=\$( (( s == 8 )) && echo 8) $base bash scripts/node-dspark.sh; done; source scripts/node-env.sh &&" \
+           "\"\$PY\" scripts/prefill_skip_ab.py --off \"\$(ls -d $r/prefill-skip-0/node-dspark-* | tail -n 1)\"" \
+           "--on \"\$(ls -d $r/prefill-skip-1/node-dspark-* | tail -n 1)\" --rows \"\$(ls -d $r/prefill-skip-8/node-dspark-* | tail -n 1)\"" ;;
     bench-local) echo "$clean NODE_T0=\$(date +%s) BENCH_WARMUP=2 W4A8_DIAG_LOCAL_ALLREDUCE=1 bash scripts/node-run.sh four $CPU --bench-only" ;;
     collect) echo "WS=$MODEL_DIR SRC=$REPO bash scripts/node-collect.sh final" ;;
   esac
