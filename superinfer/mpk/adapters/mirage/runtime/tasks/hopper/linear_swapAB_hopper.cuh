@@ -26,6 +26,7 @@
 #include "tma.cuh"
 #include "utils.cuh"
 #include "wgmma.cuh"
+#include "v41_tile_argmax.cuh" // superinfer patch 0054
 namespace kernel {
 
 using namespace tma;
@@ -41,7 +42,8 @@ template <typename T,
           typename TMA_OUT,
           typename TMA_RESIDUAL = void,
           int OUTPUT_STRIDE = OUTPUT_SIZE,
-          bool SplitK = false>
+          bool SplitK = false,
+          bool Argmax = false>
 __device__ __forceinline__ void linear_swapAB_kernel_hopper(
     const TMA_A &tma_a,
     const TMA_B &tma_b,
@@ -86,6 +88,11 @@ __device__ __forceinline__ void linear_swapAB_kernel_hopper(
   constexpr int NUM_ITER_N =
       (OUTPUT_SIZE + OUTPUT_ATOM_SIZE - 1) / OUTPUT_ATOM_SIZE;
   constexpr int NUM_ITER_K = (REDUCTION_SIZE + TILE_SIZE - 1) / TILE_SIZE;
+  // superinfer patch 0054 (v41_tile_argmax.cuh): atom 0's tile stays in its
+  // output slot until the end, where it carries the task's argmax lanes
+  static_assert(!Argmax || (!SplitK && !HAS_RESIDUAL && NUM_ITER_N <= Kstages &&
+                            OUTPUT_SIZE % OUTPUT_ATOM_SIZE == 0),
+                "Argmax: a plain linear whose atoms each keep their own output slot");
 
   constexpr int B = 3;
   constexpr int M = 3;
@@ -276,6 +283,9 @@ __device__ __forceinline__ void linear_swapAB_kernel_hopper(
     // warp specialization compute warpgroup
     // wg_increase_regs<160>();
     float s_frag[SMEM_M_SIZE >> 1];
+    // superinfer patch 0054: this thread's running argmax of its two rows
+    float arg_best[2] = {float(T(-inf)), float(T(-inf))};
+    int arg_at[2] = {-1, -1};
     for (int output_atom_idx = 0; output_atom_idx < NUM_ITER_N;
          output_atom_idx++) {
 
@@ -363,8 +373,17 @@ __device__ __forceinline__ void linear_swapAB_kernel_hopper(
 
       // this is inter-thread sync
       wg_sync<THREADS_PER_WARPGROUP * CONSUMER_WARPGROUPS>(1);
-      // copy back to dmem
-      if ((warp_idx & 3) == 0 && lane_idx == 0) {
+      if constexpr (Argmax) {
+        v41_tile_argmax_scan<T, BATCH_SIZE>(mm_output_smem,
+                                            threadIdx.x,
+                                            output_atom_idx * OUTPUT_ATOM_SIZE,
+                                            OUTPUT_ATOM_SIZE,
+                                            arg_best,
+                                            arg_at);
+      }
+      // copy back to dmem (Argmax: atom 0 at the end, with the lanes)
+      if ((warp_idx & 3) == 0 && lane_idx == 0 &&
+          !(Argmax && output_atom_idx == 0)) {
         // tma_out.tma_store_async(mm_output_smem(0, 0),
         //                         {output_atom_idx * OUTPUT_ATOM_SIZE, 0});
 
@@ -382,6 +401,19 @@ __device__ __forceinline__ void linear_swapAB_kernel_hopper(
             arrive(residual_done[slot_residual], 1);
           }
         }
+      }
+    }
+    if constexpr (Argmax) {
+      // every thread's scan of atom 0 is done before its first 8 columns
+      // become the lanes
+      wg_sync<THREADS_PER_WARPGROUP * CONSUMER_WARPGROUPS>(1);
+      mm_output_smem.set_ptr(mm_output); // atom 0's slot
+      v41_tile_argmax_lanes<T, BATCH_SIZE>(mm_output_smem, threadIdx.x, arg_best, arg_at);
+      async_proxy_fence();
+      wg_sync<THREADS_PER_WARPGROUP * CONSUMER_WARPGROUPS>(1);
+      if ((warp_idx & 3) == 0 && lane_idx == 0) {
+        tma_out.tma_store_async(mm_output_smem(0, 0), {output_column_offset, output_row_offset});
+        store_commit_group();
       }
     }
     store_async_wait<0>();

@@ -164,6 +164,13 @@ REGISTRY: tuple[Flag, ...] = (
         off_identity="bit-identical: unset adds no -DMPK_AR_LL, and the sm_90a SASS of nvshmem-alpha.cu and of a TU with both oneshot tasks (CAP, BATCH 6, MPK_MAX_NUM_BATCHED_TOKENS 6 and 8) is identical to its base's (0056); on is bit-identical by construction (same slots, rank-order sum; AR-DEVICE-CHECK)",
     ),
     Flag(
+        name="MPK_TARGET_ARGMAX_FUSED",
+        default="0",
+        owner="si-green",
+        changes="1 (with MPK_ALLREDUCE=oneshot): the target lm_head's swapAB tasks find their own argmax and one oneshot step replaces argmax_partial, pack, allreduce, unpack and reduce, 4 tasks and 4 hops fewer a step (wire.target_argmax_fusions, patch 0054)",
+        off_identity="bit-identical: target_argmax_fusions returns {} before touching the plan, and the native side only adds a defaulted template parameter (Argmax = false) and new functions (0054); on is designed bit-identical (the first maximum over the vocab), node token identity still owed",
+    ),
+    Flag(
         name="MPK_ATTN_KV_TILE",
         default="64",
         owner="si-green",

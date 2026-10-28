@@ -252,6 +252,28 @@ class AllReduceStrategy_NvshmemOneshotArgmaxStep(AllReduceStrategy):
         mpk.kn_graph.register_task(tb_graph, "nvshmem_oneshot_argmax_step", params)
 
 
+class AllReduceStrategy_NvshmemOneshotArgmaxLanesStep(AllReduceStrategy):
+    """One task for a target lm_head argmax's argmax_partial, argmax_pack, argmax_allreduce, argmax_unpack and
+    argmax_reduce after the lm_head's tasks wrote their candidates' lanes into the logits (superinfer patch 0054,
+    tasks/hopper/allreduce.cuh nvshmem_oneshot_argmax_lanes_step): logits bf16 [rows, tasks * chunk] whole; slots
+    bf16 [rows, tasks * 8], the scratch the lanes are gathered into; buffer as the oneshot's; token [rows, 1]
+    int64, the reduce's output. params [world, rank, tasks per rank, chunk]."""
+
+    def __init__(self) -> None:
+        super().__init__("nvshmem_oneshot_argmax_lanes_step")
+
+    def register_tasks(self, mpk: Any, tensors: dict, grid_dim: tuple, block_dim: tuple, params: list[int]) -> None:
+        assert len(params) == 4, "params should contain [world_size, rank, tasks, chunk]"
+        order = ("logits", "slots", "buffer", "token")
+        maps = ((-1, -1, -1), (-1, -1, -1), (0, -1, -1), (-1, -1, -1))
+        assert sorted(tensors) == sorted(order), tensors.keys()
+        tb_graph = TBGraph(CyTBGraph(grid_dim, block_dim, 1, 64))
+        for key, input_map in zip(order, maps, strict=True):
+            tb_graph.new_input(tensors[key], input_map, -1, True)
+        mpk.kn_graph.customized([tensors[key] for key in order], tb_graph)
+        mpk.kn_graph.register_task(tb_graph, "nvshmem_oneshot_argmax_lanes_step", params)
+
+
 class AllReduceStrategy_NvshmemTile(AllReduceStrategy):
     """AllReduce using NVSHMEM tile-based operations (for SM >= 90)."""
     
