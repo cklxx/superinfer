@@ -2584,6 +2584,23 @@ def wire_plan(plan: Any, weights: Mapping[tuple[int, str], Any], *, device: str,
 
 # the DSpark step graph's inputs the host writes: the draft block's noise rows, the previous drafts, the histogram
 STEP_GRAPH_HOST_INPUTS = frozenset({dspark_draft.BLOCK_TOKENS, dspark_step.PREV_DRAFTS, dspark_step.ACCEPT_HIST})
+
+
+def draft_row_tasks(graph: Mapping[str, Any]) -> list[int]:
+    """Draft tasks always process k proposals, not the target's live prompt/verify rows."""
+    prefix = f"p{dspark_graph.PARTS.index('draft')}_"
+    positions = []
+    for i, task in enumerate(graph["all_tasks"]):
+        outputs = [view["base_ptr"] for view in task.get("outputs") or []]
+        if any(name.startswith(prefix) for name in outputs):
+            if not all(name.startswith(prefix) for name in outputs):
+                raise WiringError(f"MPK wiring: draft row scope: task {i} mixes draft and non-draft outputs")
+            positions.append(i)
+    if not positions:
+        raise WiringError("MPK wiring: draft row scope: no draft tasks")
+    return positions
+
+
 # the step graph's parts a prefill pass before the prompt's last skips (MPK_PREFILL_SKIP, prefill_skip)
 PREFILL_SKIP_PARTS = ("draft", "back")
 
@@ -2760,6 +2777,9 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
         max_num_pages=pages, page_size=PAGE_SIZE, meta_tensors=meta, profiler_tensor=_profiler_tensor(torch, device),
         trace_name="",
         spec_decode_config=_eagle3(spec_k), use_cutlass_kernel=True)
+    if spec_k is not None:
+        pk.draft_rows = spec_k
+        pk.draft_row_tasks = draft_row_tasks
     env: dict[str, Any] = {}
     created: set[str] = set()
     pk.module_inputs_fed = fed = set()

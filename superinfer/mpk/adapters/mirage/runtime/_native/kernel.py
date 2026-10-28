@@ -785,5 +785,5 @@ class KNGraph:
         """(name, params, grid_dim, num_inputs, num_outputs, tensors) of the task registered for operator op_idx, or None."""
         return self.cygraph.get_task_info(op_idx)
 
-    def generate_task_graph(self, num_gpus: int, my_gpu_id: int):
-        return self.cygraph.generate_task_graph(num_gpus, my_gpu_id)
+    def generate_task_graph(self, num_gpus: int, my_gpu_id: int, task_local_rows: bool = False):
+        return self.cygraph.generate_task_graph(num_gpus, my_gpu_id, task_local_rows)

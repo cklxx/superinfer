@@ -128,7 +128,11 @@ static_assert(MPK_MAX_TOKENS_PER_REQUEST >= 1 &&
 
 __device__ __forceinline__ void
     _execute_task(TaskDesc const *task_desc,
-                  RuntimeConfig const &runtime_config);
+                  RuntimeConfig const &runtime_config
+#ifdef MPK_DRAFT_LOCAL_ROWS
+                  , int *task_qo_indptr
+#endif
+                  );
 // SuperInfer (patch 0041): the task's registered L2 prefetch (its weights), a no-op for any other variant
 __device__ __forceinline__ void _prefetch_task(TaskDesc const *task_desc);
 
@@ -169,6 +173,21 @@ __device__ __forceinline__ TaskId compute_task_id(size_t iteration_num,
                                                   size_t position_index) {
   return ((iteration_num << 32) | position_index);
 }
+
+#ifdef MPK_DRAFT_LOCAL_ROWS
+#include "task_rows.cuh"
+// SuperInfer 0060: only the draft block uses these k rows. Target/front and
+// scheduler state keep their actual live rows, including a short final prefill.
+static_assert(MPK_MAX_NUM_BATCHED_REQUESTS == 1,
+              "draft-local rows require one request");
+// The generated translation unit defines both tables before including this header.
+
+__device__ __forceinline__ int *task_qo_indptr(TaskId task_id,
+                                              RuntimeConfig const &config) {
+  return mpk_task_qo_indptr(get_task_position_index(task_id), mpk_draft_row_bits,
+                            mpk_draft_qo_indptr, config.qo_indptr_buffer);
+}
+#endif
 
 #if defined(MPK_PREFILL_SKIP) && defined(MPK_SPEC_DECODE) && defined(MODE_OFFLINE)
 // SuperInfer (MPK_PREFILL_SKIP, wire.prefill_skip): one bit a task position,
@@ -1285,7 +1304,11 @@ __device__ __forceinline__ void execute_worker(RuntimeConfig config) {
       }
       if (!(skip_bit && skip_pass))
 #endif
+#ifdef MPK_DRAFT_LOCAL_ROWS
+        _execute_task(task_desc, config, task_qo_indptr(task_ids[queue_pos], config));
+#else
         _execute_task(task_desc, config);
+#endif
     }
     __syncthreads();
 
