@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from superinfer.mpk.adapters.mirage import wire  # noqa: E402
@@ -21,7 +21,7 @@ class _Stop(Exception):
     pass
 
 
-def graph_only(pk: Any, output_dir: Path) -> bool:
+def graph_only(pk: Any, output_dir: Path) -> NoReturn:
     """pk.compile up to its nvcc call (codegen and the task graph json written), then stop."""
     real = pkm.subprocess.check_call
 
@@ -32,13 +32,17 @@ def graph_only(pk: Any, output_dir: Path) -> bool:
     try:
         pk.compile(output_dir=str(output_dir))
     except _Stop:
-        pass
+        g = Path(output_dir) / "task_graph_rank0.json"
+        if not g.is_file():
+            print("GRAPH-ONLY: FAIL missing", g)
+            raise SystemExit(1) from None
+        print("GRAPH-ONLY", g, g.stat().st_size)
+        # This CLI stops before nvcc; returning to wire would require a compiled .so and report failure.
+        raise SystemExit(0) from None
     finally:
         pkm.subprocess.check_call = real
         pk.__finalized__ = True
-    g = Path(output_dir) / "task_graph_rank0.json"
-    print("GRAPH-ONLY", g, g.stat().st_size if g.exists() else "missing")
-    return g.exists()
+    raise RuntimeError("graph-only compile did not reach the nvcc stop")
 
 
 if __name__ == "__main__":
