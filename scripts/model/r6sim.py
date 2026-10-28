@@ -10,7 +10,13 @@ The graph is a register-only build's task graph (scripts/model/graphs.sh). Each 
     sm_89 card; every row names its source);
   - experts_w13 is bimodal under EP (--w13 busy,idle,frac: a task is busy with probability frac), and the oneshot
     allreduce tiles cost --ar exec + skew (attention and MoE calls alternate) + --ar-post for an hc_post tile;
-  - then --set: KIND=US replaces a kind's price, KIND=*F scales it. A key that names no kind of the graph is an error.
+  - --h200-tables DIR replaces covered part/kind/R pairs with h200-r<R>.tsv's per-task us directly (MODEL max over
+    that part's MEASURED variants; missing part column means target part0 only), without sm89 scaling, W13 busy/idle
+    modelling or historical --fallback-set corrections. Missing pairs
+    retain the legacy MODEL; AR tasks, bookkeeping and event hops stay unchanged and are labelled. R7 needs direct
+    prices or explicit overrides (the legacy tables have no R7).
+  - --fallback-set supplies the historical corrections; --set is an explicit override after either price set:
+    KIND=US replaces a kind's price, KIND=*F scales it. A key that names no kind of the graph is an error.
 Parts 0 (the target) and 1 (the DSpark front) run at --rows, part 2 (the draft block) at --draft-rows, part 3 (the
 Markov chain) at 1 row. The allreduce skew is the MoE one for an allreduce of moe_combine's partials.
 Schedules: greedy (each ready task on the earliest free worker) and static (MPK's: task i on worker (i - first) % W,
@@ -30,8 +36,10 @@ price's source.
 from __future__ import annotations
 
 import argparse
+import csv
 import heapq
 import json
+import math
 import re
 import sys
 from collections import defaultdict
@@ -87,6 +95,35 @@ def read_h200() -> dict[str, float]:
     return d
 
 
+def read_direct(directory: Path) -> dict[tuple[int, int, str], tuple[float, str]]:
+    """H200 tables: key/us/source/part (default part0); max within a part's kind, never across parts."""
+    result = {}
+    for rows in range(1, 9):
+        path = directory / f"h200-r{rows}.tsv"
+        if not path.exists():
+            continue
+        with path.open() as f:
+            reader = csv.DictReader((line for line in f if line.strip() and not line.startswith("#")), delimiter="\t")
+            if not {"key", "us", "source"} <= set(reader.fieldnames or []):
+                raise ValueError(f"{path}: expected key, us, source columns")
+            seen = set()
+            for row in reader:
+                key, source = row["key"], row["source"]
+                us = float(row["us"])
+                if not key or len(key.split("/", 2)) != 3 or not source or not source.strip():
+                    raise ValueError(f"{path}: key must be task_type/variant/output, source must be nonempty")
+                part = int(row.get("part", "0"))
+                if (part, key) in seen or part not in range(4) or not math.isfinite(us) or us < 0:
+                    raise ValueError(f"{path}: duplicate key, invalid part or us: p{part} {key}={row['us']}")
+                seen.add((part, key))
+                k = (part, rows, norm(key.split("/", 2)[2]))
+                if k not in result or us > result[k][0]:
+                    result[k] = (us, f"MODEL part/kind max of MEASURED H200 inputs {path}: p{part} {key}; {source}")
+    if not result:
+        raise ValueError(f"{directory}: no measured rows in h200-r{{1..8}}.tsv")
+    return result
+
+
 def parse(argv: list[str] | None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("graph", type=Path, nargs="?", help="a task_graph_rank<N>.json (omit with --selftest)")
@@ -97,7 +134,9 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--scale-mode", choices=("add", "mult"), default="mult")
     ap.add_argument("--w13", default="22.3,1.66,0.25", help="experts_w13 at R1: busy us, idle us, busy fraction")
     ap.add_argument("--ar", default="6.8,6,52", help="allreduce tile: exec us, attention skew us, MoE skew us")
-    ap.add_argument("--set", nargs="*", default=[], help="KIND=US or KIND=*F, after the table prices")
+    ap.add_argument("--h200-tables", type=Path, help="direct measured H200 h200-r<R>.tsv tables (no sm89 scaling)")
+    ap.add_argument("--fallback-set", nargs="*", default=[], help="legacy KIND=US|KIND=*F, superseded by H200 measurements")
+    ap.add_argument("--set", nargs="*", default=[], help="explicit KIND=US|KIND=*F overrides, after either table set")
     ap.add_argument("--tp-experts", action="store_true", help="every w13 task frac x busy; MoE skew = attention's")
     ap.add_argument("--top", type=int, default=0, help="kinds listed on the path and by work")
     ap.add_argument("--ar-post", type=float, default=0.5, help="us an allreduce tile adds for its hc_post (0044)")
@@ -174,9 +213,15 @@ def main(argv: list[str] | None = None) -> int:
     if a.graph is None:
         print("R6SIM: FAIL no graph (or --selftest)")
         return 2
-    bad = [f"--{n} {v}" for n, v in (("rows", a.rows), ("draft-rows", a.draft_rows)) if v not in ROWS]
+    allowed = tuple(range(1, 9)) if a.h200_tables else ROWS
+    bad = [f"--{n} {v}" for n, v in (("rows", a.rows), ("draft-rows", a.draft_rows)) if v not in allowed]
     if bad:
-        print(f"R6SIM: FAIL {', '.join(bad)}: the tables have {', '.join(map(str, ROWS))} rows")
+        print(f"R6SIM: FAIL {', '.join(bad)}: the tables have {', '.join(map(str, allowed))} rows")
+        return 2
+    try:
+        direct = read_direct(a.h200_tables) if a.h200_tables else {}
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"R6SIM: FAIL H200 tables: {exc}")
         return 2
     p = {rows: read_sm89(rows) for rows in ROWS}
     h200, zero = read_h200(), read_zero()
@@ -213,6 +258,10 @@ def main(argv: list[str] | None = None) -> int:
     if a.tp_experts:
         ar_moe = ar_attn
     over = dict(s.split("=", 1) for s in a.set)
+    fallback = dict(s.split("=", 1) for s in a.fallback_set)
+    sources: list[str] = []
+    coverage: dict[tuple[int, int, str, str], int] = defaultdict(int)
+    missing_rows: set[str] = set()
     dur: list[float] = []
     kinds: list[str] = []
     moe_ar: dict[int | None, bool] = {}
@@ -220,32 +269,61 @@ def main(argv: list[str] | None = None) -> int:
         o = norm(out_of(t))
         rows = 1 if o in a.r1 else rows_of(t)
         kinds.append(o)
-        d = per_task(o, rows)
-        if o == "experts_w#_expert_act":
-            rr, r1 = p[rows].get(o, p[1][o]), p[1][o]
-            busy = busy1 * rr / r1 if a.scale_mode == "mult" else busy1 + (rr - r1) * SM89_TO_H200
-            # TP: every task the frac-weighted mean; EP: a task busy with probability frac (a fixed hash of t)
-            d = frac * busy + (1 - frac) * idle if a.tp_experts else busy if (t * 2654435761) % 1000 < frac * 1000 else idle
-        elif NAMES.get(task["task_type"], "") in ALLREDUCES and "argmax" not in o:
+        ar_task = NAMES.get(task["task_type"], "") in ALLREDUCES
+        is_ar = ar_task and "argmax" not in o
+        measured = direct.get((part(t), rows, o)) if not ar_task and o not in zero and o != "-" else None
+        source = "MODEL legacy prices (prices.sh, run3/sm89; scaling/proxies unchanged)"
+        if measured is not None:
+            d, source = measured
+        elif is_ar:
             # the MoE skew for an allreduce of moe_combine's partials, the attention one otherwise
             e = r.dependent(t)
             if e not in moe_ar:
                 moe_ar[e] = any(norm(out_of(u)).startswith("moe_combine") for u in r.triggers.get(e, []))
             skew = ar_moe if moe_ar[e] else ar_attn
             d = ar_exec + skew + (a.ar_post if o == "hc_post_hc_trunk" else 0.0)
+            source = f"MODEL retained AR exec/skew/post: --ar {a.ar}, --ar-post {a.ar_post} (prices.sh)"
+        else:
+            d = per_task(o, rows)
+            replacement = over.get(o, fallback.get(o, "*1"))
+            if rows not in p and o not in zero and o != "-" and not ar_task and replacement.startswith("*"):
+                missing_rows.add(f"p{part(t)} R{rows} {o}")
+            if o == "experts_w#_expert_act":
+                rr, r1 = p.get(rows, p[1]).get(o, p[1][o]), p[1][o]
+                busy = busy1 * rr / r1 if a.scale_mode == "mult" else busy1 + (rr - r1) * SM89_TO_H200
+                # TP: every task the frac-weighted mean; EP: a task busy with probability frac (a fixed hash of t)
+                d = frac * busy + (1 - frac) * idle if a.tp_experts else busy if (t * 2654435761) % 1000 < frac * 1000 else idle
+            if o in zero:
+                source = f"ASSUMED retained bookkeeping: {zero[o]}"
+        if measured is None and o in fallback and o not in over:
+            v = fallback[o]
+            d = d * float(v[1:]) if v.startswith("*") else float(v)
+            source += f"; legacy --fallback-set {o}={v}"
         if o in over:
             v = over[o]
             d = d * float(v[1:]) if v.startswith("*") else float(v)
+            source += f"; MODEL explicit --set {o}={v}"
         if part(t) in a.zero_part:
             d = 0.0
+            source += "; MODEL --zero-part"
         dur.append(d)
-    unknown = sorted(set(over) - set(kinds))
+        sources.append(source)
+        coverage[(part(t), rows, o, source)] += 1
+    unknown = sorted((set(over) | set(fallback)) - set(kinds))
     if unknown and not a.absent_ok:
         print(f"R6SIM: FAIL --set names no kind of {a.graph}: {', '.join(unknown)}")
         return 2
     if unknown:
         print(f"R6SIM: NOTE --set prices no task of this graph (--absent-ok): {', '.join(unknown)}")
-    unpriced -= set(over)
+    unpriced -= set(over) | set(fallback)
+    if missing_rows:
+        print(f"R6SIM: FAIL no H200 or legacy row price for {', '.join(sorted(missing_rows))}")
+        return 2
+    if a.h200_tables:
+        print(f"R6SIM: NOTE H200 direct us from {a.h200_tables}; no sm89 scale/delta or historical correction on measured kinds")
+        print(f"R6SIM: NOTE MODEL retained event hop {a.hop} us (run3 proxy); AR and uncovered kinds retain legacy prices")
+        for (q, rows, kind, source), count in sorted(coverage.items()):
+            print(f"R6SIM: NOTE PRICE p{q} R{rows} {kind} x{count}: {source}")
     if unpriced:
         print(
             f"R6SIM: FAIL no price for {', '.join(sorted(unpriced))}: give a --set, a table row, or an "
@@ -395,6 +473,7 @@ def main(argv: list[str] | None = None) -> int:
                     "ms": {m: v[0] / 1e3 for m, v in res.items()},
                     "tasks": [[part(t), kinds[t], dur[t]] for t in range(len(r.tasks))],
                     "path": on_path,
+                    **({"price_sources": sources, "h200_tables": str(a.h200_tables), "hop_us": a.hop} if a.h200_tables else {}),
                 }
             )
         )
