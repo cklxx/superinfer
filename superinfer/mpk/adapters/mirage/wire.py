@@ -980,11 +980,16 @@ def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out:
     if not (act and fmt == "fp4" and rows % 16 == 0 and k % 128 == 0):
         _refuse_act_quant(op, f"this one is {'W13 + SwiGLU' if act else 'W13' if w13 else 'W2'} {fmt} at {rows}-row "
                               f"tasks, K {k}")
+    # patch 0049: the tasks cut the step's useful experts instead of one mask entry and a fixed width each. It pays
+    # only above stride 6 (measured: R1 at stride 6 gains nothing, the scan adds ~0.3 us warm; R6 at stride 36 is
+    # 35.0 -> 25.8 us bf16 at 21 distinct experts, and +2 us at the n = 36 worst case). MPK_MOE_SPLIT_ACTIVE=0: off.
+    active = act and fmt == "fp4" and stride > 6 and rows % 32 == 0 and out.dim(2) % rows == 0 \
+        and os.environ.get("MPK_MOE_SPLIT_ACTIVE", "1") != "0"
     w.pk.v41_moe_packed_layer(input=x, weight=codes, scale=scale, moe_routing_indices=routing,
                               moe_mask=w.input(op, "moe_mask"), output=out,
                               grid_dim=(stride, out.dim(2) // rows, 1), block_dim=BLOCK, fmt=fmt, w13=w13,
                               expert_lo=w.expert_lo, rows_bounded=_rows(w), act=act, limit=w.swiglu_limit,
-                              act_quant=_act_quant())
+                              act_quant=_act_quant(), split=active)
 
 
 def _combine_fusion(w: _Wiring, op: Any) -> tuple[Any, Any, Any] | None:

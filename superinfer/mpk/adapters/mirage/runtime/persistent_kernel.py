@@ -2802,7 +2802,7 @@ class PersistentKernel:
     def v41_moe_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, moe_routing_indices: DTensor,
                              moe_mask: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
                              w13: bool, expert_lo: int = 0, rows_bounded: bool = False, act: bool = False,
-                             limit: float = 0.0, act_quant: bool = False):
+                             limit: float = 0.0, act_quant: bool = False, split: bool = False):
         """Routed experts on packed weights. input bf16 (B, K) for w13, (B, topk, K) for w2; weight uint8
         (experts, N, K or K / 2); scale uint8 (experts, N, K / 32); routing int32 (experts, B); mask int32
         (experts + 1,); output bf16 (B, topk, N). grid (expert stride, column tasks): task x walks the active
@@ -2811,7 +2811,9 @@ class PersistentKernel:
         them gets zeros (patch 0005). rows_bounded: only the step's tokens (qo_indptr) are routed, as the linear's.
         act (w13): the SwiGLU epilogue clamped by limit > 0; output (B, topk, N / 2), grid.y splits it, and each task
         reads its gate rows and their up rows N / 2 later from the whole weight (patch 0027). act_quant (act, FP4):
-        x quantized as the release's linear() does, E4M3 per 32 with a UE8M0 scale (patch 0045)."""
+        x quantized as the release's linear() does, E4M3 per 32 with a UE8M0 scale (patch 0045). split (act, FP4):
+        MPK_MOE_SPLIT=active (patch 0049), the tasks cut the step's useful experts by v41_moe_split_chunk and a task's
+        columns come at run time, so the output is the whole act, not grid.y's slice of it."""
         assert weight.num_dims == 3 and scale.num_dims == 3 and output.num_dims == 3
         assert input.num_dims == (2 if w13 else 3) and output.dim(2) % grid_dim[1] == 0 and grid_dim[2] == 1
         k = input.dim(input.num_dims - 1)
@@ -2825,13 +2827,18 @@ class PersistentKernel:
         assert 0 <= expert_lo and expert_lo + weight.dim(0) <= experts, (expert_lo, weight.shape, experts)
         tensors = [input, weight, scale, moe_routing_indices, moe_mask, output]
         whole = (-1, -1, -1) if act else (-1, 1, -1)  # act: the task finds its rows from bid.y
-        maps = [(-1, -1, -1), whole, whole, (-1, -1, -1), (-1, -1, -1), (-1, 2, -1)]
+        # split: the task's columns come at run time, so the output is the whole act, not grid.y's slice (0049)
+        maps = [(-1, -1, -1), whole, whole, (-1, -1, -1), (-1, -1, -1), (-1, -1, -1) if split else (-1, 2, -1)]
         params = [self._V41_PACKED_FORMATS[fmt], int(w13), expert_lo, int(rows_bounded)]
         if act:
             params += [1, int(np.float32(limit).view(np.int32))]
-        if act_quant:
-            assert act and fmt == "fp4", "act_quant is on the W13 + SwiGLU mma path"
-            params += [0, 1]
+        if act_quant or split:
+            assert act and fmt == "fp4", "act_quant and the active split are on the W13 + SwiGLU mma path"
+            params += [0, int(act_quant)]
+        if split:
+            assert output.dim(2) % 32 == 0 and grid_dim[1] > 0 and output.dim(2) % grid_dim[1] == 0, \
+                (output.shape, grid_dim)
+            params += [1]
         self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim, params)
 
     def v41_moe_w2_combine_layer(self, input: DTensor, weight: DTensor, scale: DTensor,
