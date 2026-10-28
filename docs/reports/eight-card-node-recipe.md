@@ -83,3 +83,16 @@ or keep the node alive only for the measurement window.
 as `--model` made the rank slices land inside the snapshot: `/workspace/src` grew from 476 GB to 968 GB, i.e. the
 checkpoint was duplicated byte for byte. Keep them apart — `--model /workspace/rank-cache` with
 `W4A8_LOCAL_DIR=/workspace/src` — or the node needs twice the disk and the numbers stop being reproducible.
+
+## Run 8 lesson (2026-10-28): measure ingress before you commit the node
+
+The Qatar offer 56919023 (8×H200 HGX NV18 NVSwitch, $54.61/h) advertised 7.5 Gbps but delivered
+~121 MB/s (~1 Gbps) total node ingress, even with 16 extra range streams: the 476 GB snapshot
+would have taken ~65 min, which does not fit the 85-min cap. The download was stopped at 23 GB,
+so the 8-card bench and world-8 DSpark never ran (instance 58028946, destroyed at T+18 min by
+the coordinator; credit 82.37 → 68.29). **Measure rx at T+5 min and abandon the offer if the
+snapshot ETA blows the cap** — setup, preflight, the native build and NVSHMEM-SELFTEST all
+passed, and the alpha measurements above were still collected, but no weights workload could run.
+
+Driver 550.54.14 is fine: the PyTorch cu12.8 image's forward-compat libcuda (570.86.10) loads,
+and torch 2.7.0+cu128 sees all 8 GPUs. Source: `/data/tmp/run8/findings.md`.
