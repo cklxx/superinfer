@@ -24,7 +24,24 @@ HERE = Path(__file__).resolve().parent
 MPK = HERE.parents[1]
 RELEASE = HERE.parents[3] / "tests/server/models/checkpoints/deepseek_v4_1/config.json"
 RECIPES = frozenset(
-    ("ar", "argmax", "attn", "gate", "hc", "kstore", "logits", "moe", "norm", "prenorm", "qprep", "router", "split", "swa", "topk")
+    (
+        "ar",
+        "argmax",
+        "attn",
+        "engram",
+        "gate",
+        "hc",
+        "kstore",
+        "logits",
+        "moe",
+        "norm",
+        "prenorm",
+        "qprep",
+        "router",
+        "split",
+        "swa",
+        "topk",
+    )
 )
 
 
