@@ -38,7 +38,7 @@ sys.path.insert(0, str(ROOT))
 from superinfer.mpk.adapters.mirage.event_audit import INVALID, NAMES, Rank, index  # noqa: E402
 
 TABLES = Path(__file__).resolve().parent / "tables"
-ROWS = (1, 5, 6, 8)  # the 4070 tables' row counts
+ROWS = (1, 2, 3, 4, 5, 6, 8)  # the 4070 tables' row counts
 # 4070 cold -> H200 per task: ASSUMED, no measurement on file (README.md: the open factors)
 SM89_TO_H200 = 1.333
 ALLREDUCES = ("nvshmem_oneshot_allreduce", "nvshmem_tile_allreduce")
