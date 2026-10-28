@@ -25,13 +25,17 @@ constexpr int IH_ = ATTN_INDEX_HEADS, ID_ = ATTN_INDEX_DIM, PAGES_ = ATTN_C_SLOT
 #ifndef ATTN_WINDOW_PAD
 #define ATTN_WINDOW_PAD 0
 #endif
+#ifndef ATTN_MERGE_HEADS
+#define ATTN_MERGE_HEADS 8
+#endif
 // the gather's window rows: the model's window W_ and ATTN_WINDOW_PAD padding rows past it (v41_attention pads the
 // rows to equal split shares: 128 + 511 top-k + 1 = 640 over 10), invalid
 constexpr int WR_ = W_ + ATTN_WINDOW_PAD;
 // the gather's chunk (patch 0029) and the split's tile: an odd split tile is the release's odd split shares
 constexpr int WIDTH = WR_ + K_, CHUNK = 64, CHUNKS = WIDTH / CHUNK, TILE = ATTN_SPLIT_TILE, SPLITS = WIDTH / TILE;
-constexpr int GROUP = 8, RECORD = D_ + D_ / 32;
-static_assert(WIDTH % CHUNK == 0 && WIDTH % TILE == 0 && H_ % GROUP == 0, "");
+// GROUP: v41_inverse_rope's heads per task (the plan's grid.x = H / 8); MERGE: the merge's (wire.py ATTN_MERGE_HEADS)
+constexpr int GROUP = 8, MERGE = ATTN_MERGE_HEADS, RECORD = D_ + D_ / 32;
+static_assert(WIDTH % CHUNK == 0 && WIDTH % TILE == 0 && H_ % GROUP == 0 && H_ % MERGE == 0, "");
 
 struct Meta {
   int *qo, *kv, *last;
@@ -80,12 +84,12 @@ __global__ void split_kernel(bfloat16 const *q, bfloat16 const *rows, int const 
 }
 __global__ void merge_kernel(float const *partial, float const *lse, float const *sink, bfloat16 *out, Meta m) {
   int const g = blockIdx.x, t = blockIdx.y;
-  kernel::v41_sparse_mla_merge_hopper_impl<bfloat16, SPLITS, GROUP, D_, H_ * D_, H_>(
-      partial + (size_t)t * SPLITS * H_ * D_ + g * GROUP * D_, lse + (size_t)t * SPLITS * H_ + g * GROUP,
-      sink + g * GROUP, out + (size_t)t * H_ * D_ + g * GROUP * D_, m.qo, t);
+  kernel::v41_sparse_mla_merge_hopper_impl<bfloat16, SPLITS, MERGE, D_, H_ * D_, H_>(
+      partial + (size_t)t * SPLITS * H_ * D_ + g * MERGE * D_, lse + (size_t)t * SPLITS * H_ + g * MERGE,
+      sink + g * MERGE, out + (size_t)t * H_ * D_ + g * MERGE * D_, m.qo, t);
 }
-// merge then v41_inverse_rope (one task per head group and row, as the plan's grid.x = H / 8 splits them), and the
-// two as one task (patch 0036), at the split's tables and positions
+// merge then v41_inverse_rope (one task per head group and row: the plan's merge grid.x = H / MERGE, its inverse RoPE
+// H / 8), and the two as one task (patch 0036), at the split's tables and positions
 __global__ void inverse_rope_kernel(bfloat16 const *in, float const *cos, float const *sin, bfloat16 *out,
                                     int const *base, Meta m) {
   int const g = blockIdx.x;  // one task over every row, as the plan's
@@ -95,9 +99,9 @@ __global__ void inverse_rope_kernel(bfloat16 const *in, float const *cos, float 
 __global__ void merge_rope_kernel(float const *partial, float const *lse, float const *sink, float const *cos,
                                   float const *sin, bfloat16 *out, int const *base, Meta m) {
   int const g = blockIdx.x, t = blockIdx.y;
-  kernel::v41_sparse_mla_merge_rope_hopper_impl<bfloat16, float, SPLITS, GROUP, D_, H_ * D_, H_, ROPE_, PS_, true>(
-      partial + (size_t)t * SPLITS * H_ * D_ + g * GROUP * D_, lse + (size_t)t * SPLITS * H_ + g * GROUP,
-      sink + g * GROUP, cos, sin, out + (size_t)t * H_ * D_ + g * GROUP * D_, base, R_, m.qo, m.kv, m.last, t);
+  kernel::v41_sparse_mla_merge_rope_hopper_impl<bfloat16, float, SPLITS, MERGE, D_, H_ * D_, H_, ROPE_, PS_, true>(
+      partial + (size_t)t * SPLITS * H_ * D_ + g * MERGE * D_, lse + (size_t)t * SPLITS * H_ + g * MERGE,
+      sink + g * MERGE, cos, sin, out + (size_t)t * H_ * D_ + g * MERGE * D_, base, R_, m.qo, m.kv, m.last, t);
 }
 __global__ void logits_kernel(uint8_t const *q, float const *w, uint8_t const *k, float const *k_scale,
                               bfloat16 *out, Meta m) {
@@ -168,7 +172,7 @@ extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c
   void *d_block = up(block ? block_buf : nullptr, (size_t)R_ * RECORD);
   int const split_smem = TILE * D_ * sizeof(bfloat16) + H_ * TILE * sizeof(float) + 16 * (D_ + 8) * sizeof(bfloat16);
   // the tile, the scores, then a 16-head tile of q
-  int const merge_smem = GROUP * (SPLITS + 1) * sizeof(float);
+  int const merge_smem = MERGE * (SPLITS + 1) * sizeof(float);
   cudaFuncSetAttribute(split_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, split_smem);
   auto gather = block ? gather_kernel<true> : gather_kernel<false>;
   gather<<<dim3(CHUNKS, R_), threads>>>((uint8_t const *)d_swa, (int const *)d_topk, (uint8_t const *)d_cache,
@@ -177,13 +181,13 @@ extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c
                                                          (int const *)d_valid, (float const *)d_cos,
                                                          (float const *)d_sin, (float *)d_partial, (float *)d_lse,
                                                          scale, d_base, m);
-  merge_kernel<<<dim3(H_ / GROUP, R_), threads, merge_smem>>>((float const *)d_partial, (float const *)d_lse,
+  merge_kernel<<<dim3(H_ / MERGE, R_), threads, merge_smem>>>((float const *)d_partial, (float const *)d_lse,
                                                               (float const *)d_sink, (bfloat16 *)d_out, m);
   if (rope_out != nullptr) {
     void *d_rope = up(nullptr, out_b), *d_fused = up(nullptr, out_b);
     inverse_rope_kernel<<<H_ / GROUP, threads>>>((bfloat16 const *)d_out, (float const *)d_cos,
                                                  (float const *)d_sin, (bfloat16 *)d_rope, d_base, m);
-    merge_rope_kernel<<<dim3(H_ / GROUP, R_), threads, merge_smem>>>(
+    merge_rope_kernel<<<dim3(H_ / MERGE, R_), threads, merge_smem>>>(
         (float const *)d_partial, (float const *)d_lse, (float const *)d_sink, (float const *)d_cos,
         (float const *)d_sin, (bfloat16 *)d_fused, d_base, m);
     cudaDeviceSynchronize();
@@ -318,7 +322,7 @@ extern "C" int attn_topk(void const *logits, void *out, int num_tokens, int kv_l
 }
 
 // hop_criteria: the merge with its inverse RoPE (patch 0036) for a pass of `rows` token rows, kernel-only
-// microseconds per launch: us[0] on the plan's grid (H / 8 head groups, rows), us[1] one block per row over every
+// microseconds per launch: us[0] on the plan's grid (H / MERGE head groups, rows), us[1] one block per row over every
 // head, as the last of a row's split tasks would run it (a last-arriver merge). Zeros in (the time does not depend
 // on the values); cold: each launch timed alone after a write of twice the card's L2, else the best of 5 runs of
 // `reps` back-to-back launches, each run after ~20 ms of spinning (an idle card runs a 1-CTA kernel far slower).
@@ -392,7 +396,7 @@ extern "C" int attn_merge_time(float *us, int rows, int threads, int reps, int c
   }
   cudaDeviceSynchronize();
   us[0] = time_us([&] {
-    merge_rope_group_kernel<GROUP><<<dim3(H_ / GROUP, rows), threads, GROUP * (SPLITS + 1) * sizeof(float)>>>(
+    merge_rope_group_kernel<MERGE><<<dim3(H_ / MERGE, rows), threads, MERGE * (SPLITS + 1) * sizeof(float)>>>(
         partial, lse, sink, cos, sin, out, m);
   }, reps, cold);
   us[1] = time_us([&] {

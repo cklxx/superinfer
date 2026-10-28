@@ -59,7 +59,7 @@ import torch
 
 from superinfer.mpk.adapters.cpu.runtime import _GLUE, _pack_fp4, _stored, layer_inv_freq
 from superinfer.mpk.adapters.mirage.hc_device_check import RELEASE, TASKS, device_arch, nvcc
-from superinfer.mpk.adapters.mirage.wire import v41_rope_tables
+from superinfer.mpk.adapters.mirage.wire import ATTN_MERGE_HEADS, v41_rope_tables
 from superinfer.mpk.builders.deepseek_v4_1 import R_MAX, SPARSE_PAGE_SIZE, build_v41_graph
 from superinfer.mpk.builders.v41_attention import dequantize_kv_records, quantize_kv_records
 from superinfer.mpk.builders.v41_rope import rope_kind
@@ -103,14 +103,38 @@ CASES = (
 
 def build(compiler: str, arch: str, out: Path, *, heads: int, head_dim: int, window: int, topk: int,
           rotary: int, index_heads: int, index_dim: int, split_tile: int = 64, window_pad: int = 0) -> ctypes.CDLL:
-    cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
-           f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{TASKS / 'hopper'}", f"-I{TASKS / 'common'}",
-           f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DATTN_ROWS={ROWS}", f"-DATTN_HEADS={heads}",
-           f"-DATTN_HEAD_DIM={head_dim}", f"-DATTN_RING_SLOTS={window + R_MAX}", f"-DATTN_WINDOW={window}",
-           f"-DATTN_TOPK={topk}", f"-DATTN_SPLIT_TILE={split_tile}", f"-DATTN_WINDOW_PAD={window_pad}", f"-DATTN_C_SLOTS={C_SLOTS}", f"-DATTN_PAGE_SIZE={SPARSE_PAGE_SIZE}",
-           f"-DATTN_CANDIDATES={C_SLOTS}", f"-DATTN_RATIO={RATIO}", f"-DATTN_ROTARY_DIM={rotary}",
-           f"-DATTN_POSITIONS={POSITIONS}", f"-DATTN_INDEX_HEADS={index_heads}", f"-DATTN_INDEX_DIM={index_dim}",
-           str(HARNESS), "-o", str(out)]
+    cmd = [
+        compiler,
+        "-O2",
+        "-std=c++17",
+        "-shared",
+        "-Xcompiler",
+        "-fPIC",
+        f"-gencode=arch=compute_{arch},code=sm_{arch}",
+        f"-I{TASKS / 'hopper'}",
+        f"-I{TASKS / 'common'}",
+        f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}",
+        f"-DATTN_ROWS={ROWS}",
+        f"-DATTN_HEADS={heads}",
+        f"-DATTN_HEAD_DIM={head_dim}",
+        f"-DATTN_RING_SLOTS={window + R_MAX}",
+        f"-DATTN_WINDOW={window}",
+        f"-DATTN_TOPK={topk}",
+        f"-DATTN_SPLIT_TILE={split_tile}",
+        f"-DATTN_WINDOW_PAD={window_pad}",
+        f"-DATTN_MERGE_HEADS={ATTN_MERGE_HEADS}",
+        f"-DATTN_C_SLOTS={C_SLOTS}",
+        f"-DATTN_PAGE_SIZE={SPARSE_PAGE_SIZE}",
+        f"-DATTN_CANDIDATES={C_SLOTS}",
+        f"-DATTN_RATIO={RATIO}",
+        f"-DATTN_ROTARY_DIM={rotary}",
+        f"-DATTN_POSITIONS={POSITIONS}",
+        f"-DATTN_INDEX_HEADS={index_heads}",
+        f"-DATTN_INDEX_DIM={index_dim}",
+        str(HARNESS),
+        "-o",
+        str(out),
+    ]
     host = os.environ.get("NVCC_CCBIN") or shutil.which("g++-14")  # nvcc 12.8 rejects gcc 15
     if host:
         cmd[1:1] = ["-ccbin", host]
