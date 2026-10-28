@@ -196,6 +196,17 @@ build_rust formal_verifier src/search/verification/formal_verifier_equiv
 # --- libmirage_runtime.a (static; linked into the cython extension) ---------------------------------------------
 LIBRT="$SRC/build/libmirage_runtime.a"
 before=$(digest "$LIBRT")
+# A copied build tree keeps its CMakeCache, and that cache names the tree it was configured for. cmake --build then
+# compiles THAT tree, not $SRC: one BUILD_ROOT cloned from another (cp -a) silently builds the donor's sources. Refuse
+# it rather than reconfigure, so the copy is fixed deliberately instead of papered over.
+if [[ -f "$SRC/build/CMakeCache.txt" ]]; then
+  cached=$(sed -n 's/^CMAKE_HOME_DIRECTORY:[^=]*=//p' "$SRC/build/CMakeCache.txt")
+  if [[ "$cached" != "$SRC" ]]; then
+    echo "build-mirage-native: $SRC/build/CMakeCache.txt was configured for ${cached:-<nothing>}, not $SRC" >&2
+    echo "build-mirage-native: a copied build tree builds the tree it came from; rm -rf $SRC/build and rerun" >&2
+    exit 1
+  fi
+fi
 if [[ ! -f "$SRC/build/Makefile" ]]; then
   rm -f "$SRC/build/CMakeCache.txt"; rm -rf "$SRC/build/CMakeFiles"
   "$CMAKE" -S "$SRC" -B "$SRC/build" -DCMAKE_BUILD_TYPE=Release \
