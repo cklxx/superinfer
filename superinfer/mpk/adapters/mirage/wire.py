@@ -1143,9 +1143,11 @@ def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out:
         and out.dim(2) % rows == 0
         and os.environ.get("MPK_MOE_SPLIT_ACTIVE", "1") != "0"
     )
-    width = os.environ.get("MPK_MOE_SPLIT_WIDTH", "whole")
+    # Run6 H200 matched k=5: grid preserves decoded ids/histograms and lowers pass time. Keep other shapes unchanged.
+    default_width = "grid" if active and (out.dim(0), out.dim(2), stride, rows) == (6, 576, 36, 192) else "whole"
+    width = os.environ.get("MPK_MOE_SPLIT_WIDTH", default_width)
     if width not in ("whole", "grid"):
-        raise WiringError(f"MPK_MOE_SPLIT_WIDTH={width!r}: whole (default) or grid")
+        raise WiringError(f"MPK_MOE_SPLIT_WIDTH={width!r}: whole or grid (default for active R6/C576/stride36)")
     w.pk.v41_moe_packed_layer(
         input=x,
         weight=codes,

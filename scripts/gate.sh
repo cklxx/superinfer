@@ -36,10 +36,10 @@
 #                   $GATE_COMPILE_ENV (default /data/tmp/si-rank0/env.sh: CUDA 12.8, g++-14, z3, NVSHMEM/MPI headers)
 #                   and the worktree's native core built for the tree's patch series (build-mirage-native.sh's
 #                   _native/.superinfer-patches); otherwise `GATE SKIP compile-sm90: <why>`
-#   compile-dspark-w1/w4/w4-grid  DSpark k=5 step graphs, --seq-len 128 --tokens 64, default feature flags (oneshot
-#                   at w4), then w4 with MPK_MOE_SPLIT_WIDTH=grid; each through nvcc and the same 0-CALL check.
+#   compile-dspark-w1/w4/w4-whole DSpark k=5 step graphs, --seq-len 128 --tokens 64, default feature flags (oneshot
+#                   at w4), then w4 with MPK_MOE_SPLIT_WIDTH=whole; each through nvcc and the same 0-CALL check.
 #                   Serial with compile-sm90: at most one heavy compile from the gate at a time.
-#   moe-emission    gate-owned R1/R6 graphs at TP4/EP4, active split on/off, whole(default)/grid widths: emitted
+#   moe-emission    gate-owned R1/R5/R6 graphs at TP4/EP4, active split on/off, default/whole/grid widths: emitted
 #                   MoE ROWS/SPLIT and budget match the selection (0058); graph-only, no nvcc/device. Missing env/native FAILs.
 #   prefill-skip    prefill_skip_check on those two step graphs' task graphs (CPU, seconds): MPK_PREFILL_SKIP's skipped
 #                   tasks are read by no task that runs and carry no state into the next pass (wire.prefill_skip);
@@ -159,8 +159,8 @@ compile_sm90() (  # a subshell: the env's PATH and PYTHONPATH stay out of the la
     --compile-to "$RUNS/compile-sm90"
 )
 compile_dspark() (  # compile_dspark WORLD [WIDTH]: independent of the caller's experiment
-  local world=$1 width=${2:-whole} flag suffix=$1
-  [ "$width" = grid ] && suffix=$1-grid
+  local world=$1 width=${2:-default} flag suffix=$1
+  [ "$width" = whole ] && suffix=$1-whole
   # shellcheck disable=SC1090
   source "$COMPILE_ENV" > /dev/null 2>&1 || return
   for flag in "${!MPK_@}" "${!W4A8_@}"; do
@@ -170,23 +170,23 @@ compile_dspark() (  # compile_dspark WORLD [WIDTH]: independent of the caller's 
     esac
   done
   [ "$world" -eq 4 ] && export MPK_ALLREDUCE=oneshot
-  [ "$width" = grid ] && export MPK_MOE_SPLIT_WIDTH=grid
+  [ "$width" = whole ] && export MPK_MOE_SPLIT_WIDTH=whole
   "$PY" -m superinfer.mpk.adapters.mirage.wire --register-only "$RELEASE" --packed --world "$world" --rank 0 \
     --drop-engram --dspark-graph 5 --seq-len 128 --tokens 64 --compile-to "$RUNS/compile-dspark-w$suffix"
 )
-run moe-emission '^MOE-EMISSION: PASS 16 fresh graphs' bash scripts/moe-emission-check.sh
+run moe-emission '^MOE-EMISSION: PASS 36 fresh graphs' bash scripts/moe-emission-check.sh
 stale=$(native_stale)
 if [ ! -f "$COMPILE_ENV" ]; then
-  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-grid prefill-skip; do
+  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-whole prefill-skip; do
     echo "GATE SKIP $name: no compile env $COMPILE_ENV (set GATE_COMPILE_ENV)"
   done
 elif [ -n "$stale" ]; then
-  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-grid prefill-skip; do echo "GATE SKIP $name: $stale"; done
+  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-whole prefill-skip; do echo "GATE SKIP $name: $stale"; done
 else
   run compile-sm90 '^COMPILE-ONLY PASS: ' compile_sm90
   run compile-dspark-w1 '^COMPILE-ONLY PASS: ' compile_dspark 1
   run compile-dspark-w4 '^COMPILE-ONLY PASS: ' compile_dspark 4
-  run compile-dspark-w4-grid '^COMPILE-ONLY PASS: ' compile_dspark 4 grid
+  run compile-dspark-w4-whole '^COMPILE-ONLY PASS: ' compile_dspark 4 whole
   run prefill-skip '^PREFILL-SKIP-CHECK: PASS 2 of 2' "$PY" -m superinfer.mpk.adapters.mirage.prefill_skip_check \
     "$RUNS/compile-dspark-w1/task_graph_rank0.json" "$RUNS/compile-dspark-w4/task_graph_rank0.json"
 fi

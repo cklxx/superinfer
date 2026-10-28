@@ -74,7 +74,10 @@ def check(directory: Path, layout: str, split: bool, target_rows: int, width: st
             want = max(8, math.ceil(out_width / slots))
             expected_rows = next(d for d in range(want, out_width + 1) if out_width % d == 0)
             expected_split = int(split and expected_stride > 6 and expected_rows % 32 == 0)
-            selected_rows = out_width if expected_split and width == "whole" else expected_rows
+            selected_width = width
+            if width == "default":
+                selected_width = "grid" if (batch, out_width, expected_stride, expected_rows) == (6, 576, 36, 192) else "whole"
+            selected_rows = out_width if expected_split and selected_width == "whole" else expected_rows
             expected = [
                 batch,
                 selected_rows,
@@ -102,7 +105,7 @@ def check(directory: Path, layout: str, split: bool, target_rows: int, width: st
             if len(pairs) != len(expected_pairs) or set(pairs) != expected_pairs:
                 raise ValueError(f"{name}: graph grid does not match {expected_stride} x {columns}")
             if active:
-                budget = expected_stride if width == "whole" else len(tasks)
+                budget = expected_stride if selected_width == "whole" else len(tasks)
                 if stride * (out_width // rows) != budget:
                     raise ValueError(f"{name}: split budget differs from selected {width} width")
             for task in tasks:
@@ -134,8 +137,8 @@ def main() -> int:
     parser.add_argument("directory", type=Path)
     parser.add_argument("--layout", choices=("tp", "ep"), required=True)
     parser.add_argument("--split", type=int, choices=(0, 1), required=True)
-    parser.add_argument("--rows", type=int, choices=(1, 6), required=True)
-    parser.add_argument("--width", choices=("whole", "grid"), required=True)
+    parser.add_argument("--rows", type=int, choices=(1, 5, 6), required=True)
+    parser.add_argument("--width", choices=("default", "whole", "grid"), required=True)
     args = parser.parse_args()
     try:
         result = check(args.directory, args.layout, bool(args.split), args.rows, args.width)

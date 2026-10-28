@@ -363,10 +363,10 @@ REGISTRY: tuple[Flag, ...] = (
     ),
     Flag(
         name="MPK_MOE_SPLIT_WIDTH",
-        default="whole",
+        default="grid for active R6/C576/stride36 with C192 grid tiles; whole otherwise",
         owner="si-world4",
-        changes="whole: preserve the active split's whole-output ROWS; grid: use one grid.y tile's ROWS (0058), with the same launch grid",
-        off_identity="bit-identical: whole preserves the pre-0058 emitted source and task graph; moe_device_check --inter 576 --split-emission compares whole/grid/unsplit at TP R6 across 18 cases",
+        changes="grid: emit one grid.y tile's ROWS (0058), now the default only for the run6 R6 shape; whole: explicit opt-out preserving the whole-output ROWS; same launch grid",
+        off_identity="changes output: emitted R6 C576 becomes C192 by default; run6 matched H200 whole/grid decoded ids and histograms identical (1837 ids), not a claim of identical intermediate tensors; R1/R5 unchanged, whole restores prior emission",
     ),
     Flag(
         name="MPK_NEXT_PREFETCH",
