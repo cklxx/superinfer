@@ -1,0 +1,62 @@
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6561,7 +6561,11 @@
+   // params[7] == 1: act_quant (patch 0045): the SwiGLU W13's x and the
+   // combine's routed act quantized as the release's linear() does (E4M3 per
+   // 32 along K, UE8M0 scale) on their mma paths, the template's AQ.
+-  assert(params.size() >= 2 && params.size() <= 8);
++  // params[8] == 1: MPK_MOE_SPLIT=active (patch 0049): the W13 + SwiGLU tasks
++  // cut the step's useful experts by v41_moe_split_chunk instead of one mask
++  // entry and a fixed ROWS each. w and s stay whole and the output is the
++  // whole act: a task's columns come at run time, so grid.y does not slice it.
++  assert(params.size() >= 2 && params.size() <= 9);
+   int fmt = params[0];
+   bool w13 = params[1] != 0;
+   int expert_lo = params.size() >= 3 ? params[2] : 0;
+@@ -6569,9 +6573,11 @@
+   bool const act = params.size() >= 5 && params[4] == 1;
+   int const limit_bits = params.size() >= 6 ? params[5] : 0;
+   bool const combine = params.size() >= 7 && params[6] == 1;
+-  int const aq = params.size() == 8 && params[7] == 1 ? 1 : 0;
++  int const aq = params.size() >= 8 && params[7] == 1 ? 1 : 0;
++  int const split = params.size() == 9 && params[8] == 1 ? 1 : 0;
+   assert(!act || w13);
+   assert(!aq || act || combine);
++  assert(!split || act);
+   assert(fmt == 0 || fmt == 1);
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
+   if (combine) {
+@@ -6647,14 +6653,18 @@
+   assert(v41_dim(output_ops[0], 2) == (act ? n / 2 : n));
+   int rows = act ? v41_share(output_ops[0], 2) : v41_share(input_ops[1], 1);
+   assert(v41_share(input_ops[2], 1) == v41_share(input_ops[1], 1));
+-  assert(!act || v41_share(input_ops[1], 1) == n); // whole: rows come by bid.y
+-  assert(v41_share(output_ops[0], 2) == rows);
++  // act: the weight is whole, the task's rows come by bid.y; SPLIT (0049): the
++  // output is whole too, the task's columns come from v41_moe_split_chunk
++  assert(!act || v41_share(input_ops[1], 1) == n);
++  assert(split || v41_share(output_ops[0], 2) == rows);
++  assert(!split || (v41_share(output_ops[0], 2) == n / 2 && rows % 32 == 0 &&
++                    (n / 2) % rows == 0));
+   int expert_stride = bgraph.grid_dim.x;
+   assert(expert_stride >= 1);
+   mirage::transpiler::CodeKeeper code;
+   code.inc_indent();
+   code.e("kernel::v41_moe_packed_hopper_impl<bfloat16, $, $, $, $, $, $, $, "
+-         "$, $, $, $, $, $>(",
++         "$, $, $, $, $, $, $, $>(",
+          batch,
+          rows,
+          k,
+@@ -6667,7 +6677,9 @@
+          expert_lo,
+          local,
+          act ? 1 : 0,
+-         aq);
++         aq,
++         0,
++         split);
+   code.e("    task_desc->input_ptrs[0],");
+   code.e("    task_desc->input_ptrs[1],");
+   code.e("    task_desc->input_ptrs[2],");
