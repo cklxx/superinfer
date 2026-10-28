@@ -1,9 +1,14 @@
 """wire.prefill_skip over a stand-in DSpark step graph task graph (task_graph_rank<r>.json's all_tasks): the draft and
 back parts' tasks and the draft block's token row skip in a prefill pass before the prompt's last, the target, the
-front and eagle3_commit run, and a running task that reads a skipped output is refused by name; the bit table the
-compile appends for them."""
+front and eagle3_commit run, and a running task that reads a skipped output is refused by name, as is a skipped task
+that reads what a later skipped task writes (prefill_skip_check runs both on a graph); the bit table the compile
+appends for them."""
 
 from __future__ import annotations
+
+import json
+import subprocess
+import sys
 
 import pytest
 
@@ -49,3 +54,35 @@ def test_a_running_task_that_reads_a_skipped_output_is_refused():
 
 def test_the_bit_table_holds_one_bit_a_skipped_position():
     assert prefill_skip_code([0, 33, 65, 95]) == "\n__device__ unsigned int mpk_prefill_skip_bits[3] = {1,2,2147483650};\n"
+
+
+def view(name: str, offset: int, rows: int = 2, cols: int = 4, stride: int = 8) -> dict:
+    return {"base_ptr": name, "dims": [rows, cols], "strides": [stride, 1], "offset": offset}
+
+
+def test_a_skipped_read_of_a_later_skipped_write_is_refused_and_disjoint_columns_are_not():
+    # draft task 6 reads columns 4..7 of p2_op2_x, which draft task 12 (later in the pass) writes: with the skip, the
+    # last prefill pass would read an older pass's columns; the same read of columns 0..3, which no later task writes,
+    # is the pass's own
+    def graph(offset: int) -> dict:
+        tasks = [dict(t) for t in GRAPH]
+        tasks[6] = {**tasks[6], "inputs": [*tasks[6]["inputs"], view("p2_op2_x", offset)]}
+        return {"all_tasks": [*tasks, {"task_type": 1, "outputs": [view("p2_op2_x", 4)], "inputs": []}]}
+
+    assert wire.prefill_skip(graph(0), say=lambda _: None) == [5, 6, 7, 8, 9, 11]
+    with pytest.raises(WiringError, match=r"task 6 \(type 101\) reads p2_op2_x before task 11, skipped too, writes it "
+                                          r"in the pass: the skip would leave it an older pass's value"):
+        wire.prefill_skip(graph(4), say=lambda _: None)
+
+
+def test_the_check_passes_a_step_graph_and_names_a_refused_one(tmp_path):
+    good, bad = tmp_path / "task_graph_rank0.json", tmp_path / "task_graph_rank1.json"
+    good.write_text(json.dumps({"all_tasks": GRAPH}))
+    bad.write_text(json.dumps({"all_tasks": [*GRAPH, task(["op1301_x"], ["p2_op98_lm_head_logits"], 259)]}))
+    done = subprocess.run([sys.executable, "-m", "superinfer.mpk.adapters.mirage.prefill_skip_check", str(good)],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and done.stdout.splitlines()[-1] == "PREFILL-SKIP-CHECK: PASS 1 of 1 graphs"
+    done = subprocess.run([sys.executable, "-m", "superinfer.mpk.adapters.mirage.prefill_skip_check", str(good),
+                           str(bad)], capture_output=True, text=True, timeout=120)
+    assert done.returncode == 1 and done.stdout.splitlines()[-1] == "PREFILL-SKIP-CHECK: FAIL 1 of 2 graphs"
+    assert f"PREFILL-SKIP-CHECK FAIL {bad}: MPK wiring: prefill skip: task 11" in done.stdout

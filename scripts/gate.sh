@@ -38,6 +38,9 @@
 #   compile-dspark-w1/w4  DSpark k=5 step graphs, --seq-len 128 --tokens 64, default feature flags (oneshot at w4),
 #                   each through nvcc and the same 0-CALL check; the same env and native-series requirements.
 #                   Serial with compile-sm90: at most one heavy compile from the gate at a time.
+#   prefill-skip    prefill_skip_check on those two step graphs' task graphs (CPU, seconds): MPK_PREFILL_SKIP's skipped
+#                   tasks are read by no task that runs and carry no state into the next pass (wire.prefill_skip);
+#                   skipped with them
 #   nvshmem-selftest  nvshmem-selftest.sh --compile-only, then nvshmem-alpha.sh --compile-only plain and --variant
 #                   split: the standalone NVSHMEM programs a node's selftest and alpha steps build (the megakernel's
 #                   tasks/hopper/allreduce.cuh without its -D set; 0051 broke both unseen). Needs the same compile env;
@@ -164,15 +167,17 @@ compile_dspark() (  # compile_dspark WORLD: default feature flags, independent o
 )
 stale=$(native_stale)
 if [ ! -f "$COMPILE_ENV" ]; then
-  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4; do
+  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 prefill-skip; do
     echo "GATE SKIP $name: no compile env $COMPILE_ENV (set GATE_COMPILE_ENV)"
   done
 elif [ -n "$stale" ]; then
-  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4; do echo "GATE SKIP $name: $stale"; done
+  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 prefill-skip; do echo "GATE SKIP $name: $stale"; done
 else
   run compile-sm90 '^COMPILE-ONLY PASS: ' compile_sm90
   run compile-dspark-w1 '^COMPILE-ONLY PASS: ' compile_dspark 1
   run compile-dspark-w4 '^COMPILE-ONLY PASS: ' compile_dspark 4
+  run prefill-skip '^PREFILL-SKIP-CHECK: PASS 2 of 2' "$PY" -m superinfer.mpk.adapters.mirage.prefill_skip_check \
+    "$RUNS/compile-dspark-w1/task_graph_rank0.json" "$RUNS/compile-dspark-w4/task_graph_rank0.json"
 fi
 nvshmem_builds() (  # a subshell, as compile_sm90; each script prints its own FAIL line
   # shellcheck disable=SC1090
