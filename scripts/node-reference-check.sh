@@ -38,6 +38,11 @@
 #   DSPARK-ACCEPT: k=<k> tau=<mean accepted + 1> per-token=<accepted / (accepted + rejections)> over <n> steps
 #   DSPARK-ACCEPT: PASS|FAIL <n> prompts, ...; tau k=1 ..., per prompt ..., 700 tok/s needs a step <= ...
 # under REFERENCE_CAP_MIN [55]; the run's ids and drafts are in REF_HOME/runs/accept-<time>/accept.json.
+# ACCEPT_SET [accept] the prompts (node_reference.py prompts --set): accept the six; agent the coding-agent sessions
+# (scripts/agent_prompts.py: tool schemas, tool calls and results, 1.5k-15k ids) or all, tokenized by the bench's PY
+# (chat.py's encoder and pydantic; the stdlib sources its Python's), at most ACCEPT_MAX_IDS [4096] ids each (the
+# longer ones are named and dropped); their runs are accept-<set>-<time>, which node-dspark.sh DSPARK_PROMPTS=<set>
+# reads.
 # Before them, `DSPARK-ROUTES: k=5 R=6 ...`: the distinct experts each backbone layer routes a 6-row verify pass to,
 # against its 36 slots (routes.json beside accept.json; node_reference.py routes).
 # With them, ACCEPT_ALTS [3] top ids per draft call and their ACCEPT_BRANCH_DEPTH [2] branches go into accept.json, and
@@ -104,7 +109,9 @@ if [ "$LAYERS" = 40 ]; then
   [ "$avail" -ge 400000000000 ] || fail "$(( avail / 1000000000 )) GB of memory available; the conversion holds ~306 GB"
   [ "$free_gb" -ge 320 ] || [ -f "$REF_HOME/ckpt-L40/stamp.json" ] || fail "$free_gb GB free in $REF_HOME; the converted backbone needs 320"
 fi
-RUN=$REF_HOME/runs/$([ "$ACCEPT" = 1 ] && echo accept || { [ "$CONVERT" = 1 ] && echo convert || echo "L$LAYERS-P$PROMPT"; })-$(date -u +%Y%m%dT%H%M%SZ)
+SET=${ACCEPT_SET:-accept}
+case "$SET" in accept) NAME=accept ;; agent|all) NAME=accept-$SET ;; *) fail "ACCEPT_SET=$SET: accept, agent or all" ;; esac
+RUN=$REF_HOME/runs/$([ "$ACCEPT" = 1 ] && echo "$NAME" || { [ "$CONVERT" = 1 ] && echo convert || echo "L$LAYERS-P$PROMPT"; })-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$RUN/mpk" || fail "cannot create $RUN"
 echo "run dir $RUN"
 
@@ -146,7 +153,10 @@ if [ "$CONVERT" = 1 ]; then
 fi
 
 if [ "$ACCEPT" = 1 ]; then
-  "$RPY" scripts/node_reference.py prompts --tokenizer "$REL/tokenizer.json" --to "$RUN/prompts.json" \
+  # the six need only tokenizers (the reference venv); agent and all chat.py's encoder, the bench's venv
+  tok=("$RPY" scripts/node_reference.py prompts)
+  [ "$SET" = accept ] || tok=("$PY" scripts/node_reference.py prompts --set "$SET" --max-ids "${ACCEPT_MAX_IDS:-4096}")
+  "${tok[@]}" --tokenizer "$REL/tokenizer.json" --to "$RUN/prompts.json" \
     && "$RPY" scripts/node_reference.py thinkcheck --tokenizer "$REL/tokenizer.json" --prompts "$RUN/prompts.json" \
     || fail "the prompts did not tokenize or fail the THINK-CHECK"
   for part in "ckpt-L40" "ckpt-mtp --mtp"; do
