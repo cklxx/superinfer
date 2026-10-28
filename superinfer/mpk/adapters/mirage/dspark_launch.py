@@ -42,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -181,6 +182,30 @@ def metrics(ids: list[int], prompt: int, hist: list[int], timeline: list[tuple[f
     }
 
 
+def launch_metrics(
+    ids: list[int],
+    prompt: int,
+    hist: list[int],
+    timeline: list[tuple[float, int]],
+    k: int,
+    *,
+    base: bool = False,
+    rows: int | None = None,
+) -> dict:
+    """Account for a completed launch; the base decoder prefills and commits one row per pass."""
+    if base:
+        hist = [0, len(ids)]  # prompt one-row passes plus one pass per decoded id
+        rows = 1
+    return metrics(ids, prompt, hist, timeline, k, rows)
+
+
+def failure_detail(exc: BaseException) -> str:
+    """Keep the original exception and its innermost source location on the node's FAIL line."""
+    frames = traceback.extract_tb(exc.__traceback__)
+    where = f" at {frames[-1].filename}:{frames[-1].lineno}" if frames else ""
+    return f"{type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}{where}"
+
+
 def _match(decoded: list[int], greedy: list[int]) -> int:
     n = 0
     while n < min(len(decoded), len(greedy)) and decoded[n] == greedy[n]:
@@ -203,8 +228,7 @@ def rank_main(args: argparse.Namespace) -> int:
         try:
             result = _rank(args, rank, world, comm)
         except Exception as exc:  # every rank stops when one fails
-            print(f"DSPARK-STEP: FAIL rank {rank} {type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}",
-                  flush=True)
+            print(f"DSPARK-STEP: FAIL rank {rank} {failure_detail(exc)}", flush=True)
             comm.Abort(1)
             return 1
         if rank == 0:
@@ -285,13 +309,17 @@ def _rank(args: argparse.Namespace, rank: int, world: int, comm: Any) -> dict | 
         comm.Barrier()
         timeline: list[tuple[float, int]] = []
         ids = kernel.generate(prompt["ids"], timeline)
-        # the non-speculative kernel: one committed id a pass, as a histogram of passes that commit 1
-        hist = ([0, len(ids) - len(prompt["ids"]) + -(-len(prompt["ids"]) // (args.k + 1))] if args.base else
-                [int(v) for v in meta[dspark_step.ACCEPT_HIST].reshape(-1).tolist()])
+        hist = [] if args.base else [int(v) for v in meta[dspark_step.ACCEPT_HIST].reshape(-1).tolist()]
         row = {
             "name": prompt["name"],
-            **metrics(
-                ids, len(prompt["ids"]), hist, timeline, args.k, None if args.base else max(args.k + 1, dspark_graph.prefill_rows() or 0)
+            **launch_metrics(
+                ids,
+                len(prompt["ids"]),
+                hist,
+                timeline,
+                args.k,
+                base=args.base,
+                rows=max(args.k + 1, dspark_graph.prefill_rows() or 0),
             ),
             "ids": ids[len(prompt["ids"]) :],
         }
@@ -466,6 +494,7 @@ def launch(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m superinfer.mpk.adapters.mirage.dspark_launch",
                                 description=__doc__.splitlines()[0])
+    p.add_argument("--metrics-json", type=Path, help="CPU replay: JSON with ids, prompt length, hist, timeline and optional rows")
     p.add_argument("--dry-run", action="store_true", help="CPU only: cut, map and register every rank")
     p.add_argument("--compile", type=Path, metavar="DIR", help="with --dry-run: also compile each rank into DIR/rank-<r>")
     p.add_argument("--config", type=Path, help="with --dry-run: the release config.json [the repo's copy]")
@@ -487,10 +516,22 @@ def main(argv: list[str] | None = None) -> int:
     if a.rank_main:
         return rank_main(a)
     try:
+        if a.metrics_json:
+            data = json.loads(a.metrics_json.read_text())
+            result = launch_metrics(
+                data["ids"],
+                data["prompt"],
+                data.get("hist", []),
+                data.get("timeline", []),
+                a.k,
+                base=a.base,
+                rows=data.get("rows"),
+            )
+            print("DSPARK-METRICS: " + json.dumps(result, sort_keys=True))
+            return 0
         return dry_run(a) if a.dry_run else launch(a)
     except (Exception, KeyboardInterrupt) as exc:  # the cap's SIGINT too: the verdict line still prints
-        print(f"{'DSPARK-BASE' if a.base else 'DSPARK-STEP'}: {'DRY-RUN ' if a.dry_run else ''}FAIL {type(exc).__name__}: "
-              f"{str(exc).splitlines()[0] if str(exc) else ''}", flush=True)
+        print(f"{'DSPARK-BASE' if a.base else 'DSPARK-STEP'}: {'DRY-RUN ' if a.dry_run else ''}FAIL {failure_detail(exc)}", flush=True)
         return 1
 
 
