@@ -18,6 +18,9 @@ the later of the two is the step back. Each step's time is split into
 - queued: the worker was still busy with an earlier task of its queue after the dependency had fired.
 Prints, for the median iteration (by wall time) of each rank, the iteration's wall time, the split, the op kinds that
 take most critical-path time and the per-layer budget (layers delimited by attn_norm), then `MPK-PROFILE: PASS|FAIL`.
+Before the budget, one `kind <name> x<tasks>: ...` line per kind (kind_of: the per-op prefixes and chain index
+dropped) over every complete iteration: exec per task (median, p90), its sum per iteration, and its time on the
+critical path split as above, each a median over the iterations, the kinds most on the path first.
 A buffer that filled up (writes stop at its end, -DMPK_PROFILE_ENTRIES) leaves its iterations incomplete; only complete
 iterations are read.
 """
@@ -161,6 +164,14 @@ def kind(r: Rank, t: int) -> str:
     return f"{task_name(task)} -> {out}"
 
 
+def kind_of(r: Rank, t: int) -> str:
+    """kind() without the per-op names: the part (p<N>_) and op (op<N>_) prefixes and a trailing chain index (_<N>) go,
+    so the five links of the Markov chain or every layer's lm_head part count as one kind."""
+    task = r.tasks[t]
+    out = ",".join(re.sub(r"_\d+$", "", re.sub(r"^(p\d+_)?op\d+_", "", o["base_ptr"])) for o in task["outputs"] or [])
+    return f"{task_name(task)} -> {out or '-'}"
+
+
 def report(p: Profile) -> list[str]:
     r = p.r
     walls = [(p.wall(i), i) for i in p.complete if p.wall(i)]
@@ -197,6 +208,31 @@ def report(p: Profile) -> list[str]:
     for k, (e, wait, q, n) in sorted(by.items(), key=lambda kv: -sum(kv[1][:3]))[:12]:
         lines.append(f"MPK-PROFILE rank {r.rank}:   {(e + wait + q) / 1e6:7.3f} ms  {k} x{n} (exec {e / 1e6:.3f}, "
                      f"holding its queue {q / 1e6:.3f}, latency {wait / 1e6:.3f})")
+    # every kind over every complete iteration, on the path or not (a DSpark pass's Markov chain, lm_head, ...): exec
+    # per task, its sum per iteration, and its share of the critical path, each a median over the iterations
+    kinds: dict[str, list[int]] = defaultdict(list)
+    for t in (t for q in p.queues for t in q):
+        kinds[kind_of(r, t)].append(t)
+    on: dict[str, dict[int, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0, 0]))
+    for _, j in walls:
+        for (_, t), e, wait, via, _ready in (path if j == i else p.critical(j)):
+            acc = on[kind_of(r, t)][j]
+            acc[1 if via == "queue" else 0] += e
+            acc[2] += wait
+    rows = []
+    for k, ts in kinds.items():
+        each = sorted(p.end[j, t] - p.start[j, t] for _, j in walls for t in ts if (j, t) in p.end)
+        if not each:
+            continue
+        per = [sum(p.end[j, t] - p.start[j, t] for t in ts if (j, t) in p.end) for _, j in walls]
+        crit = [on[k].get(j, [0, 0, 0]) for _, j in walls]
+        e, q, wait = (statistics.median(c[n] for c in crit) for n in range(3))
+        rows.append((statistics.median(sum(c) for c in crit), statistics.median(per), k, len(ts), each, e, q, wait))
+    for c, per, k, n, each, e, q, wait in sorted(rows, key=lambda x: (-x[0], -x[1], x[2])):
+        lines.append(f"MPK-PROFILE rank {r.rank}: kind {k} x{n}: exec per task median {each[len(each) // 2] / 1e3:.2f} "
+                     f"us (p90 {each[min(len(each) - 1, int(0.9 * len(each)))] / 1e3:.2f}), {per / 1e6:.3f} ms per "
+                     f"iteration; critical path {c / 1e6:.3f} ms (exec {e / 1e6:.3f}, holding its queue "
+                     f"{q / 1e6:.3f}, latency {wait / 1e6:.3f}); medians over {len(walls)} iterations")
     # per-layer budget: the critical path's time between the tasks writing attn_norm (one per layer: the rmsnorm, or
     # the hc_pre_apply it is fused into, patch 0021)
     marks = sorted(p.start[i, t] for q in p.queues for t in q
