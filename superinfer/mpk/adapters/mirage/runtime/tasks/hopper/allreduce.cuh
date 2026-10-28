@@ -228,12 +228,14 @@ __device__ __forceinline__ void nvshmem_oneshot_allreduce(void const *input_ptr,
   T *out = static_cast<T *>(output_ptr);
   // CAP (patch 0051): the confidence cap verified fewer rows than the plan, and cap_rows[0] is that count, written
   // by the cap task the previous launch (rank 0's, so the same on every rank). Only a wide plan reads it, and only
-  // when it is set: 0 means no cap yet, so the first launch exchanges everything. A narrow plan is a fixed-row module
-  // (plan_rows: BATCH_SIZE below MPK_MAX_NUM_BATCHED_TOKENS), and reading the pass count there is the row mismatch
-  // that hung run 3's DSpark. Without CAP, plan_rows decides, as before.
+  // when it is set: 0 means no cap yet, so the first launch exchanges everything. The cap never raises the rows: a
+  // pass clamped near max_seq_length feeds fewer tokens than the cap kept, and the min takes those. A narrow plan is
+  // a fixed-row module (plan_rows: BATCH_SIZE below MPK_MAX_NUM_BATCHED_TOKENS), and reading the pass count there is
+  // the row mismatch that hung run 3's DSpark. Without CAP, plan_rows decides, as before.
   int const capped = (CAP && cap_rows != nullptr) ? cap_rows[0] : 0;
   int const rows = (capped > 0 && !(BATCH_SIZE < MPK_MAX_NUM_BATCHED_TOKENS))
-                       ? capped : plan_rows<BATCH_SIZE>(active_tokens);
+                       ? min(capped, plan_rows<BATCH_SIZE>(active_tokens))
+                       : plan_rows<BATCH_SIZE>(active_tokens);
   int const n = rows * OUTPUT_SIZE;
   nvshmem_oneshot_exchange<T, BATCH_SIZE, OUTPUT_SIZE, OUTPUT_STRIDE, WORLD, RANK>(
       static_cast<T const *>(input_ptr), buffer, n);
@@ -286,10 +288,12 @@ __device__ __forceinline__ void
   float const *pre = static_cast<float const *>(pre_ptr);
   T *trunk_out = static_cast<T *>(trunk_out_ptr);
   T *y = static_cast<T *>(y_ptr);
-  // CAP as in nvshmem_oneshot_allreduce: cap_rows[0] bounds the tail of a wide plan, and only when it is set.
+  // CAP as in nvshmem_oneshot_allreduce: cap_rows[0] bounds the tail of a wide plan, only when it is set, and never
+  // above the pass's rows.
   int const capped = (CAP && cap_rows != nullptr) ? cap_rows[0] : 0;
   int const rows = (capped > 0 && !(BATCH_SIZE < MPK_MAX_NUM_BATCHED_TOKENS))
-                       ? capped : plan_rows<BATCH_SIZE>(active_tokens);
+                       ? min(capped, plan_rows<BATCH_SIZE>(active_tokens))
+                       : plan_rows<BATCH_SIZE>(active_tokens);
   int const n = rows * OUTPUT_SIZE;
   int const m = min(n, post_rows * OUTPUT_SIZE);
   float first[HC];

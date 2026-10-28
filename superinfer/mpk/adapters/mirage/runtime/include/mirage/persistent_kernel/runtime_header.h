@@ -157,6 +157,7 @@ enum TaskType {
   TASK_V41_DSPARK_ACCEPT_SM90 = 192,
   TASK_V41_DSPARK_COLLECT_SM90 = 193,
   TASK_V41_PREFETCH_SM90 = 194,
+  TASK_V41_DSPARK_CONF_CAP_SM90 = 195, // superinfer patch 0051: the confidence cap's kept count
   TASK_HOPPER_TASK_END = 198, // Hopper end placeholder, not a real task
   // SM100 Tasks
   TASK_SM100_TASK_BEGIN = 230, // SM100 start placeholder, not a real task

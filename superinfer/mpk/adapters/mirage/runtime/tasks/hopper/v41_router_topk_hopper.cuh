@@ -43,10 +43,14 @@ __device__ __forceinline__ void
                                 void *weights_ptr,
                                 void *indices_ptr,
                                 void *active_ptr,
-                                int const *num_rows_ptr,
-                                float routed_scaling_factor) {
-  // num_rows_ptr[0] is the live row count (patch 0051): the plan's rows, or the confidence cap's kept count, which
-  // the cap task wrote into the tensor the previous launch. A plain int would be the registrar's, fixed at compile.
+                                int num_rows,
+                                float routed_scaling_factor,
+                                int const *cap_rows = nullptr,
+                                int const *qo_indptr = nullptr) {
+  // num_rows: the plan's rows, the routing map's stride. cap_rows (patch 0051): the confidence cap's verify count,
+  // written by the cap task the previous launch; 0 means not set yet. Only a wide plan honours it (a narrow plan is
+  // the draft block, whose rows are its own), and then routes min(cap, the pass's tokens) rows: a pass clamped near
+  // max_seq_length feeds fewer tokens than the cap kept. The other rows route to nothing.
   static_assert(TOPK >= 1 && TOPK <= NUM_EXPERTS && TOPK <= 32, "lane slot holds pick slot");
   static_assert(LOGITS_STRIDE >= NUM_EXPERTS, "");
   constexpr int PER_LANE = (NUM_EXPERTS + 31) / 32; // expert e = lane + 32 * j
@@ -56,7 +60,10 @@ __device__ __forceinline__ void
   float *weights = static_cast<float *>(weights_ptr);
   int *indices = static_cast<int *>(indices_ptr);
   int *active = static_cast<int *>(active_ptr);
-  int const num_rows = num_rows_ptr[0];
+  int const capped = cap_rows != nullptr ? cap_rows[0] : 0;
+  int const live = (capped > 0 && !(num_rows < MPK_MAX_NUM_BATCHED_TOKENS))
+                       ? min(min(capped, num_rows), qo_indptr[1] - qo_indptr[0])
+                       : num_rows;
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   int const num_warps = blockDim.x / 32;
   // the experts any row picked, a bit each, in shared memory: the active list without re-reading indices
@@ -76,7 +83,7 @@ __device__ __forceinline__ void
   __syncthreads();
 
   // one warp per row, the row's scores in registers: no block barrier between rows or picks
-  for (int row = warp; row < num_rows; row += num_warps) {
+  for (int row = warp; row < live; row += num_warps) {
     T const *lrow = logits + row * LOGITS_STRIDE;
     float score[PER_LANE], choice[PER_LANE];
 #pragma unroll

@@ -1704,13 +1704,12 @@ def _conf_cap_task(w: _Wiring) -> None:
     confidence head gets it."""
     if not _conf_cap_on() or "dspark_confidences" not in w.env:
         return
-    if w.shard is None:
-        raise WiringError("MPK wiring: the confidence cap's part has no shard")
-    world = w.shard.world
+    # no shard: a world of 1, whose count is its own (no exchange, so an ordinary buffer)
+    world, rank = (w.shard.world, w.shard.rank) if w.shard is not None else (1, 0)
     buffer = w.pk.new_tensor(dims=(1, world + 2), dtype=w.pkm.int32, name=w.prefix + "dspark_cap_oneshot_buffer",
-                             io_category="nvshmem_tensor")
+                             io_category="nvshmem_tensor" if world > 1 else "cuda_tensor")
     w.pk.v41_dspark_conf_cap_layer(w.env["dspark_confidences"], buffer, w.env["dspark_cap_count"],
-                                   grid_dim=(1, 1, 1), block_dim=BLOCK, world=world, rank=w.shard.rank,
+                                   grid_dim=(1, 1, 1), block_dim=BLOCK, world=world, rank=rank,
                                    threshold=_conf_threshold())
 
 
@@ -2450,9 +2449,6 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
     created: set[str] = set()
     pk.module_inputs_fed = fed = set()
     if _conf_cap_on():
-        shard = parts[0][3]
-        if shard is None or shard.world < 2:
-            raise WiringError("MPK wiring: MPK_CONF_CAP=1 needs a world of 2 or more (the cap count is rank 0's)")
         # the verify rows, so the first launch, before any draft, verifies and stores everything; the cap task
         # overwrites it with the kept count at the end of each draft pass
         env["dspark_cap_count"] = pk.attach_input(

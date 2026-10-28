@@ -150,13 +150,13 @@ __device__ __forceinline__ void v41_dspark_collect_hopper_impl(void const *golde
 // puts its slot to every peer and adds 1 to the signal, and every rank waits for WORLD - 1, resets the signal, then
 // reads slot 0. The signal word sits at slots + WORLD, never at slots + K: K is the draft count, and a signal that
 // moved with it would land inside a peer's slot. This task does not touch nvshmem_oneshot_exchange; the Markov
-// steps' exchange (0048) keeps its own n.
+// steps' exchange (0048) keeps its own n. At a world of 1 there is no peer and no NVSHMEM: the count is this rank's.
 template <int K, int WORLD, int RANK>
 __device__ __forceinline__ void v41_dspark_conf_cap_hopper_impl(void const *scores_ptr,
                                                                void *buffer_ptr,
                                                                void *count_ptr,
                                                                float threshold) {
-  static_assert(WORLD >= 2 && 0 <= RANK && RANK < WORLD, "rank outside the world");
+  static_assert(WORLD >= 1 && 0 <= RANK && RANK < WORLD, "rank outside the world");
   float const *scores = static_cast<float const *>(scores_ptr);
   float const cut = 1.0f / (1.0f + expf(-threshold)); // sigmoid of the logit threshold
   int kept = K;
@@ -170,15 +170,24 @@ __device__ __forceinline__ void v41_dspark_conf_cap_hopper_impl(void const *scor
     *mine = kept;
   }
   __syncthreads();
-  for (int j = threadIdx.x / 32; j < WORLD - 1; j += blockDim.x / 32) {
-    nvshmemx_putmem_signal_nbi_warp(mine, mine, sizeof(int),
-                                    reinterpret_cast<uint64_t *>(signal), 1, NVSHMEM_SIGNAL_ADD,
-                                    j < RANK ? j : j + 1);
+#ifdef USE_NVSHMEM
+  if constexpr (WORLD > 1) {
+    for (int j = threadIdx.x / 32; j < WORLD - 1; j += blockDim.x / 32) {
+      nvshmemx_putmem_signal_nbi_warp(mine, mine, sizeof(int),
+                                      reinterpret_cast<uint64_t *>(signal), 1, NVSHMEM_SIGNAL_ADD,
+                                      j < RANK ? j : j + 1);
+    }
+    if (threadIdx.x == 0) {
+      while (oneshot_ld_acquire_sys_u64(signal) < WORLD - 1) { __nanosleep(10); }
+      *signal = 0;
+      __threadfence();
+    }
   }
+#else
+  static_assert(WORLD == 1, "a world of 2 or more exchanges the count over NVSHMEM");
+  (void)signal;
+#endif
   if (threadIdx.x == 0) {
-    while (oneshot_ld_acquire_sys_u64(signal) < WORLD - 1) { __nanosleep(10); }
-    *signal = 0;
-    __threadfence();
     // the verify rows: the bonus row plus rank 0's kept drafts. The count tensor is what the next launch reads:
     // the kernel takes RuntimeConfig by value, so a write to a field of it would die with this launch.
     static_cast<int *>(count_ptr)[0] = slots[0] + 1;
