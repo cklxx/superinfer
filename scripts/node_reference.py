@@ -6,12 +6,17 @@ repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/no
     prompt  --tokenizer T --to F [--n 64]    the fixed text as a user turn in the release's chat framing (CHAT:
                                              BOS <｜User｜> text <｜Assistant｜><think>; the paragraph repeats up to n
                                              ids), as a JSON list of ids
-    convert --ref REF --snapshot S --layers N --to DIR
+    convert --ref REF --snapshot S --layers N --to DIR [--engram]
             the release convert.py, MP=4, over the snapshot's tensors that an N-layer, Engram-free, MTP-free,
-            vision-free model loads (N=40: the whole backbone); the other tensors are never read
-    run     --ref REF --ckpt DIR --layers N --prompt F --mpk F --to OUT    (under torchrun, one process per rank)
-            the reference model, cut the same way, prefills the prompt in one forward, then is fed MPK's output
-            ids one at a time (teacher forcing): for every step, its fp32 top-5 and where MPK's token stands in it
+            vision-free model loads (N=40: the whole backbone); the other tensors are never read. --engram keeps
+            the Engram layers below N (layer 1, and 14 from N=15): their tables (~101 GB a layer, FP8 + scales),
+            row-sharded over the 4 ranks as convert.py shards them
+    run     --ref REF --ckpt DIR --layers N --prompt F --mpk F --to OUT [--engram --tokenizer T]    (under
+            torchrun, one process per rank) the reference model, cut the same way, prefills the prompt in one
+            forward, then is fed MPK's output ids one at a time (teacher forcing): for every step, its fp32 top-5
+            and where MPK's token stands in it. --engram: Engram on, its n-gram hash built from the tokenizer as
+            the release's generate.py builds it (engram.build_compressed_token_map: 99092 compressed ids at
+            1bae0e10, MPK's engram_host.token_table equal id for id)
     judge   --result OUT --tol X [--label L] the one verdict line
     dspark  --observations STEPS --prompt F --base F [--reference OUT]
             a DSpark run (dspark_executor's steps.json): its ids must equal plain greedy MPK's exactly, as speculation
@@ -23,6 +28,9 @@ repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/no
             schemas, multi-turn tool calls and results, ~1k to ~16k ids) encoded as served traffic is, by
             superinfer/models/chat.py's DeepSeekV41ChatEncoder with thinking on, so it needs superinfer's python;
             all is both. --max-ids N drops (and names) the prompts longer than N ids
+    engramcheck --ref REF --tokenizer T --prompt F [--layers N]
+            `ENGRAM-HASH-CHECK: PASS|FAIL`: the release engram.py's n-gram hash of F's ids (cut at N layers) against
+            MPK's (engram_host.token_table, engram_ngram's windows, NgramHashMapping), row id for row id; CPU
     thinkcheck --tokenizer T --prompts F     `THINK-CHECK: PASS|FAIL`: every prompt in F (prompts' or prompt's
                                              output) ends in the generation prefix <｜Assistant｜><think>
     accept  --ref REF --ckpt DIR --mtp DIR --prompts F --out N --to OUT    (under torchrun)
@@ -50,7 +58,8 @@ repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/no
             scripts/index_fp4_proof.py scores MPK's FP4 indexer against them
 
 The cut matches the MPK side: W4A8_DIAG_LAYERS=N plans layers 0..N-1, and W4A8_DROP_ENGRAM=1 drops Engram there,
-as engram_layer_ids=[] does here. MPK reports ids only (its argmax runs in the kernel), so agreement is measured on
+as engram_layer_ids=[] does here; with --engram, W4A8_ENGRAM_HOST=1 keeps it there as engram_layer_ids below N does
+here (diagnostic.config cuts the same layers). MPK reports ids only (its argmax runs in the kernel), so agreement is measured on
 the reference's logits: a step agrees when MPK's id is the reference's argmax, and is a near tie when the reference
 ranks it lower but within `tol` of its top logit. PASS: every step agrees or is a near tie.
 """
@@ -148,29 +157,49 @@ def prompt(a) -> int:
     return 0
 
 
-def cut_config(cfg: dict, layers: int, max_seq_len: int = SEQ_ALIGN, dspark: bool = False) -> dict:
-    """The release config.json cut to `layers` backbone layers, with no Engram, MTP/DSpark (unless `dspark`: the
-    release's draft layers) or vision. compress_ratios and the source layer lists are indexed by layer id, so they
-    stay as they are."""
+def cut_config(cfg: dict, layers: int, max_seq_len: int = SEQ_ALIGN, dspark: bool = False,
+               engram: bool = False) -> dict:
+    """The release config.json cut to `layers` backbone layers, with no Engram (unless `engram`: the Engram layers
+    below `layers`, each with its table size), MTP/DSpark (unless `dspark`: the release's draft layers) or vision.
+    compress_ratios and the source layer lists are indexed by layer id, so they stay as they are. Cutting Engram
+    layers off the end keeps the rest's hashes: EngramLayout draws each layer's primes in layer order, and the
+    multipliers are seeded by layer id."""
     draft = {} if dspark else {"n_mtp_layers": 0, "dspark_block_size": 0, "dspark_target_layer_ids": []}
-    return {**cfg, "n_layers": layers, **draft, "engram_layer_ids": [], "vision_n_layers": 0, "max_batch_size": 1,
+    keep = [i for i, layer in enumerate(cfg.get("engram_layer_ids", [])) if engram and layer < layers]
+    grams = {"engram_layer_ids": [cfg["engram_layer_ids"][i] for i in keep],
+             "engram_num_embeddings": [cfg["engram_num_embeddings"][i] for i in keep]} if keep else {"engram_layer_ids": []}
+    return {**cfg, "n_layers": layers, **draft, **grams, "vision_n_layers": 0, "max_batch_size": 1,
             "max_seq_len": max_seq_len, "temperature": 0.0}
 
 
-def wanted(name: str, layers: int, mtp: bool = False) -> bool:
+class EngramTokenizer:
+    """What engram.NgramHashState reads of the transformers tokenizer generate.py passes: the Rust tokenizer and its
+    length with the added tokens. The reference venv has tokenizers, not transformers."""
+
+    def __init__(self, path: Path) -> None:
+        from tokenizers import Tokenizer
+
+        self.backend_tokenizer = Tokenizer.from_file(str(path))
+
+    def __len__(self) -> int:
+        return self.backend_tokenizer.get_vocab_size(with_added_tokens=True)
+
+
+def wanted(name: str, layers: int, mtp: bool = False, engram: bool = False) -> bool:
     """The checkpoint tensors the cut model loads (gate.bias_vl, the routing bias of image tokens, exists only with
     vision); with `mtp`, only the DSpark draft layers' (mtp.*) instead."""
     parts = name.removeprefix("model.").split(".")
     if mtp:
         return parts[0] == "mtp" and parts[-1] != "bias_vl"
     if parts[0] == "layers":
-        return int(parts[1]) < layers and parts[2] != "engram" and parts[-1] != "bias_vl"
+        return int(parts[1]) < layers and (engram or parts[2] != "engram") and parts[-1] != "bias_vl"
     return parts[0] in ("embed", "head", "norm")
 
 
 def convert(a) -> int:
-    stamp = {"rev": REV, "layers": a.layers, "mp": MP, "convert.py": FILES["convert.py"], **({"mtp": True} if a.mtp else {})}
-    what = "DSpark draft (mtp.*)" if a.mtp else f"{a.layers}-layer"
+    stamp = {"rev": REV, "layers": a.layers, "mp": MP, "convert.py": FILES["convert.py"], **({"mtp": True} if a.mtp else {}),
+             **({"engram": True} if a.engram else {})}
+    what = "DSpark draft (mtp.*)" if a.mtp else f"{a.layers}-layer{' Engram' if a.engram else ''}"
     if (a.to / "stamp.json").exists() and json.loads((a.to / "stamp.json").read_text()) == stamp:
         print(f"convert: {a.to} already holds the {what} MP={MP} shards")
         return 0
@@ -196,7 +225,7 @@ def convert(a) -> int:
     @contextmanager
     def cut_open(path, framework, device):
         with full_open(path, framework=framework, device=device) as f:
-            keys = [k for k in f.keys() if wanted(k, a.layers, a.mtp)]
+            keys = [k for k in f.keys() if wanted(k, a.layers, a.mtp, a.engram)]
             yield argparse.Namespace(keys=lambda: keys, get_tensor=f.get_tensor)
 
     release.safe_open = cut_open
@@ -228,9 +257,14 @@ def run(a) -> int:
     ids = json.loads(a.prompt.read_text())
     mpk = json.loads(a.mpk.read_text())
     length = -(-(len(ids) + len(mpk)) // SEQ_ALIGN) * SEQ_ALIGN
-    args = release.ModelArgs(**cut_config(json.loads((a.ref / "config.json").read_text()), a.layers, length))
+    if a.engram and a.tokenizer is None:
+        raise SystemExit("run --engram: --tokenizer, the snapshot's tokenizer.json, builds the n-gram hash")
+    cfg = cut_config(json.loads((a.ref / "config.json").read_text()), a.layers, length, engram=a.engram)
+    if a.engram and not cfg["engram_layer_ids"]:
+        raise SystemExit(f"run --engram: no Engram layer below {a.layers}")
+    args = release.ModelArgs(**cfg)
     with torch.device("cuda"):
-        model = release.Transformer(args)
+        model = release.Transformer(args, EngramTokenizer(a.tokenizer) if a.engram else None)
     load_model(model, str(a.ckpt / f"model{rank}-mp{world}.safetensors"))  # strict: every tensor, nothing extra
     torch.set_default_device("cuda")
     tokens = torch.tensor([ids + mpk], dtype=torch.long)
@@ -348,6 +382,51 @@ def indexcap(a) -> int:
     a.to.mkdir(parents=True, exist_ok=True)
     torch.save({**cap, "rank": rank, "world": world, "layer": a.layer, "rev": REV}, a.to / f"rank{rank}.pt")
     dist.destroy_process_group()
+    return 0
+
+
+def engramcheck(a: argparse.Namespace) -> int:
+    """`ENGRAM-HASH-CHECK: PASS|FAIL`: the release engram.py's NgramHashState, given the reference's cut config and
+    the tokenizer, against MPK's Engram hash (engram_host.token_table, the windows the device's engram_ngram reads,
+    builders.engram.NgramHashMapping) on a prompt's ids: every table row id of every position, layer and column must
+    be equal. CPU, superinfer's python (torch, numpy, sympy), no GPU."""
+    import numpy as np
+    import torch
+
+    sys.path[:0] = [str(a.ref), str(Path(__file__).resolve().parents[1])]  # the release's engram.py, superinfer
+    import engram as release
+
+    from superinfer.mpk.adapters.mirage.engram_host import token_table
+    from superinfer.mpk.builders.engram import NgramHashMapping
+
+    say = lambda what: print(f"ENGRAM-HASH-CHECK: {what}", flush=True)  # noqa: E731
+    ids = json.loads(a.prompt.read_text())
+    ids = ids["ids"] if isinstance(ids, dict) else ids
+    cfg = cut_config(json.loads((a.ref / "config.json").read_text()), a.layers, len(ids), engram=True)
+    if not cfg["engram_layer_ids"]:
+        say(f"FAIL no Engram layer below {a.layers}")
+        return 1
+    args = argparse.Namespace(**cfg)
+    layout = release.EngramLayout.from_args(args)
+    ref = release.NgramHashState(args, layout, EngramTokenizer(a.tokenizer))(torch.tensor([ids]), 0)[0]  # [L, n, cols]
+    lut = token_table(a.tokenizer)
+    order, pad = cfg["engram_max_ngram_size"], int(lut[cfg["engram_pad_id"]])
+    compressed = lut[np.asarray(ids)]
+    windows = np.stack([np.concatenate([np.full(r, pad), compressed[: len(ids) - r]]) for r in range(order)], -1)
+    mpk = NgramHashMapping.from_config(cfg).hash_ids(windows)  # [layers, L, cols]
+    ref = ref.permute(1, 0, 2).numpy()
+    if ref.shape != mpk.shape:
+        say(f"FAIL shapes: reference {list(ref.shape)}, MPK {list(mpk.shape)}")
+        return 1
+    bad = np.argwhere(ref != mpk)
+    what = (f"{len(ids)} positions x layers {cfg['engram_layer_ids']} x {ref.shape[-1]} ids, the release engram.py "
+            f"vs MPK's token_table + NgramHashMapping ({a.prompt.name})")
+    if len(bad):
+        layer, pos, col = bad[0]
+        say(f"FAIL {len(bad)} of {ref.size} row ids differ, first layer {cfg['engram_layer_ids'][layer]} position {pos} "
+            f"column {col}: reference {ref[layer, pos, col]}, MPK {mpk[layer, pos, col]}; {what}")
+        return 1
+    say(f"PASS {ref.size} row ids equal: {what}")
     return 0
 
 
@@ -863,10 +942,13 @@ def main(argv=None) -> int:
     s.add_argument("--layers", type=int, required=True)
     s.add_argument("--to", type=Path, required=True)
     s.add_argument("--mtp", action="store_true", help="the DSpark draft layers (mtp.*) only")
+    s.add_argument("--engram", action="store_true", help="the Engram layers below --layers too, tables included")
     s = sub.add_parser("run")
     for name in ("ref", "ckpt", "prompt", "mpk", "to"):
         s.add_argument(f"--{name}", type=Path, required=True)
     s.add_argument("--layers", type=int, required=True)
+    s.add_argument("--engram", action="store_true", help="Engram on: a checkpoint converted with --engram")
+    s.add_argument("--tokenizer", type=Path, help="the snapshot's tokenizer.json, for --engram's n-gram hash")
     s = sub.add_parser("indexcap")
     for name in ("ref", "ckpt", "prompt", "to"):
         s.add_argument(f"--{name}", type=Path, required=True)
@@ -904,6 +986,10 @@ def main(argv=None) -> int:
     s = sub.add_parser("tau")
     s.add_argument("--result", type=Path, required=True)
     s.add_argument("--k", type=int, nargs="+", default=[1, 2, 4, 5])
+    s = sub.add_parser("engramcheck")
+    for name in ("ref", "tokenizer", "prompt"):
+        s.add_argument(f"--{name}", type=Path, required=True)
+    s.add_argument("--layers", type=int, default=40, help="the cut: Engram layers below it")
     s = sub.add_parser("routes")
     s.add_argument("--result", type=Path, required=True, help="accept's OUT")
     s.add_argument("--routes", type=Path, required=True)
@@ -912,7 +998,7 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     commands = {"fetch": fetch, "prompt": prompt, "convert": convert, "run": run, "judge": judge, "dspark": dspark,
                 "prompts": prompts, "accept": accept, "tau": tau, "routes": routes, "indexcap": indexcap,
-                "tree": tree, "treetest": treetest, "thinkcheck": thinkcheck}
+                "tree": tree, "treetest": treetest, "thinkcheck": thinkcheck, "engramcheck": engramcheck}
     return commands[a.cmd](a)
 
 

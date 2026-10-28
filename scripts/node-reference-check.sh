@@ -47,6 +47,16 @@
 # against its 36 slots (routes.json beside accept.json; node_reference.py routes).
 # With them, ACCEPT_ALTS [3] top ids per draft call and their ACCEPT_BRANCH_DEPTH [2] branches go into accept.json, and
 # `DSPARK-TREE: K,B,L rows=.. tau=..` per tree shape and DSPARK-CONFCUT lines follow (node_reference.py tree).
+# --engram (with --layers N >= 2 or --full; not with --dspark) keeps Engram on both sides: MPK runs with
+# W4A8_ENGRAM_HOST=1 (the release's tables mapped from REL into pinned host memory, read by the gather) instead of
+# W4A8_DROP_ENGRAM=1, the reference converts and loads the Engram layers below N (layer 1; 14 from N=15) into
+# REF_HOME/ckpt-L<N>-engram, row-sharded, and hashes n-grams from the tokenizer. Before either runs,
+# `ENGRAM-HASH-CHECK: PASS|FAIL` compares the two sides' n-gram row ids on the prompt (node_reference.py
+# engramcheck, CPU). Each Engram layer is ~101 GB of tables: the conversion holds about twice that and MPK pins one
+# copy, so it refuses under 3 x the tables (+ 400 GB for --full) of MemAvailable, or REF_HOME free under the tables
+# (+ 320 GB). The verdict line is `REFERENCE-CHECK[ layers N| full] engram: ...`.
+# --agent NAME takes the prompt from the coding-agent sessions (node_reference.py prompts --set agent, tokenized by
+# PY) instead of the fixed text: NAME, e.g. agent-fnmatch (2373 ids at 1bae0e10), at its own length (no --prompt).
 # --convert-only converts the backbone (as --full and --accept do) and stops: scripts/node-run3.sh starts it in the
 # background right after setup. Its last line is `CONVERT: <GB> in <s> s (<MB/s>), ...` or `CONVERT: FAIL <why>`
 # (REFERENCE_CAP_MIN [60]). One conversion per checkpoint at a time: each takes REF_HOME/ckpt-L<N>.lock, so a later
@@ -64,7 +74,12 @@ PROMPT=""
 DSPARK=0
 ACCEPT=0
 CONVERT=0
-usage() { echo "usage: $0 [--layers N | --full [--dspark] | --accept | --convert-only] [--prompt P]" >&2; exit 2; }
+ENGRAM=0
+AGENT=""
+usage() {
+  echo "usage: $0 [--layers N | --full [--dspark] | --accept | --convert-only] [--engram] [--prompt P | --agent NAME]" >&2
+  exit 2
+}
 while [ $# -gt 0 ]; do
   case "$1" in
     --layers) [[ "${2:-}" =~ ^[1-9][0-9]*$ ]] || usage; LAYERS=$2; shift ;;
@@ -73,12 +88,18 @@ while [ $# -gt 0 ]; do
     --dspark) DSPARK=1 ;;
     --accept) ACCEPT=1 LAYERS=40 ;;
     --convert-only) CONVERT=1 LAYERS=40 ;;
+    --engram) ENGRAM=1 ;;
+    --agent) [[ "${2:-}" =~ ^agent-[a-z-]+$ ]] || usage; AGENT=$2; shift ;;
     *) usage ;;
   esac
   shift
 done
 [ "$DSPARK" = 0 ] || [ "$LAYERS" = 40 ] || usage  # the draft reads the main stream at layers 37-39
+# Engram's first layer is 1; the DSpark and accept paths drop it; an agent prompt has its own length
+[ "$ENGRAM" = 0 ] || { [ "$LAYERS" -ge 2 ] && [ "$DSPARK$ACCEPT$CONVERT" = 000 ]; } || usage
+[ -z "$AGENT" ] || { [ -z "$PROMPT" ] && [ "$ACCEPT$CONVERT" = 00 ]; } || usage
 [ "$LAYERS" = 40 ] && LABEL=" full" || { [ "$LAYERS" = 2 ] || LABEL=" layers $LAYERS"; }
+[ "$ENGRAM" = 0 ] || LABEL+=" engram"
 PROMPT=${PROMPT:-$([ "$LAYERS" -le 2 ] && echo 64 || echo 1100)}  # layers 0-1 are sliding-window only
 say() {
   if [ "$ACCEPT" = 1 ]; then echo "DSPARK-ACCEPT: $*"; elif [ "$CONVERT" = 1 ]; then echo "CONVERT: $*"
@@ -109,9 +130,23 @@ if [ "$LAYERS" = 40 ]; then
   [ "$avail" -ge 400000000000 ] || fail "$(( avail / 1000000000 )) GB of memory available; the conversion holds ~306 GB"
   [ "$free_gb" -ge 320 ] || [ -f "$REF_HOME/ckpt-L40/stamp.json" ] || fail "$free_gb GB free in $REF_HOME; the converted backbone needs 320"
 fi
+if [ "$ENGRAM" = 1 ]; then  # the Engram tables below the cut: rows x (256 FP8 codes + 8 UE8M0 scales) each
+  tables=$(python3 -I -c 'import json, sys
+c = json.load(open(sys.argv[1]))
+c = c.get("text_config", c)
+print(sum(r * 264 for l, r in zip(c["engram_layer_ids"], c["engram_num_embeddings"]) if l < int(sys.argv[2])) // 10**9)' \
+    "$REL/config.json" "$LAYERS") || fail "no Engram table sizes in $REL/config.json"
+  base=$([ "$LAYERS" = 40 ] && echo 400 || echo 0)
+  echo "engram: ${tables} GB of tables below layer $LAYERS: the conversion holds ~$(( 2 * tables )) GB, MPK pins $tables GB"
+  [ "$(( avail / 1000000000 ))" -ge $(( base + 3 * tables )) ] \
+    || fail "$(( avail / 1000000000 )) GB of memory available; Engram needs $(( base + 3 * tables )) GB"
+  [ -f "$REF_HOME/ckpt-L$LAYERS-engram/stamp.json" ] || [ "$free_gb" -ge $(( tables + (base ? 320 : 10) )) ] \
+    || fail "$free_gb GB free in $REF_HOME; the converted Engram checkpoint needs $(( tables + (base ? 320 : 10) ))"
+fi
 SET=${ACCEPT_SET:-accept}
 case "$SET" in accept) NAME=accept ;; agent|all) NAME=accept-$SET ;; *) fail "ACCEPT_SET=$SET: accept, agent or all" ;; esac
-RUN=$REF_HOME/runs/$([ "$ACCEPT" = 1 ] && echo "$NAME" || { [ "$CONVERT" = 1 ] && echo convert || echo "L$LAYERS-P$PROMPT"; })-$(date -u +%Y%m%dT%H%M%SZ)
+CASE=L$LAYERS-$([ -n "$AGENT" ] && echo "$AGENT" || echo "P$PROMPT")$([ "$ENGRAM" = 0 ] || echo -engram)
+RUN=$REF_HOME/runs/$([ "$ACCEPT" = 1 ] && echo "$NAME" || { [ "$CONVERT" = 1 ] && echo convert || echo "$CASE"; })-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$RUN/mpk" || fail "cannot create $RUN"
 echo "run dir $RUN"
 
@@ -187,18 +222,40 @@ if [ "$ACCEPT" = 1 ]; then
   exec "$PY" scripts/node_reference.py tau --result "$RUN/accept.json" --k ${ACCEPT_K:-1 2 4 5}
 fi
 
-"$RPY" scripts/node_reference.py prompt --tokenizer "$REL/tokenizer.json" --to "$RUN/prompt.json" --n "$PROMPT" \
-  && "$RPY" scripts/node_reference.py thinkcheck --tokenizer "$REL/tokenizer.json" --prompts "$RUN/prompt.json" \
-  || fail "the prompt did not tokenize or fail the THINK-CHECK"
+if [ -n "$AGENT" ]; then  # one coding-agent session, tokenized as served traffic is (chat.py's encoder: PY)
+  "$PY" scripts/node_reference.py prompts --set agent --tokenizer "$REL/tokenizer.json" --to "$RUN/agent.json" \
+    && "$PY" -c 'import json, sys
+ids = next((p["ids"] for p in json.load(open(sys.argv[1])) if p["name"] == sys.argv[2]), None)
+sys.exit(f"no {sys.argv[2]} in {sys.argv[1]}") if ids is None else json.dump(ids, open(sys.argv[3], "w"))' \
+      "$RUN/agent.json" "$AGENT" "$RUN/prompt.json" || fail "the agent prompt $AGENT did not tokenize"
+  PROMPT=$("$PY" -c 'import json, sys; print(len(json.load(open(sys.argv[1]))))' "$RUN/prompt.json")
+  echo "prompt: $AGENT, $PROMPT ids"
+else
+  "$RPY" scripts/node_reference.py prompt --tokenizer "$REL/tokenizer.json" --to "$RUN/prompt.json" --n "$PROMPT" \
+    || fail "the prompt did not tokenize"
+fi
+"$RPY" scripts/node_reference.py thinkcheck --tokenizer "$REL/tokenizer.json" --prompts "$RUN/prompt.json" \
+  || fail "the prompt fails the THINK-CHECK"
+mpk_engram=(W4A8_DROP_ENGRAM=1)
 CKPT=$REF_HOME/ckpt-L$LAYERS
+ref_engram=()
+if [ "$ENGRAM" = 1 ]; then
+  mpk_engram=(W4A8_ENGRAM_HOST=1)
+  CKPT+=-engram
+  ref_engram=(--engram)
+  # both sides' n-gram row ids on this prompt, before either side spends its time
+  "$PY" scripts/node_reference.py engramcheck --ref "$REF_HOME/inference" --tokenizer "$REL/tokenizer.json" \
+    --prompt "$RUN/prompt.json" --layers "$LAYERS" | tee "$RUN/engramcheck.log" | tail -n 1
+  grep -q '^ENGRAM-HASH-CHECK: PASS' "$RUN/engramcheck.log" || fail "the two sides hash n-grams differently (log $RUN/engramcheck.log)"
+fi
 echo "convert: $CKPT in the background, log $RUN/convert.log"
-convert "$CKPT" --layers "$LAYERS" > "$RUN/convert.log" 2>&1 &
+convert "$CKPT" --layers "$LAYERS" "${ref_engram[@]}" > "$RUN/convert.log" 2>&1 &
 convert=$!
 
 diag=()
 [ "$LAYERS" = 40 ] || diag=(W4A8_DIAG_LAYERS="$LAYERS")
 echo "mpk: world 4, $LAYERS layers, $PROMPT in $OUT out, log $RUN/mpk/console.txt"
-env "${diag[@]}" W4A8_DROP_ENGRAM=1 W4A8_PROMPT_IDS="$RUN/prompt.json" W4A8_LOCAL_DIR="$REL" \
+env "${diag[@]}" "${mpk_engram[@]}" W4A8_PROMPT_IDS="$RUN/prompt.json" W4A8_LOCAL_DIR="$REL" \
   W4A8_EIGHT_MODEL_ROOT="$RANK_CACHE/$REV" W4A8_EIGHT_LOGS="$RUN/mpk" PYTHONUNBUFFERED=1 \
   timeout --kill-after=30 "$(left)" "$PY" -m superinfer.mpk.adapters.mirage.single_card bench --layout 4 \
   --model "$RANK_CACHE/$REV/rank-0" --report "$RUN/mpk/report.jsonl" --prompt "$PROMPT" --out "$OUT" --warmup 0 --reps 1 \
@@ -218,7 +275,8 @@ tail -n 1 "$RUN/convert.log"
 echo "reference: torchrun MP=4, log $RUN/reference.log"
 timeout --kill-after=30 "$(left)" "$REF_HOME/venv/bin/torchrun" --nproc-per-node 4 scripts/node_reference.py run \
   --ref "$REF_HOME/inference" --ckpt "$CKPT" --layers "$LAYERS" --prompt "$RUN/prompt.json" --mpk "$RUN/mpk-ids.json" \
-  --to "$RUN/reference.json" > "$RUN/reference.log" 2>&1 \
+  --to "$RUN/reference.json" "${ref_engram[@]}" ${ref_engram[0]:+--tokenizer "$REL/tokenizer.json"} \
+  > "$RUN/reference.log" 2>&1 \
   || { tail -n 5 "$RUN/reference.log"; fail "the reference run (log $RUN/reference.log)"; }
 echo "done in $(( $(date +%s) - T0 )) s after setup"
 "$PY" scripts/node_reference.py judge --result "$RUN/reference.json" --tol "$TOL" --label "${LABEL# }"
