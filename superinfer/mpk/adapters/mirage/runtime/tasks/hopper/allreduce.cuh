@@ -36,7 +36,9 @@ namespace kernel {
 // lower candidate), chunk * CHUNK + its rank-local index, -1 if none beats
 // that start; with EMBED, that token's row
 // of the embed table (zeros for -1, as embedding_kernel_hopper). Warp 0 runs
-// it; no NVSHMEM, so a one-card harness can check it.
+// it; no NVSHMEM, so a one-card harness can check it. A slot row is
+// WORLD * TASKS candidates (argmax_pack's, the rank's in slot RANK), or the
+// rank's TASKS alone (0050's head, v41_linear_bf16_argmax_hopper_impl).
 template <typename T, int BATCH_SIZE, int OUTPUT_SIZE, int WORLD, int TASKS, int CHUNK, int DIM, bool EMBED>
 __device__ __forceinline__ void v41_argmax_step_tail(T const *buffer,
                                                      T const *table,
@@ -44,7 +46,8 @@ __device__ __forceinline__ void v41_argmax_step_tail(T const *buffer,
                                                      T *e,
                                                      int rows) {
   constexpr int SLOT = BATCH_SIZE * OUTPUT_SIZE, LANES = 8, CANDIDATES = WORLD * TASKS;
-  static_assert(OUTPUT_SIZE == CANDIDATES * LANES, "the slots of v41_argmax_slot_pack_hopper_impl");
+  constexpr bool ALL = OUTPUT_SIZE == CANDIDATES * LANES; // else the rank's own candidates only
+  static_assert(ALL || OUTPUT_SIZE == TASKS * LANES, "the slots of argmax_pack or 0050's head");
   if (threadIdx.x >= 32) {
     return;
   }
@@ -54,7 +57,7 @@ __device__ __forceinline__ void v41_argmax_step_tail(T const *buffer,
     int at = -1;
     long long rel = 0;
     for (int c = lane; c < CANDIDATES; c += 32) {
-      T const *lanes = buffer + (c / TASKS) * SLOT + b * OUTPUT_SIZE + c * LANES;
+      T const *lanes = buffer + (c / TASKS) * SLOT + b * OUTPUT_SIZE + (ALL ? c : c % TASKS) * LANES;
       uint32_t bits = 0, id = 0;
 #pragma unroll
       for (int j = 0; j < 4; j++) {
