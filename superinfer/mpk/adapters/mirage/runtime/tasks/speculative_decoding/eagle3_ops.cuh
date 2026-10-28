@@ -288,7 +288,9 @@ __device__ __forceinline__ void
   //           one position from mbt=2 to mbt=3
   if (t_id == 0 && accept_hist_ptr != nullptr) {
     int *hist = static_cast<int *>(accept_hist_ptr);
-    atomicAdd(&hist[ac], 1);
+    // SuperInfer: an 8-row prefill chunk (MPK_PREFILL_ROWS) commits more than
+    // K + 1 rows; it counts in the last bin, not in the trace counter's slot
+    atomicAdd(&hist[min(ac, K + 1)], 1);
     // Tail trace: layout = [hist 0..K+1, trace_counter at K+2,
     // then per-iter records of 2K+2 ints: (ac, argmax[0..K],
     // drafts_prev[0..K-1])]. Capacity is host-allocated; we cap captured iters

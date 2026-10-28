@@ -114,7 +114,9 @@ __device__ __forceinline__ void v41_dspark_accept_hopper_impl(void const *drafts
         }
       }
     }
-    accepted = max(1, min(accepted, min(rows, K + 1)));
+    // a decode pass's count is at most K + 1 already; a prefill chunk's is its rows, up to the plan's (8 under
+    // MPK_PREFILL_ROWS, more than K + 1)
+    accepted = max(1, min(accepted, rows));
     static_cast<int *>(accepted_ptr)[0] = accepted;
     static_cast<long long *>(golden_ptr)[0] = ids[accepted - 1];
     static_cast<int *>(position_ptr)[0] = s + accepted;

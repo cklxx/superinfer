@@ -3238,8 +3238,9 @@ def step_graph_register(source: Path, k: int, tokens: int, prompt: list[int], *,
         print("REGISTER-ONLY refused: --dspark-graph registers from a config.json with --packed (release headers)")
         return 1
     cfg = json.loads(source.read_text())
-    graph = dspark_graph.build_dspark_graph(cfg, k=k, seq_len=len(prompt), max_new=tokens,
-                                            drop_engram_layers=drop_engram)
+    graph = dspark_graph.build_dspark_graph(
+        cfg, k=k, seq_len=len(prompt), max_new=tokens, drop_engram_layers=drop_engram, prefill_rows=dspark_graph.prefill_rows()
+    )
     shards: dict[str, Any] = {}
     if world > 1:
         from superinfer.mpk.builders.tp_shard import tp_shard

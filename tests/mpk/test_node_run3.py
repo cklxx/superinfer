@@ -58,7 +58,7 @@ def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_s
                       "bench": "PASS", "dspark": "PASS", "dspark-k": "PASS", "dspark-profile": "PASS", "prefill-skip": "SKIP",
                       "bench-tile512": "PASS", "bench-ep": "PASS", "profile-prefetch": "PASS", "bench-local": "PASS",
                       "collect": "PASS"}
-    assert ("NODE-RUN3: plan 382 min estimated with the budget-gated prefill-skip, ref-full, profile-prefetch, "
+    assert ("NODE-RUN3: plan 397 min estimated with the budget-gated prefill-skip, ref-full, profile-prefetch, "
             "bench-local, 267 without") in done.stdout
     assert "no time: T+0 + 40 min and the later ungated steps' estimates pass the budget T+30" in done.stdout
     assert "CONVERT: 306.1 GB in 1200 s (255 MB/s written)" in done.stdout

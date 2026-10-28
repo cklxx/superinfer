@@ -3,16 +3,19 @@
     python -m superinfer.mpk.adapters.mirage.dspark_launch --rank-cache DIR --release REL [--prompts prompts.json]
     python -m superinfer.mpk.adapters.mirage.dspark_launch --dry-run [--compile]      # CPU, release headers
 
-Each of `world` MPI ranks builds the step graph (builders/dspark_graph.py: target over k + 1 rows, front, draft,
-back) cut for its rank (wire.step_graph_register's cut: tp_shard for target, draft and back, the front replicated),
-loads its weights -- the main stack from its rank-cache directory (bench_eight_w4a8.py fetch: rank-<r>, a no-copy
-manifest already cut, or sparse shards it cuts), the mtp.* tensors (the draft layers and heads, which the rank cache
-leaves out) from the release snapshot, cut here -- compiles one kernel (wire.wire_step_graph) and runs each prompt in
-one launch: the prefill, then greedy decode by verify + accept + draft until the request's extent.
+Each of `world` MPI ranks builds the step graph (builders/dspark_graph.py: target over k + 1 rows, or
+MPK_PREFILL_ROWS, front, draft, back) cut for its rank (wire.step_graph_register's cut: tp_shard for target, draft
+and back, the front replicated), loads its weights -- the main stack from its rank-cache directory
+(bench_eight_w4a8.py fetch: rank-<r>, a no-copy manifest already cut, or sparse shards it cuts), the mtp.* tensors
+(the draft layers and heads, which the rank cache leaves out) from the release snapshot, cut here -- compiles one
+kernel (wire.wire_step_graph) and runs each prompt in one launch: the prefill, then greedy decode by verify + accept
++ draft until the request's extent.
 
 Per prompt, from the launch: the committed ids, eagle3_commit's accept histogram (dspark_step.ACCEPT_HIST: bin a
 counts the passes that committed a tokens, prefill passes included) and the step timeline (wire._StepPoller).
-- decode passes: the histogram's passes less the prefill's, ceil(prompt / (k + 1)) (a prefill pass commits its rows)
+- decode passes: the histogram's passes less the prefill's, ceil(prompt / rows) for prefill chunks of `rows`, k + 1
+  or MPK_PREFILL_ROWS (a prefill pass commits its rows, counted in bin min(rows, k + 1)); `decode_hist` is the
+  histogram without them, the same whatever the chunk width
 - tau: tokens decoded per decode pass, (ids - prompt) / decode passes, the accepted drafts + 1
 - ITL: decode wall time per decoded token, from the first step past the prompt to the launch's end
 The ranks must commit the same ids. --base runs the same prompts through MPK's own non-speculative decoder (the target
@@ -64,8 +67,17 @@ def _cut(cfg: dict, *, k: int, seq_len: int, max_new: int, world: int, rank: int
         named = [("target", build_v41_graph(cfg, seq_len=seq_len, max_new=max_new, argmax_tasks=tasks,
                                             drop_engram_layers=True))]
     else:
-        named = list(dspark_graph.build_dspark_graph(cfg, k=k, seq_len=seq_len, max_new=max_new,
-                                                     drop_engram_layers=True, argmax_tasks=tasks).parts)
+        named = list(
+            dspark_graph.build_dspark_graph(
+                cfg,
+                k=k,
+                seq_len=seq_len,
+                max_new=max_new,
+                drop_engram_layers=True,
+                argmax_tasks=tasks,
+                prefill_rows=dspark_graph.prefill_rows(),
+            ).parts
+        )
     parts = []
     for name, whole in named:
         pmap = plan_weights.map_parameters(dspark_draft.offset_index(index) if name == "draft" else index, whole)
@@ -135,10 +147,16 @@ def _prompts(args: argparse.Namespace, vocab: int) -> list[dict]:
     return out
 
 
-def metrics(ids: list[int], prompt: int, hist: list[int], timeline: list[tuple[float, int]], k: int) -> dict:
-    """One launch's numbers (module docstring). `hist` is eagle3_commit's histogram, bins 0 .. k + 1."""
-    passes = sum(hist[1:k + 2])
-    prefill = -(-prompt // (k + 1))
+def metrics(ids: list[int], prompt: int, hist: list[int], timeline: list[tuple[float, int]], k: int, rows: int | None = None) -> dict:
+    """One launch's numbers (module docstring). `hist` is eagle3_commit's histogram, bins 0 .. k + 1; `rows` the
+    prefill chunk's width [k + 1]."""
+    rows = rows or k + 1
+    passes = sum(hist[1 : k + 2])
+    prefill = -(-prompt // rows)
+    decode_hist = list(hist[: k + 2])
+    if prefill:  # the full chunks, then the last one's rows
+        decode_hist[min(rows, k + 1)] -= prefill - 1
+        decode_hist[min(prompt - (prefill - 1) * rows, k + 1)] -= 1
     decoded = len(ids) - prompt
     decode_passes = passes - prefill
     t0 = timeline[0][0] if timeline else None
@@ -148,9 +166,19 @@ def metrics(ids: list[int], prompt: int, hist: list[int], timeline: list[tuple[f
     if first is not None and last is not None and last[1] > first[1]:
         itl = 1e3 * (last[0] - first[0]) / (last[1] - first[1])
         ttft = 1e3 * (first[0] - t0)
-    return {"prompt": prompt, "decoded": decoded, "passes": passes, "prefill_passes": prefill,
-            "decode_passes": decode_passes, "tau": decoded / decode_passes if decode_passes > 0 else None,
-            "itl_ms": itl, "ttft_ms": ttft, "hist": hist[:k + 2]}
+    return {
+        "prompt": prompt,
+        "decoded": decoded,
+        "passes": passes,
+        "prefill_passes": prefill,
+        "decode_passes": decode_passes,
+        "tau": decoded / decode_passes if decode_passes > 0 else None,
+        "itl_ms": itl,
+        "ttft_ms": ttft,
+        "hist": hist[: k + 2],
+        "prefill_rows": rows,
+        "decode_hist": decode_hist,
+    }
 
 
 def _match(decoded: list[int], greedy: list[int]) -> int:
@@ -191,7 +219,7 @@ def _rank(args: argparse.Namespace, rank: int, world: int, comm: Any) -> dict | 
     from superinfer.engine._safetensors import load_checkpoint
     from superinfer.mpk.adapters.mirage import wire
     from superinfer.mpk.adapters.mirage.bind import HBM_FRACTION, device_weight_bytes
-    from superinfer.mpk.builders import dspark_draft, dspark_step
+    from superinfer.mpk.builders import dspark_draft, dspark_graph, dspark_step
     from superinfer.mpk.builders import weights as plan_weights
     from superinfer.mpk.builders.tp_shard import rank_tensor
 
@@ -260,8 +288,13 @@ def _rank(args: argparse.Namespace, rank: int, world: int, comm: Any) -> dict | 
         # the non-speculative kernel: one committed id a pass, as a histogram of passes that commit 1
         hist = ([0, len(ids) - len(prompt["ids"]) + -(-len(prompt["ids"]) // (args.k + 1))] if args.base else
                 [int(v) for v in meta[dspark_step.ACCEPT_HIST].reshape(-1).tolist()])
-        row = {"name": prompt["name"], **metrics(ids, len(prompt["ids"]), hist, timeline, args.k),
-               "ids": ids[len(prompt["ids"]):]}
+        row = {
+            "name": prompt["name"],
+            **metrics(
+                ids, len(prompt["ids"]), hist, timeline, args.k, None if args.base else max(args.k + 1, dspark_graph.prefill_rows() or 0)
+            ),
+            "ids": ids[len(prompt["ids"]) :],
+        }
         say(f"{prompt['name']}: " + ", ".join(f"{key} {value}" for key, value in row.items() if key != "ids"))
         runs.append(row)
     gathered = comm.gather([r["ids"] for r in runs], root=0)
