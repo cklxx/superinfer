@@ -16,7 +16,8 @@
 # prints the verdict. REL / RANK_CACHE / MODEL_DIR / REF_HOME as node-run.sh and node-reference-check.sh;
 # MPK_ALLREDUCE as node-run3 exports it. DSPARK_BASE [1]: first MPK's non-speculative decoder on the same prompts
 # (DSPARK-BASE:, its own load and compile, ~5 min), then the step graph held to its ids: every decoded id must equal
-# them (strict verify commits the target's own argmax); 0 skips it. --dry-run: CPU only, every rank cut, mapped against the release headers and
+# them (strict verify commits the target's own argmax); 0 skips it, and DSPARK_BASELINE=<an earlier run's
+# base/result.json> holds the step graph to those ids instead (node-dspark-k.sh). --dry-run: CPU only, every rank cut, mapped against the release headers and
 # registered, no MPI and no GPU.
 # Last line: `DSPARK-STEP: PASS tau=<tokens/pass> itl=<ms>ms tok/s=<n> ...` or `DSPARK-STEP: [DRY-RUN ]FAIL <why>`.
 set -uo pipefail
@@ -62,6 +63,10 @@ else
   fi
 fi
 start=$(date +%s)
+if [[ "${DSPARK_BASE:-1}" != 1 && -f "${DSPARK_BASELINE:-}" ]]; then  # an earlier run's non-speculative ids
+  args+=(--baseline "$DSPARK_BASELINE")
+  echo "DSPARK-STEP baseline: $DSPARK_BASELINE"
+fi
 if [[ "${DSPARK_BASE:-1}" == 1 ]]; then
   timeout --signal=INT --kill-after=60 "${DSPARK_CAP_MIN:-25}m" \
     "$PY" -m superinfer.mpk.adapters.mirage.dspark_launch --base --rank-cache "$cache" --release "$REL" \

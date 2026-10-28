@@ -17,8 +17,11 @@
 #                              built them) (RANK-CACHE:)
 #   dspark        15    30     node-dspark.sh, DSPARK_BASE=1: the in-kernel DSpark step graph at world 4 against
 #                              MPK's own non-speculative greedy on the accept prompts; its own cap is 25. It runs
-#                              before accept: copy an earlier accept run into REF_HOME/runs/accept-* (run 3's) to give
+#                              before accept: copy an earlier accept run into REF_HOME/runs/accept-* (mpk-dspark4's) to give
 #                              it the six prompts and their reference drafts, else one seeded prompt (DSPARK-STEP:)
+#   dspark-k      22    40     node-dspark-k.sh: the step graph again at k=4 and k=3 (DSPARK_BASE=0, held to the k=5
+#                              run's non-speculative ids), one load (warm) and compile each: step(R) at R = 4, 5 beside
+#                              dspark's R = 6 and its base's R = 1 (DSPARK-K:)
 #   dspark-profile 15   30     node-profile.sh --dspark: the DSpark step graph in a profiling build (MPK_PROFILE=1,
 #                              DSPARK_BASE=0, 64 out), decoded by mpk_profile, rank 0's raw profile kept as
 #                              raw-rank0.tar.zst (MPK-PROFILE dspark:)
@@ -34,9 +37,6 @@
 #                              reference venv, ckpt-L4, the L4 run's prompt) captures layer 2's indexer on every
 #                              rank into <run>/index-fp4, index_fp4_proof.py (CPU) checks MPK's FP4 cast and partial
 #                              scores exact against them; SKIP by name without ckpt-L4 or an L4 run (INDEX-FP4-PROOF:)
-#   accept        45    60     node-reference-check.sh --accept: DSpark acceptance (tau at k 1/2/4/5) of the release's
-#                              draft on the reference model, 6 prompts x 256 greedy ids; waits for the background
-#                              conversion below; only if the budget holds it and the later ungated steps (DSPARK-ACCEPT:)
 #   bench-tile512 25    45     the bench with MPK_ALLREDUCE_TILE_COLS=512 (NODE-RUN four:)
 #   hop            5    10     hop_latency: per-hop cost of the megakernel's handoff, world 1 (no NVSHMEM, so no
 #                              self-test needed), a chain and a 128-wide fan, 4 builds of ~1.5 min (HOP-LATENCY:);
@@ -45,9 +45,13 @@
 #   ref-full      40    45     node-reference-check.sh --full, only if the budget holds it and the later ungated steps
 #   profile-prefetch 20 30     node-profile.sh again with MPK_NEXT_PREFETCH=1 (patch 0046), then prefetch_ab.py: the
 #                              prefetched kinds' exec per task off (profile) vs on, the prefetch task's own, the step;
-#                              gated by the budget like accept and ref-full (NEXT-PREFETCH-AB:)
-#   bench-local   25    95     the bench with W4A8_DIAG_LOCAL_ALLREDUCE=1, the collective A/B; last and gated by the
-#                              budget like accept and ref-full (BENCH-eight-W4A8:)
+#                              gated by the budget like ref-full (NEXT-PREFETCH-AB:)
+#   bench-local   25    95     the bench with W4A8_DIAG_LOCAL_ALLREDUCE=1, the collective A/B; gated by the budget
+#                              like ref-full (BENCH-eight-W4A8:)
+#   accept        45    60     node-reference-check.sh --accept: DSpark acceptance (tau at k 1/2/4/5) of the release's
+#                              draft on the reference model, 6 prompts x 256 greedy ids; waits for the background
+#                              conversion below; last and gated: mpk-dspark4 measured it on 2026-10-28, so it runs
+#                              only when the budget has room (DSPARK-ACCEPT:)
 #   collect        3    10     node-collect.sh final, WS=MODEL_DIR (COLLECT final:)
 #
 # The world-4 megakernel steps ($MEGAKERNEL below) need the self-test's PASS: the megakernel is
@@ -71,9 +75,9 @@
 # exports MPK_ALLREDUCE=oneshot (the one-shot P2P allreduce) to those steps; else they keep the default, nvls. The
 # choice prints as `NODE-RUN3: allreduce <nvls|oneshot> (<why>)` after step 2. hop is world 1, no collective.
 # Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [310] counts from NODE_T0 and only decides the gated steps
-# (accept, ref-full, profile-prefetch, bench-local): each runs when T+now, its estimate and the later ungated steps'
-# fit. At the default 310, with the estimates met, profile-prefetch runs (it needs T+305) and bench-local is the one
-# skipped (it would need T+330); NODE_RUN3_BUDGET_MIN=330 runs both.
+# (ref-full, profile-prefetch, bench-local, accept): each runs when T+now, its estimate and the later ungated steps'
+# fit. At the default 310, with the estimates met, bench-local ends at T+304 and accept is the one skipped (it would
+# need T+352); NODE_RUN3_BUDGET_MIN=352 runs it too.
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
 # replaces a step's command, run with bash -c; NODE_RUN3_TIMEOUT_S, when set, is every step's timeout in seconds. The
 # desktop proof stubs the steps with them (tests/mpk/test_node_run3.py). --cpu goes to node-run.sh.
@@ -106,6 +110,7 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
   "alpha-split|1|4|^NVSHMEM-ALPHA-SPLIT: "
   "rank-cache|3|15|^RANK-CACHE: "
   "dspark|15|30|^DSPARK-STEP: "
+  "dspark-k|22|40|^DSPARK-K: [A-Z]"
   "dspark-profile|15|30|^MPK-PROFILE dspark: "
   "bench|25|95|^NODE-RUN four: "
   "bench-tp|25|45|^NODE-RUN four: "
@@ -113,16 +118,16 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
   "ref-l2|15|25|^REFERENCE-CHECK: "
   "ref-l4|10|15|^REFERENCE-CHECK layers 4: "
   "index-fp4|8|20|^INDEX-FP4-PROOF: "
-  "accept|45|60|^DSPARK-ACCEPT: [A-Z]"
   "bench-tile512|25|45|^NODE-RUN four: "
   "hop|5|10|^HOP-LATENCY: "
   "ref-full|40|45|^REFERENCE-CHECK full: "
   "profile-prefetch|20|30|^NEXT-PREFETCH-AB: [A-Z]"
   "bench-local|25|95|^BENCH-eight-W4A8: "
+  "accept|45|60|^DSPARK-ACCEPT: [A-Z]"
   "collect|3|10|^COLLECT final: "
 )
-GATED="accept ref-full profile-prefetch bench-local"  # run only when the budget holds them, in plan order
-MEGAKERNEL="ref-l2 ref-l4 ref-full profile profile-prefetch bench dspark dspark-profile bench-tile512 bench-tp"  # world 4: need the self-test
+GATED="ref-full profile-prefetch bench-local accept"  # run only when the budget holds them, in plan order
+MEGAKERNEL="ref-l2 ref-l4 ref-full profile profile-prefetch bench dspark dspark-k dspark-profile bench-tile512 bench-tp"  # world 4: need the self-test
 ALPHA_JSON=$RUN/alpha-measured-4xh200.json
 command_of() {  # the step's command, for bash -c
   local over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$1")"
@@ -170,7 +175,9 @@ command_of() {  # the step's command, for bash -c
       [[ "$1" == bench-tp ]] && env="MPK_MOE_LAYOUT=tp RANK_CACHE=$(printf %q "$RANK_CACHE_TP") " && \
         echo -n "flock $(printf %q "$RANK_CACHE_TP.lock") true && "
       echo "$clean ${env}NODE_T0=\$(date +%s) BENCH_WARMUP=2 NODE_RUN_BENCH='bash scripts/bench-eight-w4a8.sh --world 4 --model \"\$RANK_CACHE\"$alpha' bash scripts/node-run.sh four $CPU --bench-only" ;;
-    dspark) echo "DSPARK_BASE=1 bash scripts/node-dspark.sh" ;;
+    dspark) echo "NODE_RUNS=$(printf %q "$RUN") DSPARK_BASE=1 bash scripts/node-dspark.sh" ;;
+    dspark-k) echo "NODE_RUNS=$(printf %q "$RUN") DSPARK_BASELINE=\"\$(ls $(printf %q "$RUN")/node-dspark-*/base/result.json" \
+                   "2>/dev/null | head -n 1)\" bash scripts/node-dspark-k.sh" ;;
     dspark-profile) echo "NODE_RUNS=$(printf %q "$RUN") bash scripts/node-profile.sh --dspark" ;;
     bench-local) echo "$clean NODE_T0=\$(date +%s) BENCH_WARMUP=2 W4A8_DIAG_LOCAL_ALLREDUCE=1 bash scripts/node-run.sh four $CPU --bench-only" ;;
     collect) echo "WS=$MODEL_DIR SRC=$REPO bash scripts/node-collect.sh final" ;;
@@ -221,9 +228,9 @@ for i in "${!STEPS[@]}"; do
       status=TIMEOUT line="killed after $limit s${line:+; last: $line}"
     elif [[ "$name" == collect ]]; then
       [[ $rc == 0 && "$line" =~ ^COLLECT\ final:\ [0-9a-f]{32}\  ]] && status=PASS || status=FAIL
-    elif [[ "$line" =~ :\ PASS( |$) ]]; then
+    elif [[ "$line" =~ ^[^:]*:\ PASS( |$) ]]; then
       status=PASS
-    elif [[ "$line" =~ :\ SKIP( |$) ]]; then  # the step's own SKIP, naming what it lacks
+    elif [[ "$line" =~ ^[^:]*:\ SKIP( |$) ]]; then  # the step's own SKIP, naming what it lacks
       status=SKIP
     else
       status=FAIL
