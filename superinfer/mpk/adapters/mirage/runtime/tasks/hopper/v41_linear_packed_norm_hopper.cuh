@@ -144,6 +144,14 @@ __device__ __forceinline__ void
     }
   }
   constexpr size_t MMA_OFFSET = ROWS_OFFSET + (BATCH * K * sizeof(T) + 15) / 16 * 16;
+#if defined(MPK_TARGET_CC)
+  // the runtime build (persistent_kernel.py's -DMPK_TARGET_CC; runtime_header.h comes before the task headers): the
+  // norm region, the rows and the mma's sums within the worker's dynamic shared memory. Standalone harnesses size
+  // their own launch.
+  static_assert(MMA_OFFSET + v41_linear_fp8_mma_smem<BATCH, ROWS>(NUM_THREADS / NUM_THREADS_PER_WARP) <=
+                    mirage::runtime::MAX_DYNAMIC_SHARED_MEMORY_SIZE,
+                "v41_linear_packed_norm: norm region + rows + mma sums exceed MAX_DYNAMIC_SHARED_MEMORY_SIZE");
+#endif
   v41_linear_packed_hopper_impl<T, BATCH, ROWS, K, FMT, K, OUT_STRIDE, 0, 0, MMA_OFFSET>(
       rows, w_ptr, s_ptr, nullptr, output_ptr, num_rows);
 }
