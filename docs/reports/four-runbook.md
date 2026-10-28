@@ -109,7 +109,7 @@ through with equal md5.
 
 ## Run 3: the whole node plan, `scripts/node-run3.sh`
 
-Run 3 replaced step 5's single bench with one command that runs the steps in order; for run 4 it runs nineteen. Each step has its own timeout
+Run 3 replaced step 5's single bench with one command that runs the steps in order; for run 4 it runs twenty. Each step has its own timeout
 and its own verdict line, and the plan goes on past a FAIL or a timeout. Steps 1–5 above and 6–8 stay as they are.
 In step 5, start this instead:
 
@@ -124,7 +124,7 @@ It prints the plan first, then `STEP <n> <name>: …` as each step starts and en
 | # | step | est min | timeout min | command | verdict line |
 |---|---|---|---|---|---|
 | 1 | setup | 25 | 35 | `node-run.sh four --setup-only` (the T+30 gate as above) | `NODE-RUN four: PASS setup: …` |
-| 2 | selftest | 2 | 5 | `nvshmem-selftest.sh`; job connectivity must be 1 (P2P with atomics), or the P2P-only megakernel's init_kernel traps: without its PASS, the world-4 megakernel steps (6–12, 15, 17) are SKIP naming its line | `NVSHMEM-SELFTEST:` |
+| 2 | selftest | 2 | 5 | `nvshmem-selftest.sh`; job connectivity must be 1 (P2P with atomics), or the P2P-only megakernel's init_kernel traps: without its PASS, the world-4 megakernel steps (6–12, 15, 17, 18) are SKIP naming its line | `NVSHMEM-SELFTEST:` |
 | 3 | alpha | 3 | 6 | `WORLD=4 nvshmem-alpha.sh`, report `<run>/alpha-measured-4xh200.json` | `NVSHMEM-ALPHA:` |
 | 4 | alpha-split | 1 | 4 | `WORLD=4 nvshmem-alpha.sh --variant split`: the oneshot allreduce (1x5120 bf16) timed as put + signal + wait only, as pack + put + wait, and whole, in one launch; it sizes how much of the in-graph allreduce is NVLink put latency (lever f: producers push their tiles, the AR task only waits and sums) | `NVSHMEM-ALPHA-SPLIT:` (after `NVSHMEM-ALPHA put`, `pack-put` and `full` lines) |
 | 5 | rank-cache | 3 | 15 | `bench-eight-w4a8.sh --fetch-only --world 4` into RANK_CACHE: the rank manifests the reference checks read (in run 3 they ran before the bench had built them) | `RANK-CACHE:` |
@@ -140,8 +140,9 @@ It prints the plan first, then `STEP <n> <name>: …` as each step starts and en
 | 15 | bench-tile512 | 25 | 45 | the bench with `MPK_ALLREDUCE_TILE_COLS=512` | `NODE-RUN four:` |
 | 16 | hop | 5 | 10 | `hop_latency --out <run>/hop`: the megakernel's per-hop handoff, world 1, a chain and a 128-wide fan | `HOP-LATENCY:` |
 | 17 | ref-full | 40 | 45 | `node-reference-check.sh --full`, only if the budget still holds it and every later ungated step | `REFERENCE-CHECK full:` |
-| 18 | bench-local | 25 | 95 | the bench with `W4A8_DIAG_LOCAL_ALLREDUCE=1`, for the collective A/B; last, and gated by the budget like accept and ref-full | `BENCH-eight-W4A8: … DIAG …` |
-| 19 | collect | 3 | 10 | `node-collect.sh final` | `COLLECT final: <md5> …` |
+| 18 | profile-prefetch | 20 | 30 | `MPK_NEXT_PREFETCH=1 PROFILE_TAG=prefetch node-profile.sh` (patch 0046's next-layer weight prefetch, otherwise step 10's profile), then `prefetch_ab.py --off <step 10's run> --on <this run>`: per prefetched kind (q_b_proj, wv_group, o_proj, router_gate) the exec per task p50 and p90 off and on, the v41_prefetch task's own exec, and the step; gated by the budget like accept and ref-full | `NEXT-PREFETCH-AB:` |
+| 19 | bench-local | 25 | 95 | the bench with `W4A8_DIAG_LOCAL_ALLREDUCE=1`, for the collective A/B; last, and gated by the budget like accept and ref-full | `BENCH-eight-W4A8: … DIAG …` |
+| 20 | collect | 3 | 10 | `node-collect.sh final` | `COLLECT final: <md5> …` |
 
 When setup passes, the plan starts the backbone's reference conversion in the background:
 `node-reference-check.sh --convert-only`, with its log in `<run>/convert.log`. It uses only disk and RAM. The desktop
@@ -165,27 +166,29 @@ compressed-KV FP4 (`L4-kv-*`, SI_CPU_KV_FP4=1): about 60 min and 2 × 30 GB RSS 
 
 After every step the plan prints `PULL <n> <step>: <log> <dirs>`: the step's log and the run directories it wrote
 (the nested node-run, reference and profile ones). The desktop can copy them as the plan goes, without waiting for
-step 19. Run 3's node vanished with 1 GB uncollected. Each step's log starts with `COMMAND: <the command it ran>`.
+step 20. Run 3's node vanished with 1 GB uncollected. Each step's log starts with `COMMAND: <the command it ran>`.
 A file the log names stands for its directory, so accept's PULL line names `REF_HOME/runs/accept-<time>/` with
 accept.json and routes.json (run 3's accept.json was never pulled). The final collect also carries
 `REF_HOME/runs` as `ref-runs/`, without checkpoints.
 The background jobs have no step of their own: before the summary, `PULL background: …` names convert.log,
 tp-cache.log, act-quant.log and `<run>/act-quant/` (the L2, L4 and L4-kv json the act_quant scoring reads).
 
-The estimates add up to 200 min without the three budget-gated steps (accept, ref-full, bench-local) and 310 min with
-them. Copying the source in and pulling the tarball out add about 15 min. At $23.93/h that is about $86 (215 min) or
-$130 (325 min); at the $14.90/h of the last France host, $53 or $81. This is longer than stage four's T+130, so
-size the rental to the plan. `NODE_RUN3_BUDGET_MIN` (default 310, counted from `NODE_T0`) only decides the gated steps,
-accept, ref-full and bench-local, in that order: each runs when T+now, plus its estimate, plus the later steps' estimates without the other
-gated ones fit in the budget. Otherwise it is `SKIP no time: …`. With the estimates met, accept starts at T+167
-and needs 167 + 45 + 33 = 245; ref-full starts at T+242 and needs 285; bench-local starts at T+282 and needs 310. The
-default 310 holds all three with no minute to spare: bench-local, last, is the first to go when an earlier step runs long.
+The estimates add up to 200 min without the four budget-gated steps (accept, ref-full, profile-prefetch, bench-local)
+and 330 min with them; the default budget runs 310 of them. Copying the source in and pulling the tarball out add
+about 15 min. At $23.93/h that is about $86 (215 min) or $130 (325 min); at the $14.90/h of the last France host, $53
+or $81. This is longer than stage four's T+130, so size the rental to the plan. `NODE_RUN3_BUDGET_MIN` (default 310,
+counted from `NODE_T0`) only decides the gated steps, accept, ref-full, profile-prefetch and bench-local, in that
+order: each runs when T+now, plus its estimate, plus the later steps' estimates without the other gated ones fit in the
+budget. Otherwise it is `SKIP no time: …`. With the estimates met, accept starts at T+167 and needs 167 + 45 + 33 =
+245; ref-full starts at T+242 and needs 285; profile-prefetch starts at T+282 and needs 305; bench-local would start at
+T+302 and need 330, so at the default 310 it is skipped: it is the first to go, and profile-prefetch the next when an
+earlier step runs long. `NODE_RUN3_BUDGET_MIN=330` runs both.
 A timeout is the step's own cap, not the plan's. Nothing in the plan destroys the instance:
 the coordinator destroys it at the rented time, whatever is still running.
 
-Step 18's evidence check refuses the DIAG console (the `faithful` row), so its nested `NODE-RUN four:` line is a FAIL.
+Step 19's evidence check refuses the DIAG console (the `faithful` row), so its nested `NODE-RUN four:` line is a FAIL.
 That is expected: the step's verdict is the bench line. The A/B result is the difference between step 8's ITL and
-step 18's ITL. Steps 9 and 15 are A/Bs against step 8 the same way: the MoE layout, and the allreduce tile width.
+step 19's ITL. Steps 9 and 15 are A/Bs against step 8 the same way: the MoE layout, and the allreduce tile width.
 
 The steps run by value, so a node that dies mid-plan has done the important ones: the DSpark step (6) and its profile (7),
 the bench (8) and its TP A/B (9), the profile (10), then the reference checks. The DSpark step runs before accept, so copy an
@@ -193,16 +196,16 @@ earlier accept run (run 3's `REF_HOME/runs/accept-*`) onto the node before the p
 prompts and their reference drafts; otherwise it decodes one seeded prompt.
 
 The end is a table with one row per step: step, status (PASS / FAIL / TIMEOUT / SKIP), estimated min, measured min,
-and the verdict line. The same table is kept in `<run>/summary.tsv` as the steps end, so step 19's tarball holds
-steps 1–18. The last line is `NODE-RUN3: <n> PASS, <n> FAIL, <n> TIMEOUT, <n> SKIP of 19 steps in <min> min; <run>`.
+and the verdict line. The same table is kept in `<run>/summary.tsv` as the steps end, so step 20's tarball holds
+steps 1–19. The last line is `NODE-RUN3: <n> PASS, <n> FAIL, <n> TIMEOUT, <n> SKIP of 20 steps in <min> min; <run>`.
 Each step's log is `<run>/<n>-<step>.log`, and the nested node-run directories sit inside the run directory. Pull
-the tarball from step 19 as in step 6. If the plan is cut short before step 19, run `node-collect.sh final` by hand.
+the tarball from step 20 as in step 6. If the plan is cut short before step 20, run `node-collect.sh final` by hand.
 
 Desktop proof: `NODE_RUN_<STEP>` (for example `NODE_RUN_SETUP`, `NODE_RUN_REF_L2`, `NODE_RUN_BENCH_LOCAL`)
 replaces a step's command, and `NODE_RUN3_TIMEOUT_S` sets every step's timeout. In `tests/mpk/test_node_run3.py`:
 
 - a stubbed plan with a FAIL, a timeout and a budget too small for accept and ref-full ends
-  `NODE-RUN3: 14 PASS, 1 FAIL, 1 TIMEOUT, 3 SKIP of 19 steps`;
+  `NODE-RUN3: 15 PASS, 1 FAIL, 1 TIMEOUT, 3 SKIP of 20 steps`;
 - with `--cpu`, the real setup fails at the T+30 gate naming the cards. Both real benches fail by name in the bench's
   preflight, and the plan still runs every step after them.
 

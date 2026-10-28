@@ -21,19 +21,22 @@
 # --dspark profiles the DSpark step graph the same way: node-dspark.sh with DSPARK_BASE=0 and DSPARK_OUT [64] on its
 # prompts, one launch a prompt, so prompts 2, 4, 6 are recorded (its run dir, the rank logs and the kernel dirs, under
 # <run dir>); an "iteration" is then one verify-and-draft pass. Its lines read `MPK-PROFILE dspark: ...`.
+# PROFILE_TAG=<name> names a variant the same way (`MPK-PROFILE <name>: ...`, node-<name>-profile-<time>): the env it
+# runs under is the variant, e.g. MPK_NEXT_PREFETCH=1 PROFILE_TAG=prefetch. The PASS line is kept as <run dir>/verdict.txt.
 set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
 source scripts/node-env.sh
 DSPARK=0
 case "${1:-}" in --dspark) DSPARK=1 ;; "") ;; *) echo "usage: $0 [--dspark]" >&2; exit 2 ;; esac
-TAG=MPK-PROFILE$( ((DSPARK)) && echo " dspark")
+NAME=$( ((DSPARK)) && echo dspark || echo "${PROFILE_TAG:-}")  # PROFILE_TAG: a variant's name (MPK_NEXT_PREFETCH=1: prefetch)
+TAG=MPK-PROFILE${NAME:+ $NAME}
 MODEL_DIR=${MODEL_DIR:-/workspace}
 export W4A8_LOCAL_DIR=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash-1017}
 RANK_CACHE=${RANK_CACHE:-$MODEL_DIR/rank-cache}
 export W4A8_DROP_ENGRAM=${W4A8_DROP_ENGRAM:-1} MPK_PROFILE=1 MPK_PROFILE_MB=${MPK_PROFILE_MB:-2048}
 export BENCH_PROMPT=64 BENCH_OUT=32 BENCH_WARMUP=${BENCH_WARMUP:-1} BENCH_REPS=${BENCH_REPS:-2}
-export RUNS=${NODE_RUNS:-$REPO/lab/runs}/node-$( ((DSPARK)) && echo dspark-)profile-$(date -u +%Y%m%dT%H%M%SZ)
+export RUNS=${NODE_RUNS:-$REPO/lab/runs}/node-${NAME:+$NAME-}profile-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$RUNS" || { echo "$TAG: FAIL cannot create $RUNS"; exit 1; }
 fail() { echo "$TAG: FAIL $*"; exit 1; }
 
@@ -95,4 +98,4 @@ else
   echo "$TAG raw: none (no task_graph_rank0.json with a profile_rank0.bin under $bench)"
 fi
 cost=$("$PY" -c "print(f'{100 * ($on - $off) / $off:+.1f}%')")
-echo "$TAG: PASS $off ms off, $on ms on per position ($cost); rank 0 $path; $RUNS"
+echo "$TAG: PASS $off ms off, $on ms on per position ($cost); rank 0 $path; $RUNS" | tee "$RUNS/verdict.txt"
