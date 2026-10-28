@@ -178,6 +178,13 @@ REGISTRY: tuple[Flag, ...] = (
         off_identity="bit-identical: unset or 64, the R1 and R6 task_graph_rank0.json byte for byte T9 (a)'s (6384098e); 32 reassociates the merge's fp32 sums",
     ),
     Flag(
+        name="MPK_HC_DEFER",
+        default="0",
+        owner="si-green",
+        changes="1: each attention site's hc_split registers after its q_a_kv, so q_a_kv's tasks stop queueing behind it on their workers (wire.hc_defer; ordering only)",
+        off_identity="bit-identical: hc_defer returns the steps unchanged, so registration, the task graph and the generated code are main's; on is bit-identical by construction (the same tasks and dataflow, the task graphs compared in its commit)",
+    ),
+    Flag(
         name="MPK_MARKOV_FUSED",
         default="0",
         owner="si-green",

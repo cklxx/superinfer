@@ -500,6 +500,46 @@ def store_fusions(plan: Any) -> dict[int, Any]:
     return out
 
 
+HC_DEFER_GROUP = ("hc_split_mixes", "hc_sinkhorn")
+
+
+def hc_defer(steps: list[tuple[Any, str, Callable[..., None]]]) -> list[tuple[Any, str, Callable[..., None]]]:
+    """MPK_HC_DEFER=1: each attention site's hc_split_mixes (with the hc_sinkhorn it runs, sinkhorn_fusions) registers
+    just before its attend_split instead of before attn_norm. It feeds only the site's hc_post and the next site's
+    hc_pre_apply, and it moves only if nothing it passes reads what it writes or writes what it touches, so the ops
+    and the dataflow stay the same: only task positions change. The runtime prelaunches a step's tasks round robin
+    (position p on worker (p - first) % W, each worker's queue in order: persistent_kernel.cuh execute_scheduler), and
+    an event's waiting tasks take consecutive positions in the order their producers registered. Before, the split's
+    tasks sat right before q_a_kv's, whose 128 tasks wrap onto the split's workers and queue behind it although the
+    split is ready later (after the prenorm); after, they follow q_a_kv's. The prenorm cannot move this way: it waits
+    on the same event as attn_norm. Default off (0) until a node A/B."""
+    if os.environ.get("MPK_HC_DEFER", "0") != "1":
+        return steps
+    out, i = list(steps), 0
+    while i < len(out):
+        j = i
+        while j < len(out) and out[j][0].name in HC_DEFER_GROUP and out[j][0].layer == out[i][0].layer:
+            j += 1
+        if out[i][0].name != HC_DEFER_GROUP[0]:
+            i += 1
+            continue
+        group = out[i:j]
+        touched = {key for op, *_ in group for key in (*op.inputs, *op.outputs)}
+        written = {key for op, *_ in group for key in op.outputs}
+        k = j
+        while k < len(out) and out[k][0].name not in ("attend_split", "hc_post"):
+            op = out[k][0]
+            if set(op.outputs) & touched or set(op.inputs) & written:
+                break
+            k += 1
+        if k > j and k < len(out) and out[k][0].name == "attend_split":
+            out[i:k] = out[j:k] + group
+            i = k
+        else:
+            i = j
+    return out
+
+
 def hc_row_grid(rows: int) -> tuple[int, int, int]:
     """The grid of hc_pre_apply, hc_split_mixes, hc_sinkhorn and hc_post (and their fusions) in an R-row plan:
     (1, R, 1), one task per row (patch 0035; every row's work is its own, so R rows take one row's time).
@@ -2676,7 +2716,7 @@ def _register(plan: Any, steps: list[tuple[Any, str, Callable[..., None]]], weig
         w.env, w.created, w.fed = env, created, fed  # one namespace: a later part reads an earlier part's outputs
         w.prefix = f"p{n}_" if n else ""
         wirings.append(w)
-        for op, _kernel, register in part_steps:
+        for op, _kernel, register in hc_defer(part_steps):
             register(w, op)
         _conf_cap_task(w)
         if spec_k is not None and "token" in env:  # the verify pass's argmax ids are the step's target ids
