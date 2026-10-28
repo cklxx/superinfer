@@ -44,11 +44,14 @@ Every rule below comes from a defect that reached main or a node. The incident i
   - the DSpark k=5 step graph at world 4, oneshot.
 - A PR that adds a code-generation branch (a switch, a row count, a world size, a batch > 1 path) lists in its body
   the `--compile-to` runs that take that branch, on and off, with their PASS lines.
+- Every other program a node script builds from core headers (`nvshmem-selftest`, `nvshmem-alpha` and its variants)
+  compiles in the gate too.
 - A SKIP is not a pass.
 - (#356: the hc_post batch > 1 line emitted `));` twice, and the cap exchange used NVSHMEM at world 1. Neither branch
-  was compiled by the gate.)
+  was compiled by the gate. #373: 0051's cap guard broke the standalone selftest and alpha builds, which the gate did
+  not build; on a node the selftest would have failed and every world-4 step after it would have been skipped.)
 - **Enforced:**
-  - gate `compile-sm90`, `compile-dspark-w1`, `compile-dspark-w4`;
+  - gate `compile-sm90`, `compile-dspark-w1`, `compile-dspark-w4`, `nvshmem-selftest`;
   - merge review of the PR body's compile list.
 
 ## C4. A task's parameters keep their meaning
@@ -80,6 +83,15 @@ Every rule below comes from a defect that reached main or a node. The incident i
 - The PR body names a mutant of the change that the check catches.
 - A check that cannot run off-node is listed as **not verified** with the node step that will run it.
 - A device-free check joins the gate.
+- A check must not pass when nothing ran:
+  - every kernel launch in a harness is followed by a `cudaGetLastError` check, and a launch that needs more than
+    48 KiB of dynamic shared memory opts in first;
+  - a non-zero exit code from any step it runs (nvcc, mpirun, a child process) is a FAIL, even after result lines;
+  - zero cases, zero passes or zero compared values is a FAIL, not a PASS;
+  - a harness that waits across CTAs either launches cooperatively or proves the CTAs are co-resident.
+- A check covers the row counts the plans emit (R1, R6 and the prefill rows, R8 today), not only R1.
+- (2026-10-28: the q_b harness reported a FAIL at R8 because its launch needed 51,232 B without the opt-in and no
+  check caught the launch error; 0056's first harness could PASS after a failed mpirun and with `--passes 0`.)
 - **Enforced:** merge review; the gate for device-free checks.
 
 ## C7. Native builds are hermetic
@@ -108,9 +120,27 @@ Every rule below comes from a defect that reached main or a node. The incident i
 
 - Step-time models, hop counts and per-kind tables use graphs registered with `--seq-len 2048` (or the run's real
   context) and the H200 per-kind table measured on current kernels.
+- Probes and harnesses use the release shapes (H 5120, I 2304, 384 experts, top 6; `config.json` and the shard
+  headers), and say so.
 - A number taken from an older kernel or a toy-context graph is labelled as such.
 - (T9: the "1 attend_split per layer, 31.8 µs" premise came from a toy-context graph and the pre-mma kernel.)
 - **Enforced:** merge review of PR bodies and reports.
+
+## C10. Every number carries its source, and dies with it
+
+- A number in a PR body, a report or a message to the user is labelled `MEASURED` (the file, the GPU, the shape and
+  the sample count) or `MODEL` (the script, the graph and the price set).
+- A correction factor in a model script (a `--set` price, a credit, a scale) names the measurement it came from on the
+  same line.
+- When a measurement is found wrong, its owner greps for every consumer of it (model scripts, reports, briefs,
+  memory) the same day, and lists what changed. The numbers derived from it are withdrawn, not left standing.
+- A headline number (a step time, a gain, a percentage of a budget) is re-derived by a second worker before it is
+  reported as a result.
+- (2026-10-28: a probe with the wrong hidden size, 7168, produced a "91% cp.async wait" figure and a W13 x0.70
+  credit. The credit sat in pic.sh for a day and every R6 number carried it: R6 read 10.65 ms instead of 11.50, and
+  F4 work/128 4.27 instead of 4.78 against the 4.09 budget. The probe's timer also enclosed math, and the GPU was
+  taken to be a 4070 Ti, not a Ti SUPER.)
+- **Enforced:** merge review of PR bodies and reports; the coordinator does not forward an unlabelled number.
 
 ## PR body template
 
