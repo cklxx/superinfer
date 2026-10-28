@@ -18,11 +18,23 @@ constexpr int LO = MOE_LO, LOCAL = MOE_LOCAL, ROWS = 64, LK = LIN_K, LN = LIN_N;
 #ifndef MOE_FP8
 #define MOE_FP8 0  // 1: the SwiGLU W13 reads x as FP8 rows (v41_fp8_row_bytes), patch 0047
 #endif
-#if MOE_FP8  // the header's FP8 template argument and FP8 row size, named only here, so --baseline builds older headers
+#ifndef MOE_SPLIT
+#define MOE_SPLIT 0  // 1: also the SwiGLU W13 at MPK_MOE_SPLIT=active (patch 0049): moe_act_split_run, moe_split_cover
+#endif
+// the header's FP8 and SPLIT template arguments and FP8 row size, named only here, so --baseline builds older headers
+#if MOE_FP8 || MOE_SPLIT
 #define MOE_FP8_ARG(mode) , mode
-#define MOE_ROW_BYTES(k) kernel::v41_fp8_row_bytes(k)
 #else
 #define MOE_FP8_ARG(mode)
+#endif
+#if MOE_SPLIT
+#define MOE_SPLIT_ARG(on) , on
+#else
+#define MOE_SPLIT_ARG(on)
+#endif
+#if MOE_FP8
+#define MOE_ROW_BYTES(k) kernel::v41_fp8_row_bytes(k)
+#else
 #define MOE_ROW_BYTES(k) ((k) * 2)
 #endif
 constexpr size_t X_ROW_BYTES = MOE_ROW_BYTES(HID);  // the SwiGLU W13's x row
@@ -41,15 +53,17 @@ __global__ void moe_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s
 constexpr int ACT_ROWS = 32;  // output columns a SwiGLU task writes
 
 // the MoE's SwiGLU task at COLS output columns (wire's width: 32 at R 1, 144 at R 5, 192 at R 6 on a world-4 rank);
-// FP8: the header's mode (2: actq out, 1: the FP8 mma with a bf16 act out, the check's reference for 2)
-template <int B, int COLS, int FP8 = MOE_FP8 ? 2 : 0>
+// FP8: the header's mode (2: actq out, 1: the FP8 mma with a bf16 act out, the check's reference for 2); SPLIT:
+// the active split (COLS the most a task takes), out whole
+template <int B, int COLS, int FP8 = MOE_FP8 ? 2 : 0, int SPLIT = 0>
 __global__ void moe_act_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s, int const *routing,
                                int const *mask, bfloat16 *out, int num_rows, float limit) {
   constexpr int STRIDE = EXPERTS < B * TOPK ? EXPERTS : B * TOPK;
   size_t const by = blockIdx.y;
   kernel::v41_moe_packed_hopper_impl<bfloat16, B, COLS, HID, kernel::V41_PACKED_FP4, 2 * INTER, EXPERTS, TOPK,
-                                     STRIDE, true, LO, LOCAL, 1, MOE_AQ && !FP8 MOE_FP8_ARG(FP8)>(x, w, s, routing, mask,
-                                                                 FP8 == 2 ? out : out + by * COLS,  // actq: whole
+                                     STRIDE, true, LO, LOCAL, 1,
+                                     MOE_AQ && !FP8 MOE_FP8_ARG(FP8) MOE_SPLIT_ARG(SPLIT)>(x, w, s, routing, mask,
+                                                                 FP8 == 2 || SPLIT ? out : out + by * COLS,  // whole
                                                                  blockIdx.x, num_rows, blockIdx.y, limit);
 }
 
@@ -169,7 +183,7 @@ extern "C" int linear_run(int batch, void const *x, void const *w, void const *s
   return -1;
 }
 
-template <int B, int COLS, int FP8 = MOE_FP8 ? 2 : 0>
+template <int B, int COLS, int FP8 = MOE_FP8 ? 2 : 0, int SPLIT = 0>
 static int moe_act(void const *x, void const *w, void const *s, int const *routing, int const *mask, void *out,
                    int num_rows, int threads, float limit) {
   constexpr int STRIDE = EXPERTS < B * TOPK ? EXPERTS : B * TOPK;
@@ -181,9 +195,9 @@ static int moe_act(void const *x, void const *w, void const *s, int const *routi
   float ms = 0.0f;
   // the mma path's rings and sums (v41_moe_w13_act_mma_smem, 52 KB at 256 threads); a fixed size, so --baseline builds
   size_t const smem = 96 * 1024;
-  cudaFuncSetAttribute(moe_act_kernel<B, COLS, FP8>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+  cudaFuncSetAttribute(moe_act_kernel<B, COLS, FP8, SPLIT>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
   int rc = run([&] {
-    moe_act_kernel<B, COLS, FP8><<<dim3(STRIDE, INTER / COLS), threads, smem>>>(
+    moe_act_kernel<B, COLS, FP8, SPLIT><<<dim3(STRIDE, INTER / COLS), threads, smem>>>(
         (bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds, (int const *)dr, (int const *)dm,
         (bfloat16 *)dout, num_rows, limit);
   }, 0, &ms);
@@ -212,19 +226,32 @@ static int linear_act(void const *x, void const *w, void const *s, void *out, in
   return rc;
 }
 
-template <int FP8 = MOE_FP8 ? 2 : 0>
+template <int FP8 = MOE_FP8 ? 2 : 0, int SPLIT = 0>
 static int moe_act_cases(int batch, int cols, void const *x, void const *w, void const *s, int const *routing,
                          int const *mask, void *out, int num_rows, int threads, float limit) {
+  if constexpr (SPLIT) {
+    if (cols == INTER) {  // one column task a slot: T = the stride, so each expert's chunks are many groups wide
+      switch (batch) {
+        case 1: return moe_act<1, INTER, FP8, 1>(x, w, s, routing, mask, out, num_rows, threads, limit);
+        case 4: return moe_act<4, INTER, FP8, 1>(x, w, s, routing, mask, out, num_rows, threads, limit);
+        case 5: return moe_act<5, INTER, FP8, 1>(x, w, s, routing, mask, out, num_rows, threads, limit);
+        case 6: return moe_act<6, INTER, FP8, 1>(x, w, s, routing, mask, out, num_rows, threads, limit);
+        case 8: return moe_act<8, INTER, FP8, 1>(x, w, s, routing, mask, out, num_rows, threads, limit);
+      }
+      return -1;
+    }
+  }
   switch (batch * 1000 + cols) {
-    case 1032: return moe_act<1, ACT_ROWS, FP8>(x, w, s, routing, mask, out, num_rows, threads, limit);
-    case 4032: return moe_act<4, ACT_ROWS, FP8>(x, w, s, routing, mask, out, num_rows, threads, limit);
-    case 8032: return moe_act<8, ACT_ROWS, FP8>(x, w, s, routing, mask, out, num_rows, threads, limit);
-#if MOE_FP8  // actq needs whole 32-groups a task: R 5 at 192 columns
-    case 5192: return moe_act<5, 192, FP8>(x, w, s, routing, mask, out, num_rows, threads, limit);
-#else
-    case 5144: return moe_act<5, 144, FP8>(x, w, s, routing, mask, out, num_rows, threads, limit);
+    case 1032: return moe_act<1, ACT_ROWS, FP8, SPLIT>(x, w, s, routing, mask, out, num_rows, threads, limit);
+    case 4032: return moe_act<4, ACT_ROWS, FP8, SPLIT>(x, w, s, routing, mask, out, num_rows, threads, limit);
+    case 8032: return moe_act<8, ACT_ROWS, FP8, SPLIT>(x, w, s, routing, mask, out, num_rows, threads, limit);
+#if MOE_FP8 || MOE_SPLIT  // actq and SPLIT need whole 32-groups a task: R 5 at 192 columns
+    case 5192: return moe_act<5, 192, FP8, SPLIT>(x, w, s, routing, mask, out, num_rows, threads, limit);
 #endif
-    case 6192: return moe_act<6, 192, FP8>(x, w, s, routing, mask, out, num_rows, threads, limit);
+#if !MOE_FP8
+    case 5144: return SPLIT ? -1 : moe_act<5, 144, FP8>(x, w, s, routing, mask, out, num_rows, threads, limit);
+#endif
+    case 6192: return moe_act<6, 192, FP8, SPLIT>(x, w, s, routing, mask, out, num_rows, threads, limit);
   }
   return -1;
 }
@@ -239,6 +266,32 @@ extern "C" int moe_act_run(int batch, int cols, void const *x, void const *w, vo
 extern "C" int moe_act_ref_run(int batch, int cols, void const *x, void const *w, void const *s, int const *routing,
                                int const *mask, void *out, int num_rows, int threads, float limit) {
   return moe_act_cases<1>(batch, cols, x, w, s, routing, mask, out, num_rows, threads, limit);
+}
+#endif
+
+#if MOE_SPLIT
+// the same task at MPK_MOE_SPLIT=active (FP8 builds: actq): every live, held slot's act as moe_act_run's, byte for
+// byte; another rank's slots untouched
+extern "C" int moe_act_split_run(int batch, int cols, void const *x, void const *w, void const *s,
+                                 int const *routing, int const *mask, void *out, int num_rows, int threads,
+                                 float limit) {
+  return moe_act_cases<MOE_FP8 ? 2 : 0, 1>(batch, cols, x, w, s, routing, mask, out, num_rows, threads, limit);
+}
+
+// v41_moe_split_chunk over `tasks` tasks, n experts of `groups` groups: count [n * groups] the tasks that take each
+// (expert, group); the largest chunk, in groups
+extern "C" int moe_split_cover(int tasks, int groups, int n, int *count) {
+  int most = 0;
+  for (int i = 0; i < tasks; i++) {
+    int k, g0, g1;
+    if (kernel::v41_moe_split_chunk(i, n, tasks, groups, k, g0, g1)) {
+      for (int g = g0; g < g1; g++) {
+        count[k * groups + g]++;
+      }
+      most = g1 - g0 > most ? g1 - g0 : most;
+    }
+  }
+  return most;
 }
 #endif
 
