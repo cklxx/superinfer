@@ -49,6 +49,7 @@ Last commit date is the committer date from `git log -1 --format=%cs -- <path>`,
 | [h200-first-tokens.md](h200-first-tokens.md) | First synthetic-fixture device tokens and numerical limits. | historical record | 2026-10-26 |
 | [h200-run-2026-10-26.md](h200-run-2026-10-26.md) | Initial H200 compile/launch evidence and TMA failure. | historical record | 2026-10-26 |
 | [h200-w4a8-first-device-run.md](h200-w4a8-first-device-run.md) | First W4A8 device run and failed request determinism. | historical record | 2026-10-26 |
+| [h200x4-run6-2026-10-29.md](h200x4-run6-2026-10-29.md) | 4×H200 run 6 DSpark calibration: 221.4 tok/s at k=4, 218.3 at k=5 grid vs 166.3 whole; τ with `<think>`; H200 W13 emission A/B and device profiles. | current | 2026-10-29 |
 | [kv-block-reuse.md](kv-block-reuse.md) | Integrated historical KV block reuse snapshots. | historical record | 2026-10-27 |
 | [kx-candidate_index.md](kx-candidate_index.md) | SM90 candidate-index implementation delivery record. | historical record | 2026-10-25 |
 | [launch-readiness.md](launch-readiness.md) | Launch commands, budgets, prerequisites and untested boundaries. | current | 2026-10-27 |
