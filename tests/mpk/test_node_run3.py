@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -120,3 +121,49 @@ def test_run5_runs_its_nine_steps_in_plan_order_with_both_prompt_sets(tmp_path):
     done = subprocess.run(["bash", str(SCRIPT)], cwd=ROOT, capture_output=True, text=True, timeout=60,
                           env={**os.environ, "MODEL_DIR": str(tmp_path), "NODE_RUN3_STEPS": "setup bench-tp"})
     assert done.returncode == 1 and "NODE-RUN3: FAIL NODE_RUN3_STEPS names bench-tp, not a step of the plan" in done.stdout
+
+
+@pytest.mark.parametrize(("budget", "prefill_skip"), [({}, "SKIP"), ({"NODE_RUN3_BUDGET_MIN": "195"}, "PASS")])
+def test_calib_runs_topology_first_and_the_r1_profile_before_the_gated_prefill_skip(tmp_path, budget, prefill_skip):
+    """At the estimates prefill-skip starts at T+146 (146 + 45 + collect's 3 = 194): past the default budget 180, inside
+    195 (a minute of slack). NODE_T0 146 min ago stands for a run on its estimates; the plan is 194 min, 149 without
+    prefill-skip."""
+    stubs = {**STUBS, "NODE_RUN_TOPO": "echo 'NODE-TOPO: PASS 4 GPUs, all 12 peer links NVLink: GPU0 X NV18 NV18 NV18'",
+             "NODE_RUN_ALPHA_LL": "echo 'NVSHMEM-ALPHA-LL: SKIP nvshmem-alpha.sh has no --variant ll'",
+             "NODE_RUN_ACCEPT": "echo \"DSPARK-ACCEPT: PASS set $ACCEPT_SET\""}
+    t0 = str(int(time.time()) - 146 * 60)
+    done, status = run3(tmp_path, "--calib", NODE_RUN3_TIMEOUT_S="3", NODE_T0=t0, **budget, **stubs)
+    assert list(status) == ["topo", "setup", "selftest", "alpha", "alpha-ll", "rank-cache", "accept", "dspark",
+                            "dspark-profile", "profile", "prefill-skip", "collect"]
+    assert status["alpha-ll"] == "SKIP" and status["prefill-skip"] == prefill_skip
+    assert f"budget T+{budget.get('NODE_RUN3_BUDGET_MIN', 180)}" in done.stdout
+    assert "DSPARK-ACCEPT: PASS set all" in done.stdout and "STEP 7 accept: T+146, timeout 3 s, est 60 min" in done.stdout
+    assert "NODE-RUN3: plan 194 min estimated with the budget-gated prefill-skip" in done.stdout
+
+
+def test_calib_ends_at_a_failed_topology_before_setup(tmp_path):
+    stubs = {**STUBS, "NODE_RUN_TOPO": "echo 'NODE-TOPO: FAIL 8 of 12 peer links not NVLink: GPU0 X NV18 SYS SYS'; exit 1"}
+    done, status = run3(tmp_path, "--calib", NODE_RUN3_TIMEOUT_S="3", **stubs)
+    assert status == {"topo": "FAIL"}
+    assert "NODE-RUN3: topo FAIL: the plan ends here, before setup; destroy the instance" in done.stdout
+
+
+@pytest.mark.parametrize(("links", "verdict"), [
+    ("NV18", "NODE-TOPO: PASS 4 GPUs, all 12 peer links NVLink: GPU0 X NV18 NV18 NV18 | GPU1 NV18 X NV18 NV18 | "
+             "GPU2 NV18 NV18 X NV18 | GPU3 NV18 NV18 NV18 X"),
+    ("pairs", "NODE-TOPO: FAIL 8 of 12 peer links not NVLink: GPU0 X NV18 SYS SYS | GPU1 NV18 X SYS SYS | "
+              "GPU2 SYS SYS X NV18 | GPU3 SYS SYS NV18 X — destroy the instance"),
+])
+def test_node_topo_reads_the_gpu_block_of_topo_m(tmp_path, links, verdict):
+    rows = [["X" if i == j else ("NV18" if links == "NV18" or i // 2 == j // 2 else "SYS") for j in range(4)]
+            for i in range(4)]
+    topo = "\tGPU0\tGPU1\tGPU2\tGPU3\tCPU Affinity\n" + "\n".join(
+        f"GPU{i}\t" + "\t".join(row) + "\t0-95\t0" for i, row in enumerate(rows))
+    (tmp_path / "bin").mkdir()
+    smi = tmp_path / "bin" / "nvidia-smi"
+    smi.write_text(f'#!/bin/bash\nprintf "%s\\n" "{topo}"\n')
+    smi.chmod(0o755)
+    done = subprocess.run(["bash", str(ROOT / "scripts/node-topo.sh")], capture_output=True, text=True, timeout=30,
+                          env={**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"})
+    assert done.stdout.strip().splitlines()[-1] == verdict
+    assert done.returncode == (0 if links == "NV18" else 1)

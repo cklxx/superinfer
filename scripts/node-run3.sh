@@ -98,12 +98,22 @@
 # refused). --run5 is the short plan of run 5 (~185 min): setup selftest rank-cache accept dspark dspark-k bench
 # ref-engram collect, with accept on the six prompts and the coding-agent set (ACCEPT_SET=all, <= 4096 ids each: 10
 # prompts, accept 60/75 min) and the DSpark steps on that run's prompts and reference (DSPARK_PROMPTS=all).
+# --calib is the short H200 calibration run (149 min estimated, 194 with prefill-skip), in this order: topo
+# (scripts/node-topo.sh, 1/2 min, NODE-TOPO:, before setup: on its FAIL the plan ends there, destroy the instance), setup
+# selftest alpha alpha-ll (WORLD=4 nvshmem-alpha.sh --variant ll, 2/5 min, NVSHMEM-ALPHA-LL:, its own SKIP when the script
+# has no ll variant, before patch 0056) rank-cache accept dspark dspark-profile profile prefill-skip collect: accept and
+# the DSpark steps on both prompt sets as --run5, the R1 profile before the gated prefill-skip, and NODE_RUN3_BUDGET_MIN
+# [180] (195 runs prefill-skip on the estimates).
 # REL, RANK_CACHE, MODEL_DIR [/workspace] and NODE_RUNS [lab/runs] as node-run.sh reads them.
 set -uo pipefail
 CPU=""
 RUN5=""
+CALIB=""
 for arg in "$@"; do
-  case "$arg" in --cpu) CPU=--cpu ;; --run5) RUN5=1 ;; *) echo "usage: $0 [--cpu] [--run5]" >&2; exit 2 ;; esac
+  case "$arg" in
+    --cpu) CPU=--cpu ;; --run5) RUN5=1 ;; --calib) CALIB=1 ;;
+    *) echo "usage: $0 [--cpu] [--run5 | --calib]" >&2; exit 2 ;;
+  esac
 done
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
@@ -155,6 +165,16 @@ if [[ -n "$RUN5" ]]; then  # run 5: the six and the agent set in accept, the DSp
   NODE_RUN3_STEPS=${NODE_RUN3_STEPS:-setup selftest rank-cache accept dspark dspark-k bench ref-engram collect}
   STEPS=("${STEPS[@]/#accept|45|60|/accept|60|75|}")  # 10 prompts x 256 ids, not 6
 fi
+if [[ -n "$CALIB" ]]; then  # the calibration run: its own order, the topology before anything is paid for
+  export ACCEPT_SET=all DSPARK_PROMPTS=all
+  BUDGET_MIN=${NODE_RUN3_BUDGET_MIN:-180}
+  STEPS+=("topo|1|2|^NODE-TOPO: " "alpha-ll|2|5|^NVSHMEM-ALPHA-LL: ")
+  calib=()
+  for want in topo setup selftest alpha alpha-ll rank-cache accept dspark dspark-profile profile prefill-skip collect; do
+    for s in "${STEPS[@]}"; do [[ "${s%%|*}" == "$want" ]] && calib+=("${s/#accept|45|60|/accept|60|75|}"); done
+  done
+  STEPS=("${calib[@]}")
+fi
 if [[ -n "${NODE_RUN3_STEPS:-}" ]]; then
   keep=()
   for want in $NODE_RUN3_STEPS; do
@@ -175,6 +195,10 @@ command_of() {  # the step's command, for bash -c
     selftest) echo "WORLD=4 SELFTEST_DIR=$RUN/selftest bash scripts/nvshmem-selftest.sh" ;;
     alpha) echo "WORLD=4 ALPHA_DIR=$RUN/alpha ALPHA_JSON=$ALPHA_JSON bash scripts/nvshmem-alpha.sh" ;;
     alpha-split) echo "WORLD=4 ALPHA_DIR=$RUN/alpha bash scripts/nvshmem-alpha.sh --variant split" ;;
+    alpha-ll) echo "if grep -q -- '--variant split|ll' scripts/nvshmem-alpha.sh; then WORLD=4 ALPHA_DIR=$RUN/alpha" \
+                   "bash scripts/nvshmem-alpha.sh --variant ll; else echo 'NVSHMEM-ALPHA-LL: SKIP nvshmem-alpha.sh has" \
+                   "no --variant ll (patch 0056 not merged)'; fi" ;;
+    topo) echo "WORLD=4 bash scripts/node-topo.sh" ;;
     rank-cache) echo "RUNS=$(printf %q "$RUN") W4A8_LOCAL_DIR=$(printf %q "$REL") bash scripts/bench-eight-w4a8.sh --fetch-only --world 4" \
                      "--model $(printf %q "$RANK_CACHE") && echo 'RANK-CACHE: PASS 4 rank manifests in $RANK_CACHE'" \
                      "|| { echo 'RANK-CACHE: FAIL bench-eight-w4a8.sh --fetch-only'; exit 1; }" ;;
@@ -325,6 +349,10 @@ THREADS=\$(nproc) FORCE_L4=1 nice -n 10 bash scripts/cpu-act-quant.sh"}
           done | sort -u | head -n 8 | tr '\n' ' ')
   echo "PULL $(( i + 1 )) $name: $log${dirs:+ $dirs}"
   [[ "$name" == selftest ]] && echo "NODE-RUN3: allreduce $ALLREDUCE ($why) for ${MEGAKERNEL// /, }"
+  if [[ "$name" == topo && "$status" != PASS ]]; then
+    echo "NODE-RUN3: topo $status: the plan ends here, before setup; destroy the instance"
+    break
+  fi
 done
 
 echo
