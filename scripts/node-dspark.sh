@@ -43,23 +43,27 @@ cache=$(dirname "$(ls -d "$RANK_CACHE"/rank-0 "$RANK_CACHE"/*/rank-0 2>/dev/null
 w=${DSPARK_WORLD:-4}
 [[ -d "$cache/rank-$(( w - 1 ))" && ! -d "$cache/rank-$w" ]] \
   || { echo "DSPARK-STEP: FAIL $cache is not a world-$w rank cache (rank-0..$(( w - 1 ))); set DSPARK_WORLD"; exit 1; }
+# every prompt must end in the release's generation prefix <｜Assistant｜><think> (node_reference.py thinkcheck): a python
+# with tokenizers, the repo's or the reference's
+TPY=""
+for py in "$PY" "$REF_HOME/venv/bin/python"; do "$py" -c 'import tokenizers' 2> /dev/null && TPY=$py && break; done
+think() { [[ -n "$TPY" ]] && "$TPY" scripts/node_reference.py thinkcheck --tokenizer "$REL/tokenizer.json" --prompts "$1"; }
 accept=$(ls -d "$REF_HOME"/runs/accept-* 2>/dev/null | tail -n 1)
-if [[ -n "$accept" && -f "$accept/prompts.json" ]]; then
+if [[ -n "$accept" && -f "$accept/prompts.json" ]] && think "$accept/prompts.json"; then
   args+=(--prompts "$accept/prompts.json")
   [[ -f "$accept/accept.json" ]] && args+=(--reference "$accept/accept.json")
   echo "DSPARK-STEP prompts: $accept"
 else
-  # no accept run on this node yet (it runs later in node-run3): the same six prompts, tokenized here, so the
-  # non-speculative comparison runs on them; the reference-greedy prefix waits for an accept run
-  for py in "$PY" "$REF_HOME/venv/bin/python"; do
-    "$py" -c 'import tokenizers' 2> /dev/null && "$py" scripts/node_reference.py prompts --tokenizer "$REL/tokenizer.json" \
-      --to "$RUN/prompts.json" && break
-  done
-  if [[ -s "$RUN/prompts.json" ]]; then
+  # no accept run on this node yet (it runs later in node-run3), or one whose prompts predate <think>: the same six
+  # prompts, tokenized here, so the non-speculative comparison runs on them; the reference-greedy prefix waits for an
+  # accept run on them
+  [[ -n "$accept" ]] && echo "DSPARK-STEP prompts: $accept's prompts fail the THINK-CHECK (or no tokenizers); not used"
+  if [[ -n "$TPY" ]] && "$TPY" scripts/node_reference.py prompts --tokenizer "$REL/tokenizer.json" \
+       --to "$RUN/prompts.json" && think "$RUN/prompts.json"; then
     args+=(--prompts "$RUN/prompts.json")
-    echo "DSPARK-STEP prompts: no accept run under $REF_HOME/runs; the accept prompts in $RUN/prompts.json, no reference"
+    echo "DSPARK-STEP prompts: no accept run with <think> under $REF_HOME/runs; the accept prompts in $RUN/prompts.json, no reference"
   else
-    echo "DSPARK-STEP prompts: no accept run under $REF_HOME/runs and no tokenizers; one seeded prompt of ${DSPARK_PROMPT:-2048} ids"
+    echo "DSPARK-STEP prompts: no accept run under $REF_HOME/runs and no tokenizers; one seeded prompt of ${DSPARK_PROMPT:-2048} ids (ending <｜Assistant｜><think>)"
   fi
 fi
 start=$(date +%s)

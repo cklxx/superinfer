@@ -124,17 +124,34 @@ class Refused(Exception):
 
 # -- the measurement -----------------------------------------------------------------------------------------------
 
+# The pinned release tokenizer's <｜Assistant｜> and <think> (DeepSeek-V4.1-Flash-1017 @ 1bae0e10): the generation
+# prefix a thinking-mode request ends in (superinfer/models/chat.py; scripts/node_reference.py CHAT frames its prompts so)
+GENERATION = (128804, 128821)
+
+
+def ends_in_generation(vocab: int, ids: Sequence[int]) -> bool:
+    """Whether a prompt ends in GENERATION; always true for a vocabulary without those ids (the small test
+    checkpoints')."""
+    return vocab <= max(GENERATION) or tuple(ids[-2:]) == GENERATION
+
+
 def prompt_ids(vocab: int, n: int, seed: int = 0) -> list[int]:
-    """The protocol's prompt: `n` seeded ids, the same on every run; or, when W4A8_PROMPT_IDS names a file, the JSON
-    list of ids in it (tokenized text, scripts/node-reference-check.sh), which must hold exactly `n` ids below `vocab`."""
+    """The protocol's prompt: `n` seeded ids, the same on every run, the last two GENERATION when the vocabulary holds
+    them; or, when W4A8_PROMPT_IDS names a file, the JSON list of ids in it (tokenized text,
+    scripts/node-reference-check.sh), which must hold exactly `n` ids below `vocab` and end in GENERATION."""
     path = os.environ.get("W4A8_PROMPT_IDS", "")
     if path:
         ids = [int(t) for t in json.loads(Path(path).read_text())]
         if len(ids) != n or not all(0 <= t < vocab for t in ids):
             raise Refused(f"W4A8_PROMPT_IDS={path}: {len(ids)} ids in [{min(ids, default=None)}, "
                           f"{max(ids, default=None)}]; the protocol needs {n} ids below {vocab}")
+        if not ends_in_generation(vocab, ids):
+            raise Refused(f"W4A8_PROMPT_IDS={path}: ends {ids[-2:]}, not <｜Assistant｜><think> {list(GENERATION)}")
         return ids
-    return [int(t) for t in np.random.default_rng(seed).integers(0, vocab, n)]
+    ids = [int(t) for t in np.random.default_rng(seed).integers(0, vocab, n)]
+    if vocab > max(GENERATION) and n >= len(GENERATION):
+        ids[-len(GENERATION):] = GENERATION
+    return ids
 
 
 def token_diff(a: Sequence[int], b: Sequence[int]) -> dict[str, Any]:
