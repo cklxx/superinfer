@@ -323,6 +323,35 @@ def ar_post_fusions(plan: Any) -> dict[int, Any]:
     return out
 
 
+def markov_fusions(plan: Any) -> dict[int, tuple[Any, Any, Any | None]]:
+    """argmax_allreduce op index -> (argmax_unpack, dspark_markov_token, the next row's dspark_markov_embed or None)
+    of a DSpark Markov step, which the allreduce's tail runs (patch 0048): the slots exchanged as the oneshot
+    exchanges a partial, then the unpack's decode, argmax_reduce's first-max-in-slot-order and the embed row, bit for
+    bit, so the three tasks and their hops go. Only with MPK_MARKOV_FUSED=1 and MPK_ALLREDUCE=oneshot, the unpack
+    right before its token's argmax_reduce and read by it alone, and an embed of exactly that token (the chain's last
+    step has none: the tail then writes the token only)."""
+    if (os.environ.get("MPK_MARKOV_FUSED", "0") != "1" or os.environ.get("MPK_ALLREDUCE", "nvls") != "oneshot"
+            or diagnostic.local_allreduce()):
+        return {}
+    ops, out = plan.ops, {}
+    for i, op in enumerate(ops[:-2]):
+        unpack, token = ops[i + 1], ops[i + 2]
+        if not (op.name == "argmax_allreduce" and unpack.name == "argmax_unpack" and token.name == "dspark_markov_token"
+                and all(k in token.inputs for k in unpack.outputs)):
+            continue
+        if next(iter(token.outputs.values()))[0] != 1:
+            continue  # the tail embeds the pass's rows (plan_rows), the embed task every row: one row, the chain's
+        readers = [o for o in ops[i + 3:] if any(k in o.inputs for k in unpack.outputs)]
+        writer = next((o for o in ops[i + 3:] if any(k in o.outputs for k in unpack.outputs)), None)
+        if readers and (writer is None or ops.index(readers[0]) < ops.index(writer)):
+            continue  # another reader of the unpacked candidates: keep the tasks
+        (dst,) = token.outputs
+        nxt = ops[i + 3] if i + 3 < len(ops) else None
+        embed = nxt if nxt is not None and nxt.name == "dspark_markov_embed" and list(nxt.inputs) == [dst] else None
+        out[op.index] = (unpack, token, embed)
+    return out
+
+
 def store_fusions(plan: Any) -> dict[int, Any]:
     """kv_gather op index -> the swa_kv_store whose buffer it reads (the ring, or the DSpark block buffer), run in
     the gather's tasks (patch 0039): one hop fewer per attention block. Only when the gather is the buffer's one
@@ -592,6 +621,8 @@ SM90_PACKED_FORMATS = {"fp8_block32": "fp8", "fp4_row32": "fp4"}  # packed.FP8 /
 # -- the registration functions: one op type each ------------------------------------------------------------------
 
 def _embedding(w: _Wiring, op: Any) -> None:
+    if op.index in w.fused:  # a Markov row's embed, run by the step's argmax allreduce tail (markov_fusions)
+        return
     (src,), (dst,), (key,) = op.inputs, op.outputs, op.weights  # tokens -> x, or a DSpark row's id -> its e
     w.pk.embed_layer(input=w.input(op, src), weight=w.weight(op, key), output=w.output(op, dst),
                      grid_dim=(1, 1, 1), block_dim=BLOCK, input_source=1)
@@ -1183,6 +1214,8 @@ def _argmax_partial(w: _Wiring, op: Any) -> None:
 
 
 def _argmax_reduce(w: _Wiring, op: Any) -> None:
+    if op.index in w.fused:  # run by the argmax allreduce's tail (markov_fusions)
+        return
     (dst,) = op.outputs  # the runtime's output token, or a DSpark draft token the next row embeds
     out = w.output_tokens(op) if dst == "token" else w.output(op, dst, integer=True)
     w.pk.argmax_reduce_layer(input=(w.input(op, "partial_value"), w.input(op, "partial_index")),
@@ -1231,6 +1264,9 @@ def _allreduce(w: _Wiring, op: Any) -> None:
     tile = _allreduce_tile_cols()
     tasks = cols // tile if cols % tile == 0 else 1
     params = [w.shard.world, w.shard.rank]
+    if op.index in w.markov_steps:
+        _allreduce_argmax_step(w, op, x, rows, cols, params)
+        return
     if op.index in w.ar_posts:
         _allreduce_hc_post(w, op, x, rows, cols, tasks, params)
         _next_prefetch(w, op, x)
@@ -1338,7 +1374,52 @@ def _allreduce_hc_post(w: _Wiring, op: Any, x: Any, rows: int, cols: int, tasks:
     w.allreduce_tasks += 1
 
 
+def _allreduce_argmax_step(w: _Wiring, op: Any, slots: Any, rows: int, cols: int, params: list[int]) -> None:
+    """The oneshot exchange of a Markov step's argmax slots with the unpack, the token's argmax_reduce and the next
+    row's embed in its tail (markov_fusions, patch 0048): it writes the token, which the collect and that embed read,
+    and the embed's row. The chain's last step writes the token only (a scratch row for the unused output)."""
+    from superinfer.mpk.adapters.mirage.runtime.multigpu import AllReduceStrategy_NvshmemOneshotArgmaxStep
+
+    unpack, token, embed = w.markov_steps[op.index]
+    (dst,) = token.outputs
+    # no summed slots are stored: the unpack must be their only reader, up to their next writer
+    (summed,) = op.outputs
+    later = w.plan.ops[w.plan.ops.index(op) + 1:]
+    for other in later[:next((i for i, o in enumerate(later) if summed in o.outputs), len(later))]:
+        if other is not unpack and summed in other.inputs:
+            raise WiringError(f"MPK wiring: {_label(op)}'s {summed} is read by {_label(other)} too; MPK_MARKOV_FUSED=0")
+    candidates = unpack.outputs["partial_value"][1]
+    if candidates % w.shard.world or cols != candidates * 8:
+        raise WiringError(f"MPK wiring: {_label(op)}: {cols} slot lanes for {candidates} candidates over "
+                          f"{w.shard.world} ranks; MPK_MARKOV_FUSED=0")
+    # the table attached under this op's name: the chain's last step borrows row 0's embed weight, which that embed's
+    # own task also attaches (w.weight would reuse its name)
+    owner = embed if embed is not None else next(o for o in w.plan.ops if o.name == "dspark_markov_embed")
+    (key,) = owner.weights
+    table = w.weights.get((owner.attrs.get("weight_from", owner.index), key))
+    if table is None:
+        raise WiringError(f"MPK wiring: {_label(op)}: the markov embed table {key} was not loaded")
+    table = w.pk.attach_input(torch_tensor=table, name=w._name(op, "markov_table"))
+    dim = table.dim(1)
+    e = (w.output(embed, next(iter(embed.outputs))) if embed is not None else
+         w.pk.new_tensor(dims=(rows, dim), dtype=w.pkm.bfloat16, name=w._name(op, "markov_e_unused"),
+                         io_category="cuda_tensor"))
+    buffer = w.pk.new_tensor(dims=(1, w.shard.world * rows * cols + 32), dtype=w.pkm.bfloat16,
+                             name=w._name(op, "oneshot_buffer"), io_category="nvshmem_tensor")
+    AllReduceStrategy_NvshmemOneshotArgmaxStep().register_tasks(
+        w.pk, tensors={"input": slots, "buffer": buffer, "table": table,
+                       "token": w.output(token, dst, integer=True), "e": e},
+        grid_dim=(1, 1, 1), block_dim=BLOCK,
+        # CHUNK: the argmax tasks' rows, as argmax_reduce_layer reads it: this step's argmax_partial registered last
+        params=params + [candidates // w.shard.world, w.pk.argmax_partial_output_size, int(embed is not None)])
+    w.allreduce_task_count += 1
+    w.allreduce_strategy = "oneshot"
+    w.allreduce_tasks += 1
+
+
 def _argmax_slots(w: _Wiring, op: Any) -> None:
+    if op.index in w.fused:  # run by the argmax allreduce's tail (markov_fusions)
+        return
     shard = w.shard
     if shard is None:
         raise WiringError(f"MPK wiring: {_label(op)} belongs to a rank plan; it needs the rank's shard")
@@ -1660,12 +1741,14 @@ class _Wiring:
         self.stores = store_fusions(plan)  # kv_gather index -> the swa_kv_store it runs (patch 0039)
         self.ar_posts = ar_post_fusions(plan)  # allreduce index -> the hc_post its tiles run (patch 0044)
         self.ar_x: dict[int, Any] = {}  # such an hc_post's index -> the x the tiles wrote
+        self.markov_steps = markov_fusions(plan)  # argmax_allreduce index -> its unpack, token, next embed (0048)
         # registrations that add no task: the fused rmsnorms, the hc_pre_applys run by an hc_post, the hc_sinkhorns
         # run by an hc_split_mixes, the attn_inverse_ropes run by an attend_merge and the swa_kv_stores run by a
         # kv_gather
         self.fused = ({norm.index for norm in self.epilogues.values()} | {op.index for op in self.posts.values()}
                       | {op.index for op in self.sinkhorns.values()} | {op.index for op in self.ropes.values()}
-                      | {op.index for op in self.stores.values()})
+                      | {op.index for op in self.stores.values()}
+                      | {o.index for step in self.markov_steps.values() for o in step if o is not None})
         self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
         self.prenorm: dict[int, tuple[Any, Any, Any, int]] = {}  # a packed linear's op index -> its norm's x, weight,

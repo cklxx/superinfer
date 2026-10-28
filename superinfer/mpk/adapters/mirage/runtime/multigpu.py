@@ -218,6 +218,28 @@ class AllReduceStrategy_NvshmemOneshotHcPost(AllReduceStrategy):
         mpk.kn_graph.register_task(tb_graph, "nvshmem_oneshot_allreduce_hc_post", params)
 
 
+class AllReduceStrategy_NvshmemOneshotArgmaxStep(AllReduceStrategy):
+    """The one-shot exchange of a DSpark Markov step's argmax slots with argmax_unpack, argmax_reduce and the next
+    step's markov embed in its tail (superinfer patch 0048, tasks/hopper/allreduce.cuh nvshmem_oneshot_argmax_step):
+    input the slots [rows, world * tasks * 8], buffer as the oneshot's, table the markov embed [vocab, dim] bf16
+    whole; token [rows, 1] int64 and e [rows, dim] bf16 whole. params [world, rank, tasks per rank, chunk, embed]."""
+
+    def __init__(self):
+        super().__init__("nvshmem_oneshot_argmax_step")
+
+    def register_tasks(self, mpk, tensors: Dict, grid_dim: Tuple,
+                      block_dim: Tuple, params: List[int]) -> None:
+        assert len(params) == 5, "params should contain [world_size, rank, tasks, chunk, embed]"
+        order = ("input", "buffer", "table", "token", "e")
+        maps = ((1, -1, -1), (0, -1, -1), (-1, -1, -1), (-1, -1, -1), (-1, -1, -1))
+        assert sorted(tensors) == sorted(order), tensors.keys()
+        tb_graph = TBGraph(CyTBGraph(grid_dim, block_dim, 1, 64))
+        for key, input_map in zip(order, maps):
+            tb_graph.new_input(tensors[key], input_map, -1, True)
+        mpk.kn_graph.customized([tensors[key] for key in order], tb_graph)
+        mpk.kn_graph.register_task(tb_graph, "nvshmem_oneshot_argmax_step", params)
+
+
 class AllReduceStrategy_NvshmemTile(AllReduceStrategy):
     """AllReduce using NVSHMEM tile-based operations (for SM >= 90)."""
     

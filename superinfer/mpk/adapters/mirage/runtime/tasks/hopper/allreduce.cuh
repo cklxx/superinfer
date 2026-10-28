@@ -27,6 +27,67 @@
 
 namespace kernel {
 
+// superinfer patch 0048: the tail of nvshmem_oneshot_argmax_step (below),
+// on the exchanged buffer: what argmax_unpack, argmax_reduce and a DSpark
+// Markov step's next embed did. Every candidate is read from its own rank's
+// slot (the slot sum the allreduce would store: the other ranks add +0); the
+// token is the first of the largest values in slot order (argmax_reduce: a
+// strict > per candidate from its -inf, which is -5e4, an exact tie to the
+// lower candidate), chunk * CHUNK + its rank-local index, -1 if none beats
+// that start; with EMBED, that token's row
+// of the embed table (zeros for -1, as embedding_kernel_hopper). Warp 0 runs
+// it; no NVSHMEM, so a one-card harness can check it.
+template <typename T, int BATCH_SIZE, int OUTPUT_SIZE, int WORLD, int TASKS, int CHUNK, int DIM, bool EMBED>
+__device__ __forceinline__ void v41_argmax_step_tail(T const *buffer,
+                                                     T const *table,
+                                                     long long *token,
+                                                     T *e,
+                                                     int rows) {
+  constexpr int SLOT = BATCH_SIZE * OUTPUT_SIZE, LANES = 8, CANDIDATES = WORLD * TASKS;
+  static_assert(OUTPUT_SIZE == CANDIDATES * LANES, "the slots of v41_argmax_slot_pack_hopper_impl");
+  if (threadIdx.x >= 32) {
+    return;
+  }
+  int const lane = threadIdx.x;
+  for (int b = 0; b < rows; b++) {
+    T best = T(-inf); // argmax_reduce's start (common/worker_config.h: inf is 5e4)
+    int at = -1;
+    long long rel = 0;
+    for (int c = lane; c < CANDIDATES; c += 32) {
+      T const *lanes = buffer + (c / TASKS) * SLOT + b * OUTPUT_SIZE + c * LANES;
+      uint32_t bits = 0, id = 0;
+#pragma unroll
+      for (int j = 0; j < 4; j++) {
+        bits |= static_cast<uint32_t>(static_cast<float>(lanes[j])) << (8 * j);
+        id |= static_cast<uint32_t>(static_cast<float>(lanes[4 + j])) << (8 * j);
+      }
+      T const v = T(__uint_as_float(bits));
+      if (v > best) {
+        best = v, at = c, rel = id;
+      }
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o /= 2) {
+      T const ov = __shfl_xor_sync(0xffffffff, best, o);
+      int const oat = __shfl_xor_sync(0xffffffff, at, o);
+      long long const orel = __shfl_xor_sync(0xffffffff, rel, o);
+      if (oat != -1 && (at == -1 || ov > best || (ov == best && oat < at))) {
+        best = ov, at = oat, rel = orel;
+      }
+    }
+    long long const t = at == -1 ? -1 : static_cast<long long>(at) * CHUNK + rel;
+    if (lane == 0) {
+      token[b] = t;
+    }
+    if constexpr (EMBED) {
+      for (int i = lane; i < DIM; i += 32) {
+        e[b * DIM + i] = t >= 0 ? table[t * DIM + i] : T(0.0f);
+      }
+    }
+  }
+}
+
+
 #ifdef USE_NVSHMEM
 
 template <typename T, int BATCH_SIZE, int OUTPUT_SIZE, int OUTPUT_STRIDE>
@@ -240,6 +301,37 @@ __device__ __forceinline__ void
                                      trunk_out + (b * HC) * HIDDEN + c, HIDDEN,
                                      y + b * HIDDEN + c);
   }
+}
+
+// superinfer patch 0048 (wire.py MPK_MARKOV_FUSED): a DSpark Markov step's
+// argmax slots (v41_argmax_slots_hopper.cuh's pack: rank r's TASKS candidates
+// as 8 byte lanes each in slot r of WORLD, +0 elsewhere) exchanged as the
+// oneshot allreduce exchanges a partial, then v41_argmax_step_tail: the
+// unpack, argmax_reduce and the next step's markov embed, bit for bit.
+template <typename T,
+          int BATCH_SIZE,
+          int OUTPUT_SIZE,
+          int OUTPUT_STRIDE,
+          int WORLD,
+          int RANK,
+          int TASKS,
+          int CHUNK,
+          int DIM,
+          bool EMBED>
+__device__ __forceinline__ void
+    nvshmem_oneshot_argmax_step(void const *slots_ptr,
+                                void *buffer_ptr,
+                                void const *table_ptr,
+                                void *token_ptr,
+                                void *e_ptr,
+                                int active_tokens) {
+  T *buffer = static_cast<T *>(buffer_ptr);
+  int const rows = plan_rows<BATCH_SIZE>(active_tokens);
+  nvshmem_oneshot_exchange<T, BATCH_SIZE, OUTPUT_SIZE, OUTPUT_STRIDE, WORLD, RANK>(
+      static_cast<T const *>(slots_ptr), buffer, rows * OUTPUT_SIZE);
+  v41_argmax_step_tail<T, BATCH_SIZE, OUTPUT_SIZE, WORLD, TASKS, CHUNK, DIM, EMBED>(
+      buffer, static_cast<T const *>(table_ptr), static_cast<long long *>(token_ptr), static_cast<T *>(e_ptr),
+      rows);
 }
 
 #endif // USE_NVSHMEM
