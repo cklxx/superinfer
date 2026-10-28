@@ -147,7 +147,7 @@ def test_node_preflight_rows_pass_on_a_node_shaped_environment(tmp_path):
 def test_node_preflight_names_each_environment_failure(tmp_path, change, failed):
     done = node("single", {**_stubs(tmp_path, gpus=1), **change})
     assert done.returncode == 1 and f"FAIL {failed}" in rows(done.stdout), done.stdout
-    assert done.stdout.splitlines()[-1] == "PREFLIGHT-NODE single: FAIL"
+    assert done.stdout.splitlines()[-1].startswith(f"PREFLIGHT-NODE single: FAIL ") and f"{failed}: " in done.stdout.splitlines()[-1]
 
 
 def test_node_preflight_refuses_the_wrong_instance_for_eight(tmp_path):
