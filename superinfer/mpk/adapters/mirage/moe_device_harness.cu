@@ -8,6 +8,7 @@
 
 #include "harness_launch.cuh"
 #include <cuda_runtime.h>
+#include <chrono>
 
 using kernel::bfloat16;
 
@@ -186,28 +187,83 @@ extern "C" int linear_run(int batch, void const *x, void const *w, void const *s
 
 template <int B, int COLS, int FP8 = MOE_FP8 ? 2 : 0, int SPLIT = 0>
 static int moe_act(void const *x, void const *w, void const *s, int const *routing, int const *mask, void *out,
-                   int num_rows, int threads, float limit) {
+                   int num_rows, int threads, float limit, int grid_columns = 0, float *cold_us = nullptr) {
   constexpr int STRIDE = EXPERTS < B * TOPK ? EXPERTS : B * TOPK;
   size_t const xb = (size_t)B * X_ROW_BYTES;
   size_t const ob = (size_t)B * TOPK * (FP8 == 2 ? MOE_ROW_BYTES(INTER) : INTER * 2);  // actq rows
   size_t const wb = (size_t)LOCAL * 2 * INTER * (HID / 2), sb = (size_t)LOCAL * 2 * INTER * (HID / 32);
   void *dx = up(x, xb), *dw = up(w, wb), *ds = up(s, sb), *dr = up(routing, (size_t)EXPERTS * B * 4);
-  void *dm = up(mask, (EXPERTS + 1) * 4), *dout = up(out, ob);
+  void *dm = up(mask, (EXPERTS + 1) * 4);
+  void *storage = nullptr;
+  size_t const guard = grid_columns ? 64 : 0;
+  auto cleanup = [&] {
+    for (void *p : {dx, dw, ds, dr, dm, storage}) if (p) cudaFree(p);
+  };
+  int rc = cudaMalloc(&storage, ob + 2 * guard);
+  if (rc != 0) { cleanup(); return rc; }
+  void *dout = static_cast<unsigned char *>(storage) + guard;
+  rc = cudaMemset(storage, 0xa5, ob + 2 * guard);
+  if (rc == 0) rc = cudaMemcpy(dout, out, ob, cudaMemcpyHostToDevice);
+  if (rc != 0) { cleanup(); return rc; }
   float ms = 0.0f;
   // the mma path's rings and sums (v41_moe_w13_act_mma_smem, 52 KB at 256 threads); a fixed size, so --baseline builds
   size_t const smem = 96 * 1024;
-  cudaFuncSetAttribute(moe_act_kernel<B, COLS, FP8, SPLIT>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
-  int rc = run([&] {
-    SI_CUDA_LAUNCH(moe_act_kernel<B, COLS, FP8, SPLIT><<<dim3(STRIDE, INTER / COLS), threads, smem>>>(
+  rc = cudaFuncSetAttribute(moe_act_kernel<B, COLS, FP8, SPLIT>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)smem);
+  if (rc != 0) { cleanup(); return rc; }
+  auto launch = [&] {
+    SI_CUDA_LAUNCH(moe_act_kernel<B, COLS, FP8, SPLIT><<<dim3(STRIDE, grid_columns ? grid_columns : INTER / COLS), threads, smem>>>(
         (bfloat16 const *)dx, (uint8_t const *)dw, (uint8_t const *)ds, (int const *)dr, (int const *)dm,
         (bfloat16 *)dout, num_rows, limit));
-  }, 0, &ms);
-  cudaMemcpy(out, dout, ob, cudaMemcpyDeviceToHost);
-  for (void *p : {dx, dw, ds, dr, dm, dout}) {
-    cudaFree(p);
+  };
+  launch();
+  rc = cudaDeviceSynchronize();
+  if (rc == 0 && cold_us) {
+    void *flush = nullptr;
+    cudaEvent_t begin = nullptr, end = nullptr;
+    rc = cudaMalloc(&flush, 96ull << 20);
+    if (rc == 0) rc = cudaEventCreate(&begin);
+    if (rc == 0) rc = cudaEventCreate(&end);
+    if (rc == 0) {
+      auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      do { launch(); rc = cudaDeviceSynchronize(); } while (rc == 0 && std::chrono::steady_clock::now() < until);
+      for (int i = 0; i < 120 && rc == 0; ++i) {
+        rc = cudaMemset(flush, i, 96ull << 20);
+        if (rc == 0) rc = cudaEventRecord(begin);
+        if (rc != 0) break;
+        launch();
+        rc = cudaEventRecord(end);
+        if (rc == 0) rc = cudaEventSynchronize(end);
+        if (rc == 0) rc = cudaEventElapsedTime(&ms, begin, end);
+        if (rc == 0) cold_us[i] = ms * 1000.0f;
+      }
+    }
+    if (begin) cudaEventDestroy(begin);
+    if (end) cudaEventDestroy(end);
+    if (flush) cudaFree(flush);
   }
+  if (rc == 0) rc = cudaMemcpy(out, dout, ob, cudaMemcpyDeviceToHost);
+  if (rc == 0 && guard) {
+    unsigned char before[64], after[64];
+    rc = cudaMemcpy(before, storage, guard, cudaMemcpyDeviceToHost);
+    if (rc == 0) rc = cudaMemcpy(after, static_cast<unsigned char *>(dout) + ob, guard, cudaMemcpyDeviceToHost);
+    if (rc == 0) for (int i = 0; i < 64; ++i) if (before[i] != 0xa5 || after[i] != 0xa5) rc = -2;
+  }
+  cleanup();
   return rc;
 }
+
+#if MOE_SPLIT
+// 0058: same emitted TP R6 grid for corrected/old split ROWS and the plain unsplit path.
+extern "C" int moe_split_emission_run(int cols, int split, void const *x, void const *w, void const *s,
+                                       int const *routing, int const *mask, void *out,
+                                       int num_rows, int threads, float limit, float *cold_us) {
+  if (INTER != 576 || EXPERTS != 384 || TOPK != 6 || LO != 0 || LOCAL != 384 || MOE_AQ || MOE_FP8) return -1;
+  if (cols == 192 && split == 0) return moe_act<6, 192, 0, 0>(x, w, s, routing, mask, out, num_rows, threads, limit, 3, cold_us);
+  if (cols == 192 && split == 1) return moe_act<6, 192, 0, 1>(x, w, s, routing, mask, out, num_rows, threads, limit, 3, cold_us);
+  if (cols == 576 && split == 1) return moe_act<6, 576, 0, 1>(x, w, s, routing, mask, out, num_rows, threads, limit, 3, cold_us);
+  return -1;
+}
+#endif
 
 template <int B>
 static int linear_act(void const *x, void const *w, void const *s, void *out, int num_rows, int threads,

@@ -505,9 +505,82 @@ def cases(lib: ctypes.CDLL, arch: str, a: argparse.Namespace, g: torch.Generator
     return ok
 
 
+def split_emission(lib: ctypes.CDLL, threads: int, g: torch.Generator, cold: bool) -> bool:
+    """0058: exact TP R6 grid, corrected/old active split versus plain unsplit."""
+    lib.moe_split_emission_run.argtypes = (
+        [ctypes.c_int] * 2 + [ctypes.c_void_p] * 6 + [ctypes.c_int] * 2 + [ctypes.c_float, ctypes.POINTER(ctypes.c_float)]
+    )
+    weight = experts(g, True)
+    x = torch.randn(6, HIDDEN, generator=g).bfloat16()
+    reference_gate = torch.nn.functional.linear(x[:1], weight.rows(0, 2 * INTER, 0)).float()
+    variants = ((576, 1), (192, 1), (192, 0))
+    ok = True
+    for distinct in (6, 22, 36):
+        picks = [[(6 * b + j) % distinct for j in range(6)] for b in range(6)]
+        table = torch.zeros(EXPERTS, 6, dtype=torch.int32)
+        for b, row in enumerate(picks):
+            for j, expert in enumerate(row):
+                table[expert, b] = j + 1
+        mask = torch.zeros(EXPERTS + 1, dtype=torch.int32)
+        mask[:distinct] = torch.arange(distinct)
+        mask[-1] = distinct
+        print(f"MOE-SPLIT-EMISSION routes U={distinct}: {picks}")
+        for live in (6, 4, 1):
+            for limit in (LIMIT, 0.0):
+                outputs, canaries = [], True
+                for cols, split in variants:
+                    out = torch.full((6, TOPK, INTER), SENTINEL, dtype=torch.bfloat16)
+                    rc = lib.moe_split_emission_run(
+                        cols, split, _p(x), _p(weight.codes), _p(weight.scale), _p(table), _p(mask), _p(out), live, threads, limit, None
+                    )
+                    if rc != 0:
+                        raise RuntimeError(f"moe_split_emission_run ROWS{cols}/SPLIT{split}: CUDA error {rc}")
+                    good = bool(torch.isfinite(out[:live]).all()) and bool((out[:live] != SENTINEL).all())
+                    good &= bool((out[live:] == SENTINEL).all())
+                    canaries &= good  # the launcher also checks device-side guard bytes
+                    ok &= good
+                    outputs.append(out.clone())
+                same = all(torch.equal(outputs[0].view(torch.int16), out.view(torch.int16)) for out in outputs[1:])
+                reference = _silu_mul(reference_gate, limit)[0]
+                ratio = ulps(outputs[0][0, 0].float(), reference)
+                ok &= same and ratio <= BOUND
+                print(
+                    f"MOE-SPLIT-EMISSION U={distinct} live={live} limit={limit:g}: "
+                    f"{'ok' if same and canaries and ratio <= BOUND else 'FAIL'} ROWS/SPLIT=576/1,192/1,192/0 grid36x3 "
+                    f"bit-identical={same} canaries={canaries} CPU-row0-slot0={ratio:.3f} ulp"
+                )
+        if cold and distinct == 22:
+            for repeat, (cols, split) in enumerate((*variants, *reversed(variants))):
+                samples = (ctypes.c_float * 120)()
+                out = torch.full((6, TOPK, INTER), SENTINEL, dtype=torch.bfloat16)
+                rc = lib.moe_split_emission_run(
+                    cols, split, _p(x), _p(weight.codes), _p(weight.scale), _p(table), _p(mask), _p(out), 6, threads, LIMIT, samples
+                )
+                if rc != 0:
+                    raise RuntimeError(f"moe_split_emission cold ROWS{cols}/SPLIT{split}: CUDA error {rc}")
+                for i, us in enumerate(samples):
+                    print(f"MOE-SPLIT-COLD repeat={repeat} rows={cols} split={split} sample={i} grid_us={us:.6f}")
+                print(
+                    f"MOE-SPLIT-COLD rows={cols} split={split}: median={torch.tensor(list(samples)).median().item():.6f} us "
+                    "R6 U22 grid36x3 smem98304, 96MiB flush/sample, standalone CUDA events"
+                )
+    print(f"MOE-SPLIT-EMISSION: {'PASS' if ok else 'FAIL'} TP384 R6, 18 cases, ROWS/SPLIT=576/1,192/1,192/0 grid36x3, {threads} threads")
+    return ok
+
+
 def main(argv: list[str] | None = None) -> int:
-    global INTER, AQ, FP8, BOUND
+    global INTER, AQ, FP8, BOUND, LO, LOCAL
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument(
+        "--split-emission",
+        action="store_true",
+        help="0058: TP384 R6 corrected/old split vs unsplit; same 108-task grid, bit identity and canaries",
+    )
+    p.add_argument(
+        "--split-cold",
+        action="store_true",
+        help="with --split-emission: 120 cold grid samples per variant, forward/reverse at U22",
+    )
     p.add_argument("--threads", type=int, default=128, help="block size: wire.BLOCK")
     p.add_argument("--baseline", help="also run every case and time the task body at this git ref: outputs bit-identical")
     p.add_argument("--iters", type=int, default=200)
@@ -519,6 +592,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--mma", choices=("bf16", "fp8"), default="bf16",
                    help="fp8: the SwiGLU W13 on E4M3 mma from FP8 x rows (patch 0047); implies --act-quant")
     a = p.parse_args(argv)
+    if a.split_cold and not a.split_emission:
+        p.error("--split-cold requires --split-emission")
+    if a.split_emission and (a.inter != 576 or a.threads != 128 or a.act_quant or a.mma != "bf16" or a.baseline):
+        p.error("--split-emission requires --inter 576 --threads 128, BF16, no act-quant/baseline")
+    if a.split_emission:
+        LO, LOCAL = 0, EXPERTS
     a.act_quant |= a.mma == "fp8"
     if a.act_quant and a.baseline:
         p.error("--act-quant builds a template flag older headers lack: no --baseline")
@@ -532,6 +611,8 @@ def main(argv: list[str] | None = None) -> int:
         with tempfile.TemporaryDirectory(prefix="moe-device-check.") as tmp:
             lib = build(compiler, arch, Path(tmp) / "harness.so")
             g = torch.Generator().manual_seed(a.seed)
+            if a.split_emission:
+                return 0 if split_emission(lib, a.threads, g, a.split_cold) else 1
             weights = {True: experts(g, True), False: experts(g, False)}
             linear = dense(g)
             ok = cases(lib, arch, a, g, weights, linear, True)
