@@ -31,6 +31,10 @@
 #   compile-dspark-w1/w4  DSpark k=5 step graphs, --seq-len 128 --tokens 64, default feature flags (oneshot at w4),
 #                   each through nvcc and the same 0-CALL check; the same env and native-series requirements.
 #                   Serial with compile-sm90: at most one heavy compile from the gate at a time.
+#   nvshmem-selftest  nvshmem-selftest.sh --compile-only, then nvshmem-alpha.sh --compile-only plain and --variant
+#                   split: the standalone NVSHMEM programs a node's selftest and alpha steps build (the megakernel's
+#                   tasks/hopper/allreduce.cuh without its -D set; 0051 broke both unseen). Needs the same compile env;
+#                   without it the row FAILs (no SKIP: a node run without a selftest loses every megakernel step)
 #   act-quant       act_quant_check: the CPU runtime's SI_CPU_ACT_QUANT=1 activation quant equals the release
 #                   reference's act_quant formula value by value (no GPU, seconds)
 #   kv-fp4          kv_fp4_check: the CPU runtime's SI_CPU_KV_FP4=1 compressed-KV FP4 equals the release reference's
@@ -155,6 +159,15 @@ else
   run compile-dspark-w1 '^COMPILE-ONLY PASS: ' compile_dspark 1
   run compile-dspark-w4 '^COMPILE-ONLY PASS: ' compile_dspark 4
 fi
+nvshmem_builds() (  # a subshell, as compile_sm90; each script prints its own FAIL line
+  # shellcheck disable=SC1090
+  source "$COMPILE_ENV" > /dev/null 2>&1 || { echo "NVSHMEM-BUILDS: FAIL no compile env $COMPILE_ENV"; return 1; }
+  SELFTEST_DIR="$RUNS/nvshmem-selftest" bash scripts/nvshmem-selftest.sh --compile-only &&
+    ALPHA_DIR="$RUNS/nvshmem-alpha" bash scripts/nvshmem-alpha.sh --compile-only &&
+    ALPHA_DIR="$RUNS/nvshmem-alpha-split" bash scripts/nvshmem-alpha.sh --variant split --compile-only &&
+    echo "NVSHMEM-BUILDS: PASS nvshmem-selftest, nvshmem-alpha and its split variant compile for sm_90a"
+)
+run nvshmem-selftest '^NVSHMEM-BUILDS: PASS' nvshmem_builds
 run act-quant '^ACT-QUANT-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.act_quant_check
 run kv-fp4 '^KV-FP4-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.kv_fp4_check
 run conf-cap '^CONF-CAP-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.conf_cap_check

@@ -233,7 +233,7 @@ __device__ __forceinline__ void nvshmem_oneshot_allreduce(void const *input_ptr,
   // a fixed-row module (plan_rows: BATCH_SIZE below MPK_MAX_NUM_BATCHED_TOKENS), and reading the pass count there is
   // the row mismatch that hung run 3's DSpark. Without CAP, plan_rows decides, as before.
   int const capped = (CAP && cap_rows != nullptr) ? cap_rows[0] : 0;
-  int const rows = (capped > 0 && !(BATCH_SIZE < MPK_MAX_NUM_BATCHED_TOKENS))
+  int const rows = (capped > 0 && plan_takes_pass_rows<BATCH_SIZE>())
                        ? min(capped, plan_rows<BATCH_SIZE>(active_tokens))
                        : plan_rows<BATCH_SIZE>(active_tokens);
   int const n = rows * OUTPUT_SIZE;
@@ -291,7 +291,7 @@ __device__ __forceinline__ void
   // CAP as in nvshmem_oneshot_allreduce: cap_rows[0] bounds the tail of a wide plan, only when it is set, and never
   // above the pass's rows.
   int const capped = (CAP && cap_rows != nullptr) ? cap_rows[0] : 0;
-  int const rows = (capped > 0 && !(BATCH_SIZE < MPK_MAX_NUM_BATCHED_TOKENS))
+  int const rows = (capped > 0 && plan_takes_pass_rows<BATCH_SIZE>())
                        ? min(capped, plan_rows<BATCH_SIZE>(active_tokens))
                        : plan_rows<BATCH_SIZE>(active_tokens);
   int const n = rows * OUTPUT_SIZE;

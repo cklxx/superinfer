@@ -19,4 +19,16 @@ __device__ __forceinline__ int plan_rows(int pass_tokens) {
   return pass_tokens < BATCH_SIZE ? pass_tokens : BATCH_SIZE;
 }
 
+// Whether a BATCH_SIZE-row plan covers the pass's tokens (plan_rows' wide case) rather than its own rows. Without
+// MPK_MAX_NUM_BATCHED_TOKENS (a standalone build: nvshmem-selftest.cu, nvshmem-alpha.cu) every plan is wide, as
+// plan_rows reads it.
+template <int BATCH_SIZE>
+__device__ __forceinline__ constexpr bool plan_takes_pass_rows() {
+#ifdef MPK_MAX_NUM_BATCHED_TOKENS
+  return !(BATCH_SIZE < MPK_MAX_NUM_BATCHED_TOKENS);
+#else
+  return true;
+#endif
+}
+
 } // namespace kernel
