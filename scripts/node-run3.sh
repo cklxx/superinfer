@@ -34,9 +34,10 @@
 #                              parts must leave every decoded id and the accept histogram as they were, and its TTFT
 #                              beside; gated by the budget like ref-full (PREFILL-SKIP-AB:)
 #   bench         25    95     node-run.sh four --bench-only: 2048 + 256, BENCH_WARMUP=2, the step-3 alpha when it
-#                              passed, hang watch, evidence (NODE-RUN four:)
-#   bench-tp      25    45     the bench with MPK_MOE_LAYOUT=tp (every rank a column slice of every expert) from
-#                              RANK_CACHE_TP, after the background TP cache below (NODE-RUN four:)
+#                              passed, hang watch, evidence; the default MoE layout (every rank a column slice of
+#                              every expert), so it needs the TP rank cache below (NODE-RUN four:)
+#   bench-ep      25    45     the bench with MPK_MOE_LAYOUT=ep (whole experts per rank) from RANK_CACHE, the
+#                              plain --fetch-only (NODE-RUN four:)
 #   profile       20    30     scripts/node-profile.sh, SKIP by name when absent; run 2 loaded in ~6.5 min and
 #                              compiled in ~5 before its first token (MPK-PROFILE:)
 #   ref-l2        15    25     node-reference-check.sh, layers 0-1, 64 in; the reference venv setup is its first (REFERENCE-CHECK:)
@@ -69,10 +70,10 @@
 # NODE_RUN_CONVERT replaces its command like a step's. After ref-l4 leaves an L4 run with a reference.json, the CPU
 # act_quant experiment (scripts/cpu-act-quant.sh, FORCE_L4=1, nice 10: L2 then L4, each without and with the reference's
 # activation quant, then L4 again with its compressed-KV FP4, ~60 min and ~2 x 30 GB RSS on a 384-core node) starts in the background into <run>/act-quant, log
-# <run>/act-quant.log; NODE_RUN_ACT_QUANT replaces it, and the plan ends with its CPU-ACT-QUANT lines. Beside it starts the TP rank cache (MPK_MOE_LAYOUT=tp
+# <run>/act-quant.log; NODE_RUN_ACT_QUANT replaces it, and the plan ends with its CPU-ACT-QUANT lines. Beside it starts the TP rank cache (the default layout,
 # --fetch-only into RANK_CACHE_TP [MODEL_DIR/rank-cache-tp], then scripts/stored_rank_cache.py: each rank's expert w2
 # slices stored contiguously, ~28 GB per rank on disk, a few minutes), log <run>/tp-cache.log, under the lock
-# RANK_CACHE_TP.lock that bench-tp waits on; NODE_RUN_TP_CACHE replaces it.
+# RANK_CACHE_TP.lock that bench waits on; NODE_RUN_TP_CACHE replaces it.
 # Pulling as it goes: after every step a `PULL <n> <step>: <log> <dirs>` line names that step's log and the run
 # directories it wrote, so the desktop can copy them before the node goes (run 3's vanished with 1 GB uncollected).
 # The allreduce follows the self-test's facts: `NVLS: no` with `P2P-atomics: all pairs` (an NVL box, no NVSwitch)
@@ -119,7 +120,7 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
   "dspark-profile|15|30|^MPK-PROFILE dspark: "
   "prefill-skip|30|45|^PREFILL-SKIP-AB: [A-Z]"
   "bench|25|95|^NODE-RUN four: "
-  "bench-tp|25|45|^NODE-RUN four: "
+  "bench-ep|25|45|^NODE-RUN four: "
   "profile|20|30|^MPK-PROFILE: "
   "ref-l2|15|25|^REFERENCE-CHECK: "
   "ref-l4|10|15|^REFERENCE-CHECK layers 4: "
@@ -132,7 +133,7 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
   "collect|3|10|^COLLECT final: "
 )
 GATED="prefill-skip ref-full profile-prefetch bench-local"  # run only when the budget holds them, in plan order
-MEGAKERNEL="ref-l2 ref-l4 ref-full profile profile-prefetch bench dspark dspark-k dspark-profile prefill-skip bench-tile512 bench-tp"  # world 4: need the self-test
+MEGAKERNEL="ref-l2 ref-l4 ref-full profile profile-prefetch bench dspark dspark-k dspark-profile prefill-skip bench-tile512 bench-ep"  # world 4: need the self-test
 ALPHA_JSON=$RUN/alpha-measured-4xh200.json
 command_of() {  # the step's command, for bash -c
   local over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$1")"
@@ -172,13 +173,14 @@ command_of() {  # the step's command, for bash -c
       echo "NODE_RUNS=$r MPK_NEXT_PREFETCH=1 PROFILE_TAG=prefetch bash scripts/node-profile.sh;" \
            "source scripts/node-env.sh && \"\$PY\" scripts/prefetch_ab.py --off \"\$(ls -d $r/node-profile-* | tail -n 1)\"" \
            "--on \"\$(ls -d $r/node-prefetch-profile-* | tail -n 1)\"" ;;
-    bench|bench-tile512|bench-tp)
+    bench|bench-tile512|bench-ep)
       local alpha="" env=""
       [[ "${STATUS[alpha]:-}" == PASS && -f "$ALPHA_JSON" ]] && alpha=" --alpha-report $ALPHA_JSON"
       [[ "$1" == bench-tile512 ]] && env="MPK_ALLREDUCE_TILE_COLS=512 "
-      # the TP cache is built in the background after setup: wait for its lock, inside this step's timeout
-      [[ "$1" == bench-tp ]] && env="MPK_MOE_LAYOUT=tp RANK_CACHE=$(printf %q "$RANK_CACHE_TP") " && \
+      # the default layout is tp, and its rank cache is built in the background after setup: wait for its lock
+      [[ "$1" == bench ]] && env="RANK_CACHE=$(printf %q "$RANK_CACHE_TP") " && \
         echo -n "flock $(printf %q "$RANK_CACHE_TP.lock") true && "
+      [[ "$1" == bench-ep ]] && env="MPK_MOE_LAYOUT=ep "
       echo "$clean ${env}NODE_T0=\$(date +%s) BENCH_WARMUP=2 NODE_RUN_BENCH='bash scripts/bench-eight-w4a8.sh --world 4 --model \"\$RANK_CACHE\"$alpha' bash scripts/node-run.sh four $CPU --bench-only" ;;
     dspark) echo "NODE_RUNS=$(printf %q "$RUN") DSPARK_BASE=1 bash scripts/node-dspark.sh" ;;
     dspark-k) echo "NODE_RUNS=$(printf %q "$RUN") DSPARK_BASELINE=\"\$(ls $(printf %q "$RUN")/node-dspark-*/base/result.json" \
@@ -255,7 +257,7 @@ for i in "${!STEPS[@]}"; do
     convert=${NODE_RUN_CONVERT:-bash scripts/node-reference-check.sh --convert-only}
     setsid bash -c "$convert" > "$RUN/convert.log" 2>&1 < /dev/null &
     echo "CONVERT: started in the background (pid $!), log $RUN/convert.log"
-    tp=${NODE_RUN_TP_CACHE:-"source scripts/node-env.sh && export MPK_MOE_LAYOUT=tp W4A8_LOCAL_DIR=$(printf %q "$REL") && \
+    tp=${NODE_RUN_TP_CACHE:-"source scripts/node-env.sh && export W4A8_LOCAL_DIR=$(printf %q "$REL") && \
 export RUNS=$(printf %q "$RUN") && { bash scripts/bench-eight-w4a8.sh --fetch-only --world 4 --model \
 $(printf %q "$RANK_CACHE_TP") || { echo 'STORED-CACHE: FAIL the tp --fetch-only'; exit 1; }; } && \
 \"\$PY\" scripts/stored_rank_cache.py --model $(printf %q "$RANK_CACHE_TP") --world 4"}

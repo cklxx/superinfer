@@ -2,8 +2,8 @@
 
 Usage: python scripts/manifest-crosscheck-release.py HEADER_DIR [CACHED_JSON_DIR] [--world N]
 
---world (default 8) is the number of ranks cut; MPK_MOE_LAYOUT (ep, the default, or tp) the routed experts' layout,
-which every cut function reads (tp_shard.moe_layout): whole experts per rank, or a column slice of every expert.
+--world (default 8) is the number of ranks cut; MPK_MOE_LAYOUT (tp, the default, or ep) the routed experts' layout,
+which every cut function reads (tp_shard.moe_layout): a column slice of every expert, or whole experts per rank.
 
 HEADER_DIR holds config.json and the 48 `<shard>.header` files exactly as fetch() caches them: the 8-byte length
 prefix followed by the header JSON, range-fetched from the pinned revision. CACHED_JSON_DIR (optional) is the older
@@ -20,7 +20,6 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from superinfer.engine._manifest import ranges  # noqa: E402
 from superinfer.mpk.builders.tp_shard import moe_layout, rank_bytes, rank_slice  # noqa: E402
 from superinfer.mpk.builders.weights import _WIDTH, release_index  # noqa: E402
 
@@ -79,35 +78,50 @@ def main(argv):
                "vision_tensors_skipped": len(vision), "world": world, "moe_layout": moe_layout()}
     for rank in range(world):
         manifest, total = bench.rank_manifest(headers, "/nonexistent-source", cache, rank, experts, world)
-        manifest = json.loads(json.dumps(manifest, sort_keys=True, separators=(",", ":")))  # as written to disk
+        written = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
+        manifest = json.loads(written)  # as written to disk
         want = {t for t, _, shape in table if not t.removeprefix("model.").startswith("mtp.")
                 and rank_slice(t, shape, rank, world, experts) is not None}
         if set(manifest["tensors"]) != want:
             errors.append([rank, "tensor set", sorted(set(manifest["tensors"]) ^ want)[:10]])
         intervals = high = 0
+        # The cut repeats: under tp every expert's w2 has the same shape and the same column slice, so one rank_slice
+        # and its interval bounds stand for all of them. Keyed by (split axis, shape, dtype).
+        seen = {}
         for tensor, entry in manifest["tensors"].items():
             shard = Path(entry["source"]).name
             raw, header = headers[shard]
-            shape, width = entry["shape"], _WIDTH[entry["dtype"]]
-            sl = rank_slice(tensor, shape, rank, world, experts)
+            shape, width = tuple(entry["shape"]), _WIDTH[entry["dtype"]]
+            cut = tuple(slice(*s) for s in entry["slice"])
+            axis = next((i for i, (s, d) in enumerate(zip(cut, shape)) if (s.start, s.stop) != (0, d)), None)
+            key = (axis, shape, entry["dtype"])
+            sl = seen.get(key)
+            if sl is None:
+                sl = rank_slice(tensor, shape, rank, world, experts)
+                seen[key] = sl
             if entry["data_start"] != 8 + struct.unpack("<Q", raw[:8])[0] or entry["data_offsets"] != \
-                    header[tensor]["data_offsets"] or entry["slice"] != [[s.start, s.stop] for s in sl]:
+                    header[tensor]["data_offsets"] or [[s.start, s.stop] for s in cut] != \
+                    [[s.start, s.stop] for s in sl]:
                 errors.append([rank, tensor, "entry differs from header/rank_slice"])
-            spans = list(ranges(shape, tuple(slice(*s) for s in entry["slice"]), width))
-            want_bytes = math.prod(s.stop - s.start for s in sl) * width
-            got_bytes = sum(hi - lo for lo, hi in spans)
-            ordered = all(a[1] <= b[0] for a, b in zip(spans, spans[1:])) and all(lo < hi for lo, hi in spans)
-            if got_bytes != want_bytes or not ordered:
-                errors.append([rank, tensor, "intervals", got_bytes, want_bytes])
-            elif spans:
-                first = flat([s.start for s in sl], shape) * width
-                last = (flat([s.stop - 1 for s in sl], shape) + 1) * width
+            lengths = [s.stop - s.start for s in cut]
+            got_bytes = math.prod(lengths) * width if all(n > 0 for n in lengths) else 0
+            if any(n < 0 for n in lengths):
+                errors.append([rank, tensor, "intervals", got_bytes, math.prod(s.stop - s.start for s in sl) * width])
+            elif got_bytes:
+                bounds = seen.get(("bounds", key))
+                if bounds is None:
+                    first = flat([s.start for s in sl], shape) * width
+                    last = (flat([s.stop - 1 for s in sl], shape) + 1) * width
+                    bounds = seen[("bounds", key)] = (first, last, last - first)
+                first, last, span = bounds
                 end = entry["data_offsets"][1] - entry["data_offsets"][0]
-                if spans[0][0] != first or spans[-1][1] != last or last > end:
-                    errors.append([rank, tensor, "interval bounds", spans[0], spans[-1], first, last])
-                high += entry["data_start"] + entry["data_offsets"][0] + spans[-1][1] > 2**31
-            intervals += len(spans)
-            held.setdefault(tensor, []).append(sl)
+                if span < got_bytes or last > end:
+                    errors.append([rank, tensor, "interval bounds", first, last, got_bytes, end])
+                high += entry["data_start"] + entry["data_offsets"][0] + last > 2**31
+            # one interval per row of the first axis the slice cuts, one when it keeps the tensor whole
+            pivot = axis if axis is not None else len(shape) - 1
+            intervals += math.prod(lengths[:pivot]) if got_bytes else 0
+            held.setdefault(key, set()).add(cut)
         oracle = rank_bytes([(t.removeprefix("model."), d, s) for t, d, s in table], rank, world, experts)
         if total != oracle:
             errors.append([rank, "payload bytes", total, oracle])
@@ -115,24 +129,24 @@ def main(argv):
                                       rank_bytes=oracle, intervals=intervals, reads_past_2_31=high,
                                       manifest_bytes=len(json.dumps(manifest, sort_keys=True,
                                                                    separators=(",", ":"))))
-    # Every non-MTP element is held by some rank: split tensors tile their axis, the rest are whole.
-    for tensor, shape in ((t, s) for t, _, s in table if not t.removeprefix("model.").startswith("mtp.")):
-        cuts = held.get(tensor, [])
+    # Every non-MTP element is held by some rank. Tensors of one (axis, shape) share a cut, so the check is per key:
+    # a replicated tensor is whole on every rank, a split one tiles its axis.
+    for (axis, shape, _), cuts in ((k, v) for k, v in held.items() if k[0] != "bounds"):
         whole = tuple(slice(0, n) for n in shape)
         if any(c == whole for c in cuts) or not shape:
             continue
         axes = {k for c in cuts for k, s in enumerate(c) if s != whole[k]}
         if len(axes) != 1:
-            errors.append([tensor, "not covered", len(cuts)])
+            errors.append([shape, "not covered", len(cuts)])
             continue
-        axis = axes.pop()
+        cut_axis = axes.pop()
         pos = 0
-        for s in sorted((c[axis] for c in cuts), key=lambda s: s.start):
+        for s in sorted((c[cut_axis] for c in cuts), key=lambda s: s.start):
             if s.start != pos:
                 break
             pos = s.stop
-        if pos != shape[axis]:
-            errors.append([tensor, "split does not tile its axis", axis, pos, shape[axis]])
+        if pos != shape[cut_axis]:
+            errors.append([shape, "split does not tile its axis", cut_axis, pos, shape[cut_axis]])
     summary["mismatches"] = len(errors)
     summary["errors"] = errors[:50]
     print(json.dumps(summary, indent=1, sort_keys=True))

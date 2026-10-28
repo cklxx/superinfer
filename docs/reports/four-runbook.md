@@ -133,8 +133,8 @@ It prints the plan first, then `STEP <n> <name>: …` as each step starts and en
 | 8 | dspark-k | 22 | 40 | `node-dspark-k.sh`: the step graph again at k=4 and k=3 (`DSPARK_BASE=0`, held to step 7's non-speculative ids through `DSPARK_BASELINE`), one launch each, its own load (warm in the page cache after step 7) and compile, `DSPARK_CAP_MIN` 18 each: step(R) at R = 5 and 4 beside step 7's R = 6 and its base's R = 1 | `DSPARK-K:` (after `DSPARK-K <k>: DSPARK-STEP: …` lines) |
 | 9 | dspark-profile | 15 | 30 | `node-profile.sh --dspark`: the DSpark step graph in a profiling build (MPK_PROFILE=1, DSPARK_BASE=0, 64 out, prompts 2, 4 and 6 recorded), decoded by mpk_profile per verify-and-draft pass; rank 0's raw profile kept as `raw-rank0.tar.zst` | `MPK-PROFILE dspark:` |
 | 10 | prefill-skip | 30 | 45 | `node-dspark.sh` twice, `MPK_PREFILL_SKIP=0` then `=1` (`DSPARK_BASE=0`, held to step 7's non-speculative ids, cap 20 each), then `prefill_skip_ab.py`: a prefill pass before the prompt's last skipping the draft and back parts (`wire.prefill_skip`, DeepInfer's prefill_only draft) must leave every decoded id and the accept histogram as they were, TTFT beside; gated by the budget like ref-full | `PREFILL-SKIP-AB:` |
-| 11 | bench | 25 | 95 | `node-run.sh four --bench-only`: 2048 + 256, BENCH_WARMUP=2, `--alpha-report` from step 3 when it passed, the hang watch, the evidence | `NODE-RUN four:` |
-| 12 | bench-tp | 25 | 45 | the bench with `MPK_MOE_LAYOUT=tp` from RANK_CACHE_TP, after the background TP rank cache (below the table) | `NODE-RUN four:` |
+| 11 | bench | 25 | 95 | `node-run.sh four --bench-only`: 2048 + 256, BENCH_WARMUP=2, `--alpha-report` from step 3 when it passed, the hang watch, the evidence; the default MoE layout, so it waits for the background TP rank cache | `NODE-RUN four:` |
+| 12 | bench-ep | 25 | 45 | the bench with `MPK_MOE_LAYOUT=ep` (whole experts per rank) from RANK_CACHE, the plain `--fetch-only` | `NODE-RUN four:` |
 | 13 | profile | 20 | 30 | `node-profile.sh` (a load and a compile before its first token: ~6.5 + ~5 min in run 2; its own cap is 25, so its FAIL line lands before this timeout); it keeps rank 0's raw profile as `raw-rank0.tar.zst` | `MPK-PROFILE:` |
 | 14 | ref-l2 | 15 | 25 | `node-reference-check.sh` (layers 0–1, 64 in; it also installs the reference venv, tokenizers included) | `REFERENCE-CHECK:` |
 | 15 | ref-l4 | 10 | 15 | `node-reference-check.sh --layers 4` (1100 in) | `REFERENCE-CHECK layers 4:` |
@@ -154,10 +154,10 @@ lock, so accept and ref-full wait for a running one inside their own timeouts an
 written only when the conversion completes. The plan ends with the conversion's
 `CONVERT: <GB> in <s> s (<MB/s> written), …` line, the node's real disk number.
 
-Beside it starts the TP rank cache, with its log in `<run>/tp-cache.log`. `MPK_MOE_LAYOUT=tp` `--fetch-only` writes
+Beside it starts the TP rank cache, with its log in `<run>/tp-cache.log`. The default layout's `--fetch-only` writes
 the manifests into RANK_CACHE_TP (`MODEL_DIR/rank-cache-tp`). `scripts/stored_rank_cache.py` then stores each rank's
 strided slices contiguously, about 28 GB per rank on disk. Each routed expert's w2 column slice is otherwise 5120
-reads of 288 bytes, 157.8 M per rank. bench-tp waits on its lock. The plan ends with its `STORED-CACHE: …` line.
+reads of 288 bytes, 157.8 M per rank. bench waits on its lock. The plan ends with its `STORED-CACHE: …` line.
 
 After ref-l4 leaves an L4 run with a `reference.json`, the CPU act_quant experiment starts in the background
 (`scripts/cpu-act-quant.sh`, FORCE_L4=1, nice 10, into `<run>/act-quant`, log `<run>/act-quant.log`). It runs L2, then
@@ -190,10 +190,11 @@ the coordinator destroys it at the rented time, whatever is still running.
 
 Step 21's evidence check refuses the DIAG console (the `faithful` row), so its nested `NODE-RUN four:` line is a FAIL.
 That is expected: the step's verdict is the bench line. The A/B result is the difference between step 11's ITL and
-step 21's ITL. Steps 12 and 17 are A/Bs against step 11 the same way: the MoE layout, and the allreduce tile width.
+step 21's ITL. Steps 12 and 17 are A/Bs against step 11 the same way: the MoE layout (whole experts per rank), and the
+allreduce tile width.
 
 The steps run by value, so a node that dies mid-plan has done the important ones: accept (6), the DSpark step (7), its k
-sweep (8) and its profile (9), the bench (11) and its TP A/B (12), the profile (13), then the reference checks. Accept
+sweep (8) and its profile (9), the bench (11) and its EP A/B (12), the profile (13), then the reference checks. Accept
 runs first because the DSpark steps take its prompts and reference greedy; an accept dir from before 2026-10-28's
 `<think>` fix (mpk-dspark4's) fails node-dspark.sh's THINK-CHECK and is not used, so do not copy one onto the node.
 

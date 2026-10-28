@@ -23,11 +23,12 @@ What rank r of N holds (design section 3, the (8,8,8) row):
 * MoE: routing is replicated (gate.weight, gate.bias over all experts), so every rank sees the same top-k. The shared
   expert is column-cut, rows [r S/N, (r+1) S/N) of w1 and of w3 and those columns of w2. The routed experts follow
   MPK_MOE_LAYOUT (`moe_layout`):
-  - ep (the default): rank r holds routed experts [r E/N, (r+1) E/N) whole and computes only the selected ones it
-    holds, which may be none. At batch 1 that leaves ranks idle and others with three of the six: the allreduce waits
-    for the busiest (run 3: 52 us median per call).
-  - tp: every rank holds intermediate columns [r I/N, (r+1) I/N) of every expert -- those rows of w1 and of w3 (w13
-    stacks them, gate then up) and those columns of w2 -- and computes its slice of every selected expert.
+  - tp (the default): every rank holds intermediate columns [r I/N, (r+1) I/N) of every expert -- those rows of w1
+    and of w3 (w13 stacks them, gate then up) and those columns of w2 -- and computes its slice of every selected
+    expert, so the ranks' loads match. Whole experts per rank do not: at batch 1 some ranks hold none of the six
+    selected and others three, and the allreduce waits for the busiest (run 3: 52 us median per call).
+  - ep (MPK_MOE_LAYOUT=ep): rank r holds routed experts [r E/N, (r+1) E/N) whole and computes only the selected ones
+    it holds, which may be none.
   Either way moe_combine sums the rank's shared partial and its expert partials, and the layer's second allreduce
   completes the stream: the same collectives.
 * the residual: rank 0 alone adds it (o_proj and shared_w2 keep `residual` on rank 0, every other rank runs the plain
@@ -89,9 +90,10 @@ _WIDTH = {"BF16": 2, "F16": 2, "F32": 4, "F8_E4M3": 1, "I8": 1, "U8": 1, "F8_E8M
 
 
 def moe_layout(layout: str | None = None) -> str:
-    """The routed experts' layout: `layout`, else MPK_MOE_LAYOUT, else ep. Every cut function defaults to it, so the
-    processes of one run (planner, loaders, manifests) agree through the environment."""
-    layout = layout or os.environ.get("MPK_MOE_LAYOUT") or "ep"
+    """The routed experts' layout: `layout`, else MPK_MOE_LAYOUT, else tp. Every cut function defaults to it, so the
+    processes of one run (planner, loaders, manifests) agree through the environment. ep (whole experts per rank)
+    is the opt-out: uneven expert loads cost the allreduce (run 3: 52 us median per call)."""
+    layout = layout or os.environ.get("MPK_MOE_LAYOUT") or "tp"
     if layout not in MOE_LAYOUTS:
         raise ShardError(f"MPK_MOE_LAYOUT={layout}: expected one of {', '.join(MOE_LAYOUTS)}")
     return layout
@@ -107,7 +109,7 @@ class TPShard:
     vocab: tuple[int, int]  # [lo, hi) lm_head rows held
     gathers: tuple[tuple[int, tuple[int, int]], ...]  # (Engram layer, [lo, hi) of its table's rows), no plan op
     inter: tuple[int, int] = (0, 0)  # [lo, hi) of each held expert's intermediate columns
-    moe_layout: str = "ep"
+    moe_layout: str = "tp"
 
     @property
     def ranks(self) -> int:
@@ -339,15 +341,31 @@ def split_axis(name: str, layout: str | None = None) -> int | str | None:
     """How the cut splits checkpoint tensor `name`: 0 (rows), 1 (columns), "expert", or None (replicated). A routed
     expert's tensors split by expert under the ep `moe_layout`, by rows (w1, w3) and columns (w2) under tp."""
     name = name.removeprefix("model.")
-    if _EXPERT.search(name):
-        if moe_layout(layout) == "tp":
-            return 1 if _EXPERT_COL.search(name) else 0
-        return "expert"
-    if _ROW.search(name) or _SINK.search(name):
-        return 0
-    if _COL.search(name):
-        return 1
-    return None
+    kind = _split_kind(name)
+    if kind == "expert":
+        return 1 if moe_layout(layout) == "tp" and _EXPERT_COL.search(name) else \
+            "expert" if moe_layout(layout) != "tp" else 0
+    return kind
+
+
+def _split_kind(name: str) -> int | str | None:
+    """`split_axis` before the layout choice, which is the only part of it that changes between calls: the regexes
+    over a release table (93418 tensors, per rank) are the manifest check's time."""
+    kind = _SPLIT_KIND.get(name)
+    if kind is None:
+        if _EXPERT.search(name):
+            kind = "expert"
+        elif _ROW.search(name) or _SINK.search(name):
+            kind = 0
+        elif _COL.search(name):
+            kind = 1
+        else:
+            kind = "whole"
+        _SPLIT_KIND[name] = kind
+    return None if kind == "whole" else kind
+
+
+_SPLIT_KIND: dict[str, int | str] = {}
 
 
 def rank_slice(name: str, shape: Sequence[int], rank: int, world: int, n_experts: int,
@@ -477,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tensors", required=True, help="tensors.tsv")
     p.add_argument("--config", required=True, help="config.json")
     p.add_argument("--world", type=int, default=WORLD)
-    p.add_argument("--moe-layout", choices=MOE_LAYOUTS, help="the routed experts' layout [MPK_MOE_LAYOUT, else ep]")
+    p.add_argument("--moe-layout", choices=MOE_LAYOUTS, help="the routed experts' layout [MPK_MOE_LAYOUT, else tp]")
     a = p.parse_args(argv)
     t = json.loads(open(a.config).read())
     t = t.get("text_config", t)

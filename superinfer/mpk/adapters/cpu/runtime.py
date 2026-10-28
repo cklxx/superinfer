@@ -244,11 +244,14 @@ class CPURuntime(BoundRuntime):
             self._w = fuse_weights(self.plan, self.weights, self.tensors)
         return sum(w.nbytes if isinstance(w, PackedWeight) else w.numel() * w.element_size() for w in self._w.values())
 
-    def expert_linear(self, op: Any, expert: int, x: torch.Tensor) -> torch.Tensor:
-        """x [K] through routed expert `expert` of `op`: a packed expert is dequantised alone, tile by tile."""
+    def expert_linear(self, op: Any, expert: int, x: torch.Tensor, wide: bool = False) -> torch.Tensor:
+        """x [K] through routed expert `expert` of `op`: a packed expert is dequantised alone, tile by tile. `wide`:
+        the GEMM in float64, for a weight whose columns a tensor-parallel cut splits (`_WIDE_WEIGHTS`)."""
         w = self.weight(op)
         if isinstance(w, PackedWeight):
-            return _packed_linear(x[None], w, expert)[0]
+            return _packed_linear(x[None], w, expert, wide=wide)[0]
+        if wide:
+            return torch.nn.functional.linear(x.double(), w[expert].double())
         return torch.nn.functional.linear(x.to(w.dtype), w[expert]).float()
 
     # -- slots, history, pages --------------------------------------------------------------------------------------
@@ -520,7 +523,7 @@ _Fn = Callable[[CPURuntime, Any, _Env, int, int], _Env]
 # kept in float32, as the device keeps them; partial_value is the logits' (the device's are bf16, and so its value)
 _FP32 = {"partial", "partial_lse", "topk_weight", "logits", "partial_value", "hc_mixes", "hc_pre_mix", "hc_post_mix",
          "hc_comb", "kv_proj", "weights", "out"}
-_FP64 = {"x_shared", "x_partial"}  # sums a rank cut splits: float64 until the op that completes them
+_FP64 = {"x_shared", "x_partial", "expert_out"}  # sums a rank cut splits: float64 until the op that completes them
 
 
 def _stored(key: str, value: torch.Tensor) -> torch.Tensor:
@@ -696,7 +699,7 @@ def _packed_linear(x: torch.Tensor, w: PackedWeight, expert: int | None = None, 
 
 
 # Weights whose input columns a tensor-parallel cut splits: their GEMM accumulates in float64 (`_matmul`).
-_WIDE_WEIGHTS = {"out_proj", "shared_experts.w2", "compressor.wgate|compressor.wkv"}
+_WIDE_WEIGHTS = {"out_proj", "shared_experts.w2", "experts.w2", "compressor.wgate|compressor.wkv"}
 
 
 def _matmul(rt: CPURuntime, op: Any, x: torch.Tensor) -> torch.Tensor:
@@ -796,19 +799,25 @@ def _selected_experts(env: _Env, k: int) -> torch.Tensor:
 
 
 def _experts_linear(rt: CPURuntime, op: Any, env: _Env, slot: int, position: int) -> _Env:
-    """Each selected expert this runtime holds (`rt.experts`); a slot whose expert another rank holds stays zero."""
+    """Each selected expert this runtime holds (`rt.experts`); a slot whose expert another rank holds stays zero.
+
+    experts.w2 is one of the reductions a tensor-parallel cut splits (its columns, like out_proj and the shared
+    expert's w2), so its partial accumulates in float64 and stays there (`_FP64`): rounding it to bf16 per rank would
+    make the allreduce's sum depend on how many ranks the columns were cut into."""
     key = next(k for k in op.inputs if k not in ("routing_indices", "moe_mask"))
     x = _input(env, key)
     k = rt.cfg["num_experts_per_tok"]
     experts = _selected_experts(env, k)
     lo, hi = rt.experts
+    wide = next(iter(op.weights)) in _WIDE_WEIGHTS
     rows = x.shape[0]
-    out = torch.zeros((rows, k, op.weights[next(iter(op.weights))][1]), dtype=torch.float32)
+    out = torch.zeros((rows, k, op.weights[next(iter(op.weights))][1]), dtype=torch.float64 if wide else torch.float32)
     for r in range(rows):
         for j in range(k):
             e = int(experts[r, j])
             if lo <= e < hi:
-                out[r, j] = rt.expert_linear(op, e - lo, x[r] if x.dim() == 2 else x[r, j])
+                y = rt.expert_linear(op, e - lo, x[r] if x.dim() == 2 else x[r, j], wide=wide)
+                out[r, j] = y
     return {_out(op): out}
 
 
