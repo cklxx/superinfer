@@ -1,6 +1,7 @@
 // SuperInfer task for the copied Mirage runtime (Apache-2.0); see NOTICE.
 #pragma once
 #include "../common/utils.cuh"
+#include "../common/plan_rows.cuh"
 #include <math.h>
 
 // ================= DeepSeek-V4.1 MoE router (sqrtsoftplus, noaux_tc) ========
@@ -61,7 +62,7 @@ __device__ __forceinline__ void
   int *indices = static_cast<int *>(indices_ptr);
   int *active = static_cast<int *>(active_ptr);
   int const capped = cap_rows != nullptr ? cap_rows[0] : 0;
-  int const live = (capped > 0 && !(num_rows < MPK_MAX_NUM_BATCHED_TOKENS))
+  int const live = (capped > 0 && plan_takes_pass_rows(num_rows))
                        ? min(min(capped, num_rows), qo_indptr[1] - qo_indptr[0])
                        : num_rows;
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
