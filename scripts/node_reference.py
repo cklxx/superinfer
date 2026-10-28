@@ -912,7 +912,7 @@ def routes(a) -> int:
         for call in g["draft"].get(x["name"], []):
             for rows in call.values():
                 agg["draft"].append(len({e for row in rows for e in row}))
-                agg["draft_slots"].append(len(rows) * topk)
+                agg["draft_slots"].append(sum(len(row) for row in rows))  # a draft layer routes its own top-k (3)
     mean = lambda v: sum(v) / len(v) if v else 0.0
     if not agg["window"]:
         print("DSPARK-ROUTES: FAIL no verify steps in the routes")
