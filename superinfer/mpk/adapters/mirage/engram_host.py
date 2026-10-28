@@ -9,7 +9,8 @@
 Each table stays where the checkpoint stores it: `layers.N.engram.embed.weight` (and its `.scale` when FP8) is mmapped
 read-only out of its safetensors shard. Every rank process maps the same file, so the node holds one copy in the page
 cache, whatever the world size. `register=True` page-locks that range for the device (cudaHostRegister, mapped,
-portable, read-only) so the gather task reads rows through the host address (UVA). Nothing is uploaded to HBM.
+portable, read-only). The task receives cudaHostGetDevicePointer's alias (often the host UVA itself); each tensor's
+byte offset within its registered range is preserved. Nothing is uploaded to HBM.
 A device that cannot register a read-only mapping (cudaDevAttrHostRegisterReadOnlySupported 0) cannot register a file
 mapping either, only shared tmpfs pages: `stage_host_tables` then copies the tables once per node into one file on a
 tmpfs (/dev/shm), and every rank maps that file shared and writable, still one copy for the node.
@@ -84,6 +85,22 @@ class HostTable:
     scales: Any | None  # uint8 [rows, dim / 32] for FP8, else None
     path: Path
     registered: bool = False  # page-locked and mapped for the device (register=True)
+    device_codes: Any | None = None  # attach_input views; retain CPU tensors above for ownership/accounting
+    device_scales: Any | None = None
+
+
+@dataclass(frozen=True)
+class _DeviceAlias:
+    """The attach_input tensor interface, retaining its CPU owner but exposing CUDA's mapped address."""
+
+    tensor: Any
+    pointer: int
+
+    def data_ptr(self) -> int:
+        return self.pointer
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.tensor, name)
 
 
 def _header(path: Path) -> tuple[int, dict[str, Any]]:
@@ -97,7 +114,7 @@ def map_host_tables(checkpoint: Path, config: Mapping[str, Any] | None = None, *
     """layer -> HostTable for every configured Engram layer of `checkpoint`, viewing its shard bytes, no copy.
 
     Shapes are checked against engram_num_embeddings x engram_head_dim; an FP8 table needs its `.scale`.
-    `register` (GPU-ONLY, UNTESTED: no device run yet) page-locks each table range with cudaHostRegister: read-only
+    `register` page-locks each table range with cudaHostRegister: read-only
     when the device supports it, else only a `stage_host_tables` directory (mapped shared and writable) registers.
     """
     import torch
@@ -112,7 +129,8 @@ def map_host_tables(checkpoint: Path, config: Mapping[str, Any] | None = None, *
     staged = (checkpoint / STAGED).is_file()
     read_only = True
     if register:
-        read_only = _read_only_supported()
+        attributes = _device_attributes(log)
+        read_only = bool(attributes["HostRegisterReadOnlySupported"])
         if not read_only and not staged:
             raise RuntimeError(f"Engram host tables: this device cannot register a read-only mapping "
                                f"(cudaDevAttrHostRegisterReadOnlySupported 0), so {checkpoint}'s shards cannot be "
@@ -156,7 +174,7 @@ def map_host_tables(checkpoint: Path, config: Mapping[str, Any] | None = None, *
         table = HostTable(int(layer), codes, scales, shard)
         tables[int(layer)] = table
     if register:
-        _register(list(tables.values()), read_only=read_only and not staged)
+        _register(list(tables.values()), read_only=read_only and not staged, log=log)
     weights = "w4a8" if any(t.scales is not None for t in tables.values()) else "bf16"
     for line in accounting_lines(table_bytes(config, weights=weights), world=world):
         log(line)
@@ -215,26 +233,31 @@ def stage_host_tables(checkpoint: Path, out_dir: Path, config: Mapping[str, Any]
     return final
 
 
-def _read_only_supported() -> bool:
-    """GPU-ONLY. cudaDevAttrHostRegisterReadOnlySupported on device 0."""
+def _device_attributes(log: Callable[[str], None]) -> dict[str, int]:
+    """Query the current rank's CUDA device, never implicitly device zero."""
     from cuda.bindings import runtime as cudart
 
-    err, value = cudart.cudaDeviceGetAttribute(cudart.cudaDeviceAttr.cudaDevAttrHostRegisterReadOnlySupported, 0)
-    return err == cudart.cudaError_t.cudaSuccess and bool(value)
+    err, device = cudart.cudaGetDevice()
+    if err != cudart.cudaError_t.cudaSuccess:
+        raise RuntimeError(f"Engram cudaGetDevice failed: {err}")
+    attributes = {}
+    for name in ("CanUseHostPointerForRegisteredMem", "PageableMemoryAccessUsesHostPageTables", "HostRegisterReadOnlySupported"):
+        err, value = cudart.cudaDeviceGetAttribute(getattr(cudart.cudaDeviceAttr, f"cudaDevAttr{name}"), device)
+        if err != cudart.cudaError_t.cudaSuccess:
+            raise RuntimeError(f"Engram cudaDevAttr{name} on device {device} failed: {err}")
+        attributes[name] = int(value)
+    log(f"ENGRAM-REGISTER device {device}: " + ", ".join(f"{name}={value}" for name, value in attributes.items()))
+    return attributes
 
 
-def _register(tables: list[HostTable], *, read_only: bool = True) -> None:
-    """GPU-ONLY. Page-lock the union of table pages; the device must read them at the host address.
+def _register(tables: list[HostTable], *, read_only: bool = True, log: Callable[[str], None] = print) -> None:
+    """Page-lock the union of table pages and retain CUDA's device alias for task attachment.
     `read_only` adds cudaHostRegisterReadOnly, which a read-only file mapping needs; a staged tmpfs file goes without."""
     from cuda.bindings import runtime as cudart
 
     flags = cudart.cudaHostRegisterMapped | cudart.cudaHostRegisterPortable
     if read_only:
         flags |= cudart.cudaHostRegisterReadOnly
-    err, same = cudart.cudaDeviceGetAttribute(cudart.cudaDeviceAttr.cudaDevAttrCanUseHostPointerForRegisteredMem, 0)
-    if err != cudart.cudaError_t.cudaSuccess or not same:
-        raise RuntimeError("this device cannot read registered host memory at its host address; the gather task "
-                           "is handed the host pointer")
     page = mmap.PAGESIZE
     ranges = []
     for table in tables:
@@ -251,12 +274,26 @@ def _register(tables: list[HostTable], *, read_only: bool = True) -> None:
             merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
         else:
             merged.append((lo, hi))
+    aliases = []
     for lo, hi in merged:
         (err,) = cudart.cudaHostRegister(lo, hi - lo, flags)
         if err != cudart.cudaError_t.cudaSuccess:
             raise RuntimeError(f"cudaHostRegister of Engram tables ({hi - lo:,} B) failed: {err}")
+        err, alias = cudart.cudaHostGetDevicePointer(lo, 0)
+        if err != cudart.cudaError_t.cudaSuccess or not alias:
+            raise RuntimeError(f"Engram cudaHostGetDevicePointer failed: {err}, pointer {alias}")
+        aliases.append((lo, hi, int(alias)))
+        log(f"ENGRAM-REGISTER range: host=0x{lo:x} device=0x{int(alias):x} bytes={hi - lo} identical={int(alias) == lo}")
     for table in tables:
+        for name in ("codes", "scales"):
+            tensor = getattr(table, name)
+            if tensor is not None:
+                pointer = tensor.data_ptr()
+                lo, _, alias = next(r for r in aliases if r[0] <= pointer < r[1])
+                device = alias + pointer - lo
+                setattr(table, f"device_{name}", tensor if device == pointer else _DeviceAlias(tensor, device))
         table.registered = True
+    log(f"ENGRAM-REGISTER total: {sum(hi - lo for lo, hi in merged)} bytes in {len(merged)} ranges")
 
 
 def token_table(tokenizer: Path) -> Any:

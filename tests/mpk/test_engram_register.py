@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_host_registration_covers_each_table_page_once(tmp_path: Path) -> None:
     done = subprocess.run([sys.executable, "-c", CHECK, str(tmp_path)], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "ENGRAM-REGISTER: PASS 8 cases" in done.stdout
+    assert "ENGRAM-REGISTER: PASS 12 cases" in done.stdout
 
 
 CHECK = r"""
@@ -34,7 +34,8 @@ bindings.runtime = runtime
 sys.modules.update({"cuda": cuda, "cuda.bindings": bindings, "cuda.bindings.runtime": runtime})
 runtime.cudaError_t = types.SimpleNamespace(cudaSuccess=0)
 runtime.cudaDeviceAttr = types.SimpleNamespace(cudaDevAttrHostRegisterReadOnlySupported=1,
-                                              cudaDevAttrCanUseHostPointerForRegisteredMem=2)
+                                              cudaDevAttrCanUseHostPointerForRegisteredMem=2,
+                                              cudaDevAttrPageableMemoryAccessUsesHostPageTables=3)
 runtime.cudaHostRegisterMapped = 1
 runtime.cudaHostRegisterPortable = 2
 runtime.cudaHostRegisterReadOnly = 4
@@ -48,6 +49,10 @@ cases = [
     ("no-pointer", True, False, False, False, "pointer"),
     ("cuda-failure", True, False, False, False, "register"),
     ("no-register", True, False, False, False, "disabled"),
+    ("different-alias", True, False, False, True, "different"),
+    ("alias-error", True, False, False, False, "alias"),
+    ("attribute-error", True, False, False, False, "attribute"),
+    ("current-device-error", True, False, False, False, "device"),
 ]
 for label, staged, bf16, reverse, gap, failure in cases:
     directory = root / label
@@ -76,11 +81,20 @@ for label, staged, bf16, reverse, gap, failure in cases:
     calls, covered = [], set()
 
     def attribute(attr, device):
-        assert device == 0
+        assert device == 2, "queried device zero instead of the active rank's device"
+        if failure == "attribute":
+            return 999, 0
         if attr == 1:
             return 0, int(not staged)
+        if attr == 3:
+            return 0, 0
         assert attr == 2
         return 0, int(failure != "pointer")
+
+    delta = 2**36 if failure in ("pointer", "different") else 0
+    def alias(address, flags):
+        assert flags == 0 and any(address == lo for lo, size in calls)
+        return (999, 0) if failure == "alias" else (0, address + delta)
 
     def register(address, size, flags):
         assert address % page == 0 and size > 0 and size % page == 0
@@ -91,22 +105,33 @@ for label, staged, bf16, reverse, gap, failure in cases:
         calls.append((address, size))
         return (999 if failure == "register" else 0,)
 
+    runtime.cudaGetDevice = lambda: (999, 0) if failure == "device" else (0, 2)
     runtime.cudaDeviceGetAttribute = attribute
     runtime.cudaHostRegister = register
+    runtime.cudaHostGetDevicePointer = alias
+    logs = []
     try:
-        tables = map_host_tables(directory, register=failure != "disabled", log=lambda _: None, world=4)
+        tables = map_host_tables(directory, register=failure != "disabled", log=logs.append, world=4)
     except RuntimeError as exc:
-        assert failure in ("pointer", "register"), str(exc)
-        assert ("host address" if failure == "pointer" else "failed: 999") in str(exc)
-        assert len(calls) == (0 if failure == "pointer" else 1)
+        assert failure in ("register", "alias", "attribute", "device"), str(exc)
+        assert "failed: 999" in str(exc)
+        assert len(calls) == (0 if failure in ("attribute", "device") else 1)
         continue
-    assert failure not in ("pointer", "register"), "CUDA failure was swallowed"
+    assert failure not in ("register", "alias", "attribute", "device"), "CUDA failure was swallowed"
     assert set(tables) == {1, 14}
     expected = set()
     for table in tables.values():
         assert table.registered == (failure != "disabled")
-        for tensor in (table.codes, table.scales):
+        for name in ("codes", "scales"):
+            tensor = getattr(table, name)
+            attached = getattr(table, f"device_{name}")
             if tensor is not None:
+                if failure != "disabled":
+                    assert attached.data_ptr() == tensor.data_ptr() + delta
+                    assert attached.shape == tensor.shape and attached.stride() == tensor.stride()
+                    assert attached.dtype == tensor.dtype and not attached.is_meta
+                else:
+                    assert attached is None
                 first = tensor.data_ptr() // page
                 last = (tensor.data_ptr() + tensor.numel() * tensor.element_size() - 1) // page
                 expected.update(range(first, last + 1))
@@ -116,5 +141,8 @@ for label, staged, bf16, reverse, gap, failure in cases:
         assert covered == expected, "missing table pages or pinned holes"
         components = sum(p - 1 not in expected for p in expected)
         assert len(calls) == components, "adjacent ranges were not coalesced"
+        assert any("device 2:" in line and "PageableMemoryAccessUsesHostPageTables=0" in line for line in logs)
+        assert sum("ENGRAM-REGISTER range:" in line for line in logs) == components
+        assert f"ENGRAM-REGISTER total: {len(expected)*page} bytes in {components} ranges" in logs
 print(f"ENGRAM-REGISTER: PASS {len(cases)} cases")
 """
