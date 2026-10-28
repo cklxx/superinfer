@@ -247,10 +247,12 @@ THREADS=\$(nproc) FORCE_L4=1 nice -n 10 bash scripts/cpu-act-quant.sh"}
   min=$(( ($(date +%s) - start + 30) / 60 ))
   printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$status" "$est" "$min" "$line" >> "$RUN/summary.tsv"
   echo "STEP $(( i + 1 )) $name: $status in $min min (est $est): $line"
-  # what to pull now: the step's log and the run directories it names (the nested node-run, reference, profile ones)
-  dirs=$( [[ -f "$log" ]] && grep -aoE '/[A-Za-z0-9_.:/-]+' "$log" | sort -u | while read -r d; do
+  # what to pull now: the step's log and the run directories it names (the nested node-run, reference, profile ones),
+  # a named file standing for its directory (accept's `log <REF_HOME>/runs/accept-*/accept.log`: accept.json, routes.json)
+  dirs=$( [[ -f "$log" ]] && grep -aoE '/[A-Za-z0-9_.:/-]+' "$log" | while read -r d; do
+            [[ -f "$d" ]] && d=$(dirname "$d")
             [[ -d "$d" && ( "$d" == "$RUN"/* || "$d" == "$MODEL_DIR"/*/runs/* || "$d" == "$REPO"/lab/runs/* ) ]] && echo "$d"
-          done | head -n 8 | tr '\n' ' ')
+          done | sort -u | head -n 8 | tr '\n' ' ')
   echo "PULL $(( i + 1 )) $name: $log${dirs:+ $dirs}"
   [[ "$name" == selftest ]] && echo "NODE-RUN3: allreduce $ALLREDUCE ($why) for ${MEGAKERNEL// /, }"
 done

@@ -164,6 +164,9 @@ L4, each without and with the reference's activation quant side by side: about 4
 After every step the plan prints `PULL <n> <step>: <log> <dirs>`: the step's log and the run directories it wrote
 (the nested node-run, reference and profile ones). The desktop can copy them as the plan goes, without waiting for
 step 18. Run 3's node vanished with 1 GB uncollected. Each step's log starts with `COMMAND: <the command it ran>`.
+A file the log names stands for its directory, so accept's PULL line names `REF_HOME/runs/accept-<time>/` with
+accept.json and routes.json (run 3's accept.json was never pulled). The final collect also carries
+`REF_HOME/runs` as `ref-runs/`, without checkpoints.
 
 The estimates add up to 199 min without the three budget-gated steps (accept, ref-full, bench-local) and 309 min with
 them. Copying the source in and pulling the tarball out add about 15 min. At $23.93/h that is about $85 (214 min) or

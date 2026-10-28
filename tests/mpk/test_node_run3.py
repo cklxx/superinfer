@@ -24,7 +24,8 @@ STUBS = {
     "NODE_RUN_ACT_QUANT": "echo 'CPU-ACT-QUANT: act_quant 1, layers 4 (stub)'",
     "NODE_RUN_CONVERT": "echo 'CONVERT: 306.1 GB in 1200 s (255 MB/s written), 40-layer MP=4 shards in /w'",
     "NODE_RUN_TP_CACHE": "echo 'STORED-CACHE: PASS 4 ranks, 46080 strided tensors'",
-    "NODE_RUN_ACCEPT": "echo 'DSPARK-ACCEPT: PASS 6 prompts'",
+    "NODE_RUN_ACCEPT": "d=$MODEL_DIR/ref-check/runs/accept-x; mkdir -p $d; touch $d/accept.log; echo \"log $d/accept.log\"; "
+                       "echo 'DSPARK-ACCEPT: PASS 6 prompts'",
     "NODE_RUN_REF_FULL": "echo 'REFERENCE-CHECK full: PASS 40 layers'",
     "NODE_RUN_HOP": "echo 'HOP-LATENCY: PASS 2.05 us per hop (chain), 11.83 us per hop (fan 128)'",
     "NODE_RUN_PROFILE": "echo 'MPK-PROFILE: PASS'",
@@ -71,6 +72,7 @@ def test_without_the_nvshmem_self_test_pass_the_megakernel_steps_are_skipped_by_
     assert [k for k, v in status.items() if v == "SKIP"] == ["dspark", "dspark-profile", "bench", "bench-tp", "profile",
                                                              "ref-l2", "ref-l4", "index-fp4", "bench-tile512", "ref-full"]
     assert status["bench-local"] == "PASS" and status["collect"] == "PASS" and status["accept"] == "PASS"
+    assert f"accept.log {tmp_path}/ref-check/runs/accept-x " in done.stdout  # the PULL line: accept.json's directory
     assert f"STEP 7 bench: SKIP in 0 min (est 25): needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without " \
            f"P2P atomics); step 2: {line}" in done.stdout
 
