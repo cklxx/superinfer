@@ -56,6 +56,7 @@
 #   flags           superinfer.mpk.flags (docs/core-standards.md C2): every MPK_*/W4A8_* switch named under
 #                   superinfer/mpk/ has one registry entry (default, owner, what it changes, off-identity) and every
 #                   entry has a reader: FLAGS-CHECK: PASS
+#   dspark-top2     synthetic result.json CLI comparison: first divergence, side margins, malformed inputs
 #   collect         `pytest --collect-only -q tests` collects every test file with no error
 #   pytest          every tests/**/test_*.py: they drive scripts, lab CLIs and the HTTP server only (black-box)
 set -uo pipefail
@@ -87,6 +88,8 @@ run dspark-rows '^DSPARK-ROWS: PASS cpu, R-row pass equals R single-row passes b
   bash scripts/execute-dspark.sh --synthetic "$RUNS/dspark-rows-fixture" --rows-check --layout 1
 run index-fp4 '^INDEX-FP4-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.index_fp4_check
 run flags '^FLAGS-CHECK: PASS' "$PY" -m superinfer.mpk.flags
+run dspark-top2 '^DSPARK-TOP2-CHECK: PASS [1-9][0-9]* subprocess cases; synthetic results only$' \
+  "$PY" -I scripts/dspark-top2-check.py
 RELEASE=tests/server/models/checkpoints/deepseek_v4_1/config.json
 run engram-host '^ENGRAM-PLAN: PASS host: .*ops engram_gate, engram_gather, engram_hash, engram_projection, no refusal' \
   "$PY" -m superinfer.mpk.adapters.mirage.engram_host --plan host --config "$RELEASE"
