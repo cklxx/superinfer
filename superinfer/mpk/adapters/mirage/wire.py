@@ -41,6 +41,7 @@ runs inside `wire_plan` and `WiredKernel`, which are GPU-ONLY and were written w
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import math
 import os
@@ -2339,6 +2340,25 @@ STEP_GRAPH_HOST_INPUTS = frozenset({dspark_draft.BLOCK_TOKENS, dspark_step.PREV_
 PREFILL_SKIP_PARTS = ("draft", "back")
 
 
+def _view_intervals(view: Mapping[str, Any]) -> list[tuple[int, int]]:
+    """The element intervals a task graph view touches: one per index of its leading dims (the last dim's run, or each
+    element when it is strided), or the whole range past 4096 of them; a view without dims (a stand-in) is all of it."""
+    if "dims" not in view:
+        return [(-(2**62), 2**62)]
+    dims, strides, offset = view["dims"], view["strides"], view["offset"]
+    lead = math.prod(dims[:-1])
+    if not dims or lead * (1 if strides[-1] == 1 else dims[-1]) > 4096:
+        return [(offset, offset + sum((d - 1) * s for d, s in zip(dims, strides, strict=True)))]
+    out = []
+    for index in itertools.product(*(range(d) for d in dims[:-1])):
+        base = offset + sum(i * s for i, s in zip(index, strides, strict=False))
+        if strides[-1] == 1:
+            out.append((base, base + dims[-1] - 1))
+        else:
+            out.extend((base + j * strides[-1],) * 2 for j in range(dims[-1]))
+    return out
+
+
 def prefill_skip(graph: Mapping[str, Any], *, say: Callable[[str], None] = print) -> list[int]:
     """The task positions of a DSpark step graph's task graph (task_graph_rank<r>.json) that a prefill pass whose
     rows are all prompt tokens with more prompt to come skips, its event still fired (persistent_kernel.cuh
@@ -2348,7 +2368,8 @@ def prefill_skip(graph: Mapping[str, Any], *, say: Callable[[str], None] = print
     front (the accept, main_proj and main_norm, and the store of every row into the draft window), not the draft
     block, the Markov chain or the confidence head. eagle3_commit runs: it advances step. Refuses a task that runs
     and reads a skipped task's output, but the commit's drafts, which it writes only past the prompt (eagle3_commit
-    guards pos >= prompt_len) and the last prefill pass rewrites."""
+    guards pos >= prompt_len) and the last prefill pass rewrites, and a skipped task that reads what a later skipped
+    task writes (state carried from the pass before, which the skip would leave older)."""
     prefixes = tuple(f"p{dspark_graph.PARTS.index(name)}_" for name in PREFILL_SKIP_PARTS)
     tasks = graph["all_tasks"]
 
@@ -2366,6 +2387,22 @@ def prefill_skip(graph: Mapping[str, Any], *, say: Callable[[str], None] = print
             raise WiringError(f"MPK wiring: prefill skip: task {i} (type {t['task_type']}, writes "
                               f"{', '.join(names(t, 'outputs')) or '-'}) runs and reads {', '.join(read)}, which a "
                               "skipped task writes")
+    # state carried from the pass before: a skipped task reading elements a skipped task writes later in the pass
+    # (registration order is topological) reads the previous pass's write, which the skip would leave older
+    writes: dict[str, list[tuple[int, list[tuple[int, int]]]]] = {}
+    for i in skip:
+        for view in tasks[i].get("outputs") or []:
+            writes.setdefault(view["base_ptr"], []).append((i, _view_intervals(view)))
+    for i in skip:
+        for view in tasks[i].get("inputs") or []:
+            mine = _view_intervals(view)
+            for w, theirs in writes.get(view["base_ptr"], []):
+                if w > i and any(a <= d and c <= b for a, b in mine for c, d in theirs):
+                    raise WiringError(
+                        f"MPK wiring: prefill skip: task {i} (type {tasks[i]['task_type']}) reads "
+                        f"{view['base_ptr']} before task {w}, skipped too, writes it in the pass: the "
+                        "skip would leave it an older pass's value"
+                    )
     by = {name: sum(1 for i in skip if names(tasks[i], "outputs")[0].startswith(prefix))
           for name, prefix in zip(PREFILL_SKIP_PARTS, prefixes, strict=True)}
     say(f"PREFILL-SKIP: {len(skip)} of {len(tasks)} tasks skip in a prefill pass before the prompt's last ("
