@@ -22,9 +22,10 @@
 # high-performance, else hf_transfer), then node-bootstrap.sh --stage STAGE, then, once the download has ended,
 # node-preflight.sh REL. DOWNLOAD_RATE_S [60] samples the default route's /proc/net/dev rx bytes. The first
 # sample sets the boot-relative setup deadline to max(30, ceil(510286023000 / MB/s / 60e6) + 15) minutes,
-# bounded by NODE_SETUP_MAX_MIN [120]. Later samples must stay above 80% of the first, and above the rate needed
-# to fit that ceiling. DOWNLOAD_MIN_MBS overrides this floor; NODE_SETUP_MIN fixes the deadline instead of
-# measuring it; NODE_SETUP_ALLOWANCE_MIN [15] is the non-download allowance. No sample retains the T+30 guard.
+# bounded by NODE_SETUP_MAX_MIN [120]. Samples must meet ceil(payload / (ceiling - allowance) / 60e6) MB/s,
+# not a fraction of the first sample's noisy rate. DOWNLOAD_MIN_MBS overrides this floor; NODE_SETUP_MIN fixes
+# the deadline instead of measuring it; NODE_SETUP_ALLOWANCE_MIN [15] is the non-download allowance.
+# No sample retains the T+30 guard.
 # These limits do not extend the run's billing/destroy deadline. NODE_RUN_DOWNLOAD, NODE_RUN_BOOTSTRAP and
 # NODE_RUN_RX (a command printing an rx byte count) stand in for the download, bootstrap and counter in tests.
 set -uo pipefail

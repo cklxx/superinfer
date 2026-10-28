@@ -127,7 +127,7 @@ def test_a_slow_measured_download_survives_the_old_t30_deadline(tmp_path):
                     NODE_RUN_DOWNLOAD="sleep 8; exit 7", NODE_RUN_BOOTSTRAP="true", DOWNLOAD_RATE_S="1",
                     NODE_RUN_RX="echo $(( $(date +%s%N) / 100 * 14 ))")
     rate, floor, minutes = map(int, re.search(r"SETUP budget: rate (\d+) MB/s, floor (\d+) MB/s, deadline T\+(\d+) min", done.stdout).groups())
-    assert 135 <= rate <= 145 and floor == rate * 4 // 5 and 74 <= minutes <= 79, done.stdout
+    assert 135 <= rate <= 145 and floor == 81 and 74 <= minutes <= 79, done.stdout
     assert f"T+{minutes} gate: setup exited 1" in done.stdout.strip().splitlines()[-1]
     assert "SETUP download: FAIL, see " in done.stdout.strip().splitlines()[-1]
     assert re.search(r"rate 1[34]\d MB/s$", done.stdout.strip().splitlines()[-1])
@@ -150,6 +150,30 @@ def test_a_download_too_slow_for_the_ceiling_fails_with_its_rate(tmp_path):
     done = node_run(tmp_path, "four", "--setup-only", NODE_RUN_DOWNLOAD="sleep 60", NODE_RUN_BOOTSTRAP="true",
                     DOWNLOAD_RATE_S="1", NODE_RUN_RX="echo $(( $(date +%s%N) / 20 ))")
     assert re.search(r"(49|50) < 81 MB/s", done.stdout) and re.search(r"rate (49|50) MB/s$", done.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize(("second", "policy", "floor", "passes"), [
+    (453, {}, 81, True),  # run6: first 647 MB/s was noisy, 453 MB/s still finishes comfortably
+    (80, {}, 81, False),  # below the payload / (120 - 15) minute floor
+    (150, {"NODE_SETUP_MAX_MIN": "60"}, 189, False),
+    (453, {"DOWNLOAD_MIN_MBS": "500"}, 500, False),  # explicit policy still wins
+])
+def test_download_floor_uses_the_ceiling_not_the_first_sample(tmp_path, second, policy, floor, passes):
+    # Deterministic measured-rate fixture on node_setup.py's file boundary, through the public node-run command.
+    setup = ('printf "1 647\\n" > "$RUN/download.rate"; sleep 1; '
+             f'printf "2 {second}\\n" > "$RUN/download.rate.tmp"; '
+             'mv "$RUN/download.rate.tmp" "$RUN/download.rate"; sleep 1; echo "NODE-PREFLIGHT: PASS"')
+    done = node_run(tmp_path, "four", "--cpu", "--setup-only", NODE_RUN_SETUP=setup, **policy)
+    assert f"rate 647 MB/s, floor {floor} MB/s, deadline T+30 min" in done.stdout
+    assert done.returncode == (0 if passes else 1), done.stdout
+    (run,) = (tmp_path / "runs").glob("node-run-four-*")
+    assert (run / "setup.budget").read_text().strip() == f"30 {second}"
+    if passes:
+        assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN four: PASS setup:")
+        assert "SETUP download: FAIL" not in done.stdout
+    else:
+        assert f"FAIL {second} < {floor} MB/s" in done.stdout
+        assert done.stdout.strip().splitlines()[-1].endswith(f"rate {second} MB/s")
 
 
 def test_an_explicit_longer_setup_deadline_allows_a_start_after_t30(tmp_path):
