@@ -93,8 +93,8 @@ def main() -> int:
                     if fixed is None:
                         minutes = min(maximum, max(args.initial, math.ceil(SNAPSHOT_BYTES / max(rate, 1) / 60e6) + allowance))
                     if floor is None:
-                        # The ceiling must accommodate the payload; later samples may fall 20% below the first.
-                        floor = max(math.ceil(SNAPSHOT_BYTES / ((maximum - allowance) * 60e6)), rate * 4 // 5, 1)
+                        # Require the payload to fit the ceiling, not a fraction of a noisy first sample.
+                        floor = math.ceil(SNAPSHOT_BYTES / ((maximum - allowance) * 60e6))
                     first = False
                     print(f"SETUP budget: rate {rate} MB/s, floor {floor} MB/s, deadline T+{minutes} min, ceiling T+{maximum}", flush=True)
                 save()
