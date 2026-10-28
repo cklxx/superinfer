@@ -5,11 +5,16 @@ kernel's static queues do. Every number it prints is MODEL; a measurement replac
 
     scripts/model/graphs.sh OUT      # OUT/r1, OUT/r6: register-only graphs, world 4, oneshot, TP, seq 2048
     scripts/model/pic.sh OUT         # the R1 / R6 step at F = 1..4 -> OUT/sim-<g>-f<F>.txt
+    scripts/model/calib.sh RUN [--dspark]   # the model beside a node-profile.sh run of the same graph (H200)
 
 - `graph_only.py` writes a register-only build's `task_graph_rank0.json` without nvcc (wire's CLI, stopped at the
   nvcc call).
-- `pic.sh` holds the price set. Each `--set` price and each factor names its measurement on the line above it
-  (docs/core-standards.md C10).
+- `prices.sh` holds the price set (pic.sh and calib.sh source it). Each `--set` price and each factor names its
+  measurement on the line above it (docs/core-standards.md C10).
+- `calib.sh` / `calib.py`: r6sim prices the node's own task graph (raw-rank0 of a node-profile.sh run: R1, or
+  `--dspark` the DSpark step graph at 6 / 5 rows) and writes each task's price (`r6sim.py --dump`); calib.py reads the
+  device profile of that graph and prints, per kind and for the path and work/128, the MODEL beside the MEASURED.
+  `CALIB: PASS` means the comparison ran; the count of kinds off by more than 25% is the result.
 - `tables/h200-run3-r1.tsv`: run 3's H200 in-graph per-kind medians, the base prices. MEASURED on 4xH200 NVL,
   fdebdb2, rank 0, R1, 95 iterations, prompt 64 + 32 tokens. That is a short context, not C9's 2048.
 - `tables/sm89-cold-r{1,2,3,4,5,6,8}.tsv`: per-task us at 1..6 and 8 rows. The prices are mixed: mostly sm_89 cold-L2
