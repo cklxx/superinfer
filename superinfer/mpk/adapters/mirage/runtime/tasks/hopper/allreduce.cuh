@@ -90,6 +90,26 @@ __device__ __forceinline__ void v41_argmax_step_tail(T const *buffer,
   }
 }
 
+// superinfer patch 0052: argmax_pack for this rank's candidates only (the
+// compact slot row 0050's head writes, TASKS candidates of 8 byte lanes:
+// lanes 0-3 the value's fp32 bits, 4-7 its rank-local index, little-endian,
+// exactly v41_argmax_slot_pack_hopper_impl's lanes in its own slot), the
+// front of nvshmem_oneshot_argmax_partial_step below. No NVSHMEM, so a
+// one-card harness can check it against that pack.
+template <typename T, int TASKS>
+__device__ __forceinline__ void v41_argmax_partial_pack(T const *value,
+                                                        long long const *index,
+                                                        T *slots,
+                                                        int rows) {
+  constexpr int LANES = 8, ROW = TASKS * LANES;
+  for (int i = threadIdx.x; i < rows * ROW; i += blockDim.x) {
+    int const b = i / ROW, t = (i % ROW) / LANES, lane = i % LANES;
+    uint32_t const word = lane < 4 ? __float_as_uint(static_cast<float>(value[b * TASKS + t]))
+                                   : static_cast<uint32_t>(index[b * TASKS + t]); // rank-local, as pack
+    slots[i] = T(static_cast<float>((word >> (8 * (lane % 4))) & 0xFF));
+  }
+}
+
 
 #ifdef USE_NVSHMEM
 
@@ -335,6 +355,30 @@ __device__ __forceinline__ void
   v41_argmax_step_tail<T, BATCH_SIZE, OUTPUT_SIZE, WORLD, TASKS, CHUNK, DIM, EMBED>(
       buffer, static_cast<T const *>(table_ptr), static_cast<long long *>(token_ptr), static_cast<T *>(e_ptr),
       rows);
+}
+
+// superinfer patch 0052 (wire.py MPK_TARGET_ARGMAX_FUSED): a plain lm_head
+// argmax's argmax_pack, argmax_allreduce, argmax_unpack and argmax_reduce as
+// one task: this rank's candidates packed (v41_argmax_partial_pack), then
+// exchanged and tailed exactly as 0048's step, writing the reduce's token.
+// The tokens are the unfused tasks' bit for bit (the same lanes, the same
+// slot order, the same first max, the same plan_rows of the pass). The slots
+// pointer stands in for the step's table and embedding row: with EMBED false
+// the tail reads and writes neither.
+template <typename T, int BATCH_SIZE, int TASKS, int WORLD, int RANK, int CHUNK>
+__device__ __forceinline__ void nvshmem_oneshot_argmax_partial_step(void const *value_ptr,
+                                                                    void const *index_ptr,
+                                                                    void *slots_ptr,
+                                                                    void *buffer_ptr,
+                                                                    void *token_ptr,
+                                                                    int active_tokens) {
+  T *slots = static_cast<T *>(slots_ptr);
+  int const rows = plan_rows<BATCH_SIZE>(active_tokens);
+  v41_argmax_partial_pack<T, TASKS>(static_cast<T const *>(value_ptr),
+                                    static_cast<long long const *>(index_ptr), slots, rows);
+  __syncthreads(); // the exchange copies the slots with other threads than wrote them
+  nvshmem_oneshot_argmax_step<T, BATCH_SIZE, TASKS * 8, TASKS * 8, WORLD, RANK, TASKS, CHUNK, 1, false>(
+      slots_ptr, buffer_ptr, slots_ptr, token_ptr, slots_ptr, active_tokens);
 }
 
 #endif // USE_NVSHMEM

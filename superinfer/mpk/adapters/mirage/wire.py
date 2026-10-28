@@ -395,6 +395,50 @@ def markov_head_fusions(plan: Any, steps: dict[int, Any]) -> dict[int, tuple[Any
     return out
 
 
+def target_argmax_fusions(plan: Any) -> dict[int, tuple[Any, Any, Any, Any]]:
+    """argmax_allreduce op index -> (argmax_partial, argmax_pack, argmax_unpack, argmax_reduce) of a plain
+    lm_head argmax (never a DSpark Markov step: its ops are dspark_markov_argmax/_token, markov_fusions'),
+    which the allreduce runs as one oneshot step (patch 0052): this rank's candidates packed, exchanged, then
+    0048's tail (the unpack's decode, the reduce's first-max-in-slot-order) writing the reduce's token tensor,
+    bit for bit, so the pack, the allreduce, the unpack and the reduce tasks and their hops go. Only with
+    MPK_TARGET_ARGMAX_FUSED=1 and MPK_ALLREDUCE=oneshot, the five ops adjacent as tp_shard emits them, each
+    intermediate that vanishes (the packed and summed slots, the unpacked candidates) read by the next op
+    alone until rewritten, and the rank's vocab rows splitting over the partial's tasks. The partial itself
+    stays, so its pairs may be read elsewhere too."""
+    if (os.environ.get("MPK_TARGET_ARGMAX_FUSED", "0") != "1"
+            or os.environ.get("MPK_ALLREDUCE", "nvls") != "oneshot" or diagnostic.local_allreduce()):
+        return {}
+    ops, out = plan.ops, {}
+
+    def only_reader(after: int, names: Any, reader: Any) -> bool:
+        for o in ops[after:]:
+            if any(k in o.inputs for k in names) and o is not reader:
+                return False
+            if any(k in o.outputs for k in names):
+                return True
+        return True
+
+    for i, op in enumerate(ops):
+        if op.name != "argmax_partial" or i + 4 >= len(ops):
+            continue
+        pack, ar, unpack, reduce = ops[i + 1:i + 5]
+        if (pack.name, ar.name, unpack.name, reduce.name) != (
+                "argmax_pack", "argmax_allreduce", "argmax_unpack", "argmax_reduce"):
+            continue
+        (src,), (dst,) = op.inputs, reduce.outputs
+        rows, width = op.inputs[src]
+        tasks = op.outputs["partial_value"][1]
+        if (dict(pack.inputs) != dict(op.outputs) or list(ar.inputs) != list(pack.outputs)
+                or list(unpack.inputs) != list(ar.outputs) or dict(reduce.inputs) != dict(unpack.outputs)
+                or width % tasks or tuple(reduce.outputs[dst]) != (rows, 1)):
+            continue
+        if not (only_reader(i + 2, pack.outputs, ar) and only_reader(i + 3, ar.outputs, unpack)
+                and only_reader(i + 4, unpack.outputs, reduce)):
+            continue
+        out[ar.index] = (op, pack, unpack, reduce)
+    return out
+
+
 def store_fusions(plan: Any) -> dict[int, Any]:
     """kv_gather op index -> the swa_kv_store whose buffer it reads (the ring, or the DSpark block buffer), run in
     the gather's tasks (patch 0039): one hop fewer per attention block. Only when the gather is the buffer's one
@@ -1325,6 +1369,9 @@ def _allreduce(w: _Wiring, op: Any) -> None:
     if (slots := w.head_slots.get(op.index)) is not None:  # a fused Markov head's slots (0050), no pack output
         _allreduce_argmax_step(w, op, slots, slots.dim(0), slots.dim(1), [w.shard.world, w.shard.rank])
         return
+    if op.index in w.target_steps:  # a plain argmax's pack, exchange, unpack and reduce as one step (0052)
+        _allreduce_target_argmax_step(w, op)
+        return
     x = w.input(op, src)
     out = w.output(op, dst)
     if diagnostic.local_allreduce():  # non-faithful: the rank's own partial, no NVSHMEM and no wait on another rank
@@ -1490,6 +1537,33 @@ def _allreduce_argmax_step(w: _Wiring, op: Any, slots: Any, rows: int, cols: int
                        "token": w.output(token, dst, integer=True), "e": e},
         grid_dim=(1, 1, 1), block_dim=BLOCK,
         params=params + [tasks, chunk, int(embed is not None)])
+    w.allreduce_task_count += 1
+    w.allreduce_strategy = "oneshot"
+    w.allreduce_tasks += 1
+
+
+def _allreduce_target_argmax_step(w: _Wiring, op: Any) -> None:
+    """A plain lm_head argmax's pack, allreduce, unpack and reduce as one oneshot step (target_argmax_fusions,
+    patch 0052): it reads the partial's candidates and writes the reduce's token tensor (the runtime's
+    output_tokens for a "token", exactly as _argmax_reduce), so its readers see the same buffer and layout,
+    every row the reduce wrote written (both take plan_rows of the pass)."""
+    from superinfer.mpk.adapters.mirage.runtime.multigpu import AllReduceStrategy_NvshmemOneshotArgmaxPartialStep
+
+    partial, pack, _unpack, reduce = w.target_steps[op.index]
+    (src,), (dst,) = partial.inputs, reduce.outputs
+    rows, width = partial.inputs[src]
+    tasks = partial.outputs["partial_value"][1]
+    slots = w.pk.new_tensor(dims=(rows, tasks * 8), dtype=w.pkm.bfloat16, name=w._name(op, "argmax_slots"),
+                            io_category="cuda_tensor")
+    buffer = w.pk.new_tensor(dims=(1, w.shard.world * rows * tasks * 8 + 32), dtype=w.pkm.bfloat16,
+                             name=w._name(op, "oneshot_buffer"), io_category="nvshmem_tensor")
+    AllReduceStrategy_NvshmemOneshotArgmaxPartialStep().register_tasks(
+        w.pk, tensors={"value": w.input(pack, "partial_value"), "index": w.input(pack, "partial_index"),
+                       "slots": slots, "buffer": buffer,
+                       "token": w.output_tokens(reduce) if dst == "token"
+                       else w.output(reduce, dst, integer=True)},
+        grid_dim=(1, 1, 1), block_dim=BLOCK,
+        params=[w.shard.world, w.shard.rank, tasks, width // tasks])
     w.allreduce_task_count += 1
     w.allreduce_strategy = "oneshot"
     w.allreduce_tasks += 1
@@ -1823,6 +1897,7 @@ class _Wiring:
         self.markov_heads = markov_head_fusions(plan, self.markov_steps)  # head index -> partial, pack, AR (0050)
         self.markov_head_ar = {ar.index: partial for partial, _, ar in self.markov_heads.values()}
         self.head_slots: dict[int, Any] = {}  # such an AR's index -> the slots its head wrote (0050)
+        self.target_steps = target_argmax_fusions(plan)  # argmax_allreduce index -> partial, pack, unpack, reduce (0052)
         # registrations that add no task: the fused rmsnorms, the hc_pre_applys run by an hc_post, the hc_sinkhorns
         # run by an hc_split_mixes, the attn_inverse_ropes run by an attend_merge and the swa_kv_stores run by a
         # kv_gather
@@ -1830,7 +1905,9 @@ class _Wiring:
                       | {op.index for op in self.sinkhorns.values()} | {op.index for op in self.ropes.values()}
                       | {op.index for op in self.stores.values()}
                       | {o.index for step in self.markov_steps.values() for o in step if o is not None}
-                      | {o.index for partial, pack, _ in self.markov_heads.values() for o in (partial, pack)})
+                      | {o.index for partial, pack, _ in self.markov_heads.values() for o in (partial, pack)}
+                      | {o.index for _, pack, unpack, reduce in self.target_steps.values()
+                         for o in (pack, unpack, reduce)})
         self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
         self.prenorm: dict[int, tuple[Any, Any, Any, int]] = {}  # a packed linear's op index -> its norm's x, weight,
