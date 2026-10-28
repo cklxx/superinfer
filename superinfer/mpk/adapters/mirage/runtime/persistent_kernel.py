@@ -2760,6 +2760,25 @@ class PersistentKernel:
         self._v41_task("v41_linear_packed_sm90", [input, weight, output], [(-1, -1, -1), (0, -1, -1), (1, -1, -1)],
                        grid_dim, block_dim, [2, 0, int(rows_bounded)])
 
+    def v41_linear_bf16_argmax_layer(self, input: DTensor, weight: DTensor, residual: DTensor, slots: DTensor,
+                                     grid_dim: tuple, block_dim: tuple, rows_bounded: bool = False):
+        """A DSpark Markov head with its argmax (v41_linear_packed_sm90 format 3, patch 0050): each task's logits
+        bf16(input @ weight.T) + residual over its weight rows, and their argmax (strict >, the lowest row on a tie) as
+        argmax_pack's 8 lanes (tasks/hopper/v41_linear_bf16_hopper.cuh); the logits are not stored. input bf16
+        (B, K), K a multiple of 256; weight bf16 (N, K) contiguous rows; residual bf16 (B, N); slots bf16
+        (B, grid.x * 8), task t's candidate at lanes 8 t (its row task-local). rows_bounded as
+        v41_linear_packed_layer's."""
+        assert input.num_dims == 2 and weight.num_dims == 2 and residual.num_dims == 2 and slots.num_dims == 2
+        assert grid_dim[1:] == (1, 1) and weight.dim(0) % grid_dim[0] == 0 and slots.dim(1) == 8 * grid_dim[0]
+        assert all(t.dtype == bfloat16 for t in (input, weight, residual, slots))
+        assert input.stride[0] % 8 == 0 and input.dim(1) % 256 == 0 and weight.stride[0] == weight.dim(1), \
+            (input.stride, weight.stride)
+        assert weight.dim(1) == input.dim(1) and tuple(residual.shape) == (input.dim(0), weight.dim(0)) \
+            and slots.dim(0) == input.dim(0), (input.shape, weight.shape, residual.shape, slots.shape)
+        self._v41_task("v41_linear_packed_sm90", [input, weight, residual, slots],
+                       [(-1, -1, -1), (0, -1, -1), (1, -1, -1), (1, -1, -1)], grid_dim, block_dim,
+                       [3, 1, int(rows_bounded)])
+
     def v41_linear_packed_norm_layer(self, input: DTensor, gamma: DTensor, weight: DTensor, scale: DTensor,
                                      output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
                                      rows_bounded: bool = False, eps: Optional[float] = None):

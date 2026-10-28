@@ -1,0 +1,111 @@
+diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
+index 8e03920..1ba5576 100644
+--- i/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -882,8 +882,10 @@ void Graph::register_task_for_op(KNOperator const *op,
+   } else if (name == "v41_linear_packed_sm90") {
+     int variant_id =
+         task_register->register_v41_linear_packed_sm90_task(customized->bgraph, params);
+-    // format 2 (patch 0043): a BF16 weight, no scales
+-    int const inputs = !params.empty() && params[0] == 2 ? 2 : (params.size() > 1 && params[1] ? 4 : 3);
++    // format 2 (patch 0043): a BF16 weight, no scales; format 3 (patch 0050):
++    // and the residual, the output the argmax slots
++    int const fmt = params.empty() ? 0 : params[0];
++    int const inputs = fmt == 2 ? 2 : fmt == 3 ? 3 : (params.size() > 1 && params[1] ? 4 : 3);
+     task_config[op] = std::make_tuple(inputs, 1, TASK_V41_LINEAR_PACKED_SM90, variant_id);
+   } else if (name == "v41_moe_packed_sm90") {
+     int variant_id =
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 3034ca6..1417118 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -6432,6 +6432,8 @@ int TaskRegister::register_v41_linear_packed_sm90_task(
+   // params: [format, has_residual]. inputs: x [B, K] bf16, w [N, K or K/2]
+   // uint8, s [N, K/32] uint8, (residual [B, N] bf16). output: [B, N] bf16.
+   // format 2 (patch 0043): w [N, K] bf16 and no s, no residual or epilogue.
++  // format 3 (patch 0050): w [N, K] bf16 and the residual, no s; the output is
++  // the task's argmax slot [B, 8] (a DSpark Markov head with its argmax).
+   // grid.x splits w, s (dim 0) and residual, output (dim 1). params[2] == 1:
+   // the rows live this step are the step's tokens (qo_indptr), so a plan of
+   // R rows decodes one row a step (as rmsnorm, patch 0015). params[3] == 1:
+@@ -6444,8 +6446,49 @@ int TaskRegister::register_v41_linear_packed_sm90_task(
+   bool const act = params.size() >= 4 && params[3] == 1;
+   int const limit_bits = params.size() == 5 ? params[4] : 0;
+   assert(!act || !residual);
+-  assert(fmt == 0 || fmt == 1 || fmt == 2);
++  assert(fmt == 0 || fmt == 1 || fmt == 2 || fmt == 3);
+   std::vector<tb::TBInputOp *> input_ops, output_ops;
++  if (fmt == 3) {
++    // a DSpark Markov head with its argmax (patch 0050, wire.py
++    // MPK_MARKOV_FUSED): inputs x [B, K], w [N, K] bf16, residual [B, N] bf16
++    // (the draft logits); output the argmax slots [B, tasks * 8] bf16, a task's
++    // 8 lanes its candidate (v41_linear_bf16_hopper.cuh, 0048's exchange reads
++    // them); the logits are not stored
++    assert(residual && !act);
++    static_split_ops(bgraph, 3, 1, input_ops, output_ops);
++    assert(input_ops[1]->dtensor.data_type == type::DT_BFLOAT16);
++    assert(input_ops[2]->dtensor.data_type == type::DT_BFLOAT16);
++    assert(output_ops[0]->dtensor.data_type == type::DT_BFLOAT16);
++    int const batch = v41_dim(input_ops[0], 0), k = v41_dim(input_ops[0], 1);
++    assert(k % 256 == 0 && v41_dim(input_ops[1], 1) == k);
++    assert(v41_row_stride(input_ops[1]) == k);
++    int const rows = v41_share(input_ops[1], 0);
++    assert(v41_share(input_ops[2], 1) == rows && v41_dim(input_ops[2], 0) == batch);
++    assert(v41_share(output_ops[0], 1) == 8 && v41_dim(output_ops[0], 0) == batch);
++    int const x_stride = v41_row_stride(input_ops[0]);
++    assert(x_stride % 8 == 0);
++    mirage::transpiler::CodeKeeper code;
++    code.inc_indent();
++    code.e("kernel::v41_linear_bf16_argmax_hopper_impl<bfloat16, $, $, $, $, $, $>(",
++           batch, rows, k, x_stride, v41_row_stride(input_ops[2]), v41_row_stride(output_ops[0]));
++    for (int i = 0; i < 3; i++) {
++      code.e("    task_desc->input_ptrs[$],", i);
++    }
++    code.e("    task_desc->output_ptrs[0],");
++    if (rows_bounded) {
++      code.e("    min($, runtime_config.qo_indptr_buffer[1] - "
++             "runtime_config.qo_indptr_buffer[0]));",
++             batch);
++    } else {
++      code.e("    $);", batch);
++    }
++    int const variant = register_task_variant(TASK_V41_LINEAR_PACKED_SM90, code.to_string());
++    mirage::transpiler::CodeKeeper prefetch;
++    prefetch.inc_indent();
++    prefetch.e("kernel::v41_prefetch_l2(task_desc->input_ptrs[1], $);", rows * k * 2);
++    register_task_prefetch(TASK_V41_LINEAR_PACKED_SM90, variant, prefetch.to_string());
++    return variant;
++  }
+   if (fmt == 2) {
+     // a BF16 weight (patch 0043): inputs x [B, K], w [N, K] bf16, no scales,
+     // no residual or epilogue; v41_linear_bf16_hopper.cuh, a few rows a task
+@@ -7413,7 +7456,8 @@ int TaskRegister::register_nvshmem_oneshot_allreduce_hc_post_task(
+ // DSpark Markov step's argmax slots (tasks/hopper/v41_argmax_slots_hopper.cuh)
+ // with argmax_unpack, argmax_reduce and the next step's markov embed in its
+ // tail (kernel::nvshmem_oneshot_argmax_step, tasks/hopper/allreduce.cuh).
+-// Inputs: the slots (rows, world * tasks * 8) and the buffer as 0030's; the
++// Inputs: the slots (rows, world * tasks * 8; or tasks * 8, the rank's own
++// candidates: patch 0050's head) and the buffer as 0030's; the
+ // markov embed table [vocab, dim] bf16, whole. Outputs: the token [rows, 1]
+ // int64 and the embedding row [rows, dim] bf16 (not written when params[4] is
+ // 0: the chain's last step). params [world, rank, tasks per rank, chunk (the
+@@ -7437,7 +7481,7 @@ int TaskRegister::register_nvshmem_oneshot_argmax_step_task(
+   assert(input_ops[0]->output_tensors[0].num_dims == 2);
+   int batch_size = input_ops[0]->output_tensors[0].dim[0];
+   int output_size = input_ops[0]->output_tensors[0].dim[1];
+-  assert(output_size == params[0] * params[2] * 8);
++  assert(output_size == params[0] * params[2] * 8 || output_size == params[2] * 8);
+   assert(input_ops[1]->output_tensors[0].dim[1] ==
+          params[0] * batch_size * output_size + 32);
+   assert(input_ops[2]->dtensor.data_type == type::DT_BFLOAT16 &&
+@@ -7450,8 +7494,8 @@ int TaskRegister::register_nvshmem_oneshot_argmax_step_task(
+   assert(output_ops[1]->dtensor.data_type == type::DT_BFLOAT16 &&
+          output_ops[1]->dtensor.dim[0] == batch_size &&
+          output_ops[1]->dtensor.dim[1] == dim);
+-  // the slots are argmax_pack's own output, not a view: the owner op's row
+-  // stride, as 0030's
++  // the slots are argmax_pack's (or 0050's head's) own output, not a view: the
++  // owner op's row stride, as 0030's
+   kn::KNInputOp *kn_input_op =
+       static_cast<kn::KNInputOp *>(input_ops[0]->dtensor.owner_op);
+   int output_stride = static_cast<int>(kn_input_op->input_strides[0]);

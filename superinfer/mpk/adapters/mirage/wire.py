@@ -352,6 +352,49 @@ def markov_fusions(plan: Any) -> dict[int, tuple[Any, Any, Any | None]]:
     return out
 
 
+def markov_head_fusions(plan: Any, steps: dict[int, Any]) -> dict[int, tuple[Any, Any, Any]]:
+    """dspark_markov_head op index -> (its argmax_partial, argmax_pack, the step's argmax_allreduce) for a step
+    markov_fusions fused (patch 0050): the head runs its argmax in the epilogue (v41_linear_bf16 format 3) and
+    writes the rank's candidates straight as argmax slots, so the partial and pack tasks go and the exchange is
+    the rank's candidates only. The grid stays the head's (_linear_tasks: 101 tasks of 320 rows a rank), not the
+    partial's (one task a rank), and the exchange's tail takes that many candidates. Only the adjacent
+    head -> partial -> pack -> allreduce run, each output read by the next alone until rewritten, the head's K
+    a multiple of 256 and its rows split over that grid; anything else keeps the three tasks (0048's tail).
+    MPK_MARKOV_HEAD=0: none (0048 alone, bit-identical drafts; the head's SIMT sums reassociate swapAB's wgmma
+    ones, so a near-tie draft can flip by one bf16 ulp)."""
+    if os.environ.get("MPK_MARKOV_HEAD", "1") == "0":
+        return {}
+    ops, out = plan.ops, {}
+
+    def only_reader(after: int, names: Any, reader: Any) -> bool:
+        for o in ops[after:]:
+            if any(k in o.inputs for k in names) and o is not reader:
+                return False
+            if any(k in o.outputs for k in names):
+                return True
+        return True
+
+    for i, op in enumerate(ops):
+        if op.index not in steps or i < 3:
+            continue
+        head, partial, pack = ops[i - 3], ops[i - 2], ops[i - 1]
+        if (head.name, partial.name, pack.name) != ("dspark_markov_head", "dspark_markov_argmax", "argmax_pack"):
+            continue
+        (dst,), (key,) = head.outputs, head.weights
+        res = head.attrs.get("residual")
+        if list(partial.inputs) != [dst] or dict(pack.inputs) != dict(partial.outputs) or res not in head.inputs:
+            continue
+        rows, width = head.outputs[dst]
+        (src,) = [k for k in head.inputs if k != res]
+        if (rows > 8 or width % _linear_tasks(width) or head.weights[key][1] % 256
+                or head.inputs[src][1] != head.weights[key][1] or head.inputs[res] != (rows, width)):
+            continue
+        if not (only_reader(i - 2, [dst], partial) and only_reader(i - 1, partial.outputs, pack)):
+            continue
+        out[head.index] = (partial, pack, op)
+    return out
+
+
 def store_fusions(plan: Any) -> dict[int, Any]:
     """kv_gather op index -> the swa_kv_store whose buffer it reads (the ring, or the DSpark block buffer), run in
     the gather's tasks (patch 0039): one hop fewer per attention block. Only when the gather is the buffer's one
@@ -816,7 +859,30 @@ def _linear(w: _Wiring, op: Any) -> None:
                       block_dim=BLOCK)
 
 
+def _markov_head_argmax(w: _Wiring, op: Any) -> None:
+    """A fused Markov step's head with its argmax (markov_head_fusions, patch 0050): 0043's BF16 loop over the
+    head's rows with the draft logits added, rounded as linear_swapAB rounds them, then argmax_partial's argmax and
+    argmax_pack's lanes straight into the rank's slots for the step's exchange; the logits are not stored."""
+    _, pack, ar = w.markov_heads[op.index]
+    res = op.attrs["residual"]
+    (src,) = [k for k in op.inputs if k != res]
+    (key,) = op.weights
+    if w.packed(op, key) is not None:
+        raise WiringError(f"MPK wiring: {_label(op)}: the fused Markov head is the BF16 loop; "
+                          f"{key} is packed, MPK_MARKOV_FUSED=0")
+    tasks = _linear_tasks(next(iter(op.outputs.values()))[1])  # the head's grid, as on linear_swapAB
+    rows = next(iter(op.outputs.values()))[0]
+    slots = w.pk.new_tensor(dims=(rows, tasks * 8), dtype=w.pkm.bfloat16, name=w._name(pack, "argmax_slots"),
+                            io_category="cuda_tensor")
+    w.head_slots[ar.index] = slots
+    w.pk.v41_linear_bf16_argmax_layer(input=w.input(op, src), weight=w.weight(op, key), residual=w.input(op, res),
+                                      slots=slots, grid_dim=(tasks, 1, 1), block_dim=BLOCK)
+
+
 def _linear_residual(w: _Wiring, op: Any) -> None:
+    if op.index in w.markov_heads:  # the head runs its step's argmax and pack too (markov_head_fusions, 0050)
+        _markov_head_argmax(w, op)
+        return
     res = op.attrs.get("residual", "residual")  # the stream, or the input a DSpark Markov head adds to
     (src,) = [k for k in op.inputs if k != res]
     (dst,), (key,) = op.outputs, op.weights
@@ -1206,6 +1272,8 @@ def _compress_ratio(w: _Wiring, op: Any) -> int:
 
 
 def _argmax_partial(w: _Wiring, op: Any) -> None:
+    if op.index in w.fused:  # a fused Markov step's, run by its head's tasks (markov_head_fusions, 0050)
+        return
     (src,) = op.inputs  # logits, or a DSpark row's Markov logits
     value = w.output(op, "partial_value")
     index = w.output(op, "partial_index", integer=True)
@@ -1254,6 +1322,9 @@ def _allreduce(w: _Wiring, op: Any) -> None:
     if strategy not in ALLREDUCE_STRATEGIES:
         raise WiringError(f"MPK wiring: MPK_ALLREDUCE={strategy!r}; expected one of {ALLREDUCE_STRATEGIES}")
     ((src, _),), ((dst, _),) = op.inputs.items(), op.outputs.items()
+    if (slots := w.head_slots.get(op.index)) is not None:  # a fused Markov head's slots (0050), no pack output
+        _allreduce_argmax_step(w, op, slots, slots.dim(0), slots.dim(1), [w.shard.world, w.shard.rank])
+        return
     x = w.input(op, src)
     out = w.output(op, dst)
     if diagnostic.local_allreduce():  # non-faithful: the rank's own partial, no NVSHMEM and no wait on another rank
@@ -1389,9 +1460,17 @@ def _allreduce_argmax_step(w: _Wiring, op: Any, slots: Any, rows: int, cols: int
         if other is not unpack and summed in other.inputs:
             raise WiringError(f"MPK wiring: {_label(op)}'s {summed} is read by {_label(other)} too; MPK_MARKOV_FUSED=0")
     candidates = unpack.outputs["partial_value"][1]
-    if candidates % w.shard.world or cols != candidates * 8:
+    tasks = candidates // w.shard.world
+    if candidates % w.shard.world or (op.index not in w.markov_head_ar and cols not in (candidates * 8, tasks * 8)):
         raise WiringError(f"MPK wiring: {_label(op)}: {cols} slot lanes for {candidates} candidates over "
                           f"{w.shard.world} ranks; MPK_MARKOV_FUSED=0")
+    # CHUNK: the argmax tasks' rows: a fused head's (0050: its partial never registered), else as
+    # argmax_reduce_layer reads it (this step's argmax_partial registered last)
+    partial = w.markov_head_ar.get(op.index)
+    if partial is not None:  # the fused head's candidates, its grid's many (0050)
+        tasks, chunk = cols // 8, next(iter(partial.inputs.values()))[1] // (cols // 8)
+    else:
+        chunk = w.pk.argmax_partial_output_size
     # the table attached under this op's name: the chain's last step borrows row 0's embed weight, which that embed's
     # own task also attaches (w.weight would reuse its name)
     owner = embed if embed is not None else next(o for o in w.plan.ops if o.name == "dspark_markov_embed")
@@ -1410,8 +1489,7 @@ def _allreduce_argmax_step(w: _Wiring, op: Any, slots: Any, rows: int, cols: int
         w.pk, tensors={"input": slots, "buffer": buffer, "table": table,
                        "token": w.output(token, dst, integer=True), "e": e},
         grid_dim=(1, 1, 1), block_dim=BLOCK,
-        # CHUNK: the argmax tasks' rows, as argmax_reduce_layer reads it: this step's argmax_partial registered last
-        params=params + [candidates // w.shard.world, w.pk.argmax_partial_output_size, int(embed is not None)])
+        params=params + [tasks, chunk, int(embed is not None)])
     w.allreduce_task_count += 1
     w.allreduce_strategy = "oneshot"
     w.allreduce_tasks += 1
@@ -1742,13 +1820,17 @@ class _Wiring:
         self.ar_posts = ar_post_fusions(plan)  # allreduce index -> the hc_post its tiles run (patch 0044)
         self.ar_x: dict[int, Any] = {}  # such an hc_post's index -> the x the tiles wrote
         self.markov_steps = markov_fusions(plan)  # argmax_allreduce index -> its unpack, token, next embed (0048)
+        self.markov_heads = markov_head_fusions(plan, self.markov_steps)  # head index -> partial, pack, AR (0050)
+        self.markov_head_ar = {ar.index: partial for partial, _, ar in self.markov_heads.values()}
+        self.head_slots: dict[int, Any] = {}  # such an AR's index -> the slots its head wrote (0050)
         # registrations that add no task: the fused rmsnorms, the hc_pre_applys run by an hc_post, the hc_sinkhorns
         # run by an hc_split_mixes, the attn_inverse_ropes run by an attend_merge and the swa_kv_stores run by a
         # kv_gather
         self.fused = ({norm.index for norm in self.epilogues.values()} | {op.index for op in self.posts.values()}
                       | {op.index for op in self.sinkhorns.values()} | {op.index for op in self.ropes.values()}
                       | {op.index for op in self.stores.values()}
-                      | {o.index for step in self.markov_steps.values() for o in step if o is not None})
+                      | {o.index for step in self.markov_steps.values() for o in step if o is not None}
+                      | {o.index for partial, pack, _ in self.markov_heads.values() for o in (partial, pack)})
         self.fused_outputs: set[str] = set()  # outputs a w13 epilogue wrote: their act op registers nothing (E2)
         self.swiglu_limit = float(plan.derived.get("swiglu_limit", (0.0,))[0])  # Expert.forward's clamp
         self.prenorm: dict[int, tuple[Any, Any, Any, int]] = {}  # a packed linear's op index -> its norm's x, weight,
