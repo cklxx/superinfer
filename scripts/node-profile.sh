@@ -8,7 +8,8 @@
 # One profiling build (MPK_PROFILE=1: -DMPK_ENABLE_PROFILING) runs prompt 64 + out 32 for BENCH_WARMUP [1] + BENCH_REPS
 # [2] launches; wire.WiredKernel records every other launch (off, on, off, ...), so the profiler's own cost is the
 # difference of their ms per position. superinfer.mpk.adapters.mirage.mpk_profile then decodes each rank's last
-# recorded launch: per-iteration wall time, the critical path (exec, queue, latency) and its top op kinds, the
+# recorded launch: per-iteration wall time, the critical path (exec, queue, latency) and its top op kinds, every
+# kind's medians over the iterations (exec per task, per iteration, on the path; `kind <name> x<n>: ...`), the
 # per-layer budget. REL / RANK_CACHE / MODEL_DIR as node-run.sh; MPK_PROFILE_MB [2048] sizes the buffer (about 1 MB
 # per iteration per rank; a full buffer stops recording); PROFILE_CAP_MIN [25] caps the bench.
 # Rank 0's raw profile goes to the run dir as raw-rank0.tar.zst (.tar.gz without zstd) for an offline replay
