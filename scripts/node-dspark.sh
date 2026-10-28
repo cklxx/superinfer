@@ -10,6 +10,8 @@
 # the accepted tokens per decode pass (tau) and the ITL per prompt and overall. The prompts are the newest accept run's
 # (REF_HOME/runs/accept-*/prompts.json, node-reference-check.sh --accept), its accept.json the reference for the
 # greedy prefix; without one, DSPARK_PROMPT [2048] seeded ids. Engram dropped (the bench's W4A8_DROP_ENGRAM scope).
+# DSPARK_WORLD [4] the ranks (mpirun -n), 8 on an eight-card node after node-run.sh eight: the rank cache must be
+# that world's cut.
 # DSPARK_K [5], DSPARK_OUT [256]; DSPARK_CAP_MIN [25] caps the run, inside node-run3's 30 min step, so a cap still
 # prints the verdict. REL / RANK_CACHE / MODEL_DIR / REF_HOME as node-run.sh and node-reference-check.sh;
 # MPK_ALLREDUCE as node-run3 exports it. DSPARK_BASE [1]: first MPK's non-speculative decoder on the same prompts
@@ -26,7 +28,7 @@ REL=${REL:-$MODEL_DIR/DeepSeek-V4.1-Flash-1017}
 RANK_CACHE=${RANK_CACHE:-$MODEL_DIR/rank-cache}
 REF_HOME=${REF_HOME:-$MODEL_DIR/ref-check}
 RUN=${NODE_RUNS:-$REPO/lab/runs}/node-dspark-$(date -u +%Y%m%dT%H%M%SZ)
-args=(--k "${DSPARK_K:-5}" --out "${DSPARK_OUT:-256}" --prompt "${DSPARK_PROMPT:-2048}")
+args=(--world "${DSPARK_WORLD:-4}" --k "${DSPARK_K:-5}" --out "${DSPARK_OUT:-256}" --prompt "${DSPARK_PROMPT:-2048}")
 case "${1:-}" in
   --dry-run) exec "$PY" -m superinfer.mpk.adapters.mirage.dspark_launch --dry-run "${args[@]}" ;;
   "") ;;
@@ -35,7 +37,11 @@ esac
 mkdir -p "$RUN" || { echo "DSPARK-STEP: FAIL cannot create $RUN"; exit 1; }
 # the rank cache's fetch keeps one directory per release revision (bench_eight_w4a8.py fetch: RANK_CACHE/<rev>/rank-r)
 cache=$(dirname "$(ls -d "$RANK_CACHE"/rank-0 "$RANK_CACHE"/*/rank-0 2>/dev/null | head -n 1)")
-[[ -d "$cache/rank-0" ]] || { echo "DSPARK-STEP: FAIL no rank cache under $RANK_CACHE (node-run.sh four --setup-only)"; exit 1; }
+[[ -d "$cache/rank-0" ]] || { echo "DSPARK-STEP: FAIL no rank cache under $RANK_CACHE (node-run.sh four|eight --setup-only)"; exit 1; }
+# a world-W cut is rank-0..W-1: a world-4 run on an eight-card cache would load slices that fit no slot
+w=${DSPARK_WORLD:-4}
+[[ -d "$cache/rank-$(( w - 1 ))" && ! -d "$cache/rank-$w" ]] \
+  || { echo "DSPARK-STEP: FAIL $cache is not a world-$w rank cache (rank-0..$(( w - 1 ))); set DSPARK_WORLD"; exit 1; }
 accept=$(ls -d "$REF_HOME"/runs/accept-* 2>/dev/null | tail -n 1)
 if [[ -n "$accept" && -f "$accept/prompts.json" ]]; then
   args+=(--prompts "$accept/prompts.json")
