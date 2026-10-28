@@ -442,6 +442,43 @@ __device__ __forceinline__ void v41_e2m1x8_bf16(uint32_t w, uint32_t (&o)[4]) {
   o[3] = ((m >> 6) & 0x01C001C0u) | (s & 0x80008000u);
 }
 
+// The release's act_quant (kernel.py act_quant(x, 32, "ue8m0"), before every FP8 / FP4 GEMM of its linear()) of one
+// 32-value group of bf16 x (a lane's 4 uint4 of the mma B), in place, as the dequantized bf16 values times 2^64 (the
+// B operand's factor, v41_mma_bf16; exact: a power of two, in range where x 2^64 is): amax clamped at
+// 1e-4, s = 2^ceil(log2(amax * fp32(1 / 448))), x -> e4m3(clamp(x / s, +-448)) * s, E4M3 rounded to nearest even
+// (satfinite is the clamp: x / s passes 448 only when amax / 448 rounded down onto a power of two). All but the E4M3
+// rounding is exact, so the values are the CPU runtime's _act_quant (SI_CPU_ACT_QUANT=1) bit for bit. Patch 0045's
+// MPK_ACT_QUANT=1 (the AQ template flag of the routed W13 + SwiGLU and W2 mma paths).
+__device__ __forceinline__ void v41_act_quant32_x2p64(uint4 (&x)[4]) {
+  uint32_t *v = reinterpret_cast<uint32_t *>(x);
+  __nv_bfloat162 m = __floats2bfloat162_rn(0.0f, 0.0f);
+#pragma unroll
+  for (int i = 0; i < 16; i++) {
+    uint32_t const a = v[i] & 0x7FFF7FFFu; // |x| of the pair
+    m = __hmax2(m, *reinterpret_cast<__nv_bfloat162 const *>(&a));
+  }
+  float const amax = fmaxf(fmaxf(__low2float(m), __high2float(m)), 1e-4f);
+  uint32_t const e = (__float_as_uint(__fmul_rn(amax, 1.0f / 448.0f)) + 0x7FFFFFu) & 0x7F800000u; // s's bits
+  float const inv = __uint_as_float(0x7F000000u - e), sf = __uint_as_float(e + (64u << 23));       // 1 / s, s 2^64
+#pragma unroll
+  for (int i = 0; i < 16; i++) {
+    float const lo = __uint_as_float(v[i] << 16) * inv, hi = __uint_as_float(v[i] & 0xFFFF0000u) * inv;
+    uint16_t q;
+    uint32_t h;
+    asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;" : "=h"(q) : "f"(hi), "f"(lo));
+    asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h) : "h"(q));
+    float2 const f = __half22float2(*reinterpret_cast<__half2 const *>(&h));
+    __nv_bfloat162 const r = __floats2bfloat162_rn(f.x * sf, f.y * sf);
+    v[i] = *reinterpret_cast<uint32_t const *>(&r);
+  }
+}
+
+// A B word from a pair of x values: times 2^64, unless act_quant already scaled them (AQ)
+template <int AQ>
+__device__ __forceinline__ uint32_t v41_b_pair(uint32_t pair, uint32_t two64) {
+  return AQ ? pair : v41_bf16x2_mul(pair, two64);
+}
+
 // 4 E4M3 bytes -> bf16x2 (bytes 0, 2) and (1, 3), values times 2^-120: the magnitude bits at bf16 bits 4..10, the
 // sign at 15 (an E4M3 subnormal lands on a bf16 subnormal, exact)
 __device__ __forceinline__ void v41_e4m3x4_bf16(uint32_t w, uint32_t &o02, uint32_t &o13) {
@@ -600,7 +637,7 @@ constexpr int V41_MMA_SET = 6; // at most this many (gate, up) 16-row pairs' sum
 // pair as for six (its loads' latency), so the pairs go in as few, even sets as fit: 9 as 5 + 4, not 4 + 4 + 1.
 // A warp's (chunk, pair) units come through a ring of V41_W13_RING stages of its own (cp.async, 2 units ahead of the
 // math). smem: v41_moe_w13_act_mma_smem.
-template <typename T, int BATCH, int ROWS, int K, int TOPK, int UP, int OUT_N>
+template <typename T, int BATCH, int ROWS, int K, int TOPK, int UP, int OUT_N, int AQ = 0>
 __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w, uint8_t const *s, uint32_t slots,
                                                     T *out, float limit) {
   static_assert(ROWS % 16 == 0 && K % 128 == 0 && BATCH <= 8, "the mma tiles");
@@ -669,13 +706,21 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
       if (routed) {
         uint4 const *xp = reinterpret_cast<uint4 const *>(x + quad * K + g * 32);
         uint32_t const two64 = (127u + 64u) << 7 | (127u + 64u) << 23;
+        uint4 x4[4];
 #pragma unroll
         for (int j = 0; j < 4; j++) {
-          uint4 const q = xp[j]; // x 8 j .. 8 j + 7: (x0 x1) (x2 x3) (x4 x5) (x6 x7)
-          b[4 * j + 0] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x5410), two64); // x0, x4
-          b[4 * j + 1] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x7632), two64); // x1, x5
-          b[4 * j + 2] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x5410), two64); // x2, x6
-          b[4 * j + 3] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x7632), two64); // x3, x7
+          x4[j] = xp[j];
+        }
+        if constexpr (AQ) {
+          v41_act_quant32_x2p64(x4);
+        }
+#pragma unroll
+        for (int j = 0; j < 4; j++) {
+          uint4 const q = x4[j]; // x 8 j .. 8 j + 7: (x0 x1) (x2 x3) (x4 x5) (x6 x7)
+          b[4 * j + 0] = v41_b_pair<AQ>(__byte_perm(q.x, q.z, 0x5410), two64); // x0, x4
+          b[4 * j + 1] = v41_b_pair<AQ>(__byte_perm(q.x, q.z, 0x7632), two64); // x1, x5
+          b[4 * j + 2] = v41_b_pair<AQ>(__byte_perm(q.y, q.w, 0x5410), two64); // x2, x6
+          b[4 * j + 3] = v41_b_pair<AQ>(__byte_perm(q.y, q.w, 0x7632), two64); // x3, x7
         }
       } else {
 #pragma unroll
@@ -772,7 +817,8 @@ template <typename T,
           bool W13,
           int EXPERT_LO = 0,
           int LOCAL_EXPERTS = EXPERTS,
-          int ACT = 0>
+          int ACT = 0,
+          int AQ = 0>
 __device__ __forceinline__ void
     v41_moe_packed_hopper_impl(void const *x_ptr,
                                void const *w_ptr,
@@ -789,6 +835,8 @@ __device__ __forceinline__ void
   constexpr int UP = N_FULL / 2;                   // gate row -> its up row
   static_assert(BATCH <= 8 && TOPK <= 15, "a token's slot is a 4-bit field");
   static_assert(!ACT || W13, "the SwiGLU epilogue follows W13");
+  static_assert(!AQ || (ACT && FMT == V41_PACKED_FP4 && ROWS % 16 == 0 && K % 128 == 0),
+                "act_quant (AQ) is on the W13 + SwiGLU mma path only");
   T const *x = static_cast<T const *>(x_ptr);
   uint8_t const *w = static_cast<uint8_t const *>(w_ptr);
   uint8_t const *s = static_cast<uint8_t const *>(s_ptr);
@@ -831,7 +879,7 @@ __device__ __forceinline__ void
     size_t const base = static_cast<size_t>(e - EXPERT_LO) * N_FULL +
                         (ACT ? static_cast<size_t>(column_task) * ROWS : 0);
     if constexpr (ACT && FMT == V41_PACKED_FP4 && ROWS % 16 == 0 && K % 128 == 0) {
-      v41_moe_w13_act_mma<T, BATCH, ROWS, K, TOPK, UP, OUT_N>(
+      v41_moe_w13_act_mma<T, BATCH, ROWS, K, TOPK, UP, OUT_N, AQ>(
           x, w + base * ROW_BYTES, s + base * (K / 32), slots, out, limit);
       continue;
     }
@@ -917,7 +965,7 @@ __host__ __device__ constexpr size_t v41_moe_w2_combine_smem(int num_warps) {
 // ascending, of y * topk_weight (fp32, one rounding). The shared expert's W2 (FP8, KS short) stays the SIMT row dot.
 // smem: v41_moe_w2_combine_smem.
 template <typename T, int BATCH, int ROWS, int K, int N, int KS, int EXPERTS, int TOPK, int EXPERT_LO,
-          int LOCAL_EXPERTS>
+          int LOCAL_EXPERTS, int AQ = 0>
 __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t const *w, uint8_t const *s,
                                                        int const *routing, float const *weight, T const *sx,
                                                        uint8_t const *sw, uint8_t const *ss, T *out, int num_rows) {
@@ -1066,13 +1114,17 @@ __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t con
       st = st + 1 == RING ? 0 : st + 1;
       uint32_t b[16];
       uint32_t const two64 = (127u + 64u) << 7 | (127u + 64u) << 23;
+      uint4 xq[4] = {x4[0], x4[1], x4[2], x4[3]};
+      if constexpr (AQ) { // here, not in load_x: the loads stay a chunk ahead (a zero group stays zero)
+        v41_act_quant32_x2p64(xq);
+      }
 #pragma unroll
       for (int j = 0; j < 4; j++) {
-        uint4 const q = x4[j];
-        b[4 * j + 0] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x5410), two64);
-        b[4 * j + 1] = v41_bf16x2_mul(__byte_perm(q.x, q.z, 0x7632), two64);
-        b[4 * j + 2] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x5410), two64);
-        b[4 * j + 3] = v41_bf16x2_mul(__byte_perm(q.y, q.w, 0x7632), two64);
+        uint4 const q = xq[j];
+        b[4 * j + 0] = v41_b_pair<AQ>(__byte_perm(q.x, q.z, 0x5410), two64);
+        b[4 * j + 1] = v41_b_pair<AQ>(__byte_perm(q.x, q.z, 0x7632), two64);
+        b[4 * j + 2] = v41_b_pair<AQ>(__byte_perm(q.y, q.w, 0x5410), two64);
+        b[4 * j + 3] = v41_b_pair<AQ>(__byte_perm(q.y, q.w, 0x7632), two64);
       }
       uint32_t const s0 = e0 << 7 | e0 << 23, s1 = e1 << 7 | e1 << 23;
       uint32_t const wl[4] = {q0.x, q0.y, q0.z, q0.w}, wh[4] = {q1.x, q1.y, q1.z, q1.w};
@@ -1151,7 +1203,8 @@ template <typename T,
           int EXPERTS,
           int TOPK,
           int EXPERT_LO,
-          int LOCAL_EXPERTS>
+          int LOCAL_EXPERTS,
+          int AQ = 0>
 __device__ __forceinline__ void
     v41_moe_w2_combine_hopper_impl(void const *act_ptr,
                                    void const *w_ptr,
@@ -1174,8 +1227,9 @@ __device__ __forceinline__ void
   uint8_t const *sw = static_cast<uint8_t const *>(sw_ptr);
   uint8_t const *ss = static_cast<uint8_t const *>(ss_ptr);
   T *out = static_cast<T *>(output_ptr);
+  static_assert(!AQ || K % 32 == 0, "act_quant (AQ) is on the routed W2 mma path only");
   if constexpr (K % 32 == 0) { // the routed W2 on tensor cores
-    v41_moe_w2_combine_mma<T, BATCH, ROWS, K, N, KS, EXPERTS, TOPK, EXPERT_LO, LOCAL_EXPERTS>(
+    v41_moe_w2_combine_mma<T, BATCH, ROWS, K, N, KS, EXPERTS, TOPK, EXPERT_LO, LOCAL_EXPERTS, AQ>(
         act, w, s, routing, weight, sx, sw, ss, out, num_rows);
     return;
   }

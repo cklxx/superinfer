@@ -2783,7 +2783,7 @@ class PersistentKernel:
     def v41_moe_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, moe_routing_indices: DTensor,
                              moe_mask: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
                              w13: bool, expert_lo: int = 0, rows_bounded: bool = False, act: bool = False,
-                             limit: float = 0.0):
+                             limit: float = 0.0, act_quant: bool = False):
         """Routed experts on packed weights. input bf16 (B, K) for w13, (B, topk, K) for w2; weight uint8
         (experts, N, K or K / 2); scale uint8 (experts, N, K / 32); routing int32 (experts, B); mask int32
         (experts + 1,); output bf16 (B, topk, N). grid (expert stride, column tasks): task x walks the active
@@ -2791,7 +2791,8 @@ class PersistentKernel:
         and scale hold experts [expert_lo, expert_lo + weight.dim(0)) of the routed ones; a selected expert outside
         them gets zeros (patch 0005). rows_bounded: only the step's tokens (qo_indptr) are routed, as the linear's.
         act (w13): the SwiGLU epilogue clamped by limit > 0; output (B, topk, N / 2), grid.y splits it, and each task
-        reads its gate rows and their up rows N / 2 later from the whole weight (patch 0027)."""
+        reads its gate rows and their up rows N / 2 later from the whole weight (patch 0027). act_quant (act, FP4):
+        x quantized as the release's linear() does, E4M3 per 32 with a UE8M0 scale (patch 0045)."""
         assert weight.num_dims == 3 and scale.num_dims == 3 and output.num_dims == 3
         assert input.num_dims == (2 if w13 else 3) and output.dim(2) % grid_dim[1] == 0 and grid_dim[2] == 1
         k = input.dim(input.num_dims - 1)
@@ -2809,18 +2810,23 @@ class PersistentKernel:
         params = [self._V41_PACKED_FORMATS[fmt], int(w13), expert_lo, int(rows_bounded)]
         if act:
             params += [1, int(np.float32(limit).view(np.int32))]
+        if act_quant:
+            assert act and fmt == "fp4", "act_quant is on the W13 + SwiGLU mma path"
+            params += [0, 1]
         self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim, params)
 
     def v41_moe_w2_combine_layer(self, input: DTensor, weight: DTensor, scale: DTensor,
                                  moe_routing_indices: DTensor, topk_weight: DTensor, shared_input: DTensor,
                                  shared_weight: DTensor, shared_scale: DTensor, output: DTensor, grid_dim: tuple,
-                                 block_dim: tuple, expert_lo: int = 0, rows_bounded: bool = False):
+                                 block_dim: tuple, expert_lo: int = 0, rows_bounded: bool = False,
+                                 act_quant: bool = False):
         """experts_w2 + shared_w2 + moe_combine in one task (patch 0031): output (B, N), the rank partial, is
         bf16(shared_input @ dequant(shared_weight).T) + sum over this rank's routed experts of
         bf16(input[b, slot] @ dequant(weight[e]).T) * topk_weight[b, slot]. input bf16 (B, topk, K); weight uint8
         (experts held, N, K / 2) FP4 and scale (experts held, N, K / 32); routing int32 (experts, B); topk_weight fp32
         (B, topk); shared_input bf16 (B, KS); shared_weight uint8 (N, KS) FP8 and shared_scale (N, KS / 32) row
-        scales. grid.x splits N. No active list: the task scans the routing table (MPK's 8 inputs)."""
+        scales. grid.x splits N. No active list: the task scans the routing table (MPK's 8 inputs). act_quant: the
+        routed act quantized as the release's linear() does (patch 0045); the shared input stays bf16."""
         assert input.num_dims == 3 and weight.num_dims == 3 and output.num_dims == 2 and grid_dim[1:] == (1, 1)
         k, n = input.dim(2), weight.dim(1)
         self._v41_packed_operand(weight, scale, k, "fp4")
@@ -2836,7 +2842,7 @@ class PersistentKernel:
         maps = [(-1, -1, -1), (1, -1, -1), (1, -1, -1), (-1, -1, -1), (-1, -1, -1), (-1, -1, -1), (0, -1, -1),
                 (0, -1, -1), (1, -1, -1)]
         self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim,
-                       [self._V41_PACKED_FORMATS["fp4"], 0, expert_lo, int(rows_bounded), 0, 0, 1])
+                       [self._V41_PACKED_FORMATS["fp4"], 0, expert_lo, int(rows_bounded), 0, 0, 1] + [1] * act_quant)
 
     def v41_argmax_slots_layer(self, value: DTensor, index: DTensor, slots: DTensor, *, pack: bool, world: int,
                                rank: int, vocab_lo: int, grid_dim: tuple, block_dim: tuple):
