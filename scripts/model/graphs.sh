@@ -12,7 +12,8 @@ for g in r1 r6; do
   x=(--seq-len 2048); [ "$g" = r6 ] && x=(--tokens 2047 --dspark-graph 5)
   mkdir -p "$OUT/$g"
   "$PY" "$ROOT/scripts/model/graph_only.py" --register-only "$CFG" --packed --drop-engram --world 4 --rank 0 "${x[@]}" \
-    --compile-to "$OUT/$g" > "$OUT/$g.log" 2>&1
+    --compile-to "$OUT/$g" > "$OUT/$g.log" 2>&1 \
+    || { rc=$?; echo "GRAPHS: FAIL $g emitter rc=$rc (log $OUT/$g.log)"; exit "$rc"; }
   line=$(grep -a '^GRAPH-ONLY' "$OUT/$g.log" | tail -n 1)
   [[ "$line" == *task_graph_rank0.json\ [0-9]* ]] || { echo "GRAPHS: FAIL $g (log $OUT/$g.log)"; exit 1; }
   echo "$line"
