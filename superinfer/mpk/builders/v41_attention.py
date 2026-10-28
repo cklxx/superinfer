@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,7 +40,20 @@ KV_SCALE_GROUP = 32
 FP8_E4M3_MAX = 448.0
 
 # Persistent-kernel schedule choices (tile sizes), not model shapes.
-ATTN_KV_TILE = 64  # gathered rows per split-KV attention task
+ATTN_KV_TILE = 64  # gathered rows per split-KV attention task, unless MPK_ATTN_KV_TILE (attn_kv_tile)
+
+
+def attn_kv_tile() -> int:
+    """Gathered rows per split-KV attention task: ATTN_KV_TILE, or MPK_ATTN_KV_TILE=32 (T9), which doubles the splits
+    and so the SMs a layer's attention spreads over (4070, 16 heads, cold L2: a split task 7.2 -> 5.0 us, the layer's
+    split + merge 9.5 -> 7.9 us with the merge at 2 heads a task). Not bit-identical to 64: the partials re-tile, so
+    the merge's sums reassociate (within ATTN-DEVICE-CHECK's bound)."""
+    tile = int(os.environ.get("MPK_ATTN_KV_TILE", ATTN_KV_TILE))
+    if tile not in (32, ATTN_KV_TILE):
+        raise ValueError(f"MPK_ATTN_KV_TILE={tile}: 32 or {ATTN_KV_TILE}")
+    return tile
+
+
 SM90_TASKS = (
     "v41_sm90_index_logits_fp8",
     "v41_sm90_index_topk_merge",
@@ -409,7 +423,7 @@ def attend_topk(
     extra_cache: np.ndarray | None = None,
     extra_indices: np.ndarray | None = None,
     extra_lengths: np.ndarray | None = None,
-    kv_tile: int = ATTN_KV_TILE,
+    kv_tile: int | None = None,
 ) -> np.ndarray:
     """Paged MLA decode over the selected rows as device split-KV tasks plus an LSE merge.
 
@@ -428,7 +442,7 @@ def attend_topk(
     """
     head_dim = q.shape[-1]
     keys, valid = _selected(kv_cache, indices, lengths, extra_cache, extra_indices, extra_lengths, head_dim)
-    out, _ = _attend_tiles(q.astype(np.float32), keys, valid, softmax_scale, head_dim_v or head_dim, attn_sink, kv_tile)
+    out, _ = _attend_tiles(q.astype(np.float32), keys, valid, softmax_scale, head_dim_v or head_dim, attn_sink, kv_tile or attn_kv_tile())
     return out
 
 
@@ -545,7 +559,7 @@ def plan_sparse_mla_decode(shape: V41AttentionShape, *, layer: int, batch: int, 
                 read_bytes=batch * pages * min(shape.index_topk, page_size) * 6,
             )
         )
-    splits = math.ceil(width / ATTN_KV_TILE)
+    splits = math.ceil(width / attn_kv_tile())
     # equal shares: v41_sparse_mla_split asserts rows % splits == 0, which window + top-k alone meets only by
     # chance below index_topk candidates (990 + 32: 128 + 511 = 639 rows over 10 splits). The rows past
     # window + top-k are padding window rows, invalid (the gather's sliding window ends before them)

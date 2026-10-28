@@ -46,7 +46,7 @@ Per op (`_KERNELS` by `op.kernel`, `_GLUE` by `op.name` for the ops the plan emi
     index_logits              the reference's bf16 scores sum_h relu(q_h . k) * w_h (`_fp4_scores`) over the compressed
                               rows c < (p + 1) / ratio of row p
     index_topk                the index_topk highest, highest first, ties to the lower position, -1 past the valid count
-    attend_split              RoPE on q, then one KV head (K = V) over the gathered rows, in ATTN_KV_TILE-row
+    attend_split              RoPE on q, then one KV head (K = V) over the gathered rows, in attn_kv_tile-row
                               tiles, each with its log-sum-exp
     attend_merge              the tiles merged by log-sum-exp, the per-head attn_sink logit joined in the denominator:
                               out = sum_s e^lse_s o_s / (sum_s e^lse_s + e^sink)
@@ -94,8 +94,7 @@ from superinfer.mpk.builders.engram import NgramHashMapping, engram_plan_gaps, g
 from superinfer.mpk.builders.packed_weight import PackedWeight
 from superinfer.mpk.builders.tp_shard import ALLREDUCE_OPS, SLOT_LANES, rank_parameters, rank_slice, rank_tensor, tp_shards
 from superinfer.mpk.builders.weights import LOAD_DTYPES, fuse_weights
-from superinfer.mpk.builders.v41_attention import (ATTN_KV_TILE, V41AttentionShape, dequantize_kv_records,
-                                                   quantize_kv_records)
+from superinfer.mpk.builders.v41_attention import V41AttentionShape, attn_kv_tile, dequantize_kv_records, quantize_kv_records
 from superinfer.mpk.builders.v41_rope import rope_inv_freq, rope_kind
 
 PAGE_SIZE = SPARSE_PAGE_SIZE
@@ -890,8 +889,9 @@ def _attend_split_row(rt: CPURuntime, op: Any, q: torch.Tensor, rows: torch.Tens
                 rt._inv_freqs[op.layer])  # [H, D]
     scale = head_dim ** -0.5
     partials, lses = [], []
-    for start in range(0, rows.shape[0], ATTN_KV_TILE):
-        tile = rows[start:start + ATTN_KV_TILE]
+    step = attn_kv_tile()
+    for start in range(0, rows.shape[0], step):
+        tile = rows[start : start + step]
         # one head at a time (batched over heads): a rank holding some heads computes them as one runtime does
         scores = torch.bmm(q[:, None], tile.T.expand(heads, *tile.T.shape))[:, 0] * scale  # [H, T]
         lse = torch.logsumexp(scores, dim=-1)  # [H]
