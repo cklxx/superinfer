@@ -2,6 +2,7 @@
 # NVSHMEM allreduce latency (alpha) on the node, about a minute, for the bench's collective share of ITL:
 #   scripts/nvshmem-alpha.sh                 # build, then mpirun -n ${WORLD:-4} under timeout ${ALPHA_TIMEOUT:-180}
 #   scripts/nvshmem-alpha.sh --compile-only  # build only (any host with nvcc, the NVSHMEM wheel and mpic++)
+#   scripts/nvshmem-alpha.sh --variant split [--compile-only]  # the oneshot's phases instead (below)
 # scripts/nvshmem-alpha.cu times the megakernel's own collectives at WORLD PEs: the NVLS tile allreduce of the
 # 1x5120 bf16 stream (40 tiles on 40 teams), the 1x32 argmax variant, and MPK_ALLREDUCE=allgather's put + reduction,
 # then (after that verdict, so a hang there loses nothing) MPK_ALLREDUCE=oneshot's put + local sum (patch 0030),
@@ -18,6 +19,10 @@
 # task: 10 tiles of 512, 8 of 640 against wire.py's 40 of 128), after the main run, each printed as
 #   NVSHMEM-ALPHA-TILE <cols>: <its NVSHMEM-ALPHA-ONESHOT line> | <its NVSHMEM-ALPHA line>
 # for the A/B of fewer, bigger tiles; they do not change the report or the exit status.
+# --variant split times the oneshot's phases at tile 128 in one launch instead (nvshmem-alpha.cu, split): put, pack-put
+# and full, one `NVSHMEM-ALPHA <variant>: <us> p50 (<us> pipelined)` line each, then the last line
+#   NVSHMEM-ALPHA-SPLIT: PASS|FAIL <PEs> PEs, ... put <us>, pack-put <us>, full <us>: pack <us>, sum <us>; ...
+# no report, no NVSHMEM-ALPHA / -ONESHOT / -JSON lines, no ALPHA_TILES; its log is <out>/run-split.log.
 # The NVSHMEM and MPI directories resolve as the megakernel's compile does (superinfer.mpk.adapters.mirage.compile_paths).
 set -uo pipefail
 if [ -d /data ]; then export TMPDIR=/data/tmp; else export TMPDIR=${TMPDIR:-/workspace/tmp}; fi  # a node has no /data
@@ -25,12 +30,20 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 PY=${PY:-$ROOT/.venv/bin/python}
 RT=$ROOT/superinfer/mpk/adapters/mirage/runtime
 say() { echo "NVSHMEM-ALPHA: $*"; }
-compile_only=0
-case "${1:-}" in
-  --compile-only) compile_only=1 ;;
-  "") ;;
-  *) say "FAIL usage: $0 [--compile-only]"; exit 2 ;;
-esac
+compile_only=0 variant=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --compile-only) compile_only=1 ;;
+    --variant) [ "${2:-}" = split ] || { say "FAIL usage: $0 [--variant split] [--compile-only]"; exit 2; }
+               variant=split; shift ;;
+    *) say "FAIL usage: $0 [--variant split] [--compile-only]"; exit 2 ;;
+  esac
+  shift
+done
+if [ "$variant" = split ]; then
+  say() { echo "NVSHMEM-ALPHA-SPLIT: $*"; }
+  ALPHA_TILES=128
+fi
 NVCC=${CUDA_HOME:+$CUDA_HOME/bin/}nvcc
 command -v "$NVCC" > /dev/null || { say "FAIL no nvcc ($NVCC; set CUDA_HOME)"; exit 1; }
 paths=$("$PY" -c 'from superinfer.mpk.adapters.mirage import compile_paths as c; r = c.resolve(); print(" ".join(r[k] for k in ("nvshmem_inc_path", "nvshmem_lib_path", "mpi_inc_path", "mpi_lib_path")))') \
@@ -67,6 +80,18 @@ fi
 command -v mpirun > /dev/null || { say "FAIL mpirun missing from PATH"; exit 1; }
 WORLD=${WORLD:-4}
 limit=${ALPHA_TIMEOUT:-180}
+if [ "$variant" = split ]; then
+  run=$OUT/run-split.log
+  timeout --signal=TERM --kill-after=10 "$limit" mpirun -n "$WORLD" "$BIN" split > "$run" 2>&1
+  rc=$?
+  grep -v '^NVSHMEM-ALPHA' "$run" | tail -n 5
+  grep '^NVSHMEM-ALPHA [a-z-]*:' "$run"
+  line=$(grep '^NVSHMEM-ALPHA-SPLIT:' "$run" | tail -n 1)
+  [ -n "$line" ] || { say "FAIL mpirun exited $rc with no verdict (log $run)"; exit 1; }
+  echo "$line"
+  [[ "$line" == "NVSHMEM-ALPHA-SPLIT: PASS"* ]] && exit 0
+  exit 1
+fi
 run=$OUT/run.log
 timeout --signal=TERM --kill-after=10 "$limit" mpirun -n "$WORLD" "$BIN" > "$run" 2>&1
 rc=$?

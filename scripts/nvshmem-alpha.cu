@@ -21,6 +21,11 @@
 // ROUNDS rounds after WARMUP; a sample is the slowest PE's; reported: the p50 over rounds. Every round checks every
 // element of dst against the exact sum. Output: one NVSHMEM-ALPHA-JSON line (the report the bench reads) and the
 // NVSHMEM-ALPHA verdict line, rank 0.
+// `split` (argv[1], nvshmem-alpha.sh --variant split) times only the oneshot's phases instead, back to back in this
+// launch with the same schedules: put (each tile put straight from src to every peer with a signal, the wait, the
+// reset: no pack, no sum), pack-put (the oneshot's pack, put, wait and reset, no sum) and full (the oneshot), one
+// `NVSHMEM-ALPHA <variant>: <us> p50 (<us> pipelined)` line each, then `NVSHMEM-ALPHA-SPLIT: PASS|FAIL ...` with
+// pack = pack-put - put and sum = full - pack-put; full's sums are checked, put and pack-put write no dst.
 #include <mpi.h>
 #include <nvshmem.h>
 #include <nvshmemx.h>
@@ -159,6 +164,47 @@ __global__ void oneshot(__nv_bfloat16 *src, __nv_bfloat16 *dst, __nv_bfloat16 *o
   }
 }
 
+// split's phases of the oneshot (kernel::nvshmem_oneshot_allreduce's exchange, then no sum): PACK 0 puts the src
+// tile itself into the peers' slot ME, PACK 1 packs it into slot ME first, as the oneshot does
+template <int WORLD, int ME, bool PACK, bool CHAIN>
+__global__ void oneshot_exchange(__nv_bfloat16 *src, __nv_bfloat16 *dst, __nv_bfloat16 *obuf) {
+  int k = blockIdx.x;
+  for (int it = 0; it < ALLREDUCES; it++) {
+    size_t row = size_t(it) * HIDDEN + k * TILE;
+    __nv_bfloat16 *buffer = obuf + (size_t(it) * TEAMS + k) * oneshot_slice(WORLD), *mine = buffer + ME * TILE;
+    auto *signal = reinterpret_cast<unsigned long long *>(buffer + WORLD * TILE);
+    __nv_bfloat16 const *from = src + row;
+    if (PACK) {
+      for (int i = threadIdx.x; i < TILE; i += blockDim.x) mine[i] = src[row + i];
+      __syncthreads();
+      from = mine;
+    }
+    for (int j = threadIdx.x / 32; j < WORLD - 1; j += blockDim.x / 32)
+      nvshmemx_putmem_signal_nbi_warp(mine, from, TILE * sizeof(__nv_bfloat16), reinterpret_cast<uint64_t *>(signal),
+                                      1, NVSHMEM_SIGNAL_ADD, j < ME ? j : j + 1);
+    if (threadIdx.x == 0) {
+      while (kernel::oneshot_ld_acquire_sys_u64(signal) < WORLD - 1) __nanosleep(10);
+      *signal = 0;
+      __threadfence();
+    }
+    __syncthreads();
+    if (CHAIN && it + 1 < ALLREDUCES) chain(src + row + HIDDEN, dst + row, ME, WORLD, it, k * TILE, TILE);
+  }
+}
+
+template <int WORLD, bool PACK, bool CHAIN>
+static void launch_exchange(int pe, __nv_bfloat16 *src, __nv_bfloat16 *dst, __nv_bfloat16 *obuf) {
+  switch (pe) {
+#define MPK_EX_CASE(P) \
+  case P:                                                                                                  \
+    if constexpr (P < WORLD) oneshot_exchange<WORLD, P, PACK, CHAIN><<<TEAMS, THREADS>>>(src, dst, obuf); \
+    break;
+    MPK_EX_CASE(0) MPK_EX_CASE(1) MPK_EX_CASE(2) MPK_EX_CASE(3)
+    MPK_EX_CASE(4) MPK_EX_CASE(5) MPK_EX_CASE(6) MPK_EX_CASE(7)
+#undef MPK_EX_CASE
+  }
+}
+
 template <int WORLD, bool CHAIN>
 static void launch_oneshot(int pe, __nv_bfloat16 *src, __nv_bfloat16 *dst, __nv_bfloat16 *obuf) {
   switch (pe) {
@@ -287,6 +333,50 @@ int main(int argc, char **argv) {
   fill<<<64, 256>>>(src, pe, HIDDEN);
   fill<<<64, 256>>>(src32, pe, SLOTS);
   CHECK_CUDA(cudaDeviceSynchronize());
+  if (argc > 1 && std::string(argv[1]) == "split") {  // the oneshot's phases only (nvshmem-alpha.sh --variant split)
+    verdict_tag = "NVSHMEM-ALPHA-SPLIT";
+    if (npes != 2 && npes != 4 && npes != 8) return fail(rank, std::to_string(npes) + " PEs: split times 2, 4 or 8");
+    char const *names[3] = {"put", "pack-put", "full"};
+    Result r[3][2];  // [variant][schedule]
+    for (int v = 0; v < 3; v++) {
+      for (int pipelined = 0; pipelined < 2; pipelined++) {
+        auto run = [&](int) {
+#define MPK_SPLIT_WORLD(W)                                                                         \
+  case W:                                                                                          \
+    if (v == 2 && pipelined) launch_oneshot<W, false>(pe, src, dst, obuf);                         \
+    else if (v == 2) launch_oneshot<W, true>(pe, src, dst, obuf);                                  \
+    else if (v == 1 && pipelined) launch_exchange<W, true, false>(pe, src, dst, obuf);             \
+    else if (v == 1) launch_exchange<W, true, true>(pe, src, dst, obuf);                           \
+    else if (pipelined) launch_exchange<W, false, false>(pe, src, dst, obuf);                      \
+    else launch_exchange<W, false, true>(pe, src, dst, obuf);                                      \
+    break;
+          switch (npes) { MPK_SPLIT_WORLD(2) MPK_SPLIT_WORLD(4) MPK_SPLIT_WORLD(8) }
+#undef MPK_SPLIT_WORLD
+        };
+        if (timed(rank, npes, HIDDEN, dst, run, r[v][pipelined])) return 1;
+        if (v < 2) {  // no sum, so no dst: the chained src rows are refilled for the next schedule
+          fill<<<64, 256>>>(src, pe, HIDDEN);
+          CHECK_CUDA(cudaDeviceSynchronize());
+        }
+      }
+      nvshmem_barrier_all();
+    }
+    if (rank == 0) {
+      for (int v = 0; v < 3; v++)
+        printf("NVSHMEM-ALPHA %s: %.3f us p50 (%.3f pipelined)\n", names[v], r[v][0].p50_us, r[v][1].p50_us);
+      bool const ok = r[2][0].err == 0.f && r[2][1].err == 0.f;
+      printf("NVSHMEM-ALPHA-SPLIT: %s %d PEs, latency p50 per 1x%d bf16 allreduce (%d tiles): put %.3f us, pack-put "
+             "%.3f, full %.3f: pack %+.3f us, sum %+.3f us; full max |err| %g over %d rounds x %d allreduces\n",
+             ok ? "PASS" : "FAIL", npes, HIDDEN, TEAMS, r[0][0].p50_us, r[1][0].p50_us, r[2][0].p50_us,
+             r[1][0].p50_us - r[0][0].p50_us, r[2][0].p50_us - r[1][0].p50_us, fmaxf(r[2][0].err, r[2][1].err),
+             ROUNDS, ALLREDUCES);
+      fflush(stdout);
+    }
+    nvshmem_barrier_all();
+    nvshmem_finalize();
+    MPI_Finalize();
+    return 0;
+  }
 
   if (npes != 2 && npes != 4 && npes != 8) return fail(rank, std::to_string(npes) + " PEs: allgather times 2, 4 or 8");
   // [schedule]: 0 latency (chained), 1 pipelined (back to back)
