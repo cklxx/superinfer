@@ -1,6 +1,7 @@
 """MOE-DEVICE-CHECK: the SM90 packed operand tasks on a CUDA device, against the CPU runtime's ops, at R = 1, 4 and 8.
 
     python -m superinfer.mpk.adapters.mirage.moe_device_check [--threads 128] [--baseline REF] [--iters 20] [--inter 576]
+        [--act-quant]
 
 Builds moe_device_harness.cu (runtime/tasks/hopper/v41_packed_linear_hopper.cuh: v41_moe_packed on the release's
 FP4 experts, W13 [2 * 2304, 5120] and W2 [5120, 2304], 384 routed, top-6, this rank holding experts 40..47; and
@@ -30,6 +31,12 @@ times it too: the outputs must be bit-identical to REF's (a change that keeps th
 intermediate columns [576 r, 576 r + 576) of every expert), W13 [2 * 576, 5120] and W2 [5120, 576]. The combine's K is
 then 4.5 mma chunks, its scale rows 18 bytes: the tail chunk and the byte-read scales.
 
+`--act-quant`: the harness built with the routed W13 + SwiGLU and W2 + combine quantizing their activations as the
+release's linear() does (patch 0045, MPK_ACT_QUANT=1; E4M3 per 32 along K, UE8M0 scale), against the CPU on
+`_act_quant` of the same inputs (SI_CPU_ACT_QUANT=1's values) for those two; the shared expert's linears stay bf16 on
+both. The same one-ulp bound, and each case's device output at least 2x farther (mean |d|) from the unquantized CPU
+result than from the quantized one (the flag changes the values).
+
 Prints one line per case, the timing lines, and `MOE-DEVICE-CHECK: PASS|FAIL`, or `MOE-DEVICE-CHECK: SKIP <why>`
 without nvcc or a device. The tasks are SIMT only, so an SM89 card runs them.
 """
@@ -47,7 +54,7 @@ from types import SimpleNamespace
 
 import torch
 
-from superinfer.mpk.adapters.cpu.runtime import _experts_linear, _matmul, _moe_combine, _silu_mul
+from superinfer.mpk.adapters.cpu.runtime import _act_quant, _experts_linear, _matmul, _moe_combine, _silu_mul
 from superinfer.mpk.adapters.mirage.hc_device_check import TASKS, device_arch, nvcc
 from superinfer.mpk.builders import packed
 from superinfer.mpk.builders.packed_weight import PackedWeight
@@ -60,6 +67,8 @@ LO, LOCAL = 40, 8  # this rank's experts [40, 48)
 LIN_K, LIN_N = 5120, 4096
 SHARED_INTER = 576  # the shared expert's intermediate on one of 4 ranks (2304 / 4)
 REMOTE = (3, 100, 383)  # routed experts another rank holds
+AQ = False  # --act-quant
+AQ_MISS: list[float] = []  # --act-quant: each routed case's miss() of the unquantized CPU result
 OUTPUTS: list[torch.Tensor] = []  # every device output of a run, in order: --baseline compares two runs bitwise
 SENTINEL = 1234.0  # a dead row's output before the task: it must stay
 LIMIT = 10.0  # the release's swiglu_limit
@@ -113,12 +122,18 @@ def ulps(got: torch.Tensor, want: torch.Tensor) -> float:
     return d / max(float(want.abs().max()) * 2**-7, 2**-133)
 
 
+def miss(got: torch.Tensor, want: torch.Tensor, plain: torch.Tensor) -> float:
+    """mean |got - plain| over mean |got - want|: how much farther the device is from the unquantized CPU result than
+    from the quantized one (act_quant's error is noise across a row, so a row's max can stay within one ulp)."""
+    return float((got - plain).abs().mean()) / max(float((got - want).abs().mean()), 2**-133)
+
+
 def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS) -> ctypes.CDLL:
     cmd = [compiler, "-O2", "-std=c++17", "-shared", "-Xcompiler", "-fPIC",
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{tasks / 'hopper'}", f"-I{tasks / 'common'}",
            f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DMOE_HIDDEN={HIDDEN}", f"-DMOE_INTER={INTER}",
            f"-DMOE_EXPERTS={EXPERTS}", f"-DMOE_TOPK={TOPK}", f"-DMOE_LO={LO}", f"-DMOE_LOCAL={LOCAL}",
-           f"-DLIN_K={LIN_K}", f"-DLIN_N={LIN_N}", f"-DMOE_SHARED_INTER={SHARED_INTER}", str(HARNESS),
+           f"-DLIN_K={LIN_K}", f"-DLIN_N={LIN_N}", f"-DMOE_SHARED_INTER={SHARED_INTER}", f"-DMOE_AQ={int(AQ)}", str(HARNESS),
            "-o", str(out)]
     host = shutil.which("g++-14")  # nvcc 12.8 rejects gcc 15
     if host:
@@ -257,8 +272,11 @@ def check_act(lib: ctypes.CDLL, case: Case, weights: dict, linear: PackedWeight,
     table, mask = routing(g, case.rows, case.live)
     weight = weights[True]
     x = torch.randn(case.rows, HIDDEN, generator=g).bfloat16()
-    gate_up = cpu_moe(weight, x[: case.live], table[:, : case.live].contiguous(), mask, True)
+    gate_up = cpu_moe(weight, _act_quant(x[: case.live]) if AQ else x[: case.live], table[:, : case.live].contiguous(),
+                      mask, True)
     want = _silu_mul(gate_up, LIMIT)
+    plain = _silu_mul(cpu_moe(weight, x[: case.live], table[:, : case.live].contiguous(), mask, True), LIMIT) \
+        if AQ else None
     past = int((gate_up[..., :INTER] > LIMIT).sum() + (gate_up[..., INTER:].abs() > LIMIT).sum())
     res = []
     for limit in (LIMIT, 0.0):
@@ -272,6 +290,8 @@ def check_act(lib: ctypes.CDLL, case: Case, weights: dict, linear: PackedWeight,
         res.append((float((got - want).abs().max()),
                     max(ulps(got[t, j], want[t, j]) for t in range(case.live) for j in range(TOPK)),
                     bool((out[case.live:] == SENTINEL).all())))
+        if plain is not None and limit:
+            AQ_MISS.append(miss(got, want, plain))
     rows.append(("experts_w13+act", res[0][0], res[0][1], res[0][2], past, res[1][1]))
     xl = torch.randn(case.rows, LIN_K, generator=g).bfloat16()
     gate_up = _matmul(SimpleNamespace(weight=lambda op: linear), SimpleNamespace(weights={"w": (LIN_N, LIN_K)},
@@ -301,7 +321,8 @@ def check_combine(lib: ctypes.CDLL, case: Case, weights: dict, threads: int, g: 
     sx = torch.randn(case.rows, SHARED_INTER, generator=g).bfloat16()
     shared = PackedWeight(packed.FP8, *dense_codes(g, HIDDEN, SHARED_INTER), (HIDDEN, SHARED_INTER))
     live = slice(0, case.live)
-    expert_out = cpu_moe(weight, act[live], table[:, live].contiguous(), mask, False).bfloat16()
+    expert_out = cpu_moe(weight, _act_quant(act[live]) if AQ else act[live], table[:, live].contiguous(), mask,
+                         False).bfloat16()
     x_shared = _matmul(SimpleNamespace(weight=lambda op: shared), SimpleNamespace(weights={"w": shared.shape},
                                                                                    repeat=1), sx[live]).bfloat16()
     rt = SimpleNamespace(cfg={"num_experts_per_tok": TOPK}, experts=(LO, LO + LOCAL))
@@ -316,6 +337,12 @@ def check_combine(lib: ctypes.CDLL, case: Case, weights: dict, threads: int, g: 
         raise RuntimeError(f"combine_run: CUDA error {rc}")
     OUTPUTS.append(out.clone())
     got = out[live].float()
+    if AQ:
+        plain = _moe_combine(rt, SimpleNamespace(outputs=("x",)), {
+            "expert_out": cpu_moe(weight, act[live], table[:, live].contiguous(), mask, False).bfloat16(),
+            "topk_weight": topk[live], "x_shared": x_shared, "routing_indices": table[:, live].contiguous(),
+            "moe_mask": mask}, 0, 0)["x"]
+        AQ_MISS.append(miss(got, want, plain))
     return [("experts_w2+shared_w2+combine", float((got - want).abs().max()),
              max(ulps(got[t], want[t]) for t in range(case.live)), bool((out[case.live:] == SENTINEL).all()))]
 
@@ -379,7 +406,7 @@ def cases(lib: ctypes.CDLL, arch: str, a: argparse.Namespace, g: torch.Generator
 
 
 def main(argv: list[str] | None = None) -> int:
-    global INTER
+    global INTER, AQ
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--threads", type=int, default=128, help="block size: wire.BLOCK")
     p.add_argument("--baseline", help="also run every case and time the task body at this git ref: outputs bit-identical")
@@ -387,8 +414,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--inter", type=int, default=INTER,
                    help="an expert's intermediate size: 2304 whole (EP), 576 a world-4 TP-in-expert slice")
+    p.add_argument("--act-quant", action="store_true",
+                   help="the routed W13 + SwiGLU and W2 + combine with act_quant (patch 0045), against _act_quant")
     a = p.parse_args(argv)
-    INTER = a.inter
+    if a.act_quant and a.baseline:
+        p.error("--act-quant builds a template flag older headers lack: no --baseline")
+    INTER, AQ = a.inter, a.act_quant
     compiler, arch = nvcc(), device_arch()
     if compiler is None or arch is None:
         print(f"MOE-DEVICE-CHECK: SKIP {'no nvcc' if compiler is None else 'no CUDA device'}")
@@ -400,6 +431,11 @@ def main(argv: list[str] | None = None) -> int:
             weights = {True: experts(g, True), False: experts(g, False)}
             linear = dense(g)
             ok = cases(lib, arch, a, g, weights, linear, True)
+            if AQ:
+                missed = min(AQ_MISS)
+                ok &= missed >= 2
+                print(f"MOE-DEVICE-CHECK act_quant: {'ok' if missed >= 2 else 'FAIL'} {len(AQ_MISS)} routed cases at "
+                      f"least {missed:.1f}x farther (mean |d|) from the unquantized CPU result than from _act_quant's")
             print("\n".join(timing(lib, weights[True], linear, a.threads, a.iters, g, "this tree")))
             if a.baseline:
                 base = Path(tmp) / "base"
@@ -426,7 +462,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"MOE-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 4, 5, 6, 8: v41_moe_packed (W13, W2, "
           f"W13 + SwiGLU, W2 + shared W2 + combine) and v41_linear_packed (+ SwiGLU) within one BF16 ulp of the CPU runtime, dead rows untouched, "
-          f"the swiglu clamp exercised; expert intermediate {INTER}")
+          f"the swiglu clamp exercised; expert intermediate {INTER}{'; routed act_quant' if AQ else ''}")
     return 0 if ok else 1
 
 

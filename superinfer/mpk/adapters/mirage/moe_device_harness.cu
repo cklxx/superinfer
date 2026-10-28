@@ -3,7 +3,7 @@
 // them (the MoE (expert stride, column tasks), the linear (column tasks)), at BATCH = 1, 4 and 8, on host buffers
 // copied to and from the device. The SwiGLU epilogue (ACT, patch 0027): the MoE's W13 on whole experts, a task's
 // gate rows from its column task (grid.y), and the linear on rows interleaved per task [gate | up]. MOE_* and LIN_*
-// come from -D.
+// come from -D; MOE_AQ=1 builds the routed W13 + SwiGLU and W2 + combine with act_quant (patch 0045).
 #include "v41_packed_linear_hopper.cuh"
 
 #include <cuda_runtime.h>
@@ -12,6 +12,9 @@ using kernel::bfloat16;
 
 constexpr int HID = MOE_HIDDEN, INTER = MOE_INTER, EXPERTS = MOE_EXPERTS, TOPK = MOE_TOPK;
 constexpr int LO = MOE_LO, LOCAL = MOE_LOCAL, ROWS = 64, LK = LIN_K, LN = LIN_N;
+#ifndef MOE_AQ
+#define MOE_AQ 0
+#endif
 
 template <int B, bool W13>
 __global__ void moe_kernel(bfloat16 const *x, uint8_t const *w, uint8_t const *s, int const *routing,
@@ -33,7 +36,7 @@ __global__ void moe_act_kernel(bfloat16 const *x, uint8_t const *w, uint8_t cons
   constexpr int STRIDE = EXPERTS < B * TOPK ? EXPERTS : B * TOPK;
   size_t const by = blockIdx.y;
   kernel::v41_moe_packed_hopper_impl<bfloat16, B, COLS, HID, kernel::V41_PACKED_FP4, 2 * INTER, EXPERTS, TOPK,
-                                     STRIDE, true, LO, LOCAL, 1>(x, w, s, routing, mask, out + by * COLS,
+                                     STRIDE, true, LO, LOCAL, 1, MOE_AQ>(x, w, s, routing, mask, out + by * COLS,
                                                                  blockIdx.x, num_rows, blockIdx.y, limit);
 }
 
@@ -226,7 +229,7 @@ __global__ void combine_kernel(bfloat16 const *act, uint8_t const *w, uint8_t co
                                float const *weight, bfloat16 const *sx, uint8_t const *sw, uint8_t const *ss,
                                bfloat16 *out, int num_rows) {
   size_t const bx = blockIdx.x;
-  kernel::v41_moe_w2_combine_hopper_impl<bfloat16, B, COMBINE_ROWS, INTER, HID, KS, EXPERTS, TOPK, LO, LOCAL>(
+  kernel::v41_moe_w2_combine_hopper_impl<bfloat16, B, COMBINE_ROWS, INTER, HID, KS, EXPERTS, TOPK, LO, LOCAL, MOE_AQ>(
       act, w + bx * COMBINE_ROWS * (INTER / 2), s + bx * COMBINE_ROWS * (INTER / 32), routing, weight, sx,
       sw + bx * COMBINE_ROWS * KS, ss + bx * COMBINE_ROWS * (KS / 32), out + bx * COMBINE_ROWS, num_rows);
 }

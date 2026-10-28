@@ -838,6 +838,24 @@ def _moe_grid(op: Any, out_dim: int) -> tuple[int, int, int]:
     return SM90_MOE_EXPERT_STRIDE[kernel_of(op)], out_dim // MOE_TILE_COLS, 1
 
 
+def _act_quant() -> bool:
+    """MPK_ACT_QUANT=1 (patch 0045): the routed experts quantize their activations as the release's linear() does
+    before an FP8 / FP4 GEMM (act_quant: E4M3 per 32 along K, UE8M0 scale), the x of the W13 + SwiGLU and the act of
+    the W2 + combine, exactly as the CPU runtime's SI_CPU_ACT_QUANT=1 (moe_device_check --act-quant). Only those two
+    mma paths have it: a routed expert on any other path is refused, not run unquantized. The shared expert and the
+    dense linears stay bf16. Default 0 (off)."""
+    mode = os.environ.get("MPK_ACT_QUANT") or "0"
+    if mode not in ("0", "1"):
+        raise WiringError(f"MPK wiring: MPK_ACT_QUANT={mode!r}; expected 0 or 1")
+    return mode == "1"
+
+
+def _refuse_act_quant(op: Any, why: str) -> None:
+    if _act_quant():
+        raise WiringError(f"MPK wiring: {_label(op)}: MPK_ACT_QUANT=1 needs the routed W13 + SwiGLU (FP4, 16-row "
+                          f"tiles, K a multiple of 128) and the W2 + combine mma paths; {why}")
+
+
 def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out: Any, w13: bool,
                 act: bool = False) -> None:
     """Routed experts whose weights stayed packed: v41_moe_packed_sm90. grid.x is the expert stride, one task per
@@ -855,10 +873,15 @@ def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out:
         raise WiringError(f"MPK_MOE_SPLIT={split!r}: held (the slots expected on this rank) or all")
     held = codes.dim(0) if split == "held" else routing.dim(0)
     rows = _packed_rows(out.dim(2), max(1, PACKED_LINEAR_TASKS * routing.dim(0) // (stride * held)))
+    k = x.dim(x.num_dims - 1)
+    if not (act and fmt == "fp4" and rows % 16 == 0 and k % 128 == 0):
+        _refuse_act_quant(op, f"this one is {'W13 + SwiGLU' if act else 'W13' if w13 else 'W2'} {fmt} at {rows}-row "
+                              f"tasks, K {k}")
     w.pk.v41_moe_packed_layer(input=x, weight=codes, scale=scale, moe_routing_indices=routing,
                               moe_mask=w.input(op, "moe_mask"), output=out,
                               grid_dim=(stride, out.dim(2) // rows, 1), block_dim=BLOCK, fmt=fmt, w13=w13,
-                              expert_lo=w.expert_lo, rows_bounded=_rows(w), act=act, limit=w.swiglu_limit)
+                              expert_lo=w.expert_lo, rows_bounded=_rows(w), act=act, limit=w.swiglu_limit,
+                              act_quant=_act_quant())
 
 
 def _combine_fusion(w: _Wiring, op: Any) -> tuple[Any, Any, Any] | None:
@@ -892,7 +915,7 @@ def _moe_w2_combine(w: _Wiring, shared: Any, experts: Any, combine: Any) -> None
                                   topk_weight=w.input(combine, "topk_weight"),
                                   shared_input=w.input(shared, "shared_act"), shared_weight=s_codes,
                                   shared_scale=s_scale, output=out, grid_dim=(tasks, 1, 1), block_dim=BLOCK,
-                                  expert_lo=w.expert_lo, rows_bounded=_rows(w))
+                                  expert_lo=w.expert_lo, rows_bounded=_rows(w), act_quant=_act_quant())
 
 
 def _refuse_bf16_expert_cut(w: _Wiring, op: Any, key: str) -> None:
@@ -913,6 +936,7 @@ def _moe_w13(w: _Wiring, op: Any) -> None:
         _moe_packed(w, op, w.input(op, "x_norm"), operand, out, True, act=True)
         return
     _refuse_bf16_expert_cut(w, op, "experts.w13")
+    _refuse_act_quant(op, "this one is the bf16 W13")
     out = w.output(op, "expert_gate_up")
     w.pk.moe_w13_linear_layer(input=w.input(op, "x_norm"), weight=w.weight(op, "experts.w13"),
                               moe_routing_indices=w.input(op, "routing_indices"), moe_mask=w.input(op, "moe_mask"),
@@ -939,6 +963,7 @@ def _moe_w2(w: _Wiring, op: Any) -> None:
         _moe_packed(w, op, w.input(op, "expert_act"), operand, w.output(op, "expert_out"), False)
         return
     _refuse_bf16_expert_cut(w, op, "experts.w2")
+    _refuse_act_quant(op, "this one is the bf16 W2")
     out = w.output(op, "expert_out")
     w.pk.moe_w2_linear_layer(input=w.input(op, "expert_act"), weight=w.weight(op, "experts.w2"),
                              moe_routing_indices=w.input(op, "routing_indices"), moe_mask=w.input(op, "moe_mask"),
