@@ -28,6 +28,7 @@ STUBS = {
     "NODE_RUN_ACCEPT": "d=$MODEL_DIR/ref-check/runs/accept-x; mkdir -p $d; touch $d/accept.log; echo \"log $d/accept.log\"; "
                        "echo 'DSPARK-ACCEPT: PASS 6 prompts'",
     "NODE_RUN_REF_FULL": "echo 'REFERENCE-CHECK full: PASS 40 layers'",
+    "NODE_RUN_REF_ENGRAM": "echo 'REFERENCE-CHECK engram: PASS 2 layers'",
     "NODE_RUN_HOP": "echo 'HOP-LATENCY: PASS 2.05 us per hop (chain), 11.83 us per hop (fan 128)'",
     "NODE_RUN_PROFILE": "echo 'MPK-PROFILE: PASS'",
     "NODE_RUN_BENCH": "echo 'NODE-RUN four: PASS /bench'",
@@ -52,25 +53,25 @@ def run3(tmp_path: Path, *args: str, **env: str) -> tuple[subprocess.CompletedPr
 
 
 def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_step(tmp_path):
-    done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", NODE_RUN3_BUDGET_MIN="30", **STUBS)
+    done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", NODE_RUN3_BUDGET_MIN="65", **STUBS)
     assert status == {"setup": "PASS", "selftest": "PASS", "alpha": "FAIL", "alpha-split": "PASS", "rank-cache": "PASS",
                       "ref-l2": "PASS", "ref-l4": "TIMEOUT", "index-fp4": "SKIP", "accept": "PASS", "ref-full": "SKIP", "hop": "PASS", "profile": "PASS",
                       "bench": "PASS", "dspark": "PASS", "dspark-k": "PASS", "dspark-profile": "PASS", "prefill-skip": "SKIP",
                       "bench-tile512": "PASS", "bench-ep": "PASS", "profile-prefetch": "PASS", "bench-local": "PASS",
-                      "collect": "PASS"}
-    assert ("NODE-RUN3: plan 397 min estimated with the budget-gated prefill-skip, ref-full, profile-prefetch, "
-            "bench-local, 267 without") in done.stdout
-    assert "no time: T+0 + 40 min and the later ungated steps' estimates pass the budget T+30" in done.stdout
+                      "ref-engram": "PASS", "collect": "PASS"}
+    assert ("NODE-RUN3: plan 427 min estimated with the budget-gated prefill-skip, bench-tile512, ref-full, "
+            "profile-prefetch, bench-local, 272 without") in done.stdout
+    assert "no time: T+0 + 40 min and the later ungated steps' estimates pass the budget T+65" in done.stdout
     assert "CONVERT: 306.1 GB in 1200 s (255 MB/s written)" in done.stdout
     assert "STORED-CACHE: PASS 4 ranks, 46080 strided tensors" in done.stdout  # the TP rank cache, after setup
     assert "CPU-ACT-QUANT: act_quant 1, layers 4 (stub)" in done.stdout  # started after ref-l4
     run = next((tmp_path / "runs").glob("node-run3-*"))
-    assert f"PULL 22 collect: {run}/22-collect.log" in done.stdout
+    assert f"PULL 23 collect: {run}/23-collect.log" in done.stdout
     assert f"PULL background: {run}/convert.log {run}/tp-cache.log {run}/act-quant.log {run}/act-quant\n" in done.stdout
     assert "REFERENCE-CHECK: PASS 2 layers, MPK_ALLREDUCE=oneshot" in done.stdout  # NVLS no, P2P atomics all pairs
     assert "NVSHMEM-SELFTEST: PASS 4 PEs, root 11" in done.stdout  # mpirun may run as root in every step
     assert done.returncode == 1
-    assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 17 PASS, 1 FAIL, 1 TIMEOUT, 3 SKIP of 22 steps")
+    assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 18 PASS, 1 FAIL, 1 TIMEOUT, 3 SKIP of 23 steps")
 
 
 def test_without_the_nvshmem_self_test_pass_the_megakernel_steps_are_skipped_by_name(tmp_path):
@@ -79,7 +80,7 @@ def test_without_the_nvshmem_self_test_pass_the_megakernel_steps_are_skipped_by_
                         **{**STUBS, "NODE_RUN_SELFTEST": f"echo '{line}'; exit 1"})
     assert [k for k, v in status.items() if v == "SKIP"] == ["dspark", "dspark-k", "dspark-profile", "prefill-skip", "bench", "bench-ep", "profile",
                                                              "ref-l2", "ref-l4", "index-fp4", "bench-tile512", "ref-full",
-                                                             "profile-prefetch"]
+                                                             "profile-prefetch", "ref-engram"]
     assert status["bench-local"] == "PASS" and status["collect"] == "PASS" and status["accept"] == "PASS"
     assert f"accept.log {tmp_path}/ref-check/runs/accept-x " in done.stdout  # the PULL line: accept.json's directory
     assert f"STEP 11 bench: SKIP in 0 min (est 25): needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without " \

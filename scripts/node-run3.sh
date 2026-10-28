@@ -47,7 +47,8 @@
 #                              reference venv, ckpt-L4, the L4 run's prompt) captures layer 2's indexer on every
 #                              rank into <run>/index-fp4, index_fp4_proof.py (CPU) checks MPK's FP4 cast and partial
 #                              scores exact against them; SKIP by name without ckpt-L4 or an L4 run (INDEX-FP4-PROOF:)
-#   bench-tile512 25    45     the bench with MPK_ALLREDUCE_TILE_COLS=512 (NODE-RUN four:)
+#   bench-tile512 25    45     the bench with MPK_ALLREDUCE_TILE_COLS=512; gated by the budget like ref-full, to make
+#                              room for ref-engram (NODE-RUN four:)
 #   hop            5    10     hop_latency: per-hop cost of the megakernel's handoff, world 1 (no NVSHMEM, so no
 #                              self-test needed), a chain and a 128-wide fan, 4 builds of ~1.5 min (HOP-LATENCY:);
 #                              then hop_criteria, warm and cold (~25 s each): the hop against the one-block time
@@ -58,6 +59,11 @@
 #                              gated by the budget like ref-full (NEXT-PREFETCH-AB:)
 #   bench-local   25    95     the bench with W4A8_DIAG_LOCAL_ALLREDUCE=1, the collective A/B; gated by the budget
 #                              like ref-full (BENCH-eight-W4A8:)
+#   ref-engram    30    45     node-reference-check.sh --engram --agent agent-fnmatch: layers 0-1 with Engram on
+#                              both sides (MPK W4A8_ENGRAM_HOST=1, layer 1's ~101 GB table pinned on the host; the
+#                              reference converts it into ckpt-L2-engram) on a 2373-id coding-agent prompt, after
+#                              ENGRAM-HASH-CHECK; not gated: Engram in the correctness run is the user's ask
+#                              (REFERENCE-CHECK engram:)
 #   collect        3    10     node-collect.sh final, WS=MODEL_DIR (COLLECT final:)
 #
 # The world-4 megakernel steps ($MEGAKERNEL below) need the self-test's PASS: the megakernel is
@@ -80,10 +86,11 @@
 # The allreduce follows the self-test's facts: `NVLS: no` with `P2P-atomics: all pairs` (an NVL box, no NVSwitch)
 # exports MPK_ALLREDUCE=oneshot (the one-shot P2P allreduce) to those steps; else they keep the default, nvls. The
 # choice prints as `NODE-RUN3: allreduce <nvls|oneshot> (<why>)` after step 2. hop is world 1, no collective.
-# Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [315] counts from NODE_T0 and only decides the gated steps
-# (prefill-skip, ref-full, profile-prefetch, bench-local): each runs when T+now, its estimate and the later ungated
-# steps' fit. At the default 315, with the estimates met, prefill-skip ends at T+176; ref-full (T+352), profile-prefetch
-# (T+332) and bench-local (T+337) are skipped (all of them need NODE_RUN3_BUDGET_MIN=397).
+# Estimates and timeouts are minutes; NODE_RUN3_BUDGET_MIN [320] counts from NODE_T0 and only decides the gated steps
+# (prefill-skip, bench-tile512, ref-full, profile-prefetch, bench-local): each runs when T+now, its estimate and the
+# later ungated steps' fit. At the default 320, with the estimates met, prefill-skip ends at T+176; bench-tile512
+# (T+342), ref-full (T+357), profile-prefetch (T+337) and bench-local (T+342) are skipped (all of them need
+# NODE_RUN3_BUDGET_MIN=427).
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
 # replaces a step's command, run with bash -c; NODE_RUN3_TIMEOUT_S, when set, is every step's timeout in seconds. The
 # desktop proof stubs the steps with them (tests/mpk/test_node_run3.py). --cpu goes to node-run.sh.
@@ -102,7 +109,7 @@ export MODEL_DIR REL RANK_CACHE
 # the node runs as root, and mpirun (nvshmem-selftest.sh, nvshmem-alpha.sh, the benches) refuses root without these
 export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 T0=${NODE_T0:-$(date +%s)}
-BUDGET_MIN=${NODE_RUN3_BUDGET_MIN:-315}
+BUDGET_MIN=${NODE_RUN3_BUDGET_MIN:-320}
 SHA=$(git rev-parse --short HEAD 2>/dev/null || head -c 7 SOURCE_REVISION 2>/dev/null || echo unknown)
 RUN=${NODE_RUNS:-$REPO/lab/runs}/node-run3-$(date -u +%Y%m%dT%H%M%SZ)-$SHA
 mkdir -p "$RUN" || { echo "NODE-RUN3: FAIL cannot create $RUN"; exit 1; }
@@ -131,10 +138,11 @@ STEPS=(  # by value: if the node dies mid-plan, the steps that matter most have 
   "ref-full|40|45|^REFERENCE-CHECK full: "
   "profile-prefetch|20|30|^NEXT-PREFETCH-AB: [A-Z]"
   "bench-local|25|95|^BENCH-eight-W4A8: "
+  "ref-engram|30|45|^REFERENCE-CHECK engram: "
   "collect|3|10|^COLLECT final: "
 )
-GATED="prefill-skip ref-full profile-prefetch bench-local"  # run only when the budget holds them, in plan order
-MEGAKERNEL="ref-l2 ref-l4 ref-full profile profile-prefetch bench dspark dspark-k dspark-profile prefill-skip bench-tile512 bench-ep"  # world 4: need the self-test
+GATED="prefill-skip bench-tile512 ref-full profile-prefetch bench-local"  # run only when the budget holds them, in plan order
+MEGAKERNEL="ref-l2 ref-l4 ref-full ref-engram profile profile-prefetch bench dspark dspark-k dspark-profile prefill-skip bench-tile512 bench-ep"  # world 4: need the self-test
 ALPHA_JSON=$RUN/alpha-measured-4xh200.json
 command_of() {  # the step's command, for bash -c
   local over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$1")"
@@ -164,6 +172,7 @@ command_of() {  # the step's command, for bash -c
            "source scripts/node-env.sh && \"\$PY\" scripts/index_fp4_proof.py $(printf %q "$RUN/index-fp4")" \
            "$(printf %q "$REL/config.json")" ;;
     ref-full) echo "bash scripts/node-reference-check.sh --full" ;;
+    ref-engram) echo "bash scripts/node-reference-check.sh --engram --agent agent-fnmatch" ;;
     hop) echo "source scripts/node-env.sh && \"\$PY\" -m superinfer.mpk.adapters.mirage.hop_latency --out $RUN/hop" \
               "| tee $RUN/hop-latency.txt; for c in '' --cold; do \"\$PY\" -m" \
               "superinfer.mpk.adapters.mirage.hop_criteria --hop-log $RUN/hop-latency.txt \$c; done" ;;

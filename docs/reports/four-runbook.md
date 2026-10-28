@@ -139,12 +139,13 @@ It prints the plan first, then `STEP <n> <name>: …` as each step starts and en
 | 14 | ref-l2 | 15 | 25 | `node-reference-check.sh` (layers 0–1, 64 in; it also installs the reference venv, tokenizers included) | `REFERENCE-CHECK:` |
 | 15 | ref-l4 | 10 | 15 | `node-reference-check.sh --layers 4` (1100 in) | `REFERENCE-CHECK layers 4:` |
 | 16 | index-fp4 | 8 | 20 | the FP4 indexer proof on the reference side: `node_reference.py indexcap` (torchrun, ckpt-L4, the L4 run's prompt) captures layer 2's indexer on every rank into `<run>/index-fp4`, then `index_fp4_proof.py` checks MPK's FP4 cast and partial scores exact against them; SKIP by name without ckpt-L4 or an L4 run | `INDEX-FP4-PROOF:` |
-| 17 | bench-tile512 | 25 | 45 | the bench with `MPK_ALLREDUCE_TILE_COLS=512` | `NODE-RUN four:` |
+| 17 | bench-tile512 | 25 | 45 | the bench with `MPK_ALLREDUCE_TILE_COLS=512`; gated by the budget like ref-full, to make room for ref-engram | `NODE-RUN four:` |
 | 18 | hop | 5 | 10 | `hop_latency --out <run>/hop`: the megakernel's per-hop handoff, world 1, a chain and a 128-wide fan | `HOP-LATENCY:` |
 | 19 | ref-full | 40 | 45 | `node-reference-check.sh --full`, only if the budget still holds it and every later ungated step | `REFERENCE-CHECK full:` |
 | 20 | profile-prefetch | 20 | 30 | `MPK_NEXT_PREFETCH=1 PROFILE_TAG=prefetch node-profile.sh` (patch 0046's next-layer weight prefetch, otherwise step 13's profile), then `prefetch_ab.py --off <step 13's run> --on <this run>`: per prefetched kind (q_b_proj, wv_group, o_proj, router_gate) the exec per task p50 and p90 off and on, the v41_prefetch task's own exec, and the step; gated by the budget like ref-full | `NEXT-PREFETCH-AB:` |
 | 21 | bench-local | 25 | 95 | the bench with `W4A8_DIAG_LOCAL_ALLREDUCE=1`, for the collective A/B; gated by the budget like ref-full | `BENCH-eight-W4A8: … DIAG …` |
-| 22 | collect | 3 | 10 | `node-collect.sh final` | `COLLECT final: <md5> …` |
+| 22 | ref-engram | 30 | 45 | `node-reference-check.sh --engram --agent agent-fnmatch`: layers 0-1 with Engram on both sides, MPK with `W4A8_ENGRAM_HOST=1` (layer 1's ~101 GB table mapped from the snapshot and pinned on the host) and the reference converting it into `ckpt-L2-engram`, on the 2373-id coding-agent prompt agent-fnmatch, after `ENGRAM-HASH-CHECK: PASS` (both sides' n-gram row ids equal); the first device run of Engram; needs 3 x 101 GB of free memory; not gated: Engram in the correctness run is the user's ask | `REFERENCE-CHECK engram:` |
+| 23 | collect | 3 | 10 | `node-collect.sh final` | `COLLECT final: <md5> …` |
 
 When setup passes, the plan starts the backbone's reference conversion in the background:
 `node-reference-check.sh --convert-only`, with its log in `<run>/convert.log`. It uses only disk and RAM. The desktop
@@ -168,23 +169,23 @@ compressed-KV FP4 (`L4-kv-*`, SI_CPU_KV_FP4=1): about 60 min and 2 × 30 GB RSS 
 
 After every step the plan prints `PULL <n> <step>: <log> <dirs>`: the step's log and the run directories it wrote
 (the nested node-run, reference and profile ones). The desktop can copy them as the plan goes, without waiting for
-step 22. Run 3's node vanished with 1 GB uncollected. Each step's log starts with `COMMAND: <the command it ran>`.
+step 23. Run 3's node vanished with 1 GB uncollected. Each step's log starts with `COMMAND: <the command it ran>`.
 A file the log names stands for its directory, so accept's PULL line names `REF_HOME/runs/accept-<time>/` with
 accept.json and routes.json (run 3's accept.json was never pulled). The final collect also carries
 `REF_HOME/runs` as `ref-runs/`, without checkpoints.
 The background jobs have no step of their own: before the summary, `PULL background: …` names convert.log,
 tp-cache.log, act-quant.log and `<run>/act-quant/` (the L2, L4 and L4-kv json the act_quant scoring reads).
 
-The estimates add up to 267 min without the four budget-gated steps (prefill-skip, ref-full, profile-prefetch,
-bench-local) and 397 min with them; the default budget runs 312 of them. Copying the source in and pulling the tarball
-out add about 15 min. At $23.93/h that is about $130 (327 min) or $164 (412 min); at the $14.90/h of the last France
-host, $81 or $102. This is longer than stage four's T+130, so size the rental to the plan. `NODE_RUN3_BUDGET_MIN`
-(default 315, counted from `NODE_T0`) only decides the gated steps, prefill-skip, ref-full, profile-prefetch and
-bench-local, in that order: each runs when T+now, plus its estimate, plus the later steps' estimates without the other
+The estimates add up to 272 min without the five budget-gated steps (prefill-skip, bench-tile512, ref-full,
+profile-prefetch, bench-local) and 427 min with them; the default budget runs 317 of them. Copying the source in and
+pulling the tarball out add about 15 min. At $23.93/h that is about $132 (332 min) or $176 (442 min); at the $14.90/h
+of the last France host, $82 or $110. This is longer than stage four's T+130, so size the rental to the plan. `NODE_RUN3_BUDGET_MIN`
+(default 320, counted from `NODE_T0`) only decides the gated steps, prefill-skip, bench-tile512, ref-full,
+profile-prefetch and bench-local, in that order: each runs when T+now, plus its estimate, plus the later steps' estimates without the other
 gated ones fit in the budget. Otherwise it is `SKIP no time: …`. With the estimates met, prefill-skip starts at T+131
-and needs 131 + 45 + 136 = 312; ref-full (352), profile-prefetch (332) and bench-local (337) would start at T+309, so
-at the default 315 they are skipped. When an earlier step runs long, prefill-skip goes too, and ref-full takes its
-place if it then fits (T+307). `NODE_RUN3_BUDGET_MIN=397` runs them all.
+and needs 131 + 45 + 141 = 317; bench-tile512 would start at T+279 and need 342, ref-full (357), profile-prefetch (337)
+and bench-local (342) at T+284, so at the default 320 they are skipped. When an earlier step runs long, prefill-skip goes
+too, and bench-tile512 takes its place if it then fits (T+297). `NODE_RUN3_BUDGET_MIN=427` runs them all.
 A timeout is the step's own cap, not the plan's. Nothing in the plan destroys the instance:
 the coordinator destroys it at the rented time, whatever is still running.
 
@@ -199,16 +200,16 @@ runs first because the DSpark steps take its prompts and reference greedy; an ac
 `<think>` fix (mpk-dspark4's) fails node-dspark.sh's THINK-CHECK and is not used, so do not copy one onto the node.
 
 The end is a table with one row per step: step, status (PASS / FAIL / TIMEOUT / SKIP), estimated min, measured min,
-and the verdict line. The same table is kept in `<run>/summary.tsv` as the steps end, so step 22's tarball holds
-steps 1–21. The last line is `NODE-RUN3: <n> PASS, <n> FAIL, <n> TIMEOUT, <n> SKIP of 22 steps in <min> min; <run>`.
+and the verdict line. The same table is kept in `<run>/summary.tsv` as the steps end, so step 23's tarball holds
+steps 1–22. The last line is `NODE-RUN3: <n> PASS, <n> FAIL, <n> TIMEOUT, <n> SKIP of 23 steps in <min> min; <run>`.
 Each step's log is `<run>/<n>-<step>.log`, and the nested node-run directories sit inside the run directory. Pull
-the tarball from step 22 as in step 6. If the plan is cut short before step 22, run `node-collect.sh final` by hand.
+the tarball from step 23 as in step 6. If the plan is cut short before step 23, run `node-collect.sh final` by hand.
 
 Desktop proof: `NODE_RUN_<STEP>` (for example `NODE_RUN_SETUP`, `NODE_RUN_REF_L2`, `NODE_RUN_BENCH_LOCAL`)
 replaces a step's command, and `NODE_RUN3_TIMEOUT_S` sets every step's timeout. In `tests/mpk/test_node_run3.py`:
 
 - a stubbed plan with a FAIL, a timeout and a budget too small for prefill-skip and ref-full ends
-  `NODE-RUN3: 17 PASS, 1 FAIL, 1 TIMEOUT, 3 SKIP of 22 steps`;
+  `NODE-RUN3: 18 PASS, 1 FAIL, 1 TIMEOUT, 3 SKIP of 23 steps`;
 - with `--cpu`, the real setup fails at the T+30 gate naming the cards. Both real benches fail by name in the bench's
   preflight, and the plan still runs every step after them.
 
