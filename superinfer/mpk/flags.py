@@ -157,6 +157,13 @@ REGISTRY: tuple[Flag, ...] = (
     ),
     # si-green
     Flag(
+        name="MPK_AR_LL",
+        default="0",
+        owner="si-green",
+        changes="1 (with MPK_ALLREDUCE=oneshot): every oneshot exchange as the LL protocol, one 64-bit {value, epoch} store per value and peer, no fence, signal or reset (wire.ar_ll, -DMPK_AR_LL, patch 0056)",
+        off_identity="bit-identical: unset adds no -DMPK_AR_LL, and the sm_90a SASS of nvshmem-alpha.cu and of a TU with both oneshot tasks (CAP, BATCH 6, MPK_MAX_NUM_BATCHED_TOKENS 6 and 8) is identical to its base's (0056); on is bit-identical by construction (same slots, rank-order sum; AR-DEVICE-CHECK)",
+    ),
+    Flag(
         name="MPK_ATTN_KV_TILE",
         default="64",
         owner="si-green",

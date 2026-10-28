@@ -28,7 +28,8 @@
 #   harness-launch  scripts/harness_launch.py: every CUDA launch in MPK *_harness.cu and scripts/*.cu uses the shared
 #                   immediate launch-error check; device-free, FAIL with file:line for an unchecked launch (C6)
 #   harness-build   compile every MPK *_device_harness.cu for sm_89 using its release-shape build recipe, GATE_JOBS
-#                   jobs (default6), no GPU required; FAIL (never SKIP) on missing nvcc, unknown recipe or build error
+#                   jobs (default6), no GPU required; sources $GATE_COMPILE_ENV as nvshmem-selftest does below;
+#                   FAIL (never SKIP) on missing compile env, nvcc, headers, unknown recipe or build error
 #   compile-sm90    wire --register-only on the release config, world 4 rank 0, --compile-to: the megakernel through
 #                   nvcc for sm_90a, then COMPILE-ONLY PASS only with 0 CALLs in worker_kernel's SASS (a call makes
 #                   ptxas serialise every wgmma, C7509; a6db5c2 brought one back unseen). Needs the compile env
@@ -42,7 +43,7 @@
 #                   tasks are read by no task that runs and carry no state into the next pass (wire.prefill_skip);
 #                   skipped with them
 #   nvshmem-selftest  nvshmem-selftest.sh --compile-only, then nvshmem-alpha.sh --compile-only plain and --variant
-#                   split: the standalone NVSHMEM programs a node's selftest and alpha steps build (the megakernel's
+#                   split and ll: the standalone NVSHMEM programs a node's selftest and alpha steps build (the megakernel's
 #                   tasks/hopper/allreduce.cuh without its -D set; 0051 broke both unseen). Needs the same compile env;
 #                   without it the row FAILs (no SKIP: a node run without a selftest loses every megakernel step)
 #   act-quant       act_quant_check: the CPU runtime's SI_CPU_ACT_QUANT=1 activation quant equals the release
@@ -128,15 +129,19 @@ run tree-G3 '^TREE G3 0 ' tree_g3
 run tree-G4 '^TREE G4 0 ' tree_g4
 run ruff-core '^RUFF-CORE: PASS ' "$PY" scripts/ruff_core.py
 run harness-launch '^HARNESS-LAUNCH: PASS ' "$PY" scripts/harness_launch.py
-run harness-build '^HARNESS-BUILD: PASS ' "$PY" -m superinfer.mpk.adapters.mirage.harness_build \
-  --out "$RUNS/harness-build" --jobs "${GATE_JOBS:-6}"
+COMPILE_ENV=${GATE_COMPILE_ENV:-/data/tmp/si-rank0/env.sh}
+harness_builds() (  # keep the compile environment out of the later checks
+  # shellcheck disable=SC1090
+  source "$COMPILE_ENV" > /dev/null 2>&1 || { echo "HARNESS-BUILD: FAIL no compile env $COMPILE_ENV"; return 1; }
+  "$PY" -m superinfer.mpk.adapters.mirage.harness_build --out "$RUNS/harness-build" --jobs "${GATE_JOBS:-6}"
+)
+run harness-build '^HARNESS-BUILD: PASS ' harness_builds
 HEADERS=${MANIFEST_HEADERS:-/data/tmp/si-manifest-headers}
 if [ -d "$HEADERS" ]; then
   run manifest-check '^MANIFEST-CHECK: PASS 0 mismatches' "$PY" scripts/manifest-crosscheck-release.py "$HEADERS"
 else
   echo "GATE SKIP manifest-check: no header directory $HEADERS (set MANIFEST_HEADERS)"
 fi
-COMPILE_ENV=${GATE_COMPILE_ENV:-/data/tmp/si-rank0/env.sh}
 native_stale() {  # empty when the installed core was built for the tree's patch series
   local stamp=superinfer/mpk/adapters/mirage/runtime/_native/.superinfer-patches patches series
   patches=(scripts/mirage-native-patches/*.patch)
@@ -185,7 +190,8 @@ nvshmem_builds() (  # a subshell, as compile_sm90; each script prints its own FA
   SELFTEST_DIR="$RUNS/nvshmem-selftest" bash scripts/nvshmem-selftest.sh --compile-only &&
     ALPHA_DIR="$RUNS/nvshmem-alpha" bash scripts/nvshmem-alpha.sh --compile-only &&
     ALPHA_DIR="$RUNS/nvshmem-alpha-split" bash scripts/nvshmem-alpha.sh --variant split --compile-only &&
-    echo "NVSHMEM-BUILDS: PASS nvshmem-selftest, nvshmem-alpha and its split variant compile for sm_90a"
+    ALPHA_DIR="$RUNS/nvshmem-alpha-ll" bash scripts/nvshmem-alpha.sh --variant ll --compile-only &&
+    echo "NVSHMEM-BUILDS: PASS nvshmem-selftest, nvshmem-alpha and its split and ll variants compile for sm_90a"
 )
 run nvshmem-selftest '^NVSHMEM-BUILDS: PASS' nvshmem_builds
 run act-quant '^ACT-QUANT-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.act_quant_check
