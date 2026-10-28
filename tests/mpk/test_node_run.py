@@ -84,7 +84,7 @@ def test_a_setup_still_running_at_t30_is_stopped_by_name(tmp_path):
     done = node_run(tmp_path, "four", "--cpu", NODE_RUN_SETUP="sleep 60", NODE_T0=str(t0))
     assert done.returncode == 1
     assert done.stdout.strip().splitlines()[-1] == \
-        "NODE-RUN four: FAIL T+30: setup still running at the abort point, no NODE-PREFLIGHT: PASS; destroy the instance"
+        "NODE-RUN four: FAIL T+30: setup still running at the abort point, no NODE-PREFLIGHT: PASS; destroy the instance; rate not measured"
 
 
 def test_a_start_after_t30_is_refused_before_setup(tmp_path):
@@ -92,7 +92,7 @@ def test_a_start_after_t30_is_refused_before_setup(tmp_path):
                     NODE_T0=str(int(time.time()) - 31 * 60))
     assert done.returncode == 1 and "STEP setup" not in done.stdout
     assert done.stdout.strip().splitlines()[-1] == \
-        "NODE-RUN eight: FAIL T+30 passed before setup started: no NODE-PREFLIGHT: PASS; destroy the instance"
+        "NODE-RUN eight: FAIL T+30 passed before setup started: no NODE-PREFLIGHT: PASS; destroy the instance; rate not measured"
 
 
 @pytest.mark.parametrize("args", [("single",), ("four", "--gpu"), ()])
@@ -105,11 +105,12 @@ def test_unknown_stages_and_options_are_refused(args):
 def test_a_download_below_the_minimum_rate_stops_setup_by_name(tmp_path):
     t = time.monotonic()
     done = node_run(tmp_path, "four", NODE_RUN_DOWNLOAD="sleep 60", NODE_RUN_BOOTSTRAP="sleep 60",
-                    NODE_RUN_RX="echo $(( $(date +%s%N) / 10 ))", DOWNLOAD_RATE_S="2")
+                    NODE_RUN_RX="echo $(( $(date +%s%N) / 10 ))", DOWNLOAD_RATE_S="2", DOWNLOAD_MIN_MBS="600")
     assert done.returncode == 1 and time.monotonic() - t < 30
-    assert re.search(r"^SETUP download: FAIL (9\d|10\d) < 600 MB/s: destroy the instance$", done.stdout, re.M), done.stdout
-    assert re.match(r"NODE-RUN four: FAIL T\+30 gate: setup exited \d+ without NODE-PREFLIGHT: PASS: SETUP download: "
-                    r"FAIL (9\d|10\d) < 600 MB/s: destroy the instance$", done.stdout.strip().splitlines()[-1])
+    assert re.search(r"^SETUP download: FAIL (9\d|10\d) < 600 MB/s: destroy the instance; rate (9\d|10\d) MB/s$",
+                     done.stdout, re.M), done.stdout
+    assert "setup exited 1" in done.stdout.strip().splitlines()[-1]
+    assert "< 600 MB/s: destroy the instance" in done.stdout.strip().splitlines()[-1]
 
 
 def test_a_download_at_rate_prints_it_and_goes_on(tmp_path):
@@ -117,4 +118,49 @@ def test_a_download_at_rate_prints_it_and_goes_on(tmp_path):
                     NODE_RUN_RX="echo $(date +%s%N)", DOWNLOAD_RATE_S="2")
     assert re.search(r"^SETUP download: (99\d|10\d\d) MB/s over 2 s \(rx \S+\)$", done.stdout, re.M), done.stdout
     (run,) = (tmp_path / "runs").glob("node-run-four-*")
-    assert done.stdout.strip().splitlines()[-1].endswith(f"SETUP download: FAIL, see {run}/download.log")
+    assert f"SETUP download: FAIL, see {run}/download.log; rate " in done.stdout.strip().splitlines()[-1]
+
+
+def test_a_slow_measured_download_survives_the_old_t30_deadline(tmp_path):
+    # 140 MB/s, eight seconds of a download stand-in straddling T+30. Its own failure, not the old cap, must win.
+    done = node_run(tmp_path, "four", "--setup-only", NODE_T0=str(int(time.time()) - 30 * 60 + 6),
+                    NODE_RUN_DOWNLOAD="sleep 8; exit 7", NODE_RUN_BOOTSTRAP="true", DOWNLOAD_RATE_S="1",
+                    NODE_RUN_RX="echo $(( $(date +%s%N) / 100 * 14 ))")
+    rate, floor, minutes = map(int, re.search(r"SETUP budget: rate (\d+) MB/s, floor (\d+) MB/s, deadline T\+(\d+) min", done.stdout).groups())
+    assert 135 <= rate <= 145 and floor == rate * 4 // 5 and 74 <= minutes <= 79, done.stdout
+    assert f"T+{minutes} gate: setup exited 1" in done.stdout.strip().splitlines()[-1]
+    assert "SETUP download: FAIL, see " in done.stdout.strip().splitlines()[-1]
+    assert re.search(r"rate 1[34]\d MB/s$", done.stdout.strip().splitlines()[-1])
+
+
+def test_explicit_setup_deadline_wins_over_a_slow_sample_and_kills_its_child(tmp_path):
+    pid = tmp_path / "download.pid"
+    done = node_run(tmp_path, "four", "--setup-only", NODE_SETUP_MIN="1",
+                    NODE_T0=str(int(time.time()) - 60 + 5),
+                    NODE_RUN_DOWNLOAD=f"sleep 60 & echo $! > {pid}; wait", NODE_RUN_BOOTSTRAP="true",
+                    DOWNLOAD_RATE_S="1", NODE_RUN_RX="echo $(( $(date +%s%N) / 100 * 14 ))")
+    assert "deadline T+1 min" in done.stdout and done.returncode == 1
+    assert "T+1: setup still running" in done.stdout.strip().splitlines()[-1]
+    assert re.search(r"rate 1[34]\d MB/s$", done.stdout.strip().splitlines()[-1])
+    proc = Path(f"/proc/{pid.read_text().strip()}/stat")
+    assert not proc.exists() or proc.read_text().split()[2] == "Z"  # killed, possibly awaiting the host's reaper
+
+
+def test_a_download_too_slow_for_the_ceiling_fails_with_its_rate(tmp_path):
+    done = node_run(tmp_path, "four", "--setup-only", NODE_RUN_DOWNLOAD="sleep 60", NODE_RUN_BOOTSTRAP="true",
+                    DOWNLOAD_RATE_S="1", NODE_RUN_RX="echo $(( $(date +%s%N) / 20 ))")
+    assert re.search(r"(49|50) < 81 MB/s", done.stdout) and re.search(r"rate (49|50) MB/s$", done.stdout.strip().splitlines()[-1])
+
+
+def test_an_explicit_longer_setup_deadline_allows_a_start_after_t30(tmp_path):
+    done = node_run(tmp_path, "four", "--cpu", "--setup-only", NODE_SETUP_MIN="80",
+                    NODE_T0=str(int(time.time()) - 31 * 60), NODE_RUN_SETUP="echo 'NODE-PREFLIGHT: PASS'")
+    assert done.returncode == 0 and "initially until T+80" in done.stdout
+
+
+def test_setup_policy_rejects_an_invalid_ceiling_before_running(tmp_path):
+    marker = tmp_path / "started"
+    done = node_run(tmp_path, "four", "--cpu", "--setup-only", NODE_SETUP_MAX_MIN="10",
+                    NODE_RUN_SETUP=f"touch {marker}")
+    assert done.returncode == 1 and not marker.exists()
+    assert "NODE_SETUP_MAX_MIN must exceed" in done.stdout and "rate not measured" in done.stdout

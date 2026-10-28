@@ -141,6 +141,28 @@ def test_calib_runs_topology_first_and_the_r1_profile_before_the_gated_prefill_s
     assert "NODE-RUN3: plan 194 min estimated with the budget-gated prefill-skip" in done.stdout
 
 
+def test_real_setup_uses_the_adaptive_ceiling_not_the_old_35_minute_cap(tmp_path):
+    done, status = run3(tmp_path, NODE_RUN3_STEPS="setup", NODE_T0=str(int(time.time()) - 30 * 60 + 6),
+                        NODE_RUN_DOWNLOAD="sleep 8; exit 7", NODE_RUN_BOOTSTRAP="true", DOWNLOAD_RATE_S="1",
+                        NODE_RUN_RX="echo $(( $(date +%s%N) / 100 * 14 ))", NODE_SETUP_MAX_MIN="100")
+    assert status == {"setup": "FAIL"}
+    assert "outer ceiling T+100 min + 30 s" in done.stdout
+    line = next(s for s in done.stdout.splitlines() if s.startswith("STEP 1 setup: T+"))
+    assert int(line.split("timeout ")[1].split()[0]) > 35 * 60
+    assert "SETUP download: FAIL, see " in done.stdout and "rate " in done.stdout
+
+
+def test_explicit_outer_setup_cap_still_kills_the_download_group(tmp_path):
+    pid = tmp_path / "download.pid"
+    done, status = run3(tmp_path, NODE_RUN3_STEPS="setup", NODE_RUN3_TIMEOUT_S="4",
+                        NODE_RUN_DOWNLOAD=f"sleep 60 & echo $! > {pid}; wait", NODE_RUN_BOOTSTRAP="true",
+                        DOWNLOAD_RATE_S="1", NODE_RUN_RX="echo $(( $(date +%s%N) / 100 * 14 ))")
+    assert status == {"setup": "TIMEOUT"} and "killed after 4 s" in done.stdout
+    assert "rate 1" in done.stdout
+    proc = Path(f"/proc/{pid.read_text().strip()}/stat")
+    assert not proc.exists() or proc.read_text().split()[2] == "Z"
+
+
 def test_calib_ends_at_a_failed_topology_before_setup(tmp_path):
     stubs = {**STUBS, "NODE_RUN_TOPO": "echo 'NODE-TOPO: FAIL 8 of 12 peer links not NVLink: GPU0 X NV18 SYS SYS'; exit 1"}
     done, status = run3(tmp_path, "--calib", NODE_RUN3_TIMEOUT_S="3", **stubs)

@@ -93,7 +93,10 @@
 # NODE_RUN3_BUDGET_MIN=427).
 # NODE_RUN_<STEP> (the step name upper-cased, - as _: NODE_RUN_SETUP, NODE_RUN_REF_L2, NODE_RUN_BENCH_LOCAL, ...)
 # replaces a step's command, run with bash -c; NODE_RUN3_TIMEOUT_S, when set, is every step's timeout in seconds. The
-# desktop proof stubs the steps with them (tests/mpk/test_node_run3.py). --cpu goes to node-run.sh.
+# real setup's 35-minute table cap is replaced by node-run.sh's measured-rate deadline and NODE_SETUP_MAX_MIN [120]
+# ceiling (+30 s signal grace outside it). NODE_SETUP_MIN fixes that inner deadline; DOWNLOAD_MIN_MBS overrides its
+# floor. An explicit NODE_RUN3_TIMEOUT_S still wins; overridden NODE_RUN_SETUP commands retain the table cap.
+# The desktop proof stubs the steps with them (tests/mpk/test_node_run3.py). --cpu goes to node-run.sh.
 # NODE_RUN3_STEPS="<step> ...": run only those steps, in plan order (the rest leave the plan; a name not in it is
 # refused). --run5 is the short plan of run 5 (~185 min): setup selftest rank-cache accept dspark dspark-k bench
 # ref-engram collect, with accept on the six prompts and the coding-agent set (ACCEPT_SET=all, <= 4096 ids each: 10
@@ -289,6 +292,13 @@ for i in "${!STEPS[@]}"; do
     status=SKIP line="no time: T+$(elapsed) + $est min and the later ungated steps' estimates pass the budget T+$BUDGET_MIN"
   else
     limit=${NODE_RUN3_TIMEOUT_S:-$(( 60 * cap ))}
+    if [[ "$name" == setup && -z "${NODE_RUN3_TIMEOUT_S:-}${NODE_RUN_SETUP:-}" ]]; then
+      # node-run owns the rate-adjusted deadline; this outer cap is only its absolute ceiling + signal grace.
+      ceiling=${NODE_SETUP_MAX_MIN:-120}
+      [[ "$ceiling" =~ ^[1-9][0-9]*$ ]] || { echo 'NODE-RUN3: FAIL NODE_SETUP_MAX_MIN must be positive; rate not measured'; exit 1; }
+      limit=$(( T0 + 60 * ceiling - $(date +%s) + 30 )); (( limit > 0 )) || limit=1
+      echo "NODE-RUN3: setup deadline follows measured rate in node-run.sh; outer ceiling T+$ceiling min + 30 s"
+    fi
     echo "STEP $(( i + 1 )) $name: T+$(elapsed), timeout $limit s, est $est min, log $log"
     # timeout signals its whole process group, so the TERM reaches mpirun and the ranks
     echo "COMMAND: $cmd" > "$log"
@@ -297,6 +307,13 @@ for i in "${!STEPS[@]}"; do
     line=$(grep -E "$pat" "$log" | tail -n 1)
     if (( rc == 124 || rc == 137 )); then
       status=TIMEOUT line="killed after $limit s${line:+; last: $line}"
+      if [[ "$name" == setup ]]; then
+        rate_note='rate not measured'
+        for rate_file in "$RUN"/node-run-four-*/download.rate; do
+          [[ ! -s "$rate_file" ]] || { read -r sample rate < "$rate_file"; rate_note="rate $rate MB/s"; }
+        done
+        line+="; $rate_note"  # timeout kills tee too, so the child's final FAIL may never reach the step log
+      fi
     elif [[ "$name" == collect ]]; then
       [[ $rc == 0 && "$line" =~ ^COLLECT\ final:\ [0-9a-f]{32}\  ]] && status=PASS || status=FAIL
     elif [[ "$line" =~ ^[^:]*:\ PASS( |$) ]]; then

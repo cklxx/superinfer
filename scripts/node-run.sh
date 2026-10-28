@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # One node-side command for a multi-card stage: setup to NODE-PREFLIGHT: PASS, then the capped bench, then the
 # evidence check, all into one run directory. The launch guard's abort points are enforced by wall clock from the
-# boot (NODE_T0): no `NODE-PREFLIGHT: PASS` by T+30 stops the run by name, and the bench is capped so its verdict
-# line exists by T+120. The last line is `NODE-RUN <stage>: PASS <run dir>` or `NODE-RUN <stage>: FAIL <why>`.
+# boot (NODE_T0): the initial T+30 setup deadline scales with measured download rate (node_setup.py), and the
+# bench is capped so its verdict line exists by T+120 (unchanged; use --setup-only for a slower setup).
+# The last line is `NODE-RUN <stage>: PASS <run dir>` or `NODE-RUN <stage>: FAIL <why>`.
 #
 #   NODE_T0=<boot epoch> bash scripts/node-run.sh four|eight [--cpu] [--setup-only | --bench-only]
 #
@@ -19,10 +20,13 @@
 # a node); NODE_RUN_HANG_S [600] and NODE_RUN_POLL_S [10] time the hang watch; BENCH_WARMUP [2].
 # Setup, by default: the snapshot download in the background (when REL does not hold 48 shards; hf_xet
 # high-performance, else hf_transfer), then node-bootstrap.sh --stage STAGE, then, once the download has ended,
-# node-preflight.sh REL. DOWNLOAD_RATE_S [60] after the download starts, `SETUP download: <MB/s> MB/s over 60 s (rx
-# <iface>)` from the default route's /proc/net/dev rx bytes; below DOWNLOAD_MIN_MBS [600], `SETUP download: FAIL
-# <MB/s> < 600 MB/s: destroy the instance` and the setup stops. NODE_RUN_DOWNLOAD, NODE_RUN_BOOTSTRAP and NODE_RUN_RX
-# (a command printing an rx byte count) stand in for the download, the bootstrap and the counter in the tests.
+# node-preflight.sh REL. DOWNLOAD_RATE_S [60] samples the default route's /proc/net/dev rx bytes. The first
+# sample sets the boot-relative setup deadline to max(30, ceil(510286023000 / MB/s / 60e6) + 15) minutes,
+# bounded by NODE_SETUP_MAX_MIN [120]. Later samples must stay above 80% of the first, and above the rate needed
+# to fit that ceiling. DOWNLOAD_MIN_MBS overrides this floor; NODE_SETUP_MIN fixes the deadline instead of
+# measuring it; NODE_SETUP_ALLOWANCE_MIN [15] is the non-download allowance. No sample retains the T+30 guard.
+# These limits do not extend the run's billing/destroy deadline. NODE_RUN_DOWNLOAD, NODE_RUN_BOOTSTRAP and
+# NODE_RUN_RX (a command printing an rx byte count) stand in for the download, bootstrap and counter in tests.
 set -uo pipefail
 STAGE=${1:-}
 CPU=0
@@ -47,7 +51,12 @@ RUN=${NODE_RUNS:-$REPO/lab/runs}/node-run-$STAGE-$(date -u +%Y%m%dT%H%M%SZ)-$SHA
 mkdir -p "$RUN" || { echo "NODE-RUN $STAGE: FAIL cannot create $RUN"; exit 1; }
 exec > >(tee -a "$RUN/node-run.txt") 2>&1
 verdict() { echo "NODE-RUN $STAGE: $*"; [[ "$1" == PASS ]] && exit 0 || exit 1; }
-trap 'verdict FAIL "interrupted by a signal at T+$(( ($(date +%s) - T0) / 60 )) min; see $RUN/node-run.txt"' INT TERM HUP
+setup_rate() {
+  local stamp rate
+  if [[ -s "$RUN/download.rate" ]] && read -r stamp rate < "$RUN/download.rate"; then printf 'rate %s MB/s' "$rate"
+  else printf 'rate not measured'; fi
+}
+trap 'verdict FAIL "interrupted by a signal at T+$(( ($(date +%s) - T0) / 60 )) min; $(setup_rate); see $RUN/node-run.txt"' INT TERM HUP
 
 # the abort minutes come from the guard (stdlib only, so the system python3 can read them before the venv exists)
 read -r SETUP_MIN VERDICT_MIN < <(python3 -c "
@@ -60,26 +69,28 @@ left() { echo $(( T0 + 60 * $1 - $(date +%s) )); }  # seconds until T+$1
 echo "NODE-RUN $STAGE: commit $SHA, run dir $RUN, T0 $(date -d "@$T0" +%H:%M:%S)${NODE_T0:+ (NODE_T0)}"
 [[ -n "${NODE_T0:-}" ]] || echo "NODE-RUN $STAGE: T0 is now; pass NODE_T0=<boot epoch> so the abort times count from the boot"
 python3 -m scripts.launch_guard deadline "$STAGE" --start "$T0"
+echo 'SETUP budget: the setup deadline above is initial; NODE_SETUP_MIN or the measured-rate budget replaces it; other deadlines unchanged'
 
 # 1. setup, killed at T+SETUP_MIN; it must end in NODE-PREFLIGHT: PASS
-rate_watch() {  # <download pid>: one rate line, or a FAIL that stops the setup
-  local s=${DOWNLOAD_RATE_S:-60} min=${DOWNLOAD_MIN_MBS:-600} iface rx0 rx1 mbs
+rate_watch() {  # <download pid>: atomic samples for the deadline owner (node_setup.py)
+  local s=${DOWNLOAD_RATE_S:-60} iface rx0 rx1 mbs t0 t1
+  [[ "$s" =~ ^[1-9][0-9]*$ ]] || { echo 'SETUP download: FAIL DOWNLOAD_RATE_S must be positive; rate not measured'; return 1; }
   iface=$(awk '$2 == "00000000" {print $1; exit}' /proc/net/route 2>/dev/null)
   rx() { if [[ -n "${NODE_RUN_RX:-}" ]]; then bash -c "$NODE_RUN_RX"
          else sed -n "s/^ *$iface: *//p" /proc/net/dev | awk '{print $1}'; fi; }
   while [[ ! -e "$RUN/download.started" ]]; do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done
-  rx0=$(rx)
-  sleep "$s"
-  kill -0 "$1" 2>/dev/null || return 0  # done already: nothing to judge
-  rx1=$(rx)
-  [[ "$rx0" =~ ^[0-9]+$ && "$rx1" =~ ^[0-9]+$ ]] || { echo "SETUP download: no rx counter for '${iface:-?}'"; return 0; }
-  mbs=$(( (rx1 - rx0) / 1000000 / s ))
-  if (( mbs < min )); then
-    echo "SETUP download: FAIL $mbs < $min MB/s: destroy the instance"
-    kill -TERM 0  # the setup's process group (timeout's): the download, the bootstrap, setup itself
-  else
+  rx0=$(rx); t0=$(date +%s%N)
+  while kill -0 "$1" 2>/dev/null; do
+    sleep "$s"
+    kill -0 "$1" 2>/dev/null || return 0
+    rx1=$(rx); t1=$(date +%s%N)
+    [[ "$rx0" =~ ^[0-9]+$ && "$rx1" =~ ^[0-9]+$ ]] || { echo "SETUP download: no rx counter for '${iface:-?}'; initial deadline retained"; return 0; }
+    mbs=$(( (rx1 - rx0) * 1000 / (t1 - t0) ))
+    printf '%s %s\n' "$t1" "$mbs" > "$RUN/download.rate.tmp"
+    mv "$RUN/download.rate.tmp" "$RUN/download.rate"
     echo "SETUP download: $mbs MB/s over $s s (rx ${iface:-?})"
-  fi
+    rx0=$rx1; t0=$t1
+  done
 }
 setup_default() {
   local download=""
@@ -114,8 +125,7 @@ setup_default() {
 s("deepseek-ai/DeepSeek-V4.1-Flash-1017", revision="1bae0e1088993b9b82de08f59de5be5a34e42170", local_dir=sys.argv[1], max_workers=16)' \
         "$REL" ) 3>&1 > "$RUN/download.log" 2>&1 &
     download=$!
-    # the node's ingress over DOWNLOAD_RATE_S [60] from the snapshot_download's start: the rx bytes of the default route's interface. Below
-    # DOWNLOAD_MIN_MBS [600] (476 GiB in 15 min needs 568) the whole setup stops: its process group, under timeout
+    # node_setup.py consumes these samples and owns the deadline and the entire setup process group.
     rate_watch "$download" &
     watch=$!
   fi
@@ -131,23 +141,25 @@ s("deepseek-ai/DeepSeek-V4.1-Flash-1017", revision="1bae0e1088993b9b82de08f59de5
 if [[ "$ONLY" == bench ]]; then
   echo "STEP setup: skipped (--bench-only)"
 else
+  SETUP_MIN=${NODE_SETUP_MIN:-$SETUP_MIN}
+  [[ "$SETUP_MIN" =~ ^[1-9][0-9]*$ ]] || verdict FAIL 'NODE_SETUP_MIN must be positive; rate not measured'
   budget=$(left "$SETUP_MIN")
-  (( budget > 0 )) || verdict FAIL "T+$SETUP_MIN passed before setup started: no NODE-PREFLIGHT: PASS; destroy the instance"
-  echo "STEP setup: until T+$SETUP_MIN ($budget s)"
-  if [[ -n "${NODE_RUN_SETUP:-}" ]]; then
-    timeout --signal=TERM --kill-after=30 "$budget" bash -c "$NODE_RUN_SETUP" > "$RUN/setup.log" 2>&1; rc=$?
-  else
-    export -f setup_default rate_watch; export STAGE CPU REL RUN
-    timeout --signal=TERM --kill-after=30 "$budget" bash -c setup_default > "$RUN/setup.log" 2>&1; rc=$?
-  fi
+  (( budget > 0 )) || verdict FAIL "T+$SETUP_MIN passed before setup started: no NODE-PREFLIGHT: PASS; destroy the instance; rate not measured"
+  echo "STEP setup: initially until T+$SETUP_MIN ($budget s); measured rate adjusts the deadline"
+  export -f setup_default rate_watch; export STAGE CPU REL RUN
+  python3 scripts/node_setup.py --start "$T0" --initial "$SETUP_MIN" --rate "$RUN/download.rate" \
+    --state "$RUN/setup.budget" -- bash -c "${NODE_RUN_SETUP:-setup_default}" > "$RUN/setup.log" 2>&1; rc=$?
+  RATE=unmeasured
+  [[ ! -f "$RUN/setup.budget" ]] || read -r SETUP_MIN RATE < "$RUN/setup.budget"
+  rate_note="rate $RATE MB/s"; [[ "$RATE" != unmeasured ]] || rate_note='rate not measured'
   cat "$RUN/setup.log"
   if (( rc == 124 || rc == 137 )); then
-    verdict FAIL "T+$SETUP_MIN: setup still running at the abort point, no NODE-PREFLIGHT: PASS; destroy the instance"
+    verdict FAIL "T+$SETUP_MIN: setup still running at the abort point, no NODE-PREFLIGHT: PASS; destroy the instance; $rate_note"
   fi
   if (( rc != 0 )) || ! grep -q '^NODE-PREFLIGHT: PASS' "$RUN/setup.log"; then
     rows=$(sed -nE 's/^FAIL ([a-z0-9-]+):.*/\1/p' "$RUN/setup.log" | paste -sd, - | sed 's/,/, /g')
     last=$(grep -E '^(PREFLIGHT-NODE|NODE-PREFLIGHT)[ :].*FAIL|^node-bootstrap: |^SETUP download: FAIL' "$RUN/setup.log" | tail -n 1)
-    verdict FAIL "T+$SETUP_MIN gate: setup exited $rc without NODE-PREFLIGHT: PASS: ${last:-see $RUN/setup.log}${rows:+ (FAIL rows: $rows)}"
+    verdict FAIL "T+$SETUP_MIN gate: setup exited $rc without NODE-PREFLIGHT: PASS: ${last:-see $RUN/setup.log}${rows:+ (FAIL rows: $rows)}; $rate_note"
   fi
   [[ "$ONLY" == setup ]] && verdict PASS "setup: NODE-PREFLIGHT: PASS at T+$(( ($(date +%s) - T0) / 60 )) min"
 fi
