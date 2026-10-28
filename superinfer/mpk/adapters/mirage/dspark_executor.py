@@ -212,9 +212,10 @@ class Executor:
                     * torch.rsqrt(x.square().mean(-1, keepdim=True) + self.t["rms_norm_eps"])
                     * self.heads["mtp.0.main_norm.weight"].float()
                 ).bfloat16()
-                # Reference main_kv_proj merges each draft layer's Wkv, applying it to projected target features: as
-                # the device's draft-window store does (dspark_draft.window_store_ops), the layer's fused Wq.A|Wkv.A
-                # projection, whose last head_dim columns are that Wkv slice's, then its store, which keeps them.
+                # Reference main_kv_proj merges each draft layer's Wkv, applying it to projected target features. The
+                # device's draft-window store (dspark_draft.window_store_ops) projects with Wkv.A alone; here the
+                # layer's fused Wq.A|Wkv.A projection, whose last head_dim columns are that Wkv's, then its store,
+                # which keeps them.
                 for rank in rs:
                     for op in rank.plan.ops:
                         if op.name == "swa_kv_store":
