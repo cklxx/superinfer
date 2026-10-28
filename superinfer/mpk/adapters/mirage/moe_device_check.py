@@ -1,7 +1,7 @@
 """MOE-DEVICE-CHECK: the SM90 packed operand tasks on a CUDA device, against the CPU runtime's ops, at R = 1, 4 and 8.
 
     python -m superinfer.mpk.adapters.mirage.moe_device_check [--threads 128] [--baseline REF] [--iters 20] [--inter 576]
-        [--act-quant]
+        [--act-quant] [--mma fp8]
 
 Builds moe_device_harness.cu (runtime/tasks/hopper/v41_packed_linear_hopper.cuh: v41_moe_packed on the release's
 FP4 experts, W13 [2 * 2304, 5120] and W2 [5120, 2304], 384 routed, top-6, this rank holding experts 40..47; and
@@ -37,6 +37,15 @@ release's linear() does (patch 0045, MPK_ACT_QUANT=1; E4M3 per 32 along K, UE8M0
 both. The same one-ulp bound, and each case's device output at least 2x farther (mean |d|) from the unquantized CPU
 result than from the quantized one (the flag changes the values).
 
+`--mma fp8` (patch 0047, MPK_MOE_MMA=fp8; implies --act-quant's comparison): the SwiGLU W13 and the W2 + combine on
+m16n8k32 E4M3, their x and act handed over as FP8 rows (`fp8_rows`: _act_quant's E4M3 codes in the mma's B order and UE8M0 scales, as the producer
+writes them). The rows are checked against _act_quant first: their decoded values must equal it bit for bit. The bound
+is two BF16 ulps, not one: the E4M3 MMA's accumulator keeps fewer bits than fp32 (on sm_89, |c - exact| up to 2^-10
+of the largest of a group's 32 products, 2^-13.3 on average; each group is one MMA from zero, then fp32), which costs
+the SwiGLU W13 up to ~1.1 ulp where the bf16 mma stays near 0.3. The SwiGLU W13 runs twice: with a bf16 act out (the
+header's FP8 1, checked as above), then with its actq epilogue (FP8 2), whose codes and scales must be that act's
+fp8_rows byte for byte (zero for another rank's slot). Its tasks take whole 32-groups, so R 5 runs at 192 columns.
+
 Prints one line per case, the timing lines, and `MOE-DEVICE-CHECK: PASS|FAIL`, or `MOE-DEVICE-CHECK: SKIP <why>`
 without nvcc or a device. The tasks are SIMT only, so an SM89 card runs them.
 """
@@ -55,7 +64,8 @@ from types import SimpleNamespace
 import torch
 
 from superinfer.mpk.adapters.cpu.runtime import _act_quant, _experts_linear, _matmul, _moe_combine, _silu_mul
-from superinfer.mpk.adapters.mirage.hc_device_check import TASKS, device_arch, nvcc
+from superinfer.mpk.adapters.mirage.hc_device_check import (TASKS, device_arch, fp8_decode, fp8_row_bytes, fp8_rows,
+                                                       nvcc)
 from superinfer.mpk.builders import packed
 from superinfer.mpk.builders.packed_weight import PackedWeight
 
@@ -68,6 +78,8 @@ LIN_K, LIN_N = 5120, 4096
 SHARED_INTER = 576  # the shared expert's intermediate on one of 4 ranks (2304 / 4)
 REMOTE = (3, 100, 383)  # routed experts another rank holds
 AQ = False  # --act-quant
+FP8 = False  # --mma fp8
+BOUND = 1.0  # BF16 ulps a case may be off: 2 under --mma fp8
 AQ_MISS: list[float] = []  # --act-quant: each routed case's miss() of the unquantized CPU result
 OUTPUTS: list[torch.Tensor] = []  # every device output of a run, in order: --baseline compares two runs bitwise
 SENTINEL = 1234.0  # a dead row's output before the task: it must stay
@@ -122,6 +134,9 @@ def ulps(got: torch.Tensor, want: torch.Tensor) -> float:
     return d / max(float(want.abs().max()) * 2**-7, 2**-133)
 
 
+FP8_FILL = 0xA5  # a dead actq row's bytes before the task: they must stay
+
+
 def miss(got: torch.Tensor, want: torch.Tensor, plain: torch.Tensor) -> float:
     """mean |got - plain| over mean |got - want|: how much farther the device is from the unquantized CPU result than
     from the quantized one (act_quant's error is noise across a row, so a row's max can stay within one ulp)."""
@@ -133,7 +148,7 @@ def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS) -> ctypes.CD
            f"-gencode=arch=compute_{arch},code=sm_{arch}", f"-I{tasks / 'hopper'}", f"-I{tasks / 'common'}",
            f"-I{TASKS.parent / 'include/mirage/persistent_kernel'}", f"-DMOE_HIDDEN={HIDDEN}", f"-DMOE_INTER={INTER}",
            f"-DMOE_EXPERTS={EXPERTS}", f"-DMOE_TOPK={TOPK}", f"-DMOE_LO={LO}", f"-DMOE_LOCAL={LOCAL}",
-           f"-DLIN_K={LIN_K}", f"-DLIN_N={LIN_N}", f"-DMOE_SHARED_INTER={SHARED_INTER}", f"-DMOE_AQ={int(AQ)}", str(HARNESS),
+           f"-DLIN_K={LIN_K}", f"-DLIN_N={LIN_N}", f"-DMOE_SHARED_INTER={SHARED_INTER}", f"-DMOE_AQ={int(AQ)}", f"-DMOE_FP8={int(FP8)}", str(HARNESS),
            "-o", str(out)]
     host = shutil.which("g++-14")  # nvcc 12.8 rejects gcc 15
     if host:
@@ -145,6 +160,8 @@ def build(compiler: str, arch: str, out: Path, tasks: Path = TASKS) -> ctypes.CD
     lib.linear_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 5 + [ctypes.c_int] * 3 \
         + [ctypes.POINTER(ctypes.c_float)]
     lib.moe_act_run.argtypes = [ctypes.c_int] * 2 + [ctypes.c_void_p] * 6 + [ctypes.c_int] * 2 + [ctypes.c_float]
+    if FP8:
+        lib.moe_act_ref_run.argtypes = lib.moe_act_run.argtypes
     lib.linear_act_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 4 + [ctypes.c_int] * 2 + [ctypes.c_float]
     lib.combine_run.argtypes = [ctypes.c_int] + [ctypes.c_void_p] * 9 + [ctypes.c_int] * 2
     return lib
@@ -279,10 +296,22 @@ def check_act(lib: ctypes.CDLL, case: Case, weights: dict, linear: PackedWeight,
         if AQ else None
     past = int((gate_up[..., :INTER] > LIMIT).sum() + (gate_up[..., INTER:].abs() > LIMIT).sum())
     res = []
+    xd = x
+    if FP8:
+        xd = fp8_rows(x)
+        if not torch.equal(fp8_decode(xd, HIDDEN).view(torch.int16), _act_quant(x).view(torch.int16)):
+            raise RuntimeError("fp8_rows does not decode to _act_quant's values")
+    cols = 192 if FP8 and case.cols % 32 else case.cols  # actq: whole 32-groups a task (the harness's R 5)
+    local = torch.zeros(case.rows, TOPK, dtype=torch.bool)  # (token, slot) routed to an expert this rank holds
+    for e, t in table[LO:LO + LOCAL].nonzero().tolist():
+        local[t, int(table[LO + e, t]) - 1] = True
+    actq = [0, True]  # bytes off fp8_rows(the bf16 act), dead rows untouched
     for limit in (LIMIT, 0.0):
         out = torch.full((case.rows, TOPK, INTER), SENTINEL, dtype=torch.bfloat16)
-        rc = lib.moe_act_run(case.rows, case.cols, _p(x), _p(weight.codes), _p(weight.scale), _p(table), _p(mask),
-                             _p(out), case.live, threads, limit)
+        # FP8: the FP8 mma with a bf16 act out (the header's FP8 1), then its actq epilogue against that act
+        run = lib.moe_act_ref_run if FP8 else lib.moe_act_run
+        rc = run(case.rows, cols, _p(xd), _p(weight.codes), _p(weight.scale), _p(table), _p(mask), _p(out),
+                 case.live, threads, limit)
         if rc != 0:
             raise RuntimeError(f"moe_act_run: CUDA error {rc}")
         OUTPUTS.append(out.clone())
@@ -292,7 +321,20 @@ def check_act(lib: ctypes.CDLL, case: Case, weights: dict, linear: PackedWeight,
                     bool((out[case.live:] == SENTINEL).all())))
         if plain is not None and limit:
             AQ_MISS.append(miss(got, want, plain))
+        if FP8:
+            aq = torch.full((case.rows, TOPK, fp8_row_bytes(INTER)), FP8_FILL, dtype=torch.uint8)
+            rc = lib.moe_act_run(case.rows, cols, _p(xd), _p(weight.codes), _p(weight.scale), _p(table), _p(mask),
+                                 _p(aq), case.live, threads, limit)
+            if rc != 0:
+                raise RuntimeError(f"moe_act_run: CUDA error {rc}")
+            OUTPUTS.append(aq.clone())
+            ref = fp8_rows(out[: case.live]) * local[: case.live, :, None]  # another rank's slot: zero codes, scales
+            n = INTER + INTER // 32  # the codes and scales (the padding past them is no one's)
+            actq[0] += int((aq[: case.live, :, :n] != ref[..., :n]).sum())
+            actq[1] &= bool((aq[case.live:] == FP8_FILL).all())
     rows.append(("experts_w13+act", res[0][0], res[0][1], res[0][2], past, res[1][1]))
+    if FP8:
+        rows.append(("experts_w13+act actq", actq[0], 0.0, actq[1], 0, 0.0))
     xl = torch.randn(case.rows, LIN_K, generator=g).bfloat16()
     gate_up = _matmul(SimpleNamespace(weight=lambda op: linear), SimpleNamespace(weights={"w": (LIN_N, LIN_K)},
                                                                                   repeat=1), xl[: case.live])
@@ -331,7 +373,8 @@ def check_combine(lib: ctypes.CDLL, case: Case, weights: dict, threads: int, g: 
         "routing_indices": table[:, live].contiguous(), "moe_mask": mask}, 0, 0)["x"]
     out = torch.full((case.rows, HIDDEN), SENTINEL, dtype=torch.bfloat16)
     s_scale = shared.row_scales()
-    rc = lib.combine_run(case.rows, _p(act), _p(weight.codes), _p(weight.scale), _p(table), _p(topk), _p(sx),
+    actd = fp8_rows(act) if FP8 else act
+    rc = lib.combine_run(case.rows, _p(actd), _p(weight.codes), _p(weight.scale), _p(table), _p(topk), _p(sx),
                          _p(shared.codes), _p(s_scale), _p(out), case.live, threads)
     if rc != 0:
         raise RuntimeError(f"combine_run: CUDA error {rc}")
@@ -388,7 +431,14 @@ def cases(lib: ctypes.CDLL, arch: str, a: argparse.Namespace, g: torch.Generator
         if case.kind == "act":
             for task, diff, ratio, dead, past, unclamped in check_act(lib, case, weights, linear, a.threads,
                                                                       g):
-                good = ratio <= 1 and dead and (past == 0 or unclamped > 1)
+                if task.endswith("actq"):  # diff: bytes off
+                    good = diff == 0 and dead
+                    ok &= good
+                    show and print(f"MOE-DEVICE-CHECK {task} {case.name}: {'ok' if good else 'FAIL'} {diff} bytes "
+                          f"off fp8_rows(the FP8 mma's bf16 act), clamped and not; dead rows "
+                          f"{'untouched' if dead else 'WRITTEN'}")
+                    continue
+                good = ratio <= BOUND and dead and (past == 0 or unclamped > 1)
                 ok &= good
                 show and print(f"MOE-DEVICE-CHECK {task} {case.name}: {'ok' if good else 'FAIL'} max |d| {diff:.3e}, "
                       f"{ratio:.2f} of one BF16 ulp; dead rows {'untouched' if dead else 'WRITTEN'}; "
@@ -398,7 +448,7 @@ def cases(lib: ctypes.CDLL, arch: str, a: argparse.Namespace, g: torch.Generator
             check_combine(lib, case, weights, a.threads, g) if case.kind == "combine" else \
             check_linear(lib, case, linear, a.threads, g)
         for task, diff, ratio, dead in rows:
-            good = ratio <= 1 and dead
+            good = ratio <= BOUND and dead
             ok &= good
             show and print(f"MOE-DEVICE-CHECK {task} {case.name}: {'ok' if good else 'FAIL'} max |d| {diff:.3e}, "
                   f"{ratio:.2f} of one BF16 ulp; dead rows {'untouched' if dead else 'WRITTEN'}")
@@ -406,7 +456,7 @@ def cases(lib: ctypes.CDLL, arch: str, a: argparse.Namespace, g: torch.Generator
 
 
 def main(argv: list[str] | None = None) -> int:
-    global INTER, AQ
+    global INTER, AQ, FP8, BOUND
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--threads", type=int, default=128, help="block size: wire.BLOCK")
     p.add_argument("--baseline", help="also run every case and time the task body at this git ref: outputs bit-identical")
@@ -416,10 +466,14 @@ def main(argv: list[str] | None = None) -> int:
                    help="an expert's intermediate size: 2304 whole (EP), 576 a world-4 TP-in-expert slice")
     p.add_argument("--act-quant", action="store_true",
                    help="the routed W13 + SwiGLU and W2 + combine with act_quant (patch 0045), against _act_quant")
+    p.add_argument("--mma", choices=("bf16", "fp8"), default="bf16",
+                   help="fp8: the SwiGLU W13 on E4M3 mma from FP8 x rows (patch 0047); implies --act-quant")
     a = p.parse_args(argv)
+    a.act_quant |= a.mma == "fp8"
     if a.act_quant and a.baseline:
         p.error("--act-quant builds a template flag older headers lack: no --baseline")
-    INTER, AQ = a.inter, a.act_quant
+    INTER, AQ, FP8 = a.inter, a.act_quant, a.mma == "fp8"
+    BOUND = 2.0 if FP8 else 1.0
     compiler, arch = nvcc(), device_arch()
     if compiler is None or arch is None:
         print(f"MOE-DEVICE-CHECK: SKIP {'no nvcc' if compiler is None else 'no CUDA device'}")
@@ -461,8 +515,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"MOE-DEVICE-CHECK: FAIL {type(exc).__name__}: {' '.join(str(detail).split())[:400]}")
         return 1
     print(f"MOE-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} {len(CASES)} cases at R 1, 4, 5, 6, 8: v41_moe_packed (W13, W2, "
-          f"W13 + SwiGLU, W2 + shared W2 + combine) and v41_linear_packed (+ SwiGLU) within one BF16 ulp of the CPU runtime, dead rows untouched, "
-          f"the swiglu clamp exercised; expert intermediate {INTER}{'; routed act_quant' if AQ else ''}")
+          f"W13 + SwiGLU, W2 + shared W2 + combine) and v41_linear_packed (+ SwiGLU) within {BOUND:g} BF16 ulp of the CPU runtime, dead rows untouched, "
+          f"the swiglu clamp exercised; expert intermediate {INTER}{'; routed act_quant' if AQ else ''}"
+          f"{'; W13 on FP8 mma' if FP8 else ''}")
     return 0 if ok else 1
 
 

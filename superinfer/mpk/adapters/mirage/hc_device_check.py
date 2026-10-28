@@ -77,6 +77,7 @@ def build(compiler: str, arch: str, out: Path, *, batch: int, hc: int, hidden: i
     lib.hc_pre_apply_norm.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_post_pre_apply.argtypes = [ctypes.c_void_p] * 8 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_ar_post.argtypes = [ctypes.c_void_p] * 8 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
+    lib.hc_norm_xq.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_prenorm_wide.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_float] * 4 + [ctypes.c_int, ctypes.c_int]
     lib.hc_split_sinkhorn.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_float] * 3 + [ctypes.c_int, ctypes.c_int]
     lib.hc_time.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
@@ -114,6 +115,39 @@ HC_TIME_TASKS = ("hc_pre_apply", "hc_pre_apply_norm ROWS", "hc_prenorm", "hc_pre
                  "hc_split_mixes", "hc_split_partial", "hc_sinkhorn", "hc_split_partial_sinkhorn ROWS", "hc_post",
                  "hc_post_pre_apply_norm ROWS")
 SENTINEL = 7.0  # what a row past the active ones holds before and after a task (exact in BF16)
+
+
+# FP8 rows (patch 0047): the norm's xq and the SwiGLU W13's actq, the routed MoE's mma B
+def fp8_row_bytes(k: int) -> int:
+    """v41_fp8_row_bytes: K codes, then K / 32 scale bytes padded to 16."""
+    return k + (k // 32 + 15) // 16 * 16
+
+
+# a 32-group's code order in an FP8 row: byte 8 c + 4 h + i holds value 8 c + 2 i + h (the m16n8k32 B fragment)
+FP8_ORDER = torch.tensor([8 * c + 2 * i + h for c in range(4) for h in range(2) for i in range(4)])
+
+
+def fp8_rows(x: torch.Tensor) -> torch.Tensor:
+    """x [..., K] -> uint8 [..., fp8_row_bytes(K)]: _act_quant's E4M3 codes in FP8_ORDER, then its UE8M0 scales."""
+    k = x.shape[-1]
+    blocks = x.to(torch.bfloat16).float().reshape(*x.shape[:-1], k // 32, 32)
+    amax = blocks.abs().amax(-1, keepdim=True).clamp(min=1e-4)
+    sf = amax * torch.tensor(1.0 / 448.0, dtype=torch.float32)
+    sf = ((sf.view(torch.int32) + 0x007FFFFF) & 0x7F800000).view(torch.float32)
+    codes = (blocks / sf).clamp(-448.0, 448.0).to(torch.float8_e4m3fn).view(torch.uint8)[..., FP8_ORDER]
+    out = torch.zeros(*x.shape[:-1], fp8_row_bytes(k), dtype=torch.uint8)
+    out[..., :k] = codes.reshape(*x.shape[:-1], k)
+    out[..., k:k + k // 32] = (sf.view(torch.int32) >> 23).to(torch.uint8)[..., 0]
+    return out
+
+
+def fp8_decode(rows: torch.Tensor, k: int) -> torch.Tensor:
+    """fp8_rows' inverse: the bf16 values the codes and scales stand for."""
+    codes = rows[..., :k].reshape(*rows.shape[:-1], k // 32, 32)
+    natural = torch.empty_like(codes)
+    natural[..., FP8_ORDER] = codes
+    scale = (rows[..., k:k + k // 32].to(torch.int32) << 23).view(torch.float32)[..., None]
+    return (natural.view(torch.float8_e4m3fn).float() * scale).reshape(*rows.shape[:-1], k).bfloat16()
 
 
 def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, seed: int,
@@ -244,6 +278,19 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
             same = torch.equal(got.view(torch.int16), ref.view(torch.int16))
             rows.append((fused.replace("hc_post_pre_apply", "hc_ar_post"), f"{key} bytes = {fused}'s",
                          float((got.double() - ref.double()).abs().max()), 0.0 if same else float("inf")))
+    # the norm task with its xq output (patch 0047, MPK_MOE_MMA=fp8): x_norm as the CPU rmsnorm, xq its fp8_rows
+    # (the codes and scales; the padding past them is no one's)
+    y, xq = blank(batch, hidden, dtype=torch.bfloat16), torch.full((batch, fp8_row_bytes(hidden)), 0xA5, dtype=torch.uint8)
+    before, before_q = y.clone(), xq.clone()
+    run("hc_norm_xq", _p(x), _p(w["norm"]), _p(y), _p(xq), attrs["norm_eps"])
+    compare("hc_norm xq", "x_norm", y, _stored("x_norm", _KERNELS["rmsnorm_hopper"](rt, norm, {"x": x}, 0, 0)["x_norm"]),
+            before)
+    if not torch.equal(xq[n:], before_q[n:]):
+        raise RuntimeError(f"hc_norm xq: wrote an xq row at or past the active {n} of {batch}")
+    k = hidden + hidden // 32
+    ref = fp8_rows(y[:n])[:, :k]
+    rows.append(("hc_norm xq", "xq bytes = fp8_rows(x_norm)", float((xq[:n, :k].int() - ref.int()).abs().max()),
+                 0.0 if torch.equal(xq[:n, :k], ref) else float("inf")))
     return rows
 
 
@@ -309,7 +356,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     err, ulps = max(r[0] for r in rows), max(r[1] for r in rows)
     ok = ulps <= 1.0
-    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 14 hc tasks x {len(a.threads.split(','))} block "
+    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 15 hc tasks x {len(a.threads.split(','))} block "
           f"sizes{', fused tasks one per row' if a.row_tasks else ''}, hc_mult {attrs['hc_mult']}, hidden {hidden}, "
           f"R {a.batch} rows"
           f"{'' if a.active is None else f' (step of {a.active}, rows past it unchanged)'}: max |d| {err:.3e}, "

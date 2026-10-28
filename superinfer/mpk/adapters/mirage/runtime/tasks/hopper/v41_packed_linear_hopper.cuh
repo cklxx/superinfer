@@ -479,6 +479,58 @@ __device__ __forceinline__ uint32_t v41_b_pair(uint32_t pair, uint32_t two64) {
   return AQ ? pair : v41_bf16x2_mul(pair, two64);
 }
 
+// ---- FP8 B (patch 0047, MPK_MOE_MMA=fp8): act_quant's E4M3 codes and UE8M0 scales, written once by the producer.
+// A row of K values is v41_fp8_row_bytes(K) bytes: the codes, then the K / 32 scale bytes, padded to 16. Inside a
+// 32-group the codes are in m16n8k32 B order: bytes 8 c .. 8 c + 3 hold values 8 c + 0, 2, 4, 6 and bytes
+// 8 c + 4 .. 8 c + 7 values 8 c + 1, 3, 5, 7, so lane c of a quad loads its b0, b1 as one 8-byte word.
+__host__ __device__ constexpr int v41_fp8_row_bytes(int k) {
+  return k + (k / 32 + 15) / 16 * 16;
+}
+
+// m16n8k32 e4m3 x e4m3 from a zero C: one 32-group's dot, scaled after (each group has its own A and B scales)
+__device__ __forceinline__ void v41_mma_e4m3(float (&c)[4], uint32_t const (&a)[4], uint32_t b0, uint32_t b1) {
+  asm volatile("mma.sync.aligned.m16n8k32.row.col.f32.e4m3.e4m3.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, "
+               "{%10,%10,%10,%10};"
+               : "=f"(c[0]), "=f"(c[1]), "=f"(c[2]), "=f"(c[3])
+               : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1), "f"(0.0f));
+}
+
+// 8 nibbles (values 8 c .. 8 c + 7 of a group's row, low nibble first) -> E4M3 bytes times 2^-6 (exact: an E2M1
+// magnitude's 3 bits land on E4M3's exponent's low 2 and mantissa's top bit): lo the evens, hi the odds
+__device__ __forceinline__ void v41_e2m1x8_e4m3(uint32_t w, uint32_t &lo, uint32_t &hi) {
+  lo = ((w << 2) & 0x1C1C1C1Cu) | ((w << 4) & 0x80808080u);
+  hi = ((w >> 2) & 0x1C1C1C1Cu) | (w & 0x80808080u);
+}
+
+// A UE8M0 byte as the float 2^(e - 127 + extra); byte 0 (a zero scale written for a dead token) is 0
+__device__ __forceinline__ float v41_ue8m0_f(uint32_t e, int extra = 0) {
+  return e ? __int_as_float(static_cast<int>(e + extra) << 23) : 0.0f;
+}
+
+// act_quant of a 32-group held 8 values a lane by the 4 lanes 4 k .. 4 k + 3 of a warp (lane q: values 8 q .. 8 q + 7,
+// already rounded to the stored type), every lane of the warp taking part: the lane's 8 codes in FP8 order (values
+// 8 q + 0, 2, 4, 6, then 1, 3, 5, 7) and the group's UE8M0 scale byte. The same arithmetic as v41_act_quant32 and
+// the CPU runtime's _act_quant.
+__device__ __forceinline__ uint2 v41_fp8_quant8(float const (&v)[8], uint32_t &scale_byte) {
+  float amax = 0.0f;
+#pragma unroll
+  for (int e = 0; e < 8; e++) {
+    amax = fmaxf(amax, fabsf(v[e]));
+  }
+  amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, 1));
+  amax = fmaxf(amax, __shfl_xor_sync(0xffffffff, amax, 2));
+  amax = fmaxf(amax, 1e-4f);
+  uint32_t const e = (__float_as_uint(__fmul_rn(amax, 1.0f / 448.0f)) + 0x7FFFFFu) & 0x7F800000u; // s's bits
+  float const inv = __uint_as_float(0x7F000000u - e);                                              // 1 / s
+  scale_byte = e >> 23;
+  uint16_t q[4];
+  asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;" : "=h"(q[0]) : "f"(v[2] * inv), "f"(v[0] * inv));
+  asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;" : "=h"(q[1]) : "f"(v[6] * inv), "f"(v[4] * inv));
+  asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;" : "=h"(q[2]) : "f"(v[3] * inv), "f"(v[1] * inv));
+  asm("cvt.rn.satfinite.e4m3x2.f32 %0, %1, %2;" : "=h"(q[3]) : "f"(v[7] * inv), "f"(v[5] * inv));
+  return make_uint2(q[0] | static_cast<uint32_t>(q[1]) << 16, q[2] | static_cast<uint32_t>(q[3]) << 16);
+}
+
 // 4 E4M3 bytes -> bf16x2 (bytes 0, 2) and (1, 3), values times 2^-120: the magnitude bits at bf16 bits 4..10, the
 // sign at 15 (an E4M3 subnormal lands on a bf16 subnormal, exact)
 __device__ __forceinline__ void v41_e4m3x4_bf16(uint32_t w, uint32_t &o02, uint32_t &o13) {
@@ -637,15 +689,22 @@ constexpr int V41_MMA_SET = 6; // at most this many (gate, up) 16-row pairs' sum
 // pair as for six (its loads' latency), so the pairs go in as few, even sets as fit: 9 as 5 + 4, not 4 + 4 + 1.
 // A warp's (chunk, pair) units come through a ring of V41_W13_RING stages of its own (cp.async, 2 units ahead of the
 // math). smem: v41_moe_w13_act_mma_smem.
-template <typename T, int BATCH, int ROWS, int K, int TOPK, int UP, int OUT_N, int AQ = 0>
+// FP8 (patch 0047): x is FP8 rows (v41_fp8_row_bytes(K)). FP8 2: out is the whole actq, FP8 rows of OUT_N values:
+// the task's activations are staged in shared memory past the sums (BATCH x ROWS T), then quantized a 32-group at a
+// time (ROWS % 32 == 0) into its columns column_task * ROWS .. + ROWS of each routed (token, slot) row. FP8 1: out
+// stays T, as without FP8 (the harness's reference for 2's actq: the same sums).
+template <typename T, int BATCH, int ROWS, int K, int TOPK, int UP, int OUT_N, int AQ = 0, int FP8 = 0>
 __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w, uint8_t const *s, uint32_t slots,
-                                                    T *out, float limit) {
+                                                    T *out, float limit, int column_task = 0) {
+  static_assert(!(AQ && FP8), "FP8 B is quantized by its producer");
+  static_assert(FP8 != 2 || (ROWS % 32 == 0 && OUT_N % 32 == 0), "actq: whole 32-groups a task");
   static_assert(ROWS % 16 == 0 && K % 128 == 0 && BATCH <= 8, "the mma tiles");
   constexpr int P = ROWS / 16, G = K / 32, CHUNKS = G / 4, ROW_BYTES = K / 2;
   constexpr int SETS = (P + V41_MMA_SET - 1) / V41_MMA_SET, SET = (P + SETS - 1) / SETS;
   extern __shared__ char smem[];
   float *part = reinterpret_cast<float *>(smem); // [warps][SET][2][32 lanes][4]
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32, num_warps = blockDim.x / 32;
+  T *stage = reinterpret_cast<T *>(smem + v41_moe_w13_act_mma_smem(num_warps)); // FP8 2: [BATCH][ROWS]
   int const quad = lane / 4, c = lane % 4;
   int const ch0 = warp * CHUNKS / num_warps, ch1 = (warp + 1) * CHUNKS / num_warps;
   bool const routed = quad < BATCH && ((slots >> (4 * quad)) & 15) != 0; // this lane's B token
@@ -666,7 +725,9 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
         for (int h = 0; h < 2; h++) {
 #pragma unroll
           for (int hh = 0; hh < 2; hh++) {
-            v41_cp_async16(ring_w + (in_st * 4 + 2 * h + hh) * 32 + lane,
+            // FP8: row quad's group c at slot c ^ (quad / 2 % 4), so the warp's reads of word c of one group (8 rows)
+            // hit 32 banks
+            v41_cp_async16(ring_w + (in_st * 4 + 2 * h + hh) * 32 + (FP8 ? quad * 4 + (c ^ ((quad >> 1) & 3)) : lane),
                            in_w + static_cast<size_t>(h * UP + 8 * hh) * ROW_BYTES, true);
           }
         }
@@ -699,75 +760,140 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
         }
       }
     }
+    if constexpr (FP8) {
+      uint8_t const *xq = reinterpret_cast<uint8_t const *>(x);
+      constexpr int XS = v41_fp8_row_bytes(K);
+      int const sw = (quad >> 1) & 3;
+      // the c fragment's tokens 2 c, 2 c + 1: their scales (0 for a token not routed here; its B is zero too)
+      int const t0 = 2 * c, t1 = 2 * c + 1;
+      bool const r0 = t0 < BATCH && ((slots >> (4 * t0)) & 15) != 0, r1 = t1 < BATCH && ((slots >> (4 * t1)) & 15) != 0;
 #pragma unroll 2
-    for (int ch = ch0; ch < ch1; ch++) {
-      int const g = 4 * ch + c; // this lane's group
-      uint32_t b[16];
-      if (routed) {
-        uint4 const *xp = reinterpret_cast<uint4 const *>(x + quad * K + g * 32);
-        uint32_t const two64 = (127u + 64u) << 7 | (127u + 64u) << 23;
-        uint4 x4[4];
+      for (int ch = ch0; ch < ch1; ch++) {
+        uint32_t b[4][2]; // group 4 ch + gq: lane c's 8 codes of token quad
 #pragma unroll
-        for (int j = 0; j < 4; j++) {
-          x4[j] = xp[j];
+        for (int gq = 0; gq < 4; gq++) {
+          uint2 const v = routed ? *reinterpret_cast<uint2 const *>(xq + quad * XS + (4 * ch + gq) * 32 + 8 * c)
+                                 : make_uint2(0, 0);
+          b[gq][0] = v.x;
+          b[gq][1] = v.y;
         }
-        if constexpr (AQ) {
-          v41_act_quant32_x2p64(x4);
-        }
+        uint32_t const xs0 = r0 ? *reinterpret_cast<uint32_t const *>(xq + t0 * XS + K + 4 * ch) : 0u;
+        uint32_t const xs1 = r1 ? *reinterpret_cast<uint32_t const *>(xq + t1 * XS + K + 4 * ch) : 0u;
 #pragma unroll
-        for (int j = 0; j < 4; j++) {
-          uint4 const q = x4[j]; // x 8 j .. 8 j + 7: (x0 x1) (x2 x3) (x4 x5) (x6 x7)
-          b[4 * j + 0] = v41_b_pair<AQ>(__byte_perm(q.x, q.z, 0x5410), two64); // x0, x4
-          b[4 * j + 1] = v41_b_pair<AQ>(__byte_perm(q.x, q.z, 0x7632), two64); // x1, x5
-          b[4 * j + 2] = v41_b_pair<AQ>(__byte_perm(q.y, q.w, 0x5410), two64); // x2, x6
-          b[4 * j + 3] = v41_b_pair<AQ>(__byte_perm(q.y, q.w, 0x7632), two64); // x3, x7
-        }
-      } else {
+        for (int i = 0; i < SET; i++) {
+          int const p = p0 + i;
+          if (p >= P) {
+            break;
+          }
+          v41_cp_async_wait<RING - 2>();
+          __syncwarp();
+          uint32_t wd[2][2][4], se[2][2]; // (gate | up, row quad | quad + 8): word c of each group, the 4 scales
 #pragma unroll
-        for (int j = 0; j < 16; j++) {
-          b[j] = 0;
-        }
-      }
+          for (int h = 0; h < 2; h++) {
 #pragma unroll
-      for (int i = 0; i < SET; i++) {
-        int const p = p0 + i;
-        if (p >= P) {
-          break;
-        }
-        v41_cp_async_wait<RING - 2>();
-        __syncwarp();
-        uint4 wq[2][2];
-        uint32_t sc[2][2];
+            for (int hh = 0; hh < 2; hh++) {
+              uint32_t const *row = reinterpret_cast<uint32_t const *>(ring_w + (st * 4 + 2 * h + hh) * 32 + quad * 4);
 #pragma unroll
-        for (int h = 0; h < 2; h++) {
+              for (int gq = 0; gq < 4; gq++) {
+                wd[h][hh][gq] = row[(gq ^ sw) * 4 + c];
+              }
+              se[h][hh] = ring_s[st * 32 + (2 * h + hh) * 8 + quad];
+            }
+          }
+          __syncwarp();
+          issue(); // into the stage the unit before this one read
+          st = st + 1 == RING ? 0 : st + 1;
 #pragma unroll
-          for (int hh = 0; hh < 2; hh++) {
-            wq[h][hh] = ring_w[(st * 4 + 2 * h + hh) * 32 + lane];
-            uint32_t const e = ((ring_s[st * 32 + (2 * h + hh) * 8 + quad] >> (8 * c)) & 255u) + 62u; // 2^(S - 127) 2^126 2^-64
-            sc[h][hh] = e << 7 | e << 23;
+          for (int gq = 0; gq < 4; gq++) {
+            float const x0 = v41_ue8m0_f(xs0 >> (8 * gq) & 255u), x1 = v41_ue8m0_f(xs1 >> (8 * gq) & 255u);
+#pragma unroll
+            for (int h = 0; h < 2; h++) {
+              uint32_t a[4];
+              v41_e2m1x8_e4m3(wd[h][0][gq], a[0], a[2]);
+              v41_e2m1x8_e4m3(wd[h][1][gq], a[1], a[3]);
+              float cf[4];
+              v41_mma_e4m3(cf, a, b[gq][0], b[gq][1]);
+              float const w0 = v41_ue8m0_f(se[h][0] >> (8 * gq) & 255u, 6); // the A codes' 2^-6
+              float const w1 = v41_ue8m0_f(se[h][1] >> (8 * gq) & 255u, 6);
+              acc[i][h][0] = fmaf(cf[0], w0 * x0, acc[i][h][0]);
+              acc[i][h][1] = fmaf(cf[1], w0 * x1, acc[i][h][1]);
+              acc[i][h][2] = fmaf(cf[2], w1 * x0, acc[i][h][2]);
+              acc[i][h][3] = fmaf(cf[3], w1 * x1, acc[i][h][3]);
+            }
           }
         }
-        __syncwarp();
-        issue(); // into the stage the unit before this one read
-        st = st + 1 == RING ? 0 : st + 1;
-#pragma unroll
-        for (int h = 0; h < 2; h++) {
-          uint32_t const wl[4] = {wq[h][0].x, wq[h][0].y, wq[h][0].z, wq[h][0].w};
-          uint32_t const wh[4] = {wq[h][1].x, wq[h][1].y, wq[h][1].z, wq[h][1].w};
-#pragma unroll
+      }
+    } else {
+  #pragma unroll 2
+      for (int ch = ch0; ch < ch1; ch++) {
+        int const g = 4 * ch + c; // this lane's group
+        uint32_t b[16];
+        if (routed) {
+          uint4 const *xp = reinterpret_cast<uint4 const *>(x + quad * K + g * 32);
+          uint32_t const two64 = (127u + 64u) << 7 | (127u + 64u) << 23;
+          uint4 x4[4];
+  #pragma unroll
           for (int j = 0; j < 4; j++) {
-            uint32_t al[4], ah[4];
-            v41_e2m1x8_bf16(wl[j], al);
-            v41_e2m1x8_bf16(wh[j], ah);
-#pragma unroll
-            for (int t = 0; t < 4; t++) {
-              al[t] = v41_bf16x2_mul(al[t], sc[h][0]);
-              ah[t] = v41_bf16x2_mul(ah[t], sc[h][1]);
+            x4[j] = xp[j];
+          }
+          if constexpr (AQ) {
+            v41_act_quant32_x2p64(x4);
+          }
+  #pragma unroll
+          for (int j = 0; j < 4; j++) {
+            uint4 const q = x4[j]; // x 8 j .. 8 j + 7: (x0 x1) (x2 x3) (x4 x5) (x6 x7)
+            b[4 * j + 0] = v41_b_pair<AQ>(__byte_perm(q.x, q.z, 0x5410), two64); // x0, x4
+            b[4 * j + 1] = v41_b_pair<AQ>(__byte_perm(q.x, q.z, 0x7632), two64); // x1, x5
+            b[4 * j + 2] = v41_b_pair<AQ>(__byte_perm(q.y, q.w, 0x5410), two64); // x2, x6
+            b[4 * j + 3] = v41_b_pair<AQ>(__byte_perm(q.y, q.w, 0x7632), two64); // x3, x7
+          }
+        } else {
+  #pragma unroll
+          for (int j = 0; j < 16; j++) {
+            b[j] = 0;
+          }
+        }
+  #pragma unroll
+        for (int i = 0; i < SET; i++) {
+          int const p = p0 + i;
+          if (p >= P) {
+            break;
+          }
+          v41_cp_async_wait<RING - 2>();
+          __syncwarp();
+          uint4 wq[2][2];
+          uint32_t sc[2][2];
+  #pragma unroll
+          for (int h = 0; h < 2; h++) {
+  #pragma unroll
+            for (int hh = 0; hh < 2; hh++) {
+              wq[h][hh] = ring_w[(st * 4 + 2 * h + hh) * 32 + lane];
+              uint32_t const e = ((ring_s[st * 32 + (2 * h + hh) * 8 + quad] >> (8 * c)) & 255u) + 62u; // 2^(S - 127) 2^126 2^-64
+              sc[h][hh] = e << 7 | e << 23;
             }
-            uint32_t const a1[4] = {al[0], ah[0], al[1], ah[1]};
-            uint32_t const a2[4] = {al[2], ah[2], al[3], ah[3]};
-            v41_mma_bf16(acc[i][h], a1, b[4 * j + 0], b[4 * j + 1]);
-            v41_mma_bf16(acc[i][h], a2, b[4 * j + 2], b[4 * j + 3]);
+          }
+          __syncwarp();
+          issue(); // into the stage the unit before this one read
+          st = st + 1 == RING ? 0 : st + 1;
+  #pragma unroll
+          for (int h = 0; h < 2; h++) {
+            uint32_t const wl[4] = {wq[h][0].x, wq[h][0].y, wq[h][0].z, wq[h][0].w};
+            uint32_t const wh[4] = {wq[h][1].x, wq[h][1].y, wq[h][1].z, wq[h][1].w};
+  #pragma unroll
+            for (int j = 0; j < 4; j++) {
+              uint32_t al[4], ah[4];
+              v41_e2m1x8_bf16(wl[j], al);
+              v41_e2m1x8_bf16(wh[j], ah);
+  #pragma unroll
+              for (int t = 0; t < 4; t++) {
+                al[t] = v41_bf16x2_mul(al[t], sc[h][0]);
+                ah[t] = v41_bf16x2_mul(ah[t], sc[h][1]);
+              }
+              uint32_t const a1[4] = {al[0], ah[0], al[1], ah[1]};
+              uint32_t const a2[4] = {al[2], ah[2], al[3], ah[3]};
+              v41_mma_bf16(acc[i][h], a1, b[4 * j + 0], b[4 * j + 1]);
+              v41_mma_bf16(acc[i][h], a2, b[4 * j + 2], b[4 * j + 3]);
+            }
           }
         }
       }
@@ -799,9 +925,38 @@ __device__ __forceinline__ void v41_moe_w13_act_mma(T const *x, uint8_t const *w
         up += part[(((v * SET + i) * 2 + 1) * 32 + l) * 4 + j];
       }
       int const row = 16 * (p0 + i) + l / 4 + (j >= 2 ? 8 : 0);
-      out[(tok * TOPK + slot - 1) * OUT_N + row] = v41_packed_swiglu<T>(gate, up, limit);
+      if constexpr (FP8 == 2) {
+        stage[tok * ROWS + row] = v41_packed_swiglu<T>(gate, up, limit);
+      } else {
+        out[(tok * TOPK + slot - 1) * OUT_N + row] = v41_packed_swiglu<T>(gate, up, limit);
+      }
     }
     __syncthreads();
+  }
+  if constexpr (FP8 == 2) { // the staged activations -> actq: unit (token, group), 4 lanes of 8 values; whole warps
+    constexpr int XS = v41_fp8_row_bytes(OUT_N), GROUPS = ROWS / 32;
+    uint8_t *aq = reinterpret_cast<uint8_t *>(out);
+    for (int base = warp * 32; base < BATCH * GROUPS * 4; base += blockDim.x) {
+      int const t = base + lane, unit = t / 4, q = t % 4;
+      int const tok = unit / GROUPS, gi = unit % GROUPS;
+      int const slot = tok < BATCH ? (slots >> (4 * tok)) & 15 : 0;
+      float v[8];
+#pragma unroll
+      for (int e = 0; e < 8; e++) {
+        v[e] = slot ? static_cast<float>(stage[tok * ROWS + gi * 32 + 8 * q + e]) : 0.0f;
+      }
+      uint32_t scale;
+      uint2 const codes = v41_fp8_quant8(v, scale);
+      if (slot) {
+        uint8_t *row = aq + static_cast<size_t>(tok * TOPK + slot - 1) * XS;
+        int const col = column_task * ROWS + gi * 32;
+        *reinterpret_cast<uint2 *>(row + col + 8 * q) = codes;
+        if (q == 0) {
+          row[OUT_N + col / 32] = static_cast<uint8_t>(scale);
+        }
+      }
+    }
+    __syncthreads(); // stage is the next expert's
   }
 }
 
@@ -818,7 +973,8 @@ template <typename T,
           int EXPERT_LO = 0,
           int LOCAL_EXPERTS = EXPERTS,
           int ACT = 0,
-          int AQ = 0>
+          int AQ = 0,
+          int FP8 = 0>
 __device__ __forceinline__ void
     v41_moe_packed_hopper_impl(void const *x_ptr,
                                void const *w_ptr,
@@ -837,6 +993,8 @@ __device__ __forceinline__ void
   static_assert(!ACT || W13, "the SwiGLU epilogue follows W13");
   static_assert(!AQ || (ACT && FMT == V41_PACKED_FP4 && ROWS % 16 == 0 && K % 128 == 0),
                 "act_quant (AQ) is on the W13 + SwiGLU mma path only");
+  static_assert(!FP8 || (ACT && FMT == V41_PACKED_FP4 && ROWS % 16 == 0 && K % 128 == 0),
+                "FP8 B (x_ptr: v41_fp8_row_bytes(K)-byte rows) is on the W13 + SwiGLU mma path only");
   T const *x = static_cast<T const *>(x_ptr);
   uint8_t const *w = static_cast<uint8_t const *>(w_ptr);
   uint8_t const *s = static_cast<uint8_t const *>(s_ptr);
@@ -866,7 +1024,13 @@ __device__ __forceinline__ void
 #pragma unroll
       for (int b = 0; b < BATCH; b++) {
         int const slot = (slots >> (4 * b)) & 15;
-        if (slot) {
+        if (slot && FP8 == 2) { // zero codes and scales for the task's columns of actq
+          uint8_t *row = reinterpret_cast<uint8_t *>(out) + static_cast<size_t>(b * TOPK + slot - 1) *
+                                                               v41_fp8_row_bytes(OUT_N);
+          for (int r = threadIdx.x; r < ROWS + ROWS / 32; r += blockDim.x) {
+            row[r < ROWS ? column_task * ROWS + r : OUT_N + column_task * (ROWS / 32) + r - ROWS] = 0;
+          }
+        } else if (slot) {
           T *ob = out + (b * TOPK + slot - 1) * OUT_N;
           for (int r = threadIdx.x; r < ROWS; r += blockDim.x) {
             ob[r] = T(0.0f);
@@ -879,8 +1043,8 @@ __device__ __forceinline__ void
     size_t const base = static_cast<size_t>(e - EXPERT_LO) * N_FULL +
                         (ACT ? static_cast<size_t>(column_task) * ROWS : 0);
     if constexpr (ACT && FMT == V41_PACKED_FP4 && ROWS % 16 == 0 && K % 128 == 0) {
-      v41_moe_w13_act_mma<T, BATCH, ROWS, K, TOPK, UP, OUT_N, AQ>(
-          x, w + base * ROW_BYTES, s + base * (K / 32), slots, out, limit);
+      v41_moe_w13_act_mma<T, BATCH, ROWS, K, TOPK, UP, OUT_N, AQ, FP8>(
+          x, w + base * ROW_BYTES, s + base * (K / 32), slots, out, limit, column_task);
       continue;
     }
     // one live token routed here (a decode step, or an expert the others do
@@ -965,7 +1129,7 @@ __host__ __device__ constexpr size_t v41_moe_w2_combine_smem(int num_warps) {
 // ascending, of y * topk_weight (fp32, one rounding). The shared expert's W2 (FP8, KS short) stays the SIMT row dot.
 // smem: v41_moe_w2_combine_smem.
 template <typename T, int BATCH, int ROWS, int K, int N, int KS, int EXPERTS, int TOPK, int EXPERT_LO,
-          int LOCAL_EXPERTS, int AQ = 0>
+          int LOCAL_EXPERTS, int AQ = 0, int FP8 = 0>
 __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t const *w, uint8_t const *s,
                                                        int const *routing, float const *weight, T const *sx,
                                                        uint8_t const *sw, uint8_t const *ss, T *out, int num_rows) {
@@ -1053,8 +1217,9 @@ __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t con
   auto issue = [&]() {
     if (in_item < items) {
       bool const group = 4 * in_ch + c < G; // lane c's group of the chunk exists
-      v41_cp_async16(ring_w + in_st * 64 + lane, in_w0 + in_ch * 64, in_v0 && group);
-      v41_cp_async16(ring_w + in_st * 64 + 32 + lane, in_w1 + in_ch * 64, in_v1 && group);
+      int const at = FP8 ? quad * 4 + (c ^ ((quad >> 1) & 3)) : lane; // FP8: as v41_moe_w13_act_mma's ring
+      v41_cp_async16(ring_w + in_st * 64 + at, in_w0 + in_ch * 64, in_v0 && group);
+      v41_cp_async16(ring_w + in_st * 64 + 32 + at, in_w1 + in_ch * 64, in_v1 && group);
       if constexpr (WORD_SCALES) { // lane c 0 / 1: row r0 / r1's 4 scale bytes; c 2 / 3 zero a spare word
         v41_cp_async4(ring_s + in_st * 32 + c * 8 + quad, (c & 1 ? in_s1 : in_s0) + 4 * in_ch,
                       c < 2 && (c ? in_v1 : in_v0));
@@ -1080,6 +1245,13 @@ __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t con
     uint32_t const slots = routed_slots[i];
     int const slot = quad < BATCH ? (slots >> (4 * quad)) & 15 : 0; // B token quad's slot here
     uint4 const *xrow = reinterpret_cast<uint4 const *>(act + (quad * TOPK + (slot ? slot - 1 : 0)) * K) + c * 4;
+    // FP8: act is actq, v41_fp8_row_bytes(K)-byte rows; the c fragment's tokens 2 c, 2 c + 1 and their rows' scales
+    constexpr int XS = v41_fp8_row_bytes(K);
+    uint8_t const *aq = reinterpret_cast<uint8_t const *>(act);
+    int const st0 = 2 * c < BATCH ? (slots >> (8 * c)) & 15 : 0, st1 = 2 * c + 1 < BATCH ? (slots >> (8 * c + 4)) & 15 : 0;
+    uint8_t const *qrow = aq + (quad * TOPK + (slot ? slot - 1 : 0)) * XS + 8 * c;
+    uint8_t const *srow_t0 = aq + (2 * c * TOPK + (st0 ? st0 - 1 : 0)) * XS + K;
+    uint8_t const *srow_t1 = aq + ((2 * c + 1) * TOPK + (st1 ? st1 - 1 : 0)) * XS + K;
     // !WORD_SCALES: rows r0 / r1's scale bytes of lane c's groups, from global
     size_t const er = static_cast<size_t>(routed_expert[i]) * N;
     int const r0 = 16 * tile + quad, r1 = r0 + 8;
@@ -1088,18 +1260,73 @@ __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t con
     uint32_t sa[2], sb[2];
     auto load_x = [&](int ch, uint4 (&x4)[4], uint32_t (&s2)[2]) {
       bool const group = 4 * ch + c < G;
+      if constexpr (FP8) { // x4[gq].x, .y: lane c's 8 codes of group 4 ch + gq; x4[0].z, .w: tokens 2 c, 2 c + 1's
+#pragma unroll                 // scale bytes of the chunk's groups
+        for (int gq = 0; gq < 4; gq++) {
+          uint2 const v = slot && 4 * ch + gq < G ? *reinterpret_cast<uint2 const *>(qrow + (4 * ch + gq) * 32)
+                                                  : make_uint2(0, 0);
+          x4[gq] = make_uint4(v.x, v.y, 0, 0);
+        }
+        x4[0].z = st0 ? *reinterpret_cast<uint32_t const *>(srow_t0 + 4 * ch) : 0u; // pad bytes past G: unused
+        x4[0].w = st1 ? *reinterpret_cast<uint32_t const *>(srow_t1 + 4 * ch) : 0u;
+      } else {
 #pragma unroll
-      for (int j = 0; j < 4; j++) {
-        x4[j] = slot && group ? xrow[ch * 16 + j] : make_uint4(0, 0, 0, 0);
+        for (int j = 0; j < 4; j++) {
+          x4[j] = slot && group ? xrow[ch * 16 + j] : make_uint4(0, 0, 0, 0);
+        }
       }
       if constexpr (!WORD_SCALES) {
         s2[0] = group && r0 < ROWS ? static_cast<uint32_t>(__ldg(srow0 + 4 * ch)) : 0u;
         s2[1] = group && r1 < ROWS ? static_cast<uint32_t>(__ldg(srow1 + 4 * ch)) : 0u;
       }
     };
-    auto math = [&](uint4 const (&x4)[4], uint32_t const (&s2)[2]) {
+    auto math = [&](int ch, uint4 const (&x4)[4], uint32_t const (&s2)[2]) { // chunk ch's
       v41_cp_async_wait<RING - 2>();
       __syncwarp();
+      if constexpr (FP8) {
+        int const sw = (quad >> 1) & 3;
+        uint32_t const *row0 = reinterpret_cast<uint32_t const *>(ring_w + st * 64 + quad * 4);
+        uint32_t const *row1 = reinterpret_cast<uint32_t const *>(ring_w + st * 64 + 32 + quad * 4);
+        uint32_t wd0[4], wd1[4];
+#pragma unroll
+        for (int gq = 0; gq < 4; gq++) {
+          wd0[gq] = row0[(gq ^ sw) * 4 + c];
+          wd1[gq] = row1[(gq ^ sw) * 4 + c];
+        }
+        uint32_t se0, se1; // rows r0 / r1's scale bytes of the chunk's 4 groups
+        if constexpr (WORD_SCALES) {
+          se0 = ring_s[st * 32 + quad];
+          se1 = ring_s[st * 32 + 8 + quad];
+        } else { // lane c holds group c's: gather the quad's
+          se0 = se1 = 0;
+#pragma unroll
+          for (int gq = 0; gq < 4; gq++) {
+            se0 |= __shfl_sync(0xffffffff, s2[0], (lane & ~3) | gq) << (8 * gq);
+            se1 |= __shfl_sync(0xffffffff, s2[1], (lane & ~3) | gq) << (8 * gq);
+          }
+        }
+        __syncwarp();
+        issue(); // into the stage the math before this one read
+        st = st + 1 == RING ? 0 : st + 1;
+#pragma unroll
+        for (int gq = 0; gq < 4; gq++) {
+          if (4 * ch + gq >= G) { // a K slice's tail (warp-uniform)
+            break;
+          }
+          uint32_t a[4];
+          v41_e2m1x8_e4m3(wd0[gq], a[0], a[2]);
+          v41_e2m1x8_e4m3(wd1[gq], a[1], a[3]);
+          float cf[4];
+          v41_mma_e4m3(cf, a, x4[gq].x, x4[gq].y);
+          float const w0 = v41_ue8m0_f(se0 >> (8 * gq) & 255u, 6), w1 = v41_ue8m0_f(se1 >> (8 * gq) & 255u, 6);
+          float const x0 = v41_ue8m0_f(x4[0].z >> (8 * gq) & 255u), x1 = v41_ue8m0_f(x4[0].w >> (8 * gq) & 255u);
+          acc[0] = fmaf(cf[0], w0 * x0, acc[0]);
+          acc[1] = fmaf(cf[1], w0 * x1, acc[1]);
+          acc[2] = fmaf(cf[2], w1 * x0, acc[2]);
+          acc[3] = fmaf(cf[3], w1 * x1, acc[3]);
+        }
+        return;
+      }
       uint4 const q0 = ring_w[st * 64 + lane], q1 = ring_w[st * 64 + 32 + lane];
       uint32_t e0, e1;
       if constexpr (WORD_SCALES) {
@@ -1149,14 +1376,14 @@ __device__ __forceinline__ void v41_moe_w2_combine_mma(T const *act, uint8_t con
 #pragma unroll 1
     for (; ch + 2 <= CHUNKS; ch += 2) {
       load_x(ch + 1, xb, sb);
-      math(xa, sa);
+      math(ch, xa, sa);
       if (ch + 2 < CHUNKS) {
         load_x(ch + 2, xa, sa);
       }
-      math(xb, sb);
+      math(ch + 1, xb, sb);
     }
     if (ch < CHUNKS) {
-      math(xa, sa);
+      math(ch, xa, sa);
     }
 #pragma unroll
     for (int j = 0; j < 4; j++) { // c fragment: rows quad (+ 8 for j >= 2), tokens 2 c + (j & 1)
@@ -1204,7 +1431,8 @@ template <typename T,
           int TOPK,
           int EXPERT_LO,
           int LOCAL_EXPERTS,
-          int AQ = 0>
+          int AQ = 0,
+          int FP8 = 0>
 __device__ __forceinline__ void
     v41_moe_w2_combine_hopper_impl(void const *act_ptr,
                                    void const *w_ptr,
@@ -1228,8 +1456,9 @@ __device__ __forceinline__ void
   uint8_t const *ss = static_cast<uint8_t const *>(ss_ptr);
   T *out = static_cast<T *>(output_ptr);
   static_assert(!AQ || K % 32 == 0, "act_quant (AQ) is on the routed W2 mma path only");
+  static_assert(!FP8 || (K % 32 == 0 && !AQ), "FP8 act (actq rows, v41_fp8_row_bytes) is on the routed W2 mma path");
   if constexpr (K % 32 == 0) { // the routed W2 on tensor cores
-    v41_moe_w2_combine_mma<T, BATCH, ROWS, K, N, KS, EXPERTS, TOPK, EXPERT_LO, LOCAL_EXPERTS, AQ>(
+    v41_moe_w2_combine_mma<T, BATCH, ROWS, K, N, KS, EXPERTS, TOPK, EXPERT_LO, LOCAL_EXPERTS, AQ, FP8>(
         act, w, s, routing, weight, sx, sw, ss, out, num_rows);
     return;
   }
