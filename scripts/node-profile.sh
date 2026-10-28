@@ -4,9 +4,11 @@
 #
 #   bash scripts/node-profile.sh
 #   bash scripts/node-profile.sh --dspark   # the DSpark step graph instead (node-dspark.sh, DSPARK_BASE=0)
+#   bash scripts/node-profile.sh --launch-cost rank-0.stdout  # CPU replay of off/on medians; no node work
 #
 # One profiling build (MPK_PROFILE=1: -DMPK_ENABLE_PROFILING) runs prompt 64 + out 32 for BENCH_WARMUP [1] + BENCH_REPS
-# [2] launches; wire.WiredKernel records every other launch (off, on, off, ...), so the profiler's own cost is the
+# [2] launches; wire.WiredKernel records every other launch (off, on, off, ...). Launch 0 is warm-up and excluded
+# from both medians; at least one later off and on launch is required. The profiler's own cost is the
 # difference of their ms per position. superinfer.mpk.adapters.mirage.mpk_profile then decodes each rank's last
 # recorded launch: per-iteration wall time, the critical path (exec, queue, latency) and its top op kinds, every
 # kind's medians over the iterations (exec per task, per iteration, on the path; `kind <name> x<n>: ...`), the
@@ -27,6 +29,36 @@ set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
 source scripts/node-env.sh
+launch_cost() {  # rank-0.stdout -> off on cost; launch 0 never contributes
+  "$PY" - "$1" <<'PY'
+import math, re, statistics, sys
+from pathlib import Path
+try:
+    ms = {"off": [], "on": []}
+    for line in Path(sys.argv[1]).read_text().splitlines():
+        m = re.search(r"^MPK-PROFILE launch ([0-9]+) rank 0 recording (on|off): .* ([0-9.]+) ms per position", line)
+        if m and int(m[1]) > 0:
+            value = float(m[3])
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError("non-positive or non-finite launch duration")
+            ms[m[2]].append(value)
+    if not all(ms.values()):
+        raise ValueError("no warm recording off/on launch pair after excluding launch 0")
+    off, on = (statistics.median(ms[k]) for k in ("off", "on"))
+    print(f"{off:.3f} {on:.3f} {100 * (on - off) / off:+.1f}%")
+except (OSError, ValueError) as exc:
+    print(str(exc), file=sys.stderr)
+    sys.exit(1)
+PY
+}
+# CPU replay of the exact launch medians used below; no benchmark, MPI or GPU.
+if [[ "${1:-}" == --launch-cost ]]; then
+  [[ $# -eq 2 ]] || { echo "usage: $0 --launch-cost rank-0.stdout" >&2; exit 2; }
+  values=$(launch_cost "$2") || { echo "MPK-PROFILE-COST: FAIL $2"; exit 1; }
+  read -r off on cost <<< "$values"
+  echo "MPK-PROFILE-COST: PASS $off ms off, $on ms on per position ($cost); excluding launch 0"
+  exit 0
+fi
 DSPARK=0
 case "${1:-}" in --dspark) DSPARK=1 ;; "") ;; *) echo "usage: $0 [--dspark]" >&2; exit 2 ;; esac
 NAME=$( ((DSPARK)) && echo dspark || echo "${PROFILE_TAG:-}")  # PROFILE_TAG: a variant's name (MPK_NEXT_PREFETCH=1: prefetch)
@@ -53,17 +85,9 @@ else
 fi
 [[ -n "$bench" ]] || fail "no bench directory in $RUNS (exit $rc; $RUNS/bench.txt)"
 rank0=$(find "$bench" -name rank-0.stdout 2>/dev/null | sort | tail -n 1)
-# "MPK-PROFILE launch N rank 0 recording on|off: P positions in S s, X ms per position", rank 0's medians
-read -r off on < <(grep -h "^MPK-PROFILE launch [0-9]* rank 0 recording" "$rank0" 2>/dev/null | "$PY" -c '
-import re, statistics, sys
-ms = {"off": [], "on": []}
-for line in sys.stdin:
-    m = re.search(r"recording (on|off): .* ([0-9.]+) ms per position", line)
-    if m:
-        ms[m[1]].append(float(m[2]))
-print(*(f"{statistics.median(ms[k]):.3f}" if ms[k] else "-" for k in ("off", "on")))')
-[[ "${off:--}" != - && "${on:--}" != - ]] \
-  || fail "no recording off/on launch pair in ${rank0:-$bench/rank-0.stdout} (exit $rc; $RUNS/bench.txt)"
+values=$(launch_cost "${rank0:-$bench/rank-0.stdout}") \
+  || fail "no valid warm recording off/on launch pair in ${rank0:-$bench/rank-0.stdout} (exit $rc; $RUNS/bench.txt)"
+read -r off on cost <<< "$values"
 "$PY" -m superinfer.mpk.adapters.mirage.mpk_profile "$bench" > "$RUNS/profile.txt" 2>&1
 last=$(tail -n 1 "$RUNS/profile.txt")
 [[ "$last" == "MPK-PROFILE: PASS"* ]] || fail "decode: ${last:-no output} ($RUNS/profile.txt)"
@@ -97,5 +121,4 @@ PY
 else
   echo "$TAG raw: none (no task_graph_rank0.json with a profile_rank0.bin under $bench)"
 fi
-cost=$("$PY" -c "print(f'{100 * ($on - $off) / $off:+.1f}%')")
 echo "$TAG: PASS $off ms off, $on ms on per position ($cost); rank 0 $path; $RUNS" | tee "$RUNS/verdict.txt"
