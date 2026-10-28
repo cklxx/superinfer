@@ -26,6 +26,8 @@
 // reset: no pack, no sum), pack-put (the oneshot's pack, put, wait and reset, no sum) and full (the oneshot), one
 // `NVSHMEM-ALPHA <variant>: <us> p50 (<us> pipelined)` line each, then `NVSHMEM-ALPHA-SPLIT: PASS|FAIL ...` with
 // pack = pack-put - put and sum = full - pack-put; full's sums are checked, put and pack-put write no dst.
+#include "../superinfer/mpk/adapters/mirage/harness_launch.cuh"
+
 #include <mpi.h>
 #include <nvshmem.h>
 #include <nvshmemx.h>
@@ -141,7 +143,7 @@ static void launch_allgather(int pe, __nv_bfloat16 *src, __nv_bfloat16 *dst, __n
   switch (pe) {
 #define MPK_AG_CASE(P) \
   case P:                                                                                                \
-    if constexpr (P < WORLD) allgather<WORLD, P, CHAIN><<<grid, THREADS>>>(src, dst, buf, sig, done, launch); \
+    if constexpr (P < WORLD) SI_CUDA_LAUNCH(allgather<WORLD, P, CHAIN><<<grid, THREADS>>>(src, dst, buf, sig, done, launch)); \
     break;
     MPK_AG_CASE(0) MPK_AG_CASE(1) MPK_AG_CASE(2) MPK_AG_CASE(3)
     MPK_AG_CASE(4) MPK_AG_CASE(5) MPK_AG_CASE(6) MPK_AG_CASE(7)
@@ -197,7 +199,7 @@ static void launch_exchange(int pe, __nv_bfloat16 *src, __nv_bfloat16 *dst, __nv
   switch (pe) {
 #define MPK_EX_CASE(P) \
   case P:                                                                                                  \
-    if constexpr (P < WORLD) oneshot_exchange<WORLD, P, PACK, CHAIN><<<TEAMS, THREADS>>>(src, dst, obuf); \
+    if constexpr (P < WORLD) SI_CUDA_LAUNCH(oneshot_exchange<WORLD, P, PACK, CHAIN><<<TEAMS, THREADS>>>(src, dst, obuf)); \
     break;
     MPK_EX_CASE(0) MPK_EX_CASE(1) MPK_EX_CASE(2) MPK_EX_CASE(3)
     MPK_EX_CASE(4) MPK_EX_CASE(5) MPK_EX_CASE(6) MPK_EX_CASE(7)
@@ -210,7 +212,7 @@ static void launch_oneshot(int pe, __nv_bfloat16 *src, __nv_bfloat16 *dst, __nv_
   switch (pe) {
 #define MPK_OS_CASE(P) \
   case P:                                                                                      \
-    if constexpr (P < WORLD) oneshot<WORLD, P, CHAIN><<<TEAMS, THREADS>>>(src, dst, obuf);   \
+    if constexpr (P < WORLD) SI_CUDA_LAUNCH(oneshot<WORLD, P, CHAIN><<<TEAMS, THREADS>>>(src, dst, obuf));   \
     break;
     MPK_OS_CASE(0) MPK_OS_CASE(1) MPK_OS_CASE(2) MPK_OS_CASE(3)
     MPK_OS_CASE(4) MPK_OS_CASE(5) MPK_OS_CASE(6) MPK_OS_CASE(7)
@@ -260,7 +262,7 @@ static int timed(int rank, int npes, int cols, __nv_bfloat16 *dst, Run run, Resu
     CHECK_CUDA(cudaEventSynchronize(stop));
     float ms = 0.f;
     CHECK_CUDA(cudaEventElapsedTime(&ms, start, stop));
-    check<<<64, 256>>>(dst, npes, cols, max_err);
+    SI_CUDA_LAUNCH(check<<<64, 256>>>(dst, npes, cols, max_err));
     float err;
     CHECK_CUDA(cudaMemcpy(&err, max_err, sizeof(float), cudaMemcpyDeviceToHost));
     double us = 1000.0 * ms / ALLREDUCES, slowest;
@@ -330,8 +332,8 @@ int main(int argc, char **argv) {
   // No NVLS (H200 NVL: NVLink bridges, no NVSwitch): nvls and argmax n/a; the report's alpha is oneshot's, the
   // collective such a node runs (MPK_ALLREDUCE=oneshot), timed with allgather in the main pass.
   bool const nvls_here = nvls_all != 0;
-  fill<<<64, 256>>>(src, pe, HIDDEN);
-  fill<<<64, 256>>>(src32, pe, SLOTS);
+  SI_CUDA_LAUNCH(fill<<<64, 256>>>(src, pe, HIDDEN));
+  SI_CUDA_LAUNCH(fill<<<64, 256>>>(src32, pe, SLOTS));
   CHECK_CUDA(cudaDeviceSynchronize());
   if (argc > 1 && std::string(argv[1]) == "split") {  // the oneshot's phases only (nvshmem-alpha.sh --variant split)
     verdict_tag = "NVSHMEM-ALPHA-SPLIT";
@@ -355,7 +357,7 @@ int main(int argc, char **argv) {
         };
         if (timed(rank, npes, HIDDEN, dst, run, r[v][pipelined])) return 1;
         if (v < 2) {  // no sum, so no dst: the chained src rows are refilled for the next schedule
-          fill<<<64, 256>>>(src, pe, HIDDEN);
+          SI_CUDA_LAUNCH(fill<<<64, 256>>>(src, pe, HIDDEN));
           CHECK_CUDA(cudaDeviceSynchronize());
         }
       }
@@ -412,12 +414,12 @@ int main(int argc, char **argv) {
   };
   for (int pipelined = 0; pipelined < 2; pipelined++) {
     auto nvls = [&](int) {
-      if (pipelined) tile_allreduce<HIDDEN, TILE, false><<<TEAMS, THREADS>>>(src, dst, teams, pe, npes);
-      else tile_allreduce<HIDDEN, TILE, true><<<TEAMS, THREADS>>>(src, dst, teams, pe, npes);
+      if (pipelined) SI_CUDA_LAUNCH(tile_allreduce<HIDDEN, TILE, false><<<TEAMS, THREADS>>>(src, dst, teams, pe, npes));
+      else SI_CUDA_LAUNCH(tile_allreduce<HIDDEN, TILE, true><<<TEAMS, THREADS>>>(src, dst, teams, pe, npes));
     };
     auto argmax = [&](int) {
-      if (pipelined) tile_allreduce<SLOTS, SLOTS, false><<<1, THREADS>>>(src32, dst32, teams, pe, npes);
-      else tile_allreduce<SLOTS, SLOTS, true><<<1, THREADS>>>(src32, dst32, teams, pe, npes);
+      if (pipelined) SI_CUDA_LAUNCH(tile_allreduce<SLOTS, SLOTS, false><<<1, THREADS>>>(src32, dst32, teams, pe, npes));
+      else SI_CUDA_LAUNCH(tile_allreduce<SLOTS, SLOTS, true><<<1, THREADS>>>(src32, dst32, teams, pe, npes));
     };
     if (nvls_here && timed(rank, npes, HIDDEN, dst, nvls, r_nvls[pipelined])) return 1;
     if (nvls_here && timed(rank, npes, SLOTS, dst32, argmax, r_argmax[pipelined])) return 1;

@@ -25,6 +25,8 @@
 #   ruff-core       scripts/ruff_core.py (docs/core-standards.md C8): new superinfer/mpk .py files fully clean, changed
 #                   ones clean on their changed lines (ruff check, ruff format), against the merge base with main; the
 #                   core's ruff check count at most scripts/ruff-core-baseline.txt
+#   harness-launch  scripts/harness_launch.py: every CUDA launch in MPK *_harness.cu and scripts/*.cu uses the shared
+#                   immediate launch-error check; device-free, FAIL with file:line for an unchecked launch (C6)
 #   compile-sm90    wire --register-only on the release config, world 4 rank 0, --compile-to: the megakernel through
 #                   nvcc for sm_90a, then COMPILE-ONLY PASS only with 0 CALLs in worker_kernel's SASS (a call makes
 #                   ptxas serialise every wgmma, C7509; a6db5c2 brought one back unseen). Needs the compile env
@@ -116,6 +118,7 @@ run tree-G2 '^TREE G2 0 ' tree_g2
 run tree-G3 '^TREE G3 0 ' tree_g3
 run tree-G4 '^TREE G4 0 ' tree_g4
 run ruff-core '^RUFF-CORE: PASS ' "$PY" scripts/ruff_core.py
+run harness-launch '^HARNESS-LAUNCH: PASS ' "$PY" scripts/harness_launch.py
 HEADERS=${MANIFEST_HEADERS:-/data/tmp/si-manifest-headers}
 if [ -d "$HEADERS" ]; then
   run manifest-check '^MANIFEST-CHECK: PASS 0 mismatches' "$PY" scripts/manifest-crosscheck-release.py "$HEADERS"

@@ -7,6 +7,7 @@
 #include "v41_engram_hopper.cuh"
 #include "v41_hc_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using kernel::bfloat16;
@@ -145,14 +146,14 @@ extern "C" int hc_device_count() {
 
 extern "C" int hc_expand(void const *x, void *trunk, void *pre, int rows, int threads) {
   void *dx = up(x, X), *dt = up(trunk, TRUNK), *dp = up(pre, MIX);
-  expand_kernel<<<1, threads>>>(dx, dt, dp, rows);
+  SI_CUDA_LAUNCH(expand_kernel<<<1, threads>>>(dx, dt, dp, rows));
   cudaFree(dx);
   return down(trunk, dt, TRUNK) | down(pre, dp, MIX);
 }
 
 extern "C" int hc_pre_apply(void const *trunk, void const *pre, void *x, int rows, int threads) {
   void *dt = up(trunk, TRUNK), *dp = up(pre, MIX), *dx = up(x, X);
-  pre_apply_kernel<<<1, threads>>>(dt, dp, dx, rows);
+  SI_CUDA_LAUNCH(pre_apply_kernel<<<1, threads>>>(dt, dp, dx, rows));
   cudaFree(dt);
   cudaFree(dp);
   return down(x, dx, X);
@@ -162,9 +163,9 @@ extern "C" int hc_pre_apply_norm(void const *trunk, void const *pre, void const 
                                  int threads) {
   void *dt = up(trunk, TRUNK), *dp = up(pre, MIX), *dw = up(w, sizeof(bfloat16) * HIDDEN_), *dout = up(out, X);
   if (g_row_tasks) {
-    pre_apply_norm_rows_kernel<<<BATCH_, threads>>>(dt, dp, dw, dout, eps, rows);
+    SI_CUDA_LAUNCH(pre_apply_norm_rows_kernel<<<BATCH_, threads>>>(dt, dp, dw, dout, eps, rows));
   } else {
-    pre_apply_norm_kernel<<<1, threads>>>(dt, dp, dw, dout, eps, rows);
+    SI_CUDA_LAUNCH(pre_apply_norm_kernel<<<1, threads>>>(dt, dp, dw, dout, eps, rows));
   }
   cudaFree(dt);
   cudaFree(dp);
@@ -175,7 +176,7 @@ extern "C" int hc_pre_apply_norm(void const *trunk, void const *pre, void const 
 extern "C" int hc_prenorm(void const *trunk, void const *fn, void *mixes, float eps, int rows, int threads) {
   size_t const fn_bytes = sizeof(float) * MIXES * HC_ * HIDDEN_, out = sizeof(float) * BATCH_ * MIXES;
   void *dt = up(trunk, TRUNK), *df = up(fn, fn_bytes), *dm = up(mixes, out);
-  prenorm_kernel<<<1, threads>>>(dt, df, dm, eps, rows);
+  SI_CUDA_LAUNCH(prenorm_kernel<<<1, threads>>>(dt, df, dm, eps, rows));
   cudaFree(dt);
   cudaFree(df);
   return down(mixes, dm, out);
@@ -190,18 +191,18 @@ extern "C" int hc_prenorm_wide(void const *trunk, void const *fn, void const *sc
   void *dt = up(trunk, TRUNK), *df = up(fn, fn_bytes), *ds = up(scale, 3 * sizeof(float));
   void *db = up(base, sizeof(float) * MIXES), *dpart = up(nullptr, sizeof(float) * BATCH_ * SPLIT_ * (MIXES + 1));
   void *dpre = up(pre, MIX), *dpost = up(post, MIX), *dc = up(comb, COMB);
-  prenorm_partial_kernel<<<SPLIT_, threads>>>(dt, df, dpart, rows);
+  SI_CUDA_LAUNCH(prenorm_partial_kernel<<<SPLIT_, threads>>>(dt, df, dpart, rows));
   int const blocks = g_row_tasks ? BATCH_ : 1;
   if (sk_eps >= 0.0f && g_row_tasks) {
-    split_partial_sinkhorn_rows_kernel<<<blocks, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult,
-                                                            sk_eps, rows);
+    SI_CUDA_LAUNCH(split_partial_sinkhorn_rows_kernel<<<blocks, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult,
+                                                            sk_eps, rows));
   } else if (sk_eps >= 0.0f) {
-    split_partial_sinkhorn_kernel<<<1, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, sk_eps,
-                                                  rows);
+    SI_CUDA_LAUNCH(split_partial_sinkhorn_kernel<<<1, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, sk_eps,
+                                                  rows));
   } else if (g_row_tasks) {
-    split_partial_rows_kernel<<<blocks, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, rows);
+    SI_CUDA_LAUNCH(split_partial_rows_kernel<<<blocks, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, rows));
   } else {
-    split_partial_kernel<<<1, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, rows);
+    SI_CUDA_LAUNCH(split_partial_kernel<<<1, threads>>>(dpart, ds, db, dpre, dpost, dc, eps, pre_eps, post_mult, rows));
   }
   cudaFree(dt);
   cudaFree(df);
@@ -217,9 +218,9 @@ extern "C" int hc_split_sinkhorn(void const *mixes, void const *scale, void cons
   void *db = up(base, sizeof(float) * MIXES);
   void *dpre = up(pre, MIX), *dpost = up(post, MIX), *dc = up(comb, COMB);
   if (g_row_tasks) {
-    split_sinkhorn_rows_kernel<<<BATCH_, threads>>>(dm, ds, db, dpre, dpost, dc, pre_eps, post_mult, sk_eps, rows);
+    SI_CUDA_LAUNCH(split_sinkhorn_rows_kernel<<<BATCH_, threads>>>(dm, ds, db, dpre, dpost, dc, pre_eps, post_mult, sk_eps, rows));
   } else {
-    split_sinkhorn_kernel<<<1, threads>>>(dm, ds, db, dpre, dpost, dc, pre_eps, post_mult, sk_eps, rows);
+    SI_CUDA_LAUNCH(split_sinkhorn_kernel<<<1, threads>>>(dm, ds, db, dpre, dpost, dc, pre_eps, post_mult, sk_eps, rows));
   }
   cudaFree(dm);
   cudaFree(ds);
@@ -232,7 +233,7 @@ extern "C" int hc_split(void const *mixes, void const *scale, void const *base, 
   void *dm = up(mixes, sizeof(float) * BATCH_ * MIXES), *ds = up(scale, 3 * sizeof(float));
   void *db = up(base, sizeof(float) * MIXES);
   void *dpre = up(pre, MIX), *dpost = up(post, MIX), *dc = up(comb, COMB);
-  split_kernel<<<1, threads>>>(dm, ds, db, dpre, dpost, dc, pre_eps, post_mult, rows);
+  SI_CUDA_LAUNCH(split_kernel<<<1, threads>>>(dm, ds, db, dpre, dpost, dc, pre_eps, post_mult, rows));
   cudaFree(dm);
   cudaFree(ds);
   cudaFree(db);
@@ -242,7 +243,7 @@ extern "C" int hc_split(void const *mixes, void const *scale, void const *base, 
 // in place, as the plan's hc_sinkhorn reads and writes hc_comb
 extern "C" int hc_sinkhorn(void *comb, float eps, int rows, int threads) {
   void *dc = up(comb, COMB);
-  sinkhorn_kernel<<<1, threads>>>(dc, dc, eps, rows);
+  SI_CUDA_LAUNCH(sinkhorn_kernel<<<1, threads>>>(dc, dc, eps, rows));
   return down(comb, dc, COMB);
 }
 
@@ -252,13 +253,13 @@ extern "C" int hc_post_pre_apply(void const *x, void const *trunk, void const *p
   void *dx = up(x, X), *dt = up(trunk, TRUNK), *dp = up(post, MIX), *dc = up(comb, COMB), *dpre = up(pre, MIX);
   void *dw = w == nullptr ? nullptr : up(w, sizeof(bfloat16) * HIDDEN_), *dout = up(out, TRUNK), *dy = up(y, X);
   if (w == nullptr && g_row_tasks) {
-    post_pre_apply_rows_kernel<false><<<BATCH_, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows);
+    SI_CUDA_LAUNCH(post_pre_apply_rows_kernel<false><<<BATCH_, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows));
   } else if (w == nullptr) {
-    post_pre_apply_kernel<false><<<1, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows);
+    SI_CUDA_LAUNCH(post_pre_apply_kernel<false><<<1, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows));
   } else if (g_row_tasks) {
-    post_pre_apply_rows_kernel<true><<<BATCH_, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows);
+    SI_CUDA_LAUNCH(post_pre_apply_rows_kernel<true><<<BATCH_, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows));
   } else {
-    post_pre_apply_kernel<true><<<1, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows);
+    SI_CUDA_LAUNCH(post_pre_apply_kernel<true><<<1, threads>>>(dx, dt, dp, dc, dpre, dw, dout, dy, eps, rows));
   }
   cudaFree(dx);
   cudaFree(dt);
@@ -318,9 +319,9 @@ __global__ void hc_norm_xq_rows_kernel(void const *y, void const *w, void *out, 
 extern "C" int hc_norm_xq(void const *y, void const *w, void *out, void *xq, float eps, int rows, int threads) {
   void *dx = up(y, X), *dw = up(w, sizeof(bfloat16) * HIDDEN_), *dout = up(out, X), *dq = up(xq, BATCH_ * XQ_ROW);
   if (g_row_tasks) {
-    hc_norm_xq_rows_kernel<<<BATCH_, threads>>>(dx, dw, dout, dq, eps, rows);
+    SI_CUDA_LAUNCH(hc_norm_xq_rows_kernel<<<BATCH_, threads>>>(dx, dw, dout, dq, eps, rows));
   } else {
-    hc_norm_xq_kernel<<<1, threads>>>(dx, dw, dout, dq, eps, rows);
+    SI_CUDA_LAUNCH(hc_norm_xq_kernel<<<1, threads>>>(dx, dw, dout, dq, eps, rows));
   }
   cudaFree(dx);
   cudaFree(dw);
@@ -332,11 +333,11 @@ extern "C" int hc_ar_post(void const *x, void const *trunk, void const *post, vo
   void *dx = up(x, X), *dt = up(trunk, TRUNK), *dp = up(post, MIX), *dc = up(comb, COMB), *dpre = up(pre, MIX);
   void *dw = w == nullptr ? nullptr : up(w, sizeof(bfloat16) * HIDDEN_), *dout = up(out, TRUNK), *dy = up(y, X);
   void *dx2 = w == nullptr ? dy : up(y, X);  // the tiles' x, the norm's input
-  ar_post_tile_kernel<<<HIDDEN_ / AR_TILE, threads>>>(dx, dt, dp, dc, dpre, dout, dx2, rows);
+  SI_CUDA_LAUNCH(ar_post_tile_kernel<<<HIDDEN_ / AR_TILE, threads>>>(dx, dt, dp, dc, dpre, dout, dx2, rows));
   if (w != nullptr && g_row_tasks) {
-    hc_norm_rows_kernel<<<BATCH_, threads>>>(dx2, dw, dy, eps, rows);
+    SI_CUDA_LAUNCH(hc_norm_rows_kernel<<<BATCH_, threads>>>(dx2, dw, dy, eps, rows));
   } else if (w != nullptr) {
-    hc_norm_kernel<<<1, threads>>>(dx2, dw, dy, eps, rows);
+    SI_CUDA_LAUNCH(hc_norm_kernel<<<1, threads>>>(dx2, dw, dy, eps, rows));
   }
   for (void *p : {dx, dt, dp, dc, dpre, dw}) {
     cudaFree(p);
@@ -350,7 +351,7 @@ extern "C" int hc_ar_post(void const *x, void const *trunk, void const *post, vo
 extern "C" int hc_post(void const *x, void const *trunk, void const *post, void const *comb, void *out, int rows,
                        int threads) {
   void *dx = up(x, X), *dt = up(trunk, TRUNK), *dp = up(post, MIX), *dc = up(comb, COMB), *dout = up(out, TRUNK);
-  post_kernel<<<1, threads>>>(dx, dt, dp, dc, dout, rows);
+  SI_CUDA_LAUNCH(post_kernel<<<1, threads>>>(dx, dt, dp, dc, dout, rows));
   cudaFree(dx);
   cudaFree(dt);
   cudaFree(dp);
@@ -392,7 +393,7 @@ template <class F> static float time_us(F launch, int reps) {
   }
   for (int run = 0; run < 5; run++) {
     for (int i = 0; i < 10; i++) {
-      spin_kernel<<<1, 32>>>(5000000);
+      SI_CUDA_LAUNCH(spin_kernel<<<1, 32>>>(5000000));
     }
     launch();
     cudaDeviceSynchronize();
@@ -437,41 +438,41 @@ extern "C" int hc_time(float *us, int rows, int threads, int reps) {
   void *fn = zeros(sizeof(float) * MIXES * HC_ * HIDDEN_), *scale = zeros(3 * sizeof(float));
   void *base = zeros(sizeof(float) * MIXES), *part = zeros(sizeof(float) * BATCH_ * SPLIT_ * (MIXES + 1));
   for (int i = 0; i < 100; i++) {
-    spin_kernel<<<1, 32>>>(5000000);
+    SI_CUDA_LAUNCH(spin_kernel<<<1, 32>>>(5000000));
   }
   cudaDeviceSynchronize();
   int n = 0;
-  us[n++] = time_us([&] { pre_apply_kernel<<<1, threads>>>(t, pre, x, rows); }, reps);
+  us[n++] = time_us([&] { SI_CUDA_LAUNCH(pre_apply_kernel<<<1, threads>>>(t, pre, x, rows)); }, reps);
   us[n++] = time_us([&] {
     if (g_row_tasks) {
-      pre_apply_norm_rows_kernel<<<BATCH_, threads>>>(t, pre, w, x, 1e-6f, rows);
+      SI_CUDA_LAUNCH(pre_apply_norm_rows_kernel<<<BATCH_, threads>>>(t, pre, w, x, 1e-6f, rows));
     } else {
-      pre_apply_norm_kernel<<<1, threads>>>(t, pre, w, x, 1e-6f, rows);
+      SI_CUDA_LAUNCH(pre_apply_norm_kernel<<<1, threads>>>(t, pre, w, x, 1e-6f, rows));
     }
   }, reps);
-  us[n++] = time_us([&] { prenorm_kernel<<<1, threads>>>(t, fn, mixes, 1e-6f, rows); }, reps);
-  us[n++] = time_us([&] { prenorm_partial_kernel<<<SPLIT_, threads>>>(t, fn, part, rows); }, reps);
-  us[n++] = time_us([&] { split_kernel<<<1, threads>>>(mixes, scale, base, pre, post, comb, 0.0f, 2.0f, rows); },
+  us[n++] = time_us([&] { SI_CUDA_LAUNCH(prenorm_kernel<<<1, threads>>>(t, fn, mixes, 1e-6f, rows)); }, reps);
+  us[n++] = time_us([&] { SI_CUDA_LAUNCH(prenorm_partial_kernel<<<SPLIT_, threads>>>(t, fn, part, rows)); }, reps);
+  us[n++] = time_us([&] { SI_CUDA_LAUNCH(split_kernel<<<1, threads>>>(mixes, scale, base, pre, post, comb, 0.0f, 2.0f, rows)); },
                     reps);
   us[n++] = time_us([&] {
-    split_partial_kernel<<<1, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f, rows);
+    SI_CUDA_LAUNCH(split_partial_kernel<<<1, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f, rows));
   }, reps);
-  us[n++] = time_us([&] { sinkhorn_kernel<<<1, threads>>>(comb, comb, 1e-6f, rows); }, reps);
+  us[n++] = time_us([&] { SI_CUDA_LAUNCH(sinkhorn_kernel<<<1, threads>>>(comb, comb, 1e-6f, rows)); }, reps);
   us[n++] = time_us([&] {
     if (g_row_tasks) {
-      split_partial_sinkhorn_rows_kernel<<<BATCH_, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f,
-                                                              1e-6f, rows);
+      SI_CUDA_LAUNCH(split_partial_sinkhorn_rows_kernel<<<BATCH_, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f,
+                                                              1e-6f, rows));
     } else {
-      split_partial_sinkhorn_kernel<<<1, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f, 1e-6f,
-                                                    rows);
+      SI_CUDA_LAUNCH(split_partial_sinkhorn_kernel<<<1, threads>>>(part, scale, base, pre, post, comb, 1e-6f, 0.0f, 2.0f, 1e-6f,
+                                                    rows));
     }
   }, reps);
-  us[n++] = time_us([&] { post_kernel<<<1, threads>>>(x, t, post, comb, t2, rows); }, reps);
+  us[n++] = time_us([&] { SI_CUDA_LAUNCH(post_kernel<<<1, threads>>>(x, t, post, comb, t2, rows)); }, reps);
   us[n++] = time_us([&] {
     if (g_row_tasks) {
-      post_pre_apply_rows_kernel<true><<<BATCH_, threads>>>(x, t, post, comb, pre, w, t2, y, 1e-6f, rows);
+      SI_CUDA_LAUNCH(post_pre_apply_rows_kernel<true><<<BATCH_, threads>>>(x, t, post, comb, pre, w, t2, y, 1e-6f, rows));
     } else {
-      post_pre_apply_kernel<true><<<1, threads>>>(x, t, post, comb, pre, w, t2, y, 1e-6f, rows);
+      SI_CUDA_LAUNCH(post_pre_apply_kernel<true><<<1, threads>>>(x, t, post, comb, pre, w, t2, y, 1e-6f, rows));
     }
   }, reps);
   for (void *p : {t, t2, x, y, w, pre, post, comb, mixes, fn, scale, base, part}) {

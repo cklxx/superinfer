@@ -9,6 +9,7 @@
 #include "v41_inverse_rope_hopper.cuh"
 #include "v41_kv_store_gather_hopper.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 #include <cstdlib>
 #include <cstring>
@@ -175,21 +176,21 @@ extern "C" int attn_chain(void const *swa, void const *topk, void const *cache_c
   int const merge_smem = MERGE * (SPLITS + 1) * sizeof(float);
   cudaFuncSetAttribute(split_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, split_smem);
   auto gather = block ? gather_kernel<true> : gather_kernel<false>;
-  gather<<<dim3(CHUNKS, R_), threads>>>((uint8_t const *)d_swa, (int const *)d_topk, (uint8_t const *)d_cache,
-                                   (uint8_t const *)d_block, (bfloat16 *)d_rows, (int *)d_valid, d_base, m);
-  split_kernel<<<dim3(SPLITS, R_), threads, split_smem>>>((bfloat16 const *)d_q, (bfloat16 const *)d_rows,
+  SI_CUDA_LAUNCH(gather<<<dim3(CHUNKS, R_), threads>>>((uint8_t const *)d_swa, (int const *)d_topk, (uint8_t const *)d_cache,
+                                   (uint8_t const *)d_block, (bfloat16 *)d_rows, (int *)d_valid, d_base, m));
+  SI_CUDA_LAUNCH(split_kernel<<<dim3(SPLITS, R_), threads, split_smem>>>((bfloat16 const *)d_q, (bfloat16 const *)d_rows,
                                                          (int const *)d_valid, (float const *)d_cos,
                                                          (float const *)d_sin, (float *)d_partial, (float *)d_lse,
-                                                         scale, d_base, m);
-  merge_kernel<<<dim3(H_ / MERGE, R_), threads, merge_smem>>>((float const *)d_partial, (float const *)d_lse,
-                                                              (float const *)d_sink, (bfloat16 *)d_out, m);
+                                                         scale, d_base, m));
+  SI_CUDA_LAUNCH(merge_kernel<<<dim3(H_ / MERGE, R_), threads, merge_smem>>>((float const *)d_partial, (float const *)d_lse,
+                                                              (float const *)d_sink, (bfloat16 *)d_out, m));
   if (rope_out != nullptr) {
     void *d_rope = up(nullptr, out_b), *d_fused = up(nullptr, out_b);
-    inverse_rope_kernel<<<H_ / GROUP, threads>>>((bfloat16 const *)d_out, (float const *)d_cos,
-                                                 (float const *)d_sin, (bfloat16 *)d_rope, d_base, m);
-    merge_rope_kernel<<<dim3(H_ / MERGE, R_), threads, merge_smem>>>(
+    SI_CUDA_LAUNCH(inverse_rope_kernel<<<H_ / GROUP, threads>>>((bfloat16 const *)d_out, (float const *)d_cos,
+                                                 (float const *)d_sin, (bfloat16 *)d_rope, d_base, m));
+    SI_CUDA_LAUNCH(merge_rope_kernel<<<dim3(H_ / MERGE, R_), threads, merge_smem>>>(
         (float const *)d_partial, (float const *)d_lse, (float const *)d_sink, (float const *)d_cos,
-        (float const *)d_sin, (bfloat16 *)d_fused, d_base, m);
+        (float const *)d_sin, (bfloat16 *)d_fused, d_base, m));
     cudaDeviceSynchronize();
     down(rope_out, d_rope, out_b);
     down(fused_out, d_fused, out_b);
@@ -242,22 +243,22 @@ extern "C" int attn_store_gather(void const *swa, void const *topk, void const *
   int const fused_smem = (R_ * RECORD + 15) / 16 * 16 + store_smem;
   auto gather = block ? gather_kernel<true> : gather_kernel<false>;
   if (block) {
-    store_kernel<R_><<<1, threads, store_smem>>>((bfloat16 const *)d_kv, (bfloat16 const *)d_w, (float const *)d_cos,
-                                                 (float const *)d_sin, (uint8_t *)block_d[0], d_base, eps, m);
+    SI_CUDA_LAUNCH(store_kernel<R_><<<1, threads, store_smem>>>((bfloat16 const *)d_kv, (bfloat16 const *)d_w, (float const *)d_cos,
+                                                 (float const *)d_sin, (uint8_t *)block_d[0], d_base, eps, m));
   } else {
-    store_kernel<SLOTS_><<<1, threads, store_smem>>>((bfloat16 const *)d_kv, (bfloat16 const *)d_w,
+    SI_CUDA_LAUNCH(store_kernel<SLOTS_><<<1, threads, store_smem>>>((bfloat16 const *)d_kv, (bfloat16 const *)d_w,
                                                      (float const *)d_cos, (float const *)d_sin, (uint8_t *)swa_d[0],
-                                                     d_base, eps, m);
+                                                     d_base, eps, m));
   }
-  gather<<<dim3(CHUNKS, R_), threads>>>((uint8_t const *)swa_d[0], (int const *)d_topk, (uint8_t const *)d_cache,
+  SI_CUDA_LAUNCH(gather<<<dim3(CHUNKS, R_), threads>>>((uint8_t const *)swa_d[0], (int const *)d_topk, (uint8_t const *)d_cache,
                                         (uint8_t const *)block_d[0], (bfloat16 *)rows_d[0], (int *)valid_d[0], d_base,
-                                        m);
+                                        m));
   auto fused = block ? store_gather_kernel<true> : store_gather_kernel<false>;
-  fused<<<dim3(CHUNKS, R_), threads, fused_smem>>>((bfloat16 const *)d_kv, (bfloat16 const *)d_w,
+  SI_CUDA_LAUNCH(fused<<<dim3(CHUNKS, R_), threads, fused_smem>>>((bfloat16 const *)d_kv, (bfloat16 const *)d_w,
                                                    (float const *)d_cos, (float const *)d_sin, (uint8_t *)swa_d[1],
                                                    (int const *)d_topk, (uint8_t const *)d_cache,
                                                    (uint8_t *)block_d[1], (bfloat16 *)rows_d[1], (int *)valid_d[1],
-                                                   d_base, eps, m);
+                                                   d_base, eps, m));
   cudaDeviceSynchronize();
   int n = 0;
   size_t const sizes[4] = {swa_b, block_b, rows_b, valid_b};
@@ -294,8 +295,8 @@ extern "C" int attn_logits(void const *q, void const *w, void const *k, void con
   void *d_q = up(q, q_b), *d_w = up(w, w_b), *d_k = up(k, k_b), *d_s = up(k_scale, s_b), *d_out = up(nullptr, out_b);
   int const smem = (IH_ * (ID_ + 4) + PS_ * ID_) * sizeof(float);
   cudaFuncSetAttribute(logits_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem);
-  logits_kernel<<<dim3(PAGES_, R_), threads, smem>>>((uint8_t const *)d_q, (float const *)d_w, (uint8_t const *)d_k,
-                                                    (float const *)d_s, (bfloat16 *)d_out, m);
+  SI_CUDA_LAUNCH(logits_kernel<<<dim3(PAGES_, R_), threads, smem>>>((uint8_t const *)d_q, (float const *)d_w, (uint8_t const *)d_k,
+                                                    (float const *)d_s, (bfloat16 *)d_out, m));
   cudaDeviceSynchronize();
   down(out, d_out, out_b);
   for (void *p : {d_q, d_w, d_k, d_s, d_out}) {
@@ -312,7 +313,7 @@ extern "C" int attn_topk(void const *logits, void *out, int num_tokens, int kv_l
   void *d_logits = up(logits, logits_b), *d_out = up(nullptr, out_b);
   cudaMemset(d_out, 0xff, out_b);  // -1: a row the task skips stays -1
   int const smem = (256 + ((N_ + 31) / 32 + 3) / 4 * 4 + 4 + (K_ + 63) / 64 * 64) * 4 + N_ * 2;  // the header's
-  topk_kernel<<<dim3(1, R_), threads, smem>>>((bfloat16 const *)d_logits, (int *)d_out, m);
+  SI_CUDA_LAUNCH(topk_kernel<<<dim3(1, R_), threads, smem>>>((bfloat16 const *)d_logits, (int *)d_out, m));
   cudaDeviceSynchronize();
   down(out, d_out, out_b);
   cudaFree(d_logits);
@@ -351,7 +352,7 @@ template <class F> static float time_us(F launch, int reps, bool cold) {
   float best = 1e30f;
   for (int run = 0; run < 5; run++) {
     for (int i = 0; i < 10; i++) {
-      spin_kernel<<<1, 32>>>(5000000);
+      SI_CUDA_LAUNCH(spin_kernel<<<1, 32>>>(5000000));
     }
     launch();
     cudaDeviceSynchronize();
@@ -392,16 +393,16 @@ extern "C" int attn_merge_time(float *us, int rows, int threads, int reps, int c
   float *sin = (float *)up(nullptr, table_b);
   bfloat16 *out = (bfloat16 *)up(nullptr, sizeof(bfloat16) * rows * H_ * D_);
   for (int i = 0; i < 100; i++) {
-    spin_kernel<<<1, 32>>>(5000000);
+    SI_CUDA_LAUNCH(spin_kernel<<<1, 32>>>(5000000));
   }
   cudaDeviceSynchronize();
   us[0] = time_us([&] {
-    merge_rope_group_kernel<MERGE><<<dim3(H_ / MERGE, rows), threads, MERGE * (SPLITS + 1) * sizeof(float)>>>(
-        partial, lse, sink, cos, sin, out, m);
+    SI_CUDA_LAUNCH(merge_rope_group_kernel<MERGE><<<dim3(H_ / MERGE, rows), threads, MERGE * (SPLITS + 1) * sizeof(float)>>>(
+        partial, lse, sink, cos, sin, out, m));
   }, reps, cold);
   us[1] = time_us([&] {
-    merge_rope_group_kernel<H_><<<dim3(1, rows), threads, H_ * (SPLITS + 1) * sizeof(float)>>>(partial, lse, sink,
-                                                                                            cos, sin, out, m);
+    SI_CUDA_LAUNCH(merge_rope_group_kernel<H_><<<dim3(1, rows), threads, H_ * (SPLITS + 1) * sizeof(float)>>>(partial, lse, sink,
+                                                                                            cos, sin, out, m));
   }, reps, cold);
   for (void *p : {(void *)partial, (void *)lse, (void *)sink, (void *)cos, (void *)sin, (void *)out}) {
     cudaFree(p);

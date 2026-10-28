@@ -4,6 +4,7 @@
 #include "tasks/ampere/argmax.cuh"
 #include "tasks/blackwell/argmax_sm100.cuh"
 
+#include "harness_launch.cuh"
 #include <cuda_runtime.h>
 
 using kernel::bfloat16;
@@ -35,7 +36,7 @@ extern "C" int argmax_run(int threads, int rows, int task, void const *logits, v
   size_t const nl = (size_t)rows * AM_CHUNK * AM_TASKS, no = (size_t)rows * AM_TASKS;
   void *dl = up(logits, nl * 2), *dv = up(value, no * 2), *di = up(index, no * 8);
   for (int r = 0; r < reps; r++) {
-    argmax_kernel<<<1, threads, 128 + 8 * 32 * 8>>>((bfloat16 const *)dl, (bfloat16 *)dv, (long long *)di, rows, task);
+    SI_CUDA_LAUNCH(argmax_kernel<<<1, threads, 128 + 8 * 32 * 8>>>((bfloat16 const *)dl, (bfloat16 *)dv, (long long *)di, rows, task));
   }
   int rc = cudaDeviceSynchronize();
   cudaMemcpyFromSymbol(cycles, argmax_cycles, sizeof(long long));
@@ -56,8 +57,8 @@ __global__ void reduce_kernel(bfloat16 const *value, long long const *index, lon
 extern "C" int argmax_reduce_run(int threads, int rows, void const *value, void const *index, void *token) {
   size_t const n = (size_t)rows * AM_WORLD;
   void *dv = up(value, n * 2), *di = up(index, n * 8), *dt = up(token, (size_t)rows * 8);
-  reduce_kernel<<<1, threads, 128 + 32 * 8 + 32 * 2>>>((bfloat16 const *)dv, (long long const *)di, (long long *)dt,
-                                                       rows);
+  SI_CUDA_LAUNCH(reduce_kernel<<<1, threads, 128 + 32 * 8 + 32 * 2>>>((bfloat16 const *)dv, (long long const *)di, (long long *)dt,
+                                                       rows));
   int rc = cudaDeviceSynchronize();
   cudaMemcpy(token, dt, (size_t)rows * 8, cudaMemcpyDeviceToHost);
   for (void *p : {dv, di, dt}) {
