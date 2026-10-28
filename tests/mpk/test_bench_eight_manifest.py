@@ -50,7 +50,13 @@ def test_manifest_and_copy_describe_the_same_rank_cut(snapshot, tmp_path):
         assert (view / f"rank-{rank}" / "manifest.json").resolve() == (view / f"rank-{rank}.manifest.json").resolve()
         assert list((copy / f"rank-{rank}").glob("*.safetensors"))
         experts = [n for n in manifest["tensors"] if ".experts." in n]
-        assert experts and all(f".experts.{rank}." in n for n in experts)  # 8 experts over 8 ranks: one each
+        # the default layout is tp: every rank holds a column slice of every expert (8 experts x 2 layers, each w1,
+        # w2, w3 and its scale). w1/w3 are cut by rows, 32 of the 256 each, and w2 by its stored columns, 16 each
+        assert len(experts) == 6 * 2 * 8
+        assert all(e["slice"] == [[rank * 32, (rank + 1) * 32], [0, 16]] for n, e in manifest["tensors"].items()
+                   if ".experts." in n and ".w1.weight" in n)
+        assert all(e["slice"][1] == [rank * 16, (rank + 1) * 16] for n, e in manifest["tensors"].items()
+                   if ".experts." in n and ".w2.weight" in n)
         for entry in manifest["tensors"].values():
             assert Path(entry["source"]).parent == snapshot.resolve()
             assert len(entry["slice"]) == len(entry["shape"])

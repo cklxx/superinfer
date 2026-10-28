@@ -63,9 +63,9 @@ def test_world_4_device_run_without_4_cards_fails_before_any_download(tmp_path):
     assert "FETCH rank" not in done.stdout and not (tmp_path / "model").exists()
 
 
-def test_world_4_manifest_cuts_heads_by_4_and_experts_by_96(tmp_path):
+def test_world_4_manifest_cuts_heads_by_4_and_every_experts_columns(tmp_path):
     names = [("embed.weight", [16, 8]), ("model.head.weight", [16, 8]), ("layers.0.attn.wo_b.weight", [8, 16]),
-             ("layers.0.ffn.experts.0.w1.weight", [2, 8]), ("layers.0.ffn.experts.100.w1.weight", [2, 8])]
+             ("layers.0.ffn.experts.0.w1.weight", [8, 8]), ("layers.0.ffn.experts.100.w1.weight", [8, 8])]
     header, payload = {}, b""
     for name, shape in names:
         data = bytes([len(header) + 1]) * (shape[0] * shape[1] * 2)
@@ -84,9 +84,12 @@ def test_world_4_manifest_cuts_heads_by_4_and_experts_by_96(tmp_path):
     manifest = json.loads(next((tmp_path / "cache").glob("*/rank-1.manifest.json")).read_text())
     assert manifest["rank"] == 1 and manifest["world"] == 4
     cut = {name: entry["slice"] for name, entry in manifest["tensors"].items()}
-    # rank 1 of 4: head rows [4, 8), wo_b columns [4, 8), embedding whole, experts [96, 192) so 100 and not 0
+    # rank 1 of 4, the default tp layout: head rows [4, 8), wo_b columns [4, 8), embedding whole, and rows [2, 4) of
+    # every expert's w1 (8 rows over 4 ranks), expert 0 and expert 100 alike
     assert cut == {"embed.weight": [[0, 16], [0, 8]], "model.head.weight": [[4, 8], [0, 8]],
-                   "layers.0.attn.wo_b.weight": [[0, 8], [4, 8]], "layers.0.ffn.experts.100.w1.weight": [[0, 2], [0, 8]]}
+                   "layers.0.attn.wo_b.weight": [[0, 8], [4, 8]],
+                   "layers.0.ffn.experts.0.w1.weight": [[2, 4], [0, 8]],
+                   "layers.0.ffn.experts.100.w1.weight": [[2, 4], [0, 8]]}
 
 
 def test_world_4_plans_a_chunked_prefill_of_8_rows_and_refuses_more(tmp_path):

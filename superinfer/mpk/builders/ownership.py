@@ -11,8 +11,9 @@ owner rank, docs/reports/8card-design.md section 7. A test artifact, not a servi
 
 The rules, per tensor:
 * the cuts `tp_shard` already makes stand: heads (`Wq.B` rows, sinks), o_groups (`wo_a` rows, `wo_b` columns),
-  shared-expert columns, lm_head and Engram table rows, and routed experts as whole tensors, [r E/N, (r+1) E/N)
-  (MPK_MOE_LAYOUT=ep), or every expert's intermediate columns [r I/N, (r+1) I/N), w1/w3 rows and w2 columns (tp);
+  shared-expert columns, lm_head and Engram table rows, and routed experts as every expert's intermediate columns
+  [r I/N, (r+1) I/N), w1/w3 rows and w2 columns (the default, MPK_MOE_LAYOUT=tp), or whole tensors,
+  [r E/N, (r+1) E/N) (MPK_MOE_LAYOUT=ep);
 * every tensor `tp_shard` replicates gets contiguous element ranges along dim 0, [r n/N, (r+1) n/N): the KV path
   (`wq_a`, `wkv`, compressor, indexer), every norm, the router (`gate.weight` rows and both biases, which then fall
   on the rank that holds those experts), the hyper-connection mixers, the Engram projections, the embedding and the
@@ -163,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--config", required=True, help="config.json")
     p.add_argument("--world", type=int, default=WORLD)
     p.add_argument("--out", help="write the map (TSV) here")
-    p.add_argument("--moe-layout", choices=MOE_LAYOUTS, help="the routed experts' layout [MPK_MOE_LAYOUT, else ep]")
+    p.add_argument("--moe-layout", choices=MOE_LAYOUTS, help="the routed experts' layout [MPK_MOE_LAYOUT, else tp]")
     a = p.parse_args(argv)
     layout = moe_layout(a.moe_layout)
     t = json.loads(open(a.config).read())

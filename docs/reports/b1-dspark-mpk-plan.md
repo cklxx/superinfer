@@ -200,7 +200,7 @@ release graph, via si-preflight's `CRITICAL-PATH:` CLI, not yet landed):
 | #313 | node-dspark: DSPARK_BASE runs MPK's non-speculative greedy first and holds the step graph's ids to it |
 | #314 | node-profile: keep rank 0's raw profile as raw-rank0.tar.zst; node-collect leaves the full .bin out |
 | #315 | wire: MPK_ALLREDUCE_TILE_COLS (default 128) sets the in-graph allreduce tile width (512 → 10 tile tasks instead of 40) |
-| #316 | MoE TP-in-expert cut (MPK_MOE_LAYOUT=tp, default ep): every rank holds intermediate columns [576r, 576r+576) of every routed expert |
+| #316 | MoE TP-in-expert cut (MPK_MOE_LAYOUT=tp, now the default; ep is the opt-out): every rank holds intermediate columns [576r, 576r+576) of every routed expert |
 
 ## Tracker: O1–O4 and the fusion items
 

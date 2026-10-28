@@ -124,7 +124,7 @@ def rank_manifest(headers, source_dir, cache, rank, experts, world=8):
                 raise ValueError(f"invalid stored shape for {tensor}")
             manifest["tensors"][tensor] = dict(entry, source=source, data_start=len(raw),
                                                 slice=[[s.start, s.stop] for s in sl])
-            total += sum(hi - lo for lo, hi in ranges(shape, sl, width))
+            total += math.prod(s.stop - s.start for s in sl) * width
     return manifest, total
 
 

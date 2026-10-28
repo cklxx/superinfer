@@ -78,9 +78,12 @@ now built from `world`.
 
 ## Ownership TSV
 
-`docs/reports/artifacts/v41-ownership-w4.tsv` is new: 1,613 rows, 127.329 GB owned by each rank, 0 replicated by
-name. `v41-ownership-w8.tsv` regenerates byte-identical. `test_the_committed_map_is_what_the_code_produces` now
-checks both worlds.
+`docs/reports/artifacts/v41-ownership-w4.tsv`: 1,613 rows, 127.329 GB owned by each rank, 0 replicated by name.
+Regenerated under the default MoE layout (tp): the routed experts' rows now split by intermediate columns, w1/w3
+along axis 0 (`0:0-576;1:576-1152;...`) and w2 along axis 1 (`0:0-288;1:288-576;...`), instead of whole experts
+(`0:0-96;...`, axis `expert`). The byte totals are unchanged: a column cut of every expert holds as many elements
+as a block of whole experts. `v41-ownership-w8.tsv` regenerates byte-identical under either layout's totals; it is
+the ep map and is left as committed.
 
 ```
 C=tests/server/models/checkpoints/deepseek_v4_1
@@ -96,5 +99,5 @@ C=tests/server/models/checkpoints/deepseek_v4_1
 - A world-4 device run: `bench_rank`/`sc.bench --layout` take 8 ranks only.
 - `--cpu-fixture` is refused with `--world 4`.
 
-Tests: `tests/mpk/test_world4.py` (dry run, argument refusals, device-run refusal, rank-1-of-4 manifest slices,
-`target_plan(4, alpha=None)`).
+Tests: `tests/mpk/test_world4.py` (dry run, argument refusals, device-run refusal, rank-1-of-4 manifest slices under
+the default tp layout, `target_plan(4, alpha=None)`).

@@ -79,11 +79,12 @@ def test_alpha_from_json_and_proxy(tmp_path):
 
 
 def release_files():
-    """A tiny release-shaped checkpoint, {filename: bytes}, and its payload offset; one expert belongs to another rank."""
+    """A tiny release-shaped checkpoint, {filename: bytes}, and its payload offset. Both experts' w1 has 8 rows, so
+    the default tp cut (a column slice of every expert) gives every rank exactly one."""
     tensors = [("embed.weight", [16, 8]), ("model.head.weight", [16, 8]),
                ("layers.0.attn.wo_b.weight", [8, 16]),
-               ("layers.0.ffn.experts.0.w1.weight", [2, 8]),
-               ("layers.0.ffn.experts.100.w1.weight", [2, 8])]
+               ("layers.0.ffn.experts.0.w1.weight", [8, 8]),
+               ("layers.0.ffn.experts.100.w1.weight", [8, 8])]
     header = {}
     payload = b""
     for name, shape in tensors:
@@ -146,8 +147,8 @@ def test_rank_fetch_is_selective_and_resumable(tmp_path, endpoint):
     url, state = endpoint
     done = invoke(tmp_path, *fetch_args(tmp_path), extra={"HF_ENDPOINT": url, "NO_PROXY": "127.0.0.1"})
     verdict(done, "PASS")
-    # Embedding replicated (256), head rows (32), wo_b columns (32), expert 0
-    # (32). Expert 100 and all other ranks transfer zero payload bytes.
+    # Embedding replicated (256), head rows (32), wo_b columns (32), and one row of each expert's w1 (16 + 16).
+    # Under the default tp cut every rank holds a slice of every expert; the ep cut held only expert 0.
     assert "FETCH rank 0 before: 0/352 B" in done.stdout
     assert "FETCH rank 0 after: 352/352 B" in done.stdout
     assert sum(hi - lo for lo, hi in state["ranges"] if lo >= state["payload_base"]) == 352

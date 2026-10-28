@@ -36,7 +36,7 @@ STUBS = {
     "NODE_RUN_DSPARK_PROFILE": "echo 'MPK-PROFILE dspark: PASS 5.1 ms off, 5.3 ms on per position'",
     "NODE_RUN_PREFILL_SKIP": "echo 'PREFILL-SKIP-AB: PASS 6 prompts, ids and accept histograms identical'",
     "NODE_RUN_BENCH_TILE512": "echo 'NODE-RUN four: PASS /bench-tile512'",
-    "NODE_RUN_BENCH_TP": "echo 'NODE-RUN four: PASS /bench-tp'",
+    "NODE_RUN_BENCH_EP": "echo 'NODE-RUN four: PASS /bench-ep'",
     "NODE_RUN_PROFILE_PREFETCH": "echo 'NEXT-PREFETCH-AB: PASS 4 kinds and 1 prefetch kind(s)'",
     "NODE_RUN_BENCH_LOCAL": "echo 'BENCH-eight-W4A8: PASS DIAG local allreduce'; echo 'NODE-RUN four: FAIL evidence'; exit 1",
     "NODE_RUN_COLLECT": "echo 'COLLECT final: 0123456789abcdef0123456789abcdef  /w/collect-final.tar.gz 1G'",
@@ -56,7 +56,7 @@ def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_s
     assert status == {"setup": "PASS", "selftest": "PASS", "alpha": "FAIL", "alpha-split": "PASS", "rank-cache": "PASS",
                       "ref-l2": "PASS", "ref-l4": "TIMEOUT", "index-fp4": "SKIP", "accept": "PASS", "ref-full": "SKIP", "hop": "PASS", "profile": "PASS",
                       "bench": "PASS", "dspark": "PASS", "dspark-k": "PASS", "dspark-profile": "PASS", "prefill-skip": "SKIP",
-                      "bench-tile512": "PASS", "bench-tp": "PASS", "profile-prefetch": "PASS", "bench-local": "PASS",
+                      "bench-tile512": "PASS", "bench-ep": "PASS", "profile-prefetch": "PASS", "bench-local": "PASS",
                       "collect": "PASS"}
     assert ("NODE-RUN3: plan 382 min estimated with the budget-gated prefill-skip, ref-full, profile-prefetch, "
             "bench-local, 267 without") in done.stdout
@@ -77,7 +77,7 @@ def test_without_the_nvshmem_self_test_pass_the_megakernel_steps_are_skipped_by_
     line = "NVSHMEM-SELFTEST: FAIL 4 PEs, NVSHMEM job connectivity 3 is not P2P with atomics"
     done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", NODE_RUN3_BUDGET_MIN="400",
                         **{**STUBS, "NODE_RUN_SELFTEST": f"echo '{line}'; exit 1"})
-    assert [k for k, v in status.items() if v == "SKIP"] == ["dspark", "dspark-k", "dspark-profile", "prefill-skip", "bench", "bench-tp", "profile",
+    assert [k for k, v in status.items() if v == "SKIP"] == ["dspark", "dspark-k", "dspark-profile", "prefill-skip", "bench", "bench-ep", "profile",
                                                              "ref-l2", "ref-l4", "index-fp4", "bench-tile512", "ref-full",
                                                              "profile-prefetch"]
     assert status["bench-local"] == "PASS" and status["collect"] == "PASS" and status["accept"] == "PASS"
