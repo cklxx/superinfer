@@ -147,7 +147,8 @@ fi
 
 if [ "$ACCEPT" = 1 ]; then
   "$RPY" scripts/node_reference.py prompts --tokenizer "$REL/tokenizer.json" --to "$RUN/prompts.json" \
-    || fail "the prompts did not tokenize"
+    && "$RPY" scripts/node_reference.py thinkcheck --tokenizer "$REL/tokenizer.json" --prompts "$RUN/prompts.json" \
+    || fail "the prompts did not tokenize or fail the THINK-CHECK"
   for part in "ckpt-L40" "ckpt-mtp --mtp"; do
     echo "convert: $REF_HOME/$part (waits for a running one), log $RUN/convert.log"
     # shellcheck disable=SC2086  # $part is the directory and its flags, word-split on purpose
@@ -177,7 +178,8 @@ if [ "$ACCEPT" = 1 ]; then
 fi
 
 "$RPY" scripts/node_reference.py prompt --tokenizer "$REL/tokenizer.json" --to "$RUN/prompt.json" --n "$PROMPT" \
-  || fail "the prompt did not tokenize"
+  && "$RPY" scripts/node_reference.py thinkcheck --tokenizer "$REL/tokenizer.json" --prompts "$RUN/prompt.json" \
+  || fail "the prompt did not tokenize or fail the THINK-CHECK"
 CKPT=$REF_HOME/ckpt-L$LAYERS
 echo "convert: $CKPT in the background, log $RUN/convert.log"
 convert "$CKPT" --layers "$LAYERS" > "$RUN/convert.log" 2>&1 &

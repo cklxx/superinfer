@@ -3,7 +3,8 @@
 repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/node-reference-check.sh drives it:
 
     fetch   --to REF                         the reference files, each checked against its pinned sha256
-    prompt  --tokenizer T --to F [--n 64]    the fixed text, tokenized (BOS first; the paragraph repeats up to n
+    prompt  --tokenizer T --to F [--n 64]    the fixed text as a user turn in the release's chat framing (CHAT:
+                                             BOS <｜User｜> text <｜Assistant｜><think>; the paragraph repeats up to n
                                              ids), as a JSON list of ids
     convert --ref REF --snapshot S --layers N --to DIR
             the release convert.py, MP=4, over the snapshot's tensors that an N-layer, Engram-free, MTP-free,
@@ -16,7 +17,10 @@ repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/no
             a DSpark run (dspark_executor's steps.json): its ids must equal plain greedy MPK's exactly, as speculation
             must never change the output, and every step must commit the matching draft prefix plus one; with the
             acceptance rate and tokens per step of each k
-    prompts --tokenizer T --to F             the DSpark acceptance prompts (ACCEPT_PROMPTS), tokenized
+    prompts --tokenizer T --to F             the DSpark acceptance prompts (ACCEPT_PROMPTS), each a user turn in
+                                             the same chat framing, tokenized
+    thinkcheck --tokenizer T --prompts F     `THINK-CHECK: PASS|FAIL`: every prompt in F (prompts' or prompt's
+                                             output) ends in the generation prefix <｜Assistant｜><think>
     accept  --ref REF --ckpt DIR --mtp DIR --prompts F --out N --to OUT    (under torchrun)
             the whole reference model with its DSpark draft (the 3 mtp.* layers): greedy decode of N ids per prompt,
             and at every position the draft block the release's forward_spec proposes from there
@@ -108,18 +112,35 @@ def bos_token(cfg: dict) -> str:
     return bos["content"] if isinstance(bos, dict) else bos
 
 
+# The release's chat framing of a thinking-mode request (its tokenizer_config.json has no chat_template;
+# superinfer/models/chat.py ports deepseek-recipe's): BOS <｜User｜> text <｜Assistant｜><think>. Every prompt ends in
+# the generation prefix <｜Assistant｜><think>, as served traffic does.
+CHAT = ("<｜User｜>", "<｜Assistant｜>", "<think>")
+
+
+def chat_ids(tok) -> tuple[int, int, int]:
+    """The ids of CHAT in the tokenizer; a tokenizer without one of them cannot frame a prompt."""
+    ids = tuple(tok.token_to_id(t) for t in CHAT)
+    if None in ids:
+        raise SystemExit(f"the tokenizer has no {CHAT[ids.index(None)]} token: not the release's")
+    return ids
+
+
 def prompt(a) -> int:
     from tokenizers import Tokenizer
 
     tok = Tokenizer.from_file(str(a.tokenizer))
     cfg = json.loads((a.tokenizer.parent / "tokenizer_config.json").read_text())
     bos = tok.token_to_id(bos_token(cfg))
+    user, assistant, think = chat_ids(tok)
     text = tok.encode(" " + TEXT, add_special_tokens=False).ids  # one paragraph is ~90 ids; a long prompt repeats it
-    ids = [bos] + tok.encode(TEXT, add_special_tokens=False).ids
-    while len(ids) < a.n:
-        ids += text
-    a.to.write_text(json.dumps(ids[: a.n]) + "\n")
-    print(f"prompt: {a.n} ids (BOS {bos} first) in {a.to}: {tok.decode(ids[: min(a.n, 64)])!r}...")
+    body = tok.encode(TEXT, add_special_tokens=False).ids
+    while len(body) < a.n - 4:
+        body += text
+    ids = [bos, user] + body[: max(0, a.n - 4)] + [assistant, think]
+    a.to.write_text(json.dumps(ids) + "\n")
+    print(f"prompt: {len(ids)} ids (BOS {bos} <｜User｜> first, <｜Assistant｜><think> last) in {a.to}: "
+          f"{tok.decode(ids[: min(a.n, 64)], skip_special_tokens=False)!r}...")
     return 0
 
 
@@ -406,21 +427,20 @@ def dspark(a) -> int:
     return 0
 
 
-# DSpark acceptance: a few kinds of text, the chat ones in the release's chat tokens when its tokenizer has them
+# DSpark acceptance: a few kinds of text, each a user turn in the release's chat framing (CHAT)
 ACCEPT_PROMPTS = [
-    ("prose", None, TEXT),
-    ("code", None, 'import heapq\n\n\ndef merge_intervals(intervals):\n    """Merge overlapping [start, end] intervals '
+    ("prose", TEXT),
+    ("code", 'import heapq\n\n\ndef merge_intervals(intervals):\n    """Merge overlapping [start, end] intervals '
                    'and return them sorted by start."""\n'),
-    ("math", None, "Question: A train leaves a station at 9:00 at 80 km/h. A second train leaves the same station on "
+    ("math", "Question: A train leaves a station at 9:00 at 80 km/h. A second train leaves the same station on "
                    "the same track at 10:30 at 120 km/h. At what time does the second train catch up with the first?"
                    "\nAnswer: Let's think step by step."),
-    ("json", None, "Here is a JSON list of eight European capitals with their country and population:\n[\n  "
+    ("json", "Here is a JSON list of eight European capitals with their country and population:\n[\n  "
                    '{"city": "Paris",'),
-    ("chat-en", "chat", "Explain how a hash table works, including how collisions are handled, and give a short Python "
+    ("chat-en", "Explain how a hash table works, including how collisions are handled, and give a short Python "
                         "example."),
-    ("chat-zh", "chat", "请详细介绍一下长城的历史，包括修建的背景、各主要朝代的扩建，以及今天的保护情况。"),
+    ("chat-zh", "请详细介绍一下长城的历史，包括修建的背景、各主要朝代的扩建，以及今天的保护情况。"),
 ]
-CHAT = ("<｜User｜>", "<｜Assistant｜>")
 
 
 def prompts(a) -> int:
@@ -429,19 +449,27 @@ def prompts(a) -> int:
     tok = Tokenizer.from_file(str(a.tokenizer))
     cfg = json.loads((a.tokenizer.parent / "tokenizer_config.json").read_text())
     bos = tok.token_to_id(bos_token(cfg))
-    user, assistant = (tok.token_to_id(t) for t in CHAT)
-    out = []
-    for name, kind, text in ACCEPT_PROMPTS:
-        ids = tok.encode(text, add_special_tokens=False).ids
-        if kind == "chat":
-            if user is None or assistant is None:
-                print(f"prompts: {name} left out, the tokenizer has no {CHAT}")
-                continue
-            ids = [user] + ids + [assistant]
-        out.append({"name": name, "ids": [bos] + ids})
+    user, assistant, think = chat_ids(tok)
+    out = [{"name": name, "ids": [bos, user] + tok.encode(text, add_special_tokens=False).ids + [assistant, think]}
+           for name, text in ACCEPT_PROMPTS]
     a.to.write_text(json.dumps(out) + "\n")
     sizes = ", ".join(f"{p['name']} {len(p['ids'])}" for p in out)
-    print(f"prompts: {sizes} ids (BOS {bos} first) in {a.to}")
+    print(f"prompts: {sizes} ids (BOS {bos} <｜User｜> first, <｜Assistant｜><think> last) in {a.to}")
+    return 0
+
+
+def thinkcheck(a) -> int:
+    """Every prompt of a prompts file ([{name, ids}], or prompt's one list of ids) ends in <｜Assistant｜><think>."""
+    from tokenizers import Tokenizer
+
+    tail = list(chat_ids(Tokenizer.from_file(str(a.tokenizer)))[1:])
+    data = json.loads(a.prompts.read_text())
+    named = [("prompt", data)] if data and not isinstance(data[0], dict) else [(p["name"], p["ids"]) for p in data]
+    bad = [f"{name} ends {list(ids[-2:])}" for name, ids in named if list(ids[-2:]) != tail]
+    if bad or not named:
+        print(f"THINK-CHECK: FAIL {', '.join(bad) or 'no prompts'}, not <｜Assistant｜><think> {tail}; {a.prompts}")
+        return 1
+    print(f"THINK-CHECK: PASS {len(named)} prompt(s) end in <｜Assistant｜><think> {tail}; {a.prompts}")
     return 0
 
 
@@ -812,6 +840,9 @@ def main(argv=None) -> int:
     s = sub.add_parser("prompts")
     s.add_argument("--tokenizer", type=Path, required=True, help="the snapshot's tokenizer.json")
     s.add_argument("--to", type=Path, required=True)
+    s = sub.add_parser("thinkcheck")
+    s.add_argument("--tokenizer", type=Path, required=True, help="the snapshot's tokenizer.json")
+    s.add_argument("--prompts", type=Path, required=True, help="prompts' or prompt's output")
     s = sub.add_parser("accept")
     for name in ("ref", "ckpt", "mtp", "prompts", "to"):
         s.add_argument(f"--{name}", type=Path, required=True)
@@ -835,7 +866,7 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     commands = {"fetch": fetch, "prompt": prompt, "convert": convert, "run": run, "judge": judge, "dspark": dspark,
                 "prompts": prompts, "accept": accept, "tau": tau, "routes": routes, "indexcap": indexcap,
-                "tree": tree, "treetest": treetest}
+                "tree": tree, "treetest": treetest, "thinkcheck": thinkcheck}
     return commands[a.cmd](a)
 
 

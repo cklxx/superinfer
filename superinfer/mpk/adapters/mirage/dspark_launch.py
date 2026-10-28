@@ -118,14 +118,21 @@ def _routes(cfg: dict, parts: list[tuple], name: str) -> list[tuple[int, str, An
 
 
 def _prompts(args: argparse.Namespace, vocab: int) -> list[dict]:
-    """[{name, ids}]: --prompts (the accept run's prompts.json), else W4A8_PROMPT_IDS, else one seeded prompt."""
-    if args.prompts:
-        return [{"name": p["name"], "ids": [int(t) for t in p["ids"]]} for p in json.loads(args.prompts.read_text())]
-    if os.environ.get("W4A8_PROMPT_IDS"):
-        return [{"name": "W4A8_PROMPT_IDS", "ids": [int(t) for t in json.loads(os.environ["W4A8_PROMPT_IDS"])]}]
+    """[{name, ids}]: --prompts (the accept run's prompts.json), else W4A8_PROMPT_IDS, else one seeded prompt; each must
+    end in the release's generation prefix <｜Assistant｜><think> (single_card.GENERATION)."""
     from superinfer.mpk.adapters.mirage import single_card as sc
 
-    return [{"name": "seeded", "ids": sc.prompt_ids(vocab, args.prompt)}]
+    if args.prompts:
+        out = [{"name": p["name"], "ids": [int(t) for t in p["ids"]]} for p in json.loads(args.prompts.read_text())]
+    elif os.environ.get("W4A8_PROMPT_IDS"):
+        out = [{"name": "W4A8_PROMPT_IDS", "ids": [int(t) for t in json.loads(os.environ["W4A8_PROMPT_IDS"])]}]
+    else:
+        out = [{"name": "seeded", "ids": sc.prompt_ids(vocab, args.prompt)}]
+    bad = [f"{p['name']} ends {p['ids'][-2:]}" for p in out if not sc.ends_in_generation(vocab, p["ids"])]
+    if bad:
+        raise ValueError(f"prompts without the generation prefix <｜Assistant｜><think> {list(sc.GENERATION)}: "
+                         f"{', '.join(bad)}")
+    return out
 
 
 def metrics(ids: list[int], prompt: int, hist: list[int], timeline: list[tuple[float, int]], k: int) -> dict:
@@ -373,6 +380,8 @@ def launch(args: argparse.Namespace) -> int:
         if not (args.rank_cache / f"rank-{rank}").is_dir():
             print(f"{tag}: FAIL no rank cache {args.rank_cache / f'rank-{rank}'} (node-run.sh four --setup-only)")
             return 1
+    cfg = json.loads((args.release / "config.json").read_text())
+    _prompts(args, cfg.get("text_config", cfg)["vocab_size"])  # a prompt without <think> fails here, not in a rank
     logs = Path(args.logs)
     logs.mkdir(parents=True, exist_ok=True)
     print(f"{tag} logs {logs}", flush=True)

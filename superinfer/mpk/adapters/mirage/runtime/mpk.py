@@ -377,16 +377,15 @@ class MPK:
             raise ValueError("Model is not built yet, so tokenizer is not available")
                 
         if use_template:
-            messages = [
-                {
-                    "role": "system",
-                    "content": "You are Qwen, created by Alibaba Cloud. You are a helpful assistant.",
-                },
-                {"role": "user", "content": prompt},
-            ]
-            text = self.tokenizer.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True
-            )
+            # No system prompt. The DeepSeek-V4.1 release's tokenizer has no chat_template: its framing of a
+            # thinking-mode request (superinfer/models/chat.py), ending in the generation prefix <｜Assistant｜><think>
+            vocab = self.tokenizer.get_vocab()
+            if "<｜Assistant｜>" in vocab and "<think>" in vocab and not getattr(self.tokenizer, "chat_template", None):
+                text = f"{self.tokenizer.bos_token or ''}<｜User｜>{prompt}<｜Assistant｜><think>"
+            else:
+                text = self.tokenizer.apply_chat_template(
+                    [{"role": "user", "content": prompt}], tokenize=False, add_generation_prompt=True
+                )
         else:
             text = prompt
 
