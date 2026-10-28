@@ -96,3 +96,39 @@ passed, and the alpha measurements above were still collected, but no weights wo
 
 Driver 550.54.14 is fine: the PyTorch cu12.8 image's forward-compat libcuda (570.86.10) loads,
 and torch 2.7.0+cu128 sees all 8 GPUs. Source: `/data/tmp/run8/findings.md`.
+
+## Ingress probe (2026-10-28): the HF endpoint is not the cap
+
+Run 8 raised the question of whether Hugging Face or the node limited the download. Three
+1×H200 hosts were probed before committing to a rental (`/data/tmp/probe/ingress-probe.sh`,
+`probe-one.sh`; rx counter over a 15 s window, 20 s for the snapshot rows, MB/s):
+
+| host (advertised) | NIC | HF 1 stream | HF 4 | HF 16 | HF 64 | mirror 16 | node-run snapshot | hf_transfer | hf_xet hi-perf |
+|---|---|---|---|---|---|---|---|---|---|
+| Czechia 1×H200 NVL (8.8 Gbps) | 10 Gb/s | 137 | 775 | 1069 | 1129 | 996 | 902 | 822 | 1097 |
+| Georgia 1×H200 (13.8 Gbps) | 10 Gb/s | 174 | 602 | 1103 | 1112 | 1058 | 898 | 973 | 1111 |
+| Spain 1×H200 NVL (5.1 Gbps) | 10 Gb/s | 450 | 640 | 638 | 657 | 517 | 442 | 396 | 415 |
+| Qatar 8×H200 (7.5 Gbps), run 8 | ? | – | – | – | – | – | ~121 (hf_transfer + 16 extra curl ranges: still 121) | | |
+
+- **The HF endpoint is not the cap.** HF resolves every shard to `us.aws.cdn.hf.co/xet-bridge-us`
+  (a US CDN) from all three probe hosts, and still serves ~1.1 GB/s to the two uncapped ones —
+  10 Gb/s NIC line rate. A single stream is slow (137–450 MB/s); the rate scales with streams
+  and saturates by 16. What caps a node is its own ingress: Spain plateaus at ~650 MB/s on raw
+  HF curl (mirror 517, snapshot 442). Qatar's ~121 MB/s is most likely its own path, but
+  unproven: the probe never ran there. Judge an offer by measured rx, never by the advertised Gbps
+  (Georgia's 13.8 Gbps is a 10 Gb/s NIC).
+- **Transfer client:** hf_xet in high-performance mode (`HF_XET_HIGH_PERFORMANCE=1`,
+  `HF_HUB_ENABLE_HF_TRANSFER=0`) matches or beats hf_transfer everywhere and hits line rate
+  (1097/1111 MB/s); the plain node-run snapshot path reaches ~900 MB/s on a good node.
+  `node-run.sh` downloads with hf_xet hi-perf, falling back to hf_transfer.
+- **The 600 MB/s gate:** setup now enforces the run-8 lesson itself — `node-run.sh` watches the
+  default route's rx counter once the download starts and kills setup if the rate is under
+  `DOWNLOAD_MIN_MBS` (default 600 MB/s) over `DOWNLOAD_RATE_S` (default 60 s). A Qatar-class
+  node fails in the first minutes instead of at the cap; lower the bound only deliberately.
+- Probe traps: Cloudflare rate-limits parallel streams (429 at 8/32; only the 1-stream row,
+  100–189 MB/s, is valid) and Hetzner blocks outright, so generic-CDN rows need another source.
+  The Qatar probe itself never ran — `probe-one.sh` read the ssh port before Vast mapped it
+  (`null`) and the node idled 13 min (~$12); wait for `ports["22/tcp"]` before probing.
+
+Source: `/data/tmp/probe/findings.md` (raw: `mpk-probe-*/probe.txt`). mpk-dspark4, later the
+same day, confirmed the good end on a real run: hf_xet at 1143 MB/s, setup PASS at T+17 min.
