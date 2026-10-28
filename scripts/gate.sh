@@ -22,6 +22,9 @@
 #   tree-G2/G3/G4   docs/STATUS.md source gates: no NotImplementedError in builders/bind.py; no `mirage` in superinfer/
 #                   outside superinfer/mpk/adapters/mirage/; no .py under superinfer/ or tests/ naming the deleted runtime
 #                   (tracked and untracked-unignored files)
+#   ruff-core       scripts/ruff_core.py (docs/core-standards.md C8): new superinfer/mpk .py files fully clean, changed
+#                   ones clean on their changed lines (ruff check, ruff format), against the merge base with main; the
+#                   core's ruff check count at most scripts/ruff-core-baseline.txt
 #   compile-sm90    wire --register-only on the release config, world 4 rank 0, --compile-to: the megakernel through
 #                   nvcc for sm_90a, then COMPILE-ONLY PASS only with 0 CALLs in worker_kernel's SASS (a call makes
 #                   ptxas serialise every wgmma, C7509; a6db5c2 brought one back unseen). Needs the compile env
@@ -105,6 +108,7 @@ tree_g4() {  # the word is spelled by code point so this script passes its own c
 run tree-G2 '^TREE G2 0 ' tree_g2
 run tree-G3 '^TREE G3 0 ' tree_g3
 run tree-G4 '^TREE G4 0 ' tree_g4
+run ruff-core '^RUFF-CORE: PASS ' "$PY" scripts/ruff_core.py
 HEADERS=${MANIFEST_HEADERS:-/data/tmp/si-manifest-headers}
 if [ -d "$HEADERS" ]; then
   run manifest-check '^MANIFEST-CHECK: PASS 0 mismatches' "$PY" scripts/manifest-crosscheck-release.py "$HEADERS"
