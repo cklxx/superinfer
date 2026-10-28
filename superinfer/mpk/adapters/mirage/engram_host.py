@@ -154,9 +154,9 @@ def map_host_tables(checkpoint: Path, config: Mapping[str, Any] | None = None, *
         elif dtype != "BF16":
             raise ValueError(f"Engram layer {layer}: table dtype {dtype}; the gather reads F8_E4M3 or BF16")
         table = HostTable(int(layer), codes, scales, shard)
-        if register:
-            _register(table, read_only=read_only and not staged)
         tables[int(layer)] = table
+    if register:
+        _register(list(tables.values()), read_only=read_only and not staged)
     weights = "w4a8" if any(t.scales is not None for t in tables.values()) else "bf16"
     for line in accounting_lines(table_bytes(config, weights=weights), world=world):
         log(line)
@@ -223,8 +223,8 @@ def _read_only_supported() -> bool:
     return err == cudart.cudaError_t.cudaSuccess and bool(value)
 
 
-def _register(table: HostTable, *, read_only: bool = True) -> None:
-    """GPU-ONLY, UNTESTED. Page-lock and map the table's ranges; the device must read them at the host address.
+def _register(tables: list[HostTable], *, read_only: bool = True) -> None:
+    """GPU-ONLY. Page-lock the union of table pages; the device must read them at the host address.
     `read_only` adds cudaHostRegisterReadOnly, which a read-only file mapping needs; a staged tmpfs file goes without."""
     from cuda.bindings import runtime as cudart
 
@@ -235,16 +235,28 @@ def _register(table: HostTable, *, read_only: bool = True) -> None:
     if err != cudart.cudaError_t.cudaSuccess or not same:
         raise RuntimeError("this device cannot read registered host memory at its host address; the gather task "
                            "is handed the host pointer")
-    for tensor in (table.codes, table.scales):
-        if tensor is None:
-            continue
-        page = mmap.PAGESIZE
-        lo = tensor.data_ptr() // page * page
-        hi = -(-(tensor.data_ptr() + tensor.numel() * tensor.element_size()) // page) * page
+    page = mmap.PAGESIZE
+    ranges = []
+    for table in tables:
+        for tensor in (table.codes, table.scales):
+            if tensor is None:
+                continue
+            lo = tensor.data_ptr() // page * page
+            hi = -(-(tensor.data_ptr() + tensor.numel() * tensor.element_size()) // page) * page
+            ranges.append((lo, hi))
+    # Packed codes/scales (and adjacent layers) can share a page. Register it only once.
+    merged = []
+    for lo, hi in sorted(ranges):
+        if merged and lo <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    for lo, hi in merged:
         (err,) = cudart.cudaHostRegister(lo, hi - lo, flags)
         if err != cudart.cudaError_t.cudaSuccess:
-            raise RuntimeError(f"cudaHostRegister of Engram layer {table.layer} ({hi - lo:,} B) failed: {err}")
-    table.registered = True
+            raise RuntimeError(f"cudaHostRegister of Engram tables ({hi - lo:,} B) failed: {err}")
+    for table in tables:
+        table.registered = True
 
 
 def token_table(tokenizer: Path) -> Any:
