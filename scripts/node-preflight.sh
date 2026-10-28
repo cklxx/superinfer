@@ -95,6 +95,11 @@ else
 cc=$("$PY" -c "import torch; print('%d.%d' % torch.cuda.get_device_capability(0) if torch.cuda.is_available() else 'none')" 2>/dev/null)
 if [[ "$cc" == 9.* ]]; then say "sm90 device" "OK (compute capability $cc)"
 else say "sm90 device" "FAIL (compute capability ${cc:-unknown}) — the sheet is written for H200 (SM90) only"; FAIL=1; fi
+# informational: each card's L2 (cudaDevAttrL2CacheSize), which a next-layer weight prefetch has to fit in
+l2=$("$PY" -c "import torch
+for i in range(torch.cuda.device_count()):
+    print(f'L2-CACHE: dev{i} {torch.cuda.get_device_properties(i).L2_cache_size}')" 2>/dev/null)
+echo "${l2:-L2-CACHE: unknown (torch saw no card)}"
 fi
 
 if (( ! BOOTSTRAP )); then
