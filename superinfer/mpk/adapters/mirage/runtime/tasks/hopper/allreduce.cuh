@@ -18,6 +18,7 @@
 #include "device_host/nvshmem_types.h"
 #include "tasks/common/common_header.cuh"
 #include "tasks/common/plan_rows.cuh"
+#include "tasks/hopper/v41_hc_hopper.cuh"
 
 #ifdef USE_NVSHMEM
 #include <nvshmem.h>
@@ -106,25 +107,22 @@ __device__ __forceinline__ unsigned long long
   return v;
 }
 
+// The exchange: pack, put to every peer with a signal, wait for theirs, reset
+// the signal. n: the values of the tile's rows this pass covers.
 template <typename T,
           int BATCH_SIZE,
           int OUTPUT_SIZE,
           int OUTPUT_STRIDE,
           int WORLD,
           int RANK>
-__device__ __forceinline__ void nvshmem_oneshot_allreduce(void const *input_ptr,
-                                                          void *buffer_ptr,
-                                                          void *output_ptr,
-                                                          int active_tokens) {
+__device__ __forceinline__ void nvshmem_oneshot_exchange(T const *in,
+                                                         T *buffer,
+                                                         int n) {
   static_assert(WORLD >= 2 && 0 <= RANK && RANK < WORLD, "rank outside the world");
   static_assert(sizeof(T) == 2, "bf16 partials");
   constexpr int SLOT = BATCH_SIZE * OUTPUT_SIZE;
-  T const *in = static_cast<T const *>(input_ptr);
-  T *buffer = static_cast<T *>(buffer_ptr);
-  T *out = static_cast<T *>(output_ptr);
   unsigned long long *signal =
       reinterpret_cast<unsigned long long *>(buffer + WORLD * SLOT);
-  int const n = plan_rows<BATCH_SIZE>(active_tokens) * OUTPUT_SIZE; // common/plan_rows.cuh
   T *mine = buffer + RANK * SLOT;
   for (int i = threadIdx.x; i < n; i += blockDim.x) {
     mine[i] = in[(i / OUTPUT_SIZE) * OUTPUT_STRIDE + i % OUTPUT_SIZE];
@@ -147,6 +145,24 @@ __device__ __forceinline__ void nvshmem_oneshot_allreduce(void const *input_ptr,
     __threadfence();
   }
   __syncthreads();
+}
+
+template <typename T,
+          int BATCH_SIZE,
+          int OUTPUT_SIZE,
+          int OUTPUT_STRIDE,
+          int WORLD,
+          int RANK>
+__device__ __forceinline__ void nvshmem_oneshot_allreduce(void const *input_ptr,
+                                                          void *buffer_ptr,
+                                                          void *output_ptr,
+                                                          int active_tokens) {
+  constexpr int SLOT = BATCH_SIZE * OUTPUT_SIZE;
+  T *buffer = static_cast<T *>(buffer_ptr);
+  T *out = static_cast<T *>(output_ptr);
+  int const n = plan_rows<BATCH_SIZE>(active_tokens) * OUTPUT_SIZE; // common/plan_rows.cuh
+  nvshmem_oneshot_exchange<T, BATCH_SIZE, OUTPUT_SIZE, OUTPUT_STRIDE, WORLD, RANK>(
+      static_cast<T const *>(input_ptr), buffer, n);
   for (int i = threadIdx.x; i < n; i += blockDim.x) {
     float sum = 0.0f;
 #pragma unroll
@@ -154,6 +170,75 @@ __device__ __forceinline__ void nvshmem_oneshot_allreduce(void const *input_ptr,
       sum += float(buffer[p * SLOT + i]);
     }
     out[(i / OUTPUT_SIZE) * OUTPUT_STRIDE + i % OUTPUT_SIZE] = T(sum);
+  }
+}
+
+// superinfer patch 0044 (wire.py MPK_HC_AR_POST): the oneshot allreduce of the
+// x an hc_post reads, with that hc_post and the next site's pre_apply run on
+// each column this tile sums (v41_hc_post_pre_apply_col): no x is stored, the
+// tile writes its columns of trunk' and of the pre_apply's x (y; its rmsnorm,
+// if any, is the next task, v41_hc_norm_hopper_impl). trunk and trunk_out:
+// this tile's columns of the [BATCH_SIZE * HC, HIDDEN] trunk view, row stride
+// HIDDEN; y: of [BATCH_SIZE, HIDDEN]; post, pre [BATCH_SIZE, HC] and comb
+// [BATCH_SIZE, HC * HC] fp32 whole. post_rows: the hc tasks' row bound (patch
+// 0019), at most the pass's rows. Each thread loads the trunk of its first
+// column before the wait.
+template <typename T,
+          int BATCH_SIZE,
+          int OUTPUT_SIZE,
+          int OUTPUT_STRIDE,
+          int WORLD,
+          int RANK,
+          int HC,
+          int HIDDEN>
+__device__ __forceinline__ void
+    nvshmem_oneshot_allreduce_hc_post(void const *input_ptr,
+                                      void *buffer_ptr,
+                                      void const *trunk_ptr,
+                                      void const *post_ptr,
+                                      void const *comb_ptr,
+                                      void const *pre_ptr,
+                                      void *trunk_out_ptr,
+                                      void *y_ptr,
+                                      int active_tokens,
+                                      int post_rows) {
+  constexpr int SLOT = BATCH_SIZE * OUTPUT_SIZE;
+  T *buffer = static_cast<T *>(buffer_ptr);
+  T const *trunk = static_cast<T const *>(trunk_ptr);
+  float const *post = static_cast<float const *>(post_ptr);
+  float const *comb = static_cast<float const *>(comb_ptr);
+  float const *pre = static_cast<float const *>(pre_ptr);
+  T *trunk_out = static_cast<T *>(trunk_out_ptr);
+  T *y = static_cast<T *>(y_ptr);
+  int const n = plan_rows<BATCH_SIZE>(active_tokens) * OUTPUT_SIZE;
+  int const m = min(n, post_rows * OUTPUT_SIZE);
+  float first[HC];
+  if (threadIdx.x < m) {
+    int const b = threadIdx.x / OUTPUT_SIZE, c = threadIdx.x % OUTPUT_SIZE;
+#pragma unroll
+    for (int s = 0; s < HC; s++) {
+      first[s] = static_cast<float>(trunk[(b * HC + s) * HIDDEN + c]);
+    }
+  }
+  nvshmem_oneshot_exchange<T, BATCH_SIZE, OUTPUT_SIZE, OUTPUT_STRIDE, WORLD, RANK>(
+      static_cast<T const *>(input_ptr), buffer, n);
+  for (int i = threadIdx.x; i < m; i += blockDim.x) {
+    float sum = 0.0f;
+#pragma unroll
+    for (int p = 0; p < WORLD; p++) {
+      sum += float(buffer[p * SLOT + i]);
+    }
+    int const b = i / OUTPUT_SIZE, c = i % OUTPUT_SIZE;
+    float tv[HC];
+#pragma unroll
+    for (int s = 0; s < HC; s++) {
+      tv[s] = i == threadIdx.x ? first[s]
+                               : static_cast<float>(trunk[(b * HC + s) * HIDDEN + c]);
+    }
+    // x as the allreduce would have stored it, then the hc_post's reading of it
+    v41_hc_post_pre_apply_col<T, HC>(static_cast<float>(T(sum)), tv, post, comb, pre, b,
+                                     trunk_out + (b * HC) * HIDDEN + c, HIDDEN,
+                                     y + b * HIDDEN + c);
   }
 }
 

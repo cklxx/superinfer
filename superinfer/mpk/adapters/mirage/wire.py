@@ -305,6 +305,24 @@ def rope_fusions(plan: Any) -> dict[int, Any]:
     return out
 
 
+def ar_post_fusions(plan: Any) -> dict[int, Any]:
+    """allreduce op index -> the hc_post right after it, which its tiles run (patch 0044): each oneshot tile runs the
+    post and the next site's pre_apply (post_fusions) on the columns it sums, so no x is stored and the post's task
+    and hop go; a fused rmsnorm (norm_epilogues) stays a task of its own (v41_hc_norm). Only with
+    MPK_ALLREDUCE=oneshot, the allreduce's x the post's only reader, whole ALLREDUCE_TILE_COLS tiles and a post that
+    runs its pre_apply. MPK_HC_AR_POST=0: none (for an A/B)."""
+    if (os.environ.get("MPK_HC_AR_POST", "1") == "0" or os.environ.get("MPK_ALLREDUCE", "nvls") != "oneshot"
+            or diagnostic.local_allreduce()):
+        return {}
+    posts, ops = post_fusions(plan), plan.ops
+    out = {}
+    for op, post, nxt in zip(ops, ops[1:], ops[2:], strict=False):
+        if (op.name == "allreduce" and post.name == "hc_post" and posts.get(post.index) is nxt
+                and list(op.outputs) == ["x"] and op.outputs["x"][1] % ALLREDUCE_TILE_COLS == 0):
+            out[op.index] = post
+    return out
+
+
 def store_fusions(plan: Any) -> dict[int, Any]:
     """kv_gather op index -> the swa_kv_store whose buffer it reads (the ring, or the DSpark block buffer), run in
     the gather's tasks (patch 0039): one hop fewer per attention block. Only when the gather is the buffer's one
@@ -1182,6 +1200,9 @@ def _allreduce(w: _Wiring, op: Any) -> None:
     tile = _allreduce_tile_cols()
     tasks = cols // tile if cols % tile == 0 else 1
     params = [w.shard.world, w.shard.rank]
+    if op.index in w.ar_posts:
+        _allreduce_hc_post(w, op, x, rows, cols, tasks, params)
+        return
     if strategy == "nvls":
         AllReduceStrategy_NvshmemTile().register_tasks(
             w.pk, tensors={"input": x, "output": out}, grid_dim=(tasks, 1, 1), block_dim=BLOCK, params=params)
@@ -1202,6 +1223,40 @@ def _allreduce(w: _Wiring, op: Any) -> None:
             params=params)
         w.allreduce_task_count += tasks * (w.shard.world - 1) + tasks  # put subtasks, then the reductions
     w.allreduce_strategy = strategy
+    w.allreduce_tasks += 1
+
+
+def _allreduce_hc_post(w: _Wiring, op: Any, x: Any, rows: int, cols: int, tasks: int, params: list[int]) -> None:
+    """The oneshot allreduce with the hc_post after it and that post's pre_apply in its tiles (ar_post_fusions,
+    patch 0044): it writes the post's trunk and the pre_apply's x, or with a fused rmsnorm an x the post's
+    registration norms (v41_hc_norm)."""
+    from superinfer.mpk.adapters.mirage.runtime.multigpu import AllReduceStrategy_NvshmemOneshotHcPost
+
+    post = w.ar_posts[op.index]
+    nxt = w.posts[post.index]
+    # no x is stored: the post must be its only reader, up to the next op that writes x (the pre_apply)
+    later = w.plan.ops[w.plan.ops.index(op) + 1:]
+    for other in later[:next((i for i, o in enumerate(later) if "x" in o.outputs), len(later))]:
+        if other is not post and any(_DERIVED_INPUTS.get(k, k) == "x" for k in other.inputs):
+            raise WiringError(f"MPK wiring: {_label(op)}'s x is read by {_label(other)} too; MPK_HC_AR_POST=0")
+    b, hc, h = post.outputs["hc_trunk"]
+    assert (b, h) == (rows, cols), (post.outputs["hc_trunk"], rows, cols)
+    trunk, mix, comb = (w.input(post, k) for k in ("hc_trunk", "hc_post_mix", "hc_comb"))
+    pre = w.input(nxt, "hc_pre_mix")
+    trunk_out = w.output(post, "hc_trunk", dims=(b, hc * h))
+    if w.epilogues.get(nxt.index) is None:
+        y = w.output(nxt, "x")
+    else:
+        y = w.pk.new_tensor(dims=(b, h), dtype=w.pkm.bfloat16, name=w._name(post, "ar_x"), io_category="cuda_tensor")
+    w.ar_x[post.index] = y
+    buffer = w.pk.new_tensor(dims=(tasks, w.shard.world * rows * (cols // tasks) + 32), dtype=w.pkm.bfloat16,
+                             name=w._name(op, "oneshot_buffer"), io_category="nvshmem_tensor")
+    AllReduceStrategy_NvshmemOneshotHcPost().register_tasks(
+        w.pk, tensors={"input": x, "buffer": buffer, "trunk": w.pk.view(trunk, [b * hc, h]), "post": mix,
+                       "comb": comb, "pre": pre, "trunk_out": w.pk.view(trunk_out, [b * hc, h]), "y": y},
+        grid_dim=(tasks, 1, 1), block_dim=BLOCK, params=params)
+    w.allreduce_task_count += tasks
+    w.allreduce_strategy = "oneshot"
     w.allreduce_tasks += 1
 
 
@@ -1337,6 +1392,12 @@ def _hc(w: _Wiring, op: Any) -> None:
         comb = w.input(op, "hc_comb")
         w.pk.v41_hc_sinkhorn_layer(comb, w.output(op, "hc_comb", dtype="fp32", dims=(b, hc * hc)), hc=hc,
                                    iters=a["iters"], eps=a["sinkhorn_eps"], **rows)
+    elif op.index in w.ar_x:  # run by the allreduce's tiles (ar_post_fusions): the pre_apply's norm, if any
+        norm = w.epilogues.get(w.posts[op.index].index)
+        if norm is not None:
+            (dst,), (key,) = norm.outputs, norm.weights
+            w.pk.v41_hc_norm_layer(w.ar_x[op.index], w.weight(norm, key), w.output(norm, dst), eps=_eps(w, norm),
+                                   **rows)
     else:  # hc_post: a new trunk buffer, never the one it reads
         b, _, h = op.outputs["hc_trunk"]
         x, trunk, post, comb = (w.input(op, k) for k in ("x", "hc_trunk", "hc_post_mix", "hc_comb"))
@@ -1518,6 +1579,8 @@ class _Wiring:
         self.sinkhorns = sinkhorn_fusions(plan)  # hc_split_mixes index -> the hc_sinkhorn it runs (patch 0034)
         self.ropes = rope_fusions(plan)  # attend_merge index -> the attn_inverse_rope it runs (patch 0036)
         self.stores = store_fusions(plan)  # kv_gather index -> the swa_kv_store it runs (patch 0039)
+        self.ar_posts = ar_post_fusions(plan)  # allreduce index -> the hc_post its tiles run (patch 0044)
+        self.ar_x: dict[int, Any] = {}  # such an hc_post's index -> the x the tiles wrote
         # registrations that add no task: the fused rmsnorms, the hc_pre_applys run by an hc_post, the hc_sinkhorns
         # run by an hc_split_mixes, the attn_inverse_ropes run by an attend_merge and the swa_kv_stores run by a
         # kv_gather

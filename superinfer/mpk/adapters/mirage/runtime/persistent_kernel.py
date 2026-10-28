@@ -3050,6 +3050,15 @@ class PersistentKernel:
         self._v41_task("v41_hc_post_sm90", inputs + [output, y], maps, grid_dim, block_dim,
                        [1] if norm_weight is None else [1, self._f32_bits(eps)])
 
+    def v41_hc_norm_layer(self, y: DTensor, norm_weight: DTensor, output: DTensor, *, eps: float, grid_dim: tuple,
+                          block_dim: tuple):
+        """The rmsnorm v41_hc_post_pre_apply_layer runs as its epilogue, as its own task (patch 0044): y bf16 (B, H),
+        the x an allreduce's tiles wrote (nvshmem_oneshot_allreduce_hc_post), norm_weight bf16 (H,) -> output."""
+        assert y.dtype == norm_weight.dtype == output.dtype == bfloat16
+        row = self._v41_hc_rows(grid_dim, y.dim(0))
+        self._v41_task("v41_hc_norm_sm90", [y, norm_weight, output], [row, (-1, -1, -1), row], grid_dim, block_dim,
+                       [self._f32_bits(eps)])
+
     def splitk_linear_layer(
         self,
         input: DTensor,

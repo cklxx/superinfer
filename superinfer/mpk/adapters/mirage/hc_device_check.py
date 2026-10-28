@@ -7,7 +7,8 @@ hidden size) for the local card with nvcc, runs each task on seeded random input
 the same name in adapters/cpu/runtime.py on the same inputs, stored at the CPU runtime's widths (trunk and x BF16,
 mixes fp32). A fused task is compared with its ops in turn: pre_apply_norm (patch 0021) hc_pre_apply then
 rmsnorm_hopper; post_pre_apply[_norm] (0022) hc_post then those; prenorm_wide (0023) hc_prenorm over --split tasks
-then hc_split_mixes; split_sinkhorn and prenorm_wide_sinkhorn (0034) those then hc_sinkhorn. The bound is one BF16
+then hc_split_mixes; split_sinkhorn and prenorm_wide_sinkhorn (0034) those then hc_sinkhorn; ar_post[_norm] (0044,
+MPK_HC_AR_POST: post_pre_apply per allreduce tile, then its norm task) must give post_pre_apply[_norm]'s bytes. The bound is one BF16
 ulp of the CPU value (2^-7 |want|, at least 1e-6) per rounding the reference cannot pin (two for a fused norm: its
 x, then its output): the device sums in another order. The tasks are SIMT only, so an SM89 card runs them. Prints
 one line per task and `HC-DEVICE-CHECK: PASS|FAIL` with the largest error, or `HC-DEVICE-CHECK: SKIP <why>`
@@ -75,6 +76,7 @@ def build(compiler: str, arch: str, out: Path, *, batch: int, hc: int, hidden: i
     lib = ctypes.CDLL(str(out))
     lib.hc_pre_apply_norm.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_post_pre_apply.argtypes = [ctypes.c_void_p] * 8 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
+    lib.hc_ar_post.argtypes = [ctypes.c_void_p] * 8 + [ctypes.c_float, ctypes.c_int, ctypes.c_int]
     lib.hc_prenorm_wide.argtypes = [ctypes.c_void_p] * 7 + [ctypes.c_float] * 4 + [ctypes.c_int, ctypes.c_int]
     lib.hc_split_sinkhorn.argtypes = [ctypes.c_void_p] * 6 + [ctypes.c_float] * 3 + [ctypes.c_int, ctypes.c_int]
     lib.hc_time.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
@@ -234,6 +236,14 @@ def check(lib: ctypes.CDLL, attrs: dict, batch: int, hidden: int, threads: int, 
         if weight is not None:
             want_y = _stored("x_norm", _KERNELS["rmsnorm_hopper"](rt, norm, {"x": want_y}, 0, 0)["x_norm"])
         compare(fused, "x" if weight is None else "x_norm", y, want_y, before_y, steps=1 if weight is None else 2)
+        # the same post in the allreduce's tiles, then its norm task (MPK_HC_AR_POST, patch 0044): the same bytes
+        out2, y2 = blank(*trunk.shape, dtype=torch.bfloat16), blank(batch, hidden, dtype=torch.bfloat16)
+        run("hc_ar_post", _p(x), _p(trunk), _p(post), _p(comb), _p(pre), None if weight is None else _p(weight),
+            _p(out2), _p(y2), attrs["norm_eps"])
+        for key, got, ref in (("hc_trunk", out2, out), ("x" if weight is None else "x_norm", y2, y)):
+            same = torch.equal(got.view(torch.int16), ref.view(torch.int16))
+            rows.append((fused.replace("hc_post_pre_apply", "hc_ar_post"), f"{key} bytes = {fused}'s",
+                         float((got.double() - ref.double()).abs().max()), 0.0 if same else float("inf")))
     return rows
 
 
@@ -299,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     err, ulps = max(r[0] for r in rows), max(r[1] for r in rows)
     ok = ulps <= 1.0
-    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 12 hc tasks x {len(a.threads.split(','))} block "
+    print(f"HC-DEVICE-CHECK: {'PASS' if ok else 'FAIL'} sm_{arch}, 14 hc tasks x {len(a.threads.split(','))} block "
           f"sizes{', fused tasks one per row' if a.row_tasks else ''}, hc_mult {attrs['hc_mult']}, hidden {hidden}, "
           f"R {a.batch} rows"
           f"{'' if a.active is None else f' (step of {a.active}, rows past it unchanged)'}: max |d| {err:.3e}, "

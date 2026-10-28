@@ -25,6 +25,8 @@
 // post_pre_apply  post, then the next site's pre_apply (NORM: with its rmsnorm, as pre_apply_norm) on trunk', in one
 //            task (patch 0022; wire.py fuses an hc_post the plan follows with that pre_apply): x' from the T-rounded
 //            trunk' as a separate pre_apply would read it
+// post_pre_apply_col / norm  post_pre_apply per column in the oneshot allreduce's tiles, then its rmsnorm as its own
+//            task (patch 0044, wire.py MPK_HC_AR_POST): the same bits as post_pre_apply_norm
 // One task each, grid (1, 1, 1), any blockDim.x that is a multiple of 32; no shared memory. The elementwise tasks
 // (pre_apply, post and their fusions) take 8 lanes of hidden per thread in 16-byte loads and stores.
 // rows (default BATCH): the rows this step holds. A plan of BATCH > 1 rows (chunked prefill, DSpark verify) passes
@@ -78,10 +80,10 @@ __device__ __forceinline__ void v41_hc_store8(T *p, float const (&v)[8]) {
   *reinterpret_cast<uint4 *>(p) = u;
 }
 
-// rmsnorm of the row y (HIDDEN values of T, written by this block) in place, as rms_norm_hopper_impl: every warp
-// sums the squares itself (no shared memory), then each thread scales its 8-lane vectors
+// rmsnorm of the row y (HIDDEN values of T) into out, as rms_norm_hopper_impl: every warp sums the squares itself
+// (no shared memory), then each thread scales its 8-lane vectors. out may be y (v41_hc_norm_row).
 template <typename T, int HIDDEN>
-__device__ __forceinline__ void v41_hc_norm_row(T *y, T const *weight, float eps) {
+__device__ __forceinline__ void v41_hc_norm_row_to(T const *y, T *out, T const *weight, float eps) {
   int const lane = threadIdx.x % 32;
   __syncthreads();
   float ss = 0.0f;
@@ -103,7 +105,26 @@ __device__ __forceinline__ void v41_hc_norm_row(T *y, T const *weight, float eps
     for (int e = 0; e < 8; e++) {
       v[e] *= rms * w[e];
     }
-    v41_hc_store8(y + j, v);
+    v41_hc_store8(out + j, v);
+  }
+}
+
+// the row y, written by this block, normed in place
+template <typename T, int HIDDEN>
+__device__ __forceinline__ void v41_hc_norm_row(T *y, T const *weight, float eps) {
+  v41_hc_norm_row_to<T, HIDDEN>(y, y, weight, eps);
+}
+
+// norm (patch 0044): the rmsnorm of the x an allreduce's tiles wrote (v41_hc_post_pre_apply_col), the same code as
+// post_pre_apply's NORM epilogue, so its output has the same bits. y and out [BATCH, HIDDEN] T, weight [HIDDEN] T.
+template <typename T, int BATCH, int HIDDEN>
+__device__ __forceinline__ void v41_hc_norm_hopper_impl(void const *y_ptr, void const *weight_ptr, void *out_ptr,
+                                                        float eps, int rows = BATCH) {
+  static_assert(HIDDEN % 8 == 0, "whole 16-byte vectors");
+  for (int b = 0; b < rows; b++) {
+    v41_hc_norm_row_to<T, HIDDEN>(static_cast<T const *>(y_ptr) + static_cast<size_t>(b) * HIDDEN,
+                                  static_cast<T *>(out_ptr) + static_cast<size_t>(b) * HIDDEN,
+                                  static_cast<T const *>(weight_ptr), eps);
   }
 }
 
@@ -426,6 +447,28 @@ __device__ __forceinline__ void v41_hc_post_hopper_impl(void const *x_ptr, void 
       }
     }
   }
+}
+
+// post_pre_apply of one column of row b from that column's x, trunk[s] at tv[s] (patch 0044: an allreduce tile runs
+// it on each column it sums, nvshmem_oneshot_allreduce_hc_post): lane e's arithmetic in
+// v41_hc_post_pre_apply_hopper_impl, so trunk' (trunk_out[o * stride]) and y (*y, before the norm) are the same bits.
+template <typename T, int HC>
+__device__ __forceinline__ void v41_hc_post_pre_apply_col(float xv, float const (&tv)[HC], float const *post,
+                                                          float const *comb, float const *pre, int b, T *trunk_out,
+                                                          size_t stride, T *y) {
+  float acc = 0.0f;
+#pragma unroll
+  for (int o = 0; o < HC; o++) {
+    float t = post[b * HC + o] * xv;
+#pragma unroll
+    for (int s = 0; s < HC; s++) {
+      t += comb[(b * HC + s) * HC + o] * tv[s];
+    }
+    t = static_cast<float>(T(t));  // as stored: the pre_apply reads trunk'
+    acc += pre[b * HC + o] * t;
+    trunk_out[o * stride] = T(t);
+  }
+  *y = T(acc);
 }
 
 template <typename T, int BATCH, int HC, int HIDDEN, bool NORM>
