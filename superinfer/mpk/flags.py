@@ -362,6 +362,13 @@ REGISTRY: tuple[Flag, ...] = (
         off_identity="bit-identical: the split is exact, moe_device_check compares it against the static split (d052e44c)",
     ),
     Flag(
+        name="MPK_MOE_SPLIT_WIDTH",
+        default="whole",
+        owner="si-world4",
+        changes="whole: preserve the active split's whole-output ROWS; grid: use one grid.y tile's ROWS (0058), with the same launch grid",
+        off_identity="bit-identical: whole preserves the pre-0058 emitted source and task graph; moe_device_check --inter 576 --split-emission compares whole/grid/unsplit at TP R6 across 18 cases",
+    ),
+    Flag(
         name="MPK_NEXT_PREFETCH",
         default="0",
         owner="si-world4",

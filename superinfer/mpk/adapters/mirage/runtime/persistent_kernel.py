@@ -2824,10 +2824,26 @@ class PersistentKernel:
                        [self._V41_PACKED_FORMATS[fmt], int(rows_bounded)]
                        + ([_f32_bits(eps)] if eps is not None else []))
 
-    def v41_moe_packed_layer(self, input: DTensor, weight: DTensor, scale: DTensor, moe_routing_indices: DTensor,
-                             moe_mask: DTensor, output: DTensor, grid_dim: tuple, block_dim: tuple, fmt: str,
-                             w13: bool, expert_lo: int = 0, rows_bounded: bool = False, act: bool = False,
-                             limit: float = 0.0, act_quant: bool = False, split: bool = False):
+    def v41_moe_packed_layer(
+        self,
+        input: DTensor,
+        weight: DTensor,
+        scale: DTensor,
+        moe_routing_indices: DTensor,
+        moe_mask: DTensor,
+        output: DTensor,
+        grid_dim: tuple,
+        block_dim: tuple,
+        fmt: str,
+        w13: bool,
+        expert_lo: int = 0,
+        rows_bounded: bool = False,
+        act: bool = False,
+        limit: float = 0.0,
+        act_quant: bool = False,
+        split: bool = False,
+        split_rows: int = 0,
+    ) -> None:
         """Routed experts on packed weights. input bf16 (B, K) for w13, (B, topk, K) for w2; weight uint8
         (experts, N, K or K / 2); scale uint8 (experts, N, K / 32); routing int32 (experts, B); mask int32
         (experts + 1,); output bf16 (B, topk, N). grid (expert stride, column tasks): task x walks the active
@@ -2838,7 +2854,8 @@ class PersistentKernel:
         reads its gate rows and their up rows N / 2 later from the whole weight (patch 0027). act_quant (act, FP4):
         x quantized as the release's linear() does, E4M3 per 32 with a UE8M0 scale (patch 0045). split (act, FP4):
         MPK_MOE_SPLIT=active (patch 0049), the tasks cut the step's useful experts by v41_moe_split_chunk and a task's
-        columns come at run time, so the output is the whole act, not grid.y's slice of it."""
+        columns come at run time, so the output is the whole act, not grid.y's slice of it. split_rows: optional
+        active-split width (0058); zero keeps the whole-output width, otherwise it must equal one grid.y tile."""
         assert weight.num_dims == 3 and scale.num_dims == 3 and output.num_dims == 3
         assert input.num_dims == (2 if w13 else 3) and output.dim(2) % grid_dim[1] == 0 and grid_dim[2] == 1
         k = input.dim(input.num_dims - 1)
@@ -2861,9 +2878,14 @@ class PersistentKernel:
             assert act and fmt == "fp4", "act_quant and the active split are on the W13 + SwiGLU mma path"
             params += [0, int(act_quant)]
         if split:
-            assert output.dim(2) % 32 == 0 and grid_dim[1] > 0 and output.dim(2) % grid_dim[1] == 0, \
-                (output.shape, grid_dim)
+            assert output.dim(2) % 32 == 0 and grid_dim[1] > 0 and output.dim(2) % grid_dim[1] == 0, (output.shape, grid_dim)
             params += [1]
+        assert split_rows == 0 or (split and split_rows > 0 and split_rows % 32 == 0 and split_rows * grid_dim[1] == output.dim(2)), (
+            split_rows,
+            grid_dim,
+        )
+        if split_rows:
+            params += [split_rows]
         self._v41_task("v41_moe_packed_sm90", tensors, maps, grid_dim, block_dim, params)
 
     def v41_moe_w2_combine_layer(self, input: DTensor, weight: DTensor, scale: DTensor,

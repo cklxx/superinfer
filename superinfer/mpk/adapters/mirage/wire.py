@@ -1135,13 +1135,36 @@ def _moe_packed(w: _Wiring, op: Any, x: Any, operand: tuple[Any, Any, str], out:
     # patch 0049: the tasks cut the step's useful experts instead of one mask entry and a fixed width each. It pays
     # only above stride 6 (measured: R1 at stride 6 gains nothing, the scan adds ~0.3 us warm; R6 at stride 36 is
     # 35.0 -> 25.8 us bf16 at 21 distinct experts, and +2 us at the n = 36 worst case). MPK_MOE_SPLIT_ACTIVE=0: off.
-    active = act and fmt == "fp4" and stride > 6 and rows % 32 == 0 and out.dim(2) % rows == 0 \
+    active = (
+        act
+        and fmt == "fp4"
+        and stride > 6
+        and rows % 32 == 0
+        and out.dim(2) % rows == 0
         and os.environ.get("MPK_MOE_SPLIT_ACTIVE", "1") != "0"
-    w.pk.v41_moe_packed_layer(input=x, weight=codes, scale=scale, moe_routing_indices=routing,
-                              moe_mask=w.input(op, "moe_mask"), output=out,
-                              grid_dim=(stride, out.dim(2) // rows, 1), block_dim=BLOCK, fmt=fmt, w13=w13,
-                              expert_lo=w.expert_lo, rows_bounded=_rows(w), act=act, limit=w.swiglu_limit,
-                              act_quant=_act_quant(), split=active)
+    )
+    width = os.environ.get("MPK_MOE_SPLIT_WIDTH", "whole")
+    if width not in ("whole", "grid"):
+        raise WiringError(f"MPK_MOE_SPLIT_WIDTH={width!r}: whole (default) or grid")
+    w.pk.v41_moe_packed_layer(
+        input=x,
+        weight=codes,
+        scale=scale,
+        moe_routing_indices=routing,
+        moe_mask=w.input(op, "moe_mask"),
+        output=out,
+        grid_dim=(stride, out.dim(2) // rows, 1),
+        block_dim=BLOCK,
+        fmt=fmt,
+        w13=w13,
+        expert_lo=w.expert_lo,
+        rows_bounded=_rows(w),
+        act=act,
+        limit=w.swiglu_limit,
+        act_quant=_act_quant(),
+        split=active,
+        split_rows=rows if active and width == "grid" else 0,
+    )
 
 
 def _combine_fusion(w: _Wiring, op: Any) -> tuple[Any, Any, Any] | None:
