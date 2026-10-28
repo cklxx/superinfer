@@ -22,8 +22,16 @@ repo at the pinned revision (model.py, tilelang kernels, convert.py). scripts/no
             and at every position the draft block the release's forward_spec proposes from there
             [--routes F]: also every MoE gate's routed experts, per decode forward (the backbone) and per
             forward_spec call (the draft layers)
+            [--alts N --branch-depth D]: also, per draft call, each position's top-N ids ("top") and the branches
+            (`branch_chains`): at each position b < D, the rank 2..N id there, then greedy on through the block with
+            the Markov head re-chained from it (no extra draft pass; the base logits are the call's own)
     tau     --result OUT --k 1 2 4 5         the speculative loop over those drafts at each k: one
             `DSPARK-ACCEPT: k=<k> tau=<x> per-token=<p> over <n> steps` line each, then the summary line
+    tree    --result OUT --tree K,B,L ...     tree verify over accept --alts's branches: a main chain of K plus, at
+            each of the first B positions, the rank 2..N alternatives with L ids each (the alternative and L - 1 of
+            its continuation, capped at the block); per shape `DSPARK-TREE: K,B,L rows=<r> tau=<x>` and how often an
+            alternative was taken. `--confidence` adds the confidence-cut sweep (`confcut`)
+    treetest                                  a synthetic self-test of branch_chains and the tree loop (no GPU)
     routes  --result OUT --routes F --k 5    distinct routed experts per layer in a k + 1 row verify pass (and per EP
             rank), against the k + 1 rows x top-k slots it routes: what grouping the experts' tasks by expert saves
     indexcap --ref REF --ckpt DIR --layers N --layer L --prompt F --to DIR    (under torchrun)
@@ -497,17 +505,24 @@ def accept(a) -> int:
         out, _, hidden = model.forward(tokens, 0)
         greedy = [int(out[0])]
         model.forward_spec(tokens[:, 0], hidden, 0)  # the prefill seeds every draft layer's window
-        drafts, confidence = [], []
+        drafts, confidence, top, branches = [], [], [], []
 
         main, spec = routes["main"].setdefault(p["name"], []), routes["draft"].setdefault(p["name"], [])
 
         def draft(pos: int, h, nxt: int) -> None:
             phase[0] = {}
-            ids, _, conf = model.forward_spec(torch.tensor([nxt]), h, pos)
+            ids, logits, conf = model.forward_spec(torch.tensor([nxt]), h, pos)
             spec.append(phase[0])
             phase[0] = None
             drafts.append(ids[0, 1:].tolist())
             confidence.append([round(c, 4) for c in conf[0].float().tolist()])  # the head's raw scores
+            if a.alts > 1:  # every rank runs it: the Markov head's embedding and head are collectives
+                markov = model.mtp[-1].markov_head
+                with torch.inference_mode():
+                    t, b = branch_chains(logits[0].float(), ids[0].tolist(),
+                                         lambda i: markov(torch.tensor([i]))[0][0].float(), a.alts, a.branch_depth)
+                top.append(t)
+                branches.append(b)
 
         draft(n - 1, hidden[:, -1:], greedy[0])
         for t in range(a.out - 1):
@@ -518,15 +533,139 @@ def accept(a) -> int:
             greedy.append(int(out[0]))
             draft(n + t, hidden, greedy[-1])
         results.append({"name": p["name"], "prompt": n, "greedy": greedy, "drafts": drafts,
-                        "confidence": confidence})
+                        "confidence": confidence, **({"top": top, "branches": branches} if a.alts > 1 else {})})
         if rank == 0:
             print(f"accept: {p['name']}: {n} in, {len(greedy)} out", flush=True)
     if rank == 0:
-        a.to.write_text(json.dumps({"rev": REV, "block": block, "prompts": results}) + "\n")
+        a.to.write_text(json.dumps({"rev": REV, "block": block, "prompts": results,
+                                    **({"alts": a.alts, "branch_depth": a.branch_depth} if a.alts > 1 else {})}) + "\n")
         if a.routes:
             a.routes.write_text(json.dumps(routes) + "\n")
     dist.destroy_process_group()
     return 0
+
+
+def branch_chains(logits, ids: list, bias, alts: int, depth: int) -> tuple[list, list]:
+    """One draft call's alternatives. logits [block, vocab] as forward_head returns them (position i's head logits
+    plus the Markov bias of ids[i], the chain's input there); ids [block + 1], the input and the greedy chain;
+    bias(t) -> [vocab], the Markov head's logit bias after id t. Returns (top, branches): top[i] the top-`alts` ids
+    of position i; branches[b * (alts - 1) + r - 1] for b < depth, r = 1..alts-1: the block's ids with position b
+    replaced by top[b][r] and positions after it greedy on logits[i] - bias(ids[i]) + bias(previous id). The
+    subtraction recovers the head logits to fp32 rounding, so a near tie can go either way."""
+    block = logits.shape[0]
+    top = [logits[i].topk(alts).indices.tolist() for i in range(block)]
+    branches = []
+    for b in range(min(depth, block)):
+        for r in range(1, alts):
+            chain = ids[1:b + 1] + [top[b][r]]
+            for i in range(b + 1, block):
+                chain.append(int((logits[i] - bias(ids[i]) + bias(chain[-1])).argmax()))
+            branches.append(chain)
+    return top, branches
+
+
+def tree_loop(x: dict, k: int, b: int, length: int, alts: int) -> tuple[int, int, int]:
+    """One prompt's speculative loop over a tree: the main chain's first k drafts and, at each position m < b, the
+    rank 2..alts branches' ids m .. m + length - 1 (capped at k). A step accepts the main chain's matching prefix m;
+    when it stops short at m < b, the branch at m that matches longest adds its matching ids. Returns (steps,
+    accepted ids, steps that took a branch)."""
+    g, d, br = x["greedy"], x["drafts"], x.get("branches")
+    j = steps = accepted = took = 0
+    while j + k < len(g):
+        m = next((i for i in range(k) if d[j][i] != g[j + 1 + i]), k)
+        extra = 0
+        if m < min(b, k) and br is not None:
+            for r in range(alts - 1):
+                ids = br[j][m * (alts - 1) + r][m:min(m + length, k)]
+                extra = max(extra, next((i for i in range(len(ids)) if ids[i] != g[j + 1 + m + i]), len(ids)))
+        steps, accepted, took = steps + 1, accepted + m + extra, took + (extra > 0)
+        j += m + extra + 1
+    return steps, accepted, took
+
+
+def tree(a) -> int:
+    r = json.loads(a.result.read_text())
+    runs, alts = r["prompts"], r.get("alts", 1)
+    if alts < 2 or any("branches" not in x for x in runs):
+        print("DSPARK-TREE: FAIL the accept result has no branches (accept --alts N --branch-depth D)")
+        return 1
+    for shape in a.tree:
+        k, b, length = (int(v) for v in shape.split(","))
+        if b > r["branch_depth"] or k > r["block"]:
+            print(f"DSPARK-TREE: {shape} not run: branches go to depth {r['branch_depth']}, block {r['block']}")
+            continue
+        res = [tree_loop(x, k, b, length, alts) for x in runs]
+        steps, acc, took = (sum(v[i] for v in res) for i in range(3))
+        rows = 1 + k + (alts - 1) * sum(min(length, k - m) for m in range(min(b, k)))
+        per = "; ".join(f"{x['name']} {(v[1] + v[0]) / v[0]:.2f}" for x, v in zip(runs, res, strict=True) if v[0])
+        print(f"DSPARK-TREE: {k},{b},{length} rows={rows} tau={(acc + steps) / steps:.3f} over {steps} steps, "
+              f"a branch taken on {took} ({took / steps:.3f}); per prompt {per}")
+    if a.confidence:
+        confcut(runs, r["block"], a.confidence)
+    return 0
+
+
+def confcut(runs: list, block: int, thresholds: list) -> None:
+    """The adaptive block length a confidence cut gives: each step drafts the block's first n ids, n the positions
+    before the first whose confidence score falls below the threshold (at least 1), and accepts the matching prefix.
+    Per threshold `DSPARK-CONFCUT: thr=<t> tau=<x> mean rows=<1 + mean n>`, the drafts histogram and tau per prompt; a kernel whose step
+    cost follows its live rows turns that into ms (the R-slope of the DSpark profile)."""
+    scores = sorted(v for x in runs for c in x["confidence"] for v in c)
+    if scores:
+        q = [scores[int(f * (len(scores) - 1))] for f in (0.1, 0.25, 0.5, 0.75, 0.9)]
+        print(f"DSPARK-CONFCUT: raw scores p10/p25/p50/p75/p90 {' / '.join(f'{v:.3g}' for v in q)} (pick thresholds there)")
+    for thr in thresholds:
+        steps = acc = 0
+        hist = [0] * (block + 1)
+        per = []
+        for x in runs:
+            g, d, c = x["greedy"], x["drafts"], x["confidence"]
+            j = s0 = a0 = 0
+            while j + block < len(g):
+                n = next((i for i in range(block) if c[j][i] < thr), block) or 1
+                m = next((i for i in range(n) if d[j][i] != g[j + 1 + i]), n)
+                steps, acc, hist[n] = steps + 1, acc + m, hist[n] + 1
+                s0, a0 = s0 + 1, a0 + m
+                j += m + 1
+            per.append(f"{x['name']} {(a0 + s0) / s0:.2f}" if s0 else f"{x['name']} -")
+        rows = sum((n + 1) * h for n, h in enumerate(hist)) / steps if steps else 0.0
+        print(f"DSPARK-CONFCUT: thr={thr} tau={(acc + steps) / max(steps, 1):.3f} mean rows={rows:.2f} over {steps} "
+              f"steps; drafts per step {' '.join(f'{n}:{h}' for n, h in enumerate(hist) if h)}; per prompt {'; '.join(per)}")
+
+
+def treetest(a) -> int:
+    """branch_chains against chains built directly from known head logits and Markov biases, and tree_loop on a
+    hand-made prompt whose taus are known."""
+    import torch
+
+    g = torch.Generator().manual_seed(0)
+    vocab, block = 50, 5
+    head = torch.randn(block, vocab, generator=g)
+    table = torch.randn(vocab, vocab, generator=g) * 0.5  # bias(t) = table[t]
+    ids = [7]
+    logits = torch.empty(block, vocab)
+    for i in range(block):  # forward_head: logits[i] = head[i] + bias(ids[i]), the greedy chain
+        logits[i] = head[i] + table[ids[i]]
+        ids.append(int(logits[i].argmax()))
+    top, branches = branch_chains(logits, ids, lambda t: table[t], 3, 2)
+    bad = 0
+    for b in range(2):
+        for r in range(1, 3):
+            want = ids[1:b + 1] + [int((head[b] + table[ids[b]]).topk(3).indices[r])]
+            for i in range(b + 1, block):
+                want.append(int((head[i] + table[want[-1]]).argmax()))
+            bad += branches[b * 2 + r - 1] != want
+    # a prompt of 12 ids: drafts right for 2 then wrong; every rank-2 branch is right, so the one at the miss adds 2
+    greedy = list(range(100, 112))
+    drafts = [[greedy[j + 1 + i] if i < 2 and j + 1 + i < 12 else -1 for i in range(block)] for j in range(12)]
+    alt = [[[greedy[j + 1 + i] if j + 1 + i < 12 else -1 for i in range(block)] for _ in range(3)] for j in range(12)]
+    x = {"greedy": greedy, "drafts": drafts, "branches": alt}
+    plain = tree_loop({"greedy": greedy, "drafts": drafts}, 4, 0, 1, 2)
+    with_tree = tree_loop(x, 4, 3, 2, 2)  # branches at positions 0..2, so the miss at 2 has one
+    ok = bad == 0 and plain == (3, 6, 0) and with_tree == (2, 8, 2)
+    print(f"TREE-SELFTEST: {'PASS' if ok else 'FAIL'} branch_chains {4 - bad} of 4 branches equal the direct chains; "
+          f"tree_loop plain {plain} (want (3, 6, 0)), tree {with_tree} (want (2, 8, 2))")
+    return 0 if ok else 1
 
 
 def tau(a) -> int:
@@ -663,6 +802,13 @@ def main(argv=None) -> int:
         s.add_argument(f"--{name}", type=Path, required=True)
     s.add_argument("--out", type=int, default=256)
     s.add_argument("--routes", type=Path, help="every gate's routed experts per decode forward and draft call")
+    s.add_argument("--alts", type=int, default=1, help="top-N ids per draft position and rank 2..N branches")
+    s.add_argument("--branch-depth", type=int, default=2, help="positions the branches start at: 0 .. D-1")
+    s = sub.add_parser("tree")
+    s.add_argument("--result", type=Path, required=True, help="accept's OUT, run with --alts")
+    s.add_argument("--tree", nargs="+", default=["5,0,1", "4,1,1", "4,1,2", "4,2,2", "5,1,2"], help="K,B,L shapes")
+    s.add_argument("--confidence", type=float, nargs="*", default=[], help="confidence-cut thresholds")
+    sub.add_parser("treetest")
     s = sub.add_parser("tau")
     s.add_argument("--result", type=Path, required=True)
     s.add_argument("--k", type=int, nargs="+", default=[1, 2, 4, 5])
@@ -673,7 +819,8 @@ def main(argv=None) -> int:
     s.add_argument("--world", type=int, default=MP, help="EP ranks: rank r holds experts [r E/world, (r+1) E/world)")
     a = p.parse_args(argv)
     commands = {"fetch": fetch, "prompt": prompt, "convert": convert, "run": run, "judge": judge, "dspark": dspark,
-                "prompts": prompts, "accept": accept, "tau": tau, "routes": routes, "indexcap": indexcap}
+                "prompts": prompts, "accept": accept, "tau": tau, "routes": routes, "indexcap": indexcap,
+                "tree": tree, "treetest": treetest}
     return commands[a.cmd](a)
 
 
