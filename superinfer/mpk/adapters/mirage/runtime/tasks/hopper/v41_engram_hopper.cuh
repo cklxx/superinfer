@@ -63,17 +63,22 @@ __device__ __forceinline__ float v41_engram_ue8m0(uint32_t s) {
   return s ? __int_as_float(static_cast<int>(s << 23)) : __int_as_float(0x00400000);
 }
 
-template <typename T, int BATCH, int IDS, int DIM, bool PACKED, int ROW_START>
+template <typename T, int BATCH, int IDS, int DIM, bool PACKED, int ROW_START, int TABLE_ROWS>
 __device__ __forceinline__ void v41_engram_gather_host_hopper_impl(void const *ids_ptr,
                                                                    void const *table_ptr,
                                                                    void const *scale_ptr,
                                                                    void *rows_ptr) {
   static_assert(!PACKED || DIM % 32 == 0, "an FP8 row has one scale per 32 columns");
+  static_assert(TABLE_ROWS > 0 && ROW_START >= 0, "a gather needs a nonempty table range");
   int const *ids = static_cast<int const *>(ids_ptr);
   T *rows = static_cast<T *>(rows_ptr);
   for (int i = threadIdx.x; i < BATCH * IDS * DIM; i += blockDim.x) {
     int const id = ids[i / DIM], col = i % DIM;
     float value = 0.0f;
+    if (id != -1 && (id < ROW_START || static_cast<long long>(id) - ROW_START >= TABLE_ROWS)) {
+      // Always active under -DNDEBUG; trap avoids an unchecked read or a silent zero row.
+      asm volatile("trap;");
+    }
     if (id >= 0) {
       size_t const row = static_cast<size_t>(id - ROW_START);
       if (PACKED) {
