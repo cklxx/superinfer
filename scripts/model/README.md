@@ -12,9 +12,13 @@ kernel's static queues do. Every number it prints is MODEL; a measurement replac
   (docs/core-standards.md C10).
 - `tables/h200-run3-r1.tsv`: run 3's H200 in-graph per-kind medians, the base prices. MEASURED on 4xH200 NVL,
   fdebdb2, rank 0, R1, 95 iterations, prompt 64 + 32 tokens. That is a short context, not C9's 2048.
-- `tables/sm89-cold-r{1,5,6,8}.tsv`: per-task us at 1/5/6/8 rows. The prices are mixed: mostly sm_89 cold-L2
+- `tables/sm89-cold-r{1,2,3,4,5,6,8}.tsv`: per-task us at 1..6 and 8 rows. The prices are mixed: mostly sm_89 cold-L2
   measurements, plus MODEL proxies (the allreduce rows, interpolated rows, derived rows) and ESTIMATEs. Each row's
   `source` column says which it is, and names the measurement where there is one.
+  R2-R4 (si-manifest, 2026-10-28) re-ran the same historical harnesses in one later session. Their linear rows sit
+  below R1's and R5's (q_b R1 9.93 / R2 7.71 / R5 10.27 us), and that session had no R1 / R5 control, so an R2-R4
+  price minus R1's can come out negative. Session drift or a cache / shape effect: not known. R2-R4 are provisional
+  until R1..R8 are re-run in one session; r6sim uses the rows as they are (no clamp).
 - `tables/assumed-zero.tsv`: kinds priced 0 us on purpose (single bookkeeping tasks), each with its reason.
 - `r6sim.py` FAILs on a `--set` key that names no kind of the graph, on a kind with no price (it was silently 0),
   and on row counts the tables lack, so none of these can pass silently. `--selftest` checks the path walk.
