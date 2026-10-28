@@ -169,6 +169,8 @@ step 19. Run 3's node vanished with 1 GB uncollected. Each step's log starts wit
 A file the log names stands for its directory, so accept's PULL line names `REF_HOME/runs/accept-<time>/` with
 accept.json and routes.json (run 3's accept.json was never pulled). The final collect also carries
 `REF_HOME/runs` as `ref-runs/`, without checkpoints.
+The background jobs have no step of their own: before the summary, `PULL background: …` names convert.log,
+tp-cache.log, act-quant.log and `<run>/act-quant/` (the L2, L4 and L4-kv json the act_quant scoring reads).
 
 The estimates add up to 200 min without the three budget-gated steps (accept, ref-full, bench-local) and 310 min with
 them. Copying the source in and pulling the tarball out add about 15 min. At $23.93/h that is about $86 (215 min) or
