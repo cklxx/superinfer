@@ -2,6 +2,12 @@
 
 Run all commands below from the repository root. See [README.md](README.md) for environment setup.
 
+## Core standards
+
+Changes to the MPK core (`superinfer/mpk/`, the device task headers, `scripts/mirage-native-patches/`, the gate and node
+scripts) follow [docs/core-standards.md](docs/core-standards.md): every rule there is enforced by the gate, the merge
+script or the merge review.
+
 ## Code formatting
 
 Before committing, format the modified code and pass the corresponding checks.
