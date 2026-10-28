@@ -26,6 +26,9 @@
 // reset: no pack, no sum), pack-put (the oneshot's pack, put, wait and reset, no sum) and full (the oneshot), one
 // `NVSHMEM-ALPHA <variant>: <us> p50 (<us> pipelined)` line each, then `NVSHMEM-ALPHA-SPLIT: PASS|FAIL ...` with
 // pack = pack-put - put and sum = full - pack-put; full's sums are checked, put and pack-put write no dst.
+// `ll` (argv[1], nvshmem-alpha.sh --variant ll) times only the oneshot, with this build's exchange: built with
+// -DMPK_AR_LL (patch 0056) it is the LL protocol, else put + signal. One `NVSHMEM-ALPHA oneshot-<ll|put>: <us> p50
+// (<us> pipelined), max |err| <e> ...` line; nvshmem-alpha.sh runs both builds and prints NVSHMEM-ALPHA-LL.
 #include "../superinfer/mpk/adapters/mirage/harness_launch.cuh"
 
 #include <mpi.h>
@@ -153,7 +156,12 @@ static void launch_allgather(int pe, __nv_bfloat16 *src, __nv_bfloat16 *dst, __n
 
 // oneshot: block k on tile k of each row, (row, tile)'s buffer slice [WORLD * TILE + 32] (the signal last, zeroed once:
 // the task resets it after its wait).
-constexpr size_t oneshot_slice(int world) { return size_t(world) * TILE + 32; }
+#ifdef MPK_AR_LL
+constexpr int ONESHOT_SLOTS = 5;  // the slots, then the LL words (wire.py _oneshot_buffer: 1 + AR_LL_WORDS)
+#else
+constexpr int ONESHOT_SLOTS = 1;
+#endif
+constexpr size_t oneshot_slice(int world) { return size_t(world) * TILE * ONESHOT_SLOTS + 32; }
 
 template <int WORLD, int ME, bool CHAIN>
 __global__ void oneshot(__nv_bfloat16 *src, __nv_bfloat16 *dst, __nv_bfloat16 *obuf) {
@@ -372,6 +380,34 @@ int main(int argc, char **argv) {
              ok ? "PASS" : "FAIL", npes, HIDDEN, TEAMS, r[0][0].p50_us, r[1][0].p50_us, r[2][0].p50_us,
              r[1][0].p50_us - r[0][0].p50_us, r[2][0].p50_us - r[1][0].p50_us, fmaxf(r[2][0].err, r[2][1].err),
              ROUNDS, ALLREDUCES);
+      fflush(stdout);
+    }
+    nvshmem_barrier_all();
+    nvshmem_finalize();
+    MPI_Finalize();
+    return 0;
+  }
+
+  if (argc > 1 && std::string(argv[1]) == "ll") {  // the oneshot alone, this build's exchange (--variant ll)
+    verdict_tag = "NVSHMEM-ALPHA-LL";
+    if (npes != 2 && npes != 4 && npes != 8) return fail(rank, std::to_string(npes) + " PEs: ll times 2, 4 or 8");
+    Result r[2];  // [schedule]
+    for (int pipelined = 0; pipelined < 2; pipelined++) {
+      auto run = [&](int) {
+#define MPK_LL_WORLD(W)                                                   \
+  case W:                                                                 \
+    if (pipelined) launch_oneshot<W, false>(pe, src, dst, obuf);          \
+    else launch_oneshot<W, true>(pe, src, dst, obuf);                     \
+    break;
+        switch (npes) { MPK_LL_WORLD(2) MPK_LL_WORLD(4) MPK_LL_WORLD(8) }
+#undef MPK_LL_WORLD
+      };
+      if (timed(rank, npes, HIDDEN, dst, run, r[pipelined])) return 1;
+    }
+    if (rank == 0) {
+      printf("NVSHMEM-ALPHA oneshot-%s: %.3f us p50 (%.3f pipelined), max |err| %g over %d rounds x %d allreduces, "
+             "%d PEs, 1x%d bf16 (%d tiles)\n", ONESHOT_SLOTS > 1 ? "ll" : "put", r[0].p50_us, r[1].p50_us,
+             fmaxf(r[0].err, r[1].err), ROUNDS, ALLREDUCES, npes, HIDDEN, TEAMS);
       fflush(stdout);
     }
     nvshmem_barrier_all();

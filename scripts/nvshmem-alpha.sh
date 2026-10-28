@@ -22,6 +22,10 @@
 # --variant split times the oneshot's phases at tile 128 in one launch instead (nvshmem-alpha.cu, split): put, pack-put
 # and full, one `NVSHMEM-ALPHA <variant>: <us> p50 (<us> pipelined)` line each, then the last line
 #   NVSHMEM-ALPHA-SPLIT: PASS|FAIL <PEs> PEs, ... put <us>, pack-put <us>, full <us>: pack <us>, sum <us>; ...
+# --variant ll times the oneshot (tile 128) twice, built as the megakernel's put + signal exchange and with
+# -DMPK_AR_LL (patch 0056, the LL protocol), a `NVSHMEM-ALPHA oneshot-put|ll: ...` line each, then the last line
+#   NVSHMEM-ALPHA-LL: PASS|FAIL <PEs> PEs, oneshot 1x5120 bf16 latency p50: put <us>, LL <us> (<+us>); pipelined ...
+# PASS when both builds' sums are exact; its log is <out>/run-ll-<put|ll>.log.
 # no report, no NVSHMEM-ALPHA / -ONESHOT / -JSON lines, no ALPHA_TILES; its log is <out>/run-split.log.
 # The NVSHMEM and MPI directories resolve as the megakernel's compile does (superinfer.mpk.adapters.mirage.compile_paths).
 set -uo pipefail
@@ -34,14 +38,18 @@ compile_only=0 variant=
 while [ $# -gt 0 ]; do
   case "$1" in
     --compile-only) compile_only=1 ;;
-    --variant) [ "${2:-}" = split ] || { say "FAIL usage: $0 [--variant split] [--compile-only]"; exit 2; }
-               variant=split; shift ;;
-    *) say "FAIL usage: $0 [--variant split] [--compile-only]"; exit 2 ;;
+    --variant) [ "${2:-}" = split ] || [ "${2:-}" = ll ] \
+                 || { say "FAIL usage: $0 [--variant split|ll] [--compile-only]"; exit 2; }
+               variant=$2; shift ;;
+    *) say "FAIL usage: $0 [--variant split|ll] [--compile-only]"; exit 2 ;;
   esac
   shift
 done
 if [ "$variant" = split ]; then
   say() { echo "NVSHMEM-ALPHA-SPLIT: $*"; }
+  ALPHA_TILES=128
+elif [ "$variant" = ll ]; then
+  say() { echo "NVSHMEM-ALPHA-LL: $*"; }
   ALPHA_TILES=128
 fi
 NVCC=${CUDA_HOME:+$CUDA_HOME/bin/}nvcc
@@ -52,9 +60,9 @@ read -r NVSHMEM_INC NVSHMEM_LIB MPI_INC MPI_LIB <<< "$paths"
 OUT=${ALPHA_DIR:-$(mktemp -d "$TMPDIR/nvshmem-alpha.XXXXXX")}
 mkdir -p "$OUT"
 read -r -a TILES <<< "${ALPHA_TILES:-128}"
-build() {  # build TILE -> $OUT/nvshmem-alpha-<TILE>
-  local bin=$OUT/nvshmem-alpha-$1 log=$OUT/nvcc-$1.log
-  if ! "$NVCC" "$ROOT/scripts/nvshmem-alpha.cu" -o "$bin" -DALPHA_TILE="$1" -O3 -std=c++17 -rdc=true -ccbin=mpic++ \
+build() {  # build TILE [SUFFIX FLAG] -> $OUT/nvshmem-alpha-<TILE><SUFFIX>
+  local bin=$OUT/nvshmem-alpha-$1${2:-} log=$OUT/nvcc-$1${2:-}.log
+  if ! "$NVCC" "$ROOT/scripts/nvshmem-alpha.cu" -o "$bin" -DALPHA_TILE="$1" ${3:+"$3"} -O3 -std=c++17 -rdc=true -ccbin=mpic++ \
     -gencode=arch=compute_90a,code=sm_90a -DUSE_NVSHMEM -DNVSHMEM_BUILD_P2P_ONLY -DMPK_TARGET_CC=90 \
     -DMIRAGE_BACKEND_USE_CUDA -DNDEBUG \
     --expt-relaxed-constexpr --extended-lambda -I"$RT" -I"$RT/include" -I"$RT/include/mirage/persistent_kernel" \
@@ -70,10 +78,11 @@ build() {  # build TILE -> $OUT/nvshmem-alpha-<TILE>
 for t in "${TILES[@]}"; do
   build "$t" || exit 1
 done
+[ "$variant" = ll ] && { build 128 -ll -DMPK_AR_LL || exit 1; }
 BIN=$OUT/nvshmem-alpha-${TILES[0]}
 if [ "$compile_only" = 1 ]; then
-  for t in "${TILES[@]}"; do
-    say "COMPILED $OUT/nvshmem-alpha-$t (sm_90a, $(stat -c %s "$OUT/nvshmem-alpha-$t") B, tile $t)"
+  for b in "$OUT"/nvshmem-alpha-*; do
+    [ -x "$b" ] && say "COMPILED $b (sm_90a, $(stat -c %s "$b") B, tile ${TILES[0]})"
   done
   exit 0
 fi
@@ -90,6 +99,30 @@ if [ "$variant" = split ]; then
   [ -n "$line" ] || { say "FAIL mpirun exited $rc with no verdict (log $run)"; exit 1; }
   echo "$line"
   [[ "$line" == "NVSHMEM-ALPHA-SPLIT: PASS"* ]] && exit 0
+  exit 1
+fi
+if [ "$variant" = ll ]; then
+  lines=()
+  for p in put ll; do
+    run=$OUT/run-ll-$p.log
+    bin=$BIN$([ "$p" = ll ] && echo -ll)
+    timeout --signal=TERM --kill-after=10 "$limit" mpirun -n "$WORLD" "$bin" ll > "$run" 2>&1
+    rc=$?
+    grep -v '^NVSHMEM-ALPHA' "$run" | tail -n 5
+    l=$(grep "^NVSHMEM-ALPHA oneshot-$p:" "$run" | tail -n 1)
+    [ -n "$l" ] || { say "FAIL the $p build: mpirun exited $rc with no line (log $run)"; exit 1; }
+    echo "$l"
+    # a line is a measurement, not a pass: the run must also get through nvshmem_barrier_all and finalize
+    [ "$rc" -eq 0 ] || { say "FAIL the $p build: mpirun exited $rc after its line (teardown; log $run)"; exit 1; }
+    lines+=("$l")
+  done
+  read -r a ap <<< "$(sed -E 's/.*: ([0-9.]+) us p50 \(([0-9.]+) pipelined\).*/\1 \2/' <<< "${lines[0]}")"
+  read -r b bp <<< "$(sed -E 's/.*: ([0-9.]+) us p50 \(([0-9.]+) pipelined\).*/\1 \2/' <<< "${lines[1]}")"
+  exact=$(grep -c 'max |err| 0 ' <<< "$(printf '%s\n' "${lines[@]}")")
+  verdict=$([ "$exact" = 2 ] && echo PASS || echo FAIL)
+  say "$verdict $WORLD PEs, oneshot 1x5120 bf16 (40 tiles) latency p50: put $a us, LL $b us ($(awk -v a="$a" -v b="$b" \
+'BEGIN { printf "%+.3f", b - a }')); pipelined put $ap, LL $bp; $([ "$exact" = 2 ] && echo 'both sums exact' || echo 'a sum is off')"
+  [ "$verdict" = PASS ] && exit 0
   exit 1
 fi
 run=$OUT/run.log

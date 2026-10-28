@@ -25,6 +25,13 @@
 #include <nvshmemx.h>
 #endif
 
+// MPK_AR_STAMP(phase): a timing hook at the oneshot's phase boundaries, empty unless a harness defines it
+// (ar_device_harness.cu): 0 the task's entry, 1 packed, 2 thread 0's warp issued its put, 3 thread 0 saw every
+// peer's signal, 4 the signal reset and the block synced, 5 summed (and the hc_post tail run).
+#ifndef MPK_AR_STAMP
+#define MPK_AR_STAMP(phase)
+#endif
+
 namespace kernel {
 
 // superinfer patch 0048: the tail of nvshmem_oneshot_argmax_step (below),
@@ -171,8 +178,37 @@ __device__ __forceinline__ unsigned long long
   return v;
 }
 
+// superinfer patch 0056 (wire.py MPK_AR_LL, -DMPK_AR_LL): the exchange as
+// NCCL's low-latency (LL) protocol instead of put, fence and signal. Each value
+// goes to every peer as one 64-bit store of {its bits, the pass's epoch << 32}
+// into the peer's LL words (after the tile's 32 trailing T: [WORLD * SLOT]
+// uint64, slot RANK this rank's), and a reader spins on its own words until
+// their epoch is the pass's, then copies the value into the slot the sums read:
+// a 64-bit store lands whole, so no fence, no signal and no reset. The epoch is
+// the tile's pass count, kept in its trailing word (the signal's) and the same
+// on every rank: every rank runs every pass of the tile. A peer's next store
+// into a word comes one pass later, after it has used this rank's later
+// partials (the reset argument above), so after this pass has read the word.
+// The buffer is zeroed at allocation (patch 0030's runtime.cc), so the first
+// pass's epoch is 1. The sums are unchanged: the same slots, in rank order.
+__device__ __forceinline__ unsigned long long
+    oneshot_ld_relaxed_sys_u64(unsigned long long const *p) {
+  unsigned long long v;
+  asm volatile("ld.relaxed.sys.global.u64 %0, [%1];"
+               : "=l"(v)
+               : "l"(p)
+               : "memory");
+  return v;
+}
+
+__device__ __forceinline__ void oneshot_st_relaxed_sys_u64(unsigned long long *p,
+                                                           unsigned long long v) {
+  asm volatile("st.relaxed.sys.global.u64 [%0], %1;" : : "l"(p), "l"(v) : "memory");
+}
+
 // The exchange: pack, put to every peer with a signal, wait for theirs, reset
-// the signal. n: the values of the tile's rows this pass covers.
+// the signal (with MPK_AR_LL, the LL exchange above). n: the values of the
+// tile's rows this pass covers.
 template <typename T,
           int BATCH_SIZE,
           int OUTPUT_SIZE,
@@ -188,10 +224,53 @@ __device__ __forceinline__ void nvshmem_oneshot_exchange(T const *in,
   unsigned long long *signal =
       reinterpret_cast<unsigned long long *>(buffer + WORLD * SLOT);
   T *mine = buffer + RANK * SLOT;
+#ifdef MPK_AR_LL
+  static_assert(SLOT % 4 == 0, "the LL words start 8-byte aligned");
+  unsigned long long *ll = reinterpret_cast<unsigned long long *>(buffer + WORLD * SLOT + 32);
+  unsigned long long *peer[WORLD - 1];
+#pragma unroll
+  for (int j = 0; j < WORLD - 1; j++) {
+    peer[j] = static_cast<unsigned long long *>(nvshmem_ptr(ll + RANK * SLOT, j < RANK ? j : j + 1));
+  }
+  unsigned long long const epoch =
+      (*reinterpret_cast<unsigned long long volatile *>(signal) + 1) & 0xffffffffull;
+  for (int i = threadIdx.x; i < n; i += blockDim.x) {
+    T const v = in[(i / OUTPUT_SIZE) * OUTPUT_STRIDE + i % OUTPUT_SIZE];
+    mine[i] = v;
+    unsigned long long const word =
+        (epoch << 32) | *reinterpret_cast<unsigned short const *>(&v);
+#pragma unroll
+    for (int j = 0; j < WORLD - 1; j++) {
+      oneshot_st_relaxed_sys_u64(peer[j] + i, word);
+    }
+  }
+  MPK_AR_STAMP(1);
+  MPK_AR_STAMP(2);
+  for (int i = threadIdx.x; i < n; i += blockDim.x) {
+#pragma unroll
+    for (int p = 0; p < WORLD; p++) {
+      if (p != RANK) {
+        unsigned long long w;
+        do {
+          w = oneshot_ld_relaxed_sys_u64(ll + p * SLOT + i);
+        } while ((w >> 32) != epoch);
+        unsigned short const bits = static_cast<unsigned short>(w);
+        buffer[p * SLOT + i] = *reinterpret_cast<T const *>(&bits);
+      }
+    }
+  }
+  MPK_AR_STAMP(3);
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    *signal = epoch;  // every thread read the old epoch before the sync
+  }
+  MPK_AR_STAMP(4);
+#else
   for (int i = threadIdx.x; i < n; i += blockDim.x) {
     mine[i] = in[(i / OUTPUT_SIZE) * OUTPUT_STRIDE + i % OUTPUT_SIZE];
   }
   __syncthreads();
+  MPK_AR_STAMP(1);
   for (int j = threadIdx.x / 32; j < WORLD - 1; j += blockDim.x / 32) {
     nvshmemx_putmem_signal_nbi_warp(mine,
                                     mine,
@@ -201,14 +280,18 @@ __device__ __forceinline__ void nvshmem_oneshot_exchange(T const *in,
                                     NVSHMEM_SIGNAL_ADD,
                                     j < RANK ? j : j + 1);
   }
+  MPK_AR_STAMP(2);
   if (threadIdx.x == 0) {
     while (oneshot_ld_acquire_sys_u64(signal) < WORLD - 1) {
       __nanosleep(10);
     }
+    MPK_AR_STAMP(3);
     *signal = 0;
     __threadfence();
   }
   __syncthreads();
+  MPK_AR_STAMP(4);
+#endif
 }
 
 template <typename T,
@@ -223,6 +306,7 @@ __device__ __forceinline__ void nvshmem_oneshot_allreduce(void const *input_ptr,
                                                           void *output_ptr,
                                                           int active_tokens,
                                                           int const *cap_rows = nullptr) {
+  MPK_AR_STAMP(0);
   constexpr int SLOT = BATCH_SIZE * OUTPUT_SIZE;
   T *buffer = static_cast<T *>(buffer_ptr);
   T *out = static_cast<T *>(output_ptr);
@@ -247,6 +331,7 @@ __device__ __forceinline__ void nvshmem_oneshot_allreduce(void const *input_ptr,
     }
     out[(i / OUTPUT_SIZE) * OUTPUT_STRIDE + i % OUTPUT_SIZE] = T(sum);
   }
+  MPK_AR_STAMP(5);
 }
 
 // superinfer patch 0044 (wire.py MPK_HC_AR_POST): the oneshot allreduce of the
@@ -280,6 +365,7 @@ __device__ __forceinline__ void
                                       int active_tokens,
                                       int post_rows,
                                       int const *cap_rows = nullptr) {
+  MPK_AR_STAMP(0);
   constexpr int SLOT = BATCH_SIZE * OUTPUT_SIZE;
   T *buffer = static_cast<T *>(buffer_ptr);
   T const *trunk = static_cast<T const *>(trunk_ptr);
@@ -324,6 +410,7 @@ __device__ __forceinline__ void
                                      trunk_out + (b * HC) * HIDDEN + c, HIDDEN,
                                      y + b * HIDDEN + c);
   }
+  MPK_AR_STAMP(5);
 }
 
 // superinfer patch 0048 (wire.py MPK_MARKOV_FUSED): a DSpark Markov step's

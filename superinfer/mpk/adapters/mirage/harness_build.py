@@ -24,7 +24,7 @@ HERE = Path(__file__).resolve().parent
 MPK = HERE.parents[1]
 RELEASE = HERE.parents[3] / "tests/server/models/checkpoints/deepseek_v4_1/config.json"
 RECIPES = frozenset(
-    ("argmax", "attn", "gate", "hc", "kstore", "logits", "moe", "norm", "prenorm", "qprep", "router", "split", "swa", "topk")
+    ("ar", "argmax", "attn", "gate", "hc", "kstore", "logits", "moe", "norm", "prenorm", "qprep", "router", "split", "swa", "topk")
 )
 
 
@@ -75,6 +75,17 @@ def build_one(name: str, compiler: str, arch: str, out: Path, cfg: dict[str, Any
         args += [cfg["index_n_heads"], cfg["index_head_dim"], so]
     elif name == "norm":
         args += [so, 8, cfg["q_lora_rank"], cfg["q_lora_rank"] + cfg["head_dim"]]
+    elif name == "ar":
+        # Every ar_device_check case, with the put and the LL (-DMPK_AR_LL, 0056) exchange. The harness includes
+        # NVSHMEM's types, so missing headers FAIL here (ar_device_check itself SKIPs without them).
+        inc = module.nvshmem_include()
+        if inc is None:
+            raise RuntimeError("no NVSHMEM headers (MPK_NVSHMEM_INC, compile_paths)")
+        for case in module.CASES:
+            for ll in (False, True):
+                so = out / f"ar-{case.batch}-{int(case.hc_post)}-{int(ll)}.so"
+                module.build(compiler, arch, so, HERE / "runtime/tasks", inc, case, ll)
+        return time.monotonic() - start
     elif name == "prenorm":
         # Both shipped q_b grids (including R8 wide80), plus replicated index_q's 32-row tile.
         for wide in (48, 96):

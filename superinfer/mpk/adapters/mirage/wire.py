@@ -1365,6 +1365,38 @@ def _allreduce_tile_cols() -> int:
     return int(raw)
 
 
+AR_LL_WORDS = 4  # bf16 per LL word: one 64-bit {value, epoch} per value (patch 0056)
+
+
+def ar_ll() -> bool:
+    """MPK_AR_LL=1 (patch 0056, default 0): every oneshot exchange as NCCL's low-latency protocol
+    (tasks/hopper/allreduce.cuh, compiled with -DMPK_AR_LL): each value goes to every peer as one 64-bit store of
+    {its bits, the pass's epoch}, and a reader spins on its words until their epoch is the pass's; no fence, no signal,
+    no reset. The slots the sums read and their rank-order sum are the same, so it is bit-identical. Only with
+    MPK_ALLREDUCE=oneshot; every rank must read the same value."""
+    raw = os.environ.get("MPK_AR_LL", "0")
+    if raw not in ("0", "1"):
+        raise WiringError(f"MPK_AR_LL={raw!r}: 0 or 1")
+    if raw == "1" and os.environ.get("MPK_ALLREDUCE", "nvls") != "oneshot":
+        raise WiringError("MPK_AR_LL=1 is the oneshot exchange's protocol; it needs MPK_ALLREDUCE=oneshot")
+    return raw == "1"
+
+
+def _oneshot_buffer(w: _Wiring, op: Any, tiles: int, slot: int) -> Any:
+    """A oneshot exchange's symmetric buffer, a row per tile: the world's slots of `slot` bf16, 32 trailing bf16 (the
+    tile's uint64 signal, or with MPK_AR_LL its pass epoch), then with MPK_AR_LL the world * slot LL words. Marks the
+    kernel for -DMPK_AR_LL (persistent_kernel.get_compile_command reads pk.ar_ll)."""
+    ll = ar_ll()
+    if ll:
+        w.pk.ar_ll = True
+    return w.pk.new_tensor(
+        dims=(tiles, w.shard.world * slot * (1 + AR_LL_WORDS * ll) + 32),
+        dtype=w.pkm.bfloat16,
+        name=w._name(op, "oneshot_buffer"),
+        io_category="nvshmem_tensor",
+    )
+
+
 def _allreduce(w: _Wiring, op: Any) -> None:
     """The sum over ranks of `op`'s one input (x_partial, or the argmax's slots), one tile per ALLREDUCE_TILE_COLS
     columns (MPK_ALLREDUCE_TILE_COLS: _allreduce_tile_cols), params [world, rank], by MPK_ALLREDUCE
@@ -1387,6 +1419,7 @@ def _allreduce(w: _Wiring, op: Any) -> None:
     strategy = os.environ.get("MPK_ALLREDUCE", "nvls")
     if strategy not in ALLREDUCE_STRATEGIES:
         raise WiringError(f"MPK wiring: MPK_ALLREDUCE={strategy!r}; expected one of {ALLREDUCE_STRATEGIES}")
+    ar_ll()  # refuses MPK_AR_LL=1 under another strategy
     ((src, _),), ((dst, _),) = op.inputs.items(), op.outputs.items()
     if (slots := w.head_slots.get(op.index)) is not None:  # a fused Markov head's slots (0050), no pack output
         _allreduce_argmax_step(w, op, slots, slots.dim(0), slots.dim(1), [w.shard.world, w.shard.rank])
@@ -1414,8 +1447,7 @@ def _allreduce(w: _Wiring, op: Any) -> None:
         w.allreduce_task_count += tasks
         w.allreduce_tiles = max(w.allreduce_tiles, tasks)  # only the tile allreduce indexes NVSHMEM teams
     elif strategy == "oneshot":
-        buffer = w.pk.new_tensor(dims=(tasks, w.shard.world * rows * (cols // tasks) + 32), dtype=w.pkm.bfloat16,
-                                 name=w._name(op, "oneshot_buffer"), io_category="nvshmem_tensor")
+        buffer = _oneshot_buffer(w, op, tasks, rows * (cols // tasks))
         cap = _cap_count(w)
         AllReduceStrategy_NvshmemOneshot().register_tasks(
             w.pk, tensors={"input": x, "output": out, "buffer": buffer, **({"cap": cap} if cap is not None else {})},
@@ -1501,8 +1533,7 @@ def _allreduce_hc_post(w: _Wiring, op: Any, x: Any, rows: int, cols: int, tasks:
     else:
         y = w.pk.new_tensor(dims=(b, h), dtype=w.pkm.bfloat16, name=w._name(post, "ar_x"), io_category="cuda_tensor")
     w.ar_x[post.index] = y
-    buffer = w.pk.new_tensor(dims=(tasks, w.shard.world * rows * (cols // tasks) + 32), dtype=w.pkm.bfloat16,
-                             name=w._name(op, "oneshot_buffer"), io_category="nvshmem_tensor")
+    buffer = _oneshot_buffer(w, op, tasks, rows * (cols // tasks))
     cap = _cap_count(w)
     AllReduceStrategy_NvshmemOneshotHcPost().register_tasks(
         w.pk, tensors={"input": x, "buffer": buffer, "trunk": w.pk.view(trunk, [b * hc, h]), "post": mix,
@@ -1552,8 +1583,7 @@ def _allreduce_argmax_step(w: _Wiring, op: Any, slots: Any, rows: int, cols: int
     e = (w.output(embed, next(iter(embed.outputs))) if embed is not None else
          w.pk.new_tensor(dims=(rows, dim), dtype=w.pkm.bfloat16, name=w._name(op, "markov_e_unused"),
                          io_category="cuda_tensor"))
-    buffer = w.pk.new_tensor(dims=(1, w.shard.world * rows * cols + 32), dtype=w.pkm.bfloat16,
-                             name=w._name(op, "oneshot_buffer"), io_category="nvshmem_tensor")
+    buffer = _oneshot_buffer(w, op, 1, rows * cols)
     AllReduceStrategy_NvshmemOneshotArgmaxStep().register_tasks(
         w.pk, tensors={"input": slots, "buffer": buffer, "table": table,
                        "token": w.output(token, dst, integer=True), "e": e},

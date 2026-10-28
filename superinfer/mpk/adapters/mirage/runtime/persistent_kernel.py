@@ -442,6 +442,9 @@ def get_compile_command(
         # printf serializes wgmma (ptxas C7509).
         if os.environ.get("MPK_TRAP_PRINTF") == "1":
             flags = flags + ["-DMPK_TRAP_PRINTF"]
+        # SuperInfer (patch 0056, wire.ar_ll): the oneshot exchange as the LL protocol; wire sizes the buffers for it
+        if getattr(mpk, "ar_ll", False):
+            flags = flags + ["-DMPK_AR_LL"]
 
     if target_cc == 90:
         specific_cmd = [
