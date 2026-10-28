@@ -45,7 +45,7 @@ __device__ __forceinline__ void
                                 void *active_ptr,
                                 int num_rows,
                                 float routed_scaling_factor) {
-  static_assert(TOPK >= 1 && TOPK <= NUM_EXPERTS, "");
+  static_assert(TOPK >= 1 && TOPK <= NUM_EXPERTS && TOPK <= 32, "lane slot holds pick slot");
   static_assert(LOGITS_STRIDE >= NUM_EXPERTS, "");
   constexpr int PER_LANE = (NUM_EXPERTS + 31) / 32; // expert e = lane + 32 * j
 
@@ -83,8 +83,8 @@ __device__ __forceinline__ void
       choice[j] = e < NUM_EXPERTS ? score[j] + bias[e] : -INFINITY;
     }
     float denominator = 0.0f;
-    float picked[TOPK];
-    int picked_id[TOPK];
+    float my_pick = 0.0f; // lane slot's pick (its unbiased score and expert): registers, not a local array the
+    int my_id = 0;        // rolled slot loop would index (48 bytes of the worker's stack, on every task)
 #pragma unroll 1
     for (int slot = 0; slot < TOPK; ++slot) {
       // warp argmax of choice[], ties to the lower expert id
@@ -115,24 +115,19 @@ __device__ __forceinline__ void
           choice[j] = -INFINITY;
         }
       }
-      picked_id[slot] = best_id;
-      picked[slot] = __shfl_sync(0xffffffff, mine, best_id % 32);
-      denominator += picked[slot];
-    }
-#pragma unroll
-    for (int slot = 0; slot < TOPK; ++slot) { // lane slot marks pick slot (off the picks' dependency chain)
-      if (lane == slot % 32) {
-        atomicOr(&used_bits[picked_id[slot] / 32], 1u << (picked_id[slot] % 32));
+      float const pick = __shfl_sync(0xffffffff, mine, best_id % 32);
+      if (lane == slot) {
+        my_pick = pick;
+        my_id = best_id;
       }
+      denominator += pick;
     }
-    if (lane == 0) {
-#pragma unroll
-      for (int slot = 0; slot < TOPK; ++slot) {
-        // divide first: scale / denominator can overflow for tiny scores
-        float w = denominator > 0.0f ? picked[slot] / denominator : 0.0f;
-        weights[row * TOPK + slot] = w * routed_scaling_factor;
-        indices[picked_id[slot] * num_rows + row] = slot + 1;
-      }
+    if (lane < TOPK) { // lane slot: pick slot's bit, weight and index (off the picks' dependency chain)
+      atomicOr(&used_bits[my_id / 32], 1u << (my_id % 32));
+      // divide first: scale / denominator can overflow for tiny scores
+      float w = denominator > 0.0f ? my_pick / denominator : 0.0f;
+      weights[row * TOPK + lane] = w * routed_scaling_factor;
+      indices[my_id * num_rows + row] = lane + 1;
     }
   }
   __syncthreads();
