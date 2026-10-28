@@ -6,6 +6,7 @@
 # KIND=US|KIND=*F prices (a kind of the node's graph the price set lacks FAILs, as in r6sim). CALIB_ITERS [:] keeps a
 # slice of the complete iterations (calib.py --iters). Writes OUT [RUN/calib]: model.txt (r6sim), model.json (its
 # --dump), calib.txt; prints calib.txt, whose last line is `CALIB: PASS ...` or `CALIB: FAIL <why>`.
+# H200_TABLES=DIR also writes model-h200.*, calib-h200.txt and prices.txt, comparing both models on the same profile.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 RUN=${1:?usage: calib.sh RUN [--dspark] [OUT]}
@@ -33,9 +34,22 @@ fi
 # shellcheck disable=SC2206  # CALIB_SET: whitespace-separated KIND=US words
 extra=(${CALIB_SET:-})
 "$PY" "$ROOT/scripts/model/r6sim.py" "$RAW/task_graph_rank0.json" "${SIM[@]}" "${rows[@]}" --path --top 60 \
-  --absent-ok --dump "$OUT/model.json" --set "${set[@]}" "${extra[@]}" > "$OUT/model.txt" 2>&1
+  --absent-ok --dump "$OUT/model.json" --fallback-set "${set[@]}" --set "${extra[@]}" > "$OUT/model.txt" 2>&1
 grep -q '^R6SIM .*work/' "$OUT/model.txt" || { echo "CALIB: FAIL model: $(tail -n 1 "$OUT/model.txt")"; exit 1; }
 { grep '^R6SIM: NOTE' "$OUT/model.txt"
   "$PY" "$ROOT/scripts/model/calib.py" "$OUT/model.json" "$RAW" --iters "${CALIB_ITERS:-:}"; } > "$OUT/calib.txt" 2>&1
 cat "$OUT/calib.txt"
-[[ "$(tail -n 1 "$OUT/calib.txt")" == "CALIB: PASS"* ]]
+[[ "$(tail -n 1 "$OUT/calib.txt")" == "CALIB: PASS"* ]] || exit 1
+if [[ -n "${H200_TABLES:-}" ]]; then
+  "$PY" "$ROOT/scripts/model/r6sim.py" "$RAW/task_graph_rank0.json" "${SIM[@]}" "${rows[@]}" --path --top 60 \
+    --h200-tables "$H200_TABLES" --absent-ok --dump "$OUT/model-h200.json" \
+    --fallback-set "${set[@]}" --set "${extra[@]}" > "$OUT/model-h200.txt" 2>&1 \
+    || { echo "CALIB: FAIL H200 model: $(tail -n 1 "$OUT/model-h200.txt")"; exit 1; }
+  "$PY" "$ROOT/scripts/model/price_compare.py" "$OUT/model.json" "$OUT/model-h200.json" > "$OUT/prices.txt" 2>&1 \
+    || { cat "$OUT/prices.txt"; exit 1; }
+  cat "$OUT/prices.txt"
+  { grep '^R6SIM: NOTE' "$OUT/model-h200.txt"
+    "$PY" "$ROOT/scripts/model/calib.py" "$OUT/model-h200.json" "$RAW" --iters "${CALIB_ITERS:-:}"; } > "$OUT/calib-h200.txt" 2>&1
+  cat "$OUT/calib-h200.txt"
+  [[ "$(tail -n 1 "$OUT/calib-h200.txt")" == "CALIB: PASS"* ]] || exit 1
+fi

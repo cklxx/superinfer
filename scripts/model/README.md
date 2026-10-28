@@ -31,6 +31,47 @@ kernel's static queues do. Every number it prints is MODEL; a measurement replac
   worker, which shows on the path as a queue blocker; the old walk booked that wait as "holding" on the waiter and
   dropped the blocker.
 
+## Direct H200 table set (optional; step times are still MODEL)
+
+    H200_TABLES=/path/to/run/tables bash scripts/model/pic.sh GRAPHS OUT
+    H200_TABLES=/path/to/run/tables bash scripts/model/calib.sh RUN --dspark OUT
+    python scripts/model/r6sim.py GRAPH/task_graph_rank0.json --h200-tables /path/to/run/tables ...
+
+The directory holds `h200-r<R>.tsv` for any measured R in 1..8 (phase 1: 1, 5, 6). Header:
+`key<TAB>us<TAB>source` plus optional `part` (0 target, 1 front, 2 draft, 3 Markov). Without `part`, rows apply
+**only to part 0**; they never leak target top6/E384 prices into draft top3/E128, or target q_a_kv into the front's
+smaller projection. Emit separate part rows for these shapes. `key` is `task_type/variant/output`, like the sm89
+tables. `us` is the **MEASURED H200
+per-task retained sample mean** (clock64 / measured SM MHz), not the full-grid cudaEvent wall time. Keep those
+wall samples separately with their scope labelled. `source` identifies the kernel commit, GPU, measured clock,
+compiler command, sample count, route/shape and raw timing evidence. Blank provenance, duplicate exact keys,
+negative/nonfinite prices and an empty/missing table set FAIL. No measured table is shipped with this change.
+The runner, not this partial-table consumer, requires every declared phase-1 kind to be measured before PASS.
+
+- Lookup is by part, normalized output kind and the task's live row count: target/front R, draft
+  `--draft-rows`, Markov R1; `--r1` still forces a kind to R1. Multiple variants of a kind within the same part use
+  the maximum measured mean. This reduction is labelled **MODEL using MEASURED H200 inputs**, not an exact
+  task-shape measurement; the selected row and its source are recorded. Missing part/kind/R pairs retain the **legacy MODEL**,
+  explicitly listed in `R6SIM: NOTE PRICE` and dump `price_sources`; no interpolation of H200 rows. R7 has no
+  legacy table, so an uncovered non-bookkeeping/non-AR task at R7 requires an explicit price or FAILs.
+- A measured kind uses its H200 microseconds directly: **no x1.333, no R-minus-R1 delta/ratio, no historical
+  `prices.sh` correction, no W13 busy/idle blend**. W13 measurements must therefore represent the requested layout
+  and routing. A per-kind table cannot predict idle-expert probabilities for a different route.
+- Existing allreduce task prices (including fused hc_post), AR skew/post, event hops, and assumed-zero bookkeeping
+  remain unchanged, labelled MODEL/ASSUMED. A local HC timing must not replace the multi-PE fused AR cost. Legacy
+  in-graph prices/proxies remain on uncovered kinds; no extra inferred launch or graph overhead is added to a
+  measured kernel price. Source assumptions remain in `prices.sh` below.
+- `--fallback-set` applies historical corrections only without a direct measurement. Explicit `--set` overrides
+  either price set and takes precedence over a same-kind fallback; use it for sensitivity, not historical factors.
+  `pic.sh` F=1 is today's price; F=2..4 divides W13/combine by F as a labelled MODEL assumption, including on H200.
+  `CALIB_SET` is likewise explicit; it can override a measurement and is labelled in its price source.
+- Without `H200_TABLES`, existing legacy summaries are unchanged. With it, `pic.sh` prints adjacent legacy/H200-backed
+  step summaries and per-kind old/new mean/task and sum prices for F1 (each F has its own JSON/text dump).
+  Files are `sim-<g>-f<F>.{txt,json}` and `sim-<g>-f<F>-h200.{txt,json}`.
+- `calib.sh` preserves `model.{txt,json}` / `calib.txt`, adds `model-h200.{txt,json}` / `calib-h200.txt` and
+  `prices.txt`: both models versus the same measured profile, plus old/new per-kind prices. `price_compare.py`
+  compares the two dumps. The H200-backed step is still MODEL, not a measured end-to-end step.
+
 ## Open factors: ASSUMED, no measurement on file
 
 | factor | where | value |

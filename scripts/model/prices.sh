@@ -6,7 +6,9 @@
 #   (p<R> - p<1>) x 1.333 from tables/sm89-cold-r<R>.tsv (MEASURED cold L2 on an sm_89 card; source per row).
 #   Kinds run 3 did not time: p<R> x 1.333. The x1.333 (4070 -> H200 per task) is ASSUMED.
 # C: every graph's kinds; MARKOV: the DSpark step graph's own kinds; R1 / R6: the row-count specific ones;
-# SIM: r6sim.py's flags.
+# SIM: r6sim.py's flags. pic/calib pass C/MARKOV/R1/R6 as --fallback-set: H200_TABLES measurements supersede
+#   these historical corrections only for covered part/kind/R pairs. AR/hops and uncovered prices stay as below.
+#   Explicit --set (pic's F sensitivity, CALIB_SET) applies after either price set.
 C=(
   # 0043 router_gate on v41_linear_bf16: 8d04874e, sm_89 cold (96 MB flush) 8 rows 2.8 us; x1.6 to H200 ASSUMED
   router_gate_router_logits=4.5
