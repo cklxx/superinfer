@@ -216,15 +216,25 @@ template <typename T,
           int OUTPUT_SIZE,
           int OUTPUT_STRIDE,
           int WORLD,
-          int RANK>
+          int RANK,
+          bool CAP = false>
 __device__ __forceinline__ void nvshmem_oneshot_allreduce(void const *input_ptr,
                                                           void *buffer_ptr,
                                                           void *output_ptr,
-                                                          int active_tokens) {
+                                                          int active_tokens,
+                                                          int const *cap_rows = nullptr) {
   constexpr int SLOT = BATCH_SIZE * OUTPUT_SIZE;
   T *buffer = static_cast<T *>(buffer_ptr);
   T *out = static_cast<T *>(output_ptr);
-  int const n = plan_rows<BATCH_SIZE>(active_tokens) * OUTPUT_SIZE; // common/plan_rows.cuh
+  // CAP (patch 0051): the confidence cap verified fewer rows than the plan, and cap_rows[0] is that count, written
+  // by the cap task the previous launch (rank 0's, so the same on every rank). Only a wide plan reads it, and only
+  // when it is set: 0 means no cap yet, so the first launch exchanges everything. A narrow plan is a fixed-row module
+  // (plan_rows: BATCH_SIZE below MPK_MAX_NUM_BATCHED_TOKENS), and reading the pass count there is the row mismatch
+  // that hung run 3's DSpark. Without CAP, plan_rows decides, as before.
+  int const capped = (CAP && cap_rows != nullptr) ? cap_rows[0] : 0;
+  int const rows = (capped > 0 && !(BATCH_SIZE < MPK_MAX_NUM_BATCHED_TOKENS))
+                       ? capped : plan_rows<BATCH_SIZE>(active_tokens);
+  int const n = rows * OUTPUT_SIZE;
   nvshmem_oneshot_exchange<T, BATCH_SIZE, OUTPUT_SIZE, OUTPUT_STRIDE, WORLD, RANK>(
       static_cast<T const *>(input_ptr), buffer, n);
   for (int i = threadIdx.x; i < n; i += blockDim.x) {
@@ -254,7 +264,8 @@ template <typename T,
           int WORLD,
           int RANK,
           int HC,
-          int HIDDEN>
+          int HIDDEN,
+          bool CAP = false>
 __device__ __forceinline__ void
     nvshmem_oneshot_allreduce_hc_post(void const *input_ptr,
                                       void *buffer_ptr,
@@ -265,7 +276,8 @@ __device__ __forceinline__ void
                                       void *trunk_out_ptr,
                                       void *y_ptr,
                                       int active_tokens,
-                                      int post_rows) {
+                                      int post_rows,
+                                      int const *cap_rows = nullptr) {
   constexpr int SLOT = BATCH_SIZE * OUTPUT_SIZE;
   T *buffer = static_cast<T *>(buffer_ptr);
   T const *trunk = static_cast<T const *>(trunk_ptr);
@@ -274,7 +286,11 @@ __device__ __forceinline__ void
   float const *pre = static_cast<float const *>(pre_ptr);
   T *trunk_out = static_cast<T *>(trunk_out_ptr);
   T *y = static_cast<T *>(y_ptr);
-  int const n = plan_rows<BATCH_SIZE>(active_tokens) * OUTPUT_SIZE;
+  // CAP as in nvshmem_oneshot_allreduce: cap_rows[0] bounds the tail of a wide plan, and only when it is set.
+  int const capped = (CAP && cap_rows != nullptr) ? cap_rows[0] : 0;
+  int const rows = (capped > 0 && !(BATCH_SIZE < MPK_MAX_NUM_BATCHED_TOKENS))
+                       ? capped : plan_rows<BATCH_SIZE>(active_tokens);
+  int const n = rows * OUTPUT_SIZE;
   int const m = min(n, post_rows * OUTPUT_SIZE);
   float first[HC];
   if (threadIdx.x < m) {

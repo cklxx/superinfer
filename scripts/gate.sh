@@ -136,6 +136,7 @@ else
 fi
 run act-quant '^ACT-QUANT-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.act_quant_check
 run kv-fp4 '^KV-FP4-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.kv_fp4_check
+run conf-cap '^CONF-CAP-CHECK: PASS' "$PY" -m superinfer.mpk.adapters.cpu.conf_cap_check
 run collect '^[0-9]+ tests collected in ' "$PY" -m pytest --collect-only -q -p no:cacheprovider tests
 # every test file, one pytest process each, GATE_JOBS at a time (default 6); every test left is black-box
 pytest_all() {

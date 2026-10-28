@@ -2478,7 +2478,7 @@ class PersistentKernel:
         self.kn_graph.register_task(tb_graph, name, params)
 
     def v41_router_topk_layer(self, input: DTensor, bias: DTensor, output: tuple[DTensor, DTensor, DTensor],
-                              grid_dim: tuple, block_dim: tuple, routed_scaling_factor: float):
+                              grid_dim: tuple, block_dim: tuple, routed_scaling_factor: float, cap: Optional[DTensor] = None):
         """sqrt(softplus) scores, noaux_tc top-k (v41_router_topk_hopper.cuh). input bf16 (rows, experts or more),
         bias fp32 (experts,); output fp32 weights (rows, k), int32 routing (experts, rows), int32 mask (experts + 1,).
         """
@@ -2488,8 +2488,11 @@ class PersistentKernel:
         assert input.num_dims == 2 and bias.num_dims == 1 and weights.num_dims == 2
         assert routing.num_dims == 2 and mask.num_dims == 1 and grid_dim == (1, 1, 1)
         scale = struct.unpack("i", struct.pack("f", routed_scaling_factor))[0]
-        self._v41_task("v41_router_topk_sm90", [input, bias, weights, routing, mask], [(-1, -1, -1)] * 5,
-                       grid_dim, block_dim, [scale])
+        # cap (patch 0051): the live row count, int32 (1,). When the cap is on every registration of this task takes
+        # it, the narrow plans included, so the task type's input count stays constant; a narrow plan ignores it.
+        rows = [cap] if cap is not None else []
+        self._v41_task("v41_router_topk_sm90", [input, bias, *rows, weights, routing, mask],
+                       [(-1, -1, -1)] * (5 + len(rows)), grid_dim, block_dim, [scale])
 
     def v41_inverse_rope_layer(self, input: DTensor, cos: DTensor, sin: DTensor, output: DTensor, grid_dim: tuple,
                                block_dim: tuple, head_dim: int, rotary_dim: int, interleaved: bool = True,
@@ -2676,20 +2679,23 @@ class PersistentKernel:
 
     def v41_index_k_store_layer(self, input: DTensor, weight: DTensor, cos: DTensor, sin: DTensor,
                                 output: tuple[DTensor, DTensor], grid_dim: tuple, block_dim: tuple, rotary_dim: int,
-                                ratio: int, eps: float, interleaved: bool = True, kv_group: int = 0):
+                                ratio: int, eps: float, interleaved: bool = True, kv_group: int = 0,
+                                cap: Optional[DTensor] = None):
         """k_norm + RoPE + FP4 cast of the index key (the index byte layout) into the index-K cache at the compressed
         position, on a token that completes one (v41_index_k_store_hopper.cuh). input bf16 (1, head_dim); output
         uint8 (pages, page_size, head_dim), fp32 (pages, page_size), the latter not written."""
         k, k_scale = output
         assert input.num_dims == 2 and k.num_dims == 3 and k_scale.num_dims == 2 and grid_dim == (1, 1, 1)
-        self._v41_task("v41_index_k_store_sm90", [input, weight, cos, sin, k, k_scale], [(-1, -1, -1)] * 6,
-                       grid_dim, block_dim, [rotary_dim, ratio, self.page_size, int(interleaved), kv_group,
-                                             self._v41_bits(eps)])
+        params = [rotary_dim, ratio, self.page_size, int(interleaved), kv_group, self._v41_bits(eps)]
+        # cap (patch 0051): the live row count, as the router's. The task stores min(cap[0], num_tokens) rows.
+        rows = [cap] if cap is not None else []
+        self._v41_task("v41_index_k_store_sm90", [input, weight, cos, sin, *rows, k, k_scale],
+                       [(-1, -1, -1)] * (6 + len(rows)), grid_dim, block_dim, params)
 
     def v41_kv_compress_layer(self, input: DTensor, weight: DTensor, cos: DTensor, sin: DTensor,
                               output: tuple[DTensor, DTensor], state: Optional[DTensor], grid_dim: tuple,
                               block_dim: tuple, rotary_dim: int, ratio: int, eps: float, interleaved: bool = True,
-                              kv_group: int = 0):
+                              kv_group: int = 0, cap: Optional[DTensor] = None):
         """The C1/C2 compressor: softmax pooling of [Gate | A] over a ratio-2 block (C2) or A itself (C1), then
         compressor.norm (kv_c), RoPE and an E4M3/UE8M0-32 record at the compressed position
         (v41_kv_compress_hopper.cuh). input bf16 (1, ratio > 1 ? 2 * head_dim : head_dim); output uint8 records
@@ -2699,9 +2705,11 @@ class PersistentKernel:
         assert input.num_dims == 2 and cache_c.num_dims == 3 and kv_c.num_dims == 2 and grid_dim == (1, 1, 1)
         assert ratio in (1, 2) and (state is None) == (ratio == 1)
         assert state is None or (state.num_dims == 2 and state.dim(0) >= ratio), state
-        tensors = [input, weight, cos, sin, cache_c, kv_c] + ([state] if state is not None else [])
-        self._v41_task("v41_kv_compress_sm90", tensors, [(-1, -1, -1)] * len(tensors), grid_dim, block_dim,
-                       [rotary_dim, ratio, self.page_size, int(interleaved), kv_group, self._v41_bits(eps)])
+        # cap (patch 0051): the live row count, as the index K store's, before the outputs.
+        rows = [cap] if cap is not None else []
+        tensors = [input, weight, cos, sin, *rows, cache_c, kv_c] + ([state] if state is not None else [])
+        params = [rotary_dim, ratio, self.page_size, int(interleaved), kv_group, self._v41_bits(eps)]
+        self._v41_task("v41_kv_compress_sm90", tensors, [(-1, -1, -1)] * len(tensors), grid_dim, block_dim, params)
 
     # -- the packed operand path (superinfer): weights as the release stores them, E4M3 codes or E2M1 pairs with
     # one UE8M0 byte per row and 32 values; tasks/hopper/v41_packed_linear_hopper.cuh, native registration in
@@ -2937,6 +2945,19 @@ class PersistentKernel:
         assert all(f.num_dims == 2 and f.dtype == bfloat16 for f in features) and output.dtype == bfloat16
         assert output.dim(1) == 3 * features[0].dim(1)
         self._v41_task("v41_dspark_features_sm90", [*features, output], [(-1, -1, -1)] * 4, grid_dim, block_dim, [])
+
+    def v41_dspark_conf_cap_layer(self, scores: DTensor, buffer: DTensor, count: DTensor, *, grid_dim: tuple,
+                                  block_dim: tuple, world: int, rank: int, threshold: float):
+        """The confidence cap (v41_dspark_hopper.cuh, patch 0051): scores fp32 (K, 1) -> buffer int32 (1, world + 2),
+        one int per rank then the signal word, and count int32 (1,): rank 0's kept rows, also written to
+        the count tensor. The verify pass reads it."""
+        import struct
+
+        assert scores.dtype == float32 and buffer.dtype == count.dtype == int32 and grid_dim == (1, 1, 1)
+        assert buffer.dim(1) == world + 2 and count.dim(0) == 1 and 0 <= rank < world
+        bits = struct.unpack("i", struct.pack("f", threshold))[0]
+        self._v41_task("v41_dspark_conf_cap_sm90", [scores, buffer, count], [(-1, -1, -1)] * 3, grid_dim, block_dim,
+                       [world, rank, bits])
 
     def v41_dspark_confidence_layer(self, hidden: DTensor, embedding: DTensor, weight: DTensor, output: DTensor, *,
                                     grid_dim: tuple, block_dim: tuple):

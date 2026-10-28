@@ -54,7 +54,8 @@ __device__ __forceinline__ void
                                 int const *qo_indptr_buffer_ptr,
                                 int const *paged_kv_indptr_buffer_ptr,
                                 int const *paged_kv_last_page_len_buffer_ptr,
-                                float eps) {
+                                float eps,
+                                int const *cap_rows = nullptr) {
   static_assert(RATIO == 1 || RATIO == 2, "C1 and C2 only (compress.py:75)");
   static_assert(STATE_SLOTS >= RATIO, "the ring holds a whole block");
   constexpr int PROJ = RATIO > 1 ? 2 * HEAD_DIM : HEAD_DIM;
@@ -70,7 +71,10 @@ __device__ __forceinline__ void
   int num_tokens, kv_len;
   v41_step<PAGE_SIZE>(qo_indptr_buffer_ptr, paged_kv_indptr_buffer_ptr,
                       paged_kv_last_page_len_buffer_ptr, num_tokens, kv_len);
-  for (int t = 0; t < num_tokens; ++t) {
+  // the confidence cap (patch 0051), as the index K store's: the kept rows only, positions from the full count
+  int const cap = cap_rows != nullptr ? cap_rows[0] : 0;
+  int const stored = cap > 0 ? min(cap, num_tokens) : num_tokens;
+  for (int t = 0; t < stored; ++t) {
     int const pos = kv_len - num_tokens + t;
     T const *p = proj + t * PROJ;
     bool const ends = pos % RATIO == RATIO - 1;

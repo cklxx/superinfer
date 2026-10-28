@@ -43,8 +43,10 @@ __device__ __forceinline__ void
                                 void *weights_ptr,
                                 void *indices_ptr,
                                 void *active_ptr,
-                                int num_rows,
+                                int const *num_rows_ptr,
                                 float routed_scaling_factor) {
+  // num_rows_ptr[0] is the live row count (patch 0051): the plan's rows, or the confidence cap's kept count, which
+  // the cap task wrote into the tensor the previous launch. A plain int would be the registrar's, fixed at compile.
   static_assert(TOPK >= 1 && TOPK <= NUM_EXPERTS && TOPK <= 32, "lane slot holds pick slot");
   static_assert(LOGITS_STRIDE >= NUM_EXPERTS, "");
   constexpr int PER_LANE = (NUM_EXPERTS + 31) / 32; // expert e = lane + 32 * j
@@ -54,6 +56,7 @@ __device__ __forceinline__ void
   float *weights = static_cast<float *>(weights_ptr);
   int *indices = static_cast<int *>(indices_ptr);
   int *active = static_cast<int *>(active_ptr);
+  int const num_rows = num_rows_ptr[0];
   int const warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   int const num_warps = blockDim.x / 32;
   // the experts any row picked, a bit each, in shared memory: the active list without re-reading indices
