@@ -19,15 +19,19 @@ Prints `PATH static <ms>: ...`, the static run's critical path walked back from 
 after its event (its worker was busy) steps to the task its worker ran before it, which is on the path as a queue
 blocker; any other task steps to its event's last trigger (+ a hop). So the path is exec + hops, the exec split out by
 kind with the part that held a queued task's worker. Then `R6SIM <graph> ...: greedy <ms>, static <ms>; work/<W>
-<ms>` (W = --workers), and with --kinds every kind's total work. A kind with no price (no table row, no --set and no
-tables/assumed-zero.tsv row), a --set key that names no kind, or --rows / --draft-rows outside the tables' rows is a
-FAIL. --selftest checks the path walk on a 3-task graph. All numbers are MODEL: pic.sh's header and README.md list each price's source.
+<ms>` (W = --workers), and with --kinds every kind's total work; --dump FILE writes every task's part, kind and price
+and the static path by kind as JSON (scripts/model/calib.py compares it with a device profile). A kind with no price
+(no table row, no --set and no tables/assumed-zero.tsv row), a --set key that names no kind (a NOTE with --absent-ok:
+calib.sh prices a node's graph with the whole set), or --rows / --draft-rows outside the tables' rows is a FAIL.
+--selftest checks the path walk on a 3-task graph. All numbers are MODEL: prices.sh and README.md list each
+price's source.
 """
 
 from __future__ import annotations
 
 import argparse
 import heapq
+import json
 import re
 import sys
 from collections import defaultdict
@@ -104,6 +108,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--zero-part", type=int, nargs="*", default=[], help="parts whose tasks take 0 us (hops stay)")
     ap.add_argument("--r1", nargs="*", default=[], help="kinds priced at 1 row whatever their part's rows")
     ap.add_argument("--kinds", action="store_true", help="print every kind's total work (all workers)")
+    ap.add_argument("--absent-ok", action="store_true", help="a --set kind the graph lacks is a NOTE, not a FAIL")
+    ap.add_argument("--dump", type=Path, help="write each task's part, kind and price and the static path (calib.py)")
     return ap.parse_args(argv)
 
 
@@ -126,7 +132,6 @@ def selftest() -> int:
     """q_b holds wv's worker, so the critical path is begin -> q_b -> wv, and q_b must be on it as a queue blocker."""
     import contextlib
     import io
-    import json
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -235,9 +240,11 @@ def main(argv: list[str] | None = None) -> int:
             d = 0.0
         dur.append(d)
     unknown = sorted(set(over) - set(kinds))
-    if unknown:
+    if unknown and not a.absent_ok:
         print(f"R6SIM: FAIL --set names no kind of {a.graph}: {', '.join(unknown)}")
         return 2
+    if unknown:
+        print(f"R6SIM: NOTE --set prices no task of this graph (--absent-ok): {', '.join(unknown)}")
     unpriced -= set(over)
     if unpriced:
         print(
@@ -255,6 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     need = {e: len(v) for e, v in r.triggers.items()}
     launch = next(e for e in r.events if e["event_type"] == 903)
     first = launch["first_task_id"]
+    on_path: dict[str, list[float]] = {}  # the static path by "p<part> <kind>": tasks, exec us, hops us (--dump)
 
     def run(mode: str) -> tuple[float, dict[str, float]] | None:
         left, lastfin, fire, lasttask = dict(need), defaultdict(float), {}, {}
@@ -344,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
                     parts[part(t)] += fin[t] - (rt - (a.hop if e is not None else 0))
                     t, via = (lasttask.get(e) if e is not None else None), "event"
             ex, qu, hp = (sum(v[i] for v in rows.values()) for i in (1, 2, 3))
+            on_path.update({f"p{q} {k}": [v[0], v[1], v[3]] for (q, k), v in rows.items()})
             if a.chain:
                 chain.reverse()
                 for t, how in chain[a.chain[0] : a.chain[0] + a.chain[1]]:
@@ -376,6 +385,19 @@ def main(argv: list[str] | None = None) -> int:
         work = next(iter(res.values()))[1]
         for k, v in sorted(work.items(), key=lambda x: -x[1])[: a.top]:
             print(f"   {k:45s} {v / W / 1e3:6.3f} ms/128")
+    if a.dump:
+        a.dump.write_text(
+            json.dumps(
+                {
+                    "graph": str(a.graph),
+                    "argv": sys.argv[1:],
+                    "workers": W,
+                    "ms": {m: v[0] / 1e3 for m, v in res.items()},
+                    "tasks": [[part(t), kinds[t], dur[t]] for t in range(len(r.tasks))],
+                    "path": on_path,
+                }
+            )
+        )
     if a.kinds:
         count: dict[str, int] = defaultdict(int)
         for k in kinds:
