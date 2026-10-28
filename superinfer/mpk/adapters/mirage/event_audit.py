@@ -73,7 +73,8 @@ def task_name(task: dict[str, Any]) -> str:
     no params): pre_apply with a norm weight (patch 0021); post with the next pre_apply [and its norm] (0022);
     prenorm as one K slice of G, its mixes plus a sum of squares (0023); split_mixes from those partials (0023) and
     with Sinkhorn on its comb, which takes the sinkhorn op's name (0034); experts_w2 + shared_w2 + combine (0031); the
-    oneshot allreduce with the hc_post in its tiles and that post's norm on its own (0044)."""
+    oneshot allreduce with the hc_post in its tiles and that post's norm on its own (0044); the oneshot argmax exchange with
+    a Markov step's unpack, reduce and next embed in its tail (0048)."""
     t, ins, outs = task["task_type"], task["inputs"] or [], task["outputs"] or []
     kind = NAMES.get(t, f"type {t}")
     if t == 186 and len(ins) == 3:
@@ -94,6 +95,8 @@ def task_name(task: dict[str, Any]) -> str:
         return "v41_hc_norm"
     if t == 303 and len(ins) == 6:
         return "nvshmem_oneshot_allreduce_hc_post"
+    if t == 303 and len(ins) == 3:
+        return "nvshmem_oneshot_argmax_step"
     return kind
 
 

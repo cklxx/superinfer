@@ -1,0 +1,111 @@
+diff --git i/include/mirage/kernel/task_register.h w/include/mirage/kernel/task_register.h
+index 8ed4994..99a1ddf 100644
+--- i/include/mirage/kernel/task_register.h
++++ w/include/mirage/kernel/task_register.h
+@@ -305,6 +305,8 @@ public:
+                                               std::vector<int> const &params);
+   int register_nvshmem_oneshot_allreduce_hc_post_task(
+       threadblock::Graph const &bgraph, std::vector<int> const &params);
++  int register_nvshmem_oneshot_argmax_step_task(
++      threadblock::Graph const &bgraph, std::vector<int> const &params);
+   int register_nvshmem_tile_allreduce_task(threadblock::Graph const &bgraph,
+                                            std::vector<int> const &params);
+   // Multi-GPU tasks end
+diff --git i/src/kernel/graph.cc w/src/kernel/graph.cc
+index ef6fe27..8e03920 100644
+--- i/src/kernel/graph.cc
++++ w/src/kernel/graph.cc
+@@ -1184,6 +1184,15 @@ void Graph::register_task_for_op(KNOperator const *op,
+             customized->bgraph, params);
+     task_config[op] =
+         std::make_tuple(6, 2, TASK_NVSHMEM_ONESHOT_ALLREDUCE, variant_id);
++  } else if (name == "nvshmem_oneshot_argmax_step") { // superinfer 0048
++    // a DSpark Markov step's argmax slots, the buffer, the markov embed table
++    // -> the step's token, the next step's embedding row: a variant of the
++    // oneshot task type
++    int variant_id =
++        task_register->register_nvshmem_oneshot_argmax_step_task(
++            customized->bgraph, params);
++    task_config[op] =
++        std::make_tuple(3, 2, TASK_NVSHMEM_ONESHOT_ALLREDUCE, variant_id);
+   } else if (name == "nvshmem_tile_allreduce") {
+     int variant_id = task_register->register_nvshmem_tile_allreduce_task(
+         customized->bgraph, params);
+diff --git i/src/kernel/task_register.cc w/src/kernel/task_register.cc
+index 457849d..3034ca6 100644
+--- i/src/kernel/task_register.cc
++++ w/src/kernel/task_register.cc
+@@ -7409,6 +7409,73 @@ int TaskRegister::register_nvshmem_oneshot_allreduce_hc_post_task(
+   return register_task_variant(TASK_NVSHMEM_ONESHOT_ALLREDUCE, c.to_string());
+ }
+ 
++// superinfer patch 0048 (wire.py MPK_MARKOV_FUSED): the oneshot exchange of a
++// DSpark Markov step's argmax slots (tasks/hopper/v41_argmax_slots_hopper.cuh)
++// with argmax_unpack, argmax_reduce and the next step's markov embed in its
++// tail (kernel::nvshmem_oneshot_argmax_step, tasks/hopper/allreduce.cuh).
++// Inputs: the slots (rows, world * tasks * 8) and the buffer as 0030's; the
++// markov embed table [vocab, dim] bf16, whole. Outputs: the token [rows, 1]
++// int64 and the embedding row [rows, dim] bf16 (not written when params[4] is
++// 0: the chain's last step). params [world, rank, tasks per rank, chunk (the
++// argmax tasks' rows: argmax_reduce's CHUNK_SIZE), embed 0/1].
++int TaskRegister::register_nvshmem_oneshot_argmax_step_task(
++    threadblock::Graph const &bgraph, std::vector<int> const &params) {
++  assert(params.size() == 5);
++  assert(params[2] > 0 && params[3] > 0 && (params[4] == 0 || params[4] == 1));
++  std::vector<tb::TBInputOp *> input_ops, output_ops;
++  static_split_ops(bgraph, 3, 2, input_ops, output_ops);
++  assert(input_ops[0]->dtensor.data_type == type::DT_BFLOAT16);
++  assert(input_ops[0]->input_map.x == 1 && input_ops[0]->input_map.y == -1 &&
++         input_ops[0]->input_map.z == -1);
++  assert(input_ops[1]->input_map.x == 0 && input_ops[1]->input_map.y == -1 &&
++         input_ops[1]->input_map.z == -1);
++  assert(input_ops[2]->input_map.x == -1 && input_ops[2]->input_map.y == -1 &&
++         input_ops[2]->input_map.z == -1);
++  for (auto const *op : output_ops) {
++    assert(op->input_map.x == -1 && op->input_map.y == -1 && op->input_map.z == -1);
++  }
++  assert(input_ops[0]->output_tensors[0].num_dims == 2);
++  int batch_size = input_ops[0]->output_tensors[0].dim[0];
++  int output_size = input_ops[0]->output_tensors[0].dim[1];
++  assert(output_size == params[0] * params[2] * 8);
++  assert(input_ops[1]->output_tensors[0].dim[1] ==
++         params[0] * batch_size * output_size + 32);
++  assert(input_ops[2]->dtensor.data_type == type::DT_BFLOAT16 &&
++         input_ops[2]->dtensor.num_dims == 2);
++  int dim = input_ops[2]->dtensor.dim[1];
++  assert(output_ops[0]->dtensor.data_type == type::DT_INT64 &&
++         output_ops[0]->dtensor.num_dims == 2 &&
++         output_ops[0]->dtensor.dim[0] == batch_size &&
++         output_ops[0]->dtensor.dim[1] == 1);
++  assert(output_ops[1]->dtensor.data_type == type::DT_BFLOAT16 &&
++         output_ops[1]->dtensor.dim[0] == batch_size &&
++         output_ops[1]->dtensor.dim[1] == dim);
++  // the slots are argmax_pack's own output, not a view: the owner op's row
++  // stride, as 0030's
++  kn::KNInputOp *kn_input_op =
++      static_cast<kn::KNInputOp *>(input_ops[0]->dtensor.owner_op);
++  int output_stride = static_cast<int>(kn_input_op->input_strides[0]);
++  mirage::transpiler::CodeKeeper c;
++  c.inc_indent();
++  c.e("kernel::nvshmem_oneshot_argmax_step<__nv_bfloat16, $, $, $, $, $, $, $, $, $>(",
++      batch_size,
++      output_size,
++      output_stride,
++      params[0],
++      params[1],
++      params[2],
++      params[3],
++      dim,
++      params[4] ? "true" : "false");
++  for (int i = 0; i < 3; i++) {
++    c.e("  task_desc->input_ptrs[$],", i);
++  }
++  c.e("  task_desc->output_ptrs[0],");
++  c.e("  task_desc->output_ptrs[1],");
++  c.e("  runtime_config.qo_indptr_buffer[MPK_MAX_NUM_BATCHED_REQUESTS]);");
++  return register_task_variant(TASK_NVSHMEM_ONESHOT_ALLREDUCE, c.to_string());
++}
++
+ int TaskRegister::register_v41_engram_ngram_sm90_task(
+     threadblock::Graph const &bgraph, std::vector<int> const &params) {
+   // params: [order, pad token id, page size, kv group]. inputs: the request
