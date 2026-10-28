@@ -83,10 +83,10 @@ def offset_index(index: Any) -> Any:
 
 
 def block_splits(width: int) -> int:
-    """Split-KV tasks over a block gather of `width` rows, as v41_attention plans a window (ATTN_KV_TILE rows each)."""
-    from superinfer.mpk.builders.v41_attention import ATTN_KV_TILE
+    """Split-KV tasks over a block gather of `width` rows, as v41_attention plans a window (attn_kv_tile rows each)."""
+    from superinfer.mpk.builders.v41_attention import attn_kv_tile
 
-    return -(-width // ATTN_KV_TILE)
+    return -(-width // attn_kv_tile())
 
 
 def block_width(width: int) -> int:
