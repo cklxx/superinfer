@@ -342,6 +342,17 @@ def check_front(inp, packed, fr, fa, tol, tol_e2e) -> bool:
     bad = [k for k, e in stage.items() if not e <= tol]
     bad += [k for k, e in e2e.items() if not e <= tol_e2e]
     bad += [] if untouched else ["untouched rows"]
+    # early_weights only moves weight prefetches: the same bits.
+    cache2, out2 = inp["swa_cache"].clone(), torch.empty_like(out)
+    bh.launch(
+        None,
+        *kernel_args(dict(inp, swa_cache=cache2))[1:],
+        *packed,
+        out2,
+        early_weights=True,
+        front=fa,
+    )
+    bad += [] if torch.equal(out2, out) else ["early_weights output"]
     print(
         f"ratio {inp['ratio']} front: "
         + " ".join(f"{k} {e:.2e}" for k, e in stage.items())
@@ -551,6 +562,9 @@ def time_chains(inp, wo_b, packed, samples, ratio, flush_mode, fr=None):
         runs["kernel+front"] = lambda: bh.launch(
             None, *args[1:], *packed, out, front=fa
         )
+        runs["kernel+front early"] = lambda: bh.launch(
+            None, *args[1:], *packed, out, early_weights=True, front=fa
+        )
     for name, fn in runs.items():
         p10, p50, p90 = time_graph(fn, flush, samples)
         print(
@@ -730,8 +744,8 @@ def main() -> int:
                 time_chains(inp, wo_b, packed, args.samples, ratio, mode, fr)
             for early in (False, True) if args.timeline else ():
                 timeline(inp, packed, args.timeline, ratio, mode, early)
-            if args.timeline and fa is not None:
-                timeline(inp, packed, args.timeline, ratio, mode, False, fa)
+            for early in (False, True) if args.timeline and fa is not None else ():
+                timeline(inp, packed, args.timeline, ratio, mode, early, fa)
     print(f"BACK-HALF-CHECK {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 

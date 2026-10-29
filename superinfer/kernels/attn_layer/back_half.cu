@@ -872,11 +872,12 @@ __global__ void __launch_bounds__(kThreads, 1)
         mbar_expect(&bars[0], kWaTileBytes);
         bulk_g2s(sWa, p.wa + int64_t(b) * kWaTileBytes, kWaTileBytes, &bars[0]);
       }
-      for (int j = b; j < kWbTiles; j += G)
-        prefetch_l2(p.wb + int64_t(j) * kWbTileBytes, kWbTileBytes);
+      if (!(p.x && p.early_weights))
+        for (int j = b; j < kWbTiles; j += G)
+          prefetch_l2(p.wb + int64_t(j) * kWbTileBytes, kWbTileBytes);
     }
   };
-  if (p.early_weights) issue_weights();
+  if (p.early_weights && !p.x) issue_weights();
 
   // The MLA's key indices depend on neither half: with the front half, the
   // first task's resolve at launch, beside fused_wqa_wkv's weight stream.
@@ -921,6 +922,14 @@ __global__ void __launch_bounds__(kThreads, 1)
       signal(p.cnt + kCntF1);
     }
     mark(p, 15);
+    // early_weights with the front half: wo_a / wo_b into L2 now, while wq_b
+    // runs from L2, instead of from HBM beside the MLA's KV gather.
+    if (kStage && p.early_weights && tid == 0) {
+      if (b < kWaTiles)
+        prefetch_l2(p.wa + int64_t(b) * kWaTileBytes, kWaTileBytes);
+      for (int j = b; j < kWbTiles; j += G)
+        prefetch_l2(p.wb + int64_t(j) * kWbTileBytes, kWbTileBytes);
+    }
     if (b == G - 1) kv_insert_task(p);
 
     bf16* sQr = reinterpret_cast<bf16*>(smem + L::kQr);
@@ -967,7 +976,7 @@ __global__ void __launch_bounds__(kThreads, 1)
     if (a != b || !p.x) mla_keys(p, a / nc, a % nc, key_blk, key_off);
     mla_task<kStage>(p, sU, a / nc, a % nc, key_blk, key_off);
   }
-  if (!p.early_weights) issue_weights();
+  if (!p.early_weights || p.x) issue_weights();
   mark(p, 1);
   for (int i = ((b - nA) % G + G) % G; i < nA2; i += G)
     combine_task(p, i / kHeads, i % kHeads);
@@ -1139,7 +1148,6 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
                 q_norm_w->scalar_type() == at::kBFloat16 &&
                 kv_norm_w->scalar_type() == at::kBFloat16);
     TORCH_CHECK(slot_mapping->scalar_type() == at::kLong);
-    TORCH_CHECK(!early_weights, "back_half: early_weights needs no front half");
     p.x = reinterpret_cast<const bf16*>(x->data_ptr());
     p.x_st = x->stride(0);
     p.wqkv = wqkv->data_ptr<uint8_t>();

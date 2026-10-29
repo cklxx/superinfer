@@ -214,7 +214,8 @@ def launch(
     returns the unreduced bf16 [T, 5120]. ``prof``, int64 [num_SMs, 17, 2],
     receives each CTA's (globaltimer ns, clock64) at the stage marks;
     ``early_weights`` (experiment) issues the SM90 weight copies at kernel
-    start instead of after the CTA's MLA tasks.
+    start instead of after the CTA's MLA tasks; with ``front``, it prefetches
+    wo_a / wo_b into L2 once the CTA's fused_wqa_wkv tiles are done.
 
     ``front`` = (hidden_states, packed fused_wqa_wkv, packed wq_b, q_norm
     weight, kv_norm weight, eps, slot_mapping) runs the front half too, with
