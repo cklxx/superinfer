@@ -61,34 +61,37 @@ The MoE windows are 40 × 115.65 ≈ 4.63 ms, about 44% of the 6b step (MODEL: t
 W13 currently streams about 68.9 MB in 54.34 µs (1.27 TB/s) and W2 34.5 MB in 20.67
 µs (1.67 TB/s), assuming D = 22 (D in this profile was not measured).
 
-## Target path: five launches on the main stream
+## Target path: six launches on the main stream (with the dock)
 
 ```text
-            ┌─ aux: shared W13 → act → shared W2 (stock, hidden) ───────────────┐
-collect ─┬─► L1 gate GEMM ─► L2 topk ─► L3 dock w13_act ─PDL─► L4 dock w2 (unfinalized)
-(prev    │                                                         │PDL
- boundary)                         L5 AllReduceMHC.finalize publish ◄┘ ◄── shared_output
-         └─ mHC side stream: prenorm GEMM + Sinkhorn (#464 S)      │PDL
+            ┌─ aux: shared W13 → act → shared W2 (stock, hidden) ──────────┐ join
+collect ─┬─► L1 gate GEMM ─► L2 topk ─► L3 W13 ─PDL─► L4 W2 + top-k sum + shared add
+(prev    │                                                   │PDL
+ boundary)                         L5 AllReduceMHC publish ◄─┘
+         └─ mHC side stream: prenorm GEMM + Sinkhorn (#464 S) │PDL
                                     L6 AllReduceMHC collect (post, collapse, RMSNorm)
 ```
 
 - **L1–L2** are the stock router. The fused router stays parked: same-harness H200
   R2 measured 6.96 vs 7.35 µs at M=6.
 - **L3–L4** are si-gemm's routed-expert kernels: the dock (#460) today, or their v2
-  streaming kernel, each exposing one extra output mode (see the interface below). The dock's W2
-  already loads its weight fragments into registers before
-  `griddepcontrol.wait`, so its weight fetch overlaps the W13 tail.
-- **L5–L6** are upstream `AllReduceMHC.finalize`. It folds the top-k weighted sum,
-  the shared-expert add and the TP sum into the Lamport publish, then runs the
-  mHC post, collapse and RMSNorm in the PDL-chained collect. vLLM already plumbs
-  this (`DeepseekV41MoE.defer_finalize` → `UnfinalizedMoEOutput` →
-  `mhc_shifted_post_pre`), but only for TRTLLM MXFP4 experts.
-    - The kernel is compiled in `AllReduceMHC.__init__`, which Y1 built on SM90.
-    - Its finalize variant has not run on H200.
+  streaming kernel (several PDL-chained launches of its own). Their last launch
+  (w2_sum) already does the fixed-order weighted top-k sum. It would also add the
+  shared-expert output (see the interface below). The dock's W2 loads its weight
+  fragments into registers before `griddepcontrol.wait`, so its weight fetch
+  overlaps the W13 tail.
+- **L5–L6** are upstream `AllReduceMHC.__call__` (#464 F): the Lamport publish,
+  then the mHC post, collapse and RMSNorm in the PDL-chained collect. Y1 ran this
+  on H200.
+    - Not chosen: upstream's deferred finalize (`AllReduceMHC.finalize`, which
+      folds the top-k sum and shared add into the publish). It would need the W2
+      kernel to emit unweighted per-expert rows in an extra pass. si-gemm's
+      streaming W2 holds them only as fp32 partials until w2_sum. It saves no more
+      launches than the addend, and it has not run on H200.
 
 Removed launches: align, count_sort, process_input, mul_sum (taken over by the
-dock), the add (taken over by finalize), and the TileLang AR and mHC pair (taken
-over by #464 F).
+routed-expert kernels), the add (taken over by w2_sum's epilogue), and the
+TileLang AR and mHC pair (taken over by #464 F).
 
 ## Savings, MODEL
 
@@ -100,8 +103,8 @@ inside a delta.
 | dock W13/W2 + glue (#460) | H200 bench 36:21, Humming 92.2 → dock 82.8 (11184a0, MEASURED) | −9.4 | 40 | −376 | 3.6% |
 | ″ with the current decode | si-gemm MODEL 75.7 at 36:21 | −16.5 | 40 | −660 | 6.3% |
 | AR + mHC → F (#464) | Y1 H200 per boundary, 18.89 → 10.66 (MEASURED) | −8.23 | 37 | −304.5 | 2.9% |
-| add → finalize (this track) | graph add 1.63 + gap 0.42 (MEASURED) | −2.05 | 37 | −75.9 | 0.72% |
-| | finalize publish reads 6 × 6 rows instead of 6 (+307 KB, L2-hot) | + unmeasured | | | |
+| add → w2_sum addend (this track) | graph add 1.63 + gap 0.42 (MEASURED) | −2.05 | 37 | −75.9 | 0.72% |
+| | w2_sum reads the 6 × 5120 BF16 addend (61 KB, L2-hot) | + unmeasured | | | |
 | **path total** | | −19.7 to −26.8 | | −756 to −1040 | **7.2–9.9%** |
 
 The F row counts only the post-MoE boundaries. F's 40 attention-side boundaries
@@ -122,7 +125,7 @@ All rows are MODEL: the measured gap, plus ramp where it is stated.
 | aux fork and join | shared expert ends ≥ 34.66 µs early, and ≥ 25 µs early once the dock saves 9.4 | — | 0 |
 
 **One persistent launch for the whole layer saves at most about 49 µs (0.5%)** over
-the five-launch path. That doesn't justify a megakernel on its own. The time is
+the six-launch path. That doesn't justify a megakernel on its own. The time is
 inside the launches, not between them.
 
 ## Where the remaining time is (per layer after the path, MODEL)
@@ -150,42 +153,31 @@ established.
 
 ## Interface any routed W2 kernel exposes (si-gemm owns the kernel)
 
-Low priority (sent to si-gemm 2026-10-29). This is an optional second entry point next
-to the finalized one, not a v1 change, and it must not constrain the v2 kernel. v1
-examples follow.
+Low priority. Agreed in shape with si-gemm on 2026-10-29: it does not conflict
+with their streaming kernel (local b9e572964). They add it once a consumer check
+exists.
 
-- `Dock.apply_unfinalized(hidden_states, topk_weights, topk_ids) ->
-  UnfinalizedMoEOutput | None`. It runs w13_act plus w2 without the weighted
-  top-k sum tail, and returns:
-    - `gemm2_permuted`: the existing BF16 scratch `y` viewed as
-    `[kMaxSlots·kMaxTokens, hidden]`. Rows are dense at `hidden`, one row per
-    (union slot, token), unweighted.
-    - `expanded_idx_to_permuted_idx`: int32 `[M, top_k]`, `slot(topk_ids[t,k]) ·
-    kMaxTokens + t`, written by the kernel that builds the union.
-    - `expert_weights`: the FP32 `topk_weights` the dock already consumes. They carry
-    the 1.5 scaling, because finalize is compiled with `routed_scaling_factor=1.0`.
-    To verify: where the 1.5 is applied today.
-- `y` is shared by every layer. finalize reads it on the same stream before the
-  next layer's dock writes it, so stream order is the guard, also inside a graph.
-- `w2` issues `griddepcontrol.launch_dependents` early, so the PDL publish can
-  launch. The publish's own `griddepcontrol.wait` still waits for w2 to complete.
-- Taken only when the dock takes (≤ 8 tokens) and M ≤ `MHC_OVERLAP_MAX_TOKENS`
-  (16). `defer_moe_finalize(8)` makes `defers_finalize(M)` agree with the dock at
-  capture time. Otherwise the call takes the stock finalize and add plus
-  `AllReduceMHC.__call__`.
-- si-moe side, under the same flag:
-    - `DeepseekV41MoE.defer_finalize` also accepts dock-enabled Humming experts;
-    - the Humming `apply` hook returns the unfinalized output;
-    - one TP4 check extends `mhc_ar_check.py`: dock unfinalized + finalize against
-    stock (dock finalized + add + `all_reduce` + TileLang mHC), within the stock
-    floor. Mutant: swap two `k` in the index map.
+- `w2_sum` takes an optional `addend`: BF16 `[M, hidden]`, the TP-partial
+  shared-expert output. Its epilogue becomes `out = Σ_k w_k · y_k` (FP32, their
+  fixed order) `+ float(addend)`, rounded to BF16 once. Stock rounds twice (routed
+  and shared to BF16, then their sum), so the check compares against stock by its
+  floor, not bitwise.
+- `w2_sum` issues `griddepcontrol.launch_dependents` at entry, so the PDL publish
+  can launch. The publish's `griddepcontrol.wait` still waits for `w2_sum` to
+  complete.
+- Before `w2_sum`, si-moe joins the aux stream. The shared expert finishes
+  ≥ 25 µs earlier (MODEL above), so the join costs nothing.
+- si-moe side, under the same flag: the MoE forward passes the shared output as the
+  addend and hands `out` to `AllReduceMHC.__call__` with `reduce_results=False`.
+  One TP4 check extends `mhc_ar_check.py`: routed kernel with addend + `__call__`
+  against stock (mul_sum + add + `all_reduce` + TileLang mHC), within the stock
+  floor. Mutant: drop the addend.
 
 ## Not verified
 
-- AllReduceMHC's finalize variant on H200 (only `__call__` ran, in Y1).
 - The dock on H200 at the current decode (si-gemm's 75.7 is MODEL), and D in the
   6b/6c profile.
 - Mixing bench deltas with graph windows assumes the deltas carry over into the
   graph.
-- The finalize publish's extra row reads.
+- The cost of the addend read in `w2_sum`.
 - No e2e. With GPU spend paused, nothing here is queued.
