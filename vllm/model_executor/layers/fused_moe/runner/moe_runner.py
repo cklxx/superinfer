@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+import os
 from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, cast
@@ -54,6 +55,10 @@ from vllm.utils.torch_utils import (
 )
 
 logger = init_logger(__name__)
+
+# Opt-in: superinfer's fused gate GEMM + top-6 replaces GateLinear and the
+# router on eligible decode batches (superinfer/kernels/moe_layer/router.py).
+_SUPERINFER_ROUTER = os.environ.get("SUPERINFER_MOE_LAYER", "0") == "1"
 
 
 def register_layer_for_moe_forward_op(
@@ -602,6 +607,7 @@ class MoERunner(MoERunnerInterface):
         shared_experts_input: torch.Tensor | None,
         input_ids: torch.Tensor | None = None,
         shared_experts_overlapping: bool = False,
+        topk: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> tuple[torch.Tensor | None, torch.Tensor | UnfinalizedMoEOutput]:
         """Run expert routing and the fused MoE kernel via the quant method.
 
@@ -626,7 +632,7 @@ class MoERunner(MoERunnerInterface):
             )
         else:
             # Modular kernels: select experts first, then call routed_experts
-            topk_weights, topk_ids = self.router.select_experts(
+            topk_weights, topk_ids = topk or self.router.select_experts(
                 hidden_states=hidden_states,
                 router_logits=router_logits,
                 topk_indices_dtype=self._quant_method.topk_indices_dtype,
@@ -903,7 +909,12 @@ class MoERunner(MoERunnerInterface):
         # If the Runner holds the gate, apply it after the stream sync,
         # so it can run overlapped with the
         # NOTE: in future PR, MoE runner will always hold the gate.
-        if self.gate is not None:
+        topk = None
+        if _SUPERINFER_ROUTER:
+            from superinfer.kernels.moe_layer import router
+
+            topk = router.route(self, hidden_states, input_ids)
+        if self.gate is not None and topk is None:
             if self._fse_fuse_gate:
                 self._maybe_fuse_gate_weights()
                 router_logits = dispatch_unquantized_gemm()(
@@ -927,6 +938,7 @@ class MoERunner(MoERunnerInterface):
                 shared_experts_input=shared_experts_input,
                 input_ids=input_ids,
                 shared_experts_overlapping=shared_experts_overlapping,
+                topk=topk,
             )
 
             return self._maybe_combine(
