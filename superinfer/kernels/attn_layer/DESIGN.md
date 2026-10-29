@@ -266,10 +266,12 @@ longest branch of the layer: layer 20 alone is 40.8 MB of K and 15 GFLOP.
   B = K tiles of 128 positions from the paged 132 B cache via TMA; fp32
   accumulate, `× k_scale`, ReLU, `Σ_h w[h]` in registers → 6 × 128 logits per
   tile, **never written to HBM**.
-- Top-512 in the kernel: a two-pass radix select on the fp32 bit patterns
-  (device histogram of the high bits through global atomics, threshold, then
-  compaction of candidates above it, then an exact sort of the boundary bucket),
-  separated by grid-wide flags. Replaces the `-1` fill, the fp32 logits
+- Top-512 in the kernel: `topk_select.cuh`, a radix select on the fp32 bit
+  patterns, 4 passes of 8 bits over all rows at once. Each pass adds every
+  CTA's histogram to a global one, then one grid-wide hand-off, and every CTA
+  picks the digit from the sum. Compaction scans per-CTA counts after a fifth
+  hand-off; ties at the threshold are taken in position order. With one CTA it
+  is the select of `indexer.cu` and the C1i launch. Replaces the `-1` fill, the fp32 logits
   tensor (allocated 6 × 1,048,576 / ratio), the cooperative top-k and, on the
   index layer itself, the global-slot kernel.
 - Layer 20: the 8-column block max (NaN-propagating, newest block = +inf) and
@@ -374,7 +376,7 @@ carry over to SM90 as designs:
 - FlashMLA's SM90 split-KV kernel and its combine are tuned code; a
   hand-written 16-head sparse decode has to match it at 640 keys. It is a small
   part of the bytes, though, so the risk is latency, not bandwidth.
-- Radix top-k across 132 CTAs needs two grid-wide waits inside the critical
+- Radix top-k across 132 CTAs needs five grid-wide waits inside the critical
   path of 8 layers.
 - The SMEM-resident `wo_a` / `wo_b` plan needs ~19.5 MB of SMEM staging per
   layer. That competes with the S5 working set; fall back to L2
