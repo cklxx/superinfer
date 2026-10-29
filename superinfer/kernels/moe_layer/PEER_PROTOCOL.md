@@ -144,8 +144,12 @@ protocol launch, and vLLM's `FlashInferAllReduce.all_reduce` (it requires the
 mnnvl one-shot backend). The per-epoch time is `(T288 - T32) / 256` from
 slowest-rank medians of 50 samples, which cancels launch and start skew. The
 protocol number is pipelined throughput with two slots, not single-epoch latency.
+A third 288-epoch protocol replay records per-phase `clock64` stamps (null
+pointer when timing) and runs a one-thread probe of dependent 2-byte loads,
+acquire loads and system fences against the local arena and one peer arena.
 Expected lines: `MEASURED_PEER_PROTOCOL_5120 ...`,
-`MEASURED_FLASHINFER_ONESHOT_5120 ...`, `PEER_TIMING_PASS`.
+`MEASURED_FLASHINFER_ONESHOT_5120 ...`, `MEASURED_STAMP <phase> ranks0-3=[...]`,
+`PEER_TIMING_PASS`.
 
 ## Not verified
 
