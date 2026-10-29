@@ -1,0 +1,66 @@
+device 0: 446432 kernels
+graph replays by kernel count: [(148, 300), (1272, 299)]
+target-verify graph size: 1272
+steps: 298  step time median 11487.8 us  p90 11559.4 us  GPU busy median 10762.1 us (idle 727.9 us)
+median us per step by launch kind: {'graph1272': 10789.4, 'graph148': 969.5, 'eager': 320.4}
+  us/step       kind steps  kernel
+   5402.4  graph1272   298  humming
+    676.0  graph1272   298  flash_fwd_splitkv_mla_fp8_sparse_kernel
+    486.2  graph1272   298  oneshotAllreduceFusionKernel
+    486.0  graph1272   298  mhc_fused_tilelang_kernel
+    478.5  graph1272   298  get_mla_metadata_kernel
+    413.0  graph1272   298  mhc_pre_big_fuse_with_norm_til_3...
+    359.8  graph1272   298  nvjet_sm90_tst_64x8_64x16_4x1__22...
+    307.4   graph148   298  humming
+    291.5  graph1272   298  flash_fwd_mla_combine_kernel
+    278.6  graph1272   298  sm90_fp8_paged_mqa_logits
+    191.1  graph1272   298  kernel_cutlass_kernel_vllmmode_23...
+    180.2  graph1272   298  _dsv4_topk_kernel
+    151.6  graph1272   298  cooperative_topk_cs8
+    147.9  graph1272   298  moe_fused_mul_sum_kernel
+    125.2  graph1272   298  kernel
+    122.7  graph1272   298  moe_align_block_size_kernel
+    118.5  graph1272   298  fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel
+     95.4  graph1272   298  act_and_mul_kernel
+     92.2   graph148   298  nvjet_sm90_tst_128x8_64x12_2x1_24...
+     85.1  graph1272   298  process_input_kernel
+     81.8      eager   298  nvjet_sm90_tst_256x8_64x6_2x1__20...
+     81.7   graph148   298  nvjet_sm90_tst_256x8_64x6_2x1__20...
+     77.8   graph148   298  get_mla_metadata_kernel
+     74.0  graph1272   298  vectorized_elementwise_kernel
+     71.8  graph1272   298  _compute_global_topk_indices_a_28...
+     69.6  graph1272   298  count_and_sort_expert_tokens_kernel
+     63.9  graph1272   298  _mask_candidates_kernel
+     54.1   graph148   298  oneshotAllreduceFusionKernel
+     47.8  graph1272   298  nvjet_sm90_tst_64x8_64x16_1x1__26...
+     42.5  graph1272   298  ncclDevKernel_AllGather_RING_LL
+     37.2  graph1272   298  _candidate_flags_kernel
+     34.6      eager   298  humming
+     34.1   graph148   298  flash_fwd_splitkv_mla_fp8_sparse_kernel
+     31.0   graph148   298  mhc_pre_big_fuse_with_norm_til_3...
+     29.9   graph148   298  mhc_fused_tilelang_kernel
+     29.0  graph1272   298  nvjet_sm90_tss_64x8_64x16_4x1__25...
+     27.4  graph1272   298  _fused_save_compress_norm_kern_9...
+     26.8      eager   298  _resample_kernel
+     26.6      eager   298  _prepare_dflash_inputs_kernel
+     26.3   graph148   298  nvjet_sm90_tst_64x8_64x16_4x1__22...
+     23.6  graph1272   298  splitKreduce_kernel
+     23.0      eager   298  vectorized_elementwise_kernel
+     22.1  graph1272   298  sm90_tf32_hc_prenorm_gemm_impl
+     21.4  graph1272   298  radixSortKVInPlace
+     21.2   graph148   298  reduce_kernel
+     19.7   graph148   298  vectorized_elementwise_kernel
+     17.9      eager   298  _compute_local_logits_stats_ke_29...
+     16.9   graph148   298  flash_fwd_mla_combine_kernel
+     16.4   graph148   298  _gumbel_sample_kernel
+     15.6  graph1272   298  computeDigitCumSum
+     15.3   graph148   298  fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel
+     15.2      eager   298  ncclDevKernel_AllGather_RING_LL
+     15.1      eager   298  _compute_swa_indices_and_lens__2...
+     15.0  graph1272   298  elementwise_kernel
+     14.9   graph148   298  kernel
+     14.5   graph148   298  ncclDevKernel_AllGather_RING_LL
+     13.9  graph1272   298  kernel_cutlass_device_kernel_t_12...
+     13.8  graph1272   298  mhc_post_tilelang_kernel
+     13.2  graph1272   298  computeBlockDigitCounts
+     12.4  graph1272   298  _engram_lookup_kernel
