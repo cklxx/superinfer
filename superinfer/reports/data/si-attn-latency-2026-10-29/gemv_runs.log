@@ -1,0 +1,8 @@
+K 512 warps 8 ctas/SM 1 var 0: median 611 cycles/tile (p10 590, p90 640) groups/warp 2
+K 1280 warps 8 ctas/SM 1 var 0: median 1248 cycles/tile (p10 1226, p90 1269) groups/warp 5
+K 2560 warps 8 ctas/SM 1 var 0: median 2211 cycles/tile (p10 2175, p90 2258) groups/warp 10
+K 1280 warps 8 ctas/SM 2 var 0: median 1673 cycles/tile (p10 1254, p90 2371) groups/warp 5
+K 1280 warps 8 ctas/SM 1 var 1: median 1091 cycles/tile (p10 1068, p90 1114) groups/warp 5
+K 1280 warps 8 ctas/SM 2 var 1: median 1489 cycles/tile (p10 1094, p90 2243) groups/warp 5
+K 2560 warps 16 ctas/SM 1 var 0: median 1989 cycles/tile (p10 1962, p90 2020) groups/warp 10
+K 2560 warps 16 ctas/SM 1 var 1: median 1853 cycles/tile (p10 1828, p90 1882) groups/warp 10

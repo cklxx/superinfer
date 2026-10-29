@@ -1,0 +1,9 @@
+     17 F2FP
+     16 HADD2
+      9 LDS
+      4 SHF
+      4 FFMA
+      3 HMMA
+      2 ISETP
+      2 IMAD
+      2 FSEL
