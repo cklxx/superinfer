@@ -251,6 +251,23 @@ def launch(
     return out
 
 
+def decode_step(attn, t: int) -> bool:
+    """Whether a layer's step of ``t`` tokens keeps the back-half path: a
+    pure-decode batch of at most ``kernel_max_tokens`` rows, or graph capture
+    (replays run the attention eagerly against the captured all-reduce of the
+    partial). Other eager steps, prefill and mixed batches, run vLLM's layer
+    as is. Host metadata only, no sync."""
+    from vllm.forward_context import get_forward_context
+
+    if torch.cuda.is_current_stream_capturing():
+        return True
+    md = get_forward_context().attn_metadata
+    if not isinstance(md, dict):
+        return False
+    swa = md[attn.swa_cache_layer.prefix]
+    return not swa.num_prefills and 1 <= t == swa.num_decode_tokens <= kernel_max_tokens
+
+
 def _run_layer(attn, q, positions, md, out) -> bool:
     """Run the kernel if this is a pure-decode batch it takes; else False."""
     swa = md[attn.swa_cache_layer.prefix]
@@ -346,8 +363,8 @@ def forward(attn, positions: torch.Tensor, hidden_states: torch.Tensor):
 
 
 def forward_fallback(attn, positions: torch.Tensor, hidden_states: torch.Tensor):
-    """Harness candidate: ``forward`` with the batch on the fallback, as
-    prefill and mixed batches run."""
+    """Harness candidate: ``forward`` with the batch off the kernel: vLLM's
+    layer as is (``decode_step``), as eager prefill and mixed batches run."""
     global kernel_max_tokens
     kernel_max_tokens = 0
     try:
