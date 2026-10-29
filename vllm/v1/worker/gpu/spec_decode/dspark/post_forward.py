@@ -7,7 +7,9 @@ The first eligible step warms kernels; the second captures and replays. A privat
 pool holds one shape's temporaries, outside the startup memory profile.
 """
 
+import os
 import time
+from collections import Counter
 from dataclasses import fields, replace
 from typing import TYPE_CHECKING, Any
 
@@ -16,7 +18,10 @@ import torch
 
 import vllm.envs as envs
 from vllm.config.compilation import CUDAGraphMode
+from vllm.distributed import get_tensor_model_parallel_rank, get_tp_group
+from vllm.distributed.parallel_state import graph_capture
 from vllm.logger import init_logger
+from vllm.utils.gpu_sync_debug import gpu_sync_allowed
 from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 from vllm.v1.worker.gpu.input_batch import InputBatch
 from vllm.v1.worker.gpu.sample.output import SamplerOutput
@@ -67,7 +72,6 @@ class DSparkPostForwardGraph:
             and runner.max_num_reqs <= 16
             and config.model_config.multimodal_config is not None
             and config.model_config.multimodal_config.language_model_only
-            and not getattr(config.model_config.hf_text_config, "engram_layer_ids", ())
         )
         supported = (
             current_platform.is_cuda()
@@ -75,8 +79,11 @@ class DSparkPostForwardGraph:
             and runner.num_speculative_steps == 5
             and config.model_config.dtype == torch.bfloat16
             and not config.model_config.enable_sleep_mode
-            and parallel.world_size == 1
+            # TP collectives are captured under graph_capture() (DSv4.1 only).
+            and parallel.world_size == (parallel.tensor_parallel_size if v41 else 1)
+            and parallel.pipeline_parallel_size == 1
             and parallel.data_parallel_size == 1
+            and not parallel.enable_expert_parallel
             and runner.dcp_size == 1
             and runner.pcp_manager is None
             and not parallel.enable_eplb
@@ -152,9 +159,9 @@ class DSparkPostForwardGraph:
         if not supported:
             logger.warning(
                 "DSpark post-forward graph disabled: requires the supported "
-                "SM89/Qwen3/FA2-or-Triton or SM90/DSv4.1/SWA configuration, "
-                "TP/DP/CP=1, "
-                "and no offload, Engram, sleep, LoRA, connectors "
+                "SM89/Qwen3/FA2-or-Triton (TP1) or SM90/DSv4.1/SWA (TP only) "
+                "configuration, DP/PP/CP/EP=1, "
+                "and no offload, sleep, LoRA, connectors "
                 "or adaptive verification."
             )
             return None
@@ -170,8 +177,10 @@ class DSparkPostForwardGraph:
         self.inline_draft_warmed = False
         self.batch: InputBatch | None = None
         self.graph: torch.cuda.CUDAGraph | None = None
-        self.capture_stream = torch.cuda.Stream(device=runner.device)
         self.replay_count = 0
+        self.fallbacks: Counter[str] = Counter()
+        self.last_log = time.monotonic()
+        self.log_counts = get_tensor_model_parallel_rank() == 0
         self.sample_output: SampleOutput | None = None
         self.draft_tokens: torch.Tensor | None = None
         self.hidden: torch.Tensor | None = None
@@ -184,9 +193,13 @@ class DSparkPostForwardGraph:
             runner.req_states.prefill_len,
         )
         self.device_copies = [torch.empty_like(t.gpu) for t in self.host_backed]
-        # Test instrumentation, set over trusted RPC: compare this many replays
-        # against the stock path on identical inputs and state.
-        self.ab_steps = 0
+        # Test instrumentation, set over trusted RPC or by the env var: compare
+        # this many replays against the stock path on identical inputs and state.
+        # The env var (server runs) leaves KV caches out of the snapshot: a run
+        # overwrites this step's slots before reading them, so outputs still
+        # compare, but KV writes themselves are not checked.
+        self.ab_steps = int(os.environ.get("SUPERINFER_DSPARK_AB_STEPS", "0"))
+        self.ab_skip_kv = self.ab_steps > 0
         self.ab_names: list[str] = []
         self.ab_excluded: list[tuple[str, int]] = []
         self.ab_flags: list[torch.Tensor] = []
@@ -240,7 +253,11 @@ class DSparkPostForwardGraph:
 
         # KV caches first: module attributes alias them and would be size-limited.
         for i, kv_cache in enumerate(runner.kv_caches):
-            add(f"kv_cache{i}", kv_cache, False)
+            if self.ab_skip_kv:
+                storage = kv_cache.untyped_storage()
+                excluded[storage.data_ptr()] = (f"kv_cache{i}", storage.nbytes())
+            else:
+                add(f"kv_cache{i}", kv_cache, False)
         for root_name, root in roots.items():
             limit = isinstance(root, torch.nn.Module)
             values = dict(vars(root))
@@ -359,6 +376,62 @@ class DSparkPostForwardGraph:
         )
         self.ab_flags.append(torch.stack([noise, graph]))
 
+    def _fallback(self, reason: str) -> None:
+        self.fallbacks[reason] += 1
+        self._log_counts()
+
+    def _log_counts(self) -> None:
+        now = time.monotonic()
+        if self.log_counts and now - self.last_log >= 60:
+            self.last_log = now
+            logger.info(
+                "DSpark post-forward graph: %d replays, stock steps by reason %s",
+                self.replay_count,
+                dict(self.fallbacks),
+            )
+
+    def _ab_fits(self) -> bool:
+        """Whether every TP rank has room for the two snapshot copies."""
+        if self.ab_names:
+            return True
+        need = 2 * sum(t.numel() for t in self._state().values()) + 2 * 1024**3
+        fits = torch.tensor([int(need < torch.accelerator.get_memory_info()[0])])
+        group = get_tp_group()
+        if group.world_size > 1:
+            torch.distributed.all_reduce(
+                fits, op=torch.distributed.ReduceOp.MIN, group=group.cpu_group
+            )
+        if not fits.item():
+            logger.warning("DSpark A/B disabled: snapshot needs %d bytes", need)
+            self.ab_steps = 0
+        return bool(fits.item())
+
+    def _log_ab(self) -> None:
+        """Log the A/B outcome once (server runs); synchronizes."""
+        with gpu_sync_allowed():
+            report = self.ab_report()
+        failed = [
+            i
+            for i, step in enumerate(report["steps"])
+            if not set(step["graph"]) <= set(step["noise"])
+        ]
+        noise = sorted({n for step in report["steps"] for n in step["noise"]})
+        gpu = [t["graph_gpu_ms"] for t in report["timing"]]
+        stock = [t["stock_gpu_ms"] for t in report["timing"]]
+        (logger.error if failed else logger.info)(
+            "DSpark A/B %s: %d steps, %d storages (%d bytes), noise %s, "
+            "failed steps %s, GPU ms stock %.3f graph %.3f, excluded %d",
+            "FAIL" if failed else "PASS",
+            len(report["steps"]),
+            report["num_storages"],
+            report["state_bytes"],
+            noise,
+            [(i, report["steps"][i]["graph"]) for i in failed],
+            float(np.median(stock)),
+            float(np.median(gpu)),
+            len(report["excluded"]),
+        )
+
     @staticmethod
     def _timer():
         """Start CUDA events and a host clock; the returned call stops both."""
@@ -422,25 +495,38 @@ class DSparkPostForwardGraph:
         assert runner.prompt_logprobs_worker is not None
         states = runner.sampler.sampling_states
         indices = batch.idx_mapping_np
-        if (
-            batch.has_prefill
-            or batch.num_reqs != 1
-            or batch.has_structured_output_reqs
-            or batch.num_tokens != runner.num_speculative_steps + 1
-            or (
+        k = runner.num_speculative_steps
+        checks = (
+            ("prefill", batch.has_prefill),
+            ("num_reqs", batch.num_reqs != 1),
+            (
+                "structured_output",
+                batch.has_structured_output_reqs or grammar is not None,
+            ),
+            ("num_tokens", batch.num_tokens != k + 1),
+            (
+                "padding",
                 not self.persistent_draft_metadata
-                and batch.num_tokens_after_padding != batch.num_tokens
-            )
-            or batch.num_draft_tokens != runner.num_speculative_steps
-            or num_spec_tokens != runner.num_speculative_steps
-            or grammar is not None
-            or not aux
-            or np.any(runner.sampler.needs_logits_processing[indices])
-            or states.max_num_logprobs(indices) != NO_LOGPROBS
-            or np.any(runner.prompt_logprobs_worker.uses_prompt_logprobs[indices])
-            or runner.prompt_logprobs_worker.token_id_scores
-        ):
+                and batch.num_tokens_after_padding != batch.num_tokens,
+            ),
+            ("num_drafts", batch.num_draft_tokens != k or num_spec_tokens != k),
+            ("no_aux", not aux),
+            (
+                "logits_processing",
+                np.any(runner.sampler.needs_logits_processing[indices]),
+            ),
+            (
+                "logprobs",
+                states.max_num_logprobs(indices) != NO_LOGPROBS
+                or np.any(runner.prompt_logprobs_worker.uses_prompt_logprobs[indices])
+                or runner.prompt_logprobs_worker.token_id_scores,
+            ),
+        )
+        reason = next((name for name, failed in checks if failed), None)
+        if reason is not None:
+            self._fallback(reason)
             return None
+        assert aux is not None
 
         warmup = self.batch is None
         if warmup:
@@ -465,8 +551,10 @@ class DSparkPostForwardGraph:
             or batch.num_tokens_after_padding != self.batch.num_tokens_after_padding
             or len(aux) != len(self.aux)
         ):
+            self._fallback("shape")
             return None
         if any(a.shape != b.shape for a, b in zip(self.aux, aux, strict=True)):
+            self._fallback("shape")
             return None
         self.batch.idx_mapping_np = batch.idx_mapping_np.copy()
         for field in fields(batch):
@@ -474,6 +562,7 @@ class DSparkPostForwardGraph:
             if isinstance(value, torch.Tensor) and value.is_cuda:
                 target = getattr(self.batch, field.name)
                 if target.shape != value.shape:
+                    self._fallback("shape")
                     return None
         for field in fields(batch):
             value = getattr(batch, field.name)
@@ -566,18 +655,21 @@ class DSparkPostForwardGraph:
                 stream.wait_stream(runner.output_copy_stream)
                 if self.graph is None:
                     graph = torch.cuda.CUDAGraph()
-                    self.capture_stream.wait_stream(stream)
-                    with torch.cuda.graph(
-                        graph,
-                        stream=self.capture_stream,
-                        capture_error_mode="thread_local",
+                    # Registers TP all-reduce buffers on every rank at exit.
+                    with (
+                        graph_capture(device=runner.device) as context,
+                        torch.cuda.graph(
+                            graph,
+                            stream=context.stream,
+                            capture_error_mode="thread_local",
+                        ),
                     ):
                         self.sample_output, self.draft_tokens = region()
                     self.graph = graph
-                    stream.wait_stream(self.capture_stream)
+                    stream.wait_stream(context.stream)
                     logger.info("Captured DSpark post-forward graph")
                 reference = None
-                if self.ab_steps > 0:
+                if self.ab_steps > 0 and self._ab_fits():
                     self.ab_steps -= 1
                     for tensor, view in zip(self.host_backed, views, strict=True):
                         tensor.gpu = view
@@ -595,6 +687,9 @@ class DSparkPostForwardGraph:
                     assert timing is not None
                     self.ab_timing.append(timing())
                     self._record_ab(*reference)
+                    if self.ab_skip_kv and self.ab_steps == 0:
+                        self._log_ab()
+                self._log_counts()
         finally:
             for tensor, view in zip(self.host_backed, views, strict=True):
                 tensor.gpu = view
