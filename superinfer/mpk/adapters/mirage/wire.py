@@ -1826,9 +1826,14 @@ def _engram_gather(w: _Wiring, op: Any) -> None:
     if tuple(table.codes.shape) != (rows, dim):
         raise WiringError(f"MPK wiring: {_label(op)} host table is {tuple(table.codes.shape)}, the plan's "
                           f"{(rows, dim)}")
-    codes = w.pk.attach_input(torch_tensor=table.codes, name=w._name(op, "table"))
-    scale = (None if table.scales is None
-             else w.pk.attach_input(torch_tensor=table.scales, name=w._name(op, "table_scale")))
+    codes = w.pk.attach_input(torch_tensor=table.device_codes if table.device_codes is not None else table.codes, name=w._name(op, "table"))
+    scale = (
+        None
+        if table.scales is None
+        else w.pk.attach_input(
+            torch_tensor=table.device_scales if table.device_scales is not None else table.scales, name=w._name(op, "table_scale")
+        )
+    )
     w.pk.v41_engram_gather_host_layer(w.input(op, "engram_hash_ids"), codes, scale, w.output(op, "engram_rows"),
                                       row_start=op.attrs["row_start"], grid_dim=(1, 1, 1), block_dim=BLOCK)
 
