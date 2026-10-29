@@ -1,0 +1,62 @@
+# Every input behind the baseline this branch optimizes against: InferenceX run 39960029311, DeepSeek-V4.1-Flash,
+# TP4, concurrency 1, 310.5 tok/s per user (p50) on their H200 cluster, reproduced 2026-10-29 at 315.2 tok/s on a
+# Vast 4xH200 SXM. superinfer/align/ checks a tree or a node against these values; change a pin only together
+# with a new baseline measurement.
+
+base:
+  vllm_repo: https://github.com/vllm-project/vllm
+  vllm_tag: v0.32.0
+  vllm_commit: 5df63a7203cdb9328d824a27b682e77c7b9928be
+  import_commit: 62c3b60f      # branch stable: the tree replaced by vLLM at vllm_commit, every blob identical
+
+image:
+  ref: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+  index_digest: sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
+  amd64_manifest: sha256:6ee133356d49ed24cee03dd0cda3d3980279a11c107ce3e752c89e76540f41c9
+  label_revision: 5df63a7203cdb9328d824a27b682e77c7b9928be   # org.opencontainers.image.revision
+  build_url: https://buildkite.com/vllm/release-v2/builds/8622
+  vllm_wheel_sha256: 4140748d1d4234d8fa45614678bd0e2741c5714ad59d1a5abd31256354272ed1
+  # verified 2026-10-29: all 3,294 files of the image's dist-packages/vllm equal this tree's vllm/ byte for byte;
+  # the other 5,023 image files are build products (.pyc, .so, vllm-rs, _version.py, build-fetched third_party)
+
+python_packages:            # requirements/cuda.txt of vllm_commit; installed versions read from the image
+  torch: 2.13.0
+  flashinfer-python: 0.7.0.post1
+  humming-kernels: 0.1.17   # vLLM's H200 MoE expert GEMM ("HUMMING" MXFP4 backend, indexed GEMM)
+  tilelang: 0.1.12
+  apache-tvm-ffi: 0.1.11
+  nvidia-cutlass-dsl: 4.8.0
+  quack-kernels: 0.6.5
+  tokenspeed-mla: 0.2.15
+
+build_fetched:              # cmake/external_projects/*.cmake of vllm_commit; sources in third_party/
+  FlashMLA: {repo: https://github.com/vllm-project/FlashMLA, commit: 0eee43b12f034b657133cf2afca6a72ebb6efccf}
+  DeepGEMM: {repo: https://github.com/vllm-project/DeepGEMM.git, commit: 1e1842a833699298f7afc02eefb2ed168fff6938}
+  DeepSelect: {repo: https://github.com/vllm-project/DeepSelect.git, commit: d96d33afe1fab0d6066da49cdc91e64c2bee65ea}
+  flash-attention: {repo: https://github.com/vllm-project/flash-attention.git, commit: 9cd61de38763d712bb6ce56e2a02cc2bf718c89f}
+  MSA: {repo: https://github.com/vllm-project/MSA.git, commit: 968061ab16cb14991a5c7d4c0e8eabf531be0dcf}
+  tml-fa4: {repo: https://github.com/vllm-project/tml-fa4.git, commit: 75765e76a9c2c012c1f6ecd64577eb646eb4d303}
+  FlashKDA: {repo: https://github.com/vllm-project/FlashKDA.git, commit: 17a037d98da546deb4591e967cf961a43c034d8b}
+  qutlass: {repo: https://github.com/IST-DASLab/qutlass.git, commit: e74319e3405ce6d71965732880f5dc1f52371f64}
+  triton_kernels: {repo: https://github.com/triton-lang/triton.git, tag: v3.5.1, commit: 0add68262ab0a2e33b84524346cb27cbb2787356}
+
+model:
+  id: deepseek-ai/DeepSeek-V4.1-Flash
+  revision: 314113f8a7dadb388215396ba5fbee2c610a04d6   # snapshot the 315 tok/s server loaded
+
+benchmark:
+  inferencex_run: https://github.com/SemiAnalysisAI/InferenceX/actions/runs/39960029311/attempts/1
+  inferencex_commit: 88395b1e285341714f6ab0b154bcd5ca88da1204   # PR 4428 head
+  recipe: inferencex-e2e/benchmarks/single_node/srt-slurm-recipes/dsv41flash/vllm/h200-fp4-mtp/agentic.yaml
+  client: agentx-harness==1.0.12
+  dataset: {id: semianalysisai/cc-traces-weka-062126, revision: 23f152f6f0f9399a85901b89a6458def0ef16729}
+  point: {tp: 4, concurrency: 1, duration_s: 900}
+  baseline_tok_s_per_user_p50: {inferencex: 310.47, ours_2026_10_29: 315.16}
+  env: {VLLM_ENGINE_READY_TIMEOUT_S: "7200", VLLM_USE_RUST_FRONTEND: "1", PYTHONUNBUFFERED: "1"}
+  serve_args: >-
+    --served-model-name deepseek-ai/DeepSeek-V4.1-Flash --tensor-parallel-size 4 --language-model-only
+    --tokenizer-mode deepseek_v41 --tool-call-parser deepseek_v41 --enable-auto-tool-choice
+    --reasoning-parser deepseek_v41 --engram-config '{"cpu_offload":true}'
+    --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"synthetic","synthetic_acceptance_length":3.51,"enable_adaptive_verification":false}'
+    --max-model-len 1048576 --max-cudagraph-capture-size 64 --max-num-batched-tokens 4096 --max-num-seqs 16
+    --safetensors-load-strategy prefetch --disable-uvicorn-access-log
