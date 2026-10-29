@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+import os
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, cast
 
@@ -54,6 +55,9 @@ _LAYER_TYPE_C128A = "c128a"
 # deepseek_v41/sparse_mla.py.
 _LAYER_TYPE_C1A = "c1a"
 _LAYER_TYPE_C2A = "c2a"
+# Opt-in: the KV-cache groups of one metadata build share one plan per layer
+# type, so the planner runs once per type a step instead of once per group.
+_SHARE_MLA_PLAN = os.environ.get("SUPERINFER_SHARE_MLA_PLAN", "0") == "1"
 
 
 def _layer_type_for(compress_ratio: int) -> str:
@@ -440,6 +444,13 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
     reorder_batch_threshold: int | None = None
     _cudagraph_support: ClassVar[AttentionCGSupport] = AttentionCGSupport.UNIFORM_BATCH
     supports_draft_decode_metadata_update = True
+    # (query_start_loc of the current build, builders that built in it,
+    # plans by (layer type, decode rows, window width)): see _SHARE_MLA_PLAN.
+    _plan_round: ClassVar[tuple[torch.Tensor | None, set[int], dict]] = (
+        None,
+        set(),
+        {},
+    )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -737,6 +748,10 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
         # each type triggers the planner and all same-type layers reuse the
         # resulting plan for the rest of the step.
         tile_sched = self.build_tile_scheduler(num_decode_tokens)
+        if _SHARE_MLA_PLAN:
+            tile_sched = self._share_tile_scheduler(
+                tile_sched, query_start_loc, num_decode_tokens, decode_swa_width
+            )
 
         return DeepseekSparseSWAMetadata(
             seq_lens=seq_lens,
@@ -897,6 +912,31 @@ class DeepseekSparseSWAMetadataBuilder(AttentionMetadataBuilder):
         metadata.tile_sched_c1a = tile_sched[_LAYER_TYPE_C1A]
         metadata.tile_sched_c2a = tile_sched[_LAYER_TYPE_C2A]
         metadata.flashinfer_sparse_index_cache.clear()
+
+    def _share_tile_scheduler(
+        self,
+        tile_sched: dict[str, FlashMLASchedMeta | None],
+        query_start_loc: torch.Tensor,
+        num_decode_tokens: int,
+        width: int,
+    ) -> dict[str, FlashMLASchedMeta | None]:
+        """Replace each plan holder with the one an earlier KV-cache group of
+        the same build made. A build is one ``query_start_loc`` object; it ends
+        when a builder that already took part builds again, so a plan never
+        outlives its step. Same-type layers already share one plan within a
+        group; their decode lengths are equal across groups too."""
+        cls = DeepseekSparseSWAMetadataBuilder
+        qsl, members, plans = cls._plan_round
+        if qsl is not query_start_loc or id(self) in members:
+            qsl, members, plans = query_start_loc, set(), {}
+            cls._plan_round = (qsl, members, plans)
+        members.add(id(self))
+        return {
+            t: meta
+            if meta is None
+            else plans.setdefault((t, num_decode_tokens, width), meta)
+            for t, meta in tile_sched.items()
+        }
 
     def build_tile_scheduler(
         self, num_decode_tokens: int
