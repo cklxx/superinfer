@@ -141,13 +141,19 @@ def steps() -> list[dict]:
     checks = []
     for left, right in (("0-1", "0-2"), ("1-1", "1-2"), ("0-1", "1-1"), ("0-2", "1-2")):
         checks.append(f'"$PY" scripts/prefill_skip_ab.py --off "$RUN/skip-{left}" --on "$RUN/skip-{right}"')
+    checks.append(
+        '"$PY" -I scripts/run7-draft-rows.py --run "$RUN" '
+        '--baseline "${RUN6_K5_RESULT:?retained run6 k5 result required}" '
+        '--baseline-prompts "${RUN6_PROMPTS:?retained run6 prompts required}" '
+        '> "$RUN/draft-rows-comparison.log"'
+    )
     add(
         "skip-compare",
         1,
         2,
         " &&\n".join(checks),
-        "skip-compare.log; all four comparisons must pass",
-        "Q3: reject nondeterministic same-mode controls before interpreting A/B",
+        "skip-compare.log, draft-rows-comparison.log; all four comparisons must pass",
+        "Q3: exact repeat controls, then historical count-derived tau change (not isolated fix effect)",
         [f"skip-{m}-{r}" for m in (0, 1) for r in (1, 2)],
     )
     add(
