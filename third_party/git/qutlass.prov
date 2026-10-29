@@ -1,0 +1,7 @@
+name: qutlass
+repository: https://github.com/IST-DASLab/qutlass.git
+commit: e74319e3405ce6d71965732880f5dc1f52371f64
+requested: e74319e3405ce6d71965732880f5dc1f52371f64
+submodules:
+   b2ca083d2bb96c41d9b3c5a930637c641f6669bf third_party/cutlass (b2ca083)
+files: 6732

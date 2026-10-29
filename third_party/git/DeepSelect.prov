@@ -1,0 +1,7 @@
+name: DeepSelect
+repository: https://github.com/vllm-project/DeepSelect.git
+commit: d96d33afe1fab0d6066da49cdc91e64c2bee65ea
+requested: d96d33afe1fab0d6066da49cdc91e64c2bee65ea
+submodules:
+   ae6bccf341fb4410241f696ba06873023d5ce4ed csrc/3rdparty/cutlass (ae6bccf)
+files: 7046
