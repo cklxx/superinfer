@@ -1,0 +1,24 @@
+15:21:10 off_a: serve with env []
+15:23:30 off_a: server ready
+Downloading from https://vllm-public-assets.s3.us-west-2.amazonaws.com/ci-datasets/gsm8k/train.jsonl to /workspace/out/q1/r2/tmp/train.jsonl
+Downloading from https://vllm-public-assets.s3.us-west-2.amazonaws.com/ci-datasets/gsm8k/test.jsonl to /workspace/out/q1/r2/tmp/test.jsonl
+Q1-RUN off_a accuracy=0.9800 invalid=0 n=250
+15:24:54 off_a: MARK mhc_all_reduce_log=0 back_half_procs=0 moe_gemm_procs=0
+15:25:18 off_a: server stopped
+15:25:18 on: serve with env [SUPERINFER_ATTN_LAYER=1 SUPERINFER_SHARE_MLA_PLAN=1 SUPERINFER_MOE_GEMM=1 SUPERINFER_MHC_SM90=1 PYTHONPATH=/workspace/q1 SUPERINFER_ATTN_BUILD=/workspace/attn-build-q1 TORCH_EXTENSIONS_DIR=/workspace/tmp/ext-q1]
+15:29:28 on: server ready
+Q1-RUN on accuracy=0.9800 invalid=0 n=250
+15:30:45 on: MARK mhc_all_reduce_log=1 back_half_procs=4 moe_gemm_procs=4
+15:31:09 on: server stopped
+15:31:09 off_b: serve with env []
+15:33:29 off_b: server ready
+Q1-RUN off_b accuracy=0.9840 invalid=0 n=250
+15:34:50 off_b: MARK mhc_all_reduce_log=0 back_half_procs=0 moe_gemm_procs=0
+15:35:13 off_b: server stopped
+Q1 n=250 off_a=0.9800 off_b=0.9840 on=0.9800 invalid=0/0/0 floor=1 (off-vs-off correctness flips)
+  on vs off_a: net=+0 flips=2 bound=2.8 True
+  on vs off_b: net=-1 flips=3 bound=3.5 True
+  mutant vs off_a: net=-13 flips=13 bound=7.2 False
+  mutant vs off_b: net=-14 flips=14 bound=7.5 False
+MUTANT drop13 FAIL_EXPECTED
+Q1-GATE PASS

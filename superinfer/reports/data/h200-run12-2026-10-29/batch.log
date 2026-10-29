@@ -1,0 +1,42 @@
+14:41:02 BATCH START (253 min to cap)
+14:41:03 weights done: 476G (253 min to cap)
+14:42:06 c1i2a c1i2_ix rc=0 INDEXER-CHECK PASS;
+14:42:34 j15 i3z_check rc=0 BACK-HALF-CHECK PASS;
+14:43:18 c1i2a c1i2_bh rc=0 BACK-HALF-CHECK PASS;
+14:49:58 s1 s1a rc=1 CAPTURE-PASS: 12 replays match the stock path in outputs and 83 storages (2996962306 bytes); stock-repeat noise ['kv_cache0', 'speculator.hidden_states']; replays 111;STATE: capture-PASS;DONE: capture-PASS with mutant rejected;PREP-PASS: 18 prepared steps match stock preparation;CAPTURE-PASS: 24 replays match the stock path in outputs and 186 storages (3037081722 bytes); stock-repeat noise ['kv_cache0', 'speculator.hidden_states']; replays 111;STATE: prepare-PASS;
+14:49:58 phase A done (244 min to cap)
+14:55:24 q1 q1 rc=1 ALIGN-NODE PASS;
+14:55:24 q1: Q1-RUN off_a accuracy=0.9840 invalid=0 n=250;
+15:00:53 e2e server ready (234 min to cap)
+15:00:53 e2e maps: back_half 4 moe_gemm 4 mhc_log 1
+15:20:35 e2e agentx rc=0 │ (tokens/sec/user) │ │ │ │ │ │ │ │;│ (tokens/sec/user) │ │ │ │ │ │ │ │;
+15:21:05 q1 mapped() set -e fix applied
+15:35:13 q1 q1 rc=0 ALIGN-NODE PASS;Q1-GATE PASS;
+15:35:13 q1: 15:24:54 off_a: MARK mhc_all_reduce_log=0 back_half_procs=0 moe_gemm_procs=0;Q1-RUN on accuracy=0.9800 invalid=0 n=250;15:30:45 on: MARK mhc_all_reduce_log=1 back_half_procs=4 moe_gemm_procs=4;Q1-RUN off_b accuracy=0.9840 invalid=0 n=250;15:34:50 off_b: MARK mhc_all_reduce_log=0 back_half_procs=0 moe_gemm_procs=0;Q1-GATE PASS;
+15:39:43 c1i2 c1i2_4k rc=0 ATTN-CHECK superinfer.kernels.attn_layer.back_half:forward_layer_index PASS;ATTN-CHECK superinfer.kernels.attn_layer.indexer:forward_attn PASS;ATTN-CHECK vllm PASS;ATTN-PLANS PASS;
+15:42:44 c1i2 c1i2_300k rc=0 ATTN-CHECK superinfer.kernels.attn_layer.back_half:forward_layer_index PASS;ATTN-CHECK superinfer.kernels.attn_layer.indexer:forward_attn PASS;ATTN-CHECK vllm PASS;ATTN-PLANS PASS;
+15:50:13 s1b s1b rc=0 ALIGN-NODE PASS;(Worker_TP3 pid=55613) ERROR 10-29 15:46:52 [post_forward.py:712] DSpark A/B FAIL: 8 steps, 6 prepared steps (failed []), 184 storages (1513779416 bytes), noise ['speculator.draft_logits', 'speculator.hidden_states'], failed steps [(1, ['outputs', 'input_buffers.input_ids', 'req_states.draft_tokens', 'speculator.draft_logits', 'speculator.draft_tokens', 'speculator.hidden_states']), (7, ['outputs';(Worker_TP1 pid=55611) ERROR 10-29 15:46:52 [post_forward.py:712] DSpark A/B FAIL: 8 steps, 6 prepared steps (failed []), 184 storages (1513779416 bytes), noise ['speculator.draft_log
+15:58:13 BATCH3 START: waiting for P1 (60760) (176 min to cap)
+16:00:33 pf pf done LATENCY: input 4096 output 1, 10 iters, ms p50 142.50 p10 140.61 p90 146.76 min 138.93 max 149.71;LATENCY: input 4096 output 1, 10 iters, ms p50 149.20 p10 147.34 p90 153.64 min 145.76 max 155.94;LATENCY: input 4096 output 1, 10 iters, ms p50 145.45 p10 141.97 p90 149.38 min 141.94 max 149.48;
+16:05:00 xover xover_196608 rc=0 ATTN-CHECK superinfer.kernels.attn_layer.back_half:forward PASS;ATTN-CHECK superinfer.kernels.attn_layer.back_half:forward_layer_index PASS;ATTN-CHECK vllm PASS;ATTN-PLANS PASS;
+16:07:33 xover xover_131072 rc=0 ATTN-CHECK superinfer.kernels.attn_layer.back_half:forward PASS;ATTN-CHECK superinfer.kernels.attn_layer.back_half:forward_layer_index PASS;ATTN-CHECK vllm PASS;ATTN-PLANS PASS;
+16:10:17 xover xover_262144 rc=0 ATTN-CHECK superinfer.kernels.attn_layer.back_half:forward PASS;ATTN-CHECK superinfer.kernels.attn_layer.back_half:forward_layer_index PASS;ATTN-CHECK vllm PASS;ATTN-PLANS PASS;
+16:23:23 front 6d rc=0 ALIGN-NODE PASS;16:22:56 [6d] agentx rc=0;16:23:23 [6d] PROF-FLAG-DONE;
+16:27:49 var server ready (147 min to cap)
+16:27:49 var maps: back_half 4 moe_gemm 4 mhc_log 0
+16:43:29 var agentx rc=0 │ (tokens/sec/user) │ │ │ │ │ │ │ │;│ (tokens/sec/user) │ │ │ │ │ │ │ │;
+16:43:58 BATCH DONE (130 min to cap)
+16:59:22 BATCH4 START (115 min to cap)
+17:04:37 ixe server ready (110 min to cap)
+17:04:37 ixe maps: back_half 4 moe_gemm 4 mhc_log 1 attn_indexer 4
+17:20:04 ixe agentx rc=0 │ (tokens/sec/user) │ │ │ │ │ │ │ │;│ (tokens/sec/user) │ │ │ │ │ │ │ │;
+17:35:02 q1x q1 rc=0 ALIGN-NODE PASS;Q1-GATE PASS;
+17:35:02 q1x: Q1-RUN off_a accuracy=0.9880 invalid=0 n=250;17:24:11 off_a: MARK mhc_all_reduce_log=0 back_half_procs=0 moe_gemm_procs=0;Q1-RUN on accuracy=0.9880 invalid=0 n=250;17:30:30 on: MARK mhc_all_reduce_log=1 back_half_procs=4 moe_gemm_procs=4;Q1-RUN off_b accuracy=0.9800 invalid=0 n=250;17:34:38 off_b: MARK mhc_all_reduce_log=0 back_half_procs=0 moe_gemm_procs=0;Q1-GATE PASS;
+17:35:02 BATCH5 START: batch4 stopped after q1x, s1e/pfstock dropped (79 min to cap)
+17:41:19 rge server ready (73 min to cap)
+17:41:19 rge maps: back_half 4 moe_gemm 4 mhc_log 1 attn_indexer 0
+17:56:47 rge agentx rc=0 │ (tokens/sec/user) │ │ │ │ │ │ │ │;│ (tokens/sec/user) │ │ │ │ │ │ │ │;
+17:57:18 rge dock lines: 7       4 moe_gemm.cu;      1 stream.cu, 6 tokens;      1 stream.cu, 7 tokens;      1 stream.cu, 8 tokens;
+18:14:31 q1r q1 rc=0 ALIGN-NODE PASS;Q1-GATE PASS;
+18:14:31 q1r: Q1-RUN off_a accuracy=0.9880 invalid=0 n=250;18:02:04 off_a: MARK mhc_all_reduce_log=0 back_half_procs=0 moe_gemm_procs=0;Q1-RUN on accuracy=0.9880 invalid=0 n=250;18:09:48 on: MARK mhc_all_reduce_log=1 back_half_procs=4 moe_gemm_procs=4;Q1-RUN off_b accuracy=0.9880 invalid=0 n=250;18:14:06 off_b: MARK mhc_all_reduce_log=0 back_half_procs=0 moe_gemm_procs=0;Q1-GATE PASS;
+18:14:32 BATCH5 DONE (40 min to cap)

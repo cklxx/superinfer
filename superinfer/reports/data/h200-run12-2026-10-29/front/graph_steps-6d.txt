@@ -1,0 +1,5 @@
+graph tables: ['CUPTI_ACTIVITY_KIND_GRAPH_TRACE']
+columns: ['start', 'end', 'deviceId', 'contextId', 'greenContextId', 'streamId', 'correlationId', 'globalPid', 'graphId', 'graphExecId']
+graph 3172: 5100 replays, median 818.1 us
+graph 3085: 4980 replays, median 8319.9 us
+verify graph 3085: median 8319.9 us; step (start to start) p10 9570.3 p50 9698.5 p90 9792.8 us over 4979

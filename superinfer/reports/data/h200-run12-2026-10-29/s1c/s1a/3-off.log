@@ -1,0 +1,119 @@
+(MainProcess pid=109616) INFO 10-29 16:45:29 [api_utils.py:286] non-default args: {'skip_tokenizer_init': True, 'load_format': 'dummy', 'dtype': 'bfloat16', 'seed': 42, 'max_model_len': 2048, 'max_cudagraph_capture_size': 64, 'kv_cache_memory_bytes': 2147483648, 'max_num_batched_tokens': 4096, 'max_num_seqs': 16, 'disable_log_stats': True, 'language_model_only': True, 'speculative_config': {'method': 'dspark', 'model': 'superinfer/spec_graph/v41_dummy', 'num_speculative_tokens': 5, 'draft_sample_method': 'probabilistic', 'rejection_sample_method': 'synthetic', 'synthetic_acceptance_length': 3.51, 'enable_adaptive_verification': False}, 'per_request_spec_decode_metrics': 'detailed', 'model': 'superinfer/spec_graph/v41_dummy'}
+(MainProcess pid=109616) INFO 10-29 16:45:29 [config.py:908] Detected quantization_config.scale_fmt=ue8m0; enabling UE8M0 for DeepGEMM.
+(MainProcess pid=109616) INFO 10-29 16:45:38 [model.py:733] Resolved architecture: DeepseekV41ForCausalLM
+(MainProcess pid=109616) INFO 10-29 16:45:38 [model.py:756] Defaulting to tokenizer_mode='deepseek_v41' for DeepseekV41ForCausalLM
+(MainProcess pid=109616) INFO 10-29 16:45:38 [model.py:2152] Using max model len 2048
+(MainProcess pid=109616) WARNING 10-29 16:45:38 [model.py:1103] Model does not support mm_device_do_normalize, forcing mm_device_do_normalize = False.
+(MainProcess pid=109616) INFO 10-29 16:45:38 [model.py:951] All limits of multimodal modalities supported by the model are set to 0, running in text-only mode.
+(MainProcess pid=109616) INFO 10-29 16:45:38 [model.py:1008] Disabled mm_prefix attention mode because multimodal inputs are configuration-disabled. Attention backends without mm_prefix support may now be selected.
+(MainProcess pid=109616) INFO 10-29 16:45:39 [model.py:733] Resolved architecture: DeepseekV41ForCausalLM
+(MainProcess pid=109616) INFO 10-29 16:45:39 [model.py:2152] Using max model len 1048576
+(MainProcess pid=109616) INFO 10-29 16:45:47 [speculative.py:1669] Overriding draft model max model len from 1048576 to 2048
+(MainProcess pid=109616) INFO 10-29 16:45:47 [scheduler.py:307] Chunked prefill is enabled with max_num_batched_tokens=4096.
+(MainProcess pid=109616) INFO 10-29 16:45:47 [vllm.py:818] Auto-enabling VLLM_USE_BREAKABLE_CUDAGRAPH=1. Set VLLM_USE_BREAKABLE_CUDAGRAPH=0 to opt out.
+(MainProcess pid=109616) INFO 10-29 16:45:47 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(MainProcess pid=109616) WARNING 10-29 16:45:47 [vllm.py:2276] max_num_scheduled_tokens is set to 4096 based on the speculative decoding settings. This may lead to suboptimal performance. Consider increasing max_num_batched_tokens to accommodate the additional draft token slots, or decrease num_speculative_tokens.
+(MainProcess pid=109616) INFO 10-29 16:45:47 [compilation.py:317] Enabled custom fusions: norm_quant, act_quant
+(EngineCore pid=111125) INFO 10-29 16:45:47 [core.py:133] Initializing a V1 LLM engine (v0.32.0) with config: model='superinfer/spec_graph/v41_dummy', speculative_config=SpeculativeConfig(method='dspark', model='superinfer/spec_graph/v41_dummy', num_spec_tokens=5), tokenizer='superinfer/spec_graph/v41_dummy', skip_tokenizer_init=True, tokenizer_mode=deepseek_v41, revision=None, tokenizer_revision=None, trust_remote_code=False, dtype=torch.bfloat16, max_seq_len=2048, download_dir=None, load_format=dummy, tensor_parallel_size=1, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=False, quantization=deepseek_v4_fp8, quantization_config=None, enforce_eager=False, aux_output_config=AuxOutputConfig(enable_return_routed_experts=False, max_bytes=None), kv_cache_dtype=auto, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, per_request_spec_decode_metrics='detailed', kv_cache_metrics=False, kv_cache_metrics_sample=0.01, custom_histogram_buckets=None, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False, jit_monitor_mode='warn', jit_monitor_verbose=False), seed=42, served_model_name=superinfer/spec_graph/v41_dummy, enable_prefix_caching=True, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.NONE: 0>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'inductor', 'custom_ops': ['+quant_fp8', 'all', '+quant_fp8'], 'ir_enable_torch_wrap': False, 'splitting_ops': [], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'cudagraph_decoder_replay': True, 'decoder_replay_cudagraph_capture_sizes': [], 'decoder_replay_trim_threshold': 768, 'compile_sizes': [], 'compile_ranges_endpoints': [4096], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.FULL_AND_PIECEWISE: (2, 1)>, 'cudagraph_num_of_warmups': 1, 'cudagraph_capture_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64], 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': True, 'fuse_act_quant': True, 'fuse_attn_quant': False, 'fuse_allreduce_rms': False, 'enable_qk_norm_rope_fusion': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False, 'fuse_qk_norm_rope_kvcache': False}, 'max_cudagraph_capture_size': 64, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': False, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native']), enable_flashinfer_autotune=True, enable_rocm_segmented_attn_autotune=False, enable_cutedsl_warmup=True, enable_jit_warmup=True, moe_backend='auto', sparse_indexer_topk_backend='auto', linear_backend='auto', linear_backend_per_quant=None)
+(EngineCore pid=111125) INFO 10-29 16:45:48 [parallel_state.py:1906] world_size=1 rank=0 local_rank=0 distributed_init_method=file:///workspace/tmp/vllm_dist_2c88807c0f8847e183b3d137e62574f9 backend=nccl
+(EngineCore pid=111125) INFO 10-29 16:45:48 [parallel_state.py:2350] rank 0 in world size 1 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, ETP rank 0, EP rank 0, EPLB rank N/A
+(EngineCore pid=111125) INFO 10-29 16:45:48 [gpu_worker.py:518] Using V2 Model Runner
+(EngineCore pid=111125) INFO 10-29 16:45:48 [model_runner.py:394] Loading model from scratch...
+(EngineCore pid=111125) INFO 10-29 16:45:49 [cuda.py:565] Using backend AttentionBackendEnum.FLASH_ATTN for vit attention
+(EngineCore pid=111125) INFO 10-29 16:45:49 [mm_encoder_attention.py:372] Using AttentionBackendEnum.FLASH_ATTN for MMEncoderAttention.
+(EngineCore pid=111125) INFO 10-29 16:45:49 [quant_config.py:84] DeepSeek V4 expert_dtype resolved to 'fp4'
+(EngineCore pid=111125) INFO 10-29 16:45:49 [__init__.py:982] Using HummingMxfp8LinearKernel for MXFP8 GEMM
+(EngineCore pid=111125) INFO 10-29 16:45:49 [attention.py:161] Using DeepSeek's fp8_ds_mla KV cache format.
+(EngineCore pid=111125) INFO 10-29 16:45:49 [fused_humming_moe.py:122] Using indexed gemm for humming moe
+(EngineCore pid=111125) INFO 10-29 16:45:49 [mxfp4.py:806] Using 'HUMMING' Mxfp4 MoE backend.
+(EngineCore pid=111125) INFO 10-29 16:45:50 [attention.py:1308] Using FP8 indexer cache for Lightning Indexer.
+(EngineCore pid=111125) INFO 10-29 16:45:50 [model.py:830] Decoder SWA bounded replay: in eager prefill steps, layer 3 writes its KV for every token, and the rest of it and layers 4-5 run on each request's last 128 tokens only.
+(EngineCore pid=111125) WARNING 10-29 16:45:50 [compilation.py:1348] Op 'quant_fp8' not present in model, enabling with '+quant_fp8' has no effect
+(EngineCore pid=111125) INFO 10-29 16:45:50 [base_loader.py:82] Initializing model took 1.443252 seconds
+(EngineCore pid=111125) INFO 10-29 16:45:50 [__init__.py:982] Using EmulationMxfp8LinearKernel for MXFP8 GEMM
+(EngineCore pid=111125) INFO 10-29 16:45:50 [mxfp4.py:2223] Using MoEPrepareAndFinalizeNoDPEPModular
+(EngineCore pid=111125) INFO 10-29 16:45:50 [mxfp4.py:2224] Using HummingIndexedExperts
+(EngineCore pid=111125) INFO 10-29 16:45:58 [eagle3_utils.py:27] Using Eagle3 auxiliary layers from config: (3, 4, 5)
+(EngineCore pid=111125) INFO 10-29 16:45:58 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(EngineCore pid=111125) INFO 10-29 16:45:58 [base_loader.py:82] Initializing model took 0.026473 seconds
+(EngineCore pid=111125) INFO 10-29 16:46:04 [model_runner.py:426] Model loading took 52.31 GiB memory and 15.804089 seconds
+(EngineCore pid=111125) INFO 10-29 16:46:04 [breakable_cudagraph.py:294] Breakable CUDA graph enabled
+(EngineCore pid=111125) INFO 10-29 16:46:04 [topk_topp_sampler.py:124] Using FlashInfer for top-p & top-k sampling.
+(EngineCore pid=111125) INFO 10-29 16:46:04 [torch_utils.py:295] Reducing Torch threads from 76 to 1 for serving. Set OMP_NUM_THREADS in the external environment to override.
+(EngineCore pid=111125) INFO 10-29 16:46:04 [interface.py:776] Setting kv cache block size to 64 for FLASHMLA_SPARSE_DSV41/DEEPSEEK_SPARSE_SWA/DEEPSEEK_V41_INDEXER/CompressorBackend backend(s).
+(EngineCore pid=111125) INFO 10-29 16:46:04 [utils.py:347] Using BLHNC KV cache layout.
+(EngineCore pid=111125) INFO 10-29 16:46:04 [deep_gemm.py:198] deep_gemm not found in site-packages, trying vendored vllm.third_party.deep_gemm
+(EngineCore pid=111125) INFO 10-29 16:46:04 [deep_gemm.py:225] DeepGEMM PDL enabled on vllm.third_party.deep_gemm.
+(EngineCore pid=111125) INFO 10-29 16:46:12 [gpu_worker.py:669] Initial free memory 139.29 GiB, reserved 2.0 GiB memory for KV Cache as specified by kv_cache_memory_bytes config and skipped memory profiling. This does not respect the gpu_memory_utilization config. Only use kv_cache_memory_bytes config when you want manual control of KV cache memory size. If OOM'ed, check the difference of initial free memory between the current run and the previous run where kv_cache_memory_bytes is suggested and update it correspondingly.
+(EngineCore pid=111125) INFO 10-29 16:46:12 [kv_cache_utils.py:2327] GPU KV cache size: 102,108 tokens, Maximum concurrency for 2,048 tokens per request: 49.86x
+(EngineCore pid=111125) INFO 10-29 16:46:12 [kv_cache_utils.py:853] kv cache group sizes (32, 32, 32, 32, 32, 32, 32, 32, 32, 64, 8)
+(EngineCore pid=111125) INFO 10-29 16:46:12 [kv_cache_utils.py:854] kv lcm block sizes 64
+(EngineCore pid=111125) INFO 10-29 16:46:12 [indexer.py:1034] DSA indexer decode path: use_flattening=True supports_varlen=False (next_n=6, use_fp4_cache=False)
+(EngineCore pid=111125) INFO 10-29 16:46:12 [kernel_warmup.py:176] JIT kernel warmup starting.
+JIT kernel warmup (129 compile keys):   0%|          | 0/10 [00:00<?, ?kernel/s]
+Elaborating:   0%|          | 0/6 [00:00<?, ?it/s][A
+Elaborating:  33%|███▎      | 2/6 [00:00<00:00, 12.90it/s][A
+Elaborating:  67%|██████▋   | 4/6 [00:00<00:00, 12.96it/s][A
+Elaborating: 100%|██████████| 6/6 [00:00<00:00, 12.99it/s][AElaborating: 100%|██████████| 6/6 [00:00<00:00, 12.97it/s]
+
+Parallel Compiling:   0%|          | 0/6 [00:00<?, ?it/s][AParallel Compiling: 100%|██████████| 6/6 [00:00<00:00, 320.33it/s]
+JIT kernel warmup (129 compile keys):  50%|█████     | 5/10 [00:00<00:00,  9.88kernel/s, MHCPreNormKernel (11 keys)]JIT kernel warmup (129 compile keys): 100%|██████████| 10/10 [00:00<00:00, 17.15kernel/s, BuildPrefillChunkMetadataKernel (72 keys)]JIT kernel warmup (129 compile keys): 100%|██████████| 10/10 [00:00<00:00, 15.44kernel/s, BuildPrefillChunkMetadataKernel (72 keys)]
+(EngineCore pid=111125) INFO 10-29 16:46:12 [kernel_warmup.py:189] JIT kernel warmup finished in 0.66s.
+(EngineCore pid=111125) INFO 10-29 16:46:12 [kernel_warmup.py:98] Warming up ll_bf16 router GEMM kernels for shapes: ((5120, 384),).
+(EngineCore pid=111125) INFO 10-29 16:46:14 [flashinfer_sparse_mla_warmup.py:267] Warming up DeepSeek V4 sparse MLA attention for mixed tokens=16.
+(EngineCore pid=111125) INFO 10-29 16:46:15 [cache.py:361] Using fp8_ds_mla data type to store kv cache. It reduces the GPU memory footprint and boosts the performance. Meanwhile, it may cause accuracy drop without a proper scaling factor
+(EngineCore pid=111125) INFO 10-29 16:46:15 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(EngineCore pid=111125) INFO 10-29 16:46:15 [kernel_warmup.py:460] Using FlashInfer autotune cache file: /root/.cache/vllm/flashinfer_autotune_cache/0.7.0.post1/90a/51d449391a8384268512bd112ee89171163ea0ba1902e58c5f24787fa2555fe6/autotune_configs_dp0_rank0.json
+2026-10-29 16:46:15,275 - INFO - autotuner.py:1046 - flashinfer.jit: [Autotuner]: Autotuning process starts ...
+(EngineCore pid=111125) INFO 10-29 16:46:15 [kernel_warmup.py:367] Running FlashInfer autotune with 4096 tokens and token buckets (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096).
+2026-10-29 16:46:15,338 - INFO - autotuner.py:1069 - flashinfer.jit: [Autotuner]: Autotuning process ends
+Capturing CUDA graphs (PIECEWISE):   0%|          | 0/11 [00:00<?, ?it/s]Capturing CUDA graphs (PIECEWISE):   9%|▉         | 1/11 [00:00<00:03,  3.14it/s]Capturing CUDA graphs (PIECEWISE):  27%|██▋       | 3/11 [00:00<00:01,  6.59it/s]Capturing CUDA graphs (PIECEWISE):  45%|████▌     | 5/11 [00:00<00:00,  8.12it/s]Capturing CUDA graphs (PIECEWISE):  64%|██████▎   | 7/11 [00:00<00:00,  9.78it/s]Capturing CUDA graphs (PIECEWISE):  91%|█████████ | 10/11 [00:00<00:00, 13.61it/s]Capturing CUDA graphs (PIECEWISE): 100%|██████████| 11/11 [00:01<00:00, 10.90it/s]
+Capturing CUDA graphs (FULL):   0%|          | 0/8 [00:00<?, ?it/s]Capturing CUDA graphs (FULL):  38%|███▊      | 3/8 [00:00<00:00, 24.19it/s]Capturing CUDA graphs (FULL):  75%|███████▌  | 6/8 [00:00<00:00, 24.35it/s]Capturing CUDA graphs (FULL): 100%|██████████| 8/8 [00:00<00:00, 24.13it/s]
+Capturing decoder replay CUDA graphs (PIECEWISE):   0%|          | 0/1 [00:00<?, ?it/s]Capturing decoder replay CUDA graphs (PIECEWISE): 100%|██████████| 1/1 [00:00<00:00, 45.49it/s]
+(EngineCore pid=111125) INFO 10-29 16:46:17 [speculator.py:153] Capturing model for DSpark speculator...
+Capturing dspark CUDA graphs (FULL):   0%|          | 0/8 [00:00<?, ?it/s]Capturing dspark CUDA graphs (FULL):  50%|█████     | 4/8 [00:00<00:00, 38.38it/s]Capturing dspark CUDA graphs (FULL): 100%|██████████| 8/8 [00:00<00:00, 41.43it/s]
+(EngineCore pid=111125) INFO 10-29 16:46:18 [model_runner.py:1130] Graph capturing finished in 2 secs, took 0.35 GiB
+(EngineCore pid=111125) INFO 10-29 16:46:18 [jit_monitor.py:84] Kernel JIT monitor activated; monitored JIT compilations during inference will use mode=warn.
+(EngineCore pid=111125) INFO 10-29 16:46:18 [core.py:402] init engine (profile, create kv cache, warmup model) took 13.99 s
+(EngineCore pid=111125) WARNING 10-29 16:46:18 [serial_utils.py:78] Allowing insecure serialization using pickle due to VLLM_ALLOW_INSECURE_SERIALIZATION=1
+(EngineCore pid=111125) INFO 10-29 16:46:18 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [serial_utils.py:78] Allowing insecure serialization using pickle due to VLLM_ALLOW_INSECURE_SERIALIZATION=1
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380] Chat template warmup failed
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380] Traceback (most recent call last):
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]   File "/usr/local/lib/python3.12/dist-packages/vllm/renderers/base.py", line 373, in warmup
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]     self.render_chat([[{"role": "user", "content": "warmup"}]], chat_params)
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]   File "/usr/local/lib/python3.12/dist-packages/vllm/renderers/base.py", line 1302, in render_chat
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]     self.render_messages(conversation, chat_params)
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]   File "/usr/local/lib/python3.12/dist-packages/vllm/renderers/deepseek_v4.py", line 55, in render_messages
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]     prompt_raw = self._apply_chat_template(
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]                  ^^^^^^^^^^^^^^^^^^^^^^^^^^
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]   File "/usr/local/lib/python3.12/dist-packages/vllm/renderers/deepseek_v4.py", line 37, in _apply_chat_template
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]     return self.get_tokenizer().apply_chat_template(*args, **kwargs)
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]            ^^^^^^^^^^^^^^^^^^^^
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]   File "/usr/local/lib/python3.12/dist-packages/vllm/renderers/base.py", line 217, in get_tokenizer
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]     raise ValueError("Tokenizer not available when `skip_tokenizer_init=True`")
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380] ValueError: Tokenizer not available when `skip_tokenizer_init=True`
+SCALES (fixture, routed experts left zero): {"filled": 57, "log2": -7, "skipped": []}
+WEIGHTS: {"fingerprint": "84f5416b53fe5f3ad38fd88e24d0d3e78f6917cbcd8188552e27be779aa7c435", "bytes": 57941182616, "zero_bytes": 51607573385, "num_params": 296, "num_zero_params": 36, "zero_param_examples": ["target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight", "target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight_scale", "target.language_model.model.layers.0.ffn.experts.routed_experts.w2_weight", "target.language_model.model.layers.0.ffn.experts.routed_experts.w2_weight_scale", "target.language_model.model.layers.1.ffn.experts.routed_experts.w13_weight", "target.language_model.model.layers.1.ffn.experts.routed_experts.w13_weight_scale", "target.language_model.model.layers.1.ffn.experts.routed_experts.w2_weight", "target.language_model.model.layers.1.ffn.experts.routed_experts.w2_weight_scale"], "num_meta_params": 3, "meta_params": ["target.image_start:meta:[5120]", "target.image_end:meta:[5120]", "target.image_newline:meta:[5120]"]}
+(MainProcess pid=109616) WARNING 10-29 16:46:20 [base.py:413] Using None for EOS token id because tokenizer is not initialized
+/usr/local/lib/python3.12/dist-packages/torch/cuda/__init__.py:1333: UserWarning: Synchronization debug mode is a prototype feature and does not yet detect all synchronizing operations (Triggered internally at /__w/pytorch/pytorch/torch/csrc/cuda/Module.cpp:1028.)
+  torch._C._cuda_set_sync_debug_mode(debug_mode)
+(EngineCore pid=111125) WARNING 10-29 16:46:20 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _prepare_dflash_inputs_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+(EngineCore pid=111125) WARNING 10-29 16:46:20 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _compute_local_logits_stats_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+(EngineCore pid=111125) WARNING 10-29 16:46:20 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _rejection_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+(EngineCore pid=111125) WARNING 10-29 16:46:20 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _resample_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+TOKENS request 0: 128 distinct, first [118300, 24555, 60005, 14524, 37579, 83620, 70350, 84941, 48945, 62084, 94703, 80919], accepted 91
+TOKENS request 1: 128 distinct, first [125645, 46161, 19595, 12063, 71801, 58639, 26829, 12778, 83085, 95205, 62487, 277], accepted 89
+TOKENS request 2: 128 distinct, first [40343, 18081, 29388, 83704, 40253, 25401, 6427, 41010, 119942, 5322, 110024, 29313], accepted 91
+ROUTER: {'calls': 18, 'finite': True, 'non_constant': True}
+FINITE (post-generation buffers): {'used_slots': [6, 7], 'draft_logits_nan_per_slot': [646400, 646400, 646400, 646400, 646400, 646400, 0, 0, 646400, 646400, 646400, 646400, 646400, 646400, 646400, 646400], 'draft_logits': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 1292800}, 'draft_hidden_states': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 20971520}, 'target_mtp_hidden': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 83886080}}
+BASELINE-READY: generation varies by token, acceptance > 0, finite checks
+WEIGHTS-IDENTICAL vs stock.json: True
+IDS vs stock.json request 0: 0/128 differ, first at None; acceptance equal True
+IDS vs stock.json request 1: 0/128 differ, first at None; acceptance equal True
+IDS vs stock.json request 2: 0/128 differ, first at None; acceptance equal True
+(MainProcess pid=109616) INFO 10-29 16:46:21 [utils.py:628] [shutdown] Process manager: send sigterm to process EngineCore
+(EngineCore pid=111125) INFO 10-29 16:46:21 [core.py:1454] [shutdown] EngineCore: trigger received signal=SIGTERM
+(EngineCore pid=111125) INFO 10-29 16:46:21 [core.py:1635] [shutdown] EngineCore: start mode=abort timeout=0s
+(EngineCore pid=111125) INFO 10-29 16:46:21 [core.py:1666] [shutdown] EngineCore: request processing complete; starting resource teardown
+(EngineCore pid=111125) INFO 10-29 16:46:21 [core.py:1499] [shutdown] EngineCore: exiting busy loop
