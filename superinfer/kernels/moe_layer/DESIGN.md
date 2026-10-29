@@ -332,17 +332,25 @@ How the guard is provided:
 - **Several sums in one launch:** `__threadfence_system()` plus a rank-local
   grid barrier after steps 2–3 of each epoch.
 
-`lamport_sim.cu` with `superinfer/bench/moe_lamport_check.py` simulates the
-second case on one GPU: four ranks as four cooperative launches, unicast
-stores standing in for multicast, two push/poll CTAs plus one clearing CTA per
-rank. It runs 1024 graph-replayed epochs at 5120 and 245760 elements with
-growing and shrinking lengths, bitwise against an FP32 rank-order reference
-including -0.0 and cancellation inputs. Its stress delays every clearing CTA
-in epoch 2 and gates the other ranks' epoch-4 pushes until rank 0 has polled
-once. The reference waits and returns 262. The generated `no_reuse_guard`
-mutant returns 118 at rank 0 epoch 4 with no timeout: the stale epoch-1
-values, 64 + 17 + 18 + 19. Inside the pinned image, with the system-site
-`.venv`:
+`lamport_sum.cu` implements the stage for both cases. Its pushes go through
+the multicast mapping when one is given, or through one unicast store per rank
+in the single-GPU simulation. It calls the in-launch guard only between epochs,
+so a one-epoch launch relies on the kernel boundary alone. Its state words
+(epoch, previous chunk count, CTA arrival count) are advanced by the last CTA
+to finish, so there is no grid barrier at launch entry.
+
+`superinfer/bench/moe_lamport_check.py` simulates it on one GPU: four ranks as
+four cooperative launches, unicast stores standing in for multicast, two
+push/poll CTAs per rank. It runs 1024 graph-replayed epochs, at 16 epochs per
+launch (5120 and 245760 elements) and at one epoch per launch (5120), with
+growing and shrinking lengths. Each case is bitwise against an FP32 rank-order
+reference that includes -0.0 and cancellation inputs.
+
+Its stress lets only one clearing CTA clear, delays that CTA in epoch 2, and
+gates the other ranks' epoch-4 pushes until rank 0 has polled once. The
+reference waits and returns 262. The generated `no_reuse_guard` mutant returns
+118 at rank 0 epoch 4 with no timeout: the stale epoch-1 values,
+64 + 17 + 18 + 19. Inside the pinned image, with the system-site `.venv`:
 
 ```bash
 export TMPDIR=/data/tmp
@@ -350,11 +358,36 @@ export TMPDIR=/data/tmp
   --build-dir /data/tmp/moe-lamport-build
 ```
 
-Expected lines: `LAMPORT_GRAPH_PASS` for both sizes,
-`LAMPORT_REUSE_GUARD_PASS`, `MUTANT_DATA_FAIL_EXPECTED: no_reuse_guard`, and
-`SINGLE_GPU_SIM_ONLY`. The sim proves no multicast, NVLink visibility or
-timing. Its bounded polls set an error flag, and a timeout aborts the
-invocation; there is no fallback.
+Expected lines: three `LAMPORT_GRAPH_PASS`, `LAMPORT_REUSE_GUARD_PASS`,
+`MUTANT_DATA_FAIL_EXPECTED: no_reuse_guard` and `SINGLE_GPU_SIM_ONLY`. The sim
+proves no multicast, NVLink visibility or timing. Its bounded polls set an
+error flag, and a timeout aborts the invocation; there is no fallback.
+
+`superinfer/bench/moe_lamport_tp.py` is the TP4 H200 version, on a dedicated
+`McastGPUBuffer` with multicast pushes and local polls:
+
+- one-epoch (per-layer) launches over 1024 epochs at M = 1, 6 and 8 rows,
+  bitwise against both vLLM's `FlashInferAllReduce` and the rank-order sum;
+- the same stress and mutant inside one 4-epoch launch;
+- per-epoch timing as in `moe_peer_timing.py` for per-layer launches, one
+  multi-epoch launch, and FlashInfer.
+
+Package with `pack_overlay.sh`. On the node, inside the pinned image:
+
+```bash
+export TMPDIR=/data/tmp
+set -e
+STAGE=$(mktemp -d /data/tmp/moe-lamport-stage.XXXXXX)
+tar -xzf /data/tmp/moe-lamport-tp.tgz -C "$STAGE"
+timeout --signal=TERM --kill-after=10s 290s \
+  bash "$STAGE/superinfer/bench/run_peer_physical.sh" \
+  /data/tmp/moe-lamport-results lamport
+```
+
+Expected lines: `ALIGN-NODE PASS`, `LAMPORT_BUILD_PASS arch=sm_90a`,
+`LAMPORT_TP_BITWISE_PASS`, `LAMPORT_TP_REUSE_GUARD_PASS`,
+`MUTANT_DATA_FAIL_EXPECTED: no_reuse_guard rank0_epoch4=...`, nine
+`MEASURED_LAMPORT_TIMING` lines and `LAMPORT_TP_PASS`.
 
 All ranks launch the same layer and padded shape sequence. Each workspace is
 serialized on one stream across graph and eager calls; concurrent graphs need

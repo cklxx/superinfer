@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-# Usage: run_peer_physical.sh /absolute/fresh-output-dir [check|timing]
+# Usage: run_peer_physical.sh /absolute/fresh-output-dir [check|timing|lamport]
 # (inside pinned image).
 export TMPDIR=/data/tmp
 set -euo pipefail
 ROOT=$(dirname "$(dirname "$(dirname "$(realpath "$0")")")")
-OUT=${1:?usage: run_peer_physical.sh /absolute/fresh-output-dir [check|timing]}
+OUT=${1:?usage: run_peer_physical.sh /absolute/fresh-output-dir [check|timing|lamport]}
+BUILD=("$ROOT/superinfer/kernels/moe_layer/build_peer_check.py")
 case ${2:-check} in
   check) SCRIPT=moe_peer_physical_check.py RESULT=physical-peer.json ;;
   timing) SCRIPT=moe_peer_timing.py RESULT=peer-timing.json ;;
-  *) printf 'Mode must be check or timing\n' >&2; exit 1 ;;
+  lamport)
+    SCRIPT=moe_lamport_tp.py RESULT=lamport-tp.json
+    BUILD=("$ROOT/superinfer/bench/moe_lamport_check.py" --build-only --arch sm_90a)
+    ;;
+  *) printf 'Mode must be check, timing or lamport\n' >&2; exit 1 ;;
 esac
 [[ "$OUT" = /* && ! -e "$OUT" ]] || { printf 'Use a fresh absolute output directory\n' >&2; exit 1; }
 mkdir -p "$OUT/tmp"
@@ -20,8 +25,7 @@ uv venv --system-site-packages --python /usr/bin/python3.12 "$OUT/.venv"
 export PATH="$OUT/.venv/bin:$PATH"
 bash "$ROOT/superinfer/align/node_check.sh" --overlay | tee "$OUT/node_check.log"
 grep -q '^ALIGN-NODE PASS' "$OUT/node_check.log"
-"$OUT/.venv/bin/python" -I "$ROOT/superinfer/kernels/moe_layer/build_peer_check.py" \
-  --build-dir "$OUT/build" | tee "$OUT/build.log"
+"$OUT/.venv/bin/python" -I "${BUILD[@]}" --build-dir "$OUT/build" | tee "$OUT/build.log"
 timeout --signal=TERM --kill-after=10s 240s \
   "$OUT/.venv/bin/python" -I -m torch.distributed.run --standalone --nproc-per-node=4 \
   "$ROOT/superinfer/bench/$SCRIPT" \

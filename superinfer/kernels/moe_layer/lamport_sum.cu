@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-// Single-GPU simulation of the push / data-as-flag cross-GPU sum (FlashInfer
-// MNNVL one-shot style) with several epochs per launch. Each simulated rank is
-// its own cooperative launch; one unicast store per rank stands in for the
-// multicast store.
+// Push / data-as-flag TP4 sum (FlashInfer MNNVL one-shot design). Pushes go
+// through the multicast mapping; without one (single-GPU simulation) one
+// unicast store per rank stands in. Across launches the kernel boundary is the
+// reuse guard; between epochs of one launch, a fence plus grid barrier is.
 #include <cooperative_groups.h>
 #include <cuda/atomic>
 #include <cuda_bf16.h>
@@ -13,20 +13,28 @@
 namespace {
 constexpr int kRanks = 4;
 constexpr int kBuffers = 3;
-constexpr int kPollers = 2;  // CTAs that push and poll; one more clears.
-constexpr int kCtas = kPollers + 1;
 constexpr int kThreads = 512;
 constexpr int kMaxPending = 32;
 constexpr uint32_t kSentinel = 0x8000;  // BF16 -0.0.
 
 struct Views {
-  uint4* lamport[kRanks];  // Each rank: [3 buffers][4 sources][capacity].
-  int capacity;            // 16-byte chunks (8 BF16) per source slot.
+  uint4* local;          // This rank's [3 buffers][4 sources][capacity].
+  uint4* mcast;          // Multicast mapping of the same layout, or null.
+  uint4* peers[kRanks];  // Unicast copies, used only without multicast.
+  int capacity;          // 16-byte chunks (8 BF16) per source slot.
+  int pollers;           // CTAs that push and poll; one more CTA only clears.
 };
 
-__device__ uint4* slot(const Views& v, int owner, uint64_t epoch, int source) {
-  return v.lamport[owner] +
-         ((epoch % kBuffers) * kRanks + source) * size_t(v.capacity);
+__device__ size_t slot(const Views& v, uint64_t epoch, int source) {
+  return ((epoch % kBuffers) * kRanks + source) * size_t(v.capacity);
+}
+
+__device__ void push(const Views& v, size_t index, uint4 x) {
+  if (v.mcast) {
+    v.mcast[index] = x;
+    return;
+  }
+  for (int r = 0; r < kRanks; ++r) v.peers[r][index] = x;
 }
 
 __device__ bool has_sentinel(uint32_t w) {
@@ -90,20 +98,24 @@ __device__ void reuse_guard(cooperative_groups::grid_group& grid) {
   grid.sync();
 }
 
-// CTA b < 2 pushes and polls chunks c with c % 2 == b; the last CTA clears, so
-// clear and poll ownership differ as with FlashInfer's grid-stride clear.
-// Stress (4 epochs): every rank's clearing CTA stalls in epoch 2, so it can
-// only clear late, and other ranks hold their epoch-4 pushes until rank 0 has
-// polled once. Epoch 4 reuses epoch 1's buffer.
-__global__ void lamport_sim(Views v, int rank, const uint4* input,
+// CTA b < pollers pushes and polls chunks c with c % pollers == b. Every CTA
+// clears a grid-stride share, so clear and poll ownership differ as in
+// FlashInfer. Stress (4 epochs): only the last CTA clears and it stalls in
+// epoch 2, so it can only clear late; other ranks hold their epoch-4 pushes
+// until rank 0 has polled once. Epoch 4 reuses epoch 1's buffer.
+// state = {epoch, previous chunk count, CTA arrival count}.
+__global__ void lamport_sum(Views v, int rank, const uint4* input,
                             uint4* output, const int* lengths, uint64_t* state,
                             int steps, bool stress, uint64_t timeout_ticks,
                             int* error, uint64_t* gate) {
   auto grid = cooperative_groups::this_grid();
   const uint64_t initial = state[0];
   int previous = static_cast<int>(state[1]);
-  grid.sync();
   const int b = blockIdx.x;
+  const bool poller = b < v.pollers;
+  const int clear_first = stress ? v.pollers : 0;
+  const int clear_ctas = gridDim.x - clear_first;
+  const int stride = v.pollers * blockDim.x;
   const uint4 cleared = make_uint4(kSentinel * 0x10001u, kSentinel * 0x10001u,
                                    kSentinel * 0x10001u, kSentinel * 0x10001u);
   cuda::atomic_ref<uint64_t, cuda::thread_scope_system> gate_ref(*gate);
@@ -112,7 +124,6 @@ __global__ void lamport_sim(Views v, int rank, const uint4* input,
     const int length = lengths[step];
     const uint4* in = input + size_t(step) * v.capacity;
     const bool last = stress && step == steps - 1 && b == 0;
-    const bool poller = b < kPollers;
     if (last && rank != 0) {
       if (threadIdx.x == 0) {
         uint64_t start = clock64();
@@ -122,34 +133,32 @@ __global__ void lamport_sim(Views v, int rank, const uint4* input,
       }
       __syncthreads();
     }
-    for (int c = 2 * threadIdx.x + b; poller && c < length;
-         c += 2 * blockDim.x) {
-      uint4 x = sanitize(in[c]);
-      for (int r = 0; r < kRanks; ++r) slot(v, r, epoch, rank)[c] = x;
-    }
-    if (!poller) {
+    const int first = b + v.pollers * threadIdx.x;
+    for (int c = first; poller && c < length; c += stride)
+      push(v, slot(v, epoch, rank) + c, sanitize(in[c]));
+    if (b >= clear_first) {
       if (stress && step == 1) {
         if (threadIdx.x == 0) spin(timeout_ticks / 10);
         __syncthreads();
       }
-      for (int c = threadIdx.x; c < previous; c += blockDim.x) {
+      for (int c = (b - clear_first) * blockDim.x + threadIdx.x; c < previous;
+           c += clear_ctas * blockDim.x) {
         for (int r = 0; r < kRanks; ++r)
-          slot(v, rank, epoch - 1, r)[c] = cleared;
+          v.local[slot(v, epoch - 1, r) + c] = cleared;
       }
     }
     uint32_t pending = 0;
-    for (int k = 0, c = 2 * threadIdx.x + b; poller && c < length;
-         ++k, c += 2 * blockDim.x)
+    for (int k = 0, c = first; poller && c < length; ++k, c += stride)
       pending |= 1u << k;
     auto pass = [&] {
-      for (int k = 0, c = 2 * threadIdx.x + b; c < length;
-           ++k, c += 2 * blockDim.x) {
+      for (int k = 0, c = first; c < length; ++k, c += stride) {
         if (!(pending >> k & 1)) continue;
         uint4 values[kRanks];
         bool ready = true;
         for (int r = 0; r < kRanks; ++r) {
-          values[r] = r == rank ? sanitize(in[c])
-                                : load_volatile(slot(v, rank, epoch, r) + c);
+          values[r] = r == rank
+                          ? sanitize(in[c])
+                          : load_volatile(v.local + slot(v, epoch, r) + c);
           ready &= !dirty(values[r]);
         }
         if (!ready) continue;
@@ -171,23 +180,32 @@ __global__ void lamport_sim(Views v, int rank, const uint4* input,
       pass();
     }
     previous = length;
-    reuse_guard(grid);
+    if (step + 1 < steps) reuse_guard(grid);
   }
-  if (b == 0 && threadIdx.x == 0) {
-    state[0] = initial + steps;
-    state[1] = previous;
+  // The last CTA to finish advances the state for the next launch.
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    __threadfence();
+    auto* arrived = reinterpret_cast<unsigned long long*>(state + 2);
+    if (atomicAdd(arrived, 1ull) == gridDim.x - 1) {
+      state[0] = initial + steps;
+      state[1] = previous;
+      state[2] = 0;
+    }
   }
 }
 }  // namespace
 
-extern "C" int launch_lamport_sim(void* input, void* output, void* lengths,
-                                  void** bases, void* state, void* error,
-                                  void* gate, int rank, int capacity, int steps,
-                                  int stress, uint64_t timeout_ticks,
+// local/mcast/peers: see Views; peers is used only when mcast is null.
+extern "C" int launch_lamport_sum(void* input, void* output, void* lengths,
+                                  void* local, void* mcast, void** peers,
+                                  void* state, void* error, void* gate,
+                                  int rank, int capacity, int pollers,
+                                  int steps, int stress, uint64_t timeout_ticks,
                                   void* stream) {
-  if (rank < 0 || rank >= kRanks || capacity < 1 ||
-      capacity > kPollers * kThreads * kMaxPending || steps < 1 ||
-      (stress && steps != 4))
+  if (rank < 0 || rank >= kRanks || capacity < 1 || pollers < 1 ||
+      capacity > pollers * kThreads * kMaxPending || steps < 1 ||
+      (stress && steps != 4) || (!mcast && !peers))
     return cudaErrorInvalidValue;
   int device, resident;
   cudaDeviceProp prop;
@@ -196,20 +214,24 @@ extern "C" int launch_lamport_sim(void* input, void* output, void* lengths,
   status = cudaGetDeviceProperties(&prop, device);
   if (status != cudaSuccess) return status;
   if (!prop.cooperativeLaunch) return cudaErrorNotSupported;
-  status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident, lamport_sim,
+  status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&resident, lamport_sum,
                                                          kThreads, 0);
   if (status != cudaSuccess) return status;
-  if (resident * prop.multiProcessorCount < kCtas)
+  const int ctas = pollers + 1;
+  if (resident * prop.multiProcessorCount < ctas)
     return cudaErrorCooperativeLaunchTooLarge;
   Views views{};
+  views.local = static_cast<uint4*>(local);
+  views.mcast = static_cast<uint4*>(mcast);
+  for (int r = 0; peers && r < kRanks; ++r)
+    views.peers[r] = static_cast<uint4*>(peers[r]);
   views.capacity = capacity;
-  for (int r = 0; r < kRanks; ++r)
-    views.lamport[r] = static_cast<uint4*>(bases[r]);
+  views.pollers = pollers;
   bool stress_mode = stress;
   void* args[] = {&views,         &rank,  &input, &output,
                   &lengths,       &state, &steps, &stress_mode,
                   &timeout_ticks, &error, &gate};
-  return cudaLaunchCooperativeKernel(reinterpret_cast<void*>(lamport_sim),
-                                     kCtas, kThreads, args, 0,
+  return cudaLaunchCooperativeKernel(reinterpret_cast<void*>(lamport_sum), ctas,
+                                     kThreads, args, 0,
                                      static_cast<cudaStream_t>(stream));
 }
