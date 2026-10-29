@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 //
-// Warp-level MXFP4 x fp16 tile for decode-sized M (<= 8 tokens).
+// Warp-level MXFP4 x fp16 tile for decode-sized M (<= 8 tokens), reading the
+// weights Humming already stores for vLLM's MXFP4 MoE (no second copy).
 //
-// One warp owns 16 weight rows and walks K in 64-wide steps. Per step each
-// lane loads 16 bytes that are exactly its A fragments for four
-// mma.m16n8k16 (the repack in moe_gemm.py puts them there), so weights go
-// HBM -> registers with no shared memory. Tokens are the n=8 side.
-//
-// Each 32-bit word holds the 8 E2M1 values of one A fragment, pre-placed so
-// that a mask (plus a shift for three of the four registers) yields fp16x2
+// Humming's layout for 16-bit activations is int32 [E][K/16][N/64][lane][4]:
+// per 16-wide K slab each lane loads 16 bytes, the A fragments of four
+// mma.m16n8k16 covering 64 rows, so weights go HBM -> registers with no shared
+// memory. Tokens are the n=8 side. In a fragment word, nibble p
+// (p = 2 * row half + k half) is the lower-k element of the pair and nibble
+// p + 4 the upper one. Masks and shifts turn each nibble pair into fp16x2
 // equal to value * 2^-14, subnormal 0.5 included. Activations are staged as
 // fp16 scaled by a per-token power of two, so the products are exact; the
-// E8M0 group scale is applied in fp32 on the accumulator after each 32-wide
-// group, then 2^14 and the token scale are removed at the end.
+// E8M0 group scale ([E][K/32][N], rows permuted so a lane's eight rows are
+// eight consecutive bytes) is applied in fp32 on the accumulator after each
+// 32-wide group, then 2^14 and the token scale are removed at the end.
 #pragma once
 
 #include <cuda_fp16.h>
@@ -22,7 +23,8 @@
 
 namespace superinfer::moe_gemm {
 
-constexpr int kTileRows = 16;
+constexpr int kFragRows = 64;
+constexpr int kSlabK = 16;
 constexpr int kStepK = 64;
 constexpr int kMaxTokens = 8;
 
@@ -35,12 +37,17 @@ __device__ __forceinline__ uint4 ldg_stream(const uint4* ptr) {
   return v;
 }
 
-// A fragment registers a0..a3 (rows g/g+8 x k 2c../2c+8..) from one word.
+// A registers a0..a3 (rows g/g+8 x k 2c../2c+8..) take nibble pairs 0,2,1,3.
+// Even and odd nibbles are first spread to one per byte in fp16 high-byte
+// form (sign bit 7, magnitude bits 1..3); each register is then one byte
+// select or mask.
 __device__ __forceinline__ void dequant_e2m1(uint32_t q, uint32_t (&a)[4]) {
-  a[0] = q & 0x8E008E00u;
-  a[1] = (q << 3) & 0x8E008E00u;
-  a[2] = ((q << 6) & 0x0E000E00u) | ((q << 2) & 0x80008000u);
-  a[3] = ((q << 9) & 0x0E000E00u) | ((q << 1) & 0x80008000u);
+  const uint32_t even = ((q << 1) & 0x0E0E0E0Eu) | ((q << 4) & 0x80808080u);
+  const uint32_t odd = ((q >> 3) & 0x0E0E0E0Eu) | (q & 0x80808080u);
+  a[0] = __byte_perm(even, 0u, 0x2404);
+  a[1] = even & 0xFF00FF00u;
+  a[2] = __byte_perm(odd, 0u, 0x2404);
+  a[3] = odd & 0xFF00FF00u;
 }
 
 __device__ __forceinline__ void mma_f16(float (&c)[4], const uint32_t (&a)[4],
@@ -52,44 +59,54 @@ __device__ __forceinline__ void mma_f16(float (&c)[4], const uint32_t (&a)[4],
       : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 
-// One 64-wide K step: words w.x,w.y are group 0, w.z,w.w group 1.
-// x0/x1 hold {b0,b1} of MMAs 0,1 and 2,3; sc = scale of
-// (row g, grp0), (row g+8, grp0), (row g, grp1), (row g+8, grp1).
-__device__ __forceinline__ void tile_step(float (&acc)[4], const uint4& w,
-                                          const uint4& x0, const uint4& x1,
-                                          const float4& sc) {
-  uint32_t a[4];
-  float t[4] = {0.f, 0.f, 0.f, 0.f};
-  dequant_e2m1(w.x, a);
-  mma_f16(t, a, x0.x, x0.y);
-  dequant_e2m1(w.y, a);
-  mma_f16(t, a, x0.z, x0.w);
-  acc[0] = fmaf(sc.x, t[0], acc[0]);
-  acc[1] = fmaf(sc.x, t[1], acc[1]);
-  acc[2] = fmaf(sc.y, t[2], acc[2]);
-  acc[3] = fmaf(sc.y, t[3], acc[3]);
-  float u[4] = {0.f, 0.f, 0.f, 0.f};
-  dequant_e2m1(w.z, a);
-  mma_f16(u, a, x1.x, x1.y);
-  dequant_e2m1(w.w, a);
-  mma_f16(u, a, x1.z, x1.w);
-  acc[0] = fmaf(sc.z, u[0], acc[0]);
-  acc[1] = fmaf(sc.z, u[1], acc[1]);
-  acc[2] = fmaf(sc.w, u[2], acc[2]);
-  acc[3] = fmaf(sc.w, u[3], acc[3]);
-}
-
 __device__ __forceinline__ float e8m0_to_float(uint32_t byte) {
   return __uint_as_float(byte << 23);
 }
 
-__device__ __forceinline__ float4 e8m0x4_to_float4(uint32_t s) {
-  return make_float4(e8m0_to_float(s & 0xFF), e8m0_to_float((s >> 8) & 0xFF),
-                     e8m0_to_float((s >> 16) & 0xFF), e8m0_to_float(s >> 24));
+// Eight E8M0 scales (one lane's uint2) as floats.
+__device__ __forceinline__ void e8m0x8_to_float(uint2 s, float4 (&f)[2]) {
+  f[0] =
+      make_float4(e8m0_to_float(s.x & 0xFF), e8m0_to_float((s.x >> 8) & 0xFF),
+                  e8m0_to_float((s.x >> 16) & 0xFF), e8m0_to_float(s.x >> 24));
+  f[1] =
+      make_float4(e8m0_to_float(s.y & 0xFF), e8m0_to_float((s.y >> 8) & 0xFF),
+                  e8m0_to_float((s.y >> 16) & 0xFF), e8m0_to_float(s.y >> 24));
+}
+
+// One 32-wide K group of a 64-row tile: slabs w0, w1 with activation
+// fragments x0, x1 ({b0, b1}); scale 2i / 2i+1 of sc is that of rows
+// 16i+g / 16i+8+g.
+__device__ __forceinline__ void tile_group(float (&acc)[4][4], const uint4& w0,
+                                           const uint4& w1, const uint2& x0,
+                                           const uint2& x1,
+                                           const float4 (&sc)[2]) {
+  const uint32_t w[2][4] = {{w0.x, w0.y, w0.z, w0.w}, {w1.x, w1.y, w1.z, w1.w}};
+#pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    uint32_t a[4];
+    float t[4] = {0.f, 0.f, 0.f, 0.f};
+    dequant_e2m1(w[0][i], a);
+    mma_f16(t, a, x0.x, x0.y);
+    dequant_e2m1(w[1][i], a);
+    mma_f16(t, a, x1.x, x1.y);
+    const float4& s = sc[i / 2];
+    const float lo = i % 2 ? s.z : s.x;
+    const float hi = i % 2 ? s.w : s.y;
+    acc[i][0] = fmaf(lo, t[0], acc[i][0]);
+    acc[i][1] = fmaf(lo, t[1], acc[i][1]);
+    acc[i][2] = fmaf(hi, t[2], acc[i][2]);
+    acc[i][3] = fmaf(hi, t[3], acc[i][3]);
+  }
+}
+
+// Activation fragment {b0, b1} of 16-wide slab s in stage_token's layout.
+__device__ __forceinline__ uint2 x_slab(const uint4* xs, int s, int lane) {
+  const uint4 v = xs[((s >> 2) * 2 + ((s >> 1) & 1)) * 32 + lane];
+  return (s & 1) ? make_uint2(v.z, v.w) : make_uint2(v.x, v.y);
 }
 
 // Stage one token row of activations (k in [0, steps*64)) into the fragment
-// layout xs[step][half][lane] read by tile_step, as fp16 scaled by 2^sigma.
+// layout xs[step][half][lane] read by x_slab, as fp16 scaled by 2^sigma.
 // Called by one warp per token slot; returns 2^-sigma (1 for empty slots).
 template <typename Load>
 __device__ __forceinline__ float stage_token(uint4* xs, int steps, int token,

@@ -1,0 +1,7 @@
+installed /data/tmp/img/rootfs/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/fused_moe/experts/fused_humming_moe.py has no hook: running the tree's copy
+tokens=1 D=6 ids=torch.int32 taken=True ours~ref 1.37e+00 humming~ref 5.79e-03 tol 1.0e-02 FAIL
+tokens=2 D=12 ids=torch.int32 taken=True ours~ref 1.33e+00 humming~ref 3.52e-06 tol 1.0e-02 FAIL
+tokens=6 D=21 ids=torch.int32 taken=True ours~ref 1.31e+00 humming~ref 1.31e-04 tol 1.0e-02 FAIL
+tokens=8 D=32 ids=torch.int64 taken=True ours~ref 1.32e+00 humming~ref 8.12e-05 tol 1.0e-02 FAIL
+tokens=9 D=32 ids=torch.int32 taken=False ours~ref 2.79e-03 humming~ref 2.78e-03 tol 1.0e-02 ok
+MOE-DOCK-CHECK FAIL
