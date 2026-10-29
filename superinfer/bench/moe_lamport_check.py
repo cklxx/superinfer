@@ -2,9 +2,10 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Single-GPU check of the push / data-as-flag TP sum and its reuse guard.
 
-Builds lamport_sim.cu and a mutant without the in-kernel reuse guard, then runs
-four simulated ranks as four streams on one GPU. It proves neither peer
-transport nor H200 behavior.
+Builds lamport_sum.cu and a mutant without the in-launch reuse guard, then runs
+four simulated ranks as four streams on one GPU, both one epoch per launch and
+16 epochs per launch. It proves neither peer transport nor H200 behavior.
+``--build-only --arch sm_90a`` prepares the H200 job's libraries.
 """
 
 import argparse
@@ -14,7 +15,7 @@ import json
 import subprocess
 from pathlib import Path
 
-GUARD = "    reuse_guard(grid);\n"
+GUARD = "    if (step + 1 < steps) reuse_guard(grid);\n"
 SENTINEL = -32768  # BF16 -0.0 as int16.
 
 
@@ -25,7 +26,7 @@ def build(build_dir, arch):
         raise RuntimeError("Use the pinned image CUDA 13.0 compiler")
     build_dir.mkdir(parents=True, exist_ok=False)
     root = Path(__file__).parents[1]
-    source = (root / "kernels/moe_layer/lamport_sim.cu").read_text()
+    source = (root / "kernels/moe_layer/lamport_sum.cu").read_text()
     if source.count(GUARD) != 1:
         raise RuntimeError("Reuse guard call not found exactly once")
     manifest = {"arch": arch, "compiler": version, "variants": {}}
@@ -43,7 +44,7 @@ def build(build_dir, arch):
             timeout=120,
         )
         manifest["variants"][name] = {
-            "library": str(library),
+            "library": str(library.resolve()),
             "sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
         }
     (build_dir / "manifest.json").write_text(json.dumps(manifest, indent=2))
@@ -52,25 +53,33 @@ def build(build_dir, arch):
 
 def load(path):
     library = ctypes.CDLL(str(path))
-    library.launch_lamport_sim.argtypes = (
-        [ctypes.c_void_p] * 3
+    library.launch_lamport_sum.argtypes = (
+        [ctypes.c_void_p] * 5
         + [ctypes.POINTER(ctypes.c_void_p)]
         + [ctypes.c_void_p] * 3
-        + [ctypes.c_int] * 4
+        + [ctypes.c_int] * 5
         + [ctypes.c_uint64, ctypes.c_void_p]
     )
-    library.launch_lamport_sim.restype = ctypes.c_int
+    library.launch_lamport_sum.restype = ctypes.c_int
     return library
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build-dir", type=Path, required=True)
+    p.add_argument("--arch", help="Default: the local GPU's")
+    p.add_argument("--build-only", action="store_true")
     args = p.parse_args()
+    if args.build_only:
+        if not args.arch:
+            p.error("--build-only needs --arch")
+        build(args.build_dir, args.arch)
+        print(f"LAMPORT_BUILD_PASS arch={args.arch}", flush=True)
+        return
     import torch
 
     major, minor = torch.cuda.get_device_capability()
-    manifest = build(args.build_dir, f"sm_{major}{minor}")
+    manifest = build(args.build_dir, args.arch or f"sm_{major}{minor}")
     libraries = {k: load(v["library"]) for k, v in manifest["variants"].items()}
 
     def ranks(name, elements, steps, stress=False):
@@ -84,25 +93,25 @@ def main():
         inputs = torch.empty(4, steps, elements, device="cuda", dtype=torch.bfloat16)
         outputs = torch.full_like(inputs, float("nan"))
         lengths = torch.full((steps,), capacity, device="cuda", dtype=torch.int32)
-        state = torch.zeros(4, 2, device="cuda", dtype=torch.uint64)
+        state = torch.zeros(4, 3, device="cuda", dtype=torch.uint64)
         errors = torch.zeros(4, device="cuda", dtype=torch.int32)
         gate = torch.zeros(1, device="cuda", dtype=torch.uint64)
         streams = [torch.cuda.Stream() for _ in range(4)]
 
-        def launch(rank):
-            status = libraries[name].launch_lamport_sim(
-                inputs[rank].data_ptr(), outputs[rank].data_ptr(),
-                lengths.data_ptr(), bases, state[rank].data_ptr(),
-                errors[rank : rank + 1].data_ptr(), gate.data_ptr(), rank,
-                capacity, steps, int(stress), 2_000_000_000,
-                streams[rank].cuda_stream,
+        def launch(rank, first=0, count=steps):
+            status = libraries[name].launch_lamport_sum(
+                inputs[rank, first].data_ptr(), outputs[rank, first].data_ptr(),
+                lengths[first:].data_ptr(), arenas[rank].data_ptr(), None, bases,
+                state[rank].data_ptr(), errors[rank : rank + 1].data_ptr(),
+                gate.data_ptr(), rank, capacity, 2, count, int(stress),
+                2_000_000_000, streams[rank].cuda_stream,
             )  # fmt: skip
             if status:
                 raise RuntimeError(f"CUDA launch error {status}")
 
         return arenas, inputs, outputs, lengths, state, errors, streams, launch
 
-    for elements in (5120, 48 * 5120):
+    for elements, per_launch in ((5120, 16), (5120, 1), (48 * 5120, 16)):
         steps, replays = 16, 64
         arenas, inputs, outputs, lengths, state, errors, streams, launch = ranks(
             "reference", elements, steps
@@ -111,7 +120,8 @@ def main():
         for rank in range(4):
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, stream=streams[rank]):
-                launch(rank)
+                for first in range(0, steps, per_launch):
+                    launch(rank, first, per_launch)
             graphs.append(graph)
         capacity = elements // 8
         generator = torch.Generator(device="cuda").manual_seed(20261029)
@@ -155,7 +165,8 @@ def main():
             assert (state[:, 0] == (replay + 1) * steps).all()
         print(
             f"LAMPORT_GRAPH_PASS elements={elements} epochs={steps * replays} "
-            "rank_order=bitwise varying_lengths=True",
+            f"epochs_per_launch={per_launch} rank_order=bitwise "
+            "varying_lengths=True",
             flush=True,
         )
 
