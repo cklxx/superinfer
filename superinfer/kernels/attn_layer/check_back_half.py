@@ -217,6 +217,142 @@ def reference(inp, drop=0):
     return {"orot": rot, "z": z, "out": wo_b_ref(z, inp["wb"])}
 
 
+def front_reference(inp, fr, qkv=None, q=None):
+    """VLLM's front half on the base layers: W8A16 fused_wqa_wkv, its own
+    fused_q_kv_rmsnorm, W8A16 wq_b, then its own fused Q RoPE + SWA insert
+    kernel into a copy of the cache. ``qkv`` / ``q`` replace that stage's
+    output (to check the next stage on the kernel's own input). Returns qkv,
+    q before RoPE, and ``reference``'s inputs."""
+    import vllm._C_stable_libtorch  # noqa: F401
+
+    from vllm.models.common.ops.fused_qk_rmsnorm import fused_q_kv_rmsnorm
+
+    t = inp["T"]
+    if qkv is None:
+        qkv = (fr["x"].float() @ fr["wqkv"].float().t()).to(torch.bfloat16)
+    qr, kv = fused_q_kv_rmsnorm(
+        qkv[:, : bh.Q_LORA], qkv[:, bh.Q_LORA :], fr["qw"], fr["kvw"], fr["eps"]
+    )
+    if q is None:
+        q = (qr.float() @ fr["wqb"].float().t()).to(torch.bfloat16)
+    cache = inp["swa_cache"].clone()
+    q_pad = torch.ops._C.fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert(
+        q.view(t, bh.HEADS, bh.HEAD_DIM),
+        kv,
+        cache.view(cache.shape[0], -1),
+        fr["slot"],
+        inp["positions"],
+        inp["cos_sin"],
+        64,
+        fr["eps"],
+        cache.shape[1],
+        False,  # apply_q_norm: qr is normed before wq_b
+        False,  # kv_mxfp8
+        True,  # apply_q_rope
+        False,  # is_q_interleaved
+    )
+    return qkv, q, dict(inp, q=q_pad, swa_cache=cache)
+
+
+def make_front(inp, seed, device):
+    """Hidden states, MXFP8 fused_wqa_wkv / wq_b, norm weights, and a slot per
+    token inside its own window (distinct; -1 on a padding token)."""
+    gen = torch.Generator().manual_seed(seed)
+    t = inp["T"]
+    idx = inp["swa_idx"][:, 0].cpu()
+    lens = inp["swa_len"].cpu()
+    slot = torch.empty(t, dtype=torch.int64)
+    for i in range(t):
+        live = idx[i][(idx[i] >= 0) & (torch.arange(idx.shape[1]) < lens[i])]
+        slot[i] = next(s for s in live.tolist() if s not in slot[:i].tolist())
+    if t > 4:
+        slot[t - 1] = -1
+
+    def bf16(x):
+        return x.to(torch.bfloat16).to(device)
+
+    return {
+        "x": bf16(torch.randn(t, bh.HIDDEN, generator=gen)),
+        "wqkv": mxfp8_weight(bh.QKV, bh.HIDDEN, gen, device),
+        "wqb": mxfp8_weight(bh.HEADS * bh.HEAD_DIM, bh.Q_LORA, gen, device),
+        "qw": bf16(1 + 0.1 * torch.randn(bh.Q_LORA, generator=gen)),
+        "kvw": bf16(1 + 0.1 * torch.randn(bh.HEAD_DIM, generator=gen)),
+        "eps": 1e-6,
+        "slot": slot.to(device),
+    }
+
+
+def front_args(fr):
+    """``launch``'s ``front`` for ``make_front``'s inputs."""
+    pk = [bh.pack_tiles(*bh.requant_exact(fr[k])) for k in ("wqkv", "wqb")]
+    return (fr["x"], *pk, fr["qw"], fr["kvw"], fr["eps"], fr["slot"])
+
+
+def check_front(inp, packed, fr, fa, tol, tol_e2e) -> bool:
+    """The kernel with its front half, each stage against vLLM's on the
+    kernel's own input to it (qkv; q before RoPE; the SWA records, which
+    should be byte-equal; the MLA from the kernel's q and cache), then
+    end to end against ``front_reference`` + ``reference``."""
+    t, dev = inp["T"], inp["q"].device
+    cache = inp["swa_cache"].clone()
+    out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+    bh.launch(
+        None,
+        *kernel_args(dict(inp, swa_cache=cache))[1:],
+        *packed,
+        out,
+        front=fa,
+    )
+    torch.accelerator.synchronize()
+    ws = bh._workspace(dev).bf16
+    n_o = bh.MAX_TOKENS * bh.HEADS * bh.HEAD_DIM
+    n_qkv = n_o + bh.MAX_TOKENS * bh.Z
+    n_q = n_qkv + bh.MAX_TOKENS * bh.QKV
+    got = {
+        "qkv": ws[n_qkv : n_qkv + t * bh.QKV].view(t, -1),
+        "q": ws[n_q : n_q + t * bh.HEADS * bh.HEAD_DIM].view(t, -1),
+        "orot": ws[: t * bh.HEADS * bh.HEAD_DIM].view(t, -1),
+        "z": ws[n_o : n_o + t * bh.Z].view(t, -1),
+        "out": out,
+    }
+    qkv_ref, _, _ = front_reference(inp, fr)
+    _, q_ref, _ = front_reference(inp, fr, qkv=got["qkv"])
+    _, _, own = front_reference(inp, fr, qkv=got["qkv"], q=got["q"])
+    page = cache.shape[1]
+    live = fr["slot"][fr["slot"] >= 0]
+    blk, off = live // page, live % page
+    flat = cache.view(cache.shape[0], -1)
+    flat_ref = own["swa_cache"].view(cache.shape[0], -1)
+    rows = torch.zeros_like(flat, dtype=torch.bool)
+    for b_, o_ in zip(blk.tolist(), off.tolist()):
+        rows[b_, o_ * REC : (o_ + 1) * REC] = True
+        rows[b_, page * REC + o_ * 8 : page * REC + o_ * 8 + 8] = True
+    untouched = bool((flat[~rows] == flat_ref[~rows]).all())
+    equal = (flat[rows] == flat_ref[rows]).float().mean().item()
+    stage = {
+        "qkv": rel(got["qkv"], qkv_ref),
+        "q": rel(got["q"], q_ref),
+        "kv rows": rel(
+            decode_rows(cache, blk, off), decode_rows(own["swa_cache"], blk, off)
+        ),
+        "mla": rel(got["orot"], reference(dict(own, swa_cache=cache))["orot"]),
+    }
+    want = reference(front_reference(inp, fr)[2])
+    e2e = {k: rel(got[k], want[k]) for k in ("orot", "z", "out")}
+    bad = [k for k, e in stage.items() if not e <= tol]
+    bad += [k for k, e in e2e.items() if not e <= tol_e2e]
+    bad += [] if untouched else ["untouched rows"]
+    print(
+        f"ratio {inp['ratio']} front: "
+        + " ".join(f"{k} {e:.2e}" for k, e in stage.items())
+        + f" | record bytes equal {equal:.3f}, other rows unchanged {untouched}"
+        + " | end-to-end "
+        + " ".join(f"{k} {e:.2e}" for k, e in e2e.items())
+        + (f"  FAIL {bad}" if bad else "")
+    )
+    return not bad
+
+
 def run_kernel(inp, packed):
     t = inp["T"]
     out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=inp["q"].device)
@@ -314,6 +450,36 @@ def vllm_chain(inp, wo_b, sched):
     return {"orot": rot.reshape(t, -1), "z": z, "out": wo_b(z)}
 
 
+def vllm_front(inp, fr, hum):
+    """VLLM's base-layer front half with Humming linears: fused_wqa_wkv,
+    fused_q_kv_rmsnorm, wq_b, the fused Q RoPE + SWA insert. Returns
+    ``vllm_chain``'s inputs."""
+    from vllm.models.common.ops.fused_qk_rmsnorm import fused_q_kv_rmsnorm
+
+    t, cache = inp["T"], inp["swa_cache"]
+    qkv = hum["wqkv"](fr["x"])
+    qr, kv = fused_q_kv_rmsnorm(
+        qkv[:, : bh.Q_LORA], qkv[:, bh.Q_LORA :], fr["qw"], fr["kvw"], fr["eps"]
+    )
+    q = hum["wqb"](qr).view(t, bh.HEADS, bh.HEAD_DIM)
+    q_pad = torch.ops._C.fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert(
+        q,
+        kv,
+        cache.view(cache.shape[0], -1),
+        fr["slot"],
+        inp["positions"],
+        inp["cos_sin"],
+        64,
+        fr["eps"],
+        cache.shape[1],
+        False,
+        False,
+        True,
+        False,
+    )
+    return dict(inp, q=q_pad)
+
+
 def make_flush(mode, device):
     """Before each timed launch: ``memset`` (L2 left full of dirty lines, the
     harness's flush), ``read`` (L2 full of clean lines, as after the MoE's
@@ -359,7 +525,7 @@ def kernel_args(inp):
     return args + [inp[k] for k in ("sink", "scale", "positions", "cos_sin")]
 
 
-def time_chains(inp, wo_b, packed, samples, ratio, flush_mode):
+def time_chains(inp, wo_b, packed, samples, ratio, flush_mode, fr=None):
     from vllm.v1.attention.ops.flashmla import get_mla_metadata
 
     dev = inp["q"].device
@@ -375,6 +541,16 @@ def time_chains(inp, wo_b, packed, samples, ratio, flush_mode):
         "kernel": lambda: bh.launch(*args, *packed, out),
         "kernel early": lambda: bh.launch(*args, *packed, out, early_weights=True),
     }
+    if fr is not None:
+        # Plus fused_wqa_wkv, the norms, wq_b and the SWA insert.
+        fa = front_args(fr)
+        hum = {k: humming_linear(fr[k]) for k in ("wqkv", "wqb")}
+        runs["vllm front+back"] = lambda: vllm_chain(
+            vllm_front(inp, fr, hum), wo_b, planned
+        )
+        runs["kernel+front"] = lambda: bh.launch(
+            None, *args[1:], *packed, out, front=fa
+        )
     for name, fn in runs.items():
         p10, p50, p90 = time_graph(fn, flush, samples)
         print(
@@ -387,6 +563,8 @@ def time_chains(inp, wo_b, packed, samples, ratio, flush_mode):
 # Kernel mark index -> label, in time order (back_half.cu ``mark``).
 MARKS = (
     (0, "start"),
+    (15, "front: qkv tiles done"),
+    (16, "front: q tiles done"),
     (9, "MLA: key indices set"),
     (10, "MLA: KV gathered"),
     (11, "MLA: QK done"),
@@ -404,7 +582,7 @@ MARKS = (
 )
 
 
-def timeline(inp, packed, runs, ratio, flush_mode, early):
+def timeline(inp, packed, runs, ratio, flush_mode, early, front=None):
     """Each CTA's stage marks over ``runs`` launches: per mark, the median over
     launches of the earliest / median / latest CTA, in us after the earliest
     start, plus the per-CTA clock64 time since the previous mark; and the
@@ -413,7 +591,7 @@ def timeline(inp, packed, runs, ratio, flush_mode, early):
 
     dev = inp["q"].device
     n_sm = torch.cuda.get_device_properties(dev).multi_processor_count
-    prof = torch.empty(n_sm, len(MARKS), 2, dtype=torch.int64, device=dev)
+    prof = torch.empty(n_sm, bh.PROF_POINTS, 2, dtype=torch.int64, device=dev)
     order = [i for i, _ in MARKS]
     flush = make_flush(flush_mode, dev)
     out = torch.empty(inp["T"], bh.HIDDEN, dtype=torch.bfloat16, device=dev)
@@ -423,7 +601,8 @@ def timeline(inp, packed, runs, ratio, flush_mode, early):
     for _ in range(runs):
         prof.fill_(-1)
         flush()
-        bh.launch(*args, *packed, out, prof, early_weights=early)
+        q = None if front else args[0]
+        bh.launch(q, *args[1:], *packed, out, prof, early_weights=early, front=front)
         torch.accelerator.synchronize()
         pr = prof.cpu().numpy().astype(np.float64)[:, order]
         pr[pr < 0] = np.nan
@@ -434,15 +613,21 @@ def timeline(inp, packed, runs, ratio, flush_mode, early):
         prev = np.fmax.accumulate(np.where(np.isnan(clk), -np.inf, clk), axis=1)
         steps.append((clk[:, 1:] - prev[:, :-1]) / np.nanmedian(ghz) / 1e3)
     at, steps = np.stack(at), np.stack(steps)
-    mla = at[:, : min(n_mla, n_sm), 6] - at[:, : min(n_mla, n_sm), 0]
+    # MLA from launch (back half) or from Q ready (front half) to done.
+    begin, done = order.index(16 if front else 0), order.index(1)
+    n = min(n_mla, n_sm)
+    mla = at[:, :n, done] - at[:, :n, begin]
     print(
         f"ratio {ratio} MEASURED timeline ({runs} launches, flush {flush_mode}, "
-        f"early_weights {int(early)}, {torch.cuda.get_device_name()}; us, "
+        f"early_weights {int(early)}, front {int(front is not None)}, "
+        f"{torch.cuda.get_device_name()}; us, "
         "median over launches)"
     )
     print("  mark                     first  median    last | per-CTA since prev")
     reduce = (np.nanmin, np.nanmedian, np.nanmax)
     for i, (_, name) in enumerate(MARKS):
+        if np.isnan(at[:, :, i]).all():
+            continue  # the front-half marks without a front half
         cols = [np.nanmedian(f(at[:, :, i], axis=1)) for f in reduce]
         line = f"  {name:22s} " + " ".join(f"{c:7.2f}" for c in cols)
         if i:
@@ -469,6 +654,11 @@ def main() -> int:
         "--repeat", type=int, default=3, help="launches a case (counter reset)"
     )
     ap.add_argument("--humming", action="store_true", help="vs vLLM's Humming wo_b")
+    ap.add_argument(
+        "--front", action="store_true", help="also the front half (vLLM ops ref)"
+    )
+    # q's bf16 flips move the peaky test softmax: dropped key >= 1.1e-2.
+    ap.add_argument("--tol-front", type=float, default=5e-3, help="end to end")
     ap.add_argument(
         "--flashmla", action="store_true", help="SM90: vs vLLM's chain + timing"
     )
@@ -530,11 +720,18 @@ def main() -> int:
                 + " ".join(f"{k} {e:.2e}" for k, e in e2e.items())
                 + (f"  FAIL {bad}" if bad else "")
             )
+        fa = fr = None
+        if args.front:
+            fr = make_front(inp, ratio + 11, dev)
+            fa = front_args(fr)
+            ok &= check_front(inp, packed, fr, fa, args.tol, args.tol_front)
         for mode in args.flush.split(","):
             if args.flashmla:
-                time_chains(inp, wo_b, packed, args.samples, ratio, mode)
+                time_chains(inp, wo_b, packed, args.samples, ratio, mode, fr)
             for early in (False, True) if args.timeline else ():
                 timeline(inp, packed, args.timeline, ratio, mode, early)
+            if args.timeline and fa is not None:
+                timeline(inp, packed, args.timeline, ratio, mode, False, fa)
     print(f"BACK-HALF-CHECK {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 

@@ -13,6 +13,12 @@ insert, compressor, indexer) runs unchanged and the kernel replaces FlashMLA,
 (``superinfer.kernels.attn_layer.back_half:forward``). Weights are repacked
 once a layer; both repacks are exact (checked), so only accumulation order
 differs from vLLM.
+
+With SUPERINFER_ATTN_LAYER=1 the launch also runs the front half on the
+layers without a compressor or indexer (DESIGN.md §4.5 step 2):
+``fused_wqa_wkv``, the q / kv RMSNorm, ``wq_b`` and the SWA insert, so the
+whole layer is one launch plus the all-reduce (``layer_forward``; harness
+candidate ``forward_layer``).
 """
 
 import os
@@ -22,13 +28,18 @@ from pathlib import Path
 
 import torch
 
+from vllm.compilation.breakable_cudagraph import eager_break_during_capture
+
 _DIR = Path(__file__).resolve().parent
 MAX_TOKENS = 8
+PROF_POINTS = 17
 # Rows above which a decode batch takes the fallback (0 forces it).
 kernel_max_tokens = MAX_TOKENS
 HEADS, HEAD_DIM, NOPE = 16, 512, 448
 MAX_CHUNKS = 16
 Z, HIDDEN = 2048, 5120
+Q_LORA = 1280
+QKV = Q_LORA + HEAD_DIM
 
 
 @cache
@@ -119,8 +130,11 @@ class _Workspace:
             dtype=torch.float32,
             device=device,
         )
+        # orot, z, then the front half's qkv and q
         self.bf16 = torch.empty(
-            MAX_TOKENS * (HEADS * HEAD_DIM + Z), dtype=torch.bfloat16, device=device
+            MAX_TOKENS * (2 * HEADS * HEAD_DIM + Z + QKV),
+            dtype=torch.bfloat16,
+            device=device,
         )
         self.counters = torch.zeros(16, dtype=torch.int32, device=device)
 
@@ -144,24 +158,42 @@ def install(attn) -> None:
         HEADS // attn.n_local_groups * HEAD_DIM,
     )
 
-    def wo_b(x):
-        return attn.wo_b.quant_method.apply(attn.wo_b, x, None)
-
-    wb = dense_weight(wo_b, Z, wa.device)
-    x = torch.randn(MAX_TOKENS, Z, dtype=torch.bfloat16, device=wb.device)
-    want = wo_b(x).float()
-    got = x.float() @ wb.float().t()
-    err = ((got - want).norm() / want.norm()).item()
-    if not err < 1e-2:
-        raise ValueError(f"wo_b readback disagrees with vLLM's kernel: rel {err:.3g}")
     _ext()
     _workspace(wa.device)
     attn._bh_wa = pack_tiles(*requant_exact(wa))
-    attn._bh_wb = pack_tiles(*requant_exact(wb))
+    attn._bh_wb = _packed_readback(attn.wo_b, Z, wa.device)
+
+
+def _packed_readback(layer, k: int, device) -> torch.Tensor:
+    """A Humming MXFP8 linear's weight, read back and checked against its own
+    kernel on a random input, as packed tiles."""
+
+    def apply(x):
+        return layer.quant_method.apply(layer, x, None)
+
+    w = dense_weight(apply, k, device)
+    x = torch.randn(MAX_TOKENS, k, dtype=torch.bfloat16, device=w.device)
+    want = apply(x).float()
+    err = ((x.float() @ w.float().t() - want).norm() / want.norm()).item()
+    if not err < 1e-2:
+        raise ValueError(f"readback disagrees with vLLM's kernel: rel {err:.3g}")
+    return pack_tiles(*requant_exact(w))
+
+
+def install_front(attn) -> None:
+    """``install`` plus fused_wqa_wkv and wq_b, for the front half."""
+    install(attn)
+    if getattr(attn, "_bh_wqkv", None) is not None:
+        return
+    assert attn.q_lora_rank == Q_LORA
+    assert attn.compressor is None and attn.indexer is None
+    device = attn._bh_wa.device
+    attn._bh_wqkv = _packed_readback(attn.fused_wqa_wkv, HIDDEN, device)
+    attn._bh_wqb = _packed_readback(attn.wq_b, Q_LORA, device)
 
 
 def launch(
-    q: torch.Tensor,
+    q: torch.Tensor | None,
     swa_cache: torch.Tensor,
     swa_indices: torch.Tensor,
     swa_lens: torch.Tensor,
@@ -175,17 +207,26 @@ def launch(
     out: torch.Tensor,
     prof: torch.Tensor | None = None,
     early_weights: bool = False,
+    front: tuple | None = None,
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
     block_table, is_valid_token) or None on window-only layers. Writes and
-    returns the unreduced bf16 [T, 5120]. ``prof``, int64 [num_SMs, 15, 2],
+    returns the unreduced bf16 [T, 5120]. ``prof``, int64 [num_SMs, 17, 2],
     receives each CTA's (globaltimer ns, clock64) at the stage marks;
     ``early_weights`` (experiment) issues the SM90 weight copies at kernel
-    start instead of after the CTA's MLA tasks."""
-    t = q.shape[0]
+    start instead of after the CTA's MLA tasks.
+
+    ``front`` = (hidden_states, packed fused_wqa_wkv, packed wq_b, q_norm
+    weight, kv_norm weight, eps, slot_mapping) runs the front half too, with
+    ``q`` None: it writes this step's SWA records and computes Q."""
+    t = (q if front is None else front[0]).shape[0]
     assert 1 <= t <= MAX_TOKENS
-    ws = _workspace(q.device)
+    ws = _workspace(swa_cache.device)
     cmp = compressed if compressed is not None else (None,) * 5
+    fr: tuple = (None,) * 6 + (0.0,)
+    if front is not None:
+        x, wqkv, wqb, q_norm_w, kv_norm_w, eps, slot_mapping = front
+        fr = (x, wqkv, wqb, q_norm_w, kv_norm_w, slot_mapping, eps)
     _ext().run(
         q,
         swa_cache,
@@ -205,6 +246,7 @@ def launch(
         t,
         prof,
         early_weights,
+        *fr,
     )
     return out
 
@@ -310,5 +352,103 @@ def forward_fallback(attn, positions: torch.Tensor, hidden_states: torch.Tensor)
     kernel_max_tokens = 0
     try:
         return forward(attn, positions, hidden_states)
+    finally:
+        kernel_max_tokens = MAX_TOKENS
+
+
+def _run_front_layer(attn, positions, hidden_states, md, out) -> bool:
+    """Run the whole layer as one launch if this is a pure-decode batch it
+    takes; else False."""
+    swa = md[attn.swa_cache_layer.prefix]
+    t = hidden_states.shape[0]
+    if swa.num_prefills or not 1 <= t == swa.num_decode_tokens <= kernel_max_tokens:
+        return False
+    compressed = None
+    if attn.compress_ratio != 0:
+        cmd = md[attn.compressed_cache_prefix]
+        compressed = (
+            attn._compressed_kv_cache(),
+            attn.topk_indices_buffer[:t],
+            swa.token_to_req_indices,
+            cmd.block_table[: swa.num_decodes],
+            swa.is_valid_token[:t],
+        )
+    launch(
+        None,
+        attn.swa_cache_layer.kv_cache,
+        swa.decode_swa_indices[:t],
+        swa.decode_swa_lens[:t],
+        compressed,
+        attn.attn_sink,
+        attn.scale,
+        positions[:t],
+        attn.rotary_emb.cos_sin_cache,
+        attn._bh_wa,
+        attn._bh_wb,
+        out,
+        front=(
+            hidden_states,
+            attn._bh_wqkv,
+            attn._bh_wqb,
+            attn.q_norm.weight.data,
+            attn.kv_norm.weight.data,
+            attn.eps,
+            swa.slot_mapping[:t],
+        ),
+    )
+    return True
+
+
+@eager_break_during_capture
+def _layer_partial(attn, positions, hidden_states, out) -> None:
+    """The unreduced layer output into ``out``: the one launch on a
+    pure-decode batch it takes, else vLLM's own layer with the back-half
+    path for its attention. A captured graph sees one or the other."""
+    from vllm.forward_context import get_forward_context
+
+    install_front(attn)
+    md = get_forward_context().attn_metadata
+    if md is not None and _run_front_layer(attn, positions, hidden_states, md, out):
+        return
+    attn_out = attn._alloc_attn_out(hidden_states.shape[0], hidden_states)
+    qr_kv, kv_score, index_w = attn._run_parallel_input_projections(hidden_states)
+    qr, qr_scale, kv = attn._split_qkv_and_norm(qr_kv)
+    before, attn.use_back_half = attn.use_back_half, True
+    try:
+        attn._prepare_and_attn_fn(
+            hidden_states, qr, kv, qr_scale, kv_score, index_w, positions, attn_out
+        )
+    finally:
+        attn.use_back_half = before
+    out.copy_(_partial(attn_out))
+
+
+def layer_forward(attn, positions: torch.Tensor, hidden_states: torch.Tensor):
+    """``forward`` of a FlashMLA layer with ``use_layer_kernel`` (no
+    compressor or indexer): the layer in one launch, then the TP all-reduce."""
+    out = torch.empty(
+        hidden_states.shape[0],
+        HIDDEN,
+        dtype=torch.bfloat16,
+        device=hidden_states.device,
+    )
+    _layer_partial(attn, positions, hidden_states, out)
+    return o_proj(attn, out)
+
+
+def forward_layer(attn, positions: torch.Tensor, hidden_states: torch.Tensor):
+    """Harness candidate: ``layer_forward`` on layers without a compressor
+    or indexer (SUPERINFER_ATTN_LAYER=1), ``forward`` elsewhere."""
+    if attn.compressor is not None or attn.indexer is not None:
+        return forward(attn, positions, hidden_states)
+    return layer_forward(attn, positions, hidden_states)
+
+
+def forward_layer_fallback(attn, positions, hidden_states):
+    """Harness candidate: ``forward_layer`` with the batch on the fallback."""
+    global kernel_max_tokens
+    kernel_max_tokens = 0
+    try:
+        return forward_layer(attn, positions, hidden_states)
     finally:
         kernel_max_tokens = MAX_TOKENS
