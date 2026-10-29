@@ -1,0 +1,9 @@
+   57.3  A prologue: draft KV insert (3 humming, norm/rope/insert, mapping)
+  139.8  B attention back_half_kernel x3
+  107.3  C boundaries: 7 one-shot AR + mHC
+  173.0  D MoE humming GEMMs (4 per layer)
+   62.0  E MoE glue (gate, topk, align, act, sort, process, mul_sum, add)
+  111.0  F hc head + draft head GEMV + AllGather
+   92.2  G Markov head GEMV x5
+   84.4  H Markov glue x5 (gumbel, reduce, scatter, memset, indexSelect, memcpy)
+  827.0  kernel busy per launch

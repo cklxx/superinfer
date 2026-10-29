@@ -10,6 +10,8 @@ graph). Times are relative to the anchor's GPU end ``E``: negative means the
 host had already submitted that work while the GPU was still on the target.
 
 Usage: step_timeline.py SQLITE [--device 0] [--anchor-kernel REGEX] [--show 2]
+    [--graph-kernels]  (per kernel of each graph launched between anchors)
+    [--graph-sequence LABEL]  (mean GPU time per node position of one graph)
 """
 
 import argparse
@@ -76,6 +78,7 @@ def units_of(ops, api):
                 "api_start": call[0],
                 "api_end": call[1],
                 "ops": [(op[0], op[1]) for op in group],
+                "names": [op[3] for op in group],
             }
         )
     units.sort(key=lambda u: u["gpu_start"])
@@ -95,6 +98,51 @@ def busy(intervals, lo, hi):
     return merged
 
 
+def graph_kernels(units) -> None:
+    """Per graph label: each kernel's mean GPU time and calls per launch, in
+    order of first appearance (time in the graph = busy, not span)."""
+    by_label = defaultdict(list)
+    for u in units:
+        if u["label"].startswith("graph"):
+            by_label[u["label"]].append(u)
+    for label, launches in sorted(by_label.items()):
+        n = len(launches)
+        total = defaultdict(float)
+        calls = defaultdict(int)
+        order: dict[str, int] = {}
+        for u in launches:
+            for i, ((s, e), name) in enumerate(zip(u["ops"], u["names"])):
+                total[name] += e - s
+                calls[name] += 1
+                order.setdefault(name, i)
+        span = median(u["gpu_end"] - u["gpu_start"] for u in launches) / 1e3
+        busy_us = sum(total.values()) / n / 1e3
+        print(
+            f"\n{label}: {n} launches, median span {span:.1f} us, "
+            f"kernel busy {busy_us:.1f} us/launch"
+        )
+        print("  first   us/launch  calls/launch  kernel")
+        for name in sorted(total, key=order.get):
+            print(
+                f"  {order[name]:5d}  {total[name] / n / 1e3:10.2f}  "
+                f"{calls[name] / n:12.2f}  {name[:70]}"
+            )
+
+
+def graph_sequence(launches) -> None:
+    """Mean GPU time per node position over launches of one graph label."""
+    n = len(launches)
+    total = defaultdict(float)
+    names: dict[int, str] = {}
+    for u in launches:
+        for i, ((s, e), name) in enumerate(zip(u["ops"], u["names"])):
+            total[i] += e - s
+            names[i] = name
+    print(f"\n{n} launches: node, mean us, kernel")
+    for i in sorted(total):
+        print(f"  {i:4d} {total[i] / n / 1e3:8.2f}  {names[i][:70]}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("sqlite")
@@ -102,6 +150,8 @@ def main() -> None:
     parser.add_argument("--anchor-kernel", help="regex on a unit's first kernel")
     parser.add_argument("--show", type=int, default=2, help="steps to print in full")
     parser.add_argument("--min-gap-us", type=float, default=2.0)
+    parser.add_argument("--graph-kernels", action="store_true")
+    parser.add_argument("--graph-sequence", metavar="LABEL", help="e.g. graph131")
     args = parser.parse_args()
 
     ops, api, syncs = load(args.sqlite, args.device)
@@ -200,6 +250,12 @@ def main() -> None:
         print(
             f"  {total:8.1f} us  {len(values) / n:5.2f}/step  late {late:4.0%}  {key}"
         )
+
+    inner_units = [u for _, _, inner, _ in steady for u in inner]
+    if args.graph_kernels:
+        graph_kernels(inner_units)
+    if args.graph_sequence:
+        graph_sequence([u for u in inner_units if u["label"] == args.graph_sequence])
 
     for a, b, inner, _ in steady[len(steady) // 2 : len(steady) // 2 + args.show]:
         t0 = a["gpu_start"]
