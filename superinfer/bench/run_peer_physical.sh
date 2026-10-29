@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-# Usage: run_peer_physical.sh /absolute/fresh-output-dir (inside pinned image).
+# Usage: run_peer_physical.sh /absolute/fresh-output-dir [check|timing]
+# (inside pinned image).
 export TMPDIR=/data/tmp
 set -euo pipefail
 ROOT=$(dirname "$(dirname "$(dirname "$(realpath "$0")")")")
-OUT=${1:?usage: run_peer_physical.sh /absolute/fresh-output-dir}
+OUT=${1:?usage: run_peer_physical.sh /absolute/fresh-output-dir [check|timing]}
+case ${2:-check} in
+  check) SCRIPT=moe_peer_physical_check.py RESULT=physical-peer.json ;;
+  timing) SCRIPT=moe_peer_timing.py RESULT=peer-timing.json ;;
+  *) printf 'Mode must be check or timing\n' >&2; exit 1 ;;
+esac
 [[ "$OUT" = /* && ! -e "$OUT" ]] || { printf 'Use a fresh absolute output directory\n' >&2; exit 1; }
 mkdir -p "$OUT/tmp"
 export TMPDIR="$OUT/tmp" PYTHONSAFEPATH=1
@@ -18,6 +24,6 @@ grep -q '^ALIGN-NODE PASS' "$OUT/node_check.log"
   --build-dir "$OUT/build" | tee "$OUT/build.log"
 timeout --signal=TERM --kill-after=10s 240s \
   "$OUT/.venv/bin/python" -I -m torch.distributed.run --standalone --nproc-per-node=4 \
-  "$ROOT/superinfer/bench/moe_peer_physical_check.py" \
-  --build-dir "$OUT/build" --output "$OUT/physical-peer.json" | tee "$OUT/run.log"
+  "$ROOT/superinfer/bench/$SCRIPT" \
+  --build-dir "$OUT/build" --output "$OUT/$RESULT" | tee "$OUT/run.log"
 printf 'PHYSICAL_JOB_DONE elapsed_seconds=%s output=%s\n' "$SECONDS" "$OUT"
