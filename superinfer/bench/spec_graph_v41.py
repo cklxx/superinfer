@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""Reduced dummy-weight DSv4.1 gate for the DSpark post-forward graph (1xH200).
+
+Real generation with the pinned serve arguments that matter for the captured
+path (max_num_seqs=16, CUDA graphs, k5 synthetic acceptance). The primary
+oracle is the in-process A/B (``--ab-steps``): graph replays against the stock
+path from one snapshot. Cross-process ID differences are reported, not
+asserted, because the pinned kernels are not run-to-run deterministic.
+"""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+PROMPT_LENGTHS = (96, 160, 224)
+
+
+def capture_stats(worker):
+    graph = getattr(worker.model_runner, "dspark_post_forward_graph", None)
+    return {
+        "enabled": graph is not None,
+        "replays": graph.replay_count if graph is not None else 0,
+    }
+
+
+def enable_ab(worker, steps):
+    graph = getattr(worker.model_runner, "dspark_post_forward_graph", None)
+    if graph is not None:
+        graph.ab_steps = steps
+
+
+def ab_report(worker):
+    graph = getattr(worker.model_runner, "dspark_post_forward_graph", None)
+    return graph.ab_report() if graph is not None else None
+
+
+def weights(worker):
+    """Fingerprint (not cryptographic) of every target and draft parameter."""
+    import torch
+
+    runner = worker.model_runner
+    rows, sums = [], []
+    zero = torch.zeros((), dtype=torch.int64, device=runner.device)
+    total = 0
+    for prefix, model in (("target", runner.model), ("draft", runner.speculator.model)):
+        for name, param in model.named_parameters():
+            data = param.detach().contiguous().view(-1).view(torch.uint8)
+            total += data.numel()
+            parts = []
+            for chunk in data.split(1 << 28):
+                weight = torch.arange(chunk.numel(), device=chunk.device) % 251 + 1
+                values = chunk.to(torch.int64)
+                parts.append(torch.stack([values.sum(), (values * weight).sum()]))
+                zero += (chunk == 0).sum()
+            rows.append((f"{prefix}.{name}", str(param.dtype), list(param.shape)))
+            sums.append(torch.stack(parts).sum(0))
+    digest = hashlib.sha256()
+    zero_params = []
+    for row, (plain, weighted) in zip(rows, torch.stack(sums).tolist(), strict=True):
+        digest.update(json.dumps([*row, plain, weighted]).encode())
+        if plain == 0:
+            zero_params.append(row[0])
+    return {
+        "fingerprint": digest.hexdigest(),
+        "bytes": total,
+        "zero_bytes": int(zero),
+        "num_params": len(rows),
+        "num_zero_params": len(zero_params),
+        "zero_param_examples": zero_params[:8],
+    }
+
+
+def install_router_check(worker):
+    """Finite, non-constant router logits on eager forwards; replays skip hooks."""
+    import torch
+
+    flags = torch.ones(2, dtype=torch.bool, device=worker.model_runner.device)
+    calls = [0]
+
+    def hook(module, args, output):
+        if torch.cuda.is_current_stream_capturing():
+            return
+        logits = output[0] if isinstance(output, tuple) else output
+        if logits.numel() == 0:
+            return
+        logits = logits.float()
+        flags.logical_and_(
+            torch.stack([torch.isfinite(logits).all(), logits.std() > 0])
+        )
+        calls[0] += 1
+
+    runner = worker.model_runner
+    for model in (runner.model, runner.speculator.model):
+        for name, module in model.named_modules():
+            if name.endswith(".gate") and type(module).__name__ == "GateLinear":
+                module.register_forward_hook(hook)
+    worker._si_router = (flags, calls)
+
+
+def router_report(worker):
+    flags, calls = worker._si_router
+    finite, varied = flags.tolist()
+    return {"calls": calls[0], "finite": finite, "non_constant": varied}
+
+
+def finite_snapshot(worker):
+    """Finiteness of retained post-generation buffers only (not every step)."""
+    import torch
+
+    runner = worker.model_runner
+    spec = runner.speculator
+    graph = getattr(runner, "dspark_post_forward_graph", None)
+    tensors = {
+        "draft_logits": spec.draft_logits,
+        "draft_hidden_states": spec.hidden_states,
+        "target_mtp_hidden": runner.model.get_mtp_target_hidden_states(),
+        "graph_hidden": getattr(graph, "hidden", None),
+        "graph_drafter_hidden": getattr(graph, "drafter_hidden", None),
+    }
+    return {
+        name: bool(torch.isfinite(t.float()).all())
+        for name, t in tensors.items()
+        if t is not None and t.is_floating_point()
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", required=True, help="reduced config directory")
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--ab-steps", type=int, default=0, help="A/B replays per request"
+    )
+    parser.add_argument("--compare", type=Path, help="report ID deltas vs this run")
+    args = parser.parse_args()
+
+    import numpy as np
+
+    import vllm.envs as envs
+    from vllm import LLM, SamplingParams
+
+    # The stock image has no such flag.
+    enabled = getattr(envs, "VLLM_DSPARK_POST_FORWARD_GRAPH", False)
+    llm = LLM(
+        model=args.config,
+        load_format="dummy",
+        skip_tokenizer_init=True,
+        language_model_only=True,
+        dtype="bfloat16",
+        seed=42,
+        max_model_len=2048,
+        max_num_seqs=16,
+        max_num_batched_tokens=4096,
+        max_cudagraph_capture_size=64,
+        kv_cache_memory_bytes=2 * 1024**3,
+        per_request_spec_decode_metrics="detailed",
+        speculative_config={
+            "method": "dspark",
+            "model": args.config,
+            "num_speculative_tokens": 5,
+            "draft_sample_method": "probabilistic",
+            "rejection_sample_method": "synthetic",
+            "synthetic_acceptance_length": 3.51,
+            "enable_adaptive_verification": False,
+        },
+    )
+    weight_info = llm.collective_rpc(weights)[0]
+    print(f"WEIGHTS: {json.dumps(weight_info)}")
+    llm.collective_rpc(install_router_check)
+    rng = np.random.default_rng(1234)
+    prompts = [rng.integers(1000, 128000, n).tolist() for n in PROMPT_LENGTHS]
+
+    def params(i, max_tokens=128):
+        return SamplingParams(
+            temperature=1.0,
+            seed=42 + i,
+            max_tokens=max_tokens,
+            ignore_eos=True,
+            detokenize=False,
+        )
+
+    results = []
+    for i, prompt in enumerate(prompts):
+        if args.ab_steps:
+            assert enabled, "--ab-steps requires the capture flag"
+            llm.collective_rpc(enable_ab, args=(args.ab_steps,))
+        batch = [{"prompt_token_ids": prompt}]
+        sampling = [params(i)]
+        if i == 1:
+            # A one-token companion takes the first request slot and finishes,
+            # leaving the measured request alone in a nonzero slot.
+            batch.insert(0, {"prompt_token_ids": prompts[0][:32]})
+            sampling.insert(0, params(100, max_tokens=1))
+        output = llm.generate(batch, sampling, use_tqdm=False)[-1].outputs[0]
+        ids = list(output.token_ids)
+        metrics = output.spec_decode_metrics.to_dict()
+        assert len(ids) == 128, len(ids)
+        assert len(set(ids)) >= 8, f"request {i}: near-constant output {set(ids)}"
+        assert metrics["num_accepted_draft_tokens"] > 0
+        results.append(
+            {"prompt_token_ids": prompt, "token_ids": ids, "acceptance": metrics}
+        )
+    assert len({tuple(r["token_ids"]) for r in results}) == len(results)
+    router = llm.collective_rpc(router_report)[0]
+    finite = llm.collective_rpc(finite_snapshot)[0]
+    stats = llm.collective_rpc(capture_stats)[0]
+    print(f"ROUTER: {router}")
+    print(f"FINITE (post-generation buffers): {finite}")
+    assert router["calls"] > 0 and router["finite"] and router["non_constant"]
+    assert all(finite.values())
+    print("BASELINE-READY: generation varies by token, acceptance > 0, finite checks")
+    if enabled:
+        print(f"CAPTURE-ATTEMPTED: helper enabled={stats['enabled']}")
+        assert stats["enabled"], "flag set but helper not created (gate rejected)"
+        assert stats["replays"] > 0, "helper enabled but never replayed"
+    ab = llm.collective_rpc(ab_report)[0] if args.ab_steps else None
+    if ab is not None:
+        steps = ab["steps"]
+        assert len(steps) == 3 * args.ab_steps, f"only {len(steps)} A/B steps ran"
+        for i, step in enumerate(steps):
+            assert "outputs" not in step["noise"], (
+                f"A/B step {i}: stock is noisy in {step['noise']}"
+            )
+            assert "outputs" not in step["graph"], f"A/B step {i}: outputs differ"
+            beyond = sorted(set(step["graph"]) - set(step["noise"]))
+            assert not beyond, (
+                f"A/B step {i}: graph state differs beyond noise {beyond}"
+            )
+        noise = sorted({name for step in steps for name in step["noise"]})
+        print(
+            f"CAPTURE-PASS: {len(steps)} replays match the stock path in outputs and "
+            f"{ab['num_storages']} storages ({ab['state_bytes']} bytes); "
+            f"stock-repeat noise {noise}; replays {stats['replays']}"
+        )
+    record = {
+        "enabled": enabled,
+        "weights": weight_info,
+        "router": router,
+        "finite": finite,
+        "capture_stats": stats,
+        "ab": ab,
+        "results": results,
+    }
+    args.output.write_text(json.dumps(record, indent=2) + "\n")
+    if args.compare:
+        reference = json.loads(args.compare.read_text())
+        same = reference["weights"]["fingerprint"] == weight_info["fingerprint"]
+        print(f"WEIGHTS-IDENTICAL vs {args.compare.name}: {same}")
+        assert same, "weight fingerprints differ; runs are not comparable"
+        for i, (a, b) in enumerate(zip(reference["results"], results, strict=True)):
+            assert a["prompt_token_ids"] == b["prompt_token_ids"]
+            diff = sum(x != y for x, y in zip(a["token_ids"], b["token_ids"]))
+            first = next(
+                (
+                    j
+                    for j, (x, y) in enumerate(zip(a["token_ids"], b["token_ids"]))
+                    if x != y
+                ),
+                None,
+            )
+            print(
+                f"IDS vs {args.compare.name} request {i}: {diff}/128 differ, "
+                f"first at {first}; acceptance equal "
+                f"{a['acceptance'] == b['acceptance']}"
+            )
+
+
+if __name__ == "__main__":
+    main()
