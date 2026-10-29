@@ -24,6 +24,8 @@
 #include <cuda_fp8.h>
 #include <torch/extension.h>
 
+#include "topk_select.cuh"
+
 namespace attn_indexer {
 
 constexpr int kHeads = 32, kDim = 128;
@@ -85,12 +87,6 @@ __device__ __forceinline__ float4 ld_cg_f32x4(const float* p) {
                : "l"(p)
                : "memory");
   return v;
-}
-
-// Monotone map of fp32 to uint32; 0 is reserved for "no entry".
-__device__ __forceinline__ uint32_t order_key(float v) {
-  const uint32_t u = __float_as_uint(v);
-  return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
 }
 
 __device__ __forceinline__ const uint8_t* page_of(const Params& p, int req,
@@ -184,40 +180,10 @@ __device__ void score_blocks(const Params& p, int row, int slot0) {
   }
 }
 
-// Exclusive block scan of one int a thread; returns the prefix, total in *tot.
-__device__ int block_scan(int v, int* sh, int* tot) {
-  const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-  int x = v;
-#pragma unroll
-  for (int o = 1; o < 32; o <<= 1) {
-    const int y = __shfl_up_sync(0xffffffffu, x, o);
-    if (lane >= o) x += y;
-  }
-  if (lane == 31) sh[warp] = x;
-  __syncthreads();
-  int base = 0, all = 0;
-#pragma unroll
-  for (int i = 0; i < kWarps; ++i) {
-    const int s = sh[i];
-    base += i < warp ? s : 0;
-    all += s;
-  }
-  __syncthreads();
-  *tot = all;
-  return base + x - v;
-}
-
 __device__ void select_top(const Params& p, int row, uint32_t* keys) {
-  __shared__ int hist[256];
-  __shared__ int sh[kWarps];
-  __shared__ uint32_t s_prefix;
-  __shared__ int s_rem;
+  __shared__ topk::Smem<1> s;
   const int t = threadIdx.x;
   const float* lr = p.logits + int64_t(row) * kRowSlots;
-  int nvalid = 0;
-  // Thread t owns slots [t * kPer, (t + 1) * kPer) (position order for the
-  // compaction), kept at keys[i * kThreads + t] so a warp's accesses hit
-  // distinct banks.
 #pragma unroll 4
   for (int i = 0; i < kPer; i += 4) {
     const float4 v4 = ld_cg_f32x4(lr + t * kPer + i);
@@ -225,85 +191,16 @@ __device__ void select_top(const Params& p, int row, uint32_t* keys) {
 #pragma unroll
     for (int k = 0; k < 4; ++k) {
       const bool ok = v[k] != -INFINITY;
-      keys[(i + k) * kThreads + t] = ok ? order_key(v[k]) : 0u;
-      nvalid += ok;
+      keys[(i + k) * kThreads + t] = ok ? topk::order_key(v[k]) : 0u;
     }
   }
-  int total;
-  block_scan(nvalid, sh, &total);
-  const int k = min(kTopK, total);
-
-  // Radix select of the k-th largest key, 8 bits a pass.
-  uint32_t prefix = 0, mask = 0;
-  int rem = k;
-  for (int shift = 24; k > 0 && shift >= 0; shift -= 8) {
-    hist[t] = 0;
-    __syncthreads();
-    for (int i = 0; i < kPer; ++i) {
-      // Logits of one row share their top bits: one atomic per bin a warp.
-      const uint32_t key = keys[i * kThreads + t];
-      const bool in = key && (key & mask) == prefix;
-      const int bin = in ? int((key >> shift) & 255) : -1;
-      const uint32_t peers = __match_any_sync(0xffffffffu, bin);
-      if (in && __ffs(peers) - 1 == t % 32)
-        atomicAdd(&hist[bin], __popc(peers));
-    }
-    __syncthreads();
-    if (t < 32) {
-      // Digit d with count(digit > d) < rem <= count(digit >= d).
-      int above = 0;
-      for (int d0 = 255 - 8 * t; d0 > 255 - 8 * t - 8; --d0) above += hist[d0];
-      int incl = above;
-#pragma unroll
-      for (int o = 1; o < 32; o <<= 1) {
-        const int y = __shfl_up_sync(0xffffffffu, incl, o);
-        if (t >= o) incl += y;
-      }
-      const int excl = incl - above;
-      if (excl < rem && rem <= incl) {
-        int c = excl;
-        for (int d0 = 255 - 8 * t;; --d0) {
-          if (c + hist[d0] >= rem) {
-            s_prefix = prefix | (uint32_t(d0) << shift);
-            s_rem = rem - c;
-            break;
-          }
-          c += hist[d0];
-        }
-      }
-    }
-    __syncthreads();
-    prefix = s_prefix;
-    rem = s_rem;
-    mask |= 255u << shift;
-    __syncthreads();
-  }
-
-  // Keys above the threshold, then the first `rem` equal to it, both in
-  // position order.
-  int gt = 0, eq = 0;
-  for (int i = 0; i < kPer; ++i) {
-    const uint32_t key = keys[i * kThreads + t];
-    gt += k > 0 && key > prefix;
-    eq += k > 0 && key == prefix;
-  }
-  int n_gt, n_eq;
-  int o_gt = block_scan(gt, sh, &n_gt);
-  int o_eq = block_scan(eq, sh, &n_eq);
   int* out = p.out + row * p.out_st;
   const int* cand = p.cand + row * p.cand_st;
-  for (int i = 0; i < kPer && k > 0; ++i) {
-    const int e = t * kPer + i;
-    const uint32_t key = keys[i * kThreads + t];
-    int at = -1;
-    if (key > prefix) {
-      at = o_gt++;
-    } else if (key == prefix) {
-      if (o_eq < rem) at = n_gt + o_eq;
-      ++o_eq;
-    }
-    if (at >= 0) out[at] = cand[e / kCandBlock] * kCandBlock + e % kCandBlock;
-  }
+  topk::select<1, kThreads, kWarps>(
+      keys, kPer, {kTopK}, {}, s, [&](int, int e, int at) {
+        out[at] = cand[e / kCandBlock] * kCandBlock + e % kCandBlock;
+      });
+  const int k = s.k[0];
   for (int i = k + t; i < kTopK; i += kThreads) out[i] = -1;
 }
 

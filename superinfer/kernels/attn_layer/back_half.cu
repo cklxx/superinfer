@@ -27,6 +27,8 @@
 #include <cuda_fp8.h>
 #include <torch/extension.h>
 
+#include "topk_select.cuh"
+
 namespace attn_back_half {
 
 using bf16 = __nv_bfloat16;
@@ -1073,48 +1075,13 @@ __device__ void idx_score(const Params& p, int row, int slot0) {
   }
 }
 
-// Exclusive block scan of one int a thread; the total in *tot.
-__device__ int block_scan(int v, int* sh, int* tot) {
-  const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
-  int x = v;
-#pragma unroll
-  for (int o = 1; o < 32; o <<= 1) {
-    const int y = __shfl_up_sync(0xffffffffu, x, o);
-    if (lane >= o) x += y;
-  }
-  if (lane == 31) sh[warp] = x;
-  __syncthreads();
-  int base = 0, all = 0;
-#pragma unroll
-  for (int i = 0; i < kWarps; ++i) {
-    const int s = sh[i];
-    base += i < warp ? s : 0;
-    all += s;
-  }
-  __syncthreads();
-  *tot = all;
-  return base + x - v;
-}
-
-__device__ __forceinline__ uint32_t order_key(float v) {
-  const uint32_t u = __float_as_uint(v);
-  return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
-}
-
 // indexer.cu's selection: the row's top 512 of its 16384 logits by radix
 // select in shared memory (keys), request-local positions in position order,
 // -1 padded, into the layer's top-k row.
 __device__ void idx_select(const Params& p, int row, uint32_t* keys) {
-  __shared__ int hist[256];
-  __shared__ int sh[kWarps];
-  __shared__ uint32_t s_prefix;
-  __shared__ int s_rem;
+  __shared__ topk::Smem<1> s;
   const int t = threadIdx.x;
   const float* lr = p.ws_ilog + int64_t(row) * kISlots;
-  int nvalid = 0;
-  // Thread t owns slots [t * kIPer, (t + 1) * kIPer) (position order for the
-  // compaction), kept at keys[i * kThreads + t] so a warp's accesses hit
-  // distinct banks.
   static_assert(kIPer % 4 == 0);
 #pragma unroll 4
   for (int i = 0; i < kIPer; i += 4) {
@@ -1124,80 +1091,16 @@ __device__ void idx_select(const Params& p, int row, uint32_t* keys) {
     for (int j = 0; j < 4; ++j) {
       const float v = __uint_as_float(u[j]);
       const bool ok = v != -INFINITY;
-      keys[(i + j) * kThreads + t] = ok ? order_key(v) : 0u;
-      nvalid += ok;
+      keys[(i + j) * kThreads + t] = ok ? topk::order_key(v) : 0u;
     }
   }
-  int total;
-  block_scan(nvalid, sh, &total);
-  const int k = min(kITopK, total);
-  uint32_t prefix = 0, mask = 0;
-  int rem = k;
-  for (int shift = 24; k > 0 && shift >= 0; shift -= 8) {
-    hist[t] = 0;
-    __syncthreads();
-    for (int i = 0; i < kIPer; ++i) {
-      // Logits of one row share their top bits: one atomic per bin a warp.
-      const uint32_t key = keys[i * kThreads + t];
-      const bool in = key && (key & mask) == prefix;
-      const int bin = in ? int((key >> shift) & 255) : -1;
-      const uint32_t peers = __match_any_sync(0xffffffffu, bin);
-      if (in && __ffs(peers) - 1 == t % 32)
-        atomicAdd(&hist[bin], __popc(peers));
-    }
-    __syncthreads();
-    if (t < 32) {
-      int above = 0;
-      for (int d0 = 255 - 8 * t; d0 > 255 - 8 * t - 8; --d0) above += hist[d0];
-      int incl = above;
-#pragma unroll
-      for (int o = 1; o < 32; o <<= 1) {
-        const int y = __shfl_up_sync(0xffffffffu, incl, o);
-        if (t >= o) incl += y;
-      }
-      const int excl = incl - above;
-      if (excl < rem && rem <= incl) {
-        int c = excl;
-        for (int d0 = 255 - 8 * t;; --d0) {
-          if (c + hist[d0] >= rem) {
-            s_prefix = prefix | (uint32_t(d0) << shift);
-            s_rem = rem - c;
-            break;
-          }
-          c += hist[d0];
-        }
-      }
-    }
-    __syncthreads();
-    prefix = s_prefix;
-    rem = s_rem;
-    mask |= 255u << shift;
-    __syncthreads();
-  }
-  int gt = 0, eq = 0;
-  for (int i = 0; i < kIPer; ++i) {
-    const uint32_t key = keys[i * kThreads + t];
-    gt += k > 0 && key > prefix;
-    eq += k > 0 && key == prefix;
-  }
-  int n_gt, n_eq;
-  int o_gt = block_scan(gt, sh, &n_gt);
-  int o_eq = block_scan(eq, sh, &n_eq);
   int* out = p.topk_w + row * p.topk_st;
   const int* cand = p.cand + row * p.cand_st;
-  for (int i = 0; i < kIPer && k > 0; ++i) {
-    const int e = t * kIPer + i;
-    const uint32_t key = keys[i * kThreads + t];
-    int at = -1;
-    if (key > prefix) {
-      at = o_gt++;
-    } else if (key == prefix) {
-      if (o_eq < rem) at = n_gt + o_eq;
-      ++o_eq;
-    }
-    if (at >= 0)
-      out[at] = __ldg(cand + e / kICandBlock) * kICandBlock + e % kICandBlock;
-  }
+  topk::select<1, kThreads, kWarps>(
+      keys, kIPer, {kITopK}, {}, s, [&](int, int e, int at) {
+        out[at] = __ldg(cand + e / kICandBlock) * kICandBlock + e % kICandBlock;
+      });
+  const int k = s.k[0];
   for (int i = k + t; i < p.topk_k; i += kThreads) out[i] = -1;
 }
 
