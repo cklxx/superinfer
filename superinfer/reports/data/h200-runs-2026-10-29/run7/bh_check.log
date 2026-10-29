@@ -1,0 +1,25 @@
+ratio 0: wo_b read back through Humming exact: True
+ratio 0: one dropped key moves mla by 2.86e-02
+ratio 0 launch 0: mla 5.88e-05 wo_a 1.09e-04 wo_b 5.90e-05 humming 3.52e-03 flashmla 5.91e-05 | end-to-end z 2.29e-04 out 6.18e-04
+ratio 0 launch 1: mla 5.88e-05 wo_a 1.09e-04 wo_b 5.90e-05 humming 3.52e-03 flashmla 5.91e-05 | end-to-end z 2.29e-04 out 6.18e-04
+ratio 0 launch 2: mla 5.88e-05 wo_a 1.09e-04 wo_b 5.90e-05 humming 3.51e-03 flashmla 5.91e-05 | end-to-end z 2.29e-04 out 6.18e-04
+ratio 0 MEASURED vllm+planner: p10 69.12 p50 69.60 p90 70.40 us (200 cold-L2 graph replays, NVIDIA H200)
+ratio 0 MEASURED vllm: p10 45.09 p50 45.70 p90 46.46 us (200 cold-L2 graph replays, NVIDIA H200)
+ratio 0 MEASURED kernel: p10 31.84 p50 32.38 p90 33.22 us (200 cold-L2 graph replays, NVIDIA H200)
+ratio 2: wo_b read back through Humming exact: True
+ratio 2: one dropped key moves mla by 1.12e-02
+ratio 2 launch 0: mla 9.04e-05 wo_a 1.37e-04 wo_b 6.88e-07 humming 3.53e-03 flashmla 2.45e-05 | end-to-end z 2.89e-04 out 7.92e-04
+ratio 2 launch 1: mla 9.04e-05 wo_a 1.37e-04 wo_b 6.88e-07 humming 3.51e-03 flashmla 2.45e-05 | end-to-end z 2.89e-04 out 7.92e-04
+ratio 2 launch 2: mla 9.04e-05 wo_a 1.37e-04 wo_b 6.88e-07 humming 3.49e-03 flashmla 2.45e-05 | end-to-end z 2.89e-04 out 7.92e-04
+ratio 2 MEASURED vllm+planner: p10 79.81 p50 80.64 p90 81.66 us (200 cold-L2 graph replays, NVIDIA H200)
+ratio 2 MEASURED vllm: p10 53.15 p50 54.02 p90 54.75 us (200 cold-L2 graph replays, NVIDIA H200)
+ratio 2 MEASURED kernel: p10 33.57 p50 34.11 p90 34.72 us (200 cold-L2 graph replays, NVIDIA H200)
+ratio 1: wo_b read back through Humming exact: True
+ratio 1: one dropped key moves mla by 1.10e-02
+ratio 1 launch 0: mla 1.68e-04 wo_a 2.07e-04 wo_b 5.70e-05 humming 3.52e-03 flashmla 4.73e-05 | end-to-end z 4.70e-04 out 1.00e-03
+ratio 1 launch 1: mla 1.68e-04 wo_a 2.07e-04 wo_b 5.70e-05 humming 3.53e-03 flashmla 4.73e-05 | end-to-end z 4.70e-04 out 1.00e-03
+ratio 1 launch 2: mla 1.68e-04 wo_a 2.07e-04 wo_b 5.70e-05 humming 3.50e-03 flashmla 4.73e-05 | end-to-end z 4.70e-04 out 1.00e-03
+ratio 1 MEASURED vllm+planner: p10 79.78 p50 80.58 p90 81.66 us (200 cold-L2 graph replays, NVIDIA H200)
+ratio 1 MEASURED vllm: p10 53.34 p50 54.08 p90 54.88 us (200 cold-L2 graph replays, NVIDIA H200)
+ratio 1 MEASURED kernel: p10 33.50 p50 33.98 p90 34.66 us (200 cold-L2 graph replays, NVIDIA H200)
+BACK-HALF-CHECK PASS

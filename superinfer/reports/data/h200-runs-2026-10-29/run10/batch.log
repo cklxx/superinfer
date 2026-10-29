@@ -1,0 +1,18 @@
+08:00:02 BATCH START (117 min to cap)
+08:01:49 j7 front_check rc=0 BACK-HALF-CHECK PASS 
+08:01:50 g1 v1 rc=0 
+08:03:10 g1 v2_s4 rc=0 
+08:04:24 g1 v2_s8 rc=0 
+08:04:57 s1 timing rc=0 CAPTURE-PASS: 16 replays match the stock path in outputs and 83 storages (2996962306 bytes); stock-repeat noise ['kv_cache0', 'speculator.hidden_states']; replays 111 STEP-DELTA: off 4.162 ms, on 3.724 ms, on-off -0.438 ms (-10.53%), dummy model, wall clock DONE 
+08:05:39 g1 v2_s4_nocompute rc=1 
+08:06:37 g1 v2_s4_stamps rc=0 
+08:07:33 g1 v2_s8_stamps rc=0 
+08:07:33 PHASE A DONE (109 min to cap)
+08:07:33 weights done: 477G
+08:08:48 m1 lamport rc=0 MEASURED_LAMPORT_TIMING rows=8 flashinfer per_epoch_us=3.064 T32_us=119.600 T288_us=903.968 LAMPORT_TP_PASS source=/workspace/out/m1/results/lamport-tp.json PHYSICAL_JOB_DONE elapsed_seconds=75 output=/workspace/out/m1/results 
+08:12:54 j6b server ready (104 min to cap)
+08:33:25 j6b agentx rc=0
+08:37:32 j7b layer_4k rc=0 ATTN-CHECK superinfer.kernels.attn_layer.back_half:forward_layer_fallback PASS ATTN-CHECK vllm PASS ATTN-PLANS PASS 
+08:37:33 BATCH DONE (79 min to cap)
+08:37:40 EXTRA START (79 min to cap)
+08:41:19 j6c server ready (75 min to cap)

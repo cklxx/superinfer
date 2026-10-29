@@ -1,0 +1,2 @@
+PUBLICATION_CONTRACT_PASS: reference contains acquire/release/system fence
+MUTANT_FLAGGED: no_release_fence lacks required PTX publication contract

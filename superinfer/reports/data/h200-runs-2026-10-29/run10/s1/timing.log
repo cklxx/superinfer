@@ -1,0 +1,25 @@
+== 0-overlay (900 s left)
+ALIGN-NODE PASS
+== 0-overlay rc=0
+== 1-off (895 s left)
+(MainProcess pid=2221) WARNING 10-29 08:03:59 [base.py:380]     raise ValueError("Tokenizer not available when `skip_tokenizer_init=True`")
+(MainProcess pid=2221) WARNING 10-29 08:03:59 [base.py:380] ValueError: Tokenizer not available when `skip_tokenizer_init=True`
+SCALES (fixture, routed experts left zero): {"filled": 57, "log2": -7, "skipped": []}
+BASELINE-READY: generation varies by token, acceptance > 0, finite checks
+TIMING (wall, flag off): median decode step 4.162 ms over 9 requests; min 4.008 max 4.263; replays 0
+== 1-off rc=0
+== 2-on (655 s left)
+(MainProcess pid=8369) WARNING 10-29 08:04:48 [base.py:380]     raise ValueError("Tokenizer not available when `skip_tokenizer_init=True`")
+(MainProcess pid=8369) WARNING 10-29 08:04:48 [base.py:380] ValueError: Tokenizer not available when `skip_tokenizer_init=True`
+SCALES (fixture, routed experts left zero): {"filled": 57, "log2": -7, "skipped": []}
+BASELINE-READY: generation varies by token, acceptance > 0, finite checks
+CAPTURE-ATTEMPTED: helper enabled=True
+TIMING (wall, flag on): median decode step 3.724 ms over 9 requests; min 3.707 max 3.752; replays 669
+CAPTURE-PASS: 16 replays match the stock path in outputs and 83 storages (2996962306 bytes); stock-repeat noise ['kv_cache0', 'speculator.hidden_states']; replays 111
+REGION (median of 16 A/B steps, same inputs, after a restore): {"stock_gpu_ms": 1.7288960218429565, "stock_host_ms": 1.069815014488995, "graph_gpu_ms": 1.653727948665619, "graph_host_ms": 0.06182398647069931}
+IDS vs off.json request 0: 0/128 differ, first at None; acceptance equal True
+IDS vs off.json request 1: 0/128 differ, first at None; acceptance equal True
+IDS vs off.json request 2: 0/128 differ, first at None; acceptance equal True
+== 2-on rc=0
+STEP-DELTA: off 4.162 ms, on 3.724 ms, on-off -0.438 ms (-10.53%), dummy model, wall clock
+DONE

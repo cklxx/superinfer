@@ -1,0 +1,74 @@
+Using CPython 3.12.3 interpreter at: /usr/bin/python3.12
+Creating virtual environment at: /workspace/out/j1d/results/.venv
+Activate with: source /workspace/out/j1d/results/.venv/bin/activate
+image: 5448 files of vllm + kernel packages identical to the pinned image
+overlay: 3 vLLM files from f52c09a5b (vs import 62c3b60f), nothing else changed
+package torch 2.13.0+cu130 (pin 2.13.0): 12121 files, 0 differ from RECORD
+package flashinfer-python 0.7.0.post1 (pin 0.7.0.post1): 7302 files, 0 differ from RECORD
+package humming-kernels 0.1.17 (pin 0.1.17): 162 files, 0 differ from RECORD
+package tilelang 0.1.12 (pin 0.1.12): 6761 files, 0 differ from RECORD
+package apache-tvm-ffi 0.1.11 (pin 0.1.11): 232 files, 0 differ from RECORD
+package nvidia-cutlass-dsl 4.8.0 (pin 4.8.0): 7 files, 0 differ from RECORD
+package quack-kernels 0.6.5 (pin 0.6.5): 119 files, 0 differ from RECORD
+package tokenspeed-mla 0.2.15 (pin 0.2.15): 18 files, 0 differ from RECORD
+      4 NVIDIA H200, 595.112.07, 143771 MiB
+	[4mGPU0	GPU1	GPU2	GPU3	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV18	NV18	NV18	0-79	0		N/A
+GPU1	NV18	 X 	NV18	NV18	0-79	0		N/A
+GPU2	NV18	NV18	 X 	NV18	0-79	0		N/A
+GPU3	NV18	NV18	NV18	 X 	0-79	0		N/A
+
+Legend:
+
+  X    = Self
+ALIGN-NODE PASS
+/workspace/out/j1d/results/build/skip_reuse/peer_protocol.cuh(37): warning #128-D: loop is not reachable
+    for (int peer = 0; peer < peers.ranks; ++peer) {
+    ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/out/j1d/results/build/skip_reuse/peer_protocol.cuh(37): warning #128-D: loop is not reachable
+    for (int peer = 0; peer < peers.ranks; ++peer) {
+    ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/out/j1d/results/build/skip_reuse/peer_protocol.cuh(37): warning #128-D: loop is not reachable
+    for (int peer = 0; peer < peers.ranks; ++peer) {
+    ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/out/j1d/results/build/skip_reuse/peer_protocol.cuh(37): warning #128-D: loop is not reachable
+    for (int peer = 0; peer < peers.ranks; ++peer) {
+    ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+PUBLICATION_CONTRACT_PASS: reference contains acquire/release/system fence
+MUTANT_FLAGGED: no_release_fence lacks required PTX publication contract
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+MEASURED_PEER_PROTOCOL_5120 per_epoch_us=24.961 T32_us=836.784 T288_us=7226.736
+MEASURED_STAMP reuse_wait ranks0-3=[18.625 18.867 19.538 19.523]
+MEASURED_STAMP copy ranks0-3=[3.347 3.348 3.344 3.344]
+MEASURED_STAMP fence_publish ranks0-3=[3.170 3.057 3.051 2.588]
+MEASURED_STAMP producer_cycle ranks0-3=[25.242 25.360 25.496 25.443]
+MEASURED_STAMP reuse_wait_polls ranks0-3=[6.000 5.000 5.000 5.000]
+MEASURED_STAMP ready_wait ranks0-3=[3.247 3.269 3.259 3.238]
+MEASURED_STAMP reduce ranks0-3=[20.751 20.824 20.806 20.480]
+MEASURED_STAMP ack ranks0-3=[0.876 0.734 0.644 0.710]
+MEASURED_STAMP consumer_cycle ranks0-3=[24.924 24.938 24.919 24.574]
+MEASURED_STAMP ready_wait_polls ranks0-3=[1.000 1.000 1.000 1.000]
+MEASURED_STAMP local_load16_dep ranks0-3=[0.164 0.164 0.164 0.164]
+MEASURED_STAMP local_acquire64 ranks0-3=[0.132 0.132 0.132 0.132]
+MEASURED_STAMP local_fence_sys ranks0-3=[0.583 0.584 0.584 0.583]
+MEASURED_STAMP peer_load16_dep ranks0-3=[0.855 0.851 0.855 0.840]
+MEASURED_STAMP peer_acquire64 ranks0-3=[0.867 0.871 0.862 0.856]
+MEASURED_STAMP peer_fence_sys ranks0-3=[0.583 0.584 0.584 0.583]
+MEASURED_FLASHINFER_ONESHOT_5120 per_epoch_us=2.606 T32_us=113.920 T288_us=781.024
+PEER_TIMING_PASS source=/workspace/out/j1d/results/peer-timing.json
+PHYSICAL_JOB_DONE elapsed_seconds=32 output=/workspace/out/j1d/results

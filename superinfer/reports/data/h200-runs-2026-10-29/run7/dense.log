@@ -1,0 +1,4 @@
+ALIGN-NODE PASS
+dense wq_b rc=1
+dense wo_b rc=1
+RUN-DENSE-DONE

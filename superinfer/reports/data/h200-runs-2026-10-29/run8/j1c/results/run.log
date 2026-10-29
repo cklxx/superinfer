@@ -1,0 +1,3 @@
+MEASURED_PEER_PROTOCOL_5120 per_epoch_us=42.029 T32_us=1365.984 T288_us=12125.344
+MEASURED_FLASHINFER_ONESHOT_5120 per_epoch_us=2.597 T32_us=104.368 T288_us=769.104
+PEER_TIMING_PASS source=/workspace/out/j1c/results/peer-timing.json

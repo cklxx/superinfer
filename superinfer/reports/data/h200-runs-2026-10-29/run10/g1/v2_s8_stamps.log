@@ -1,0 +1,2 @@
+MEASURED NVIDIA H200 M=36 D=21: window_us 89.1, consumer_wait 0.0118, producer_wait 0.782, w13_end_us 27.5, w13_end_max_us 28.4, h_wait_us 24.4, ctas 132
+MEASURED NVIDIA H200 M=36 D=36: window_us 148, consumer_wait 0.0115, producer_wait 0.807, w13_end_us 40.4, w13_end_max_us 43, h_wait_us 43.1, ctas 132

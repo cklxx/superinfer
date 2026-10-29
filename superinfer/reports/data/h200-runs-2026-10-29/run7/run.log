@@ -1,0 +1,11 @@
+ALIGN-NODE PASS
+gemm 1280_2_2_2_pdl1 rc=0
+gemm 1280_2_2_2_pdl0 rc=0
+gemm 640_1_3_3_pdl1 rc=0
+gemm 640_2_3_2_pdl1 rc=0
+ALIGN-NODE PASS
+bh check rc=0
+ratio 1 MEASURED vllm: p10 53.34 p50 54.08 p90 54.88 us (200 cold-L2 graph replays, NVIDIA H200)
+ratio 1 MEASURED kernel: p10 33.50 p50 33.98 p90 34.66 us (200 cold-L2 graph replays, NVIDIA H200)
+BACK-HALF-CHECK PASS
+RUN-NODE-DONE

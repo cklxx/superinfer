@@ -1,0 +1,40 @@
+ratio 0: one dropped key moves mla by 2.86e-02
+ratio 0 launch 0: mla 5.88e-05 wo_a 1.09e-04 wo_b 5.90e-05 | end-to-end z 2.29e-04 out 6.18e-04
+ratio 0 MEASURED timeline (50 cold-L2 launches, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA tasks done            0.26    0.51   13.31 |    0.33
+  combine tasks done        0.51   15.36   15.87 |   15.34
+  wo_a weights in smem      3.58   15.36   15.87 |    0.13
+  wo_a input ready         16.13   16.13   16.13 |    0.54
+  wo_a tile done           19.71   20.22   20.48 |    3.80
+  all of z ready           20.86   21.38   22.27 |    1.16
+  wo_b weights in smem     22.78   23.68   24.06 |    2.09
+  end                      24.58   25.60   26.75 |    1.69
+ratio 2: one dropped key moves mla by 1.12e-02
+ratio 2 launch 0: mla 9.04e-05 wo_a 1.37e-04 wo_b 6.88e-07 | end-to-end z 2.89e-04 out 7.92e-04
+ratio 2 MEASURED timeline (50 cold-L2 launches, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    0.26
+  MLA tasks done            0.26    0.51   14.59 |    0.33
+  combine tasks done       12.54   16.64   17.41 |   16.22
+  wo_a weights in smem     12.80   16.83   17.66 |    0.13
+  wo_a input ready         17.66   17.79   17.92 |    1.05
+  wo_a tile done           21.25   21.76   22.27 |    3.84
+  all of z ready           22.53   23.04   23.81 |    1.23
+  wo_b weights in smem     24.32   25.34   25.86 |    1.97
+  end                      26.11   27.39   28.42 |    1.70
+ratio 1: one dropped key moves mla by 1.10e-02
+ratio 1 launch 0: mla 1.68e-04 wo_a 2.07e-04 wo_b 5.70e-05 | end-to-end z 4.70e-04 out 1.00e-03
+ratio 1 MEASURED timeline (50 cold-L2 launches, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA tasks done            0.26    0.51   14.85 |    0.33
+  combine tasks done       12.54   16.90   17.66 |   16.15
+  wo_a weights in smem     12.80   16.90   17.66 |    0.13
+  wo_a input ready         17.66   17.92   17.92 |    1.06
+  wo_a tile done           21.38   21.89   22.02 |    3.85
+  all of z ready           22.53   23.04   24.06 |    1.20
+  wo_b weights in smem     24.32   25.34   25.86 |    2.04
+  end                      26.11   27.39   28.42 |    1.70
+BACK-HALF-CHECK PASS

@@ -1,0 +1,58 @@
+Using CPython 3.12.3 interpreter at: /usr/bin/python3.12
+Creating virtual environment at: /workspace/out/j1c/results/.venv
+Activate with: source /workspace/out/j1c/results/.venv/bin/activate
+image: 5448 files of vllm + kernel packages identical to the pinned image
+overlay: 3 vLLM files from bff126d38 (vs import 62c3b60f), nothing else changed
+package torch 2.13.0+cu130 (pin 2.13.0): 12121 files, 0 differ from RECORD
+package flashinfer-python 0.7.0.post1 (pin 0.7.0.post1): 7302 files, 0 differ from RECORD
+package humming-kernels 0.1.17 (pin 0.1.17): 162 files, 0 differ from RECORD
+package tilelang 0.1.12 (pin 0.1.12): 6761 files, 0 differ from RECORD
+package apache-tvm-ffi 0.1.11 (pin 0.1.11): 232 files, 0 differ from RECORD
+package nvidia-cutlass-dsl 4.8.0 (pin 4.8.0): 7 files, 0 differ from RECORD
+package quack-kernels 0.6.5 (pin 0.6.5): 119 files, 0 differ from RECORD
+package tokenspeed-mla 0.2.15 (pin 0.2.15): 18 files, 0 differ from RECORD
+      4 NVIDIA H200, 595.112.07, 143771 MiB
+	[4mGPU0	GPU1	GPU2	GPU3	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV18	NV18	NV18	0-79	0		N/A
+GPU1	NV18	 X 	NV18	NV18	0-79	0		N/A
+GPU2	NV18	NV18	 X 	NV18	0-79	0		N/A
+GPU3	NV18	NV18	NV18	 X 	0-79	0		N/A
+
+Legend:
+
+  X    = Self
+ALIGN-NODE PASS
+/workspace/out/j1c/results/build/skip_reuse/peer_protocol.cuh(37): warning #128-D: loop is not reachable
+    for (int peer = 0; peer < peers.ranks; ++peer) {
+    ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/out/j1c/results/build/skip_reuse/peer_protocol.cuh(37): warning #128-D: loop is not reachable
+    for (int peer = 0; peer < peers.ranks; ++peer) {
+    ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/out/j1c/results/build/skip_reuse/peer_protocol.cuh(37): warning #128-D: loop is not reachable
+    for (int peer = 0; peer < peers.ranks; ++peer) {
+    ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/out/j1c/results/build/skip_reuse/peer_protocol.cuh(37): warning #128-D: loop is not reachable
+    for (int peer = 0; peer < peers.ranks; ++peer) {
+    ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+PUBLICATION_CONTRACT_PASS: reference contains acquire/release/system fence
+MUTANT_FLAGGED: no_release_fence lacks required PTX publication contract
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+MEASURED_PEER_PROTOCOL_5120 per_epoch_us=42.029 T32_us=1365.984 T288_us=12125.344
+MEASURED_FLASHINFER_ONESHOT_5120 per_epoch_us=2.597 T32_us=104.368 T288_us=769.104
+PEER_TIMING_PASS source=/workspace/out/j1c/results/peer-timing.json
+PHYSICAL_JOB_DONE elapsed_seconds=31 output=/workspace/out/j1c/results
