@@ -81,6 +81,37 @@ def weights(worker):
     }
 
 
+def fill_scales(worker, log2):
+    """Kit fixture: the dummy loader leaves integer/e8m0 scales zero, so every FP8
+    linear outputs ~0. Fill each non-routed weight scale with one constant 2**log2
+    (layout-invariant, so repacked views stay consistent). Routed experts stay zero.
+    """
+    import torch
+
+    runner = worker.model_runner
+    filled, skipped = 0, []
+    byte = 127 + log2  # e8m0: value 2**(byte - 127)
+    for prefix, model in (("target", runner.model), ("draft", runner.speculator.model)):
+        for name, param in model.named_parameters():
+            leaf = name.rsplit(".", 1)[-1]
+            if "weight_scale" not in leaf or leaf.startswith(("w13_", "w2_")):
+                continue
+            data = param.data
+            if not param.is_cuda:
+                skipped.append(f"{prefix}.{name}:{param.device}")
+            elif data.dtype == torch.uint8 or "e8m0" in str(data.dtype):
+                data.view(torch.uint8).fill_(byte)
+            elif data.dtype == torch.int32:  # four packed e8m0 bytes
+                data.fill_(byte * 0x01010101)
+            elif data.is_floating_point():
+                data.fill_(2.0**log2)
+            else:
+                skipped.append(f"{prefix}.{name}:{data.dtype}")
+                continue
+            filled += 1
+    return {"filled": filled, "log2": log2, "skipped": skipped}
+
+
 def install_router_check(worker):
     """Finite, non-constant router logits on eager forwards; replays skip hooks."""
     import torch
@@ -143,6 +174,9 @@ def main():
         "--ab-steps", type=int, default=0, help="A/B replays per request"
     )
     parser.add_argument("--compare", type=Path, help="report ID deltas vs this run")
+    parser.add_argument(
+        "--scale-log2", type=int, default=-7, help="non-routed FP8 weight scale"
+    )
     args = parser.parse_args()
 
     import numpy as np
@@ -175,6 +209,8 @@ def main():
             "enable_adaptive_verification": False,
         },
     )
+    scales = llm.collective_rpc(fill_scales, args=(args.scale_log2,))[0]
+    print(f"SCALES (fixture, routed experts left zero): {json.dumps(scales)}")
     weight_info = llm.collective_rpc(weights)[0]
     print(f"WEIGHTS: {json.dumps(weight_info)}")
     llm.collective_rpc(install_router_check)
@@ -205,18 +241,25 @@ def main():
         output = llm.generate(batch, sampling, use_tqdm=False)[-1].outputs[0]
         ids = list(output.token_ids)
         metrics = output.spec_decode_metrics.to_dict()
-        assert len(ids) == 128, len(ids)
-        assert len(set(ids)) >= 8, f"request {i}: near-constant output {set(ids)}"
-        assert metrics["num_accepted_draft_tokens"] > 0
+        print(
+            f"TOKENS request {i}: {len(set(ids))} distinct, first {ids[:12]}, "
+            f"accepted {metrics['num_accepted_draft_tokens']}"
+        )
         results.append(
             {"prompt_token_ids": prompt, "token_ids": ids, "acceptance": metrics}
         )
-    assert len({tuple(r["token_ids"]) for r in results}) == len(results)
+    # Diagnostics first, so a blocked run still reports why.
     router = llm.collective_rpc(router_report)[0]
     finite = llm.collective_rpc(finite_snapshot)[0]
     stats = llm.collective_rpc(capture_stats)[0]
     print(f"ROUTER: {router}")
     print(f"FINITE (post-generation buffers): {finite}")
+    for i, r in enumerate(results):
+        ids = r["token_ids"]
+        assert len(ids) == 128, len(ids)
+        assert len(set(ids)) >= 8, f"request {i}: near-constant output {set(ids)}"
+        assert r["acceptance"]["num_accepted_draft_tokens"] > 0
+    assert len({tuple(r["token_ids"]) for r in results}) == len(results)
     assert router["calls"] > 0 and router["finite"] and router["non_constant"]
     assert all(finite.values())
     print("BASELINE-READY: generation varies by token, acceptance > 0, finite checks")
@@ -245,6 +288,7 @@ def main():
         )
     record = {
         "enabled": enabled,
+        "scales": scales,
         "weights": weight_info,
         "router": router,
         "finite": finite,

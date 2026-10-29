@@ -29,7 +29,7 @@ step() {  # step NAME CMD...: run with the remaining budget, log to OUT/NAME.log
   echo "== $name ($left s left)"
   timeout --kill-after=30 "$left" "$@" > "$OUT/$name.log" 2>&1
   local rc=$?
-  grep -hE '^(ALIGN-NODE|WEIGHTS|ROUTER|FINITE|BASELINE|CAPTURE|IDS|MUTANT)|Error|PASS' \
+  grep -hE '^(ALIGN-NODE|SCALES|WEIGHTS|TOKENS|ROUTER|FINITE|BASELINE|CAPTURE|IDS|MUTANT)|Error|PASS' \
     "$OUT/$name.log" | cut -c1-400
   echo "== $name rc=$rc"
   return $rc
