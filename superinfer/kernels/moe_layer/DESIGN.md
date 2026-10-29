@@ -164,15 +164,15 @@ scheduler.
 
 | Stage | Task and ownership | Published output |
 | --- | --- | --- |
-| Begin | CTA 0 reads/increments device epoch; uniform grid rendezvous; establish safe peer-slot reuse. | Current epoch, fixed workspace views. |
+| Begin | CTA 0 reads the device epoch; uniform grid rendezvous. Reuse safety comes from the previous launch's boundary. | Current epoch, fixed workspace views. |
 | Gate / shared front | Gate tasks cover `(row group, expert-logit tile[, K split])`; independent shared input processing and shared W13 tasks can share this stage where dependencies allow. | FP32 gate partials/logits; BF16 shared gate/up. |
 | Route / shared middle | Complete any fixed-order gate split reduction; one route task per row; build device expert buckets preserving `(token,slot)` identity. Shared clamp/activation and any required input processing. | IDs/weights `[M,6]`, expert-row ranges, BF16 shared intermediate. |
 | W13 | One task per `(expert,row group,N tile[,K split])` via `run_w13`; empty buckets have no valid work. | BF16 routed gate/up after optional fixed-order split reduction. |
 | Activation | Paired gate/up tile task, `run_act`; whole group available before any quantized shared operation that needs its amax. | BF16 routed intermediate, padded tail initialized according to descriptor. |
 | W2 / shared down | `run_w2` by `(expert,row group,output tile[,K split])`; shared down projection is independent work. | BF16 unweighted per-slot routed outputs and BF16 shared output. |
-| Combine / publish | `(token,hidden tile)` owns all six slots, then shared addition with the rounding above; no unordered floating atomics. | BF16 rank-local partial in peer-visible slot and release-tagged readiness. |
-| Peer reduce | Same `(token,hidden tile)` ownership on each rank, reads ranks 0..3 in order. | Final BF16 output on each rank. |
-| End | Grid barrier after all peer reads; CTA 0 publishes consumption epoch; final grid barrier. | Permission for peers eventually to reuse the slot. |
+| Combine / push | `(token,8-column chunk)` owns all six slots, then shared addition with the rounding above; no unordered floating atomics. Sanitize and multicast-store the chunk. | BF16 rank-local chunk in every rank's Lamport buffer `e mod 3`. |
+| Clear / peer reduce | Any CTA clears buffer `(e-1) mod 3` over the previous chunk count; chunk owners poll local buffer `e mod 3` and sum ranks 0..3 in order. | Final BF16 output on each rank. |
+| End | CTA 0 advances the epoch and stores the chunk count. The kernel boundary is the reuse guard. | Next epoch, previous chunk count. |
 
 Expert bucketing groups repeated expert IDs to reuse weights, but row count is
 device data; no host `.item()` or route-dependent launch count. Allocate for
@@ -261,47 +261,107 @@ This supersedes the initial proposed PyTorch symmetric-memory allocator:
 one-shot allocator. Both are peer-mapping mechanisms, but the physical test
 must validate the mechanism the layer will actually use.
 
-The protocol uses unicast peer reads, not multicast arithmetic, to preserve
-explicit FP32 rank order. The baseline allocator also creates a multicast
-mapping, so this first physical test requires its supported NVSwitch topology.
-No NCCL or FlashInfer collective launch is hidden inside the replacement. If
-allocation or peer/native-atomic capability checks fail, decline before capture;
-there is no silent allocator fallback with different synchronization semantics.
+Data moves by **multicast store**; the arithmetic stays local. Each rank stores
+each 16-byte BF16 chunk once to the allocation's multicast address, and NVSwitch
+delivers it to every rank's copy. Each rank then sums the four copies itself in
+FP32 rank order. Multicast reduction (`multimem.ld_reduce`) is not used, because
+it would lose that order. If allocation or the multicast mapping fails, decline
+before capture; there is no silent fallback with different synchronization.
+No NCCL or FlashInfer collective launch is hidden inside the replacement.
 
-Per layer/workspace, reserve two BF16 data slots `[2,M_capacity,5120]`, aligned
-64-bit readiness epochs per slot/output tile, a consumption epoch per rank,
-a local epoch word, and device-local intermediate scratch. Initialize once
-before capture. Never encode ready state as a floating-point sentinel: zero,
-negative zero, infinities and NaNs can be legitimate payloads.
+This is the pinned FlashInfer MNNVL one-shot design
+(`flashinfer/comm/trtllm_mnnvl_allreduce.cuh:915`), which stock vLLM runs for
+this all-reduce on H200. `VLLM_ALLREDUCE_USE_FLASHINFER` defaults to 1, and
+FlashInfer picks one-shot while `M*5120*4*2` bytes is at most 1 MiB, i.e.
+M <= 25. Its sum is also FP32 from +0.0 over ranks 0..3, rounded once, so the
+fused stage can be bitwise-equal to stock. It replaces the first pull protocol
+(two slots, ready and consumed epochs, `peer_protocol.cuh`). That protocol
+passed the physical check (#441) but measured 25–42 us per 5120-element epoch
+against FlashInfer's 2.6 us (#445, #449). The cost was serial peer-load round
+trips at 0.85 us each; FlashInfer has none on its critical path. The pull
+protocol stays only as a test harness.
 
-Protocol for epoch e (starting at 1), slot e modulo 2:
+Per workspace, reserve three Lamport buffers
+`[3][4 source ranks][M_capacity*5120/8]` of 16-byte chunks, plus a local epoch
+word and the chunk count of the previous epoch. Fill the buffers with BF16 -0.0
+once before capture; nothing is cleared between epochs except by step 2 below.
+Epoch e uses buffer `e mod 3`. The sentinel -0.0 is also a payload value, so
+producers store -0.0 as +0.0. The sum starts at +0.0 and +0.0 + (-0.0) = +0.0,
+so the result is unchanged (FlashInfer's `sanitizeLamportPayload` does the
+same). +0.0, infinities and NaNs never match the sentinel.
 
-1. Before overwriting this slot, each rank waits until every peer's consumption
-   epoch is at least e-2 (no wait for the first two epochs). Consumption means
-   **all** reads from **all** source ranks for that epoch are complete.
-2. The CTA owning an output tile writes its local BF16 payload. All writer
-   threads complete a system-scope release/fence protocol before the leader
-   publishes the tile's 64-bit ready tag e. A CTA barrier alone is insufficient
-   to publish other threads' writes to a peer.
-3. Each consumer acquires ready tag e from every peer, then reads the payload
-   using CUDA peer-visible loads and explicitly sums FP32 ranks 0,1,2,3. Use
-   system-scope acquire/release semantics, not cached `volatile` polling alone.
-4. After all grid CTAs finish those reads and write their local final outputs,
-   a grid barrier permits CTA 0 to release-publish local consumption e.
-   The next invocation advances the device epoch; no host step hook or memset.
+Epoch e:
 
-This explicit consumption acknowledgement protects a slow reader from slot
-reuse; parity alone is not a proof. On CUDA, do not copy AMD's uncached-heap
-assumptions or assume an 8-byte value/tag pair is a portable publication rule.
-Validate the compiled PTX/SASS visibility protocol and peer/native-atomic
-capabilities needed by the selected flag implementation on all rank pairs.
+1. **Push.** The thread that owns chunk `(row, 8-column group)` sanitizes its
+   rank-local BF16 combined result and stores it to slot `rank` of buffer
+   `e mod 3` through the multicast address.
+2. **Clear.** This rank's CTAs reset buffer `(e-1) mod 3`, all four source
+   slots, over the chunk count of epoch e-1, to -0.0. Any CTA may clear any
+   chunk.
+3. **Poll and reduce.** The owner reads the three remote slots of its local
+   buffer `e mod 3` with 16-byte volatile loads until no lane is -0.0. It takes
+   its own value from registers, sums ranks 0..3 in FP32 from +0.0 and rounds
+   once to BF16.
+4. **Reuse guard.** Every clear and every read of steps 2–3 on this rank must
+   complete, ordered at system scope, before this rank's first push of epoch
+   e+1.
+
+Why the guard is needed:
+
+- Buffer `(e-1) mod 3` is written again at epoch e+2, and a peer can push e+2
+  only after it has seen this rank's e+1 pushes. Clearing first therefore
+  cannot erase a peer's e+2 data.
+- This rank cannot poll e+2 before its own clear. Otherwise it would accept
+  the stale e-1 contents as ready.
+- Ordering reads before the next epoch's clears means a clearing CTA never
+  erases a chunk that another CTA has not read yet.
+- Three buffers let the clear of e-1 overlap the poll of e. With two buffers
+  the clear would race the peers' e+1 pushes.
+
+Ordering by chunk ownership alone is not enough. A row that is active in
+epochs e-1 and e+2 but not in e+1 has no peer push linking its clear to its
+reuse, so the guard is rank-wide.
+
+How the guard is provided:
+
+- **One cross-GPU sum per launch** (this design: one launch per MoE layer):
+  the kernel boundary. Stream order completes every CTA of launch e before
+  launch e+1 starts, which is FlashInfer's argument. If the layer kernel later
+  uses programmatic dependent launch, steps 2–3 must precede
+  `cudaTriggerProgrammaticLaunchCompletion`, as in FlashInfer.
+- **Several sums in one launch:** `__threadfence_system()` plus a rank-local
+  grid barrier after steps 2–3 of each epoch.
+
+`lamport_sim.cu` with `superinfer/bench/moe_lamport_check.py` simulates the
+second case on one GPU: four ranks as four cooperative launches, unicast
+stores standing in for multicast, two push/poll CTAs plus one clearing CTA per
+rank. It runs 1024 graph-replayed epochs at 5120 and 245760 elements with
+growing and shrinking lengths, bitwise against an FP32 rank-order reference
+including -0.0 and cancellation inputs. Its stress delays every clearing CTA
+in epoch 2 and gates the other ranks' epoch-4 pushes until rank 0 has polled
+once. The reference waits and returns 262. The generated `no_reuse_guard`
+mutant returns 118 at rank 0 epoch 4 with no timeout: the stale epoch-1
+values, 64 + 17 + 18 + 19. Inside the pinned image, with the system-site
+`.venv`:
+
+```bash
+export TMPDIR=/data/tmp
+.venv/bin/python -I superinfer/bench/moe_lamport_check.py \
+  --build-dir /data/tmp/moe-lamport-build
+```
+
+Expected lines: `LAMPORT_GRAPH_PASS` for both sizes,
+`LAMPORT_REUSE_GUARD_PASS`, `MUTANT_DATA_FAIL_EXPECTED: no_reuse_guard`, and
+`SINGLE_GPU_SIM_ONLY`. The sim proves no multicast, NVLink visibility or
+timing. Its bounded polls set an error flag, and a timeout aborts the
+invocation; there is no fallback.
+
 All ranks launch the same layer and padded shape sequence. Each workspace is
-serialized on one stream across graph/eager calls; concurrent graphs need
-separate workspaces and agreement, not shared epoch counters. Capture/warmup
-invocations also consume epochs consistently across ranks. A failed rank means
-abort the invocation/group, never silently reuse stale data. Epoch wrap needs
-an explicit quiescent reinitialization before reuse; it is not allowed to alias
-an earlier live generation.
+serialized on one stream across graph and eager calls; concurrent graphs need
+separate workspaces. Capture and warmup invocations also consume epochs
+consistently across ranks. A failed rank aborts the invocation or group and
+never reuses stale data. The epoch word is 64-bit and only its value mod 3
+selects a buffer. Reinitialize the buffers only while quiescent.
 
 ## Validation and enablement gates
 
@@ -344,7 +404,8 @@ unvalidated shared formats initially. A runtime device error must fail loudly,
 not fall back independently on one rank after peers have entered the kernel.
 
 Still unverified: exact H200 nsys launch list; per-projection shared kernel
-selection; final GEMM tiles/resource usage; CUDA peer publication correctness;
+selection; final GEMM tiles/resource usage; the multicast-store Lamport stage
+on H200 (correctness, and time against FlashInfer's 2.6 us);
 cooperative graph replay; tolerances; real-weight layer correctness; all
 performance and end-to-end model results. These are implementation gates, not
 results implied by this design.
