@@ -83,25 +83,24 @@ measured; achieved bandwidth will be lower.
 `[d]` default stream, `[a0]` / `[a1]` aux streams. Humming = MXFP8 linear via
 `HummingMxfp8LinearKernel` (Humming outranks Marlin only on SM90,
 `quantization/utils/humming/priority.py`; `kernels/linear/__init__.py:552-561`):
-two kernels, a dynamic MXFP8 group-32 input quant and `humming_gemm`
-(`humming/forward.py:171-206` in humming 0.1.17).
+one `humming_gemm` kernel, W8A16 on SM90 (§2.5), no input-quant kernel.
 
 **All types (the base chain):**
 
 | # | Kernel | Launch site | In → out (M = 6, per rank) |
 | --- | --- | --- | --- |
-| 1-2 | Humming `fused_wqa_wkv` (replicated, `disable_tp`) | `attention.py:920` | bf16 [6,5120] → bf16 [6,1792] |
-| 3 | Triton `fused_q_kv_rmsnorm` | `attention.py:795` | → `qr` bf16 [6,1280], `kv` bf16 [6,512] |
-| 4-5 | Humming `wq_b` (column parallel) | `attention.py:930` | [6,1280] → bf16 [6,8192] = [6,16,512] |
-| 6 | `fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel<bf16,64,..>` | `attention.py:1072`, `csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:477` | Q GPT-J RoPE on dims 448-511, padded to 64 heads (48 zero) → bf16 [6,64,512]; writes the 584 B SWA record |
-| 7 | Triton `compute_global_topk_indices_and_lens` (ratio > 0) | `nvidia/flashmla.py:188` | local top-512 → global slots + lens |
-| 8-9 | FlashMLA SM90 sparse decode `splitkv_mla` (V4 format, h_q 64) + combine; the tile planner runs on the first layer of each type per step | `nvidia/flashmla.py:230`; `kdeps/src/FlashMLA` `csrc/api/sparse_decode.cpp:55-86` | 128 window keys (+ 512 compressed) → bf16 [6,64,512]; `num_sm_parts = 132 / 6` |
-| 10 | Triton `FusedInvRopeFP8QuantKernel` (`quantize=False`) | `deepseek_v4/nvidia/ops/o_proj.py:66` | heads 0-15 → bf16 [2,6,4096] |
-| 11 | cuBLAS `torch.bmm`, `wo_a` **dequantized to BF16 at load** (`EmulationMxfp8LinearKernel`, `serve.log:143`; `mxfp8/emulation.py:47-49`) | `deepseek_v4/nvidia/ops/o_proj.py:98` | [2,6,4096] × [2,4096,1024] → bf16 [6,2048] |
-| 12-13 | Humming `wo_b` (row parallel) | `attention.py:746` | [6,2048] → bf16 [6,5120] partial |
-| 14 | TP all-reduce (`RowParallelLinear`, `layers/linear.py:1780`), FlashInfer `allreduce_fusion` plain AR, mnnvl (`cuda_communicator.py:392-396`, `serve.log:38,310`) | | → reduced bf16 [6,5120] |
+| 1 | Humming `fused_wqa_wkv` (replicated, `disable_tp`) | `attention.py:920` | bf16 [6,5120] → bf16 [6,1792] |
+| 2 | Triton `fused_q_kv_rmsnorm` | `attention.py:795` | → `qr` bf16 [6,1280], `kv` bf16 [6,512] |
+| 3 | Humming `wq_b` (column parallel) | `attention.py:930` | [6,1280] → bf16 [6,8192] = [6,16,512] |
+| 4 | `fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel<bf16,64,..>` | `attention.py:1072`, `csrc/fused_deepseek_v4_qnorm_rope_kv_insert_kernel.cu:477` | Q GPT-J RoPE on dims 448-511, padded to 64 heads (48 zero) → bf16 [6,64,512]; writes the 584 B SWA record |
+| 5 | Triton `compute_global_topk_indices_and_lens` (ratio > 0) | `nvidia/flashmla.py:188` | local top-512 → global slots + lens |
+| 6-7 | FlashMLA SM90 sparse decode `splitkv_mla` (V4 format, h_q 64) + combine; the tile planner runs on the first layer of each type per step | `nvidia/flashmla.py:230`; `kdeps/src/FlashMLA` `csrc/api/sparse_decode.cpp:55-86` | 128 window keys (+ 512 compressed) → bf16 [6,64,512]; `num_sm_parts = 132 / 6` |
+| 8 | Triton `FusedInvRopeFP8QuantKernel` (`quantize=False`) | `deepseek_v4/nvidia/ops/o_proj.py:66` | heads 0-15 → bf16 [2,6,4096] |
+| 9 | cuBLAS `torch.bmm`, `wo_a` **dequantized to BF16 at load** (`EmulationMxfp8LinearKernel`, `serve.log:143`; `mxfp8/emulation.py:47-49`) | `deepseek_v4/nvidia/ops/o_proj.py:98` | [2,6,4096] × [2,4096,1024] → bf16 [6,2048] |
+| 10 | Humming `wo_b` (row parallel) | `attention.py:746` | [6,2048] → bf16 [6,5120] partial |
+| 11 | TP all-reduce (`RowParallelLinear`, `layers/linear.py:1780`), FlashInfer `allreduce_fusion` plain AR, mnnvl (`cuda_communicator.py:392-396`, `serve.log:38,310`) | | → reduced bf16 [6,5120] |
 
-W layers: 13 kernels (no #7). C2 / C1 consumers: 14.
+W layers: 10 kernels (no #5). C2 / C1 consumers: 11. Both plus the planner.
 
 **Added on kv-source layers (2, 8, 14, 20)**, compressor (`compressor.py`):
 `[a0]` cuBLAS `torch.mm` bf16 → fp32 `kv_score` [6,1024] (ratio 2) / [6,512]
@@ -126,7 +125,10 @@ W layers: 13 kernels (no #7). C2 / C1 consumers: 14.
 | layers 24-36: `_candidate_flags` → `_mask_candidates` (−inf over the full width) | `sparse_attn_indexer.py:857`, `candidate_blocks.py:192` | logits are still computed for every position first |
 | `torch.ops._C.cooperative_topk` (8-CTA clusters, uses per-row lengths) | `layers/indexer_topk.py:318`, `csrc/cooperative_topk.cu:55-63` | → `topk_indices_buffer[:6,:512]` |
 
-Layer 20 is about 29 kernels; C2s about 25; C1i about 22. Per-step metadata
+MEASURED (H200 profile, `/data/tmp/ix/node2/prof/target_seq.tsv`; kernels from
+the seam to the all-reduce, planner included): layer 20 47 (its
+`torch.topk(2048)` alone is 19 radix-select kernels, positions 650-668), C2s
+25, C1i 21, C2 / C1 12, W 11. Per-step metadata
 (outside the layers, on GPU): SWA indices/lens (`v1/attention/backends/mla/
 sparse_swa.py:620-670`), compressed slot mapping (`sparse_mla.py:194-205`),
 indexer decode metadata + DeepGEMM `get_paged_mqa_logits_metadata`
@@ -156,10 +158,15 @@ indexer decode metadata + DeepGEMM `get_paged_mqa_logits_metadata`
 
 ### 2.5 Numerics we must reproduce
 
-- MXFP8 activation quant (Humming): per 32 values, `scale = e8m0_round_up(
-  max(amax / 448, 1e-30))`, `q = e4m3(x / scale)`
-  (`humming/testing/process_input.py:166-230`). Weights: e4m3 [N, K] with
-  e8m0 [N, K/32] (checkpoint 32 × 32 blocks expanded row-wise,
+- Humming's MXFP8 linears are **W8A16 on SM90**: below SM120,
+  `check_and_fallback_input_schema` returns the bf16 input schema for
+  group-scaled FP8 (`quantization/utils/humming/schema.py:345-354`), so the
+  activation stays bf16 and only the weight is dequantized (`e4m3 · 2^e` is
+  exact in bf16). MEASURED with vLLM's `HummingMxfp8LinearKernel` on `wo_b`
+  shapes (local 4070, SM89, same branch; `check_back_half.py --humming` and a
+  sweep over M = 1-64): 2.4e-3 rel from the bf16 W8A16 product, 2.7e-2 from
+  the MXFP8-activation product. Weights: e4m3 [N, K] with e8m0 [N, K/32]
+  (checkpoint 32 × 32 blocks expanded row-wise,
   `quantization/modelopt.py:2279-2326`).
 - `wo_a`: the bf16 weight is exactly `e4m3 · 2^e` (exact in bf16), the
   activation stays bf16 → we can read the FP8 weight and dequantize in
@@ -223,9 +230,9 @@ streaming, split over 14 kernels and an all-reduce.
   the TileLang seam kernel drains, and calls `griddepcontrol.wait` before
   reading `x`.
 - GEMVs: weights as the M operand (swap A/B), M = 6 padded to N = 8,
-  `mma.sync` m16n8k32 e4m3 (or `wgmma` m64n8k32): one k-step = one 32-group,
-  so `acc += s_w · s_x · partial` in fp32 per k-step reproduces the MXFP8
-  block scaling.
+  W8A16 as Humming runs them (§2.5): e4m3 → bf16 in registers, two
+  `mma.sync` m16n8k16 bf16 a 32-group, then `acc += s_w · partial` in fp32.
+  The products are exact; only the summation order differs.
 - The 16 local heads are not padded to 64 (FlashMLA SM90 pads to h_q = 64,
   `nvidia/flashmla.py:67-74`).
 
@@ -233,13 +240,13 @@ streaming, split over 14 kernels and an all-reduce.
 
 | Stage | Work | Types |
 | --- | --- | --- |
-| S0 | prefetch weight tiles; every CTA MXFP8-quantizes `x` [6,5120] into SMEM (30,720 values, cheaper than a sync) | all |
+| S0 | prefetch weight tiles; every CTA stages the bf16 `x` [6,5120] in SMEM (W8A16, no quant) | all |
 | S1 | `fused_wqa_wkv` 1792 rows ∥ compressor `wkv_wgate` (bf16, fp32 out) ∥ `weights_proj` 32 rows | all / kv-src / idx-src |
-| S2 | each consumer CTA recomputes q/kv RMSNorm from the 1792 published values and re-quantizes `qr`; one task writes the SWA record; one task runs compressor save/pool/norm + RoPE + 584 B insert, and (owns K) `wk` + K norm/RoPE/quant + 132 B store | all / kv-src |
+| S2 | each consumer CTA recomputes q/kv RMSNorm from the 1792 published values; one task writes the SWA record; one task runs compressor save/pool/norm + RoPE + 584 B insert, and (owns K) `wk` + K norm/RoPE/quant + 132 B store | all / kv-src |
 | S3 | `wq_b` 8192 rows → Q RoPE ∥ indexer `wq_b` 4096 rows → index Q RoPE + FP8 + weights | all / idx-src |
 | S4 | indexer logits + top-512 (§4.3) | idx-src |
 | S5 | sparse MLA: tasks = (row, key split) over 128 window + 512 compressed keys from the two 584 B caches, 16 heads, sink, then split combine + inverse RoPE | all |
-| S6 | `wo_a` (FP8 in SMEM, dequant to bf16, bf16 activation) 2048 rows → MXFP8 quant → `wo_b` 5120 rows → bf16 partial | all |
+| S6 | `wo_a` 2048 rows → bf16 z → `wo_b` 5120 rows → bf16 partial, both W8A16 (FP8 weights dequantized in registers) | all |
 | S7 | TP4 reduce (§4.4) | all |
 
 Critical path: S0 → S1 (9.5 MB) → S2 → S3 (10.8 MB; the indexer `wq_b` runs
@@ -297,8 +304,9 @@ longest branch of the layer: layer 20 alone is 40.8 MB of K and 15 GFLOP.
 
 1. **Back half on all 40 layers:** S5-S7 (MLA + combine + inverse RoPE +
    `wo_a` FP8 + `wo_b`), consuming vLLM's Q, caches and top-k buffer. This
-   replaces kernels 7-13 everywhere and carries the `wo_a` byte cut.
-2. **Front half:** S0-S3 in the same launch: kernels 1-6 and the compressor.
+   replaces kernels 5-10 everywhere and carries the `wo_a` byte cut
+   (`back_half.cu`, `check_back_half.py`).
+2. **Front half:** S0-S3 in the same launch: kernels 1-4 and the compressor.
 3. **Indexer** S4 for the 8 index-source layers, single rank, then the TP
    split.
 4. In-kernel reduce (§4.4 step 2), then the phase-2 hand-off with si-moe.
