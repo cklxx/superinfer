@@ -13,9 +13,16 @@ fail() { echo "ALIGN-NODE FAIL: $*"; exit 1; }
 [ -f "$LIST" ] || fail "missing $LIST"
 
 check() {  # -> prints mismatching relative paths
-  (cd "$SP" && sha256sum --quiet -c - 2>/dev/null < "$OLDPWD/$LIST" | sed -E 's/: (FAILED|FAILED open or read)$//')
+  (cd "$SP" && LC_ALL=C sha256sum --quiet -c - 2>/dev/null < "$OLDPWD/$LIST" | sed -E 's/: (FAILED|FAILED open or read)$//')
 }
 bad=$(check)
+if [ -n "$bad" ] && [ "${1:-}" = --overlay ]; then
+  # re-run on an already overlaid container: a file may differ only if it is this branch's version of it
+  IMPORT0=$(grep -m1 -E '^\s*import_commit:' superinfer/pins.yaml | sed -E 's/^\s*import_commit:\s*//; s/\s*#.*//')
+  bad=$(echo "$bad" | while read -r f; do
+    git diff --quiet "$IMPORT0" HEAD -- "$f" 2>/dev/null || { [ -f "$f" ] && cmp -s "$f" "$SP/$f" && continue; }
+    echo "$f"; done)
+fi
 [ -z "$bad" ] || fail "$(echo "$bad" | wc -l) image files differ before any overlay (first: $(echo "$bad" | head -3 | tr '\n' ' '))"
 echo "image: $(wc -l < "$LIST") files of vllm + kernel packages identical to the pinned image"
 
@@ -37,14 +44,37 @@ if [ "${1:-}" = --overlay ]; then
   echo "overlay: $(wc -l < "$expect") vLLM files from $(git rev-parse --short HEAD) (vs import $IMPORT), nothing else changed"
 fi
 
-python3 - <<'EOF'
-import importlib.metadata as m
-for p in ("vllm", "torch", "triton", "flashinfer-python", "humming-kernels", "tilelang", "apache-tvm-ffi",
-          "nvidia-cutlass-dsl", "quack-kernels", "tokenspeed-mla"):
+[ -n "${ALIGN_SKIP_PACKAGES:-}" ] && echo "packages: SKIPPED (ALIGN_SKIP_PACKAGES, local test only)" || python3 - superinfer/pins.yaml <<'EOF' || fail "kernel packages differ from the pins (see above)"
+# every pinned package must be installed at its pinned version, and every file its wheel RECORD lists must still
+# hash to the RECORD's sha256 (pip writes RECORD at install time from the wheel's own hashes)
+import base64, hashlib, importlib.metadata as m, re, sys
+pins, section = {}, None
+for line in open(sys.argv[1]):
+    if re.match(r"^\S", line):
+        section = line.split(":")[0]
+    elif section == "python_packages" and (g := re.match(r"^\s+([\w.-]+):\s*([^\s#]+)", line)):
+        pins[g[1]] = g[2]
+bad = 0
+for name, want in pins.items():
     try:
-        print(f"package {p} {m.version(p)}")
+        dist = m.distribution(name)
     except m.PackageNotFoundError:
-        print(f"package {p} MISSING")
+        print(f"package {name} MISSING (pin {want})"); bad += 1; continue
+    have = dist.version
+    n = mism = 0
+    for f in dist.files or []:
+        if not f.hash or f.hash.mode != "sha256":
+            continue
+        try:
+            data = f.locate().read_bytes()
+        except OSError:
+            mism += 1; continue
+        n += 1
+        mism += base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode() != f.hash.value
+    ok = (have == want or have.startswith(want + "+")) and mism == 0
+    bad += not ok
+    print(f"package {name} {have} (pin {want}): {n} files, {mism} differ from RECORD{'' if ok else '  <-- FAIL'}")
+sys.exit(1 if bad else 0)
 EOF
 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader | sort | uniq -c
 nvidia-smi topo -m 2>/dev/null | sed -n '1,9p'
