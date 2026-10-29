@@ -11,6 +11,20 @@
 export TMPDIR=/data/tmp
 set -euo pipefail
 ROOT=$(dirname "$(dirname "$(dirname "$(realpath "$0")")")")
+mapped() {  # SESSION_PID PATTERN -> number of the session's processes mapping a library
+  # grep -l exits 1 for a process that does not map it: with pipefail that would
+  # fail the pipeline, and set -e would end the script, on every flag-off run
+  for p in $(pgrep -s "$1"); do grep -l "$2" "/proc/$p/maps" 2>/dev/null || true; done | wc -l
+}
+if [ "${1:-}" = --self-check ]; then  # mapped() must count 0, not abort, when nothing maps
+  setsid sleep 30 &
+  sid=$!
+  n=$(mapped "$sid" no-such-library-q1) && [ "$n" -eq 0 ] && ok=1 || ok=0
+  kill "$sid"
+  (( ok )) && { echo "Q1-SELFCHECK PASS"; exit 0; }
+  echo "Q1-SELFCHECK FAIL"
+  exit 1
+fi
 OUT=${1:?usage: q1_gsm8k.sh /absolute/fresh-output-dir "FLAGS"}
 ON_ENV=${2:?usage: q1_gsm8k.sh /absolute/fresh-output-dir "FLAGS"}
 EVAL=$ROOT/tests/evals/gsm8k/gsm8k_eval.py
@@ -22,10 +36,6 @@ export VLLM_ENGINE_READY_TIMEOUT_S=7200 VLLM_USE_RUST_FRONTEND=1 PYTHONUNBUFFERE
 log() { echo "$(date +%T) $*" | tee -a "$OUT/q1.log"; }
 bash "$ROOT/superinfer/align/node_check.sh" --overlay | tee "$OUT/node_check.log"
 grep -q '^ALIGN-NODE PASS' "$OUT/node_check.log"
-
-mapped() {  # SESSION_PID PATTERN -> number of the session's processes mapping a library
-  for p in $(pgrep -s "$1"); do grep -l "$2" "/proc/$p/maps" 2>/dev/null; done | wc -l
-}
 
 serve_and_score() {  # LABEL [ENV...]
   local label=$1 spid
