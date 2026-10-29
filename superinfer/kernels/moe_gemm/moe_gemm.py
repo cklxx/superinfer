@@ -135,11 +135,17 @@ def make_ours(raw, *, hidden, intermediate, num_experts, top_k, swiglu_limit, de
 
 # Ring variant (stream.cu): SI_MOE_STAGES / SI_MOE_STAGES2 (per-warp cp.async
 # ring depth in W13 / W2, 8 / 7: two CTAs per H200 SM; the 4070 needs 5 / 5),
-# SI_MOE_MINB (launch-bounds min CTAs per SM, 2), SI_MOE_SMS (SMs the grids
-# are sized for), SI_MOE_GRID13 / SI_MOE_GRID2 (override the grids).
+# SI_MOE_MINB (launch-bounds min CTAs per SM, 2), SI_MOE_DYN (ranges per warp
+# handed out by a counter; 0: one static range each), SI_MOE_SMS (SMs the
+# grids are sized for), SI_MOE_GRID13 / SI_MOE_GRID2 (override the grids).
 STREAM_KNOBS = {
     name: int(os.environ.get(f"SI_MOE_{name[3:]}", default))
-    for name, default in (("SI_STAGES", 8), ("SI_STAGES2", 7), ("SI_MINB", 2))
+    for name, default in (
+        ("SI_STAGES", 8),
+        ("SI_STAGES2", 7),
+        ("SI_MINB", 2),
+        ("SI_DYN", 0),
+    )
 }
 # Diagnostics only: SI_MOE_DIAG=SI_NOCOMPUTE (wrong outputs), SI_STAMPS.
 DIAG = [d for d in os.environ.get("SI_MOE_DIAG", "").split(",") if d]
@@ -191,26 +197,28 @@ def _unit_slots(total_max, warps, unit_len):
 def make_stream_scratch(hidden, intermediate, num_experts, device):
     grid13, grid2 = stream_grids(device)
     max_union = min(MAX_SLOTS, num_experts)
-    warps13 = grid13 // STREAM_CHUNKS * 8
-    warps2 = grid2 * 8
+    per_warp = max(STREAM_KNOBS["SI_DYN"], 1)
+    ranges13 = grid13 // STREAM_CHUNKS * 8 * per_warp
+    ranges2 = grid2 * 8 * per_warp
     groups13 = hidden // STREAM_CHUNKS // 32
     slots13 = _unit_slots(
-        max_union * 2 * intermediate // FRAG_ROWS * groups13, warps13, groups13
+        max_union * 2 * intermediate // FRAG_ROWS * groups13, ranges13, groups13
     )
     groups2 = intermediate // 32
-    slots2 = _unit_slots(max_union * hidden // FRAG_ROWS * groups2, warps2, groups2)
+    slots2 = _unit_slots(max_union * hidden // FRAG_ROWS * groups2, ranges2, groups2)
     part13 = torch.empty(
-        STREAM_CHUNKS * warps13 * slots13 * STREAM_PARTIAL,
+        STREAM_CHUNKS * ranges13 * slots13 * STREAM_PARTIAL,
         dtype=torch.float32,
         device=device,
     )
     part2 = torch.empty(
-        warps2 * slots2 * STREAM_PARTIAL, dtype=torch.float32, device=device
+        ranges2 * slots2 * STREAM_PARTIAL, dtype=torch.float32, device=device
     )
     hfrag = torch.empty(
         MAX_SLOTS * groups2 * 32 * 8, dtype=torch.float16, device=device
     )
-    return part13, part2, hfrag, grid13, grid2
+    counters = torch.zeros(STREAM_CHUNKS + 1, dtype=torch.int32, device=device)
+    return part13, part2, hfrag, counters, grid13, grid2
 
 
 def routed_stream(
@@ -218,7 +226,7 @@ def routed_stream(
 ):
     """stream.cu's fn(hidden_states, topk_weights, topk_ids, out)."""
     ext = load_stream_extension()
-    part13, part2, hfrag, grid13, grid2 = scratch
+    part13, part2, hfrag, counters, grid13, grid2 = scratch
 
     def fn(hidden_states, topk_weights, topk_ids, out):
         ext.forward(
@@ -232,6 +240,7 @@ def routed_stream(
             part13,
             part2,
             hfrag,
+            counters,
             out,
             num_experts,
             intermediate,

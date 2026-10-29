@@ -2,10 +2,11 @@
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 //
 // Streaming variant of moe_gemm.cu: same numerics, reads Humming's packed
-// tensors in place (mxfp4_tile.cuh), but every warp streams a balanced,
-// contiguous range of the step's work through its own cp.async ring in shared
-// memory, so loads stay in flight while it computes and HBM never waits on a
-// CTA's load -> compute -> reduce -> exit cycle. A warp walks its range with
+// tensors in place (mxfp4_tile.cuh), but every warp streams even, contiguous
+// ranges of the step's work (one each, or SI_DYN each on average, taken from
+// a counter, see Ranges) through its own cp.async ring in shared memory, so
+// loads stay in flight while it computes and HBM never waits on a CTA's
+// load -> compute -> reduce -> exit cycle. A warp walks its ranges with
 // pointer steps (one expert lookup per unit) to keep the per-group
 // instruction count near the decode's. Reductions run in their own short
 // kernels with a warp per output, chained by programmatic dependent launch
@@ -13,14 +14,14 @@
 //
 // w13_ring: CTAs are pinned to one of four 1280-wide K chunks (whose x they
 //   stage once). Within a chunk the work is units (expert, 64-row n-block;
-//   gate blocks 0..8, up blocks 9..17) x 40 groups of 32 K, cut evenly over
-//   the chunk's warps. A warp writes one fp32 partial per unit it touches.
+//   gate blocks 0..8, up blocks 9..17) x 40 groups of 32 K, cut into even
+//   ranges. One fp32 partial per unit a range touches.
 // w13_act: per (expert, gate/up block pair, token) sums the pieces in fixed
 //   order, applies the clamped SiLU and writes h as fp16 B fragments scaled
 //   by a fixed power of two (|h| < limit^2).
-// w2_ring: units (expert, 64 output rows) x 18 groups, cut evenly over all
-//   warps; one fp32 partial per unit a warp touches. Its first weights load
-//   while w13_act runs.
+// w2_ring: units (expert, 64 output rows) x 18 groups, cut into even ranges;
+//   one fp32 partial per unit a range touches. Its first weights load while
+//   w13_act runs.
 // w2_sum: per (64 output rows, token) out = bf16(sum_k w[t,k] *
 //   bf16(y[expert(t,k)][t])) in top-k order.
 // All sums are fixed-order, so outputs are bitwise reproducible.
@@ -47,6 +48,9 @@
 #ifndef SI_STAGES2
   #define SI_STAGES2 7
 #endif
+#ifndef SI_DYN  // ranges per warp, handed out by a counter; 0: one, static
+  #define SI_DYN 0
+#endif
 
 namespace superinfer::moe_gemm::stream {
 
@@ -54,6 +58,7 @@ constexpr int kThreads = 256;
 constexpr int kWarps = kThreads / 32;
 constexpr int kStages13 = SI_STAGES;
 constexpr int kStages2 = SI_STAGES2;
+constexpr int kDyn = SI_DYN;
 constexpr int kChunks = 4;
 constexpr int kChunkK = 1280;
 constexpr int kChunkGroups = kChunkK / 32;
@@ -69,10 +74,10 @@ constexpr int kMaxSlots = 64;
 constexpr int kMaxExperts = 1024;
 
 // SI_MOE_DIAG=SI_STAMPS: per streaming warp [0] globaltimer start,
-// [1] globaltimer streaming start, [2] globaltimer end, [3] smid.
+// [1] globaltimer streaming start, [2] globaltimer end, [3] smid, [4] items.
 constexpr int kStampWarps = 8192;
 #ifdef SI_STAMPS
-__device__ unsigned long long g_stamps[2][kStampWarps][4];
+__device__ unsigned long long g_stamps[2][kStampWarps][5];
   #define STAMP(...) __VA_ARGS__
 __device__ __forceinline__ unsigned long long gtimer() {
   unsigned long long t;
@@ -80,7 +85,7 @@ __device__ __forceinline__ unsigned long long gtimer() {
   return t;
 }
 __device__ __forceinline__ void stamp_warp(int k, int w, unsigned long long t0,
-                                           unsigned long long t1) {
+                                           unsigned long long t1, int items) {
   if ((threadIdx.x & 31) || w >= kStampWarps) return;
   unsigned smid;
   asm volatile("mov.u32 %0, %%smid;" : "=r"(smid));
@@ -89,6 +94,7 @@ __device__ __forceinline__ void stamp_warp(int k, int w, unsigned long long t0,
   s[1] = t1;
   s[2] = gtimer();
   s[3] = smid;
+  s[4] = items;
 }
 #else
   #define STAMP(...)
@@ -116,6 +122,43 @@ __device__ __forceinline__ int range_start(int w, int total, int warps) {
 __device__ __forceinline__ int range_owner(int i, int total, int warps) {
   return int((uint32_t(i + 1) * uint32_t(warps) - 1) / uint32_t(total));
 }
+
+// A warp's walk over the even ranges [0, ranges) of [0, total): it starts on
+// its own range; with SI_DYN it then takes free ranges from a counter, the
+// next grab issued a range ahead so its latency hides. r == ranges (empty)
+// ends the walk. Partials are per range, so the sums do not depend on which
+// warp ran one; ranges <= total keeps every range non-empty, as the sums read
+// all ranges between a unit's first and last owner.
+struct Ranges {
+  int total, ranges, warps;
+  int* counter;
+  int r = 0, i = 0, end = 0, pending = 0;
+
+  __device__ void open(int next) {
+    r = min(next, ranges);
+    i = range_start(r, total, ranges);
+    end = range_start(min(r + 1, ranges), total, ranges);
+    if constexpr (kDyn > 0) {
+      if (r < ranges && (threadIdx.x & 31) == 0)
+        pending = atomicAdd(counter, 1);
+    }
+  }
+  __device__ void skip_empty() {
+    while (i == end && r < ranges) open(take());
+  }
+  __device__ int take() const {
+    if constexpr (kDyn > 0) return warps + __shfl_sync(~0u, pending, 0);
+    return ranges;
+  }
+  __device__ void start(int first) {
+    open(first);
+    skip_empty();
+  }
+  __device__ void next() {
+    open(take());
+    skip_empty();
+  }
+};
 
 // One K group of a warp's ring: what lane l copied, read back by lane l only,
 // so cp.async.wait_group alone orders it.
@@ -215,7 +258,7 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
              const Id* __restrict__ topk_ids, int slots, int tokens, int hidden,
              int num_experts, const uint4* __restrict__ w13,
              const uint2* __restrict__ s13, int n_pad, float* __restrict__ part,
-             int unit_slots) {
+             int unit_slots, int* __restrict__ counters) {
   static_assert(kS >= 2, "ring needs two stages");
   STAMP(const unsigned long long t_start = gtimer();)
   pdl_trigger();
@@ -223,6 +266,7 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
   __shared__ int experts[kMaxSlots];
   __shared__ uint4 xs[kChunkSteps * 2 * 32];
   __shared__ float inv[kMaxTokens];
+  __shared__ int2 metas[kWarps][kS];
   extern __shared__ uint4 dyn_smem[];
 
   const int chunk = blockIdx.x % kChunks;
@@ -234,19 +278,20 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     experts[d] = union_expert(u, d);
   __syncthreads();
   const int total = num_union * kNb13 * kChunkGroups;
-  const int ranges = min(warps, total), r = min(wi, ranges);
-  const int begin = range_start(r, total, ranges);
-  const int end = range_start(min(r + 1, ranges), total, ranges);
+  const int ranges = min(max(kDyn, 1) * warps, total);
 
   const int n_blocks = n_pad / kFragRows, k_slabs = hidden / kSlabK;
   const int groups = hidden / 32;
   const int g = lane / 4;
   Slot13* ring = reinterpret_cast<Slot13*>(dyn_smem) + warp * kS;
-  // Issue cursor: item ii = (unit (slot id, block inb), group ig), walked
-  // with pointer steps; the expert lookup happens once per unit.
-  int ii = begin, ig = begin % kChunkGroups, id = begin / kChunkGroups;
-  int inb = id % kNb13;
-  id /= kNb13;
+  int2* meta = metas[warp];
+  // Issue cursor: item rc.i = (unit (slot id, block inb), group ig), walked
+  // with pointer steps; the expert lookup happens once per unit. k counts
+  // the units of the current range. meta[slot] tells the consumer the
+  // item's range, group, unit within the range and whether the unit's
+  // partial ends there.
+  Ranges rc = {total, ranges, warps, counters + chunk};
+  int ig, inb, id, k;
   const uint4* wp;
   const uint2* sp;
   auto seek = [&] {
@@ -263,16 +308,31 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
              8 +
          g;
   };
-  seek();
+  auto open = [&] {
+    ig = rc.i % kChunkGroups;
+    id = rc.i / kChunkGroups;
+    inb = id % kNb13;
+    id /= kNb13;
+    k = 0;
+    seek();
+  };
+  rc.start(wi);
+  open();
   auto issue = [&](int slot) {
-    const int n = ii < end ? 16 : 0;
+    const int n = rc.i < rc.end ? 16 : 0;
     cp16(&ring[slot].w[0][lane], wp, n);
     cp16(&ring[slot].w[1][lane], wp + n_blocks * 32, n);
     cp8(&ring[slot].s[lane], sp, n / 2);
     cp_commit();
-    ++ii;
-    if (++ig == kChunkGroups) {
+    const bool last = ig == kChunkGroups - 1 || rc.i == rc.end - 1;
+    if (lane == 0) meta[slot] = make_int2(ig | last << 6 | k << 7, rc.r);
+    if (n == 0) return;
+    if (++rc.i == rc.end) {
+      rc.next();
+      open();
+    } else if (++ig == kChunkGroups) {
       ig = 0;
+      ++k;
       if (++inb == kNb13) inb = 0, ++id;
       seek();
     } else {
@@ -290,16 +350,20 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
                   [&](int k, float* v) { load_bf16x8(xrow + k, v); });
   if (lane == 0) inv[warp] = inv_w;
   __syncthreads();
-  if (begin >= end) return;
+  if (meta[0].y >= ranges) return;
   STAMP(const unsigned long long t_stream = gtimer();)
 
   const int c = lane % 4;
   const float f0 = 16384.f * inv[2 * c], f1 = 16384.f * inv[2 * c + 1];
-  float* piece = part + size_t(chunk * warps + wi) * unit_slots * kPartial;
+  part += size_t(chunk) * ranges * unit_slots * kPartial;
   float acc[4][4] = {};
-  int slot = 0, next = kS - 1, grp = begin % kChunkGroups;
-  for (int i = begin; i < end; ++i) {
+  int slot = 0, next = kS - 1;
+  STAMP(int items = 0;)
+  for (;;) {
     cp_wait<kS - 2>();
+    __syncwarp();
+    const int2 m = meta[slot];
+    if (m.y >= ranges) break;
     issue(next);
     next = next == kS - 1 ? 0 : next + 1;
     const Slot13& st = ring[slot];
@@ -307,6 +371,7 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     float4 sc[2];
     e8m0x8_to_float(st.s[lane], sc);
     const uint4 w0 = st.w[0][lane], w1 = st.w[1][lane];
+    const int grp = m.x & 63;
 #ifdef SI_NOCOMPUTE
     acc[0][0] +=
         __uint_as_float(
@@ -316,17 +381,17 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     tile_group(acc, w0, w1, x_slab(xs, 2 * grp, lane),
                x_slab(xs, 2 * grp + 1, lane), sc);
 #endif
-    if (++grp == kChunkGroups || i == end - 1) {
-      store_partial(piece, acc, f0, f1);
-      piece += kPartial;
-      grp = 0;
+    STAMP(++items;)
+    if (m.x & 64) {
+      store_partial(part + (size_t(m.y) * unit_slots + (m.x >> 7)) * kPartial,
+                    acc, f0, f1);
 #pragma unroll
       for (int a = 0; a < 4; ++a)
 #pragma unroll
         for (int q = 0; q < 4; ++q) acc[a][q] = 0.f;
     }
   }
-  STAMP(stamp_warp(0, chunk * warps + wi, t_start, t_stream);)
+  STAMP(stamp_warp(0, chunk * warps + wi, t_start, t_stream, items);)
 }
 
 // One warp per (expert slot, gate/up block pair, token); lane = rows
@@ -335,9 +400,9 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
 template <typename Id>
 __global__ void __launch_bounds__(kThreads)
     w13_act(const Id* __restrict__ topk_ids, int slots, int tokens,
-            int num_experts, const float* __restrict__ part, int warps13,
+            int num_experts, const float* __restrict__ part, int ranges13,
             int unit_slots, float limit, float hscale,
-            __half2* __restrict__ hfrag) {
+            __half2* __restrict__ hfrag, int* __restrict__ counters) {
   pdl_trigger();
   __shared__ Union u;
   const int num_union = build_union(u, topk_ids, slots, num_experts);
@@ -347,15 +412,17 @@ __global__ void __launch_bounds__(kThreads)
   if (d >= num_union || t >= tokens) return;
   pdl_wait();
   const int lane = threadIdx.x % 32;
+  if (item == 0 && lane < kChunks) counters[lane] = 0;  // w13_ring is done
   const int total = num_union * kNb13 * kChunkGroups;
+  const int ranges = min(ranges13, total);
   const int gate = d * kNb13 + pair, up = gate + kPairs;
   const int off = t * kFragRows / 2 + lane;
   Partials chunk[kChunks];
   PieceSum gs[kChunks], us[kChunks];
 #pragma unroll
   for (int ch = 0; ch < kChunks; ++ch) {
-    chunk[ch] = {part + size_t(ch * warps13) * unit_slots * kPartial,
-                 kChunkGroups, total, min(warps13, total), unit_slots};
+    chunk[ch] = {part + size_t(ch * ranges) * unit_slots * kPartial,
+                 kChunkGroups, total, ranges, unit_slots};
     chunk[ch].issue(gs[ch], gate, off);
     chunk[ch].issue(us[ch], up, off);
   }
@@ -388,13 +455,14 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     w2_ring(const Id* __restrict__ topk_ids, int slots, int num_experts,
             const uint4* __restrict__ w2, const uint2* __restrict__ s2,
             int k_pad, const uint4* __restrict__ hfrag,
-            float* __restrict__ part, int unit_slots, int hidden,
-            float yscale) {
+            float* __restrict__ part, int unit_slots, int hidden, float yscale,
+            int* __restrict__ counters) {
   static_assert(kS >= 2, "ring needs two stages");
   STAMP(const unsigned long long t_start = gtimer();)
   pdl_trigger();
   __shared__ Union u;
   __shared__ int experts[kMaxSlots];
+  __shared__ int2 metas[kWarps][kS];
   extern __shared__ uint4 dyn_smem[];
   const int warps = gridDim.x * kWarps;
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
@@ -405,18 +473,17 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
   __syncthreads();
   const int n_blocks = hidden / kFragRows;
   const int total = num_union * n_blocks * kInterGroups;
-  const int ranges = min(warps, total), r = min(wi, ranges);
-  const int begin = range_start(r, total, ranges);
-  const int end = range_start(min(r + 1, ranges), total, ranges);
-  if (begin >= end) return;
+  const int ranges = min(max(kDyn, 1) * warps, total);
+  Ranges rc = {total, ranges, warps, counters + kChunks};
+  rc.start(wi);
+  if (rc.r >= ranges) return;
 
   const int k_slabs = k_pad / kSlabK, groups = k_pad / 32;
   const int g = lane / 4;
   Slot2* ring = reinterpret_cast<Slot2*>(dyn_smem) + warp * kS;
+  int2* meta = metas[warp];
   // Issue cursor as in w13_ring; h fragments step with the K group too.
-  int ii = begin, ig = begin % kInterGroups, id = begin / kInterGroups;
-  int inb = id % n_blocks;
-  id /= n_blocks;
+  int ig, inb, id, k;
   const uint4 *wp, *xp;
   const uint2* sp;
   auto seek = [&] {
@@ -425,11 +492,31 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     sp = s2 + ((size_t(e) * groups + ig) * hidden + inb * kFragRows) / 8 + g;
     xp = hfrag + (size_t(d) * kInterGroups + ig) * 32 + lane;
   };
-  seek();
-  auto advance = [&] {
-    ++ii;
-    if (++ig == kInterGroups) {
+  auto open = [&] {
+    ig = rc.i % kInterGroups;
+    id = rc.i / kInterGroups;
+    inb = id % n_blocks;
+    id /= n_blocks;
+    k = 0;
+    seek();
+  };
+  open();
+  auto issue = [&](int slot, bool with_h) {
+    const int n = rc.i < rc.end ? 16 : 0;
+    cp16(&ring[slot].w[0][lane], wp, n);
+    cp16(&ring[slot].w[1][lane], wp + n_blocks * 32, n);
+    cp8(&ring[slot].s[lane], sp, n / 2);
+    if (with_h) cp16(&ring[slot].x[lane], xp, n);
+    cp_commit();
+    const bool last = ig == kInterGroups - 1 || rc.i == rc.end - 1;
+    if (lane == 0) meta[slot] = make_int2(ig | last << 6 | k << 7, rc.r);
+    if (n == 0) return;
+    if (++rc.i == rc.end) {
+      rc.next();
+      open();
+    } else if (++ig == kInterGroups) {
       ig = 0;
+      ++k;
       if (++inb == n_blocks) inb = 0, ++id;
       seek();
     } else {
@@ -442,44 +529,37 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
   // Prologue: weights of the first kS - 1 groups before the wait on
   // w13_act, then their h fragments as one more group.
 #pragma unroll
-  for (int j = 0; j < kS - 1; ++j) {
-    const int n = ii < end ? 16 : 0;
-    cp16(&ring[j].w[0][lane], wp, n);
-    cp16(&ring[j].w[1][lane], wp + n_blocks * 32, n);
-    cp8(&ring[j].s[lane], sp, n / 2);
-    cp_commit();
-    advance();
-  }
+  for (int j = 0; j < kS - 1; ++j) issue(j, false);
   pdl_wait();
+  __syncwarp();
 #pragma unroll
   for (int j = 0; j < kS - 1; ++j) {
-    const int i = begin + j, unit = i / kInterGroups;
+    const int2 m = meta[j];
+    const int unit =
+        range_start(m.y, total, ranges) / kInterGroups + (m.x >> 7);
     cp16(&ring[j].x[lane],
          hfrag +
              (size_t(min(unit / n_blocks, num_union - 1)) * kInterGroups +
-              i % kInterGroups) *
+              (m.x & 63)) *
                  32 +
              lane,
-         i < end ? 16 : 0);
+         m.y < ranges ? 16 : 0);
   }
   cp_commit();
   STAMP(const unsigned long long t_stream = gtimer();)
 
-  float* piece = part + size_t(wi) * unit_slots * kPartial;
   float acc[4][4] = {};
-  int slot = 0, next = kS - 1, grp = begin % kInterGroups;
-  for (int i = begin; i < end; ++i) {
-    if (i == begin)
+  int slot = 0, next = kS - 1;
+  STAMP(int items = 0;)
+  for (bool first = true;; first = false) {
+    if (first)
       cp_wait<0>();
     else
       cp_wait<kS - 2>();
-    const int n = ii < end ? 16 : 0;
-    cp16(&ring[next].w[0][lane], wp, n);
-    cp16(&ring[next].w[1][lane], wp + n_blocks * 32, n);
-    cp8(&ring[next].s[lane], sp, n / 2);
-    cp16(&ring[next].x[lane], xp, n);
-    cp_commit();
-    advance();
+    __syncwarp();
+    const int2 m = meta[slot];
+    if (m.y >= ranges) break;
+    issue(next, true);
     next = next == kS - 1 ? 0 : next + 1;
     const Slot2& st = ring[slot];
     slot = slot == kS - 1 ? 0 : slot + 1;
@@ -494,17 +574,17 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
 #else
     tile_group(acc, w0, w1, make_uint2(xv.x, xv.y), make_uint2(xv.z, xv.w), sc);
 #endif
-    if (++grp == kInterGroups || i == end - 1) {
-      store_partial(piece, acc, yscale, yscale);
-      piece += kPartial;
-      grp = 0;
+    STAMP(++items;)
+    if (m.x & 64) {
+      store_partial(part + (size_t(m.y) * unit_slots + (m.x >> 7)) * kPartial,
+                    acc, yscale, yscale);
 #pragma unroll
       for (int a = 0; a < 4; ++a)
 #pragma unroll
         for (int q = 0; q < 4; ++q) acc[a][q] = 0.f;
     }
   }
-  STAMP(stamp_warp(1, wi, t_start, t_stream);)
+  STAMP(stamp_warp(1, wi, t_start, t_stream, items);)
 }
 
 // One warp per (64 output rows, token); lane = rows 2*lane, 2*lane+1.
@@ -512,8 +592,9 @@ template <typename Id>
 __global__ void __launch_bounds__(kThreads)
     w2_sum(const float* __restrict__ topk_weights,
            const Id* __restrict__ topk_ids, int top_k, int tokens,
-           int num_experts, const float* __restrict__ part, int warps2,
-           int unit_slots, __nv_bfloat16* __restrict__ out, int hidden) {
+           int num_experts, const float* __restrict__ part, int ranges2,
+           int unit_slots, __nv_bfloat16* __restrict__ out, int hidden,
+           int* __restrict__ counters) {
   __shared__ Union u;
   const int num_union = build_union(u, topk_ids, tokens * top_k, num_experts);
   const int n_blocks = hidden / kFragRows;
@@ -522,8 +603,9 @@ __global__ void __launch_bounds__(kThreads)
   if (nb >= n_blocks || t >= tokens) return;
   pdl_wait();
   const int lane = threadIdx.x % 32;
+  if (item == 0 && lane == 0) counters[kChunks] = 0;  // w2_ring is done
   const int total = num_union * n_blocks * kInterGroups;
-  const Partials ys = {part, kInterGroups, total, min(warps2, total),
+  const Partials ys = {part, kInterGroups, total, min(ranges2, total),
                        unit_slots};
   const int off = t * kFragRows / 2 + lane;
   int unit[kMaxTopK];
@@ -552,7 +634,7 @@ __global__ void __launch_bounds__(kThreads)
 
 #ifdef SI_STAMPS
 std::vector<int64_t> take_stamps() {
-  std::vector<int64_t> host(2 * kStampWarps * 4);
+  std::vector<int64_t> host(2 * kStampWarps * 5);
   C10_CUDA_CHECK(cudaMemcpyFromSymbol(host.data(), g_stamps, host.size() * 8));
   return host;
 }
@@ -570,9 +652,9 @@ int unit_slots(int64_t total_max, int warps, int unit_len) {
 void forward(torch::Tensor x, torch::Tensor topk_weights,
              torch::Tensor topk_ids, torch::Tensor w13, torch::Tensor s13,
              torch::Tensor w2, torch::Tensor s2, torch::Tensor part13,
-             torch::Tensor part2, torch::Tensor hfrag, torch::Tensor out,
-             int64_t num_experts, int64_t inter, double limit, int64_t grid13,
-             int64_t grid2, bool pdl) {
+             torch::Tensor part2, torch::Tensor hfrag, torch::Tensor counters,
+             torch::Tensor out, int64_t num_experts, int64_t inter,
+             double limit, int64_t grid13, int64_t grid2, bool pdl) {
   const int tokens = x.size(0), hidden = x.size(1), top_k = topk_ids.size(1);
   TORCH_CHECK(x.scalar_type() == at::kBFloat16 &&
               out.scalar_type() == at::kBFloat16);
@@ -600,17 +682,22 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
               w2.size(2) == 2 * hidden && s2.size(2) == hidden);
   TORCH_CHECK(grid13 > 0 && grid13 % kChunks == 0 && grid2 > 0);
   const int max_union = std::min<int64_t>(kMaxSlots, num_experts);
-  const int warps13 = grid13 / kChunks * kWarps, warps2 = grid2 * kWarps;
+  const int ranges13 = std::max(kDyn, 1) * (grid13 / kChunks * kWarps);
+  const int ranges2 = std::max(kDyn, 1) * grid2 * kWarps;
   const int64_t total13 = int64_t(max_union) * kNb13 * kChunkGroups;
   const int64_t total2 =
       int64_t(max_union) * (hidden / kFragRows) * kInterGroups;
   // range_start / range_owner multiply in 32 bits.
-  TORCH_CHECK(total13 * warps13 < (1LL << 32) && total2 * warps2 < (1LL << 32));
-  const int slots13 = unit_slots(total13, warps13, kChunkGroups);
-  const int slots2 = unit_slots(total2, warps2, kInterGroups);
+  TORCH_CHECK(total13 * ranges13 < (1LL << 32) &&
+              total2 * ranges2 < (1LL << 32));
+  const int slots13 = unit_slots(total13, ranges13, kChunkGroups);
+  const int slots2 = unit_slots(total2, ranges2, kInterGroups);
   TORCH_CHECK(part13.numel() >=
-              int64_t(kChunks) * warps13 * slots13 * kPartial);
-  TORCH_CHECK(part2.numel() >= int64_t(warps2) * slots2 * kPartial);
+              int64_t(kChunks) * ranges13 * slots13 * kPartial);
+  TORCH_CHECK(part2.numel() >= int64_t(ranges2) * slots2 * kPartial);
+  // Zero before the first call; w13_act / w2_sum reset them for the next.
+  TORCH_CHECK(counters.scalar_type() == at::kInt &&
+              counters.numel() >= kChunks + 1);
   TORCH_CHECK(hfrag.numel() >= int64_t(kMaxSlots) * kInterGroups * 32 * 8);
   // |h| < limit^2: the largest power of two keeping it below 2^14 in fp16.
   const float hscale = std::ldexp(
@@ -640,6 +727,7 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
   const int sum_grid = hidden / kFragRows * kMaxTokens / kWarps;
   const float* part13_ptr = part13.data_ptr<float>();
   const float* part2_ptr = part2.data_ptr<float>();
+  int* counters_ptr = counters.data_ptr<int>();
 
   auto launch = [&](auto* ids) {
     using Id = std::remove_cv_t<std::remove_pointer_t<decltype(ids)>>;
@@ -651,30 +739,32 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
         tokens, hidden, num_experts,
         reinterpret_cast<const uint4*>(w13.data_ptr()),
         reinterpret_cast<const uint2*>(s13.data_ptr()), n_pad,
-        part13.data_ptr<float>(), slots13);
+        part13.data_ptr<float>(), slots13, counters_ptr);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     cudaLaunchConfig_t c = config(act_grid);
     C10_CUDA_CHECK(cudaLaunchKernelEx(
         &c, w13_act<Id>, ids, slots, tokens, int(num_experts), part13_ptr,
-        warps13, slots13, float(limit), hscale,
-        reinterpret_cast<__half2*>(hfrag.data_ptr())));
+        ranges13, slots13, float(limit), hscale,
+        reinterpret_cast<__half2*>(hfrag.data_ptr()), counters_ptr));
     auto* k2 = w2_ring<Id, kStages2>;
     C10_CUDA_CHECK(cudaFuncSetAttribute(
         k2, cudaFuncAttributeMaxDynamicSharedMemorySize, kRing2Bytes));
     c = config(grid2);
     c.dynamicSmemBytes = kRing2Bytes;
-    C10_CUDA_CHECK(cudaLaunchKernelEx(
-        &c, k2, ids, slots, int(num_experts),
-        reinterpret_cast<const uint4*>(w2.data_ptr()),
-        reinterpret_cast<const uint2*>(s2.data_ptr()), k_pad,
-        reinterpret_cast<const uint4*>(hfrag.data_ptr()),
-        part2.data_ptr<float>(), slots2, hidden, 16384.f / hscale));
+    C10_CUDA_CHECK(
+        cudaLaunchKernelEx(&c, k2, ids, slots, int(num_experts),
+                           reinterpret_cast<const uint4*>(w2.data_ptr()),
+                           reinterpret_cast<const uint2*>(s2.data_ptr()), k_pad,
+                           reinterpret_cast<const uint4*>(hfrag.data_ptr()),
+                           part2.data_ptr<float>(), slots2, hidden,
+                           16384.f / hscale, counters_ptr));
     c = config(sum_grid);
     C10_CUDA_CHECK(cudaLaunchKernelEx(
         &c, w2_sum<Id>,
         static_cast<const float*>(topk_weights.data_ptr<float>()), ids, top_k,
-        tokens, int(num_experts), part2_ptr, warps2, slots2,
-        reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), hidden));
+        tokens, int(num_experts), part2_ptr, ranges2, slots2,
+        reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), hidden,
+        counters_ptr));
   };
   if (topk_ids.scalar_type() == at::kInt)
     launch(static_cast<const int*>(topk_ids.data_ptr<int>()));
