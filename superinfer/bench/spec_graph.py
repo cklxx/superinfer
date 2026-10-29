@@ -127,6 +127,9 @@ def main():
             assert not beyond, (
                 f"A/B step {i}: graph state differs beyond noise {beyond}"
             )
+        timing = ab["timing"]
+        region = {k: sorted(t[k] for t in timing)[len(timing) // 2] for k in timing[0]}
+        print(f"REGION (median of {len(timing)} A/B steps): {region}")
         noise = sorted({name for step in steps for name in step["noise"]})
         print(
             f"A/B PASS: {len(steps)} replays match the stock path in outputs and "

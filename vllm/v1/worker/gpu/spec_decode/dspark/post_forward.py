@@ -7,6 +7,7 @@ The first eligible step warms kernels; the second captures and replays. A privat
 pool holds one shape's temporaries, outside the startup memory profile.
 """
 
+import time
 from dataclasses import fields, replace
 from typing import TYPE_CHECKING, Any
 
@@ -189,6 +190,8 @@ class DSparkPostForwardGraph:
         self.ab_names: list[str] = []
         self.ab_excluded: list[tuple[str, int]] = []
         self.ab_flags: list[torch.Tensor] = []
+        # Alternating (stock repeat, graph replay) timings per A/B step.
+        self.ab_timing: list[tuple[torch.cuda.Event, torch.cuda.Event, float]] = []
 
     def _state(self) -> dict[str, torch.Tensor]:
         """Byte views of every CUDA storage the post-forward region can write.
@@ -305,7 +308,10 @@ class DSparkPostForwardGraph:
         after = [state[name].clone() for name in names]
         for name, saved in zip(names, before, strict=True):
             state[name].copy_(saved)
+        # The repeat, like the replay, starts right after a restore: time it.
+        timing = self._timer()
         repeat = stock()
+        self.ab_timing.append(timing())
         noise = self._mismatch(outputs, repeat, after, [state[n] for n in names])
         for name, saved in zip(names, before, strict=True):
             state[name].copy_(saved)
@@ -353,6 +359,20 @@ class DSparkPostForwardGraph:
         )
         self.ab_flags.append(torch.stack([noise, graph]))
 
+    @staticmethod
+    def _timer():
+        """Start CUDA events and a host clock; the returned call stops both."""
+        start = torch.cuda.Event(enable_timing=True)
+        end = torch.cuda.Event(enable_timing=True)
+        host = time.perf_counter()
+        start.record()
+
+        def stop() -> tuple[torch.cuda.Event, torch.cuda.Event, float]:
+            end.record()
+            return start, end, time.perf_counter() - host
+
+        return stop
+
     def ab_report(self) -> dict[str, Any]:
         """Host summary of recorded comparisons; synchronizes, call after use."""
         names = ["outputs", *self.ab_names]
@@ -365,8 +385,21 @@ class DSparkPostForwardGraph:
                     "graph": [n for n, f in zip(names, graph, strict=True) if f],
                 }
             )
+        torch.accelerator.synchronize()
+        timing = [
+            {
+                "stock_gpu_ms": s0.elapsed_time(s1),
+                "stock_host_ms": sh * 1e3,
+                "graph_gpu_ms": g0.elapsed_time(g1),
+                "graph_host_ms": gh * 1e3,
+            }
+            for (s0, s1, sh), (g0, g1, gh) in zip(
+                self.ab_timing[0::2], self.ab_timing[1::2], strict=True
+            )
+        ]
         return {
             "steps": steps,
+            "timing": timing,
             "num_storages": len(self.ab_names),
             "state_bytes": sum(t.numel() for t in self._state().values()),
             "excluded": self.ab_excluded,
@@ -555,9 +588,12 @@ class DSparkPostForwardGraph:
                         self.host_backed, self.device_copies, strict=True
                     ):
                         tensor.gpu = copy
+                timing = self._timer() if reference is not None else None
                 self.graph.replay()
                 self.replay_count += 1
                 if reference is not None:
+                    assert timing is not None
+                    self.ab_timing.append(timing())
                     self._record_ab(*reference)
         finally:
             for tensor, view in zip(self.host_backed, views, strict=True):
