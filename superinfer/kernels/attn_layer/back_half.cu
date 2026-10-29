@@ -49,6 +49,9 @@ constexpr int kQbBatch = 4;
 // ``variant`` bits: where the MLA CTAs resolve their first task's keys;
 // the SWA insert after its CTA's wq_b copies are issued.
 constexpr int kKeysAfterF1Issue = 1, kKeysAtMla = 2, kInsertAfterQbIssue = 4;
+// Bit 8: fused_wqa_wkv's tile lands in kF1Chunks parts, each a quarter of
+// every warp's K range, so warps start on the first part (SM90 staging).
+constexpr int kF1Chunked = 8, kF1Chunks = 4;
 constexpr float kLog2e = 1.4426950408889634f;
 
 constexpr int kQStride = kDim + 8;
@@ -58,7 +61,7 @@ constexpr int kZStride = kZ + 8;
 constexpr int kXStride = kHidden + 8;
 constexpr int kQrStride = kQLora + 8;
 
-constexpr int kProfPoints = 17;
+constexpr int kProfPoints = 19;
 
 enum {
   kCntA = 0,
@@ -95,7 +98,7 @@ struct Layout {
   static constexpr int kUSize = kAEnd > kBEnd ? (kAEnd > kCEnd ? kAEnd : kCEnd)
                                               : (kBEnd > kCEnd ? kBEnd : kCEnd);
   static constexpr int kBar = kU + ((kUSize + 15) / 16) * 16;
-  static constexpr int kTotal = kBar + 32;
+  static constexpr int kTotal = kBar + 64;
   // Front half, from offset 0 (before any wo_a copy): fused_wqa_wkv view
   static constexpr int kF1W = 0;
   static constexpr int kX = kStage ? kF1TileBytes : 0;
@@ -107,6 +110,7 @@ struct Layout {
   static constexpr int kRedQ = kQr + kMaxT * kQrStride * 2;
   static constexpr int kQEnd = kRedQ + kWarps * 32 * 16;
   static_assert(kFEnd <= kBar && kQEnd <= kBar);
+  static_assert(kTotal <= 227 * 1024, "SM90 shared memory per block");
 };
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
@@ -678,18 +682,26 @@ __device__ void combine_task(const Params& p, int t, int h) {
 // in shared memory, as Humming runs MXFP8 linears below SM120 (W8A16, no
 // activation quant): e4m3 -> bf16 in registers, two bf16 mma a 32-group,
 // the group's e8m0 scale applied in fp32. Warps split K, then sum in order.
-template <int kK>
+template <int kK, int kChunks = 0>
 __device__ __forceinline__ void gemv_tile(const uint8_t* tile, const bf16* act,
                                           int stride, float* red, bf16* out,
-                                          int out_stride, int T) {
+                                          int out_stride, int T,
+                                          uint64_t* chunk_bars = nullptr,
+                                          int phase = 0) {
   const int tid = threadIdx.x, warp = tid / 32, lane = tid % 32;
   const int g = lane / 4, cq = lane % 4;
   const uint8_t* wsc = tile + 16 * kK;
   const bf16* arow = act + g * stride + 2 * cq;
   float acc[4] = {0.f, 0.f, 0.f, 0.f};
   constexpr int kPerWarp = kK / 32 / kWarps;
+  static_assert(kChunks == 0 || kPerWarp % kChunks == 0);
 #pragma unroll 4
   for (int qq = warp * kPerWarp; qq < (warp + 1) * kPerWarp; ++qq) {
+    if constexpr (kChunks > 0) {
+      constexpr int kq = kPerWarp / kChunks;
+      const int i = qq - warp * kPerWarp;
+      if (i % kq == 0) mbar_wait(&chunk_bars[i / kq], phase);
+    }
     const uint4 w =
         *reinterpret_cast<const uint4*>(tile + qq * 512 + lane * 16);
     const float sg = e8m0_to_float(wsc[qq * 16 + g]);
@@ -862,7 +874,7 @@ __global__ void __launch_bounds__(kThreads, 1)
 
   if constexpr (kStage) {
     if (tid == 0) {
-      for (int i = 0; i < 4; ++i) mbar_init(&bars[i]);
+      for (int i = 0; i < 4 + kF1Chunks; ++i) mbar_init(&bars[i]);
       asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
     }
     __syncthreads();
@@ -898,11 +910,30 @@ __global__ void __launch_bounds__(kThreads, 1)
         for (int j = b; j < kQbTiles; j += G)
           prefetch_l2(p.wqb + int64_t(j) * kQbTileBytes, kQbTileBytes);
     };
-    if (kStage && tid == 0 && b < kF1Tiles) {
-      mbar_expect(&bars[2], kF1TileBytes);
-      bulk_g2s(smem + L::kF1W, p.wqkv + int64_t(b) * kF1TileBytes, kF1TileBytes,
-               &bars[2]);
-    }
+    const bool f1_chunked = kStage && (p.variant & kF1Chunked);
+    auto issue_f1 = [&](const uint8_t* src) {
+      uint8_t* dst = smem + L::kF1W;
+      if (!f1_chunked) {
+        mbar_expect(&bars[2], kF1TileBytes);
+        bulk_g2s(dst, src, kF1TileBytes, &bars[2]);
+        return;
+      }
+      // Part c: groups [c, c + 1) * kq of each warp's K range; the scales
+      // ride in part 0.
+      constexpr int kq = kHidden / 32 / kWarps / kF1Chunks, kSeg = kq * 512;
+      constexpr int kScales = 16 * (kHidden / 32);
+      for (int c = 0; c < kF1Chunks; ++c) {
+        mbar_expect(&bars[4 + c], kWarps * kSeg + (c ? 0 : kScales));
+        if (!c)
+          bulk_g2s(dst + 16 * kHidden, src + 16 * kHidden, kScales, &bars[4]);
+        for (int w = 0; w < kWarps; ++w) {
+          const int off = (w * kF1Chunks + c) * kSeg;
+          bulk_g2s(dst + off, src + off, kSeg, &bars[4 + c]);
+        }
+      }
+    };
+    if (kStage && tid == 0 && b < kF1Tiles)
+      issue_f1(p.wqkv + int64_t(b) * kF1TileBytes);
     if (b >= kF1Tiles) prefetch_wqb();
     if (first_keys && (p.variant & kKeysAfterF1Issue))
       mla_keys(p, b / nc, b % nc, key_blk, key_off);
@@ -910,24 +941,33 @@ __global__ void __launch_bounds__(kThreads, 1)
     int f1_phase = 0;
     for (int j = b; j < kF1Tiles; j += G) {
       const uint8_t* tile = p.wqkv + int64_t(j) * kF1TileBytes;
-      if (j == b) load_act(sX, kXStride, p.x, p.x_st, kHidden, p.T);
+      if (j == b) {
+        load_act(sX, kXStride, p.x, p.x_st, kHidden, p.T);
+        mark(p, 17);
+      }
       if constexpr (kStage) {
         if (j != b) {
           __syncthreads();
           fence_proxy_async();
-          if (tid == 0) {
-            mbar_expect(&bars[2], kF1TileBytes);
-            bulk_g2s(smem + L::kF1W, tile, kF1TileBytes, &bars[2]);
-          }
+          if (tid == 0) issue_f1(tile);
         }
-        mbar_wait(&bars[2], f1_phase);
-        f1_phase ^= 1;
+        if (!f1_chunked) {
+          mbar_wait(&bars[2], f1_phase);
+          if (j == b) mark(p, 18);
+          if (j == b) prefetch_wqb();
+        }
         tile = smem + L::kF1W;
-        if (j == b) prefetch_wqb();
       }
-      gemv_tile<kHidden>(tile, sX, kXStride,
-                         reinterpret_cast<float*>(smem + L::kRedF),
-                         p.ws_qkv + j * 16, kQkv, p.T);
+      float* red = reinterpret_cast<float*>(smem + L::kRedF);
+      if (f1_chunked)
+        gemv_tile<kHidden, kF1Chunks>(tile, sX, kXStride, red,
+                                      p.ws_qkv + j * 16, kQkv, p.T, bars + 4,
+                                      f1_phase);
+      else
+        gemv_tile<kHidden>(tile, sX, kXStride, red, p.ws_qkv + j * 16, kQkv,
+                           p.T);
+      f1_phase ^= 1;
+      if (f1_chunked && j == b) prefetch_wqb();
       signal(p.cnt + kCntF1);
     }
     mark(p, 15);

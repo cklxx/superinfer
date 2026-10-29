@@ -587,6 +587,8 @@ def time_chains(inp, wo_b, packed, samples, ratio, flush_mode, fr=None, variants
 # Kernel mark index -> label, in time order (back_half.cu ``mark``).
 MARKS = (
     (0, "start"),
+    (17, "front: x loaded"),
+    (18, "front: F1 weights in smem"),
     (15, "front: qkv tiles done"),
     (16, "front: q tiles done"),
     (9, "MLA: key indices set"),

@@ -32,7 +32,7 @@ from vllm.compilation.breakable_cudagraph import eager_break_during_capture
 
 _DIR = Path(__file__).resolve().parent
 MAX_TOKENS = 8
-PROF_POINTS = 17
+PROF_POINTS = 19
 # Rows above which a decode batch takes the fallback (0 forces it).
 kernel_max_tokens = MAX_TOKENS
 HEADS, HEAD_DIM, NOPE = 16, 512, 448
@@ -212,13 +212,14 @@ def launch(
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
     block_table, is_valid_token) or None on window-only layers. Writes and
-    returns the unreduced bf16 [T, 5120]. ``prof``, int64 [num_SMs, 17, 2],
+    returns the unreduced bf16 [T, 5120]. ``prof``, int64 [num_SMs, 19, 2],
     receives each CTA's (globaltimer ns, clock64) at the stage marks;
     ``early_weights`` (experiment) issues the SM90 weight copies at kernel
     start instead of after the CTA's MLA tasks. ``variant`` (experiments,
     front half; same output) moves the MLA CTAs' first key resolve: bit 1
     after their fused_wqa_wkv copy issue, bit 2 to the MLA itself; bit 4
-    runs the SWA insert after its CTA issues its wq_b copies.
+    runs the SWA insert after its CTA issues its wq_b copies; bit 8 lands
+    fused_wqa_wkv's tile in four parts the warps start on (SM90).
 
     ``front`` = (hidden_states, packed fused_wqa_wkv, packed wq_b, q_norm
     weight, kv_norm weight, eps, slot_mapping) runs the front half too, with
