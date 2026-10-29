@@ -1,0 +1,113 @@
+--- a/include/mirage/kernel/graph.h
++++ b/include/mirage/kernel/graph.h
+@@ -206,7 +206,7 @@
+                     int *io,
+                     DTensor **tensors,
+                     int max_tensors);
+-  runtime::TaskGraphResult generate_task_graph(int num_gpus, int my_gpu_id);
++  runtime::TaskGraphResult generate_task_graph(int num_gpus, int my_gpu_id, bool task_local_rows = false);
+ 
+   // helper functions
+   int get_num_input_dtensors() const;
+--- a/python/mirage/kernel.py
++++ b/python/mirage/kernel.py
+@@ -813,5 +813,5 @@
+         """(name, params, grid_dim, num_inputs, num_outputs, tensors) of the task registered for operator op_idx, or None."""
+         return self.cygraph.get_task_info(op_idx)
+ 
+-    def generate_task_graph(self, num_gpus: int, my_gpu_id: int):
+-        return self.cygraph.generate_task_graph(num_gpus, my_gpu_id)
++    def generate_task_graph(self, num_gpus: int, my_gpu_id: int, task_local_rows: bool = False):
++        return self.cygraph.generate_task_graph(num_gpus, my_gpu_id, task_local_rows)
+--- a/python/mirage/_cython/CCore.pxd
++++ b/python/mirage/_cython/CCore.pxd
+@@ -266,7 +266,7 @@
+         void regrid(int op_idx, dim3 grid_dim, vector[int] params) except +
+         int get_num_operators()
+         int get_task_info(int op_idx, char *name, int name_len, int *params, int max_params, int *grid, int *io, CppDTensor **tensors, int max_tensors)
+-        TaskGraphResult generate_task_graph(int num_gpus, int my_gpu_id)
++        TaskGraphResult generate_task_graph(int num_gpus, int my_gpu_id, bool task_local_rows)
+ 
+         vector[CppKNOperator*] operators
+ 
+--- a/python/mirage/_cython/core.pyx
++++ b/python/mirage/_cython/core.pyx
+@@ -1156,8 +1156,8 @@
+             tensors.append(DTensor(ptr))
+         return (cname.decode("UTF-8"), [cparams[i] for i in range(cio[2])], (cgrid[0], cgrid[1], cgrid[2]), cio[0], cio[1], tensors)
+ 
+-    def generate_task_graph(self, int num_gpus, int my_gpu_id):
+-        cdef TaskGraphResult result = self.p_kgraph.generate_task_graph(num_gpus, my_gpu_id)
++    def generate_task_graph(self, int num_gpus, int my_gpu_id, bool task_local_rows=False):
++        cdef TaskGraphResult result = self.p_kgraph.generate_task_graph(num_gpus, my_gpu_id, task_local_rows)
+         return {
+             "cuda_code": result.cuda_code.decode("UTF-8"),
+             "json_file": result.json_file.decode("UTF-8"),
+--- a/src/kernel/runtime.cc
++++ b/src/kernel/runtime.cc
+@@ -1063,7 +1063,8 @@
+     std::unordered_map<kn::KNOperator const *,
+                        std::tuple<int, int, TaskType, int>> const &task_configs,
+     std::map<mirage::type::GuidType, IODesc> const &io_configs,
+-    bool use_json_format) {
++    bool use_json_format,
++    bool task_local_rows) {
+   using mirage::runtime::IODesc;
+   mirage::transpiler::CodeKeeper code;
+   mirage::transpiler::CodeKeeper tgbody;
+@@ -1971,7 +1972,12 @@
+ 
+   code.e("__device__ __forceinline__");
+   code.e("void _execute_task(TaskDesc const* task_desc,");
+-  code.e("                   RuntimeConfig const &runtime_config) {");
++  if (task_local_rows) {
++    code.e("                   RuntimeConfig const &runtime_config,");
++    code.e("                   int *task_qo_indptr) {");
++  } else {
++    code.e("                   RuntimeConfig const &runtime_config) {");
++  }
+   TaskRegister *task_register = TaskRegister::get_instance();
+   bool first_task = true;
+   for (auto const &task : task_register->all_task_variants) {
+@@ -1982,7 +1988,20 @@
+              cond,
+              task_type_to_name[task.first],
+              variant_id);
+-      code.e("$", task.second[variant_id]);
++      // SuperInfer 0060: only this metadata operand is task-local. Keep
++      // registration/variant identity and every other RuntimeConfig field intact.
++      // The worker selects the draft's {0,k} or the target's live-row pointer.
++      std::string body = task.second[variant_id];
++      if (task_local_rows) {
++        std::string const from = "runtime_config.qo_indptr_buffer";
++        std::string const to = "task_qo_indptr";
++        size_t pos = 0;
++        while ((pos = body.find(from, pos)) != std::string::npos) {
++          body.replace(pos, from.size(), to);
++          pos += to.size();
++        }
++      }
++      code.e("$", body);
+       code.e("}");
+       first_task = false;
+     }
+@@ -2015,7 +2034,8 @@
+   return result;
+ }
+ 
+-TaskGraphResult Graph::generate_task_graph(int _num_gpus, int _my_gpu_id) {
++TaskGraphResult Graph::generate_task_graph(int _num_gpus, int _my_gpu_id,
++                                          bool task_local_rows) {
+   std::vector<FullTaskDesc> all_tasks;
+   std::vector<EventDesc> all_events;
+   std::vector<TaskId> first_tasks;
+@@ -2048,7 +2068,8 @@
+                           all_task_maps,
+                           task_config,
+                           io_config,
+-                          true /*use_json_format*/);
++                          true /*use_json_format*/,
++                          task_local_rows);
+ }
+ 
+ } // namespace kernel

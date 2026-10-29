@@ -30,6 +30,19 @@ def prefill_skip_code(positions: list[int]) -> str:
     return f"\n__device__ unsigned int mpk_prefill_skip_bits[{len(words)}] = {{{body}}};\n"
 
 
+def draft_rows_code(positions: list[int], rows: int, task_count: int) -> str:
+    """The draft's private row metadata; never change the scheduler's target metadata."""
+    if rows < 1 or not positions or any(p < 0 or p >= task_count for p in positions):
+        raise ValueError("draft rows: require positive rows and nonempty in-range task positions")
+    words = [0] * ((task_count + 31) // 32)
+    for p in positions:
+        words[p >> 5] |= 1 << (p & 31)
+    body = ",".join(str(w) for w in words)
+    bits = f"\n__device__ unsigned int mpk_draft_row_bits[{len(words)}] = {{{body}}};\n"
+    indptr = f"__device__ int mpk_draft_qo_indptr[2] = {{0,{rows}}};\n"
+    return bits + indptr
+
+
 HARD_CODE = """
 #include <Python.h>
 #include <cstdint>
@@ -410,6 +423,8 @@ def get_compile_command(
 
     if _spec_decode_enabled(mpk):
         flags = flags + ["-DMPK_SPEC_DECODE"]
+        if getattr(mpk, "draft_rows", None) is not None:
+            flags = flags + ["-DMPK_DRAFT_LOCAL_ROWS"]
         if getattr(mpk, "prefill_skip_tasks", None):  # SuperInfer: the table compile() appended (prefill_skip_code)
             flags = flags + ["-DMPK_PREFILL_SKIP"]
         verify = mpk.spec_decode_config.spec_length + 1
@@ -4099,7 +4114,15 @@ class PersistentKernel:
             tempdir_obj = tempfile.TemporaryDirectory()
             tempdir = tempdir_obj.name
         os.makedirs(tempdir, exist_ok=True)
-        results = self.kn_graph.generate_task_graph(num_gpus=self.world_size, my_gpu_id=self.mpi_rank)
+        draft_rows = getattr(self, "draft_rows", None)
+        emit_args = {"task_local_rows": True} if draft_rows is not None else {}
+        results = self.kn_graph.generate_task_graph(num_gpus=self.world_size, my_gpu_id=self.mpi_rank, **emit_args)
+        row_code = ""
+        if draft_rows is not None:
+            if self.max_num_batched_requests != 1 or not _spec_decode_enabled(self):
+                raise ValueError("draft rows: require single-request speculative decoding")
+            graph = json.loads(results["json_file"])
+            row_code = draft_rows_code(self.draft_row_tasks(graph), draft_rows, len(graph["all_tasks"]))
         # SuperInfer (MPK_PREFILL_SKIP): a caller's choice of task positions over this graph (wire.prefill_skip, set
         # as `prefill_skip`), compiled in as the bit table persistent_kernel.cuh's prefill_skipped reads
         choose = getattr(self, "prefill_skip", None)
@@ -4126,7 +4149,7 @@ class PersistentKernel:
 """
             hard_code = hard_code.replace("  Py_RETURN_NONE;", capture_init + "  Py_RETURN_NONE;", 1)
         with open(cuda_code_path, "w") as f:
-            f.write(results["cuda_code"] + skip_code + hard_code)
+            f.write(row_code + results["cuda_code"] + skip_code + hard_code)
             
         if output_dir is not None:
             os.makedirs(output_dir, exist_ok=True)

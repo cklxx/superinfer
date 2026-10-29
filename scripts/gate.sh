@@ -45,6 +45,7 @@
 #   prefill-skip    prefill_skip_check on those two step graphs' task graphs (CPU, seconds): MPK_PREFILL_SKIP's skipped
 #                   tasks are read by no task that runs and carry no state into the next pass (wire.prefill_skip);
 #                   skipped with them
+#   draft-rows-w1/w4/w4-whole/w4-top2  emitted task-local row metadata selects all and only draft tasks, independently of skip.
 #   nvshmem-selftest  nvshmem-selftest.sh --compile-only, then nvshmem-alpha.sh --compile-only plain and --variant
 #                   split and ll: the standalone NVSHMEM programs a node's selftest and alpha steps build (the megakernel's
 #                   tasks/hopper/allreduce.cuh without its -D set; 0051 broke both unseen). Needs the same compile env;
@@ -183,11 +184,11 @@ compile_dspark() (  # compile_dspark WORLD [WIDTH] [top2]: independent of the ca
 run moe-emission '^MOE-EMISSION: PASS 36 fresh graphs' bash scripts/moe-emission-check.sh
 stale=$(native_stale)
 if [ ! -f "$COMPILE_ENV" ]; then
-  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-whole compile-dspark-w4-top2 prefill-skip; do
+  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-whole compile-dspark-w4-top2 prefill-skip draft-rows-w1 draft-rows-w4 draft-rows-w4-whole draft-rows-w4-top2; do
     echo "GATE SKIP $name: no compile env $COMPILE_ENV (set GATE_COMPILE_ENV)"
   done
 elif [ -n "$stale" ]; then
-  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-whole compile-dspark-w4-top2 prefill-skip; do echo "GATE SKIP $name: $stale"; done
+  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-whole compile-dspark-w4-top2 prefill-skip draft-rows-w1 draft-rows-w4 draft-rows-w4-whole draft-rows-w4-top2; do echo "GATE SKIP $name: $stale"; done
 else
   run compile-sm90 '^COMPILE-ONLY PASS: ' compile_sm90
   run compile-dspark-w1 '^COMPILE-ONLY PASS: ' compile_dspark 1
@@ -196,6 +197,10 @@ else
   run compile-dspark-w4-top2 '^COMPILE-ONLY PASS: ' compile_dspark 4 default top2
   run prefill-skip '^PREFILL-SKIP-CHECK: PASS 2 of 2' "$PY" -m superinfer.mpk.adapters.mirage.prefill_skip_check \
     "$RUNS/compile-dspark-w1/task_graph_rank0.json" "$RUNS/compile-dspark-w4/task_graph_rank0.json"
+  for world in 1 4 4-whole 4-top2; do
+    run draft-rows-w$world '^DRAFT-ROWS: PASS' "$PY" -m superinfer.mpk.adapters.mirage.draft_rows_check \
+      "$RUNS/compile-dspark-w$world"
+  done
 fi
 nvshmem_builds() (  # a subshell, as compile_sm90; each script prints its own FAIL line
   # shellcheck disable=SC1090
