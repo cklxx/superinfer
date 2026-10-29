@@ -40,6 +40,9 @@ if TYPE_CHECKING:
 _BACK_HALF = os.environ.get("SUPERINFER_ATTN_BACK_HALF", "0") == "1"
 # On top, layers without a compressor or indexer run as one launch.
 _LAYER = flag("SUPERINFER_ATTN_LAYER", needs_superinfer=True)
+# Opt-in: the candidate-consuming indexers score only their candidate blocks
+# (superinfer/kernels/attn_layer/indexer.py).
+_INDEXER = os.environ.get("SUPERINFER_ATTN_INDEXER", "0") == "1"
 
 
 class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekV41SparseSWAMetadataBuilder):
@@ -70,6 +73,11 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
         self.use_layer_kernel = (
             _LAYER and self.compressor is None and self.indexer is None
         )
+        self.use_indexer_kernel = False
+        if _INDEXER and self.indexer is not None:
+            from superinfer.kernels.attn_layer import indexer
+
+            self.use_indexer_kernel = indexer.takes(self.indexer.indexer_op)
 
     def forward(
         self,
@@ -82,6 +90,33 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
 
             return back_half.layer_forward(self, positions, hidden_states)
         return super().forward(positions, hidden_states, llama_4_scaling)
+
+    def _sparse_indexer_and_attn(
+        self,
+        hidden_states: torch.Tensor,
+        index_q: torch.Tensor | None,
+        index_q_scale: torch.Tensor | None,
+        index_weights: torch.Tensor | None,
+        q: torch.Tensor,
+        kv: torch.Tensor,
+        positions: torch.Tensor,
+        out: torch.Tensor,
+    ) -> None:
+        if self.use_indexer_kernel and index_q is not None:
+            from superinfer.kernels.attn_layer import indexer
+
+            assert index_weights is not None and self.indexer is not None
+            indexer.forward(
+                self.indexer.indexer_op,
+                hidden_states,
+                index_q,
+                index_q_scale,
+                index_weights,
+            )
+            index_q = None
+        super()._sparse_indexer_and_attn(
+            hidden_states, index_q, index_q_scale, index_weights, q, kv, positions, out
+        )
 
     def _o_proj(self, attn_out: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
         if self.use_back_half:
