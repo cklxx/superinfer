@@ -86,7 +86,7 @@ def steps() -> list[dict]:
     )
     for base in (True, False):
         name = "top2-base" if base else "top2-k5"
-        extra = "--base" if base else '--baseline "$RUN/top2-base/result.json"'
+        extra = "--base" if base else '--accept-window --baseline "$RUN/top2-base/result.json"'
         add(
             name,
             10 if base else 15,
@@ -101,9 +101,13 @@ def steps() -> list[dict]:
         1,
         2,
         '"$PY" -I scripts/dspark-top2-compare.py --base "$RUN/top2-base/result.json" '
-        '--verify "$RUN/top2-k5/result.json" --base-prompts "$RUN/prompts/mixed.json" --verify-prompts "$RUN/prompts/mixed.json"',
-        "top2-compare.log",
-        "Q1: valid analysis is not an exact-ID PASS",
+        '--verify "$RUN/top2-k5/result.json" --base-prompts "$RUN/prompts/mixed.json" --verify-prompts "$RUN/prompts/mixed.json" &&\n'
+        '"$PY" -I scripts/accept-window-compare.py --result "$RUN/top2-k5/result.json" '
+        '--reference "${RUN6_ACCEPT:?retained reference accept.json required}" '
+        '--prompts "$RUN/prompts/mixed.json" --reference-prompts "${RUN6_PROMPTS:?retained reference prompts required}" '
+        '> "$RUN/agent-window-comparison.log"',
+        "top2-compare.log, agent-window-comparison.log",
+        "Q1: first divergence and matched-horizon diagnostic tau; neither is an exact-ID PASS",
         ["top2-base", "top2-k5"],
     )
     for group in ("agent", "code", "mixed"):

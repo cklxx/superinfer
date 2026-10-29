@@ -385,7 +385,12 @@ def _rank(args: argparse.Namespace, rank: int, world: int, comm: Any) -> dict | 
         fused.append((plan, wire.fuse_loaded(plan, pmap, loader.buffers, loader.written), shard))
     t = time.perf_counter()
     kernel = wire.wire_step_graph(
-        fused, k=None if args.base else args.k, device=device, max_seq_length=seq_len + args.out, capture_target_top2=args.target_top2
+        fused,
+        k=None if args.base else args.k,
+        device=device,
+        max_seq_length=seq_len + args.out,
+        capture_target_top2=args.target_top2,
+        capture_accept_window=args.accept_window,
     )
     say(f"compiled in {time.perf_counter() - t:.1f} s, {kernel.output_dir}")
     meta = kernel.meta
@@ -420,7 +425,18 @@ def _rank(args: argparse.Namespace, rank: int, world: int, comm: Any) -> dict | 
             ),
             "ids": ids[len(prompt["ids"]) :],
         }
-        say(f"{prompt['name']}: " + ", ".join(f"{key} {value}" for key, value in row.items() if key not in {"ids", "target_top2"}))
+        if args.accept_window:
+            from superinfer.mpk.adapters.mirage.accept_window import acceptance_window
+
+            trace = [int(v) for v in meta["accept_window"].tolist()]
+            traces = comm.allgather(trace)
+            if any(t != traces[0] for t in traces):
+                raise ValueError("acceptance-window records disagree across ranks")
+            row["accept_window"] = acceptance_window(trace, row["decoded"], args.k)
+        say(
+            f"{prompt['name']}: "
+            + ", ".join(f"{key} {value}" for key, value in row.items() if key not in {"ids", "target_top2", "accept_window"})
+        )
         runs.append(row)
     gathered = comm.gather([r["ids"] for r in runs], root=0)
     if rank != 0:
@@ -541,6 +557,7 @@ def dry_run(args: argparse.Namespace) -> int:
             world=args.world,
             rank=rank,
             capture_target_top2=args.target_top2,
+            capture_accept_window=args.accept_window,
         )
         if rc:
             problems.append(f"rank {rank}: {'compile' if compile_to else 'registration'} failed")
@@ -578,6 +595,8 @@ def launch(args: argparse.Namespace) -> int:
                "--k", str(args.k), "--out", str(args.out), "--prompt", str(args.prompt)] + (["--base"] if args.base else [])
     if args.target_top2:
         command += ["--target-top2"]
+    if args.accept_window:
+        command += ["--accept-window"]
     if args.prompts:
         command += ["--prompts", str(args.prompts)]
     with (logs / "mpirun.txt").open("w") as out:
@@ -622,6 +641,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument(
         "--target-top2", action="store_true", help="diagnostic: unfused target head, top2 per decoded position; 512 MiB trace cap/rank"
     )
+    p.add_argument("--accept-window", action="store_true", help="with --target-top2 k5: exact diagnostic first-256 acceptance records")
     p.add_argument("--metrics-json", type=Path, help="CPU replay: JSON with ids, prompt length, hist, timeline, optional rows/target_trace")
     p.add_argument("--dry-run", action="store_true", help="CPU only: cut, map and register every rank")
     p.add_argument("--compile", type=Path, metavar="DIR", help="with --dry-run: also compile each rank into DIR/rank-<r>")
@@ -639,6 +659,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--logs", default=os.environ.get("DSPARK_LOGS", "lab/runs/dspark-step-" + time.strftime("%Y%m%dT%H%M%S")))
     p.add_argument("--rank-main", action="store_true", help=argparse.SUPPRESS)
     a = p.parse_args(argv)
+    if a.accept_window and (not a.target_top2 or a.base or a.k != 5):
+        p.error("--accept-window requires --target-top2, k5 and non-base mode")
     if a.target_top2 and a.base and a.dry_run:
         p.error("--base --target-top2 has no dry-run path; use the live base decoder or --metrics-json replay")
     if a.compile and not a.dry_run:
@@ -660,6 +682,10 @@ def main(argv: list[str] | None = None) -> int:
                 rows=data.get("rows"),
                 target_trace=data["target_trace"] if a.target_top2 else None,
             )
+            if a.accept_window:
+                from superinfer.mpk.adapters.mirage.accept_window import acceptance_window
+
+                result["accept_window"] = acceptance_window(data["accept_window"], result["decoded"], a.k)
             print("DSPARK-METRICS: " + json.dumps(result, sort_keys=True))
             return 0
         return dry_run(a) if a.dry_run else launch(a)

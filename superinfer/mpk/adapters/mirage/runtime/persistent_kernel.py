@@ -4102,6 +4102,19 @@ class PersistentKernel:
             ):
                 raise ValueError("target capture requires contiguous matching bf16 source/trace, full sequence and <=512 MiB/rank")
             self._model_tensors["__v41_target_logits_trace"] = target_trace
+        accept_window = kwargs.get("accept_window")
+        if accept_window is not None:
+            if (
+                target_trace is None
+                or self.max_num_batched_requests != 1
+                or getattr(self, "draft_rows", None) != 5
+                or accept_window.shape != (256,)
+                or accept_window.dtype != torch.int32
+                or not accept_window.is_contiguous()
+                or accept_window.device != target_trace.device
+            ):
+                raise ValueError("acceptance-window capture requires single-request k5 target capture and matching int32[256]")
+            self._model_tensors["__v41_accept_window"] = accept_window
         output_dir = kwargs.get("output_dir", None)
 
         MIRAGE_ROOT, INCLUDE_PATH, DEPS_PATH = get_key_paths()
@@ -4146,6 +4159,12 @@ class PersistentKernel:
   CUDA_CHECK(cudaMemcpyToSymbol(kernel::v41_target_logits_trace, &target_trace, sizeof(target_trace)));
   CUDA_CHECK(cudaMemcpyToSymbol(kernel::v41_target_logits_source, &target_source, sizeof(target_source)));
   CUDA_CHECK(cudaMemcpyToSymbol(kernel::v41_target_logits_step, &target_step, sizeof(target_step)));
+"""
+            hard_code = hard_code.replace("  Py_RETURN_NONE;", capture_init + "  Py_RETURN_NONE;", 1)
+        if accept_window is not None:
+            capture_init = """
+  auto *accept_window = static_cast<int *>(global_model_tensors.at("__v41_accept_window"));
+  CUDA_CHECK(cudaMemcpyToSymbol(kernel::v41_accept_window, &accept_window, sizeof(accept_window)));
 """
             hard_code = hard_code.replace("  Py_RETURN_NONE;", capture_init + "  Py_RETURN_NONE;", 1)
         with open(cuda_code_path, "w") as f:
@@ -4222,6 +4241,8 @@ class PersistentKernel:
                 f"-DMPK_TARGET_LOGITS_ROWS={target_trace.shape[0]}",
                 f"-DMPK_TARGET_LOGITS_COLS={target_trace.shape[1]}",
             ]
+        if accept_window is not None:
+            cc_cmd += ["-DMPK_CAPTURE_ACCEPT_WINDOW"]
         print(cc_cmd)
         subprocess.check_call(cc_cmd)
         

@@ -28,6 +28,10 @@
 
 namespace kernel {
 
+#ifdef MPK_CAPTURE_ACCEPT_WINDOW
+__device__ int *v41_accept_window = nullptr;
+#endif
+
 template <typename T, int BATCH, int HIDDEN>
 __device__ __forceinline__ void v41_dspark_features_hopper_impl(void const *a_ptr,
                                                                 void const *b_ptr,
@@ -117,6 +121,13 @@ __device__ __forceinline__ void v41_dspark_accept_hopper_impl(void const *drafts
     // a decode pass's count is at most K + 1 already; a prefill chunk's is its rows, up to the plan's (8 under
     // MPK_PREFILL_ROWS, more than K + 1)
     accepted = max(1, min(accepted, rows));
+#ifdef MPK_CAPTURE_ACCEPT_WINDOW
+    // One writer per pass, unique decode offset; host reads only after launch completion.
+    int const offset = s - prompt_length[request];
+    if (offset >= 0 && offset < 256) {
+      v41_accept_window[offset] = accepted;
+    }
+#endif
     static_cast<int *>(accepted_ptr)[0] = accepted;
     static_cast<long long *>(golden_ptr)[0] = ids[accepted - 1];
     static_cast<int *>(position_ptr)[0] = s + accepted;

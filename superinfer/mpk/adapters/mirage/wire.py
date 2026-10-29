@@ -2441,6 +2441,8 @@ class WiredKernel:
             m["logits_trace"].fill_(float("nan"))
         if "target_logits_trace" in m:
             m["target_logits_trace"].fill_(float("nan"))
+        if "accept_window" in m:
+            m["accept_window"].zero_()
         m["tokens"].zero_()
         m["tokens"][0, :len(prompt)] = self.torch.tensor(prompt, dtype=self.torch.int64)
         m["prompt_lengths"].fill_(len(prompt))
@@ -2683,6 +2685,7 @@ def wire_step_graph(
     device: str,
     max_seq_length: int,
     capture_target_top2: bool = False,
+    capture_accept_window: bool = False,
 ) -> WiredKernel:
     """GPU-ONLY, UNTESTED on a device. The DSpark step graph (builders/dspark_graph.py) as one compiled kernel: its
     parts, each (plan, weights, shard or None), registered in order (`_register`'s `more`) under MPK_SPEC_DECODE with
@@ -2695,6 +2698,8 @@ def wire_step_graph(
 
     from superinfer.mpk.adapters.mirage.runtime._native.utils import get_configurations_from_gpu
 
+    if capture_accept_window and (not capture_target_top2 or k != 5):
+        raise WiringError("acceptance-window capture requires diagnostic target-top2 with k5")
     for plan, _, shard in parts:
         require_engram_support(plan)
         if shard is not None and shard.plan is not plan:
@@ -2721,6 +2726,10 @@ def wire_step_graph(
         trace = torch.empty((max_seq_length, meta["target_vocab"]), dtype=torch.bfloat16, device=device)
         meta["target_logits_trace"] = trace
         capture["target_logits_trace"] = trace
+    if capture_accept_window:
+        trace = torch.empty(256, dtype=torch.int32, device=device)
+        meta["accept_window"] = trace
+        capture["accept_window"] = trace
     output_dir = tempfile.mkdtemp(prefix="mpk-dspark-", dir=os.environ.get("W4A8_EIGHT_LOGS"))
     pk.compile(output_dir=output_dir, **capture)
     return WiredKernel(pk, torch, meta, output_dir, max_seq_length)
@@ -3560,6 +3569,7 @@ def step_graph_register(
     world: int = 1,
     rank: int = 0,
     capture_target_top2: bool = False,
+    capture_accept_window: bool = False,
 ) -> int:
     """`--register-only CONFIG --packed --dspark-graph K`: the DSpark step graph (builders/dspark_graph.py) registered
     into one offline kernel of K + 1 batched tokens under MPK_SPEC_DECODE (Eagle3Config), from a config.json
@@ -3677,6 +3687,10 @@ def step_graph_register(
         if capture_target_top2:
             size = (len(prompt) + tokens, meta["target_vocab"])
             capture["target_logits_trace"] = torch.empty(size, dtype=torch.bfloat16)
+        if capture_accept_window:
+            if not capture_target_top2 or k != 5:
+                raise WiringError("acceptance-window capture requires diagnostic target-top2 with k5")
+            capture["accept_window"] = torch.empty(256, dtype=torch.int32)
         built = _compile_through_nvcc(pk, Path(compile_to), **capture) and any(Path(compile_to).glob("*.so"))
     finally:
         torch.cuda.get_device_properties = real_props
@@ -3735,9 +3749,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--dspark-draft", type=int, metavar="K",
                    help="with --register-only CONFIG: the DSpark draft block pass over K rows (any --world)")
     p.add_argument("--target-top2", action="store_true", help="with --dspark-graph: compile target-logit diagnostic capture")
+    p.add_argument("--accept-window", action="store_true", help="with --target-top2 --dspark-graph 5: capture exact first-256 pass counts")
     p.add_argument("--target-cc", type=int, default=90)
     p.add_argument("--num-sms", type=int, default=132)
     a = p.parse_args(argv)
+    if a.accept_window and (not a.target_top2 or a.dspark_graph != 5):
+        p.error("--accept-window requires --target-top2 --dspark-graph 5")
     if a.target_top2 and (not a.register_only or a.dspark_graph is None):
         p.error("--target-top2 requires --register-only CONFIG --dspark-graph K")
     if a.coverage:
@@ -3779,6 +3796,7 @@ def main(argv: list[str] | None = None) -> int:
             world=a.world,
             rank=a.rank,
             capture_target_top2=a.target_top2,
+            capture_accept_window=a.accept_window,
         )
     if a.register_only:
         prompt = [0] * a.seq_len if a.seq_len else [int(t) for t in a.prompt.split(",")]

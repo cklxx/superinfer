@@ -49,6 +49,12 @@ def main() -> None:
         for r in plan["steps"]
         if r["name"] in {f"{s}-k{k}" for s in ("agent", "code", "mixed") for k in (4, 5)}
     )
+    assert [r["name"] for r in plan["steps"] if "--accept-window" in r["command"]] == ["top2-k5"]
+    diagnostic = next(r for r in plan["steps"] if r["name"] == "top2-k5")
+    analysis = next(r for r in plan["steps"] if r["name"] == "top2-compare")
+    assert (diagnostic["estimate_min"], diagnostic["cap_min"]) == (15, 25)
+    assert (analysis["estimate_min"], analysis["cap_min"]) == (1, 2)
+    assert "scripts/accept-window-compare.py" in analysis["command"] and "RUN6_ACCEPT:?" in analysis["command"]
     skip = next(r for r in plan["steps"] if r["name"] == "skip-compare")
     assert skip["command"].count("scripts/prefill_skip_ab.py") == 4
     assert skip["command"].index("scripts/run7-draft-rows.py") > skip["command"].rindex("scripts/prefill_skip_ab.py")

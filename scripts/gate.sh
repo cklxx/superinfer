@@ -138,6 +138,8 @@ run tree-G3 '^TREE G3 0 ' tree_g3
 run tree-G4 '^TREE G4 0 ' tree_g4
 run ruff-core '^RUFF-CORE: PASS ' "$PY" scripts/ruff_core.py
 run harness-launch '^HARNESS-LAUNCH: PASS ' "$PY" scripts/harness_launch.py
+run accept-window '^ACCEPT-WINDOW-CHECK: PASS [1-9][0-9]* subprocess cases; synthetic results only$' \
+  "$PY" -I scripts/accept-window-check.py
 run run7-draft-rows '^RUN7-DRAFT-ROWS-CHECK: PASS [1-9][0-9]* subprocess cases; synthetic results only$' \
   "$PY" -I scripts/run7-draft-rows-check.py
 COMPILE_ENV=${GATE_COMPILE_ENV:-/data/tmp/si-rank0/env.sh}
@@ -167,11 +169,12 @@ compile_sm90() (  # a subshell: the env's PATH and PYTHONPATH stay out of the la
   "$PY" -m superinfer.mpk.adapters.mirage.wire --register-only "$RELEASE" --packed --world 4 --rank 0 --drop-engram \
     --compile-to "$RUNS/compile-sm90"
 )
-compile_dspark() (  # compile_dspark WORLD [WIDTH] [top2]: independent of the caller's experiment
+compile_dspark() (  # compile_dspark WORLD [WIDTH] [top2|accept]: independent of the caller's experiment
   local world=$1 width=${2:-default} flag suffix=$1
   local capture=()
   [ "$width" = whole ] && suffix=$1-whole
   if [ "${3:-}" = top2 ]; then suffix=$suffix-top2; capture=(--target-top2); fi
+  if [ "${3:-}" = accept ]; then suffix=$suffix-accept; capture=(--target-top2 --accept-window); fi
   # shellcheck disable=SC1090
   source "$COMPILE_ENV" > /dev/null 2>&1 || return
   for flag in "${!MPK_@}" "${!W4A8_@}"; do
@@ -188,17 +191,18 @@ compile_dspark() (  # compile_dspark WORLD [WIDTH] [top2]: independent of the ca
 run moe-emission '^MOE-EMISSION: PASS 36 fresh graphs' bash scripts/moe-emission-check.sh
 stale=$(native_stale)
 if [ ! -f "$COMPILE_ENV" ]; then
-  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-whole compile-dspark-w4-top2 prefill-skip draft-rows-w1 draft-rows-w4 draft-rows-w4-whole draft-rows-w4-top2; do
+  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-whole compile-dspark-w4-top2 compile-dspark-w4-accept prefill-skip draft-rows-w1 draft-rows-w4 draft-rows-w4-whole draft-rows-w4-top2; do
     echo "GATE SKIP $name: no compile env $COMPILE_ENV (set GATE_COMPILE_ENV)"
   done
 elif [ -n "$stale" ]; then
-  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-whole compile-dspark-w4-top2 prefill-skip draft-rows-w1 draft-rows-w4 draft-rows-w4-whole draft-rows-w4-top2; do echo "GATE SKIP $name: $stale"; done
+  for name in compile-sm90 compile-dspark-w1 compile-dspark-w4 compile-dspark-w4-whole compile-dspark-w4-top2 compile-dspark-w4-accept prefill-skip draft-rows-w1 draft-rows-w4 draft-rows-w4-whole draft-rows-w4-top2; do echo "GATE SKIP $name: $stale"; done
 else
   run compile-sm90 '^COMPILE-ONLY PASS: ' compile_sm90
   run compile-dspark-w1 '^COMPILE-ONLY PASS: ' compile_dspark 1
   run compile-dspark-w4 '^COMPILE-ONLY PASS: ' compile_dspark 4
   run compile-dspark-w4-whole '^COMPILE-ONLY PASS: ' compile_dspark 4 whole
   run compile-dspark-w4-top2 '^COMPILE-ONLY PASS: ' compile_dspark 4 default top2
+  run compile-dspark-w4-accept '^COMPILE-ONLY PASS: ' compile_dspark 4 default accept
   run prefill-skip '^PREFILL-SKIP-CHECK: PASS 2 of 2' "$PY" -m superinfer.mpk.adapters.mirage.prefill_skip_check \
     "$RUNS/compile-dspark-w1/task_graph_rank0.json" "$RUNS/compile-dspark-w4/task_graph_rank0.json"
   for world in 1 4 4-whole 4-top2; do
