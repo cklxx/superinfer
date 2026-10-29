@@ -55,6 +55,9 @@ constexpr int kF1Chunked = 8, kF1Chunks = 4;
 // Bit 16: the SWA-insert CTA (G - 1) takes no wq_b tiles; the other CTAs
 // split them, so the insert runs beside wq_b instead of before its tiles.
 constexpr int kInsertNoQb = 16;
+// Bit 32: each wo_b warp waits only for the wo_a tiles of its own K slice
+// of z and loads that slice itself, instead of all of z behind a barrier.
+constexpr int kZStream = 32;
 constexpr float kLog2e = 1.4426950408889634f;
 
 constexpr int kQStride = kDim + 8;
@@ -74,7 +77,8 @@ enum {
   kCntF1 = kMaxT + 4,
   kCntQ = kMaxT + 5,
   kCntKV = kMaxT + 6,
-  kNumCounters = 16
+  kCntBz = kMaxT + 7,  // [kWarps]: wo_a tiles done per wo_b warp's z slice
+  kNumCounters = kMaxT + 7 + kWarps
 };
 
 template <bool kStage>
@@ -161,7 +165,7 @@ struct Params {
   // Experiment: issue the weight copies at kernel start, before the MLA.
   int early_weights;
   // Experiments (front half), bits: kKeysAfterF1Issue, kKeysAtMla,
-  // kInsertAfterQbIssue, kF1Chunked, kInsertNoQb.
+  // kInsertAfterQbIssue, kF1Chunked, kInsertNoQb, kZStream.
   int variant;
   // Front half (x != nullptr): fused_wqa_wkv, q / kv RMSNorm, wq_b, the SWA
   // insert; the MLA then reads q from ws_q and applies its RoPE.
@@ -1060,6 +1064,7 @@ __global__ void __launch_bounds__(kThreads, 1)
                            reinterpret_cast<float*>(sU + L::kRedB),
                            p.ws_z + j * 16, kZ, p.T);
     signal(p.cnt + kCntB);
+    if (p.variant & kZStream) signal(p.cnt + kCntBz + j / (kWaTiles / kWarps));
     mark(p, 5);
   }
 
@@ -1080,6 +1085,26 @@ __global__ void __launch_bounds__(kThreads, 1)
       }
     }
     bf16* sZ = reinterpret_cast<bf16*>(sU + L::kZAct);
+    if (!loaded && (p.variant & kZStream)) {
+      // gemv_tile's warp w reads z columns [w, w + 1) * kZ / kWarps only:
+      // wo_a tiles [w, w + 1) * kWaTiles / kWarps.
+      static_assert(kZ / kWarps == kWaTiles / kWarps * 16);
+      constexpr int kSlice = kZ / kWarps;
+      const int warp = tid / 32, lane = tid % 32;
+      if (lane == 0)
+        while (ld_acquire(p.cnt + kCntBz + warp) < kWaTiles / kWarps)
+          __nanosleep(32);
+      __syncwarp();
+      for (int i = lane; i < kMaxT * kSlice / 8; i += 32) {
+        const int tok = i / (kSlice / 8),
+                  col = warp * kSlice + i % (kSlice / 8) * 8;
+        *reinterpret_cast<uint4*>(sZ + tok * kZStride + col) =
+            tok < p.T ? ld_cg_v4(p.ws_z + tok * kZ + col)
+                      : make_uint4(0, 0, 0, 0);
+      }
+      __syncwarp();
+      loaded = true;
+    }
     if (!loaded) {
       wait_count(p.cnt + kCntB, kWaTiles);
       mark(p, 6);

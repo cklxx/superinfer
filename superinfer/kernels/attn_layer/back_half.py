@@ -136,7 +136,7 @@ class _Workspace:
             dtype=torch.bfloat16,
             device=device,
         )
-        self.counters = torch.zeros(16, dtype=torch.int32, device=device)
+        self.counters = torch.zeros(32, dtype=torch.int32, device=device)
 
 
 @cache
@@ -220,7 +220,8 @@ def launch(
     after their fused_wqa_wkv copy issue, bit 2 to the MLA itself; bit 4
     runs the SWA insert after its CTA issues its wq_b copies; bit 8 lands
     fused_wqa_wkv's tile in four parts the warps start on (SM90); bit 16
-    gives the insert CTA no wq_b tiles.
+    gives the insert CTA no wq_b tiles; bit 32 streams z into wo_b per warp
+    slice.
 
     ``front`` = (hidden_states, packed fused_wqa_wkv, packed wq_b, q_norm
     weight, kv_norm weight, eps, slot_mapping) runs the front half too, with
