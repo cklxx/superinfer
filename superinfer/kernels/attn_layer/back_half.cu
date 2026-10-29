@@ -41,20 +41,30 @@ constexpr int kWaTiles = kZ / 16, kWbTiles = kHidden / 16;
 constexpr int kWaTileBytes = 16 * kGroupWidth + 16 * (kGroupWidth / 32);
 constexpr int kWbTileBytes = 16 * kZ + 16 * (kZ / 32);
 constexpr int kWbBatch = 3;
+constexpr int kQLora = 1280, kQkv = kQLora + kDim;
+constexpr int kF1Tiles = kQkv / 16, kQbTiles = kHeads * kDim / 16;
+constexpr int kF1TileBytes = 16 * kHidden + 16 * (kHidden / 32);
+constexpr int kQbTileBytes = 16 * kQLora + 16 * (kQLora / 32);
+constexpr int kQbBatch = 4;
 constexpr float kLog2e = 1.4426950408889634f;
 
 constexpr int kQStride = kDim + 8;
 constexpr int kPStride = kKeys + 8;
 constexpr int kOStride = kGroupWidth + 8;
 constexpr int kZStride = kZ + 8;
+constexpr int kXStride = kHidden + 8;
+constexpr int kQrStride = kQLora + 8;
 
-constexpr int kProfPoints = 15;
+constexpr int kProfPoints = 17;
 
 enum {
   kCntA = 0,
   kCntA2 = kMaxT,
   kCntB = kMaxT + 2,
   kCntDone = kMaxT + 3,
+  kCntF1 = kMaxT + 4,
+  kCntQ = kMaxT + 5,
+  kCntKV = kMaxT + 6,
   kNumCounters = 16
 };
 
@@ -82,7 +92,18 @@ struct Layout {
   static constexpr int kUSize = kAEnd > kBEnd ? (kAEnd > kCEnd ? kAEnd : kCEnd)
                                               : (kBEnd > kCEnd ? kBEnd : kCEnd);
   static constexpr int kBar = kU + ((kUSize + 15) / 16) * 16;
-  static constexpr int kTotal = kBar + 16;
+  static constexpr int kTotal = kBar + 32;
+  // Front half, from offset 0 (before any wo_a copy): fused_wqa_wkv view
+  static constexpr int kF1W = 0;
+  static constexpr int kX = kStage ? kF1TileBytes : 0;
+  static constexpr int kRedF = kX + kMaxT * kXStride * 2;
+  static constexpr int kFEnd = kRedF + kWarps * 32 * 16;
+  // wq_b view
+  static constexpr int kQbW = 0;
+  static constexpr int kQr = kStage ? kQbBatch * kQbTileBytes : 0;
+  static constexpr int kRedQ = kQr + kMaxT * kQrStride * 2;
+  static constexpr int kQEnd = kRedQ + kWarps * 32 * 16;
+  static_assert(kFEnd <= kBar && kQEnd <= kBar);
 };
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
@@ -129,6 +150,20 @@ struct Params {
   uint64_t* prof;
   // Experiment: issue the weight copies at kernel start, before the MLA.
   int early_weights;
+  // Front half (x != nullptr): fused_wqa_wkv, q / kv RMSNorm, wq_b, the SWA
+  // insert; the MLA then reads q from ws_q and applies its RoPE.
+  const bf16* x;
+  int64_t x_st;
+  const uint8_t* wqkv;
+  const uint8_t* wqb;
+  const bf16* q_norm_w;
+  const bf16* kv_norm_w;
+  float eps;
+  uint8_t* swa_w;
+  const int64_t* slot;
+  bf16* ws_qkv;
+  bf16* ws_q;
+  int rope_q;
 };
 
 __device__ __forceinline__ uint32_t smem_u32(const void* p) {
@@ -185,11 +220,11 @@ __device__ __forceinline__ void wait_count(const int* p, int target) {
   __syncthreads();
 }
 
-__device__ __forceinline__ void signal(int* p) {
+__device__ __forceinline__ void signal(int* p, int v = 1) {
   __syncthreads();
   if (threadIdx.x == 0) {
     __threadfence();
-    red_release(p, 1);
+    red_release(p, v);
   }
 }
 
@@ -274,9 +309,18 @@ __device__ __forceinline__ uint32_t pack_bf16x2(float lo, float hi) {
   return *reinterpret_cast<uint32_t*>(&b);
 }
 
-// 8 B through L2 of data other CTAs of this launch wrote. Volatile with a
+// Loads through L2 of data other CTAs of this launch wrote. Volatile with a
 // memory clobber: __ldcg is an asm the compiler may hoist above the
 // wait_count that orders it after the writes.
+__device__ __forceinline__ uint4 ld_cg_v4(const void* p) {
+  uint4 v;
+  asm volatile("ld.global.cg.v4.u32 {%0, %1, %2, %3}, [%4];"
+               : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
+               : "l"(p)
+               : "memory");
+  return v;
+}
+
 __device__ __forceinline__ float2 ld_cg_f2(const void* p) {
   float2 v;
   asm volatile("ld.global.cg.v2.f32 {%0, %1}, [%2];"
@@ -284,6 +328,18 @@ __device__ __forceinline__ float2 ld_cg_f2(const void* p) {
                : "l"(p)
                : "memory");
   return v;
+}
+
+__device__ __forceinline__ float2 ld_cg_bf16x2(const void* p) {
+  uint32_t v;
+  asm volatile("ld.global.cg.b32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+  return __bfloat1622float2(*reinterpret_cast<__nv_bfloat162*>(&v));
+}
+
+__device__ __forceinline__ uint8_t ld_cg_u8(const void* p) {
+  uint16_t v;
+  asm volatile("ld.global.cg.u8 %0, [%1];" : "=h"(v) : "l"(p) : "memory");
+  return uint8_t(v);
 }
 
 // 16 B global -> shared through L2 (coherent with other CTAs' writes).
@@ -298,22 +354,15 @@ __device__ __forceinline__ void cp_async_wait() {
 }
 
 // ---------------------------------------------------------------- stage A
-template <bool kStage>
-__device__ void mla_task(const Params& p, uint8_t* sU, int t, int c) {
-  using L = Layout<kStage>;
-  bf16* sQ = reinterpret_cast<bf16*>(sU + L::kQ);
-  bf16* sK = reinterpret_cast<bf16*>(sU + L::kK);
-  bf16* sP = reinterpret_cast<bf16*>(sU + L::kP);
-  float* sMax = reinterpret_cast<float*>(sU + L::kRed);
-  float* sSum = sMax + kWarps * kHeads;
-  int* sBlk = reinterpret_cast<int*>(sU + L::kKeyBlk);
-  int* sOff = reinterpret_cast<int*>(sU + L::kKeyOff);
-  const int tid = threadIdx.x, warp = tid / 32, lane = tid % 32;
+// Key (block, offset) of thread tid < 64 for task (t, c), from the step's
+// indices only, so the front half's CTAs resolve it at launch.
+//
+// FlashMLA's rule: a key is live iff its index is not -1 and its position
+// is below the row's length; the compressed length counts the live local
+// indices (compute_global_topk_indices_and_lens), 0 on padding tokens.
+__device__ void mla_keys(const Params& p, int t, int c, int& blk, int& off) {
+  const int tid = threadIdx.x;
   const bool cmp = c >= p.nsw;
-
-  // FlashMLA's rule: a key is live iff its index is not -1 and its position
-  // is below the row's length; the compressed length counts the live local
-  // indices (compute_global_topk_indices_and_lens), 0 on padding tokens.
   int count = 0;
   if (cmp) {
     for (int i0 = 0; i0 < p.topk_k; i0 += kThreads) {
@@ -323,8 +372,9 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c) {
     }
     if (!p.valid[t]) count = 0;
   }
+  blk = -1;
+  off = 0;
   if (tid < kKeys) {
-    int blk = -1, off = 0;
     if (!cmp) {
       int i = c * kKeys + tid;
       if (i < p.swa_width && i < p.swa_len[t]) {
@@ -344,15 +394,41 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c) {
         }
       }
     }
-    sBlk[tid] = blk;
-    sOff[tid] = off;
+  }
+}
+
+// With the front half, the K gather waits for this step's SWA record and
+// runs before the wait for Q.
+template <bool kStage>
+__device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
+                         int key_blk, int key_off) {
+  using L = Layout<kStage>;
+  bf16* sQ = reinterpret_cast<bf16*>(sU + L::kQ);
+  bf16* sK = reinterpret_cast<bf16*>(sU + L::kK);
+  bf16* sP = reinterpret_cast<bf16*>(sU + L::kP);
+  float* sMax = reinterpret_cast<float*>(sU + L::kRed);
+  float* sSum = sMax + kWarps * kHeads;
+  int* sBlk = reinterpret_cast<int*>(sU + L::kKeyBlk);
+  int* sOff = reinterpret_cast<int*>(sU + L::kKeyOff);
+  const int tid = threadIdx.x, warp = tid / 32, lane = tid % 32;
+  const bool cmp = c >= p.nsw;
+
+  if (tid < kKeys) {
+    sBlk[tid] = key_blk;
+    sOff[tid] = key_off;
   }
   mark(p, 9);
   const bf16* q = p.q + t * p.q_st;
-  for (int i = tid; i < kHeads * kDim / 8; i += kThreads) {
-    int h = i / (kDim / 8), ch = i % (kDim / 8);
-    cp_async16(sQ + h * kQStride + ch * 8, q + h * p.q_sh + ch * 8);
-  }
+  auto load_q = [&] {
+    for (int i = tid; i < kHeads * kDim / 8; i += kThreads) {
+      int h = i / (kDim / 8), ch = i % (kDim / 8);
+      cp_async16(sQ + h * kQStride + ch * 8, q + h * p.q_sh + ch * 8);
+    }
+  };
+  if (p.x)
+    wait_count(p.cnt + kCntKV, 1);
+  else
+    load_q();
   __syncthreads();
 
   const uint8_t* cache = cmp ? p.cmp : p.swa;
@@ -374,10 +450,11 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c) {
       const uint8_t* block = cache + int64_t(blk) * bs;
       const int col =
           ch < kNope / 16 ? ch * 16 : kNope + (ch - kNope / 16) * 16;
-      v[r] = __ldg(
-          reinterpret_cast<const uint4*>(block + sOff[j] * kRecData + col));
+      // Through L2: with the front half, this launch wrote the SWA record.
+      v[r] = ld_cg_v4(block + sOff[j] * kRecData + col);
       if (ch < kNope / 16)
-        e[r] = block[page * kRecData + sOff[j] * kRecScales + ch / 4];
+        e[r] =
+            ld_cg_u8(block + page * kRecData + sOff[j] * kRecScales + ch / 4);
     }
   }
 #pragma unroll
@@ -408,8 +485,26 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c) {
       *reinterpret_cast<uint4*>(dst + kNope + (ch - kNope / 16) * 8) = v[r];
     }
   }
+  if (p.x) {
+    wait_count(p.cnt + kCntQ, kQbTiles);
+    load_q();
+  }
   cp_async_wait();
   __syncthreads();
+  if (p.rope_q) {
+    // vLLM's fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert on Q
+    // (apply_q_norm off): GPT-J RoPE on dims 448-511 in fp32, then bf16.
+    const float* cache = p.cs + p.pos[t] * p.cs_st;
+    for (int i = tid; i < kHeads * kHalfRope; i += kThreads) {
+      const int h = i / kHalfRope, j = i % kHalfRope;
+      auto* x2 =
+          reinterpret_cast<__nv_bfloat162*>(sQ + h * kQStride + kNope + 2 * j);
+      const float xe = __low2float(*x2), xo = __high2float(*x2);
+      const float cs = cache[j], sn = cache[kHalfRope + j];
+      *x2 = __floats2bfloat162_rn(xe * cs - xo * sn, xe * sn + xo * cs);
+    }
+    __syncthreads();
+  }
 
   mark(p, 10);
   // S = Q K^T: warp w owns keys 8w..8w+7.
@@ -637,6 +732,115 @@ __device__ __forceinline__ void load_act(bf16* dst, int stride, const bf16* src,
   __syncthreads();
 }
 
+// ------------------------------------------------------------- front half
+__device__ __forceinline__ float warp_sum(float v) {
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+  return v;
+}
+
+// vLLM's fused_q_kv_rmsnorm of qr, rows [0, T) of the bf16 qkv other CTAs
+// wrote: fp32 RMS, x * rrms * w, bf16, into shared [8][kQrStride] with rows
+// [T, 8) zero. Warp w normalizes row w from one batch of L2 loads.
+__device__ void qr_rmsnorm(bf16* dst, const Params& p) {
+  constexpr int kPer = kQLora / 64;
+  const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+  uint32_t* d = reinterpret_cast<uint32_t*>(dst + warp * kQrStride);
+  if (warp >= p.T) {
+#pragma unroll
+    for (int k = 0; k < kPer; ++k) d[lane + 32 * k] = 0;
+  } else {
+    const auto* r =
+        reinterpret_cast<const __nv_bfloat162*>(p.ws_qkv + warp * kQkv);
+    float2 v[kPer];
+    float ss = 0.f;
+#pragma unroll
+    for (int k = 0; k < kPer; ++k) v[k] = ld_cg_bf16x2(r + lane + 32 * k);
+#pragma unroll
+    for (int k = 0; k < kPer; ++k) ss += v[k].x * v[k].x + v[k].y * v[k].y;
+    const float rrms = rsqrtf(warp_sum(ss) / kQLora + p.eps);
+    const auto* w = reinterpret_cast<const __nv_bfloat162*>(p.q_norm_w);
+#pragma unroll
+    for (int k = 0; k < kPer; ++k) {
+      const float2 g = __bfloat1622float2(w[lane + 32 * k]);
+      d[lane + 32 * k] = pack_bf16x2(v[k].x * rrms * g.x, v[k].y * rrms * g.y);
+    }
+  }
+  __syncthreads();
+}
+
+// This step's SWA record per token: the kv RMSNorm above, then the KV half of
+// vLLM's fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert (kv_mxfp8 off):
+// GPT-J RoPE, bf16, UE8M0 scale a 64-dim block, e4m3 NoPE + bf16 RoPE dims.
+// Warp t writes token t; lane L owns dims [16 L, 16 L + 16).
+__device__ void kv_insert_task(const Params& p) {
+  wait_count(p.cnt + kCntF1, kF1Tiles);
+  const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+  if (warp < p.T) {
+    const int t = warp, d0 = lane * 16;
+    const bf16* r = p.ws_qkv + int64_t(t) * kQkv + kQLora;
+    float e[16];
+    float ss = 0.f;
+#pragma unroll
+    for (int i = 0; i < 16; i += 2) {
+      const float2 v = ld_cg_bf16x2(r + d0 + i);
+      e[i] = v.x;
+      e[i + 1] = v.y;
+      ss += v.x * v.x + v.y * v.y;
+    }
+    const float rrms = rsqrtf(warp_sum(ss) / kDim + p.eps);
+#pragma unroll
+    for (int i = 0; i < 16; ++i)
+      e[i] = __bfloat162float(__float2bfloat16_rn(
+          e[i] * rrms * __bfloat162float(p.kv_norm_w[d0 + i])));
+    if (d0 >= kNope) {
+      const float* cache = p.cs + p.pos[t] * p.cs_st;
+#pragma unroll
+      for (int i = 0; i < 16; i += 2) {
+        const int j = (d0 - kNope + i) / 2;
+        const float cs = cache[j], sn = cache[kHalfRope + j];
+        const float xe = e[i], xo = e[i + 1];
+        e[i] = __bfloat162float(__float2bfloat16_rn(xe * cs - xo * sn));
+        e[i + 1] = __bfloat162float(__float2bfloat16_rn(xe * sn + xo * cs));
+      }
+    }
+    float am = 0.f;
+#pragma unroll
+    for (int i = 0; i < 16; ++i) am = fmaxf(am, fabsf(e[i]));
+    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
+    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
+    const float ex = ceilf(log2f(fmaxf(am, 1e-4f) / 448.f));
+    const float inv = exp2f(-ex);
+    const int64_t slot = p.slot[t];
+    if (slot >= 0) {
+      uint8_t* base = p.swa_w + (slot / p.swa_page) * p.swa_bs;
+      const int off = int(slot % p.swa_page);
+      uint8_t* rec = base + off * kRecData;
+      uint8_t* sc = base + p.swa_page * kRecData + off * kRecScales;
+      if (d0 < kNope) {
+        uint8_t b8[16];
+#pragma unroll
+        for (int i = 0; i < 16; ++i)
+          b8[i] = __nv_cvt_float_to_fp8(fminf(fmaxf(e[i] * inv, -448.f), 448.f),
+                                        __NV_SATFINITE, __NV_E4M3);
+        *reinterpret_cast<uint4*>(rec + d0) =
+            *reinterpret_cast<const uint4*>(b8);
+        if ((lane & 3) == 0)
+          sc[lane >> 2] = uint8_t(fmaxf(fminf(ex + 127.f, 255.f), 0.f));
+        if (lane == 0) sc[kNope / 64] = 0;
+      } else {
+        uint32_t w[8];
+#pragma unroll
+        for (int i = 0; i < 8; ++i) w[i] = pack_bf16x2(e[2 * i], e[2 * i + 1]);
+        uint4* dst = reinterpret_cast<uint4*>(rec + kNope + (d0 - kNope) * 2);
+        dst[0] = make_uint4(w[0], w[1], w[2], w[3]);
+        dst[1] = make_uint4(w[4], w[5], w[6], w[7]);
+      }
+    }
+  }
+  signal(p.cnt + kCntKV);
+}
+
 // ----------------------------------------------------------------- kernel
 __global__ void __launch_bounds__(kThreads, 1)
     back_half_kernel(const Params p) {
@@ -652,13 +856,17 @@ __global__ void __launch_bounds__(kThreads, 1)
 
   if constexpr (kStage) {
     if (tid == 0) {
-      mbar_init(&bars[0]);
-      mbar_init(&bars[1]);
+      for (int i = 0; i < 4; ++i) mbar_init(&bars[i]);
       asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
     }
     __syncthreads();
   }
   auto issue_weights = [&] {
+    if (kStage && p.x) {
+      // The front half used this shared memory through the generic proxy.
+      __syncthreads();
+      fence_proxy_async();
+    }
     if (kStage && tid == 0) {
       if (b < kWaTiles) {
         mbar_expect(&bars[0], kWaTileBytes);
@@ -670,7 +878,95 @@ __global__ void __launch_bounds__(kThreads, 1)
   };
   if (p.early_weights) issue_weights();
 
-  for (int a = b; a < nA; a += G) mla_task<kStage>(p, sU, a / nc, a % nc);
+  // The MLA's key indices depend on neither half: with the front half, the
+  // first task's resolve at launch, beside fused_wqa_wkv's weight stream.
+  int key_blk = -1, key_off = 0;
+  if (p.x && b < nA) mla_keys(p, b / nc, b % nc, key_blk, key_off);
+  if (p.x) {
+    // fused_wqa_wkv is first on the critical path: this CTA's tile into
+    // shared memory now, its wq_b tiles into L2 once that tile is in.
+    auto prefetch_wqb = [&] {
+      if (kStage && tid == 0)
+        for (int j = b; j < kQbTiles; j += G)
+          prefetch_l2(p.wqb + int64_t(j) * kQbTileBytes, kQbTileBytes);
+    };
+    if (kStage && tid == 0 && b < kF1Tiles) {
+      mbar_expect(&bars[2], kF1TileBytes);
+      bulk_g2s(smem + L::kF1W, p.wqkv + int64_t(b) * kF1TileBytes, kF1TileBytes,
+               &bars[2]);
+    }
+    if (b >= kF1Tiles) prefetch_wqb();
+    bf16* sX = reinterpret_cast<bf16*>(smem + L::kX);
+    int f1_phase = 0;
+    for (int j = b; j < kF1Tiles; j += G) {
+      const uint8_t* tile = p.wqkv + int64_t(j) * kF1TileBytes;
+      if (j == b) load_act(sX, kXStride, p.x, p.x_st, kHidden, p.T);
+      if constexpr (kStage) {
+        if (j != b) {
+          __syncthreads();
+          fence_proxy_async();
+          if (tid == 0) {
+            mbar_expect(&bars[2], kF1TileBytes);
+            bulk_g2s(smem + L::kF1W, tile, kF1TileBytes, &bars[2]);
+          }
+        }
+        mbar_wait(&bars[2], f1_phase);
+        f1_phase ^= 1;
+        tile = smem + L::kF1W;
+        if (j == b) prefetch_wqb();
+      }
+      gemv_tile<kHidden>(tile, sX, kXStride,
+                         reinterpret_cast<float*>(smem + L::kRedF),
+                         p.ws_qkv + j * 16, kQkv, p.T);
+      signal(p.cnt + kCntF1);
+    }
+    mark(p, 15);
+    if (b == G - 1) kv_insert_task(p);
+
+    bf16* sQr = reinterpret_cast<bf16*>(smem + L::kQr);
+    int qb_phase = 0;
+    bool normed = false;
+    for (int j0 = b; j0 < kQbTiles; j0 += G * kQbBatch) {
+      int n = 0;
+      for (int j = j0; j < kQbTiles && n < kQbBatch; j += G) ++n;
+      if constexpr (kStage) {
+        __syncthreads();
+        fence_proxy_async();
+        if (tid == 0) {
+          mbar_expect(&bars[3], n * kQbTileBytes);
+          for (int k = 0; k < n; ++k)
+            bulk_g2s(smem + L::kQbW + k * kQbTileBytes,
+                     p.wqb + int64_t(j0 + k * G) * kQbTileBytes, kQbTileBytes,
+                     &bars[3]);
+        }
+      }
+      if (!normed) {
+        wait_count(p.cnt + kCntF1, kF1Tiles);
+        qr_rmsnorm(sQr, p);
+        normed = true;
+      }
+      if constexpr (kStage) {
+        mbar_wait(&bars[3], qb_phase);
+        qb_phase ^= 1;
+      }
+      for (int k = 0; k < n; ++k) {
+        const int j = j0 + k * G;
+        const uint8_t* tile = kStage ? smem + L::kQbW + k * kQbTileBytes
+                                     : p.wqb + int64_t(j) * kQbTileBytes;
+        if (k) __syncthreads();
+        gemv_tile<kQLora>(tile, sQr, kQrStride,
+                          reinterpret_cast<float*>(smem + L::kRedQ),
+                          p.ws_q + j * 16, kHeads * kDim, p.T);
+      }
+      signal(p.cnt + kCntQ, n);
+    }
+    mark(p, 16);
+  }
+
+  for (int a = b; a < nA; a += G) {
+    if (a != b || !p.x) mla_keys(p, a / nc, a % nc, key_blk, key_off);
+    mla_task<kStage>(p, sU, a / nc, a % nc, key_blk, key_off);
+  }
   if (!p.early_weights) issue_weights();
   mark(p, 1);
   for (int i = ((b - nA) % G + G) % G; i < nA2; i += G)
@@ -757,8 +1053,9 @@ __global__ void __launch_bounds__(kThreads, 1)
 }
 
 // ------------------------------------------------------------------- host
-void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
-         torch::Tensor swa_len, c10::optional<torch::Tensor> cmp_cache,
+void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
+         torch::Tensor swa_idx, torch::Tensor swa_len,
+         c10::optional<torch::Tensor> cmp_cache,
          c10::optional<torch::Tensor> topk,
          c10::optional<torch::Tensor> tok2req,
          c10::optional<torch::Tensor> block_table,
@@ -766,10 +1063,14 @@ void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
          torch::Tensor positions, torch::Tensor cos_sin, torch::Tensor wa,
          torch::Tensor wb, torch::Tensor ws_f32, torch::Tensor ws_bf16,
          torch::Tensor counters, torch::Tensor out, int64_t T,
-         c10::optional<torch::Tensor> prof, int64_t early_weights) {
+         c10::optional<torch::Tensor> prof, int64_t early_weights,
+         c10::optional<torch::Tensor> x, c10::optional<torch::Tensor> wqkv,
+         c10::optional<torch::Tensor> wqb,
+         c10::optional<torch::Tensor> q_norm_w,
+         c10::optional<torch::Tensor> kv_norm_w,
+         c10::optional<torch::Tensor> slot_mapping, double eps) {
   TORCH_CHECK(T >= 1 && T <= kMaxT, "back_half: 1..8 tokens");
-  TORCH_CHECK(q.scalar_type() == at::kBFloat16 && q.stride(2) == 1 &&
-              q.size(1) >= kHeads && q.size(2) == kDim);
+  TORCH_CHECK(q.has_value() != x.has_value(), "back_half: q or x");
   TORCH_CHECK(swa_cache.scalar_type() == at::kByte &&
               swa_cache.size(-1) == kRecData + kRecScales);
   TORCH_CHECK(swa_cache.stride(0) % 16 == 0 && swa_idx.stride(-1) == 1);
@@ -779,9 +1080,13 @@ void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
               sink.scalar_type() == at::kFloat);
   TORCH_CHECK(cos_sin.stride(1) == 1 && cos_sin.scalar_type() == at::kFloat);
   Params p{};
-  p.q = reinterpret_cast<const bf16*>(q.data_ptr());
-  p.q_st = q.stride(0);
-  p.q_sh = q.stride(1);
+  if (q.has_value()) {
+    TORCH_CHECK(q->scalar_type() == at::kBFloat16 && q->stride(2) == 1 &&
+                q->size(1) >= kHeads && q->size(2) == kDim);
+    p.q = reinterpret_cast<const bf16*>(q->data_ptr());
+    p.q_st = q->stride(0);
+    p.q_sh = q->stride(1);
+  }
   p.swa = swa_cache.data_ptr<uint8_t>();
   p.swa_bs = swa_cache.stride(0);
   p.swa_page = swa_cache.size(1);
@@ -822,7 +1127,33 @@ void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
   bf16* h = reinterpret_cast<bf16*>(ws_bf16.data_ptr());
   p.ws_orot = h;
   p.ws_z = h + kMaxT * kHeads * kDim;
-  TORCH_CHECK(ws_bf16.numel() >= kMaxT * (kHeads * kDim + kZ));
+  p.ws_qkv = p.ws_z + kMaxT * kZ;
+  p.ws_q = p.ws_qkv + kMaxT * kQkv;
+  TORCH_CHECK(ws_bf16.numel() >= kMaxT * (2 * kHeads * kDim + kZ + kQkv));
+  if (x.has_value()) {
+    TORCH_CHECK(x->scalar_type() == at::kBFloat16 && x->stride(1) == 1 &&
+                x->stride(0) % 8 == 0 && x->size(1) == kHidden);
+    TORCH_CHECK(wqkv->numel() == int64_t(kF1Tiles) * kF1TileBytes &&
+                wqb->numel() == int64_t(kQbTiles) * kQbTileBytes);
+    TORCH_CHECK(q_norm_w->numel() == kQLora && kv_norm_w->numel() == kDim &&
+                q_norm_w->scalar_type() == at::kBFloat16 &&
+                kv_norm_w->scalar_type() == at::kBFloat16);
+    TORCH_CHECK(slot_mapping->scalar_type() == at::kLong);
+    TORCH_CHECK(!early_weights, "back_half: early_weights needs no front half");
+    p.x = reinterpret_cast<const bf16*>(x->data_ptr());
+    p.x_st = x->stride(0);
+    p.wqkv = wqkv->data_ptr<uint8_t>();
+    p.wqb = wqb->data_ptr<uint8_t>();
+    p.q_norm_w = reinterpret_cast<const bf16*>(q_norm_w->data_ptr());
+    p.kv_norm_w = reinterpret_cast<const bf16*>(kv_norm_w->data_ptr());
+    p.eps = float(eps);
+    p.swa_w = swa_cache.data_ptr<uint8_t>();
+    p.slot = slot_mapping->data_ptr<int64_t>();
+    p.q = p.ws_q;
+    p.q_st = kHeads * kDim;
+    p.q_sh = kDim;
+    p.rope_q = 1;
+  }
   p.cnt = counters.data_ptr<int>();
   TORCH_CHECK(counters.numel() >= kNumCounters);
   TORCH_CHECK(out.scalar_type() == at::kBFloat16 && out.is_contiguous() &&
@@ -836,8 +1167,8 @@ void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
     p.prof = reinterpret_cast<uint64_t*>(prof->data_ptr());
   }
 
-  const c10::cuda::CUDAGuard guard(q.device());
-  const int dev = q.get_device();
+  const c10::cuda::CUDAGuard guard(swa_cache.device());
+  const int dev = swa_cache.get_device();
   static int sms[64] = {}, smem[64] = {};
   if (!sms[dev]) {
     int major = 0;
@@ -852,7 +1183,7 @@ void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
   }
   TORCH_CHECK(
       !prof.has_value() || prof->numel() >= int64_t(sms[dev]) * kProfPoints * 2,
-      "back_half: prof needs [num_sms, 15, 2]");
+      "back_half: prof needs [num_sms, 17, 2]");
   back_half_kernel<<<sms[dev], kThreads, smem[dev],
                      c10::cuda::getCurrentCUDAStream()>>>(p);
   C10_CUDA_KERNEL_LAUNCH_CHECK();

@@ -37,6 +37,8 @@ if TYPE_CHECKING:
 # Opt-in: superinfer's back-half kernel takes the attention from forward_mqa
 # through wo_b (superinfer/kernels/attn_layer/back_half.py).
 _BACK_HALF = os.environ.get("SUPERINFER_ATTN_BACK_HALF", "0") == "1"
+# Opt-in: on top, layers without a compressor or indexer run as one launch.
+_LAYER = os.environ.get("SUPERINFER_ATTN_LAYER", "0") == "1"
 
 
 class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekV41SparseSWAMetadataBuilder):
@@ -63,7 +65,22 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
             self._o_proj_block_size
         )
         register_dsv41_o_proj_warmup(self)
-        self.use_back_half = _BACK_HALF
+        self.use_back_half = _BACK_HALF or _LAYER
+        self.use_layer_kernel = (
+            _LAYER and self.compressor is None and self.indexer is None
+        )
+
+    def forward(
+        self,
+        positions: torch.Tensor,
+        hidden_states: torch.Tensor,
+        llama_4_scaling: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if self.use_layer_kernel:
+            from superinfer.kernels.attn_layer import back_half
+
+            return back_half.layer_forward(self, positions, hidden_states)
+        return super().forward(positions, hidden_states, llama_4_scaling)
 
     def _o_proj(self, attn_out: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
         if self.use_back_half:
