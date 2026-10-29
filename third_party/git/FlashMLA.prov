@@ -1,0 +1,7 @@
+name: FlashMLA
+repository: https://github.com/vllm-project/FlashMLA
+commit: 0eee43b12f034b657133cf2afca6a72ebb6efccf
+requested: 0eee43b12f034b657133cf2afca6a72ebb6efccf
+submodules:
+   147f5673d0c1c3dcf66f78d677fd647e4a020219 csrc/cutlass (147f567)
+files: 6919

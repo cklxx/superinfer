@@ -1,0 +1,5 @@
+name: triton_kernels
+repository: https://github.com/triton-lang/triton.git
+commit: 0add68262ab0a2e33b84524346cb27cbb2787356
+requested: v3.5.1 (python/triton_kernels)
+files: 57

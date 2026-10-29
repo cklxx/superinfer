@@ -1,0 +1,10 @@
+name: flash-attention
+repository: https://github.com/vllm-project/flash-attention.git
+commit: 9cd61de38763d712bb6ce56e2a02cc2bf718c89f
+requested: 9cd61de38763d712bb6ce56e2a02cc2bf718c89f
+submodules:
+   c56c6750d0fc54ed771d532cc92c316423449614 csrc/composable_kernel (c56c675)
+   62750a2b75c802660e4894434dc55e839f322277 csrc/cutlass (62750a2)
+   9bab8388c35936814a659b4ebd245c491e1b940a third_party/aiter (9bab838)
+   af7118e342580ecd3f71edce7b1d0ba465012ecf third_party/aiter/3rdparty/composable_kernel (af7118e)
+files: 26037

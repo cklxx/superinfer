@@ -1,0 +1,6 @@
+name: tml-fa4
+repository: https://github.com/vllm-project/tml-fa4.git
+commit: 75765e76a9c2c012c1f6ecd64577eb646eb4d303
+requested: 75765e76a9c2c012c1f6ecd64577eb646eb4d303
+submodules:
+files: 54

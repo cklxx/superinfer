@@ -1,0 +1,7 @@
+name: MSA
+repository: https://github.com/vllm-project/MSA.git
+commit: 968061ab16cb14991a5c7d4c0e8eabf531be0dcf
+requested: 968061ab16cb14991a5c7d4c0e8eabf531be0dcf
+submodules:
+   098de2a652cf8f00fd70b2df54051c7eccbb855a python/fmha_sm100/cutlass (098de2a)
+files: 8179

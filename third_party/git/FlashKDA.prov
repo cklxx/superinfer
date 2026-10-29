@@ -1,0 +1,7 @@
+name: FlashKDA
+repository: https://github.com/vllm-project/FlashKDA.git
+commit: 17a037d98da546deb4591e967cf961a43c034d8b
+requested: 17a037d98da546deb4591e967cf961a43c034d8b
+submodules:
+   5c149f52a436782210263fb2f19b354443a61c6a cutlass (5c149f5)
+files: 6742
