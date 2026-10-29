@@ -311,7 +311,10 @@ longest branch of the layer: layer 20 alone is 40.8 MB of K and 15 GFLOP.
    (`back_half.cu`, `check_back_half.py`).
 2. **Front half:** S0-S3 in the same launch: kernels 1-4 and the compressor.
 3. **Indexer** S4 for the 8 index-source layers, single rank, then the TP
-   split.
+   split. First (`indexer.cu`, SUPERINFER_ATTN_INDEXER=1): the candidate
+   consumers 24-36 as a launch of their own, logits on the candidate blocks
+   only (exact f16 mma sums) and the top-512 in the same launch; it moves
+   into the layer launch once those layers' front half does.
 4. In-kernel reduce (§4.4 step 2), then the phase-2 hand-off with si-moe.
 
 Each step is a flag value (default off), validated per layer type against
