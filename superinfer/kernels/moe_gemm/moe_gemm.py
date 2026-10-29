@@ -28,6 +28,7 @@ KNOBS = {
         ("SI_TILES2", 2),
         ("SI_W13_MINB", 2),
         ("SI_W2_MINB", 2),
+        ("SI_STAMPS", 0),
     )
 }
 PDL = os.environ.get("SI_MOE_PDL", "1") != "0"
@@ -54,7 +55,7 @@ def load_extension():
                 "-O3",
                 "-gencode=arch=compute_90a,code=sm_90a",
                 "-gencode=arch=compute_89,code=sm_89",
-                *(f"-D{k}={v}" for k, v in KNOBS.items()),
+                *(f"-D{k}={v}" for k, v in KNOBS.items() if v),
             ],
         )
     return _ext
