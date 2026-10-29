@@ -1,0 +1,2 @@
+w13: warps 2112/2112 SMs 132  start 0.0..0.2  stream-start p50 6.2 max 6.7  end p10 23.0 p50 23.9 p90 24.9 max 26.2 us  2.956 TB/s over stream-start p50..end max
+w2: warps 2112/2112 SMs 132  start 26.6..32.5  stream-start p50 33.1 max 34.4  end p10 45.5 p50 46.3 p90 47.3 max 48.5 us  1.924 TB/s over stream-start p50..end max
