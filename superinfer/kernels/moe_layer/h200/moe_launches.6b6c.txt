@@ -1,0 +1,46 @@
+/data/tmp/run10/pull/out/j8/prof-6b/6b.sqlite: graph 3086 replays 294 kernels/replay 1056
+MoE layers sampled 10878 (= replays x 37)
+launch          dur_med  gap_med dur_mean
+gate               4.51    -0.16     4.58
+topk               4.32     0.64     4.37
+align              3.01     0.45     3.05
+count_sort         1.31     0.45     1.41
+W13               54.34     0.42    52.80
+process_input      2.18     0.32     2.20
+W2                20.67     0.42    20.93
+mul_sum            3.62     0.45     3.63
+add                1.63     0.42     1.63
+AR                 4.45     0.22     6.26
+mhc_fused          6.08    -0.26     6.11
+mhc_pre            5.18    -0.03     5.19
+sum              111.30     3.33
+aux sh_W13        11.90
+aux sh_act         2.37
+aux sh_W2         12.86
+aux ends before mul_sum ends by (us): median 68.00 min 42.46
+window span (us): median 115.65 mean 115.74
+glue align+count_sort+process_input+mul_sum (dur + gap) per layer (us): 11.78
+
+/data/tmp/run10/pull/out/j8/prof-6c/6c.sqlite: graph 3086 replays 293 kernels/replay 928
+MoE layers sampled 10841 (= replays x 37)
+launch          dur_med  gap_med dur_mean
+gate               4.48    -0.19     4.55
+topk               4.29     0.64     4.31
+align              3.20     0.45     3.24
+count_sort         1.41     0.45     1.63
+W13               54.40     0.42    53.28
+process_input      2.18     0.32     2.16
+W2                20.70     0.42    21.00
+mul_sum            3.65     0.42     3.69
+add                1.57     0.42     1.57
+AR                 4.83     0.22     6.67
+mhc_fused          6.05    -0.26     6.09
+mhc_pre            5.18     0.00     5.21
+sum              111.94     3.30
+aux sh_W13        11.90
+aux sh_act         2.34
+aux sh_W2         12.80
+aux ends before mul_sum ends by (us): median 68.16 min 34.66
+window span (us): median 116.67 mean 116.97
+glue align+count_sort+process_input+mul_sum (dur + gap) per layer (us): 12.06
+
