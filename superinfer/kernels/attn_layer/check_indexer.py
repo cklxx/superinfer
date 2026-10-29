@@ -56,7 +56,7 @@ def make_cache(n_pages, gen, device):
     return view, keys
 
 
-def make_case(lens_req, next_n, native, gen, device):
+def make_case(lens_req, next_n, native, gen, device, dense=False):
     """One decode batch: requests with lengths ``lens_req``, ``next_n`` rows
     each (causal lens L - next_n + j + 1)."""
     n_req = len(lens_req)
@@ -76,7 +76,7 @@ def make_case(lens_req, next_n, native, gen, device):
         dtype=torch.int32,
     )
     cand = torch.full((t, ix.CAND_BLOCKS), -1, dtype=torch.int32)
-    for r in range(t):
+    for r in range(t if not dense else 0):
         nb = -(-int(lens[r]) // ix.CAND_BLOCK)
         if nb <= ix.CAND_BLOCKS:
             pick = torch.randperm(nb, generator=gen)
@@ -103,7 +103,8 @@ def make_case(lens_req, next_n, native, gen, device):
         rows_per_req=rows_per_req,
         lens=lens_k.to(device).reshape(-1),
         lens_cpu=lens,
-        cand=cand.to(device),
+        cand=None if dense else cand.to(device),
+        logits=torch.empty(t, max(lens_req), device=device) if dense else None,
         next_n=next_n,
         out=torch.full((t, ix.TOP_K + 16), 7, dtype=torch.int32, device=device),
     )
@@ -123,16 +124,31 @@ def reference(c):
         k = c["keys"][pages, pos % BS].double()
         s = torch.relu(qf[r] @ k.T)
         logit = (c["w"][r, :, None].double() * s).sum(0).float()
-        keep = torch.zeros(L, dtype=torch.bool, device=qf.device)
-        cb = c["cand"][r]
-        cb = cb[cb >= 0].long()
-        p = (cb[:, None] * ix.CAND_BLOCK + torch.arange(8, device=qf.device)).view(-1)
-        keep[p[p < L]] = True
+        keep = torch.ones(L, dtype=torch.bool, device=qf.device)
+        if c["cand"] is not None:
+            keep[:] = False
+            cb = c["cand"][r]
+            cb = cb[cb >= 0].long()
+            p = (cb[:, None] * ix.CAND_BLOCK + torch.arange(8, device=qf.device))
+            p = p.view(-1)
+            keep[p[p < L]] = True
         rows.append(torch.where(keep, logit, torch.full_like(logit, -float("inf"))))
     return rows
 
 
 def run(c):
+    if c["cand"] is None:
+        ix.launch_dense(
+            c["q"],
+            c["w"],
+            c["cache"],
+            c["bt"],
+            c["lens"],
+            c["logits"].shape[1],
+            c["out"],
+            c["logits"],
+        )
+        return
     ix.launch(
         c["q"],
         c["w"],
@@ -149,22 +165,32 @@ def check(c, ref, tol):
     """Errors in the kernel's logits and sets against the reference."""
     errs = []
     out = c["out"].cpu()
-    logits = ix._workspace(c["q"].device.index)[0].view(ix.MAX_TOKENS, -1).cpu()
+    dense = c["cand"] is None
+    if dense:
+        logits = c["logits"].cpu()
+    else:
+        logits = ix._workspace(c["q"].device.index)[0].view(ix.MAX_TOKENS, -1).cpu()
     worst = 0.0
     if (out[:, ix.TOP_K :] != 7).any():
         errs.append("wrote past column 512")
     for r, lr in enumerate(ref):
         lr = lr.cpu()
         band = tol * float(lr[lr != -float("inf")].abs().max()) if lr.numel() else 0
-        cand = c["cand"][r].cpu().long()
-        pos = (cand[:, None] * ix.CAND_BLOCK + torch.arange(ix.CAND_BLOCK)).view(-1)
-        live = (cand[:, None] >= 0).expand(-1, ix.CAND_BLOCK).reshape(-1)
-        live &= pos < lr.numel()
-        dead = logits[r][~live]
+        if dense:
+            pos = torch.arange(lr.numel())
+            live = torch.ones(lr.numel(), dtype=torch.bool)
+            got_l = logits[r][: lr.numel()]
+        else:
+            cand = c["cand"][r].cpu().long()
+            pos = (cand[:, None] * ix.CAND_BLOCK + torch.arange(ix.CAND_BLOCK)).view(-1)
+            live = (cand[:, None] >= 0).expand(-1, ix.CAND_BLOCK).reshape(-1)
+            live &= pos < lr.numel()
+            got_l = logits[r]
+        dead = got_l[~live]
         if (dead != -float("inf")).any():
             errs.append(f"row {r}: a non-candidate or future logit is not -inf")
         if live.any():
-            err = float((logits[r][live] - lr[pos[live]]).abs().max())
+            err = float((got_l[live] - lr[pos[live]]).abs().max())
             worst = max(worst, err / max(band / tol, 1e-30))
             if err > band:
                 errs.append(f"row {r}: logit error {err:.3g} > band {band:.3g}")
@@ -207,9 +233,16 @@ def main() -> int:
         ("short flattened", [300, 2_000, 700], 2, False),
         ("tiny native", [5], 6, True),
     ]
+    dense_cases = [
+        ("dense long", [150_000], 6),
+        ("dense mid", [40_000], 6),
+        ("dense short", [700], 4),
+        ("dense tiny", [5], 6),
+    ]
+    cases = [(*x, False) for x in cases] + [(*x, True, True) for x in dense_cases]
     ok = True
-    for name, lens_req, next_n, native in cases:
-        c = make_case(lens_req, next_n, native, gen, device)
+    for name, lens_req, next_n, native, dense in cases:
+        c = make_case(lens_req, next_n, native, gen, device, dense)
         ref = reference(c)
         run(c)
         first = c["out"].clone()

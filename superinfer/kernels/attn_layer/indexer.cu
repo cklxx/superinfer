@@ -56,9 +56,14 @@ struct Params {
   int64_t cand_st;
   int* out;  // [T, 512]
   int64_t out_st;
-  float* logits;  // [kMaxT, kRowSlots]
+  float* logits;  // [kMaxT, kRowSlots]; dense: optional [T, logits_st]
   int* ticket;    // [kMaxT]
   int T;
+  // Dense: every position of one request over the grid, `per` x kThreads a
+  // CTA, then the grid select (topk::Grid state, zero between launches).
+  int per;
+  int64_t logits_st;
+  int* grid_ws;
 };
 
 __device__ __forceinline__ void mma_f16(float (&d)[4], const uint32_t (&a)[4],
@@ -95,17 +100,14 @@ __device__ __forceinline__ const uint8_t* page_of(const Params& p, int req,
   return p.kc + int64_t(blk) * p.page_bytes;
 }
 
-__device__ void score_blocks(const Params& p, int row, int slot0) {
-  const int lane = threadIdx.x % 32;
-  const int g = lane / 4, c4 = lane % 4;
-  const int len = p.lens[row];
-  const int req = row / p.rows_per_req;
-
-  // f16 m16n8k16 A fragments: heads g, g + 8 (tile 0) and g + 16, g + 24
-  // (tile 1). The lane's 4 dims 4 c4.. of each 16-dim step stand for the
-  // fragment's k = 2 c4, 2 c4 + 1 (low pair) and 2 c4 + 8, 2 c4 + 9 (high
-  // pair); B uses the same order, so the dot product is unchanged.
-  uint32_t a[2][8][4];
+// f16 m16n8k16 A fragments of row `row`'s index Q: heads g, g + 8 (tile 0)
+// and g + 16, g + 24 (tile 1). The lane's 4 dims 4 c4.. of each 16-dim step
+// stand for the fragment's k = 2 c4, 2 c4 + 1 (low pair) and 2 c4 + 8,
+// 2 c4 + 9 (high pair); B uses the same order, so the dot product is
+// unchanged.
+__device__ __forceinline__ void q_frags(const Params& p, int row,
+                                        uint32_t (&a)[2][8][4]) {
+  const int lane = threadIdx.x % 32, g = lane / 4, c4 = lane % 4;
   const uint8_t* qr = p.q + row * p.q_st;
 #pragma unroll
   for (int mt = 0; mt < 2; ++mt)
@@ -120,8 +122,63 @@ __device__ void score_blocks(const Params& p, int row, int slot0) {
       a[mt][ks][2] = r0.y;
       a[mt][ks][3] = r8.y;
     }
+}
+
+// Logits of positions pos0 + 2 c4 + j (j = 0, 1; pos0 = 8 x block) of a row
+// with causal length len, valid on lanes g == 0; 0 past len.
+__device__ __forceinline__ void block_logits(const Params& p,
+                                             const uint32_t (&a)[2][8][4],
+                                             const float (&w)[4], int req,
+                                             int len, int pos0,
+                                             float (&out)[2]) {
+  const int lane = threadIdx.x % 32, g = lane / 4, c4 = lane % 4;
+  // B fragment: position pos0 + g, dims ks * 16 + c4 * 4.
+  const int pos = pos0 + g;
+  uint32_t b[8] = {};
+  if (pos < len) {
+    const uint8_t* kv =
+        page_of(p, req, pos) + int64_t(pos % p.bs) * kDim + c4 * 4;
+#pragma unroll
+    for (int ks = 0; ks < 8; ++ks)
+      b[ks] = __ldg(reinterpret_cast<const uint32_t*>(kv + ks * 16));
+  }
+  // This lane's output columns: positions pos0 + 2 c4 (+1).
+  float ks_[2];
+#pragma unroll
+  for (int j = 0; j < 2; ++j) {
+    const int pj = pos0 + 2 * c4 + j;
+    ks_[j] = pj < len ? __ldg(reinterpret_cast<const float*>(
+                            page_of(p, req, pj) + int64_t(p.bs) * kDim +
+                            int64_t(pj % p.bs) * 4))
+                      : 0.f;
+  }
+  float d[2][4] = {};
+#pragma unroll
+  for (int mt = 0; mt < 2; ++mt)
+#pragma unroll
+    for (int ks = 0; ks < 8; ++ks) {
+      const uint2 bf = e4m3x4_f16(b[ks]);
+      mma_f16(d[mt], a[mt][ks], bf.x, bf.y);
+    }
+#pragma unroll
+  for (int j = 0; j < 2; ++j) {
+    float s = w[0] * fmaxf(d[0][j], 0.f) + w[1] * fmaxf(d[0][j + 2], 0.f) +
+              w[2] * fmaxf(d[1][j], 0.f) + w[3] * fmaxf(d[1][j + 2], 0.f);
+#pragma unroll
+    for (int o = 4; o < 32; o <<= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
+    out[j] = s * ks_[j];
+  }
+}
+
+__device__ void score_blocks(const Params& p, int row, int slot0) {
+  const int lane = threadIdx.x % 32;
+  const int g = lane / 4, c4 = lane % 4;
+  const int len = p.lens[row];
+  const int req = row / p.rows_per_req;
+  uint32_t a[2][8][4];
+  q_frags(p, row, a);
   const float* wr = p.w + row * p.w_st;
-  const float w0 = wr[g], w1 = wr[g + 8], w2 = wr[g + 16], w3 = wr[g + 24];
+  const float w[4] = {wr[g], wr[g + 8], wr[g + 16], wr[g + 24]};
   float* lr = p.logits + int64_t(row) * kRowSlots;
 
 #pragma unroll 2
@@ -132,49 +189,14 @@ __device__ void score_blocks(const Params& p, int row, int slot0) {
       if (lane < kCandBlock) lr[slot * kCandBlock + lane] = -INFINITY;
       continue;
     }
-    // B fragment: position cb * 8 + g, dims ks * 16 + c4 * 4.
-    const int pos = cb * kCandBlock + g;
-    uint32_t b[8] = {};
-    if (pos < len) {
-      const uint8_t* kv =
-          page_of(p, req, pos) + int64_t(pos % p.bs) * kDim + c4 * 4;
-#pragma unroll
-      for (int ks = 0; ks < 8; ++ks)
-        b[ks] = __ldg(reinterpret_cast<const uint32_t*>(kv + ks * 16));
-    }
-    // This lane's output columns: positions cb * 8 + 2 c4 (+1).
-    float ks_[2];
-#pragma unroll
-    for (int j = 0; j < 2; ++j) {
-      const int pj = cb * kCandBlock + 2 * c4 + j;
-      ks_[j] = pj < len ? __ldg(reinterpret_cast<const float*>(
-                              page_of(p, req, pj) + int64_t(p.bs) * kDim +
-                              int64_t(pj % p.bs) * 4))
-                        : 0.f;
-    }
-    float d[2][4] = {};
-#pragma unroll
-    for (int mt = 0; mt < 2; ++mt)
-#pragma unroll
-      for (int ks = 0; ks < 8; ++ks) {
-        const uint2 bf = e4m3x4_f16(b[ks]);
-        mma_f16(d[mt], a[mt][ks], bf.x, bf.y);
-      }
     float s[2];
-#pragma unroll
-    for (int j = 0; j < 2; ++j) {
-      s[j] = w0 * fmaxf(d[0][j], 0.f) + w1 * fmaxf(d[0][j + 2], 0.f) +
-             w2 * fmaxf(d[1][j], 0.f) + w3 * fmaxf(d[1][j + 2], 0.f);
-#pragma unroll
-      for (int o = 4; o < 32; o <<= 1)
-        s[j] += __shfl_xor_sync(0xffffffffu, s[j], o);
-    }
+    block_logits(p, a, w, req, len, cb * kCandBlock, s);
     if (g == 0) {
 #pragma unroll
       for (int j = 0; j < 2; ++j) {
         const int col = 2 * c4 + j;
         lr[slot * kCandBlock + col] =
-            cb * kCandBlock + col < len ? s[j] * ks_[j] : -INFINITY;
+            cb * kCandBlock + col < len ? s[j] : -INFINITY;
       }
     }
   }
@@ -217,6 +239,57 @@ __global__ void __launch_bounds__(kThreads) indexer_kernel(const Params p) {
   __threadfence();
   select_top(p, row, keys);
   if (threadIdx.x == 0) p.ticket[row] = 0;
+}
+
+// Dense: CTA c holds positions [c, c + 1) x span of each of the T rows in
+// shared memory as top-k keys (0 past a row's length); warp r < T scores row
+// r.
+__global__ void __launch_bounds__(kThreads, 1) dense_kernel(const Params p) {
+  extern __shared__ __align__(16) uint32_t keys[];
+  __shared__ topk::Smem<kMaxT> s;
+  const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+  const int g = lane / 4, c4 = lane % 4;
+  const int span = p.per * kThreads, base = blockIdx.x * span;
+  auto key_at = [&](int r, int j) -> uint32_t& {
+    return keys[(r * p.per + j % p.per) * kThreads + j / p.per];
+  };
+  if (warp < p.T) {
+    const int len = p.lens[warp];
+    uint32_t a[2][8][4];
+    q_frags(p, warp, a);
+    const float* wr = p.w + warp * p.w_st;
+    const float w[4] = {wr[g], wr[g + 8], wr[g + 16], wr[g + 24]};
+    for (int pos0 = base; pos0 < base + span; pos0 += 8) {
+      float l[2] = {0.f, 0.f};
+      if (pos0 < len) block_logits(p, a, w, 0, len, pos0, l);
+      if (g == 0) {
+#pragma unroll
+        for (int j = 0; j < 2; ++j) {
+          const int pos = pos0 + 2 * c4 + j;
+          key_at(warp, pos - base) = pos < len ? topk::order_key(l[j]) : 0u;
+          if (p.logits && pos < len)
+            p.logits[warp * p.logits_st + pos] = l[j];
+        }
+      }
+    }
+  }
+  __syncthreads();
+  topk::Grid grid;
+  grid.n = gridDim.x;
+  grid.rank = blockIdx.x;
+  grid.hist = p.grid_ws;
+  grid.bar = grid.hist + topk::kPasses * kMaxT * 256;
+  grid.counts = grid.bar + 2;
+  const int km[kMaxT] = {kTopK, kTopK, kTopK, kTopK,
+                         kTopK, kTopK, kTopK, kTopK};
+  topk::select<kMaxT, kThreads, kWarps>(
+      keys, p.per, km, grid, s,
+      [&](int r, int e, int at) { p.out[r * p.out_st + at] = base + e; },
+      p.T);
+  if (blockIdx.x == 0)
+    for (int r = 0; r < p.T; ++r)
+      for (int i = s.k[r] + threadIdx.x; i < kTopK; i += kThreads)
+        p.out[r * p.out_st + i] = -1;
 }
 
 void run(torch::Tensor q, torch::Tensor w, torch::Tensor kv_cache,
@@ -275,6 +348,76 @@ void run(torch::Tensor q, torch::Tensor w, torch::Tensor kv_cache,
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+void run_dense(torch::Tensor q, torch::Tensor w, torch::Tensor kv_cache,
+               torch::Tensor block_table, torch::Tensor lens, int64_t max_len,
+               torch::Tensor out, torch::Tensor grid_ws,
+               c10::optional<torch::Tensor> logits) {
+  const int T = q.size(0);
+  TORCH_CHECK(1 <= T && T <= kMaxT, "indexer: 1..8 rows");
+  TORCH_CHECK(q.scalar_type() == at::kFloat8_e4m3fn && q.size(1) == kHeads &&
+              q.size(2) == kDim && q.stride(2) == 1 && q.stride(1) == kDim);
+  TORCH_CHECK(w.scalar_type() == at::kFloat && w.size(0) >= T &&
+              w.size(1) == kHeads && w.stride(1) == 1);
+  TORCH_CHECK(kv_cache.scalar_type() == at::kByte && kv_cache.dim() == 3 &&
+              kv_cache.size(2) == kDim + 4);
+  TORCH_CHECK(block_table.scalar_type() == at::kInt &&
+              block_table.stride(1) == 1);
+  TORCH_CHECK(lens.scalar_type() == at::kInt && lens.numel() >= T &&
+              lens.is_contiguous());
+  TORCH_CHECK(out.scalar_type() == at::kInt && out.size(0) >= T &&
+              out.size(1) >= kTopK && out.stride(1) == 1);
+  TORCH_CHECK(grid_ws.scalar_type() == at::kInt && grid_ws.is_contiguous());
+
+  const c10::cuda::CUDAGuard guard(q.device());
+  const int dev = q.get_device();
+  static int sms[64] = {}, smem_max[64] = {};
+  if (!sms[dev]) {
+    C10_CUDA_CHECK(
+        cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev));
+    C10_CUDA_CHECK(cudaDeviceGetAttribute(
+        &smem_max[dev], cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
+    cudaFuncAttributes fa;
+    C10_CUDA_CHECK(cudaFuncGetAttributes(&fa, dense_kernel));
+    smem_max[dev] -= int(fa.sharedSizeBytes);
+    C10_CUDA_CHECK(cudaFuncSetAttribute(
+        dense_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+        smem_max[dev]));
+  }
+  const int n = sms[dev];
+  Params p{};
+  p.q = reinterpret_cast<const uint8_t*>(q.data_ptr());
+  p.q_st = q.stride(0);
+  p.w = w.data_ptr<float>();
+  p.w_st = w.stride(0);
+  p.kc = kv_cache.data_ptr<uint8_t>();
+  p.page_bytes = kv_cache.stride(0);
+  p.bs = kv_cache.size(1);
+  p.bt = block_table.data_ptr<int>();
+  p.bt_st = block_table.stride(0);
+  p.rows_per_req = T;
+  p.lens = lens.data_ptr<int>();
+  p.out = out.data_ptr<int>();
+  p.out_st = out.stride(0);
+  p.T = T;
+  p.per = int(std::max<int64_t>(1, (max_len + int64_t(n) * kThreads - 1) /
+                                       (int64_t(n) * kThreads)));
+  const int smem = T * p.per * kThreads * 4;
+  TORCH_CHECK(smem <= smem_max[dev], "indexer: rows too long for the grid");
+  TORCH_CHECK(grid_ws.numel() >= int64_t(topk::grid_ints(n, kMaxT)));
+  p.grid_ws = grid_ws.data_ptr<int>();
+  if (logits.has_value()) {
+    TORCH_CHECK(logits->scalar_type() == at::kFloat && logits->size(0) >= T &&
+                logits->size(1) >= max_len && logits->stride(1) == 1);
+    p.logits = logits->data_ptr<float>();
+    p.logits_st = logits->stride(0);
+  }
+  dense_kernel<<<n, kThreads, smem, c10::cuda::getCurrentCUDAStream()>>>(p);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
 }  // namespace attn_indexer
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("run", &attn_indexer::run); }
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("run", &attn_indexer::run);
+  m.def("run_dense", &attn_indexer::run_dense);
+}
