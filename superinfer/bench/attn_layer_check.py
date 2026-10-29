@@ -306,18 +306,27 @@ class AttnLayerCheck:
         return res
 
     def _attn_plan(self, attn) -> dict:
-        """The FlashMLA plan this layer's decode used: object id and a hash of
-        its tensors."""
+        """The FlashMLA plan this layer's decode used: object id, a hash of its
+        tensors and the planner's inputs (SWA and compressed key counts)."""
         from vllm.forward_context import get_forward_context
 
         md = get_forward_context().attn_metadata[attn.swa_cache_layer.prefix]
         sched = {0: md.tile_sched_swaonly, 1: md.tile_sched_c1a, 2: md.tile_sched_c2a}[
             attn.compress_ratio
         ]
+        # DecodingSchedMeta's 8th int is padding the planner never writes
+        # (FlashMLA kernels/params.h:20), so it is left out of the hash.
+        meta = sched.tile_scheduler_metadata.view(-1, 8)[:, :7]
         h = hashlib.sha1()
-        for t in (sched.tile_scheduler_metadata, sched.num_splits):
-            h.update(t.cpu().numpy().tobytes())
-        return {"object": id(sched), "hash": h.hexdigest()}
+        for t in (meta, sched.num_splits):
+            h.update(t.contiguous().cpu().numpy().tobytes())
+        lens = [md.decode_swa_lens[:ROWS].tolist()]
+        if attn.compress_ratio:
+            # What compute_global_topk_indices_and_lens hands the planner.
+            top = attn.topk_indices_buffer[:ROWS]
+            valid = md.is_valid_token[:ROWS]
+            lens.append(((top >= 0).sum(-1) * valid).tolist())
+        return {"object": id(sched), "hash": h.hexdigest(), "lens": lens}
 
     def _attn_time(self, fn, attn, positions, hidden_states) -> dict:
         import torch
@@ -462,16 +471,19 @@ def check_plans(results: list[dict]) -> bool:
     """Every layer of a type and step must get one bitwise-identical plan."""
     plans: dict[tuple, set] = {}
     objects: dict[tuple, set] = {}
+    inputs: dict[tuple, set] = {}
     for r in results:
         if r["candidate"] != results[0]["candidate"]:
             continue
         key = (r["rank"], r["step"], r["type"].rstrip("is"))
         plans.setdefault(key, set()).add(r["plan"]["hash"])
         objects.setdefault(key, set()).add(r["plan"]["object"])
+        inputs.setdefault(key, set()).add(str(r["plan"].get("lens")))
     for key in sorted(plans):
         print(
             f"plans rank {key[0]} step {key[1]} type {key[2]}: "
-            f"{len(plans[key])} distinct, {len(objects[key])} planner runs"
+            f"{len(plans[key])} distinct, {len(objects[key])} planner runs, "
+            f"{len(inputs[key])} distinct planner inputs"
         )
     return all(len(h) == 1 for h in plans.values())
 
