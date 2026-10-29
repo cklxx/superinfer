@@ -1,0 +1,3 @@
+# 4070 Ti SUPER: SI_MOE_DIAG=SI_STAMPS,SI_NOCOMPUTE python superinfer/kernels/moe_gemm/stream_stamps.py 36:36
+w13: warps 1056 SMs 66  start 0.0..0.0  stream-start p50 12.3 max 17.4  end p10 196.6 p50 209.9 p90 216.1 max 219.1 us  0.491 TB/s
+w2: warps 1056 SMs 66  start 227.3..227.3  stream-start p50 228.4 max 228.4  end p10 321.5 p50 327.7 p90 329.7 max 331.8 us  0.491 TB/s

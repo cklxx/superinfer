@@ -1,0 +1,9 @@
+# MUTANT (w13_ring seek uses slab ig instead of 2*ig): SI_MOE_STAGES=5 SI_MOE_STAGES2=5 SI_MOE_MINB=3 check_dock.py
+installed /data/tmp/img/rootfs/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/fused_moe/experts/fused_humming_moe.py has no hook: running the tree's copy
+kernel: stream.cu
+tokens=1 D=6 ids=torch.int32 taken=True ours~ref 1.28e+00 humming~ref 6.06e-03 tol 1.0e-02 FAIL
+tokens=2 D=12 ids=torch.int32 taken=True ours~ref 9.26e-01 humming~ref 6.75e-05 tol 1.0e-02 FAIL
+tokens=6 D=21 ids=torch.int32 taken=True ours~ref 6.55e-01 humming~ref 9.74e-05 tol 1.0e-02 FAIL
+tokens=8 D=32 ids=torch.int64 taken=True ours~ref 3.95e-01 humming~ref 2.68e-04 tol 1.0e-02 FAIL
+tokens=9 D=32 ids=torch.int32 taken=False ours~ref 2.66e-03 humming~ref 2.66e-03 tol 1.0e-02 ok
+MOE-DOCK-CHECK FAIL

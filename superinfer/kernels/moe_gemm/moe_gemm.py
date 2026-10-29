@@ -107,20 +107,158 @@ def routed(w13, s13, w2, s2, scratch, *, num_experts, intermediate, swiglu_limit
     return fn
 
 
-def make_ours(raw, *, hidden, intermediate, num_experts, top_k, swiglu_limit, device):
+def _humming_layer(raw, hidden, intermediate, num_experts, device):
     spec = importlib.util.spec_from_file_location(
         "moe_gemm_bench", os.path.join(HERE, "../../bench/moe_gemm_bench.py")
     )
     bench = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bench)
     raw = {k: v.clone() for k, v in raw.items()}
-    _, layer = bench.build_humming(raw, num_experts, hidden, intermediate, device)
+    return bench.build_humming(raw, num_experts, hidden, intermediate, device)[1]
+
+
+def make_ours(raw, *, hidden, intermediate, num_experts, top_k, swiglu_limit, device):
+    layer = _humming_layer(raw, hidden, intermediate, num_experts, device)
     return routed(
         layer.w13_weight,
         layer.w13_weight_scale,
         layer.w2_weight,
         layer.w2_weight_scale,
         make_scratch(hidden, intermediate, device),
+        num_experts=num_experts,
+        intermediate=intermediate,
+        swiglu_limit=swiglu_limit,
+    )
+
+
+# Streaming variant (stream.cu): SI_MOE_BATCH / SI_MOE_BATCH2 (K groups per
+# warp load batch in W13 / W2, 4 / 2), SI_MOE_STAGES / SI_MOE_STAGES2 (per-warp
+# cp.async ring depth instead of register batches, 0 = off), SI_MOE_MINB
+# (launch-bounds min CTAs per SM, 2), SI_MOE_SMS (SMs the grids are sized for),
+# SI_MOE_GRID13 / SI_MOE_GRID2 (override the SMs x occupancy grids).
+STREAM_KNOBS = {
+    name: int(os.environ.get(f"SI_MOE_{name[3:]}", default))
+    for name, default in (
+        ("SI_BATCH", 4),
+        ("SI_BATCH2", 2),
+        ("SI_MINB", 2),
+        ("SI_STAGES", 0),
+        ("SI_STAGES2", 0),
+    )
+}
+# Diagnostics only: SI_MOE_DIAG=SI_NOCOMPUTE (wrong outputs), SI_STAMPS.
+DIAG = [d for d in os.environ.get("SI_MOE_DIAG", "").split(",") if d]
+STREAM_THREADS, STREAM_CHUNKS, STREAM_PARTIAL = 256, 4, MAX_TOKENS * FRAG_ROWS
+STREAM_HIDDEN = STREAM_CHUNKS * 1280
+
+_stream_ext = None
+
+
+def load_stream_extension():
+    global _stream_ext
+    if _stream_ext is None:
+        from torch.utils.cpp_extension import load
+
+        _stream_ext = load(
+            name="superinfer_moe_stream_"
+            + "_".join(map(str, [*STREAM_KNOBS.values(), *DIAG])),
+            sources=[os.path.join(HERE, "stream.cu")],
+            extra_cuda_cflags=[
+                "-O3",
+                "-gencode=arch=compute_90a,code=sm_90a",
+                "-gencode=arch=compute_89,code=sm_89",
+                *(f"-D{k}={v}" for k, v in STREAM_KNOBS.items()),
+                *(f"-D{d}" for d in DIAG),
+            ],
+        )
+    return _stream_ext
+
+
+def stream_grids(device):
+    ext = load_stream_extension()
+    sms = int(
+        os.environ.get(
+            "SI_MOE_SMS", torch.cuda.get_device_properties(device).multi_processor_count
+        )
+    )
+    blocks13, blocks2 = ext.occupancy()
+    grid13 = sms * blocks13 // STREAM_CHUNKS * STREAM_CHUNKS
+    grid13 = int(os.environ.get("SI_MOE_GRID13", grid13))
+    grid2 = int(os.environ.get("SI_MOE_GRID2", sms * blocks2))
+    return grid13, grid2
+
+
+def _unit_slots(total_max, warps, unit_len):
+    length = -(-total_max // warps)
+    return -(-length // unit_len) + 1
+
+
+def make_stream_scratch(hidden, intermediate, num_experts, device):
+    grid13, grid2 = stream_grids(device)
+    max_union = min(MAX_SLOTS, num_experts)
+    warps13 = grid13 // STREAM_CHUNKS * 8
+    warps2 = grid2 * 8
+    groups13 = hidden // STREAM_CHUNKS // 32
+    slots13 = _unit_slots(
+        max_union * 2 * intermediate // FRAG_ROWS * groups13, warps13, groups13
+    )
+    groups2 = intermediate // 32
+    slots2 = _unit_slots(max_union * hidden // FRAG_ROWS * groups2, warps2, groups2)
+    part13 = torch.empty(
+        STREAM_CHUNKS * warps13 * slots13 * STREAM_PARTIAL,
+        dtype=torch.float32,
+        device=device,
+    )
+    part2 = torch.empty(
+        warps2 * slots2 * STREAM_PARTIAL, dtype=torch.float32, device=device
+    )
+    hfrag = torch.empty(
+        MAX_SLOTS * groups2 * 32 * 8, dtype=torch.float16, device=device
+    )
+    return part13, part2, hfrag, grid13, grid2
+
+
+def routed_stream(
+    w13, s13, w2, s2, scratch, *, num_experts, intermediate, swiglu_limit
+):
+    """stream.cu's fn(hidden_states, topk_weights, topk_ids, out)."""
+    ext = load_stream_extension()
+    part13, part2, hfrag, grid13, grid2 = scratch
+
+    def fn(hidden_states, topk_weights, topk_ids, out):
+        ext.forward(
+            hidden_states,
+            topk_weights,
+            topk_ids,
+            w13,
+            s13,
+            w2,
+            s2,
+            part13,
+            part2,
+            hfrag,
+            out,
+            num_experts,
+            intermediate,
+            swiglu_limit,
+            grid13,
+            grid2,
+            PDL,
+        )
+
+    return fn
+
+
+def make_ours_stream(
+    raw, *, hidden, intermediate, num_experts, top_k, swiglu_limit, device
+):
+    layer = _humming_layer(raw, hidden, intermediate, num_experts, device)
+    return routed_stream(
+        layer.w13_weight,
+        layer.w13_weight_scale,
+        layer.w2_weight,
+        layer.w2_weight_scale,
+        make_stream_scratch(hidden, intermediate, num_experts, device),
         num_experts=num_experts,
         intermediate=intermediate,
         swiglu_limit=swiglu_limit,

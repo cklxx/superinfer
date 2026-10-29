@@ -8,9 +8,10 @@ weighted sum, reading Humming's own packed weights (no second copy).
 before the profile run, so the extension build and the scratch shared by
 every layer of the device are counted there. ``apply`` asks ``Dock.apply``
 first; on False nothing was written and stock Humming runs. ``routed_fn``
-offers the same path to a caller that owns the MoE forward. Each process logs
-its first taken call per token count; under CUDA graphs that is the capture,
-so the graphs replay the docked kernel.
+offers the same path to a caller that owns the MoE forward. With
+SUPERINFER_MOE_GEMM_STREAM=1 as well, the call runs stream.cu instead. Each
+process logs its first taken call per token count; under CUDA graphs that
+is the capture, so the graphs replay the docked kernel.
 """
 
 import os
@@ -24,10 +25,13 @@ from vllm.logger import init_logger
 logger = init_logger("vllm.superinfer.moe_gemm.dock")  # under vLLM's handler
 
 ENABLED = os.environ.get("SUPERINFER_MOE_GEMM", "0") == "1"
+STREAM = os.environ.get("SUPERINFER_MOE_GEMM_STREAM", "0") == "1"
 
 
 @cache
-def _scratch(hidden, intermediate, device):
+def _scratch(hidden, intermediate, num_experts, device):
+    if STREAM:
+        return moe_gemm.make_stream_scratch(hidden, intermediate, num_experts, device)
     return moe_gemm.make_scratch(hidden, intermediate, device)
 
 
@@ -73,12 +77,19 @@ class Dock:
             and self.intermediate == moe_gemm.INTERMEDIATE
             and self.hidden % moe_gemm.CHUNK13 == 0
             and self.hidden % moe_gemm.ROWS2 == 0
+            and (not STREAM or self.hidden == moe_gemm.STREAM_HIDDEN)
         )
         self.taken = 0
         if self.ok:
-            moe_gemm.load_extension()
             device = torch.device("cuda", torch.accelerator.current_device_index())
-            self.scratch = _scratch(self.hidden, self.intermediate, device)
+            self.scratch = _scratch(
+                self.hidden, self.intermediate, self.num_experts, device
+            )
+            self.forward = (
+                moe_gemm.load_stream_extension()
+                if STREAM
+                else moe_gemm.load_extension()
+            ).forward
 
     def takes(self, hidden_states, topk_weights, topk_ids, output):
         tokens = hidden_states.size(0)
@@ -86,6 +97,7 @@ class Dock:
             self.ok
             and 1 <= tokens <= moe_gemm.MAX_TOKENS
             and topk_ids.numel() <= moe_gemm.MAX_SLOTS
+            and topk_ids.size(-1) <= moe_gemm.MAX_TOKENS
             and hidden_states.dtype == torch.bfloat16
             and topk_ids.dtype in (torch.int32, torch.int64)
             and topk_weights.dtype == torch.float32
@@ -116,25 +128,18 @@ class Dock:
             return False
         self.taken += 1
         logger.info_once(
-            "SUPERINFER_MOE_GEMM dock took a call: moe_gemm.cu, %d tokens, device %s",
+            "SUPERINFER_MOE_GEMM dock took a call: %s, %d tokens, device %s",
+            "stream.cu" if STREAM else "moe_gemm.cu",
             hidden_states.size(0),
             hidden_states.device,
         )
-        moe_gemm.load_extension().forward(
-            hidden_states,
-            topk_weights,
-            topk_ids,
-            w1,
-            w1_scale,
-            w2,
-            w2_scale,
-            *self.scratch,
-            output,
-            self.num_experts,
-            self.intermediate,
-            self.limit,
-            moe_gemm.PDL,
-        )
+        args = (hidden_states, topk_weights, topk_ids, w1, w1_scale, w2, w2_scale)
+        sizes = (self.num_experts, self.intermediate, self.limit)
+        if STREAM:
+            *buffers, grid13, grid2 = self.scratch
+            self.forward(*args, *buffers, output, *sizes, grid13, grid2, moe_gemm.PDL)
+        else:
+            self.forward(*args, *self.scratch, output, *sizes, moe_gemm.PDL)
         return True
 
 

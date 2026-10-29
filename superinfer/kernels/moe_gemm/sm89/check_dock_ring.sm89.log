@@ -1,0 +1,9 @@
+# 4070 Ti SUPER: SI_MOE_STAGES=5 SI_MOE_STAGES2=5 SI_MOE_MINB=3 SUPERINFER_MOE_GEMM=1 SUPERINFER_MOE_GEMM_STREAM=1 check_dock.py
+installed /data/tmp/img/rootfs/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/fused_moe/experts/fused_humming_moe.py has no hook: running the tree's copy
+kernel: stream.cu
+tokens=1 D=6 ids=torch.int32 taken=True ours~ref 1.83e-05 humming~ref 5.53e-03 tol 1.0e-02 ok
+tokens=2 D=12 ids=torch.int32 taken=True ours~ref 1.45e-05 humming~ref 1.45e-05 tol 1.0e-02 ok
+tokens=6 D=21 ids=torch.int32 taken=True ours~ref 1.75e-04 humming~ref 1.28e-04 tol 1.0e-02 ok
+tokens=8 D=32 ids=torch.int64 taken=True ours~ref 2.32e-05 humming~ref 2.51e-05 tol 1.0e-02 ok
+tokens=9 D=32 ids=torch.int32 taken=False ours~ref 2.89e-03 humming~ref 2.90e-03 tol 1.0e-02 ok
+MOE-DOCK-CHECK PASS

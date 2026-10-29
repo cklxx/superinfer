@@ -14,6 +14,8 @@ the installed vLLM predates the hook (local image), the tree's
 
     SUPERINFER_MOE_GEMM=1 python superinfer/kernels/moe_gemm/check_dock.py
 
+SUPERINFER_MOE_GEMM_STREAM=1 as well checks the stream.cu path.
+
 Prints ``MOE-DOCK-CHECK PASS`` / ``FAIL``; exits 0 on PASS.
 """
 
@@ -59,6 +61,7 @@ def main():
     docked = experts.superinfer_dock
     layer_fn = dock.routed_fn(layer)
     passed = docked is not None and docked.ok and layer_fn is not None
+    print(f"kernel: {'stream.cu' if dock.STREAM else 'moe_gemm.cu'}")
     vllm_config = VllmConfig()
     for tokens, distinct, id_dtype in CASES:
         topk_ids, topk_weights = bench.make_routing(
