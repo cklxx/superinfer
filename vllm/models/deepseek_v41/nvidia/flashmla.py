@@ -76,10 +76,18 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
         hidden_states: torch.Tensor,
         llama_4_scaling: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        if self.use_layer_kernel:
+        if self.use_back_half:
             from superinfer.kernels.attn_layer import back_half
 
-            return back_half.layer_forward(self, positions, hidden_states)
+            if not back_half.decode_step(self, hidden_states.shape[0]):
+                # Prefill and mixed steps: vLLM's layer with no wrapper.
+                self.use_back_half = False
+                try:
+                    return super().forward(positions, hidden_states, llama_4_scaling)
+                finally:
+                    self.use_back_half = True
+            if self.use_layer_kernel:
+                return back_half.layer_forward(self, positions, hidden_states)
         return super().forward(positions, hidden_states, llama_4_scaling)
 
     def _o_proj(self, attn_out: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
