@@ -1,0 +1,6 @@
+tokens=1 D=6 ids=torch.int32 taken=True ours~ref 0.00e+00 humming~ref 5.09e-03 tol 1.0e-02 ok
+tokens=2 D=12 ids=torch.int32 taken=True ours~ref 3.29e-06 humming~ref 1.36e-05 tol 1.0e-02 ok
+tokens=6 D=21 ids=torch.int32 taken=True ours~ref 2.37e-05 humming~ref 2.06e-05 tol 1.0e-02 ok
+tokens=8 D=32 ids=torch.int64 taken=True ours~ref 8.96e-05 humming~ref 7.42e-05 tol 1.0e-02 ok
+tokens=9 D=32 ids=torch.int32 taken=False ours~ref 8.74e-05 humming~ref 8.74e-05 tol 1.0e-02 ok
+MOE-DOCK-CHECK PASS

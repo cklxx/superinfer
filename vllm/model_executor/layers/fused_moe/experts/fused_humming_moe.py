@@ -4,6 +4,7 @@
 
 import json
 import math
+import os
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -81,6 +82,10 @@ if TYPE_CHECKING:
 
 
 logger = init_logger(__name__)
+
+# Opt-in: superinfer's two-launch decode kernel takes the routed experts of
+# eligible calls (superinfer/kernels/moe_gemm/dock.py).
+_SUPERINFER_MOE_GEMM = os.environ.get("SUPERINFER_MOE_GEMM", "0") == "1"
 
 
 def _is_supported_wna16_weight_key(weight_key: QuantKey | None) -> bool:
@@ -672,6 +677,18 @@ class HummingExpertsBase(mk.FusedMoEExpertsModular):
 
 
 class HummingIndexedExperts(HummingExpertsBase):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.superinfer_dock = None
+        if _SUPERINFER_MOE_GEMM:
+            from superinfer.kernels.moe_gemm import dock
+
+            self.superinfer_dock = dock.Dock(
+                self.moe_config,
+                self.humming_configs,
+                self.activation_config.clamp_limit,
+            )
+
     def finalize_weight_and_reduce_impl(self) -> mk.TopKWeightAndReduce:
         return TopKWeightAndReduceNoOP()
 
@@ -787,6 +804,19 @@ class HummingIndexedExperts(HummingExpertsBase):
         assert not apply_router_weight_on_input
 
         hidden_states = hidden_states.view(-1, hidden_states.size(-1))
+        if self.superinfer_dock is not None and self.superinfer_dock.apply(
+            output,
+            hidden_states,
+            w1,
+            w2,
+            self.quant_config.w1_scale,
+            self.quant_config.w2_scale,
+            topk_weights,
+            topk_ids,
+            expert_map,
+            a1q_scale,
+        ):
+            return
         buffers = self.prepare_buffers(
             workspace13,
             workspace2,

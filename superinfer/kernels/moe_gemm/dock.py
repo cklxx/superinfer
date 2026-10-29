@@ -1,0 +1,187 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""With SUPERINFER_MOE_GEMM=1, vLLM's Humming routed experts run moe_gemm.cu
+for decode-sized calls: two launches in place of align, W13, act, W2 and the
+weighted sum, reading Humming's own packed weights (no second copy).
+
+``HummingIndexedExperts`` builds a ``Dock`` at construction, which happens
+before the profile run, so the extension build and the scratch shared by
+every layer of the device are counted there. ``apply`` asks ``Dock.apply``
+first; on False nothing was written and stock Humming runs. ``routed_fn``
+offers the same path to a caller that owns the MoE forward.
+"""
+
+import os
+from functools import cache
+
+import torch
+
+from superinfer.kernels.moe_gemm import moe_gemm
+
+ENABLED = os.environ.get("SUPERINFER_MOE_GEMM", "0") == "1"
+
+
+@cache
+def _scratch(hidden, intermediate, device):
+    return moe_gemm.make_scratch(hidden, intermediate, device)
+
+
+def _layout_ok(configs):
+    """Humming's MXFP4 x 16-bit-activation layout, the one the kernel reads."""
+    if set(configs) != {"w13", "w2"}:
+        return False
+    return all(
+        c.a_dtype.num_bits == 16
+        and str(c.b_dtype) == "float4e2m1"
+        and str(c.bs_dtype) == "float8e8m0"
+        and c.weight_scale_group_size == 32
+        and not c.weight_scale_group_size_n
+        and c.weight_scale_2_type.value == "none"
+        and not c.use_fused_e8m0_scale
+        and not c.has_zero_point
+        and not c.has_bias
+        and not c.use_packed_k_layout
+        and not c.use_raw_weight
+        and not c.use_flat_weight
+        and not c.use_ldmatrix_dequant
+        and not c.use_native_dequant
+        for c in configs.values()
+    )
+
+
+class Dock:
+    def __init__(self, moe_config, humming_configs, swiglu_limit):
+        from vllm.model_executor.layers.fused_moe.activation import MoEActivation
+        from vllm.platforms import current_platform
+
+        self.hidden = moe_config.hidden_dim
+        self.intermediate = moe_config.intermediate_size_per_partition
+        self.num_experts = moe_config.num_experts
+        self.limit = swiglu_limit
+        self.ok = (
+            swiglu_limit is not None
+            and _layout_ok(humming_configs)
+            and current_platform.get_device_capability().to_int() in (89, 90)
+            and moe_config.activation == MoEActivation.SILU
+            and moe_config.in_dtype == torch.bfloat16
+            and moe_config.num_local_experts == self.num_experts
+            and self.intermediate == moe_gemm.INTERMEDIATE
+            and self.hidden % moe_gemm.CHUNK13 == 0
+            and self.hidden % moe_gemm.ROWS2 == 0
+        )
+        self.taken = 0
+        if self.ok:
+            moe_gemm.load_extension()
+            device = torch.device("cuda", torch.accelerator.current_device_index())
+            self.scratch = _scratch(self.hidden, self.intermediate, device)
+
+    def takes(self, hidden_states, topk_weights, topk_ids, output):
+        tokens = hidden_states.size(0)
+        return (
+            self.ok
+            and 1 <= tokens <= moe_gemm.MAX_TOKENS
+            and topk_ids.numel() <= moe_gemm.MAX_SLOTS
+            and hidden_states.dtype == torch.bfloat16
+            and topk_ids.dtype in (torch.int32, torch.int64)
+            and topk_weights.dtype == torch.float32
+            and output.shape == hidden_states.shape
+            and output.dtype == torch.bfloat16
+            and hidden_states.is_contiguous()
+            and output.is_contiguous()
+            and topk_ids.is_contiguous()
+            and topk_weights.is_contiguous()
+        )
+
+    def apply(
+        self,
+        output,
+        hidden_states,
+        w1,
+        w2,
+        w1_scale,
+        w2_scale,
+        topk_weights,
+        topk_ids,
+        expert_map,
+        a1q_scale,
+    ):
+        if expert_map is not None or a1q_scale is not None:
+            return False
+        if not self.takes(hidden_states, topk_weights, topk_ids, output):
+            return False
+        self.taken += 1
+        moe_gemm.load_extension().forward(
+            hidden_states,
+            topk_weights,
+            topk_ids,
+            w1,
+            w1_scale,
+            w2,
+            w2_scale,
+            *self.scratch,
+            output,
+            self.num_experts,
+            self.intermediate,
+            self.limit,
+            moe_gemm.PDL,
+        )
+        return True
+
+
+def routed_fn(layer):
+    """fn(hidden_states, topk_weights, topk_ids, out) -> bool for a FusedMoE
+    layer whose weights Humming converted; False means not taken, untouched.
+    """
+    if getattr(layer, "humming_configs", None) is None:
+        return None
+    dock = Dock(layer.moe_config, layer.humming_configs, layer.moe_config.swiglu_limit)
+    if not dock.ok:
+        return None
+
+    def fn(hidden_states, topk_weights, topk_ids, out):
+        return dock.apply(
+            out,
+            hidden_states,
+            layer.w13_weight,
+            layer.w2_weight,
+            layer.w13_weight_scale,
+            layer.w2_weight_scale,
+            topk_weights,
+            topk_ids,
+            None,
+            None,
+        )
+
+    return fn
+
+
+def layer_check_candidate(reference, vllm_config, max_rows):
+    """superinfer/bench/moe_layer_check.py factory: the stock MoE module with
+    the dock switched on for the candidate's calls only.
+    """
+    experts = reference.routed.quant_method.moe_kernel.fused_experts
+    if not hasattr(experts, "superinfer_dock"):
+        raise RuntimeError(f"{type(experts).__name__} has no superinfer dock hook")
+    dock = Dock(
+        experts.moe_config,
+        experts.humming_configs,
+        experts.activation_config.clamp_limit,
+    )
+    if not dock.ok:
+        raise RuntimeError("the dock does not take this layer")
+    text_ids = torch.zeros(
+        max_rows, dtype=torch.int64, device=reference.routed.w13_weight.device
+    )
+
+    def call(x):
+        taken = dock.taken
+        experts.superinfer_dock = dock
+        try:
+            out = reference.moe(x, text_ids[: x.shape[0]])
+        finally:
+            experts.superinfer_dock = None
+        if x.shape[0] <= moe_gemm.MAX_TOKENS and dock.taken == taken:
+            raise RuntimeError(f"the dock did not take M={x.shape[0]}")
+        return out
+
+    return call
