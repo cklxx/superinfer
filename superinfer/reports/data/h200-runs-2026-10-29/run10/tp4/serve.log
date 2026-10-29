@@ -1,0 +1,17 @@
+08:58:58 == 0-overlay
+ALIGN-NODE PASS
+08:59:02 1-on: serve (flag 1, A/B steps 8)
+09:02:12 1-on: agentx conc1 900s
+09:18:02 1-on: agentx rc=0
+Mean acceptance length: 3.70
+(Worker_TP0 pid=34187) INFO 10-29 09:02:32 [post_forward.py:668] Captured DSpark post-forward graph
+(Worker_TP3 pid=34190) INFO 10-29 09:02:32 [post_forward.py:668] Captured DSpark post-forward graph
+(Worker_TP1 pid=34188) INFO 10-29 09:02:32 [post_forward.py:668] Captured DSpark post-forward graph
+(Worker_TP2 pid=34189) INFO 10-29 09:02:32 [post_forward.py:668] Captured DSpark post-forward graph
+(Worker_TP3 pid=34190) WARNING 10-29 09:02:32 [post_forward.py:403] DSpark A/B disabled: snapshot needs 88624216392 bytes
+(Worker_TP0 pid=34187) WARNING 10-29 09:02:32 [post_forward.py:403] DSpark A/B disabled: snapshot needs 88624216392 bytes
+(Worker_TP1 pid=34188) WARNING 10-29 09:02:32 [post_forward.py:403] DSpark A/B disabled: snapshot needs 88624216392 bytes
+(Worker_TP2 pid=34189) WARNING 10-29 09:02:32 [post_forward.py:403] DSpark A/B disabled: snapshot needs 88624216392 bytes
+TPUT 1-on: per-user tok/s p50 315.3 avg 308.4 n 106, ITL p50 3.171 ms
+STATE: captured ranks 4/4, A/B PASS ranks 0/4, FAIL 0, rank-0 replays 25600
+RESULT-INVALID: the flag-on run did not capture, replay and pass the A/B on every rank

@@ -1,0 +1,484 @@
+(MainProcess pid=54773) INFO 10-29 09:44:11 [api_utils.py:347] 
+(MainProcess pid=54773) INFO 10-29 09:44:11 [api_utils.py:347]        █     █     █▄   ▄█
+(MainProcess pid=54773) INFO 10-29 09:44:11 [api_utils.py:347]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.32.0
+(MainProcess pid=54773) INFO 10-29 09:44:11 [api_utils.py:347]   █▄█▀ █     █     █     █  model   deepseek-ai/DeepSeek-V4.1-Flash
+(MainProcess pid=54773) INFO 10-29 09:44:11 [api_utils.py:347]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+(MainProcess pid=54773) INFO 10-29 09:44:11 [api_utils.py:347] 
+(MainProcess pid=54773) INFO 10-29 09:44:11 [api_utils.py:286] non-default args: {'model_tag': 'deepseek-ai/DeepSeek-V4.1-Flash', 'api_server_count': 1, 'enable_auto_tool_choice': True, 'tool_call_parser': 'deepseek_v41', 'host': '0.0.0.0', 'disable_uvicorn_access_log': True, 'model': 'deepseek-ai/DeepSeek-V4.1-Flash', 'tokenizer_mode': 'deepseek_v41', 'max_model_len': 1048576, 'served_model_name': ['deepseek-ai/DeepSeek-V4.1-Flash'], 'safetensors_load_strategy': 'prefetch', 'reasoning_parser': 'deepseek_v41', 'tensor_parallel_size': 4, 'language_model_only': True, 'max_num_batched_tokens': 4096, 'max_num_seqs': 16, 'max_cudagraph_capture_size': 64, 'speculative_config': {'method': 'dspark', 'num_speculative_tokens': 5, 'draft_sample_method': 'probabilistic', 'rejection_sample_method': 'synthetic', 'synthetic_acceptance_length': 3.51, 'enable_adaptive_verification': False}, 'engram_config': EngramConfig(cpu_offload=True, embedding_across_dp=False, dp_shared_memory=None, use_thp=False), 'profiler_config': ProfilerConfig(profiler='cuda', torch_profiler_dir='', torch_profiler_activities=None, proton_profiler_dir='', proton_context='shadow', proton_data='tree', proton_backend=None, proton_mode=None, proton_hook=None, proton_output_format=None, proton_graph_attribution=False, torch_profiler_with_stack=True, torch_profiler_with_flops=False, torch_profiler_use_gzip=True, torch_profiler_dump_cuda_time_total=True, torch_profiler_record_shapes=False, torch_profiler_with_memory=False, capture_torch_profiler=False, detailed_trace_annotation=False, ignore_frontend=False, delay_iterations=0, max_iterations=300, warmup_iterations=0, active_iterations=5, wait_iterations=0)}
+(MainProcess pid=54773) INFO 10-29 09:44:11 [config.py:908] Detected quantization_config.scale_fmt=ue8m0; enabling UE8M0 for DeepGEMM.
+(MainProcess pid=54773) INFO 10-29 09:44:20 [model.py:733] Resolved architecture: DeepseekV41ForCausalLM
+(MainProcess pid=54773) INFO 10-29 09:44:20 [model.py:2152] Using max model len 1048576
+(MainProcess pid=54773) INFO 10-29 09:44:22 [model.py:951] All limits of multimodal modalities supported by the model are set to 0, running in text-only mode.
+(MainProcess pid=54773) INFO 10-29 09:44:22 [model.py:1008] Disabled mm_prefix attention mode because multimodal inputs are configuration-disabled. Attention backends without mm_prefix support may now be selected.
+(MainProcess pid=54773) INFO 10-29 09:44:22 [model.py:733] Resolved architecture: DeepseekV41ForCausalLM
+(MainProcess pid=54773) INFO 10-29 09:44:22 [model.py:2152] Using max model len 1048576
+(MainProcess pid=54773) INFO 10-29 09:44:31 [scheduler.py:307] Chunked prefill is enabled with max_num_batched_tokens=4096.
+(MainProcess pid=54773) INFO 10-29 09:44:31 [vllm.py:1412] Resolved Engram configuration: EngramConfig(cpu_offload=True, embedding_across_dp=False, dp_shared_memory=False, use_thp=False)
+(MainProcess pid=54773) INFO 10-29 09:44:31 [vllm.py:818] Auto-enabling VLLM_USE_BREAKABLE_CUDAGRAPH=1. Set VLLM_USE_BREAKABLE_CUDAGRAPH=0 to opt out.
+(MainProcess pid=54773) INFO 10-29 09:44:31 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(MainProcess pid=54773) WARNING 10-29 09:44:31 [vllm.py:2276] max_num_scheduled_tokens is set to 4096 based on the speculative decoding settings. This may lead to suboptimal performance. Consider increasing max_num_batched_tokens to accommodate the additional draft token slots, or decrease num_speculative_tokens.
+(MainProcess pid=54773) INFO 10-29 09:44:33 [compilation.py:317] Enabled custom fusions: norm_quant, act_quant, allreduce_rms
+(MainProcess pid=54773) INFO 10-29 09:44:33 [utils.py:372] Launching Rust frontend: /usr/local/lib/python3.12/dist-packages/vllm/vllm-rs frontend --listen-fd 28 --input-listener-fd 60 --output-listener-fd 61 --engine-start-index 0 --engine-count 1 --data-parallel-size 1 --args-json {"disable_uvicorn_access_log": true, "enable_auto_tool_choice": true, "engine_ready_timeout_secs": 7200, "engram_config": {"cpu_offload": true, "dp_shared_memory": false, "embedding_across_dp": false, "use_thp": false}, "host": "0.0.0.0", "http_timeout_keep_alive": 5, "language_model_only": true, "max_cudagraph_capture_size": 64, "max_model_len": 1048576, "max_num_batched_tokens": 4096, "max_num_seqs": 16, "model": "deepseek-ai/DeepSeek-V4.1-Flash", "model_tag": "deepseek-ai/DeepSeek-V4.1-Flash", "profiler_config": {"active_iterations": 5, "capture_torch_profiler": false, "delay_iterations": 0, "detailed_trace_annotation": false, "ignore_frontend": false, "max_iterations": 300, "profiler": "cuda", "proton_backend": null, "proton_context": "shadow", "proton_data": "tree", "proton_graph_attribution": false, "proton_hook": null, "proton_mode": null, "proton_output_format": null, "proton_profiler_dir": "", "torch_profiler_activities": null, "torch_profiler_dir": "", "torch_profiler_dump_cuda_time_total": true, "torch_profiler_record_shapes": false, "torch_profiler_use_gzip": true, "torch_profiler_with_flops": false, "torch_profiler_with_memory": false, "torch_profiler_with_stack": true, "wait_iterations": 0, "warmup_iterations": 0}, "reasoning_parser": "deepseek_v41", "safetensors_load_strategy": "prefetch", "served_model_name": ["deepseek-ai/DeepSeek-V4.1-Flash"], "speculative_config": {"draft_sample_method": "probabilistic", "enable_adaptive_verification": false, "method": "dspark", "num_speculative_tokens": 5, "rejection_sample_method": "synthetic", "synthetic_acceptance_length": 3.51}, "structured_outputs_config": {"backend": "auto", "disable_additional_properties": false, "disable_any_whitespace": false, "enable_in_reasoning": false, "reasoning_parser": "deepseek_v41", "reasoning_parser_plugin": ""}, "tensor_parallel_size": 4, "tokenizer_mode": "deepseek_v41", "tool_call_parser": "deepseek_v41"}
+[0;36m(RustFrontend pid=55961)[0m [33mWARNING[0m [90m10-29 09:44:33[0m [90m[unsupported.rs:67][0m argument 'structured_outputs_config' currently has no effect in Rust frontend, ignoring
+[0;36m(RustFrontend pid=55961)[0m [33mWARNING[0m [90m10-29 09:44:33[0m [90m[unsupported.rs:67][0m argument 'enable_auto_tool_choice' currently has no effect in Rust frontend, ignoring
+[0;36m(RustFrontend pid=55961)[0m [33mWARNING[0m [90m10-29 09:44:33[0m [90m[unsupported.rs:67][0m argument 'disable_uvicorn_access_log' currently has no effect in Rust frontend, ignoring
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:44:33[0m [90m[cmd/src/main.rs:38][0m capping tokio worker threads, set TOKIO_WORKER_THREADS to override [3mavailable_parallelism[0m[2m=[0m76 [3mcapped_worker_threads[0m[2m=[0m32
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:44:33[0m [90m[hf.rs:227][0m loading tokenizer with fastokens [3mpath[0m[2m=[0m/workspace/hf/hub/models--deepseek-ai--DeepSeek-V4.1-Flash/snapshots/314113f8a7dadb388215396ba5fbee2c610a04d6/tokenizer.json
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:44:34[0m [90m[hf/mod.rs:72][0m loaded text backend with Hugging Face model files [3mmodel_id[0m[2m=[0m"deepseek-ai/DeepSeek-V4.1-Flash"
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:44:34[0m [90m[hf.rs:103][0m loaded chat backend with Hugging Face model files [3mmodel_id[0m[2m=[0m"deepseek-ai/DeepSeek-V4.1-Flash" [3mmodel_type[0m[2m=[0m"deepseek_v41" [3mrenderer[0m[2m=[0mdeepseek_v41
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:44:34[0m [90m[server/src/lib.rs:109][0m resolved coordinator mode [3mengine_count[0m[2m=[0m1 [3mmodel_is_moe[0m[2m=[0mtrue [3mcoordinator_mode[0m[2m=[0mNone
+(EngineCore pid=55954) INFO 10-29 09:44:40 [core.py:133] Initializing a V1 LLM engine (v0.32.0) with config: model='deepseek-ai/DeepSeek-V4.1-Flash', speculative_config=SpeculativeConfig(method='dspark', model='deepseek-ai/DeepSeek-V4.1-Flash', num_spec_tokens=5), tokenizer='deepseek-ai/DeepSeek-V4.1-Flash', skip_tokenizer_init=False, tokenizer_mode=deepseek_v41, revision=main, tokenizer_revision=main, trust_remote_code=False, dtype=torch.bfloat16, max_seq_len=1048576, download_dir=None, load_format=auto, tensor_parallel_size=4, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=False, quantization=deepseek_v4_fp8, quantization_config=None, enforce_eager=False, aux_output_config=AuxOutputConfig(enable_return_routed_experts=False, max_bytes=None), kv_cache_dtype=auto, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='deepseek_v41', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, per_request_spec_decode_metrics='none', kv_cache_metrics=False, kv_cache_metrics_sample=0.01, custom_histogram_buckets=None, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False, jit_monitor_mode='warn', jit_monitor_verbose=False), seed=0, served_model_name=deepseek-ai/DeepSeek-V4.1-Flash, enable_prefix_caching=True, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.NONE: 0>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'inductor', 'custom_ops': ['+quant_fp8', 'all', '+quant_fp8'], 'ir_enable_torch_wrap': False, 'splitting_ops': [], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'cudagraph_decoder_replay': True, 'decoder_replay_cudagraph_capture_sizes': [], 'decoder_replay_trim_threshold': 768, 'compile_sizes': [], 'compile_ranges_endpoints': [204, 4096], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.FULL_AND_PIECEWISE: (2, 1)>, 'cudagraph_num_of_warmups': 1, 'cudagraph_capture_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64], 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': True, 'fuse_act_quant': True, 'fuse_attn_quant': False, 'fuse_allreduce_rms': True, 'enable_qk_norm_rope_fusion': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False, 'fuse_qk_norm_rope_kvcache': False}, 'max_cudagraph_capture_size': 64, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': False, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native']), enable_flashinfer_autotune=True, enable_rocm_segmented_attn_autotune=False, enable_cutedsl_warmup=True, enable_jit_warmup=True, moe_backend='auto', sparse_indexer_topk_backend='auto', linear_backend='auto', linear_backend_per_quant=None)
+(EngineCore pid=55954) INFO 10-29 09:44:40 [multiproc_executor.py:153] DP group leader: node_rank=0, node_rank_within_dp=0, master_addr=127.0.0.1, mq_connect_ip=172.17.0.3 (local), world_size=4, local_world_size=4
+(Worker pid=56241) INFO 10-29 09:44:49 [parallel_state.py:1906] world_size=4 rank=0 local_rank=0 distributed_init_method=file:///workspace/tmp/vllm_dist_9147394f860b47beaa89d56ee035bb79 backend=nccl
+(Worker pid=56242) INFO 10-29 09:44:49 [parallel_state.py:1906] world_size=4 rank=1 local_rank=1 distributed_init_method=file:///workspace/tmp/vllm_dist_9147394f860b47beaa89d56ee035bb79 backend=nccl
+(Worker pid=56243) INFO 10-29 09:44:50 [parallel_state.py:1906] world_size=4 rank=2 local_rank=2 distributed_init_method=file:///workspace/tmp/vllm_dist_9147394f860b47beaa89d56ee035bb79 backend=nccl
+(Worker pid=56244) INFO 10-29 09:44:50 [parallel_state.py:1906] world_size=4 rank=3 local_rank=3 distributed_init_method=file:///workspace/tmp/vllm_dist_9147394f860b47beaa89d56ee035bb79 backend=nccl
+(Worker pid=56241) INFO 10-29 09:44:51 [pynccl.py:148] vLLM is using nccl==2.30.7
+(Worker pid=56241) INFO 10-29 09:44:52 [cuda_communicator.py:353] Using ['FLASHINFER', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+(Worker pid=56241) INFO 10-29 09:44:53 [cuda_communicator.py:353] Using ['PYNCCL'] all-reduce backends (in dispatch order) for group 'ep:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+(Worker pid=56241) INFO 10-29 09:44:53 [parallel_state.py:2350] rank 0 in world size 4 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, ETP rank 0, EP rank 0, EPLB rank N/A
+(Worker pid=56241) INFO 10-29 09:44:53 [gpu_worker.py:518] Using V2 Model Runner
+(Worker_TP0 pid=56241) INFO 10-29 09:44:54 [model_runner.py:394] Loading model from scratch...
+(Worker_TP0 pid=56241) INFO 10-29 09:44:54 [cuda.py:565] Using backend AttentionBackendEnum.FLASH_ATTN for vit attention
+(Worker_TP0 pid=56241) INFO 10-29 09:44:54 [mm_encoder_attention.py:372] Using AttentionBackendEnum.FLASH_ATTN for MMEncoderAttention.
+(Worker_TP0 pid=56241) INFO 10-29 09:44:54 [quant_config.py:84] DeepSeek V4 expert_dtype resolved to 'fp4'
+(Worker_TP0 pid=56241) INFO 10-29 09:44:54 [__init__.py:982] Using HummingMxfp8LinearKernel for MXFP8 GEMM
+(Worker_TP0 pid=56241) INFO 10-29 09:44:54 [attention.py:161] Using DeepSeek's fp8_ds_mla KV cache format.
+(Worker_TP0 pid=56241) INFO 10-29 09:44:54 [fused_humming_moe.py:122] Using indexed gemm for humming moe
+(Worker_TP0 pid=56241) INFO 10-29 09:44:54 [mxfp4.py:806] Using 'HUMMING' Mxfp4 MoE backend.
+(Worker_TP1 pid=56242) INFO 10-29 09:45:06 [engram.py:1021] Engram table offloaded to pinned host memory: 96001176 rows x 256, 23.60 GiB per rank
+(Worker_TP2 pid=56243) INFO 10-29 09:45:06 [engram.py:1021] Engram table offloaded to pinned host memory: 96001914 rows x 256, 23.60 GiB per rank
+(Worker_TP0 pid=56241) INFO 10-29 09:45:06 [engram.py:1021] Engram table offloaded to pinned host memory: 96000564 rows x 256, 23.60 GiB per rank
+(Worker_TP0 pid=56241) INFO 10-29 09:45:06 [attention.py:1308] Using FP8 indexer cache for Lightning Indexer.
+(Worker_TP3 pid=56244) INFO 10-29 09:45:06 [engram.py:1021] Engram table offloaded to pinned host memory: 96002514 rows x 256, 23.60 GiB per rank
+(Worker_TP1 pid=56242) INFO 10-29 09:45:18 [engram.py:1021] Engram table offloaded to pinned host memory: 96003962 rows x 256, 23.60 GiB per rank
+(Worker_TP2 pid=56243) INFO 10-29 09:45:18 [engram.py:1021] Engram table offloaded to pinned host memory: 96004548 rows x 256, 23.60 GiB per rank
+(Worker_TP0 pid=56241) INFO 10-29 09:45:18 [engram.py:1021] Engram table offloaded to pinned host memory: 96003054 rows x 256, 23.60 GiB per rank
+(Worker_TP3 pid=56244) INFO 10-29 09:45:18 [engram.py:1021] Engram table offloaded to pinned host memory: 96005118 rows x 256, 23.60 GiB per rank
+(Worker_TP0 pid=56241) INFO 10-29 09:45:18 [model.py:830] Decoder SWA bounded replay: in eager prefill steps, layer 20 writes its KV for every token, and the rest of it and layers 21-39 run on each request's last 128 tokens only.
+[transformers] You are using a model of type `deepseek_v41` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `deepseek_v41` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `deepseek_v41` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `deepseek_v41` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+(Worker_TP1 pid=56242) INFO 10-29 09:45:20 [engram.py:472] Built engram token map (129280 -> 99092 ids) for layers (1, 14)
+(Worker_TP3 pid=56244) INFO 10-29 09:45:20 [engram.py:472] Built engram token map (129280 -> 99092 ids) for layers (1, 14)
+(Worker_TP2 pid=56243) INFO 10-29 09:45:20 [engram.py:472] Built engram token map (129280 -> 99092 ids) for layers (1, 14)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:20 [engram.py:472] Built engram token map (129280 -> 99092 ids) for layers (1, 14)
+(Worker_TP0 pid=56241) WARNING 10-29 09:45:20 [compilation.py:1348] Op 'quant_fp8' not present in model, enabling with '+quant_fp8' has no effect
+(Worker_TP0 pid=56241) INFO 10-29 09:45:20 [base_loader.py:82] Initializing model took 26.298542 seconds
+(Worker_TP1 pid=56242) INFO 10-29 09:45:20 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+(Worker_TP3 pid=56244) INFO 10-29 09:45:20 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:20 [weight_utils.py:1108] Filesystem type for checkpoints: OVERLAY. Checkpoint size: 475.25 GiB. Available RAM: 427.41 GiB.
+(Worker_TP0 pid=56241) WARNING 10-29 09:45:20 [weight_utils.py:1148] safetensors_load_strategy='prefetch' was explicitly specified, but checkpoint total size (475.25 GiB) exceeds 90% of available RAM (427.41 GiB). This may cause out-of-memory errors.
+(Worker_TP0 pid=56241) INFO 10-29 09:45:20 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+Loading safetensors checkpoint shards:   0% Completed | 0/48 [00:00<?, ?it/s]
+(Worker_TP2 pid=56243) INFO 10-29 09:45:20 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+Loading safetensors checkpoint shards:   6% Completed | 3/48 [00:00<00:01, 23.90it/s]
+Loading safetensors checkpoint shards:  12% Completed | 6/48 [00:00<00:07,  5.44it/s]
+Loading safetensors checkpoint shards:  17% Completed | 8/48 [00:01<00:05,  7.28it/s]
+Loading safetensors checkpoint shards:  21% Completed | 10/48 [00:01<00:04,  9.13it/s]
+Loading safetensors checkpoint shards:  25% Completed | 12/48 [00:01<00:03, 10.91it/s]
+Loading safetensors checkpoint shards:  29% Completed | 14/48 [00:01<00:02, 12.52it/s]
+Loading safetensors checkpoint shards:  33% Completed | 16/48 [00:01<00:02, 13.94it/s]
+Loading safetensors checkpoint shards:  38% Completed | 18/48 [00:01<00:02, 14.93it/s]
+Loading safetensors checkpoint shards:  42% Completed | 20/48 [00:01<00:01, 15.72it/s]
+Loading safetensors checkpoint shards:  46% Completed | 22/48 [00:01<00:01, 16.21it/s]
+Loading safetensors checkpoint shards:  50% Completed | 24/48 [00:01<00:01, 16.60it/s]
+Loading safetensors checkpoint shards:  54% Completed | 26/48 [00:02<00:01, 17.01it/s]
+Loading safetensors checkpoint shards:  58% Completed | 28/48 [00:02<00:01, 17.15it/s]
+Loading safetensors checkpoint shards:  62% Completed | 30/48 [00:02<00:01, 17.21it/s]
+Loading safetensors checkpoint shards:  67% Completed | 32/48 [00:02<00:00, 17.82it/s]
+(Worker_TP0 pid=56241) INFO 10-29 09:45:23 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:45:23 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:45:23 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+Loading safetensors checkpoint shards:  73% Completed | 35/48 [00:03<00:01,  8.29it/s]
+(Worker_TP1 pid=56242) INFO 10-29 09:45:23 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:45:23 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:45:23 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+Loading safetensors checkpoint shards:  77% Completed | 37/48 [00:03<00:01,  9.68it/s]
+Loading safetensors checkpoint shards:  81% Completed | 39/48 [00:03<00:00, 11.11it/s]
+(Worker_TP3 pid=56244) INFO 10-29 09:45:23 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+Loading safetensors checkpoint shards:  85% Completed | 41/48 [00:03<00:00, 12.40it/s]
+(Worker_TP3 pid=56244) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+Loading safetensors checkpoint shards:  96% Completed | 46/48 [00:03<00:00, 19.29it/s]
+Loading safetensors checkpoint shards: 100% Completed | 48/48 [00:03<00:00, 13.56it/s]
+
+(Worker_TP3 pid=56244) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:24 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:45:26 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:45:26 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:45:26 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 5.55s
+(Worker_TP3 pid=56244) INFO 10-29 09:45:26 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:45:26 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:26 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:45:26 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 5.92s
+(Worker_TP2 pid=56243) INFO 10-29 09:45:26 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:45:26 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:45:42 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:45:42 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 22.37s
+(Worker_TP2 pid=56243) INFO 10-29 09:45:43 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:45:43 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 22.65s
+(Worker_TP0 pid=56241) INFO 10-29 09:45:56 [default_loader.py:501] Loading weights took 35.38 seconds
+(Worker_TP0 pid=56241) INFO 10-29 09:45:56 [__init__.py:982] Using EmulationMxfp8LinearKernel for MXFP8 GEMM
+(Worker_TP0 pid=56241) INFO 10-29 09:45:56 [mxfp4.py:2223] Using MoEPrepareAndFinalizeNoDPEPModular
+(Worker_TP0 pid=56241) INFO 10-29 09:45:56 [mxfp4.py:2224] Using HummingIndexedExperts
+[rank0]:[W1029 09:46:04.226644780 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 1258291200 bytes (free: 133169152, total: 150111977472).
+[rank0]:[W1029 09:46:04.244502167 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 1258291200 bytes (free: 374341632, total: 150111977472).
+[rank0]:[W1029 09:46:04.263784698 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 1258291200 bytes (free: 611319808, total: 150111977472).
+[rank0]:[W1029 09:46:04.281135108 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 1258291200 bytes (free: 835715072, total: 150111977472).
+[rank0]:[W1029 09:46:04.300019058 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 1258291200 bytes (free: 1055916032, total: 150111977472).
+[rank0]:[W1029 09:46:04.318538687 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 79691776 bytes (free: 38797312, total: 150111977472).
+[rank0]:[W1029 09:46:04.321976248 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 629145600 bytes (free: 525336576, total: 150111977472).
+(Worker_TP0 pid=56241) INFO 10-29 09:46:05 [eagle3_utils.py:27] Using Eagle3 auxiliary layers from config: (37, 38, 39)
+(Worker_TP0 pid=56241) INFO 10-29 09:46:05 [vllm.py:1412] Resolved Engram configuration: EngramConfig(cpu_offload=True, embedding_across_dp=False, dp_shared_memory=False, use_thp=False)
+(Worker_TP0 pid=56241) INFO 10-29 09:46:05 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP0 pid=56241) WARNING 10-29 09:46:05 [vllm.py:2276] max_num_scheduled_tokens is set to 4096 based on the speculative decoding settings. This may lead to suboptimal performance. Consider increasing max_num_batched_tokens to accommodate the additional draft token slots, or decrease num_speculative_tokens.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:05 [compilation.py:317] Enabled custom fusions: norm_quant, act_quant, allreduce_rms
+(Worker_TP0 pid=56241) INFO 10-29 09:46:05 [base_loader.py:82] Initializing model took 0.034636 seconds
+(Worker_TP0 pid=56241) INFO 10-29 09:46:05 [weight_utils.py:1108] Filesystem type for checkpoints: OVERLAY. Checkpoint size: 475.25 GiB. Available RAM: 427.03 GiB.
+(Worker_TP0 pid=56241) WARNING 10-29 09:46:05 [weight_utils.py:1148] safetensors_load_strategy='prefetch' was explicitly specified, but checkpoint total size (475.25 GiB) exceeds 90% of available RAM (427.03 GiB). This may cause out-of-memory errors.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:05 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+Loading safetensors checkpoint shards:   0% Completed | 0/48 [00:00<?, ?it/s]
+Loading safetensors checkpoint shards:  10% Completed | 5/48 [00:00<00:01, 34.20it/s]
+Loading safetensors checkpoint shards:  19% Completed | 9/48 [00:00<00:01, 25.93it/s]
+Loading safetensors checkpoint shards:  25% Completed | 12/48 [00:00<00:01, 23.86it/s]
+Loading safetensors checkpoint shards:  31% Completed | 15/48 [00:00<00:01, 22.74it/s]
+Loading safetensors checkpoint shards:  38% Completed | 18/48 [00:00<00:01, 22.14it/s]
+Loading safetensors checkpoint shards:  44% Completed | 21/48 [00:00<00:01, 21.83it/s]
+[rank1]:[W1029 09:46:06.918876095 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 1258291200 bytes (free: 133169152, total: 150111977472).
+[rank1]:[W1029 09:46:06.937281986 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 1258291200 bytes (free: 374341632, total: 150111977472).
+[rank1]:[W1029 09:46:06.957243057 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 1258291200 bytes (free: 611319808, total: 150111977472).
+[rank1]:[W1029 09:46:06.978188109 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 1258291200 bytes (free: 835715072, total: 150111977472).
+[rank1]:[W1029 09:46:06.998361511 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 1258291200 bytes (free: 1055916032, total: 150111977472).
+[rank1]:[W1029 09:46:06.021252397 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 79691776 bytes (free: 38797312, total: 150111977472).
+[rank1]:[W1029 09:46:06.026447615 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 629145600 bytes (free: 525336576, total: 150111977472).
+Loading safetensors checkpoint shards:  50% Completed | 24/48 [00:01<00:01, 21.41it/s]
+Loading safetensors checkpoint shards:  56% Completed | 27/48 [00:01<00:01, 20.80it/s]
+[rank2]:[W1029 09:46:06.306684289 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 1258291200 bytes (free: 133169152, total: 150111977472).
+[rank2]:[W1029 09:46:06.326235646 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 1258291200 bytes (free: 374341632, total: 150111977472).
+Loading safetensors checkpoint shards:  62% Completed | 30/48 [00:01<00:00, 21.04it/s]
+[rank2]:[W1029 09:46:06.346166845 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 1258291200 bytes (free: 611319808, total: 150111977472).
+[rank2]:[W1029 09:46:06.366926860 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 1258291200 bytes (free: 835715072, total: 150111977472).
+[rank2]:[W1029 09:46:06.385382901 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 1258291200 bytes (free: 1055916032, total: 150111977472).
+(Worker_TP0 pid=56241) INFO 10-29 09:46:06 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:46:06 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+[rank2]:[W1029 09:46:06.407341062 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 79691776 bytes (free: 38797312, total: 150111977472).
+[rank2]:[W1029 09:46:06.412554060 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 629145600 bytes (free: 525336576, total: 150111977472).
+(Worker_TP0 pid=56241) INFO 10-29 09:46:06 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:46:06 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:46:06 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+Loading safetensors checkpoint shards:  69% Completed | 33/48 [00:01<00:00, 20.80it/s]
+(Worker_TP1 pid=56242) INFO 10-29 09:46:06 [eagle3_utils.py:27] Using Eagle3 auxiliary layers from config: (37, 38, 39)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:06 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP0 pid=56241) INFO 10-29 09:46:06 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+Loading safetensors checkpoint shards:  75% Completed | 36/48 [00:01<00:00, 21.07it/s]
+Loading safetensors checkpoint shards:  81% Completed | 39/48 [00:01<00:00, 21.51it/s]
+(Worker_TP0 pid=56241) INFO 10-29 09:46:07 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:07 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+Loading safetensors checkpoint shards:  88% Completed | 42/48 [00:01<00:00, 21.38it/s]
+(Worker_TP0 pid=56241) INFO 10-29 09:46:07 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:46:07 [eagle3_utils.py:27] Using Eagle3 auxiliary layers from config: (37, 38, 39)
+(Worker_TP2 pid=56243) INFO 10-29 09:46:07 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP2 pid=56243) INFO 10-29 09:46:07 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+Loading safetensors checkpoint shards:  94% Completed | 45/48 [00:02<00:00, 11.49it/s]
+Loading safetensors checkpoint shards:  98% Completed | 47/48 [00:02<00:00,  9.86it/s]
+Loading safetensors checkpoint shards: 100% Completed | 48/48 [00:02<00:00, 17.46it/s]
+
+(Worker_TP0 pid=56241) INFO 10-29 09:46:08 [dspark.py:496] DSpark draft model loaded: 97 params
+(Worker_TP0 pid=56241) INFO 10-29 09:46:08 [default_loader.py:501] Loading weights took 2.77 seconds
+(Worker_TP0 pid=56241) INFO 10-29 09:46:08 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:08 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:08 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:46:08 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:46:08 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 3.32s
+(Worker_TP1 pid=56242) INFO 10-29 09:46:08 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:08 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:09 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:10 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP1 pid=56242) INFO 10-29 09:46:10 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 2.89s
+(Worker_TP2 pid=56243) INFO 10-29 09:46:10 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:46:10 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+[rank3]:[W1029 09:46:10.483197063 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 1258291200 bytes (free: 133169152, total: 150111977472).
+[rank3]:[W1029 09:46:10.500836265 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 1258291200 bytes (free: 374341632, total: 150111977472).
+[rank3]:[W1029 09:46:10.518780525 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 1258291200 bytes (free: 611319808, total: 150111977472).
+[rank3]:[W1029 09:46:10.537030987 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 1258291200 bytes (free: 835715072, total: 150111977472).
+[rank3]:[W1029 09:46:10.555710936 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 1258291200 bytes (free: 1055916032, total: 150111977472).
+[rank3]:[W1029 09:46:10.574907580 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 79691776 bytes (free: 38797312, total: 150111977472).
+[rank3]:[W1029 09:46:10.578111717 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 629145600 bytes (free: 525336576, total: 150111977472).
+(Worker_TP3 pid=56244) INFO 10-29 09:46:11 [eagle3_utils.py:27] Using Eagle3 auxiliary layers from config: (37, 38, 39)
+(Worker_TP3 pid=56244) INFO 10-29 09:46:11 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP3 pid=56244) INFO 10-29 09:46:11 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+(Worker_TP3 pid=56244) INFO 10-29 09:46:13 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:46:13 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:46:13 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:46:13 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:46:13 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:46:13 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:46:13 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:46:14 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:46:14 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP0 pid=56241) INFO 10-29 09:46:15 [model_runner.py:426] Model loading took 81.01 GiB memory and 81.449527 seconds
+(Worker_TP0 pid=56241) INFO 10-29 09:46:15 [breakable_cudagraph.py:294] Breakable CUDA graph enabled
+(Worker_TP0 pid=56241) INFO 10-29 09:46:15 [topk_topp_sampler.py:124] Using FlashInfer for top-p & top-k sampling.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:15 [torch_utils.py:295] Reducing Torch threads from 19 to 1 for serving. Set OMP_NUM_THREADS in the external environment to override.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:15 [interface.py:776] Setting kv cache block size to 64 for FLASHMLA_SPARSE_DSV41/DEEPSEEK_SPARSE_SWA/DEEPSEEK_V41_INDEXER/CompressorBackend backend(s).
+(Worker_TP1 pid=56242) INFO 10-29 09:46:17 [model_runner.py:426] Model loading took 81.01 GiB memory and 83.256678 seconds
+(Worker_TP1 pid=56242) INFO 10-29 09:46:17 [interface.py:776] Setting kv cache block size to 64 for FLASHMLA_SPARSE_DSV41/DEEPSEEK_SPARSE_SWA/DEEPSEEK_V41_INDEXER/CompressorBackend backend(s).
+(Worker_TP2 pid=56243) INFO 10-29 09:46:17 [model_runner.py:426] Model loading took 81.01 GiB memory and 83.995075 seconds
+(Worker_TP2 pid=56243) INFO 10-29 09:46:17 [interface.py:776] Setting kv cache block size to 64 for FLASHMLA_SPARSE_DSV41/DEEPSEEK_SPARSE_SWA/DEEPSEEK_V41_INDEXER/CompressorBackend backend(s).
+(Worker_TP3 pid=56244) INFO 10-29 09:46:21 [model_runner.py:426] Model loading took 81.01 GiB memory and 87.371565 seconds
+(Worker_TP3 pid=56244) INFO 10-29 09:46:21 [interface.py:776] Setting kv cache block size to 64 for FLASHMLA_SPARSE_DSV41/DEEPSEEK_SPARSE_SWA/DEEPSEEK_V41_INDEXER/CompressorBackend backend(s).
+(EngineCore pid=55954) INFO 10-29 09:46:21 [torch_utils.py:295] Reducing Torch threads from 19 to 1 for serving. Set OMP_NUM_THREADS in the external environment to override.
+(EngineCore pid=55954) INFO 10-29 09:46:21 [utils.py:347] Using BLHNC KV cache layout.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:22 [deep_gemm.py:198] deep_gemm not found in site-packages, trying vendored vllm.third_party.deep_gemm
+(Worker_TP0 pid=56241) INFO 10-29 09:46:22 [deep_gemm.py:225] DeepGEMM PDL enabled on vllm.third_party.deep_gemm.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:30 [flashinfer_all_reduce.py:236] Initialized FlashInfer Allreduce norm fusion workspace with backend=mnnvl
+(Worker_TP2 pid=56243) INFO 10-29 09:46:30 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP2 pid=56243) INFO 10-29 09:46:30 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 22.87s
+(Worker_TP0 pid=56241) INFO 10-29 09:46:34 [indexer.py:1034] DSA indexer decode path: use_flattening=True supports_varlen=False (next_n=6, use_fp4_cache=False)
+Capturing CUDA graphs (PIECEWISE):   0%|          | 0/11 [00:00<?, ?it/s]/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+Capturing CUDA graphs (PIECEWISE):   9%|▉         | 1/11 [00:01<00:19,  1.92s/it](Worker_TP3 pid=56244) INFO 10-29 09:46:36 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP3 pid=56244) INFO 10-29 09:46:36 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 25.12s
+Capturing CUDA graphs (PIECEWISE):  18%|█▊        | 2/11 [00:02<00:08,  1.02it/s]Capturing CUDA graphs (PIECEWISE):  27%|██▋       | 3/11 [00:02<00:05,  1.46it/s]Capturing CUDA graphs (PIECEWISE):  36%|███▋      | 4/11 [00:02<00:03,  1.84it/s]/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+Capturing CUDA graphs (PIECEWISE):  45%|████▌     | 5/11 [00:03<00:04,  1.48it/s]Capturing CUDA graphs (PIECEWISE):  55%|█████▍    | 6/11 [00:04<00:02,  1.81it/s]Capturing CUDA graphs (PIECEWISE):  64%|██████▎   | 7/11 [00:04<00:02,  1.69it/s]/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+Capturing CUDA graphs (PIECEWISE):  73%|███████▎  | 8/11 [00:05<00:01,  1.82it/s]Capturing CUDA graphs (PIECEWISE):  82%|████████▏ | 9/11 [00:05<00:01,  1.77it/s]Capturing CUDA graphs (PIECEWISE):  91%|█████████ | 10/11 [00:06<00:00,  1.85it/s]Capturing CUDA graphs (PIECEWISE): 100%|██████████| 11/11 [00:06<00:00,  1.94it/s]Capturing CUDA graphs (PIECEWISE): 100%|██████████| 11/11 [00:06<00:00,  1.62it/s]
+Capturing CUDA graphs (FULL):   0%|          | 0/2 [00:00<?, ?it/s]Capturing CUDA graphs (FULL):  50%|█████     | 1/2 [00:00<00:00,  4.02it/s]Capturing CUDA graphs (FULL): 100%|██████████| 2/2 [00:00<00:00,  4.14it/s]Capturing CUDA graphs (FULL): 100%|██████████| 2/2 [00:00<00:00,  4.12it/s]
+Capturing decoder replay CUDA graphs (PIECEWISE):   0%|          | 0/1 [00:00<?, ?it/s]Capturing decoder replay CUDA graphs (PIECEWISE): 100%|██████████| 1/1 [00:00<00:00,  7.85it/s]Capturing decoder replay CUDA graphs (PIECEWISE): 100%|██████████| 1/1 [00:00<00:00,  7.84it/s]
+(Worker_TP3 pid=56244) INFO 10-29 09:46:42 [speculator.py:153] Capturing model for DSpark speculator...
+(Worker_TP1 pid=56242) INFO 10-29 09:46:42 [speculator.py:153] Capturing model for DSpark speculator...
+(Worker_TP0 pid=56241) INFO 10-29 09:46:42 [speculator.py:153] Capturing model for DSpark speculator...
+(Worker_TP2 pid=56243) INFO 10-29 09:46:42 [speculator.py:153] Capturing model for DSpark speculator...
+Capturing dspark CUDA graphs (FULL):   0%|          | 0/8 [00:00<?, ?it/s]Capturing dspark CUDA graphs (FULL):  38%|███▊      | 3/8 [00:00<00:00, 26.36it/s]Capturing dspark CUDA graphs (FULL):  88%|████████▊ | 7/8 [00:00<00:00, 31.17it/s]Capturing dspark CUDA graphs (FULL): 100%|██████████| 8/8 [00:00<00:00, 29.77it/s]
+(Worker_TP3 pid=56244) INFO 10-29 09:46:42 [model_runner.py:1130] Graph capturing finished in 9 secs, took 1.14 GiB
+(Worker_TP1 pid=56242) INFO 10-29 09:46:42 [model_runner.py:1130] Graph capturing finished in 9 secs, took 1.14 GiB
+(Worker_TP2 pid=56243) INFO 10-29 09:46:42 [model_runner.py:1130] Graph capturing finished in 9 secs, took 1.14 GiB
+(Worker_TP0 pid=56241) INFO 10-29 09:46:42 [model_runner.py:1130] Graph capturing finished in 9 secs, took 1.14 GiB
+(Worker_TP3 pid=56244) INFO 10-29 09:46:43 [gpu_worker.py:774] CUDA graph memory profiling is enabled (default since v0.21.0). The current --gpu-memory-utilization=0.9200 is equivalent to --gpu-memory-utilization=0.9094 without CUDA graph memory profiling. To maintain the same effective KV cache size as before, increase --gpu-memory-utilization to 0.9306. To disable, set VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=0.
+(Worker_TP1 pid=56242) INFO 10-29 09:46:43 [gpu_worker.py:774] CUDA graph memory profiling is enabled (default since v0.21.0). The current --gpu-memory-utilization=0.9200 is equivalent to --gpu-memory-utilization=0.9094 without CUDA graph memory profiling. To maintain the same effective KV cache size as before, increase --gpu-memory-utilization to 0.9306. To disable, set VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=0.
+(Worker_TP2 pid=56243) INFO 10-29 09:46:43 [gpu_worker.py:774] CUDA graph memory profiling is enabled (default since v0.21.0). The current --gpu-memory-utilization=0.9200 is equivalent to --gpu-memory-utilization=0.9094 without CUDA graph memory profiling. To maintain the same effective KV cache size as before, increase --gpu-memory-utilization to 0.9306. To disable, set VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=0.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:43 [gpu_worker.py:759] Available KV cache memory: 39.39 GiB
+(Worker_TP0 pid=56241) INFO 10-29 09:46:43 [gpu_worker.py:774] CUDA graph memory profiling is enabled (default since v0.21.0). The current --gpu-memory-utilization=0.9200 is equivalent to --gpu-memory-utilization=0.9094 without CUDA graph memory profiling. To maintain the same effective KV cache size as before, increase --gpu-memory-utilization to 0.9306. To disable, set VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=0.
+(EngineCore pid=55954) INFO 10-29 09:46:43 [kv_cache_utils.py:2327] GPU KV cache size: 20,530,644 tokens, Maximum concurrency for 1,048,576 tokens per request: 19.58x
+(EngineCore pid=55954) INFO 10-29 09:46:43 [kv_cache_utils.py:853] kv cache group sizes (32, 32, 32, 32, 32, 32, 32, 32, 64, 8)
+(EngineCore pid=55954) INFO 10-29 09:46:43 [kv_cache_utils.py:854] kv lcm block sizes 64
+(Worker_TP2 pid=56243) INFO 10-29 09:46:43 [kernel_warmup.py:176] JIT kernel warmup starting.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:43 [kernel_warmup.py:176] JIT kernel warmup starting.
+(Worker_TP1 pid=56242) INFO 10-29 09:46:43 [kernel_warmup.py:176] JIT kernel warmup starting.
+(Worker_TP3 pid=56244) INFO 10-29 09:46:43 [kernel_warmup.py:176] JIT kernel warmup starting.
+JIT kernel warmup (129 compile keys):   0%|          | 0/10 [00:00<?, ?kernel/s]
+Elaborating:   0%|          | 0/2 [00:00<?, ?it/s]Elaborating:   0%|          | 0/2 [00:00<?, ?it/s][AElaborating:   0%|          | 0/2 [00:00<?, ?it/s]Elaborating:   0%|          | 0/2 [00:00<?, ?it/s]Elaborating: 100%|██████████| 2/2 [00:00<00:00, 13.38it/s]Elaborating: 100%|██████████| 2/2 [00:00<00:00, 13.36it/s]
+Parallel Compiling:   0%|          | 0/2 [00:00<?, ?it/s]Elaborating: 100%|██████████| 2/2 [00:00<00:00, 13.17it/s]Elaborating: 100%|██████████| 2/2 [00:00<00:00, 13.15it/s]
+Parallel Compiling:   0%|          | 0/2 [00:00<?, ?it/s]
+Elaborating: 100%|██████████| 2/2 [00:00<00:00, 12.96it/s][AElaborating: 100%|██████████| 2/2 [00:00<00:00, 12.94it/s]
+
+Parallel Compiling:   0%|          | 0/2 [00:00<?, ?it/s][AElaborating: 100%|██████████| 2/2 [00:00<00:00, 12.78it/s]Elaborating: 100%|██████████| 2/2 [00:00<00:00, 12.76it/s]
+Parallel Compiling:   0%|          | 0/2 [00:00<?, ?it/s]Parallel Compiling:  50%|█████     | 1/2 [00:00<00:00,  7.43it/s]Parallel Compiling:  50%|█████     | 1/2 [00:00<00:00,  7.20it/s]
+Parallel Compiling:  50%|█████     | 1/2 [00:00<00:00,  7.33it/s][AParallel Compiling: 100%|██████████| 2/2 [00:00<00:00, 13.36it/s]
+Parallel Compiling: 100%|██████████| 2/2 [00:00<00:00, 13.50it/s]
+Parallel Compiling:  50%|█████     | 1/2 [00:00<00:00,  6.86it/s]Parallel Compiling: 100%|██████████| 2/2 [00:00<00:00, 13.47it/s]
+Parallel Compiling: 100%|██████████| 2/2 [00:00<00:00, 13.66it/s]
+JIT kernel warmup (129 compile keys):  50%|█████     | 5/10 [00:00<00:00, 15.39kernel/s, MHCPreNormKernel (11 keys)](Worker_TP2 pid=56243) INFO 10-29 09:46:43 [kernel_warmup.py:189] JIT kernel warmup finished in 0.48s.
+(Worker_TP3 pid=56244) INFO 10-29 09:46:43 [kernel_warmup.py:189] JIT kernel warmup finished in 0.48s.
+(Worker_TP1 pid=56242) INFO 10-29 09:46:43 [kernel_warmup.py:189] JIT kernel warmup finished in 0.49s.
+JIT kernel warmup (129 compile keys): 100%|██████████| 10/10 [00:00<00:00, 22.08kernel/s, BuildPrefillChunkMetadataKernel (72 keys)]JIT kernel warmup (129 compile keys): 100%|██████████| 10/10 [00:00<00:00, 20.72kernel/s, BuildPrefillChunkMetadataKernel (72 keys)]
+(Worker_TP0 pid=56241) INFO 10-29 09:46:43 [kernel_warmup.py:189] JIT kernel warmup finished in 0.49s.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:43 [kernel_warmup.py:98] Warming up ll_bf16 router GEMM kernels for shapes: ((5120, 384),).
+(Worker_TP0 pid=56241) INFO 10-29 09:46:44 [flashinfer_sparse_mla_warmup.py:267] Warming up DeepSeek V4 sparse MLA attention for mixed tokens=16.
+(Worker_TP2 pid=56243) INFO 10-29 09:46:44 [flashinfer_sparse_mla_warmup.py:267] Warming up DeepSeek V4 sparse MLA attention for mixed tokens=16.
+(Worker_TP3 pid=56244) INFO 10-29 09:46:44 [flashinfer_sparse_mla_warmup.py:267] Warming up DeepSeek V4 sparse MLA attention for mixed tokens=16.
+(Worker_TP1 pid=56242) INFO 10-29 09:46:44 [flashinfer_sparse_mla_warmup.py:267] Warming up DeepSeek V4 sparse MLA attention for mixed tokens=16.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:45 [cache.py:361] Using fp8_ds_mla data type to store kv cache. It reduces the GPU memory footprint and boosts the performance. Meanwhile, it may cause accuracy drop without a proper scaling factor
+(Worker_TP0 pid=56241) INFO 10-29 09:46:45 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP2 pid=56243) INFO 10-29 09:46:45 [cache.py:361] Using fp8_ds_mla data type to store kv cache. It reduces the GPU memory footprint and boosts the performance. Meanwhile, it may cause accuracy drop without a proper scaling factor
+(Worker_TP3 pid=56244) INFO 10-29 09:46:45 [cache.py:361] Using fp8_ds_mla data type to store kv cache. It reduces the GPU memory footprint and boosts the performance. Meanwhile, it may cause accuracy drop without a proper scaling factor
+(Worker_TP2 pid=56243) INFO 10-29 09:46:45 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP3 pid=56244) INFO 10-29 09:46:45 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP0 pid=56241) INFO 10-29 09:46:45 [kernel_warmup.py:460] Using FlashInfer autotune cache file: /root/.cache/vllm/flashinfer_autotune_cache/0.7.0.post1/90a/631ed26a653768da0dced69d1bb60a1b2bc3f5c95d9a4a24b697c7ac4d69d50d/autotune_configs_dp0_rank0.json
+(Worker_TP1 pid=56242) INFO 10-29 09:46:45 [cache.py:361] Using fp8_ds_mla data type to store kv cache. It reduces the GPU memory footprint and boosts the performance. Meanwhile, it may cause accuracy drop without a proper scaling factor
+(Worker_TP1 pid=56242) INFO 10-29 09:46:45 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+2026-10-29 09:46:45,757 - INFO - autotuner.py:1046 - flashinfer.jit: [Autotuner]: Autotuning process starts ...
+2026-10-29 09:46:45,757 - INFO - autotuner.py:1046 - flashinfer.jit: [Autotuner]: Autotuning process starts ...
+2026-10-29 09:46:45,757 - INFO - autotuner.py:1046 - flashinfer.jit: [Autotuner]: Autotuning process starts ...
+2026-10-29 09:46:45,757 - INFO - autotuner.py:1046 - flashinfer.jit: [Autotuner]: Autotuning process starts ...
+(Worker_TP2 pid=56243) INFO 10-29 09:46:45 [kernel_warmup.py:367] Running FlashInfer autotune with 4096 tokens and token buckets (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096).
+(Worker_TP3 pid=56244) INFO 10-29 09:46:45 [kernel_warmup.py:367] Running FlashInfer autotune with 4096 tokens and token buckets (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096).
+(Worker_TP1 pid=56242) INFO 10-29 09:46:45 [kernel_warmup.py:367] Running FlashInfer autotune with 4096 tokens and token buckets (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096).
+(Worker_TP0 pid=56241) INFO 10-29 09:46:45 [kernel_warmup.py:367] Running FlashInfer autotune with 4096 tokens and token buckets (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096).
+2026-10-29 09:46:45,968 - INFO - autotuner.py:1069 - flashinfer.jit: [Autotuner]: Autotuning process ends
+2026-10-29 09:46:45,968 - INFO - autotuner.py:1069 - flashinfer.jit: [Autotuner]: Autotuning process ends
+2026-10-29 09:46:45,968 - INFO - autotuner.py:1069 - flashinfer.jit: [Autotuner]: Autotuning process ends
+2026-10-29 09:46:45,969 - INFO - autotuner.py:1069 - flashinfer.jit: [Autotuner]: Autotuning process ends
+Capturing CUDA graphs (PIECEWISE):   0%|          | 0/11 [00:00<?, ?it/s]/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+/usr/local/lib/python3.12/dist-packages/torch/cuda/graphs.py:169: UserWarning: The CUDA Graph is empty. This usually means that the graph was attempted to be captured on wrong device or stream. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/cuda/CUDAGraph.cpp:210.)
+  super().capture_end()
+Capturing CUDA graphs (PIECEWISE):   9%|▉         | 1/11 [00:00<00:02,  4.02it/s]Capturing CUDA graphs (PIECEWISE):  18%|█▊        | 2/11 [00:00<00:02,  4.10it/s]Capturing CUDA graphs (PIECEWISE):  27%|██▋       | 3/11 [00:00<00:01,  4.12it/s]Capturing CUDA graphs (PIECEWISE):  36%|███▋      | 4/11 [00:00<00:01,  4.13it/s]Capturing CUDA graphs (PIECEWISE):  45%|████▌     | 5/11 [00:01<00:01,  4.16it/s]Capturing CUDA graphs (PIECEWISE):  55%|█████▍    | 6/11 [00:01<00:01,  4.16it/s]Capturing CUDA graphs (PIECEWISE):  64%|██████▎   | 7/11 [00:01<00:00,  4.13it/s]Capturing CUDA graphs (PIECEWISE):  73%|███████▎  | 8/11 [00:01<00:00,  4.16it/s]Capturing CUDA graphs (PIECEWISE):  82%|████████▏ | 9/11 [00:02<00:00,  4.19it/s]Capturing CUDA graphs (PIECEWISE):  91%|█████████ | 10/11 [00:02<00:00,  4.20it/s]Capturing CUDA graphs (PIECEWISE): 100%|██████████| 11/11 [00:02<00:00,  4.23it/s]Capturing CUDA graphs (PIECEWISE): 100%|██████████| 11/11 [00:02<00:00,  4.17it/s]
+Capturing CUDA graphs (FULL):   0%|          | 0/8 [00:00<?, ?it/s]Capturing CUDA graphs (FULL):  12%|█▎        | 1/8 [00:00<00:01,  3.59it/s]Capturing CUDA graphs (FULL):  25%|██▌       | 2/8 [00:00<00:01,  3.92it/s]Capturing CUDA graphs (FULL):  38%|███▊      | 3/8 [00:00<00:01,  4.03it/s]Capturing CUDA graphs (FULL):  50%|█████     | 4/8 [00:01<00:00,  4.05it/s]Capturing CUDA graphs (FULL):  62%|██████▎   | 5/8 [00:01<00:00,  4.07it/s]Capturing CUDA graphs (FULL):  75%|███████▌  | 6/8 [00:01<00:00,  4.07it/s]Capturing CUDA graphs (FULL):  88%|████████▊ | 7/8 [00:01<00:00,  4.10it/s]Capturing CUDA graphs (FULL): 100%|██████████| 8/8 [00:01<00:00,  4.12it/s]Capturing CUDA graphs (FULL): 100%|██████████| 8/8 [00:01<00:00,  4.05it/s]
+Capturing decoder replay CUDA graphs (PIECEWISE):   0%|          | 0/1 [00:00<?, ?it/s]Capturing decoder replay CUDA graphs (PIECEWISE): 100%|██████████| 1/1 [00:00<00:00,  7.47it/s]Capturing decoder replay CUDA graphs (PIECEWISE): 100%|██████████| 1/1 [00:00<00:00,  7.47it/s]
+(Worker_TP2 pid=56243) INFO 10-29 09:46:52 [speculator.py:153] Capturing model for DSpark speculator...
+(Worker_TP0 pid=56241) INFO 10-29 09:46:52 [speculator.py:153] Capturing model for DSpark speculator...
+(Worker_TP3 pid=56244) INFO 10-29 09:46:52 [speculator.py:153] Capturing model for DSpark speculator...
+(Worker_TP1 pid=56242) INFO 10-29 09:46:52 [speculator.py:153] Capturing model for DSpark speculator...
+Capturing dspark CUDA graphs (FULL):   0%|          | 0/8 [00:00<?, ?it/s]Capturing dspark CUDA graphs (FULL):  50%|█████     | 4/8 [00:00<00:00, 36.35it/s]Capturing dspark CUDA graphs (FULL): 100%|██████████| 8/8 [00:00<00:00, 38.55it/s]
+(Worker_TP3 pid=56244) INFO 10-29 09:46:53 [model_runner.py:1130] Graph capturing finished in 6 secs, took 0.62 GiB
+(Worker_TP3 pid=56244) INFO 10-29 09:46:53 [gpu_worker.py:971] CUDA graph pool memory: 0.62 GiB (actual), 1.48 GiB (estimated), difference: 0.86 GiB (138.8%).
+(Worker_TP3 pid=56244) INFO 10-29 09:46:53 [gpu_worker.py:1034] Free memory on device (137.64/139.8 GiB) on startup. Desired GPU memory utilization is (0.92, 128.62 GiB). Actual usage is 86.12 GiB for consumed memory (weights + non-torch), 3.11 GiB for peak activation, and 0.62 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=41467973899` (38.62 GiB) to fit into requested memory, or `--kv-cache-memory=51152304640` (47.64 GiB) to fully utilize gpu memory. Current kv cache memory in use is 39.39 GiB.
+(Worker_TP3 pid=56244) INFO 10-29 09:46:53 [jit_monitor.py:84] Kernel JIT monitor activated; monitored JIT compilations during inference will use mode=warn.
+(Worker_TP2 pid=56243) INFO 10-29 09:46:53 [model_runner.py:1130] Graph capturing finished in 6 secs, took 0.62 GiB
+(Worker_TP2 pid=56243) INFO 10-29 09:46:53 [gpu_worker.py:971] CUDA graph pool memory: 0.62 GiB (actual), 1.48 GiB (estimated), difference: 0.86 GiB (138.8%).
+(Worker_TP2 pid=56243) INFO 10-29 09:46:53 [gpu_worker.py:1034] Free memory on device (137.64/139.8 GiB) on startup. Desired GPU memory utilization is (0.92, 128.62 GiB). Actual usage is 86.12 GiB for consumed memory (weights + non-torch), 3.11 GiB for peak activation, and 0.62 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=41467973899` (38.62 GiB) to fit into requested memory, or `--kv-cache-memory=51152304640` (47.64 GiB) to fully utilize gpu memory. Current kv cache memory in use is 39.39 GiB.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:53 [model_runner.py:1130] Graph capturing finished in 6 secs, took 0.62 GiB
+(Worker_TP0 pid=56241) INFO 10-29 09:46:53 [gpu_worker.py:971] CUDA graph pool memory: 0.62 GiB (actual), 1.48 GiB (estimated), difference: 0.86 GiB (138.8%).
+(Worker_TP0 pid=56241) INFO 10-29 09:46:53 [gpu_worker.py:1034] Free memory on device (137.64/139.8 GiB) on startup. Desired GPU memory utilization is (0.92, 128.62 GiB). Actual usage is 86.12 GiB for consumed memory (weights + non-torch), 3.11 GiB for peak activation, and 0.62 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=41467973899` (38.62 GiB) to fit into requested memory, or `--kv-cache-memory=51152304640` (47.64 GiB) to fully utilize gpu memory. Current kv cache memory in use is 39.39 GiB.
+(Worker_TP2 pid=56243) INFO 10-29 09:46:53 [jit_monitor.py:84] Kernel JIT monitor activated; monitored JIT compilations during inference will use mode=warn.
+(Worker_TP0 pid=56241) INFO 10-29 09:46:53 [jit_monitor.py:84] Kernel JIT monitor activated; monitored JIT compilations during inference will use mode=warn.
+(Worker_TP1 pid=56242) INFO 10-29 09:46:53 [model_runner.py:1130] Graph capturing finished in 6 secs, took 0.62 GiB
+(Worker_TP1 pid=56242) INFO 10-29 09:46:53 [gpu_worker.py:971] CUDA graph pool memory: 0.62 GiB (actual), 1.48 GiB (estimated), difference: 0.86 GiB (138.8%).
+(Worker_TP1 pid=56242) INFO 10-29 09:46:53 [gpu_worker.py:1034] Free memory on device (137.64/139.8 GiB) on startup. Desired GPU memory utilization is (0.92, 128.62 GiB). Actual usage is 86.12 GiB for consumed memory (weights + non-torch), 3.11 GiB for peak activation, and 0.62 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=41467973899` (38.62 GiB) to fit into requested memory, or `--kv-cache-memory=51152304640` (47.64 GiB) to fully utilize gpu memory. Current kv cache memory in use is 39.39 GiB.
+(Worker_TP1 pid=56242) INFO 10-29 09:46:53 [jit_monitor.py:84] Kernel JIT monitor activated; monitored JIT compilations during inference will use mode=warn.
+(EngineCore pid=55954) INFO 10-29 09:46:53 [core.py:402] init engine (profile, create kv cache, warmup model) took 32.39 s
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:46:55[0m [90m[transport.rs:379][0m bootstrapped engines connected [3mengine_count[0m[2m=[0m1
+(EngineCore pid=55954) INFO 10-29 09:46:55 [vllm.py:1412] Resolved Engram configuration: EngramConfig(cpu_offload=True, embedding_across_dp=False, dp_shared_memory=False, use_thp=False)
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:46:55[0m [90m[routes.rs:127][0m Scale-out endpoints are disabled. Restart vllm serve with --enable-scale-out to enable them.
+[0;36m(RustFrontend pid=55961)[0m [33mWARNING[0m [90m10-29 09:46:55[0m [90m[routes.rs:187][0m profiler is enabled in the API server; this should only be used for local development [3mmode[0m[2m=[0m"cuda"
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:46:55[0m [90m[server/src/lib.rs:212][0m starting vLLM server [3mmodel[0m[2m=[0m"deepseek-ai/DeepSeek-V4.1-Flash"
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:46:55[0m [90m[server/src/lib.rs:324][0m OpenAI server is ready to accept requests [3mbind_address[0m[2m=[0m"0.0.0.0:8000" [3mscheme[0m[2m=[0m"http" [3mmodel[0m[2m=[0m"deepseek-ai/DeepSeek-V4.1-Flash"
+(EngineCore pid=55954) INFO 10-29 09:46:55 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(EngineCore pid=55954) WARNING 10-29 09:46:55 [vllm.py:2276] max_num_scheduled_tokens is set to 4096 based on the speculative decoding settings. This may lead to suboptimal performance. Consider increasing max_num_batched_tokens to accommodate the additional draft token slots, or decrease num_speculative_tokens.
+(MainProcess pid=54773) INFO 10-29 09:46:55 [utils.py:551] Waiting for API servers to complete ...
+(EngineCore pid=55954) INFO 10-29 09:46:56 [compilation.py:317] Enabled custom fusions: norm_quant, act_quant, allreduce_rms
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:47:06[0m [90m[runtime.rs:48][0m capping request runtime worker threads, set VLLM_RS_REQUEST_WORKER_THREADS to override [3mavailable_parallelism[0m[2m=[0m76 [3mcapped_worker_threads[0m[2m=[0m32
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:47:06[0m [90m[default/mod.rs:239][0m chat_completions{[3mrequest_id[0m[2m=[0mchatcmpl-fd4aefe1-ea7e-429f-817e-210e76b65fee}: using reasoning parser [3mparser_name[0m[2m=[0m"deepseek_v41"
+(Worker_TP0 pid=56241) WARNING 10-29 09:47:07 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _block_scores_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+(Worker_TP0 pid=56241) WARNING 10-29 09:47:07 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _candidate_flags_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+(Worker_TP0 pid=56241) WARNING 10-29 09:47:07 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _mask_candidates_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+(Worker_TP0 pid=56241) WARNING 10-29 09:47:21 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _compute_local_logits_stats_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+(Worker_TP0 pid=56241) WARNING 10-29 09:47:21 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _rejection_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+(Worker_TP0 pid=56241) WARNING 10-29 09:47:21 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _resample_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:47:25[0m [90m[log_stats.rs:273][0m Avg prompt tput: 33628.2 toks/s, Avg generation tput: 108.8 toks/s, Reqs Running: 1, Waiting: 0, GPU KV cache used: 1.5%, Prefix cache hit rate: 99.4%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:47:25[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.52, Accepted throughput: 77.00 tokens/s, Drafted throughput: 153.01 tokens/s, Accepted: 770 tokens, Drafted: 1530 tokens, Per-position acceptance rate: 1.000, 1.000, 0.516, 0.000, 0.000, Avg Draft acceptance rate: 50.3%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:47:35[0m [90m[log_stats.rs:273][0m Avg prompt tput: 0.0 toks/s, Avg generation tput: 28.9 toks/s, Reqs Running: 0, Waiting: 0, GPU KV cache used: 0.0%, Prefix cache hit rate: 0.0%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:47:35[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.59, Accepted throughput: 21.00 tokens/s, Drafted throughput: 40.50 tokens/s, Accepted: 210 tokens, Drafted: 405 tokens, Per-position acceptance rate: 1.000, 1.000, 0.593, 0.000, 0.000, Avg Draft acceptance rate: 51.9%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:47:45[0m [90m[log_stats.rs:273][0m Avg prompt tput: 367.6 toks/s, Avg generation tput: 59.8 toks/s, Reqs Running: 0, Waiting: 0, GPU KV cache used: 0.0%, Prefix cache hit rate: 99.5%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:47:45[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.49, Accepted throughput: 42.80 tokens/s, Drafted throughput: 86.00 tokens/s, Accepted: 428 tokens, Drafted: 860 tokens, Per-position acceptance rate: 1.000, 1.000, 0.488, 0.000, 0.000, Avg Draft acceptance rate: 49.8%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:47:55[0m [90m[log_stats.rs:273][0m Avg prompt tput: 24.4 toks/s, Avg generation tput: 69.1 toks/s, Reqs Running: 1, Waiting: 0, GPU KV cache used: 1.5%, Prefix cache hit rate: 99.9%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:47:55[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.54, Accepted throughput: 49.50 tokens/s, Drafted throughput: 97.51 tokens/s, Accepted: 495 tokens, Drafted: 975 tokens, Per-position acceptance rate: 1.000, 1.000, 0.538, 0.000, 0.000, Avg Draft acceptance rate: 50.8%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:05[0m [90m[log_stats.rs:273][0m Avg prompt tput: 203.9 toks/s, Avg generation tput: 68.8 toks/s, Reqs Running: 0, Waiting: 0, GPU KV cache used: 0.0%, Prefix cache hit rate: 99.4%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:05[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.47, Accepted throughput: 48.90 tokens/s, Drafted throughput: 99.00 tokens/s, Accepted: 489 tokens, Drafted: 990 tokens, Per-position acceptance rate: 1.000, 1.000, 0.470, 0.000, 0.000, Avg Draft acceptance rate: 49.4%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:15[0m [90m[log_stats.rs:273][0m Avg prompt tput: 24.8 toks/s, Avg generation tput: 24.9 toks/s, Reqs Running: 0, Waiting: 0, GPU KV cache used: 0.0%, Prefix cache hit rate: 99.9%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:15[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.56, Accepted throughput: 17.90 tokens/s, Drafted throughput: 35.00 tokens/s, Accepted: 179 tokens, Drafted: 350 tokens, Per-position acceptance rate: 1.000, 1.000, 0.557, 0.000, 0.000, Avg Draft acceptance rate: 51.1%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:25[0m [90m[log_stats.rs:273][0m Avg prompt tput: 178.8 toks/s, Avg generation tput: 2.2 toks/s, Reqs Running: 0, Waiting: 0, GPU KV cache used: 0.0%, Prefix cache hit rate: 99.5%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:25[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.67, Accepted throughput: 1.60 tokens/s, Drafted throughput: 3.00 tokens/s, Accepted: 16 tokens, Drafted: 30 tokens, Per-position acceptance rate: 1.000, 1.000, 0.667, 0.000, 0.000, Avg Draft acceptance rate: 53.3%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:35[0m [90m[log_stats.rs:273][0m Avg prompt tput: 12.3 toks/s, Avg generation tput: 154.6 toks/s, Reqs Running: 0, Waiting: 0, GPU KV cache used: 0.0%, Prefix cache hit rate: 100.0%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:35[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.58, Accepted throughput: 111.49 tokens/s, Drafted throughput: 216.49 tokens/s, Accepted: 1115 tokens, Drafted: 2165 tokens, Per-position acceptance rate: 1.000, 1.000, 0.575, 0.000, 0.000, Avg Draft acceptance rate: 51.5%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:45[0m [90m[log_stats.rs:273][0m Avg prompt tput: 255.7 toks/s, Avg generation tput: 126.7 toks/s, Reqs Running: 0, Waiting: 0, GPU KV cache used: 0.0%, Prefix cache hit rate: 99.3%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:45[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.52, Accepted throughput: 90.80 tokens/s, Drafted throughput: 180.00 tokens/s, Accepted: 908 tokens, Drafted: 1800 tokens, Per-position acceptance rate: 1.000, 1.000, 0.522, 0.000, 0.000, Avg Draft acceptance rate: 50.4%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:55[0m [90m[log_stats.rs:273][0m Avg prompt tput: 230.5 toks/s, Avg generation tput: 57.3 toks/s, Reqs Running: 1, Waiting: 0, GPU KV cache used: 1.5%, Prefix cache hit rate: 99.3%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:48:55[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.51, Accepted throughput: 40.90 tokens/s, Drafted throughput: 81.50 tokens/s, Accepted: 409 tokens, Drafted: 815 tokens, Per-position acceptance rate: 1.000, 1.000, 0.509, 0.000, 0.000, Avg Draft acceptance rate: 50.2%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:05[0m [90m[log_stats.rs:273][0m Avg prompt tput: 365.6 toks/s, Avg generation tput: 163.6 toks/s, Reqs Running: 1, Waiting: 0, GPU KV cache used: 1.5%, Prefix cache hit rate: 99.0%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:05[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.51, Accepted throughput: 117.01 tokens/s, Drafted throughput: 233.01 tokens/s, Accepted: 1170 tokens, Drafted: 2330 tokens, Per-position acceptance rate: 1.000, 1.000, 0.511, 0.000, 0.000, Avg Draft acceptance rate: 50.2%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:15[0m [90m[log_stats.rs:273][0m Avg prompt tput: 0.0 toks/s, Avg generation tput: 250.4 toks/s, Reqs Running: 0, Waiting: 0, GPU KV cache used: 0.0%, Prefix cache hit rate: 0.0%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:15[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.50, Accepted throughput: 178.88 tokens/s, Drafted throughput: 358.47 tokens/s, Accepted: 1789 tokens, Drafted: 3585 tokens, Per-position acceptance rate: 1.000, 1.000, 0.495, 0.000, 0.000, Avg Draft acceptance rate: 49.9%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:25[0m [90m[log_stats.rs:273][0m Avg prompt tput: 449.8 toks/s, Avg generation tput: 40.6 toks/s, Reqs Running: 0, Waiting: 0, GPU KV cache used: 0.0%, Prefix cache hit rate: 99.4%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:25[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.55, Accepted throughput: 29.10 tokens/s, Drafted throughput: 57.01 tokens/s, Accepted: 291 tokens, Drafted: 570 tokens, Per-position acceptance rate: 1.000, 1.000, 0.553, 0.000, 0.000, Avg Draft acceptance rate: 51.1%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:32[0m [90m[profile.rs:56][0m starting profiler
+(Worker_TP0 pid=56241) INFO 10-29 09:49:32 [wrapper.py:49] GPU profiling will stop after 300 worker steps, or when stop_profile is received.
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:32[0m [90m[profile.rs:75][0m profiler started
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:35[0m [90m[log_stats.rs:273][0m Avg prompt tput: 739.1 toks/s, Avg generation tput: 42.6 toks/s, Reqs Running: 1, Waiting: 0, GPU KV cache used: 1.6%, Prefix cache hit rate: 99.0%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:35[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.52, Accepted throughput: 30.50 tokens/s, Drafted throughput: 60.50 tokens/s, Accepted: 305 tokens, Drafted: 605 tokens, Per-position acceptance rate: 1.000, 1.000, 0.521, 0.000, 0.000, Avg Draft acceptance rate: 50.4%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:45[0m [90m[log_stats.rs:273][0m Avg prompt tput: 0.0 toks/s, Avg generation tput: 14.1 toks/s, Reqs Running: 0, Waiting: 0, GPU KV cache used: 0.0%, Prefix cache hit rate: 0.0%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:45[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.52, Accepted throughput: 10.10 tokens/s, Drafted throughput: 20.00 tokens/s, Accepted: 101 tokens, Drafted: 200 tokens, Per-position acceptance rate: 1.000, 1.000, 0.525, 0.000, 0.000, Avg Draft acceptance rate: 50.5%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:55[0m [90m[log_stats.rs:273][0m Avg prompt tput: 66.0 toks/s, Avg generation tput: 11.3 toks/s, Reqs Running: 0, Waiting: 0, GPU KV cache used: 0.0%, Prefix cache hit rate: 99.8%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:49:55[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.50, Accepted throughput: 8.00 tokens/s, Drafted throughput: 16.00 tokens/s, Accepted: 80 tokens, Drafted: 160 tokens, Per-position acceptance rate: 1.000, 1.000, 0.500, 0.000, 0.000, Avg Draft acceptance rate: 50.0%
+(Worker_TP0 pid=56241) INFO 10-29 09:49:58 [wrapper.py:161] Max profiling iterations reached. Stopping profiler...
+(Worker_TP0 pid=56241) INFO 10-29 09:49:58 [wrapper.py:98] Profiler stopped successfully.
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:50:02[0m [90m[profile.rs:81][0m stopping profiler
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:50:05[0m [90m[log_stats.rs:273][0m Avg prompt tput: 2.0 toks/s, Avg generation tput: 48.7 toks/s, Reqs Running: 1, Waiting: 0, GPU KV cache used: 1.6%, Prefix cache hit rate: 100.0%
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:50:05[0m [90m[log_stats.rs:302][0m SpecDecoding metrics: Mean acceptance length: 3.57, Accepted throughput: 35.00 tokens/s, Drafted throughput: 68.00 tokens/s, Accepted: 350 tokens, Drafted: 680 tokens, Per-position acceptance rate: 1.000, 1.000, 0.574, 0.000, 0.000, Avg Draft acceptance rate: 51.5%
+Capture range started in the application.
+Capture range ended in the application.
+Generating '/workspace/tmp/nsys-root/nsys-report-3ea2.qdstrm'
+[1/1] [0%                          ] trace.nsys-repProcessing events...
+[1/1] [0%                          ] trace.nsys-rep[1/1] [1%                          ] trace.nsys-rep[1/1] [2%                          ] trace.nsys-rep[1/1] [5%                          ] trace.nsys-rep[1/1] [6%                          ] trace.nsys-rep[1/1] [7%                          ] trace.nsys-rep[1/1] [8%                          ] trace.nsys-rep[1/1] [9%                          ] trace.nsys-rep[1/1] [10%                         ] trace.nsys-rep[1/1] [11%                         ] trace.nsys-rep[1/1] [12%                         ] trace.nsys-rep[1/1] [13%                         ] trace.nsys-rep[1/1] [14%                         ] trace.nsys-rep[1/1] [=15%                        ] trace.nsys-rep[1/1] [=16%                        ] trace.nsys-rep[1/1] [=17%                        ] trace.nsys-rep[1/1] [==18%                       ] trace.nsys-rep[1/1] [==19%                       ] trace.nsys-rep[1/1] [==20%                       ] trace.nsys-rep[1/1] [=======================93%  ] trace.nsys-rep[1/1] [=======================96%  ] trace.nsys-rep[1/1] [========================98% ] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep[1/1] [========================100%] trace.nsys-rep
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:50:15[0m [90m[profile.rs:87][0m profiler stopped
+[0;36m(RustFrontend pid=55961)[0m [32mINFO[0m [90m10-29 09:50:15[0m [90m[cmd/src/main.rs:75][0m received shutdown signal (Ctrl-C), shutting down...
+[0;36m(RustFrontend pid=55961)[0m [33mWARNING[0m [90m10-29 09:50:15[0m [90m[server/src/lib.rs:334][0m HTTP graceful shutdown deadline elapsed; aborting server
+[0;36m(RustFrontend pid=55961)[0m [33mWARNING[0m [90m10-29 09:50:15[0m [90m[state.rs:285][0m shutdown deadline elapsed before app state became idle; skipping engine-client shutdown [3mref_count[0m[2m=[0m72
+(EngineCore pid=55954) INFO 10-29 09:50:15 [core.py:1454] [shutdown] EngineCore: trigger received signal=SIGINT
+(MainProcess pid=54773) INFO 10-29 09:50:15 [serve.py:396] Waiting up to 0 seconds for processes to exit
+[0;36m(RustFrontend pid=55961)[0m [33mWARNING[0m [90m10-29 09:50:15[0m [90m[stream.rs:235][0m auto-abort worker already shut down; skip auto-abort [3mrequest_id[0m[2m=[0m"chatcmpl-31cc8c8c-c04f-4c8a-a720-4be2a6a1d2c2-83d0825b"
+(Worker_TP0 pid=56241) INFO 10-29 09:50:15 [wrapper.py:194] Shutting down profiler
+(MainProcess pid=54773) INFO 10-29 09:50:15 [utils.py:628] [shutdown] Process manager: send sigterm to process EngineCore
+(MainProcess pid=54773) WARNING 10-29 09:50:15 [utils.py:648] [shutdown] Process manager: force killing remaining processes count=1
+(MainProcess pid=54773) WARNING 10-29 09:50:15 [utils.py:653] [shutdown] Process manager: force killing remaining process EngineCore pid 55954
+(EngineCore pid=55954) INFO 10-29 09:50:15 [core.py:1454] [shutdown] EngineCore: trigger received signal=SIGTERM
+(MainProcess pid=54773) WARNING 10-29 09:50:15 [system_utils.py:225] [shutdown] force killing sub process VLLM::Worker_TP0 pid 56241
+(MainProcess pid=54773) WARNING 10-29 09:50:15 [system_utils.py:225] [shutdown] force killing sub process VLLM::Worker_TP1 pid 56242
+(MainProcess pid=54773) WARNING 10-29 09:50:15 [system_utils.py:225] [shutdown] force killing sub process VLLM::Worker_TP2 pid 56243
+(MainProcess pid=54773) WARNING 10-29 09:50:15 [system_utils.py:225] [shutdown] force killing sub process VLLM::Worker_TP3 pid 56244
+/usr/lib/python3.12/multiprocessing/resource_tracker.py:254: UserWarning: resource_tracker: There appear to be 4 leaked semaphore objects to clean up at shutdown
+  warnings.warn('resource_tracker: There appear to be %d '
+/usr/lib/python3.12/multiprocessing/resource_tracker.py:254: UserWarning: resource_tracker: There appear to be 6 leaked shared_memory objects to clean up at shutdown
+  warnings.warn('resource_tracker: There appear to be %d '
+The target application terminated. One or more process it created re-parented.
+Waiting for termination of re-parented processes.
+Use the `--wait` option to modify this behavior.
+Generated:
+	/workspace/out/tl/res/off/trace.nsys-rep

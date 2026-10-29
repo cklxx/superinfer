@@ -1,0 +1,23 @@
+2026-10-29 10:17:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:129): TileLang begins to compile kernel `mhc_pre_big_fuse_with_norm_tilelang` with `out_idx=None`
+2026-10-29 10:17:16  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:137): TileLang completes to compile kernel `mhc_pre_big_fuse_with_norm_tilelang`
+2026-10-29 10:17:17  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:129): TileLang begins to compile kernel `mhc_pre_big_fuse_with_norm_tilelang` with `out_idx=None`
+2026-10-29 10:17:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:137): TileLang completes to compile kernel `mhc_pre_big_fuse_with_norm_tilelang`
+MHC_CHECK rows=1 PASS repeat=0.0e+00 residual=1.1e-03/3.4e-03 post=6.7e-04/2.0e-03 comb=5.3e-04/1.6e-03 layer_input=1.8e-03/5.5e-03 next_pre=4.6e-04/1.4e-03
+MUTANT stale_pre_mix rows=1 FAIL_EXPECTED residual=1.1e-03 post=6.7e-04 comb=5.3e-04 layer_input=9.1e-02 next_pre=4.6e-04
+MHC_CHECK rows=2 PASS repeat=0.0e+00 residual=1.2e-03/3.7e-03 post=5.3e-04/1.6e-03 comb=5.8e-04/1.7e-03 layer_input=1.7e-03/5.1e-03 next_pre=4.8e-04/1.4e-03
+MUTANT stale_pre_mix rows=2 FAIL_EXPECTED residual=1.2e-03 post=5.3e-04 comb=5.8e-04 layer_input=5.8e-02 next_pre=4.8e-04
+MHC_CHECK rows=4 PASS repeat=0.0e+00 residual=1.1e-03/3.2e-03 post=3.4e-04/1.0e-03 comb=5.1e-04/1.5e-03 layer_input=1.8e-03/5.5e-03 next_pre=4.4e-04/1.3e-03
+MUTANT stale_pre_mix rows=4 FAIL_EXPECTED residual=1.1e-03 post=3.4e-04 comb=5.1e-04 layer_input=4.1e-02 next_pre=4.4e-04
+MHC_CHECK rows=6 PASS repeat=0.0e+00 residual=1.0e-03/3.0e-03 post=3.5e-04/1.0e-03 comb=5.2e-04/1.5e-03 layer_input=2.1e-03/6.2e-03 next_pre=4.6e-04/1.4e-03
+MUTANT stale_pre_mix rows=6 FAIL_EXPECTED residual=1.0e-03 post=3.5e-04 comb=5.2e-04 layer_input=3.7e-02 next_pre=4.6e-04
+MHC_CHECK rows=8 PASS repeat=0.0e+00 residual=9.8e-04/2.9e-03 post=3.2e-04/9.7e-04 comb=4.7e-04/1.4e-03 layer_input=1.6e-03/4.8e-03 next_pre=3.8e-04/1.1e-03
+MUTANT stale_pre_mix rows=8 FAIL_EXPECTED residual=9.8e-04 post=3.2e-04 comb=4.7e-04 layer_input=4.1e-02 next_pre=3.8e-04
+MHC_CHECK rows=16 PASS repeat=0.0e+00 residual=1.0e-03/3.1e-03 post=3.7e-04/1.1e-03 comb=5.0e-04/1.5e-03 layer_input=1.7e-03/5.2e-03 next_pre=3.3e-04/1.0e-03
+MUTANT stale_pre_mix rows=16 FAIL_EXPECTED residual=1.0e-03 post=3.7e-04 comb=5.0e-04 layer_input=4.3e-02 next_pre=3.3e-04
+MEASURED_MHC_US rows=1 fused=52.41 overlap=49.94 sleep_only=41.06 fused_minus_sleep=11.35 overlap_minus_sleep=8.89
+MEASURED_MHC_US rows=2 fused=52.08 overlap=50.00 sleep_only=41.04 fused_minus_sleep=11.03 overlap_minus_sleep=8.96
+MEASURED_MHC_US rows=4 fused=52.05 overlap=49.97 sleep_only=41.05 fused_minus_sleep=10.99 overlap_minus_sleep=8.91
+MEASURED_MHC_US rows=6 fused=52.02 overlap=50.06 sleep_only=41.05 fused_minus_sleep=10.97 overlap_minus_sleep=9.01
+MEASURED_MHC_US rows=8 fused=52.23 overlap=50.06 sleep_only=41.05 fused_minus_sleep=11.17 overlap_minus_sleep=9.00
+MEASURED_MHC_US rows=16 fused=52.70 overlap=50.19 sleep_only=41.04 fused_minus_sleep=11.66 overlap_minus_sleep=9.15
+MHC_CHECK_PASS rows=[1, 2, 4, 6, 8, 16] boundaries=3

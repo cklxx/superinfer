@@ -1,0 +1,21 @@
+image: 5448 files of vllm + kernel packages identical to the pinned image
+overlay: 5 vLLM files from 3ae75fa30 (vs import 62c3b60f), nothing else changed
+package torch 2.13.0+cu130 (pin 2.13.0): 12121 files, 0 differ from RECORD
+package flashinfer-python 0.7.0.post1 (pin 0.7.0.post1): 7302 files, 0 differ from RECORD
+package humming-kernels 0.1.17 (pin 0.1.17): 162 files, 0 differ from RECORD
+package tilelang 0.1.12 (pin 0.1.12): 6761 files, 0 differ from RECORD
+package apache-tvm-ffi 0.1.11 (pin 0.1.11): 232 files, 0 differ from RECORD
+package nvidia-cutlass-dsl 4.8.0 (pin 4.8.0): 7 files, 0 differ from RECORD
+package quack-kernels 0.6.5 (pin 0.6.5): 119 files, 0 differ from RECORD
+package tokenspeed-mla 0.2.15 (pin 0.2.15): 18 files, 0 differ from RECORD
+      4 NVIDIA H200, 595.112.07, 143771 MiB
+	[4mGPU0	GPU1	GPU2	GPU3	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV18	NV18	NV18	0-79	0		N/A
+GPU1	NV18	 X 	NV18	NV18	0-79	0		N/A
+GPU2	NV18	NV18	 X 	NV18	0-79	0		N/A
+GPU3	NV18	NV18	NV18	 X 	0-79	0		N/A
+
+Legend:
+
+  X    = Self
+ALIGN-NODE PASS
