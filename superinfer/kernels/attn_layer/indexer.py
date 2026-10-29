@@ -106,6 +106,49 @@ def launch(
     )
 
 
+@cache
+def _grid_workspace(index: int) -> torch.Tensor:
+    """The dense select's grid state (topk_select.cuh), zero between
+    launches: the kernel returns it to zero."""
+    sms = torch.cuda.get_device_properties(index).multi_processor_count
+    n = 4 * MAX_TOKENS * 256 + sms * MAX_TOKENS * 2 + 2
+    return torch.zeros(n, dtype=torch.int32, device=torch.device("cuda", index))
+
+
+def launch_dense(
+    q: torch.Tensor,
+    weights: torch.Tensor,
+    kv_cache: torch.Tensor,
+    block_table: torch.Tensor,
+    lens: torch.Tensor,
+    max_len: int,
+    out: torch.Tensor,
+    logits: torch.Tensor | None = None,
+) -> None:
+    """Top-512 of every causal position of one request's rows into ``out``,
+    over the whole grid (``indexer.cu`` dense_kernel, then the grid select).
+
+    Args:
+        q, weights, kv_cache: as ``launch``.
+        block_table: int32, row 0 maps the request's positions.
+        lens: int32 [T] causal length of each row, at most ``max_len``.
+        max_len: host bound on ``lens`` (no sync).
+        out: int32 [T, >= 512], -1 padded.
+        logits: optional fp32 [T, >= max_len], the kernel's logits (checks).
+    """
+    _ext().run_dense(
+        q,
+        weights,
+        kv_cache,
+        block_table,
+        lens,
+        max_len,
+        out,
+        _grid_workspace(q.device.index),
+        logits,
+    )
+
+
 def takes(op) -> bool:
     """Whether ``op`` (a layer's indexer op) is one this kernel replaces: FP8
     cache, candidate consumer, 32 x 128 heads, top 512. Builds the kernel and
