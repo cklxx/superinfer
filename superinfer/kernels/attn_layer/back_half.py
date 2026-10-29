@@ -31,6 +31,9 @@ from pathlib import Path
 import torch
 
 from vllm.compilation.breakable_cudagraph import eager_break_during_capture
+from vllm.logger import init_logger
+
+logger = init_logger("vllm.superinfer.attn_layer.back_half")  # under vLLM's handler
 
 _DIR = Path(__file__).resolve().parent
 MAX_TOKENS = 8
@@ -457,6 +460,17 @@ def _run_front_layer(attn, positions, hidden_states, md, out) -> bool:
     index = None
     if attn.indexer is not None:
         index = _index_args(attn, t, md)
+        # Once a process per outcome; under CUDA graphs that is the capture.
+        im = md[attn.indexer.k_cache.prefix]
+        logger.info_once(
+            "SUPERINFER_ATTN_INDEXER layer launch %s: %d rows, capturing %s, "
+            "decode tokens %d, padding %s",
+            "took the batch" if index is not None else "fell back",
+            t,
+            torch.cuda.is_current_stream_capturing(),
+            im.num_decode_tokens,
+            im.decode is not None and im.decode.requires_padding,
+        )
         if index is None:
             return False
     compressed = None

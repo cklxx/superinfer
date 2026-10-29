@@ -21,6 +21,10 @@ from pathlib import Path
 
 import torch
 
+from vllm.logger import init_logger
+
+logger = init_logger("vllm.superinfer.attn_layer.indexer")  # under vLLM's handler
+
 _DIR = Path(__file__).resolve().parent
 MAX_TOKENS = 8
 HEADS, HEAD_DIM = 32, 128
@@ -163,6 +167,11 @@ def _run(op, hidden_states, q, q_scale, weights) -> bool:
     lens = lens.reshape(-1)
     if lens.numel() != t:
         return False
+    logger.info_once(
+        "SUPERINFER_ATTN_INDEXER indexer kernel took a call: %d rows, capturing %s",
+        t,
+        torch.cuda.is_current_stream_capturing(),
+    )
     launch(
         q[:t],
         weights[:t],
