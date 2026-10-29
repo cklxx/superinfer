@@ -247,21 +247,26 @@ upstream SM90 MegaMoE enablement PR. The sibling `si-gemm` Humming analysis
 
 ## In-kernel TP reduction and replay safety
 
-Choose **a dedicated torch symmetric-memory allocation**, not borrowed private
-workspaces or epochs from vLLM custom all-reduce. Setup uses
-`torch.distributed._symmetric_memory.empty` and `rendezvous` over the TP group;
-obtain peer views/pointers from the returned handle (`get_buffer` or the pinned
-handle's device pointer table), and retain all owners for graph lifetime.
-Existing patterns: `distributed/device_communicators/custom_all_reduce.py`
-`_init_mnnvl_buffer` and `models/deepseek_v41/nvidia/ops/cute_dsl/all_reduce_mhc.py`.
-Those illustrate allocation, not permission to reuse their live buffers.
+Use **a dedicated allocation through the pinned FlashInfer MNNVL allocator**:
+`McastGPUBuffer` -> CUDA-VMM `SymmDeviceMemory`, with `TorchDistBackend` for
+handle exchange. This is the allocation chain in
+`flashinfer/comm/trtllm_mnnvl_ar.py:154` and `comm/mnnvl.py:729` used by the
+baseline one-shot collective. Retain the allocation/handles for graph lifetime
+and obtain each peer's unicast pointer with `get_unicast_ptr`. Do not borrow the
+serving communicator's live workspace, Lamport flags, or epoch counters.
 
-This first protocol uses unicast peer reads; multicast is not needed and would
-not provide the required explicit rank-order FP32 addition. No NCCL or
-FlashInfer launch is hidden inside the replacement. If symmetric allocation or
-peer access fails, all ranks agree to decline before capture. A dedicated CUDA
-IPC allocation using vLLM's handle-exchange pattern is a future alternative,
-not a silent runtime fallback with different synchronization semantics.
+This supersedes the initial proposed PyTorch symmetric-memory allocator:
+`torch.distributed._symmetric_memory` is used by vLLM's separate
+`custom_all_reduce.py::_init_mnnvl_buffer`, not by the pinned FlashInfer MNNVL
+one-shot allocator. Both are peer-mapping mechanisms, but the physical test
+must validate the mechanism the layer will actually use.
+
+The protocol uses unicast peer reads, not multicast arithmetic, to preserve
+explicit FP32 rank order. The baseline allocator also creates a multicast
+mapping, so this first physical test requires its supported NVSwitch topology.
+No NCCL or FlashInfer collective launch is hidden inside the replacement. If
+allocation or peer/native-atomic capability checks fail, decline before capture;
+there is no silent allocator fallback with different synchronization semantics.
 
 Per layer/workspace, reserve two BF16 data slots `[2,M_capacity,5120]`, aligned
 64-bit readiness epochs per slot/output tile, a consumption epoch per rank,
