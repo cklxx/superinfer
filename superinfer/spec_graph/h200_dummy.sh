@@ -61,9 +61,10 @@ import sys
 from pathlib import Path
 path = Path(sys.argv[1])
 text = path.read_text()
-old = "        self.hidden.copy_(hidden)\n"
+old = "        srcs = [hidden, drafter_hidden, *aux, *views]\n"
 assert text.count(old) == 1, "mutant site changed"
-path.write_text(text.replace(old, "        if warmup:\n            self.hidden.copy_(hidden)\n"))
+new = old.replace("[hidden,", "[hidden if warmup else self.hidden,")
+path.write_text(text.replace(old, new))
 print("MUTANT INSTALLED: target hidden frozen after warmup")
 EOF
 VLLM_DSPARK_POST_FORWARD_GRAPH=1 step 5-mutant python3 -I $BENCH --config $CONFIG \
