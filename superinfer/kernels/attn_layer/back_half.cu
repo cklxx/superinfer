@@ -67,7 +67,7 @@ constexpr int kZStride = kZ + 8;
 constexpr int kXStride = kHidden + 8;
 constexpr int kQrStride = kQLora + 8;
 
-constexpr int kProfPoints = 19;
+constexpr int kProfPoints = 23;
 
 enum {
   kCntA = 0,
@@ -447,6 +447,7 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
   else
     load_q();
   __syncthreads();
+  mark(p, 19);
 
   const uint8_t* cache = cmp ? p.cmp : p.swa;
   const int64_t bs = cmp ? p.cmp_bs : p.swa_bs;
@@ -502,12 +503,16 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
       *reinterpret_cast<uint4*>(dst + kNope + (ch - kNope / 16) * 8) = v[r];
     }
   }
+  __syncthreads();
+  mark(p, 20);
   if (p.x) {
     wait_count(p.cnt + kCntQ, kQbTiles);
+    mark(p, 21);
     load_q();
   }
   cp_async_wait();
   __syncthreads();
+  mark(p, 22);
   if (p.rope_q) {
     // vLLM's fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert on Q
     // (apply_q_norm off): GPT-J RoPE on dims 448-511 in fp32, then bf16.
