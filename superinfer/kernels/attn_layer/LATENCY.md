@@ -58,7 +58,7 @@ MODEL roll-up of the median path:
 | Loads that wait for a barrier or that the compute waits for | about 17 |
 | Total | 40.96 |
 
-The "KV gathered" mark comes after the wait for all 512 wq_b tiles. So its 7.6 µs is mostly the wq_b tail, not KV traffic. J10 agrees: with the early prefetch, that step went from 7.71 to 6.10 µs, and the layer did not move.
+The "KV gathered" mark comes after the wait for all 512 wq_b tiles. So its 7.6 µs is mostly the wq_b tail, not KV traffic. J10 agrees: with the early prefetch, that step went from 7.71 to 6.10 µs, and the layer did not move. **Withdrawn, see §4:** with the tail removed, the step still takes 7.6–8.2 µs.
 
 ## 2. Changes, each with a bound and the measurement that confirms it
 
@@ -163,3 +163,46 @@ Order, each item behind a launch parameter so that one build times every variant
 4. I4.
 
 Each step is timed with `check_back_half.py --front --timeline` on H200. Each is kept only if the layer drops in the attention-layer harness, and the step is checked with end-to-end tok/s.
+
+## 4. H200 results and corrections (2026-10-29)
+
+Jobs 12 and 15 ran the I1 and I3 variants. Every variant gave bitwise variant 0's output, and none moved the layer.
+
+`kernel+front` p50, µs, MEASURED (`../../reports/data/si-attn-latency-2026-10-29/j15_i3z_check.log`, run 12, node shared with other jobs):
+
+| Ratio, flush | v0 | v16 (insert CTA without wq_b) | v32 (z streamed) | v48 (16 + 32) |
+| --- | --- | --- | --- | --- |
+| r0, memset | 55.04 | 54.94 | 55.04 | 55.07 |
+| r2, memset | 54.37 | 54.46 | 54.50 | 54.59 |
+| r2, none | 44.90 | 44.58 | 44.45 | 44.61 |
+
+Job 12 (`j12_i1_check.log`, variants 1, 2, 4, 5) moved the layer by at most 1.4 µs.
+
+**What the per-CTA rows showed.**
+
+- Job 12: the "q tiles done" tail was CTA 131, the SWA-insert CTA, not the MLA CTAs. I1 as first written, which moved the key resolve, was aimed at the wrong CTA.
+- Job 15, v16: the tail does leave CTA 131. The last wq_b tile comes 1.7 µs earlier: 18.18 against 19.84 at r0 memset.
+- But the MLA path does not get faster, because the MLA step itself is long:
+
+| Ratio, variant (memset) | Last wq_b tile | MLA start (mark 9) | "KV gathered" (mark 10) | Step |
+| --- | --- | --- | --- | --- |
+| r2, v16 | 16.90 | 17.54 | 25.09 | 7.6 |
+| r0, v16 | 18.18 | 20.22 | 27.65 | 7.4 |
+
+Q is complete before mark 9 in both rows, so the step is the K gather, plus the Q load and RoPE. Without the front half the same step takes 2.75 µs (`../../reports/data/h200-runs-2026-10-29/run10/j7n/front_check2.log`, front 0).
+
+At r0, the MLA CTAs also reach mark 9 about 2.6 µs (per-CTA clock) after their own "q tiles done" mark. Only two shared-memory stores sit between the two marks, so this is not explained.
+
+**Corrections to §1 and §2.**
+
+- The "KV gathered" step is not mostly the wq_b tail. With the front half, the gather itself takes 7.4–8.2 µs, against 2.75 µs without it. That gap, about 5 µs per layer plus the 2.6 µs, is now the largest unexplained item on the MLA path.
+- I1 and I3's z streaming are parked: they are bitwise-safe but gain under 2%. The variant bits stay on branch `si-attn/i1-tails`, unmerged.
+
+**Next measurement (no fix before it).** Sub-marks inside `mla_task`:
+
+- the SWA record wait done;
+- the gather loads issued, and landed;
+- the Q wait done;
+- Q loaded.
+
+Each one with and without the front half, to find which part of the 7.4–8.2 µs the front half adds.
