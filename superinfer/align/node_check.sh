@@ -3,13 +3,26 @@
 #   1. every file of the pinned image's vLLM and kernel packages (image-files.sha256, taken from the verified image
 #      befccf0e...) must be present and byte-identical here, so the node runs the pinned image and nothing else;
 #   2. with --overlay, copy the vLLM files this checkout changes vs the import commit into site-packages (deleting
-#      the ones it deletes), then re-hash: exactly the overlaid files may differ, nothing else.
+#      the ones it deletes), then re-hash: exactly the overlaid files may differ, nothing else. The changed-file list
+#      comes from git when the import commit is present, else from superinfer/align/overlay.list, written by
+#      pack_overlay.sh (nodes get a tarball, not the repo).
 # Also prints the GPU / driver / topology facts a result needs. exit 0 ALIGN-NODE PASS, 1 FAIL
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 SP=${SITE_PACKAGES:-/usr/local/lib/python3.12/dist-packages}
 LIST=superinfer/align/image-files.sha256
 fail() { echo "ALIGN-NODE FAIL: $*"; exit 1; }
+IMPORT=$(grep -m1 -E '^\s*import_commit:' superinfer/pins.yaml | sed -E 's/^\s*import_commit:\s*//; s/\s*#.*//')
+OLIST=superinfer/align/overlay.list
+if [ "${1:-}" = --overlay ]; then  # OVL = "STATUS<TAB>path" for every vllm/ file this checkout changes vs the import
+  if git cat-file -e "$IMPORT" 2>/dev/null; then
+    OVL=$(git diff --name-status --no-renames "$IMPORT" HEAD -- vllm) OVL_REV=$(git rev-parse --short HEAD)
+  elif [ -f "$OLIST" ]; then
+    OVL=$(grep -v '^#' "$OLIST") OVL_REV=$(sed -n 's/^# rev //p' "$OLIST")
+    shipped=$(find vllm -type f 2>/dev/null | sort | comm -23 - <(echo "$OVL" | cut -f2 | sort))
+    [ -z "$shipped" ] || fail "vllm/ files not in $OLIST: $(echo "$shipped" | head -3 | tr '\n' ' ')"
+  else fail "no git history with import $IMPORT and no $OLIST (pack with superinfer/align/pack_overlay.sh)"; fi
+fi
 [ -f "$LIST" ] || fail "missing $LIST"
 
 check() {  # -> prints mismatching relative paths
@@ -18,21 +31,21 @@ check() {  # -> prints mismatching relative paths
 bad=$(check)
 if [ -n "$bad" ] && [ "${1:-}" = --overlay ]; then
   # re-run on an already overlaid container: a file may differ only if it is this branch's version of it
-  IMPORT0=$(grep -m1 -E '^\s*import_commit:' superinfer/pins.yaml | sed -E 's/^\s*import_commit:\s*//; s/\s*#.*//')
+  mine=$(echo "$OVL" | cut -f2)
   bad=$(echo "$bad" | while read -r f; do
-    git diff --quiet "$IMPORT0" HEAD -- "$f" 2>/dev/null || { [ -f "$f" ] && cmp -s "$f" "$SP/$f" && continue; }
+    echo "$mine" | grep -qxF "$f" && [ -f "$f" ] && cmp -s "$f" "$SP/$f" && continue
     echo "$f"; done)
 fi
 [ -z "$bad" ] || fail "$(echo "$bad" | wc -l) image files differ before any overlay (first: $(echo "$bad" | head -3 | tr '\n' ' '))"
 echo "image: $(wc -l < "$LIST") files of vllm + kernel packages identical to the pinned image"
 
 if [ "${1:-}" = --overlay ]; then
-  IMPORT=$(grep -m1 -E '^\s*import_commit:' superinfer/pins.yaml | sed -E 's/^\s*import_commit:\s*//; s/\s*#.*//')
-  git cat-file -e "$IMPORT" 2>/dev/null || fail "checkout lacks the import commit $IMPORT (clone with history)"
-  outside=$(git diff --name-only "$IMPORT" HEAD -- . ':!superinfer' ':!third_party' ':!vllm' | head -5)
-  [ -z "$outside" ] || echo "WARNING: changes outside vllm/ are not overlaid (need a build): $outside"
+  if git cat-file -e "$IMPORT" 2>/dev/null; then
+    outside=$(git diff --name-only "$IMPORT" HEAD -- . ':!superinfer' ':!third_party' ':!vllm' ':!.pre-commit-config.yaml' | head -5)
+    [ -z "$outside" ] || echo "WARNING: changes outside vllm/ are not overlaid (need a build): $outside"
+  fi
   expect=$(mktemp)
-  git diff --name-status --no-renames "$IMPORT" HEAD -- vllm | while read -r st f; do
+  echo "$OVL" | sed '/^$/d' | while IFS=$'\t' read -r st f; do
     if [ "$st" = D ]; then rm -f "$SP/$f"; else mkdir -p "$SP/$(dirname "$f")" && cp "$f" "$SP/$f"; fi
     echo "$f"
   done | sort > "$expect"
@@ -41,7 +54,7 @@ if [ "${1:-}" = --overlay ]; then
   extra=$(comm -23 <(echo "$got" | sed '/^$/d') "$expect")
   [ -z "$extra" ] || fail "files differ that the overlay did not touch: $extra"
   while read -r f; do [ -z "$f" ] || [ ! -f "$f" ] || cmp -s "$f" "$SP/$f" || fail "overlay of $f did not land"; done < "$expect"
-  echo "overlay: $(wc -l < "$expect") vLLM files from $(git rev-parse --short HEAD) (vs import $IMPORT), nothing else changed"
+  echo "overlay: $(wc -l < "$expect") vLLM files from $OVL_REV (vs import $IMPORT), nothing else changed"
 fi
 
 [ -n "${ALIGN_SKIP_PACKAGES:-}" ] && echo "packages: SKIPPED (ALIGN_SKIP_PACKAGES, local test only)" || python3 - superinfer/pins.yaml <<'EOF' || fail "kernel packages differ from the pins (see above)"
