@@ -115,6 +115,12 @@ if [[ "${1:-}" == --verify ]]; then
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   exec "${PYTHON:-$root/.venv/bin/python}" -I "$root/scripts/node-run7.py" plan "$@"
 fi
+# The outer guardian owns even setsid background conversion/cache jobs. A normal exit,
+# failure or killed public runner must not leave work behind for the next plan.
+if [[ "${NODE_RUN3_OWNED:-}" != 1 ]]; then
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  exec python3 "$root/scripts/node_step.py" -- env NODE_RUN3_OWNED=1 bash "$root/scripts/node-run3.sh" "$@"
+fi
 CPU=""
 RUN5=""
 CALIB=""
@@ -289,6 +295,7 @@ for i in "${!STEPS[@]}"; do
     cmd="export MPK_ALLREDUCE=oneshot; $cmd"
   over="NODE_RUN_$(tr 'a-z-' 'A-Z_' <<< "$name")"
   line=""
+  rc=0
   if [[ " $MEGAKERNEL " == *" $name "* && "${STATUS[selftest]:-}" != PASS ]]; then
     status=SKIP line="needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without P2P atomics); step 2: $SELFTEST_LINE"
   elif [[ "$name" == profile* && -z "${!over:-}" && ! -f scripts/node-profile.sh ]]; then
@@ -306,12 +313,15 @@ for i in "${!STEPS[@]}"; do
       echo "NODE-RUN3: setup deadline follows measured rate in node-run.sh; outer ceiling T+$ceiling min + 30 s"
     fi
     echo "STEP $(( i + 1 )) $name: T+$(elapsed), timeout $limit s, est $est min, log $log"
-    # timeout signals its whole process group, so the TERM reaches mpirun and the ranks
     echo "COMMAND: $cmd" > "$log"
-    timeout --signal=TERM --kill-after=30 "$limit" bash -c "$cmd" >> "$log" 2>&1; rc=$?
+    guard=(--gpu-idle)
+    [[ "$name" == collect || "$name" == topo ]] && guard=()  # read-only evidence/topology, no compute
+    python3 scripts/node_step.py --timeout "$limit" "${guard[@]}" -- bash -c "$cmd" >> "$log" 2>&1; rc=$?
     tail -n 5 "$log"
     line=$(grep -E "$pat" "$log" | tail -n 1)
-    if (( rc == 124 || rc == 137 )); then
+    if (( rc == 125 || rc == 137 )); then
+      status=FAIL line="owned-step cleanup could not be verified; ending plan"
+    elif (( rc == 124 )); then
       status=TIMEOUT line="killed after $limit s${line:+; last: $line}"
       if [[ "$name" == setup ]]; then
         rate_note='rate not measured'
@@ -374,6 +384,10 @@ THREADS=\$(nproc) FORCE_L4=1 nice -n 10 bash scripts/cpu-act-quant.sh"}
           done | sort -u | head -n 8 | tr '\n' ' ')
   echo "PULL $(( i + 1 )) $name: $log${dirs:+ $dirs}"
   [[ "$name" == selftest ]] && echo "NODE-RUN3: allreduce $ALLREDUCE ($why) for ${MEGAKERNEL// /, }"
+  if (( rc == 125 || rc == 137 )); then
+    echo "NODE-RUN3: FAIL containment verification failed; no later steps may launch"
+    break
+  fi
   if [[ "$name" == topo && "$status" != PASS ]]; then
     echo "NODE-RUN3: topo $status: the plan ends here, before setup; destroy the instance"
     break

@@ -6,8 +6,11 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
+import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -46,8 +49,21 @@ STUBS = {
 
 
 def run3(tmp_path: Path, *args: str, **env: str) -> tuple[subprocess.CompletedProcess, dict[str, str]]:
+    tools = tmp_path / "tools"
+    tools.mkdir(exist_ok=True)
+    smi = tools / "nvidia-smi"
+    smi.write_text(f'''#!{sys.executable}
+import os,sys
+if "--query-gpu=uuid" in sys.argv:
+    print("GPU-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+elif "--query-compute-apps=pid" not in sys.argv:
+    real = {shutil.which("nvidia-smi")!r}
+    if real: os.execv(real, [real, *sys.argv[1:]])
+    sys.exit(1)
+''')
+    smi.chmod(0o755)
     done = subprocess.run(["bash", str(SCRIPT), *args], cwd=ROOT, capture_output=True, text=True, timeout=600,
-                          env={**os.environ, "MODEL_DIR": str(tmp_path), "NODE_RUNS": str(tmp_path / "runs"), **env})
+                          env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "MODEL_DIR": str(tmp_path), "NODE_RUNS": str(tmp_path / "runs"), **env})
     (run,) = (tmp_path / "runs").glob("node-run3-*")
     rows = [r.split("\t") for r in (run / "summary.tsv").read_text().splitlines()[1:]]
     return done, {r[0]: r[1] for r in rows}
@@ -62,6 +78,47 @@ def test_nonzero_exit_overrides_success_or_skip_verdict(tmp_path, verdict, code,
     assert done.returncode == int(code != 0), done.stdout
     if code:
         assert f"exit {code}; DSPARK-ACCEPT: {verdict} fixture" in done.stdout
+
+
+def test_plan_exit_cleans_detached_background_conversion(tmp_path):
+    marker = tmp_path / "conversion.pid"
+    child = tmp_path / "conversion.py"
+    child.write_text(f'''import os,time
+from pathlib import Path
+if os.fork(): os._exit(0)
+os.setsid()
+Path({str(marker)!r}).write_text(str(os.getpid()))
+time.sleep(60)
+''')
+    try:
+        done, status = run3(tmp_path, NODE_RUN3_STEPS="setup collect", NODE_RUN3_TIMEOUT_S="3",
+                            NODE_RUN_SETUP=STUBS["NODE_RUN_SETUP"], NODE_RUN_CONVERT=f"{sys.executable} {child}",
+                            NODE_RUN_TP_CACHE="true",
+                            NODE_RUN_COLLECT=f"for i in {{1..100}}; do [[ -f {marker} ]] && break; sleep .01; done; "
+                                             f"[[ -f {marker} ]] && {STUBS['NODE_RUN_COLLECT']}")
+        assert done.returncode == 0 and status == {"setup": "PASS", "collect": "PASS"}, done.stdout
+        pid = int(marker.read_text())
+        proc = Path(f"/proc/{pid}/stat")
+        assert not proc.exists() or proc.read_text().rsplit(")", 1)[1].split()[0] == "Z", "detached conversion survived plan exit"
+    finally:
+        if marker.exists():
+            pid = int(marker.read_text())
+            with suppress(FileNotFoundError, ProcessLookupError):
+                if str(child).encode() in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+                    os.kill(pid, signal.SIGKILL)  # only the explicitly recorded test fixture
+
+
+@pytest.mark.parametrize("target", ["guardian", "public-runner"])
+def test_missing_guardian_verdict_stops_plan_before_collect(tmp_path, target):
+    command = 'kill -KILL "$PPID"; exit 0'
+    if target == "public-runner":
+        command = 'kill -KILL "$(ps -o ppid= -p "$PPID" | tr -d " ")"; exit 0'
+    done, status = run3(tmp_path, NODE_RUN3_STEPS="accept collect", NODE_RUN3_TIMEOUT_S="3",
+                        NODE_RUN_ACCEPT=command,
+                        NODE_RUN_COLLECT=STUBS["NODE_RUN_COLLECT"])
+    assert done.returncode != 0 and status == {"accept": "FAIL"}, done.stdout
+    assert "containment verification failed; no later steps may launch" in done.stdout
+    assert "COLLECT final:" not in done.stdout
 
 
 def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_step(tmp_path):
