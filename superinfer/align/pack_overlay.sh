@@ -10,6 +10,8 @@ git merge-base --is-ancestor "$IMPORT" "$REV" || { echo "PACK FAIL: $REV does no
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 git archive "$REV" superinfer | tar -x -C "$tmp"
+# the node runs this checkout's node_check.sh: REV's own copy may predate overlay.list (anything before #437)
+git show HEAD:superinfer/align/node_check.sh > "$tmp/superinfer/align/node_check.sh"
 {
   echo "# rev $(git rev-parse --short "$REV")"
   echo "# import $IMPORT"
