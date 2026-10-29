@@ -306,6 +306,48 @@ longest branch of the layer: layer 20 alone is 40.8 MB of K and 15 GFLOP.
 Each step is a flag value (default off), validated per layer type against
 vLLM's module by the deliverable-2 harness before the next.
 
+### 4.6 Upstream prior art: the GB300 specialized decode
+
+vllm#61868 (merged 2026-10-21, after v0.32.0, so not in the pinned image),
+with #63921 and #64364 stacked on it (open), adds a
+`decode_backend: latency_specialized` executor. It is **GB300 (SM103) only**
+(`specialized_decode/__init__.py:90`): tcgen05 CuTe DSL kernels, FlashInfer
+TRT-LLM-gen, `FLASHINFER_MLA_SPARSE_DSV41` with plain 512 B FP8 KV rows and an
+MXFP4 indexer with sparse logits. None of it runs on H200, and its KV and
+indexer formats are not our baseline's. Sources read from `refs/pull/64364/head`
+(5ea6ad6), `vllm/models/deepseek_v41/nvidia/specialized_decode/`. The parts that
+carry over to SM90 as designs:
+
+- Reported per-layer attention-half medians on GB300 (#64364 body, their nsys,
+  not ours): plain layers 31.4 → 27.1 µs, indexer layers 63.0 → 50.4 µs; SGLang's
+  megakernel 26.2-26.4 and 54.8-55.1 µs. Before #61868 a plain layer's
+  attention was about 50 µs. These give the scale of the target on Blackwell.
+- Sparse MLA (`attention/sparse_mla_cute.py`): a thread-block cluster per
+  token, one CTA per 128 columns (5 CTAs at 640), chunk softmax, then (m, l)
+  exchanged and partial O merged over distributed shared memory. SM90 has
+  clusters and DSMEM, so this maps onto S5 with wgmma in place of tcgen05; it
+  replaces FlashMLA's split-KV + combine pair.
+- One sparse-index table per index source, reused by the following layers
+  (−207 µs a step on GB300; our S0 conversion), and MLA reading request-local
+  top-k directly on index layers (`LOCAL_SPARSE_MLA`).
+- Candidate blocks selected over the valid columns only (−86 µs), and sparse
+  logits on the candidate consumers (`indexer_sparse_logits`), as in §4.3.
+- Top-k from BF16 logits on clusters (`decode_topk_cute.py`, 16 CTAs a row for
+  layer 20's 1M-wide rows) and a vendored SGLang DeepSelect top-k. Their
+  `VLLM_SD_SGL_TOPK` is not bitwise; ours must keep FP32 logits, which our
+  baseline's top-k uses.
+- Dense indexer rows sharded over the TP ranks from 12 rows. At c1 (6 rows)
+  they keep every rank on every row; §4.3's position split is what covers c1.
+- Q RoPE + FP8 inside the attention kernel and the KV write inside the q/kv
+  norm kernel (`FUSED_Q_ROPE`, `NORM_KV_INSERT`), PDL triggers so `wq_b` and
+  `wo_b` load weights before their wait, and L2 prefetch of a follower
+  layer's KV rows: all match S2-S6 and the prefetch rule of §4.1.
+- Their GB300 host loop was busy 4.95 of a 5.37 ms step, about 2.2 ms of it
+  building attention metadata, until they recorded the metadata builds in CUDA
+  graphs. On H200 the verify step is about 11.1 ms (MODEL: 3.51 × 3.17 ms
+  ITL, common brief); whether the host bounds our step has to be read off the
+  baseline profile.
+
 ## 5. Risks
 
 - FlashMLA's SM90 split-KV kernel and its combine are tuned code; a
