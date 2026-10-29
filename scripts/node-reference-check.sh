@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # MPK world-4 tokens against DeepSeek's own reference implementation (inference/ of the release repo at the pinned
 # revision; scripts/node_reference.py), on the node's 4 GPUs, one after the other:
+# REF_ENGRAM_TABLE_DIR optionally routes only MPK's host tables to validated staging; REL remains the complete source.
+# --paths-only validates and prints those paths without setup, conversion or a device launch.
 #   scripts/node-reference-check.sh             # layers 0-1 (window, MoE, hc, allreduces, head), 64 in, < 10 min
 #   scripts/node-reference-check.sh --layers 4  # + the ratio-2 compressed layers and the indexer, 1100 in, < 10 min
 #   scripts/node-reference-check.sh --full      # the 40-layer backbone, 1100 in, < 30 min
@@ -75,9 +77,10 @@ DSPARK=0
 ACCEPT=0
 CONVERT=0
 ENGRAM=0
+PATHS_ONLY=0  # public CPU-only path validation; no setup, conversion or device launch
 AGENT=""
 usage() {
-  echo "usage: $0 [--layers N | --full [--dspark] | --accept | --convert-only] [--engram] [--prompt P | --agent NAME]" >&2
+  echo "usage: $0 [--layers N | --full [--dspark] | --accept | --convert-only] [--engram] [--prompt P | --agent NAME] [--paths-only]" >&2
   exit 2
 }
 while [ $# -gt 0 ]; do
@@ -89,6 +92,7 @@ while [ $# -gt 0 ]; do
     --accept) ACCEPT=1 LAYERS=40 ;;
     --convert-only) CONVERT=1 LAYERS=40 ;;
     --engram) ENGRAM=1 ;;
+    --paths-only) PATHS_ONLY=1 ;;
     --agent) [[ "${2:-}" =~ ^agent-[a-z-]+$ ]] || usage; AGENT=$2; shift ;;
     *) usage ;;
   esac
@@ -118,6 +122,20 @@ TOL=${REFERENCE_TOL:-1.0}
 OUT=32
 [ "$LAYERS" -le 40 ] || fail "--layers $LAYERS: the backbone has 40"
 [ -f "$REL/tokenizer.json" ] || fail "no release snapshot at REL=$REL"
+# Table-only staging is NOT a conversion source. Keep REL for convert/tokenizer.
+MPK_REL=$REL
+if [[ -n "${REF_ENGRAM_TABLE_DIR:-}" ]]; then
+  [[ "$ENGRAM" == 1 ]] || fail "REF_ENGRAM_TABLE_DIR requires --engram"
+  "$PY" scripts/node-run7.py tables --source "$REL" --staged "$REF_ENGRAM_TABLE_DIR" --layers "$LAYERS" \
+    || fail "invalid REF_ENGRAM_TABLE_DIR (no fallback to REL)"
+  MPK_REL=$REF_ENGRAM_TABLE_DIR
+fi
+snapshot_args=(--snapshot "$REL")
+mpk_snapshot_env() { env W4A8_LOCAL_DIR="$MPK_REL" "$@"; }
+if [[ "$PATHS_ONLY" == 1 ]]; then
+  mpk_snapshot_env "$PY" -I -c 'import json,os,sys; print("REFERENCE-PATHS: " + json.dumps(dict(convert_source=sys.argv[1], tokenizer_source=sys.argv[2], mpk_source=os.environ["W4A8_LOCAL_DIR"])))' "${snapshot_args[1]}" "$REL"
+  exit
+fi
 [ "$ACCEPT$CONVERT" != 00 ] || [ -d "$RANK_CACHE/$REV/rank-0" ] || fail "no W4A8 rank shards at $RANK_CACHE/$REV"
 mkdir -p "$REF_HOME" || fail "cannot create $REF_HOME"
 cg=$(awk -F: '$1 == "0" {print $3}' /proc/self/cgroup 2> /dev/null)  # cgroup v2: this process's group, else v1
@@ -177,7 +195,7 @@ convert() {  # <dir> <convert flags...>
   local dir=$1
   shift
   timeout --kill-after=10 "$(left)" flock "$dir.lock" "$RPY" scripts/node_reference.py convert \
-    --ref "$REF_HOME/inference" --snapshot "$REL" --to "$dir" "$@"
+    --ref "$REF_HOME/inference" "${snapshot_args[@]}" --to "$dir" "$@"
 }
 
 if [ "$CONVERT" = 1 ]; then
@@ -257,7 +275,7 @@ convert=$!
 diag=()
 [ "$LAYERS" = 40 ] || diag=(W4A8_DIAG_LAYERS="$LAYERS")
 echo "mpk: world 4, $LAYERS layers, $PROMPT in $OUT out, log $RUN/mpk/console.txt"
-env "${diag[@]}" "${mpk_engram[@]}" W4A8_PROMPT_IDS="$RUN/prompt.json" W4A8_LOCAL_DIR="$REL" \
+mpk_snapshot_env env "${diag[@]}" "${mpk_engram[@]}" W4A8_PROMPT_IDS="$RUN/prompt.json" \
   W4A8_EIGHT_MODEL_ROOT="$RANK_CACHE/$REV" W4A8_EIGHT_LOGS="$RUN/mpk" PYTHONUNBUFFERED=1 \
   timeout --kill-after=30 "$(left)" "$PY" -m superinfer.mpk.adapters.mirage.single_card bench --layout 4 \
   --model "$RANK_CACHE/$REV/rank-0" --report "$RUN/mpk/report.jsonl" --prompt "$PROMPT" --out "$OUT" --warmup 0 --reps 1 \
