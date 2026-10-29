@@ -47,7 +47,7 @@ cmake_ver=$("$cmake_bin" --version 2>/dev/null | head -n1 | awk '{print $3}')
 cxx=$(command -v g++-14 || command -v g++ || true)
 cxx_major=$([ -n "$cxx" ] && "$cxx" -dumpversion | cut -d. -f1)
 [[ -n "$cxx_major" && "$cxx_major" -le 14 ]] || missing+=("g++<=14(${cxx_major:-none})")
-nvcc_ver=$("$CUDA_HOME/bin/nvcc" --version 2>/dev/null | sed -n 's/.*release \([0-9.]*\),.*/\1/p')
+nvcc_ver=$(node_cuda_version "$CUDA_HOME")
 [[ "$nvcc_ver" == 12.* ]] || missing+=("nvcc 12.x at CUDA_HOME=$CUDA_HOME(${nvcc_ver:-none})")
 if [ ${#missing[@]} = 0 ]; then row OK tools "uv git make curl nvidia-smi, cmake $cmake_ver, $cxx $cxx_major, nvcc $nvcc_ver"
 else row FAIL tools "missing ${missing[*]} — python3 -m pip install uv; CMAKE=.venv/bin/cmake; CUDA_HOME=/usr/local/cuda"; fi

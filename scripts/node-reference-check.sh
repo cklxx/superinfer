@@ -110,7 +110,6 @@ say() {
   else echo "REFERENCE-CHECK$LABEL: $*"; fi
 }
 fail() { say "FAIL $*"; exit 1; }
-export CUDA_HOME=${CUDA_HOME:-/usr/local/cuda}  # before node-env.sh, whose default is the desktop's
 source scripts/node-env.sh
 export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
 REV=1bae0e1088993b9b82de08f59de5be5a34e42170

@@ -15,14 +15,19 @@ ENV_SCRIPT = ROOT / "scripts/node-env.sh"
 def test_node_defaults_do_not_depend_on_callers_directory(tmp_path):
     env = {key: value for key, value in os.environ.items()
            if key not in {"PY", "CUDA_HOME", "MIRAGE_SRC", "LD_LIBRARY_PATH", "TMPDIR"}}
+    cuda = tmp_path / "toolkits/cuda-12.8"
+    (cuda / "bin").mkdir(parents=True)
+    (cuda / "bin/nvcc").write_text("#!/bin/bash\necho 'Cuda compilation tools, release 12.8, V12.8.1'\n")
+    (cuda / "bin/nvcc").chmod(0o755)
+    env["CUDA_SEARCH_ROOT"] = str(cuda.parent)
     result = subprocess.run(
         ["bash", "-uc", 'source "$1"; env', "bash", str(ENV_SCRIPT)],
         cwd=tmp_path, env=env, capture_output=True, text=True, check=True)
     exported = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
     assert exported["PY"] == str(ROOT / ".venv/bin/python")
-    assert exported["CUDA_HOME"] == "/usr/local/cuda-12.4"
+    assert exported["CUDA_HOME"] == str(cuda)
     assert exported["MIRAGE_SRC"] == str(Path.home() / "projects/mirage-mpk")
-    assert exported["LD_LIBRARY_PATH"] == "/usr/local/cuda-12.4/lib64:/usr/local/cuda-12.4/lib"
+    assert exported["LD_LIBRARY_PATH"] == f"{cuda}/lib64:{cuda}/lib"
     assert exported["TMPDIR"] == "/data/tmp"
 
 
