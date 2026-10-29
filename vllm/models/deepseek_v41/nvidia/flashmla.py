@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-
+import os
 from typing import TYPE_CHECKING, ClassVar, cast
 
 import torch
@@ -34,6 +34,10 @@ from vllm.v1.worker.workspace import current_workspace_manager
 if TYPE_CHECKING:
     from vllm.v1.attention.backends.mla.sparse_swa import DeepseekSparseSWAMetadata
 
+# Opt-in: superinfer's back-half kernel takes the attention from forward_mqa
+# through wo_b (superinfer/kernels/attn_layer/back_half.py).
+_BACK_HALF = os.environ.get("SUPERINFER_ATTN_BACK_HALF", "0") == "1"
+
 
 class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekV41SparseSWAMetadataBuilder):
     """SWA metadata for the FlashMLA decode path, which allows varlen decode."""
@@ -59,8 +63,13 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
             self._o_proj_block_size
         )
         register_dsv41_o_proj_warmup(self)
+        self.use_back_half = _BACK_HALF
 
     def _o_proj(self, attn_out: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+        if self.use_back_half:
+            from superinfer.kernels.attn_layer import back_half
+
+            return back_half.o_proj(self, attn_out)
         return dsv41_o_proj(self, attn_out, positions)
 
     @classmethod
@@ -74,6 +83,20 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
         return 64 if num_heads <= 64 else 128
 
     def forward_mqa(
+        self,
+        q: torch.Tensor,
+        kv: torch.Tensor,
+        positions: torch.Tensor,
+        output: torch.Tensor,
+    ) -> None:
+        if self.use_back_half:
+            from superinfer.kernels.attn_layer import back_half
+
+            back_half.forward_mqa(self, q, kv, positions, output)
+        else:
+            self._forward_mqa(q, kv, positions, output)
+
+    def _forward_mqa(
         self,
         q: torch.Tensor,
         kv: torch.Tensor,
