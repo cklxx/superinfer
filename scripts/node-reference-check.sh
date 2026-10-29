@@ -194,7 +194,7 @@ left() { local s=$(( T0 + CAP - $(date +%s) )); echo $(( s > 0 ? s : 1 )); }  # 
 convert() {  # <dir> <convert flags...>
   local dir=$1
   shift
-  timeout --kill-after=10 "$(left)" flock "$dir.lock" "$RPY" scripts/node_reference.py convert \
+  timeout --kill-after=10 "$(left)" "$RPY" scripts/node_reference.py convert \
     --ref "$REF_HOME/inference" "${snapshot_args[@]}" --to "$dir" "$@"
 }
 

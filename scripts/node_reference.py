@@ -65,11 +65,17 @@ ranks it lower but within `tol` of its top logit. PASS: every step agrees or is 
 """
 
 import argparse
+import ctypes
+import fcntl
 import hashlib
 import json
+import math
 import os
 import re
+import shutil
+import struct
 import sys
+import tempfile
 import time
 import urllib.request
 from contextlib import contextmanager
@@ -196,46 +202,155 @@ def wanted(name: str, layers: int, mtp: bool = False, engram: bool = False) -> b
     return parts[0] in ("embed", "head", "norm")
 
 
+def converted_outputs(root: Path) -> dict:
+    """Every rank has a nonempty, complete safetensors payload; record its header and file identity."""
+    from node_snapshot import fingerprint
+
+    sizes = {"BOOL": 1, "U8": 1, "I8": 1, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1,
+             "I16": 2, "U16": 2, "F16": 2, "BF16": 2, "I32": 4, "U32": 4, "F32": 4,
+             "I64": 8, "U64": 8, "F64": 8}
+    result = {}
+    for rank in range(MP):
+        path = root / f"model{rank}-mp{MP}.safetensors"
+        before = fingerprint(path)
+        with path.open("rb") as stream:
+            length = struct.unpack("<Q", stream.read(8))[0]
+            if not 0 < length <= 32 * 1024 * 1024:
+                raise ValueError(f"invalid converted header length: {path}")
+            raw = stream.read(length)
+        header = json.loads(raw)
+        ranges = []
+        for name, tensor in header.items():
+            if name == "__metadata__":
+                continue
+            lo, hi = tensor["data_offsets"]
+            bits = 4 if tensor["dtype"] == "F4" else 8 * sizes[tensor["dtype"]]
+            if (any(type(dim) is not int or dim < 0 for dim in tensor["shape"])
+                    or type(lo) is not int or type(hi) is not int or lo < 0 or hi < lo
+                    or 8 * (hi - lo) != math.prod(tensor["shape"]) * bits):
+                raise ValueError(f"invalid converted tensor extent: {path}:{name}")
+            ranges.append((lo, hi))
+        end = 0
+        for lo, hi in sorted(ranges):
+            if lo != end:
+                raise ValueError(f"converted payload gap/overlap: {path}")
+            end = hi
+        if not ranges or before["size"] != 8 + length + end or fingerprint(path) != before:
+            raise ValueError(f"incomplete or changing converted output: {path}")
+        result[path.name] = {"fingerprint": before, "header_sha256": hashlib.sha256(raw).hexdigest()}
+    return result
+
+
+def conversion_bytes(a: argparse.Namespace, source: dict, mapping: dict) -> int:
+    """Conservative on-disk bound from the pinned converter's shard/replicate rules, not free RAM."""
+    total = MP * 1024 * 1024  # output headers, padding and stamp allowance
+    for name in source["shards"]:
+        with (a.snapshot / name).open("rb") as stream:
+            length = struct.unpack("<Q", stream.read(8))[0]
+            if not 0 < length <= 32 * 1024 * 1024:
+                raise ValueError(f"invalid source header length: {name}")
+            header = json.loads(stream.read(length))
+        total += MP * length
+        for name, tensor in header.items():
+            if name == "__metadata__" or not wanted(name, a.layers, a.mtp, a.engram):
+                continue
+            name = name.removeprefix("model.").replace("self_attn", "attn").replace("mlp", "ffn")
+            name = name.replace("weight_scale_inv", "scale").replace("e_score_correction_bias", "bias")
+            lo, hi = tensor["data_offsets"]
+            size = hi - lo
+            key = name.split(".")[-1 if any(x in name for x in ("hc", "attn_sink", "tie2eid", "tid2eid", "ape", "image_")) else -2]
+            if ".engram.embed." in name:
+                rows = tensor["shape"][0]
+                size = ((rows + MP - 1) // MP) * MP * (size // rows) if rows else 0
+            elif "experts" in name and "shared_experts" not in name:
+                pass  # experts partition across ranks without replication
+            elif mapping.get(key, (None, None))[1] is None:
+                size *= MP
+            if name.endswith("wo_a.weight"):
+                size *= 2  # FP8 -> BF16; retained scale bytes make the bound conservative
+            total += size
+    return total
+
+
+def publish_conversion(stage: Path, destination: Path) -> None:
+    """Exchange complete generations atomically, retaining the old one for existing readers."""
+    if not destination.exists():
+        os.rename(stage, destination)
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if not hasattr(libc, "renameat2"):
+        raise RuntimeError("atomic checkpoint replacement requires Linux renameat2; old checkpoint retained")
+    if libc.renameat2(-100, os.fsencode(stage), -100, os.fsencode(destination), 2) != 0:  # RENAME_EXCHANGE
+        raise OSError(ctypes.get_errno(), "atomic checkpoint exchange failed; old checkpoint retained")
+
+
 def convert(a) -> int:
-    stamp = {"rev": REV, "layers": a.layers, "mp": MP, "convert.py": FILES["convert.py"], **({"mtp": True} if a.mtp else {}),
-             **({"engram": True} if a.engram else {})}
-    what = "DSpark draft (mtp.*)" if a.mtp else f"{a.layers}-layer{' Engram' if a.engram else ''}"
-    if (a.to / "stamp.json").exists() and json.loads((a.to / "stamp.json").read_text()) == stamp:
-        print(f"convert: {a.to} already holds the {what} MP={MP} shards")
-        return 0
-    t = time.monotonic()
-    sys.path.insert(0, str(a.ref))
-    import convert as release
+    # Also support python -I: import only our repository helper, never one from the snapshot.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from node_snapshot import atomic_json, unchanged, validate
 
-    if a.mtp:  # it counts the routed experts from the names it sees: without the backbone's, give it the config's
-        cfg = json.loads((a.ref / "config.json").read_text())
-        release.infer_num_experts = lambda _names: (cfg["n_routed_experts"],
-                                                    cfg.get("dspark_n_routed_experts") or cfg["n_routed_experts"])
+    a.to = a.to.absolute()
+    a.to.parent.mkdir(parents=True, exist_ok=True)
+    with Path(f"{a.to}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        source = validate(a.snapshot, a.source_manifest, a.hash_workers)  # BEFORE the reuse fast path
+        stamp = {"schema": 2, "source": source, "rev": REV, "layers": a.layers, "mp": MP,
+                 "convert.py": sha256(a.ref / "convert.py"), "config.json": sha256(a.ref / "config.json"),
+                 **({"mtp": True} if a.mtp else {}),
+                 **({"engram": True} if a.engram else {})}
+        what = "DSpark draft (mtp.*)" if a.mtp else f"{a.layers}-layer{' Engram' if a.engram else ''}"
+        try:
+            old = json.loads((a.to / "stamp.json").read_text())
+            if old == {**stamp, "outputs": converted_outputs(a.to)}:
+                print(f"convert: {a.to} already holds the {what} MP={MP} shards")
+                return 0
+        except (OSError, ValueError, KeyError, TypeError, struct.error):
+            pass  # old/partial generations cannot authorize reuse
+        t = time.monotonic()
+        sys.path.insert(0, str(a.ref))
+        import convert as release
 
-    # convert.py reads every *.safetensors of a directory (and checks the index when there is one): give it the
-    # snapshot's shards without the index, and a safe_open whose keys() leaves out what the cut model does not load
-    src = a.to / "src"
-    src.mkdir(parents=True, exist_ok=True)
-    for shard in sorted(a.snapshot.glob("*.safetensors")):
-        link = src / shard.name
-        if not link.exists():
-            link.symlink_to(shard.resolve())
-    full_open = release.safe_open
+        if a.disk_reserve_bytes < 0:
+            raise ValueError("disk reserve bytes must be nonnegative")
+        required = conversion_bytes(a, source, release.mapping) + a.disk_reserve_bytes
+        free = shutil.disk_usage(a.to.parent).free
+        print(f"CONVERT-DISK: MODEL upper bound {required} bytes; MEASURED free {free} bytes; prior generation retained", flush=True)
+        if free < required:
+            raise ValueError(f"conversion needs {required} additional bytes, only {free} free; old checkpoint retained")
+        if a.mtp:
+            cfg = json.loads((a.ref / "config.json").read_text())
+            release.infer_num_experts = lambda _names: (cfg["n_routed_experts"],
+                                                        cfg.get("dspark_n_routed_experts") or cfg["n_routed_experts"])
+        stage = Path(tempfile.mkdtemp(prefix=f".{a.to.name}.generation-", dir=a.to.parent))
+        full_open = release.safe_open
+        print(f"convert: staging generation {stage}; prior checkpoint retained until atomic publication", flush=True)
+        try:
+            src = stage / "src"
+            src.mkdir()
+            for name in source["shards"]:
+                (src / name).symlink_to((a.snapshot / name).resolve())
 
-    @contextmanager
-    def cut_open(path, framework, device):
-        with full_open(path, framework=framework, device=device) as f:
-            keys = [k for k in f.keys() if wanted(k, a.layers, a.mtp, a.engram)]
-            yield argparse.Namespace(keys=lambda: keys, get_tensor=f.get_tensor)
+            @contextmanager
+            def cut_open(path: str, framework: str, device: str):
+                with full_open(path, framework=framework, device=device) as f:
+                    keys = [k for k in f.keys() if wanted(k, a.layers, a.mtp, a.engram)]  # noqa: SIM118 - safe_open is not iterable
+                    yield argparse.Namespace(keys=lambda: keys, get_tensor=f.get_tensor)
 
-    release.safe_open = cut_open
-    try:
-        release.main(str(src), str(a.to), MP, "fp4")
-    finally:
-        release.safe_open = full_open
-    (a.to / "stamp.json").write_text(json.dumps(stamp) + "\n")  # last: only a complete conversion has it
-    s, gb = time.monotonic() - t, sum(f.stat().st_size for f in a.to.glob("model*-mp*.safetensors")) / 1e9
-    print(f"CONVERT: {gb:.1f} GB in {s:.0f} s ({gb * 1000 / max(s, 1e-9):.0f} MB/s written), {what} MP={MP} shards in {a.to}")
+            release.safe_open = cut_open
+            release.main(str(src), str(stage), MP, "fp4")
+            outputs = converted_outputs(stage)
+            if not unchanged(a.snapshot, source):
+                raise ValueError("source changed during conversion; previous checkpoint retained")
+            atomic_json(stage / "stamp.json", {**stamp, "outputs": outputs})
+            publish_conversion(stage, a.to)
+            if stage.exists():
+                print(f"convert: previous checkpoint retained at {stage}", flush=True)
+        finally:
+            release.safe_open = full_open
+            # Keep generations on failure/cancellation too: never delete a directory that
+            # could have become the previous checkpoint during an interrupted exchange.
+        s, gb = time.monotonic() - t, sum(f.stat().st_size for f in a.to.glob("model*-mp*.safetensors")) / 1e9
+        print(f"CONVERT: {gb:.1f} GB in {s:.0f} s ({gb * 1000 / max(s, 1e-9):.0f} MB/s written), {what} MP={MP} shards in {a.to}")
     return 0
 
 
@@ -939,6 +1054,10 @@ def main(argv=None) -> int:
     s = sub.add_parser("convert")
     s.add_argument("--ref", type=Path, required=True)
     s.add_argument("--snapshot", type=Path, required=True)
+    s.add_argument("--source-manifest", type=Path, default=Path(__file__).with_name("v41-source-manifest.json"),
+                   help="trusted source size/SHA256 pins; defaults to the released V4.1 revision")
+    s.add_argument("--hash-workers", type=int, default=4)
+    s.add_argument("--disk-reserve-bytes", type=int, default=0, help="additional disk space to leave free during conversion")
     s.add_argument("--layers", type=int, required=True)
     s.add_argument("--to", type=Path, required=True)
     s.add_argument("--mtp", action="store_true", help="the DSpark draft layers (mtp.*) only")
