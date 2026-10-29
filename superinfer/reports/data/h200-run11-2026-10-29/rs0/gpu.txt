@@ -1,0 +1,5 @@
+name, clocks.max.sm [MHz], clocks.current.sm [MHz]
+NVIDIA H200, 1980 MHz, 1980 MHz
+NVIDIA H200, 1980 MHz, 345 MHz
+NVIDIA H200, 1980 MHz, 1980 MHz
+NVIDIA H200, 1980 MHz, 345 MHz

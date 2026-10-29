@@ -1,0 +1,29 @@
+image: 5448 files of vllm + kernel packages identical to the pinned image
+overlay: 6 vLLM files from 5abf16809 (vs import 62c3b60f), nothing else changed
+package torch 2.13.0+cu130 (pin 2.13.0): 12121 files, 0 differ from RECORD
+package flashinfer-python 0.7.0.post1 (pin 0.7.0.post1): 7302 files, 0 differ from RECORD
+package humming-kernels 0.1.17 (pin 0.1.17): 162 files, 0 differ from RECORD
+package tilelang 0.1.12 (pin 0.1.12): 6761 files, 0 differ from RECORD
+package apache-tvm-ffi 0.1.11 (pin 0.1.11): 232 files, 0 differ from RECORD
+package nvidia-cutlass-dsl 4.8.0 (pin 4.8.0): 7 files, 0 differ from RECORD
+package quack-kernels 0.6.5 (pin 0.6.5): 119 files, 0 differ from RECORD
+package tokenspeed-mla 0.2.15 (pin 0.2.15): 18 files, 0 differ from RECORD
+      4 NVIDIA H200, 595.112.07, 143771 MiB
+	[4mGPU0	GPU1	GPU2	GPU3	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV18	NV18	NV18	0-79	0		N/A
+GPU1	NV18	 X 	NV18	NV18	0-79	0		N/A
+GPU2	NV18	NV18	 X 	NV18	0-79	0		N/A
+GPU3	NV18	NV18	NV18	 X 	0-79	0		N/A
+
+Legend:
+
+  X    = Self
+ALIGN-NODE PASS
+name, clocks.max.sm [MHz], clocks.current.sm [MHz]
+NVIDIA H200, 1980 MHz, 1980 MHz
+NVIDIA H200, 1980 MHz, 345 MHz
+NVIDIA H200, 1980 MHz, 1980 MHz
+NVIDIA H200, 1980 MHz, 345 MHz
+MEASURED_ROUTER_STEP0_US rows=6 gate_cold=4.31 gate_warm=3.69 topk=2.86 stock_cold=7.15 stock_warm=6.56 fused_cold=7.69 fused_warm=7.13 fused_pdl_cold=6.89 fused_pdl_warm=6.30 spin_only=30.93 spin_prefetch_only=32.73 raw_gate_cold_spin=35.79 raw_stock_cold_spin=38.62 raw_gate_prefetch_spin=36.86 raw_stock_prefetch_spin=39.76 gate_cold_spin=4.86 stock_cold_spin=7.69 gate_prefetch_spin=4.14 stock_prefetch_spin=7.04 read_only=36.80 read_prefetch_only=39.47 raw_gate_cold_read=41.07 raw_stock_cold_read=44.11 raw_gate_prefetch_read=44.79 raw_stock_prefetch_read=47.73 gate_cold_read=4.27 stock_cold_read=7.31 gate_prefetch_read=5.32 stock_prefetch_read=8.26
+MEASURED_ROUTER_STEP0_US rows=1 gate_cold=3.07 gate_warm=2.43 topk=2.84 stock_cold=5.84 stock_warm=5.25 fused_cold=6.81 fused_warm=6.21 fused_pdl_cold=6.06 fused_pdl_warm=5.43 spin_only=30.94 spin_prefetch_only=32.71 raw_gate_cold_spin=34.46 raw_stock_cold_spin=37.25 raw_gate_prefetch_spin=35.38 raw_stock_prefetch_spin=38.35 gate_cold_spin=3.52 stock_cold_spin=6.31 gate_prefetch_spin=2.67 stock_prefetch_spin=5.64 read_only=36.84 read_prefetch_only=39.31 raw_gate_cold_read=39.64 raw_stock_cold_read=42.75 raw_gate_prefetch_read=43.20 raw_stock_prefetch_read=46.40 gate_cold_read=2.79 stock_cold_read=5.91 gate_prefetch_read=3.88 stock_prefetch_read=7.08
+ROUTER_STEP0_DONE

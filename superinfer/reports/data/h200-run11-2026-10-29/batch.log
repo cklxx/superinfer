@@ -1,0 +1,20 @@
+13:14:20 BATCH START (57 min to cap)
+13:14:20 weights done: 476G (57 min to cap)
+13:15:39 c1i c1i_check rc=0 BACK-HALF-CHECK PASS;
+13:15:56 fp fp_check rc=0 BACK-HALF-CHECK PASS;
+13:15:57 dk d1 rc=0 MEASURED NVIDIA H200: M=6 D=6 | humming 45.9/46.5 us | ours 29.7/30.2 us;MEASURED NVIDIA H200: M=12 D=12 | humming 67.0/67.6 us | ours 43.9/44.7 us;MEASURED NVIDIA H200: M=36 D=21 | humming 92.3/92.9 us | ours 79.1/80.1 us;MEASURED NVIDIA H200: M=36 D=36 | humming 102.2/103.1 us | ours 110.5/111.6 us;
+13:18:41 dk3 d3 rc=0 MOE_LAYER_CHECK OUTPUT_COMPARE_PASS;
+13:25:30 c1ib c1i_4k rc=0 ATTN-CHECK superinfer.kernels.attn_layer.back_half:forward_layer_index PASS;ATTN-CHECK superinfer.kernels.attn_layer.indexer:forward_attn PASS;ATTN-CHECK superinfer.kernels.attn_layer.indexer:forward_back_half PASS;ATTN-CHECK vllm PASS;ATTN-PLANS PASS;
+13:25:32 EXTRA2 START (46 min to cap)
+13:25:47 c1ib 4K finished: ATTN-CHECK superinfer.kernels.attn_layer.back_half:forward_layer_index PASS ATTN-CHECK superinfer.kernels.attn_layer.indexer:forward_attn PASS ATTN-CHECK superinfer.kernels.attn_layer.indexer:forward_back_half PASS ATTN-CHECK vllm PASS ATTN-PLANS PASS 
+13:30:53 e2e server ready (41 min to cap)
+13:50:48 e2e agentx rc=0
+13:50:50 EXTRA4 START (21 min to cap)
+13:51:39 EXTRA3 START (20 min to cap)
+13:52:00 rs0 router step0 rc=0 ALIGN-NODE PASS;MEASURED_ROUTER_STEP0_US rows=6 gate_cold=4.31 gate_warm=3.69 topk=2.86 stock_cold=7.15 stock_warm=6.56 fused_cold=7.69 fused_warm=7.13 fused_pdl_cold=6.89 fused_pdl_warm=6.30 spin_only=30.93 spin_prefetch_only=32.73 raw_gate_cold_spin=35.79 raw_stock_cold_spin=38.62 raw_gate_prefetch_spin=36.86 raw_stock_prefetch_spin=39.76 gate_cold_spin=4.86 stock_cold_spin=7.69 gate_prefetch_sp
+13:52:01 EXTRA3 DONE (20 min to cap)
+13:52:20 i1 i1_check rc=0 BACK-HALF-CHECK PASS;
+13:52:20 EXTRA4 DONE (19 min to cap)
+13:52:26 ds s1 rc=0 MEASURED NVIDIA H200: M=6 D=6 | humming 45.6/46.3 us | ours 49.3/50.0 us;MEASURED NVIDIA H200: M=12 D=12 | humming 66.7/67.4 us | ours 59.6/60.6 us;MEASURED NVIDIA H200: M=36 D=21 | humming 91.6/92.5 us | ours 81.5/82.6 us;MEASURED NVIDIA H200: M=36 D=36 | humming 101.8/102.6 us | ours 116.0/117.2 us;
+13:53:42 ds s2 rc=0 
+13:53:42 EXTRA2 DONE (18 min to cap)

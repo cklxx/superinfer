@@ -1,0 +1,6 @@
+Run 11 e2e (stack 43ec31171 = #460 1a831b5b5 + #462 900066cc4), checked by the coordinator at ~13:31 UTC
+while the server was up (MEASURED, /proc/<VLLM::Worker pid>/maps on the node):
+- all 4 VLLM::Worker processes: 10 mapped segments each matching attn_back_half|moe_gemm
+- worker 0 maps: attn_back_half.so and superinfer_moe_gemm_h_1280_2_2/superinfer_moe_gemm_h_1280_2_2.so
+- serve.log: 0 Traceback; "Using indexed gemm for humming moe" (the HummingIndexedExperts path the dock hooks)
+Mapping shows the extensions loaded, not that every MoE call took the dock (dock falls back at M>8 etc.).
