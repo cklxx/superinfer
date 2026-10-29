@@ -1,7 +1,9 @@
 # SM90 persistent MoE layer
 
-Status: design only, 2026-10-29. No kernel, serving switch, correctness result,
-or H200 speedup is claimed here. The baseline is the pinned vLLM import in
+Status: full-layer design, 2026-10-29. Initial peer protocol helpers and a
+single-GPU simulator are described in [PEER_PROTOCOL.md](PEER_PROTOCOL.md).
+No complete layer kernel, serving switch, H200 correctness result, or speedup
+is claimed here. The baseline is the pinned vLLM import in
 `superinfer/pins.yaml`; the implementation will live in this directory, not in
 `third_party/`. Build against the pinned image's torch/CUDA, not a replacement
 package installed on the host.
