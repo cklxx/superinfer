@@ -156,6 +156,13 @@ class _Workspace:
         self.idx_u8 = torch.empty(
             MAX_TOKENS * I_HEADS * I_DIM, dtype=torch.uint8, device=device
         )
+        # the compressor's fp32 kv, its bf16 latent and index k_pre
+        self.src_f32 = torch.empty(
+            MAX_TOKENS * HEAD_DIM, dtype=torch.float32, device=device
+        )
+        self.src_bf16 = torch.empty(
+            MAX_TOKENS * (HEAD_DIM + I_DIM), dtype=torch.bfloat16, device=device
+        )
         self.counters = torch.zeros(64, dtype=torch.int32, device=device)
 
 
@@ -252,6 +259,7 @@ def launch(
     early_weights: bool = False,
     front: tuple | None = None,
     index: tuple | None = None,
+    source: tuple | None = None,
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
     block_table, is_valid_token) or None on window-only layers. Writes and
@@ -267,7 +275,14 @@ def launch(
     ``index`` = (packed indexer wq_b, weights_proj, indexer cos_sin_cache,
     weight scale, indexer K cache, its block table, rows per block-table
     row, row lengths, candidate blocks) also runs a candidate-consuming
-    indexer (with ``front``): it writes ``compressed``'s top-k rows itself."""
+    indexer (with ``front``): it writes ``compressed``'s top-k rows itself.
+
+    ``source`` = (compressor fused_wkv_wgate weight, its norm weight and eps,
+    compressed-cache slot_mapping, indexer wk weight, k_norm weight and eps,
+    indexer K cache, its slot_mapping, indexer cos_sin_cache) also runs a
+    ratio-1 compressor (with ``front`` and ``compressed``): it writes this
+    step's compressed record before the compressed MLA reads, and its index
+    key."""
     t = (q if front is None else front[0]).shape[0]
     assert 1 <= t <= MAX_TOKENS
     ws = _workspace(swa_cache.device)
@@ -280,6 +295,15 @@ def launch(
     if index is not None:
         assert front is not None and compressed is not None
         ix = (*index, ws.idx_f32, ws.idx_u8)
+    src: tuple = ([], 0.0, 0.0)
+    if source is not None:
+        assert front is not None and compressed is not None
+        cw, cnorm, ceps, cslot, wk, knorm, keps, ikc, islot, ics = source
+        src = (
+            [cw, cnorm, cslot, wk, knorm, ikc, islot, ics, ws.src_f32, ws.src_bf16],
+            ceps,
+            keps,
+        )
     _ext().run(
         q,
         swa_cache,
@@ -301,6 +325,7 @@ def launch(
         early_weights,
         *fr,
         *ix,
+        *src,
     )
     return out
 

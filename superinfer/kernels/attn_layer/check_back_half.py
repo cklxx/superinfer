@@ -545,6 +545,130 @@ def check_index(inp, packed, fr, fa, ix, tol) -> bool:
     return not bad
 
 
+def make_source(inp, seed, device):
+    """A ratio-1 compressor and its index key: bf16 fused_wkv_wgate and wk,
+    norm weights, an indexer RoPE table and paged FP8 index-K cache, and a
+    distinct slot per token in both caches (-1 on a padding token). Each
+    compressed slot is one the token's own top-k reads, so the MLA sees the
+    record only if it waits for it."""
+    from superinfer.kernels.attn_layer import check_indexer as ci
+
+    gen = torch.Generator().manual_seed(seed)
+    t = inp["T"]
+    cache, top, _, bt, _ = inp["compressed"]
+    page = cache.shape[1]
+    bt, top = bt[0].cpu(), top.cpu()
+    cslot = torch.full((t,), -1, dtype=torch.int64)
+    used: set[int] = set()
+    for i in range(t):
+        live = [x for x in top[i].tolist() if x >= 0 and x not in used]
+        local = live[0] if live else next(x for x in range(9999) if x not in used)
+        used.add(local)
+        cslot[i] = int(bt[local // page]) * page + local % page
+    ikc, _ = ci.make_cache(8, gen, device)
+    islot = torch.randperm(8 * ci.BS, generator=gen)[:t]
+    if t > 4:
+        cslot[t - 1] = islot[t - 1] = -1
+    ang = torch.rand(8192, 32, generator=gen) * 6.28
+
+    def bf16(x):
+        return x.to(torch.bfloat16).to(device)
+
+    return {
+        "cw": bf16(0.02 * torch.randn(bh.HEAD_DIM, bh.HIDDEN, generator=gen)),
+        "cnorm": bf16(1 + 0.1 * torch.randn(bh.HEAD_DIM, generator=gen)),
+        "cslot": cslot.to(device),
+        "wk": bf16(0.05 * torch.randn(bh.I_DIM, bh.HEAD_DIM, generator=gen)),
+        "knorm": bf16(1 + 0.1 * torch.randn(bh.I_DIM, generator=gen)),
+        "eps": 1e-6,
+        "ikc": ikc.clone(),
+        "islot": islot.to(device),
+        "ics": torch.cat([ang.cos(), ang.sin()], 1).to(device),
+    }
+
+
+def check_source(inp, packed, fr, fa, src, tol) -> bool:
+    """The kernel with its front half and the compressor, each producer
+    against vLLM's op fed the kernel's own input to it: kv against the fp32
+    product; the latent within 1 bf16 ulp (its RMS sums in another order
+    than Triton's), with the count of 1-ulp elements; the compressed record,
+    byte-equal; k_pre; the index-K record, byte-equal; the MLA, which reads
+    the new records."""
+    from vllm.models.deepseek_v41.common.ops.fused_compress_quant_cache import (
+        fused_save_compress_norm,
+        rope_quant_insert,
+    )
+    from vllm.models.deepseek_v41.common.ops.indexer_k_store import (
+        indexer_k_norm_rope_store,
+    )
+
+    t, dev = inp["T"], inp["q"].device
+    cmp_cache, top, req, bt, valid = inp["compressed"]
+    ccache, ikc = cmp_cache.clone(), src["ikc"].clone()
+    k_inp = dict(
+        inp,
+        swa_cache=inp["swa_cache"].clone(),
+        compressed=(ccache, top, req, bt, valid),
+    )
+    source = tuple(
+        src[k] for k in ("cw", "cnorm", "eps", "cslot", "wk", "knorm", "eps")
+    ) + (ikc, src["islot"], src["ics"])
+    out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+    bh.launch(None, *kernel_args(k_inp)[1:], *packed, out, front=fa, source=source)
+    torch.accelerator.synchronize()
+    ws = bh._workspace(dev)
+    ckv = ws.src_f32[: t * bh.HEAD_DIM].view(t, -1)
+    lat = ws.src_bf16[: t * bh.HEAD_DIM].view(t, -1)
+    n_k = bh.MAX_TOKENS * bh.HEAD_DIM
+    kpre = ws.src_bf16[n_k : n_k + t * bh.I_DIM].view(t, -1)
+    pos, live = inp["positions"], src["cslot"] >= 0
+
+    lat_ref = torch.zeros_like(lat)
+    fused_save_compress_norm(
+        ckv, pos, None, src["cslot"], None, None, src["cnorm"], src["eps"], 1, lat_ref
+    )
+    ccache_ref = cmp_cache.clone()
+    rope_quant_insert(lat, pos, inp["cos_sin"], ccache_ref, src["cslot"], 1)
+    ikc_ref = src["ikc"].clone()
+    indexer_k_norm_rope_store(
+        kpre, pos, src["ics"], src["knorm"], src["eps"], ikc_ref, src["islot"], 1, False
+    )
+    n_qkv = bh.MAX_TOKENS * (bh.HEADS * bh.HEAD_DIM + bh.Z)
+    n_q = n_qkv + bh.MAX_TOKENS * bh.QKV
+    qkv = ws.bf16[n_qkv : n_qkv + t * bh.QKV].view(t, -1)
+    q = ws.bf16[n_q : n_q + t * bh.HEADS * bh.HEAD_DIM].view(t, -1)
+    _, _, own = front_reference(inp, fr, qkv=qkv, q=q)
+    own = dict(own, compressed=(ccache_ref, top, req, bt, valid))
+    orot = ws.bf16[: t * bh.HEADS * bh.HEAD_DIM].view(t, -1)
+
+    def ordered(x):
+        b = x.view(torch.int16).int()
+        return torch.where(b < 0, -(b & 0x7FFF), b)
+
+    ulps = (ordered(lat[live]) - ordered(lat_ref[live])).abs()
+    stage = {
+        "kv": rel(ckv, fr["x"].float() @ src["cw"].float().t()),
+        "latent ulps": int(ulps.max()) if ulps.numel() else 0,
+        "1-ulp latents": int((ulps == 1).sum()),
+        "record bytes": int((ccache != ccache_ref).sum()),
+        "k_pre": rel(kpre, (lat.float() @ src["wk"].float().t()).to(torch.bfloat16)),
+        "index-K bytes": int((ikc != ikc_ref).sum()),
+        "mla": rel(orot, reference(own)["orot"]),
+    }
+    limits = {"kv": 1e-5, "k_pre": 1e-2 / 128, "latent ulps": 1, "mla": tol}
+    limits["1-ulp latents"] = 64
+    bad = [k for k, e in stage.items() if not e <= limits.get(k, 0)]
+    print(
+        f"ratio {inp['ratio']} source: "
+        + " ".join(
+            f"{k} {e:.2e}" if isinstance(e, float) else f"{k} {e}"
+            for k, e in stage.items()
+        )
+        + (f"  FAIL {bad}" if bad else "")
+    )
+    return not bad
+
+
 def run_kernel(inp, packed):
     t = inp["T"]
     out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=inp["q"].device)
@@ -855,6 +979,9 @@ def main() -> int:
         "--index", action="store_true", help="with --front: the indexer (ratio 1)"
     )
     ap.add_argument(
+        "--source", action="store_true", help="with --front: the compressor (ratio 1)"
+    )
+    ap.add_argument(
         "--flashmla", action="store_true", help="SM90: vs vLLM's chain + timing"
     )
     ap.add_argument("--samples", type=int, default=200)
@@ -923,6 +1050,9 @@ def main() -> int:
             if args.index and ratio == 1:
                 ix = make_index(inp, ratio + 21, dev)
                 ok &= check_index(inp, packed, fr, fa, ix, args.tol)
+            if args.source and ratio == 1:
+                src = make_source(inp, ratio + 31, dev)
+                ok &= check_source(inp, packed, fr, fa, src, args.tol)
         for mode in args.flush.split(","):
             if args.flashmla:
                 time_chains(inp, wo_b, packed, args.samples, ratio, mode, fr)

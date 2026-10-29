@@ -85,7 +85,10 @@ enum {
   kCntIQ8 = kMaxT + 9,
   kCntTk = kMaxT + 10,
   kCntTicket = kCntTk + kMaxT,
-  kNumCounters = kCntTicket + kMaxT
+  // compressor: kv rows done, this step's compressed records written
+  kCntCmp = kCntTicket + kMaxT,
+  kCntLat = kCntCmp + 1,
+  kNumCounters = kCntLat + 1
 };
 
 template <bool kStage>
@@ -207,6 +210,24 @@ struct Params {
   uint8_t* ws_iq8;
   float* ws_iw32;
   float* ws_ilog;
+  // Compressor, ratio 1 (cw != nullptr, with the front half): kv = x cw^T in
+  // fp32, RMSNorm, the bf16 latent's record into cmp_w at cslot; index K =
+  // k_norm(wk latent), RoPE (ics), e4m3 and an fp32 scale into ikw at islot.
+  const bf16* cw;
+  const bf16* cnorm_w;
+  float ceps;
+  uint8_t* cmp_w;
+  const int64_t* cslot;
+  const bf16* wk;
+  const bf16* knorm_w;
+  float keps;
+  uint8_t* ikw;
+  int64_t ikw_page;
+  int ikw_bs;
+  const int64_t* islot;
+  float* ws_ckv;
+  bf16* ws_lat;
+  bf16* ws_kpre;
 };
 
 __device__ __forceinline__ uint32_t smem_u32(const void* p) {
@@ -480,10 +501,12 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
       cp_async16(sQ + h * kQStride + ch * 8, q + h * p.q_sh + ch * 8);
     }
   };
-  if (p.x)
+  if (p.x) {
     wait_count(p.cnt + kCntKV, 1);
-  else
+    if (p.cw && cmp) wait_count(p.cnt + kCntLat, 1);
+  } else {
     load_q();
+  }
   __syncthreads();
 
   const uint8_t* cache = cmp ? p.cmp : p.swa;
@@ -824,10 +847,58 @@ __device__ void qr_rmsnorm(bf16* dst, const Params& p) {
   __syncthreads();
 }
 
-// This step's SWA record per token: the kv RMSNorm above, then the KV half of
-// vLLM's fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert (kv_mxfp8 off):
-// GPT-J RoPE, bf16, UE8M0 scale a 64-dim block, e4m3 NoPE + bf16 RoPE dims.
-// Warp t writes token t; lane L owns dims [16 L, 16 L + 16).
+// A 584 B record from lane L's normalized bf16 dims [16 L, 16 L + 16) of a
+// token, as the KV half of vLLM's fused_deepseek_v4_qnorm_rope_kv_rope_quant_
+// insert (kv_mxfp8 off) and rope_quant_insert write it: GPT-J RoPE at pos,
+// bf16, UE8M0 scale a 64-dim block, e4m3 NoPE + bf16 RoPE dims.
+__device__ void put_record(const Params& p, float (&e)[16], int64_t pos,
+                           int64_t slot, uint8_t* cache, int64_t bs, int page) {
+  const int lane = threadIdx.x % 32, d0 = lane * 16;
+  if (d0 >= kNope) {
+    const float* cs = p.cs + pos * p.cs_st;
+#pragma unroll
+    for (int i = 0; i < 16; i += 2) {
+      const int j = (d0 - kNope + i) / 2;
+      const float c = cs[j], sn = cs[kHalfRope + j];
+      const float xe = e[i], xo = e[i + 1];
+      e[i] = __bfloat162float(__float2bfloat16_rn(xe * c - xo * sn));
+      e[i + 1] = __bfloat162float(__float2bfloat16_rn(xe * sn + xo * c));
+    }
+  }
+  float am = 0.f;
+#pragma unroll
+  for (int i = 0; i < 16; ++i) am = fmaxf(am, fabsf(e[i]));
+  am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
+  am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
+  const float ex = ceilf(log2f(fmaxf(am, 1e-4f) / 448.f));
+  const float inv = exp2f(-ex);
+  if (slot < 0) return;
+  uint8_t* base = cache + (slot / page) * bs;
+  const int off = int(slot % page);
+  uint8_t* rec = base + off * kRecData;
+  uint8_t* sc = base + page * kRecData + off * kRecScales;
+  if (d0 < kNope) {
+    uint8_t b8[16];
+#pragma unroll
+    for (int i = 0; i < 16; ++i)
+      b8[i] = __nv_cvt_float_to_fp8(fminf(fmaxf(e[i] * inv, -448.f), 448.f),
+                                    __NV_SATFINITE, __NV_E4M3);
+    *reinterpret_cast<uint4*>(rec + d0) = *reinterpret_cast<const uint4*>(b8);
+    if ((lane & 3) == 0)
+      sc[lane >> 2] = uint8_t(fmaxf(fminf(ex + 127.f, 255.f), 0.f));
+    if (lane == 0) sc[kNope / 64] = 0;
+  } else {
+    uint32_t w[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) w[i] = pack_bf16x2(e[2 * i], e[2 * i + 1]);
+    uint4* dst = reinterpret_cast<uint4*>(rec + kNope + (d0 - kNope) * 2);
+    dst[0] = make_uint4(w[0], w[1], w[2], w[3]);
+    dst[1] = make_uint4(w[4], w[5], w[6], w[7]);
+  }
+}
+
+// This step's SWA record per token: the kv RMSNorm above, then put_record.
+// Warp t writes token t.
 __device__ void kv_insert_task(const Params& p) {
   wait_count(p.cnt + kCntF1, kF1Tiles);
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
@@ -848,70 +919,24 @@ __device__ void kv_insert_task(const Params& p) {
     for (int i = 0; i < 16; ++i)
       e[i] = __bfloat162float(__float2bfloat16_rn(
           e[i] * rrms * __bfloat162float(p.kv_norm_w[d0 + i])));
-    if (d0 >= kNope) {
-      const float* cache = p.cs + p.pos[t] * p.cs_st;
-#pragma unroll
-      for (int i = 0; i < 16; i += 2) {
-        const int j = (d0 - kNope + i) / 2;
-        const float cs = cache[j], sn = cache[kHalfRope + j];
-        const float xe = e[i], xo = e[i + 1];
-        e[i] = __bfloat162float(__float2bfloat16_rn(xe * cs - xo * sn));
-        e[i + 1] = __bfloat162float(__float2bfloat16_rn(xe * sn + xo * cs));
-      }
-    }
-    float am = 0.f;
-#pragma unroll
-    for (int i = 0; i < 16; ++i) am = fmaxf(am, fabsf(e[i]));
-    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
-    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
-    const float ex = ceilf(log2f(fmaxf(am, 1e-4f) / 448.f));
-    const float inv = exp2f(-ex);
-    const int64_t slot = p.slot[t];
-    if (slot >= 0) {
-      uint8_t* base = p.swa_w + (slot / p.swa_page) * p.swa_bs;
-      const int off = int(slot % p.swa_page);
-      uint8_t* rec = base + off * kRecData;
-      uint8_t* sc = base + p.swa_page * kRecData + off * kRecScales;
-      if (d0 < kNope) {
-        uint8_t b8[16];
-#pragma unroll
-        for (int i = 0; i < 16; ++i)
-          b8[i] = __nv_cvt_float_to_fp8(fminf(fmaxf(e[i] * inv, -448.f), 448.f),
-                                        __NV_SATFINITE, __NV_E4M3);
-        *reinterpret_cast<uint4*>(rec + d0) =
-            *reinterpret_cast<const uint4*>(b8);
-        if ((lane & 3) == 0)
-          sc[lane >> 2] = uint8_t(fmaxf(fminf(ex + 127.f, 255.f), 0.f));
-        if (lane == 0) sc[kNope / 64] = 0;
-      } else {
-        uint32_t w[8];
-#pragma unroll
-        for (int i = 0; i < 8; ++i) w[i] = pack_bf16x2(e[2 * i], e[2 * i + 1]);
-        uint4* dst = reinterpret_cast<uint4*>(rec + kNope + (d0 - kNope) * 2);
-        dst[0] = make_uint4(w[0], w[1], w[2], w[3]);
-        dst[1] = make_uint4(w[4], w[5], w[6], w[7]);
-      }
-    }
+    put_record(p, e, p.pos[t], p.slot[t], p.swa_w, p.swa_bs, p.swa_page);
   }
   signal(p.cnt + kCntKV);
 }
 
-// ----------------------------------------------------------------- kernel
-// ---------------------------------------------------------------- indexer
-// weights_proj (bf16 [32, 5120], unquantized) for 8 rows: warp w of this CTA
-// takes row `row`, fp32 sums of x (shared, [8][kXStride]) rounded to bf16 as
-// cuBLAS writes them.
-__device__ void idx_wproj_row(const Params& p, const bf16* sX, int row) {
+// fp32 sums of rows [0, T) of x (stride x_st) against the bf16 row w of
+// length K, on one warp, lane-strided by 8.
+template <int K>
+__device__ __forceinline__ void bf16_row(const bf16* w, const bf16* x, int x_st,
+                                         int T, float (&acc)[kMaxT]) {
   const int lane = threadIdx.x % 32;
-  const bf16* w = p.wproj + int64_t(row) * kHidden;
-  float acc[kMaxT] = {};
-  for (int k = lane * 8; k < kHidden; k += 256) {
+  for (int k = lane * 8; k < K; k += 256) {
     const uint4 wv = __ldg(reinterpret_cast<const uint4*>(w + k));
     const __nv_bfloat162* w2 = reinterpret_cast<const __nv_bfloat162*>(&wv);
 #pragma unroll
     for (int t = 0; t < kMaxT; ++t) {
-      if (t >= p.T) break;
-      const uint4 xv = *reinterpret_cast<const uint4*>(sX + t * kXStride + k);
+      if (t >= T) break;
+      const uint4 xv = *reinterpret_cast<const uint4*>(x + t * x_st + k);
       const __nv_bfloat162* x2 = reinterpret_cast<const __nv_bfloat162*>(&xv);
 #pragma unroll
       for (int i = 0; i < 4; ++i) {
@@ -923,11 +948,131 @@ __device__ void idx_wproj_row(const Params& p, const bf16* sX, int row) {
     }
   }
 #pragma unroll
-  for (int t = 0; t < kMaxT; ++t) {
-    if (t >= p.T) break;
-    const float v = warp_sum(acc[t]);
-    if (lane == 0) p.ws_iw[t * kIHeads + row] = __float2bfloat16_rn(v);
+  for (int t = 0; t < kMaxT; ++t) acc[t] = warp_sum(acc[t]);
+}
+
+// The compressor's kv rows (bf16 [512, 5120], unquantized, replicated) as
+// torch.mm(x, w.T, out_dtype=fp32) defines them: a warp a row over CTAs
+// [0, G - 1), fp32 into ws_ckv.
+__device__ void cmp_rows(const Params& p, const bf16* sX) {
+  const int G = gridDim.x, b = blockIdx.x, warp = threadIdx.x / 32;
+  int n = 0;
+  for (int r0 = b * kWarps; r0 < kDim; r0 += (G - 1) * kWarps) {
+    const int r = r0 + warp;
+    if (r < kDim) {
+      float acc[kMaxT] = {};
+      bf16_row<kHidden>(p.cw + int64_t(r) * kHidden, sX, kXStride, p.T, acc);
+      if (threadIdx.x % 32 == 0)
+        for (int t = 0; t < p.T; ++t) p.ws_ckv[t * kDim + r] = acc[t];
+    }
+    n += min(kWarps, kDim - r0);
   }
+  if (n) signal(p.cnt + kCntCmp, n);
+}
+
+// One CTA, once the kv rows are in: vLLM's fused_save_compress_norm (ratio
+// 1: RMSNorm of the fp32 kv, bf16 latent) and rope_quant_insert per token,
+// then the indexer's _produce_k: wk (bf16 [128, 512]) on the latent, bf16,
+// and indexer_k_norm_rope_store (k_norm, bf16, GPT-J RoPE on dims 64-127,
+// bf16, one e4m3 block of 128 with an fp32 power-of-two scale).
+__device__ void latent_task(const Params& p) {
+  wait_count(p.cnt + kCntCmp, kDim);
+  const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+  if (warp < p.T) {
+    const int t = warp, d0 = lane * 16;
+    float e[16];
+    float ss = 0.f;
+#pragma unroll
+    for (int i = 0; i < 16; i += 2) {
+      const float2 v = ld_cg_f2(p.ws_ckv + t * kDim + d0 + i);
+      e[i] = v.x;
+      e[i + 1] = v.y;
+      ss += v.x * v.x + v.y * v.y;
+    }
+    const float rrms = rsqrtf(warp_sum(ss) / kDim + p.ceps);
+    uint32_t w[8];
+#pragma unroll
+    for (int i = 0; i < 16; ++i)
+      e[i] = __bfloat162float(__float2bfloat16_rn(
+          e[i] * rrms * __bfloat162float(p.cnorm_w[d0 + i])));
+#pragma unroll
+    for (int i = 0; i < 8; ++i) w[i] = pack_bf16x2(e[2 * i], e[2 * i + 1]);
+    uint4* lat = reinterpret_cast<uint4*>(p.ws_lat + t * kDim + d0);
+    lat[0] = make_uint4(w[0], w[1], w[2], w[3]);
+    lat[1] = make_uint4(w[4], w[5], w[6], w[7]);
+    put_record(p, e, p.pos[t], p.cslot[t], p.cmp_w, p.cmp_bs, p.cmp_page);
+  }
+  signal(p.cnt + kCntLat);
+
+  for (int r = warp; r < kIDim; r += kWarps) {
+    float acc[kMaxT] = {};
+    bf16_row<kDim>(p.wk + r * kDim, p.ws_lat, kDim, p.T, acc);
+    if (lane == 0)
+      for (int t = 0; t < p.T; ++t)
+        p.ws_kpre[t * kIDim + r] = __float2bfloat16_rn(acc[t]);
+  }
+  __syncthreads();
+  if (warp < p.T) {
+    const int t = warp, d = lane * 4;
+    float v[4];
+    float ss = 0.f;
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      v[i] = __bfloat162float(p.ws_kpre[t * kIDim + d + i]);
+      ss += v[i] * v[i];
+    }
+    const float rrms = rsqrtf(warp_sum(ss) / kIDim + p.keps);
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+      v[i] = __bfloat162float(__float2bfloat16_rn(
+          v[i] * rrms * __bfloat162float(p.knorm_w[d + i])));
+    if (d >= kIDim / 2) {
+      const float* cs = p.ics + p.pos[t] * p.ics_st;
+#pragma unroll
+      for (int i = 0; i < 4; i += 2) {
+        const int j = (d - kIDim / 2 + i) / 2;
+        const float c = cs[j], sn = cs[kIDim / 4 + j];
+        const float xe = v[i], xo = v[i + 1];
+        v[i] = __bfloat162float(__float2bfloat16_rn(xe * c - xo * sn));
+        v[i + 1] = __bfloat162float(__float2bfloat16_rn(xo * c + xe * sn));
+      }
+    }
+    float am =
+        fmaxf(fmaxf(fabsf(v[0]), fabsf(v[1])), fmaxf(fabsf(v[2]), fabsf(v[3])));
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1)
+      am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, o));
+    const float ex = ceilf(log2f(fmaxf(am, 1e-4f) / 448.f));
+    const float inv = exp2f(-ex);
+    const int64_t slot = p.islot[t];
+    if (slot >= 0) {
+      uint8_t* page = p.ikw + (slot / p.ikw_bs) * p.ikw_page;
+      const int off = int(slot % p.ikw_bs);
+      uint8_t b8[4];
+#pragma unroll
+      for (int i = 0; i < 4; ++i)
+        b8[i] = __nv_cvt_float_to_fp8(fminf(fmaxf(v[i] * inv, -448.f), 448.f),
+                                      __NV_SATFINITE, __NV_E4M3);
+      *reinterpret_cast<uint32_t*>(page + off * kIDim + d) =
+          *reinterpret_cast<const uint32_t*>(b8);
+      if (lane == 0)
+        *reinterpret_cast<float*>(page + p.ikw_bs * kIDim + off * 4) =
+            exp2f(ex);
+    }
+  }
+}
+
+// ----------------------------------------------------------------- kernel
+// ---------------------------------------------------------------- indexer
+// weights_proj (bf16 [32, 5120], unquantized) for 8 rows: warp w of this CTA
+// takes row `row`, fp32 sums of x (shared, [8][kXStride]) rounded to bf16 as
+// cuBLAS writes them.
+__device__ void idx_wproj_row(const Params& p, const bf16* sX, int row) {
+  float acc[kMaxT] = {};
+  bf16_row<kHidden>(p.wproj + int64_t(row) * kHidden, sX, kXStride, p.T, acc);
+  if (threadIdx.x % 32 == 0)
+    for (int t = 0; t < p.T; ++t)
+      p.ws_iw[t * kIHeads + row] = __float2bfloat16_rn(acc[t]);
 }
 
 // vLLM's IndexerQFp8Kernel for (token t, head h) on one warp: GPT-J RoPE on
@@ -1140,8 +1285,8 @@ __device__ void idx_stage(const Params& p, uint8_t* smem) {
   }
 }
 
-// kIndex: the in-launch indexer (p.widx). A separate instantiation, so the
-// other layers run without its code.
+// kIndex: an indexer layer's work in the launch (p.widx, p.cw). A separate
+// instantiation, so the other layers run without its code.
 template <bool kIndex>
 __global__ void __launch_bounds__(kThreads, 1)
     back_half_kernel(const Params p) {
@@ -1231,6 +1376,10 @@ __global__ void __launch_bounds__(kThreads, 1)
       signal(p.cnt + kCntF1);
     }
     mark(p, 15);
+    if (kIndex && p.cw && b < G - 1 && b * kWarps < kDim) {
+      if (b >= kF1Tiles) load_act(sX, kXStride, p.x, p.x_st, kHidden, p.T);
+      cmp_rows(p, sX);
+    }
     if (kIndex && b >= G - 5 && b < G - 1) {
       // weights_proj: 32 rows on the warps of CTAs G-5 .. G-2.
       bf16* sX = reinterpret_cast<bf16*>(smem + L::kX);
@@ -1238,7 +1387,10 @@ __global__ void __launch_bounds__(kThreads, 1)
       idx_wproj_row(p, sX, (b - (G - 5)) * kWarps + tid / 32);
       signal(p.cnt + kCntIW, kWarps);
     }
-    if (b == G - 1) kv_insert_task(p);
+    if (b == G - 1) {
+      kv_insert_task(p);
+      if (kIndex && p.cw) latent_task(p);
+    }
 
     bf16* sQr = reinterpret_cast<bf16*>(smem + L::kQr);
     int qb_phase = 0;
@@ -1398,7 +1550,8 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
          c10::optional<torch::Tensor> idx_lens,
          c10::optional<torch::Tensor> candidates,
          c10::optional<torch::Tensor> ws_idx_f32,
-         c10::optional<torch::Tensor> ws_idx_u8) {
+         c10::optional<torch::Tensor> ws_idx_u8,
+         std::vector<torch::Tensor> source, double ceps, double keps) {
   TORCH_CHECK(T >= 1 && T <= kMaxT, "back_half: 1..8 tokens");
   TORCH_CHECK(q.has_value() != x.has_value(), "back_half: q or x");
   TORCH_CHECK(swa_cache.scalar_type() == at::kByte &&
@@ -1528,6 +1681,52 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
     p.ws_iw32 = p.ws_ilog + int64_t(kMaxT) * kISlots;
     p.ws_iq8 = ws_idx_u8->data_ptr<uint8_t>();
   }
+  if (!source.empty()) {
+    // compressor weight, its norm weight, compressed slots, wk, k_norm
+    // weight, index K cache, its slots, indexer cos_sin, then workspace:
+    // fp32 kv [8, 512], bf16 latent [8, 512] + k_pre [8, 128].
+    TORCH_CHECK(source.size() == 10 && x.has_value() && cmp_cache.has_value(),
+                "back_half: the compressor needs the front half and a cache");
+    const auto &cw = source[0], &cnorm = source[1], &cslot = source[2],
+               &wk = source[3], &knorm = source[4], &ikc = source[5],
+               &islot = source[6], &ics = source[7], &wsf = source[8],
+               &wsh = source[9];
+    auto bf = [](const torch::Tensor& t, int64_t n) {
+      return t.scalar_type() == at::kBFloat16 && t.is_contiguous() &&
+             t.numel() == n;
+    };
+    TORCH_CHECK(bf(cw, int64_t(kDim) * kHidden) && bf(cnorm, kDim) &&
+                bf(wk, kIDim * kDim) && bf(knorm, kIDim));
+    TORCH_CHECK(cslot.scalar_type() == at::kLong &&
+                islot.scalar_type() == at::kLong && cslot.numel() >= T &&
+                islot.numel() >= T);
+    TORCH_CHECK(ikc.scalar_type() == at::kByte && ikc.dim() == 3 &&
+                ikc.size(2) == kIDim + 4);
+    TORCH_CHECK(ics.scalar_type() == at::kFloat && ics.stride(1) == 1 &&
+                ics.size(1) == kIDim / 2);
+    TORCH_CHECK(!widx.has_value() || idx_cos_sin->data_ptr() == ics.data_ptr());
+    TORCH_CHECK(wsf.scalar_type() == at::kFloat &&
+                wsf.numel() >= kMaxT * kDim &&
+                wsh.scalar_type() == at::kBFloat16 &&
+                wsh.numel() >= kMaxT * (kDim + kIDim));
+    p.cw = reinterpret_cast<const bf16*>(cw.data_ptr());
+    p.cnorm_w = reinterpret_cast<const bf16*>(cnorm.data_ptr());
+    p.ceps = float(ceps);
+    p.cmp_w = cmp_cache->data_ptr<uint8_t>();
+    p.cslot = cslot.data_ptr<int64_t>();
+    p.wk = reinterpret_cast<const bf16*>(wk.data_ptr());
+    p.knorm_w = reinterpret_cast<const bf16*>(knorm.data_ptr());
+    p.keps = float(keps);
+    p.ikw = ikc.data_ptr<uint8_t>();
+    p.ikw_page = ikc.stride(0);
+    p.ikw_bs = ikc.size(1);
+    p.islot = islot.data_ptr<int64_t>();
+    p.ics = ics.data_ptr<float>();
+    p.ics_st = ics.stride(0);
+    p.ws_ckv = wsf.data_ptr<float>();
+    p.ws_lat = reinterpret_cast<bf16*>(wsh.data_ptr());
+    p.ws_kpre = p.ws_lat + kMaxT * kDim;
+  }
   p.cnt = counters.data_ptr<int>();
   TORCH_CHECK(counters.numel() >= kNumCounters);
   TORCH_CHECK(out.scalar_type() == at::kBFloat16 && out.is_contiguous() &&
@@ -1558,7 +1757,8 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
   TORCH_CHECK(
       !prof.has_value() || prof->numel() >= int64_t(sms[dev]) * kProfPoints * 2,
       "back_half: prof needs [num_sms, 17, 2]");
-  const auto kernel = p.widx ? back_half_kernel<true> : back_half_kernel<false>;
+  const auto kernel =
+      p.widx || p.cw ? back_half_kernel<true> : back_half_kernel<false>;
   kernel<<<sms[dev], kThreads, smem[dev], c10::cuda::getCurrentCUDAStream()>>>(
       p);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
