@@ -75,9 +75,9 @@ __device__ inline __nv_bfloat16 reduce_element(const PeerViews& peers,
   return __float2bfloat16_rn(value);
 }
 
-// The persistent wrapper must grid-sync AFTER all peer reads, then let one
-// thread publish this acknowledgement. A block barrier alone is insufficient
-// when multiple CTAs represent a real rank.
+// Synchronize all payload-reading CTAs before one thread publishes this ack.
+// The persistent wrapper uses grid-sync; a block barrier suffices only when
+// exactly one CTA reads peer payloads for the rank.
 __device__ inline void publish_consumed(const PeerViews& peers, int rank,
                                         uint64_t epoch) {
   release_epoch(peers.consumed[rank], epoch);

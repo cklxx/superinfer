@@ -1,7 +1,8 @@
 # MoE peer protocol primitives
 
-These are device helpers and a **single-GPU simulation**, not the complete
-MoE layer or a validated multi-GPU collective. No serving path calls them.
+These are device helpers, a single-GPU simulation, and a physical TP4 test
+harness. They are not the complete MoE layer or a validated multi-GPU
+collective until the physical test has run. No serving path calls them.
 
 `peer_protocol.cuh` defines dedicated two-slot payload/readiness views and
 system-scope acquire/release epoch operations. Before writing epoch `e`, every
@@ -11,10 +12,12 @@ values in FP32 rank order and round once to BF16. Epochs start at one and must
 not wrap; all storage starts with zero tags and stays alive across graph replay.
 No flags are cleared between epochs.
 
-The final persistent wrapper must perform a **grid-wide barrier after all peer
-reads** before its sole consumption-epoch publisher runs. The simulator has
-only one CTA per simulated rank, so a block barrier is sufficient there. This
-is not permission to use a block barrier for a multi-CTA real rank.
+The final persistent wrapper must synchronize **all payload-reading CTAs**
+before its sole consumption-epoch publisher runs; the initial layer design
+uses a grid-wide barrier. The simulator has one CTA per rank. The pipelined
+physical test has one producer and one consumer CTA per rank, with only the
+consumer reading peer payloads; its consumer block barrier therefore covers
+all readers. This does not permit a block barrier when several CTAs read peers.
 
 ## Local check
 
@@ -57,11 +60,83 @@ The simulator's timeout/error channel and fault-injection argument are test
 infrastructure, not a unilateral fallback policy for the future collective.
 The timeout is measured in device clock ticks, not wall-clock time.
 
+## Physical TP4 check (pending H200 execution)
+
+`moe_peer_physical_check.py` uses a **dedicated FlashInfer `McastGPUBuffer` /
+`SymmDeviceMemory` CUDA-VMM allocation**, the allocation mechanism used by the
+pinned FlashInfer MNNVL one-shot collective. This is not PyTorch's separate
+`torch.distributed._symmetric_memory` backend. Only unicast pointers are read;
+multicast arithmetic would lose the explicit rank-order requirement. The
+allocator requires multicast-capable topology even though arithmetic is unicast.
+All pairwise native peer-atomic capabilities must pass before allocation.
+
+Each real rank launches two resident CTAs: a producer can publish epoch `e+1`
+while its consumer still holds `e`. The data-hazard probe first waits until all
+consumers acquired `e`, then delays their payload reads while producers attempt
+`e+2`. The correct guard holds those producers; a generated mutant replacing
+`can_reuse_slot` with unconditional success must corrupt the data **without a
+timeout**. This exercises a reachable overwrite hazard that the original
+one-CTA lockstep simulation could not expose.
+
+The normal path tests 1024 epochs at both 5120 and 245760 elements with changed
+inputs, persistent flags, graph replay and bitwise rank-order cancellation.
+Another fresh workspace withholds rank 0's acknowledgement and must report a
+reuse-wait error. A second generated mutant removes system fences and release
+stores; compiled PTX must reject it structurally. It is not executed: absence
+of a runtime mismatch would not make a memory-order violation valid. The PTX
+check is a necessary contract check, not a proof of every publication property.
+
+The final timing measures one complete 5120-element BF16 epoch (producer plus
+consumer CTAs), using 100 cold-L2 samples on every rank. It prints `MEASURED`
+only after the physical correctness checks and saves raw per-rank samples.
+This simple protocol harness is not an optimized layer all-reduce implementation.
+
+Package on the workstation:
+
+```bash
+export TMPDIR=/data/tmp
+bash superinfer/align/pack_overlay.sh HEAD /data/tmp/moe-peer-physical.tgz
+```
+
+On the four-H200 node, inside the pinned image, no repository required:
+
+```bash
+export TMPDIR=/data/tmp
+set -e
+STAGE=$(mktemp -d /data/tmp/moe-peer-stage.XXXXXX)
+tar -xzf /data/tmp/moe-peer-physical.tgz -C "$STAGE"
+# Use a fresh result directory. The outer deadline bounds the entire job.
+timeout --signal=TERM --kill-after=10s 290s \
+  bash "$STAGE/superinfer/bench/run_peer_physical.sh" /data/tmp/moe-peer-results
+```
+
+The wrapper creates a system-site-packages venv with `uv`, runs
+`node_check.sh --overlay` and requires `ALIGN-NODE PASS`, then builds three
+variants with pinned CUDA 13.0 and launches four processes. Expected lines:
+
+```text
+ALIGN-NODE PASS
+PUBLICATION_CONTRACT_PASS: reference contains acquire/release/system fence
+MUTANT_FLAGGED: no_release_fence lacks required PTX publication contract
+PHYSICAL_GRAPH_PASS elements=5120 epochs=1024 rank_order=bitwise
+PHYSICAL_GRAPH_PASS elements=245760 epochs=1024 rank_order=bitwise
+REUSE_HAZARD_PASS
+MUTANT_DATA_FAIL_EXPECTED: skip_reuse
+WITHHELD_ACK_PASS: parity reuse blocked
+MUTANT_FLAGGED: no_release_fence rejected by compiled PTX contract
+MEASURED_PEER_5120 median_us=... p95_us=... source=...
+PHYSICAL_PEER_PASS
+PHYSICAL_JOB_DONE elapsed_seconds=... output=...
+```
+
+A deadline exit is a failure, not a skipped/passing test. The five-minute
+budget is enforced externally; completion within that budget and actual
+H200 latency remain unverified until the rental run.
+
 ## Not verified
 
-Real symmetric-memory allocation, peer mappings, native peer-atomic capability,
-inter-GPU system-scope visibility, multi-CTA consumption publication, H200
-execution/latency and full-layer integration require a separate TP4 test.
-The local simulator uses ordinary allocations on one GPU, so its success proves
-none of those properties. PTX acquire/release/fence instructions are necessary
-but not sufficient evidence for the physical protocol.
+Real allocator execution, inter-GPU system-scope visibility and H200 latency
+remain pending. The local simulator and multi-stream smoke use ordinary
+allocations on one GPU, so they prove none of those properties. No model or
+serving integration is included. Multiple peer-reading CTAs per rank require
+an additional barrier/lifetime test before the full layer is enabled.
