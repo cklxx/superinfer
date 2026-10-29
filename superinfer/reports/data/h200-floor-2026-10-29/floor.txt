@@ -1,0 +1,57 @@
+
+L=4096 tp=4 D=22/18 bw=4.041 TB/s ar=2.82 hand-off=1.0 attn-chain=12.0 boundary=4.82
+sublayer                     n    6b us    6c us  MB/rank    bytes  latency    floor 6c-floor
+moe                         38   4419.1   4463.5   4490.1   1111.1    335.2   1363.0   3100.5
+attn reuse                  30   2385.6   1939.1   1272.7    314.9    504.6    504.6   1434.5
+attn c1 candidate index      4    786.3    794.0    194.2     48.0     79.3     79.3    714.7
+attn c2 full index           3    445.9    445.0    176.7     43.7     59.5     59.5    385.6
+moe + engram                 2    407.8    406.4    315.2     78.0     25.3     98.9    307.5
+attn c1 full index           1    297.5    298.6     53.9     13.3     19.8     19.8    278.8
+attn SWA                     2    159.7    129.1     81.3     20.1     33.6     33.6     95.5
+prologue                     1     38.1     48.6      0.0      0.0      4.8      4.8     43.8
+verify graph                     8940.1   8524.3   6584.1   1629.3   1062.1   2163.5   6360.8
+draft 3 layers+main_proj                            490.8    121.5     77.9    159.7
+draft head                                          331.0     81.9      3.8     85.7
+markov x5                                           331.0     81.9     20.0    101.9
+target head                                         331.0     81.9      3.8     85.7
+accept + inputs                                       0.0      0.0      2.0      2.0
+STEP                                               8067.8   1996.4   1169.6   2598.5
+bytes per step by part, MB/rank: routed 4136.1, attn 1543.5, head (target + draft reads) 661.9, shared 354.2, draft markov 331.0, draft routed 253.8, router 157.4, mhc 157.3, draft attn 115.8, index 81.8, engram 78.9, draft main_proj 78.7, kv 71.3, draft shared 26.6, draft mhc 11.8, draft router 3.9, index_keys 3.5, norm 0.4, draft kv 0.2, draft norm 0.0
+
+L=155592 tp=4 D=22/18 bw=4.041 TB/s ar=2.82 hand-off=1.0 attn-chain=12.0 boundary=4.82
+sublayer                     n    6b us    6c us  MB/rank    bytes  latency    floor 6c-floor
+moe                         38   4419.1   4463.5   4490.1   1111.1    335.2   1363.0   3100.5
+attn reuse                  30   2385.6   1939.1   1272.7    314.9    504.6    504.6   1434.5
+attn c1 candidate index      4    786.3    794.0    200.7     49.7     79.3     79.3    714.7
+attn c2 full index           3    445.9    445.0    206.7     51.1     59.5     65.6    379.4
+moe + engram                 2    407.8    406.4    315.2     78.0     25.3     98.9    307.5
+attn c1 full index           1    297.5    298.6     73.9     18.3     19.8     23.1    275.5
+attn SWA                     2    159.7    129.1     81.3     20.1     33.6     33.6     95.5
+prologue                     1     38.1     48.6      0.0      0.0      4.8      4.8     43.8
+verify graph                     8940.1   8524.3   6640.6   1643.2   1062.1   2172.9   6351.4
+draft 3 layers+main_proj                            490.8    121.5     77.9    159.7
+draft head                                          331.0     81.9      3.8     85.7
+markov x5                                           331.0     81.9     20.0    101.9
+target head                                         331.0     81.9      3.8     85.7
+accept + inputs                                       0.0      0.0      2.0      2.0
+STEP                                               8124.3   2010.4   1169.6   2608.0
+bytes per step by part, MB/rank: routed 4136.1, attn 1543.5, head (target + draft reads) 661.9, shared 354.2, draft markov 331.0, draft routed 253.8, router 157.4, mhc 157.3, draft attn 115.8, index 81.8, engram 78.9, draft main_proj 78.7, kv 71.3, index_keys 60.0, draft shared 26.6, draft mhc 11.8, draft router 3.9, norm 0.4, draft kv 0.2, draft norm 0.0
+
+L=343292 tp=4 D=22/18 bw=4.041 TB/s ar=2.82 hand-off=1.0 attn-chain=12.0 boundary=4.82
+sublayer                     n    6b us    6c us  MB/rank    bytes  latency    floor 6c-floor
+moe                         38   4419.1   4463.5   4490.1   1111.1    335.2   1363.0   3100.5
+attn reuse                  30   2385.6   1939.1   1272.7    314.9    504.6    504.6   1434.5
+attn c1 candidate index      4    786.3    794.0    200.7     49.7     79.3     79.3    714.7
+attn c2 full index           3    445.9    445.0    243.8     60.3     59.5     74.8    370.2
+moe + engram                 2    407.8    406.4    315.2     78.0     25.3     98.9    307.5
+attn c1 full index           1    297.5    298.6     98.7     24.4     19.8     29.2    269.4
+attn SWA                     2    159.7    129.1     81.3     20.1     33.6     33.6     95.5
+prologue                     1     38.1     48.6      0.0      0.0      4.8      4.8     43.8
+verify graph                     8940.1   8524.3   6702.5   1658.6   1062.1   2188.3   6336.1
+draft 3 layers+main_proj                            490.8    121.5     77.9    159.7
+draft head                                          331.0     81.9      3.8     85.7
+markov x5                                           331.0     81.9     20.0    101.9
+target head                                         331.0     81.9      3.8     85.7
+accept + inputs                                       0.0      0.0      2.0      2.0
+STEP                                               8186.2   2025.7   1169.6   2623.3
+bytes per step by part, MB/rank: routed 4136.1, attn 1543.5, head (target + draft reads) 661.9, shared 354.2, draft markov 331.0, draft routed 253.8, router 157.4, mhc 157.3, index_keys 121.9, draft attn 115.8, index 81.8, engram 78.9, draft main_proj 78.7, kv 71.3, draft shared 26.6, draft mhc 11.8, draft router 3.9, norm 0.4, draft kv 0.2, draft norm 0.0
