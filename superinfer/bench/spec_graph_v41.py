@@ -146,9 +146,7 @@ def router_report(worker):
 
 
 def finite_snapshot(worker):
-    """Finiteness of retained post-generation buffers only (not every step)."""
-    import torch
-
+    """NaN/inf counts of retained post-generation buffers only (not every step)."""
     runner = worker.model_runner
     spec = runner.speculator
     graph = getattr(runner, "dspark_post_forward_graph", None)
@@ -159,11 +157,20 @@ def finite_snapshot(worker):
         "graph_hidden": getattr(graph, "hidden", None),
         "graph_drafter_hidden": getattr(graph, "drafter_hidden", None),
     }
-    return {
-        name: bool(torch.isfinite(t.float()).all())
-        for name, t in tensors.items()
-        if t is not None and t.is_floating_point()
-    }
+    # draft_logits is allocated with torch.full(0.0), so unwritten rows are 0.
+    # -inf is a legitimate masked logit; NaN and +inf are not.
+    report = {}
+    for name, t in tensors.items():
+        if t is None or not t.is_floating_point():
+            continue
+        t = t.float()
+        report[name] = {
+            "nan": int(t.isnan().sum()),
+            "posinf": int((t == float("inf")).sum()),
+            "neginf": int((t == float("-inf")).sum()),
+            "total": t.numel(),
+        }
+    return report
 
 
 def main():
@@ -261,7 +268,8 @@ def main():
         assert r["acceptance"]["num_accepted_draft_tokens"] > 0
     assert len({tuple(r["token_ids"]) for r in results}) == len(results)
     assert router["calls"] > 0 and router["finite"] and router["non_constant"]
-    assert all(finite.values())
+    bad = {n: c for n, c in finite.items() if c["nan"] or c["posinf"]}
+    assert not bad, f"NaN/+inf in post-generation buffers: {bad}"
     print("BASELINE-READY: generation varies by token, acceptance > 0, finite checks")
     if enabled:
         print(f"CAPTURE-ATTEMPTED: helper enabled={stats['enabled']}")
