@@ -104,6 +104,43 @@ __device__ __forceinline__ void load_bf16x8(const __nv_bfloat16* p, float* v) {
   }
 }
 
+// Opt-in phase stamps (SI_MOE_STAMPS=1): per CTA, thread 0 records
+// %globaltimer at entry/exit, %smid and clock64 at phase boundaries.
+constexpr int kStampCtas = 8192, kStampSlots = 12;
+#ifdef SI_STAMPS
+__device__ unsigned long long g_stamps[2][kStampCtas][kStampSlots];
+__device__ __forceinline__ unsigned long long* stamp_row(int kernel) {
+  return threadIdx.x == 0 && blockIdx.x < kStampCtas
+             ? g_stamps[kernel][blockIdx.x]
+             : nullptr;
+}
+__device__ __forceinline__ void stamp_begin(int kernel) {
+  if (auto* row = stamp_row(kernel)) {
+    unsigned long long t;
+    unsigned sm;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    asm volatile("mov.u32 %0, %%smid;" : "=r"(sm));
+    row[0] = t;
+    row[1] = sm;
+    row[2] = clock64();
+  }
+}
+__device__ __forceinline__ void stamp(int kernel, int phase) {
+  if (auto* row = stamp_row(kernel)) row[2 + phase] = clock64();
+}
+__device__ __forceinline__ void stamp_end(int kernel) {
+  if (auto* row = stamp_row(kernel)) {
+    unsigned long long t;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+    row[kStampSlots - 1] = t;
+  }
+}
+#else
+__device__ __forceinline__ void stamp_begin(int) {}
+__device__ __forceinline__ void stamp(int, int) {}
+__device__ __forceinline__ void stamp_end(int) {}
+#endif
+
 __device__ __forceinline__ float bf16_round(float v) {
   return __bfloat162float(__float2bfloat16_rn(v));
 }
@@ -140,8 +177,10 @@ __global__ void __launch_bounds__(kThreads, SI_W13_MINB)
   const int chunk = blockIdx.x % chunks;
   const int rb = (blockIdx.x / chunks) % row_blocks;
   const int d = blockIdx.x / (chunks * row_blocks);
+  stamp_begin(0);
   if (d >= build_union(u, topk_ids, slots, num_experts)) return;
   const int e = union_expert(u, d);
+  stamp(0, 1);
 
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   const size_t cta = (size_t(e) * row_blocks + rb) * chunks + chunk;
@@ -149,6 +188,7 @@ __global__ void __launch_bounds__(kThreads, SI_W13_MINB)
   uint4 wq[kSteps13];
 #pragma unroll
   for (int j = 0; j < kSteps13; ++j) wq[j] = ldg_stream(wp + j * 32);
+  stamp(0, 2);
 
   const uint32_t* sp = s13 + cta * kWarps * kSteps13 * 8;
   for (int i = threadIdx.x; i < kWarps * kSteps13 * 8; i += kThreads)
@@ -160,6 +200,7 @@ __global__ void __launch_bounds__(kThreads, SI_W13_MINB)
                   [&](int k, float* v) { load_bf16x8(xrow + k, v); });
   if (lane == 0) inv[warp] = inv_w;
   __syncthreads();
+  stamp(0, 3);
 
   const int g = lane / 4, c = lane % 4;
   float acc[4] = {0.f, 0.f, 0.f, 0.f};
@@ -168,6 +209,7 @@ __global__ void __launch_bounds__(kThreads, SI_W13_MINB)
     tile_step(acc, wq[j], xs[(j * 2) * 32 + lane], xs[(j * 2 + 1) * 32 + lane],
               sc[(warp * kSteps13 + j) * 8 + g]);
 
+  stamp(0, 4);
   const size_t group = size_t(d) * row_blocks + rb;
   float* pp = part + (group * chunks + chunk) * kMaxTokens * kRows13;
   const int row = warp * kTileRows + g;
@@ -177,7 +219,9 @@ __global__ void __launch_bounds__(kThreads, SI_W13_MINB)
   pp[(2 * c) * kRows13 + row + 8] = acc[2] * f0;
   pp[(2 * c + 1) * kRows13 + row + 8] = acc[3] * f1;
 
-  if (!arrive_last(counters + group, chunks)) return;
+  const bool last = arrive_last(counters + group, chunks);
+  stamp(0, 5);
+  if (!last) return stamp_end(0);
   const float* pb = part + group * chunks * kMaxTokens * kRows13;
   constexpr int half = kRows13 / 2;
   for (int i = threadIdx.x; i < tokens * half; i += kThreads) {
@@ -194,6 +238,8 @@ __global__ void __launch_bounds__(kThreads, SI_W13_MINB)
     h[(size_t(d) * kMaxTokens + t) * inter + rb * half + r] =
         __float2bfloat16_rn(act);
   }
+  stamp(0, 6);
+  stamp_end(0);
 }
 
 template <int kSteps>
@@ -213,9 +259,11 @@ __global__ void __launch_bounds__(kThreads, SI_W2_MINB)
 
   const int rb = blockIdx.x % row_blocks;
   const int d = blockIdx.x / row_blocks;
+  stamp_begin(1);
   const int num_union = build_union(u, topk_ids, tokens * top_k, num_experts);
   if (d >= num_union) return;
   const int e = union_expert(u, d);
+  stamp(1, 1);
 
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   const size_t cta = size_t(e) * row_blocks + rb;
@@ -230,15 +278,18 @@ __global__ void __launch_bounds__(kThreads, SI_W2_MINB)
   const uint32_t* sp = s2 + cta * kWarps * kTiles2 * kSteps * 8;
   for (int i = threadIdx.x; i < kWarps * kTiles2 * kSteps * 8; i += kThreads)
     sc[i] = e8m0x4_to_float4(__ldg(sp + i));
+  stamp(1, 2);
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
   asm volatile("griddepcontrol.wait;" ::: "memory");
 #endif
+  stamp(1, 3);
   const __nv_bfloat16* hrow = h + (size_t(d) * kMaxTokens + warp) * inter;
   const float inv_w =
       stage_token(xs, kSteps, warp, warp < tokens,
                   [&](int k, float* v) { load_bf16x8(hrow + k, v); });
   if (lane == 0) inv[warp] = inv_w;
   __syncthreads();
+  stamp(1, 4);
 
   const int g = lane / 4, c = lane % 4;
   const float f0 = 16384.f * inv[2 * c], f1 = 16384.f * inv[2 * c + 1];
@@ -258,7 +309,10 @@ __global__ void __launch_bounds__(kThreads, SI_W2_MINB)
     yd[size_t(2 * c + 1) * hidden + row + 8] = __float2bfloat16_rn(acc[3] * f1);
   }
 
-  if (!arrive_last(counters + rb, num_union)) return;
+  stamp(1, 5);
+  const bool last = arrive_last(counters + rb, num_union);
+  stamp(1, 6);
+  if (!last) return stamp_end(1);
   const unsigned short* ys = reinterpret_cast<const unsigned short*>(y);
   for (int i = threadIdx.x; i < tokens * kRows2; i += kThreads) {
     const int t = i / kRows2, r = rb * kRows2 + i % kRows2;
@@ -272,6 +326,8 @@ __global__ void __launch_bounds__(kThreads, SI_W2_MINB)
     }
     out[size_t(t) * hidden + r] = __float2bfloat16_rn(sum);
   }
+  stamp(1, 7);
+  stamp_end(1);
 }
 
 void forward(torch::Tensor x, torch::Tensor topk_weights,
@@ -340,8 +396,24 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
       reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), hidden));
 }
 
+// Copies out and clears the phase stamps (empty unless built with them).
+torch::Tensor take_stamps() {
+#ifdef SI_STAMPS
+  auto host = torch::empty({2, kStampCtas, kStampSlots}, torch::kInt64);
+  C10_CUDA_CHECK(
+      cudaMemcpyFromSymbol(host.data_ptr(), g_stamps, host.nbytes()));
+  void* dev = nullptr;
+  C10_CUDA_CHECK(cudaGetSymbolAddress(&dev, g_stamps));
+  C10_CUDA_CHECK(cudaMemset(dev, 0, host.nbytes()));
+  return host;
+#else
+  return torch::empty({0}, torch::kInt64);
+#endif
+}
+
 }  // namespace superinfer::moe_gemm
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("forward", &superinfer::moe_gemm::forward);
+  m.def("take_stamps", &superinfer::moe_gemm::take_stamps);
 }

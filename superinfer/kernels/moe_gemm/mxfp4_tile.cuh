@@ -36,11 +36,13 @@ __device__ __forceinline__ uint4 ldg_stream(const uint4* ptr) {
 }
 
 // A fragment registers a0..a3 (rows g/g+8 x k 2c../2c+8..) from one word.
+// a2/a3 need two shifts (sign and magnitude move by different amounts); the
+// multiply adds both shifted copies at once, and they never overlap.
 __device__ __forceinline__ void dequant_e2m1(uint32_t q, uint32_t (&a)[4]) {
   a[0] = q & 0x8E008E00u;
   a[1] = (q << 3) & 0x8E008E00u;
-  a[2] = ((q << 6) & 0x0E000E00u) | ((q << 2) & 0x80008000u);
-  a[3] = ((q << 9) & 0x0E000E00u) | ((q << 1) & 0x80008000u);
+  a[2] = ((q & 0x20382038u) * ((1u << 6) + (1u << 2))) & 0x8E008E00u;
+  a[3] = ((q & 0x40074007u) * ((1u << 9) + (1u << 1))) & 0x8E008E00u;
 }
 
 __device__ __forceinline__ void mma_f16(float (&c)[4], const uint32_t (&a)[4],
