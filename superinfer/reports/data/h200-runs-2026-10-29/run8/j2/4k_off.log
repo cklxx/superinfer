@@ -1,0 +1,986 @@
+(MainProcess pid=30958) INFO 10-29 07:14:56 [api_utils.py:286] non-default args: {'tokenizer_mode': 'deepseek_v41', 'safetensors_load_strategy': 'prefetch', 'max_model_len': 1048576, 'tensor_parallel_size': 4, 'max_num_batched_tokens': 4096, 'max_num_seqs': 16, 'disable_log_stats': True, 'revision': '314113f8a7dadb388215396ba5fbee2c610a04d6', 'enforce_eager': True, 'language_model_only': True, 'speculative_config': {'method': 'dspark', 'num_speculative_tokens': 5, 'draft_sample_method': 'probabilistic', 'rejection_sample_method': 'synthetic', 'synthetic_acceptance_length': 3.51, 'enable_adaptive_verification': False}, 'engram_config': EngramConfig(cpu_offload=True, embedding_across_dp=False, dp_shared_memory=None, use_thp=False), 'worker_extension_cls': 'attn_layer_check.AttnLayerCheck', 'model': 'deepseek-ai/DeepSeek-V4.1-Flash'}
+(MainProcess pid=30958) INFO 10-29 07:14:56 [config.py:908] Detected quantization_config.scale_fmt=ue8m0; enabling UE8M0 for DeepGEMM.
+(MainProcess pid=30958) INFO 10-29 07:14:56 [model.py:733] Resolved architecture: DeepseekV41ForCausalLM
+(MainProcess pid=30958) INFO 10-29 07:14:56 [model.py:2152] Using max model len 1048576
+(MainProcess pid=30958) WARNING 10-29 07:14:56 [model.py:1103] Model does not support mm_device_do_normalize, forcing mm_device_do_normalize = False.
+(MainProcess pid=30958) INFO 10-29 07:14:58 [model.py:951] All limits of multimodal modalities supported by the model are set to 0, running in text-only mode.
+(MainProcess pid=30958) INFO 10-29 07:14:58 [model.py:1008] Disabled mm_prefix attention mode because multimodal inputs are configuration-disabled. Attention backends without mm_prefix support may now be selected.
+(MainProcess pid=30958) INFO 10-29 07:14:59 [model.py:733] Resolved architecture: DeepseekV41ForCausalLM
+(MainProcess pid=30958) INFO 10-29 07:14:59 [model.py:2152] Using max model len 1048576
+(MainProcess pid=30958) INFO 10-29 07:14:59 [scheduler.py:307] Chunked prefill is enabled with max_num_batched_tokens=4096.
+(MainProcess pid=30958) INFO 10-29 07:14:59 [vllm.py:1412] Resolved Engram configuration: EngramConfig(cpu_offload=True, embedding_across_dp=False, dp_shared_memory=False, use_thp=False)
+(MainProcess pid=30958) WARNING 10-29 07:14:59 [vllm.py:1703] Enforce eager set, disabling torch.compile, CUDAGraphs, and JIT kernel warmup. This is equivalent to setting -cc.mode=none -cc.cudagraph_mode=none and --kernel_config.enable_jit_warmup=False
+(MainProcess pid=30958) INFO 10-29 07:14:59 [vllm.py:818] Auto-enabling VLLM_USE_BREAKABLE_CUDAGRAPH=1. Set VLLM_USE_BREAKABLE_CUDAGRAPH=0 to opt out.
+(MainProcess pid=30958) INFO 10-29 07:14:59 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(MainProcess pid=30958) WARNING 10-29 07:14:59 [vllm.py:2276] max_num_scheduled_tokens is set to 4096 based on the speculative decoding settings. This may lead to suboptimal performance. Consider increasing max_num_batched_tokens to accommodate the additional draft token slots, or decrease num_speculative_tokens.
+(MainProcess pid=30958) INFO 10-29 07:14:59 [vllm.py:1929] Cudagraph is disabled under eager mode
+(MainProcess pid=30958) INFO 10-29 07:15:02 [compilation.py:317] Enabled custom fusions: norm_quant, act_quant, allreduce_rms
+(MainProcess pid=30958) WARNING 10-29 07:15:02 [system_utils.py:153] We must use the `spawn` multiprocessing start method. Overriding VLLM_WORKER_MULTIPROC_METHOD to 'spawn'. See https://docs.vllm.ai/en/latest/usage/troubleshooting.html#python-multiprocessing for more information. Reasons: CUDA is initialized
+(EngineCore pid=31296) INFO 10-29 07:15:09 [core.py:133] Initializing a V1 LLM engine (v0.32.0) with config: model='deepseek-ai/DeepSeek-V4.1-Flash', speculative_config=SpeculativeConfig(method='dspark', model='deepseek-ai/DeepSeek-V4.1-Flash', num_spec_tokens=5), tokenizer='deepseek-ai/DeepSeek-V4.1-Flash', skip_tokenizer_init=False, tokenizer_mode=deepseek_v41, revision=314113f8a7dadb388215396ba5fbee2c610a04d6, tokenizer_revision=314113f8a7dadb388215396ba5fbee2c610a04d6, trust_remote_code=False, dtype=torch.bfloat16, max_seq_len=1048576, download_dir=None, load_format=auto, tensor_parallel_size=4, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=False, quantization=deepseek_v4_fp8, quantization_config=None, enforce_eager=True, aux_output_config=AuxOutputConfig(enable_return_routed_experts=False, max_bytes=None), kv_cache_dtype=auto, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, per_request_spec_decode_metrics='none', kv_cache_metrics=False, kv_cache_metrics_sample=0.01, custom_histogram_buckets=None, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False, jit_monitor_mode='warn', jit_monitor_verbose=False), seed=0, served_model_name=deepseek-ai/DeepSeek-V4.1-Flash, enable_prefix_caching=True, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.NONE: 0>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'inductor', 'custom_ops': ['+quant_fp8', 'all', '+quant_fp8'], 'ir_enable_torch_wrap': False, 'splitting_ops': [], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'cudagraph_decoder_replay': True, 'decoder_replay_cudagraph_capture_sizes': [], 'decoder_replay_trim_threshold': 768, 'compile_sizes': [], 'compile_ranges_endpoints': [204, 4096], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.NONE: 0>, 'cudagraph_num_of_warmups': 0, 'cudagraph_capture_sizes': [], 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': True, 'fuse_act_quant': True, 'fuse_attn_quant': False, 'fuse_allreduce_rms': True, 'enable_qk_norm_rope_fusion': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False, 'fuse_qk_norm_rope_kvcache': False}, 'max_cudagraph_capture_size': 0, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': False, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native']), enable_flashinfer_autotune=True, enable_rocm_segmented_attn_autotune=False, enable_cutedsl_warmup=True, enable_jit_warmup=False, moe_backend='auto', sparse_indexer_topk_backend='auto', linear_backend='auto', linear_backend_per_quant=None)
+(EngineCore pid=31296) INFO 10-29 07:15:09 [multiproc_executor.py:153] DP group leader: node_rank=0, node_rank_within_dp=0, master_addr=127.0.0.1, mq_connect_ip=172.17.0.3 (local), world_size=4, local_world_size=4
+(VllmWorker-3 pid=31521) INFO 10-29 07:15:17 [worker_base.py:317] Injected <class 'attn_layer_check.AttnLayerCheck'> into <class 'vllm.v1.worker.gpu_worker.Worker'> for extended collective_rpc calls ['_attn_check', '_attn_compare', '_attn_load', '_attn_plan', '_attn_regions', '_attn_save', '_attn_time', '_attn_wants', 'attn_check_install', 'attn_check_results']
+(VllmWorker-1 pid=31519) INFO 10-29 07:15:17 [worker_base.py:317] Injected <class 'attn_layer_check.AttnLayerCheck'> into <class 'vllm.v1.worker.gpu_worker.Worker'> for extended collective_rpc calls ['_attn_check', '_attn_compare', '_attn_load', '_attn_plan', '_attn_regions', '_attn_save', '_attn_time', '_attn_wants', 'attn_check_install', 'attn_check_results']
+(VllmWorker-0 pid=31518) INFO 10-29 07:15:17 [worker_base.py:317] Injected <class 'attn_layer_check.AttnLayerCheck'> into <class 'vllm.v1.worker.gpu_worker.Worker'> for extended collective_rpc calls ['_attn_check', '_attn_compare', '_attn_load', '_attn_plan', '_attn_regions', '_attn_save', '_attn_time', '_attn_wants', 'attn_check_install', 'attn_check_results']
+(VllmWorker-2 pid=31520) INFO 10-29 07:15:17 [worker_base.py:317] Injected <class 'attn_layer_check.AttnLayerCheck'> into <class 'vllm.v1.worker.gpu_worker.Worker'> for extended collective_rpc calls ['_attn_check', '_attn_compare', '_attn_load', '_attn_plan', '_attn_regions', '_attn_save', '_attn_time', '_attn_wants', 'attn_check_install', 'attn_check_results']
+(Worker pid=31518) INFO 10-29 07:15:17 [parallel_state.py:1906] world_size=4 rank=0 local_rank=0 distributed_init_method=file:///workspace/tmp/vllm_dist_cf26ef449c074097babe02e692a3e35d backend=nccl
+(Worker pid=31521) INFO 10-29 07:15:18 [parallel_state.py:1906] world_size=4 rank=3 local_rank=3 distributed_init_method=file:///workspace/tmp/vllm_dist_cf26ef449c074097babe02e692a3e35d backend=nccl
+(Worker pid=31519) INFO 10-29 07:15:18 [parallel_state.py:1906] world_size=4 rank=1 local_rank=1 distributed_init_method=file:///workspace/tmp/vllm_dist_cf26ef449c074097babe02e692a3e35d backend=nccl
+(Worker pid=31520) INFO 10-29 07:15:18 [parallel_state.py:1906] world_size=4 rank=2 local_rank=2 distributed_init_method=file:///workspace/tmp/vllm_dist_cf26ef449c074097babe02e692a3e35d backend=nccl
+(Worker pid=31518) INFO 10-29 07:15:19 [pynccl.py:148] vLLM is using nccl==2.30.7
+(Worker pid=31518) INFO 10-29 07:15:20 [cuda_communicator.py:353] Using ['FLASHINFER', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+(Worker pid=31518) INFO 10-29 07:15:21 [cuda_communicator.py:353] Using ['PYNCCL'] all-reduce backends (in dispatch order) for group 'ep:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+(Worker pid=31518) INFO 10-29 07:15:21 [parallel_state.py:2350] rank 0 in world size 4 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, ETP rank 0, EP rank 0, EPLB rank N/A
+(Worker pid=31518) INFO 10-29 07:15:21 [gpu_worker.py:518] Using V2 Model Runner
+(Worker_TP0 pid=31518) INFO 10-29 07:15:21 [model_runner.py:394] Loading model from scratch...
+(Worker_TP0 pid=31518) INFO 10-29 07:15:21 [cuda.py:565] Using backend AttentionBackendEnum.FLASH_ATTN for vit attention
+(Worker_TP0 pid=31518) INFO 10-29 07:15:21 [mm_encoder_attention.py:372] Using AttentionBackendEnum.FLASH_ATTN for MMEncoderAttention.
+(Worker_TP0 pid=31518) INFO 10-29 07:15:22 [quant_config.py:84] DeepSeek V4 expert_dtype resolved to 'fp4'
+(Worker_TP0 pid=31518) INFO 10-29 07:15:22 [__init__.py:982] Using HummingMxfp8LinearKernel for MXFP8 GEMM
+(Worker_TP0 pid=31518) INFO 10-29 07:15:22 [attention.py:161] Using DeepSeek's fp8_ds_mla KV cache format.
+(Worker_TP0 pid=31518) INFO 10-29 07:15:22 [fused_humming_moe.py:122] Using indexed gemm for humming moe
+(Worker_TP0 pid=31518) INFO 10-29 07:15:22 [mxfp4.py:806] Using 'HUMMING' Mxfp4 MoE backend.
+(Worker_TP2 pid=31520) INFO 10-29 07:15:34 [engram.py:1021] Engram table offloaded to pinned host memory: 96001914 rows x 256, 23.60 GiB per rank
+(Worker_TP3 pid=31521) INFO 10-29 07:15:34 [engram.py:1021] Engram table offloaded to pinned host memory: 96002514 rows x 256, 23.60 GiB per rank
+(Worker_TP0 pid=31518) INFO 10-29 07:15:34 [engram.py:1021] Engram table offloaded to pinned host memory: 96000564 rows x 256, 23.60 GiB per rank
+(Worker_TP1 pid=31519) INFO 10-29 07:15:34 [engram.py:1021] Engram table offloaded to pinned host memory: 96001176 rows x 256, 23.60 GiB per rank
+(Worker_TP0 pid=31518) INFO 10-29 07:15:34 [attention.py:1308] Using FP8 indexer cache for Lightning Indexer.
+(Worker_TP3 pid=31521) INFO 10-29 07:15:46 [engram.py:1021] Engram table offloaded to pinned host memory: 96005118 rows x 256, 23.60 GiB per rank
+(Worker_TP2 pid=31520) INFO 10-29 07:15:46 [engram.py:1021] Engram table offloaded to pinned host memory: 96004548 rows x 256, 23.60 GiB per rank
+(Worker_TP0 pid=31518) INFO 10-29 07:15:46 [engram.py:1021] Engram table offloaded to pinned host memory: 96003054 rows x 256, 23.60 GiB per rank
+[transformers] You are using a model of type `deepseek_v41` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+(Worker_TP1 pid=31519) INFO 10-29 07:15:46 [engram.py:1021] Engram table offloaded to pinned host memory: 96003962 rows x 256, 23.60 GiB per rank
+[transformers] You are using a model of type `deepseek_v41` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+(Worker_TP0 pid=31518) INFO 10-29 07:15:46 [model.py:830] Decoder SWA bounded replay: in eager prefill steps, layer 20 writes its KV for every token, and the rest of it and layers 21-39 run on each request's last 128 tokens only.
+[transformers] You are using a model of type `deepseek_v41` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+[transformers] You are using a model of type `deepseek_v41` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+(Worker_TP3 pid=31521) INFO 10-29 07:15:47 [engram.py:472] Built engram token map (129280 -> 99092 ids) for layers (1, 14)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:47 [engram.py:472] Built engram token map (129280 -> 99092 ids) for layers (1, 14)
+(Worker_TP1 pid=31519) INFO 10-29 07:15:47 [engram.py:472] Built engram token map (129280 -> 99092 ids) for layers (1, 14)
+(Worker_TP2 pid=31520) INFO 10-29 07:15:47 [engram.py:472] Built engram token map (129280 -> 99092 ids) for layers (1, 14)
+(Worker_TP0 pid=31518) WARNING 10-29 07:15:47 [compilation.py:1348] Op 'quant_fp8' not present in model, enabling with '+quant_fp8' has no effect
+(Worker_TP0 pid=31518) INFO 10-29 07:15:47 [base_loader.py:82] Initializing model took 25.739906 seconds
+(Worker_TP3 pid=31521) INFO 10-29 07:15:47 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:47 [weight_utils.py:1108] Filesystem type for checkpoints: OVERLAY. Checkpoint size: 475.25 GiB. Available RAM: 477.46 GiB.
+(Worker_TP0 pid=31518) WARNING 10-29 07:15:47 [weight_utils.py:1148] safetensors_load_strategy='prefetch' was explicitly specified, but checkpoint total size (475.25 GiB) exceeds 90% of available RAM (477.46 GiB). This may cause out-of-memory errors.
+(Worker_TP0 pid=31518) INFO 10-29 07:15:47 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+Loading safetensors checkpoint shards:   0% Completed | 0/48 [00:00<?, ?it/s]
+(Worker_TP1 pid=31519) INFO 10-29 07:15:48 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+Loading safetensors checkpoint shards:   8% Completed | 4/48 [00:00<00:01, 32.25it/s]
+(Worker_TP2 pid=31520) INFO 10-29 07:15:48 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+Loading safetensors checkpoint shards:  17% Completed | 8/48 [00:00<00:01, 22.11it/s]
+Loading safetensors checkpoint shards:  23% Completed | 11/48 [00:00<00:01, 20.27it/s]
+Loading safetensors checkpoint shards:  29% Completed | 14/48 [00:00<00:01, 19.38it/s]
+Loading safetensors checkpoint shards:  33% Completed | 16/48 [00:00<00:01, 19.00it/s]
+Loading safetensors checkpoint shards:  38% Completed | 18/48 [00:00<00:01, 18.79it/s]
+Loading safetensors checkpoint shards:  42% Completed | 20/48 [00:01<00:01, 18.34it/s]
+Loading safetensors checkpoint shards:  46% Completed | 22/48 [00:01<00:01, 18.04it/s]
+Loading safetensors checkpoint shards:  50% Completed | 24/48 [00:01<00:02,  8.14it/s]
+Loading safetensors checkpoint shards:  54% Completed | 26/48 [00:01<00:02,  9.59it/s]
+Loading safetensors checkpoint shards:  58% Completed | 28/48 [00:01<00:01, 11.11it/s]
+Loading safetensors checkpoint shards:  62% Completed | 30/48 [00:02<00:01, 12.54it/s]
+(Worker_TP3 pid=31521) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+Loading safetensors checkpoint shards:  67% Completed | 32/48 [00:02<00:01, 13.74it/s]
+Loading safetensors checkpoint shards:  71% Completed | 34/48 [00:02<00:00, 14.73it/s]
+Loading safetensors checkpoint shards:  75% Completed | 36/48 [00:02<00:00, 15.54it/s]
+(Worker_TP3 pid=31521) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+Loading safetensors checkpoint shards:  79% Completed | 38/48 [00:02<00:00, 16.15it/s]
+(Worker_TP3 pid=31521) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+Loading safetensors checkpoint shards:  83% Completed | 40/48 [00:02<00:00, 16.53it/s]
+(Worker_TP3 pid=31521) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+Loading safetensors checkpoint shards:  88% Completed | 42/48 [00:02<00:00, 16.90it/s]
+(Worker_TP0 pid=31518) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+Loading safetensors checkpoint shards: 100% Completed | 48/48 [00:02<00:00, 17.20it/s]
+
+(Worker_TP1 pid=31519) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:15:50 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:15:51 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:15:52 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:15:52 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:15:52 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 4.14s
+(Worker_TP3 pid=31521) INFO 10-29 07:15:52 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:52 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:52 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:15:52 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 4.83s
+(Worker_TP2 pid=31520) INFO 10-29 07:15:52 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:15:53 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:09 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:09 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 21.77s
+(Worker_TP2 pid=31520) INFO 10-29 07:16:09 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:09 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 21.47s
+(Worker_TP0 pid=31518) INFO 10-29 07:16:20 [default_loader.py:501] Loading weights took 32.71 seconds
+(Worker_TP0 pid=31518) INFO 10-29 07:16:21 [__init__.py:982] Using EmulationMxfp8LinearKernel for MXFP8 GEMM
+(Worker_TP0 pid=31518) INFO 10-29 07:16:21 [mxfp4.py:2223] Using MoEPrepareAndFinalizeNoDPEPModular
+(Worker_TP0 pid=31518) INFO 10-29 07:16:21 [mxfp4.py:2224] Using HummingIndexedExperts
+[rank1]:[W1029 07:16:28.556929684 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 1258291200 bytes (free: 162594816, total: 150111977472).
+[rank1]:[W1029 07:16:28.575222137 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 1258291200 bytes (free: 403767296, total: 150111977472).
+[rank1]:[W1029 07:16:28.594464137 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 1258291200 bytes (free: 640745472, total: 150111977472).
+[rank1]:[W1029 07:16:28.613849990 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 1258291200 bytes (free: 865140736, total: 150111977472).
+[rank1]:[W1029 07:16:29.632301111 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 1258291200 bytes (free: 1085341696, total: 150111977472).
+[rank1]:[W1029 07:16:29.652775367 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 79691776 bytes (free: 68222976, total: 150111977472).
+[rank1]:[W1029 07:16:29.655992662 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 1 while trying to allocate 629145600 bytes (free: 554762240, total: 150111977472).
+[rank0]:[W1029 07:16:29.965513655 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 1258291200 bytes (free: 162594816, total: 150111977472).
+[rank0]:[W1029 07:16:29.982652071 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 1258291200 bytes (free: 403767296, total: 150111977472).
+[rank0]:[W1029 07:16:29.000945077 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 1258291200 bytes (free: 640745472, total: 150111977472).
+[rank0]:[W1029 07:16:29.019324639 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 1258291200 bytes (free: 865140736, total: 150111977472).
+[rank0]:[W1029 07:16:29.037230934 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 1258291200 bytes (free: 1085341696, total: 150111977472).
+[rank0]:[W1029 07:16:29.056978507 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 79691776 bytes (free: 68222976, total: 150111977472).
+[rank0]:[W1029 07:16:29.059904883 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 0 while trying to allocate 629145600 bytes (free: 554762240, total: 150111977472).
+(Worker_TP1 pid=31519) INFO 10-29 07:16:29 [eagle3_utils.py:27] Using Eagle3 auxiliary layers from config: (37, 38, 39)
+(Worker_TP1 pid=31519) INFO 10-29 07:16:29 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP0 pid=31518) INFO 10-29 07:16:29 [eagle3_utils.py:27] Using Eagle3 auxiliary layers from config: (37, 38, 39)
+(Worker_TP0 pid=31518) INFO 10-29 07:16:29 [vllm.py:1412] Resolved Engram configuration: EngramConfig(cpu_offload=True, embedding_across_dp=False, dp_shared_memory=False, use_thp=False)
+(Worker_TP0 pid=31518) WARNING 10-29 07:16:29 [vllm.py:1703] Enforce eager set, disabling torch.compile, CUDAGraphs, and JIT kernel warmup. This is equivalent to setting -cc.mode=none -cc.cudagraph_mode=none and --kernel_config.enable_jit_warmup=False
+(Worker_TP0 pid=31518) INFO 10-29 07:16:29 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP0 pid=31518) WARNING 10-29 07:16:29 [vllm.py:2276] max_num_scheduled_tokens is set to 4096 based on the speculative decoding settings. This may lead to suboptimal performance. Consider increasing max_num_batched_tokens to accommodate the additional draft token slots, or decrease num_speculative_tokens.
+(Worker_TP0 pid=31518) INFO 10-29 07:16:29 [vllm.py:1929] Cudagraph is disabled under eager mode
+(Worker_TP0 pid=31518) INFO 10-29 07:16:29 [compilation.py:317] Enabled custom fusions: norm_quant, act_quant, allreduce_rms
+(Worker_TP0 pid=31518) INFO 10-29 07:16:29 [base_loader.py:82] Initializing model took 0.040711 seconds
+(Worker_TP1 pid=31519) INFO 10-29 07:16:29 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+(Worker_TP0 pid=31518) INFO 10-29 07:16:30 [weight_utils.py:1108] Filesystem type for checkpoints: OVERLAY. Checkpoint size: 475.25 GiB. Available RAM: 476.93 GiB.
+(Worker_TP0 pid=31518) WARNING 10-29 07:16:30 [weight_utils.py:1148] safetensors_load_strategy='prefetch' was explicitly specified, but checkpoint total size (475.25 GiB) exceeds 90% of available RAM (476.93 GiB). This may cause out-of-memory errors.
+(Worker_TP0 pid=31518) INFO 10-29 07:16:30 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+Loading safetensors checkpoint shards:   0% Completed | 0/48 [00:00<?, ?it/s]
+Loading safetensors checkpoint shards:   8% Completed | 4/48 [00:00<00:01, 33.93it/s]
+Loading safetensors checkpoint shards:  17% Completed | 8/48 [00:00<00:01, 22.44it/s]
+Loading safetensors checkpoint shards:  23% Completed | 11/48 [00:00<00:01, 20.54it/s]
+Loading safetensors checkpoint shards:  29% Completed | 14/48 [00:00<00:01, 19.87it/s]
+Loading safetensors checkpoint shards:  35% Completed | 17/48 [00:00<00:01, 19.45it/s]
+Loading safetensors checkpoint shards:  40% Completed | 19/48 [00:00<00:01, 19.29it/s]
+(Worker_TP1 pid=31519) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+Loading safetensors checkpoint shards:  44% Completed | 21/48 [00:01<00:01, 19.10it/s]
+(Worker_TP1 pid=31519) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+Loading safetensors checkpoint shards:  48% Completed | 23/48 [00:01<00:01, 19.06it/s]
+Loading safetensors checkpoint shards:  52% Completed | 25/48 [00:01<00:01, 18.71it/s]
+Loading safetensors checkpoint shards:  56% Completed | 27/48 [00:01<00:01, 18.61it/s]
+(Worker_TP1 pid=31519) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+Loading safetensors checkpoint shards:  60% Completed | 29/48 [00:01<00:01, 18.59it/s]
+(Worker_TP1 pid=31519) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+Loading safetensors checkpoint shards:  65% Completed | 31/48 [00:01<00:00, 18.40it/s]
+(Worker_TP0 pid=31518) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:16:31 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+Loading safetensors checkpoint shards:  69% Completed | 33/48 [00:01<00:00, 18.46it/s]
+(Worker_TP0 pid=31518) INFO 10-29 07:16:32 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+Loading safetensors checkpoint shards:  73% Completed | 35/48 [00:01<00:00, 18.68it/s]
+(Worker_TP1 pid=31519) INFO 10-29 07:16:32 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+Loading safetensors checkpoint shards:  77% Completed | 37/48 [00:01<00:00, 19.05it/s]
+(Worker_TP0 pid=31518) INFO 10-29 07:16:32 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+Loading safetensors checkpoint shards:  83% Completed | 40/48 [00:02<00:00, 19.45it/s]
+(Worker_TP0 pid=31518) INFO 10-29 07:16:32 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+Loading safetensors checkpoint shards:  90% Completed | 43/48 [00:02<00:00, 22.22it/s]
+(Worker_TP1 pid=31519) INFO 10-29 07:16:32 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+[rank3]:[W1029 07:16:32.207090913 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 1258291200 bytes (free: 162594816, total: 150111977472).
+[rank3]:[W1029 07:16:32.226858946 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 1258291200 bytes (free: 403767296, total: 150111977472).
+(Worker_TP1 pid=31519) INFO 10-29 07:16:32 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP1 pid=31519) INFO 10-29 07:16:32 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 2.63s
+[rank3]:[W1029 07:16:32.248338218 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 1258291200 bytes (free: 640745472, total: 150111977472).
+[rank3]:[W1029 07:16:32.268636023 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 1258291200 bytes (free: 865140736, total: 150111977472).
+[rank3]:[W1029 07:16:32.288277419 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 1258291200 bytes (free: 1085341696, total: 150111977472).
+[rank3]:[W1029 07:16:32.310209242 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 79691776 bytes (free: 68222976, total: 150111977472).
+[rank3]:[W1029 07:16:32.315142428 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 3 while trying to allocate 629145600 bytes (free: 554762240, total: 150111977472).
+(Worker_TP0 pid=31518) INFO 10-29 07:16:32 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:16:33 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:16:33 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 2.87s
+Loading safetensors checkpoint shards:  96% Completed | 46/48 [00:02<00:00,  8.97it/s]
+Loading safetensors checkpoint shards: 100% Completed | 48/48 [00:02<00:00, 16.72it/s]
+
+(Worker_TP0 pid=31518) INFO 10-29 07:16:33 [dspark.py:496] DSpark draft model loaded: 97 params
+(Worker_TP0 pid=31518) INFO 10-29 07:16:33 [default_loader.py:501] Loading weights took 2.89 seconds
+(Worker_TP3 pid=31521) INFO 10-29 07:16:33 [eagle3_utils.py:27] Using Eagle3 auxiliary layers from config: (37, 38, 39)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:33 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP3 pid=31521) INFO 10-29 07:16:33 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+[rank2]:[W1029 07:16:33.575069219 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 1258291200 bytes (free: 162594816, total: 150111977472).
+[rank2]:[W1029 07:16:33.595626089 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 1258291200 bytes (free: 403767296, total: 150111977472).
+[rank2]:[W1029 07:16:33.617496820 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 1258291200 bytes (free: 640745472, total: 150111977472).
+[rank2]:[W1029 07:16:34.638370619 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 1258291200 bytes (free: 865140736, total: 150111977472).
+[rank2]:[W1029 07:16:34.659757501 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 1258291200 bytes (free: 1085341696, total: 150111977472).
+[rank2]:[W1029 07:16:34.682496183 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 79691776 bytes (free: 68222976, total: 150111977472).
+[rank2]:[W1029 07:16:34.686281532 CUDACachingAllocator.cpp:3933] memory allocation failed with OOM on device 2 while trying to allocate 629145600 bytes (free: 554762240, total: 150111977472).
+(Worker_TP2 pid=31520) INFO 10-29 07:16:34 [eagle3_utils.py:27] Using Eagle3 auxiliary layers from config: (37, 38, 39)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:34 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP3 pid=31521) INFO 10-29 07:16:34 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:35 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:35 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:35 [weight_utils.py:1070] Prefetching checkpoint files into page cache started (in background, num_threads=8, block_size=16777216 bytes)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:35 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:35 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:35 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:35 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:36 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:36 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:36 [weight_utils.py:1042] Prefetching checkpoint files: 10% (2/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:36 [weight_utils.py:1042] Prefetching checkpoint files: 20% (3/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:36 [weight_utils.py:1042] Prefetching checkpoint files: 30% (4/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:36 [weight_utils.py:1042] Prefetching checkpoint files: 40% (5/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:37 [weight_utils.py:1042] Prefetching checkpoint files: 50% (6/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:37 [weight_utils.py:1042] Prefetching checkpoint files: 60% (8/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:37 [weight_utils.py:1042] Prefetching checkpoint files: 70% (9/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:37 [weight_utils.py:1042] Prefetching checkpoint files: 80% (10/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:16:38 [weight_utils.py:1042] Prefetching checkpoint files: 90% (11/12)
+(Worker_TP0 pid=31518) INFO 10-29 07:16:39 [model_runner.py:426] Model loading took 81.01 GiB memory and 78.176285 seconds
+(Worker_TP0 pid=31518) INFO 10-29 07:16:39 [topk_topp_sampler.py:124] Using FlashInfer for top-p & top-k sampling.
+(Worker_TP0 pid=31518) INFO 10-29 07:16:39 [torch_utils.py:295] Reducing Torch threads from 19 to 1 for serving. Set OMP_NUM_THREADS in the external environment to override.
+(Worker_TP0 pid=31518) INFO 10-29 07:16:39 [interface.py:776] Setting kv cache block size to 64 for FLASHMLA_SPARSE_DSV41/DEEPSEEK_SPARSE_SWA/DEEPSEEK_V41_INDEXER/CompressorBackend backend(s).
+(Worker_TP1 pid=31519) INFO 10-29 07:16:40 [model_runner.py:426] Model loading took 81.01 GiB memory and 78.451621 seconds
+(Worker_TP1 pid=31519) INFO 10-29 07:16:40 [interface.py:776] Setting kv cache block size to 64 for FLASHMLA_SPARSE_DSV41/DEEPSEEK_SPARSE_SWA/DEEPSEEK_V41_INDEXER/CompressorBackend backend(s).
+(Worker_TP3 pid=31521) INFO 10-29 07:16:44 [model_runner.py:426] Model loading took 81.01 GiB memory and 82.530200 seconds
+(Worker_TP3 pid=31521) INFO 10-29 07:16:44 [interface.py:776] Setting kv cache block size to 64 for FLASHMLA_SPARSE_DSV41/DEEPSEEK_SPARSE_SWA/DEEPSEEK_V41_INDEXER/CompressorBackend backend(s).
+(Worker_TP2 pid=31520) INFO 10-29 07:16:45 [model_runner.py:426] Model loading took 81.01 GiB memory and 83.318743 seconds
+(Worker_TP2 pid=31520) INFO 10-29 07:16:45 [interface.py:776] Setting kv cache block size to 64 for FLASHMLA_SPARSE_DSV41/DEEPSEEK_SPARSE_SWA/DEEPSEEK_V41_INDEXER/CompressorBackend backend(s).
+(EngineCore pid=31296) INFO 10-29 07:16:45 [torch_utils.py:295] Reducing Torch threads from 19 to 1 for serving. Set OMP_NUM_THREADS in the external environment to override.
+(EngineCore pid=31296) INFO 10-29 07:16:45 [utils.py:347] Using BLHNC KV cache layout.
+(Worker_TP0 pid=31518) INFO 10-29 07:16:46 [deep_gemm.py:198] deep_gemm not found in site-packages, trying vendored vllm.third_party.deep_gemm
+(Worker_TP0 pid=31518) INFO 10-29 07:16:46 [deep_gemm.py:225] DeepGEMM PDL enabled on vllm.third_party.deep_gemm.
+(Worker_TP0 pid=31518) INFO 10-29 07:16:53 [flashinfer_all_reduce.py:236] Initialized FlashInfer Allreduce norm fusion workspace with backend=mnnvl
+(Worker_TP0 pid=31518) INFO 10-29 07:16:55 [gpu_worker.py:759] Available KV cache memory: 40.87 GiB
+(EngineCore pid=31296) INFO 10-29 07:16:56 [kv_cache_utils.py:2327] GPU KV cache size: 21,303,865 tokens, Maximum concurrency for 1,048,576 tokens per request: 20.32x
+(EngineCore pid=31296) INFO 10-29 07:16:56 [kv_cache_utils.py:853] kv cache group sizes (32, 32, 32, 32, 32, 32, 32, 32, 64, 8)
+(EngineCore pid=31296) INFO 10-29 07:16:56 [kv_cache_utils.py:854] kv lcm block sizes 64
+(Worker_TP0 pid=31518) INFO 10-29 07:16:56 [indexer.py:1034] DSA indexer decode path: use_flattening=True supports_varlen=False (next_n=6, use_fp4_cache=False)
+(Worker_TP0 pid=31518) INFO 10-29 07:16:56 [kernel_warmup.py:98] Warming up ll_bf16 router GEMM kernels for shapes: ((5120, 384),).
+(Worker_TP1 pid=31519) INFO 10-29 07:16:57 [flashinfer_sparse_mla_warmup.py:267] Warming up DeepSeek V4 sparse MLA attention for mixed tokens=16.
+(Worker_TP2 pid=31520) INFO 10-29 07:16:57 [flashinfer_sparse_mla_warmup.py:267] Warming up DeepSeek V4 sparse MLA attention for mixed tokens=16.
+(Worker_TP0 pid=31518) INFO 10-29 07:16:57 [flashinfer_sparse_mla_warmup.py:267] Warming up DeepSeek V4 sparse MLA attention for mixed tokens=16.
+(Worker_TP3 pid=31521) INFO 10-29 07:16:57 [flashinfer_sparse_mla_warmup.py:267] Warming up DeepSeek V4 sparse MLA attention for mixed tokens=16.
+(Worker_TP3 pid=31521) INFO 10-29 07:16:58 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP3 pid=31521) INFO 10-29 07:16:58 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 25.00s
+(Worker_TP0 pid=31518) INFO 10-29 07:17:00 [cache.py:361] Using fp8_ds_mla data type to store kv cache. It reduces the GPU memory footprint and boosts the performance. Meanwhile, it may cause accuracy drop without a proper scaling factor
+(Worker_TP0 pid=31518) INFO 10-29 07:17:00 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP2 pid=31520) INFO 10-29 07:17:00 [cache.py:361] Using fp8_ds_mla data type to store kv cache. It reduces the GPU memory footprint and boosts the performance. Meanwhile, it may cause accuracy drop without a proper scaling factor
+(Worker_TP2 pid=31520) INFO 10-29 07:17:00 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP3 pid=31521) INFO 10-29 07:17:00 [cache.py:361] Using fp8_ds_mla data type to store kv cache. It reduces the GPU memory footprint and boosts the performance. Meanwhile, it may cause accuracy drop without a proper scaling factor
+(Worker_TP1 pid=31519) INFO 10-29 07:17:00 [cache.py:361] Using fp8_ds_mla data type to store kv cache. It reduces the GPU memory footprint and boosts the performance. Meanwhile, it may cause accuracy drop without a proper scaling factor
+(Worker_TP3 pid=31521) INFO 10-29 07:17:00 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP1 pid=31519) INFO 10-29 07:17:00 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(Worker_TP0 pid=31518) INFO 10-29 07:17:00 [kernel_warmup.py:460] Using FlashInfer autotune cache file: /root/.cache/vllm/flashinfer_autotune_cache/0.7.0.post1/90a/9274cf272697ec7b36f6378080d577368dbd3aae96df2efbeae3bc6d528dc686/autotune_configs_dp0_rank0.json
+2026-10-29 07:17:00,283 - INFO - autotuner.py:1046 - flashinfer.jit: [Autotuner]: Autotuning process starts ...
+2026-10-29 07:17:00,283 - INFO - autotuner.py:1046 - flashinfer.jit: [Autotuner]: Autotuning process starts ...
+2026-10-29 07:17:00,283 - INFO - autotuner.py:1046 - flashinfer.jit: [Autotuner]: Autotuning process starts ...
+2026-10-29 07:17:00,283 - INFO - autotuner.py:1046 - flashinfer.jit: [Autotuner]: Autotuning process starts ...
+(Worker_TP3 pid=31521) INFO 10-29 07:17:00 [kernel_warmup.py:367] Running FlashInfer autotune with 4096 tokens and token buckets (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096).
+(Worker_TP0 pid=31518) INFO 10-29 07:17:00 [kernel_warmup.py:367] Running FlashInfer autotune with 4096 tokens and token buckets (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096).
+(Worker_TP2 pid=31520) INFO 10-29 07:17:00 [kernel_warmup.py:367] Running FlashInfer autotune with 4096 tokens and token buckets (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096).
+(Worker_TP1 pid=31519) INFO 10-29 07:17:00 [kernel_warmup.py:367] Running FlashInfer autotune with 4096 tokens and token buckets (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 768, 1024, 1280, 1536, 1792, 2048, 2560, 3072, 3584, 4096).
+2026-10-29 07:17:00,495 - INFO - autotuner.py:1069 - flashinfer.jit: [Autotuner]: Autotuning process ends
+2026-10-29 07:17:00,495 - INFO - autotuner.py:1069 - flashinfer.jit: [Autotuner]: Autotuning process ends
+2026-10-29 07:17:00,496 - INFO - autotuner.py:1069 - flashinfer.jit: [Autotuner]: Autotuning process ends
+2026-10-29 07:17:00,496 - INFO - autotuner.py:1069 - flashinfer.jit: [Autotuner]: Autotuning process ends
+(Worker_TP2 pid=31520) INFO 10-29 07:17:00 [gpu_worker.py:1034] Free memory on device (137.67/139.8 GiB) on startup. Desired GPU memory utilization is (0.92, 128.62 GiB). Actual usage is 86.12 GiB for consumed memory (weights + non-torch), 1.63 GiB for peak activation, and 0.0 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=43727655179` (40.72 GiB) to fit into requested memory, or `--kv-cache-memory=53441411584` (49.77 GiB) to fully utilize gpu memory. Current kv cache memory in use is 40.87 GiB.
+(Worker_TP1 pid=31519) INFO 10-29 07:17:00 [gpu_worker.py:1034] Free memory on device (137.67/139.8 GiB) on startup. Desired GPU memory utilization is (0.92, 128.62 GiB). Actual usage is 86.12 GiB for consumed memory (weights + non-torch), 1.63 GiB for peak activation, and 0.0 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=43727655179` (40.72 GiB) to fit into requested memory, or `--kv-cache-memory=53441411584` (49.77 GiB) to fully utilize gpu memory. Current kv cache memory in use is 40.87 GiB.
+(Worker_TP0 pid=31518) INFO 10-29 07:17:00 [gpu_worker.py:1034] Free memory on device (137.67/139.8 GiB) on startup. Desired GPU memory utilization is (0.92, 128.62 GiB). Actual usage is 86.12 GiB for consumed memory (weights + non-torch), 1.63 GiB for peak activation, and 0.0 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=43727655179` (40.72 GiB) to fit into requested memory, or `--kv-cache-memory=53441411584` (49.77 GiB) to fully utilize gpu memory. Current kv cache memory in use is 40.87 GiB.
+(Worker_TP3 pid=31521) INFO 10-29 07:17:00 [gpu_worker.py:1034] Free memory on device (137.67/139.8 GiB) on startup. Desired GPU memory utilization is (0.92, 128.62 GiB). Actual usage is 86.12 GiB for consumed memory (weights + non-torch), 1.63 GiB for peak activation, and 0.0 GiB for CUDAGraph memory. Replace gpu_memory_utilization config with `--kv-cache-memory=43727655179` (40.72 GiB) to fit into requested memory, or `--kv-cache-memory=53441411584` (49.77 GiB) to fully utilize gpu memory. Current kv cache memory in use is 40.87 GiB.
+(EngineCore pid=31296) INFO 10-29 07:17:01 [core.py:402] init engine (profile, create kv cache, warmup model) took 15.91 s
+(Worker_TP2 pid=31520) INFO 10-29 07:17:01 [weight_utils.py:1042] Prefetching checkpoint files: 100% (12/12)
+(Worker_TP2 pid=31520) INFO 10-29 07:17:01 [weight_utils.py:1065] Prefetching checkpoint files into page cache finished in 26.69s
+(EngineCore pid=31296) INFO 10-29 07:17:02 [vllm.py:1412] Resolved Engram configuration: EngramConfig(cpu_offload=True, embedding_across_dp=False, dp_shared_memory=False, use_thp=False)
+(EngineCore pid=31296) WARNING 10-29 07:17:02 [vllm.py:1703] Enforce eager set, disabling torch.compile, CUDAGraphs, and JIT kernel warmup. This is equivalent to setting -cc.mode=none -cc.cudagraph_mode=none and --kernel_config.enable_jit_warmup=False
+(EngineCore pid=31296) INFO 10-29 07:17:02 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'])
+(EngineCore pid=31296) WARNING 10-29 07:17:02 [vllm.py:2276] max_num_scheduled_tokens is set to 4096 based on the speculative decoding settings. This may lead to suboptimal performance. Consider increasing max_num_batched_tokens to accommodate the additional draft token slots, or decrease num_speculative_tokens.
+(EngineCore pid=31296) INFO 10-29 07:17:02 [vllm.py:1929] Cudagraph is disabled under eager mode
+(EngineCore pid=31296) INFO 10-29 07:17:03 [compilation.py:317] Enabled custom fusions: norm_quant, act_quant, allreduce_rms
+engine up in 127 s; hooked per rank [40, 40, 40, 40]
+Rendering prompts:   0%|          | 0/1 [00:00<?, ?it/s]Rendering prompts: 100%|██████████| 1/1 [00:00<00:00, 1483.66it/s]
+Processed prompts:   0%|          | 0/1 [00:00<?, ?it/s, est. speed input: 0.00 toks/s, output: 0.00 toks/s]Processed prompts: 100%|██████████| 1/1 [00:02<00:00,  2.23s/it, est. speed input: 1840.88 toks/s, output: 7.19 toks/s]Processed prompts: 100%|██████████| 1/1 [00:02<00:00,  2.23s/it, est. speed input: 1840.88 toks/s, output: 7.19 toks/s]Processed prompts: 100%|██████████| 1/1 [00:02<00:00,  2.23s/it, est. speed input: 1840.88 toks/s, output: 7.19 toks/s]
+prefill + decode in 2 s
+attn_layer_check:mutant_kv layer  0 W    step 0 rank 0 ctx 4102: err/noise out 8.3e-03/8.5e-03 swa 2.9e-01/8.9e-03 BAD swa 2.89e-01>2.67e-02
+attn_layer_check:mutant_kv layer  0 W    step 0 rank 1 ctx 4102: err/noise out 8.3e-03/8.5e-03 swa 2.9e-01/1.0e-02 BAD swa 2.90e-01>3.03e-02
+attn_layer_check:mutant_kv layer  0 W    step 0 rank 2 ctx 4102: err/noise out 8.3e-03/8.5e-03 swa 2.9e-01/8.9e-03 BAD swa 2.89e-01>2.68e-02
+attn_layer_check:mutant_kv layer  0 W    step 0 rank 3 ctx 4102: err/noise out 8.3e-03/8.5e-03 swa 2.9e-01/1.1e-02 BAD swa 2.89e-01>3.31e-02
+attn_layer_check:mutant_kv layer  1 W    step 0 rank 0 ctx 4102: err/noise out 8.5e-03/8.6e-03 swa 2.9e-01/1.0e-02 BAD swa 2.89e-01>3.00e-02
+attn_layer_check:mutant_kv layer  1 W    step 0 rank 1 ctx 4102: err/noise out 8.5e-03/8.6e-03 swa 2.9e-01/1.1e-02 BAD swa 2.89e-01>3.24e-02
+attn_layer_check:mutant_kv layer  1 W    step 0 rank 2 ctx 4102: err/noise out 8.5e-03/8.6e-03 swa 2.9e-01/9.1e-03 BAD swa 2.89e-01>2.74e-02
+attn_layer_check:mutant_kv layer  1 W    step 0 rank 3 ctx 4102: err/noise out 8.5e-03/8.6e-03 swa 2.9e-01/1.2e-02 BAD swa 2.90e-01>3.65e-02
+attn_layer_check:mutant_kv layer  2 C2s  step 0 rank 0 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa 2.9e-01/9.8e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD swa 2.92e-01>2.95e-02
+attn_layer_check:mutant_kv layer  2 C2s  step 0 rank 1 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa nan/1.0e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>3.09e-02
+attn_layer_check:mutant_kv layer  2 C2s  step 0 rank 2 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa 2.9e-01/9.9e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD swa 2.92e-01>2.98e-02
+attn_layer_check:mutant_kv layer  2 C2s  step 0 rank 3 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa 2.9e-01/8.1e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD swa 2.89e-01>2.43e-02
+attn_layer_check:mutant_kv layer  3 C2   step 0 rank 0 ctx 4102: err/noise out 9.3e-03/9.1e-03 swa nan/1.2e-02 BAD swa nan>3.63e-02
+attn_layer_check:mutant_kv layer  3 C2   step 0 rank 1 ctx 4102: err/noise out 9.3e-03/9.1e-03 swa 3.2e-01/1.3e-02 BAD swa 3.22e-01>3.93e-02
+attn_layer_check:mutant_kv layer  3 C2   step 0 rank 2 ctx 4102: err/noise out 9.3e-03/9.1e-03 swa nan/1.2e-02 BAD swa nan>3.49e-02
+attn_layer_check:mutant_kv layer  3 C2   step 0 rank 3 ctx 4102: err/noise out 9.3e-03/9.1e-03 swa nan/1.1e-02 BAD swa nan>3.35e-02
+attn_layer_check:mutant_kv layer  4 C2   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.3e-01/1.1e-02 BAD swa 3.27e-01>3.32e-02
+attn_layer_check:mutant_kv layer  4 C2   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.3e-01/8.6e-03 BAD swa 3.25e-01>2.57e-02
+attn_layer_check:mutant_kv layer  4 C2   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.3e-01/1.2e-02 BAD swa 3.26e-01>3.64e-02
+attn_layer_check:mutant_kv layer  4 C2   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.3e-01/1.2e-02 BAD swa 3.25e-01>3.64e-02
+attn_layer_check:mutant_kv layer  5 C2   step 0 rank 0 ctx 4102: err/noise out 9.9e-03/1.1e-02 swa 3.7e-01/1.2e-02 BAD swa 3.66e-01>3.46e-02
+attn_layer_check:mutant_kv layer  5 C2   step 0 rank 1 ctx 4102: err/noise out 9.9e-03/1.1e-02 swa nan/7.9e-03 BAD swa nan>2.36e-02
+attn_layer_check:mutant_kv layer  5 C2   step 0 rank 2 ctx 4102: err/noise out 9.9e-03/1.1e-02 swa 3.7e-01/1.2e-02 BAD swa 3.67e-01>3.64e-02
+attn_layer_check:mutant_kv layer  5 C2   step 0 rank 3 ctx 4102: err/noise out 9.9e-03/1.1e-02 swa 3.7e-01/1.2e-02 BAD swa 3.66e-01>3.53e-02
+attn_layer_check:mutant_kv layer  6 C2   step 0 rank 0 ctx 4102: err/noise out 9.8e-03/9.0e-03 swa nan/9.3e-03 BAD swa nan>2.80e-02
+attn_layer_check:mutant_kv layer  6 C2   step 0 rank 1 ctx 4102: err/noise out 9.8e-03/9.0e-03 swa nan/1.1e-02 BAD swa nan>3.22e-02
+attn_layer_check:mutant_kv layer  6 C2   step 0 rank 2 ctx 4102: err/noise out 9.8e-03/9.0e-03 swa 3.8e-01/1.1e-02 BAD swa 3.80e-01>3.29e-02
+attn_layer_check:mutant_kv layer  6 C2   step 0 rank 3 ctx 4102: err/noise out 9.8e-03/9.0e-03 swa 3.8e-01/8.8e-03 BAD swa 3.78e-01>2.65e-02
+attn_layer_check:mutant_kv layer  7 C2   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.7e-01/9.9e-03 BAD swa 3.73e-01>2.96e-02
+attn_layer_check:mutant_kv layer  7 C2   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.7e-01/1.1e-02 BAD swa 3.74e-01>3.38e-02
+attn_layer_check:mutant_kv layer  7 C2   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.8e-01/1.4e-02 BAD swa 3.78e-01>4.21e-02
+attn_layer_check:mutant_kv layer  7 C2   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.8e-01/1.3e-02 BAD swa 3.77e-01>3.94e-02
+attn_layer_check:mutant_kv layer  8 C2s  step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa nan/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/1.2e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>3.70e-02
+attn_layer_check:mutant_kv layer  8 C2s  step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa nan/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>3.73e-02
+attn_layer_check:mutant_kv layer  8 C2s  step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 3.6e-01/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.58e-01>3.65e-02
+attn_layer_check:mutant_kv layer  8 C2s  step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa nan/1.1e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>3.23e-02
+attn_layer_check:mutant_kv layer  9 C2   step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 3.8e-01/1.1e-02 BAD swa 3.78e-01>3.27e-02
+attn_layer_check:mutant_kv layer  9 C2   step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 3.8e-01/1.5e-02 BAD swa 3.79e-01>4.57e-02
+attn_layer_check:mutant_kv layer  9 C2   step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 3.8e-01/1.3e-02 BAD swa 3.81e-01>3.91e-02
+attn_layer_check:mutant_kv layer  9 C2   step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 3.8e-01/1.3e-02 BAD swa 3.79e-01>3.88e-02
+attn_layer_check:mutant_kv layer 10 C2   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.6e-01/1.2e-02 BAD swa 3.64e-01>3.46e-02
+attn_layer_check:mutant_kv layer 10 C2   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.6e-01/1.4e-02 BAD swa 3.63e-01>4.07e-02
+attn_layer_check:mutant_kv layer 10 C2   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.6e-01/1.5e-02 BAD swa 3.61e-01>4.51e-02
+attn_layer_check:mutant_kv layer 10 C2   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.6e-01/1.1e-02 BAD swa 3.63e-01>3.24e-02
+attn_layer_check:mutant_kv layer 11 C2   step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.7e-01/1.3e-02 BAD swa 3.73e-01>3.90e-02
+attn_layer_check:mutant_kv layer 11 C2   step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa nan/1.3e-02 BAD swa nan>3.84e-02
+attn_layer_check:mutant_kv layer 11 C2   step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.7e-01/1.4e-02 BAD swa 3.72e-01>4.20e-02
+attn_layer_check:mutant_kv layer 11 C2   step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.7e-01/1.4e-02 BAD swa 3.73e-01>4.08e-02
+attn_layer_check:mutant_kv layer 12 C2   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 3.9e-01/1.4e-02 BAD swa 3.87e-01>4.21e-02
+attn_layer_check:mutant_kv layer 12 C2   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 3.8e-01/1.5e-02 BAD swa 3.85e-01>4.37e-02
+attn_layer_check:mutant_kv layer 12 C2   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 3.8e-01/1.3e-02 BAD swa 3.84e-01>3.99e-02
+attn_layer_check:mutant_kv layer 12 C2   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 3.9e-01/1.3e-02 BAD swa 3.88e-01>3.81e-02
+attn_layer_check:mutant_kv layer 13 C2   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.5e-01/1.3e-02 BAD swa 3.50e-01>3.80e-02
+attn_layer_check:mutant_kv layer 13 C2   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.5e-01/1.1e-02 BAD swa 3.50e-01>3.16e-02
+attn_layer_check:mutant_kv layer 13 C2   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.5e-01/1.2e-02 BAD swa 3.51e-01>3.65e-02
+attn_layer_check:mutant_kv layer 13 C2   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.5e-01/1.1e-02 BAD swa 3.50e-01>3.40e-02
+attn_layer_check:mutant_kv layer 14 C2s  step 0 rank 0 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa nan/9.6e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 2.3e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>2.87e-02
+attn_layer_check:mutant_kv layer 14 C2s  step 0 rank 1 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa nan/1.1e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 2.7e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>3.44e-02
+attn_layer_check:mutant_kv layer 14 C2s  step 0 rank 2 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa nan/1.3e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>4.02e-02
+attn_layer_check:mutant_kv layer 14 C2s  step 0 rank 3 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa nan/8.9e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>2.67e-02
+attn_layer_check:mutant_kv layer 15 C2   step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.4e-02 swa nan/1.1e-02 BAD swa nan>3.44e-02
+attn_layer_check:mutant_kv layer 15 C2   step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.4e-02 swa nan/1.1e-02 BAD swa nan>3.19e-02
+attn_layer_check:mutant_kv layer 15 C2   step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.4e-02 swa nan/1.3e-02 BAD swa nan>3.84e-02
+attn_layer_check:mutant_kv layer 15 C2   step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.4e-02 swa nan/1.0e-02 BAD swa nan>3.03e-02
+attn_layer_check:mutant_kv layer 16 C2   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 3.5e-01/1.3e-02 BAD swa 3.52e-01>3.95e-02
+attn_layer_check:mutant_kv layer 16 C2   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 3.5e-01/1.1e-02 BAD swa 3.51e-01>3.35e-02
+attn_layer_check:mutant_kv layer 16 C2   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 3.5e-01/1.2e-02 BAD swa 3.53e-01>3.50e-02
+attn_layer_check:mutant_kv layer 16 C2   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 3.5e-01/9.5e-03 BAD swa 3.52e-01>2.86e-02
+attn_layer_check:mutant_kv layer 17 C2   step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.7e-01/1.4e-02 BAD swa 3.69e-01>4.30e-02
+attn_layer_check:mutant_kv layer 17 C2   step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.7e-01/1.4e-02 BAD swa 3.70e-01>4.12e-02
+attn_layer_check:mutant_kv layer 17 C2   step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.7e-01/1.4e-02 BAD swa 3.71e-01>4.33e-02
+attn_layer_check:mutant_kv layer 17 C2   step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa nan/1.3e-02 BAD swa nan>3.94e-02
+attn_layer_check:mutant_kv layer 18 C2   step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa nan/1.2e-02 BAD swa nan>3.67e-02
+attn_layer_check:mutant_kv layer 18 C2   step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa nan/1.5e-02 BAD swa nan>4.36e-02
+attn_layer_check:mutant_kv layer 18 C2   step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa nan/1.2e-02 BAD swa nan>3.51e-02
+attn_layer_check:mutant_kv layer 18 C2   step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa nan/1.2e-02 BAD swa nan>3.52e-02
+attn_layer_check:mutant_kv layer 19 C2   step 0 rank 0 ctx 4102: err/noise out 1.6e-02/1.4e-02 swa 3.5e-01/1.0e-02 BAD swa 3.46e-01>3.09e-02
+attn_layer_check:mutant_kv layer 19 C2   step 0 rank 1 ctx 4102: err/noise out 1.6e-02/1.4e-02 swa 3.5e-01/1.2e-02 BAD swa 3.46e-01>3.69e-02
+attn_layer_check:mutant_kv layer 19 C2   step 0 rank 2 ctx 4102: err/noise out 1.6e-02/1.4e-02 swa 3.5e-01/1.2e-02 BAD swa 3.46e-01>3.56e-02
+attn_layer_check:mutant_kv layer 19 C2   step 0 rank 3 ctx 4102: err/noise out 1.6e-02/1.4e-02 swa 3.4e-01/1.1e-02 BAD swa 3.44e-01>3.27e-02
+attn_layer_check:mutant_kv layer 20 C1s  step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 3.6e-01/1.1e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 3.1e-02/3.1e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.56e-01>3.39e-02
+attn_layer_check:mutant_kv layer 20 C1s  step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 3.6e-01/1.2e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 2.7e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.57e-01>3.49e-02
+attn_layer_check:mutant_kv layer 20 C1s  step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa nan/9.7e-03 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 2.7e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>2.92e-02
+attn_layer_check:mutant_kv layer 20 C1s  step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 3.6e-01/1.1e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 2.3e-02/3.1e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.56e-01>3.41e-02
+attn_layer_check:mutant_kv layer 21 C1   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa nan/1.2e-02 BAD swa nan>3.71e-02
+attn_layer_check:mutant_kv layer 21 C1   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa nan/1.2e-02 BAD swa nan>3.56e-02
+attn_layer_check:mutant_kv layer 21 C1   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 3.4e-01/1.3e-02 BAD swa 3.42e-01>3.81e-02
+attn_layer_check:mutant_kv layer 21 C1   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 3.4e-01/1.2e-02 BAD swa 3.39e-01>3.58e-02
+attn_layer_check:mutant_kv layer 22 C1   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa 3.1e-01/9.4e-03 BAD swa 3.08e-01>2.82e-02
+attn_layer_check:mutant_kv layer 22 C1   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa nan/1.1e-02 BAD swa nan>3.34e-02
+attn_layer_check:mutant_kv layer 22 C1   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa 3.1e-01/1.2e-02 BAD swa 3.08e-01>3.65e-02
+attn_layer_check:mutant_kv layer 22 C1   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa 3.1e-01/1.1e-02 BAD swa 3.09e-01>3.35e-02
+attn_layer_check:mutant_kv layer 23 C1   step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa nan/1.3e-02 BAD swa nan>3.79e-02
+attn_layer_check:mutant_kv layer 23 C1   step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa nan/1.4e-02 BAD swa nan>4.17e-02
+attn_layer_check:mutant_kv layer 23 C1   step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa nan/1.4e-02 BAD swa nan>4.13e-02
+attn_layer_check:mutant_kv layer 23 C1   step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa nan/1.2e-02 BAD swa nan>3.74e-02
+attn_layer_check:mutant_kv layer 24 C1i  step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.5e-01/1.1e-02 topk 2.7e-02/2.3e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.52e-01>3.31e-02
+attn_layer_check:mutant_kv layer 24 C1i  step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.5e-01/1.2e-02 topk 3.5e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.50e-01>3.49e-02
+attn_layer_check:mutant_kv layer 24 C1i  step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.5e-01/9.6e-03 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.51e-01>2.87e-02
+attn_layer_check:mutant_kv layer 24 C1i  step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa nan/1.2e-02 topk 2.7e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>3.62e-02
+attn_layer_check:mutant_kv layer 25 C1   step 0 rank 0 ctx 4102: err/noise out 1.6e-02/1.4e-02 swa 3.8e-01/1.7e-02 BAD swa 3.77e-01>5.18e-02
+attn_layer_check:mutant_kv layer 25 C1   step 0 rank 1 ctx 4102: err/noise out 1.6e-02/1.4e-02 swa nan/1.1e-02 BAD swa nan>3.34e-02
+attn_layer_check:mutant_kv layer 25 C1   step 0 rank 2 ctx 4102: err/noise out 1.6e-02/1.4e-02 swa 3.8e-01/1.6e-02 BAD swa 3.79e-01>4.70e-02
+attn_layer_check:mutant_kv layer 25 C1   step 0 rank 3 ctx 4102: err/noise out 1.6e-02/1.4e-02 swa nan/1.5e-02 BAD swa nan>4.59e-02
+attn_layer_check:mutant_kv layer 26 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 3.6e-01/8.1e-03 BAD swa 3.59e-01>2.43e-02
+attn_layer_check:mutant_kv layer 26 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 3.6e-01/1.2e-02 BAD swa 3.59e-01>3.69e-02
+attn_layer_check:mutant_kv layer 26 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 3.6e-01/1.2e-02 BAD swa 3.57e-01>3.65e-02
+attn_layer_check:mutant_kv layer 26 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 3.6e-01/1.1e-02 BAD swa 3.59e-01>3.41e-02
+attn_layer_check:mutant_kv layer 27 C1   step 0 rank 0 ctx 4102: err/noise out 2.0e-02/1.9e-02 swa 3.7e-01/1.1e-02 BAD swa 3.72e-01>3.20e-02
+attn_layer_check:mutant_kv layer 27 C1   step 0 rank 1 ctx 4102: err/noise out 2.0e-02/1.9e-02 swa nan/1.5e-02 BAD swa nan>4.36e-02
+attn_layer_check:mutant_kv layer 27 C1   step 0 rank 2 ctx 4102: err/noise out 2.0e-02/1.9e-02 swa nan/1.2e-02 BAD swa nan>3.46e-02
+attn_layer_check:mutant_kv layer 27 C1   step 0 rank 3 ctx 4102: err/noise out 2.0e-02/1.9e-02 swa 3.7e-01/1.3e-02 BAD swa 3.72e-01>3.92e-02
+attn_layer_check:mutant_kv layer 28 C1i  step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 3.8e-01/1.3e-02 topk 2.3e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.79e-01>3.94e-02
+attn_layer_check:mutant_kv layer 28 C1i  step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa nan/1.6e-02 topk 2.7e-02/2.3e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>4.74e-02
+attn_layer_check:mutant_kv layer 28 C1i  step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa nan/1.3e-02 topk 2.3e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD swa nan>3.83e-02
+attn_layer_check:mutant_kv layer 28 C1i  step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 3.8e-01/1.4e-02 topk 1.6e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.77e-01>4.33e-02
+attn_layer_check:mutant_kv layer 29 C1   step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.3e-01/1.3e-02 BAD swa 3.35e-01>3.85e-02
+attn_layer_check:mutant_kv layer 29 C1   step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.3e-01/1.2e-02 BAD swa 3.33e-01>3.63e-02
+attn_layer_check:mutant_kv layer 29 C1   step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.3e-01/9.4e-03 BAD swa 3.34e-01>2.82e-02
+attn_layer_check:mutant_kv layer 29 C1   step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.3e-01/1.2e-02 BAD swa 3.31e-01>3.68e-02
+attn_layer_check:mutant_kv layer 30 C1   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.1e-02 swa 3.5e-01/1.3e-02 BAD swa 3.47e-01>4.00e-02
+attn_layer_check:mutant_kv layer 30 C1   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.1e-02 swa 3.5e-01/1.1e-02 BAD swa 3.47e-01>3.35e-02
+attn_layer_check:mutant_kv layer 30 C1   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.1e-02 swa 3.5e-01/1.2e-02 BAD swa 3.46e-01>3.46e-02
+attn_layer_check:mutant_kv layer 30 C1   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.1e-02 swa 3.5e-01/1.0e-02 BAD swa 3.46e-01>3.01e-02
+attn_layer_check:mutant_kv layer 31 C1   step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa nan/1.4e-02 BAD swa nan>4.26e-02
+attn_layer_check:mutant_kv layer 31 C1   step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa nan/1.3e-02 BAD swa nan>3.88e-02
+attn_layer_check:mutant_kv layer 31 C1   step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa nan/1.5e-02 BAD swa nan>4.39e-02
+attn_layer_check:mutant_kv layer 31 C1   step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa nan/1.4e-02 BAD swa nan>4.21e-02
+attn_layer_check:mutant_kv layer 32 C1i  step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 3.7e-01/1.3e-02 topk 3.1e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.68e-01>3.76e-02
+attn_layer_check:mutant_kv layer 32 C1i  step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 3.7e-01/1.0e-02 topk 3.1e-02/3.5e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.68e-01>3.08e-02
+attn_layer_check:mutant_kv layer 32 C1i  step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 3.7e-01/1.2e-02 topk 2.3e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.66e-01>3.49e-02
+attn_layer_check:mutant_kv layer 32 C1i  step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 3.7e-01/6.5e-03 topk 2.3e-02/3.1e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.67e-01>1.95e-02
+attn_layer_check:mutant_kv layer 33 C1   step 0 rank 0 ctx 4102: err/noise out 8.6e-03/9.8e-03 swa 3.4e-01/1.3e-02 BAD swa 3.44e-01>3.83e-02
+attn_layer_check:mutant_kv layer 33 C1   step 0 rank 1 ctx 4102: err/noise out 8.6e-03/9.8e-03 swa 3.4e-01/9.6e-03 BAD swa 3.45e-01>2.88e-02
+attn_layer_check:mutant_kv layer 33 C1   step 0 rank 2 ctx 4102: err/noise out 8.6e-03/9.8e-03 swa 3.4e-01/1.3e-02 BAD swa 3.44e-01>3.99e-02
+attn_layer_check:mutant_kv layer 33 C1   step 0 rank 3 ctx 4102: err/noise out 8.6e-03/9.8e-03 swa 3.4e-01/1.4e-02 BAD swa 3.44e-01>4.14e-02
+attn_layer_check:mutant_kv layer 34 C1   step 0 rank 0 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa 3.7e-01/9.9e-03 BAD swa 3.73e-01>2.97e-02
+attn_layer_check:mutant_kv layer 34 C1   step 0 rank 1 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa 3.7e-01/1.1e-02 BAD swa 3.75e-01>3.18e-02
+attn_layer_check:mutant_kv layer 34 C1   step 0 rank 2 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa 3.7e-01/1.4e-02 BAD swa 3.74e-01>4.25e-02
+attn_layer_check:mutant_kv layer 34 C1   step 0 rank 3 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa 3.7e-01/1.3e-02 BAD swa 3.75e-01>3.91e-02
+attn_layer_check:mutant_kv layer 35 C1   step 0 rank 0 ctx 4102: err/noise out 8.9e-03/8.2e-03 swa 3.5e-01/7.7e-03 BAD swa 3.51e-01>2.30e-02
+attn_layer_check:mutant_kv layer 35 C1   step 0 rank 1 ctx 4102: err/noise out 8.9e-03/8.2e-03 swa nan/1.2e-02 BAD swa nan>3.73e-02
+attn_layer_check:mutant_kv layer 35 C1   step 0 rank 2 ctx 4102: err/noise out 8.9e-03/8.2e-03 swa nan/1.2e-02 BAD swa nan>3.69e-02
+attn_layer_check:mutant_kv layer 35 C1   step 0 rank 3 ctx 4102: err/noise out 8.9e-03/8.2e-03 swa nan/9.6e-03 BAD swa nan>2.87e-02
+attn_layer_check:mutant_kv layer 36 C1i  step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.6e-01/1.3e-02 topk 2.3e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.56e-01>3.78e-02
+attn_layer_check:mutant_kv layer 36 C1i  step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.5e-01/1.3e-02 topk 1.6e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.52e-01>3.95e-02
+attn_layer_check:mutant_kv layer 36 C1i  step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.5e-01/1.4e-02 topk 2.3e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.52e-01>4.23e-02
+attn_layer_check:mutant_kv layer 36 C1i  step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 3.6e-01/1.1e-02 topk 1.6e-02/2.3e-02 candidates 0.0e+00/0.0e+00 BAD swa 3.56e-01>3.34e-02
+attn_layer_check:mutant_kv layer 37 C1   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa nan/1.0e-02 BAD swa nan>2.99e-02
+attn_layer_check:mutant_kv layer 37 C1   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa 3.6e-01/1.4e-02 BAD swa 3.60e-01>4.29e-02
+attn_layer_check:mutant_kv layer 37 C1   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa 3.6e-01/1.1e-02 BAD swa 3.60e-01>3.38e-02
+attn_layer_check:mutant_kv layer 37 C1   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa 3.6e-01/1.3e-02 BAD swa 3.61e-01>4.04e-02
+attn_layer_check:mutant_kv layer 38 C1   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.8e-01/1.4e-02 BAD swa 3.80e-01>4.26e-02
+attn_layer_check:mutant_kv layer 38 C1   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.8e-01/1.5e-02 BAD swa 3.75e-01>4.48e-02
+attn_layer_check:mutant_kv layer 38 C1   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa nan/1.2e-02 BAD swa nan>3.71e-02
+attn_layer_check:mutant_kv layer 38 C1   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 3.8e-01/1.3e-02 BAD swa 3.77e-01>3.78e-02
+attn_layer_check:mutant_kv layer 39 C1   step 0 rank 0 ctx 4102: err/noise out 7.6e-03/7.3e-03 swa nan/9.6e-03 BAD swa nan>2.89e-02
+attn_layer_check:mutant_kv layer 39 C1   step 0 rank 1 ctx 4102: err/noise out 7.6e-03/7.3e-03 swa 3.3e-01/1.2e-02 BAD swa 3.35e-01>3.58e-02
+attn_layer_check:mutant_kv layer 39 C1   step 0 rank 2 ctx 4102: err/noise out 7.6e-03/7.3e-03 swa nan/1.3e-02 BAD swa nan>3.78e-02
+attn_layer_check:mutant_kv layer 39 C1   step 0 rank 3 ctx 4102: err/noise out 7.6e-03/7.3e-03 swa 3.4e-01/1.1e-02 BAD swa 3.36e-01>3.24e-02
+attn_layer_check:mutant_out layer  0 W    step 0 rank 0 ctx 4102: err/noise out 1.0e-01/8.5e-03 swa 9.8e-03/8.9e-03 BAD out 1.01e-01>2.56e-02
+attn_layer_check:mutant_out layer  0 W    step 0 rank 1 ctx 4102: err/noise out 1.0e-01/8.5e-03 swa 1.1e-02/1.0e-02 BAD out 1.01e-01>2.56e-02
+attn_layer_check:mutant_out layer  0 W    step 0 rank 2 ctx 4102: err/noise out 1.0e-01/8.5e-03 swa 8.9e-03/8.9e-03 BAD out 1.01e-01>2.56e-02
+attn_layer_check:mutant_out layer  0 W    step 0 rank 3 ctx 4102: err/noise out 1.0e-01/8.5e-03 swa 1.1e-02/1.1e-02 BAD out 1.01e-01>2.56e-02
+attn_layer_check:mutant_out layer  1 W    step 0 rank 0 ctx 4102: err/noise out 1.0e-01/8.6e-03 swa 1.0e-02/1.0e-02 BAD out 1.00e-01>2.58e-02
+attn_layer_check:mutant_out layer  1 W    step 0 rank 1 ctx 4102: err/noise out 1.0e-01/8.6e-03 swa 1.0e-02/1.1e-02 BAD out 1.00e-01>2.58e-02
+attn_layer_check:mutant_out layer  1 W    step 0 rank 2 ctx 4102: err/noise out 1.0e-01/8.6e-03 swa 1.2e-02/9.1e-03 BAD out 1.00e-01>2.58e-02
+attn_layer_check:mutant_out layer  1 W    step 0 rank 3 ctx 4102: err/noise out 1.0e-01/8.6e-03 swa 7.1e-03/1.2e-02 BAD out 1.00e-01>2.58e-02
+attn_layer_check:mutant_out layer  2 C2s  step 0 rank 0 ctx 4102: err/noise out 1.0e-01/9.9e-03 swa 9.2e-03/9.8e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 2.3e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>2.98e-02
+attn_layer_check:mutant_out layer  2 C2s  step 0 rank 1 ctx 4102: err/noise out 1.0e-01/9.9e-03 swa 9.5e-03/1.0e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>2.98e-02
+attn_layer_check:mutant_out layer  2 C2s  step 0 rank 2 ctx 4102: err/noise out 1.0e-01/9.9e-03 swa 9.7e-03/9.9e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>2.98e-02
+attn_layer_check:mutant_out layer  2 C2s  step 0 rank 3 ctx 4102: err/noise out 1.0e-01/9.9e-03 swa 9.4e-03/8.1e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>2.98e-02
+attn_layer_check:mutant_out layer  3 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/9.1e-03 swa 1.1e-02/1.2e-02 BAD out 1.01e-01>2.74e-02
+attn_layer_check:mutant_out layer  3 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/9.1e-03 swa 1.4e-02/1.3e-02 BAD out 1.01e-01>2.74e-02
+attn_layer_check:mutant_out layer  3 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/9.1e-03 swa 9.9e-03/1.2e-02 BAD out 1.01e-01>2.74e-02
+attn_layer_check:mutant_out layer  3 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/9.1e-03 swa 1.2e-02/1.1e-02 BAD out 1.01e-01>2.74e-02
+attn_layer_check:mutant_out layer  4 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.2e-02/1.1e-02 BAD out 1.01e-01>3.66e-02
+attn_layer_check:mutant_out layer  4 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.2e-02/8.6e-03 BAD out 1.01e-01>3.66e-02
+attn_layer_check:mutant_out layer  4 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.1e-02/1.2e-02 BAD out 1.01e-01>3.66e-02
+attn_layer_check:mutant_out layer  4 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.2e-02/1.2e-02 BAD out 1.01e-01>3.66e-02
+attn_layer_check:mutant_out layer  5 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 9.6e-03/1.2e-02 BAD out 1.01e-01>3.39e-02
+attn_layer_check:mutant_out layer  5 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.0e-02/7.9e-03 BAD out 1.01e-01>3.39e-02
+attn_layer_check:mutant_out layer  5 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 9.2e-03/1.2e-02 BAD out 1.01e-01>3.39e-02
+attn_layer_check:mutant_out layer  5 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.1e-02/1.2e-02 BAD out 1.01e-01>3.39e-02
+attn_layer_check:mutant_out layer  6 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/9.0e-03 swa 1.1e-02/9.3e-03 BAD out 1.00e-01>2.71e-02
+attn_layer_check:mutant_out layer  6 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/9.0e-03 swa 1.1e-02/1.1e-02 BAD out 1.00e-01>2.71e-02
+attn_layer_check:mutant_out layer  6 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/9.0e-03 swa 1.0e-02/1.1e-02 BAD out 1.00e-01>2.71e-02
+attn_layer_check:mutant_out layer  6 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/9.0e-03 swa 1.2e-02/8.8e-03 BAD out 1.00e-01>2.71e-02
+attn_layer_check:mutant_out layer  7 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.2e-02/9.9e-03 BAD out 1.01e-01>3.51e-02
+attn_layer_check:mutant_out layer  7 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.0e-02/1.1e-02 BAD out 1.01e-01>3.51e-02
+attn_layer_check:mutant_out layer  7 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.3e-02/1.4e-02 BAD out 1.01e-01>3.51e-02
+attn_layer_check:mutant_out layer  7 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.4e-02/1.3e-02 BAD out 1.01e-01>3.51e-02
+attn_layer_check:mutant_out layer  8 C2s  step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 9.5e-03/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.2e-02/1.2e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.33e-02
+attn_layer_check:mutant_out layer  8 C2s  step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.3e-02/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.33e-02
+attn_layer_check:mutant_out layer  8 C2s  step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.1e-02/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.33e-02
+attn_layer_check:mutant_out layer  8 C2s  step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.1e-02/1.1e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.33e-02
+attn_layer_check:mutant_out layer  9 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.0e-02/1.1e-02 BAD out 1.00e-01>3.13e-02
+attn_layer_check:mutant_out layer  9 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.3e-02/1.5e-02 BAD out 1.00e-01>3.13e-02
+attn_layer_check:mutant_out layer  9 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.3e-02/1.3e-02 BAD out 1.00e-01>3.13e-02
+attn_layer_check:mutant_out layer  9 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.3e-02/1.3e-02 BAD out 1.00e-01>3.13e-02
+attn_layer_check:mutant_out layer 10 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.5e-02/1.2e-02 BAD out 1.01e-01>3.55e-02
+attn_layer_check:mutant_out layer 10 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.5e-02/1.4e-02 BAD out 1.01e-01>3.55e-02
+attn_layer_check:mutant_out layer 10 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 7.8e-03/1.5e-02 BAD out 1.01e-01>3.55e-02
+attn_layer_check:mutant_out layer 10 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.5e-02/1.1e-02 BAD out 1.01e-01>3.55e-02
+attn_layer_check:mutant_out layer 11 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.3e-02/1.3e-02 BAD out 1.01e-01>4.57e-02
+attn_layer_check:mutant_out layer 11 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.2e-02/1.3e-02 BAD out 1.01e-01>4.57e-02
+attn_layer_check:mutant_out layer 11 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.2e-02/1.4e-02 BAD out 1.01e-01>4.57e-02
+attn_layer_check:mutant_out layer 11 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.5e-02/1.4e-02 BAD out 1.01e-01>4.57e-02
+attn_layer_check:mutant_out layer 12 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.3e-02/1.4e-02 BAD out 1.01e-01>4.23e-02
+attn_layer_check:mutant_out layer 12 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.3e-02/1.5e-02 BAD out 1.01e-01>4.23e-02
+attn_layer_check:mutant_out layer 12 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.1e-02/1.3e-02 BAD out 1.01e-01>4.23e-02
+attn_layer_check:mutant_out layer 12 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.4e-02/1.3e-02 BAD out 1.01e-01>4.23e-02
+attn_layer_check:mutant_out layer 13 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.0e-02/1.3e-02 BAD out 1.01e-01>3.66e-02
+attn_layer_check:mutant_out layer 13 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.1e-02/1.1e-02 BAD out 1.01e-01>3.66e-02
+attn_layer_check:mutant_out layer 13 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.2e-02/1.2e-02 BAD out 1.01e-01>3.66e-02
+attn_layer_check:mutant_out layer 13 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.1e-02/1.1e-02 BAD out 1.01e-01>3.66e-02
+attn_layer_check:mutant_out layer 14 C2s  step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.0e-02/9.6e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.05e-02
+attn_layer_check:mutant_out layer 14 C2s  step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.1e-02/1.1e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.05e-02
+attn_layer_check:mutant_out layer 14 C2s  step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.1e-02/1.3e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.05e-02
+attn_layer_check:mutant_out layer 14 C2s  step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 8.8e-03/8.9e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.05e-02
+attn_layer_check:mutant_out layer 15 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.2e-02/1.1e-02 BAD out 1.01e-01>4.08e-02
+attn_layer_check:mutant_out layer 15 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.2e-02/1.1e-02 BAD out 1.01e-01>4.08e-02
+attn_layer_check:mutant_out layer 15 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.2e-02/1.3e-02 BAD out 1.01e-01>4.08e-02
+attn_layer_check:mutant_out layer 15 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.1e-02/1.0e-02 BAD out 1.01e-01>4.08e-02
+attn_layer_check:mutant_out layer 16 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.3e-02 swa 1.2e-02/1.3e-02 BAD out 1.00e-01>3.88e-02
+attn_layer_check:mutant_out layer 16 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.3e-02 swa 1.2e-02/1.1e-02 BAD out 1.00e-01>3.88e-02
+attn_layer_check:mutant_out layer 16 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.3e-02 swa 1.1e-02/1.2e-02 BAD out 1.00e-01>3.88e-02
+attn_layer_check:mutant_out layer 16 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.3e-02 swa 1.1e-02/9.5e-03 BAD out 1.00e-01>3.88e-02
+attn_layer_check:mutant_out layer 17 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.5e-02/1.4e-02 BAD out 1.02e-01>4.56e-02
+attn_layer_check:mutant_out layer 17 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.5e-02/1.4e-02 BAD out 1.02e-01>4.56e-02
+attn_layer_check:mutant_out layer 17 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.4e-02/1.4e-02 BAD out 1.02e-01>4.56e-02
+attn_layer_check:mutant_out layer 17 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.3e-02/1.3e-02 BAD out 1.02e-01>4.56e-02
+attn_layer_check:mutant_out layer 18 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.2e-02/1.2e-02 BAD out 1.01e-01>4.37e-02
+attn_layer_check:mutant_out layer 18 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.2e-02/1.5e-02 BAD out 1.01e-01>4.37e-02
+attn_layer_check:mutant_out layer 18 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.0e-02/1.2e-02 BAD out 1.01e-01>4.37e-02
+attn_layer_check:mutant_out layer 18 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.2e-02/1.2e-02 BAD out 1.01e-01>4.37e-02
+attn_layer_check:mutant_out layer 19 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.1e-02/1.0e-02 BAD out 1.02e-01>4.12e-02
+attn_layer_check:mutant_out layer 19 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.1e-02/1.2e-02 BAD out 1.02e-01>4.12e-02
+attn_layer_check:mutant_out layer 19 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.1e-02/1.2e-02 BAD out 1.02e-01>4.12e-02
+attn_layer_check:mutant_out layer 19 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.2e-02/1.1e-02 BAD out 1.02e-01>4.12e-02
+attn_layer_check:mutant_out layer 20 C1s  step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.2e-02/1.1e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 3.5e-02/3.1e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.08e-02
+attn_layer_check:mutant_out layer 20 C1s  step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.1e-02/1.2e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.08e-02
+attn_layer_check:mutant_out layer 20 C1s  step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.2e-02/9.7e-03 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.08e-02
+attn_layer_check:mutant_out layer 20 C1s  step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.2e-02/1.1e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 2.7e-02/3.1e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.08e-02
+attn_layer_check:mutant_out layer 21 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.2e-02/1.2e-02 BAD out 1.01e-01>3.60e-02
+attn_layer_check:mutant_out layer 21 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.2e-02/1.2e-02 BAD out 1.01e-01>3.60e-02
+attn_layer_check:mutant_out layer 21 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 8.5e-03/1.3e-02 BAD out 1.01e-01>3.60e-02
+attn_layer_check:mutant_out layer 21 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.1e-02/1.2e-02 BAD out 1.01e-01>3.60e-02
+attn_layer_check:mutant_out layer 22 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.0e-02/9.4e-03 BAD out 1.01e-01>3.42e-02
+attn_layer_check:mutant_out layer 22 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.2e-02/1.1e-02 BAD out 1.01e-01>3.42e-02
+attn_layer_check:mutant_out layer 22 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.0e-02/1.2e-02 BAD out 1.01e-01>3.42e-02
+attn_layer_check:mutant_out layer 22 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.2e-02/1.1e-02 BAD out 1.01e-01>3.42e-02
+attn_layer_check:mutant_out layer 23 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.4e-02/1.3e-02 BAD out 1.02e-01>4.63e-02
+attn_layer_check:mutant_out layer 23 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.2e-02/1.4e-02 BAD out 1.02e-01>4.63e-02
+attn_layer_check:mutant_out layer 23 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.1e-02/1.4e-02 BAD out 1.02e-01>4.63e-02
+attn_layer_check:mutant_out layer 23 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.2e-02/1.2e-02 BAD out 1.02e-01>4.63e-02
+attn_layer_check:mutant_out layer 24 C1i  step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.2e-02/1.1e-02 topk 2.7e-02/2.3e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.74e-02
+attn_layer_check:mutant_out layer 24 C1i  step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.3e-02/1.2e-02 topk 3.1e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.74e-02
+attn_layer_check:mutant_out layer 24 C1i  step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.1e-02/9.6e-03 topk 1.6e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.74e-02
+attn_layer_check:mutant_out layer 24 C1i  step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.3e-02/1.2e-02 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.74e-02
+attn_layer_check:mutant_out layer 25 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.6e-02/1.7e-02 BAD out 1.01e-01>4.27e-02
+attn_layer_check:mutant_out layer 25 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.4e-02/1.1e-02 BAD out 1.01e-01>4.27e-02
+attn_layer_check:mutant_out layer 25 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.4e-02/1.6e-02 BAD out 1.01e-01>4.27e-02
+attn_layer_check:mutant_out layer 25 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.4e-02/1.5e-02 BAD out 1.01e-01>4.27e-02
+attn_layer_check:mutant_out layer 26 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.0e-02/8.1e-03 BAD out 1.00e-01>3.01e-02
+attn_layer_check:mutant_out layer 26 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.3e-02/1.2e-02 BAD out 1.00e-01>3.01e-02
+attn_layer_check:mutant_out layer 26 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.3e-02/1.2e-02 BAD out 1.00e-01>3.01e-02
+attn_layer_check:mutant_out layer 26 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.0e-02 swa 1.3e-02/1.1e-02 BAD out 1.00e-01>3.01e-02
+attn_layer_check:mutant_out layer 27 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.9e-02 swa 1.3e-02/1.1e-02 BAD out 1.02e-01>5.62e-02
+attn_layer_check:mutant_out layer 27 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.9e-02 swa 1.2e-02/1.5e-02 BAD out 1.02e-01>5.62e-02
+attn_layer_check:mutant_out layer 27 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.9e-02 swa 1.3e-02/1.2e-02 BAD out 1.02e-01>5.62e-02
+attn_layer_check:mutant_out layer 27 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.9e-02 swa 1.4e-02/1.3e-02 BAD out 1.02e-01>5.62e-02
+attn_layer_check:mutant_out layer 28 C1i  step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.3e-02/1.3e-02 topk 1.6e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD out 1.00e-01>3.74e-02
+attn_layer_check:mutant_out layer 28 C1i  step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.2e-02/1.6e-02 topk 2.3e-02/2.3e-02 candidates 0.0e+00/0.0e+00 BAD out 1.00e-01>3.74e-02
+attn_layer_check:mutant_out layer 28 C1i  step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.5e-02/1.3e-02 topk 2.3e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD out 1.00e-01>3.74e-02
+attn_layer_check:mutant_out layer 28 C1i  step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.2e-02/1.4e-02 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD out 1.00e-01>3.74e-02
+attn_layer_check:mutant_out layer 29 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.1e-02/1.3e-02 BAD out 1.03e-01>4.48e-02
+attn_layer_check:mutant_out layer 29 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.3e-02/1.2e-02 BAD out 1.03e-01>4.48e-02
+attn_layer_check:mutant_out layer 29 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.3e-02/9.4e-03 BAD out 1.03e-01>4.48e-02
+attn_layer_check:mutant_out layer 29 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.3e-02/1.2e-02 BAD out 1.03e-01>4.48e-02
+attn_layer_check:mutant_out layer 30 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.2e-02/1.3e-02 BAD out 1.01e-01>3.40e-02
+attn_layer_check:mutant_out layer 30 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.1e-02/1.1e-02 BAD out 1.01e-01>3.40e-02
+attn_layer_check:mutant_out layer 30 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.1e-02/1.2e-02 BAD out 1.01e-01>3.40e-02
+attn_layer_check:mutant_out layer 30 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.1e-02 swa 1.3e-02/1.0e-02 BAD out 1.01e-01>3.40e-02
+attn_layer_check:mutant_out layer 31 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.3e-02/1.4e-02 BAD out 1.01e-01>4.21e-02
+attn_layer_check:mutant_out layer 31 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.3e-02/1.3e-02 BAD out 1.01e-01>4.21e-02
+attn_layer_check:mutant_out layer 31 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.3e-02/1.5e-02 BAD out 1.01e-01>4.21e-02
+attn_layer_check:mutant_out layer 31 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.4e-02 swa 1.4e-02/1.4e-02 BAD out 1.01e-01>4.21e-02
+attn_layer_check:mutant_out layer 32 C1i  step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.1e-02/1.3e-02 topk 2.7e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.52e-02
+attn_layer_check:mutant_out layer 32 C1i  step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.2e-02/1.0e-02 topk 3.1e-02/3.5e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.52e-02
+attn_layer_check:mutant_out layer 32 C1i  step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.3e-02/1.2e-02 topk 2.7e-02/2.7e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.52e-02
+attn_layer_check:mutant_out layer 32 C1i  step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.3e-02/6.5e-03 topk 3.1e-02/3.1e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>3.52e-02
+attn_layer_check:mutant_out layer 33 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/9.8e-03 swa 1.3e-02/1.3e-02 BAD out 1.00e-01>2.94e-02
+attn_layer_check:mutant_out layer 33 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/9.8e-03 swa 1.4e-02/9.6e-03 BAD out 1.00e-01>2.94e-02
+attn_layer_check:mutant_out layer 33 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/9.8e-03 swa 1.1e-02/1.3e-02 BAD out 1.00e-01>2.94e-02
+attn_layer_check:mutant_out layer 33 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/9.8e-03 swa 1.2e-02/1.4e-02 BAD out 1.00e-01>2.94e-02
+attn_layer_check:mutant_out layer 34 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/9.9e-03 swa 1.3e-02/9.9e-03 BAD out 1.01e-01>2.96e-02
+attn_layer_check:mutant_out layer 34 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/9.9e-03 swa 1.1e-02/1.1e-02 BAD out 1.01e-01>2.96e-02
+attn_layer_check:mutant_out layer 34 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/9.9e-03 swa 1.3e-02/1.4e-02 BAD out 1.01e-01>2.96e-02
+attn_layer_check:mutant_out layer 34 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/9.9e-03 swa 1.4e-02/1.3e-02 BAD out 1.01e-01>2.96e-02
+attn_layer_check:mutant_out layer 35 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/8.2e-03 swa 9.7e-03/7.7e-03 BAD out 9.97e-02>2.45e-02
+attn_layer_check:mutant_out layer 35 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/8.2e-03 swa 9.2e-03/1.2e-02 BAD out 9.97e-02>2.45e-02
+attn_layer_check:mutant_out layer 35 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/8.2e-03 swa 1.3e-02/1.2e-02 BAD out 9.97e-02>2.45e-02
+attn_layer_check:mutant_out layer 35 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/8.2e-03 swa 1.1e-02/9.6e-03 BAD out 9.97e-02>2.45e-02
+attn_layer_check:mutant_out layer 36 C1i  step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.3e-02/1.3e-02 topk 1.6e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>4.58e-02
+attn_layer_check:mutant_out layer 36 C1i  step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.1e-02/1.3e-02 topk 1.9e-02/1.9e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>4.58e-02
+attn_layer_check:mutant_out layer 36 C1i  step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.3e-02/1.4e-02 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>4.58e-02
+attn_layer_check:mutant_out layer 36 C1i  step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.5e-02 swa 1.2e-02/1.1e-02 topk 1.2e-02/2.3e-02 candidates 0.0e+00/0.0e+00 BAD out 1.01e-01>4.58e-02
+attn_layer_check:mutant_out layer 37 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.3e-02 swa 1.5e-02/1.0e-02 BAD out 1.01e-01>3.81e-02
+attn_layer_check:mutant_out layer 37 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.3e-02 swa 1.2e-02/1.4e-02 BAD out 1.01e-01>3.81e-02
+attn_layer_check:mutant_out layer 37 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.3e-02 swa 1.4e-02/1.1e-02 BAD out 1.01e-01>3.81e-02
+attn_layer_check:mutant_out layer 37 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.3e-02 swa 1.2e-02/1.3e-02 BAD out 1.01e-01>3.81e-02
+attn_layer_check:mutant_out layer 38 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.4e-02/1.4e-02 BAD out 1.01e-01>3.69e-02
+attn_layer_check:mutant_out layer 38 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.1e-02/1.5e-02 BAD out 1.01e-01>3.69e-02
+attn_layer_check:mutant_out layer 38 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.4e-02/1.2e-02 BAD out 1.01e-01>3.69e-02
+attn_layer_check:mutant_out layer 38 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/1.2e-02 swa 1.3e-02/1.3e-02 BAD out 1.01e-01>3.69e-02
+attn_layer_check:mutant_out layer 39 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-01/7.3e-03 swa 1.2e-02/9.6e-03 BAD out 1.01e-01>2.20e-02
+attn_layer_check:mutant_out layer 39 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-01/7.3e-03 swa 1.2e-02/1.2e-02 BAD out 1.01e-01>2.20e-02
+attn_layer_check:mutant_out layer 39 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-01/7.3e-03 swa 1.4e-02/1.3e-02 BAD out 1.01e-01>2.20e-02
+attn_layer_check:mutant_out layer 39 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-01/7.3e-03 swa 1.1e-02/1.1e-02 BAD out 1.01e-01>2.20e-02
+attn_layer_check:mutant_topk layer  0 W    step 0 rank 0 ctx 4102: err/noise out 7.8e-03/8.5e-03 swa 9.1e-03/8.9e-03 ok
+attn_layer_check:mutant_topk layer  0 W    step 0 rank 1 ctx 4102: err/noise out 7.8e-03/8.5e-03 swa 9.6e-03/1.0e-02 ok
+attn_layer_check:mutant_topk layer  0 W    step 0 rank 2 ctx 4102: err/noise out 7.8e-03/8.5e-03 swa 8.1e-03/8.9e-03 ok
+attn_layer_check:mutant_topk layer  0 W    step 0 rank 3 ctx 4102: err/noise out 7.8e-03/8.5e-03 swa 9.6e-03/1.1e-02 ok
+attn_layer_check:mutant_topk layer  1 W    step 0 rank 0 ctx 4102: err/noise out 8.8e-03/8.6e-03 swa 1.2e-02/1.0e-02 ok
+attn_layer_check:mutant_topk layer  1 W    step 0 rank 1 ctx 4102: err/noise out 8.8e-03/8.6e-03 swa 1.0e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer  1 W    step 0 rank 2 ctx 4102: err/noise out 8.8e-03/8.6e-03 swa 1.0e-02/9.1e-03 ok
+attn_layer_check:mutant_topk layer  1 W    step 0 rank 3 ctx 4102: err/noise out 8.8e-03/8.6e-03 swa 1.0e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer  2 C2s  step 0 rank 0 ctx 4102: err/noise out 9.7e-03/9.9e-03 swa 1.0e-02/9.8e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.4e-01/1.9e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.36e-01>5.80e-02
+attn_layer_check:mutant_topk layer  2 C2s  step 0 rank 1 ctx 4102: err/noise out 9.7e-03/9.9e-03 swa 9.2e-03/1.0e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.4e-01/1.9e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.40e-01>5.80e-02
+attn_layer_check:mutant_topk layer  2 C2s  step 0 rank 2 ctx 4102: err/noise out 9.7e-03/9.9e-03 swa 1.2e-02/9.9e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.5e-01/1.6e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.47e-01>4.65e-02
+attn_layer_check:mutant_topk layer  2 C2s  step 0 rank 3 ctx 4102: err/noise out 9.7e-03/9.9e-03 swa 9.7e-03/8.1e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.4e-01/1.6e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.40e-01>4.65e-02
+attn_layer_check:mutant_topk layer  3 C2   step 0 rank 0 ctx 4102: err/noise out 8.8e-03/9.1e-03 swa 1.1e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer  3 C2   step 0 rank 1 ctx 4102: err/noise out 8.8e-03/9.1e-03 swa 1.3e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer  3 C2   step 0 rank 2 ctx 4102: err/noise out 8.8e-03/9.1e-03 swa 9.9e-03/1.2e-02 ok
+attn_layer_check:mutant_topk layer  3 C2   step 0 rank 3 ctx 4102: err/noise out 8.8e-03/9.1e-03 swa 1.3e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer  4 C2   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.2e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer  4 C2   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.2e-02/8.6e-03 ok
+attn_layer_check:mutant_topk layer  4 C2   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.2e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer  4 C2   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.3e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer  5 C2   step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.1e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer  5 C2   step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.2e-02/7.9e-03 ok
+attn_layer_check:mutant_topk layer  5 C2   step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.1e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer  5 C2   step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 9.6e-03/1.2e-02 ok
+attn_layer_check:mutant_topk layer  6 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-02/9.0e-03 swa 1.3e-02/9.3e-03 ok
+attn_layer_check:mutant_topk layer  6 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-02/9.0e-03 swa 9.8e-03/1.1e-02 ok
+attn_layer_check:mutant_topk layer  6 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-02/9.0e-03 swa 1.2e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer  6 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-02/9.0e-03 swa 1.1e-02/8.8e-03 ok
+attn_layer_check:mutant_topk layer  7 C2   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.1e-02/9.9e-03 ok
+attn_layer_check:mutant_topk layer  7 C2   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.1e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer  7 C2   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.2e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer  7 C2   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.4e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer  8 C2s  step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.2e-02/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.3e-01/1.2e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.32e-01>3.50e-02
+attn_layer_check:mutant_topk layer  8 C2s  step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.2e-02/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.3e-01/1.6e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.29e-01>4.65e-02
+attn_layer_check:mutant_topk layer  8 C2s  step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.1e-02/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.3e-01/1.6e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.29e-01>4.65e-02
+attn_layer_check:mutant_topk layer  8 C2s  step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.2e-02/1.1e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.3e-01/1.6e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.32e-01>4.65e-02
+attn_layer_check:mutant_topk layer  9 C2   step 0 rank 0 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.1e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer  9 C2   step 0 rank 1 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.5e-02/1.5e-02 ok
+attn_layer_check:mutant_topk layer  9 C2   step 0 rank 2 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.3e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer  9 C2   step 0 rank 3 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.2e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 10 C2   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.4e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 10 C2   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.2e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 10 C2   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.3e-02/1.5e-02 ok
+attn_layer_check:mutant_topk layer 10 C2   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.6e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 11 C2   step 0 rank 0 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.5e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 11 C2   step 0 rank 1 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.1e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 11 C2   step 0 rank 2 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.4e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 11 C2   step 0 rank 3 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.4e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 12 C2   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.4e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 12 C2   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.2e-02/1.5e-02 ok
+attn_layer_check:mutant_topk layer 12 C2   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.3e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 12 C2   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.3e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 13 C2   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.1e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 13 C2   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.0e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 13 C2   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.2e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 13 C2   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.0e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 14 C2s  step 0 rank 0 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.1e-02/9.6e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.4e-01/1.9e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.36e-01>5.80e-02
+attn_layer_check:mutant_topk layer 14 C2s  step 0 rank 1 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.2e-02/1.1e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.4e-01/2.7e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.36e-01>8.09e-02
+attn_layer_check:mutant_topk layer 14 C2s  step 0 rank 2 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.2e-02/1.3e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.3e-01/2.7e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.32e-01>8.09e-02
+attn_layer_check:mutant_topk layer 14 C2s  step 0 rank 3 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.1e-02/8.9e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.3e-01/1.9e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.32e-01>5.80e-02
+attn_layer_check:mutant_topk layer 15 C2   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.1e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 15 C2   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.2e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 15 C2   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.1e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 15 C2   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.2e-02/1.0e-02 ok
+attn_layer_check:mutant_topk layer 16 C2   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 1.0e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 16 C2   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 1.1e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 16 C2   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 1.2e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 16 C2   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 1.1e-02/9.5e-03 ok
+attn_layer_check:mutant_topk layer 17 C2   step 0 rank 0 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.7e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 17 C2   step 0 rank 1 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.1e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 17 C2   step 0 rank 2 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.5e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 17 C2   step 0 rank 3 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.2e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 18 C2   step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.4e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 18 C2   step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.3e-02/1.5e-02 ok
+attn_layer_check:mutant_topk layer 18 C2   step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.0e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 18 C2   step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.1e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 19 C2   step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.4e-02 swa 1.2e-02/1.0e-02 ok
+attn_layer_check:mutant_topk layer 19 C2   step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.4e-02 swa 1.2e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 19 C2   step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.4e-02 swa 1.0e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 19 C2   step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.4e-02 swa 1.2e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 20 C1s  step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 1.5e-02/1.1e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.4e-01/3.1e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.36e-01>9.23e-02
+attn_layer_check:mutant_topk layer 20 C1s  step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 1.2e-02/1.2e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.5e-01/2.7e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.47e-01>8.09e-02
+attn_layer_check:mutant_topk layer 20 C1s  step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 1.4e-02/9.7e-03 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.4e-01/2.7e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.40e-01>8.09e-02
+attn_layer_check:mutant_topk layer 20 C1s  step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 1.2e-02/1.1e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.4e-01/3.1e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.40e-01>9.23e-02
+attn_layer_check:mutant_topk layer 21 C1   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.1e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 21 C1   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.4e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 21 C1   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 8.5e-03/1.3e-02 ok
+attn_layer_check:mutant_topk layer 21 C1   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.2e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 22 C1   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa 1.2e-02/9.4e-03 ok
+attn_layer_check:mutant_topk layer 22 C1   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa 1.0e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 22 C1   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa 1.2e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 22 C1   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa 1.4e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 23 C1   step 0 rank 0 ctx 4102: err/noise out 1.7e-02/1.5e-02 swa 1.5e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 23 C1   step 0 rank 1 ctx 4102: err/noise out 1.7e-02/1.5e-02 swa 1.2e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 23 C1   step 0 rank 2 ctx 4102: err/noise out 1.7e-02/1.5e-02 swa 1.3e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 23 C1   step 0 rank 3 ctx 4102: err/noise out 1.7e-02/1.5e-02 swa 1.3e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 24 C1i  step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 1.2e-02/1.1e-02 topk 1.4e-01/2.3e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.36e-01>6.95e-02
+attn_layer_check:mutant_topk layer 24 C1i  step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 1.3e-02/1.2e-02 topk 1.4e-01/1.9e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.40e-01>5.80e-02
+attn_layer_check:mutant_topk layer 24 C1i  step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 1.4e-02/9.6e-03 topk 1.4e-01/1.6e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.40e-01>4.65e-02
+attn_layer_check:mutant_topk layer 24 C1i  step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 1.2e-02/1.2e-02 topk 1.4e-01/1.6e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.36e-01>4.65e-02
+attn_layer_check:mutant_topk layer 25 C1   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 1.3e-02/1.7e-02 ok
+attn_layer_check:mutant_topk layer 25 C1   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 1.4e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 25 C1   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 1.3e-02/1.6e-02 ok
+attn_layer_check:mutant_topk layer 25 C1   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 1.0e-02/1.5e-02 ok
+attn_layer_check:mutant_topk layer 26 C1   step 0 rank 0 ctx 4102: err/noise out 9.8e-03/1.0e-02 swa 1.1e-02/8.1e-03 ok
+attn_layer_check:mutant_topk layer 26 C1   step 0 rank 1 ctx 4102: err/noise out 9.8e-03/1.0e-02 swa 1.1e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 26 C1   step 0 rank 2 ctx 4102: err/noise out 9.8e-03/1.0e-02 swa 1.1e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 26 C1   step 0 rank 3 ctx 4102: err/noise out 9.8e-03/1.0e-02 swa 1.3e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 27 C1   step 0 rank 0 ctx 4102: err/noise out 1.9e-02/1.9e-02 swa 1.2e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 27 C1   step 0 rank 1 ctx 4102: err/noise out 1.9e-02/1.9e-02 swa 1.1e-02/1.5e-02 ok
+attn_layer_check:mutant_topk layer 27 C1   step 0 rank 2 ctx 4102: err/noise out 1.9e-02/1.9e-02 swa 1.3e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 27 C1   step 0 rank 3 ctx 4102: err/noise out 1.9e-02/1.9e-02 swa 1.5e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 28 C1i  step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.1e-02/1.3e-02 topk 1.4e-01/1.9e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.36e-01>5.80e-02
+attn_layer_check:mutant_topk layer 28 C1i  step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.2e-02/1.6e-02 topk 1.4e-01/2.3e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.43e-01>6.95e-02
+attn_layer_check:mutant_topk layer 28 C1i  step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.4e-02/1.3e-02 topk 1.4e-01/1.9e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.40e-01>5.80e-02
+attn_layer_check:mutant_topk layer 28 C1i  step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.4e-02/1.4e-02 topk 1.3e-01/1.6e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.32e-01>4.65e-02
+attn_layer_check:mutant_topk layer 29 C1   step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.2e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 29 C1   step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.2e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 29 C1   step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.4e-02/9.4e-03 ok
+attn_layer_check:mutant_topk layer 29 C1   step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.2e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 30 C1   step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.3e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 30 C1   step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.1e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 30 C1   step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.0e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 30 C1   step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.0e-02/1.0e-02 ok
+attn_layer_check:mutant_topk layer 31 C1   step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.4e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 31 C1   step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.4e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 31 C1   step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.4e-02/1.5e-02 ok
+attn_layer_check:mutant_topk layer 31 C1   step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.2e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 32 C1i  step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.2e-02 swa 1.3e-02/1.3e-02 topk 1.3e-01/2.7e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.32e-01>8.09e-02
+attn_layer_check:mutant_topk layer 32 C1i  step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.2e-02 swa 1.1e-02/1.0e-02 topk 1.3e-01/3.5e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.29e-01>1.04e-01
+attn_layer_check:mutant_topk layer 32 C1i  step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.2e-02 swa 1.2e-02/1.2e-02 topk 1.3e-01/2.7e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.32e-01>8.09e-02
+attn_layer_check:mutant_topk layer 32 C1i  step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.2e-02 swa 1.4e-02/6.5e-03 topk 1.3e-01/3.1e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.32e-01>9.23e-02
+attn_layer_check:mutant_topk layer 33 C1   step 0 rank 0 ctx 4102: err/noise out 9.5e-03/9.8e-03 swa 1.2e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 33 C1   step 0 rank 1 ctx 4102: err/noise out 9.5e-03/9.8e-03 swa 1.4e-02/9.6e-03 ok
+attn_layer_check:mutant_topk layer 33 C1   step 0 rank 2 ctx 4102: err/noise out 9.5e-03/9.8e-03 swa 1.2e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 33 C1   step 0 rank 3 ctx 4102: err/noise out 9.5e-03/9.8e-03 swa 1.1e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 34 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-02/9.9e-03 swa 1.2e-02/9.9e-03 ok
+attn_layer_check:mutant_topk layer 34 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-02/9.9e-03 swa 1.3e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 34 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-02/9.9e-03 swa 1.0e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 34 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-02/9.9e-03 swa 1.2e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 35 C1   step 0 rank 0 ctx 4102: err/noise out 8.9e-03/8.2e-03 swa 1.2e-02/7.7e-03 ok
+attn_layer_check:mutant_topk layer 35 C1   step 0 rank 1 ctx 4102: err/noise out 8.9e-03/8.2e-03 swa 1.0e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 35 C1   step 0 rank 2 ctx 4102: err/noise out 8.9e-03/8.2e-03 swa 1.2e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 35 C1   step 0 rank 3 ctx 4102: err/noise out 8.9e-03/8.2e-03 swa 1.1e-02/9.6e-03 ok
+attn_layer_check:mutant_topk layer 36 C1i  step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.1e-02/1.3e-02 topk 1.4e-01/1.6e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.40e-01>4.65e-02
+attn_layer_check:mutant_topk layer 36 C1i  step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.2e-02/1.3e-02 topk 1.4e-01/1.9e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.43e-01>5.80e-02
+attn_layer_check:mutant_topk layer 36 C1i  step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.3e-02/1.4e-02 topk 1.5e-01/1.6e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.54e-01>4.65e-02
+attn_layer_check:mutant_topk layer 36 C1i  step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.2e-02/1.1e-02 topk 1.4e-01/2.3e-02 candidates 0.0e+00/0.0e+00 BAD topk 1.36e-01>6.95e-02
+attn_layer_check:mutant_topk layer 37 C1   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa 1.2e-02/1.0e-02 ok
+attn_layer_check:mutant_topk layer 37 C1   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa 1.4e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 37 C1   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa 1.4e-02/1.1e-02 ok
+attn_layer_check:mutant_topk layer 37 C1   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa 1.4e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 38 C1   step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.2e-02 swa 1.1e-02/1.4e-02 ok
+attn_layer_check:mutant_topk layer 38 C1   step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.2e-02 swa 1.2e-02/1.5e-02 ok
+attn_layer_check:mutant_topk layer 38 C1   step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.2e-02 swa 1.4e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 38 C1   step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.2e-02 swa 1.2e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 39 C1   step 0 rank 0 ctx 4102: err/noise out 7.8e-03/7.3e-03 swa 1.2e-02/9.6e-03 ok
+attn_layer_check:mutant_topk layer 39 C1   step 0 rank 1 ctx 4102: err/noise out 7.8e-03/7.3e-03 swa 1.5e-02/1.2e-02 ok
+attn_layer_check:mutant_topk layer 39 C1   step 0 rank 2 ctx 4102: err/noise out 7.8e-03/7.3e-03 swa 1.2e-02/1.3e-02 ok
+attn_layer_check:mutant_topk layer 39 C1   step 0 rank 3 ctx 4102: err/noise out 7.8e-03/7.3e-03 swa 1.2e-02/1.1e-02 ok
+vllm layer  0 W    step 0 rank 0 ctx 4102: err/noise out 8.1e-03/8.5e-03 swa 9.1e-03/8.9e-03 ok
+vllm layer  0 W    step 0 rank 1 ctx 4102: err/noise out 8.1e-03/8.5e-03 swa 1.0e-02/1.0e-02 ok
+vllm layer  0 W    step 0 rank 2 ctx 4102: err/noise out 8.1e-03/8.5e-03 swa 9.7e-03/8.9e-03 ok
+vllm layer  0 W    step 0 rank 3 ctx 4102: err/noise out 8.1e-03/8.5e-03 swa 9.1e-03/1.1e-02 ok
+vllm layer  1 W    step 0 rank 0 ctx 4102: err/noise out 8.5e-03/8.6e-03 swa 1.1e-02/1.0e-02 ok
+vllm layer  1 W    step 0 rank 1 ctx 4102: err/noise out 8.5e-03/8.6e-03 swa 1.1e-02/1.1e-02 ok
+vllm layer  1 W    step 0 rank 2 ctx 4102: err/noise out 8.5e-03/8.6e-03 swa 1.0e-02/9.1e-03 ok
+vllm layer  1 W    step 0 rank 3 ctx 4102: err/noise out 8.5e-03/8.6e-03 swa 1.0e-02/1.2e-02 ok
+vllm layer  2 C2s  step 0 rank 0 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa 9.2e-03/9.8e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 2.3e-02/1.9e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer  2 C2s  step 0 rank 1 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa 8.9e-03/1.0e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 2.3e-02/1.9e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer  2 C2s  step 0 rank 2 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa 9.3e-03/9.9e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/1.6e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer  2 C2s  step 0 rank 3 ctx 4102: err/noise out 9.8e-03/9.9e-03 swa 8.5e-03/8.1e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/1.6e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer  3 C2   step 0 rank 0 ctx 4102: err/noise out 8.8e-03/9.1e-03 swa 7.7e-03/1.2e-02 ok
+vllm layer  3 C2   step 0 rank 1 ctx 4102: err/noise out 8.8e-03/9.1e-03 swa 1.3e-02/1.3e-02 ok
+vllm layer  3 C2   step 0 rank 2 ctx 4102: err/noise out 8.8e-03/9.1e-03 swa 1.1e-02/1.2e-02 ok
+vllm layer  3 C2   step 0 rank 3 ctx 4102: err/noise out 8.8e-03/9.1e-03 swa 1.1e-02/1.1e-02 ok
+vllm layer  4 C2   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.1e-02/1.1e-02 ok
+vllm layer  4 C2   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.2e-02/8.6e-03 ok
+vllm layer  4 C2   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.3e-02/1.2e-02 ok
+vllm layer  4 C2   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.2e-02 swa 1.4e-02/1.2e-02 ok
+vllm layer  5 C2   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.1e-02 swa 1.2e-02/1.2e-02 ok
+vllm layer  5 C2   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.1e-02 swa 1.2e-02/7.9e-03 ok
+vllm layer  5 C2   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.1e-02 swa 1.1e-02/1.2e-02 ok
+vllm layer  5 C2   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.1e-02 swa 1.1e-02/1.2e-02 ok
+vllm layer  6 C2   step 0 rank 0 ctx 4102: err/noise out 9.6e-03/9.0e-03 swa 1.0e-02/9.3e-03 ok
+vllm layer  6 C2   step 0 rank 1 ctx 4102: err/noise out 9.6e-03/9.0e-03 swa 1.1e-02/1.1e-02 ok
+vllm layer  6 C2   step 0 rank 2 ctx 4102: err/noise out 9.6e-03/9.0e-03 swa 1.2e-02/1.1e-02 ok
+vllm layer  6 C2   step 0 rank 3 ctx 4102: err/noise out 9.6e-03/9.0e-03 swa 1.0e-02/8.8e-03 ok
+vllm layer  7 C2   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.1e-02/9.9e-03 ok
+vllm layer  7 C2   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.3e-02/1.1e-02 ok
+vllm layer  7 C2   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.1e-02/1.4e-02 ok
+vllm layer  7 C2   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.4e-02/1.3e-02 ok
+vllm layer  8 C2s  step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.0e-02/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.2e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer  8 C2s  step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.2e-02/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.2e-02/1.6e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer  8 C2s  step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.2e-02/1.2e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer  8 C2s  step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 9.8e-03/1.1e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer  9 C2   step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 1.3e-02/1.1e-02 ok
+vllm layer  9 C2   step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 1.5e-02/1.5e-02 ok
+vllm layer  9 C2   step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 1.2e-02/1.3e-02 ok
+vllm layer  9 C2   step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.0e-02 swa 1.2e-02/1.3e-02 ok
+vllm layer 10 C2   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.4e-02/1.2e-02 ok
+vllm layer 10 C2   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.2e-02/1.4e-02 ok
+vllm layer 10 C2   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.3e-02/1.5e-02 ok
+vllm layer 10 C2   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.2e-02/1.1e-02 ok
+vllm layer 11 C2   step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.3e-02/1.3e-02 ok
+vllm layer 11 C2   step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.1e-02/1.3e-02 ok
+vllm layer 11 C2   step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.1e-02/1.4e-02 ok
+vllm layer 11 C2   step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.3e-02/1.4e-02 ok
+vllm layer 12 C2   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 1.3e-02/1.4e-02 ok
+vllm layer 12 C2   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 1.1e-02/1.5e-02 ok
+vllm layer 12 C2   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 1.3e-02/1.3e-02 ok
+vllm layer 12 C2   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.4e-02 swa 1.2e-02/1.3e-02 ok
+vllm layer 13 C2   step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.2e-02 swa 1.1e-02/1.3e-02 ok
+vllm layer 13 C2   step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.2e-02 swa 1.0e-02/1.1e-02 ok
+vllm layer 13 C2   step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.2e-02 swa 1.1e-02/1.2e-02 ok
+vllm layer 13 C2   step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.2e-02 swa 1.0e-02/1.1e-02 ok
+vllm layer 14 C2s  step 0 rank 0 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.3e-02/9.6e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/1.9e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 14 C2s  step 0 rank 1 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.2e-02/1.1e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/2.7e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 14 C2s  step 0 rank 2 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.2e-02/1.3e-02 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.9e-02/2.7e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 14 C2s  step 0 rank 3 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 9.2e-03/8.9e-03 compressed 0.0e+00/0.0e+00 compressor_state 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 1.6e-02/1.9e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 15 C2   step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.3e-02/1.1e-02 ok
+vllm layer 15 C2   step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.2e-02/1.1e-02 ok
+vllm layer 15 C2   step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.1e-02/1.3e-02 ok
+vllm layer 15 C2   step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.3e-02/1.0e-02 ok
+vllm layer 16 C2   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 1.1e-02/1.3e-02 ok
+vllm layer 16 C2   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 1.2e-02/1.1e-02 ok
+vllm layer 16 C2   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 1.0e-02/1.2e-02 ok
+vllm layer 16 C2   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.3e-02 swa 1.2e-02/9.5e-03 ok
+vllm layer 17 C2   step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.2e-02/1.4e-02 ok
+vllm layer 17 C2   step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.5e-02/1.4e-02 ok
+vllm layer 17 C2   step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.4e-02/1.4e-02 ok
+vllm layer 17 C2   step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.4e-02/1.3e-02 ok
+vllm layer 18 C2   step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.4e-02/1.2e-02 ok
+vllm layer 18 C2   step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.1e-02/1.5e-02 ok
+vllm layer 18 C2   step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.1e-02/1.2e-02 ok
+vllm layer 18 C2   step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.2e-02/1.2e-02 ok
+vllm layer 19 C2   step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.3e-02/1.0e-02 ok
+vllm layer 19 C2   step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.1e-02/1.2e-02 ok
+vllm layer 19 C2   step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.2e-02/1.2e-02 ok
+vllm layer 19 C2   step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.2e-02/1.1e-02 ok
+vllm layer 20 C1s  step 0 rank 0 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 9.7e-03/1.1e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 2.7e-02/3.1e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 20 C1s  step 0 rank 1 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.2e-02/1.2e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 3.1e-02/2.7e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 20 C1s  step 0 rank 2 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 9.7e-03/9.7e-03 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 3.1e-02/2.7e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 20 C1s  step 0 rank 3 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 9.9e-03/1.1e-02 compressed 0.0e+00/0.0e+00 indexer_k 0.0e+00/0.0e+00 topk 3.5e-02/3.1e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 21 C1   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.0e-02/1.2e-02 ok
+vllm layer 21 C1   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.4e-02/1.2e-02 ok
+vllm layer 21 C1   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.1e-02/1.3e-02 ok
+vllm layer 21 C1   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.3e-02/1.2e-02 ok
+vllm layer 22 C1   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa 1.3e-02/9.4e-03 ok
+vllm layer 22 C1   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa 1.2e-02/1.1e-02 ok
+vllm layer 22 C1   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa 1.3e-02/1.2e-02 ok
+vllm layer 22 C1   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.1e-02 swa 1.2e-02/1.1e-02 ok
+vllm layer 23 C1   step 0 rank 0 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.4e-02/1.3e-02 ok
+vllm layer 23 C1   step 0 rank 1 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.4e-02/1.4e-02 ok
+vllm layer 23 C1   step 0 rank 2 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.3e-02/1.4e-02 ok
+vllm layer 23 C1   step 0 rank 3 ctx 4102: err/noise out 1.6e-02/1.5e-02 swa 1.0e-02/1.2e-02 ok
+vllm layer 24 C1i  step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 1.2e-02/1.1e-02 topk 2.7e-02/2.3e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 24 C1i  step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 1.3e-02/1.2e-02 topk 2.3e-02/1.9e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 24 C1i  step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 1.3e-02/9.6e-03 topk 2.3e-02/1.6e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 24 C1i  step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.2e-02 swa 1.2e-02/1.2e-02 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 25 C1   step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.5e-02/1.7e-02 ok
+vllm layer 25 C1   step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.5e-02/1.1e-02 ok
+vllm layer 25 C1   step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.5e-02/1.6e-02 ok
+vllm layer 25 C1   step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.4e-02 swa 1.4e-02/1.5e-02 ok
+vllm layer 26 C1   step 0 rank 0 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.1e-02/8.1e-03 ok
+vllm layer 26 C1   step 0 rank 1 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.3e-02/1.2e-02 ok
+vllm layer 26 C1   step 0 rank 2 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.2e-02/1.2e-02 ok
+vllm layer 26 C1   step 0 rank 3 ctx 4102: err/noise out 1.0e-02/1.0e-02 swa 1.3e-02/1.1e-02 ok
+vllm layer 27 C1   step 0 rank 0 ctx 4102: err/noise out 2.0e-02/1.9e-02 swa 1.1e-02/1.1e-02 ok
+vllm layer 27 C1   step 0 rank 1 ctx 4102: err/noise out 2.0e-02/1.9e-02 swa 1.3e-02/1.5e-02 ok
+vllm layer 27 C1   step 0 rank 2 ctx 4102: err/noise out 2.0e-02/1.9e-02 swa 1.4e-02/1.2e-02 ok
+vllm layer 27 C1   step 0 rank 3 ctx 4102: err/noise out 2.0e-02/1.9e-02 swa 1.5e-02/1.3e-02 ok
+vllm layer 28 C1i  step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.2e-02/1.3e-02 topk 1.6e-02/1.9e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 28 C1i  step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.3e-02/1.6e-02 topk 2.3e-02/2.3e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 28 C1i  step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.6e-02/1.3e-02 topk 1.6e-02/1.9e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 28 C1i  step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.4e-02/1.4e-02 topk 1.2e-02/1.6e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 29 C1   step 0 rank 0 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.2e-02/1.3e-02 ok
+vllm layer 29 C1   step 0 rank 1 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.0e-02/1.2e-02 ok
+vllm layer 29 C1   step 0 rank 2 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.3e-02/9.4e-03 ok
+vllm layer 29 C1   step 0 rank 3 ctx 4102: err/noise out 1.4e-02/1.5e-02 swa 1.3e-02/1.2e-02 ok
+vllm layer 30 C1   step 0 rank 0 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.2e-02/1.3e-02 ok
+vllm layer 30 C1   step 0 rank 1 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.1e-02/1.1e-02 ok
+vllm layer 30 C1   step 0 rank 2 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.0e-02/1.2e-02 ok
+vllm layer 30 C1   step 0 rank 3 ctx 4102: err/noise out 1.1e-02/1.1e-02 swa 1.3e-02/1.0e-02 ok
+vllm layer 31 C1   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.1e-02/1.4e-02 ok
+vllm layer 31 C1   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.3e-02/1.3e-02 ok
+vllm layer 31 C1   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.3e-02/1.5e-02 ok
+vllm layer 31 C1   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.4e-02 swa 1.4e-02/1.4e-02 ok
+vllm layer 32 C1i  step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.2e-02 swa 1.4e-02/1.3e-02 topk 3.1e-02/2.7e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 32 C1i  step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.2e-02 swa 1.2e-02/1.0e-02 topk 2.7e-02/3.5e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 32 C1i  step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.2e-02 swa 1.3e-02/1.2e-02 topk 2.7e-02/2.7e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 32 C1i  step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.2e-02 swa 1.1e-02/6.5e-03 topk 3.5e-02/3.1e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 33 C1   step 0 rank 0 ctx 4102: err/noise out 9.8e-03/9.8e-03 swa 1.3e-02/1.3e-02 ok
+vllm layer 33 C1   step 0 rank 1 ctx 4102: err/noise out 9.8e-03/9.8e-03 swa 1.2e-02/9.6e-03 ok
+vllm layer 33 C1   step 0 rank 2 ctx 4102: err/noise out 9.8e-03/9.8e-03 swa 1.4e-02/1.3e-02 ok
+vllm layer 33 C1   step 0 rank 3 ctx 4102: err/noise out 9.8e-03/9.8e-03 swa 1.3e-02/1.4e-02 ok
+vllm layer 34 C1   step 0 rank 0 ctx 4102: err/noise out 9.7e-03/9.9e-03 swa 1.1e-02/9.9e-03 ok
+vllm layer 34 C1   step 0 rank 1 ctx 4102: err/noise out 9.7e-03/9.9e-03 swa 1.2e-02/1.1e-02 ok
+vllm layer 34 C1   step 0 rank 2 ctx 4102: err/noise out 9.7e-03/9.9e-03 swa 8.4e-03/1.4e-02 ok
+vllm layer 34 C1   step 0 rank 3 ctx 4102: err/noise out 9.7e-03/9.9e-03 swa 1.4e-02/1.3e-02 ok
+vllm layer 35 C1   step 0 rank 0 ctx 4102: err/noise out 8.1e-03/8.2e-03 swa 7.5e-03/7.7e-03 ok
+vllm layer 35 C1   step 0 rank 1 ctx 4102: err/noise out 8.1e-03/8.2e-03 swa 1.1e-02/1.2e-02 ok
+vllm layer 35 C1   step 0 rank 2 ctx 4102: err/noise out 8.1e-03/8.2e-03 swa 1.2e-02/1.2e-02 ok
+vllm layer 35 C1   step 0 rank 3 ctx 4102: err/noise out 8.1e-03/8.2e-03 swa 9.5e-03/9.6e-03 ok
+vllm layer 36 C1i  step 0 rank 0 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.4e-02/1.3e-02 topk 2.3e-02/1.6e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 36 C1i  step 0 rank 1 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.4e-02/1.3e-02 topk 1.6e-02/1.9e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 36 C1i  step 0 rank 2 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.1e-02/1.4e-02 topk 1.9e-02/1.6e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 36 C1i  step 0 rank 3 ctx 4102: err/noise out 1.5e-02/1.5e-02 swa 1.2e-02/1.1e-02 topk 2.3e-02/2.3e-02 candidates 0.0e+00/0.0e+00 ok
+vllm layer 37 C1   step 0 rank 0 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa 1.1e-02/1.0e-02 ok
+vllm layer 37 C1   step 0 rank 1 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa 1.2e-02/1.4e-02 ok
+vllm layer 37 C1   step 0 rank 2 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa 1.4e-02/1.1e-02 ok
+vllm layer 37 C1   step 0 rank 3 ctx 4102: err/noise out 1.3e-02/1.3e-02 swa 1.2e-02/1.3e-02 ok
+vllm layer 38 C1   step 0 rank 0 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.2e-02/1.4e-02 ok
+vllm layer 38 C1   step 0 rank 1 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.3e-02/1.5e-02 ok
+vllm layer 38 C1   step 0 rank 2 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.5e-02/1.2e-02 ok
+vllm layer 38 C1   step 0 rank 3 ctx 4102: err/noise out 1.2e-02/1.2e-02 swa 1.1e-02/1.3e-02 ok
+vllm layer 39 C1   step 0 rank 0 ctx 4102: err/noise out 7.2e-03/7.3e-03 swa 1.1e-02/9.6e-03 ok
+vllm layer 39 C1   step 0 rank 1 ctx 4102: err/noise out 7.2e-03/7.3e-03 swa 1.3e-02/1.2e-02 ok
+vllm layer 39 C1   step 0 rank 2 ctx 4102: err/noise out 7.2e-03/7.3e-03 swa 1.3e-02/1.3e-02 ok
+vllm layer 39 C1   step 0 rank 3 ctx 4102: err/noise out 7.2e-03/7.3e-03 swa 1.5e-02/1.1e-02 ok
+ATTN-CHECK attn_layer_check:mutant_kv FAIL (mutant: must fail)
+ATTN-CHECK attn_layer_check:mutant_out FAIL (mutant: must fail)
+ATTN-CHECK attn_layer_check:mutant_topk FAIL (mutant: must fail)
+ATTN-CHECK vllm PASS
+plans rank 0 step 0 type C1: 1 distinct, 8 planner runs, 1 distinct planner inputs
+plans rank 0 step 0 type C2: 1 distinct, 8 planner runs, 1 distinct planner inputs
+plans rank 0 step 0 type W: 1 distinct, 2 planner runs, 1 distinct planner inputs
+plans rank 1 step 0 type C1: 1 distinct, 8 planner runs, 1 distinct planner inputs
+plans rank 1 step 0 type C2: 1 distinct, 8 planner runs, 1 distinct planner inputs
+plans rank 1 step 0 type W: 1 distinct, 2 planner runs, 1 distinct planner inputs
+plans rank 2 step 0 type C1: 1 distinct, 8 planner runs, 1 distinct planner inputs
+plans rank 2 step 0 type C2: 1 distinct, 8 planner runs, 1 distinct planner inputs
+plans rank 2 step 0 type W: 1 distinct, 2 planner runs, 1 distinct planner inputs
+plans rank 3 step 0 type C1: 1 distinct, 8 planner runs, 1 distinct planner inputs
+plans rank 3 step 0 type C2: 1 distinct, 8 planner runs, 1 distinct planner inputs
+plans rank 3 step 0 type W: 1 distinct, 2 planner runs, 1 distinct planner inputs
+ATTN-PLANS PASS
+results in /workspace/out/j2/4k_off.json
+(MainProcess pid=30958) INFO 10-29 07:17:06 [utils.py:628] [shutdown] Process manager: send sigterm to process EngineCore
+(EngineCore pid=31296) INFO 10-29 07:17:06 [core.py:1454] [shutdown] EngineCore: trigger received signal=SIGTERM
+(EngineCore pid=31296) INFO 10-29 07:17:06 [core.py:1635] [shutdown] EngineCore: start mode=abort timeout=0s
+(EngineCore pid=31296) INFO 10-29 07:17:06 [core.py:1666] [shutdown] EngineCore: request processing complete; starting resource teardown
+(EngineCore pid=31296) INFO 10-29 07:17:06 [core.py:1499] [shutdown] EngineCore: exiting busy loop
+(Worker_TP0 pid=31518) INFO 10-29 07:17:06 [multiproc_executor.py:843] Parent process exited, terminating worker queues
+(EngineCore pid=31296) INFO 10-29 07:17:06 [multiproc_executor.py:479] [shutdown] Executor: waiting for worker exit count=4
+(MainProcess pid=30958) WARNING 10-29 07:17:11 [utils.py:648] [shutdown] Process manager: force killing remaining processes count=1
+(MainProcess pid=30958) WARNING 10-29 07:17:11 [utils.py:653] [shutdown] Process manager: force killing remaining process EngineCore pid 31296
+(EngineCore pid=31296) WARNING 10-29 07:17:11 [multiproc_executor.py:491] [shutdown] Executor: workers still running after grace period; sending SIGTERM count=4
+(MainProcess pid=30958) WARNING 10-29 07:17:11 [system_utils.py:225] [shutdown] force killing sub process VLLM::Worker_TP pid 31518
+(MainProcess pid=30958) WARNING 10-29 07:17:11 [system_utils.py:225] [shutdown] force killing sub process VLLM::Worker_TP pid 31519
+(MainProcess pid=30958) WARNING 10-29 07:17:11 [system_utils.py:225] [shutdown] force killing sub process VLLM::Worker_TP pid 31520
+(MainProcess pid=30958) WARNING 10-29 07:17:11 [system_utils.py:225] [shutdown] force killing sub process VLLM::Worker_TP pid 31521
+/usr/lib/python3.12/multiprocessing/resource_tracker.py:254: UserWarning: resource_tracker: There appear to be 1 leaked shared_memory objects to clean up at shutdown
+  warnings.warn('resource_tracker: There appear to be %d '

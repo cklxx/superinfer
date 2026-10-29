@@ -1,0 +1,56 @@
+Using CPython 3.12.3 interpreter at: /usr/bin/python3.12
+Creating virtual environment at: /workspace/out/m1/results/.venv
+Activate with: source /workspace/out/m1/results/.venv/bin/activate
+image: 5448 files of vllm + kernel packages identical to the pinned image
+overlay: 5 vLLM files from d789586a6 (vs import 62c3b60f), nothing else changed
+package torch 2.13.0+cu130 (pin 2.13.0): 12121 files, 0 differ from RECORD
+package flashinfer-python 0.7.0.post1 (pin 0.7.0.post1): 7302 files, 0 differ from RECORD
+package humming-kernels 0.1.17 (pin 0.1.17): 162 files, 0 differ from RECORD
+package tilelang 0.1.12 (pin 0.1.12): 6761 files, 0 differ from RECORD
+package apache-tvm-ffi 0.1.11 (pin 0.1.11): 232 files, 0 differ from RECORD
+package nvidia-cutlass-dsl 4.8.0 (pin 4.8.0): 7 files, 0 differ from RECORD
+package quack-kernels 0.6.5 (pin 0.6.5): 119 files, 0 differ from RECORD
+package tokenspeed-mla 0.2.15 (pin 0.2.15): 18 files, 0 differ from RECORD
+      4 NVIDIA H200, 595.112.07, 143771 MiB
+	[4mGPU0	GPU1	GPU2	GPU3	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV18	NV18	NV18	0-79	0		N/A
+GPU1	NV18	 X 	NV18	NV18	0-79	0		N/A
+GPU2	NV18	NV18	 X 	NV18	0-79	0		N/A
+GPU3	NV18	NV18	NV18	 X 	0-79	0		N/A
+
+Legend:
+
+  X    = Self
+ALIGN-NODE PASS
+/workspace/out/m1/results/build/no_reuse_guard.cu(96): warning #177-D: function "<unnamed>::reuse_guard" was declared but never referenced
+  __attribute__((device)) void reuse_guard(cooperative_groups::grid_group& grid) {
+                               ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+/workspace/out/m1/results/build/no_reuse_guard.cu(96): warning #177-D: function "<unnamed>::reuse_guard" was declared but never referenced
+  __attribute__((device)) void reuse_guard(cooperative_groups::grid_group& grid) {
+                               ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+LAMPORT_BUILD_PASS arch=sm_90a
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+2026-10-29 08:07:56,428 - INFO - core.py:564 - flashinfer.jit: Building JIT module trtllm_mnnvl_comm; this can take several minutes on first use.
+LAMPORT_TP_BITWISE_PASS epochs=1024 rows=1,6,8 epochs_per_launch=1 vs_flashinfer=bitwise vs_rank_order=bitwise
+LAMPORT_TP_REUSE_GUARD_PASS
+MUTANT_DATA_FAIL_EXPECTED: no_reuse_guard rank0_epoch4=118.0
+MEASURED_LAMPORT_TIMING rows=1 per_launch per_epoch_us=5.090 T32_us=188.832 T288_us=1491.872
+MEASURED_LAMPORT_TIMING rows=1 in_launch per_epoch_us=5.211 T32_us=187.552 T288_us=1521.552
+MEASURED_LAMPORT_TIMING rows=1 flashinfer per_epoch_us=2.646 T32_us=110.032 T288_us=787.392
+MEASURED_LAMPORT_TIMING rows=6 per_launch per_epoch_us=6.173 T32_us=229.568 T288_us=1809.808
+MEASURED_LAMPORT_TIMING rows=6 in_launch per_epoch_us=6.392 T32_us=225.472 T288_us=1861.888
+MEASURED_LAMPORT_TIMING rows=6 flashinfer per_epoch_us=2.820 T32_us=114.688 T288_us=836.608
+MEASURED_LAMPORT_TIMING rows=8 per_launch per_epoch_us=6.936 T32_us=247.968 T288_us=2023.456
+MEASURED_LAMPORT_TIMING rows=8 in_launch per_epoch_us=6.877 T32_us=240.848 T288_us=2001.424
+MEASURED_LAMPORT_TIMING rows=8 flashinfer per_epoch_us=3.064 T32_us=119.600 T288_us=903.968
+LAMPORT_TP_PASS source=/workspace/out/m1/results/lamport-tp.json
+PHYSICAL_JOB_DONE elapsed_seconds=75 output=/workspace/out/m1/results

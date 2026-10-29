@@ -1,0 +1,720 @@
+{
+ "args": {
+  "context": 308930,
+  "layers": "0,2,3,20,21,24",
+  "steps": 1,
+  "candidates": "vllm",
+  "samples": 0,
+  "rel_tol": 0.002,
+  "topk_deficit": 0.03,
+  "noise_factor": 3.0,
+  "out": "/workspace/out/j2/300k.json"
+ },
+ "prompt_tokens": 308930,
+ "results": [
+  {
+   "layer": 0,
+   "type": "W",
+   "step": 0,
+   "rank": 0,
+   "context": 308936,
+   "plan": {
+    "object": 130411393605536,
+    "hash": "84d05187983a4e315eed4253586f517b7d1ebc00"
+   },
+   "noise": {
+    "out": 0.00874045118689537,
+    "bitwise": false,
+    "swa": 0.00903379637748003,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.00839875265955925,
+    "bitwise": false,
+    "swa": 0.006515468005090952,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 2,
+   "type": "C2s",
+   "step": 0,
+   "rank": 0,
+   "context": 308936,
+   "plan": {
+    "object": 130411394033824,
+    "hash": "6eed198c5d4b269f03d429e2d8d3d1ef71c30ec9"
+   },
+   "noise": {
+    "out": 0.01743360050022602,
+    "bitwise": false,
+    "swa": 0.009725581854581833,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "compressor_state": 0.0,
+    "compressor_state_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.03831417624521072,
+    "candidates": 0.0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.017006484791636467,
+    "bitwise": false,
+    "swa": 0.008750767447054386,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "compressor_state": 0.0,
+    "compressor_state_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.042065009560229405,
+    "candidates": 0.0
+   }
+  },
+  {
+   "layer": 3,
+   "type": "C2",
+   "step": 0,
+   "rank": 0,
+   "context": 308936,
+   "plan": {
+    "object": 130411391832032,
+    "hash": "27c91a1a7e526e6bcc38881e41e1e2bc49bce547"
+   },
+   "noise": {
+    "out": 0.008436516858637333,
+    "bitwise": false,
+    "swa": 0.010754651390016079,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.008904404006898403,
+    "bitwise": false,
+    "swa": 0.010905666276812553,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 20,
+   "type": "C1s",
+   "step": 0,
+   "rank": 0,
+   "context": 308936,
+   "plan": {
+    "object": 130411391839136,
+    "hash": "458f8ecf888a8f63c4751f6f66c39c054f2b01b7"
+   },
+   "noise": {
+    "out": 0.013182622380554676,
+    "bitwise": false,
+    "swa": 0.012695812620222569,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.05323193916349811,
+    "candidates": 0.04859456884230584
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.013597438111901283,
+    "bitwise": false,
+    "swa": 0.01363885123282671,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.04580152671755722,
+    "candidates": 0.0392532312111058
+   }
+  },
+  {
+   "layer": 21,
+   "type": "C1",
+   "step": 0,
+   "rank": 0,
+   "context": 308936,
+   "plan": {
+    "object": 130411391829584,
+    "hash": "5bca3aa6a1c64810a3054fc19f5b4ed375b759e6"
+   },
+   "noise": {
+    "out": 0.011254479177296162,
+    "bitwise": false,
+    "swa": 0.011337540112435818,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.01162033248692751,
+    "bitwise": false,
+    "swa": 0.011718577705323696,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 24,
+   "type": "C1i",
+   "step": 0,
+   "rank": 0,
+   "context": 308936,
+   "plan": {
+    "object": 130411790159792,
+    "hash": "20b9ccee6f53d5dfe999695922d23bcc78813dbf"
+   },
+   "noise": {
+    "out": 0.014151201583445072,
+    "bitwise": false,
+    "swa": 0.01086119469255209,
+    "swa_untouched_bytes": 0,
+    "topk": 0.03076923076923077,
+    "candidates": 0.0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.015173528343439102,
+    "bitwise": false,
+    "swa": 0.010359950363636017,
+    "swa_untouched_bytes": 0,
+    "topk": 0.03076923076923077,
+    "candidates": 0.0
+   }
+  },
+  {
+   "layer": 0,
+   "type": "W",
+   "step": 0,
+   "rank": 1,
+   "context": 308936,
+   "plan": {
+    "object": 127764004008016,
+    "hash": "476ce64a6600741f8583d9be44ee8581368308c0"
+   },
+   "noise": {
+    "out": 0.00874045118689537,
+    "bitwise": false,
+    "swa": 0.009081746451556683,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.00839875265955925,
+    "bitwise": false,
+    "swa": 0.009856758639216423,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 2,
+   "type": "C2s",
+   "step": 0,
+   "rank": 1,
+   "context": 308936,
+   "plan": {
+    "object": 127763469515712,
+    "hash": "884d80eb6ee9a60026ed9653bd3ae3df2d78b327"
+   },
+   "noise": {
+    "out": 0.01743360050022602,
+    "bitwise": false,
+    "swa": 0.009411280043423176,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "compressor_state": 0.0,
+    "compressor_state_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.049523809523809526,
+    "candidates": 0.0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.017006484791636467,
+    "bitwise": false,
+    "swa": 0.00927954912185669,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "compressor_state": 0.0,
+    "compressor_state_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.049523809523809526,
+    "candidates": 0.0
+   }
+  },
+  {
+   "layer": 3,
+   "type": "C2",
+   "step": 0,
+   "rank": 1,
+   "context": 308936,
+   "plan": {
+    "object": 127762826266384,
+    "hash": "6eed198c5d4b269f03d429e2d8d3d1ef71c30ec9"
+   },
+   "noise": {
+    "out": 0.008436516858637333,
+    "bitwise": false,
+    "swa": 0.009727888740599155,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.008904404006898403,
+    "bitwise": false,
+    "swa": 0.012815972790122032,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 20,
+   "type": "C1s",
+   "step": 0,
+   "rank": 1,
+   "context": 308936,
+   "plan": {
+    "object": 127762824678480,
+    "hash": "bed06ee1b88f6eeaad34321fca958676edd92ec2"
+   },
+   "noise": {
+    "out": 0.013182622380554676,
+    "bitwise": false,
+    "swa": 0.011009166948497295,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.042065009560229405,
+    "candidates": 0.03076923076923077
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.013597438111901283,
+    "bitwise": false,
+    "swa": 0.0133959436789155,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.049523809523809526,
+    "candidates": 0.04112864658058346
+   }
+  },
+  {
+   "layer": 21,
+   "type": "C1",
+   "step": 0,
+   "rank": 1,
+   "context": 308936,
+   "plan": {
+    "object": 127762825864848,
+    "hash": "5bca3aa6a1c64810a3054fc19f5b4ed375b759e6"
+   },
+   "noise": {
+    "out": 0.011254479177296162,
+    "bitwise": false,
+    "swa": 0.009745652787387371,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.01162033248692751,
+    "bitwise": false,
+    "swa": 0.011268071830272675,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 24,
+   "type": "C1i",
+   "step": 0,
+   "rank": 1,
+   "context": 308936,
+   "plan": {
+    "object": 127762823868016,
+    "hash": "20b9ccee6f53d5dfe999695922d23bcc78813dbf"
+   },
+   "noise": {
+    "out": 0.014151201583445072,
+    "bitwise": false,
+    "swa": 0.010029977187514305,
+    "swa_untouched_bytes": 0,
+    "topk": 0.042065009560229405,
+    "candidates": 0.0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.015173528343439102,
+    "bitwise": false,
+    "swa": 0.011464335955679417,
+    "swa_untouched_bytes": 0,
+    "topk": 0.03454894433781186,
+    "candidates": 0.0
+   }
+  },
+  {
+   "layer": 0,
+   "type": "W",
+   "step": 0,
+   "rank": 2,
+   "context": 308936,
+   "plan": {
+    "object": 128863697063760,
+    "hash": "476ce64a6600741f8583d9be44ee8581368308c0"
+   },
+   "noise": {
+    "out": 0.00874045118689537,
+    "bitwise": false,
+    "swa": 0.009983074851334095,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.00839875265955925,
+    "bitwise": false,
+    "swa": 0.009360294789075851,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 2,
+   "type": "C2s",
+   "step": 0,
+   "rank": 2,
+   "context": 308936,
+   "plan": {
+    "object": 128865101064736,
+    "hash": "884d80eb6ee9a60026ed9653bd3ae3df2d78b327"
+   },
+   "noise": {
+    "out": 0.01743360050022602,
+    "bitwise": false,
+    "swa": 0.008618280291557312,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "compressor_state": 0.0,
+    "compressor_state_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.05692599620493355,
+    "candidates": 0.0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.017006484791636467,
+    "bitwise": false,
+    "swa": 0.01141160074621439,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "compressor_state": 0.0,
+    "compressor_state_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.049523809523809526,
+    "candidates": 0.0
+   }
+  },
+  {
+   "layer": 3,
+   "type": "C2",
+   "step": 0,
+   "rank": 2,
+   "context": 308936,
+   "plan": {
+    "object": 128865101708128,
+    "hash": "6eed198c5d4b269f03d429e2d8d3d1ef71c30ec9"
+   },
+   "noise": {
+    "out": 0.008436516858637333,
+    "bitwise": false,
+    "swa": 0.010431107133626938,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.008904404006898403,
+    "bitwise": false,
+    "swa": 0.010458314791321754,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 20,
+   "type": "C1s",
+   "step": 0,
+   "rank": 2,
+   "context": 308936,
+   "plan": {
+    "object": 128865101696512,
+    "hash": "7ee80e17238bdb01f6d91a527603a94ed72ced9d"
+   },
+   "noise": {
+    "out": 0.013182622380554676,
+    "bitwise": false,
+    "swa": 0.011065893806517124,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.03831417624521072,
+    "candidates": 0.03737422137038815
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.013597438111901283,
+    "bitwise": false,
+    "swa": 0.013946005143225193,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.049523809523809526,
+    "candidates": 0.04019138755980867
+   }
+  },
+  {
+   "layer": 21,
+   "type": "C1",
+   "step": 0,
+   "rank": 2,
+   "context": 308936,
+   "plan": {
+    "object": 128865101705104,
+    "hash": "5bca3aa6a1c64810a3054fc19f5b4ed375b759e6"
+   },
+   "noise": {
+    "out": 0.011254479177296162,
+    "bitwise": false,
+    "swa": 0.009169302880764008,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.01162033248692751,
+    "bitwise": false,
+    "swa": 0.010471205227077007,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 24,
+   "type": "C1i",
+   "step": 0,
+   "rank": 2,
+   "context": 308936,
+   "plan": {
+    "object": 128865101559808,
+    "hash": "20b9ccee6f53d5dfe999695922d23bcc78813dbf"
+   },
+   "noise": {
+    "out": 0.014151201583445072,
+    "bitwise": false,
+    "swa": 0.008267751894891262,
+    "swa_untouched_bytes": 0,
+    "topk": 0.03076923076923077,
+    "candidates": 0.0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.015173528343439102,
+    "bitwise": false,
+    "swa": 0.012273606844246387,
+    "swa_untouched_bytes": 0,
+    "topk": 0.03076923076923077,
+    "candidates": 0.0
+   }
+  },
+  {
+   "layer": 0,
+   "type": "W",
+   "step": 0,
+   "rank": 3,
+   "context": 308936,
+   "plan": {
+    "object": 125691281777120,
+    "hash": "476ce64a6600741f8583d9be44ee8581368308c0"
+   },
+   "noise": {
+    "out": 0.00874045118689537,
+    "bitwise": false,
+    "swa": 0.011210629716515541,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.00839875265955925,
+    "bitwise": false,
+    "swa": 0.009837308898568153,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 2,
+   "type": "C2s",
+   "step": 0,
+   "rank": 3,
+   "context": 308936,
+   "plan": {
+    "object": 125692047254464,
+    "hash": "884d80eb6ee9a60026ed9653bd3ae3df2d78b327"
+   },
+   "noise": {
+    "out": 0.01743360050022602,
+    "bitwise": false,
+    "swa": 0.0099166389554739,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "compressor_state": 0.0,
+    "compressor_state_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.05323193916349811,
+    "candidates": 0.0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.017006484791636467,
+    "bitwise": false,
+    "swa": 0.011777583509683609,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "compressor_state": 0.0,
+    "compressor_state_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.049523809523809526,
+    "candidates": 0.0
+   }
+  },
+  {
+   "layer": 3,
+   "type": "C2",
+   "step": 0,
+   "rank": 3,
+   "context": 308936,
+   "plan": {
+    "object": 125692049243984,
+    "hash": "6eed198c5d4b269f03d429e2d8d3d1ef71c30ec9"
+   },
+   "noise": {
+    "out": 0.008436516858637333,
+    "bitwise": false,
+    "swa": 0.011219711042940617,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.008904404006898403,
+    "bitwise": false,
+    "swa": 0.010084968991577625,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 20,
+   "type": "C1s",
+   "step": 0,
+   "rank": 3,
+   "context": 308936,
+   "plan": {
+    "object": 125692049864080,
+    "hash": "938fc4f7eae177756ad2ecc9e5cbd69ae47ba0ff"
+   },
+   "noise": {
+    "out": 0.013182622380554676,
+    "bitwise": false,
+    "swa": 0.014382066205143929,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.03831417624521072,
+    "candidates": 0.04019138755980867
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.013597438111901283,
+    "bitwise": false,
+    "swa": 0.013233557343482971,
+    "swa_untouched_bytes": 0,
+    "compressed": 0.0,
+    "compressed_untouched_bytes": 0,
+    "indexer_k": 0.0,
+    "indexer_k_untouched_bytes": 0,
+    "topk": 0.03076923076923077,
+    "candidates": 0.03831417624521072
+   }
+  },
+  {
+   "layer": 21,
+   "type": "C1",
+   "step": 0,
+   "rank": 3,
+   "context": 308936,
+   "plan": {
+    "object": 125692047373040,
+    "hash": "5bca3aa6a1c64810a3054fc19f5b4ed375b759e6"
+   },
+   "noise": {
+    "out": 0.011254479177296162,
+    "bitwise": false,
+    "swa": 0.010580922476947308,
+    "swa_untouched_bytes": 0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.01162033248692751,
+    "bitwise": false,
+    "swa": 0.012287043035030365,
+    "swa_untouched_bytes": 0
+   }
+  },
+  {
+   "layer": 24,
+   "type": "C1i",
+   "step": 0,
+   "rank": 3,
+   "context": 308936,
+   "plan": {
+    "object": 125692961750528,
+    "hash": "20b9ccee6f53d5dfe999695922d23bcc78813dbf"
+   },
+   "noise": {
+    "out": 0.014151201583445072,
+    "bitwise": false,
+    "swa": 0.009865795262157917,
+    "swa_untouched_bytes": 0,
+    "topk": 0.03831417624521072,
+    "candidates": 0.0
+   },
+   "candidate": "vllm",
+   "err": {
+    "out": 0.015173528343439102,
+    "bitwise": false,
+    "swa": 0.01501498743891716,
+    "swa_untouched_bytes": 0,
+    "topk": 0.042065009560229405,
+    "candidates": 0.0
+   }
+  }
+ ]
+}

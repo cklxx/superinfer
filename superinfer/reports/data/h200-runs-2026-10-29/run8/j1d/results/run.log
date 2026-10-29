@@ -1,0 +1,19 @@
+MEASURED_PEER_PROTOCOL_5120 per_epoch_us=24.961 T32_us=836.784 T288_us=7226.736
+MEASURED_STAMP reuse_wait ranks0-3=[18.625 18.867 19.538 19.523]
+MEASURED_STAMP copy ranks0-3=[3.347 3.348 3.344 3.344]
+MEASURED_STAMP fence_publish ranks0-3=[3.170 3.057 3.051 2.588]
+MEASURED_STAMP producer_cycle ranks0-3=[25.242 25.360 25.496 25.443]
+MEASURED_STAMP reuse_wait_polls ranks0-3=[6.000 5.000 5.000 5.000]
+MEASURED_STAMP ready_wait ranks0-3=[3.247 3.269 3.259 3.238]
+MEASURED_STAMP reduce ranks0-3=[20.751 20.824 20.806 20.480]
+MEASURED_STAMP ack ranks0-3=[0.876 0.734 0.644 0.710]
+MEASURED_STAMP consumer_cycle ranks0-3=[24.924 24.938 24.919 24.574]
+MEASURED_STAMP ready_wait_polls ranks0-3=[1.000 1.000 1.000 1.000]
+MEASURED_STAMP local_load16_dep ranks0-3=[0.164 0.164 0.164 0.164]
+MEASURED_STAMP local_acquire64 ranks0-3=[0.132 0.132 0.132 0.132]
+MEASURED_STAMP local_fence_sys ranks0-3=[0.583 0.584 0.584 0.583]
+MEASURED_STAMP peer_load16_dep ranks0-3=[0.855 0.851 0.855 0.840]
+MEASURED_STAMP peer_acquire64 ranks0-3=[0.867 0.871 0.862 0.856]
+MEASURED_STAMP peer_fence_sys ranks0-3=[0.583 0.584 0.584 0.583]
+MEASURED_FLASHINFER_ONESHOT_5120 per_epoch_us=2.606 T32_us=113.920 T288_us=781.024
+PEER_TIMING_PASS source=/workspace/out/j1d/results/peer-timing.json

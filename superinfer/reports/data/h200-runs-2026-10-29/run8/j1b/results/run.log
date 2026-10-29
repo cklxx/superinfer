@@ -1,0 +1,8 @@
+PHYSICAL_GRAPH_PASS elements=5120 epochs=1024 rank_order=bitwise
+PHYSICAL_GRAPH_PASS elements=245760 epochs=1024 rank_order=bitwise
+REUSE_HAZARD_PASS
+MUTANT_DATA_FAIL_EXPECTED: skip_reuse
+WITHHELD_ACK_PASS: parity reuse blocked
+MUTANT_FLAGGED: no_release_fence rejected by compiled PTX contract
+MEASURED_PEER_5120 median_us=86.672 p95_us=125.504 source=/workspace/out/j1b/results/physical-peer.json
+PHYSICAL_PEER_PASS

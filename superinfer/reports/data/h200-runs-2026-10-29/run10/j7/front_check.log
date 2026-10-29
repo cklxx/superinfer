@@ -1,0 +1,577 @@
+ratio 0: wo_b read back through Humming exact: True
+ratio 0: one dropped key moves mla by 2.86e-02
+ratio 0 launch 0: mla 5.88e-05 wo_a 1.09e-04 wo_b 5.90e-05 humming 3.49e-03 flashmla 5.91e-05 | end-to-end z 2.29e-04 out 6.18e-04
+ratio 0 launch 1: mla 5.88e-05 wo_a 1.09e-04 wo_b 5.90e-05 humming 3.52e-03 flashmla 5.91e-05 | end-to-end z 2.29e-04 out 6.18e-04
+ratio 0 launch 2: mla 5.88e-05 wo_a 1.09e-04 wo_b 5.90e-05 humming 3.49e-03 flashmla 5.91e-05 | end-to-end z 2.29e-04 out 6.18e-04
+ratio 0 front: qkv 2.69e-08 q 8.68e-09 kv rows 0.00e+00 mla 1.34e-05 | record bytes equal 1.000, other rows unchanged True | end-to-end orot 1.34e-05 z 1.61e-04 out 4.90e-04
+ratio 0 MEASURED vllm+planner: p10 69.44 p50 69.92 p90 70.62 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 0 MEASURED vllm: p10 45.18 p50 45.82 p90 46.56 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 0 MEASURED kernel: p10 32.19 p50 32.64 p90 33.31 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 0 MEASURED kernel early: p10 32.51 p50 33.06 p90 33.79 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 0 MEASURED vllm front+back: p10 74.78 p50 75.58 p90 76.51 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 0 MEASURED kernel+front: p10 49.92 p50 50.91 p90 51.97 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 0 MEASURED timeline (30 launches, flush memset, early_weights 0, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: key indices set      4.35    5.25    5.89 |    5.41
+  MLA: KV gathered          6.91    8.06    8.58 |    2.74
+  MLA: QK done              7.94    8.96    9.47 |    0.86
+  MLA: PV done              8.70    9.79   10.50 |    0.73
+  MLA: partials stored     11.01   12.03   12.80 |    2.11
+  MLA tasks done            0.51    0.51   13.57 |    0.46
+  combine: inputs ready    12.67   13.18   13.82 |   12.86
+  combine tasks done        0.51   15.62   16.13 |    2.42
+  wo_a weights in smem      3.84   15.62   16.13 |    0.13
+  wo_a input ready         16.26   16.38   16.64 |    0.61
+  wo_a tile done           19.97   20.48   20.74 |    3.77
+  all of z ready           20.99   21.38   22.27 |    0.89
+  wo_b weights in smem     23.04   23.94   24.58 |    2.39
+  end                      24.83   26.11   27.14 |    1.69
+  MLA tasks, the 12 CTAs running them: min / median / max 11.78 / 12.80 / 13.44
+ratio 0 MEASURED timeline (30 launches, flush memset, early_weights 1, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: key indices set      5.63    6.08    6.40 |    6.09
+  MLA: KV gathered          7.68    8.70    8.96 |    2.68
+  MLA: QK done              8.70    9.73    9.98 |    0.86
+  MLA: PV done              9.47   10.50   10.75 |    0.73
+  MLA: partials stored     11.78   12.54   13.06 |    2.06
+  MLA tasks done            0.26    0.51   13.57 |    0.34
+  combine: inputs ready    13.31   13.57   13.95 |   13.55
+  combine tasks done        0.51   16.13   16.38 |    2.44
+  wo_a weights in smem      3.84   16.26   16.38 |    0.13
+  wo_a input ready         16.64   16.64   16.77 |    0.50
+  wo_a tile done           20.22   20.74   20.99 |    3.78
+  all of z ready           21.25   21.50   22.53 |    0.92
+  wo_b weights in smem     23.30   24.06   24.96 |    2.37
+  end                      25.09   26.11   27.52 |    1.69
+  MLA tasks, the 12 CTAs running them: min / median / max 12.16 / 13.06 / 13.31
+ratio 0 MEASURED timeline (30 launches, flush memset, early_weights 0, front 1, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    0.26
+  front: qkv tiles done     0.51    9.22    9.98 |    9.25
+  front: q tiles done      17.15   18.30   21.50 |    8.57
+  MLA: key indices set     23.81   23.81   24.06 |    5.89
+  MLA: KV gathered         26.11   27.07   27.39 |    3.27
+  MLA: QK done             27.14   28.10   28.29 |    0.88
+  MLA: PV done             27.90   28.93   28.93 |    0.73
+  MLA: partials stored     29.95   30.91   31.10 |    1.95
+  MLA tasks done           17.41   18.69   31.87 |    0.28
+  combine: inputs ready    31.74   32.00   32.13 |   13.79
+  combine tasks done       17.41   34.05   34.43 |    2.25
+  wo_a weights in smem     18.43   34.18   34.56 |    0.13
+  wo_a input ready         34.69   34.82   34.82 |    0.49
+  wo_a tile done           38.40   38.78   38.91 |    3.82
+  all of z ready           39.17   39.68   40.70 |    0.88
+  wo_b weights in smem     41.47   42.24   42.88 |    2.56
+  end                      43.26   44.29   45.57 |    1.71
+  MLA tasks, the 12 CTAs running them: min / median / max 12.80 / 13.57 / 13.82
+ratio 0 MEASURED vllm+planner: p10 68.80 p50 69.31 p90 70.40 us (200 graph replays, flush read, NVIDIA H200)
+ratio 0 MEASURED vllm: p10 42.72 p50 43.23 p90 44.29 us (200 graph replays, flush read, NVIDIA H200)
+ratio 0 MEASURED kernel: p10 35.20 p50 35.81 p90 36.80 us (200 graph replays, flush read, NVIDIA H200)
+ratio 0 MEASURED kernel early: p10 35.52 p50 36.06 p90 36.80 us (200 graph replays, flush read, NVIDIA H200)
+ratio 0 MEASURED vllm front+back: p10 69.98 p50 70.75 p90 71.90 us (200 graph replays, flush read, NVIDIA H200)
+ratio 0 MEASURED kernel+front: p10 54.05 p50 54.82 p90 56.03 us (200 graph replays, flush read, NVIDIA H200)
+ratio 0 MEASURED timeline (30 launches, flush read, early_weights 0, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: key indices set      4.10    4.35    4.61 |    4.46
+  MLA: KV gathered          6.27    7.04    7.42 |    2.60
+  MLA: QK done              7.42    7.94    8.19 |    0.86
+  MLA: PV done              8.70    8.96    9.22 |    0.76
+  MLA: partials stored     11.01   11.26   12.03 |    2.34
+  MLA tasks done            0.51    0.77   12.80 |    0.86
+  combine: inputs ready    12.03   12.54   13.06 |   11.89
+  combine tasks done        0.77   16.77   16.90 |    4.22
+  wo_a weights in smem      4.61   16.90   17.15 |    0.13
+  wo_a input ready         17.15   17.34   17.41 |    0.33
+  wo_a tile done           21.25   22.02   22.27 |    4.56
+  all of z ready           22.66   23.30   23.81 |    1.18
+  wo_b weights in smem     24.58   26.11   26.62 |    2.88
+  end                      26.88   28.42   29.18 |    2.22
+  MLA tasks, the 12 CTAs running them: min / median / max 11.78 / 12.22 / 12.80
+ratio 0 MEASURED timeline (30 launches, flush read, early_weights 1, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: key indices set      4.35    4.61    4.61 |    4.65
+  MLA: KV gathered          6.66    7.17    7.42 |    2.61
+  MLA: QK done              7.68    8.19    8.45 |    0.86
+  MLA: PV done              9.22    9.22    9.22 |    0.85
+  MLA: partials stored     11.26   11.52   12.03 |    2.31
+  MLA tasks done            0.51    2.30   12.80 |    2.87
+  combine: inputs ready    12.29   12.80   13.06 |   10.16
+  combine tasks done        0.51   16.90   17.15 |    4.12
+  wo_a weights in smem      5.12   17.02   17.28 |    0.13
+  wo_a input ready         17.41   17.41   17.66 |    0.33
+  wo_a tile done           21.76   22.34   22.53 |    4.54
+  all of z ready           23.04   23.68   24.32 |    1.26
+  wo_b weights in smem     24.96   26.50   26.88 |    3.00
+  end                      27.14   28.67   29.70 |    2.19
+  MLA tasks, the 12 CTAs running them: min / median / max 11.78 / 12.29 / 12.67
+ratio 0 MEASURED timeline (30 launches, flush read, early_weights 0, front 1, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.26    7.68    8.45 |    7.66
+  front: q tiles done      15.62   16.64   20.22 |    8.58
+  MLA: key indices set     22.02   22.14   22.27 |    5.76
+  MLA: KV gathered         25.34   25.41   25.60 |    3.30
+  MLA: QK done             26.50   26.50   26.75 |    0.97
+  MLA: PV done             27.90   27.90   27.90 |    1.16
+  MLA: partials stored     30.21   30.34   30.34 |    2.16
+  MLA tasks done           16.13   16.90   31.10 |    0.29
+  combine: inputs ready    30.98   31.23   31.36 |   14.65
+  combine tasks done       16.90   35.46   35.58 |    4.38
+  wo_a weights in smem     18.94   35.58   35.84 |    0.13
+  wo_a input ready         35.84   35.84   36.10 |    0.33
+  wo_a tile done           41.09   41.47   41.47 |    5.42
+  all of z ready           42.24   43.01   43.39 |    1.48
+  wo_b weights in smem     44.80   45.95   46.34 |    3.04
+  end                      48.13   48.13   49.15 |    2.44
+  MLA tasks, the 12 CTAs running them: min / median / max 14.34 / 14.59 / 14.59
+ratio 0 MEASURED vllm+planner: p10 63.26 p50 63.52 p90 63.87 us (200 graph replays, flush none, NVIDIA H200)
+ratio 0 MEASURED vllm: p10 37.54 p50 37.89 p90 38.18 us (200 graph replays, flush none, NVIDIA H200)
+ratio 0 MEASURED kernel: p10 27.78 p50 28.19 p90 28.74 us (200 graph replays, flush none, NVIDIA H200)
+ratio 0 MEASURED kernel early: p10 27.68 p50 28.10 p90 28.51 us (200 graph replays, flush none, NVIDIA H200)
+ratio 0 MEASURED vllm front+back: p10 69.41 p50 70.11 p90 70.91 us (200 graph replays, flush none, NVIDIA H200)
+ratio 0 MEASURED kernel+front: p10 45.18 p50 45.70 p90 46.27 us (200 graph replays, flush none, NVIDIA H200)
+ratio 0 MEASURED timeline (30 launches, flush none, early_weights 0, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    0.26
+  MLA: key indices set      1.79    1.79    1.79 |    1.69
+  MLA: KV gathered          3.58    4.10    4.10 |    2.26
+  MLA: QK done              4.61    5.12    5.12 |    0.87
+  MLA: PV done              5.38    5.89    5.89 |    0.72
+  MLA: partials stored      7.68    8.19    8.96 |    2.32
+  MLA tasks done            0.51    0.51    9.73 |    0.47
+  combine: inputs ready     8.70    9.22    9.98 |    8.94
+  combine tasks done        0.51   11.26   12.03 |    2.18
+  wo_a weights in smem      1.28   11.33   12.29 |    0.13
+  wo_a input ready         12.29   12.29   12.54 |    1.06
+  wo_a tile done           15.87   16.38   16.64 |    3.78
+  all of z ready           16.90   17.41   18.05 |    0.94
+  wo_b weights in smem     18.43   19.46   20.10 |    2.08
+  end                      20.22   21.76   22.78 |    1.70
+  MLA tasks, the 12 CTAs running them: min / median / max 8.19 / 8.96 / 9.47
+ratio 0 MEASURED timeline (30 launches, flush none, early_weights 1, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    0.26
+  MLA: key indices set      1.79    1.79    1.79 |    1.71
+  MLA: KV gathered          3.58    4.10    4.10 |    2.28
+  MLA: QK done              4.61    5.12    5.12 |    0.87
+  MLA: PV done              5.38    5.89    5.89 |    0.74
+  MLA: partials stored      7.42    8.19    8.70 |    2.27
+  MLA tasks done            0.26    0.51    9.47 |    0.34
+  combine: inputs ready     8.70    9.22    9.73 |    9.11
+  combine tasks done        0.51   11.26   12.03 |    2.18
+  wo_a weights in smem      1.28   11.39   12.03 |    0.13
+  wo_a input ready         12.03   12.29   12.42 |    0.89
+  wo_a tile done           15.87   16.26   16.38 |    3.79
+  all of z ready           16.90   17.41   17.92 |    0.97
+  wo_b weights in smem     18.18   19.46   19.97 |    2.04
+  end                      20.22   21.50   22.66 |    1.70
+  MLA tasks, the 12 CTAs running them: min / median / max 7.94 / 8.70 / 9.22
+ratio 0 MEASURED timeline (30 launches, flush none, early_weights 0, front 1, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.40    7.17 |    6.02
+  front: q tiles done      13.31   14.34   16.90 |    7.83
+  MLA: key indices set     18.18   18.24   18.43 |    3.79
+  MLA: KV gathered         20.48   20.99   21.25 |    2.80
+  MLA: QK done             21.50   22.02   22.02 |    0.88
+  MLA: PV done             22.27   22.78   23.04 |    0.74
+  MLA: partials stored     24.32   25.09   25.60 |    2.15
+  MLA tasks done           13.57   14.85   26.37 |    0.29
+  combine: inputs ready    25.60   26.11   26.62 |   11.74
+  combine tasks done       13.82   27.90   28.67 |    2.21
+  wo_a weights in smem     14.34   28.16   28.93 |    0.13
+  wo_a input ready         28.93   28.93   29.18 |    0.90
+  wo_a tile done           32.64   33.02   33.28 |    3.83
+  all of z ready           33.54   34.05   34.69 |    0.99
+  wo_b weights in smem     35.07   36.22   36.86 |    2.07
+  end                      36.86   38.40   39.42 |    1.72
+  MLA tasks, the 12 CTAs running them: min / median / max 10.50 / 11.26 / 11.78
+ratio 2: wo_b read back through Humming exact: True
+ratio 2: one dropped key moves mla by 1.12e-02
+ratio 2 launch 0: mla 9.04e-05 wo_a 1.37e-04 wo_b 6.88e-07 humming 3.53e-03 flashmla 2.45e-05 | end-to-end z 2.89e-04 out 7.92e-04
+ratio 2 launch 1: mla 9.04e-05 wo_a 1.37e-04 wo_b 6.88e-07 humming 3.55e-03 flashmla 2.45e-05 | end-to-end z 2.89e-04 out 7.92e-04
+ratio 2 launch 2: mla 9.04e-05 wo_a 1.37e-04 wo_b 6.88e-07 humming 3.54e-03 flashmla 2.45e-05 | end-to-end z 2.89e-04 out 7.92e-04
+ratio 2 front: qkv 5.26e-05 q 2.47e-05 kv rows 0.00e+00 mla 5.63e-05 | record bytes equal 1.000, other rows unchanged True | end-to-end orot 8.36e-04 z 1.26e-03 out 1.66e-03
+ratio 2 MEASURED vllm+planner: p10 80.48 p50 81.22 p90 82.18 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 2 MEASURED vllm: p10 53.50 p50 54.18 p90 55.07 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 2 MEASURED kernel: p10 32.38 p50 32.83 p90 33.34 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 2 MEASURED kernel early: p10 34.27 p50 34.85 p90 35.58 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 2 MEASURED vllm front+back: p10 82.69 p50 83.62 p90 84.45 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 2 MEASURED kernel+front: p10 51.26 p50 52.22 p90 53.41 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 2 MEASURED timeline (30 launches, flush memset, early_weights 0, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    0.26
+  MLA: key indices set      2.56    4.61    5.12 |    4.69
+  MLA: KV gathered          5.12    6.66    7.94 |    2.54
+  MLA: QK done              6.14    7.68    8.96 |    0.87
+  MLA: PV done              6.91    8.45    9.73 |    0.70
+  MLA: partials stored      9.22   10.88   12.29 |    2.19
+  MLA tasks done            0.51    0.77   13.31 |    0.48
+  combine: inputs ready    11.52   13.12   13.82 |   12.74
+  combine tasks done       11.01   15.62   16.13 |    2.70
+  wo_a weights in smem     11.78   15.62   16.38 |    0.13
+  wo_a input ready         16.38   16.64   16.64 |    0.99
+  wo_a tile done           20.10   20.48   20.74 |    3.76
+  all of z ready           21.12   21.50   22.53 |    1.00
+  wo_b weights in smem     23.04   24.06   24.70 |    2.30
+  end                      25.09   26.11   27.39 |    1.71
+  MLA tasks, the 60 CTAs running them: min / median / max 9.73 / 11.71 / 13.06
+ratio 2 MEASURED timeline (30 launches, flush memset, early_weights 1, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: key indices set      4.86    6.66    7.42 |    6.91
+  MLA: KV gathered          7.42    8.96    9.98 |    2.57
+  MLA: QK done              8.45    9.86   11.01 |    0.86
+  MLA: PV done              9.22   10.62   11.78 |    0.71
+  MLA: partials stored     11.39   12.93   14.34 |    2.11
+  MLA tasks done            0.26    0.51   15.10 |    0.36
+  combine: inputs ready    13.57   15.10   15.36 |   14.85
+  combine tasks done       12.80   17.41   18.18 |    2.60
+  wo_a weights in smem     13.06   17.41   18.18 |    0.13
+  wo_a input ready         18.18   18.43   18.43 |    1.05
+  wo_a tile done           22.02   22.27   22.53 |    3.77
+  all of z ready           23.04   23.30   24.32 |    0.91
+  wo_b weights in smem     24.83   25.86   26.62 |    2.41
+  end                      26.88   27.90   29.18 |    1.70
+  MLA tasks, the 60 CTAs running them: min / median / max 12.03 / 13.57 / 15.10
+ratio 2 MEASURED timeline (30 launches, flush memset, early_weights 0, front 1, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.13    0.26
+  front: qkv tiles done     0.38    9.22    9.73 |    9.12
+  front: q tiles done      16.90   17.92   20.86 |    8.64
+  MLA: key indices set     22.53   23.30   24.06 |    5.45
+  MLA: KV gathered         25.09   26.24   27.65 |    3.24
+  MLA: QK done             26.11   27.26   28.54 |    0.88
+  MLA: PV done             26.88   28.10   29.18 |    0.72
+  MLA: partials stored     28.80   30.14   31.49 |    2.00
+  MLA tasks done           17.15   18.56   32.51 |    0.29
+  combine: inputs ready    30.98   32.51   33.02 |   14.04
+  combine tasks done       30.21   34.82   35.33 |    2.60
+  wo_a weights in smem     31.10   34.82   35.58 |    0.13
+  wo_a input ready         35.58   35.84   35.84 |    0.94
+  wo_a tile done           39.30   39.68   39.94 |    3.78
+  all of z ready           40.32   40.70   41.60 |    0.95
+  wo_b weights in smem     42.37   43.39   44.03 |    2.44
+  end                      44.16   45.38   46.59 |    1.72
+  MLA tasks, the 60 CTAs running them: min / median / max 11.52 / 12.93 / 14.46
+ratio 2 MEASURED vllm+planner: p10 78.18 p50 79.04 p90 80.13 us (200 graph replays, flush read, NVIDIA H200)
+ratio 2 MEASURED vllm: p10 51.58 p50 52.26 p90 53.28 us (200 graph replays, flush read, NVIDIA H200)
+ratio 2 MEASURED kernel: p10 34.88 p50 35.62 p90 36.58 us (200 graph replays, flush read, NVIDIA H200)
+ratio 2 MEASURED kernel early: p10 35.33 p50 35.94 p90 36.93 us (200 graph replays, flush read, NVIDIA H200)
+ratio 2 MEASURED vllm front+back: p10 78.82 p50 79.78 p90 80.70 us (200 graph replays, flush read, NVIDIA H200)
+ratio 2 MEASURED kernel+front: p10 54.34 p50 55.07 p90 56.13 us (200 graph replays, flush read, NVIDIA H200)
+ratio 2 MEASURED timeline (30 launches, flush read, early_weights 0, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: key indices set      2.82    3.84    4.61 |    3.93
+  MLA: KV gathered          5.38    5.89    7.42 |    2.50
+  MLA: QK done              6.40    6.91    8.19 |    0.87
+  MLA: PV done              7.68    7.74    8.96 |    0.74
+  MLA: partials stored      9.98   10.50   11.65 |    2.38
+  MLA tasks done            0.77    1.02   12.54 |    0.94
+  combine: inputs ready    11.52   12.54   13.06 |   11.51
+  combine tasks done       11.01   16.64   16.77 |    4.10
+  wo_a weights in smem     11.78   16.90   16.90 |    0.13
+  wo_a input ready         17.15   17.15   17.28 |    0.28
+  wo_a tile done           22.27   22.40   22.53 |    5.01
+  all of z ready           22.78   23.30   23.94 |    1.02
+  wo_b weights in smem     25.60   26.75   27.01 |    3.34
+  end                      28.67   28.80   29.95 |    2.36
+  MLA tasks, the 60 CTAs running them: min / median / max 10.75 / 11.52 / 12.54
+ratio 2 MEASURED timeline (30 launches, flush read, early_weights 1, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.13
+  MLA: key indices set      4.61    5.38    6.14 |    5.43
+  MLA: KV gathered          6.91    7.68    8.96 |    2.50
+  MLA: QK done              7.94    8.58    9.73 |    0.87
+  MLA: PV done              9.22    9.34   10.50 |    0.76
+  MLA: partials stored     11.52   12.29   13.31 |    2.37
+  MLA tasks done            0.90    3.07   13.82 |    2.90
+  combine: inputs ready    13.18   14.08   14.34 |   11.08
+  combine tasks done       12.29   17.79   17.92 |    3.75
+  wo_a weights in smem     12.80   17.92   17.92 |    0.13
+  wo_a input ready         18.18   18.18   18.43 |    0.30
+  wo_a tile done           23.30   23.55   23.55 |    5.05
+  all of z ready           24.06   24.32   25.09 |    0.92
+  wo_b weights in smem     26.75   27.65   28.42 |    3.22
+  end                      29.95   29.95   31.23 |    2.51
+  MLA tasks, the 60 CTAs running them: min / median / max 12.03 / 13.06 / 13.82
+ratio 2 MEASURED timeline (30 launches, flush read, early_weights 0, front 1, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.00
+  front: qkv tiles done     0.26    7.68    8.70 |    7.67
+  front: q tiles done      15.62   16.77   19.71 |    8.80
+  MLA: key indices set     21.50   22.02   22.78 |    5.42
+  MLA: KV gathered         24.32   25.02   26.11 |    3.06
+  MLA: QK done             25.34   26.05   27.14 |    0.88
+  MLA: PV done             26.50   26.88   27.90 |    0.74
+  MLA: partials stored     28.93   29.44   30.21 |    2.23
+  MLA tasks done           16.13   17.15   31.10 |    0.42
+  combine: inputs ready    30.46   31.23   32.00 |   14.37
+  combine tasks done       29.95   35.84   35.84 |    4.57
+  wo_a weights in smem     31.23   35.84   35.97 |    0.13
+  wo_a input ready         36.10   36.22   36.22 |    0.27
+  wo_a tile done           41.60   41.73   41.98 |    5.31
+  all of z ready           42.50   42.75   43.14 |    0.99
+  wo_b weights in smem     45.57   46.21   46.59 |    3.56
+  end                      48.26   48.64   49.41 |    2.28
+  MLA tasks, the 60 CTAs running them: min / median / max 12.67 / 13.57 / 14.34
+ratio 2 MEASURED vllm+planner: p10 68.61 p50 68.96 p90 69.41 us (200 graph replays, flush none, NVIDIA H200)
+ratio 2 MEASURED vllm: p10 43.01 p50 43.33 p90 43.68 us (200 graph replays, flush none, NVIDIA H200)
+ratio 2 MEASURED kernel: p10 29.12 p50 29.54 p90 29.86 us (200 graph replays, flush none, NVIDIA H200)
+ratio 2 MEASURED kernel early: p10 29.02 p50 29.38 p90 29.70 us (200 graph replays, flush none, NVIDIA H200)
+ratio 2 MEASURED vllm front+back: p10 79.58 p50 80.38 p90 81.28 us (200 graph replays, flush none, NVIDIA H200)
+ratio 2 MEASURED kernel+front: p10 46.94 p50 47.26 p90 47.74 us (200 graph replays, flush none, NVIDIA H200)
+ratio 2 MEASURED timeline (30 launches, flush none, early_weights 0, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    0.26
+  MLA: key indices set      1.54    2.05    2.56 |    2.06
+  MLA: KV gathered          3.58    4.10    5.12 |    2.24
+  MLA: QK done              4.61    5.12    5.89 |    0.87
+  MLA: PV done              5.38    5.89    6.66 |    0.71
+  MLA: partials stored      7.68    8.45    9.22 |    2.26
+  MLA tasks done            0.51    0.77   10.24 |    0.49
+  combine: inputs ready     8.96   10.24   10.75 |    9.74
+  combine tasks done        8.70   12.29   13.06 |    2.43
+  wo_a weights in smem      8.96   12.29   13.31 |    0.13
+  wo_a input ready         13.31   13.31   13.57 |    0.96
+  wo_a tile done           16.90   17.41   17.66 |    3.77
+  all of z ready           17.92   18.43   18.94 |    0.98
+  wo_b weights in smem     19.20   20.48   20.99 |    2.01
+  end                      21.12   22.53   23.81 |    1.71
+  MLA tasks, the 60 CTAs running them: min / median / max 8.19 / 9.22 / 9.98
+ratio 2 MEASURED timeline (30 launches, flush none, early_weights 1, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.13    0.26
+  MLA: key indices set      1.54    2.18    2.56 |    2.12
+  MLA: KV gathered          3.58    4.10    5.12 |    2.24
+  MLA: QK done              4.61    5.12    6.14 |    0.87
+  MLA: PV done              5.38    5.89    6.91 |    0.72
+  MLA: partials stored      7.68    8.45    9.47 |    2.18
+  MLA tasks done            0.26    0.51    9.98 |    0.36
+  combine: inputs ready     8.96   10.24   10.50 |    9.83
+  combine tasks done        8.70   12.29   13.06 |    2.42
+  wo_a weights in smem      8.70   12.29   13.31 |    0.13
+  wo_a input ready         13.31   13.31   13.57 |    1.08
+  wo_a tile done           16.90   17.41   17.54 |    3.79
+  all of z ready           17.92   18.30   18.94 |    0.95
+  wo_b weights in smem     19.20   20.48   20.99 |    2.03
+  end                      20.99   22.53   23.81 |    1.71
+  MLA tasks, the 60 CTAs running them: min / median / max 8.19 / 8.96 / 9.98
+ratio 2 MEASURED timeline (30 launches, flush none, early_weights 0, front 1, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    0.26
+  front: qkv tiles done     0.51    6.40    7.04 |    6.17
+  front: q tiles done      13.31   14.59   16.90 |    7.80
+  MLA: key indices set     18.18   19.20   19.71 |    5.05
+  MLA: KV gathered         20.74   21.89   22.91 |    2.93
+  MLA: QK done             21.76   22.78   23.81 |    0.88
+  MLA: PV done             22.53   23.55   24.58 |    0.72
+  MLA: partials stored     24.58   25.86   27.14 |    2.02
+  MLA tasks done           13.57   15.10   27.90 |    0.29
+  combine: inputs ready    26.37   27.90   28.42 |   13.33
+  combine tasks done       25.86   29.95   30.72 |    2.46
+  wo_a weights in smem     26.37   30.14   30.72 |    0.13
+  wo_a input ready         30.72   30.98   30.98 |    0.89
+  wo_a tile done           34.56   34.82   35.07 |    3.81
+  all of z ready           35.33   35.84   36.61 |    0.92
+  wo_b weights in smem     36.86   38.14   38.66 |    2.01
+  end                      38.91   40.19   41.22 |    1.72
+  MLA tasks, the 60 CTAs running them: min / median / max 11.01 / 12.42 / 13.57
+ratio 1: wo_b read back through Humming exact: True
+ratio 1: one dropped key moves mla by 1.10e-02
+ratio 1 launch 0: mla 1.68e-04 wo_a 2.07e-04 wo_b 5.70e-05 humming 3.49e-03 flashmla 4.73e-05 | end-to-end z 4.70e-04 out 1.00e-03
+ratio 1 launch 1: mla 1.68e-04 wo_a 2.07e-04 wo_b 5.70e-05 humming 3.49e-03 flashmla 4.73e-05 | end-to-end z 4.70e-04 out 1.00e-03
+ratio 1 launch 2: mla 1.68e-04 wo_a 2.07e-04 wo_b 5.70e-05 humming 3.50e-03 flashmla 4.73e-05 | end-to-end z 4.70e-04 out 1.00e-03
+ratio 1 front: qkv 6.63e-06 q 3.48e-05 kv rows 0.00e+00 mla 5.70e-05 | record bytes equal 1.000, other rows unchanged True | end-to-end orot 3.79e-04 z 7.87e-04 out 1.37e-03
+ratio 1 MEASURED vllm+planner: p10 80.83 p50 81.73 p90 82.72 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 1 MEASURED vllm: p10 53.47 p50 54.21 p90 55.20 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 1 MEASURED kernel: p10 32.38 p50 32.90 p90 33.66 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 1 MEASURED kernel early: p10 34.66 p50 35.17 p90 35.94 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 1 MEASURED vllm front+back: p10 82.88 p50 83.78 p90 84.83 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 1 MEASURED kernel+front: p10 51.74 p50 52.54 p90 53.66 us (200 graph replays, flush memset, NVIDIA H200)
+ratio 1 MEASURED timeline (30 launches, flush memset, early_weights 0, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: key indices set      2.82    4.42    5.12 |    4.60
+  MLA: KV gathered          5.12    6.66    7.94 |    2.62
+  MLA: QK done              6.14    7.68    8.96 |    0.87
+  MLA: PV done              6.78    8.32    9.73 |    0.70
+  MLA: partials stored      9.22   10.75   12.29 |    2.19
+  MLA tasks done            0.51    0.51   13.18 |    0.49
+  combine: inputs ready    11.52   13.06   13.57 |   12.58
+  combine tasks done       11.01   15.62   16.13 |    2.70
+  wo_a weights in smem     11.78   15.68   16.38 |    0.13
+  wo_a input ready         16.38   16.64   16.64 |    0.93
+  wo_a tile done           19.97   20.48   20.74 |    3.76
+  all of z ready           20.99   21.50   22.53 |    0.99
+  wo_b weights in smem     23.04   23.94   24.70 |    2.29
+  end                      24.83   26.11   27.39 |    1.71
+  MLA tasks, the 60 CTAs running them: min / median / max 9.86 / 11.65 / 13.06
+ratio 1 MEASURED timeline (30 launches, flush memset, early_weights 1, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    0.26
+  MLA: key indices set      5.38    6.91    7.42 |    7.13
+  MLA: KV gathered          7.68    8.96   10.50 |    2.69
+  MLA: QK done              8.70    9.98   11.52 |    0.87
+  MLA: PV done              9.47   10.75   12.29 |    0.71
+  MLA: partials stored     11.65   13.06   14.72 |    2.11
+  MLA tasks done            0.26    0.51   15.36 |    0.36
+  combine: inputs ready    13.82   15.36   15.87 |   15.10
+  combine tasks done       13.06   17.66   18.43 |    2.63
+  wo_a weights in smem     13.31   17.66   18.69 |    0.13
+  wo_a input ready         18.69   18.69   18.94 |    1.08
+  wo_a tile done           22.27   22.78   23.04 |    3.76
+  all of z ready           23.30   23.81   24.83 |    0.89
+  wo_b weights in smem     25.34   26.37   26.88 |    2.44
+  end                      27.26   28.42   29.44 |    1.70
+  MLA tasks, the 60 CTAs running them: min / median / max 12.03 / 13.70 / 15.36
+ratio 1 MEASURED timeline (30 launches, flush memset, early_weights 0, front 1, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.26    9.22    9.86 |    9.23
+  front: q tiles done      16.90   18.18   21.25 |    8.62
+  MLA: key indices set     22.78   23.55   24.32 |    5.93
+  MLA: KV gathered         25.34   26.43   27.90 |    3.33
+  MLA: QK done             26.37   27.39   28.93 |    0.88
+  MLA: PV done             27.14   28.16   29.57 |    0.72
+  MLA: partials stored     29.18   30.34   32.00 |    2.00
+  MLA tasks done           17.28   18.69   33.02 |    0.29
+  combine: inputs ready    30.98   32.77   33.28 |   14.62
+  combine tasks done       30.72   35.07   35.84 |    2.59
+  wo_a weights in smem     31.49   35.07   35.84 |    0.13
+  wo_a input ready         35.84   36.10   36.10 |    0.97
+  wo_a tile done           39.68   39.94   40.19 |    3.77
+  all of z ready           40.58   40.96   41.98 |    0.95
+  wo_b weights in smem     42.50   43.52   44.29 |    2.40
+  end                      44.54   45.82   46.85 |    1.72
+  MLA tasks, the 60 CTAs running them: min / median / max 12.03 / 13.44 / 15.10
+ratio 1 MEASURED vllm+planner: p10 78.24 p50 78.98 p90 80.19 us (200 graph replays, flush read, NVIDIA H200)
+ratio 1 MEASURED vllm: p10 51.68 p50 52.35 p90 53.54 us (200 graph replays, flush read, NVIDIA H200)
+ratio 1 MEASURED kernel: p10 35.04 p50 35.52 p90 36.32 us (200 graph replays, flush read, NVIDIA H200)
+ratio 1 MEASURED kernel early: p10 35.62 p50 36.38 p90 37.15 us (200 graph replays, flush read, NVIDIA H200)
+ratio 1 MEASURED vllm front+back: p10 78.69 p50 79.62 p90 80.64 us (200 graph replays, flush read, NVIDIA H200)
+ratio 1 MEASURED kernel+front: p10 54.46 p50 55.52 p90 56.67 us (200 graph replays, flush read, NVIDIA H200)
+ratio 1 MEASURED timeline (30 launches, flush read, early_weights 0, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.00
+  MLA: key indices set      3.07    3.84    4.35 |    3.83
+  MLA: KV gathered          5.12    5.89    7.17 |    2.58
+  MLA: QK done              6.14    6.91    8.19 |    0.87
+  MLA: PV done              7.17    7.68    8.96 |    0.72
+  MLA: partials stored      9.73   10.24   11.52 |    2.24
+  MLA tasks done            1.02    1.02   12.29 |    0.94
+  combine: inputs ready    11.26   12.29   12.80 |   11.21
+  combine tasks done       10.75   16.38   16.64 |    4.11
+  wo_a weights in smem     11.26   16.64   16.64 |    0.13
+  wo_a input ready         16.90   16.90   17.15 |    0.42
+  wo_a tile done           22.27   22.27   22.53 |    5.14
+  all of z ready           22.78   23.42   23.81 |    1.15
+  wo_b weights in smem     25.34   26.62   27.65 |    3.39
+  end                      28.03   29.18   30.21 |    2.45
+  MLA tasks, the 60 CTAs running them: min / median / max 10.24 / 11.26 / 12.29
+ratio 1 MEASURED timeline (30 launches, flush read, early_weights 1, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.00
+  MLA: key indices set      4.35    5.38    5.89 |    5.48
+  MLA: KV gathered          6.66    7.42    8.70 |    2.56
+  MLA: QK done              7.68    8.45    9.73 |    0.87
+  MLA: PV done              8.70    9.22   10.50 |    0.73
+  MLA: partials stored     11.01   11.65   12.80 |    2.16
+  MLA tasks done            0.77    2.88   13.31 |    3.13
+  combine: inputs ready    12.54   13.57   13.82 |   10.19
+  combine tasks done       11.78   17.15   17.41 |    3.83
+  wo_a weights in smem     12.54   17.41   17.54 |    0.13
+  wo_a input ready         17.66   17.66   17.92 |    0.34
+  wo_a tile done           22.78   22.91   23.04 |    4.94
+  all of z ready           23.55   24.06   24.32 |    0.95
+  wo_b weights in smem     26.24   27.39   27.65 |    3.41
+  end                      29.31   29.44   30.46 |    2.50
+  MLA tasks, the 60 CTAs running them: min / median / max 11.52 / 12.42 / 13.31
+ratio 1 MEASURED timeline (30 launches, flush read, early_weights 0, front 1, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.00
+  front: qkv tiles done     0.26    7.94    8.70 |    7.76
+  front: q tiles done      15.87   16.90   19.71 |    8.81
+  MLA: key indices set     21.50   22.27   22.78 |    5.48
+  MLA: KV gathered         24.32   24.90   26.24 |    3.15
+  MLA: QK done             25.60   25.92   27.14 |    0.88
+  MLA: PV done             26.75   27.01   27.90 |    0.74
+  MLA: partials stored     29.18   29.70   30.59 |    2.23
+  MLA tasks done           16.38   17.41   31.49 |    0.38
+  combine: inputs ready    30.72   31.49   32.26 |   14.33
+  combine tasks done       30.21   35.84   35.84 |    4.47
+  wo_a weights in smem     31.49   35.84   36.10 |    0.13
+  wo_a input ready         36.10   36.22   36.35 |    0.29
+  wo_a tile done           41.73   41.73   41.98 |    5.30
+  all of z ready           42.50   42.75   43.14 |    0.93
+  wo_b weights in smem     45.57   46.21   46.72 |    3.68
+  end                      48.51   48.64   49.41 |    2.34
+  MLA tasks, the 60 CTAs running them: min / median / max 12.54 / 13.57 / 14.59
+ratio 1 MEASURED vllm+planner: p10 71.71 p50 72.32 p90 72.96 us (200 graph replays, flush none, NVIDIA H200)
+ratio 1 MEASURED vllm: p10 45.25 p50 45.70 p90 46.30 us (200 graph replays, flush none, NVIDIA H200)
+ratio 1 MEASURED kernel: p10 29.25 p50 29.66 p90 29.98 us (200 graph replays, flush none, NVIDIA H200)
+ratio 1 MEASURED kernel early: p10 29.15 p50 29.54 p90 29.95 us (200 graph replays, flush none, NVIDIA H200)
+ratio 1 MEASURED vllm front+back: p10 79.39 p50 80.29 p90 81.22 us (200 graph replays, flush none, NVIDIA H200)
+ratio 1 MEASURED kernel+front: p10 46.88 p50 47.26 p90 47.74 us (200 graph replays, flush none, NVIDIA H200)
+ratio 1 MEASURED timeline (30 launches, flush none, early_weights 0, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    0.26
+  MLA: key indices set      1.54    2.18    2.56 |    2.17
+  MLA: KV gathered          3.58    4.35    5.12 |    2.25
+  MLA: QK done              4.61    5.12    6.02 |    0.87
+  MLA: PV done              5.38    5.89    6.66 |    0.71
+  MLA: partials stored      7.68    8.45    9.22 |    2.26
+  MLA tasks done            0.51    0.77   10.24 |    0.49
+  combine: inputs ready     8.96   10.24   10.75 |    9.84
+  combine tasks done        8.70   12.42   13.06 |    2.39
+  wo_a weights in smem      8.96   12.54   13.31 |    0.13
+  wo_a input ready         13.31   13.31   13.57 |    0.94
+  wo_a tile done           16.90   17.41   17.66 |    3.78
+  all of z ready           17.92   18.43   19.20 |    0.98
+  wo_b weights in smem     19.20   20.48   20.99 |    2.02
+  end                      21.25   22.72   23.81 |    1.71
+  MLA tasks, the 60 CTAs running them: min / median / max 8.19 / 9.22 / 10.24
+ratio 1 MEASURED timeline (30 launches, flush none, early_weights 1, front 0, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.19    0.26
+  MLA: key indices set      1.66    2.30    2.56 |    2.16
+  MLA: KV gathered          3.58    4.22    5.12 |    2.23
+  MLA: QK done              4.61    5.12    6.14 |    0.87
+  MLA: PV done              5.38    5.89    6.91 |    0.72
+  MLA: partials stored      7.68    8.45    9.47 |    2.18
+  MLA tasks done            0.26    0.51   10.24 |    0.36
+  combine: inputs ready     8.96   10.24   10.50 |    9.86
+  combine tasks done        8.70   12.29   13.06 |    2.40
+  wo_a weights in smem      8.70   12.29   13.31 |    0.13
+  wo_a input ready         13.31   13.31   13.57 |    1.05
+  wo_a tile done           16.90   17.41   17.66 |    3.79
+  all of z ready           17.92   18.43   18.94 |    0.96
+  wo_b weights in smem     19.20   20.48   20.99 |    2.07
+  end                      21.25   22.53   23.81 |    1.71
+  MLA tasks, the 60 CTAs running them: min / median / max 8.19 / 9.15 / 9.98
+ratio 1 MEASURED timeline (30 launches, flush none, early_weights 0, front 1, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    0.26
+  front: qkv tiles done     0.51    6.40    6.91 |    6.07
+  front: q tiles done      14.08   15.10   16.90 |    8.53
+  MLA: key indices set     18.30   18.94   19.71 |    4.16
+  MLA: KV gathered         20.74   21.57   22.78 |    2.94
+  MLA: QK done             21.76   22.53   23.81 |    0.88
+  MLA: PV done             22.53   23.30   24.58 |    0.72
+  MLA: partials stored     24.58   25.60   26.88 |    2.03
+  MLA tasks done           14.34   15.36   27.90 |    0.29
+  combine: inputs ready    26.37   27.65   28.42 |   12.70
+  combine tasks done       26.11   29.70   30.72 |    2.43
+  wo_a weights in smem     26.37   29.95   30.72 |    0.13
+  wo_a input ready         30.72   30.98   30.98 |    1.23
+  wo_a tile done           34.56   34.82   35.07 |    3.81
+  all of z ready           35.33   35.84   36.61 |    1.00
+  wo_b weights in smem     36.86   37.89   38.66 |    2.02
+  end                      38.66   39.94   41.22 |    1.72
+  MLA tasks, the 60 CTAs running them: min / median / max 10.62 / 11.52 / 12.80
+BACK-HALF-CHECK PASS

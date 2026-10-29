@@ -1,0 +1,13 @@
+LAMPORT_TP_BITWISE_PASS epochs=1024 rows=1,6,8 epochs_per_launch=1 vs_flashinfer=bitwise vs_rank_order=bitwise
+LAMPORT_TP_REUSE_GUARD_PASS
+MUTANT_DATA_FAIL_EXPECTED: no_reuse_guard rank0_epoch4=118.0
+MEASURED_LAMPORT_TIMING rows=1 per_launch per_epoch_us=5.090 T32_us=188.832 T288_us=1491.872
+MEASURED_LAMPORT_TIMING rows=1 in_launch per_epoch_us=5.211 T32_us=187.552 T288_us=1521.552
+MEASURED_LAMPORT_TIMING rows=1 flashinfer per_epoch_us=2.646 T32_us=110.032 T288_us=787.392
+MEASURED_LAMPORT_TIMING rows=6 per_launch per_epoch_us=6.173 T32_us=229.568 T288_us=1809.808
+MEASURED_LAMPORT_TIMING rows=6 in_launch per_epoch_us=6.392 T32_us=225.472 T288_us=1861.888
+MEASURED_LAMPORT_TIMING rows=6 flashinfer per_epoch_us=2.820 T32_us=114.688 T288_us=836.608
+MEASURED_LAMPORT_TIMING rows=8 per_launch per_epoch_us=6.936 T32_us=247.968 T288_us=2023.456
+MEASURED_LAMPORT_TIMING rows=8 in_launch per_epoch_us=6.877 T32_us=240.848 T288_us=2001.424
+MEASURED_LAMPORT_TIMING rows=8 flashinfer per_epoch_us=3.064 T32_us=119.600 T288_us=903.968
+LAMPORT_TP_PASS source=/workspace/out/m1/results/lamport-tp.json

@@ -1,0 +1,36 @@
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+MEASURED NVIDIA H200: M=6 D=6 | humming 45.0/45.6 us | ours 39.6/40.1 us | humming spread 0.0e+00 tol 1.0e-02 | humming~ref 5.46e-03 | ours~ref 1.05e-04
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+MEASURED NVIDIA H200: M=12 D=12 | humming 65.9/66.7 us | ours 50.3/51.2 us | humming spread 0.0e+00 tol 1.0e-02 | humming~ref 8.33e-05 | ours~ref 1.35e-05
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+MEASURED NVIDIA H200: M=36 D=21 | humming 91.5/92.2 us | ours 123.9/125.9 us | humming spread 0.0e+00 tol 1.0e-02 | humming~ref 4.60e-05 | ours~ref 1.80e-05
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-10-29 08:03:08 6152:6152 SyncActivityProfilerHandler.cpp:59] profiler_stop
+MEASURED NVIDIA H200: M=36 D=36 | humming 102.9/103.8 us | ours 185.8/190.7 us | humming spread 0.0e+00 tol 1.0e-02 | humming~ref 4.22e-05 | ours~ref 2.70e-05
