@@ -1805,6 +1805,23 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             empty_output = self.kv_connector.no_forward(scheduler_output)
             return self._merge_ec_connector_no_forward(scheduler_output, empty_output)
 
+        if not dummy_run and self.dspark_post_forward_graph is not None:
+            # The last post-forward replay may already have written this step's
+            # inputs and metadata.
+            prepared = self.dspark_post_forward_graph.prepared_step(
+                scheduler_output, batch_req_state, batch_desc
+            )
+            if prepared is not None:
+                assert batch_req_state is not None
+                self.dspark_post_forward_graph.run_target(
+                    prepared,
+                    scheduler_output,
+                    batch_req_state,
+                    batch_desc,
+                    dp_sync_state,
+                )
+                return None
+
         cudagraph_stats = None
         if not dummy_run:
             # Common case.
@@ -2155,6 +2172,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             )
         else:
             (sampler_output, num_sampled, num_rejected), _ = captured
+        # The captured region already stored its drafts for the next verify.
+        prepared_drafts = (
+            captured is not None
+            and self.dspark_post_forward_graph is not None
+            and self.dspark_post_forward_graph.wrote_drafts
+        )
 
         if self.pp_handler is not None:
             # Broadcast to non-last PP ranks (handles spec decode multi-token).
@@ -2277,7 +2300,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     )
             if num_spec_tokens < self.num_speculative_steps:
                 draft_tokens[:, num_spec_tokens:] = -1
-            self.req_states.draft_tokens[input_batch.idx_mapping] = draft_tokens
+            if not prepared_drafts:
+                self.req_states.draft_tokens[input_batch.idx_mapping] = draft_tokens
             if self.adaptive_verification is not None:
                 self.adaptive_verification.record_confidences(
                     self.speculator.draft_token_confidence_probs, input_batch
@@ -2288,7 +2312,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             # not have a speculator (i.e. self.speculator is None)
             self.draft_tokens_handler.set_draft_tokens(
                 input_batch,
-                self.req_states.draft_tokens[input_batch.idx_mapping, :num_spec_tokens],
+                draft_tokens[:, :num_spec_tokens]
+                if prepared_drafts
+                else self.req_states.draft_tokens[
+                    input_batch.idx_mapping, :num_spec_tokens
+                ],
             )
             if self.pp_handler is not None:
                 self.pp_handler.broadcast_drafts(
