@@ -4,12 +4,19 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 
 def capture_stats(worker):
     graph = worker.model_runner.dspark_post_forward_graph
-    return {"replays": graph.replay_count if graph is not None else 0}
+    if graph is None:
+        return {"replays": 0}
+    return {
+        "replays": graph.replay_count,
+        "prepared_steps": graph.prepared_steps,
+        "fallbacks": dict(graph.fallbacks),
+    }
 
 
 def enable_ab(worker, steps):
@@ -32,12 +39,24 @@ def main():
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--draft-attention", choices=("flash", "triton"))
     parser.add_argument(
+        "--target-graph",
+        action="store_true",
+        help="run the target forward as a FULL decode CUDA graph",
+    )
+    parser.add_argument(
+        "--prepare-next",
+        action="store_true",
+        help="SUPERINFER_DSPARK_PREPARE_NEXT=1 (needs --target-graph)",
+    )
+    parser.add_argument(
         "--ab-steps",
         type=int,
         default=0,
         help="compare this many replays with the stock path in-process",
     )
     args = parser.parse_args()
+    assert args.target_graph or not args.prepare_next
+    os.environ["SUPERINFER_DSPARK_PREPARE_NEXT"] = "1" if args.prepare_next else "0"
 
     import vllm.envs as envs
     from vllm import LLM, SamplingParams
@@ -66,7 +85,14 @@ def main():
         max_num_batched_tokens=256,
         gpu_memory_utilization=0.75,
         kv_cache_memory_bytes=512 * 1024**2,
-        enforce_eager=True,
+        enforce_eager=not args.target_graph,
+        compilation_config={
+            "mode": 0,
+            "cudagraph_mode": "FULL_DECODE_ONLY",
+            "cudagraph_capture_sizes": [6],
+        }
+        if args.target_graph
+        else None,
         per_request_spec_decode_metrics="detailed",
         seed=42,
     )
@@ -112,12 +138,13 @@ def main():
     stats = llm.collective_rpc(capture_stats)
     if enabled:
         assert stats[0]["replays"] > 0, "Capture flag fell back to the stock path"
+        if args.prepare_next:
+            assert stats[0]["prepared_steps"] > 0, "No step used prepared inputs"
     else:
         assert stats[0]["replays"] == 0
     ab = llm.collective_rpc(ab_report)[0] if args.ab_steps else None
     if ab is not None:
         steps = ab["steps"]
-        assert len(steps) == args.ab_steps, f"only {len(steps)} A/B steps ran"
         for i, step in enumerate(steps):
             assert "outputs" not in step["noise"], (
                 f"A/B step {i}: stock is noisy in {step['noise']}"
@@ -127,9 +154,15 @@ def main():
             assert not beyond, (
                 f"A/B step {i}: graph state differs beyond noise {beyond}"
             )
+        if args.prepare_next:
+            assert ab["prep"], "no prepared step ran the prep A/B"
+            for i, differ in enumerate(ab["prep"]):
+                assert not differ, f"prep A/B step {i}: prepared inputs differ {differ}"
+            print(f"PREP A/B PASS: {len(ab['prep'])} prepared steps match stock prep")
         timing = ab["timing"]
         region = {k: sorted(t[k] for t in timing)[len(timing) // 2] for k in timing[0]}
         print(f"REGION (median of {len(timing)} A/B steps): {region}")
+        assert len(steps) == args.ab_steps, f"only {len(steps)} A/B steps ran"
         noise = sorted({name for step in steps for name in step["noise"]})
         print(
             f"A/B PASS: {len(steps)} replays match the stock path in outputs and "
@@ -139,6 +172,8 @@ def main():
     record = {
         "enabled": enabled,
         "draft_attention": args.draft_attention,
+        "target_graph": args.target_graph,
+        "prepare_next": args.prepare_next,
         "ab": ab,
         "target": args.target,
         "draft": args.draft,
@@ -150,7 +185,7 @@ def main():
     if args.compare:
         reference = json.loads(args.compare.read_text())
         assert reference["enabled"] is False and enabled
-        for key in ("target", "draft", "mode", "draft_attention"):
+        for key in ("target", "draft", "mode", "draft_attention", "target_graph"):
             assert reference[key] == record[key], key
         for i, (expected, actual) in enumerate(
             zip(reference["results"], results, strict=True)
