@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+# Usage: q1_gsm8k.sh /absolute/fresh-output-dir "FLAG=1 FLAG2=1 ..." (inside the pinned
+# image, from an unpacked overlay that also holds tests/evals/gsm8k/gsm8k_eval.py).
+# Q1 accuracy gate: run-ix.sh's server without --speculative-config, three times
+# (flags off, on, off), GSM8K on each, then q1_gsm8k.py gate. Weights in HF_HOME.
+# Fails if the on run did not load the paths its flags select (MHC_SM90, ATTN_LAYER/BACK_HALF)
+# or an off run loaded them.
+export TMPDIR=/data/tmp
+set -euo pipefail
+ROOT=$(dirname "$(dirname "$(dirname "$(realpath "$0")")")")
+OUT=${1:?usage: q1_gsm8k.sh /absolute/fresh-output-dir "FLAGS"}
+ON_ENV=${2:?usage: q1_gsm8k.sh /absolute/fresh-output-dir "FLAGS"}
+EVAL=$ROOT/tests/evals/gsm8k/gsm8k_eval.py
+[[ "$OUT" = /* && ! -e "$OUT" ]] || { printf 'Use a fresh absolute output directory\n' >&2; exit 1; }
+[ -f "$EVAL" ] || { printf 'missing %s\n' "$EVAL" >&2; exit 1; }
+mkdir -p "$OUT/tmp"
+export TMPDIR="$OUT/tmp" HF_HOME=${HF_HOME:-/workspace/hf}
+export VLLM_ENGINE_READY_TIMEOUT_S=7200 VLLM_USE_RUST_FRONTEND=1 PYTHONUNBUFFERED=1
+log() { echo "$(date +%T) $*" | tee -a "$OUT/q1.log"; }
+bash "$ROOT/superinfer/align/node_check.sh" --overlay | tee "$OUT/node_check.log"
+grep -q '^ALIGN-NODE PASS' "$OUT/node_check.log"
+
+serve_and_score() {  # LABEL [ENV...]
+  local label=$1 spid
+  shift
+  log "$label: serve with env [$*]"
+  # run-ix.sh's server command minus --speculative-config
+  setsid env "$@" vllm serve deepseek-ai/DeepSeek-V4.1-Flash --host 0.0.0.0 --port 8000 \
+    --served-model-name deepseek-ai/DeepSeek-V4.1-Flash --tensor-parallel-size 4 --language-model-only \
+    --tokenizer-mode deepseek_v41 --tool-call-parser deepseek_v41 --enable-auto-tool-choice \
+    --reasoning-parser deepseek_v41 --engram-config '{"cpu_offload":true}' \
+    --max-model-len 1048576 --max-cudagraph-capture-size 64 --max-num-batched-tokens 4096 --max-num-seqs 16 \
+    --safetensors-load-strategy prefetch --disable-uvicorn-access-log > "$OUT/serve-$label.log" 2>&1 &
+  spid=$!
+  until curl -sf localhost:8000/health > /dev/null; do
+    kill -0 "$spid" 2>/dev/null || { log "$label: server died"; tail -30 "$OUT/serve-$label.log"; exit 1; }
+    sleep 10
+  done
+  log "$label: server ready"
+  python3 -I "$ROOT/superinfer/bench/q1_gsm8k.py" run --eval "$EVAL" --label "$label" \
+    --output "$OUT/$label.json" | tee -a "$OUT/q1.log"
+  # evidence the flagged paths ran: vLLM's fused all-reduce + mHC log line, processes mapping attn_back_half
+  local mhc back_half
+  mhc=$(grep -c 'Lamport all-reduce fused with mHC' "$OUT/serve-$label.log" || true)
+  back_half=$(for p in $(pgrep -s "$spid"); do grep -l attn_back_half "/proc/$p/maps" 2>/dev/null; done | wc -l)
+  log "$label: MARK mhc_all_reduce_log=$mhc back_half_procs=$back_half"
+  kill -TERM -- "-$spid"
+  wait "$spid" || true
+  for _ in $(seq 60); do
+    [ -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)" ] && break
+    sleep 5
+  done
+  log "$label: server stopped"
+  # a flag-on run on stock paths would pass the gate trivially; flag-off runs must be stock
+  local want_mhc=0 want_back_half=0
+  if [ "$label" = on ]; then
+    [[ " $* " = *" SUPERINFER_MHC_SM90=1 "* ]] && want_mhc=1
+    [[ " $* " = *" SUPERINFER_ATTN_LAYER=1 "* || " $* " = *" SUPERINFER_ATTN_BACK_HALF=1 "* ]] && want_back_half=1
+  fi
+  if (( (mhc > 0) != want_mhc || (back_half >= 4) != want_back_half || (back_half > 0 && !want_back_half) )); then
+    log "Q1-GATE FAIL: $label loaded the wrong paths (mhc_all_reduce_log=$mhc back_half_procs=$back_half," \
+      "expected mhc=$want_mhc back_half_on_4_ranks=$want_back_half)"
+    exit 1
+  fi
+}
+
+read -ra flags <<< "$ON_ENV"
+serve_and_score off_a
+serve_and_score on "${flags[@]}"
+serve_and_score off_b
+python3 -I "$ROOT/superinfer/bench/q1_gsm8k.py" gate "$OUT/off_a.json" "$OUT/off_b.json" "$OUT/on.json" \
+  | tee -a "$OUT/q1.log"
