@@ -1,0 +1,7 @@
+# 4070 Ti SUPER, 36:21, cold L2: SI_MOE_STAGES=7 SI_MOE_STAGES2=5 SI_MOE_DIAG=SI_STAMPS[,SI_NOCOMPUTE] stream_stamps.py 36:21 --free-sms 12 (ring, 1 CTA/SM on this GPU)
+== free=12 SI_STAMPS
+w13: warps 96 SMs 12  start 0.0..0.0  stream-start p50 5.1 max 5.1  end p10 157.7 p50 159.7 p90 161.8 max 164.9 us  0.371 TB/s
+w2: warps 96 SMs 12  start 183.3..183.3  stream-start p50 184.3 max 185.3  end p10 271.4 p50 272.4 p90 273.4 max 273.4 us  0.332 TB/s
+== free=12 SI_STAMPS,SI_NOCOMPUTE
+w13: warps 96 SMs 12  start 0.0..0.0  stream-start p50 4.1 max 5.1  end p10 156.7 p50 158.7 p90 160.8 max 161.8 us  0.376 TB/s
+w2: warps 96 SMs 12  start 181.2..181.2  stream-start p50 183.3 max 183.3  end p10 268.3 p50 269.3 p90 270.3 max 270.3 us  0.340 TB/s

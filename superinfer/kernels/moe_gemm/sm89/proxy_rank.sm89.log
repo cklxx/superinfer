@@ -1,0 +1,11 @@
+# 4070 Ti SUPER, cold L2, 30 samples: python superinfer/kernels/moe_gemm/proxy_time.py --free-sms N --impls make_ours make_ours_stream
+free SMs 66 of 66, samples 30
+6:6  make_ours 84.0 (min 82.9)  make_ours_stream 89.1 (min 88.1) us
+12:12  make_ours 133.1 (min 132.1)  make_ours_stream 141.3 (min 140.3) us
+36:21  make_ours 214.5 (min 212.0)  make_ours_stream 217.1 (min 215.0) us
+36:36  make_ours 331.3 (min 328.7)  make_ours_stream 343.0 (min 341.0) us
+free SMs 10 of 66, samples 30
+6:6  make_ours 148.5 (min 146.4)  make_ours_stream 150.5 (min 149.5) us
+12:12  make_ours 271.4 (min 269.3)  make_ours_stream 265.2 (min 262.1) us
+36:21  make_ours 488.4 (min 484.4)  make_ours_stream 439.3 (min 435.2) us
+36:36  make_ours 789.5 (min 781.3)  make_ours_stream 721.9 (min 715.8) us
