@@ -52,6 +52,9 @@ constexpr int kKeysAfterF1Issue = 1, kKeysAtMla = 2, kInsertAfterQbIssue = 4;
 // Bit 8: fused_wqa_wkv's tile lands in kF1Chunks parts, each a quarter of
 // every warp's K range, so warps start on the first part (SM90 staging).
 constexpr int kF1Chunked = 8, kF1Chunks = 4;
+// Bit 16: the SWA-insert CTA (G - 1) takes no wq_b tiles; the other CTAs
+// split them, so the insert runs beside wq_b instead of before its tiles.
+constexpr int kInsertNoQb = 16;
 constexpr float kLog2e = 1.4426950408889634f;
 
 constexpr int kQStride = kDim + 8;
@@ -158,7 +161,7 @@ struct Params {
   // Experiment: issue the weight copies at kernel start, before the MLA.
   int early_weights;
   // Experiments (front half), bits: kKeysAfterF1Issue, kKeysAtMla,
-  // kInsertAfterQbIssue.
+  // kInsertAfterQbIssue, kF1Chunked, kInsertNoQb.
   int variant;
   // Front half (x != nullptr): fused_wqa_wkv, q / kv RMSNorm, wq_b, the SWA
   // insert; the MLA then reads q from ws_q and applies its RoPE.
@@ -905,9 +908,12 @@ __global__ void __launch_bounds__(kThreads, 1)
   if (p.x) {
     // fused_wqa_wkv is first on the critical path: this CTA's tile into
     // shared memory now, its wq_b tiles into L2 once that tile is in.
+    // wq_b tiles over CTAs [0, Gq), stride Gq.
+    const int Gq = p.variant & kInsertNoQb ? G - 1 : G;
+    const int bq = b < Gq ? b : kQbTiles;
     auto prefetch_wqb = [&] {
       if (kStage && tid == 0)
-        for (int j = b; j < kQbTiles; j += G)
+        for (int j = bq; j < kQbTiles; j += Gq)
           prefetch_l2(p.wqb + int64_t(j) * kQbTileBytes, kQbTileBytes);
     };
     const bool f1_chunked = kStage && (p.variant & kF1Chunked);
@@ -972,14 +978,16 @@ __global__ void __launch_bounds__(kThreads, 1)
     }
     mark(p, 15);
     const bool insert = b == G - 1;
-    if (insert && !(p.variant & kInsertAfterQbIssue)) kv_insert_task(p);
+    const bool insert_late =
+        (p.variant & kInsertAfterQbIssue) && !(p.variant & kInsertNoQb);
+    if (insert && !insert_late) kv_insert_task(p);
 
     bf16* sQr = reinterpret_cast<bf16*>(smem + L::kQr);
     int qb_phase = 0;
     bool normed = false;
-    for (int j0 = b; j0 < kQbTiles; j0 += G * kQbBatch) {
+    for (int j0 = bq; j0 < kQbTiles; j0 += Gq * kQbBatch) {
       int n = 0;
-      for (int j = j0; j < kQbTiles && n < kQbBatch; j += G) ++n;
+      for (int j = j0; j < kQbTiles && n < kQbBatch; j += Gq) ++n;
       if constexpr (kStage) {
         __syncthreads();
         fence_proxy_async();
@@ -987,12 +995,11 @@ __global__ void __launch_bounds__(kThreads, 1)
           mbar_expect(&bars[3], n * kQbTileBytes);
           for (int k = 0; k < n; ++k)
             bulk_g2s(smem + L::kQbW + k * kQbTileBytes,
-                     p.wqb + int64_t(j0 + k * G) * kQbTileBytes, kQbTileBytes,
+                     p.wqb + int64_t(j0 + k * Gq) * kQbTileBytes, kQbTileBytes,
                      &bars[3]);
         }
       }
-      if (insert && j0 == b && (p.variant & kInsertAfterQbIssue))
-        kv_insert_task(p);
+      if (insert && j0 == bq && insert_late) kv_insert_task(p);
       if (!normed) {
         wait_count(p.cnt + kCntF1, kF1Tiles);
         qr_rmsnorm(sQr, p);
@@ -1003,7 +1010,7 @@ __global__ void __launch_bounds__(kThreads, 1)
         qb_phase ^= 1;
       }
       for (int k = 0; k < n; ++k) {
-        const int j = j0 + k * G;
+        const int j = j0 + k * Gq;
         const uint8_t* tile = kStage ? smem + L::kQbW + k * kQbTileBytes
                                      : p.wqb + int64_t(j) * kQbTileBytes;
         if (k) __syncthreads();

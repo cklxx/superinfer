@@ -219,7 +219,8 @@ def launch(
     front half; same output) moves the MLA CTAs' first key resolve: bit 1
     after their fused_wqa_wkv copy issue, bit 2 to the MLA itself; bit 4
     runs the SWA insert after its CTA issues its wq_b copies; bit 8 lands
-    fused_wqa_wkv's tile in four parts the warps start on (SM90).
+    fused_wqa_wkv's tile in four parts the warps start on (SM90); bit 16
+    gives the insert CTA no wq_b tiles.
 
     ``front`` = (hidden_states, packed fused_wqa_wkv, packed wq_b, q_norm
     weight, kv_norm weight, eps, slot_mapping) runs the front half too, with

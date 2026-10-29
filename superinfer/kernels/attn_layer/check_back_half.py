@@ -522,10 +522,14 @@ def time_graph(fn, flush, n):
 
 def check_variants(inp, packed, fa, variants) -> bool:
     """Each ``variant`` with the front half gives bitwise the output and SWA
-    cache of variant 0."""
+    cache of variant 0, from a NaN-filled workspace each time (a stage that
+    skipped work would read the previous launch's results)."""
     t, dev = inp["T"], inp["q"].device
+    ws = bh._workspace(dev)
     got = {}
     for v in (0, *variants):
+        ws.f32.fill_(float("nan"))
+        ws.bf16.fill_(float("nan"))
         cache = inp["swa_cache"].clone()
         out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=dev)
         args = kernel_args(dict(inp, swa_cache=cache))
@@ -680,7 +684,10 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None, variant=0)
     cta = np.nanmedian(at, axis=0)
     roles = []
     for b in range(n_sm):
-        r = [f"wq_b x{len(range(b, bh.HEADS * bh.HEAD_DIM // 16, n_sm))}"]
+        gq = n_sm - 1 if variant & 16 else n_sm
+        r = [
+            f"wq_b x{len(range(b, bh.HEADS * bh.HEAD_DIM // 16, gq)) if b < gq else 0}"
+        ]
         if b < bh.QKV // 16:
             r.append("F1")
         if b < n_mla:
