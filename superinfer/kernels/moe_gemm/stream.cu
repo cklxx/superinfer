@@ -152,18 +152,24 @@ __device__ __forceinline__ void cp_wait() {
   asm volatile("cp.async.wait_group %0;" ::"n"(kN) : "memory");
 }
 
-// Lane (g, c) holds rows 16i+g (+8) x tokens 2c, 2c+1 of a 64-row unit.
+// Lane (g, c) holds rows 16i+g (+8) x tokens 2c, 2c+1 of a 64-row unit;
+// only live tokens are stored (the sums never read the others).
 __device__ __forceinline__ void store_partial(float* p,
                                               const float (&acc)[4][4],
-                                              float f0, float f1) {
+                                              float f0, float f1, int tokens) {
   const int lane = threadIdx.x & 31, g = lane / 4, c = lane % 4;
+  const bool live0 = 2 * c < tokens, live1 = 2 * c + 1 < tokens;
 #pragma unroll
   for (int i = 0; i < 4; ++i) {
     const int row = i * 16 + g;
-    p[(2 * c) * kFragRows + row] = acc[i][0] * f0;
-    p[(2 * c + 1) * kFragRows + row] = acc[i][1] * f1;
-    p[(2 * c) * kFragRows + row + 8] = acc[i][2] * f0;
-    p[(2 * c + 1) * kFragRows + row + 8] = acc[i][3] * f1;
+    if (live0) {
+      p[(2 * c) * kFragRows + row] = acc[i][0] * f0;
+      p[(2 * c) * kFragRows + row + 8] = acc[i][2] * f0;
+    }
+    if (live1) {
+      p[(2 * c + 1) * kFragRows + row] = acc[i][1] * f1;
+      p[(2 * c + 1) * kFragRows + row + 8] = acc[i][3] * f1;
+    }
   }
 }
 
@@ -314,7 +320,7 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
                x_slab(xs, 2 * grp + 1, lane), sc);
 #endif
     if (++grp == kChunkGroups || i == end - 1) {
-      store_partial(piece, acc, f0, f1);
+      store_partial(piece, acc, f0, f1, tokens);
       piece += kPartial;
       grp = 0;
 #pragma unroll
@@ -382,11 +388,11 @@ __global__ void __launch_bounds__(kThreads)
 // whole.
 template <typename Id, int kS>
 __global__ void __launch_bounds__(kThreads, SI_MINB)
-    w2_ring(const Id* __restrict__ topk_ids, int slots, int num_experts,
-            const uint4* __restrict__ w2, const uint2* __restrict__ s2,
-            int k_pad, const uint4* __restrict__ hfrag,
-            float* __restrict__ part, int unit_slots, int hidden,
-            float yscale) {
+    w2_ring(const Id* __restrict__ topk_ids, int slots, int tokens,
+            int num_experts, const uint4* __restrict__ w2,
+            const uint2* __restrict__ s2, int k_pad,
+            const uint4* __restrict__ hfrag, float* __restrict__ part,
+            int unit_slots, int hidden, float yscale) {
   static_assert(kS >= 2, "ring needs two stages");
   STAMP(const unsigned long long t_start = gtimer();)
   pdl_trigger();
@@ -491,7 +497,7 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     tile_group(acc, w0, w1, make_uint2(xv.x, xv.y), make_uint2(xv.z, xv.w), sc);
 #endif
     if (++grp == kInterGroups || i == end - 1) {
-      store_partial(piece, acc, yscale, yscale);
+      store_partial(piece, acc, yscale, yscale, tokens);
       piece += kPartial;
       grp = 0;
 #pragma unroll
@@ -659,7 +665,7 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
     c = config(grid2);
     c.dynamicSmemBytes = kRing2Bytes;
     C10_CUDA_CHECK(cudaLaunchKernelEx(
-        &c, k2, ids, slots, int(num_experts),
+        &c, k2, ids, slots, tokens, int(num_experts),
         reinterpret_cast<const uint4*>(w2.data_ptr()),
         reinterpret_cast<const uint2*>(s2.data_ptr()), k_pad,
         reinterpret_cast<const uint4*>(hfrag.data_ptr()),
