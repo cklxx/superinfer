@@ -1,0 +1,6 @@
+shift 4: 59040 (window, layer) pairs, mean D prev 21.91 next 21.92, hit rate 0.607 of next experts, 0.608 of prev set reused
+  prefetch prev set, per step: useful 2503 MB (619 us off the chain), wasted 1617 MB (400 us of extra HBM time)
+shift 6: 58560 (window, layer) pairs, mean D prev 21.91 next 21.92, hit rate 0.437 of next experts, 0.437 of prev set reused
+  prefetch prev set, per step: useful 1801 MB (446 us off the chain), wasted 2319 MB (574 us of extra HBM time)
+shift 12: 57120 (window, layer) pairs, mean D prev 21.90 next 21.94, hit rate 0.405 of next experts, 0.405 of prev set reused
+  prefetch prev set, per step: useful 1669 MB (413 us off the chain), wasted 2448 MB (606 us of extra HBM time)

@@ -1,0 +1,2 @@
+idle HBM at C=inf 245.5 us; x0.437 = 107.3 us
+C=0 -> C=16: 177.0 us; C=0 -> C=50: 199.1; floor_model 2608.0 -> C=50: 144.2
