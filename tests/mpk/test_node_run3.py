@@ -53,12 +53,23 @@ def run3(tmp_path: Path, *args: str, **env: str) -> tuple[subprocess.CompletedPr
     return done, {r[0]: r[1] for r in rows}
 
 
+@pytest.mark.parametrize(("verdict", "code", "expected"), [("PASS", 0, "PASS"), ("SKIP", 0, "SKIP"), ("PASS", 7, "FAIL"), ("SKIP", 7, "FAIL")])
+def test_nonzero_exit_overrides_success_or_skip_verdict(tmp_path, verdict, code, expected):
+    done, status = run3(tmp_path, NODE_RUN3_STEPS="accept collect", NODE_RUN3_TIMEOUT_S="3",
+                        NODE_RUN_ACCEPT=f"echo 'DSPARK-ACCEPT: {verdict} fixture'; exit {code}",
+                        NODE_RUN_COLLECT=STUBS["NODE_RUN_COLLECT"])
+    assert status == {"accept": expected, "collect": "PASS"}, done.stdout
+    assert done.returncode == int(code != 0), done.stdout
+    if code:
+        assert f"exit {code}; DSPARK-ACCEPT: {verdict} fixture" in done.stdout
+
+
 def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_step(tmp_path):
     done, status = run3(tmp_path, NODE_RUN3_TIMEOUT_S="3", NODE_RUN3_BUDGET_MIN="65", **STUBS)
     assert status == {"setup": "PASS", "selftest": "PASS", "alpha": "FAIL", "alpha-split": "PASS", "rank-cache": "PASS",
                       "ref-l2": "PASS", "ref-l4": "TIMEOUT", "index-fp4": "SKIP", "accept": "PASS", "ref-full": "SKIP", "hop": "PASS", "profile": "PASS",
                       "bench": "PASS", "dspark": "PASS", "dspark-k": "PASS", "dspark-profile": "PASS", "prefill-skip": "SKIP",
-                      "bench-tile512": "PASS", "bench-ep": "PASS", "profile-prefetch": "PASS", "bench-local": "PASS",
+                      "bench-tile512": "PASS", "bench-ep": "PASS", "profile-prefetch": "PASS", "bench-local": "FAIL",
                       "ref-engram": "PASS", "collect": "PASS"}
     assert ("NODE-RUN3: plan 427 min estimated with the budget-gated prefill-skip, bench-tile512, ref-full, "
             "profile-prefetch, bench-local, 272 without") in done.stdout
@@ -72,7 +83,7 @@ def test_a_fail_and_a_timeout_do_not_stop_the_plan_and_the_summary_names_every_s
     assert "REFERENCE-CHECK: PASS 2 layers, MPK_ALLREDUCE=oneshot" in done.stdout  # NVLS no, P2P atomics all pairs
     assert "NVSHMEM-SELFTEST: PASS 4 PEs, root 11" in done.stdout  # mpirun may run as root in every step
     assert done.returncode == 1
-    assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 18 PASS, 1 FAIL, 1 TIMEOUT, 3 SKIP of 23 steps")
+    assert done.stdout.strip().splitlines()[-1].startswith("NODE-RUN3: 17 PASS, 2 FAIL, 1 TIMEOUT, 3 SKIP of 23 steps")
 
 
 def test_without_the_nvshmem_self_test_pass_the_megakernel_steps_are_skipped_by_name(tmp_path):
@@ -82,10 +93,10 @@ def test_without_the_nvshmem_self_test_pass_the_megakernel_steps_are_skipped_by_
     assert [k for k, v in status.items() if v == "SKIP"] == ["dspark", "dspark-k", "dspark-profile", "prefill-skip", "bench", "bench-ep", "profile",
                                                              "ref-l2", "ref-l4", "index-fp4", "bench-tile512", "ref-full",
                                                              "profile-prefetch", "ref-engram"]
-    assert status["bench-local"] == "PASS" and status["collect"] == "PASS" and status["accept"] == "PASS"
+    assert status["bench-local"] == "FAIL" and status["collect"] == "PASS" and status["accept"] == "PASS"
     assert f"accept.log {tmp_path}/ref-check/runs/accept-x " in done.stdout  # the PULL line: accept.json's directory
     assert f"STEP 11 bench: SKIP in 0 min (est 25): needs NVSHMEM-SELFTEST: PASS (the P2P-only megakernel traps without " \
-           f"P2P atomics); step 2: {line}" in done.stdout
+           f"P2P atomics); step 2: exit 1; {line}" in done.stdout
 
 
 def _four_sm90_cards() -> bool:
@@ -103,9 +114,9 @@ def test_unstubbed_setup_and_benches_go_through_node_run_and_fail_by_name_withou
     done, status = run3(tmp_path, "--cpu", **stubs)
     assert (status["setup"], status["bench"], status["bench-local"]) == ("FAIL", "FAIL", "FAIL")
     lines = {line.split(":")[0]: line for line in done.stdout.splitlines() if " min (est " in line}
-    assert "(est 25): NODE-RUN four: FAIL T+30 gate: setup exited 1" in lines["STEP 1 setup"]
-    assert "(est 25): NODE-RUN four: FAIL bench: BENCH-eight-W4A8: FAIL" in lines["STEP 11 bench"]
-    assert "(est 25): BENCH-eight-W4A8: FAIL" in lines["STEP 21 bench-local"]
+    assert "(est 25): exit 1; NODE-RUN four: FAIL T+30 gate: setup exited 1" in lines["STEP 1 setup"]
+    assert "(est 25): exit 1; NODE-RUN four: FAIL bench: BENCH-eight-W4A8: FAIL" in lines["STEP 11 bench"]
+    assert "(est 25): exit 1; BENCH-eight-W4A8: FAIL" in lines["STEP 21 bench-local"]
 
 
 def test_run5_runs_its_nine_steps_in_plan_order_with_both_prompt_sets(tmp_path):
