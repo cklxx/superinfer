@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One node-side command for a multi-card stage: setup to NODE-PREFLIGHT: PASS, then the capped bench, then the
 # evidence check, all into one run directory. The launch guard's abort points are enforced by wall clock from the
-# boot (NODE_T0): the initial T+30 setup deadline scales with measured download rate (node_setup.py), and the
+# boot (NODE_T0): setup has an attempt-relative estimate under an absolute ceiling (node_setup.py), and the
 # bench is capped so its verdict line exists by T+120 (unchanged; use --setup-only for a slower setup).
 # The last line is `NODE-RUN <stage>: PASS <run dir>` or `NODE-RUN <stage>: FAIL <why>`.
 #
@@ -20,12 +20,13 @@
 # a node); NODE_RUN_HANG_S [600] and NODE_RUN_POLL_S [10] time the hang watch; BENCH_WARMUP [2].
 # Setup, by default: the snapshot download in the background (when REL does not hold 48 shards; hf_xet
 # high-performance, else hf_transfer), then node-bootstrap.sh --stage STAGE, then, once the download has ended,
-# node-preflight.sh REL. DOWNLOAD_RATE_S [60] samples the default route's /proc/net/dev rx bytes. The first
-# sample sets the boot-relative setup deadline to max(30, ceil(510286023000 / MB/s / 60e6) + 15) minutes,
-# bounded by NODE_SETUP_MAX_MIN [120]. Samples must meet ceil(payload / (ceiling - allowance) / 60e6) MB/s,
-# not a fraction of the first sample's noisy rate. DOWNLOAD_MIN_MBS overrides this floor; NODE_SETUP_MIN fixes
-# the deadline instead of measuring it; NODE_SETUP_ALLOWANCE_MIN [15] is the non-download allowance.
-# No sample retains the T+30 guard.
+# node-preflight.sh REL. DOWNLOAD_RATE_S [60] samples the default route's /proc/net/dev rx bytes. Adaptive setup
+# starts with 30 minutes from this attempt's start minute; each sample may extend it to attempt start plus
+# ceil(510286023000 / MB/s / 60e6) + NODE_SETUP_ALLOWANCE_MIN [15], capped at absolute NODE_SETUP_MAX_MIN [120].
+# This full-payload MODEL is conservative on retries, not verified-byte progress: RX includes other traffic.
+# The default floor fits the full payload into the attempt's remaining ceiling window after allowance (at least
+# one minute). DOWNLOAD_MIN_MBS overrides this floor. NODE_SETUP_MIN instead fixes the boot-relative deadline.
+# Faster/repeated samples never shorten or slide the deadline; no sample keeps the attempt's initial budget.
 # These limits do not extend the run's billing/destroy deadline. NODE_RUN_DOWNLOAD, NODE_RUN_BOOTSTRAP and
 # NODE_RUN_RX (a command printing an rx byte count) stand in for the download, bootstrap and counter in tests.
 set -uo pipefail
@@ -142,11 +143,15 @@ s("deepseek-ai/DeepSeek-V4.1-Flash-1017", revision="1bae0e1088993b9b82de08f59de5
 if [[ "$ONLY" == bench ]]; then
   echo "STEP setup: skipped (--bench-only)"
 else
-  SETUP_MIN=${NODE_SETUP_MIN:-$SETUP_MIN}
+  SETUP_MIN=${NODE_SETUP_MIN-$SETUP_MIN}
   [[ "$SETUP_MIN" =~ ^[1-9][0-9]*$ ]] || verdict FAIL 'NODE_SETUP_MIN must be positive; rate not measured'
-  budget=$(left "$SETUP_MIN")
-  (( budget > 0 )) || verdict FAIL "T+$SETUP_MIN passed before setup started: no NODE-PREFLIGHT: PASS; destroy the instance; rate not measured"
-  echo "STEP setup: initially until T+$SETUP_MIN ($budget s); measured rate adjusts the deadline"
+  if [[ ${NODE_SETUP_MIN+x} ]]; then
+    budget=$(left "$SETUP_MIN")
+    (( budget > 0 )) || verdict FAIL "T+$SETUP_MIN passed before setup started: no NODE-PREFLIGHT: PASS; destroy the instance; rate not measured"
+    echo "STEP setup: initially until T+$SETUP_MIN ($budget s); explicit boot-relative deadline"
+  else
+    echo "STEP setup: adaptive attempt-relative initial $SETUP_MIN min; absolute ceiling T+${NODE_SETUP_MAX_MIN:-120}"
+  fi
   export -f setup_default rate_watch; export STAGE CPU REL RUN
   python3 scripts/node_setup.py --start "$T0" --initial "$SETUP_MIN" --rate "$RUN/download.rate" \
     --state "$RUN/setup.budget" -- bash -c "${NODE_RUN_SETUP:-setup_default}" > "$RUN/setup.log" 2>&1; rc=$?

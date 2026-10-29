@@ -1,9 +1,9 @@
-"""Own the setup process group and its rate-adjusted, boot-relative deadline.
+"""Own setup and its bounded attempt-relative estimate, retaining the original boot clock.
 
-The first measured download sample replaces the initial launch-guard deadline.
-Later samples enforce a floor without extending it. No sample keeps the original
-30-minute guard. Snapshot bytes are from docs/reports/g0-storage-map.md; 15 minutes
-of non-download allowance and a 120-minute ceiling are policy, not measurements.
+Adaptive estimates use the entire payload at each observed rate, anchored to the
+attempt's start minute, never to the latest sample. RX includes unrelated traffic:
+this is a conservative MODEL, not verified-byte progress. Slowdowns may extend the
+estimate, never past the absolute ceiling; fixed NODE_SETUP_MIN stays boot-relative.
 """
 
 from __future__ import annotations
@@ -46,7 +46,12 @@ def main() -> int:
         floor = positive("DOWNLOAD_MIN_MBS", 1) if "DOWNLOAD_MIN_MBS" in os.environ else None
         if maximum <= allowance or (fixed is not None and fixed > maximum):
             raise ValueError("NODE_SETUP_MAX_MIN must exceed the allowance and cover NODE_SETUP_MIN")
-        minutes = fixed or min(args.initial, maximum)
+        attempt = max(0, int((time.time() - args.start) // 60))
+        minutes = fixed or min(maximum, attempt + args.initial)
+        available = maximum - attempt - allowance
+        if floor is None:
+            window = maximum - allowance if fixed is not None else max(1, available)
+            floor = math.ceil(SNAPSHOT_BYTES / (window * 60e6))
         if not command:
             raise ValueError("no setup command")
     except ValueError as exc:
@@ -89,14 +94,17 @@ def main() -> int:
             if sample and sample != previous:
                 previous = sample
                 rate = int(sample.split()[1])  # sample epoch, integer decimal MB/s
-                if first:
-                    if fixed is None:
-                        minutes = min(maximum, max(args.initial, math.ceil(SNAPSHOT_BYTES / max(rate, 1) / 60e6) + allowance))
-                    if floor is None:
-                        # Require the payload to fit the ceiling, not a fraction of a noisy first sample.
-                        floor = math.ceil(SNAPSHOT_BYTES / ((maximum - allowance) * 60e6))
-                    first = False
-                    print(f"SETUP budget: rate {rate} MB/s, floor {floor} MB/s, deadline T+{minutes} min, ceiling T+{maximum}", flush=True)
+                before = minutes
+                if fixed is None:
+                    estimate = attempt + math.ceil(SNAPSHOT_BYTES / max(rate, 1) / 60e6) + allowance
+                    minutes = min(maximum, max(minutes, estimate))
+                if first or minutes != before:
+                    print(
+                        f"SETUP budget: rate {rate} MB/s, floor {floor} MB/s, deadline T+{minutes} min, ceiling T+{maximum}; "
+                        f"MODEL full payload from attempt T+{attempt}, not verified-byte progress",
+                        flush=True,
+                    )
+                first = False
                 save()
                 if rate < floor:
                     fail(f"{rate} < {floor} MB/s: destroy the instance")

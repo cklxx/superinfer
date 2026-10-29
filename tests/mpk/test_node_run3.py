@@ -158,7 +158,7 @@ def test_calib_runs_topology_first_and_the_r1_profile_before_the_gated_prefill_s
 def test_real_setup_uses_the_adaptive_ceiling_not_the_old_35_minute_cap(tmp_path):
     done, status = run3(tmp_path, NODE_RUN3_STEPS="setup", NODE_T0=str(int(time.time()) - 30 * 60 + 6),
                         NODE_RUN_DOWNLOAD="sleep 8; exit 7", NODE_RUN_BOOTSTRAP="true", DOWNLOAD_RATE_S="1",
-                        NODE_RUN_RX="echo $(( $(date +%s%N) / 100 * 14 ))", NODE_SETUP_MAX_MIN="100")
+                        NODE_RUN_RX="echo $(( $(date +%s%N) / 100 * 14 ))", NODE_SETUP_MAX_MIN="100", DOWNLOAD_MIN_MBS="100")
     assert status == {"setup": "FAIL"}
     assert "outer ceiling T+100 min + 30 s" in done.stdout
     line = next(s for s in done.stdout.splitlines() if s.startswith("STEP 1 setup: T+"))
