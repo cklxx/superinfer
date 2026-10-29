@@ -49,6 +49,11 @@ def main() -> None:
         for r in plan["steps"]
         if r["name"] in {f"{s}-k{k}" for s in ("agent", "code", "mixed") for k in (4, 5)}
     )
+    skip = next(r for r in plan["steps"] if r["name"] == "skip-compare")
+    assert skip["command"].count("scripts/prefill_skip_ab.py") == 4
+    assert skip["command"].index("scripts/run7-draft-rows.py") > skip["command"].rindex("scripts/prefill_skip_ab.py")
+    assert "RUN6_K5_RESULT:?" in skip["command"] and "RUN6_PROMPTS:?" in skip["command"]
+    assert (skip["estimate_min"], skip["cap_min"]) == (1, 2)
     for row in plan["steps"]:
         check = invoke("bash", "-n", "-c", row["command"])
         assert check.returncode == 0, (row["name"], check.stderr)

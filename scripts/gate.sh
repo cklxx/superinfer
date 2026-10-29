@@ -138,6 +138,8 @@ run tree-G3 '^TREE G3 0 ' tree_g3
 run tree-G4 '^TREE G4 0 ' tree_g4
 run ruff-core '^RUFF-CORE: PASS ' "$PY" scripts/ruff_core.py
 run harness-launch '^HARNESS-LAUNCH: PASS ' "$PY" scripts/harness_launch.py
+run run7-draft-rows '^RUN7-DRAFT-ROWS-CHECK: PASS [1-9][0-9]* subprocess cases; synthetic results only$' \
+  "$PY" -I scripts/run7-draft-rows-check.py
 COMPILE_ENV=${GATE_COMPILE_ENV:-/data/tmp/si-rank0/env.sh}
 harness_builds() (  # keep the compile environment out of the later checks
   # shellcheck disable=SC1090
