@@ -520,12 +520,32 @@ def time_graph(fn, flush, n):
     return us[n // 10], us[n // 2], us[n * 9 // 10]
 
 
+def check_variants(inp, packed, fa, variants) -> bool:
+    """Each ``variant`` with the front half gives bitwise the output and SWA
+    cache of variant 0."""
+    t, dev = inp["T"], inp["q"].device
+    got = {}
+    for v in (0, *variants):
+        cache = inp["swa_cache"].clone()
+        out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+        args = kernel_args(dict(inp, swa_cache=cache))
+        bh.launch(None, *args[1:], *packed, out, front=fa, variant=v)
+        got[v] = (out, cache)
+    torch.accelerator.synchronize()
+    same = {v: all(torch.equal(a, b) for a, b in zip(got[v], got[0])) for v in variants}
+    print(
+        f"ratio {inp['ratio']} variants, bitwise vs 0: "
+        + " ".join(f"v{v} {e}" for v, e in same.items())
+    )
+    return all(same.values())
+
+
 def kernel_args(inp):
     args = [inp[k] for k in ("q", "swa_cache", "swa_idx", "swa_len", "compressed")]
     return args + [inp[k] for k in ("sink", "scale", "positions", "cos_sin")]
 
 
-def time_chains(inp, wo_b, packed, samples, ratio, flush_mode, fr=None):
+def time_chains(inp, wo_b, packed, samples, ratio, flush_mode, fr=None, variants=()):
     from vllm.v1.attention.ops.flashmla import get_mla_metadata
 
     dev = inp["q"].device
@@ -551,6 +571,10 @@ def time_chains(inp, wo_b, packed, samples, ratio, flush_mode, fr=None):
         runs["kernel+front"] = lambda: bh.launch(
             None, *args[1:], *packed, out, front=fa
         )
+        for v in variants:
+            runs[f"kernel+front v{v}"] = lambda v=v: bh.launch(
+                None, *args[1:], *packed, out, front=fa, variant=v
+            )
     for name, fn in runs.items():
         p10, p50, p90 = time_graph(fn, flush, samples)
         print(
@@ -582,11 +606,12 @@ MARKS = (
 )
 
 
-def timeline(inp, packed, runs, ratio, flush_mode, early, front=None):
+def timeline(inp, packed, runs, ratio, flush_mode, early, front=None, variant=0):
     """Each CTA's stage marks over ``runs`` launches: per mark, the median over
     launches of the earliest / median / latest CTA, in us after the earliest
     start, plus the per-CTA clock64 time since the previous mark; and the
-    MLA time of the CTAs that ran MLA tasks."""
+    MLA time of the CTAs that ran MLA tasks. With the front half, also the
+    latest CTAs at the front marks and what each of them holds."""
     import numpy as np
 
     dev = inp["q"].device
@@ -602,7 +627,16 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None):
         prof.fill_(-1)
         flush()
         q = None if front else args[0]
-        bh.launch(q, *args[1:], *packed, out, prof, early_weights=early, front=front)
+        bh.launch(
+            q,
+            *args[1:],
+            *packed,
+            out,
+            prof,
+            early_weights=early,
+            front=front,
+            variant=variant,
+        )
         torch.accelerator.synchronize()
         pr = prof.cpu().numpy().astype(np.float64)[:, order]
         pr[pr < 0] = np.nan
@@ -620,6 +654,7 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None):
     print(
         f"ratio {ratio} MEASURED timeline ({runs} launches, flush {flush_mode}, "
         f"early_weights {int(early)}, front {int(front is not None)}, "
+        f"variant {variant}, "
         f"{torch.cuda.get_device_name()}; us, "
         "median over launches)"
     )
@@ -637,6 +672,28 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None):
         f"  MLA tasks, the {mla.shape[1]} CTAs running them: min / median / max "
         + " / ".join(f"{np.nanmedian(f(mla, axis=1)):.2f}" for f in reduce)
     )
+    if front is None:
+        return
+    # Per CTA, median over launches; roles from back_half.cu's task layout.
+    cta = np.nanmedian(at, axis=0)
+    roles = []
+    for b in range(n_sm):
+        r = [f"wq_b x{len(range(b, bh.HEADS * bh.HEAD_DIM // 16, n_sm))}"]
+        if b < bh.QKV // 16:
+            r.append("F1")
+        if b < n_mla:
+            r.append("MLA")
+        if b == n_sm - 1:
+            r.append("KV insert")
+        roles.append(" ".join(r))
+    for mark in (15, 16):
+        col = cta[:, order.index(mark)]
+        late = np.argsort(-np.nan_to_num(col, nan=-1.0))[:6]
+        print(
+            f"  {dict(MARKS)[mark]}: MLA CTAs median {np.nanmedian(col[:n]):.2f}, "
+            f"others {np.nanmedian(col[n:]):.2f}; latest: "
+            + "; ".join(f"CTA {b} {col[b]:.2f} ({roles[b]})" for b in late)
+        )
 
 
 def rel(a, b):
@@ -665,9 +722,13 @@ def main() -> int:
     ap.add_argument("--samples", type=int, default=200)
     ap.add_argument("--timeline", type=int, default=0, help="launches to mark")
     ap.add_argument(
+        "--variants", default="", help="comma list of front-half launch variants"
+    )
+    ap.add_argument(
         "--flush", default="memset", help="comma list of memset, read, none"
     )
     args = ap.parse_args()
+    variants = [int(v) for v in args.variants.split(",") if v]
     dev = torch.device("cuda")
     ok = True
     for ratio in (0, 2, 1):
@@ -725,13 +786,15 @@ def main() -> int:
             fr = make_front(inp, ratio + 11, dev)
             fa = front_args(fr)
             ok &= check_front(inp, packed, fr, fa, args.tol, args.tol_front)
+            if variants:
+                ok &= check_variants(inp, packed, fa, variants)
         for mode in args.flush.split(","):
             if args.flashmla:
-                time_chains(inp, wo_b, packed, args.samples, ratio, mode, fr)
+                time_chains(inp, wo_b, packed, args.samples, ratio, mode, fr, variants)
             for early in (False, True) if args.timeline else ():
                 timeline(inp, packed, args.timeline, ratio, mode, early)
-            if args.timeline and fa is not None:
-                timeline(inp, packed, args.timeline, ratio, mode, False, fa)
+            for v in (0, *variants) if args.timeline and fa is not None else ():
+                timeline(inp, packed, args.timeline, ratio, mode, False, fa, v)
     print(f"BACK-HALF-CHECK {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 

@@ -207,6 +207,7 @@ def launch(
     out: torch.Tensor,
     prof: torch.Tensor | None = None,
     early_weights: bool = False,
+    variant: int = 0,
     front: tuple | None = None,
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
@@ -214,7 +215,10 @@ def launch(
     returns the unreduced bf16 [T, 5120]. ``prof``, int64 [num_SMs, 17, 2],
     receives each CTA's (globaltimer ns, clock64) at the stage marks;
     ``early_weights`` (experiment) issues the SM90 weight copies at kernel
-    start instead of after the CTA's MLA tasks.
+    start instead of after the CTA's MLA tasks. ``variant`` (experiments,
+    front half; same output) moves the MLA CTAs' first key resolve: bit 1
+    after their fused_wqa_wkv copy issue, bit 2 to the MLA itself; bit 4
+    runs the SWA insert after its CTA issues its wq_b copies.
 
     ``front`` = (hidden_states, packed fused_wqa_wkv, packed wq_b, q_norm
     weight, kv_norm weight, eps, slot_mapping) runs the front half too, with
@@ -246,6 +250,7 @@ def launch(
         t,
         prof,
         early_weights,
+        variant,
         *fr,
     )
     return out

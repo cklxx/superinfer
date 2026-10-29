@@ -46,6 +46,9 @@ constexpr int kF1Tiles = kQkv / 16, kQbTiles = kHeads * kDim / 16;
 constexpr int kF1TileBytes = 16 * kHidden + 16 * (kHidden / 32);
 constexpr int kQbTileBytes = 16 * kQLora + 16 * (kQLora / 32);
 constexpr int kQbBatch = 4;
+// ``variant`` bits: where the MLA CTAs resolve their first task's keys;
+// the SWA insert after its CTA's wq_b copies are issued.
+constexpr int kKeysAfterF1Issue = 1, kKeysAtMla = 2, kInsertAfterQbIssue = 4;
 constexpr float kLog2e = 1.4426950408889634f;
 
 constexpr int kQStride = kDim + 8;
@@ -150,6 +153,9 @@ struct Params {
   uint64_t* prof;
   // Experiment: issue the weight copies at kernel start, before the MLA.
   int early_weights;
+  // Experiments (front half), bits: kKeysAfterF1Issue, kKeysAtMla,
+  // kInsertAfterQbIssue.
+  int variant;
   // Front half (x != nullptr): fused_wqa_wkv, q / kv RMSNorm, wq_b, the SWA
   // insert; the MLA then reads q from ws_q and applies its RoPE.
   const bf16* x;
@@ -881,7 +887,9 @@ __global__ void __launch_bounds__(kThreads, 1)
   // The MLA's key indices depend on neither half: with the front half, the
   // first task's resolve at launch, beside fused_wqa_wkv's weight stream.
   int key_blk = -1, key_off = 0;
-  if (p.x && b < nA) mla_keys(p, b / nc, b % nc, key_blk, key_off);
+  const bool first_keys = p.x && b < nA && !(p.variant & kKeysAtMla);
+  if (first_keys && !(p.variant & kKeysAfterF1Issue))
+    mla_keys(p, b / nc, b % nc, key_blk, key_off);
   if (p.x) {
     // fused_wqa_wkv is first on the critical path: this CTA's tile into
     // shared memory now, its wq_b tiles into L2 once that tile is in.
@@ -896,6 +904,8 @@ __global__ void __launch_bounds__(kThreads, 1)
                &bars[2]);
     }
     if (b >= kF1Tiles) prefetch_wqb();
+    if (first_keys && (p.variant & kKeysAfterF1Issue))
+      mla_keys(p, b / nc, b % nc, key_blk, key_off);
     bf16* sX = reinterpret_cast<bf16*>(smem + L::kX);
     int f1_phase = 0;
     for (int j = b; j < kF1Tiles; j += G) {
@@ -921,7 +931,8 @@ __global__ void __launch_bounds__(kThreads, 1)
       signal(p.cnt + kCntF1);
     }
     mark(p, 15);
-    if (b == G - 1) kv_insert_task(p);
+    const bool insert = b == G - 1;
+    if (insert && !(p.variant & kInsertAfterQbIssue)) kv_insert_task(p);
 
     bf16* sQr = reinterpret_cast<bf16*>(smem + L::kQr);
     int qb_phase = 0;
@@ -940,6 +951,8 @@ __global__ void __launch_bounds__(kThreads, 1)
                      &bars[3]);
         }
       }
+      if (insert && j0 == b && (p.variant & kInsertAfterQbIssue))
+        kv_insert_task(p);
       if (!normed) {
         wait_count(p.cnt + kCntF1, kF1Tiles);
         qr_rmsnorm(sQr, p);
@@ -964,7 +977,7 @@ __global__ void __launch_bounds__(kThreads, 1)
   }
 
   for (int a = b; a < nA; a += G) {
-    if (a != b || !p.x) mla_keys(p, a / nc, a % nc, key_blk, key_off);
+    if (a != b || !first_keys) mla_keys(p, a / nc, a % nc, key_blk, key_off);
     mla_task<kStage>(p, sU, a / nc, a % nc, key_blk, key_off);
   }
   if (!p.early_weights) issue_weights();
@@ -1064,8 +1077,8 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
          torch::Tensor wb, torch::Tensor ws_f32, torch::Tensor ws_bf16,
          torch::Tensor counters, torch::Tensor out, int64_t T,
          c10::optional<torch::Tensor> prof, int64_t early_weights,
-         c10::optional<torch::Tensor> x, c10::optional<torch::Tensor> wqkv,
-         c10::optional<torch::Tensor> wqb,
+         int64_t variant, c10::optional<torch::Tensor> x,
+         c10::optional<torch::Tensor> wqkv, c10::optional<torch::Tensor> wqb,
          c10::optional<torch::Tensor> q_norm_w,
          c10::optional<torch::Tensor> kv_norm_w,
          c10::optional<torch::Tensor> slot_mapping, double eps) {
@@ -1161,6 +1174,7 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
   p.out = reinterpret_cast<bf16*>(out.data_ptr());
   p.T = int(T);
   p.early_weights = int(early_weights);
+  p.variant = int(variant);
   p.prof = nullptr;
   if (prof.has_value()) {
     TORCH_CHECK(prof->scalar_type() == at::kLong && prof->is_contiguous());
