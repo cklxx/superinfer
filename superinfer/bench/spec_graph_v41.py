@@ -112,6 +112,22 @@ def fill_scales(worker, log2):
     return {"filled": filled, "log2": log2, "skipped": skipped}
 
 
+def install_slot_recorder(worker):
+    """Record request-state slots of every sampled step (host array, no sync)."""
+    runner = worker.model_runner
+    slots: set[int] = set()
+    sample_tokens = runner.sample_tokens
+
+    def recording(*args, **kwargs):
+        state = runner.execute_model_state
+        if state is not None:
+            slots.update(int(i) for i in state.input_batch.idx_mapping_np)
+        return sample_tokens(*args, **kwargs)
+
+    runner.sample_tokens = recording
+    worker._si_slots = slots
+
+
 def install_router_check(worker):
     """Finite, non-constant router logits on eager forwards; replays skip hooks."""
     import torch
@@ -157,19 +173,29 @@ def finite_snapshot(worker):
         "graph_hidden": getattr(graph, "hidden", None),
         "graph_drafter_hidden": getattr(graph, "drafter_hidden", None),
     }
-    # draft_logits is allocated with torch.full(0.0), so unwritten rows are 0.
+
+    # Stock code leaves NaN in draft_logits rows of slots no request used, so
+    # draft_logits is judged per used slot; other buffers as a whole.
     # -inf is a legitimate masked logit; NaN and +inf are not.
-    report = {}
-    for name, t in tensors.items():
-        if t is None or not t.is_floating_point():
-            continue
-        t = t.float()
-        report[name] = {
+    def counts(t):
+        return {
             "nan": int(t.isnan().sum()),
             "posinf": int((t == float("inf")).sum()),
             "neginf": int((t == float("-inf")).sum()),
             "total": t.numel(),
         }
+
+    slots = sorted(worker._si_slots)
+    report = {"used_slots": slots}
+    for name, t in tensors.items():
+        if t is None or not t.is_floating_point():
+            continue
+        t = t.float()
+        if name == "draft_logits":
+            report["draft_logits_nan_per_slot"] = [int(row.isnan().sum()) for row in t]
+            report[name] = counts(t[slots])
+        else:
+            report[name] = counts(t)
     return report
 
 
@@ -221,6 +247,7 @@ def main():
     weight_info = llm.collective_rpc(weights)[0]
     print(f"WEIGHTS: {json.dumps(weight_info)}")
     llm.collective_rpc(install_router_check)
+    llm.collective_rpc(install_slot_recorder)
     rng = np.random.default_rng(1234)
     prompts = [rng.integers(1000, 128000, n).tolist() for n in PROMPT_LENGTHS]
 
@@ -268,7 +295,12 @@ def main():
         assert r["acceptance"]["num_accepted_draft_tokens"] > 0
     assert len({tuple(r["token_ids"]) for r in results}) == len(results)
     assert router["calls"] > 0 and router["finite"] and router["non_constant"]
-    bad = {n: c for n, c in finite.items() if c["nan"] or c["posinf"]}
+    bad = {
+        n: c
+        for n, c in finite.items()
+        if isinstance(c, dict) and (c["nan"] or c["posinf"])
+    }
+    assert finite["used_slots"], "no sampled slots recorded"
     assert not bad, f"NaN/+inf in post-generation buffers: {bad}"
     print("BASELINE-READY: generation varies by token, acceptance > 0, finite checks")
     if enabled:
