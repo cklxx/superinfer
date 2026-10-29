@@ -1,3 +1,0 @@
-685
-# RUFF-CORE (scripts/ruff_core.py, docs/core-standards.md C8): the most `ruff check` findings the tracked and
-# untracked core Python (superinfer/mpk/**/*.py) may have. Only ever lowered, by the PR that cleans the files.

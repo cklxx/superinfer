@@ -1,6 +1,0 @@
-a7956337409178fd2d9c3cc77196e29b382c7efc
-tree 23e4ff592aa37a4e5c6da2b20d820f1ba52cc08d
-note: code from a7956337409178fd2d9c3cc77196e29b382c7efc, docs/ from a842071 (code-only diff)
-node-local: + a8f4de6 (MPK-STEP poller line, ungated diagnostic)
-node-local: wire.py:1375 diag mpi_rank=shard.rank (cudaSetDevice(my_rank) put every local-allreduce rank on GPU 0)
-node-local: + 3fe0e7a (argmax world>1 double vocab offset fix; gate PASS at 3fe0e7a, not yet merged)

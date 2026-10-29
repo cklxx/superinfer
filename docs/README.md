@@ -1,91 +1,82 @@
-# docs/ index
+---
+hide:
+  - navigation
+  - toc
+---
 
-Live contracts, plans and runbooks stay at this level. Dated task briefs and relay notes from completed work live in [archive/](archive/); they are history, not current decisions. Briefs referenced by code/tests stay at this level. Reports stay in [reports/](reports/) with their original dates and measured limits.
+# Welcome to vLLM
 
-## Objective, status and contracts
+<figure markdown="span">
+  ![](./assets/logos/vllm-logo-text-light.png){ align="center" alt="vLLM Light" class="logo-light" width="60%" }
+  ![](./assets/logos/vllm-logo-text-dark.png){ align="center" alt="vLLM Dark" class="logo-dark" width="60%" }
+</figure>
 
-- [okr.md](okr.md) — objectives and key results.
-- [STATUS.md](STATUS.md) — MPK V4.1 gate status and evidence.
-- [GOAL-mpk-v41.md](GOAL-mpk-v41.md) — the V4.1 MPK goal and task acceptance.
-- [vocabulary.md](vocabulary.md) — project vocabulary and banned terms.
-- [testing-policy.md](testing-policy.md) — black-box testing policy and test budget.
-- [CHANGE-REQUESTS.md](CHANGE-REQUESTS.md) — approved boundary changes and retired branches.
-- [CR-MPKRT-2.md](CR-MPKRT-2.md) — Mirage adapter boundary and compatibility contract.
-- [ortho.md](ortho.md) — frozen serving design and signatures.
-- [convergence.md](convergence.md) — serving seam responsibilities.
-- [owners.tsv](owners.tsv) — ownership register.
+<p style="text-align:center">
+<strong>Easy, fast, and cheap LLM serving for everyone
+</strong>
+</p>
 
-## Execution, launch and measurement
+<p style="text-align:center">
+<script async defer src="https://buttons.github.io/buttons.js"></script>
+<a class="github-button" href="https://github.com/vllm-project/vllm" data-show-count="true" data-size="large" aria-label="Star">Star</a>
+<a class="github-button" href="https://github.com/vllm-project/vllm/subscription" data-show-count="true" data-icon="octicon-eye" data-size="large" aria-label="Watch">Watch</a>
+<a class="github-button" href="https://github.com/vllm-project/vllm/fork" data-show-count="true" data-icon="octicon-repo-forked" data-size="large" aria-label="Fork">Fork</a>
+</p>
 
-- [checklist-w4a8-mpk.md](checklist-w4a8-mpk.md) — W4A8 MPK gates.
-- [mpk-v41-run.md](mpk-v41-run.md) — running V4.1 through MPK and integration contracts.
-- [runbook-real-v41.md](runbook-real-v41.md) — real-checkpoint runbook.
-- [boot-plan.md](boot-plan.md) — rental steps, budgets and abort rules.
-- [boot-execution.md](boot-execution.md) — operator sheet and RENTAL verdict.
-- [boot-gate-kernel.md](boot-gate-kernel.md) — kernel gates K1–K7 and evidence requirements.
-- [source-revision.md](source-revision.md) — source revision provenance on a benchmark node.
-- [cost-ledger.md](cost-ledger.md) — per-run GPU spending and outcomes.
-- [experiments.md](experiments.md) — pre-registered measurements.
-- [bench-dspark.md](bench-dspark.md) — DSpark benchmark definitions.
-- [log-schema.md](log-schema.md) — run log format.
-- [launch-n-summary.md](launch-n-summary.md) — multi-rank launch implementation and measured limits.
+vLLM is a fast and easy-to-use library for LLM inference and serving.
 
-## Plans and active briefs
+Originally developed in the [Sky Computing Lab](https://sky.cs.berkeley.edu) at UC Berkeley, vLLM has grown into one of the most active open-source AI projects built and maintained by a diverse community of many dozens of academic institutions and companies from over 2000 contributors.
 
-- [plan-codex-rounds.md](plan-codex-rounds.md) — base MPK and DSpark implementation rounds.
-- [plan41-summary.md](plan41-summary.md) — V4.1 feature planning results and remaining gaps.
-- [plan41-values.md](plan41-values.md) — fixture values for the V4.1 planning features.
-- [brief-plan41.md](brief-plan41.md) — V4.1 feature planning brief, also referenced by tests.
-- [brief-8card-parallel.md](brief-8card-parallel.md) — multi-card design requirements.
-- [brief-codex-eight.md](brief-codex-eight.md) — eight-card automation requirements.
-- [brief-o55-launch.md](brief-o55-launch.md) — launch-readiness requirements and failure history.
-- [brief-o55-lead.md](brief-o55-lead.md) — ordered MPK/W4A8 delivery items and their acceptance commands.
-- [brief-engram-host.md](brief-engram-host.md) — host-resident Engram implementation requirements.
-- [brief-manifest.md](brief-manifest.md) — manifest-based checkpoint loading requirements.
-- [brief-crosscheck.md](brief-crosscheck.md) — independent manifest/copy cross-check requirements.
-- [brief-mpkwire.md](brief-mpkwire.md) — wiring task brief retained for the code's citation.
+Where to get started with vLLM depends on the type of user. If you are looking to:
 
-## Kernels and checkpoint mapping
+- Run open-source models on vLLM, we recommend starting with the [Quickstart Guide](./getting_started/quickstart.md)
+- Build applications with vLLM, we recommend starting with the [User Guide](./usage/README.md)
+- Build vLLM, we recommend starting with [Developer Guide](./contributing/README.md)
 
-- [kernels.md](kernels.md) — kernel matrix and probe interpretation.
-- [kernel-matrix-v41.md](kernel-matrix-v41.md) — V4.1 kernel choices and evidence.
-- [kernels-ranking.md](kernels-ranking.md) — SM90 implementation ranking.
-- [checkpoint-v41.md](checkpoint-v41.md) — checkpoint tensors and MPK plan parameters.
-- [glue6-summary.md](glue6-summary.md) — six glue-kernel implementation results.
-- [glue6-fe-summary.md](glue6-fe-summary.md) — front-end glue-kernel implementation results.
+For information about the development of vLLM, see:
 
-## APIs and serving architecture
+- [Roadmap](https://roadmap.vllm.ai)
+- [Releases](https://github.com/vllm-project/vllm/releases)
 
-- [api.md](api.md) — HTTP routes.
-- [openapi.yaml](openapi.yaml) — OpenAPI schema.
-- [internal-api.md](internal-api.md) — engine capabilities.
-- [interface-surface.yaml](interface-surface.yaml) — machine-readable interface surface.
-- [server-architecture.md](server-architecture.md) — serving layers and ownership.
-- [mpk-inside-the-seam.md](mpk-inside-the-seam.md) — MPK integration into the serving seam.
-- [vllm-seam.md](vllm-seam.md) — vLLM host handoff points and gaps.
-- [vllm-reuse.md](vllm-reuse.md) — vLLM reuse inventory and attribution.
+vLLM is fast with:
 
-## Evidence and history
+- State-of-the-art serving throughput
+- Efficient management of attention key and value memory with [**PagedAttention**](https://blog.vllm.ai/2023/06/20/vllm.html)
+- Continuous batching of incoming requests, chunked prefill, prefix caching
+- Fast and flexible model execution with piecewise and full CUDA/HIP graphs
+- Quantization: FP8, MXFP8/MXFP4, NVFP4, INT8, INT4, GPTQ/AWQ, GGUF, compressed-tensors, ModelOpt, TorchAO, and [more](https://docs.vllm.ai/en/latest/features/quantization/index.html)
+- Optimized attention kernels including FlashAttention, FlashInfer, TRTLLM-GEN, FlashMLA, and Triton
+- Optimized GEMM/MoE kernels for various precisions using CUTLASS, TRTLLM-GEN, CuTeDSL
+- Speculative decoding including n-gram, suffix, EAGLE, DFlash
+- Automatic kernel generation and graph-level transformations using torch.compile
+- Disaggregated prefill, decode, and encode
 
-- [reports/](reports/) — dated implementation reports, measurements and audits.
-- [reports/repo-inventory.md](reports/repo-inventory.md) — worktree/branch inventory, archive tags and cleanup outcomes.
-- [reports/lead-status.md](reports/lead-status.md) — controller delivery-item status and recorded closing evidence.
-- [reports/world4.md](reports/world4.md) — four/eight-rank planning, ownership bytes and unmeasured four-rank alpha.
-- [reports/engram-host-resident.md](reports/engram-host-resident.md) — four host-table ops, byte accounting and remaining decoder/device gaps.
-- [reports/manifest-crosscheck.md](reports/manifest-crosscheck.md) — synthetic payload oracle and real release-header cross-check results.
-- [reports/preflight-failure-modes.md](reports/preflight-failure-modes.md) — deliberately produced preflight failures, including missing compile dependencies.
-- [reports/test-reduction.md](reports/test-reduction.md) — black-box test classification, baseline counts and per-file disposition.
-- [reports/non-goal-removed.md](reports/non-goal-removed.md) — removed off-goal modules, retained callers and deletion totals.
-- [reports/README.md](reports/README.md) — complete report index with current/historical status and commit dates (PR #93).
-- [reports/dspark-heads-sm90.md](reports/dspark-heads-sm90.md) — release DSpark head math, shapes and SM90 task mapping (PR #60).
-- [reports/dspark-multirow.md](reports/dspark-multirow.md) — target/draft multi-row pass design and rollback requirements (PRs #94/#96).
-- [reports/dspark-executor.md](reports/dspark-executor.md) — CPU executor evidence and the device executor's steps.json observation contract.
-- [reports/launch-readiness.md](reports/launch-readiness.md) — launch commands, budgets, single-rank load-only evidence and remaining H200 DSpark requirements.
-- [reports/artifacts/manifest-crosscheck-release.json](reports/artifacts/manifest-crosscheck-release.json) — machine-readable release-header cross-check output.
-- [reports/artifacts/test-inventory.tsv](reports/artifacts/test-inventory.tsv) — per-test keep/mixed/drop inventory behind the reduction report.
-- [reports/artifacts/v41-ownership-w4.tsv](reports/artifacts/v41-ownership-w4.tsv) — generated four-rank strict ownership map (analysis only).
-- [reviews/](reviews/) — code and design reviews.
-- [verify/](verify/) — gate-verification evidence.
-- [boot/](boot/) — boot workstream instructions and evidence.
-- [archive/](archive/) — completed one-off briefs, dated snapshots and relay notes.
-- [site/](site/) — documentation site.
+vLLM is flexible and easy to use with:
+
+- Seamless integration with popular Hugging Face models
+- High-throughput serving with various decoding algorithms, including *parallel sampling*, *beam search*, and more
+- Tensor, pipeline, data, expert, and context parallelism for distributed inference
+- Streaming outputs
+- Generation of structured outputs using xgrammar or guidance
+- Tool calling and reasoning parsers
+- OpenAI-compatible API server, plus Anthropic Messages API and gRPC support
+- Efficient multi-LoRA support for dense and MoE layers
+- Support for NVIDIA GPUs, AMD GPUs, and x86/ARM/PowerPC CPUs. Additionally, diverse hardware plugins such as Google TPUs, Intel Gaudi, IBM Spyre, Huawei Ascend, Rebellions NPU, Apple Silicon, MetaX GPU, and more.
+
+vLLM seamlessly supports 200+ model architectures on HuggingFace, including:
+
+- Decoder-only LLMs (e.g., Llama, Qwen, Gemma)
+- Mixture-of-Expert LLMs (e.g., Mixtral, DeepSeek-V3, Qwen-MoE, GPT-OSS)
+- Hybrid attention and state-space models (e.g., Mamba, Qwen3.5)
+- Multi-modal models (e.g., LLaVA, Qwen-VL, Pixtral)
+- Embedding and retrieval models (e.g., E5-Mistral, GTE, ColBERT)
+- Reward and classification models (e.g., Qwen-Math)
+
+Find the full list of supported models [here](./models/supported_models.md).
+
+For more information, check out the following:
+
+- [vLLM announcing blog post](https://blog.vllm.ai/2023/06/20/vllm.html) (intro to PagedAttention)
+- [vLLM paper](https://arxiv.org/abs/2309.06180) (SOSP 2023)
+- [How continuous batching enables 23x throughput in LLM inference while reducing p50 latency](https://www.anyscale.com/blog/continuous-batching-llm-inference) by Cade Daniel et al.
+- [vLLM Meetups](community/meetups.md)

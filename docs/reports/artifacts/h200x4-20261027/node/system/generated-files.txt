@@ -1,3 +1,0 @@
-/workspace/tmp/rustup.log
-/workspace/tmp/ompi.702208092a09.0/pid.9621/contact.txt
-/workspace/tmp/ompi.702208092a09.0/pid.11716/contact.txt

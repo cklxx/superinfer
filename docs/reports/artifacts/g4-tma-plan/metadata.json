@@ -1,9 +1,0 @@
-{
-  "source_head": "1a9c9c32e3191e7c4a9e0fdb710d71e912d81091",
-  "sha256": {
-    "cx1_original_core": "207cb275b4cbd896ee54214aae4eb4c78900bc61b86c17999fd45248fae2dbcf",
-    "lead3_core": "e2eb636e11b88b7537c7fdee945adab59d02edd5844501bd0f8debc692ae1092",
-    "cx1_installed_core": "3400c96332c7e166a4f5accdc42ea746560f9646b54d77bc4d1f5b6a0322ac0c",
-    "bundled_cudart": "c3a75b33af334a3486d197dbd1584a2985183ba4688d237a2be5f2f679329920"
-  }
-}

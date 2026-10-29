@@ -1,6 +1,0 @@
-real SM89: stale index cache changes gathered rows; request reset restores fresh rows bit for bit
-.capture=False: compiled SM90a; not executed on real SM89
-.capture=True: compiled SM90a; not executed on real SM89
-.real native SM90a launcher + capture init binding: compiled, not executed
-.
-4 passed in 38.79s

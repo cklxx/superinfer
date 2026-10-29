@@ -1,6 +1,0 @@
-{
-  "architectures": [
-    "DeepseekV41ForCausalLM"
-  ],
-  "model_type": "deepseek_v41"
-}

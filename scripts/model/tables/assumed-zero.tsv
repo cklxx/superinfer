@@ -1,8 +1,0 @@
-# kinds priced 0 us on purpose: no measurement on file (ASSUMED). r6sim.py FAILs on any other unpriced kind.
-kind	reason
-dspark_features_dspark_f	one task concatenating three [R, 5120] rows (DSpark front), unmeasured
-dspark_accept_dspark_accepted	one task over <= R token ids (DSpark accept), unmeasured
-dspark_block_tokens	one task scattering the block's tokens, unmeasured
-dspark_collect_dspark_chain	one task collecting the Markov chain's tokens, unmeasured
-dspark_confidence_dspark_confidences	one task, the draft's confidences over 5 rows, unmeasured
-meta_num_new_tokens	one task of token-count bookkeeping, unmeasured

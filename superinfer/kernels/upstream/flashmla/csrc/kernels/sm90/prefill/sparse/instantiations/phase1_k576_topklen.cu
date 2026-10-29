@@ -1,9 +1,0 @@
-// Copied from deepseek-ai/FlashMLA@ba89a3466e9470ad08ab39738d4e7bb66989e1e7 (MIT) and adapted; see NOTICE
-#include "../phase1.h"
-#include "../phase1.cuh"
-
-namespace sm90::prefill::sparse_fwd {
-
-template void run_fwd_phase1_kernel<576, true>(const SparseAttnFwdParams& params);
-
-}

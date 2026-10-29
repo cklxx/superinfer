@@ -1,9 +1,0 @@
-{
-  "alpha_us": 34.68,
-  "world": 8,
-  "payload_bytes": 10240,
-  "method": "500 back-to-back NCCL allreduces, CUDA events, p50",
-  "measured_on": "8xH200 NV18",
-  "source": "docs/reports/alpha-measured-8xh200.md",
-  "scope": "measured NCCL alpha; Mirage NVSHMEM and larger payloads remain unmeasured"
-}

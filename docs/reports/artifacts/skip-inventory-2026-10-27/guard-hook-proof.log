@@ -1,3 +1,0 @@
-CPU simulation only: device_problem returns None; original skip statements and report hook run; no device launch.
-test_without_an_sm90_card_the_smoke_fails_in_one_line_and_writes_nothing: failed: tests/mpk skip without 'needs a device' in its reason: Skipped: an SM90 card with room for the fixture is visible
-test_without_eight_sm90_cards_the_8_card_bench_fails_in_one_line: failed: tests/mpk skip without 'needs a device' in its reason: Skipped: eight SM90 cards are visible

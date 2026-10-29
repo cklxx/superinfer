@@ -1,2 +1,0 @@
-Filesystem        1B-blocks         Used    Available Use% Mounted on
-overlay        751619276800 530113732608 221505544192  71% /
