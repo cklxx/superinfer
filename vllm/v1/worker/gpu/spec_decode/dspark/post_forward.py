@@ -215,7 +215,9 @@ class DSparkPostForwardGraph:
                     roots[f"builder{i}.{j}.{k}"] = builder
         params: set[int] = set()
         for model in (runner.model, spec.model):
-            params.update(p.untyped_storage().data_ptr() for p in model.parameters())
+            params.update(
+                p.untyped_storage().data_ptr() for p in model.parameters() if p.is_cuda
+            )
             for name, module in model.named_modules():
                 roots[f"{type(model).__name__}.{name}"] = module
         found: dict[int, tuple[str, torch.UntypedStorage]] = {}

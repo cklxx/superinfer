@@ -44,8 +44,15 @@ def weights(worker):
     rows, sums = [], []
     zero = torch.zeros((), dtype=torch.int64, device=runner.device)
     total = 0
+    meta_params = []
     for prefix, model in (("target", runner.model), ("draft", runner.speculator.model)):
         for name, param in model.named_parameters():
+            if not param.is_cuda or param.numel() == 0:
+                # Meta (never materialized) or empty: nothing to fingerprint.
+                meta_params.append(
+                    f"{prefix}.{name}:{param.device}:{list(param.shape)}"
+                )
+                continue
             data = param.detach().contiguous().view(-1).view(torch.uint8)
             total += data.numel()
             parts = []
@@ -69,6 +76,8 @@ def weights(worker):
         "num_params": len(rows),
         "num_zero_params": len(zero_params),
         "zero_param_examples": zero_params[:8],
+        "num_meta_params": len(meta_params),
+        "meta_params": meta_params,
     }
 
 
