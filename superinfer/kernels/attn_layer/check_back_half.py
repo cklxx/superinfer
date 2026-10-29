@@ -314,8 +314,22 @@ def vllm_chain(inp, wo_b, sched):
     return {"orot": rot.reshape(t, -1), "z": z, "out": wo_b(z)}
 
 
+def make_flush(mode, device):
+    """Before each timed launch: ``memset`` (L2 left full of dirty lines, the
+    harness's flush), ``read`` (L2 full of clean lines, as after the MoE's
+    weight reads) or ``none`` (warm)."""
+    buf = torch.empty(96 << 20, dtype=torch.uint8, device=device)
+    if mode == "memset":
+        return buf.zero_
+    if mode == "read":
+        words = buf.zero_().view(torch.int32)
+        return lambda: words.amax()
+    assert mode == "none", mode
+    return lambda: None
+
+
 def time_graph(fn, flush, n):
-    """p10 / p50 / p90 us of ``fn`` replayed as a CUDA graph, L2 flushed
+    """p10 / p50 / p90 us of ``fn`` replayed as a CUDA graph, ``flush()``
     before every replay."""
     side = torch.cuda.Stream()
     side.wait_stream(torch.cuda.current_stream())
@@ -331,7 +345,7 @@ def time_graph(fn, flush, n):
         for _ in range(n)
     ]
     for a, b in ev:
-        flush.zero_()
+        flush()
         a.record()
         g.replay()
         b.record()
@@ -340,29 +354,104 @@ def time_graph(fn, flush, n):
     return us[n // 10], us[n // 2], us[n * 9 // 10]
 
 
-def time_chains(inp, wo_b, packed, samples, ratio):
+def kernel_args(inp):
+    args = [inp[k] for k in ("q", "swa_cache", "swa_idx", "swa_len", "compressed")]
+    return args + [inp[k] for k in ("sink", "scale", "positions", "cos_sin")]
+
+
+def time_chains(inp, wo_b, packed, samples, ratio, flush_mode):
     from vllm.v1.attention.ops.flashmla import get_mla_metadata
 
     dev = inp["q"].device
-    flush = torch.empty(96 << 20, dtype=torch.uint8, device=dev)
+    flush = make_flush(flush_mode, dev)
     planned = get_mla_metadata()[0]
     vllm_chain(inp, wo_b, planned)
     out = torch.empty(inp["T"], bh.HIDDEN, dtype=torch.bfloat16, device=dev)
-    args = [inp[k] for k in ("q", "swa_cache", "swa_idx", "swa_len", "compressed")]
-    args += [inp[k] for k in ("sink", "scale", "positions", "cos_sin")]
+    args = kernel_args(inp)
     runs = {
         # The first layer of a type each step runs FlashMLA's planner.
         "vllm+planner": lambda: vllm_chain(inp, wo_b, get_mla_metadata()[0]),
         "vllm": lambda: vllm_chain(inp, wo_b, planned),
         "kernel": lambda: bh.launch(*args, *packed, out),
+        "kernel early": lambda: bh.launch(*args, *packed, out, early_weights=True),
     }
     for name, fn in runs.items():
         p10, p50, p90 = time_graph(fn, flush, samples)
         print(
             f"ratio {ratio} MEASURED {name}: p10 {p10:.2f} p50 {p50:.2f} "
-            f"p90 {p90:.2f} us ({samples} cold-L2 graph replays, "
+            f"p90 {p90:.2f} us ({samples} graph replays, flush {flush_mode}, "
             f"{torch.cuda.get_device_name()})"
         )
+
+
+# Kernel mark index -> label, in time order (back_half.cu ``mark``).
+MARKS = (
+    (0, "start"),
+    (9, "MLA: key indices set"),
+    (10, "MLA: KV gathered"),
+    (11, "MLA: QK done"),
+    (12, "MLA: PV done"),
+    (13, "MLA: partials stored"),
+    (1, "MLA tasks done"),
+    (14, "combine: inputs ready"),
+    (2, "combine tasks done"),
+    (3, "wo_a weights in smem"),
+    (4, "wo_a input ready"),
+    (5, "wo_a tile done"),
+    (6, "all of z ready"),
+    (7, "wo_b weights in smem"),
+    (8, "end"),
+)
+
+
+def timeline(inp, packed, runs, ratio, flush_mode, early):
+    """Each CTA's stage marks over ``runs`` launches: per mark, the median over
+    launches of the earliest / median / latest CTA, in us after the earliest
+    start, plus the per-CTA clock64 time since the previous mark; and the
+    MLA time of the CTAs that ran MLA tasks."""
+    import numpy as np
+
+    dev = inp["q"].device
+    n_sm = torch.cuda.get_device_properties(dev).multi_processor_count
+    prof = torch.empty(n_sm, len(MARKS), 2, dtype=torch.int64, device=dev)
+    order = [i for i, _ in MARKS]
+    flush = make_flush(flush_mode, dev)
+    out = torch.empty(inp["T"], bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+    args = kernel_args(inp)
+    n_mla = inp["T"] * (2 + (8 if inp["ratio"] else 0))
+    at, steps = [], []
+    for _ in range(runs):
+        prof.fill_(-1)
+        flush()
+        bh.launch(*args, *packed, out, prof, early_weights=early)
+        torch.accelerator.synchronize()
+        pr = prof.cpu().numpy().astype(np.float64)[:, order]
+        pr[pr < 0] = np.nan
+        ns, clk = pr[..., 0], pr[..., 1]
+        at.append((ns - np.nanmin(ns[:, 0])) / 1e3)
+        ghz = (clk[:, -1] - clk[:, 0]) / (ns[:, -1] - ns[:, 0])
+        # Per CTA, clocks since its latest earlier mark (CTAs skip marks).
+        prev = np.fmax.accumulate(np.where(np.isnan(clk), -np.inf, clk), axis=1)
+        steps.append((clk[:, 1:] - prev[:, :-1]) / np.nanmedian(ghz) / 1e3)
+    at, steps = np.stack(at), np.stack(steps)
+    mla = at[:, : min(n_mla, n_sm), 6] - at[:, : min(n_mla, n_sm), 0]
+    print(
+        f"ratio {ratio} MEASURED timeline ({runs} launches, flush {flush_mode}, "
+        f"early_weights {int(early)}, {torch.cuda.get_device_name()}; us, "
+        "median over launches)"
+    )
+    print("  mark                     first  median    last | per-CTA since prev")
+    reduce = (np.nanmin, np.nanmedian, np.nanmax)
+    for i, (_, name) in enumerate(MARKS):
+        cols = [np.nanmedian(f(at[:, :, i], axis=1)) for f in reduce]
+        line = f"  {name:22s} " + " ".join(f"{c:7.2f}" for c in cols)
+        if i:
+            line += f" | {np.nanmedian(np.nanmedian(steps[:, :, i - 1], 1)):7.2f}"
+        print(line)
+    print(
+        f"  MLA tasks, the {mla.shape[1]} CTAs running them: min / median / max "
+        + " / ".join(f"{np.nanmedian(f(mla, axis=1)):.2f}" for f in reduce)
+    )
 
 
 def rel(a, b):
@@ -384,6 +473,10 @@ def main() -> int:
         "--flashmla", action="store_true", help="SM90: vs vLLM's chain + timing"
     )
     ap.add_argument("--samples", type=int, default=200)
+    ap.add_argument("--timeline", type=int, default=0, help="launches to mark")
+    ap.add_argument(
+        "--flush", default="memset", help="comma list of memset, read, none"
+    )
     args = ap.parse_args()
     dev = torch.device("cuda")
     ok = True
@@ -437,8 +530,11 @@ def main() -> int:
                 + " ".join(f"{k} {e:.2e}" for k, e in e2e.items())
                 + (f"  FAIL {bad}" if bad else "")
             )
-        if args.flashmla:
-            time_chains(inp, wo_b, packed, args.samples, ratio)
+        for mode in args.flush.split(","):
+            if args.flashmla:
+                time_chains(inp, wo_b, packed, args.samples, ratio, mode)
+            for early in (False, True) if args.timeline else ():
+                timeline(inp, packed, args.timeline, ratio, mode, early)
     print(f"BACK-HALF-CHECK {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 

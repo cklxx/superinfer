@@ -14,9 +14,10 @@
 // Stages hand off through device-scope counters (release / acquire); the last
 // CTA to finish resets them, so the launch is CUDA-graph safe. Weights are
 // repacked once (back_half.py) into per-tile blobs in mma fragment order: on
-// SM90 each CTA bulk-copies its wo_a tile into shared memory at launch and
-// prefetches its wo_b tiles into L2, copied in once its wo_a is done; other
-// GPUs read them from global (correctness only).
+// SM90 each CTA bulk-copies its wo_a tile into shared memory and prefetches
+// its wo_b tiles into L2 after its MLA tasks (issued at launch, those
+// copies slow the MLA's dependent index loads), copied in once its wo_a is
+// done; other GPUs read them from global (correctness only).
 
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
@@ -46,6 +47,8 @@ constexpr int kQStride = kDim + 8;
 constexpr int kPStride = kKeys + 8;
 constexpr int kOStride = kGroupWidth + 8;
 constexpr int kZStride = kZ + 8;
+
+constexpr int kProfPoints = 15;
 
 enum {
   kCntA = 0,
@@ -122,6 +125,10 @@ struct Params {
   int* cnt;
   bf16* out;
   int T, nsw, ncmp;
+  // Optional timeline: [CTA][kProfPoints][globaltimer ns, clock64].
+  uint64_t* prof;
+  // Experiment: issue the weight copies at kernel start, before the MLA.
+  int early_weights;
 };
 
 __device__ __forceinline__ uint32_t smem_u32(const void* p) {
@@ -184,6 +191,15 @@ __device__ __forceinline__ void signal(int* p) {
     __threadfence();
     red_release(p, 1);
   }
+}
+
+__device__ __forceinline__ void mark(const Params& p, int point) {
+  if (p.prof == nullptr || threadIdx.x != 0) return;
+  uint64_t ns;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(ns));
+  uint64_t* slot = p.prof + (int64_t(blockIdx.x) * kProfPoints + point) * 2;
+  slot[0] = ns;
+  slot[1] = clock64();
 }
 
 __device__ __forceinline__ void mbar_init(uint64_t* bar) {
@@ -319,6 +335,7 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c) {
     sBlk[tid] = blk;
     sOff[tid] = off;
   }
+  mark(p, 9);
   const bf16* q = p.q + t * p.q_st;
   for (int i = tid; i < kHeads * kDim / 8; i += kThreads) {
     int h = i / (kDim / 8), ch = i % (kDim / 8);
@@ -382,6 +399,7 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c) {
   cp_async_wait();
   __syncthreads();
 
+  mark(p, 10);
   // S = Q K^T: warp w owns keys 8w..8w+7.
   float s[4] = {0.f, 0.f, 0.f, 0.f};
   {
@@ -398,6 +416,7 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c) {
       mma_bf16(s, a, b[0], b[1]);
     }
   }
+  mark(p, 11);
   const int g = lane / 4, cq = lane % 4, k0 = warp * 8 + 2 * cq;
   const bool v0 = sBlk[k0] >= 0, v1 = sBlk[k0 + 1] >= 0;
   float x[4] = {v0 ? s[0] : -INFINITY, v1 ? s[1] : -INFINITY,
@@ -465,6 +484,7 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c) {
       }
     }
   }
+  mark(p, 12);
   float* wo = p.ws_o + (int64_t(t * kMaxChunks + c) * kHeads) * kDim;
 #pragma unroll
   for (int j = 0; j < 8; ++j) {
@@ -484,6 +504,7 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c) {
     ml[0] = M * p.scale_log2;
     ml[1] = Ls;
   }
+  mark(p, 13);
   signal(p.cnt + kCntA + t);
 }
 
@@ -491,6 +512,7 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c) {
 __device__ void combine_task(const Params& p, int t, int h) {
   const int tid = threadIdx.x, nc = p.nsw + p.ncmp;
   wait_count(p.cnt + kCntA + t, nc);
+  mark(p, 14);
   const float* ml = p.ws_ml + int64_t(t * kMaxChunks) * kHeads * 2;
   const int d = 2 * tid;
   float mc[kMaxChunks], lc[kMaxChunks];
@@ -615,6 +637,7 @@ __global__ void __launch_bounds__(kThreads, 1)
   uint64_t* bars = reinterpret_cast<uint64_t*>(smem + L::kBar);
   const int G = gridDim.x, b = blockIdx.x, tid = threadIdx.x;
   const int nc = p.nsw + p.ncmp, nA = p.T * nc, nA2 = p.T * kHeads;
+  mark(p, 0);
 
   if constexpr (kStage) {
     if (tid == 0) {
@@ -623,7 +646,9 @@ __global__ void __launch_bounds__(kThreads, 1)
       asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
     }
     __syncthreads();
-    if (tid == 0) {
+  }
+  auto issue_weights = [&] {
+    if (kStage && tid == 0) {
       if (b < kWaTiles) {
         mbar_expect(&bars[0], kWaTileBytes);
         bulk_g2s(sWa, p.wa + int64_t(b) * kWaTileBytes, kWaTileBytes, &bars[0]);
@@ -631,11 +656,15 @@ __global__ void __launch_bounds__(kThreads, 1)
       for (int j = b; j < kWbTiles; j += G)
         prefetch_l2(p.wb + int64_t(j) * kWbTileBytes, kWbTileBytes);
     }
-  }
+  };
+  if (p.early_weights) issue_weights();
 
   for (int a = b; a < nA; a += G) mla_task<kStage>(p, sU, a / nc, a % nc);
+  if (!p.early_weights) issue_weights();
+  mark(p, 1);
   for (int i = ((b - nA) % G + G) % G; i < nA2; i += G)
     combine_task(p, i / kHeads, i % kHeads);
+  mark(p, 2);
 
   int wa_phase = 0;
   for (int j = b; j < kWaTiles; j += G) {
@@ -653,8 +682,10 @@ __global__ void __launch_bounds__(kThreads, 1)
       wa_phase ^= 1;
       tile = sWa;
     }
+    mark(p, 3);
     const int grp = j / (kWaTiles / 2);
     wait_count(p.cnt + kCntA2 + grp, p.T * 8);
+    mark(p, 4);
     bf16* sO = reinterpret_cast<bf16*>(sU + L::kO);
     load_act(sO, kOStride, p.ws_orot + grp * kGroupWidth, kHeads * kDim,
              kGroupWidth, p.T);
@@ -662,6 +693,7 @@ __global__ void __launch_bounds__(kThreads, 1)
                            reinterpret_cast<float*>(sU + L::kRedB),
                            p.ws_z + j * 16, kZ, p.T);
     signal(p.cnt + kCntB);
+    mark(p, 5);
   }
 
   int wb_phase = 0;
@@ -683,6 +715,7 @@ __global__ void __launch_bounds__(kThreads, 1)
     bf16* sZ = reinterpret_cast<bf16*>(sU + L::kZAct);
     if (!loaded) {
       wait_count(p.cnt + kCntB, kWaTiles);
+      mark(p, 6);
       load_act(sZ, kZStride, p.ws_z, kZ, kZ, p.T);
       loaded = true;
     }
@@ -690,6 +723,7 @@ __global__ void __launch_bounds__(kThreads, 1)
       mbar_wait(&bars[1], wb_phase);
       wb_phase ^= 1;
     }
+    mark(p, 7);
     for (int k = 0; k < n; ++k) {
       const int j = j0 + k * G;
       const uint8_t* tile = kStage ? sU + L::kWb + k * kWbTileBytes
@@ -701,6 +735,7 @@ __global__ void __launch_bounds__(kThreads, 1)
   }
 
   __syncthreads();
+  mark(p, 8);
   if (tid == 0) {
     __threadfence();
     if (atomicAdd(p.cnt + kCntDone, 1) == G - 1) {
@@ -719,7 +754,8 @@ void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
          c10::optional<torch::Tensor> valid, torch::Tensor sink, double scale,
          torch::Tensor positions, torch::Tensor cos_sin, torch::Tensor wa,
          torch::Tensor wb, torch::Tensor ws_f32, torch::Tensor ws_bf16,
-         torch::Tensor counters, torch::Tensor out, int64_t T) {
+         torch::Tensor counters, torch::Tensor out, int64_t T,
+         c10::optional<torch::Tensor> prof, int64_t early_weights) {
   TORCH_CHECK(T >= 1 && T <= kMaxT, "back_half: 1..8 tokens");
   TORCH_CHECK(q.scalar_type() == at::kBFloat16 && q.stride(2) == 1 &&
               q.size(1) >= kHeads && q.size(2) == kDim);
@@ -782,6 +818,12 @@ void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
               out.size(-1) == kHidden);
   p.out = reinterpret_cast<bf16*>(out.data_ptr());
   p.T = int(T);
+  p.early_weights = int(early_weights);
+  p.prof = nullptr;
+  if (prof.has_value()) {
+    TORCH_CHECK(prof->scalar_type() == at::kLong && prof->is_contiguous());
+    p.prof = reinterpret_cast<uint64_t*>(prof->data_ptr());
+  }
 
   const c10::cuda::CUDAGuard guard(q.device());
   const int dev = q.get_device();
@@ -797,6 +839,9 @@ void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
     C10_CUDA_CHECK(
         cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev));
   }
+  TORCH_CHECK(
+      !prof.has_value() || prof->numel() >= int64_t(sms[dev]) * kProfPoints * 2,
+      "back_half: prof needs [num_sms, 15, 2]");
   back_half_kernel<<<sms[dev], kThreads, smem[dev],
                      c10::cuda::getCurrentCUDAStream()>>>(p);
   C10_CUDA_KERNEL_LAUNCH_CHECK();

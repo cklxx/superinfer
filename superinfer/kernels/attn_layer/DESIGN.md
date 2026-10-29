@@ -226,6 +226,9 @@ streaming, split over 14 kernels and an all-reduce.
   `wo_a` + `wo_b` weights (19.5 MB FP8) can be resident in SMEM before the
   attention output exists; `wq_b` streams while `fused_wqa_wkv` is computing.
   The target is an HBM queue that never drains from launch to the reduce.
+  Exception, MEASURED (back half, H200, cold L2): a CTA with dependent-load
+  work (the MLA's key indices) issues its weight copies after it; issued at
+  launch they slow those loads by 0.6-2.6 µs and the launch by 0.3-2.4 µs.
 - Programmatic dependent launch: the kernel starts its weight prefetch while
   the TileLang seam kernel drains, and calls `griddepcontrol.wait` before
   reading `x`.
