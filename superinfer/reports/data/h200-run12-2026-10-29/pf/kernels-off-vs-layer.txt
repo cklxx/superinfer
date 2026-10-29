@@ -1,0 +1,60 @@
+device 0, one profiled generate call per side (us)
+                                              off           on     on-off
+  GPU span (first start to last end)     178965.5     179782.9     +817.4
+  GPU busy                               122034.8     169698.3   +47663.5
+  GPU idle gaps                           56930.7      10084.5   -46846.1
+    of which host not yet launched        35272.8       7053.9   -28218.9
+  ops (kernels + memcpy + memset)          3247.0       2921.0     -326.0
+
+top 40 by |delta|: count and total us, off vs on
+    +38553.0     40     7308.0     40    45861.1  twoshotAllreduceKernel
+     +6191.7     95      402.7     95     6594.3  oneshotAllreduceFusionKernel
+     +4879.1     41     9035.1     41    13914.2  ncclDevKernel_AllReduce_Sum_bf16_RING_LL
+     +2101.0      0        0.0     46     2101.0  back_half_kernel
+     -1281.1    634    62363.1    512    61082.0  humming
+      +909.8      2      102.6     74     1012.4  memcpy Device-to-Device large
+      -735.9     46      735.9      0        0.0  flash_fwd_splitkv_mla_fp8_sparse_kernel
+      +717.1     12     1445.3     12     2162.3  ncclDevKernel_AllGather_RING_LL
+      -629.6     24      629.6      0        0.0  get_mla_metadata_kernel
+      -410.7     46      410.7      0        0.0  nvjet_sm90_tst_64x8_64x16_4x1__22...
+      -407.7     18     1340.9     18      933.2  elementwise_kernel
+      -318.7     46      318.7      0        0.0  flash_fwd_mla_combine_kernel
+      -258.3    245     2610.2    161     2351.9  kernel
+      -223.6    173     3567.1    173     3343.5  mhc_pre_big_fuse_with_norm_til_3...
+      +184.6      0        0.0     10      184.6  nvjet_sm90_tst_128x8_64x12_2x1_23...
+      -183.7     10      183.7      0        0.0  nvjet_sm90_tst_128x8_64x12_2x1_24...
+      -156.8     40      156.8      0        0.0  kernel_cutlass_kernel_vllmmode_25...
+      +148.8      0        0.0     40      148.8  kernel_cutlass_kernel_vllmmode_24...
+      -132.4     76      323.1     38      190.7  fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel
+      -113.2     86     2879.3     86     2766.1  sm90_tf32_hc_prenorm_gemm_impl
+       -90.2     40    11953.2     40    11863.0  sparse_attn_fwd_kernel
+       -83.6      4     3512.4      4     3428.8  _engram_lookup_kernel
+       +76.3     86      290.5     86      366.8  act_and_mul_kernel
+       -60.3     38       60.3      0        0.0  _compute_global_topk_indices_a_29...
+       -51.7      8       51.7      0        0.0  nvjet_sm90_tst_64x8_64x16_1x1__27...
+       +48.4      0        0.0      8       48.4  nvjet_sm90_tst_64x8_64x16_1x1__26...
+       -44.0     86     4294.4     86     4250.4  mhc_post_tilelang_kernel
+       -28.0      4       28.0      0        0.0  nvjet_sm90_tss_64x8_64x16_4x1__26...
+       +26.4      0        0.0      4       26.4  nvjet_sm90_tss_64x8_64x16_4x1__25...
+       +23.9      0        0.0      6       23.9  kernel_cutlass_kernel_vllmmode_22...
+       -23.6      6       23.6      0        0.0  kernel_cutlass_kernel_vllmmode_23...
+       -19.4     20     1993.6     20     1974.2  fusedDeepseekV4QNormRopeKVRopeQuantInsertKernelReducedGrid
+       -14.6     20     1788.4     20     1773.8  nvjet_sm90_tst_128x256_64x4_2x_5...
+       +12.4      0        0.0      4       12.4  nvjet_sm90_tst_8x64_64x16_4x1__27...
+       -12.3      4       12.3      0        0.0  nvjet_sm90_tst_8x64_64x16_4x1__28...
+       -11.7     87      537.5     87      525.8  mhc_fused_tilelang_kernel
+       -11.5     12       88.8     12       77.3  _gumbel_sample_kernel
+       -11.1    226      941.7    226      930.6  vectorized_elementwise_kernel
+       +10.8     80      468.3     80      479.1  _dsv4_topk_kernel
+        +9.3     21      125.5     21      134.8  nvjet_sm90_tss_64x32_64x16_2x4_15...
+
+all-reduce kernels: count and total us, off vs on
+      +717.1     12     1445.3     12     2162.3  ncclDevKernel_AllGather_RING_LL
+     +4879.1     41     9035.1     41    13914.2  ncclDevKernel_AllReduce_Sum_bf16_RING_LL
+     +6191.7     95      402.7     95     6594.3  oneshotAllreduceFusionKernel
+    +38553.0     40     7308.0     40    45861.1  twoshotAllreduceKernel
+
+copy kernels: count and total us, off vs on
+        -1.4      2       63.5      2       62.1  CatArrayBatchedCopy_vectorized
+
+CHECK back_half_kernel launches in the on-side prefill window: 46 (must be 0)

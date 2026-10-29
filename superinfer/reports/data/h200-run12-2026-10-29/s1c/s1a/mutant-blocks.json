@@ -1,0 +1,2807 @@
+{
+  "enabled": true,
+  "timing": null,
+  "scales": {
+    "filled": 57,
+    "log2": -7,
+    "skipped": []
+  },
+  "weights": {
+    "fingerprint": "84f5416b53fe5f3ad38fd88e24d0d3e78f6917cbcd8188552e27be779aa7c435",
+    "bytes": 57941182616,
+    "zero_bytes": 51607573385,
+    "num_params": 296,
+    "num_zero_params": 36,
+    "zero_param_examples": [
+      "target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight",
+      "target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight_scale",
+      "target.language_model.model.layers.0.ffn.experts.routed_experts.w2_weight",
+      "target.language_model.model.layers.0.ffn.experts.routed_experts.w2_weight_scale",
+      "target.language_model.model.layers.1.ffn.experts.routed_experts.w13_weight",
+      "target.language_model.model.layers.1.ffn.experts.routed_experts.w13_weight_scale",
+      "target.language_model.model.layers.1.ffn.experts.routed_experts.w2_weight",
+      "target.language_model.model.layers.1.ffn.experts.routed_experts.w2_weight_scale"
+    ],
+    "num_meta_params": 3,
+    "meta_params": [
+      "target.image_start:meta:[5120]",
+      "target.image_end:meta:[5120]",
+      "target.image_newline:meta:[5120]"
+    ]
+  },
+  "router": {
+    "calls": 21,
+    "finite": true,
+    "non_constant": true
+  },
+  "finite": {
+    "used_slots": [
+      6,
+      7
+    ],
+    "draft_logits_nan_per_slot": [
+      646400,
+      646400,
+      646400,
+      646400,
+      646400,
+      646400,
+      0,
+      0,
+      646400,
+      646400,
+      646400,
+      646400,
+      646400,
+      646400,
+      646400,
+      646400
+    ],
+    "draft_logits": {
+      "nan": 0,
+      "posinf": 0,
+      "neginf": 0,
+      "total": 1292800
+    },
+    "draft_hidden_states": {
+      "nan": 0,
+      "posinf": 0,
+      "neginf": 0,
+      "total": 20971520
+    },
+    "target_mtp_hidden": {
+      "nan": 0,
+      "posinf": 0,
+      "neginf": 0,
+      "total": 83886080
+    },
+    "graph_hidden": {
+      "nan": 0,
+      "posinf": 0,
+      "neginf": 0,
+      "total": 30720
+    },
+    "graph_drafter_hidden": {
+      "nan": 0,
+      "posinf": 0,
+      "neginf": 0,
+      "total": 122880
+    }
+  },
+  "capture_stats": {
+    "enabled": true,
+    "replays": 111,
+    "prepare_next": true,
+    "prepared_steps": 96,
+    "fallbacks": {
+      "prefill": 7,
+      "num_reqs": 3,
+      "logits_processing": 1,
+      "num_tokens": 1,
+      "prepare:blocks": 12,
+      "prepare:requests": 2
+    }
+  },
+  "ab": {
+    "steps": [
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      },
+      {
+        "noise": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ],
+        "graph": [
+          "kv_cache0",
+          "speculator.hidden_states"
+        ]
+      }
+    ],
+    "prep": [
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      []
+    ],
+    "prepared_steps": 96,
+    "fallbacks": {
+      "prefill": 7,
+      "num_reqs": 3,
+      "logits_processing": 1,
+      "num_tokens": 1,
+      "prepare:blocks": 12,
+      "prepare:requests": 2
+    },
+    "timing": [
+      {
+        "stock_gpu_ms": 1.8737599849700928,
+        "stock_host_ms": 2.832112950272858,
+        "graph_gpu_ms": 1.7623679637908936,
+        "graph_host_ms": 0.24887302424758673
+      },
+      {
+        "stock_gpu_ms": 1.833407998085022,
+        "stock_host_ms": 2.7765670092776418,
+        "graph_gpu_ms": 1.7423039674758911,
+        "graph_host_ms": 0.07362302858382463
+      },
+      {
+        "stock_gpu_ms": 1.8455359935760498,
+        "stock_host_ms": 2.7443571016192436,
+        "graph_gpu_ms": 1.744223952293396,
+        "graph_host_ms": 0.07267296314239502
+      },
+      {
+        "stock_gpu_ms": 1.8366080522537231,
+        "stock_host_ms": 2.707605017349124,
+        "graph_gpu_ms": 1.8019200563430786,
+        "graph_host_ms": 0.06981194019317627
+      },
+      {
+        "stock_gpu_ms": 1.8403520584106445,
+        "stock_host_ms": 2.7185979997739196,
+        "graph_gpu_ms": 1.7451519966125488,
+        "graph_host_ms": 0.0699399970471859
+      },
+      {
+        "stock_gpu_ms": 1.8443520069122314,
+        "stock_host_ms": 2.7491149958223104,
+        "graph_gpu_ms": 1.7462400197982788,
+        "graph_host_ms": 0.06884103640913963
+      },
+      {
+        "stock_gpu_ms": 1.844607949256897,
+        "stock_host_ms": 2.7300649089738727,
+        "graph_gpu_ms": 1.7502080202102661,
+        "graph_host_ms": 0.07022696081548929
+      },
+      {
+        "stock_gpu_ms": 1.8360320329666138,
+        "stock_host_ms": 2.742083976045251,
+        "graph_gpu_ms": 1.748736023902893,
+        "graph_host_ms": 0.06888003554195166
+      },
+      {
+        "stock_gpu_ms": 1.8406720161437988,
+        "stock_host_ms": 2.7106349589303136,
+        "graph_gpu_ms": 1.7439359426498413,
+        "graph_host_ms": 0.07056700997054577
+      },
+      {
+        "stock_gpu_ms": 1.843168020248413,
+        "stock_host_ms": 2.7152920374646783,
+        "graph_gpu_ms": 1.7439680099487305,
+        "graph_host_ms": 0.0678900396451354
+      },
+      {
+        "stock_gpu_ms": 1.8436800241470337,
+        "stock_host_ms": 2.706670085899532,
+        "graph_gpu_ms": 1.743232011795044,
+        "graph_host_ms": 0.07052894216030836
+      },
+      {
+        "stock_gpu_ms": 1.8418879508972168,
+        "stock_host_ms": 2.724090008996427,
+        "graph_gpu_ms": 1.747040033340454,
+        "graph_host_ms": 0.07066992111504078
+      },
+      {
+        "stock_gpu_ms": 1.8479360342025757,
+        "stock_host_ms": 2.747217076830566,
+        "graph_gpu_ms": 1.7494080066680908,
+        "graph_host_ms": 0.08916400838643312
+      },
+      {
+        "stock_gpu_ms": 1.8472000360488892,
+        "stock_host_ms": 2.7297340566292405,
+        "graph_gpu_ms": 1.7466559410095215,
+        "graph_host_ms": 0.06835104431957006
+      },
+      {
+        "stock_gpu_ms": 1.847551941871643,
+        "stock_host_ms": 2.7603060007095337,
+        "graph_gpu_ms": 1.7460479736328125,
+        "graph_host_ms": 0.068406923674047
+      },
+      {
+        "stock_gpu_ms": 1.840831995010376,
+        "stock_host_ms": 2.709645079448819,
+        "graph_gpu_ms": 1.7446399927139282,
+        "graph_host_ms": 0.06871391087770462
+      },
+      {
+        "stock_gpu_ms": 1.8428159952163696,
+        "stock_host_ms": 2.696760930120945,
+        "graph_gpu_ms": 1.7443840503692627,
+        "graph_host_ms": 0.06757501978427172
+      },
+      {
+        "stock_gpu_ms": 1.8452160358428955,
+        "stock_host_ms": 2.7145890053361654,
+        "graph_gpu_ms": 1.7443519830703735,
+        "graph_host_ms": 0.06768002640455961
+      },
+      {
+        "stock_gpu_ms": 1.8300800323486328,
+        "stock_host_ms": 2.702660975046456,
+        "graph_gpu_ms": 1.7469120025634766,
+        "graph_host_ms": 0.06786989979445934
+      },
+      {
+        "stock_gpu_ms": 1.8369920253753662,
+        "stock_host_ms": 2.7075629914179444,
+        "graph_gpu_ms": 1.7431039810180664,
+        "graph_host_ms": 0.0678329961374402
+      },
+      {
+        "stock_gpu_ms": 1.8474880456924438,
+        "stock_host_ms": 2.7234740555286407,
+        "graph_gpu_ms": 1.7443840503692627,
+        "graph_host_ms": 0.08356699254363775
+      },
+      {
+        "stock_gpu_ms": 1.8649920225143433,
+        "stock_host_ms": 2.6957880472764373,
+        "graph_gpu_ms": 1.747007966041565,
+        "graph_host_ms": 0.06848701741546392
+      },
+      {
+        "stock_gpu_ms": 1.8436479568481445,
+        "stock_host_ms": 2.6900849770754576,
+        "graph_gpu_ms": 1.745695948600769,
+        "graph_host_ms": 0.07398403249680996
+      },
+      {
+        "stock_gpu_ms": 1.8411200046539307,
+        "stock_host_ms": 2.6821650099009275,
+        "graph_gpu_ms": 1.7496320009231567,
+        "graph_host_ms": 0.0740779796615243
+      },
+      {
+        "stock_gpu_ms": 1.8463040590286255,
+        "stock_host_ms": 2.790082013234496,
+        "graph_gpu_ms": 1.7448320388793945,
+        "graph_host_ms": 0.07536401972174644
+      },
+      {
+        "stock_gpu_ms": 1.8373119831085205,
+        "stock_host_ms": 2.701435936614871,
+        "graph_gpu_ms": 1.7472319602966309,
+        "graph_host_ms": 0.06779609248042107
+      },
+      {
+        "stock_gpu_ms": 1.8391679525375366,
+        "stock_host_ms": 2.6843559462577105,
+        "graph_gpu_ms": 1.742527961730957,
+        "graph_host_ms": 0.07407704833894968
+      },
+      {
+        "stock_gpu_ms": 1.841599941253662,
+        "stock_host_ms": 2.708274987526238,
+        "graph_gpu_ms": 1.7470719814300537,
+        "graph_host_ms": 0.07437297608703375
+      },
+      {
+        "stock_gpu_ms": 1.8429759740829468,
+        "stock_host_ms": 3.1943649519234896,
+        "graph_gpu_ms": 1.7514560222625732,
+        "graph_host_ms": 0.07599906530231237
+      },
+      {
+        "stock_gpu_ms": 1.8402559757232666,
+        "stock_host_ms": 2.646797918714583,
+        "graph_gpu_ms": 1.745695948600769,
+        "graph_host_ms": 0.06824196316301823
+      },
+      {
+        "stock_gpu_ms": 1.8450239896774292,
+        "stock_host_ms": 3.176472964696586,
+        "graph_gpu_ms": 1.7446719408035278,
+        "graph_host_ms": 0.08474697824567556
+      },
+      {
+        "stock_gpu_ms": 1.8651200532913208,
+        "stock_host_ms": 2.7059700805693865,
+        "graph_gpu_ms": 1.7421120405197144,
+        "graph_host_ms": 0.08914107456803322
+      },
+      {
+        "stock_gpu_ms": 1.8426560163497925,
+        "stock_host_ms": 2.7072509983554482,
+        "graph_gpu_ms": 1.744096040725708,
+        "graph_host_ms": 0.077039934694767
+      },
+      {
+        "stock_gpu_ms": 1.8398720026016235,
+        "stock_host_ms": 2.7167549123987556,
+        "graph_gpu_ms": 1.7447359561920166,
+        "graph_host_ms": 0.07147400174289942
+      },
+      {
+        "stock_gpu_ms": 1.8498879671096802,
+        "stock_host_ms": 2.7307900600135326,
+        "graph_gpu_ms": 1.7422080039978027,
+        "graph_host_ms": 0.0714190537109971
+      },
+      {
+        "stock_gpu_ms": 1.8432960510253906,
+        "stock_host_ms": 2.6877470081672072,
+        "graph_gpu_ms": 1.7478400468826294,
+        "graph_host_ms": 0.07136398926377296
+      },
+      {
+        "stock_gpu_ms": 1.8407039642333984,
+        "stock_host_ms": 2.6991480262950063,
+        "graph_gpu_ms": 1.7668800354003906,
+        "graph_host_ms": 0.0735429348424077
+      },
+      {
+        "stock_gpu_ms": 1.843616008758545,
+        "stock_host_ms": 2.697092015296221,
+        "graph_gpu_ms": 1.7439680099487305,
+        "graph_host_ms": 0.07420103065669537
+      },
+      {
+        "stock_gpu_ms": 1.8402880430221558,
+        "stock_host_ms": 2.6949099265038967,
+        "graph_gpu_ms": 1.7434879541397095,
+        "graph_host_ms": 0.0694330083206296
+      },
+      {
+        "stock_gpu_ms": 1.8375040292739868,
+        "stock_host_ms": 2.7023240691050887,
+        "graph_gpu_ms": 1.7461119890213013,
+        "graph_host_ms": 0.07228110916912556
+      },
+      {
+        "stock_gpu_ms": 1.8432320356369019,
+        "stock_host_ms": 2.7768899453803897,
+        "graph_gpu_ms": 1.7445119619369507,
+        "graph_host_ms": 0.07448403630405664
+      },
+      {
+        "stock_gpu_ms": 1.8335679769515991,
+        "stock_host_ms": 2.7409129543229938,
+        "graph_gpu_ms": 1.7452160120010376,
+        "graph_host_ms": 0.07223000284284353
+      },
+      {
+        "stock_gpu_ms": 1.8463040590286255,
+        "stock_host_ms": 2.6993940118700266,
+        "graph_gpu_ms": 1.74508798122406,
+        "graph_host_ms": 0.07555307820439339
+      },
+      {
+        "stock_gpu_ms": 1.843168020248413,
+        "stock_host_ms": 2.7179080061614513,
+        "graph_gpu_ms": 1.7467199563980103,
+        "graph_host_ms": 0.07311603985726833
+      },
+      {
+        "stock_gpu_ms": 1.8395839929580688,
+        "stock_host_ms": 2.7281029615551233,
+        "graph_gpu_ms": 1.7417919635772705,
+        "graph_host_ms": 0.07290393114089966
+      },
+      {
+        "stock_gpu_ms": 1.839136004447937,
+        "stock_host_ms": 2.7206570375710726,
+        "graph_gpu_ms": 1.7463680505752563,
+        "graph_host_ms": 0.06972101982682943
+      },
+      {
+        "stock_gpu_ms": 1.844383955001831,
+        "stock_host_ms": 2.7019541012123227,
+        "graph_gpu_ms": 1.7408640384674072,
+        "graph_host_ms": 0.07014197763055563
+      },
+      {
+        "stock_gpu_ms": 1.8372160196304321,
+        "stock_host_ms": 2.730294014327228,
+        "graph_gpu_ms": 1.7447680234909058,
+        "graph_host_ms": 0.07308495696634054
+      },
+      {
+        "stock_gpu_ms": 1.8763840198516846,
+        "stock_host_ms": 2.8135250322520733,
+        "graph_gpu_ms": 1.7402880191802979,
+        "graph_host_ms": 0.07426692172884941
+      },
+      {
+        "stock_gpu_ms": 1.8419840335845947,
+        "stock_host_ms": 2.7726140106096864,
+        "graph_gpu_ms": 1.7463040351867676,
+        "graph_host_ms": 0.07586006540805101
+      },
+      {
+        "stock_gpu_ms": 1.8452479839324951,
+        "stock_host_ms": 2.7296869084239006,
+        "graph_gpu_ms": 1.7482240200042725,
+        "graph_host_ms": 0.07431406993418932
+      },
+      {
+        "stock_gpu_ms": 1.8398079872131348,
+        "stock_host_ms": 2.7290789876133204,
+        "graph_gpu_ms": 1.7424960136413574,
+        "graph_host_ms": 0.07097597699612379
+      },
+      {
+        "stock_gpu_ms": 1.8444160223007202,
+        "stock_host_ms": 2.745945006608963,
+        "graph_gpu_ms": 1.744320034980774,
+        "graph_host_ms": 0.07545901462435722
+      },
+      {
+        "stock_gpu_ms": 1.8466880321502686,
+        "stock_host_ms": 2.7062600711360574,
+        "graph_gpu_ms": 1.746880054473877,
+        "graph_host_ms": 0.06916490383446217
+      },
+      {
+        "stock_gpu_ms": 1.8479039669036865,
+        "stock_host_ms": 2.708295942284167,
+        "graph_gpu_ms": 1.7423039674758911,
+        "graph_host_ms": 0.07137400098145008
+      },
+      {
+        "stock_gpu_ms": 1.8318719863891602,
+        "stock_host_ms": 2.7222420321777463,
+        "graph_gpu_ms": 1.7454400062561035,
+        "graph_host_ms": 0.0721170799806714
+      },
+      {
+        "stock_gpu_ms": 1.8392959833145142,
+        "stock_host_ms": 2.744559897109866,
+        "graph_gpu_ms": 1.7450560331344604,
+        "graph_host_ms": 0.07603690028190613
+      },
+      {
+        "stock_gpu_ms": 1.8415039777755737,
+        "stock_host_ms": 2.690415014512837,
+        "graph_gpu_ms": 1.7438080310821533,
+        "graph_host_ms": 0.07021008059382439
+      },
+      {
+        "stock_gpu_ms": 1.8428479433059692,
+        "stock_host_ms": 2.7010709745809436,
+        "graph_gpu_ms": 1.7729599475860596,
+        "graph_host_ms": 0.08196604903787374
+      },
+      {
+        "stock_gpu_ms": 1.8648639917373657,
+        "stock_host_ms": 2.71395908202976,
+        "graph_gpu_ms": 1.7709439992904663,
+        "graph_host_ms": 0.0723750563338399
+      },
+      {
+        "stock_gpu_ms": 1.8419519662857056,
+        "stock_host_ms": 2.6953599881380796,
+        "graph_gpu_ms": 1.7652159929275513,
+        "graph_host_ms": 0.07389206439256668
+      },
+      {
+        "stock_gpu_ms": 1.8405120372772217,
+        "stock_host_ms": 2.729841973632574,
+        "graph_gpu_ms": 1.7451839447021484,
+        "graph_host_ms": 0.0748209422454238
+      },
+      {
+        "stock_gpu_ms": 1.8329600095748901,
+        "stock_host_ms": 2.703688107430935,
+        "graph_gpu_ms": 1.7414400577545166,
+        "graph_host_ms": 0.0750059261918068
+      },
+      {
+        "stock_gpu_ms": 1.848736047744751,
+        "stock_host_ms": 2.7346169808879495,
+        "graph_gpu_ms": 1.7377920150756836,
+        "graph_host_ms": 0.07678696420043707
+      },
+      {
+        "stock_gpu_ms": 1.8418560028076172,
+        "stock_host_ms": 2.6974600041285157,
+        "graph_gpu_ms": 1.7457280158996582,
+        "graph_host_ms": 0.07403094787150621
+      },
+      {
+        "stock_gpu_ms": 1.8445760011672974,
+        "stock_host_ms": 2.7138739824295044,
+        "graph_gpu_ms": 1.7446399927139282,
+        "graph_host_ms": 0.07407297380268574
+      },
+      {
+        "stock_gpu_ms": 1.8446719646453857,
+        "stock_host_ms": 2.7624249923974276,
+        "graph_gpu_ms": 1.7412480115890503,
+        "graph_host_ms": 0.07100298535078764
+      },
+      {
+        "stock_gpu_ms": 1.8415039777755737,
+        "stock_host_ms": 2.769637037999928,
+        "graph_gpu_ms": 1.7414400577545166,
+        "graph_host_ms": 0.07466005627065897
+      },
+      {
+        "stock_gpu_ms": 1.83843195438385,
+        "stock_host_ms": 3.2122000120580196,
+        "graph_gpu_ms": 1.7429120540618896,
+        "graph_host_ms": 0.07997197099030018
+      },
+      {
+        "stock_gpu_ms": 1.8414080142974854,
+        "stock_host_ms": 2.710741013288498,
+        "graph_gpu_ms": 1.7446399927139282,
+        "graph_host_ms": 0.07531000301241875
+      },
+      {
+        "stock_gpu_ms": 1.83843195438385,
+        "stock_host_ms": 2.7095649857074022,
+        "graph_gpu_ms": 1.7437759637832642,
+        "graph_host_ms": 0.0693340552970767
+      },
+      {
+        "stock_gpu_ms": 1.8418560028076172,
+        "stock_host_ms": 2.7052770601585507,
+        "graph_gpu_ms": 1.772320032119751,
+        "graph_host_ms": 0.07410102989524603
+      },
+      {
+        "stock_gpu_ms": 1.9177279472351074,
+        "stock_host_ms": 2.747457940131426,
+        "graph_gpu_ms": 1.7532800436019897,
+        "graph_host_ms": 0.07763400208204985
+      },
+      {
+        "stock_gpu_ms": 1.8474880456924438,
+        "stock_host_ms": 2.714187023229897,
+        "graph_gpu_ms": 1.7447680234909058,
+        "graph_host_ms": 0.07640698458999395
+      },
+      {
+        "stock_gpu_ms": 1.8349440097808838,
+        "stock_host_ms": 2.718001022003591,
+        "graph_gpu_ms": 1.7473920583724976,
+        "graph_host_ms": 0.07584993727505207
+      },
+      {
+        "stock_gpu_ms": 1.8630080223083496,
+        "stock_host_ms": 2.6981079718098044,
+        "graph_gpu_ms": 1.7448639869689941,
+        "graph_host_ms": 0.07554003968834877
+      },
+      {
+        "stock_gpu_ms": 1.8415679931640625,
+        "stock_host_ms": 2.7898369589820504,
+        "graph_gpu_ms": 1.7472319602966309,
+        "graph_host_ms": 0.07702200673520565
+      },
+      {
+        "stock_gpu_ms": 1.8448959589004517,
+        "stock_host_ms": 2.7361189713701606,
+        "graph_gpu_ms": 1.7532800436019897,
+        "graph_host_ms": 0.07123802788555622
+      },
+      {
+        "stock_gpu_ms": 1.8409600257873535,
+        "stock_host_ms": 2.6800530031323433,
+        "graph_gpu_ms": 1.7450239658355713,
+        "graph_host_ms": 0.07566297426819801
+      },
+      {
+        "stock_gpu_ms": 1.844480037689209,
+        "stock_host_ms": 2.88273801561445,
+        "graph_gpu_ms": 1.77292799949646,
+        "graph_host_ms": 0.07783598266541958
+      },
+      {
+        "stock_gpu_ms": 1.8418240547180176,
+        "stock_host_ms": 2.6910760207101703,
+        "graph_gpu_ms": 1.7456320524215698,
+        "graph_host_ms": 0.07821095641702414
+      },
+      {
+        "stock_gpu_ms": 1.8406720161437988,
+        "stock_host_ms": 2.70695798099041,
+        "graph_gpu_ms": 1.7692159414291382,
+        "graph_host_ms": 0.07617892697453499
+      },
+      {
+        "stock_gpu_ms": 1.8416639566421509,
+        "stock_host_ms": 2.736202091909945,
+        "graph_gpu_ms": 1.7468479871749878,
+        "graph_host_ms": 0.07928605191409588
+      },
+      {
+        "stock_gpu_ms": 1.8449280261993408,
+        "stock_host_ms": 2.807870041579008,
+        "graph_gpu_ms": 1.744447946548462,
+        "graph_host_ms": 0.07765099871903658
+      },
+      {
+        "stock_gpu_ms": 1.8427519798278809,
+        "stock_host_ms": 2.7123100589960814,
+        "graph_gpu_ms": 1.7468479871749878,
+        "graph_host_ms": 0.07455702871084213
+      },
+      {
+        "stock_gpu_ms": 1.842911958694458,
+        "stock_host_ms": 2.7291320730000734,
+        "graph_gpu_ms": 1.7424960136413574,
+        "graph_host_ms": 0.08698890451341867
+      },
+      {
+        "stock_gpu_ms": 1.8406720161437988,
+        "stock_host_ms": 2.714244998060167,
+        "graph_gpu_ms": 1.7489919662475586,
+        "graph_host_ms": 0.07562700193375349
+      },
+      {
+        "stock_gpu_ms": 1.8412799835205078,
+        "stock_host_ms": 2.705120015889406,
+        "graph_gpu_ms": 1.7493120431900024,
+        "graph_host_ms": 0.0749609898775816
+      },
+      {
+        "stock_gpu_ms": 1.8379199504852295,
+        "stock_host_ms": 2.697237068787217,
+        "graph_gpu_ms": 1.7488640546798706,
+        "graph_host_ms": 0.07737497799098492
+      },
+      {
+        "stock_gpu_ms": 1.8521599769592285,
+        "stock_host_ms": 2.7205219957977533,
+        "graph_gpu_ms": 1.7454400062561035,
+        "graph_host_ms": 0.07396796718239784
+      }
+    ],
+    "num_storages": 186,
+    "state_bytes": 3037081722,
+    "excluded": []
+  },
+  "results": [
+    {
+      "prompt_token_ids": [
+        125377,
+        125040,
+        126468,
+        49284,
+        22762,
+        118252,
+        14321,
+        34234,
+        18625,
+        41525,
+        69078,
+        15997,
+        102073,
+        31704,
+        100829,
+        41453,
+        101773,
+        123438,
+        122707,
+        34483,
+        71563,
+        57007,
+        33349,
+        78453,
+        114931,
+        110679,
+        83038,
+        110697,
+        66845,
+        86709,
+        122295,
+        84804,
+        7001,
+        94441,
+        94811,
+        29289,
+        111120,
+        22852,
+        101167,
+        111542,
+        62321,
+        8637,
+        21616,
+        87828,
+        6278,
+        86247,
+        18746,
+        78599,
+        70689,
+        8637,
+        23667,
+        125176,
+        52235,
+        56746,
+        58567,
+        68639,
+        25517,
+        1397,
+        83008,
+        32910,
+        84520,
+        110028,
+        55725,
+        55012,
+        23350,
+        94449,
+        89760,
+        118099,
+        99547,
+        20491,
+        103042,
+        127016,
+        46418,
+        24156,
+        109197,
+        120394,
+        124811,
+        12034,
+        112628,
+        60462,
+        55834,
+        106281,
+        115964,
+        36693,
+        97533,
+        111374,
+        110897,
+        125004,
+        42853,
+        107897,
+        55006,
+        58006,
+        97192,
+        48054,
+        96658,
+        62299
+      ],
+      "token_ids": [
+        118300,
+        24555,
+        60005,
+        14524,
+        37579,
+        83620,
+        70350,
+        84941,
+        48945,
+        62084,
+        94703,
+        80919,
+        3631,
+        93542,
+        126421,
+        117150,
+        58367,
+        83848,
+        88123,
+        75409,
+        103703,
+        8990,
+        39745,
+        113982,
+        125803,
+        104553,
+        4196,
+        56142,
+        21861,
+        111475,
+        114781,
+        39914,
+        12452,
+        38081,
+        115352,
+        91899,
+        14217,
+        26125,
+        125358,
+        67567,
+        59760,
+        55828,
+        57144,
+        70347,
+        109190,
+        62396,
+        106461,
+        41740,
+        4434,
+        22632,
+        48389,
+        82580,
+        100028,
+        108610,
+        69134,
+        123221,
+        50257,
+        54275,
+        129241,
+        105619,
+        2658,
+        89915,
+        127959,
+        48957,
+        83530,
+        26133,
+        86123,
+        85499,
+        43851,
+        10359,
+        5958,
+        34412,
+        128049,
+        120734,
+        86771,
+        10308,
+        40582,
+        67157,
+        81941,
+        36825,
+        3012,
+        116371,
+        116537,
+        38512,
+        54331,
+        71804,
+        538,
+        93334,
+        23321,
+        124288,
+        52237,
+        110108,
+        25550,
+        57598,
+        9241,
+        26542,
+        119040,
+        4979,
+        43994,
+        82108,
+        3811,
+        104075,
+        87884,
+        76980,
+        118901,
+        16237,
+        84124,
+        48623,
+        127467,
+        85899,
+        51314,
+        35181,
+        55123,
+        96254,
+        3279,
+        110311,
+        89764,
+        128949,
+        114683,
+        72580,
+        94088,
+        128981,
+        28127,
+        39962,
+        121677,
+        85251,
+        124381,
+        92800
+      ],
+      "acceptance": {
+        "mean_acceptance_length": 3.5277777777777777,
+        "draft_acceptance_rate": 0.5055555555555555,
+        "acceptance_histogram": [
+          0,
+          0,
+          17,
+          19,
+          0,
+          0
+        ],
+        "num_spec_steps": 36,
+        "num_accepted_draft_tokens": 91,
+        "num_draft_tokens": 180,
+        "num_spec_tokens": 5,
+        "per_step_accepted": [
+          2,
+          3,
+          3,
+          2,
+          2,
+          3,
+          2,
+          3,
+          2,
+          3,
+          2,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          2,
+          2,
+          3,
+          3,
+          2,
+          2,
+          3,
+          3,
+          2,
+          3,
+          3,
+          2,
+          3,
+          2,
+          2,
+          2,
+          2,
+          2,
+          3
+        ],
+        "per_step_drafted": [
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "prompt_token_ids": [
+        2022,
+        12707,
+        97999,
+        29788,
+        126054,
+        69143,
+        22695,
+        94120,
+        26288,
+        58011,
+        74894,
+        39798,
+        86883,
+        121314,
+        45790,
+        96381,
+        36359,
+        60950,
+        14939,
+        59074,
+        86261,
+        95784,
+        40978,
+        109635,
+        67048,
+        38274,
+        32736,
+        94130,
+        65229,
+        103721,
+        99451,
+        113660,
+        32311,
+        4153,
+        54179,
+        66093,
+        87060,
+        78823,
+        91752,
+        36604,
+        16190,
+        58420,
+        32837,
+        68465,
+        79909,
+        126556,
+        102544,
+        1759,
+        79491,
+        26563,
+        54361,
+        33623,
+        4530,
+        44274,
+        97094,
+        7731,
+        125968,
+        42464,
+        95555,
+        26191,
+        15970,
+        106310,
+        70084,
+        81914,
+        54040,
+        11850,
+        3841,
+        28960,
+        10094,
+        87509,
+        45247,
+        18070,
+        58721,
+        122477,
+        10520,
+        18338,
+        108176,
+        102308,
+        5207,
+        64283,
+        127365,
+        39697,
+        96626,
+        30744,
+        123639,
+        114412,
+        67753,
+        48947,
+        116715,
+        10695,
+        25092,
+        5293,
+        50476,
+        59624,
+        105700,
+        111975,
+        76747,
+        45527,
+        115159,
+        105587,
+        27465,
+        121294,
+        61683,
+        9514,
+        82872,
+        38825,
+        33445,
+        79633,
+        70051,
+        39323,
+        52291,
+        23205,
+        59151,
+        63929,
+        57936,
+        97592,
+        41838,
+        88282,
+        25649,
+        32515,
+        61559,
+        79999,
+        89249,
+        41088,
+        105680,
+        36206,
+        7845,
+        119092,
+        125524,
+        36508,
+        6364,
+        121502,
+        7061,
+        26656,
+        73236,
+        72815,
+        95535,
+        49298,
+        23994,
+        103629,
+        41643,
+        17199,
+        49541,
+        121820,
+        117063,
+        93561,
+        77601,
+        23294,
+        120269,
+        88980,
+        122975,
+        12789,
+        14179,
+        71662,
+        89812,
+        14016,
+        63702,
+        6549,
+        79702,
+        50871
+      ],
+      "token_ids": [
+        125645,
+        46161,
+        19595,
+        12063,
+        71801,
+        58639,
+        26829,
+        12778,
+        83085,
+        95205,
+        62487,
+        277,
+        122930,
+        74255,
+        68284,
+        39918,
+        30884,
+        120525,
+        35963,
+        30009,
+        78929,
+        15708,
+        122408,
+        6579,
+        52269,
+        59150,
+        53346,
+        108071,
+        93644,
+        35560,
+        110788,
+        44041,
+        75360,
+        24363,
+        97236,
+        40712,
+        15150,
+        108467,
+        82126,
+        7984,
+        77090,
+        51249,
+        117126,
+        107894,
+        89149,
+        55799,
+        18282,
+        28394,
+        89211,
+        45684,
+        61619,
+        73993,
+        113915,
+        4233,
+        70287,
+        51286,
+        75517,
+        13416,
+        62567,
+        94739,
+        110990,
+        35187,
+        47320,
+        88664,
+        5938,
+        50460,
+        45315,
+        85028,
+        96910,
+        28897,
+        110637,
+        6093,
+        87736,
+        23093,
+        28787,
+        113345,
+        81202,
+        107741,
+        64097,
+        55694,
+        117690,
+        85484,
+        38434,
+        12021,
+        112938,
+        54489,
+        92028,
+        9927,
+        78933,
+        114469,
+        78798,
+        85313,
+        39354,
+        97529,
+        20639,
+        90254,
+        2691,
+        52694,
+        38458,
+        89510,
+        58580,
+        119140,
+        58132,
+        90244,
+        112879,
+        80513,
+        12702,
+        97170,
+        128692,
+        14863,
+        56948,
+        127891,
+        3086,
+        60930,
+        81687,
+        18396,
+        114450,
+        80049,
+        45693,
+        27165,
+        86027,
+        84188,
+        111406,
+        94257,
+        57195,
+        72235,
+        33637,
+        114832
+      ],
+      "acceptance": {
+        "mean_acceptance_length": 3.3421052631578947,
+        "draft_acceptance_rate": 0.46842105263157896,
+        "acceptance_histogram": [
+          0,
+          0,
+          25,
+          13,
+          0,
+          0
+        ],
+        "num_spec_steps": 38,
+        "num_accepted_draft_tokens": 89,
+        "num_draft_tokens": 190,
+        "num_spec_tokens": 5,
+        "per_step_accepted": [
+          2,
+          3,
+          2,
+          2,
+          2,
+          2,
+          2,
+          3,
+          2,
+          3,
+          2,
+          2,
+          3,
+          3,
+          2,
+          2,
+          2,
+          2,
+          2,
+          3,
+          2,
+          3,
+          3,
+          2,
+          2,
+          2,
+          2,
+          3,
+          2,
+          3,
+          2,
+          2,
+          3,
+          2,
+          2,
+          3,
+          3,
+          2
+        ],
+        "per_step_drafted": [
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5
+        ]
+      }
+    },
+    {
+      "prompt_token_ids": [
+        125122,
+        88763,
+        62828,
+        93326,
+        91173,
+        85967,
+        103972,
+        76127,
+        17643,
+        112633,
+        108720,
+        69282,
+        98438,
+        13423,
+        120917,
+        18944,
+        3036,
+        123209,
+        56340,
+        102359,
+        28060,
+        1857,
+        96444,
+        121118,
+        3762,
+        84238,
+        18547,
+        116656,
+        115966,
+        20378,
+        107465,
+        75756,
+        25935,
+        64978,
+        46265,
+        23073,
+        113450,
+        8981,
+        8293,
+        85397,
+        31382,
+        5051,
+        112361,
+        31245,
+        52417,
+        66459,
+        82318,
+        77499,
+        84877,
+        36935,
+        119504,
+        108077,
+        98441,
+        114627,
+        80268,
+        92845,
+        47023,
+        118670,
+        7772,
+        8492,
+        112872,
+        7368,
+        51806,
+        16732,
+        108766,
+        16504,
+        41142,
+        68456,
+        107042,
+        116968,
+        52672,
+        24173,
+        22007,
+        126920,
+        105152,
+        112747,
+        92524,
+        42015,
+        4417,
+        25297,
+        120392,
+        64102,
+        39140,
+        40929,
+        5735,
+        4848,
+        60579,
+        12763,
+        12402,
+        75805,
+        44168,
+        81522,
+        114135,
+        123725,
+        87270,
+        2889,
+        62539,
+        94111,
+        101318,
+        81373,
+        117977,
+        64713,
+        121725,
+        16358,
+        52958,
+        109958,
+        1884,
+        90206,
+        125243,
+        73213,
+        28816,
+        125599,
+        80176,
+        12474,
+        16465,
+        93339,
+        114515,
+        63056,
+        42728,
+        36623,
+        14575,
+        113436,
+        85484,
+        103581,
+        109588,
+        56810,
+        32962,
+        82489,
+        33176,
+        81141,
+        18325,
+        2071,
+        44169,
+        29150,
+        106161,
+        28545,
+        77243,
+        28974,
+        105878,
+        95124,
+        122017,
+        120577,
+        23028,
+        34837,
+        109826,
+        95903,
+        108815,
+        1263,
+        93292,
+        103788,
+        16098,
+        103464,
+        100453,
+        7925,
+        118666,
+        13564,
+        71695,
+        71259,
+        109982,
+        97889,
+        58830,
+        93828,
+        21814,
+        87673,
+        87411,
+        97849,
+        107714,
+        77125,
+        85224,
+        30905,
+        80849,
+        4563,
+        12218,
+        116782,
+        30383,
+        53588,
+        59188,
+        92879,
+        71082,
+        34775,
+        35699,
+        125506,
+        26500,
+        23617,
+        54228,
+        6958,
+        86682,
+        63752,
+        35518,
+        48057,
+        83172,
+        84257,
+        99515,
+        1005,
+        82464,
+        19162,
+        45149,
+        110089,
+        79242,
+        87716,
+        53650,
+        43168,
+        13706,
+        4151,
+        107117,
+        6359,
+        20046,
+        50476,
+        54708,
+        120762,
+        109403,
+        117663,
+        67342,
+        40970,
+        90836,
+        48272,
+        59727,
+        34877,
+        41551,
+        19017,
+        113990,
+        76122,
+        62725,
+        59811
+      ],
+      "token_ids": [
+        40343,
+        18081,
+        29388,
+        83704,
+        40253,
+        25401,
+        6427,
+        41010,
+        119942,
+        5322,
+        110024,
+        29313,
+        84692,
+        57219,
+        128711,
+        90780,
+        117745,
+        77271,
+        72854,
+        79131,
+        45748,
+        77102,
+        95720,
+        65193,
+        97299,
+        9394,
+        10237,
+        103612,
+        91091,
+        25579,
+        113050,
+        44591,
+        79096,
+        482,
+        64407,
+        114504,
+        111066,
+        3857,
+        60059,
+        64862,
+        43086,
+        14522,
+        79016,
+        34216,
+        50051,
+        46187,
+        3763,
+        109433,
+        23762,
+        10498,
+        21052,
+        91965,
+        98783,
+        70580,
+        117981,
+        94544,
+        37545,
+        24297,
+        36155,
+        49732,
+        27606,
+        124840,
+        116085,
+        112451,
+        61870,
+        72941,
+        53794,
+        112225,
+        45843,
+        86867,
+        100984,
+        90875,
+        123592,
+        49916,
+        96208,
+        120304,
+        89940,
+        19617,
+        59379,
+        31188,
+        54964,
+        87440,
+        120639,
+        3418,
+        18260,
+        114007,
+        51746,
+        120972,
+        115886,
+        124396,
+        125338,
+        60950,
+        3868,
+        4407,
+        96858,
+        7817,
+        102332,
+        78565,
+        76294,
+        109874,
+        99442,
+        122914,
+        62832,
+        30291,
+        68292,
+        84325,
+        105688,
+        54357,
+        104204,
+        69430,
+        101486,
+        76194,
+        26159,
+        30419,
+        51560,
+        4679,
+        79103,
+        21607,
+        125666,
+        112783,
+        881,
+        40617,
+        63992,
+        18558,
+        75079,
+        65080,
+        14756,
+        64983
+      ],
+      "acceptance": {
+        "mean_acceptance_length": 3.5277777777777777,
+        "draft_acceptance_rate": 0.5055555555555555,
+        "acceptance_histogram": [
+          0,
+          0,
+          17,
+          19,
+          0,
+          0
+        ],
+        "num_spec_steps": 36,
+        "num_accepted_draft_tokens": 91,
+        "num_draft_tokens": 180,
+        "num_spec_tokens": 5,
+        "per_step_accepted": [
+          2,
+          3,
+          2,
+          2,
+          3,
+          3,
+          3,
+          2,
+          2,
+          2,
+          2,
+          2,
+          3,
+          3,
+          3,
+          2,
+          3,
+          3,
+          2,
+          3,
+          3,
+          2,
+          2,
+          2,
+          3,
+          2,
+          2,
+          2,
+          2,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3
+        ],
+        "per_step_drafted": [
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5,
+          5
+        ]
+      }
+    }
+  ]
+}

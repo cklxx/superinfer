@@ -1,0 +1,44 @@
+15:50:13 == 0 node_check --overlay
+15:50:18 nsys NVIDIA Nsight Systems version 2026.3.2.476-263238834031v0
+15:50:18 == 1 attention extension build
+15:51:16 off: prefill_ab (expect off, 38 min left) 
+FLAGS: expect off, per rank [{'attn_layers': 40, 'back_half': 0, 'layer_kernel': 0, 'draft_attn_layers': 3, 'draft_back_half': 0, 'draft_layer_kernel': 0}, {'attn_layers': 40, 'back_half': 0, 'layer_kernel': 0, 'draft_attn_layers': 3, 'draft_back_half': 0, 'draft_layer_kernel': 0}, {'attn_layers': 40, 'back_half': 0, 'layer_kernel': 0, 'draft_attn_layers': 3, 'draft_back_half': 0, 'draft_layer_ker
+LATENCY: input 4096 output 1, 10 iters, ms p50 142.50 p10 140.61 p90 146.76 min 138.93 max 149.71
+PROFILED: one iteration
+15:54:32 layer: prefill_ab (expect layer, 35 min left) SUPERINFER_ATTN_LAYER=1 SUPERINFER_SHARE_MLA_PLAN=1
+FLAGS: expect layer, per rank [{'attn_layers': 40, 'back_half': 40, 'layer_kernel': 32, 'draft_attn_layers': 3, 'draft_back_half': 3, 'draft_layer_kernel': 3}, {'attn_layers': 40, 'back_half': 40, 'layer_kernel': 32, 'draft_attn_layers': 3, 'draft_back_half': 3, 'draft_layer_kernel': 3}, {'attn_layers': 40, 'back_half': 40, 'layer_kernel': 32, 'draft_attn_layers': 3, 'draft_back_half': 3, 'draft_l
+LATENCY: input 4096 output 1, 10 iters, ms p50 149.20 p10 147.34 p90 153.64 min 145.76 max 155.94
+PROFILED: one iteration
+15:57:28 back_half: prefill_ab (expect back_half, 32 min left) SUPERINFER_ATTN_BACK_HALF=1 SUPERINFER_SHARE_MLA_PLAN=1
+FLAGS: expect back_half, per rank [{'attn_layers': 40, 'back_half': 40, 'layer_kernel': 0, 'draft_attn_layers': 3, 'draft_back_half': 3, 'draft_layer_kernel': 0}, {'attn_layers': 40, 'back_half': 40, 'layer_kernel': 0, 'draft_attn_layers': 3, 'draft_back_half': 3, 'draft_layer_kernel': 0}, {'attn_layers': 40, 'back_half': 40, 'layer_kernel': 0, 'draft_attn_layers': 3, 'draft_back_half': 3, 'draft_
+LATENCY: input 4096 output 1, 10 iters, ms p50 145.45 p10 141.97 p90 149.38 min 141.94 max 149.48
+PROFILED: one iteration
+RESULT layer: prefill latency p50 off 142.50 ms, on 149.20 ms, on-off +6.70 ms (+4.70%)
+device 0, one profiled generate call per side (us)
+                                              off           on     on-off
+  GPU span (first start to last end)     178965.5     179782.9     +817.4
+  GPU busy                               122034.8     169698.3   +47663.5
+  GPU idle gaps                           56930.7      10084.5   -46846.1
+    of which host not yet launched        35272.8       7053.9   -28218.9
+  ops (kernels + memcpy + memset)          3247.0       2921.0     -326.0
+
+top 40 by |delta|: count and total us, off vs on
+    +38553.0     40     7308.0     40    45861.1  twoshotAllreduceKernel
+     +6191.7     95      402.7     95     6594.3  oneshotAllreduceFusionKernel
+     +4879.1     41     9035.1     41    13914.2  ncclDevKernel_AllReduce_Sum_bf16_RING_LL
+CHECK back_half_kernel launches in the on-side prefill window: 46 (must be 0)
+RESULT back_half: prefill latency p50 off 142.50 ms, on 145.45 ms, on-off +2.95 ms (+2.07%)
+device 0, one profiled generate call per side (us)
+                                              off           on     on-off
+  GPU span (first start to last end)     178965.5     175119.7    -3845.8
+  GPU busy                               122034.8     142347.8   +20313.0
+  GPU idle gaps                           56930.7      32771.9   -24158.7
+    of which host not yet launched        35272.8      23346.4   -11926.5
+  ops (kernels + memcpy + memset)          3247.0       3041.0     -206.0
+
+top 40 by |delta|: count and total us, off vs on
+    +15301.8     40     7308.0     40    22609.8  twoshotAllreduceKernel
+     +5036.9     95      402.7     95     5439.6  oneshotAllreduceFusionKernel
+     +1608.4      0        0.0     46     1608.4  back_half_kernel
+CHECK back_half_kernel launches in the on-side prefill window: 46 (must be 0)
+16:00:26 DONE

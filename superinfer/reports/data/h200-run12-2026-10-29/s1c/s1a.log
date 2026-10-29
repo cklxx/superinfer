@@ -1,0 +1,146 @@
+== 0-node-check (3600 s left)
+ALIGN-NODE PASS
+== 0-node-check rc=0
+== 1-stock (3596 s left)
+(MainProcess pid=107126) WARNING 10-29 16:45:14 [base.py:380]     raise ValueError("Tokenizer not available when `skip_tokenizer_init=True`")
+(MainProcess pid=107126) WARNING 10-29 16:45:14 [base.py:380] ValueError: Tokenizer not available when `skip_tokenizer_init=True`
+SCALES (fixture, routed experts left zero): {"filled": 57, "log2": -7, "skipped": []}
+WEIGHTS: {"fingerprint": "84f5416b53fe5f3ad38fd88e24d0d3e78f6917cbcd8188552e27be779aa7c435", "bytes": 57941182616, "zero_bytes": 51607573385, "num_params": 296, "num_zero_params": 36, "zero_param_examples": ["target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight", "target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight_scale", "target.language_model.model.l
+TOKENS request 0: 128 distinct, first [118300, 24555, 60005, 14524, 37579, 83620, 70350, 84941, 48945, 62084, 94703, 80919], accepted 91
+TOKENS request 1: 128 distinct, first [125645, 46161, 19595, 12063, 71801, 58639, 26829, 12778, 83085, 95205, 62487, 277], accepted 89
+TOKENS request 2: 128 distinct, first [40343, 18081, 29388, 83704, 40253, 25401, 6427, 41010, 119942, 5322, 110024, 29313], accepted 91
+ROUTER: {'calls': 18, 'finite': True, 'non_constant': True}
+FINITE (post-generation buffers): {'used_slots': [6, 7], 'draft_logits_nan_per_slot': [646400, 646400, 646400, 646400, 646400, 646400, 0, 0, 646400, 646400, 646400, 646400, 646400, 646400, 646400, 646400], 'draft_logits': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 1292800}, 'draft_hidden_states': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 20971520}, 'target_mtp_hidden': {'nan': 0, 'posinf': 
+BASELINE-READY: generation varies by token, acceptance > 0, finite checks
+== 1-stock rc=0
+STATE: baseline-ready
+== 2-overlay (3535 s left)
+ALIGN-NODE PASS
+== 2-overlay rc=0
+== 3-off (3531 s left)
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380]     raise ValueError("Tokenizer not available when `skip_tokenizer_init=True`")
+(MainProcess pid=109616) WARNING 10-29 16:46:18 [base.py:380] ValueError: Tokenizer not available when `skip_tokenizer_init=True`
+SCALES (fixture, routed experts left zero): {"filled": 57, "log2": -7, "skipped": []}
+WEIGHTS: {"fingerprint": "84f5416b53fe5f3ad38fd88e24d0d3e78f6917cbcd8188552e27be779aa7c435", "bytes": 57941182616, "zero_bytes": 51607573385, "num_params": 296, "num_zero_params": 36, "zero_param_examples": ["target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight", "target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight_scale", "target.language_model.model.l
+TOKENS request 0: 128 distinct, first [118300, 24555, 60005, 14524, 37579, 83620, 70350, 84941, 48945, 62084, 94703, 80919], accepted 91
+TOKENS request 1: 128 distinct, first [125645, 46161, 19595, 12063, 71801, 58639, 26829, 12778, 83085, 95205, 62487, 277], accepted 89
+TOKENS request 2: 128 distinct, first [40343, 18081, 29388, 83704, 40253, 25401, 6427, 41010, 119942, 5322, 110024, 29313], accepted 91
+ROUTER: {'calls': 18, 'finite': True, 'non_constant': True}
+FINITE (post-generation buffers): {'used_slots': [6, 7], 'draft_logits_nan_per_slot': [646400, 646400, 646400, 646400, 646400, 646400, 0, 0, 646400, 646400, 646400, 646400, 646400, 646400, 646400, 646400], 'draft_logits': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 1292800}, 'draft_hidden_states': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 20971520}, 'target_mtp_hidden': {'nan': 0, 'posinf': 
+BASELINE-READY: generation varies by token, acceptance > 0, finite checks
+WEIGHTS-IDENTICAL vs stock.json: True
+IDS vs stock.json request 0: 0/128 differ, first at None; acceptance equal True
+IDS vs stock.json request 1: 0/128 differ, first at None; acceptance equal True
+IDS vs stock.json request 2: 0/128 differ, first at None; acceptance equal True
+== 3-off rc=0
+== 3-off-repeat (3471 s left)
+(MainProcess pid=112164) WARNING 10-29 16:47:03 [base.py:380]     raise ValueError("Tokenizer not available when `skip_tokenizer_init=True`")
+(MainProcess pid=112164) WARNING 10-29 16:47:03 [base.py:380] ValueError: Tokenizer not available when `skip_tokenizer_init=True`
+SCALES (fixture, routed experts left zero): {"filled": 57, "log2": -7, "skipped": []}
+WEIGHTS: {"fingerprint": "84f5416b53fe5f3ad38fd88e24d0d3e78f6917cbcd8188552e27be779aa7c435", "bytes": 57941182616, "zero_bytes": 51607573385, "num_params": 296, "num_zero_params": 36, "zero_param_examples": ["target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight", "target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight_scale", "target.language_model.model.l
+TOKENS request 0: 128 distinct, first [118300, 24555, 60005, 14524, 37579, 83620, 70350, 84941, 48945, 62084, 94703, 80919], accepted 91
+TOKENS request 1: 128 distinct, first [125645, 46161, 19595, 12063, 71801, 58639, 26829, 12778, 83085, 95205, 62487, 277], accepted 89
+TOKENS request 2: 128 distinct, first [40343, 18081, 29388, 83704, 40253, 25401, 6427, 41010, 119942, 5322, 110024, 29313], accepted 91
+ROUTER: {'calls': 18, 'finite': True, 'non_constant': True}
+FINITE (post-generation buffers): {'used_slots': [6, 7], 'draft_logits_nan_per_slot': [646400, 646400, 646400, 646400, 646400, 646400, 0, 0, 646400, 646400, 646400, 646400, 646400, 646400, 646400, 646400], 'draft_logits': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 1292800}, 'draft_hidden_states': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 20971520}, 'target_mtp_hidden': {'nan': 0, 'posinf': 
+BASELINE-READY: generation varies by token, acceptance > 0, finite checks
+WEIGHTS-IDENTICAL vs off.json: True
+IDS vs off.json request 0: 0/128 differ, first at None; acceptance equal True
+IDS vs off.json request 1: 0/128 differ, first at None; acceptance equal True
+IDS vs off.json request 2: 0/128 differ, first at None; acceptance equal True
+== 3-off-repeat rc=0
+== 4-on (3426 s left)
+(MainProcess pid=114140) WARNING 10-29 16:47:47 [base.py:380]     raise ValueError("Tokenizer not available when `skip_tokenizer_init=True`")
+(MainProcess pid=114140) WARNING 10-29 16:47:47 [base.py:380] ValueError: Tokenizer not available when `skip_tokenizer_init=True`
+SCALES (fixture, routed experts left zero): {"filled": 57, "log2": -7, "skipped": []}
+WEIGHTS: {"fingerprint": "84f5416b53fe5f3ad38fd88e24d0d3e78f6917cbcd8188552e27be779aa7c435", "bytes": 57941182616, "zero_bytes": 51607573385, "num_params": 296, "num_zero_params": 36, "zero_param_examples": ["target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight", "target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight_scale", "target.language_model.model.l
+TOKENS request 0: 128 distinct, first [118300, 24555, 60005, 14524, 37579, 83620, 70350, 84941, 48945, 62084, 94703, 80919], accepted 91
+TOKENS request 1: 128 distinct, first [125645, 46161, 19595, 12063, 71801, 58639, 26829, 12778, 83085, 95205, 62487, 277], accepted 89
+TOKENS request 2: 128 distinct, first [40343, 18081, 29388, 83704, 40253, 25401, 6427, 41010, 119942, 5322, 110024, 29313], accepted 91
+ROUTER: {'calls': 21, 'finite': True, 'non_constant': True}
+FINITE (post-generation buffers): {'used_slots': [6, 7], 'draft_logits_nan_per_slot': [646400, 646400, 646400, 646400, 646400, 646400, 0, 0, 646400, 646400, 646400, 646400, 646400, 646400, 646400, 646400], 'draft_logits': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 1292800}, 'draft_hidden_states': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 20971520}, 'target_mtp_hidden': {'nan': 0, 'posinf': 
+BASELINE-READY: generation varies by token, acceptance > 0, finite checks
+CAPTURE-ATTEMPTED: helper enabled=True
+PREPARED: next-step preparation False, 0 prepared steps of 111 replays, stock steps by reason {'prefill': 7, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1}
+CAPTURE-PASS: 12 replays match the stock path in outputs and 83 storages (2996962306 bytes); stock-repeat noise ['kv_cache0', 'speculator.hidden_states']; replays 111
+WEIGHTS-IDENTICAL vs off.json: True
+IDS vs off.json request 0: 0/128 differ, first at None; acceptance equal True
+IDS vs off.json request 1: 0/128 differ, first at None; acceptance equal True
+IDS vs off.json request 2: 0/128 differ, first at None; acceptance equal True
+== 4-on rc=0
+STATE: capture-PASS
+MUTANT INSTALLED: target hidden frozen after warmup
+== 5-mutant (3381 s left)
+(MainProcess pid=115415) WARNING 10-29 16:48:32 [base.py:380]     raise ValueError("Tokenizer not available when `skip_tokenizer_init=True`")
+(MainProcess pid=115415) WARNING 10-29 16:48:32 [base.py:380] ValueError: Tokenizer not available when `skip_tokenizer_init=True`
+SCALES (fixture, routed experts left zero): {"filled": 57, "log2": -7, "skipped": []}
+WEIGHTS: {"fingerprint": "84f5416b53fe5f3ad38fd88e24d0d3e78f6917cbcd8188552e27be779aa7c435", "bytes": 57941182616, "zero_bytes": 51607573385, "num_params": 296, "num_zero_params": 36, "zero_param_examples": ["target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight", "target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight_scale", "target.language_model.model.l
+TOKENS request 0: 128 distinct, first [118300, 24555, 60005, 14524, 37579, 83620, 70350, 115635, 48945, 62084, 94703, 83555], accepted 91
+TOKENS request 1: 128 distinct, first [125645, 46161, 19595, 12063, 71801, 58639, 26829, 12778, 83085, 95205, 62487, 277], accepted 89
+TOKENS request 2: 128 distinct, first [40343, 18081, 29388, 70034, 40253, 25401, 6427, 41010, 119942, 5322, 28672, 29313], accepted 91
+ROUTER: {'calls': 21, 'finite': True, 'non_constant': True}
+FINITE (post-generation buffers): {'used_slots': [6, 7], 'draft_logits_nan_per_slot': [646400, 646400, 646400, 646400, 646400, 646400, 0, 0, 646400, 646400, 646400, 646400, 646400, 646400, 646400, 646400], 'draft_logits': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 1292800}, 'draft_hidden_states': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 20971520}, 'target_mtp_hidden': {'nan': 0, 'posinf': 
+BASELINE-READY: generation varies by token, acceptance > 0, finite checks
+CAPTURE-ATTEMPTED: helper enabled=True
+PREPARED: next-step preparation False, 0 prepared steps of 111 replays, stock steps by reason {'prefill': 7, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1}
+AssertionError: A/B step 0: outputs differ
+== 5-mutant rc=1
+helper restored
+MUTANT REJECTED by the in-process A/B
+DONE: capture-PASS with mutant rejected
+== 6-prepare (3337 s left)
+(MainProcess pid=117107) WARNING 10-29 16:49:16 [base.py:380]     raise ValueError("Tokenizer not available when `skip_tokenizer_init=True`")
+(MainProcess pid=117107) WARNING 10-29 16:49:16 [base.py:380] ValueError: Tokenizer not available when `skip_tokenizer_init=True`
+SCALES (fixture, routed experts left zero): {"filled": 57, "log2": -7, "skipped": []}
+WEIGHTS: {"fingerprint": "84f5416b53fe5f3ad38fd88e24d0d3e78f6917cbcd8188552e27be779aa7c435", "bytes": 57941182616, "zero_bytes": 51607573385, "num_params": 296, "num_zero_params": 36, "zero_param_examples": ["target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight", "target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight_scale", "target.language_model.model.l
+TOKENS request 0: 128 distinct, first [118300, 24555, 60005, 14524, 37579, 83620, 70350, 84941, 48945, 62084, 94703, 80919], accepted 91
+TOKENS request 1: 128 distinct, first [125645, 46161, 19595, 12063, 71801, 58639, 26829, 12778, 83085, 95205, 62487, 277], accepted 89
+TOKENS request 2: 128 distinct, first [40343, 18081, 29388, 83704, 40253, 25401, 6427, 41010, 119942, 5322, 110024, 29313], accepted 91
+ROUTER: {'calls': 21, 'finite': True, 'non_constant': True}
+FINITE (post-generation buffers): {'used_slots': [6, 7], 'draft_logits_nan_per_slot': [646400, 646400, 646400, 646400, 646400, 646400, 0, 0, 646400, 646400, 646400, 646400, 646400, 646400, 646400, 646400], 'draft_logits': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 1292800}, 'draft_hidden_states': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 20971520}, 'target_mtp_hidden': {'nan': 0, 'posinf': 
+BASELINE-READY: generation varies by token, acceptance > 0, finite checks
+CAPTURE-ATTEMPTED: helper enabled=True
+PREPARED: next-step preparation True, 96 prepared steps of 111 replays, stock steps by reason {'prefill': 7, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 12, 'prepare:requests': 2}
+PREP-PASS: 18 prepared steps match stock preparation
+CAPTURE-PASS: 24 replays match the stock path in outputs and 186 storages (3037081722 bytes); stock-repeat noise ['kv_cache0', 'speculator.hidden_states']; replays 111
+WEIGHTS-IDENTICAL vs off.json: True
+IDS vs off.json request 0: 0/128 differ, first at None; acceptance equal True
+IDS vs off.json request 1: 0/128 differ, first at None; acceptance equal True
+IDS vs off.json request 2: 0/128 differ, first at None; acceptance equal True
+== 6-prepare rc=0
+STATE: prepare-PASS
+MUTANT INSTALLED: positions
+== 7-mutant-positions (3293 s left)
+(MainProcess pid=118533) WARNING 10-29 16:50:00 [base.py:380]     raise ValueError("Tokenizer not available when `skip_tokenizer_init=True`")
+(MainProcess pid=118533) WARNING 10-29 16:50:00 [base.py:380] ValueError: Tokenizer not available when `skip_tokenizer_init=True`
+SCALES (fixture, routed experts left zero): {"filled": 57, "log2": -7, "skipped": []}
+WEIGHTS: {"fingerprint": "84f5416b53fe5f3ad38fd88e24d0d3e78f6917cbcd8188552e27be779aa7c435", "bytes": 57941182616, "zero_bytes": 51607573385, "num_params": 296, "num_zero_params": 36, "zero_param_examples": ["target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight", "target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight_scale", "target.language_model.model.l
+TOKENS request 0: 122 distinct, first [118300, 24555, 60005, 14524, 37579, 83620, 70350, 84941, 48945, 62084, 94703, 80919], accepted 92
+TOKENS request 1: 109 distinct, first [125645, 46161, 19595, 12063, 71801, 58639, 26829, 12778, 83085, 95205, 62487, 277], accepted 91
+TOKENS request 2: 113 distinct, first [40343, 18081, 29388, 83704, 40253, 25401, 6427, 41010, 119942, 5322, 110024, 29313], accepted 91
+ROUTER: {'calls': 21, 'finite': True, 'non_constant': True}
+FINITE (post-generation buffers): {'used_slots': [6, 7], 'draft_logits_nan_per_slot': [646400, 646400, 646400, 646400, 646400, 646400, 0, 0, 646400, 646400, 646400, 646400, 646400, 646400, 646400, 646400], 'draft_logits': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 1292800}, 'draft_hidden_states': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 20971520}, 'target_mtp_hidden': {'nan': 0, 'posinf': 
+BASELINE-READY: generation varies by token, acceptance > 0, finite checks
+CAPTURE-ATTEMPTED: helper enabled=True
+PREPARED: next-step preparation True, 94 prepared steps of 110 replays, stock steps by reason {'prefill': 6, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 12, 'prepare:requests': 3}
+AssertionError: prep A/B step 0: inputs differ ['block_tables.slot_mappings', 'input_buffers.positions', 'input_buffers.seq_lens', 'target_builder0.0.0.decode_swa_indices', 'target_builder0.0.0.decode_swa_lens', 'target_builder1.0.0.decode_swa_indices', 'target_builder1.0.0.decode_swa_lens', 'target_builder10.0.0.slot_mapping_buffer', 'target_builder2.0.0.decode_swa_indices', 'target_builder2.0.0.
+== 7-mutant-positions rc=1
+MUTANT positions REJECTED by the in-process A/B
+MUTANT INSTALLED: blocks
+== 7-mutant-blocks (3247 s left)
+(MainProcess pid=120089) WARNING 10-29 16:50:45 [base.py:380]     raise ValueError("Tokenizer not available when `skip_tokenizer_init=True`")
+(MainProcess pid=120089) WARNING 10-29 16:50:45 [base.py:380] ValueError: Tokenizer not available when `skip_tokenizer_init=True`
+SCALES (fixture, routed experts left zero): {"filled": 57, "log2": -7, "skipped": []}
+WEIGHTS: {"fingerprint": "84f5416b53fe5f3ad38fd88e24d0d3e78f6917cbcd8188552e27be779aa7c435", "bytes": 57941182616, "zero_bytes": 51607573385, "num_params": 296, "num_zero_params": 36, "zero_param_examples": ["target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight", "target.language_model.model.layers.0.ffn.experts.routed_experts.w13_weight_scale", "target.language_model.model.l
+TOKENS request 0: 128 distinct, first [118300, 24555, 60005, 14524, 37579, 83620, 70350, 84941, 48945, 62084, 94703, 80919], accepted 91
+TOKENS request 1: 128 distinct, first [125645, 46161, 19595, 12063, 71801, 58639, 26829, 12778, 83085, 95205, 62487, 277], accepted 89
+TOKENS request 2: 128 distinct, first [40343, 18081, 29388, 83704, 40253, 25401, 6427, 41010, 119942, 5322, 110024, 29313], accepted 91
+ROUTER: {'calls': 21, 'finite': True, 'non_constant': True}
+FINITE (post-generation buffers): {'used_slots': [6, 7], 'draft_logits_nan_per_slot': [646400, 646400, 646400, 646400, 646400, 646400, 0, 0, 646400, 646400, 646400, 646400, 646400, 646400, 646400, 646400], 'draft_logits': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 1292800}, 'draft_hidden_states': {'nan': 0, 'posinf': 0, 'neginf': 0, 'total': 20971520}, 'target_mtp_hidden': {'nan': 0, 'posinf': 
+BASELINE-READY: generation varies by token, acceptance > 0, finite checks
+CAPTURE-ATTEMPTED: helper enabled=True
+PREPARED: next-step preparation True, 96 prepared steps of 111 replays, stock steps by reason {'prefill': 7, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 12, 'prepare:requests': 2}
+PREP-PASS: 78 prepared steps match stock preparation
+CAPTURE-PASS: 90 replays match the stock path in outputs and 186 storages (3037081722 bytes); stock-repeat noise ['kv_cache0', 'speculator.hidden_states']; replays 111
+== 7-mutant-blocks rc=0
+MUTANT blocks NOT REJECTED (rc=0)

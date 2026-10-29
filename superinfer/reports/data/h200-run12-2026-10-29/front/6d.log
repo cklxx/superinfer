@@ -1,0 +1,27 @@
+16:10:37 [6d] align (overlay)
+
+  X    = Self
+ALIGN-NODE PASS
+16:10:42 [6d] env: SUPERINFER_ATTN_LAYER=1 SUPERINFER_SHARE_MLA_PLAN=1 PYTHONPATH=/workspace/front
+16:10:42 [6d] serve pid 93077
+16:14:32 [6d] server ready
+16:14:32 [6d] agentx conc1 480 s (unsafe-override: shorter than 900 s)
+16:18:32 [6d] start_profile (300 iterations)
+ http 200
+ http 200
+16:20:33 [6d] profile window closed
+16:22:56 [6d] agentx rc=0
+16:22:56 [6d] stopping server so nsys writes the report
+graph tables: ['CUPTI_ACTIVITY_KIND_GRAPH_TRACE']
+columns: ['start', 'end', 'deviceId', 'contextId', 'greenContextId', 'streamId', 'correlationId', 'globalPid', 'graphId', 'graphExecId']
+graph 3172: 5100 replays, median 818.1 us
+graph 3085: 4980 replays, median 8319.9 us
+verify graph 3085: median 8319.9 us; step (start to start) p10 9570.3 p50 9698.5 p90 9792.8 us over 4979
+total 32268
+drwxr-xr-x  2 root root      119 Oct 29 16:23 .
+drwxr-xr-x 33 root root     4096 Oct 29 16:12 ..
+-rw-rw-r--  1 root root  9434263 Oct 29 16:18 6d.nsys-rep
+-rw-r--r--  1 root root 23552000 Oct 29 16:23 6d.sqlite
+-rw-r--r--  1 root root      377 Oct 29 16:23 graph_steps.txt
+-rw-r--r--  1 root root    44123 Oct 29 16:23 kern_cuda_gpu_kern_sum.csv
+16:23:23 [6d] PROF-FLAG-DONE

@@ -1,0 +1,26 @@
+device 2, one profiled generate call per side (us)
+                                              off           on     on-off
+  GPU span (first start to last end)     178882.6     175131.1    -3751.5
+  GPU busy                               168789.8     129695.9   -39093.9
+  GPU idle gaps                           10092.7      45435.1   +35342.4
+    of which host not yet launched         6112.5      34087.2   +27974.7
+  ops (kernels + memcpy + memset)          3247.0       3041.0     -206.0
+
+top 6 by |delta|: count and total us, off vs on
+    -27892.7     40    43548.5     40    15655.9  twoshotAllreduceKernel
+     -8097.7     95     8523.9     95      426.2  oneshotAllreduceFusionKernel
+     -1703.4     41    10395.0     41     8691.6  ncclDevKernel_AllReduce_Sum_bf16_RING_LL
+     +1603.4      0        0.0     46     1603.4  back_half_kernel
+      -851.9     12     2292.3     12     1440.4  ncclDevKernel_AllGather_RING_LL
+      -851.6    245     3406.9    199     2555.4  kernel
+
+all-reduce kernels: count and total us, off vs on
+      -851.9     12     2292.3     12     1440.4  ncclDevKernel_AllGather_RING_LL
+     -1703.4     41    10395.0     41     8691.6  ncclDevKernel_AllReduce_Sum_bf16_RING_LL
+     -8097.7     95     8523.9     95      426.2  oneshotAllreduceFusionKernel
+    -27892.7     40    43548.5     40    15655.9  twoshotAllreduceKernel
+
+copy kernels: count and total us, off vs on
+        -1.2      2       62.9      2       61.7  CatArrayBatchedCopy_vectorized
+
+CHECK back_half_kernel launches in the on-side prefill window: 46 (must be 0)

@@ -1,0 +1,2 @@
+FALLBACKS: 3452 replays, 3060 prepared steps, stock steps by reason {'prefill': 107, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 377, 'prepare:requests': 15}
+PREPARED: 3060 of 3452 replays (88.6%)
