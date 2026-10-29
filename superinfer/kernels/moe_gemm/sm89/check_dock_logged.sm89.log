@@ -1,0 +1,14 @@
+# 4070 Ti SUPER: SUPERINFER_MOE_GEMM=1 check_dock.py with vLLM logging configured (as vllm serve does)
+installed /data/tmp/img/rootfs/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/fused_moe/experts/fused_humming_moe.py has no hook: running the tree's copy
+INFO 10-29 22:01:09 [scheduler.py:307] Chunked prefill is enabled with max_num_batched_tokens=2048.
+INFO 10-29 22:01:09 [kernel.py:467] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'])
+INFO 10-29 22:01:09 [dock.py:118] SUPERINFER_MOE_GEMM dock took a call: moe_gemm.cu, 1 tokens, device cuda:0
+tokens=1 D=6 ids=torch.int32 taken=True ours~ref 1.06e-04 humming~ref 5.71e-03 tol 1.0e-02 ok
+INFO 10-29 22:01:10 [dock.py:118] SUPERINFER_MOE_GEMM dock took a call: moe_gemm.cu, 2 tokens, device cuda:0
+tokens=2 D=12 ids=torch.int32 taken=True ours~ref 3.21e-05 humming~ref 2.03e-05 tol 1.0e-02 ok
+INFO 10-29 22:01:10 [dock.py:118] SUPERINFER_MOE_GEMM dock took a call: moe_gemm.cu, 6 tokens, device cuda:0
+tokens=6 D=21 ids=torch.int32 taken=True ours~ref 3.72e-05 humming~ref 4.30e-05 tol 1.0e-02 ok
+INFO 10-29 22:01:10 [dock.py:118] SUPERINFER_MOE_GEMM dock took a call: moe_gemm.cu, 8 tokens, device cuda:0
+tokens=8 D=32 ids=torch.int64 taken=True ours~ref 2.02e-04 humming~ref 3.68e-04 tol 1.0e-02 ok
+tokens=9 D=32 ids=torch.int32 taken=False ours~ref 2.85e-03 humming~ref 2.88e-03 tol 1.0e-02 ok
+MOE-DOCK-CHECK PASS

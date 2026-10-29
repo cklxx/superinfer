@@ -89,9 +89,14 @@ per sublayer `_process_single_sublayer` (`:427-513`).
    permuted within each 64-wide group (`[0,8,…,56,1,9,…]`). For bf16 output the
    scales are not repacked to e5m0 (`:626-629` only applies to fp16).
 
-Our kernel will likely repack to its own layout once at load (agreed with
-si-moe). The bench must therefore build the Humming tensors through vLLM's own
-conversion, not ours.
+Resulting layout (`moe_gemm.cu` reads it; `moe_gemm_bench.py --ours` checks the
+output against the fp32 reference): weights are
+int32 `[E][K/16][N/64][lane][4]`, one m16n8k16 A fragment per word, nibble p
+(p = 2 x row half + k half) the lower-k element and nibble p + 4 the upper;
+scales are e8m0 `[E][K/32][N]`. A second copy in our own layout would cost
+about 1.8 GB per layer per rank, so `moe_gemm.cu` reads these tensors in place
+(`mxfp4_tile.cuh`). The bench must still build the Humming tensors through
+vLLM's own conversion.
 
 ## 4. Kernel config Humming picks (MEASURED)
 
