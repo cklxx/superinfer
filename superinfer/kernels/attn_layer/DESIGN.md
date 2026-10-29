@@ -313,8 +313,15 @@ longest branch of the layer: layer 20 alone is 40.8 MB of K and 15 GFLOP.
 3. **Indexer** S4 for the 8 index-source layers, single rank, then the TP
    split. First (`indexer.cu`, SUPERINFER_ATTN_INDEXER=1): the candidate
    consumers 24-36 as a launch of their own, logits on the candidate blocks
-   only (exact f16 mma sums) and the top-512 in the same launch; it moves
-   into the layer launch once those layers' front half does.
+   only (exact f16 mma sums) and the top-512 in the same launch. Second
+   (SUPERINFER_ATTN_LAYER=1 with SUPERINFER_ATTN_INDEXER=1): the same
+   layers as one launch with their front half (`back_half.cu`
+   `idx_stage`). The index-Q `wq_b` tiles join the `wq_b` loop,
+   `weights_proj` runs on four CTAs without MLA tasks, and index-Q RoPE and
+   the FP8 quant are vLLM's `IndexerQFp8Kernel` arithmetic. Each row's last
+   scoring CTA selects its top 512, and its compressed MLA keys wait on that
+   row's counter. Layer 20 (candidate source) and 2, 8, 14 (ratio-2
+   compressors) are next.
 4. In-kernel reduce (§4.4 step 2), then the phase-2 hand-off with si-moe.
 
 Each step is a flag value (default off), validated per layer type against

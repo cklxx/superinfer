@@ -353,6 +353,198 @@ def check_front(inp, packed, fr, fa, tol, tol_e2e) -> bool:
     return not bad
 
 
+def make_index(inp, seed, device):
+    """A candidate-consuming indexer for a ratio-1 case: MXFP8 indexer wq_b,
+    bf16 weights_proj, a RoPE table, a paged FP8 index-K cache over the
+    request's compressed positions (one request, its rows causal), and each
+    row's candidate blocks (all of them, shuffled, -1 padded)."""
+    from superinfer.kernels.attn_layer import check_indexer as ci
+
+    gen = torch.Generator().manual_seed(seed)
+    t = inp["T"]
+    n_ctx = 2400
+    n_pages = -(-n_ctx // ci.BS) + 2
+    cache, keys = ci.make_cache(n_pages, gen, device)
+    bt = torch.randperm(n_pages, generator=gen)[: -(-n_ctx // ci.BS)]
+    lens = torch.tensor([n_ctx - t + j + 1 for j in range(t)], dtype=torch.int32)
+    cand = torch.full((t, 2048), -1, dtype=torch.int32)
+    for r in range(t):
+        nb = -(-int(lens[r]) // 8)
+        cand[r, :nb] = torch.randperm(nb, generator=gen).int()
+    ang = torch.rand(8192, 32, generator=gen) * 6.28
+    return {
+        "widx": mxfp8_weight(bh.I_HEADS * bh.I_DIM, bh.Q_LORA, gen, device),
+        "wproj": (0.02 * torch.randn(bh.I_HEADS, bh.HIDDEN, generator=gen))
+        .to(torch.bfloat16)
+        .to(device),
+        "ics": torch.cat([ang.cos(), ang.sin()], 1).to(device),
+        "iwscale": float(128**-0.5 * 32**-0.5),
+        "cache": cache,
+        "keys": keys,
+        "bt": bt.int().view(1, -1).to(device),
+        "lens": lens.to(device),
+        "cand": cand.to(device),
+    }
+
+
+def index_args(ix):
+    """``launch``'s ``index`` for ``make_index``'s inputs (one request)."""
+    wq = bh.pack_tiles(*bh.requant_exact(ix["widx"]))
+    t = ix["lens"].numel()
+    return (
+        wq,
+        ix["wproj"],
+        ix["ics"],
+        ix["iwscale"],
+        ix["cache"],
+        ix["bt"],
+        t,
+        ix["lens"],
+        ix["cand"],
+    )
+
+
+def index_q_reference(iq, iw, ics, pos, iwscale):
+    """VLLM's IndexerQFp8Kernel on bf16 index q [t, 4096] and bf16 head
+    weights [t, 32]: e4m3 q [t, 32, 128] and fp32 folded weights."""
+    t = iq.shape[0]
+    q = iq.view(t, 32, 128).float()
+    cs = ics[pos]
+    c, s = cs[:, None, :32], cs[:, None, 32:]
+    xe, xo = q[..., 64::2].clone(), q[..., 65::2].clone()
+    q[..., 64::2] = (xe * c - xo * s).to(torch.bfloat16).float()
+    q[..., 65::2] = (xe * s + xo * c).to(torch.bfloat16).float()
+    am = q.abs().amax(-1).clamp_min(1e-4) * (1.0 / 448.0)
+    e = ((am.view(torch.int32) + 0x7FFFFF) >> 23) & 0xFF
+    sc = (e << 23).view(torch.float32)
+    inv = ((254 - e) << 23).view(torch.float32)
+    q8 = (q * inv[..., None]).to(torch.float8_e4m3fn)
+    return q8, iw.float() * iwscale * sc
+
+
+def check_index(inp, packed, fr, fa, ix, tol) -> bool:
+    """The kernel with its front half and the indexer, each indexer stage
+    against vLLM's definition on the kernel's own input to it (index q from
+    the kernel's qr; weights_proj; the e4m3 q and folded weights; the
+    candidate logits and top-512, exact sets; the MLA from the kernel's
+    top-k)."""
+    from superinfer.kernels.attn_layer import check_indexer as ci
+    from vllm.models.common.ops.fused_qk_rmsnorm import fused_q_kv_rmsnorm
+
+    t, dev = inp["T"], inp["q"].device
+    cache = inp["swa_cache"].clone()
+    cmp_cache, _, req, bt, valid = inp["compressed"]
+    top = torch.full((t, 512), 7, dtype=torch.int32, device=dev)
+    k_inp = dict(inp, swa_cache=cache, compressed=(cmp_cache, top, req, bt, valid))
+    out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+    bh.launch(
+        None, *kernel_args(k_inp)[1:], *packed, out, front=fa, index=index_args(ix)
+    )
+    torch.accelerator.synchronize()
+    ws = bh._workspace(dev)
+    n_o = bh.MAX_TOKENS * bh.HEADS * bh.HEAD_DIM
+    n_qkv = n_o + bh.MAX_TOKENS * bh.Z
+    n_q = n_qkv + bh.MAX_TOKENS * bh.QKV
+    n_iq = n_q + n_o
+    n_iw = n_iq + bh.MAX_TOKENS * bh.I_HEADS * bh.I_DIM
+    qkv = ws.bf16[n_qkv : n_qkv + t * bh.QKV].view(t, -1)
+    q = ws.bf16[n_q : n_q + t * bh.HEADS * bh.HEAD_DIM].view(t, -1)
+    iq = ws.bf16[n_iq : n_iq + t * bh.I_HEADS * bh.I_DIM].view(t, -1)
+    iw = ws.bf16[n_iw : n_iw + t * bh.I_HEADS].view(t, -1)
+    q8 = ws.idx_u8[: t * bh.I_HEADS * bh.I_DIM].view(torch.float8_e4m3fn)
+    w32 = ws.idx_f32[bh.MAX_TOKENS * bh.I_SLOTS :][: t * bh.I_HEADS].view(t, -1)
+    qr, _ = fused_q_kv_rmsnorm(
+        qkv[:, : bh.Q_LORA], qkv[:, bh.Q_LORA :], fr["qw"], fr["kvw"], fr["eps"]
+    )
+    iq_ref = (qr.float() @ ix["widx"].float().t()).to(torch.bfloat16)
+    iw_ref = (fr["x"].float() @ ix["wproj"].float().t()).to(torch.bfloat16)
+    q8_ref, w32_ref = index_q_reference(
+        iq, iw, ix["ics"], inp["positions"], ix["iwscale"]
+    )
+    stage = {
+        "index q": rel(iq, iq_ref),
+        "weights_proj": rel(iw, iw_ref),
+        "q8": 1
+        - (q8.view(torch.uint8) == q8_ref.view(-1).view(torch.uint8))
+        .float()
+        .mean()
+        .item(),
+        "w32": rel(w32, w32_ref),
+    }
+    # vLLM's own op on the same input (CuteDSL where it imports, else Triton,
+    # which folds the constants in another order).
+    from vllm.models.deepseek_v4.common.ops.fused_indexer_q import (
+        fused_indexer_q_rope_quant,
+    )
+
+    vq8, vw32 = fused_indexer_q_rope_quant(
+        inp["positions"],
+        iq.view(t, bh.I_HEADS, bh.I_DIM),
+        ix["ics"],
+        iw,
+        128**-0.5,
+        32**-0.5,
+    )
+    stage["vllm q8"] = (
+        1
+        - (q8.view(torch.uint8) == vq8.reshape(-1).view(torch.uint8))
+        .float()
+        .mean()
+        .item()
+    )
+    stage["vllm w32"] = rel(w32, vw32)
+    # The kernel's top-k against the candidate logits of its own q8 / w32.
+    c = {
+        "q": q8.view(t, 32, 128),
+        "w": w32,
+        "keys": ix["keys"],
+        "bt_req": ix["bt"].cpu(),
+        "lens_cpu": ix["lens"].cpu(),
+        "cand": ix["cand"],
+        "next_n": t,
+        "out": torch.cat(
+            [top, torch.full((t, 16), 7, dtype=torch.int32, device=dev)], 1
+        ),
+    }
+    ref_logits = ci.reference(c)
+    # check() reads the kernel's logits from indexer.py's workspace; use ours.
+    lg = ws.idx_f32[: bh.MAX_TOKENS * bh.I_SLOTS].view(bh.MAX_TOKENS, -1).cpu()
+    bad_sets = []
+    for r, lr in enumerate(ref_logits):
+        lr = lr.cpu()
+        valid_n = int((lr != -float("inf")).sum())
+        k = min(512, valid_n)
+        got = top[r].cpu()
+        sel, pad = got[:k], got[k:]
+        band = 1e-5 * float(lr[lr != -float("inf")].abs().max()) if valid_n else 0
+        if (pad != -1).any() or (sel < 0).any() or sel.unique().numel() != k:
+            bad_sets.append(f"row {r} layout")
+            continue
+        if k == 0:
+            continue
+        kth = lr.topk(k).values[-1]
+        clear = set(torch.nonzero(lr > kth + band).view(-1).tolist())
+        if clear - set(sel.tolist()) or lr[sel.long()].min() < kth - band:
+            bad_sets.append(f"row {r} set")
+        cand = ix["cand"][r].cpu().long()
+        pos = (cand[:, None] * 8 + torch.arange(8)).view(-1)
+        live = (cand[:, None] >= 0).expand(-1, 8).reshape(-1) & (pos < lr.numel())
+        err = (lg[r][live] - lr[pos[live]]).abs().max().item()
+        stage["logits"] = max(stage.get("logits", 0.0), err / max(band / 1e-5, 1e-30))
+    _, _, own = front_reference(inp, fr, qkv=qkv, q=q)
+    own = dict(own, compressed=(cmp_cache, top, req, bt, valid))
+    orot = ws.bf16[: t * bh.HEADS * bh.HEAD_DIM].view(t, -1)
+    stage["mla"] = rel(orot, reference(own)["orot"])
+    limits = {"q8": 1e-3, "vllm q8": 1e-3, "vllm w32": 1e-6, "logits": 1e-5}
+    bad = [k for k, e in stage.items() if not e <= limits.get(k, tol)] + bad_sets
+    print(
+        f"ratio {inp['ratio']} index: "
+        + " ".join(f"{k} {e:.2e}" for k, e in stage.items())
+        + (f"  FAIL {bad}" if bad else "")
+    )
+    return not bad
+
+
 def run_kernel(inp, packed):
     t = inp["T"]
     out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=inp["q"].device)
@@ -660,6 +852,9 @@ def main() -> int:
     # q's bf16 flips move the peaky test softmax: dropped key >= 1.1e-2.
     ap.add_argument("--tol-front", type=float, default=5e-3, help="end to end")
     ap.add_argument(
+        "--index", action="store_true", help="with --front: the indexer (ratio 1)"
+    )
+    ap.add_argument(
         "--flashmla", action="store_true", help="SM90: vs vLLM's chain + timing"
     )
     ap.add_argument("--samples", type=int, default=200)
@@ -725,6 +920,9 @@ def main() -> int:
             fr = make_front(inp, ratio + 11, dev)
             fa = front_args(fr)
             ok &= check_front(inp, packed, fr, fa, args.tol, args.tol_front)
+            if args.index and ratio == 1:
+                ix = make_index(inp, ratio + 21, dev)
+                ok &= check_index(inp, packed, fr, fa, ix, args.tol)
         for mode in args.flush.split(","):
             if args.flashmla:
                 time_chains(inp, wo_b, packed, args.samples, ratio, mode, fr)

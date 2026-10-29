@@ -18,7 +18,9 @@ With SUPERINFER_ATTN_LAYER=1 the launch also runs the front half on the
 layers without a compressor or indexer (DESIGN.md §4.5 step 2):
 ``fused_wqa_wkv``, the q / kv RMSNorm, ``wq_b`` and the SWA insert, so the
 whole layer is one launch plus the all-reduce (``layer_forward``; harness
-candidate ``forward_layer``).
+candidate ``forward_layer``). With SUPERINFER_ATTN_INDEXER=1 as well, so do
+the candidate-consuming indexer layers (24, 28, 32, 36): the launch also runs
+their indexer (``takes_layer``; harness candidate ``forward_layer_index``).
 """
 
 import os
@@ -40,6 +42,17 @@ MAX_CHUNKS = 16
 Z, HIDDEN = 2048, 5120
 Q_LORA = 1280
 QKV = Q_LORA + HEAD_DIM
+# The in-launch indexer: 32 x 128 index heads, 2048 candidate blocks of 8.
+I_HEADS, I_DIM, I_SLOTS = 32, 128, 2048 * 8
+# Candidate consumers take the launch on rows longer than this many tokens,
+# else the back-half fallback: the shortest context where the launch measured
+# faster (H200 run 12, layers 24 and 28: about 151 against 157 us at 131K
+# tokens). Host metadata, so eager and piecewise steps only: a FULL CUDA
+# graph keeps the launch at any length. SUPERINFER_ATTN_LAYER_INDEX_MIN_LEN
+# (tokens) overrides.
+LAYER_INDEX_MIN_TOKENS = int(
+    os.environ.get("SUPERINFER_ATTN_LAYER_INDEX_MIN_LEN", 131_072)
+)
 
 
 @cache
@@ -130,13 +143,20 @@ class _Workspace:
             dtype=torch.float32,
             device=device,
         )
-        # orot, z, then the front half's qkv and q
+        # orot, z, then the front half's qkv and q, the indexer's q and weights
         self.bf16 = torch.empty(
-            MAX_TOKENS * (2 * HEADS * HEAD_DIM + Z + QKV),
+            MAX_TOKENS * (2 * HEADS * HEAD_DIM + Z + QKV + I_HEADS * I_DIM + I_HEADS),
             dtype=torch.bfloat16,
             device=device,
         )
-        self.counters = torch.zeros(16, dtype=torch.int32, device=device)
+        # the indexer's row logits and folded head weights, its e4m3 q
+        self.idx_f32 = torch.empty(
+            MAX_TOKENS * (I_SLOTS + I_HEADS), dtype=torch.float32, device=device
+        )
+        self.idx_u8 = torch.empty(
+            MAX_TOKENS * I_HEADS * I_DIM, dtype=torch.uint8, device=device
+        )
+        self.counters = torch.zeros(64, dtype=torch.int32, device=device)
 
 
 @cache
@@ -180,14 +200,37 @@ def _packed_readback(layer, k: int, device) -> torch.Tensor:
     return pack_tiles(*requant_exact(w))
 
 
+def takes_layer(attn) -> bool:
+    """Whether the front half runs in the launch: no compressor, and no
+    indexer or one the in-launch indexer takes (a candidate consumer)."""
+    if attn.compressor is not None:
+        return False
+    if attn.indexer is None:
+        return True
+    from superinfer.kernels.attn_layer import indexer
+
+    ix = attn.indexer
+    return (
+        indexer.takes(ix.indexer_op)
+        and ix.indexer_weights_dtype == torch.float32
+        and ix.n_head == I_HEADS
+        and ix.indexer_op.topk_indices_buffer.data_ptr()
+        == attn.topk_indices_buffer.data_ptr()
+    )
+
+
 def install_front(attn) -> None:
-    """``install`` plus fused_wqa_wkv and wq_b, for the front half."""
+    """``install`` plus fused_wqa_wkv and wq_b, for the front half, and the
+    indexer's wq_b where there is one."""
     install(attn)
     if getattr(attn, "_bh_wqkv", None) is not None:
         return
-    assert attn.q_lora_rank == Q_LORA
-    assert attn.compressor is None and attn.indexer is None
+    assert attn.q_lora_rank == Q_LORA and takes_layer(attn)
     device = attn._bh_wa.device
+    if attn.indexer is not None:
+        wproj = attn.indexer.weights_proj
+        assert wproj.weight.dtype == torch.bfloat16 and wproj.bias is None
+        attn._bh_widx = _packed_readback(attn.indexer.wq_b, Q_LORA, device)
     attn._bh_wqkv = _packed_readback(attn.fused_wqa_wkv, HIDDEN, device)
     attn._bh_wqb = _packed_readback(attn.wq_b, Q_LORA, device)
 
@@ -208,6 +251,7 @@ def launch(
     prof: torch.Tensor | None = None,
     early_weights: bool = False,
     front: tuple | None = None,
+    index: tuple | None = None,
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
     block_table, is_valid_token) or None on window-only layers. Writes and
@@ -218,7 +262,12 @@ def launch(
 
     ``front`` = (hidden_states, packed fused_wqa_wkv, packed wq_b, q_norm
     weight, kv_norm weight, eps, slot_mapping) runs the front half too, with
-    ``q`` None: it writes this step's SWA records and computes Q."""
+    ``q`` None: it writes this step's SWA records and computes Q.
+
+    ``index`` = (packed indexer wq_b, weights_proj, indexer cos_sin_cache,
+    weight scale, indexer K cache, its block table, rows per block-table
+    row, row lengths, candidate blocks) also runs a candidate-consuming
+    indexer (with ``front``): it writes ``compressed``'s top-k rows itself."""
     t = (q if front is None else front[0]).shape[0]
     assert 1 <= t <= MAX_TOKENS
     ws = _workspace(swa_cache.device)
@@ -227,6 +276,10 @@ def launch(
     if front is not None:
         x, wqkv, wqb, q_norm_w, kv_norm_w, eps, slot_mapping = front
         fr = (x, wqkv, wqb, q_norm_w, kv_norm_w, slot_mapping, eps)
+    ix: tuple = (None,) * 3 + (0.0, None, None, 1, None, None, None, None)
+    if index is not None:
+        assert front is not None and compressed is not None
+        ix = (*index, ws.idx_f32, ws.idx_u8)
     _ext().run(
         q,
         swa_cache,
@@ -247,6 +300,7 @@ def launch(
         prof,
         early_weights,
         *fr,
+        *ix,
     )
     return out
 
@@ -356,6 +410,43 @@ def forward_fallback(attn, positions: torch.Tensor, hidden_states: torch.Tensor)
         kernel_max_tokens = MAX_TOKENS
 
 
+def _index_args(attn, t: int, md) -> tuple | None:
+    """``launch``'s ``index`` from the indexer's decode metadata, or None: a
+    batch the kernel does not take, or rows too short to pay (``indexer.
+    long_rows`` at ``LAYER_INDEX_MIN_TOKENS``, which also covers vLLM's
+    short-context fill, where no candidates are written)."""
+    from superinfer.kernels.attn_layer import indexer
+
+    ix = attn.indexer
+    im = md[ix.k_cache.prefix]
+    d = im.decode
+    if (
+        im.num_prefills
+        or d is None
+        or d.requires_padding
+        or im.num_decode_tokens != t
+        or not indexer.long_rows(im, ix.compress_ratio, LAYER_INDEX_MIN_TOKENS)
+    ):
+        return None
+    lens = d.seq_lens
+    rows_per_req = 1 if lens.dim() == 1 else lens.shape[1]
+    lens = lens.reshape(-1)
+    if lens.numel() != t:
+        return None
+    op = ix.indexer_op
+    return (
+        attn._bh_widx,
+        ix.weights_proj.weight.data,
+        attn.indexer_rotary_emb.cos_sin_cache,
+        ix.softmax_scale * ix.n_head**-0.5,
+        op.k_cache.kv_cache,
+        d.block_table,
+        rows_per_req,
+        lens,
+        op.candidate_blocks[:t],
+    )
+
+
 def _run_front_layer(attn, positions, hidden_states, md, out) -> bool:
     """Run the whole layer as one launch if this is a pure-decode batch it
     takes; else False."""
@@ -363,6 +454,11 @@ def _run_front_layer(attn, positions, hidden_states, md, out) -> bool:
     t = hidden_states.shape[0]
     if swa.num_prefills or not 1 <= t == swa.num_decode_tokens <= kernel_max_tokens:
         return False
+    index = None
+    if attn.indexer is not None:
+        index = _index_args(attn, t, md)
+        if index is None:
+            return False
     compressed = None
     if attn.compress_ratio != 0:
         cmd = md[attn.compressed_cache_prefix]
@@ -395,6 +491,7 @@ def _run_front_layer(attn, positions, hidden_states, md, out) -> bool:
             attn.eps,
             swa.slot_mapping[:t],
         ),
+        index=index,
     )
     return True
 
@@ -424,8 +521,8 @@ def _layer_partial(attn, positions, hidden_states, out) -> None:
 
 
 def layer_forward(attn, positions: torch.Tensor, hidden_states: torch.Tensor):
-    """``forward`` of a FlashMLA layer with ``use_layer_kernel`` (no
-    compressor or indexer): the layer in one launch, then the TP all-reduce."""
+    """``forward`` of a FlashMLA layer with ``use_layer_kernel``
+    (``takes_layer``): the layer in one launch, then the TP all-reduce."""
     out = torch.empty(
         hidden_states.shape[0],
         HIDDEN,
@@ -442,6 +539,19 @@ def forward_layer(attn, positions: torch.Tensor, hidden_states: torch.Tensor):
     if attn.compressor is not None or attn.indexer is not None:
         return forward(attn, positions, hidden_states)
     return layer_forward(attn, positions, hidden_states)
+
+
+def forward_layer_index(attn, positions, hidden_states):
+    """Harness candidate: SUPERINFER_ATTN_LAYER=1 with
+    SUPERINFER_ATTN_INDEXER=1: ``layer_forward`` where ``takes_layer``,
+    ``forward`` with the indexer kernel on the other indexer layers."""
+    from superinfer.kernels.attn_layer import indexer
+
+    if takes_layer(attn):
+        return layer_forward(attn, positions, hidden_states)
+    if attn.indexer is not None:
+        return indexer.forward_back_half(attn, positions, hidden_states)
+    return forward(attn, positions, hidden_states)
 
 
 def forward_layer_fallback(attn, positions, hidden_states):
