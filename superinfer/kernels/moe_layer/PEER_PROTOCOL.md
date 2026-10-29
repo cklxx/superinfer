@@ -60,7 +60,10 @@ The simulator's timeout/error channel and fault-injection argument are test
 infrastructure, not a unilateral fallback policy for the future collective.
 The timeout is measured in device clock ticks, not wall-clock time.
 
-## Physical TP4 check (pending H200 execution)
+## Physical TP4 check
+
+Functional PASS on 4xH200 NV18 (rental job 1b, #441). Its single-launch
+timing is withdrawn: it measured cross-process launch skew, not the protocol.
 
 `moe_peer_physical_check.py` uses a **dedicated FlashInfer `McastGPUBuffer` /
 `SymmDeviceMemory` CUDA-VMM allocation**, the allocation mechanism used by the
@@ -133,10 +136,21 @@ A deadline exit is a failure, not a skipped/passing test. The five-minute
 budget is enforced externally; completion within that budget and actual
 H200 latency remain unverified until the rental run.
 
+## Per-epoch timing
+
+`run_peer_physical.sh OUT timing` runs `moe_peer_timing.py`. It times CUDA
+graphs of 32 and 288 back-to-back 5120-element BF16 reductions: one persistent
+protocol launch, and vLLM's `FlashInferAllReduce.all_reduce` (it requires the
+mnnvl one-shot backend). The per-epoch time is `(T288 - T32) / 256` from
+slowest-rank medians of 50 samples, which cancels launch and start skew. The
+protocol number is pipelined throughput with two slots, not single-epoch latency.
+Expected lines: `MEASURED_PEER_PROTOCOL_5120 ...`,
+`MEASURED_FLASHINFER_ONESHOT_5120 ...`, `PEER_TIMING_PASS`.
+
 ## Not verified
 
-Real allocator execution, inter-GPU system-scope visibility and H200 latency
-remain pending. The local simulator and multi-stream smoke use ordinary
-allocations on one GPU, so they prove none of those properties. No model or
+Per-epoch H200 timing is pending. The local simulator and multi-stream smoke
+use ordinary allocations on one GPU and prove no peer property; the physical
+check is the peer evidence. No model or
 serving integration is included. Multiple peer-reading CTAs per rank require
 an additional barrier/lifetime test before the full layer is enabled.
