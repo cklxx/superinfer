@@ -1,0 +1,4 @@
+MEASURED NVIDIA H200: M=6 D=6 | humming 44.8/45.3 us | ours 28.4/29.0 us | humming spread 0.0e+00 tol 1.0e-02 | humming~ref 5.46e-03 | ours~ref 1.05e-04
+MEASURED NVIDIA H200: M=12 D=12 | humming 66.2/66.8 us | ours 42.2/42.7 us | humming spread 0.0e+00 tol 1.0e-02 | humming~ref 8.33e-05 | ours~ref 1.35e-05
+MEASURED NVIDIA H200: M=36 D=21 | humming 91.6/92.4 us | ours 73.4/74.2 us | humming spread 0.0e+00 tol 1.0e-02 | humming~ref 4.60e-05 | ours~ref 4.99e-05
+MEASURED NVIDIA H200: M=36 D=36 | humming 103.1/103.8 us | ours 103.6/104.4 us | humming spread 0.0e+00 tol 1.0e-02 | humming~ref 4.22e-05 | ours~ref 1.29e-05
