@@ -365,6 +365,59 @@ def time_chains(inp, wo_b, packed, samples, ratio):
         )
 
 
+MARKS = (
+    "start",
+    "MLA tasks done",
+    "combine tasks done",
+    "wo_a weights in smem",
+    "wo_a input ready",
+    "wo_a tile done",
+    "all of z ready",
+    "wo_b weights in smem",
+    "end",
+)
+
+
+def timeline(inp, packed, runs, ratio):
+    """Each CTA's stage marks over ``runs`` cold-L2 launches: per mark, the
+    median over runs of the earliest / median / latest CTA, in us after the
+    earliest start, plus the per-CTA clock64 time between consecutive marks."""
+    import numpy as np
+
+    dev = inp["q"].device
+    n_sm = torch.cuda.get_device_properties(dev).multi_processor_count
+    prof = torch.empty(n_sm, len(MARKS), 2, dtype=torch.int64, device=dev)
+    flush = torch.empty(96 << 20, dtype=torch.uint8, device=dev)
+    out = torch.empty(inp["T"], bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+    args = [inp[k] for k in ("q", "swa_cache", "swa_idx", "swa_len", "compressed")]
+    args += [inp[k] for k in ("sink", "scale", "positions", "cos_sin")]
+    at, steps = [], []
+    for _ in range(runs):
+        prof.fill_(-1)
+        flush.zero_()
+        bh.launch(*args, *packed, out, prof)
+        torch.accelerator.synchronize()
+        pr = prof.cpu().numpy().astype(np.float64)
+        pr[pr < 0] = np.nan
+        ns, clk = pr[..., 0], pr[..., 1]
+        at.append((ns - np.nanmin(ns[:, 0])) / 1e3)
+        ghz = (clk[:, -1] - clk[:, 0]) / (ns[:, -1] - ns[:, 0])
+        steps.append(np.diff(clk, axis=1) / np.nanmedian(ghz) / 1e3)
+    at, steps = np.stack(at), np.stack(steps)
+    print(
+        f"ratio {ratio} MEASURED timeline ({runs} cold-L2 launches, "
+        f"{torch.cuda.get_device_name()}; us, median over launches)"
+    )
+    print("  mark                     first  median    last | per-CTA since prev")
+    reduce = (np.nanmin, np.nanmedian, np.nanmax)
+    for i, name in enumerate(MARKS):
+        cols = [np.nanmedian(f(at[:, :, i], axis=1)) for f in reduce]
+        line = f"  {name:22s} " + " ".join(f"{c:7.2f}" for c in cols)
+        if i:
+            line += f" | {np.nanmedian(np.nanmedian(steps[:, :, i - 1], 1)):7.2f}"
+        print(line)
+
+
 def rel(a, b):
     a, b = a.float(), b.float()
     return ((a - b).norm() / b.norm().clamp_min(1e-30)).item()
@@ -384,6 +437,7 @@ def main() -> int:
         "--flashmla", action="store_true", help="SM90: vs vLLM's chain + timing"
     )
     ap.add_argument("--samples", type=int, default=200)
+    ap.add_argument("--timeline", type=int, default=0, help="launches to mark")
     args = ap.parse_args()
     dev = torch.device("cuda")
     ok = True
@@ -439,6 +493,8 @@ def main() -> int:
             )
         if args.flashmla:
             time_chains(inp, wo_b, packed, args.samples, ratio)
+        if args.timeline:
+            timeline(inp, packed, args.timeline, ratio)
     print(f"BACK-HALF-CHECK {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 

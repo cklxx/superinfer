@@ -47,6 +47,8 @@ constexpr int kPStride = kKeys + 8;
 constexpr int kOStride = kGroupWidth + 8;
 constexpr int kZStride = kZ + 8;
 
+constexpr int kProfPoints = 9;
+
 enum {
   kCntA = 0,
   kCntA2 = kMaxT,
@@ -122,6 +124,8 @@ struct Params {
   int* cnt;
   bf16* out;
   int T, nsw, ncmp;
+  // Optional timeline: [CTA][kProfPoints][globaltimer ns, clock64].
+  uint64_t* prof;
 };
 
 __device__ __forceinline__ uint32_t smem_u32(const void* p) {
@@ -184,6 +188,15 @@ __device__ __forceinline__ void signal(int* p) {
     __threadfence();
     red_release(p, 1);
   }
+}
+
+__device__ __forceinline__ void mark(const Params& p, int point) {
+  if (p.prof == nullptr || threadIdx.x != 0) return;
+  uint64_t ns;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(ns));
+  uint64_t* slot = p.prof + (int64_t(blockIdx.x) * kProfPoints + point) * 2;
+  slot[0] = ns;
+  slot[1] = clock64();
 }
 
 __device__ __forceinline__ void mbar_init(uint64_t* bar) {
@@ -615,6 +628,7 @@ __global__ void __launch_bounds__(kThreads, 1)
   uint64_t* bars = reinterpret_cast<uint64_t*>(smem + L::kBar);
   const int G = gridDim.x, b = blockIdx.x, tid = threadIdx.x;
   const int nc = p.nsw + p.ncmp, nA = p.T * nc, nA2 = p.T * kHeads;
+  mark(p, 0);
 
   if constexpr (kStage) {
     if (tid == 0) {
@@ -634,8 +648,10 @@ __global__ void __launch_bounds__(kThreads, 1)
   }
 
   for (int a = b; a < nA; a += G) mla_task<kStage>(p, sU, a / nc, a % nc);
+  mark(p, 1);
   for (int i = ((b - nA) % G + G) % G; i < nA2; i += G)
     combine_task(p, i / kHeads, i % kHeads);
+  mark(p, 2);
 
   int wa_phase = 0;
   for (int j = b; j < kWaTiles; j += G) {
@@ -653,8 +669,10 @@ __global__ void __launch_bounds__(kThreads, 1)
       wa_phase ^= 1;
       tile = sWa;
     }
+    mark(p, 3);
     const int grp = j / (kWaTiles / 2);
     wait_count(p.cnt + kCntA2 + grp, p.T * 8);
+    mark(p, 4);
     bf16* sO = reinterpret_cast<bf16*>(sU + L::kO);
     load_act(sO, kOStride, p.ws_orot + grp * kGroupWidth, kHeads * kDim,
              kGroupWidth, p.T);
@@ -662,6 +680,7 @@ __global__ void __launch_bounds__(kThreads, 1)
                            reinterpret_cast<float*>(sU + L::kRedB),
                            p.ws_z + j * 16, kZ, p.T);
     signal(p.cnt + kCntB);
+    mark(p, 5);
   }
 
   int wb_phase = 0;
@@ -683,6 +702,7 @@ __global__ void __launch_bounds__(kThreads, 1)
     bf16* sZ = reinterpret_cast<bf16*>(sU + L::kZAct);
     if (!loaded) {
       wait_count(p.cnt + kCntB, kWaTiles);
+      mark(p, 6);
       load_act(sZ, kZStride, p.ws_z, kZ, kZ, p.T);
       loaded = true;
     }
@@ -690,6 +710,7 @@ __global__ void __launch_bounds__(kThreads, 1)
       mbar_wait(&bars[1], wb_phase);
       wb_phase ^= 1;
     }
+    mark(p, 7);
     for (int k = 0; k < n; ++k) {
       const int j = j0 + k * G;
       const uint8_t* tile = kStage ? sU + L::kWb + k * kWbTileBytes
@@ -701,6 +722,7 @@ __global__ void __launch_bounds__(kThreads, 1)
   }
 
   __syncthreads();
+  mark(p, 8);
   if (tid == 0) {
     __threadfence();
     if (atomicAdd(p.cnt + kCntDone, 1) == G - 1) {
@@ -719,7 +741,8 @@ void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
          c10::optional<torch::Tensor> valid, torch::Tensor sink, double scale,
          torch::Tensor positions, torch::Tensor cos_sin, torch::Tensor wa,
          torch::Tensor wb, torch::Tensor ws_f32, torch::Tensor ws_bf16,
-         torch::Tensor counters, torch::Tensor out, int64_t T) {
+         torch::Tensor counters, torch::Tensor out, int64_t T,
+         c10::optional<torch::Tensor> prof) {
   TORCH_CHECK(T >= 1 && T <= kMaxT, "back_half: 1..8 tokens");
   TORCH_CHECK(q.scalar_type() == at::kBFloat16 && q.stride(2) == 1 &&
               q.size(1) >= kHeads && q.size(2) == kDim);
@@ -782,6 +805,11 @@ void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
               out.size(-1) == kHidden);
   p.out = reinterpret_cast<bf16*>(out.data_ptr());
   p.T = int(T);
+  p.prof = nullptr;
+  if (prof.has_value()) {
+    TORCH_CHECK(prof->scalar_type() == at::kLong && prof->is_contiguous());
+    p.prof = reinterpret_cast<uint64_t*>(prof->data_ptr());
+  }
 
   const c10::cuda::CUDAGuard guard(q.device());
   const int dev = q.get_device();
@@ -797,6 +825,9 @@ void run(torch::Tensor q, torch::Tensor swa_cache, torch::Tensor swa_idx,
     C10_CUDA_CHECK(
         cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev));
   }
+  TORCH_CHECK(
+      !prof.has_value() || prof->numel() >= int64_t(sms[dev]) * kProfPoints * 2,
+      "back_half: prof needs [num_sms, 9, 2]");
   back_half_kernel<<<sms[dev], kThreads, smem[dev],
                      c10::cuda::getCurrentCUDAStream()>>>(p);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
