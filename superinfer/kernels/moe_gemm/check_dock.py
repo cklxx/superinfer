@@ -14,6 +14,10 @@ the installed vLLM predates the hook (local image), the tree's
 
     SUPERINFER_MOE_GEMM=1 python superinfer/kernels/moe_gemm/check_dock.py
 
+Each line names the kernel the dock ran (stream.cu from
+SUPERINFER_MOE_GEMM_RING_TOKENS tokens where it fits; on the 4070 that needs
+SI_MOE_STAGES=5 SI_MOE_STAGES2=5).
+
 Prints ``MOE-DOCK-CHECK PASS`` / ``FAIL``; exits 0 on PASS.
 """
 
@@ -59,6 +63,9 @@ def main():
     docked = experts.superinfer_dock
     layer_fn = dock.routed_fn(layer)
     passed = docked is not None and docked.ok and layer_fn is not None
+    ring = getattr(docked, "ring", None)
+    ring = "off" if ring is None else f"from {dock.RING_TOKENS} tokens"
+    print(f"stream.cu {ring}")
     vllm_config = VllmConfig()
     for tokens, distinct, id_dtype in CASES:
         topk_ids, topk_weights = bench.make_routing(
@@ -96,6 +103,7 @@ def main():
         passed &= ok
         print(
             f"tokens={tokens} D={distinct} ids={id_dtype} taken={took_apply} "
+            f"{docked.last if took_apply else ''} "
             f"ours~ref {ours:.2e} humming~ref {humming:.2e} tol {tol:.1e} "
             f"{'ok' if ok else 'FAIL'}"
         )

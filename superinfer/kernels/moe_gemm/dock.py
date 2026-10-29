@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""With SUPERINFER_MOE_GEMM=1, vLLM's Humming routed experts run moe_gemm.cu
-for decode-sized calls: two launches in place of align, W13, act, W2 and the
-weighted sum, reading Humming's own packed weights (no second copy).
+"""With SUPERINFER_MOE_GEMM=1, vLLM's Humming routed experts run our kernels
+for decode-sized calls, reading Humming's own packed weights (no second
+copy): stream.cu (the ring) for calls of SUPERINFER_MOE_GEMM_RING_TOKENS (6)
+or more tokens where its kernels fit an SM, moe_gemm.cu otherwise. Set it to
+9 for moe_gemm.cu only.
 
 ``HummingIndexedExperts`` builds a ``Dock`` at construction, which happens
 before the profile run, so the extension build and the scratch shared by
 every layer of the device are counted there. ``apply`` asks ``Dock.apply``
 first; on False nothing was written and stock Humming runs. ``routed_fn``
-offers the same path to a caller that owns the MoE forward. Each process logs
-its first taken call per token count; under CUDA graphs that is the capture,
-so the graphs replay the docked kernel.
+offers the same path to a caller that owns the MoE forward. Each process
+logs its first taken call per token count; under CUDA graphs that is the
+capture, so the graphs replay the docked kernel.
 """
 
 import os
@@ -24,11 +26,22 @@ from vllm.logger import init_logger
 logger = init_logger("vllm.superinfer.moe_gemm.dock")  # under vLLM's handler
 
 ENABLED = os.environ.get("SUPERINFER_MOE_GEMM", "0") == "1"
+RING_TOKENS = int(os.environ.get("SUPERINFER_MOE_GEMM_RING_TOKENS", "6"))
 
 
 @cache
 def _scratch(hidden, intermediate, device):
     return moe_gemm.make_scratch(hidden, intermediate, device)
+
+
+@cache
+def _ring_scratch(hidden, intermediate, num_experts, device):
+    """stream.cu's scratch, or None if it is off or its kernels do not fit."""
+    if RING_TOKENS > moe_gemm.MAX_TOKENS or hidden != moe_gemm.STREAM_HIDDEN:
+        return None
+    if min(moe_gemm.load_stream_extension().occupancy()) < 1:
+        return None
+    return moe_gemm.make_stream_scratch(hidden, intermediate, num_experts, device)
 
 
 def _layout_ok(configs):
@@ -75,10 +88,16 @@ class Dock:
             and self.hidden % moe_gemm.ROWS2 == 0
         )
         self.taken = 0
+        self.last = None  # kernel of the last taken call
         if self.ok:
-            moe_gemm.load_extension()
             device = torch.device("cuda", torch.accelerator.current_device_index())
             self.scratch = _scratch(self.hidden, self.intermediate, device)
+            self.forward = moe_gemm.load_extension().forward
+            self.ring = _ring_scratch(
+                self.hidden, self.intermediate, self.num_experts, device
+            )
+            if self.ring is not None:
+                self.ring_forward = moe_gemm.load_stream_extension().forward
 
     def takes(self, hidden_states, topk_weights, topk_ids, output):
         tokens = hidden_states.size(0)
@@ -86,6 +105,7 @@ class Dock:
             self.ok
             and 1 <= tokens <= moe_gemm.MAX_TOKENS
             and topk_ids.numel() <= moe_gemm.MAX_SLOTS
+            and topk_ids.size(-1) <= moe_gemm.MAX_TOKENS
             and hidden_states.dtype == torch.bfloat16
             and topk_ids.dtype in (torch.int32, torch.int64)
             and topk_weights.dtype == torch.float32
@@ -115,26 +135,24 @@ class Dock:
         if not self.takes(hidden_states, topk_weights, topk_ids, output):
             return False
         self.taken += 1
+        tokens = hidden_states.size(0)
+        ring = self.ring is not None and tokens >= RING_TOKENS
+        self.last = "stream.cu" if ring else "moe_gemm.cu"
         logger.info_once(
-            "SUPERINFER_MOE_GEMM dock took a call: moe_gemm.cu, %d tokens, device %s",
-            hidden_states.size(0),
+            "SUPERINFER_MOE_GEMM dock took a call: %s, %d tokens, device %s",
+            self.last,
+            tokens,
             hidden_states.device,
         )
-        moe_gemm.load_extension().forward(
-            hidden_states,
-            topk_weights,
-            topk_ids,
-            w1,
-            w1_scale,
-            w2,
-            w2_scale,
-            *self.scratch,
-            output,
-            self.num_experts,
-            self.intermediate,
-            self.limit,
-            moe_gemm.PDL,
-        )
+        args = (hidden_states, topk_weights, topk_ids, w1, w1_scale, w2, w2_scale)
+        sizes = (self.num_experts, self.intermediate, self.limit)
+        if ring:
+            *buffers, grid13, grid2 = self.ring
+            self.ring_forward(
+                *args, *buffers, output, *sizes, grid13, grid2, moe_gemm.PDL
+            )
+        else:
+            self.forward(*args, *self.scratch, output, *sizes, moe_gemm.PDL)
         return True
 
 

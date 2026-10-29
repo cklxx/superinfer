@@ -1,0 +1,55 @@
+# 4070 Ti SUPER (66 SMs, SM clock ~2.85 GHz), 36:21, cold L2: SI_MOE_DIAG=SI_STAMPS[,SI_NOCOMPUTE] python superinfer/kernels/moe_gemm/stream_stamps.py 36:21 --free-sms N
+== free=66 SI_STAMPS
+w13: warps 1056 SMs 66  start 0.0..0.0  stream-start p50 13.3 max 31.7  end p10 122.9 p50 131.1 p90 137.2 max 140.3 us  0.466 TB/s
+w2: warps 1056 SMs 66  start 146.4..146.4  stream-start p50 147.5 max 148.5  end p10 201.7 p50 205.8 p90 207.9 max 209.9 us  0.474 TB/s
+== free=66 SI_STAMPS,SI_NOCOMPUTE
+w13: warps 1056 SMs 66  start 0.0..0.0  stream-start p50 13.3 max 18.4  end p10 121.9 p50 131.1 p90 136.2 max 137.2 us  0.478 TB/s
+w2: warps 1056 SMs 66  start 144.4..144.4  stream-start p50 145.4 max 145.4  end p10 197.6 p50 201.7 p90 204.8 max 205.8 us  0.490 TB/s
+== free=33 SI_STAMPS
+w13: warps 512 SMs 33  start 0.0..0.0  stream-start p50 9.2 max 10.2  end p10 130.0 p50 134.1 p90 136.2 max 139.3 us  0.455 TB/s
+w2: warps 528 SMs 33  start 148.5..148.5  stream-start p50 150.5 max 151.6  end p10 206.8 p50 208.9 p90 210.9 max 213.0 us  0.474 TB/s
+== free=33 SI_STAMPS,SI_NOCOMPUTE
+w13: warps 512 SMs 33  start 0.0..0.0  stream-start p50 7.2 max 9.2  end p10 128.0 p50 132.1 p90 134.1 max 136.2 us  0.459 TB/s
+w2: warps 528 SMs 33  start 145.4..145.4  stream-start p50 146.4 max 147.5  end p10 202.8 p50 204.8 p90 205.8 max 206.8 us  0.490 TB/s
+== free=21 SI_STAMPS
+w13: warps 320 SMs 21  start 0.0..0.0  stream-start p50 6.1 max 8.2  end p10 133.1 p50 138.2 p90 146.4 max 150.5 us  0.410 TB/s
+w2: warps 336 SMs 21  start 162.8..162.8  stream-start p50 163.8 max 164.9  end p10 231.4 p50 235.5 p90 238.6 max 240.6 us  0.386 TB/s
+== free=21 SI_STAMPS,SI_NOCOMPUTE
+w13: warps 320 SMs 21  start 0.0..0.0  stream-start p50 6.1 max 7.2  end p10 131.1 p50 133.1 p90 135.2 max 138.2 us  0.448 TB/s
+w2: warps 336 SMs 21  start 150.5..150.5  stream-start p50 152.6 max 152.6  end p10 212.0 p50 213.0 p90 214.0 max 215.0 us  0.474 TB/s
+== free=16 SI_STAMPS
+w13: warps 256 SMs 16  start 0.0..1.0  stream-start p50 6.1 max 7.2  end p10 148.5 p50 157.7 p90 167.9 max 172.0 us  0.357 TB/s
+w2: warps 256 SMs 16  start 187.4..187.4  stream-start p50 188.4 max 188.4  end p10 269.3 p50 274.4 p90 281.6 max 282.6 us  0.314 TB/s
+== free=16 SI_STAMPS,SI_NOCOMPUTE
+w13: warps 256 SMs 16  start 0.0..0.0  stream-start p50 6.1 max 7.2  end p10 133.1 p50 136.2 p90 137.2 max 139.3 us  0.445 TB/s
+w2: warps 256 SMs 16  start 155.6..155.6  stream-start p50 156.7 max 156.7  end p10 222.2 p50 224.3 p90 226.3 max 227.3 us  0.419 TB/s
+== free=14 SI_STAMPS
+w13: warps 224 SMs 14  start 0.0..0.0  stream-start p50 7.2 max 7.2  end p10 162.8 p50 170.0 p90 186.4 max 190.5 us  0.323 TB/s
+w2: warps 224 SMs 14  start 207.9..207.9  stream-start p50 208.9 max 208.9  end p10 300.0 p50 306.2 p90 314.4 max 315.4 us  0.278 TB/s
+== free=14 SI_STAMPS,SI_NOCOMPUTE
+w13: warps 224 SMs 14  start 0.0..0.0  stream-start p50 6.1 max 7.2  end p10 135.2 p50 137.2 p90 139.3 max 142.3 us  0.435 TB/s
+w2: warps 224 SMs 14  start 159.7..159.7  stream-start p50 161.8 max 161.8  end p10 232.4 p50 234.5 p90 236.5 max 237.6 us  0.391 TB/s
+== free=12 SI_STAMPS
+w13: warps 192 SMs 12  start 0.0..0.0  stream-start p50 5.1 max 6.1  end p10 181.2 p50 188.4 p90 209.9 max 214.0 us  0.283 TB/s
+w2: warps 192 SMs 12  start 233.5..233.5  stream-start p50 234.5 max 234.5  end p10 338.9 p50 345.1 p90 357.4 max 360.4 us  0.235 TB/s
+== free=12 SI_STAMPS,SI_NOCOMPUTE
+w13: warps 192 SMs 12  start 0.0..0.0  stream-start p50 5.1 max 6.1  end p10 141.3 p50 144.4 p90 146.4 max 148.5 us  0.413 TB/s
+w2: warps 192 SMs 12  start 169.0..169.0  stream-start p50 170.0 max 171.0  end p10 249.9 p50 251.9 p90 254.0 max 255.0 us  0.348 TB/s
+== free=10 SI_STAMPS
+w13: warps 160 SMs 10  start 0.0..0.0  stream-start p50 6.1 max 6.1  end p10 209.9 p50 217.1 p90 245.8 max 248.8 us  0.244 TB/s
+w2: warps 160 SMs 10  start 271.4..271.4  stream-start p50 273.4 max 273.4  end p10 398.3 p50 405.5 p90 417.8 max 421.9 us  0.199 TB/s
+== free=10 SI_STAMPS,SI_NOCOMPUTE
+w13: warps 160 SMs 10  start 0.0..0.0  stream-start p50 5.1 max 5.1  end p10 152.6 p50 155.6 p90 158.7 max 160.8 us  0.380 TB/s
+w2: warps 160 SMs 10  start 184.3..184.3  stream-start p50 185.3 max 186.4  end p10 278.5 p50 280.6 p90 282.6 max 284.7 us  0.298 TB/s
+== free=10 rep1 SI_STAMPS
+w13: warps 160 SMs 10  start 0.0..0.0  stream-start p50 5.1 max 6.1  end p10 208.9 p50 215.0 p90 244.7 max 247.8 us  0.244 TB/s
+w2: warps 160 SMs 10  start 270.3..270.3  stream-start p50 271.4 max 271.4  end p10 396.3 p50 404.5 p90 416.8 max 420.9 us  0.198 TB/s
+== free=10 rep1 SI_STAMPS,SI_NOCOMPUTE
+w13: warps 160 SMs 10  start 0.0..0.0  stream-start p50 5.1 max 5.1  end p10 153.6 p50 156.7 p90 158.7 max 161.8 us  0.378 TB/s
+w2: warps 160 SMs 10  start 184.3..185.3  stream-start p50 186.4 max 186.4  end p10 278.5 p50 280.6 p90 282.6 max 284.7 us  0.301 TB/s
+== free=10 rep2 SI_STAMPS
+w13: warps 160 SMs 10  start 0.0..0.0  stream-start p50 6.1 max 6.1  end p10 209.9 p50 218.1 p90 245.8 max 249.9 us  0.243 TB/s
+w2: warps 160 SMs 10  start 272.4..272.4  stream-start p50 273.4 max 274.4  end p10 399.4 p50 406.5 p90 419.8 max 422.9 us  0.198 TB/s
+== free=10 rep2 SI_STAMPS,SI_NOCOMPUTE
+w13: warps 160 SMs 10  start 0.0..0.0  stream-start p50 5.1 max 5.1  end p10 153.6 p50 156.7 p90 158.7 max 160.8 us  0.380 TB/s
+w2: warps 160 SMs 10  start 184.3..184.3  stream-start p50 185.3 max 185.3  end p10 277.5 p50 279.6 p90 282.6 max 283.6 us  0.301 TB/s

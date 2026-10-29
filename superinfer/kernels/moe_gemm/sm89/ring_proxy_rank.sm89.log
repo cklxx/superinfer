@@ -1,0 +1,16 @@
+# 4070 Ti SUPER, cold L2, 30 samples: SI_MOE_STAGES=7 SI_MOE_STAGES2=5 proxy_time.py --free-sms N --impls make_ours make_ours_stream (stream = ring); last block: register path (no SI_MOE_STAGES)
+free SMs 66 of 66, samples 30
+6:6  make_ours 82.9 (min 80.9)  make_ours_stream 86.0 (min 84.0) us
+12:12  make_ours 133.1 (min 131.1)  make_ours_stream 154.2 (min 152.6) us
+36:21  make_ours 213.0 (min 210.9)  make_ours_stream 235.5 (min 234.5) us
+36:36  make_ours 331.4 (min 328.7)  make_ours_stream 367.6 (min 366.6) us
+free SMs 12 of 66, samples 30
+6:6  make_ours 131.1 (min 129.0)  make_ours_stream 106.5 (min 101.4) us
+12:12  make_ours 233.5 (min 230.4)  make_ours_stream 177.2 (min 174.1) us
+36:21  make_ours 412.7 (min 409.6)  make_ours_stream 287.7 (min 284.7) us
+36:36  make_ours 666.6 (min 663.6)  make_ours_stream 461.8 (min 458.8) us
+free SMs 12 of 66, samples 30
+6:6  make_ours_stream 133.1 (min 131.1) us
+12:12  make_ours_stream 229.4 (min 227.3) us
+36:21  make_ours_stream 374.8 (min 371.7) us
+36:36  make_ours_stream 611.8 (min 608.3) us
