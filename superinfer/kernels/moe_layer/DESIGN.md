@@ -1,5 +1,9 @@
 # SM90 persistent MoE layer
 
+Superseded 2026-10-29 by [LAYER_PATH.md](LAYER_PATH.md): on SM90 the layer now runs
+through the dock (#460) and `AllReduceMHC` (#464), and one launch would save at most
+about 0.5% of the step on top of that path (MODEL there, from measured gaps).
+
 Status: full-layer design, 2026-10-29. Initial peer protocol helpers and a
 single-GPU simulator are described in [PEER_PROTOCOL.md](PEER_PROTOCOL.md).
 No complete layer kernel, serving switch, H200 correctness result, or speedup
