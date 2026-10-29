@@ -173,10 +173,15 @@ def launch(
     wa: torch.Tensor,
     wb: torch.Tensor,
     out: torch.Tensor,
+    prof: torch.Tensor | None = None,
+    early_weights: bool = False,
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
     block_table, is_valid_token) or None on window-only layers. Writes and
-    returns the unreduced bf16 [T, 5120]."""
+    returns the unreduced bf16 [T, 5120]. ``prof``, int64 [num_SMs, 15, 2],
+    receives each CTA's (globaltimer ns, clock64) at the stage marks;
+    ``early_weights`` (experiment) issues the SM90 weight copies at kernel
+    start instead of after the CTA's MLA tasks."""
     t = q.shape[0]
     assert 1 <= t <= MAX_TOKENS
     ws = _workspace(q.device)
@@ -198,6 +203,8 @@ def launch(
         ws.counters,
         out,
         t,
+        prof,
+        early_weights,
     )
     return out
 
