@@ -367,6 +367,7 @@ class DFlashSpeculator(DraftModelSpeculator):
         mm_inputs: tuple[list[torch.Tensor], torch.Tensor] | None = None,
         is_profile: bool = False,
         num_speculative_tokens: int | None = None,
+        post_forward_attn_metadata: dict[str, Any] | None = None,
     ) -> torch.Tensor:
         num_reqs = input_batch.num_reqs
         num_target_tokens = input_batch.num_tokens
@@ -466,7 +467,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             uniform_token_count=self.num_query_per_req,
             dp_size=self.dp_size,
             dp_rank=self.dp_rank,
-            need_eager=is_profile,
+            need_eager=is_profile or post_forward_attn_metadata is not None,
             dp_sync_state=batch_sync,
         )
         num_tokens_padded = batch_desc.num_tokens
@@ -496,7 +497,14 @@ class DFlashSpeculator(DraftModelSpeculator):
         # During FULL cudagraph with a model that supports decode metadata updates,
         # the metadata update is captured in the graph, and we can skip the full
         # build below.
-        if not (is_full_cudagraph and self.supports_decode_metadata_update):
+        draft_attn_metadata: dict[str, Any] | None
+        if post_forward_attn_metadata is not None:
+            # Persistent metadata refreshed on device, so the caller can capture it.
+            assert self.supports_decode_metadata_update
+            assert not is_full_cudagraph and dp_sync_state is None and not dummy_run
+            draft_attn_metadata = post_forward_attn_metadata
+            self._update_draft_decode_metadata(draft_attn_metadata, num_reqs)
+        elif not (is_full_cudagraph and self.supports_decode_metadata_update):
             draft_attn_metadata = self._build_uniform_attn_metadata(
                 num_reqs=num_reqs,
                 batch_desc=batch_desc,

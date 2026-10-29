@@ -2152,7 +2152,7 @@ environment_variables: dict[str, Callable[[], Any]] = {
     "VLLM_USE_V2_MODEL_RUNNER": lambda: maybe_convert_bool(
         os.getenv("VLLM_USE_V2_MODEL_RUNNER", None)
     ),
-    # Experimental c1 Qwen3 DSpark post-forward capture (SM89, FA2, eager target).
+    # Experimental c1 DSpark post-forward capture (Qwen3/SM89 or DSv4.1/SM90).
     "VLLM_DSPARK_POST_FORWARD_GRAPH": lambda: bool(
         int(os.getenv("VLLM_DSPARK_POST_FORWARD_GRAPH", "0"))
     ),
