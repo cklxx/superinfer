@@ -2142,6 +2142,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             captured = self.dspark_post_forward_graph.run(
                 input_batch,
                 hidden_states,
+                get_drafter_hidden_states(self.model, draft_hidden_states),
                 aux_hidden_states,
                 attn_metadata,
                 slot_mappings_by_layer,
