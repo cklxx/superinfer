@@ -1,0 +1,27 @@
+{
+ "fused": {
+  "reference": "ll_bf16_gemm layer 5",
+  "trials": 512,
+  "logits_max_rel_err": 0.0014305113581940532,
+  "near_tie_rows": 0,
+  "tie": 0.0001
+ },
+ "timing_us_per_call": {
+  "1": {
+   "stock": 6.08500000089407,
+   "fused": 7.025333121418953,
+   "fused_pdl": 6.270666606724262
+  },
+  "6": {
+   "stock": 7.347666658461094,
+   "fused": 7.724333554506302,
+   "fused_pdl": 6.957999741037686
+  },
+  "8": {
+   "stock": 7.322666545708974,
+   "fused": 7.812999809781711,
+   "fused_pdl": 7.545999872187773
+  }
+ },
+ "timing_method": "graph of 48 calls on distinct gate copies, median of 50, 128 MiB L2 flush outside timing"
+}

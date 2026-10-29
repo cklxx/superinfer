@@ -1,0 +1,24 @@
+09:18:35 [6b] align (overlay)
+
+  X    = Self
+ALIGN-NODE PASS
+09:18:40 [6b] env: SUPERINFER_ATTN_BACK_HALF=1 PYTHONPATH=/workspace/front
+09:18:40 [6b] serve pid 41051
+09:22:40 [6b] server ready
+09:22:40 [6b] agentx conc1 480 s (unsafe-override: shorter than 900 s)
+09:26:40 [6b] start_profile (300 iterations)
+ http 200
+ http 200
+09:28:41 [6b] profile window closed
+09:31:12 [6b] agentx rc=0
+09:31:12 [6b] stopping server so nsys writes the report
+09:31:52 [6b] target graph 1056 kernels; back_half_kernel per replay: 40
+total 242168
+drwxr-xr-x  2 root root       131 Oct 29 09:31 .
+drwxr-xr-x 30 root root      4096 Oct 29 09:21 ..
+-rw-rw-r--  1 root root  53465253 Oct 29 09:27 6b.nsys-rep
+-rw-r--r--  1 root root 194379776 Oct 29 09:31 6b.sqlite
+-rw-r--r--  1 root root     70465 Oct 29 09:31 kern_cuda_gpu_kern_sum.csv
+-rw-r--r--  1 root root     46887 Oct 29 09:31 seq.txt
+-rw-r--r--  1 root root      3668 Oct 29 09:31 step.txt
+09:31:52 [6b] PROF-FLAG-DONE

@@ -1,0 +1,6 @@
+ROUTER_TOPK_BITWISE_PASS rows=8192 cases=12
+ROUTER_FUSED_PASS reference='ll_bf16_gemm layer 5' trials=512 rows=1..8 logits_max_rel_err=1.43e-03 near_tie_rows=0
+MEASURED_ROUTER_US rows=1 stock=6.09 fused=7.03 fused_pdl=6.27
+MEASURED_ROUTER_US rows=6 stock=7.35 fused=7.72 fused_pdl=6.96
+MEASURED_ROUTER_US rows=8 stock=7.32 fused=7.81 fused_pdl=7.55
+ROUTER_H200_DONE source=/workspace/out/r2/results/router.json

@@ -1,0 +1,60 @@
+Using CPython 3.12.3 interpreter at: /usr/bin/python3.12
+Creating virtual environment at: /workspace/out/y1/.venv
+Activate with: source /workspace/out/y1/.venv/bin/activate
+image: 5448 files of vllm + kernel packages identical to the pinned image
+overlay: 6 vLLM files from 4e3b258a4 (vs import 62c3b60f), nothing else changed
+package torch 2.13.0+cu130 (pin 2.13.0): 12121 files, 0 differ from RECORD
+package flashinfer-python 0.7.0.post1 (pin 0.7.0.post1): 7302 files, 0 differ from RECORD
+package humming-kernels 0.1.17 (pin 0.1.17): 162 files, 0 differ from RECORD
+package tilelang 0.1.12 (pin 0.1.12): 6761 files, 0 differ from RECORD
+package apache-tvm-ffi 0.1.11 (pin 0.1.11): 232 files, 0 differ from RECORD
+package nvidia-cutlass-dsl 4.8.0 (pin 4.8.0): 7 files, 0 differ from RECORD
+package quack-kernels 0.6.5 (pin 0.6.5): 119 files, 0 differ from RECORD
+package tokenspeed-mla 0.2.15 (pin 0.2.15): 18 files, 0 differ from RECORD
+      4 NVIDIA H200, 595.112.07, 143771 MiB
+	[4mGPU0	GPU1	GPU2	GPU3	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV18	NV18	NV18	0-79	0		N/A
+GPU1	NV18	 X 	NV18	NV18	0-79	0		N/A
+GPU2	NV18	NV18	 X 	NV18	0-79	0		N/A
+GPU3	NV18	NV18	NV18	 X 	0-79	0		N/A
+
+Legend:
+
+  X    = Self
+ALIGN-NODE PASS
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+MULTICAST rank=1 custom_ar=enabled lamport_ag_multicast=set
+MULTICAST rank=0 custom_ar=enabled lamport_ag_multicast=set
+MULTICAST rank=2 custom_ar=enabled lamport_ag_multicast=set
+MULTICAST rank=3 custom_ar=enabled lamport_ag_multicast=set
+/usr/local/lib/python3.12/dist-packages/torch/distributed/c10d_logger.py:83: UserWarning: barrier(): using the device under current context. You can specify `device_id` in `init_process_group` to mute this warning.
+  return func(*args, **kwargs)
+[rank0]:[W1029 10:37:50.833677346 ProcessGroupNCCL.cpp:5276] Guessing device ID based on global rank. This can cause a hang if rank to GPU mapping is heterogeneous. You can specify device_id in init_process_group()
+ALLREDUCE_MHC_BUILT rank=0 mailbox_multicast=set
+ALLREDUCE_MHC_BUILT rank=1 mailbox_multicast=set
+ALLREDUCE_MHC_BUILT rank=2 mailbox_multicast=set
+ALLREDUCE_MHC_BUILT rank=3 mailbox_multicast=set
+MHC_AR_CHECK S rows=1 PASS residual=1.0e-03/3.0e-03 post=3.6e-04/1.1e-03 comb=5.5e-04/1.6e-03 layer_input=1.6e-03/4.7e-03 next_pre=4.7e-04/1.4e-03
+MHC_AR_CHECK F rows=1 PASS residual=1.0e-03/3.0e-03 post=3.6e-04/1.1e-03 comb=5.5e-04/1.6e-03 layer_input=1.6e-03/4.7e-03 next_pre=4.7e-04/1.4e-03
+MUTANT stale_pre_mix rows=1 FAIL_EXPECTED residual=1.0e-03 post=3.6e-04 comb=5.5e-04 layer_input=6.7e-02 next_pre=4.7e-04
+MHC_AR_CHECK S rows=6 PASS residual=1.0e-03/3.0e-03 post=3.8e-04/1.1e-03 comb=5.6e-04/1.7e-03 layer_input=1.7e-03/5.0e-03 next_pre=4.0e-04/1.2e-03
+MHC_AR_CHECK F rows=6 PASS residual=1.0e-03/3.0e-03 post=3.8e-04/1.1e-03 comb=5.5e-04/1.7e-03 layer_input=1.7e-03/5.0e-03 next_pre=4.0e-04/1.2e-03
+MUTANT stale_pre_mix rows=6 FAIL_EXPECTED residual=1.0e-03 post=3.8e-04 comb=5.5e-04 layer_input=7.1e-02 next_pre=4.0e-04
+MHC_AR_CHECK S rows=8 PASS residual=1.1e-03/3.3e-03 post=3.3e-04/9.8e-04 comb=5.5e-04/1.7e-03 layer_input=1.6e-03/4.7e-03 next_pre=2.7e-04/8.1e-04
+MHC_AR_CHECK F rows=8 PASS residual=1.1e-03/3.3e-03 post=3.3e-04/9.8e-04 comb=5.5e-04/1.7e-03 layer_input=1.6e-03/4.7e-03 next_pre=2.7e-04/8.1e-04
+MUTANT stale_pre_mix rows=8 FAIL_EXPECTED residual=1.1e-03 post=3.3e-04 comb=5.5e-04 layer_input=3.2e-02 next_pre=2.7e-04
+MHC_AR_CHECK S rows=16 PASS residual=1.1e-03/3.2e-03 post=4.1e-04/1.2e-03 comb=5.0e-04/1.5e-03 layer_input=1.5e-03/4.5e-03 next_pre=3.1e-04/9.2e-04
+MHC_AR_CHECK F rows=16 PASS residual=1.1e-03/3.2e-03 post=4.1e-04/1.2e-03 comb=5.0e-04/1.5e-03 layer_input=1.5e-03/4.5e-03 next_pre=3.1e-04/9.2e-04
+MUTANT stale_pre_mix rows=16 FAIL_EXPECTED residual=1.1e-03 post=4.1e-04 comb=5.0e-04 layer_input=3.0e-02 next_pre=3.1e-04
+MEASURED_MHC_AR_US rows=1 stock=18.38 S=15.79 F=10.87 sleep_graph=331.2
+MEASURED_MHC_AR_US rows=6 stock=18.89 S=15.85 F=10.66 sleep_graph=331.5
+MEASURED_MHC_AR_US rows=8 stock=18.62 S=16.06 F=9.74 sleep_graph=331.1
+MEASURED_MHC_AR_US rows=16 stock=20.15 S=17.00 F=10.73 sleep_graph=331.4
+MHC_AR_CHECK_PASS rows=[1, 6, 8, 16] source=/workspace/out/y1/mhc-ar.json
+[rank0]:[W1029 10:37:52.584687700 ProcessGroupNCCL.cpp:1624] Warning: WARNING: destroy_process_group() was not called before program exit, which can leak resources. For more info, please see https://pytorch.org/docs/stable/distributed.html#shutdown (function operator())
+/usr/lib/python3.12/multiprocessing/resource_tracker.py:254: UserWarning: resource_tracker: There appear to be 1 leaked shared_memory objects to clean up at shutdown
+  warnings.warn('resource_tracker: There appear to be %d '
+PHYSICAL_JOB_DONE elapsed_seconds=26 output=/workspace/out/y1

@@ -1,0 +1,17 @@
+10:18:39 == 0-overlay
+ALIGN-NODE PASS
+10:18:44 1-on: serve (flag 1, A/B steps 8)
+10:21:35 1-on: agentx conc1 900s
+10:37:22 1-on: agentx rc=0
+Mean acceptance length: 3.52
+(Worker_TP0 pid=77163) INFO 10-29 10:21:54 [post_forward.py:679] Captured DSpark post-forward graph
+(Worker_TP3 pid=77166) INFO 10-29 10:21:54 [post_forward.py:679] Captured DSpark post-forward graph
+(Worker_TP2 pid=77165) INFO 10-29 10:21:54 [post_forward.py:679] Captured DSpark post-forward graph
+(Worker_TP1 pid=77164) INFO 10-29 10:21:54 [post_forward.py:679] Captured DSpark post-forward graph
+(Worker_TP2 pid=77165) INFO 10-29 10:21:55 [post_forward.py:421] DSpark A/B PASS: 8 steps, 87 storages (942117860 bytes), noise ['speculator.draft_logits', 'speculator.hidden_states'], failed steps [], GPU ms stock 1.259 graph 1.296, excluded 5
+(Worker_TP3 pid=77166) INFO 10-29 10:21:55 [post_forward.py:421] DSpark A/B PASS: 8 steps, 87 storages (942117860 bytes), noise ['speculator.draft_logits', 'speculator.hidden_states'], failed steps [], GPU ms stock 1.239 graph 1.163, excluded 5
+(Worker_TP0 pid=77163) INFO 10-29 10:21:55 [post_forward.py:421] DSpark A/B PASS: 8 steps, 87 storages (942117860 bytes), noise ['speculator.draft_logits', 'speculator.hidden_states'], failed steps [], GPU ms stock 1.234 graph 1.149, excluded 5
+(Worker_TP1 pid=77164) INFO 10-29 10:21:55 [post_forward.py:421] DSpark A/B PASS: 8 steps, 87 storages (942117860 bytes), noise ['speculator.draft_logits', 'speculator.hidden_states'], failed steps [], GPU ms stock 1.272 graph 1.195, excluded 5
+TPUT 1-on: per-user tok/s p50 315.7 avg 308.5 n 106, ITL p50 3.168 ms
+STATE: captured ranks 4/4, A/B PASS ranks 4/4, FAIL 0, rank-0 replays 23501
+RESULT: per-user tok/s p50 on 315.7 (no off run)

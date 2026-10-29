@@ -1,0 +1,66 @@
+device 0: 332220 kernels
+graph replays by kernel count: [(928, 254), (121, 243), (1, 51)]
+target-verify graph size: 928
+steps: 253  step time median 9986.8 us  p90 10109.8 us  GPU busy median 9361.3 us (idle 628.4 us)
+median us per step by launch kind: {'graph928': 9426.5, 'graph121': 802.8, 'eager': 334.8, 'graph1': 0.0}
+  us/step       kind steps  kernel
+   4283.4   graph928   253  humming
+   1848.0   graph928   253  back_half_kernel
+    468.0   graph928   253  mhc_fused_tilelang_kernel
+    449.8   graph928   253  oneshotAllreduceFusionKernel
+    417.5   graph928   253  mhc_pre_big_fuse_with_norm_til_3...
+    329.6   graph928   253  sm90_fp8_paged_mqa_logits
+    201.7   graph121   209  humming
+    181.6   graph928   253  kernel_cutlass_kernel_vllmmode_22...
+    172.0   graph928   253  _dsv4_topk_kernel
+    157.9   graph928   253  cooperative_topk_cs8
+    147.7   graph928   253  moe_fused_mul_sum_kernel
+    139.7   graph121   209  back_half_kernel
+    129.6   graph928   253  moe_align_block_size_kernel
+     94.5   graph928   253  act_and_mul_kernel
+     91.8   graph121   209  nvjet_sm90_tst_128x8_64x12_2x1_23...
+     86.3   graph928   253  process_input_kernel
+     81.9      eager   253  nvjet_sm90_tst_256x8_64x6_2x1__20...
+     81.5   graph121   209  nvjet_sm90_tst_256x8_64x6_2x1__20...
+     73.4   graph928   253  vectorized_elementwise_kernel
+     64.8   graph928   253  count_and_sort_expert_tokens_kernel
+     64.5   graph928   253  _mask_candidates_kernel
+     47.9   graph928   253  nvjet_sm90_tst_64x8_64x16_1x1__25...
+     41.9   graph928   253  ncclDevKernel_AllGather_RING_LL
+     37.6   graph928   253  _candidate_flags_kernel
+     35.0      eager   251  humming
+     31.8   graph121   209  mhc_pre_big_fuse_with_norm_til_3...
+     31.7      eager   252  _resample_kernel
+     30.7   graph121   209  oneshotAllreduceFusionKernel
+     29.5   graph121   209  mhc_fused_tilelang_kernel
+     28.9   graph928   253  nvjet_sm90_tss_64x8_64x16_4x1__24...
+     28.3   graph928   253  _fused_save_compress_norm_kern_9...
+     27.5      eager   253  _prepare_dflash_inputs_kernel
+     23.4   graph928   253  fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel
+     22.8      eager   253  vectorized_elementwise_kernel
+     22.8   graph928   253  splitKreduce_kernel
+     21.9   graph928   253  radixSortKVInPlace
+     21.6      eager   253  _compute_local_logits_stats_ke_27...
+     21.4   graph928   253  sm90_tf32_hc_prenorm_gemm_impl
+     20.5   graph121   209  reduce_kernel
+     19.7   graph121   209  vectorized_elementwise_kernel
+     16.3   graph121   209  _gumbel_sample_kernel
+     15.9      eager   253  ncclDevKernel_AllGather_RING_LL
+     15.6   graph928   253  computeDigitCumSum
+     15.0      eager   253  _compute_swa_indices_and_lens__2...
+     14.8   graph928   253  elementwise_kernel
+     14.7   graph121   209  ncclDevKernel_AllGather_RING_LL
+     14.0   graph928   253  mhc_post_tilelang_kernel
+     13.9   graph928   253  kernel_cutlass_device_kernel_t_12...
+     13.4   graph928   253  computeBlockDigitCounts
+     12.8   graph928   253  kernel
+     12.6   graph928   253  nvjet_sm90_tst_8x64_64x16_4x1__26...
+     12.5      eager   253  kernel
+     12.3   graph928   253  _engram_lookup_kernel
+     11.8   graph121   209  kernel_cutlass_kernel_vllmmode_22...
+     11.6      eager   253  _gather_block_tables_kernel
+     11.4   graph928   253  computeBlockwiseWithinKCounts
+     11.0   graph121   209  indexSelectSmallIndex
+     10.8   graph928   253  _rope_quant_insert_kernel
+     10.5   graph121   209  topkGatingSoftplusSqrt
+     10.3   graph928   253  _indexer_k_norm_rope_quant_sto_11...

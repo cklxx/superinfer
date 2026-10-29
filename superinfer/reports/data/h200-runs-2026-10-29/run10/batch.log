@@ -16,3 +16,41 @@
 08:37:33 BATCH DONE (79 min to cap)
 08:37:40 EXTRA START (79 min to cap)
 08:41:19 j6c server ready (75 min to cap)
+08:56:53 j6c agentx rc=0
+08:58:16 j7n front_check2 rc=0 BACK-HALF-CHECK PASS 
+08:58:17 EXTRA DONE (58 min to cap)
+08:58:21 EXTRA2 START (58 min to cap)
+08:58:42 r1 router rc=0 ROUTER_FUSED_PASS reference='ll_bf16_gemm layer 5' trials=512 rows=1..8 logits_max_rel_err=1.25e-03 near_tie_rows=0 ROUTER_H200_DONE source=/workspace/out/r1/results/router.json PHYSICAL_JOB_DONE elapsed_seconds=20 output=/workspace/out/r1/results 
+08:58:42 EXTRA2 DONE (58 min to cap)
+08:58:57 EXTRA3 START (58 min to cap)
+09:10:35 EXTRA4 nsys: /usr/local/bin/nsys
+09:11:44 EXTRA4 nsys: /usr/local/bin/nsys
+09:18:02 tp4 serve rc=2 ALIGN-NODE PASS STATE: captured ranks 4/4, A/B PASS ranks 0/4, FAIL 0, rank-0 replays 25600 
+09:18:03 EXTRA3 DONE (39 min to cap)
+09:18:14 EXTRA4 START (104 min to cap)
+09:18:35 r2 router rc=0 MEASURED_ROUTER_US rows=6 stock=7.35 fused=7.72 fused_pdl=6.96 MEASURED_ROUTER_US rows=8 stock=7.32 fused=7.81 fused_pdl=7.55 ROUTER_H200_DONE source=/workspace/out/r2/results/router.json PHYSICAL_JOB_DONE elapsed_seconds=21 output=/workspace/out/r2/results 
+09:31:52 j8 6b rc=0 09:31:52 [6b] PROF-FLAG-DONE
+09:43:41 j8 6c rc=0 09:43:41 [6c] PROF-FLAG-DONE
+09:43:42 EXTRA4 DONE (78 min to cap)
+09:43:56 EXTRA5 START (78 min to cap)
+09:57:09 tl timeline rc=0        2.3 us   0.99/step  late   0%  memcpy -> _token_request_mapping_kernel 09:57:09 DONE 
+09:57:10 EXTRA5 DONE (65 min to cap)
+09:57:20 EXTRA6 START (64 min to cap)
+10:01:06 j6d server ready (61 min to cap)
+10:16:37 j6d agentx rc=0
+10:16:50 EXTRA6 DONE (45 min to cap)
+10:16:55 EXTRA7 START (45 min to cap)
+10:17:22 x1 mhc rc=0 MEASURED_MHC_US rows=6 fused=52.02 overlap=50.06 sleep_only=41.05 fused_minus_sleep=10.97 overlap_minus_sleep=9.01 MEASURED_MHC_US rows=8 fused=52.23 overlap=50.06 sleep_only=41.05 fused_minus_sleep=11.17 overlap_minus_sleep=9.00 MEASURED_MHC_US rows=16 fused=52.70 overlap=50.19 sleep_only=41.04 fus
+10:17:52 ix 9a rc=0 INDEXER-CHECK PASS
+10:17:53 EXTRA7 DONE (44 min to cap)
+10:18:39 EXTRA8 START (43 min to cap)
+10:37:23 t2 serve rc=0 TPUT 1-on: per-user tok/s p50 315.7 avg 308.5 n 106, ITL p50 3.168 ms STATE: captured ranks 4/4, A/B PASS ranks 4/4, FAIL 0, rank-0 replays 23501 RESULT: per-user tok/s p50 on 315.7 (no off run) 
+10:37:23 EXTRA8 DONE (24 min to cap)
+10:37:28 EXTRA9 START (24 min to cap)
+10:37:55 y1 mhcar rc=0 MEASURED_MHC_AR_US rows=1 stock=18.38 S=15.79 F=10.87 sleep_graph=331.2 MEASURED_MHC_AR_US rows=6 stock=18.89 S=15.85 F=10.66 sleep_graph=331.5 MEASURED_MHC_AR_US rows=8 stock=18.62 S=16.06 F=9.74 sleep_graph=331.1 MEASURED_MHC_AR_US rows=16 stock=20.15 S=17.00 F=10.73 sleep_graph=331.4 MHC_AR_CHECK_PASS rows=[1, 6, 8, 16] source=/workspace/out/y1/mhc-ar.json 
+10:37:55 EXTRA9 DONE (24 min to cap)
+10:39:17 EXTRA10 START (22 min to cap)
+10:40:36 dk D1 rc=0 MEASURED NVIDIA H200: M=6 D=6 | humming 45.7/46.2 us | ours 30.9/31.8 us;MEASURED NVIDIA H200: M=12 D=12 | humming 66.9/67.5 us | ours 46.8/47.6 us;MEASURED NVIDIA H200: M=36 D=21 | humming 92.2/92.9 us | ours 82.8/83.8 us;MEASURED NVIDIA H200: M=36 D=36 | humming 102.2/103.0 us | ours 117.9/118.8 us;
+10:40:39 dk D2 rc=0 MOE-DOCK-CHECK PASS 
+10:42:13 dk D3 rc=0 MOE_LAYER_CHECK OUTPUT_COMPARE_PASS 
+10:42:13 EXTRA10 DONE (20 min to cap)

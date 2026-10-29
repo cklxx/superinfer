@@ -1,0 +1,25 @@
+MULTICAST rank=1 custom_ar=enabled lamport_ag_multicast=set
+MULTICAST rank=0 custom_ar=enabled lamport_ag_multicast=set
+MULTICAST rank=2 custom_ar=enabled lamport_ag_multicast=set
+MULTICAST rank=3 custom_ar=enabled lamport_ag_multicast=set
+ALLREDUCE_MHC_BUILT rank=0 mailbox_multicast=set
+ALLREDUCE_MHC_BUILT rank=1 mailbox_multicast=set
+ALLREDUCE_MHC_BUILT rank=2 mailbox_multicast=set
+ALLREDUCE_MHC_BUILT rank=3 mailbox_multicast=set
+MHC_AR_CHECK S rows=1 PASS residual=1.0e-03/3.0e-03 post=3.6e-04/1.1e-03 comb=5.5e-04/1.6e-03 layer_input=1.6e-03/4.7e-03 next_pre=4.7e-04/1.4e-03
+MHC_AR_CHECK F rows=1 PASS residual=1.0e-03/3.0e-03 post=3.6e-04/1.1e-03 comb=5.5e-04/1.6e-03 layer_input=1.6e-03/4.7e-03 next_pre=4.7e-04/1.4e-03
+MUTANT stale_pre_mix rows=1 FAIL_EXPECTED residual=1.0e-03 post=3.6e-04 comb=5.5e-04 layer_input=6.7e-02 next_pre=4.7e-04
+MHC_AR_CHECK S rows=6 PASS residual=1.0e-03/3.0e-03 post=3.8e-04/1.1e-03 comb=5.6e-04/1.7e-03 layer_input=1.7e-03/5.0e-03 next_pre=4.0e-04/1.2e-03
+MHC_AR_CHECK F rows=6 PASS residual=1.0e-03/3.0e-03 post=3.8e-04/1.1e-03 comb=5.5e-04/1.7e-03 layer_input=1.7e-03/5.0e-03 next_pre=4.0e-04/1.2e-03
+MUTANT stale_pre_mix rows=6 FAIL_EXPECTED residual=1.0e-03 post=3.8e-04 comb=5.5e-04 layer_input=7.1e-02 next_pre=4.0e-04
+MHC_AR_CHECK S rows=8 PASS residual=1.1e-03/3.3e-03 post=3.3e-04/9.8e-04 comb=5.5e-04/1.7e-03 layer_input=1.6e-03/4.7e-03 next_pre=2.7e-04/8.1e-04
+MHC_AR_CHECK F rows=8 PASS residual=1.1e-03/3.3e-03 post=3.3e-04/9.8e-04 comb=5.5e-04/1.7e-03 layer_input=1.6e-03/4.7e-03 next_pre=2.7e-04/8.1e-04
+MUTANT stale_pre_mix rows=8 FAIL_EXPECTED residual=1.1e-03 post=3.3e-04 comb=5.5e-04 layer_input=3.2e-02 next_pre=2.7e-04
+MHC_AR_CHECK S rows=16 PASS residual=1.1e-03/3.2e-03 post=4.1e-04/1.2e-03 comb=5.0e-04/1.5e-03 layer_input=1.5e-03/4.5e-03 next_pre=3.1e-04/9.2e-04
+MHC_AR_CHECK F rows=16 PASS residual=1.1e-03/3.2e-03 post=4.1e-04/1.2e-03 comb=5.0e-04/1.5e-03 layer_input=1.5e-03/4.5e-03 next_pre=3.1e-04/9.2e-04
+MUTANT stale_pre_mix rows=16 FAIL_EXPECTED residual=1.1e-03 post=4.1e-04 comb=5.0e-04 layer_input=3.0e-02 next_pre=3.1e-04
+MEASURED_MHC_AR_US rows=1 stock=18.38 S=15.79 F=10.87 sleep_graph=331.2
+MEASURED_MHC_AR_US rows=6 stock=18.89 S=15.85 F=10.66 sleep_graph=331.5
+MEASURED_MHC_AR_US rows=8 stock=18.62 S=16.06 F=9.74 sleep_graph=331.1
+MEASURED_MHC_AR_US rows=16 stock=20.15 S=17.00 F=10.73 sleep_graph=331.4
+MHC_AR_CHECK_PASS rows=[1, 6, 8, 16] source=/workspace/out/y1/mhc-ar.json
