@@ -22,6 +22,9 @@ def capture_stats(worker):
     return {
         "enabled": graph is not None,
         "replays": graph.replay_count if graph is not None else 0,
+        "prepare_next": getattr(graph, "prepare_next", False),
+        "prepared_steps": getattr(graph, "prepared_steps", 0),
+        "fallbacks": dict(getattr(graph, "fallbacks", {})),
     }
 
 
@@ -324,6 +327,11 @@ def main():
         print(f"CAPTURE-ATTEMPTED: helper enabled={stats['enabled']}")
         assert stats["enabled"], "flag set but helper not created (gate rejected)"
         assert stats["replays"] > 0, "helper enabled but never replayed"
+        print(
+            f"PREPARED: next-step preparation {stats['prepare_next']}, "
+            f"{stats['prepared_steps']} prepared steps of {stats['replays']} replays, "
+            f"stock steps by reason {stats['fallbacks']}"
+        )
     timing = None
     if args.timing_tokens:
         # Per-step decode time: (long - one-token wall) / spec steps. Same
@@ -379,6 +387,13 @@ def main():
             beyond = sorted(set(step["graph"]) - set(step["noise"]))
             assert not beyond, (
                 f"A/B step {i}: graph state differs beyond noise {beyond}"
+            )
+        if stats["prepare_next"]:
+            assert ab["prep"], "no prepared step ran the prep A/B"
+            for i, differ in enumerate(ab["prep"]):
+                assert not differ, f"prep A/B step {i}: inputs differ {differ}"
+            print(
+                f"PREP-PASS: {len(ab['prep'])} prepared steps match stock preparation"
             )
         noise = sorted({name for step in steps for name in step["noise"]})
         print(

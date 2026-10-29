@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # h200_tp4_timeline.sh OUT_DIR: host vs GPU timeline of real TP4 decode steps,
-# DSpark post-forward graph off and on. Same server command as
+# per side in SIDES (default "off on"): off = stock, on = DSpark post-forward
+# graph, prep = graph + next-step preparation (SUPERINFER_DSPARK_PREPARE_NEXT=1,
+# with AB_STEPS in-process A/B steps, KV-less). Same server command as
 # h200_tp4_serve.sh under nsys (CUDA API + graph nodes), recording MAX_IT engine
 # iterations (vLLM --profiler-config cuda) WARM seconds into an agentx conc1 run.
 # Run inside the pinned vllm/vllm-openai container from an extracted
 # `pack_overlay.sh <rev>` tarball, after run-ix.sh set up HF_HOME and AX.
 # Per flag: OUT/<flag>/timeline.txt (step_timeline.py on device 0) and the
-# sqlite export. About 30 min for both flags.
+# sqlite export, and the graph's replay/prepared/fallback counts. About 15 min a
+# side, less once the weights are in the page cache.
 set -u
 cd "$(dirname "$0")/../.." || exit 1
 KIT=$PWD
 OUT=${1:?usage: h200_tp4_timeline.sh OUT_DIR}
-MAX_IT=${MAX_IT:-300} WARM=${WARM:-150}
+MAX_IT=${MAX_IT:-300} WARM=${WARM:-150} SIDES=${SIDES:-off on} AB_STEPS=${AB_STEPS:-0}
 AX=${AX:-/workspace/ax}
 MODEL=deepseek-ai/DeepSeek-V4.1-Flash
 mkdir -p "$OUT"
@@ -41,11 +44,12 @@ fi
 [ -x "$NSYS" ] || { log "no nsys"; tail -5 "$OUT/nsys-install.log"; exit 1; }
 log "nsys $("$NSYS" --version)"
 
-run() {  # run NAME FLAG
+run() {  # run NAME FLAG PREPARE
   local dir=$OUT/$1 spid apid
   mkdir -p "$dir"
-  log "$1: serve under nsys (flag $2)"
-  VLLM_DSPARK_POST_FORWARD_GRAPH=$2 "$NSYS" profile -o "$dir/trace" \
+  log "$1: serve under nsys (flag $2, prepare $3)"
+  VLLM_DSPARK_POST_FORWARD_GRAPH=$2 SUPERINFER_DSPARK_PREPARE_NEXT=$3 \
+    SUPERINFER_DSPARK_AB_STEPS=$(( $3 ? AB_STEPS : 0 )) "$NSYS" profile -o "$dir/trace" \
     --force-overwrite true -t cuda,nvtx --cuda-graph-trace=node \
     --capture-range=cudaProfilerApi --capture-range-end=stop \
     --trace-fork-before-exec=true --sample=none --cpuctxsw=none \
@@ -85,8 +89,8 @@ run() {  # run NAME FLAG
     [ -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)" ] && break
     sleep 5
   done
-  grep -aE 'DSpark post-forward graph:|Captured DSpark' "$dir/serve.log" | tail -2 \
-    | cut -c1-300
+  grep -aE 'DSpark post-forward graph:|Captured DSpark|DSpark A/B' "$dir/serve.log" \
+    | tail -3 | cut -c1-400
   "$NSYS" export --type sqlite --force-overwrite true -o "$dir/trace.sqlite" \
     "$dir/trace.nsys-rep" > /dev/null 2>&1 || { log "$1: no trace"; return 1; }
   python3 -I "$KIT/superinfer/spec_graph/step_timeline.py" "$dir/trace.sqlite" \
@@ -94,6 +98,12 @@ run() {  # run NAME FLAG
   head -40 "$dir/timeline.txt"
 }
 
-run off 0 || exit 1
-run on 1 || exit 1
+for side in $SIDES; do
+  case $side in
+    off) run off 0 0 ;;
+    on) run on 1 0 ;;
+    prep) run prep 1 1 ;;
+    *) log "unknown side $side"; false ;;
+  esac || exit 1
+done
 log "DONE"

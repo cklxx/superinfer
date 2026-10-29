@@ -199,10 +199,10 @@ class DSparkPostForwardGraph:
         self.drafter_hidden: torch.Tensor | None = None
         self.aux: list[torch.Tensor] = []
         assert runner.sampler is not None
-        self.prepare_next = (
-            os.environ.get("SUPERINFER_DSPARK_PREPARE_NEXT") == "1"
-            and not runner.uses_inputs_embeds
-        )
+        self.prepare_next = os.environ.get("SUPERINFER_DSPARK_PREPARE_NEXT") == "1"
+        if self.prepare_next and runner.uses_inputs_embeds:
+            logger.warning("Next-step preparation disabled: inputs_embeds model")
+            self.prepare_next = False
         host_backed = [
             runner.sampler.sampling_states.temperature,
             runner.sampler.sampling_states.seeds,
