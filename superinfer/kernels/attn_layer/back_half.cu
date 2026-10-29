@@ -274,6 +274,18 @@ __device__ __forceinline__ uint32_t pack_bf16x2(float lo, float hi) {
   return *reinterpret_cast<uint32_t*>(&b);
 }
 
+// 8 B through L2 of data other CTAs of this launch wrote. Volatile with a
+// memory clobber: __ldcg is an asm the compiler may hoist above the
+// wait_count that orders it after the writes.
+__device__ __forceinline__ float2 ld_cg_f2(const void* p) {
+  float2 v;
+  asm volatile("ld.global.cg.v2.f32 {%0, %1}, [%2];"
+               : "=f"(v.x), "=f"(v.y)
+               : "l"(p)
+               : "memory");
+  return v;
+}
+
 // 16 B global -> shared through L2 (coherent with other CTAs' writes).
 __device__ __forceinline__ void cp_async16(void* dst, const void* src) {
   asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(smem_u32(dst)),
@@ -521,12 +533,11 @@ __device__ void combine_task(const Params& p, int t, int h) {
   for (int c = 0; c < kMaxChunks; ++c) {
     lc[c] = 0.f;
     if (c < nc) {
-      const float2 v =
-          __ldcg(reinterpret_cast<const float2*>(ml + (c * kHeads + h) * 2));
+      const float2 v = ld_cg_f2(ml + (c * kHeads + h) * 2);
       mc[c] = v.x;
       lc[c] = v.y;
-      oc[c] = __ldcg(reinterpret_cast<const float2*>(
-          p.ws_o + (int64_t(t * kMaxChunks + c) * kHeads + h) * kDim + d));
+      oc[c] = ld_cg_f2(p.ws_o +
+                       (int64_t(t * kMaxChunks + c) * kHeads + h) * kDim + d);
     }
   }
   float M = -INFINITY;
