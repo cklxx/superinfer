@@ -314,6 +314,8 @@ for i in "${!STEPS[@]}"; do
         done
         line+="; $rate_note"  # timeout kills tee too, so the child's final FAIL may never reach the step log
       fi
+    elif (( rc != 0 )); then
+      status=FAIL line="exit $rc${line:+; $line}"
     elif [[ "$name" == collect ]]; then
       [[ $rc == 0 && "$line" =~ ^COLLECT\ final:\ [0-9a-f]{32}\  ]] && status=PASS || status=FAIL
     elif [[ "$line" =~ ^[^:]*:\ PASS( |$) ]]; then
