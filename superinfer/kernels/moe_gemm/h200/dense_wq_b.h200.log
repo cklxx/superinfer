@@ -1,0 +1,4 @@
+MEASURED NVIDIA H200: wq_b [8192, 1280] M=1 | humming 15.6/16.0 us | humming spread 1.7e-03 tol 1.0e-02 | humming~ref 3.33e-03
+MEASURED NVIDIA H200: wq_b [8192, 1280] M=2 | humming 15.6/16.1 us | humming spread 1.6e-03 tol 1.0e-02 | humming~ref 3.24e-03
+MEASURED NVIDIA H200: wq_b [8192, 1280] M=6 | humming 15.7/16.1 us | humming spread 1.4e-03 tol 1.0e-02 | humming~ref 3.25e-03
+MEASURED NVIDIA H200: wq_b [8192, 1280] M=8 | humming 15.9/16.4 us | humming spread 1.5e-03 tol 1.0e-02 | humming~ref 3.24e-03
