@@ -1,0 +1,186 @@
+{
+ "humming": "0.1.17",
+ "device": "NVIDIA H200",
+ "w13": {
+  "a_dtype": "bfloat16",
+  "b_dtype": "float4e2m1",
+  "bs_dtype": "float8e8m0",
+  "c_dtype": "bfloat16",
+  "shape_n": 1280,
+  "pad_shape_n": 128,
+  "shape_k": 5120,
+  "pad_shape_k": 0,
+  "use_fused_e8m0_scale": false,
+  "use_block_scaled_mma": false,
+  "use_raw_weight": false,
+  "should_apply_bs_on_c": false,
+  "picks": {
+   "6": {
+    "range": [
+     0,
+     8
+    ],
+    "block_shape": [
+     8,
+     128,
+     256
+    ],
+    "warp_shape": [
+     8,
+     32,
+     64
+    ],
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "mma_type": "wgmma",
+    "use_tma_a": false,
+    "use_tma_c": false,
+    "use_tma_as": false,
+    "use_tma_as2": false
+   },
+   "12": {
+    "range": [
+     8,
+     24
+    ],
+    "block_shape": [
+     8,
+     128,
+     128
+    ],
+    "warp_shape": [
+     8,
+     32,
+     64
+    ],
+    "use_stream_k": false,
+    "use_f16_accum": false,
+    "num_stages": 4,
+    "num_ctas_per_sm": 2,
+    "mma_type": "wgmma",
+    "use_tma_a": false,
+    "use_tma_c": false,
+    "use_tma_as": false,
+    "use_tma_as2": false
+   },
+   "36": {
+    "range": [
+     24,
+     56
+    ],
+    "block_shape": [
+     8,
+     128,
+     128
+    ],
+    "warp_shape": [
+     8,
+     32,
+     64
+    ],
+    "use_stream_k": false,
+    "use_f16_accum": false,
+    "num_stages": 4,
+    "num_ctas_per_sm": 3,
+    "mma_type": "wgmma",
+    "use_tma_a": false,
+    "use_tma_c": false,
+    "use_tma_as": false,
+    "use_tma_as2": false
+   }
+  }
+ },
+ "w2": {
+  "a_dtype": "bfloat16",
+  "b_dtype": "float4e2m1",
+  "bs_dtype": "float8e8m0",
+  "c_dtype": "bfloat16",
+  "shape_n": 5120,
+  "pad_shape_n": 0,
+  "shape_k": 640,
+  "pad_shape_k": 64,
+  "use_fused_e8m0_scale": false,
+  "use_block_scaled_mma": false,
+  "use_raw_weight": false,
+  "should_apply_bs_on_c": false,
+  "picks": {
+   "6": {
+    "range": [
+     4,
+     8
+    ],
+    "block_shape": [
+     8,
+     128,
+     128
+    ],
+    "warp_shape": [
+     8,
+     32,
+     64
+    ],
+    "use_stream_k": false,
+    "use_f16_accum": false,
+    "num_stages": 4,
+    "num_ctas_per_sm": 3,
+    "mma_type": "wgmma",
+    "use_tma_a": false,
+    "use_tma_c": false,
+    "use_tma_as": false,
+    "use_tma_as2": false
+   },
+   "12": {
+    "range": [
+     8,
+     2336
+    ],
+    "block_shape": [
+     8,
+     256,
+     128
+    ],
+    "warp_shape": [
+     8,
+     64,
+     64
+    ],
+    "use_stream_k": false,
+    "use_f16_accum": false,
+    "num_stages": 4,
+    "num_ctas_per_sm": 2,
+    "mma_type": "wgmma",
+    "use_tma_a": false,
+    "use_tma_c": false,
+    "use_tma_as": false,
+    "use_tma_as2": false
+   },
+   "36": {
+    "range": [
+     8,
+     2336
+    ],
+    "block_shape": [
+     8,
+     256,
+     128
+    ],
+    "warp_shape": [
+     8,
+     64,
+     64
+    ],
+    "use_stream_k": false,
+    "use_f16_accum": false,
+    "num_stages": 4,
+    "num_ctas_per_sm": 2,
+    "mma_type": "wgmma",
+    "use_tma_a": false,
+    "use_tma_c": false,
+    "use_tma_as": false,
+    "use_tma_as2": false
+   }
+  }
+ }
+}
