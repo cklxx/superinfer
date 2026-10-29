@@ -109,6 +109,12 @@
 # NODE_RUN3_BUDGET_MIN [180] gates prefill-skip only (246 runs it on the estimates); DSPARK_KS=4 limits the k sweep.
 # REL, RANK_CACHE, MODEL_DIR [/workspace] and NODE_RUNS [lab/runs] as node-run.sh reads them.
 set -uo pipefail
+# Run 7 is a print-only plan until containment/source-safety prerequisites land.
+if [[ "${1:-}" == --verify ]]; then
+  shift
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  exec "${PYTHON:-$root/.venv/bin/python}" -I "$root/scripts/node-run7.py" plan "$@"
+fi
 CPU=""
 RUN5=""
 CALIB=""
