@@ -564,14 +564,30 @@ class DSparkPostForwardGraph:
                 if target.shape != value.shape:
                     self._fallback("shape")
                     return None
+        # UVA read-only inputs rotate between host buffers each step.
+        views = [t.gpu for t in self.host_backed]
+        dsts = [self.hidden, self.drafter_hidden, *self.aux, *self.device_copies]
+        srcs = [hidden, drafter_hidden, *aux, *views]
         for field in fields(batch):
             value = getattr(batch, field.name)
             if isinstance(value, torch.Tensor) and value.is_cuda:
-                getattr(self.batch, field.name).copy_(value)
-        self.hidden.copy_(hidden)
-        self.drafter_hidden.copy_(drafter_hidden)
-        for dst, src in zip(self.aux, aux, strict=True):
-            dst.copy_(src)
+                dsts.append(getattr(self.batch, field.name))
+                srcs.append(value)
+        # Separate copies left ~130 us of GPU gaps per step on TP4 H200. The
+        # foreach fast path needs one dtype, so contiguous same-dtype pairs copy
+        # as bytes; a converting pair keeps its own copy_.
+        groups: dict[torch.dtype, tuple[list[torch.Tensor], list[torch.Tensor]]] = {}
+        for dst, src in zip(dsts, srcs, strict=True):
+            if dst.dtype != src.dtype:
+                dst.copy_(src)
+                continue
+            if dst.dim() > 0 and dst.is_contiguous() and src.is_contiguous():
+                dst, src = dst.view(torch.uint8), src.view(torch.uint8)
+            group = groups.setdefault(dst.dtype, ([], []))
+            group[0].append(dst)
+            group[1].append(src)
+        for group_dsts, group_srcs in groups.values():
+            torch._foreach_copy_(group_dsts, group_srcs)
 
         if (
             self.persistent_draft_metadata
@@ -605,10 +621,7 @@ class DSparkPostForwardGraph:
                 if isinstance(metadata, DeepseekSparseSWAMetadata)
             )
 
-        # UVA read-only inputs rotate between host buffers each step.
-        views = [t.gpu for t in self.host_backed]
         for tensor, copy in zip(self.host_backed, self.device_copies, strict=True):
-            copy.copy_(tensor.gpu)
             tensor.gpu = copy
 
         def region() -> tuple[SampleOutput, torch.Tensor]:
