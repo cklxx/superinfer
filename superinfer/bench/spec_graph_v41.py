@@ -128,6 +128,16 @@ def install_slot_recorder(worker):
     worker._si_slots = slots
 
 
+def cuda_profiler(worker, start):
+    """Bracket the timed section for `nsys --capture-range=cudaProfilerApi`."""
+    import torch
+
+    if start:
+        torch.cuda.cudart().cudaProfilerStart()
+    else:
+        torch.cuda.cudart().cudaProfilerStop()
+
+
 def install_router_check(worker):
     """Finite, non-constant router logits on eager forwards; replays skip hooks."""
     import torch
@@ -207,6 +217,13 @@ def main():
         "--ab-steps", type=int, default=0, help="A/B replays per request"
     )
     parser.add_argument("--compare", type=Path, help="report ID deltas vs this run")
+    parser.add_argument(
+        "--timing-tokens",
+        type=int,
+        default=0,
+        help="after the checks, time decode steps of requests this long",
+    )
+    parser.add_argument("--timing-repeats", type=int, default=3)
     parser.add_argument(
         "--scale-log2", type=int, default=-7, help="non-routed FP8 weight scale"
     )
@@ -307,10 +324,53 @@ def main():
         print(f"CAPTURE-ATTEMPTED: helper enabled={stats['enabled']}")
         assert stats["enabled"], "flag set but helper not created (gate rejected)"
         assert stats["replays"] > 0, "helper enabled but never replayed"
+    timing = None
+    if args.timing_tokens:
+        # Per-step decode time: (long - one-token wall) / spec steps. Same
+        # synthetic acceptance and seeds, so flag on and off take the same steps.
+        import statistics
+        import time
+
+        def wall(prompt, i, max_tokens):
+            start = time.perf_counter()
+            out = llm.generate(
+                [{"prompt_token_ids": prompt}],
+                params(200 + i, max_tokens=max_tokens),
+                use_tqdm=False,
+            )[0].outputs[0]
+            return time.perf_counter() - start, out
+
+        replays_before = llm.collective_rpc(capture_stats)[0]["replays"]
+        llm.collective_rpc(cuda_profiler, args=(True,))
+        step_ms = []
+        for _ in range(args.timing_repeats):
+            for i, prompt in enumerate(prompts):
+                short, _ = wall(prompt, i, 1)
+                long, out = wall(prompt, i, args.timing_tokens)
+                steps = out.spec_decode_metrics.to_dict()["num_spec_steps"]
+                step_ms.append((long - short) * 1e3 / steps)
+        llm.collective_rpc(cuda_profiler, args=(False,))
+        replays = llm.collective_rpc(capture_stats)[0]["replays"] - replays_before
+        timing = {
+            "step_ms": step_ms,
+            "median_step_ms": statistics.median(step_ms),
+            "replays_during_timing": replays,
+        }
+        print(
+            f"TIMING (wall, flag {'on' if enabled else 'off'}): median decode step "
+            f"{timing['median_step_ms']:.3f} ms over {len(step_ms)} requests; "
+            f"min {min(step_ms):.3f} max {max(step_ms):.3f}; replays {replays}"
+        )
+        if args.ab_steps:
+            llm.collective_rpc(enable_ab, args=(args.ab_steps,))
+            llm.generate(
+                [{"prompt_token_ids": prompts[0]}], params(300), use_tqdm=False
+            )
     ab = llm.collective_rpc(ab_report)[0] if args.ab_steps else None
     if ab is not None:
         steps = ab["steps"]
-        assert len(steps) == 3 * args.ab_steps, f"only {len(steps)} A/B steps ran"
+        expected = (3 + bool(args.timing_tokens)) * args.ab_steps
+        assert len(steps) == expected, f"only {len(steps)} of {expected} A/B steps ran"
         for i, step in enumerate(steps):
             assert "outputs" not in step["noise"], (
                 f"A/B step {i}: stock is noisy in {step['noise']}"
@@ -326,8 +386,20 @@ def main():
             f"{ab['num_storages']} storages ({ab['state_bytes']} bytes); "
             f"stock-repeat noise {noise}; replays {stats['replays']}"
         )
+    if ab is not None and ab["timing"]:
+        import statistics
+
+        region = {
+            key: statistics.median(t[key] for t in ab["timing"])
+            for key in ab["timing"][0]
+        }
+        print(
+            f"REGION (median of {len(ab['timing'])} A/B steps, same inputs, after "
+            f"a restore): {json.dumps(region)}"
+        )
     record = {
         "enabled": enabled,
+        "timing": timing,
         "scales": scales,
         "weights": weight_info,
         "router": router,
