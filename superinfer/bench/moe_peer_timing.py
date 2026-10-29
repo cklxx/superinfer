@@ -26,6 +26,7 @@ load_library = runpy.run_path(
 ELEMENTS = 5120
 SHORT, LONG = 32, 288
 SAMPLES = 50
+PROBE_ITERS = 1000
 
 
 def main():
@@ -97,7 +98,7 @@ def main():
     metadata = (4 * ELEMENTS + 7) & ~7
     keepalive = []
 
-    def peer_graph(steps):
+    def peer_graph(steps, stamped=False):
         owner = McastGPUBuffer(metadata + 48, 4, rank, device, comm)
         bases = (ctypes.c_void_p * 4)(*(owner.get_unicast_ptr(i) for i in range(4)))
         local = create_tensor_from_cuda_memory(
@@ -111,26 +112,82 @@ def main():
         )
         outputs = torch.full_like(inputs, float("nan"))
         epochs = torch.zeros(1, device=device, dtype=torch.uint64)
+        stamps = torch.zeros(2 * steps * 5 + 8, device=device, dtype=torch.uint64)
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph):
             status = library.launch_peer_physical(
                 inputs.data_ptr(), outputs.data_ptr(), bases, epochs.data_ptr(),
                 rank, ELEMENTS, steps, 0, -1, 2_000_000_000,
+                stamps.data_ptr() if stamped else None,
                 torch.cuda.current_stream().cuda_stream,
             )  # fmt: skip
         if status:
             raise RuntimeError(f"CUDA launch error {status}")
-        keepalive.extend((owner, bases, local, inputs, epochs))
+        keepalive.extend((owner, bases, local, inputs, epochs, stamps))
         for _ in range(3):
             graph.replay()
-        result = time_graph(graph)
+        if stamped:
+            dist.barrier()
+            graph.replay()
+            result = phases(stamps.cpu().tolist(), steps)
+            result |= probe(owner)
+        else:
+            result = time_graph(graph)
         torch.accelerator.synchronize()
+        replays = 4 if stamped else 3 + SAMPLES
         error = local[metadata + 40 : metadata + 44].view(torch.int32).item()
-        assert error == 0 and epochs.item() == (3 + SAMPLES) * steps
+        assert error == 0 and epochs.item() == replays * steps
         assert torch.equal(outputs, torch.full_like(outputs, 10))
         return result
 
+    def phases(raw, steps):
+        # Ticks to us from this block's own clock64/globaltimer span.
+        tail = raw[2 * steps * 5 :]
+        out = {}
+        for block, names in (
+            (0, ("reuse_wait", "copy", "fence_publish")),
+            (1, ("ready_wait", "reduce", "ack")),
+        ):
+            clk0, ns0, clk1, ns1 = tail[4 * block : 4 * block + 4]
+            us_per_tick = (ns1 - ns0) / (clk1 - clk0) / 1000
+            rows = [raw[(block * steps + s) * 5 :][:5] for s in range(8, steps)]
+            cycle = [b[0] - a[0] for a, b in zip(rows, rows[1:])]
+            for i, name in enumerate(names):
+                out[name] = statistics.median(r[i + 1] - r[i] for r in rows)
+                out[name] *= us_per_tick
+            out[("producer" if block == 0 else "consumer") + "_cycle"] = (
+                statistics.median(cycle) * us_per_tick
+            )
+            out[names[0] + "_polls"] = statistics.median(r[4] for r in rows)
+        return out
+
+    def probe(owner):
+        result = {}
+        for target in ("local", "peer"):
+            peer = rank if target == "local" else (rank + 1) % 4
+            out = torch.zeros(6, device=device, dtype=torch.uint64)
+            torch.accelerator.synchronize()
+            dist.barrier()
+            status = library.launch_peer_probe(
+                owner.get_unicast_ptr(peer), ELEMENTS, PROBE_ITERS, out.data_ptr(),
+                torch.cuda.current_stream().cuda_stream,
+            )  # fmt: skip
+            if status:
+                raise RuntimeError(f"CUDA probe error {status}")
+            ticks = out.cpu().tolist()
+            us_per_tick = ticks[4] / ticks[5] / 1000
+            for i, name in enumerate(("load16_dep", "acquire64", "fence_sys")):
+                result[f"{target}_{name}"] = ticks[i] * us_per_tick / PROBE_ITERS
+        return result
+
     peer = summarize("PEER_PROTOCOL_5120", peer_graph(SHORT), peer_graph(LONG))
+    stamped = [None] * 4
+    dist.all_gather_object(stamped, peer_graph(LONG, stamped=True))
+    peer["stamps_us_per_rank"] = stamped
+    if rank == 0:
+        for key in stamped[0]:
+            values = " ".join(f"{s[key]:.3f}" for s in stamped)
+            print(f"MEASURED_STAMP {key} ranks0-3=[{values}]", flush=True)
 
     import vllm.distributed.device_communicators.flashinfer_all_reduce as fiar
 

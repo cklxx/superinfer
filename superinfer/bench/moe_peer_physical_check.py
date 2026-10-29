@@ -28,9 +28,15 @@ def load_library(path):
             ctypes.c_void_p,
         ]
         + [ctypes.c_int] * 5
-        + [ctypes.c_uint64, ctypes.c_void_p]
+        + [ctypes.c_uint64, ctypes.c_void_p, ctypes.c_void_p]
     )
     library.launch_peer_physical.restype = ctypes.c_int
+    library.launch_peer_probe.argtypes = [ctypes.c_void_p, ctypes.c_int] + [
+        ctypes.c_int,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    library.launch_peer_probe.restype = ctypes.c_int
     return library
 
 
@@ -110,6 +116,7 @@ def main():
                 int(stress),
                 suppress_ack_rank,
                 2_000_000_000,
+                None,
                 torch.cuda.current_stream().cuda_stream,
             )
             if status:
