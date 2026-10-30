@@ -8,7 +8,8 @@ Builds the routed experts of one TP rank the way moe_gemm_bench.py does
 runs ``apply`` with the dock, ``apply`` with it removed (stock Humming), and
 ``routed_fn(layer)``. Decode cases must be taken and stay within
 max(1e-2, 3 x Humming's replay spread) rel L2 of the bench's fp32 reference;
-``routed_fn`` must match ``apply`` bitwise; a 9-token call must fall back. If
+``routed_fn`` must match ``apply`` bitwise and record its ``w13_done`` event;
+a 9-token call must fall back and record none. If
 the installed vLLM predates the hook (local image), the tree's
 ``fused_humming_moe.py`` is executed over it first.
 
@@ -96,7 +97,9 @@ def main():
         for s in stock:
             run(None, s)
         out_fn = torch.empty_like(x)
-        took_fn = layer_fn(x, topk_weights, topk_ids, out_fn)
+        w13_done = torch.cuda.Event()
+        took_fn = layer_fn(x, topk_weights, topk_ids, out_fn, w13_done=w13_done)
+        recorded = layer_fn.dock.w13_recorded
         torch.accelerator.synchronize()
         expected = bench.reference(raw, x, topk_weights, topk_ids, INTER)
         spread = max(bench.compare(s, stock[0])["rel_l2"] for s in stock[1:])
@@ -105,6 +108,7 @@ def main():
         humming = bench.compare(stock[0], expected)["rel_l2"]
         decode = tokens <= 8
         ok = took_apply == decode and bool(took_fn) == decode and ours <= tol
+        ok &= recorded == decode and (not decode or w13_done.query())
         if decode:
             ok &= torch.equal(out, out_fn)
         passed &= ok

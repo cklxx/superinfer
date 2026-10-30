@@ -88,6 +88,7 @@ class Dock:
         )
         self.taken = 0
         self.last = None  # kernel of the last taken call
+        self.w13_recorded = False  # whether the last apply recorded w13_done
         if self.ok:
             device = torch.device("cuda", torch.accelerator.current_device_index())
             self.scratch = _scratch(self.hidden, self.intermediate, device)
@@ -128,7 +129,12 @@ class Dock:
         topk_ids,
         expert_map,
         a1q_scale,
+        w13_done=None,
     ):
+        """Runs the routed experts if the call fits; w13_done (torch.cuda.Event)
+        is then recorded right after the W13 kernel, and ``w13_recorded`` says
+        whether this call recorded it."""
+        self.w13_recorded = False
         if expert_map is not None or a1q_scale is not None:
             return False
         if not self.takes(hidden_states, topk_weights, topk_ids, output):
@@ -145,19 +151,22 @@ class Dock:
         )
         args = (hidden_states, topk_weights, topk_ids, w1, w1_scale, w2, w2_scale)
         sizes = (self.num_experts, self.intermediate, self.limit)
+        event = moe_gemm.event_handle(w13_done)
         if ring:
             *buffers, grid13, grid2 = self.ring
             self.ring_forward(
-                *args, *buffers, output, *sizes, grid13, grid2, moe_gemm.PDL
+                *args, *buffers, output, *sizes, grid13, grid2, moe_gemm.PDL, event
             )
         else:
-            self.forward(*args, *self.scratch, output, *sizes, moe_gemm.PDL)
+            self.forward(*args, *self.scratch, output, *sizes, moe_gemm.PDL, event)
+        self.w13_recorded = w13_done is not None
         return True
 
 
 def routed_fn(layer):
-    """fn(hidden_states, topk_weights, topk_ids, out) -> bool for a FusedMoE
-    layer whose weights Humming converted; False means not taken, untouched.
+    """fn(hidden_states, topk_weights, topk_ids, out, w13_done=None) -> bool
+    for a FusedMoE layer whose weights Humming converted; False means not
+    taken, untouched (and w13_done not recorded).
     """
     if getattr(layer, "humming_configs", None) is None:
         return None
@@ -165,7 +174,7 @@ def routed_fn(layer):
     if not dock.ok:
         return None
 
-    def fn(hidden_states, topk_weights, topk_ids, out):
+    def fn(hidden_states, topk_weights, topk_ids, out, w13_done=None):
         return dock.apply(
             out,
             hidden_states,
@@ -177,8 +186,10 @@ def routed_fn(layer):
             topk_ids,
             None,
             None,
+            w13_done,
         )
 
+    fn.dock = dock
     return fn
 
 

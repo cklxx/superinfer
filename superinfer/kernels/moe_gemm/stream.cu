@@ -568,12 +568,13 @@ int unit_slots(int64_t total_max, int warps, int unit_len) {
   return int((len + unit_len - 1) / unit_len + 1);
 }
 
+// A nonzero w13_event (cudaEvent_t) is recorded right after w13_ring.
 void forward(torch::Tensor x, torch::Tensor topk_weights,
              torch::Tensor topk_ids, torch::Tensor w13, torch::Tensor s13,
              torch::Tensor w2, torch::Tensor s2, torch::Tensor part13,
              torch::Tensor part2, torch::Tensor hfrag, torch::Tensor out,
              int64_t num_experts, int64_t inter, double limit, int64_t grid13,
-             int64_t grid2, bool pdl) {
+             int64_t grid2, bool pdl, int64_t w13_event) {
   const int tokens = x.size(0), hidden = x.size(1), top_k = topk_ids.size(1);
   TORCH_CHECK(x.scalar_type() == at::kBFloat16 &&
               out.scalar_type() == at::kBFloat16);
@@ -654,6 +655,10 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
         reinterpret_cast<const uint2*>(s13.data_ptr()), n_pad,
         part13.data_ptr<float>(), slots13);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
+    if (w13_event)
+      C10_CUDA_CHECK(cudaEventRecord(
+          reinterpret_cast<cudaEvent_t>(static_cast<intptr_t>(w13_event)),
+          stream));
     cudaLaunchConfig_t c = config(act_grid);
     C10_CUDA_CHECK(cudaLaunchKernelEx(
         &c, w13_act<Id>, ids, slots, tokens, int(num_experts), part13_ptr,
