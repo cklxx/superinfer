@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Q1 accuracy gate for serving flags: GSM8K, flags off vs on, no speculative decoding.
+"""Q1 accuracy gate for serving flags: GSM8K, flags off vs on.
 
 ``run`` scores one server with vLLM's own GSM8K prompts, answer extraction and
 chat request (tests/evals/gsm8k/gsm8k_eval.py): 5-shot, greedy, chat completions
