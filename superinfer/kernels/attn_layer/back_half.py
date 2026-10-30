@@ -31,7 +31,7 @@ import torch
 from vllm.compilation.breakable_cudagraph import eager_break_during_capture
 from vllm.logger import init_logger
 
-logger = init_logger(__name__)
+logger = init_logger("vllm.superinfer.attn_layer.back_half")  # under vLLM's handler
 
 _DIR = Path(__file__).resolve().parent
 MAX_TOKENS = 8
