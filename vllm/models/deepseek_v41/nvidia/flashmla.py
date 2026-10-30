@@ -40,6 +40,9 @@ if TYPE_CHECKING:
 _BACK_HALF = os.environ.get("SUPERINFER_ATTN_BACK_HALF", "0") == "1"
 # On top, layers without a compressor or indexer run as one launch.
 _LAYER = flag("SUPERINFER_ATTN_LAYER", needs_superinfer=True)
+# Opt-in: the one launch also computes the next sublayer's mHC coefficients
+# (the side-stream work of mhc_pre_delayed_overlap), see hosts_mhc_stats.
+_MHC_STATS = os.environ.get("SUPERINFER_ATTN_MHC_STATS", "0") == "1"
 
 
 class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekV41SparseSWAMetadataBuilder):
@@ -76,12 +79,24 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         llama_4_scaling: torch.Tensor | None = None,
+        mhc_stats: tuple | None = None,
     ) -> torch.Tensor:
         if self.use_layer_kernel:
             from superinfer.kernels.attn_layer import back_half
 
-            return back_half.layer_forward(self, positions, hidden_states)
+            return back_half.layer_forward(
+                self, positions, hidden_states, mhc_stats
+            )
+        assert mhc_stats is None
         return super().forward(positions, hidden_states, llama_4_scaling)
+
+    def hosts_mhc_stats(self, num_tokens: int) -> bool:
+        """Whether ``forward`` takes ``mhc_stats``, the mHC coefficients
+        (post, comb, pre) its caller would compute on a side stream beside
+        this layer: (residual, fn, hc_scale, hc_base, post, comb, pre),
+        written on the current stream before ``forward`` returns. The caller
+        checks its mHC constants against back_half.MHC_CONSTANTS."""
+        return _MHC_STATS and self.use_layer_kernel and 0 < num_tokens <= 8
 
     def _o_proj(self, attn_out: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
         if self.use_back_half:
