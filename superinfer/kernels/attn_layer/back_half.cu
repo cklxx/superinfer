@@ -46,6 +46,17 @@ constexpr int kF1Tiles = kQkv / 16, kQbTiles = kHeads * kDim / 16;
 constexpr int kF1TileBytes = 16 * kHidden + 16 * (kHidden / 32);
 constexpr int kQbTileBytes = 16 * kQLora + 16 * (kQLora / 32);
 constexpr int kQbBatch = 4;
+// Candidate-consuming indexer in the launch (24, 28, 32, 36): replicated
+// wq_b 4096 rows and weights_proj 32 rows, 32 x 128 index heads, top 512 of
+// 2048 candidate blocks of 8 positions.
+constexpr int kIHeads = 32, kIDim = 128, kIQ = kIHeads * kIDim;
+constexpr int kIQbTiles = kIQ / 16;
+constexpr int kICand = 2048, kICandBlock = 8, kISlots = kICand * kICandBlock;
+constexpr int kITopK = 512;
+constexpr int kIWarpBlocks = 16, kIChunkBlocks = kWarps * kIWarpBlocks;
+constexpr int kIChunks = kICand / kIChunkBlocks;
+constexpr int kIPer = kISlots / kThreads;
+constexpr int kISmem = kISlots * 4;
 constexpr float kLog2e = 1.4426950408889634f;
 // mHC coefficients (DSV4.1, hc 4): the residual [T][4 * 5120] times fn
 // [24][20480], in kSSplits column splits; the config's epsilons and Sinkhorn
@@ -72,8 +83,16 @@ enum {
   kCntF1 = kMaxT + 4,
   kCntQ = kMaxT + 5,
   kCntKV = kMaxT + 6,
-  kCntS = kMaxT + 7,
-  kNumCounters = 16
+  // indexer: wq_b tiles, weights_proj rows, index-Q tasks, per-row top-k
+  // ready, per-row scoring tickets
+  kCntIQ = kMaxT + 7,
+  kCntIW = kMaxT + 8,
+  kCntIQ8 = kMaxT + 9,
+  kCntTk = kMaxT + 10,
+  kCntTicket = kCntTk + kMaxT,
+  // the mHC coefficients' last split
+  kCntS = kCntTicket + kMaxT,
+  kNumCounters = kCntS + 1
 };
 
 template <bool kStage>
@@ -100,7 +119,7 @@ struct Layout {
   static constexpr int kUSize = kAEnd > kBEnd ? (kAEnd > kCEnd ? kAEnd : kCEnd)
                                               : (kBEnd > kCEnd ? kBEnd : kCEnd);
   static constexpr int kBar = kU + ((kUSize + 15) / 16) * 16;
-  static constexpr int kTotal = kBar + 32;
+  static constexpr int kTotal = kBar + 32 > kISmem ? kBar + 32 : kISmem;
   // Front half, from offset 0 (before any wo_a copy): fused_wqa_wkv view
   static constexpr int kF1W = 0;
   static constexpr int kX = kStage ? kF1TileBytes : 0;
@@ -117,6 +136,8 @@ struct Layout {
   static constexpr int kSFn = 0;
   static constexpr int kSX = kStage ? kMix * kSSplitCols * 4 : 0;
   static_assert(kSX + kMaxT * kSSplitCols * 2 <= kBar);
+  // The indexer's top-k keys, from offset 0, after wq_b and before wo_a.
+  static_assert(!kStage || kISmem <= kBar);
 };
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
@@ -187,6 +208,27 @@ struct Params {
   float* s_comb;
   float* s_pre;
   float* ws_s;
+  // Indexer (widx != nullptr, with the front half): writes topk itself.
+  const uint8_t* widx;
+  const bf16* wproj;
+  const float* ics;
+  int64_t ics_st;
+  float iwscale;
+  const uint8_t* ikc;
+  int64_t ik_page;
+  int ik_bs;
+  const int* ibt;
+  int64_t ibt_st;
+  int irows;
+  const int* ilens;
+  const int* cand;
+  int64_t cand_st;
+  int* topk_w;
+  bf16* ws_iq;
+  bf16* ws_iw;
+  uint8_t* ws_iq8;
+  float* ws_iw32;
+  float* ws_ilog;
 };
 
 __device__ __forceinline__ uint32_t smem_u32(const void* p) {
@@ -371,6 +413,18 @@ __device__ __forceinline__ uint8_t ld_cg_u8(const void* p) {
   return uint8_t(v);
 }
 
+__device__ __forceinline__ int ld_cg_s32(const int* p) {
+  int v;
+  asm volatile("ld.global.cg.s32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
+  return v;
+}
+
+__device__ __forceinline__ float ld_cg_f32(const float* p) {
+  float v;
+  asm volatile("ld.global.cg.f32 %0, [%1];" : "=f"(v) : "l"(p) : "memory");
+  return v;
+}
+
 // 16 B global -> shared through L2 (coherent with other CTAs' writes).
 __device__ __forceinline__ void cp_async16(void* dst, const void* src) {
   asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(smem_u32(dst)),
@@ -396,8 +450,8 @@ __device__ void mla_keys(const Params& p, int t, int c, int& blk, int& off) {
   if (cmp) {
     for (int i0 = 0; i0 < p.topk_k; i0 += kThreads) {
       int i = i0 + tid;
-      count +=
-          __syncthreads_count(i < p.topk_k && p.topk[t * p.topk_st + i] >= 0);
+      count += __syncthreads_count(i < p.topk_k &&
+                                   ld_cg_s32(p.topk + t * p.topk_st + i) >= 0);
     }
     if (!p.valid[t]) count = 0;
   }
@@ -416,7 +470,7 @@ __device__ void mla_keys(const Params& p, int t, int c, int& blk, int& off) {
     } else {
       int i = (c - p.nsw) * kKeys + tid;
       if (i < p.topk_k && i < count) {
-        int local = p.topk[t * p.topk_st + i];
+        int local = ld_cg_s32(p.topk + t * p.topk_st + i);
         if (local >= 0) {
           blk = p.bt[p.tok2req[t] * p.bt_st + local / p.cmp_page];
           off = local % p.cmp_page;
@@ -991,6 +1045,351 @@ __device__ void mhc_stats_task(const Params& p, int s, uint8_t* smem) {
 }
 
 // ----------------------------------------------------------------- kernel
+// ---------------------------------------------------------------- indexer
+// weights_proj (bf16 [32, 5120], unquantized) for 8 rows: warp w of this CTA
+// takes row `row`, fp32 sums of x (shared, [8][kXStride]) rounded to bf16 as
+// cuBLAS writes them.
+__device__ void idx_wproj_row(const Params& p, const bf16* sX, int row) {
+  const int lane = threadIdx.x % 32;
+  const bf16* w = p.wproj + int64_t(row) * kHidden;
+  float acc[kMaxT] = {};
+  for (int k = lane * 8; k < kHidden; k += 256) {
+    const uint4 wv = __ldg(reinterpret_cast<const uint4*>(w + k));
+    const __nv_bfloat162* w2 = reinterpret_cast<const __nv_bfloat162*>(&wv);
+#pragma unroll
+    for (int t = 0; t < kMaxT; ++t) {
+      if (t >= p.T) break;
+      const uint4 xv = *reinterpret_cast<const uint4*>(sX + t * kXStride + k);
+      const __nv_bfloat162* x2 = reinterpret_cast<const __nv_bfloat162*>(&xv);
+#pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        const float2 a = __bfloat1622float2(w2[i]),
+                     b = __bfloat1622float2(x2[i]);
+        acc[t] = fmaf(a.x, b.x, acc[t]);
+        acc[t] = fmaf(a.y, b.y, acc[t]);
+      }
+    }
+  }
+#pragma unroll
+  for (int t = 0; t < kMaxT; ++t) {
+    if (t >= p.T) break;
+    const float v = warp_sum(acc[t]);
+    if (lane == 0) p.ws_iw[t * kIHeads + row] = __float2bfloat16_rn(v);
+  }
+}
+
+// vLLM's IndexerQFp8Kernel for (token t, head h) on one warp: GPT-J RoPE on
+// dims 64-127 in fp32, bf16; scale 2^ceil(log2(max(amax, 1e-4) / 448)); e4m3
+// q; weight = w * iwscale * scale.
+__device__ void idx_q_task(const Params& p, int t, int h) {
+  const int lane = threadIdx.x % 32, d = lane * 4;
+  const bf16* q = p.ws_iq + int64_t(t) * kIQ + h * kIDim + d;
+  const float2 a = ld_cg_bf16x2(q), b = ld_cg_bf16x2(q + 2);
+  float v[4] = {a.x, a.y, b.x, b.y};
+  if (d >= kIDim / 2) {
+    const float* cs = p.ics + p.pos[t] * p.ics_st;
+#pragma unroll
+    for (int i = 0; i < 4; i += 2) {
+      const int j = (d - kIDim / 2 + i) / 2;
+      const float c = cs[j], s = cs[kIDim / 4 + j];
+      const float x0 = v[i], x1 = v[i + 1];
+      v[i] = __bfloat162float(__float2bfloat16_rn(x0 * c - x1 * s));
+      v[i + 1] = __bfloat162float(__float2bfloat16_rn(x0 * s + x1 * c));
+    }
+  }
+  float am =
+      fmaxf(fmaxf(fabsf(v[0]), fabsf(v[1])), fmaxf(fabsf(v[2]), fabsf(v[3])));
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1)
+    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, o));
+  const uint32_t e =
+      ((__float_as_uint(fmaxf(am, 1e-4f) * (1.0f / 448.0f)) + 0x7FFFFFu) >>
+       23) &
+      0xFFu;
+  const float sc = __uint_as_float(e << 23),
+              inv = __uint_as_float((254u - e) << 23);
+  const __nv_fp8x2_storage_t lo = __nv_cvt_float2_to_fp8x2(
+      make_float2(v[0] * inv, v[1] * inv), __NV_SATFINITE, __NV_E4M3);
+  const __nv_fp8x2_storage_t hi = __nv_cvt_float2_to_fp8x2(
+      make_float2(v[2] * inv, v[3] * inv), __NV_SATFINITE, __NV_E4M3);
+  *reinterpret_cast<uint32_t*>(p.ws_iq8 + (int64_t(t) * kIHeads + h) * kIDim +
+                               d) = uint32_t(lo) | (uint32_t(hi) << 16);
+  if (lane == 0) {
+    const float w = __bfloat162float(p.ws_iw[t * kIHeads + h]);
+    p.ws_iw32[t * kIHeads + h] = w * p.iwscale * sc;
+  }
+}
+
+__device__ __forceinline__ void mma_f16(float (&d)[4], const uint32_t (&a)[4],
+                                        uint32_t b0, uint32_t b1) {
+  asm volatile(
+      "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+      "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
+      : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+}
+
+// Four e4m3 (exact in f16) -> two f16x2: bytes 0-1, bytes 2-3.
+__device__ __forceinline__ uint2 e4m3x4_f16(uint32_t v) {
+  const __half2_raw lo =
+      __nv_cvt_fp8x2_to_halfraw2(__nv_fp8x2_storage_t(v & 0xffffu), __NV_E4M3);
+  const __half2_raw hi =
+      __nv_cvt_fp8x2_to_halfraw2(__nv_fp8x2_storage_t(v >> 16), __NV_E4M3);
+  return make_uint2(*reinterpret_cast<const uint32_t*>(&lo),
+                    *reinterpret_cast<const uint32_t*>(&hi));
+}
+
+__device__ __forceinline__ const uint8_t* idx_page(const Params& p, int req,
+                                                   int pos) {
+  return p.ikc + int64_t(p.ibt[req * p.ibt_st + pos / p.ik_bs]) * p.ik_page;
+}
+
+// indexer.cu's scoring on one warp: kIWarpBlocks candidate blocks of row
+// `row` from slot0, logit = k_scale * sum_h w_h * ReLU(q_h . k) (exact f16
+// mma sums), -inf for padding and future positions.
+__device__ void idx_score(const Params& p, int row, int slot0) {
+  const int lane = threadIdx.x % 32, g = lane / 4, c4 = lane % 4;
+  const int len = p.ilens[row], req = row / p.irows;
+  uint32_t a[2][8][4];
+  const uint8_t* qr = p.ws_iq8 + int64_t(row) * kIQ;
+#pragma unroll
+  for (int mt = 0; mt < 2; ++mt)
+#pragma unroll
+    for (int ks = 0; ks < 8; ++ks) {
+      const uint8_t* q0 = qr + (mt * 16 + g) * kIDim + ks * 16 + c4 * 4;
+      const uint2 r0 = e4m3x4_f16(ld_cg_s32(reinterpret_cast<const int*>(q0)));
+      const uint2 r8 =
+          e4m3x4_f16(ld_cg_s32(reinterpret_cast<const int*>(q0 + 8 * kIDim)));
+      a[mt][ks][0] = r0.x;
+      a[mt][ks][1] = r8.x;
+      a[mt][ks][2] = r0.y;
+      a[mt][ks][3] = r8.y;
+    }
+  const float* wr = p.ws_iw32 + row * kIHeads;
+  const float w0 = ld_cg_f32(wr + g), w1 = ld_cg_f32(wr + g + 8),
+              w2 = ld_cg_f32(wr + g + 16), w3 = ld_cg_f32(wr + g + 24);
+  float* lr = p.ws_ilog + int64_t(row) * kISlots;
+  for (int i = 0; i < kIWarpBlocks; ++i) {
+    const int slot = slot0 + i;
+    const int cb = __ldg(p.cand + row * p.cand_st + slot);
+    if (cb < 0 || cb * kICandBlock >= len) {
+      if (lane < kICandBlock) lr[slot * kICandBlock + lane] = -INFINITY;
+      continue;
+    }
+    const int pos = cb * kICandBlock + g;
+    uint32_t bv[8] = {};
+    if (pos < len) {
+      const uint8_t* kv =
+          idx_page(p, req, pos) + int64_t(pos % p.ik_bs) * kIDim + c4 * 4;
+#pragma unroll
+      for (int ks = 0; ks < 8; ++ks)
+        bv[ks] = __ldg(reinterpret_cast<const uint32_t*>(kv + ks * 16));
+    }
+    float kscale[2];
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+      const int pj = cb * kICandBlock + 2 * c4 + j;
+      kscale[j] = pj < len
+                      ? __ldg(reinterpret_cast<const float*>(
+                            idx_page(p, req, pj) + int64_t(p.ik_bs) * kIDim +
+                            int64_t(pj % p.ik_bs) * 4))
+                      : 0.f;
+    }
+    float acc[2][4] = {};
+#pragma unroll
+    for (int mt = 0; mt < 2; ++mt)
+#pragma unroll
+      for (int ks = 0; ks < 8; ++ks) {
+        const uint2 bf = e4m3x4_f16(bv[ks]);
+        mma_f16(acc[mt], a[mt][ks], bf.x, bf.y);
+      }
+    float sum[2];
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+      sum[j] = w0 * fmaxf(acc[0][j], 0.f) + w1 * fmaxf(acc[0][j + 2], 0.f) +
+               w2 * fmaxf(acc[1][j], 0.f) + w3 * fmaxf(acc[1][j + 2], 0.f);
+#pragma unroll
+      for (int o = 4; o < 32; o <<= 1)
+        sum[j] += __shfl_xor_sync(0xffffffffu, sum[j], o);
+    }
+    if (g == 0) {
+#pragma unroll
+      for (int j = 0; j < 2; ++j) {
+        const int col = 2 * c4 + j;
+        lr[slot * kICandBlock + col] =
+            cb * kICandBlock + col < len ? sum[j] * kscale[j] : -INFINITY;
+      }
+    }
+  }
+}
+
+// Exclusive block scan of one int a thread; the total in *tot.
+__device__ int block_scan(int v, int* sh, int* tot) {
+  const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+  int x = v;
+#pragma unroll
+  for (int o = 1; o < 32; o <<= 1) {
+    const int y = __shfl_up_sync(0xffffffffu, x, o);
+    if (lane >= o) x += y;
+  }
+  if (lane == 31) sh[warp] = x;
+  __syncthreads();
+  int base = 0, all = 0;
+#pragma unroll
+  for (int i = 0; i < kWarps; ++i) {
+    const int s = sh[i];
+    base += i < warp ? s : 0;
+    all += s;
+  }
+  __syncthreads();
+  *tot = all;
+  return base + x - v;
+}
+
+__device__ __forceinline__ uint32_t order_key(float v) {
+  const uint32_t u = __float_as_uint(v);
+  return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+}
+
+// indexer.cu's selection: the row's top 512 of its 16384 logits by radix
+// select in shared memory (keys), request-local positions in position order,
+// -1 padded, into the layer's top-k row.
+__device__ void idx_select(const Params& p, int row, uint32_t* keys) {
+  __shared__ int hist[256];
+  __shared__ int sh[kWarps];
+  __shared__ uint32_t s_prefix;
+  __shared__ int s_rem;
+  const int t = threadIdx.x;
+  const float* lr = p.ws_ilog + int64_t(row) * kISlots;
+  int nvalid = 0;
+  // Thread t owns slots [t * kIPer, (t + 1) * kIPer) (position order for the
+  // compaction), kept at keys[i * kThreads + t] so a warp's accesses hit
+  // distinct banks.
+  static_assert(kIPer % 4 == 0);
+#pragma unroll 4
+  for (int i = 0; i < kIPer; i += 4) {
+    const uint4 v4 = ld_cg_v4(lr + t * kIPer + i);
+    const uint32_t u[4] = {v4.x, v4.y, v4.z, v4.w};
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      const float v = __uint_as_float(u[j]);
+      const bool ok = v != -INFINITY;
+      keys[(i + j) * kThreads + t] = ok ? order_key(v) : 0u;
+      nvalid += ok;
+    }
+  }
+  int total;
+  block_scan(nvalid, sh, &total);
+  const int k = min(kITopK, total);
+  uint32_t prefix = 0, mask = 0;
+  int rem = k;
+  for (int shift = 24; k > 0 && shift >= 0; shift -= 8) {
+    hist[t] = 0;
+    __syncthreads();
+    for (int i = 0; i < kIPer; ++i) {
+      // Logits of one row share their top bits: one atomic per bin a warp.
+      const uint32_t key = keys[i * kThreads + t];
+      const bool in = key && (key & mask) == prefix;
+      const int bin = in ? int((key >> shift) & 255) : -1;
+      const uint32_t peers = __match_any_sync(0xffffffffu, bin);
+      if (in && __ffs(peers) - 1 == t % 32)
+        atomicAdd(&hist[bin], __popc(peers));
+    }
+    __syncthreads();
+    if (t < 32) {
+      int above = 0;
+      for (int d0 = 255 - 8 * t; d0 > 255 - 8 * t - 8; --d0) above += hist[d0];
+      int incl = above;
+#pragma unroll
+      for (int o = 1; o < 32; o <<= 1) {
+        const int y = __shfl_up_sync(0xffffffffu, incl, o);
+        if (t >= o) incl += y;
+      }
+      const int excl = incl - above;
+      if (excl < rem && rem <= incl) {
+        int c = excl;
+        for (int d0 = 255 - 8 * t;; --d0) {
+          if (c + hist[d0] >= rem) {
+            s_prefix = prefix | (uint32_t(d0) << shift);
+            s_rem = rem - c;
+            break;
+          }
+          c += hist[d0];
+        }
+      }
+    }
+    __syncthreads();
+    prefix = s_prefix;
+    rem = s_rem;
+    mask |= 255u << shift;
+    __syncthreads();
+  }
+  int gt = 0, eq = 0;
+  for (int i = 0; i < kIPer; ++i) {
+    const uint32_t key = keys[i * kThreads + t];
+    gt += k > 0 && key > prefix;
+    eq += k > 0 && key == prefix;
+  }
+  int n_gt, n_eq;
+  int o_gt = block_scan(gt, sh, &n_gt);
+  int o_eq = block_scan(eq, sh, &n_eq);
+  int* out = p.topk_w + row * p.topk_st;
+  const int* cand = p.cand + row * p.cand_st;
+  for (int i = 0; i < kIPer && k > 0; ++i) {
+    const int e = t * kIPer + i;
+    const uint32_t key = keys[i * kThreads + t];
+    int at = -1;
+    if (key > prefix) {
+      at = o_gt++;
+    } else if (key == prefix) {
+      if (o_eq < rem) at = n_gt + o_eq;
+      ++o_eq;
+    }
+    if (at >= 0)
+      out[at] = __ldg(cand + e / kICandBlock) * kICandBlock + e % kICandBlock;
+  }
+  for (int i = k + t; i < p.topk_k; i += kThreads) out[i] = -1;
+}
+
+// The indexer between wq_b and the MLA: index-Q tasks (a warp each), then
+// the scoring tasks (row, chunk); a row's last scoring CTA selects its top-k
+// and publishes it for the row's compressed MLA tasks.
+__device__ void idx_stage(const Params& p, uint8_t* smem) {
+  const int G = gridDim.x, b = blockIdx.x, warp = threadIdx.x / 32;
+  const int nq = p.T * kIHeads;
+  if (b * kWarps < nq) {
+    wait_count(p.cnt + kCntIQ, kIQbTiles);
+    wait_count(p.cnt + kCntIW, kIHeads);
+    int n = 0;
+    for (int i = b * kWarps; i < nq; i += G * kWarps) {
+      if (i + warp < nq)
+        idx_q_task(p, (i + warp) / kIHeads, (i + warp) % kIHeads);
+      n += min(kWarps, nq - i);
+    }
+    signal(p.cnt + kCntIQ8, n);
+  }
+  __shared__ bool last;
+  for (int s = b; s < p.T * kIChunks; s += G) {
+    const int row = s / kIChunks, chunk = s % kIChunks;
+    wait_count(p.cnt + kCntIQ8, nq);
+    idx_score(p, row, chunk * kIChunkBlocks + warp * kIWarpBlocks);
+    __threadfence();
+    __syncthreads();
+    if (threadIdx.x == 0)
+      last = atomicAdd(p.cnt + kCntTicket + row, 1) == kIChunks - 1;
+    __syncthreads();
+    if (last) {
+      __threadfence();
+      idx_select(p, row, reinterpret_cast<uint32_t*>(smem));
+      signal(p.cnt + kCntTk + row);
+    }
+    __syncthreads();
+  }
+}
+
+// kIndex: the in-launch indexer (p.widx). A separate instantiation, so the
+// other layers run without its code.
+template <bool kIndex>
 __global__ void __launch_bounds__(kThreads, 1)
     back_half_kernel(const Params p) {
   constexpr bool kStage = BH_STAGE;
@@ -1030,14 +1429,23 @@ __global__ void __launch_bounds__(kThreads, 1)
   // The MLA's key indices depend on neither half: with the front half, the
   // first task's resolve at launch, beside fused_wqa_wkv's weight stream.
   int key_blk = -1, key_off = 0;
-  if (p.x && b < nA) mla_keys(p, b / nc, b % nc, key_blk, key_off);
+  // With the indexer, compressed tasks resolve their keys once the row's
+  // top-k is out.
+  const bool first_keys = p.x && b < nA && !(kIndex && b % nc >= p.nsw);
+  if (first_keys) mla_keys(p, b / nc, b % nc, key_blk, key_off);
   if (p.x) {
     // fused_wqa_wkv is first on the critical path: this CTA's tile into
     // shared memory now, its wq_b tiles into L2 once that tile is in.
+    // wq_b tiles: the indexer's 256 first (its chain to the top-k is the
+    // longer one), then the main 512.
+    const int nI = kIndex ? kIQbTiles : 0, nQ = nI + kQbTiles;
+    auto qb_tile = [&](int j) {
+      return j < nI ? p.widx + int64_t(j) * kQbTileBytes
+                    : p.wqb + int64_t(j - nI) * kQbTileBytes;
+    };
     auto prefetch_wqb = [&] {
       if (kStage && tid == 0)
-        for (int j = b; j < kQbTiles; j += G)
-          prefetch_l2(p.wqb + int64_t(j) * kQbTileBytes, kQbTileBytes);
+        for (int j = b; j < nQ; j += G) prefetch_l2(qb_tile(j), kQbTileBytes);
     };
     if (b >= kF1Tiles) prefetch_wqb();
     // The top CTAs hold no fused_wqa_wkv tile on SM90: the mHC coefficients
@@ -1077,23 +1485,29 @@ __global__ void __launch_bounds__(kThreads, 1)
       signal(p.cnt + kCntF1);
     }
     mark(p, 15);
+    if (kIndex && b >= G - 5 && b < G - 1) {
+      // weights_proj: 32 rows on the warps of CTAs G-5 .. G-2.
+      bf16* sX = reinterpret_cast<bf16*>(smem + L::kX);
+      if (b >= kF1Tiles) load_act(sX, kXStride, p.x, p.x_st, kHidden, p.T);
+      idx_wproj_row(p, sX, (b - (G - 5)) * kWarps + tid / 32);
+      signal(p.cnt + kCntIW, kWarps);
+    }
     if (b == G - 1) kv_insert_task(p);
 
     bf16* sQr = reinterpret_cast<bf16*>(smem + L::kQr);
     int qb_phase = 0;
     bool normed = false;
-    for (int j0 = b; j0 < kQbTiles; j0 += G * kQbBatch) {
-      int n = 0;
-      for (int j = j0; j < kQbTiles && n < kQbBatch; j += G) ++n;
+    for (int j0 = b; j0 < nQ; j0 += G * kQbBatch) {
+      int n = 0, ni = 0;
+      for (int j = j0; j < nQ && n < kQbBatch; j += G) ni += j < nI, ++n;
       if constexpr (kStage) {
         __syncthreads();
         fence_proxy_async();
         if (tid == 0) {
           mbar_expect(&bars[3], n * kQbTileBytes);
           for (int k = 0; k < n; ++k)
-            bulk_g2s(smem + L::kQbW + k * kQbTileBytes,
-                     p.wqb + int64_t(j0 + k * G) * kQbTileBytes, kQbTileBytes,
-                     &bars[3]);
+            bulk_g2s(smem + L::kQbW + k * kQbTileBytes, qb_tile(j0 + k * G),
+                     kQbTileBytes, &bars[3]);
         }
       }
       if (!normed) {
@@ -1107,20 +1521,26 @@ __global__ void __launch_bounds__(kThreads, 1)
       }
       for (int k = 0; k < n; ++k) {
         const int j = j0 + k * G;
-        const uint8_t* tile = kStage ? smem + L::kQbW + k * kQbTileBytes
-                                     : p.wqb + int64_t(j) * kQbTileBytes;
+        const uint8_t* tile =
+            kStage ? smem + L::kQbW + k * kQbTileBytes : qb_tile(j);
         if (k) __syncthreads();
         gemv_tile<kQLora>(tile, sQr, kQrStride,
                           reinterpret_cast<float*>(smem + L::kRedQ),
-                          p.ws_q + j * 16, kHeads * kDim, p.T);
+                          j < nI ? p.ws_iq + j * 16 : p.ws_q + (j - nI) * 16,
+                          j < nI ? kIQ : kHeads * kDim, p.T);
       }
-      signal(p.cnt + kCntQ, n);
+      if (ni) signal(p.cnt + kCntIQ, ni);
+      if (n > ni) signal(p.cnt + kCntQ, n - ni);
     }
     mark(p, 16);
+    if constexpr (kIndex) idx_stage(p, smem);
   }
 
   for (int a = b; a < nA; a += G) {
-    if (a != b || !p.x) mla_keys(p, a / nc, a % nc, key_blk, key_off);
+    if (a != b || !first_keys) {
+      if (kIndex && a % nc >= p.nsw) wait_count(p.cnt + kCntTk + a / nc, 1);
+      mla_keys(p, a / nc, a % nc, key_blk, key_off);
+    }
     mla_task<kStage>(p, sU, a / nc, a % nc, key_blk, key_off);
   }
   if (!p.early_weights) issue_weights();
@@ -1225,6 +1645,15 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
          c10::optional<torch::Tensor> q_norm_w,
          c10::optional<torch::Tensor> kv_norm_w,
          c10::optional<torch::Tensor> slot_mapping, double eps,
+         c10::optional<torch::Tensor> widx, c10::optional<torch::Tensor> wproj,
+         c10::optional<torch::Tensor> idx_cos_sin, double iwscale,
+         c10::optional<torch::Tensor> idx_cache,
+         c10::optional<torch::Tensor> idx_block_table, int64_t idx_rows,
+         c10::optional<torch::Tensor> idx_lens,
+         c10::optional<torch::Tensor> candidates,
+         c10::optional<torch::Tensor> ws_idx_f32,
+         c10::optional<torch::Tensor> ws_idx_u8,
+
          c10::optional<torch::Tensor> mhc_residual,
          c10::optional<torch::Tensor> mhc_fn,
          c10::optional<torch::Tensor> mhc_scale,
@@ -1319,6 +1748,50 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
     p.q_sh = kDim;
     p.rope_q = 1;
   }
+  if (widx.has_value()) {
+    TORCH_CHECK(x.has_value() && cmp_cache.has_value(),
+                "back_half: the indexer needs the front half and top-k");
+    TORCH_CHECK(widx->numel() == int64_t(kIQbTiles) * kQbTileBytes);
+    TORCH_CHECK(wproj->scalar_type() == at::kBFloat16 &&
+                wproj->is_contiguous() && wproj->size(0) == kIHeads &&
+                wproj->size(1) == kHidden);
+    TORCH_CHECK(idx_cos_sin->scalar_type() == at::kFloat &&
+                idx_cos_sin->stride(1) == 1 &&
+                idx_cos_sin->size(1) == kIDim / 2);
+    TORCH_CHECK(idx_cache->scalar_type() == at::kByte &&
+                idx_cache->dim() == 3 && idx_cache->size(2) == kIDim + 4);
+    TORCH_CHECK(idx_block_table->scalar_type() == at::kInt &&
+                idx_block_table->stride(1) == 1);
+    TORCH_CHECK(idx_lens->scalar_type() == at::kInt &&
+                idx_lens->is_contiguous() && idx_lens->numel() >= T);
+    TORCH_CHECK(candidates->scalar_type() == at::kInt &&
+                candidates->size(1) == kICand && candidates->stride(1) == 1);
+    TORCH_CHECK(p.topk_k >= kITopK && topk->stride(1) == 1);
+    TORCH_CHECK(ws_idx_f32->numel() >= int64_t(kMaxT) * (kISlots + kIHeads) &&
+                ws_idx_u8->numel() >= int64_t(kMaxT) * kIQ);
+    TORCH_CHECK(ws_bf16.numel() >=
+                kMaxT * (2 * kHeads * kDim + kZ + kQkv + kIQ + kIHeads));
+    p.widx = widx->data_ptr<uint8_t>();
+    p.wproj = reinterpret_cast<const bf16*>(wproj->data_ptr());
+    p.ics = idx_cos_sin->data_ptr<float>();
+    p.ics_st = idx_cos_sin->stride(0);
+    p.iwscale = float(iwscale);
+    p.ikc = idx_cache->data_ptr<uint8_t>();
+    p.ik_page = idx_cache->stride(0);
+    p.ik_bs = idx_cache->size(1);
+    p.ibt = idx_block_table->data_ptr<int>();
+    p.ibt_st = idx_block_table->stride(0);
+    p.irows = int(idx_rows);
+    p.ilens = idx_lens->data_ptr<int>();
+    p.cand = candidates->data_ptr<int>();
+    p.cand_st = candidates->stride(0);
+    p.topk_w = topk->data_ptr<int>();
+    p.ws_iq = p.ws_q + kMaxT * kHeads * kDim;
+    p.ws_iw = p.ws_iq + kMaxT * kIQ;
+    p.ws_ilog = ws_idx_f32->data_ptr<float>();
+    p.ws_iw32 = p.ws_ilog + int64_t(kMaxT) * kISlots;
+    p.ws_iq8 = ws_idx_u8->data_ptr<uint8_t>();
+  }
   if (mhc_residual.has_value()) {
     TORCH_CHECK(x.has_value(),
                 "back_half: mHC coefficients need the front half");
@@ -1363,17 +1836,18 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
     C10_CUDA_CHECK(
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
     smem[dev] = major >= 9 ? Layout<true>::kTotal : Layout<false>::kTotal;
-    C10_CUDA_CHECK(cudaFuncSetAttribute(
-        back_half_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
-        smem[dev]));
+    for (auto k : {back_half_kernel<false>, back_half_kernel<true>})
+      C10_CUDA_CHECK(cudaFuncSetAttribute(
+          k, cudaFuncAttributeMaxDynamicSharedMemorySize, smem[dev]));
     C10_CUDA_CHECK(
         cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev));
   }
   TORCH_CHECK(
       !prof.has_value() || prof->numel() >= int64_t(sms[dev]) * kProfPoints * 2,
       "back_half: prof needs [num_sms, 17, 2]");
-  back_half_kernel<<<sms[dev], kThreads, smem[dev],
-                     c10::cuda::getCurrentCUDAStream()>>>(p);
+  const auto kernel = p.widx ? back_half_kernel<true> : back_half_kernel<false>;
+  kernel<<<sms[dev], kThreads, smem[dev], c10::cuda::getCurrentCUDAStream()>>>(
+      p);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
