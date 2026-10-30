@@ -164,6 +164,9 @@ class _Workspace:
             MAX_TOKENS * (HEAD_DIM + I_DIM), dtype=torch.bfloat16, device=device
         )
         self.counters = torch.zeros(64, dtype=torch.int32, device=device)
+        # the side-stream indexer kernel's own q_lora / index q and counters
+        self.side_bf16 = torch.empty_like(self.bf16)
+        self.side_counters = torch.zeros(64, dtype=torch.int32, device=device)
 
 
 @cache
@@ -260,6 +263,8 @@ def launch(
     front: tuple | None = None,
     index: tuple | None = None,
     source: tuple | None = None,
+    phase: int = 0,
+    grid: int = 0,
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
     block_table, is_valid_token) or None on window-only layers. Writes and
@@ -282,7 +287,12 @@ def launch(
     indexer K cache, its slot_mapping, indexer cos_sin_cache) also runs a
     ratio-1 compressor (with ``front`` and ``compressed``): it writes this
     step's compressed record before the compressed MLA reads, and its index
-    key."""
+    key.
+
+    ``phase`` splits a compressed layer around a side-stream indexer: 1 runs
+    up to the SWA MLA tasks, 2 the compressed MLA tasks through wo_b, 3 (with
+    ``index``, on the side stream) only the indexer, into ``compressed``'s
+    top-k. ``grid`` caps the CTAs (0: one a SM; phase 3 needs it)."""
     t = (q if front is None else front[0]).shape[0]
     assert 1 <= t <= MAX_TOKENS
     ws = _workspace(swa_cache.device)
@@ -317,8 +327,8 @@ def launch(
         wa,
         wb,
         ws.f32,
-        ws.bf16,
-        ws.counters,
+        ws.side_bf16 if phase == 3 else ws.bf16,
+        ws.side_counters if phase == 3 else ws.counters,
         out,
         t,
         prof,
@@ -326,6 +336,8 @@ def launch(
         *fr,
         *ix,
         *src,
+        phase,
+        grid,
     )
     return out
 

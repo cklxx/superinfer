@@ -75,7 +75,7 @@ def decode_rows(cache, blk, off):
     return torch.cat([nope.to(torch.bfloat16).float(), rope], 1)
 
 
-def make_inputs(t, ratio, seed, device):
+def make_inputs(t, ratio, seed, device, cmp_len=0):
     gen = torch.Generator().manual_seed(seed)
     window, top_k = 128, 512
     inp = {"T": t, "ratio": ratio, "scale": 512**-0.5}
@@ -95,7 +95,8 @@ def make_inputs(t, ratio, seed, device):
     inp["compressed"] = None
     if ratio:
         page = 64 // ratio
-        n_blocks, n_req_blocks = 64, 40
+        n_req_blocks = max(40, -(-cmp_len // page))
+        n_blocks = n_req_blocks + 24
         cache = make_cache(n_blocks, page, gen, device)
         bt = torch.randperm(n_blocks, generator=gen)[:n_req_blocks].to(torch.int32)
         top = torch.stack(
@@ -353,16 +354,15 @@ def check_front(inp, packed, fr, fa, tol, tol_e2e) -> bool:
     return not bad
 
 
-def make_index(inp, seed, device):
+def make_index(inp, seed, device, n_ctx=2400):
     """A candidate-consuming indexer for a ratio-1 case: MXFP8 indexer wq_b,
     bf16 weights_proj, a RoPE table, a paged FP8 index-K cache over the
     request's compressed positions (one request, its rows causal), and each
-    row's candidate blocks (all of them, shuffled, -1 padded)."""
+    row's candidate blocks (up to 2048 of them, shuffled, -1 padded)."""
     from superinfer.kernels.attn_layer import check_indexer as ci
 
     gen = torch.Generator().manual_seed(seed)
     t = inp["T"]
-    n_ctx = 2400
     n_pages = -(-n_ctx // ci.BS) + 2
     cache, keys = ci.make_cache(n_pages, gen, device)
     bt = torch.randperm(n_pages, generator=gen)[: -(-n_ctx // ci.BS)]
@@ -370,7 +370,8 @@ def make_index(inp, seed, device):
     cand = torch.full((t, 2048), -1, dtype=torch.int32)
     for r in range(t):
         nb = -(-int(lens[r]) // 8)
-        cand[r, :nb] = torch.randperm(nb, generator=gen).int()
+        perm = torch.randperm(nb, generator=gen)[:2048].int()
+        cand[r, : len(perm)] = perm
     ang = torch.rand(8192, 32, generator=gen) * 6.28
     return {
         "widx": mxfp8_weight(bh.I_HEADS * bh.I_DIM, bh.Q_LORA, gen, device),
@@ -403,6 +404,106 @@ def index_args(ix):
         ix["cand"],
     )
 
+
+
+def check_side(inp, packed, fa, ix, side_grid, samples) -> bool:
+    """The indexer as its own kernel (phase 3) between phases 1 and 2 of the
+    layer launch: serially, and with phase 3 on a side stream beside phase 1
+    (eager and as a CUDA graph), top-k and output bitwise equal to the
+    one-launch indexer. Then the three as graph replays (MEASURED, local)."""
+    t, dev = inp["T"], inp["q"].device
+    cmp_cache, _, req, bt, valid = inp["compressed"]
+    ia = index_args(ix)
+
+    def setup():
+        top = torch.full((t, 512), 7, dtype=torch.int32, device=dev)
+        k_inp = dict(
+            inp,
+            swa_cache=inp["swa_cache"].clone(),
+            compressed=(cmp_cache, top, req, bt, valid),
+        )
+        out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+        return kernel_args(k_inp)[1:], top, out
+
+    args, top_ref, out_ref = setup()
+    bh.launch(None, *args, *packed, out_ref, front=fa, index=ia)
+    grid = torch.cuda.get_device_properties(dev).multi_processor_count - side_grid
+    side = torch.cuda.Stream()
+    fork, join = torch.cuda.Event(), torch.cuda.Event()
+
+    def split(args, out, overlap):
+        def phase(n):
+            bh.launch(None, *args, *packed, out, front=fa, phase=n, grid=grid)
+
+        def k():
+            bh.launch(
+                None, *args, *packed, out, front=fa, index=ia, phase=3,
+                grid=side_grid,
+            )
+
+        if overlap:
+            fork.record()
+            with torch.cuda.stream(side):
+                fork.wait()
+                k()
+                join.record()
+            phase(1)
+            join.wait()
+        else:
+            k()
+            phase(1)
+        phase(2)
+
+    ok = True
+    for name, overlap, graph in (
+        ("serial", False, False),
+        ("side stream", True, False),
+        ("side stream, graph", True, True),
+    ):
+        args, top, out = setup()
+        if graph:
+            split(args, out, overlap)
+            g = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(g):
+                split(args, out, overlap)
+            top.fill_(7)
+            out.zero_()
+            for _ in range(3):
+                g.replay()
+        else:
+            split(args, out, overlap)
+        torch.accelerator.synchronize()
+        same = torch.equal(top, top_ref) and torch.equal(out, out_ref)
+        ok &= same
+        print(f"ratio 1 side indexer, {name} ({side_grid} side CTAs): bitwise {same}")
+    if samples:
+        flush = make_flush("memset", dev)
+        args, _, out = setup()
+        runs = {
+            "one launch with the indexer": lambda: bh.launch(
+                None, *args, *packed, out, front=fa, index=ia
+            ),
+            "layer launch, no indexer": lambda: bh.launch(
+                None, *args, *packed, out, front=fa
+            ),
+            "phases 1 + 2 only": lambda: (
+                bh.launch(None, *args, *packed, out, front=fa, phase=1, grid=grid),
+                bh.launch(None, *args, *packed, out, front=fa, phase=2, grid=grid),
+            ),
+            "side kernel only": lambda: bh.launch(
+                None, *args, *packed, out, front=fa, index=ia, phase=3,
+                grid=side_grid,
+            ),
+            "split, serial": lambda: split(args, out, False),
+            "split, side stream": lambda: split(args, out, True),
+        }
+        for name, fn in runs.items():
+            p10, p50, p90 = time_graph(fn, flush, samples)
+            print(
+                f"ratio 1 MEASURED {name}: p10 {p10:.2f} p50 {p50:.2f} p90 "
+                f"{p90:.2f} us ({torch.cuda.get_device_name()})"
+            )
+    return ok
 
 def index_q_reference(iq, iw, ics, pos, iwscale):
     """VLLM's IndexerQFp8Kernel on bf16 index q [t, 4096] and bf16 head
@@ -979,6 +1080,14 @@ def main() -> int:
         "--index", action="store_true", help="with --front: the indexer (ratio 1)"
     )
     ap.add_argument(
+        "--side",
+        type=int,
+        default=0,
+        help="with --index: CTAs of the side-stream indexer kernel (0: off)",
+    )
+    ap.add_argument("--time", action="store_true", help="with --side: timing")
+    ap.add_argument("--ctx", type=int, default=2400, help="with --index: index keys")
+    ap.add_argument(
         "--source", action="store_true", help="with --front: the compressor (ratio 1)"
     )
     ap.add_argument(
@@ -993,7 +1102,9 @@ def main() -> int:
     dev = torch.device("cuda")
     ok = True
     for ratio in (0, 2, 1):
-        inp = make_inputs(args.tokens, ratio, seed=ratio + 1, device=dev)
+        inp = make_inputs(
+            args.tokens, ratio, ratio + 1, dev, args.ctx * (ratio == 1 and args.index)
+        )
         packed = (
             bh.pack_tiles(*bh.requant_exact(inp["wa"])),
             bh.pack_tiles(*bh.requant_exact(inp["wb"])),
@@ -1048,8 +1159,12 @@ def main() -> int:
             fa = front_args(fr)
             ok &= check_front(inp, packed, fr, fa, args.tol, args.tol_front)
             if args.index and ratio == 1:
-                ix = make_index(inp, ratio + 21, dev)
+                ix = make_index(inp, ratio + 21, dev, args.ctx)
                 ok &= check_index(inp, packed, fr, fa, ix, args.tol)
+                if args.side:
+                    ok &= check_side(
+                        inp, packed, fa, ix, args.side, args.samples * args.time
+                    )
             if args.source and ratio == 1:
                 src = make_source(inp, ratio + 31, dev)
                 ok &= check_source(inp, packed, fr, fa, src, args.tol)
