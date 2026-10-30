@@ -10,7 +10,7 @@ graph). Times are relative to the anchor's GPU end ``E``: negative means the
 host had already submitted that work while the GPU was still on the target.
 
 Usage: step_timeline.py SQLITE [--device 0] [--anchor-kernel REGEX] [--show 2]
-    [--graph-kernels]  (per kernel of each graph launched between anchors)
+    [--graph-kernels]  (per kernel of each graph in a step, the anchor included)
     [--graph-sequence LABEL]  (mean GPU time per node position of one graph)
 """
 
@@ -251,7 +251,7 @@ def main() -> None:
             f"  {total:8.1f} us  {len(values) / n:5.2f}/step  late {late:4.0%}  {key}"
         )
 
-    inner_units = [u for _, _, inner, _ in steady for u in inner]
+    inner_units = [u for a, _, inner, _ in steady for u in (a, *inner)]
     if args.graph_kernels:
         graph_kernels(inner_units)
     if args.graph_sequence:
