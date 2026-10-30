@@ -1,0 +1,10 @@
+MEASURED layer 9 step 0 seam 0: ranks replicated True; residual mismatches 0/122880 (max 0 ulp); layer input mismatches 0/30720 (max 0 ulp); stock next mixes max abs vs FP64 9.29e-05 ok
+MEASURED layer 9 step 0 seam 1: ranks replicated True; residual mismatches 0/122880 (max 0 ulp); layer input mismatches 0/30720 (max 0 ulp); stock next mixes max abs vs FP64 5.56e-04 ok
+layer 9 step 1: skipped, ranks [2, 3] not captured
+MEASURED layer 10 step 0 seam 0: ranks replicated True; residual mismatches 0/122880 (max 0 ulp); layer input mismatches 0/30720 (max 0 ulp); stock next mixes max abs vs FP64 6.55e-05 ok
+MEASURED layer 10 step 0 seam 1: ranks replicated True; residual mismatches 0/122880 (max 0 ulp); layer input mismatches 0/30720 (max 0 ulp); stock next mixes max abs vs FP64 3.96e-04 ok
+layer 10 step 1: skipped, ranks [3] not captured
+MEASURED layer 11 step 0 seam 0: ranks replicated True; residual mismatches 0/122880 (max 0 ulp); layer input mismatches 0/30720 (max 0 ulp); stock next mixes max abs vs FP64 1.26e-04 ok
+MEASURED layer 11 step 0 seam 1: ranks replicated True; residual mismatches 0/122880 (max 0 ulp); layer input mismatches 0/30720 (max 0 ulp); stock next mixes max abs vs FP64 4.91e-04 ok
+layer 11 step 1: skipped, ranks [3] not captured
+MHC-SEAM-REPLAY PASS: 6 seams, fma fused
