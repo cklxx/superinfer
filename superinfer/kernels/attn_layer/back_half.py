@@ -512,6 +512,8 @@ def _run_front_layer(attn, positions, hidden_states, md, out, mhc_stats) -> bool
         index=index,
         mhc_stats=mhc_stats,
     )
+    if index is not None:
+        logger.info_once("SUPERINFER_ATTN_INDEXER: the layer launch runs the indexer")
     return True
 
 
