@@ -32,7 +32,7 @@ from vllm.compilation.breakable_cudagraph import eager_break_during_capture
 
 _DIR = Path(__file__).resolve().parent
 MAX_TOKENS = 8
-PROF_POINTS = 17
+PROF_POINTS = 24
 # Rows above which a decode batch takes the fallback (0 forces it).
 kernel_max_tokens = MAX_TOKENS
 HEADS, HEAD_DIM, NOPE = 16, 512, 448
@@ -211,7 +211,7 @@ def launch(
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
     block_table, is_valid_token) or None on window-only layers. Writes and
-    returns the unreduced bf16 [T, 5120]. ``prof``, int64 [num_SMs, 17, 2],
+    returns the unreduced bf16 [T, 5120]. ``prof``, int64 [num_SMs, 24, 2],
     receives each CTA's (globaltimer ns, clock64) at the stage marks;
     ``early_weights`` (experiment) issues the SM90 weight copies at kernel
     start instead of after the CTA's MLA tasks.

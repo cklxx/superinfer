@@ -55,7 +55,7 @@ constexpr int kZStride = kZ + 8;
 constexpr int kXStride = kHidden + 8;
 constexpr int kQrStride = kQLora + 8;
 
-constexpr int kProfPoints = 17;
+constexpr int kProfPoints = 24;
 
 enum {
   kCntA = 0,
@@ -412,6 +412,7 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
   int* sOff = reinterpret_cast<int*>(sU + L::kKeyOff);
   const int tid = threadIdx.x, warp = tid / 32, lane = tid % 32;
   const bool cmp = c >= p.nsw;
+  mark(p, 22);
 
   if (tid < kKeys) {
     sBlk[tid] = key_blk;
@@ -430,6 +431,7 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
   else
     load_q();
   __syncthreads();
+  mark(p, 17);
 
   const uint8_t* cache = cmp ? p.cmp : p.swa;
   const int64_t bs = cmp ? p.cmp_bs : p.swa_bs;
@@ -457,6 +459,7 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
             ld_cg_u8(block + page * kRecData + sOff[j] * kRecScales + ch / 4);
     }
   }
+  mark(p, 18);
 #pragma unroll
   for (int r = 0; r < kPer; ++r) {
     const int i = tid + r * kThreads, j = i / kChunks, ch = i % kChunks;
@@ -485,12 +488,16 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
       *reinterpret_cast<uint4*>(dst + kNope + (ch - kNope / 16) * 8) = v[r];
     }
   }
+  __syncthreads();
+  mark(p, 19);
   if (p.x) {
     wait_count(p.cnt + kCntQ, kQbTiles);
+    mark(p, 20);
     load_q();
   }
   cp_async_wait();
   __syncthreads();
+  mark(p, 21);
   if (p.rope_q) {
     // vLLM's fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert on Q
     // (apply_q_norm off): GPT-J RoPE on dims 448-511 in fp32, then bf16.
@@ -1183,7 +1190,7 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
   }
   TORCH_CHECK(
       !prof.has_value() || prof->numel() >= int64_t(sms[dev]) * kProfPoints * 2,
-      "back_half: prof needs [num_sms, 17, 2]");
+      "back_half: prof needs [num_sms, 24, 2]");
   back_half_kernel<<<sms[dev], kThreads, smem[dev],
                      c10::cuda::getCurrentCUDAStream()>>>(p);
   C10_CUDA_KERNEL_LAUNCH_CHECK();

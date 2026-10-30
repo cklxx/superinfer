@@ -75,7 +75,7 @@ def decode_rows(cache, blk, off):
     return torch.cat([nope.to(torch.bfloat16).float(), rope], 1)
 
 
-def make_inputs(t, ratio, seed, device):
+def make_inputs(t, ratio, seed, device, cmp_len=0):
     gen = torch.Generator().manual_seed(seed)
     window, top_k = 128, 512
     inp = {"T": t, "ratio": ratio, "scale": 512**-0.5}
@@ -95,7 +95,8 @@ def make_inputs(t, ratio, seed, device):
     inp["compressed"] = None
     if ratio:
         page = 64 // ratio
-        n_blocks, n_req_blocks = 64, 40
+        n_req_blocks = max(40, -(-cmp_len // page))
+        n_blocks = n_req_blocks + 24
         cache = make_cache(n_blocks, page, gen, device)
         bt = torch.randperm(n_blocks, generator=gen)[:n_req_blocks].to(torch.int32)
         top = torch.stack(
@@ -565,7 +566,13 @@ MARKS = (
     (0, "start"),
     (15, "front: qkv tiles done"),
     (16, "front: q tiles done"),
+    (22, "MLA: task start"),
     (9, "MLA: key indices set"),
+    (17, "MLA: SWA record ready"),
+    (18, "MLA: gather issued"),
+    (19, "MLA: gather converted"),
+    (20, "MLA: Q tiles ready"),
+    (21, "MLA: Q loaded"),
     (10, "MLA: KV gathered"),
     (11, "MLA: QK done"),
     (12, "MLA: PV done"),
@@ -582,11 +589,12 @@ MARKS = (
 )
 
 
-def timeline(inp, packed, runs, ratio, flush_mode, early, front=None):
+def timeline(inp, packed, runs, ratio, flush_mode, early, front=None, around=None):
     """Each CTA's stage marks over ``runs`` launches: per mark, the median over
     launches of the earliest / median / latest CTA, in us after the earliest
     start, plus the per-CTA clock64 time since the previous mark; and the
-    MLA time of the CTAs that ran MLA tasks."""
+    MLA time of the CTAs that ran MLA tasks. ``around(launch)``, if given,
+    runs each launch (e.g. beside side-stream work)."""
     import numpy as np
 
     dev = inp["q"].device
@@ -602,7 +610,13 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None):
         prof.fill_(-1)
         flush()
         q = None if front else args[0]
-        bh.launch(q, *args[1:], *packed, out, prof, early_weights=early, front=front)
+
+        def launch(q=q):
+            bh.launch(
+                q, *args[1:], *packed, out, prof, early_weights=early, front=front
+            )
+
+        around(launch) if around else launch()
         torch.accelerator.synchronize()
         pr = prof.cpu().numpy().astype(np.float64)[:, order]
         pr[pr < 0] = np.nan
