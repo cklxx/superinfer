@@ -346,9 +346,13 @@ class DeepseekV41ModelState(DefaultModelState):
                 self._replay_start_np[input_batch.idx_mapping_np[:num_reqs]],
                 0,
             ).astype(np.int32)
-            replay_start = self._replay_start_staging.copy_to_gpu(
-                replay_start_np, out=self._replay_start[:num_reqs]
-            )
+            if replay_start_np.any():
+                replay_start = self._replay_start_staging.copy_to_gpu(
+                    replay_start_np, out=self._replay_start[:num_reqs]
+                )
+            else:
+                # No host source, so a captured preparation stays valid.
+                replay_start = self._replay_start[:num_reqs].zero_()
             if replay_start_np.any():
                 # The replayed tokens rebuild window KV only: their slots in the
                 # prefix-cacheable groups are padded so the cached KV stays as is.
