@@ -41,9 +41,9 @@ if TYPE_CHECKING:
 _BACK_HALF = os.environ.get("SUPERINFER_ATTN_BACK_HALF", "0") == "1"
 # On top, layers without a compressor or indexer run as one launch.
 _LAYER = flag("SUPERINFER_ATTN_LAYER", needs_superinfer=True)
-# Opt-in: the one launch takes the next boundary's mHC coefficients
+# The one launch takes the next boundary's mHC coefficients
 # (ops/mhc.MHCStats) off the mHC side stream.
-_MHC_STATS = os.environ.get("SUPERINFER_ATTN_MHC_STATS", "0") == "1"
+_MHC_STATS = flag("SUPERINFER_ATTN_MHC_STATS", needs_superinfer=True)
 
 
 class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekV41SparseSWAMetadataBuilder):
