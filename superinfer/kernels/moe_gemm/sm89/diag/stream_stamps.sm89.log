@@ -1,0 +1,2 @@
+w13: warps 512 SMs 64  start 0.0..0.0  stream-start p50 8.2 max 10.2  end p10 145.4 p50 152.6 p90 158.7 max 161.8 us  items 118..119  0.428 TB/s
+w2: warps 528 SMs 66  start 167.9..167.9  stream-start p50 171.0 max 173.1  end p10 222.2 p50 226.3 p90 228.4 max 229.4 us  items 57..58  0.564 TB/s

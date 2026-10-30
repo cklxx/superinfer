@@ -12,6 +12,7 @@ host had already submitted that work while the GPU was still on the target.
 Usage: step_timeline.py SQLITE [--device 0] [--anchor-kernel REGEX] [--show 2]
     [--graph-kernels]  (per kernel of each graph in a step, the anchor included)
     [--graph-sequence LABEL]  (mean GPU time per node position of one graph)
+    [--graph-gaps LABEL ...]  (largest GPU-idle gaps inside a graph; "anchor" ok)
 """
 
 import argparse
@@ -143,6 +144,31 @@ def graph_sequence(launches) -> None:
         print(f"  {i:4d} {total[i] / n / 1e3:8.2f}  {names[i][:70]}")
 
 
+def graph_gaps(launches, top: int = 25) -> None:
+    """Mean GPU idle per node position inside launches of one graph label: the
+    gap before a node that starts after every earlier node ended (all streams).
+    """
+    n = len(launches)
+    total = defaultdict(float)
+    names: dict[int, tuple[str, str]] = {}
+    for u in launches:
+        ops = list(zip(u["ops"], u["names"]))
+        end, prev = ops[0][0][1], ops[0][1]
+        for i, ((s, e), name) in enumerate(ops[1:], 1):
+            if s > end:
+                total[i] += s - end
+                names[i] = (prev, name)
+            if e > end:
+                end, prev = e, name
+    idle = sum(total.values()) / n / 1e3
+    print(
+        f"\n{n} launches: {idle:.1f} us idle per launch; largest gaps (node, mean us):"
+    )
+    for i in sorted(total, key=lambda k: -total[k])[:top]:
+        prev, name = names[i]
+        print(f"  {i:4d} {total[i] / n / 1e3:8.2f}  {prev[:40]} -> {name[:40]}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("sqlite")
@@ -152,6 +178,7 @@ def main() -> None:
     parser.add_argument("--min-gap-us", type=float, default=2.0)
     parser.add_argument("--graph-kernels", action="store_true")
     parser.add_argument("--graph-sequence", metavar="LABEL", help="e.g. graph131")
+    parser.add_argument("--graph-gaps", metavar="LABEL", action="append", default=[])
     args = parser.parse_args()
 
     ops, api, syncs = load(args.sqlite, args.device)
@@ -256,6 +283,10 @@ def main() -> None:
         graph_kernels(inner_units)
     if args.graph_sequence:
         graph_sequence([u for u in inner_units if u["label"] == args.graph_sequence])
+    for label in args.graph_gaps:
+        label = anchors[0]["label"] if label == "anchor" else label
+        print(f"\n{label}:", end="")
+        graph_gaps([u for u in inner_units if u["label"] == label])
 
     for a, b, inner, _ in steady[len(steady) // 2 : len(steady) // 2 + args.show]:
         t0 = a["gpu_start"]

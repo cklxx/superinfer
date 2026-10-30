@@ -38,6 +38,13 @@ OUT=${1:?usage: q1_gsm8k.sh /absolute/fresh-output-dir "ON_ENV" ["OFF_ENV"]}
 ON_ENV=${2?usage: q1_gsm8k.sh /absolute/fresh-output-dir "ON_ENV" ["OFF_ENV"]}
 OFF_ENV=${3:-}
 EVAL=$ROOT/tests/evals/gsm8k/gsm8k_eval.py
+PYTHON=${Q1_PYTHON:-python3}  # pinned image interpreter; override for a local venv
+server_args=()
+eval_args=()
+if [ "${Q1_S1:-0}" = 1 ]; then
+  server_args=(--speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":false}')
+  eval_args=(--max-concurrency 1)
+fi
 [[ "$OUT" = /* && ! -e "$OUT" ]] || { printf 'Use a fresh absolute output directory\n' >&2; exit 1; }
 [ -f "$EVAL" ] || { printf 'missing %s\n' "$EVAL" >&2; exit 1; }
 mkdir -p "$OUT/tmp"
@@ -51,21 +58,23 @@ serve_and_score() {  # LABEL [ENV...]
   local label=$1 spid
   shift
   log "$label: serve with env [$*]"
-  # run-ix.sh's server command minus --speculative-config
-  setsid env "$@" vllm serve deepseek-ai/DeepSeek-V4.1-Flash --host 0.0.0.0 --port 8000 \
+  # Same server in all three arms; only the requested environment changes.
+  setsid env "$@" vllm serve deepseek-ai/DeepSeek-V4.1-Flash \
+    --revision 314113f8a7dadb388215396ba5fbee2c610a04d6 "${server_args[@]}" --host 0.0.0.0 --port 8000 \
     --served-model-name deepseek-ai/DeepSeek-V4.1-Flash --tensor-parallel-size 4 --language-model-only \
     --tokenizer-mode deepseek_v41 --tool-call-parser deepseek_v41 --enable-auto-tool-choice \
     --reasoning-parser deepseek_v41 --engram-config '{"cpu_offload":true}' \
     --max-model-len 1048576 --max-cudagraph-capture-size 64 --max-num-batched-tokens 4096 --max-num-seqs 16 \
     --safetensors-load-strategy prefetch --disable-uvicorn-access-log > "$OUT/serve-$label.log" 2>&1 &
   spid=$!
+  trap 'kill -TERM -- "-$spid" 2>/dev/null || true' EXIT
   until curl -sf localhost:8000/health > /dev/null; do
     kill -0 "$spid" 2>/dev/null || { log "$label: server died"; tail -30 "$OUT/serve-$label.log"; exit 1; }
     sleep 10
   done
   log "$label: server ready"
-  python3 -I "$ROOT/superinfer/bench/q1_gsm8k.py" run --eval "$EVAL" --label "$label" \
-    --output "$OUT/$label.json" | tee -a "$OUT/q1.log"
+  "$PYTHON" -I "$ROOT/superinfer/bench/q1_gsm8k.py" run --eval "$EVAL" --label "$label" \
+    --output "$OUT/$label.json" "${eval_args[@]}" | tee -a "$OUT/q1.log"
   # evidence the flagged paths ran: vLLM's fused all-reduce + mHC log line, server processes
   # mapping the attention-layer and routed-expert extensions
   local mhc back_half moe_gemm
@@ -75,11 +84,24 @@ serve_and_score() {  # LABEL [ENV...]
   log "$label: MARK mhc_all_reduce_log=$mhc back_half_procs=$back_half moe_gemm_procs=$moe_gemm"
   kill -TERM -- "-$spid"
   wait "$spid" || true
+  trap - EXIT
   for _ in $(seq 60); do
     [ -z "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader)" ] && break
     sleep 5
   done
   log "$label: server stopped"
+  if [ "${Q1_S1:-0}" = 1 ]; then
+    local captures prepared
+    captures=$(grep -c 'Captured DSpark post-forward graph' "$OUT/serve-$label.log" || true)
+    prepared=$(grep -cE '[1-9][0-9]* prepared steps' "$OUT/serve-$label.log" || true)
+    if ! grep -qE 'Accepted: [1-9][0-9]* tokens' "$OUT/serve-$label.log" \
+        || { [ "$label" = on ] && (( captures != 4 || prepared == 0 )); } \
+        || { [ "$label" != on ] && (( captures != 0 || prepared != 0 )); }; then
+      log "Q1-S1-EXERCISED FAIL: $label captures=$captures prepared_lines=$prepared"
+      exit 1
+    fi
+    log "Q1-S1-EXERCISED PASS: $label captures=$captures prepared_lines=$prepared accepted_tokens>0"
+  fi
   # a flag-on run on stock paths would pass the gate trivially; every run must load its flags
   local want_mhc=0 want_back_half=0 want_moe_gemm=0
   want SUPERINFER_MHC_SM90 "$@" && want_mhc=1
@@ -99,5 +121,5 @@ read -ra off_env <<< "$OFF_ENV"
 serve_and_score off_a "${off_env[@]}"
 serve_and_score on "${on_env[@]}"
 serve_and_score off_b "${off_env[@]}"
-python3 -I "$ROOT/superinfer/bench/q1_gsm8k.py" gate "$OUT/off_a.json" "$OUT/off_b.json" "$OUT/on.json" \
+"$PYTHON" -I "$ROOT/superinfer/bench/q1_gsm8k.py" gate "$OUT/off_a.json" "$OUT/off_b.json" "$OUT/on.json" \
   | tee -a "$OUT/q1.log"
