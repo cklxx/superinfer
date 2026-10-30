@@ -141,8 +141,11 @@ STREAM_KNOBS = {
     name: int(os.environ.get(f"SI_MOE_{name[3:]}", default))
     for name, default in (("SI_STAGES", 8), ("SI_STAGES2", 7), ("SI_MINB", 2))
 }
-# Diagnostics only: SI_MOE_DIAG=SI_NOCOMPUTE (wrong outputs), SI_STAMPS.
+# Diagnostics only: SI_MOE_DIAG=SI_NOCOMPUTE (wrong outputs), SI_STAMPS,
+# SI_MERGED (W13 then W2 in one launch, no act: wrong outputs).
 DIAG = [d for d in os.environ.get("SI_MOE_DIAG", "").split(",") if d]
+if "SI_MERGED" in DIAG:
+    STREAM_KNOBS["SI_STAGES2M"] = int(os.environ.get("SI_MOE_STAGES2M", 6))
 STREAM_THREADS, STREAM_CHUNKS, STREAM_PARTIAL = 256, 4, MAX_TOKENS * FRAG_ROWS
 STREAM_HIDDEN = STREAM_CHUNKS * 1280
 
@@ -180,6 +183,8 @@ def stream_grids(device):
     grid13 = sms * blocks13 // STREAM_CHUNKS * STREAM_CHUNKS
     grid13 = int(os.environ.get("SI_MOE_GRID13", grid13))
     grid2 = int(os.environ.get("SI_MOE_GRID2", sms * blocks2))
+    if "SI_MERGED" in DIAG:
+        grid2 = grid13
     return grid13, grid2
 
 

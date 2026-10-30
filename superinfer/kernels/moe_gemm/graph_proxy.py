@@ -40,6 +40,13 @@ def main():
     parser.add_argument("--replays", type=int, default=50)
     parser.add_argument("--save")
     parser.add_argument("--compare")
+    parser.add_argument(
+        "--shared",
+        action="store_true",
+        help="run each layer's shared expert (Humming MXFP8 W13, silu_and_mul, "
+        "W2; per-rank V4.1 shapes) on a side stream beside the routed call, "
+        "joined by the add, as serving does; the copies-only graph runs it too",
+    )
     args = parser.parse_args()
     spec = importlib.util.spec_from_file_location(
         "moe_gemm_bench", os.path.join(HERE, "../../bench/moe_gemm_bench.py")
@@ -54,11 +61,26 @@ def main():
     rows, distinct = map(int, args.case.split(":"))
     tokens, E = rows // TOP_K, args.num_experts
     stream_scratch = scratch = None
-    fns = []
+    fns, shared = [], []
+    if args.shared:
+        dense_spec = importlib.util.spec_from_file_location(
+            "dense_gemm_bench", os.path.join(HERE, "../../bench/dense_gemm_bench.py")
+        )
+        sys.modules["moe_gemm_bench"] = bench
+        dense = importlib.util.module_from_spec(dense_spec)
+        dense_spec.loader.exec_module(dense)
     for layer_idx in range(args.layers):
         raw = bench.make_random_weights(E, bench.HIDDEN, INTER, layer_idx, device)
         experts, layer = bench.build_humming(raw, E, bench.HIDDEN, INTER, device)
         del raw
+        if args.shared:
+            w13s = dense.build_humming(
+                *dense.make_weight(2 * INTER, bench.HIDDEN, 2 * layer_idx, device)
+            )
+            w2s = dense.build_humming(
+                *dense.make_weight(bench.HIDDEN, INTER, 2 * layer_idx + 1, device)
+            )
+            shared.append((w13s, w2s))
         tensors = (
             layer.w13_weight,
             layer.w13_weight_scale,
@@ -84,18 +106,30 @@ def main():
     weights = torch.empty_like(routes[0][1])
     x = torch.randn(tokens, bench.HIDDEN, device=device).bfloat16()
     bufs = [torch.empty_like(x) for _ in range(args.layers)]
+    side = torch.cuda.Stream()
+    act = torch.empty(tokens, INTER, dtype=torch.bfloat16, device=device)
 
     def run(with_moe):
         cur = x
+        main = torch.cuda.current_stream()
         for i, fn in enumerate(fns):
             nxt = bufs[i]
             # Kernels, not memcpy nodes, like the router before a real call.
             torch.add(routes[i][0], 0, out=ids)
             torch.add(routes[i][1], 0, out=weights)
+            if args.shared:
+                side.wait_stream(main)
+                with torch.cuda.stream(side):
+                    w13s, w2s = shared[i]
+                    torch.ops._C.silu_and_mul(act, w13s(cur))
+                    shared_out = w2s(act)
             if with_moe:
                 fn(cur, weights, ids, nxt)
             else:
                 torch.add(cur, 0, out=nxt)
+            if args.shared:
+                main.wait_stream(side)
+                nxt.add_(shared_out)
             cur = nxt
 
     times = {}
@@ -119,7 +153,8 @@ def main():
                 outs = torch.stack(bufs).cpu()
     print(
         f"MEASURED {torch.cuda.get_device_name()}: {args.impl} {args.case} "
-        f"{args.layers} layers, E={E}: {times[True] - times[False]:.1f} us/layer "
+        f"{args.layers} layers, E={E}{' +shared' if args.shared else ''}: "
+        f"{times[True] - times[False]:.1f} us/layer "
         f"in-graph (graph {times[True]:.1f}, copies-only {times[False]:.1f})"
     )
     if args.save:

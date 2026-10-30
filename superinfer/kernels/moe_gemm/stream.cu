@@ -32,6 +32,7 @@
 #include <c10/cuda/CUDAStream.h>
 #include <torch/extension.h>
 
+#include <algorithm>
 #include <type_traits>
 #include <vector>
 
@@ -551,6 +552,221 @@ __global__ void __launch_bounds__(kThreads)
       __floats2bfloat162_rn(sum.x, sum.y);
 }
 
+#ifdef SI_MERGED
+// SI_MOE_DIAG=SI_MERGED (gate G3 of the fused-layer spec, wrong outputs):
+// one launch streams each warp's w13_ring range and then its w2_ring range
+// with no act and no grid drain between them. h is whatever hfrag holds.
+template <typename Id, int kS, int kS2>
+__global__ void __launch_bounds__(kThreads, SI_MINB)
+    merged_ring(const __nv_bfloat16* __restrict__ x,
+                const Id* __restrict__ topk_ids, int slots, int tokens,
+                int hidden, int num_experts, const uint4* __restrict__ w13,
+                const uint2* __restrict__ s13, int n_pad,
+                float* __restrict__ part13, int unit_slots13,
+                const uint4* __restrict__ w2, const uint2* __restrict__ s2,
+                int k_pad, const uint4* __restrict__ hfrag,
+                float* __restrict__ part2, int unit_slots2, float yscale) {
+  STAMP(const unsigned long long t_start = gtimer();)
+  pdl_trigger();
+  __shared__ Union u;
+  __shared__ int experts[kMaxSlots];
+  __shared__ uint4 xs[kChunkSteps * 2 * 32];
+  __shared__ float inv[kMaxTokens];
+  extern __shared__ uint4 dyn_smem[];
+  constexpr int kWarpBytes = int(sizeof(Slot13)) * kS > int(sizeof(Slot2)) * kS2
+                                 ? int(sizeof(Slot13)) * kS
+                                 : int(sizeof(Slot2)) * kS2;
+  char* warp_smem =
+      reinterpret_cast<char*>(dyn_smem) + (threadIdx.x / 32) * kWarpBytes;
+  const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+  const int g = lane / 4;
+  const int num_union = build_union(u, topk_ids, slots, num_experts);
+  for (int d = threadIdx.x; d < num_union; d += kThreads)
+    experts[d] = union_expert(u, d);
+  __syncthreads();
+  STAMP(unsigned long long t_w2 = 0;) {
+    const int chunk = blockIdx.x % kChunks;
+    const int warps = gridDim.x / kChunks * kWarps;
+    const int wi = blockIdx.x / kChunks * kWarps + warp;
+    const int total = num_union * kNb13 * kChunkGroups;
+    const int ranges = min(warps, total), r = min(wi, ranges);
+    const int begin = range_start(r, total, ranges);
+    const int end = range_start(min(r + 1, ranges), total, ranges);
+    const int n_blocks = n_pad / kFragRows, k_slabs = hidden / kSlabK;
+    const int groups = hidden / 32;
+    Slot13* ring = reinterpret_cast<Slot13*>(warp_smem);
+    int ii = begin, ig = begin % kChunkGroups, id = begin / kChunkGroups;
+    int inb = id % kNb13;
+    id /= kNb13;
+    const uint4* wp;
+    const uint2* sp;
+    auto seek = [&] {
+      const int e = experts[min(id, num_union - 1)];
+      wp = w13 +
+           ((size_t(e) * k_slabs + chunk * (kChunkK / kSlabK) + 2 * ig) *
+                n_blocks +
+            inb) *
+               32 +
+           lane;
+      sp = s13 +
+           ((size_t(e) * groups + chunk * kChunkGroups + ig) * n_pad +
+            inb * kFragRows) /
+               8 +
+           g;
+    };
+    seek();
+    auto issue = [&](int slot) {
+      const int n = ii < end ? 16 : 0;
+      cp16(&ring[slot].w[0][lane], wp, n);
+      cp16(&ring[slot].w[1][lane], wp + n_blocks * 32, n);
+      cp8(&ring[slot].s[lane], sp, n / 2);
+      cp_commit();
+      ++ii;
+      if (++ig == kChunkGroups) {
+        ig = 0;
+        if (++inb == kNb13) inb = 0, ++id;
+        seek();
+      } else {
+        wp += 2 * n_blocks * 32;
+        sp += n_pad / 8;
+      }
+    };
+  #pragma unroll
+    for (int j = 0; j < kS - 1; ++j) issue(j);
+    const __nv_bfloat16* xrow =
+        x + size_t(warp) * hidden + size_t(chunk) * kChunkK;
+    const float inv_w =
+        stage_token(xs, kChunkSteps, warp, warp < tokens,
+                    [&](int k, float* v) { load_bf16x8(xrow + k, v); });
+    if (lane == 0) inv[warp] = inv_w;
+    __syncthreads();
+    STAMP(const unsigned long long t_stream = gtimer();)
+    const int c = lane % 4;
+    const float f0 = 16384.f * inv[2 * c], f1 = 16384.f * inv[2 * c + 1];
+    float* piece =
+        part13 + size_t(chunk * warps + wi) * unit_slots13 * kPartial;
+    float acc[4][4] = {};
+    int slot = 0, next = kS - 1, grp = begin % kChunkGroups;
+    for (int i = begin; i < end; ++i) {
+      cp_wait<kS - 2>();
+      issue(next);
+      next = next == kS - 1 ? 0 : next + 1;
+      const Slot13& st = ring[slot];
+      slot = slot == kS - 1 ? 0 : slot + 1;
+      float4 sc[2];
+      e8m0x8_to_float(st.s[lane], sc);
+      const uint4 w0 = st.w[0][lane], w1 = st.w[1][lane];
+      tile_group(acc, w0, w1, x_slab(xs, 2 * grp, lane),
+                 x_slab(xs, 2 * grp + 1, lane), sc);
+      if (++grp == kChunkGroups || i == end - 1) {
+        store_partial(piece, acc, f0, f1);
+        piece += kPartial;
+        grp = 0;
+  #pragma unroll
+        for (int a = 0; a < 4; ++a)
+  #pragma unroll
+          for (int q = 0; q < 4; ++q) acc[a][q] = 0.f;
+      }
+    }
+    cp_wait<0>();
+    __syncwarp();
+    STAMP(stamp_warp(0, chunk * warps + wi, t_start, t_stream, end - begin);
+          t_w2 = gtimer();)
+  }
+  {
+    const int warps = gridDim.x * kWarps;
+    const int wi = blockIdx.x * kWarps + warp;
+    const int n_blocks = hidden / kFragRows;
+    const int total = num_union * n_blocks * kInterGroups;
+    const int ranges = min(warps, total), r = min(wi, ranges);
+    const int begin = range_start(r, total, ranges);
+    const int end = range_start(min(r + 1, ranges), total, ranges);
+    if (begin >= end) return;
+    const int k_slabs = k_pad / kSlabK, groups = k_pad / 32;
+    Slot2* ring = reinterpret_cast<Slot2*>(warp_smem);
+    int ii = begin, ig = begin % kInterGroups, id = begin / kInterGroups;
+    int inb = id % n_blocks;
+    id /= n_blocks;
+    const uint4 *wp, *xp;
+    const uint2* sp;
+    auto seek = [&] {
+      const int d = min(id, num_union - 1), e = experts[d];
+      wp = w2 + ((size_t(e) * k_slabs + 2 * ig) * n_blocks + inb) * 32 + lane;
+      sp = s2 + ((size_t(e) * groups + ig) * hidden + inb * kFragRows) / 8 + g;
+      xp = hfrag + (size_t(d) * kInterGroups + ig) * 32 + lane;
+    };
+    seek();
+    auto advance = [&] {
+      ++ii;
+      if (++ig == kInterGroups) {
+        ig = 0;
+        if (++inb == n_blocks) inb = 0, ++id;
+        seek();
+      } else {
+        wp += 2 * n_blocks * 32;
+        sp += hidden / 8;
+        xp += 32;
+      }
+    };
+  #pragma unroll
+    for (int j = 0; j < kS2 - 1; ++j) {
+      const int n = ii < end ? 16 : 0;
+      cp16(&ring[j].w[0][lane], wp, n);
+      cp16(&ring[j].w[1][lane], wp + n_blocks * 32, n);
+      cp8(&ring[j].s[lane], sp, n / 2);
+      cp_commit();
+      advance();
+    }
+  #pragma unroll
+    for (int j = 0; j < kS2 - 1; ++j) {
+      const int i = begin + j, unit = i / kInterGroups;
+      cp16(&ring[j].x[lane],
+           hfrag +
+               (size_t(min(unit / n_blocks, num_union - 1)) * kInterGroups +
+                i % kInterGroups) *
+                   32 +
+               lane,
+           i < end ? 16 : 0);
+    }
+    cp_commit();
+    float* piece = part2 + size_t(wi) * unit_slots2 * kPartial;
+    float acc[4][4] = {};
+    int slot = 0, next = kS2 - 1, grp = begin % kInterGroups;
+    for (int i = begin; i < end; ++i) {
+      if (i == begin)
+        cp_wait<0>();
+      else
+        cp_wait<kS2 - 2>();
+      const int n = ii < end ? 16 : 0;
+      cp16(&ring[next].w[0][lane], wp, n);
+      cp16(&ring[next].w[1][lane], wp + n_blocks * 32, n);
+      cp8(&ring[next].s[lane], sp, n / 2);
+      cp16(&ring[next].x[lane], xp, n);
+      cp_commit();
+      advance();
+      next = next == kS2 - 1 ? 0 : next + 1;
+      const Slot2& st = ring[slot];
+      slot = slot == kS2 - 1 ? 0 : slot + 1;
+      float4 sc[2];
+      e8m0x8_to_float(st.s[lane], sc);
+      const uint4 w0 = st.w[0][lane], w1 = st.w[1][lane], xv = st.x[lane];
+      tile_group(acc, w0, w1, make_uint2(xv.x, xv.y), make_uint2(xv.z, xv.w),
+                 sc);
+      if (++grp == kInterGroups || i == end - 1) {
+        store_partial(piece, acc, yscale, yscale);
+        piece += kPartial;
+        grp = 0;
+  #pragma unroll
+        for (int a = 0; a < 4; ++a)
+  #pragma unroll
+          for (int q = 0; q < 4; ++q) acc[a][q] = 0.f;
+      }
+    }
+    STAMP(stamp_warp(1, wi, t_w2, t_w2, end - begin);)
+  }
+}
+#endif
+
 #ifdef SI_STAMPS
 std::vector<int64_t> take_stamps() {
   std::vector<int64_t> host(2 * kStampWarps * 5);
@@ -561,6 +777,14 @@ std::vector<int64_t> take_stamps() {
 
 constexpr int kRing13Bytes = kWarps * kStages13 * int(sizeof(Slot13));
 constexpr int kRing2Bytes = kWarps * kStages2 * int(sizeof(Slot2));
+#ifdef SI_MERGED
+  #ifndef SI_STAGES2M
+    #define SI_STAGES2M 6
+  #endif
+constexpr int kStages2M = SI_STAGES2M;
+constexpr int kMergedBytes = kWarps * std::max(kStages13 * int(sizeof(Slot13)),
+                                               kStages2M* int(sizeof(Slot2)));
+#endif
 
 // Most units one warp's range can touch: ceil(len / unit) + 1.
 int unit_slots(int64_t total_max, int warps, int unit_len) {
@@ -644,6 +868,31 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
 
   auto launch = [&](auto* ids) {
     using Id = std::remove_cv_t<std::remove_pointer_t<decltype(ids)>>;
+#ifdef SI_MERGED
+    TORCH_CHECK(grid2 == grid13, "SI_MERGED runs W2 on the W13 grid");
+    auto* km = merged_ring<Id, kStages13, kStages2M>;
+    C10_CUDA_CHECK(cudaFuncSetAttribute(
+        km, cudaFuncAttributeMaxDynamicSharedMemorySize, kMergedBytes));
+    cudaLaunchConfig_t cm = config(grid13);
+    cm.dynamicSmemBytes = kMergedBytes;
+    C10_CUDA_CHECK(cudaLaunchKernelEx(
+        &cm, km, reinterpret_cast<const __nv_bfloat16*>(x.data_ptr()), ids,
+        slots, tokens, hidden, int(num_experts),
+        reinterpret_cast<const uint4*>(w13.data_ptr()),
+        reinterpret_cast<const uint2*>(s13.data_ptr()), n_pad,
+        part13.data_ptr<float>(), slots13,
+        reinterpret_cast<const uint4*>(w2.data_ptr()),
+        reinterpret_cast<const uint2*>(s2.data_ptr()), k_pad,
+        reinterpret_cast<const uint4*>(hfrag.data_ptr()),
+        part2.data_ptr<float>(), slots2, 16384.f / hscale));
+    cudaLaunchConfig_t cs = config(sum_grid);
+    C10_CUDA_CHECK(cudaLaunchKernelEx(
+        &cs, w2_sum<Id>,
+        static_cast<const float*>(topk_weights.data_ptr<float>()), ids, top_k,
+        tokens, int(num_experts), part2_ptr, warps2, slots2,
+        reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), hidden));
+    return;
+#endif
     auto* k13 = w13_ring<Id, kStages13>;
     C10_CUDA_CHECK(cudaFuncSetAttribute(
         k13, cudaFuncAttributeMaxDynamicSharedMemorySize, kRing13Bytes));
@@ -701,6 +950,11 @@ std::vector<int64_t> occupancy() {
         &n, kernel, kThreads, ring_bytes));
     return n;
   };
+#ifdef SI_MERGED
+  const int64_t merged =
+      blocks(merged_ring<int, kStages13, kStages2M>, kMergedBytes);
+  return {merged, merged};
+#endif
   return {blocks(w13_ring<int, kStages13>, kRing13Bytes),
           blocks(w2_ring<int, kStages2>, kRing2Bytes)};
 }
