@@ -1759,8 +1759,11 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
       "back_half: prof needs [num_sms, 17, 2]");
   const auto kernel =
       p.widx || p.cw ? back_half_kernel<true> : back_half_kernel<false>;
-  kernel<<<sms[dev], kThreads, smem[dev], c10::cuda::getCurrentCUDAStream()>>>(
-      p);
+  // Measurement only (job 21): SUPERINFER_ATTN_GRID_CAP caps the grid.
+  const char* cap_env = getenv("SUPERINFER_ATTN_GRID_CAP");
+  const int cap = cap_env ? atoi(cap_env) : 0;
+  const int grid = cap > 0 && cap < sms[dev] ? cap : sms[dev];
+  kernel<<<grid, kThreads, smem[dev], c10::cuda::getCurrentCUDAStream()>>>(p);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

@@ -353,7 +353,7 @@ def check_front(inp, packed, fr, fa, tol, tol_e2e) -> bool:
     return not bad
 
 
-def make_index(inp, seed, device):
+def make_index(inp, seed, device, n_ctx=2400):
     """A candidate-consuming indexer for a ratio-1 case: MXFP8 indexer wq_b,
     bf16 weights_proj, a RoPE table, a paged FP8 index-K cache over the
     request's compressed positions (one request, its rows causal), and each
@@ -362,7 +362,6 @@ def make_index(inp, seed, device):
 
     gen = torch.Generator().manual_seed(seed)
     t = inp["T"]
-    n_ctx = 2400
     n_pages = -(-n_ctx // ci.BS) + 2
     cache, keys = ci.make_cache(n_pages, gen, device)
     bt = torch.randperm(n_pages, generator=gen)[: -(-n_ctx // ci.BS)]
@@ -371,7 +370,7 @@ def make_index(inp, seed, device):
     for r in range(t):
         nb = -(-int(lens[r]) // 8)
         cand[r, :nb] = torch.randperm(nb, generator=gen).int()
-    ang = torch.rand(8192, 32, generator=gen) * 6.28
+    ang = torch.rand(max(8192, n_ctx + 16), 32, generator=gen) * 6.28
     return {
         "widx": mxfp8_weight(bh.I_HEADS * bh.I_DIM, bh.Q_LORA, gen, device),
         "wproj": (0.02 * torch.randn(bh.I_HEADS, bh.HIDDEN, generator=gen))
