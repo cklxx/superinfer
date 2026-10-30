@@ -1,0 +1,3 @@
+serve-on.log 'candidate blocks via cooperative_topk': 1
+serve-off_a.log 'candidate blocks via cooperative_topk': 0
+serve-off_b.log 'candidate blocks via cooperative_topk': 0

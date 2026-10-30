@@ -1,9 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import os
+
 import torch
 
+from vllm.logger import init_logger
+from vllm.platforms import current_platform
 from vllm.triton_utils import tl, triton
+
+logger = init_logger(__name__)
+
+# Decode rows' top blocks with vLLM's cooperative_topk instead of torch.topk
+# (H200, 6 rows x 19,500 block scores, k 2048: 9.9 vs 113.9 us). Ties among
+# equal scores may pick other blocks.
+_COOPERATIVE = os.environ.get("SUPERINFER_CANDIDATE_COOP_TOPK", "0") == "1"
 
 
 @triton.jit
@@ -21,6 +32,7 @@ def _block_scores_kernel(
     stride_col,
     stride_start,
     stride_end,
+    stride_scores,
     width,
     nblocks,
     BLOCK_SIZE: tl.constexpr,
@@ -48,7 +60,7 @@ def _block_scores_kernel(
         float("inf"),
         reduced,
     )
-    tl.store(scores + row * nblocks + blocks, reduced, blocks < nblocks)
+    tl.store(scores + row * stride_scores + blocks, reduced, blocks < nblocks)
 
 
 @triton.jit(do_not_specialize=["k"])
@@ -71,6 +83,43 @@ def _store_candidates_kernel(
         output + row * out_stride_row + cols * out_stride_col,
         tl.where(value != -float("inf"), index, -1),
         cols < OUT_K,
+    )
+
+
+@triton.jit(do_not_specialize=["stride_scores"])
+def _store_selected_kernel(
+    scores,
+    indices,
+    output,
+    out_stride_row,
+    out_stride_col,
+    stride_scores,
+    K: tl.constexpr,
+    TILE: tl.constexpr,
+):
+    """``_store_candidates_kernel`` for indices without values (-1 padded)."""
+    row = tl.program_id(0).to(tl.int64)
+    cols = tl.program_id(1) * TILE + tl.arange(0, TILE)
+    index = tl.load(indices + row * K + cols, cols < K, other=-1)
+    value = tl.load(
+        scores + row * stride_scores + index, (cols < K) & (index >= 0), -float("inf")
+    )
+    tl.store(
+        output + row * out_stride_row + cols * out_stride_col,
+        tl.where(value != -float("inf"), index, -1),
+        cols < K,
+    )
+
+
+def _cooperative_rows(rows: int, topk_blocks: int) -> bool:
+    from vllm.model_executor.layers.indexer_topk import AUTO_COOPERATIVE_MAX_ROWS
+
+    return (
+        _COOPERATIVE
+        and topk_blocks in (512, 1024, 2048)
+        and rows <= AUTO_COOPERATIVE_MAX_ROWS
+        and current_platform.has_device_capability(90)
+        and not current_platform.is_device_capability_family(120)
     )
 
 
@@ -160,7 +209,10 @@ def select_candidate_blocks(
         out.fill_(-1)
         return
     nblocks = triton.cdiv(width, block_size)
-    scores = logits.new_empty((rows, nblocks))
+    cooperative = _cooperative_rows(rows, topk_blocks)
+    # cooperative_topk wants a row stride divisible by 4.
+    stride = triton.cdiv(nblocks, 4) * 4 if cooperative else nblocks
+    scores = logits.new_empty((rows, stride))
     _block_scores_kernel[(rows, triton.cdiv(nblocks, 128))](
         logits,
         row_ks,
@@ -169,6 +221,7 @@ def select_candidate_blocks(
         *logits.stride(),
         row_ks.stride(0) if row_ks is not None else 0,
         row_ke.stride(0),
+        stride,
         width,
         nblocks,
         block_size,
@@ -176,6 +229,26 @@ def select_candidate_blocks(
         row_repeat,
         128,
     )
+    if cooperative:
+        from vllm.model_executor.layers.indexer_topk import RADIX_TOPK_WORKSPACE_SIZE
+
+        logger.info_once(
+            "SUPERINFER_CANDIDATE_COOP_TOPK: candidate blocks via cooperative_topk"
+        )
+        from vllm.v1.worker.workspace import current_workspace_manager
+
+        (workspace,) = current_workspace_manager().get_simultaneous(
+            ((RADIX_TOPK_WORKSPACE_SIZE,), torch.uint8),
+        )
+        lengths = torch.full((rows,), nblocks, dtype=torch.int32, device=out.device)
+        picked = torch.empty((rows, topk_blocks), dtype=torch.int32, device=out.device)
+        torch.ops._C.cooperative_topk(
+            scores, lengths, picked, workspace, topk_blocks, nblocks
+        )
+        _store_selected_kernel[(rows, triton.cdiv(topk_blocks, 256))](
+            scores, picked, out, *out.stride(), stride, topk_blocks, 256
+        )
+        return
     # Keep the existing top-k tie behavior.
     top = scores.topk(min(topk_blocks, nblocks), dim=-1)
     _store_candidates_kernel[(rows, triton.cdiv(topk_blocks, 256))](
