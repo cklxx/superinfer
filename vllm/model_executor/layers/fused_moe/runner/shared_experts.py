@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+import os
 from collections.abc import Callable
 from enum import IntEnum
 
@@ -20,6 +21,19 @@ from vllm.v1.worker.ubatching import (
 )
 
 logger = init_logger(__name__)
+
+_AFTER_W13 = os.environ.get("SUPERINFER_SHARED_AFTER_W13", "0") == "1"
+
+
+class W13Fork:
+    """Event the routed experts record right after W13; parked shared experts
+    start from it when ``recorded``, otherwise from their input-ready event."""
+
+    current: "W13Fork | None" = None
+
+    def __init__(self):
+        self.event = torch.cuda.Event()
+        self.recorded = False
 
 
 class SharedExpertsOrder(IntEnum):
@@ -71,6 +85,8 @@ class SharedExperts(torch.nn.Module):
                 # One pair per DBO ubatch id to sync aux and main stream.
                 self._input_ready_event = [torch.cuda.Event(), torch.cuda.Event()]
                 self._output_ready_event = [torch.cuda.Event(), torch.cuda.Event()]
+                self._w13_fork = W13Fork() if _AFTER_W13 and not enable_dbo else None
+                self._parked: torch.Tensor | None = None
 
     # TODO(bnell): Hack for elastic_ep. Get rid of this
     def _set_moe_config(self, new_moe_config: FusedMoEConfig):
@@ -135,11 +151,38 @@ class SharedExperts(torch.nn.Module):
         idx = self._output_idx
         assert self._output[idx] is None
         self._input_ready_event[idx].record(current_stream())
+        if self._w13_fork is not None:
+            self._parked = shared_experts_input
+            self._w13_fork.recorded = False
+            W13Fork.current = self._w13_fork
+            return True
+        self._launch(self._input_ready_event[idx], shared_experts_input)
+        return True
+
+    def _launch(self, ready: torch.cuda.Event, shared_experts_input: torch.Tensor):
+        idx = self._output_idx
         with torch.cuda.stream(self._stream):
-            self._input_ready_event[idx].wait(self._stream)
+            ready.wait(self._stream)
             self._output[idx] = self._layer(shared_experts_input)
             self._output_ready_event[idx].record(self._stream)
-        return True
+
+    def fork_parked(self) -> None:
+        """Launch shared experts parked by `maybe_forward_async`, if any."""
+        fork = self._w13_fork
+        if fork is None or self._parked is None:
+            return
+        W13Fork.current = None
+        if fork.recorded:
+            logger.info_once("SUPERINFER_SHARED_AFTER_W13: shared experts fork at W13")
+            ready = fork.event
+        else:
+            logger.info_once(
+                "SUPERINFER_SHARED_AFTER_W13: shared experts fork at their input "
+                "(the routed experts recorded no W13 event)"
+            )
+            ready = self._input_ready_event[0]
+        self._launch(ready, self._parked)
+        self._parked = None
 
     def wait(self) -> None:
         """Block the main stream until `maybe_forward_async` output is ready."""

@@ -34,6 +34,7 @@ from vllm.model_executor.layers.fused_moe.moe_permute_unpermute import (
     moe_prepare_scatter,
     moe_unpermute,
 )
+from vllm.model_executor.layers.fused_moe.runner.shared_experts import W13Fork
 from vllm.model_executor.layers.fused_moe.topk_weight_and_reduce import (
     TopKWeightAndReduceDelegate,
     TopKWeightAndReduceNoOP,
@@ -804,19 +805,25 @@ class HummingIndexedExperts(HummingExpertsBase):
         assert not apply_router_weight_on_input
 
         hidden_states = hidden_states.view(-1, hidden_states.size(-1))
-        if self.superinfer_dock is not None and self.superinfer_dock.apply(
-            output,
-            hidden_states,
-            w1,
-            w2,
-            self.quant_config.w1_scale,
-            self.quant_config.w2_scale,
-            topk_weights,
-            topk_ids,
-            expert_map,
-            a1q_scale,
-        ):
-            return
+        if self.superinfer_dock is not None:
+            fork = W13Fork.current
+            taken = self.superinfer_dock.apply(
+                output,
+                hidden_states,
+                w1,
+                w2,
+                self.quant_config.w1_scale,
+                self.quant_config.w2_scale,
+                topk_weights,
+                topk_ids,
+                expert_map,
+                a1q_scale,
+                None if fork is None else fork.event,
+            )
+            if fork is not None:
+                fork.recorded = self.superinfer_dock.w13_recorded
+            if taken:
+                return
         buffers = self.prepare_buffers(
             workspace13,
             workspace2,

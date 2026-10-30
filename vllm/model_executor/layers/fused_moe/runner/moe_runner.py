@@ -643,6 +643,7 @@ class MoERunner(MoERunnerInterface):
 
         if shared_experts_overlapping:
             assert self._shared_experts is not None
+            self._shared_experts.fork_parked()
             self._shared_experts.wait()
 
         return (
