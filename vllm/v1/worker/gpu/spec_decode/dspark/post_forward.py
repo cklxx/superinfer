@@ -59,13 +59,74 @@ DRAFT_CHAIN = {
 FLIP_MARGIN = 3
 
 
+def default_s1(
+    *,
+    model: str,
+    revision: str | None,
+    tp_size: int,
+    k: int,
+    draft_method: str,
+    capability: tuple[int, int] | None,
+    device_name: str,
+    full_decode: bool,
+    cpu_offload_gb: float,
+    offload_group_size: int,
+) -> bool:
+    """Default policy only; create() still enforces all runtime support checks."""
+    return (
+        model == "deepseek-ai/DeepSeek-V4.1-Flash"
+        and revision == "314113f8a7dadb388215396ba5fbee2c610a04d6"
+        and tp_size == 4
+        and k == 5
+        and draft_method == "probabilistic"
+        and capability == (9, 0)
+        and "H200" in device_name
+        and full_decode
+        and cpu_offload_gb == 0
+        and offload_group_size == 0
+    )
+
+
 class DSparkPostForwardGraph:
     @classmethod
     def create(cls, runner: "GPUModelRunner") -> "DSparkPostForwardGraph | None":
-        if not envs.VLLM_DSPARK_POST_FORWARD_GRAPH:
+        graph_override = "VLLM_DSPARK_POST_FORWARD_GRAPH" in os.environ
+        if graph_override and not envs.VLLM_DSPARK_POST_FORWARD_GRAPH:
             return None
 
         from vllm.platforms import current_platform
+
+        config = runner.vllm_config
+        speculative = config.speculative_config
+        default_on = (
+            config.model_config.model == "deepseek-ai/DeepSeek-V4.1-Flash"
+            and speculative is not None
+            and speculative.method == "dspark"
+            and speculative.rejection_sample_method in ("standard", "synthetic")
+            and config.engram_config is not None
+            and config.engram_config.cpu_offload
+            and runner.cudagraph_manager is not None
+            and not runner.uses_inputs_embeds
+            and current_platform.is_cuda()
+            and default_s1(
+                model=config.model_config.model,
+                revision=config.model_config.revision,
+                tp_size=config.parallel_config.tensor_parallel_size,
+                k=runner.num_speculative_steps,
+                draft_method=speculative.draft_sample_method,
+                capability=current_platform.get_device_capability(),
+                device_name=current_platform.get_device_name(),
+                full_decode=(
+                    runner.cudagraph_manager.cudagraph_mode.decode_mode()
+                    == CUDAGraphMode.FULL
+                ),
+                cpu_offload_gb=config.offload_config.uva.cpu_offload_gb,
+                offload_group_size=config.offload_config.prefetch.offload_group_size,
+            )
+        )
+        if not graph_override and not default_on:
+            return None
+
         from vllm.v1.attention.backends.flash_attn import FlashAttentionMetadataBuilder
         from vllm.v1.attention.backends.triton_attn import (
             TritonAttentionMetadataBuilder,
@@ -74,7 +135,6 @@ class DSparkPostForwardGraph:
         from vllm.v1.worker.gpu.spec_decode.dspark.speculator import DSparkSpeculator
         from vllm.v1.worker.gpu.spec_decode.rejection_sampler import RejectionSampler
 
-        config = runner.vllm_config
         parallel = config.parallel_config
         spec = runner.speculator
         capability = current_platform.get_device_capability()
@@ -191,11 +251,25 @@ class DSparkPostForwardGraph:
                 "or adaptive verification."
             )
             return None
-        logger.info("Enabled experimental DSpark post-forward graph")
-        return cls(runner, persistent_draft_metadata=persistent)
+        prepare_next = (
+            os.environ.get("SUPERINFER_DSPARK_PREPARE_NEXT", "1" if default_on else "0")
+            == "1"
+        )
+        logger.info(
+            "Enabled DSpark post-forward graph (auto scope=%s, prepare_next=%s)",
+            default_on,
+            prepare_next,
+        )
+        return cls(
+            runner, persistent_draft_metadata=persistent, prepare_next=prepare_next
+        )
 
     def __init__(
-        self, runner: "GPUModelRunner", *, persistent_draft_metadata: bool
+        self,
+        runner: "GPUModelRunner",
+        *,
+        persistent_draft_metadata: bool,
+        prepare_next: bool,
     ) -> None:
         self.runner = runner
         self.persistent_draft_metadata = persistent_draft_metadata
@@ -213,7 +287,7 @@ class DSparkPostForwardGraph:
         self.drafter_hidden: torch.Tensor | None = None
         self.aux: list[torch.Tensor] = []
         assert runner.sampler is not None
-        self.prepare_next = os.environ.get("SUPERINFER_DSPARK_PREPARE_NEXT") == "1"
+        self.prepare_next = prepare_next
         if self.prepare_next and runner.uses_inputs_embeds:
             logger.warning("Next-step preparation disabled: inputs_embeds model")
             self.prepare_next = False
