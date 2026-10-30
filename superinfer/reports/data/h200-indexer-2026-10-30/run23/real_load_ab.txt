@@ -1,0 +1,5 @@
+# run 23 4xH200 TP4, si-spec recorded agent replay (862 requests, standard rejection), one block per arm
+# ab_real.py (amd #19) /data/tmp/run23/pull/out/out/nxbase /data/tmp/run23/pull/out/out/nxtopk
+       arm wall/draft us pooled AL  drafts    n tok/s p50 ratio med wall/draft vs base %
+    nxbase        8012.7     3.879   61175  862     458.7    1.0000                 0.00
+    nxtopk        7896.5     3.865   61414  862     469.2    1.0170                -1.45
