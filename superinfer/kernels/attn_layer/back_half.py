@@ -300,6 +300,7 @@ def _run_layer(attn, q, positions, md, out) -> bool:
         attn._bh_wa,
         attn._bh_wb,
         out,
+        _prof_buffer(attn),
     )
     return True
 
@@ -374,6 +375,89 @@ def forward_fallback(attn, positions: torch.Tensor, hidden_states: torch.Tensor)
         kernel_max_tokens = MAX_TOKENS
 
 
+# Measurement only: SUPERINFER_ATTN_PROF=<layer ids, comma-separated> gives
+# those layers' launches a persistent per-CTA mark buffer, which a host thread
+# snapshots on its own stream (graph replays keep overwriting it), starting
+# SUPERINFER_ATTN_PROF_SKIP s after the first launch. Complete launches are
+# saved to SUPERINFER_ATTN_PROF_OUT; prof_report.py reads them.
+_PROF_LAYERS = {
+    int(x) for x in os.environ.get("SUPERINFER_ATTN_PROF", "").split(",") if x
+}
+
+
+class _ProfSampler:
+    def __init__(self, device):
+        import threading
+
+        self.device, self.bufs, self.lock = device, {}, threading.Lock()
+        self.out = Path(os.environ.get("SUPERINFER_ATTN_PROF_OUT", "/tmp/attn-prof"))
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.limit = int(os.environ.get("SUPERINFER_ATTN_PROF_N", 400))
+        self.skip = float(os.environ.get("SUPERINFER_ATTN_PROF_SKIP", 0))
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def add(self, layer, buf):
+        with self.lock:
+            self.bufs[layer] = (buf, [], [None])
+
+    def _run(self):
+        import time
+
+        import numpy as np
+
+        torch.cuda.set_device(self.device)
+        stream = torch.cuda.Stream(self.device)
+        tag = f"pid{os.getpid()}"
+        hosts = {}
+        time.sleep(self.skip)  # past capture warm-ups to the load
+        while True:
+            time.sleep(0.02)
+            with self.lock:
+                items = list(self.bufs.items())
+            for layer, (buf, keep, last) in items:
+                if len(keep) >= self.limit:
+                    continue
+                if layer not in hosts:  # not in add(): it may run under capture
+                    hosts[layer] = torch.empty_like(buf, device="cpu").pin_memory()
+                host = hosts[layer]
+                with torch.cuda.stream(stream):
+                    host.copy_(buf, non_blocking=True)
+                stream.synchronize()
+                a = host.numpy()
+                ns, start, end = a[..., 0], a[:, 0, 0], a[:, 8, 0]
+                live = start >= 0
+                if not live.any() or (end[live] < start[live]).any():
+                    continue  # never run, or caught mid-launch
+                t0 = start[live].min()
+                if t0 == last[0] or (ns[live] > t0 + 2_000_000).any():
+                    continue  # the same launch, or marks from two launches
+                last[0] = t0
+                a = a.copy()
+                a[ns < t0] = -1  # marks this launch did not reach
+                keep.append(a)
+                if len(keep) % 50 == 0 or len(keep) == self.limit:
+                    np.save(self.out / f"layer{layer}_{tag}.npy", np.stack(keep))
+
+
+_sampler = None
+
+
+def _prof_buffer(attn):
+    global _sampler
+    if attn.layer_id not in _PROF_LAYERS:
+        return None
+    buf = getattr(attn, "_bh_prof", None)
+    if buf is None:
+        dev = attn._bh_wa.device
+        sms = torch.cuda.get_device_properties(dev).multi_processor_count
+        buf = torch.full((sms, PROF_POINTS, 2), -1, dtype=torch.int64, device=dev)
+        attn._bh_prof = buf
+        if _sampler is None:
+            _sampler = _ProfSampler(dev)
+        _sampler.add(attn.layer_id, buf)
+    return buf
+
+
 def _run_front_layer(attn, positions, hidden_states, md, out, mhc_stats) -> bool:
     """Run the whole layer as one launch if this is a pure-decode batch it
     takes; else False."""
@@ -404,6 +488,7 @@ def _run_front_layer(attn, positions, hidden_states, md, out, mhc_stats) -> bool
         attn._bh_wa,
         attn._bh_wb,
         out,
+        _prof_buffer(attn),
         front=(
             hidden_states,
             attn._bh_wqkv,
