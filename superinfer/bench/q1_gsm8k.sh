@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-# Usage: q1_gsm8k.sh /absolute/fresh-output-dir "FLAG=1 FLAG2=1 ..." (inside the pinned
+# Usage: q1_gsm8k.sh /absolute/fresh-output-dir "ON_ENV" ["OFF_ENV"] (inside the pinned
 # image, from an unpacked overlay that also holds tests/evals/gsm8k/gsm8k_eval.py).
 # Q1 accuracy gate: run-ix.sh's server without --speculative-config, three times
-# (flags off, on, off), GSM8K on each, then q1_gsm8k.py gate. Weights in HF_HOME.
-# Fails if the on run did not load the paths its flags select (MHC_SM90, ATTN_LAYER/BACK_HALF,
-# MOE_GEMM)
-# or an off run loaded them.
+# (env OFF_ENV, ON_ENV, OFF_ENV; e.g. "FLAG=1 FLAG2=1", OFF_ENV default empty), GSM8K on
+# each, then q1_gsm8k.py gate. Weights in HF_HOME.
+# Fails if a run did not load exactly the paths its effective flags select (MHC_SM90,
+# ATTN_LAYER/BACK_HALF, MOE_GEMM): FLAG=1/FLAG=0 in its env, else DEFAULT_ON.
 export TMPDIR=/data/tmp
 set -euo pipefail
 ROOT=$(dirname "$(dirname "$(dirname "$(realpath "$0")")")")
+DEFAULT_ON=""  # flags vLLM turns on when the env leaves them unset; stated, not probed
+want() {  # FLAG ENV... -> success if FLAG is on for a server started with ENV
+  [[ " ${*:2} " = *" $1=1 "* ]] && return 0
+  [[ " ${*:2} " = *" $1=0 "* ]] && return 1
+  [[ " $DEFAULT_ON " = *" $1 "* ]]
+}
 mapped() {  # SESSION_PID PATTERN -> number of the session's processes mapping a library
   # grep -l exits 1 for a process that does not map it: with pipefail that would
   # fail the pipeline, and set -e would end the script, on every flag-off run
@@ -21,12 +27,15 @@ if [ "${1:-}" = --self-check ]; then  # mapped() must count 0, not abort, when n
   sid=$!
   n=$(mapped "$sid" no-such-library-q1) && [ "$n" -eq 0 ] && ok=1 || ok=0
   kill "$sid"
+  DEFAULT_ON="A B"  # explicit env wins over the default, either way
+  want A && ! want A A=0 && want C C=1 && ! want C && ! want C B=1 || ok=0
   (( ok )) && { echo "Q1-SELFCHECK PASS"; exit 0; }
   echo "Q1-SELFCHECK FAIL"
   exit 1
 fi
-OUT=${1:?usage: q1_gsm8k.sh /absolute/fresh-output-dir "FLAGS"}
-ON_ENV=${2:?usage: q1_gsm8k.sh /absolute/fresh-output-dir "FLAGS"}
+OUT=${1:?usage: q1_gsm8k.sh /absolute/fresh-output-dir "ON_ENV" ["OFF_ENV"]}
+ON_ENV=${2?usage: q1_gsm8k.sh /absolute/fresh-output-dir "ON_ENV" ["OFF_ENV"]}
+OFF_ENV=${3:-}
 EVAL=$ROOT/tests/evals/gsm8k/gsm8k_eval.py
 [[ "$OUT" = /* && ! -e "$OUT" ]] || { printf 'Use a fresh absolute output directory\n' >&2; exit 1; }
 [ -f "$EVAL" ] || { printf 'missing %s\n' "$EVAL" >&2; exit 1; }
@@ -70,13 +79,11 @@ serve_and_score() {  # LABEL [ENV...]
     sleep 5
   done
   log "$label: server stopped"
-  # a flag-on run on stock paths would pass the gate trivially; flag-off runs must be stock
+  # a flag-on run on stock paths would pass the gate trivially; every run must load its flags
   local want_mhc=0 want_back_half=0 want_moe_gemm=0
-  if [ "$label" = on ]; then
-    [[ " $* " = *" SUPERINFER_MHC_SM90=1 "* ]] && want_mhc=1
-    [[ " $* " = *" SUPERINFER_ATTN_LAYER=1 "* || " $* " = *" SUPERINFER_ATTN_BACK_HALF=1 "* ]] && want_back_half=1
-    [[ " $* " = *" SUPERINFER_MOE_GEMM=1 "* ]] && want_moe_gemm=1
-  fi
+  want SUPERINFER_MHC_SM90 "$@" && want_mhc=1
+  { want SUPERINFER_ATTN_LAYER "$@" || want SUPERINFER_ATTN_BACK_HALF "$@"; } && want_back_half=1
+  want SUPERINFER_MOE_GEMM "$@" && want_moe_gemm=1
   if (( (mhc > 0) != want_mhc || (back_half >= 4) != want_back_half || (back_half > 0 && !want_back_half)
         || (moe_gemm >= 4) != want_moe_gemm || (moe_gemm > 0 && !want_moe_gemm) )); then
     log "Q1-GATE FAIL: $label loaded the wrong paths (mhc_all_reduce_log=$mhc back_half_procs=$back_half" \
@@ -86,9 +93,10 @@ serve_and_score() {  # LABEL [ENV...]
   fi
 }
 
-read -ra flags <<< "$ON_ENV"
-serve_and_score off_a
-serve_and_score on "${flags[@]}"
-serve_and_score off_b
+read -ra on_env <<< "$ON_ENV"
+read -ra off_env <<< "$OFF_ENV"
+serve_and_score off_a "${off_env[@]}"
+serve_and_score on "${on_env[@]}"
+serve_and_score off_b "${off_env[@]}"
 python3 -I "$ROOT/superinfer/bench/q1_gsm8k.py" gate "$OUT/off_a.json" "$OUT/off_b.json" "$OUT/on.json" \
   | tee -a "$OUT/q1.log"
