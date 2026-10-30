@@ -605,7 +605,7 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None, around=Non
     out = torch.empty(inp["T"], bh.HIDDEN, dtype=torch.bfloat16, device=dev)
     args = kernel_args(inp)
     n_mla = inp["T"] * (2 + (8 if inp["ratio"] else 0))
-    at, steps = [], []
+    at, steps, mhz = [], [], []
     for _ in range(runs):
         prof.fill_(-1)
         flush()
@@ -623,6 +623,7 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None, around=Non
         ns, clk = pr[..., 0], pr[..., 1]
         at.append((ns - np.nanmin(ns[:, 0])) / 1e3)
         ghz = (clk[:, -1] - clk[:, 0]) / (ns[:, -1] - ns[:, 0])
+        mhz.append(np.nanmedian(ghz) * 1e3)
         # Per CTA, clocks since its latest earlier mark (CTAs skip marks).
         prev = np.fmax.accumulate(np.where(np.isnan(clk), -np.inf, clk), axis=1)
         steps.append((clk[:, 1:] - prev[:, :-1]) / np.nanmedian(ghz) / 1e3)
@@ -634,7 +635,7 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None, around=Non
     print(
         f"ratio {ratio} MEASURED timeline ({runs} launches, flush {flush_mode}, "
         f"early_weights {int(early)}, front {int(front is not None)}, "
-        f"{torch.cuda.get_device_name()}; us, "
+        f"{torch.cuda.get_device_name()}, SM {np.median(mhz):.0f} MHz; us, "
         "median over launches)"
     )
     print("  mark                     first  median    last | per-CTA since prev")
