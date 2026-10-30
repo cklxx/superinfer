@@ -12,7 +12,7 @@ export TMPDIR=/data/tmp
 set -euo pipefail
 ROOT=$(dirname "$(dirname "$(dirname "$(realpath "$0")")")")
 # flags vLLM turns on (SM90) when the env leaves them unset; stated, not probed
-DEFAULT_ON="SUPERINFER_ATTN_LAYER SUPERINFER_SHARE_MLA_PLAN SUPERINFER_MOE_GEMM SUPERINFER_MHC_SM90"
+DEFAULT_ON="SUPERINFER_ATTN_LAYER SUPERINFER_SHARE_MLA_PLAN SUPERINFER_MOE_GEMM SUPERINFER_MHC_SM90 SUPERINFER_ATTN_MHC_STATS"
 want() {  # FLAG ENV... -> success if FLAG is on for a server started with ENV
   [[ " ${*:2} " = *" $1=1 "* ]] && return 0
   [[ " ${*:2} " = *" $1=0 "* ]] && return 1
@@ -75,13 +75,14 @@ serve_and_score() {  # LABEL [ENV...]
   log "$label: server ready"
   "$PYTHON" -I "$ROOT/superinfer/bench/q1_gsm8k.py" run --eval "$EVAL" --label "$label" \
     --output "$OUT/$label.json" "${eval_args[@]}" | tee -a "$OUT/q1.log"
-  # evidence the flagged paths ran: vLLM's fused all-reduce + mHC log line, server processes
-  # mapping the attention-layer and routed-expert extensions
-  local mhc back_half moe_gemm
+  # evidence the flagged paths ran: vLLM's fused all-reduce + mHC log line, the attention launch's
+  # mHC-coefficients log line, server processes mapping the attention-layer and routed-expert extensions
+  local mhc mhc_stats back_half moe_gemm
   mhc=$(grep -c 'Lamport all-reduce fused with mHC' "$OUT/serve-$label.log" || true)
+  mhc_stats=$(grep -c 'layer launch computes the mHC coefficients' "$OUT/serve-$label.log" || true)
   back_half=$(mapped "$spid" attn_back_half)
   moe_gemm=$(mapped "$spid" superinfer_moe_gemm)
-  log "$label: MARK mhc_all_reduce_log=$mhc back_half_procs=$back_half moe_gemm_procs=$moe_gemm"
+  log "$label: MARK mhc_all_reduce_log=$mhc mhc_stats_log=$mhc_stats back_half_procs=$back_half moe_gemm_procs=$moe_gemm"
   kill -TERM -- "-$spid"
   wait "$spid" || true
   trap - EXIT
@@ -103,15 +104,18 @@ serve_and_score() {  # LABEL [ENV...]
     log "Q1-S1-EXERCISED PASS: $label captures=$captures prepared_lines=$prepared accepted_tokens>0"
   fi
   # a flag-on run on stock paths would pass the gate trivially; every run must load its flags
-  local want_mhc=0 want_back_half=0 want_moe_gemm=0
+  local want_mhc=0 want_mhc_stats=0 want_back_half=0 want_moe_gemm=0
   want SUPERINFER_MHC_SM90 "$@" && want_mhc=1
   { want SUPERINFER_ATTN_LAYER "$@" || want SUPERINFER_ATTN_BACK_HALF "$@"; } && want_back_half=1
   want SUPERINFER_MOE_GEMM "$@" && want_moe_gemm=1
-  if (( (mhc > 0) != want_mhc || (back_half >= 4) != want_back_half || (back_half > 0 && !want_back_half)
+  # the launch hosts the coefficients only as the one-launch layer beside the mHC side stream
+  want SUPERINFER_ATTN_MHC_STATS "$@" && want SUPERINFER_ATTN_LAYER "$@" && (( want_mhc )) && want_mhc_stats=1
+  if (( (mhc > 0) != want_mhc || (mhc_stats > 0) != want_mhc_stats
+        || (back_half >= 4) != want_back_half || (back_half > 0 && !want_back_half)
         || (moe_gemm >= 4) != want_moe_gemm || (moe_gemm > 0 && !want_moe_gemm) )); then
-    log "Q1-GATE FAIL: $label loaded the wrong paths (mhc_all_reduce_log=$mhc back_half_procs=$back_half" \
-      "moe_gemm_procs=$moe_gemm; expected mhc=$want_mhc back_half=$want_back_half moe_gemm=$want_moe_gemm" \
-      "on all 4 ranks)"
+    log "Q1-GATE FAIL: $label loaded the wrong paths (mhc_all_reduce_log=$mhc mhc_stats_log=$mhc_stats" \
+      "back_half_procs=$back_half moe_gemm_procs=$moe_gemm; expected mhc=$want_mhc mhc_stats=$want_mhc_stats" \
+      "back_half=$want_back_half moe_gemm=$want_moe_gemm on all 4 ranks)"
     exit 1
   fi
 }
