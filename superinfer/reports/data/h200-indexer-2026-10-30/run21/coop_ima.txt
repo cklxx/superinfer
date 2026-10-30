@@ -1,0 +1,9 @@
+# run 21 serve-on.log (SUPERINFER_CANDIDATE_COOP_TOPK=1, cooperative_topk head 5e9cb064d): marker, crash, scheduler dump
+(Worker_TP0 pid=13682) INFO 10-30 22:30:44 [candidate_blocks.py:235] SUPERINFER_CANDIDATE_COOP_TOPK: candidate blocks via cooperative_topk
+(Worker_TP0 pid=13682) ERROR 10-30 22:31:31 [multiproc_executor.py:1000] torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+(Worker_TP0 pid=13682) ERROR 10-30 22:31:31 [multiproc_executor.py:1000] torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+(EngineCore pid=13423) ERROR 10-30 22:31:31 [dump_input.py:79] Dumping scheduler output for model execution: SchedulerOutput(scheduled_new_reqs=[], scheduled_cached_reqs=CachedRequestData(req_ids=['chatcmpl-c4681a10-507bd055'],resumed_req_ids=set(),new_token_ids_lens=[],all_token_ids_lens={},new_block_ids=[([553], [267], [48], [2179], [2089], [801], [1032], [1384], [3039], [])],num_computed_tokens
+(EngineCore pid=13423) ERROR 10-30 22:31:31 [core.py:1512] EngineCore encountered a fatal error.
+(EngineCore pid=13423) ERROR 10-30 22:31:31 [core.py:1512] RuntimeError: Worker failed with error 'CUDA error: an illegal memory access was encountered
+torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+torch.AcceleratorError: CUDA error: an illegal memory access was encountered
