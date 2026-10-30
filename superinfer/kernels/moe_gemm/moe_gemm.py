@@ -136,7 +136,9 @@ def make_ours(raw, *, hidden, intermediate, num_experts, top_k, swiglu_limit, de
 # Ring variant (stream.cu): SI_MOE_STAGES / SI_MOE_STAGES2 (per-warp cp.async
 # ring depth in W13 / W2, 8 / 7: two CTAs per H200 SM; the 4070 needs 5 / 5),
 # SI_MOE_MINB (launch-bounds min CTAs per SM, 2), SI_MOE_XFIRST (1: W13 stages
-# x before its ring prefill), SI_MOE_SMS (SMs the grids are sized for),
+# x before its ring prefill), SI_MOE_EARLY (1: act / sum warps start as their
+# units' partials land, not after the whole ring grid), SI_MOE_SMS (SMs the
+# grids are sized for),
 # SI_MOE_GRID13 / SI_MOE_GRID2 (override the grids).
 STREAM_KNOBS = {
     name: int(os.environ.get(f"SI_MOE_{name[3:]}", default))
@@ -145,6 +147,7 @@ STREAM_KNOBS = {
         ("SI_STAGES2", 7),
         ("SI_MINB", 2),
         ("SI_XFIRST", 0),
+        ("SI_EARLY", 0),
     )
 }
 # Diagnostics only: SI_MOE_DIAG=SI_NOCOMPUTE (wrong outputs), SI_STAMPS.
@@ -216,7 +219,12 @@ def make_stream_scratch(hidden, intermediate, num_experts, device):
     hfrag = torch.empty(
         MAX_SLOTS * groups2 * 32 * 8, dtype=torch.float16, device=device
     )
-    return part13, part2, hfrag, grid13, grid2
+    counters = torch.zeros(
+        MAX_SLOTS * (intermediate // FRAG_ROWS) + 128,
+        dtype=torch.int32,
+        device=device,
+    )
+    return part13, part2, hfrag, counters, grid13, grid2
 
 
 def routed_stream(
@@ -224,7 +232,7 @@ def routed_stream(
 ):
     """stream.cu's fn(hidden_states, topk_weights, topk_ids, out)."""
     ext = load_stream_extension()
-    part13, part2, hfrag, grid13, grid2 = scratch
+    part13, part2, hfrag, counters, grid13, grid2 = scratch
 
     def fn(hidden_states, topk_weights, topk_ids, out):
         ext.forward(
@@ -238,6 +246,7 @@ def routed_stream(
             part13,
             part2,
             hfrag,
+            counters,
             out,
             num_experts,
             intermediate,

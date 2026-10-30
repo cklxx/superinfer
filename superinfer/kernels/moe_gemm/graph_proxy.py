@@ -7,7 +7,10 @@ by small kernels just before the call (hot in L2).
 
     python superinfer/kernels/moe_gemm/graph_proxy.py --case 36:21 --impl ring
 
-Prints the graph replay time per layer minus that of a copies-only graph. For
+Prints the graph replay time per layer minus that of a copies-only graph.
+``--save FILE`` / ``--compare FILE`` store / bitwise-compare every layer's
+output of one replay: layers have their own inputs and share the scratch, so
+a reduction that reads a partial too early or a stale one shows up. For
 per-kernel durations and gaps, run it under
 ``nsys profile -t cuda --cuda-graph-trace=node`` and read the export with a
 dock_calls-style readout (kernel names as in the dock).
@@ -35,6 +38,8 @@ def main():
     parser.add_argument("--layers", type=int, default=40)
     parser.add_argument("--num-experts", type=int, default=64)
     parser.add_argument("--replays", type=int, default=50)
+    parser.add_argument("--save")
+    parser.add_argument("--compare")
     args = parser.parse_args()
     spec = importlib.util.spec_from_file_location(
         "moe_gemm_bench", os.path.join(HERE, "../../bench/moe_gemm_bench.py")
@@ -78,12 +83,12 @@ def main():
     ids = torch.empty_like(routes[0][0])
     weights = torch.empty_like(routes[0][1])
     x = torch.randn(tokens, bench.HIDDEN, device=device).bfloat16()
-    bufs = [torch.empty_like(x) for _ in range(2)]
+    bufs = [torch.empty_like(x) for _ in range(args.layers)]
 
     def run(with_moe):
         cur = x
         for i, fn in enumerate(fns):
-            nxt = bufs[i % 2]
+            nxt = bufs[i]
             # Kernels, not memcpy nodes, like the router before a real call.
             torch.add(routes[i][0], 0, out=ids)
             torch.add(routes[i][1], 0, out=weights)
@@ -110,11 +115,21 @@ def main():
                 torch.accelerator.synchronize()
                 samples.append(start.elapsed_time(end) * 1e3 / args.layers)
             times[with_moe] = statistics.median(samples)
+            if with_moe:
+                outs = torch.stack(bufs).cpu()
     print(
         f"MEASURED {torch.cuda.get_device_name()}: {args.impl} {args.case} "
         f"{args.layers} layers, E={E}: {times[True] - times[False]:.1f} us/layer "
         f"in-graph (graph {times[True]:.1f}, copies-only {times[False]:.1f})"
     )
+    if args.save:
+        torch.save(outs, args.save)
+    if args.compare:
+        same = torch.equal(outs, torch.load(args.compare))
+        print(
+            f"GRAPH-PROXY-COMPARE {'PASS' if same else 'FAIL'}: {args.layers} "
+            f"layers bitwise {'equal' if same else 'different'}"
+        )
 
 
 if __name__ == "__main__":

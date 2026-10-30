@@ -47,6 +47,9 @@
 #ifndef SI_STAGES2
   #define SI_STAGES2 7
 #endif
+#ifndef SI_EARLY  // 1: act / sum warps start as their units' partials land
+  #define SI_EARLY 0
+#endif
 #ifndef SI_XFIRST  // 1: stage x before the ring prefill, not after it
   #define SI_XFIRST 0
 #endif
@@ -70,6 +73,10 @@ constexpr int kPieces = 4;  // pieces of a unit the sums load at once
 constexpr int kMaxTopK = 8;
 constexpr int kMaxSlots = 64;
 constexpr int kMaxExperts = 1024;
+// SI_EARLY counters: [expert slot][gate/up pair] for W13, then [64-row block]
+// for W2.
+constexpr int kDone2 = kMaxSlots * kPairs;
+constexpr int kCounters = kDone2 + 128;
 
 // SI_MOE_DIAG=SI_STAMPS: per streaming warp [0] globaltimer start,
 // [1] globaltimer streaming start, [2] globaltimer end, [3] smid, [4] items.
@@ -119,6 +126,35 @@ __device__ __forceinline__ int range_start(int w, int total, int warps) {
 }
 __device__ __forceinline__ int range_owner(int i, int total, int warps) {
   return int((uint32_t(i + 1) * uint32_t(warps) - 1) / uint32_t(total));
+}
+// Ranges touching unit u (items [u * len, (u + 1) * len)): partials it has.
+__device__ __forceinline__ int unit_ranges(int u, int len, int total,
+                                           int warps) {
+  return range_owner(u * len + len - 1, total, warps) -
+         range_owner(u * len, total, warps) + 1;
+}
+
+// SI_EARLY: a ring warp counts each unit partial once all its lanes' stores
+// are visible; a reduction warp waits for its units' counts instead of the
+// whole ring grid.
+__device__ __forceinline__ void count_partial(int* c) {
+  __threadfence();
+  __syncwarp();
+  if ((threadIdx.x & 31) == 0) atomicAdd(c, 1);
+}
+__device__ __forceinline__ void wait_count(const int* c, int want) {
+  if ((threadIdx.x & 31) == 0) {
+    for (;;) {
+      int v;
+      asm volatile("ld.acquire.gpu.global.s32 %0, [%1];"
+                   : "=r"(v)
+                   : "l"(c)
+                   : "memory");
+      if (v >= want) break;
+      __nanosleep(256);
+    }
+  }
+  __syncwarp();
 }
 
 // One K group of a warp's ring: what lane l copied, read back by lane l only,
@@ -219,7 +255,7 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
              const Id* __restrict__ topk_ids, int slots, int tokens, int hidden,
              int num_experts, const uint4* __restrict__ w13,
              const uint2* __restrict__ s13, int n_pad, float* __restrict__ part,
-             int unit_slots) {
+             int unit_slots, int* __restrict__ counters) {
   static_assert(kS >= 2, "ring needs two stages");
   STAMP(const unsigned long long t_start = gtimer();)
   pdl_trigger();
@@ -329,6 +365,10 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
 #endif
     if (++grp == kChunkGroups || i == end - 1) {
       store_partial(piece, acc, f0, f1);
+      if constexpr (SI_EARLY) {
+        const int unit = i / kChunkGroups;
+        count_partial(counters + unit / kNb13 * kPairs + unit % kNb13 % kPairs);
+      }
       piece += kPartial;
       grp = 0;
 #pragma unroll
@@ -348,7 +388,7 @@ __global__ void __launch_bounds__(kThreads)
     w13_act(const Id* __restrict__ topk_ids, int slots, int tokens,
             int num_experts, const float* __restrict__ part, int warps13,
             int unit_slots, float limit, float hscale,
-            __half2* __restrict__ hfrag) {
+            __half2* __restrict__ hfrag, int* __restrict__ counters) {
   pdl_trigger();
   __shared__ Union u;
   const int num_union = build_union(u, topk_ids, slots, num_experts);
@@ -356,10 +396,21 @@ __global__ void __launch_bounds__(kThreads)
   const int t = item % kMaxTokens, pair = item / kMaxTokens % kPairs;
   const int d = item / (kMaxTokens * kPairs);
   if (d >= num_union || t >= tokens) return;
-  pdl_wait();
   const int lane = threadIdx.x % 32;
   const int total = num_union * kNb13 * kChunkGroups;
   const int gate = d * kNb13 + pair, up = gate + kPairs;
+  if constexpr (SI_EARLY) {
+    // W2 counts only after its wait on this grid.
+    if (item == 0)
+      for (int b = lane; b < kCounters - kDone2; b += 32)
+        counters[kDone2 + b] = 0;
+    const int ranges = min(warps13, total);
+    wait_count(counters + d * kPairs + pair,
+               kChunks * (unit_ranges(gate, kChunkGroups, total, ranges) +
+                          unit_ranges(up, kChunkGroups, total, ranges)));
+  } else {
+    pdl_wait();
+  }
   const int off = t * kFragRows / 2 + lane;
   Partials chunk[kChunks];
   PieceSum gs[kChunks], us[kChunks];
@@ -399,8 +450,8 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     w2_ring(const Id* __restrict__ topk_ids, int slots, int num_experts,
             const uint4* __restrict__ w2, const uint2* __restrict__ s2,
             int k_pad, const uint4* __restrict__ hfrag,
-            float* __restrict__ part, int unit_slots, int hidden,
-            float yscale) {
+            float* __restrict__ part, int unit_slots, int hidden, float yscale,
+            int* __restrict__ counters) {
   static_assert(kS >= 2, "ring needs two stages");
   STAMP(const unsigned long long t_start = gtimer();)
   pdl_trigger();
@@ -462,6 +513,11 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     advance();
   }
   pdl_wait();
+  if constexpr (SI_EARLY) {
+    // Every act warp is past its wait: reset the W13 counts for the next call.
+    if (wi == 0)
+      for (int c = lane; c < kDone2; c += 32) counters[c] = 0;
+  }
 #pragma unroll
   for (int j = 0; j < kS - 1; ++j) {
     const int i = begin + j, unit = i / kInterGroups;
@@ -507,6 +563,8 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
 #endif
     if (++grp == kInterGroups || i == end - 1) {
       store_partial(piece, acc, yscale, yscale);
+      if constexpr (SI_EARLY)
+        count_partial(counters + kDone2 + i / kInterGroups % n_blocks);
       piece += kPartial;
       grp = 0;
 #pragma unroll
@@ -524,16 +582,25 @@ __global__ void __launch_bounds__(kThreads)
     w2_sum(const float* __restrict__ topk_weights,
            const Id* __restrict__ topk_ids, int top_k, int tokens,
            int num_experts, const float* __restrict__ part, int warps2,
-           int unit_slots, __nv_bfloat16* __restrict__ out, int hidden) {
+           int unit_slots, __nv_bfloat16* __restrict__ out, int hidden,
+           int* __restrict__ counters) {
   __shared__ Union u;
   const int num_union = build_union(u, topk_ids, tokens * top_k, num_experts);
   const int n_blocks = hidden / kFragRows;
   const int item = blockIdx.x * kWarps + threadIdx.x / 32;
   const int t = item % kMaxTokens, nb = item / kMaxTokens;
   if (nb >= n_blocks || t >= tokens) return;
-  pdl_wait();
   const int lane = threadIdx.x % 32;
   const int total = num_union * n_blocks * kInterGroups;
+  if constexpr (SI_EARLY) {
+    const int ranges = min(warps2, total);
+    int want = 0;
+    for (int d = lane; d < num_union; d += 32)
+      want += unit_ranges(d * n_blocks + nb, kInterGroups, total, ranges);
+    wait_count(counters + kDone2 + nb, __reduce_add_sync(~0u, want));
+  } else {
+    pdl_wait();
+  }
   const Partials ys = {part, kInterGroups, total, min(warps2, total),
                        unit_slots};
   const int off = t * kFragRows / 2 + lane;
@@ -581,9 +648,9 @@ int unit_slots(int64_t total_max, int warps, int unit_len) {
 void forward(torch::Tensor x, torch::Tensor topk_weights,
              torch::Tensor topk_ids, torch::Tensor w13, torch::Tensor s13,
              torch::Tensor w2, torch::Tensor s2, torch::Tensor part13,
-             torch::Tensor part2, torch::Tensor hfrag, torch::Tensor out,
-             int64_t num_experts, int64_t inter, double limit, int64_t grid13,
-             int64_t grid2, bool pdl) {
+             torch::Tensor part2, torch::Tensor hfrag, torch::Tensor counters,
+             torch::Tensor out, int64_t num_experts, int64_t inter,
+             double limit, int64_t grid13, int64_t grid2, bool pdl) {
   const int tokens = x.size(0), hidden = x.size(1), top_k = topk_ids.size(1);
   TORCH_CHECK(x.scalar_type() == at::kBFloat16 &&
               out.scalar_type() == at::kBFloat16);
@@ -623,6 +690,10 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
               int64_t(kChunks) * warps13 * slots13 * kPartial);
   TORCH_CHECK(part2.numel() >= int64_t(warps2) * slots2 * kPartial);
   TORCH_CHECK(hfrag.numel() >= int64_t(kMaxSlots) * kInterGroups * 32 * 8);
+  // Zero before the first call; each call leaves them zero (SI_EARLY).
+  TORCH_CHECK(counters.scalar_type() == at::kInt &&
+              counters.numel() >= kCounters &&
+              hidden / kFragRows <= kCounters - kDone2);
   // |h| < limit^2: the largest power of two keeping it below 2^14 in fp16.
   const float hscale = std::ldexp(
       1.f, 14 - int(std::ceil(std::log2(std::max(1.0, limit * limit)))));
@@ -651,6 +722,15 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
   const int sum_grid = hidden / kFragRows * kMaxTokens / kWarps;
   const float* part13_ptr = part13.data_ptr<float>();
   const float* part2_ptr = part2.data_ptr<float>();
+  int* counters_ptr = counters.data_ptr<int>();
+  // SI_EARLY: act / sum CTAs share SMs with ring CTAs, so give every kernel
+  // the same carveout; differing ones keep them off each other's SMs.
+  auto carveout = [](auto* kernel) {
+    if constexpr (SI_EARLY)
+      C10_CUDA_CHECK(cudaFuncSetAttribute(
+          kernel, cudaFuncAttributePreferredSharedMemoryCarveout,
+          cudaSharedmemCarveoutMaxShared));
+  };
 
   auto launch = [&](auto* ids) {
     using Id = std::remove_cv_t<std::remove_pointer_t<decltype(ids)>>;
@@ -662,30 +742,36 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
         tokens, hidden, num_experts,
         reinterpret_cast<const uint4*>(w13.data_ptr()),
         reinterpret_cast<const uint2*>(s13.data_ptr()), n_pad,
-        part13.data_ptr<float>(), slots13);
+        part13.data_ptr<float>(), slots13, counters_ptr);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
+    carveout(k13);
+    carveout(w13_act<Id>);
     cudaLaunchConfig_t c = config(act_grid);
     C10_CUDA_CHECK(cudaLaunchKernelEx(
         &c, w13_act<Id>, ids, slots, tokens, int(num_experts), part13_ptr,
         warps13, slots13, float(limit), hscale,
-        reinterpret_cast<__half2*>(hfrag.data_ptr())));
+        reinterpret_cast<__half2*>(hfrag.data_ptr()), counters_ptr));
     auto* k2 = w2_ring<Id, kStages2>;
+    carveout(k2);
+    carveout(w2_sum<Id>);
     C10_CUDA_CHECK(cudaFuncSetAttribute(
         k2, cudaFuncAttributeMaxDynamicSharedMemorySize, kRing2Bytes));
     c = config(grid2);
     c.dynamicSmemBytes = kRing2Bytes;
-    C10_CUDA_CHECK(cudaLaunchKernelEx(
-        &c, k2, ids, slots, int(num_experts),
-        reinterpret_cast<const uint4*>(w2.data_ptr()),
-        reinterpret_cast<const uint2*>(s2.data_ptr()), k_pad,
-        reinterpret_cast<const uint4*>(hfrag.data_ptr()),
-        part2.data_ptr<float>(), slots2, hidden, 16384.f / hscale));
+    C10_CUDA_CHECK(
+        cudaLaunchKernelEx(&c, k2, ids, slots, int(num_experts),
+                           reinterpret_cast<const uint4*>(w2.data_ptr()),
+                           reinterpret_cast<const uint2*>(s2.data_ptr()), k_pad,
+                           reinterpret_cast<const uint4*>(hfrag.data_ptr()),
+                           part2.data_ptr<float>(), slots2, hidden,
+                           16384.f / hscale, counters_ptr));
     c = config(sum_grid);
     C10_CUDA_CHECK(cudaLaunchKernelEx(
         &c, w2_sum<Id>,
         static_cast<const float*>(topk_weights.data_ptr<float>()), ids, top_k,
         tokens, int(num_experts), part2_ptr, warps2, slots2,
-        reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), hidden));
+        reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), hidden,
+        counters_ptr));
   };
   if (topk_ids.scalar_type() == at::kInt)
     launch(static_cast<const int*>(topk_ids.data_ptr<int>()));
