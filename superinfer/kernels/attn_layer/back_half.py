@@ -164,9 +164,6 @@ class _Workspace:
             MAX_TOKENS * (HEAD_DIM + I_DIM), dtype=torch.bfloat16, device=device
         )
         self.counters = torch.zeros(64, dtype=torch.int32, device=device)
-        # the side-stream indexer kernel's own q_lora / index q and counters
-        self.side_bf16 = torch.empty_like(self.bf16)
-        self.side_counters = torch.zeros(64, dtype=torch.int32, device=device)
 
 
 @cache
@@ -289,10 +286,11 @@ def launch(
     step's compressed record before the compressed MLA reads, and its index
     key.
 
-    ``phase`` splits a compressed layer around a side-stream indexer: 1 runs
-    up to the SWA MLA tasks, 2 the compressed MLA tasks through wo_b, 3 (with
-    ``index``, on the side stream) only the indexer, into ``compressed``'s
-    top-k. ``grid`` caps the CTAs (0: one a SM; phase 3 needs it)."""
+    ``phase`` splits a C1i layer around a side-stream indexer: 1 (with
+    ``index``) runs up to the index q and the SWA MLA tasks, 3 (with ``index``,
+    on a side stream, beside or after 1) the candidate scoring and top 512 into
+    ``compressed``'s top-k, then 2 the compressed MLA tasks through wo_b.
+    ``grid`` caps the CTAs (0: one a SM; phase 3 needs it)."""
     t = (q if front is None else front[0]).shape[0]
     assert 1 <= t <= MAX_TOKENS
     ws = _workspace(swa_cache.device)
@@ -327,8 +325,8 @@ def launch(
         wa,
         wb,
         ws.f32,
-        ws.side_bf16 if phase == 3 else ws.bf16,
-        ws.side_counters if phase == 3 else ws.counters,
+        ws.bf16,
+        ws.counters,
         out,
         t,
         prof,
