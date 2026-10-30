@@ -1,0 +1,336 @@
+device 0: 27386 launch units, 282 anchors (graph1178)
+steps: 281, steady (< 1.5x median 9076.8 us): 271
+
+per step, median us (n steps):
+      9074.1  step (271)
+      7631.6  target GPU (271)
+       564.8  GPU idle (271)
+      1436.6  post-region GPU span (271)
+        79.0  post units (271)
+    -12820.3  host submits first post unit (rel E) (271)
+     -5400.5  host submits last post unit (rel E) (271)
+     -5427.1  host submits next target (rel E) (271)
+      6865.8  next target: GPU start - host submit (271)
+      9068.4  host step period (target submit to submit) (271)
+         0.0  host blocked in sync calls (271)
+
+GPU idle gaps by neighbours: total us/step, count/step, host-late share
+      84.9 us   8.90/step  late   2%  graph1178 -> vectorized_gather_kernel
+      48.3 us  11.34/step  late   0%  graph137 -> index_elementwise_kernel
+      28.7 us   7.63/step  late   0%  _compute_swa_indices_and_lens__2... -> vectorized_elementwise_kernel
+      27.6 us   9.51/step  late   0%  vectorized_elementwise_kernel -> vectorized_elementwise_kernel
+      22.5 us   7.79/step  late   0%  vectorized_elementwise_kernel -> _compute_swa_indices_and_lens__2...
+      11.7 us   2.88/step  late   1%  kernel -> vectorized_elementwise_kernel
+       9.4 us   1.99/step  late   0%  memcpy -> memcpy
+       7.9 us   0.99/step  late   2%  _gather_lookback_kernel -> graph1178
+       7.0 us   1.96/step  late   0%  vectorized_elementwise_kernel -> kernel
+       6.9 us   1.90/step  late   1%  sm90_paged_mqa_logits_metadata -> memcpy
+       6.9 us   1.95/step  late   1%  memcpy -> kernel
+       6.3 us   1.87/step  late   0%  _prepare_dflash_inputs_kernel -> _prepare_dflash_inputs_kernel
+       6.1 us   1.95/step  late   1%  unrolled_elementwise_kernel -> memcpy
+       4.9 us   0.88/step  late   0%  _prepare_dflash_inputs_kernel -> graph137
+       4.2 us   1.00/step  late   0%  nvjet_sm90_tst_256x8_64x6_2x1__20... -> ncclDevKernel_AllGather_RING_LL
+       3.9 us   0.98/step  late   1%  memcpy -> _ring_slot_mapping_kernel
+       3.8 us   0.97/step  late   0%  _token_request_mapping_kernel -> vectorized_elementwise_kernel
+       3.7 us   0.96/step  late   0%  humming -> rms_norm_kernel
+       3.7 us   0.93/step  late   0%  kernel -> unrolled_elementwise_kernel
+       3.6 us   0.86/step  late   0%  humming -> index_elementwise_kernel
+       3.6 us   0.97/step  late   0%  index_elementwise_kernel -> index_elementwise_kernel
+       3.6 us   0.94/step  late   0%  _insert_resampled_kernel -> _get_num_sampled_and_rejected__21...
+       3.5 us   0.96/step  late   0%  _combine_sampled_and_draft_tok_1... -> _gather_block_tables_kernel
+       3.5 us   0.96/step  late   0%  _expand_idx_mapping_kernel -> _prepare_pos_seq_lens_kernel
+       3.4 us   0.94/step  late   0%  _gather_draft_sampled_kernel -> vectorized_elementwise_kernel
+       3.4 us   0.97/step  late   2%  _ring_slot_mapping_kernel -> _gather_lookback_kernel
+       3.3 us   0.96/step  late   0%  _gather_block_tables_kernel -> _compute_slot_mappings_kernel
+       3.2 us   0.95/step  late   0%  _resample_kernel -> _insert_resampled_kernel
+       3.2 us   0.95/step  late   0%  _compute_local_logits_stats_ke_29... -> _rejection_kernel
+       3.2 us   0.94/step  late   0%  _rejection_kernel -> _resample_kernel
+       3.1 us   0.97/step  late   1%  memcpy -> unrolled_elementwise_kernel
+       3.1 us   0.85/step  late   0%  index_elementwise_kernel -> vectorized_elementwise_kernel
+       3.1 us   0.92/step  late   0%  ncclDevKernel_AllGather_RING_LL -> elementwise_kernel
+       3.0 us   0.93/step  late   0%  rms_norm_kernel -> memcpy
+       2.9 us   0.93/step  late   0%  elementwise_kernel -> _gather_draft_sampled_kernel
+       2.8 us   0.96/step  late   0%  _compute_slot_mappings_kernel -> memcpy
+       2.6 us   0.94/step  late   0%  _prepare_pos_seq_lens_kernel -> _combine_sampled_and_draft_tok_1...
+       2.6 us   0.94/step  late   0%  vectorized_gather_kernel -> nvjet_sm90_tst_256x8_64x6_2x1__20...
+       2.6 us   0.92/step  late   0%  memcpy -> _prepare_dflash_inputs_kernel
+       2.6 us   0.91/step  late   0%  vectorized_elementwise_kernel -> memcpy
+       2.5 us   1.00/step  late   0%  memcpy -> _expand_idx_mapping_kernel
+       2.5 us   0.83/step  late   0%  vectorized_elementwise_kernel -> _compute_local_logits_stats_ke_29...
+       2.5 us   0.97/step  late   0%  memcpy -> _token_request_mapping_kernel
+       2.4 us   0.79/step  late   0%  _get_num_sampled_and_rejected__21... -> _post_update_kernel
+       1.2 us   0.30/step  late   0%  CatArrayBatchedCopy_vectorized -> humming
+
+graph1: 12 launches, median span 1.2 us, kernel busy 1.5 us/launch
+  first   us/launch  calls/launch  kernel
+      0        0.29          0.08  elementwise_kernel
+      0        0.12          0.08  vectorized_gather_kernel
+      0        0.33          0.17  index_elementwise_kernel
+      0        0.42          0.42  memcpy
+      0        0.07          0.08  unrolled_elementwise_kernel
+      0        0.19          0.08  rms_norm_kernel
+      0        0.10          0.08  vectorized_elementwise_kernel
+
+graph1178: 271 launches, median span 7631.6 us, kernel busy 11358.9 us/launch
+  first   us/launch  calls/launch  kernel
+      0        2.02          1.00  vocab_parallel_embedding_kernel
+      1       39.75          4.00  oneshotAllreduceFusionKernel
+      2      159.85        131.00  vectorized_elementwise_kernel
+      5        4.49          1.00  _hash_ids_kernel
+      6       12.07          2.00  _engram_lookup_kernel
+      7       14.57          5.00  elementwise_kernel
+      8      504.45         83.00  mhc_pre_big_fuse_with_norm_til_3...
+     10      707.67         80.00  sm90_tf32_hc_prenorm_gemm_impl
+     11     2189.21         40.00  back_half_kernel
+     13      100.04         77.00  kernel_cutlass_kernel_vllmmode_24...
+     14      369.58         77.00  kernel_cutlass_kernel_vllmmode_25...
+     15      197.48         40.00  kernel_cutlass_kernel_vllmmode_22...
+     17     1400.61        106.00  humming
+     18      178.50         40.00  _dsv4_topk_kernel
+     21       60.95         40.00  unrolled_elementwise_kernel
+     22       74.81         40.00  index_elementwise_kernel
+     23      104.58         43.00  reduce_kernel
+     25       96.21         40.00  act_and_mul_kernel
+     26      103.98         40.00  indexFuncSmallIndex
+     28     1352.83         40.00  w13_ring
+     29     1175.96         40.00  w13_act
+     30     1019.64         40.00  w2_ring
+     31      513.78         40.00  w2_sum
+     34       14.26          3.00  mhc_post_tilelang_kernel
+     35       47.25          4.00  ncclDevKernel_AllGather_RING_LL
+     40        7.75          2.00  _fused_engram_post_wkv_kernel
+     68       33.43          4.00  nvjet_sm90_tss_64x8_64x16_4x1__26...
+     69       54.09          8.00  nvjet_sm90_tst_64x8_64x16_1x1__27...
+     71       25.45         12.00  splitKreduce_kernel
+     74       13.18          8.00  kernel
+     76       27.62          4.00  _fused_save_compress_norm_kern_9...
+     77       23.54          8.00  fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel
+     78       10.31          4.00  _rope_quant_insert_kernel
+     79       12.62          4.00  nvjet_sm90_tst_8x64_64x16_4x1__28...
+     80       10.44          4.00  _indexer_k_norm_rope_quant_sto_11...
+     82       13.69          8.00  kernel_cutlass_device_kernel_t_12...
+     84      323.44          8.00  sm90_fp8_paged_mqa_logits
+     85      154.04          8.00  cooperative_topk_cs8
+    593        5.37          1.00  _block_scores_kernel
+    594        0.82          1.00  fill
+    595        5.41          2.00  memset
+    597       12.57          4.00  computeBlockDigitCounts
+    598       15.61          4.00  computeDigitCumSum
+    599       12.06          4.00  computeBlockwiseWithinKCounts
+    609        2.00          1.00  computeBlockwiseKthCounts
+    610        1.92          2.00  DeviceScanByKeyInitKernel
+    611        6.78          2.00  DeviceScanByKeyKernel
+    614        6.05          1.00  gatherTopK
+    615       22.43          1.00  radixSortKVInPlace
+    616        1.00          1.00  _store_candidates_kernel
+    728       37.40          4.00  _candidate_flags_kernel
+    729       64.73          4.00  _mask_candidates_kernel
+   1171        6.93          5.00  memcpy
+   1172        1.47          1.00  _hc_head_reduce_store_kernel
+   1173        2.25          1.00  rms_norm_kernel
+
+graph137: 252 launches, median span 834.5 us, kernel busy 841.2 us/launch
+  first   us/launch  calls/launch  kernel
+      0       87.23          9.00  humming
+      1        8.01          4.00  rms_norm_kernel
+      2        6.84          3.00  fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel
+      9       26.21         20.00  vectorized_elementwise_kernel
+     10        3.56          3.00  _token_request_mapping_kernel
+     11        5.60          3.00  kernel
+     18        2.00          1.00  vocab_parallel_embedding_kernel
+     19       38.39          7.00  oneshotAllreduceFusionKernel
+     20        5.58          2.00  elementwise_kernel
+     21        7.54          1.00  sm90_tf32_hc_prenorm_gemm_impl
+     22       31.27          6.00  mhc_pre_big_fuse_with_norm_til_3...
+     23      141.45          3.00  back_half_kernel
+     25       29.17          5.00  mhc_fused_tilelang_kernel
+     27       11.92          3.00  kernel_cutlass_kernel_vllmmode_22...
+     29       10.41          3.00  topkGatingSoftplusSqrt
+     31        6.22          5.00  unrolled_elementwise_kernel
+     32        7.98          3.00  act_and_mul_kernel
+     33        7.35          4.00  index_elementwise_kernel
+     34       31.65          8.00  reduce_kernel
+     37        5.46          3.00  indexFuncSmallIndex
+     38       61.70          3.00  w13_act_kernel
+     39       61.17          3.00  w2_sum_kernel
+     84        3.41          1.00  mhc_post_tilelang_kernel
+     85        1.43          1.00  _hc_head_reduce_store_kernel
+     86        1.49          1.00  vectorized_gather_kernel
+     88       81.73          1.00  nvjet_sm90_tst_256x8_64x6_2x1__20...
+     89       15.11          1.00  ncclDevKernel_AllGather_RING_LL
+     92       11.03          5.00  indexSelectSmallIndex
+     93        7.68          5.00  memset
+     94       91.37          5.00  nvjet_sm90_tst_128x8_64x12_2x1_23...
+     97       16.38          5.00  _gumbel_sample_kernel
+     99        8.82          5.00  _scatter_gather_elementwise_kernel
+    100        6.06          5.00  memcpy
+
+step at 21128329061: unit, GPU start/end, host API start/end (us rel target GPU start)
+        0.0    7498.8    -6964.8   -5441.8  graph1178
+     7506.0    7507.5    -5279.8   -5263.9  vectorized_gather_kernel
+     7510.0    7595.1    -5167.3   -5155.8  nvjet_sm90_tst_256x8_64x6_2x1__20...
+     7598.4    7614.6    -5037.3   -5028.7  ncclDevKernel_AllGather_RING_LL
+     7618.7    7622.0    -4978.5   -4970.7  elementwise_kernel
+     7624.6    7628.3    -4880.5   -4874.0  _gather_draft_sampled_kernel
+     7630.9    7632.1    -4785.6   -4773.7  vectorized_elementwise_kernel
+     7634.9    7653.5    -4654.1   -4647.5  _compute_local_logits_stats_ke_29...
+     7656.7    7664.1    -4575.3   -4569.8  _rejection_kernel
+     7667.2    7694.2    -4514.6   -4509.0  _resample_kernel
+     7697.9    7701.4    -4485.0   -4479.6  _insert_resampled_kernel
+     7704.4    7707.9    -4430.3   -4423.9  _get_num_sampled_and_rejected__21...
+     7710.6    7716.3    -4239.4   -4232.0  _post_update_kernel
+     7710.9    7714.2    -4325.3   -4311.3  memcpy
+     7719.4    7721.2    -4160.6   -4152.1  CatArrayBatchedCopy_vectorized
+     7719.9    7722.3    -4294.8   -4290.5  memcpy
+     7725.2    7759.5    -3982.6   -3970.2  humming
+     7763.6    7765.9    -3911.7   -3903.7  rms_norm_kernel
+     7769.3    7770.6    -3880.9   -3866.4  memcpy
+     7773.6    7783.0    -3745.0   -3736.9  _prepare_dflash_inputs_kernel
+     7787.2    7795.3    -3673.0   -3667.6  _prepare_dflash_inputs_kernel
+     7798.6    7807.7    -3617.1   -3607.6  _prepare_dflash_inputs_kernel
+     7812.9    8642.9    -3571.6   -3325.1  graph137
+     8651.9    8654.1    -3279.9   -3270.8  index_elementwise_kernel
+     8658.8    8660.6    -3247.3   -3241.8  index_elementwise_kernel
+     8663.5    8664.4     -650.7    -635.6  vectorized_elementwise_kernel
+     8667.3    8669.4     -547.1    -532.7  memcpy
+     8673.6    8676.3     -440.0    -433.2  memcpy
+     8682.6    8684.8     -397.3    -391.8  memcpy
+     8687.3    8688.3     -321.9    -310.9  _expand_idx_mapping_kernel
+     8692.4    8693.9     -276.6    -265.4  _prepare_pos_seq_lens_kernel
+     8696.8    8700.0     -220.7    -213.7  _combine_sampled_and_draft_tok_1...
+     8703.1    8714.1     -158.8    -152.8  _gather_block_tables_kernel
+     8718.6    8721.4      -95.9     -90.3  _compute_slot_mappings_kernel
+     8724.4    8727.2      -25.9     -17.8  memcpy
+     8729.8    8730.9       82.0      89.5  _token_request_mapping_kernel
+     8733.1    8734.1      117.3     125.0  vectorized_elementwise_kernel
+     8736.4    8737.3      137.9     143.8  vectorized_elementwise_kernel
+     8740.5    8742.8      246.3     252.6  _compute_swa_indices_and_lens__2...
+     8746.7    8747.8      337.7     344.0  vectorized_elementwise_kernel
+     8750.0    8750.8      355.9     360.3  vectorized_elementwise_kernel
+     8754.5    8756.6      424.2     429.1  _compute_swa_indices_and_lens__2...
+     8761.0    8762.0      489.4     495.4  vectorized_elementwise_kernel
+     8764.7    8765.6      504.1     509.0  vectorized_elementwise_kernel
+     8768.4    8770.2      568.0     576.9  _compute_swa_indices_and_lens__2...
+     8774.6    8775.6      630.3     635.8  vectorized_elementwise_kernel
+     8778.5    8779.3      644.4     648.1  vectorized_elementwise_kernel
+     8782.2    8784.3      701.4     706.2  _compute_swa_indices_and_lens__2...
+     8786.9    8787.9      756.2     761.7  vectorized_elementwise_kernel
+     8790.7    8791.6      769.8     774.4  vectorized_elementwise_kernel
+     8795.7    8797.4      827.3     832.3  _compute_swa_indices_and_lens__2...
+     8799.6    8800.5      880.7     886.3  vectorized_elementwise_kernel
+     8803.8    8804.7      894.6     899.0  vectorized_elementwise_kernel
+     8807.5    8809.3      949.2     953.7  _compute_swa_indices_and_lens__2...
+     8813.4    8814.4      999.8    1005.1  vectorized_elementwise_kernel
+     8817.4    8818.2     1013.4    1017.9  vectorized_elementwise_kernel
+     8821.5    8823.3     1068.2    1073.3  _compute_swa_indices_and_lens__2...
+     8826.1    8827.0     1125.0    1131.0  vectorized_elementwise_kernel
+     8829.3    8830.1     1140.0    1144.3  vectorized_elementwise_kernel
+     8833.1    8835.0     1212.1    1218.5  _compute_swa_indices_and_lens__2...
+     8839.1    8840.5     1272.1    1279.1  vectorized_elementwise_kernel
+     8843.2    8844.0     1289.2    1294.7  vectorized_elementwise_kernel
+     8847.9    8849.6     1347.8    1353.6  kernel
+     8853.9    8854.7     1369.9    1376.4  vectorized_elementwise_kernel
+     8857.9    8859.6     1416.8    1421.1  kernel
+     8864.0    8864.9     1446.4    1452.6  unrolled_elementwise_kernel
+     8867.8    8868.9     1466.5    1480.8  memcpy
+     8871.1    8875.7     1577.6    1583.8  kernel
+     8879.9    8880.8     1596.3    1601.3  vectorized_elementwise_kernel
+     8882.2    8883.5     1622.1    1634.5  vectorized_elementwise_kernel
+     8884.2    8886.7     1685.0    1692.8  sm90_paged_mqa_logits_metadata
+     8890.7    8891.6     1704.9    1715.6  memcpy
+     8894.7    8895.5     1758.2    1763.6  unrolled_elementwise_kernel
+     8898.3    8899.3     1773.8    1780.1  memcpy
+     8902.1    8906.6     1862.7    1868.4  kernel
+     8910.2    8911.0     1880.7    1885.8  vectorized_elementwise_kernel
+     8911.6    8914.3     1923.5    1928.7  sm90_paged_mqa_logits_metadata
+     8916.7    8917.5     1937.7    1945.9  memcpy
+     8920.7    8922.0     2006.2    2011.7  _ring_slot_mapping_kernel
+     8925.0    8928.5     2052.2    2057.0  _gather_lookback_kernel
+     8933.5   16590.4     2073.0    3574.6  graph1178
+
+step at 21137262534: unit, GPU start/end, host API start/end (us rel target GPU start)
+        0.0    7656.9    -6860.5   -5358.9  graph1178
+     7664.1    7665.6    -5194.1   -5177.7  vectorized_gather_kernel
+     7668.3    7752.2    -5096.0   -5085.5  nvjet_sm90_tst_256x8_64x6_2x1__20...
+     7756.7    7771.5    -4965.5   -4956.6  ncclDevKernel_AllGather_RING_LL
+     7775.5    7779.0    -4908.2   -4900.3  elementwise_kernel
+     7781.9    7786.0    -4805.1   -4798.4  _gather_draft_sampled_kernel
+     7788.0    7789.1    -4710.3   -4701.9  vectorized_elementwise_kernel
+     7792.8    7810.9    -4581.7   -4574.3  _compute_local_logits_stats_ke_29...
+     7813.2    7820.1    -4500.5   -4494.8  _rejection_kernel
+     7824.4    7849.6    -4439.9   -4434.6  _resample_kernel
+     7852.7    7856.8    -4410.5   -4405.4  _insert_resampled_kernel
+     7859.4    7863.0    -4355.9   -4350.0  _get_num_sampled_and_rejected__21...
+     7866.0    7871.6    -4160.8   -4153.2  _post_update_kernel
+     7867.7    7870.3    -4205.0   -4204.7  memcpy
+     7874.9    7876.7    -4081.7   -4073.0  CatArrayBatchedCopy_vectorized
+     7875.1    7878.0    -4192.4   -4192.2  memcpy
+     7880.2    7916.1    -3903.1   -3895.0  humming
+     7919.6    7922.1    -3837.7   -3830.1  rms_norm_kernel
+     7925.1    7926.3    -3807.3   -3793.0  memcpy
+     7927.5    7936.6    -3671.4   -3664.2  _prepare_dflash_inputs_kernel
+     7939.6    7948.2    -3601.9   -3596.6  _prepare_dflash_inputs_kernel
+     7950.6    7958.9    -3545.7   -3540.8  _prepare_dflash_inputs_kernel
+     7964.0    8810.4    -3503.3   -3249.8  graph137
+     8816.1    8818.1    -3204.5   -3195.3  index_elementwise_kernel
+     8822.3    8824.2    -3172.3   -3166.1  index_elementwise_kernel
+     8829.2    8831.1     -603.8    -587.8  memcpy
+     8833.8    8835.7     -522.9    -503.8  _zero_kv_blocks_kernel
+     8839.5    8841.6     -432.5    -424.2  memcpy
+     8844.3    8852.3     -382.3    -372.4  _apply_write_kernel
+     8855.5    8856.4     -289.3    -280.6  vectorized_elementwise_kernel
+     8858.4    8861.3     -215.9    -208.9  memcpy
+     8866.9    8868.5     -139.6    -133.5  memcpy
+     8874.0    8875.9     -100.7     -95.4  memcpy
+     8878.5    8879.4      -41.1     -32.8  _expand_idx_mapping_kernel
+     8883.7    8885.0       -1.2       5.0  _prepare_pos_seq_lens_kernel
+     8887.0    8891.5       48.6      54.6  _combine_sampled_and_draft_tok_1...
+     8894.7    8905.6      107.0     112.7  _gather_block_tables_kernel
+     8909.7    8912.5      168.2     176.8  _compute_slot_mappings_kernel
+     8915.0    8917.4      261.3     269.7  memcpy
+     8920.2    8921.3      374.3     382.7  _token_request_mapping_kernel
+     8925.5    8926.5      410.3     418.2  vectorized_elementwise_kernel
+     8929.6    8930.5      432.4     438.7  vectorized_elementwise_kernel
+     8933.1    8935.2      519.4     525.2  _compute_swa_indices_and_lens__2...
+     8939.9    8941.0      603.9     610.7  vectorized_elementwise_kernel
+     8943.7    8944.5      621.5     626.2  vectorized_elementwise_kernel
+     8947.1    8948.8      691.1     695.9  _compute_swa_indices_and_lens__2...
+     8953.3    8954.3      756.6     762.2  vectorized_elementwise_kernel
+     8957.0    8957.9      771.3     775.6  vectorized_elementwise_kernel
+     8961.4    8963.4      833.3     838.2  _compute_swa_indices_and_lens__2...
+     8967.1    8968.1      889.1     898.5  vectorized_elementwise_kernel
+     8971.2    8972.0      907.1     911.1  vectorized_elementwise_kernel
+     8974.9    8976.7      964.8     972.6  _compute_swa_indices_and_lens__2...
+     8979.1    8980.1     1020.9    1026.5  vectorized_elementwise_kernel
+     8982.6    8983.4     1035.2    1039.4  vectorized_elementwise_kernel
+     8985.9    8987.6     1090.0    1095.2  _compute_swa_indices_and_lens__2...
+     8991.9    8992.9     1141.2    1146.3  vectorized_elementwise_kernel
+     8995.9    8996.8     1154.8    1158.9  vectorized_elementwise_kernel
+     8999.5    9001.3     1206.3    1210.5  _compute_swa_indices_and_lens__2...
+     9005.8    9006.8     1274.6    1281.5  vectorized_elementwise_kernel
+     9009.7    9010.5     1291.3    1295.7  vectorized_elementwise_kernel
+     9014.1    9016.1     1346.2    1351.1  _compute_swa_indices_and_lens__2...
+     9020.1    9021.1     1396.9    1402.7  vectorized_elementwise_kernel
+     9023.9    9024.8     1410.7    1415.0  vectorized_elementwise_kernel
+     9028.0    9030.0     1464.3    1469.7  _compute_swa_indices_and_lens__2...
+     9034.1    9035.5     1515.5    1524.1  vectorized_elementwise_kernel
+     9038.1    9039.1     1534.3    1539.2  vectorized_elementwise_kernel
+     9041.7    9043.4     1590.3    1595.9  kernel
+     9048.4    9049.2     1612.5    1617.4  vectorized_elementwise_kernel
+     9052.0    9053.7     1657.4    1661.8  kernel
+     9058.0    9058.9     1687.1    1693.1  unrolled_elementwise_kernel
+     9061.6    9062.6     1706.4    1720.5  memcpy
+     9065.5    9070.0     1816.1    1822.6  kernel
+     9074.4    9075.3     1850.1    1856.9  vectorized_elementwise_kernel
+     9079.8    9081.2     1879.6    1885.3  vectorized_elementwise_kernel
+     9081.8    9084.4     1935.3    1941.1  sm90_paged_mqa_logits_metadata
+     9088.2    9089.2     1952.8    1965.2  memcpy
+     9091.4    9092.2     2009.1    2014.8  unrolled_elementwise_kernel
+     9094.6    9095.6     2025.0    2031.6  memcpy
+     9098.5    9102.9     2118.1    2124.3  kernel
+     9106.8    9107.7     2136.3    2144.5  vectorized_elementwise_kernel
+     9108.4    9111.0     2180.7    2185.7  sm90_paged_mqa_logits_metadata
+     9115.3    9116.1     2194.6    2203.1  memcpy
+     9119.4    9120.5     2284.8    2292.1  _ring_slot_mapping_kernel
+     9122.9    9127.1     2333.4    2338.9  _gather_lookback_kernel
+     9131.5   16800.3     2354.8    3801.6  graph1178

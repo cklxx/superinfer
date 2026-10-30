@@ -1,0 +1,99 @@
+ALIGN-NODE PASS
+05:45:45 nsys NVIDIA Nsight Systems version 2026.3.2.476-263238834031v0
+05:45:45 synthetic: serve under nsys
+05:54:46 synthetic: start_profile (300 iterations)
+ http 200
+ http 200
+      4 SUPERINFER_MOE_GEMM dock took a call: moe_gemm.cu
+      3 SUPERINFER_MOE_GEMM dock took a call: stream.cu
+AL synthetic: 3.520 over 298 drafts in the profiled window
+D synthetic: 0 process logs
+device 0: 27386 launch units, 282 anchors (graph1178)
+steps: 281, steady (< 1.5x median 9076.8 us): 271
+
+per step, median us (n steps):
+      9074.1  step (271)
+      7631.6  target GPU (271)
+       564.8  GPU idle (271)
+      1436.6  post-region GPU span (271)
+        79.0  post units (271)
+    -12820.3  host submits first post unit (rel E) (271)
+     -5400.5  host submits last post unit (rel E) (271)
+     -5427.1  host submits next target (rel E) (271)
+      6865.8  next target: GPU start - host submit (271)
+      9068.4  host step period (target submit to submit) (271)
+         0.0  host blocked in sync calls (271)
+
+GPU idle gaps by neighbours: total us/step, count/step, host-late share
+      84.9 us   8.90/step  late   2%  graph1178 -> vectorized_gather_kernel
+      48.3 us  11.34/step  late   0%  graph137 -> index_elementwise_kernel
+      28.7 us   7.63/step  late   0%  _compute_swa_indices_and_lens__2... -> vectorized_elementwise_kernel
+      27.6 us   9.51/step  late   0%  vectorized_elementwise_kernel -> vectorized_elementwise_kernel
+      22.5 us   7.79/step  late   0%  vectorized_elementwise_kernel -> _compute_swa_indices_and_lens__2...
+      11.7 us   2.88/step  late   1%  kernel -> vectorized_elementwise_kernel
+       9.4 us   1.99/step  late   0%  memcpy -> memcpy
+       7.9 us   0.99/step  late   2%  _gather_lookback_kernel -> graph1178
+       7.0 us   1.96/step  late   0%  vectorized_elementwise_kernel -> kernel
+       6.9 us   1.90/step  late   1%  sm90_paged_mqa_logits_metadata -> memcpy
+       6.9 us   1.95/step  late   1%  memcpy -> kernel
+       6.3 us   1.87/step  late   0%  _prepare_dflash_inputs_kernel -> _prepare_dflash_inputs_kernel
+       6.1 us   1.95/step  late   1%  unrolled_elementwise_kernel -> memcpy
+       4.9 us   0.88/step  late   0%  _prepare_dflash_inputs_kernel -> graph137
+       4.2 us   1.00/step  late   0%  nvjet_sm90_tst_256x8_64x6_2x1__20... -> ncclDevKernel_AllGather_RING_LL
+       3.9 us   0.98/step  late   1%  memcpy -> _ring_slot_mapping_kernel
+       3.8 us   0.97/step  late   0%  _token_request_mapping_kernel -> vectorized_elementwise_kernel
+       3.7 us   0.96/step  late   0%  humming -> rms_norm_kernel
+       3.7 us   0.93/step  late   0%  kernel -> unrolled_elementwise_kernel
+       3.6 us   0.86/step  late   0%  humming -> index_elementwise_kernel
+       3.6 us   0.97/step  late   0%  index_elementwise_kernel -> index_elementwise_kernel
+       3.6 us   0.94/step  late   0%  _insert_resampled_kernel -> _get_num_sampled_and_rejected__21...
+       3.5 us   0.96/step  late   0%  _combine_sampled_and_draft_tok_1... -> _gather_block_tables_kernel
+05:55:53 standard: serve under nsys
+06:01:14 standard: start_profile (300 iterations)
+ http 200
+ http 200
+      4 SUPERINFER_MOE_GEMM dock took a call: moe_gemm.cu
+      3 SUPERINFER_MOE_GEMM dock took a call: stream.cu
+AL standard: 2.990 over 299 drafts in the profiled window
+D standard: 0 process logs
+device 0: 27258 launch units, 295 anchors (graph1178)
+steps: 294, steady (< 1.5x median 9109.7 us): 292
+
+per step, median us (n steps):
+      9108.9  step (292)
+      7712.3  target GPU (292)
+       517.3  GPU idle (292)
+      1391.7  post-region GPU span (292)
+        79.0  post units (292)
+     -9012.0  host submits first post unit (rel E) (292)
+     -1987.8  host submits last post unit (rel E) (292)
+     -1999.8  host submits next target (rel E) (292)
+      3385.3  next target: GPU start - host submit (292)
+      9146.3  host step period (target submit to submit) (292)
+         0.0  host blocked in sync calls (292)
+
+GPU idle gaps by neighbours: total us/step, count/step, host-late share
+     120.6 us   8.46/step  late  11%  graph1178 -> vectorized_gather_kernel
+      43.5 us  11.29/step  late   0%  graph137 -> index_elementwise_kernel
+      23.9 us   6.37/step  late   1%  _compute_swa_indices_and_lens__2... -> vectorized_elementwise_kernel
+      20.9 us   7.90/step  late   1%  vectorized_elementwise_kernel -> vectorized_elementwise_kernel
+      18.6 us   6.59/step  late   1%  vectorized_elementwise_kernel -> _compute_swa_indices_and_lens__2...
+      16.9 us   0.92/step  late   9%  _gather_lookback_kernel -> graph1178
+      15.6 us   1.68/step  late   5%  memcpy -> kernel
+      10.5 us   2.58/step  late   5%  kernel -> vectorized_elementwise_kernel
+       9.3 us   0.88/step  late   7%  memcpy -> _ring_slot_mapping_kernel
+       8.2 us   1.69/step  late   7%  sm90_paged_mqa_logits_metadata -> memcpy
+       7.4 us   1.69/step  late   2%  vectorized_elementwise_kernel -> kernel
+       7.3 us   0.12/step  late  85%  vectorized_elementwise_kernel -> sm90_paged_mqa_logits_metadata
+       6.7 us   1.82/step  late   0%  memcpy -> memcpy
+       6.6 us   0.80/step  late  10%  _ring_slot_mapping_kernel -> _gather_lookback_kernel
+       6.4 us   1.73/step  late   4%  unrolled_elementwise_kernel -> memcpy
+       5.5 us   0.85/step  late   6%  memcpy -> unrolled_elementwise_kernel
+       4.3 us   1.36/step  late   0%  _prepare_dflash_inputs_kernel -> _prepare_dflash_inputs_kernel
+       3.9 us   0.80/step  late   3%  kernel -> unrolled_elementwise_kernel
+       3.4 us   1.00/step  late   0%  nvjet_sm90_tst_256x8_64x6_2x1__13... -> ncclDevKernel_AllGather_RING_LL
+       3.0 us   0.74/step  late   0%  _prepare_dflash_inputs_kernel -> graph137
+       2.9 us   0.80/step  late   0%  _combine_sampled_and_draft_tok_1... -> _gather_block_tables_kernel
+       2.7 us   0.86/step  late   0%  humming -> rms_norm_kernel
+       2.5 us   0.81/step  late   0%  index_elementwise_kernel -> index_elementwise_kernel
+06:02:21 DONE
