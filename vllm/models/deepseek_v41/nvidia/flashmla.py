@@ -39,11 +39,15 @@ if TYPE_CHECKING:
 # Opt-in: superinfer's back-half kernel takes the attention from forward_mqa
 # through wo_b (superinfer/kernels/attn_layer/back_half.py).
 _BACK_HALF = os.environ.get("SUPERINFER_ATTN_BACK_HALF", "0") == "1"
-# On top, layers without a compressor or indexer run as one launch.
+# On top, layers without a compressor or indexer run as one launch;
+# with _INDEXER too, so do the candidate-consuming indexer layers.
 _LAYER = flag("SUPERINFER_ATTN_LAYER", needs_superinfer=True)
 # The one launch takes the next boundary's mHC coefficients
 # (ops/mhc.MHCStats) off the mHC side stream.
 _MHC_STATS = flag("SUPERINFER_ATTN_MHC_STATS", needs_superinfer=True)
+# Opt-in: the candidate-consuming indexers score only their candidate blocks
+# (superinfer/kernels/attn_layer/indexer.py).
+_INDEXER = os.environ.get("SUPERINFER_ATTN_INDEXER", "0") == "1"
 
 
 class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekV41SparseSWAMetadataBuilder):
@@ -71,9 +75,16 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
         )
         register_dsv41_o_proj_warmup(self)
         self.use_back_half = _BACK_HALF or _LAYER
-        self.use_layer_kernel = (
-            _LAYER and self.compressor is None and self.indexer is None
-        )
+        self.use_indexer_kernel = False
+        if _INDEXER and self.indexer is not None:
+            from superinfer.kernels.attn_layer import indexer
+
+            self.use_indexer_kernel = indexer.takes(self.indexer.indexer_op)
+        self.use_layer_kernel = False
+        if _LAYER and (self.indexer is None or self.use_indexer_kernel):
+            from superinfer.kernels.attn_layer import back_half
+
+            self.use_layer_kernel = back_half.takes_layer(self)
 
     def hosts_mhc_stats(self, num_tokens: int) -> bool:
         if not (_MHC_STATS and self.use_layer_kernel):
@@ -97,6 +108,33 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
         if mhc_stats is not None:
             mhc_stats_inline(mhc_stats)
         return out
+
+    def _sparse_indexer_and_attn(
+        self,
+        hidden_states: torch.Tensor,
+        index_q: torch.Tensor | None,
+        index_q_scale: torch.Tensor | None,
+        index_weights: torch.Tensor | None,
+        q: torch.Tensor,
+        kv: torch.Tensor,
+        positions: torch.Tensor,
+        out: torch.Tensor,
+    ) -> None:
+        if self.use_indexer_kernel and index_q is not None:
+            from superinfer.kernels.attn_layer import indexer
+
+            assert index_weights is not None and self.indexer is not None
+            indexer.forward(
+                self.indexer.indexer_op,
+                hidden_states,
+                index_q,
+                index_q_scale,
+                index_weights,
+            )
+            index_q = None
+        super()._sparse_indexer_and_attn(
+            hidden_states, index_q, index_q_scale, index_weights, q, kv, positions, out
+        )
 
     def _o_proj(self, attn_out: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
         if self.use_back_half:
