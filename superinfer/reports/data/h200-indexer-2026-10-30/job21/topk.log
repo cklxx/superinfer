@@ -1,0 +1,13 @@
+L 2048 n 1 run 0: rows differing []
+L 2048 n 1 run 1: rows differing []
+L 2048 n 1 run 2: rows differing []
+  17.8 us a select
+L 2048 n 8 run 0: rows differing []
+L 2048 n 8 run 1: rows differing []
+L 2048 n 8 run 2: rows differing []
+  19.8 us a select
+L 303128 n 132 run 0: rows differing []
+L 303128 n 132 run 1: rows differing []
+L 303128 n 132 run 2: rows differing []
+  33.0 us a select
+TOPK-CHECK PASS

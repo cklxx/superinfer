@@ -1,0 +1,25 @@
+ratio 0: one dropped key moves mla by 2.86e-02
+ratio 0 launch 0: mla 5.88e-05 wo_a 1.09e-04 wo_b 5.90e-05 | end-to-end z 2.29e-04 out 6.18e-04
+ratio 0 launch 1: mla 5.88e-05 wo_a 1.09e-04 wo_b 5.90e-05 | end-to-end z 2.29e-04 out 6.18e-04
+ratio 0 launch 2: mla 5.88e-05 wo_a 1.09e-04 wo_b 5.90e-05 | end-to-end z 2.29e-04 out 6.18e-04
+ratio 0 front: qkv 2.69e-08 q 8.68e-09 kv rows 0.00e+00 mla 1.34e-05 | record bytes equal 1.000, other rows unchanged True | end-to-end orot 1.34e-05 z 1.61e-04 out 4.90e-04
+ratio 2: one dropped key moves mla by 1.12e-02
+ratio 2 launch 0: mla 9.04e-05 wo_a 1.37e-04 wo_b 6.88e-07 | end-to-end z 2.89e-04 out 7.92e-04
+ratio 2 launch 1: mla 9.04e-05 wo_a 1.37e-04 wo_b 6.88e-07 | end-to-end z 2.89e-04 out 7.92e-04
+ratio 2 launch 2: mla 9.04e-05 wo_a 1.37e-04 wo_b 6.88e-07 | end-to-end z 2.89e-04 out 7.92e-04
+ratio 2 front: qkv 5.26e-05 q 2.47e-05 kv rows 0.00e+00 mla 5.63e-05 | record bytes equal 1.000, other rows unchanged True | end-to-end orot 8.36e-04 z 1.26e-03 out 1.66e-03
+ratio 1: one dropped key moves mla by 1.10e-02
+ratio 1 launch 0: mla 1.68e-04 wo_a 2.07e-04 wo_b 5.70e-05 | end-to-end z 4.70e-04 out 1.00e-03
+ratio 1 launch 1: mla 1.68e-04 wo_a 2.07e-04 wo_b 5.70e-05 | end-to-end z 4.70e-04 out 1.00e-03
+ratio 1 launch 2: mla 1.68e-04 wo_a 2.07e-04 wo_b 5.70e-05 | end-to-end z 4.70e-04 out 1.00e-03
+ratio 1 front: qkv 6.63e-06 q 3.48e-05 kv rows 0.00e+00 mla 5.70e-05 | record bytes equal 1.000, other rows unchanged True | end-to-end orot 3.79e-04 z 7.87e-04 out 1.37e-03
+ratio 1 index: index q 2.18e-06 weights_proj 0.00e+00 q8 0.00e+00 w32 0.00e+00 vllm q8 0.00e+00 vllm w32 0.00e+00 logits 1.05e-07 mla 8.55e-05
+ratio 1 side indexer, serial (24 side CTAs): bitwise True
+ratio 1 side indexer, side stream (24 side CTAs): bitwise True
+ratio 1 side indexer, side stream, graph (24 side CTAs): bitwise True
+ratio 1 MEASURED one launch with the indexer: p10 118.98 p50 121.09 p90 123.07 us (NVIDIA H200)
+ratio 1 MEASURED layer launch, no indexer: p10 46.02 p50 46.59 p90 47.87 us (NVIDIA H200)
+ratio 1 MEASURED phases 1 + 2, no scoring: p10 94.02 p50 96.03 p90 97.92 us (NVIDIA H200)
+ratio 1 MEASURED split, serial: p10 160.38 p50 162.50 p90 164.99 us (NVIDIA H200)
+ratio 1 MEASURED split, side stream: p10 152.90 p50 154.24 p90 155.68 us (NVIDIA H200)
+BACK-HALF-CHECK PASS

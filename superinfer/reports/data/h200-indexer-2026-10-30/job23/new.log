@@ -1,0 +1,7 @@
+MEASURED /workspace/dense M2 dense S2+S3, 16384 positions: p10 46.62 p50 47.17 p90 47.71 us (NVIDIA H200)
+MEASURED /workspace/dense M2 dense S2+S3, 65536 positions: p10 63.01 p50 63.58 p90 64.29 us (NVIDIA H200)
+MEASURED /workspace/dense M2 dense S2+S3, 94000 positions: p10 78.14 p50 78.78 p90 79.49 us (NVIDIA H200)
+MEASURED /workspace/dense M2 dense S2+S3, 136000 positions: p10 107.10 p50 108.19 p90 109.50 us (NVIDIA H200)
+MEASURED /workspace/dense M2 dense S2+S3, 150000 positions: p10 107.71 p50 108.77 p90 109.54 us (NVIDIA H200)
+MEASURED /workspace/dense M2 dense S2+S3, 188000 positions: p10 123.65 p50 124.99 p90 126.02 us (NVIDIA H200)
+MEASURED /workspace/dense M2 dense S2+S3, 300000 positions: p10 166.02 p50 166.53 p90 167.52 us (NVIDIA H200)

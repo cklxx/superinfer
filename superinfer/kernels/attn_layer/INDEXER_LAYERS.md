@@ -2,6 +2,8 @@
 
 This is the plan for the DeepSeek V4.1 attention layers that have an indexer, at decode, M = 6, on H200 at TP4. It covers items 3 and 4 of the 2026-10-30 plan.
 
+**Status (2026-10-30): both items are parked.** The H200 measurements in §8 replace the MODEL terms of §4.
+
 Item 3 is the source layers. Item 4 is the indexer at real context, off the critical path. It supersedes the in-launch indexer of SOURCE_LAYER.md §2 and PR #478: the S1–S3 kernels stay, but they move out of the layer launch.
 
 ## 1. The layers
@@ -135,3 +137,67 @@ The in-launch indexer of PR #478 stays parked. Its `kIndex` split is still the r
 - **P.** The main launch is latency-bound at M = 6, but fewer CTAs means more tiles per CTA in the GEMVs. M3 measures this before anything is built.
 - **I for the dense layers.** This is the unmeasured term, and it decides whether C2s/C1s hide anything at 300K.
 - **Graph shape.** Side-stream nodes inside FULL graphs follow `mhc_stream`. Eager prefill keeps vLLM's path (#480).
+
+## 8. H200 results (2026-10-30): both items parked
+
+MEASURED on 1×H200, p50 of graph replays with a memset flush. Logs are in `../../reports/data/h200-indexer-2026-10-30/`:
+
+| Job | Run | Branch, head | Log directory |
+| --- | --- | --- | --- |
+| 21 | 14 | `si-attn/m123`, f6fae76ad | `job21/` |
+| 22 | 15 | `si-attn/c1i-side`, 9ecace628; `s1` = 9fe404a32 | `job22/` |
+| 23 | 15 | `si-attn/dense-s2`, 5cb4f9aea | `job23/` |
+
+**The §4 terms, measured (job 21).**
+
+| Term | MODEL in §4 | MEASURED |
+| --- | --- | --- |
+| I, C1i (standalone scoring + top 512, full grid) | 37–42 | 42.6 / 43.1 / 44.4 at 512 / 1024 / 2048 blocks, flat in blocks |
+| P (layer launch on 116 / 100 / 84 CTAs vs 46.6 on 132) | 5 (a guess) | +3.8 / +9.9 / +12.6 |
+| Single-CTA select of 2048 positions × 6 rows | | 17.8 |
+| Dense S2+S3 at 150K | 24 (SOURCE_LAYER.md §2) | 227.2 |
+
+**Item 4, the C1i split (job 22).** The split runs phase 1 (front half, index q, SWA MLA) and phase 2 (compressed MLA through wo_b) as two launches. The scoring and top 512 run as their own kernel on N side CTAs, on a side stream beside phase 1. Every mode reads `bitwise True` against the one launch.
+
+| Index keys | One launch | Split, side stream, N = 16 / 24 / 32 / 48 | Phases 1 + 2 alone | Side kernel alone, N = 16 / 24 / 32 / 48 |
+| --- | --- | --- | --- | --- |
+| 2,400 | 121.3 | 218.9 / 154.2 / 165.9 / 149.4 | 96–99 | 131 / 67 / 76 / 58 |
+| 39,000 | 124.3 | 234.3 / 192.3 / 173.6 / 156.1 | 95–99 | 147 / 106 / 85 / 64 |
+| 75,000 | 126.0 | 241.0 / 197.4 / 177.3 / 158.8 | 96–99 | 154 / 110 / 89 / 67 |
+
+- "Side kernel alone" is the serial split minus phases 1 + 2.
+- Phases 1 + 2 already cost about 96 µs, which leaves about 25 µs under the one launch.
+- The side kernel needs at least 58 µs on 48 or fewer CTAs, and overlap hides only 7–9 µs (serial minus side stream). So the split cannot win.
+- Two concurrent persistent kernels need the same shared-memory carveout. On the 4070, a side kernel with a smaller carveout left its TPC partner SM unable to take a phase-1 CTA: 18 of 42 CTAs became resident, and phase 1 hung. `cudaSharedmemCarveoutMaxShared` on every kernel fixed it. That fix is on `si-attn/c1i-side`.
+
+**The one launch, s1 vs the select changes (job 22).**
+
+- s1 (9fe404a32): 113.4 / 117.1 / 118.5 µs at 2.4K / 39K / 75K index keys.
+- The pack with the select changes was 120.7 / 123.3 / 125.2. The changes were the selects on their own CTAs, the register-resident select and the carveout.
+- So those changes cost 6.7–7.3 µs on H200, although they saved 9–16 µs on the 4070. None of them ships without an H200 A/B of each part.
+- The in-launch indexer still costs about 67 µs over the regular launch (113.4 − 46.6), against 44 µs standalone.
+
+**Item 3, dense S2 (job 23).** The rewrite streams each CTA's K records once, through a 4-stage cp.async ring. All rows score from shared memory, and the logits match the fp64 reference within 1.3e-7 × the row max.
+
+| Positions | Old S2+S3 (m123) | New S2+S3 | New S2 only |
+| --- | --- | --- | --- |
+| 16K | 71.6 | 47.2 | 19.6 |
+| 65K | 110.2 | 63.6 | 34.2 |
+| 94K | 147.5 | 78.8 | 48.5 |
+| 136K | 221.7 | 108.2 | 75.8 |
+| 150K | 227.2 | 108.8 | 76.4 |
+| 188K | 260.5 | 125.0 | 90.7 |
+| 300K | 372.5 | 166.5 | 130.8 |
+
+- S2 is linear in the positions per CTA: about 14.3 µs per 256 positions a thread, on a 5 µs base. One warp per row spends about 890 cycles per 8-position block.
+- It is neither bytes (about 5% of HBM at 150K) nor math (about 10% of f16 peak). The gate was S2 ≤ 2 × the 13 µs MODEL at 150K. At 76.4 µs it fails.
+- S3, the grid select, is 27.6–35.8 µs, nearly flat in L, against an 11 µs MODEL.
+
+**Per step, against the 9.64 ms step (run 15, real sampling), MODEL before transfer:**
+
+| Item | MODEL | Status |
+| --- | --- | --- |
+| C1i one launch at the s1 level, 4 layers | about 30 µs/layer better than runs 12/18 → about 1.2% | under the 2% bar |
+| Source layers with S2 at its gate | about 3.5%, about 1.4% at the 40% transfer of recent wins | under the bar after transfer |
+
+Both items are parked. The withdrawn MODELs are I ≈ 20 µs (§4), the §4 per-step table, and SOURCE_LAYER.md's 24 µs S2+S3 at 156K.

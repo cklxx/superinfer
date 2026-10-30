@@ -1,0 +1,3 @@
+MEASURED /workspace/s1 ctx 2400: one launch with the indexer p10 112.06 p50 113.38 p90 114.78 us (NVIDIA H200)
+MEASURED /workspace/s1 ctx 39000: one launch with the indexer p10 115.90 p50 117.06 p90 118.82 us (NVIDIA H200)
+MEASURED /workspace/s1 ctx 75000: one launch with the indexer p10 117.34 p50 118.53 p90 120.13 us (NVIDIA H200)
