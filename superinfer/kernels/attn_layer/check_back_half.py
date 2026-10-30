@@ -405,12 +405,12 @@ def index_args(ix):
     )
 
 
-
 def check_side(inp, packed, fa, ix, side_grid, samples) -> bool:
-    """The indexer as its own kernel (phase 3) between phases 1 and 2 of the
-    layer launch: serially, and with phase 3 on a side stream beside phase 1
-    (eager and as a CUDA graph), top-k and output bitwise equal to the
-    one-launch indexer. Then the three as graph replays (MEASURED, local)."""
+    """The indexer's scoring and top 512 as its own kernel (phase 3) between
+    phases 1 and 2 of the layer launch: serially (1, 3, 2), and with phase 3 on
+    a side stream beside phase 1 (eager and as a CUDA graph), top-k and output
+    bitwise equal to the one-launch indexer. Then graph replays (MEASURED,
+    local)."""
     t, dev = inp["T"], inp["q"].device
     cmp_cache, _, req, bt, valid = inp["compressed"]
     ia = index_args(ix)
@@ -433,11 +433,26 @@ def check_side(inp, packed, fa, ix, side_grid, samples) -> bool:
 
     def split(args, out, overlap):
         def phase(n):
-            bh.launch(None, *args, *packed, out, front=fa, phase=n, grid=grid)
+            bh.launch(
+                None,
+                *args,
+                *packed,
+                out,
+                front=fa,
+                index=ia if n == 1 else None,
+                phase=n,
+                grid=grid,
+            )
 
         def k():
             bh.launch(
-                None, *args, *packed, out, front=fa, index=ia, phase=3,
+                None,
+                *args,
+                *packed,
+                out,
+                front=fa,
+                index=ia,
+                phase=3,
                 grid=side_grid,
             )
 
@@ -450,8 +465,8 @@ def check_side(inp, packed, fa, ix, side_grid, samples) -> bool:
             phase(1)
             join.wait()
         else:
-            k()
             phase(1)
+            k()
         phase(2)
 
     ok = True
@@ -486,13 +501,18 @@ def check_side(inp, packed, fa, ix, side_grid, samples) -> bool:
             "layer launch, no indexer": lambda: bh.launch(
                 None, *args, *packed, out, front=fa
             ),
-            "phases 1 + 2 only": lambda: (
-                bh.launch(None, *args, *packed, out, front=fa, phase=1, grid=grid),
+            "phases 1 + 2, no scoring": lambda: (
+                bh.launch(
+                    None,
+                    *args,
+                    *packed,
+                    out,
+                    front=fa,
+                    index=ia,
+                    phase=1,
+                    grid=grid,
+                ),
                 bh.launch(None, *args, *packed, out, front=fa, phase=2, grid=grid),
-            ),
-            "side kernel only": lambda: bh.launch(
-                None, *args, *packed, out, front=fa, index=ia, phase=3,
-                grid=side_grid,
             ),
             "split, serial": lambda: split(args, out, False),
             "split, side stream": lambda: split(args, out, True),
@@ -504,6 +524,7 @@ def check_side(inp, packed, fa, ix, side_grid, samples) -> bool:
                 f"{p90:.2f} us ({torch.cuda.get_device_name()})"
             )
     return ok
+
 
 def index_q_reference(iq, iw, ics, pos, iwscale):
     """VLLM's IndexerQFp8Kernel on bf16 index q [t, 4096] and bf16 head
