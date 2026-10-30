@@ -13,6 +13,7 @@ from vllm.models.deepseek_v41.common.ops import (
     compute_global_topk_indices_and_lens,
     dequantize_and_gather_k_cache,
 )
+from vllm.models.deepseek_v41.nvidia.ops.mhc import MHCStats, mhc_stats_inline
 from vllm.models.deepseek_v41.nvidia.ops.o_proj import (
     dsv41_o_proj,
     register_dsv41_o_proj_warmup,
@@ -40,6 +41,9 @@ if TYPE_CHECKING:
 _BACK_HALF = os.environ.get("SUPERINFER_ATTN_BACK_HALF", "0") == "1"
 # On top, layers without a compressor or indexer run as one launch.
 _LAYER = flag("SUPERINFER_ATTN_LAYER", needs_superinfer=True)
+# Opt-in: the one launch takes the next boundary's mHC coefficients
+# (ops/mhc.MHCStats) off the mHC side stream.
+_MHC_STATS = os.environ.get("SUPERINFER_ATTN_MHC_STATS", "0") == "1"
 
 
 class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekV41SparseSWAMetadataBuilder):
@@ -71,17 +75,30 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
             _LAYER and self.compressor is None and self.indexer is None
         )
 
+    def hosts_mhc_stats(self, num_tokens: int) -> bool:
+        if not (_MHC_STATS and self.use_layer_kernel):
+            return False
+        from superinfer.kernels.attn_layer import back_half
+
+        return num_tokens <= back_half.MAX_TOKENS
+
     def forward(
         self,
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         llama_4_scaling: torch.Tensor | None = None,
+        mhc_stats: MHCStats | None = None,
     ) -> torch.Tensor:
         if self.use_layer_kernel:
             from superinfer.kernels.attn_layer import back_half
 
-            return back_half.layer_forward(self, positions, hidden_states)
-        return super().forward(positions, hidden_states, llama_4_scaling)
+            out = back_half.layer_forward(self, positions, hidden_states)
+        else:
+            out = super().forward(positions, hidden_states, llama_4_scaling)
+        if mhc_stats is not None:
+            # Until the launch takes the request.
+            mhc_stats_inline(mhc_stats)
+        return out
 
     def _o_proj(self, attn_out: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
         if self.use_back_half:

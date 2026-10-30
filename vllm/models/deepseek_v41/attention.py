@@ -656,6 +656,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
 
                 _COMBINE_TOPK_SWA_INDICES_KERNEL.register_warmup()
 
+    def hosts_mhc_stats(self, num_tokens: int) -> bool:
+        """Whether ``forward`` takes an ``mhc_stats`` request: the previous
+        boundary's deferred mHC coefficients, which it must fill."""
+        return False
+
     def forward(
         self,
         positions: torch.Tensor,
