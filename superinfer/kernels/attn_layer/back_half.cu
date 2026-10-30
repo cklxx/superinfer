@@ -19,6 +19,7 @@
 // copies slow the MLA's dependent index loads), copied in once its wo_a is
 // done; other GPUs read them from global (correctness only).
 
+#include <cstdlib>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
@@ -1787,12 +1788,16 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
     // One carveout for all three: an SM split the other way can leave its
     // TPC partner unable to take a layer-launch CTA, so a phase 1 beside the
     // side kernel would wait on CTAs that never start.
+    // Measurement only (s_overlap_bench.py): SUPERINFER_ATTN_NO_CARVEOUT=1
+    // leaves the layer kernels at the default carveout, as on main.
+    const bool carve = std::getenv("SUPERINFER_ATTN_NO_CARVEOUT") == nullptr;
     for (auto k : {back_half_kernel<false>, back_half_kernel<true>}) {
       C10_CUDA_CHECK(cudaFuncSetAttribute(
           k, cudaFuncAttributeMaxDynamicSharedMemorySize, smem[dev]));
-      C10_CUDA_CHECK(cudaFuncSetAttribute(
-          k, cudaFuncAttributePreferredSharedMemoryCarveout,
-          cudaSharedmemCarveoutMaxShared));
+      if (carve)
+        C10_CUDA_CHECK(cudaFuncSetAttribute(
+            k, cudaFuncAttributePreferredSharedMemoryCarveout,
+            cudaSharedmemCarveoutMaxShared));
     }
     C10_CUDA_CHECK(cudaFuncSetAttribute(
         index_side_kernel, cudaFuncAttributePreferredSharedMemoryCarveout,
