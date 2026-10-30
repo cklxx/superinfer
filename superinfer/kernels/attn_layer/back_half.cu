@@ -58,7 +58,6 @@ constexpr int kITopK = 512;
 constexpr int kIWarpBlocks = 16, kIChunkBlocks = kWarps * kIWarpBlocks;
 constexpr int kIChunks = kICand / kIChunkBlocks;
 constexpr int kIPer = kISlots / kThreads;
-constexpr int kISmem = kISlots * 4;
 constexpr float kLog2e = 1.4426950408889634f;
 
 constexpr int kQStride = kDim + 8;
@@ -115,7 +114,7 @@ struct Layout {
   static constexpr int kUSize = kAEnd > kBEnd ? (kAEnd > kCEnd ? kAEnd : kCEnd)
                                               : (kBEnd > kCEnd ? kBEnd : kCEnd);
   static constexpr int kBar = kU + ((kUSize + 15) / 16) * 16;
-  static constexpr int kTotal = kBar + 32 > kISmem ? kBar + 32 : kISmem;
+  static constexpr int kTotal = kBar + 32;
   // Front half, from offset 0 (before any wo_a copy): fused_wqa_wkv view
   static constexpr int kF1W = 0;
   static constexpr int kX = kStage ? kF1TileBytes : 0;
@@ -127,8 +126,6 @@ struct Layout {
   static constexpr int kRedQ = kQr + kMaxT * kQrStride * 2;
   static constexpr int kQEnd = kRedQ + kWarps * 32 * 16;
   static_assert(kFEnd <= kBar && kQEnd <= kBar);
-  // The indexer's top-k keys, from offset 0, after wq_b and before wo_a.
-  static_assert(!kStage || kISmem <= kBar);
 };
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
@@ -1226,30 +1223,37 @@ __device__ void idx_score(const Params& p, int row, int slot0) {
 // indexer.cu's selection: the row's top 512 of its 16384 logits by radix
 // select in shared memory (keys), request-local positions in position order,
 // -1 padded, into the layer's top-k row.
-__device__ void idx_select(const Params& p, int row, uint32_t* keys) {
+__device__ void idx_select(const Params& p, int row) {
   __shared__ topk::Smem<1> s;
+  __shared__ int slot[kITopK];
   const int t = threadIdx.x;
-  const float* lr = p.ws_ilog + int64_t(row) * kISlots;
+  const float* lr = p.ws_ilog + int64_t(row) * kISlots + t * kIPer;
   static_assert(kIPer % 4 == 0);
-#pragma unroll 4
+  uint32_t key[kIPer];
+#pragma unroll
   for (int i = 0; i < kIPer; i += 4) {
-    const uint4 v4 = ld_cg_v4(lr + t * kIPer + i);
+    const uint4 v4 = ld_cg_v4(lr + i);
     const uint32_t u[4] = {v4.x, v4.y, v4.z, v4.w};
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
       const float v = __uint_as_float(u[j]);
-      const bool ok = v != -INFINITY;
-      keys[(i + j) * kThreads + t] = ok ? topk::order_key(v) : 0u;
+      key[i + j] = v != -INFINITY ? topk::order_key(v) : 0u;
     }
   }
+  // Slots first, then their positions: the candidate loads run side by side
+  // instead of one after another in each thread's emit loop.
+  topk::select_regs<kIPer, kThreads, kWarps>(
+      key, kITopK, s, [&](int e, int at) { slot[at] = e; });
+  __syncthreads();
   int* out = p.topk_w + row * p.topk_st;
   const int* cand = p.cand + row * p.cand_st;
-  topk::select<1, kThreads, kWarps>(
-      keys, kIPer, {kITopK}, {}, s, [&](int, int e, int at) {
-        out[at] = __ldg(cand + e / kICandBlock) * kICandBlock + e % kICandBlock;
-      });
   const int k = s.k[0];
-  for (int i = k + t; i < p.topk_k; i += kThreads) out[i] = -1;
+  for (int i = t; i < p.topk_k; i += kThreads) {
+    const int e = i < k ? slot[i] : -1;
+    out[i] = e < 0 ? -1
+                   : __ldg(cand + e / kICandBlock) * kICandBlock +
+                         e % kICandBlock;
+  }
 }
 
 // The indexer between wq_b and the MLA: index-Q tasks (a warp each), then
@@ -1271,7 +1275,7 @@ __device__ void idx_q_stage(const Params& p) {
   }
 }
 
-__device__ void idx_score_stage(const Params& p, uint8_t* smem) {
+__device__ void idx_score_stage(const Params& p) {
   const int G = gridDim.x, b = blockIdx.x, warp = threadIdx.x / 32;
   const int nq = p.T * kIHeads;
   for (int s = b; s < p.T * kIChunks; s += G) {
@@ -1284,14 +1288,14 @@ __device__ void idx_score_stage(const Params& p, uint8_t* smem) {
   // queueing behind the scoring tasks of whichever CTA scored last.
   for (int row = G - 1 - b; row < p.T; row += G) {
     wait_count(p.cnt + kCntTicket + row, kIChunks);
-    idx_select(p, row, reinterpret_cast<uint32_t*>(smem));
+    idx_select(p, row);
     signal(p.cnt + kCntTk + row);
   }
 }
 
-__device__ void idx_stage(const Params& p, uint8_t* smem) {
+__device__ void idx_stage(const Params& p) {
   idx_q_stage(p);
-  idx_score_stage(p, smem);
+  idx_score_stage(p);
 }
 
 // kIndex: an indexer layer's work in the launch (p.widx, p.cw). A separate
@@ -1445,7 +1449,7 @@ __global__ void __launch_bounds__(kThreads, 1)
       if (n > ni) signal(p.cnt + kCntQ, n - ni);
     }
     mark(p, 16);
-    if constexpr (kIndex) p.phase == 1 ? idx_q_stage(p) : idx_stage(p, smem);
+    if constexpr (kIndex) p.phase == 1 ? idx_q_stage(p) : idx_stage(p);
   }
 
   for (int a = b; a < nA; a += G) {
@@ -1548,8 +1552,7 @@ __global__ void __launch_bounds__(kThreads, 1)
 // counters; phase 2 zeroes them.
 __global__ void __launch_bounds__(kThreads, 1)
     index_side_kernel(const Params p) {
-  extern __shared__ __align__(128) uint8_t smem[];
-  idx_score_stage(p, smem);
+  idx_score_stage(p);
 }
 
 // ------------------------------------------------------------------- host
@@ -1781,12 +1784,19 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
     C10_CUDA_CHECK(
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
     smem[dev] = major >= 9 ? Layout<true>::kTotal : Layout<false>::kTotal;
-    for (auto k : {back_half_kernel<false>, back_half_kernel<true>})
+    // One carveout for all three: an SM split the other way can leave its
+    // TPC partner unable to take a layer-launch CTA, so a phase 1 beside the
+    // side kernel would wait on CTAs that never start.
+    for (auto k : {back_half_kernel<false>, back_half_kernel<true>}) {
       C10_CUDA_CHECK(cudaFuncSetAttribute(
           k, cudaFuncAttributeMaxDynamicSharedMemorySize, smem[dev]));
+      C10_CUDA_CHECK(cudaFuncSetAttribute(
+          k, cudaFuncAttributePreferredSharedMemoryCarveout,
+          cudaSharedmemCarveoutMaxShared));
+    }
     C10_CUDA_CHECK(cudaFuncSetAttribute(
-        index_side_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
-        kISmem));
+        index_side_kernel, cudaFuncAttributePreferredSharedMemoryCarveout,
+        cudaSharedmemCarveoutMaxShared));
     C10_CUDA_CHECK(
         cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev));
   }
@@ -1796,7 +1806,7 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
   const int g = grid > 0 && grid < sms[dev] ? int(grid) : sms[dev];
   if (phase == 3) {
     TORCH_CHECK(grid > 0, "back_half: the side kernel needs its grid");
-    index_side_kernel<<<g, kThreads, kISmem,
+    index_side_kernel<<<g, kThreads, 0,
                         c10::cuda::getCurrentCUDAStream()>>>(p);
   } else {
     const auto kernel =

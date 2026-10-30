@@ -5,7 +5,8 @@
 Selects 6 rows together over n co-resident CTAs (n = 1, 8 and one a SM), each
 CTA holding a contiguous range of positions: plain random logits, heavy ties
 (across CTAs), a row of one value, a row with fewer valid positions than k,
-an empty row, and a row with a larger k. The output must equal, in order, a
+an empty row, and a row with a larger k; and select_regs, one row a CTA
+over 16384 keys in registers (n = 0 below). The output must equal, in order, a
 CPU reference of the rule: the keys above the k-th largest in position
 order, then the first keys equal to it. Each case runs 3 times on one
 workspace, which the kernel must return to zero; ``--time`` adds CUDA-graph
@@ -64,9 +65,34 @@ grid_select(const float* logits, int L, int per, const int* kmax, int* out,
       [&](int r, int e, int at) { out[r * out_st + at] = c * span + e; });
 }
 
+// select_regs: one CTA a row, 64 keys a thread in registers.
+__global__ void __launch_bounds__(kThreads)
+reg_select(const float* logits, int L, const int* kmax, int* out, int out_st) {
+  constexpr int kPer = 64;
+  __shared__ topk::Smem<1> s;
+  const int r = blockIdx.x, t = threadIdx.x;
+  uint32_t key[kPer];
+#pragma unroll
+  for (int i = 0; i < kPer; ++i) {
+    const int pos = t * kPer + i;
+    const float v = pos < L ? logits[int64_t(r) * L + pos] : -INFINITY;
+    key[i] = v != -INFINITY ? topk::order_key(v) : 0u;
+  }
+  topk::select_regs<kPer, kThreads, kWarps>(
+      key, kmax[r], s, [&](int e, int at) { out[r * out_st + at] = e; });
+}
+
 void run(torch::Tensor logits, int64_t n, torch::Tensor kmax,
          torch::Tensor out, torch::Tensor ws) {
   const int L = logits.size(1);
+  if (n == 0) {
+    TORCH_CHECK(L <= 64 * kThreads);
+    reg_select<<<kRows, kThreads, 0, c10::cuda::getCurrentCUDAStream()>>>(
+        logits.data_ptr<float>(), L, kmax.data_ptr<int>(), out.data_ptr<int>(),
+        out.stride(0));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return;
+  }
   const int per = (L + n * kThreads - 1) / (n * kThreads);
   const int smem = kRows * per * kThreads * 4;
   TORCH_CHECK(ws.numel() >= int64_t(topk::grid_ints(n, kRows)));
@@ -172,7 +198,8 @@ def main() -> int:
     sms = torch.cuda.get_device_properties(device).multi_processor_count
     # The full-grid case keeps 9 keys a thread a row (55 KB) so one CTA fits
     # on every SM.
-    cases = [(2048, 1), (2048, 8), (9 * THREADS * sms - 1000, sms)]
+    # n = 0: select_regs, a CTA a row, 64 keys a thread.
+    cases = [(2048, 1), (2048, 8), (9 * THREADS * sms - 1000, sms), (16384, 0)]
     gen = torch.Generator().manual_seed(args.seed)
     kmax = torch.tensor(K_MAX, dtype=torch.int32, device=device)
     ws = torch.zeros(
