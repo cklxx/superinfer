@@ -1,0 +1,9 @@
+# 4070 Ti SUPER, main dafa0cf7f before this fix (mutant): SI_MOE_STAGES=5 SI_MOE_STAGES2=5 SI_MOE_GRID13=8192 SI_MOE_GRID2=4096 SUPERINFER_MOE_GEMM_RING_TOKENS=1 SUPERINFER_MOE_GEMM=1 check_dock.py (ranges > items: W13 16384 warps/chunk, W2 32768 warps)
+installed /data/tmp/img/rootfs/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/fused_moe/experts/fused_humming_moe.py has no hook: running the tree's copy
+stream.cu from 1 tokens
+tokens=1 D=6 ids=torch.int32 taken=True stream.cu ours~ref 7.20e-05 humming~ref 5.16e-03 tol 1.0e-02 ok
+tokens=2 D=12 ids=torch.int32 taken=True stream.cu ours~ref 6.00e-05 humming~ref 6.05e-05 tol 1.0e-02 ok
+tokens=6 D=21 ids=torch.int32 taken=True stream.cu ours~ref 2.04e-01 humming~ref 1.05e-06 tol 1.0e-02 FAIL
+tokens=8 D=32 ids=torch.int64 taken=True stream.cu ours~ref 9.95e-05 humming~ref 8.60e-05 tol 1.0e-02 ok
+tokens=9 D=32 ids=torch.int32 taken=False  ours~ref 2.73e-03 humming~ref 2.73e-03 tol 1.0e-02 ok
+MOE-DOCK-CHECK FAIL

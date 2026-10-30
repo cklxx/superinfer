@@ -107,7 +107,9 @@ __device__ __forceinline__ void pdl_wait() {
 }
 
 // Even split of [0, total) over `warps`: warp w owns [start(w), start(w+1)).
-// The host checks total * warps < 2^32.
+// The host checks total * warps < 2^32. Callers keep warps <= total: the sums
+// read every range between a unit's first and last owner, so none may be
+// empty.
 __device__ __forceinline__ int range_start(int w, int total, int warps) {
   return int(uint32_t(w) * uint32_t(total) / uint32_t(warps));
 }
@@ -232,8 +234,9 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     experts[d] = union_expert(u, d);
   __syncthreads();
   const int total = num_union * kNb13 * kChunkGroups;
-  const int begin = range_start(wi, total, warps);
-  const int end = range_start(wi + 1, total, warps);
+  const int ranges = min(warps, total), r = min(wi, ranges);
+  const int begin = range_start(r, total, ranges);
+  const int end = range_start(min(r + 1, ranges), total, ranges);
 
   const int n_blocks = n_pad / kFragRows, k_slabs = hidden / kSlabK;
   const int groups = hidden / 32;
@@ -352,7 +355,7 @@ __global__ void __launch_bounds__(kThreads)
 #pragma unroll
   for (int ch = 0; ch < kChunks; ++ch) {
     chunk[ch] = {part + size_t(ch * warps13) * unit_slots * kPartial,
-                 kChunkGroups, total, warps13, unit_slots};
+                 kChunkGroups, total, min(warps13, total), unit_slots};
     chunk[ch].issue(gs[ch], gate, off);
     chunk[ch].issue(us[ch], up, off);
   }
@@ -402,8 +405,9 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
   __syncthreads();
   const int n_blocks = hidden / kFragRows;
   const int total = num_union * n_blocks * kInterGroups;
-  const int begin = range_start(wi, total, warps);
-  const int end = range_start(wi + 1, total, warps);
+  const int ranges = min(warps, total), r = min(wi, ranges);
+  const int begin = range_start(r, total, ranges);
+  const int end = range_start(min(r + 1, ranges), total, ranges);
   if (begin >= end) return;
 
   const int k_slabs = k_pad / kSlabK, groups = k_pad / 32;
@@ -518,8 +522,9 @@ __global__ void __launch_bounds__(kThreads)
   if (nb >= n_blocks || t >= tokens) return;
   pdl_wait();
   const int lane = threadIdx.x % 32;
-  const Partials ys = {part, kInterGroups, num_union * n_blocks * kInterGroups,
-                       warps2, unit_slots};
+  const int total = num_union * n_blocks * kInterGroups;
+  const Partials ys = {part, kInterGroups, total, min(warps2, total),
+                       unit_slots};
   const int off = t * kFragRows / 2 + lane;
   int unit[kMaxTopK];
   PieceSum y[kMaxTopK];
