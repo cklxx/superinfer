@@ -81,3 +81,40 @@ if act:
     )
 elif sm:
     print(f"tails median: sum after merged {st.median(sm):.2f}")
+# Router stand-in (gate GEMV + topk on the main stream) and the shared-expert
+# FP8 kernels on the side stream, against the next w13_ring start.
+rings = sorted(s0 for s0, _, _, name in rows if "w13_ring" in name)
+
+
+def next_ring(t):
+    return next((r for r in rings if r >= t), None)
+
+
+window, wait, finish = [], [], []
+# The window opens at the first kernel after the routing copies.
+after_copy, opened = {}, {}
+for s0, s1, sid, name in rows:
+    if "vectorized_elementwise" in name:
+        after_copy[sid] = True
+    elif after_copy.pop(sid, False):
+        opened[sid] = s0
+    if "topk" in name and sid in opened and (r := next_ring(s1)) is not None:
+        window.append((s1 - opened.pop(sid)) / 1e3)
+        wait.append((r - s1) / 1e3)
+starts = [s0 for s0, _, _, name in rows if "shared_fp8" in name and "gate_up" in name]
+downs = [s1 for _, s1, _, name in rows if "shared_fp8" in name and "down" in name]
+for s0, s1 in zip(starts, downs):
+    if (r := next_ring(s0)) is not None:
+        finish.append((s1 - r) / 1e3)
+if window:
+    print(
+        "router stand-in median: first router kernel start -> topk end "
+        f"{st.median(window):.2f}, "
+        f"topk end -> w13_ring start {st.median(wait):.2f} us"
+    )
+if finish:
+    print(
+        f"shared-expert FP8 down end - w13_ring start median "
+        f"{st.median(finish):.2f} us (p90 {sorted(finish)[len(finish) * 9 // 10]:.2f}; "
+        f"< 0: done before W13 starts)"
+    )

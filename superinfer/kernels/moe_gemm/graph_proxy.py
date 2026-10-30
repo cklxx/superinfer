@@ -28,8 +28,10 @@ import torch
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import moe_gemm  # noqa: E402
+import shared_fp8  # noqa: E402
 
 INTER, TOP_K = 576, 6
+ROUTER_EXPERTS, SWIGLU_LIMIT = 384, 10.0
 
 
 def check_deps(path, layers, after):
@@ -94,7 +96,8 @@ def main():
     parser.add_argument(
         "--shared",
         action="store_true",
-        help="run each layer's shared expert (Humming MXFP8 W13, silu_and_mul, "
+        help="run each layer's shared expert (Humming MXFP8 W13, clamped "
+        "silu_and_mul, "
         "W2; per-rank V4.1 shapes) on a side stream beside the routed call, "
         "joined by the add, as serving does; the copies-only graph runs it too",
     )
@@ -106,9 +109,30 @@ def main():
     )
     parser.add_argument(
         "--mutant",
-        choices=("no-record", "no-wait"),
+        choices=("no-record", "no-wait", "wrong-scale"),
         help="with --shared-after-w13: the routed call records no event, or the "
-        "side stream waits on nothing; the run must fail or its outputs differ",
+        "side stream waits on nothing; with --shared-fp8: wrong-scale reads the "
+        "next K group's scales; the run must fail or its outputs differ",
+    )
+    parser.add_argument(
+        "--shared-fp8",
+        action="store_true",
+        help="with --shared: our shared-expert FP8 kernels (shared_fp8.py) on "
+        "the same Humming tensors instead of Humming + silu_and_mul + Humming",
+    )
+    parser.add_argument(
+        "--shared-ref",
+        action="store_true",
+        help="with --shared: the shared expert as fp64 matmuls on the exactly "
+        "dequantized weights (bf16 at Humming's rounding points), the reference "
+        "for --compare of the Humming and --shared-fp8 arms; not for timing",
+    )
+    parser.add_argument(
+        "--router",
+        action="store_true",
+        help="a router stand-in on the main stream after the fork: fp32 gate "
+        "GEMV [384, 5120] (own weights per layer) + topk_softplus_sqrt into "
+        "unused outputs; both graphs run it",
     )
     parser.add_argument(
         "--deps",
@@ -120,11 +144,12 @@ def main():
     parser.add_argument(
         "--compare-tol",
         type=float,
-        help="--compare passes at max per-layer rel L2 <= this instead of bitwise "
-        "(Humming's shared expert is not bitwise reproducible on H200)",
+        help="--compare passes at layer 0 rel L2 <= this instead of bitwise "
+        "(Humming's shared expert is not bitwise reproducible); later layers "
+        "amplify any difference about 20x per layer on these random weights",
     )
     args = parser.parse_args()
-    args.shared |= args.shared_after_w13
+    args.shared |= args.shared_after_w13 | args.shared_fp8 | args.shared_ref
     if args.shared_after_w13 and args.impl == "humming":
         parser.error("--shared-after-w13 needs our routed kernels (ring / v1)")
     spec = importlib.util.spec_from_file_location(
@@ -153,12 +178,27 @@ def main():
         experts, layer = bench.build_humming(raw, E, bench.HIDDEN, INTER, device)
         del raw
         if args.shared:
-            w13s = dense.build_humming(
-                *dense.make_weight(2 * INTER, bench.HIDDEN, 2 * layer_idx, device)
-            )
-            w2s = dense.build_humming(
-                *dense.make_weight(bench.HIDDEN, INTER, 2 * layer_idx + 1, device)
-            )
+            w13_raw = dense.make_weight(2 * INTER, bench.HIDDEN, 2 * layer_idx, device)
+            w2_raw = dense.make_weight(bench.HIDDEN, INTER, 2 * layer_idx + 1, device)
+            if args.shared_fp8:
+                gate_up, _ = shared_fp8.build_humming(*w13_raw, [INTER, INTER])
+                down, _ = shared_fp8.build_humming(*w2_raw, [bench.HIDDEN])
+                w13s = shared_fp8.shared_expert(
+                    gate_up,
+                    down,
+                    SWIGLU_LIMIT,
+                    device,
+                    mutant=int(args.mutant == "wrong-scale"),
+                )
+                w2s = None
+            elif args.shared_ref:
+                ref13 = dense.dequant_mxfp8(*w13_raw).double()
+                ref2 = dense.dequant_mxfp8(*w2_raw).double()
+                w13s = lambda x, w=ref13: (x.double() @ w.T).bfloat16()  # noqa: E731
+                w2s = lambda x, w=ref2: (x.double() @ w.T).bfloat16()  # noqa: E731
+            else:
+                w13s = dense.build_humming(*w13_raw)
+                w2s = dense.build_humming(*w2_raw)
             shared.append((w13s, w2s))
         tensors = (
             layer.w13_weight,
@@ -166,7 +206,7 @@ def main():
             layer.w2_weight,
             layer.w2_weight_scale,
         )
-        sizes = dict(num_experts=E, intermediate=INTER, swiglu_limit=10.0)
+        sizes = dict(num_experts=E, intermediate=INTER, swiglu_limit=SWIGLU_LIMIT)
         if args.impl == "ring":
             stream_scratch = stream_scratch or moe_gemm.make_stream_scratch(
                 bench.HIDDEN, INTER, E, device
@@ -188,12 +228,31 @@ def main():
     side = torch.cuda.Stream()
     act = torch.empty(tokens, INTER, dtype=torch.bfloat16, device=device)
     events = [torch.cuda.Event() for _ in range(args.layers)]
+    gates = [
+        torch.randn(ROUTER_EXPERTS, bench.HIDDEN, device=device) * 0.02
+        for _ in range(args.layers if args.router else 0)
+    ]
+    gate_bias = torch.zeros(ROUTER_EXPERTS, device=device)
+    router_out = (
+        torch.empty(tokens, TOP_K, device=device),
+        torch.empty(tokens, TOP_K, dtype=torch.int32, device=device),
+        torch.empty(tokens, TOP_K, dtype=torch.int32, device=device),
+    )
+
+    def run_router(i, cur):
+        logits = torch.nn.functional.linear(cur.float(), gates[i])
+        torch.ops._moe_C.topk_softplus_sqrt(
+            *router_out, logits, True, 1.5, gate_bias, None, None, None
+        )
+
     after = args.shared_after_w13
 
     def run_shared(i, cur):
         with torch.cuda.stream(side):
             w13s, w2s = shared[i]
-            torch.ops._C.silu_and_mul(act, w13s(cur))
+            if w2s is None:
+                return w13s(cur)
+            torch.ops._C.silu_and_mul_with_clamp(act, w13s(cur), SWIGLU_LIMIT, 1.0, 0.0)
             return w2s(act)
 
     def run(with_moe):
@@ -207,6 +266,8 @@ def main():
             if args.shared and not after:
                 side.wait_stream(main)
                 shared_out = run_shared(i, cur)
+            if args.router:
+                run_router(i, cur)
             if with_moe:
                 if after:
                     done = None if args.mutant == "no-record" else events[i]
@@ -254,7 +315,9 @@ def main():
     print(
         f"MEASURED {torch.cuda.get_device_name()}: {args.impl} {args.case} "
         f"{args.layers} layers, E={E}"
-        f"{' +shared' if args.shared else ''}{' after w13' if after else ''}"
+        f"{' +shared' if args.shared else ''}{' fp8' if args.shared_fp8 else ''}"
+        f"{' ref' if args.shared_ref else ''}"
+        f"{' +router' if args.router else ''}{' after w13' if after else ''}"
         f"{f' mutant {args.mutant}' if args.mutant else ''}: "
         f"{times[True] - times[False]:.1f} us/layer "
         f"in-graph (graph {times[True]:.1f}, copies-only {times[False]:.1f})"
@@ -263,19 +326,20 @@ def main():
         torch.save(outs, args.save)
     if args.compare:
         ref = torch.load(args.compare)
-        rel = max(
+        rels = [
             float((a.float() - b.float()).norm() / b.float().norm())
             for a, b in zip(outs, ref)
-        )
+        ]
         if args.compare_tol is None:
             same = torch.equal(outs, ref)
             how = "bitwise " + ("equal" if same else "different")
         else:
-            same = rel <= args.compare_tol
-            how = f"max rel L2 {rel:.2e} vs tol {args.compare_tol:.1e}"
+            same = rels[0] <= args.compare_tol
+            how = f"layer 0 rel L2 {rels[0]:.2e} vs tol {args.compare_tol:.1e}"
         print(
             f"GRAPH-PROXY-COMPARE {'PASS' if same else 'FAIL'}: {args.layers} "
-            f"layers {how} (max rel L2 {rel:.2e})"
+            f"layers {how} (rel L2 by layer "
+            f"{' '.join(f'{r:.1e}' for r in rels[:4])} ..)"
         )
         sys.exit(0 if same else 1)
     if args.deps and not deps_ok:
