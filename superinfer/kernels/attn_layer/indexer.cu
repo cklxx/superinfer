@@ -62,6 +62,8 @@ struct Params {
   // Dense: every position of one request over the grid, `per` x kThreads a
   // CTA, then the grid select (topk::Grid state, zero between launches).
   int per;
+  int max_len;
+  int no_select;  // MEASUREMENT ONLY: SUPERINFER_INDEXER_NO_SELECT=1
   int64_t logits_st;
   int* grid_ws;
 };
@@ -241,39 +243,157 @@ __global__ void __launch_bounds__(kThreads) indexer_kernel(const Params p) {
   if (threadIdx.x == 0) p.ticket[row] = 0;
 }
 
-// Dense: CTA c holds positions [c, c + 1) x span of each of the T rows in
-// shared memory as top-k keys (0 past a row's length); warp r < T scores row
-// r.
+// Dense: CTA c holds positions [c, c + 1) x span of every row in shared
+// memory as top-k keys (0 past a row's length). The CTA streams its span's K
+// records once, kStageBlocks blocks of 8 positions a stage, through a
+// kStages-deep cp.async ring; warp r < T scores row r against each stage, two
+// blocks at a time. Lane (g, c4) takes dims 32 c4 + 4 ks.. of position g as
+// one 32 B run, so its B operand is two 16 B shared loads; the two 16 B
+// halves of a run swap places on odd positions, which keeps a quarter-warp's
+// loads on distinct banks.
+constexpr int kStageBlocks = 8, kStages = 4;
+constexpr int kStageValues = kStageBlocks * 8 * kDim;
+constexpr int kStageBytes = kStageValues + kStageBlocks * 8 * 4;
+
+__device__ __forceinline__ void cp_async16(void* dst, const void* src) {
+  asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(
+                   static_cast<uint32_t>(__cvta_generic_to_shared(dst))),
+               "l"(src));
+}
+
+// A fragments as q_frags, over dims 32 c4 + 4 ks .. + 3 instead.
+__device__ __forceinline__ void q_frags_dense(const Params& p, int row,
+                                              uint32_t (&a)[2][8][4]) {
+  const int lane = threadIdx.x % 32, g = lane / 4, c4 = lane % 4;
+  const uint8_t* qr = p.q + row * p.q_st;
+#pragma unroll
+  for (int mt = 0; mt < 2; ++mt)
+#pragma unroll
+    for (int ks = 0; ks < 8; ++ks) {
+      const uint8_t* q0 = qr + (mt * 16 + g) * kDim + c4 * 32 + ks * 4;
+      const uint2 r0 = e4m3x4_f16(*reinterpret_cast<const uint32_t*>(q0));
+      const uint2 r8 =
+          e4m3x4_f16(*reinterpret_cast<const uint32_t*>(q0 + 8 * kDim));
+      a[mt][ks][0] = r0.x;
+      a[mt][ks][1] = r8.x;
+      a[mt][ks][2] = r0.y;
+      a[mt][ks][3] = r8.y;
+    }
+}
+
+// Stage `st` (blocks st * kStageBlocks ..) of the CTA's span into ring
+// buffer `buf`: 64 16 B chunks of values and 2 of scales a block.
+__device__ __forceinline__ void load_stage(const Params& p, uint8_t* ring,
+                                           int base, int st, int buf) {
+  uint8_t* vals = ring + buf * kStageBytes;
+  uint8_t* scales = vals + kStageValues;
+  constexpr int kChunks = kStageBlocks * 66;
+  for (int c = threadIdx.x; c < kChunks; c += kThreads) {
+    const bool val = c < kStageBlocks * 64;
+    const int bi = val ? c / 64 : (c - kStageBlocks * 64) / 2;
+    const int pos0 = base + (st * kStageBlocks + bi) * 8;
+    if (pos0 >= p.max_len) continue;
+    const uint8_t* page = page_of(p, 0, pos0);
+    const int off = pos0 % p.bs;
+    if (val) {
+      const int g = c % 64 / 8, h = c % 8;
+      cp_async16(vals + bi * 8 * kDim + g * kDim + (h ^ (g & 1)) * 16,
+                 page + int64_t(off + g) * kDim + h * 16);
+    } else {
+      const int h = c % 2;
+      cp_async16(scales + bi * 32 + h * 16,
+                 page + int64_t(p.bs) * kDim + int64_t(off) * 4 + h * 16);
+    }
+  }
+}
+
 __global__ void __launch_bounds__(kThreads, 1) dense_kernel(const Params p) {
   extern __shared__ __align__(16) uint32_t keys[];
   __shared__ topk::Smem<kMaxT> s;
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   const int g = lane / 4, c4 = lane % 4;
   const int span = p.per * kThreads, base = blockIdx.x * span;
+  const int n_st = span / 8 / kStageBlocks;
+  uint8_t* ring = reinterpret_cast<uint8_t*>(keys + p.T * span);
   auto key_at = [&](int r, int j) -> uint32_t& {
     return keys[(r * p.per + j % p.per) * kThreads + j / p.per];
   };
-  if (warp < p.T) {
-    const int len = p.lens[warp];
-    uint32_t a[2][8][4];
-    q_frags(p, warp, a);
-    const float* wr = p.w + warp * p.w_st;
-    const float w[4] = {wr[g], wr[g + 8], wr[g + 16], wr[g + 24]};
-    for (int pos0 = base; pos0 < base + span; pos0 += 8) {
-      float l[2] = {0.f, 0.f};
-      if (pos0 < len) block_logits(p, a, w, 0, len, pos0, l);
-      if (g == 0) {
 #pragma unroll
-        for (int j = 0; j < 2; ++j) {
-          const int pos = pos0 + 2 * c4 + j;
-          key_at(warp, pos - base) = pos < len ? topk::order_key(l[j]) : 0u;
-          if (p.logits && pos < len)
-            p.logits[warp * p.logits_st + pos] = l[j];
+  for (int st = 0; st < kStages - 1; ++st) {
+    if (st < n_st) load_stage(p, ring, base, st, st);
+    asm volatile("cp.async.commit_group;");
+  }
+  const bool scorer = warp < p.T;
+  const int len = scorer ? p.lens[warp] : 0;
+  uint32_t a[2][8][4];
+  float w[4] = {};
+  if (scorer) {
+    q_frags_dense(p, warp, a);
+    const float* wr = p.w + warp * p.w_st;
+    w[0] = wr[g], w[1] = wr[g + 8], w[2] = wr[g + 16], w[3] = wr[g + 24];
+  }
+  for (int st = 0; st < n_st; ++st) {
+    asm volatile("cp.async.wait_group %0;" ::"n"(kStages - 2));
+    __syncthreads();
+    const int nx = st + kStages - 1;
+    if (nx < n_st) load_stage(p, ring, base, nx, nx % kStages);
+    asm volatile("cp.async.commit_group;");
+    if (!scorer) continue;
+    const uint8_t* vals = ring + (st % kStages) * kStageBytes;
+    const float* scales = reinterpret_cast<const float*>(vals + kStageValues);
+#pragma unroll 1
+    for (int bi = 0; bi < kStageBlocks; bi += 2) {
+      const int pos0 = base + (st * kStageBlocks + bi) * 8;
+      float l[2][2] = {};
+      if (pos0 < len) {
+        float d[2][2][4] = {};
+#pragma unroll
+        for (int u = 0; u < 2; ++u) {
+          const uint8_t* v = vals + (bi + u) * 8 * kDim + g * kDim;
+          const uint4 x0 =
+              *reinterpret_cast<const uint4*>(v + ((2 * c4) ^ (g & 1)) * 16);
+          const uint4 x1 = *reinterpret_cast<const uint4*>(
+              v + ((2 * c4 + 1) ^ (g & 1)) * 16);
+          const uint32_t b[8] = {x0.x, x0.y, x0.z, x0.w,
+                                 x1.x, x1.y, x1.z, x1.w};
+#pragma unroll
+          for (int ks = 0; ks < 8; ++ks) {
+            const uint2 bf = e4m3x4_f16(b[ks]);
+#pragma unroll
+            for (int mt = 0; mt < 2; ++mt)
+              mma_f16(d[u][mt], a[mt][ks], bf.x, bf.y);
+          }
         }
+#pragma unroll
+        for (int u = 0; u < 2; ++u)
+#pragma unroll
+          for (int j = 0; j < 2; ++j) {
+            float x = w[0] * fmaxf(d[u][0][j], 0.f) +
+                      w[1] * fmaxf(d[u][0][j + 2], 0.f) +
+                      w[2] * fmaxf(d[u][1][j], 0.f) +
+                      w[3] * fmaxf(d[u][1][j + 2], 0.f);
+#pragma unroll
+            for (int o = 4; o < 32; o <<= 1)
+              x += __shfl_xor_sync(0xffffffffu, x, o);
+            l[u][j] = x * scales[(bi + u) * 8 + 2 * c4 + j];
+          }
       }
+      if (g == 0)
+#pragma unroll
+        for (int u = 0; u < 2; ++u)
+#pragma unroll
+          for (int j = 0; j < 2; ++j) {
+            const int pos = pos0 + u * 8 + 2 * c4 + j;
+            key_at(warp, pos - base) =
+                pos < len ? topk::order_key(l[u][j]) : 0u;
+            if (p.logits && pos < len)
+              p.logits[warp * p.logits_st + pos] = l[u][j];
+          }
     }
   }
+  asm volatile("cp.async.wait_group 0;");
   __syncthreads();
+  if (p.no_select) return;  // MEASUREMENT ONLY
   topk::Grid grid;
   grid.n = gridDim.x;
   grid.rank = blockIdx.x;
@@ -284,8 +404,7 @@ __global__ void __launch_bounds__(kThreads, 1) dense_kernel(const Params p) {
                          kTopK, kTopK, kTopK, kTopK};
   topk::select<kMaxT, kThreads, kWarps>(
       keys, p.per, km, grid, s,
-      [&](int r, int e, int at) { p.out[r * p.out_st + at] = base + e; },
-      p.T);
+      [&](int r, int e, int at) { p.out[r * p.out_st + at] = base + e; }, p.T);
   if (blockIdx.x == 0)
     for (int r = 0; r < p.T; ++r)
       for (int i = s.k[r] + threadIdx.x; i < kTopK; i += kThreads)
@@ -399,9 +518,13 @@ void run_dense(torch::Tensor q, torch::Tensor w, torch::Tensor kv_cache,
   p.out = out.data_ptr<int>();
   p.out_st = out.stride(0);
   p.T = T;
-  p.per = int(std::max<int64_t>(1, (max_len + int64_t(n) * kThreads - 1) /
-                                       (int64_t(n) * kThreads)));
-  const int smem = T * p.per * kThreads * 4;
+  p.per = int(std::max<int64_t>(
+      1, (max_len + int64_t(n) * kThreads - 1) / (int64_t(n) * kThreads)));
+  TORCH_CHECK(p.bs % 8 == 0, "indexer: pages of whole 8-position blocks");
+  p.max_len = int(max_len);
+  p.no_select =
+      getenv("SUPERINFER_INDEXER_NO_SELECT") != nullptr;  // MEASUREMENT ONLY
+  const int smem = T * p.per * kThreads * 4 + kStages * kStageBytes;
   TORCH_CHECK(smem <= smem_max[dev], "indexer: rows too long for the grid");
   TORCH_CHECK(grid_ws.numel() >= int64_t(topk::grid_ints(n, kMaxT)));
   p.grid_ws = grid_ws.data_ptr<int>();
