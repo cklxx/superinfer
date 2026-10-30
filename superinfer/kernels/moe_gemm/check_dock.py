@@ -43,6 +43,13 @@ def main():
 
     if not hasattr(fhm, "_SUPERINFER_MOE_GEMM"):
         print(f"installed {fhm.__file__} has no hook: running the tree's copy")
+        if importlib.util.find_spec("vllm.superinfer_flags") is None:
+            spec = importlib.util.spec_from_file_location(
+                "vllm.superinfer_flags", ROOT / "vllm/superinfer_flags.py"
+            )
+            flags = importlib.util.module_from_spec(spec)
+            sys.modules["vllm.superinfer_flags"] = flags
+            spec.loader.exec_module(flags)
         src = ROOT / "vllm/model_executor/layers/fused_moe/experts"
         src = (src / "fused_humming_moe.py").read_text()
         exec(compile(src, fhm.__file__, "exec"), fhm.__dict__)

@@ -8,8 +8,10 @@ Add SI_NOCOMPUTE to SI_MOE_DIAG to time the loads alone (outputs are wrong).
 ``--free-sms N`` parks a spinner on all but N SMs (sm_starve.cu) and sizes the
 grids for N, so a small GPU sees a large one's per-SM bandwidth demand.
 Per kernel: warp start, streaming start (first batch in flight, x staged /
-h ready) and end, in us from the first W13 warp, plus the routed weight
-bytes over [streaming start p50, last end].
+h ready) and end, in us from the first W13 warp, the items (K groups) per
+warp, plus the routed weight bytes over [streaming start p50, last end].
+``--dump FILE`` writes the per-warp rows (kernel, warp, start, stream, end,
+smid, items) as CSV.
 """
 
 import argparse
@@ -25,8 +27,9 @@ sys.path.insert(0, HERE)
 import moe_gemm  # noqa: E402
 
 NUM_EXPERTS, INTER, TOP_K = 384, 576, 6
-# Routed weight bytes read per expert: W13 1152 of 1280 rows, W2 576 of 640 K.
-BYTES13, BYTES2 = 3133440 * 1152 // 1280, 1566720 * 576 // 640
+# Routed weight bytes read per expert (the used 1152 W13 rows, 576 W2 K):
+# packed weights plus e8m0 scales.
+BYTES13, BYTES2 = 1152 * 5120 * 17 // 32, 5120 * 576 * 17 // 32
 
 
 def quantile(v, p):
@@ -44,6 +47,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("case", nargs="?", default="36:21")
     parser.add_argument("--free-sms", type=int, default=0)
+    parser.add_argument("--dump")
     args = parser.parse_args()
     rows, distinct = map(int, args.case.split(":"))
     tokens = rows // TOP_K
@@ -86,7 +90,7 @@ def main():
     if starve:
         starve.release(flags)
     torch.accelerator.synchronize()
-    stamps = torch.tensor(ext.take_stamps()).view(2, -1, 4)
+    stamps = torch.tensor(ext.take_stamps()).view(2, -1, 5)
     grid13, grid2 = moe_gemm.stream_grids(device)
     used = [s[s[:, 2] > 0] for s in (stamps[0, : grid13 * 8], stamps[1, : grid2 * 8])]
     t0 = min(int(s[:, 0].min()) for s in used)
@@ -98,9 +102,21 @@ def main():
             f"{quantile(start, 0):.1f}..{quantile(start, 1):.1f}  stream-start p50 "
             f"{quantile(stream, 0.5):.1f} max {quantile(stream, 1):.1f}  end p10 "
             f"{quantile(end, 0.1):.1f} p50 {quantile(end, 0.5):.1f} p90 "
-            f"{quantile(end, 0.9):.1f} max {quantile(end, 1):.1f} us  "
+            f"{quantile(end, 0.9):.1f} max {quantile(end, 1):.1f} us  items "
+            f"{int(s[:, 4].min())}..{int(s[:, 4].max())}  "
             f"{distinct * nbytes / span / 1e6:.3f} TB/s"
         )
+    if args.dump:
+        with open(args.dump, "w") as f:
+            f.write("kernel,warp,start,stream,end,smid,items\n")
+            for k, name in enumerate(("w13", "w2")):
+                for w, row in enumerate(stamps[k].tolist()):
+                    if row[2] > 0:
+                        t = [(v - t0) / 1e3 for v in row[:3]]
+                        f.write(
+                            f"{name},{w},{t[0]:.3f},{t[1]:.3f},{t[2]:.3f},"
+                            f"{row[3]},{row[4]}\n"
+                        )
 
 
 if __name__ == "__main__":

@@ -8,6 +8,10 @@ was not hidden. `sm_starve.cu`
 parks one spinning block (all of the SM's shared memory, no memory traffic)
 on every SM except N, so our kernels run on N SMs.
 
+All TB/s figures in this file are 1.11x low. Before the fix, `stream_stamps.py`
+applied the padding discount (1152/1280, 576/640) a second time, to byte
+counts that were already logical. Ratios and times are unaffected.
+
 The sweep and ranking below were measured on the register-batch `stream.cu`
 at 3eaa276dd, which this tree replaces with the ring. The ring results are
 in the last section.

@@ -1,0 +1,2 @@
+MEASURED NVIDIA GeForce RTX 4070 Ti SUPER: v1 36:21 24 layers, E=64: 184.7 us/layer in-graph (graph 187.2, copies-only 2.5)
+GRAPH-PROXY-COMPARE FAIL: 24 layers bitwise different
