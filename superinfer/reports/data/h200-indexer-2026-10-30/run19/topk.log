@@ -1,0 +1,29 @@
+=== ratio-2 sources, top 512 of L/2: 6 rows x 78000, k 512
+  torch.topk                               MEASURED    69.80 us/call (NVIDIA H200) values match torch.topk: True
+  vLLM cooperative_topk                    MEASURED    10.57 us/call (NVIDIA H200) values match torch.topk: True
+  vLLM persistent_topk                     MEASURED    23.38 us/call (NVIDIA H200) values match torch.topk: True
+  vLLM top_k_per_row_decode                MEASURED    38.49 us/call (NVIDIA H200) values match torch.topk: True
+  FlashInfer ragged, radix                 MEASURED    49.50 us/call (NVIDIA H200) values match torch.topk: True
+  FlashInfer ragged, CUB                   MEASURED    14.94 us/call (NVIDIA H200) values match torch.topk: True
+=== candidate source, top 512 of L: 6 rows x 156000, k 512
+  torch.topk                               MEASURED    82.30 us/call (NVIDIA H200) values match torch.topk: True
+  vLLM cooperative_topk                    MEASURED    12.99 us/call (NVIDIA H200) values match torch.topk: True
+  vLLM persistent_topk                     MEASURED    23.46 us/call (NVIDIA H200) values match torch.topk: True
+  vLLM top_k_per_row_decode                MEASURED    62.75 us/call (NVIDIA H200) values match torch.topk: True
+  FlashInfer ragged, radix                 MEASURED    92.28 us/call (NVIDIA H200) values match torch.topk: True
+  FlashInfer ragged, CUB                   MEASURED    19.34 us/call (NVIDIA H200) values match torch.topk: True
+=== candidate consumers, top 512 of 16K finite in L: 6 rows x 156000, k 512
+  torch.topk                               MEASURED    81.71 us/call (NVIDIA H200) values match torch.topk: True
+  vLLM cooperative_topk                    MEASURED    12.80 us/call (NVIDIA H200) values match torch.topk: True
+  vLLM persistent_topk                     MEASURED    22.99 us/call (NVIDIA H200) values match torch.topk: True
+  vLLM top_k_per_row_decode                MEASURED    62.50 us/call (NVIDIA H200) values match torch.topk: True
+  FlashInfer ragged, radix                 MEASURED    82.90 us/call (NVIDIA H200) values match torch.topk: True
+  FlashInfer ragged, CUB                   MEASURED    18.50 us/call (NVIDIA H200) values match torch.topk: True
+=== layer 20 blocks, top 2048 of L/8: 6 rows x 19500, k 2048
+  torch.topk                               MEASURED   113.93 us/call (NVIDIA H200) values match torch.topk: True
+  vLLM cooperative_topk                    MEASURED     9.87 us/call (NVIDIA H200) values match torch.topk: True
+  vLLM persistent_topk                     MEASURED    19.35 us/call (NVIDIA H200) values match torch.topk: False
+  vLLM top_k_per_row_decode                MEASURED    20.53 us/call (NVIDIA H200) values match torch.topk: True
+  FlashInfer ragged, radix                 MEASURED    21.90 us/call (NVIDIA H200) values match torch.topk: True
+  FlashInfer ragged, CUB                   MEASURED    15.50 us/call (NVIDIA H200) values match torch.topk: True
+INDEXER-TOPK-BENCH MISMATCH
