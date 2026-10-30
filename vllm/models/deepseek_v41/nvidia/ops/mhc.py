@@ -3,7 +3,7 @@
 """Dispatch DSV4.1 mHC operations and overlap coefficient generation."""
 
 from functools import partial
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 import torch
 
@@ -103,6 +103,56 @@ def init_mhc_all_reduce(vllm_config: VllmConfig) -> None:
     )
 
 
+class MHCStats(NamedTuple):
+    """The coefficient half of ``mhc_pre_delayed_overlap`` deferred to the next
+    sublayer's kernel, which must fill post, comb and next_pre on its stream
+    (else ``mhc_stats_inline``) before the next boundary reads them."""
+
+    residual: torch.Tensor  # [n, hc, hidden] bf16
+    fn: torch.Tensor  # [hc * (hc + 2), hc * hidden] fp32
+    hc_scale: torch.Tensor
+    hc_base: torch.Tensor
+    post: torch.Tensor  # [n, hc] fp32
+    comb: torch.Tensor  # [n, hc * hc] fp32
+    next_pre: torch.Tensor  # [n, hc] fp32
+    rms_eps: float
+    hc_pre_eps: float
+    hc_sinkhorn_eps: float
+    hc_post_mult_value: float
+    sinkhorn_repeat: int
+    # Compile-key fields of the stats epilogue (unused by its math).
+    norm_eps: float
+    use_pre_mix_in: bool
+
+
+def mhc_stats_inline(req: MHCStats) -> None:
+    """Fill a deferred request on the current stream with the stock kernels
+    (the same compiled stats epilogue as ``mhc_pre_delayed_overlap``)."""
+    from vllm.model_executor.kernels.mhc.warmup import (
+        MHC_PRE_NORM_KERNEL,
+        compute_mhc_pre_num_splits,
+    )
+    from vllm.utils.deep_gemm import tf32_hc_prenorm_gemm
+
+    n, hc, hidden = req.residual.shape
+    x = req.residual.view(n, hc * hidden)
+    splits = compute_mhc_pre_num_splits(x.shape[1], n)
+    mix = torch.empty((splits, n, hc * (hc + 2)), device=x.device, dtype=torch.float32)
+    sqr = torch.empty((splits, n), device=x.device, dtype=torch.float32)
+    tf32_hc_prenorm_gemm(x, req.fn, mix, sqr, splits)
+    unused = req.residual.new_empty(n, hidden)
+    MHC_PRE_NORM_KERNEL(
+        mix, sqr, req.hc_scale, req.hc_base, req.residual, req.post, req.comb,
+        unused, unused[0], req.post, req.next_pre, unused,
+        hidden_size=hidden, rms_eps=req.rms_eps, hc_pre_eps=req.hc_pre_eps,
+        hc_sinkhorn_eps=req.hc_sinkhorn_eps,
+        hc_post_mult_value=req.hc_post_mult_value,
+        sinkhorn_repeat=req.sinkhorn_repeat, norm_eps=req.norm_eps, hc_mult=hc,
+        use_pre_mix_in=req.use_pre_mix_in, save_pre_mix=True,
+        rms_numel=x.shape[1], split_mode="stats",
+    )  # fmt: skip
+
+
 def mhc_pre_delayed_overlap(
     residual: torch.Tensor,
     fn: torch.Tensor,
@@ -120,12 +170,15 @@ def mhc_pre_delayed_overlap(
     *,
     stream: torch.cuda.Stream,
     layer_input: torch.Tensor | None = None,
+    defer_stats: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Prepare the input on the caller stream and coefficients on another stream.
 
     Returns post mix, residual mix, normalized input, and next pre-mix. Only the
     input is ready on the caller stream; join stream before using coefficients.
     The caller must retain the weights and coefficient outputs until the join.
+    With ``defer_stats`` the coefficients are left unwritten for an
+    ``MHCStats`` request over these outputs.
     """
     from vllm.model_executor.kernels.mhc.warmup import (
         MHC_PRE_NORM_KERNEL,
@@ -183,8 +236,11 @@ def mhc_pre_delayed_overlap(
     )
     main = torch.cuda.current_stream()
     # Prioritize input readiness for small batches before releasing statistics.
-    if compute_input and n <= 8:
+    if compute_input and (n <= 8 or defer_stats):
         epilogue(split_mode="input")
+    if defer_stats:
+        logger.info_once("DSV4.1 mHC: coefficients deferred to the next sublayer.")
+        return outputs
     stream.wait_stream(main)
     with torch.cuda.stream(stream):
         tf32_hc_prenorm_gemm(x, fn, mix, sqr, splits)
@@ -216,6 +272,7 @@ def mhc_shifted_post_pre(
     *,
     stream: torch.cuda.Stream | None = None,
     reduce_results: bool = False,
+    defer_stats: bool = False,
 ) -> tuple[
     torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
 ]:
@@ -223,7 +280,10 @@ def mhc_shifted_post_pre(
 
     A MoE output left unfinalized is finalized inside the fused all-reduce.
     When stream is supplied, join it before consuming the returned coefficients.
+    ``defer_stats`` (with a stream) leaves the coefficients to an ``MHCStats``
+    request, as in ``mhc_pre_delayed_overlap``.
     """
+    assert stream is not None or not defer_stats
     layer_input = None
     if isinstance(x, MoEOutput):
         assert _all_reduce_mhc is not None, "init_mhc_all_reduce was not called"
@@ -285,6 +345,7 @@ def mhc_shifted_post_pre(
             norm_eps=norm_eps,
             stream=stream,
             layer_input=layer_input,
+            defer_stats=defer_stats,
         )
         return residual, *pre_outputs, aux
 
