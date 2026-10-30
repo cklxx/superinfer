@@ -281,4 +281,54 @@ __device__ __forceinline__ void select(const uint32_t* keys, int per,
   }
 }
 
+// One row on one CTA, its keys in registers: thread t holds local slots
+// t * kPer + i. The same rule and output as select<1>, without reading every
+// key from shared memory on every pass.
+template <int kPer, int kThreads, int kWarps, class Emit>
+__device__ __forceinline__ void select_regs(const uint32_t (&key)[kPer],
+                                            int k_max, Smem<1>& s,
+                                            Emit&& out) {
+  const int t = threadIdx.x, warp = t / 32;
+  int o[2], tot[2];
+  int* hs = s.hist[0];
+  if (t == 0) s.prefix[0] = 0;
+  uint32_t mask = 0;
+  for (int pass = 0; pass < kPasses; ++pass) {
+    const int shift = 24 - 8 * pass;
+    for (int i = t; i < 256; i += kThreads) hs[i] = 0;
+    __syncthreads();
+    const uint32_t prefix = s.prefix[0];
+    if (pass == 0 || s.rem[0] > 0) {
+#pragma unroll
+      for (int i = 0; i < kPer; ++i)
+        if (key[i] && (key[i] & mask) == prefix)
+          atomicAdd(hs + ((key[i] >> shift) & 255), 1);
+    }
+    __syncthreads();
+    if (warp == 0) pick_digit(s, 0, shift, k_max);
+    __syncthreads();
+    mask |= 255u << shift;
+  }
+  if (s.k[0] == 0) return;
+  const uint32_t prefix = s.prefix[0];
+  o[0] = o[1] = 0;
+#pragma unroll
+  for (int i = 0; i < kPer; ++i) {
+    o[0] += key[i] > prefix;
+    o[1] += key[i] == prefix;
+  }
+  block_scan<2, kWarps>(o, s.sh, tot);
+  const int rem = s.rem[0], n_gt = tot[0];
+  int at_gt = o[0], at_eq = o[1];
+#pragma unroll
+  for (int i = 0; i < kPer; ++i) {
+    if (key[i] > prefix) {
+      out(t * kPer + i, at_gt++);
+    } else if (key[i] == prefix) {
+      if (at_eq < rem) out(t * kPer + i, n_gt + at_eq);
+      ++at_eq;
+    }
+  }
+}
+
 }  // namespace topk
