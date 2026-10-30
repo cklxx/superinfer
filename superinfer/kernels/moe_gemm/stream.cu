@@ -32,6 +32,8 @@
 #include <c10/cuda/CUDAStream.h>
 #include <torch/extension.h>
 
+#include <algorithm>
+#include <cstdlib>
 #include <type_traits>
 #include <vector>
 
@@ -562,6 +564,40 @@ std::vector<int64_t> take_stamps() {
 constexpr int kRing13Bytes = kWarps * kStages13 * int(sizeof(Slot13));
 constexpr int kRing2Bytes = kWarps * kStages2 * int(sizeof(Slot2));
 
+// SI_MOE_FILL_SMEM=1 (diagnostic): a ring kernel asks for as much dynamic
+// shared memory as still lets SI_MINB of its CTAs share an SM, so no other
+// kernel's CTA that needs shared memory fits beside them; with SI_MOE_SMS
+// below the SM count, other kernels keep some SMs to themselves.
+template <typename Kernel>
+int ring_smem(Kernel* kernel, int ring_bytes) {
+  static const bool fill = [] {
+    const char* e = std::getenv("SI_MOE_FILL_SMEM");
+    return e != nullptr && e[0] == '1';
+  }();
+  if (!fill) return ring_bytes;
+  int device = 0, per_sm = 0, reserved = 0, block_max = 0;
+  C10_CUDA_CHECK(cudaGetDevice(&device));
+  C10_CUDA_CHECK(cudaDeviceGetAttribute(
+      &per_sm, cudaDevAttrMaxSharedMemoryPerMultiprocessor, device));
+  C10_CUDA_CHECK(cudaDeviceGetAttribute(
+      &reserved, cudaDevAttrReservedSharedMemoryPerBlock, device));
+  C10_CUDA_CHECK(cudaDeviceGetAttribute(
+      &block_max, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
+  cudaFuncAttributes attr;
+  C10_CUDA_CHECK(cudaFuncGetAttributes(&attr, kernel));
+  const int fixed = int(attr.sharedSizeBytes);
+  int bytes = std::min(per_sm / SI_MINB - reserved - fixed, block_max - fixed);
+  for (; bytes > ring_bytes; bytes -= 128) {
+    C10_CUDA_CHECK(cudaFuncSetAttribute(
+        kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
+    int n = 0;
+    C10_CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+        &n, kernel, kThreads, bytes));
+    if (n >= SI_MINB) break;
+  }
+  return std::max(bytes, ring_bytes);
+}
+
 // Most units one warp's range can touch: ceil(len / unit) + 1.
 int unit_slots(int64_t total_max, int warps, int unit_len) {
   const int64_t len = (total_max + warps - 1) / warps;
@@ -646,9 +682,10 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
   auto launch = [&](auto* ids) {
     using Id = std::remove_cv_t<std::remove_pointer_t<decltype(ids)>>;
     auto* k13 = w13_ring<Id, kStages13>;
+    const int smem13 = ring_smem(k13, kRing13Bytes);
     C10_CUDA_CHECK(cudaFuncSetAttribute(
-        k13, cudaFuncAttributeMaxDynamicSharedMemorySize, kRing13Bytes));
-    k13<<<grid13, kThreads, kRing13Bytes, stream>>>(
+        k13, cudaFuncAttributeMaxDynamicSharedMemorySize, smem13));
+    k13<<<grid13, kThreads, smem13, stream>>>(
         reinterpret_cast<const __nv_bfloat16*>(x.data_ptr()), ids, slots,
         tokens, hidden, num_experts,
         reinterpret_cast<const uint4*>(w13.data_ptr()),
@@ -665,10 +702,11 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
         warps13, slots13, float(limit), hscale,
         reinterpret_cast<__half2*>(hfrag.data_ptr())));
     auto* k2 = w2_ring<Id, kStages2>;
+    const int smem2 = ring_smem(k2, kRing2Bytes);
     C10_CUDA_CHECK(cudaFuncSetAttribute(
-        k2, cudaFuncAttributeMaxDynamicSharedMemorySize, kRing2Bytes));
+        k2, cudaFuncAttributeMaxDynamicSharedMemorySize, smem2));
     c = config(grid2);
-    c.dynamicSmemBytes = kRing2Bytes;
+    c.dynamicSmemBytes = smem2;
     C10_CUDA_CHECK(cudaLaunchKernelEx(
         &c, k2, ids, slots, int(num_experts),
         reinterpret_cast<const uint4*>(w2.data_ptr()),
@@ -696,6 +734,7 @@ std::vector<int64_t> occupancy() {
   C10_CUDA_CHECK(cudaDeviceGetAttribute(
       &smem_max, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
   auto blocks = [&](auto* kernel, int ring_bytes) -> int64_t {
+    ring_bytes = ring_smem(kernel, ring_bytes);
     cudaFuncAttributes attr;
     C10_CUDA_CHECK(cudaFuncGetAttributes(&attr, kernel));
     if (int(attr.sharedSizeBytes) + ring_bytes > smem_max) return 0;
@@ -710,11 +749,18 @@ std::vector<int64_t> occupancy() {
           blocks(w2_ring<int, kStages2>, kRing2Bytes)};
 }
 
+// Dynamic shared memory the W13 / W2 ring kernels launch with.
+std::vector<int64_t> ring_smem_bytes() {
+  return {ring_smem(w13_ring<int, kStages13>, kRing13Bytes),
+          ring_smem(w2_ring<int, kStages2>, kRing2Bytes)};
+}
+
 }  // namespace superinfer::moe_gemm::stream
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("forward", &superinfer::moe_gemm::stream::forward);
   m.def("occupancy", &superinfer::moe_gemm::stream::occupancy);
+  m.def("ring_smem_bytes", &superinfer::moe_gemm::stream::ring_smem_bytes);
 #ifdef SI_STAMPS
   m.def("take_stamps", &superinfer::moe_gemm::stream::take_stamps);
 #endif
