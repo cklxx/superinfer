@@ -1,5 +1,7 @@
 # Layer 20, the candidate source, in the layer launch
 
+**Status (2026-10-30): parked.** The 24 µs S2+S3 MODEL at 156K is withdrawn. MEASURED on H200: 227 µs for the first dense kernel, and 108.8 µs for the rewrite, which spends 76.4 µs in S2 and about 32 µs in S3. See INDEXER_LAYERS.md §8.
+
 This is the plan for running DeepSeek V4.1's layer 20 as one launch at decode, M = 6, on H200 at TP4. Layer 20 is the compressed-KV source and the indexer candidate source. It is the last attention layer type that the one-launch kernel does not cover yet (DESIGN.md §4.5 step 3).
 
 ## 1. What vLLM runs on layer 20 today, and what it costs
