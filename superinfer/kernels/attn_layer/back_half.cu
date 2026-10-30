@@ -175,6 +175,9 @@ struct Params {
   uint64_t* prof;
   // Experiment: issue the weight copies at kernel start, before the MLA.
   int early_weights;
+  // 0: the whole launch; 1: up to the SWA MLA tasks; 2: the compressed MLA
+  // tasks through wo_b (after the indexer's top-k, from a side stream).
+  int phase;
   // Front half (x != nullptr): fused_wqa_wkv, q / kv RMSNorm, wq_b, the SWA
   // insert; the MLA then reads q from ws_q and applies its RoPE.
   const bf16* x;
@@ -1252,7 +1255,7 @@ __device__ void idx_select(const Params& p, int row, uint32_t* keys) {
 // The indexer between wq_b and the MLA: index-Q tasks (a warp each), then
 // the scoring tasks (row, chunk); a row's last scoring CTA selects its top-k
 // and publishes it for the row's compressed MLA tasks.
-__device__ void idx_stage(const Params& p, uint8_t* smem) {
+__device__ void idx_q_stage(const Params& p) {
   const int G = gridDim.x, b = blockIdx.x, warp = threadIdx.x / 32;
   const int nq = p.T * kIHeads;
   if (b * kWarps < nq) {
@@ -1266,23 +1269,29 @@ __device__ void idx_stage(const Params& p, uint8_t* smem) {
     }
     signal(p.cnt + kCntIQ8, n);
   }
-  __shared__ bool last;
+}
+
+__device__ void idx_score_stage(const Params& p, uint8_t* smem) {
+  const int G = gridDim.x, b = blockIdx.x, warp = threadIdx.x / 32;
+  const int nq = p.T * kIHeads;
   for (int s = b; s < p.T * kIChunks; s += G) {
     const int row = s / kIChunks, chunk = s % kIChunks;
     wait_count(p.cnt + kCntIQ8, nq);
     idx_score(p, row, chunk * kIChunkBlocks + warp * kIWarpBlocks);
-    __threadfence();
-    __syncthreads();
-    if (threadIdx.x == 0)
-      last = atomicAdd(p.cnt + kCntTicket + row, 1) == kIChunks - 1;
-    __syncthreads();
-    if (last) {
-      __threadfence();
-      idx_select(p, row, reinterpret_cast<uint32_t*>(smem));
-      signal(p.cnt + kCntTk + row);
-    }
-    __syncthreads();
+    signal(p.cnt + kCntTicket + row);
   }
+  // Row r's select runs on CTA G-1-r, so selects run side by side instead of
+  // queueing behind the scoring tasks of whichever CTA scored last.
+  for (int row = G - 1 - b; row < p.T; row += G) {
+    wait_count(p.cnt + kCntTicket + row, kIChunks);
+    idx_select(p, row, reinterpret_cast<uint32_t*>(smem));
+    signal(p.cnt + kCntTk + row);
+  }
+}
+
+__device__ void idx_stage(const Params& p, uint8_t* smem) {
+  idx_q_stage(p);
+  idx_score_stage(p, smem);
 }
 
 // kIndex: an indexer layer's work in the launch (p.widx, p.cw). A separate
@@ -1297,7 +1306,11 @@ __global__ void __launch_bounds__(kThreads, 1)
   uint8_t* sU = smem + L::kU;
   uint64_t* bars = reinterpret_cast<uint64_t*>(smem + L::kBar);
   const int G = gridDim.x, b = blockIdx.x, tid = threadIdx.x;
-  const int nc = p.nsw + p.ncmp, nA = p.T * nc, nA2 = p.T * kHeads;
+  const int nc = p.nsw + p.ncmp, nA2 = p.T * kHeads;
+  // This launch's MLA tasks: chunks [c0, c0 + ncp) of every row.
+  const int c0 = p.phase == 2 ? p.nsw : 0;
+  const int ncp = p.phase == 1 ? p.nsw : p.phase == 2 ? p.ncmp : nc;
+  const int nA = p.T * ncp;
   mark(p, 0);
 
   if constexpr (kStage) {
@@ -1322,16 +1335,17 @@ __global__ void __launch_bounds__(kThreads, 1)
         prefetch_l2(p.wb + int64_t(j) * kWbTileBytes, kWbTileBytes);
     }
   };
-  if (p.early_weights) issue_weights();
+  if (p.early_weights || p.phase == 2) issue_weights();
 
   // The MLA's key indices depend on neither half: with the front half, the
   // first task's resolve at launch, beside fused_wqa_wkv's weight stream.
   int key_blk = -1, key_off = 0;
   // With the indexer, compressed tasks resolve their keys once the row's
   // top-k is out.
-  const bool first_keys = p.x && b < nA && !(kIndex && b % nc >= p.nsw);
-  if (first_keys) mla_keys(p, b / nc, b % nc, key_blk, key_off);
-  if (p.x) {
+  const bool first_keys =
+      p.x && p.phase != 2 && b < nA && !(kIndex && c0 + b % ncp >= p.nsw);
+  if (first_keys) mla_keys(p, b / ncp, c0 + b % ncp, key_blk, key_off);
+  if (p.x && p.phase != 2) {
     // fused_wqa_wkv is first on the critical path: this CTA's tile into
     // shared memory now, its wq_b tiles into L2 once that tile is in.
     // wq_b tiles: the indexer's 256 first (its chain to the top-k is the
@@ -1435,13 +1449,16 @@ __global__ void __launch_bounds__(kThreads, 1)
   }
 
   for (int a = b; a < nA; a += G) {
+    const int t = a / ncp, c = c0 + a % ncp;
     if (a != b || !first_keys) {
-      if (kIndex && a % nc >= p.nsw) wait_count(p.cnt + kCntTk + a / nc, 1);
-      mla_keys(p, a / nc, a % nc, key_blk, key_off);
+      if (kIndex && c >= p.nsw) wait_count(p.cnt + kCntTk + t, 1);
+      mla_keys(p, t, c, key_blk, key_off);
     }
-    mla_task<kStage>(p, sU, a / nc, a % nc, key_blk, key_off);
+    mla_task<kStage>(p, sU, t, c, key_blk, key_off);
   }
-  if (!p.early_weights) issue_weights();
+  // Phase 1 leaves its counters for phase 2, which zeroes them at its end.
+  if (p.phase == 1) return;
+  if (!p.early_weights && p.phase != 2) issue_weights();
   mark(p, 1);
   for (int i = ((b - nA) % G + G) % G; i < nA2; i += G)
     combine_task(p, i / kHeads, i % kHeads);
@@ -1526,6 +1543,85 @@ __global__ void __launch_bounds__(kThreads, 1)
   }
 }
 
+// The C1i indexer as its own kernel, on a side stream beside phase 1 of the
+// layer launch: wq_a (the q rows of fused_wqa_wkv), q norm, the index wq_b
+// tiles and weights_proj, then idx_stage (index-Q tasks, candidate scoring,
+// each row's top 512 into the layer's top-k). Own workspace and counters.
+// Shared memory: x, then (over it) the normed q_lora, then the top-k keys.
+constexpr int kSideRed = kMaxT * kXStride * 2;
+constexpr int kSideSmem =
+    kSideRed + kWarps * 32 * 16 > kISmem ? kSideRed + kWarps * 32 * 16 : kISmem;
+
+// All threads: bytes [src, src + bytes) into L2 (bulk on SM90, else by line).
+__device__ __forceinline__ void prefetch_l2_all(const void* src, int bytes) {
+#if BH_STAGE
+  if (threadIdx.x == 0) prefetch_l2(src, bytes);
+#else
+  for (int i = threadIdx.x * 128; i < bytes; i += kThreads * 128)
+    asm volatile("prefetch.global.L2 [%0];" ::"l"(
+        static_cast<const uint8_t*>(src) + i));
+#endif
+}
+
+__global__ void __launch_bounds__(kThreads, 1) index_side_kernel(const Params p) {
+  extern __shared__ __align__(128) uint8_t smem[];
+  const int G = gridDim.x, b = blockIdx.x, tid = threadIdx.x;
+  constexpr int kQTiles = kQLora / 16;
+  bf16* sX = reinterpret_cast<bf16*>(smem);
+  bf16* sQr = reinterpret_cast<bf16*>(smem);
+  float* red = reinterpret_cast<float*>(smem + kSideRed);
+  // Every weight this CTA streams, into L2 at once: the tiles below would
+  // otherwise each wait their own HBM round trips on few CTAs.
+  for (int j = b; j < kQTiles; j += G)
+    prefetch_l2_all(p.wqkv + int64_t(j) * kF1TileBytes, kF1TileBytes);
+  for (int j = b; j < kIQbTiles; j += G)
+    prefetch_l2_all(p.widx + int64_t(j) * kQbTileBytes, kQbTileBytes);
+  for (int r0 = (G - 1 - b) * kWarps; r0 < kIHeads; r0 += G * kWarps)
+    prefetch_l2_all(p.wproj + int64_t(r0) * kHidden,
+                    min(kWarps, kIHeads - r0) * kHidden * 2);
+  mark(p, 0);
+  load_act(sX, kXStride, p.x, p.x_st, kHidden, p.T);
+  mark(p, 1);
+  for (int j = b; j < kQTiles; j += G) {
+    __syncthreads();
+    gemv_tile<kHidden>(p.wqkv + int64_t(j) * kF1TileBytes, sX, kXStride, red,
+                       p.ws_qkv + j * 16, kQkv, p.T);
+    signal(p.cnt + kCntF1);
+  }
+  mark(p, 2);
+  for (int r0 = (G - 1 - b) * kWarps; r0 < kIHeads; r0 += G * kWarps) {
+    if (r0 + tid / 32 < kIHeads) idx_wproj_row(p, sX, r0 + tid / 32);
+    signal(p.cnt + kCntIW, min(kWarps, kIHeads - r0));
+  }
+  mark(p, 3);
+  if (b < kIQbTiles) {
+    wait_count(p.cnt + kCntF1, kQTiles);
+    __syncthreads();
+    qr_rmsnorm(sQr, p);
+    mark(p, 4);
+    for (int j = b; j < kIQbTiles; j += G) {
+      __syncthreads();
+      gemv_tile<kQLora>(p.widx + int64_t(j) * kQbTileBytes, sQr, kQrStride, red,
+                        p.ws_iq + j * 16, kIQ, p.T);
+      signal(p.cnt + kCntIQ);
+    }
+  }
+  mark(p, 5);
+  __syncthreads();
+  idx_q_stage(p);
+  mark(p, 6);
+  idx_score_stage(p, smem);
+  mark(p, 7);
+  __syncthreads();
+  if (tid == 0) {
+    __threadfence();
+    if (atomicAdd(p.cnt + kCntDone, 1) == G - 1) {
+      for (int i = 0; i < kNumCounters; ++i) p.cnt[i] = 0;
+      __threadfence();
+    }
+  }
+}
+
 // ------------------------------------------------------------------- host
 void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
          torch::Tensor swa_idx, torch::Tensor swa_len,
@@ -1551,7 +1647,8 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
          c10::optional<torch::Tensor> candidates,
          c10::optional<torch::Tensor> ws_idx_f32,
          c10::optional<torch::Tensor> ws_idx_u8,
-         std::vector<torch::Tensor> source, double ceps, double keps) {
+         std::vector<torch::Tensor> source, double ceps, double keps,
+         int64_t phase, int64_t grid) {
   TORCH_CHECK(T >= 1 && T <= kMaxT, "back_half: 1..8 tokens");
   TORCH_CHECK(q.has_value() != x.has_value(), "back_half: q or x");
   TORCH_CHECK(swa_cache.scalar_type() == at::kByte &&
@@ -1734,6 +1831,12 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
   p.out = reinterpret_cast<bf16*>(out.data_ptr());
   p.T = int(T);
   p.early_weights = int(early_weights);
+  TORCH_CHECK(phase >= 0 && phase <= 3, "back_half: phase 0..3");
+  TORCH_CHECK(phase == 0 || (cmp_cache.has_value() && !source.size()),
+              "back_half: phases split a compressed layer's MLA");
+  TORCH_CHECK((phase == 3) == widx.has_value() || phase == 0,
+              "back_half: the indexer runs alone in phase 3");
+  p.phase = phase == 3 ? 0 : int(phase);
   p.prof = nullptr;
   if (prof.has_value()) {
     TORCH_CHECK(prof->scalar_type() == at::kLong && prof->is_contiguous());
@@ -1751,16 +1854,25 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
     for (auto k : {back_half_kernel<false>, back_half_kernel<true>})
       C10_CUDA_CHECK(cudaFuncSetAttribute(
           k, cudaFuncAttributeMaxDynamicSharedMemorySize, smem[dev]));
+    C10_CUDA_CHECK(cudaFuncSetAttribute(
+        index_side_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+        kSideSmem));
     C10_CUDA_CHECK(
         cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev));
   }
   TORCH_CHECK(
       !prof.has_value() || prof->numel() >= int64_t(sms[dev]) * kProfPoints * 2,
       "back_half: prof needs [num_sms, 17, 2]");
-  const auto kernel =
-      p.widx || p.cw ? back_half_kernel<true> : back_half_kernel<false>;
-  kernel<<<sms[dev], kThreads, smem[dev], c10::cuda::getCurrentCUDAStream()>>>(
-      p);
+  const int g = grid > 0 && grid < sms[dev] ? int(grid) : sms[dev];
+  if (phase == 3) {
+    TORCH_CHECK(grid > 0, "back_half: the side kernel needs its grid");
+    index_side_kernel<<<g, kThreads, kSideSmem,
+                        c10::cuda::getCurrentCUDAStream()>>>(p);
+  } else {
+    const auto kernel =
+        p.widx || p.cw ? back_half_kernel<true> : back_half_kernel<false>;
+    kernel<<<g, kThreads, smem[dev], c10::cuda::getCurrentCUDAStream()>>>(p);
+  }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
