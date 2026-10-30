@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-import os
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, cast
 
@@ -19,6 +18,7 @@ from vllm.model_executor.warmup.jit_warmup_triton_helper import (
     VllmTritonJitKernel,
 )
 from vllm.platforms import current_platform
+from vllm.superinfer_flags import flag
 from vllm.triton_utils import tl, triton
 from vllm.utils.math_utils import cdiv, next_power_of_2
 from vllm.v1.attention.backend import (
@@ -55,9 +55,9 @@ _LAYER_TYPE_C128A = "c128a"
 # deepseek_v41/sparse_mla.py.
 _LAYER_TYPE_C1A = "c1a"
 _LAYER_TYPE_C2A = "c2a"
-# Opt-in: the KV-cache groups of one metadata build share one plan per layer
+# The KV-cache groups of one metadata build share one plan per layer
 # type, so the planner runs once per type a step instead of once per group.
-_SHARE_MLA_PLAN = os.environ.get("SUPERINFER_SHARE_MLA_PLAN", "0") == "1"
+_SHARE_MLA_PLAN = flag("SUPERINFER_SHARE_MLA_PLAN")
 
 
 def _layer_type_for(compress_ratio: int) -> str:
