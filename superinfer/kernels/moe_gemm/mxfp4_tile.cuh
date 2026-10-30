@@ -99,6 +99,40 @@ __device__ __forceinline__ void tile_group(float (&acc)[4][4], const uint4& w0,
   }
 }
 
+// Four e4m3 bytes as fp16x2 of bytes 0, 2 (lo) and 1, 3 (hi), each value
+// * 2^-8 (subnormals included).
+__device__ __forceinline__ void dequant_e4m3(uint32_t q, uint32_t& lo,
+                                             uint32_t& hi) {
+  const uint32_t e = q & 0x00FF00FFu, o = (q >> 8) & 0x00FF00FFu;
+  lo = ((e & 0x00800080u) << 8) | ((e & 0x007F007Fu) << 7);
+  hi = ((o & 0x00800080u) << 8) | ((o & 0x007F007Fu) << 7);
+}
+
+// One 16-wide K slab of a 64-row MXFP8 tile in Humming's 16-bit-activation
+// layout: the lane's 32 bytes w0, w1 hold word j = row g + 8j at k 2c, 2c+8,
+// 2c+1, 2c+9. Scales as in tile_group; products come out * 2^-8.
+__device__ __forceinline__ void tile_slab_fp8(float (&acc)[4][4],
+                                              const uint4& w0, const uint4& w1,
+                                              const uint2& x,
+                                              const float4 (&sc)[2]) {
+  const uint32_t w[8] = {w0.x, w0.y, w0.z, w0.w, w1.x, w1.y, w1.z, w1.w};
+#pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    uint32_t a[4];
+    float t[4] = {0.f, 0.f, 0.f, 0.f};
+    dequant_e4m3(w[2 * i], a[0], a[2]);
+    dequant_e4m3(w[2 * i + 1], a[1], a[3]);
+    mma_f16(t, a, x.x, x.y);
+    const float4& s = sc[i / 2];
+    const float lo = i % 2 ? s.z : s.x;
+    const float hi = i % 2 ? s.w : s.y;
+    acc[i][0] = fmaf(lo, t[0], acc[i][0]);
+    acc[i][1] = fmaf(lo, t[1], acc[i][1]);
+    acc[i][2] = fmaf(hi, t[2], acc[i][2]);
+    acc[i][3] = fmaf(hi, t[3], acc[i][3]);
+  }
+}
+
 // Activation fragment {b0, b1} of 16-wide slab s in stage_token's layout.
 __device__ __forceinline__ uint2 x_slab(const uint4* xs, int s, int lane) {
   const uint4 v = xs[((s >> 2) * 2 + ((s >> 1) & 1)) * 32 + lane];

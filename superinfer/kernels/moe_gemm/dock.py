@@ -155,7 +155,15 @@ class Dock:
         if ring:
             *buffers, grid13, grid2 = self.ring
             self.ring_forward(
-                *args, *buffers, output, *sizes, grid13, grid2, moe_gemm.PDL, event
+                *args,
+                *buffers,
+                output,
+                *sizes,
+                grid13,
+                grid2,
+                moe_gemm.PDL,
+                event,
+                [],
             )
         else:
             self.forward(*args, *self.scratch, output, *sizes, moe_gemm.PDL, event)

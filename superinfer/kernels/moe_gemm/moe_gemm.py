@@ -152,7 +152,8 @@ STREAM_KNOBS = {
     name: int(os.environ.get(f"SI_MOE_{name[3:]}", default))
     for name, default in (("SI_STAGES", 8), ("SI_STAGES2", 7), ("SI_MINB", 2))
 }
-# Diagnostics only: SI_MOE_DIAG=SI_NOCOMPUTE (wrong outputs), SI_STAMPS.
+# Diagnostics only: SI_MOE_DIAG=SI_NOCOMPUTE (wrong outputs), SI_STAMPS,
+# SI_FOLD_DROP_HALF (mutant: the folded shared expert loses a K half).
 DIAG = [d for d in os.environ.get("SI_MOE_DIAG", "").split(",") if d]
 STREAM_THREADS, STREAM_CHUNKS, STREAM_PARTIAL = 256, 4, MAX_TOKENS * FRAG_ROWS
 STREAM_HIDDEN = STREAM_CHUNKS * 1280
@@ -200,8 +201,9 @@ def _unit_slots(total_max, warps, unit_len):
 
 
 def make_stream_scratch(hidden, intermediate, num_experts, device):
+    """Sized for a folded shared expert too (two more virtual experts)."""
     grid13, grid2 = stream_grids(device)
-    max_union = min(MAX_SLOTS, num_experts)
+    max_union = min(MAX_SLOTS, num_experts) + 2
     warps13 = grid13 // STREAM_CHUNKS * 8
     warps2 = grid2 * 8
     groups13 = hidden // STREAM_CHUNKS // 32
@@ -219,18 +221,35 @@ def make_stream_scratch(hidden, intermediate, num_experts, device):
         warps2 * slots2 * STREAM_PARTIAL, dtype=torch.float32, device=device
     )
     hfrag = torch.empty(
-        MAX_SLOTS * groups2 * 32 * 8, dtype=torch.float16, device=device
+        (MAX_SLOTS + 1) * groups2 * 32 * 8, dtype=torch.float16, device=device
     )
     return part13, part2, hfrag, grid13, grid2
 
 
 def routed_stream(
-    w13, s13, w2, s2, scratch, *, num_experts, intermediate, swiglu_limit
+    w13,
+    s13,
+    w2,
+    s2,
+    scratch,
+    *,
+    num_experts,
+    intermediate,
+    swiglu_limit,
+    shared=None,
 ):
     """stream.cu's fn(hidden_states, topk_weights, topk_ids, out, w13_done=None);
-    w13_done (torch.cuda.Event) is recorded after w13_ring."""
+    w13_done (torch.cuda.Event) is recorded after w13_ring. shared: the shared
+    expert's Humming MXFP8 linears (gate_up, down) to fold into out."""
     ext = load_stream_extension()
     part13, part2, hfrag, grid13, grid2 = scratch
+    folded = []
+    if shared is not None:
+        folded = [
+            t.data.view(torch.uint8) if t.element_size() == 1 else t.data
+            for lin in shared
+            for t in (lin.weight, lin.weight_scale)
+        ]
 
     def fn(hidden_states, topk_weights, topk_ids, out, w13_done=None):
         ext.forward(
@@ -252,6 +271,7 @@ def routed_stream(
             grid2,
             PDL,
             event_handle(w13_done),
+            folded,
         )
 
     return fn

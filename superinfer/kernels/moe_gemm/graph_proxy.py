@@ -121,6 +121,12 @@ def main():
         "the same Humming tensors instead of Humming + silu_and_mul + Humming",
     )
     parser.add_argument(
+        "--shared-fold",
+        action="store_true",
+        help="the shared expert folded into the ring (stream.cu, --impl ring): "
+        "its MXFP8 tensors join W13/W2 and w2_sum adds it; no side stream",
+    )
+    parser.add_argument(
         "--shared-ref",
         action="store_true",
         help="with --shared: the shared expert as fp64 matmuls on the exactly "
@@ -150,6 +156,8 @@ def main():
     )
     args = parser.parse_args()
     args.shared |= args.shared_after_w13 | args.shared_fp8 | args.shared_ref
+    if args.shared_fold and (args.shared or args.impl != "ring"):
+        parser.error("--shared-fold needs --impl ring and no other shared arm")
     if args.shared_after_w13 and args.impl == "humming":
         parser.error("--shared-after-w13 needs our routed kernels (ring / v1)")
     spec = importlib.util.spec_from_file_location(
@@ -166,7 +174,7 @@ def main():
     tokens, E = rows // TOP_K, args.num_experts
     stream_scratch = scratch = None
     fns, shared = [], []
-    if args.shared:
+    if args.shared or args.shared_fold:
         dense_spec = importlib.util.spec_from_file_location(
             "dense_gemm_bench", os.path.join(HERE, "../../bench/dense_gemm_bench.py")
         )
@@ -200,6 +208,18 @@ def main():
                 w13s = dense.build_humming(*w13_raw)
                 w2s = dense.build_humming(*w2_raw)
             shared.append((w13s, w2s))
+        folded = None
+        if args.shared_fold:
+            folded = (
+                shared_fp8.build_humming(
+                    *dense.make_weight(2 * INTER, bench.HIDDEN, 2 * layer_idx, device),
+                    [INTER, INTER],
+                )[0],
+                shared_fp8.build_humming(
+                    *dense.make_weight(bench.HIDDEN, INTER, 2 * layer_idx + 1, device),
+                    [bench.HIDDEN],
+                )[0],
+            )
         tensors = (
             layer.w13_weight,
             layer.w13_weight_scale,
@@ -211,7 +231,9 @@ def main():
             stream_scratch = stream_scratch or moe_gemm.make_stream_scratch(
                 bench.HIDDEN, INTER, E, device
             )
-            fns.append(moe_gemm.routed_stream(*tensors, stream_scratch, **sizes))
+            fns.append(
+                moe_gemm.routed_stream(*tensors, stream_scratch, **sizes, shared=folded)
+            )
         elif args.impl == "v1":
             scratch = scratch or moe_gemm.make_scratch(bench.HIDDEN, INTER, device)
             fns.append(moe_gemm.routed(*tensors, scratch, **sizes))
@@ -344,6 +366,7 @@ def main():
         f"MEASURED {torch.cuda.get_device_name()}: {args.impl} {args.case} "
         f"{args.layers} layers, E={E}"
         f"{' +shared' if args.shared else ''}{' fp8' if args.shared_fp8 else ''}"
+        f"{' +shared folded' if args.shared_fold else ''}"
         f"{' ref' if args.shared_ref else ''}"
         f"{' +router' if args.router else ''}{' after w13' if after else ''}"
         f"{f' mutant {args.mutant}' if args.mutant else ''}: "

@@ -51,15 +51,6 @@ __device__ __forceinline__ void pdl_wait() {
 #endif
 }
 
-// fp16x2 of bytes 0, 2 (lo) and 1, 3 (hi) of four e4m3 bytes, each value
-// * 2^-8.
-__device__ __forceinline__ void e4m3x4_to_f16(uint32_t q, uint32_t& lo,
-                                              uint32_t& hi) {
-  const uint32_t e = q & 0x00FF00FFu, o = (q >> 8) & 0x00FF00FFu;
-  lo = ((e & 0x00800080u) << 8) | ((e & 0x007F007Fu) << 7);
-  hi = ((o & 0x00800080u) << 8) | ((o & 0x007F007Fu) << 7);
-}
-
 // One 32-wide K group of a 64-row tile: slab words w[slab][8], activation
 // fragments x0, x1, the lane's eight row scales sc.
 __device__ __forceinline__ void tile_group_fp8(float (&acc)[4][4],
@@ -74,8 +65,8 @@ __device__ __forceinline__ void tile_group_fp8(float (&acc)[4][4],
       const uint4& v = w[s][i / 2];
       const uint32_t q0 = i % 2 ? v.z : v.x, q1 = i % 2 ? v.w : v.y;
       uint32_t a[4];
-      e4m3x4_to_f16(q0, a[0], a[2]);
-      e4m3x4_to_f16(q1, a[1], a[3]);
+      dequant_e4m3(q0, a[0], a[2]);
+      dequant_e4m3(q1, a[1], a[3]);
       mma_f16(t, a, s ? x1.x : x0.x, s ? x1.y : x0.y);
     }
     const float4& s = sc[i / 2];
