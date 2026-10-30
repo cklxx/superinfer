@@ -130,9 +130,9 @@ def main():
     parser.add_argument(
         "--router",
         action="store_true",
-        help="a router stand-in on the main stream after the fork: fp32 gate "
-        "GEMV [384, 5120] (own weights per layer) + topk_softplus_sqrt into "
-        "unused outputs; both graphs run it",
+        help="a router on the main stream after the fork: vLLM's GateLinear as "
+        "DeepSeek V4 builds it (bf16 [384, 5120], fp32 out; own weights per "
+        "layer) + topk_softplus_sqrt into unused outputs; both graphs run it",
     )
     parser.add_argument(
         "--deps",
@@ -228,10 +228,38 @@ def main():
     side = torch.cuda.Stream()
     act = torch.empty(tokens, INTER, dtype=torch.bfloat16, device=device)
     events = [torch.cuda.Event() for _ in range(args.layers)]
-    gates = [
-        torch.randn(ROUTER_EXPERTS, bench.HIDDEN, device=device) * 0.02
-        for _ in range(args.layers if args.router else 0)
-    ]
+    gates = []
+    if args.router:
+        import socket
+
+        from vllm.config import set_current_vllm_config
+        from vllm.distributed import (
+            init_distributed_environment,
+            initialize_model_parallel,
+        )
+        from vllm.model_executor.layers.fused_moe.router.gate_linear import (
+            GateLinear,
+        )
+
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        with set_current_vllm_config(VllmConfig()), device:
+            init_distributed_environment(1, 0, f"tcp://127.0.0.1:{port}", 0)
+            initialize_model_parallel(1)
+            for _ in range(args.layers):
+                gate = GateLinear(
+                    bench.HIDDEN,
+                    ROUTER_EXPERTS,
+                    out_dtype=torch.float32,
+                    params_dtype=torch.bfloat16,
+                )
+                gate.weight.data.normal_(0, 0.02)
+                gates.append(gate)
+        tier = "ll_bf16" if gates[0].allow_ll_bf16_gemm else "other"
+        if tier == "other" and gates[0].allow_cublas_router_gemm:
+            tier = "cublas bf16->fp32"
+        print(f"router GateLinear tier: {tier}")
     gate_bias = torch.zeros(ROUTER_EXPERTS, device=device)
     router_out = (
         torch.empty(tokens, TOP_K, device=device),
@@ -240,7 +268,7 @@ def main():
     )
 
     def run_router(i, cur):
-        logits = torch.nn.functional.linear(cur.float(), gates[i])
+        logits, _ = gates[i](cur)
         torch.ops._moe_C.topk_softplus_sqrt(
             *router_out, logits, True, 1.5, gate_bias, None, None, None
         )

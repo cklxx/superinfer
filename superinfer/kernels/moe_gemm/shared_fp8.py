@@ -43,8 +43,10 @@ def load_extension():
 
 def shared_expert(gate_up, down, limit, device, mutant=0):
     """``fn(x) -> out`` over Humming-processed layers ``gate_up`` (partitions
-    [576, 576]) and ``down``; ``out`` is allocated once and reused."""
+    [576, 576]) and ``down``; ``out`` is allocated once and reused.
+    SI_SFP8_PDL=0 launches down without PDL."""
     ext = load_extension()
+    pdl = os.environ.get("SI_SFP8_PDL", "1") != "0"
     pairs, splits, tile = INTER // 64, 10, 8 * 64
     part = torch.empty(pairs * splits * 2 * tile, dtype=torch.float32, device=device)
     counters = torch.zeros(pairs, dtype=torch.int32, device=device)
@@ -59,7 +61,7 @@ def shared_expert(gate_up, down, limit, device, mutant=0):
         out = outs.get(x.shape[0])
         if out is None:
             out = outs[x.shape[0]] = torch.empty_like(x)
-        ext.forward(x, *tensors, part, counters, h, out, limit, True, mutant)
+        ext.forward(x, *tensors, part, counters, h, out, limit, pdl, mutant)
         return out
 
     return fn
@@ -148,8 +150,16 @@ def main():
             f"max |gate_up| {reference_gu.abs().max().item():.1f}) "
             f"{'ok' if good else 'FAIL'}"
         )
+        mb = (w13.numel() + s13.numel() + w2.numel() + s2.numel()) / 1e6
+        # The same bytes as one plain read: the one-shot cold rate of this GPU.
+        plain = torch.ones(int(mb * 1e6) // 4, device=device)
+        peak = torch.empty((), device=device)
         graphs = {}
-        for name, fn in (("ours", ours), ("humming", humming)):
+        for name, fn in (
+            ("ours", ours),
+            ("humming", humming),
+            ("plain read", lambda _, a=plain, o=peak: torch.amax(a, dim=0, out=o)),
+        ):
             fn(x)
             torch.accelerator.synchronize()
             graph = torch.cuda.CUDAGraph()
@@ -162,7 +172,6 @@ def main():
                 graph.replay()
         torch.accelerator.synchronize()
         times = {k: stats(v) for k, v in timer.time(graphs, args.samples).items()}
-        mb = (w13.numel() + s13.numel() + w2.numel() + s2.numel()) / 1e6
         print(
             f"MEASURED {torch.cuda.get_device_name()} M={m} cold: "
             + ", ".join(
