@@ -92,11 +92,9 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
         if self.use_layer_kernel:
             from superinfer.kernels.attn_layer import back_half
 
-            out = back_half.layer_forward(self, positions, hidden_states)
-        else:
-            out = super().forward(positions, hidden_states, llama_4_scaling)
+            return back_half.layer_forward(self, positions, hidden_states, mhc_stats)
+        out = super().forward(positions, hidden_states, llama_4_scaling)
         if mhc_stats is not None:
-            # Until the launch takes the request.
             mhc_stats_inline(mhc_stats)
         return out
 

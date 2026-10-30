@@ -1,0 +1,2 @@
+ker2: computes 0 inline 0 deferred 0
+ker2on: computes 1 inline 0 deferred 1

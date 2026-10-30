@@ -47,6 +47,13 @@ constexpr int kF1TileBytes = 16 * kHidden + 16 * (kHidden / 32);
 constexpr int kQbTileBytes = 16 * kQLora + 16 * (kQLora / 32);
 constexpr int kQbBatch = 4;
 constexpr float kLog2e = 1.4426950408889634f;
+// mHC coefficients (DSV4.1, hc 4): the residual [T][4 * 5120] times fn
+// [24][20480], in kSSplits column splits; the config's epsilons and Sinkhorn
+// passes.
+constexpr int kHc = 4, kMix = kHc * (kHc + 2), kSCols = kHc * kHidden;
+constexpr int kSSplits = 16, kSSplitCols = kSCols / kSSplits;
+constexpr float kRmsEps = 1e-20f, kHcEps = 1e-6f, kPostMult = 2.f;
+constexpr int kSinkhorn = 20;
 
 constexpr int kQStride = kDim + 8;
 constexpr int kPStride = kKeys + 8;
@@ -65,6 +72,7 @@ enum {
   kCntF1 = kMaxT + 4,
   kCntQ = kMaxT + 5,
   kCntKV = kMaxT + 6,
+  kCntS = kMaxT + 7,
   kNumCounters = 16
 };
 
@@ -104,6 +112,11 @@ struct Layout {
   static constexpr int kRedQ = kQr + kMaxT * kQrStride * 2;
   static constexpr int kQEnd = kRedQ + kWarps * 32 * 16;
   static_assert(kFEnd <= kBar && kQEnd <= kBar);
+  // mHC coefficient task, before any front-half copy: its fn columns (fp32,
+  // SM90 only; other GPUs read them from global) and x columns (bf16).
+  static constexpr int kSFn = 0;
+  static constexpr int kSX = kStage ? kMix * kSSplitCols * 4 : 0;
+  static_assert(kSX + kMaxT * kSSplitCols * 2 <= kBar);
 };
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
@@ -164,6 +177,16 @@ struct Params {
   bf16* ws_qkv;
   bf16* ws_q;
   int rope_q;
+  // With the front half, optionally the next sublayer's mHC coefficients
+  // (s_x != nullptr): residual s_x, fn, hc_scale, hc_base -> post, comb, pre.
+  const bf16* s_x;
+  const float* s_fn;
+  const float* s_scale;
+  const float* s_base;
+  float* s_post;
+  float* s_comb;
+  float* s_pre;
+  float* ws_s;
 };
 
 __device__ __forceinline__ uint32_t smem_u32(const void* p) {
@@ -327,6 +350,12 @@ __device__ __forceinline__ float2 ld_cg_f2(const void* p) {
                : "=f"(v.x), "=f"(v.y)
                : "l"(p)
                : "memory");
+  return v;
+}
+
+__device__ __forceinline__ float ld_cg_f32(const void* p) {
+  float v;
+  asm volatile("ld.global.cg.f32 %0, [%1];" : "=f"(v) : "l"(p) : "memory");
   return v;
 }
 
@@ -841,6 +870,126 @@ __device__ void kv_insert_task(const Params& p) {
   signal(p.cnt + kCntKV);
 }
 
+// vLLM's mhc_pre_delayed_overlap side work (DeepGEMM's TF32 prenorm GEMM,
+// then the TileLang stats epilogue) in FP32, as kSSplits tasks: split s
+// takes kSSplitCols of the residual's columns into partial mix[t][24] and
+// sum(x^2); the last split to finish sums them in split order, RMS-scales
+// the mixes and writes the sigmoid pre / post mixes and the softmax +
+// Sinkhorn residual mix. Its columns are copied in at once (cp.async).
+template <bool kStage>
+__device__ void mhc_stats_task(const Params& p, int s, uint8_t* smem) {
+  using L = Layout<kStage>;
+  __shared__ int last;
+  const int tid = threadIdx.x, warp = tid / 32, lane = tid % 32;
+  const int c0 = s * kSSplitCols;
+  constexpr int kRow16 = kSSplitCols * 4 / 16, kX16 = kSSplitCols * 2 / 16;
+  float* sfn = reinterpret_cast<float*>(smem + L::kSFn);
+  bf16* sx = reinterpret_cast<bf16*>(smem + L::kSX);
+  if constexpr (kStage)
+    for (int i = tid; i < kMix * kRow16; i += kThreads)
+      cp_async16(sfn + (i / kRow16) * kSSplitCols + (i % kRow16) * 4,
+                 p.s_fn + int64_t(i / kRow16) * kSCols + c0 + (i % kRow16) * 4);
+  for (int i = tid; i < p.T * kX16; i += kThreads)
+    cp_async16(sx + (i / kX16) * kSSplitCols + (i % kX16) * 8,
+               p.s_x + int64_t(i / kX16) * kSCols + c0 + (i % kX16) * 8);
+  cp_async_wait();
+  __syncthreads();
+  // Warp w: mix rows w, w + 8, w + 16; a lane 4 columns of every 128.
+  float acc[3][kMaxT] = {};
+  for (int c = lane * 4; c < kSSplitCols; c += 128) {
+    float4 f[3];
+#pragma unroll
+    for (int k = 0; k < 3; ++k) {
+      const int r = warp + 8 * k;
+      f[k] = kStage
+                 ? *reinterpret_cast<const float4*>(sfn + r * kSSplitCols + c)
+                 : __ldg(reinterpret_cast<const float4*>(
+                       p.s_fn + int64_t(r) * kSCols + c0 + c));
+    }
+#pragma unroll
+    for (int t = 0; t < kMaxT; ++t) {
+      if (t >= p.T) break;
+      const uint2 xb =
+          *reinterpret_cast<const uint2*>(sx + t * kSSplitCols + c);
+      const float2 x01 =
+          __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&xb.x));
+      const float2 x23 =
+          __bfloat1622float2(*reinterpret_cast<const __nv_bfloat162*>(&xb.y));
+#pragma unroll
+      for (int k = 0; k < 3; ++k)
+        acc[k][t] +=
+            f[k].x * x01.x + f[k].y * x01.y + f[k].z * x23.x + f[k].w * x23.y;
+    }
+  }
+  float* part = p.ws_s + s * kMaxT * (kMix + 1);
+#pragma unroll
+  for (int t = 0; t < kMaxT; ++t) {
+    if (t >= p.T) break;
+#pragma unroll
+    for (int k = 0; k < 3; ++k) {
+      const float v = warp_sum(acc[k][t]);
+      if (lane == 0) part[t * (kMix + 1) + warp + 8 * k] = v;
+    }
+  }
+  if (warp < p.T) {
+    float ss = 0.f;
+    for (int c = lane; c < kSSplitCols; c += 32) {
+      const float x = __bfloat162float(sx[warp * kSSplitCols + c]);
+      ss += x * x;
+    }
+    ss = warp_sum(ss);
+    if (lane == 0) part[warp * (kMix + 1) + kMix] = ss;
+  }
+  __syncthreads();
+  if (tid == 0) {
+    __threadfence();
+    last = atomicAdd(p.cnt + kCntS, 1) == kSSplits - 1;
+  }
+  __syncthreads();
+  if (!last || warp >= p.T) return;
+  __threadfence();
+  // Warp t: token t. Lane l sums entry l (24 mixes, then sum(x^2)).
+  const int t = warp;
+  float v = 0.f;
+  if (lane <= kMix)
+    for (int j = 0; j < kSSplits; ++j)
+      v += ld_cg_f32(p.ws_s + (j * kMaxT + t) * (kMix + 1) + lane);
+  const float rms =
+      rsqrtf(__shfl_sync(0xffffffffu, v, kMix) / kSCols + kRmsEps);
+  // Lanes 0-15 take residual-mix entry [lane / 4][lane % 4] (mix 8 + lane),
+  // lanes 16-23 the pre (mix 0-3) and post (mix 4-7) mixes.
+  const int m = lane < 16 ? 2 * kHc + lane : (lane - 16) % (2 * kHc);
+  const float y = __shfl_sync(0xffffffffu, v, m) * rms *
+                      p.s_scale[m / kHc < 2 ? m / kHc : 2] +
+                  p.s_base[m];
+  if (lane >= 16 && lane < 24) {
+    const float sg = 1.f / (1.f + expf(-y));
+    if (m < kHc)
+      p.s_pre[t * kHc + m] = sg + kHcEps;
+    else
+      p.s_post[t * kHc + m - kHc] = sg * kPostMult;
+  }
+  // xor 1, 2: a row's lanes; xor 4, 8: a column's (each half-warp apart).
+  auto row_sum = [](float x) {
+    x += __shfl_xor_sync(0xffffffffu, x, 1);
+    return x + __shfl_xor_sync(0xffffffffu, x, 2);
+  };
+  auto col_sum = [](float x) {
+    x += __shfl_xor_sync(0xffffffffu, x, 4);
+    return x + __shfl_xor_sync(0xffffffffu, x, 8);
+  };
+  float mx = fmaxf(y, __shfl_xor_sync(0xffffffffu, y, 1));
+  mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, 2));
+  float cm = expf(y - mx);
+  cm = cm / row_sum(cm) + kHcEps;
+  cm = cm / (col_sum(cm) + kHcEps);
+  for (int i = 1; i < kSinkhorn; ++i) {
+    cm = cm / (row_sum(cm) + kHcEps);
+    cm = cm / (col_sum(cm) + kHcEps);
+  }
+  if (lane < 16) p.s_comb[t * kHc * kHc + lane] = cm;
+}
+
 // ----------------------------------------------------------------- kernel
 __global__ void __launch_bounds__(kThreads, 1)
     back_half_kernel(const Params p) {
@@ -890,12 +1039,19 @@ __global__ void __launch_bounds__(kThreads, 1)
         for (int j = b; j < kQbTiles; j += G)
           prefetch_l2(p.wqb + int64_t(j) * kQbTileBytes, kQbTileBytes);
     };
+    if (b >= kF1Tiles) prefetch_wqb();
+    // The top CTAs hold no fused_wqa_wkv tile on SM90: the mHC coefficients
+    // fit before their wq_b tiles wait on it.
+    if (p.s_x && b >= G - kSSplits) {
+      mhc_stats_task<kStage>(p, G - 1 - b, smem);
+      __syncthreads();
+      fence_proxy_async();
+    }
     if (kStage && tid == 0 && b < kF1Tiles) {
       mbar_expect(&bars[2], kF1TileBytes);
       bulk_g2s(smem + L::kF1W, p.wqkv + int64_t(b) * kF1TileBytes, kF1TileBytes,
                &bars[2]);
     }
-    if (b >= kF1Tiles) prefetch_wqb();
     bf16* sX = reinterpret_cast<bf16*>(smem + L::kX);
     int f1_phase = 0;
     for (int j = b; j < kF1Tiles; j += G) {
@@ -1068,7 +1224,14 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
          c10::optional<torch::Tensor> wqb,
          c10::optional<torch::Tensor> q_norm_w,
          c10::optional<torch::Tensor> kv_norm_w,
-         c10::optional<torch::Tensor> slot_mapping, double eps) {
+         c10::optional<torch::Tensor> slot_mapping, double eps,
+         c10::optional<torch::Tensor> mhc_residual,
+         c10::optional<torch::Tensor> mhc_fn,
+         c10::optional<torch::Tensor> mhc_scale,
+         c10::optional<torch::Tensor> mhc_base,
+         c10::optional<torch::Tensor> mhc_post,
+         c10::optional<torch::Tensor> mhc_comb,
+         c10::optional<torch::Tensor> mhc_pre) {
   TORCH_CHECK(T >= 1 && T <= kMaxT, "back_half: 1..8 tokens");
   TORCH_CHECK(q.has_value() != x.has_value(), "back_half: q or x");
   TORCH_CHECK(swa_cache.scalar_type() == at::kByte &&
@@ -1122,8 +1285,10 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
   float* f = ws_f32.data_ptr<float>();
   p.ws_o = f;
   p.ws_ml = f + int64_t(kMaxT) * kMaxChunks * kHeads * kDim;
+  p.ws_s = p.ws_ml + int64_t(kMaxT) * kMaxChunks * kHeads * 2;
   TORCH_CHECK(ws_f32.numel() >=
-              int64_t(kMaxT) * kMaxChunks * kHeads * (kDim + 2));
+              int64_t(kMaxT) * kMaxChunks * kHeads * (kDim + 2) +
+                  kSSplits * kMaxT * (kMix + 1));
   bf16* h = reinterpret_cast<bf16*>(ws_bf16.data_ptr());
   p.ws_orot = h;
   p.ws_z = h + kMaxT * kHeads * kDim;
@@ -1153,6 +1318,29 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
     p.q_st = kHeads * kDim;
     p.q_sh = kDim;
     p.rope_q = 1;
+  }
+  if (mhc_residual.has_value()) {
+    TORCH_CHECK(x.has_value(),
+                "back_half: mHC coefficients need the front half");
+    TORCH_CHECK(mhc_residual->scalar_type() == at::kBFloat16 &&
+                mhc_residual->is_contiguous() &&
+                mhc_residual->numel() == T * kSCols);
+    TORCH_CHECK(mhc_fn->scalar_type() == at::kFloat &&
+                mhc_fn->is_contiguous() && mhc_fn->numel() == kMix * kSCols);
+    TORCH_CHECK(
+        mhc_scale->scalar_type() == at::kFloat && mhc_scale->numel() == 3 &&
+        mhc_base->scalar_type() == at::kFloat && mhc_base->numel() == kMix);
+    for (const auto* o : {&mhc_post, &mhc_comb, &mhc_pre})
+      TORCH_CHECK((*o)->scalar_type() == at::kFloat && (*o)->is_contiguous());
+    TORCH_CHECK(mhc_post->numel() == T * kHc && mhc_pre->numel() == T * kHc &&
+                mhc_comb->numel() == T * kHc * kHc);
+    p.s_x = reinterpret_cast<const bf16*>(mhc_residual->data_ptr());
+    p.s_fn = mhc_fn->data_ptr<float>();
+    p.s_scale = mhc_scale->data_ptr<float>();
+    p.s_base = mhc_base->data_ptr<float>();
+    p.s_post = mhc_post->data_ptr<float>();
+    p.s_comb = mhc_comb->data_ptr<float>();
+    p.s_pre = mhc_pre->data_ptr<float>();
   }
   p.cnt = counters.data_ptr<int>();
   TORCH_CHECK(counters.numel() >= kNumCounters);

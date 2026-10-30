@@ -29,6 +29,9 @@ from pathlib import Path
 import torch
 
 from vllm.compilation.breakable_cudagraph import eager_break_during_capture
+from vllm.logger import init_logger
+
+logger = init_logger("vllm.superinfer.attn_layer.back_half")  # under vLLM's handler
 
 _DIR = Path(__file__).resolve().parent
 MAX_TOKENS = 8
@@ -40,6 +43,11 @@ MAX_CHUNKS = 16
 Z, HIDDEN = 2048, 5120
 Q_LORA = 1280
 QKV = Q_LORA + HEAD_DIM
+# The kernel's mHC coefficient task: column splits, mixes (hc 4), and the
+# DSV4.1 constants it bakes in (MHCStats' rms_eps, hc_pre_eps,
+# hc_sinkhorn_eps, hc_post_mult_value, sinkhorn_repeat).
+MHC_SPLITS, MHC_MIX = 16, 24
+MHC_CONSTANTS = (1e-20, 1e-6, 1e-6, 2.0, 20)
 
 
 @cache
@@ -126,7 +134,8 @@ def dense_weight(apply, k: int, device) -> torch.Tensor:
 class _Workspace:
     def __init__(self, device):
         self.f32 = torch.empty(
-            MAX_TOKENS * MAX_CHUNKS * HEADS * (HEAD_DIM + 2),
+            MAX_TOKENS * MAX_CHUNKS * HEADS * (HEAD_DIM + 2)
+            + MHC_SPLITS * MAX_TOKENS * (MHC_MIX + 1),
             dtype=torch.float32,
             device=device,
         )
@@ -208,6 +217,7 @@ def launch(
     prof: torch.Tensor | None = None,
     early_weights: bool = False,
     front: tuple | None = None,
+    mhc_stats: tuple | None = None,
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
     block_table, is_valid_token) or None on window-only layers. Writes and
@@ -218,7 +228,13 @@ def launch(
 
     ``front`` = (hidden_states, packed fused_wqa_wkv, packed wq_b, q_norm
     weight, kv_norm weight, eps, slot_mapping) runs the front half too, with
-    ``q`` None: it writes this step's SWA records and computes Q."""
+    ``q`` None: it writes this step's SWA records and computes Q.
+
+    ``mhc_stats`` = (residual bf16 [T, 4, 5120], fn fp32 [24, 20480],
+    hc_scale [3], hc_base [24], post [T, 4], comb [T, 16], next_pre [T, 4],
+    ...) as ops/mhc.MHCStats, with ``front`` only: the launch also computes
+    the next sublayer's mHC coefficients (vLLM's ``mhc_pre_delayed_overlap``
+    side work, FP32, MHC_CONSTANTS) into post / comb / next_pre."""
     t = (q if front is None else front[0]).shape[0]
     assert 1 <= t <= MAX_TOKENS
     ws = _workspace(swa_cache.device)
@@ -227,6 +243,7 @@ def launch(
     if front is not None:
         x, wqkv, wqb, q_norm_w, kv_norm_w, eps, slot_mapping = front
         fr = (x, wqkv, wqb, q_norm_w, kv_norm_w, slot_mapping, eps)
+    ms = (None,) * 7 if mhc_stats is None else tuple(mhc_stats)[:7]
     _ext().run(
         q,
         swa_cache,
@@ -247,6 +264,7 @@ def launch(
         prof,
         early_weights,
         *fr,
+        *ms,
     )
     return out
 
@@ -356,7 +374,7 @@ def forward_fallback(attn, positions: torch.Tensor, hidden_states: torch.Tensor)
         kernel_max_tokens = MAX_TOKENS
 
 
-def _run_front_layer(attn, positions, hidden_states, md, out) -> bool:
+def _run_front_layer(attn, positions, hidden_states, md, out, mhc_stats) -> bool:
     """Run the whole layer as one launch if this is a pure-decode batch it
     takes; else False."""
     swa = md[attn.swa_cache_layer.prefix]
@@ -395,20 +413,40 @@ def _run_front_layer(attn, positions, hidden_states, md, out) -> bool:
             attn.eps,
             swa.slot_mapping[:t],
         ),
+        mhc_stats=mhc_stats,
     )
     return True
 
 
 @eager_break_during_capture
-def _layer_partial(attn, positions, hidden_states, out) -> None:
+def _layer_partial(attn, positions, hidden_states, out, mhc_stats=None) -> None:
     """The unreduced layer output into ``out``: the one launch on a
     pure-decode batch it takes, else vLLM's own layer with the back-half
-    path for its attention. A captured graph sees one or the other."""
+    path for its attention. A captured graph sees one or the other.
+    ``mhc_stats`` (see ``launch``) is filled either way: by the launch, else
+    by vLLM's own kernels on this stream."""
     from vllm.forward_context import get_forward_context
+    from vllm.models.deepseek_v41.nvidia.ops.mhc import mhc_stats_inline
 
     install_front(attn)
     md = get_forward_context().attn_metadata
-    if md is not None and _run_front_layer(attn, positions, hidden_states, md, out):
+    stats = mhc_stats
+    if stats is not None and tuple(stats[7:12]) != MHC_CONSTANTS:
+        stats = None
+    took = md is not None and _run_front_layer(
+        attn, positions, hidden_states, md, out, stats
+    )
+    if mhc_stats is not None and took and stats is not None:
+        logger.info_once(
+            "SUPERINFER_ATTN_MHC_STATS: the layer launch computes the mHC coefficients"
+        )
+    elif mhc_stats is not None:
+        logger.info_once(
+            "SUPERINFER_ATTN_MHC_STATS: mHC coefficients inline (%s)",
+            "constants differ" if took else "fallback batch",
+        )
+        mhc_stats_inline(mhc_stats)
+    if took:
         return
     attn_out = attn._alloc_attn_out(hidden_states.shape[0], hidden_states)
     qr_kv, kv_score, index_w = attn._run_parallel_input_projections(hidden_states)
@@ -423,16 +461,19 @@ def _layer_partial(attn, positions, hidden_states, out) -> None:
     out.copy_(_partial(attn_out))
 
 
-def layer_forward(attn, positions: torch.Tensor, hidden_states: torch.Tensor):
+def layer_forward(
+    attn, positions: torch.Tensor, hidden_states: torch.Tensor, mhc_stats=None
+):
     """``forward`` of a FlashMLA layer with ``use_layer_kernel`` (no
-    compressor or indexer): the layer in one launch, then the TP all-reduce."""
+    compressor or indexer): the layer in one launch, then the TP all-reduce;
+    ``mhc_stats`` as in ``_layer_partial``."""
     out = torch.empty(
         hidden_states.shape[0],
         HIDDEN,
         dtype=torch.bfloat16,
         device=hidden_states.device,
     )
-    _layer_partial(attn, positions, hidden_states, out)
+    _layer_partial(attn, positions, hidden_states, out, mhc_stats)
     return o_proj(attn, out)
 
 

@@ -353,6 +353,40 @@ def check_front(inp, packed, fr, fa, tol, tol_e2e) -> bool:
     return not bad
 
 
+def check_mhc(ratio, dev) -> bool:
+    """The launch's mHC coefficients through ``mhc_stats_ref`` (vs vLLM's
+    side-stream kernels and FP64, T = 1..8); the layer output and SWA records
+    must be bitwise those of the launch without them."""
+    from superinfer.bench import mhc_stats_ref
+
+    cases: dict = {}
+    same = True
+
+    def candidate(case):
+        nonlocal same
+        t = case["residual"].shape[0]
+        if t not in cases:
+            inp = make_inputs(t, ratio, seed=ratio + 1, device=dev)
+            packed = [bh.pack_tiles(*bh.requant_exact(inp[k])) for k in ("wa", "wb")]
+            cases[t] = inp, packed, front_args(make_front(inp, ratio + 11, dev))
+        inp, packed, fa = cases[t]
+        outs = [torch.zeros(t, n, device=dev) for n in (4, 16, 4)]
+        ms = (case["residual"], case["fn"], case["scale"], case["base"], *outs)
+        got = []
+        for stats in (None, ms):
+            cache = inp["swa_cache"].clone()
+            out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+            args = kernel_args(dict(inp, swa_cache=cache))[1:]
+            bh.launch(None, *args, *packed, out, front=fa, mhc_stats=stats)
+            got.append((out, cache))
+        same &= all(torch.equal(a, b) for a, b in zip(*got))
+        return outs
+
+    ok = mhc_stats_ref.check(candidate, f"ratio {ratio} mhc", dev)
+    print(f"ratio {ratio} mhc: layer output and records unchanged {same}")
+    return ok and same
+
+
 def run_kernel(inp, packed):
     t = inp["T"]
     out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=inp["q"].device)
@@ -582,7 +616,7 @@ MARKS = (
 )
 
 
-def timeline(inp, packed, runs, ratio, flush_mode, early, front=None):
+def timeline(inp, packed, runs, ratio, flush_mode, early, front=None, mhc=False):
     """Each CTA's stage marks over ``runs`` launches: per mark, the median over
     launches of the earliest / median / latest CTA, in us after the earliest
     start, plus the per-CTA clock64 time since the previous mark; and the
@@ -597,12 +631,28 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None):
     out = torch.empty(inp["T"], bh.HIDDEN, dtype=torch.bfloat16, device=dev)
     args = kernel_args(inp)
     n_mla = inp["T"] * (2 + (8 if inp["ratio"] else 0))
+    stats = None
+    if mhc:
+        from superinfer.bench import mhc_stats_ref
+
+        case = mhc_stats_ref.make_case(inp["T"], 1, dev)
+        outs = [torch.empty(inp["T"], n, device=dev) for n in (4, 16, 4)]
+        stats = (case["residual"], case["fn"], case["scale"], case["base"], *outs)
     at, steps = [], []
     for _ in range(runs):
         prof.fill_(-1)
         flush()
         q = None if front else args[0]
-        bh.launch(q, *args[1:], *packed, out, prof, early_weights=early, front=front)
+        bh.launch(
+            q,
+            *args[1:],
+            *packed,
+            out,
+            prof,
+            early_weights=early,
+            front=front,
+            mhc_stats=stats,
+        )
         torch.accelerator.synchronize()
         pr = prof.cpu().numpy().astype(np.float64)[:, order]
         pr[pr < 0] = np.nan
@@ -619,7 +669,7 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None):
     mla = at[:, :n, done] - at[:, :n, begin]
     print(
         f"ratio {ratio} MEASURED timeline ({runs} launches, flush {flush_mode}, "
-        f"early_weights {int(early)}, front {int(front is not None)}, "
+        f"early_weights {int(early)}, front {int(front is not None)}, mhc {int(mhc)}, "
         f"{torch.cuda.get_device_name()}; us, "
         "median over launches)"
     )
@@ -656,6 +706,9 @@ def main() -> int:
     ap.add_argument("--humming", action="store_true", help="vs vLLM's Humming wo_b")
     ap.add_argument(
         "--front", action="store_true", help="also the front half (vLLM ops ref)"
+    )
+    ap.add_argument(
+        "--mhc", action="store_true", help="also the mHC coefficients (--front)"
     )
     # q's bf16 flips move the peaky test softmax: dropped key >= 1.1e-2.
     ap.add_argument("--tol-front", type=float, default=5e-3, help="end to end")
@@ -725,6 +778,8 @@ def main() -> int:
             fr = make_front(inp, ratio + 11, dev)
             fa = front_args(fr)
             ok &= check_front(inp, packed, fr, fa, args.tol, args.tol_front)
+            if args.mhc:
+                ok &= check_mhc(ratio, dev)
         for mode in args.flush.split(","):
             if args.flashmla:
                 time_chains(inp, wo_b, packed, args.samples, ratio, mode, fr)
@@ -732,6 +787,8 @@ def main() -> int:
                 timeline(inp, packed, args.timeline, ratio, mode, early)
             if args.timeline and fa is not None:
                 timeline(inp, packed, args.timeline, ratio, mode, False, fa)
+                if args.mhc:
+                    timeline(inp, packed, args.timeline, ratio, mode, False, fa, True)
     print(f"BACK-HALF-CHECK {'PASS' if ok else 'FAIL'}")
     return 0 if ok else 1
 
