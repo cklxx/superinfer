@@ -1,0 +1,24 @@
+16:31:49 off_a: serve with env [PYTHONPATH=/workspace/coop SUPERINFER_ATTN_BUILD=/workspace/attn-build-coop TORCH_EXTENSIONS_DIR=/workspace/tmp/ext-coop]
+16:36:59 off_a: server ready
+Downloading from https://vllm-public-assets.s3.us-west-2.amazonaws.com/ci-datasets/gsm8k/train.jsonl to /workspace/out/coop/q1/tmp/train.jsonl
+Downloading from https://vllm-public-assets.s3.us-west-2.amazonaws.com/ci-datasets/gsm8k/test.jsonl to /workspace/out/coop/q1/tmp/test.jsonl
+Q1-RUN off_a accuracy=0.9840 invalid=0 n=250
+16:38:17 off_a: MARK mhc_all_reduce_log=1 back_half_procs=4 moe_gemm_procs=4
+16:38:44 off_a: server stopped
+16:38:44 on: serve with env [PYTHONPATH=/workspace/coop SUPERINFER_ATTN_BUILD=/workspace/attn-build-coop TORCH_EXTENSIONS_DIR=/workspace/tmp/ext-coop SUPERINFER_CANDIDATE_COOP_TOPK=1]
+16:41:04 on: server ready
+Q1-RUN on accuracy=0.9880 invalid=0 n=250
+16:42:19 on: MARK mhc_all_reduce_log=1 back_half_procs=4 moe_gemm_procs=4
+16:42:42 on: server stopped
+16:42:42 off_b: serve with env [PYTHONPATH=/workspace/coop SUPERINFER_ATTN_BUILD=/workspace/attn-build-coop TORCH_EXTENSIONS_DIR=/workspace/tmp/ext-coop]
+16:45:03 off_b: server ready
+Q1-RUN off_b accuracy=0.9800 invalid=0 n=250
+16:46:17 off_b: MARK mhc_all_reduce_log=1 back_half_procs=4 moe_gemm_procs=4
+16:46:37 off_b: server stopped
+Q1 n=250 off_a=0.9840 off_b=0.9800 on=0.9880 invalid=0/0/0 floor=5 (off-vs-off correctness flips)
+  on vs off_a: net=+1 flips=3 bound=5.0 True
+  on vs off_b: net=+2 flips=2 bound=5.0 True
+  mutant vs off_a: net=-12 flips=14 bound=7.5 False
+  mutant vs off_b: net=-11 flips=15 bound=7.7 False
+MUTANT drop13 FAIL_EXPECTED
+Q1-GATE PASS
