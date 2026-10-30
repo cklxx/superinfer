@@ -47,6 +47,9 @@
 #ifndef SI_STAGES2
   #define SI_STAGES2 7
 #endif
+#ifndef SI_XFIRST  // 1: stage x before the ring prefill, not after it
+  #define SI_XFIRST 0
+#endif
 
 namespace superinfer::moe_gemm::stream {
 
@@ -69,10 +72,10 @@ constexpr int kMaxSlots = 64;
 constexpr int kMaxExperts = 1024;
 
 // SI_MOE_DIAG=SI_STAMPS: per streaming warp [0] globaltimer start,
-// [1] globaltimer streaming start, [2] globaltimer end, [3] smid.
+// [1] globaltimer streaming start, [2] globaltimer end, [3] smid, [4] items.
 constexpr int kStampWarps = 8192;
 #ifdef SI_STAMPS
-__device__ unsigned long long g_stamps[2][kStampWarps][4];
+__device__ unsigned long long g_stamps[2][kStampWarps][5];
   #define STAMP(...) __VA_ARGS__
 __device__ __forceinline__ unsigned long long gtimer() {
   unsigned long long t;
@@ -80,7 +83,7 @@ __device__ __forceinline__ unsigned long long gtimer() {
   return t;
 }
 __device__ __forceinline__ void stamp_warp(int k, int w, unsigned long long t0,
-                                           unsigned long long t1) {
+                                           unsigned long long t1, int items) {
   if ((threadIdx.x & 31) || w >= kStampWarps) return;
   unsigned smid;
   asm volatile("mov.u32 %0, %%smid;" : "=r"(smid));
@@ -89,6 +92,7 @@ __device__ __forceinline__ void stamp_warp(int k, int w, unsigned long long t0,
   s[1] = t1;
   s[2] = gtimer();
   s[3] = smid;
+  s[4] = items;
 }
 #else
   #define STAMP(...)
@@ -281,14 +285,21 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     }
   };
 
+  // x loads queue behind the prefill's when issued after it.
+  if constexpr (!SI_XFIRST) {
 #pragma unroll
-  for (int j = 0; j < kS - 1; ++j) issue(j);
+    for (int j = 0; j < kS - 1; ++j) issue(j);
+  }
   const __nv_bfloat16* xrow =
       x + size_t(warp) * hidden + size_t(chunk) * kChunkK;
   const float inv_w =
       stage_token(xs, kChunkSteps, warp, warp < tokens,
                   [&](int k, float* v) { load_bf16x8(xrow + k, v); });
   if (lane == 0) inv[warp] = inv_w;
+  if constexpr (SI_XFIRST) {
+#pragma unroll
+    for (int j = 0; j < kS - 1; ++j) issue(j);
+  }
   __syncthreads();
   if (begin >= end) return;
   STAMP(const unsigned long long t_stream = gtimer();)
@@ -326,7 +337,7 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
         for (int q = 0; q < 4; ++q) acc[a][q] = 0.f;
     }
   }
-  STAMP(stamp_warp(0, chunk * warps + wi, t_start, t_stream);)
+  STAMP(stamp_warp(0, chunk * warps + wi, t_start, t_stream, end - begin);)
 }
 
 // One warp per (expert slot, gate/up block pair, token); lane = rows
@@ -504,7 +515,7 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
         for (int q = 0; q < 4; ++q) acc[a][q] = 0.f;
     }
   }
-  STAMP(stamp_warp(1, wi, t_start, t_stream);)
+  STAMP(stamp_warp(1, wi, t_start, t_stream, end - begin);)
 }
 
 // One warp per (64 output rows, token); lane = rows 2*lane, 2*lane+1.
@@ -552,7 +563,7 @@ __global__ void __launch_bounds__(kThreads)
 
 #ifdef SI_STAMPS
 std::vector<int64_t> take_stamps() {
-  std::vector<int64_t> host(2 * kStampWarps * 4);
+  std::vector<int64_t> host(2 * kStampWarps * 5);
   C10_CUDA_CHECK(cudaMemcpyFromSymbol(host.data(), g_stamps, host.size() * 8));
   return host;
 }

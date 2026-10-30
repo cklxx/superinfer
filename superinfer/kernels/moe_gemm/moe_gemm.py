@@ -135,11 +135,17 @@ def make_ours(raw, *, hidden, intermediate, num_experts, top_k, swiglu_limit, de
 
 # Ring variant (stream.cu): SI_MOE_STAGES / SI_MOE_STAGES2 (per-warp cp.async
 # ring depth in W13 / W2, 8 / 7: two CTAs per H200 SM; the 4070 needs 5 / 5),
-# SI_MOE_MINB (launch-bounds min CTAs per SM, 2), SI_MOE_SMS (SMs the grids
-# are sized for), SI_MOE_GRID13 / SI_MOE_GRID2 (override the grids).
+# SI_MOE_MINB (launch-bounds min CTAs per SM, 2), SI_MOE_XFIRST (1: W13 stages
+# x before its ring prefill), SI_MOE_SMS (SMs the grids are sized for),
+# SI_MOE_GRID13 / SI_MOE_GRID2 (override the grids).
 STREAM_KNOBS = {
     name: int(os.environ.get(f"SI_MOE_{name[3:]}", default))
-    for name, default in (("SI_STAGES", 8), ("SI_STAGES2", 7), ("SI_MINB", 2))
+    for name, default in (
+        ("SI_STAGES", 8),
+        ("SI_STAGES2", 7),
+        ("SI_MINB", 2),
+        ("SI_XFIRST", 0),
+    )
 }
 # Diagnostics only: SI_MOE_DIAG=SI_NOCOMPUTE (wrong outputs), SI_STAMPS.
 DIAG = [d for d in os.environ.get("SI_MOE_DIAG", "").split(",") if d]
