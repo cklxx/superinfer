@@ -4,7 +4,6 @@
 
 import json
 import math
-import os
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -64,6 +63,7 @@ from vllm.model_executor.layers.quantization.utils.quant_utils import (
 )
 from vllm.platforms import current_platform
 from vllm.scalar_type import ScalarType
+from vllm.superinfer_flags import flag
 from vllm.utils.humming import create_humming_locks
 from vllm.utils.import_utils import has_humming
 from vllm.utils.platform_utils import num_compute_units
@@ -83,9 +83,9 @@ if TYPE_CHECKING:
 
 logger = init_logger(__name__)
 
-# Opt-in: superinfer's two-launch decode kernel takes the routed experts of
-# eligible calls (superinfer/kernels/moe_gemm/dock.py).
-_SUPERINFER_MOE_GEMM = os.environ.get("SUPERINFER_MOE_GEMM", "0") == "1"
+# superinfer's decode kernel takes the routed experts of eligible calls
+# (superinfer/kernels/moe_gemm/dock.py).
+_SUPERINFER_MOE_GEMM = flag("SUPERINFER_MOE_GEMM", needs_superinfer=True)
 
 
 def _is_supported_wna16_weight_key(weight_key: QuantKey | None) -> bool:

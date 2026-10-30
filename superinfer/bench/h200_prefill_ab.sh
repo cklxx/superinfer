@@ -22,6 +22,7 @@ mkdir -p "$OUT"
 export HF_HOME=${HF_HOME:-/workspace/hf} TMPDIR=${TMPDIR:-/tmp} HF_HUB_OFFLINE=1
 export PYTHONSAFEPATH=1 PYTHONUNBUFFERED=1 VLLM_ALLOW_INSECURE_SERIALIZATION=1
 export SUPERINFER_ATTN_BUILD=$OUT/attn-build
+export SUPERINFER_MOE_GEMM=0 SUPERINFER_MHC_SM90=0  # on by default on SM90; attention only here
 ARGS=(--model deepseek-ai/DeepSeek-V4.1-Flash
   --revision 314113f8a7dadb388215396ba5fbee2c610a04d6
   --tensor-parallel-size 4 --language-model-only --tokenizer-mode deepseek_v41
@@ -99,11 +100,12 @@ PYTHONPATH=$KIT python3 -c \
   > "$OUT/1-build.log" 2>&1
 grep -q 'ATTN-BUILD OK' "$OUT/1-build.log" || { tail -20 "$OUT/1-build.log"; exit 1; }
 
-run_side off off || exit 1
+run_side off off SUPERINFER_ATTN_LAYER=0 SUPERINFER_SHARE_MLA_PLAN=0 || exit 1
 run_side layer "$EXPECT_LAYER" SUPERINFER_ATTN_LAYER=1 SUPERINFER_SHARE_MLA_PLAN=1 || exit 1
 sides=(layer)
 if [ "$(left)" -ge 720 ]; then
-  run_side back_half "$EXPECT_BACK_HALF" SUPERINFER_ATTN_BACK_HALF=1 SUPERINFER_SHARE_MLA_PLAN=1 \
+  run_side back_half "$EXPECT_BACK_HALF" SUPERINFER_ATTN_BACK_HALF=1 SUPERINFER_ATTN_LAYER=0 \
+    SUPERINFER_SHARE_MLA_PLAN=1 \
     && sides+=(back_half)
 else
   log "back_half side SKIPPED: $(( $(left) / 60 )) min left"

@@ -22,6 +22,7 @@ from vllm.models.deepseek_v41.sparse_mla import (
     DeepseekV4FlashMLAMetadata,
     DeepseekV41SparseSWAMetadataBuilder,
 )
+from vllm.superinfer_flags import flag
 from vllm.utils.math_utils import round_up
 from vllm.v1.attention.backend import AttentionCGSupport
 from vllm.v1.attention.backends.mla.sparse_swa import DeepseekSparseSWABackend
@@ -37,8 +38,8 @@ if TYPE_CHECKING:
 # Opt-in: superinfer's back-half kernel takes the attention from forward_mqa
 # through wo_b (superinfer/kernels/attn_layer/back_half.py).
 _BACK_HALF = os.environ.get("SUPERINFER_ATTN_BACK_HALF", "0") == "1"
-# Opt-in: on top, layers without a compressor or indexer run as one launch.
-_LAYER = os.environ.get("SUPERINFER_ATTN_LAYER", "0") == "1"
+# On top, layers without a compressor or indexer run as one launch.
+_LAYER = flag("SUPERINFER_ATTN_LAYER", needs_superinfer=True)
 
 
 class DeepseekSparseSWAFlashMLAMetadataBuilder(DeepseekV41SparseSWAMetadataBuilder):

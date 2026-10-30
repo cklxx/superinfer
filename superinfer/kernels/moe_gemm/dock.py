@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""With SUPERINFER_MOE_GEMM=1, vLLM's Humming routed experts run our kernels
+"""With SUPERINFER_MOE_GEMM on, vLLM's Humming routed experts run our kernels
 for decode-sized calls, reading Humming's own packed weights (no second
 copy): stream.cu (the ring) for calls of SUPERINFER_MOE_GEMM_RING_TOKENS (6)
 or more tokens where its kernels fit an SM, moe_gemm.cu otherwise. Set it to
@@ -25,7 +25,6 @@ from vllm.logger import init_logger
 
 logger = init_logger("vllm.superinfer.moe_gemm.dock")  # under vLLM's handler
 
-ENABLED = os.environ.get("SUPERINFER_MOE_GEMM", "0") == "1"
 RING_TOKENS = int(os.environ.get("SUPERINFER_MOE_GEMM_RING_TOKENS", "6"))
 
 

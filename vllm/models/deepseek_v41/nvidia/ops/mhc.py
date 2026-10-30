@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Dispatch DSV4.1 mHC operations and overlap coefficient generation."""
 
-import os
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
@@ -20,6 +19,7 @@ from vllm.model_executor.layers.fused_moe.moe_output import (
     UnfinalizedMoEOutput,
 )
 from vllm.platforms import current_platform
+from vllm.superinfer_flags import flag
 from vllm.utils.deep_gemm import is_deep_gemm_supported
 
 from .mega_mhc import (
@@ -37,9 +37,9 @@ logger = init_logger(__name__)
 # GB200 TP4/FlashInfer improves through 16 tokens; larger screens tie or regress.
 MHC_OVERLAP_MAX_TOKENS = 16
 
-# Opt-in: the overlap path, and with it the fused all-reduce + mHC, on SM90 too,
+# The overlap path, and with it the fused all-reduce + mHC, on SM90 too,
 # with DeepGEMM's SM90 TF32 prenorm.
-_MHC_SM90 = os.environ.get("SUPERINFER_MHC_SM90", "0") == "1"
+_MHC_SM90 = flag("SUPERINFER_MHC_SM90")
 
 # The fused all-reduce + mHC kernel of the overlap path, built once by
 # init_mhc_all_reduce.
