@@ -61,6 +61,15 @@ def load_extension():
     return _ext
 
 
+def event_handle(event):
+    """cudaEvent_t of a torch.cuda.Event as int (0 for None), created if new."""
+    if event is None:
+        return 0
+    if event.cuda_event == 0:
+        event.record()
+    return event.cuda_event
+
+
 def make_scratch(hidden, intermediate, device):
     """Buffers shared by every layer of a device (calls run in stream order)."""
     rb13, chunks = intermediate // FRAG_ROWS, hidden // CHUNK13
@@ -82,11 +91,12 @@ def make_scratch(hidden, intermediate, device):
 
 
 def routed(w13, s13, w2, s2, scratch, *, num_experts, intermediate, swiglu_limit):
-    """fn(hidden_states, topk_weights, topk_ids, out) over Humming's tensors."""
+    """fn(hidden_states, topk_weights, topk_ids, out, w13_done=None) over
+    Humming's tensors; w13_done (torch.cuda.Event) is recorded after W13."""
     ext = load_extension()
     part, h, y, counters = scratch
 
-    def fn(hidden_states, topk_weights, topk_ids, out):
+    def fn(hidden_states, topk_weights, topk_ids, out, w13_done=None):
         ext.forward(
             hidden_states,
             topk_weights,
@@ -104,6 +114,7 @@ def routed(w13, s13, w2, s2, scratch, *, num_experts, intermediate, swiglu_limit
             intermediate,
             swiglu_limit,
             PDL,
+            event_handle(w13_done),
         )
 
     return fn
@@ -221,11 +232,12 @@ def make_stream_scratch(hidden, intermediate, num_experts, device):
 def routed_stream(
     w13, s13, w2, s2, scratch, *, num_experts, intermediate, swiglu_limit
 ):
-    """stream.cu's fn(hidden_states, topk_weights, topk_ids, out)."""
+    """stream.cu's fn(hidden_states, topk_weights, topk_ids, out, w13_done=None);
+    w13_done (torch.cuda.Event) is recorded after w13_ring."""
     ext = load_stream_extension()
     part13, part2, hfrag, grid13, grid2 = scratch
 
-    def fn(hidden_states, topk_weights, topk_ids, out):
+    def fn(hidden_states, topk_weights, topk_ids, out, w13_done=None):
         ext.forward(
             hidden_states,
             topk_weights,
@@ -244,6 +256,7 @@ def routed_stream(
             grid13,
             grid2,
             PDL,
+            event_handle(w13_done),
         )
 
     return fn

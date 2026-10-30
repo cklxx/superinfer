@@ -275,12 +275,13 @@ __global__ void __launch_bounds__(kThreads, SI_W2_MINB)
 
 // w13/w2 and s13/s2 are Humming's tensors as vLLM's
 // convert_to_humming_moe_kernel_format leaves them (int32 / e8m0, padded).
+// A nonzero w13_event (cudaEvent_t) is recorded right after the W13 launch.
 void forward(torch::Tensor x, torch::Tensor topk_weights,
              torch::Tensor topk_ids, torch::Tensor w13, torch::Tensor s13,
              torch::Tensor w2, torch::Tensor s2, torch::Tensor part,
              torch::Tensor h, torch::Tensor y, torch::Tensor counters,
              torch::Tensor out, int64_t num_experts, int64_t inter,
-             double limit, bool pdl) {
+             double limit, bool pdl, int64_t w13_event) {
   const int tokens = x.size(0), hidden = x.size(1), top_k = topk_ids.size(1);
   TORCH_CHECK(x.scalar_type() == at::kBFloat16 &&
               out.scalar_type() == at::kBFloat16);
@@ -332,6 +333,10 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
         reinterpret_cast<__nv_bfloat16*>(h.data_ptr()), counters13, inter,
         float(limit));
     C10_CUDA_KERNEL_LAUNCH_CHECK();
+    if (w13_event)
+      C10_CUDA_CHECK(cudaEventRecord(
+          reinterpret_cast<cudaEvent_t>(static_cast<intptr_t>(w13_event)),
+          stream));
 
     cudaLaunchConfig_t config = {};
     config.gridDim = dim3(max_union * row_blocks2);
