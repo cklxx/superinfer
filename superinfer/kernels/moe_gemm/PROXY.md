@@ -8,6 +8,21 @@ was not hidden. `sm_starve.cu`
 parks one spinning block (all of the SM's shared memory, no memory traffic)
 on every SM except N, so our kernels run on N SMs.
 
+**Inner-loop changes: check sm_90a SASS, not 4070 time.** The 4070 is
+bandwidth-bound, while the ring on H200 is issue-bound. So instructions
+added to `w13_ring` / `w2_ring` per item barely show on the 4070, but they
+cost real time on H200. Measured on 2026-10-31 with the shared-expert fold
+branch (43dbcdf1f), routed-only ring:
+
+- 4070: +1.7% (209.4 → 213.0 µs/layer).
+- H200 run 19: 58.5 → 72.0 graph µs/layer.
+- sm_90a SASS: w13_ring 1,640 → 2,672 instructions, w2_ring 1,344 → 2,432.
+
+Before any H200 job, build the base and the change with the H200 knobs
+(`SI_STAGES=8 SI_STAGES2=7 SI_MINB=2`, sm_90a). Compare `cuobjdump -sass`
+instruction counts and `-res-usage` registers. Template new paths so the
+unchanged kernels stay byte-identical.
+
 All TB/s figures in this file are 1.11x low. Before the fix, `stream_stamps.py`
 applied the padding discount (1152/1280, 576/640) a second time, to byte
 counts that were already logical. Ratios and times are unaffected.

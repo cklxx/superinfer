@@ -107,6 +107,15 @@ __device__ __forceinline__ void pdl_wait() {
 #endif
 }
 
+// What a phase waits on before reading its producer's output: the previous
+// kernel (PDL), or nothing where a grid barrier already ordered it.
+struct PdlWait {
+  __device__ void operator()() const { pdl_wait(); }
+};
+struct NoWait {
+  __device__ void operator()() const {}
+};
+
 // Even split of [0, total) over `warps`: warp w owns [start(w), start(w+1)).
 // The host checks total * warps < 2^32. Callers keep warps <= total: the sums
 // read every range between a unit's first and last owner, so none may be
@@ -210,26 +219,37 @@ struct Partials {
   }
 };
 
+// The shared memory a ring phase uses: the kernels below pass their static
+// arrays, a resident kernel carves them out of one dynamic allocation.
+struct RingSmem {
+  Union* u;
+  int* experts;  // kMaxSlots
+  uint4* xs;     // kChunkSteps * 2 * 32 (W13 only)
+  float* inv;    // kMaxTokens (W13 only)
+  uint4* ring;   // kWarps * kS slots
+};
+
+// Phases run as logical block `block` of a `grid`-block launch, so a resident
+// kernel that walks the logical blocks writes the same partials.
 template <typename Id, int kS>
-__global__ void __launch_bounds__(kThreads, SI_MINB)
-    w13_ring(const __nv_bfloat16* __restrict__ x,
-             const Id* __restrict__ topk_ids, int slots, int tokens, int hidden,
-             int num_experts, const uint4* __restrict__ w13,
-             const uint2* __restrict__ s13, int n_pad, float* __restrict__ part,
-             int unit_slots) {
+__device__ __forceinline__ void w13_phase(
+    const __nv_bfloat16* __restrict__ x, const Id* __restrict__ topk_ids,
+    int slots, int tokens, int hidden, int num_experts,
+    const uint4* __restrict__ w13, const uint2* __restrict__ s13, int n_pad,
+    float* __restrict__ part, int unit_slots, const RingSmem& sm, int block,
+    int grid) {
   static_assert(kS >= 2, "ring needs two stages");
   STAMP(const unsigned long long t_start = gtimer();)
-  pdl_trigger();
-  __shared__ Union u;
-  __shared__ int experts[kMaxSlots];
-  __shared__ uint4 xs[kChunkSteps * 2 * 32];
-  __shared__ float inv[kMaxTokens];
-  extern __shared__ uint4 dyn_smem[];
+  Union& u = *sm.u;
+  int* experts = sm.experts;
+  uint4* xs = sm.xs;
+  float* inv = sm.inv;
+  uint4* dyn_smem = sm.ring;
 
-  const int chunk = blockIdx.x % kChunks;
-  const int warps = gridDim.x / kChunks * kWarps;
+  const int chunk = block % kChunks;
+  const int warps = grid / kChunks * kWarps;
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
-  const int wi = blockIdx.x / kChunks * kWarps + warp;
+  const int wi = block / kChunks * kWarps + warp;
   const int num_union = build_union(u, topk_ids, slots, num_experts);
   for (int d = threadIdx.x; d < num_union; d += kThreads)
     experts[d] = union_expert(u, d);
@@ -330,23 +350,39 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
   STAMP(stamp_warp(0, chunk * warps + wi, t_start, t_stream, end - begin);)
 }
 
+template <typename Id, int kS>
+__global__ void __launch_bounds__(kThreads, SI_MINB)
+    w13_ring(const __nv_bfloat16* __restrict__ x,
+             const Id* __restrict__ topk_ids, int slots, int tokens, int hidden,
+             int num_experts, const uint4* __restrict__ w13,
+             const uint2* __restrict__ s13, int n_pad, float* __restrict__ part,
+             int unit_slots) {
+  pdl_trigger();
+  __shared__ Union u;
+  __shared__ int experts[kMaxSlots];
+  __shared__ uint4 xs[kChunkSteps * 2 * 32];
+  __shared__ float inv[kMaxTokens];
+  extern __shared__ uint4 dyn_smem[];
+  w13_phase<Id, kS>(x, topk_ids, slots, tokens, hidden, num_experts, w13, s13,
+                    n_pad, part, unit_slots, {&u, experts, xs, inv, dyn_smem},
+                    blockIdx.x, gridDim.x);
+}
+
 // One warp per (expert slot, gate/up block pair, token); lane = rows
 // 2*lane, 2*lane+1 of the pair, written as one fp16x2 of a B fragment (see
 // x_slab) scaled by hscale.
-template <typename Id>
-__global__ void __launch_bounds__(kThreads)
-    w13_act(const Id* __restrict__ topk_ids, int slots, int tokens,
-            int num_experts, const float* __restrict__ part, int warps13,
-            int unit_slots, float limit, float hscale,
-            __half2* __restrict__ hfrag) {
-  pdl_trigger();
-  __shared__ Union u;
+// wait() orders the reads of the W13 partials (PDL in the kernels below).
+template <typename Id, typename Wait>
+__device__ __forceinline__ void act_phase(
+    const Id* __restrict__ topk_ids, int slots, int tokens, int num_experts,
+    const float* __restrict__ part, int warps13, int unit_slots, float limit,
+    float hscale, __half2* __restrict__ hfrag, Union& u, int block, Wait wait) {
   const int num_union = build_union(u, topk_ids, slots, num_experts);
-  const int item = blockIdx.x * kWarps + threadIdx.x / 32;
+  const int item = block * kWarps + threadIdx.x / 32;
   const int t = item % kMaxTokens, pair = item / kMaxTokens % kPairs;
   const int d = item / (kMaxTokens * kPairs);
   if (d >= num_union || t >= tokens) return;
-  pdl_wait();
+  wait();
   const int lane = threadIdx.x % 32;
   const int total = num_union * kNb13 * kChunkGroups;
   const int gate = d * kNb13 + pair, up = gate + kPairs;
@@ -381,25 +417,36 @@ __global__ void __launch_bounds__(kThreads)
       __floats2half2_rn(act(gsum.x, usum.x), act(gsum.y, usum.y));
 }
 
+template <typename Id>
+__global__ void __launch_bounds__(kThreads)
+    w13_act(const Id* __restrict__ topk_ids, int slots, int tokens,
+            int num_experts, const float* __restrict__ part, int warps13,
+            int unit_slots, float limit, float hscale,
+            __half2* __restrict__ hfrag) {
+  pdl_trigger();
+  __shared__ Union u;
+  act_phase(topk_ids, slots, tokens, num_experts, part, warps13, unit_slots,
+            limit, hscale, hfrag, u, blockIdx.x, PdlWait{});
+}
+
 // The first kS - 1 groups' weights are issued before the wait on w13_act;
 // their h fragments follow as one more group, which the first step waits for
 // whole.
-template <typename Id, int kS>
-__global__ void __launch_bounds__(kThreads, SI_MINB)
-    w2_ring(const Id* __restrict__ topk_ids, int slots, int num_experts,
-            const uint4* __restrict__ w2, const uint2* __restrict__ s2,
-            int k_pad, const uint4* __restrict__ hfrag,
-            float* __restrict__ part, int unit_slots, int hidden,
-            float yscale) {
+template <typename Id, int kS, typename Wait>
+__device__ __forceinline__ void w2_phase(
+    const Id* __restrict__ topk_ids, int slots, int num_experts,
+    const uint4* __restrict__ w2, const uint2* __restrict__ s2, int k_pad,
+    const uint4* __restrict__ hfrag, float* __restrict__ part, int unit_slots,
+    int hidden, float yscale, const RingSmem& sm, int block, int grid,
+    Wait wait) {
   static_assert(kS >= 2, "ring needs two stages");
   STAMP(const unsigned long long t_start = gtimer();)
-  pdl_trigger();
-  __shared__ Union u;
-  __shared__ int experts[kMaxSlots];
-  extern __shared__ uint4 dyn_smem[];
-  const int warps = gridDim.x * kWarps;
+  Union& u = *sm.u;
+  int* experts = sm.experts;
+  uint4* dyn_smem = sm.ring;
+  const int warps = grid * kWarps;
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
-  const int wi = blockIdx.x * kWarps + warp;
+  const int wi = block * kWarps + warp;
   const int num_union = build_union(u, topk_ids, slots, num_experts);
   for (int d = threadIdx.x; d < num_union; d += kThreads)
     experts[d] = union_expert(u, d);
@@ -451,7 +498,7 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     cp_commit();
     advance();
   }
-  pdl_wait();
+  wait();
 #pragma unroll
   for (int j = 0; j < kS - 1; ++j) {
     const int i = begin + j, unit = i / kInterGroups;
@@ -508,20 +555,36 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
   STAMP(stamp_warp(1, wi, t_start, t_stream, end - begin);)
 }
 
-// One warp per (64 output rows, token); lane = rows 2*lane, 2*lane+1.
-template <typename Id>
-__global__ void __launch_bounds__(kThreads)
-    w2_sum(const float* __restrict__ topk_weights,
-           const Id* __restrict__ topk_ids, int top_k, int tokens,
-           int num_experts, const float* __restrict__ part, int warps2,
-           int unit_slots, __nv_bfloat16* __restrict__ out, int hidden) {
+template <typename Id, int kS>
+__global__ void __launch_bounds__(kThreads, SI_MINB)
+    w2_ring(const Id* __restrict__ topk_ids, int slots, int num_experts,
+            const uint4* __restrict__ w2, const uint2* __restrict__ s2,
+            int k_pad, const uint4* __restrict__ hfrag,
+            float* __restrict__ part, int unit_slots, int hidden,
+            float yscale) {
+  pdl_trigger();
   __shared__ Union u;
+  __shared__ int experts[kMaxSlots];
+  extern __shared__ uint4 dyn_smem[];
+  w2_phase<Id, kS>(topk_ids, slots, num_experts, w2, s2, k_pad, hfrag, part,
+                   unit_slots, hidden, yscale,
+                   {&u, experts, nullptr, nullptr, dyn_smem}, blockIdx.x,
+                   gridDim.x, PdlWait{});
+}
+
+// One warp per (64 output rows, token); lane = rows 2*lane, 2*lane+1.
+template <typename Id, typename Wait>
+__device__ __forceinline__ void sum_phase(
+    const float* __restrict__ topk_weights, const Id* __restrict__ topk_ids,
+    int top_k, int tokens, int num_experts, const float* __restrict__ part,
+    int warps2, int unit_slots, __nv_bfloat16* __restrict__ out, int hidden,
+    Union& u, int block, Wait wait) {
   const int num_union = build_union(u, topk_ids, tokens * top_k, num_experts);
   const int n_blocks = hidden / kFragRows;
-  const int item = blockIdx.x * kWarps + threadIdx.x / 32;
+  const int item = block * kWarps + threadIdx.x / 32;
   const int t = item % kMaxTokens, nb = item / kMaxTokens;
   if (nb >= n_blocks || t >= tokens) return;
-  pdl_wait();
+  wait();
   const int lane = threadIdx.x % 32;
   const int total = num_union * n_blocks * kInterGroups;
   const Partials ys = {part, kInterGroups, total, min(warps2, total),
@@ -551,10 +614,125 @@ __global__ void __launch_bounds__(kThreads)
       __floats2bfloat162_rn(sum.x, sum.y);
 }
 
+template <typename Id>
+__global__ void __launch_bounds__(kThreads)
+    w2_sum(const float* __restrict__ topk_weights,
+           const Id* __restrict__ topk_ids, int top_k, int tokens,
+           int num_experts, const float* __restrict__ part, int warps2,
+           int unit_slots, __nv_bfloat16* __restrict__ out, int hidden) {
+  __shared__ Union u;
+  sum_phase(topk_weights, topk_ids, top_k, tokens, num_experts, part, warps2,
+            unit_slots, out, hidden, u, blockIdx.x, PdlWait{});
+}
+
+// Grid-wide barrier for a launch whose CTAs are all resident: bar[0] counts
+// arrivals, bar[1] is the generation the last arrival advances.
+__device__ __forceinline__ void grid_sync(unsigned* bar) {
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    volatile unsigned* gen = bar + 1;
+    const unsigned g = *gen;
+    __threadfence();
+    if (atomicAdd(bar, 1u) == gridDim.x - 1) {
+      atomicExch(bar, 0u);
+      __threadfence();
+      atomicAdd(bar + 1, 1u);
+    } else {
+      while (*gen == g) __nanosleep(64);
+    }
+    __threadfence();
+  }
+  __syncthreads();
+}
+
+// Byte offsets of a resident CTA's shared memory (see forward_resident).
+struct ResidentSmem {
+  int ring, xs, uni;
+};
+
+// SI_STAMPS: per resident CTA, globaltimer at entry, W13 done, act done, W2
+// drained (no cp.async left in flight: the ring area is free) and exit.
+#ifdef SI_STAMPS
+constexpr int kPhaseCtas = 1024;
+__device__ unsigned long long g_phases[kPhaseCtas][5];
+  #define PHASE(k)                                   \
+    if (threadIdx.x == 0 && blockIdx.x < kPhaseCtas) \
+      g_phases[blockIdx.x][k] = gtimer();
+#else
+  #define PHASE(k)
+#endif
+
+// The whole routed chain in one launch of resident CTAs (one per SM in the
+// persistent pipeline): each phase walks the four kernels' logical blocks
+// (block, block + gridDim.x, ...), so partials and outputs are bitwise those
+// of forward; grid barriers replace PDL between phases.
+template <typename Id>
+__global__ void __launch_bounds__(kThreads, 1)
+    ring_resident(const __nv_bfloat16* __restrict__ x,
+                  const float* __restrict__ topk_weights,
+                  const Id* __restrict__ ids, int top_k, int tokens, int hidden,
+                  int num_experts, const uint4* __restrict__ w13,
+                  const uint2* __restrict__ s13, int n_pad,
+                  const uint4* __restrict__ w2, const uint2* __restrict__ s2,
+                  int k_pad, float* __restrict__ part13, int slots13,
+                  float* __restrict__ part2, int slots2,
+                  __half2* __restrict__ hfrag, __nv_bfloat16* __restrict__ out,
+                  float limit, float hscale, int grid13, int grid2,
+                  int act_grid, int sum_grid, ResidentSmem off,
+                  unsigned* __restrict__ bar) {
+  PHASE(0)
+  extern __shared__ uint4 dyn_smem[];
+  char* base = reinterpret_cast<char*>(dyn_smem);
+  Union& u = *reinterpret_cast<Union*>(base + off.uni);
+  int* experts = reinterpret_cast<int*>(base + off.uni + sizeof(Union));
+  float* inv = reinterpret_cast<float*>(experts + kMaxSlots);
+  const RingSmem sm = {&u, experts, reinterpret_cast<uint4*>(base + off.xs),
+                       inv, reinterpret_cast<uint4*>(base + off.ring)};
+  const int slots = tokens * top_k;
+  const int warps13 = grid13 / kChunks * kWarps, warps2 = grid2 * kWarps;
+  for (int v = blockIdx.x; v < grid13; v += gridDim.x) {
+    w13_phase<Id, kStages13>(x, ids, slots, tokens, hidden, num_experts, w13,
+                             s13, n_pad, part13, slots13, sm, v, grid13);
+    cp_wait<0>();
+    __syncthreads();
+  }
+  PHASE(1)
+#ifndef SI_RESIDENT_NO_SYNC  // mutant: act reads W13 partials unordered
+  grid_sync(bar);
+#endif
+  for (int b = blockIdx.x; b < act_grid; b += gridDim.x) {
+    act_phase(ids, slots, tokens, num_experts, part13, warps13, slots13, limit,
+              hscale, hfrag, u, b, NoWait{});
+    __syncthreads();
+  }
+  PHASE(2)
+  grid_sync(bar);
+  for (int v = blockIdx.x; v < grid2; v += gridDim.x) {
+    w2_phase<Id, kStages2>(ids, slots, num_experts, w2, s2, k_pad,
+                           reinterpret_cast<const uint4*>(hfrag), part2, slots2,
+                           hidden, 16384.f / hscale, sm, v, grid2, NoWait{});
+    cp_wait<0>();
+    __syncthreads();
+  }
+  PHASE(3)
+  grid_sync(bar);
+  for (int b = blockIdx.x; b < sum_grid; b += gridDim.x) {
+    sum_phase(topk_weights, ids, top_k, tokens, num_experts, part2, warps2,
+              slots2, out, hidden, u, b, NoWait{});
+    __syncthreads();
+  }
+  PHASE(4)
+}
+
 #ifdef SI_STAMPS
 std::vector<int64_t> take_stamps() {
   std::vector<int64_t> host(2 * kStampWarps * 5);
   C10_CUDA_CHECK(cudaMemcpyFromSymbol(host.data(), g_stamps, host.size() * 8));
+  return host;
+}
+std::vector<int64_t> take_phases() {
+  std::vector<int64_t> host(kPhaseCtas * 5);
+  C10_CUDA_CHECK(cudaMemcpyFromSymbol(host.data(), g_phases, host.size() * 8));
   return host;
 }
 #endif
@@ -568,12 +746,20 @@ int unit_slots(int64_t total_max, int warps, int unit_len) {
   return int((len + unit_len - 1) / unit_len + 1);
 }
 
-void forward(torch::Tensor x, torch::Tensor topk_weights,
-             torch::Tensor topk_ids, torch::Tensor w13, torch::Tensor s13,
-             torch::Tensor w2, torch::Tensor s2, torch::Tensor part13,
-             torch::Tensor part2, torch::Tensor hfrag, torch::Tensor out,
-             int64_t num_experts, int64_t inter, double limit, int64_t grid13,
-             int64_t grid2, bool pdl) {
+// Shapes and scratch sizes shared by forward and forward_resident, checked.
+struct Plan {
+  int tokens, hidden, top_k, n_pad, k_pad, slots13, slots2, warps13, warps2;
+  int act_grid, sum_grid;
+  float hscale;
+};
+
+Plan make_plan(const torch::Tensor& x, const torch::Tensor& topk_weights,
+               const torch::Tensor& topk_ids, const torch::Tensor& w13,
+               const torch::Tensor& s13, const torch::Tensor& w2,
+               const torch::Tensor& s2, const torch::Tensor& part13,
+               const torch::Tensor& part2, const torch::Tensor& hfrag,
+               const torch::Tensor& out, int64_t num_experts, int64_t inter,
+               double limit, int64_t grid13, int64_t grid2) {
   const int tokens = x.size(0), hidden = x.size(1), top_k = topk_ids.size(1);
   TORCH_CHECK(x.scalar_type() == at::kBFloat16 &&
               out.scalar_type() == at::kBFloat16);
@@ -616,6 +802,34 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
   // |h| < limit^2: the largest power of two keeping it below 2^14 in fp16.
   const float hscale = std::ldexp(
       1.f, 14 - int(std::ceil(std::log2(std::max(1.0, limit * limit)))));
+  return {tokens,
+          hidden,
+          top_k,
+          n_pad,
+          k_pad,
+          slots13,
+          slots2,
+          warps13,
+          warps2,
+          max_union * kPairs * kMaxTokens / kWarps,
+          hidden / kFragRows * kMaxTokens / kWarps,
+          hscale};
+}
+
+void forward(torch::Tensor x, torch::Tensor topk_weights,
+             torch::Tensor topk_ids, torch::Tensor w13, torch::Tensor s13,
+             torch::Tensor w2, torch::Tensor s2, torch::Tensor part13,
+             torch::Tensor part2, torch::Tensor hfrag, torch::Tensor out,
+             int64_t num_experts, int64_t inter, double limit, int64_t grid13,
+             int64_t grid2, bool pdl) {
+  const Plan pl =
+      make_plan(x, topk_weights, topk_ids, w13, s13, w2, s2, part13, part2,
+                hfrag, out, num_experts, inter, limit, grid13, grid2);
+  const int tokens = pl.tokens, hidden = pl.hidden, top_k = pl.top_k;
+  const int n_pad = pl.n_pad, k_pad = pl.k_pad, slots13 = pl.slots13,
+            slots2 = pl.slots2, warps13 = pl.warps13, warps2 = pl.warps2;
+  const int act_grid = pl.act_grid, sum_grid = pl.sum_grid;
+  const float hscale = pl.hscale;
 
   const c10::cuda::CUDAGuard guard(x.device());
   cudaStream_t stream = c10::cuda::getCurrentCUDAStream();
@@ -637,8 +851,6 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
     return c;
   };
   const int slots = tokens * top_k;
-  const int act_grid = max_union * kPairs * kMaxTokens / kWarps;
-  const int sum_grid = hidden / kFragRows * kMaxTokens / kWarps;
   const float* part13_ptr = part13.data_ptr<float>();
   const float* part2_ptr = part2.data_ptr<float>();
 
@@ -683,6 +895,99 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
     launch(static_cast<const int64_t*>(topk_ids.data_ptr<int64_t>()));
 }
 
+// Resident CTA shared memory: the ring area at 0 (W13 then W2 rings; free
+// once W2 has drained), `gap` bytes reserved after it for the caller (the
+// persistent pipeline's mHC workspace), then W13's x staging and the expert
+// union. Offsets 128-byte aligned.
+constexpr int align128(int n) { return (n + 127) / 128 * 128; }
+constexpr int kResidentRingBytes = std::max(kRing13Bytes, kRing2Bytes);
+constexpr int kXsBytes = kChunkSteps * 2 * 32 * int(sizeof(uint4));
+constexpr int kUnionBytes =
+    int(sizeof(Union)) + kMaxSlots * int(sizeof(int)) + kMaxTokens * 4;
+
+ResidentSmem resident_layout(int gap, int* total) {
+  ResidentSmem off;
+  off.ring = 0;
+  off.xs = align128(kResidentRingBytes + gap);
+  off.uni = align128(off.xs + kXsBytes);
+  *total = align128(off.uni + kUnionBytes);
+  return off;
+}
+
+// [ring, ring bytes, xs, uni, total] for a reserved gap.
+std::vector<int64_t> resident_smem(int64_t gap) {
+  int total = 0;
+  const ResidentSmem off = resident_layout(int(gap), &total);
+  return {off.ring, kResidentRingBytes, off.xs, off.uni, total};
+}
+
+// The routed chain as one launch of `resident` CTAs (all must be resident:
+// one per SM fits; it checks occupancy), bitwise equal to forward with the
+// same grid13 / grid2. min_smem: allocate at least that much dynamic shared
+// memory (offsets unchanged), to match a combined kernel's residency. bar:
+// two zeroed uint32 (int32 tensor), kept between calls.
+void forward_resident(torch::Tensor x, torch::Tensor topk_weights,
+                      torch::Tensor topk_ids, torch::Tensor w13,
+                      torch::Tensor s13, torch::Tensor w2, torch::Tensor s2,
+                      torch::Tensor part13, torch::Tensor part2,
+                      torch::Tensor hfrag, torch::Tensor out,
+                      int64_t num_experts, int64_t inter, double limit,
+                      int64_t grid13, int64_t grid2, int64_t resident,
+                      int64_t gap, int64_t min_smem, torch::Tensor bar) {
+  const Plan pl =
+      make_plan(x, topk_weights, topk_ids, w13, s13, w2, s2, part13, part2,
+                hfrag, out, num_experts, inter, limit, grid13, grid2);
+  TORCH_CHECK(bar.scalar_type() == at::kInt && bar.numel() >= 2 &&
+              bar.device() == x.device());
+  int total = 0;
+  const ResidentSmem off = resident_layout(int(gap), &total);
+  total = std::max(total, int(min_smem));
+  const c10::cuda::CUDAGuard guard(x.device());
+  cudaStream_t stream = c10::cuda::getCurrentCUDAStream();
+  int sms = 0;
+  C10_CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount,
+                                        x.get_device()));
+  auto launch = [&](auto* ids) {
+    using Id = std::remove_cv_t<std::remove_pointer_t<decltype(ids)>>;
+    auto* k = ring_resident<Id>;
+    C10_CUDA_CHECK(cudaFuncSetAttribute(
+        k, cudaFuncAttributeMaxDynamicSharedMemorySize, total));
+    int per_sm = 0;
+    C10_CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+        &per_sm, k, kThreads, total));
+    TORCH_CHECK(resident >= 1 && resident <= int64_t(per_sm) * sms,
+                "forward_resident: ", resident, " CTAs do not fit (", per_sm,
+                " per SM x ", sms, " SMs at ", total, " B)");
+    cudaLaunchAttribute attr;
+    attr.id = cudaLaunchAttributeCooperative;
+    attr.val.cooperative = 1;
+    cudaLaunchConfig_t c = {};
+    c.gridDim = dim3(resident);
+    c.blockDim = dim3(kThreads);
+    c.dynamicSmemBytes = total;
+    c.stream = stream;
+    c.attrs = &attr;
+    c.numAttrs = 1;
+    C10_CUDA_CHECK(cudaLaunchKernelEx(
+        &c, k, reinterpret_cast<const __nv_bfloat16*>(x.data_ptr()),
+        static_cast<const float*>(topk_weights.data_ptr<float>()), ids,
+        pl.top_k, pl.tokens, pl.hidden, int(num_experts),
+        reinterpret_cast<const uint4*>(w13.data_ptr()),
+        reinterpret_cast<const uint2*>(s13.data_ptr()), pl.n_pad,
+        reinterpret_cast<const uint4*>(w2.data_ptr()),
+        reinterpret_cast<const uint2*>(s2.data_ptr()), pl.k_pad,
+        part13.data_ptr<float>(), pl.slots13, part2.data_ptr<float>(),
+        pl.slots2, reinterpret_cast<__half2*>(hfrag.data_ptr()),
+        reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), float(limit),
+        pl.hscale, int(grid13), int(grid2), pl.act_grid, pl.sum_grid, off,
+        reinterpret_cast<unsigned*>(bar.data_ptr<int>())));
+  };
+  if (topk_ids.scalar_type() == at::kInt)
+    launch(static_cast<const int*>(topk_ids.data_ptr<int>()));
+  else
+    launch(static_cast<const int64_t*>(topk_ids.data_ptr<int64_t>()));
+}
+
 // Resident CTAs per SM of the W13 and W2 ring kernels; 0 where a CTA's
 // shared memory does not fit.
 std::vector<int64_t> occupancy() {
@@ -710,7 +1015,10 @@ std::vector<int64_t> occupancy() {
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("forward", &superinfer::moe_gemm::stream::forward);
   m.def("occupancy", &superinfer::moe_gemm::stream::occupancy);
+  m.def("forward_resident", &superinfer::moe_gemm::stream::forward_resident);
+  m.def("resident_smem", &superinfer::moe_gemm::stream::resident_smem);
 #ifdef SI_STAMPS
   m.def("take_stamps", &superinfer::moe_gemm::stream::take_stamps);
+  m.def("take_phases", &superinfer::moe_gemm::stream::take_phases);
 #endif
 }
