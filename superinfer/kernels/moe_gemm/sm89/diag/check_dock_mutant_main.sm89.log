@@ -1,0 +1,10 @@
+installed /data/tmp/img/rootfs/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/fused_moe/experts/fused_humming_moe.py has no hook: running the tree's copy
+Traceback (most recent call last):
+  File "/data/tmp/wt-si-gemm/superinfer/kernels/moe_gemm/check_dock.py", line 115, in <module>
+    main()
+  File "/data/tmp/wt-si-gemm/superinfer/kernels/moe_gemm/check_dock.py", line 48, in main
+    exec(compile(src, fhm.__file__, "exec"), fhm.__dict__)
+  File "/data/tmp/img/rootfs/usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/fused_moe/experts/fused_humming_moe.py", line 66, in <module>
+    from vllm.utils.humming import create_humming_locks
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+ModuleNotFoundError: No module named 'vllm.superinfer_flags'
