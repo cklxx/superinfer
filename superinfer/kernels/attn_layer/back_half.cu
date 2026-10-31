@@ -161,7 +161,9 @@ struct Params {
   int T, nsw, ncmp;
   // Optional timeline: [CTA][kProfPoints][globaltimer ns, clock64].
   uint64_t* prof;
-  // Experiment: issue the weight copies at kernel start, before the MLA.
+  // Experiment, bits: 1 issues the weight copies at kernel start, before the
+  // MLA; 2 / 4 issue the wo_b L2 prefetch / the wo_a copy after the combine
+  // tasks instead of after the MLA tasks.
   int early_weights;
   // Front half (x != nullptr): fused_wqa_wkv, q / kv RMSNorm, wq_b, the SWA
   // insert; the MLA then reads q from ws_q and applies its RoPE.
@@ -1010,22 +1012,24 @@ __global__ void __launch_bounds__(kThreads, 1)
     }
     __syncthreads();
   }
-  auto issue_weights = [&] {
-    if (kStage && p.x) {
+  auto issue_weights = [&](bool wa, bool wb) {
+    if (kStage && p.x && wa) {
       // The front half used this shared memory through the generic proxy.
       __syncthreads();
       fence_proxy_async();
     }
     if (kStage && tid == 0) {
-      if (b < kWaTiles) {
+      if (wa && b < kWaTiles) {
         mbar_expect(&bars[0], kWaTileBytes);
         bulk_g2s(sWa, p.wa + int64_t(b) * kWaTileBytes, kWaTileBytes, &bars[0]);
       }
-      for (int j = b; j < kWbTiles; j += G)
-        prefetch_l2(p.wb + int64_t(j) * kWbTileBytes, kWbTileBytes);
+      if (wb)
+        for (int j = b; j < kWbTiles; j += G)
+          prefetch_l2(p.wb + int64_t(j) * kWbTileBytes, kWbTileBytes);
     }
   };
-  if (p.early_weights) issue_weights();
+  const bool late_wb = p.early_weights & 2, late_wa = p.early_weights & 4;
+  if (p.early_weights & 1) issue_weights(true, true);
 
   // The MLA's key indices depend on neither half: with the front half, the
   // first task's resolve at launch, beside fused_wqa_wkv's weight stream.
@@ -1123,10 +1127,11 @@ __global__ void __launch_bounds__(kThreads, 1)
     if (a != b || !p.x) mla_keys(p, a / nc, a % nc, key_blk, key_off);
     mla_task<kStage>(p, sU, a / nc, a % nc, key_blk, key_off);
   }
-  if (!p.early_weights) issue_weights();
+  if (!(p.early_weights & 1)) issue_weights(!late_wa, !late_wb);
   mark(p, 1);
   for (int i = ((b - nA) % G + G) % G; i < nA2; i += G)
     combine_task(p, i / kHeads, i % kHeads);
+  if (late_wa || late_wb) issue_weights(late_wa, late_wb);
   mark(p, 2);
 
   int wa_phase = 0;
@@ -1304,7 +1309,8 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
                 q_norm_w->scalar_type() == at::kBFloat16 &&
                 kv_norm_w->scalar_type() == at::kBFloat16);
     TORCH_CHECK(slot_mapping->scalar_type() == at::kLong);
-    TORCH_CHECK(!early_weights, "back_half: early_weights needs no front half");
+    TORCH_CHECK(!(early_weights & 1),
+                "back_half: early_weights needs no front half");
     p.x = reinterpret_cast<const bf16*>(x->data_ptr());
     p.x_st = x->stride(0);
     p.wqkv = wqkv->data_ptr<uint8_t>();

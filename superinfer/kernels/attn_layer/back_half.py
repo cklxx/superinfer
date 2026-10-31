@@ -215,7 +215,7 @@ def launch(
     wb: torch.Tensor,
     out: torch.Tensor,
     prof: torch.Tensor | None = None,
-    early_weights: bool = False,
+    early_weights: int = 0,
     front: tuple | None = None,
     mhc_stats: tuple | None = None,
 ) -> torch.Tensor:
@@ -223,8 +223,9 @@ def launch(
     block_table, is_valid_token) or None on window-only layers. Writes and
     returns the unreduced bf16 [T, 5120]. ``prof``, int64 [num_SMs, 17, 2],
     receives each CTA's (globaltimer ns, clock64) at the stage marks;
-    ``early_weights`` (experiment) issues the SM90 weight copies at kernel
-    start instead of after the CTA's MLA tasks.
+    ``early_weights`` (experiment, bits, see ``back_half.cu``) moves the
+    SM90 weight copies: 1 to kernel start, 2 / 4 the wo_b prefetch / wo_a
+    copy to after the combine tasks.
 
     ``front`` = (hidden_states, packed fused_wqa_wkv, packed wq_b, q_norm
     weight, kv_norm weight, eps, slot_mapping) runs the front half too, with
@@ -301,6 +302,7 @@ def _run_layer(attn, q, positions, md, out) -> bool:
         attn._bh_wb,
         out,
         _prof_buffer(attn),
+        _WEIGHT_ISSUE,
     )
     return True
 
@@ -380,6 +382,10 @@ def forward_fallback(attn, positions: torch.Tensor, hidden_states: torch.Tensor)
 # snapshots on its own stream (graph replays keep overwriting it), starting
 # SUPERINFER_ATTN_PROF_SKIP s after the first launch. Complete launches are
 # saved to SUPERINFER_ATTN_PROF_OUT; prof_report.py reads them.
+# Measurement only: SUPERINFER_ATTN_WEIGHT_ISSUE=<bits> (back_half.cu
+# ``early_weights``: 2 the wo_b L2 prefetch, 4 the wo_a copy after the combine
+# tasks) for the serving launches.
+_WEIGHT_ISSUE = int(os.environ.get("SUPERINFER_ATTN_WEIGHT_ISSUE", "0"))
 _PROF_LAYERS = {
     int(x) for x in os.environ.get("SUPERINFER_ATTN_PROF", "").split(",") if x
 }
@@ -489,6 +495,7 @@ def _run_front_layer(attn, positions, hidden_states, md, out, mhc_stats) -> bool
         attn._bh_wb,
         out,
         _prof_buffer(attn),
+        _WEIGHT_ISSUE,
         front=(
             hidden_states,
             attn._bh_wqkv,

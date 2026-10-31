@@ -687,6 +687,7 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None, mhc=False)
         f"  MLA tasks, the {mla.shape[1]} CTAs running them: min / median / max "
         + " / ".join(f"{np.nanmedian(f(mla, axis=1)):.2f}" for f in reduce)
     )
+    return out.clone()
 
 
 def rel(a, b):
@@ -717,6 +718,11 @@ def main() -> int:
     )
     ap.add_argument("--samples", type=int, default=200)
     ap.add_argument("--timeline", type=int, default=0, help="launches to mark")
+    ap.add_argument(
+        "--weight-issue",
+        default="0",
+        help="with --front --timeline: comma list of early_weights bits (2, 4)",
+    )
     ap.add_argument(
         "--flush", default="memset", help="comma list of memset, read, none"
     )
@@ -786,7 +792,14 @@ def main() -> int:
             for early in (False, True) if args.timeline else ():
                 timeline(inp, packed, args.timeline, ratio, mode, early)
             if args.timeline and fa is not None:
-                timeline(inp, packed, args.timeline, ratio, mode, False, fa)
+                outs = {}
+                for wi in map(int, args.weight_issue.split(",")):
+                    outs[wi] = timeline(inp, packed, args.timeline, ratio, mode, wi, fa)
+                same = all(torch.equal(o, outs[min(outs)]) for o in outs.values())
+                ok &= same
+                print(
+                    f"ratio {ratio} weight issue {sorted(outs)}: outputs equal {same}"
+                )
                 if args.mhc:
                     timeline(inp, packed, args.timeline, ratio, mode, False, fa, True)
     print(f"BACK-HALF-CHECK {'PASS' if ok else 'FAIL'}")
