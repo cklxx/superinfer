@@ -1,0 +1,33 @@
+# MEASURED LOCAL 2026-10-31: superinfer/bench/ab_real.py and itl_isl.py on run 19 ker2 (base) vs ker2on (mHC-in-attention)
+$ python -I superinfer/bench/ab_real.py superinfer/reports/data/h200-mhc-in-attention-2026-10-30/run19/ker2 superinfer/reports/data/h200-mhc-in-attention-2026-10-30/run19/ker2on
+       arm   step us     AL   calls    n tok/s p50 ratio med step vs base %
+      ker2    8807.1  3.511   31340  112     410.6    1.0000           0.00
+    ker2on    8569.3  3.511   31514  112     421.9    1.0205          -2.70
+
+$ python -I superinfer/bench/itl_isl.py superinfer/reports/data/h200-mhc-in-attention-2026-10-30/run19/ker2/profile_export.jsonl superinfer/reports/data/h200-mhc-in-attention-2026-10-30/run19/ker2on/profile_export.jsonl
+matched 112 of 112 / 112 requests by trace ids
+          ISL bin   n  ITL A ms  ITL B ms  B/A-1 % paired med %
+       0-32768      3     2.496     2.478    -0.71        -0.60
+   32768-65536      8     2.782     2.733    -1.79        -1.68
+   65536-131072    43     2.463     2.413    -2.06        -2.04
+  131072-196608    23     2.442     2.440    -0.07        -1.91
+  262144-10000000  35     2.547     2.517    -1.18        -1.84
+all: ITL A 2.509 B 2.475; corr(ISL, B/A) 0.040
+
+# both files without source_trace_id / source_outer_idx (recorded-replay shape): request-order pairing
+matched 112 of 112 / 112 requests by request order
+          ISL bin   n  ITL A ms  ITL B ms  B/A-1 % paired med %
+       0-32768      3     2.496     2.478    -0.71        -0.60
+   32768-65536      8     2.782     2.733    -1.79        -1.68
+   65536-131072    43     2.463     2.413    -2.06        -2.04
+  131072-196608    23     2.442     2.440    -0.07        -1.91
+  262144-10000000  35     2.547     2.517    -1.18        -1.84
+all: ITL A 2.509 B 2.475; corr(ISL, B/A) 0.040
+
+# mutant: ab_real.py with requests 10 and 60 swapped in ker2on's order
+       arm   step us     AL   calls    n tok/s p50 ratio med step vs base %
+      ker2    8807.1  3.511   31340  112     410.6    1.0000           0.00
+      swap    8569.3  3.511   31514  112     421.9    1.0200          -2.70  ISL MISMATCH 2/113
+
+# mutant: itl_isl.py with the order fallback removed, same id-less files
+matched 68 of 68 / 68 requests by trace ids
