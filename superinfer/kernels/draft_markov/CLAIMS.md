@@ -62,3 +62,19 @@ The per-rank work is:
 | serving marks → step → e2e | loop wall in graph174; step; tok/s | per verification-protocol.md, with the gsm8k gate; AL unchanged |
 
 **Side effects.** AL is unchanged if tokens are bitwise equal. Each position adds one collective on all ranks, in the same order on every rank. The draft logits cache is complete only after the post-loop AllGather; the rejection sampler reads it on the next step.
+
+**Local stage result (4070, MEASURED, after the freeze above).** Logs: `/data/tmp/si-gemm-draft/markov-local/`.
+
+- **Bitwise arm: PASS.** In this arm the shard GEMV goes through cuBLAS `F.linear` on the `markov_w2` rows. `check_markov_shard.py`: 200 five-position loops at 1 and 4 requests, temperatures 0 / 0.7 / 1.0 / mixed, plus forced equal maxima on every shard boundary. Tokens and the logits cache are bitwise equal to stock.
+- **Mutant: FAIL, rc 1, as required.** It keys the Gumbel noise by the local id (`--mutant`).
+- **The fused arm (GEMV inside the kernel) is not bitwise.**
+    - The fp32 summation order moves bf16 roundings: 3766 of 258.6M cached logits differ.
+    - Tokens differed in 0 of 4000 draws (random weights; teacher-forced).
+    - It changes q's low bits, so it would need its own accuracy gate.
+- **cuBLAS shard vs full GEMV:** bitwise at tp 4 for 1, 2, 4, 5 and 8 rows. At tp 8 with 1 row, 22 elements differ, so it depends on the heuristic. The H200 run rechecks it.
+- **Design change:** the bitwise arm runs 7 graph nodes per position (embedding, GEMV, sampler, local pick, exchange, global pick, token write) against ≤ 3 predicted; the fused arm runs 5. `[L, U]` is unchanged.
+- **ncu (4070):**
+    - fused shard kernel: 68 registers, 0 spills, 2–4 shared-memory bank conflicts per launch, 16.64 MB DRAM read per position (default cache control flushes every kernel);
+    - pick kernels: 16 registers, 0 conflicts.
+- **4070 times are not H200 times:** stock 680, bitwise arm 200, fused arm 79 µs per loop. The 48 MB L2 there holds the shard.
+- The local stage cannot show the bound is under 170 µs. The H200 slice harness decides.
