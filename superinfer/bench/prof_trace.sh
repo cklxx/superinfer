@@ -9,6 +9,8 @@ set -u
 TAG=${1:?usage: prof_trace.sh TAG}
 ROOT=${ROOT:?} TOOLS=${TOOLS:?} OUT=${OUT:?} TRACE=${TRACE:?graph or node}
 WARM=${WARM:-120} WINDOW=${WINDOW:-40} MAX_IT=${MAX_IT:-300}
+PY=${PROF_PY:-$ROOT/.venv/bin/python}
+[ -x "$PY" ] || { echo 'FAIL: set PROF_PY to a uv-created venv interpreter'; exit 1; }
 log() { echo "$(date +%T) [$TAG] $*"; }
 if env | grep -qE '^(SUPERINFER_|VLLM_DSPARK_)'; then
   log "FAIL: not the default stack: $(env | grep -E '^(SUPERINFER_|VLLM_DSPARK_)' | tr '\n' ' ')"; exit 1
@@ -52,18 +54,28 @@ kill -INT $spid 2>/dev/null; for _ in $(seq 120); do kill -0 $spid 2>/dev/null |
 # shellcheck disable=SC2012
 rep=$(ls "$P"/*.nsys-rep 2>/dev/null | head -1)
 [ -n "$rep" ] || { log "FAIL: no nsys report"; exit 1; }
-"$NSYS" export --type sqlite --force-overwrite true -o "$P/$TAG.sqlite" "$rep" > "$OUT/export-$TAG.log" 2>&1
+"$NSYS" export --type sqlite --force-overwrite true -o "$P/$TAG.sqlite" "$rep" > "$OUT/export-$TAG.log" 2>&1 || exit 1
+if ! { gzip -1 -c "$P/$TAG.sqlite" > "$OUT/$TAG.sqlite.gz.part" && \
+  gzip -t "$OUT/$TAG.sqlite.gz.part" && \
+  mv "$OUT/$TAG.sqlite.gz.part" "$OUT/$TAG.sqlite.gz"; }; then
+  log 'FAIL: retaining SQLite'; exit 1
+fi
+sha256sum "$OUT/$TAG.sqlite.gz" > "$OUT/$TAG.sqlite.gz.sha256" || exit 1
+log "SQLITE-RETAINED $OUT/$TAG.sqlite.gz"
+sha256sum "$ROOT/superinfer/bench/step_breakdown.py" "$TOOLS/graph_steps.py" \
+  "$TOOLS/moe_timeline.py" "$TOOLS/dock_calls.py" > "$OUT/parsers-$TAG.sha256" || exit 1
+log 'Legacy moe_timeline/dock_calls summaries are provisional; use process-qualified step CSVs and retained SQLite.'
 m() { grep -ac "$1" "$OUT/serve-$TAG.log"; }
 marks="mhc_all_reduce=$(m 'Lamport all-reduce fused with mHC') mhc_in_attention=$(m 'layer launch computes the mHC coefficients') draft_prep=$(m 'Enabled DSpark post-forward graph')"
 log "markers: $marks"
 if [ "$TRACE" = graph ]; then
-  python3 -I "$TOOLS/graph_steps.py" "$P/$TAG.sqlite" 0 > "$OUT/graph_steps.txt" 2>&1
+  "$PY" -I "$TOOLS/graph_steps.py" "$P/$TAG.sqlite" 0 > "$OUT/graph_steps.txt" 2>&1
   tail -1 "$OUT/graph_steps.txt"
   grep -q '^verify graph' "$OUT/graph_steps.txt" || { log "FAIL: graph_steps.py found no verify graph"; exit 1; }
 else
-  python3 -I "$ROOT/superinfer/bench/step_breakdown.py" "$P/$TAG.sqlite" > "$OUT/step_breakdown_node.txt" 2>&1
-  python3 -I "$TOOLS/moe_timeline.py" "$P/$TAG.sqlite" 0 > "$OUT/moe_timeline.txt" 2>&1
-  python3 -I "$TOOLS/dock_calls.py" "$P/$TAG.sqlite" 0 > "$OUT/dock_calls.txt" 2>&1
+  "$PY" -I "$ROOT/superinfer/bench/step_breakdown.py" "$P/$TAG.sqlite" --steps-csv "$OUT/steps-$TAG.csv" --launches-csv "$OUT/launches-$TAG.csv" > "$OUT/step_breakdown_node.txt" 2>&1
+  "$PY" -I "$TOOLS/moe_timeline.py" "$P/$TAG.sqlite" 0 > "$OUT/moe_timeline.txt" 2>&1
+  "$PY" -I "$TOOLS/dock_calls.py" "$P/$TAG.sqlite" 0 > "$OUT/dock_calls.txt" 2>&1
   tail -1 "$OUT/step_breakdown_node.txt"
   grep -q 'STEP-BREAKDOWN DONE' "$OUT/step_breakdown_node.txt" || { log "FAIL: step_breakdown.py"; exit 1; }
   grep -q 'WARNING: probe on' "$OUT/step_breakdown_node.txt" && { log "FAIL: D_LOG probe kernels in the capture"; exit 1; }
