@@ -38,7 +38,23 @@ Accuracy at defaults:
 - gsm8k 0.980;
 - long-context retrieval 0.9974, including 0.990 at 300K tokens.
 
-Both are from runs 23 and 24. The step is 8503 µs, of which the verify graph is 7187.5 and the draft graph 759.7 (run 15 graph trace).
+Both are from runs 23 and 24. Step time (run 24 graph trace, MEASURED): p50 8196.1 µs.
+
+- The verify graph is 7086.1 µs (86%).
+- The draft graph, which includes the draft-prep work, is 1077.3 µs.
+- Outside both graphs: 22.3 µs (node trace).
+
+Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
+
+- MoE ring + shared expert: 2700.6
+- regular attention: 1800.4
+- exposed dense: 745.0
+- indexer kernels: 602.7
+- indexer-layer attention: 323.7
+- all-reduce + mHC: 380.3
+- idle in graph: 208.8
+- router: 184.1
+- glue: 162.5
 
 ## Verification (target forward)
 
@@ -78,6 +94,7 @@ Both are from runs 23 and 24. The step is 8503 µs, of which the verify graph is
 | 10-31 | Draft-prep fallback fix (unprepared steps) | — | MODEL 0.30–0.37% | sized |
 | 10-31 | Fused draft boundaries | — | MODEL ≤ 1.15% | sized |
 | 10-31 | Markov chain in one kernel | — | MODEL ≤ 1.38%; SGLang's version 85.1 → 34.2 µs is about 0.6% (EXTERNAL) | sized |
+| 11-01 | Whole step as one CUDA graph | — | outside both graphs only 22.3 µs per step (MEASURED, run 24 node trace), at most 0.3% | sized |
 | 11-01 | Draft headroom table | — | building from the run 24 step breakdown | open |
 
 ## Acceptance (AL)
