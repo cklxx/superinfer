@@ -109,3 +109,25 @@ One record per open lever. Each is frozen before its H200 run. A later change cr
 **Next link only if SUPPORTED:** a lever that schedules the copies into idle HBM time, with its own record. That record needs a harness (`check_back_half --weight-issue --flush read` on H200), an unmarked step delta and three or more paired e2e blocks.
 
 **Raw evidence kept:** the marks (`.npy`), each run's `nsys-rep` / sqlite, and the hashes of `prof_report.py`, `wi_eval.py` and `prof-flag2.sh`.
+
+**Result (run 24, 2026-11-01): SUPPORTED on the predeclared test, rejected as a lever. 0 µs/step admissible.**
+
+Evidence: `../../reports/data/attn-weight-issue-2026-11-01/`. Candidate − base, µs per launch, 4 ranks, 95% bootstrap, MEASURED:
+
+| Variant | Layer | B + C + D | E + F | Span |
+| --- | --- | --- | --- | --- |
+| 2 | 10 | −0.96 | +1.28 | +0.16 [−0.06, +0.32] |
+| 2 | 30 | −0.96 | +1.28 | +0.32 [+0.19, +0.51] |
+| 2 | 40 (draft) | −1.02 | +0.96 | −0.06 [−0.26, +0.06] |
+| 6 | 10 | −1.60 | +2.18 | +0.26 [+0.13, +0.38] |
+| 6 | 30 | −1.47 | +2.50 | +0.51 [+0.38, +0.70] |
+| 6 | 40 (draft) | −1.60 | +1.79 | +0.00 [−0.19, +0.10] |
+
+- **Where the shrink goes:** moving the copies past the combine shortens B + C + D, as the hypothesis said. But wo_a / wo_b then wait for those bytes at their own stages, so E + F grows by as much or more, and the span stays flat or gets longer.
+- **The launch is not bandwidth bound:** about 39.7 MB in about 48 µs is about 0.8 TB/s (MODEL). Its end is set by the serial chain front → MLA → combine → wo_a → wo_b, not by when the weights are issued.
+- LATENCY §5's keep rule fails too: B + C + D shrinks by less than E grows.
+- Layer 24 (an indexer layer) has no B + C + D marks, so `wi_eval.py` drops it.
+- **Closed:**
+    - Weight-issue variants stay measurement-only on si-attn/serve-prof-main.
+    - No unmarked step or e2e run follows.
+- **Bound for any further regular-layer lever:** the counter hand-offs are untested. A serial-chain change would need ≥ 170 / 32 = 5.3 µs per regular target launch off the span, in a cold-L2 complete-layer harness with equal outputs. The read-flush harness gap to serving is 1.7–2.7 µs, so no demonstrated change reaches that.
