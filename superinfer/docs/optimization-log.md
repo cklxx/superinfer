@@ -1,0 +1,103 @@
+# Optimization log
+
+DeepSeek-V4.1-Flash on vLLM v0.32.0, 4xH200 TP4, DSpark k=5, batch 1.
+
+This is a log of every lever that was built, measured or sized, filed under the three parts of
+[optimization-rules.md](optimization-rules.md) §1: verification, drafting and acceptance.
+Numbers are MEASURED (run and source), MODEL (formula) or EXTERNAL, following
+[verification-protocol.md](verification-protocol.md).
+
+PR numbers:
+
+- `#4xx`: the earlier cklxx/superinfer PRs.
+- `amd #N`: metalopscloud/superinfer, where PRs have gone since 2026-10-31.
+
+Runs are rented nodes: run 10 = 2026-10-29, run 24 = 2026-11-01.
+
+**How to add an entry.** Add a row when a lever is measured, sized or closed. Never delete a row; supersede it with a new one. The status values are:
+
+- **default:** on in today's defaults.
+- **opt-in:** merged behind a flag.
+- **parked:** built, no gain; branch kept.
+- **closed:** measured loss, or its premise is falsified.
+- **sized:** MODEL bound below 2% (about 170 µs per step), not built.
+- **open:** being measured.
+
+## Current state (MEASURED)
+
+| Load | tok/s per user, p50 | Source |
+| --- | --- | --- |
+| Synthetic gate (cc-traces, agentx conc1, synthetic AL 3.51), stock vLLM | 315.2 | run 10 baseline |
+| Synthetic gate, today's defaults | 431.0 / 430.0 | runs 23 / 24 |
+| Real agent trace (SWE-smith prefixes, 862 requests), defaults | 458.7 / 457.7 / 454.2 | run 23 / run 24 (two arms) |
+| Real sampling on cc-traces, defaults | 381.7 (AL 3.48) | run 21 |
+| SGLang nightly, same node, paired | 225.0 vs our 383.9 | run 22 |
+
+Accuracy at defaults:
+
+- gsm8k 0.980;
+- long-context retrieval 0.9974, including 0.990 at 300K tokens.
+
+Both are from runs 23 and 24. The step is 8503 µs, of which the verify graph is 7187.5 and the draft graph 759.7 (run 15 graph trace).
+
+## Verification (target forward)
+
+| Date | Lever | PR | Result | Status |
+| --- | --- | --- | --- | --- |
+| 10-29 | Attention back half in one launch | #448, #435, #451 | 315.2 → 359.1 tok/s (+13.9%), run 10 | default |
+| 10-29 | Attention front half v1 / v2 | #462 | 360.2 / 365.4 tok/s, run 10 | default |
+| 10-29 | MoE dock: expert GEMM reads Humming's layout in place | #460 | 365.4 → 391.3 tok/s, run 11 | default |
+| 10-29 | Fused all-reduce + mHC at layer boundaries | #464, #485 | 391.3 → 401.6 tok/s (+2.6%), run 12; default since #485 (413.2, run 15) | default |
+| 10-30 | Ring expert kernel | #481 | 415.1 tok/s, run 12 | default |
+| 10-31 | mHC coefficients computed inside the attention launch | #497, #498, #500 | +1.90% p50 paired, run 19; default 429.85 | default |
+| 11-01 | Layer-20 decode top-k with `top_k_per_row_decode` | amd #8 | per-request median +1.7% / +1.9% (run 23), +0.8% / +1.7% (run 24, two ABBA pairs); time per draft −1.0 to −1.5% in all four vs base-to-base noise 0.3%; 300K gate PASS | opt-in |
+| 10-30 | In-launch indexer for the candidate layers | #463, #478, amd #6, #7 | 401.2 vs 401.6, flat, run 12 | parked |
+| 11-01 | GPU-side short/long pick for the indexer launch | amd #14 | run 23: capture crash; run 24 (fixed): +0.8% time per draft, ratio 0.982 | parked |
+| 10-29 | Fused router v1 / v2 | — | v1 slower than stock (7.1 vs 6.1 µs at 1 row); v2 ≈ stock e2e | parked |
+| 10-30 | Cooperative router | — | 11.5 vs 9.85 µs, run 18 | closed |
+| 10-29 | Router-gate prefetch during attention | — | net loss; gate cold 4.31 vs warm 3.69 µs, run 11 | closed |
+| 10-30 | Expert kernel: start right after top-k / x-first / dynamic ring | — | measured losses, runs 12–18 | closed |
+| 10-30 | Fused whole-MoE-layer kernel | — | no-go, run 18 | closed |
+| 10-30 | Shared expert after W13 | — | 75.0 vs 70.8 µs per layer, run 20 | closed |
+| 10-30 | Shared expert on its own SMs (SM partition) | — | 70.7–72.8 µs per layer, no gain, run 19 | closed |
+| 10-30 | Shared-expert FP8 kernel | — | 16.8 µs alone > 9.85 µs router window | closed |
+| 10-30 | Persistent pipeline (resident expert ring) | — | +23.6 µs per layer, run 19 | closed |
+| 10-31 | Early W2 start in the ring chain | — | −16.3 µs per layer, run 23 (`kernels/moe_gemm/CLAIMS.md` §1) | closed |
+| 10-30 | Indexer side-stream split | — | 149 vs 121 µs, H200 job 22 | closed |
+| 10-30 | Dense rewrite of indexer stage 2 | — | 76 µs vs 26 µs target at 150K, job 23 | parked |
+| 10-31 | Shared-expert add folded into W2 | — | MODEL 1.1% | sized |
+| 10-31 | Router weight prefetch (revisited) | — | MODEL 0.29% | sized |
+| 11-01 | Verify headroom table, per kernel type | — | building from the run 24 step breakdown | open |
+
+## Drafting (draft graph and its preparation)
+
+| Date | Lever | PR | Result | Status |
+| --- | --- | --- | --- | --- |
+| 10-30 | Draft-prep CUDA graph (next step's prep inside the post-forward graph) | #475, #496 | 413.93 → 423.98 tok/s (+2.43%), run 17 | default |
+| 10-29 | DSpark post-forward graph alone | #458, #465 | 315.3 vs 315.2: correct, flat on its own | default (part of draft-prep) |
+| 10-31 | Draft-prep fallback fix (unprepared steps) | — | MODEL 0.30–0.37% | sized |
+| 10-31 | Fused draft boundaries | — | MODEL ≤ 1.15% | sized |
+| 10-31 | Markov chain in one kernel | — | MODEL ≤ 1.38%; SGLang's version 85.1 → 34.2 µs is about 0.6% (EXTERNAL) | sized |
+| 11-01 | Draft headroom table | — | building from the run 24 step breakdown | open |
+
+## Acceptance (AL)
+
+| Date | Lever | PR | Result | Status |
+| --- | --- | --- | --- | --- |
+| 10-28 | Chain vs tree drafts, k sweep | — | conditional acceptance ~0.7 flat; chain k = 3–4 best, trees never pay | closed |
+| 10-30 | Adaptive verification | — | about +1 ms per step | closed |
+| 10-30 | n-gram / prompt-lookup drafts | — | AL −8 to −21% vs DSpark, run 15 replay | closed |
+| 10-31 | Top-k grid / prefix-match sampling | — | bounded by Σ min(p, q) | closed |
+| 10-31 | DSpark drafter fine-tune | — | no ready V4.1 trainer; needs AL +0.078 for 2% | open (feasibility) |
+| 11-01 | Real-load acceptance profile | — | conditional p = .858 / .822 / .785 / .780 / .769, AL 3.881, run 23 | reference |
+| 11-01 | Block verification (`rejection_sample_method=block`) | — | probe queued in run 24 (also switches off the draft-prep graph) | open |
+
+## Measurement and process
+
+| Date | Change | PR | Effect |
+| --- | --- | --- | --- |
+| 10-31 | Verification protocol | amd #17 | MODEL → harness → serving → e2e chain, predeclared intervals |
+| 10-31 | Trace parser: process-qualified joins | amd #18 | withdrew the "host 6–8 ms ahead" claim and the run 15 category split |
+| 10-31 | Long-context gate up to 300K | amd #10, #15 | gates decode changes at operating length |
+| 10-31 | Real agent-trace replay kit | amd #13 | the AL 3.88 load |
+| 10-31 | Optimization rules | amd #20 | three-part framework, verdicts, six CUDA principles |
