@@ -6,6 +6,8 @@
 # Q1 accuracy gate: run-ix.sh's server without --speculative-config, three times
 # (env OFF_ENV, ON_ENV, OFF_ENV; e.g. "FLAG=1 FLAG2=1", OFF_ENV default empty), GSM8K on
 # each, then q1_gsm8k.py gate. Weights in HF_HOME.
+# Q1_S1=1 serves with DSpark speculative decoding and checks the draft-prep graph ran on the
+# on arm only; Q1_S1_ALL_ARMS=1 requires it on every arm (it is default-on since #496).
 # Fails if a run did not load exactly the paths its effective flags select (MHC_SM90,
 # ATTN_LAYER/BACK_HALF, MOE_GEMM): FLAG=1/FLAG=0 in its env, else DEFAULT_ON.
 export TMPDIR=/data/tmp
@@ -96,8 +98,8 @@ serve_and_score() {  # LABEL [ENV...]
     captures=$(grep -c 'Captured DSpark post-forward graph' "$OUT/serve-$label.log" || true)
     prepared=$(grep -cE '[1-9][0-9]* prepared steps' "$OUT/serve-$label.log" || true)
     if ! grep -qE 'Accepted: [1-9][0-9]* tokens' "$OUT/serve-$label.log" \
-        || { [ "$label" = on ] && (( captures != 4 || prepared == 0 )); } \
-        || { [ "$label" != on ] && (( captures != 0 || prepared != 0 )); }; then
+        || { { [ "$label" = on ] || [ "${Q1_S1_ALL_ARMS:-0}" = 1 ]; } && (( captures != 4 || prepared == 0 )); } \
+        || { [ "$label" != on ] && [ "${Q1_S1_ALL_ARMS:-0}" != 1 ] && (( captures != 0 || prepared != 0 )); }; then
       log "Q1-S1-EXERCISED FAIL: $label captures=$captures prepared_lines=$prepared"
       exit 1
     fi
