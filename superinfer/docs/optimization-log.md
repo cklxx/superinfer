@@ -112,8 +112,9 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 10-30 | n-gram / prompt-lookup drafts | — | AL −8 to −21% vs DSpark, run 15 replay | closed |
 | 10-31 | Top-k grid / prefix-match sampling | — | bounded by Σ min(p, q) | closed |
 | 10-31 | DSpark drafter fine-tune | — | no ready V4.1 trainer; needs AL +0.078 for 2% | open (feasibility) |
+| 11-01 | Draft-prep graph's effect on AL | — | standard rejection with the graph off: AL 3.9042 vs 3.8621 / 3.8676 with it on (+0.042, about 1.1%; one run each, run 24) | open (below 0.078) |
 | 11-01 | Real-load acceptance profile | — | conditional p = .858 / .822 / .785 / .780 / .769, AL 3.881, run 23 | reference |
-| 11-01 | Block verification (`rejection_sample_method=block`) | — | run 24, 862 paired: pooled AL 3.916 vs 3.903 for standard with the same graph state (+0.3%, within the 0.04 base-to-base AL spread, < 0.078 threshold); it turns off the draft-prep graph (+2.7% time per draft), net ratio 0.987 vs default | closed |
+| 11-01 | Block verification (`rejection_sample_method=block`) | — | run 24, 862 paired: exact counter AL 3.9169 vs 3.9042 for standard with the same graph state (+0.0127, < 0.078 threshold; shipped repeat spread 0.0056); it turns off the draft-prep graph (+2.7% time per draft), net ratio 0.987 vs default | closed |
 
 ## Measurement and process
 
