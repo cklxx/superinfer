@@ -1,0 +1,6 @@
+long native: rows 6 lens [299995, 299996, 299997, 299998, 299999, 300000] logit err 1.45e-07 x row max -> ok
+long flattened: rows 6 lens [299995, 299996, 299997, 299998, 299999, 300000] logit err 1.46e-07 x row max -> ok
+mid native, 2 requests: rows 6 lens [8998, 8999, 9000, 39998, 39999, 40000] logit err 1.28e-07 x row max -> ok
+short flattened: rows 6 lens [299, 300, 1999, 2000, 699, 700] logit err 1.03e-07 x row max -> ok
+tiny native: rows 6 lens [0, 1, 2, 3, 4, 5] logit err 1.11e-07 x row max -> ok
+INDEXER-CHECK PASS
