@@ -25,6 +25,7 @@ their indexer (``takes_layer``; harness candidate ``forward_layer_index``).
 
 import os
 import tempfile
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 
@@ -565,19 +566,43 @@ def _layer_partial(attn, positions, hidden_states, out, mhc_stats=None) -> None:
         return
     long, short = branch
     count = indexer.pick_counter(f"layer:{attn.layer_id}")
-    with indexer.graph_branch(long):
-        _layer_body(attn, positions, hidden_states, out, mhc_stats, md)
-        if count is not None:
-            count[0] += 1
-    # vLLM's own indexer, as on an eager step below the threshold
-    before, attn.use_indexer_kernel = attn.use_indexer_kernel, False
-    try:
-        with indexer.graph_branch(short):
-            _layer_body(attn, positions, hidden_states, out, mhc_stats, None)
+    before = attn.use_indexer_kernel
+    with body_streams(attn):
+        with indexer.graph_branch(long):
+            _layer_body(attn, positions, hidden_states, out, mhc_stats, md)
             if count is not None:
-                count[1] += 1
+                count[0] += 1
+        # vLLM's own indexer, as on an eager step below the threshold
+        attn.use_indexer_kernel = False
+        try:
+            with indexer.graph_branch(short):
+                _layer_body(attn, positions, hidden_states, out, mhc_stats, None)
+                if count is not None:
+                    count[1] += 1
+        finally:
+            attn.use_indexer_kernel = before
+
+
+@cache
+def _branch_streams(device: int, n: int) -> list[torch.cuda.Stream]:
+    return [torch.cuda.Stream(device) for _ in range(n)]
+
+
+@contextmanager
+def body_streams(attn):
+    """VLLM's multi-stream GEMMs in the IF-node bodies on aux streams of
+    their own: the layers' shared ``aux_stream_list`` already joined the
+    outer capture, and a fork to it from a body merges two capture
+    sequences."""
+    streams = attn.aux_stream_list
+    if streams is not None:
+        attn.aux_stream_list = _branch_streams(
+            torch.accelerator.current_device_index(), len(streams)
+        )
+    try:
+        yield
     finally:
-        attn.use_indexer_kernel = before
+        attn.aux_stream_list = streams
 
 
 def _layer_body(attn, positions, hidden_states, out, mhc_stats, md) -> None:

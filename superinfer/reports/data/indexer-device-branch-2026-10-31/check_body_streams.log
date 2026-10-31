@@ -1,0 +1,19 @@
+ratio 0: one dropped key moves mla by 2.86e-02
+ratio 0 launch 0: mla 7.89e-05 wo_a 2.23e-04 wo_b 5.90e-05 | end-to-end z 3.15e-04 out 7.88e-04
+ratio 0 launch 1: mla 7.89e-05 wo_a 2.23e-04 wo_b 5.90e-05 | end-to-end z 3.15e-04 out 7.88e-04
+ratio 0 launch 2: mla 7.89e-05 wo_a 2.23e-04 wo_b 5.90e-05 | end-to-end z 3.15e-04 out 7.88e-04
+ratio 0 front: qkv 1.07e-04 q 6.21e-06 kv rows 0.00e+00 mla 2.74e-05 | record bytes equal 1.000, other rows unchanged True | end-to-end orot 1.18e-03 z 1.50e-03 out 1.89e-03
+ratio 2: one dropped key moves mla by 1.12e-02
+ratio 2 launch 0: mla 8.49e-05 wo_a 1.36e-04 wo_b 1.37e-06 | end-to-end z 2.87e-04 out 7.73e-04
+ratio 2 launch 1: mla 8.49e-05 wo_a 1.36e-04 wo_b 1.37e-06 | end-to-end z 2.87e-04 out 7.73e-04
+ratio 2 launch 2: mla 8.49e-05 wo_a 1.36e-04 wo_b 1.37e-06 | end-to-end z 2.87e-04 out 7.73e-04
+ratio 2 front: qkv 0.00e+00 q 2.49e-05 kv rows 0.00e+00 mla 5.53e-05 | record bytes equal 1.000, other rows unchanged True | end-to-end orot 1.16e-04 z 3.65e-04 out 9.21e-04
+ratio 1: one dropped key moves mla by 1.10e-02
+ratio 1 launch 0: mla 1.73e-04 wo_a 2.23e-04 wo_b 6.61e-06 | end-to-end z 4.98e-04 out 1.11e-03
+ratio 1 launch 1: mla 1.73e-04 wo_a 2.23e-04 wo_b 6.61e-06 | end-to-end z 4.98e-04 out 1.11e-03
+ratio 1 launch 2: mla 1.73e-04 wo_a 2.23e-04 wo_b 6.61e-06 | end-to-end z 4.98e-04 out 1.11e-03
+ratio 1 front: qkv 4.14e-07 q 3.75e-05 kv rows 0.00e+00 mla 8.93e-05 | record bytes equal 1.000, other rows unchanged True | end-to-end orot 2.44e-04 z 5.48e-04 out 1.18e-03
+ratio 1 index: index q 7.05e-05 weights_proj 0.00e+00 q8 0.00e+00 w32 0.00e+00 vllm q8 0.00e+00 vllm w32 0.00e+00 logits 1.05e-07 mla 8.39e-05
+ratio 1 device branch at 2399 tokens: long 0.00e+00 short (longest at the threshold) 0.00e+00 short (empty rows) 0.00e+00 long again 0.00e+00 | bodies apart 1.09e+00 | replays long / short [2, 2]
+body streams: replay errs [0.0, 0.0, 0.0] | bodies skip on false True | streams restored True
+BACK-HALF-CHECK PASS
