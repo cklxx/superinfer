@@ -53,6 +53,34 @@ One record per open lever. Each is frozen before its H200 run. A later change cr
 
 **`ab_real.py`'s first column** is wall time per draft call, a proxy (§2), not GPU step time. Reports quote it as such.
 
+**Result (runs 23–24, 2026-10-31): MISS at step → e2e. Parked: #6, #7, #14.**
+
+- **Capture:** run 23 died at FULL capture (cudaErrorStreamCaptureMerge). The fallback body forked to the layers' shared aux streams, which the outer capture had already joined. #14's amend 93afdaf9e gives the IF bodies their own streams. Run 24 then captured with 0 merge errors.
+- **Correctness (run 24, MEASURED):** long-context gate PASS. off_a, on and off_b are all 0.9974 (n=384, 0 flips), and the drop20 mutant is rejected.
+- **Path proof (run 24 pick block, MEASURED, node log `ix/pick/serve.log`, 48 counter lines):** sampled, no swap.
+    - On all 4 ranks, layers 24 / 28 / 32 / 36 each pass through three states: `long=0 short=0` (baseline), then `long=0 short=1` (32K phase), then `long=1 short=0` (307K phase).
+    - **Caveat, re-zero defect** (MEASURED on the 4070, 5 replays read `[1, 0]`): `pick_counter` allocates its counters inside the first capture, so the `torch.zeros` is captured and every replay re-zeroes them. Each logged value is therefore the branch of the last replay, not a count.
+    - **Caveat, parser miss:** the block's parser reported `PICK-PATH FAIL: 0 counters`. Most likely cause (mechanism reproduced locally, not checked on the node log): its phase marks were `wc -l` counts, but Python's `splitlines()` also splits on the progress bars' `\r`, so `lines[:n]` stopped before the counter lines.
+    - Run 24's gate arm stopped before its 300 s logger delay.
+- **e2e (run 24, one paired block, 112 requests, MEASURED, `ab_real.py`):** synidx vs synbase.
+    - wall/draft 8697.8 vs 8629.0 µs (+0.80%, proxy). Per-request tok/s ratio median 0.982. AL 3.511 in both arms.
+    - Per ISL band, decode ms/token base → idx (proxy):
+
+    | ISL | n | ratio median | decode ms/token |
+    | --- | --- | --- | --- |
+    | below 64K | 11 | 0.980 | 2.888 → 2.981 (+3.2%) |
+    | 64–128K | 43 | 0.977 | 2.563 → 2.669 (+4.1%) |
+    | 128–192K | 23 | 0.990 | 2.270 → 2.301 (+1.4%) |
+    | above 256K | 35 | 1.002 | 2.354 → 2.346 (−0.3%) |
+
+- **Against the MODEL:**
+    - **Below 131K:** expected [−13, −2] µs per step. The proxy shows about +300–370 µs per step, roughly 80–90 µs per consumer layer. This is outside the interval, so the chain stops here (§1).
+    - **Above 262K:** expected about −125 µs per step. The proxy shows about −30.
+    - **The MODEL's error:** "below 131K: 0, the fallback runs" assumed the short body costs what base costs. It does not. The short body is `_layer_body(md=None)`: vLLM's projections plus the back half, inline mHC coefficients on the main stream, a copy, and the IF nodes. Base runs stock `forward` with mHC on its side stream. No harness ever timed the short body against base.
+- **Why parked, not fixed:** with a zero-cost short body, the record's best case is [29, 51] µs per step (0.3–0.6%). That is below the 2% bar for new items. Run 10 (launch at all lengths) was also flat: 401.2 vs 401.6 tok/s.
+
+**Open (not a lever):** the short body's extra ~80 µs per consumer layer over base is unmeasured, and its cause is unknown. Candidates: work inside conditional bodies (lost overlap, PDL across the body edge), the serialized mHC coefficients, or the body itself. Any future IF-node design on these layers must time its fallback body against base first.
+
 ## 2. Regular layer launch: weight-copy timing (diagnostic, LATENCY.md §5 rows B + C + D)
 
 **Diagnostic only, no speed credit.**
