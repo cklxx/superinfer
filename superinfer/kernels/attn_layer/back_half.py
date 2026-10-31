@@ -25,6 +25,7 @@ their indexer (``takes_layer``; harness candidate ``forward_layer_index``).
 
 import os
 import tempfile
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 
@@ -55,9 +56,9 @@ I_HEADS, I_DIM, I_SLOTS = 32, 128, 2048 * 8
 # Candidate consumers take the launch on rows longer than this many tokens,
 # else the back-half fallback: the shortest context where the launch measured
 # faster (H200 run 12, layers 24 and 28: about 151 against 157 us at 131K
-# tokens). Host metadata, so eager and piecewise steps only: a FULL CUDA
-# graph keeps the launch at any length. SUPERINFER_ATTN_LAYER_INDEX_MIN_LEN
-# (tokens) overrides.
+# tokens). Eager steps read the host metadata; a CUDA graph captures the
+# launch and the fallback under IF nodes and the longest row picks one on the
+# device at replay. SUPERINFER_ATTN_LAYER_INDEX_MIN_LEN (tokens) overrides.
 LAYER_INDEX_MIN_TOKENS = int(
     os.environ.get("SUPERINFER_ATTN_LAYER_INDEX_MIN_LEN", 131_072)
 )
@@ -465,12 +466,16 @@ def _index_args(attn, t: int, md) -> tuple | None:
     )
 
 
+def _takes_batch(swa, t: int) -> bool:
+    return not swa.num_prefills and 1 <= t == swa.num_decode_tokens <= kernel_max_tokens
+
+
 def _run_front_layer(attn, positions, hidden_states, md, out, mhc_stats) -> bool:
     """Run the whole layer as one launch if this is a pure-decode batch it
     takes; else False."""
     swa = md[attn.swa_cache_layer.prefix]
     t = hidden_states.shape[0]
-    if swa.num_prefills or not 1 <= t == swa.num_decode_tokens <= kernel_max_tokens:
+    if not _takes_batch(swa, t):
         return False
     index = None
     if attn.indexer is not None:
@@ -517,18 +522,94 @@ def _run_front_layer(attn, positions, hidden_states, md, out, mhc_stats) -> bool
     return True
 
 
+def _device_branch(attn, t: int, md) -> tuple | None:
+    """Under graph capture, for an indexer layer's batch the launch takes:
+    the (long, short) device flags that pick the launch or the fallback at
+    replay (``indexer.long_rows_on_device``); else None."""
+    from superinfer.kernels.attn_layer import indexer
+
+    if attn.indexer is None or not torch.cuda.is_current_stream_capturing():
+        return None
+    if not _takes_batch(md[attn.swa_cache_layer.prefix], t):
+        return None
+    index = _index_args(attn, t, md)
+    if index is None:
+        return None
+    logger.info_once(
+        "SUPERINFER_ATTN_INDEXER: the graph picks the layer launch past %d tokens "
+        "on the device",
+        LAYER_INDEX_MIN_TOKENS,
+    )
+    lens = index[7]
+    return indexer.long_rows_on_device(
+        lens, attn.indexer.compress_ratio, LAYER_INDEX_MIN_TOKENS
+    )
+
+
 @eager_break_during_capture
 def _layer_partial(attn, positions, hidden_states, out, mhc_stats=None) -> None:
     """The unreduced layer output into ``out``: the one launch on a
     pure-decode batch it takes, else vLLM's own layer with the back-half
-    path for its attention. A captured graph sees one or the other.
-    ``mhc_stats`` (see ``launch``) is filled either way: by the launch, else
-    by vLLM's own kernels on this stream."""
+    path for its attention. A captured graph sees one or the other, except
+    on the indexer layers, where it holds both under IF nodes and the
+    longest row picks (``_device_branch``). ``mhc_stats`` (see ``launch``)
+    is filled either way: by the launch, else by vLLM's own kernels on this
+    stream."""
+    from superinfer.kernels.attn_layer import indexer
     from vllm.forward_context import get_forward_context
-    from vllm.models.deepseek_v41.nvidia.ops.mhc import mhc_stats_inline
 
     install_front(attn)
     md = get_forward_context().attn_metadata
+    branch = md is not None and _device_branch(attn, hidden_states.shape[0], md)
+    if not branch:
+        _layer_body(attn, positions, hidden_states, out, mhc_stats, md)
+        return
+    long, short = branch
+    count = indexer.pick_counter(f"layer:{attn.layer_id}")
+    before = attn.use_indexer_kernel
+    with body_streams(attn):
+        with indexer.graph_branch(long):
+            _layer_body(attn, positions, hidden_states, out, mhc_stats, md)
+            if count is not None:
+                count[0] += 1
+        # vLLM's own indexer, as on an eager step below the threshold
+        attn.use_indexer_kernel = False
+        try:
+            with indexer.graph_branch(short):
+                _layer_body(attn, positions, hidden_states, out, mhc_stats, None)
+                if count is not None:
+                    count[1] += 1
+        finally:
+            attn.use_indexer_kernel = before
+
+
+@cache
+def _branch_streams(device: int, n: int) -> list[torch.cuda.Stream]:
+    return [torch.cuda.Stream(device) for _ in range(n)]
+
+
+@contextmanager
+def body_streams(attn):
+    """VLLM's multi-stream GEMMs in the IF-node bodies on aux streams of
+    their own: the layers' shared ``aux_stream_list`` already joined the
+    outer capture, and a fork to it from a body merges two capture
+    sequences."""
+    streams = attn.aux_stream_list
+    if streams is not None:
+        attn.aux_stream_list = _branch_streams(
+            torch.accelerator.current_device_index(), len(streams)
+        )
+    try:
+        yield
+    finally:
+        attn.aux_stream_list = streams
+
+
+def _layer_body(attn, positions, hidden_states, out, mhc_stats, md) -> None:
+    """``_layer_partial`` without the device branch; ``md`` None takes the
+    fallback."""
+    from vllm.models.deepseek_v41.nvidia.ops.mhc import mhc_stats_inline
+
     stats = mhc_stats
     if stats is not None and tuple(stats[7:12]) != MHC_CONSTANTS:
         stats = None

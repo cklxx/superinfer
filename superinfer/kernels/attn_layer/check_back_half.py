@@ -579,6 +579,151 @@ def check_index(inp, packed, fr, fa, ix, tol) -> bool:
     return not bad
 
 
+def check_device_branch(inp, packed, fa, ix, tol) -> bool:
+    """The serving graph's indexer-layer branch: the launch with its indexer
+    and a stand-in fallback (the launch without it) captured under
+    ``indexer.graph_branch`` on ``indexer.long_rows_on_device``. Each replay
+    must run the body its row lengths pick, as the same launch eagerly; the
+    two bodies must differ, so a swapped pick shows."""
+    from superinfer.kernels.attn_layer import indexer
+
+    t, dev = inp["T"], inp["q"].device
+    cmp_cache, _, req, bt, valid = inp["compressed"]
+    top = torch.full((t, 512), 7, dtype=torch.int32, device=dev)
+    k_inp = dict(inp, swa_cache=inp["swa_cache"].clone())
+    k_inp["compressed"] = (cmp_cache, top, req, bt, valid)
+    args = kernel_args(k_inp)[1:]
+
+    def body(out, index):
+        top.fill_(7)
+        bh.launch(None, *args, *packed, out, front=fa, index=index)
+
+    index = index_args(ix)
+    want = {}
+    for name, idx in (("long", index), ("short", None)):
+        want[name] = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+        body(want[name], idx)
+    # The pick reads its own copy of the lengths: the kernel's stay put.
+    lens = ix["lens"].clone()
+    threshold = int(lens.max()) - 1
+    out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+    # SUPERINFER_ATTN_PICK_COUNT's per-branch replay counters, as serving uses them
+    before, indexer._PICK_COUNT = indexer._PICK_COUNT, True
+    count = indexer.pick_counter("check_device_branch")
+    indexer._PICK_COUNT = before
+    count.zero_()
+    torch.accelerator.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        long, short = indexer.long_rows_on_device(lens, 1, threshold)
+        again = indexer.long_rows_on_device(lens, 1, threshold)
+        shared = again[0] is long and again[1] is short
+        with indexer.graph_branch(long):
+            body(out, index)
+            count[0] += 1
+        with indexer.graph_branch(short):
+            body(out, None)
+            count[1] += 1
+    picks = {
+        "long": ix["lens"],
+        "short (longest at the threshold)": ix["lens"] - 1,
+        "short (empty rows)": torch.zeros_like(lens),
+        "long again": ix["lens"],
+    }
+    errs = {}
+    for name, value in picks.items():
+        lens.copy_(value)
+        out.fill_(float("nan"))
+        graph.replay()
+        torch.accelerator.synchronize()
+        errs[name] = rel(out, want[name.split()[0]])
+    apart = rel(want["long"], want["short"])
+    counts = count.tolist()
+    bad = [k for k, e in errs.items() if not e <= tol]
+    if counts != [2, 2]:
+        bad.append(f"replay counts {counts}")
+    if not apart > tol:
+        bad.append("bodies equal")
+    if not shared:
+        bad.append("flags not shared")
+    print(
+        f"ratio {inp['ratio']} device branch at {threshold} tokens: "
+        + " ".join(f"{k} {e:.2e}" for k, e in errs.items())
+        + f" | bodies apart {apart:.2e} | replays long / short {counts}"
+        + (f"  FAIL {bad}" if bad else "")
+    )
+    return not bad
+
+
+def check_body_streams(dev, shared: bool) -> bool:
+    """VLLM's multi-stream input projections (``_run_parallel_input_projections``
+    on a stand-in layer) in two IF-node bodies after an outer capture already
+    joined the layers' shared aux streams, as the fallback body runs in serving
+    (``bh.body_streams``). ``shared`` keeps the shared streams in the bodies
+    (the capture must fail)."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace as NS
+
+    from superinfer.kernels.attn_layer import indexer
+    from vllm.models.deepseek_v41.attention import DeepseekV4Attention
+
+    g = torch.Generator(device=dev).manual_seed(5)
+    h, wq, wc, wi = (
+        torch.randn(n, 512, device=dev, generator=g, dtype=torch.bfloat16) / 20
+        for n in (4, 384, 256, 64)
+    )
+    aux = [torch.cuda.Stream(dev) for _ in range(3)]
+
+    def layer():
+        return NS(
+            aux_stream_list=aux,
+            compressor=NS(fused_wkv_wgate=NS(weight=wc)),
+            indexer=NS(weights_proj=lambda x: (x @ wi.T, None)),
+            ln_events=[torch.cuda.Event() for _ in range(3)],
+            _fused_wqa_wkv_gemm=lambda x: x @ wq.T,
+        )
+
+    def proj(attn, out):
+        qr, kv, w = DeepseekV4Attention._run_parallel_input_projections(attn, h)
+        out.copy_(torch.cat([qr.float(), kv, w.float()], 1))
+
+    layers = [layer() for _ in range(3)]
+    outs = [torch.empty(4, 704, device=dev) for _ in layers]
+    for attn, out in zip(layers, outs):
+        proj(attn, out)
+    want = outs[0].clone()
+    pred = torch.ones((), dtype=torch.bool, device=dev)
+    torch.accelerator.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    try:
+        with torch.cuda.graph(graph):
+            proj(layers[0], outs[0])
+            for attn, out in zip(layers[1:], outs[1:]):
+                streams = nullcontext() if shared else bh.body_streams(attn)
+                with streams, indexer.graph_branch(pred):
+                    proj(attn, out)
+    except RuntimeError as e:
+        print(f"body streams{' (shared)' if shared else ''}: capture FAIL {e}")
+        return False
+    errs = []
+    for flag in (True, False):
+        pred.fill_(flag)
+        for out in outs:
+            out.fill_(float("nan"))
+        graph.replay()
+        torch.accelerator.synchronize()
+        errs.append([rel(out, want) for out in outs])
+    ran = all(e <= 1e-3 for e in errs[0])
+    skipped = errs[1][0] == 0 and all(o.isnan().all() for o in outs[1:])
+    restored = all(attn.aux_stream_list is aux for attn in layers)
+    ok = ran and skipped and restored
+    print(
+        f"body streams: replay errs {errs[0]} | bodies skip on false {skipped} | "
+        f"streams restored {restored}" + ("" if ok else "  FAIL")
+    )
+    return ok
+
+
 def run_kernel(inp, packed):
     t = inp["T"]
     out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=inp["q"].device)
@@ -908,6 +1053,11 @@ def main() -> int:
         "--index", action="store_true", help="with --front: the indexer (ratio 1)"
     )
     ap.add_argument(
+        "--shared-body-streams",
+        action="store_true",
+        help="mutant: the IF-node bodies keep the layers' shared aux streams",
+    )
+    ap.add_argument(
         "--flashmla", action="store_true", help="SM90: vs vLLM's chain + timing"
     )
     ap.add_argument("--samples", type=int, default=200)
@@ -978,6 +1128,8 @@ def main() -> int:
             if args.index and ratio == 1:
                 ix = make_index(inp, ratio + 21, dev)
                 ok &= check_index(inp, packed, fr, fa, ix, args.tol)
+                ok &= check_device_branch(inp, packed, fa, ix, args.tol)
+                ok &= check_body_streams(dev, args.shared_body_streams)
         for mode in args.flush.split(","):
             if args.flashmla:
                 time_chains(inp, wo_b, packed, args.samples, ratio, mode, fr)
