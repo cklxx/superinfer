@@ -1,0 +1,29 @@
+{
+  "profile": {
+    "requests": 862,
+    "trajectories": 93,
+    "isl_min": 19996,
+    "isl_p50": 74210.5,
+    "isl_max": 157115,
+    "isl_histogram": {
+      "[16384,32768)": 11,
+      "[32768,65536)": 10,
+      "[65536,100000)": 722,
+      "[100000,131072)": 89,
+      "[131072,200000)": 30,
+      "[200000,262145)": 0
+    },
+    "total_output_tokens": 236469,
+    "capped_outputs": 73
+  },
+  "wall_time_model": {
+    "label": "MODEL, not measured SWE-smith runtime",
+    "seconds": 1119.862355125036,
+    "reference_decode_tok_s": 381.6613922315026,
+    "reference_prefill_tok_s": 19558.69355554197,
+    "host_s_per_request_assumption": 0.05,
+    "prepare_seconds_assumption": 30,
+    "formula": "sum(per-trajectory max ISL + 256*(selected turns-1))/prefill_tok_s + total_output_tokens/decode_tok_s + N*0.05 +30",
+    "caveats": "Assumes sequential prefix-cache retention, no eviction. Real-content AL and cache behavior unmeasured; count never changes at runtime. 1320s client timeout fails, not truncates a valid result."
+  }
+}
