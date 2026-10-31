@@ -18,9 +18,12 @@
 // w13_act: per (expert, gate/up block pair, token) sums the pieces in fixed
 //   order, applies the clamped SiLU and writes h as fp16 B fragments scaled
 //   by a fixed power of two (|h| < limit^2).
+//   SI_MOE_EARLY_H >= 1 runs these items on at most one CTA per SM
+//   (w13_act_loop), so w2_ring is not held back behind queued act CTAs.
 // w2_ring: units (expert, 64 output rows) x 18 groups, cut evenly over all
 //   warps; one fp32 partial per unit a warp touches. Its first weights load
-//   while w13_act runs.
+//   while w13_act runs; with SI_MOE_EARLY_H=2 it reads an expert slot's h as
+//   soon as that slot's ready count is complete, not after the whole act.
 // w2_sum: per (64 output rows, token) out = bf16(sum_k w[t,k] *
 //   bf16(y[expert(t,k)][t])) in top-k order.
 // All sums are fixed-order, so outputs are bitwise reproducible.
@@ -32,6 +35,7 @@
 #include <c10/cuda/CUDAStream.h>
 #include <torch/extension.h>
 
+#include <cstdlib>
 #include <type_traits>
 #include <vector>
 
@@ -69,10 +73,13 @@ constexpr int kMaxSlots = 64;
 constexpr int kMaxExperts = 1024;
 
 // SI_MOE_DIAG=SI_STAMPS: per streaming warp [0] globaltimer start,
-// [1] globaltimer streaming start, [2] globaltimer end, [3] smid, [4] items.
+// [1] globaltimer streaming start, [2] globaltimer end, [3] smid, [4] items;
+// kernel 0 w13_ring, 1 w2_ring, 2 w13_act_loop (streaming start: past the
+// wait on w13_ring).
+constexpr int kStampKernels = 3;
 constexpr int kStampWarps = 8192;
 #ifdef SI_STAMPS
-__device__ unsigned long long g_stamps[2][kStampWarps][5];
+__device__ unsigned long long g_stamps[kStampKernels][kStampWarps][5];
   #define STAMP(...) __VA_ARGS__
 __device__ __forceinline__ unsigned long long gtimer() {
   unsigned long long t;
@@ -106,6 +113,35 @@ __device__ __forceinline__ void pdl_wait() {
   asm volatile("griddepcontrol.wait;" ::: "memory");
 #endif
 }
+
+// SI_MOE_EARLY_H=2: h fragments of expert slot d are written once g_ready[d]
+// reaches kPairs x tokens (w13_act_loop bumps it per item; w2_sum clears it).
+// One routed chain in flight per device.
+__device__ unsigned g_ready[kMaxSlots];
+
+__device__ __forceinline__ unsigned ld_acquire(const unsigned* p) {
+  unsigned v;
+  asm volatile("ld.acquire.gpu.global.u32 %0, [%1];"
+               : "=r"(v)
+               : "l"(p)
+               : "memory");
+  return v;
+}
+
+// What w2_ring waits on before reading the h of expert slots [d0, d1]:
+// w13_act's completion (PDL), or the slots' ready counts.
+struct PdlWait {
+  __device__ void operator()(int, int) const { pdl_wait(); }
+};
+struct ReadyWait {
+  unsigned need;
+  __device__ void operator()(int d0, int d1) const {
+#ifndef SI_EARLY_H_NO_WAIT  // mutant: h read before w13_act_loop wrote it
+    for (int d = d0; d <= d1; ++d)
+      while (ld_acquire(&g_ready[d]) < need) __nanosleep(32);
+#endif
+  }
+};
 
 // Even split of [0, total) over `warps`: warp w owns [start(w), start(w+1)).
 // The host checks total * warps < 2^32. Callers keep warps <= total: the sums
@@ -330,6 +366,47 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
   STAMP(stamp_warp(0, chunk * warps + wi, t_start, t_stream, end - begin);)
 }
 
+// w13_act's body for one (expert slot d, gate/up block pair, token t), for
+// w13_act_loop; w13_act keeps its own copy, as calling this changes its SASS.
+__device__ __forceinline__ void act_item(int d, int pair, int t, int num_union,
+                                         const float* __restrict__ part,
+                                         int warps13, int unit_slots,
+                                         float limit, float hscale,
+                                         __half2* __restrict__ hfrag) {
+  const int lane = threadIdx.x % 32;
+  const int total = num_union * kNb13 * kChunkGroups;
+  const int gate = d * kNb13 + pair, up = gate + kPairs;
+  const int off = t * kFragRows / 2 + lane;
+  Partials chunk[kChunks];
+  PieceSum gs[kChunks], us[kChunks];
+#pragma unroll
+  for (int ch = 0; ch < kChunks; ++ch) {
+    chunk[ch] = {part + size_t(ch * warps13) * unit_slots * kPartial,
+                 kChunkGroups, total, min(warps13, total), unit_slots};
+    chunk[ch].issue(gs[ch], gate, off);
+    chunk[ch].issue(us[ch], up, off);
+  }
+  float2 gsum = {0.f, 0.f}, usum = {0.f, 0.f};
+#pragma unroll
+  for (int ch = 0; ch < kChunks; ++ch) {
+    const float2 a = chunk[ch].finish(gs[ch], gate, off);
+    const float2 b = chunk[ch].finish(us[ch], up, off);
+    gsum.x += a.x;
+    gsum.y += a.y;
+    usum.x += b.x;
+    usum.y += b.y;
+  }
+  auto act = [&](float gv, float uv) {
+    const float gt = fminf(bf16_round(gv), limit);
+    const float ut = fmaxf(-limit, fminf(bf16_round(uv), limit));
+    return bf16_round(gt / (1.f + expf(-gt)) * ut) * hscale;
+  };
+  const int k = pair * kFragRows + 2 * lane, kk = k % 32, k16 = kk % 16;
+  hfrag[((size_t(d) * kInterGroups + k / 32) * 32 + t * 4 + (k16 % 8) / 2) * 4 +
+        (kk / 16) * 2 + k16 / 8] =
+      __floats2half2_rn(act(gsum.x, usum.x), act(gsum.y, usum.y));
+}
+
 // One warp per (expert slot, gate/up block pair, token); lane = rows
 // 2*lane, 2*lane+1 of the pair, written as one fp16x2 of a B fragment (see
 // x_slab) scaled by hscale.
@@ -381,16 +458,54 @@ __global__ void __launch_bounds__(kThreads)
       __floats2half2_rn(act(gsum.x, usum.x), act(gsum.y, usum.y));
 }
 
-// The first kS - 1 groups' weights are issued before the wait on w13_act;
+// w13_act's live items on a small grid (SI_MOE_EARLY_H >= 1): one CTA per SM
+// fits beside two w13_ring CTAs, so every act CTA is resident from the start
+// and w2_ring launches at once and takes each w13_ring slot as it frees,
+// rather than after 576 act CTAs have queued for those slots. Items go in
+// (expert slot, pair, token) order, strided over the grid's warps. kReady:
+// bump the slot's ready count once an item's h is written (ReadyWait).
+template <typename Id, bool kReady>
+__global__ void __launch_bounds__(kThreads, 3)
+    w13_act_loop(const Id* __restrict__ topk_ids, int slots, int tokens,
+                 int num_experts, const float* __restrict__ part, int warps13,
+                 int unit_slots, float limit, float hscale,
+                 __half2* __restrict__ hfrag) {
+  STAMP(const unsigned long long t_start = gtimer();)
+  pdl_trigger();
+  __shared__ Union u;
+  const int num_union = build_union(u, topk_ids, slots, num_experts);
+  const int items = num_union * kPairs * tokens;
+  const int first = blockIdx.x * kWarps + threadIdx.x / 32;
+  if (first >= items) return;
+  pdl_wait();
+  STAMP(const unsigned long long t_ready = gtimer();)
+  for (int item = first; item < items; item += gridDim.x * kWarps) {
+    const int t = item % tokens, pair = item / tokens % kPairs;
+    const int d = item / (tokens * kPairs);
+    act_item(d, pair, t, num_union, part, warps13, unit_slots, limit, hscale,
+             hfrag);
+    if constexpr (kReady) {
+      __syncwarp();
+      if (threadIdx.x % 32 == 0) {
+        __threadfence();
+        atomicAdd(&g_ready[d], 1u);
+      }
+    }
+  }
+  STAMP(stamp_warp(
+            2, first, t_start, t_ready,
+            (items - first + gridDim.x * kWarps - 1) / (gridDim.x * kWarps));)
+}
+
+// The first kS - 1 groups' weights are issued before the wait on h (Wait);
 // their h fragments follow as one more group, which the first step waits for
 // whole.
-template <typename Id, int kS>
-__global__ void __launch_bounds__(kThreads, SI_MINB)
-    w2_ring(const Id* __restrict__ topk_ids, int slots, int num_experts,
-            const uint4* __restrict__ w2, const uint2* __restrict__ s2,
-            int k_pad, const uint4* __restrict__ hfrag,
-            float* __restrict__ part, int unit_slots, int hidden,
-            float yscale) {
+template <typename Id, int kS, typename Wait>
+__device__ __forceinline__ void w2_ring_body(
+    const Id* __restrict__ topk_ids, int slots, int num_experts,
+    const uint4* __restrict__ w2, const uint2* __restrict__ s2, int k_pad,
+    const uint4* __restrict__ hfrag, float* __restrict__ part, int unit_slots,
+    int hidden, float yscale, Wait wait) {
   static_assert(kS >= 2, "ring needs two stages");
   STAMP(const unsigned long long t_start = gtimer();)
   pdl_trigger();
@@ -440,8 +555,8 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     }
   };
 
-  // Prologue: weights of the first kS - 1 groups before the wait on
-  // w13_act, then their h fragments as one more group.
+  // Prologue: weights of the first kS - 1 groups before the wait on h,
+  // then their h fragments as one more group.
 #pragma unroll
   for (int j = 0; j < kS - 1; ++j) {
     const int n = ii < end ? 16 : 0;
@@ -451,7 +566,9 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
     cp_commit();
     advance();
   }
-  pdl_wait();
+  const int per_slot = n_blocks * kInterGroups;
+  wait(min(begin / per_slot, num_union - 1),
+       min((end - 1) / per_slot, num_union - 1));
 #pragma unroll
   for (int j = 0; j < kS - 1; ++j) {
     const int i = begin + j, unit = i / kInterGroups;
@@ -508,8 +625,33 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
   STAMP(stamp_warp(1, wi, t_start, t_stream, end - begin);)
 }
 
+template <typename Id, int kS>
+__global__ void __launch_bounds__(kThreads, SI_MINB)
+    w2_ring(const Id* __restrict__ topk_ids, int slots, int num_experts,
+            const uint4* __restrict__ w2, const uint2* __restrict__ s2,
+            int k_pad, const uint4* __restrict__ hfrag,
+            float* __restrict__ part, int unit_slots, int hidden,
+            float yscale) {
+  w2_ring_body<Id, kS>(topk_ids, slots, num_experts, w2, s2, k_pad, hfrag, part,
+                       unit_slots, hidden, yscale, PdlWait{});
+}
+
+// SI_MOE_EARLY_H=2. At most 88 registers, as w2_ring has: two CTAs then fit
+// beside a w13_act_loop CTA (65,536 registers).
+template <typename Id, int kS>
+__global__ void __maxnreg__(88)
+    w2_ring_ready(const Id* __restrict__ topk_ids, int slots, int num_experts,
+                  const uint4* __restrict__ w2, const uint2* __restrict__ s2,
+                  int k_pad, const uint4* __restrict__ hfrag,
+                  float* __restrict__ part, int unit_slots, int hidden,
+                  float yscale, unsigned need) {
+  w2_ring_body<Id, kS>(topk_ids, slots, num_experts, w2, s2, k_pad, hfrag, part,
+                       unit_slots, hidden, yscale, ReadyWait{need});
+}
+
 // One warp per (64 output rows, token); lane = rows 2*lane, 2*lane+1.
-template <typename Id>
+// kClear: zero the ready counts once w2_ring, their last reader, is done.
+template <typename Id, bool kClear>
 __global__ void __launch_bounds__(kThreads)
     w2_sum(const float* __restrict__ topk_weights,
            const Id* __restrict__ topk_ids, int top_k, int tokens,
@@ -522,6 +664,10 @@ __global__ void __launch_bounds__(kThreads)
   const int t = item % kMaxTokens, nb = item / kMaxTokens;
   if (nb >= n_blocks || t >= tokens) return;
   pdl_wait();
+  if constexpr (kClear) {
+    if (item == 0)
+      for (int i = threadIdx.x; i < kMaxSlots; i += 32) g_ready[i] = 0;
+  }
   const int lane = threadIdx.x % 32;
   const int total = num_union * n_blocks * kInterGroups;
   const Partials ys = {part, kInterGroups, total, min(warps2, total),
@@ -553,7 +699,7 @@ __global__ void __launch_bounds__(kThreads)
 
 #ifdef SI_STAMPS
 std::vector<int64_t> take_stamps() {
-  std::vector<int64_t> host(2 * kStampWarps * 5);
+  std::vector<int64_t> host(kStampKernels * kStampWarps * 5);
   C10_CUDA_CHECK(cudaMemcpyFromSymbol(host.data(), g_stamps, host.size() * 8));
   return host;
 }
@@ -561,6 +707,36 @@ std::vector<int64_t> take_stamps() {
 
 constexpr int kRing13Bytes = kWarps * kStages13 * int(sizeof(Slot13));
 constexpr int kRing2Bytes = kWarps * kStages2 * int(sizeof(Slot2));
+
+#ifdef SI_EARLY_H_RACE
+// Test build: with SI_MOE_EARLY_H=2, w2_ring runs on a side stream ordered
+// after w13_ring only, so it overlaps w13_act_loop even without PDL (sm_89)
+// and only the ready counts keep it from reading h early (eager calls).
+struct Race {
+  cudaStream_t side;
+  cudaEvent_t ring13_done, ring2_done;
+};
+Race& race() {
+  static Race r = [] {
+    Race v;
+    C10_CUDA_CHECK(cudaStreamCreateWithFlags(&v.side, cudaStreamNonBlocking));
+    C10_CUDA_CHECK(
+        cudaEventCreateWithFlags(&v.ring13_done, cudaEventDisableTiming));
+    C10_CUDA_CHECK(
+        cudaEventCreateWithFlags(&v.ring2_done, cudaEventDisableTiming));
+    return v;
+  }();
+  return r;
+}
+#endif
+
+// SI_MOE_EARLY_H, read per call: 0 the chain as is; 1 w13_act_loop on at
+// most one CTA per SM; 2 that, with w2_ring waiting on per-slot ready counts
+// instead of w13_act_loop's completion. Outputs are bitwise the same.
+int early_h_mode() {
+  const char* v = std::getenv("SI_MOE_EARLY_H");
+  return v ? std::atoi(v) : 0;
+}
 
 // Most units one warp's range can touch: ceil(len / unit) + 1.
 int unit_slots(int64_t total_max, int warps, int unit_len) {
@@ -637,7 +813,16 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
     return c;
   };
   const int slots = tokens * top_k;
-  const int act_grid = max_union * kPairs * kMaxTokens / kWarps;
+  const int mode = early_h_mode();
+  TORCH_CHECK(mode >= 0 && mode <= 2, "SI_MOE_EARLY_H must be 0, 1 or 2");
+  int act_grid = max_union * kPairs * kMaxTokens / kWarps;
+  if (mode) {
+    int sms = 0;
+    C10_CUDA_CHECK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount,
+                                          x.get_device()));
+    act_grid =
+        std::min(sms, (max_union * kPairs * tokens + kWarps - 1) / kWarps);
+  }
   const int sum_grid = hidden / kFragRows * kMaxTokens / kWarps;
   const float* part13_ptr = part13.data_ptr<float>();
   const float* part2_ptr = part2.data_ptr<float>();
@@ -654,25 +839,49 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
         reinterpret_cast<const uint2*>(s13.data_ptr()), n_pad,
         part13.data_ptr<float>(), slots13);
     C10_CUDA_KERNEL_LAUNCH_CHECK();
+#ifdef SI_EARLY_H_RACE
+    if (mode == 2) C10_CUDA_CHECK(cudaEventRecord(race().ring13_done, stream));
+#endif
+    auto* act = mode == 0   ? w13_act<Id>
+                : mode == 1 ? w13_act_loop<Id, false>
+                            : w13_act_loop<Id, true>;
     cudaLaunchConfig_t c = config(act_grid);
-    C10_CUDA_CHECK(cudaLaunchKernelEx(
-        &c, w13_act<Id>, ids, slots, tokens, int(num_experts), part13_ptr,
-        warps13, slots13, float(limit), hscale,
-        reinterpret_cast<__half2*>(hfrag.data_ptr())));
-    auto* k2 = w2_ring<Id, kStages2>;
-    C10_CUDA_CHECK(cudaFuncSetAttribute(
-        k2, cudaFuncAttributeMaxDynamicSharedMemorySize, kRing2Bytes));
-    c = config(grid2);
-    c.dynamicSmemBytes = kRing2Bytes;
-    C10_CUDA_CHECK(cudaLaunchKernelEx(
-        &c, k2, ids, slots, int(num_experts),
-        reinterpret_cast<const uint4*>(w2.data_ptr()),
-        reinterpret_cast<const uint2*>(s2.data_ptr()), k_pad,
-        reinterpret_cast<const uint4*>(hfrag.data_ptr()),
-        part2.data_ptr<float>(), slots2, hidden, 16384.f / hscale));
+    C10_CUDA_CHECK(
+        cudaLaunchKernelEx(&c, act, ids, slots, tokens, int(num_experts),
+                           part13_ptr, warps13, slots13, float(limit), hscale,
+                           reinterpret_cast<__half2*>(hfrag.data_ptr())));
+    auto ring2 = [&](auto* k2, auto... tail) {
+      C10_CUDA_CHECK(cudaFuncSetAttribute(
+          k2, cudaFuncAttributeMaxDynamicSharedMemorySize, kRing2Bytes));
+      cudaLaunchConfig_t c2 = config(grid2);
+      c2.dynamicSmemBytes = kRing2Bytes;
+#ifdef SI_EARLY_H_RACE
+      if (mode == 2) {
+        c2.stream = race().side;
+        c2.numAttrs = 0;
+        C10_CUDA_CHECK(cudaStreamWaitEvent(race().side, race().ring13_done));
+      }
+#endif
+      C10_CUDA_CHECK(cudaLaunchKernelEx(
+          &c2, k2, ids, slots, int(num_experts),
+          reinterpret_cast<const uint4*>(w2.data_ptr()),
+          reinterpret_cast<const uint2*>(s2.data_ptr()), k_pad,
+          reinterpret_cast<const uint4*>(hfrag.data_ptr()),
+          part2.data_ptr<float>(), slots2, hidden, 16384.f / hscale, tail...));
+#ifdef SI_EARLY_H_RACE
+      if (mode == 2) {
+        C10_CUDA_CHECK(cudaEventRecord(race().ring2_done, race().side));
+        C10_CUDA_CHECK(cudaStreamWaitEvent(stream, race().ring2_done));
+      }
+#endif
+    };
+    if (mode == 2)
+      ring2(w2_ring_ready<Id, kStages2>, unsigned(kPairs * tokens));
+    else
+      ring2(w2_ring<Id, kStages2>);
     c = config(sum_grid);
     C10_CUDA_CHECK(cudaLaunchKernelEx(
-        &c, w2_sum<Id>,
+        &c, mode == 2 ? w2_sum<Id, true> : w2_sum<Id, false>,
         static_cast<const float*>(topk_weights.data_ptr<float>()), ids, top_k,
         tokens, int(num_experts), part2_ptr, warps2, slots2,
         reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), hidden));

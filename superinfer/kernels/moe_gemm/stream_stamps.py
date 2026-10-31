@@ -8,8 +8,9 @@ Add SI_NOCOMPUTE to SI_MOE_DIAG to time the loads alone (outputs are wrong).
 ``--free-sms N`` parks a spinner on all but N SMs (sm_starve.cu) and sizes the
 grids for N, so a small GPU sees a large one's per-SM bandwidth demand.
 Per kernel: warp start, streaming start (first batch in flight, x staged /
-h ready) and end, in us from the first W13 warp, the items (K groups) per
-warp, plus the routed weight bytes over [streaming start p50, last end].
+h ready; act with SI_MOE_EARLY_H >= 1: past its wait on W13) and end, in us
+from the first W13 warp, the items (K groups) per warp, plus the routed
+weight bytes over [streaming start p50, last end].
 ``--dump FILE`` writes the per-warp rows (kernel, warp, start, stream, end,
 smid, items) as CSV.
 """
@@ -90,12 +91,27 @@ def main():
     if starve:
         starve.release(flags)
     torch.accelerator.synchronize()
-    stamps = torch.tensor(ext.take_stamps()).view(2, -1, 5)
+    stamps = torch.tensor(ext.take_stamps()).view(3, -1, 5)
     grid13, grid2 = moe_gemm.stream_grids(device)
-    used = [s[s[:, 2] > 0] for s in (stamps[0, : grid13 * 8], stamps[1, : grid2 * 8])]
-    t0 = min(int(s[:, 0].min()) for s in used)
-    for name, s, nbytes in zip(("w13", "w2"), used, (BYTES13, BYTES2)):
+    used = [
+        s[s[:, 2] > 0]
+        for s in (stamps[0, : grid13 * 8], stamps[1, : grid2 * 8], stamps[2])
+    ]
+    t0 = int(used[0][:, 0].min())
+    # Act rows older than this call's W13 are left from the warm-up calls.
+    used = [s[s[:, 0] >= t0] for s in used]
+    for name, s, nbytes in zip(("w13", "w2", "act"), used, (BYTES13, BYTES2, 0)):
+        if not len(s):
+            continue
         start, stream, end = ((s[:, i] - t0).double() / 1e3 for i in range(3))
+        if not nbytes:  # w13_act_loop (SI_MOE_EARLY_H >= 1): stream = past its wait
+            print(
+                f"act: warps {len(s)}  start {quantile(start, 0):.1f}.."
+                f"{quantile(start, 1):.1f}  ready p50 {quantile(stream, 0.5):.1f} "
+                f"max {quantile(stream, 1):.1f}  end p50 {quantile(end, 0.5):.1f} "
+                f"max {quantile(end, 1):.1f} us  rounds {int(s[:, 4].max())}"
+            )
+            continue
         span = quantile(end, 1) - quantile(stream, 0.5)
         print(
             f"{name}: warps {len(s)} SMs {len(set(s[:, 3].tolist()))}  start "
@@ -109,7 +125,7 @@ def main():
     if args.dump:
         with open(args.dump, "w") as f:
             f.write("kernel,warp,start,stream,end,smid,items\n")
-            for k, name in enumerate(("w13", "w2")):
+            for k, name in enumerate(("w13", "w2", "act")):
                 for w, row in enumerate(stamps[k].tolist()):
                     if row[2] > 0:
                         t = [(v - t0) / 1e3 for v in row[:3]]

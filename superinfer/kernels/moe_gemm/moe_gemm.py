@@ -141,7 +141,9 @@ STREAM_KNOBS = {
     name: int(os.environ.get(f"SI_MOE_{name[3:]}", default))
     for name, default in (("SI_STAGES", 8), ("SI_STAGES2", 7), ("SI_MINB", 2))
 }
-# Diagnostics only: SI_MOE_DIAG=SI_NOCOMPUTE (wrong outputs), SI_STAMPS.
+# Diagnostics only: SI_MOE_DIAG=SI_NOCOMPUTE (wrong outputs), SI_STAMPS,
+# SI_EARLY_H_RACE (w2_ring on a side stream; test SI_MOE_EARLY_H=2 eagerly),
+# SI_EARLY_H_NO_WAIT (mutant: w2_ring ignores the ready counts).
 DIAG = [d for d in os.environ.get("SI_MOE_DIAG", "").split(",") if d]
 STREAM_THREADS, STREAM_CHUNKS, STREAM_PARTIAL = 256, 4, MAX_TOKENS * FRAG_ROWS
 STREAM_HIDDEN = STREAM_CHUNKS * 1280
