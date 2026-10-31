@@ -1,0 +1,23 @@
+23:20:22 off_a: serve with env [PYTHONPATH=/workspace/dtk SUPERINFER_ATTN_BUILD=/workspace/attn-build-dtk TORCH_EXTENSIONS_DIR=/workspace/tmp/ext-dtk]
+23:25:43 off_a: server ready
+LONGCTX-RUN off_a accuracy=1.0000 invalid=0 n=288 tokens/line=13.60 32768:1.000/19s 131072:1.000/29s 262144:1.000/43s
+23:27:17 off_a: MARK mhc_all_reduce_log=1 mhc_stats_log=1 back_half_procs=4 moe_gemm_procs=4 topk_log=0 index_log=0
+23:27:40 off_a: server stopped
+23:27:40 on: serve with env [PYTHONPATH=/workspace/dtk SUPERINFER_ATTN_BUILD=/workspace/attn-build-dtk TORCH_EXTENSIONS_DIR=/workspace/tmp/ext-dtk SUPERINFER_CANDIDATE_DECODE_TOPK=1]
+23:30:00 on: server ready
+LONGCTX-RUN on accuracy=1.0000 invalid=0 n=288 tokens/line=13.60 32768:1.000/18s 131072:1.000/28s 262144:1.000/41s
+23:31:31 on: MARK mhc_all_reduce_log=1 mhc_stats_log=1 back_half_procs=4 moe_gemm_procs=4 topk_log=1 index_log=0
+23:31:58 on: server stopped
+23:31:58 off_b: serve with env [PYTHONPATH=/workspace/dtk SUPERINFER_ATTN_BUILD=/workspace/attn-build-dtk TORCH_EXTENSIONS_DIR=/workspace/tmp/ext-dtk]
+23:34:18 off_b: server ready
+LONGCTX-RUN off_b accuracy=0.9965 invalid=0 n=288 tokens/line=13.60 32768:1.000/19s 131072:0.990/29s 262144:1.000/42s
+23:35:51 off_b: MARK mhc_all_reduce_log=1 mhc_stats_log=1 back_half_procs=4 moe_gemm_procs=4 topk_log=0 index_log=0
+23:36:19 off_b: server stopped
+== on
+Q1 n=288 off_a=1.0000 off_b=0.9965 on=1.0000 invalid=0/0/0 floor=1 (off-vs-off correctness flips)
+  on vs off_a: net=+0 flips=0 bound=1.0 True
+  on vs off_b: net=+1 flips=1 bound=2.0 True
+  mutant vs off_a: net=-15 flips=15 bound=7.7 False
+  mutant vs off_b: net=-14 flips=16 bound=8.0 False
+MUTANT drop15 FAIL_EXPECTED
+Q1-GATE PASS
