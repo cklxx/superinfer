@@ -24,8 +24,15 @@ overlap.
 **Draft launch.** Its span plus the same categories.
 
 **Per step** (target launch i start to target launch i + 1 start), the time
-outside the target and draft spans is split into eager kernel busy time (the
-union of eager intervals, clipped to those gaps) and idle.
+outside the target and draft spans counts every kernel, including other graph
+classes. Eager busy and additional graph busy are disjoint; idle means no kernel,
+not no GPU activity (memcpy/memset are not included). Graph-class selection by
+node count and summed busy time is a heuristic, not a scheduler-mode census.
+``--steps-csv`` also records graph CPU/GPU lead medians for the target process,
+whole-device idle excluding kernels and memory activities, idle before the next
+kernel's API starts, and idle with no matching next-kernel API. This submission
+symptom does not establish causality or classify the rest as GPU-bound.
+``--launches-csv`` retains each graph's process/context, API start/end and GPU start.
 
 Medians over launches/steps. ``--graph-steps`` adds the graph-trace totals
 (``graph_steps.py``: verify, draft and step medians without node tracing),
@@ -33,7 +40,9 @@ since node tracing slows replay. Prints ``STEP-BREAKDOWN DONE``. stdlib only.
 """
 
 import argparse
+import bisect
 import collections
+import csv
 import sqlite3
 import statistics
 
@@ -158,23 +167,92 @@ def main():
     parser.add_argument("sqlite")
     parser.add_argument("--dev", type=int, default=0)
     parser.add_argument("--graph-steps", help="graph_steps.py output (graph trace)")
+    parser.add_argument("--steps-csv", help="per-step outside-span kernel accounting")
+    parser.add_argument("--launches-csv", help="process-qualified CPU/GPU graph timing")
     args = parser.parse_args()
     db = sqlite3.connect(f"file:{args.sqlite}?mode=ro", uri=True)
     names = dict(db.execute("SELECT id, value FROM StringIds"))
-    api = {
-        c: names.get(n, "?")
-        for c, n in db.execute(
-            "SELECT correlationId, nameId FROM CUPTI_ACTIVITY_KIND_RUNTIME"
+    # nsys globalTid/globalPid encode process identity above the low 24 thread bits.
+    runtime = {
+        (tid >> 24, c): (names.get(n, "?"), s, e)
+        for tid, c, n, s, e in db.execute(
+            "SELECT globalTid, correlationId, nameId, start, end "
+            "FROM CUPTI_ACTIVITY_KIND_RUNTIME"
         )
     }
-    units, eager = collections.defaultdict(list), []
-    for s, e, c, n in db.execute(
-        "SELECT start, end, correlationId, shortName FROM CUPTI_ACTIVITY_KIND_KERNEL "
-        "WHERE deviceId = ? ORDER BY start",
+    api = {key: value[0] for key, value in runtime.items()}
+    units, eager, kernel_iv = collections.defaultdict(list), [], []
+    activity, submissions = [], []
+    for s, e, c, n, pid, ctx in db.execute(
+        "SELECT start, end, correlationId, shortName, globalPid, contextId "
+        "FROM CUPTI_ACTIVITY_KIND_KERNEL WHERE deviceId = ? ORDER BY start",
         (args.dev,),
     ):
         k = (s, e, names.get(n, "?"))
-        (units[c] if "Graph" in api.get(c, "") else eager).append(k)
+        kernel_iv.append((s, e))
+        key = (pid >> 24, c)
+        activity.append((s, e))
+        submissions.append((s, runtime.get(key)))
+        (units[(*key, ctx)] if "Graph" in api.get(key, "") else eager).append(k)
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master")}
+    for table in ("CUPTI_ACTIVITY_KIND_MEMCPY", "CUPTI_ACTIVITY_KIND_MEMSET"):
+        if table in tables:
+            activity.extend(
+                db.execute(
+                    f"SELECT start, end FROM {table} WHERE deviceId = ?", (args.dev,)
+                )
+            )
+    launch_rows = []
+    for (pid, corr, ctx), kernels in units.items():
+        s = kernels[0][0]
+        _, cpu_start, cpu_end = runtime[(pid, corr)]
+        launch_rows.append(
+            (
+                pid,
+                ctx,
+                corr,
+                len(kernels),
+                cpu_start,
+                cpu_end,
+                s,
+                (s - cpu_start) / 1e3,
+                (s - cpu_end) / 1e3,
+            )
+        )
+    if args.launches_csv:
+        with open(args.launches_csv, "w") as f:
+            writer = csv.writer(f)
+            writer.writerow(
+                (
+                    "process",
+                    "context",
+                    "correlation",
+                    "nodes",
+                    "api_start_ns",
+                    "api_end_ns",
+                    "gpu_start_ns",
+                    "lead_from_start_us",
+                    "lead_from_end_us",
+                )
+            )
+            writer.writerows(sorted(launch_rows))
+    submissions.sort(key=lambda x: x[0])
+    submit_starts = [x[0] for x in submissions]
+    idle_intervals, end = [], min(s for s, _ in activity)
+    for s, e in sorted(activity):
+        if s > end:
+            idle_intervals.append((end, s))
+        end = max(end, e)
+    cpu_behind, unknown_idle = [], []
+    for s, e in idle_intervals:
+        j = bisect.bisect_left(submit_starts, e)
+        if j == len(submissions) or submissions[j][0] != e or submissions[j][1] is None:
+            unknown_idle.append((s, e))
+        else:
+            api_start = submissions[j][1][1]
+            if api_start > s:
+                cpu_behind.append((s, min(e, api_start)))
+    launch_process = {id(kernels): key[0] for key, kernels in units.items()}
     by_label = collections.defaultdict(list)
     for kernels in units.values():
         by_label[len(kernels)].append(kernels)
@@ -202,7 +280,7 @@ def main():
     # per step: target i start .. target i+1 start
     graph_iv = sorted((k[0][0], max(e for _, e, _ in k)) for k in (*target, *draft))
     eager_iv = [(s, e) for s, e, _ in eager]
-    periods, outside, eager_busy = [], [], []
+    periods, outside, eager_busy, other_busy, step_rows = [], [], [], [], []
     for a, b in zip(target, target[1:]):
         t0, t1 = a[0][0], b[0][0]
         inside = union_in(graph_iv, t0, t1)
@@ -216,15 +294,66 @@ def main():
         if cur < t1:
             gaps.append((cur, t1))
         busy = sum(union_in(eager_iv, g0, g1) for g0, g1 in gaps)
+        all_busy = sum(union_in(kernel_iv, g0, g1) for g0, g1 in gaps)
         periods.append((t1 - t0) / 1e3)
         outside.append((t1 - t0 - inside) / 1e3)
         eager_busy.append(busy / 1e3)
+        other_busy.append((all_busy - busy) / 1e3)
+        leads = [
+            r for r in launch_rows if t0 <= r[6] < t1 and r[0] == launch_process[id(a)]
+        ]
+        step_rows.append(
+            (
+                t0,
+                t1,
+                outside[-1],
+                eager_busy[-1],
+                other_busy[-1],
+                (t1 - t0 - inside - all_busy) / 1e3,
+                launch_process[id(a)],
+                med([r[7] for r in leads]) if leads else "",
+                med([r[8] for r in leads]) if leads else "",
+                union_in(cpu_behind, t0, t1) / 1e3,
+                union_in(unknown_idle, t0, t1) / 1e3,
+                union_in(idle_intervals, t0, t1) / 1e3,
+            )
+        )
+    if args.steps_csv:
+        with open(args.steps_csv, "w") as f:
+            writer = csv.writer(f)
+            writer.writerow(
+                (
+                    "start_ns",
+                    "end_ns",
+                    "outside_us",
+                    "eager_us",
+                    "other_graph_us",
+                    "no_kernel_us",
+                    "target_process",
+                    "graph_lead_start_p50_us",
+                    "graph_lead_end_p50_us",
+                    "device_idle_before_next_api_us",
+                    "device_idle_unresolved_us",
+                    "device_idle_us",
+                )
+            )
+            writer.writerows(step_rows)
 
     probe = med([sum(PROBE in n for _, _, n in k) for k in target])
     print(
         f"target graph{ranked[0]}: {len(target)} launches, back_half per launch "
         f"{med(layers):.0f}; draft graph{ranked[1]}: {len(draft)} launches"
     )
+    print(
+        "graph classes (node count: launches): "
+        + ", ".join(f"{g}: {len(by_label[g])}" for g in ranked)
+    )
+    print(
+        f"device {args.dev}: process/context keys "
+        f"{sorted({(p, ctx) for p, _, ctx in units})}; runtime matches "
+        f"{sum(r is not None for _, r in submissions)}/{len(submissions)} kernels"
+    )
+    print("Target/draft selection is heuristic; idle excludes memcpy/memset.")
     print(
         f"probe kernels ({PROBE}) per target launch: {probe:.0f}"
         f"{'  WARNING: probe on, step overstated' if probe else ''}"
@@ -241,13 +370,35 @@ def main():
     print(f"  {'draft graph span':42s} {med(dspans) / 1e3:9.1f}")
     for c in (*PRIO, "idle"):
         print(f"    draft {c:34s} {med(dcats[c]):9.1f}")
-    print(f"  {'outside the graphs (per step)':42s} {med(outside):9.1f}")
+    print(f"  {'outside target/draft spans (per step)':42s} {med(outside):9.1f}")
     print(f"    {'eager kernel busy (clipped to gaps)':40s} {med(eager_busy):9.1f}")
-    idle = [o - b for o, b in zip(outside, eager_busy)]
+    print(
+        f"    {'other graph busy (excluding eager overlap)':40s} {med(other_busy):9.1f}"
+    )
+    print(
+        f"    other graph busy affects {sum(x > 0 for x in other_busy)}/{len(periods)}"
+        f" steps; max {max(other_busy, default=0):.2f} us"
+    )
+    idle = [o - b - g for o, b, g in zip(outside, eager_busy, other_busy)]
     print(f"    {'idle (no kernel on this GPU)':40s} {med(idle):9.1f}")
     print(
         f"  {'step (target start to next target start)':42s} {med(periods):9.1f}"
         f"  over {len(periods)} steps"
+    )
+    for pid in sorted({r[0] for r in launch_rows}):
+        rs = [r for r in launch_rows if r[0] == pid]
+        print(
+            f"process {pid}: graph CPU->GPU lead p50 start/end "
+            f"{med([r[7] for r in rs]):.2f}/{med([r[8] for r in rs]):.2f} us"
+        )
+    print(
+        f"device-idle before next kernel API starts: p50 "
+        f"{med([r[9] for r in step_rows]):.2f} us/step; unresolved "
+        f"{med([r[10] for r in step_rows]):.2f} us/step"
+    )
+    print(
+        "CPU-behind is a submission symptom, not causal GPU-bound attribution; "
+        "device-idle intervals exclude kernels and memcpy/memset."
     )
     if args.graph_steps:
         print("MEASURED graph trace (graph_steps.py, no node tracing):")
