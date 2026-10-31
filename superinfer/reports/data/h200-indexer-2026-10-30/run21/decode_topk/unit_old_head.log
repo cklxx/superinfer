@@ -1,0 +1,61 @@
+....F                                                                    [100%]
+=================================== FAILURES ===================================
+__________________ test_decode_topk_serving_width_heavy_ties ___________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7868201b8560>
+
+    def test_decode_topk_serving_width_heavy_ties(monkeypatch):
+        """Serving shape: logits as wide as max_model_len (131,072 blocks) with
+        16K valid blocks per row, all of equal score. cooperative_topk left
+        output slots unwritten here (over 1024 ties per CTA)."""
+        width = 131_072 * BLOCK_SIZE
+        logits = torch.zeros(6, width, device="cuda")
+        ends = torch.tensor([131_072, 128_566, 131_072, 70_000, 16_400, 9], device="cuda")
+>       _check(logits, ends.int(), 2048, monkeypatch)
+
+test_candidate_blocks_topk.py:71: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+logits = tensor([[0., 0., 0.,  ..., 0., 0., 0.],
+        [0., 0., 0.,  ..., 0., 0., 0.],
+        [0., 0., 0.,  ..., 0., 0., 0.]....,  ..., 0., 0., 0.],
+        [0., 0., 0.,  ..., 0., 0., 0.],
+        [0., 0., 0.,  ..., 0., 0., 0.]], device='cuda:0')
+ends = tensor([131072, 128566, 131072,  70000,  16400,      9], device='cuda:0',
+       dtype=torch.int32)
+topk = 2048
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7868201b8560>
+
+    def _check(logits, ends, topk, monkeypatch):
+        monkeypatch.setattr(candidate_blocks, "_DECODE_TOPK", True)
+        got = torch.full((logits.shape[0], topk), -2, dtype=torch.int32, device="cuda")
+        candidate_blocks.select_candidate_blocks(logits, None, ends, topk, BLOCK_SIZE, got)
+        scores = _block_scores(logits, ends)
+        ref = scores.topk(min(topk, scores.shape[1]), dim=-1).values
+        for row in range(logits.shape[0]):
+            g = got[row][got[row] != -1].long()
+            assert ((g >= 0) & (g < scores.shape[1])).all()
+>           assert g.unique().numel() == g.numel()
+E           AssertionError: assert 1190 == 2048
+E            +  where 1190 = <built-in method numel of Tensor object at 0x786820272a30>()
+E            +    where <built-in method numel of Tensor object at 0x786820272a30> = tensor([    0,     1,     2,  ...,  2046,  2047, 16383], device='cuda:0').numel
+E            +      where tensor([    0,     1,     2,  ...,  2046,  2047, 16383], device='cuda:0') = unique()
+E            +        where unique = tensor([16383,   768,   769,  ...,     0,   981,     0], device='cuda:0').unique
+E            +  and   2048 = <built-in method numel of Tensor object at 0x7865f0b67ac0>()
+E            +    where <built-in method numel of Tensor object at 0x7865f0b67ac0> = tensor([16383,   768,   769,  ...,     0,   981,     0], device='cuda:0').numel
+
+test_candidate_blocks_topk.py:42: AssertionError
+=============================== warnings summary ===============================
+../../usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: 14 warnings
+  /usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+==================================== PASSES ====================================
+=========================== short test summary info ============================
+PASSED test_candidate_blocks_topk.py::test_decode_topk_matches_torch_topk[False-512]
+PASSED test_candidate_blocks_topk.py::test_decode_topk_matches_torch_topk[False-2048]
+PASSED test_candidate_blocks_topk.py::test_decode_topk_matches_torch_topk[True-512]
+PASSED test_candidate_blocks_topk.py::test_decode_topk_matches_torch_topk[True-2048]
+FAILED test_candidate_blocks_topk.py::test_decode_topk_serving_width_heavy_ties
+1 failed, 4 passed, 14 warnings in 1.11s
