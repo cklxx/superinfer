@@ -579,6 +579,82 @@ def check_index(inp, packed, fr, fa, ix, tol) -> bool:
     return not bad
 
 
+def check_device_branch(inp, packed, fa, ix, tol) -> bool:
+    """The serving graph's indexer-layer branch: the launch with its indexer
+    and a stand-in fallback (the launch without it) captured under
+    ``indexer.graph_branch`` on ``indexer.long_rows_on_device``. Each replay
+    must run the body its row lengths pick, as the same launch eagerly; the
+    two bodies must differ, so a swapped pick shows."""
+    from superinfer.kernels.attn_layer import indexer
+
+    t, dev = inp["T"], inp["q"].device
+    cmp_cache, _, req, bt, valid = inp["compressed"]
+    top = torch.full((t, 512), 7, dtype=torch.int32, device=dev)
+    k_inp = dict(inp, swa_cache=inp["swa_cache"].clone())
+    k_inp["compressed"] = (cmp_cache, top, req, bt, valid)
+    args = kernel_args(k_inp)[1:]
+
+    def body(out, index):
+        top.fill_(7)
+        bh.launch(None, *args, *packed, out, front=fa, index=index)
+
+    index = index_args(ix)
+    want = {}
+    for name, idx in (("long", index), ("short", None)):
+        want[name] = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+        body(want[name], idx)
+    # The pick reads its own copy of the lengths: the kernel's stay put.
+    lens = ix["lens"].clone()
+    threshold = int(lens.max()) - 1
+    out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=dev)
+    # SUPERINFER_ATTN_PICK_COUNT's per-branch replay counters, as serving uses them
+    before, indexer._PICK_COUNT = indexer._PICK_COUNT, True
+    count = indexer.pick_counter("check_device_branch")
+    indexer._PICK_COUNT = before
+    count.zero_()
+    torch.accelerator.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        long, short = indexer.long_rows_on_device(lens, 1, threshold)
+        again = indexer.long_rows_on_device(lens, 1, threshold)
+        shared = again[0] is long and again[1] is short
+        with indexer.graph_branch(long):
+            body(out, index)
+            count[0] += 1
+        with indexer.graph_branch(short):
+            body(out, None)
+            count[1] += 1
+    picks = {
+        "long": ix["lens"],
+        "short (longest at the threshold)": ix["lens"] - 1,
+        "short (empty rows)": torch.zeros_like(lens),
+        "long again": ix["lens"],
+    }
+    errs = {}
+    for name, value in picks.items():
+        lens.copy_(value)
+        out.fill_(float("nan"))
+        graph.replay()
+        torch.accelerator.synchronize()
+        errs[name] = rel(out, want[name.split()[0]])
+    apart = rel(want["long"], want["short"])
+    counts = count.tolist()
+    bad = [k for k, e in errs.items() if not e <= tol]
+    if counts != [2, 2]:
+        bad.append(f"replay counts {counts}")
+    if not apart > tol:
+        bad.append("bodies equal")
+    if not shared:
+        bad.append("flags not shared")
+    print(
+        f"ratio {inp['ratio']} device branch at {threshold} tokens: "
+        + " ".join(f"{k} {e:.2e}" for k, e in errs.items())
+        + f" | bodies apart {apart:.2e} | replays long / short {counts}"
+        + (f"  FAIL {bad}" if bad else "")
+    )
+    return not bad
+
+
 def run_kernel(inp, packed):
     t = inp["T"]
     out = torch.empty(t, bh.HIDDEN, dtype=torch.bfloat16, device=inp["q"].device)
@@ -978,6 +1054,7 @@ def main() -> int:
             if args.index and ratio == 1:
                 ix = make_index(inp, ratio + 21, dev)
                 ok &= check_index(inp, packed, fr, fa, ix, args.tol)
+                ok &= check_device_branch(inp, packed, fa, ix, args.tol)
         for mode in args.flush.split(","):
             if args.flashmla:
                 time_chains(inp, wo_b, packed, args.samples, ratio, mode, fr)

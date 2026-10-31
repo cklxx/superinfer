@@ -10,12 +10,13 @@ selected set is vLLM's up to ties at the boundary.
 With SUPERINFER_ATTN_INDEXER=1, vLLM's FlashMLA layer calls ``forward`` in
 place of the indexer op on those layers: pure-decode batches of at most 8
 rows whose longest row is past ``MIN_TOKENS`` run the kernel, anything else
-runs the op. Under a FULL CUDA graph the choice is the one made at capture,
-which is the kernel.
+runs the op. A CUDA graph captures both, each under an IF node, and the
+longest row picks one on the device at replay (``long_rows_on_device``).
 """
 
 import os
 import tempfile
+from contextlib import contextmanager
 from functools import cache
 from pathlib import Path
 
@@ -133,15 +134,91 @@ def takes(op) -> bool:
 def long_rows(im, compress_ratio: int, min_tokens: int = MIN_TOKENS) -> bool:
     """Whether the batch's longest row (host metadata, no sync) is past
     ``min_tokens`` tokens and past vLLM's short-context fill (``TOP_K``
-    compressed positions). True under graph capture, as vLLM's own
-    short-context branch is: a FULL graph keeps the kernel at any length."""
+    compressed positions). True under graph capture, where the caller
+    branches on ``long_rows_on_device`` instead."""
     return torch.cuda.is_current_stream_capturing() or (
         im.max_seq_len > min_tokens and im.max_seq_len // compress_ratio > TOP_K
     )
 
 
+def long_rows_on_device(
+    lens: torch.Tensor, compress_ratio: int, min_tokens: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``long_rows`` on ``lens`` as device flags (long, not long) for the graph
+    being captured, read at replay. One pair per graph, ``lens`` buffer and
+    threshold, so the layers share it."""
+    graph = torch.cuda.CUDAGraph.get_currently_capturing_graph()
+    flags = graph.__dict__.setdefault("_superinfer_long_rows", {})
+    key = (lens.data_ptr(), compress_ratio, min_tokens)
+    if key not in flags:
+        # m > min_tokens and m // ratio > TOP_K
+        long = lens.max() > max(min_tokens, (TOP_K + 1) * compress_ratio - 1)
+        flags[key] = (long, torch.logical_not(long))
+    return flags[key]
+
+
+# Diagnostic: SUPERINFER_ATTN_PICK_COUNT=1 counts each branch's replays on the
+# device per call site and logs the counts every 20 s, starting
+# SUPERINFER_ATTN_PICK_COUNT_SKIP (300) s after the first capture, past the
+# captures (a host copy during another stream's capture would break it).
+_PICK_COUNT = os.environ.get("SUPERINFER_ATTN_PICK_COUNT") == "1"
+_picks: dict[str, torch.Tensor] = {}
+
+
+def _log_picks(skip: float) -> None:
+    import time
+
+    from vllm.logger import init_logger
+
+    logger = init_logger("vllm.superinfer.attn_layer.indexer")
+    time.sleep(skip)
+    stream, hosts, last = torch.cuda.Stream(), {}, {}
+    while True:
+        for name, dev in list(_picks.items()):
+            if name not in hosts:
+                hosts[name] = torch.empty(2, dtype=torch.int64).pin_memory()
+            with torch.cuda.stream(stream):
+                hosts[name].copy_(dev, non_blocking=True)
+            stream.synchronize()
+            now = tuple(hosts[name].tolist())
+            if now != last.get(name):
+                last[name] = now
+                logger.info(
+                    "SUPERINFER_ATTN_PICK_COUNT %s long=%d short=%d", name, *now
+                )
+        time.sleep(20)
+
+
+def pick_counter(name: str) -> torch.Tensor | None:
+    """The diagnostic's device counters [long, short] for call site ``name``
+    (None when off); allocate before entering the branches."""
+    if not _PICK_COUNT:
+        return None
+    if name not in _picks:
+        import threading
+
+        if not _picks:
+            skip = float(os.environ.get("SUPERINFER_ATTN_PICK_COUNT_SKIP", 300))
+            threading.Thread(target=_log_picks, args=(skip,), daemon=True).start()
+        _picks[name] = torch.zeros(2, dtype=torch.int64, device="cuda")
+    return _picks[name]
+
+
+@contextmanager
+def graph_branch(pred: torch.Tensor):
+    """Capture the body into an IF node of the graph being captured: it runs
+    at replay when the device bool ``pred`` is true."""
+    graph = torch.cuda.CUDAGraph.get_currently_capturing_graph()
+    graph.begin_capture_to_if_node(pred)
+    try:
+        yield
+    finally:
+        graph.end_capture_to_conditional_node()
+
+
 def _run(op, hidden_states, q, q_scale, weights) -> bool:
-    """Run the kernel if this is a pure-decode batch it takes; else False."""
+    """Run the kernel if this is a pure-decode batch it takes; else False.
+    Under graph capture, the kernel and the op each under an IF node."""
     from vllm.forward_context import get_forward_context
 
     md = get_forward_context().attn_metadata
@@ -163,7 +240,7 @@ def _run(op, hidden_states, q, q_scale, weights) -> bool:
     lens = lens.reshape(-1)
     if lens.numel() != t:
         return False
-    launch(
+    args = (
         q[:t],
         weights[:t],
         op.k_cache.kv_cache,
@@ -173,6 +250,19 @@ def _run(op, hidden_states, q, q_scale, weights) -> bool:
         op.candidate_blocks[:t],
         op.topk_indices_buffer[:t],
     )
+    if not torch.cuda.is_current_stream_capturing():
+        launch(*args)
+        return True
+    long, short = long_rows_on_device(lens, op.compress_ratio, MIN_TOKENS)
+    count = pick_counter(f"indexer:{op.k_cache.prefix}")
+    with graph_branch(long):
+        launch(*args)
+        if count is not None:
+            count[0] += 1
+    with graph_branch(short):
+        op(hidden_states, q, None, weights)
+        if count is not None:
+            count[1] += 1
     return True
 
 
