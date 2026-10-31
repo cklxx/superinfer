@@ -81,10 +81,13 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 10-31 | Early W2 start in the ring chain | — | −16.3 µs per layer, run 23 (`kernels/moe_gemm/CLAIMS.md` §1) | closed |
 | 10-30 | Indexer side-stream split | — | 149 vs 121 µs, H200 job 22 | closed |
 | 10-30 | Dense rewrite of indexer stage 2 | — | 76 µs vs 26 µs target at 150K, job 23 | parked |
+| 11-01 | Attention weight-issue reordering (rows B+C+D) | amd #23 | B+C+D −0.96 / −1.60 µs but wo_b stage +1.28 / +2.18; launch span +0.0–0.5 µs (run 24, 4 ranks); the launch is a serial chain, not weight-bound | closed |
+| 11-01 | Regular attention, verify-headroom row | — | 1758.5 µs, 0.72 logical TB/s, 5.6x bytes floor; nothing faster demonstrated; falsifier: a shorter serial chain in a complete layer | open (prototype-only) |
+| 11-01 | Indexer layers, verify-headroom row | — | 1324.8 µs, 4.6–9.7x bytes floor (context-inclusive MODEL) | open (prototype-only) |
 | 11-01 | Padding rows enlarging the ring's expert union | — | none at batch 1: FULL graphs are captured at multiples of 6 (8/8 graphs); run 24 trace shows 6-row grids in all 40 layers | closed |
 | 10-31 | Shared-expert add folded into W2 | — | MODEL 1.1% | sized |
 | 10-31 | Router weight prefetch (revisited) | — | MODEL 0.29% | sized |
-| 11-01 | Verify headroom table, per kernel type | — | building from the run 24 step breakdown | open |
+| 11-01 | Verify headroom table, per kernel type | — | run 24, all 4 ranks: MoE 3113, regular attention 1758, indexer layers 1325, boundaries 501, kernel-free 221, router 103, Engram 95 µs; no CONTINUE row; `/data/tmp/si-briefs/vllm/verify-headroom.md` | done |
 
 ## Drafting (draft graph and its preparation)
 
@@ -110,7 +113,7 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 10-31 | Top-k grid / prefix-match sampling | — | bounded by Σ min(p, q) | closed |
 | 10-31 | DSpark drafter fine-tune | — | no ready V4.1 trainer; needs AL +0.078 for 2% | open (feasibility) |
 | 11-01 | Real-load acceptance profile | — | conditional p = .858 / .822 / .785 / .780 / .769, AL 3.881, run 23 | reference |
-| 11-01 | Block verification (`rejection_sample_method=block`) | — | probe queued in run 24 (also switches off the draft-prep graph) | open |
+| 11-01 | Block verification (`rejection_sample_method=block`) | — | run 24, 862 paired: pooled AL 3.916 vs 3.903 for standard with the same graph state (+0.3%, within the 0.04 base-to-base AL spread, < 0.078 threshold); it turns off the draft-prep graph (+2.7% time per draft), net ratio 0.987 vs default | closed |
 
 ## Measurement and process
 
