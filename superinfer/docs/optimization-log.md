@@ -81,6 +81,7 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 10-31 | Early W2 start in the ring chain | — | −16.3 µs per layer, run 23 (`kernels/moe_gemm/CLAIMS.md` §1) | closed |
 | 10-30 | Indexer side-stream split | — | 149 vs 121 µs, H200 job 22 | closed |
 | 10-30 | Dense rewrite of indexer stage 2 | — | 76 µs vs 26 µs target at 150K, job 23 | parked |
+| 11-01 | Padding rows enlarging the ring's expert union | — | none at batch 1: FULL graphs are captured at multiples of 6 (8/8 graphs); run 24 trace shows 6-row grids in all 40 layers | closed |
 | 10-31 | Shared-expert add folded into W2 | — | MODEL 1.1% | sized |
 | 10-31 | Router weight prefetch (revisited) | — | MODEL 0.29% | sized |
 | 11-01 | Verify headroom table, per kernel type | — | building from the run 24 step breakdown | open |
