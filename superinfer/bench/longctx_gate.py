@@ -12,7 +12,9 @@ prompt's hash, so the gate's same-questions check covers the haystacks).
 
 Context the flags act on: decode/verify steps at full context, where layer
 20's candidate blocks (> 2048 blocks of 8 above 16,384 tokens) and the
-candidate consumers' top-512 are both non-trivial.
+candidate consumers' top-512 are both non-trivial. Prompts fill 98% of each
+length: the 131,072 one stays under the indexer-layer launch's 131,072-token
+threshold, 262,144 and 307,200 (about 301K tokens) are past it.
 """
 
 import argparse
@@ -26,7 +28,7 @@ from pathlib import Path
 
 import regex as re
 
-LENGTHS = (32_768, 131_072, 262_144)
+LENGTHS = (32_768, 131_072, 262_144, 307_200)
 QUESTION = "\n\nWhat is the value of key {key}? Reply with the 8-digit number only."
 CALIBRATION_LINES = 2000
 
