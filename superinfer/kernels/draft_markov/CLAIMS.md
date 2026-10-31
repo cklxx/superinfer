@@ -1,0 +1,64 @@
+# Draft Markov loop claim records (verification-protocol.md)
+
+One record per lever. Each is frozen before its H200 run. A later change creates a new record and keeps the old one.
+
+## 1. TP-sharded Markov head with a fused Gumbel-argmax per position
+
+**Block** (optimization-rules.md §2; `/data/tmp/si-briefs/vllm/draft-headroom.md` row 9, PROTOTYPE-ONLY): the DSpark Markov loop in draft graph174, 5 sequential positions.
+
+- **Current:** 239.3 µs/step wall, 73.9 of it idle (MEASURED, run 24 node trace, device 0 median; devices 1–3 within 3 µs).
+- Each position runs 7 kernels plus 1 memset and 1 memcpy around a replicated 66.2 MB bf16 GEMV (`markov_w2`, 129280 × 256) at 3.60 TB/s.
+
+**Question.** At batch 1 on 4×H200 TP4, does running each position on the rank's vocabulary quarter, with one cross-rank argmax exchange, save at least 170 µs per step (2%) while drawing bitwise the same tokens as stock?
+The per-rank work is:
+
+- the 16.55 MB `markov_w2` shard GEMV;
+- the bias add onto the local base-logit shard and the store into the logits cache;
+- Gumbel noise keyed by the global vocabulary id;
+- a local argmax.
+
+**Design.**
+
+- The base logits stay as a vocabulary shard: the draft head's AllGather moves after the loop, carrying base + bias instead of base.
+- Per position:
+    - one fused kernel: embedding row of the previous token, shard GEMV with fp32 accumulation and bf16 rounding, bf16 add, cache store, Gumbel, local argmax with lowest-index ties;
+    - an exchange of (max, index) packed as fp32 through the existing one-shot all-reduce (indices < 2^24 are exact);
+    - selection of the global winner (lowest index on ties, as stock: `tl.max` ties left, then `argmax` over blocks).
+- Stock keeps the head replicated to avoid a per-position all-reduce and full-vocabulary gather (`qwen3_dspark.py:56–58`). This design exchanges 8 floats per rank instead.
+- Opt-in flag; the stock path is unchanged.
+
+**MODEL `[L, U]`: saving in µs per step, node-trace scale** (graph-trace ≈ × 0.96).
+
+| term per position | U side | L side | source |
+| --- | ---: | ---: | --- |
+| shard GEMV, 16.55 MB | 4.1 on the first position (4.04 TB/s), 0 on positions 2–5 (shard stays in the 50 MB L2) | 8.3 (2.0 TB/s, every position) | #470 head 4.04 TB/s; run 24 small humming GEMVs 0.9–2.2 TB/s |
+| local argmax reduce | 0 (in kernel) | 2.0 | assumption |
+| exchange | 2.6 | 5.6 | FlashInfer one-shot 2.6–3.1 (peer-protocol run); draft one-shot AR 3.6–5.6 (run 24) |
+| token write / next index | 0 | 1.5 | run 24 scatter 1.5–1.8 |
+| launch gaps | 1.0 | 4.5 | run 24 in-loop gaps |
+| post-loop logits AllGather vs today's base AllGather | 0 | +3.6 per step (gather reshape kept) | run 24 elementwise 3.6 |
+
+- U = 239.3 − (4.1 + 5 × 3.6) = **217** µs/step.
+- L = 239.3 − 5 × 21.9 − 3.6 = **126** µs/step.
+- Minimum worthwhile gain: 170 µs/step (2% of the 8196 µs step). The interval straddles it, with a central estimate of about 165.
+
+**§3 principle metrics, before (MEASURED run 24 or stock) → predicted.**
+
+| principle | metric | before | predicted |
+| --- | --- | --- | --- |
+| 3.1 bytes | DRAM bytes per rank per position (`dram__bytes_read.sum`) | 66.2 MB (MODEL; GEMV 18.4 µs at 3.60 TB/s) | 16.55 MB on the first position, L2 after that |
+| 3.2 L2 | shard re-read from L2 on positions 2–5 (`lts__t_sector_hit_rate.pct`) | replicated 66 MB > L2, misses every position | ≥ 90% hits on positions 2–5 |
+| 3.3 banks | shared-memory bank conflicts in the fused kernel | n/a | 0 in the inner loop |
+| 3.4 residency | no spin waits: the exchange is the existing one-shot kernel | n/a | n/a |
+| 3.5 issue | Triton spills; kernel registers | n/a | 0 spills |
+| 3.6 launch / sync | graph nodes per position; memsets / memcpys per loop; loop idle | 9 nodes; 5 / 5; 73.9 µs | ≤ 3 nodes; 0 / 0; ≤ 15 µs |
+
+**Links and stop rules.**
+
+| Link | Observable | Gate |
+| --- | --- | --- |
+| local (4070) | sharded loop vs stock `_sample_sequential` math on the same seeds | tokens and logits cache bitwise equal at temperatures 0 / 0.7 / 1.0, including forced cross-shard ties; the global-key mutant must differ |
+| harness (1×H200, one rank's slice + measured exchange) | loop µs/step, cold L2 per step, paired blocks | the CI meets [0.8L, 1.2U] = [101, 260], half-width ≤ 85, mean ≥ 170, or stop |
+| serving marks → step → e2e | loop wall in graph174; step; tok/s | per verification-protocol.md, with the gsm8k gate; AL unchanged |
+
+**Side effects.** AL is unchanged if tokens are bitwise equal. Each position adds one collective on all ranks, in the same order on every rank. The draft logits cache is complete only after the post-loop AllGather; the rejection sampler reads it on the next step.
