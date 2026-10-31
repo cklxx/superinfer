@@ -39,7 +39,8 @@ if TYPE_CHECKING:
 # Opt-in: superinfer's back-half kernel takes the attention from forward_mqa
 # through wo_b (superinfer/kernels/attn_layer/back_half.py).
 _BACK_HALF = os.environ.get("SUPERINFER_ATTN_BACK_HALF", "0") == "1"
-# On top, layers without a compressor or indexer run as one launch.
+# On top, layers without a compressor or indexer run as one launch;
+# with _INDEXER too, so do the candidate-consuming indexer layers.
 _LAYER = flag("SUPERINFER_ATTN_LAYER", needs_superinfer=True)
 # The one launch takes the next boundary's mHC coefficients
 # (ops/mhc.MHCStats) off the mHC side stream.
@@ -74,14 +75,16 @@ class DeepseekV4FlashMLAAttention(DeepseekV4Attention):
         )
         register_dsv41_o_proj_warmup(self)
         self.use_back_half = _BACK_HALF or _LAYER
-        self.use_layer_kernel = (
-            _LAYER and self.compressor is None and self.indexer is None
-        )
         self.use_indexer_kernel = False
         if _INDEXER and self.indexer is not None:
             from superinfer.kernels.attn_layer import indexer
 
             self.use_indexer_kernel = indexer.takes(self.indexer.indexer_op)
+        self.use_layer_kernel = False
+        if _LAYER and (self.indexer is None or self.use_indexer_kernel):
+            from superinfer.kernels.attn_layer import back_half
+
+            self.use_layer_kernel = back_half.takes_layer(self)
 
     def hosts_mhc_stats(self, num_tokens: int) -> bool:
         if not (_MHC_STATS and self.use_layer_kernel):
