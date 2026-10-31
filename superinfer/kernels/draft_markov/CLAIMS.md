@@ -78,3 +78,30 @@ The per-rank work is:
     - pick kernels: 16 registers, 0 conflicts.
 - **4070 times are not H200 times:** stock 680, bitwise arm 200, fused arm 79 µs per loop. The 48 MB L2 there holds the shard.
 - The local stage cannot show the bound is under 170 µs. The H200 slice harness decides.
+
+## 2. The bitwise arm of record 1 (cuBLAS shard GEMV), frozen before any H200 data
+
+**Why a second record.** Record 1's MODEL assumed at most 3 graph nodes per position. The local stage showed that only the arm whose shard GEMV goes through cuBLAS is bitwise equal to stock, and its first build took 7 nodes per position.
+
+- The rebuilt arm takes 4: the cuBLAS shard GEMV; `shard_position` with that bias, whose last block per row reduces the blocks and writes the exchange slot; the exchange; and `global_pick`, which writes the token, `prev`, and the next position's `markov_w1` row.
+- The loop also takes one embedding gather up front.
+- The fused arm (GEMV inside `shard_position`) now takes 3 nodes per position (2 launches + exchange). Record 1's `[L, U]` holds for it, but it is not bitwise, so it is reported only.
+
+**The harness gate measures this record's arm:** `shard-cublas` in `time_markov_shard.py`. Rebuilt at the commit after 133318c96, it is bitwise PASS on the 4070 (200 loops) and the mutant fails with rc 1.
+
+**MODEL `[L, U]`: saving in µs per step, node-trace scale.**
+
+| term | U side | L side |
+| --- | ---: | ---: |
+| cuBLAS shard GEMV, 16.55 MB | 4.1 on position 1, 0 on positions 2–5 (L2) | 8.3 every position (2.0 TB/s) |
+| `shard_position` with bias (reads 2 × 65 KB, writes 65 KB, samples, reduces) | 2.0 | 3.5 |
+| exchange | 2.6 | 5.6 |
+| `global_pick` | 1.5 | 2.1 |
+| gaps, 4 nodes | 2.0 | 6.0 |
+| per loop: embedding gather; post-loop gather reshape kept | 1.1; 0 | 2.5; 3.6 |
+
+- U = 239.3 − (4.1 + 5 × 8.1 + 1.1) = **194** µs/step.
+- L = 239.3 − (5 × 25.5 + 2.5 + 3.6) = **106** µs/step.
+- Central estimate about 150, under the 170 minimum worthwhile gain. U still reaches it.
+- **4070 caution (not H200):** with the GEMV in cuBLAS the arm runs about 24 µs per position slower than with it in-kernel (189 vs 71 µs per loop). If cuBLAS on H200 also picks a slow kernel for 1 × 256 × 32320, the result lands at or below L.
+- **Gate (harness):** 95% CI half-width ≤ 85, mean ≥ 170, CI meets [0.8L, 1.2U] = [85, 233]; H200 check PASS; mutant rejected. Otherwise stop.

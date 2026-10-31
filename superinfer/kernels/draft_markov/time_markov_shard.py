@@ -8,11 +8,12 @@ Three CUDA graphs of the 5-position loop at batch ``--rows``:
 - **stock:** ``_sample_sequential``'s ops (embedding, full replicated
   ``markov_w2`` GEMV through ``F.linear``, bf16 add, ``gumbel_sample`` with the
   logits cache, token write);
-- **shard-cublas:** one rank's slice (vocab / ``--tp``): embedding, cuBLAS
-  shard GEMV, ``shard_position`` with that bias, local pick into the exchange
-  buffer, global pick, token write. Bitwise equal to stock
-  (check_markov_shard.py);
-- **shard-fused:** the same with the GEMV inside ``shard_position``.
+- **shard-cublas:** one rank's slice (vocab / ``--tp``), 3 launches per
+  position: cuBLAS shard GEMV, ``shard_position`` with that bias (its last
+  block writes the exchange slot), ``global_pick`` (token, next embedding row).
+  Bitwise equal to stock (check_markov_shard.py);
+- **shard-fused:** 2 launches per position, the GEMV inside
+  ``shard_position``. Not bitwise (summation order).
 
 One GPU cannot run the exchange: each sharded loop adds ``--exchange-us`` per
 position (default 3.9, the mean one-shot all-reduce per call in the run 24
@@ -95,10 +96,8 @@ def main():
     cache = torch.zeros(rows, STEPS, V, dtype=torch.bfloat16, device=dev)
     tokens = torch.zeros(rows, STEPS, dtype=torch.int64, device=dev)
     prev = torch.empty(rows, dtype=torch.int64, device=dev)
-    # exchange buffer [value / id, rows, ranks]; other ranks' slots stay -inf
-    ex = torch.full((2, rows, a.tp), float("-inf"), device=dev)
-    ex[1].zero_()
-    sink = torch.empty(rows, 1, device=dev)
+    emb = torch.empty(rows, ms.R, dtype=torch.bfloat16, device=dev)
+    scratch = ms.ShardScratch(rows, shard, a.tp, dev)
 
     def stock():
         cur = anchor
@@ -118,10 +117,14 @@ def main():
             tokens[:, i] = cur
 
     def sharded(cublas):
+        # per position: [GEMV,] shard kernel, (exchange: MODEL), global pick
         prev.copy_(anchor)
+        if cublas:
+            torch.index_select(w1, 0, anchor, out=emb)
         for i in range(STEPS):
-            bias = F.linear(F.embedding(prev, w1), w2s) if cublas else None
-            v, t = ms.shard_position(
+            ms.shard_position(
+                scratch,
+                0,
                 base_s[i],
                 w1,
                 w2s,
@@ -133,11 +136,15 @@ def main():
                 cache,
                 cols[i],
                 0,
-                bias=bias,
+                bias=F.linear(emb, w2s) if cublas else None,
             )
-            ms.pick_kernel(v, t, ex[0], ex[1])  # this rank's slot 0
-            ms.pick_kernel(ex[0], ex[1], sink, prev)  # after the exchange
-            tokens[:, i] = prev
+            ms.global_pick(
+                scratch.exchange,
+                prev,
+                tokens[:, i],
+                w1 if cublas else None,
+                emb if cublas else None,
+            )
 
     arms = {
         "stock": stock,
@@ -184,7 +191,11 @@ def main():
         + ", ".join(f"{n} {statistics.median(v):.2f}" for n, v in per.items())
     )
     xch = STEPS * a.exchange_us
-    for n in ("shard-cublas", "shard-fused"):
+    # CLAIMS.md: record 2 gates the bitwise arm; record 1 is the fused arm's
+    for n, rec, lo_ok, hi_ok in (
+        ("shard-cublas", 2, 85, 233),
+        ("shard-fused", 1, 101, 260),
+    ):
         m, lo, hi, h = interval(per["stock"], per[n])
         print(
             f"SAVING {n} vs stock: {m:+.2f} us, 95% CI [{lo:+.2f}, {hi:+.2f}] "
@@ -192,10 +203,11 @@ def main():
             f"MODEL {xch:.1f} us: {m - xch:+.2f} us, CI [{lo - xch:+.2f}, "
             f"{hi - xch:+.2f}]"
         )
-        ok = h <= 85 and m - xch >= 170 and hi - xch >= 101 and lo - xch <= 260
+        ok = h <= 85 and m - xch >= 170 and hi - xch >= lo_ok and lo - xch <= hi_ok
         print(
             f"MARKOV-HARNESS-GATE {n} {'PASS' if ok else 'FAIL'}: need mean >= "
-            f"170, half-width <= 85, CI meets [101, 260] (CLAIMS record 1)"
+            f"170, half-width <= 85, CI meets [{lo_ok}, {hi_ok}] (CLAIMS record "
+            f"{rec})"
         )
     k = ms.COMPILED
     print(f"shard kernel: {k.n_regs} regs, {k.n_spills} spills (last compiled)")

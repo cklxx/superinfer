@@ -1,21 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""DSpark Markov position on one rank's vocabulary shard (CLAIMS.md record 1).
+"""DSpark Markov position on one rank's vocabulary shard (CLAIMS.md).
 
 Stock ``DSparkSpeculator._sample_sequential`` keeps ``markov_w2`` (V x r)
 replicated and samples over the full vocabulary at every position. Here a rank
-holds rows [v0, v0 + V/tp) of ``markov_w2`` and the matching base-logit shard;
-``shard_position`` computes, for that shard only and in one kernel:
+holds rows [v0, v0 + V/tp) of ``markov_w2`` and the matching base-logit shard.
+Per position:
 
-- ``bias = bf16(markov_w1[prev] @ markov_w2_shard.T)`` with fp32 accumulation;
-- ``logits = bf16(base + bias)`` (torch's bf16 add), stored into the draft
-  logits cache at the global columns;
-- the Gumbel-max winner, with noise keyed by the global vocabulary id, as
-  ``gumbel_sample`` draws it.
-
-It returns each block's (value, global index). ``pick`` reduces them with the
-lowest index on ties; across ranks the same reduction runs on the per-rank
-winners, exchanged as fp32 pairs (indices below 2**24 are exact).
+1. ``shard_position`` (one launch): ``bias = bf16(markov_w1[prev] @ w2_shard.T)``
+   with fp32 accumulation, or a given ``bias`` (cuBLAS bits, for bitwise
+   equality with stock); ``logits = bf16(base + bias)`` stored into the draft
+   logits cache at the global columns; the Gumbel-max winner with noise keyed
+   by the global vocabulary id, as ``gumbel_sample`` draws it. The last block
+   of a row to finish reduces the blocks (lowest id on ties) and writes the
+   rank's (value, id) into its slot of the exchange buffer.
+2. The exchange: ranks hold zeros in the other slots, so a sum all-reduce of
+   the fp32 buffer gathers every rank's pair (ids below 2**24 are exact).
+3. ``global_pick`` (one launch): the winner over ranks (lowest id on ties),
+   written to ``prev``, the draft-token column and, for the cuBLAS path, the
+   next position's ``markov_w1`` row.
 """
 
 import torch
@@ -24,14 +27,20 @@ from vllm.triton_utils import tl, triton
 from vllm.v1.worker.gpu.sample.gumbel import gumbel_noised_argmax
 
 R = 256
+BLOCK_V = 128
 COMPILED = None  # last compiled shard kernel (regs / spills)
 
 
 @triton.jit
 def _shard_position_kernel(
-    out_val_ptr,
-    out_idx_ptr,
+    part_val_ptr,
+    part_idx_ptr,
     num_blocks,
+    counter_ptr,
+    ex_ptr,
+    rows,
+    world,
+    rank,
     cache_ptr,
     cache_stride0,
     cache_stride1,
@@ -53,6 +62,7 @@ def _shard_position_kernel(
     RANK: tl.constexpr,
     BLOCK_K: tl.constexpr,
     HAS_BIAS: tl.constexpr,
+    BLOCKS_POW2: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     blk = tl.program_id(1)
@@ -98,11 +108,45 @@ def _shard_position_kernel(
         IS_DRAFTING=True,
         USE_FP64=False,
     )
-    tl.store(out_val_ptr + row * num_blocks + blk, value)
-    tl.store(out_idx_ptr + row * num_blocks + blk, vocab_start + blk * BLOCK_V + idx)
+    part = row * num_blocks + blk
+    tl.store(part_val_ptr + part, value)
+    tl.store(part_idx_ptr + part, vocab_start + blk * BLOCK_V + idx)
+    # The last block of this row reduces the row's blocks into the exchange.
+    tl.debug_barrier()
+    done = tl.atomic_add(counter_ptr + row, 1, sem="acq_rel", scope="gpu")
+    if done == num_blocks - 1:
+        offs = tl.arange(0, BLOCKS_POW2)
+        vals = tl.load(
+            part_val_ptr + row * num_blocks + offs,
+            mask=offs < num_blocks,
+            other=float("-inf"),
+            volatile=True,
+        )
+        _, j = tl.max(
+            vals, axis=0, return_indices=True, return_indices_tie_break_left=True
+        )
+        best = tl.load(part_val_ptr + row * num_blocks + j, volatile=True)
+        best_id = tl.load(part_idx_ptr + row * num_blocks + j, volatile=True)
+        tl.store(ex_ptr + row * world + rank, best)
+        tl.store(ex_ptr + (rows + row) * world + rank, best_id.to(tl.float32))
+        tl.store(counter_ptr + row, 0)
+
+
+class ShardScratch:
+    """Per-rank buffers reused across positions and graph replays."""
+
+    def __init__(self, rows: int, shard: int, world: int, device: torch.device):
+        self.blocks = triton.cdiv(shard, BLOCK_V)
+        self.part_val = torch.empty(rows, self.blocks, device=device)
+        self.part_idx = torch.empty(rows, self.blocks, dtype=torch.int64, device=device)
+        self.counter = torch.zeros(rows, dtype=torch.int32, device=device)
+        # [value / id, rows, world]; other ranks' slots stay 0 for the sum
+        self.exchange = torch.zeros(2, rows, world, device=device)
 
 
 def shard_position(
+    scratch: ShardScratch,
+    rank: int,
     base_shard: torch.Tensor,  # [rows, shard] bf16, this rank's base logits
     w1: torch.Tensor,  # [V, r] bf16 markov_w1 (replicated lookup table)
     w2_shard: torch.Tensor,  # [shard, r] bf16 rows of markov_w2
@@ -114,26 +158,29 @@ def shard_position(
     cache: torch.Tensor,  # [max_reqs, cols, V] draft logits cache
     cache_col: torch.Tensor,  # scalar int32 column
     vocab_start: int,
-    key_start: int | None = None,
-    block_v: int = 128,
     bias: torch.Tensor | None = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per-block (Gumbel value, global token id), [rows, blocks] each.
+    key_start: int | None = None,
+) -> None:
+    """Writes this rank's (value, id) into ``scratch.exchange[:, :, rank]``.
 
     ``bias`` ([rows, shard] bf16, contiguous) skips the in-kernel GEMV, e.g. to
     take cuBLAS's bits for the shard instead of this kernel's summation order.
+    ``key_start`` overrides the noise keys' offset (mutant tests only).
     """
     rows, shard = base_shard.shape
+    world = scratch.exchange.shape[2]
     prev, idx_map, pos = prev.contiguous(), idx_map.contiguous(), pos.contiguous()
     assert w1.shape[1] == R and w2_shard.shape == (shard, R)
-    blocks = triton.cdiv(shard, block_v)
-    val = torch.empty(rows, blocks, dtype=torch.float32, device=base_shard.device)
-    idx = torch.empty(rows, blocks, dtype=torch.int64, device=base_shard.device)
     global COMPILED
-    COMPILED = _shard_position_kernel[(rows, blocks)](
-        val,
-        idx,
-        blocks,
+    COMPILED = _shard_position_kernel[(rows, scratch.blocks)](
+        scratch.part_val,
+        scratch.part_idx,
+        scratch.blocks,
+        scratch.counter,
+        scratch.exchange,
+        rows,
+        world,
+        rank,
         cache,
         cache.stride(0),
         cache.stride(1),
@@ -151,63 +198,58 @@ def shard_position(
         vocab_start,
         shard,
         vocab_start if key_start is None else key_start,
-        BLOCK_V=block_v,
+        BLOCK_V=BLOCK_V,
         RANK=R,
         BLOCK_K=64,
         HAS_BIAS=bias is not None,
+        BLOCKS_POW2=triton.next_power_of_2(scratch.blocks),
     )
-    return val, idx
 
 
 @triton.jit
-def _pick_kernel(
-    val_ptr,
-    idx_ptr,
-    n,
-    out_val_ptr,
-    out_idx_ptr,
-    out_val_stride,
-    out_idx_stride,
-    BLOCK: tl.constexpr,
+def _global_pick_kernel(
+    ex_ptr,
+    rows,
+    world,
+    prev_ptr,
+    tok_ptr,
+    tok_stride,
+    w1_ptr,
+    emb_ptr,
+    WORLD_POW2: tl.constexpr,
+    RANK: tl.constexpr,
+    WRITE_EMB: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
-    offs = tl.arange(0, BLOCK)
-    mask = offs < n
-    v = tl.load(val_ptr + row * n + offs, mask=mask, other=float("-inf"))
-    _, j = tl.max(v, axis=0, return_indices=True, return_indices_tie_break_left=True)
-    tl.store(out_val_ptr + row * out_val_stride, tl.load(val_ptr + row * n + j))
-    tl.store(out_idx_ptr + row * out_idx_stride, tl.load(idx_ptr + row * n + j))
+    offs = tl.arange(0, WORLD_POW2)
+    vals = tl.load(ex_ptr + row * world + offs, mask=offs < world, other=float("-inf"))
+    _, j = tl.max(vals, axis=0, return_indices=True, return_indices_tie_break_left=True)
+    tok = tl.load(ex_ptr + (rows + row) * world + j).to(tl.int64)
+    tl.store(prev_ptr + row, tok)
+    tl.store(tok_ptr + row * tok_stride, tok)
+    if WRITE_EMB:
+        ks = tl.arange(0, RANK)
+        tl.store(emb_ptr + row * RANK + ks, tl.load(w1_ptr + tok * RANK + ks))
 
 
-def pick_kernel(
-    values: torch.Tensor,
-    indices: torch.Tensor,
-    out_values: torch.Tensor,
-    out_indices: torch.Tensor,
+def global_pick(
+    exchange: torch.Tensor,  # [2, rows, world] after the all-reduce
+    prev: torch.Tensor,  # [rows] int64, written
+    tokens_col: torch.Tensor,  # [rows] int64 view (any stride), written
+    w1: torch.Tensor | None = None,
+    emb: torch.Tensor | None = None,  # [rows, r] bf16, written with w1[token]
 ) -> None:
-    """``pick`` in one launch for candidates in token-id order (blocks of a
-    shard, or ranks): the leftmost maximum is the lowest id. ``values`` and
-    ``indices`` are contiguous [rows, n]; writes element 0 of each row of
-    ``out_values``/``out_indices`` (any strides and dtypes)."""
-    rows, n = values.shape
-    _pick_kernel[(rows,)](
-        values,
-        indices,
-        n,
-        out_values,
-        out_indices,
-        out_values.stride(0),
-        out_indices.stride(0),
-        BLOCK=triton.next_power_of_2(n),
+    _, rows, world = exchange.shape
+    _global_pick_kernel[(rows,)](
+        exchange,
+        rows,
+        world,
+        prev,
+        tokens_col,
+        tokens_col.stride(0),
+        w1 if w1 is not None else exchange,
+        emb if emb is not None else exchange,
+        WORLD_POW2=triton.next_power_of_2(world),
+        RANK=R,
+        WRITE_EMB=emb is not None,
     )
-
-
-def pick(values: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
-    """Winner per row: max value, lowest token id among equal maxima.
-
-    ``values``/``indices`` are [rows, n] candidates in any order (blocks of one
-    rank, or the per-rank winners after the exchange).
-    """
-    best = values.max(dim=-1, keepdim=True).values
-    big = torch.iinfo(indices.dtype).max
-    return torch.where(values == best, indices, big).min(dim=-1).values

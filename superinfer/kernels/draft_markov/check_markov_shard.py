@@ -7,11 +7,11 @@
 Stock is ``DSparkSpeculator._sample_sequential``'s math on one GPU: the full
 ``markov_w2`` GEMV through ``F.linear``, ``base + bias`` in bf16, then
 ``gumbel_sample`` with the draft logits cache. The sharded loop runs
-``shard_position`` once per rank shard and picks the global winner from the
-per-rank winners, as the exchange would. Both loops feed their own sampled
-token to the next position. Per case it compares the tokens and the cache
-bitwise, and counts bias elements whose bf16 bits differ from cuBLAS (a
-different fp32 summation order can move a bf16 rounding).
+``shard_position`` once per rank shard (each writes its slot of the exchange
+buffer, as the all-reduce would deliver it) and ``global_pick``. Both loops
+feed their own sampled token to the next position. Per case it compares the
+tokens and the cache bitwise, and counts bias elements whose bf16 bits differ
+from cuBLAS (a different fp32 summation order can move a bf16 rounding).
 
 Cases: temperatures 0 / 0.7 / 1.0 and a mix, 1 and 4 requests, and forced
 cross-shard ties at temperature 0. ``--mutant`` keys each shard's noise by
@@ -27,7 +27,7 @@ import torch
 import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from markov_shard import R, pick, shard_position  # noqa: E402
+from markov_shard import R, ShardScratch, global_pick, shard_position  # noqa: E402
 
 from vllm.v1.worker.gpu.sample.gumbel import gumbel_sample  # noqa: E402
 
@@ -48,17 +48,23 @@ def stock(base, w1, w2, prev, idx_map, temp, seeds, pos, cache):
 
 
 def sharded(base, w1, w2, prev, idx_map, temp, seeds, pos, cache, tp, mutant, cublas):
-    shard = V // tp
-    tokens = []
+    """Each rank's shard_position writes its slot of one exchange buffer, which
+    is what the sum all-reduce of zero-padded per-rank buffers produces."""
+    rows, shard = prev.shape[0], V // tp
+    scratch = [ShardScratch(rows, shard, tp, base.device) for _ in range(tp)]
+    exchange = scratch[0].exchange
+    for s in scratch[1:]:
+        s.exchange = exchange
+    tokens = torch.zeros(rows, STEPS, dtype=torch.int64, device=base.device)
+    prev = prev.clone()
+    emb = F.embedding(prev, w1) if cublas else None
     for i in range(STEPS):
         col = torch.tensor(i, dtype=torch.int32, device=base.device)
-        vals, ids = [], []
         for r in range(tp):
             lo = r * shard
-            bias = (
-                F.linear(F.embedding(prev, w1), w2[lo : lo + shard]) if cublas else None
-            )
-            v, t = shard_position(
+            shard_position(
+                scratch[r],
+                r,
                 base[:, i, lo : lo + shard].contiguous(),
                 w1,
                 w2[lo : lo + shard],
@@ -70,17 +76,11 @@ def sharded(base, w1, w2, prev, idx_map, temp, seeds, pos, cache, tp, mutant, cu
                 cache,
                 col,
                 lo,
+                bias=F.linear(emb, w2[lo : lo + shard]) if cublas else None,
                 key_start=0 if mutant else None,
-                bias=bias,
             )
-            vals.append(v.max(-1, keepdim=True).values)
-            ids.append(pick(v, t)[:, None])
-        # exchange: (value, id) per rank as fp32 pairs; ids < 2**24 are exact
-        vv = torch.cat(vals, 1)
-        ii = torch.cat(ids, 1).float().long()
-        prev = pick(vv, ii)
-        tokens.append(prev)
-    return torch.stack(tokens, 1)
+        global_pick(exchange, prev, tokens[:, i], w1 if cublas else None, emb)
+    return tokens
 
 
 def bias_mismatch(w1, w2, prev):
