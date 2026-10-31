@@ -206,3 +206,45 @@ At r0, the MLA CTAs also reach mark 9 about 2.6 µs (per-CTA clock) after their 
 - Q loaded.
 
 Each one with and without the front half, to find which part of the 7.4–8.2 µs the front half adds.
+
+## 5. Plan as of 2026-10-31: serving rows against the best demonstrated time
+
+These rows compare one regular layer launch (ratio 2, front half on, M = 6) in serving and in the harness, mark by mark.
+
+- **Serving:** MEASURED, run 17, layer 10, rank 0, `SUPERINFER_MHC_SM90=0`, so no mHC side work runs beside the launch (`../../reports/data/attn-plan-2026-10-31/run17_serving_marks.txt`, the "nomhc" sections). It ends at 47.10.
+- **Harness:** MEASURED, run 16, ratio 2, front 1, S 0, memset flush (`../../reports/data/attn-plan-2026-10-31/run16_harness_marks.log`). It ends at 40.45.
+
+That harness number is the best demonstrated time for the same work. It is optimistic: a clean (read) flush gives 44.4–45.4 (run 17, `run17_pred.log`), so part of every gap below is the flush, not serving.
+
+Gaps are per launch. A per-step figure is the gap × 43 launches (40 target, 3 draft) over the 8,503 µs step, MODEL.
+
+| Row | Marks | Serving | Harness | Gap | Evidence that closes it |
+| --- | --- | --- | --- | --- | --- |
+| A. Front half | start → median "q tiles done" | 14.08 | 14.34 | −0.3 | None: serving is at the harness. I2's chunked F1 is undemonstrated, so its target is the current time (needs a prototype). |
+| B. Q hand-off | last "q tiles done" → "Q tiles ready" | 2.05 | 1.03 | 1.0 | Same as C and D. |
+| C. MLA after Q | "Q tiles ready" → "partials stored" | 7.42 | 5.12 | 2.3 | Serving marks with the weight-issue variants (below). The KV gather has landed by "Q tiles ready" in serving (19.97 both), so the gather itself is off the critical path. |
+| D. Combine | "partials stored" → "combine tasks done" | 7.43 | 5.12 | 2.3 | As C. The combine task is 5.6 µs a CTA in serving, against 3.5 in the harness and 2.5 without the front half. |
+| E. wo_a | "combine tasks done" → "wo_a tile done" | 5.88 | 5.37 | 0.5 | None (under the ~1 µs repeat spread of these marks). |
+| F. z and wo_b | "wo_a tile done" → end | 6.40 | 5.38 | 1.0 | As C, plus the wo_b batch balance (I4). |
+| G. mHC side work beside the launch | — | 56.6–57.3 with it, 47.1 without (run 17) | +0.26 / +0.76 / −0.77 inside the launch (run 17 sinl) | closed by mHC-in-attention (#500) | Serving marks on today's default stack. The +0.8 is a harness number. |
+| H. Edge outside the kernel | graph replay − in-kernel span | 5.7 cold (J10 harness); about 3.6 in serving (nsys run 15 vs marks run 17, different runs) | none demonstrated | ≤ 3.6, MODEL | A graph-level trace without nsys inflation, then PDL (I5) only if the edge is ≥ 2 µs. |
+
+**Biggest row: B + C + D, about 5.6 µs a launch.** MODEL: 5.6 × 43 = 240 µs, about 2.8% of the step. The three are latency-bound steps (counter hand-offs, L2 reloads of the partials), and serving stretches each by 1–2.3 µs over the harness.
+
+**Hypothesis.** Two weight bursts sit on that window:
+
+- Each CTA without MLA tasks issues its wo_a copy and wo_b L2 prefetch when it passes the MLA loop, at about 14.6 µs. That is 72 CTAs, about 10.5 MB.
+- The 60 MLA CTAs issue theirs at about 28 µs, about 8.7 MB, just as the combine loads its partials.
+
+The harness flush leaves the HBM queues in another state, so the bursts would cost less there. This is a hypothesis; no measurement separates it yet.
+
+**Measurement** (si-attn/serve-prof-main, not for merge):
+
+- `SUPERINFER_ATTN_WEIGHT_ISSUE` bits move the copies to after the combine tasks:
+    - 2: the wo_b L2 prefetch (10.5 MB, needed only at wo_b);
+    - 4: the wo_a copy;
+    - 6: both.
+- The serving PROF hook marks layers 10 / 30 / 24 / 40 on today's default stack, once per variant.
+- The harness runs `check_back_half.py --front --timeline 50 --weight-issue 0,2,4,6 --flush read`, which also checks that the outputs are equal.
+
+**Keep rule.** A variant is kept if B + C + D shrink by more than E grows, in serving marks on layers 10 and 30, and the e2e A/B agrees. Otherwise the hypothesis is dropped, and the next candidate is the counter hand-offs themselves (I3's ticket combine, untested so far).

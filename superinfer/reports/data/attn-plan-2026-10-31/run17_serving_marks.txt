@@ -1,0 +1,1212 @@
+== node layer10_pid5203.npy
+layer10_pid5203.npy: 400 launches, SM 1869 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.40
+  front: qkv tiles done     2.56   11.52   11.78 |   10.67
+  front: q tiles done      19.46   20.16   23.04 |    8.36
+  MLA: task start          21.50   21.50   21.76 |    1.44
+  MLA: key indices set     21.76   21.76   22.02 |    0.03
+  MLA: SWA record ready    22.78   22.78   22.78 |    1.09
+  MLA: gather issued       25.34   25.34   25.34 |    2.84
+  MLA: gather converted    29.18   29.44   29.44 |    4.06
+  MLA: Q tiles ready       29.44   29.70   29.70 |    0.25
+  MLA: Q loaded            30.72   30.98   30.98 |    1.50
+  MLA: KV gathered         31.87   32.00   32.00 |    0.95
+  MLA: QK done             33.02   33.02   33.02 |    0.92
+  MLA: PV done             34.05   34.05   34.05 |    0.90
+  MLA: partials stored     36.35   36.86   37.63 |    2.57
+  MLA tasks done           19.71   20.48   38.91 |    0.27
+  combine: inputs ready    38.14   38.66   39.42 |   19.12
+  combine tasks done       37.63   44.03   44.29 |    5.57
+  wo_a weights in smem     39.68   44.29   44.54 |    0.11
+  wo_a input ready         44.54   44.54   44.80 |    0.49
+  wo_a tile done           49.92   50.18   50.30 |    5.30
+  all of z ready           50.69   50.94   51.71 |    0.88
+  wo_b weights in smem     53.50   54.27   54.78 |    3.40
+  end                      56.83   56.83   57.86 |    2.70
+== node layer10_pid5204.npy
+layer10_pid5204.npy: 400 launches, SM 1867 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.40
+  front: qkv tiles done     2.56   11.52   11.78 |   10.62
+  front: q tiles done      19.46   20.22   23.04 |    8.39
+  MLA: task start          21.50   21.63   21.76 |    1.46
+  MLA: key indices set     21.76   21.76   22.02 |    0.03
+  MLA: SWA record ready    22.78   22.78   22.78 |    1.12
+  MLA: gather issued       25.34   25.34   25.60 |    2.84
+  MLA: gather converted    29.44   29.44   29.44 |    4.05
+  MLA: Q tiles ready       29.70   29.70   29.70 |    0.25
+  MLA: Q loaded            30.85   30.98   31.10 |    1.51
+  MLA: KV gathered         32.00   32.00   32.00 |    0.96
+  MLA: QK done             33.02   33.02   33.02 |    0.92
+  MLA: PV done             34.05   34.05   34.30 |    0.90
+  MLA: partials stored     36.35   36.86   37.63 |    2.56
+  MLA tasks done           19.71   20.48   38.91 |    0.27
+  combine: inputs ready    38.14   38.66   39.42 |   19.15
+  combine tasks done       37.63   44.29   44.54 |    5.64
+  wo_a weights in smem     39.68   44.29   44.54 |    0.11
+  wo_a input ready         44.54   44.80   44.80 |    0.47
+  wo_a tile done           50.18   50.18   50.43 |    5.34
+  all of z ready           50.69   51.20   51.97 |    0.88
+  wo_b weights in smem     53.76   54.27   54.78 |    3.40
+  end                      56.83   57.09   57.86 |    2.70
+== node layer10_pid5205.npy
+layer10_pid5205.npy: 400 launches, SM 1865 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.40
+  front: qkv tiles done     2.56   11.52   11.78 |   10.72
+  front: q tiles done      19.46   20.22   23.04 |    8.40
+  MLA: task start          21.50   21.76   21.76 |    1.48
+  MLA: key indices set     21.76   21.76   22.02 |    0.03
+  MLA: SWA record ready    22.78   22.78   22.78 |    1.08
+  MLA: gather issued       25.34   25.41   25.60 |    2.84
+  MLA: gather converted    29.44   29.44   29.44 |    4.06
+  MLA: Q tiles ready       29.70   29.70   29.70 |    0.25
+  MLA: Q loaded            30.98   30.98   30.98 |    1.48
+  MLA: KV gathered         32.00   32.00   32.00 |    0.95
+  MLA: QK done             33.02   33.28   33.28 |    0.92
+  MLA: PV done             34.05   34.30   34.30 |    0.92
+  MLA: partials stored     36.35   36.86   37.63 |    2.56
+  MLA tasks done           19.71   20.48   38.91 |    0.27
+  combine: inputs ready    38.40   38.78   39.42 |   19.12
+  combine tasks done       37.89   44.29   44.54 |    5.68
+  wo_a weights in smem     39.68   44.29   44.54 |    0.11
+  wo_a input ready         44.80   44.80   45.06 |    0.48
+  wo_a tile done           50.18   50.18   50.43 |    5.34
+  all of z ready           50.94   51.20   51.97 |    0.88
+  wo_b weights in smem     53.76   54.27   54.78 |    3.40
+  end                      57.09   57.09   58.11 |    2.71
+== node layer10_pid5206.npy
+layer10_pid5206.npy: 400 launches, SM 1867 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.40
+  front: qkv tiles done     2.56   11.52   11.78 |   10.65
+  front: q tiles done      19.46   20.22   23.04 |    8.42
+  MLA: task start          21.50   21.50   21.76 |    1.47
+  MLA: key indices set     21.76   21.76   22.02 |    0.03
+  MLA: SWA record ready    22.78   22.78   22.78 |    1.06
+  MLA: gather issued       25.34   25.34   25.60 |    2.83
+  MLA: gather converted    29.44   29.44   29.44 |    4.05
+  MLA: Q tiles ready       29.70   29.70   29.70 |    0.25
+  MLA: Q loaded            30.98   30.98   31.23 |    1.51
+  MLA: KV gathered         32.00   32.00   32.00 |    0.95
+  MLA: QK done             33.02   33.02   33.02 |    0.92
+  MLA: PV done             34.05   34.05   34.05 |    0.90
+  MLA: partials stored     36.35   36.86   37.63 |    2.56
+  MLA tasks done           19.71   20.48   38.91 |    0.27
+  combine: inputs ready    38.14   38.66   39.42 |   19.15
+  combine tasks done       37.63   44.03   44.29 |    5.62
+  wo_a weights in smem     39.68   44.29   44.54 |    0.11
+  wo_a input ready         44.54   44.80   44.80 |    0.48
+  wo_a tile done           49.92   50.18   50.43 |    5.32
+  all of z ready           50.69   50.94   51.71 |    0.88
+  wo_b weights in smem     53.50   54.27   54.78 |    3.39
+  end                      56.83   56.83   57.86 |    2.71
+== node layer24_pid5203.npy
+layer24_pid5203.npy: 400 launches, SM 1910 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    4.10 |    3.86
+  MLA: key indices set      3.07    4.35    4.61 |    0.38
+  MLA: SWA record ready     3.33    4.35    4.61 |    0.18
+  MLA: gather issued        4.10    5.38    5.63 |    0.94
+  MLA: gather converted     7.42    7.42    7.68 |    2.19
+  MLA: Q loaded             7.94    7.94    7.94 |    0.36
+  MLA: KV gathered          8.19    8.19    8.19 |    0.35
+  MLA: QK done              9.22    9.47    9.47 |    0.92
+  MLA: PV done             10.24   10.50   10.50 |    0.93
+  MLA: partials stored     12.54   13.31   14.08 |    2.69
+  MLA tasks done            1.28    1.28   15.10 |    1.27
+  combine: inputs ready    14.85   15.36   15.87 |   14.14
+  combine tasks done       13.57   20.74   20.99 |    5.58
+  wo_a weights in smem     14.34   20.99   21.25 |    0.11
+  wo_a input ready         21.25   21.25   21.50 |    0.50
+  wo_a tile done           26.62   26.62   26.88 |    5.18
+  all of z ready           27.39   27.65   28.42 |    0.84
+  wo_b weights in smem     30.46   30.98   31.23 |    3.35
+  end                      33.54   33.54   34.30 |    2.62
+== node layer24_pid5204.npy
+layer24_pid5204.npy: 400 launches, SM 1909 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    4.10 |    3.93
+  MLA: key indices set      3.07    4.35    4.61 |    0.40
+  MLA: SWA record ready     3.33    4.61    4.61 |    0.18
+  MLA: gather issued        4.35    5.38    5.63 |    0.94
+  MLA: gather converted     7.42    7.68    7.68 |    2.22
+  MLA: Q loaded             7.94    7.94    7.94 |    0.36
+  MLA: KV gathered          8.45    8.45    8.45 |    0.35
+  MLA: QK done              9.47    9.47    9.47 |    0.92
+  MLA: PV done             10.50   10.50   10.50 |    0.88
+  MLA: partials stored     12.80   13.31   14.08 |    2.68
+  MLA tasks done            1.28    1.54   15.36 |    1.28
+  combine: inputs ready    14.85   15.36   15.87 |   14.26
+  combine tasks done       13.82   20.74   20.99 |    5.53
+  wo_a weights in smem     14.59   20.99   21.25 |    0.11
+  wo_a input ready         21.25   21.50   21.50 |    0.49
+  wo_a tile done           26.62   26.88   27.14 |    5.20
+  all of z ready           27.39   27.65   28.67 |    0.84
+  wo_b weights in smem     30.46   30.98   31.23 |    3.34
+  end                      33.54   33.54   34.56 |    2.62
+== node layer24_pid5205.npy
+layer24_pid5205.npy: 400 launches, SM 1908 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    4.10 |    3.86
+  MLA: key indices set      3.07    4.35    4.35 |    0.38
+  MLA: SWA record ready     3.33    4.35    4.61 |    0.18
+  MLA: gather issued        4.10    5.38    5.63 |    0.93
+  MLA: gather converted     7.42    7.42    7.68 |    2.21
+  MLA: Q loaded             7.94    7.94    7.94 |    0.36
+  MLA: KV gathered          8.19    8.19    8.45 |    0.35
+  MLA: QK done              9.22    9.47    9.47 |    0.92
+  MLA: PV done             10.24   10.50   10.50 |    0.88
+  MLA: partials stored     12.54   13.18   14.08 |    2.67
+  MLA tasks done            1.28    1.54   15.10 |    1.26
+  combine: inputs ready    14.85   15.36   15.87 |   14.13
+  combine tasks done       13.57   20.74   20.99 |    5.58
+  wo_a weights in smem     14.34   20.93   21.25 |    0.11
+  wo_a input ready         21.25   21.25   21.50 |    0.49
+  wo_a tile done           26.62   26.88   26.88 |    5.19
+  all of z ready           27.39   27.65   28.42 |    0.84
+  wo_b weights in smem     30.46   30.98   31.23 |    3.33
+  end                      33.54   33.54   34.56 |    2.61
+== node layer24_pid5206.npy
+layer24_pid5206.npy: 400 launches, SM 1909 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    4.10 |    3.88
+  MLA: key indices set      3.07    4.35    4.61 |    0.41
+  MLA: SWA record ready     3.33    4.35    4.61 |    0.18
+  MLA: gather issued        4.35    5.38    5.63 |    0.94
+  MLA: gather converted     7.42    7.42    7.68 |    2.20
+  MLA: Q loaded             7.94    7.94    7.94 |    0.36
+  MLA: KV gathered          8.19    8.19    8.45 |    0.35
+  MLA: QK done              9.34    9.47    9.47 |    0.92
+  MLA: PV done             10.50   10.50   10.50 |    0.88
+  MLA: partials stored     12.80   13.31   14.08 |    2.66
+  MLA tasks done            1.28    1.54   15.10 |    1.28
+  combine: inputs ready    14.85   15.36   15.87 |   14.15
+  combine tasks done       13.57   20.74   20.99 |    5.52
+  wo_a weights in smem     14.59   20.74   21.25 |    0.11
+  wo_a input ready         21.25   21.25   21.50 |    0.49
+  wo_a tile done           26.62   26.88   26.88 |    5.21
+  all of z ready           27.39   27.65   28.42 |    0.83
+  wo_b weights in smem     30.46   30.98   31.23 |    3.33
+  end                      33.54   33.54   34.56 |    2.62
+== node layer30_pid5203.npy
+layer30_pid5203.npy: 400 launches, SM 1869 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.40
+  front: qkv tiles done     2.30   11.52   11.78 |   10.68
+  front: q tiles done      19.46   20.22   22.78 |    8.37
+  MLA: task start          21.76   21.76   22.02 |    1.66
+  MLA: key indices set     21.76   22.02   22.27 |    0.03
+  MLA: SWA record ready    22.78   23.04   23.04 |    0.99
+  MLA: gather issued       25.60   25.60   25.60 |    2.81
+  MLA: gather converted    29.44   29.44   29.44 |    4.04
+  MLA: Q tiles ready       29.70   29.70   29.70 |    0.25
+  MLA: Q loaded            30.98   30.98   31.23 |    1.51
+  MLA: KV gathered         32.00   32.00   32.00 |    0.95
+  MLA: QK done             33.02   33.02   33.28 |    0.92
+  MLA: PV done             34.05   34.18   34.30 |    0.89
+  MLA: partials stored     36.35   36.86   37.63 |    2.57
+  MLA tasks done           19.71   20.48   38.91 |    0.27
+  combine: inputs ready    38.14   38.85   39.42 |   19.10
+  combine tasks done       37.63   44.29   44.29 |    5.53
+  wo_a weights in smem     39.42   44.29   44.54 |    0.11
+  wo_a input ready         44.54   44.80   44.80 |    0.50
+  wo_a tile done           49.92   50.18   50.43 |    5.29
+  all of z ready           50.69   50.94   51.71 |    0.87
+  wo_b weights in smem     53.76   54.27   54.78 |    3.39
+  end                      56.83   56.83   57.86 |    2.69
+== node layer30_pid5204.npy
+layer30_pid5204.npy: 400 launches, SM 1866 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.66
+  front: qkv tiles done     2.56   11.52   11.78 |   10.65
+  front: q tiles done      19.46   20.22   22.78 |    8.37
+  MLA: task start          21.76   21.76   22.02 |    1.61
+  MLA: key indices set     22.02   22.02   22.27 |    0.03
+  MLA: SWA record ready    22.78   22.78   22.78 |    0.95
+  MLA: gather issued       25.34   25.60   25.60 |    2.82
+  MLA: gather converted    29.44   29.44   29.44 |    4.06
+  MLA: Q tiles ready       29.70   29.70   29.70 |    0.25
+  MLA: Q loaded            30.98   30.98   31.10 |    1.51
+  MLA: KV gathered         32.00   32.00   32.00 |    0.95
+  MLA: QK done             33.02   33.02   33.28 |    0.92
+  MLA: PV done             34.05   34.05   34.30 |    0.89
+  MLA: partials stored     36.35   36.86   37.63 |    2.57
+  MLA tasks done           19.71   20.48   38.91 |    0.27
+  combine: inputs ready    38.14   38.66   39.42 |   19.12
+  combine tasks done       37.63   44.29   44.54 |    5.64
+  wo_a weights in smem     39.42   44.29   44.54 |    0.11
+  wo_a input ready         44.80   44.80   45.06 |    0.50
+  wo_a tile done           50.18   50.18   50.43 |    5.29
+  all of z ready           50.94   51.20   51.97 |    0.86
+  wo_b weights in smem     53.76   54.27   54.78 |    3.39
+  end                      57.09   57.09   57.98 |    2.70
+== node layer30_pid5205.npy
+layer30_pid5205.npy: 400 launches, SM 1865 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.40
+  front: qkv tiles done     2.30   11.52   11.78 |   10.64
+  front: q tiles done      19.46   20.22   22.78 |    8.41
+  MLA: task start          21.76   21.76   22.02 |    1.59
+  MLA: key indices set     22.02   22.02   22.27 |    0.03
+  MLA: SWA record ready    22.78   23.04   23.04 |    0.97
+  MLA: gather issued       25.60   25.60   25.60 |    2.81
+  MLA: gather converted    29.44   29.44   29.70 |    4.07
+  MLA: Q tiles ready       29.70   29.70   29.70 |    0.25
+  MLA: Q loaded            30.98   31.04   31.23 |    1.51
+  MLA: KV gathered         32.00   32.00   32.26 |    0.95
+  MLA: QK done             33.28   33.28   33.28 |    0.92
+  MLA: PV done             34.30   34.30   34.30 |    0.90
+  MLA: partials stored     36.61   36.86   37.63 |    2.58
+  MLA tasks done           19.97   20.48   38.91 |    0.27
+  combine: inputs ready    38.40   38.91   39.42 |   19.15
+  combine tasks done       37.63   44.29   44.54 |    5.61
+  wo_a weights in smem     39.42   44.29   44.54 |    0.11
+  wo_a input ready         44.80   44.80   45.06 |    0.50
+  wo_a tile done           50.18   50.18   50.43 |    5.30
+  all of z ready           50.94   51.20   51.97 |    0.87
+  wo_b weights in smem     53.76   54.34   54.78 |    3.39
+  end                      57.09   57.09   57.86 |    2.69
+== node layer30_pid5206.npy
+layer30_pid5206.npy: 400 launches, SM 1867 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.66
+  front: qkv tiles done     2.56   11.52   11.78 |   10.68
+  front: q tiles done      19.46   20.22   22.78 |    8.40
+  MLA: task start          21.76   21.76   22.02 |    1.58
+  MLA: key indices set     21.76   21.76   22.02 |    0.03
+  MLA: SWA record ready    22.78   22.78   22.78 |    1.01
+  MLA: gather issued       25.34   25.60   25.60 |    2.82
+  MLA: gather converted    29.44   29.44   29.44 |    4.06
+  MLA: Q tiles ready       29.70   29.70   29.70 |    0.25
+  MLA: Q loaded            30.98   30.98   31.23 |    1.51
+  MLA: KV gathered         32.00   32.00   32.00 |    0.97
+  MLA: QK done             33.02   33.28   33.28 |    0.92
+  MLA: PV done             34.05   34.30   34.30 |    0.92
+  MLA: partials stored     36.35   36.86   37.63 |    2.58
+  MLA tasks done           19.71   20.48   38.91 |    0.27
+  combine: inputs ready    38.40   38.91   39.42 |   19.16
+  combine tasks done       37.63   44.29   44.54 |    5.64
+  wo_a weights in smem     39.42   44.29   44.54 |    0.11
+  wo_a input ready         44.80   44.80   45.06 |    0.50
+  wo_a tile done           50.18   50.18   50.43 |    5.31
+  all of z ready           50.94   51.20   51.71 |    0.86
+  wo_b weights in smem     53.76   54.27   54.78 |    3.37
+  end                      57.09   57.09   57.86 |    2.69
+== node layer40_pid5203.npy
+layer40_pid5203.npy: 400 launches, SM 1898 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    8.45 |    6.70
+  front: q tiles done      12.54   13.31   17.28 |    6.14
+  MLA: task start          13.31   13.57   13.57 |    0.23
+  MLA: key indices set     13.57   13.57   13.57 |    0.02
+  MLA: SWA record ready    14.08   14.08   14.34 |    0.57
+  MLA: gather issued       14.34   16.38   16.90 |    2.28
+  MLA: gather converted    19.46   19.46   19.46 |    2.93
+  MLA: Q tiles ready       19.71   19.71   19.71 |    0.24
+  MLA: Q loaded            20.99   20.99   20.99 |    1.56
+  MLA: KV gathered         22.27   22.27   22.27 |    1.07
+  MLA: QK done             23.30   23.30   23.30 |    0.91
+  MLA: PV done             24.32   24.32   24.32 |    0.90
+  MLA: partials stored     26.62   26.62   26.62 |    2.27
+  MLA tasks done           12.80   13.82   27.65 |    0.27
+  combine: inputs ready    27.39   27.65   27.90 |   14.37
+  combine tasks done       13.82   32.26   32.51 |    4.60
+  wo_a weights in smem     16.64   32.26   32.51 |    0.11
+  wo_a input ready         32.77   32.77   33.02 |    0.48
+  wo_a tile done           37.63   37.89   38.14 |    4.84
+  all of z ready           38.40   38.66   39.68 |    0.88
+  wo_b weights in smem     41.47   41.98   42.24 |    3.31
+  end                      44.54   44.54   45.31 |    2.57
+== node layer40_pid5204.npy
+layer40_pid5204.npy: 400 launches, SM 1895 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    8.45 |    6.70
+  front: q tiles done      12.54   13.31   17.15 |    6.18
+  MLA: task start          13.57   13.57   13.57 |    0.23
+  MLA: key indices set     13.57   13.57   13.57 |    0.02
+  MLA: SWA record ready    14.08   14.08   14.34 |    0.56
+  MLA: gather issued       14.34   16.38   16.90 |    2.25
+  MLA: gather converted    19.20   19.20   19.46 |    2.97
+  MLA: Q tiles ready       19.46   19.46   19.46 |    0.24
+  MLA: Q loaded            20.99   20.99   20.99 |    1.56
+  MLA: KV gathered         22.02   22.02   22.27 |    1.02
+  MLA: QK done             23.30   23.30   23.30 |    0.91
+  MLA: PV done             24.32   24.32   24.32 |    0.89
+  MLA: partials stored     26.62   26.62   26.62 |    2.28
+  MLA tasks done           12.80   13.82   27.65 |    0.27
+  combine: inputs ready    27.39   27.65   27.90 |   14.33
+  combine tasks done       13.82   32.26   32.51 |    4.60
+  wo_a weights in smem     16.64   32.26   32.51 |    0.11
+  wo_a input ready         32.64   32.77   33.02 |    0.48
+  wo_a tile done           37.63   37.89   37.89 |    4.83
+  all of z ready           38.40   38.66   39.42 |    0.87
+  wo_b weights in smem     41.47   41.98   42.24 |    3.31
+  end                      44.54   44.54   45.31 |    2.62
+== node layer40_pid5205.npy
+layer40_pid5205.npy: 400 launches, SM 1895 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    8.19 |    6.69
+  front: q tiles done      12.54   13.31   17.15 |    6.17
+  MLA: task start          13.31   13.57   13.57 |    0.23
+  MLA: key indices set     13.57   13.57   13.57 |    0.02
+  MLA: SWA record ready    13.82   14.08   14.34 |    0.53
+  MLA: gather issued       14.34   16.13   16.90 |    2.25
+  MLA: gather converted    19.20   19.33   19.46 |    3.01
+  MLA: Q tiles ready       19.46   19.46   19.71 |    0.24
+  MLA: Q loaded            20.99   20.99   20.99 |    1.57
+  MLA: KV gathered         22.27   22.27   22.27 |    1.03
+  MLA: QK done             23.30   23.30   23.30 |    0.91
+  MLA: PV done             24.32   24.32   24.32 |    0.89
+  MLA: partials stored     26.62   26.62   26.75 |    2.28
+  MLA tasks done           12.80   13.82   27.65 |    0.27
+  combine: inputs ready    27.39   27.65   27.90 |   14.35
+  combine tasks done       13.82   32.26   32.51 |    4.59
+  wo_a weights in smem     16.64   32.26   32.51 |    0.11
+  wo_a input ready         32.77   32.77   33.02 |    0.49
+  wo_a tile done           37.63   37.89   37.89 |    4.83
+  all of z ready           38.40   38.66   39.42 |    0.88
+  wo_b weights in smem     41.47   41.98   42.24 |    3.31
+  end                      44.54   44.54   45.31 |    2.62
+== node layer40_pid5206.npy
+layer40_pid5206.npy: 400 launches, SM 1896 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    8.19 |    6.68
+  front: q tiles done      12.54   13.31   17.41 |    6.16
+  MLA: task start          13.31   13.57   13.57 |    0.23
+  MLA: key indices set     13.57   13.57   13.57 |    0.02
+  MLA: SWA record ready    13.82   14.08   14.34 |    0.56
+  MLA: gather issued       14.34   16.38   16.90 |    2.26
+  MLA: gather converted    19.20   19.46   19.46 |    2.96
+  MLA: Q tiles ready       19.46   19.46   19.71 |    0.24
+  MLA: Q loaded            20.99   20.99   20.99 |    1.56
+  MLA: KV gathered         22.02   22.27   22.27 |    1.04
+  MLA: QK done             23.30   23.30   23.30 |    0.91
+  MLA: PV done             24.06   24.32   24.32 |    0.91
+  MLA: partials stored     26.62   26.62   26.62 |    2.28
+  MLA tasks done           12.80   13.82   27.65 |    0.27
+  combine: inputs ready    27.39   27.65   27.90 |   14.34
+  combine tasks done       13.82   32.26   32.51 |    4.59
+  wo_a weights in smem     16.64   32.26   32.51 |    0.11
+  wo_a input ready         32.77   32.77   33.02 |    0.48
+  wo_a tile done           37.63   37.89   38.02 |    4.84
+  all of z ready           38.40   38.66   39.42 |    0.88
+  wo_b weights in smem     41.47   41.98   42.24 |    3.31
+  end                      44.54   44.54   45.57 |    2.61
+== graph layer10_pid25420.npy
+layer10_pid25420.npy: 400 launches, SM 1869 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.40
+  front: qkv tiles done     2.30   11.52   11.78 |   10.68
+  front: q tiles done      19.46   20.22   23.04 |    8.44
+  MLA: task start          21.76   22.02   22.02 |    1.66
+  MLA: key indices set     22.02   22.02   22.27 |    0.03
+  MLA: SWA record ready    22.78   22.91   23.04 |    0.87
+  MLA: gather issued       25.60   25.60   25.60 |    2.82
+  MLA: gather converted    29.44   29.44   29.44 |    4.07
+  MLA: Q tiles ready       29.70   29.70   29.70 |    0.25
+  MLA: Q loaded            30.98   30.98   31.23 |    1.48
+  MLA: KV gathered         32.00   32.00   32.00 |    0.96
+  MLA: QK done             33.02   33.28   33.28 |    0.94
+  MLA: PV done             34.30   34.30   34.30 |    0.97
+  MLA: partials stored     36.61   36.86   37.63 |    2.56
+  MLA tasks done           19.71   20.48   38.91 |    0.27
+  combine: inputs ready    38.14   38.91   39.42 |   19.19
+  combine tasks done       37.89   44.54   44.80 |    5.76
+  wo_a weights in smem     39.42   44.54   44.80 |    0.11
+  wo_a input ready         44.80   45.06   45.31 |    0.47
+  wo_a tile done           50.18   50.43   50.69 |    5.32
+  all of z ready           50.94   51.46   52.22 |    0.88
+  wo_b weights in smem     53.76   54.53   55.04 |    3.38
+  end                      57.09   57.09   58.11 |    2.68
+== graph layer10_pid25421.npy
+layer10_pid25421.npy: 400 launches, SM 1866 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.66
+  front: qkv tiles done     2.30   11.52   11.78 |   10.68
+  front: q tiles done      19.71   20.22   23.04 |    8.45
+  MLA: task start          22.02   22.02   22.27 |    1.65
+  MLA: key indices set     22.02   22.02   22.27 |    0.03
+  MLA: SWA record ready    23.04   23.04   23.04 |    0.91
+  MLA: gather issued       25.60   25.60   25.60 |    2.83
+  MLA: gather converted    29.44   29.44   29.70 |    4.05
+  MLA: Q tiles ready       29.70   29.70   29.95 |    0.25
+  MLA: Q loaded            30.98   31.23   31.23 |    1.50
+  MLA: KV gathered         32.00   32.26   32.26 |    0.96
+  MLA: QK done             33.28   33.28   33.28 |    0.94
+  MLA: PV done             34.30   34.30   34.30 |    0.96
+  MLA: partials stored     36.61   36.99   37.63 |    2.58
+  MLA tasks done           19.97   20.74   38.91 |    0.27
+  combine: inputs ready    38.40   38.91   39.68 |   19.22
+  combine tasks done       37.89   44.54   44.80 |    5.78
+  wo_a weights in smem     39.68   44.54   44.80 |    0.11
+  wo_a input ready         45.06   45.06   45.31 |    0.48
+  wo_a tile done           50.43   50.43   50.69 |    5.31
+  all of z ready           51.20   51.46   52.22 |    0.88
+  wo_b weights in smem     54.02   54.53   55.04 |    3.40
+  end                      57.34   57.34   58.11 |    2.71
+== graph layer10_pid25422.npy
+layer10_pid25422.npy: 400 launches, SM 1867 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    6.40
+  front: qkv tiles done     2.30   11.52   11.78 |   10.66
+  front: q tiles done      19.46   20.22   23.04 |    8.45
+  MLA: task start          21.76   21.82   22.02 |    1.68
+  MLA: key indices set     22.02   22.02   22.27 |    0.03
+  MLA: SWA record ready    22.78   22.98   23.04 |    0.86
+  MLA: gather issued       25.60   25.60   25.60 |    2.83
+  MLA: gather converted    29.44   29.44   29.44 |    4.04
+  MLA: Q tiles ready       29.70   29.70   29.70 |    0.25
+  MLA: Q loaded            30.98   30.98   31.23 |    1.48
+  MLA: KV gathered         32.00   32.00   32.00 |    0.96
+  MLA: QK done             33.02   33.02   33.28 |    0.93
+  MLA: PV done             34.05   34.30   34.30 |    0.95
+  MLA: partials stored     36.35   36.86   37.63 |    2.57
+  MLA tasks done           19.71   20.48   38.91 |    0.27
+  combine: inputs ready    38.14   38.66   39.42 |   19.16
+  combine tasks done       37.89   44.29   44.54 |    5.82
+  wo_a weights in smem     39.68   44.54   44.80 |    0.11
+  wo_a input ready         44.80   44.80   45.06 |    0.48
+  wo_a tile done           50.18   50.30   50.43 |    5.30
+  all of z ready           50.94   51.20   51.97 |    0.88
+  wo_b weights in smem     53.76   54.40   54.78 |    3.37
+  end                      57.09   57.09   57.98 |    2.70
+== graph layer10_pid25423.npy
+layer10_pid25423.npy: 400 launches, SM 1869 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    6.40
+  front: qkv tiles done     2.30   11.52   11.78 |   10.68
+  front: q tiles done      19.46   20.22   23.04 |    8.45
+  MLA: task start          21.76   22.02   22.02 |    1.66
+  MLA: key indices set     22.02   22.02   22.27 |    0.03
+  MLA: SWA record ready    22.91   23.04   23.04 |    0.90
+  MLA: gather issued       25.60   25.60   25.60 |    2.81
+  MLA: gather converted    29.44   29.44   29.57 |    4.04
+  MLA: Q tiles ready       29.70   29.70   29.70 |    0.25
+  MLA: Q loaded            30.98   30.98   31.23 |    1.49
+  MLA: KV gathered         32.00   32.00   32.13 |    0.96
+  MLA: QK done             33.02   33.28   33.28 |    0.93
+  MLA: PV done             34.30   34.30   34.30 |    0.95
+  MLA: partials stored     36.61   36.86   37.63 |    2.56
+  MLA tasks done           19.71   20.48   38.91 |    0.27
+  combine: inputs ready    38.40   38.91   39.68 |   19.19
+  combine tasks done       37.89   44.54   44.80 |    5.81
+  wo_a weights in smem     39.68   44.54   44.80 |    0.11
+  wo_a input ready         44.80   45.06   45.31 |    0.48
+  wo_a tile done           50.18   50.43   50.69 |    5.30
+  all of z ready           50.94   51.46   52.22 |    0.88
+  wo_b weights in smem     54.02   54.53   55.04 |    3.38
+  end                      57.09   57.09   58.11 |    2.70
+== graph layer24_pid25420.npy
+layer24_pid25420.npy: 400 launches, SM 1910 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    3.84 |    3.90
+  MLA: key indices set      3.07    4.35    4.61 |    0.38
+  MLA: SWA record ready     3.33    4.35    4.61 |    0.18
+  MLA: gather issued        4.35    5.38    5.63 |    0.94
+  MLA: gather converted     7.42    7.42    7.68 |    2.22
+  MLA: Q loaded             7.94    7.94    7.94 |    0.36
+  MLA: KV gathered          8.19    8.19    8.45 |    0.36
+  MLA: QK done              9.22    9.47    9.47 |    0.93
+  MLA: PV done             10.50   10.50   10.50 |    0.92
+  MLA: partials stored     12.80   13.31   14.08 |    2.70
+  MLA tasks done            1.28    1.28   15.10 |    1.24
+  combine: inputs ready    14.85   15.36   15.87 |   14.19
+  combine tasks done       13.57   20.74   20.99 |    5.62
+  wo_a weights in smem     14.34   20.99   21.25 |    0.11
+  wo_a input ready         21.25   21.50   21.50 |    0.50
+  wo_a tile done           26.88   26.88   27.14 |    5.21
+  all of z ready           27.39   27.65   28.67 |    0.84
+  wo_b weights in smem     30.46   30.98   31.36 |    3.37
+  end                      33.54   33.66   34.56 |    2.57
+== graph layer24_pid25421.npy
+layer24_pid25421.npy: 400 launches, SM 1908 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    4.10 |    3.86
+  MLA: key indices set      3.07    4.35    4.61 |    0.38
+  MLA: SWA record ready     3.33    4.35    4.61 |    0.18
+  MLA: gather issued        4.10    5.38    5.63 |    0.93
+  MLA: gather converted     7.42    7.42    7.68 |    2.20
+  MLA: Q loaded             7.68    7.94    7.94 |    0.35
+  MLA: KV gathered          8.19    8.19    8.19 |    0.36
+  MLA: QK done              9.22    9.47    9.47 |    0.93
+  MLA: PV done             10.24   10.50   10.50 |    0.86
+  MLA: partials stored     12.54   13.06   13.82 |    2.67
+  MLA tasks done            1.28    1.28   15.10 |    1.24
+  combine: inputs ready    14.85   15.10   15.62 |   14.16
+  combine tasks done       13.57   20.74   20.99 |    5.63
+  wo_a weights in smem     14.34   20.74   21.25 |    0.11
+  wo_a input ready         21.25   21.25   21.50 |    0.49
+  wo_a tile done           26.62   26.88   26.88 |    5.23
+  all of z ready           27.39   27.65   28.42 |    0.84
+  wo_b weights in smem     30.46   30.98   31.23 |    3.36
+  end                      33.54   33.54   34.56 |    2.59
+== graph layer24_pid25422.npy
+layer24_pid25422.npy: 400 launches, SM 1908 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    4.10 |    3.87
+  MLA: key indices set      3.07    4.35    4.35 |    0.39
+  MLA: SWA record ready     3.33    4.35    4.61 |    0.18
+  MLA: gather issued        4.35    5.38    5.63 |    0.94
+  MLA: gather converted     7.42    7.68    7.68 |    2.24
+  MLA: Q loaded             7.94    7.94    7.94 |    0.36
+  MLA: KV gathered          8.19    8.26    8.45 |    0.36
+  MLA: QK done              9.47    9.47    9.47 |    0.93
+  MLA: PV done             10.50   10.50   10.50 |    0.90
+  MLA: partials stored     12.80   13.31   14.08 |    2.68
+  MLA tasks done            1.28    1.28   15.10 |    1.23
+  combine: inputs ready    14.85   15.36   15.87 |   14.21
+  combine tasks done       13.57   20.99   21.25 |    5.65
+  wo_a weights in smem     14.59   20.99   21.25 |    0.11
+  wo_a input ready         21.50   21.50   21.76 |    0.49
+  wo_a tile done           26.88   26.88   27.14 |    5.19
+  all of z ready           27.39   27.90   28.67 |    0.84
+  wo_b weights in smem     30.46   30.98   31.49 |    3.35
+  end                      33.54   33.79   34.56 |    2.59
+== graph layer24_pid25423.npy
+layer24_pid25423.npy: 400 launches, SM 1910 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    3.84 |    3.84
+  MLA: key indices set      3.07    4.35    4.35 |    0.39
+  MLA: SWA record ready     3.33    4.35    4.61 |    0.18
+  MLA: gather issued        4.22    5.38    5.63 |    0.94
+  MLA: gather converted     7.42    7.42    7.68 |    2.26
+  MLA: Q loaded             7.94    7.94    7.94 |    0.35
+  MLA: KV gathered          8.19    8.19    8.45 |    0.36
+  MLA: QK done              9.22    9.47    9.47 |    0.93
+  MLA: PV done             10.24   10.50   10.50 |    0.88
+  MLA: partials stored     12.80   13.31   14.08 |    2.74
+  MLA tasks done            1.28    1.28   15.10 |    1.24
+  combine: inputs ready    14.85   15.36   15.87 |   14.20
+  combine tasks done       13.57   20.99   21.25 |    5.63
+  wo_a weights in smem     14.34   20.99   21.25 |    0.11
+  wo_a input ready         21.50   21.50   21.76 |    0.49
+  wo_a tile done           26.88   26.88   27.14 |    5.21
+  all of z ready           27.39   27.84   28.67 |    0.84
+  wo_b weights in smem     30.46   30.98   31.23 |    3.35
+  end                      33.54   33.66   34.56 |    2.58
+== graph layer30_pid25420.npy
+layer30_pid25420.npy: 400 launches, SM 1870 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.66
+  front: qkv tiles done     2.05   11.01   11.26 |   10.20
+  front: q tiles done      19.20   19.71   22.27 |    8.40
+  MLA: task start          21.50   21.50   21.76 |    1.66
+  MLA: key indices set     21.50   21.70   21.76 |    0.05
+  MLA: SWA record ready    22.53   22.53   22.53 |    0.91
+  MLA: gather issued       25.09   25.09   25.09 |    2.77
+  MLA: gather converted    28.93   29.18   29.18 |    4.05
+  MLA: Q tiles ready       29.18   29.44   29.44 |    0.25
+  MLA: Q loaded            30.46   30.72   30.72 |    1.49
+  MLA: KV gathered         31.74   31.74   31.74 |    0.96
+  MLA: QK done             32.77   32.77   32.77 |    0.94
+  MLA: PV done             33.79   33.79   34.05 |    0.98
+  MLA: partials stored     36.10   36.61   37.38 |    2.57
+  MLA tasks done           19.46   19.97   38.66 |    0.27
+  combine: inputs ready    37.89   38.40   39.17 |   19.23
+  combine tasks done       37.38   44.03   44.29 |    5.73
+  wo_a weights in smem     39.17   44.03   44.29 |    0.11
+  wo_a input ready         44.54   44.54   44.80 |    0.50
+  wo_a tile done           49.92   49.92   50.18 |    5.26
+  all of z ready           50.69   50.94   51.71 |    0.87
+  wo_b weights in smem     53.50   54.14   54.53 |    3.38
+  end                      56.58   56.58   57.60 |    2.67
+== graph layer30_pid25421.npy
+layer30_pid25421.npy: 400 launches, SM 1868 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.66
+  front: qkv tiles done     2.30   11.01   11.26 |   10.18
+  front: q tiles done      19.20   19.71   22.27 |    8.43
+  MLA: task start          21.50   21.50   21.50 |    1.66
+  MLA: key indices set     21.50   21.76   21.76 |    0.05
+  MLA: SWA record ready    22.53   22.53   22.78 |    0.85
+  MLA: gather issued       25.09   25.09   25.09 |    2.76
+  MLA: gather converted    28.93   29.18   29.18 |    4.05
+  MLA: Q tiles ready       29.18   29.18   29.44 |    0.25
+  MLA: Q loaded            30.46   30.72   30.72 |    1.47
+  MLA: KV gathered         31.49   31.74   31.74 |    0.95
+  MLA: QK done             32.77   32.77   32.77 |    0.93
+  MLA: PV done             33.79   33.79   33.79 |    0.96
+  MLA: partials stored     36.10   36.35   37.12 |    2.57
+  MLA tasks done           19.46   20.22   38.40 |    0.27
+  combine: inputs ready    37.89   38.40   39.17 |   19.17
+  combine tasks done       37.38   44.03   44.29 |    5.74
+  wo_a weights in smem     39.17   44.03   44.29 |    0.11
+  wo_a input ready         44.29   44.54   44.80 |    0.50
+  wo_a tile done           49.92   49.92   50.18 |    5.30
+  all of z ready           50.69   50.94   51.71 |    0.87
+  wo_b weights in smem     53.50   54.02   54.53 |    3.38
+  end                      56.58   56.83   57.60 |    2.68
+== graph layer30_pid25422.npy
+layer30_pid25422.npy: 400 launches, SM 1868 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.66
+  front: qkv tiles done     2.30   11.01   11.52 |   10.27
+  front: q tiles done      19.20   19.71   22.27 |    8.38
+  MLA: task start          21.50   21.50   21.76 |    1.71
+  MLA: key indices set     21.76   21.76   21.76 |    0.06
+  MLA: SWA record ready    22.53   22.53   22.53 |    0.86
+  MLA: gather issued       25.09   25.09   25.09 |    2.78
+  MLA: gather converted    28.93   29.18   29.18 |    4.04
+  MLA: Q tiles ready       29.18   29.44   29.44 |    0.25
+  MLA: Q loaded            30.46   30.72   30.72 |    1.48
+  MLA: KV gathered         31.74   31.74   31.74 |    0.96
+  MLA: QK done             32.77   32.77   32.77 |    0.93
+  MLA: PV done             33.79   33.79   33.79 |    0.97
+  MLA: partials stored     36.10   36.48   37.12 |    2.57
+  MLA tasks done           19.46   20.22   38.40 |    0.27
+  combine: inputs ready    37.89   38.40   38.91 |   19.19
+  combine tasks done       37.38   44.03   44.29 |    5.72
+  wo_a weights in smem     38.91   44.03   44.29 |    0.11
+  wo_a input ready         44.54   44.54   44.80 |    0.50
+  wo_a tile done           49.79   49.92   50.18 |    5.29
+  all of z ready           50.69   50.94   51.71 |    0.87
+  wo_b weights in smem     53.50   54.02   54.53 |    3.38
+  end                      56.58   56.83   57.60 |    2.69
+== graph layer30_pid25423.npy
+layer30_pid25423.npy: 400 launches, SM 1869 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.26    6.66
+  front: qkv tiles done     2.30   11.01   11.26 |   10.23
+  front: q tiles done      18.94   19.71   22.27 |    8.40
+  MLA: task start          21.25   21.50   21.50 |    1.61
+  MLA: key indices set     21.50   21.50   21.76 |    0.05
+  MLA: SWA record ready    22.53   22.53   22.53 |    0.89
+  MLA: gather issued       25.09   25.09   25.09 |    2.77
+  MLA: gather converted    28.93   28.93   29.18 |    4.05
+  MLA: Q tiles ready       29.18   29.18   29.18 |    0.25
+  MLA: Q loaded            30.46   30.72   30.72 |    1.49
+  MLA: KV gathered         31.49   31.74   31.74 |    0.95
+  MLA: QK done             32.77   32.77   32.77 |    0.93
+  MLA: PV done             33.79   33.79   33.79 |    0.96
+  MLA: partials stored     36.10   36.35   37.12 |    2.56
+  MLA tasks done           19.20   19.97   38.40 |    0.27
+  combine: inputs ready    37.89   38.40   38.91 |   19.17
+  combine tasks done       37.38   44.03   44.29 |    5.76
+  wo_a weights in smem     38.91   44.03   44.29 |    0.11
+  wo_a input ready         44.29   44.54   44.80 |    0.50
+  wo_a tile done           49.66   49.92   50.18 |    5.27
+  all of z ready           50.43   50.75   51.46 |    0.86
+  wo_b weights in smem     53.50   54.02   54.53 |    3.38
+  end                      56.58   56.58   57.60 |    2.66
+== graph layer40_pid25420.npy
+layer40_pid25420.npy: 400 launches, SM 1898 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    8.45 |    6.70
+  front: q tiles done      12.54   13.31   17.15 |    6.18
+  MLA: task start          13.57   13.57   13.57 |    0.23
+  MLA: key indices set     13.57   13.57   13.82 |    0.02
+  MLA: SWA record ready    14.08   14.08   14.34 |    0.53
+  MLA: gather issued       14.34   16.38   17.15 |    2.25
+  MLA: gather converted    19.20   19.20   19.20 |    2.71
+  MLA: Q tiles ready       19.46   19.46   19.46 |    0.24
+  MLA: Q loaded            20.99   20.99   20.99 |    1.53
+  MLA: KV gathered         22.02   22.02   22.02 |    1.05
+  MLA: QK done             23.04   23.04   23.04 |    0.92
+  MLA: PV done             24.06   24.06   24.32 |    0.96
+  MLA: partials stored     26.37   26.62   26.62 |    2.27
+  MLA tasks done           13.06   13.82   27.52 |    0.27
+  combine: inputs ready    27.39   27.65   27.90 |   14.22
+  combine tasks done       14.08   32.00   32.26 |    4.48
+  wo_a weights in smem     16.90   32.00   32.26 |    0.11
+  wo_a input ready         32.51   32.51   32.77 |    0.48
+  wo_a tile done           37.63   37.63   37.89 |    4.92
+  all of z ready           38.14   38.66   39.42 |    0.89
+  wo_b weights in smem     41.22   41.92   41.98 |    3.33
+  end                      44.29   44.54   45.31 |    2.53
+== graph layer40_pid25421.npy
+layer40_pid25421.npy: 400 launches, SM 1897 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    8.19 |    6.69
+  front: q tiles done      12.54   13.38   17.15 |    6.18
+  MLA: task start          13.57   13.57   13.57 |    0.23
+  MLA: key indices set     13.57   13.57   13.57 |    0.02
+  MLA: SWA record ready    14.08   14.08   14.34 |    0.50
+  MLA: gather issued       14.34   16.26   16.90 |    2.23
+  MLA: gather converted    19.20   19.20   19.20 |    2.82
+  MLA: Q tiles ready       19.46   19.46   19.46 |    0.24
+  MLA: Q loaded            20.74   20.74   20.99 |    1.54
+  MLA: KV gathered         22.02   22.02   22.02 |    1.08
+  MLA: QK done             23.04   23.04   23.04 |    0.92
+  MLA: PV done             24.06   24.06   24.06 |    0.96
+  MLA: partials stored     26.37   26.37   26.62 |    2.27
+  MLA tasks done           12.80   13.82   27.39 |    0.27
+  combine: inputs ready    27.26   27.39   27.65 |   14.19
+  combine tasks done       13.95   32.00   32.00 |    4.46
+  wo_a weights in smem     16.64   32.00   32.26 |    0.11
+  wo_a input ready         32.26   32.51   32.51 |    0.49
+  wo_a tile done           37.38   37.63   37.89 |    4.94
+  all of z ready           38.14   38.40   39.17 |    0.88
+  wo_b weights in smem     41.22   41.73   41.98 |    3.34
+  end                      44.29   44.29   45.31 |    2.55
+== graph layer40_pid25422.npy
+layer40_pid25422.npy: 400 launches, SM 1896 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.13    0.26
+  front: qkv tiles done     0.51    6.91    8.45 |    6.69
+  front: q tiles done      12.54   13.57   17.15 |    6.20
+  MLA: task start          13.57   13.57   13.57 |    0.23
+  MLA: key indices set     13.57   13.57   13.82 |    0.02
+  MLA: SWA record ready    14.08   14.08   14.34 |    0.51
+  MLA: gather issued       14.34   16.38   16.90 |    2.22
+  MLA: gather converted    19.20   19.20   19.20 |    2.81
+  MLA: Q tiles ready       19.46   19.46   19.46 |    0.24
+  MLA: Q loaded            20.99   20.99   20.99 |    1.54
+  MLA: KV gathered         22.02   22.02   22.02 |    1.04
+  MLA: QK done             23.04   23.04   23.04 |    0.92
+  MLA: PV done             24.06   24.06   24.06 |    0.98
+  MLA: partials stored     26.37   26.62   26.62 |    2.27
+  MLA tasks done           13.06   13.82   27.39 |    0.27
+  combine: inputs ready    27.39   27.58   27.90 |   14.22
+  combine tasks done       14.08   32.00   32.26 |    4.45
+  wo_a weights in smem     16.90   32.00   32.26 |    0.11
+  wo_a input ready         32.51   32.51   32.77 |    0.49
+  wo_a tile done           37.38   37.63   37.89 |    4.95
+  all of z ready           38.14   38.66   39.17 |    0.89
+  wo_b weights in smem     41.22   41.73   41.98 |    3.33
+  end                      44.29   44.29   45.31 |    2.56
+== graph layer40_pid25423.npy
+layer40_pid25423.npy: 400 launches, SM 1898 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    8.45 |    6.68
+  front: q tiles done      12.54   13.44   17.15 |    6.19
+  MLA: task start          13.57   13.57   13.57 |    0.23
+  MLA: key indices set     13.57   13.57   13.57 |    0.02
+  MLA: SWA record ready    14.08   14.08   14.34 |    0.51
+  MLA: gather issued       14.34   16.38   16.90 |    2.24
+  MLA: gather converted    19.20   19.20   19.20 |    2.79
+  MLA: Q tiles ready       19.46   19.46   19.46 |    0.24
+  MLA: Q loaded            20.99   20.99   20.99 |    1.54
+  MLA: KV gathered         22.02   22.02   22.02 |    1.07
+  MLA: QK done             23.04   23.04   23.04 |    0.92
+  MLA: PV done             24.06   24.06   24.06 |    0.98
+  MLA: partials stored     26.37   26.62   26.62 |    2.27
+  MLA tasks done           12.80   13.82   27.65 |    0.27
+  combine: inputs ready    27.39   27.65   27.90 |   14.20
+  combine tasks done       14.08   32.00   32.26 |    4.45
+  wo_a weights in smem     16.90   32.00   32.26 |    0.11
+  wo_a input ready         32.51   32.51   32.77 |    0.48
+  wo_a tile done           37.63   37.63   37.89 |    4.95
+  all of z ready           38.14   38.66   39.42 |    0.88
+  wo_b weights in smem     41.22   41.98   41.98 |    3.33
+  end                      44.29   44.54   45.31 |    2.55
+== nomhc layer10_pid33196.npy
+layer10_pid33196.npy: 400 launches, SM 1880 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.66    9.22 |    6.43
+  front: q tiles done      13.31   14.08   17.92 |    7.27
+  MLA: task start          14.34   14.34   14.59 |    0.23
+  MLA: key indices set     14.34   14.34   14.85 |    0.02
+  MLA: SWA record ready    14.59   14.85   15.62 |    0.35
+  MLA: gather issued       16.64   17.15   17.41 |    2.21
+  MLA: gather converted    19.71   19.97   19.97 |    2.91
+  MLA: Q tiles ready       19.97   19.97   20.22 |    0.25
+  MLA: Q loaded            21.25   21.50   21.50 |    1.45
+  MLA: KV gathered         22.53   22.53   22.53 |    0.95
+  MLA: QK done             23.55   23.55   23.55 |    0.92
+  MLA: PV done             24.58   24.58   24.58 |    0.98
+  MLA: partials stored     26.88   27.39   28.16 |    2.76
+  MLA tasks done           13.82   14.59   29.18 |    0.28
+  combine: inputs ready    29.18   29.44   29.95 |   15.61
+  combine tasks done       28.16   34.82   35.07 |    5.60
+  wo_a weights in smem     29.57   34.82   35.07 |    0.11
+  wo_a input ready         35.07   35.33   35.58 |    0.51
+  wo_a tile done           40.45   40.70   40.96 |    5.28
+  all of z ready           41.22   41.73   42.50 |    0.85
+  wo_b weights in smem     43.78   44.42   45.06 |    2.89
+  end                      47.10   47.10   48.13 |    2.68
+== nomhc layer10_pid33197.npy
+layer10_pid33197.npy: 400 launches, SM 1876 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.66    9.47 |    6.44
+  front: q tiles done      13.31   14.08   18.18 |    7.28
+  MLA: task start          14.34   14.59   14.85 |    0.23
+  MLA: key indices set     14.34   14.59   14.85 |    0.02
+  MLA: SWA record ready    14.59   14.85   15.62 |    0.36
+  MLA: gather issued       16.64   17.15   17.41 |    2.22
+  MLA: gather converted    19.97   19.97   19.97 |    2.93
+  MLA: Q tiles ready       20.22   20.22   20.22 |    0.25
+  MLA: Q loaded            21.50   21.50   21.50 |    1.46
+  MLA: KV gathered         22.53   22.53   22.53 |    0.95
+  MLA: QK done             23.55   23.55   23.55 |    0.92
+  MLA: PV done             24.58   24.83   24.83 |    0.99
+  MLA: partials stored     26.88   27.52   28.16 |    2.73
+  MLA tasks done           13.82   14.59   29.44 |    0.28
+  combine: inputs ready    29.18   29.44   29.95 |   15.66
+  combine tasks done       28.16   34.82   35.07 |    5.59
+  wo_a weights in smem     29.70   35.07   35.33 |    0.11
+  wo_a input ready         35.33   35.33   35.58 |    0.51
+  wo_a tile done           40.70   40.70   40.96 |    5.27
+  all of z ready           41.22   41.73   42.75 |    0.85
+  wo_b weights in smem     44.03   44.42   45.06 |    2.88
+  end                      47.10   47.10   48.13 |    2.70
+== nomhc layer10_pid33198.npy
+layer10_pid33198.npy: 400 launches, SM 1872 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    9.73 |    6.80
+  front: q tiles done      13.57   14.34   18.18 |    7.28
+  MLA: task start          14.59   14.85   15.10 |    0.23
+  MLA: key indices set     14.59   14.85   15.10 |    0.02
+  MLA: SWA record ready    14.85   15.23   16.13 |    0.36
+  MLA: gather issued       16.64   17.41   17.66 |    2.11
+  MLA: gather converted    19.97   20.22   20.22 |    2.93
+  MLA: Q tiles ready       20.22   20.48   20.48 |    0.25
+  MLA: Q loaded            21.50   21.76   21.76 |    1.47
+  MLA: KV gathered         22.78   22.78   22.78 |    0.97
+  MLA: QK done             23.81   23.81   24.06 |    0.92
+  MLA: PV done             25.09   25.09   25.09 |    1.01
+  MLA: partials stored     27.39   27.90   28.42 |    2.75
+  MLA tasks done           14.08   14.85   29.70 |    0.28
+  combine: inputs ready    29.44   29.70   30.21 |   15.69
+  combine tasks done       28.67   35.14   35.33 |    5.65
+  wo_a weights in smem     29.70   35.33   35.58 |    0.11
+  wo_a input ready         35.58   35.84   35.84 |    0.51
+  wo_a tile done           40.96   41.22   41.47 |    5.28
+  all of z ready           41.73   41.98   43.01 |    0.86
+  wo_b weights in smem     44.29   44.80   45.31 |    2.88
+  end                      47.36   47.62   48.38 |    2.71
+== nomhc layer10_pid33199.npy
+layer10_pid33199.npy: 400 launches, SM 1876 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    9.73 |    6.82
+  front: q tiles done      13.57   14.34   18.18 |    7.26
+  MLA: task start          14.59   14.85   15.10 |    0.23
+  MLA: key indices set     14.59   14.85   15.10 |    0.02
+  MLA: SWA record ready    14.85   15.10   15.87 |    0.37
+  MLA: gather issued       16.64   17.28   17.66 |    2.14
+  MLA: gather converted    19.97   19.97   20.22 |    2.91
+  MLA: Q tiles ready       20.22   20.22   20.35 |    0.25
+  MLA: Q loaded            21.50   21.76   21.76 |    1.47
+  MLA: KV gathered         22.78   22.78   22.78 |    0.96
+  MLA: QK done             23.81   23.81   23.81 |    0.92
+  MLA: PV done             24.83   25.09   25.09 |    1.02
+  MLA: partials stored     27.14   27.65   28.42 |    2.75
+  MLA tasks done           14.08   14.85   29.70 |    0.28
+  combine: inputs ready    29.44   29.70   30.21 |   15.61
+  combine tasks done       28.42   35.07   35.33 |    5.62
+  wo_a weights in smem     29.95   35.33   35.33 |    0.11
+  wo_a input ready         35.58   35.58   35.84 |    0.51
+  wo_a tile done           40.96   40.96   41.22 |    5.27
+  all of z ready           41.60   41.98   43.01 |    0.85
+  wo_b weights in smem     44.03   44.80   45.31 |    2.87
+  end                      47.36   47.36   48.38 |    2.71
+== nomhc layer24_pid33196.npy
+layer24_pid33196.npy: 400 launches, SM 1906 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    3.84 |    3.80
+  MLA: key indices set      3.07    4.10    4.35 |    0.38
+  MLA: SWA record ready     3.07    4.35    4.61 |    0.18
+  MLA: gather issued        4.10    5.38    5.63 |    0.94
+  MLA: gather converted     7.42    7.42    7.42 |    2.19
+  MLA: Q loaded             7.68    7.68    7.94 |    0.36
+  MLA: KV gathered          8.19    8.19    8.19 |    0.36
+  MLA: QK done              9.22    9.22    9.34 |    0.94
+  MLA: PV done             10.24   10.50   10.50 |    1.02
+  MLA: partials stored     12.54   13.31   13.82 |    2.62
+  MLA tasks done            1.28    1.28   15.10 |    1.18
+  combine: inputs ready    14.85   15.10   15.62 |   14.27
+  combine tasks done       13.57   20.99   21.25 |    6.09
+  wo_a weights in smem     14.59   21.25   21.50 |    0.11
+  wo_a input ready         21.50   21.50   21.76 |    0.50
+  wo_a tile done           26.88   27.14   27.39 |    5.21
+  all of z ready           27.65   27.90   28.93 |    0.86
+  wo_b weights in smem     30.46   30.98   31.49 |    3.00
+  end                      33.54   33.54   34.56 |    2.64
+== nomhc layer24_pid33197.npy
+layer24_pid33197.npy: 400 launches, SM 1905 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    3.84 |    3.79
+  MLA: key indices set      3.07    4.10    4.35 |    0.38
+  MLA: SWA record ready     3.07    4.35    4.61 |    0.18
+  MLA: gather issued        4.10    5.38    5.63 |    0.94
+  MLA: gather converted     7.42    7.42    7.42 |    2.21
+  MLA: Q loaded             7.68    7.94    7.94 |    0.36
+  MLA: KV gathered          8.19    8.19    8.19 |    0.36
+  MLA: QK done              9.22    9.22    9.47 |    0.93
+  MLA: PV done             10.50   10.50   10.50 |    1.01
+  MLA: partials stored     12.80   13.31   13.82 |    2.60
+  MLA tasks done            1.28    1.28   15.10 |    1.18
+  combine: inputs ready    14.85   15.10   15.62 |   14.30
+  combine tasks done       13.82   21.25   21.50 |    6.15
+  wo_a weights in smem     14.59   21.25   21.50 |    0.11
+  wo_a input ready         21.50   21.76   21.76 |    0.49
+  wo_a tile done           26.88   27.14   27.39 |    5.22
+  all of z ready           27.65   28.16   29.18 |    0.86
+  wo_b weights in smem     30.46   30.98   31.49 |    2.97
+  end                      33.54   33.79   34.56 |    2.65
+== nomhc layer24_pid33198.npy
+layer24_pid33198.npy: 400 launches, SM 1903 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    3.84 |    3.75
+  MLA: key indices set      3.07    4.10    4.35 |    0.38
+  MLA: SWA record ready     3.33    4.35    4.61 |    0.18
+  MLA: gather issued        4.10    5.25    5.63 |    0.93
+  MLA: gather converted     7.42    7.42    7.42 |    2.22
+  MLA: Q loaded             7.68    7.68    7.94 |    0.36
+  MLA: KV gathered          8.19    8.19    8.19 |    0.36
+  MLA: QK done              9.22    9.22    9.22 |    0.93
+  MLA: PV done             10.24   10.50   10.50 |    1.02
+  MLA: partials stored     12.80   13.31   13.82 |    2.62
+  MLA tasks done            1.28    1.28   15.10 |    1.18
+  combine: inputs ready    14.85   15.10   15.62 |   14.31
+  combine tasks done       13.57   20.99   21.25 |    6.11
+  wo_a weights in smem     14.59   21.25   21.50 |    0.11
+  wo_a input ready         21.50   21.76   21.76 |    0.50
+  wo_a tile done           26.88   27.14   27.39 |    5.24
+  all of z ready           27.65   28.16   29.18 |    0.86
+  wo_b weights in smem     30.46   30.98   31.49 |    2.99
+  end                      33.54   33.60   34.56 |    2.65
+== nomhc layer24_pid33199.npy
+layer24_pid33199.npy: 400 launches, SM 1906 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  MLA: task start           3.07    3.84    3.84 |    3.76
+  MLA: key indices set      3.07    4.10    4.35 |    0.37
+  MLA: SWA record ready     3.33    4.35    4.61 |    0.18
+  MLA: gather issued        4.10    5.38    5.63 |    0.93
+  MLA: gather converted     7.42    7.42    7.42 |    2.23
+  MLA: Q loaded             7.68    7.68    7.94 |    0.36
+  MLA: KV gathered          8.19    8.19    8.19 |    0.36
+  MLA: QK done              9.22    9.22    9.22 |    0.93
+  MLA: PV done             10.24   10.50   10.50 |    1.03
+  MLA: partials stored     12.80   13.31   13.82 |    2.61
+  MLA tasks done            1.28    1.28   15.10 |    1.18
+  combine: inputs ready    14.85   15.10   15.62 |   14.28
+  combine tasks done       13.57   20.99   21.25 |    6.13
+  wo_a weights in smem     14.59   21.25   21.50 |    0.11
+  wo_a input ready         21.50   21.76   21.76 |    0.49
+  wo_a tile done           26.88   27.14   27.39 |    5.23
+  all of z ready           27.65   28.16   29.18 |    0.87
+  wo_b weights in smem     30.46   30.98   31.49 |    2.98
+  end                      33.54   33.54   34.56 |    2.65
+== nomhc layer30_pid33196.npy
+layer30_pid33196.npy: 400 launches, SM 1876 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.66    9.47 |    6.50
+  front: q tiles done      13.57   14.34   17.92 |    7.26
+  MLA: task start          14.34   14.59   14.85 |    0.23
+  MLA: key indices set     14.34   14.59   14.85 |    0.02
+  MLA: SWA record ready    14.59   14.85   15.62 |    0.36
+  MLA: gather issued       16.51   17.15   17.41 |    2.13
+  MLA: gather converted    19.71   19.97   19.97 |    2.95
+  MLA: Q tiles ready       19.97   20.22   20.22 |    0.25
+  MLA: Q loaded            21.25   21.50   21.50 |    1.46
+  MLA: KV gathered         22.53   22.53   22.53 |    0.96
+  MLA: QK done             23.55   23.55   23.55 |    0.92
+  MLA: PV done             24.58   24.83   24.83 |    1.02
+  MLA: partials stored     26.88   27.39   28.16 |    2.66
+  MLA tasks done           13.82   14.59   29.44 |    0.28
+  combine: inputs ready    29.18   29.44   29.95 |   15.53
+  combine tasks done       28.16   34.82   35.07 |    5.67
+  wo_a weights in smem     29.95   35.07   35.33 |    0.11
+  wo_a input ready         35.33   35.33   35.58 |    0.50
+  wo_a tile done           40.70   40.96   41.22 |    5.30
+  all of z ready           41.47   41.73   42.75 |    0.85
+  wo_b weights in smem     44.03   44.54   45.31 |    2.91
+  end                      47.10   47.36   48.13 |    2.71
+== nomhc layer30_pid33197.npy
+layer30_pid33197.npy: 400 launches, SM 1873 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.66    9.47 |    6.41
+  front: q tiles done      13.31   14.08   17.92 |    7.26
+  MLA: task start          14.34   14.59   14.85 |    0.23
+  MLA: key indices set     14.34   14.59   14.85 |    0.02
+  MLA: SWA record ready    14.59   14.85   15.62 |    0.37
+  MLA: gather issued       16.38   17.15   17.41 |    2.15
+  MLA: gather converted    19.71   19.97   19.97 |    2.94
+  MLA: Q tiles ready       19.97   19.97   20.22 |    0.25
+  MLA: Q loaded            21.25   21.50   21.50 |    1.46
+  MLA: KV gathered         22.53   22.53   22.53 |    0.96
+  MLA: QK done             23.55   23.55   23.55 |    0.92
+  MLA: PV done             24.58   24.83   24.83 |    1.03
+  MLA: partials stored     26.88   27.39   28.16 |    2.74
+  MLA tasks done           13.82   14.59   29.44 |    0.28
+  combine: inputs ready    29.18   29.44   29.95 |   15.64
+  combine tasks done       28.16   34.82   35.07 |    5.68
+  wo_a weights in smem     29.95   35.07   35.33 |    0.11
+  wo_a input ready         35.33   35.33   35.58 |    0.50
+  wo_a tile done           40.70   40.96   41.22 |    5.33
+  all of z ready           41.47   41.98   42.75 |    0.86
+  wo_b weights in smem     44.03   44.67   45.31 |    2.89
+  end                      47.10   47.36   48.38 |    2.71
+== nomhc layer30_pid33198.npy
+layer30_pid33198.npy: 400 launches, SM 1873 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.66    9.47 |    6.54
+  front: q tiles done      13.31   14.08   17.92 |    7.22
+  MLA: task start          14.34   14.59   14.85 |    0.23
+  MLA: key indices set     14.34   14.59   14.85 |    0.02
+  MLA: SWA record ready    14.59   14.85   15.62 |    0.36
+  MLA: gather issued       16.38   17.02   17.41 |    2.15
+  MLA: gather converted    19.71   19.71   19.71 |    2.93
+  MLA: Q tiles ready       19.97   19.97   19.97 |    0.25
+  MLA: Q loaded            21.25   21.25   21.50 |    1.46
+  MLA: KV gathered         22.27   22.27   22.27 |    0.95
+  MLA: QK done             23.30   23.30   23.55 |    0.92
+  MLA: PV done             24.58   24.58   24.58 |    1.00
+  MLA: partials stored     26.88   27.39   28.16 |    2.63
+  MLA tasks done           13.82   14.59   29.18 |    0.28
+  combine: inputs ready    28.93   29.18   29.95 |   15.54
+  combine tasks done       28.16   34.82   35.07 |    5.68
+  wo_a weights in smem     29.95   34.82   35.07 |    0.11
+  wo_a input ready         35.07   35.33   35.58 |    0.51
+  wo_a tile done           40.45   40.70   40.96 |    5.31
+  all of z ready           41.22   41.73   42.75 |    0.86
+  wo_b weights in smem     43.78   44.42   45.06 |    2.89
+  end                      47.10   47.10   48.13 |    2.72
+== nomhc layer30_pid33199.npy
+layer30_pid33199.npy: 400 launches, SM 1879 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.66    9.22 |    6.53
+  front: q tiles done      13.31   14.08   17.92 |    7.24
+  MLA: task start          14.08   14.34   14.85 |    0.23
+  MLA: key indices set     14.08   14.34   14.85 |    0.02
+  MLA: SWA record ready    14.59   14.85   15.62 |    0.36
+  MLA: gather issued       16.38   16.90   17.41 |    2.13
+  MLA: gather converted    19.71   19.71   19.71 |    2.96
+  MLA: Q tiles ready       19.97   19.97   19.97 |    0.25
+  MLA: Q loaded            21.25   21.25   21.25 |    1.44
+  MLA: KV gathered         22.27   22.27   22.27 |    0.94
+  MLA: QK done             23.30   23.30   23.30 |    0.92
+  MLA: PV done             24.32   24.58   24.58 |    0.97
+  MLA: partials stored     26.62   27.14   27.90 |    2.77
+  MLA tasks done           13.82   14.59   29.18 |    0.28
+  combine: inputs ready    28.93   29.18   29.70 |   15.39
+  combine tasks done       28.16   34.56   34.82 |    5.67
+  wo_a weights in smem     29.70   34.82   35.07 |    0.11
+  wo_a input ready         35.07   35.33   35.33 |    0.49
+  wo_a tile done           40.45   40.70   40.96 |    5.28
+  all of z ready           41.22   41.47   42.50 |    0.84
+  wo_b weights in smem     43.78   44.29   44.80 |    2.88
+  end                      46.85   47.10   47.87 |    2.71
+== nomhc layer40_pid33196.npy
+layer40_pid33196.npy: 400 launches, SM 1896 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    8.45 |    6.74
+  front: q tiles done      12.54   13.57   17.15 |    6.24
+  MLA: task start          13.57   13.82   13.82 |    0.23
+  MLA: key indices set     13.57   13.82   13.82 |    0.02
+  MLA: SWA record ready    14.08   14.34   14.59 |    0.40
+  MLA: gather issued       14.59   16.38   16.90 |    2.06
+  MLA: gather converted    19.20   19.20   19.20 |    3.07
+  MLA: Q tiles ready       19.46   19.46   19.46 |    0.24
+  MLA: Q loaded            20.48   20.48   20.74 |    1.25
+  MLA: KV gathered         21.50   21.50   21.76 |    1.03
+  MLA: QK done             22.78   22.78   22.78 |    0.91
+  MLA: PV done             23.81   23.81   23.81 |    1.02
+  MLA: partials stored     26.11   26.11   26.37 |    2.29
+  MLA tasks done           12.80   13.82   27.14 |    0.27
+  combine: inputs ready    27.14   27.14   27.39 |   13.93
+  combine tasks done       13.57   31.74   32.00 |    4.66
+  wo_a weights in smem     15.87   32.00   32.26 |    0.11
+  wo_a input ready         32.26   32.26   32.51 |    0.55
+  wo_a tile done           37.38   37.63   37.63 |    4.98
+  all of z ready           37.89   38.40   39.42 |    0.84
+  wo_b weights in smem     40.45   40.83   41.22 |    2.56
+  end                      43.52   43.78   44.54 |    2.82
+== nomhc layer40_pid33197.npy
+layer40_pid33197.npy: 400 launches, SM 1894 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    8.19 |    6.74
+  front: q tiles done      12.54   13.57   16.90 |    6.28
+  MLA: task start          13.57   13.82   13.82 |    0.23
+  MLA: key indices set     13.57   13.82   13.82 |    0.02
+  MLA: SWA record ready    14.08   14.34   14.59 |    0.40
+  MLA: gather issued       14.59   16.51   16.90 |    2.09
+  MLA: gather converted    19.20   19.20   19.20 |    3.03
+  MLA: Q tiles ready       19.46   19.46   19.46 |    0.24
+  MLA: Q loaded            20.48   20.74   20.74 |    1.25
+  MLA: KV gathered         21.76   21.76   21.76 |    1.03
+  MLA: QK done             22.78   22.78   22.78 |    0.91
+  MLA: PV done             23.81   24.06   24.06 |    1.02
+  MLA: partials stored     26.11   26.37   26.37 |    2.29
+  MLA tasks done           12.80   13.82   27.14 |    0.27
+  combine: inputs ready    27.14   27.39   27.39 |   13.96
+  combine tasks done       13.82   31.74   32.00 |    4.63
+  wo_a weights in smem     15.87   32.00   32.26 |    0.11
+  wo_a input ready         32.26   32.51   32.51 |    0.55
+  wo_a tile done           37.38   37.63   37.89 |    5.00
+  all of z ready           38.14   38.40   39.42 |    0.83
+  wo_b weights in smem     40.45   40.96   41.47 |    2.56
+  end                      43.78   43.78   44.80 |    2.82
+== nomhc layer40_pid33198.npy
+layer40_pid33198.npy: 400 launches, SM 1890 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    8.19 |    6.75
+  front: q tiles done      12.54   13.57   16.90 |    6.26
+  MLA: task start          13.31   13.57   13.57 |    0.23
+  MLA: key indices set     13.31   13.57   13.57 |    0.02
+  MLA: SWA record ready    13.82   13.82   14.08 |    0.37
+  MLA: gather issued       14.08   15.87   16.38 |    2.05
+  MLA: gather converted    18.94   18.94   18.94 |    3.19
+  MLA: Q tiles ready       19.20   19.20   19.20 |    0.24
+  MLA: Q loaded            20.48   20.48   20.48 |    1.25
+  MLA: KV gathered         21.50   21.50   21.50 |    1.03
+  MLA: QK done             22.53   22.53   22.78 |    0.91
+  MLA: PV done             23.81   23.81   23.81 |    1.04
+  MLA: partials stored     26.11   26.11   26.11 |    2.29
+  MLA tasks done           12.80   13.82   27.14 |    0.27
+  combine: inputs ready    27.14   27.14   27.39 |   13.96
+  combine tasks done       13.57   31.74   32.00 |    4.67
+  wo_a weights in smem     15.87   31.74   32.00 |    0.11
+  wo_a input ready         32.26   32.26   32.51 |    0.56
+  wo_a tile done           37.38   37.38   37.63 |    4.98
+  all of z ready           37.89   38.40   39.17 |    0.84
+  wo_b weights in smem     40.45   40.83   41.22 |    2.56
+  end                      43.52   43.52   44.54 |    2.81
+== nomhc layer40_pid33199.npy
+layer40_pid33199.npy: 400 launches, SM 1896 MHz (us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.51    6.91    8.19 |    6.73
+  front: q tiles done      12.29   13.31   16.64 |    6.20
+  MLA: task start          13.31   13.31   13.57 |    0.23
+  MLA: key indices set     13.31   13.31   13.57 |    0.02
+  MLA: SWA record ready    13.82   13.82   13.82 |    0.38
+  MLA: gather issued       14.08   15.62   16.13 |    2.01
+  MLA: gather converted    18.94   18.94   18.94 |    3.21
+  MLA: Q tiles ready       19.20   19.20   19.20 |    0.24
+  MLA: Q loaded            20.22   20.22   20.48 |    1.25
+  MLA: KV gathered         21.25   21.50   21.50 |    1.02
+  MLA: QK done             22.53   22.53   22.53 |    0.91
+  MLA: PV done             23.55   23.55   23.55 |    1.01
+  MLA: partials stored     25.86   25.86   26.11 |    2.29
+  MLA tasks done           12.80   13.82   26.88 |    0.27
+  combine: inputs ready    26.88   26.88   27.14 |   13.82
+  combine tasks done       13.57   31.49   31.74 |    4.66
+  wo_a weights in smem     15.87   31.74   32.00 |    0.11
+  wo_a input ready         32.00   32.26   32.26 |    0.55
+  wo_a tile done           37.12   37.38   37.63 |    4.99
+  all of z ready           37.89   38.14   39.17 |    0.83
+  wo_b weights in smem     40.19   40.70   40.96 |    2.56
+  end                      43.52   43.52   44.29 |    2.81
