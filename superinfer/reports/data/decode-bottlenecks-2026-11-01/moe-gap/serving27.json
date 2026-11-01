@@ -1,0 +1,203 @@
+{
+ "label": "serving-run27",
+ "devices": {
+  "0": {
+   "median_us": {
+    "w13_ring": 40.62,
+    "w13_act": 34.02,
+    "w2_ring": 31.36,
+    "w2_sum": 12.16
+   },
+   "mean_us": {
+    "w13_ring": 40.67,
+    "w13_act": 34.35,
+    "w2_ring": 31.37,
+    "w2_sum": 12.43
+   },
+   "calls": {
+    "w13_ring": 1080,
+    "w13_act": 1080,
+    "w2_ring": 1080,
+    "w2_sum": 1080
+   },
+   "co_running_us_per_call": {
+    "w13_ring": {
+     "w13_act": 27.17,
+     "humming": 17.41,
+     "mhc_pre_big_fuse_with_norm_til_3...": 13.09,
+     "act_and_mul_kernel": 10.11,
+     "w2_ring": 7.82,
+     "sm90_tf32_hc_prenorm_gemm_impl": 0.45
+    },
+    "w13_act": {
+     "w13_ring": 27.17,
+     "w2_ring": 14.99,
+     "mhc_pre_big_fuse_with_norm_til_3...": 10.43,
+     "act_and_mul_kernel": 9.26,
+     "humming": 6.41,
+     "sm90_tf32_hc_prenorm_gemm_impl": 0.0
+    },
+    "w2_ring": {
+     "w13_act": 14.99,
+     "w2_sum": 7.9,
+     "w13_ring": 7.82,
+     "humming": 5.26,
+     "act_and_mul_kernel": 0.36,
+     "mhc_pre_big_fuse_with_norm_til_3...": 0.09
+    },
+    "w2_sum": {
+     "w2_ring": 7.9,
+     "humming": 0.49
+    }
+   }
+  },
+  "1": {
+   "median_us": {
+    "w13_ring": 40.77,
+    "w13_act": 34.34,
+    "w2_ring": 31.33,
+    "w2_sum": 12.16
+   },
+   "mean_us": {
+    "w13_ring": 40.77,
+    "w13_act": 34.59,
+    "w2_ring": 31.34,
+    "w2_sum": 12.44
+   },
+   "calls": {
+    "w13_ring": 1080,
+    "w13_act": 1080,
+    "w2_ring": 1080,
+    "w2_sum": 1080
+   },
+   "co_running_us_per_call": {
+    "w13_ring": {
+     "w13_act": 27.39,
+     "humming": 17.51,
+     "mhc_pre_big_fuse_with_norm_til_3...": 13.41,
+     "act_and_mul_kernel": 10.36,
+     "w2_ring": 7.74,
+     "sm90_tf32_hc_prenorm_gemm_impl": 0.43
+    },
+    "w13_act": {
+     "w13_ring": 27.39,
+     "w2_ring": 14.94,
+     "mhc_pre_big_fuse_with_norm_til_3...": 10.93,
+     "act_and_mul_kernel": 9.65,
+     "humming": 6.5
+    },
+    "w2_ring": {
+     "w13_act": 14.94,
+     "w2_sum": 7.91,
+     "w13_ring": 7.74,
+     "humming": 5.17,
+     "act_and_mul_kernel": 0.28,
+     "mhc_pre_big_fuse_with_norm_til_3...": 0.07
+    },
+    "w2_sum": {
+     "w2_ring": 7.91,
+     "humming": 0.39,
+     "vectorized_elementwise_kernel": 0.0
+    }
+   }
+  },
+  "2": {
+   "median_us": {
+    "w13_ring": 40.9,
+    "w13_act": 34.05,
+    "w2_ring": 31.33,
+    "w2_sum": 12.29
+   },
+   "mean_us": {
+    "w13_ring": 40.81,
+    "w13_act": 34.19,
+    "w2_ring": 31.29,
+    "w2_sum": 12.48
+   },
+   "calls": {
+    "w13_ring": 1080,
+    "w13_act": 1080,
+    "w2_ring": 1080,
+    "w2_sum": 1080
+   },
+   "co_running_us_per_call": {
+    "w13_ring": {
+     "w13_act": 27.19,
+     "humming": 17.54,
+     "mhc_pre_big_fuse_with_norm_til_3...": 13.42,
+     "act_and_mul_kernel": 10.47,
+     "w2_ring": 7.83,
+     "sm90_tf32_hc_prenorm_gemm_impl": 0.42
+    },
+    "w13_act": {
+     "w13_ring": 27.19,
+     "w2_ring": 14.83,
+     "mhc_pre_big_fuse_with_norm_til_3...": 10.86,
+     "act_and_mul_kernel": 9.64,
+     "humming": 6.4
+    },
+    "w2_ring": {
+     "w13_act": 14.83,
+     "w2_sum": 7.94,
+     "w13_ring": 7.83,
+     "humming": 5.17,
+     "act_and_mul_kernel": 0.36,
+     "mhc_pre_big_fuse_with_norm_til_3...": 0.06
+    },
+    "w2_sum": {
+     "w2_ring": 7.94,
+     "humming": 0.5
+    }
+   }
+  },
+  "3": {
+   "median_us": {
+    "w13_ring": 40.8,
+    "w13_act": 34.24,
+    "w2_ring": 31.28,
+    "w2_sum": 12.19
+   },
+   "mean_us": {
+    "w13_ring": 40.75,
+    "w13_act": 34.4,
+    "w2_ring": 31.16,
+    "w2_sum": 12.46
+   },
+   "calls": {
+    "w13_ring": 1080,
+    "w13_act": 1080,
+    "w2_ring": 1080,
+    "w2_sum": 1080
+   },
+   "co_running_us_per_call": {
+    "w13_ring": {
+     "w13_act": 27.28,
+     "humming": 17.41,
+     "mhc_pre_big_fuse_with_norm_til_3...": 13.29,
+     "act_and_mul_kernel": 10.49,
+     "w2_ring": 7.66,
+     "sm90_tf32_hc_prenorm_gemm_impl": 0.45
+    },
+    "w13_act": {
+     "w13_ring": 27.28,
+     "w2_ring": 14.77,
+     "mhc_pre_big_fuse_with_norm_til_3...": 10.63,
+     "act_and_mul_kernel": 9.67,
+     "humming": 6.5
+    },
+    "w2_ring": {
+     "w13_act": 14.77,
+     "w2_sum": 7.93,
+     "w13_ring": 7.66,
+     "humming": 5.2,
+     "act_and_mul_kernel": 0.31,
+     "mhc_pre_big_fuse_with_norm_til_3...": 0.06
+    },
+    "w2_sum": {
+     "w2_ring": 7.93,
+     "humming": 0.43
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,51 @@
+{
+ "label": "harness-run23-n0",
+ "devices": {
+  "0": {
+   "median_us": {
+    "w13_ring": 38.64,
+    "w13_act": 36.32,
+    "w2_ring": 25.78,
+    "w2_sum": 10.98
+   },
+   "mean_us": {
+    "w13_ring": 38.31,
+    "w13_act": 36.4,
+    "w2_ring": 26.06,
+    "w2_sum": 11.11
+   },
+   "calls": {
+    "w13_ring": 440,
+    "w13_act": 440,
+    "w2_ring": 440,
+    "w2_sum": 440
+   },
+   "co_running_us_per_call": {
+    "w13_ring": {
+     "w13_act": 28.91,
+     "humming": 12.97,
+     "act_and_mul_kernel": 4.09,
+     "w2_ring": 3.79
+    },
+    "w13_act": {
+     "w13_ring": 28.91,
+     "w2_ring": 11.27,
+     "humming": 6.53,
+     "act_and_mul_kernel": 3.81
+    },
+    "w2_ring": {
+     "w13_act": 11.27,
+     "w2_sum": 6.44,
+     "humming": 5.81,
+     "w13_ring": 3.79,
+     "act_and_mul_kernel": 0.35
+    },
+    "w2_sum": {
+     "w2_ring": 6.44,
+     "humming": 0.33,
+     "vectorized_elementwise_kernel": 0.02
+    }
+   }
+  }
+ }
+}

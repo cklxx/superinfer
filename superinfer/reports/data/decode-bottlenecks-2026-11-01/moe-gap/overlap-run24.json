@@ -1,0 +1,26 @@
+{
+ "label": "MEASURED run24-serving",
+ "graph": 3086,
+ "device": 0,
+ "moe_layers": 2400,
+ "moe_credited_us_per_layer": 77.826,
+ "split_us_per_layer": {
+  "moe | alone": 58.165,
+  "moe | ar+mhc": 13.03,
+  "moe | ar+mhc+routers": 6.456,
+  "moe | routers": 0.175
+ },
+ "single_kernel_moe_time_us_per_layer": {
+  "w2_ring": 8.067,
+  "w2_sum": 4.452,
+  "vectorized_elementwise_kernel": 1.513,
+  "w13_ring": 0.573,
+  "humming": 0.202
+ },
+ "co_running_lower_priority_us_per_layer": {
+  "mhc_pre_big_fuse_with_norm_til_1...": 11.286,
+  "sm90_tf32_hc_prenorm_gemm_impl": 8.201,
+  "_dsv4_topk_kernel": 4.453,
+  "kernel_cutlass_kernel_vllmmode_4...": 2.179
+ }
+}

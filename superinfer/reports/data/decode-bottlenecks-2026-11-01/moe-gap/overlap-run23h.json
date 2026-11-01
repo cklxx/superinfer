@@ -1,0 +1,21 @@
+{
+ "label": "MEASURED run23-harness",
+ "graph": 2,
+ "device": 0,
+ "moe_layers": 400,
+ "moe_credited_us_per_layer": 69.202,
+ "split_us_per_layer": {
+  "moe | alone": 69.132,
+  "moe | other": 0.07
+ },
+ "single_kernel_moe_time_us_per_layer": {
+  "w2_ring": 8.175,
+  "w2_sum": 4.448,
+  "humming": 1.854,
+  "vectorized_elementwise_kernel": 1.546,
+  "w13_ring": 0.014
+ },
+ "co_running_lower_priority_us_per_layer": {
+  "vectorized_elementwise_kernel": 0.07
+ }
+}
