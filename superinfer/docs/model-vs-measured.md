@@ -1,0 +1,50 @@
+# MODEL vs MEASURED ledger
+
+This file lists every prediction that an H200 measurement later confirmed or refuted, and why the prediction missed. Add a row whenever a MODEL, harness or proxy number meets an H200 serving or end-to-end number. Never delete a row. The rules behind the predictions are in [optimization-rules.md](optimization-rules.md) and [verification-protocol.md](verification-protocol.md). The full outcome for each lever is in the [optimization log](optimization-log.md).
+
+## Held
+
+| Date | Prediction | Measured | Source |
+| --- | --- | --- | --- |
+| 11-01 | Boundary poll wait [150, 330] µs/step (record 1) | 207.8 µs/step, CI [204.4, 211.2] | run 26; `kernels/boundary_wait/CLAIMS.md` |
+| 11-01 | Sharded Markov head saves [106, 194] µs/step (record 2) | +98.6 net, CI [98.4, 98.8], just below L | run 25; `kernels/draft_markov/CLAIMS.md` |
+| 11-01 | Serving-vs-harness MoE gap at matched routes, [70, 270] µs/step | 170.5, CI [157.4, 183.5] | run 27 route replay |
+| 11-01 | No padding experts at batch 1 (FULL graphs at multiples of 6) | raw D = valid D on all 561 steps | run 26 route probe |
+| 11-01 | Indexer key length L = ISL + generated | within 8 tokens on 17 request segments | run 26 length probe |
+
+## Missed
+
+| Date | Prediction | Measured | Cause of the miss | Cause class |
+| --- | --- | --- | --- | --- |
+| 10-29 | Fused all-reduce + mHC: MODEL e2e gain | +2.6% e2e, about 37% of MODEL | the MODEL priced the boundary as removable bandwidth; the real cost is per-boundary latency and rank wait (later MEASURED at 207.8 µs/step, run 26) | latency not bandwidth |
+| 10-29 | V4.1 TP4 step floor 2.61 ms (bytes bound, 4.04 TB/s) | 8.2 ms step | every block is serial latency or partial bandwidth; the floor was a roofline, not an achievable target, and was retired as a target | latency not bandwidth |
+| 10-28 | Task timings from warm harnesses | MoE/linear weight latency hidden | warm L2 hid the weight fetch; harnesses now flush L2 (96 MB) before each timed launch | cache state |
+| 10-29 | 4070 SM-starved proxy ranks variants like H200 | ratio reproduced (1.56 vs 1.59), ranking inverted | different SM count, L2 and clocks; the proxy is plumbing only | proxy hardware |
+| 10-30 | Indexer select fix saves 9–16 µs (4070) | +7 µs slower on H200 | issue-bound on H200, not on the 4070 | proxy hardware |
+| 10-30 | In-launch indexer (#478) faster in the harness | e2e flat, 401.2 vs 401.6 | it loses below 262K ISL; the load's length mix cancels the long-context gain | workload mix |
+| 10-30 | Persistent pipeline: a resident ring removes launch cost | +23.6 µs/layer | the resident ring holds SMs that other phases need | co-residency |
+| 10-30 | Shared expert after W13 overlaps | 75.0 vs 70.8 µs/layer, a loss | w2_ring holds the SMs, so the shared expert serializes | co-residency |
+| 10-30 | Cooperative router faster than stock | 11.5 vs 9.85 µs | grid-wide sync cost at 1 row | latency not bandwidth |
+| 10-30 | Real-trace tok/s should match synthetic | 367 vs 413 p50 | per-request AL variance on short requests; step time was equal | workload mix |
+| 10-30 | TP4 step is host-bound ("host 6–8 ms ahead") | withdrawn | trace parser joined CUDA correlation ids across processes | tool bug |
+| 10-30 | Ring stream bytes TB/s | 1.11× low before the fix | double padding discount in the stamps tool | tool bug |
+| 10-31 | Early W2 start: W2 co-resides with act CTAs | −16.3 µs/layer, outside [L, U] | act CTAs (576 × 80 regs) block W2 residency under PDL; co-residency was computed, not measured | co-residency |
+| 10-31 | Indexer device pick: step gain carries to e2e | miss at step → e2e (+0.8% time per draft, ratio 0.982) | the gain did not survive serving; parked | serving ≠ harness |
+| 11-01 | C1i candidate-only scoring saves ~180 µs/step | 17.6 µs/step | kernel time taken from a memset-flushed, older-select harness (43 vs 67 µs); chain priced from serving at an unrecorded length (88.7 vs 53–94 µs) | wrong inputs |
+| 11-01 | Index logits read K 6× (≤194 µs saving) | impossible: 6× would need 7.31 TB/s | the hypothesis was never checked against peak bandwidth | missing sanity check |
+| 11-01 | Serving MoE 4.2 µs/layer slower than the harness at the same routes | accounting: 7.8 µs/layer of pre-route shared-expert time counted in serving | the occupancy rule credited co-running work to MoE; routes-ready → join matches the harness | accounting |
+| 11-01 | Layer-20 decode top-k visible on the synthetic gate (~1.1%, MODEL from 93 µs/step) | 431.6 vs 431.6 unpaired (runs 27/28) | open: unpaired noise, or a load whose steps don't hit the long path; run 29 pairs it | open |
+| 11-01 | Probe/warm-up behaviour from source reading | runs 25–26 lost phases | temperature 0.6 disables the post-forward graph; agentx requires ≥900 s; MRV1 vs MRV2 runner; two CUPTI copies; `info_once` prints on one rank | platform facts |
+
+## Why the machine is still needed
+
+The misses fall into a few classes:
+
+- **Cache and memory state.** L2 hits, cold vs warm weights, and how much of one kernel's working set survives the previous kernel. These depend on the exact sequence on the device.
+- **Co-residency.** Which CTAs fit on an SM alongside which others, under PDL and carveouts. Register and shared-memory arithmetic got this wrong twice.
+- **Latency, not bandwidth.** Serial chains, grid syncs and per-boundary polls. A bytes model bounds them from below, but it cannot price them.
+- **Workload mix.** Distinct experts, context lengths and per-request AL come from the real load, not from formulas.
+- **Proxy hardware.** The 4070 reproduces ratios but inverts rankings.
+- **Tool bugs and platform facts.** These are found only by running.
+
+The estimates still do the screening. Every lever is sized first, and nothing under 2% is built. The machine is used for the inputs a model can't know and for the final check.
