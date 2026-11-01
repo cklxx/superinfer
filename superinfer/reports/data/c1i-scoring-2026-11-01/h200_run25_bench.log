@@ -1,0 +1,6 @@
+MEASURED L=70000: chain p10/p50/p90 52.67/53.12/53.82 us | kernel 62.18/66.59/67.71 us | saved p50 -13.47 us  SET FAIL ['chain row 0: set differs beyond the band']
+MEASURED L=100000: chain p10/p50/p90 59.62/60.06/60.67 us | kernel 63.42/67.55/68.70 us | saved p50 -7.49 us  sets ok
+MEASURED L=161000: chain p10/p50/p90 68.22/69.09/70.53 us | kernel 63.26/67.49/68.54 us | saved p50 1.60 us  sets ok
+MEASURED L=360000: chain p10/p50/p90 93.57/94.21/95.04 us | kernel 64.06/68.03/69.15 us | saved p50 26.18 us  sets ok
+C1I-SCORING REJECTED: step-weighted saving 4.40 us a layer (MODEL weights, bound 42.5), x4 = 17.6 us/step
+BENCH-C1I FAIL (sets)

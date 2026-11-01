@@ -172,3 +172,25 @@ Evidence: `../../reports/data/attn-weight-issue-2026-11-01/`. Candidate − base
 On REJECTED, the alignment gap (a) in `indexer-v41-alignment.md` closes as STOP.
 
 **Raw evidence to keep:** `bench.log`, `mutant.log`, the pack sha (a13c040a) and the 4070 plumbing logs (`../../reports/data/c1i-scoring-2026-11-01/`, `--logits torch`, no timing claim).
+
+**Result (run 25, 1×H200, 2026-11-01): REJECTED. A step-weighted 4.4 µs a layer (17.6 µs/step), against the 42.5 bound. Gap (a) closes as STOP.**
+
+Evidence: `../../reports/data/c1i-scoring-2026-11-01/h200_run25_{bench,mutant}.log`. p50 µs, MEASURED:
+
+| L | Chain | Kernel | Saved |
+| --- | --- | --- | --- |
+| 70K | 53.12 | 66.59 | −13.47 |
+| 100K | 60.06 | 67.55 | −7.49 |
+| 161K | 69.09 | 67.49 | +1.60 |
+| 360K | 94.21 | 68.03 | +26.18 |
+
+- **Where the MODEL missed:** both inputs were wrong.
+    - The kernel is about 67 µs with a read flush, not the 43–48 assumed from run 14's memset-flushed M1. That M1 was also an older select (job 22 measured that select fix +7 µs slower on H200).
+    - The chain alone is 53–94 µs, below run 24's in-serving 88.7, which was at an unrecorded L.
+    - The crossover is about 155K, so only the over-256K band (27.7% of steps) gains.
+- **Mutant:** rejected (`--mutant`, no mask: non-candidate picks in every row).
+- **Set check at 70K, chain row 0, "set differs beyond the band":** most likely near-tie noise in DeepGEMM's FP8 logits, not a semantic difference.
+    - The failure is not a non-candidate, a future position or wrong padding. It is 1 row of 24 in the run. All other lengths and rows pass.
+    - The band (1e-5 × the row's max |logit|) was set for our kernel's exact f16-MMA sums. FP8 tensor-core sums are inexact: 3e-4 × the row max for e4m3 `mma.sync` (MEASURED on the 4070, #463). Hopper's FP8 accumulation is also documented as limited, about 14 bits (EXTERNAL, DeepSeek-V3 report, §3.3.2).
+    - Not proven: the log does not print the boundary margin.
+- **Why no lever follows:** the chain's step-weighted cost is about 72 µs a layer. To clear the bound, a replacement must do the 6-row candidate top 512 in ≤ 30 µs. Ours takes about 67, and its select alone takes 18–20 (run 14). No demonstrated or named change gets there, so this is STOP (optimization-rules §2.5).
