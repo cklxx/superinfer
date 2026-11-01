@@ -1,0 +1,161 @@
+{
+ "label": "MEASURED serving-run27",
+ "devices": {
+  "0": {
+   "layers": 1080,
+   "w13_ring start - anchor": {
+    "median": 0.61,
+    "mean": 0.61
+   },
+   "w13_ring end - prev end": {
+    "median": 41.23,
+    "mean": 41.28
+   },
+   "w13_act end - prev end": {
+    "median": 6.5,
+    "mean": 7.17
+   },
+   "w2_ring end - prev end": {
+    "median": 16.06,
+    "mean": 16.38
+   },
+   "w2_sum end - prev end": {
+    "median": 4.48,
+    "mean": 4.53
+   },
+   "add end - prev end": {
+    "median": 1.89,
+    "mean": 1.89
+   },
+   "anchor -> add end": {
+    "median": 70.74,
+    "mean": 71.26
+   },
+   "w13_ring dur": {
+    "median": 40.62,
+    "mean": 40.67
+   },
+   "w2_ring start - w13_act start": {
+    "median": 19.04,
+    "mean": 19.36
+   }
+  },
+  "1": {
+   "layers": 1080,
+   "w13_ring start - anchor": {
+    "median": 0.61,
+    "mean": 0.61
+   },
+   "w13_ring end - prev end": {
+    "median": 41.41,
+    "mean": 41.38
+   },
+   "w13_act end - prev end": {
+    "median": 6.5,
+    "mean": 7.2
+   },
+   "w2_ring end - prev end": {
+    "median": 16.16,
+    "mean": 16.4
+   },
+   "w2_sum end - prev end": {
+    "median": 4.48,
+    "mean": 4.53
+   },
+   "add end - prev end": {
+    "median": 1.92,
+    "mean": 1.93
+   },
+   "anchor -> add end": {
+    "median": 71.06,
+    "mean": 71.45
+   },
+   "w13_ring dur": {
+    "median": 40.77,
+    "mean": 40.77
+   },
+   "w2_ring start - w13_act start": {
+    "median": 19.09,
+    "mean": 19.65
+   }
+  },
+  "2": {
+   "layers": 1080,
+   "w13_ring start - anchor": {
+    "median": 0.61,
+    "mean": 0.61
+   },
+   "w13_ring end - prev end": {
+    "median": 41.47,
+    "mean": 41.42
+   },
+   "w13_act end - prev end": {
+    "median": 6.43,
+    "mean": 7.0
+   },
+   "w2_ring end - prev end": {
+    "median": 16.13,
+    "mean": 16.45
+   },
+   "w2_sum end - prev end": {
+    "median": 4.51,
+    "mean": 4.54
+   },
+   "add end - prev end": {
+    "median": 1.92,
+    "mean": 1.93
+   },
+   "anchor -> add end": {
+    "median": 70.91,
+    "mean": 71.33
+   },
+   "w13_ring dur": {
+    "median": 40.9,
+    "mean": 40.81
+   },
+   "w2_ring start - w13_act start": {
+    "median": 18.85,
+    "mean": 19.36
+   }
+  },
+  "3": {
+   "layers": 1080,
+   "w13_ring start - anchor": {
+    "median": 0.61,
+    "mean": 0.61
+   },
+   "w13_ring end - prev end": {
+    "median": 41.34,
+    "mean": 41.36
+   },
+   "w13_act end - prev end": {
+    "median": 6.53,
+    "mean": 7.12
+   },
+   "w2_ring end - prev end": {
+    "median": 16.13,
+    "mean": 16.38
+   },
+   "w2_sum end - prev end": {
+    "median": 4.48,
+    "mean": 4.53
+   },
+   "add end - prev end": {
+    "median": 1.92,
+    "mean": 1.93
+   },
+   "anchor -> add end": {
+    "median": 70.91,
+    "mean": 71.31
+   },
+   "w13_ring dur": {
+    "median": 40.8,
+    "mean": 40.75
+   },
+   "w2_ring start - w13_act start": {
+    "median": 19.25,
+    "mean": 19.62
+   }
+  }
+ }
+}

@@ -1,0 +1,44 @@
+{
+ "label": "MEASURED harness-run23",
+ "devices": {
+  "0": {
+   "layers": 400,
+   "w13_ring start - anchor": {
+    "median": 1.95,
+    "mean": 1.96
+   },
+   "w13_ring end - prev end": {
+    "median": 40.77,
+    "mean": 40.95
+   },
+   "w13_act end - prev end": {
+    "median": 7.15,
+    "mean": 7.47
+   },
+   "w2_ring end - prev end": {
+    "median": 14.61,
+    "mean": 14.75
+   },
+   "w2_sum end - prev end": {
+    "median": 4.51,
+    "mean": 4.52
+   },
+   "add end - prev end": {
+    "median": 1.66,
+    "mean": 1.66
+   },
+   "anchor -> add end": {
+    "median": 69.06,
+    "mean": 69.36
+   },
+   "w13_ring dur": {
+    "median": 38.82,
+    "mean": 38.99
+   },
+   "w2_ring start - w13_act start": {
+    "median": 25.22,
+    "mean": 25.25
+   }
+  }
+ }
+}

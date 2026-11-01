@@ -1,0 +1,1 @@
+E2E-DEFAULTS MEASURED tok/s/user p50=431.6 avg=417.7 AL median=3.51 over 90 windows (defaults, synthetic AL 3.51 spec, agentx conc1 900 s; /workspace/out/e2e/aiperf_artifacts/profile_export_aiperf.json)
