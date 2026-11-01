@@ -1,0 +1,25 @@
+ratio 2 MEASURED timeline (5 launches, flush read, early_weights 0, front 1, mhc 1, NVIDIA H200; us, median over launches)
+  mark                     first  median    last | per-CTA since prev
+  start                     0.00    0.00    0.26
+  front: qkv tiles done     0.77    7.17   12.54 |    6.91
+  front: q tiles done      13.31   14.08   17.66 |    6.71
+  MLA: key indices set     15.62   15.62   15.87 |    1.35
+  MLA: KV gathered         24.32   24.32   24.58 |    9.25
+  MLA: QK done             25.34   25.34   25.60 |    0.89
+  MLA: PV done             26.37   26.37   26.62 |    0.88
+  MLA: partials stored     28.42   28.93   29.95 |    2.33
+  MLA tasks done           13.82   14.34   30.98 |    0.32
+  combine: inputs ready    29.95   30.72   31.23 |   16.92
+  combine tasks done       29.95   35.33   35.58 |    4.30
+  wo_a weights in smem     31.49   35.46   35.58 |    0.11
+  wo_a input ready         35.84   35.84   36.10 |    0.41
+  wo_a tile done           40.96   41.22   41.47 |    5.24
+  all of z ready           41.73   42.24   43.01 |    0.83
+  wo_b weights in smem     44.54   45.06   45.31 |    2.92
+  end                      47.36   47.36   48.38 |    2.36
+  MLA tasks, the 60 CTAs running them: min / median / max 15.36 / 15.62 / 16.90
+MEASURED ratio 2 ctx 32768: mla vs reference 1.02e-02 (FAIL); unmarked launch p10/p50/p90 54.56/54.85/59.90 us (5 graph replays, flush read, NVIDIA H200)
+MEASURED ratio 2 ctx 32768 stages, us (share of span, 95% CI), 5 marked launches: front 17.66 (37% [36, 37]) | MLA 13.57 (28% [27, 28]) | combine 4.35 (9% [9, 10]) | wo_a 5.89 (12% [12, 13]) | wo_b 6.91 (14% [14, 15]) | span 48.38
+MEASURED ratio 2 ctx 32768 LATENCY rows: A 14.08 | B+C+D 17.66 | E+F 13.06
+ATTN-STAGES ratio 2 ctx 32768: dominant front 37% of span 48.38 us
+ATTN-STAGES FAIL (outputs vs reference); peak 0.3 GiB

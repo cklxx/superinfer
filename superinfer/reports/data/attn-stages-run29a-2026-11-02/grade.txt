@@ -1,0 +1,20 @@
+ratio 2 ctx 32768 unmarked p50 55.78
+ratio 2 ctx 136000 unmarked p50 54.91
+ratio 2 ctx 340000 unmarked p50 54.91
+ratio 1 ctx 32768 unmarked p50 54.88
+ratio 1 ctx 136000 unmarked p50 54.66
+ratio 1 ctx 340000 unmarked p50 55.17
+ratio 2 ctx 32768 front 38.9% MLA 25.3% span 48.64
+ratio 2 ctx 136000 front 36.7% MLA 27.5% span 50.18
+ratio 2 ctx 340000 front 36.1% MLA 28.4% span 49.66
+ratio 1 ctx 32768 front 36.1% MLA 27.8% span 49.66
+ratio 1 ctx 136000 front 35.7% MLA 28.0% span 49.41
+ratio 1 ctx 340000 front 38.1% MLA 25.8% span 49.66
+ratio 2 8192 400000 logits a 8.75 b 0.1002 R2 0.9886 max|res| 3.00
+ratio 2 32768 400000 logits a 9.72 b 0.0967 R2 0.9874 max|res| 2.56
+ratio 2 32768 340000 logits a 8.71 b 0.1054 R2 0.9979 max|res| 0.67
+ratio 2 top-k p50 [9.44, 12.67, 15.94, 17.38, 18.85, 20.06, 21.57, 22.3, 25.57, 27.71]
+ratio 1 8192 400000 logits a 8.19 b 0.1112 R2 0.9938 max|res| 2.55
+ratio 1 32768 400000 logits a 8.50 b 0.1101 R2 0.9916 max|res| 2.41
+ratio 1 32768 340000 logits a 7.54 b 0.1183 R2 0.9988 max|res| 0.61
+ratio 1 top-k p50 [10.08, 12.26, 15.9, 17.41, 19.1, 20.13, 21.41, 23.01, 26.3, 27.62]

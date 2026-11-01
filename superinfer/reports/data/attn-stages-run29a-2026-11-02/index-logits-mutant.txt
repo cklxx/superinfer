@@ -1,0 +1,3 @@
+MEASURED ratio 2 (32 keys a page) L=8192: logits p10/p50/p90 8.61/8.67/18.34 | top-k p10/p50/p90 9.47/9.70/9.82 | logits+top-k p10/p50/p90 15.36/16.16/16.80 us (5 graph replays, flush read, NVIDIA H200)  CHECK FAIL ['row 0 logits err 1.0e+00', 'row 1 logits err 1.3e+00', 'row 2 logits err 9.6e-01']
+MEASURED ratio 1 (64 keys a page) L=8192: logits p10/p50/p90 8.70/9.02/10.02 | top-k p10/p50/p90 10.37/10.43/10.46 | logits+top-k p10/p50/p90 15.65/15.81/16.06 us (5 graph replays, flush read, NVIDIA H200)  CHECK FAIL ['row 0 logits err 1.3e+00', 'row 1 logits err 1.3e+00', 'row 2 logits err 1.4e+00']
+INDEX-LOGITS FAIL (checks); peak 0.2 GiB
