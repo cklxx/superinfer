@@ -76,7 +76,11 @@ enum {
   kNumCounters = 16
 };
 
+#ifdef BH_FRONT_VARIANTS
+template <bool kStage, bool kVar = false>
+#else
 template <bool kStage>
+#endif
 struct Layout {
   static constexpr int kWa = 0;
   static constexpr int kU = kStage ? kWaTileBytes : 0;
@@ -99,8 +103,26 @@ struct Layout {
   static constexpr int kCEnd = kRedC + kWarps * 32 * 16;
   static constexpr int kUSize = kAEnd > kBEnd ? (kAEnd > kCEnd ? kAEnd : kCEnd)
                                               : (kBEnd > kCEnd ? kBEnd : kCEnd);
+#ifdef BH_FRONT_VARIANTS
+  // G1 staging (kVar): raw K records, the 16 B holding each key's scale
+  // byte group, key block / offset; after the front-half views, so only
+  // stage C's buffers (written after the MLA tasks) overlap it.
+  static constexpr int kGRec = (kStage ? kF1TileBytes : 0) +
+                               kMaxT * (kHidden + 8) * 2 + kWarps * 32 * 16;
+  static constexpr int kGSc = kGRec + kKeys * kRecData;
+  static constexpr int kGBlk = kGSc + kKeys * 16;
+  static constexpr int kGOff = kGBlk + kKeys * 4;
+  static constexpr int kGEnd = kGOff + kKeys * 4;
+  static constexpr int kBar0 = kU + ((kUSize + 15) / 16) * 16;
+  static constexpr int kBar = kVar && kStage && kGEnd > kBar0
+                                  ? ((kGEnd + 15) / 16) * 16
+                                  : kBar0;
+  static constexpr int kTotal = kBar + (kVar ? 48 : 32);
+  static_assert(kTotal <= 232448);
+#else
   static constexpr int kBar = kU + ((kUSize + 15) / 16) * 16;
   static constexpr int kTotal = kBar + 32;
+#endif
   // Front half, from offset 0 (before any wo_a copy): fused_wqa_wkv view
   static constexpr int kF1W = 0;
   static constexpr int kX = kStage ? kF1TileBytes : 0;
@@ -112,6 +134,9 @@ struct Layout {
   static constexpr int kRedQ = kQr + kMaxT * kQrStride * 2;
   static constexpr int kQEnd = kRedQ + kWarps * 32 * 16;
   static_assert(kFEnd <= kBar && kQEnd <= kBar);
+#ifdef BH_FRONT_VARIANTS
+  static_assert(!kVar || kFEnd <= kGRec);
+#endif
   // mHC coefficient task, before any front-half copy: its fn columns (fp32,
   // SM90 only; other GPUs read them from global) and x columns (bf16).
   static constexpr int kSFn = 0;
@@ -187,6 +212,16 @@ struct Params {
   float* s_comb;
   float* s_pre;
   float* ws_s;
+#if defined(BH_FRONT_VARIANTS) || defined(BH_TAIL_ONLY)
+  // Measurement (si-attn/front-g1, back_half_kernel<true> only): bits
+  // 1 = each MLA CTA's first task gathers its K records at launch (G1),
+  // 2 = the SWA insert and wq_b tiles off the mHC CTAs (T1), 4 = the F1 copy
+  // before the key resolve (I1), 8 = G1 without re-loading this step's SWA
+  // slots (mutant). prof_tail[CTA] = (ns, clock64) after the done counter.
+  int front_variant;
+  uint64_t* prof_tail;
+  uint8_t* gather_scratch;  // SM89 functional check; SM90 uses shared memory.
+#endif
 };
 
 __device__ __forceinline__ uint32_t smem_u32(const void* p) {
@@ -426,12 +461,57 @@ __device__ void mla_keys(const Params& p, int t, int c, int& blk, int& off) {
   }
 }
 
+#ifdef BH_FRONT_VARIANTS
+// Only the first MLA task per CTA is staged; later tasks use the normal gather.
+template <bool kStage, bool kVar>
+__device__ void gather_early(const Params& p, uint8_t* dst, uint64_t* bar,
+                             int c, int blk, int off) {
+  using L = Layout<kStage, kVar>;
+  const int tid = threadIdx.x;
+  const bool live = tid < kKeys && blk >= 0;
+  const int count = __syncthreads_count(live);
+  if constexpr (kStage) {
+    if (tid == 0) mbar_expect(bar, count * (kRecData + 16));
+    __syncthreads();
+  }
+  if (live) {
+    const bool cmp = c >= p.nsw;
+    const int page = cmp ? p.cmp_page : p.swa_page;
+    const uint8_t* base =
+        (cmp ? p.cmp : p.swa) + int64_t(blk) * (cmp ? p.cmp_bs : p.swa_bs);
+    uint8_t* rec = dst + tid * kRecData;
+    uint8_t* sc = dst + L::kGSc - L::kGRec + tid * 16;
+    const uint8_t* src = base + off * kRecData;
+    const uint8_t* scales = base + page * kRecData + (off & ~1) * kRecScales;
+    if constexpr (kStage) {
+      bulk_g2s(rec, src, kRecData, bar);
+      bulk_g2s(sc, scales, 16, bar);
+    } else {
+      for (int i = 0; i < kRecData; i += 16)
+        *reinterpret_cast<uint4*>(rec + i) = ld_cg_v4(src + i);
+      *reinterpret_cast<uint4*>(sc) = ld_cg_v4(scales);
+    }
+  }
+  if constexpr (!kStage) __syncthreads();
+}
+
+#endif
 // With the front half, the K gather waits for this step's SWA record and
 // runs before the wait for Q.
+#ifdef BH_FRONT_VARIANTS
+template <bool kStage, bool kVar = false>
+#else
 template <bool kStage>
+#endif
 __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
+#ifdef BH_FRONT_VARIANTS
+                         int key_blk, int key_off, uint8_t* staged = nullptr,
+                         uint64_t* gather_bar = nullptr) {
+  using L = Layout<kStage, kVar>;
+#else
                          int key_blk, int key_off) {
   using L = Layout<kStage>;
+#endif
   bf16* sQ = reinterpret_cast<bf16*>(sU + L::kQ);
   bf16* sK = reinterpret_cast<bf16*>(sU + L::kK);
   bf16* sP = reinterpret_cast<bf16*>(sU + L::kP);
@@ -460,6 +540,11 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
     load_q();
   __syncthreads();
 
+#ifdef BH_FRONT_VARIANTS
+  if constexpr (kVar && kStage) {
+    if (staged) mbar_wait(gather_bar, 0);
+  }
+#endif
   const uint8_t* cache = cmp ? p.cmp : p.swa;
   const int64_t bs = cmp ? p.cmp_bs : p.swa_bs;
   const int page = cmp ? p.cmp_page : p.swa_page;
@@ -480,10 +565,33 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
       const int col =
           ch < kNope / 16 ? ch * 16 : kNope + (ch - kNope / 16) * 16;
       // Through L2: with the front half, this launch wrote the SWA record.
+#ifdef BH_FRONT_VARIANTS
+      bool cached = false;
+      if constexpr (kVar) {
+        cached = staged != nullptr;
+        if (cached && !cmp && !(p.front_variant & 8)) {
+          const int64_t idx = int64_t(blk) * page + sOff[j];
+          for (int tt = 0; tt < p.T; ++tt)
+            if (idx == p.slot[tt]) cached = false;
+        }
+      }
+      if (cached) {
+        v[r] = *reinterpret_cast<const uint4*>(staged + j * kRecData + col);
+        if (ch < kNope / 16)
+          e[r] = staged[L::kGSc - L::kGRec + j * 16 +
+                        (sOff[j] & 1) * kRecScales + ch / 4];
+      } else {
+        v[r] = ld_cg_v4(block + sOff[j] * kRecData + col);
+        if (ch < kNope / 16)
+          e[r] =
+              ld_cg_u8(block + page * kRecData + sOff[j] * kRecScales + ch / 4);
+      }
+#else
       v[r] = ld_cg_v4(block + sOff[j] * kRecData + col);
       if (ch < kNope / 16)
         e[r] =
             ld_cg_u8(block + page * kRecData + sOff[j] * kRecScales + ch / 4);
+#endif
     }
   }
 #pragma unroll
@@ -991,10 +1099,17 @@ __device__ void mhc_stats_task(const Params& p, int s, uint8_t* smem) {
 }
 
 // ----------------------------------------------------------------- kernel
+#ifdef BH_FRONT_VARIANTS
+template <bool kVar>
+#endif
 __global__ void __launch_bounds__(kThreads, 1)
     back_half_kernel(const Params p) {
   constexpr bool kStage = BH_STAGE;
+#ifdef BH_FRONT_VARIANTS
+  using L = Layout<kStage, kVar>;
+#else
   using L = Layout<kStage>;
+#endif
   extern __shared__ __align__(128) uint8_t smem[];
   uint8_t* sWa = smem + L::kWa;
   uint8_t* sU = smem + L::kU;
@@ -1005,7 +1120,11 @@ __global__ void __launch_bounds__(kThreads, 1)
 
   if constexpr (kStage) {
     if (tid == 0) {
+#ifdef BH_FRONT_VARIANTS
+      for (int i = 0; i < (kVar ? 5 : 4); ++i) mbar_init(&bars[i]);
+#else
       for (int i = 0; i < 4; ++i) mbar_init(&bars[i]);
+#endif
       asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
     }
     __syncthreads();
@@ -1029,8 +1148,39 @@ __global__ void __launch_bounds__(kThreads, 1)
 
   // The MLA's key indices depend on neither half: with the front half, the
   // first task's resolve at launch, beside fused_wqa_wkv's weight stream.
+#ifdef BH_FRONT_VARIANTS
+  const bool early_f1 = kVar && (p.front_variant & 4) && b < nA;
+  if (kStage && early_f1 && p.x && tid == 0 && b < kF1Tiles) {
+    mbar_expect(&bars[2], kF1TileBytes);
+    bulk_g2s(smem + L::kF1W, p.wqkv + int64_t(b) * kF1TileBytes, kF1TileBytes,
+             &bars[2]);
+  }
+  uint8_t* staged = nullptr;
+#endif
   int key_blk = -1, key_off = 0;
+#ifdef BH_FRONT_VARIANTS
+  if (p.x && b < nA) {
+    mla_keys(p, b / nc, b % nc, key_blk, key_off);
+    if constexpr (kVar) {
+      if (p.front_variant & 1) {
+        staged = kStage ? smem + L::kGRec
+                        : p.gather_scratch + int64_t(b) * (L::kGEnd - L::kGRec);
+        gather_early<kStage, kVar>(p, staged, &bars[4], b % nc, key_blk,
+                                   key_off);
+      }
+    }
+  }
+  int Gq = G, insert = G - 1;
+  if constexpr (kVar) {
+    const int free_ctas = G - (p.s_x ? kSSplits : 0) - 1;
+    if ((p.front_variant & 2) && free_ctas >= kF1Tiles) {
+      Gq = free_ctas;
+      insert = free_ctas;
+    }
+  }
+#else
   if (p.x && b < nA) mla_keys(p, b / nc, b % nc, key_blk, key_off);
+#endif
   if (p.x) {
     // fused_wqa_wkv is first on the critical path: this CTA's tile into
     // shared memory now, its wq_b tiles into L2 once that tile is in.
@@ -1047,7 +1197,11 @@ __global__ void __launch_bounds__(kThreads, 1)
       __syncthreads();
       fence_proxy_async();
     }
+#ifdef BH_FRONT_VARIANTS
+    if (kStage && !early_f1 && tid == 0 && b < kF1Tiles) {
+#else
     if (kStage && tid == 0 && b < kF1Tiles) {
+#endif
       mbar_expect(&bars[2], kF1TileBytes);
       bulk_g2s(smem + L::kF1W, p.wqkv + int64_t(b) * kF1TileBytes, kF1TileBytes,
                &bars[2]);
@@ -1077,14 +1231,26 @@ __global__ void __launch_bounds__(kThreads, 1)
       signal(p.cnt + kCntF1);
     }
     mark(p, 15);
+#ifdef BH_FRONT_VARIANTS
+    if (b == insert) kv_insert_task(p);
+#else
     if (b == G - 1) kv_insert_task(p);
+#endif
 
     bf16* sQr = reinterpret_cast<bf16*>(smem + L::kQr);
     int qb_phase = 0;
     bool normed = false;
+#ifdef BH_FRONT_VARIANTS
+    for (int j0 = b; b < Gq && j0 < kQbTiles; j0 += Gq * kQbBatch) {
+#else
     for (int j0 = b; j0 < kQbTiles; j0 += G * kQbBatch) {
+#endif
       int n = 0;
+#ifdef BH_FRONT_VARIANTS
+      for (int j = j0; j < kQbTiles && n < kQbBatch; j += Gq) ++n;
+#else
       for (int j = j0; j < kQbTiles && n < kQbBatch; j += G) ++n;
+#endif
       if constexpr (kStage) {
         __syncthreads();
         fence_proxy_async();
@@ -1092,7 +1258,11 @@ __global__ void __launch_bounds__(kThreads, 1)
           mbar_expect(&bars[3], n * kQbTileBytes);
           for (int k = 0; k < n; ++k)
             bulk_g2s(smem + L::kQbW + k * kQbTileBytes,
+#ifdef BH_FRONT_VARIANTS
+                     p.wqb + int64_t(j0 + k * Gq) * kQbTileBytes, kQbTileBytes,
+#else
                      p.wqb + int64_t(j0 + k * G) * kQbTileBytes, kQbTileBytes,
+#endif
                      &bars[3]);
         }
       }
@@ -1106,7 +1276,11 @@ __global__ void __launch_bounds__(kThreads, 1)
         qb_phase ^= 1;
       }
       for (int k = 0; k < n; ++k) {
+#ifdef BH_FRONT_VARIANTS
+        const int j = j0 + k * Gq;
+#else
         const int j = j0 + k * G;
+#endif
         const uint8_t* tile = kStage ? smem + L::kQbW + k * kQbTileBytes
                                      : p.wqb + int64_t(j) * kQbTileBytes;
         if (k) __syncthreads();
@@ -1121,7 +1295,12 @@ __global__ void __launch_bounds__(kThreads, 1)
 
   for (int a = b; a < nA; a += G) {
     if (a != b || !p.x) mla_keys(p, a / nc, a % nc, key_blk, key_off);
+#ifdef BH_FRONT_VARIANTS
+    mla_task<kStage, kVar>(p, sU, a / nc, a % nc, key_blk, key_off,
+                           a == b ? staged : nullptr, &bars[4]);
+#else
     mla_task<kStage>(p, sU, a / nc, a % nc, key_blk, key_off);
+#endif
   }
   if (!p.early_weights) issue_weights();
   mark(p, 1);
@@ -1205,6 +1384,19 @@ __global__ void __launch_bounds__(kThreads, 1)
       for (int i = 0; i < kNumCounters; ++i) p.cnt[i] = 0;
       __threadfence();
     }
+#if defined(BH_FRONT_VARIANTS) || defined(BH_TAIL_ONLY)
+  #ifdef BH_FRONT_VARIANTS
+    if constexpr (kVar)
+  #endif
+    {
+      if (p.prof_tail) {
+        uint64_t ns;
+        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(ns));
+        p.prof_tail[b * 2] = ns;
+        p.prof_tail[b * 2 + 1] = clock64();
+      }
+    }
+#endif
   }
 }
 
@@ -1231,7 +1423,13 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
          c10::optional<torch::Tensor> mhc_base,
          c10::optional<torch::Tensor> mhc_post,
          c10::optional<torch::Tensor> mhc_comb,
+#if defined(BH_FRONT_VARIANTS) || defined(BH_TAIL_ONLY)
+         c10::optional<torch::Tensor> mhc_pre, int64_t front_variant,
+         c10::optional<torch::Tensor> prof_tail,
+         c10::optional<torch::Tensor> gather_scratch) {
+#else
          c10::optional<torch::Tensor> mhc_pre) {
+#endif
   TORCH_CHECK(T >= 1 && T <= kMaxT, "back_half: 1..8 tokens");
   TORCH_CHECK(q.has_value() != x.has_value(), "back_half: q or x");
   TORCH_CHECK(swa_cache.scalar_type() == at::kByte &&
@@ -1349,6 +1547,23 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
   p.out = reinterpret_cast<bf16*>(out.data_ptr());
   p.T = int(T);
   p.early_weights = int(early_weights);
+#if defined(BH_FRONT_VARIANTS) || defined(BH_TAIL_ONLY)
+  TORCH_CHECK(front_variant >= 0 && front_variant <= 15);
+  p.front_variant = int(front_variant);
+  TORCH_CHECK(!front_variant || x.has_value());
+  if (prof_tail.has_value()) {
+    TORCH_CHECK(prof_tail->scalar_type() == at::kLong &&
+                prof_tail->is_contiguous() &&
+                prof_tail->device() == swa_cache.device());
+    p.prof_tail = reinterpret_cast<uint64_t*>(prof_tail->data_ptr());
+  }
+  if (gather_scratch.has_value()) {
+    TORCH_CHECK(gather_scratch->scalar_type() == at::kByte &&
+                gather_scratch->is_contiguous() &&
+                gather_scratch->device() == swa_cache.device());
+    p.gather_scratch = gather_scratch->data_ptr<uint8_t>();
+  }
+#endif
   p.prof = nullptr;
   if (prof.has_value()) {
     TORCH_CHECK(prof->scalar_type() == at::kLong && prof->is_contiguous());
@@ -1357,14 +1572,30 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
 
   const c10::cuda::CUDAGuard guard(swa_cache.device());
   const int dev = swa_cache.get_device();
+#ifdef BH_FRONT_VARIANTS
+  static int sms[64] = {}, smem[64] = {}, smem_var[64] = {}, majors[64] = {};
+#else
   static int sms[64] = {}, smem[64] = {};
+#endif
   if (!sms[dev]) {
     int major = 0;
     C10_CUDA_CHECK(
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
+#ifdef BH_FRONT_VARIANTS
+    majors[dev] = major;
+    smem_var[dev] =
+        major >= 9 ? Layout<true, true>::kTotal : Layout<false, true>::kTotal;
+    C10_CUDA_CHECK(cudaFuncSetAttribute(
+        back_half_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+        smem_var[dev]));
+#endif
     smem[dev] = major >= 9 ? Layout<true>::kTotal : Layout<false>::kTotal;
     C10_CUDA_CHECK(cudaFuncSetAttribute(
+#ifdef BH_FRONT_VARIANTS
+        back_half_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+#else
         back_half_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
+#endif
         smem[dev]));
     C10_CUDA_CHECK(
         cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev));
@@ -1372,11 +1603,63 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
   TORCH_CHECK(
       !prof.has_value() || prof->numel() >= int64_t(sms[dev]) * kProfPoints * 2,
       "back_half: prof needs [num_sms, 17, 2]");
+#ifdef BH_TAIL_ONLY
+  TORCH_CHECK(!prof_tail.has_value() || prof_tail->numel() >= sms[dev] * 2);
+#endif
+#ifdef BH_FRONT_VARIANTS
+  TORCH_CHECK(!prof_tail.has_value() || prof_tail->numel() >= sms[dev] * 2);
+  if (majors[dev] < 9 && (front_variant & 1))
+    TORCH_CHECK(gather_scratch.has_value() &&
+                gather_scratch->numel() >=
+                    int64_t(sms[dev]) * (Layout<false, true>::kGEnd -
+                                         Layout<false, true>::kGRec));
+  if (front_variant || p.prof_tail)
+    back_half_kernel<true><<<sms[dev], kThreads, smem_var[dev],
+                             c10::cuda::getCurrentCUDAStream()>>>(p);
+  else
+    back_half_kernel<false>
+        <<<sms[dev], kThreads, smem[dev], c10::cuda::getCurrentCUDAStream()>>>(
+            p);
+#else
   back_half_kernel<<<sms[dev], kThreads, smem[dev],
                      c10::cuda::getCurrentCUDAStream()>>>(p);
+#endif
   C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+pybind11::dict build_info(int dev) {
+  const c10::cuda::CUDAGuard guard(c10::Device(c10::kCUDA, dev));
+  int major = 0;
+  C10_CUDA_CHECK(
+      cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev));
+#ifdef BH_FRONT_VARIANTS
+  auto kernel = back_half_kernel<true>;
+  const int bytes =
+      major >= 9 ? Layout<true, true>::kTotal : Layout<false, true>::kTotal;
+#else
+  auto kernel = back_half_kernel;
+  const int bytes = major >= 9 ? Layout<true>::kTotal : Layout<false>::kTotal;
+#endif
+  C10_CUDA_CHECK(cudaFuncSetAttribute(
+      kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
+  cudaFuncAttributes attrs{};
+  C10_CUDA_CHECK(cudaFuncGetAttributes(&attrs, kernel));
+  int blocks = 0;
+  C10_CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+      &blocks, kernel, kThreads, bytes));
+  pybind11::dict info;
+  info["dynamic_smem_bytes"] = bytes;
+  info["static_smem_bytes"] = attrs.sharedSizeBytes;
+  info["blocks_per_sm"] = blocks;
+  info["registers"] = attrs.numRegs;
+  info["local_bytes"] = attrs.localSizeBytes;
+  info["binary_version"] = attrs.binaryVersion;
+  return info;
 }
 
 }  // namespace attn_back_half
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("run", &attn_back_half::run); }
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("run", &attn_back_half::run);
+  m.def("build_info", &attn_back_half::build_info);
+}

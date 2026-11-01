@@ -51,17 +51,26 @@ MHC_CONSTANTS = (1e-20, 1e-6, 1e-6, 2.0, 20)
 
 
 @cache
-def _ext():
+def _ext(variants=False):
     from torch.utils.cpp_extension import load
 
     build = Path(
         os.environ.get("SUPERINFER_ATTN_BUILD")
         or Path(tempfile.gettempdir()) / "superinfer-attn-build"
     )
+    stem = (
+        "tail_marks"
+        if variants == "tail"
+        else "front_variants"
+        if variants
+        else "back_half"
+    )
+    if variants:
+        build = build / stem
     build.mkdir(parents=True, exist_ok=True)
     return load(
-        name="attn_back_half",
-        sources=[str(_DIR / "back_half.cu")],
+        name=f"attn_{stem}",
+        sources=[str(_DIR / f"{stem}.cu")],
         build_directory=str(build),
         extra_cflags=["-O3", "-std=c++17"],
         extra_cuda_cflags=[
@@ -201,6 +210,14 @@ def install_front(attn) -> None:
     attn._bh_wqb = _packed_readback(attn.wq_b, Q_LORA, device)
 
 
+@cache
+def _gather_scratch(device):
+    prop = torch.cuda.get_device_properties(device)
+    return torch.empty(
+        prop.multi_processor_count, 38400, dtype=torch.uint8, device=device
+    )
+
+
 def launch(
     q: torch.Tensor | None,
     swa_cache: torch.Tensor,
@@ -218,6 +235,8 @@ def launch(
     early_weights: bool = False,
     front: tuple | None = None,
     mhc_stats: tuple | None = None,
+    front_variant: int = 0,
+    prof_tail: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
     block_table, is_valid_token) or None on window-only layers. Writes and
@@ -234,7 +253,12 @@ def launch(
     hc_scale [3], hc_base [24], post [T, 4], comb [T, 16], next_pre [T, 4],
     ...) as ops/mhc.MHCStats, with ``front`` only: the launch also computes
     the next sublayer's mHC coefficients (vLLM's ``mhc_pre_delayed_overlap``
-    side work, FP32, MHC_CONSTANTS) into post / comb / next_pre."""
+    side work, FP32, MHC_CONSTANTS) into post / comb / next_pre.
+
+    Measurement only: ``front_variant`` bits 1/2/4 select early K gather,
+    q-tail redistribution and early F1 issue; bit 8 disables the slot repair
+    (mutant). ``prof_tail`` is int64 [num_SMs, 2], the mark after teardown.
+    Variant zero without that mark retains the production binary."""
     t = (q if front is None else front[0]).shape[0]
     assert 1 <= t <= MAX_TOKENS
     ws = _workspace(swa_cache.device)
@@ -244,7 +268,17 @@ def launch(
         x, wqkv, wqb, q_norm_w, kv_norm_w, eps, slot_mapping = front
         fr = (x, wqkv, wqb, q_norm_w, kv_norm_w, slot_mapping, eps)
     ms = (None,) * 7 if mhc_stats is None else tuple(mhc_stats)[:7]
-    _ext().run(
+    scratch = None
+    if front_variant & 1 and torch.cuda.get_device_capability(swa_cache.device)[0] < 9:
+        scratch = _gather_scratch(swa_cache.device)
+    variant_args = (
+        (front_variant, prof_tail, scratch)
+        if front_variant or prof_tail is not None
+        else ()
+    )
+    build = True if front_variant else "tail" if prof_tail is not None else False
+    ext = _ext(build) if build else _ext()
+    ext.run(
         q,
         swa_cache,
         swa_indices.view(t, -1),
@@ -265,6 +299,7 @@ def launch(
         early_weights,
         *fr,
         *ms,
+        *variant_args,
     )
     return out
 

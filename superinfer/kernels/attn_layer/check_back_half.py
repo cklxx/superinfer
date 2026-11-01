@@ -260,7 +260,7 @@ def front_reference(inp, fr, qkv=None, q=None):
     return qkv, q, dict(inp, q=q_pad, swa_cache=cache)
 
 
-def make_front(inp, seed, device):
+def make_front(inp, seed, device, causal_slots=False):
     """Hidden states, MXFP8 fused_wqa_wkv / wq_b, norm weights, and a slot per
     token inside its own window (distinct; -1 on a padding token)."""
     gen = torch.Generator().manual_seed(seed)
@@ -271,7 +271,15 @@ def make_front(inp, seed, device):
     for i in range(t):
         live = idx[i][(idx[i] >= 0) & (torch.arange(idx.shape[1]) < lens[i])]
         slot[i] = next(s for s in live.tolist() if s not in slot[:i].tolist())
-    if t > 4:
+    if causal_slots:
+        # One shared window with this step's slots appended in causal order.
+        slot = torch.arange(500, 500 + t, dtype=torch.int64)
+        for i in range(t):
+            row = torch.cat((torch.arange(128 - i - 1), slot[: i + 1]))
+            idx[i].copy_(row)
+        inp["swa_idx"].copy_(idx[:, None].to(device))
+        inp["swa_len"].fill_(idx.shape[1])
+    elif t > 4:
         slot[t - 1] = -1
 
     def bf16(x):
