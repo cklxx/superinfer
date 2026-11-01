@@ -1,0 +1,35 @@
+USDT:2026-11-01 16:17:06 1265:1265 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 16:17:07 1265:1265 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 16:17:08 1265:1265 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 16:17:08 1265:1265 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 16:17:09 1265:1265 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 16:17:09 1265:1265 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 16:17:11 1265:1265 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 16:17:11 1265:1265 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 16:17:12 1265:1265 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 16:17:12 1265:1265 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 16:17:14 1265:1265 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 16:17:14 1265:1265 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 16:17:15 1265:1265 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 16:17:15 1265:1265 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 16:17:16 1265:1265 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 16:17:17 1265:1265 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 16:17:18 1265:1265 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 16:17:18 1265:1265 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 16:17:19 1265:1265 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 16:17:20 1265:1265 SyncActivityProfilerHandler.cpp:59] profiler_stop
+MEASURED NVIDIA H200: ring +shared 40 layers, E=64, cold L2, 10 blocks; recorded rows available {10: 3, 14: 218, 18: 1390, 22: 2215, 26: 1223, 30: 457, 36: 5}; peak allocated 13.59 GiB, reserved 13.99 GiB
+MEASURED recorded graph: 10:62.18 14:69.14 18:72.82 22:78.53 26:86.31 30:92.02 36:101.90 | slope 1.515 us/expert [1.506, 1.519], intercept 46.66 [45.28, 47.32], max resid 1.45; marginal 3.10 TB/s; BYTES-BOUND
+MEASURED recorded chain: 10:55.10 14:62.06 18:65.50 22:70.90 26:78.82 30:84.70 36:94.52 | slope 1.503 us/expert [1.497, 1.506], intercept 39.60 [39.48, 39.75], max resid 1.76; marginal 3.13 TB/s; BYTES-BOUND
+MEASURED recorded w13_ring: 10:30.52 14:34.90 18:38.98 22:41.96 26:46.20 30:50.27 36:55.04 | slope 0.943 us/expert [0.941, 0.945], intercept 21.53 [21.44, 21.63], max resid 0.47; marginal 3.32 TB/s; BYTES-BOUND
+MEASURED recorded w2_ring: 10:7.81 14:9.98 18:12.45 22:15.24 26:18.79 30:20.90 36:24.18 | slope 0.653 us/expert [0.651, 0.658], intercept 1.06 [0.98, 1.11], max resid 0.74; marginal 2.40 TB/s; MIXED
+MEASURED recorded w13_act: 10:9.58 14:10.31 18:7.31 22:7.17 26:7.34 30:6.82 36:8.98 | slope -0.067 us/expert [-0.072, -0.063], intercept 9.71 [9.62, 9.81], max resid 1.68
+MEASURED recorded w2_sum: 10:5.41 14:4.90 18:4.54 22:4.29 26:4.35 30:4.46 36:4.67 | slope -0.026 us/expert [-0.027, -0.026], intercept 5.24 [5.24, 5.26], max resid 0.43
+MEASURED synthetic graph: 10:62.18 14:69.11 18:72.88 22:78.36 26:86.27 30:92.01 36:101.80 | slope 1.512 us/expert [1.508, 1.516], intercept 46.68 [45.31, 47.27], max resid 1.58; marginal 3.11 TB/s; BYTES-BOUND
+MEASURED synthetic chain: 10:55.16 14:61.98 18:65.37 22:70.92 26:78.84 30:84.54 36:94.56 | slope 1.502 us/expert [1.492, 1.506], intercept 39.57 [39.44, 39.85], max resid 1.70; marginal 3.13 TB/s; BYTES-BOUND
+MEASURED synthetic w13_ring: 10:30.49 14:34.91 18:38.90 22:41.98 26:46.14 30:50.30 36:54.97 | slope 0.943 us/expert [0.937, 0.946], intercept 21.52 [21.43, 21.66], max resid 0.50; marginal 3.32 TB/s; BYTES-BOUND
+MEASURED synthetic w2_ring: 10:7.81 14:9.97 18:12.45 22:15.24 26:18.79 30:20.94 36:24.30 | slope 0.657 us/expert [0.652, 0.661], intercept 0.99 [0.92, 1.09], max resid 0.71; marginal 2.38 TB/s; MIXED
+MEASURED synthetic w13_act: 10:9.62 14:10.39 18:7.22 22:7.18 26:7.33 30:6.69 36:9.02 | slope -0.070 us/expert [-0.076, -0.066], intercept 9.76 [9.69, 9.92], max resid 1.77
+MEASURED synthetic w2_sum: 10:5.41 14:4.89 18:4.54 22:4.29 26:4.35 30:4.46 36:4.66 | slope -0.026 us/expert [-0.027, -0.026], intercept 5.24 [5.23, 5.25], max resid 0.43
+MEASURED wall: plans+weights 83.1 s, sweep 28.3 s
+SLICE D-SWEEP INVALID (synthetic D=22 control 78.36, want 72.6+/-2.5)
