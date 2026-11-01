@@ -1,0 +1,5 @@
+19:08:19 RUN31 START (23 min to cap) packs: 1-r31.tgz 
+19:08:20 PACK 1-r31 DRY rc=0 DRY CONTEXT PASS: split categories, magnitude, missing/duplicate samples, shared validity, local-only label;DRY R31 PASS: syntax, parsers, grades, route multiplicities, deadline child cleanup, partial-output manifest; GPU untouched;
+19:08:20 PACK 1-r31 START
+19:11:21 PACK 1-r31 END rc=1 181.329s VERDICT R31 EXECUTION rc=1; scientific verdicts in part logs; no speed claim;
+19:11:21 BATCH DONE (20 min to cap); packs: 1-r31=rc1; pull manifest /workspace/out/PULL_SHA256SUMS (151 files)

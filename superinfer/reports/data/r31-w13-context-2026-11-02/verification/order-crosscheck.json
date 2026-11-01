@@ -1,0 +1,69 @@
+{
+  "all_layer_producer_order_checks": 1620,
+  "ordering_contradictions": [
+    [
+      "context-p00-graph_no_shared.trace.json",
+      1,
+      "producer ordering"
+    ],
+    [
+      "context-p00-graph_no_shared.trace.json",
+      2,
+      "producer ordering"
+    ],
+    [
+      "context-p00-graph_no_shared.trace.json",
+      9,
+      "producer ordering"
+    ],
+    [
+      "context-p00-graph_no_shared.trace.json",
+      11,
+      "producer ordering"
+    ],
+    [
+      "context-p00-graph_no_shared.trace.json",
+      13,
+      "producer ordering"
+    ],
+    [
+      "context-p00-graph_no_shared.trace.json",
+      17,
+      "producer ordering"
+    ],
+    [
+      "context-p00-graph_no_shared.trace.json",
+      20,
+      "producer ordering"
+    ],
+    [
+      "context-p00-graph_no_shared.trace.json",
+      22,
+      "producer ordering"
+    ],
+    [
+      "context-p00-graph_no_shared.trace.json",
+      25,
+      "producer ordering"
+    ],
+    [
+      "context-p00-graph_no_shared.trace.json",
+      29,
+      "producer ordering"
+    ],
+    [
+      "context-p00-graph_no_shared.trace.json",
+      33,
+      "producer ordering"
+    ]
+  ],
+  "W13_CUPTI_minus_stamp_span_us": {
+    "min": 0.8310000000000031,
+    "max": 2.1430000000000007
+  },
+  "W2_CUPTI_minus_stamp_span_us": {
+    "min": 0.7360000000000007,
+    "max": 1.631999999999998
+  },
+  "scope": "CUPTI-to-CUPTI ordering and within-clock spans only; no cross-clock epoch inference"
+}
