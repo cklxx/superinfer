@@ -1,0 +1,226 @@
+{
+ "cases": [
+  {
+   "span": 7.152,
+   "wave": 0.192,
+   "prologue": 5.056,
+   "streaming": 1.376,
+   "tail": 0.624,
+   "D": 1,
+   "top_k": 1,
+   "mode": "cold",
+   "duration": 7.999,
+   "trials": 20,
+   "profiled": 5,
+   "edge": 0.8469999999999995
+  },
+  {
+   "span": 8.672,
+   "wave": 0.192,
+   "prologue": 5.568,
+   "streaming": 2.048,
+   "tail": 0.96,
+   "D": 2,
+   "top_k": 2,
+   "mode": "cold",
+   "duration": 9.376,
+   "trials": 20,
+   "profiled": 5,
+   "edge": 0.7039999999999988
+  },
+  {
+   "span": 12.256,
+   "wave": 0.176,
+   "prologue": 7.168,
+   "streaming": 3.536,
+   "tail": 1.456,
+   "D": 4,
+   "top_k": 4,
+   "mode": "cold",
+   "duration": 13.28,
+   "trials": 20,
+   "profiled": 5,
+   "edge": 1.0239999999999991
+  },
+  {
+   "span": 15.584,
+   "wave": 0.16,
+   "prologue": 8.384,
+   "streaming": 4.912,
+   "tail": 2.032,
+   "D": 6,
+   "top_k": 6,
+   "mode": "cold",
+   "duration": 15.583,
+   "trials": 20,
+   "profiled": 5,
+   "edge": -0.0009999999999994458
+  },
+  {
+   "span": 30.351999999999997,
+   "wave": 0.192,
+   "prologue": 8.576,
+   "streaming": 19.072,
+   "tail": 2.656,
+   "D": 22,
+   "top_k": 6,
+   "mode": "cold",
+   "duration": 30.944,
+   "trials": 20,
+   "profiled": 5,
+   "edge": 0.5920000000000023
+  },
+  {
+   "span": 6.928,
+   "wave": 0.192,
+   "prologue": 4.752,
+   "streaming": 1.3599999999999999,
+   "tail": 0.656,
+   "D": 1,
+   "top_k": 1,
+   "mode": "warm_in",
+   "duration": 7.68,
+   "trials": 20,
+   "profiled": 5,
+   "edge": 0.7519999999999998
+  },
+  {
+   "span": 8.544,
+   "wave": 0.176,
+   "prologue": 5.376,
+   "streaming": 2.032,
+   "tail": 1.024,
+   "D": 2,
+   "top_k": 2,
+   "mode": "warm_in",
+   "duration": 9.248,
+   "trials": 20,
+   "profiled": 5,
+   "edge": 0.7039999999999988
+  },
+  {
+   "span": 12.128,
+   "wave": 0.192,
+   "prologue": 6.976,
+   "streaming": 3.456,
+   "tail": 1.536,
+   "D": 4,
+   "top_k": 4,
+   "mode": "warm_in",
+   "duration": 12.512,
+   "trials": 20,
+   "profiled": 5,
+   "edge": 0.38400000000000034
+  },
+  {
+   "span": 6.544,
+   "wave": 0.192,
+   "prologue": 4.512,
+   "streaming": 1.248,
+   "tail": 0.64,
+   "D": 1,
+   "top_k": 1,
+   "mode": "shared",
+   "duration": 7.264,
+   "trials": 20,
+   "profiled": 5,
+   "edge": 0.7200000000000006
+  },
+  {
+   "span": 29.408,
+   "wave": 0.192,
+   "prologue": 8.432,
+   "streaming": 18.064,
+   "tail": 2.8,
+   "D": 22,
+   "top_k": 6,
+   "mode": "shared",
+   "duration": 29.727,
+   "trials": 20,
+   "profiled": 5,
+   "edge": 0.31899999999999906
+  }
+ ],
+ "fit_D124": {
+  "duration": {
+   "intercept": 6.046999999999999,
+   "slope": 1.7877142857142856
+  },
+  "span": {
+   "intercept": 5.360000000000001,
+   "slope": 1.7142857142857142
+  },
+  "edge": {
+   "intercept": 0.6869999999999994,
+   "slope": 0.07342857142857133
+  },
+  "wave": {
+   "intercept": 0.2,
+   "slope": -0.0057142857142857195
+  },
+  "prologue": {
+   "intercept": 4.256,
+   "slope": 0.7177142857142857
+  },
+  "streaming": {
+   "intercept": 0.6319999999999997,
+   "slope": 0.7234285714285714
+  },
+  "tail": {
+   "intercept": 0.3760000000000001,
+   "slope": 0.27314285714285713
+  }
+ },
+ "fit_D124_warm_in": {
+  "duration": {
+   "intercept": 6.047999999999998,
+   "slope": 1.6137142857142859
+  },
+  "span": {
+   "intercept": 5.136000000000001,
+   "slope": 1.7417142857142855
+  },
+  "edge": {
+   "intercept": 0.911999999999999,
+   "slope": -0.12799999999999973
+  },
+  "wave": {
+   "intercept": 0.184,
+   "slope": 0.0011428571428571436
+  },
+  "prologue": {
+   "intercept": 3.952,
+   "slope": 0.7497142857142858
+  },
+  "streaming": {
+   "intercept": 0.6479999999999999,
+   "slope": 0.7005714285714285
+  },
+  "tail": {
+   "intercept": 0.4,
+   "slope": 0.288
+  }
+ },
+ "shared_minus_cold": {
+  "1": {
+   "duration": -0.7349999999999994,
+   "span": -0.6080000000000005,
+   "edge": -0.1269999999999989,
+   "wave": 0.0,
+   "prologue": -0.5440000000000005,
+   "streaming": -0.1279999999999999,
+   "tail": 0.016000000000000014
+  },
+  "22": {
+   "duration": -1.2169999999999987,
+   "span": -0.9439999999999955,
+   "edge": -0.27300000000000324,
+   "wave": 0.0,
+   "prologue": -0.14400000000000013,
+   "streaming": -1.0079999999999991,
+   "tail": 0.14399999999999968
+  }
+ },
+ "label": "MEASURED stamps (globaltimer, 32 ns step) + CUPTI kernel duration",
+ "device": "NVIDIA H200"
+}

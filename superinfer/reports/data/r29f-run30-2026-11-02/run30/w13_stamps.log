@@ -1,0 +1,35 @@
+USDT:2026-11-01 18:07:20 2040:2040 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 18:07:20 2040:2040 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 18:07:21 2040:2040 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 18:07:21 2040:2040 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 18:07:23 2040:2040 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 18:07:23 2040:2040 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 18:07:25 2040:2040 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 18:07:25 2040:2040 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 18:07:26 2040:2040 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 18:07:26 2040:2040 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 18:07:28 2040:2040 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 18:07:28 2040:2040 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 18:07:30 2040:2040 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 18:07:30 2040:2040 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 18:07:31 2040:2040 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 18:07:31 2040:2040 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 18:07:34 2040:2040 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 18:07:34 2040:2040 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-01 18:07:36 2040:2040 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 18:07:36 2040:2040 SyncActivityProfilerHandler.cpp:59] profiler_stop
+MEASURED NVIDIA H200 w13_ring cold D=1 top_k=1: duration 8.00 | span 7.15 = wave 0.19, prologue 5.06, streaming 1.38, tail 0.62 | edge 0.85 us (medians of 20 stamped, 5 profiled trials; read flush)
+MEASURED NVIDIA H200 w13_ring cold D=2 top_k=2: duration 9.38 | span 8.67 = wave 0.19, prologue 5.57, streaming 2.05, tail 0.96 | edge 0.70 us (medians of 20 stamped, 5 profiled trials; read flush)
+MEASURED NVIDIA H200 w13_ring cold D=4 top_k=4: duration 13.28 | span 12.26 = wave 0.18, prologue 7.17, streaming 3.54, tail 1.46 | edge 1.02 us (medians of 20 stamped, 5 profiled trials; read flush)
+MEASURED NVIDIA H200 w13_ring cold D=6 top_k=6: duration 15.58 | span 15.58 = wave 0.16, prologue 8.38, streaming 4.91, tail 2.03 | edge -0.00 us (medians of 20 stamped, 5 profiled trials; read flush)
+MEASURED NVIDIA H200 w13_ring cold D=22 top_k=6: duration 30.94 | span 30.35 = wave 0.19, prologue 8.58, streaming 19.07, tail 2.66 | edge 0.59 us (medians of 20 stamped, 5 profiled trials; read flush)
+MEASURED NVIDIA H200 w13_ring warm_in D=1 top_k=1: duration 7.68 | span 6.93 = wave 0.19, prologue 4.75, streaming 1.36, tail 0.66 | edge 0.75 us (medians of 20 stamped, 5 profiled trials; read flush)
+MEASURED NVIDIA H200 w13_ring warm_in D=2 top_k=2: duration 9.25 | span 8.54 = wave 0.18, prologue 5.38, streaming 2.03, tail 1.02 | edge 0.70 us (medians of 20 stamped, 5 profiled trials; read flush)
+MEASURED NVIDIA H200 w13_ring warm_in D=4 top_k=4: duration 12.51 | span 12.13 = wave 0.19, prologue 6.98, streaming 3.46, tail 1.54 | edge 0.38 us (medians of 20 stamped, 5 profiled trials; read flush)
+MEASURED NVIDIA H200 w13_ring shared D=1 top_k=1: duration 7.26 | span 6.54 = wave 0.19, prologue 4.51, streaming 1.25, tail 0.64 | edge 0.72 us (medians of 20 stamped, 5 profiled trials; read flush)
+MEASURED NVIDIA H200 w13_ring shared D=22 top_k=6: duration 29.73 | span 29.41 = wave 0.19, prologue 8.43, streaming 18.06, tail 2.80 | edge 0.32 us (medians of 20 stamped, 5 profiled trials; read flush)
+MEASURED w13_ring cold fit over D=1,2,4, intercept / slope us: duration 6.05 / 1.788; span 5.36 / 1.714; edge 0.69 / 0.073; wave 0.20 / -0.006; prologue 4.26 / 0.718; streaming 0.63 / 0.723; tail 0.38 / 0.273
+MEASURED w13_ring warm_in fit over D=1,2,4, intercept / slope us: duration 6.05 / 1.614; span 5.14 / 1.742; edge 0.91 / -0.128; wave 0.18 / 0.001; prologue 3.95 / 0.750; streaming 0.65 / 0.701; tail 0.40 / 0.288
+MEASURED w13_ring shared - cold at D=1, us: duration -0.73, span -0.61, edge -0.13, wave +0.00, prologue -0.54, streaming -0.13, tail +0.02
+MEASURED w13_ring shared - cold at D=22, us: duration -1.22, span -0.94, edge -0.27, wave +0.00, prologue -0.14, streaming -1.01, tail +0.14
+R29F-STAMPS DONE (cold duration intercept vs si-moe CLAIMS S1 9.7-14, not run 29a 19.27 / 21.53: the cold arm has no shared expert)

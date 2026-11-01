@@ -1,0 +1,8 @@
+USDT:2026-11-01 18:07:02 1478:1478 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-01 18:07:02 1478:1478 SyncActivityProfilerHandler.cpp:59] profiler_stop
+MEASURED NVIDIA H200 D=22 arm none: events 73.76 us/layer (median of 10 block medians); profiled span 76.40 us/layer, lead 16.42 us, period p50 74.74 us, outside chain p50 5.60 us
+MEASURED NVIDIA H200 D=22 arm flush: events 73.68 us/layer (median of 10 block medians); profiled span 75.76 us/layer, lead 16.38 us, period p50 74.13 us, outside chain p50 5.57 us
+MEASURED NVIDIA H200 D=22 arm flush_sync: events 73.77 us/layer (median of 10 block medians); profiled span 76.37 us/layer, lead 16.37 us, period p50 74.53 us, outside chain p50 5.62 us
+MEASURED flush - none, paired blocks: median -0.05 us/layer [-0.50, +0.28]
+MEASURED wall 93.9 s
+R29F-FLUSH INVALID (flush arm 73.68 does not reproduce run 29a 78.36+/-2.5)
