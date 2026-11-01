@@ -1,0 +1,11 @@
+MEASURED FRONT-PATH v0: normal-gather; {'dynamic_smem_bytes': 205984, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 177, 'local_bytes': 0, 'binary_version': 90}; T1_active=False
+MEASURED FRONT-PATH v9: sm90-shared-bulk; {'dynamic_smem_bytes': 209072, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 190, 'local_bytes': 0, 'binary_version': 90}; T1_active=False
+/data/tmp/attn-front-work.0dtwIC/work/superinfer/kernels/attn_layer/check_back_half.py:53: UserWarning: Specified kernel cache directory could not be created! This disables kernel caching. Specified directory is /data/tmp/attn-front-work.0dtwIC/work/cache/torch/kernels. This warning will appear only once per process. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/cuda/jit_utils.cpp:1504.)
+  q = (g / torch.exp2(e)[..., None]).to(torch.float8_e4m3fn).view(torch.uint8)
+MEASURED FRONT-PATH v0-tail: {'dynamic_smem_bytes': 205984, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 177, 'local_bytes': 0, 'binary_version': 90}
+FRONT-SLOTS ratio 2 ctx 32768: causal coverage PASS, all 6 slots live
+FRONT-EQUAL ratio 2 ctx 32768 v0 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v9 tail=0 FAIL: {'out': False, 'orot': False, 'z': False, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v0 tail=1 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+VERDICT record6 INVALID: {}; equality=False
+FRONT-VARIANTS FAIL; peak 0.25 GiB; NVIDIA H200
