@@ -1,0 +1,24 @@
+== target_verify_b1_k5
+V0 run 27: 4 ranks x 26 launches, max |end' - end| 0 ns; measured median span 6787.6 us; collective instances outside the sync model 0
+V0 run 24: 4 ranks x 59 launches, max |end' - end| 0 ns; measured median span 7159.7 us; collective instances outside the sync model 0
+V1 typical launch: replayed span (median over ranks) 6625.8 us vs measured median 6787.6 us (-161.8)
+V2 run 27 (104 rank-launches, measured median 6787.6 us):
+   DAG replay      median |err| 19.1 us, bias -19.1, p90 |err| 26.3, max |err| 55.7
+   chain-linear    median |err| 89.2 us, bias +89.2, p90 |err| 94.9, max |err| 100.3
+   median only     median |err| 48.0 us, bias +0.0, p90 |err| 99.4, max |err| 292.6
+V3 run 24 (236 rank-launches, measured median 7159.7 us):
+   DAG replay      median |err| 17.4 us, bias -17.4, p90 |err| 25.3, max |err| 41.1
+   chain-linear    median |err| 90.1 us, bias +90.1, p90 |err| 98.2, max |err| 102.8
+   median only     median |err| 372.1 us, bias -372.1, p90 |err| 537.2, max |err| 726.2
+== draft_post_forward
+V0 run 27: 4 ranks x 26 launches, max |end' - end| 0 ns; measured median span 1116.0 us; collective instances outside the sync model 0
+V0 run 24: 4 ranks x 59 launches, max |end' - end| 0 ns; measured median span 1122.1 us; collective instances outside the sync model 0
+V1 typical launch: replayed span (median over ranks) 1099.3 us vs measured median 1116.0 us (-16.7)
+V2 run 27 (104 rank-launches, measured median 1116.0 us):
+   DAG replay      median |err| 5.9 us, bias -5.7, p90 |err| 9.5, max |err| 12.0
+   chain-linear    median |err| 8.0 us, bias +8.0, p90 |err| 10.9, max |err| 21.2
+   median only     median |err| 5.0 us, bias +0.0, p90 |err| 14.0, max |err| 17.7
+V3 run 24 (236 rank-launches, measured median 1122.1 us):
+   DAG replay      median |err| 7.5 us, bias -7.5, p90 |err| 11.7, max |err| 15.4
+   chain-linear    median |err| 6.4 us, bias +6.4, p90 |err| 10.8, max |err| 20.1
+   median only     median |err| 6.5 us, bias -6.1, p90 |err| 14.7, max |err| 23.9
