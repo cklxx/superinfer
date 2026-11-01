@@ -84,6 +84,11 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 11-01 | Attention weight-issue reordering (rows B+C+D) | amd #23 | B+C+D −0.96 / −1.60 µs but wo_b stage +1.28 / +2.18; launch span +0.0–0.5 µs (run 24, 4 ranks); the launch is a serial chain, not weight-bound | closed |
 | 11-01 | Regular attention, verify-headroom row | — | 1758.5 µs, 0.72 logical TB/s, 5.6x bytes floor; nothing faster demonstrated; falsifier: a shorter serial chain in a complete layer | open (prototype-only) |
 | 11-01 | Indexer layers, verify-headroom row | — | 1324.8 µs, 4.6–9.7x bytes floor (context-inclusive MODEL) | open (prototype-only) |
+| 11-01 | Indexer: reuse and V4.1 alignment audit | — | Cross-layer reuse matches the reference: 30 layers reuse the previous top-512; C1i alias layer 20's KV and index K; candidates built once per step. Set semantics match; vLLM is more precise (fp32 scores, FP8 index) than upstream FP4/bf16, so near-ties can differ. `/data/tmp/si-briefs/vllm/indexer-v41-alignment.md` | done |
+| 11-01 | C1i scoring candidates only, instead of all L then mask | — | today 4 × 43.1 µs logits + 64 µs mask = 236 µs/step (MEASURED, run 24); first falsifier: a standalone harness ≥42.5 µs/layer | open (prototype-only) |
+| 11-01 | Index logits reading K once per row (6×) | — | logits 290.5 µs/step; if DRAM bytes are 6× logical, a next_n split saves ≤194 µs (MODEL); run 25 Nsight Compute checks the bytes | open (prototype-only) |
+| 11-01 | C1i candidate flags rebuilt per layer; index projection fusions | — | ≤28 µs and ≤16–24 µs per step (MODEL) | sized |
+| 11-01 | Rank skew at all-reduce / mHC boundaries | — | entry spread summed over 88 boundaries: 304 µs/step (MEASURED, run 24); not proven wait; run 25 in-kernel poll stamps | open |
 | 11-01 | Padding rows enlarging the ring's expert union | — | none at batch 1: FULL graphs are captured at multiples of 6 (8/8 graphs); run 24 trace shows 6-row grids in all 40 layers | closed |
 | 10-31 | Shared-expert add folded into W2 | — | MODEL 1.1% | sized |
 | 10-31 | Router weight prefetch (revisited) | — | MODEL 0.29% | sized |
