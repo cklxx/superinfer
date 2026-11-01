@@ -1,0 +1,5 @@
+lo cand-only unique (si-moe)   keys    938512 MB   551.912 floor  136.612 slack  1188.179 BW 0.417
+hi cand-only 6x (si-moe)       keys    945697 MB  1177.193 floor  291.384 slack  1033.407 BW 0.889
+dense unique lo                keys   2269740 MB   759.583 floor  188.016 slack  1136.775 BW 0.573
+dense unique hi                keys   2288421 MB   762.497 floor  188.737 slack  1136.054 BW 0.576
+dense 3.24x hi                 keys   2288421 MB  1439.138 floor  356.222 slack   968.569 BW 1.086
