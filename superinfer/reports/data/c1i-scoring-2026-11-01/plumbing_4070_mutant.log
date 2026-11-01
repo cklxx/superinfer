@@ -1,0 +1,2 @@
+MEASURED L=70000: chain p10/p50/p90 79.87/80.90/82.94 us | kernel 66.56/67.58/68.61 us | saved p50 13.31 us  SET FAIL ['chain row 0: selected a non-candidate or a future position', 'chain row 1: selected a non-candidate or a future position', 'chain row 2: selected a non-candidate or a future position']
+BENCH-C1I FAIL (sets)

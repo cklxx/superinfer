@@ -1,0 +1,6 @@
+MEASURED L=70000: chain p10/p50/p90 120.83/120.83/121.86 us | kernel 66.56/67.58/67.68 us | saved p50 53.25 us  sets ok
+MEASURED L=100000: chain p10/p50/p90 119.81/119.81/120.83 us | kernel 66.56/67.58/68.61 us | saved p50 52.22 us  sets ok
+MEASURED L=161000: chain p10/p50/p90 122.88/123.90/124.93 us | kernel 67.58/68.61/69.63 us | saved p50 55.30 us  sets ok
+MEASURED L=360000: chain p10/p50/p90 131.07/139.26/140.29 us | kernel 68.70/69.63/70.66 us | saved p50 69.63 us  sets ok
+C1I-SCORING PLUMBING-ONLY: step-weighted saving 58.07 us a layer (MODEL weights, bound 42.5), x4 = 232.3 us/step
+BENCH-C1I PASS (sets)
