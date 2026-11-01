@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-import os
-
 import torch
 
 from vllm.logger import init_logger
 from vllm.platforms import current_platform
+from vllm.superinfer_flags import flag
 from vllm.triton_utils import tl, triton
 
 logger = init_logger(__name__)
@@ -14,7 +13,7 @@ logger = init_logger(__name__)
 # Decode rows' top blocks with vLLM's top_k_per_row_decode instead of
 # torch.topk (H200, 6 rows x 19,500 block scores, k 2048: 20.5 vs 113.9 us).
 # Ties among equal scores may pick other blocks.
-_DECODE_TOPK = os.environ.get("SUPERINFER_CANDIDATE_DECODE_TOPK", "0") == "1"
+_DECODE_TOPK = flag("SUPERINFER_CANDIDATE_DECODE_TOPK")
 
 
 @triton.jit
