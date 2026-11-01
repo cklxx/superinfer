@@ -1,0 +1,95 @@
+MEASURED FRONT-PATH v0: normal-gather; {'dynamic_smem_bytes': 205984, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 177, 'local_bytes': 0, 'binary_version': 90}; T1_active=False
+MEASURED FRONT-PATH v4: normal-gather; {'dynamic_smem_bytes': 209072, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 190, 'local_bytes': 0, 'binary_version': 90}; T1_active=False
+MEASURED FRONT-PATH v2: normal-gather; {'dynamic_smem_bytes': 209072, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 190, 'local_bytes': 0, 'binary_version': 90}; T1_active=True
+MEASURED FRONT-PATH v1: sm90-shared-bulk; {'dynamic_smem_bytes': 209072, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 190, 'local_bytes': 0, 'binary_version': 90}; T1_active=False
+MEASURED FRONT-PATH v3: sm90-shared-bulk; {'dynamic_smem_bytes': 209072, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 190, 'local_bytes': 0, 'binary_version': 90}; T1_active=True
+MEASURED FRONT-PATH v7: sm90-shared-bulk; {'dynamic_smem_bytes': 209072, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 190, 'local_bytes': 0, 'binary_version': 90}; T1_active=True
+/data/tmp/attn-front-work.0dtwIC/work/superinfer/kernels/attn_layer/check_back_half.py:53: UserWarning: Specified kernel cache directory could not be created! This disables kernel caching. Specified directory is /data/tmp/attn-front-work.0dtwIC/work/cache/torch/kernels. This warning will appear only once per process. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/cuda/jit_utils.cpp:1504.)
+  q = (g / torch.exp2(e)[..., None]).to(torch.float8_e4m3fn).view(torch.uint8)
+MEASURED FRONT-PATH v0-tail: {'dynamic_smem_bytes': 205984, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 177, 'local_bytes': 0, 'binary_version': 90}
+FRONT-SLOTS ratio 2 ctx 136000: causal coverage PASS, all 6 slots live
+FRONT-EQUAL ratio 2 ctx 136000 v0 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v4 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v2 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v1 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v3 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v7 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v0 tail=1 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v0: span 50.432 unmarked 55.968 p10/p90 55.229/56.838 us; delta_span 0.000 95%CI [0.000,0.000]; delta_unmarked 0.000 95%CI [0.000,0.000]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v0: front 18.944 | MLA 13.056 | combine 4.864 | wo_a 6.400 | wo_b 7.168
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v4: span 55.040 unmarked 60.288 p10/p90 59.584/61.184 us; delta_span -4.608 95%CI [-4.608,-4.352]; delta_unmarked -4.320 95%CI [-4.512,-4.128]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v4: front 19.200 | MLA 17.408 | combine 5.120 | wo_a 6.400 | wo_b 6.656
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v2: span 54.784 unmarked 60.288 p10/p90 59.392/61.379 us; delta_span -4.352 95%CI [-4.608,-4.352]; delta_unmarked -4.320 95%CI [-4.480,-4.160]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v2: front 17.664 | MLA 18.688 | combine 5.120 | wo_a 6.656 | wo_b 6.656
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v1: span 56.832 unmarked 62.208 p10/p90 61.082/63.296 us; delta_span -6.400 95%CI [-6.400,-6.144]; delta_unmarked -6.240 95%CI [-6.448,-6.048]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v1: front 19.712 | MLA 18.688 | combine 5.120 | wo_a 6.400 | wo_b 6.656
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v3: span 56.832 unmarked 62.144 p10/p90 61.184/62.979 us; delta_span -6.400 95%CI [-6.400,-6.144]; delta_unmarked -6.176 95%CI [-6.368,-5.984]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v3: front 19.456 | MLA 18.944 | combine 5.120 | wo_a 6.400 | wo_b 6.656
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v7: span 57.600 unmarked 62.864 p10/p90 61.949/63.875 us; delta_span -7.168 95%CI [-7.168,-6.912]; delta_unmarked -6.896 95%CI [-7.104,-6.704]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v7: front 20.224 | MLA 18.688 | combine 5.120 | wo_a 6.400 | wo_b 6.656
+MEASURED FRONT-TEARDOWN ratio 2 ctx 136000 v0: max(mark17)-max(mark8) p10/p50/p90 [0.96, 0.992, 1.024] us; full marked span 51.712 us; baseline plus tail mark only
+FRONT-SLOTS ratio 1 ctx 136000: causal coverage PASS, all 6 slots live
+FRONT-EQUAL ratio 1 ctx 136000 v0 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v4 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v2 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v1 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v3 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v7 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v0 tail=1 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v0: span 49.664 unmarked 55.520 p10/p90 54.816/56.454 us; delta_span 0.000 95%CI [0.000,0.000]; delta_unmarked 0.000 95%CI [0.000,0.000]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v0: front 18.688 | MLA 12.800 | combine 5.120 | wo_a 5.888 | wo_b 7.168
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v4: span 53.760 unmarked 59.712 p10/p90 58.877/60.640 us; delta_span -4.096 95%CI [-4.352,-3.840]; delta_unmarked -4.192 95%CI [-4.368,-4.048]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v4: front 19.456 | MLA 16.384 | combine 5.120 | wo_a 5.888 | wo_b 6.912
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v2: span 53.760 unmarked 59.744 p10/p90 58.941/60.576 us; delta_span -4.096 95%CI [-4.352,-4.096]; delta_unmarked -4.224 95%CI [-4.400,-4.096]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v2: front 17.152 | MLA 18.688 | combine 5.120 | wo_a 5.888 | wo_b 6.912
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v1: span 56.576 unmarked 62.144 p10/p90 61.248/62.944 us; delta_span -6.912 95%CI [-6.912,-6.656]; delta_unmarked -6.624 95%CI [-6.768,-6.464]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v1: front 20.480 | MLA 18.176 | combine 5.120 | wo_a 5.888 | wo_b 6.912
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v3: span 56.576 unmarked 62.176 p10/p90 61.344/63.139 us; delta_span -6.912 95%CI [-7.168,-6.781]; delta_unmarked -6.656 95%CI [-6.848,-6.512]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v3: front 19.712 | MLA 18.944 | combine 5.120 | wo_a 5.888 | wo_b 6.912
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v7: span 56.576 unmarked 62.288 p10/p90 61.440/63.299 us; delta_span -6.912 95%CI [-7.168,-6.656]; delta_unmarked -6.768 95%CI [-6.976,-6.608]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v7: front 19.968 | MLA 18.688 | combine 5.120 | wo_a 5.888 | wo_b 6.912
+MEASURED FRONT-TEARDOWN ratio 1 ctx 136000 v0: max(mark17)-max(mark8) p10/p50/p90 [0.992, 0.992, 1.024] us; full marked span 50.624 us; baseline plus tail mark only
+FRONT-SLOTS ratio 2 ctx 32768: causal coverage PASS, all 6 slots live
+FRONT-EQUAL ratio 2 ctx 32768 v0 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v4 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v2 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v1 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v3 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v7 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v0 tail=1 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v0: span 50.176 unmarked 56.000 p10/p90 55.104/56.864 us; delta_span 0.000 95%CI [0.000,0.000]; delta_unmarked 0.000 95%CI [0.000,0.000]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v0: front 17.920 | MLA 14.080 | combine 5.376 | wo_a 5.632 | wo_b 7.168
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v4: span 54.528 unmarked 60.544 p10/p90 59.453/61.539 us; delta_span -4.352 95%CI [-4.608,-4.352]; delta_unmarked -4.544 95%CI [-4.800,-4.384]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v4: front 18.304 | MLA 17.920 | combine 5.376 | wo_a 5.632 | wo_b 7.168
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v2: span 55.040 unmarked 60.864 p10/p90 60.250/61.696 us; delta_span -4.864 95%CI [-5.248,-4.864]; delta_unmarked -4.864 95%CI [-5.088,-4.752]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v2: front 18.176 | MLA 18.688 | combine 5.376 | wo_a 5.632 | wo_b 7.168
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v1: span 56.576 unmarked 62.496 p10/p90 61.565/63.456 us; delta_span -6.400 95%CI [-6.912,-6.400]; delta_unmarked -6.496 95%CI [-6.736,-6.320]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v1: front 19.712 | MLA 18.688 | combine 5.376 | wo_a 5.632 | wo_b 7.168
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v3: span 57.088 unmarked 63.040 p10/p90 62.304/64.099 us; delta_span -6.912 95%CI [-7.424,-6.912]; delta_unmarked -7.040 95%CI [-7.264,-6.912]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v3: front 19.712 | MLA 18.944 | combine 5.376 | wo_a 5.632 | wo_b 7.168
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v7: span 57.088 unmarked 63.232 p10/p90 62.464/64.163 us; delta_span -6.912 95%CI [-7.168,-6.656]; delta_unmarked -7.232 95%CI [-7.456,-7.104]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v7: front 19.968 | MLA 18.944 | combine 5.376 | wo_a 5.632 | wo_b 7.168
+MEASURED FRONT-TEARDOWN ratio 2 ctx 32768 v0: max(mark17)-max(mark8) p10/p50/p90 [1.152, 1.184, 1.184] us; full marked span 51.472 us; baseline plus tail mark only
+FRONT-SLOTS ratio 0 ctx 0: causal coverage PASS, all 6 slots live
+FRONT-EQUAL ratio 0 ctx 0 v0 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v4 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v2 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v1 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v3 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v7 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v0 tail=1 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v0: span 49.664 unmarked 55.424 p10/p90 54.493/56.515 us; delta_span 0.000 95%CI [0.000,0.000]; delta_unmarked 0.000 95%CI [0.000,0.000]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 0 ctx 0 v0: front 18.688 | MLA 13.312 | combine 4.608 | wo_a 5.888 | wo_b 6.912
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v4: span 54.784 unmarked 60.800 p10/p90 59.773/61.856 us; delta_span -5.120 95%CI [-5.376,-4.864]; delta_unmarked -5.376 95%CI [-5.552,-5.184]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 0 ctx 0 v4: front 18.944 | MLA 18.432 | combine 4.608 | wo_a 5.888 | wo_b 7.168
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v2: span 55.680 unmarked 61.840 p10/p90 60.925/62.752 us; delta_span -6.016 95%CI [-6.400,-5.888]; delta_unmarked -6.416 95%CI [-6.592,-6.208]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 0 ctx 0 v2: front 17.664 | MLA 20.736 | combine 4.608 | wo_a 5.632 | wo_b 7.168
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v1: span 61.696 unmarked 67.568 p10/p90 66.560/68.675 us; delta_span -12.032 95%CI [-12.288,-11.776]; delta_unmarked -12.144 95%CI [-12.304,-11.984]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 0 ctx 0 v1: front 18.176 | MLA 25.600 | combine 4.608 | wo_a 5.888 | wo_b 7.168
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v3: span 62.464 unmarked 68.192 p10/p90 67.165/69.408 us; delta_span -12.800 95%CI [-13.056,-12.544]; delta_unmarked -12.768 95%CI [-12.912,-12.608]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 0 ctx 0 v3: front 17.664 | MLA 27.136 | combine 4.608 | wo_a 5.888 | wo_b 7.168
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v7: span 62.208 unmarked 68.016 p10/p90 67.264/69.322 us; delta_span -12.544 95%CI [-12.800,-12.544]; delta_unmarked -12.592 95%CI [-12.800,-12.416]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED FRONT-STAGES ratio 0 ctx 0 v7: front 17.664 | MLA 26.880 | combine 4.608 | wo_a 5.888 | wo_b 7.168
+MEASURED FRONT-TEARDOWN ratio 0 ctx 0 v0: max(mark17)-max(mark8) p10/p50/p90 [1.152, 1.184, 1.216] us; full marked span 51.712 us; baseline plus tail mark only
+VERDICT record6 REJECTED: {2: (-7.167999999999999, -7.167999999999999, -6.911999999999999), 1: (-6.911999999999999, -7.167999999999999, -6.655999999999999)}; equality=True
+FRONT-VARIANTS PASS; peak 0.74 GiB; NVIDIA H200

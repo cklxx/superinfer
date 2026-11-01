@@ -1,0 +1,93 @@
+MEASURED FRONT-PATH v0: normal-gather; {'dynamic_smem_bytes': 87072, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 176, 'local_bytes': 0, 'binary_version': 89}; T1_active=False
+MEASURED FRONT-PATH v4: normal-gather; {'dynamic_smem_bytes': 87088, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 191, 'local_bytes': 0, 'binary_version': 89}; T1_active=False
+MEASURED FRONT-PATH v2: normal-gather; {'dynamic_smem_bytes': 87088, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 191, 'local_bytes': 0, 'binary_version': 89}; T1_active=False
+MEASURED FRONT-PATH v1: sm89-global-scratch; {'dynamic_smem_bytes': 87088, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 191, 'local_bytes': 0, 'binary_version': 89}; T1_active=False
+MEASURED FRONT-PATH v3: sm89-global-scratch; {'dynamic_smem_bytes': 87088, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 191, 'local_bytes': 0, 'binary_version': 89}; T1_active=False
+MEASURED FRONT-PATH v7: sm89-global-scratch; {'dynamic_smem_bytes': 87088, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 191, 'local_bytes': 0, 'binary_version': 89}; T1_active=False
+MEASURED FRONT-PATH v0-tail: {'dynamic_smem_bytes': 87072, 'static_smem_bytes': 128, 'blocks_per_sm': 1, 'registers': 176, 'local_bytes': 0, 'binary_version': 89}
+FRONT-SLOTS ratio 2 ctx 136000: causal coverage PASS, all 6 slots live
+FRONT-EQUAL ratio 2 ctx 136000 v0 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v4 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v2 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v1 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v3 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v7 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 136000 v0 tail=1 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v0: span 102.400 unmarked 105.472 p10/p90 104.858/106.701 us; delta_span 0.000 95%CI [0.000,0.000]; delta_unmarked 0.000 95%CI [0.000,0.000]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v0: front 47.104 | MLA 10.240 | combine 4.096 | wo_a 19.456 | wo_b 20.480
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v4: span 105.472 unmarked 109.568 p10/p90 109.568/110.182 us; delta_span -3.072 95%CI [-4.096,-3.072]; delta_unmarked -4.096 95%CI [-5.120,-2.048]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v4: front 46.080 | MLA 15.360 | combine 5.120 | wo_a 19.456 | wo_b 20.480
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v2: span 105.472 unmarked 109.568 p10/p90 108.954/110.592 us; delta_span -3.072 95%CI [-4.096,-2.048]; delta_unmarked -4.096 95%CI [-6.144,-2.048]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v2: front 46.080 | MLA 14.336 | combine 5.120 | wo_a 19.456 | wo_b 19.456
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v1: span 120.832 unmarked 124.928 p10/p90 123.290/125.542 us; delta_span -18.432 95%CI [-19.456,-17.408]; delta_unmarked -19.456 95%CI [-20.480,-17.408]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v1: front 62.464 | MLA 13.312 | combine 5.120 | wo_a 19.456 | wo_b 20.480
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v3: span 119.808 unmarked 123.904 p10/p90 123.904/124.928 us; delta_span -17.408 95%CI [-18.432,-17.408]; delta_unmarked -18.432 95%CI [-19.456,-17.408]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v3: front 61.440 | MLA 13.312 | combine 5.120 | wo_a 19.456 | wo_b 20.480
+MEASURED FRONT-VARIANT ratio 2 ctx 136000 v7: span 119.808 unmarked 124.928 p10/p90 124.314/125.542 us; delta_span -17.408 95%CI [-18.432,-17.408]; delta_unmarked -19.456 95%CI [-20.480,-18.432]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 136000 v7: front 62.464 | MLA 14.336 | combine 4.096 | wo_a 19.456 | wo_b 20.480
+MEASURED FRONT-TEARDOWN ratio 2 ctx 136000 v0: max(mark17)-max(mark8) p10/p50/p90 [0.0, 1.024, 1.024] us; full marked span 102.400 us; baseline plus tail mark only
+FRONT-SLOTS ratio 1 ctx 136000: causal coverage PASS, all 6 slots live
+FRONT-EQUAL ratio 1 ctx 136000 v0 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v4 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v2 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v1 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v3 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v7 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 1 ctx 136000 v0 tail=1 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v0: span 101.376 unmarked 105.472 p10/p90 104.858/106.496 us; delta_span 0.000 95%CI [0.000,0.000]; delta_unmarked 0.000 95%CI [0.000,0.000]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v0: front 48.128 | MLA 11.264 | combine 4.096 | wo_a 19.456 | wo_b 19.456
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v4: span 104.448 unmarked 109.568 p10/p90 108.954/109.568 us; delta_span -3.072 95%CI [-4.096,-3.072]; delta_unmarked -4.096 95%CI [-5.120,-3.072]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v4: front 45.056 | MLA 15.360 | combine 5.120 | wo_a 19.456 | wo_b 19.456
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v2: span 104.448 unmarked 109.568 p10/p90 109.050/110.182 us; delta_span -3.072 95%CI [-4.096,-2.048]; delta_unmarked -4.096 95%CI [-5.120,-2.208]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v2: front 45.056 | MLA 15.360 | combine 5.120 | wo_a 18.432 | wo_b 19.456
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v1: span 119.808 unmarked 123.904 p10/p90 123.904/125.158 us; delta_span -18.432 95%CI [-19.456,-17.408]; delta_unmarked -18.432 95%CI [-19.456,-17.408]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v1: front 63.488 | MLA 13.312 | combine 5.120 | wo_a 19.456 | wo_b 19.456
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v3: span 120.832 unmarked 123.904 p10/p90 123.904/124.928 us; delta_span -19.456 95%CI [-19.456,-17.408]; delta_unmarked -18.432 95%CI [-19.456,-17.408]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v3: front 62.464 | MLA 13.312 | combine 4.096 | wo_a 19.456 | wo_b 20.480
+MEASURED FRONT-VARIANT ratio 1 ctx 136000 v7: span 119.808 unmarked 123.904 p10/p90 123.904/124.928 us; delta_span -18.432 95%CI [-19.456,-17.408]; delta_unmarked -18.432 95%CI [-20.480,-17.408]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 1 ctx 136000 v7: front 62.464 | MLA 13.312 | combine 5.120 | wo_a 19.456 | wo_b 19.456
+MEASURED FRONT-TEARDOWN ratio 1 ctx 136000 v0: max(mark17)-max(mark8) p10/p50/p90 [0.0, 0.0, 1.024] us; full marked span 102.400 us; baseline plus tail mark only
+FRONT-SLOTS ratio 2 ctx 32768: causal coverage PASS, all 6 slots live
+FRONT-EQUAL ratio 2 ctx 32768 v0 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v4 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v2 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v1 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v3 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v7 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 2 ctx 32768 v0 tail=1 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v0: span 101.376 unmarked 105.472 p10/p90 104.858/106.976 us; delta_span 0.000 95%CI [0.000,0.000]; delta_unmarked 0.000 95%CI [0.000,0.000]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v0: front 48.128 | MLA 10.240 | combine 5.120 | wo_a 19.456 | wo_b 19.456
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v4: span 105.472 unmarked 109.568 p10/p90 108.544/111.206 us; delta_span -4.096 95%CI [-5.120,-2.048]; delta_unmarked -4.096 95%CI [-6.144,-2.048]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v4: front 47.104 | MLA 14.336 | combine 5.120 | wo_a 18.432 | wo_b 20.480
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v2: span 104.448 unmarked 108.544 p10/p90 108.544/110.182 us; delta_span -3.072 95%CI [-4.096,-2.048]; delta_unmarked -3.072 95%CI [-5.120,-1.248]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v2: front 46.080 | MLA 15.360 | combine 5.120 | wo_a 18.432 | wo_b 19.456
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v1: span 118.784 unmarked 122.880 p10/p90 121.882/122.880 us; delta_span -17.408 95%CI [-17.408,-16.384]; delta_unmarked -17.408 95%CI [-17.472,-15.360]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v1: front 60.416 | MLA 13.312 | combine 5.120 | wo_a 19.456 | wo_b 19.456
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v3: span 118.784 unmarked 121.856 p10/p90 120.832/122.880 us; delta_span -17.408 95%CI [-18.432,-17.408]; delta_unmarked -16.384 95%CI [-18.432,-14.336]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v3: front 61.440 | MLA 12.288 | combine 5.120 | wo_a 19.456 | wo_b 20.480
+MEASURED FRONT-VARIANT ratio 2 ctx 32768 v7: span 116.736 unmarked 121.888 p10/p90 121.242/123.494 us; delta_span -15.360 95%CI [-17.408,-14.336]; delta_unmarked -16.416 95%CI [-17.408,-15.360]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 2 ctx 32768 v7: front 60.416 | MLA 12.288 | combine 5.120 | wo_a 19.456 | wo_b 19.456
+MEASURED FRONT-TEARDOWN ratio 2 ctx 32768 v0: max(mark17)-max(mark8) p10/p50/p90 [0.0, 1.024, 1.024] us; full marked span 101.376 us; baseline plus tail mark only
+FRONT-SLOTS ratio 0 ctx 0: causal coverage PASS, all 6 slots live
+FRONT-EQUAL ratio 0 ctx 0 v0 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v4 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v2 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v1 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v3 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v7 tail=0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+FRONT-EQUAL ratio 0 ctx 0 v0 tail=1 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v0: span 97.280 unmarked 101.376 p10/p90 100.352/101.376 us; delta_span 0.000 95%CI [0.000,0.000]; delta_unmarked 0.000 95%CI [0.000,0.000]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 0 ctx 0 v0: front 45.056 | MLA 9.216 | combine 4.096 | wo_a 19.456 | wo_b 20.480
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v4: span 98.304 unmarked 103.424 p10/p90 102.810/105.062 us; delta_span -1.024 95%CI [-5.120,0.000]; delta_unmarked -2.048 95%CI [-5.120,-1.024]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 0 ctx 0 v4: front 45.056 | MLA 12.288 | combine 4.096 | wo_a 17.408 | wo_b 19.456
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v2: span 100.352 unmarked 104.448 p10/p90 103.219/104.448 us; delta_span -3.072 95%CI [-5.120,-1.024]; delta_unmarked -3.072 95%CI [-4.096,-2.048]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 0 ctx 0 v2: front 45.056 | MLA 11.264 | combine 4.096 | wo_a 18.432 | wo_b 20.480
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v1: span 105.472 unmarked 109.696 p10/p90 107.930/110.592 us; delta_span -8.192 95%CI [-9.216,-5.120]; delta_unmarked -8.320 95%CI [-10.240,-6.144]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 0 ctx 0 v1: front 47.104 | MLA 15.360 | combine 4.096 | wo_a 18.432 | wo_b 19.456
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v3: span 105.472 unmarked 109.568 p10/p90 108.634/109.587 us; delta_span -8.192 95%CI [-9.216,-8.192]; delta_unmarked -8.192 95%CI [-9.216,-7.168]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 0 ctx 0 v3: front 47.104 | MLA 16.384 | combine 4.096 | wo_a 18.432 | wo_b 20.480
+MEASURED FRONT-VARIANT ratio 0 ctx 0 v7: span 104.448 unmarked 109.568 p10/p90 108.544/110.797 us; delta_span -7.168 95%CI [-8.192,-5.120]; delta_unmarked -8.192 95%CI [-11.264,-7.168]; 5 replays, 5 marks, flush read, NVIDIA GeForce RTX 4070 Ti SUPER
+MEASURED FRONT-STAGES ratio 0 ctx 0 v7: front 47.104 | MLA 15.360 | combine 4.096 | wo_a 17.408 | wo_b 19.456
+MEASURED FRONT-TEARDOWN ratio 0 ctx 0 v0: max(mark17)-max(mark8) p10/p50/p90 [0.4096, 1.024, 1.024] us; full marked span 97.280 us; baseline plus tail mark only
+VERDICT record6 REJECTED: {2: (-17.408, -18.432000000000002, -17.408), 1: (-18.432000000000002, -19.45599999999999, -17.408)}; equality=True
+FRONT-VARIANTS PASS; peak 0.74 GiB; NVIDIA GeForce RTX 4070 Ti SUPER

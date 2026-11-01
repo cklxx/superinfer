@@ -400,3 +400,81 @@ Chunked F1 and E1 need their own slices.
 - the pack sha;
 - the 4070 equality and mutant logs;
 - the variant-0 SASS comparison.
+
+### Record 6 result — run 30, 1×H200, 2026-11-02: REJECTED; STOP
+
+Evidence: [raw logs and CPU attribution](../../reports/data/attn-front-run30-2026-11-02/README.md).
+Source `4dbf340968d3022bd74eadb281b188d344a5373f`; frozen by amd #36.
+The four points each completed 200 interleaved read-flushed marked launches
+and 200 unmarked graph replays per arm. The table retains the frozen grader's
+span estimator. All values below are **MEASURED µs/launch savings** against v0;
+negative means slower. Predictions above are unchanged.
+
+| Point | I1 (v4) | T1 (v2) | G1 (v1) | G1+T1 (v3) | G1+T1+I1 (v7), 95% CI | v7 unmarked, 95% CI |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Ratio 2, 136K | −4.608 | −4.352 | −6.400 | −6.400 | −7.168 [−7.168, −6.912] | −6.896 [−7.104, −6.704] |
+| Ratio 1, 136K | −4.096 | −4.096 | −6.912 | −6.912 | −6.912 [−7.168, −6.656] | −6.768 [−6.976, −6.608] |
+| Ratio 2, 32K | −4.352 | −4.864 | −6.400 | −6.912 | −6.912 [−7.168, −6.656] | −7.232 [−7.456, −7.104] |
+| Ratio 0 | −5.120 | −6.016 | −12.032 | −12.800 | −12.544 [−12.800, −12.544] | −12.592 [−12.800, −12.416] |
+
+Both 136K span CI upper bounds are below the frozen 5.0 µs bar: **REJECTED**.
+Every implemented gain arm misses its predicted interval. The v7 unmarked
+medians agree with the marked savings within the predicted ±0.5 µs at every
+point. Teardown **held**: isolated baseline-tail medians are 0.992 / 0.992 /
+1.184 / 1.184 µs in table order, inside MODEL [0.8, 2.2]. This is not a
+measurement of an epoch-counter implementation or of the entire serving edge.
+
+**Correctness and implementation checks:** all arms and the baseline-tail
+build pass fresh-cache `torch.equal` for output, `orot`, `z`, SWA cache and
+mHC outputs at every point. All causal insert slots are live. Disabling slot
+repair (v9) produces a completed equality failure, not a crash: mutant rejected.
+The loaded paths are `sm90-shared-bulk` for v1/v3/v7 and normal gather for v4/v2;
+T1 is active where requested. These are synthetic kernel checks, not model evals.
+
+**Binary-associated cost is not the G1 increment.** To preserve baseline SASS,
+the delivered build uses separate baseline, experimental and tail translation
+units, rather than the frozen one-build plan. Runtime attributes are:
+
+| Build | Registers | Dynamic shared B | Static shared B | Blocks/SM | Local B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| v0 and v0-tail | 177 | 205984 | 128 | 1 | 0 |
+| v4/v2/v1/v3/v7 | 190 | 209072 | 128 | 1 | 0 |
+
+The experimental allocation exceeds the predicted 207968 B but still fits.
+Local SM90 disassembly preserved v0 byte-for-byte, with no spills; experimental
+code grew from 9272 to 11096 instructions. Register pressure, shared layout,
+code layout and runtime branches change together. There is **no timed
+experimental-binary zero-bit control**. Thus the v4/v2 cost is associated with
+the experimental build plus those scheduling changes; a pure binary tax, a
+register cause, a shared-memory cause or an instruction-cache cause is **not
+isolated**. Both builds report one CTA/SM, so no occupancy drop was measured.
+
+Per-CTA integer-timestamp analysis localizes much of the non-G1 loss to mark
+9→10, which includes gather/conversion, Q waits/load and RoPE, not just HBM:
+ratio-2 136K v0/v4 medians are 9.264/12.976 µs; ratio-1 9.344/12.768.
+QK and subsequent phases change much less. This is a real local-duration
+increase, not merely the stage-cut effect where an earlier last q tile makes
+`MLA = last(mark1) − last(mark16)` longer.
+
+**G1 itself loses in the same binary.** Unmarked v3−v2 costs, adding only G1
+with T1 fixed, are +1.856 [1.696, 2.016] and +2.432 [2.288, 2.576] µs at the
+two 136K points, +2.176 at 32K and +6.352 at ratio 0 (MEASURED; 95% bootstrap
+CIs). At ratio-2 136K the last mark9 moves from 17.856 to 19.744 µs, while
+per-CTA 9→10 is 12.032→12.224: the gather lands later, not earlier. At ratio0,
+9→10 itself grows 13.600→20.016. Against v4, v7 adds +2.576 µs at both 136K
+points, +2.688 at 32K and +7.216 at ratio0. That is a **G1+T1 composite**,
+not a pure G1 ablation; v1−v4 also swaps I1 rather than isolating G1.
+
+**Estimator caveat:** the on-node grader converted absolute globaltimer values
+to float before subtraction, quantizing these spans at about 0.256 µs. CPU
+integer-first recomputation gives v7 savings −7.088 / −6.992 / −6.992 / −12.608
+µs; the verdict remains REJECTED, including both CI upper bounds. Unmarked
+events and integer-first teardown are unaffected. `grade.txt` distinguishes
+the estimators; no frozen interval was changed after seeing the result.
+
+**Next: STOP.** Removing an unisolated binary-associated penalty would at best
+remove a measured regression; it does not demonstrate a positive gather gain.
+G1 adds cost even in the matched binary. No supported positive [L,U] clears the
+5.0 µs bar, so no further gather/front slice or e2e arm is justified by this
+run. Chunked F1 and E1 were not tested and are not graded as rejected. No serving
+code/default changed; no e2e, gsm8k or long-context evaluation was run.

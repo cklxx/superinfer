@@ -1,0 +1,6 @@
+SLICE attn-front overlay ok; private vllm: /data/tmp/attn-front-work.0dtwIC/sp/vllm/__init__.py
+SLICE attn-front main PASS
+SLICE attn-front mutant rejected (slot patch required)
+VERDICT slot-patch-mutant REJECTED
+SLICE attn-front PASS
+SLICE attn-front run.sh exit=0
