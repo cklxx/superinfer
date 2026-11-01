@@ -1,0 +1,27 @@
+back_half: us/step per 1 us cut per launch (MODEL): {'regular verify + draft': -34.0, 'all 43 launches': -42.0}
+
+stage  ctx   stage_us  zero(reg)  zero(all)  -25%(reg)  -50%(reg)  cut for -170 reg / all
+front   32K     18.94     -644.0     -795.5     -161.0     -322.0   5.00 us (26%) / 4.05 us (21%)
+MLA     32K     12.29     -417.9     -516.2     -104.5     -208.9   5.00 us (41%) / 4.05 us (33%)
+combine 32K      4.86     -165.2     -204.1      -41.3      -82.6   5.00 us (103%) / 4.05 us (83%)
+wo_a    32K      5.63     -191.4     -236.5      -47.9      -95.7   5.00 us (89%) / 4.05 us (72%)
+wo_b    32K      6.91     -234.9     -290.2      -58.7     -117.5   5.00 us (72%) / 4.05 us (59%)
+front   136K    18.43     -626.6     -774.1     -156.7     -313.3   5.00 us (27%) / 4.05 us (22%)
+MLA     136K    13.82     -469.9     -580.4     -117.5     -234.9   5.00 us (36%) / 4.05 us (29%)
+combine 136K     4.61     -156.7     -193.6      -39.2      -78.4   5.00 us (108%) / 4.05 us (88%)
+wo_a    136K     5.89     -200.3     -247.4      -50.1     -100.1   5.00 us (85%) / 4.05 us (69%)
+wo_b    136K     7.17     -243.8     -301.1      -60.9     -121.9   5.00 us (70%) / 4.05 us (56%)
+
+MoE ring (fits: recorded routes, run 29a; D = 22.48 run 26)
+w13_ring: at D 22.48 42.73 us, intercept 21.53 us, slope 0.943 us/expert = 3.32 TB/s marginal; bytes floor at 4.04 TB/s 17.44 us
+w2_ring: at D 22.48 15.74 us, intercept 1.06 us, slope 0.653 us/expert = 2.40 TB/s marginal; bytes floor at 4.04 TB/s 8.72 us
+  w2_ring per-expert at w13_ring's 3.32 TB/s   cut/instance {'^w2_ring$': 4.08}:   -158.9 us/step (MODEL)
+  w13_ring intercept -25% (-5.38 us)           cut/instance {'^w13_ring$': 5.38}:   -205.7 us/step (MODEL)
+  w13_ring intercept -50% (-10.77 us)          cut/instance {'^w13_ring$': 10.77}:   -381.6 us/step (MODEL)
+  w13_ring intercept removed (-21.53 us)       cut/instance {'^w13_ring$': 21.53}:   -711.2 us/step (MODEL)
+  D -1 per layer (w13 0.943 + w2 0.653)        cut/instance {'^w13_ring$': 0.94, '^w2_ring$': 0.65}:    -63.7 us/step (MODEL)
+  D -3 per layer                               cut/instance {'^w13_ring$': 2.83, '^w2_ring$': 1.96}:   -184.7 us/step (MODEL)
+  w13_ring -4.0 us/instance: -155.9
+  w13_ring -4.2 us/instance: -163.3
+  w13_ring -4.4 us/instance: -170.6
+  w13_ring -4.6 us/instance: -177.7

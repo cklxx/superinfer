@@ -17,6 +17,7 @@ TP4, one request, probes off). Every output is a MODEL built on those inputs.
 | `validate.py` | checks V0–V3 below |
 | `curves.py` | step delta vs speedup for back_half, w13_ring, w2_ring, humming → `curves.csv`, `curves.svg` |
 | `validate.txt`, `curves.txt` | output of `validate.py` and `curves.py` on the committed data |
+| `run29a_whatif.py`, `.txt` | run 29a back_half stage and ring-fit what-ifs (section below) |
 | `data/` | the four extracted npz files (1.9 MB), so the replay needs no pull |
 
 Regenerating `data/` needs the run 27 pull and si-spec's join bundle
@@ -193,6 +194,60 @@ What the DAG adds over chain-linear:
   chain. Its gain is close to linear on that on-chain part. At large speedups,
   other branches take over: splitKreduce, the nvjet GEMMs and
   `_fused_save_compress_norm`.
+
+## Run 29a what-ifs: back_half stages and ring fits
+
+`run29a_whatif.py` feeds MEASURED run 29a inputs into this replay. The inputs
+are si-attn's stage medians (ratio 2, 32K and 136K) and si-moe's recorded-route
+fits. Every delta below is a MODEL in µs per step.
+
+**back_half bar.** A 1 µs cut per launch is worth 34.0 µs per step on the 32
+regular verify launches plus the 3 draft launches. So clearing 170 needs 5.00 µs
+a launch. It is 42.0 µs (bar 4.05 µs) if the 8 indexer-layer launches share the
+stage, which has not been checked.
+
+| Stage | Run 29a µs (32K / 136K) | Stage removed | Cut for 170 | Verdict |
+| --- | --- | --- | --- | --- |
+| front | 18.94 / 18.43 | −644 / −627 | 26% / 27% | PROTOTYPE-ONLY |
+| MLA | 12.29 / 13.82 | −418 / −470 | 41% / 36% | STOP |
+| combine | 4.86 / 4.61 | −165 / −157 | over 100% | STOP |
+| wo_a | 5.63 / 5.89 | −191 / −200 | 89% / 85% | STOP |
+| wo_b | 6.91 / 7.17 | −235 / −244 | 72% / 70% | STOP |
+
+Why each verdict:
+
+- **front.** Nothing faster has been demonstrated (attn_layer LATENCY.md §5
+  row A).
+    - Its weights are about 19.4 MB (MODEL: 38.6 − 19.2 MB of wo copies), so it
+      runs at 1.0 TB/s, 3.9× its bytes floor.
+    - The chunked F1 MODEL (−4.5 µs a launch) gives −153, or −189 across all 43
+      launches.
+- **MLA.** The late gather is a harness effect: serving lands it by Q-ready
+  (row C). The gap to demonstrated is 2.3 µs, giving 78 µs.
+- **combine.** Even removing the stage gives less than 170.
+- **wo_a and wo_b.** Even at the DRAM floor the bound is 118 and 147. L2
+  prefetch and issue order are closed.
+
+The marks cover 48.6–50.2 µs of the 54.5 µs serving launch. The other 4.3–5.9
+µs a launch (146–200 µs per step) is unattributed and gets no verdict.
+
+**Ring**, at D̄ 22.48 per layer (run 26):
+
+| What-if | Per layer | Step delta | Verdict |
+| --- | --- | --- | --- |
+| w13_ring fixed cost −25% / −50% / removed | −5.38 / −10.77 / −21.53 µs | −206 / −382 / −711 | PROTOTYPE-ONLY |
+| w2_ring per expert at w13_ring's 3.32 TB/s | −4.08 µs | −159 | STOP |
+| one fewer distinct expert per layer | −0.94 − 0.65 µs | −64 | STOP (routing, not a kernel) |
+
+- **w13_ring fixed cost.** Removing it is capped by the shared-expert branch.
+  Clearing 170 needs −4.4 µs per layer.
+    - w13_ring's per-expert cost already streams at 3.32 TB/s, 82% of 4.04.
+    - The intercept (21.53 µs segment, 19.27 µs kernel) is half of w13_ring at
+      serving D.
+- **Inputs from the D sweep.** Only the per-expert slopes and the w13_ring
+  segment intercept are used. The sweep's D=22 control missed by
+  +5.8 µs/layer (`docs/model-vs-measured.md`). That miss sits outside the ring
+  chain and is the same at every D, so the graph intercept is not used.
 
 ## Limits
 
