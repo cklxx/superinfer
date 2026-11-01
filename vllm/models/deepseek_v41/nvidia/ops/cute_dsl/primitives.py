@@ -168,6 +168,66 @@ def store_global_u32(
 
 
 @dsl_user_op
+def global_timer_ns(*, loc=None, ip=None) -> Int64:
+    return Int64(
+        _asm(
+            T.i64(),
+            [],
+            "mov.u64 $0, %globaltimer;",
+            "=l",
+            side_effects=True,
+            loc=loc,
+            ip=ip,
+        )
+    )
+
+
+@dsl_user_op
+def load_volatile_global_u32(address: Int64, *, loc=None, ip=None) -> Uint32:
+    return Uint32(
+        _asm(
+            T.i32(),
+            [address.ir_value(loc=loc, ip=ip)],
+            "ld.volatile.global.u32 $0, [$1];",
+            "=r,l",
+            side_effects=True,
+            loc=loc,
+            ip=ip,
+        )
+    )
+
+
+@dsl_user_op
+def store_global_u64(address: Int64, value: Int64, *, loc=None, ip=None) -> None:
+    _asm(
+        None,
+        [address.ir_value(loc=loc, ip=ip), value.ir_value(loc=loc, ip=ip)],
+        "st.global.u64 [$0], $1;",
+        "l,l",
+        side_effects=True,
+        loc=loc,
+        ip=ip,
+    )
+
+
+@dsl_user_op
+def atomic_add_global_u32(
+    address: Int64, value: Uint32, *, loc=None, ip=None
+) -> Uint32:
+    return Uint32(
+        _asm(
+            T.i32(),
+            [address.ir_value(loc=loc, ip=ip), value.ir_value(loc=loc, ip=ip)],
+            "atom.global.add.u32 $0, [$1], $2;",
+            "=r,l,r",
+            side_effects=True,
+            loc=loc,
+            ip=ip,
+        )
+    )
+
+
+@dsl_user_op
 def packed_u32x4_to_bf16x8(packed, *, loc=None, ip=None):
     values = llvm.bitcast(
         ir.VectorType.get([VEC_BF16], cutlass.BFloat16.mlir_type, loc=loc),
