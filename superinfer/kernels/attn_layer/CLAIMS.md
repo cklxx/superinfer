@@ -194,3 +194,76 @@ Evidence: `../../reports/data/c1i-scoring-2026-11-01/h200_run25_{bench,mutant}.l
     - The band (1e-5 × the row's max |logit|) was set for our kernel's exact f16-MMA sums. FP8 tensor-core sums are inexact: 3e-4 × the row max for e4m3 `mma.sync` (MEASURED on the 4070, #463). Hopper's FP8 accumulation is also documented as limited, about 14 bits (EXTERNAL, DeepSeek-V3 report, §3.3.2).
     - Not proven: the log does not print the boundary margin.
 - **Why no lever follows:** the chain's step-weighted cost is about 72 µs a layer. To clear the bound, a replacement must do the 6-row candidate top 512 in ≤ 30 µs. Ours takes about 67, and its select alone takes 18–20 (run 14). No demonstrated or named change gets there, so this is STOP (optimization-rules §2.5).
+
+## 4. Regular layer launch: where the span goes, stage by stage (diagnostic, frozen 2026-11-01, before run 29)
+
+**Diagnostic only, no speed credit.** Record 2 closed weight issue and left one bound: a serial-chain change must take ≥ 5.3 µs off each regular target launch (170 / 32). This record names the stage such a change must cut.
+
+**Arm** (`stage_marks.py`, si-attn/run29-stages 827f2d448, 1×H200):
+
+- The complete launch: front half + MLA + combine + wo_a + wo_b + the mHC coefficients (today's default stack).
+- 6 rows, each with 512 live compressed keys spread over a cache of ctx / ratio positions, plus the 128-key SWA window.
+- Ratio 2 and ratio 1, at ctx = 32K / 136K / 340K.
+- Read flush before each launch. 200 marked launches, plus 200 unmarked graph replays.
+- Each launch's span is cut at the last CTA's completion of each stage, so the stages add up to the span:
+    - front: to the last "q tiles done";
+    - MLA: to the last "MLA tasks done";
+    - combine: to the last "combine tasks done";
+    - wo_a: to the last "wo_a tile done";
+    - wo_b: to the last "end".
+
+**MODEL, from run 17's ratio-2 read-flush harness marks** (`../../reports/data/attn-plan-2026-10-31/run17_pred.log`, no mHC, small cache), same cut:
+
+| Stage | µs | Share |
+| --- | ---: | ---: |
+| front | 17.3 | 39% |
+| MLA | 10.4 | 23% |
+| combine | 4.1 | 9% |
+| wo_a | 5.6 | 13% |
+| wo_b | 7.3 | 16% |
+| span | 44.7 | |
+
+- mHC-in-attention adds +0.3 to +0.8 µs (run 17).
+- The top 512 gathers 512 rows a token whatever the context, so context changes only where those rows sit in HBM.
+
+**Predictions:**
+
+- **P1:** the front half is the largest stage at all 6 points, with a share in [33, 45]%. MLA comes second, in [18, 28]%.
+- **P2:** span(340K) − span(32K) is in [0, 3] µs for each ratio, and most of it is in MLA.
+- **P3:** ratio 1 and ratio 2 spans differ by ≤ 2 µs at the same ctx.
+
+**Test:** the medians and 95% bootstrap share intervals that `stage_marks.py` prints. A prediction holds if every point meets it. The MLA output must match the reference at every point. `--mutant` (one dropped key in the reference) must fail.
+
+**What follows:**
+
+- If P1 holds: a shorter-chain prototype must cut the front half; the other stages are too short to give 5.3 µs alone. Candidates are I2's chunked F1 (LATENCY.md) and the gap from the median to the last "q tiles done" (3.5 µs in run 17).
+- If MLA dominates instead, or P2 fails with a large context term: the cut is in MLA's gather.
+- In both cases, no lever starts without its own record.
+
+## 5. Decode index logits and top 512 against key length (diagnostic, frozen 2026-11-01, before run 29)
+
+**Diagnostic only.** This record replaces the two-point fit in verify-headroom.md [6] (amd #28) with a measured line.
+
+**Arm** (`bench_index_logits.py`, same branch):
+
+- DeepGEMM `fp8_fp4_paged_mqa_logits` alone, the `auto` top 512 alone, and the two together.
+- 6 flattened rows (L−5..L), at L = 8K, 16K, 32K, 64K, 100K, 136K, 170K, 256K, 340K and 400K keys.
+- Pages of 32 keys (ratio-2 layers) and of 64 keys (ratio-1 layers).
+- Read flush; 200 graph replays per point; p50.
+- A least-squares line t = a + b·L per op and layout, with residuals.
+
+**MODEL** (run 24 serving, two points, amd #28): logits = 4.40 µs + 0.112 µs per 1K keys. Top-k averaged 19.0 µs a call in run 24 (152.0 / 8).
+
+**Predictions:**
+
+- **P1:** logits slope b in [0.08, 0.14] µs per 1K keys for both layouts, and the two slopes within 15% of each other.
+- **P2:** the logits line has R² ≥ 0.98 over 32K–400K. Points below 32K may sit above the line.
+- **P3:** top-k is in [8, 25] µs at every L, with slope ≤ 0.04 µs per 1K keys.
+
+**Test:** the fitted lines and residuals the script prints. The logits must pass the fp64 check, and the top-512 values must equal `torch.topk`'s at every point. `--mutant` (logits over a shifted block table) must fail.
+
+**What follows:**
+
+- verify-headroom.md [6] is recomputed with the measured line.
+- Gap (d) (reading K once) stays STOP unless the measured slope is ≥ 0.176 µs per 1K keys; that is where its step-mean bound reaches 170 µs.
+- A harness slope is a cold-L2 number; serving's two points remain the in-graph check.
