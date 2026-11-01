@@ -75,7 +75,9 @@ def decode_rows(cache, blk, off):
     return torch.cat([nope.to(torch.bfloat16).float(), rope], 1)
 
 
-def make_inputs(t, ratio, seed, device):
+def make_inputs(t, ratio, seed, device, ctx=0):
+    """``ctx`` > 0: serving shapes, a compressed cache of ``ctx // ratio``
+    positions and every row with 512 live keys spread over it."""
     gen = torch.Generator().manual_seed(seed)
     window, top_k = 128, 512
     inp = {"T": t, "ratio": ratio, "scale": 512**-0.5}
@@ -96,6 +98,9 @@ def make_inputs(t, ratio, seed, device):
     if ratio:
         page = 64 // ratio
         n_blocks, n_req_blocks = 64, 40
+        if ctx:
+            n_req_blocks = -(-(ctx // ratio) // page)
+            n_blocks = n_req_blocks + 24
         cache = make_cache(n_blocks, page, gen, device)
         bt = torch.randperm(n_blocks, generator=gen)[:n_req_blocks].to(torch.int32)
         top = torch.stack(
@@ -104,10 +109,11 @@ def make_inputs(t, ratio, seed, device):
                 for _ in range(t)
             ]
         ).to(torch.int32)
-        top[0, 300:] = -1  # short row
-        top[1 % t, 10] = -1  # hole: the count rule drops the last live entry
         valid = torch.ones(t, dtype=torch.bool)
-        if t > 3:
+        if not ctx:
+            top[0, 300:] = -1  # short row
+            top[1 % t, 10] = -1  # hole: the count rule drops the last live entry
+        if t > 3 and not ctx:
             top[3, :] = -1  # empty row
             valid[t - 1] = False  # padding token: compressed length 0
         inp["compressed"] = (
@@ -687,6 +693,7 @@ def timeline(inp, packed, runs, ratio, flush_mode, early, front=None, mhc=False)
         f"  MLA tasks, the {mla.shape[1]} CTAs running them: min / median / max "
         + " / ".join(f"{np.nanmedian(f(mla, axis=1)):.2f}" for f in reduce)
     )
+    return at
 
 
 def rel(a, b):
