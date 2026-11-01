@@ -1,0 +1,25 @@
+{
+  "part": "context",
+  "process_id": 1334,
+  "run_uuid": "5d2b2f1856894d10a0763001aee17c7b",
+  "deadline": 1616508.37806446,
+  "device": "NVIDIA H200",
+  "routes_sha256": "afbeb838e007eb70d5cbf9cd802366ed196e19d78c90024f973f7f90b6966c33",
+  "route_weights": "synthetic normalized seed31; recorded IDs relabelled E64",
+  "probe_layer": 39,
+  "input_clamped": true,
+  "stamp_scope": "last layer only",
+  "graph_tail_caveat": "no next-layer work; not representative of middle-layer successor pressure",
+  "knobs": {
+    "SI_STAGES": 8,
+    "SI_STAGES2": 7,
+    "SI_MINB": 2
+  },
+  "grid13": 264,
+  "grid2": 264,
+  "planned_triplets": 20,
+  "frozen_total_context_range_us": [
+    7.0,
+    11.0
+  ]
+}

@@ -1,0 +1,6 @@
+14.028s R31 START private runtime aligned
+80.379s R31 BUILD DONE; partA deadline unchanged
+80.380s R31 SHARED skipped: INVALID/BLOCKED, no H200 budget for A
+181.329s R31 CONTEXT rc=0
+181.329s VERDICT R31 EXECUTION rc=1; scientific verdicts in part logs; no speed claim
+181.329s R31 DONE rc=1; elapsed=181.329s; output=/workspace/out/r31

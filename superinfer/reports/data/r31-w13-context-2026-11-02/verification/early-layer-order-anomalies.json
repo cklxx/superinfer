@@ -1,0 +1,357 @@
+{
+  "trace": "/data/tmp/run31/pull/out/out/r31/context/context-p00-graph_no_shared.trace.json",
+  "rows": [
+    {
+      "layer": 1,
+      "ids_end_to_weights_start_us": -0.064,
+      "weights_end_to_ring_start_us": 0.064,
+      "streams": [
+        7,
+        7,
+        7
+      ],
+      "node_ids": [
+        21474836486,
+        21474836487,
+        21474836488
+      ],
+      "raw": [
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul>)",
+          "ts": 2703250476224.528,
+          "dur": 1.376
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul>)",
+          "ts": 2703250476225.84,
+          "dur": 1.28
+        },
+        {
+          "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+          "ts": 2703250476227.184,
+          "dur": 32.32
+        }
+      ]
+    },
+    {
+      "layer": 2,
+      "ids_end_to_weights_start_us": -0.064,
+      "weights_end_to_ring_start_us": 0.064,
+      "streams": [
+        7,
+        7,
+        7
+      ],
+      "node_ids": [
+        21474836492,
+        21474836493,
+        21474836494
+      ],
+      "raw": [
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul>)",
+          "ts": 2703250476285.839,
+          "dur": 1.376
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul>)",
+          "ts": 2703250476287.151,
+          "dur": 1.28
+        },
+        {
+          "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+          "ts": 2703250476288.495,
+          "dur": 31.2
+        }
+      ]
+    },
+    {
+      "layer": 9,
+      "ids_end_to_weights_start_us": -0.032,
+      "weights_end_to_ring_start_us": 0.096,
+      "streams": [
+        7,
+        7,
+        7
+      ],
+      "node_ids": [
+        21474836534,
+        21474836535,
+        21474836536
+      ],
+      "raw": [
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul>)",
+          "ts": 2703250476709.71,
+          "dur": 1.408
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul>)",
+          "ts": 2703250476711.086,
+          "dur": 1.248
+        },
+        {
+          "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+          "ts": 2703250476712.43,
+          "dur": 31.904
+        }
+      ]
+    },
+    {
+      "layer": 11,
+      "ids_end_to_weights_start_us": -0.032,
+      "weights_end_to_ring_start_us": 0.128,
+      "streams": [
+        7,
+        7,
+        7
+      ],
+      "node_ids": [
+        21474836546,
+        21474836547,
+        21474836548
+      ],
+      "raw": [
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul>)",
+          "ts": 2703250476835.373,
+          "dur": 1.345
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul>)",
+          "ts": 2703250476836.686,
+          "dur": 1.28
+        },
+        {
+          "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+          "ts": 2703250476838.094,
+          "dur": 31.199
+        }
+      ]
+    },
+    {
+      "layer": 13,
+      "ids_end_to_weights_start_us": -0.032,
+      "weights_end_to_ring_start_us": 0.064,
+      "streams": [
+        7,
+        7,
+        7
+      ],
+      "node_ids": [
+        21474836558,
+        21474836559,
+        21474836560
+      ],
+      "raw": [
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul>)",
+          "ts": 2703250476957.453,
+          "dur": 1.408
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul>)",
+          "ts": 2703250476958.829,
+          "dur": 1.248
+        },
+        {
+          "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+          "ts": 2703250476960.141,
+          "dur": 31.328
+        }
+      ]
+    },
+    {
+      "layer": 17,
+      "ids_end_to_weights_start_us": -0.064,
+      "weights_end_to_ring_start_us": 0.096,
+      "streams": [
+        7,
+        7,
+        7
+      ],
+      "node_ids": [
+        21474836582,
+        21474836583,
+        21474836584
+      ],
+      "raw": [
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul>)",
+          "ts": 2703250477202.381,
+          "dur": 1.44
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul>)",
+          "ts": 2703250477203.757,
+          "dur": 1.312
+        },
+        {
+          "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+          "ts": 2703250477205.165,
+          "dur": 30.943
+        }
+      ]
+    },
+    {
+      "layer": 20,
+      "ids_end_to_weights_start_us": -0.064,
+      "weights_end_to_ring_start_us": 0.032,
+      "streams": [
+        7,
+        7,
+        7
+      ],
+      "node_ids": [
+        21474836600,
+        21474836601,
+        21474836602
+      ],
+      "raw": [
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul>)",
+          "ts": 2703250477383.404,
+          "dur": 1.408
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul>)",
+          "ts": 2703250477384.748,
+          "dur": 1.28
+        },
+        {
+          "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+          "ts": 2703250477386.06,
+          "dur": 31.104
+        }
+      ]
+    },
+    {
+      "layer": 22,
+      "ids_end_to_weights_start_us": -0.032,
+      "weights_end_to_ring_start_us": 0.128,
+      "streams": [
+        7,
+        7,
+        7
+      ],
+      "node_ids": [
+        21474836612,
+        21474836613,
+        21474836614
+      ],
+      "raw": [
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul>)",
+          "ts": 2703250477503.339,
+          "dur": 1.344
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul>)",
+          "ts": 2703250477504.651,
+          "dur": 1.12
+        },
+        {
+          "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+          "ts": 2703250477505.899,
+          "dur": 31.264
+        }
+      ]
+    },
+    {
+      "layer": 25,
+      "ids_end_to_weights_start_us": -0.096,
+      "weights_end_to_ring_start_us": 0.128,
+      "streams": [
+        7,
+        7,
+        7
+      ],
+      "node_ids": [
+        21474836630,
+        21474836631,
+        21474836632
+      ],
+      "raw": [
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul>)",
+          "ts": 2703250477689.099,
+          "dur": 1.472
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul>)",
+          "ts": 2703250477690.475,
+          "dur": 1.152
+        },
+        {
+          "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+          "ts": 2703250477691.755,
+          "dur": 31.103
+        }
+      ]
+    },
+    {
+      "layer": 29,
+      "ids_end_to_weights_start_us": -0.096,
+      "weights_end_to_ring_start_us": 0.032,
+      "streams": [
+        7,
+        7,
+        7
+      ],
+      "node_ids": [
+        21474836654,
+        21474836655,
+        21474836656
+      ],
+      "raw": [
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul>)",
+          "ts": 2703250477932.938,
+          "dur": 1.952
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul>)",
+          "ts": 2703250477934.794,
+          "dur": 1.216
+        },
+        {
+          "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+          "ts": 2703250477936.042,
+          "dur": 31.296
+        }
+      ]
+    },
+    {
+      "layer": 33,
+      "ids_end_to_weights_start_us": -0.064,
+      "weights_end_to_ring_start_us": 0.064,
+      "streams": [
+        7,
+        7,
+        7
+      ],
+      "node_ids": [
+        21474836678,
+        21474836679,
+        21474836680
+      ],
+      "raw": [
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<int>, std::array<char*, 2ul>)",
+          "ts": 2703250478176.745,
+          "dur": 1.472
+        },
+        {
+          "name": "void at::native::vectorized_elementwise_kernel<4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<float>, std::array<char*, 2ul>)",
+          "ts": 2703250478178.153,
+          "dur": 1.184
+        },
+        {
+          "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+          "ts": 2703250478179.401,
+          "dur": 31.2
+        }
+      ]
+    }
+  ]
+}

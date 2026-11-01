@@ -1,0 +1,249 @@
+{
+  "valid": true,
+  "verdict": "UNEXPLAINED: last-layer graph-tail/input-clamp caveat",
+  "frozen_total_range_us": [
+    7.0,
+    11.0
+  ],
+  "total_context_in_range": false,
+  "shared_live_count": 20,
+  "shared_live_denominator": 20,
+  "median_deltas_us": {
+    "predecessor_context": 1.7764999999999986,
+    "co_running_context": 9.5355,
+    "total_context": 11.520499999999997,
+    "predecessor_edge_wave": -0.2714999999999994,
+    "predecessor_prologue": 0.5120000000000005,
+    "co_running_edge_wave": 9.151,
+    "co_running_prologue": 3.071999999999999
+  },
+  "paired_deltas_us": [
+    {
+      "pair": 0,
+      "predecessor_context": 1.375,
+      "co_running_context": 10.497999999999998,
+      "total_context": 11.872999999999998,
+      "predecessor_edge_wave": -0.22499999999999776,
+      "predecessor_prologue": 0.41600000000000037,
+      "co_running_edge_wave": 9.089999999999996,
+      "co_running_prologue": 2.879999999999999
+    },
+    {
+      "pair": 1,
+      "predecessor_context": 1.408999999999999,
+      "co_running_context": 11.998999999999999,
+      "total_context": 13.407999999999998,
+      "predecessor_edge_wave": -0.3509999999999988,
+      "predecessor_prologue": 0.5120000000000005,
+      "co_running_edge_wave": 9.214999999999996,
+      "co_running_prologue": 1.92
+    },
+    {
+      "pair": 2,
+      "predecessor_context": 1.5670000000000002,
+      "co_running_context": 7.583000000000002,
+      "total_context": 9.150000000000002,
+      "predecessor_edge_wave": -0.2889999999999977,
+      "predecessor_prologue": 0.38400000000000034,
+      "co_running_edge_wave": 8.607,
+      "co_running_prologue": 1.1839999999999993
+    },
+    {
+      "pair": 3,
+      "predecessor_context": 2.4319999999999986,
+      "co_running_context": 10.657000000000004,
+      "total_context": 13.089000000000002,
+      "predecessor_edge_wave": -0.256,
+      "predecessor_prologue": 0.6080000000000005,
+      "co_running_edge_wave": 9.441000000000006,
+      "co_running_prologue": 3.904
+    },
+    {
+      "pair": 4,
+      "predecessor_context": 3.1060000000000016,
+      "co_running_context": 7.935000000000002,
+      "total_context": 11.041000000000004,
+      "predecessor_edge_wave": -0.34999999999999765,
+      "predecessor_prologue": 0.3520000000000003,
+      "co_running_edge_wave": 9.151,
+      "co_running_prologue": 3.1679999999999993
+    },
+    {
+      "pair": 5,
+      "predecessor_context": 2.0809999999999995,
+      "co_running_context": 9.439999999999998,
+      "total_context": 11.520999999999997,
+      "predecessor_edge_wave": -0.2229999999999989,
+      "predecessor_prologue": 0.5760000000000005,
+      "co_running_edge_wave": 9.791999999999994,
+      "co_running_prologue": 4.032
+    },
+    {
+      "pair": 6,
+      "predecessor_context": 2.1129999999999995,
+      "co_running_context": 7.807000000000002,
+      "total_context": 9.920000000000002,
+      "predecessor_edge_wave": -0.2869999999999988,
+      "predecessor_prologue": 0.4800000000000004,
+      "co_running_edge_wave": 9.151,
+      "co_running_prologue": 3.6479999999999997
+    },
+    {
+      "pair": 7,
+      "predecessor_context": 1.6969999999999992,
+      "co_running_context": 7.263999999999999,
+      "total_context": 8.960999999999999,
+      "predecessor_edge_wave": -0.28699999999999876,
+      "predecessor_prologue": 0.5760000000000005,
+      "co_running_edge_wave": 8.0,
+      "co_running_prologue": 2.751999999999999
+    },
+    {
+      "pair": 8,
+      "predecessor_context": 1.5030000000000001,
+      "co_running_context": 10.016999999999996,
+      "total_context": 11.519999999999996,
+      "predecessor_edge_wave": 0.15899999999999925,
+      "predecessor_prologue": 0.41600000000000037,
+      "co_running_edge_wave": 9.664999999999997,
+      "co_running_prologue": 2.975999999999999
+    },
+    {
+      "pair": 9,
+      "predecessor_context": 1.8889999999999993,
+      "co_running_context": 8.863999999999997,
+      "total_context": 10.752999999999997,
+      "predecessor_edge_wave": -0.03099999999999853,
+      "predecessor_prologue": 0.5760000000000005,
+      "co_running_edge_wave": 8.767999999999997,
+      "co_running_prologue": 3.3599999999999994
+    },
+    {
+      "pair": 10,
+      "predecessor_context": 2.176000000000002,
+      "co_running_context": 10.689999999999998,
+      "total_context": 12.866,
+      "predecessor_edge_wave": -0.6079999999999968,
+      "predecessor_prologue": 0.5120000000000005,
+      "co_running_edge_wave": 9.793999999999997,
+      "co_running_prologue": 4.064
+    },
+    {
+      "pair": 11,
+      "predecessor_context": 1.8249999999999993,
+      "co_running_context": 13.183999999999997,
+      "total_context": 15.008999999999997,
+      "predecessor_edge_wave": -0.19099999999999873,
+      "predecessor_prologue": 0.6080000000000005,
+      "co_running_edge_wave": 8.095999999999997,
+      "co_running_prologue": 3.968
+    },
+    {
+      "pair": 12,
+      "predecessor_context": 1.376999999999999,
+      "co_running_context": 8.062999999999999,
+      "total_context": 9.439999999999998,
+      "predecessor_edge_wave": -0.31900000000000234,
+      "predecessor_prologue": 0.38400000000000034,
+      "co_running_edge_wave": 8.254999999999999,
+      "co_running_prologue": 2.783999999999999
+    },
+    {
+      "pair": 13,
+      "predecessor_context": 1.6970000000000027,
+      "co_running_context": 9.919999999999998,
+      "total_context": 11.617,
+      "predecessor_edge_wave": -0.25499999999999506,
+      "predecessor_prologue": 0.5120000000000005,
+      "co_running_edge_wave": 9.183999999999997,
+      "co_running_prologue": 2.815999999999999
+    },
+    {
+      "pair": 14,
+      "predecessor_context": 2.657,
+      "co_running_context": 8.447999999999997,
+      "total_context": 11.104999999999997,
+      "predecessor_edge_wave": -0.1589999999999986,
+      "predecessor_prologue": 0.4800000000000004,
+      "co_running_edge_wave": 9.311999999999998,
+      "co_running_prologue": 3.904
+    },
+    {
+      "pair": 15,
+      "predecessor_context": 1.5670000000000002,
+      "co_running_context": 11.808,
+      "total_context": 13.375,
+      "predecessor_edge_wave": -0.4809999999999978,
+      "predecessor_prologue": 0.8960000000000008,
+      "co_running_edge_wave": 8.735999999999997,
+      "co_running_prologue": 2.6239999999999988
+    },
+    {
+      "pair": 16,
+      "predecessor_context": 3.4250000000000007,
+      "co_running_context": 5.887999999999998,
+      "total_context": 9.312999999999999,
+      "predecessor_edge_wave": -0.4469999999999954,
+      "predecessor_prologue": 0.5120000000000005,
+      "co_running_edge_wave": 8.927999999999994,
+      "co_running_prologue": 3.5199999999999996
+    },
+    {
+      "pair": 17,
+      "predecessor_context": 1.727999999999998,
+      "co_running_context": 8.383000000000003,
+      "total_context": 10.111,
+      "predecessor_edge_wave": -0.19200000000000006,
+      "predecessor_prologue": 0.6080000000000005,
+      "co_running_edge_wave": 9.023000000000003,
+      "co_running_prologue": 2.943999999999999
+    },
+    {
+      "pair": 18,
+      "predecessor_context": 1.1849999999999987,
+      "co_running_context": 11.678999999999998,
+      "total_context": 12.863999999999997,
+      "predecessor_edge_wave": -0.2869999999999988,
+      "predecessor_prologue": 0.28800000000000026,
+      "co_running_edge_wave": 9.279,
+      "co_running_prologue": 2.655999999999999
+    },
+    {
+      "pair": 19,
+      "predecessor_context": 1.9209999999999994,
+      "co_running_context": 9.631000000000004,
+      "total_context": 11.552000000000003,
+      "predecessor_edge_wave": -0.25499999999999867,
+      "predecessor_prologue": 0.4480000000000004,
+      "co_running_edge_wave": 9.567000000000004,
+      "co_running_prologue": 4.48
+    }
+  ],
+  "attribution_rule": "70% majority and <=2us other component; predecessor edge+wave within2us; shared opportunity>=18/20",
+  "warning": "diagnostic context differences, not removable time or speed gains",
+  "metadata": {
+    "part": "context",
+    "process_id": 1334,
+    "run_uuid": "5d2b2f1856894d10a0763001aee17c7b",
+    "deadline": 1616508.37806446,
+    "device": "NVIDIA H200",
+    "routes_sha256": "afbeb838e007eb70d5cbf9cd802366ed196e19d78c90024f973f7f90b6966c33",
+    "route_weights": "synthetic normalized seed31; recorded IDs relabelled E64",
+    "probe_layer": 39,
+    "input_clamped": true,
+    "stamp_scope": "last layer only",
+    "graph_tail_caveat": "no next-layer work; not representative of middle-layer successor pressure",
+    "knobs": {
+      "SI_STAGES": 8,
+      "SI_STAGES2": 7,
+      "SI_MINB": 2
+    },
+    "grid13": 264,
+    "grid2": 264,
+    "planned_triplets": 20,
+    "frozen_total_context_range_us": [
+      7.0,
+      11.0
+    ]
+  }
+}

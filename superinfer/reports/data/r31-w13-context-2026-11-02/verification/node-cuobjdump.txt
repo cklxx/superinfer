@@ -1,0 +1,54 @@
+
+Fatbin elf code:
+================
+arch = sm_90a
+code version = [1,8]
+host = linux
+compile_size = 64bit
+
+Resource usage:
+ Common:
+  GLOBAL:655388 CONSTANT[4]:232
+ Function _ZN10superinfer8moe_gemm6stream6w2_sumIlEEvPKfPKT_iiiS4_iiP13__nv_bfloat16i:
+  REG:122 STACK:0 SHARED:1296 LOCAL:0 CONSTANT[0]:588 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream7w2_ringIlLi7EEEvPKT_iiPK5uint4PK5uint2iS8_Pfiif:
+  REG:92 STACK:0 SHARED:1552 LOCAL:0 CONSTANT[0]:596 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream7w13_actIlEEvPKT_iiiPKfiiffP7__half2:
+  REG:80 STACK:0 SHARED:1296 LOCAL:0 CONSTANT[0]:584 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream8w13_ringIlLi8EEEvPK13__nv_bfloat16PKT_iiiiPK5uint4PK5uint2iPfi:
+  REG:89 STACK:0 SHARED:22064 LOCAL:0 CONSTANT[0]:596 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream6w2_sumIiEEvPKfPKT_iiiS4_iiP13__nv_bfloat16i:
+  REG:122 STACK:0 SHARED:1296 LOCAL:0 CONSTANT[0]:588 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream7w2_ringIiLi7EEEvPKT_iiPK5uint4PK5uint2iS8_Pfiif:
+  REG:92 STACK:0 SHARED:1552 LOCAL:0 CONSTANT[0]:596 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream7w13_actIiEEvPKT_iiiPKfiiffP7__half2:
+  REG:80 STACK:0 SHARED:1296 LOCAL:0 CONSTANT[0]:584 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream8w13_ringIiLi8EEEvPK13__nv_bfloat16PKT_iiiiPK5uint4PK5uint2iPfi:
+  REG:89 STACK:0 SHARED:22064 LOCAL:0 CONSTANT[0]:596 TEXTURE:0 SURFACE:0 SAMPLER:0
+
+Fatbin elf code:
+================
+arch = sm_89
+code version = [1,8]
+host = linux
+compile_size = 64bit
+
+Resource usage:
+ Common:
+  GLOBAL:655388 CONSTANT[4]:232
+ Function _ZN10superinfer8moe_gemm6stream6w2_sumIlEEvPKfPKT_iiiS4_iiP13__nv_bfloat16i:
+  REG:127 STACK:0 SHARED:272 LOCAL:0 CONSTANT[0]:412 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream7w2_ringIlLi7EEEvPKT_iiPK5uint4PK5uint2iS8_Pfiif:
+  REG:88 STACK:0 SHARED:528 LOCAL:0 CONSTANT[0]:420 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream7w13_actIlEEvPKT_iiiPKfiiffP7__half2:
+  REG:80 STACK:0 SHARED:272 LOCAL:0 CONSTANT[0]:408 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream8w13_ringIlLi8EEEvPK13__nv_bfloat16PKT_iiiiPK5uint4PK5uint2iPfi:
+  REG:87 STACK:0 SHARED:21040 LOCAL:0 CONSTANT[0]:420 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream6w2_sumIiEEvPKfPKT_iiiS4_iiP13__nv_bfloat16i:
+  REG:120 STACK:0 SHARED:272 LOCAL:0 CONSTANT[0]:412 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream7w2_ringIiLi7EEEvPKT_iiPK5uint4PK5uint2iS8_Pfiif:
+  REG:88 STACK:0 SHARED:528 LOCAL:0 CONSTANT[0]:420 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream7w13_actIiEEvPKT_iiiPKfiiffP7__half2:
+  REG:80 STACK:0 SHARED:272 LOCAL:0 CONSTANT[0]:408 TEXTURE:0 SURFACE:0 SAMPLER:0
+ Function _ZN10superinfer8moe_gemm6stream8w13_ringIiLi8EEEvPK13__nv_bfloat16PKT_iiiiPK5uint4PK5uint2iPfi:
+  REG:87 STACK:0 SHARED:21040 LOCAL:0 CONSTANT[0]:420 TEXTURE:0 SURFACE:0 SAMPLER:0

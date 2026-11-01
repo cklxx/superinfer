@@ -1,0 +1,10 @@
+raw_capture dry_run PASS: Chrome rows, resources, same replay, full banks, malformed timestamps
+CPU rubric 1 PASS: fork/producers/ring/join, paired fixture identity
+CPU rubric 2 PASS: exact names, ambiguous/missing/process/replay rejection
+CPU rubric 3 PASS: 18/20,17/20,missing denominator,H_end equality
+CPU rubric 4 PASS: positive/zero/disjoint overlaps, delayed ring valid
+CPU rubric 5 PASS: same-replay stamps, resources fail closed, malformed stamps (raw tests)
+CPU rubric 6 PASS: deadline, flushed partial row, checksums, no import-time Torch
+CPU rubric 7 PASS: [7,11] distinct from >=7, INVALID cannot upgrade, local not H200
+DRY CONTEXT PASS: split categories, magnitude, missing/duplicate samples, shared validity, local-only label
+DRY R31 PASS: syntax, parsers, grades, route multiplicities, deadline child cleanup, partial-output manifest; GPU untouched
