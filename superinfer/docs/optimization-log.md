@@ -85,10 +85,10 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 11-01 | Regular attention, verify-headroom row | — | 1758.5 µs, 0.72 logical TB/s, 5.6x bytes floor; nothing faster demonstrated; falsifier: a shorter serial chain in a complete layer | open (prototype-only) |
 | 11-01 | Indexer layers, verify-headroom row | — | 1324.8 µs, 4.6–9.7x bytes floor (context-inclusive MODEL) | open (prototype-only) |
 | 11-01 | Indexer: reuse and V4.1 alignment audit | — | Cross-layer reuse matches the reference: 30 layers reuse the previous top-512; C1i alias layer 20's KV and index K; candidates built once per step. Set semantics match; vLLM is more precise (fp32 scores, FP8 index) than upstream FP4/bf16, so near-ties can differ. `/data/tmp/si-briefs/vllm/indexer-v41-alignment.md` | done |
-| 11-01 | C1i scoring candidates only, instead of all L then mask | — | today 4 × 43.1 µs logits + 64 µs mask = 236 µs/step (MEASURED, run 24); first falsifier: a standalone harness ≥42.5 µs/layer | open (prototype-only) |
-| 11-01 | Index logits reading K once per row (6×) | — | logits 290.5 µs/step; if DRAM bytes are 6× logical, a next_n split saves ≤194 µs (MODEL); run 25 Nsight Compute checks the bytes | open (prototype-only) |
+| 11-01 | C1i scoring candidates only, instead of all L then mask | amd #24 | run 25 H200: candidate-only kernel flat ~67 µs vs today's chain 53 / 60 / 69 / 94 µs at 70K / 100K / 161K / 360K; step-weighted saving 4.4 µs/layer = 17.6 µs/step vs 180 MODEL (MEASURED) | closed |
+| 11-01 | Index logits reading K once per row (6×) | — | logits 290.5 µs/step; if DRAM bytes are 6× logical, a next_n split saves ≤194 µs (MODEL); run 25 Nsight Compute checks the bytes | open (prototype-only); run 25 Nsight Compute blocked (no counter permission on Vast) |
 | 11-01 | C1i candidate flags rebuilt per layer; index projection fusions | — | ≤28 µs and ≤16–24 µs per step (MODEL) | sized |
-| 11-01 | Rank skew at all-reduce / mHC boundaries | — | entry spread summed over 88 boundaries: 304 µs/step (MEASURED, run 24); not proven wait; run 25 in-kernel poll stamps | open |
+| 11-01 | Rank skew at all-reduce / mHC boundaries | — | entry spread summed over 88 boundaries: 304 µs/step (MEASURED, run 24); not proven wait. Run 25 H200 stamp check: injected 5 / 20 µs read back as 7.0 / 22.0 µs, overhead −0.18 µs/boundary, but GPU clocks drift 0.6–3.4 ppm, so offsets must be fitted per 20 ms window (CPU-validated fix, amd #25 branch); serving wait still unmeasured | open |
 | 11-01 | Padding rows enlarging the ring's expert union | — | none at batch 1: FULL graphs are captured at multiples of 6 (8/8 graphs); run 24 trace shows 6-row grids in all 40 layers | closed |
 | 10-31 | Shared-expert add folded into W2 | — | MODEL 1.1% | sized |
 | 10-31 | Router weight prefetch (revisited) | — | MODEL 0.29% | sized |
@@ -130,3 +130,4 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 10-31 | Long-context gate up to 300K | amd #10, #15 | gates decode changes at operating length |
 | 10-31 | Real agent-trace replay kit | amd #13 | the AL 3.88 load |
 | 10-31 | Optimization rules | amd #20 | three-part framework, verdicts, six CUDA principles |
+| 11-01 | Run 25 measurement limits | — | Vast containers cannot read GPU counters (ERR_NVGPUCTRPERM: RmProfilingAdminOnly=1, no CAP_SYS_ADMIN); a request with temperature ≠ 0 or 1 sets needs_logits_processing, so the DSpark post-forward graph falls back (warm probes at temperature 1.0); the MoE route probe targets the old model runner, not the one serving uses |
