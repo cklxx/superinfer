@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         DeepseekSparseSWAMetadata,
     )
 
+from superinfer.kernels.attn_layer import len_probe
 from vllm.config import (
     CacheConfig,
     VllmConfig,
@@ -1484,6 +1485,14 @@ class DeepseekV4Indexer(nn.Module):
         attn_metadata = get_forward_context().attn_metadata
         if isinstance(attn_metadata, dict):
             indexer_metadata = cast(Any, attn_metadata[self.k_cache.prefix])
+            if len_probe.OUT:
+                decode = indexer_metadata.decode
+                len_probe.record(
+                    self.prefix,
+                    decode.seq_lens
+                    if decode is not None and indexer_metadata.num_decode_tokens
+                    else None,
+                )
             if (
                 indexer_metadata.max_seq_len // self.compress_ratio <= self.topk_tokens
                 and not torch.cuda.is_current_stream_capturing()
