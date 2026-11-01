@@ -131,3 +131,44 @@ Evidence: `../../reports/data/attn-weight-issue-2026-11-01/`. Candidate − base
     - Weight-issue variants stay measurement-only on si-attn/serve-prof-main.
     - No unmarked step or e2e run follows.
 - **Bound for any further regular-layer lever:** the counter hand-offs are untested. A serial-chain change would need ≥ 170 / 32 = 5.3 µs per regular target launch off the span, in a cold-L2 complete-layer harness with equal outputs. The read-flush harness gap to serving is 1.7–2.7 µs, so no demonstrated change reaches that.
+
+## 3. Consumer indexer layers: candidate-only scoring as its own kernel (frozen 2026-11-01, before run 25)
+
+**Question.** At decode on H200, does the standalone candidate-only indexer kernel (`indexer.launch`, from #463, on branch si-attn/c1i-scoring-bench 741ea6155) produce one consumer layer's top 512 faster than vLLM's default chain? The chain is: clear, DeepGEMM `fp8_fp4_paged_mqa_logits` over every position, `apply_candidate_mask`, `auto` top-k. To clear the bar the kernel must be faster by ≥ 42.5 µs a layer: 170 µs/step over the 4 consumer layers (24/28/32/36).
+
+**Why this is not record 1 again.** Record 1 put the scoring inside the layer launch, where it sat on the shared-CTA critical path. That launch was 146–152 µs flat, and the saving it could show was only fallback − launch: 6–32 µs a layer, about 56 µs/step MODEL, with a loss below 131K. This record times the scoring kernel alone, in the place vLLM's chain runs. The layer launch and IF nodes are untouched.
+
+**Arms** (`bench_c1i_scoring.py`):
+
+- One layer, 6 flattened rows of one request (lengths L−5..L), 2048 candidate blocks per row, the same inputs for both arms.
+- Each arm is captured alone as a CUDA graph on its own stream, with a 96 MB read flush before each of 200 replays. p50.
+- L = 70K / 100K / 161K / 360K stand for the run 24 cc-traces decode-step bands: under 64K 5.1%, 64–128K 35.6%, 128–192K 31.7%, over 256K 27.7%. These shares are MODEL, from ISL/OSL. The probe in si-attn/len-probe measures the real ones.
+
+**MODEL per layer, chain − kernel** (inputs MEASURED):
+
+- Kernel: 42.6–44.4 µs (run 14, job 21, memset flush). Read flush is expected to add 0–4 → [43, 48].
+- Chain: 88.7 µs in the run 24 serving window (logits 43.1 + mask 16.0 + flags 9.3 + top-k 20.3, at unrecorded L). The logits are taken to scale with L.
+- Expected: [16, 25] µs at 70–100K, [35, 50] at 161K, [80, 110] at 360K. Step-weighted [30, 65] µs a layer, i.e. [120, 260] µs/step.
+- The interval straddles the bar, so the harness decides.
+
+**Pass rule:**
+
+- **SUPPORTED:** the step-weighted p50 saving is ≥ 42.5 µs a layer, and both arms' sets pass check_indexer's fp64 reference rule at every L.
+- **REJECTED** otherwise.
+- **Mutant:** `--mutant` (chain without the mask) must fail the set check.
+
+**Principles (optimization-rules §3):**
+
+- §3.1: the chain reads every position's K, about 132 × L B a row (whether once or 6× through L2 is si-moe's NCU question). The kernel reads only the candidates, about 2048 × 8 × 132 B ≈ 2.2 MB a row.
+- §3.6: the chain is 5 launches, the kernel 1.
+- Both are recorded from the harness and the run 24 trace; no NCU is needed for the verdict.
+
+**Next links, only if SUPPORTED:**
+
+1. A flag that runs the kernel in place of the chain on consumer layers at decode, at every length (no IF nodes, since the MODEL saving is positive in every band).
+2. The serving graph's consumer-layer kernel time from a graph-level trace, which must keep ≥ 42.5 µs a layer.
+3. Three or more paired e2e blocks, plus the long-context gate.
+
+On REJECTED, the alignment gap (a) in `indexer-v41-alignment.md` closes as STOP.
+
+**Raw evidence to keep:** `bench.log`, `mutant.log`, the pack sha (a13c040a) and the 4070 plumbing logs (`../../reports/data/c1i-scoring-2026-11-01/`, `--logits torch`, no timing claim).
