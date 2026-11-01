@@ -1,0 +1,13 @@
+block.sh: 成功
+dry.sh: 成功
+run.sh: 成功
+README.md: 成功
+overlay.tgz: 成功
+DRY ok PASS rc=0
+DRY fail PASS rc=1
+DRY blind PASS rc=1
+DRY crash PASS rc=1
+DRY wrong PASS rc=1
+DRY short PASS rc=1
+DRY corrupt PASS rc=1
+DRY-RUN PASS (success and six failure paths; CPU-only stubs)

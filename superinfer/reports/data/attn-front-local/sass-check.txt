@@ -1,0 +1,9 @@
+MEASURED SASS-IDENTICAL PASS (entire cuobjdump -sass -arch sm_90a output)
+Main baseline revision: 0dba5be42cce5bb6e23b94b73656ecb8c1485d2d
+Baseline source sha256: 9123b5c02fbe6bcd08113844686e913f16aaabfe4f1b15a4201966276c2e18df
+Baseline / final SASS sha256: a9a10bcc80689532dadc8cd74403f1b3ac2004ca3a3717cc856b47ef9154396d
+MEASURED base.sass _ZN14attn_back_half16back_half_kernelENS_6ParamsE instructions 9272 bytes 148352 STL 0 LDL 0
+MEASURED final-base.sass _ZN14attn_back_half16back_half_kernelENS_6ParamsE instructions 9272 bytes 148352 STL 0 LDL 0
+MEASURED final-variants.sass _ZN14attn_back_half16back_half_kernelILb0EEEvNS_6ParamsE instructions 9272 bytes 148352 STL 0 LDL 0
+MEASURED final-variants.sass _ZN14attn_back_half16back_half_kernelILb1EEEvNS_6ParamsE instructions 11096 bytes 177536 STL 0 LDL 0
+MEASURED final-tail.sass _ZN14attn_back_half16back_half_kernelENS_6ParamsE instructions 9288 bytes 148608 STL 0 LDL 0
