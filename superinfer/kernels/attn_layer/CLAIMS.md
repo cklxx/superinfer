@@ -316,3 +316,87 @@ Evidence: `../../reports/data/attn-stages-run29a-2026-11-02/` (`index-logits-mai
 - **Harness vs serving at run 24's window.** The harness is 11–14% above serving: about 27.3 µs at 175K (32-key pages) and about 48.5 µs at 350K (64-key pages), against serving's 23.98 and 43.57. Serving's two-point slope (0.1117, across both layouts) is close to the harness line for 64-key pages.
 - **Gap (d) with the measured lines** (MODEL; 4.04 TB/s floor; synthetic step mean): (0.1002 − 0.0386) × 285.2K + (0.1112 − 0.0386) × 950.7K = 86.6 µs/step. Below 170, so it stays STOP.
 - **Mutant:** rejected; logits err 1.0–1.3 on every row.
+
+## 6. Regular layer launch: the MLA K gather issued at launch, plus the q-tail and F1-order fixes (frozen 2026-11-02, before any GPU)
+
+**Question.** Records 4 and 5 left the front half as the only attention stage worth prototyping. The run 24 serving per-CTA marks show that the front half is not what sets the launch's critical path. The MLA K gather is, and it waits for the front. Does taking the gather off the front's path clear the bar?
+
+Design note: `/data/tmp/si-briefs/vllm/attn-front-design.md`. Per-CTA marks are from run 24, layers 10 and 30, 1600 launches, 4 ranks (MEASURED):
+
+- Each MLA CTA starts its gather only after its own front work: mark 9 at 16.9 µs.
+- The gather then takes about 8.5 µs (MODEL from the marks), so "KV gathered" lands at 26.6.
+- Q is complete at 18.43, about 8 µs earlier.
+- The front's last CTA is 131 (mHC task + SWA insert + wq_b tiles; last in 78% of launches), and it is off the path. This is why job 15's q-tail fix (−1.7 µs on the last wq_b tile) left the layer flat.
+- The F1 last tile (9.73) comes from CTAs 0–59, which resolve their MLA key indices before they issue their F1 copy (+2.05 µs against the F1-only CTAs).
+
+**Arms** (one build on si-attn/front-g1; a runtime `front_variant` bitmask, where 0 is today's code):
+
+- **G1 (bit 1):**
+    - Each MLA CTA issues its task's 64 K records (`cp.async`) into a 37.3 KB staging buffer at launch.
+    - After the step's SWA insert, it re-loads only the keys whose slot is one of this step's insert slots.
+    - It converts from staging at task start.
+- **T1 (bit 2):** `kv_insert_task` moves to a CTA with no F1 tile and no mHC task, and wq_b tiles go only to CTAs without the mHC task.
+- **I1 (bit 4):** CTAs 0–59 issue their F1 copy before `mla_keys`.
+- **Mark 17:** after the end-of-launch done-counter block. Variant 0 only, to time the teardown.
+- **Harness:** `stage_marks.py`, 6 rows, 512 live keys a row, read flush, mHC coefficients on.
+- **Points:** ratio 2 at 136K, ratio 1 at 136K, ratio 2 at 32K, ratio 0 (draft shape).
+- **Per variant and point:** 200 marked launches and 200 unmarked graph replays.
+
+**Predictions** (MODEL; Δ against variant 0 in the same job, in-kernel marked span, µs a launch; the unmarked graph p50 Δ is expected within ±0.5 µs of it):
+
+| Arm | Ratio 2 and ratio 1, 136K | Ratio 2, 32K | Ratio 0 |
+| --- | --- | --- | --- |
+| G1 | [2.5, 6.5] | [2.5, 6.5] | — |
+| T1 | [−0.5, 1.0] | [−0.5, 1.0] | — |
+| I1 | [−0.5, 1.0] | [−0.5, 1.0] | — |
+| G1 + T1 | [4.0, 8.5] | [4.0, 8.5] | — |
+| **G1 + T1 + I1** | **[5.5, 10.5]** | [5.5, 10.5] | [1.5, 7.0] |
+| Chunked F1 on top of G1 + T1 + I1 (second slice) | [1.5, 4.0] more | | |
+| Teardown, mark 17 − last mark 8, variant 0 | [0.8, 2.2] | | |
+| E1, epoch counters instead of the end-of-launch fence + reset (unmarked graph time, all 43 launches) | [0.8, 2.2] | | |
+
+How the G1 MODEL is built:
+
+- KV gathered = max(task start + convert, Q ready) + Q load and RoPE.
+- Convert is 0.4–1.5 µs, Q ready is the last q tile + 0.3 µs, and load and RoPE are 0.8–2.0 µs.
+- L also allows the early gather to slow F1 by up to 1.0 µs.
+
+**Bar.** The front runs in 35 launches a step: the 32 regular verify layers plus 3 draft layers.
+
+- The 8 indexer-layer launches have no front half (`vllm/models/deepseek_v41/nvidia/flashmla.py:74–76`). In run 24 they take 39.6–42.0 µs, against 53.6–57.2 µs for the others.
+- si-gemm prices one µs a launch at 34.0 µs/step, so the bar is 170 / 34.0 = 5.00 µs a launch.
+- G1 + T1 + I1 at [5.5, 10.5] is MODEL [187, 357] µs/step.
+
+**Pass rule:**
+
+- **SUPPORTED:**
+    - G1 + T1 + I1 saves ≥ 5.0 µs a launch at ratio 2 and ratio 1 (136K), with each 95% bootstrap interval above 3.0.
+    - Every variant's `out`, `z`, `orot` and SWA records are bitwise equal to variant 0's at every point.
+- **REJECTED:** both intervals are entirely below 5.0.
+- **INCONCLUSIVE** otherwise.
+- Each other arm is graded against its own interval in the ledger.
+- **Mutant:** G1 without the slot re-load must fail the equality check. The harness puts each step's insert slots (all earlier tokens' and the token's own) into every SWA window, so the re-load is on the path.
+- **Variant 0 must stay SASS-identical to main's build:** no new STL/LDL, and the same code size for the untouched paths.
+
+**Principles (optimization-rules §3):**
+
+- 3.1 bytes: the same loads, issued earlier.
+- 3.2 L2: unchanged.
+- 3.3 bank conflicts: the conversion reads staging with today's per-thread pattern.
+- 3.4 residency: one CTA a SM; shared memory goes from 205,984 to 207,968 B, under the 232,448 limit.
+- 3.5 issue: the gather's issue moves into the F1 window.
+- 3.6 serialization: the gather leaves the critical chain. That is the lever.
+
+**Next links, only if SUPPORTED:**
+
+1. A paired e2e A/B on 4×H200, together with the gsm8k gate and the long-context gate.
+2. A graph-level trace of unmarked serving launches.
+
+Chunked F1 and E1 need their own slices.
+
+**Raw evidence to keep:**
+
+- the slice logs and per-CTA `.npy` dumps;
+- the pack sha;
+- the 4070 equality and mutant logs;
+- the variant-0 SASS comparison.
