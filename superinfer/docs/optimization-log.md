@@ -106,6 +106,7 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 11-01 | Draft attention launch 46.9 (run 19) → 51.6 µs (run 24) | — | Run 24 matches the cold-L2 harness for the same work (50.7 in-kernel, run 17); mHC-in-attention adds +0.26 µs; target launches unchanged (54.7 vs 55.0). Run 19 was likely warm-L2 or different draft work; its trace wasn't kept | closed (no lever) |
 | 11-01 | Draft headroom table | — | No gap to best demonstrated ≥170 µs; heads at 96–99% of 4.04 TB/s; graph 174 also holds target head + rejection (140.6 µs) and next-verify prep (107.8 µs). `/data/tmp/si-briefs/vllm/draft-headroom.md` | STOP except Markov loop |
 | 11-01 | TP-sharded Markov head with fused Gumbel-argmax | — | Markov loop 239.3 µs (73.9 idle, 5 memsets + 5 memcpys); MODEL bound ~200 µs per step, undemonstrated | open (local stage) |
+| 11-01 | TP-sharded Markov head, bitwise arm (cuBLAS shard GEMV) | — | Run 25 1×H200 slice: stock 173.8 vs sharded 55.7 µs per loop; saving +98.6 µs net of 19.5 µs exchange (MODEL), CI [98.4, 98.8]; meets record 2 [85, 233] but < 170; ≤ 164 µs even if all serving idle went. `superinfer/kernels/draft_markov/CLAIMS.md` | closed |
 | 11-01 | Whole step as one CUDA graph | — | outside both graphs only 22.3 µs per step (MEASURED, run 24 node trace), at most 0.3% | sized |
 
 ## Acceptance (AL)
