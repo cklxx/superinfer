@@ -12,6 +12,11 @@ This file lists every prediction that an H200 measurement later confirmed or ref
 | 11-01 | No padding experts at batch 1 (FULL graphs at multiples of 6) | raw D = valid D on all 561 steps | run 26 route probe |
 | 11-01 | Indexer key length L = ISL + generated | within 8 tokens on 17 request segments | run 26 length probe |
 | 11-01 | DAG what-if replay predicts verify-graph spans out of sample (launch latencies at run 27 medians) | median error 19.1 µs on run 27 launches, 17.4 µs on run 24 spans (≤0.3%) | runs 27/24; `bench/dag_sim/validate.txt` |
+| 11-02 | Regular attention launch: the front half is the largest stage, at 33–45% of the span (record 4 P1, front part) | 35.7–38.9% at all 6 points | run 29a; `kernels/attn_layer/CLAIMS.md` §4 |
+| 11-02 | Regular attention span grows 0–3 µs from 32K to 340K context (record 4 P2) | +1.02 µs at ratio 2 (carried by MLA), 0.00 at ratio 1 | run 29a |
+| 11-02 | Ratio-1 and ratio-2 regular-layer spans within 2 µs (record 4 P3) | 0.00–1.02 µs | run 29a |
+| 11-02 | Decode index-logits slope 0.08–0.14 µs per 1K keys, both page layouts within 15% (record 5 P1) | 0.100 (32-key pages) and 0.111 (64-key pages), 11% apart | run 29a; `kernels/attn_layer/CLAIMS.md` §5 |
+| 11-02 | Index logits linear in key count, R² ≥ 0.98 over 32K–400K (record 5 P2) | R² 0.987 / 0.992; the 400K point is 2.5 µs below the line | run 29a |
 
 ## Missed
 
@@ -36,6 +41,8 @@ This file lists every prediction that an H200 measurement later confirmed or ref
 | 11-01 | Serving MoE 4.2 µs/layer slower than the harness at the same routes | accounting: 7.8 µs/layer of pre-route shared-expert time counted in serving | the occupancy rule credited co-running work to MoE; routes-ready → join matches the harness | accounting |
 | 11-01 | Layer-20 decode top-k visible on the synthetic gate (~1.1%, MODEL from 93 µs/step) | 431.6 vs 431.6 unpaired (runs 27/28) | open: unpaired noise, or a load whose steps don't hit the long path; run 29 pairs it | open |
 | 11-01 | Probe/warm-up behaviour from source reading | runs 25–26 lost phases | temperature 0.6 disables the post-forward graph; agentx requires ≥900 s; MRV1 vs MRV2 runner; two CUPTI copies; `info_once` prints on one rank | platform facts |
+| 11-02 | Regular attention launch span 44.7 µs + 0.3–0.8 for mHC, with MLA at 18–28% of it (record 4 MODEL and P1, MLA part) | span 48.4–50.2 µs; MLA 25.3–28.4%, 0.4 pp over at ratio 2, 340K | the MODEL came from run 17's harness: a 1,280-entry cache (0.75 MB) and no mHC. Serving shapes gather 512 keys a row from a 9.6–199 MB cache with mHC on: MLA +1.9–3.7 µs, front +0.4–1.6 µs. The two causes are not separated | wrong inputs |
+| 11-02 | Decode top 512 at 8–25 µs a call at every key length (record 5 P3) | 25.6–27.7 µs at 340K–400K keys | the band came from run 24's serving mean of 19.0 µs. That mean mixed ratio-2 calls at L/2 with ratio-1 calls at L, and its logits were L2-warm. The harness reads them after a read flush; chained after the logits, top-k is about 3 µs cheaper | cache state |
 
 ## Why the machine is still needed
 

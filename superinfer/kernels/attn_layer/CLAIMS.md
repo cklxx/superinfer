@@ -240,6 +240,36 @@ Evidence: `../../reports/data/c1i-scoring-2026-11-01/h200_run25_{bench,mutant}.l
 - If MLA dominates instead, or P2 fails with a large context term: the cut is in MLA's gather.
 - In both cases, no lever starts without its own record.
 
+**Result (run 29a, 1×H200, 2026-11-02): P2 and P3 held. P1 held for the front half, but MLA's share broke its band at one point by 0.4 pp, so P1 counts as missed.**
+
+Evidence: `../../reports/data/attn-stages-run29a-2026-11-02/` (`attn-stages-main.log`, `grade.txt`). MEASURED medians over 200 marked launches, µs (share of span):
+
+| Ratio, ctx | front | MLA | combine | wo_a | wo_b | Span (marked) | Unmarked graph p50 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2, 32K | 18.94 (38.9%) | 12.29 (25.3%) | 4.86 | 5.63 | 6.91 | 48.64 | 55.78 |
+| 2, 136K | 18.43 (36.7%) | 13.82 (27.5%) | 4.61 | 5.89 | 7.17 | 50.18 | 54.91 |
+| 2, 340K | 17.92 (36.1%) | 14.08 (28.4%) | 4.61 | 5.89 | 7.17 | 49.66 | 54.91 |
+| 1, 32K | 17.92 (36.1%) | 13.82 (27.8%) | 4.61 | 5.89 | 7.17 | 49.66 | 54.88 |
+| 1, 136K | 17.66 (35.7%) | 13.82 (28.0%) | 4.61 | 5.89 | 7.17 | 49.41 | 54.66 |
+| 1, 340K | 18.94 (38.1%) | 12.80 (25.8%) | 4.61 | 5.89 | 6.91 | 49.66 | 55.17 |
+
+- **P1.** The front half is the largest stage at all 6 points: 35.7–38.9%, inside [33, 45]. MLA is second at all 6 points, but its share reaches 28.4% at ratio 2, 340K. That is 0.4 pp over the 28% bound and about one mark tick (0.26 µs ≈ 0.5 pp). By the record's rule, P1 is missed.
+- **P2 held.** span(340K) − span(32K) is +1.02 µs at ratio 2, which MLA carries (+1.79 µs), and 0.00 at ratio 1.
+- **P3 held.** At the same ctx, ratio 1 and ratio 2 spans differ by 0.00–1.02 µs.
+- **Outputs and mutant.** MLA output matches the reference at every point (8.0e-5 to 1.7e-4). The mutant was rejected (1.0e-2).
+- **Where the MODEL missed.** The span is 48.4–50.2, against 44.7 + 0.3–0.8 (mHC). MLA is +1.9–3.7 µs and the front +0.4–1.6 µs. The MODEL came from run 17's harness, which has a 1,280-entry cache (0.75 MB) and no mHC. Here, 512 keys a row are gathered from a 9.6–199 MB cache, with mHC on. This run cannot separate the two causes.
+- **Marked span vs unmarked launch (55.78 vs 48.64 at ratio 2, 32K).** The gap is 5.0–7.1 µs, and it is the launch edge, not marking cost.
+    - The unmarked number is a graph replay between two CUDA events: launch, CTA ramp-up before the first CTA starts, drain after the last CTA ends, and the in-kernel span.
+    - The marked span is in-kernel only, from first CTA start to last CTA end.
+    - Marks can only lengthen the in-kernel span, so edge = gap + mark cost ≥ 5.0–7.1 µs.
+    - The cold edge measured on the J10 harness was 5.7 µs (LATENCY.md §5 row H). That puts the mark cost at about 0–0.7 µs (MODEL); it was not measured directly.
+    - Use the marked stages for shares, and the unmarked graph time (54.7–55.8) for launch cost.
+- **What follows (P1's branch):**
+    - A shorter-chain prototype must cut the front half: 17.7–18.9 µs, the largest stage.
+    - MLA is a close second at 12.3–14.1 µs.
+    - The bar is 5.3 µs a regular target launch, which is about 30% of the front half.
+    - No lever starts without its own record.
+
 ## 5. Decode index logits and top 512 against key length (diagnostic, frozen 2026-11-01, before run 29)
 
 **Diagnostic only.** This record replaces the two-point fit in verify-headroom.md [6] (amd #28) with a measured line.
@@ -267,3 +297,22 @@ Evidence: `../../reports/data/c1i-scoring-2026-11-01/h200_run25_{bench,mutant}.l
 - verify-headroom.md [6] is recomputed with the measured line.
 - Gap (d) (reading K once) stays STOP unless the measured slope is ≥ 0.176 µs per 1K keys; that is where its step-mean bound reaches 170 µs.
 - A harness slope is a cold-L2 number; serving's two points remain the in-graph check.
+
+**Result (run 29a, 1×H200, 2026-11-02): P1 and P2 held. P3 missed: top-k exceeds 25 µs at 340K and 400K.**
+
+Evidence: `../../reports/data/attn-stages-run29a-2026-11-02/` (`index-logits-main.log`, `grade.txt`). MEASURED p50 over 200 graph replays, read flush.
+
+| Layout | Logits line, 8K–400K | Fit over 32K–400K | Fit over 32K–340K | Top-k, 8K → 400K |
+| --- | --- | --- | --- | --- |
+| 32 keys a page (ratio 2) | 8.75 µs + 0.1002 µs per 1K keys | R² 0.9874 | 0.1054, R² 0.9979 | 9.4 → 27.7 µs, slope 0.038 |
+| 64 keys a page (ratio 1) | 8.19 µs + 0.1112 µs per 1K keys | R² 0.9916 | 0.1183, R² 0.9988 | 10.1 → 27.6 µs, slope 0.039 |
+
+- **P1 held.** The slopes are 0.100 and 0.111, inside [0.08, 0.14], and 11% apart.
+- **P2 held.** R² is ≥ 0.987 over 32K–400K. The 400K point sits 2.4–2.6 µs below the line: logits grow only 1.9 µs from 340K to 400K. The cause is not known; through 340K the line fits with R² ≥ 0.998.
+- **P3 missed.**
+    - Top-k is 25.6 / 26.3 µs at 340K and 27.7 / 27.6 µs at 400K, above the 25 µs bound. Its slope (0.038–0.039) is inside the bound.
+    - Cause: the band was anchored on run 24's serving mean of 19.0 µs a call. That mean averaged ratio-2 calls at L/2 with ratio-1 calls at L, and in serving the logits were still in L2 from the logits kernel. The harness reads them after a read flush.
+    - In the chained graph, logits + top-k − logits = 22.8–23.6 µs at 340K, about 3 µs less than top-k alone.
+- **Harness vs serving at run 24's window.** The harness is 11–14% above serving: about 27.3 µs at 175K (32-key pages) and about 48.5 µs at 350K (64-key pages), against serving's 23.98 and 43.57. Serving's two-point slope (0.1117, across both layouts) is close to the harness line for 64-key pages.
+- **Gap (d) with the measured lines** (MODEL; 4.04 TB/s floor; synthetic step mean): (0.1002 − 0.0386) × 285.2K + (0.1112 − 0.0386) × 950.7K = 86.6 µs/step. Below 170, so it stays STOP.
+- **Mutant:** rejected; logits err 1.0–1.3 on every row.

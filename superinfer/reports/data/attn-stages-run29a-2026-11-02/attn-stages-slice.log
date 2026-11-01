@@ -1,0 +1,3 @@
+SLICE attn-stages overlay ok: overlay: 15 vLLM files from 827f2d448 (vs import 62c3b60f), nothing else changed, vllm from /workspace/sp-slice-attn-stages/vllm/__init__.py, GPU 0
+SLICE attn-stages main rc=0: ATTN-STAGES ratio 2 ctx 32768: dominant front 39% of span 48.64 us;ATTN-STAGES ratio 2 ctx 136000: dominant front 37% of span 50.18 us;ATTN-STAGES ratio 2 ctx 340000: dominant front 36% of span 49.66 us;ATTN-STAGES ratio 1 ctx 32768: dominant front 36% of span 49.66 us;ATTN-STAGES ratio 1 ctx 136000: dominant front 36% of span 49.41 us;ATTN-STAGES ratio 1 ctx 340000: dominant front 38% of span 49.66 us;ATTN-STAGES PASS (outputs vs reference); peak 1.4 GiB;
+SLICE attn-stages mutant rejected (expected)
