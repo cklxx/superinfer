@@ -104,6 +104,7 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 10-31 | Shared-expert add folded into W2 | — | MODEL 1.1% | not run e2e; defaults 431.0 (run 23) | sized |
 | 10-31 | Router weight prefetch (revisited) | — | MODEL 0.29% | not run e2e; defaults 431.0 (run 23) | sized |
 | 11-01 | Verify headroom table, per kernel type | — | run 24, all 4 ranks: MoE 3113, regular attention 1758, indexer layers 1325, boundaries 501, kernel-free 221, router 103, Engram 95 µs; no CONTINUE row; `/data/tmp/si-briefs/vllm/verify-headroom.md` | not run e2e; defaults 430.0 (run 24) | done |
+| 11-01 | DAG what-if simulator (run 27 verify + post-forward graphs) | amd #33 | replays the node trace through the captured topology, collectives synced across ranks; identity exact; out-of-sample spans within 19.1 µs (run 27 per launch) and 17.4 µs (run 24 on run 27 topology) vs chain-linear 89–90 µs. MODEL step deltas: −170 µs needs back_half 7.7%, w13_ring 10.7%, w2_ring 26.4%, humming 44.5%; routed MoE path capped at −1024.6 µs/step by the shared-expert branch. `superinfer/bench/dag_sim/` | not run e2e; defaults 431.6 (run 27) | done |
 
 ## Drafting (draft graph and its preparation)
 

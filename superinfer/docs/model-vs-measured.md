@@ -11,6 +11,7 @@ This file lists every prediction that an H200 measurement later confirmed or ref
 | 11-01 | Serving-vs-harness MoE gap at matched routes, [70, 270] µs/step | 170.5, CI [157.4, 183.5] | run 27 route replay |
 | 11-01 | No padding experts at batch 1 (FULL graphs at multiples of 6) | raw D = valid D on all 561 steps | run 26 route probe |
 | 11-01 | Indexer key length L = ISL + generated | within 8 tokens on 17 request segments | run 26 length probe |
+| 11-01 | DAG what-if replay predicts verify-graph spans out of sample (launch latencies at run 27 medians) | median error 19.1 µs on run 27 launches, 17.4 µs on run 24 spans (≤0.3%) | runs 27/24; `bench/dag_sim/validate.txt` |
 
 ## Missed
 
