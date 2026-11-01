@@ -28,7 +28,7 @@ Runs are rented nodes: run 10 = 2026-10-29, run 24 = 2026-11-01.
 | Load | tok/s per user, p50 | Source |
 | --- | --- | --- |
 | Synthetic gate (cc-traces, agentx conc1, synthetic AL 3.51), stock vLLM | 315.2 | run 10 baseline |
-| Synthetic gate, today's defaults | 431.0 / 430.0 | runs 23 / 24 |
+| Synthetic gate, today's defaults | 431.0 / 430.0 / 431.6 (avg 417.7, AL 3.51) | runs 23 / 24 / 27 |
 | Real agent trace (SWE-smith prefixes, 862 requests), defaults | 458.7 / 457.7 / 454.2 | run 23 / run 24 (two arms) |
 | Real sampling on cc-traces, defaults | 381.7 (AL 3.48) | run 21 |
 | SGLang nightly, same node, paired | 225.0 vs our 383.9 | run 22 |
@@ -95,7 +95,9 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 11-01 | Post-forward graph for temperature ≠ 0/1 requests (temperature as a graph input) | — | such requests fall back every decode step (post_forward.py:954, :529); our pinned load and V4.1 defaults run at 1.0, so benchmarks are unaffected; a 0.6 client loses 1.7–2.4% at fixed AL (MODEL from run 17 pair +2.43%, run 15 −1.7% step); AL at 0.6 unmeasured. `/data/tmp/si-briefs/vllm/temperature-post-forward.md` | not run e2e; defaults 430.0 (run 24) | sized |
 | 11-01 | MoE distinct experts per verify step (MRV2 route probe) | — | Run 26, 561 steps, 4 ranks identical (MEASURED, probes on): D per layer mean 22.48 (p10/p50/p90 17/22/28), ΣD over 40 layers mean 899; with run 24 timings, 1.49 TB/s logical, 2.7× bytes floor (MODEL): MoE row is PROTOTYPE-ONLY. `/data/tmp/si-briefs/vllm/verify-headroom.md` §4 | not run e2e; defaults 430.0 (run 24) | done |
 | 11-01 | MoE serving vs harness at matched D (route replay) | — | serving 77.8 vs harness 71.1 µs/layer; gap 70–270 µs/step (MODEL); falsifier slice /data/tmp/si-moe-route-replay (1 GPU, ≤10 min) queued | not run e2e; defaults 430.0 (run 24) | open |
+| 11-01 | MoE serving vs harness at matched D, measured (route replay on recorded run-26 routes) | — | Run 27 H200 harness, 40 layers, full graph: synthetic 36:21 71.00, recorded routes (D 22.48) 73.63 µs/layer (MEASURED); G = 40 × (77.83 serving − 73.63) = 170.5 µs/step, 95% CI [157.4, 183.5]: INCONCLUSIVE at the 170 bar (CLAIMS [70, 270] held); no named change yet | not run e2e; defaults 431.6 (run 27) | open |
 | 11-01 | Critical path from captured graph topology | — | runs 25/26: no data. Roles classified correctly; the CUPTI node-id join fails because torch's and nsys's libcupti are both mapped | not run e2e; defaults 430.0 (run 24) | open |
+| 11-01 | Critical path from captured graph topology, run 27 | — | nsys node trace (MEASURED, 104 launches per rank): step 7.90 ms; target span 6788 µs, chain 626 of 878 nodes, 2.74 ms off-chain busy hidden; chain credit back_half 2038 (30.0%), w13_ring 1650 (24.3%), w2_ring 654 (9.6%), cutlass 376, humming 341, w13_act 285, top-k 216, w2_sum 181 µs; no slack claim (PDL release and events untraced). `/data/tmp/run27/topo-offline/CRITICAL-PATH.md` | not run e2e; defaults 431.6 (run 27) | done |
 | 11-01 | Padding rows enlarging the ring's expert union | — | none at batch 1: FULL graphs are captured at multiples of 6 (8/8 graphs); run 24 trace shows 6-row grids in all 40 layers | not run e2e; defaults 430.0 (run 24) | closed |
 | 10-31 | Shared-expert add folded into W2 | — | MODEL 1.1% | not run e2e; defaults 431.0 (run 23) | sized |
 | 10-31 | Router weight prefetch (revisited) | — | MODEL 0.29% | not run e2e; defaults 431.0 (run 23) | sized |
