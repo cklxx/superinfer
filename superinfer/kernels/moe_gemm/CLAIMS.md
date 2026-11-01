@@ -99,3 +99,46 @@ One record per lever. Each is frozen before its H200 run. A later change creates
 - S1–S6 are MODEL predictions extrapolated from a different D range; top_k also changes at small D. If S1 exceeds 14, A3/A4 miss by that excess. If S4's ≤ 1.0 branch holds and S5 ≤ 2, inspect union/x staging with extra marks rather than attributing the remainder to tail.
 
 **Not claimed.** Serving A2 has not been measured as a with/without pair. Runs 24/27 never measured their own D. Nothing has been built or measured for any N. No e2e claim.
+
+## 3. Run 30 grading of record 2 — shared-W13 family NOT REOPENED
+
+**Sources.** MEASURED H200 results: [original output JSON](../../reports/data/r29f-run30-2026-11-02/run30/w13_stamps.json), [original output log](../../reports/data/r29f-run30-2026-11-02/run30/w13_stamps.log), and [executed v3 source](../../reports/data/r29f-run30-2026-11-02/harness/w13_stamps.py). See the [companion analysis](../../reports/r29f-run30-2026-11-02.md) for flush/control grading. Local pull: `/data/tmp/run30/pull/out/out/r29f/`, verified against `PULL_SHA256SUMS`. The executed source matches `/data/tmp/run30/packs/1-r29f.tgz`, SHA256 `03986c88821c53831745b177aa674cf0785999a0e2181386bd6b71b58c4b7042`. These are original output logs, **not retained raw timelines**.
+
+Record 2 remains frozen above. All timings below are µs; measured fits describe the sampled regime, not a measured kernel at D = 0. The output retains medians of 20 stamped and 5 separately profiled trials per case, not their distributions or confidence intervals.
+
+| Claim | Frozen prediction | MEASURED run 30 | Grade |
+| --- | --- | --- | --- |
+| S1 | cold D1/2/4 duration intercept 9.7–14 | 6.047; warm-input intercept 6.048 | **MISS**, below the lower bound; no cold-input increase in the fitted duration intercept |
+| S2 | no-shared wave ≤ 0.3 | cold cases 0.160–0.192; D1/2/4 intercept 0.200 | HIT |
+| S3 | prologue intercept 3.0–6.5, slope 0.6–1.2 | 4.256 + 0.717714·D; prologue 8.384 at D6 and 8.576 at D22 | HIT for the small-D fit; larger-D samples support saturation, not exact constancy |
+| S4 | tail intercept ≤ 1.0 if D-scaled; ≥ 2.5 if fixed | 0.376 + 0.273143·D over D1/2/4 | Small-tail-intercept branch HIT; large fixed-tail branch rejected in this regime, not proof of proportionality at all D |
+| S5 | no-shared edge 0.5–2.0 | cold D1/2/4: 0.847/0.704/1.024; D22: 0.592; D6: −0.001 | HIT at D1/2/4 and D22; **MISS at D6** if read across all cold cases. Separate-pass subtraction is not a physical negative launch latency |
+| S6 | cold no-shared D22 span 30–37 | 30.352 | HIT |
+| S7 | shared-minus-cold edge + wave grows ≥ 7 at D22; report D1 too | D22: −0.273 + 0.000; D1: −0.127 + 0.000 | **Numerical MISS; co-running premise UNVERIFIED**, so not a serving-mechanism falsification |
+
+### Shared-arm overlap cannot be reconstructed per trial
+
+| Case | Retained shared-minus-cold duration / span / edge / wave (MEASURED) | Per-trial Humming start/end vs ring start |
+| --- | --- | --- |
+| D1 | −0.735 / −0.608 / −0.127 / 0.000 | unavailable for all stamped/profiled trials |
+| D22 | −1.217 / −0.944 / −0.273 / 0.000 | unavailable for all stamped/profiled trials |
+
+The executed `w13_stamps.py:180–194` enqueues a read flush on the main stream, makes the side stream wait for it, calls shared Humming on the side stream, calls the routed chain on main, and joins side afterward. It **allows** overlap; it does not establish it. These are eager Python calls, not the graph-replayed routes-ready ordering in serving. A host enqueue gap could let Humming finish before the ring is submitted; that is a hypothesis, not a measured explanation for the negative deltas. The shared call also consumes x, so identical input-cache state cannot be assumed. D22 routing uses the same deterministic seed; D1 consumes successive random expert selections across modes.
+
+The source discards the needed evidence: lines 210–214 reduce absolute warp stamps to timing parts; lines 219–220 retain only ring durations from CUPTI, dropping Humming and all absolute event times; lines 223–233 serialize medians. Neither JSON nor log nor the final pull archive contains per-trial Humming timing, absolute ring timing, or Humming launch attributes. Missing overlap evidence is **not zero overlap**. The arm is unvalidated for a serving co-run falsification; it is not proven INVALID by an observed lack of overlap. No gate was met, no N1–N3 lower bound becomes positive, and the family stays closed.
+
+**Required pack repair before another interpretation (design only, not run):**
+
+- Warm all shared/routed paths, then capture a graph with a shared-stream fork **before** the main-stream router/routes producer; ring depends on routes-ready, not shared completion; join shared only after routed work. Use the serving router/top-k work for a serving claim, or explicitly label a route-write-only graph as a harness. Graph capture removes the host enqueue gap but does not itself prove matching concurrency.
+- Retain every profiled kernel's name, device/stream, absolute start/end, graph/replay identity and launch attributes; retain every stamped trial's raw warp rows. Keep stamp and CUPTI trial identities separate rather than pretending separate-pass medians are paired.
+- Validate the concurrency opportunity: shared W13 is already running and remains unfinished at routes-ready, with the intended launch shape/resources. Report each replay's Humming start/end relative to routes-ready and ring CUPTI start, plus actual interval overlap. Ring warp starts delayed until Humming retires can itself be the stall; do not require resident execution overlap on the same SM. If shared has finished **before routes-ready/ring eligibility**, classify that arm INVALID for this hypothesis, not a falsification. Do not add synthetic resident spinners and call their interference serving evidence.
+
+### Intrinsic estimate: withdraw the small-D extrapolation, not invent a new wait
+
+S1 genuinely missed. MODEL lower-bound error = 9.7 − 6.047 = **3.653**. The earlier 9.7 was MODEL `29.50 − 0.943 × 21 = 9.697`: a high-D post-Humming residual assembled from a different trace and fitted slope, not a direct intrinsic-duration measurement. Calling it the D1/2/4 intercept was unjustified. The new high-D diagnostic residual is MODEL `30.944 − 0.943 × 22 = 10.198`; this can coexist with the small-D intercept because the fitted regimes differ. It does not prove either is transferable to serving.
+
+MEASURED cold duration slope over D1/2/4 is 1.787714, versus the old roughly 0.94 high-D slope. Top-k changes with D in the small cases, and the initial prefetch is not yet saturated. MEASURED prologue fit is `4.256 + 0.717714·D` at small D, but reaches 8.576 at D22; MODEL difference from its small-D intercept is 4.320. That regime change is large enough to make an unchanged-intercept extrapolation unsafe; it is not an additive causal attribution of the entire duration discrepancy. Warm-input prologue intercept is 3.952, while the duration intercept remains 6.048, so the predicted large cold-input shift is unsupported by these fits.
+
+**Provenance correction to record 2:** the [run29a result](../../reports/data/r29f-run30-2026-11-02/run29a/result.json) gives recorded-route kernel intercept **19.258** (slope 0.941221), not 19.27; **19.270** is synthetic. Recorded segment intercept **21.530** is correct. Subtracting 6.047 from either old intercept does not measure shared wait: route/top-k regime, graph versus eager context, input state, and timing boundary differ. The old full-graph control failure is not retroactively repaired by this grading. A4's phase budgets and A5's unexplained remainder remain hypotheses, not separately measured costs or available speedup. The small tail intercept does not identify union versus x staging without extra marks.
+
+**Outcome:** no kernel change, no H200 rerun by this review, no e2e result. N1–N6 bounds above remain historical frozen predictions, not newly validated savings. The optimization log is updated by the companion run30 report; tok/s remains `not run e2e; defaults 431.6 (run 28)`.
