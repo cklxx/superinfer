@@ -66,7 +66,7 @@ Verify rows in µs per step (node trace, rows sum to the 7154.4 span):
 | 10-29 | Fused all-reduce + mHC at layer boundaries | #464, #485 | 391.3 → 401.6 tok/s (+2.6%), run 12; default since #485 (413.2, run 15) | 401.6 (run 12); 413.2 as default (run 15) | default |
 | 10-30 | Ring expert kernel | #481 | 415.1 tok/s, run 12 | 415.1 (run 12) | default |
 | 10-31 | mHC coefficients computed inside the attention launch | #497, #498, #500 | +1.90% p50 paired, run 19; default 429.85 | +1.90% paired; defaults 429.85 (run 19) | default |
-| 11-01 | Layer-20 decode top-k with `top_k_per_row_decode` | amd #8 | per-request median +1.7% / +1.9% (run 23), +0.8% / +1.7% (run 24, two ABBA pairs); time per draft −1.0 to −1.5% in all four vs base-to-base noise 0.3%; 300K gate PASS | per-request +0.8 to +1.9% vs defaults 431.0 (run 23) / defaults 430.0 (run 24) | opt-in |
+| 11-01 | Layer-20 decode top-k with `top_k_per_row_decode` | amd #8, #29 | per-request median +1.7% / +1.9% (run 23), +0.8% / +1.7% (run 24, two ABBA pairs); time per draft −1.0 to −1.5% in all four vs base-to-base noise 0.3%; 300K gate PASS | per-request +0.8 to +1.9% vs defaults 431.0 (run 23) / defaults 430.0 (run 24) | default (amd #29) |
 | 10-30 | In-launch indexer for the candidate layers | #463, #478, amd #6, #7 | 401.2 vs 401.6, flat, run 12 | 401.2 vs 401.6 (run 12) | parked |
 | 11-01 | GPU-side short/long pick for the indexer launch | amd #14 | run 23: capture crash; run 24 (fixed): +0.8% time per draft, ratio 0.982 | 425.4 vs base 430.0 (run 24) | parked |
 | 10-29 | Fused router v1 / v2 | — | v1 slower than stock (7.1 vs 6.1 µs at 1 row); v2 ≈ stock e2e | not run e2e; defaults 391.3 (run 11) | parked |
