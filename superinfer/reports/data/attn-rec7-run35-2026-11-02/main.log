@@ -1,0 +1,118 @@
+MEASURED REC7-BUILD v0 (): {'dyn_smem': 205984, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 177, 'local_bytes': 0, 'binary_version': 90, 'counters': 16}
+MEASURED REC7-BUILD a ('BH_A',): {'dyn_smem': 222352, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 175, 'local_bytes': 0, 'binary_version': 90, 'counters': 16}
+MEASURED REC7-BUILD ab ('BH_A', 'BH_B'): {'dyn_smem': 222352, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 175, 'local_bytes': 0, 'binary_version': 90, 'counters': 17}
+MEASURED REC7-BUILD c ('BH_C',): {'dyn_smem': 205984, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 177, 'local_bytes': 0, 'binary_version': 90, 'counters': 16}
+MEASURED REC7-BUILD abc ('BH_A', 'BH_B', 'BH_C'): {'dyn_smem': 222352, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 175, 'local_bytes': 0, 'binary_version': 90, 'counters': 17}
+MEASURED REC7-BUILD s ('BH_S',): {'dyn_smem': 205984, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 175, 'local_bytes': 0, 'binary_version': 90, 'counters': 16}
+/data/tmp/attn-rec7-work.2mrXMx/work/superinfer/kernels/attn_layer/check_back_half.py:53: UserWarning: Specified kernel cache directory could not be created! This disables kernel caching. Specified directory is /data/tmp/attn-rec7-work.2mrXMx/work/cache/torch/kernels. This warning will appear only once per process. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/cuda/jit_utils.cpp:1504.)
+  q = (g / torch.exp2(e)[..., None]).to(torch.float8_e4m3fn).view(torch.uint8)
+REC7-SLOTS ratio 2 ctx 136000: causal coverage PASS, all 6 slots live
+REC7-EQUAL ratio 2 ctx 136000 v0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 2 ctx 136000 a PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 2 ctx 136000 ab PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 2 ctx 136000 c PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 2 ctx 136000 abc PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-STAMPS ratio 2 ctx 136000: 60 MLA CTAs stamped, ordered=True
+REC7-EQUAL ratio 2 ctx 136000 s PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED REC7-ARM ratio 2 ctx 136000 v0: span 49.648 unmarked 55.456 p10/p90 54.688/56.416 us; saving_span 0.000 95%CI [0.000,0.000]; saving_unmarked 0.000 95%CI [0.000,0.000]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 136000 v0: front 18.016 | MLA 13.792 | combine 4.896 | wo_a 5.728 | wo_b 7.136
+MEASURED REC7-DIAG ratio 2 ctx 136000 v0: last-ending CTA 6->7 2.800; wo_a 4->5 CTA median 5.280; MLA median mark 10 25.344 us
+MEASURED REC7-ARM ratio 2 ctx 136000 a: span 51.424 unmarked 57.296 p10/p90 56.477/57.990 us; saving_span -1.776 95%CI [-1.952,-1.648]; saving_unmarked -1.840 95%CI [-1.984,-1.712]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 136000 a: front 17.952 | MLA 16.832 | combine 4.672 | wo_a 5.504 | wo_b 6.336
+MEASURED REC7-DIAG ratio 2 ctx 136000 a: last-ending CTA 6->7 1.760; wo_a 4->5 CTA median 5.088; MLA median mark 10 28.128 us
+MEASURED REC7-ARM ratio 2 ctx 136000 ab: span 51.904 unmarked 57.504 p10/p90 56.701/58.496 us; saving_span -2.256 95%CI [-2.416,-2.096]; saving_unmarked -2.048 95%CI [-2.176,-1.920]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 136000 ab: front 17.664 | MLA 16.992 | combine 4.800 | wo_a 5.920 | wo_b 6.400
+MEASURED REC7-DIAG ratio 2 ctx 136000 ab: last-ending CTA 6->7 1.984; wo_a 4->5 CTA median 5.504; MLA median mark 10 26.464 us
+MEASURED REC7-ARM ratio 2 ctx 136000 c: span 49.408 unmarked 55.008 p10/p90 54.304/56.064 us; saving_span 0.240 95%CI [0.096,0.416]; saving_unmarked 0.448 95%CI [0.272,0.576]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 136000 c: front 18.080 | MLA 13.360 | combine 4.960 | wo_a 5.440 | wo_b 7.168
+MEASURED REC7-DIAG ratio 2 ctx 136000 c: last-ending CTA 6->7 2.368; wo_a 4->5 CTA median 4.928; MLA median mark 10 25.200 us
+MEASURED REC7-ARM ratio 2 ctx 136000 abc: span 51.808 unmarked 57.408 p10/p90 56.669/58.144 us; saving_span -2.160 95%CI [-2.304,-2.000]; saving_unmarked -1.952 95%CI [-2.112,-1.808]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 136000 abc: front 17.568 | MLA 17.216 | combine 4.992 | wo_a 5.504 | wo_b 6.336
+MEASURED REC7-DIAG ratio 2 ctx 136000 abc: last-ending CTA 6->7 1.984; wo_a 4->5 CTA median 4.928; MLA median mark 10 26.112 us
+MEASURED REC7-ARM ratio 2 ctx 136000 s: span 49.616 unmarked 55.200 p10/p90 54.496/56.131 us; saving_span 0.032 95%CI [-0.112,0.160]; saving_unmarked 0.256 95%CI [0.112,0.400]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 136000 s: front 17.904 | MLA 13.696 | combine 4.960 | wo_a 5.728 | wo_b 7.168
+MEASURED REC7-DIAG ratio 2 ctx 136000 s: last-ending CTA 6->7 2.880; wo_a 4->5 CTA median 5.312; MLA median mark 10 25.184 us
+MEASURED REC7-STAMPS ratio 2 ctx 136000 (mark 9 -> 10): insert wait 0.864 | gather+convert 6.144 | all-Q wait 0.256 | Q load 1.248 | RoPE 1.056
+REC7-SLOTS ratio 1 ctx 136000: causal coverage PASS, all 6 slots live
+REC7-EQUAL ratio 1 ctx 136000 v0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 1 ctx 136000 a PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 1 ctx 136000 ab PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 1 ctx 136000 c PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 1 ctx 136000 abc PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-STAMPS ratio 1 ctx 136000: 60 MLA CTAs stamped, ordered=True
+REC7-EQUAL ratio 1 ctx 136000 s PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED REC7-ARM ratio 1 ctx 136000 v0: span 50.176 unmarked 56.304 p10/p90 55.424/57.347 us; saving_span 0.000 95%CI [0.000,0.000]; saving_unmarked 0.000 95%CI [0.000,0.000]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 1 ctx 136000 v0: front 18.400 | MLA 13.600 | combine 4.704 | wo_a 6.240 | wo_b 7.104
+MEASURED REC7-DIAG ratio 1 ctx 136000 v0: last-ending CTA 6->7 1.728; wo_a 4->5 CTA median 5.440; MLA median mark 10 25.344 us
+MEASURED REC7-ARM ratio 1 ctx 136000 a: span 52.416 unmarked 58.112 p10/p90 57.376/58.976 us; saving_span -2.240 95%CI [-2.464,-2.144]; saving_unmarked -1.808 95%CI [-1.936,-1.632]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 1 ctx 136000 a: front 18.224 | MLA 16.480 | combine 5.184 | wo_a 6.208 | wo_b 6.240
+MEASURED REC7-DIAG ratio 1 ctx 136000 a: last-ending CTA 6->7 1.984; wo_a 4->5 CTA median 5.248; MLA median mark 10 28.128 us
+MEASURED REC7-ARM ratio 1 ctx 136000 ab: span 52.832 unmarked 58.560 p10/p90 57.789/59.392 us; saving_span -2.656 95%CI [-2.912,-2.528]; saving_unmarked -2.256 95%CI [-2.432,-2.112]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 1 ctx 136000 ab: front 17.728 | MLA 17.680 | combine 4.768 | wo_a 6.176 | wo_b 6.368
+MEASURED REC7-DIAG ratio 1 ctx 136000 ab: last-ending CTA 6->7 1.920; wo_a 4->5 CTA median 5.632; MLA median mark 10 26.688 us
+MEASURED REC7-ARM ratio 1 ctx 136000 c: span 49.568 unmarked 55.552 p10/p90 54.621/56.672 us; saving_span 0.608 95%CI [0.384,0.768]; saving_unmarked 0.752 95%CI [0.592,0.928]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 1 ctx 136000 c: front 18.368 | MLA 13.760 | combine 4.512 | wo_a 5.696 | wo_b 6.976
+MEASURED REC7-DIAG ratio 1 ctx 136000 c: last-ending CTA 6->7 2.144; wo_a 4->5 CTA median 4.992; MLA median mark 10 25.616 us
+MEASURED REC7-ARM ratio 1 ctx 136000 abc: span 51.296 unmarked 57.088 p10/p90 56.477/58.016 us; saving_span -1.120 95%CI [-1.344,-1.024]; saving_unmarked -0.784 95%CI [-0.976,-0.672]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 1 ctx 136000 abc: front 17.696 | MLA 16.736 | combine 4.672 | wo_a 5.728 | wo_b 6.368
+MEASURED REC7-DIAG ratio 1 ctx 136000 abc: last-ending CTA 6->7 2.048; wo_a 4->5 CTA median 4.960; MLA median mark 10 26.240 us
+MEASURED REC7-ARM ratio 1 ctx 136000 s: span 50.464 unmarked 56.448 p10/p90 55.552/57.478 us; saving_span -0.288 95%CI [-0.544,-0.144]; saving_unmarked -0.144 95%CI [-0.336,0.000]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 1 ctx 136000 s: front 18.336 | MLA 13.696 | combine 4.768 | wo_a 6.496 | wo_b 6.752
+MEASURED REC7-DIAG ratio 1 ctx 136000 s: last-ending CTA 6->7 1.600; wo_a 4->5 CTA median 5.280; MLA median mark 10 25.584 us
+MEASURED REC7-STAMPS ratio 1 ctx 136000 (mark 9 -> 10): insert wait 0.544 | gather+convert 6.176 | all-Q wait 0.256 | Q load 1.312 | RoPE 0.896
+REC7-SLOTS ratio 2 ctx 32768: causal coverage PASS, all 6 slots live
+REC7-EQUAL ratio 2 ctx 32768 v0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 2 ctx 32768 a PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 2 ctx 32768 ab PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 2 ctx 32768 c PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 2 ctx 32768 abc PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-STAMPS ratio 2 ctx 32768: 60 MLA CTAs stamped, ordered=True
+REC7-EQUAL ratio 2 ctx 32768 s PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED REC7-ARM ratio 2 ctx 32768 v0: span 50.112 unmarked 56.304 p10/p90 55.328/57.386 us; saving_span 0.000 95%CI [0.000,0.000]; saving_unmarked 0.000 95%CI [0.000,0.000]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 32768 v0: front 18.496 | MLA 13.344 | combine 4.768 | wo_a 6.240 | wo_b 7.104
+MEASURED REC7-DIAG ratio 2 ctx 32768 v0: last-ending CTA 6->7 1.920; wo_a 4->5 CTA median 5.440; MLA median mark 10 25.216 us
+MEASURED REC7-ARM ratio 2 ctx 32768 a: span 52.128 unmarked 57.840 p10/p90 57.280/58.531 us; saving_span -2.016 95%CI [-2.208,-1.888]; saving_unmarked -1.536 95%CI [-1.760,-1.440]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 32768 a: front 18.144 | MLA 16.288 | combine 5.152 | wo_a 6.208 | wo_b 6.208
+MEASURED REC7-DIAG ratio 2 ctx 32768 a: last-ending CTA 6->7 1.984; wo_a 4->5 CTA median 5.248; MLA median mark 10 27.808 us
+MEASURED REC7-ARM ratio 2 ctx 32768 ab: span 52.736 unmarked 58.496 p10/p90 57.632/59.328 us; saving_span -2.624 95%CI [-2.720,-2.432]; saving_unmarked -2.192 95%CI [-2.432,-2.080]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 32768 ab: front 17.648 | MLA 17.312 | combine 4.928 | wo_a 6.176 | wo_b 6.368
+MEASURED REC7-DIAG ratio 2 ctx 32768 ab: last-ending CTA 6->7 1.888; wo_a 4->5 CTA median 5.632; MLA median mark 10 26.496 us
+MEASURED REC7-ARM ratio 2 ctx 32768 c: span 49.632 unmarked 55.584 p10/p90 54.717/56.998 us; saving_span 0.480 95%CI [0.336,0.640]; saving_unmarked 0.720 95%CI [0.448,0.864]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 32768 c: front 18.656 | MLA 13.520 | combine 4.672 | wo_a 5.696 | wo_b 6.976
+MEASURED REC7-DIAG ratio 2 ctx 32768 c: last-ending CTA 6->7 2.288; wo_a 4->5 CTA median 5.056; MLA median mark 10 25.472 us
+MEASURED REC7-ARM ratio 2 ctx 32768 abc: span 51.136 unmarked 57.120 p10/p90 56.320/57.859 us; saving_span -1.024 95%CI [-1.184,-0.864]; saving_unmarked -0.816 95%CI [-1.024,-0.672]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 32768 abc: front 17.600 | MLA 16.608 | combine 4.704 | wo_a 5.728 | wo_b 6.336
+MEASURED REC7-DIAG ratio 2 ctx 32768 abc: last-ending CTA 6->7 2.016; wo_a 4->5 CTA median 4.992; MLA median mark 10 26.080 us
+MEASURED REC7-ARM ratio 2 ctx 32768 s: span 50.464 unmarked 56.560 p10/p90 55.648/57.699 us; saving_span -0.352 95%CI [-0.480,-0.208]; saving_unmarked -0.256 95%CI [-0.512,-0.048]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 2 ctx 32768 s: front 18.528 | MLA 13.568 | combine 4.768 | wo_a 6.496 | wo_b 6.816
+MEASURED REC7-DIAG ratio 2 ctx 32768 s: last-ending CTA 6->7 1.632; wo_a 4->5 CTA median 5.280; MLA median mark 10 25.504 us
+MEASURED REC7-STAMPS ratio 2 ctx 32768 (mark 9 -> 10): insert wait 0.512 | gather+convert 6.176 | all-Q wait 0.256 | Q load 1.312 | RoPE 0.848
+REC7-SLOTS ratio 0 ctx 0: causal coverage PASS, all 6 slots live
+REC7-EQUAL ratio 0 ctx 0 v0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 0 ctx 0 a PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 0 ctx 0 ab PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 0 ctx 0 c PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 0 ctx 0 abc PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-STAMPS ratio 0 ctx 0: 12 MLA CTAs stamped, ordered=True
+REC7-EQUAL ratio 0 ctx 0 s PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+MEASURED REC7-ARM ratio 0 ctx 0 v0: span 51.488 unmarked 57.536 p10/p90 56.704/58.432 us; saving_span 0.000 95%CI [0.000,0.000]; saving_unmarked 0.000 95%CI [0.000,0.000]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 0 ctx 0 v0: front 19.808 | MLA 13.664 | combine 4.512 | wo_a 6.144 | wo_b 7.136
+MEASURED REC7-DIAG ratio 0 ctx 0 v0: last-ending CTA 6->7 1.920; wo_a 4->5 CTA median 5.408; MLA median mark 10 28.256 us
+MEASURED REC7-ARM ratio 0 ctx 0 a: span 52.608 unmarked 58.720 p10/p90 58.010/59.520 us; saving_span -1.120 95%CI [-1.248,-1.024]; saving_unmarked -1.184 95%CI [-1.408,-0.992]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 0 ctx 0 a: front 19.456 | MLA 16.112 | combine 4.576 | wo_a 6.144 | wo_b 6.240
+MEASURED REC7-DIAG ratio 0 ctx 0 a: last-ending CTA 6->7 1.952; wo_a 4->5 CTA median 5.216; MLA median mark 10 29.856 us
+MEASURED REC7-ARM ratio 0 ctx 0 ab: span 53.136 unmarked 59.360 p10/p90 58.400/60.224 us; saving_span -1.648 95%CI [-1.856,-1.504]; saving_unmarked -1.824 95%CI [-2.016,-1.632]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 0 ctx 0 ab: front 18.560 | MLA 17.360 | combine 4.544 | wo_a 6.208 | wo_b 6.304
+MEASURED REC7-DIAG ratio 0 ctx 0 ab: last-ending CTA 6->7 2.016; wo_a 4->5 CTA median 5.632; MLA median mark 10 27.584 us
+MEASURED REC7-ARM ratio 0 ctx 0 c: span 50.784 unmarked 57.152 p10/p90 56.381/58.240 us; saving_span 0.704 95%CI [0.576,0.816]; saving_unmarked 0.384 95%CI [0.240,0.544]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 0 ctx 0 c: front 20.000 | MLA 13.456 | combine 4.512 | wo_a 5.728 | wo_b 7.008
+MEASURED REC7-DIAG ratio 0 ctx 0 c: last-ending CTA 6->7 2.656; wo_a 4->5 CTA median 5.056; MLA median mark 10 28.160 us
+MEASURED REC7-ARM ratio 0 ctx 0 abc: span 52.768 unmarked 58.912 p10/p90 58.144/59.776 us; saving_span -1.280 95%CI [-1.392,-1.184]; saving_unmarked -1.376 95%CI [-1.568,-1.216]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 0 ctx 0 abc: front 18.560 | MLA 17.712 | combine 4.400 | wo_a 5.760 | wo_b 6.304
+MEASURED REC7-DIAG ratio 0 ctx 0 abc: last-ending CTA 6->7 2.048; wo_a 4->5 CTA median 5.056; MLA median mark 10 27.840 us
+MEASURED REC7-ARM ratio 0 ctx 0 s: span 51.648 unmarked 57.760 p10/p90 56.768/59.136 us; saving_span -0.160 95%CI [-0.320,0.000]; saving_unmarked -0.224 95%CI [-0.352,-0.048]; 200 replays, 200 marks, flush read, NVIDIA H200
+MEASURED REC7-STAGES ratio 0 ctx 0 s: front 19.264 | MLA 14.624 | combine 4.480 | wo_a 6.368 | wo_b 6.816
+MEASURED REC7-DIAG ratio 0 ctx 0 s: last-ending CTA 6->7 1.536; wo_a 4->5 CTA median 5.312; MLA median mark 10 28.544 us
+MEASURED REC7-STAMPS ratio 0 ctx 0 (mark 9 -> 10): insert wait 0.448 | gather+convert 6.880 | all-Q wait 0.256 | Q load 1.280 | RoPE 0.992
+VERDICT record7 REJECTED: {2: (-2.1600000000000037, -2.304000000000002, -2.0), 1: (-1.1199999999999974, -1.3440000000000012, -1.024000000000001)}; equality=True
+REC7 PASS; peak 0.74 GiB; NVIDIA H200
