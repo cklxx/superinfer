@@ -1,0 +1,15 @@
+capture.sqlite normal n=4043 w13_ring 40.96 w2_ring 31.46 w2_sum 12.26 ring_end->w2_start -8.61
+capture.sqlite A n=76 w13_ring 32.58 w2_ring 23.9 w2_sum 11.58 ring_end->w2_start -4.37 | same-layer paired n=76: w2_ring -8.46 w2_sum -1.7 w13_ring -11.27
+capture.sqlite B n=108 w13_ring 39.52 w2_ring 31.04 w2_sum 11.23 ring_end->w2_start -11.82 | same-layer paired n=108: w2_ring -0.4 w2_sum -1.46 w13_ring -2.38
+sbdn.sqlite normal n=8968 w13_ring 40.19 w2_ring 31.17 w2_sum 12.06 ring_end->w2_start -8.7
+sbdn.sqlite A n=187 w13_ring 31.9 w2_ring 23.42 w2_sum 11.01 ring_end->w2_start -4.64 | same-layer paired n=187: w2_ring -8.0 w2_sum -2.3 w13_ring -10.27
+sbdn.sqlite B n=240 w13_ring 41.23 w2_ring 32.21 w2_sum 11.7 ring_end->w2_start -12.08 | same-layer paired n=240: w2_ring 0.67 w2_sum -0.67 w13_ring -0.61
+normal-order w2_ring by overlap with shared W2 (µs):
+  capture.sqlite overlap 0-3: n=204 w2_ring 31.97 w13_ring 46.26 routed_end 88.29
+  capture.sqlite overlap 3-6: n=2815 w2_ring 31.81 w13_ring 41.47 routed_end 79.58
+  capture.sqlite overlap 6-9: n=753 w2_ring 29.54 w13_ring 37.57 routed_end 72.51
+  capture.sqlite overlap >=9: n=271 w2_ring 33.31 w13_ring 41.15 routed_end 78.78
+  sbdn.sqlite overlap 0-3: n=353 w2_ring 32.45 w13_ring 46.18 routed_end 88.13
+  sbdn.sqlite overlap 3-6: n=6365 w2_ring 31.39 w13_ring 40.67 routed_end 78.14
+  sbdn.sqlite overlap 6-9: n=1694 w2_ring 29.36 w13_ring 37.36 routed_end 71.9
+  sbdn.sqlite overlap >=9: n=556 w2_ring 33.25 w13_ring 40.96 routed_end 78.5

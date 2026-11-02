@@ -1,0 +1,6 @@
+roles ('target_verify_b1_k5', 'draft_post_forward') w13_ring launches per role [40, 0]
+w13_ring -1.0 us/launch: step -40.0 us
+w13_ring -2.0 us/launch: step -79.4 us
+w13_ring -4.4 us/launch: step -170.6 us
+w13_ring -8.1 us/launch: step -297.5 us
+w13_ring -10.9 us/launch: step -385.8 us

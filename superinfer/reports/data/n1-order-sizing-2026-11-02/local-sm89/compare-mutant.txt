@@ -1,0 +1,29 @@
+{
+ "bitwise_equal": true,
+ "nodes_off_on": [
+  16,
+  16
+ ],
+ "edges_off_on": [
+  15,
+  15
+ ],
+ "kernel_multiset_equal": true,
+ "edges_only_on": [],
+ "edges_only_off": [],
+ "meta": [
+  {
+   "flag": false,
+   "overlapped": true,
+   "w13_event": false,
+   "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+   "flag": true,
+   "overlapped": true,
+   "w13_event": true,
+   "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  }
+ ]
+}
+N1-A LOCAL FAIL (SM89 stand-in kernels; real SharedExperts wrapper)
