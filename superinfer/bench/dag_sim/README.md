@@ -18,6 +18,7 @@ TP4, one request, probes off). Every output is a MODEL built on those inputs.
 | `curves.py` | step delta vs speedup for back_half, w13_ring, w2_ring, humming → `curves.csv`, `curves.svg` |
 | `validate.txt`, `curves.txt` | output of `validate.py` and `curves.py` on the committed data |
 | `run29a_whatif.py`, `.txt` | run 29a back_half stage and ring-fit what-ifs (section below) |
+| `pipeline_whatif.py`, `.txt` | one pipelined MoE kernel per layer: merged routed chain, shared fold, R1 sensitivity (`kernels/moe_gemm/PIPELINE.md` §3) |
 | `data/` | the four extracted npz files (1.9 MB), so the replay needs no pull |
 
 Regenerating `data/` needs the run 27 pull and si-spec's join bundle
