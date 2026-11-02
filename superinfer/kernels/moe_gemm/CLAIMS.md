@@ -475,3 +475,40 @@ A1 vs A0 differs in 1–11 of 30,720 outputs, at most 8 bf16 ulp. The cause is f
 - **Primary:** relL2 vs the oracle over all checked layers concatenated (≥ 8 layers, the same rows for A0 and A1) ≤ min(0.01, 1.10 × A0's concatenated relL2).
 - **Per-layer guard,** against a localized bug that concatenation could dilute: each layer ≤ min(0.01, A0_layer + 1e-4), with every output finite.
 - **Unchanged:** the bitwise-across-replays and bitwise-across-policies checks, the four mutants, and the per-layer table and differing-element counts, which are reported as diagnostics.
+
+### 2026-11-03 addendum: P0 fixture rulings (replays, router stand-in), before any H200 data
+
+Two coordinator rulings, set after 4070 plumbing and before any H200 data. The bands, HIT, MISS and KILL rules above are **unchanged**.
+
+**Replays and races** (ruling after the M2 mutants: two of them passed launch 1).
+
+- The eager gate runs every policy (dynamic ahead 1, dynamic ahead 2, static) × 3 stamped replays + 1 unstamped, with scratch 0xFF and NaN out before each launch.
+- Then 50 back-to-back dynamic launches (one poisoning, one sync).
+- All outputs must be bitwise equal. A failure is a correctness failure, so KILL.
+- In the timed graphs, A1-family outputs must be bitwise equal across arms and to the eager gate, and unchanged in every one of the 20 rounds (NaN-filled before each replay).
+
+**Router stand-in, ruling (b).**
+
+- **Why.** The DeepGEMM prenorm GEMM fills its SMs (65,280 registers and the full 232,448 B of smem per CTA, 16 CTAs; optimization-log 11-02), so no persistent CTA can sit beside it.
+    - In serving it takes its SMs first. Serving medians from MoE input ready, the fork (si-moe, runs 24/27, `/data/tmp/si-moe-n1-sizing/`, PR #44):
+        - prenorm 1.25 → 9.63 µs;
+        - shared W13 1.47 → 21.38;
+        - GateLinear + top-k 4.99 → 9.15 (routes ready);
+        - ring start 9.76.
+    - The frozen fixture's bare route copy made routes ready 1–2 µs after the fork, so the MoE kernel launched while the prenorm still held, or had not yet taken, its 16 SMs.
+- **Change, in every graded arm, A0 included.**
+    - A main-stream `router_proxy` (6 CTAs × 32 threads, a globaltimer spin read from device memory) runs between the fork and the route producer.
+    - Pilot replays of the five graded arms, taken exactly as timed samples (256 MB flush, one profiled replay), tune the spin. The target is a median routes-ready − fork of 9.15 µs, where the fork is the layer's first kernel start.
+    - Pilots are not graded. X still starts at routes-ready.
+- **Fixture gates. Failing either is INVALID, not KILL: a fixture failure, not a kernel failure.**
+    - Every graded sample's median routes-ready − fork is within 9.15 ± 1 µs (MEASURED per replay and reported).
+    - The prenorm starts before the MoE work (A0: the first `w13_ring`) in ≥ 95% of layers of each graded arm with `S`.
+- **Reported as a fidelity diagnostic:** prenorm end relative to routes-ready (serving +0.48 µs).
+
+**4070 plumbing (reduced sm_89 build, correctness venue only).**
+
+- It runs end to end: 120/120 samples parsed, 0 errors.
+- The probe's observed launch matches `mhc_pre_big_fuse_with_norm_tilelang_kernel`: grid 6, block 96, 56 registers, 96 B (probe 128 B).
+- Its R1 shares (6.6% / 2.4%) and timings mean nothing for the H200:
+    - the 4070 has no DeepGEMM, and its multi-wave cuBLAS fallback cannot co-reside;
+    - its clocks fell about 2.8× over the rounds.
