@@ -174,3 +174,37 @@ The coordinator asked for these after the first seal. They are pack rules, fixed
     - **LIVE FAIL:** kernels were traced, but none of the PR's. Then B is INVALID.
     - **LIVE NO DATA:** nothing was traced. The log line remains the gate.
 - That the class names appear in the kernel names is UNVERIFIED on SM90. CuTe DSL kernels have shown up named after their class in earlier profiles (quack's RMSNorm, for example). A LIVE FAIL is therefore reported with its top kernel names, so the cause can be checked.
+
+### 2026-11-03 addendum: run 40, gemm phase INVALID (no B data); the rerun
+
+**Run 40** (2026-11-03, 4× H200 NVL, driver 580.178.04, NV6 between every GPU pair). The gemm sub-pack was 1470d6a9, after si-spec's rv. Pull: `/data/tmp/run40-results/out/out/gemm/`.
+
+**Verdict INVALID: no B arm ran.**
+
+- **Cause 1, the B install** (`b-install.log`, rc 2, and the same in prefetch): `In --require-hashes mode, all requirements must have a hash, but none were provided for: nvidia-nccl-cu13==2.30.7`.
+    - The pinned image's config Env sets `UV_OVERRIDE=/etc/uv-overrides.txt`. That file holds the single line `nvidia-nccl-cu13==2.30.7`, without a hash, and uv adds overrides to every install as requirements.
+    - The lock was correct: it pins that version with 2 hashes.
+    - The CPU tests missed it because they ran without the image's Env (`run-in-image.sh` uses `env -i`).
+    - Reproduced and fixed on CPU in the pinned rootfs with the full config Env (`/data/tmp/img/in-image-env.sh`): the error appears as on the node, and clearing every inherited `UV_*` resolves the whole lock.
+    - `b_install.sh` now unsets `UV_*` and sets `UV_NO_CONFIG=1`.
+- **Cause 2, the node.** H200 NVL with NV6 bridges has no NVSwitch, so no NVLink multicast.
+    - #64893 requires "DeepGEMM and NVLink multicast for the fused all-reduce + mHC" (`specialized_decode/__init__.py: unsupported()`) and raises at startup without it. The fallback flags need it too, so this node could not have produced B data with any install.
+    - Our MHC_SM90 path also stayed off here (0 log lines, the same in rv), which made A2 fail its paths-live check.
+
+**A side, MEASURED, synthetic gate on this NVL node.** Labelled NVL: our MHC_SM90 was off, so this is not the SXM gate.
+
+| Arm | tok/s p50 (avg) | chunk-gap p50 | AL | Source |
+| --- | ---: | ---: | ---: | --- |
+| A1 (rv's gate) | 368.9 (359.9) | 9.44 ms | 3.5 (log) | `rv/bench` |
+| A2 (gemm phase) | 369.4 (361.2) | 9.44 ms | 3.510 | `gemm/a-syn/a2` |
+
+- n 111 each. A1 and A2 differ by 0.1%.
+- gsm8k on the same overlay: 248/250 = 0.992, 0 invalid (rv).
+
+**Rerun (standalone pack, same frozen rules):**
+
+- **SXM nodes only.** The phase refuses any node unless it has 4× `NVIDIA H200` with NV18 between every pair (rc 3, before any work).
+- **A1 is measured by the phase,** so the order is A1, B1, B2, A2, B-real, then C if time remains.
+- **A is main 1dff55da6** (overlay `b093a743`, #64 NEXT_N6 default-on, without #60). That is the default stack at the time of the rerun.
+- **A references.** gsm8k and the temperature load for A come from run 40 above, labelled CROSS-NODE. There is no A-real arm.
+- **Cap and environment:** work cap 150 min, inside a ≤ 3.3 h node. The B install is proven beforehand, from an empty cache with network only, inside the image with its Env.
