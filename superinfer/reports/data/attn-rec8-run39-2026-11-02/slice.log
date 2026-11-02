@@ -1,0 +1,4 @@
+SLICE attn-rec8 overlay ok; private vllm: /data/tmp/attn-rec8-work.Puf70S/sp/vllm/__init__.py
+SLICE attn-rec8 builds PASS
+SLICE attn-rec8 PASS
+SLICE attn-rec8 run.sh exit=0

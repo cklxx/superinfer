@@ -1,0 +1,170 @@
+REC8-BUILD l2sh0 PASS 45s
+REC8-BUILD l2sh1 PASS 45s
+REC8-BUILD l2sh2 PASS 45s
+REC8-BUILD moe stream PASS 0s
+REC8-BUILD ALL PASS
+/data/tmp/attn-rec8-work.Puf70S/work/superinfer/kernels/attn_layer/check_back_half.py:53: UserWarning: Specified kernel cache directory could not be created! This disables kernel caching. Specified directory is /data/tmp/attn-rec8-work.Puf70S/work/cache/torch/kernels. This warning will appear only once per process. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/cuda/jit_utils.cpp:1504.)
+  q = (g / torch.exp2(e)[..., None]).to(torch.float8_e4m3fn).view(torch.uint8)
+MEASURED shared tensors per layer (Humming storage): (320, 5120) torch.int32 6553600 B, (160, 1280) torch.float8_e8m0fnu 204800 B, (40, 20480) torch.int32 3276800 B, (20, 5120) torch.float8_e8m0fnu 102400 B; total 10137600 B
+REC8 graphs captured: ['off', 'on', 'on_last', 'on0', 'warm']
+REC8-COMPARATOR PASS: one-bit flip detected
+REC8-EQUAL on PASS: every layer's launch (out, SWA cache, mHC outputs) eager and layer 0 in its graph, bitwise vs off
+REC8-EQUAL on_last PASS: every layer's launch (out, SWA cache, mHC outputs) eager and layer 0 in its graph, bitwise vs off
+REC8-EQUAL on0 PASS: every layer's launch (out, SWA cache, mHC outputs) eager and layer 0 in its graph, bitwise vs off
+REC8-EQUAL warm PASS: every layer's launch (out, SWA cache, mHC outputs) eager n/a (off binary) and layer 0 in its graph, bitwise vs off
+MEASURED 40-layer chain output, off vs off repeat: differs (MoE atomics); not part of the equality gate
+USDT:2026-11-02 15:29:53 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:53 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:54 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:54 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:54 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:54 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:54 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:54 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:54 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:54 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:54 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:54 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+REC8 block 0 done: off 170.70 on 173.70 on_last 173.55 on0 172.86 warm 231.71
+USDT:2026-11-02 15:29:55 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:55 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:55 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:55 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:55 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:55 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:55 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:55 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:55 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:55 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+REC8 block 1 done: off 171.17 on 172.80 on_last 172.80 on0 172.69 warm 231.79
+USDT:2026-11-02 15:29:56 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:56 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:56 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:56 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:56 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:56 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:56 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:56 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:56 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:56 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+REC8 block 2 done: off 170.72 on 173.10 on_last 172.45 on0 172.25 warm 231.19
+USDT:2026-11-02 15:29:57 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:57 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:57 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:57 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:57 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:57 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:57 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:57 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:57 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:57 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+REC8 block 3 done: off 170.89 on 172.87 on_last 171.56 on0 171.20 warm 231.21
+USDT:2026-11-02 15:29:58 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:58 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:58 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:58 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:58 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:58 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:58 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:58 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:58 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:58 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+REC8 block 4 done: off 171.11 on 173.34 on_last 172.72 on0 171.92 warm 231.43
+USDT:2026-11-02 15:29:59 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:59 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:59 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:59 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:59 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:59 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:59 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:59 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:29:59 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:29:59 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+REC8 block 5 done: off 170.37 on 172.15 on_last 171.91 on0 171.04 warm 230.79
+USDT:2026-11-02 15:30:00 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:00 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:00 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:00 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:00 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:00 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:00 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:00 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:00 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:00 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+REC8 block 6 done: off 171.16 on 172.46 on_last 173.24 on0 172.56 warm 231.42
+USDT:2026-11-02 15:30:01 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:01 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:01 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:01 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:01 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:01 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:01 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:01 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:01 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:01 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+REC8 block 7 done: off 170.63 on 172.77 on_last 172.30 on0 171.90 warm 231.21
+USDT:2026-11-02 15:30:02 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:02 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:02 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:02 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:02 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:02 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:02 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:02 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:02 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:02 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+REC8 block 8 done: off 171.07 on 172.30 on_last 172.32 on0 171.60 warm 230.62
+USDT:2026-11-02 15:30:03 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:03 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:03 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:03 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:03 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:03 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:03 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:03 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+USDT:2026-11-02 15:30:03 33404:33404 SyncActivityProfilerHandler.cpp:52] profiler_start
+USDT:2026-11-02 15:30:04 33404:33404 SyncActivityProfilerHandler.cpp:59] profiler_stop
+REC8 block 9 done: off 169.54 on 171.51 on_last 171.40 on0 170.27 warm 229.57
+MEASURED off: layer 170.80 us | attn 54.06 moe 81.36 hum13 19.74 hum2 6.54 hum13_start 2.46 w13_ring 39.19 ring_end 79.39
+MEASURED on: layer 172.78 us | attn 56.09 moe 81.36 hum13 19.39 hum2 6.54 hum13_start 2.43 w13_ring 38.93 ring_end 79.38
+MEASURED on_last: layer 172.39 us | attn 55.78 moe 81.00 hum13 19.41 hum2 5.57 hum13_start 2.53 w13_ring 38.92 ring_end 79.08
+MEASURED on0: layer 171.91 us | attn 54.85 moe 81.27 hum13 19.78 hum2 6.58 hum13_start 2.50 w13_ring 39.14 ring_end 79.31
+MEASURED warm: layer 231.21 us | attn 54.01 moe 83.50 hum13 19.55 hum2 6.59 hum13_start 2.46 w13_ring 41.53 ring_end 81.44
+MEASURED on vs off layer: saving -1.965 us [-2.340, -1.590] (95% t, 10 blocks)
+MEASURED on vs off attn: saving -2.096 us [-2.201, -1.991] (95% t, 10 blocks)
+MEASURED on vs off moe: saving +0.470 us [+0.110, +0.831] (95% t, 10 blocks)
+MEASURED on vs off hum13: saving +0.333 us [+0.293, +0.372] (95% t, 10 blocks)
+MEASURED on vs off hum2: saving +0.010 us [-0.012, +0.031] (95% t, 10 blocks)
+MEASURED on vs off hum13_start: saving +0.047 us [+0.013, +0.080] (95% t, 10 blocks)
+MEASURED on vs off w13_ring: saving +0.254 us [+0.161, +0.348] (95% t, 10 blocks)
+MEASURED on vs off ring_end: saving +0.474 us [+0.126, +0.822] (95% t, 10 blocks)
+MEASURED on_last vs off layer: saving -1.691 us [-2.089, -1.293] (95% t, 10 blocks)
+MEASURED on_last vs off attn: saving -1.714 us [-1.812, -1.615] (95% t, 10 blocks)
+MEASURED on_last vs off moe: saving +0.616 us [+0.324, +0.909] (95% t, 10 blocks)
+MEASURED on_last vs off hum13: saving +0.329 us [+0.287, +0.372] (95% t, 10 blocks)
+MEASURED on_last vs off hum2: saving +0.966 us [+0.934, +0.998] (95% t, 10 blocks)
+MEASURED on_last vs off hum13_start: saving -0.051 us [-0.077, -0.025] (95% t, 10 blocks)
+MEASURED on_last vs off w13_ring: saving +0.182 us [+0.060, +0.305] (95% t, 10 blocks)
+MEASURED on_last vs off ring_end: saving +0.567 us [+0.239, +0.894] (95% t, 10 blocks)
+MEASURED on0 vs off layer: saving -1.094 us [-1.503, -0.684] (95% t, 10 blocks)
+MEASURED on0 vs off attn: saving -0.824 us [-0.928, -0.720] (95% t, 10 blocks)
+MEASURED on0 vs off moe: saving +0.142 us [-0.224, +0.509] (95% t, 10 blocks)
+MEASURED on0 vs off hum13: saving -0.058 us [-0.105, -0.011] (95% t, 10 blocks)
+MEASURED on0 vs off hum2: saving -0.011 us [-0.027, +0.005] (95% t, 10 blocks)
+MEASURED on0 vs off hum13_start: saving -0.030 us [-0.052, -0.008] (95% t, 10 blocks)
+MEASURED on0 vs off w13_ring: saving +0.066 us [-0.044, +0.175] (95% t, 10 blocks)
+MEASURED on0 vs off ring_end: saving +0.173 us [-0.193, +0.539] (95% t, 10 blocks)
+MEASURED warm vs off layer: saving -60.358 us [-60.632, -60.084] (95% t, 10 blocks)
+MEASURED warm vs off attn: saving +0.016 us [-0.078, +0.110] (95% t, 10 blocks)
+MEASURED warm vs off moe: saving -1.936 us [-2.429, -1.443] (95% t, 10 blocks)
+MEASURED warm vs off hum13: saving +0.182 us [+0.124, +0.241] (95% t, 10 blocks)
+MEASURED warm vs off hum2: saving -0.019 us [-0.044, +0.006] (95% t, 10 blocks)
+MEASURED warm vs off hum13_start: saving +0.002 us [-0.025, +0.028] (95% t, 10 blocks)
+MEASURED warm vs off w13_ring: saving -2.293 us [-2.513, -2.072] (95% t, 10 blocks)
+MEASURED warm vs off ring_end: saving -1.896 us [-2.390, -1.402] (95% t, 10 blocks)
+REC8-F1 warm Humming W13 faster by >= 1.0 (CI lower +0.124): FAIL
+REC8-F2 on recovers >= 50% of warm W13 (+0.333 of +0.182): PASS
+REC8-F3 attention span on - off <= +0.5 (CI upper +2.201): FAIL
+REC8-F4 (diagnostic) on recovers >= 50% of warm down (+0.010 of -0.019): FAIL
+VERDICT record8 STOP (F1: L2 residency does not shorten Humming): layer -1.965 [-2.340, -1.590] (MODEL [0.5, 6.6]), MoE span +0.470 [+0.110, +0.831]
+REC8 PASS

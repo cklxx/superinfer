@@ -807,3 +807,64 @@ Graded once, in this order.
 | 3.6 launches | yes | graph nodes | `on`: none added. `warm`: one (harness only). |
 
 **Not run in this record:** serving glue, serving marks, e2e, gsm8k, long-context gate. TP4 (all-reduce in the boundary) and the drafter are not covered by the harness.
+
+### Record 8 amendments, 2026-11-02, before any GPU data (pack README)
+
+1. **Equality scope.**
+    - The 40-layer chain is not deterministic even off vs off: Humming / ring atomics (MEASURED locally, and again in run 39).
+    - Equality is checked instead on:
+        - every layer's attention launch, run eagerly on identical inputs (out, SWA cache, mHC outputs), each arm's binary bitwise against `off`'s;
+        - layer 0 inside each arm's graph.
+    - The comparator must flag a one-bit flip.
+2. **Instruction count: missed.** Predicted +30–60. MEASURED SM90: `on` +120 (9392), `on_last` +136 (9408). Registers 177, stack 0, no STL/LDL.
+3. **Coordinator ruling for BELOW BAR** (superinfer-57, 2026-11-02): DEFAULT-ON CANDIDATE if F1–F3 pass and both the layer CI and the MoE-span CI have lower bounds > 0. `on_last` stays diagnostic.
+4. **Boundary spin:** 19,800 cycles.
+
+### Record 8 result — run 39, 1×H200, 2026-11-02: STOP (F1), and F3 fails
+
+Evidence: [run 39 data](../../reports/data/attn-rec8-run39-2026-11-02/README.md). 10 ABBA blocks, paired against `off`; positive = faster. All values MEASURED.
+
+- **Equality PASS** for every arm, and the comparator caught its one-bit flip.
+- **Shared storage:** 10,137,600 B per layer, equal to the MODEL.
+
+**Medians per arm** (µs):
+
+| Arm | Layer | Attention | MoE span | Humming W13 | Humming down | w13_ring |
+| --- | --- | --- | --- | --- | --- | --- |
+| off | 170.80 | 54.06 | 81.36 | 19.74 | 6.54 | 39.19 |
+| on | 172.78 | 56.09 | 81.36 | 19.39 | 6.54 | 38.93 |
+| on_last | 172.39 | 55.78 | 81.00 | 19.41 | 5.57 | 38.92 |
+| on0 | 171.91 | 54.85 | 81.27 | 19.78 | 6.58 | 39.14 |
+| warm | 231.21 (includes its read kernel) | 54.01 | 83.50 | 19.55 | 6.59 | 41.53 |
+
+**Paired savings against `off`** (µs/layer, 95% t):
+
+| Quantity | on | on_last | on0 | warm | MODEL for `on` |
+| --- | --- | --- | --- | --- | --- |
+| Layer | **−1.965 [−2.340, −1.590]** | −1.691 [−2.089, −1.293] | −1.094 [−1.503, −0.684] | n/a | [0.5, 6.6] |
+| MoE span | +0.470 [+0.110, +0.831] | +0.616 [+0.324, +0.909] | +0.142 [−0.224, +0.509] | −1.936 [−2.429, −1.443] | [1.0, 6.6] |
+| Attention | −2.096 [−2.201, −1.991] | −1.714 [−1.812, −1.615] | −0.824 [−0.928, −0.720] | +0.016 | [−0.5, 0] |
+| Humming W13 | +0.333 [+0.293, +0.372] | +0.329 | −0.058 | **+0.182 [+0.124, +0.241]** | [1.5, 7] (warm [2, 8]) |
+| Humming down | +0.010 | **+0.966 [+0.934, +0.998]** | −0.011 | −0.019 | — |
+
+**Falsifiers:**
+
+- **F1 FAIL:** warm Humming W13 is only +0.18 µs faster (CI lower +0.124, needed ≥ 1.0).
+- **F2 PASS:** formally passes (+0.333 of +0.182), but on an F1 that failed.
+- **F3 FAIL:** attention slower by up to +2.201 µs (CI upper).
+- **F4 FAIL:** with the plain prefetch, down gains nothing; with `on_last` it gains +0.97 µs.
+
+**What it shows:**
+
+- **Humming's W13 time is not DRAM time.** With all 6.76 MB resident, W13 still takes 19.4–19.7 µs, which is 0.34 TB/s (MODEL from MEASURED). The MODEL assumed its duration came from cold reads; that is the bytes assumption, and it is wrong.
+    - The 4070 had shown −7.65 µs for warm. On a bandwidth-starved SM89 the bytes do matter. That proxy does not transfer.
+    - What sets Humming's 19.5 µs has to come from somewhere else: its co-residency with w13_ring, its latency or occupancy at M = 6, or its wave shape.
+- **The issue point is not quiet.** `on0` (same binary, zero bytes) already costs 0.82 µs of attention through code and layout. The prefetch traffic adds about 1.27 µs on top: −2.096 − (−0.824), MODEL from MEASURED.
+- **`warm`'s read before the MoE costs the ring 2.3 µs.** w13_ring −2.29 [−2.51, −2.07]. Unexplained; not pursued.
+- **`on_last`** keeps down resident (+0.97 µs), as Q2 predicted for the late reads, but that is not enough to matter.
+
+**Decision.**
+
+- STOP under the frozen gate. The BELOW-BAR ruling does not apply, because F1 and F3 failed.
+- No serving glue. The `BH_L2SH` arms stay on branch `si-attn/rec8-l2-shared` (`11e0a63ce`, c10 headers only), unmerged.
+- Not run: e2e, gsm8k, long-context gate.
