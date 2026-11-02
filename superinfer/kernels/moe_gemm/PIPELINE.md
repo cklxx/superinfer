@@ -340,8 +340,9 @@ CPU first:
 | A1 | route producer → pipelined kernel, + `S` |
 | A1-noS | A1 without `S` (R1 control) |
 | A1-probe | A1 with big_fuse replaced by the stamped resource-equivalent probe |
+| A1-static | A1 with a static per-CTA tile list (no queue atomics); CLAIMS record 6 addendum |
 
-Interleave A0 / A1 / A1-noS / A1-probe cyclically and reversed over 20 complete rounds.
+Interleave A0 / A1 / A1-noS / A1-probe / A1-static cyclically and reversed over 20 complete rounds.
 
 **Raw evidence**, every layer, not just the last:
 

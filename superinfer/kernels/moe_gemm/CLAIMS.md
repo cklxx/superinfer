@@ -394,3 +394,40 @@ This also weakens record 5's F1/F2 MODEL. Those rows used A's ring and tail dura
 - **INVALID:** a resource-gate mismatch or missing raw evidence.
 
 **Not claimed.** No kernel or measurement exists. The 4070 is used for correctness only. No e2e claim.
+
+### 2026-11-03 addendum: static-schedule arm A1-static, before P0 data
+
+**Why.** The coordinator relayed the user's question about Event Tensor (Jin et al., MLSys 2026, arXiv 2604.13327). This is EXTERNAL, as cited by the coordinator and not re-read here. At batch 1 the paper's dynamic scheduler lost (0.95× against an unfused megakernel) while its static schedule gained (1.03×), and the paper flags its centralized global-memory queue for contention. Record 6's dynamic arm is that pattern, so P0 tests a static schedule beside it.
+
+**A1-static.** The kernel, events, finishers, tiles and queue order are the same as A1. Only the claim policy changes:
+
+- after routing, the expert list (the union already built per CTA, equivalent to the paper's `exp_indptr` prefix sum) fixes the topological tile list;
+- CTA c takes list positions c, c + 132, c + 264, …, in order;
+- there are no queue atomics.
+
+It is deadlock-free while all 132 CTAs eventually run, which holds because the grid equals the SM count and the co-runners finish.
+
+**Frozen MODEL bands** (D = 22):
+
+| Reading | L | U | Basis |
+| --- | ---: | ---: | --- |
+| X, P0 stand-in | 58.7 µs | 41.0 µs | U as A1: claims are prefetched, so atomics cost ≈ 0. L is the run 18 G3 static-range anchor (52.86 at D = 21 + 3 × 1.596 for one more routed and two stand-in experts + 1 act); static ranges measured a 9.9 µs tail there |
+| X, real fold (P1) | 59.3 µs | 40.9 µs | record 6 G3 anchor |
+| Paired A1-static − A1, per layer | +6.9 µs | −1.0 µs | +: G3's tail (9.9) minus A1's L tail (3). −: A1's claim atomics not hidden, ≤ 1 µs |
+
+**Readings.**
+
+- Per-CTA end spread, A1-static vs A1.
+- Static end skew against each CTA's start delay, using the stamps. Prenorm's 16 SMs may start late, and a static list cannot shed their work.
+- h-wait share. Under a static list, a slow SM holding W13 tiles of expert e delays every W2(e) claim.
+
+**Decision rule.**
+
+- If A1-static − A1 < −1.0 µs/layer in ≥ 15 of 20 rounds, P1 adopts the static policy.
+- If it is > +1.0, the dynamic policy stays.
+- Otherwise keep dynamic, the simpler-to-reason tail, and report the tie.
+- All record 6 correctness, resource and R1 gates apply to A1-static too. Its band is diagnostic; record 6's HIT, KILL and INVALID rules are unchanged.
+
+**Early push** (paper Appendix E). Record 6 already does the pull-side equivalent: producer warp 0 claims the next tile one claim ahead, while the current one streams. There is no push to hide, because dependencies are flags and the list order is fixed. Claim-ahead depth becomes a P0 parameter {1, 2}.
+
+**Cost.** Under half a day. It is a claim-policy template parameter, with no new synchronization, so it fits P0.
