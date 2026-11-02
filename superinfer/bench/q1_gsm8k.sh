@@ -18,7 +18,7 @@ export TMPDIR=/data/tmp
 set -euo pipefail
 ROOT=$(dirname "$(dirname "$(dirname "$(realpath "$0")")")")
 # flags vLLM turns on (SM90) when the env leaves them unset; stated, not probed
-DEFAULT_ON="SUPERINFER_ATTN_LAYER SUPERINFER_SHARE_MLA_PLAN SUPERINFER_MOE_GEMM SUPERINFER_MHC_SM90 SUPERINFER_ATTN_MHC_STATS"
+DEFAULT_ON="SUPERINFER_ATTN_LAYER SUPERINFER_SHARE_MLA_PLAN SUPERINFER_MOE_GEMM SUPERINFER_MHC_SM90 SUPERINFER_ATTN_MHC_STATS SUPERINFER_CANDIDATE_DECODE_TOPK"
 want() {  # FLAG ENV... -> success if FLAG is on for a server started with ENV
   [[ " ${*:2} " = *" $1=1 "* ]] && return 0
   [[ " ${*:2} " = *" $1=0 "* ]] && return 1
