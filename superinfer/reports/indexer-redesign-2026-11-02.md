@@ -131,4 +131,34 @@ The coordinator's −165 to −230 before the merge matches the logits-line + to
 
 None is additive with another without re-sizing. Accuracy: (a) and (b) are bitwise under premises P1 and P2. (c) is pure scheduling. gsm8k would only be a plumbing check here: at ~1K context every finite position is selected, so it is blind to ranking. The long-context gate (300K) is the one that matters.
 
+## 2026-11-02 run 36 result — (a) STOP
+
+Run 36 (Texas 4×H200, all-pairs NV18; pull manifest verified, 9 files) ran the sealed merge sub-pack `run36/pack-v1` (SUMS `b575b04d…`) as the diag1 release3 `imerge` phase. The bench took about 18 s on the node (05:48:55 → 05:49:13, `run36/out/batch-steps.log`). Correctness passed for every variant: every rank's output matched the CPU total-order top-k, on random and tie-heavy rows, and all ranks agreed.
+
+**MEASURED, max-rank p50 µs, 2000 replays each, minus the empty-graph floor of 7.7–7.8:**
+
+| Case / exchange | full | exchange only (pack + exchange) | merge only |
+| --- | --- | --- | --- |
+| tokens 6×512, NCCL all-gather | 29.09 | 19.04 | 6.46 |
+| tokens 6×512, symm one-shot | **21.79** | **12.51** | **6.40** |
+| layer 20 6×2560, NCCL | 56.29 | 21.15 | 28.16 |
+| layer 20 6×2560, symm one-shot | 55.46 | 20.26 | 28.00 |
+
+- **Grade:** merge 21.79 µs/layer + 2.6 skew (run 26) = **24.39, above the frozen [7, 20]**. Layer 20 adds 33.73.
+- **(a) net (MODEL on these numbers):** real-trace p50 **−154.5 µs/step**; run 26 p50 336K **+25.0**.
+- **Verdict:** **STOP**. It loses on the gate workload and is far below the 158 µs/step bar at 336K.
+
+**Idealized exchange does not rescue it (MODEL):**
+
+- Assume the pack fused into the top-k store, a direct peer push with one flag barrier instead of a padded one-shot, and an exchange of about 5 µs.
+- Then a layer costs about 5 + 6.40 + 2.6 = 14.0 µs, against the 9.5 break-even.
+- Net: real p50 74.4 − 8 × 14.0 − 33.7 ≈ −71; at 336K ≈ +108 µs/step (1.4%), still below 158.
+- The layer-20 block merge alone (8192 → 2048 candidates, +21.6 µs over the token merge) is larger than its share of the gain.
+
+**What stays true:**
+
+- The exact merge works on H200 with vLLM's kernels.
+- Sharding the index cache would still give +13.7% KV capacity (MODEL). That is a capacity question, not a speed lever at b1.
+- (b) stays PARK, and (c) is STOP, because both were sized on top of (a).
+
 AI assistance was used; no human review is implied.

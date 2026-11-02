@@ -1,0 +1,4 @@
+05:48:55 RUN36 START (18 min to cap)
+05:48:55 SUMS OK
+05:49:13 IMERGE END rc=0 IMERGE MEASURED merge (symm_one_shot, 4x NVIDIA H200) 21.79 us/layer (exchange 12.51, merge 6.40), layer20 extra 33.73; + skew 2.6 (run 26) = 24.39 vs frozen [7, 20]: ABOVE; (a) MODEL net real-trace p50 -154.5 us/step (break-even needs <= 9.5/layer), run 26 p50 336K +25.0 us/step; bad variants none
+05:49:13 BATCH DONE (18 min to cap); packs: imerge=rc0

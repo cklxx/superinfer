@@ -1,0 +1,12 @@
+/usr/local/lib/python3.12/dist-packages/torch/distributed/c10d_logger.py:83: FutureWarning: `torch.distributed.all_gather_into_tensor` is deprecated. Please use `torch.distributed.all_gather_single` instead.
+  return func(*args, **kwargs)
+/usr/local/lib/python3.12/dist-packages/torch/distributed/c10d_logger.py:83: FutureWarning: `torch.distributed.all_gather_into_tensor` is deprecated. Please use `torch.distributed.all_gather_single` instead.
+  return func(*args, **kwargs)
+/usr/local/lib/python3.12/dist-packages/torch/distributed/c10d_logger.py:83: FutureWarning: `torch.distributed.all_gather_into_tensor` is deprecated. Please use `torch.distributed.all_gather_single` instead.
+  return func(*args, **kwargs)
+/usr/local/lib/python3.12/dist-packages/torch/distributed/c10d_logger.py:83: FutureWarning: `torch.distributed.all_gather_into_tensor` is deprecated. Please use `torch.distributed.all_gather_single` instead.
+  return func(*args, **kwargs)
+IMERGE tokens/nccl: correct=[True, True] max-rank p50 (p10-p90) us: empty 7.68 (7.42-8.48); full 36.77 (36.06-38.24); exchange 26.72 (25.92-27.97); merge 14.14 (14.02-14.53)
+IMERGE tokens/symm_one_shot: correct=[True, True] max-rank p50 (p10-p90) us: empty 7.78 (7.49-8.42); full 29.57 (28.67-33.09); exchange 20.29 (18.69-24.13); merge 14.18 (14.05-14.62)
+IMERGE layer20/nccl: correct=[True, True] max-rank p50 (p10-p90) us: empty 7.71 (7.39-9.09); full 64.00 (62.94-65.63); exchange 28.86 (27.87-30.69); merge 35.87 (35.71-36.26)
+IMERGE layer20/symm_one_shot: correct=[True, True] max-rank p50 (p10-p90) us: empty 7.84 (7.58-9.18); full 63.30 (61.92-65.41); exchange 28.10 (27.04-29.63); merge 35.84 (35.68-36.19)

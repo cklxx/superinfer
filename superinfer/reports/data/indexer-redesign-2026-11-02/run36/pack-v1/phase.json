@@ -1,0 +1,1 @@
+{"name": "imerge", "min_minutes": 12, "cap_s": 1080, "model_minutes": [3, 8], "model_basis": "MODEL: no model load, no server; 4 spawned ranks import torch + image vLLM (~1 min), CuteDSL JIT of 2 merge kernels (1-2 min), 2 cases x 2 exchanges x 4 stages x 2200 barrier+replay iterations (<1 min); bench timeout 900 s"}
