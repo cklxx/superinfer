@@ -23,6 +23,7 @@ This file lists every prediction that an H200 measurement later confirmed or ref
 | 11-02 | Index logits next_n = 6 on 2-CTA clusters bitwise equal to the 6 flattened rows (index_logits record 1 X1) | `torch.equal` at 16 points, both page sizes, 32K–400K; top-512 equal | run 38; `kernels/index_logits/CLAIMS.md` §1 |
 | 11-02 | next_n = 6 ratio-1 slope ≤ 0.055 µs per 1K keys; n4 ≤ 0.6 × flat (record 1 X4, X6) | 0.0531; n4 0.0469 vs 0.0653 | run 38 |
 | 11-02 | next_n = 6 real-trace saving [+20, +35] µs/step; 4 + 2 calls [−39, +83] (record 1) | +30.0; +40.1 | run 38 |
+| 11-03 | next_n = 6 e2e ≈ +0.8% at synthetic p50 (≈ 62 µs on 7.9 ms, run 38 lines), growing with key length | paired per request +0.53% overall, +0.73% at ISL ≥ 100K, +0.06% below | run 40 (4×H200 NVL, sequential); `kernels/index_logits/CLAIMS.md` §1 |
 
 ## Missed
 

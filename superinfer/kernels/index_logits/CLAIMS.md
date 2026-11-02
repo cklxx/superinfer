@@ -156,3 +156,24 @@ Fitted lines over 32K–400K (MODEL fits to MEASURED points; µs + µs per 1K ke
     - the real trace;
     - gsm8k plus the long-context accuracy check with the arm on;
     - the one-time "6-row logits in use" log line on every rank.
+
+### Addendum 2026-11-03: e2e (run 40, 4×H200 NVL, si-spec arm)
+
+Evidence: [`run40/`](../../reports/data/index-logits-next-n-2026-11-02/run40/) (`compare.log`, `pair.py` / `pair.txt`). It is MEASURED on one node, H200 NVL. The fused mHC all-reduce did not engage there (no NVLink multicast). Overlay: main + #60 + #64 at 7fc6d253b.
+
+| Check | MEASURED | Verdict |
+| --- | --- | --- |
+| Arm live | extension mapped on 4 ranks; "6-row logits in use" exactly once on each of TP0–3, bench and prod servers; 0 "ignored" warnings | PASS |
+| Synthetic gate p50 (agentx, conc 1) | 370.7 vs 368.9 tok/s (1.0048); avg 360.7 vs 359.9. Same node, sequential, not interleaved | reported |
+| Same, paired per request (111 pairs, k-th occurrence of each key) | median on/off **1.0053**, CI95 [1.0035, 1.0075] | gain |
+| Paired, ISL ≥ 100K (78 pairs) | **1.0073**, CI95 [1.0037, 1.0110] | gain |
+| Paired, ISL < 100K (33 pairs) | 1.0006, CI95 [0.9959, 1.0054] | no change |
+| gsm8k, arm on | 248/250 vs defaults 248; 0 flips | PASS |
+| Long context, arm on | 383/384 vs defaults 383; 0 flips | PASS |
+
+- **The gain scales with key length, as the mechanism says.** Short requests are flat, and requests at or above 100K gain 0.7%. A server-order offset would move every length alike, so the split argues against one. MODEL from the run 38 lines: about 62 µs on a ~7.9 ms step at 161K keys, ≈ +0.8%.
+- **Not yet measured:**
+    - an interleaved A/B;
+    - an SXM node with the mHC path engaged;
+    - the real-trace pairing, which this run did not run.
+- **Cost not in the tok/s.** At first use, each rank JIT-builds the extension (about 50 s on the build box), into `SUPERINFER_INDEX_LOGITS_BUILD`.

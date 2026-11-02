@@ -1,0 +1,4 @@
+pairs 111 (off 112, on 113); ISL p50 134779
+MEASURED all: n 111, per-request median on/off 1.0053, CI95 [1.0035, 1.0075], mean 1.0016
+MEASURED ISL >= 100K: n 78, per-request median on/off 1.0073, CI95 [1.0037, 1.0110], mean 1.0097
+MEASURED ISL < 100K: n 33, per-request median on/off 1.0006, CI95 [0.9959, 1.0054], mean 0.9826
