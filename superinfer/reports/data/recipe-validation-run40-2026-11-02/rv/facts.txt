@@ -1,0 +1,47 @@
+2026-11-02T16:34:40Z
+index, name, driver_version, memory.total [MiB], clocks.max.sm [MHz]
+0, NVIDIA H200 NVL, 580.178.04, 143771 MiB, 1785 MHz
+1, NVIDIA H200 NVL, 580.178.04, 143771 MiB, 1785 MHz
+2, NVIDIA H200 NVL, 580.178.04, 143771 MiB, 1785 MHz
+3, NVIDIA H200 NVL, 580.178.04, 143771 MiB, 1785 MHz
+	[4mGPU0	GPU1	GPU2	GPU3	NIC0	NIC1	NIC2	NIC3	NIC4	NIC5	NIC6	NIC7	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV6	NV6	NV6	SYS	SYS	SYS	SYS	NODE	NODE	PXB	PXB	64-127,192-255	1		N/A
+GPU1	NV6	 X 	NV6	NV6	SYS	SYS	SYS	SYS	NODE	NODE	PXB	PXB	64-127,192-255	1		N/A
+GPU2	NV6	NV6	 X 	NV6	SYS	SYS	SYS	SYS	PXB	PXB	NODE	NODE	64-127,192-255	1		N/A
+GPU3	NV6	NV6	NV6	 X 	SYS	SYS	SYS	SYS	PXB	PXB	NODE	NODE	64-127,192-255	1		N/A
+NIC0	SYS	SYS	SYS	SYS	 X 	PIX	NODE	NODE	SYS	SYS	SYS	SYS				
+NIC1	SYS	SYS	SYS	SYS	PIX	 X 	NODE	NODE	SYS	SYS	SYS	SYS				
+NIC2	SYS	SYS	SYS	SYS	NODE	NODE	 X 	PIX	SYS	SYS	SYS	SYS				
+NIC3	SYS	SYS	SYS	SYS	NODE	NODE	PIX	 X 	SYS	SYS	SYS	SYS				
+NIC4	NODE	NODE	PXB	PXB	SYS	SYS	SYS	SYS	 X 	PIX	NODE	NODE				
+NIC5	NODE	NODE	PXB	PXB	SYS	SYS	SYS	SYS	PIX	 X 	NODE	NODE				
+NIC6	PXB	PXB	NODE	NODE	SYS	SYS	SYS	SYS	NODE	NODE	 X 	PIX				
+NIC7	PXB	PXB	NODE	NODE	SYS	SYS	SYS	SYS	NODE	NODE	PIX	 X 				
+
+Legend:
+
+  X    = Self
+  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)
+  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node
+  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)
+  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)
+  PIX  = Connection traversing at most a single PCIe bridge
+  NV#  = Connection traversing a bonded set of # NVLinks
+
+NIC Legend:
+
+  NIC0: mlx5_0
+  NIC1: mlx5_1
+  NIC2: mlx5_2
+  NIC3: mlx5_3
+  NIC4: mlx5_4
+  NIC5: mlx5_5
+  NIC6: mlx5_6
+  NIC7: mlx5_7
+
+Filesystem      Size  Used Avail Use% Mounted on
+overlay         700G  478G  223G  69% /
+256
+               total        used        free      shared  buff/cache   available
+Mem:            1511          61         138           0        1324        1449
+Swap:              7           0           7

@@ -1,0 +1,6 @@
+TEMP-LOAD block T=1.0 n=25 tok/s/user p50=433.8
+TEMP-LOAD block T=0.6 n=50 tok/s/user p50=459.7
+TEMP-LOAD block T=1.0 n=25 tok/s/user p50=456.1
+TEMP-LOAD block T=0.6 n=50 tok/s/user p50=472.5
+TEMP-LOAD block T=0.7 n=50 tok/s/user p50=471.3
+TEMP-LOAD DONE /workspace/out/rv/temp/load-off.json

@@ -1,0 +1,5 @@
+TEMP-LOAD block T=1.0 n=1 tok/s/user p50=431.1
+TEMP-LOAD block T=0.6 n=1 tok/s/user p50=214.4
+TEMP-LOAD block T=1.0 n=1 tok/s/user p50=363.8
+TEMP-LOAD block T=0.6 n=1 tok/s/user p50=462.7
+TEMP-LOAD DONE /workspace/out/rv/temp/load-swap.json
