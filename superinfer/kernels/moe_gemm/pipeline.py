@@ -45,6 +45,14 @@ def make_scratch(device):
     return scratch, sync
 
 
+def make_stamps(device, layers=1, grid=None):
+    """Zeroed int64 stamp banks, one row of stamp_words(grid) per layer."""
+    ext = load_extension(device)
+    if grid is None:
+        grid = torch.cuda.get_device_properties(device).multi_processor_count
+    return torch.zeros(layers, ext.stamp_words(grid), dtype=torch.int64, device=device)
+
+
 def pipelined(
     routed,
     stand_in,

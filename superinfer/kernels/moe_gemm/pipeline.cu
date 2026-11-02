@@ -128,9 +128,15 @@ struct Params {
   Sync* sync;
   __nv_bfloat16* out;
   float limit, hscale, yscale;
-  unsigned long long* stamps;  // null, or [grid][1 + kMaxStampClaims][4]
+  // Null, or per CTA [1 + kMaxStampClaims][4]: row 0 {start, end, smid,
+  // claims}; claim rows {desc, consume start, consume end, act-load wait}.
+  unsigned long long* stamps;
+  unsigned long long* events;  // null, or [kEventStamps] after the CTA rows
 };
-constexpr int kMaxStampClaims = 63;
+constexpr int kMaxStampClaims = 127;
+constexpr int kStampRow = 4 * (1 + kMaxStampClaims);
+// x_ready, then h_ready per slot, then combine per output block.
+constexpr int kEventStamps = 1 + kMaxQ + kNb2;
 
 // ---- PTX helpers -----------------------------------------------------------
 __device__ __forceinline__ uint32_t smem_u32(const void* p) {
@@ -457,11 +463,13 @@ __device__ void stage_x(const Params& p) {
   if ((threadIdx.x & 31) == 0) {
     p.inv[t * kXChunks + chunk] = inv_w;
     __threadfence();
-    atomicAdd(&p.sync->x_ready, 1u);
+    if (atomicAdd(&p.sync->x_ready, 1u) == 31u && p.events)
+      p.events[0] = gtimer();
   }
 }
 
-__device__ void act_loader(const Params& p, Smem& sm, uint8_t* ring) {
+__device__ void act_loader(const Params& p, Smem& sm, uint8_t* ring,
+                           unsigned long long* stamp_row) {
   const int lane = threadIdx.x & 31;
   bool x_seen = false;
   for (int round = 0;; ++round) {
@@ -477,8 +485,12 @@ __device__ void act_loader(const Params& p, Smem& sm, uint8_t* ring) {
         c.kind == kW13 ? &p.sync->x_ready : &p.sync->h_ready[c.slot];
     const unsigned need = c.kind == kW13 ? 32u : unsigned(kPairs);
     if ((c.kind == kW2 && SI_PIPE_MUTANT != 1) || (c.kind == kW13 && !x_seen)) {
-      if (lane == 0)
+      if (lane == 0) {
+        const unsigned long long t0 = stamp_row ? gtimer() : 0;
         while (ld_acquire(flag) < need) __nanosleep(64);
+        if (stamp_row && round < kMaxStampClaims)
+          stamp_row[4 * (1 + round) + 3] = gtimer() - t0;
+      }
       __syncwarp();
       proxy_fence();
       x_seen |= c.kind == kW13;
@@ -533,7 +545,10 @@ __device__ void consumer(const Params& p, Smem& sm, uint8_t* ring,
     const int s = round % kRing, parity = (round / kRing) & 1;
     mbar_wait(&sm.full[s], parity);
     const Claim c = sm.desc[s];
-    if (c.kind == kEnd) return;
+    if (c.kind == kEnd) {
+      if (stamp_row && tid == 0) stamp_row[3] = round;
+      return;
+    }
     if (stamp_row && tid == 0 && round < kMaxStampClaims) {
       stamp_row[4 * (1 + round) + 0] = (unsigned long long)c.kind << 56 |
                                        (unsigned long long)c.slot << 40 |
@@ -654,7 +669,9 @@ __device__ void finish_act(const Params& p, int idx) {
   __syncwarp();
   if (lane == 0 && SI_PIPE_MUTANT != 4) {
     __threadfence();
-    atomicAdd(&p.sync->h_ready[slot], 1u);
+    if (atomicAdd(&p.sync->h_ready[slot], 1u) == unsigned(kPairs - 1) &&
+        p.events)
+      p.events[1 + slot] = gtimer();
   }
 }
 
@@ -688,6 +705,10 @@ __device__ void finish_sum(const Params& p, const Smem& sm, int nb) {
                                       nb * kFragRows)[lane] =
         __floats2bfloat162_rn(bf16_round(sum.x) + bf16_round(sh.x),
                               bf16_round(sum.y) + bf16_round(sh.y));
+  }
+  if (p.events) {
+    __syncwarp();
+    if (lane == 0) p.events[1 + kMaxQ + nb] = gtimer();
   }
 }
 
@@ -737,9 +758,7 @@ __global__ void __maxnreg__(152) moe_pipeline(const Params p) {
   __shared__ Smem sm;
   const int warp = threadIdx.x / 32;
   unsigned long long* stamp_row =
-      kStamp && p.stamps
-          ? p.stamps + size_t(blockIdx.x) * 4 * (1 + kMaxStampClaims)
-          : nullptr;
+      kStamp && p.stamps ? p.stamps + size_t(blockIdx.x) * kStampRow : nullptr;
   if (stamp_row && threadIdx.x == 0) {
     stamp_row[0] = gtimer();
     stamp_row[2] = smid();
@@ -775,7 +794,7 @@ __global__ void __maxnreg__(152) moe_pipeline(const Params p) {
         producer<kPolicy, 2>(p, sm, dyn);
     } else if (warp == 1) {
       if (blockIdx.x < kMaxTokens * kXChunks) stage_x<Id>(p);
-      act_loader(p, sm, dyn);
+      act_loader(p, sm, dyn, stamp_row);
     } else {
       finisher<Id>(p, sm);
     }
@@ -809,6 +828,8 @@ __global__ void __maxnreg__(152) moe_pipeline(const Params p) {
 // ---- Host
 // -------------------------------------------------------------------------------
 int ring_bytes() { return kRingBytes; }
+
+int64_t stamp_words(int64_t grid) { return grid * kStampRow + kEventStamps; }
 
 int64_t sync_bytes() { return sizeof(Sync); }
 
@@ -899,9 +920,15 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
   prm.hscale = std::ldexp(
       1.f, 14 - int(std::ceil(std::log2(std::max(1.0, limit * limit)))));
   prm.yscale = 16384.f / prm.hscale;
-  prm.stamps = stamps.numel()
-                   ? reinterpret_cast<unsigned long long*>(stamps.data_ptr())
-                   : nullptr;
+  prm.stamps = nullptr;
+  prm.events = nullptr;
+  if (stamps.numel()) {
+    TORCH_CHECK(stamps.scalar_type() == at::kLong && stamps.is_contiguous() &&
+                    stamps.numel() >= stamp_words(grid),
+                "stamps: int64, stamp_words(grid) long");
+    prm.stamps = reinterpret_cast<unsigned long long*>(stamps.data_ptr());
+    prm.events = prm.stamps + grid * kStampRow;
+  }
   TORCH_CHECK(grid >= kMaxTokens * kXChunks, "x staging needs 32 CTAs");
   const c10::cuda::CUDAGuard guard(x.device());
   cudaStream_t stream = c10::cuda::getCurrentCUDAStream();
@@ -927,17 +954,121 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
     go(int{});
 }
 
-std::vector<int64_t> resources() {
+template <typename K>
+std::vector<int64_t> resources_of(K* k, int threads, int dyn) {
   cudaFuncAttributes a;
-  C10_CUDA_CHECK(cudaFuncGetAttributes(&a, moe_pipeline<int, 0, 1, false>));
+  C10_CUDA_CHECK(cudaFuncGetAttributes(&a, k));
+  if (dyn)
+    C10_CUDA_CHECK(cudaFuncSetAttribute(
+        k, cudaFuncAttributeMaxDynamicSharedMemorySize, dyn));
   int n = 0;
-  C10_CUDA_CHECK(cudaFuncSetAttribute(
-      moe_pipeline<int, 0, 1, false>,
-      cudaFuncAttributeMaxDynamicSharedMemorySize, kRingBytes));
-  C10_CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
-      &n, moe_pipeline<int, 0, 1, false>, kThreads, kRingBytes));
-  return {a.numRegs, int64_t(a.sharedSizeBytes), kRingBytes,
-          int64_t(a.localSizeBytes), n};
+  C10_CUDA_CHECK(
+      cudaOccupancyMaxActiveBlocksPerMultiprocessor(&n, k, threads, dyn));
+  return {a.numRegs, int64_t(a.sharedSizeBytes), dyn, int64_t(a.localSizeBytes),
+          n};
+}
+
+// [numRegs, static smem, dynamic smem, local bytes, CTAs/SM] of the int32-id
+// instantiation a launch with these arguments uses.
+std::vector<int64_t> resources(int64_t policy, int64_t ahead, bool stamp) {
+  auto pick = [&](auto s) {
+    constexpr bool kS = decltype(s)::value;
+    if (policy == 1)
+      return resources_of(moe_pipeline<int, 1, 1, kS>, kThreads, kRingBytes);
+    if (ahead == 2)
+      return resources_of(moe_pipeline<int, 0, 2, kS>, kThreads, kRingBytes);
+    return resources_of(moe_pipeline<int, 0, 1, kS>, kThreads, kRingBytes);
+  };
+  return stamp ? pick(std::true_type{}) : pick(std::false_type{});
+}
+
+// ---- R1 probe: resource twin of mhc_pre_big_fuse (6 x 96 threads, 56
+// registers, 96 B static shared, default carveout). Each CTA stamps {start,
+// end, smid, checksum} on globaltimer and spins for spin_ns.
+constexpr int kProbeThreads = 96, kProbeLive = 48;
+
+__global__ void __maxnreg__(56)
+    r1_probe_kernel(unsigned long long* stamps, long long spin_ns) {
+  __shared__ unsigned long long box[12];
+  const unsigned long long t0 = gtimer();
+  float v[kProbeLive];
+#pragma unroll
+  for (int i = 0; i < kProbeLive; ++i) v[i] = threadIdx.x + i;
+  unsigned long long now = t0;
+  while (now - t0 < (unsigned long long)spin_ns) {
+#pragma unroll
+    for (int i = 0; i < kProbeLive; ++i)
+      v[i] = fmaf(v[i], 0.999f, v[(i + 7) % kProbeLive]);
+    now = gtimer();
+  }
+  float sum = 0.f;
+#pragma unroll
+  for (int i = 0; i < kProbeLive; ++i) sum += v[i];
+  if (threadIdx.x < 12) box[threadIdx.x] = __float_as_uint(sum);
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    unsigned long long* row = stamps + blockIdx.x * 4;
+    row[0] = t0;
+    row[1] = gtimer();
+    row[2] = smid();
+    row[3] = box[0] ^ box[11];
+  }
+}
+
+void r1_probe(torch::Tensor stamps, int64_t ctas, int64_t spin_ns) {
+  TORCH_CHECK(stamps.scalar_type() == at::kLong && stamps.numel() >= 4 * ctas);
+  const c10::cuda::CUDAGuard guard(stamps.device());
+  r1_probe_kernel<<<ctas, kProbeThreads, 0,
+                    c10::cuda::getCurrentCUDAStream()>>>(
+      reinterpret_cast<unsigned long long*>(stamps.data_ptr()), spin_ns);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+// P0 route producer: copies one layer's recorded routes into the buffers the
+// MoE launch reads, standing in for the router's top-k under one kernel name.
+__global__ void route_producer(const int* src_ids, const float* src_w, int* ids,
+                               float* w, int n) {
+  for (int i = threadIdx.x; i < n; i += blockDim.x) {
+    ids[i] = src_ids[i];
+    w[i] = src_w[i];
+  }
+}
+
+void route_copy(torch::Tensor src_ids, torch::Tensor src_w, torch::Tensor ids,
+                torch::Tensor w) {
+  TORCH_CHECK(
+      src_ids.scalar_type() == at::kInt && ids.scalar_type() == at::kInt &&
+      src_w.scalar_type() == at::kFloat && w.scalar_type() == at::kFloat);
+  const int n = ids.numel();
+  TORCH_CHECK(src_ids.numel() == n && src_w.numel() == n && w.numel() == n);
+  const c10::cuda::CUDAGuard guard(ids.device());
+  route_producer<<<1, 64, 0, c10::cuda::getCurrentCUDAStream()>>>(
+      src_ids.data_ptr<int>(), src_w.data_ptr<float>(), ids.data_ptr<int>(),
+      w.data_ptr<float>(), n);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+// P0 router stand-in (record 6 addendum, fixture ruling (b)): a few small
+// CTAs on the main stream between the layer fork and the route producer,
+// spinning so routes are ready about 9.15 us after the fork as in serving.
+// The spin is read from device memory so captured graphs can be retuned.
+__global__ void router_proxy(const long long* spin_ns) {
+  const unsigned long long t0 = gtimer();
+  const unsigned long long spin = (unsigned long long)*spin_ns;
+  while (gtimer() - t0 < spin) __nanosleep(100);
+}
+
+void router_spin(int64_t ctas, torch::Tensor spin_ns) {
+  TORCH_CHECK(ctas >= 1 && ctas <= 6, "router stand-in: <= 6 CTAs");
+  TORCH_CHECK(spin_ns.scalar_type() == at::kLong && spin_ns.numel() == 1);
+  const c10::cuda::CUDAGuard guard(spin_ns.device());
+  router_proxy<<<ctas, 32, 0, c10::cuda::getCurrentCUDAStream()>>>(
+      reinterpret_cast<const long long*>(spin_ns.data_ptr()));
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+std::vector<int64_t> probe_resources() {
+  return resources_of(r1_probe_kernel, kProbeThreads, 0);
 }
 
 }  // namespace superinfer::moe_gemm::pipe
@@ -945,6 +1076,11 @@ std::vector<int64_t> resources() {
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("forward", &superinfer::moe_gemm::pipe::forward);
   m.def("resources", &superinfer::moe_gemm::pipe::resources);
+  m.def("r1_probe", &superinfer::moe_gemm::pipe::r1_probe);
+  m.def("route_copy", &superinfer::moe_gemm::pipe::route_copy);
+  m.def("router_spin", &superinfer::moe_gemm::pipe::router_spin);
+  m.def("probe_resources", &superinfer::moe_gemm::pipe::probe_resources);
+  m.def("stamp_words", &superinfer::moe_gemm::pipe::stamp_words);
   m.def("ring_bytes", &superinfer::moe_gemm::pipe::ring_bytes);
   m.def("sync_bytes", &superinfer::moe_gemm::pipe::sync_bytes);
   m.def("scratch_bytes", &superinfer::moe_gemm::pipe::scratch_bytes);
