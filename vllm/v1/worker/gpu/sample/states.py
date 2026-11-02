@@ -71,6 +71,15 @@ class SamplingStates:
             or top_p != 1.0
         )
 
+    def temperature_only(self, req_idx: int) -> bool:
+        """Whether the request's only sampling processing is its temperature."""
+        return (
+            self.temperature.np[req_idx] not in (0.0, 1.0)
+            and self.min_p.np[req_idx] == 0.0
+            and self.top_k.np[req_idx] == self.vocab_size
+            and self.top_p.np[req_idx] == 1.0
+        )
+
     def apply_staged_writes(self) -> None:
         self.temperature.copy_to_uva()
         self.top_p.copy_to_uva()

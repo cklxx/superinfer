@@ -119,3 +119,69 @@ def test_logits_processing_cache_only_checks_active_requests():
 
     assert not np.any(sampler.needs_logits_processing[sampling_only])
     assert np.any(sampler.needs_logits_processing[with_processing])
+
+
+@pytest.mark.parametrize(
+    ("sampling_params", "needs", "other"),
+    [
+        pytest.param(SamplingParams(), False, False, id="defaults"),
+        pytest.param(SamplingParams(temperature=0.0, top_p=0.9), False, False,
+                     id="greedy-top-p"),
+        pytest.param(SamplingParams(temperature=0.6), True, False, id="temperature"),
+        pytest.param(SamplingParams(temperature=0.7, top_p=0.95), True, True,
+                     id="temperature-top-p"),
+        pytest.param(SamplingParams(top_k=10), True, True, id="top-k"),
+        pytest.param(SamplingParams(temperature=0.6, logit_bias={1: 1.0}), True, True,
+                     id="temperature-logit-bias"),
+        pytest.param(SamplingParams(temperature=0.6, thinking_token_budget=3), True,
+                     True, id="temperature-thinking-budget"),
+    ],
+)  # fmt: skip
+def test_temperature_only_requests_need_no_other_processing(
+    sampling_params: SamplingParams, needs: bool, other: bool
+):
+    """Only a temperature outside {0, 1} may stay on the DSpark post-forward graph."""
+    sampler = _make_sampler()
+    sampler.add_request(3, sampling_params)
+
+    assert sampler.needs_logits_processing[3] == needs
+    assert sampler.needs_other_processing[3] == other
+
+
+def _apply(sampler: Sampler, logits: torch.Tensor, req_idx: int) -> torch.Tensor:
+    rows = logits.shape[0]
+    expanded = torch.full((rows,), req_idx, dtype=torch.int32, device=DEVICE)
+    idx_np = np.array([req_idx], dtype=np.int32)
+    return sampler.apply_sampling_params(
+        logits,
+        expanded,
+        torch.from_numpy(idx_np).to(DEVICE),
+        idx_np,
+        torch.arange(rows, dtype=torch.int64, device=DEVICE),
+        torch.zeros(rows, dtype=torch.int64, device=DEVICE),
+        torch.arange(rows, dtype=torch.int32, device=DEVICE),
+        np.array([64], dtype=np.int64),
+    )
+
+
+@pytest.mark.parametrize("temperature", [0.6, 0.7, 1.0, 0.0])
+def test_temperature_only_path_matches_stock_pipeline(temperature: float):
+    """The host-check-free path the temperature graph variant captures gives the
+    stock pipeline's processed logits bitwise; T in {0, 1} keeps the stock path
+    returning the logits untouched, so the neutral graph is unchanged."""
+    sampler = _make_sampler()
+    sampler.add_request(1, SamplingParams(temperature=temperature))
+    sampler.apply_staged_writes()
+    logits = torch.randn(6, VOCAB_SIZE, device=DEVICE).to(torch.bfloat16)
+
+    stock = _apply(sampler, logits, 1)
+    with sampler.temperature_only():
+        forced = _apply(sampler, logits, 1)
+
+    assert forced.dtype == torch.float32
+    assert torch.equal(forced, stock.float())
+    if temperature in (0.0, 1.0):
+        assert stock is logits
+    else:
+        torch.testing.assert_close(forced, logits.float() / temperature)
+    assert not sampler.force_temperature_only
