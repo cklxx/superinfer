@@ -1,0 +1,127 @@
+{
+ "rank": 0,
+ "world": 4,
+ "gpu": "NVIDIA H200",
+ "results": {
+  "tokens/nccl": {
+   "correct_random_ties": [
+    true,
+    true
+   ],
+   "empty": {
+    "iters": 2000,
+    "max_rank_us_p10": 7.424000263214111,
+    "max_rank_us_p50": 7.679999828338623,
+    "max_rank_us_p90": 8.480000495910645
+   },
+   "full": {
+    "iters": 2000,
+    "max_rank_us_p10": 36.06399917602539,
+    "max_rank_us_p50": 36.768001556396484,
+    "max_rank_us_p90": 38.2400016784668
+   },
+   "exchange": {
+    "iters": 2000,
+    "max_rank_us_p10": 25.920000076293945,
+    "max_rank_us_p50": 26.720001220703125,
+    "max_rank_us_p90": 27.968000411987305
+   },
+   "merge": {
+    "iters": 2000,
+    "max_rank_us_p10": 14.015999794006348,
+    "max_rank_us_p50": 14.144000053405762,
+    "max_rank_us_p90": 14.527999877929688
+   }
+  },
+  "tokens/symm_one_shot": {
+   "correct_random_ties": [
+    true,
+    true
+   ],
+   "empty": {
+    "iters": 2000,
+    "max_rank_us_p10": 7.488000392913818,
+    "max_rank_us_p50": 7.776000022888184,
+    "max_rank_us_p90": 8.415999412536621
+   },
+   "full": {
+    "iters": 2000,
+    "max_rank_us_p10": 28.672000885009766,
+    "max_rank_us_p50": 29.5679988861084,
+    "max_rank_us_p90": 33.08799743652344
+   },
+   "exchange": {
+    "iters": 2000,
+    "max_rank_us_p10": 18.68800163269043,
+    "max_rank_us_p50": 20.288000106811523,
+    "max_rank_us_p90": 24.128000259399414
+   },
+   "merge": {
+    "iters": 2000,
+    "max_rank_us_p10": 14.04800033569336,
+    "max_rank_us_p50": 14.175999641418457,
+    "max_rank_us_p90": 14.62399959564209
+   }
+  },
+  "layer20/nccl": {
+   "correct_random_ties": [
+    true,
+    true
+   ],
+   "empty": {
+    "iters": 2000,
+    "max_rank_us_p10": 7.3919997215271,
+    "max_rank_us_p50": 7.711999893188477,
+    "max_rank_us_p90": 9.088000297546387
+   },
+   "full": {
+    "iters": 2000,
+    "max_rank_us_p10": 62.94400405883789,
+    "max_rank_us_p50": 64.0,
+    "max_rank_us_p90": 65.63200378417969
+   },
+   "exchange": {
+    "iters": 2000,
+    "max_rank_us_p10": 27.871999740600586,
+    "max_rank_us_p50": 28.86400032043457,
+    "max_rank_us_p90": 30.68800163269043
+   },
+   "merge": {
+    "iters": 2000,
+    "max_rank_us_p10": 35.71200180053711,
+    "max_rank_us_p50": 35.87200164794922,
+    "max_rank_us_p90": 36.25600051879883
+   }
+  },
+  "layer20/symm_one_shot": {
+   "correct_random_ties": [
+    true,
+    true
+   ],
+   "empty": {
+    "iters": 2000,
+    "max_rank_us_p10": 7.584000110626221,
+    "max_rank_us_p50": 7.840000152587891,
+    "max_rank_us_p90": 9.184000015258789
+   },
+   "full": {
+    "iters": 2000,
+    "max_rank_us_p10": 61.91999816894531,
+    "max_rank_us_p50": 63.295997619628906,
+    "max_rank_us_p90": 65.40799713134766
+   },
+   "exchange": {
+    "iters": 2000,
+    "max_rank_us_p10": 27.03999900817871,
+    "max_rank_us_p50": 28.09600067138672,
+    "max_rank_us_p90": 29.631999969482422
+   },
+   "merge": {
+    "iters": 2000,
+    "max_rank_us_p10": 35.68000030517578,
+    "max_rank_us_p50": 35.84000015258789,
+    "max_rank_us_p90": 36.19200134277344
+   }
+  }
+ }
+}
