@@ -1,0 +1,34 @@
+{
+ "bitwise_equal": true,
+ "nodes_off_on": [
+  16,
+  16
+ ],
+ "edges_off_on": [
+  15,
+  16
+ ],
+ "kernel_multiset_equal": true,
+ "edges_only_on": [
+  [
+   "_ZN7cutlass7Kernel2I68cutlass_80_wmma_tensorop_bf16_s161616gemm_bf16_16x16_128x2_tn_align8",
+   "_ZN2at6native13reduce_kernelILi512ELi1ENS0_8ReduceOpIfNS0_14func_wrapper_tIfZNS0_11sum_fun"
+  ]
+ ],
+ "edges_only_off": [],
+ "meta": [
+  {
+   "flag": false,
+   "overlapped": true,
+   "w13_event": false,
+   "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  },
+  {
+   "flag": true,
+   "overlapped": true,
+   "w13_event": true,
+   "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER"
+  }
+ ]
+}
+N1-A LOCAL PASS (SM89 stand-in kernels; real SharedExperts wrapper)

@@ -299,3 +299,29 @@ Even with the run INVALID, these pairs support one claim: on this fixture the DP
 - **Split-K with an FP32 workspace and about 132 CTAs:** this could match the baseline's W13 time and keep accuracy (MODEL). Its gain would come from removing the serving ring-start stall, which this proxy does not reproduce (see the caveat above). Its bound is therefore **unsized**: run 34 cannot set U, and an earlier draft of this record that used it (U = +4.7) is withdrawn. The run 34 cost side carries over as a lower-bound risk: routed +4.9 µs under co-running, plus the workspace reduction. Sizing it needs a serving-shaped proxy that reproduces the router co-run.
 
 The next questions are N1 and fold-v2; neither is started. The code for this slice (`shared_w13*.py`, the opt-in `SI_CTA_PLACEMENT` placement stamps in `stream.cu`) stays unmerged. Its diff is retained as `reports/data/n2-shared-w13-runs32-34-2026-11-02/pack-v3.1/source.diff`; default device code was byte-identical to `1ff8ca67a`.
+
+## 5. N1 shared-W13 ordering — STOP, frozen 2026-11-02 (CPU only, no H200 run)
+
+**Scope.** Kernel order inside the V4.1 MoE layer: graph edges and event waits only, no kernel change, outputs bitwise. This replaces the N1 row of record 4 ("finish shared W13 inside the pre-routes window", U 10.6). Humming alone ends at 12.4–12.9 µs from a start ≥ 1.5, against routes ready at 9.15, so it cannot finish inside that window by scheduling (MEASURED, runs 24/27). Evidence: [`reports/data/n1-order-sizing-2026-11-02/`](../../reports/data/n1-order-sizing-2026-11-02/README.md).
+
+**MEASURED natural orders** (runs 24/27 serving, 13,801 MoE layers, µs from MoE input ready). Usual order: Humming 1.47 → 21.38, beside `tf32_hc_prenorm_gemm` on `mhc_stream` (16 CTAs × 232,448 B, 1.25 → 9.63). The router is not the cause: Humming already starts before top-k (4.99). About 4% of layers run differently:
+
+- **A:** Humming 9.8 µs while the prenorm co-runs over the same window; top-k starved until 17.3; layer's shared chain done before the ring. Same-layer paired routed end **−8.1 / −10.9** (run 24 / 27); ring end −2.0 / −4.1.
+- **B:** Humming first, prenorm pushed to 4.0 → 24 µs. Routed end −1.3 / −3.6; ring end +1.1 / −0.2.
+
+These layers self-select into their order. Same-layer pairing removes layer identity, not per-step conditions (routes, D); A's p90 is +0.7 / +0.9 µs.
+
+**First freeze, withdrawn the same day.** N1-A ("force A: prenorm, then Humming to completion, ring after Humming") was frozen at [−1.1, +10.9] µs/layer, which is MODEL [+44, −386] µs/step on the run 27 DAG and e2e [0.9945, 1.051]× at run 29's 7.923 ms per draft. N1-B ("mhc_stream waits for Humming": [−1.1, +3.6]) was STOP. N1-R ("router after shared W13") was 0, already the case. U +10.9 is **withdrawn as unreachable by ordering**. A's prenorm runs in the same window as in normal order, so A is a launch-placement outcome, not a kernel order. MODEL: 16 of Humming's 132 one-per-SM CTAs wait for the 16 SMs that prenorm holds, so Humming ends at about prenorm end + 10 µs. Edges cannot pick SMs.
+
+**Frozen verdicts (MODEL from MEASURED medians, unpaired; ring alone 32.1 µs and ring end → routed end 23.2 µs, both from A, optimistic for the edges):**
+
+| ID | Forceable edge | Routed end, µs/layer saved | µs/step (DAG) | e2e (MODEL) | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| F1 | routed experts wait for the shared gate_up end | ≈ +0.6 (ring end −3.4) | ≈ −24 | ≈ 1.003× | STOP: ≈ null, loss risk if shared act/W2 still overlap the ring |
+| F2 | F1, plus Humming waits for the prenorm end | ≈ +2.6 (ring end −1.4) | ≈ −102 | ≈ 1.013× | STOP: below the 4.4 µs/layer bar |
+| N1-B | `mhc_stream` waits for Humming | [−1.1, +3.6] | — | — | STOP (unchanged) |
+| N1-R | router after shared W13 | 0 | 0 | 1 | already the case |
+
+**Not run.** F1 exists as opt-in flag `SUPERINFER_MOE_RING_AFTER_SHARED_W13` on branch `si-moe/n1-order-flag` (`028fb4de6`, unmerged; diff in the evidence directory). A 4070 graph check through the real `SharedExperts` wrapper is bitwise-equal on vs off, with one added edge, and the mutant FAILs. A 4×H200 serving phase pack (SUMS `9db19bca…`) was sealed but is **never run**. Its order gate ("ring after Humming end in ≥95% of layers") would have passed by construction even with Humming still at ~20 µs. Any later order gate must classify A by Humming duration as well as by order. No tok/s or accuracy claim.
+
+**Next.** The lever is placement: whether the prenorm GEMM can co-reside with a Humming CTA, or run on fewer SMs. A's −8.1 / −10.9 are the ceiling for that question, not a bound for it.
