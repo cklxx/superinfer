@@ -431,3 +431,28 @@ It is deadlock-free while all 132 CTAs eventually run, which holds because the g
 **Early push** (paper Appendix E). Record 6 already does the pull-side equivalent: producer warp 0 claims the next tile one claim ahead, while the current one streams. There is no push to hide, because dependencies are flags and the list order is fixed. Claim-ahead depth becomes a P0 parameter {1, 2}.
 
 **Cost.** Under half a day. It is a claim-policy template parameter, with no new synchronization, so it fits P0.
+
+### 2026-11-03 addendum: M1 layout changes (x per claim, 640-K W13 claims), before H200 data
+
+The frozen bands above are **unchanged**. These are build-time layout decisions taken at M1 (commit 4480db58a, CPU only). Their MODEL cost is stated separately, so grading can attribute it.
+
+**What changed.**
+
+1. **x travels with each W13 claim.** Whole x per CTA in shared memory is 80 KB (8 token slots × 5120 × fp16 fragments), not the 61 KB the design assumed. With a 4-slot ring that overflows the 225 KB budget.
+    - Instead, CTAs 0–31 stage x once per layer into an L2-resident fragment buffer: one warp per (token slot, 1280-K chunk), as `stage_token` does today. They then raise an `x_ready` event (target 32).
+    - Each W13 claim bulk-copies its 10 KB x slice alongside its weights.
+2. **W13 claims cover 640 K** (43.5 KB weights and scales + 10 KB x), not 512. Each claim then sits inside one 1280-K x-scaling chunk, so partials keep the ring's per-chunk token scaling. There are 72 claims per expert instead of 90.
+
+**MODEL cost per layer (D = 22), not added to the band.**
+
+| Term | Arithmetic | µs/layer |
+| --- | --- | ---: |
+| Extra L2 reads | x slices for (22 + 2 stand-in) × 72 claims × 10,240 B = 17.7 MB, against 8.1 MB for per-CTA staging, so +9.6 MB. L2 traffic rises from ~144.5 MB (112.5 DRAM fills + 32 L2 hits) to ~154 MB, +7%. | 0 if DRAM-bound (the design premise); ≤ +1.9 if the kernel were L2-throughput-bound at an assumed 5 TB/s sustained (+9.6 MB ÷ 5 TB/s). **No H200 L2 rate is MEASURED in this repo.** |
+| `x_ready` wait | Staging takes two L2/DRAM passes over x plus a fence and atomic, MODEL ~2–3 µs. The first claims' weights (stand-in W13, route-independent) start loading at once, about 1.5–2 µs to fill a slot. Only the remainder waits, once per layer. Per-CTA x staging already sits in the 6.047 µs fixed cost (A4: 1.5–3.0), so this replaces rather than adds to it. | 0 to +1.5 |
+| 640-K claims | Same bytes; 20% fewer claims and atomics; a coarser last W13 claim (1.73 µs on one SM vs 1.38). The tail is set by single-block W2 claims at the end, not by W13. | ≈ 0 |
+| **Total delta** | | **[0, +3.4]** |
+
+If the full worst case applied, L would move from 52.0 to 55.4 at D = 22. The band stays frozen. P0 reports this delta from two readings:
+
+- per-claim stamps: the first claim's full-barrier wait relative to the `x_ready` time, stamped by CTAs 0–31;
+- NCU: `lts__t_sectors_op_read.sum` against DRAM bytes, on the other provider.
