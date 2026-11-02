@@ -651,3 +651,159 @@ The gather loads and their conversion are about two thirds of the 9.2–9.4 µs 
 
 **No gather lever opens. The attention launch is closed to further in-kernel work until NCU decides lever 2 (or 1).**
 Not run: e2e, gsm8k, long-context gate. No serving code or default changed.
+
+## 8. The attention launch prefetches the next MoE's shared-expert weights into L2 (frozen 2026-11-02, before any GPU)
+
+**Question.** In serving, the shared expert is stock Humming W8A16 (gate_up + down) on a side stream. It reads about 10 MB of weights per layer per rank from DRAM in the same window where `w13_ring` needs bandwidth and SMs. If the attention launch pulls those weights into L2 first, does the layer get shorter, without slowing attention?
+
+- Brief: coordinator, user-approved 2026-11-02.
+- Grep: nothing prefetches these weights today (`moe_gemm`, the MoE glue, `deepseek_v41`).
+- Upstream vllm#64893 prefetches the four shared tensors from inside its own MoE kernel, before `griddepcontrol.wait`. Our shared expert is stock Humming with no PDL hook, so the launch before it, attention, is the place to issue.
+
+**Part and term** (optimization-rules.md §1):
+
+- Part: verification. Term: the MoE layer span inside `T_verify`.
+- Side effect: the attention span of the same layer. AL and the draft graph are unchanged; the drafter's layers are out of scope.
+
+**Headroom row:** routed + shared MoE layers, the w13_ring fixed cost (moe_gemm CLAIMS §2).
+
+- Serving: routes ready → Humming W13 end is 11.9–12.3 µs, and Humming end → w13_ring end is 28.6–29.5 µs in all four traces (MEASURED, runs 24/27).
+- "Humming not blocked" (order B) is worth [0, 3.6] µs/layer (MODEL from MEASURED B; moe_gemm CLAIMS, family close).
+- B still read the shared bytes from DRAM inside the window, and it pushed the prenorm into the ring's window. This lever does neither, so B does not cap it.
+- This is not an attention-speed lever; record 7's closure of in-kernel attention work stands.
+
+### Bytes and windows
+
+All MODEL unless labelled.
+
+| Quantity | Value | Source |
+| --- | --- | --- |
+| Shared expert, per layer per rank | 10,137,600 B: gate_up 1280 × 5120 + down 5120 × 640, MXFP8 + e8m0 (×33/32) | MODEL; the harness prints Humming's actual storage bytes |
+| Attention weights, per launch | 39,739,392 B: wqkv 9.46 MB, wq_b 10.81 MB, wo_a 8.65 MB, wo_b 10.81 MB | back_half.cu tile constants |
+| Attention launch at 32K | 55.78 µs unmarked, so 0.71 TB/s for its weights | MEASURED run 29a |
+| Attention stages at 32K | front 18.94, MLA 12.29, combine 4.86, wo_a 5.63, wo_b 6.91 µs | MEASURED run 29a |
+| wo_b stage | 10.81 MB in 6.91 µs = 1.56 TB/s, leaving ≥ 2.4 TB/s of 4.04 unused | MODEL from MEASURED |
+| Boundary after attention (fused AR + mHC, M = 6) | 10.66 µs | MEASURED Y1, 4×H200 |
+| Humming W13 start in serving | 7.7 µs before routes ready, i.e. at MoE start; it then runs 19.6–19.9 µs beside the router and prenorm | MEASURED runs 24/27 |
+| L2 | 50 MB in two partitions. Effective capacity for lines read by all SMs is taken as [25, 50] MB, because the partition-local caching of shared lines is not documented | EXTERNAL (capacity) + MODEL (range) |
+
+### Design
+
+**Q1. Where to issue. Choice: in `back_half.cu`, after the CTA's own wo_b batch has landed.**
+
+- Thread 0 of each CTA issues `cp.async.bulk.prefetch.L2` for its 1/G slice of each of the four shared tensors (16-B aligned pieces of ≤ 32 KB) right after its `mbar_wait` on the wo_b batch.
+- Each CTA has exactly one wo_b batch at G = 132.
+- After this point the CTA reads no more weights, and the MLA gather is long over.
+- Rejected:
+    - **Issue at MLA end (`issue_weights`):** it would compete with the wo_a and wo_b copies, which are on the path; record 7 found the last CTA's wo_b landing 2.5–3.4 µs after z. It would also leave more attention traffic behind the prefetched lines.
+    - **A side-stream kernel at attention start:** it would land in the front half and the gather. Records 2 and 7 MEASURED early weight issue costing the gather 1.6–2.8 µs (mark 10 later). It also adds a fork/join edge per layer.
+    - **`evict_first` on attention's weight streams:** after the late issue point almost no attention traffic follows, so it would protect nothing. It would also put wo_b's own L2 prefetch at risk.
+- **Lead time before Humming's first read (serving):** the rest of the wo_b GEMV and the launch tail, plus the boundary (10.66) and MoE start, so ≥ 12 µs. Landing 10.14 MB at the ≥ 2.4 TB/s left over takes ≤ 4.2 µs.
+- **Interference left:** CTAs that finish early prefetch while the 3-tile wo_b CTAs finish. Those CTAs' wo_b bytes were already prefetched into L2 at MLA end, so they mostly hit. Attention tail cost: MODEL [0, 0.5] µs.
+
+**Q2. Residency.**
+
+- **Before Humming's W13 reads**, the lines that pass through L2 after issue are:
+    - laggard wo_b tiles, ≤ 10.8 MB, mostly already resident;
+    - boundary state, about 2.2 MB: fn fp32 1.97 MB plus the residual;
+    - the router gate, about 2.6 MB (bf16 assumed).
+
+  That is ≤ 16 MB. MODEL: the gate_up lines survive at either capacity under LRU-like replacement.
+- **Humming's down weights** are read after its act, ≈ 20 µs into the MoE.
+    - By then the ring's routed stream (D̄ 22.48 × 4.70 MB, at about 2 TB/s from routes ready at ≈ 9.8 µs) has added about 20 MB, so about 36 MB in all.
+    - MODEL: they survive at 50 MB and are evicted at 25 MB.
+- So the plain prefetch is predicted to keep gate_up (6.76 MB). Down (3.38 MB) is uncertain.
+- **Diagnostic arm `on_last`:** the same prefetch with a `createpolicy.fractional.L2::evict_last` cache hint.
+    - Risk: if the hint takes effect without a persisting set-aside, each layer's evict_last lines may outlive their use and pile up across layers. That would show as attention or MoE regressions over 40 layers.
+    - The harness keeps the default persisting limit (0), as serving does.
+
+**Q3. Saving.** In serving, the prefetch shortens Humming by turning its DRAM reads into L2 hits, and takes 10.14 MB out of the MoE window.
+
+- Prenorm order is unchanged (unlike B), so the 16 prenorm CTAs still delay Humming's last CTAs until about 9.6 µs. Humming's end can move by at most its own work after that point.
+
+### Arms
+
+Each arm is its own translation unit, selected by `-D BH_L2SH`.
+
+| Arm | Build | What it does |
+| --- | --- | --- |
+| `off` | `BH_L2SH=0` | Production. Its SASS must be byte-identical to main's. |
+| `on` | `BH_L2SH=1` | Plain prefetch at the late point. **Decision arm.** |
+| `on_last` | `BH_L2SH=2` | `on` plus the evict_last hint. Diagnostic. |
+| `on0` | `on`'s binary, zero bytes | Control: same SASS, no prefetch. Separates code-size effects from the prefetch. |
+| `warm` | `off`, plus one read kernel over the four shared tensors right before the MoE fork, outside the MoE span | Upper bound: lines resident at MoE start. |
+
+No serving glue is built in this record. Serving would hand the decoder layer's shared `gate_up_proj` / `down_proj` Humming tensors to the attention module at load, behind an opt-in `SUPERINFER_ATTN_L2_SHARED`, and only after this harness passes.
+
+### Harness
+
+1×H200, one CUDA graph per arm. The base is the route-replay r2 / D-sweep harness: 40 layers, each with its own cold weights, E = 64, recorded run-26 routes.
+
+**Per layer:**
+
+1. **Attention:** the real attention launch (front + back half, mHC stats on), 6 rows, ratio 1. Fixtures are `check_back_half.make_inputs` / `make_front` with this layer's own weights: SWA window 128 plus top-512 compressed. Their KV caches are small (≈1–2 MB), so the gather runs warmer than in serving; F3 is checked again in serving marks.
+2. **Boundary stand-in:** a 10 µs device spin (Y1's 10.66 MEASURED) plus this layer's fn read. TP = 1 has no all-reduce.
+3. **MoE**, forked at its input:
+    - side stream: the stock Humming shared expert at the real shapes (gate_up 1280 × 5120, down 5120 × 640), act, down;
+    - prenorm stream: DeepGEMM `tf32_hc_prenorm_gemm` over this layer's fn, as serving's mhc_stream does;
+    - main stream: a gate GEMM stand-in (6 × 5120 × 256 bf16), the recorded route copy, then the serving ring kernels (mode 0);
+    - join by the add.
+
+**Timing:**
+
+- 256 MB read flush before every replay.
+- 10 blocks. Arm order rotates by block and reverses on odd blocks (ABBA).
+- Per block and arm: 20 timed replays (CUDA events, full graph µs/layer) and 4 profiled replays (CUPTI kernel records). The profiled replays give per layer:
+    - the attention span (attention kernel);
+    - the MoE span (first MoE kernel start → join end);
+    - Humming W13 and down durations;
+    - the w13_ring segment.
+
+**Paired statistic:** per block, the median difference against `off`; 95% t interval over the 10 blocks.
+
+### Predictions
+
+MODEL, µs/layer, positive = faster than `off`.
+
+| Quantity | `on` | `warm` | Basis |
+| --- | --- | --- | --- |
+| **Layer (full graph ÷ 40)** | **[0.5, 6.6]** | n/a (its read kernel is in the graph) | U = 3.6 (B bound) + 2.04 (gate_up 6.76 MB at 3.32 TB/s) + 1.02 (down 3.38 MB). L = half of the gate_up bytes term, minus the [0, 0.5] attention tail. |
+| MoE span | [1.0, 6.6] | [1.5, 7.0] | as above, without the attention tail |
+| Attention span | [−0.5, 0] | 0 | Q1 interference |
+| Humming W13 duration | [1.5, 7] shorter | [2, 8] shorter | harness Humming 11.0 µs cold (MEASURED, runs 18/23); L2 hits replace DRAM latency |
+
+- **Step (MODEL):** 40 target layers × [0.5, 6.6] → [20, 256] µs per verify step, using k = 40 at L and 38.8 at U (amd #35 DAG).
+- **e2e (MODEL):** at 7.923 ms per draft step (run 29), +0.25% to +3.3% tok/s, AL unchanged.
+- The bar (170 µs/step, 4.4 µs/layer) lies inside the interval.
+
+### Gate
+
+Graded once, in this order.
+
+1. **INVALID:**
+    - `on`, `on_last` or `on0` outputs are not bitwise equal to `off` over the 40-layer chain (final hidden state, every attention output);
+    - the comparator fails to flag a one-bit perturbed copy;
+    - `off`'s SASS differs from main;
+    - fewer than 10 complete blocks.
+2. **Premise falsifiers** (each is a STOP, reported as such):
+    - **F1, L2 helps Humming:** `warm` Humming W13 is shorter than `off` by ≥ 1.0 µs (CI lower). Otherwise L2 residency cannot be the lever.
+    - **F2, residency:** `on` recovers ≥ 50% of `warm`'s Humming W13 reduction. Otherwise the plain prefetch lines are lost; `on_last` is reported as the follow-up.
+    - **F3, quiet issue point:** `on` attention span − `off` ≤ +0.5 µs (CI upper). `on0` − `off` is reported for the code-size share.
+    - **F4, down survives** (diagnostic): `on` recovers ≥ 50% of `warm`'s Humming down reduction. Q2 predicts a fail at 25 MB effective and a pass at 50 MB.
+3. **Decision, on the layer quantity for `on`:**
+    - **SUPPORTED:** estimate ≥ 4.4, CI lower > 0, CI intersects [0.4, 7.9], and half-width ≤ 2.2. Next link: serving marks.
+    - **BELOW BAR:** CI lower > 0, but the estimate is < 4.4. The coordinator rules whether it ships as a free lever under §1.3.
+    - **REJECTED:** CI lower ≤ 0, or F3 fails.
+
+### Six principles (§3), for the changed launch and for Humming
+
+| Principle | Applies | Metric | Before → after (predicted) |
+| --- | --- | --- | --- |
+| 3.1 bytes | yes | DRAM bytes per layer. NCU is not available on the rented node, so the Humming durations are the proxy. | Unchanged in total: 10.14 MB moves from Humming to the attention launch. A loss of residency would show as a re-read (F2). |
+| 3.2 L2 | **the lever** | warm vs off vs on Humming durations, cold-flushed per replay | Humming W13 −[1.5, 7] µs |
+| 3.3 banks | no | no smem use | — |
+| 3.4 in flight and residency | yes | marks 7 → 8 per CTA, attention span | No new kernel and no co-residency change |
+| 3.5 instructions | yes | SASS instruction count, registers, STL/LDL per arm | `off` identical to main. `on` adds about 30–60 instructions on thread 0 only, after the inner loops; registers ≤ 177, no spills. |
+| 3.6 launches | yes | graph nodes | `on`: none added. `warm`: one (harness only). |
+
+**Not run in this record:** serving glue, serving marks, e2e, gsm8k, long-context gate. TP4 (all-reduce in the boundary) and the drafter are not covered by the harness.
