@@ -145,3 +145,32 @@ One record per external candidate. Each is frozen before its pack runs on a GPU.
 - #64893 is Apache-2.0, the same as this repo's vLLM tree. It is an unmerged draft, so its code may change or never land.
 - The pack downloads it at the pinned SHA. It does not vendor the code into this repo. Any later port must keep the upstream copyright headers, cite the PR and commit, and follow AGENTS.md (§1) for any upstream contribution.
 - The PR body states it was generated with Claude Code.
+
+### 2026-11-02 addendum: B fallback, executor live check, preflight (before any data)
+
+The coordinator asked for these after the first seal. They are pack rules, fixed before any GPU run.
+
+**B preflight.** Before any B server, the PR's own `test_hopper.py` runs on GPU 0 (≤ 900 s). It must report `19 passed`. Anything else, including all tests skipped, makes B INVALID, and the phase runs A2 only.
+
+**Fallback when B can't run with our serve flags.**
+
+- **Trigger:** the B synthetic server fails to start (it raises, dies, or hits the startup cap while the GPUs are idle), or it starts without the executor log line.
+- **Then:**
+    - **BF:** B with #64893's documented flags, agentx 900 s. The flags are `--max-model-len 200000 --max-num-seqs 64`, DSpark k5 with its default sampler (`{"method":"dspark","num_speculative_tokens":5}`), and no engram offload. The client-facing parsers stay, so agentx requests are accepted. The executor log line is required.
+    - **A3:** our A runtime (same overlay) under the same FB flags, agentx 900 s.
+    - B-real and C also use the FB flags. A2 is not run.
+- **Load:** the same agentx cc-traces load. Requests above 200K tokens fail on both arms alike.
+- **Primary metric:** chunk-gap p50, because AL is not fixed without the synthetic sampler.
+    - With g = A3 / BF: g ≥ 1.03 is **FALLBACK B FASTER**, g ≤ 0.97 is **FALLBACK A FASTER**, anything else is **FALLBACK TIE**.
+    - The paired per-request tok/s ratio BF / A3 and AL are reported beside it.
+- **Caveat:** A3 is not our default stack. The draft-prep graph needs engram CPU offload, so it is off under FB. A fallback verdict answers "#64893 under its own flags against our kernels under the same flags", not the gate question.
+
+**Executor live check.**
+
+- The log line `DeepSeek-V4.1 specialized decode on` is required on every executor-on server.
+- The B-real server also runs with the torch profiler idle. After the gsm8k and temperature loads, `/start_profile` wraps one 128-token decode request, then `/stop_profile`.
+- `live_kernels.py` counts the traced kernels, including CUPTI records from CUDA-graph replays, whose names contain one of the PR's `@cute.kernel` classes: LowBatchMoEKernel, DenseFp8Gemm, SmallDecode, IdxLogits, IdxSelect2, QkvNorm, QRope, CombineInvRope, UnionBuild, CuPrep3.
+    - **LIVE PASS:** at least one such kernel.
+    - **LIVE FAIL:** kernels were traced, but none of the PR's. Then B is INVALID.
+    - **LIVE NO DATA:** nothing was traced. The log line remains the gate.
+- That the class names appear in the kernel names is UNVERIFIED on SM90. CuTe DSL kernels have shown up named after their class in earlier profiles (quack's RMSNorm, for example). A LIVE FAIL is therefore reported with its top kernel names, so the cause can be checked.
