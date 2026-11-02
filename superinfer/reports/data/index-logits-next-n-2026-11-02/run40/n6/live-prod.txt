@@ -1,0 +1,7 @@
+ARM-LIVE ranks mapping index_logits_next_n6: 4
+ARM-LIVE log lines: 4
+ARM-LIVE TP0 log lines: 1
+ARM-LIVE TP1 log lines: 1
+ARM-LIVE TP2 log lines: 1
+ARM-LIVE TP3 log lines: 1
+ARM-LIVE ignored warnings: 0
