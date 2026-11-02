@@ -456,3 +456,22 @@ If the full worst case applied, L would move from 52.0 to 55.4 at D = 22. The ba
 
 - per-claim stamps: the first claim's full-barrier wait relative to the `x_ready` time, stamped by CTAs 0–31;
 - NCU: `lts__t_sectors_op_read.sum` against DRAM bytes, on the other provider.
+
+### 2026-11-03 addendum: correctness gate ruling, set after the 4070 M2 data and before any H200 data
+
+**Why.** The frozen per-layer gate, oracle error ≤ min(0.01, 1.10 × A0's), was taken from N2, where errors were about 5e-3 (Stream-K). On the 4070 M2 check (reduced sm_89 build, recorded D22 rows 0–3), A1 and A0 both sit at 1e-5 to 4e-4, so the per-layer ratio is decided by one or two bf16 flips:
+
+| Layer | A0 vs oracle | A1 vs oracle | Elements differing from the oracle (A0 / A1) |
+| --- | --- | --- | --- |
+| 0 | 1.01e-5 | 1.45e-5 | 1 / 3 |
+| 1 | 3.94e-4 | 3.87e-4 | 168 / 157 |
+| 2 | 2.08e-5 | 2.94e-5 | 1 / 2 |
+| 3 | 1.55e-4 | 1.48e-4 | 66 / 56 |
+
+A1 vs A0 differs in 1–11 of 30,720 outputs, at most 8 bf16 ulp. The cause is fp32 summation order: in-CTA split-K of W13 claims and whole-K W2, as this record stated ("not bitwise to the ring").
+
+**Ruling** (coordinator, 2026-11-03), replacing the per-layer ratio:
+
+- **Primary:** relL2 vs the oracle over all checked layers concatenated (≥ 8 layers, the same rows for A0 and A1) ≤ min(0.01, 1.10 × A0's concatenated relL2).
+- **Per-layer guard,** against a localized bug that concatenation could dilute: each layer ≤ min(0.01, A0_layer + 1e-4), with every output finite.
+- **Unchanged:** the bitwise-across-replays and bitwise-across-policies checks, the four mutants, and the per-layer table and differing-element counts, which are reported as diagnostics.
