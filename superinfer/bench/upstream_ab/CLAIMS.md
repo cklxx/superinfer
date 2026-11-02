@@ -208,3 +208,55 @@ The coordinator asked for these after the first seal. They are pack rules, fixed
 - **A is main 1dff55da6** (overlay `b093a743`, #64 NEXT_N6 default-on, without #60). That is the default stack at the time of the rerun.
 - **A references.** gsm8k and the temperature load for A come from run 40 above, labelled CROSS-NODE. There is no A-real arm.
 - **Cap and environment:** work cap 150 min, inside a ≤ 3.3 h node. The B install is proven beforehand, from an empty cache with network only, inside the image with its Env.
+
+### 2026-11-03 addendum: run 41, gemm phase INVALID by the old rule (a pack error); the preflight rule (before any B data)
+
+**Run 41** (2026-11-03, Texas, 4× H200 SXM, driver 595.112.07, NV18 between every GPU pair). Standalone pack `c2cbb7c5`. Pull: `/data/tmp/run41/pull/out/out/gemm/`.
+
+- Node check PASS.
+- B install rc 0, reusing the prefetched venv: B-OVERLAY PASS, 3,674 PR-tree files byte-equal.
+- A prepare and the private import both PASS.
+
+**The B preflight reported `17 passed, 120 warnings, 2 errors`** (rc 1). The old rule needed `19 passed`, so B was graded INVALID and no B arm ran.
+
+- **Both errors are setup errors, not test failures:** `fixture 'dist_init' not found` for the two `test_low_batch_moe_matches_the_stock_moe` cases, `[e384k6]` and `[e128k3]`.
+- **The cause is our pack.** It shipped `test_hopper.py` without the conftest chain of the PR's `tests/` tree, which defines `dist_init` and `workspace_init`.
+- **Why the CPU checks missed it.** They used `--collect-only`, which collects tests without resolving their fixtures. Also, on CPU the tests skip before setup.
+- **This says nothing against #64893.** The other 17 PR kernel tests compiled and passed on the node.
+
+**A side, MEASURED, synthetic gate on SXM.** Main 1dff55da6 (overlay `b093a743`), NEXT_N6 default-on.
+
+| Arm | tok/s p50 (avg) | chunk-gap p50 | AL | n | Source |
+| --- | ---: | ---: | ---: | ---: | --- |
+| A1 | 437.8 (425.0) | 7.91 ms | 3.511 | 114 | `gemm/a1-syn/a1` |
+| A2 | 437.4 (421.5) | 7.92 ms | 3.511 | 116 | `gemm/a-syn/a2` |
+
+- A1 and A2 differ by 0.1%.
+- Run 28's A on SXM, before NEXT_N6, had a 7.94 ms chunk gap (MEASURED).
+
+**The preflight rule, replacing "must report `19 passed`".** Fixed before any B data. It has three outcomes:
+
+1. **PACK ERROR.** A collection error, a fixture error, or any error or skip without a failure. The phase stops (`GEMM PACK ERROR`, rc 2) and B is not graded. The pack is fixed, and the run repeats with the same frozen rules.
+2. **B INVALID.** Any FAILED test, or a timeout at the 900 s cap. Then only A2 runs, as before.
+3. **Go.** `19 passed`, with no errors and no skips.
+
+**The rerun pack** (`ab64893-standalone-v2.tgz`, sha256 `9c7c03fc920e3d0f40826d4467fc384d97b63be2972a08e9d19272a34f031acd`). Everything else is unchanged.
+
+- **The full tests tree.** It ships the PR head's full `tests/` tree, `git archive 382b4f475 tests`, with its conftest chain. `test_hopper.py` runs from there, with `tblib==3.1.0` (vLLM's test pin, hashed lock) on `PYTHONPATH`.
+- **Fixture check on CPU.** Before the GPU preflight, `pytest --collect-only -p fixcheck` resolves every collected test's fixture closure against the registered fixtures. Any missing fixture is a PACK ERROR.
+    - With the run 41 tests and the real B venv, in the image: `FIXCHECK FAIL: 19 tests, 4 missing fixtures`, which is `dist_init` and `workspace_init` for both cases.
+    - With the shipped tree: `FIXCHECK PASS: 19 tests, 0 missing fixtures`.
+- **Pre-rental check.** `dry/prerental_check.sh` runs in the pinned image with its config Env: the real B install from an empty cache with network only (583 s, B-OVERLAY PASS), then the fixture check. It printed PRERENTAL PASS on 2026-11-03.
+- **CPU dry run from the extracted tarball** (fixture numbers, not measurements). All ten cases gave the expected verdict, and the pack's SUMS still matched afterwards.
+
+    | Case | Verdict |
+    | --- | --- |
+    | standalone, faster | B FASTER |
+    | tie | TIE |
+    | noexec | FALLBACK TIE |
+    | fallback | FALLBACK B FASTER |
+    | nvl | NODE UNSUITABLE |
+    | pffail (`1 failed, 18 passed`) | INVALID |
+    | packerr (run 41's summary line) | PACK ERROR |
+    | stocklive | INVALID (LIVE FAIL) |
+    | deadline + 1,900 s | INCOMPLETE |
