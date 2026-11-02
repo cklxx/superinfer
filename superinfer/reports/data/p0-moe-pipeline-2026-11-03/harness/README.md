@@ -2,7 +2,7 @@
 
 Prototype test of [PIPELINE.md](../../../../kernels/moe_gemm/PIPELINE.md) §5 and
 [CLAIMS record 6](../../../../kernels/moe_gemm/CLAIMS.md) with its addenda
-(A1-static, M1 layout, correctness gate ruling). No speed claim beyond the
+(A1-static, M1 layout, correctness gate ruling, P0 fixture rulings). No speed claim beyond the
 readings below; no e2e claim.
 
 ## Execution contract
@@ -64,7 +64,8 @@ bash run.sh            # one idle GPU 0, private runtime, fresh output/work dirs
 6. **One graph per arm**, 40 layers. Per layer:
     - the `S` fork at layer input on a side stream (prenorm GEMM + big_fuse);
     - for A0, the shared branch on a second side stream;
-    - `route_producer`, then the MoE work;
+    - on the main stream, `router_proxy` (router stand-in, ruling (b): 6 CTAs,
+      a spin read from device memory), then `route_producer`, then the MoE work;
     - the `S` join after the MoE.
     - After capture, A1-family outputs must be bitwise equal across arms and to
       the eager gate (KILL otherwise).
@@ -78,7 +79,10 @@ bash run.sh            # one idle GPU 0, private runtime, fresh output/work dirs
 | A1-static | static strided claims | real |
 | A1-ahead2 | dynamic, claim-ahead 2 (diagnostic, not graded) | real |
 
-7. **20 rounds**, rotated and reversed on odd rounds. Before each sample:
+7. **Router pilots.** Up to 4 pilot rounds over the five graded arms, taken
+   exactly as timed samples. They tune the spin until the median
+   routes-ready − fork (the layer's first kernel start) is 9.15 µs. Not graded.
+8. **20 rounds**, rotated and reversed on odd rounds. Before each sample:
     - stamps zeroed, outputs NaN, 256 MB read flush, synchronize;
     - then one profiled replay.
     - The full Chrome trace and the npz stamps (every layer) are kept.
@@ -103,7 +107,9 @@ Grades:
 - **MISS:** otherwise, if not KILL. Continue only on the coordinator's ruling.
 - **KILL:** saving < 4.4 µs/layer; either R1 reading < 95%; any correctness or
   bitwise gate failure.
-- **INVALID:** resource gate, SASS gate, CUPTI launch args (ours: grid 132,
+- **INVALID:** fixture ruling (b): any graded sample's median routes-ready −
+  fork outside 9.15 ± 1 µs, or the prenorm starting after the MoE work in
+  > 5% of a graded `S` arm's layers. Also: resource gate, SASS gate, CUPTI launch args (ours: grid 132,
   block 384, 152 regs, smem as runtime; probe ≠ big_fuse's twin), not an H200,
   no DeepGEMM (S would be a stand-in), or any missing or malformed sample or
   stamp.
@@ -124,8 +130,10 @@ A1-static: band [41.0, 58.7]. P1 adopts static if A1-static − A1 < −1.0 in
 
 Diagnostics:
 
-- prenorm-first share and prenorm end relative to routes-ready. The DeepGEMM
+- prenorm end relative to routes-ready (serving +0.48 µs). The DeepGEMM
   prenorm fills its SMs (65,280 regs, 232,448 B), so it must launch before the
   MoE kernel takes them.
+- GPU clocks, temperature and throttle reasons after the probe
+  (`device-after.log`).
 - A0 bitwise stability across rounds. Humming may use atomics.
 - A1-ahead2 − A1.
