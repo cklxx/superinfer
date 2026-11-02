@@ -1,0 +1,9 @@
+X1 PASS: logits torch.equal and top-512 equal at all 16 points
+X2 ratio 1 L=338454: n6 25.76 us (flat 44.42) band [21.3, 26.8] in
+X2 ratio 2 L=169227: n6 17.76 us (flat 24.93) band [15.3, 18.5] in
+X3 step saving at run 26 lengths: +114.8 us/step (bar 60.0) PASS
+REAL step saving at real-trace p50 lengths: +30.0 us/step (reported; MODEL [+20, +35])
+X4 ratio-1 slope n6 0.0531 us/1K (claim <= 0.055, stop > 0.074); flat 0.1088
+X5 4+2 step saving +40.1 us/step (MODEL [-39.0, 83.0], reported)
+X6 n4 slope 0.0469 vs 0.6 x flat 0.0653: holds
+VERDICT GO: X1 exact, X3 +114.8 us/step, real trace +30.0

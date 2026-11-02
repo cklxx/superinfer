@@ -1,0 +1,17 @@
+MEASURED ratio 1 L=32768: flat p50 11.14 | n6 p50 8.99 | n4 p50 8.64 | n4+n2 p50 12.45 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=38000: flat p50 11.90 | n6 p50 9.60 | n4 p50 9.28 | n4+n2 p50 14.62 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=76000: flat p50 16.61 | n6 p50 12.00 | n4 p50 11.39 | n4+n2 p50 17.22 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=100000: flat p50 19.84 | n6 p50 12.96 | n4 p50 12.26 | n4+n2 p50 18.18 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=169227: flat p50 25.66 | n6 p50 17.15 | n4 p50 15.94 | n4+n2 p50 23.46 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=256000: flat p50 39.49 | n6 p50 21.38 | n4 p50 19.62 | n4+n2 p50 29.76 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=338454: flat p50 44.42 | n6 p50 25.76 | n4 p50 23.39 | n4+n2 p50 37.54 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=400000: flat p50 50.53 | n6 p50 28.61 | n4 p50 26.14 | n4+n2 p50 42.46 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=32768: flat p50 11.78 | n6 p50 9.57 | n4 p50 9.09 | n4+n2 p50 13.47 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=38000: flat p50 12.61 | n6 p50 10.27 | n4 p50 9.63 | n4+n2 p50 14.50 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=76000: flat p50 16.61 | n6 p50 12.45 | n4 p50 11.46 | n4+n2 p50 17.22 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=100000: flat p50 19.65 | n6 p50 13.28 | n4 p50 12.13 | n4+n2 p50 17.76 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=169227: flat p50 24.93 | n6 p50 17.76 | n4 p50 15.58 | n4+n2 p50 23.04 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=256000: flat p50 38.08 | n6 p50 22.56 | n4 p50 19.36 | n4+n2 p50 29.15 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=338454: flat p50 40.99 | n6 p50 27.23 | n4 p50 22.85 | n4+n2 p50 36.61 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=400000: flat p50 45.73 | n6 p50 30.21 | n4 p50 25.54 | n4+n2 p50 41.60 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+NEXT-N6 PASS (X1 checks)

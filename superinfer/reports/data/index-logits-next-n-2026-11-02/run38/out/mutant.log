@@ -1,0 +1,3 @@
+MEASURED ratio 1 L=76000: flat p50 16.70 | n6 p50 12.03 | n4 p50 11.23 | n4+n2 p50 16.77 us (20 graph replays, read flush, NVIDIA H200)  X1 FAIL ['row 0: 75995 of 75995 logits differ', 'row 1: 75996 of 75996 logits differ', 'row 2: 75997 of 75997 logits differ']
+MEASURED ratio 2 L=76000: flat p50 16.58 | n6 p50 12.38 | n4 p50 11.49 | n4+n2 p50 16.96 us (20 graph replays, read flush, NVIDIA H200)  X1 FAIL ['row 0: 75995 of 75995 logits differ', 'row 1: 75996 of 75996 logits differ', 'row 2: 75997 of 75997 logits differ']
+NEXT-N6 FAIL (X1 checks, mutant)

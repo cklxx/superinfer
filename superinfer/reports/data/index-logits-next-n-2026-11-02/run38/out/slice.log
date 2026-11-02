@@ -1,0 +1,29 @@
+MEASURED ratio 1 L=32768: flat p50 11.14 | n6 p50 8.99 | n4 p50 8.64 | n4+n2 p50 12.45 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=38000: flat p50 11.90 | n6 p50 9.60 | n4 p50 9.28 | n4+n2 p50 14.62 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=76000: flat p50 16.61 | n6 p50 12.00 | n4 p50 11.39 | n4+n2 p50 17.22 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=100000: flat p50 19.84 | n6 p50 12.96 | n4 p50 12.26 | n4+n2 p50 18.18 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=169227: flat p50 25.66 | n6 p50 17.15 | n4 p50 15.94 | n4+n2 p50 23.46 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=256000: flat p50 39.49 | n6 p50 21.38 | n4 p50 19.62 | n4+n2 p50 29.76 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=338454: flat p50 44.42 | n6 p50 25.76 | n4 p50 23.39 | n4+n2 p50 37.54 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 1 L=400000: flat p50 50.53 | n6 p50 28.61 | n4 p50 26.14 | n4+n2 p50 42.46 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=32768: flat p50 11.78 | n6 p50 9.57 | n4 p50 9.09 | n4+n2 p50 13.47 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=38000: flat p50 12.61 | n6 p50 10.27 | n4 p50 9.63 | n4+n2 p50 14.50 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=76000: flat p50 16.61 | n6 p50 12.45 | n4 p50 11.46 | n4+n2 p50 17.22 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=100000: flat p50 19.65 | n6 p50 13.28 | n4 p50 12.13 | n4+n2 p50 17.76 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=169227: flat p50 24.93 | n6 p50 17.76 | n4 p50 15.58 | n4+n2 p50 23.04 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=256000: flat p50 38.08 | n6 p50 22.56 | n4 p50 19.36 | n4+n2 p50 29.15 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=338454: flat p50 40.99 | n6 p50 27.23 | n4 p50 22.85 | n4+n2 p50 36.61 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+MEASURED ratio 2 L=400000: flat p50 45.73 | n6 p50 30.21 | n4 p50 25.54 | n4+n2 p50 41.60 us (200 graph replays, read flush, NVIDIA H200)  X1 ok
+NEXT-N6 PASS (X1 checks)
+mutant: NEXT-N6 FAIL (X1 checks, mutant)
+X1 PASS: logits torch.equal and top-512 equal at all 16 points
+X2 ratio 1 L=338454: n6 25.76 us (flat 44.42) band [21.3, 26.8] in
+X2 ratio 2 L=169227: n6 17.76 us (flat 24.93) band [15.3, 18.5] in
+X3 step saving at run 26 lengths: +114.8 us/step (bar 60.0) PASS
+REAL step saving at real-trace p50 lengths: +30.0 us/step (reported; MODEL [+20, +35])
+X4 ratio-1 slope n6 0.0531 us/1K (claim <= 0.055, stop > 0.074); flat 0.1088
+X5 4+2 step saving +40.1 us/step (MODEL [-39.0, 83.0], reported)
+X6 n4 slope 0.0469 vs 0.6 x flat 0.0653: holds
+VERDICT GO: X1 exact, X3 +114.8 us/step, real trace +30.0
+NEXT-N6 VERDICT GO: X1 exact, X3 +114.8 us/step, real trace +30.0
+NEXT-N6 run.sh exit=0
