@@ -1,0 +1,5 @@
+0x31f0 LDGSTS.E.BYPASS.128 [R29+0x200][R16.64], !P0     excess wavefronts 236592 (25%), ideal 126720, executed 31680
+0x31e0 LDGSTS.E.BYPASS.128 [R29][R10.64], !P0           excess wavefronts 236568 (25%), ideal 126720, executed 31680
+0x3210 LDGSTS.E.BYPASS.128 [R29+0x500][R8.64], !P0      excess wavefronts 236568 (25%), ideal 126720, executed 31680
+0x3200 LDGSTS.E.64 [R33+0x400][R12.64], P1              excess wavefronts 177408 (19%), ideal 63360, executed 31680
+0x1bf0 LDGSTS.E.BYPASS.128 [R69][R18.64]                excess wavefronts 4224 (0%), ideal 2112, executed 528
