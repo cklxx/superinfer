@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 
 import numpy as np
 import torch
@@ -20,7 +21,7 @@ from vllm.v1.sample.ops.topk_topp_sampler import (
 from vllm.v1.worker.gpu.input_batch import InputBatch, get_num_sampled_and_rejected
 from vllm.v1.worker.gpu.metrics.logits import get_num_nans
 from vllm.v1.worker.gpu.sample.bad_words import BadWordsState
-from vllm.v1.worker.gpu.sample.gumbel import gumbel_sample
+from vllm.v1.worker.gpu.sample.gumbel import apply_temperature, gumbel_sample
 from vllm.v1.worker.gpu.sample.logit_bias import LogitBiasState
 from vllm.v1.worker.gpu.sample.logits_processor.interface import (
     LogitsContext,
@@ -83,6 +84,9 @@ class Sampler:
             TraceReplayState(req_states) if enable_trace_replay else None
         )
         self.needs_logits_processing = np.zeros(max_num_reqs, dtype=bool)
+        # Processing other than a temperature outside {0, 1}.
+        self.needs_other_processing = np.zeros(max_num_reqs, dtype=bool)
+        self.force_temperature_only = False
         self.num_speculative_tokens = num_speculative_tokens
         self.return_sampling_mask = return_sampling_mask
         self.use_flashinfer = (
@@ -94,13 +98,15 @@ class Sampler:
         )
 
     def add_request(self, req_idx: int, sampling_params: SamplingParams) -> None:
-        needs_processing = self.sampling_states.add_request(req_idx, sampling_params)
-        needs_processing |= self.thinking_budget_state.add_request(
-            req_idx, sampling_params
+        needs_sampling = self.sampling_states.add_request(req_idx, sampling_params)
+        needs_other = needs_sampling and not self.sampling_states.temperature_only(
+            req_idx
         )
+        needs_other |= self.thinking_budget_state.add_request(req_idx, sampling_params)
         for processor in self.logits_processors:
-            needs_processing |= processor.add_request(req_idx, sampling_params)
-        self.needs_logits_processing[req_idx] = needs_processing
+            needs_other |= processor.add_request(req_idx, sampling_params)
+        self.needs_logits_processing[req_idx] = needs_sampling or needs_other
+        self.needs_other_processing[req_idx] = needs_other
 
         self.logprob_token_ids_state.add_request(req_idx, sampling_params)
         if self.trace_replay_state is not None:
@@ -235,6 +241,15 @@ class Sampler:
         seq_lens_upper_bound_np: np.ndarray,
         skip_top_k_top_p: bool = False,
     ) -> torch.Tensor:
+        if self.force_temperature_only:
+            # The stock pipeline for temperature-only requests, with every host
+            # check removed: the kernel reads each row's temperature on device
+            # and leaves T in {0, 1} rows unchanged.
+            logits = torch.empty_like(logits, dtype=torch.float32).copy_(logits)
+            apply_temperature(
+                logits, expanded_idx_mapping, self.sampling_states.temperature.gpu
+            )
+            return logits
         if not np.any(self.needs_logits_processing[idx_mapping_np]):
             return logits
 
@@ -274,6 +289,16 @@ class Sampler:
         return self.sampling_states.apply_top_k_top_p(
             logits, expanded_idx_mapping, idx_mapping_np
         )
+
+    @contextmanager
+    def temperature_only(self, enabled: bool = True) -> Iterator[None]:
+        """Process logits for temperature-only requests without host checks,
+        so a CUDA graph captured inside serves any per-request temperature."""
+        previous, self.force_temperature_only = self.force_temperature_only, enabled
+        try:
+            yield
+        finally:
+            self.force_temperature_only = previous
 
     def sample(
         self,

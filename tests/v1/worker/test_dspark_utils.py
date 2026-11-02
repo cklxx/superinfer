@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+from collections import Counter
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 import torch
 
@@ -56,6 +58,80 @@ def test_s1_default_stays_within_validated_scope(change):
 def test_s1_explicit_off_needs_no_runner_or_device(monkeypatch):
     monkeypatch.setenv("VLLM_DSPARK_POST_FORWARD_GRAPH", "0")
     assert DSparkPostForwardGraph.create(None) is None
+
+
+def _gate_graph(temperature_graph: bool, needs: bool, other: bool):
+    """A post-forward graph reduced to the state its per-step gates read."""
+    graph = object.__new__(DSparkPostForwardGraph)
+    graph.temperature_graph = temperature_graph
+    graph.fallbacks = Counter()
+    graph.log_counts = False
+    graph.prepared_batch = None
+    graph.variant = False
+    graph.variants = {}
+    graph.graph, graph.sample_output, graph.draft_tokens = "neutral", "out", "drafts"
+    sampler = SimpleNamespace(
+        needs_logits_processing=np.array([False, needs]),
+        needs_other_processing=np.array([False, other]),
+        sampling_states=SimpleNamespace(max_num_logprobs=lambda _: 1),
+    )
+    graph.runner = SimpleNamespace(
+        speculator=object(),
+        sampler=sampler,
+        prompt_logprobs_worker=SimpleNamespace(),
+        num_speculative_steps=5,
+    )
+    return graph
+
+
+@pytest.mark.parametrize(
+    ("temperature_graph", "needs", "other", "reason", "variant"),
+    [
+        pytest.param(True, True, False, "logprobs", True, id="t0.6"),
+        pytest.param(False, True, False, "logits_processing", False, id="t0.6-off"),
+        pytest.param(True, True, True, "logits_processing", False, id="t0.6-top-p"),
+        pytest.param(True, False, False, "logprobs", False, id="t1"),
+        pytest.param(False, False, False, "logprobs", False, id="t1-off"),
+    ],
+)
+def test_temperature_only_requests_pass_the_logits_gate(
+    temperature_graph, needs, other, reason, variant
+):
+    """A T=0.6 request is not counted as a logits_processing fallback when the
+    temperature variant is on, and selects it; T in {0, 1} never does.
+
+    The batch fails the later logprobs check on purpose, so run() returns at
+    its gate and records the first failing reason.
+    """
+    graph = _gate_graph(temperature_graph, needs, other)
+    batch = SimpleNamespace(
+        idx_mapping_np=np.array([1]),
+        has_prefill=False,
+        num_reqs=1,
+        has_structured_output_reqs=False,
+        num_tokens=6,
+        num_tokens_after_padding=6,
+        num_draft_tokens=5,
+    )
+    graph.persistent_draft_metadata = True
+    assert graph.run(batch, None, None, [torch.empty(0)], None, None, None, 5) is None
+    assert dict(graph.fallbacks) == {reason: 1}
+    assert graph._processing(np.array([1])) == (reason == "logits_processing", variant)
+
+
+def test_variant_swap_keeps_each_graph_and_its_outputs():
+    graph = _gate_graph(True, True, False)
+    graph._select_variant(True)
+    assert graph.graph is None
+    graph.graph, graph.sample_output, graph.draft_tokens = "temp", "out-t", "dr-t"
+    graph._select_variant(False)
+    assert (graph.graph, graph.sample_output, graph.draft_tokens) == (
+        "neutral",
+        "out",
+        "drafts",
+    )
+    graph._select_variant(True)
+    assert (graph.graph, graph.sample_output) == ("temp", "out-t")
 
 
 @dataclass

@@ -14,6 +14,7 @@
 # Q1_TASK=longctx: long-context key-value retrieval (longctx_gate.py) instead of GSM8K.
 # Q1_SPEC=1: DSpark on, one request at a time (Q1_S1=1 also checks the draft-prep graph).
 # Q1_ON2="ENV": a second flag-on run (on2) against the same two flag-off runs.
+# Q1_TEMPERATURE=T: GSM8K sampled at T (seeded) instead of greedy, e.g. 0.6 or 0.7.
 export TMPDIR=/data/tmp
 set -euo pipefail
 ROOT=$(dirname "$(dirname "$(dirname "$(realpath "$0")")")")
@@ -53,6 +54,7 @@ if [ "${Q1_S1:-0}" = 1 ] || [ "${Q1_SPEC:-0}" = 1 ]; then
   server_args=(--speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":false}')
   eval_args=(--max-concurrency 1)
 fi
+[ -n "${Q1_TEMPERATURE:-}" ] && [ "$runner" = q1_gsm8k.py ] && eval_args+=(--temperature "$Q1_TEMPERATURE")
 [[ "$OUT" = /* && ! -e "$OUT" ]] || { printf 'Use a fresh absolute output directory\n' >&2; exit 1; }
 [ -f "$EVAL" ] || { printf 'missing %s\n' "$EVAL" >&2; exit 1; }
 mkdir -p "$OUT/tmp"

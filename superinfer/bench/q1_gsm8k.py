@@ -3,8 +3,9 @@
 """Q1 accuracy gate for serving flags: GSM8K, flags off vs on.
 
 ``run`` scores one server with vLLM's own GSM8K prompts, answer extraction and
-chat request (tests/evals/gsm8k/gsm8k_eval.py): 5-shot, greedy, chat completions
-with thinking off, and saves which questions were answered correctly.
+chat request (tests/evals/gsm8k/gsm8k_eval.py): 5-shot, greedy unless
+``--temperature`` is set (every request seeded 42), chat completions with thinking
+off, and saves which questions were answered correctly.
 
 ``gate`` compares two flag-off runs and one flag-on run of the same questions.
 Noise floor: the number of questions whose correctness differs between the two
@@ -48,7 +49,7 @@ def run(args):
             return await asyncio.gather(
                 *(
                     ev.call_vllm_chat_api(
-                        session, None, prompt, 0.0, args.max_tokens,
+                        session, None, prompt, args.temperature, args.max_tokens,
                         url=args.url, seed=42,
                         chat_template_kwargs={"thinking": False},
                     )
@@ -130,6 +131,7 @@ def main():
     r.add_argument("--url", default="http://127.0.0.1:8000")
     r.add_argument("--num-questions", type=int, default=250)
     r.add_argument("--max-tokens", type=int, default=512)
+    r.add_argument("--temperature", type=float, default=0.0)
     # at most 8 rows keeps every decode step on the flagged paths' row limits
     r.add_argument("--max-concurrency", type=int, default=8)
     r.add_argument("--request-timeout", type=float, default=1800)

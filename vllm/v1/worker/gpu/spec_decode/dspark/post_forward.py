@@ -24,6 +24,7 @@ from vllm.config.compilation import CUDAGraphMode
 from vllm.distributed import get_tensor_model_parallel_rank, get_tp_group
 from vllm.distributed.parallel_state import graph_capture
 from vllm.logger import init_logger
+from vllm.superinfer_flags import flag
 from vllm.utils.gpu_sync_debug import gpu_sync_allowed
 from vllm.v1.worker.gpu.attn_utils import build_slot_mappings_by_layer
 from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
@@ -278,7 +279,13 @@ class DSparkPostForwardGraph:
         self.batch: InputBatch | None = None
         self.graph: torch.cuda.CUDAGraph | None = None
         self.replay_count = 0
+        self.temperature_replays = 0
         self.fallbacks: Counter[str] = Counter()
+        # Temperature-only requests (T not in {0, 1}) replay their own captured
+        # variant; T in {0, 1} keeps the neutral graph exactly as before.
+        self.temperature_graph = flag("SUPERINFER_DSPARK_TEMPERATURE_GRAPH")
+        self.variant = False
+        self.variants: dict[bool, tuple[Any, Any, Any]] = {}
         self.last_log = time.monotonic()
         self.log_counts = get_tensor_model_parallel_rank() == 0
         self.sample_output: SampleOutput | None = None
@@ -319,6 +326,7 @@ class DSparkPostForwardGraph:
         self.ab_excluded: list[tuple[str, int]] = []
         self.ab_flags: list[torch.Tensor] = []
         self.ab_prepared: list[bool] = []
+        self.ab_variants: list[bool] = []
         # Per step: draft-logit max |diff| for (stock repeat, graph), max |logit|.
         self.ab_logits: list[torch.Tensor] = []
         # Alternating (stock repeat, graph replay) timings per A/B step.
@@ -526,10 +534,7 @@ class DSparkPostForwardGraph:
                 or scheduler_output.num_invalid_spec_tokens
                 or scheduler_output.scheduled_encoder_inputs,
             ),
-            (
-                "logits_processing",
-                np.any(runner.sampler.needs_logits_processing[last[1]]),
-            ),
+            ("logits_processing", self._processing(np.array([last[1]]))[0]),
             (
                 "logprobs",
                 runner.sampler.sampling_states.max_num_logprobs(np.array([last[1]]))
@@ -780,6 +785,30 @@ class DSparkPostForwardGraph:
             ]
         )
 
+    def _processing(self, indices: np.ndarray) -> tuple[bool, bool]:
+        """(Fall back, use the temperature variant) for the requests at indices."""
+        sampler = self.runner.sampler
+        assert sampler is not None
+        needs = bool(np.any(sampler.needs_logits_processing[indices]))
+        if not self.temperature_graph:
+            return needs, False
+        other = bool(np.any(sampler.needs_other_processing[indices]))
+        return other, needs and not other
+
+    def _select_variant(self, variant: bool) -> None:
+        """Swap in the graph and output buffers captured for ``variant``."""
+        if variant == self.variant:
+            return
+        self.variants[self.variant] = (
+            self.graph,
+            self.sample_output,
+            self.draft_tokens,
+        )
+        self.graph, self.sample_output, self.draft_tokens = self.variants.pop(
+            variant, (None, self.sample_output, self.draft_tokens)
+        )
+        self.variant = variant
+
     def _fallback(self, reason: str) -> None:
         self.fallbacks[reason] += 1
         self._log_counts()
@@ -790,10 +819,11 @@ class DSparkPostForwardGraph:
             self.last_log = now
             logger.info(
                 "DSpark post-forward graph: %d replays, %d prepared steps, "
-                "stock steps by reason %s",
+                "stock steps by reason %s, %d temperature-variant replays",
                 self.replay_count,
                 self.prepared_steps,
                 dict(self.fallbacks),
+                self.temperature_replays,
             )
 
     def _ab_fits(self) -> bool:
@@ -839,7 +869,7 @@ class DSparkPostForwardGraph:
             "(%d bytes), noise %s, graph-only steps %s (outside the draft chain "
             "%s, repeat-only %d), GPU ms stock %.3f graph %.3f, "
             "excluded %d, draft-logit max |diff| repeat %s graph %s "
-            "(max |logit| %.3g), prepared %s",
+            "(max |logit| %.3g), prepared %s, variants %s",
             verdict,
             len(steps),
             len(report["prep"]),
@@ -857,6 +887,7 @@ class DSparkPostForwardGraph:
             [round(d["graph"], 4) for d in deltas],
             max((d["scale"] for d in deltas), default=0.0),
             "".join("P" if step["prepared"] else "s" for step in steps),
+            "".join("T" if v else "N" for v in self.ab_variants),
         )
 
     @staticmethod
@@ -912,6 +943,7 @@ class DSparkPostForwardGraph:
             "prep": prep,
             "prepared_steps": self.prepared_steps,
             "fallbacks": dict(self.fallbacks),
+            "temperature_replays": self.temperature_replays,
             "timing": timing,
             "num_storages": len(self.ab_names),
             "state_bytes": sum(t.numel() for t in self._state().values()),
@@ -936,6 +968,7 @@ class DSparkPostForwardGraph:
         states = runner.sampler.sampling_states
         indices = batch.idx_mapping_np
         k = runner.num_speculative_steps
+        fallback, variant = self._processing(indices)
         checks = (
             ("prefill", batch.has_prefill),
             ("num_reqs", batch.num_reqs != 1),
@@ -951,10 +984,7 @@ class DSparkPostForwardGraph:
             ),
             ("num_drafts", batch.num_draft_tokens != k or num_spec_tokens != k),
             ("no_aux", not aux),
-            (
-                "logits_processing",
-                np.any(runner.sampler.needs_logits_processing[indices]),
-            ),
+            ("logits_processing", fallback),
             (
                 "logprobs",
                 states.max_num_logprobs(indices) != NO_LOGPROBS
@@ -972,6 +1002,7 @@ class DSparkPostForwardGraph:
             self._fallback(reason)
             return None
         assert aux is not None
+        self._select_variant(variant)
 
         warmup = self.batch is None
         if warmup:
@@ -1095,8 +1126,9 @@ class DSparkPostForwardGraph:
         def region() -> tuple[SampleOutput, torch.Tensor]:
             static = self.batch
             assert static is not None and self.hidden is not None
-            assert self.drafter_hidden is not None
-            result = runner.sample(self.hidden, static, None)
+            assert self.drafter_hidden is not None and runner.sampler is not None
+            with runner.sampler.temperature_only(self.variant):
+                result = runner.sample(self.hidden, static, None)
             output, sampled, rejected = result
             runner.postprocess_sampled(
                 static.idx_mapping,
@@ -1138,6 +1170,7 @@ class DSparkPostForwardGraph:
                 # Replayed output buffers cannot overwrite an in-flight D2H copy.
                 stream.wait_stream(runner.output_copy_stream)
                 if self.graph is None:
+                    reserved = torch.accelerator.memory_reserved()
                     graph = torch.cuda.CUDAGraph()
                     # Registers TP all-reduce buffers on every rank at exit.
                     with (
@@ -1151,7 +1184,11 @@ class DSparkPostForwardGraph:
                         self.sample_output, self.draft_tokens = region()
                     self.graph = graph
                     stream.wait_stream(context.stream)
-                    logger.info("Captured DSpark post-forward graph")
+                    logger.info(
+                        "Captured DSpark post-forward graph%s, +%.1f MiB reserved",
+                        " (temperature variant)" if self.variant else "",
+                        (torch.accelerator.memory_reserved() - reserved) / 2**20,
+                    )
                 reference = None
                 # A prepared step has metadata only when its prep A/B ran.
                 if self.ab_steps > 0 and attn_metadata is not None and self._ab_fits():
@@ -1162,6 +1199,7 @@ class DSparkPostForwardGraph:
                         batch, hidden, drafter_hidden, aux, attn_metadata, slot_mappings
                     )
                     self.ab_prepared.append(prepared)
+                    self.ab_variants.append(self.variant)
                     for tensor, copy in zip(
                         self.host_backed, self.device_copies, strict=True
                     ):
@@ -1169,6 +1207,7 @@ class DSparkPostForwardGraph:
                 timing = self._timer() if reference is not None else None
                 self.graph.replay()
                 self.replay_count += 1
+                self.temperature_replays += self.variant
                 self.wrote_drafts = self.prepare_next
                 if self.prepare_next:
                     self.prepared_req = (batch.req_ids[0], int(indices[0]))
