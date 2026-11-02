@@ -1,0 +1,21 @@
+image: 5448 files of vllm + kernel packages identical to the pinned image
+overlay: 15 vLLM files from 249acc772 (vs import 62c3b60f), nothing else changed
+package torch 2.13.0+cu130 (pin 2.13.0): 12121 files, 0 differ from RECORD
+package flashinfer-python 0.7.0.post1 (pin 0.7.0.post1): 7302 files, 0 differ from RECORD
+package humming-kernels 0.1.17 (pin 0.1.17): 162 files, 0 differ from RECORD
+package tilelang 0.1.12 (pin 0.1.12): 6761 files, 0 differ from RECORD
+package apache-tvm-ffi 0.1.11 (pin 0.1.11): 232 files, 0 differ from RECORD
+package nvidia-cutlass-dsl 4.8.0 (pin 4.8.0): 7 files, 0 differ from RECORD
+package quack-kernels 0.6.5 (pin 0.6.5): 119 files, 0 differ from RECORD
+package tokenspeed-mla 0.2.15 (pin 0.2.15): 18 files, 0 differ from RECORD
+      2 NVIDIA H200, 590.48.01, 143771 MiB
+	[4mGPU0	GPU1	NIC0	NIC1	NIC2	NIC3	NIC4	NIC5	NIC6	NIC7	NIC8	NIC9	NIC10	NIC11	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV18	SYS	SYS	SYS	SYS	PIX	NODE	NODE	SYS	SYS	SYS	SYS	SYS	56-83,168-195	2		N/A
+GPU1	NV18	 X 	SYS	SYS	SYS	SYS	NODE	PIX	NODE	SYS	SYS	SYS	SYS	SYS	56-83,168-195	2		N/A
+NIC0	SYS	SYS	 X 	NODE	NODE	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS				
+NIC1	SYS	SYS	NODE	 X 	NODE	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS				
+NIC2	SYS	SYS	NODE	NODE	 X 	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS				
+NIC3	SYS	SYS	SYS	SYS	SYS	 X 	SYS	SYS	SYS	SYS	SYS	SYS	SYS	SYS				
+NIC4	PIX	NODE	SYS	SYS	SYS	SYS	 X 	NODE	NODE	SYS	SYS	SYS	SYS	SYS				
+NIC5	NODE	PIX	SYS	SYS	SYS	SYS	NODE	 X 	NODE	SYS	SYS	SYS	SYS	SYS				
+ALIGN-NODE PASS
