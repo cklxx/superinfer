@@ -1,0 +1,10 @@
+MEASURED REC7-BUILD v0 (): {'dyn_smem': 205984, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 177, 'local_bytes': 0, 'binary_version': 90, 'counters': 16}
+MEASURED REC7-BUILD mut_a ('BH_A', 'BH_B', 'BH_C', 'BH_MUT_A'): {'dyn_smem': 222352, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 175, 'local_bytes': 0, 'binary_version': 90, 'counters': 17}
+MEASURED REC7-BUILD mut_c ('BH_A', 'BH_B', 'BH_C', 'BH_MUT_C'): {'dyn_smem': 222352, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 175, 'local_bytes': 0, 'binary_version': 90, 'counters': 17}
+/data/tmp/attn-rec7-work.2mrXMx/work/superinfer/kernels/attn_layer/check_back_half.py:53: UserWarning: Specified kernel cache directory could not be created! This disables kernel caching. Specified directory is /data/tmp/attn-rec7-work.2mrXMx/work/cache/torch/kernels. This warning will appear only once per process. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/cuda/jit_utils.cpp:1504.)
+  q = (g / torch.exp2(e)[..., None]).to(torch.float8_e4m3fn).view(torch.uint8)
+REC7-SLOTS ratio 2 ctx 32768: causal coverage PASS, all 6 slots live
+REC7-EQUAL ratio 2 ctx 32768 v0 PASS: {'out': True, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 2 ctx 32768 mut_a FAIL: {'out': False, 'orot': True, 'z': True, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7-EQUAL ratio 2 ctx 32768 mut_c FAIL: {'out': False, 'orot': True, 'z': False, 'cache': True, 'mhc0': True, 'mhc1': True, 'mhc2': True}, finite=True
+REC7 FAIL; peak 0.25 GiB; NVIDIA H200

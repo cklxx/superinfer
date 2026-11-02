@@ -1,0 +1,74 @@
+EQUALITY main.log: 24 arm-point checks, all PASS = True
+MUTANTS mut_a/mut_c rejected = True
+MEASURED REC7-BUILD v0 (): {'dyn_smem': 205984, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 177, 'local_bytes': 0, 'binary_version': 90, 'counters': 16}
+MEASURED REC7-BUILD a ('BH_A',): {'dyn_smem': 222352, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 175, 'local_bytes': 0, 'binary_version': 90, 'counters': 16}
+MEASURED REC7-BUILD ab ('BH_A', 'BH_B'): {'dyn_smem': 222352, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 175, 'local_bytes': 0, 'binary_version': 90, 'counters': 17}
+MEASURED REC7-BUILD c ('BH_C',): {'dyn_smem': 205984, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 177, 'local_bytes': 0, 'binary_version': 90, 'counters': 16}
+MEASURED REC7-BUILD abc ('BH_A', 'BH_B', 'BH_C'): {'dyn_smem': 222352, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 175, 'local_bytes': 0, 'binary_version': 90, 'counters': 17}
+MEASURED REC7-BUILD s ('BH_S',): {'dyn_smem': 205984, 'static_smem': 128, 'blocks_per_sm': 1, 'registers': 175, 'local_bytes': 0, 'binary_version': 90, 'counters': 16}
+
+== rec7-r2-c136000: 200 marked launches, 200 replays an arm (MEASURED; saving = v0 - arm)
+  v0   span  49.648 saving +0.000 [-0.128,+0.128] unmarked  55.456 saving +0.000 [-0.128,+0.128] | last-CTA 6->7 2.800 | wo_a 4->5 5.280 | MLA mark10 25.344
+  a    span  51.424 saving -1.776 [-1.936,-1.664] unmarked  57.296 saving -1.840 [-1.968,-1.696] | last-CTA 6->7 1.760 | wo_a 4->5 5.088 | MLA mark10 28.128 MISSED
+  ab   span  51.904 saving -2.256 [-2.416,-2.096] unmarked  57.504 saving -2.048 [-2.192,-1.920] | last-CTA 6->7 1.984 | wo_a 4->5 5.504 | MLA mark10 26.464 MISSED
+  c    span  49.408 saving +0.240 [+0.096,+0.416] unmarked  55.008 saving +0.448 [+0.272,+0.576] | last-CTA 6->7 2.368 | wo_a 4->5 4.928 | MLA mark10 25.200 HELD
+  abc  span  51.808 saving -2.160 [-2.304,-2.000] unmarked  57.408 saving -1.952 [-2.112,-1.808] | last-CTA 6->7 1.984 | wo_a 4->5 4.928 | MLA mark10 26.112 MISSED
+  s    span  49.616 saving +0.032 [-0.112,+0.160] unmarked  55.200 saving +0.256 [+0.112,+0.384] | last-CTA 6->7 2.880 | wo_a 4->5 5.312 | MLA mark10 25.184
+  S stamps mark 9 -> 10 (MLA CTA median, us): insert wait 0.864 | gather+convert 6.144 | all-Q wait 0.256 | Q load 1.248 | RoPE 1.056
+  gather lever 2 (stamp half; DRAM <= 40% needs NCU): gather+convert >= 5.0: True
+  gather lever 3: insert wait or all-Q wait >= 5.0: False
+  gather lever 1 (stamp half; DRAM >= 70% needs NCU): A+B moves median mark 10 -1.120 [-1.232,-1.008] earlier; >= 2.0 with CI lower > 1.0: False
+
+== rec7-r1-c136000: 200 marked launches, 200 replays an arm (MEASURED; saving = v0 - arm)
+  v0   span  50.176 saving +0.000 [-0.208,+0.208] unmarked  56.304 saving +0.000 [-0.128,+0.128] | last-CTA 6->7 1.728 | wo_a 4->5 5.440 | MLA mark10 25.344
+  a    span  52.416 saving -2.240 [-2.464,-2.144] unmarked  58.112 saving -1.808 [-1.952,-1.648] | last-CTA 6->7 1.984 | wo_a 4->5 5.248 | MLA mark10 28.128 MISSED
+  ab   span  52.832 saving -2.656 [-2.896,-2.528] unmarked  58.560 saving -2.256 [-2.432,-2.112] | last-CTA 6->7 1.920 | wo_a 4->5 5.632 | MLA mark10 26.688 MISSED
+  c    span  49.568 saving +0.608 [+0.384,+0.736] unmarked  55.552 saving +0.752 [+0.592,+0.928] | last-CTA 6->7 2.144 | wo_a 4->5 4.992 | MLA mark10 25.616 HELD
+  abc  span  51.296 saving -1.120 [-1.360,-1.024] unmarked  57.088 saving -0.784 [-0.976,-0.672] | last-CTA 6->7 2.048 | wo_a 4->5 4.960 | MLA mark10 26.240 MISSED
+  s    span  50.464 saving -0.288 [-0.544,-0.144] unmarked  56.448 saving -0.144 [-0.336,+0.000] | last-CTA 6->7 1.600 | wo_a 4->5 5.280 | MLA mark10 25.584
+  S stamps mark 9 -> 10 (MLA CTA median, us): insert wait 0.544 | gather+convert 6.176 | all-Q wait 0.256 | Q load 1.312 | RoPE 0.896
+  gather lever 2 (stamp half; DRAM <= 40% needs NCU): gather+convert >= 5.0: True
+  gather lever 3: insert wait or all-Q wait >= 5.0: False
+  gather lever 1 (stamp half; DRAM >= 70% needs NCU): A+B moves median mark 10 -1.344 [-1.472,-1.216] earlier; >= 2.0 with CI lower > 1.0: False
+
+== rec7-r2-c32768: 200 marked launches, 200 replays an arm (MEASURED; saving = v0 - arm)
+  v0   span  50.112 saving +0.000 [-0.160,+0.144] unmarked  56.304 saving +0.000 [-0.224,+0.224] | last-CTA 6->7 1.920 | wo_a 4->5 5.440 | MLA mark10 25.216
+  a    span  52.128 saving -2.016 [-2.192,-1.888] unmarked  57.840 saving -1.536 [-1.760,-1.424] | last-CTA 6->7 1.984 | wo_a 4->5 5.248 | MLA mark10 27.808 MISSED
+  ab   span  52.736 saving -2.624 [-2.736,-2.432] unmarked  58.496 saving -2.192 [-2.432,-2.064] | last-CTA 6->7 1.888 | wo_a 4->5 5.632 | MLA mark10 26.496 MISSED
+  c    span  49.632 saving +0.480 [+0.352,+0.640] unmarked  55.584 saving +0.720 [+0.448,+0.864] | last-CTA 6->7 2.288 | wo_a 4->5 5.056 | MLA mark10 25.472 HELD
+  abc  span  51.136 saving -1.024 [-1.184,-0.880] unmarked  57.120 saving -0.816 [-1.024,-0.656] | last-CTA 6->7 2.016 | wo_a 4->5 4.992 | MLA mark10 26.080 MISSED
+  s    span  50.464 saving -0.352 [-0.480,-0.192] unmarked  56.560 saving -0.256 [-0.512,-0.048] | last-CTA 6->7 1.632 | wo_a 4->5 5.280 | MLA mark10 25.504
+  S stamps mark 9 -> 10 (MLA CTA median, us): insert wait 0.512 | gather+convert 6.176 | all-Q wait 0.256 | Q load 1.312 | RoPE 0.848
+  gather lever 2 (stamp half; DRAM <= 40% needs NCU): gather+convert >= 5.0: True
+  gather lever 3: insert wait or all-Q wait >= 5.0: False
+  gather lever 1 (stamp half; DRAM >= 70% needs NCU): A+B moves median mark 10 -1.280 [-1.424,-1.056] earlier; >= 2.0 with CI lower > 1.0: False
+
+== rec7-r0-c0: 200 marked launches, 200 replays an arm (MEASURED; saving = v0 - arm)
+  v0   span  51.488 saving +0.000 [-0.080,+0.080] unmarked  57.536 saving +0.000 [-0.192,+0.192] | last-CTA 6->7 1.920 | wo_a 4->5 5.408 | MLA mark10 28.256
+  a    span  52.608 saving -1.120 [-1.232,-1.008] unmarked  58.720 saving -1.184 [-1.408,-0.976] | last-CTA 6->7 1.952 | wo_a 4->5 5.216 | MLA mark10 29.856 MISSED
+  ab   span  53.136 saving -1.648 [-1.872,-1.504] unmarked  59.360 saving -1.824 [-2.000,-1.648] | last-CTA 6->7 2.016 | wo_a 4->5 5.632 | MLA mark10 27.584 MISSED
+  c    span  50.784 saving +0.704 [+0.560,+0.816] unmarked  57.152 saving +0.384 [+0.224,+0.544] | last-CTA 6->7 2.656 | wo_a 4->5 5.056 | MLA mark10 28.160 HELD
+  abc  span  52.768 saving -1.280 [-1.392,-1.184] unmarked  58.912 saving -1.376 [-1.568,-1.216] | last-CTA 6->7 2.048 | wo_a 4->5 5.056 | MLA mark10 27.840 MISSED
+  s    span  51.648 saving -0.160 [-0.304,-0.016] unmarked  57.760 saving -0.224 [-0.368,-0.064] | last-CTA 6->7 1.536 | wo_a 4->5 5.312 | MLA mark10 28.544
+  S stamps mark 9 -> 10 (MLA CTA median, us): insert wait 0.448 | gather+convert 6.880 | all-Q wait 0.256 | Q load 1.280 | RoPE 0.992
+  gather lever 1 (stamp half; DRAM >= 70% needs NCU): A+B moves median mark 10 +0.672 [+0.496,+0.784] earlier; >= 2.0 with CI lower > 1.0: False
+
+VERDICT record7 (CPU regrade, integer ns): REJECTED; abc at 136K {2: (-2.1600000000000037, -2.304000000000002, -2.0), 1: (-1.1199999999999974, -1.3599999999999994, -1.024000000000001)}; equality True; mutants rejected True
+LEDGER (point, arm, span saving [CI], unmarked saving, frozen [L,U], grade):
+  rec7-r2-c136000 a: -1.776 [-1.936,-1.664] unmarked -1.840 vs [0.4,2.1] MISSED
+  rec7-r2-c136000 ab: -2.256 [-2.416,-2.096] unmarked -2.048 vs [-0.1,3.7] MISSED
+  rec7-r2-c136000 c: +0.240 [+0.096,+0.416] unmarked +0.448 vs [-0.2,2.2] HELD
+  rec7-r2-c136000 abc: -2.160 [-2.304,-2.000] unmarked -1.952 vs [-0.3,5.9] MISSED
+  rec7-r1-c136000 a: -2.240 [-2.464,-2.144] unmarked -1.808 vs [0.4,2.1] MISSED
+  rec7-r1-c136000 ab: -2.656 [-2.896,-2.528] unmarked -2.256 vs [-0.1,3.7] MISSED
+  rec7-r1-c136000 c: +0.608 [+0.384,+0.736] unmarked +0.752 vs [-0.2,2.2] HELD
+  rec7-r1-c136000 abc: -1.120 [-1.360,-1.024] unmarked -0.784 vs [-0.3,5.9] MISSED
+  rec7-r2-c32768 a: -2.016 [-2.192,-1.888] unmarked -1.536 vs [0.4,2.1] MISSED
+  rec7-r2-c32768 ab: -2.624 [-2.736,-2.432] unmarked -2.192 vs [-0.1,3.7] MISSED
+  rec7-r2-c32768 c: +0.480 [+0.352,+0.640] unmarked +0.720 vs [-0.2,2.2] HELD
+  rec7-r2-c32768 abc: -1.024 [-1.184,-0.880] unmarked -0.816 vs [-0.3,5.9] MISSED
+  rec7-r0-c0 a: -1.120 [-1.232,-1.008] unmarked -1.184 vs [0.4,2.1] MISSED
+  rec7-r0-c0 ab: -1.648 [-1.872,-1.504] unmarked -1.824 vs [-0.1,3.7] MISSED
+  rec7-r0-c0 c: +0.704 [+0.560,+0.816] unmarked +0.384 vs [-0.2,2.2] HELD
+  rec7-r0-c0 abc: -1.280 [-1.392,-1.184] unmarked -1.376 vs [-0.3,5.9] MISSED
+ON-NODE VERDICT record7 REJECTED: {2: (-2.1600000000000037, -2.304000000000002, -2.0), 1: (-1.1199999999999974, -1.3440000000000012, -1.024000000000001)}; equality=True

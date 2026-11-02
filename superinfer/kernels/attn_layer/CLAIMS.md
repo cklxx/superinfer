@@ -600,3 +600,54 @@ The three waits that remain overlappable need no producer warpgroup.
 - the pack sha;
 - the per-arm resources and SASS;
 - the equality and mutant logs.
+
+### Record 7 result — run 35, 1×H200, 2026-11-02: REJECTED; no gather lever opens on stamps
+
+Evidence: [raw logs and CPU regrade](../../reports/data/attn-rec7-run35-2026-11-02/README.md).
+Pack `cb1f8433…`, source `acdd53566` (measurement branch `si-attn/rec7-slice`). Each arm is its own module.
+Every value is MEASURED, in µs a launch, as saving = v0 − arm with 95% bootstrap CIs, from 200 interleaved
+read-flushed marked launches and 200 unmarked graph replays per arm and point. Integer-ns subtraction is used
+on the node and in the CPU regrade.
+
+| Arm | Ratio 2, 136K | Ratio 1, 136K | Ratio 2, 32K | Ratio 0 | Frozen [L, U] | Grade |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | −1.776 [−1.936, −1.664] | −2.240 | −2.016 | −1.120 | [0.4, 2.1] | missed |
+| A + B | −2.256 | −2.656 | −2.624 | −1.648 | [−0.1, 3.7] | missed |
+| C | +0.240 [+0.096, +0.416] | +0.608 | +0.480 | +0.704 | [−0.2, 2.2] | held |
+| **A + B + C** | **−2.160 [−2.304, −2.000]** | **−1.120 [−1.360, −1.024]** | −1.024 | −1.280 | [−0.3, 5.9] | missed |
+| S (stamps) | +0.032 | −0.288 | −0.352 | −0.160 | — | stamp cost |
+
+- **Verdict: REJECTED.** Both 136K upper bounds are below 5.0. The on-node verdict matches.
+- **Unmarked and marked agree within ±0.5 µs:** A + B + C unmarked is −1.952 / −0.784 / −0.816 / −1.376.
+- **Equality and mutants:** all 24 arm-point equality checks PASS (out, orot, z, SWA cache, mHC outputs). mut_a fails on `out`; mut_c fails on `z` and `out`.
+- **Resources (H200):** A arms run with 222,352 B dynamic smem and 175 registers; C and v0 with 205,984 B and 177. All arms run 1 block a SM with 0 local bytes. These are smaller code and register changes than record 6's.
+- **What A did:**
+    - Its target barely moved. The last-ending CTA's 6 → 7 went from 1.73–2.80 to 1.76–1.98 µs; the prediction was ≤ 1.2 (missed).
+    - It delayed the gather. The MLA median mark 10 lands 2.6–2.8 µs later at the verify points (25.2–25.3 → 27.8–28.1) and 1.6 µs later at ratio 0.
+    - v0 issues the same wo_b DRAM bytes at the same point as an L2 prefetch. So the extra cost comes with the bulk L2 → SM fills landing inside the gather window, not with extra DRAM bytes. This attribution is MODEL; nothing measured separates fill traffic from completion handling.
+- **What B did:**
+    - Deferring the non-MLA CTAs' copies until the gathers land recovered 1.4–1.7 µs of mark 10.
+    - It still left mark 10 1.1–1.3 µs later than v0, with no explained cause. Candidates: 72 CTAs polling one counter, and the wo_a copies moving into the combine window.
+- **What C did:** wo_a's 4 → 5 dropped 0.35–0.45 µs and the span 0.24–0.70 µs. That is inside its interval, but at 34.0 µs/step per µs it is 8–24 µs/step (MODEL), below the 170 µs/step bar. **Not admitted.**
+
+**Arm S: the MLA gather step split** (mark 9 → 10, median over MLA CTAs; ratio 2 136K / ratio 1 136K / ratio 2 32K / ratio 0):
+
+| Insert wait | Gather + convert | All-Q wait | Q load | RoPE |
+| --- | --- | --- | --- | --- |
+| 0.86 / 0.54 / 0.51 / 0.45 | **6.14 / 6.18 / 6.18 / 6.88** | 0.26 / 0.26 / 0.26 / 0.26 | 1.25 / 1.31 / 1.31 / 1.28 | 1.06 / 0.90 / 0.85 / 0.99 |
+
+The gather loads and their conversion are about two thirds of the 9.2–9.4 µs step. The dependency waits are under 1 µs.
+
+**Gather levers, against this record's frozen criteria:**
+
+1. **Contention: not met on stamps.** A + B moved the median mark 10 1.1–1.3 µs *later*, not ≥ 2.0 µs earlier.
+    - A alone shows the gather is sensitive to in-window copy traffic (+2.6–2.8 µs).
+    - The DRAM half (PM-sampled `dram__throughput` ≥ 70%) needs NCU.
+2. **Gather latency: stamp half met.** Gather + convert is 6.1–6.2 µs at the verify points, ≥ 5.0.
+    - It opens only if NCU shows DRAM ≤ 40% in that window.
+    - A lever would have to bring this segment to ≤ 1.2 µs. The only reference is run 10's 2.75 µs for the whole step without the front half, from a different harness.
+3. **Dependency waits: closed.** The insert wait is 0.45–0.86 µs and the all-Q wait 0.26, both far below 5.0.
+4. **Instruction fetch:** NCU only.
+
+**No gather lever opens. The attention launch is closed to further in-kernel work until NCU decides lever 2 (or 1).**
+Not run: e2e, gsm8k, long-context gate. No serving code or default changed.

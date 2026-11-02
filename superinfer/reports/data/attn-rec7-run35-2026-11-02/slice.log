@@ -1,0 +1,7 @@
+SLICE attn-rec7 overlay ok; private vllm: /data/tmp/attn-rec7-work.2mrXMx/sp/vllm/__init__.py
+SLICE attn-rec7 builds PASS
+SLICE attn-rec7 main PASS
+SLICE attn-rec7 mutants rejected (staged-tile index and per-warp slice are checked)
+VERDICT record7-mutants REJECTED
+SLICE attn-rec7 PASS
+SLICE attn-rec7 run.sh exit=0
