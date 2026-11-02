@@ -618,6 +618,9 @@ class MoERunner(MoERunnerInterface):
         )
 
         if self.routed_experts.quant_method.is_monolithic:
+            if shared_experts_overlapping:
+                assert self._shared_experts is not None
+                self._shared_experts.wait_w13()
             # Monolithic kernels: pass router_logits to routed_experts
             fused_out = self.routed_experts.forward_monolithic(
                 x=hidden_states,
@@ -633,6 +636,9 @@ class MoERunner(MoERunnerInterface):
                 input_ids=input_ids,
             )
 
+            if shared_experts_overlapping:
+                assert self._shared_experts is not None
+                self._shared_experts.wait_w13()
             fused_out = self.routed_experts.forward_modular(
                 x=hidden_states,
                 topk_weights=topk_weights,

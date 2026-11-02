@@ -26,3 +26,8 @@ def flag(name: str, needs_superinfer: bool = False) -> bool:
         logger.info("%s off: the superinfer package is not importable", name)
         return False
     return True
+
+
+def opt_in(name: str) -> bool:
+    """Return whether candidate path ``name`` is on: only ``name=1`` enables it."""
+    return os.environ.get(name) == "1"

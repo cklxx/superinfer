@@ -11,6 +11,7 @@ from vllm.model_executor.layers.fused_moe.config import (
     FusedMoEConfig,
 )
 from vllm.platforms import current_platform
+from vllm.superinfer_flags import opt_in
 from vllm.utils.torch_utils import (
     aux_stream,
     current_stream,
@@ -20,6 +21,10 @@ from vllm.v1.worker.ubatching import (
 )
 
 logger = init_logger(__name__)
+
+# Opt-in N1-A ordering: routed experts start after the overlapped shared
+# expert's gate_up projection ends. Only adds a stream wait; no kernel changes.
+_RING_AFTER_SHARED_W13 = opt_in("SUPERINFER_MOE_RING_AFTER_SHARED_W13")
 
 
 class SharedExpertsOrder(IntEnum):
@@ -71,6 +76,16 @@ class SharedExperts(torch.nn.Module):
                 # One pair per DBO ubatch id to sync aux and main stream.
                 self._input_ready_event = [torch.cuda.Event(), torch.cuda.Event()]
                 self._output_ready_event = [torch.cuda.Event(), torch.cuda.Event()]
+        self._w13_done_event: list[torch.cuda.Event] | None = None
+        gate_up = getattr(layer, "gate_up_proj", None)
+        if _RING_AFTER_SHARED_W13 and self._stream is not None and gate_up is not None:
+            self._w13_done_event = [torch.cuda.Event(), torch.cuda.Event()]
+            self._w13_pending = False
+            gate_up.register_forward_hook(self._record_w13_done)
+            logger.info_once(
+                "SUPERINFER_MOE_RING_AFTER_SHARED_W13: routed experts wait for "
+                "the shared expert gate_up projection"
+            )
 
     # TODO(bnell): Hack for elastic_ep. Get rid of this
     def _set_moe_config(self, new_moe_config: FusedMoEConfig):
@@ -135,11 +150,32 @@ class SharedExperts(torch.nn.Module):
         idx = self._output_idx
         assert self._output[idx] is None
         self._input_ready_event[idx].record(current_stream())
+        if self._w13_done_event is not None:
+            self._w13_pending = True
         with torch.cuda.stream(self._stream):
             self._input_ready_event[idx].wait(self._stream)
             self._output[idx] = self._layer(shared_experts_input)
             self._output_ready_event[idx].record(self._stream)
+        if self._w13_done_event is not None:
+            assert not self._w13_pending, "shared gate_up_proj hook did not run"
+            self._w13_waitable = True
         return True
+
+    def _record_w13_done(self, module, args, output) -> None:
+        if self._w13_done_event is not None and self._w13_pending:
+            self._w13_done_event[self._output_idx].record(current_stream())
+            self._w13_pending = False
+
+    def wait_w13(self) -> None:
+        """Opt-in: block the current stream until the shared gate_up ends.
+
+        No-op unless SUPERINFER_MOE_RING_AFTER_SHARED_W13=1 and the shared
+        experts were enqueued on the aux stream by `maybe_forward_async`.
+        """
+        if self._w13_done_event is None or not getattr(self, "_w13_waitable", False):
+            return
+        self._w13_done_event[self._output_idx].wait(current_stream())
+        self._w13_waitable = False
 
     def wait(self) -> None:
         """Block the main stream until `maybe_forward_async` output is ready."""
