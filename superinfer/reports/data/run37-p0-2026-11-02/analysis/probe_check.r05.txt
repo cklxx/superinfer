@@ -1,0 +1,28 @@
+layer 0: our CTAs start 0.00..0.10 end 120.0..136.0 us; smids 132
+   probe sm 128  -274.53 ->  -262.34 us; ours on sm: [(np.float64(0.0), np.float64(121.22))]
+   probe sm 130  -274.59 ->  -262.37 us; ours on sm: [(np.float64(0.03), np.float64(135.14))]
+   probe sm 124  -274.56 ->  -262.37 us; ours on sm: [(np.float64(0.06), np.float64(120.13))]
+   probe sm 125  -274.56 ->  -262.37 us; ours on sm: [(np.float64(0.0), np.float64(120.0))]
+   probe sm 126  -274.56 ->  -262.37 us; ours on sm: [(np.float64(0.06), np.float64(133.5))]
+   probe sm 127  -274.56 ->  -262.37 us; ours on sm: [(np.float64(0.06), np.float64(133.63))]
+layer 1: our CTAs start 0.00..11.55 end 119.2..136.4 us; smids 132
+   probe sm 125    -1.22 ->    10.98 us; ours on sm: [(np.float64(11.52), np.float64(134.27))]
+   probe sm 126    -1.22 ->    10.98 us; ours on sm: [(np.float64(11.52), np.float64(135.23))]
+   probe sm 127    -1.22 ->    10.98 us; ours on sm: [(np.float64(11.49), np.float64(133.66))]
+   probe sm 128    -1.22 ->    10.94 us; ours on sm: [(np.float64(11.46), np.float64(134.72))]
+   probe sm 129    -1.22 ->    10.98 us; ours on sm: [(np.float64(11.42), np.float64(134.75))]
+   probe sm 130    -1.22 ->    10.98 us; ours on sm: [(np.float64(11.55), np.float64(135.04))]
+layer 20: our CTAs start 0.00..12.26 end 119.6..137.2 us; smids 132
+   probe sm 125    -0.54 ->    11.68 us; ours on sm: [(np.float64(12.26), np.float64(134.34))]
+   probe sm 126    -0.54 ->    11.65 us; ours on sm: [(np.float64(12.19), np.float64(136.38))]
+   probe sm 127    -0.54 ->    11.65 us; ours on sm: [(np.float64(12.19), np.float64(134.4))]
+   probe sm 128    -0.58 ->    11.65 us; ours on sm: [(np.float64(12.19), np.float64(134.53))]
+   probe sm 129    -0.58 ->    11.65 us; ours on sm: [(np.float64(12.19), np.float64(134.21))]
+   probe sm 130    -0.58 ->    11.65 us; ours on sm: [(np.float64(12.22), np.float64(121.79))]
+layer 39: our CTAs start 0.00..12.06 end 119.7..136.9 us; smids 132
+   probe sm 125    -0.70 ->    11.52 us; ours on sm: [(np.float64(12.06), np.float64(133.79))]
+   probe sm 126    -0.74 ->    11.46 us; ours on sm: [(np.float64(12.0), np.float64(134.37))]
+   probe sm 127    -0.74 ->    11.46 us; ours on sm: [(np.float64(12.0), np.float64(134.56))]
+   probe sm 128    -0.77 ->    11.42 us; ours on sm: [(np.float64(11.94), np.float64(134.66))]
+   probe sm 129    -0.77 ->    11.42 us; ours on sm: [(np.float64(11.94), np.float64(134.3))]
+   probe sm 130    -0.74 ->    11.46 us; ours on sm: [(np.float64(11.97), np.float64(134.27))]

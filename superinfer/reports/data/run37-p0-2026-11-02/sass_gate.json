@@ -1,0 +1,185 @@
+{
+  "ok": true,
+  "reason": null,
+  "functions": {
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIlLi0ELi1ELb0EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIlLi0ELi2ELb0EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIlLi1ELi1ELb0EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIlLi0ELi1ELb1EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIlLi0ELi2ELb1EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIlLi1ELi1ELb1EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe15r1_probe_kernelEPyx": {
+      "REG": 56,
+      "STACK": 0,
+      "SHARED": 1152,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIiLi0ELi1ELb0EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIiLi0ELi2ELb0EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIiLi1ELi1ELb0EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIiLi0ELi1ELb1EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIiLi0ELi2ELb1EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    },
+    "_ZN10superinfer8moe_gemm4pipe12moe_pipelineIiLi1ELi1ELb1EEEvNS1_6ParamsE": {
+      "REG": 152,
+      "STACK": 0,
+      "SHARED": 2048,
+      "LOCAL": 0,
+      "TEXTURE": 0,
+      "SURFACE": 0,
+      "SAMPLER": 0,
+      "hmma_loops": [
+        144,
+        153
+      ],
+      "ldgsts": 0
+    }
+  },
+  "binary_sha256": "7addac46a014124d6ca33e2536d5fe5f76a1d752a3407b964fe477e147ec090f",
+  "module": "/workspace/p0-work/ext/superinfer_moe_pipeline_r0_m0/superinfer_moe_pipeline_r0_m0.so"
+}

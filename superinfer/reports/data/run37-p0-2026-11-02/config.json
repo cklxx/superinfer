@@ -1,0 +1,103 @@
+{
+  "run_uuid": "af58fedb213b47719f5109c2b3801bc1",
+  "process_id": 2237,
+  "device": "NVIDIA H200",
+  "grid": 132,
+  "deadline": 1664574.310061637,
+  "local_plumbing": false,
+  "routes_sha256": "afbeb838e007eb70d5cbf9cd802366ed196e19d78c90024f973f7f90b6966c33",
+  "check_layers": [
+    0,
+    5,
+    10,
+    15,
+    20,
+    25,
+    30,
+    39
+  ],
+  "replays": 3,
+  "stress": 50,
+  "spin_ns": 12000,
+  "deep_gemm": true,
+  "knobs": {
+    "SI_STAGES": 8,
+    "SI_STAGES2": 7,
+    "SI_MINB": 2
+  },
+  "arms": [
+    "A0",
+    "A1",
+    "A1-noS",
+    "A1-probe",
+    "A1-static",
+    "A1-ahead2"
+  ],
+  "rounds": 20,
+  "big_fuse_calibration": {
+    "name": "mhc_pre_big_fuse_with_norm_tilelang_kernel",
+    "args": {
+      "queued": 0,
+      "device": 0,
+      "context": 1,
+      "stream": 7,
+      "correlation": 11,
+      "registers per thread": 56,
+      "shared memory": 96,
+      "blocks per SM": 0.045455,
+      "warps per SM": 0.136364,
+      "grid": [
+        6,
+        1,
+        1
+      ],
+      "block": [
+        96,
+        1,
+        1
+      ],
+      "est. achieved occupancy %": 0,
+      "occupancy": {
+        "activeBlocksPerMultiprocessor": 12,
+        "limitingFactors": "REGS",
+        "blockLimitRegs": 12,
+        "blockLimitSharedMem": 202,
+        "blockLimitWarps": 21,
+        "blockLimitBlocks": 32,
+        "blockLimitBarriers": 2147483647,
+        "allocatedRegistersPerBlock": 5376,
+        "allocatedSharedMemPerBlock": 1152
+      },
+      "graph id": 0,
+      "graph node id": 0,
+      "channel": 0,
+      "channel_type": 1
+    },
+    "dur_us": 4.416,
+    "probe_ctas": 6
+  },
+  "router_calibration": [
+    {
+      "spin_ns": 6500,
+      "gap_us": {
+        "A0": 13.7275,
+        "A1": 9.552,
+        "A1-noS": 9.28,
+        "A1-probe": 9.632,
+        "A1-static": 9.6475
+      },
+      "median_us": 9.632
+    },
+    {
+      "spin_ns": 6018,
+      "gap_us": {
+        "A0": 12.88,
+        "A1": 9.184,
+        "A1-noS": 8.8,
+        "A1-probe": 9.088,
+        "A1-static": 9.1205
+      },
+      "median_us": 9.1205
+    }
+  ]
+}
