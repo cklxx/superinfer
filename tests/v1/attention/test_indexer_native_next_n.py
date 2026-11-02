@@ -7,7 +7,10 @@ asserts both that the architecture implements the requested `next_n` and that
 the schedule metadata was sized for the matching slot count.
 """
 
+from pathlib import Path
+
 import pytest
+import torch
 
 from vllm.platforms import current_platform
 from vllm.utils.deep_gemm import _paged_mqa_logits_schedule_slots
@@ -73,3 +76,51 @@ def test_multicast_is_sm90_only(monkeypatch, family):
     _set_arch(monkeypatch, family)
     for next_n in (1, 2, 3, 4):
         assert _paged_mqa_logits_schedule_slots(NUM_SMS, next_n) == NUM_SMS
+
+
+def test_next_n6_eligibility(monkeypatch):
+    """The one-call next_n=6 index logits arm may only see batches whose
+    flattened rows group into whole 6-token requests; anything else keeps the
+    flattened call."""
+    next_n6 = pytest.importorskip("superinfer.kernels.index_logits.next_n6")
+    monkeypatch.setattr(next_n6, "available", lambda: True)
+
+    def ok(next_n, tokens, lens, **kw):
+        flags = dict(fp4_cache=False, varlen=False, dcp=False) | kw
+        return next_n6.eligible(next_n, tokens, torch.tensor(lens), **flags)
+
+    assert ok(6, 6, [6])
+    assert ok(6, 18, [6, 0, 6])
+    assert not ok(6, 6, [5])
+    assert not ok(6, 12, [6, 3, 3])
+    assert not ok(6, 9, [6, 3])
+    assert not ok(4, 4, [4])
+    assert not ok(6, 0, [0])
+    assert not ok(6, 6, [6], fp4_cache=True)
+    assert not ok(6, 6, [6], varlen=True)
+    assert not ok(6, 6, [6], dcp=True)
+    monkeypatch.setattr(next_n6, "available", lambda: False)
+    assert not ok(6, 6, [6])
+
+
+def test_next_n6_off_by_default(monkeypatch):
+    monkeypatch.delenv("SUPERINFER_INDEX_LOGITS_NEXT_N6", raising=False)
+    assert indexer._next_n6_module() is None
+
+
+def test_next_n6_header_pin(tmp_path):
+    """The launcher instantiates DeepGEMM's kernel headers as pinned; a changed
+    byte must refuse the arm."""
+    next_n6 = pytest.importorskip("superinfer.kernels.index_logits.next_n6")
+    root = Path(__file__).parents[3] / "third_party/git/DeepGEMM/deep_gemm/include"
+    if not root.is_dir():
+        pytest.skip("third_party DeepGEMM sources not checked out")
+    assert next_n6.header_mismatches(root) == []
+    for rel in next_n6.PINNED:
+        dst = tmp_path / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes((root / rel).read_bytes())
+    assert next_n6.header_mismatches(tmp_path) == []
+    first = tmp_path / next(iter(next_n6.PINNED))
+    first.write_bytes(first.read_bytes() + b"\n")
+    assert len(next_n6.header_mismatches(tmp_path)) == 1
