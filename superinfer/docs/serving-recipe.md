@@ -159,6 +159,7 @@ PR numbers: `#4xx` are cklxx/superinfer, `amd #N` are metalopscloud/superinfer.
 | `SUPERINFER_MOE_GEMM` | Routed experts of calls with ≤ 8 tokens and ≤ 64 route slots run superinfer's kernels (W13 ring, activation, W2 ring, sum). These read Humming's packed MXFP4 weights in place; larger calls stay on Humming. Needs `superinfer`. | #460, #481 | #485 |
 | `SUPERINFER_MHC_SM90` | CuTe DSL Lamport all-reduce fused with mHC, plus mHC overlap, on SM90. | #464 | #485 |
 | `SUPERINFER_CANDIDATE_DECODE_TOPK` | Layer 20's decode candidate blocks use `top_k_per_row_decode`. | amd #8 | amd #29 |
+| `SUPERINFER_INDEX_LOGITS_NEXT_N6` | Decode index logits at k5 (6 verify rows) in one DeepGEMM SM90 call on 2-CTA clusters (3 rows a CTA) instead of 6 flattened single-row calls; bitwise equal; top-k unchanged. Builds an extension at first start (see below). Needs `superinfer`. | amd #64 (run 38) | amd #64 (run 40) |
 | `VLLM_DSPARK_POST_FORWARD_GRAPH`, `SUPERINFER_DSPARK_PREPARE_NEXT` | The DSpark post-forward graph, which also prepares the next verify step (draft-prep graph). Details below. | #439, #475 | #496 |
 
 The draft-prep graph has its own default scope instead of the SM90 rule. It is on only when all
@@ -240,9 +241,10 @@ echo "DECODE_TOPK log lines: $(grep -c 'candidate blocks via top_k_per_row_decod
 echo "draft-prep graph: $(grep -c 'Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)' "$LOG")"  # >= 1
 echo "ATTN_LAYER ranks: $(grep -l attn_back_half /proc/[0-9]*/maps 2>/dev/null | wc -l)"     # 4
 echo "MOE_GEMM ranks: $(grep -l superinfer_moe_gemm /proc/[0-9]*/maps 2>/dev/null | wc -l)"  # 4
+echo "INDEX_LOGITS_NEXT_N6 log lines: $(grep -c 'SUPERINFER_INDEX_LOGITS_NEXT_N6: 6-row logits in use' "$LOG")"  # 4
 ```
 
-The log lines print once per server, on the first TP rank only.
+The first three log lines print once per server, on the first TP rank only. The next_n = 6 line prints once on each TP rank.
 
 ## Client settings the numbers assume
 
