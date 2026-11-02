@@ -336,3 +336,19 @@ Placement is STOP as well. The question was whether the prenorm GEMM could co-re
 - So any placement or prenorm-split change that only makes Humming fast is bounded by B: **[0, 3.6] µs/layer** (MODEL from MEASURED B), below the 4.4 bar. Fewer prenorm CTAs lengthen the prenorm. More CTAs block more SMs, and Humming still ends about 10 µs after the prenorm. Neither beats B.
 
 This also weakens record 5's F1/F2 MODEL. Those rows used A's ring and tail durations, which are light-route values, so they are more optimistic than labelled; at normal routes F1 is more likely a loss. The record 5 table stays as frozen.
+
+### 2026-11-02 family close — run 31 reconciliation and N3 (fold-v2) STOP
+
+**Run 31's co-running attribution does not transfer to serving.** Run 31 Part B (record 4) measured +9.54 µs of w13_ring context from a co-running shared W13. That is 83% of its 11.52 µs total. In serving (runs 24/27, this record), the ring ends at ~50 µs in all three natural orders. Order B cuts Humming's overlap with the ring from about 11.6 µs (9.76 → 21.38) to about 3.7 µs (9.12 → 12.86), and its routes match normal. Yet B's routed end moves only −1.3 / −3.6 µs, and its paired w13_ring −0.61 / −2.38. So in serving, the co-running shared W13 costs the layer at most 3.6 µs, not 9.5 (MEASURED bound, B self-selected). The likely causes are hypotheses, not attributed:
+
+- the harness clamps its input and runs no next-layer work, which leaves a last-layer graph tail (run 31's own UNEXPLAINED caveat);
+- in serving, the mHC prenorm already holds 16 SMs, so the harness's clean co-run is not the serving one.
+
+**N3 (fold-v2): STOP (MODEL).** Folding the shared expert into the ring removes the Humming co-run, which B bounds at [0, 3.6]. It also removes the shared act/W2 co-run, which B still contains, so B alone does not cap N3. The act/W2 cost on the ring can't be identified from these traces: the ring and the shared tail (Humming end → shared W2 end, overlapping 20–32 µs of the ring) slow each other, so their overlap is not an independent variable. Instead, scale the whole-chain proxy cost by the serving/harness ratio for W13:
+
+- Run 20 proxy fork 70.8 vs no-shared 58.2 gives 12.6 µs/layer for the full shared chain. Scaled by 3.6 / 9.54, that is ≈ 4.8 µs in serving.
+- The fold still streams the shared weights inside the ring: W13 6.08 MB + W2 ≈ 3.04 MB at the run 29a marginal 3.32 TB/s is ≈ 2.75 µs.
+- Net ≈ **[−1.25, +2.0] µs/layer**. L is fold-v1's MEASURED proxy result (run 19), U is this MODEL; both are below the 4.4 bar.
+- **Reopen only if** a serving measurement shows the shared act/W2 co-run costing the routed path ≥ 3.6 µs/layer. That is what the fold needs, net of its 2.75 µs of bytes, to clear 4.4 together with B's 3.6. The cheapest such test is a diagnostic serving trace with the shared chain skipped (outputs wrong, timing only), compared with the same layers in a default trace.
+
+**The shared-W13 family is closed.** N1 (ordering), placement and N3 are STOP; N2 was STOP in #43. Records 2–5 stay as frozen.
