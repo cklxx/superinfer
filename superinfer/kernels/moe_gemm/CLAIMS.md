@@ -352,3 +352,45 @@ This also weakens record 5's F1/F2 MODEL. Those rows used A's ring and tail dura
 - **Reopen only if** a serving measurement shows the shared act/W2 co-run costing the routed path ≥ 3.6 µs/layer. That is what the fold needs, net of its 2.75 µs of bytes, to clear 4.4 together with B's 3.6. The cheapest such test is a diagnostic serving trace with the shared chain skipped (outputs wrong, timing only), compared with the same layers in a default trace.
 
 **The shared-W13 family is closed.** N1 (ordering), placement and N3 are STOP; N2 was STOP in #43. Records 2–5 stay as frozen.
+
+## 6. One pipelined expert kernel per MoE layer — PROTOTYPE-ONLY, frozen 2026-11-03 before any build
+
+**Block** (optimization-rules.md §2): routed + shared MoE layers, verify forward.
+
+- MEASURED run 27: routed chain 2754.1 µs/step, 68.85 µs/layer (work + launch gaps, `w13_ring` → `w2_sum`).
+- 112.5 MB per layer at D = 22 (MODEL), so 1.63 TB/s: 40% of 4.04 and 2.47× the bytes floor.
+- Nothing faster has been demonstrated, so the verdict is PROTOTYPE-ONLY.
+
+**Change.** One launch replaces `w13_ring`, `w13_act`, `w2_ring`, `w2_sum`, the shared branch and the add. Design in [PIPELINE.md](PIPELINE.md):
+
+- 132 one-layer persistent CTAs;
+- a dynamic per-claim queue in topological order;
+- per-expert `h_ready` flags;
+- finisher warps for the act and the top-k combine;
+- the shared expert folded in;
+- 384 threads × 152 registers, which leaves room for `mhc_pre_big_fuse` (requirement R1).
+
+**MODEL `[L, U]`**, frozen. DAG replay on run 27: `bench/dag_sim/pipeline_whatif.py`.
+
+| Reading | L | U | Inputs |
+| --- | ---: | ---: | --- |
+| Kernel X at D = 22, real fold (graded in P1) | 52.0 µs | 40.9 µs | W13 0.943, W2 0.653 µs/expert (run 29a), S1 6.047 (run 30), shared 9.124 MB; L adds tail 3 + issue 3 + `S` residency 1, U tail 1 |
+| Kernel X at D = 22, P0 MXFP4 stand-in (2 route-independent experts, 9.40 MB) | 51.4 µs | 41.0 µs | same formulas with 24 experts |
+| Step delta, fold, R1 held | −722 µs/step | −1167 µs/step | per-instance offset (68.85 − X at D̄ 22.48) |
+
+- **Pessimistic reading:** the run 18 G3 anchor gives X = 60.0 at D̄ 22.48, **−430 µs/step**. That is the outcome if the dynamic tail does no better than G3's static ranges, measured at a 9.9 µs tail.
+- **Plan on L = −722.** The −1.1 ms estimate is the U end. In-kernel publish (P4) adds about −62 and is not counted. The −170 bar is at X = 66.5 µs/layer.
+- **Required conditions** (MODEL sensitivity):
+    - the shared fold: without it the DAG gives −548 / −878, optimistic, because the DAG has no residency model;
+    - R1, big_fuse co-resident: if it is serialized, −66 / −512.
+
+**P0 pass rule** (PIPELINE.md §5: 1×H200, recorded D22 routes, real `S` co-runners, arms A0 / A1 / A1-noS / A1-probe over 20 rounds):
+
+- **HIT:** X ∈ [41.0, 51.4], and A1 beats A0 in 20/20 pairs.
+- **KILL:**
+    - paired saving < 4.4 µs/layer;
+    - either R1 reading below 95%: probe co-resident by SM id and globaltimer, or real big_fuse ending before the kernel by CUPTI;
+    - any correctness failure: FP32 oracle ≤ min(0.01, 1.10 × A0's), bitwise across replays, four mutants caught.
+- **INVALID:** a resource-gate mismatch or missing raw evidence.
+
+**Not claimed.** No kernel or measurement exists. The 4070 is used for correctness only. No e2e claim.
