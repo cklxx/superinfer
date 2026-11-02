@@ -19,6 +19,7 @@
 // copies slow the MLA's dependent index loads), copied in once its wo_a is
 // done; other GPUs read them from global (correctness only).
 
+#include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
@@ -124,6 +125,11 @@ struct Layout {
 #else
   #define BH_STAGE 1
 #endif
+// Record 8 arms: 0 off, 1 prefetch the next MoE's shared-expert weights into
+// L2 after the CTA's wo_b batch lands, 2 the same with an evict_last hint.
+#ifndef BH_L2SH
+  #define BH_L2SH 0
+#endif
 
 struct Params {
   const bf16* q;
@@ -187,6 +193,10 @@ struct Params {
   float* s_comb;
   float* s_pre;
   float* ws_s;
+#if BH_L2SH
+  const uint8_t* l2_ptr[4];
+  int64_t l2_bytes[4];
+#endif
 };
 
 __device__ __forceinline__ uint32_t smem_u32(const void* p) {
@@ -306,6 +316,39 @@ __device__ __forceinline__ void prefetch_l2(const void* src, int bytes) {
                : "memory");
 #endif
 }
+
+#if BH_L2SH
+// This CTA's 1/G slice of each tensor, in 16-B aligned pieces of <= 32 KB.
+__device__ __forceinline__ void prefetch_next_moe(const Params& p, int b,
+                                                  int G) {
+  #if BH_STAGE
+    #if BH_L2SH == 2
+  uint64_t pol;
+  asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;"
+               : "=l"(pol));
+    #endif
+    #pragma unroll 1
+  for (int i = 0; i < 4; ++i) {
+    const int64_t nb = p.l2_bytes[i];
+    const int64_t chunk = ((nb + G - 1) / G + 15) / 16 * 16;
+    const int64_t end = min(nb, (b + 1) * chunk) & ~int64_t(15);
+    #pragma unroll 1
+    for (int64_t s = b * chunk; s < end; s += 32768) {
+      const int n = int(min(int64_t(32768), end - s));
+    #if BH_L2SH == 2
+      asm volatile(
+          "cp.async.bulk.prefetch.L2.global.L2::cache_hint [%0], %1, %2;" ::"l"(
+              p.l2_ptr[i] + s),
+          "r"(n), "l"(pol)
+          : "memory");
+    #else
+      prefetch_l2(p.l2_ptr[i] + s, n);
+    #endif
+    }
+  }
+  #endif
+}
+#endif
 
 // Shared memory about to be overwritten by the async proxy.
 __device__ __forceinline__ void fence_proxy_async() {
@@ -1185,6 +1228,9 @@ __global__ void __launch_bounds__(kThreads, 1)
     if constexpr (kStage) {
       mbar_wait(&bars[1], wb_phase);
       wb_phase ^= 1;
+#if BH_L2SH
+      if (tid == 0 && j0 + G * kWbBatch >= kWbTiles) prefetch_next_moe(p, b, G);
+#endif
     }
     mark(p, 7);
     for (int k = 0; k < n; ++k) {
@@ -1231,7 +1277,7 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
          c10::optional<torch::Tensor> mhc_base,
          c10::optional<torch::Tensor> mhc_post,
          c10::optional<torch::Tensor> mhc_comb,
-         c10::optional<torch::Tensor> mhc_pre) {
+         c10::optional<torch::Tensor> mhc_pre, std::vector<torch::Tensor> l2) {
   TORCH_CHECK(T >= 1 && T <= kMaxT, "back_half: 1..8 tokens");
   TORCH_CHECK(q.has_value() != x.has_value(), "back_half: q or x");
   TORCH_CHECK(swa_cache.scalar_type() == at::kByte &&
@@ -1342,6 +1388,20 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
     p.s_comb = mhc_comb->data_ptr<float>();
     p.s_pre = mhc_pre->data_ptr<float>();
   }
+#if BH_L2SH
+  TORCH_CHECK(l2.size() <= 4, "back_half: at most 4 L2 prefetch tensors");
+  // Every CTA owns a wo_b batch, after which it issues its slice.
+  TORCH_CHECK(at::cuda::getCurrentDeviceProperties()->multiProcessorCount <=
+              kWbTiles);
+  for (size_t i = 0; i < l2.size(); ++i) {
+    TORCH_CHECK(l2[i].is_contiguous() &&
+                reinterpret_cast<uintptr_t>(l2[i].data_ptr()) % 16 == 0);
+    p.l2_ptr[i] = reinterpret_cast<const uint8_t*>(l2[i].data_ptr());
+    p.l2_bytes[i] = l2[i].numel() * l2[i].element_size();
+  }
+#else
+  TORCH_CHECK(l2.empty(), "back_half: built without BH_L2SH");
+#endif
   p.cnt = counters.data_ptr<int>();
   TORCH_CHECK(counters.numel() >= kNumCounters);
   TORCH_CHECK(out.scalar_type() == at::kBFloat16 && out.is_contiguous() &&

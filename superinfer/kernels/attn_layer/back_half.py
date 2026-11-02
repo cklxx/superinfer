@@ -51,7 +51,9 @@ MHC_CONSTANTS = (1e-20, 1e-6, 1e-6, 2.0, 20)
 
 
 @cache
-def _ext():
+def _ext(l2sh: int = 0):
+    """``l2sh`` selects a record 8 arm (CLAIMS §8): 1 or 2 prefetch the next
+    MoE's shared-expert weights into L2; 0 is production."""
     from torch.utils.cpp_extension import load
 
     build = Path(
@@ -60,7 +62,7 @@ def _ext():
     )
     build.mkdir(parents=True, exist_ok=True)
     return load(
-        name="attn_back_half",
+        name="attn_back_half" + (f"_l2sh{l2sh}" if l2sh else ""),
         sources=[str(_DIR / "back_half.cu")],
         build_directory=str(build),
         extra_cflags=["-O3", "-std=c++17"],
@@ -69,6 +71,7 @@ def _ext():
             "-std=c++17",
             "-gencode=arch=compute_90a,code=sm_90a",
             "-gencode=arch=compute_89,code=sm_89",
+            *([f"-DBH_L2SH={l2sh}"] if l2sh else []),
         ],
         verbose=os.environ.get("SUPERINFER_ATTN_VERBOSE") == "1",
     )
@@ -218,6 +221,8 @@ def launch(
     early_weights: bool = False,
     front: tuple | None = None,
     mhc_stats: tuple | None = None,
+    l2: tuple = (),
+    l2sh: int = 0,
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
     block_table, is_valid_token) or None on window-only layers. Writes and
@@ -234,7 +239,10 @@ def launch(
     hc_scale [3], hc_base [24], post [T, 4], comb [T, 16], next_pre [T, 4],
     ...) as ops/mhc.MHCStats, with ``front`` only: the launch also computes
     the next sublayer's mHC coefficients (vLLM's ``mhc_pre_delayed_overlap``
-    side work, FP32, MHC_CONSTANTS) into post / comb / next_pre."""
+    side work, FP32, MHC_CONSTANTS) into post / comb / next_pre.
+
+    ``l2`` (record 8, with ``l2sh`` 1 or 2): up to four contiguous tensors
+    each CTA prefetches its slice of into L2 once its wo_b weights land."""
     t = (q if front is None else front[0]).shape[0]
     assert 1 <= t <= MAX_TOKENS
     ws = _workspace(swa_cache.device)
@@ -244,7 +252,7 @@ def launch(
         x, wqkv, wqb, q_norm_w, kv_norm_w, eps, slot_mapping = front
         fr = (x, wqkv, wqb, q_norm_w, kv_norm_w, slot_mapping, eps)
     ms = (None,) * 7 if mhc_stats is None else tuple(mhc_stats)[:7]
-    _ext().run(
+    _ext(l2sh).run(
         q,
         swa_cache,
         swa_indices.view(t, -1),
@@ -265,6 +273,7 @@ def launch(
         early_weights,
         *fr,
         *ms,
+        list(l2),
     )
     return out
 
