@@ -1,0 +1,5 @@
+MHC_SM90 log lines: 0
+DECODE_TOPK log lines: 1
+draft-prep graph: 4
+ATTN_LAYER ranks: 4
+MOE_GEMM ranks: 4

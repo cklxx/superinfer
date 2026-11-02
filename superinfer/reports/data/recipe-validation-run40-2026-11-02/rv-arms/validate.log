@@ -1,0 +1,11 @@
+17:40:07 node: 4 x H200 (NVL), driver 580.178.04, NV pairs 12/12, non-NVLink pairs 0, 210G free
+17:40:07 RV NOTE: H200 NVL, not the recipe hardware (SXM): speed rows are reported against SXM references, not gated
+EXTRACT OK: 9 blocks (bench, client, gsm8k, longctx, overlay, serve-bench, serve-prod, switches, verify); recipe sha256 b3bee2d42ce543cd954d6eaf138095812a3f06772353f4670492cde7bd7a8dd0
+17:40:07 runtime files vs 05f649a90 (measured stack): superinfer/kernels/index_logits/bench_next_n6.py superinfer/kernels/index_logits/grade_next_n6.py superinfer/kernels/index_logits/next_n6.cu superinfer/kernels/index_logits/next_n6.py superinfer/kernels/index_logits/run_h200.sh vllm/model_executor/layers/sparse_attn_indexer.py vllm/v1/attention/backends/mla/indexer.py vllm/v1/worker/gpu/sample/sampler.py vllm/v1/worker/gpu/sample/states.py vllm/v1/worker/gpu/spec_decode/dspark/post_forward.py 
+17:40:11 overlay rc=0 4 s: ALIGN-NODE PASS;
+17:44:01 serve-bench ready in 230 s (56 min left)
+17:59:41 n6:bench rc=0 940 s: AIPERF-EXPORT PASS: 113 request keys; manifest=/workspace/bench/aiperf_exports.json;SYNTHETIC-GATE tok/s/user p50=370.7 avg=360.7;
+18:02:20 serve-prod ready in 140 s (37 min left)
+18:04:00 n6:gsm8k rc=0 100 s: Q1-RUN defaults accuracy=0.9920 invalid=0 n=250;
+18:05:43 n6:longctx rc=0 103 s: LONGCTX-RUN defaults accuracy=0.9974 invalid=1 n=384 tokens/line=13.60 32768:1.000/11s 131072:1.000/19s 262144:1.000/32s 307200:0.990/37s;
+18:06:01 RV DONE rc=0: RV-ARMS PASS (1 arms); pull /workspace/out/rv-arms (PULL_SHA256SUMS covers every file but itself)

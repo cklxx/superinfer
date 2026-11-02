@@ -22,6 +22,7 @@ All runs: Vast.ai 4xH200 SXM nodes with an NV18 all-to-all topology, driver 595.
 | Synthetic gate | defaults before amd #29 | 431.6 / 431.0 / 430.0 | 3.51 | MEASURED, runs 27 / 23 / 24 |
 | Real agent trace | defaults, runtime 05f649a90 | **464.2** | 3.86 | MEASURED, run 29 (2026-11-02), 862 requests |
 | Real sampling on cc-traces | defaults of 10-31, before amd #29 | 381.7 | 3.48 | MEASURED, run 21 |
+| Synthetic gate, **4×H200 NVL** | defaults, runtime 9cecfec20 (05f649a90 + #60 + #64 off) | 368.9 (avg 359.9) | 3.51 | MEASURED, run 40 (2026-11-02); not the recipe hardware, see [Requirements](#requirements) |
 
 How each load is defined:
 
@@ -42,10 +43,12 @@ Accuracy:
 | gsm8k, 250 questions, 5-shot, T=0 | no speculation | 0.980 | MEASURED, run 23, stack fd4494dc6 |
 | gsm8k, 250 questions, 5-shot, T=0 | DSpark k=5, standard rejection, concurrency 1 | 0.984 / 0.984 / 0.980 | MEASURED, run 19 |
 | Long-context key retrieval, 384 items at 32K / 128K / 256K / 300K tokens | no speculation | 0.9974 (1.000 / 1.000 / 1.000 / 0.990) | MEASURED, runs 23 and 24 |
+| gsm8k, 250 questions, 5-shot, T=0 | production server, runtime 9cecfec20 | 0.992 (248 / 250) | MEASURED, run 40, 4×H200 NVL |
+| Long-context key retrieval, 384 items | production server, runtime 9cecfec20 | 0.9974 (383 / 384; 96 / 96 / 96 / 95) | MEASURED, run 40, 4×H200 NVL |
 
-Both accuracy rows were measured on branch stacks whose superinfer paths were the defaults of
-their day. Runtime 05f649a90 itself has no accuracy result yet; the validation run below is its
-first gate.
+The first three rows were measured on branch stacks whose superinfer paths were the defaults of
+their day. Run 40 is the first gate on the shipped runtime: 05f649a90 plus amd #60 and amd #64
+(default-off), [report](../reports/recipe-validation-run40-2026-11-02.md).
 
 ## Requirements
 
@@ -54,6 +57,13 @@ first gate.
     - Other GPUs, UNVERIFIED:
         - **Off SM90** (e.g. B200), every superinfer switch is off, so you get stock vLLM.
         - **H100 SXM** turns the kernel paths on, but the draft-prep graph's default needs "H200" in the device name, so it stays off. Not measured.
+    - **NVLink multicast (NVSwitch) is required** for the fused all-reduce + mHC (`SUPERINFER_MHC_SM90`) and for the stock FlashInfer mnnvl all-reduce.
+        - **4×H200 NVL** with NVLink bridges (NV6 between every pair, no NVSwitch) has no multicast. Every server logs `symmetric memory multicast operations are not supported`, and both paths stay off. Serving is still correct.
+        - MEASURED on run 40: 368.9 tok/s per user, −14.5% vs SXM. MODEL attribution:
+            - up to 9.8 points from the 1785 vs 1980 MHz SM clock;
+            - 2.5 points from the fused all-reduce + mHC;
+            - the rest unattributed.
+        - If any pair shows SYS or PHB (pairs-only NVL), the validation pack refuses the node.
 - **Host:** x86_64, Docker with the NVIDIA container toolkit, internet access to Hugging Face and Docker Hub.
 - **Disk:** about 600 GB free. The weights at the pinned revision used 479 GiB on a weights volume (MEASURED, run 21); the image is 9.2 GB compressed.
 - **Repo access:** to build the overlay. Nodes do not need git.
@@ -301,6 +311,13 @@ applies them.
 | Long context, production server | ≥ 381 / 384 (0.992) overall, ≥ 94 / 96 at each length, ≤ 2 invalid | Reference 383 / 384 with 1 invalid |
 | Paths live | `ALIGN-NODE PASS`; every `SWITCH` True except `BACK_HALF`; the verify block at its expected counts | — |
 
+On **H200 NVL**, which is not the recipe hardware:
+
+- the synthetic gate p50 is reported, not gated;
+- `MHC_SM90 log lines` is 0, which is expected when the server logs the multicast-unsupported warning;
+- `q1_gsm8k.sh` refuses its arms for the same reason (`mhc_all_reduce_log=0`);
+- the accuracy bounds apply unchanged (run 40: 248 / 250 and 383 / 384).
+
 ## Known limits
 
 - **Batch 1.** The kernels and the draft-prep graph are tuned for and measured at concurrency 1.
@@ -311,3 +328,4 @@ applies them.
 - **Temperature:** see the client settings section above.
 - **Fixed model and shape.** Only DeepSeek-V4.1-Flash at revision 314113f8, TP4, DSpark k=5, and FULL decode CUDA graphs. Any other configuration silently drops the draft-prep graph (it logs a warning) or the kernel paths.
 - **Synthetic speed:** the synthetic gate measures speed only; correctness comes from the accuracy gates.
+- **NVLink multicast:** without NVSwitch (H200 NVL, PCIe), the fused all-reduce + mHC and FlashInfer's mnnvl all-reduce are off; see [Requirements](#requirements).

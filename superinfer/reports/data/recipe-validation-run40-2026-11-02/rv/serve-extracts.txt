@@ -1,0 +1,189 @@
+## serve-bench.log
+WARNING 11-02 16:35:45 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 16:35:45 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 16:35:45 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 16:35:45 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+INFO 11-02 16:35:45 [cuda_communicator.py:353] Using ['FLASHINFER', 'CUSTOM', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+INFO 11-02 16:35:46 [cuda_communicator.py:353] Using ['PYNCCL'] all-reduce backends (in dispatch order) for group 'ep:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+WARNING 11-02 16:40:33 [flashinfer_all_reduce.py:108] Failed to initialize FlashInfer All Reduce workspace: [SymmDeviceMemory] Device does not support multicasting.. This is expected on GPUs without NVSwitch (e.g., NVLink bridge-only or PCIe topologies).
+WARNING 11-02 16:40:33 [flashinfer_all_reduce.py:228] FlashInfer mnnvl allreduce workspace unavailable (likely no NVSwitch multicast support); falling back to trtllm backend for single node.
+INFO 11-02 16:41:45 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 16:41:45 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 16:41:45 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 16:41:45 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 16:41:45 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 16:41:45 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 16:41:45 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 16:41:45 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+WARNING 11-02 16:44:31 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _block_scores_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 16:44:31 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _store_candidates_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 16:44:31 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _candidate_flags_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 16:44:31 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _mask_candidates_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+INFO 11-02 16:44:31 [post_forward.py:820] DSpark post-forward graph: 0 replays, 0 prepared steps, stock steps by reason {'prefill': 4, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1}, 0 temperature-variant replays
+WARNING 11-02 16:44:45 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _compute_local_logits_stats_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 16:44:45 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _rejection_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 16:44:45 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _resample_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+INFO 11-02 16:44:45 [post_forward.py:1187] Captured DSpark post-forward graph, +-5580.0 MiB reserved
+INFO 11-02 16:44:45 [post_forward.py:1187] Captured DSpark post-forward graph, +-5578.0 MiB reserved
+INFO 11-02 16:44:45 [post_forward.py:1187] Captured DSpark post-forward graph, +-5578.0 MiB reserved
+INFO 11-02 16:44:45 [post_forward.py:1187] Captured DSpark post-forward graph, +-5578.0 MiB reserved
+INFO 11-02 16:45:33 [post_forward.py:820] DSpark post-forward graph: 955 replays, 845 prepared steps, stock steps by reason {'prefill': 96, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 105, 'prepare:requests': 5}, 0 temperature-variant replays
+INFO 11-02 16:46:35 [post_forward.py:820] DSpark post-forward graph: 3174 replays, 2815 prepared steps, stock steps by reason {'prefill': 102, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 348, 'prepare:requests': 11}, 0 temperature-variant replays
+INFO 11-02 16:47:35 [post_forward.py:820] DSpark post-forward graph: 4279 replays, 3789 prepared steps, stock steps by reason {'prefill': 113, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 470, 'prepare:requests': 19}, 0 temperature-variant replays
+INFO 11-02 16:48:44 [post_forward.py:820] DSpark post-forward graph: 4717 replays, 4170 prepared steps, stock steps by reason {'prefill': 123, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 520, 'prepare:requests': 27}, 0 temperature-variant replays
+INFO 11-02 16:49:44 [post_forward.py:820] DSpark post-forward graph: 7183 replays, 6360 prepared steps, stock steps by reason {'prefill': 129, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 790, 'prepare:requests': 32}, 0 temperature-variant replays
+INFO 11-02 16:50:52 [post_forward.py:820] DSpark post-forward graph: 8869 replays, 7854 prepared steps, stock steps by reason {'prefill': 150, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 976, 'prepare:requests': 39}, 0 temperature-variant replays
+INFO 11-02 16:51:52 [post_forward.py:820] DSpark post-forward graph: 9584 replays, 8482 prepared steps, stock steps by reason {'prefill': 160, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 1054, 'prepare:requests': 48}, 0 temperature-variant replays
+INFO 11-02 16:52:53 [post_forward.py:820] DSpark post-forward graph: 12968 replays, 11484 prepared steps, stock steps by reason {'prefill': 173, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 1424, 'prepare:requests': 60}, 0 temperature-variant replays
+INFO 11-02 16:53:57 [post_forward.py:820] DSpark post-forward graph: 15212 replays, 13471 prepared steps, stock steps by reason {'prefill': 199, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 1670, 'prepare:requests': 71}, 0 temperature-variant replays
+INFO 11-02 16:54:58 [post_forward.py:820] DSpark post-forward graph: 17531 replays, 15531 prepared steps, stock steps by reason {'prefill': 237, 'num_reqs': 898, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 1922, 'prepare:requests': 78}, 0 temperature-variant replays
+INFO 11-02 16:55:58 [post_forward.py:820] DSpark post-forward graph: 19183 replays, 16993 prepared steps, stock steps by reason {'prefill': 254, 'num_reqs': 898, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 2103, 'prepare:requests': 86}, 0 temperature-variant replays
+INFO 11-02 16:57:06 [post_forward.py:820] DSpark post-forward graph: 21373 replays, 18935 prepared steps, stock steps by reason {'prefill': 268, 'num_reqs': 898, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 2342, 'prepare:requests': 96}, 0 temperature-variant replays
+INFO 11-02 16:58:07 [post_forward.py:820] DSpark post-forward graph: 23014 replays, 20390 prepared steps, stock steps by reason {'prefill': 283, 'num_reqs': 898, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 2522, 'prepare:requests': 102}, 0 temperature-variant replays
+INFO 11-02 16:59:09 [post_forward.py:820] DSpark post-forward graph: 25764 replays, 22834 prepared steps, stock steps by reason {'prefill': 315, 'num_reqs': 898, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 2824, 'prepare:requests': 106}, 0 temperature-variant replays
+## serve-prod.log
+WARNING 11-02 17:00:42 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:00:42 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:00:42 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:00:42 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+INFO 11-02 17:00:42 [cuda_communicator.py:353] Using ['FLASHINFER', 'CUSTOM', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+INFO 11-02 17:00:43 [cuda_communicator.py:353] Using ['PYNCCL'] all-reduce backends (in dispatch order) for group 'ep:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+WARNING 11-02 17:01:40 [flashinfer_all_reduce.py:108] Failed to initialize FlashInfer All Reduce workspace: [SymmDeviceMemory] Device does not support multicasting.. This is expected on GPUs without NVSwitch (e.g., NVLink bridge-only or PCIe topologies).
+WARNING 11-02 17:01:40 [flashinfer_all_reduce.py:228] FlashInfer mnnvl allreduce workspace unavailable (likely no NVSwitch multicast support); falling back to trtllm backend for single node.
+INFO 11-02 17:01:47 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:01:47 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:01:47 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:01:47 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:01:47 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:01:47 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:01:47 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:01:47 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+WARNING 11-02 17:02:01 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _block_scores_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:02:01 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _store_candidates_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:02:01 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _candidate_flags_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:02:01 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _mask_candidates_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:02:01 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _compute_local_logits_stats_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:02:01 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _rejection_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:02:01 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _resample_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+INFO 11-02 17:02:01 [post_forward.py:1187] Captured DSpark post-forward graph, +-118.0 MiB reserved
+INFO 11-02 17:02:01 [post_forward.py:1187] Captured DSpark post-forward graph, +-118.0 MiB reserved
+INFO 11-02 17:02:01 [post_forward.py:1187] Captured DSpark post-forward graph, +-118.0 MiB reserved
+INFO 11-02 17:02:01 [post_forward.py:1187] Captured DSpark post-forward graph, +-118.0 MiB reserved
+INFO 11-02 17:02:47 [post_forward.py:820] DSpark post-forward graph: 4162 replays, 3484 prepared steps, stock steps by reason {'prefill': 127, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 554, 'prepare:requests': 123}, 0 temperature-variant replays
+INFO 11-02 17:03:47 [post_forward.py:820] DSpark post-forward graph: 8765 replays, 7285 prepared steps, stock steps by reason {'prefill': 332, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 1166, 'prepare:requests': 314}, 0 temperature-variant replays
+INFO 11-02 17:04:47 [post_forward.py:820] DSpark post-forward graph: 9389 replays, 7557 prepared steps, stock steps by reason {'prefill': 770, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 1294, 'prepare:requests': 538}, 0 temperature-variant replays
+WARNING 11-02 17:05:24 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _prepare_dflash_inputs_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:05:38 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _gumbel_sample_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+INFO 11-02 17:05:38 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-5580.0 MiB reserved
+INFO 11-02 17:05:38 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-5578.0 MiB reserved
+INFO 11-02 17:05:38 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-5578.0 MiB reserved
+INFO 11-02 17:05:38 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-5578.0 MiB reserved
+INFO 11-02 17:05:47 [post_forward.py:820] DSpark post-forward graph: 11822 replays, 9521 prepared steps, stock steps by reason {'prefill': 1033, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 1617, 'prepare:requests': 683}, 915 temperature-variant replays
+INFO 11-02 17:06:47 [post_forward.py:820] DSpark post-forward graph: 17530 replays, 14349 prepared steps, stock steps by reason {'prefill': 1169, 'num_reqs': 3, 'logits_processing': 1, 'num_tokens': 1, 'prepare:blocks': 2361, 'prepare:requests': 819}, 5475 temperature-variant replays
+## temp/serve-off.log
+WARNING 11-02 17:07:50 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:07:50 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:07:50 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:07:50 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+INFO 11-02 17:07:51 [cuda_communicator.py:353] Using ['FLASHINFER', 'CUSTOM', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+INFO 11-02 17:07:51 [cuda_communicator.py:353] Using ['PYNCCL'] all-reduce backends (in dispatch order) for group 'ep:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+WARNING 11-02 17:08:47 [flashinfer_all_reduce.py:108] Failed to initialize FlashInfer All Reduce workspace: [SymmDeviceMemory] Device does not support multicasting.. This is expected on GPUs without NVSwitch (e.g., NVLink bridge-only or PCIe topologies).
+WARNING 11-02 17:08:47 [flashinfer_all_reduce.py:228] FlashInfer mnnvl allreduce workspace unavailable (likely no NVSwitch multicast support); falling back to trtllm backend for single node.
+INFO 11-02 17:08:54 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:08:54 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:08:54 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:08:54 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:08:54 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:08:54 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:08:54 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:08:54 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+WARNING 11-02 17:09:06 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _block_scores_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:09:06 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _store_candidates_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:09:06 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _candidate_flags_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:09:06 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _mask_candidates_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:09:06 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _prepare_dflash_inputs_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:09:06 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _compute_local_logits_stats_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:09:06 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _rejection_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:09:06 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _resample_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+INFO 11-02 17:09:06 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+INFO 11-02 17:09:06 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+INFO 11-02 17:09:06 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+INFO 11-02 17:09:06 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+WARNING 11-02 17:09:21 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _gumbel_sample_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+INFO 11-02 17:09:54 [post_forward.py:820] DSpark post-forward graph: 2502 replays, 2147 prepared steps, stock steps by reason {'prefill': 103, 'num_reqs': 3, 'logits_processing': 2073, 'num_tokens': 1, 'prepare:blocks': 305, 'prepare:requests': 49}, 0 temperature-variant replays
+## temp/serve-s2.log
+WARNING 11-02 17:11:36 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:11:36 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:11:36 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:11:36 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+INFO 11-02 17:11:37 [cuda_communicator.py:353] Using ['FLASHINFER', 'CUSTOM', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+INFO 11-02 17:11:37 [cuda_communicator.py:353] Using ['PYNCCL'] all-reduce backends (in dispatch order) for group 'ep:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+WARNING 11-02 17:12:33 [flashinfer_all_reduce.py:108] Failed to initialize FlashInfer All Reduce workspace: [SymmDeviceMemory] Device does not support multicasting.. This is expected on GPUs without NVSwitch (e.g., NVLink bridge-only or PCIe topologies).
+WARNING 11-02 17:12:33 [flashinfer_all_reduce.py:228] FlashInfer mnnvl allreduce workspace unavailable (likely no NVSwitch multicast support); falling back to trtllm backend for single node.
+INFO 11-02 17:12:41 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:12:41 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:12:41 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:12:41 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:12:41 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:12:41 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:12:41 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:12:41 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+WARNING 11-02 17:12:52 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _block_scores_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:12:52 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _store_candidates_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:12:52 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _candidate_flags_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:12:52 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _mask_candidates_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:12:53 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _prepare_dflash_inputs_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:12:53 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _compute_local_logits_stats_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:12:53 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _rejection_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:12:53 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _resample_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+INFO 11-02 17:12:53 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+INFO 11-02 17:12:53 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+INFO 11-02 17:12:53 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+INFO 11-02 17:12:53 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+INFO 11-02 17:12:54 [post_forward.py:867] DSpark A/B PASS: 20 steps, 16 prepared steps (failed []), 339 storages (3060371652 bytes), noise ['input_buffers.input_ids', 'outputs', 'req_states.draft_tokens', 'speculator.draft_logits', 'speculator.draft_tokens', 'speculator.hidden_states'], graph-only steps [(2, ['outputs', 'input_buffers.input_ids', 'req_states.draft_tokens', 'speculator.draft_logits
+INFO 11-02 17:12:54 [post_forward.py:867] DSpark A/B PASS: 20 steps, 16 prepared steps (failed []), 339 storages (3060371652 bytes), noise ['input_buffers.input_ids', 'outputs', 'req_states.draft_tokens', 'speculator.draft_logits', 'speculator.draft_tokens', 'speculator.hidden_states'], graph-only steps [(2, ['outputs', 'input_buffers.input_ids', 'req_states.draft_tokens', 'speculator.draft_logits
+INFO 11-02 17:12:54 [post_forward.py:867] DSpark A/B PASS: 20 steps, 16 prepared steps (failed []), 339 storages (3060371652 bytes), noise ['input_buffers.input_ids', 'outputs', 'req_states.draft_tokens', 'speculator.draft_logits', 'speculator.draft_tokens', 'speculator.hidden_states'], graph-only steps [(2, ['outputs', 'input_buffers.input_ids', 'req_states.draft_tokens', 'speculator.draft_logits
+INFO 11-02 17:12:54 [post_forward.py:867] DSpark A/B PASS: 20 steps, 16 prepared steps (failed []), 339 storages (3060371652 bytes), noise ['input_buffers.input_ids', 'outputs', 'req_states.draft_tokens', 'speculator.draft_logits', 'speculator.draft_tokens', 'speculator.hidden_states'], graph-only steps [(2, ['outputs', 'input_buffers.input_ids', 'req_states.draft_tokens', 'speculator.draft_logits
+WARNING 11-02 17:12:54 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _gumbel_sample_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+INFO 11-02 17:12:55 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-6426.0 MiB reserved
+INFO 11-02 17:12:55 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-6426.0 MiB reserved
+INFO 11-02 17:12:55 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-6428.0 MiB reserved
+INFO 11-02 17:12:55 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-6426.0 MiB reserved
+## temp/serve-swap.log
+WARNING 11-02 17:13:52 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:13:52 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:13:52 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+WARNING 11-02 17:13:52 [symm_mem.py:107] SymmMemCommunicator: symmetric memory multicast operations are not supported.
+INFO 11-02 17:13:52 [cuda_communicator.py:353] Using ['FLASHINFER', 'CUSTOM', 'PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+INFO 11-02 17:13:52 [cuda_communicator.py:353] Using ['PYNCCL'] all-reduce backends (in dispatch order) for group 'ep:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+WARNING 11-02 17:14:51 [flashinfer_all_reduce.py:108] Failed to initialize FlashInfer All Reduce workspace: [SymmDeviceMemory] Device does not support multicasting.. This is expected on GPUs without NVSwitch (e.g., NVLink bridge-only or PCIe topologies).
+WARNING 11-02 17:14:51 [flashinfer_all_reduce.py:228] FlashInfer mnnvl allreduce workspace unavailable (likely no NVSwitch multicast support); falling back to trtllm backend for single node.
+INFO 11-02 17:14:59 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:14:59 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:14:59 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:14:59 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:14:59 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:14:59 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+INFO 11-02 17:14:59 [post_forward.py:259] Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)
+INFO 11-02 17:14:59 [post_forward.py:309] DSpark post-forward graph prepares the next verify step
+WARNING 11-02 17:15:17 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _block_scores_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:15:17 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _store_candidates_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:15:17 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _candidate_flags_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:15:17 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _mask_candidates_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:15:17 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _prepare_dflash_inputs_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:15:17 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _compute_local_logits_stats_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:15:17 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _rejection_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+WARNING 11-02 17:15:17 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _resample_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+INFO 11-02 17:15:17 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+INFO 11-02 17:15:17 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+INFO 11-02 17:15:17 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+INFO 11-02 17:15:17 [post_forward.py:1187] Captured DSpark post-forward graph, +52.0 MiB reserved
+INFO 11-02 17:15:20 [post_forward.py:867] DSpark A/B PASS: 45 steps, 37 prepared steps (failed []), 339 storages (3060371652 bytes), noise ['input_buffers.input_ids', 'outputs', 'req_states.draft_tokens', 'speculator.draft_logits', 'speculator.draft_tokens', 'speculator.hidden_states'], graph-only steps [] (outside the draft chain [], repeat-only 2), GPU ms stock 1.277 graph 1.161, excluded 5, dra
+INFO 11-02 17:15:20 [post_forward.py:867] DSpark A/B PASS: 45 steps, 37 prepared steps (failed []), 339 storages (3060371652 bytes), noise ['input_buffers.input_ids', 'outputs', 'req_states.draft_tokens', 'speculator.draft_logits', 'speculator.draft_tokens', 'speculator.hidden_states'], graph-only steps [] (outside the draft chain [], repeat-only 2), GPU ms stock 1.285 graph 1.179, excluded 5, dra
+INFO 11-02 17:15:20 [post_forward.py:867] DSpark A/B PASS: 45 steps, 37 prepared steps (failed []), 339 storages (3060371652 bytes), noise ['input_buffers.input_ids', 'outputs', 'req_states.draft_tokens', 'speculator.draft_logits', 'speculator.draft_tokens', 'speculator.hidden_states'], graph-only steps [] (outside the draft chain [], repeat-only 2), GPU ms stock 1.417 graph 1.408, excluded 5, dra
+INFO 11-02 17:15:20 [post_forward.py:867] DSpark A/B PASS: 45 steps, 37 prepared steps (failed []), 339 storages (3060371652 bytes), noise ['input_buffers.input_ids', 'outputs', 'req_states.draft_tokens', 'speculator.draft_logits', 'speculator.draft_tokens', 'speculator.hidden_states'], graph-only steps [] (outside the draft chain [], repeat-only 2), GPU ms stock 1.532 graph 1.600, excluded 5, dra
+WARNING 11-02 17:15:21 [jit_monitor.py:140] Triton kernel JIT compilation during inference: _gumbel_sample_kernel. This causes a latency spike; consider extending warmup to cover this shape/config.
+INFO 11-02 17:15:21 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-6426.0 MiB reserved
+INFO 11-02 17:15:21 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-6426.0 MiB reserved
+INFO 11-02 17:15:21 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-6426.0 MiB reserved
+INFO 11-02 17:15:21 [post_forward.py:1187] Captured DSpark post-forward graph (temperature variant), +-6426.0 MiB reserved

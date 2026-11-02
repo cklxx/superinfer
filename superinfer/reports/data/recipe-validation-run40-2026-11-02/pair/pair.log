@@ -1,0 +1,10 @@
+16:34:40 pristine vLLM copied; dist-packages fingerprint bf5e43091f1d2b61fb686b8e8c52c7b63955e05b9a4937ef434256629d9fc471; 314 min to cap
+16:34:40 prefetch armed (starts after rv's client block)
+17:20:19 PHASE rv rc=1 2739 s (cap 7800 s): 17:20:19 RV DONE rc=1: RECIPE-VALIDATION FAIL (21/23 checks); pull /workspace/out/rv (PULL_SHA256SUMS covers every file but itself)
+17:20:20 between: restored global vLLM, fingerprint equal, rv outputs 75c2fcc2220f9d5552dc202b1a290957151dfcb8a882d2131a34d5c2e9870b48
+17:20:20 weights rc=0 before gemm
+17:40:05 PHASE gemm rc=0 1185 s (cap 9000 s): 17:40:05 SUMMARY GEMM INVALID: tok/s p50/chunk-gap p50 A1 368.9/9.44ms B1 - B2 - A2 369.4/9.44ms C -; paired B/A -; LIVE NO DATA; gsm8k NO DATA
+17:40:05 gemm summary: GEMM INVALID: tok/s p50/chunk-gap p50 A1 368.9/9.44ms B1 - B2 - A2 369.4/9.44ms C -; paired B/A -; LIVE NO DATA; gsm8k NO DATA
+18:06:01 PHASE rv-arms rc=0 1555 s (cap 3900 s): 18:06:01 RV DONE rc=0: RV-ARMS PASS (1 arms); pull /workspace/out/rv-arms (PULL_SHA256SUMS covers every file but itself)
+18:06:07 prefetch rc 2
+18:06:07 BATCH DONE rv rc=1 (RECIPE-VALIDATION FAIL (21/23 checks)) gemm rc=0 arms rc=0 (RV-ARMS PASS (1 arms)); pull /workspace/out
