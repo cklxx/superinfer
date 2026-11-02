@@ -1,0 +1,6 @@
+sbdn.sqlite normal n=8968 prenorm 1.25->9.63 humming 1.47->21.38 topk 4.99->9.15 ring 9.76->50.11 routed_end 77.34 shared_end 47.57
+sbdn.sqlite A n=187 prenorm 1.25->9.73 humming 3.01->12.8 topk 5.22->17.34 ring 17.82->49.92 routed_end 73.09 shared_end 196.35
+sbdn.sqlite B n=240 prenorm 4.06->24.43 humming 2.34->12.86 topk 4.38->8.59 ring 9.12->50.96 routed_end 76.0 shared_end 45.65
+capture.sqlite normal n=4043 prenorm 1.25->9.7 humming 1.47->21.44 topk 5.02->9.15 ring 9.73->50.85 routed_end 78.69 shared_end 48.29
+capture.sqlite A n=76 prenorm 1.18->9.5 humming 2.78->12.38 topk 5.06->16.4 ring 16.94->49.63 routed_end 73.79 shared_end 194.46
+capture.sqlite B n=108 prenorm 4.0->23.79 humming 2.24->12.86 topk 4.29->8.24 ring 8.74->48.8 routed_end 72.93 shared_end 43.82

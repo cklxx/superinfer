@@ -1,0 +1,64 @@
+capture.sqlite | normal: prenorm beside Humming n=4043
+   hum_dur       median  19.94  p10  18.53  p90  22.14
+   prenorm_dur   median   8.42  p10   8.10  p90   8.80
+   topk_dur      median   4.10  p10   3.84  p90   4.45
+   routes_ready  median   9.15  p10   8.70  p90  10.05
+   hum_end       median  21.44  p10  20.00  p90  24.06
+   ring_end      median  50.85  p10  45.76  p90  56.32
+   routed_end    median  78.69  p10  69.79  p90  88.96
+capture.sqlite | A: prenorm, Humming, then top-k n=76
+   hum_dur       median   9.60  p10   9.38  p90   9.86
+   prenorm_dur   median   8.32  p10   8.10  p90   8.54
+   topk_dur      median  11.36  p10  10.88  p90  12.22
+   routes_ready  median  16.40  p10  15.87  p90  17.31
+   hum_end       median  12.38  p10  12.19  p90  12.74
+   ring_end      median  49.63  p10  46.82  p90  52.67
+   routed_end    median  73.79  p10  70.02  p90  79.62
+capture.sqlite | B: prenorm after Humming n=108
+   hum_dur       median  10.61  p10   9.76  p90  11.49
+   prenorm_dur   median  19.95  p10  16.00  p90  20.99
+   topk_dur      median   3.94  p10   3.65  p90  12.51
+   routes_ready  median   8.24  p10   7.78  p90  17.22
+   hum_end       median  12.86  p10  12.16  p90  13.76
+   ring_end      median  48.80  p10  46.11  p90  52.51
+   routed_end    median  72.93  p10  69.25  p90  79.74
+capture.sqlite | other n=56
+   hum_dur       median  10.56  p10   9.44  p90  12.67
+   prenorm_dur   median   8.43  p10   8.13  p90   9.82
+   topk_dur      median   5.09  p10   3.97  p90   6.98
+   routes_ready  median   8.93  p10   8.22  p90  12.06
+   hum_end       median  13.22  p10  12.22  p90  16.70
+   ring_end      median  45.41  p10  40.42  p90  50.11
+   routed_end    median  72.54  p10  64.35  p90  83.30
+sbdn.sqlite | normal: prenorm beside Humming n=8968
+   hum_dur       median  19.90  p10  18.43  p90  22.08
+   prenorm_dur   median   8.35  p10   8.03  p90   8.80
+   topk_dur      median   4.13  p10   3.84  p90   4.51
+   routes_ready  median   9.15  p10   8.70  p90  10.11
+   hum_end       median  21.38  p10  19.90  p90  23.97
+   ring_end      median  50.11  p10  45.28  p90  55.84
+   routed_end    median  77.34  p10  69.15  p90  88.03
+sbdn.sqlite | A: prenorm, Humming, then top-k n=187
+   hum_dur       median   9.76  p10   9.57  p90  10.37
+   prenorm_dur   median   8.45  p10   8.19  p90   8.77
+   topk_dur      median  12.06  p10  11.33  p90  13.12
+   routes_ready  median  17.34  p10  16.48  p90  18.53
+   hum_end       median  12.80  p10  12.48  p90  13.54
+   ring_end      median  49.92  p10  46.66  p90  53.28
+   routed_end    median  73.09  p10  68.64  p90  78.59
+sbdn.sqlite | B: prenorm after Humming n=240
+   hum_dur       median  10.50  p10   9.86  p90  11.62
+   prenorm_dur   median  20.40  p10  16.48  p90  21.57
+   topk_dur      median   4.26  p10   3.78  p90  12.64
+   routes_ready  median   8.59  p10   8.06  p90  17.34
+   hum_end       median  12.86  p10  12.26  p90  13.95
+   ring_end      median  50.96  p10  47.42  p90  54.30
+   routed_end    median  76.00  p10  69.60  p90  83.14
+sbdn.sqlite | other n=123
+   hum_dur       median  11.65  p10   9.66  p90  12.99
+   prenorm_dur   median   8.51  p10   8.06  p90  10.05
+   topk_dur      median   4.90  p10   4.13  p90   7.04
+   routes_ready  median   9.02  p10   8.10  p90  12.10
+   hum_end       median  14.50  p10  12.45  p90  17.06
+   ring_end      median  45.47  p10  39.42  p90  51.42
+   routed_end    median  73.73  p10  63.97  p90  84.70

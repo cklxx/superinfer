@@ -1,0 +1,68 @@
+{
+ "capture.sqlite mode A": {
+  "n": 76,
+  "ring_end_minus_same_layer_normal": [
+   -4.09,
+   -7.73,
+   1.09
+  ],
+  "routed_end_minus_same_layer_normal": [
+   -10.85,
+   -17.6,
+   0.67
+  ]
+ },
+ "capture.sqlite mode B": {
+  "n": 108,
+  "ring_end_minus_same_layer_normal": [
+   -0.22,
+   -8.13,
+   4.29
+  ],
+  "routed_end_minus_same_layer_normal": [
+   -3.57,
+   -17.41,
+   4.08
+  ]
+ },
+ "capture.sqlite layers per step (mode of counts)": [
+  [
+   27,
+   150
+  ]
+ ],
+ "capture.sqlite max layer index": 39,
+ "sbdn.sqlite mode A": {
+  "n": 187,
+  "ring_end_minus_same_layer_normal": [
+   -2.02,
+   -6.34,
+   2.34
+  ],
+  "routed_end_minus_same_layer_normal": [
+   -8.06,
+   -15.49,
+   0.9
+  ]
+ },
+ "sbdn.sqlite mode B": {
+  "n": 240,
+  "ring_end_minus_same_layer_normal": [
+   1.1,
+   -4.86,
+   5.18
+  ],
+  "routed_end_minus_same_layer_normal": [
+   -1.25,
+   -12.46,
+   6.78
+  ]
+ },
+ "sbdn.sqlite layers per step (mode of counts)": [
+  [
+   60,
+   149
+  ]
+ ],
+ "sbdn.sqlite max layer index": 39
+}
