@@ -1,0 +1,23 @@
+16:34:41 node: 4 x H200 (NVL), driver 580.178.04, NV pairs 12/12, non-NVLink pairs 0, 223G free
+16:34:41 RV NOTE: H200 NVL, not the recipe hardware (SXM): speed rows are reported against SXM references, not gated
+EXTRACT OK: 9 blocks (bench, client, gsm8k, longctx, overlay, serve-bench, serve-prod, switches, verify); recipe sha256 b3bee2d42ce543cd954d6eaf138095812a3f06772353f4670492cde7bd7a8dd0
+16:34:41 runtime files vs 05f649a90 (measured stack): superinfer/kernels/index_logits/bench_next_n6.py superinfer/kernels/index_logits/grade_next_n6.py superinfer/kernels/index_logits/next_n6.cu superinfer/kernels/index_logits/next_n6.py superinfer/kernels/index_logits/run_h200.sh vllm/model_executor/layers/sparse_attn_indexer.py vllm/v1/attention/backends/mla/indexer.py vllm/v1/worker/gpu/sample/sampler.py vllm/v1/worker/gpu/sample/states.py vllm/v1/worker/gpu/spec_decode/dspark/post_forward.py 
+16:34:44 overlay rc=0 3 s: ALIGN-NODE PASS;
+16:34:47 client rc=0 3 s: 
+16:34:55 switches rc=0 8 s: SWITCH LAYER=True;SWITCH MHC_STATS=True;SWITCH BACK_HALF=False;SWITCH SHARE_MLA_PLAN=True;SWITCH SUPERINFER_MOE_GEMM=True;SWITCH MHC_SM90=True;SWITCH DECODE_TOPK=True;
+16:42:25 serve-bench ready in 450 s (117 min left)
+16:59:49 bench rc=0 1044 s: AIPERF-EXPORT PASS: 112 request keys; manifest=/workspace/bench/aiperf_exports.json;SYNTHETIC-GATE tok/s/user p50=368.9 avg=359.9;
+16:59:49 verify rc=0 0 s: MHC_SM90 log lines: 0;DECODE_TOPK log lines: 1;draft-prep graph: 4;ATTN_LAYER ranks: 4;MOE_GEMM ranks: 4;
+17:01:58 serve-prod ready in 110 s (97 min left)
+17:03:37 gsm8k rc=0 99 s: Q1-RUN defaults accuracy=0.9920 invalid=0 n=250;
+17:05:21 longctx rc=0 104 s: LONGCTX-RUN defaults accuracy=0.9974 invalid=1 n=384 tokens/line=13.60 32768:1.000/11s 131072:1.000/21s 262144:1.000/33s 307200:0.990/37s;
+17:06:56 temp-fix rc=0 95 s: TEMP-LOAD block T=1.0 n=25 tok/s/user p50=456.3;TEMP-LOAD block T=0.6 n=50 tok/s/user p50=473.7;TEMP-LOAD block T=1.0 n=25 tok/s/user p50=465.7;TEMP-LOAD block T=0.6 n=50 tok/s/user p50=470.3;TEMP-LOAD block T=0.7 n=50 tok/s/user p50=478.8;TEMP-LOAD DONE /workspace/out/rv/temp/load-fix.json;
+17:06:56 verify rc=0 0 s: MHC_SM90 log lines: 0;DECODE_TOPK log lines: 1;draft-prep graph: 4;ATTN_LAYER ranks: 4;MOE_GEMM ranks: 4;
+17:09:04 serve-prod ready in 110 s (90 min left)
+17:10:42 temp-off rc=0 98 s: TEMP-LOAD block T=1.0 n=25 tok/s/user p50=433.8;TEMP-LOAD block T=0.6 n=50 tok/s/user p50=459.7;TEMP-LOAD block T=1.0 n=25 tok/s/user p50=456.1;TEMP-LOAD block T=0.6 n=50 tok/s/user p50=472.5;TEMP-LOAD block T=0.7 n=50 tok/s/user p50=471.3;TEMP-LOAD DONE /workspace/out/rv/temp/load-off.json;
+17:12:50 serve-prod ready in 110 s (86 min left)
+17:12:57 temp-s2 rc=0 7 s: TEMP-LOAD block T=0.6 n=3 tok/s/user p50=384.2;TEMP-LOAD DONE /workspace/out/rv/temp/load-s2.json;
+17:15:15 serve-prod ready in 120 s (84 min left)
+17:15:23 temp-swap rc=0 8 s: TEMP-LOAD block T=1.0 n=1 tok/s/user p50=431.1;TEMP-LOAD block T=0.6 n=1 tok/s/user p50=214.4;TEMP-LOAD block T=1.0 n=1 tok/s/user p50=363.8;TEMP-LOAD block T=0.6 n=1 tok/s/user p50=462.7;TEMP-LOAD DONE /workspace/out/rv/temp/load-swap.json;
+17:20:18 s8 Q1-RUN off_a accuracy=0.9880 invalid=0 n=250;17:20:18 Q1-GATE FAIL: off_a loaded the wrong paths (mhc_all_reduce_log=0 mhc_stats_log=1 back_half_procs=4 moe_gemm_procs=4 topk_log=1 index_log=0; expected mhc=1 mhc_stats=1 topk=1 index=0 back_half=1 moe_gemm=1 on all 4 ranks);
+17:20:19 RV DONE rc=1: RECIPE-VALIDATION FAIL (21/23 checks); pull /workspace/out/rv (PULL_SHA256SUMS covers every file but itself)

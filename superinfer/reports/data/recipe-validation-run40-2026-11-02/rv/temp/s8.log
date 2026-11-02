@@ -1,0 +1,29 @@
+image: 5448 files of vllm + kernel packages identical to the pinned image
+overlay: 19 vLLM files from 9cecfec20 (vs import 62c3b60f), nothing else changed
+package torch 2.13.0+cu130 (pin 2.13.0): 12121 files, 0 differ from RECORD
+package flashinfer-python 0.7.0.post1 (pin 0.7.0.post1): 7302 files, 0 differ from RECORD
+package humming-kernels 0.1.17 (pin 0.1.17): 162 files, 0 differ from RECORD
+package tilelang 0.1.12 (pin 0.1.12): 6761 files, 0 differ from RECORD
+package apache-tvm-ffi 0.1.11 (pin 0.1.11): 232 files, 0 differ from RECORD
+package nvidia-cutlass-dsl 4.8.0 (pin 4.8.0): 7 files, 0 differ from RECORD
+package quack-kernels 0.6.5 (pin 0.6.5): 119 files, 0 differ from RECORD
+package tokenspeed-mla 0.2.15 (pin 0.2.15): 18 files, 0 differ from RECORD
+      4 NVIDIA H200 NVL, 580.178.04, 143771 MiB
+	[4mGPU0	GPU1	GPU2	GPU3	NIC0	NIC1	NIC2	NIC3	NIC4	NIC5	NIC6	NIC7	CPU Affinity	NUMA Affinity	GPU NUMA ID[0m
+GPU0	 X 	NV6	NV6	NV6	SYS	SYS	SYS	SYS	NODE	NODE	PXB	PXB	64-127,192-255	1		N/A
+GPU1	NV6	 X 	NV6	NV6	SYS	SYS	SYS	SYS	NODE	NODE	PXB	PXB	64-127,192-255	1		N/A
+GPU2	NV6	NV6	 X 	NV6	SYS	SYS	SYS	SYS	PXB	PXB	NODE	NODE	64-127,192-255	1		N/A
+GPU3	NV6	NV6	NV6	 X 	SYS	SYS	SYS	SYS	PXB	PXB	NODE	NODE	64-127,192-255	1		N/A
+NIC0	SYS	SYS	SYS	SYS	 X 	PIX	NODE	NODE	SYS	SYS	SYS	SYS				
+NIC1	SYS	SYS	SYS	SYS	PIX	 X 	NODE	NODE	SYS	SYS	SYS	SYS				
+NIC2	SYS	SYS	SYS	SYS	NODE	NODE	 X 	PIX	SYS	SYS	SYS	SYS				
+NIC3	SYS	SYS	SYS	SYS	NODE	NODE	PIX	 X 	SYS	SYS	SYS	SYS				
+ALIGN-NODE PASS
+17:15:42 off_a: serve with env [SUPERINFER_DSPARK_TEMPERATURE_GRAPH=0]
+17:18:22 off_a: server ready
+Downloading from https://vllm-public-assets.s3.us-west-2.amazonaws.com/ci-datasets/gsm8k/train.jsonl to /workspace/out/rv/temp/s8/tmp/train.jsonl
+Downloading from https://vllm-public-assets.s3.us-west-2.amazonaws.com/ci-datasets/gsm8k/test.jsonl to /workspace/out/rv/temp/s8/tmp/test.jsonl
+Q1-RUN off_a accuracy=0.9880 invalid=0 n=250
+17:20:00 off_a: MARK mhc_all_reduce_log=0 mhc_stats_log=1 back_half_procs=4 moe_gemm_procs=4 topk_log=1 index_log=0
+17:20:18 off_a: server stopped
+17:20:18 Q1-GATE FAIL: off_a loaded the wrong paths (mhc_all_reduce_log=0 mhc_stats_log=1 back_half_procs=4 moe_gemm_procs=4 topk_log=1 index_log=0; expected mhc=1 mhc_stats=1 topk=1 index=0 back_half=1 moe_gemm=1 on all 4 ranks)

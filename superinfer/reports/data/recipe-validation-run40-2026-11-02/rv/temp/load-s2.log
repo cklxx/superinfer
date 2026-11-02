@@ -1,0 +1,2 @@
+TEMP-LOAD block T=0.6 n=3 tok/s/user p50=384.2
+TEMP-LOAD DONE /workspace/out/rv/temp/load-s2.json

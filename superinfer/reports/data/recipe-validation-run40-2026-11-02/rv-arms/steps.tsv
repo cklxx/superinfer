@@ -1,0 +1,7 @@
+step	rc	seconds
+overlay	0	4
+serve-bench	ready	230
+n6:bench	0	940
+serve-prod	ready	140
+n6:gsm8k	0	100
+n6:longctx	0	103
