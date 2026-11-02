@@ -1,0 +1,18 @@
+== A1
+W13   n=1347840 consume median 4.768 us p10 4.448 p90 5.024  K groups/warp 5.0
+W2x1  n=187200 consume median 2.816 us p10 2.240 p90 3.200  K groups/warp 2.25
+W2x2  n=655200 consume median 5.312 us p10 4.704 p90 5.760  K groups/warp 4.5
+between claims (end -> next consume start, i.e. full-barrier wait): median 0.416 p90 1.472 us
+fit on class medians: fixed + slope*groups/warp = [1.04  0.832]
+== A1-noS
+W13   n=1347840 consume median 4.768 us p10 4.512 p90 5.056  K groups/warp 5.0
+W2x1  n=187200 consume median 2.848 us p10 2.208 p90 3.200  K groups/warp 2.25
+W2x2  n=655200 consume median 5.344 us p10 4.736 p90 5.760  K groups/warp 4.5
+between claims (end -> next consume start, i.e. full-barrier wait): median 0.416 p90 1.440 us
+fit on class medians: fixed + slope*groups/warp = [1.09297087 0.82392233]
+== A1-static
+W13   n=1347840 consume median 4.736 us p10 4.128 p90 5.024  K groups/warp 5.0
+W2x1  n=187200 consume median 2.720 us p10 2.208 p90 2.976  K groups/warp 2.25
+W2x2  n=655200 consume median 5.216 us p10 4.576 p90 5.824  K groups/warp 4.5
+between claims (end -> next consume start, i.e. full-barrier wait): median 0.224 p90 1.120 us
+fit on class medians: fixed + slope*groups/warp = [0.90205825 0.84815534]

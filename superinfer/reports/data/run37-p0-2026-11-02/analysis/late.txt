@@ -1,0 +1,4 @@
+A1        late CTAs/layer median 6.0 (max 24), start spread median 3.42 us, span median 136.2 us
+A1-probe  late CTAs/layer median 6.0 (max 6), start spread median 11.94 us, span median 136.9 us
+A1-noS    late CTAs/layer median 0.0 (max 0), start spread median 0.16 us, span median 135.5 us
+A1-static late CTAs/layer median 6.0 (max 6), start spread median 3.46 us, span median 131.0 us

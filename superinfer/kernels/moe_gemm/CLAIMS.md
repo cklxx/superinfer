@@ -475,3 +475,124 @@ A1 vs A0 differs in 1–11 of 30,720 outputs, at most 8 bf16 ulp. The cause is f
 - **Primary:** relL2 vs the oracle over all checked layers concatenated (≥ 8 layers, the same rows for A0 and A1) ≤ min(0.01, 1.10 × A0's concatenated relL2).
 - **Per-layer guard,** against a localized bug that concatenation could dilute: each layer ≤ min(0.01, A0_layer + 1e-4), with every output finite.
 - **Unchanged:** the bitwise-across-replays and bitwise-across-policies checks, the four mutants, and the per-layer table and differing-element counts, which are reported as diagnostics.
+
+### 2026-11-03 addendum: P0 fixture rulings (replays, router stand-in), before any H200 data
+
+Two coordinator rulings, set after 4070 plumbing and before any H200 data. The bands, HIT, MISS and KILL rules above are **unchanged**.
+
+**Replays and races** (ruling after the M2 mutants: two of them passed launch 1).
+
+- The eager gate runs every policy (dynamic ahead 1, dynamic ahead 2, static) × 3 stamped replays + 1 unstamped, with scratch 0xFF and NaN out before each launch.
+- Then 50 back-to-back dynamic launches (one poisoning, one sync).
+- All outputs must be bitwise equal. A failure is a correctness failure, so KILL.
+- In the timed graphs, A1-family outputs must be bitwise equal across arms and to the eager gate, and unchanged in every one of the 20 rounds (NaN-filled before each replay).
+
+**Router stand-in, ruling (b).**
+
+- **Why.** The DeepGEMM prenorm GEMM fills its SMs (65,280 registers and the full 232,448 B of smem per CTA, 16 CTAs; optimization-log 11-02), so no persistent CTA can sit beside it.
+    - In serving it takes its SMs first. Serving medians from MoE input ready, the fork (si-moe, runs 24/27, `/data/tmp/si-moe-n1-sizing/`, PR #44):
+        - prenorm 1.25 → 9.63 µs;
+        - shared W13 1.47 → 21.38;
+        - GateLinear + top-k 4.99 → 9.15 (routes ready);
+        - ring start 9.76.
+    - The frozen fixture's bare route copy made routes ready 1–2 µs after the fork, so the MoE kernel launched while the prenorm still held, or had not yet taken, its 16 SMs.
+- **Change, in every graded arm, A0 included.**
+    - A main-stream `router_proxy` (6 CTAs × 32 threads, a globaltimer spin read from device memory) runs between the fork and the route producer.
+    - Pilot replays of the five graded arms, taken exactly as timed samples (256 MB flush, one profiled replay), tune the spin. The target is a median routes-ready − fork of 9.15 µs, where the fork is the layer's first kernel start.
+    - Pilots are not graded. X still starts at routes-ready.
+- **Fixture gates. Failing either is INVALID, not KILL: a fixture failure, not a kernel failure.**
+    - Every graded sample's median routes-ready − fork is within 9.15 ± 1 µs (MEASURED per replay and reported).
+    - The prenorm starts before the MoE work (A0: the first `w13_ring`) in ≥ 95% of layers of each graded arm with `S`.
+- **Reported as a fidelity diagnostic:** prenorm end relative to routes-ready (serving +0.48 µs).
+
+**4070 plumbing (reduced sm_89 build, correctness venue only).**
+
+- It runs end to end: 120/120 samples parsed, 0 errors.
+- The probe's observed launch matches `mhc_pre_big_fuse_with_norm_tilelang_kernel`: grid 6, block 96, 56 registers, 96 B (probe 128 B).
+- Its R1 shares (6.6% / 2.4%) and timings mean nothing for the H200:
+    - the 4070 has no DeepGEMM, and its multi-wave cuBLAS fallback cannot co-reside;
+    - its clocks fell about 2.8× over the rounds.
+
+## 7. Run 37 grading of record 6 (P0) — KILL
+
+**Sources.** Run 37, 1×H200 (driver 595.91.07), pack `/data/tmp/si-gemm-p0.tgz`, SHA256 `572ccd13ac407acd491d948ab6361c2464400f195df522a159a557390e7e7de5`. Executed source: branch `si-gemm/moe-pipeline-p0` at `ba7fb290f` on amd; the harness is `reports/data/p0-moe-pipeline-2026-11-03/harness/` there. The node-built `.so` SHA256 is `7addac46…` (`sass_gate.json`).
+
+- Raw pull, both `PULL_SHA256SUMS` verified: `/data/tmp/si-gemm-run37/`, archived as `/data/tmp/si-gemm-run37.tgz`, SHA256 `e110226aeec71af871e78ac853d4257ee02703f109b5a120fa957cd90bb1afb7` (99 MB, not committed).
+- Retained here: [reports/data/run37-p0-2026-11-02/](../../reports/data/run37-p0-2026-11-02/) — `result.json`, the correctness rows, resources, the node SASS gate, every sample's readings, and the stamp analyses.
+- All times are µs; MEASURED unless marked.
+
+**Verdict: KILL.** Three frozen KILL conditions hold independently.
+
+| Rule | Frozen | MEASURED run 37 | Grade |
+| --- | --- | --- | --- |
+| Resource gate | 152 regs, LOCAL 0, ≤ 230,400 B, 1 CTA/SM, ≥ 5,376 regs / 1 KB left | 152 / 0 / 215,040 + 2,048 / 1 / 7,168 regs, 15,360 B left; CUPTI launch args match | PASS |
+| SASS gate | REG 152, no LDGSTS, inner HMMA loops ≤ 181 | 152, 0, loops 144 / 153 on the node build | PASS |
+| Correctness, ruled gate | concat ≤ min(0.01, 1.10 × A0); each layer ≤ A0 + 1e-4 | concat A1 1.382e-4 vs bound 6.92e-5 (A0 6.29e-5); layer 0: 1.258e-4 vs 1.051e-4; layer 30: 3.253e-4 vs 1.434e-4 | **KILL** |
+| Replays | bitwise, finite | 62 launches per layer (3 policies × 3 + 3 unstamped + 50 burst) bitwise and finite; graph outputs equal across arms, vs eager, in all 20 rounds | PASS |
+| X, P0 band | [41.0, 51.4] | A1 139.0 (A1-noS 138.8, A1-probe 139.8, A1-static 133.9, A1-ahead2 139.5) | MISS, 2.7× L |
+| Paired saving | ≥ 4.4 /layer, A1 < A0 in 20/20 | A0 − A1 = −75.2 per layer; A1 slower in 20/20 | **KILL** |
+| R1 (1), probe co-residency | ≥ 95% of layers | 0/800 | **KILL** |
+| R1 (2), big_fuse ends before the kernel | ≥ 95% | 800/800, trivially: `S` finishes before routes-ready (see below) | PASS, not informative |
+
+**Speed: the consumer is latency-bound, not DRAM-bound.** Stamps, A1, 20 rounds × layers 1–39: 1,347,840 W13 claims, 655,200 two-block W2, 187,200 single-block W2. That is exactly the claim list.
+
+| Claim class | K groups per consumer warp | Consume, full barrier → end, median |
+| --- | ---: | ---: |
+| W13 (640 K, gate + up) | 5 | 4.77 |
+| W2, two blocks | 4.5 | 5.31 |
+| W2, one block (tail) | 2.25 | 2.82 |
+
+- The wait between claims (full barrier) is median 0.42, and the act-load wait is median 0. Data is in shared memory before the consumers want it.
+- A fit on the three class medians (MODEL on MEASURED) gives **≈ 1.05 per claim fixed + ≈ 0.83 per K group per warp**. A1-noS and A1-static agree within 0.15.
+    - The fixed term is the epilogue: three consumer `bar.sync`s, the smem warp reduction, fp32 partial stores to `part13` / `ybuf`, `__threadfence` and the acq_rel counter atomic on thread 0.
+    - 0.83 µs is ≈ 1,640 cycles at 1.98 GHz for a 144-instruction loop body with 8 HMMA, ≈ 0.09 instructions per cycle per warp. That is a dependent chain (LDS → e8m0/MXFP4 dequant → HMMA into one accumulator set) with 2 consumer warps per scheduler to hide it.
+- Today's `w13_ring` runs about the same per-warp rate: 0.943 µs per expert over 2,112 warps is ≈ 0.69 per K group per warp (MODEL from run 29a's slope). But it has 16 warps per SM, against the pipeline's 8 consumer warps.
+- So record 6's L band, which assumed streaming at the ring's bandwidth plus "issue 3", undercounted by about 3.5× in consume time per claim.
+    - Per CTA: Σ consume + waits ≈ 110 of the 136 span.
+    - The rest: end skew 17.3 (frozen ≤ 3), x_ready at 4.6 after the first start, h-wait 11.9% of consumer time (frozen ≤ 5%).
+- Not separated without NCU: smem bank conflicts on the x/h fragment loads, versus pure dependency latency. `smsp__average_warp_latency_issue_stalled_*` and `l1tex__data_bank_conflicts_pipe_lsu_mem_shared` on a Vast VM would split them. No NCU was run.
+
+**R1: our CTA cannot start on an SM that holds the probe or big_fuse.** `analysis/probe_check.r05.txt`.
+
+- On H200 the prenorm GEMM ends 1.2 before routes-ready (serving: +0.48). So the probe, or big_fuse, starts about 1 µs **before** the MoE kernel, the opposite of the order the design assumed.
+- On each of the probe's 6 SMs, our CTA starts within 0.1 of the probe's end, in every layer checked: 11.9 late with the 12 µs probe.
+- With the real big_fuse (4.4 on H200, not run 27's 12), the same 6 CTAs start a median 3.4 late (`analysis/late.txt`). A1-noS has none late.
+- Registers and shared memory fit by arithmetic: 58,368 + 5,376 ≤ 65,536, and 219,264 ≤ 233,472. So the arithmetic R1 proof was necessary, not sufficient.
+- Hypothesis, not tested: the carveout mismatch seen on the 4070 on 10-30. An SM holding a default-carveout CTA (tilelang big_fuse, the probe) cannot take a MaxShared-carveout CTA until it drains.
+- Cost here: X(A1) − X(A1-noS) = +0.27, because big_fuse is short and the kernel is slow. In a fast kernel it would be a per-layer start delay on 6 SMs.
+
+**Correctness.**
+
+- Layers 0 and 30 fail with 46 and 159 of 30,720 outputs differing from the oracle, against A0's 1 and 6. The other six layers are within the guard.
+- Hypothesis: the full build's 640-K partial order flips rare bf16 roundings of gate_up or h, which W2 spreads over a token's 5,120 outputs. The bitwise evidence rules out a race.
+- The 4070's reduced build (320-K claims) had 3 on layer 0. The H200's A0 (node ring defaults 8/7 stages) is about 2.4× more accurate than the 4070's (5/5). So the M2 margin did not transfer, as record 6 required ("4070 correctness only").
+
+**Fixture** (ruling (b): the addendum headed "2026-11-03", committed 2026-11-02 before any H200 data).
+
+- Pilots tuned the spin to 6,018 ns. The graded-arm median was 9.12, but A0 sat at 12.9 there and 12.3–13.0 in all 20 rounds. The A1 arms were 8.4–9.2.
+- A0's fork-time shared Humming W13 slows the main-stream stand-in path by about 3.7. One spin cannot hold both, so A0's paired reading is fixture-INVALID.
+- That does not change the speed KILL: X(A1) alone is 2.7× the band's L and 2.2× A0's 63.8. A0's X is also outside 70.9 ± 10%, so the harness-only flag applies.
+- The prenorm started before the MoE work in 800/800 layers of every `S` arm.
+
+**Other readings.**
+
+- A1-static − A1 = −5.1 per layer, below −1.0 in 20/20 rounds: the decision rule's static branch, moot after KILL.
+- Claim-ahead 2: +0.42, 20/20 positive.
+- M1 addendum: x_ready 4.6 after the first CTA start, and the first W13 claim's x wait 2.27, inside the frozen [0, +3.4] delta.
+- 132 SM ids. Clocks after the run: 1,980 MHz SM, no throttle reasons.
+
+**Pack lessons.**
+
+1. The vLLM image has no `nvdisasm`, so `cuobjdump --dump-sass` exits 1. Try 1 was INVALID at the build; the coordinator installed cuda-nvdisasm-13-0 on the node. Packs must check for or install it, and the dry run must use the node's tools, not the build host's.
+2. A rerun refuses an existing work dir. Use a fresh work dir per attempt.
+3. A single router-proxy spin cannot calibrate arms with different fork-time side work. Calibrate per arm, or gate the gap on A1 arms only.
+
+**Before any P0-v2** (coordinator review; nothing is built). A new frozen record and the user's go are required. It must answer:
+
+- the consumer rate: more consumer warps or ILP per warp, and an amortized epilogue;
+- R1 by measurement, the carveout of every co-runner;
+- bounded spins (`pipeline.cu` act-loader and finisher waits), with a globaltimer bound, a diagnostic record and a trap in gate builds;
+- which serving kernels can be co-resident with static x staging (CTAs 0–31) and A1-static, and confirmed full residency;
+- an L2 evict_first hint on the weight bulk loads.
+
+**Not claimed.** No e2e or tok/s measurement. The −722 / −1167 µs/step DAG band is withdrawn for this design as built.

@@ -1,0 +1,134 @@
+{
+  "ok": true,
+  "reason": null,
+  "kind": "invalid",
+  "rows": [
+    {
+      "policy": 0,
+      "ahead": 1,
+      "stamp": false,
+      "regs": 152,
+      "static_smem": 1024,
+      "dynamic_smem": 215040,
+      "local": 0,
+      "ctas_per_sm": 1,
+      "regs_left_per_sm": 7168,
+      "smem_left_per_sm": 16384,
+      "checks": {
+        "regs == 152": true,
+        "local == 0": true,
+        "smem <= 230400": true,
+        "1 CTA/SM": true,
+        "regs left >= 5376": true,
+        "smem left >= 1 KB": true
+      }
+    },
+    {
+      "policy": 0,
+      "ahead": 1,
+      "stamp": true,
+      "regs": 152,
+      "static_smem": 1024,
+      "dynamic_smem": 215040,
+      "local": 0,
+      "ctas_per_sm": 1,
+      "regs_left_per_sm": 7168,
+      "smem_left_per_sm": 16384,
+      "checks": {
+        "regs == 152": true,
+        "local == 0": true,
+        "smem <= 230400": true,
+        "1 CTA/SM": true,
+        "regs left >= 5376": true,
+        "smem left >= 1 KB": true
+      }
+    },
+    {
+      "policy": 0,
+      "ahead": 2,
+      "stamp": false,
+      "regs": 152,
+      "static_smem": 1024,
+      "dynamic_smem": 215040,
+      "local": 0,
+      "ctas_per_sm": 1,
+      "regs_left_per_sm": 7168,
+      "smem_left_per_sm": 16384,
+      "checks": {
+        "regs == 152": true,
+        "local == 0": true,
+        "smem <= 230400": true,
+        "1 CTA/SM": true,
+        "regs left >= 5376": true,
+        "smem left >= 1 KB": true
+      }
+    },
+    {
+      "policy": 0,
+      "ahead": 2,
+      "stamp": true,
+      "regs": 152,
+      "static_smem": 1024,
+      "dynamic_smem": 215040,
+      "local": 0,
+      "ctas_per_sm": 1,
+      "regs_left_per_sm": 7168,
+      "smem_left_per_sm": 16384,
+      "checks": {
+        "regs == 152": true,
+        "local == 0": true,
+        "smem <= 230400": true,
+        "1 CTA/SM": true,
+        "regs left >= 5376": true,
+        "smem left >= 1 KB": true
+      }
+    },
+    {
+      "policy": 1,
+      "ahead": 1,
+      "stamp": false,
+      "regs": 152,
+      "static_smem": 1024,
+      "dynamic_smem": 215040,
+      "local": 0,
+      "ctas_per_sm": 1,
+      "regs_left_per_sm": 7168,
+      "smem_left_per_sm": 16384,
+      "checks": {
+        "regs == 152": true,
+        "local == 0": true,
+        "smem <= 230400": true,
+        "1 CTA/SM": true,
+        "regs left >= 5376": true,
+        "smem left >= 1 KB": true
+      }
+    },
+    {
+      "policy": 1,
+      "ahead": 1,
+      "stamp": true,
+      "regs": 152,
+      "static_smem": 1024,
+      "dynamic_smem": 215040,
+      "local": 0,
+      "ctas_per_sm": 1,
+      "regs_left_per_sm": 7168,
+      "smem_left_per_sm": 16384,
+      "checks": {
+        "regs == 152": true,
+        "local == 0": true,
+        "smem <= 230400": true,
+        "1 CTA/SM": true,
+        "regs left >= 5376": true,
+        "smem left >= 1 KB": true
+      }
+    }
+  ],
+  "probe": {
+    "regs": 56,
+    "static_smem": 128,
+    "local": 0
+  },
+  "regs_per_sm": 65536,
+  "smem_per_sm": 233472
+}
