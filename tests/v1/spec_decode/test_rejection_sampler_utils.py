@@ -10,6 +10,8 @@ import torch
 from vllm.v1.watermarking import GumbelWatermarker
 from vllm.v1.watermarking.spec_decode import watermarked_rejection_sample
 from vllm.v1.worker.gpu.sample.gumbel import gumbel_sample
+from vllm.v1.worker.gpu.sample.sampler import Sampler
+from vllm.v1.worker.gpu.sample.states import SamplingStates
 from vllm.v1.worker.gpu.sample.watermark import philox_gumbel_sample
 from vllm.v1.worker.gpu.spec_decode.rejection_sampler import (
     RejectionSampler,
@@ -501,6 +503,65 @@ def _gumbel_drafted_tokens(
     draft_sampled = torch.zeros(num_trials * (k + 1), dtype=torch.int64, device=device)
     draft_sampled.view(num_trials, k + 1)[:, 1:] = draft_tokens.view(num_trials, k)
     return draft_sampled
+
+
+def test_temperature_graph_path_matches_non_spec_sampler():
+    """DSpark k5 at T=0.6 through the host-check-free target processing that the
+    post-forward graph's temperature variant captures: every verified position
+    follows softmax(target / T), as does the non-spec sampler on the same logits.
+
+    Mutant: verifying the unscaled target logits (the variant without its
+    temperature kernel) must fail the same test at position 0.
+    """
+    torch.manual_seed(42)
+    device = "cuda"
+    k, temperature, trials = 5, 0.6, NARROW_NUM_TRIALS
+    raw_target = torch.randn(NARROW_VOCAB_SIZE, device=device, dtype=torch.float32)
+    draft_logits_1d = -raw_target
+    inputs = _build_rejection_sample_inputs(
+        raw_target, draft_logits_1d, k, temperature=temperature, num_trials=trials
+    )
+    inputs["draft_sampled"] = _gumbel_drafted_tokens(inputs, draft_logits_1d, trials, k)
+    states = SamplingStates(trials, NARROW_VOCAB_SIZE)
+    states.temperature.np[:] = temperature
+    states.temperature.copy_to_uva()
+    sampler = object.__new__(Sampler)
+    sampler.sampling_states = states
+    sampler.force_temperature_only = False
+    with sampler.temperature_only():
+        processed = sampler.apply_sampling_params(
+            inputs["target_logits"],
+            inputs["expanded_idx_mapping"],
+            inputs["idx_mapping"],
+            None, None, None, None, None,
+        )  # fmt: skip
+    expected = torch.softmax(raw_target / temperature, dim=0)
+
+    sampled, num_sampled = rejection_sample(
+        **{**inputs, "target_logits": processed}, num_speculative_steps=k
+    )
+    for pos in range(k + 1):
+        accepted = num_sampled >= pos + 1
+        _assert_distribution_match(
+            sampled[accepted, pos], expected, device, label=f"position {pos}"
+        )
+
+    reference = gumbel_sample(
+        raw_target.expand(trials, -1).contiguous(),
+        torch.arange(trials, dtype=torch.int32, device=device),
+        inputs["temperature"],
+        inputs["seed"] + 1,
+        torch.zeros(trials, dtype=torch.int64, device=device),
+        apply_temperature=True,
+        is_drafting=False,
+    )
+    _assert_distribution_match(reference, expected, device, label="non-spec")
+
+    unscaled, num_unscaled = rejection_sample(**inputs, num_speculative_steps=k)
+    with pytest.raises(AssertionError, match="Chi-squared"):
+        _assert_distribution_match(
+            unscaled[num_unscaled >= 1, 0], expected, device, label="mutant"
+        )
 
 
 @pytest.mark.parametrize("num_speculative_steps", [1, 3])
