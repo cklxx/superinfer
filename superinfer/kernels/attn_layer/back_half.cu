@@ -19,7 +19,6 @@
 // copies slow the MLA's dependent index loads), copied in once its wo_a is
 // done; other GPUs read them from global (correctness only).
 
-#include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
@@ -1390,9 +1389,6 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
   }
 #if BH_L2SH
   TORCH_CHECK(l2.size() <= 4, "back_half: at most 4 L2 prefetch tensors");
-  // Every CTA owns a wo_b batch, after which it issues its slice.
-  TORCH_CHECK(at::cuda::getCurrentDeviceProperties()->multiProcessorCount <=
-              kWbTiles);
   for (size_t i = 0; i < l2.size(); ++i) {
     TORCH_CHECK(l2[i].is_contiguous() &&
                 reinterpret_cast<uintptr_t>(l2[i].data_ptr()) % 16 == 0);
@@ -1429,6 +1425,10 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
     C10_CUDA_CHECK(
         cudaDeviceGetAttribute(&sms[dev], cudaDevAttrMultiProcessorCount, dev));
   }
+#if BH_L2SH
+  // Every CTA owns a wo_b batch, after which it issues its slice.
+  TORCH_CHECK(sms[dev] <= kWbTiles, "back_half: more SMs than wo_b tiles");
+#endif
   TORCH_CHECK(
       !prof.has_value() || prof->numel() >= int64_t(sms[dev]) * kProfPoints * 2,
       "back_half: prof needs [num_sms, 17, 2]");
