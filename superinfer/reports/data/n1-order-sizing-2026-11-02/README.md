@@ -1,6 +1,6 @@
 # N1 shared-W13 ordering, sized from serving traces (CPU only) — STOP
 
-Can MoE kernel ordering (graph edges / event waits, no kernel change) give the shared expert's W13 Humming its standalone ~10 µs back in serving? **No.** The fast natural order (A) is a launch-placement outcome, not an order that edges can force. The forceable orders are MODEL −0.6 (F1) and −2.6 µs/layer (F2), both below the 4.4 µs/layer bar. Frozen rules and verdicts: [`kernels/moe_gemm/CLAIMS.md`](../../../kernels/moe_gemm/CLAIMS.md) record 5.
+Can MoE kernel ordering (graph edges / event waits, no kernel change) give the shared expert's W13 Humming its standalone ~10 µs back in serving? **No.** The fast natural order (A) is a launch-placement outcome, mostly in light-route layers, and edges cannot force it. The forceable orders are MODEL −0.6 (F1) and −2.6 µs/layer (F2), both below the 4.4 µs/layer bar. Frozen rules and verdicts: [`kernels/moe_gemm/CLAIMS.md`](../../../kernels/moe_gemm/CLAIMS.md) record 5.
 
 ## Inputs
 
@@ -18,6 +18,14 @@ Run 27 agrees within 1.4 µs for normal and A; its B ring and routed ends are 2.
 
 **What this shows.** In A the prenorm GEMM (`tf32_hc_prenorm_gemm`, 16 CTAs × 232,448 B) runs over the same window as in normal order, yet Humming takes 9.8 µs instead of 19.9. So "prenorm first, then Humming" is not what A is. MODEL: in normal order the 16 prenorm CTAs hold 16 whole SMs, and 16 of Humming's 132 one-per-SM CTAs wait for them. Humming then ends at about prenorm end + 10 µs. A differs in where CTAs land at launch, which graph edges do not control.
 
+## A is mostly light-route layers (`sizing/dproxy.txt`)
+
+Same-layer paired, A's `w13_ring` is −10.27 / −11.27 µs and its `w2_ring` −8.00 / −8.46 (runs 24 / 27). With the run 29a per-expert slopes (0.943 and 0.653 µs), both imply about 11–13 fewer distinct experts (MODEL). In normal-order layers, `w2_ring` stays at 29.4–33.3 µs across 0 to ≥9 µs of overlap with the shared W2, so removing that overlap does not explain it. B's routes match normal: paired `w13_ring` / `w2_ring` are within −2.4 to +0.7. That makes B the unconfounded "Humming not blocked" measure: routed end −1.3 / −3.6 µs.
+
+Placement is STOP as well:
+- Humming (96 regs × 640 = 61,440) and the DeepGEMM prenorm (255 × 256 = 65,280, full 232,448 B smem set by its host code) each fill an SM's register file.
+- A Humming-fast change is bounded by B: [0, 3.6] µs/layer, below the 4.4 bar.
+
 ## Forceable orders (MODEL from the medians above, unpaired)
 
 | ID | Edge | Humming end | Ring end vs normal | Routed end vs normal | µs/step (DAG) |
@@ -29,7 +37,7 @@ Assumptions:
 - With nothing co-running, the ring takes A's 32.1 µs.
 - Ring end → routed end is A's 23.2 µs once the shared chain is off `w2_ring`.
 
-Both assumptions are optimistic for the edges. e2e (MODEL, run 29 defaults: 7.923 ms wall per draft, AL unchanged because the change only reorders): F1 ≈ 1.003×, F2 ≈ 1.013×. The bar is 4.4 µs/layer (−170 µs/step).
+Both assumptions are optimistic for the edges, all the more because they are light-route values (section above). e2e (MODEL, run 29 defaults: 7.923 ms wall per draft, AL unchanged because the change only reorders): F1 ≈ 1.003×, F2 ≈ 1.013×. The bar is 4.4 µs/layer (−170 µs/step).
 
 ## Files
 
