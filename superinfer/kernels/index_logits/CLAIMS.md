@@ -177,3 +177,10 @@ Evidence: [`run40/`](../../reports/data/index-logits-next-n-2026-11-02/run40/) (
     - an SXM node with the mHC path engaged;
     - the real-trace pairing, which this run did not run.
 - **Cost not in the tok/s.** At first use, each rank JIT-builds the extension (about 50 s on the build box), into `SUPERINFER_INDEX_LOGITS_BUILD`.
+
+### Addendum 2026-11-03: default-on
+
+- **Merged default-on.** #64 merged as a97f2ce3b, on the run 38 and run 40 evidence above.
+    - The switch is `flag("SUPERINFER_INDEX_LOGITS_NEXT_N6", needs_superinfer=True)`, and `=0` turns it off.
+    - A header-pin mismatch, a failed build and every ineligible shape keep the flattened call.
+- **Still open: the confirmation pair.** An interleaved synthetic + real-trace pair against `=0` rides on the next 4×H200 rental. A loss there reverts the default.
