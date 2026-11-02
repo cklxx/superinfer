@@ -126,3 +126,33 @@ All values are µs (MODEL). Step = 5 ratio-1 layers + 3 ratio-2 layers.
     - FP4 index caches;
     - SM100 (native next_n there already);
     - e2e tok/s (a serving A/B follows only after X3 passes).
+
+### Result (run 38, 1×H200, 2026-11-02): GO. X1 exact, X3 +114.8 µs/step
+
+Evidence: [`run38/`](../../reports/data/index-logits-next-n-2026-11-02/run38/) (`out/slice.log`, `out/grade.txt`, `out/main/points.jsonl`). It is MEASURED: p50 of 200 graph replays, read flush, NVIDIA H200 (driver 580.178.04), pack v1 (SHA256SUMS sha `63252b8a…908c`), pull sums verified.
+
+| ID | Prediction | MEASURED | Verdict |
+| --- | --- | --- | --- |
+| X1 | n6 bitwise equal to flat; top-512 equal | `torch.equal` on every row's own length at all 16 points; top-512 equal; the rolled-table mutant fails | **held** |
+| X2 | 338K ratio 1 in [21.3, 26.8]; 169K ratio 2 in [15.3, 18.5] µs | 25.76 (flat 44.42); 17.76 (flat 24.93) | held |
+| X3 | step saving ≥ 60 µs (MODEL [+117, +154]) | **+114.8 µs/step** (5 × 18.66 + 3 × 7.17) | **GO**; the MODEL band was missed low by 2.2 |
+| — | real-trace p50 (MODEL [+20, +35]) | +30.0 µs/step (5 × 4.61 + 3 × 2.34) | in band, reported |
+| X4 | ratio-1 n6 slope ≤ 0.055 (stop > 0.074) | 0.0531 µs per 1K keys (flat 0.1088) | held |
+| X5 | 4 + 2 in [−39, +83] | +40.1 µs/step | in band, reported |
+| X6 | n4 slope ≤ 0.6 × flat | 0.0469 vs 0.0653 | held |
+
+Fitted lines over 32K–400K (MODEL fits to MEASURED points; µs + µs per 1K keys):
+
+| Layout | flat | n6 | n4 | n4 + n2 |
+| --- | --- | --- | --- | --- |
+| ratio 1 | 8.27 + 0.1088 | 7.69 + 0.0531 | 7.56 + 0.0469 | 10.61 + 0.0786 |
+| ratio 2 | 9.56 + 0.0949 | 7.99 + 0.0563 | 7.88 + 0.0444 | 10.94 + 0.0750 |
+
+- **Why X3 missed its MODEL band low.** The n6 slope is a DRAM rate of 2.94 TB/s (ratio 1) and 2.77 TB/s (ratio 2) at 156 B per key. That is below the model's [3.0, 4.04] TB/s band. Both per-layer savings sit just under their band floors: 18.66 against [19.0, 24.6], and 7.17 against [7.2, 10.4]. The intercept did not grow (7.69 against flat 8.27).
+- **Two extra rows cost 13% over n4.** The n6 and n4 slopes are 0.0531 and 0.0469: K is read once per cluster, and the third row per CTA adds math and logits writes only.
+- **Pack lesson.** Try 1 failed at link time with `cannot find -lcuda` (`try1/il6-dry.log`): the image has only `cuda/lib64/stubs/libcuda.so`. The coordinator reran it with `LIBRARY_PATH` set, and the pack bytes did not change. #64 now links the stub explicitly (pack v2, SHA256SUMS sha `5199b91e…2c91`). Its dry run compiles and links inside the image rootfs with only versioned driver libraries bound, which reproduces v1's failure.
+- **Next.** #64 stays default-off and unmerged until a 4×H200 e2e pairing against defaults, run as a si-spec arm:
+    - the synthetic long-context gate;
+    - the real trace;
+    - gsm8k plus the long-context accuracy check with the arm on;
+    - the one-time "6-row logits in use" log line on every rank.

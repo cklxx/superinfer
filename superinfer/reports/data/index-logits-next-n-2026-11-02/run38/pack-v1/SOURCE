@@ -1,0 +1,1 @@
+source 1460eba1e superinfer/kernels/index_logits (run.sh = run_h200.sh)

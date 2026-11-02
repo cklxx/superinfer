@@ -20,6 +20,9 @@ This file lists every prediction that an H200 measurement later confirmed or ref
 | 11-02 | MODEL teardown [0.8, 2.2] µs/launch (record 6) | MEASURED baseline-tail medians 0.992 / 0.992 / 1.184 / 1.184 µs at ratio2/ratio1 136K, ratio2 32K, ratio0 | run 30; `kernels/attn_layer/CLAIMS.md` §6; not an epoch-counter speedup |
 | 11-02 | Run 31 B co-running components: C ≥ 70% of T, absolute P ≤ 2 µs, shared live at ring start ≥18/20 | C 9.5355 ≥ 8.06435 µs (82.77% of T); P 1.7765 µs; live 20/20 | [Run 31 report](../reports/r31-w13-context-2026-11-02.md); components held numerically, **joint verdict still UNEXPLAINED** because total range missed; observed89 vs frozen92 registers and off-probe ordering anomalies remain; not Part A/S7 admission |
 | 11-02 | MODEL per-warp wo_a activation slices save [−0.2, 2.2] µs/launch (record 7 C) | MEASURED +0.24 to +0.70 µs (marked), +0.38 to +0.75 unmarked; 8–24 µs/step, below the bar | run 35; `kernels/attn_layer/CLAIMS.md` §7 |
+| 11-02 | Index logits next_n = 6 on 2-CTA clusters bitwise equal to the 6 flattened rows (index_logits record 1 X1) | `torch.equal` at 16 points, both page sizes, 32K–400K; top-512 equal | run 38; `kernels/index_logits/CLAIMS.md` §1 |
+| 11-02 | next_n = 6 ratio-1 slope ≤ 0.055 µs per 1K keys; n4 ≤ 0.6 × flat (record 1 X4, X6) | 0.0531; n4 0.0469 vs 0.0653 | run 38 |
+| 11-02 | next_n = 6 real-trace saving [+20, +35] µs/step; 4 + 2 calls [−39, +83] (record 1) | +30.0; +40.1 | run 38 |
 
 ## Missed
 
@@ -28,6 +31,7 @@ This file lists every prediction that an H200 measurement later confirmed or ref
 | 10-29 | Fused all-reduce + mHC: MODEL e2e gain | +2.6% e2e, about 37% of MODEL | the MODEL priced the boundary as removable bandwidth; the real cost is per-boundary latency and rank wait (later MEASURED at 207.8 µs/step, run 26) | latency not bandwidth |
 | 10-29 | V4.1 TP4 step floor 2.61 ms (bytes bound, 4.04 TB/s) | 8.2 ms step | every block is serial latency or partial bandwidth; the floor was a roofline, not an achievable target, and was retired as a target | latency not bandwidth |
 | 10-28 | Task timings from warm harnesses | MoE/linear weight latency hidden | warm L2 hid the weight fetch; harnesses now flush L2 (96 MB) before each timed launch | cache state |
+| 11-02 | next_n = 6 index logits save [+117, +154] µs/step at run 26 lengths (record 1 X3 band) | +114.8 (gate ≥ 60 passed) | the slope is a DRAM rate of 2.94 TB/s (ratio 1) / 2.77 (ratio 2) at 156 B a key, below the assumed [3.0, 4.04]; both per-layer savings sit just under their band floors | bandwidth assumption |
 | 10-29 | 4070 SM-starved proxy ranks variants like H200 | ratio reproduced (1.56 vs 1.59), ranking inverted | different SM count, L2 and clocks; the proxy is plumbing only | proxy hardware |
 | 10-30 | Indexer select fix saves 9–16 µs (4070) | +7 µs slower on H200 | issue-bound on H200, not on the 4070 | proxy hardware |
 | 10-30 | In-launch indexer (#478) faster in the harness | e2e flat, 401.2 vs 401.6 | it loses below 262K ISL; the load's length mix cancels the long-context gain | workload mix |
