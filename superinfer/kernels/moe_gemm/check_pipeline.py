@@ -4,8 +4,9 @@
 
 Recorded D = 22 routes (run 31's routes-d22.json rows), seeded synthetic
 MXFP4 weights in Humming's layout, and a two-expert stand-in for the shared
-expert. Gate per layer: error vs the oracle <= min(0.01, 1.10 x A0's), and
-every policy and replay bitwise identical to the first. Scratch and output
+expert. Gate (CLAIMS record 6, 2026-11-03 ruling): relL2 vs the oracle over
+all layers concatenated <= min(0.01, 1.10 x A0's); each layer <= min(0.01,
+A0's + 1e-4) and finite; every policy and replay bitwise identical. Scratch and output
 are poisoned before every launch, so a launch that skips a write is caught.
 Exit 0 on PASS, 1 on FAIL. Correctness only: no timing.
 """
@@ -59,7 +60,7 @@ def rel(a, b):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--layers", type=int, default=3)
+    ap.add_argument("--layers", type=int, default=8)
     ap.add_argument("--replays", type=int, default=3)
     args = ap.parse_args()
     dev = torch.device("cuda")
@@ -71,6 +72,7 @@ def main():
     resources = pipeline.load_extension(dev).resources()
     print(f"MUTANT {pipeline.MUTANT}; resources {resources}")
     ok = True
+    cat = {"a0": [], "a1": [], "oracle": []}
     for i in range(args.layers):
         raw = bench.make_random_weights(EXPERTS, HIDDEN, INTER, i, dev)
         _, lay = bench.build_humming(raw, EXPERTS, HIDDEN, INTER, dev)
@@ -120,12 +122,17 @@ def main():
                 outs.append(((policy, ahead), out))
                 first = out if first is None else first
         a0_err, a1_err = rel(a0, oracle), rel(first, oracle)
-        bound = min(0.01, 1.10 * a0_err)
+        bound = min(0.01, a0_err + 1e-4)
         same = all(torch.equal(o, first) for _, o in outs)
         finite = all(torch.isfinite(o).all().item() for _, o in outs)
         worst = max(rel(o, oracle) for _, o in outs)
         layer_ok = finite and same and worst <= bound
         ok &= layer_ok
+        for k, v in (("a0", a0), ("a1", first), ("oracle", oracle)):
+            cat[k].append(v)
+        n0 = int((a0.float() != oracle.float()).sum())
+        n1 = int((first.float() != oracle.float()).sum())
+        print(f"  differing from oracle: A0 {n0}, A1 {n1}")
         print(
             f"layer {i} D={len(set(rows[i]['ids']))}: A0 vs oracle {a0_err:.3e}, "
             f"A1 vs oracle {a1_err:.3e} (worst {worst:.3e}, bound {bound:.3e}), "
@@ -133,6 +140,14 @@ def main():
             f"finite {finite}, A1 == A0 bitwise {torch.equal(first, a0)} -> "
             f"{'PASS' if layer_ok else 'FAIL'}"
         )
+    a0_cat = rel(torch.cat(cat["a0"]), torch.cat(cat["oracle"]))
+    a1_cat = rel(torch.cat(cat["a1"]), torch.cat(cat["oracle"]))
+    bound = min(0.01, 1.10 * a0_cat)
+    ok &= args.layers >= 8 and a1_cat <= bound
+    print(
+        f"concatenated over {args.layers} layers: A0 {a0_cat:.3e}, "
+        f"A1 {a1_cat:.3e}, bound {bound:.3e}"
+    )
     print("CHECK-PIPELINE", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 
