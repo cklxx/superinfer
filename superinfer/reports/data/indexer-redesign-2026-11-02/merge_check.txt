@@ -1,0 +1,17 @@
+random L=   300: merged == reference True; local tie rule differs -> same set True, same score multiset True
+ties   L=   300: merged == reference True; local tie rule differs -> same set True, same score multiset True
+masked L=   300: merged == reference True; local tie rule differs -> same set True, same score multiset True
+random L=  2000: merged == reference True; local tie rule differs -> same set True, same score multiset True
+ties   L=  2000: merged == reference True; local tie rule differs -> same set True, same score multiset True
+masked L=  2000: merged == reference True; local tie rule differs -> same set True, same score multiset True
+random L=  9000: merged == reference True; local tie rule differs -> same set True, same score multiset True
+ties   L=  9000: merged == reference True; local tie rule differs -> same set True, same score multiset True
+masked L=  9000: merged == reference True; local tie rule differs -> same set True, same score multiset True
+random L= 40000: merged == reference True; local tie rule differs -> same set True, same score multiset True
+ties   L= 40000: merged == reference True; local tie rule differs -> same set False, same score multiset True
+masked L= 40000: merged == reference True; local tie rule differs -> same set True, same score multiset True
+block random L=20000: merged == reference True
+block ties   L=20000: merged == reference True
+block random L=80000: merged == reference True
+block ties   L=80000: merged == reference True
+MERGE-CHECK PASS 16/16
