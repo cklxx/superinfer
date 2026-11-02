@@ -73,8 +73,29 @@ enum {
   kCntQ = kMaxT + 5,
   kCntKV = kMaxT + 6,
   kCntS = kMaxT + 7,
+#ifdef BH_B
+  kCntG = kMaxT + 8,
+  kNumCounters = 17
+#else
   kNumCounters = 16
+#endif
 };
+
+// CLAIMS record 7 arms (measurement builds only): A stages wo_b in smem,
+// B issues the non-MLA CTAs' weight copies after the gathers land, C loads
+// wo_a's activation per warp, S stamps the MLA gather. Without a flag the
+// kernel is main's.
+#if defined(BH_B) && !defined(BH_A)
+  #error "BH_B needs BH_A"
+#endif
+#if defined(BH_A) || defined(BH_B) || defined(BH_C) || defined(BH_S)
+  #define BH_REC7 1
+#endif
+#ifdef BH_A
+constexpr int kNumBars = 5;
+#else
+constexpr int kNumBars = 4;
+#endif
 
 template <bool kStage>
 struct Layout {
@@ -99,8 +120,26 @@ struct Layout {
   static constexpr int kCEnd = kRedC + kWarps * 32 * 16;
   static constexpr int kUSize = kAEnd > kBEnd ? (kAEnd > kCEnd ? kAEnd : kCEnd)
                                               : (kBEnd > kCEnd ? kBEnd : kCEnd);
+#ifdef BH_A
+  // wo_b tiles from the wo_a issue point to the end: after the MLA view on
+  // MLA CTAs (2 tiles), after a 6-row wo_a view (T <= 6, 3 tiles) or the
+  // 8-row one (2 tiles) elsewhere; z then sits at the start of U.
+  static constexpr int kRedB6 = 6 * kOStride * 2;
+  static constexpr int kB6End = kRedB6 + kWarps * 32 * 16;
+  static constexpr int kPreMla = kU + kAEnd, kPre6 = kU + kB6End,
+                       kPre8 = kU + kBEnd;
+  static constexpr int kZ0 = 0, kRedC0 = kMaxT * kZStride * 2;
+  static constexpr int kBar =
+      kStage ? kPre6 + 3 * kWbTileBytes : kU + ((kUSize + 15) / 16) * 16;
+  static constexpr int kTotal = kBar + 48;
+  static_assert(!kStage || (kPreMla + 2 * kWbTileBytes <= kBar &&
+                            kPre8 + 2 * kWbTileBytes <= kBar &&
+                            kAEnd >= kBEnd && kBar % 16 == 0));
+  static_assert(kRedC0 + kWarps * 32 * 16 <= kB6End);
+#else
   static constexpr int kBar = kU + ((kUSize + 15) / 16) * 16;
   static constexpr int kTotal = kBar + 32;
+#endif
   // Front half, from offset 0 (before any wo_a copy): fused_wqa_wkv view
   static constexpr int kF1W = 0;
   static constexpr int kX = kStage ? kF1TileBytes : 0;
@@ -187,6 +226,9 @@ struct Params {
   float* s_comb;
   float* s_pre;
   float* ws_s;
+#ifdef BH_S
+  uint64_t* prof_sub;
+#endif
 };
 
 __device__ __forceinline__ uint32_t smem_u32(const void* p) {
@@ -250,6 +292,19 @@ __device__ __forceinline__ void signal(int* p, int v = 1) {
     red_release(p, v);
   }
 }
+
+#ifdef BH_S
+// [SM, 4, 2]: after the SWA-insert wait, the gather converted, the all-Q
+// wait, Q loaded.
+__device__ __forceinline__ void sub_mark(const Params& p, int point) {
+  if (p.prof_sub == nullptr || threadIdx.x != 0) return;
+  uint64_t ns;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(ns));
+  uint64_t* slot = p.prof_sub + (int64_t(blockIdx.x) * 4 + point) * 2;
+  slot[0] = ns;
+  slot[1] = clock64();
+}
+#endif
 
 __device__ __forceinline__ void mark(const Params& p, int point) {
   if (p.prof == nullptr || threadIdx.x != 0) return;
@@ -459,6 +514,9 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
   else
     load_q();
   __syncthreads();
+#ifdef BH_S
+  sub_mark(p, 0);
+#endif
 
   const uint8_t* cache = cmp ? p.cmp : p.swa;
   const int64_t bs = cmp ? p.cmp_bs : p.swa_bs;
@@ -514,12 +572,22 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
       *reinterpret_cast<uint4*>(dst + kNope + (ch - kNope / 16) * 8) = v[r];
     }
   }
+#ifdef BH_S
+  __syncthreads();
+  sub_mark(p, 1);
+#endif
   if (p.x) {
     wait_count(p.cnt + kCntQ, kQbTiles);
+#ifdef BH_S
+    sub_mark(p, 2);
+#endif
     load_q();
   }
   cp_async_wait();
   __syncthreads();
+#ifdef BH_S
+  sub_mark(p, 3);
+#endif
   if (p.rope_q) {
     // vLLM's fused_deepseek_v4_qnorm_rope_kv_rope_quant_insert on Q
     // (apply_q_norm off): GPT-J RoPE on dims 448-511 in fp32, then bf16.
@@ -536,6 +604,9 @@ __device__ void mla_task(const Params& p, uint8_t* sU, int t, int c,
   }
 
   mark(p, 10);
+#ifdef BH_B
+  if (p.x && tid == 0) atomicAdd(p.cnt + kCntG, 1);
+#endif
   // S = Q K^T: warp w owns keys 8w..8w+7.
   float s[4] = {0.f, 0.f, 0.f, 0.f};
   {
@@ -760,6 +831,56 @@ __device__ __forceinline__ void load_act(bf16* dst, int stride, const bf16* src,
   cp_async_wait();
   __syncthreads();
 }
+
+#if defined(BH_A) || defined(BH_C)
+// load_act for a view of ``rows`` rows (A's 6-row wo_a view on T <= 6).
+__device__ __forceinline__ void load_act_rows(bf16* dst, int stride,
+                                              const bf16* src,
+                                              int64_t src_stride, int width,
+                                              int T, int rows) {
+  for (int i = threadIdx.x; i < rows * width / 8; i += kThreads) {
+    const int tok = i / (width / 8), ch = i % (width / 8);
+    bf16* d = dst + tok * stride + ch * 8;
+    if (tok < T)
+      cp_async16(d, src + tok * src_stride + ch * 8);
+    else
+      *reinterpret_cast<uint4*>(d) = make_uint4(0, 0, 0, 0);
+  }
+  cp_async_wait();
+  __syncthreads();
+}
+#endif
+
+#ifdef BH_C
+// gemv_tile with the activation loaded per warp: warp w multiplies only K
+// columns [w * kK / 8, (w + 1) * kK / 8), so it loads that slice and waits
+// for it alone. Products and the reduction order are gemv_tile's.
+template <int kK>
+__device__ __forceinline__ void gemv_tile_sliced(const uint8_t* tile, bf16* act,
+                                                 int stride, const bf16* src,
+                                                 int64_t src_stride, int rows,
+                                                 float* red, bf16* out,
+                                                 int out_stride, int T) {
+  const int tid = threadIdx.x, warp = tid / 32, lane = tid % 32;
+  constexpr int kCols = kK / kWarps;
+  #ifdef BH_MUT_C
+  const int from = (warp + 1) % kWarps;
+  #else
+  const int from = warp;
+  #endif
+  for (int i = lane; i < rows * kCols / 8; i += 32) {
+    const int tok = i / (kCols / 8), ch = i % (kCols / 8);
+    bf16* d = act + tok * stride + warp * kCols + ch * 8;
+    if (tok < T)
+      cp_async16(d, src + tok * src_stride + from * kCols + ch * 8);
+    else
+      *reinterpret_cast<uint4*>(d) = make_uint4(0, 0, 0, 0);
+  }
+  cp_async_wait();
+  __syncwarp();
+  gemv_tile<kK>(tile, act, stride, red, out, out_stride, T);
+}
+#endif
 
 // ------------------------------------------------------------- front half
 __device__ __forceinline__ float warp_sum(float v) {
@@ -1005,12 +1126,30 @@ __global__ void __launch_bounds__(kThreads, 1)
 
   if constexpr (kStage) {
     if (tid == 0) {
-      for (int i = 0; i < 4; ++i) mbar_init(&bars[i]);
+      for (int i = 0; i < kNumBars; ++i) mbar_init(&bars[i]);
       asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
     }
     __syncthreads();
   }
+#ifdef BH_A
+  const bool mla_cta = b < nA;
+  const int wb_r = (b + G - nA % G) % G;
+  const int wb_n = wb_r < kWbTiles ? (kWbTiles - 1 - wb_r) / G + 1 : 0;
+  const bool rows6 = kStage && !mla_cta && p.T <= 6;
+  const int wb_pre =
+      kStage ? (wb_n < (rows6 ? 3 : 2) ? wb_n : (rows6 ? 3 : 2)) : 0;
+  uint8_t* sPre = smem + (mla_cta ? L::kPreMla : rows6 ? L::kPre6 : L::kPre8);
+  auto wb_src = [&](int k) {
+  #ifdef BH_MUT_A
+    if (k == 2) k = 1;
+  #endif
+    return p.wb + int64_t(wb_r + k * G) * kWbTileBytes;
+  };
+#endif
   auto issue_weights = [&] {
+#ifdef BH_B
+    if (p.x && b >= nA) wait_count(p.cnt + kCntG, nA);
+#endif
     if (kStage && p.x) {
       // The front half used this shared memory through the generic proxy.
       __syncthreads();
@@ -1021,8 +1160,17 @@ __global__ void __launch_bounds__(kThreads, 1)
         mbar_expect(&bars[0], kWaTileBytes);
         bulk_g2s(sWa, p.wa + int64_t(b) * kWaTileBytes, kWaTileBytes, &bars[0]);
       }
+#ifdef BH_A
+      if (wb_pre) {
+        mbar_expect(&bars[1], wb_pre * kWbTileBytes);
+        for (int k = 0; k < wb_pre; ++k)
+          bulk_g2s(sPre + k * kWbTileBytes, wb_src(k), kWbTileBytes, &bars[1]);
+      }
+      for (int k = wb_pre; k < wb_n; ++k) prefetch_l2(wb_src(k), kWbTileBytes);
+#else
       for (int j = b; j < kWbTiles; j += G)
         prefetch_l2(p.wb + int64_t(j) * kWbTileBytes, kWbTileBytes);
+#endif
     }
   };
   if (p.early_weights) issue_weights();
@@ -1150,15 +1298,75 @@ __global__ void __launch_bounds__(kThreads, 1)
     wait_count(p.cnt + kCntA2 + grp, p.T * 8);
     mark(p, 4);
     bf16* sO = reinterpret_cast<bf16*>(sU + L::kO);
+#if defined(BH_A) || defined(BH_C)
+  #ifdef BH_A
+    const int act_rows = rows6 ? 6 : kMaxT;
+    float* sRedB =
+        reinterpret_cast<float*>(sU + (rows6 ? L::kRedB6 : L::kRedB));
+  #else
+    const int act_rows = kMaxT;
+    float* sRedB = reinterpret_cast<float*>(sU + L::kRedB);
+  #endif
+  #ifdef BH_C
+    gemv_tile_sliced<kGroupWidth>(tile, sO, kOStride,
+                                  p.ws_orot + grp * kGroupWidth, kHeads * kDim,
+                                  act_rows, sRedB, p.ws_z + j * 16, kZ, p.T);
+  #else
+    load_act_rows(sO, kOStride, p.ws_orot + grp * kGroupWidth, kHeads * kDim,
+                  kGroupWidth, p.T, act_rows);
+    gemv_tile<kGroupWidth>(tile, sO, kOStride, sRedB, p.ws_z + j * 16, kZ, p.T);
+  #endif
+#else
     load_act(sO, kOStride, p.ws_orot + grp * kGroupWidth, kHeads * kDim,
              kGroupWidth, p.T);
     gemv_tile<kGroupWidth>(tile, sO, kOStride,
                            reinterpret_cast<float*>(sU + L::kRedB),
                            p.ws_z + j * 16, kZ, p.T);
+#endif
     signal(p.cnt + kCntB);
     mark(p, 5);
   }
 
+#ifdef BH_A
+  if (wb_n) {
+    bf16* sZ = reinterpret_cast<bf16*>(sU + L::kZ0);
+    float* sRedC = reinterpret_cast<float*>(sU + L::kRedC0);
+    wait_count(p.cnt + kCntB, kWaTiles);
+    mark(p, 6);
+    load_act(sZ, kZStride, p.ws_z, kZ, kZ, p.T);
+    if (kStage && wb_pre) mbar_wait(&bars[1], 0);
+    mark(p, 7);
+    for (int k = 0; k < wb_pre; ++k) {
+      gemv_tile<kZ>(sPre + k * kWbTileBytes, sZ, kZStride, sRedC,
+                    p.out + (wb_r + k * G) * 16, kHidden, p.T);
+      __syncthreads();
+    }
+    // Tiles beyond the staged ones (T > 6, small grids): two at a time
+    // through the wo_a tile's region, as before staging.
+    int late_phase = 0;
+    for (int k0 = wb_pre; k0 < wb_n; k0 += 2) {
+      const int n = wb_n - k0 < 2 ? wb_n - k0 : 2;
+      if constexpr (kStage) {
+        __syncthreads();
+        fence_proxy_async();
+        if (tid == 0) {
+          mbar_expect(&bars[4], n * kWbTileBytes);
+          for (int k = 0; k < n; ++k)
+            bulk_g2s(sWa + k * kWbTileBytes, wb_src(k0 + k), kWbTileBytes,
+                     &bars[4]);
+        }
+        mbar_wait(&bars[4], late_phase);
+        late_phase ^= 1;
+      }
+      for (int k = 0; k < n; ++k) {
+        const uint8_t* tile = kStage ? sWa + k * kWbTileBytes : wb_src(k0 + k);
+        gemv_tile<kZ>(tile, sZ, kZStride, sRedC,
+                      p.out + (wb_r + (k0 + k) * G) * 16, kHidden, p.T);
+        __syncthreads();
+      }
+    }
+  }
+#else
   int wb_phase = 0;
   bool loaded = false;
   for (int j0 = b; j0 < kWbTiles; j0 += G * kWbBatch) {
@@ -1196,6 +1404,7 @@ __global__ void __launch_bounds__(kThreads, 1)
       __syncthreads();
     }
   }
+#endif
 
   __syncthreads();
   mark(p, 8);
@@ -1209,29 +1418,31 @@ __global__ void __launch_bounds__(kThreads, 1)
 }
 
 // ------------------------------------------------------------------- host
-void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
-         torch::Tensor swa_idx, torch::Tensor swa_len,
-         c10::optional<torch::Tensor> cmp_cache,
-         c10::optional<torch::Tensor> topk,
-         c10::optional<torch::Tensor> tok2req,
-         c10::optional<torch::Tensor> block_table,
-         c10::optional<torch::Tensor> valid, torch::Tensor sink, double scale,
-         torch::Tensor positions, torch::Tensor cos_sin, torch::Tensor wa,
-         torch::Tensor wb, torch::Tensor ws_f32, torch::Tensor ws_bf16,
-         torch::Tensor counters, torch::Tensor out, int64_t T,
-         c10::optional<torch::Tensor> prof, int64_t early_weights,
-         c10::optional<torch::Tensor> x, c10::optional<torch::Tensor> wqkv,
-         c10::optional<torch::Tensor> wqb,
-         c10::optional<torch::Tensor> q_norm_w,
-         c10::optional<torch::Tensor> kv_norm_w,
-         c10::optional<torch::Tensor> slot_mapping, double eps,
-         c10::optional<torch::Tensor> mhc_residual,
-         c10::optional<torch::Tensor> mhc_fn,
-         c10::optional<torch::Tensor> mhc_scale,
-         c10::optional<torch::Tensor> mhc_base,
-         c10::optional<torch::Tensor> mhc_post,
-         c10::optional<torch::Tensor> mhc_comb,
-         c10::optional<torch::Tensor> mhc_pre) {
+void run(
+    c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
+    torch::Tensor swa_idx, torch::Tensor swa_len,
+    c10::optional<torch::Tensor> cmp_cache, c10::optional<torch::Tensor> topk,
+    c10::optional<torch::Tensor> tok2req,
+    c10::optional<torch::Tensor> block_table,
+    c10::optional<torch::Tensor> valid, torch::Tensor sink, double scale,
+    torch::Tensor positions, torch::Tensor cos_sin, torch::Tensor wa,
+    torch::Tensor wb, torch::Tensor ws_f32, torch::Tensor ws_bf16,
+    torch::Tensor counters, torch::Tensor out, int64_t T,
+    c10::optional<torch::Tensor> prof, int64_t early_weights,
+    c10::optional<torch::Tensor> x, c10::optional<torch::Tensor> wqkv,
+    c10::optional<torch::Tensor> wqb, c10::optional<torch::Tensor> q_norm_w,
+    c10::optional<torch::Tensor> kv_norm_w,
+    c10::optional<torch::Tensor> slot_mapping, double eps,
+    c10::optional<torch::Tensor> mhc_residual,
+    c10::optional<torch::Tensor> mhc_fn, c10::optional<torch::Tensor> mhc_scale,
+    c10::optional<torch::Tensor> mhc_base,
+    c10::optional<torch::Tensor> mhc_post,
+    c10::optional<torch::Tensor> mhc_comb, c10::optional<torch::Tensor> mhc_pre
+#ifdef BH_REC7
+    ,
+    c10::optional<torch::Tensor> prof_sub
+#endif
+) {
   TORCH_CHECK(T >= 1 && T <= kMaxT, "back_half: 1..8 tokens");
   TORCH_CHECK(q.has_value() != x.has_value(), "back_half: q or x");
   TORCH_CHECK(swa_cache.scalar_type() == at::kByte &&
@@ -1349,6 +1560,18 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
   p.out = reinterpret_cast<bf16*>(out.data_ptr());
   p.T = int(T);
   p.early_weights = int(early_weights);
+#ifdef BH_REC7
+  #ifdef BH_S
+  p.prof_sub = nullptr;
+  if (prof_sub.has_value()) {
+    TORCH_CHECK(prof_sub->scalar_type() == at::kLong &&
+                prof_sub->is_contiguous());
+    p.prof_sub = reinterpret_cast<uint64_t*>(prof_sub->data_ptr());
+  }
+  #else
+  TORCH_CHECK(!prof_sub.has_value(), "back_half: sub stamps need BH_S");
+  #endif
+#endif
   p.prof = nullptr;
   if (prof.has_value()) {
     TORCH_CHECK(prof->scalar_type() == at::kLong && prof->is_contiguous());
@@ -1379,4 +1602,28 @@ void run(c10::optional<torch::Tensor> q, torch::Tensor swa_cache,
 
 }  // namespace attn_back_half
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("run", &attn_back_half::run); }
+namespace attn_back_half {
+// Measurement aid: the launch's resources on device ``dev``.
+std::vector<int64_t> info(int64_t dev) {
+  const c10::cuda::CUDAGuard guard(int(dev));
+  int major = 0;
+  C10_CUDA_CHECK(cudaDeviceGetAttribute(
+      &major, cudaDevAttrComputeCapabilityMajor, int(dev)));
+  const int smem = major >= 9 ? Layout<true>::kTotal : Layout<false>::kTotal;
+  C10_CUDA_CHECK(cudaFuncSetAttribute(
+      back_half_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem));
+  cudaFuncAttributes a{};
+  C10_CUDA_CHECK(cudaFuncGetAttributes(&a, back_half_kernel));
+  int blocks = 0;
+  C10_CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
+      &blocks, back_half_kernel, kThreads, smem));
+  return {smem,        int64_t(a.sharedSizeBytes), blocks,
+          a.numRegs,   int64_t(a.localSizeBytes),  a.binaryVersion,
+          kNumCounters};
+}
+}  // namespace attn_back_half
+
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("run", &attn_back_half::run);
+  m.def("info", &attn_back_half::info);
+}

@@ -50,17 +50,34 @@ MHC_SPLITS, MHC_MIX = 16, 24
 MHC_CONSTANTS = (1e-20, 1e-6, 1e-6, 2.0, 20)
 
 
+# CLAIMS record 7 measurement builds: one module per arm, main's kernel
+# plus only that arm's code.
+ARMS = {
+    "v0": (),
+    "a": ("BH_A",),
+    "ab": ("BH_A", "BH_B"),
+    "c": ("BH_C",),
+    "abc": ("BH_A", "BH_B", "BH_C"),
+    "s": ("BH_S",),
+    "mut_a": ("BH_A", "BH_B", "BH_C", "BH_MUT_A"),
+    "mut_c": ("BH_A", "BH_B", "BH_C", "BH_MUT_C"),
+}
+
+
 @cache
-def _ext():
+def _ext(arm: str = "v0"):
     from torch.utils.cpp_extension import load
 
     build = Path(
         os.environ.get("SUPERINFER_ATTN_BUILD")
         or Path(tempfile.gettempdir()) / "superinfer-attn-build"
     )
+    if arm != "v0":
+        build = build / f"rec7-{arm}"
     build.mkdir(parents=True, exist_ok=True)
+    defines = [f"-D{d}=1" for d in ARMS[arm]]
     return load(
-        name="attn_back_half",
+        name="attn_back_half" if arm == "v0" else f"attn_back_half_{arm}",
         sources=[str(_DIR / "back_half.cu")],
         build_directory=str(build),
         extra_cflags=["-O3", "-std=c++17"],
@@ -69,6 +86,7 @@ def _ext():
             "-std=c++17",
             "-gencode=arch=compute_90a,code=sm_90a",
             "-gencode=arch=compute_89,code=sm_89",
+            *defines,
         ],
         verbose=os.environ.get("SUPERINFER_ATTN_VERBOSE") == "1",
     )
@@ -145,7 +163,7 @@ class _Workspace:
             dtype=torch.bfloat16,
             device=device,
         )
-        self.counters = torch.zeros(16, dtype=torch.int32, device=device)
+        self.counters = torch.zeros(32, dtype=torch.int32, device=device)
 
 
 @cache
@@ -218,6 +236,8 @@ def launch(
     early_weights: bool = False,
     front: tuple | None = None,
     mhc_stats: tuple | None = None,
+    arm: str = "v0",
+    prof_sub: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Run the kernel; ``compressed`` = (cache, local top-k, token_to_req,
     block_table, is_valid_token) or None on window-only layers. Writes and
@@ -234,7 +254,10 @@ def launch(
     hc_scale [3], hc_base [24], post [T, 4], comb [T, 16], next_pre [T, 4],
     ...) as ops/mhc.MHCStats, with ``front`` only: the launch also computes
     the next sublayer's mHC coefficients (vLLM's ``mhc_pre_delayed_overlap``
-    side work, FP32, MHC_CONSTANTS) into post / comb / next_pre."""
+    side work, FP32, MHC_CONSTANTS) into post / comb / next_pre.
+
+    ``arm`` selects a CLAIMS record 7 measurement build (``ARMS``);
+    ``prof_sub``, int64 [num_SMs, 4, 2], takes arm "s"'s gather stamps."""
     t = (q if front is None else front[0]).shape[0]
     assert 1 <= t <= MAX_TOKENS
     ws = _workspace(swa_cache.device)
@@ -244,7 +267,7 @@ def launch(
         x, wqkv, wqb, q_norm_w, kv_norm_w, eps, slot_mapping = front
         fr = (x, wqkv, wqb, q_norm_w, kv_norm_w, slot_mapping, eps)
     ms = (None,) * 7 if mhc_stats is None else tuple(mhc_stats)[:7]
-    _ext().run(
+    _ext(arm).run(
         q,
         swa_cache,
         swa_indices.view(t, -1),
@@ -265,6 +288,7 @@ def launch(
         early_weights,
         *fr,
         *ms,
+        *(() if arm == "v0" else (prof_sub,)),
     )
     return out
 
