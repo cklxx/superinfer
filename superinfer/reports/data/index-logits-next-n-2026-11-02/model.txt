@@ -1,0 +1,26 @@
+== run 26 (338K / 169K)
+MODEL ratio 1 L=338K 4 + 2 (two calls): 31.4..48.9 us vs flattened 45.8 (saves -3.0..+14.4)
+MODEL ratio 1 L=338K 2 + 2 + 2 (three calls): 41.3..72.0 us vs flattened 45.8 (saves -26.1..+4.6)
+MODEL ratio 1 L=338K 6 on 2-CTA clusters (3 rows a CTA): 21.3..26.8 us vs flattened 45.8 (saves +19.0..+24.6)
+MODEL ratio 1 L=338K 8 padded on 2-CTA clusters (4 rows a CTA): 21.9..27.7 us vs flattened 45.8 (saves +18.1..+23.9)
+MODEL ratio 2 L=169K 4 + 2 (two calls): 22.2..33.7 us vs flattened 25.7 (saves -8.0..+3.5)
+MODEL ratio 2 L=169K 2 + 2 + 2 (three calls): 29.1..49.9 us vs flattened 25.7 (saves -24.2..-3.4)
+MODEL ratio 2 L=169K 6 on 2-CTA clusters (3 rows a CTA): 15.3..18.5 us vs flattened 25.7 (saves +7.2..+10.4)
+MODEL ratio 2 L=169K 8 padded on 2-CTA clusters (4 rows a CTA): 15.6..19.0 us vs flattened 25.7 (saves +6.7..+10.1)
+MODEL step saving 4 + 2 (two calls): [-39.3, +82.7] us/step
+MODEL step saving 2 + 2 + 2 (three calls): [-203.3, +12.7] us/step
+MODEL step saving 6 on 2-CTA clusters (3 rows a CTA): [+116.7, +154.1] us/step
+MODEL step saving 8 padded on 2-CTA clusters (4 rows a CTA): [+110.8, +149.7] us/step
+== real trace p50 (76K / 38K)
+MODEL ratio 1 L=76K 4 + 2 (two calls): 16.8..23.7 us vs flattened 16.6 (saves -7.0..-0.2)
+MODEL ratio 1 L=76K 2 + 2 + 2 (three calls): 22.4..35.2 us vs flattened 16.6 (saves -18.6..-5.8)
+MODEL ratio 1 L=76K 6 on 2-CTA clusters (3 rows a CTA): 11.1..13.1 us vs flattened 16.6 (saves +3.5..+5.5)
+MODEL ratio 1 L=76K 8 padded on 2-CTA clusters (4 rows a CTA): 11.3..13.3 us vs flattened 16.6 (saves +3.3..+5.4)
+MODEL ratio 2 L=38K 4 + 2 (two calls): 15.2..21.1 us vs flattened 12.6 (saves -8.6..-2.6)
+MODEL ratio 2 L=38K 2 + 2 + 2 (three calls): 20.1..31.6 us vs flattened 12.6 (saves -19.0..-7.6)
+MODEL ratio 2 L=38K 6 on 2-CTA clusters (3 rows a CTA): 10.2..11.7 us vs flattened 12.6 (saves +0.8..+2.3)
+MODEL ratio 2 L=38K 8 padded on 2-CTA clusters (4 rows a CTA): 10.3..11.8 us vs flattened 12.6 (saves +0.7..+2.3)
+MODEL step saving 4 + 2 (two calls): [-60.9, -8.7] us/step
+MODEL step saving 2 + 2 + 2 (three calls): [-149.9, -51.7] us/step
+MODEL step saving 6 on 2-CTA clusters (3 rows a CTA): [+20.0, +34.6] us/step
+MODEL step saving 8 padded on 2-CTA clusters (4 rows a CTA): [+18.7, +33.6] us/step
