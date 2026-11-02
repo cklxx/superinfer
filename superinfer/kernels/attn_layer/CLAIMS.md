@@ -478,3 +478,125 @@ G1 adds cost even in the matched binary. No supported positive [L,U] clears the
 5.0 µs bar, so no further gather/front slice or e2e arm is justified by this
 run. Chunked F1 and E1 were not tested and are not graded as rejected. No serving
 code/default changed; no e2e, gsm8k or long-context evaluation was run.
+
+## 7. Regular layer launch: wo_b weights staged in smem, a quiet gather window, and per-warp wo_a activations (frozen 2026-11-02, before any GPU)
+
+**Question.** The brief asked to rebuild the launch on FlashAttention-3's
+warp-specialized pattern. Can the copy and load waits that such a rebuild
+could overlap clear the bar, without the grid-wide dependencies moving?
+
+Design note: `/data/tmp/si-briefs/vllm/attn-fa3-ws-design.md`.
+Evidence: [run 30 v0 marks analysis](../../reports/data/attn-fa3-design-2026-11-02/README.md).
+
+**The whole-kernel rebuild is not proposed.**
+
+- MODEL [−6.0, +8.8] µs a launch, so [−204, +299] µs/step.
+- Every stage waits on a grid-wide counter.
+- Each CTA holds 1–4 tiles a stage, so there is no long K loop to pipeline.
+- The GEMVs are issue-bound at M = 6.
+- Thread 0 already issues every weight copy with `cp.async.bulk` ahead of compute.
+- A 384-thread layout would need `setmaxnreg` just to launch: at most 168 registers, against 177 today.
+- Run 30's larger binary cost +4.1 to +6.0 µs with the same semantics on the path.
+
+The three waits that remain overlappable need no producer warpgroup.
+
+**Where the waits are** (MEASURED, run 30 v0, 200 launches a point, verify points):
+
+- **wo_a weights land early.** On the last wo_a CTA they are in smem 4 µs before its input is ready.
+- **wo_a's activation load is on the path.** wo_a's 4 → 5 is 5.3–5.9 µs. The same GEMV work in wo_b (7 → 8, 2-tile CTAs) takes 2.40–2.60, so the load after the barrier is about 2.7–3.3 µs.
+- **wo_b weights are on the path.** The last-ending CTA is always a 3-tile wo_b CTA, and its wo_b weights land 2.5–3.4 µs after z.
+- **The weight burst lands on the gather.** At 14.3–14.8 µs the 72 non-MLA CTAs issue the wo_a copies and wo_b L2 prefetch, about 10.5 MB, just as the MLA gathers start (mark 9, 15.7–16.1).
+    - Record 2 (run 24 serving) moved that burst past the combine: B + C + D shrank by 0.96–1.60 µs, but wo_a / wo_b then waited for their bytes.
+- **What sets the gather.** With the front half, `mla_task` waits for the SWA insert counter, gathers with synchronous `ld.cg`, then waits for all 512 q tiles before loading Q. Its mark 9 → 10 is 9.2–11.0 µs; without the front half the step is 2.75 µs (run 10).
+
+**Arms.** Each arm is its own translation unit: v0's source plus only that arm's code, selected by `-D` flags, as `tail_marks.cu` was. There is no shared runtime-bit binary, so each arm's time includes its own code. Resources are printed per arm.
+
+- **v0:** production; its SASS must be byte-identical to main's.
+- **A, wo_b staged in smem:**
+    - Each CTA copies its wo_b tiles into a dedicated smem region at its wo_a issue point (after its front and MLA work), with the existing `bars[1]`.
+    - The 56 three-tile CTAs move to non-MLA CTAs: tile set rotated by nA. Each wo_b tile writes its own output rows, so outputs are unchanged.
+    - Smem:
+        - MLA CTAs, 2 tiles: 67,584 + 87,040 + 67,584 = 222,208 B.
+        - Non-MLA CTAs, 3 tiles: 67,584 + 53,344 + 101,376 = 222,304 B, with the wo_a activation view sized for T ≤ 6. mma column t reads only activation row t; rows ≥ T are never stored.
+        - Limit 232,448.
+    - For T > 6, or nA + 56 > G, the third tile keeps today's late copy.
+- **A + B, quiet gather window:**
+    - A, and non-MLA CTAs wait on a new counter (`kCntG`, signalled by each MLA task right after mark 10) before issuing their wo_a copy and wo_b staging.
+    - MLA CTAs issue after their own tasks, as today.
+- **C, per-warp wo_a activation slices:**
+    - In `gemv_tile<4096>`, warp w reads only K columns [512w, 512w + 512).
+    - Each warp `cp.async`-loads its own T × 512 slice and waits for that slice only. The CTA-wide wait + `__syncthreads` of `load_act` go away.
+    - Products and reduction order are unchanged.
+- **A + B + C.**
+- **S, gather sub-stamps (diagnostic only; not graded for speed):**
+    - v0 plus four stamps in a separate `[SM, 4]` buffer:
+        - after the SWA-insert wait;
+        - after the gather loads and their conversion (behind one `__syncthreads`);
+        - after the all-Q wait;
+        - after Q is loaded.
+    - The existing mark ABI is unchanged.
+
+**Harness:** record 6's `stage_marks.py` path and the four points (ratio 2 and ratio 1 at 136K, ratio 2 at 32K, ratio 0), 6 rows, mHC on. Per arm and point: 200 interleaved read-flushed graph replays and 200 marked launches.
+
+**Predictions** (MODEL; saving against v0 in the same job, marked span, µs a launch; the unmarked Δ is expected within ±0.5 of it):
+
+| Arm | Verify points | Ratio 0 | µs/step (× 34.0) | Basis |
+| --- | --- | --- | --- | --- |
+| A | [0.4, 2.1] | [0.4, 2.1] | [14, 71] | Replay of each launch with wo_b resident: end = max over CTAs of (mark 6 + z load + measured 7 → 8), z load [0.4, 1.2] µs → 0.66–2.13 |
+| A + B | [−0.1, 3.7] | [−0.1, 3.7] | [−3, 126] | A, plus B in [−0.5, 1.6]: U is record 2's serving shrink; L is the burst landing on the partial stores and the combine |
+| C | [−0.2, 2.2] | [−0.2, 2.2] | [−7, 75] | U = the equal-work GEMV gap, less one slice's compute; about 0 if all slices land in one latency |
+| **A + B + C** | **[−0.3, 5.9]** | [−0.3, 5.9] | **[−10, 201]** | additive; A and C sit on one serial chain, B upstream |
+
+**Diagnostic predictions** (MODEL, median over launches):
+
+- A: on the last-ending CTA, 6 → 7 drops from 2.5–3.4 to ≤ 1.2 µs.
+- C: wo_a's 4 → 5 drops by [0, 2.9] µs from 5.3–5.9.
+- A + B: the median mark 10 moves by [−0.5, +2.0] µs, positive meaning earlier.
+- S: no span prediction; its stamps feed the gather decision below.
+
+**Pass rule** (same bar as record 6: 5.0 µs a launch, k = 35, 34.0 µs/step per µs):
+
+- **SUPPORTED:**
+    - A + B + C saves ≥ 5.0 µs at ratio 2 and ratio 1 (136K), each 95% bootstrap lower bound > 3.0;
+    - every arm is bitwise equal to v0 at every point: `out`, `orot`, `z`, SWA cache and mHC outputs, fresh caches;
+    - v0's SASS is byte-identical to main.
+- **REJECTED:** both upper bounds < 5.0.
+- **INCONCLUSIVE:** otherwise.
+- Each arm is graded against its own row in the ledger.
+- **Mutants**, each a completed equality failure:
+    - A-mutant: stages tile j0 + G instead of j0 + 2G in its third slot.
+    - C-mutant: warp w loads the slice of warp (w + 1) mod 8.
+- B only moves when bytes are issued, so it has no output mutant; its evidence is marks 9 / 10 and the span.
+
+**What would open a gather-specific lever** (9 → 10 is 9.2–11.0 µs against 2.75 demonstrated without the front half; a lever must remove ≥ 5.0 µs of the 6.4–8.3 excess). Without one of these outcomes, the gather stays closed after record 6:
+
+1. **Contention.**
+    - Evidence:
+        - NCU PM-sampled `dram__throughput` ≥ 70% of peak for ≥ 3 µs inside 15.7–25.6 µs (ratio 2, 136K, `--cache-control none --clock-control none`);
+        - **and** A + B moves the median mark 10 earlier by ≥ 2.0 µs, CI lower > 1.0, with equality.
+    - Lever: the issue schedule of every weight stream around the gather, sized by that mark-10 move.
+2. **Gather latency.**
+    - Evidence:
+        - S shows the load-and-convert segment ≥ 5.0 µs at the verify points;
+        - **and** DRAM ≤ 40% in that window.
+    - Lever: record locality (page and TLB spread of the 64 records), sized against the 2.75 µs demonstrated without the front half.
+3. **A dependency wait.**
+    - Evidence: S shows the SWA-insert wait or the all-Q wait ≥ 5.0 µs past mark 9 at the verify points.
+    - Lever: that wait's producer — the insert CTA's position after its mHC task, or the all-512-tile Q count. Sized by the stamp.
+4. **Instruction fetch.**
+    - Evidence: NCU `no_instruction` stalls ≥ 20% of `mla_task`'s sampled stalls in v0.
+    - Lever: code size and layout.
+
+**Next links:**
+
+- **Only if SUPPORTED:** a paired e2e A/B on 4×H200, with the gsm8k gate and the long-context gate.
+- **Either way:** the S stamps and the gather decision above.
+
+**Logistics:** no rental of its own. The pack rides on the next node that is up for other work (the NCU host or a 1×H200), in ≤ 10 GPU-min.
+
+**Raw evidence to keep:**
+
+- the slice logs and per-CTA `.npz`;
+- the pack sha;
+- the per-arm resources and SASS;
+- the equality and mutant logs.
