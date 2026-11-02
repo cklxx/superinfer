@@ -37,6 +37,9 @@
 #include "expert_union.cuh"
 #include "mxfp4_tile.cuh"
 
+#ifndef SI_PIPE_MUTANT  // 0 = none; see the P0 mutants in PIPELINE.md
+  #define SI_PIPE_MUTANT 0
+#endif
 #ifndef SI_PIPE_REDUCED  // sm_89 correctness build: smaller claims and ring
   #define SI_PIPE_REDUCED 0
 #endif
@@ -473,7 +476,7 @@ __device__ void act_loader(const Params& p, Smem& sm, uint8_t* ring) {
     const unsigned* flag =
         c.kind == kW13 ? &p.sync->x_ready : &p.sync->h_ready[c.slot];
     const unsigned need = c.kind == kW13 ? 32u : unsigned(kPairs);
-    if (c.kind == kW2 || !x_seen) {
+    if ((c.kind == kW2 && SI_PIPE_MUTANT != 1) || (c.kind == kW13 && !x_seen)) {
       if (lane == 0)
         while (ld_acquire(flag) < need) __nanosleep(64);
       __syncwarp();
@@ -598,7 +601,8 @@ __device__ void consumer(const Params& p, Smem& sm, uint8_t* ring,
       __threadfence();
       if (c.kind == kW13) {
         const int idx = c.slot * kPairs + c.a;
-        if (atom_add_acq_rel(&p.sync->cnt13[idx], 1u) == unsigned(kKc - 1))
+        if (atom_add_acq_rel(&p.sync->cnt13[idx], 1u) ==
+            unsigned(kKc - 1 - (SI_PIPE_MUTANT == 3)))
           push_job(sm, idx);
       } else {
         for (int nb = c.a; nb < c.a + c.b; ++nb)
@@ -621,6 +625,7 @@ __device__ void finish_act(const Params& p, int idx) {
   const float* base =
       p.part13 + (size_t(slot) * kPairs + pair) * kKc * 2 * kPartial;
   __half2* h = reinterpret_cast<__half2*>(p.hfrag);
+  if (SI_PIPE_MUTANT == 4 && lane == 0) atomicAdd(&p.sync->h_ready[slot], 1u);
   for (int t = 0; t < p.tokens; ++t) {
     const int off = t * kFragRows / 2 + lane;
     float2 gs = {0.f, 0.f}, us = {0.f, 0.f};
@@ -647,7 +652,7 @@ __device__ void finish_act(const Params& p, int idx) {
         __floats2half2_rn(act(gs.x, us.x), act(gs.y, us.y));
   }
   __syncwarp();
-  if (lane == 0) {
+  if (lane == 0 && SI_PIPE_MUTANT != 4) {
     __threadfence();
     atomicAdd(&p.sync->h_ready[slot], 1u);
   }
@@ -676,8 +681,8 @@ __device__ void finish_sum(const Params& p, const Smem& sm, int nb) {
           reinterpret_cast<const float2*>(
               p.ybuf + (size_t(d + j) * kNb2 + nb) * kPartial + t * kFragRows) +
           off);
-      sh.x += v.x;
-      sh.y += v.y;
+      sh.x += bf16_round(v.x);
+      sh.y += bf16_round(v.y);
     }
     reinterpret_cast<__nv_bfloat162*>(p.out + size_t(t) * kHidden +
                                       nb * kFragRows)[lane] =
@@ -791,7 +796,8 @@ __global__ void __maxnreg__(152) moe_pipeline(const Params p) {
       Sync* s = p.sync;
       for (int i = 0; i < (d + kStandIn) * kPairs; ++i) s->cnt13[i] = 0;
       for (int i = 0; i < d + kStandIn; ++i) s->h_ready[i] = 0;
-      for (int i = 0; i < kNb2; ++i) s->cnt2[i] = 0;
+      if (SI_PIPE_MUTANT != 2)
+        for (int i = 0; i < kNb2; ++i) s->cnt2[i] = 0;
       s->head = 0;
       s->x_ready = 0;
       __threadfence();
@@ -803,6 +809,15 @@ __global__ void __maxnreg__(152) moe_pipeline(const Params p) {
 // ---- Host
 // -------------------------------------------------------------------------------
 int ring_bytes() { return kRingBytes; }
+
+int64_t sync_bytes() { return sizeof(Sync); }
+
+int64_t scratch_bytes() {
+  return int64_t(kXChunks) * kXSteps * 2 * 32 * 16 + kMaxTokens * kXChunks * 4 +
+         int64_t(kMaxQ) * kPairs * kKc * 2 * kPartial * 4 +
+         int64_t(kMaxQ) * kInterGroups * 32 * 16 +
+         int64_t(kMaxQ) * kNb2 * kPartial * 4;
+}
 
 template <typename Id, int kPolicy, int kAhead, bool kStamp>
 void launch_one(const Params& prm, int grid, cudaStream_t stream, bool pdl) {
@@ -931,4 +946,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("forward", &superinfer::moe_gemm::pipe::forward);
   m.def("resources", &superinfer::moe_gemm::pipe::resources);
   m.def("ring_bytes", &superinfer::moe_gemm::pipe::ring_bytes);
+  m.def("sync_bytes", &superinfer::moe_gemm::pipe::sync_bytes);
+  m.def("scratch_bytes", &superinfer::moe_gemm::pipe::scratch_bytes);
+  m.def("stand_in", [] { return superinfer::moe_gemm::pipe::kStandIn; });
 }
