@@ -1,0 +1,1715 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "scope": "SM89 local shared chain (W13->clamp SwiGLU->W2) vs full FP32 oracle; fixture seeds of H200 probe layers 0-2; no routed/full-layer/H200/timing claim",
+  "gate": "each repeat, each layer: metric <= min(.01, 1.10*frozen first baseline repeat)",
+  "script_sha256": "80a62faf677ee3b3445b049db887168134d44e357471722231fd7c741171a440",
+  "frozen_baseline": {
+    "0": {
+      "finite": true,
+      "rel_l2": 0.004258075263351202,
+      "max_error_over_max_reference": 0.004620370455086231,
+      "bitwise": false,
+      "pass": true
+    },
+    "1": {
+      "finite": true,
+      "rel_l2": 0.004333309829235077,
+      "max_error_over_max_reference": 0.005252541974186897,
+      "bitwise": false,
+      "pass": true
+    },
+    "2": {
+      "finite": true,
+      "rel_l2": 0.004621962551027536,
+      "max_error_over_max_reference": 0.0053459531627595425,
+      "bitwise": false,
+      "pass": true
+    }
+  },
+  "summary": {
+    "n64k32s2": {
+      "pass_": false,
+      "worst_ratio_vs_frozen_baseline": {
+        "rel_l2": 1.1859014296248738,
+        "max_error_over_max_reference": 1.3783148346931156
+      }
+    },
+    "n64k32s2-dp": {
+      "pass_": true,
+      "worst_ratio_vs_frozen_baseline": {
+        "rel_l2": 0.4592369851447051,
+        "max_error_over_max_reference": 0.5261592280253069
+      }
+    },
+    "n64k32s3": {
+      "pass_": false,
+      "worst_ratio_vs_frozen_baseline": {
+        "rel_l2": 1.1609582610603264,
+        "max_error_over_max_reference": 1.3321220168693508
+      }
+    },
+    "n64k32s3-dp": {
+      "pass_": true,
+      "worst_ratio_vs_frozen_baseline": {
+        "rel_l2": 0.4592369851447051,
+        "max_error_over_max_reference": 0.5261592280253069
+      }
+    },
+    "n64k64s2": {
+      "pass_": false,
+      "worst_ratio_vs_frozen_baseline": {
+        "rel_l2": 1.1669502559288316,
+        "max_error_over_max_reference": 1.2469398355293617
+      }
+    },
+    "n64k64s2-dp": {
+      "pass_": true,
+      "worst_ratio_vs_frozen_baseline": {
+        "rel_l2": 0.4593124979290031,
+        "max_error_over_max_reference": 0.5261592280253069
+      }
+    },
+    "n64k64s3": {
+      "pass_": false,
+      "worst_ratio_vs_frozen_baseline": {
+        "rel_l2": 1.1445857125172152,
+        "max_error_over_max_reference": 1.4006890047543616
+      }
+    },
+    "n64k64s3-dp": {
+      "pass_": true,
+      "worst_ratio_vs_frozen_baseline": {
+        "rel_l2": 0.4593124979290031,
+        "max_error_over_max_reference": 0.5261592280253069
+      }
+    }
+  },
+  "eligible": [
+    "n64k32s2-dp",
+    "n64k32s3-dp",
+    "n64k64s2-dp",
+    "n64k64s3-dp"
+  ],
+  "rows": [
+    {
+      "layer": 0,
+      "config": "baseline",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004258075263351202,
+        "max_error_over_max_reference": 0.004620370455086231,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "baseline",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004258075263351202,
+        "max_error_over_max_reference": 0.004620370455086231,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "baseline",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0042349351570010185,
+        "max_error_over_max_reference": 0.004620370455086231,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "baseline",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0042349351570010185,
+        "max_error_over_max_reference": 0.004620370455086231,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "baseline",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0042349351570010185,
+        "max_error_over_max_reference": 0.004620370455086231,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s2",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.00497187627479434,
+        "max_error_over_max_reference": 0.005700462963432074,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s2",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004877928178757429,
+        "max_error_over_max_reference": 0.005294705741107464,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s2",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004927677568048239,
+        "max_error_over_max_reference": 0.0059723746962845325,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s2",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004823618568480015,
+        "max_error_over_max_reference": 0.005520015023648739,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s2",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005049657542258501,
+        "max_error_over_max_reference": 0.005294705741107464,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s2-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019554656464606524,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s2-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019554656464606524,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s2-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019554656464606524,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s2-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019554656464606524,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s2-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019554656464606524,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s3",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004943447653204203,
+        "max_error_over_max_reference": 0.005743067245930433,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s3",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004877549596130848,
+        "max_error_over_max_reference": 0.005064417142421007,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s3",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004921593237668276,
+        "max_error_over_max_reference": 0.005184739362448454,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s3",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0047944108955562115,
+        "max_error_over_max_reference": 0.005064417142421007,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s3",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004928122740238905,
+        "max_error_over_max_reference": 0.005016222130507231,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s3-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019554656464606524,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s3-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019554656464606524,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s3-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019554656464606524,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s3-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019554656464606524,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k32s3-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019554656464606524,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s2",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004709667060524225,
+        "max_error_over_max_reference": 0.005101526156067848,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s2",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004657244309782982,
+        "max_error_over_max_reference": 0.004883519373834133,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s2",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004656827077269554,
+        "max_error_over_max_reference": 0.004883519373834133,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s2",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004635785240679979,
+        "max_error_over_max_reference": 0.004883519373834133,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s2",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004698093980550766,
+        "max_error_over_max_reference": 0.005101526156067848,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s2-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019557871855795383,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s2-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019557871855795383,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s2-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019557871855795383,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s2-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019557871855795383,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s2-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019557871855795383,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s3",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004801777191460133,
+        "max_error_over_max_reference": 0.005970368627458811,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s3",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004859643522650003,
+        "max_error_over_max_reference": 0.006139748729765415,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s3",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004775489214807749,
+        "max_error_over_max_reference": 0.005970368627458811,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s3",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004734962712973356,
+        "max_error_over_max_reference": 0.005970368627458811,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s3",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004832456819713116,
+        "max_error_over_max_reference": 0.005970368627458811,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s3-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019557871855795383,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s3-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019557871855795383,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s3-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019557871855795383,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s3-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019557871855795383,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 0,
+      "config": "n64k64s3-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019557871855795383,
+        "max_error_over_max_reference": 0.002420051721855998,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "baseline",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004333309829235077,
+        "max_error_over_max_reference": 0.005252541974186897,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "baseline",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004333309829235077,
+        "max_error_over_max_reference": 0.005252541974186897,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "baseline",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0043275789357721806,
+        "max_error_over_max_reference": 0.005252541974186897,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "baseline",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004333309829235077,
+        "max_error_over_max_reference": 0.005252541974186897,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "baseline",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0043275789357721806,
+        "max_error_over_max_reference": 0.005252541974186897,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s2",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004991467576473951,
+        "max_error_over_max_reference": 0.007239656522870064,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s2",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004951177630573511,
+        "max_error_over_max_reference": 0.005345710553228855,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s2",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.00502712232992053,
+        "max_error_over_max_reference": 0.0062554567120969296,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s2",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.00508668040856719,
+        "max_error_over_max_reference": 0.006602621171623468,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s2",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005033218767493963,
+        "max_error_over_max_reference": 0.005444446112960577,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s2-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001957622589543462,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s2-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001957622589543462,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s2-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001957622589543462,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s2-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001957622589543462,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s2-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001957622589543462,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s3",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004764231387525797,
+        "max_error_over_max_reference": 0.006075392942875624,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s3",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0048392582684755325,
+        "max_error_over_max_reference": 0.006117639131844044,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s3",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0049081346951425076,
+        "max_error_over_max_reference": 0.006967926397919655,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s3",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004777905996888876,
+        "max_error_over_max_reference": 0.006967926397919655,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s3",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004900757223367691,
+        "max_error_over_max_reference": 0.006967926397919655,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s3-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001957622589543462,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s3-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001957622589543462,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s3-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001957622589543462,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s3-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001957622589543462,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k32s3-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001957622589543462,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s2",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005056757014244795,
+        "max_error_over_max_reference": 0.005975270643830299,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s2",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005056573543697596,
+        "max_error_over_max_reference": 0.005665827542543411,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s2",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004893770441412926,
+        "max_error_over_max_reference": 0.005642040632665157,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s2",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004852040205150843,
+        "max_error_over_max_reference": 0.005687988828867674,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s2",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.00482510682195425,
+        "max_error_over_max_reference": 0.005410780198872089,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s2-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019608051516115665,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s2-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019608051516115665,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s2-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019608051516115665,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s2-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019608051516115665,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s2-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019608051516115665,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s3",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004744349513202906,
+        "max_error_over_max_reference": 0.0073571777902543545,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s3",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004834756255149841,
+        "max_error_over_max_reference": 0.0073571777902543545,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s3",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004959844518452883,
+        "max_error_over_max_reference": 0.0073571777902543545,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s3",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0047363536432385445,
+        "max_error_over_max_reference": 0.005470442119985819,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s3",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004842049907892942,
+        "max_error_over_max_reference": 0.0073571777902543545,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s3-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019608051516115665,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s3-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019608051516115665,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s3-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019608051516115665,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s3-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019608051516115665,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 1,
+      "config": "n64k64s3-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019608051516115665,
+        "max_error_over_max_reference": 0.0027636734303086996,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "baseline",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004621962551027536,
+        "max_error_over_max_reference": 0.0053459531627595425,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "baseline",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004582972265779972,
+        "max_error_over_max_reference": 0.005333512090146542,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "baseline",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004595347214490175,
+        "max_error_over_max_reference": 0.005653752945363522,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "baseline",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004621962551027536,
+        "max_error_over_max_reference": 0.0053459531627595425,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "baseline",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004609273746609688,
+        "max_error_over_max_reference": 0.005333512090146542,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s2",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005044518504291773,
+        "max_error_over_max_reference": 0.006231839302927256,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s2",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004975742660462856,
+        "max_error_over_max_reference": 0.005905149970203638,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s2",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005055368412286043,
+        "max_error_over_max_reference": 0.006287081632763147,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s2",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005046653561294079,
+        "max_error_over_max_reference": 0.006513422355055809,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s2",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005053675267845392,
+        "max_error_over_max_reference": 0.006382949184626341,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s2-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019819564186036587,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s2-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019819564186036587,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s2-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019819564186036587,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s2-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019819564186036587,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s2-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019819564186036587,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s3",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005116903223097324,
+        "max_error_over_max_reference": 0.006813662592321634,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s3",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0050054676830768585,
+        "max_error_over_max_reference": 0.006505862809717655,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s3",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005174571182578802,
+        "max_error_over_max_reference": 0.005736364517360926,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s3",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005199030507355928,
+        "max_error_over_max_reference": 0.007121461909264326,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s3",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005152658559381962,
+        "max_error_over_max_reference": 0.007121461909264326,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s3-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019819564186036587,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s3-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019819564186036587,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s3-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019819564186036587,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s3-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019819564186036587,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k32s3-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0019819564186036587,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s2",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004904508590698242,
+        "max_error_over_max_reference": 0.006666081957519054,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s2",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004914402030408382,
+        "max_error_over_max_reference": 0.0063310046680271626,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s2",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004907260183244944,
+        "max_error_over_max_reference": 0.006666081957519054,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s2",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004889312665909529,
+        "max_error_over_max_reference": 0.005690424237400293,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s2",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.00497340178117156,
+        "max_error_over_max_reference": 0.006666081957519054,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s2-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001981977606192231,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s2-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001981977606192231,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s2-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001981977606192231,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s2-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001981977606192231,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s2-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001981977606192231,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s3",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0051702638156712055,
+        "max_error_over_max_reference": 0.00616804976016283,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s3",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0051220497116446495,
+        "max_error_over_max_reference": 0.006564709823578596,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s3",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005143165588378906,
+        "max_error_over_max_reference": 0.00616804976016283,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s3",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005181410349905491,
+        "max_error_over_max_reference": 0.006564709823578596,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s3",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005079954396933317,
+        "max_error_over_max_reference": 0.00616804976016283,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s3-dp",
+      "repeat": 0,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001981977606192231,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s3-dp",
+      "repeat": 1,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001981977606192231,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s3-dp",
+      "repeat": 2,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001981977606192231,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s3-dp",
+      "repeat": 3,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001981977606192231,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "layer": 2,
+      "config": "n64k64s3-dp",
+      "repeat": 4,
+      "chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.001981977606192231,
+        "max_error_over_max_reference": 0.0028112248983234167,
+        "bitwise": false,
+        "pass": true
+      }
+    }
+  ]
+}

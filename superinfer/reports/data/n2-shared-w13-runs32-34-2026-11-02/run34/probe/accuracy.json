@@ -1,0 +1,562 @@
+[
+  {
+    "seed": 31,
+    "name": "n64k32s3-dp",
+    "mode": "production",
+    "vs_baseline": {
+      "finite": true,
+      "rel_l2": 0.003719256492331624,
+      "max_error_over_max_reference": 0.0033333334140479565,
+      "bitwise": false,
+      "pass": true
+    },
+    "vs_oracle": {
+      "finite": true,
+      "rel_l2": 0.00011137240653624758,
+      "max_error_over_max_reference": 0.0016666667070239782,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_oracle": {
+      "finite": true,
+      "rel_l2": 0.0037184779066592455,
+      "max_error_over_max_reference": 0.0033333334140479565,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_repeats": [
+      {
+        "finite": true,
+        "rel_l2": 0.003499483224004507,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0034108853433281183,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0036469625774770975,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003517006291076541,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0035303106997162104,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "dropped_half_mutant": {
+      "finite": true,
+      "rel_l2": 0.7013224363327026,
+      "max_error_over_max_reference": 1.0,
+      "bitwise": false,
+      "pass": false
+    }
+  },
+  {
+    "seed": 31,
+    "name": "n64k32s3-dp",
+    "mode": "placement",
+    "vs_baseline": {
+      "finite": true,
+      "rel_l2": 0.003719256492331624,
+      "max_error_over_max_reference": 0.0033333334140479565,
+      "bitwise": false,
+      "pass": true
+    },
+    "vs_oracle": {
+      "finite": true,
+      "rel_l2": 0.00011137240653624758,
+      "max_error_over_max_reference": 0.0016666667070239782,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_oracle": {
+      "finite": true,
+      "rel_l2": 0.0037184779066592455,
+      "max_error_over_max_reference": 0.0033333334140479565,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_repeats": [
+      {
+        "finite": true,
+        "rel_l2": 0.003499483224004507,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0034108853433281183,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0036469625774770975,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003517006291076541,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0035303106997162104,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "dropped_half_mutant": {
+      "finite": true,
+      "rel_l2": 0.7013224363327026,
+      "max_error_over_max_reference": 1.0,
+      "bitwise": false,
+      "pass": false
+    }
+  },
+  {
+    "seed": 31,
+    "name": "n64k64s2-dp",
+    "mode": "production",
+    "vs_baseline": {
+      "finite": true,
+      "rel_l2": 0.003719230182468891,
+      "max_error_over_max_reference": 0.0033333334140479565,
+      "bitwise": false,
+      "pass": true
+    },
+    "vs_oracle": {
+      "finite": true,
+      "rel_l2": 9.653506276663393e-05,
+      "max_error_over_max_reference": 0.0016666667070239782,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_oracle": {
+      "finite": true,
+      "rel_l2": 0.0037184779066592455,
+      "max_error_over_max_reference": 0.0033333334140479565,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_repeats": [
+      {
+        "finite": true,
+        "rel_l2": 0.003499483224004507,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0034108853433281183,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0036469625774770975,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003517006291076541,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0035303106997162104,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "dropped_half_mutant": {
+      "finite": true,
+      "rel_l2": 0.7013224363327026,
+      "max_error_over_max_reference": 1.0,
+      "bitwise": false,
+      "pass": false
+    }
+  },
+  {
+    "seed": 31,
+    "name": "n64k64s2-dp",
+    "mode": "placement",
+    "vs_baseline": {
+      "finite": true,
+      "rel_l2": 0.003719230182468891,
+      "max_error_over_max_reference": 0.0033333334140479565,
+      "bitwise": false,
+      "pass": true
+    },
+    "vs_oracle": {
+      "finite": true,
+      "rel_l2": 9.653506276663393e-05,
+      "max_error_over_max_reference": 0.0016666667070239782,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_oracle": {
+      "finite": true,
+      "rel_l2": 0.0037184779066592455,
+      "max_error_over_max_reference": 0.0033333334140479565,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_repeats": [
+      {
+        "finite": true,
+        "rel_l2": 0.003499483224004507,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0034108853433281183,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0036469625774770975,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003517006291076541,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0035303106997162104,
+        "max_error_over_max_reference": 0.006666666828095913,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "dropped_half_mutant": {
+      "finite": true,
+      "rel_l2": 0.7013224363327026,
+      "max_error_over_max_reference": 1.0,
+      "bitwise": false,
+      "pass": false
+    }
+  },
+  {
+    "seed": 32,
+    "name": "n64k32s3-dp",
+    "mode": "production",
+    "vs_baseline": {
+      "finite": true,
+      "rel_l2": 0.003780480707064271,
+      "max_error_over_max_reference": 0.003968254197388887,
+      "bitwise": false,
+      "pass": true
+    },
+    "vs_oracle": {
+      "finite": true,
+      "rel_l2": 9.940695599652827e-05,
+      "max_error_over_max_reference": 0.0019841270986944437,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_oracle": {
+      "finite": true,
+      "rel_l2": 0.0037804737221449614,
+      "max_error_over_max_reference": 0.003968254197388887,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_repeats": [
+      {
+        "finite": true,
+        "rel_l2": 0.0037116326857358217,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003585254307836294,
+        "max_error_over_max_reference": 0.003968254197388887,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0035243192687630653,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003892726032063365,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.00387511751614511,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "dropped_half_mutant": {
+      "finite": true,
+      "rel_l2": 0.7050507068634033,
+      "max_error_over_max_reference": 0.9285714030265808,
+      "bitwise": false,
+      "pass": false
+    }
+  },
+  {
+    "seed": 32,
+    "name": "n64k32s3-dp",
+    "mode": "placement",
+    "vs_baseline": {
+      "finite": true,
+      "rel_l2": 0.003780480707064271,
+      "max_error_over_max_reference": 0.003968254197388887,
+      "bitwise": false,
+      "pass": true
+    },
+    "vs_oracle": {
+      "finite": true,
+      "rel_l2": 9.940695599652827e-05,
+      "max_error_over_max_reference": 0.0019841270986944437,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_oracle": {
+      "finite": true,
+      "rel_l2": 0.0037804737221449614,
+      "max_error_over_max_reference": 0.003968254197388887,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_repeats": [
+      {
+        "finite": true,
+        "rel_l2": 0.0037116326857358217,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003585254307836294,
+        "max_error_over_max_reference": 0.003968254197388887,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0035243192687630653,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003892726032063365,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.00387511751614511,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "dropped_half_mutant": {
+      "finite": true,
+      "rel_l2": 0.7050507068634033,
+      "max_error_over_max_reference": 0.9285714030265808,
+      "bitwise": false,
+      "pass": false
+    }
+  },
+  {
+    "seed": 32,
+    "name": "n64k64s2-dp",
+    "mode": "production",
+    "vs_baseline": {
+      "finite": true,
+      "rel_l2": 0.0037814315874129534,
+      "max_error_over_max_reference": 0.003968254197388887,
+      "bitwise": false,
+      "pass": true
+    },
+    "vs_oracle": {
+      "finite": true,
+      "rel_l2": 4.497842019191012e-05,
+      "max_error_over_max_reference": 0.0009920635493472219,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_oracle": {
+      "finite": true,
+      "rel_l2": 0.0037804737221449614,
+      "max_error_over_max_reference": 0.003968254197388887,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_repeats": [
+      {
+        "finite": true,
+        "rel_l2": 0.0037116326857358217,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003585254307836294,
+        "max_error_over_max_reference": 0.003968254197388887,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0035243192687630653,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003892726032063365,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.00387511751614511,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "dropped_half_mutant": {
+      "finite": true,
+      "rel_l2": 0.7050507068634033,
+      "max_error_over_max_reference": 0.9285714030265808,
+      "bitwise": false,
+      "pass": false
+    }
+  },
+  {
+    "seed": 32,
+    "name": "n64k64s2-dp",
+    "mode": "placement",
+    "vs_baseline": {
+      "finite": true,
+      "rel_l2": 0.0037814315874129534,
+      "max_error_over_max_reference": 0.003968254197388887,
+      "bitwise": false,
+      "pass": true
+    },
+    "vs_oracle": {
+      "finite": true,
+      "rel_l2": 4.497842019191012e-05,
+      "max_error_over_max_reference": 0.0009920635493472219,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_oracle": {
+      "finite": true,
+      "rel_l2": 0.0037804737221449614,
+      "max_error_over_max_reference": 0.003968254197388887,
+      "bitwise": false,
+      "pass": true
+    },
+    "baseline_repeats": [
+      {
+        "finite": true,
+        "rel_l2": 0.0037116326857358217,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003585254307836294,
+        "max_error_over_max_reference": 0.003968254197388887,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0035243192687630653,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.003892726032063365,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.00387511751614511,
+        "max_error_over_max_reference": 0.007936508394777775,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "dropped_half_mutant": {
+      "finite": true,
+      "rel_l2": 0.7050507068634033,
+      "max_error_over_max_reference": 0.9285714030265808,
+      "bitwise": false,
+      "pass": false
+    }
+  }
+]

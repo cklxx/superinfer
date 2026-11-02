@@ -1,0 +1,104 @@
+{
+  "eligible": [
+    "n64k32s3-dp",
+    "n64k64s2-dp"
+  ],
+  "excluded": {
+    "n64k32s2": "local SM89 shared chain vs FP32 oracle exceeds 1.10x frozen baseline",
+    "n64k32s2-dp": "SM90a placement stamp not resource-equivalent: 72 vs 64 regs/thread, 4608 vs 4096 allocated",
+    "n64k32s3": "local SM89 shared chain vs FP32 oracle exceeds 1.10x frozen baseline",
+    "n64k64s2": "local SM89 shared chain vs FP32 oracle exceeds 1.10x frozen baseline",
+    "n64k64s3": "local SM89 shared chain vs FP32 oracle exceeds 1.10x frozen baseline",
+    "n64k64s3-dp": "SM90a placement stamp not resource-equivalent: 96 vs 80 regs/thread, 12288 vs 10240 allocated"
+  },
+  "scope": "local shortlist only; H200 full-layer + shared-chain oracle admission still runs before tuning",
+  "local_accuracy": {
+    "source": "/data/tmp/si-moe-n2-shortlist-v2/result.json",
+    "sha256": "f3b90938c1fc37e85b85e2e0c58459b51d59640515ac6af79a5aeaeec1867efd",
+    "frozen_baseline": {
+      "0": {
+        "finite": true,
+        "rel_l2": 0.004258075263351202,
+        "max_error_over_max_reference": 0.004620370455086231,
+        "bitwise": false,
+        "pass": true
+      },
+      "1": {
+        "finite": true,
+        "rel_l2": 0.004333309829235077,
+        "max_error_over_max_reference": 0.005252541974186897,
+        "bitwise": false,
+        "pass": true
+      },
+      "2": {
+        "finite": true,
+        "rel_l2": 0.004621962551027536,
+        "max_error_over_max_reference": 0.0053459531627595425,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    "summary": {
+      "n64k32s2": {
+        "pass_": false,
+        "worst_ratio_vs_frozen_baseline": {
+          "rel_l2": 1.1859014296248738,
+          "max_error_over_max_reference": 1.3783148346931156
+        }
+      },
+      "n64k32s2-dp": {
+        "pass_": true,
+        "worst_ratio_vs_frozen_baseline": {
+          "rel_l2": 0.4592369851447051,
+          "max_error_over_max_reference": 0.5261592280253069
+        }
+      },
+      "n64k32s3": {
+        "pass_": false,
+        "worst_ratio_vs_frozen_baseline": {
+          "rel_l2": 1.1609582610603264,
+          "max_error_over_max_reference": 1.3321220168693508
+        }
+      },
+      "n64k32s3-dp": {
+        "pass_": true,
+        "worst_ratio_vs_frozen_baseline": {
+          "rel_l2": 0.4592369851447051,
+          "max_error_over_max_reference": 0.5261592280253069
+        }
+      },
+      "n64k64s2": {
+        "pass_": false,
+        "worst_ratio_vs_frozen_baseline": {
+          "rel_l2": 1.1669502559288316,
+          "max_error_over_max_reference": 1.2469398355293617
+        }
+      },
+      "n64k64s2-dp": {
+        "pass_": true,
+        "worst_ratio_vs_frozen_baseline": {
+          "rel_l2": 0.4593124979290031,
+          "max_error_over_max_reference": 0.5261592280253069
+        }
+      },
+      "n64k64s3": {
+        "pass_": false,
+        "worst_ratio_vs_frozen_baseline": {
+          "rel_l2": 1.1445857125172152,
+          "max_error_over_max_reference": 1.4006890047543616
+        }
+      },
+      "n64k64s3-dp": {
+        "pass_": true,
+        "worst_ratio_vs_frozen_baseline": {
+          "rel_l2": 0.4593124979290031,
+          "max_error_over_max_reference": 0.5261592280253069
+        }
+      }
+    }
+  },
+  "compile": {
+    "source": "/data/tmp/si-moe-n2-compile-v3/compile-results.json",
+    "sha256": "7ee6ed2df9bbeaa7d21f5edf47e39ff363a1c9c88ba04badf65255dc92c15912"
+  }
+}

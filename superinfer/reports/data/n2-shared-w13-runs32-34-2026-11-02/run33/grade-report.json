@@ -1,0 +1,23 @@
+{
+  "pull": "/data/tmp/run33/pull/out/out/n2",
+  "sealed_pack_sha256": "a255655c87f049b9d4d8dfc886555a58c5054bffa8c97d56be76c50331d7d07c",
+  "checks": {
+    "manifest": {
+      "files": 28,
+      "sha256": "69fa362e26d63913c9a3e9fc26642aa3448b273b0815f94b5d79fcdc5981e92e"
+    },
+    "adapter": "FAILED: no 'N2 DONE rc=0'",
+    "runtime": "PASS (both phases)"
+  },
+  "measured": {},
+  "verdict_lines": [
+    "185.758s VERDICT N2 INVALID/BLOCKED: RuntimeError: measure.log: child exit 1; partial artifacts retained",
+    "185.759s N2 DONE rc=1; output=/workspace/out/n2",
+    "VERDICT N2 RUNTIME PASS: feasibility only",
+    "VERDICT N2 RUNTIME PASS: feasibility only",
+    "VERDICT N2 INVALID/BLOCKED: ValueError: invalid full-graph baseline oracle/routed control"
+  ],
+  "grade": "INVALID/BLOCKED",
+  "blocked_at": "accuracy",
+  "reason": "admission evidence invalid: invalid full-graph baseline oracle/routed control"
+}

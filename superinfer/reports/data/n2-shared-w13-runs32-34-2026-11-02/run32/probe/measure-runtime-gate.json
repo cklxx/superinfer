@@ -1,0 +1,178 @@
+{
+  "status": "PASS",
+  "rings": {
+    "production": {
+      "int32": {
+        "binary_version": 90,
+        "block_threads": 256,
+        "dynamic_smem": 81920,
+        "grid_ctas": 264,
+        "local_bytes": 0,
+        "max_dynamic_smem": 81920,
+        "max_threads": 256,
+        "occupancy": 2,
+        "preferred_carveout": 100,
+        "regs": 88,
+        "static_smem": 21040
+      },
+      "int64": {
+        "binary_version": 90,
+        "block_threads": 256,
+        "dynamic_smem": 81920,
+        "grid_ctas": 264,
+        "local_bytes": 0,
+        "max_dynamic_smem": 81920,
+        "max_threads": 256,
+        "occupancy": 2,
+        "preferred_carveout": 100,
+        "regs": 88,
+        "static_smem": 21040
+      }
+    },
+    "placement": {
+      "int32": {
+        "binary_version": 90,
+        "block_threads": 256,
+        "dynamic_smem": 81920,
+        "grid_ctas": 264,
+        "local_bytes": 0,
+        "max_dynamic_smem": 81920,
+        "max_threads": 256,
+        "occupancy": 2,
+        "preferred_carveout": 100,
+        "regs": 89,
+        "static_smem": 21040
+      },
+      "int64": {
+        "binary_version": 90,
+        "block_threads": 256,
+        "dynamic_smem": 81920,
+        "grid_ctas": 264,
+        "local_bytes": 0,
+        "max_dynamic_smem": 81920,
+        "max_threads": 256,
+        "occupancy": 2,
+        "preferred_carveout": 100,
+        "regs": 89,
+        "static_smem": 21040
+      }
+    }
+  },
+  "shared": {
+    "n64k32s2": {
+      "production": {
+        "registers": 78,
+        "static_bytes": 0,
+        "local_bytes": 0,
+        "max_threads": 64,
+        "binary_version": 90,
+        "carveout": 100,
+        "occupancy": 12,
+        "threads": 64,
+        "dynamic_bytes": 8192,
+        "grid": 132,
+        "allocated_registers": 5120
+      },
+      "placement": {
+        "registers": 78,
+        "static_bytes": 0,
+        "local_bytes": 0,
+        "max_threads": 64,
+        "binary_version": 90,
+        "carveout": 100,
+        "occupancy": 12,
+        "threads": 64,
+        "dynamic_bytes": 8192,
+        "grid": 132,
+        "allocated_registers": 5120
+      }
+    },
+    "n64k32s3": {
+      "production": {
+        "registers": 80,
+        "static_bytes": 0,
+        "local_bytes": 0,
+        "max_threads": 64,
+        "binary_version": 90,
+        "carveout": 100,
+        "occupancy": 12,
+        "threads": 64,
+        "dynamic_bytes": 12288,
+        "grid": 132,
+        "allocated_registers": 5120
+      },
+      "placement": {
+        "registers": 80,
+        "static_bytes": 0,
+        "local_bytes": 0,
+        "max_threads": 64,
+        "binary_version": 90,
+        "carveout": 100,
+        "occupancy": 12,
+        "threads": 64,
+        "dynamic_bytes": 12288,
+        "grid": 132,
+        "allocated_registers": 5120
+      }
+    },
+    "n64k64s2": {
+      "production": {
+        "registers": 80,
+        "static_bytes": 0,
+        "local_bytes": 0,
+        "max_threads": 128,
+        "binary_version": 90,
+        "carveout": 100,
+        "occupancy": 6,
+        "threads": 128,
+        "dynamic_bytes": 14336,
+        "grid": 132,
+        "allocated_registers": 10240
+      },
+      "placement": {
+        "registers": 80,
+        "static_bytes": 0,
+        "local_bytes": 0,
+        "max_threads": 128,
+        "binary_version": 90,
+        "carveout": 100,
+        "occupancy": 6,
+        "threads": 128,
+        "dynamic_bytes": 14336,
+        "grid": 132,
+        "allocated_registers": 10240
+      }
+    },
+    "n64k64s3": {
+      "production": {
+        "registers": 89,
+        "static_bytes": 0,
+        "local_bytes": 0,
+        "max_threads": 128,
+        "binary_version": 90,
+        "carveout": 100,
+        "occupancy": 5,
+        "threads": 128,
+        "dynamic_bytes": 21504,
+        "grid": 132,
+        "allocated_registers": 12288
+      },
+      "placement": {
+        "registers": 89,
+        "static_bytes": 0,
+        "local_bytes": 0,
+        "max_threads": 128,
+        "binary_version": 90,
+        "carveout": 100,
+        "occupancy": 5,
+        "threads": 128,
+        "dynamic_bytes": 21504,
+        "grid": 132,
+        "allocated_registers": 12288
+      }
+    }
+  },
+  "gpu": "NVIDIA H200",
+  "scope": "feasibility only; measured coexistence still required",
+  "compile_gate_sha256": "d66fbf232c2d0cb8aab09ff5b3e593db995ce306d24d71f7ede8de179349bab7"
+}

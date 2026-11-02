@@ -1,0 +1,610 @@
+{
+  "status": "PASS",
+  "eligible": [
+    "n64k32s3-dp",
+    "n64k64s2-dp"
+  ],
+  "excluded": {},
+  "baseline_repeat_ranges": {
+    "primary": [
+      {
+        "rel_l2": [
+          0.005036910064518452,
+          0.005797802936285734
+        ],
+        "max_error_over_max_reference": [
+          0.005387931130826473,
+          0.006465517450124025
+        ]
+      },
+      {
+        "rel_l2": [
+          0.004693143535405397,
+          0.005059289745986462
+        ],
+        "max_error_over_max_reference": [
+          0.005044843070209026,
+          0.006726457271724939
+        ]
+      },
+      {
+        "rel_l2": [
+          0.0047020805068314075,
+          0.005307881161570549
+        ],
+        "max_error_over_max_reference": [
+          0.005897299852222204,
+          0.007281553465873003
+        ]
+      }
+    ],
+    "diagnostic": [
+      {
+        "rel_l2": [
+          0.005104276817291975,
+          0.005620785988867283
+        ],
+        "max_error_over_max_reference": [
+          0.005387931130826473,
+          0.00754310330376029
+        ]
+      },
+      {
+        "rel_l2": [
+          0.004733852110803127,
+          0.005271106492727995
+        ],
+        "max_error_over_max_reference": [
+          0.005325112026184797,
+          0.006726457271724939
+        ]
+      },
+      {
+        "rel_l2": [
+          0.004847876261919737,
+          0.005447514355182648
+        ],
+        "max_error_over_max_reference": [
+          0.006067960988730192,
+          0.007281553465873003
+        ]
+      }
+    ]
+  },
+  "full_layer_comparisons": {
+    "n64k32s3-dp": {
+      "primary": [
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.004700664896517992,
+            "max_error_over_max_reference": 0.005387931130826473,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.005036910064518452,
+              0.005797802936285734
+            ],
+            "max_error_over_max_reference": [
+              0.005387931130826473,
+              0.006465517450124025
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 0.8107665866148591,
+            "max_error_over_max_reference": 0.8333333213296206
+          }
+        },
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.005951885133981705,
+            "max_error_over_max_reference": 0.00784753356128931,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.004693143535405397,
+              0.005059289745986462
+            ],
+            "max_error_over_max_reference": [
+              0.005044843070209026,
+              0.006726457271724939
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 1.176427015017936,
+            "max_error_over_max_reference": 1.1666666782047188
+          }
+        },
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.004830976948142052,
+            "max_error_over_max_reference": 0.006067960988730192,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.0047020805068314075,
+              0.005307881161570549
+            ],
+            "max_error_over_max_reference": [
+              0.005897299852222204,
+              0.007281553465873003
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 0.9101516784359607,
+            "max_error_over_max_reference": 0.8333333013579253
+          }
+        }
+      ],
+      "diagnostic": [
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.004955117590725422,
+            "max_error_over_max_reference": 0.005387931130826473,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.005104276817291975,
+              0.005620785988867283
+            ],
+            "max_error_over_max_reference": [
+              0.005387931130826473,
+              0.00754310330376029
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 0.8815702288860835,
+            "max_error_over_max_reference": 0.7142857407428785
+          }
+        },
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.005951885133981705,
+            "max_error_over_max_reference": 0.00784753356128931,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.004733852110803127,
+              0.005271106492727995
+            ],
+            "max_error_over_max_reference": [
+              0.005325112026184797,
+              0.006726457271724939
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 1.1291528908006148,
+            "max_error_over_max_reference": 1.1666666782047188
+          }
+        },
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.005460782442241907,
+            "max_error_over_max_reference": 0.006067960988730192,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.004847876261919737,
+              0.005447514355182648
+            ],
+            "max_error_over_max_reference": [
+              0.006067960988730192,
+              0.007281553465873003
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 1.002435622229547,
+            "max_error_over_max_reference": 0.8333333013579253
+          }
+        }
+      ]
+    },
+    "n64k64s2-dp": {
+      "primary": [
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.005097868386656046,
+            "max_error_over_max_reference": 0.005387931130826473,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.005036910064518452,
+              0.005797802936285734
+            ],
+            "max_error_over_max_reference": [
+              0.005387931130826473,
+              0.006465517450124025
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 0.8792758985909773,
+            "max_error_over_max_reference": 0.8333333213296206
+          }
+        },
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.005946744233369827,
+            "max_error_over_max_reference": 0.00784753356128931,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.004693143535405397,
+              0.005059289745986462
+            ],
+            "max_error_over_max_reference": [
+              0.005044843070209026,
+              0.006726457271724939
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 1.1754108841240778,
+            "max_error_over_max_reference": 1.1666666782047188
+          }
+        },
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.005098414607346058,
+            "max_error_over_max_reference": 0.007281553465873003,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.0047020805068314075,
+              0.005307881161570549
+            ],
+            "max_error_over_max_reference": [
+              0.005897299852222204,
+              0.007281553465873003
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 0.9605366910357669,
+            "max_error_over_max_reference": 1.0
+          }
+        }
+      ],
+      "diagnostic": [
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.005602307617664337,
+            "max_error_over_max_reference": 0.005387931130826473,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.005104276817291975,
+              0.005620785988867283
+            ],
+            "max_error_over_max_reference": [
+              0.005387931130826473,
+              0.00754310330376029
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 0.9967124933702254,
+            "max_error_over_max_reference": 0.7142857407428785
+          }
+        },
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.005946744233369827,
+            "max_error_over_max_reference": 0.00784753356128931,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.004733852110803127,
+              0.005271106492727995
+            ],
+            "max_error_over_max_reference": [
+              0.005325112026184797,
+              0.006726457271724939
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 1.1281775926124695,
+            "max_error_over_max_reference": 1.1666666782047188
+          }
+        },
+        {
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.004731303546577692,
+            "max_error_over_max_reference": 0.005461165215820074,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_repeat_range": {
+            "rel_l2": [
+              0.004847876261919737,
+              0.005447514355182648
+            ],
+            "max_error_over_max_reference": [
+              0.006067960988730192,
+              0.007281553465873003
+            ]
+          },
+          "error_over_baseline_repeat_max": {
+            "rel_l2": 0.8685252094978753,
+            "max_error_over_max_reference": 0.750000015987704
+          }
+        }
+      ]
+    }
+  },
+  "oracle_baseline": {
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005764830391854048,
+        "max_error_over_max_reference": 0.00837420579046011,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005835018120706081,
+        "max_error_over_max_reference": 0.008477713912725449,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005538970232009888,
+        "max_error_over_max_reference": 0.007211087737232447,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain": [
+      {
+        "finite": true,
+        "rel_l2": 0.005519099999219179,
+        "max_error_over_max_reference": 0.00843981932848692,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005604120437055826,
+        "max_error_over_max_reference": 0.008478681556880474,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005293536465615034,
+        "max_error_over_max_reference": 0.00646795891225338,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  "oracle_comparisons": {
+    "n64k32s3-dp": {
+      "primary": {
+        "oracle_outputs": {
+          "layer": 1,
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.002583234803751111,
+            "max_error_over_max_reference": 0.004576656501740217,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_median_errors": {
+            "rel_l2": 0.005646125879138708,
+            "max_error_over_max_reference": 0.005996667314320803
+          },
+          "limits": {
+            "rel_l2": 0.006210738467052579,
+            "max_error_over_max_reference": 0.006596334045752884
+          },
+          "admitted": true
+        },
+        "shared_chain_oracle": {
+          "layer": 1,
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.0019800635054707527,
+            "max_error_over_max_reference": 0.002930884249508381,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_median_errors": {
+            "rel_l2": 0.005413589999079704,
+            "max_error_over_max_reference": 0.005548607092350721
+          },
+          "limits": {
+            "rel_l2": 0.005954948998987675,
+            "max_error_over_max_reference": 0.006103467801585794
+          },
+          "admitted": true
+        }
+      },
+      "diagnostic": {
+        "oracle_outputs": {
+          "layer": 1,
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.002583234803751111,
+            "max_error_over_max_reference": 0.004576656501740217,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_median_errors": {
+            "rel_l2": 0.005812490824609995,
+            "max_error_over_max_reference": 0.006203248165547848
+          },
+          "limits": {
+            "rel_l2": 0.0063937399070709946,
+            "max_error_over_max_reference": 0.006823572982102633
+          },
+          "admitted": true
+        },
+        "shared_chain_oracle": {
+          "layer": 1,
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.0019800635054707527,
+            "max_error_over_max_reference": 0.002930884249508381,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_median_errors": {
+            "rel_l2": 0.0055755567736923695,
+            "max_error_over_max_reference": 0.005954301450401545
+          },
+          "limits": {
+            "rel_l2": 0.006133112451061607,
+            "max_error_over_max_reference": 0.0065497315954417
+          },
+          "admitted": true
+        }
+      }
+    },
+    "n64k64s2-dp": {
+      "primary": {
+        "oracle_outputs": {
+          "layer": 1,
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.0025835686828941107,
+            "max_error_over_max_reference": 0.004576656501740217,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_median_errors": {
+            "rel_l2": 0.005646125879138708,
+            "max_error_over_max_reference": 0.005996667314320803
+          },
+          "limits": {
+            "rel_l2": 0.006210738467052579,
+            "max_error_over_max_reference": 0.006596334045752884
+          },
+          "admitted": true
+        },
+        "shared_chain_oracle": {
+          "layer": 1,
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.0019795147236436605,
+            "max_error_over_max_reference": 0.002930884249508381,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_median_errors": {
+            "rel_l2": 0.005413589999079704,
+            "max_error_over_max_reference": 0.005548607092350721
+          },
+          "limits": {
+            "rel_l2": 0.005954948998987675,
+            "max_error_over_max_reference": 0.006103467801585794
+          },
+          "admitted": true
+        }
+      },
+      "diagnostic": {
+        "oracle_outputs": {
+          "layer": 1,
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.0025835686828941107,
+            "max_error_over_max_reference": 0.004576656501740217,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_median_errors": {
+            "rel_l2": 0.005812490824609995,
+            "max_error_over_max_reference": 0.006203248165547848
+          },
+          "limits": {
+            "rel_l2": 0.0063937399070709946,
+            "max_error_over_max_reference": 0.006823572982102633
+          },
+          "admitted": true
+        },
+        "shared_chain_oracle": {
+          "layer": 1,
+          "errors": {
+            "finite": true,
+            "rel_l2": 0.0019795147236436605,
+            "max_error_over_max_reference": 0.002930884249508381,
+            "bitwise": false,
+            "pass": true
+          },
+          "baseline_median_errors": {
+            "rel_l2": 0.0055755567736923695,
+            "max_error_over_max_reference": 0.005954301450401545
+          },
+          "limits": {
+            "rel_l2": 0.006133112451061607,
+            "max_error_over_max_reference": 0.0065497315954417
+          },
+          "admitted": true
+        }
+      }
+    }
+  },
+  "noise_note": "v3: baseline controls need finite + relL2<=.01 vs oracle; candidates' middle layer (full layer and shared chain) must be <= min(.01, 1.10x baseline median of 5 repeats) on both metrics.",
+  "baseline_middle_medians": {
+    "primary/oracle_outputs": {
+      "rel_l2": 0.005646125879138708,
+      "max_error_over_max_reference": 0.005996667314320803
+    },
+    "primary/shared_chain_oracle": {
+      "rel_l2": 0.005413589999079704,
+      "max_error_over_max_reference": 0.005548607092350721
+    },
+    "diagnostic/oracle_outputs": {
+      "rel_l2": 0.005812490824609995,
+      "max_error_over_max_reference": 0.006203248165547848
+    },
+    "diagnostic/shared_chain_oracle": {
+      "rel_l2": 0.0055755567736923695,
+      "max_error_over_max_reference": 0.005954301450401545
+    }
+  },
+  "run32_primary_baseline_context": {
+    "rel_l2_across_three_layers": [
+      0.0047435457818210125,
+      0.005365562159568071
+    ],
+    "scaled_max_across_three_layers": [
+      0.006465517450124025,
+      0.007281553465873003
+    ],
+    "middle_rel_l2": 0.0047435457818210125,
+    "middle_scaled_max": 0.006726457271724939,
+    "scope": "one baseline graph repeat, H200 run32"
+  }
+}

@@ -1,0 +1,1454 @@
+ {
+    "schemaVersion": 1,
+    "deviceProperties": [
+    {
+      "id": 0, "name": "NVIDIA H200", "totalGlobalMem": 150111977472,
+      "computeMajor": 9, "computeMinor": 0,
+      "maxThreadsPerBlock": 1024, "maxThreadsPerMultiprocessor": 2048,
+      "regsPerBlock": 65536, "warpSize": 32,
+      "sharedMemPerBlock": 49152, "numSms": 132
+    , "regsPerMultiprocessor": 65536, "sharedMemPerBlockOptin": 232448, "sharedMemPerMultiprocessor": 233472
+    }],
+    
+      "trace_id": "02452553AECE4059A6684B1B4D474AC0",
+      "distributedInfo": {"backend": "nccl", "rank": 0, "world_size": 1, "pg_count": 15, "pg_config": [{"pg_name": "0", "pg_desc": "default_pg", "backend_config": "cuda:nccl", "pg_size": 1, "ranks": [0]}, {"pg_name": "1", "pg_desc": "undefined", "backend_config": "cuda:nccl", "pg_size": 1, "ranks": [0]}, {"pg_name": "2", "pg_desc": "undefined", "backend_config": "cpu:gloo,cuda:gloo", "pg_size": 1, "ranks": [0]}, {"pg_name": "3", "pg_desc": "undefined", "backend_config": "cuda:nccl", "pg_size": 1, "ranks": [0]}, {"pg_name": "4", "pg_desc": "undefined", "backend_config": "cpu:gloo,cuda:gloo", "pg_size": 1, "ranks": [0]}, {"pg_name": "5", "pg_desc": "undefined", "backend_config": "cuda:nccl", "pg_size": 1, "ranks": [0]}, {"pg_name": "6", "pg_desc": "undefined", "backend_config": "cpu:gloo,cuda:gloo", "pg_size": 1, "ranks": [0]}, {"pg_name": "7", "pg_desc": "undefined", "backend_config": "cuda:nccl", "pg_size": 1, "ranks": [0]}, {"pg_name": "8", "pg_desc": "undefined", "backend_config": "cpu:gloo,cuda:gloo", "pg_size": 1, "ranks": [0]}, {"pg_name": "9", "pg_desc": "undefined", "backend_config": "cuda:nccl", "pg_size": 1, "ranks": [0]}, {"pg_name": "10", "pg_desc": "undefined", "backend_config": "cpu:gloo,cuda:gloo", "pg_size": 1, "ranks": [0]}, {"pg_name": "11", "pg_desc": "undefined", "backend_config": "cuda:nccl", "pg_size": 1, "ranks": [0]}, {"pg_name": "12", "pg_desc": "undefined", "backend_config": "cpu:gloo,cuda:gloo", "pg_size": 1, "ranks": [0]}, {"pg_name": "13", "pg_desc": "undefined", "backend_config": "cuda:nccl", "pg_size": 1, "ranks": [0]}, {"pg_name": "14", "pg_desc": "undefined", "backend_config": "cpu:gloo,cuda:gloo", "pg_size": 1, "ranks": [0]}], "nccl_version": "2.29.7"},
+      "cuda_driver_version": 13020,
+      "cuda_runtime_version": 13000,
+      "cupti_version": 130001,
+      "host_name": "6dd9b304fa88",
+    "displayTimeUnit": "ms",
+    "baseTimeNanoseconds": 1790857026000000000,
+    "traceEvents": [
+    
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 1650,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 1650,
+    "tid": 0,
+    "args": {
+      "labels": "CPU"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 1650,
+    "tid": 0,
+    "args": {
+      "sort_index": 1650
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 0,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 0,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 0"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 0,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000000
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 1,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 1,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 1"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 1,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000001
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 2,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 2,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 2"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 2,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000002
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 3,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 3,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 3"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 3,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000003
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 4,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 4,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 4"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 4,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000004
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 5,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 5,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 5"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 5,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000005
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 6,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 6,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 6"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 6,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000006
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 7,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 7,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 7"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 7,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000007
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 8,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 8,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 8"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 8,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000008
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 9,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 9,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 9"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 9,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000009
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 10,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 10,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 10"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 10,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000010
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 11,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 11,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 11"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 11,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000011
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 12,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 12,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 12,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000012
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 13,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 13,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 13"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 13,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000013
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 14,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 14,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 14"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 14,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000014
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_name",
+    "ts": 2725982310922.907,
+    "pid": 15,
+    "tid": 0,
+    "args": {
+      "name": "python3.12"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_labels",
+    "ts": 2725982310922.907,
+    "pid": 15,
+    "tid": 0,
+    "args": {
+      "labels": "GPU 15"
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 15,
+    "tid": 0,
+    "args": {
+      "sort_index": 5000015
+    }
+  },
+  {
+    "ph": "M",
+    "name": "thread_name",
+    "ts": 2725982310922.907,
+    "pid": 0,
+    "tid": 17,
+    "args": {
+      "name": "stream 17 "
+    }
+  },
+  {
+    "ph": "M",
+    "name": "thread_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 0,
+    "tid": 17,
+    "args": {
+      "sort_index": 17
+    }
+  },
+  {
+    "ph": "M",
+    "name": "thread_name",
+    "ts": 2725982310922.907,
+    "pid": 0,
+    "tid": 148,
+    "args": {
+      "name": "stream 148 "
+    }
+  },
+  {
+    "ph": "M",
+    "name": "thread_sort_index",
+    "ts": 2725982310922.907,
+    "pid": 0,
+    "tid": 148,
+    "args": {
+      "sort_index": 148
+    }
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void at::native::vectorized_elementwise_kernel<8, at::native::CUDAFunctorOnSelf_add<c10::BFloat16>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<c10::BFloat16>, std::array<char*, 2ul>)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313265.025,
+    "dur": 1.280
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 32,      "shared memory": 0,      "blocks per SM": 0.227273,      "warps per SM": 0.909091,      "grid": [30, 1, 1],      "block": [128, 1, 1],      "est. achieved occupancy %": 1,      "occupancy": {        "activeBlocksPerMultiprocessor": 16,        "limitingFactors": "WARPS|REGS",        "blockLimitRegs": 16,        "blockLimitSharedMem": 228,        "blockLimitWarps": 16,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 4096,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640256,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313265.025,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "overhead",
+    "name": "Activity Buffer Request",
+    "pid": -1,
+    "tid": 0,
+    "ts": 2725982311249.507,
+    "dur": 1999.278
+    
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void humming<MmaOpClass, Shape<0u, 1280u, 5120u>, Shape<8u, 128u, 256u>, Shape<8u, 32u, 64u>, Shape<0u, 128u, 0u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 4u, 3u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 8u, 0u>, LayerConfig, ComputeConfig, TuningConfig>(KernelTensorParamType<TuningConfig::kUseTmaA>::Type, KernelTensorParamType<TuningConfig::kUseTmaB>::Type, KernelTensorParamType<TuningConfig::kUseTmaC>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS2>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS>::Type, KernelTensorParamType<TuningConfig::kUseTmaBZP>::Type, KernelTensorParamType<TuningConfig::kUseTmaBias>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS2>::Type, unsigned int const*, unsigned int const*, unsigned int const*, unsigned int const*, CUtensorMap_st*, int*, unsigned int, unsigned int, bool)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313288.673,
+    "dur": 9.536
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 96,      "shared memory": 152576,      "blocks per SM": 1.000000,      "warps per SM": 20.000000,      "grid": [132, 1, 1],      "block": [640, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 1,        "blockLimitSharedMem": 0,        "blockLimitWarps": 3,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 61440,        "allocatedSharedMemPerBlock": 153600      },      "graph id": 11, "graph node id": 47244640259,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313288.673,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void vllm::act_and_mul_kernel<c10::BFloat16, __nv_bfloat162, &(c10::BFloat16 vllm::silu_kernel<c10::BFloat16>(c10::BFloat16 const&, float)), &(__nv_bfloat162 vllm::packed_silu_kernel<__nv_bfloat162>(__nv_bfloat162 const&, float)), true, true, true, false>(c10::BFloat16*, c10::BFloat16 const*, int, float, float, float)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313303.009,
+    "dur": 1.952
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 32,      "shared memory": 0,      "blocks per SM": 0.045455,      "warps per SM": 0.102273,      "grid": [6, 1, 1],      "block": [72, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 21,        "limitingFactors": "WARPS|REGS",        "blockLimitRegs": 21,        "blockLimitSharedMem": 228,        "blockLimitWarps": 21,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 3072,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640261,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313303.009,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void humming<MmaOpClass, Shape<0u, 5120u, 640u>, Shape<16u, 128u, 64u>, Shape<16u, 32u, 32u>, Shape<0u, 0u, 64u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 4u, 3u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 8u, 0u>, LayerConfig, ComputeConfig, TuningConfig>(KernelTensorParamType<TuningConfig::kUseTmaA>::Type, KernelTensorParamType<TuningConfig::kUseTmaB>::Type, KernelTensorParamType<TuningConfig::kUseTmaC>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS2>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS>::Type, KernelTensorParamType<TuningConfig::kUseTmaBZP>::Type, KernelTensorParamType<TuningConfig::kUseTmaBias>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS2>::Type, unsigned int const*, unsigned int const*, unsigned int const*, unsigned int const*, CUtensorMap_st*, int*, unsigned int, unsigned int, bool)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313305.729,
+    "dur": 5.408
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 95,      "shared memory": 45056,      "blocks per SM": 1.000000,      "warps per SM": 8.000000,      "grid": [132, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 13,      "occupancy": {        "activeBlocksPerMultiprocessor": 2,        "limitingFactors": "REGS",        "blockLimitRegs": 2,        "blockLimitSharedMem": 5,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 24576,        "allocatedSharedMemPerBlock": 46080      },      "graph id": 11, "graph node id": 47244640262,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313305.729,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "kernel_cutlass_kernel_vllmmodel_executorkernelslinearcute_dsl_ll_bf16_splitkLLBf16SplitK_object_at__tensorptrbf16_gmem_align16_o_i64_div81_tensorptrbf16_gmem_align16_o_i64_div81_tensorptr_0",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313325.313,
+    "dur": 3.872
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 32,      "shared memory": 75840,      "blocks per SM": 1.090909,      "warps per SM": 8.727273,      "grid": [1, 24, 6],      "block": [256, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 8,        "blockLimitSharedMem": 0,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 8192,        "allocatedSharedMemPerBlock": 76928      },      "graph id": 11, "graph node id": 47244640264,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313325.313,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void vllm::moe::topkGatingSoftplusSqrt<12, 384, 4, 8, 32, false, int, int, float>(float const*, bool const*, float*, int, int*, int*, int, int, int, bool, double, float const*, int const*, int const*, bool const*, float const*, long)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313329.473,
+    "dur": 7.072
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 39,      "shared memory": 0,      "blocks per SM": 0.015152,      "warps per SM": 0.060606,      "grid": [2, 1, 1],      "block": [32, 4, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 12,        "limitingFactors": "REGS",        "blockLimitRegs": 12,        "blockLimitSharedMem": 228,        "blockLimitWarps": 16,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 5120,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640265,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313329.473,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313345.793,
+    "dur": 29.792
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 88,      "shared memory": 102960,      "blocks per SM": 2.000000,      "warps per SM": 16.000000,      "grid": [264, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 2,        "blockLimitSharedMem": 0,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 22528,        "allocatedSharedMemPerBlock": 104064      },      "graph id": 11, "graph node id": 47244640267,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313345.793,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w13_act<int>(int const*, int, int, int, float const*, int, int, float, float, __half2*)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313347.105,
+    "dur": 35.904
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 80,      "shared memory": 272,      "blocks per SM": 4.363636,      "warps per SM": 34.909092,      "grid": [576, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 38,      "occupancy": {        "activeBlocksPerMultiprocessor": 3,        "limitingFactors": "REGS",        "blockLimitRegs": 3,        "blockLimitSharedMem": 165,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 20480,        "allocatedSharedMemPerBlock": 1408      },      "graph id": 11, "graph node id": 47244640268,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313347.105,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w2_ring<int, 7>(int const*, int, int, uint4 const*, uint2 const*, int, uint4 const*, float*, int, int, float)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313375.361,
+    "dur": 22.912
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 88,      "shared memory": 100880,      "blocks per SM": 2.000000,      "warps per SM": 16.000000,      "grid": [264, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 2,        "blockLimitSharedMem": 0,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 22528,        "allocatedSharedMemPerBlock": 102016      },      "graph id": 11, "graph node id": 47244640269,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313375.361,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w2_sum<int>(float const*, int const*, int, int, int, float const*, int, int, __nv_bfloat16*, int)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313392.193,
+    "dur": 10.528
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 122,      "shared memory": 272,      "blocks per SM": 0.606061,      "warps per SM": 4.848485,      "grid": [80, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 8,      "occupancy": {        "activeBlocksPerMultiprocessor": 2,        "limitingFactors": "REGS",        "blockLimitRegs": 2,        "blockLimitSharedMem": 165,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 32768,        "allocatedSharedMemPerBlock": 1408      },      "graph id": 11, "graph node id": 47244640270,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313392.193,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void at::native::vectorized_elementwise_kernel<8, at::native::CUDAFunctor_add<c10::BFloat16>, std::array<char*, 3ul> >(int, at::native::CUDAFunctor_add<c10::BFloat16>, std::array<char*, 3ul>)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313407.105,
+    "dur": 1.632
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 34,      "shared memory": 0,      "blocks per SM": 0.227273,      "warps per SM": 0.909091,      "grid": [30, 1, 1],      "block": [128, 1, 1],      "est. achieved occupancy %": 1,      "occupancy": {        "activeBlocksPerMultiprocessor": 12,        "limitingFactors": "REGS",        "blockLimitRegs": 12,        "blockLimitSharedMem": 228,        "blockLimitWarps": 16,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 5120,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640272,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313407.105,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void at::native::vectorized_elementwise_kernel<8, at::native::CUDAFunctorOnSelf_add<c10::BFloat16>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<c10::BFloat16>, std::array<char*, 2ul>)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313413.697,
+    "dur": 1.280
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 32,      "shared memory": 0,      "blocks per SM": 0.227273,      "warps per SM": 0.909091,      "grid": [30, 1, 1],      "block": [128, 1, 1],      "est. achieved occupancy %": 1,      "occupancy": {        "activeBlocksPerMultiprocessor": 16,        "limitingFactors": "WARPS|REGS",        "blockLimitRegs": 16,        "blockLimitSharedMem": 228,        "blockLimitWarps": 16,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 4096,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640274,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313413.697,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void humming<MmaOpClass, Shape<0u, 1280u, 5120u>, Shape<8u, 128u, 256u>, Shape<8u, 32u, 64u>, Shape<0u, 128u, 0u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 4u, 3u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 8u, 0u>, LayerConfig, ComputeConfig, TuningConfig>(KernelTensorParamType<TuningConfig::kUseTmaA>::Type, KernelTensorParamType<TuningConfig::kUseTmaB>::Type, KernelTensorParamType<TuningConfig::kUseTmaC>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS2>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS>::Type, KernelTensorParamType<TuningConfig::kUseTmaBZP>::Type, KernelTensorParamType<TuningConfig::kUseTmaBias>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS2>::Type, unsigned int const*, unsigned int const*, unsigned int const*, unsigned int const*, CUtensorMap_st*, int*, unsigned int, unsigned int, bool)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313422.433,
+    "dur": 10.144
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 96,      "shared memory": 152576,      "blocks per SM": 1.000000,      "warps per SM": 20.000000,      "grid": [132, 1, 1],      "block": [640, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 1,        "blockLimitSharedMem": 0,        "blockLimitWarps": 3,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 61440,        "allocatedSharedMemPerBlock": 153600      },      "graph id": 11, "graph node id": 47244640277,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313422.433,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void vllm::act_and_mul_kernel<c10::BFloat16, __nv_bfloat162, &(c10::BFloat16 vllm::silu_kernel<c10::BFloat16>(c10::BFloat16 const&, float)), &(__nv_bfloat162 vllm::packed_silu_kernel<__nv_bfloat162>(__nv_bfloat162 const&, float)), true, true, true, false>(c10::BFloat16*, c10::BFloat16 const*, int, float, float, float)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313437.409,
+    "dur": 1.920
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 32,      "shared memory": 0,      "blocks per SM": 0.045455,      "warps per SM": 0.102273,      "grid": [6, 1, 1],      "block": [72, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 21,        "limitingFactors": "WARPS|REGS",        "blockLimitRegs": 21,        "blockLimitSharedMem": 228,        "blockLimitWarps": 21,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 3072,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640279,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313437.409,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void humming<MmaOpClass, Shape<0u, 5120u, 640u>, Shape<16u, 128u, 64u>, Shape<16u, 32u, 32u>, Shape<0u, 0u, 64u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 4u, 3u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 8u, 0u>, LayerConfig, ComputeConfig, TuningConfig>(KernelTensorParamType<TuningConfig::kUseTmaA>::Type, KernelTensorParamType<TuningConfig::kUseTmaB>::Type, KernelTensorParamType<TuningConfig::kUseTmaC>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS2>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS>::Type, KernelTensorParamType<TuningConfig::kUseTmaBZP>::Type, KernelTensorParamType<TuningConfig::kUseTmaBias>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS2>::Type, unsigned int const*, unsigned int const*, unsigned int const*, unsigned int const*, CUtensorMap_st*, int*, unsigned int, unsigned int, bool)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313439.873,
+    "dur": 5.856
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 95,      "shared memory": 45056,      "blocks per SM": 1.000000,      "warps per SM": 8.000000,      "grid": [132, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 13,      "occupancy": {        "activeBlocksPerMultiprocessor": 2,        "limitingFactors": "REGS",        "blockLimitRegs": 2,        "blockLimitSharedMem": 5,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 24576,        "allocatedSharedMemPerBlock": 46080      },      "graph id": 11, "graph node id": 47244640280,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313439.873,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "kernel_cutlass_kernel_vllmmodel_executorkernelslinearcute_dsl_ll_bf16_splitkLLBf16SplitK_object_at__tensorptrbf16_gmem_align16_o_i64_div81_tensorptrbf16_gmem_align16_o_i64_div81_tensorptr_0",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313424.417,
+    "dur": 7.488
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 32,      "shared memory": 75840,      "blocks per SM": 1.090909,      "warps per SM": 8.727273,      "grid": [1, 24, 6],      "block": [256, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 8,        "blockLimitSharedMem": 0,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 8192,        "allocatedSharedMemPerBlock": 76928      },      "graph id": 11, "graph node id": 47244640282,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313424.417,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void vllm::moe::topkGatingSoftplusSqrt<12, 384, 4, 8, 32, false, int, int, float>(float const*, bool const*, float*, int, int*, int*, int, int, int, bool, double, float const*, int const*, int const*, bool const*, float const*, long)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313432.129,
+    "dur": 7.680
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 39,      "shared memory": 0,      "blocks per SM": 0.015152,      "warps per SM": 0.060606,      "grid": [2, 1, 1],      "block": [32, 4, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 12,        "limitingFactors": "REGS",        "blockLimitRegs": 12,        "blockLimitSharedMem": 228,        "blockLimitWarps": 16,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 5120,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640283,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313432.129,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313444.545,
+    "dur": 31.040
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 89,      "shared memory": 102960,      "blocks per SM": 2.000000,      "warps per SM": 16.000000,      "grid": [264, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 2,        "blockLimitSharedMem": 0,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 24576,        "allocatedSharedMemPerBlock": 104064      },      "graph id": 11, "graph node id": 47244640285,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313444.545,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w13_act<int>(int const*, int, int, int, float const*, int, int, float, float, __half2*)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313464.321,
+    "dur": 18.048
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 80,      "shared memory": 272,      "blocks per SM": 4.363636,      "warps per SM": 34.909092,      "grid": [576, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 38,      "occupancy": {        "activeBlocksPerMultiprocessor": 3,        "limitingFactors": "REGS",        "blockLimitRegs": 3,        "blockLimitSharedMem": 165,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 20480,        "allocatedSharedMemPerBlock": 1408      },      "graph id": 11, "graph node id": 47244640286,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313464.321,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w2_ring<int, 7>(int const*, int, int, uint4 const*, uint2 const*, int, uint4 const*, float*, int, int, float)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313474.881,
+    "dur": 24.480
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 88,      "shared memory": 100880,      "blocks per SM": 2.000000,      "warps per SM": 16.000000,      "grid": [264, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 2,        "blockLimitSharedMem": 0,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 22528,        "allocatedSharedMemPerBlock": 102016      },      "graph id": 11, "graph node id": 47244640287,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313474.881,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w2_sum<int>(float const*, int const*, int, int, int, float const*, int, int, __nv_bfloat16*, int)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313490.657,
+    "dur": 13.280
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 122,      "shared memory": 272,      "blocks per SM": 0.606061,      "warps per SM": 4.848485,      "grid": [80, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 8,      "occupancy": {        "activeBlocksPerMultiprocessor": 2,        "limitingFactors": "REGS",        "blockLimitRegs": 2,        "blockLimitSharedMem": 165,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 32768,        "allocatedSharedMemPerBlock": 1408      },      "graph id": 11, "graph node id": 47244640288,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313490.657,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void at::native::vectorized_elementwise_kernel<8, at::native::CUDAFunctor_add<c10::BFloat16>, std::array<char*, 3ul> >(int, at::native::CUDAFunctor_add<c10::BFloat16>, std::array<char*, 3ul>)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313509.089,
+    "dur": 1.344
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 34,      "shared memory": 0,      "blocks per SM": 0.227273,      "warps per SM": 0.909091,      "grid": [30, 1, 1],      "block": [128, 1, 1],      "est. achieved occupancy %": 1,      "occupancy": {        "activeBlocksPerMultiprocessor": 12,        "limitingFactors": "REGS",        "blockLimitRegs": 12,        "blockLimitSharedMem": 228,        "blockLimitWarps": 16,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 5120,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640290,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313509.089,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void at::native::vectorized_elementwise_kernel<8, at::native::CUDAFunctorOnSelf_add<c10::BFloat16>, std::array<char*, 2ul> >(int, at::native::CUDAFunctorOnSelf_add<c10::BFloat16>, std::array<char*, 2ul>)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313514.913,
+    "dur": 1.536
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 32,      "shared memory": 0,      "blocks per SM": 0.227273,      "warps per SM": 0.909091,      "grid": [30, 1, 1],      "block": [128, 1, 1],      "est. achieved occupancy %": 1,      "occupancy": {        "activeBlocksPerMultiprocessor": 16,        "limitingFactors": "WARPS|REGS",        "blockLimitRegs": 16,        "blockLimitSharedMem": 228,        "blockLimitWarps": 16,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 4096,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640292,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313514.913,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void humming<MmaOpClass, Shape<0u, 1280u, 5120u>, Shape<8u, 128u, 256u>, Shape<8u, 32u, 64u>, Shape<0u, 128u, 0u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 4u, 3u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 8u, 0u>, LayerConfig, ComputeConfig, TuningConfig>(KernelTensorParamType<TuningConfig::kUseTmaA>::Type, KernelTensorParamType<TuningConfig::kUseTmaB>::Type, KernelTensorParamType<TuningConfig::kUseTmaC>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS2>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS>::Type, KernelTensorParamType<TuningConfig::kUseTmaBZP>::Type, KernelTensorParamType<TuningConfig::kUseTmaBias>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS2>::Type, unsigned int const*, unsigned int const*, unsigned int const*, unsigned int const*, CUtensorMap_st*, int*, unsigned int, unsigned int, bool)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313523.681,
+    "dur": 9.760
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 96,      "shared memory": 152576,      "blocks per SM": 1.000000,      "warps per SM": 20.000000,      "grid": [132, 1, 1],      "block": [640, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 1,        "blockLimitSharedMem": 0,        "blockLimitWarps": 3,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 61440,        "allocatedSharedMemPerBlock": 153600      },      "graph id": 11, "graph node id": 47244640295,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313523.681,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void vllm::act_and_mul_kernel<c10::BFloat16, __nv_bfloat162, &(c10::BFloat16 vllm::silu_kernel<c10::BFloat16>(c10::BFloat16 const&, float)), &(__nv_bfloat162 vllm::packed_silu_kernel<__nv_bfloat162>(__nv_bfloat162 const&, float)), true, true, true, false>(c10::BFloat16*, c10::BFloat16 const*, int, float, float, float)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313538.209,
+    "dur": 1.856
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 32,      "shared memory": 0,      "blocks per SM": 0.045455,      "warps per SM": 0.102273,      "grid": [6, 1, 1],      "block": [72, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 21,        "limitingFactors": "WARPS|REGS",        "blockLimitRegs": 21,        "blockLimitSharedMem": 228,        "blockLimitWarps": 21,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 3072,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640297,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313538.209,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void humming<MmaOpClass, Shape<0u, 5120u, 640u>, Shape<16u, 128u, 64u>, Shape<16u, 32u, 32u>, Shape<0u, 0u, 64u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 4u, 3u>, FloatingPointType<16u, 8u, 7u>, FloatingPointType<8u, 8u, 0u>, LayerConfig, ComputeConfig, TuningConfig>(KernelTensorParamType<TuningConfig::kUseTmaA>::Type, KernelTensorParamType<TuningConfig::kUseTmaB>::Type, KernelTensorParamType<TuningConfig::kUseTmaC>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS>::Type, KernelTensorParamType<TuningConfig::kUseTmaAS2>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS>::Type, KernelTensorParamType<TuningConfig::kUseTmaBZP>::Type, KernelTensorParamType<TuningConfig::kUseTmaBias>::Type, KernelTensorParamType<TuningConfig::kUseTmaBS2>::Type, unsigned int const*, unsigned int const*, unsigned int const*, unsigned int const*, CUtensorMap_st*, int*, unsigned int, unsigned int, bool)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313540.609,
+    "dur": 6.016
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 95,      "shared memory": 45056,      "blocks per SM": 1.000000,      "warps per SM": 8.000000,      "grid": [132, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 13,      "occupancy": {        "activeBlocksPerMultiprocessor": 2,        "limitingFactors": "REGS",        "blockLimitRegs": 2,        "blockLimitSharedMem": 5,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 24576,        "allocatedSharedMemPerBlock": 46080      },      "graph id": 11, "graph node id": 47244640298,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313540.609,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "kernel_cutlass_kernel_vllmmodel_executorkernelslinearcute_dsl_ll_bf16_splitkLLBf16SplitK_object_at__tensorptrbf16_gmem_align16_o_i64_div81_tensorptrbf16_gmem_align16_o_i64_div81_tensorptr_0",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313525.537,
+    "dur": 7.264
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 32,      "shared memory": 75840,      "blocks per SM": 1.090909,      "warps per SM": 8.727273,      "grid": [1, 24, 6],      "block": [256, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 8,        "blockLimitSharedMem": 0,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 8192,        "allocatedSharedMemPerBlock": 76928      },      "graph id": 11, "graph node id": 47244640300,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313525.537,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void vllm::moe::topkGatingSoftplusSqrt<12, 384, 4, 8, 32, false, int, int, float>(float const*, bool const*, float*, int, int*, int*, int, int, int, bool, double, float const*, int const*, int const*, bool const*, float const*, long)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313533.057,
+    "dur": 7.424
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 39,      "shared memory": 0,      "blocks per SM": 0.015152,      "warps per SM": 0.060606,      "grid": [2, 1, 1],      "block": [32, 4, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 12,        "limitingFactors": "REGS",        "blockLimitRegs": 12,        "blockLimitSharedMem": 228,        "blockLimitWarps": 16,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 5120,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640301,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313533.057,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w13_ring<int, 8>(__nv_bfloat16 const*, int const*, int, int, int, int, uint4 const*, uint2 const*, int, float*, int)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313546.241,
+    "dur": 30.656
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 88,      "shared memory": 102960,      "blocks per SM": 2.000000,      "warps per SM": 16.000000,      "grid": [264, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 2,        "blockLimitSharedMem": 0,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 22528,        "allocatedSharedMemPerBlock": 104064      },      "graph id": 11, "graph node id": 47244640303,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313546.241,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w13_act<int>(int const*, int, int, int, float const*, int, int, float, float, __half2*)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313547.425,
+    "dur": 38.240
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 80,      "shared memory": 272,      "blocks per SM": 4.363636,      "warps per SM": 34.909092,      "grid": [576, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 38,      "occupancy": {        "activeBlocksPerMultiprocessor": 3,        "limitingFactors": "REGS",        "blockLimitRegs": 3,        "blockLimitSharedMem": 165,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 20480,        "allocatedSharedMemPerBlock": 1408      },      "graph id": 11, "graph node id": 47244640304,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313547.425,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w2_ring<int, 7>(int const*, int, int, uint4 const*, uint2 const*, int, uint4 const*, float*, int, int, float)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313576.577,
+    "dur": 24.384
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 88,      "shared memory": 100880,      "blocks per SM": 2.000000,      "warps per SM": 16.000000,      "grid": [264, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 0,      "occupancy": {        "activeBlocksPerMultiprocessor": 0,        "limitingFactors": "SMEM",        "blockLimitRegs": 2,        "blockLimitSharedMem": 0,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 22528,        "allocatedSharedMemPerBlock": 102016      },      "graph id": 11, "graph node id": 47244640305,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313576.577,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void superinfer::moe_gemm::stream::w2_sum<int>(float const*, int const*, int, int, int, float const*, int, int, __nv_bfloat16*, int)",
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313593.473,
+    "dur": 12.096
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 148, "correlation": 3,      "registers per thread": 122,      "shared memory": 272,      "blocks per SM": 0.606061,      "warps per SM": 4.848485,      "grid": [80, 1, 1],      "block": [256, 1, 1],      "est. achieved occupancy %": 8,      "occupancy": {        "activeBlocksPerMultiprocessor": 2,        "limitingFactors": "REGS",        "blockLimitRegs": 2,        "blockLimitSharedMem": 165,        "blockLimitWarps": 8,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 32768,        "allocatedSharedMemPerBlock": 1408      },      "graph id": 11, "graph node id": 47244640306,      "channel": 2, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 148,
+    "ts": 2725982313593.473,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "kernel",
+    "name": "void at::native::vectorized_elementwise_kernel<8, at::native::CUDAFunctor_add<c10::BFloat16>, std::array<char*, 3ul> >(int, at::native::CUDAFunctor_add<c10::BFloat16>, std::array<char*, 3ul>)",
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313610.177,
+    "dur": 1.408
+    ,
+    "args": {
+            "queued": 0, "device": 0, "context": 1,      "stream": 17, "correlation": 3,      "registers per thread": 34,      "shared memory": 0,      "blocks per SM": 0.227273,      "warps per SM": 0.909091,      "grid": [30, 1, 1],      "block": [128, 1, 1],      "est. achieved occupancy %": 1,      "occupancy": {        "activeBlocksPerMultiprocessor": 12,        "limitingFactors": "REGS",        "blockLimitRegs": 12,        "blockLimitSharedMem": 228,        "blockLimitWarps": 16,        "blockLimitBlocks": 32,        "blockLimitBarriers": 2147483647,        "allocatedRegistersPerBlock": 5120,        "allocatedSharedMemPerBlock": 1024      },      "graph id": 11, "graph node id": 47244640308,      "channel": 1, "channel_type": 1
+    }
+  },
+  {
+    "ph": "f",
+    "id": 3,
+    "pid": 0,
+    "tid": 17,
+    "ts": 2725982313610.177,
+    "cat": "ac2g",
+    "name": "ac2g"
+    , "bp": "e"
+  },
+  {
+    "ph": "X",
+    "cat": "cuda_runtime",
+    "name": "cudaGraphLaunch",
+    "pid": 1650,
+    "tid": 1169091840,
+    "ts": 2725982311215.232,
+    "dur": 2264.975
+    ,
+    "args": {
+            "cbid": 311, "correlation": 3
+    }
+  },
+  {
+    "ph": "s",
+    "id": 3,
+    "pid": 1650,
+    "tid": 1169091840,
+    "ts": 2725982311215.232,
+    "cat": "ac2g",
+    "name": "ac2g"
+    
+  },
+  {
+    "ph": "X",
+    "cat": "cuda_runtime",
+    "name": "cudaDeviceSynchronize",
+    "pid": 1650,
+    "tid": 1169091840,
+    "ts": 2725982313556.601,
+    "dur": 63.352
+    ,
+    "args": {
+            "cbid": 165, "correlation": 8
+    }
+  },
+  {
+    "ph": "s",
+    "id": 8,
+    "pid": 1650,
+    "tid": 1169091840,
+    "ts": 2725982313556.601,
+    "cat": "ac2g",
+    "name": "ac2g"
+    
+  },
+  {
+    "ph": "X",
+    "cat": "cuda_runtime",
+    "name": "cudaDeviceSynchronize",
+    "pid": 1650,
+    "tid": 1169091840,
+    "ts": 2725982313648.155,
+    "dur": 4.481
+    ,
+    "args": {
+            "cbid": 165, "correlation": 12
+    }
+  },
+  {
+    "ph": "s",
+    "id": 12,
+    "pid": 1650,
+    "tid": 1169091840,
+    "ts": 2725982313648.155,
+    "cat": "ac2g",
+    "name": "ac2g"
+    
+  },
+  {
+    "ph": "X",
+    "cat": "Trace",
+    "name": "PyTorch Profiler (0)",
+    "pid": "Spans",
+    "tid": "PyTorch Profiler",
+    "ts": 2725982310810.012,
+    "dur": 2857.625
+    ,
+    "args": {
+      "Op count": 0
+    }
+  },
+  {
+    "ph": "M",
+    "name": "process_sort_index",
+    "ts": 2725982310810.012,
+    "pid": "Spans",
+    "tid": 0,
+    "args": {
+      "sort_index": 536870912
+    }
+  },
+  {
+    "ph": "i",
+    
+    "s": "g",
+    "name": "Iteration Start: PyTorch Profiler",
+    "pid": "Traces",
+    "tid": "Trace PyTorch Profiler",
+    "ts": 2725982310810.012
+    
+  },
+  {
+    "ph": "i",
+    
+    "s": "g",
+    "name": "Record Window End",
+    "pid": "",
+    "tid": "",
+    "ts": 2725982313810.379
+    
+  }
+  ],"traceName": "/workspace/out/n2/probe/traces/placement-00-baseline.json" }

@@ -1,0 +1,1108 @@
+[
+  {
+    "kind": "primary",
+    "name": "baseline",
+    "repeat": 0,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005036910064518452,
+        "max_error_over_max_reference": 0.005387931130826473,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.004693143535405397,
+        "max_error_over_max_reference": 0.006446188315749168,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0047020805068314075,
+        "max_error_over_max_reference": 0.006674757227301598,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005466162692755461,
+        "max_error_over_max_reference": 0.0056350878439843655,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005777829792350531,
+        "max_error_over_max_reference": 0.006550244055688381,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.00559054221957922,
+        "max_error_over_max_reference": 0.010022398084402084,
+        "bitwise": false,
+        "pass": false
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.005208126734942198,
+        "max_error_over_max_reference": 0.005490398034453392,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005558989476412535,
+        "max_error_over_max_reference": 0.006546852644532919,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005347080994397402,
+        "max_error_over_max_reference": 0.007967498153448105,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "primary",
+    "name": "baseline",
+    "repeat": 1,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.0052776215597987175,
+        "max_error_over_max_reference": 0.006465517450124025,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005042742006480694,
+        "max_error_over_max_reference": 0.006726457271724939,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005088718608021736,
+        "max_error_over_max_reference": 0.007281553465873003,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005539213307201862,
+        "max_error_over_max_reference": 0.007091151550412178,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005646125879138708,
+        "max_error_over_max_reference": 0.005996667314320803,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005679928697645664,
+        "max_error_over_max_reference": 0.006547634955495596,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.005279021803289652,
+        "max_error_over_max_reference": 0.006757643073797226,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005413589999079704,
+        "max_error_over_max_reference": 0.0054861255921423435,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005446039140224457,
+        "max_error_over_max_reference": 0.006517332978546619,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "primary",
+    "name": "baseline",
+    "repeat": 2,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005797802936285734,
+        "max_error_over_max_reference": 0.005926724057644606,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005059289745986462,
+        "max_error_over_max_reference": 0.005044843070209026,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0047422051429748535,
+        "max_error_over_max_reference": 0.005897299852222204,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005739400628954172,
+        "max_error_over_max_reference": 0.00708333496004343,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005640024784952402,
+        "max_error_over_max_reference": 0.005690327379852533,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.006000777240842581,
+        "max_error_over_max_reference": 0.008119671605527401,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.005499124061316252,
+        "max_error_over_max_reference": 0.0060370927676558495,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005403149873018265,
+        "max_error_over_max_reference": 0.005463395733386278,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0057871099561452866,
+        "max_error_over_max_reference": 0.007121671456843615,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "primary",
+    "name": "baseline",
+    "repeat": 3,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005363553296774626,
+        "max_error_over_max_reference": 0.005387931130826473,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.004846537485718727,
+        "max_error_over_max_reference": 0.0058856504037976265,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005303340032696724,
+        "max_error_over_max_reference": 0.006067960988730192,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005676822736859322,
+        "max_error_over_max_reference": 0.0052146827802062035,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005498332437127829,
+        "max_error_over_max_reference": 0.005851484835147858,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.00557874608784914,
+        "max_error_over_max_reference": 0.007828966714441776,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.005429353564977646,
+        "max_error_over_max_reference": 0.005515656899660826,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005259052384644747,
+        "max_error_over_max_reference": 0.005548607092350721,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005335693247616291,
+        "max_error_over_max_reference": 0.007507591042667627,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "primary",
+    "name": "baseline",
+    "repeat": 4,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005277819931507111,
+        "max_error_over_max_reference": 0.006465517450124025,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005032708402723074,
+        "max_error_over_max_reference": 0.005605380982160568,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005307881161570549,
+        "max_error_over_max_reference": 0.006067960988730192,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.0056160385720431805,
+        "max_error_over_max_reference": 0.006411954760551453,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005693653132766485,
+        "max_error_over_max_reference": 0.008098160848021507,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005694810766726732,
+        "max_error_over_max_reference": 0.009041596204042435,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.005373295396566391,
+        "max_error_over_max_reference": 0.006116761825978756,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005461772438138723,
+        "max_error_over_max_reference": 0.007263786159455776,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005461551249027252,
+        "max_error_over_max_reference": 0.00871994998306036,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "primary",
+    "name": "n64k32s3-dp",
+    "repeat": 0,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.004700664896517992,
+        "max_error_over_max_reference": 0.005387931130826473,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005951885133981705,
+        "max_error_over_max_reference": 0.00784753356128931,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.004830976948142052,
+        "max_error_over_max_reference": 0.006067960988730192,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005565466824918985,
+        "max_error_over_max_reference": 0.005958068184554577,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.002583234803751111,
+        "max_error_over_max_reference": 0.004576656501740217,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005398189183324575,
+        "max_error_over_max_reference": 0.0068286992609500885,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.00531647028401494,
+        "max_error_over_max_reference": 0.005978609900921583,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0019800635054707527,
+        "max_error_over_max_reference": 0.002930884249508381,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005155354738235474,
+        "max_error_over_max_reference": 0.00646795891225338,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "primary",
+    "name": "n64k64s2-dp",
+    "repeat": 0,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005097868386656046,
+        "max_error_over_max_reference": 0.005387931130826473,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005946744233369827,
+        "max_error_over_max_reference": 0.00784753356128931,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005098414607346058,
+        "max_error_over_max_reference": 0.007281553465873003,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005660527385771275,
+        "max_error_over_max_reference": 0.007091151550412178,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0025835686828941107,
+        "max_error_over_max_reference": 0.004576656501740217,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005680232308804989,
+        "max_error_over_max_reference": 0.006547634955495596,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.00543368561193347,
+        "max_error_over_max_reference": 0.00587882287800312,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0019795147236436605,
+        "max_error_over_max_reference": 0.002930884249508381,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005439962726086378,
+        "max_error_over_max_reference": 0.005871205125004053,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "diagnostic",
+    "name": "baseline",
+    "repeat": 0,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005620785988867283,
+        "max_error_over_max_reference": 0.00754310330376029,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005271106492727995,
+        "max_error_over_max_reference": 0.006726457271724939,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005447514355182648,
+        "max_error_over_max_reference": 0.006067960988730192,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005631279665976763,
+        "max_error_over_max_reference": 0.0065468186512589455,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005812848452478647,
+        "max_error_over_max_reference": 0.006203248165547848,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0056914989836514,
+        "max_error_over_max_reference": 0.006547634955495596,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.005385333672165871,
+        "max_error_over_max_reference": 0.0066549163311719894,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0055755567736923695,
+        "max_error_over_max_reference": 0.005478240549564362,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0054576201364398,
+        "max_error_over_max_reference": 0.006125577259808779,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "diagnostic",
+    "name": "baseline",
+    "repeat": 1,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005104276817291975,
+        "max_error_over_max_reference": 0.00588463107123971,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0050300415605306625,
+        "max_error_over_max_reference": 0.006726457271724939,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.004935446195304394,
+        "max_error_over_max_reference": 0.006067960988730192,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005805004388093948,
+        "max_error_over_max_reference": 0.007091151550412178,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005700345616787672,
+        "max_error_over_max_reference": 0.006203248165547848,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005490075796842575,
+        "max_error_over_max_reference": 0.006451825145632029,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.005568551365286112,
+        "max_error_over_max_reference": 0.006266417913138866,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005465113557875156,
+        "max_error_over_max_reference": 0.005954301450401545,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0052302381955087185,
+        "max_error_over_max_reference": 0.006517332978546619,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "diagnostic",
+    "name": "baseline",
+    "repeat": 2,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005430345889180899,
+        "max_error_over_max_reference": 0.005387931130826473,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.004733852110803127,
+        "max_error_over_max_reference": 0.005325112026184797,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005033968482166529,
+        "max_error_over_max_reference": 0.006674757227301598,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005791232455521822,
+        "max_error_over_max_reference": 0.007091151550412178,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005945091135799885,
+        "max_error_over_max_reference": 0.0062416777946054935,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.00555797852575779,
+        "max_error_over_max_reference": 0.0062974062748253345,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.005548777524381876,
+        "max_error_over_max_reference": 0.005749260541051626,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005721725523471832,
+        "max_error_over_max_reference": 0.006551223807036877,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005324540194123983,
+        "max_error_over_max_reference": 0.006106541492044926,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "diagnostic",
+    "name": "baseline",
+    "repeat": 3,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005336902104318142,
+        "max_error_over_max_reference": 0.005387931130826473,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.00481258612126112,
+        "max_error_over_max_reference": 0.005605380982160568,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.004946480970829725,
+        "max_error_over_max_reference": 0.007281553465873003,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005812292452901602,
+        "max_error_over_max_reference": 0.0075607202015817165,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005581590812653303,
+        "max_error_over_max_reference": 0.005904090125113726,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005771173629909754,
+        "max_error_over_max_reference": 0.010022398084402084,
+        "bitwise": false,
+        "pass": false
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.005572988651692867,
+        "max_error_over_max_reference": 0.006422150414437056,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0053458139300346375,
+        "max_error_over_max_reference": 0.005884363315999508,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005537212360650301,
+        "max_error_over_max_reference": 0.007967498153448105,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "diagnostic",
+    "name": "baseline",
+    "repeat": 4,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.0052891080267727375,
+        "max_error_over_max_reference": 0.006465517450124025,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.00501795019954443,
+        "max_error_over_max_reference": 0.005605380982160568,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.004847876261919737,
+        "max_error_over_max_reference": 0.006067960988730192,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005779891274869442,
+        "max_error_over_max_reference": 0.006411954760551453,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005812490824609995,
+        "max_error_over_max_reference": 0.009039382450282574,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005285166669636965,
+        "max_error_over_max_reference": 0.0055241831578314304,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.0055564045906066895,
+        "max_error_over_max_reference": 0.006632235832512379,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005578457377851009,
+        "max_error_over_max_reference": 0.009040379896759987,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005030432250350714,
+        "max_error_over_max_reference": 0.00543330330401659,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "diagnostic",
+    "name": "n64k32s3-dp",
+    "repeat": 0,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.004955117590725422,
+        "max_error_over_max_reference": 0.005387931130826473,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005951885133981705,
+        "max_error_over_max_reference": 0.00784753356128931,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005460782442241907,
+        "max_error_over_max_reference": 0.006067960988730192,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.00587428268045187,
+        "max_error_over_max_reference": 0.0062219006940722466,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.002583234803751111,
+        "max_error_over_max_reference": 0.004576656501740217,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0054940455593168736,
+        "max_error_over_max_reference": 0.006547634955495596,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.005635150242596865,
+        "max_error_over_max_reference": 0.0062872013077139854,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0019800635054707527,
+        "max_error_over_max_reference": 0.002930884249508381,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005235155113041401,
+        "max_error_over_max_reference": 0.005866071674972773,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  },
+  {
+    "kind": "diagnostic",
+    "name": "n64k64s2-dp",
+    "repeat": 0,
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005602307617664337,
+        "max_error_over_max_reference": 0.005387931130826473,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005946744233369827,
+        "max_error_over_max_reference": 0.00784753356128931,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.004731303546577692,
+        "max_error_over_max_reference": 0.005461165215820074,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ],
+    "oracle_outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.0055814990773797035,
+        "max_error_over_max_reference": 0.006269127130508423,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0025835686828941107,
+        "max_error_over_max_reference": 0.004576656501740217,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005847402382642031,
+        "max_error_over_max_reference": 0.0068286992609500885,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "shared_chain_oracle": [
+      {
+        "finite": true,
+        "rel_l2": 0.00535621540620923,
+        "max_error_over_max_reference": 0.0062872013077139854,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0019795147236436605,
+        "max_error_over_max_reference": 0.002930884249508381,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.00562604796141386,
+        "max_error_over_max_reference": 0.006530744954943657,
+        "bitwise": false,
+        "pass": true
+      }
+    ]
+  }
+]

@@ -1,0 +1,66 @@
+[
+  {
+    "kind": "primary",
+    "name": "baseline",
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.005365562159568071,
+        "max_error_over_max_reference": 0.006465517450124025,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.0047435457818210125,
+        "max_error_over_max_reference": 0.006726457271724939,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.005186304450035095,
+        "max_error_over_max_reference": 0.007281553465873003,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ]
+  },
+  {
+    "kind": "primary",
+    "name": "n64k32s2",
+    "outputs": [
+      {
+        "finite": true,
+        "rel_l2": 0.00452077342197299,
+        "max_error_over_max_reference": 0.005926724057644606,
+        "bitwise": false,
+        "pass": true
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.008497425355017185,
+        "max_error_over_max_reference": 0.010650224052369595,
+        "bitwise": false,
+        "pass": false
+      },
+      {
+        "finite": true,
+        "rel_l2": 0.004754412919282913,
+        "max_error_over_max_reference": 0.007281553465873003,
+        "bitwise": false,
+        "pass": true
+      }
+    ],
+    "routed_bitwise": [
+      true,
+      true,
+      true
+    ]
+  }
+]

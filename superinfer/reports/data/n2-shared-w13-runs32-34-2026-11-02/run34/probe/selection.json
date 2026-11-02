@@ -1,0 +1,111 @@
+{
+  "selected": "n64k32s3-dp",
+  "selection_pairs": 5,
+  "heldout_pairs": 20,
+  "tuning": {
+    "n64k32s3-dp": [
+      {
+        "pair": 0,
+        "config": "n64k32s3-dp",
+        "order": [
+          "baseline",
+          "n64k32s3-dp"
+        ],
+        "baseline_us": 261.4080011844635,
+        "candidate_us": 258.65599513053894
+      },
+      {
+        "pair": 1,
+        "config": "n64k32s3-dp",
+        "order": [
+          "n64k32s3-dp",
+          "baseline"
+        ],
+        "candidate_us": 256.79999589920044,
+        "baseline_us": 246.59200012683868
+      },
+      {
+        "pair": 2,
+        "config": "n64k32s3-dp",
+        "order": [
+          "baseline",
+          "n64k32s3-dp"
+        ],
+        "baseline_us": 238.8480007648468,
+        "candidate_us": 254.94399666786194
+      },
+      {
+        "pair": 3,
+        "config": "n64k32s3-dp",
+        "order": [
+          "n64k32s3-dp",
+          "baseline"
+        ],
+        "candidate_us": 254.07999753952026,
+        "baseline_us": 234.49599742889404
+      },
+      {
+        "pair": 4,
+        "config": "n64k32s3-dp",
+        "order": [
+          "baseline",
+          "n64k32s3-dp"
+        ],
+        "baseline_us": 237.15199530124664,
+        "candidate_us": 250.7840096950531
+      }
+    ],
+    "n64k64s2-dp": [
+      {
+        "pair": 0,
+        "config": "n64k64s2-dp",
+        "order": [
+          "baseline",
+          "n64k64s2-dp"
+        ],
+        "baseline_us": 234.27200317382812,
+        "candidate_us": 255.8079957962036
+      },
+      {
+        "pair": 1,
+        "config": "n64k64s2-dp",
+        "order": [
+          "n64k64s2-dp",
+          "baseline"
+        ],
+        "candidate_us": 254.91198897361755,
+        "baseline_us": 234.047994017601
+      },
+      {
+        "pair": 2,
+        "config": "n64k64s2-dp",
+        "order": [
+          "baseline",
+          "n64k64s2-dp"
+        ],
+        "baseline_us": 242.08000302314758,
+        "candidate_us": 255.87201118469238
+      },
+      {
+        "pair": 3,
+        "config": "n64k64s2-dp",
+        "order": [
+          "n64k64s2-dp",
+          "baseline"
+        ],
+        "candidate_us": 253.79198789596558,
+        "baseline_us": 242.0479953289032
+      },
+      {
+        "pair": 4,
+        "config": "n64k64s2-dp",
+        "order": [
+          "baseline",
+          "n64k64s2-dp"
+        ],
+        "baseline_us": 238.11200261116028,
+        "candidate_us": 254.14401292800903
+      }
+    ]
+  }
+}
