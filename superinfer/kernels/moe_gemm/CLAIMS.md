@@ -325,3 +325,14 @@ These layers self-select into their order. Same-layer pairing removes layer iden
 **Not run.** F1 exists as opt-in flag `SUPERINFER_MOE_RING_AFTER_SHARED_W13` on branch `si-moe/n1-order-flag` (`028fb4de6`, unmerged; diff in the evidence directory). A 4070 graph check through the real `SharedExperts` wrapper is bitwise-equal on vs off, with one added edge, and the mutant FAILs. A 4×H200 serving phase pack (SUMS `9db19bca…`) was sealed but is **never run**. Its order gate ("ring after Humming end in ≥95% of layers") would have passed by construction even with Humming still at ~20 µs. Any later order gate must classify A by Humming duration as well as by order. No tok/s or accuracy claim.
 
 **Next.** The lever is placement: whether the prenorm GEMM can co-reside with a Humming CTA, or run on fewer SMs. A's −8.1 / −10.9 are the ceiling for that question, not a bound for it.
+
+### 2026-11-02 placement addendum — A is mostly light routes; placement STOP
+
+Placement is STOP as well. The question was whether the prenorm GEMM could co-reside with a Humming CTA, or use fewer or wider CTAs.
+
+- **Co-residence is impossible on registers alone** (MEASURED, CUPTI kernel records, run 27). Humming uses 96 regs × 640 threads = 61,440 of the SM's 65,536 registers. The prenorm uses 255 × 256 = 65,280. On top of that, the vendored DeepGEMM host code (`sm90_tf32_hc_prenorm_gemm.hpp`) sets dynamic shared memory to the full 232,448 B whatever its stage count needs. The prenorm is DeepGEMM's JIT kernel, not ours.
+- **A's −8.1 / −10.9 are withdrawn as a ceiling: they come from route size.** Same-layer paired, A's `w13_ring` is −10.27 / −11.27 µs and its `w2_ring` −8.00 / −8.46 (`sizing/dproxy.txt`). With the run 29a per-expert slopes (0.943 and 0.653 µs), both imply about 11–13 fewer distinct experts (MODEL). In normal-order layers, `w2_ring` stays at 29.4–33.3 µs across 0 to ≥9 µs of overlap with the shared W2, so co-running does not explain the shorter `w2_ring`. A is mostly light-route layers, not a schedule.
+- **B is the unconfounded measure of "Humming not blocked".** Its paired `w13_ring` / `w2_ring` are −0.61 / +0.67 (run 24) and −2.38 / −0.40 (run 27). B runs Humming at 10.5 µs instead of 19.9, and its routed end moves only −1.3 / −3.6 µs. The ring end is ~50 µs in all three orders.
+- So any placement or prenorm-split change that only makes Humming fast is bounded by B: **[0, 3.6] µs/layer** (MODEL from MEASURED B), below the 4.4 bar. Fewer prenorm CTAs lengthen the prenorm. More CTAs block more SMs, and Humming still ends about 10 µs after the prenorm. Neither beats B.
+
+This also weakens record 5's F1/F2 MODEL. Those rows used A's ring and tail durations, which are light-route values, so they are more optimistic than labelled; at normal routes F1 is more likely a loss. The record 5 table stays as frozen.
