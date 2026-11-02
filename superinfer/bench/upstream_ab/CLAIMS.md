@@ -1,0 +1,147 @@
+# Upstream A/B claim records (verification-protocol.md)
+
+One record per external candidate. Each is frozen before its pack runs on a GPU. A later change adds a dated addendum and keeps the old text.
+
+## 1. vllm#64893 (DeepSeek-V4.1 specialized decode on Hopper) against our default stack — frozen 2026-11-02, before any GPU
+
+**Candidate (SOURCE).** [vllm-project/vllm#64893](https://github.com/vllm-project/vllm/pull/64893):
+
+- An unmerged draft by mgoin, head `382b4f475f2d8d7ad0adddae0f7a6e4f3313ed80`, Apache-2.0.
+- It is stacked on #61869 (open), #57770 (merged) and #64892 (open), merged onto main `51d2a855942907366bc15ba72d76130d0fc4346b`. That is the merge base. The PR's `base` field, `e5196e295`, is only main's tip.
+- 57 files, +16,048 / −397. No `.cu`, `.cpp` or CMake change. Kernels are CuTe DSL.
+- Opt-in: `--additional-config '{"decode_backend":"latency_specialized"}'`.
+- It requires MRV2, TP4, DSpark without adaptive verification, FULL decode graphs, FlashMLA sparse with the `fp8_ds_mla` KV cache, and DeepGEMM plus NVLink multicast. A miss raises at startup on every rank (`specialized_decode/__init__.py: unsupported()`).
+- Steps of up to 192 rows on Hopper take the executor. Others take the stock layers.
+
+**EXTERNAL claim** (PR body, not re-measured):
+
+- H200 TP4, DSpark k5, T 0.7, `vllm bench serve` on `real_prompts.jsonl` with output 1024, AL 2.79–3.15, ABBA order.
+- Median ITL at concurrency 1: **5.40 ms on, 8.76 off**. At 64K context: 5.64 / 5.65 on, 8.96 / 8.96 off.
+- "Off" is the same build with the executor disabled, so it includes every stacked PR.
+
+### What their ITL measures (SOURCE, `vllm/benchmarks/lib/endpoint_request_func.py:255–292` at the PR head)
+
+- For each streamed SSE message that carries `choices`, the client appends the gap since the previous one to `output.itl`. The first message sets TTFT instead.
+- `serve.py:661` pools all gaps, and the median is over gaps, not over requests.
+- With DSpark, one engine step emits one message holding 1..k+1 tokens. So **median ITL ≈ the decode step's wall time**, plus output-processing jitter. It is not per token.
+- aiperf's `inter_token_latency` is per token, ≈ step / AL. The two must not be compared directly.
+
+**Their claim on our scale (MODEL):**
+
+- B step ≈ 5.40–5.65 ms. Our default step is 8.13 ms (MEASURED: 3.51 / 431.6 tok/s, run 28 synthetic gate).
+- If it transferred, B would be **≈ 30–34% shorter per step**. That would overturn this repo's "nothing faster demonstrated" verdicts on the step.
+
+### Arms (one 4×H200 node, back to back after si-spec's recipe-validation pack "rv"; same weights `314113f8`, same agentx 1.0.12 load)
+
+| Arm | Runtime | Speculation | Run | Where |
+| --- | --- | --- | --- | --- |
+| A1 | pinned v0.32.0 image + overlay `dc2dc82e` (main 27eea6e76 + amd #60 head c5b937fe9, local merge bf2269bfc, `pack_overlay.sh` output), global site-packages | synthetic gate spec, AL 3.51 | agentx 900 s | rv (the recipe's synthetic gate) |
+| B1, B2 | private venv: the official precompiled wheel of `51d2a8559` + the PR head's `vllm/` files + humming-kernels 0.1.19; executor on | same | agentx 900 s twice, one server | gemm phase |
+| A2 | the same image vllm, copied privately, + the same overlay tgz byte for byte, on PYTHONPATH | same | agentx 900 s | gemm phase |
+| C | the B venv, executor off (`decode_backend` absent): their baseline | same | agentx 450 s (`--unsafe-override`) | gemm phase, last |
+| A-real | as A1, amd #60 on | DSpark k5, probabilistic draft, standard rejection | gsm8k; `temp_load.py` (sha256 `122317b4`) | rv |
+| B-real | as B | same | gsm8k; the same `temp_load.py` plan | gemm phase |
+
+- **Order:** A1 (rv), then B1, B2, A2, B-real, C. That is ABBA on the synthetic gate. If the cap runs short, C is skipped first.
+- **Shared settings:** the serve command is the recipe's benchmark / production server (`--max-model-len 1048576 --max-num-seqs 16 --max-cudagraph-capture-size 64 --max-num-batched-tokens 4096`, engram CPU offload, deepseek_v41 parsers). Only B adds `--additional-config '{"decode_backend":"latency_specialized"}'`.
+- **Synthetic arms carry no sampling inputs (T 1.0).**
+- **gsm8k:** q1_gsm8k.py run, 250 questions, 5-shot, T 0, concurrency 1.
+- **Temperature load:** si-spec's `temp_load.py` default plan, unchanged: blocks of T 1.0 / 0.6 / 1.0 / 0.6 / 0.7, 25 / 50 / 25 / 50 / 50 zero-shot gsm8k prompts, seed 42, 512 max tokens, streamed.
+    - Requests pair by (block, index). Block 4 is T 0.7.
+    - A runs amd #60 on (the temperature graph), so A's T 0.6 / 0.7 blocks are on the graph, not the fallback.
+
+**The metric that matches their ITL (MEASURED on our A):**
+
+- aiperf's `inter_chunk_latency` pools the gaps between streamed chunks across requests, the same quantity as `vllm bench serve`'s median ITL.
+- Run 28's synthetic gate (defaults, 431.6 tok/s): **p50 7.94 ms** over 31,523 gaps (`/data/tmp/run28/pull/final/out/e2e/aiperf_artifacts/profile_export_aiperf.json`). Per-token ITL is 2.32 ms.
+- Every arm reports it beside tok/s.
+
+### MODEL bands, frozen (synthetic gate, AL 3.51, per-user tok/s p50 ≈ 3.51 / step)
+
+| Arm | Step ≈ chunk-gap p50 (ms) | tok/s p50 | Basis |
+| --- | ---: | ---: | --- |
+| A | [7.9, 8.4] | [418, 445] | MEASURED runs 23/24/27/28: 430.0–431.6 |
+| C | [8.4, 10.6] | [330, 420] | Their off 8.76 ms, +0.20 ms per 64K of context (their 64K row) × our ISL p50 136K = 9.2 ms. Widened down to the stock image's step on our load (315.2 tok/s, run 10 → 11.1 ms) less the stacked mHC overlap. Widened up to 8.4. |
+| B | [5.0, 7.4] | [475, 700] | Their on/off ratio, 0.616 (c1) to 0.630 (64K), widened to [0.60, 0.70], × the C band |
+
+**Why B may not transfer (each one can move B toward A):**
+
+- Our ISL p50 is 136K, up to about 1M. Theirs is short, or 64K.
+- Their numbers use real sampling at T 0.7. The synthetic sampler gives a different accepted-token pattern, though the step kernels are the same.
+- Our `max-model-len` is 1M with engram CPU offload. They ran 200K. The extra FP8 `wo_a` copy (≈ 0.36 GB per GPU) costs KV capacity, but not at batch 1.
+- Their "off" is a different base (upstream main + stacked PRs), not our A.
+
+### Rules, frozen
+
+**Primary result: B vs A** (the gemm phase's `analyze.py` computes all of it).
+
+- Per-arm p50: the mean of B1 and B2 against the mean of A1 and A2.
+- Paired per-request ratio: the median of B / A, pairing by position (sorted by `request_start_ns`, key-checked as in [aiperf pairing](../../docs/optimization-rules.md)), B1 against A1 and B2 against A2. Report both pairs.
+
+**Verdicts:**
+
+- **B FASTER** if the paired median is ≥ 1.03 in both pairs and min(B1, B2) > max(A1, A2) in p50.
+    - This overturns "nothing faster demonstrated" on our gate.
+    - The next record attributes it (executor parts against ours) before any port or adoption.
+- **TIE** if both paired medians are in (0.97, 1.03). No verdict changes.
+- **A FASTER** if the paired median is ≤ 0.97 in both pairs. Their claim does not transfer to our load.
+- **MIXED** in any other case, reported as such.
+
+**INVALID** (the run counts for nothing):
+
+- B is not on the executor: rank 0 lacks the line `DeepSeek-V4.1 specialized decode on`, or startup raised.
+- B's venv `vllm/` .py files are not byte-equal to the PR head tree, or torch / flashinfer / humming differ from the lock.
+- A's recipe "paths live" checks fail.
+- Server-reported AL is outside 3.51 ± 0.03 on any synthetic arm.
+- |A1 − A2| / mean > 2%.
+- A GPU is busy at any arm's start.
+
+**Accuracy (Q1 rule).**
+
+- gsm8k: 250 questions, 5-shot, T 0, DSpark k5 standard rejection, concurrency 1, the recipe's command.
+- Compared against rv's A gsm8k on the same node.
+- B FAILS accuracy if B < A − 0.020. That is about 2 SE at 0.98 (n 250). The range seen on our stack is 0.980–0.984 (run 19).
+- A B FASTER verdict without the accuracy pass is reported as **speed-only**.
+
+**C.** Reported against the band with its relation to A. No verdict rides on C. It locates B's gain relative to their own baseline on our load.
+
+**Temperature load.** Speed and AL only, labelled real-sampling. Per block: the paired per-request tok/s ratio median B / A. No verdict.
+
+### Install (SOURCE, checked 2026-11-02 on CPU)
+
+- **Wheel.** `https://wheels.vllm.ai/51d2a855942907366bc15ba72d76130d0fc4346b/vllm-0.32.1rc1.dev537+g51d2a8559-cp38-abi3-manylinux_2_28_x86_64.whl`, sha256 `5afb7e5e24863b98c910cfe11aa64b6c01876c05ba6ac19d959f8779d14b5c77`.
+    - All of its `vllm/` Python files equal `git archive 51d2a8559 vllm` byte for byte. It only adds the built `.so` files, `_version.py` and the fetched third_party.
+    - The PR changes no compiled source. So the B tree is this wheel with the PR head's changed `vllm/` files copied over, and the files the PR deletes removed. **No source build is needed.**
+- **Dependencies.** The wheel pins torch 2.14.0 (cu130), flashinfer-python 0.7.2.post1, tokenspeed-mla 2.0.3 and humming-kernels 0.1.18. The image has torch 2.13.0+cu130.
+    - So B can't share the image's site-packages. It gets a separate `uv venv` (no system site-packages) on the image's python 3.12.
+    - It installs from a hashed lock, with `humming-kernels[cu13]==0.1.19` as an override (#64802 only bumps that pin), plus `flashinfer-jit-cache 0.7.2.post1+cu130`. The image ships the 0.7.0.post1 jit cache, so both arms start with prebuilt FlashInfer kernels.
+    - MODEL download ≈ 5–6 GB. The global site-packages are never written.
+- **Lock.** `uv pip compile --torch-backend cu130 --generate-hashes`: 198 packages. Among them torch 2.14.0+cu130, flashinfer-python 0.7.2.post1, humming-kernels 0.1.19, nvidia-cutlass-dsl 4.8.0, tokenspeed-mla 2.0.3, transformers 5.20.2, and pip `nvidia-cuda-nvcc` 13.4.92. The node installs with `--require-hashes --no-deps`.
+- **Driver risk (UNVERIFIED).** B's JIT toolchain is CUDA 13.4 from pip; the image's is 13.0. Prebuilt sm_90a cubins load on any 13.x driver. PTX produced by 13.4 may not JIT on an older 595 driver. A failure shows at B's startup, and is then INVALID (reported, not retried).
+
+### Budget (MODEL, for the gemm phase only; pair.sh adds its own)
+
+| Step | Minutes |
+| --- | ---: |
+| B venv download + install + byte check (≈ 6 GB), in parallel with A2's private copy + node_check | 6–15 |
+| B synthetic server startup (cold CuTe DSL compile and FlashInfer tuning, unmeasured) | 5–25 |
+| B1 + B2 (2 × 900 s + client overhead) | 32 |
+| A2 startup (warm caches, recipe: 2.5 min) + 900 s | 18–22 |
+| B-real startup + gsm8k (250 questions at batch 1) + temperature load | 15–30 |
+| C startup + 450 s | 12–20 |
+| analysis | 1 |
+| **Total** | **89–145** |
+
+`phase.json`: min 70 minutes, cap 9,000 s. Each arm checks the time left before it starts and is skipped (logged) if it cannot finish.
+
+### Not claimed
+
+- No measurement exists.
+- The EXTERNAL numbers were not re-run.
+- This record does not test #64893 on its own load. C and B on our load stand in for that.
+
+### License and attribution
+
+- #64893 is Apache-2.0, the same as this repo's vLLM tree. It is an unmerged draft, so its code may change or never land.
+- The pack downloads it at the pinned SHA. It does not vendor the code into this repo. Any later port must keep the upstream copyright headers, cite the PR and commit, and follow AGENTS.md (§1) for any upstream contribution.
+- The PR body states it was generated with Claude Code.
