@@ -1,0 +1,7 @@
+{
+  "source_sha256": "0048905f35b572c4babe17332074eb0f1dffd32dfbaee2e0158482045af1623a",
+  "tf32": false,
+  "arithmetic": "FP32 dequant, matmuls, activation, route combine, join",
+  "router": "fixed actual fixture IDs/weights; not recomputed in oracle",
+  "baseline_reference": "first frozen primary baseline replay"
+}

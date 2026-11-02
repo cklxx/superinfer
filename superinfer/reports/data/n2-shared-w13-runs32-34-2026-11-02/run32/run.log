@@ -1,0 +1,2 @@
+170.104s VERDICT N2 INVALID/BLOCKED: RuntimeError: measure.log: child exit 1; partial artifacts retained
+170.104s N2 DONE rc=1; output=/workspace/out/n2

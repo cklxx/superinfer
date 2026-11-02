@@ -1,0 +1,37 @@
+[
+  {
+    "finite": true,
+    "rel_l2": 0.0037116326857358217,
+    "max_error_over_max_reference": 0.007936508394777775,
+    "bitwise": false,
+    "pass": true
+  },
+  {
+    "finite": true,
+    "rel_l2": 0.003585254307836294,
+    "max_error_over_max_reference": 0.003968254197388887,
+    "bitwise": false,
+    "pass": true
+  },
+  {
+    "finite": true,
+    "rel_l2": 0.0035243192687630653,
+    "max_error_over_max_reference": 0.007936508394777775,
+    "bitwise": false,
+    "pass": true
+  },
+  {
+    "finite": true,
+    "rel_l2": 0.003892726032063365,
+    "max_error_over_max_reference": 0.007936508394777775,
+    "bitwise": false,
+    "pass": true
+  },
+  {
+    "finite": true,
+    "rel_l2": 0.00387511751614511,
+    "max_error_over_max_reference": 0.007936508394777775,
+    "bitwise": false,
+    "pass": true
+  }
+]

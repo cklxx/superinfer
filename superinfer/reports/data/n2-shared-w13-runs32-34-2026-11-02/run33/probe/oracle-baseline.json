@@ -1,0 +1,48 @@
+{
+  "outputs": [
+    {
+      "finite": true,
+      "rel_l2": 0.005668312776833773,
+      "max_error_over_max_reference": 0.007091151550412178,
+      "bitwise": false,
+      "pass": true
+    },
+    {
+      "finite": true,
+      "rel_l2": 0.005666624289005995,
+      "max_error_over_max_reference": 0.006424364168196917,
+      "bitwise": false,
+      "pass": true
+    },
+    {
+      "finite": true,
+      "rel_l2": 0.00558791309595108,
+      "max_error_over_max_reference": 0.0068286992609500885,
+      "bitwise": false,
+      "pass": true
+    }
+  ],
+  "shared_chain": [
+    {
+      "finite": true,
+      "rel_l2": 0.005422108806669712,
+      "max_error_over_max_reference": 0.005613251589238644,
+      "bitwise": false,
+      "pass": true
+    },
+    {
+      "finite": true,
+      "rel_l2": 0.005430943798273802,
+      "max_error_over_max_reference": 0.006635955069214106,
+      "bitwise": false,
+      "pass": true
+    },
+    {
+      "finite": true,
+      "rel_l2": 0.005323690827935934,
+      "max_error_over_max_reference": 0.00646795891225338,
+      "bitwise": false,
+      "pass": true
+    }
+  ]
+}

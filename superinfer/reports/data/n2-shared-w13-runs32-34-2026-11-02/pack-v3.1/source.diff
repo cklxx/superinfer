@@ -1,0 +1,224 @@
+diff --git i/superinfer/kernels/moe_gemm/CLAIMS.md w/superinfer/kernels/moe_gemm/CLAIMS.md
+index 69a5a8ad1..64e6ae5f2 100644
+--- i/superinfer/kernels/moe_gemm/CLAIMS.md
++++ w/superinfer/kernels/moe_gemm/CLAIMS.md
+@@ -212,3 +212,56 @@ Reuse the graph-proxy/Part-B fixture and raw-capture machinery; **do not rerun t
+ 7. **Positive L decision:** on the 20 held-out paired net savings, report mean, median, all rows and a two-sided 95% paired bootstrap interval (10,000 resamples, fixed seed 31; resample whole pairs). Require its lower endpoint **>0**, plus correctness/resource/residency gates, to establish a positive statistical lower bound for this fixture. This does not rewrite the pre-run L=0. A mean <0 misses the prediction; CI crossing zero is inconclusive. Require ≥4.4 µs/layer net as well before promoting beyond a tiny-gain prototype (MODEL DAG ≈170.6 µs/step); positive-but-smaller is not the optimization bar. Re-evaluate this step transfer from measured branch timings before any serving proposal.
+ 
+ **Budget / fail-closed handoff.** MODEL cap 180 s on an already-authorized H200: setup/runtime gate 30 + warm/correctness/capture 50 + bounded tuning/confirmation/diagnostics 70 + hash/pullable report/cleanup 20 + reserve 10. Prebuild outside this budget; no on-node compile or hidden retry. If actual setup or diagnostic collection cannot fit, return BLOCKED with a revised budget before running, not a smaller denominator after timeout. This record is a spec, not an executed pack: local compilation, CPU parser tests, candidate accuracy, runtime occupancy, co-residency, H200 net saving, serving transfer and model eval are all **NOT RUN**. Only evidence review, arithmetic and CPU DAG replay were performed.
++
++### 2026-11-02 N2 implementation addendum — before H200 candidate data
++
++Coordinator amendments; record 4's net predictions and acceptance thresholds are unchanged.
++
++- **Node cap becomes 480 s**, including setup, cleanup and manifests. Setup-only JIT compilation is allowed before timing, including serving's actual GateLinear CuteDSL path. Retain source hashes and produced artifact hashes; both arms must use the same router/routed artifacts. Build failure, arm mismatch or deadline exhaustion fails closed. Do not substitute cuBLAS for the serving router or compile inside a measured region.
++- **Placement-only ring instrumentation may allocate 96 registers/thread**, while primary net timing remains unstamped at 88. Two diagnostic ring CTAs use 49,152 registers, leaving 16,384 for shared W13. Each admitted shared diagnostic configuration must fit this stricter joint budget, with no spills and the same shared memory, block/grid configuration, carveout and two-CTA ring residency. Actual temporal same-SM overlap remains mandatory. If these hold, observed coexistence in the higher-register diagnostic proves resource feasibility for the lower-register production ring (monotonic capacity argument). It does not guarantee identical scheduler decisions or negligible instrumentation effects; only the uninstrumented paired timing can establish net gain. Missing joint resource/runtime evidence still blocks the slice.
++- **Accuracy is tolerance-based, not bitwise for shared W13.** Freeze relative L2 ≤0.01 and max absolute error divided by max reference magnitude ≤0.01, finite outputs, against both current Humming and an FP32 dequantized-weight oracle; require the missing-half mutant to fail. Shapes/dtypes are unchanged. Different Stream-K/tile reduction order can change BF16 rounding. MEASURED historical full-MoE reference repeat spread was 0.50–0.55% relative L2 (`/data/tmp/run8/pull/j1/reference-noise-smoke.json`); this is context, not a transferable measured noise floor for the new W13 fixture. Measure repeated baseline outputs in the slice too. Any later serving-default proposal requires gsm8k and long-context accuracy gates; these local/slice tolerances do not replace them.
++
++### 2026-11-02 run 32 grading and N2 v2 admission addendum
++
++**Run 32 v1: INVALID/BLOCKED (accuracy).** One H200 passed runtime resources and isolated shared-W13 accuracy, then stopped before timing on the primary `n64k32s2` complete middle-layer output. MEASURED relative L2 **0.008497425** passes; max absolute error/max reference **0.010650224** exceeds the unchanged **0.01** limit. All three routed outputs match bitwise. This is an observed complete-output tolerance miss, not a routed stand-in failure or a proven comparison defect. Diagnostic graph correctness, other configurations' complete outputs, residency and net savings were not reached. Do not infer that the other configurations pass or fail.
++
++Source: `/data/tmp/run32/pull/out/out/n2/probe/graph-accuracy.json`, SHA256 `9053e41848be4bc9aca8526d26d90885c7f2385a33272a28ceba7765fd327bdc`; isolated checks: `probe/accuracy.json`, SHA256 `71db9052e68c8fb3cb658c1a4ac02e878d9d2db5e613c32d180b324b4cefe9c4`. The pulled files verify against `PULL_SHA256SUMS`. The same-graph baseline repeat's three layer outputs have MEASURED relative L2 **0.004743546–0.005365562** (middle: **0.004743546**) and scaled maximum error **0.006465517–0.007281553** (middle: **0.006726457**). This is one observed repeat across three layers, not a statistical noise bound. The candidate's middle-layer discrepancy exceeds that observed repeat; isolated W13 passing does not establish complete-layer accuracy. The GPU node was destroyed; no serving result.
++
++**V2 protocol, frozen before new v2 data:** keep every numerical/resource/residency/performance gate unchanged. Run the complete graph accuracy gate for **each** configuration before any tuning; log and exclude configurations failing production or diagnostic accuracy. The search and held-out winner must use only passing configurations. If none pass, return **`N2 REJECTED-ACCURACY`**, a completed rejection rather than an invalid experiment. Missing evidence, broken baseline controls, nonfinite references, resource failures or incomplete collection remain INVALID/BLOCKED; do not turn infrastructure errors into candidate rejections. Isolated shared-W13 checks remain mandatory per admitted configuration. No retry-until-pass, input/seed substitution, tolerance widening or removal of a failing metric.
++
++Retain each configuration's full-layer relative L2 and scaled maximum error against the same frozen baseline output. Report the run32 baseline-repeat range above as historical context and collect five new full-graph baseline repeats per primary/diagnostic path, all under the same unchanged checks. Report per-layer repeat ranges and candidate/reference-discrepancy ratios without subtracting noise from error or using those ratios for admission. Every candidate must still pass the absolute 0.01 gates. Local SM89 comparisons may guide diagnosis, but cannot establish H200 admission or serving accuracy.
++
++### 2026-11-02 N2 v2 oracle-reference amendment — before revised-gate data
++
++The coordinator withdraws the proposed ≤2× baseline-repeat criterion. This amendment follows local Stream-K-off diagnosis, **not** a blind preregistration relative to that diagnosis; it precedes collection under the revised full-FP32 oracle gate and all v2 H200 data. V1's INVALID/BLOCKED accuracy grade remains unchanged. V2 is not sealed or run on H200.
++
++- At both the **shared chain and complete layer**, compare each configuration to the same FP32-dequantized-weight oracle. Each of relative L2 and max absolute error/max oracle magnitude must be **≤1.10 times the shipped baseline's error against that oracle**, and **≤0.01 absolute**. Candidate-vs-baseline discrepancies and five baseline repeats remain diagnostics, not admission criteria. Use the first frozen baseline sample for the 1.10 comparison; do not select a favorable repeat. Finite references and complete evidence remain mandatory.
++- The complete-layer oracle must compute routed experts, shared experts, nonlinearities, route-weight reduction and final combine in FP32 from the same dequantized weights, using the fixture's actual route IDs/weights. No BF16 intermediate or baseline output may stand in for that oracle; disable TF32. If this cannot be built, explicitly retain the previous full-layer baseline gate and report the limitation rather than silently substituting an oracle.
++- The candidate shortlist becomes Stream-K-off data-parallel tiles passing the revised gates locally, plus any Stream-K tiles that pass. Local qualification does not waive on-H200 admission. Data-parallel load imbalance at M6 may erase the resource benefit; only the unchanged full-proxy paired timing decides performance.
++- All other resource, negative-control, routed bitwise, residency, paired timing, deadline and later serving/model-evaluation gates remain unchanged. No candidates passing yields REJECTED-ACCURACY before tuning; invalid controls/incomplete evidence still fail closed.
++
++**MEASURED diagnosis, SM89 shared chain only:** five repeats, fixed input/weights, no timing or routed/full-layer claim. Baseline repeat relative L2 is 0.001264–0.001478; the four data-parallel tiles differ from baseline by 0.004629–0.004654 but are deterministic in this sample. Against the earlier oracle (FP32 matmuls with BF16 inter-stage boundaries), data-parallel chain relative L2 is 0.0000838 (K64) / 0.0004849 (K32), versus baseline 0.004620–0.004626. These are diagnostic results, **not** results against the new fully FP32 chain oracle. Source `/data/tmp/si-moe-n2-local-dp-v2/result.json`, SHA256 `1e196ca76103e595642cc53a5f7377db01798b5c0625b8f2fa2afc14be931def`; script `/data/tmp/si-moe-n2-local-dp-v2.py`, SHA256 `c6832aed8bc0f8d309306ffeae1fc8ecb4625fbb395c06f6d7ad8902e6671bd6`.
++
++**MODEL scheduler audit:** including padded output tiles, mean Stream-K slices/tile on SM89 are baseline 3.10 versus N2 K32s2/K32s3/K64s2/K64s3 4.00/4.10/4.00/3.95; H200 baseline 5.00 versus 7.10/6.90/6.60/6.00. H200 baseline stages4 is inferred from the pinned heuristic and corroborated by measured shared memory, not recovered generated source. On SM89, 16/18 real baseline tiles use ordered BF16 additions, while 17–18/18 N2 tiles cross the >3-slice BF16-atomic threshold. Each CTA accumulates in FP32 but narrows its partial before inter-CTA reduction. Humming exposes no independent FP32 partial-sum dtype while retaining BF16 output; `use_f16_accum=False` controls the intra-CTA MMA accumulator only. Counts support, but do not alone prove, numerical causality. Exact K partitions, source hashes and assumptions: `/data/tmp/si-moe-n2-splits-v2/{splits.py,result.json}`.
++
++**MEASURED v2 local shortlist (SM89, shared chain only, revised oracle gate).** Fixed H200-probe layer seeds (inputs 3100+i, W13 310+i, W2 610+i), five repeats per arm. The gate applies to every repeat and layer: each metric must be ≤ min(0.01, 1.10 × the frozen first baseline sample). Frozen baseline chain-vs-FP32-oracle relative L2 is 0.004258/0.004333/0.004622 by layer. All four Stream-K tiles **fail** (worst ratio relL2 1.15–1.19×, scaled max 1.25–1.40×). All four data-parallel tiles **pass** at worst 0.459× relL2 and 0.526× scaled max (0.00196–0.00198 relL2, deterministic across repeats). Source `/data/tmp/si-moe-n2-shortlist-v2/result.json`, SHA256 `f3b90938c1fc37e85b85e2e0c58459b51d59640515ac6af79a5aeaeec1867efd`. The local 4070 cannot run the shipped ring (102,960 B/CTA), so **there is no local full-layer result**; full-layer oracle admission happens on H200 before the search.
++
++**Offline SM90a resources for the DP tiles** (`/data/tmp/si-moe-n2-compile-v3/compile-results.json`, SHA256 `7ee6ed2df9bbeaa7d21f5edf47e39ff363a1c9c88ba04badf65255dc92c15912`). All production cubins pass (≤10,240 allocated registers, payload ≤22,528 B, no spills). For `n64k32s2-dp` (72 vs 64 regs/thread) and `n64k64s3-dp` (96 vs 80), the stamped placement variant allocates more registers than production. The frozen shared-diagnostic equivalence gate therefore marks them BLOCKED; they are excluded from v2 rather than relaxing the gate. A placement variant at or above the production allocation would support only the same monotonic feasibility argument as the ring; admitting them needs a new dated coordinator ruling first. The v2 shortlist is `n64k32s3-dp` and `n64k64s2-dp`. Locally on SM89, the direct cubin launch of all four DP tiles matches `humming_forward` with the same config bitwise, including graph replay and placement rows. In DP mode, CTA i owns N tile i: CTAs 0–17 produce real output, 18–19 padding only, and 20–131 are idle (MODEL, scheduler source). Placement overlap is counted only over CTAs 0–17. Idle rows must still be written, unmigrated and nondecreasing, because a 1-tick tie between start and end is possible.
++
++### 2026-11-02 run 33 grading and N2 v3 admission addendum
++
++**Run 33 (v2 pack `a255655c`, 1×H200): INVALID/BLOCKED (baseline control).** A first attempt refused to start: the dry run had written `__pycache__` into the pack root, which the real run's exact-coverage check rejects. A second attempt from a fresh extraction passed runtime resources and every isolated W13 check (8/8; mutants rejected), then stopped before timing.
++
++The stop was the shipped baseline's own complete-layer control. MEASURED: on layer 2, max abs error / max oracle magnitude is **0.01002** in 2 of 10 baseline repeats (primary repeat 1, diagnostic repeat 3), above the frozen 0.01. Baseline relL2 against the oracle stays at 0.0054–0.0060 on every layer and repeat, and routed outputs are bitwise in every row. Under the v2 rule this invalidates the run. It is not a candidate rejection, and no timing, residency or net result exists.
++
++Both DP candidates' rows were collected before the stop. Their middle layer (the only one that changes) reads relL2 / scaled max 0.00258 / 0.00458 for the full layer and 0.00198 / 0.00293 for the shared chain, in both primary and diagnostic graphs. The baseline median is 0.00581 / 0.00629 and 0.00558 / 0.00624 in primary. These are recorded, not graded. Source: `/data/tmp/run33/pull/out/out/n2/probe/graph-accuracy.json`, SHA256 `262707ead2aaa58f7c3be8c3eb3365ce74251a33f76597fd15903a23229de8aa`; `PULL_SHA256SUMS` SHA256 `69fa362e26d63913c9a3e9fc26642aa3448b273b0815f94b5d79fcdc5981e92e`.
++
++**V3 protocol (coordinator ruling; disclosed as post-hoc).** This amendment was written **after** seeing run 33's numbers, and those numbers already satisfy it. V3 therefore is not a blind test of them; admission and grading use only the fresh v3 run.
++- **Baseline-control validity:** on every layer and in both oracle comparisons, finite and relL2 ≤ 0.01, plus routed bitwise. The absolute 0.01 max-error limit is dropped for baseline controls only, because production Humming (Stream-K) itself reaches 0.01002. In candidate graphs, layers 0 and 2 run baseline arithmetic and use this same control. A failure there invalidates the run; it does not exclude the candidate.
++- **Candidate admission:** middle layer only, for the complete layer and the shared chain, primary and diagnostic separately. Each of relL2 and scaled max must be ≤ min(0.01, 1.10 × the **median** of that path's five baseline repeats). The median replaces v2's frozen first sample. The 0.01 absolute limit still applies to candidates.
++- Isolated W13 checks, mutants, resources, residency, paired timing, the verdict ladder, the deadline and later serving/gsm8k/long-context gates are unchanged.
++- **Pack hygiene:** every pack Python invocation runs with `-B`, so no bytecode is written. The exact-coverage check stays strict, and the seal step verifies that the dry run leaves the pack root unchanged.
++
++### 2026-11-02 N2 v3.1 isolated-control addendum — before v3 data
++
++Coordinator ruling, made before any v3 H200 run; v3 (`dc158fdb`) was never run. The isolated shared-W13 baseline controls now match the graph control. Both the baseline-vs-oracle check and the five baseline self-repeats gate on finite and relL2 ≤ 0.01; max error / max reference is reported but does not gate. The reason is the same as for the graph control: production Stream-K output cannot be held to a bound it does not itself meet. Isolated candidate checks are unchanged: both metrics ≤ 0.01 against both current Humming and the oracle, and the dropped-half mutant must fail. The graph-level rule from v3 is also unchanged: the candidate's middle layer must be ≤ min(0.01, 1.10 × the baseline median) on both metrics. Every other gate is unchanged. Pack: `n2-h200-v3.1`.
+diff --git i/superinfer/kernels/moe_gemm/stream.cu w/superinfer/kernels/moe_gemm/stream.cu
+index bac4b49d6..50a910fb4 100644
+--- i/superinfer/kernels/moe_gemm/stream.cu
++++ w/superinfer/kernels/moe_gemm/stream.cu
+@@ -32,6 +32,8 @@
+ #include <c10/cuda/CUDAStream.h>
+ #include <torch/extension.h>
+ 
++#include <map>
++#include <string>
+ #include <type_traits>
+ #include <vector>
+ 
+@@ -95,6 +97,37 @@ __device__ __forceinline__ void stamp_warp(int k, int w, unsigned long long t0,
+   #define STAMP(...)
+ #endif
+ 
++// SI_MOE_DIAG=SI_CTA_PLACEMENT: W13 CTA rows [start_ns, end_ns, smid].
++// Thread 0's executed interval is a conservative residency subinterval, not
++// the full CTA lifetime: overlap proves residency; nonoverlap proves nothing.
++// One invocation per readback; later launches/replays overwrite these raw rows.
++#ifdef SI_CTA_PLACEMENT
++  #if defined(SI_STAMPS) || defined(SI_NOCOMPUTE)
++    #error "SI_CTA_PLACEMENT must be built without other diagnostics"
++  #endif
++constexpr int kPlacementCTAs = 2048;
++__device__ unsigned long long si_moe_placement[kPlacementCTAs][3];
++__device__ __forceinline__ void placement_start() {
++  if (threadIdx.x != 0) return;
++  unsigned long long t;
++  unsigned smid;
++  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
++  asm volatile("mov.u32 %0, %%smid;" : "=r"(smid));
++  volatile unsigned long long* row = si_moe_placement[blockIdx.x];
++  row[0] = t;
++  row[2] = smid;
++}
++__device__ __forceinline__ void placement_end() {
++  if (threadIdx.x != 0) return;
++  unsigned long long t;
++  unsigned cta;
++  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
++  asm volatile("mov.u32 %0, %%ctaid.x;" : "=r"(cta));
++  volatile unsigned long long* row = si_moe_placement[cta];
++  row[1] = t;
++}
++#endif
++
+ __device__ __forceinline__ void pdl_trigger() {
+ #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+   asm volatile("griddepcontrol.launch_dependents;");
+@@ -218,6 +251,9 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
+              const uint2* __restrict__ s13, int n_pad, float* __restrict__ part,
+              int unit_slots) {
+   static_assert(kS >= 2, "ring needs two stages");
++#ifdef SI_CTA_PLACEMENT
++  placement_start();
++#endif
+   STAMP(const unsigned long long t_start = gtimer();)
+   pdl_trigger();
+   __shared__ Union u;
+@@ -291,7 +327,9 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
+                   [&](int k, float* v) { load_bf16x8(xrow + k, v); });
+   if (lane == 0) inv[warp] = inv_w;
+   __syncthreads();
++#ifndef SI_CTA_PLACEMENT
+   if (begin >= end) return;
++#endif
+   STAMP(const unsigned long long t_stream = gtimer();)
+ 
+   const int c = lane % 4;
+@@ -328,6 +366,9 @@ __global__ void __launch_bounds__(kThreads, SI_MINB)
+     }
+   }
+   STAMP(stamp_warp(0, chunk * warps + wi, t_start, t_stream, end - begin);)
++#ifdef SI_CTA_PLACEMENT
++  placement_end();
++#endif
+ }
+ 
+ // One warp per (expert slot, gate/up block pair, token); lane = rows
+@@ -559,6 +600,18 @@ std::vector<int64_t> take_stamps() {
+ }
+ #endif
+ 
++#ifdef SI_CTA_PLACEMENT
++// Call outside capture, on the launch device, after exactly one diagnostic call.
++std::vector<int64_t> take_placement(int64_t grid13) {
++  TORCH_CHECK(grid13 > 0 && grid13 <= kPlacementCTAs && grid13 % kChunks == 0);
++  C10_CUDA_CHECK(cudaDeviceSynchronize());
++  std::vector<int64_t> host(grid13 * 3);
++  C10_CUDA_CHECK(cudaMemcpyFromSymbol(host.data(), si_moe_placement,
++                                    host.size() * sizeof(int64_t)));
++  return host;
++}
++#endif
++
+ constexpr int kRing13Bytes = kWarps * kStages13 * int(sizeof(Slot13));
+ constexpr int kRing2Bytes = kWarps * kStages2 * int(sizeof(Slot2));
+ 
+@@ -600,6 +653,9 @@ void forward(torch::Tensor x, torch::Tensor topk_weights,
+   TORCH_CHECK(k_pad >= inter && w2.size(1) * kSlabK == k_pad &&
+               w2.size(2) == 2 * hidden && s2.size(2) == hidden);
+   TORCH_CHECK(grid13 > 0 && grid13 % kChunks == 0 && grid2 > 0);
++#ifdef SI_CTA_PLACEMENT
++  TORCH_CHECK(grid13 <= kPlacementCTAs, "placement buffer too small for grid13");
++#endif
+   const int max_union = std::min<int64_t>(kMaxSlots, num_experts);
+   const int warps13 = grid13 / kChunks * kWarps, warps2 = grid2 * kWarps;
+   const int64_t total13 = int64_t(max_union) * kNb13 * kChunkGroups;
+@@ -705,11 +761,52 @@ std::vector<int64_t> occupancy() {
+           blocks(w2_ring<int, kStages2>, kRing2Bytes)};
+ }
+ 
++// Query the exact loaded W13 functions with the launcher's dynamic allocation.
++std::map<std::string, std::map<std::string, int64_t>> resource_info(
++    int64_t grid13, int64_t preferred_carveout) {
++  TORCH_CHECK(grid13 > 0 && grid13 % kChunks == 0);
++  TORCH_CHECK(preferred_carveout == -1 || preferred_carveout == 100);
++  auto info = [&](auto* kernel) {
++    C10_CUDA_CHECK(cudaFuncSetAttribute(
++        kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kRing13Bytes));
++    if (preferred_carveout == 100) {
++      C10_CUDA_CHECK(cudaFuncSetAttribute(
++          kernel, cudaFuncAttributePreferredSharedMemoryCarveout, 100));
++    }
++    cudaFuncAttributes attr;
++    C10_CUDA_CHECK(cudaFuncGetAttributes(&attr, kernel));
++    int blocks = 0;
++    C10_CUDA_CHECK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(
++        &blocks, kernel, kThreads, kRing13Bytes));
++    return std::map<std::string, int64_t>{
++        {"regs", attr.numRegs},
++        {"static_smem", int64_t(attr.sharedSizeBytes)},
++        {"local_bytes", int64_t(attr.localSizeBytes)},
++        {"max_dynamic_smem", attr.maxDynamicSharedSizeBytes},
++        {"dynamic_smem", kRing13Bytes},
++        {"occupancy", blocks},
++        {"preferred_carveout", attr.preferredShmemCarveout},
++        {"max_threads", attr.maxThreadsPerBlock},
++        {"binary_version", attr.binaryVersion},
++        {"block_threads", kThreads},
++        {"grid_ctas", grid13}};
++  };
++  return {{"int32", info(w13_ring<int, kStages13>)},
++          {"int64", info(w13_ring<int64_t, kStages13>)}};
++}
++
+ }  // namespace superinfer::moe_gemm::stream
+ 
+ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+   m.def("forward", &superinfer::moe_gemm::stream::forward);
+   m.def("occupancy", &superinfer::moe_gemm::stream::occupancy);
++  m.def("resource_info", &superinfer::moe_gemm::stream::resource_info,
++        pybind11::arg("grid13") = 264,
++        pybind11::arg("preferred_carveout") = -1);
++#ifdef SI_CTA_PLACEMENT
++  m.def("take_placement", &superinfer::moe_gemm::stream::take_placement,
++        pybind11::arg("grid13"));
++#endif
+ #ifdef SI_STAMPS
+   m.def("take_stamps", &superinfer::moe_gemm::stream::take_stamps);
+ #endif

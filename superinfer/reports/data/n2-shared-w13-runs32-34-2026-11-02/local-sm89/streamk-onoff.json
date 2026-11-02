@@ -1,0 +1,2174 @@
+{
+  "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER",
+  "scope": "SM89 shared W13/act/W2 only; no routed/full-layer/H200 admission or timing",
+  "input_seed_cpu": 3101,
+  "w13_seed_cuda": 311,
+  "w2_seed_cuda": 611,
+  "rows": [
+    {
+      "config": "baseline",
+      "tuning": null,
+      "repeat": 0,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0007653852226212621,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0032868303824216127,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.001264452002942562,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004626105073839426,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "baseline",
+      "tuning": null,
+      "repeat": 1,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0010438398458063602,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0032902422826737165,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.0014775122981518507,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004620055202394724,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "baseline",
+      "tuning": null,
+      "repeat": 2,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0010438398458063602,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0032902422826737165,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.0014775122981518507,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004620055202394724,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "baseline",
+      "tuning": null,
+      "repeat": 3,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0007653852226212621,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0032868303824216127,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.001264452002942562,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004626105073839426,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "baseline",
+      "tuning": null,
+      "repeat": 4,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0007653852226212621,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0032868303824216127,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.001264452002942562,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004626105073839426,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s2-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 0,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004156303592026234,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.003581928787752986,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006415699142962694,
+        "max_error_over_max_reference": 0.007993345148861408,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005228652153164148,
+        "max_error_over_max_reference": 0.005787036847323179,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s2-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 1,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004201229196041822,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0035706362687051296,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006386470980942249,
+        "max_error_over_max_reference": 0.008101851679384708,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005237422417849302,
+        "max_error_over_max_reference": 0.0069444444961845875,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s2-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 2,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004200936295092106,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.003615839406847954,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.00650990754365921,
+        "max_error_over_max_reference": 0.0069444444961845875,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005362916737794876,
+        "max_error_over_max_reference": 0.0069444444961845875,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s2-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 3,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0042050727643072605,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0036008248571306467,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006509329658001661,
+        "max_error_over_max_reference": 0.007884837687015533,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005359601695090532,
+        "max_error_over_max_reference": 0.0069444444961845875,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s2-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 4,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004190047271549702,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0035587071906775236,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006607932969927788,
+        "max_error_over_max_reference": 0.007450810167938471,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005307689309120178,
+        "max_error_over_max_reference": 0.005787036847323179,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s2-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 0,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032902222592383623,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.00018519526929594576,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004653938114643097,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0004848914104513824,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s2-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 1,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032902222592383623,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.00018519526929594576,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004653938114643097,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0004848914104513824,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s2-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 2,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032902222592383623,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.00018519526929594576,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004653938114643097,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0004848914104513824,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s2-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 3,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032902222592383623,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.00018519526929594576,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004653938114643097,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0004848914104513824,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s2-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 4,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032902222592383623,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.00018519526929594576,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004653938114643097,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0004848914104513824,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s3-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 0,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004156310111284256,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.003550409572198987,
+        "max_error_over_max_reference": 0.0058823530562222,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006133108399808407,
+        "max_error_over_max_reference": 0.008101851679384708,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004939273465424776,
+        "max_error_over_max_reference": 0.0052083334885537624,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s3-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 1,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004134634509682655,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0035583707503974438,
+        "max_error_over_max_reference": 0.0058823530562222,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006152072921395302,
+        "max_error_over_max_reference": 0.0069444444961845875,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004930987022817135,
+        "max_error_over_max_reference": 0.0052083334885537624,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s3-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 2,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004118466749787331,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0035237723495811224,
+        "max_error_over_max_reference": 0.0058823530562222,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006173089146614075,
+        "max_error_over_max_reference": 0.0069444444961845875,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005000700242817402,
+        "max_error_over_max_reference": 0.0052083334885537624,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s3-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 3,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004105351399630308,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.003492990741506219,
+        "max_error_over_max_reference": 0.0058823530562222,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.0061498223803937435,
+        "max_error_over_max_reference": 0.007089120335876942,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004979262128472328,
+        "max_error_over_max_reference": 0.004918981343507767,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s3-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 4,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004088555462658405,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.003507341258227825,
+        "max_error_over_max_reference": 0.0058823530562222,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006233491003513336,
+        "max_error_over_max_reference": 0.0069444444961845875,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.004935068544000387,
+        "max_error_over_max_reference": 0.005497685167938471,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s3-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 0,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032902222592383623,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.00018519526929594576,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004653938114643097,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0004848914104513824,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s3-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 1,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032902222592383623,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.00018519526929594576,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004653938114643097,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0004848914104513824,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s3-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 2,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032902222592383623,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.00018519526929594576,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004653938114643097,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0004848914104513824,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s3-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 3,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032902222592383623,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.00018519526929594576,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004653938114643097,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0004848914104513824,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k32s3-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          32
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 4,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032902222592383623,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.00018519526929594576,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004653938114643097,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0004848914104513824,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s2-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 0,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004180139396339655,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.003553415648639202,
+        "max_error_over_max_reference": 0.007843137718737125,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006394066382199526,
+        "max_error_over_max_reference": 0.007233796175569296,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005305657163262367,
+        "max_error_over_max_reference": 0.005787036847323179,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s2-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 1,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004185044206678867,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.003543014405295253,
+        "max_error_over_max_reference": 0.007843137718737125,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006350065115839243,
+        "max_error_over_max_reference": 0.0069444444961845875,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005326033104211092,
+        "max_error_over_max_reference": 0.005280671175569296,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s2-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 2,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004188688471913338,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0036001831758767366,
+        "max_error_over_max_reference": 0.007843137718737125,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006307651754468679,
+        "max_error_over_max_reference": 0.007071035914123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005228578113019466,
+        "max_error_over_max_reference": 0.005787036847323179,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s2-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 3,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004167608916759491,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.003559537697583437,
+        "max_error_over_max_reference": 0.007843137718737125,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006502119358628988,
+        "max_error_over_max_reference": 0.007233796175569296,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005396672058850527,
+        "max_error_over_max_reference": 0.005787036847323179,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s2-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 4,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004191047977656126,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0035515723284333944,
+        "max_error_over_max_reference": 0.007843137718737125,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.0063597154803574085,
+        "max_error_over_max_reference": 0.007034867070615292,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005303152836859226,
+        "max_error_over_max_reference": 0.005353009328246117,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s2-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 0,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032907084096223116,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 9.667746780905873e-05,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004629355389624834,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 8.382278610952199e-05,
+        "max_error_over_max_reference": 0.002314814832061529,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s2-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 1,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032907084096223116,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 9.667746780905873e-05,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004629355389624834,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 8.382278610952199e-05,
+        "max_error_over_max_reference": 0.002314814832061529,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s2-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 2,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032907084096223116,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 9.667746780905873e-05,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004629355389624834,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 8.382278610952199e-05,
+        "max_error_over_max_reference": 0.002314814832061529,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s2-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 3,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032907084096223116,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 9.667746780905873e-05,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004629355389624834,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 8.382278610952199e-05,
+        "max_error_over_max_reference": 0.002314814832061529,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s2-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 2,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 4,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032907084096223116,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 9.667746780905873e-05,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004629355389624834,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 8.382278610952199e-05,
+        "max_error_over_max_reference": 0.002314814832061529,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s3-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 0,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.00416479492560029,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.003624782431870699,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.005963693372905254,
+        "max_error_over_max_reference": 0.008101851679384708,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.0050600566901266575,
+        "max_error_over_max_reference": 0.0069444444961845875,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s3-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 1,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004154246766120195,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.003628825070336461,
+        "max_error_over_max_reference": 0.0058823530562222,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006177505943924189,
+        "max_error_over_max_reference": 0.008101851679384708,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005259623751044273,
+        "max_error_over_max_reference": 0.0069444444961845875,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s3-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 2,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004154673777520657,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.00364125519990921,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.006045306101441383,
+        "max_error_over_max_reference": 0.008101851679384708,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005085215903818607,
+        "max_error_over_max_reference": 0.0052083334885537624,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s3-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 3,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004151680041104555,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.0036220713518559933,
+        "max_error_over_max_reference": 0.0058823530562222,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.0061971088871359825,
+        "max_error_over_max_reference": 0.008101851679384708,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005305706523358822,
+        "max_error_over_max_reference": 0.0069444444961845875,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s3-streamk",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": true,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 4,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.004154895897954702,
+        "max_error_over_max_reference": 0.007874015718698502,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 0.003602985292673111,
+        "max_error_over_max_reference": 0.003921568859368563,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.0060599795542657375,
+        "max_error_over_max_reference": 0.008101851679384708,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 0.005065504927188158,
+        "max_error_over_max_reference": 0.00542534701526165,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s3-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 0,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032907084096223116,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 9.667746780905873e-05,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004629355389624834,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 8.382278610952199e-05,
+        "max_error_over_max_reference": 0.002314814832061529,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s3-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 1,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032907084096223116,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 9.667746780905873e-05,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004629355389624834,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 8.382278610952199e-05,
+        "max_error_over_max_reference": 0.002314814832061529,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s3-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 2,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032907084096223116,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 9.667746780905873e-05,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004629355389624834,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 8.382278610952199e-05,
+        "max_error_over_max_reference": 0.002314814832061529,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s3-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 3,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032907084096223116,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 9.667746780905873e-05,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004629355389624834,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 8.382278610952199e-05,
+        "max_error_over_max_reference": 0.002314814832061529,
+        "bitwise": false,
+        "pass": true
+      }
+    },
+    {
+      "config": "n64k64s3-dp",
+      "tuning": {
+        "mma_type": "mma",
+        "block_shape": [
+          16,
+          64,
+          64
+        ],
+        "warp_shape": [
+          16,
+          32,
+          32
+        ],
+        "num_stages": 3,
+        "num_ctas_per_sm": 1,
+        "use_stream_k": false,
+        "use_tma": false,
+        "use_warp_spec": false
+      },
+      "repeat": 4,
+      "shared_w13": {
+        "finite": true,
+        "rel_l2": 0.0032907084096223116,
+        "max_error_over_max_reference": 0.003937007859349251,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_w13_oracle": {
+        "finite": true,
+        "rel_l2": 9.667746780905873e-05,
+        "max_error_over_max_reference": 0.0019607844296842813,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain": {
+        "finite": true,
+        "rel_l2": 0.004629355389624834,
+        "max_error_over_max_reference": 0.004629629664123058,
+        "bitwise": false,
+        "pass": true
+      },
+      "shared_chain_oracle": {
+        "finite": true,
+        "rel_l2": 8.382278610952199e-05,
+        "max_error_over_max_reference": 0.002314814832061529,
+        "bitwise": false,
+        "pass": true
+      }
+    }
+  ]
+}

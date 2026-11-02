@@ -1,0 +1,202 @@
+[
+  {
+    "pair": 0,
+    "config": "n64k32s3-dp",
+    "order": [
+      "baseline",
+      "n64k32s3-dp"
+    ],
+    "baseline_us": 242.8160011768341,
+    "candidate_us": 250.07998943328857
+  },
+  {
+    "pair": 1,
+    "config": "n64k32s3-dp",
+    "order": [
+      "n64k32s3-dp",
+      "baseline"
+    ],
+    "candidate_us": 253.1520128250122,
+    "baseline_us": 241.08800292015076
+  },
+  {
+    "pair": 2,
+    "config": "n64k32s3-dp",
+    "order": [
+      "baseline",
+      "n64k32s3-dp"
+    ],
+    "baseline_us": 233.91999304294586,
+    "candidate_us": 249.40800666809082
+  },
+  {
+    "pair": 3,
+    "config": "n64k32s3-dp",
+    "order": [
+      "n64k32s3-dp",
+      "baseline"
+    ],
+    "candidate_us": 256.8959891796112,
+    "baseline_us": 236.38400435447693
+  },
+  {
+    "pair": 4,
+    "config": "n64k32s3-dp",
+    "order": [
+      "baseline",
+      "n64k32s3-dp"
+    ],
+    "baseline_us": 239.04000222682953,
+    "candidate_us": 250.11199712753296
+  },
+  {
+    "pair": 5,
+    "config": "n64k32s3-dp",
+    "order": [
+      "n64k32s3-dp",
+      "baseline"
+    ],
+    "candidate_us": 253.4720003604889,
+    "baseline_us": 233.2800030708313
+  },
+  {
+    "pair": 6,
+    "config": "n64k32s3-dp",
+    "order": [
+      "baseline",
+      "n64k32s3-dp"
+    ],
+    "baseline_us": 243.83999407291412,
+    "candidate_us": 248.6400008201599
+  },
+  {
+    "pair": 7,
+    "config": "n64k32s3-dp",
+    "order": [
+      "n64k32s3-dp",
+      "baseline"
+    ],
+    "candidate_us": 250.88000297546387,
+    "baseline_us": 236.32000386714935
+  },
+  {
+    "pair": 8,
+    "config": "n64k32s3-dp",
+    "order": [
+      "baseline",
+      "n64k32s3-dp"
+    ],
+    "baseline_us": 237.31200397014618,
+    "candidate_us": 254.11200523376465
+  },
+  {
+    "pair": 9,
+    "config": "n64k32s3-dp",
+    "order": [
+      "n64k32s3-dp",
+      "baseline"
+    ],
+    "candidate_us": 245.4719990491867,
+    "baseline_us": 238.91200125217438
+  },
+  {
+    "pair": 10,
+    "config": "n64k32s3-dp",
+    "order": [
+      "baseline",
+      "n64k32s3-dp"
+    ],
+    "baseline_us": 235.00800132751465,
+    "candidate_us": 249.82400238513947
+  },
+  {
+    "pair": 11,
+    "config": "n64k32s3-dp",
+    "order": [
+      "n64k32s3-dp",
+      "baseline"
+    ],
+    "candidate_us": 251.26400589942932,
+    "baseline_us": 236.03199422359467
+  },
+  {
+    "pair": 12,
+    "config": "n64k32s3-dp",
+    "order": [
+      "baseline",
+      "n64k32s3-dp"
+    ],
+    "baseline_us": 233.60000550746918,
+    "candidate_us": 251.39200687408447
+  },
+  {
+    "pair": 13,
+    "config": "n64k32s3-dp",
+    "order": [
+      "n64k32s3-dp",
+      "baseline"
+    ],
+    "candidate_us": 250.36799907684326,
+    "baseline_us": 240.1600033044815
+  },
+  {
+    "pair": 14,
+    "config": "n64k32s3-dp",
+    "order": [
+      "baseline",
+      "n64k32s3-dp"
+    ],
+    "baseline_us": 234.30399596691132,
+    "candidate_us": 250.0160038471222
+  },
+  {
+    "pair": 15,
+    "config": "n64k32s3-dp",
+    "order": [
+      "n64k32s3-dp",
+      "baseline"
+    ],
+    "candidate_us": 249.7600018978119,
+    "baseline_us": 238.65599930286407
+  },
+  {
+    "pair": 16,
+    "config": "n64k32s3-dp",
+    "order": [
+      "baseline",
+      "n64k32s3-dp"
+    ],
+    "baseline_us": 236.735999584198,
+    "candidate_us": 251.45599246025085
+  },
+  {
+    "pair": 17,
+    "config": "n64k32s3-dp",
+    "order": [
+      "n64k32s3-dp",
+      "baseline"
+    ],
+    "candidate_us": 250.30401349067688,
+    "baseline_us": 235.6480062007904
+  },
+  {
+    "pair": 18,
+    "config": "n64k32s3-dp",
+    "order": [
+      "baseline",
+      "n64k32s3-dp"
+    ],
+    "baseline_us": 245.05600333213806,
+    "candidate_us": 253.1839907169342
+  },
+  {
+    "pair": 19,
+    "config": "n64k32s3-dp",
+    "order": [
+      "n64k32s3-dp",
+      "baseline"
+    ],
+    "candidate_us": 254.59200143814087,
+    "baseline_us": 239.9040013551712
+  }
+]
