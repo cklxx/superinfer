@@ -1,0 +1,5 @@
+0x28c0 LDS.64 R36, [R36+0x5500]                         excess wavefronts 138240 (1%), ideal 138240, executed 69120
+0x2920 LDS.64 R40, [R40+0x5508]                         excess wavefronts 138240 (1%), ideal 138240, executed 69120
+0x3340 STS [R14], R61                                   excess wavefronts 129024 (1%), ideal 43008, executed 43008
+0x3350 STS [R14+0x100], R19                             excess wavefronts 129024 (1%), ideal 43008, executed 43008
+0x3360 STS [R14+0x20], R59                              excess wavefronts 129024 (1%), ideal 43008, executed 43008

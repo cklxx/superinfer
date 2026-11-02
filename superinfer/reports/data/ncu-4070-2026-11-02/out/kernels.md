@@ -1,0 +1,110 @@
+
+## void moe_pipeline (pipeline.ncu-repz)
+- duration_us: 300.1
+- regs: 92
+- block: 384
+- grid: 66
+- occupancy_theor_pct: 25
+- occupancy_achieved_pct: 24.41
+- issue_active_pct: 20.75
+- ipc_per_smsp: 0.21
+- inst: 4.12e+07
+- dram_read_pct: 57.61
+- dram_read_bytes: 113.3
+- smem_ld_req: 5.883e+07
+- smem_st_req: 7.009e+05
+- smem_ld_wavefronts: 3.475e+06
+- smem_st_wavefronts: 2.816e+06
+- smem_ld_conflicts: 2.801e+05
+- smem_st_conflicts: 2.092e+06
+- smem_ld_conflicts_per_req: 0.004761
+- smem_st_conflicts_per_req: 2.985
+- stall share of sampled warps: barrier 21.7%, sleeping 11.8%, wait 11.7%, mio_throttle 10.8%, short_scoreboard 10.3%, branch_resolving 8.5%, selected 6.7%, math_pipe_throttle 4.6%, long_scoreboard 4.4%, lg_throttle 3.0%, membar 2.1%, not_selected 1.7%, no_instructions 1.7%
+
+## void w13_ring (ring.ncu-repz)
+- duration_us: 122.2
+- regs: 85
+- block: 256
+- grid: 64
+- occupancy_theor_pct: 16.67
+- occupancy_achieved_pct: 16.03
+- issue_active_pct: 14.81
+- ipc_per_smsp: 0.17
+- inst: 1.251e+07
+- dram_read_pct: 86.16
+- dram_read_bytes: 69.02
+- smem_ld_req: 3.207e+05
+- smem_st_req: 1.101e+04
+- smem_ld_wavefronts: 1.146e+06
+- smem_st_wavefronts: 8.325e+04
+- smem_ld_conflicts: 2.54e+05
+- smem_st_conflicts: 7.224e+04
+- smem_ld_conflicts_per_req: 0.7922
+- smem_st_conflicts_per_req: 6.562
+- stall share of sampled warps: short_scoreboard 26.1%, mio_throttle 24.7%, long_scoreboard 24.3%, selected 8.1%, math_pipe_throttle 6.5%, wait 4.6%, not_selected 1.2%, barrier 1.2%, lg_throttle 1.0%
+
+## void w13_act (ring.ncu-repz)
+- duration_us: 8.256
+- regs: 80
+- block: 256
+- grid: 576
+- occupancy_theor_pct: 50
+- occupancy_achieved_pct: 37.09
+- issue_active_pct: 20.42
+- ipc_per_smsp: 0.24
+- inst: 1.137e+06
+- dram_read_pct: 60.14
+- dram_read_bytes: 3.232
+- smem_ld_req: 5184
+- smem_st_req: 1728
+- smem_ld_wavefronts: 5185
+- smem_st_wavefronts: 1730
+- smem_ld_conflicts: 0
+- smem_st_conflicts: 0
+- smem_ld_conflicts_per_req: 0
+- smem_st_conflicts_per_req: 0
+- stall share of sampled warps: long_scoreboard 44.4%, wait 12.7%, barrier 11.1%, imc_miss 9.1%, selected 4.7%, short_scoreboard 4.4%, no_instructions 4.2%, branch_resolving 3.2%, not_selected 2.7%, math_pipe_throttle 2.2%
+
+## void w2_ring (ring.ncu-repz)
+- duration_us: 60.86
+- regs: 85
+- block: 256
+- grid: 66
+- occupancy_theor_pct: 16.67
+- occupancy_achieved_pct: 16.2
+- issue_active_pct: 14.76
+- ipc_per_smsp: 0.17
+- inst: 6.171e+06
+- dram_read_pct: 87.01
+- dram_read_bytes: 34.69
+- smem_ld_req: 1.303e+05
+- smem_st_req: 264
+- smem_ld_wavefronts: 4.48e+05
+- smem_st_wavefronts: 264
+- smem_ld_conflicts: 410
+- smem_st_conflicts: 0
+- smem_ld_conflicts_per_req: 0.003148
+- smem_st_conflicts_per_req: 0
+- stall share of sampled warps: mio_throttle 27.0%, long_scoreboard 22.2%, short_scoreboard 18.5%, selected 8.4%, wait 6.7%, math_pipe_throttle 6.6%, lg_throttle 3.7%, not_selected 2.1%, branch_resolving 1.3%, barrier 1.2%
+
+## void w2_sum (ring.ncu-repz)
+- duration_us: 5.632
+- regs: 120
+- block: 256
+- grid: 80
+- occupancy_theor_pct: 33.33
+- occupancy_achieved_pct: 15.79
+- issue_active_pct: 11.39
+- ipc_per_smsp: 0.16
+- inst: 4.304e+05
+- dram_read_pct: 26.02
+- dram_read_bytes: 0.9507
+- smem_ld_req: 6320
+- smem_st_req: 240
+- smem_ld_wavefronts: 6320
+- smem_st_wavefronts: 240
+- smem_ld_conflicts: 0
+- smem_st_conflicts: 0
+- smem_ld_conflicts_per_req: 0
+- smem_st_conflicts_per_req: 0
+- stall share of sampled warps: long_scoreboard 26.7%, wait 20.7%, imc_miss 18.6%, barrier 8.9%, selected 8.2%, no_instructions 6.1%, short_scoreboard 4.1%, branch_resolving 3.8%, not_selected 1.3%

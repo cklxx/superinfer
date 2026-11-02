@@ -1,0 +1,7 @@
+[["stream: cp.async wait (load latency)", "stream.cu", 302, 302],
+ ["stream: cp.async issue", "stream.cu", 303, 304],
+ ["stream: smem fragment + scale loads", "stream.cu", 305, 309],
+ ["stream: tile_group (dequant + HMMA)", "stream.cu", 310, 319],
+ ["stream: partial store + reset", "stream.cu", 320, 328],
+ ["prologue: union, x staging, ring prefill", "stream.cu", 213, 301],
+ ["exit / stamps", "stream.cu", 329, 331]]

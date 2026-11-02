@@ -1,0 +1,2 @@
+144 instr, 8 HMMA, 4 LDS, executed 34560 {'LOP3': 56, 'IMAD': 30, 'PRMT': 16, 'FFMA': 16, 'SHF': 10, 'HMMA': 8, 'LDS': 4, 'WARPSYNC': 1}
+153 instr, 8 HMMA, 5 LDS, executed 69120 {'LOP3': 57, 'IMAD': 34, 'PRMT': 16, 'FFMA': 16, 'SHF': 12, 'HMMA': 8, 'LDS': 5, 'IADD3': 2}

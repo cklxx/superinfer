@@ -1,0 +1,13 @@
+[["consumer: claim wait + stamps", "pipeline.cu", 541, 557],
+ ["consumer: W13 K-group loop", "pipeline.cu", 558, 583],
+ ["consumer: W2 K-group loop", "pipeline.cu", 584, 594],
+ ["consumer epilogue: bar + acc to smem", "pipeline.cu", 595, 600],
+ ["consumer epilogue: warp reduction + partial stores", "pipeline.cu", 601, 612],
+ ["consumer epilogue: fence + bar + counter atomic + mailbox", "pipeline.cu", 613, 633],
+ ["producer (warp 0)", "pipeline.cu", 355, 450],
+ ["x staging (warp 1)", "pipeline.cu", 454, 469],
+ ["act loader (warp 1)", "pipeline.cu", 471, 511],
+ ["finisher: act", "pipeline.cu", 637, 676],
+ ["finisher: top-k sum", "pipeline.cu", 678, 713],
+ ["finisher: mailbox poll", "pipeline.cu", 715, 751],
+ ["kernel prologue / role split / exit", "pipeline.cu", 755, 826]]

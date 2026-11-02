@@ -1,0 +1,1 @@
+295 instr, 8 HMMA, 9 LDS, executed 63360 {'IMAD': 68, 'LOP3': 63, 'LEA': 22, 'SHF': 18, 'PRMT': 16, 'FFMA': 16, 'FMUL': 16, 'STG': 16}
