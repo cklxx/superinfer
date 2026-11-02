@@ -19,6 +19,7 @@ from vllm.model_executor.warmup.jit_warmup_triton_helper import (
     triton_scalar_specialization_rep,
 )
 from vllm.platforms import current_platform
+from vllm.superinfer_flags import flag
 from vllm.triton_utils import tl, triton
 from vllm.utils.deep_gemm import (
     get_paged_mqa_logits_metadata,
@@ -732,6 +733,9 @@ class DeepSeekV32IndexerDecodeMetadata:
     decode_is_uniform: bool = True
     write_max_decode_len: int = 0
     indices: torch.Tensor | None = None
+    # SUPERINFER_INDEX_LOGITS_NEXT_N6: 6-row schedule when the flattened rows
+    # can take one next_n=6 logits call (superinfer/kernels/index_logits).
+    next_n6_schedule: torch.Tensor | None = None
 
 
 @dataclass
@@ -968,6 +972,14 @@ def _supports_native_decode(next_n: int) -> bool:
     return next_n in (1, 2)
 
 
+def _next_n6_module():
+    if not flag("SUPERINFER_INDEX_LOGITS_NEXT_N6", needs_superinfer=True):
+        return None
+    from superinfer.kernels.index_logits import next_n6
+
+    return next_n6 if next_n6.available() else None
+
+
 def _use_flattening(vllm_config: VllmConfig) -> bool:
     speculative_config = vllm_config.speculative_config
     next_n = 1 + vllm_config.num_speculative_tokens
@@ -1099,6 +1111,13 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
         self.scheduler_metadata_buffer = torch.empty(
             (self.num_sms + 1, 2), dtype=torch.int32, device=self.device
         )
+        self.next_n6 = _next_n6_module() if self.use_flattening else None
+        if self.next_n6 is not None:
+            self.next_n6_schedule_buffer = torch.empty(
+                (self.next_n6.schedule_slots(self.num_sms) + 1, 2),
+                dtype=torch.int32,
+                device=self.device,
+            )
 
         # Each compressed state must live on a single rank, so the DCP
         # interleave has to cover whole states.
@@ -1751,6 +1770,28 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                 schedule_metadata = self.scheduler_metadata_buffer[: metadata.shape[0]]
                 schedule_metadata[:] = metadata
 
+            next_n6_schedule = None
+            if (
+                self.next_n6 is not None
+                and not use_native
+                and self.next_n6.eligible(
+                    next_n,
+                    num_decode_tokens,
+                    decode_lens_cpu,
+                    fp4_cache=self.indexer_uses_fp4,
+                    varlen=decode_indices is not None,
+                    dcp=self.dcp_world_size > 1,
+                )
+            ):
+                next_n6_schedule = self.next_n6_schedule_buffer
+                next_n6_schedule.copy_(
+                    get_paged_mqa_logits_metadata(
+                        seq_lens.view(-1, next_n),
+                        self.kv_cache_spec.num_states,
+                        self.next_n6.schedule_slots(self.num_sms),
+                    )
+                )
+
             decode_metadata = DeepSeekV32IndexerDecodeMetadata(
                 block_table=block_table,
                 seq_lens=seq_lens,
@@ -1762,6 +1803,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                 per_req_decode_lens=self.per_req_decode_lens_buffer[:num_decodes],
                 decode_is_uniform=write_is_uniform,
                 write_max_decode_len=max_decode_len,
+                next_n6_schedule=next_n6_schedule,
             )
 
         attn_metadata = DeepseekV32IndexerMetadata(
@@ -1786,6 +1828,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
         decode = metadata.decode
         if decode is None or metadata.num_decode_tokens == 0:
             return
+        decode.next_n6_schedule = None
 
         assert metadata.num_prefills == 0
         assert metadata.num_decodes == metadata.num_decode_tokens

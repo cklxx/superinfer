@@ -177,6 +177,14 @@ Not on by default:
 - `SUPERINFER_ATTN_BACK_HALF` is an opt-in, superseded by `ATTN_LAYER`.
 - `SUPERINFER_DSPARK_AB_STEPS` and `SUPERINFER_MHC_STAMPS` are diagnostics.
 
+**First start builds the next_n = 6 index-logits extension** (`SUPERINFER_INDEX_LOGITS_NEXT_N6`, `superinfer/kernels/index_logits`).
+
+- **Cost:** each rank compiles it once with the image's nvcc, then loads it. MEASURED in the image rootfs on the build box: 44.5 s for the build, 0.1 s for a cached load.
+- **Where it goes:** the build lands in `$VLLM_CACHE_ROOT/superinfer/index_logits_next_n6-<key>`, with `VLLM_CACHE_ROOT` defaulting to `~/.cache/vllm`. The key is a hash of the kernel source, the pinned DeepGEMM headers and the torch/CUDA versions. A restart reuses the build, and any change of those inputs builds afresh.
+- **Moving it:** set `SUPERINFER_INDEX_LOGITS_BUILD` to put it on a persistent volume or to reuse a prebuilt dir.
+- **Failure:** a failed build or a header-pin mismatch logs `SUPERINFER_INDEX_LOGITS_NEXT_N6=1 ignored: …` and serves the flattened logits path unchanged.
+- **Killed builds:** a build killed mid-way can leave a `lock` file in that dir, and the next start then waits on it. Delete that file.
+
 ## Serve
 
 **Benchmark server.** This is InferenceX's command (synthetic acceptance), unchanged. Use it to

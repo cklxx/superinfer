@@ -821,6 +821,26 @@ def sparse_attn_indexer(
                 decode_metadata.schedule_metadata,
                 max_model_len,
             )
+        elif (
+            decode_metadata.next_n6_schedule is not None
+            and padded_q_scale is None
+            and padded_q_quant_cast.shape[-2] == 32
+        ):
+            from superinfer.kernels.index_logits import next_n6
+
+            logger.info_once(
+                "SUPERINFER_INDEX_LOGITS_NEXT_N6: 6-row logits in use",
+                scope="process",
+            )
+            logits = next_n6.paged_logits(
+                padded_q_quant_cast,
+                kv_cache,
+                weights[:num_padded_tokens],
+                seq_lens.view(-1, next_n6.NEXT_N),
+                decode_metadata.block_table[:: next_n6.NEXT_N],
+                decode_metadata.next_n6_schedule,
+                max_model_len,
+            )
         else:
             logits = fp8_fp4_paged_mqa_logits(
                 (padded_q_quant_cast, padded_q_scale),
