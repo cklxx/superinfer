@@ -1,0 +1,152 @@
+
+== front-r0-c0.npz v0 (MEASURED, median over 200 launches; us after first CTA start)
+mark  first   median  last   (CTAs with mark)
+   0    0.00    0.13    0.22  (132)
+  15    0.77    8.51   13.79  (132)
+  16   13.28   14.40   18.75  (132)
+   9   15.71   15.71   15.74  (12)
+  10   26.77   26.78   26.78  (12)
+  11   27.81   27.84   27.87  (12)
+  12   28.91   28.95   28.98  (12)
+  13   31.17   31.23   31.30  (12)
+   1   13.60   14.75   32.10  (132)
+  14   32.06   32.19   32.34  (96)
+   2   14.56   36.62   36.77  (132)
+   3   17.06   36.75   36.88  (128)
+   4   37.01   37.09   37.18  (128)
+   5   42.38   42.51   42.59  (128)
+   6   42.94   43.51   44.29  (132)
+   7   45.76   46.11   46.46  (132)
+   8   48.56   48.70   49.60  (132)
+ per-CTA intervals (median over launches of CTA median / CTA p90):
+  wo_a: combine done -> wo_a weights in smem   med   0.13  p90-CTA   2.00
+  wo_a: weights in -> combine group ready      med   0.32  p90-CTA  20.05
+  wo_a: input ready -> tile done (act load+GEMV) med   5.38  p90-CTA   5.44
+  z barrier: own wo_a done (5) -> all z (6)    med   1.12  p90-CTA   1.29
+  wo_b: z ready -> wo_b weights in (+z act load) med   2.61  p90-CTA   3.23
+  wo_b: weights in -> end (2-3 tiles)          med   2.70  p90-CTA   3.33
+    wo_b 3-tile CTAs 0-55                      med   3.17  p90-CTA   3.38
+    wo_b 2-tile CTAs 56-131                    med   2.53  p90-CTA   2.72
+  last CTA at mark 15: 119 (30%), 118 (30%), 130 (21%)
+  last CTA at mark 16: 118 (30%), 119 (29%), 130 (21%)
+  last CTA at mark 1: 1 (58%), 2 (22%), 4 (6%)
+  last CTA at mark 2: 28 (26%), 26 (23%), 29 (20%)
+  last CTA at mark 5: 30 (24%), 31 (17%), 29 (10%)
+  last CTA at mark 8: 0 (28%), 2 (12%), 12 (12%)
+ last-to-last gaps: 0->15 13.60 15->16 4.93 16->9 -2.98 9->10 10.98 10->11 1.06 11->12 1.09 12->13 2.27 13->1 0.80 1->14 0.22 14->2 4.38 2->3 0.13 3->4 0.29 4->5 5.38 5->6 1.70 6->7 2.24 7->8 3.04
+  last wo_a CTA: combine done 36.75, weights 36.86, input ready 37.12
+  last-ending CTA: z 43.36, wo_b weights 46.37, end 49.60
+
+== front-r1-c136000.npz v0 (MEASURED, median over 200 launches; us after first CTA start)
+mark  first   median  last   (CTAs with mark)
+   0    0.00    0.13    0.22  (132)
+  15    0.77    7.22   13.54  (132)
+  16   13.34   14.02   18.82  (132)
+   9   15.74   15.78   15.81  (60)
+  10   25.18   25.18   25.25  (60)
+  11   26.21   26.27   26.34  (60)
+  12   27.30   27.34   27.39  (60)
+  13   29.54   29.75   30.46  (60)
+   1   13.68   14.34   31.57  (132)
+  14   31.23   31.68   32.48  (96)
+   2   30.91   36.61   36.70  (132)
+   3   32.93   36.70   36.83  (128)
+   4   36.93   37.02   37.12  (128)
+   5   42.27   42.40   42.56  (128)
+   6   42.90   43.42   43.90  (132)
+   7   45.50   46.06   46.67  (132)
+   8   48.37   48.83   49.66  (132)
+ per-CTA intervals (median over launches of CTA median / CTA p90):
+  wo_a: combine done -> wo_a weights in smem   med   0.13  p90-CTA   1.86
+  wo_a: weights in -> combine group ready      med   0.29  p90-CTA   4.10
+  wo_a: input ready -> tile done (act load+GEMV) med   5.38  p90-CTA   5.47
+  z barrier: own wo_a done (5) -> all z (6)    med   1.02  p90-CTA   1.26
+  wo_b: z ready -> wo_b weights in (+z act load) med   2.68  p90-CTA   3.55
+  wo_b: weights in -> end (2-3 tiles)          med   2.66  p90-CTA   3.37
+    wo_b 3-tile CTAs 0-55                      med   3.15  p90-CTA   3.46
+    wo_b 2-tile CTAs 56-131                    med   2.53  p90-CTA   2.70
+  last CTA at mark 15: 119 (46%), 118 (42%), 130 (7%)
+  last CTA at mark 16: 119 (40%), 118 (37%), 131 (13%)
+  last CTA at mark 1: 47 (38%), 46 (32%), 16 (8%)
+  last CTA at mark 2: 108 (13%), 119 (12%), 118 (10%)
+  last CTA at mark 5: 42 (17%), 26 (16%), 27 (10%)
+  last CTA at mark 8: 0 (50%), 2 (16%), 6 (6%)
+ last-to-last gaps: 0->15 13.34 15->16 5.25 16->9 -2.94 9->10 9.38 10->11 1.09 11->12 0.99 12->13 3.04 13->1 1.09 1->14 0.99 14->2 4.18 2->3 0.13 3->4 0.32 4->5 5.39 5->6 1.38 6->7 2.75 7->8 3.02
+  last wo_a CTA: combine done 31.46, weights 33.09, input ready 37.04
+  last-ending CTA: z 43.17, wo_b weights 46.56, end 49.66
+
+== front-r2-c136000.npz v0 (MEASURED, median over 200 launches; us after first CTA start)
+mark  first   median  last   (CTAs with mark)
+   0    0.00    0.13    0.22  (132)
+  15    0.77    7.42   13.76  (132)
+  16   13.63   14.37   19.01  (132)
+   9   15.87   15.90   16.06  (60)
+  10   25.25   25.28   25.31  (60)
+  11   26.27   26.34   26.40  (60)
+  12   27.33   27.39   27.42  (60)
+  13   29.60   30.32   31.07  (60)
+   1   14.02   14.75   32.00  (132)
+  14   31.90   32.13   32.43  (96)
+   2   30.78   36.96   37.04  (132)
+   3   31.57   37.09   37.15  (128)
+   4   37.28   37.35   37.49  (128)
+   5   42.82   42.90   43.41  (128)
+   6   43.86   44.79   45.15  (132)
+   7   45.90   46.83   47.39  (132)
+   8   48.80   49.22   50.50  (132)
+ per-CTA intervals (median over launches of CTA median / CTA p90):
+  wo_a: combine done -> wo_a weights in smem   med   0.13  p90-CTA   1.07
+  wo_a: weights in -> combine group ready      med   0.26  p90-CTA   4.76
+  wo_a: input ready -> tile done (act load+GEMV) med   5.50  p90-CTA   5.89
+  z barrier: own wo_a done (5) -> all z (6)    med   1.60  p90-CTA   2.37
+  wo_b: z ready -> wo_b weights in (+z act load) med   1.98  p90-CTA   3.20
+  wo_b: weights in -> end (2-3 tiles)          med   2.75  p90-CTA   3.20
+    wo_b 3-tile CTAs 0-55                      med   3.14  p90-CTA   3.26
+    wo_b 2-tile CTAs 56-131                    med   2.40  p90-CTA   2.75
+  last CTA at mark 15: 118 (22%), 121 (16%), 125 (10%)
+  last CTA at mark 16: 118 (21%), 131 (16%), 121 (14%)
+  last CTA at mark 1: 16 (68%), 17 (12%), 47 (8%)
+  last CTA at mark 2: 76 (18%), 62 (14%), 0 (10%)
+  last CTA at mark 5: 44 (44%), 42 (16%), 43 (14%)
+  last CTA at mark 8: 44 (32%), 40 (22%), 42 (14%)
+ last-to-last gaps: 0->15 13.57 15->16 5.22 16->9 -2.85 9->10 9.15 10->11 1.09 11->12 1.02 12->13 3.55 13->1 0.96 1->14 0.45 14->2 4.58 2->3 0.13 3->4 0.35 4->5 5.86 5->6 1.76 6->7 2.18 7->8 3.04
+  last wo_a CTA: combine done 31.74, weights 32.67, input ready 37.38
+  last-ending CTA: z 44.75, wo_b weights 47.30, end 50.50
+
+== front-r2-c32768.npz v0 (MEASURED, median over 200 launches; us after first CTA start)
+mark  first   median  last   (CTAs with mark)
+   0    0.00    0.13    0.22  (132)
+  15    0.77    7.23   12.54  (132)
+  16   13.70   14.46   17.82  (132)
+   9   16.06   16.10   16.13  (60)
+  10   25.63   25.65   25.71  (60)
+  11   26.66   26.72   26.78  (60)
+  12   27.71   27.79   27.84  (60)
+  13   30.02   30.36   30.94  (60)
+   1   14.05   14.82   31.95  (132)
+  14   31.58   32.11   32.38  (96)
+   2   31.22   37.12   37.25  (132)
+   3   32.58   37.24   37.38  (128)
+   4   37.47   37.57   37.74  (128)
+   5   42.75   42.88   42.98  (128)
+   6   43.36   43.92   44.74  (132)
+   7   46.18   46.52   46.88  (132)
+   8   49.09   49.15   50.06  (132)
+ per-CTA intervals (median over launches of CTA median / CTA p90):
+  wo_a: combine done -> wo_a weights in smem   med   0.13  p90-CTA   1.39
+  wo_a: weights in -> combine group ready      med   0.35  p90-CTA   4.96
+  wo_a: input ready -> tile done (act load+GEMV) med   5.31  p90-CTA   5.38
+  z barrier: own wo_a done (5) -> all z (6)    med   1.15  p90-CTA   1.41
+  wo_b: z ready -> wo_b weights in (+z act load) med   2.59  p90-CTA   3.20
+  wo_b: weights in -> end (2-3 tiles)          med   2.77  p90-CTA   3.42
+    wo_b 3-tile CTAs 0-55                      med   3.28  p90-CTA   3.46
+    wo_b 2-tile CTAs 56-131                    med   2.60  p90-CTA   2.78
+  last CTA at mark 15: 121 (22%), 119 (20%), 127 (18%)
+  last CTA at mark 16: 131 (90%), 121 (3%), 119 (2%)
+  last CTA at mark 1: 46 (45%), 42 (18%), 36 (12%)
+  last CTA at mark 2: 60 (28%), 68 (22%), 61 (18%)
+  last CTA at mark 5: 30 (18%), 28 (18%), 26 (17%)
+  last CTA at mark 8: 0 (40%), 2 (12%), 8 (8%)
+ last-to-last gaps: 0->15 12.32 15->16 5.25 16->9 -1.70 9->10 9.49 10->11 1.09 11->12 1.02 12->13 3.07 13->1 1.02 1->14 0.38 14->2 4.90 2->3 0.13 3->4 0.38 4->5 5.25 5->6 1.76 6->7 2.11 7->8 3.14
+  last wo_a CTA: combine done 31.62, weights 32.96, input ready 37.66
+  last-ending CTA: z 43.63, wo_b weights 46.75, end 50.06
