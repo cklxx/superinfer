@@ -143,3 +143,72 @@ def test_logits_processing_cache_only_checks_active_requests():
 
     assert not np.any(sampler.needs_logits_processing[sampling_only])
     assert np.any(sampler.needs_logits_processing[with_processing])
+
+
+@pytest.mark.parametrize(
+    ("sampling_params", "needs", "needs_other"),
+    [
+        pytest.param(SamplingParams(), False, False, id="defaults"),
+        pytest.param(SamplingParams(temperature=0.0), False, False, id="greedy"),
+        pytest.param(SamplingParams(temperature=0.7), True, False, id="temperature"),
+        pytest.param(SamplingParams(temperature=0.7, top_k=10), True, True, id="top-k"),
+        pytest.param(
+            SamplingParams(temperature=0.7, min_p=0.1), True, True, id="min-p"
+        ),
+        pytest.param(
+            SamplingParams(temperature=0.7, frequency_penalty=0.1),
+            True,
+            True,
+            id="penalty",
+        ),
+    ],
+)
+def test_temperature_only_requests_need_no_other_processing(
+    sampling_params: SamplingParams, needs: bool, needs_other: bool
+):
+    """A temperature outside {0, 1} with nothing else needs logits processing
+    but no other processing; any other sampling feature or logits processor
+    still needs it."""
+    sampler = _make_sampler()
+    sampler.add_request(1, sampling_params)
+
+    assert sampler.needs_logits_processing[1] == needs
+    assert sampler.needs_other_processing[1] == needs_other
+
+
+@pytest.mark.parametrize("temperatures", [(0.7, 0.6, 0.7, 0.6), (0.7, 1.0, 0.0, 0.6)])
+def test_temperature_only_pipeline_matches_stock(temperatures):
+    """The host-check-free path a post-forward graph captures gives the stock
+    pipeline's logits bit for bit, for any mix of temperature-only and
+    T in {0, 1} rows (verify-step shapes: several rows per request)."""
+    sampler = _make_sampler()
+    for i, t in enumerate(temperatures):
+        sampler.add_request(i, SamplingParams(temperature=t, seed=i))
+    sampler.sampling_states.apply_staged_writes()
+    num_reqs, rows_per_req = len(temperatures), 3
+    idx_mapping_np = np.arange(num_reqs, dtype=np.int32)
+    idx_mapping = torch.from_numpy(idx_mapping_np).to(DEVICE)
+    expanded = idx_mapping.repeat_interleave(rows_per_req)
+    rows = expanded.numel()
+    g = torch.Generator(device=DEVICE).manual_seed(0)
+    logits = torch.randn(rows, VOCAB_SIZE, generator=g, device=DEVICE).bfloat16()
+    zeros = torch.zeros(rows, dtype=torch.int32, device=DEVICE)
+    args = (
+        expanded,
+        idx_mapping,
+        idx_mapping_np,
+        zeros,
+        zeros,
+        zeros,
+        np.ones(num_reqs, dtype=np.int64),
+    )
+
+    stock = sampler.apply_sampling_params(logits.clone(), *args)
+    with sampler.temperature_only():
+        forced = sampler.apply_sampling_params(logits.clone(), *args)
+
+    assert forced.dtype == stock.dtype == torch.float32
+    assert torch.equal(forced, stock)
+    t = torch.tensor(temperatures, device=DEVICE).repeat_interleave(rows_per_req)
+    scaled = (t != 0) & (t != 1)
+    assert torch.equal(forced[~scaled], logits[~scaled].float())
