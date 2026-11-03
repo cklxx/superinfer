@@ -1,0 +1,5 @@
+10:09:45 RUN44 START (61 min to node cap)
+10:09:45 weights: DL-RC=0 hf 477G
+10:09:45 AB SUMS OK
+10:09:45 phase START GEMM_DEADLINE 11:01:41 (51 min)
+10:48:51 phase END rc=0; GEMM V3: REPRO NO DATA | A-vs-B NO DATA | gsm8k NO DATA; longctx NO DATA

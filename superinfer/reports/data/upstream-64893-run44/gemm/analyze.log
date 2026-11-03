@@ -1,0 +1,10 @@
+run   ITL p50 ms  ITL p90 tok/s/user p50    AL  done fail
+on1   NO DATA
+off1  NO DATA
+on2   NO DATA
+a     NO DATA
+bo          5.30     5.44          522.8  2.86   160    0
+live: b-nsys 1; a-nsys nsys NO DATA; b-nsys nsys LIVE PASS
+nsys: a-nsys no steps; b-nsys steps: 286  step time median 5542.4 us  p90 7585.8 us  GPU b
+gates: gsm8k NO DATA; longctx NO DATA
+GEMM V3: REPRO NO DATA | A-vs-B NO DATA | gsm8k NO DATA; longctx NO DATA

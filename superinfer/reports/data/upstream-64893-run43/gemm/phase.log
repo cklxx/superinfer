@@ -1,0 +1,30 @@
+00:05:49 gemm phase start: cap 9000s, W=/workspace, dry=0
+00:05:49 node check PASS: 4x H200 SXM, all pairs NV18
+00:07:05 setup: B install rc=0 (B-OVERLAY PASS: 49 copied, 0 deleted, 3674 PR-tree files byte-equal in /workspace/gemm-venv-b/lib/python3.12/site-packages); A prepare rc=0 (A-PRIVATE-IMPORT PASS /workspace/gemm-sp-a/vllm/__init__.py None); client rc=0
+00:07:16 B fixture check: FIXCHECK PASS: 19 tests, 0 missing fixtures
+00:10:33 B preflight rc=0: 19 passed, 120 warnings in 186.60s (0:03:06)
+00:10:33 SKIP a1-syn: 3776 s left < 5400 s
+00:10:33 SKIP a1-syn (A prepare rc=0)
+00:10:33 b-syn: serve (OURS flags, startup cap 2400s)
+00:18:14 b-syn: ready after 461 s
+00:18:14 b1: agentx 900s 
+00:37:55 b1: agentx rc=0, AIPERF-EXPORT PASS: 141 request keys; manifest=/workspace/out/gemm/b-syn/b1/aiperf_exports.json
+00:37:55 SKIP b2: 2134 s left < 2700 s
+00:38:19 a-syn: serve (OURS flags, startup cap 1500s)
+00:44:50 a-syn: ready after 391 s
+00:44:50 a2: agentx 900s 
+01:00:16 a2: agentx rc=0, AIPERF-EXPORT PASS: 107 request keys; manifest=/workspace/out/gemm/a-syn/a2/aiperf_exports.json
+01:00:40 SKIP b-real: 769 s left < 1500 s
+01:00:40 SKIP c-syn: 769 s left < 1300 s
+A1: NO DATA
+A2: p50 313.9 avg 308.5 n 106 AL 3.5118827997829625 chunk-gap p50 11.113643 ms  (/workspace/out/gemm/a-syn/a2)
+B1: p50 598.8 avg 568.4 n 140 AL 3.511106790453507 chunk-gap p50 5.8024735 ms  (/workspace/out/gemm/b-syn/b1)
+B2: NO DATA
+C: NO DATA
+BF: NO DATA
+A3: NO DATA
+pair B1/A2: {'pairs': 106, 'ratio_median': 1.9145247729034907, 'faster': 106}
+gsm8k: {'A': {'accuracy': 0.992, 'invalid': 0, 'n': 250}, 'B': None, 'verdict': 'NO DATA'}
+INVALID: A2 paths not live: ['MHC_SM90', 'DECODE_TOPK', 'DRAFT_PREP', 'ATTN_LAYER_RANKS', 'MOE_GEMM_RANKS']
+GEMM INVALID: tok/s p50/chunk-gap p50 A1 - B1 598.8/5.80ms B2 - A2 313.9/11.11ms C -; paired B/A 1.915; LIVE NO DATA; gsm8k NO DATA
+01:00:40 SUMMARY GEMM INVALID: tok/s p50/chunk-gap p50 A1 - B1 598.8/5.80ms B2 - A2 313.9/11.11ms C -; paired B/A 1.915; LIVE NO DATA; gsm8k NO DATA

@@ -1,0 +1,41 @@
+10:09:45 gemm phase v3 start: cap 6000s, W=/workspace, dry=0
+10:09:46 node check PASS: 8x H200 SXM, all pairs NV18
+10:09:46 8-GPU node: CUDA_VISIBLE_DEVICES=0,1,2,3, gpu_idle on GPUs 0,1,2,3
+10:09:46 arm order: acc
+10:11:20 setup: B install rc=0 (B-OVERLAY PASS: 49 copied, 0 deleted, 3674 PR-tree files byte-equal in /workspace/gemm-venv-b/lib/python3.12/site-packages); A prepare rc=0 (A-PRIVATE-IMPORT PASS /workspace/gemm-sp-a/vllm/__init__.py None); nsys rc=2 (Processing triggers for libc-bin (2.39-0ubuntu8.9) ...)
+10:11:30 B fixture check: FIXCHECK PASS: 19 tests, 0 missing fixtures
+10:15:07 B preflight rc=0: 19 passed, 121 warnings in 206.48s (0:03:26)
+10:17:19 IdxSelect2 probe rc=0: IDXSELECT2 HAZARD CONFIRMED: 1m/primed/C0 PASS, 1m/primed/C3 FAIL, 1m/primed/C1 CRASH, 1m/cold/C1 CRASH, 372k/primed/C0 PASS, 372k/primed/C3 FAIL, 372k/primed/C1 FAIL, 100k/primed/C0 PASS, 100k/primed/C3 FAIL, 100k/primed/C1 FAIL, 372k/cold/C1 CRASH, 100k/cold/C1 CRASH
+10:17:19 b-nsys: serve (OURS flags, nsys 1, startup cap 2400s)
+10:27:40 b-nsys: ready after 621 s
+10:28:31 b-nsys gsm8k c8 rc=0 Q1-RUN b accuracy=0.9920 invalid=0 n=250
+10:29:16 b-nsys gsm8k c9 rc=0 Q1-RUN b-c9 accuracy=0.9800 invalid=0 n=250
+10:31:57 b-nsys longctx rc=0 LONGCTX-RUN b accuracy=0.9948 invalid=1 n=384 tokens/line=13.60 32768:1.000/19s 131072:0.990/35s 262144:1.000/49s 307200:0.990/54s
+10:32:43 b-nsys gsm8k T0.6 rc=0 Q1-RUN b-t06 accuracy=0.9920 invalid=0 n=250
+10:33:35 b-nsys: capture window closed ( start http 200  stop http 200 )
+10:33:35 b-nsys/bo: vllm bench serve, real160, T 0.7, out 1024, c1
+10:35:00 b-nsys/bo: bench rc=0; Median ITL (ms):                         5.30      
+10:35:59 b-nsys: report 40M; LIVE PASS: 482400 PR kernel records of 1169051; steps: 286  step time median 5542.4 us  p90 7585.8 us  GPU busy median 5320.9 us (idle 222.1 us)
+10:35:59 SKIP a-nsys: 1302 s left < 1500 s
+10:35:59 a2-acc: serve (OURS flags, nsys 0, startup cap 1800s)
+10:47:30 a2-acc: ready after 691 s
+10:47:30 a2-acc: A live (MHC_SM90 1 DECODE_TOPK 1 ATTN_LAYER_RANKS 4 MOE_GEMM_RANKS 4 )
+10:48:24 a2-acc gsm8k c8 rc=0 Q1-RUN a2 accuracy=0.9800 invalid=0 n=250
+10:48:24 SKIP a2-acc longctx: 557 s left < 600 s
+10:48:24 SKIP a2-l20: 557 s left < 1200 s
+10:48:51 SKIP b-on1: 530 s left < 1500 s
+10:48:51 SKIP b-off: 530 s left < 1500 s
+10:48:51 SKIP b-on2: 530 s left < 1500 s
+10:48:51 gate gsm8k: NO DATA (missing A or B)
+10:48:51 gate longctx: NO DATA (missing A or B)
+run   ITL p50 ms  ITL p90 tok/s/user p50    AL  done fail
+on1   NO DATA
+off1  NO DATA
+on2   NO DATA
+a     NO DATA
+bo          5.30     5.44          522.8  2.86   160    0
+live: b-nsys 1; a-nsys nsys NO DATA; b-nsys nsys LIVE PASS
+nsys: a-nsys no steps; b-nsys steps: 286  step time median 5542.4 us  p90 7585.8 us  GPU b
+gates: gsm8k NO DATA; longctx NO DATA
+GEMM V3: REPRO NO DATA | A-vs-B NO DATA | gsm8k NO DATA; longctx NO DATA
+10:48:51 SUMMARY GEMM V3: REPRO NO DATA | A-vs-B NO DATA | gsm8k NO DATA; longctx NO DATA
