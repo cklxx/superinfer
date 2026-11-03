@@ -44,11 +44,13 @@ if [ "${1:-}" = --overlay ]; then
     outside=$(git diff --name-only "$IMPORT" HEAD -- . ':!superinfer' ':!third_party' ':!vllm' ':!.pre-commit-config.yaml' | head -5)
     [ -z "$outside" ] || echo "WARNING: changes outside vllm/ are not overlaid (need a build): $outside"
   fi
-  expect=$(mktemp)
+  expect=$(mktemp) || fail "mktemp failed (TMPDIR=${TMPDIR:-unset}): nothing overlaid"
   echo "$OVL" | sed '/^$/d' | while IFS=$'\t' read -r st f; do
     if [ "$st" = D ]; then rm -f "$SP/$f"; else mkdir -p "$SP/$(dirname "$f")" && cp "$f" "$SP/$f"; fi
     echo "$f"
-  done | sort > "$expect"
+  done | sort > "$expect" || fail "overlay copy failed"
+  want=$(echo "$OVL" | sed '/^$/d' | wc -l)
+  [ "$(wc -l < "$expect")" = "$want" ] || fail "overlaid $(wc -l < "$expect") of $want listed files"
   got=$(check | sort)
   # every listed file that differs now must be one we overlaid; new files are not in the list, so check them too
   extra=$(comm -23 <(echo "$got" | sed '/^$/d') "$expect")
