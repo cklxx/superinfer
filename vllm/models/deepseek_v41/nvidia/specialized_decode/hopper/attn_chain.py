@@ -24,12 +24,15 @@ from typing import TYPE_CHECKING, Any
 
 import torch
 
+from vllm.superinfer_flags import flag
+
 from ...flashmla import DeepseekV4FlashMLAAttention
 
 if TYPE_CHECKING:
     from vllm.v1.attention.backends.mla.sparse_swa import DeepseekSparseSWAMetadata
 
 MAX_ROWS = 8
+_COMBINE_REGRID = flag("SUPERINFER_COMBINE_REGRID")
 _Q_LORA, _KV, _HEADS, _HEAD_DIM, _ROPE = 1280, 512, 16, 512, 64
 
 
@@ -67,7 +70,9 @@ def compiled(kind: str, flag: Any):
         kernel = attn_cute.QRope()
         args = [p, i, p, p, p, i]
     else:
-        kernel = attn_cute.CombineInvRope(_HEADS, flag)
+        # flag: the split count, or (split count, regrid) to pick the layout
+        slots, regrid = flag if isinstance(flag, tuple) else (flag, _COMBINE_REGRID)
+        kernel = attn_cute.CombineInvRope(_HEADS, slots, regrid)
         args = [p, p, p, p, i, i, p, p, i, i, i]
     return cute.compile(kernel, *args, make_fake_stream())
 
