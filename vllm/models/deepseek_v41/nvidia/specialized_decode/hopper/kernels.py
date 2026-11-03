@@ -86,8 +86,10 @@ class AttentionLinears:
 
     @classmethod
     def of(cls, attn: DeepseekV4Attention) -> "AttentionLinears":
+        from . import stamps
+
         indexer = attn.indexer
-        return cls(
+        linears = cls(
             wqa_wkv=DenseFp8Linear.of("wqa_wkv", attn.fused_wqa_wkv),
             wq_b=DenseFp8Linear.of("wq_b", attn.wq_b),
             index_wq_b=(
@@ -98,6 +100,12 @@ class AttentionLinears:
             wo_a=fp8_wo_a(attn.wo_a, attn.n_local_groups),
             wo_b=DenseFp8Linear.of("wo_b", attn.wo_b),
         )
+        prefix = getattr(attn, "prefix", "")
+        if stamps.wanted(prefix):
+            for linear in linears.all():
+                if isinstance(linear, DenseFp8Linear):
+                    linear.enable_stamps(f"{prefix}.{linear.seam}")
+        return linears
 
     def all(self) -> list[DenseProvider]:
         linears = (self.wqa_wkv, self.wq_b, self.index_wq_b, self.wo_a, self.wo_b)
