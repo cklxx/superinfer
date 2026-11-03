@@ -4,9 +4,16 @@
 import torch
 
 from vllm.logger import init_logger
+from vllm.model_executor.kernels.attention.dsa.sparse_mqa_logits import has_deep_select
+from vllm.model_executor.layers.indexer_topk import (
+    deep_select_topk,
+    get_deep_select_stride_requirement,
+    is_deep_select_supported,
+)
 from vllm.platforms import current_platform
-from vllm.superinfer_flags import flag
+from vllm.superinfer_flags import flag, stands_down
 from vllm.triton_utils import tl, triton
+from vllm.utils.math_utils import round_up
 
 logger = init_logger(__name__)
 
@@ -14,6 +21,17 @@ logger = init_logger(__name__)
 # torch.topk (H200, 6 rows x 19,500 block scores, k 2048: 20.5 vs 113.9 us).
 # Ties among equal scores may pick other blocks.
 _DECODE_TOPK = flag("SUPERINFER_CANDIDATE_DECODE_TOPK")
+
+
+def use_decode_topk(row_ks: torch.Tensor | None, use_deep_select: bool) -> bool:
+    """Decode rows only: prefill chunks keep torch.topk, and DeepSelect wins."""
+    return (
+        _DECODE_TOPK
+        and row_ks is None
+        and current_platform.is_cuda()
+        and not use_deep_select
+        and not stands_down("SUPERINFER_CANDIDATE_DECODE_TOPK")
+    )
 
 
 @triton.jit
@@ -27,43 +45,47 @@ def _block_scores_kernel(
     starts,
     ends,
     scores,
+    valid_blocks,
     stride_row,
     stride_col,
     stride_start,
     stride_end,
-    lengths,
+    stride_scores,
     width,
     nblocks,
     BLOCK_SIZE: tl.constexpr,
     HAS_STARTS: tl.constexpr,
-    HAS_LENGTHS: tl.constexpr,
     ROW_REPEAT: tl.constexpr,
     TILE: tl.constexpr,
+    FULL_WIDTH: tl.constexpr,
 ):
+    # Writes each row's valid block count; FULL_WIDTH also scores the -inf tail.
     row = tl.program_id(0).to(tl.int64)
-    blocks = tl.program_id(1) * TILE + tl.arange(0, TILE)
     start = tl.load(starts + row // ROW_REPEAT * stride_start) if HAS_STARTS else 0
     end = tl.load(ends + row // ROW_REPEAT * stride_end)
+    col_end = tl.minimum(end, width)
+    num_valid = tl.cdiv(tl.maximum(col_end - start, 0), BLOCK_SIZE)
+    if tl.program_id(1) == 0:
+        tl.store(valid_blocks + row, num_valid)
+    num_blocks = nblocks if FULL_WIDTH else num_valid
     offsets = tl.arange(0, triton.next_power_of_2(BLOCK_SIZE))
-    cols = start + blocks[:, None] * BLOCK_SIZE + offsets[None, :]
-    values = tl.load(
-        logits + row * stride_row + cols * stride_col,
-        (blocks[:, None] < nblocks)
-        & (offsets[None, :] < BLOCK_SIZE)
-        & (cols < end)
-        & (cols < width),
-        other=-float("inf"),
-    )
-    reduced = tl.reduce(values, 1, _max_with_nan)
-    reduced = tl.where(
-        (end > start) & (blocks == (end - start - 1) // BLOCK_SIZE),
-        float("inf"),
-        reduced,
-    )
-    tl.store(scores + row * nblocks + blocks, reduced, blocks < nblocks)
-    if HAS_LENGTHS and tl.program_id(1) == 0:
-        valid = tl.cdiv(tl.maximum(end - start, 0), BLOCK_SIZE)
-        tl.store(lengths + row, tl.minimum(valid, nblocks))
+    num_tiles = tl.cdiv(num_blocks, TILE)
+    for tile_id in range(tl.program_id(1), num_tiles, tl.num_programs(1)):
+        blocks = tile_id * TILE + tl.arange(0, TILE)
+        cols = start + blocks[:, None] * BLOCK_SIZE + offsets[None, :]
+        values = tl.load(
+            logits + row * stride_row + cols * stride_col,
+            (offsets[None, :] < BLOCK_SIZE) & (cols < col_end),
+            other=-float("inf"),
+        ).to(tl.float32)
+        reduced = tl.reduce(values, 1, _max_with_nan)
+        # Pin the newest block. DeepSelect leaves NaN rows partially written,
+        # so also pin NaN blocks (torch.topk ranks NaN first too).
+        pinned = (end > start) & (blocks == (end - start - 1) // BLOCK_SIZE)
+        if not FULL_WIDTH:
+            pinned |= reduced != reduced
+        reduced = tl.where(pinned, float("inf"), reduced)
+        tl.store(scores + row * stride_scores + blocks, reduced, blocks < num_blocks)
 
 
 @triton.jit(do_not_specialize=["k"])
@@ -201,40 +223,57 @@ def select_candidate_blocks(
         out.fill_(-1)
         return
     nblocks = triton.cdiv(width, block_size)
-    scores = logits.new_empty((rows, nblocks))
-    # Decode rows only: prefill chunks keep torch.topk.
-    decode_topk = _DECODE_TOPK and row_ks is None and current_platform.is_cuda()
-    i32 = dict(dtype=torch.int32, device=out.device)
-    lengths = torch.empty(rows, **i32) if decode_topk else None
-    _block_scores_kernel[(rows, triton.cdiv(nblocks, 128))](
+    # Logits are max_model_len wide (CUDA-graph static) but rows are shorter:
+    # DeepSelect stops at each row's valid block count. Order does not matter.
+    use_deep_select = has_deep_select() and nblocks >= topk_blocks
+    if use_deep_select:
+        in_align, out_align = get_deep_select_stride_requirement()
+        padded = round_up(nblocks, in_align // logits.element_size())
+        scores = logits.new_empty((rows, padded))[:, :nblocks]
+        use_deep_select = (
+            out.stride(1) == 1
+            and out.stride(0) * out.element_size() % out_align == 0
+            and is_deep_select_supported(scores, topk_blocks)
+        )
+    else:
+        scores = logits.new_empty((rows, nblocks))
+    valid_blocks = torch.empty(rows, dtype=torch.int32, device=logits.device)
+    decode_topk = use_decode_topk(row_ks, use_deep_select)
+    _block_scores_kernel[(rows, 32)](
         logits,
         row_ks,
         row_ke,
         scores,
+        valid_blocks,
         *logits.stride(),
         row_ks.stride(0) if row_ks is not None else 0,
         row_ke.stride(0),
-        lengths,
+        scores.stride(0),
         width,
         nblocks,
         block_size,
         row_ks is not None,
-        decode_topk,
         row_repeat,
-        128,
+        TILE=128,
+        FULL_WIDTH=not use_deep_select,
     )
+    if use_deep_select:
+        deep_select_topk(scores, topk_blocks, end=valid_blocks, output_idx=out)
+        return
     if decode_topk:
         logger.info_once(
             "SUPERINFER_CANDIDATE_DECODE_TOPK: candidate blocks via "
             "top_k_per_row_decode"
         )
-        picked = torch.full((rows, topk_blocks), -1, **i32)
+        picked = torch.full(
+            (rows, topk_blocks), -1, dtype=torch.int32, device=out.device
+        )
         torch.ops._C.top_k_per_row_decode(
-            scores, 1, lengths, picked, rows, nblocks, 1, topk_blocks
+            scores, 1, valid_blocks, picked, rows, nblocks, 1, topk_blocks
         )
         _store_picked_kernel[(rows, triton.cdiv(topk_blocks, 256))](
-            scores, picked, lengths, out, *out.stride(), nblocks, topk_blocks, 256
-        )
+            scores, picked, valid_blocks, out, *out.stride(), nblocks, topk_blocks, 256
+        )  # fmt: skip
         return
     # Keep the existing top-k tie behavior.
     top = scores.topk(min(topk_blocks, nblocks), dim=-1)

@@ -1,8 +1,12 @@
 # Serving recipe: DeepSeek-V4.1-Flash, 4xH200 TP4, DSpark k=5, batch 1
 
-This page describes how to serve the superinfer default stack and check that it matches our
-numbers. The stack is the pinned vLLM v0.32.0 image plus a file overlay from this repo; every
-superinfer path in it is on by default on SM90.
+This page describes how to serve the superinfer stack of branch `si/b-base` and check that it
+matches our numbers. That stack is vllm#64893's latency-specialized decode (PR head 382b4f475,
+`--additional-config '{"decode_backend":"latency_specialized"}'`) on its merge-base wheel
+51d2a8559, in a venv inside the pinned image, plus a file overlay from this repo. The superinfer
+switches of the v0.32.0 stack are ported, and stand down where the executor runs
+([b-base.md](b-base.md#ported-from-main-1dff55da6)); the Results rows before run 43 are that
+older stack, kept as history.
 
 Numbers are labelled MEASURED (run and source) or MODEL (formula), following
 [verification-protocol.md](verification-protocol.md). The per-change history is in
@@ -23,6 +27,7 @@ All runs: Vast.ai 4xH200 SXM nodes with an NV18 all-to-all topology, driver 595.
 | Real agent trace | defaults, runtime 05f649a90 | **464.2** | 3.86 | MEASURED, run 29 (2026-11-02), 862 requests |
 | Real sampling on cc-traces | defaults of 10-31, before amd #29 | 381.7 | 3.48 | MEASURED, run 21 |
 | Synthetic gate, **4×H200 NVL** | defaults, runtime 9cecfec20 (05f649a90 + #60 + #64 off) | 368.9 (avg 359.9) | 3.51 | MEASURED, run 40 (2026-11-02); not the recipe hardware, see [Requirements](#requirements) |
+| Synthetic gate | **vllm#64893 executor on** (B1, the `si/b-base` runtime) | **598.8**, chunk gap p50 5.80 ms | 3.51 | MEASURED, run 43 (2026-11-03) `gemm/summary.txt`; accuracy pending run 44 |
 
 How each load is defined:
 
@@ -55,10 +60,9 @@ their day. Run 40 is the first gate on the shipped runtime: 05f649a90 plus amd #
 - **GPUs:** 4x H200 SXM 141 GB with NVLink all-to-all (`nvidia-smi topo -m` shows NV18 between every pair).
     - Driver: ≥ 580 for the image's CUDA 13.0. Only 595.x was measured.
     - Other GPUs, UNVERIFIED:
-        - **Off SM90** (e.g. B200), every superinfer switch is off, so you get stock vLLM.
-        - **H100 SXM** turns the kernel paths on, but the draft-prep graph's default needs "H200" in the device name, so it stays off. Not measured.
-    - **NVLink multicast (NVSwitch) is required** for the fused all-reduce + mHC (`SUPERINFER_MHC_SM90`) and for the stock FlashInfer mnnvl all-reduce.
-        - **4×H200 NVL** with NVLink bridges (NV6 between every pair, no NVSwitch) has no multicast. Every server logs `symmetric memory multicast operations are not supported`, and both paths stay off. Serving is still correct.
+        - **Off SM90** the latency-specialized executor has no Hopper path; not measured.
+    - **NVLink multicast (NVSwitch) is required.** vllm#64893's executor needs it for its fused all-reduce + mHC and **refuses to start without it** (`decode_backend=latency_specialized needs …`, `specialized_decode/__init__.py:171-203`); it also needs TP4 without expert parallelism and FULL decode graphs.
+        - **4×H200 NVL** with NVLink bridges (NV6 between every pair, no NVSwitch) has no multicast, so this stack does not start there. The rows below are the older v0.32.0 stack, which did.
         - MEASURED on run 40: 368.9 tok/s per user, −14.5% vs SXM. MODEL attribution:
             - up to 9.8 points from the 1785 vs 1980 MHz SM clock;
             - 2.5 points from the fused all-reduce + mHC;
@@ -82,19 +86,23 @@ docker run -d --name si --gpus all --ipc host --shm-size 32g --network host \
 docker exec -it si bash
 ```
 
-**2. Build the overlay on a machine with the repo** (any main commit at or after this recipe's
-merge), then copy it to the node as `/workspace/si-overlay.tgz`:
+**2. Build the overlay on a machine with the repo** (any `si/b-base` commit, or a lever branch
+off it), then copy it to the node as `/workspace/si-overlay.tgz`:
 
 ```bash
+bash superinfer/align/check_tree.sh HEAD        # ALIGN-TREE PASS: built on the vllm#64893 import
 bash superinfer/align/pack_overlay.sh HEAD si-overlay.tgz
-git diff --name-only 05f649a90 HEAD -- vllm superinfer/kernels | grep -v '\.md$'   # must print nothing
 ```
 
-The second command checks that the runtime files are the ones runs 28 and 29 measured.
+**3. On the node, build the runtime venv, then overlay and check it.**
 
-**3. On the node, unpack and check the overlay.** `node_check.sh` first checks that every vLLM
-and kernel-package file equals the pinned image, then overlays this repo's vLLM files, then
-checks that nothing else changed. It must print `ALIGN-NODE PASS`.
+- `runtime_venv.sh` installs the 51d2a8559 wheel (sha256 checked) and
+  [`runtime.lock.txt`](../align/runtime.lock.txt) with `--require-hashes` into
+  `/workspace/b-venv`. It needs network but no GPU, and takes the image's python.
+- `node_check.sh` first checks that every pinned package is installed at its pinned version
+  and still matches its wheel RECORD. It then overlays this branch's `vllm/` files, and checks
+  that every file of the branch's `vllm/` tree is byte-identical in the venv. It must print
+  `ALIGN-NODE PASS`.
 
 <!-- recipe:overlay -->
 ```bash
@@ -102,7 +110,8 @@ set -e
 mkdir -p /workspace/si
 tar xzf /workspace/si-overlay.tgz -C /workspace/si
 cd /workspace/si
-bash superinfer/align/node_check.sh --overlay | tee /workspace/node_check.log
+bash superinfer/align/runtime_venv.sh /workspace/b-venv | tail -1
+VENV_PY=/workspace/b-venv/bin/python bash superinfer/align/node_check.sh --overlay | tee /workspace/node_check.log
 grep -q '^ALIGN-NODE PASS' /workspace/node_check.log
 ```
 
@@ -122,73 +131,21 @@ export HF_HOME=/workspace/hf HF_XET_HIGH_PERFORMANCE=1
   --revision 23f152f6f0f9399a85901b89a6458def0ef16729
 ```
 
-**5. Check the switches** before serving. Every line must print `True`, except
-`ATTN_BACK_HALF`, which is the opt-in predecessor of `ATTN_LAYER`.
+## What runs by default
 
-<!-- recipe:switches -->
-```bash
-cd /workspace && PYTHONPATH=/workspace/si python3 - <<'EOF'
-import importlib
-for mod, name in [
-    ("vllm.models.deepseek_v41.nvidia.flashmla", "_LAYER"),
-    ("vllm.models.deepseek_v41.nvidia.flashmla", "_MHC_STATS"),
-    ("vllm.models.deepseek_v41.nvidia.flashmla", "_BACK_HALF"),
-    ("vllm.v1.attention.backends.mla.sparse_swa", "_SHARE_MLA_PLAN"),
-    ("vllm.model_executor.layers.fused_moe.experts.fused_humming_moe", "_SUPERINFER_MOE_GEMM"),
-    ("vllm.models.deepseek_v41.nvidia.ops.mhc", "_MHC_SM90"),
-    ("vllm.model_executor.kernels.attention.dsa.candidate_blocks", "_DECODE_TOPK"),
-]:
-    print(f"SWITCH {name.strip('_')}={getattr(importlib.import_module(mod), name)}")
-EOF
-```
-
-## Default-on paths
-
-[`vllm/superinfer_flags.py`](../../vllm/superinfer_flags.py) decides each switch:
-
-- `X=1` turns it on and any other value turns it off.
-- Unset, it is on for SM90. A path that needs the `superinfer` package (from `PYTHONPATH`) is off, with a log line, when the package does not import.
-
-PR numbers: `#4xx` are cklxx/superinfer, `amd #N` are metalopscloud/superinfer.
-
-| Env var | What it does | Built | Default-on |
-| --- | --- | --- | --- |
-| `SUPERINFER_ATTN_LAYER` | Attention layers without a compressor or indexer run as one launch: front half, MLA, combine, `wo_a` and `wo_b` (`superinfer/kernels/attn_layer`). Needs `superinfer`. | #448, #462 | #485 |
-| `SUPERINFER_ATTN_MHC_STATS` | That launch also computes the next boundary's mHC coefficients, which otherwise run on the mHC side stream. Needs `superinfer`. | #497 | #500 |
-| `SUPERINFER_SHARE_MLA_PLAN` | The KV-cache groups of one metadata build share one FlashMLA tile plan per layer type, so the planner runs once per type each step. | #435 | #485 |
-| `SUPERINFER_MOE_GEMM` | Routed experts of calls with ≤ 8 tokens and ≤ 64 route slots run superinfer's kernels (W13 ring, activation, W2 ring, sum). These read Humming's packed MXFP4 weights in place; larger calls stay on Humming. Needs `superinfer`. | #460, #481 | #485 |
-| `SUPERINFER_MHC_SM90` | CuTe DSL Lamport all-reduce fused with mHC, plus mHC overlap, on SM90. | #464 | #485 |
-| `SUPERINFER_CANDIDATE_DECODE_TOPK` | Layer 20's decode candidate blocks use `top_k_per_row_decode`. | amd #8 | amd #29 |
-| `SUPERINFER_INDEX_LOGITS_NEXT_N6` | Decode index logits at k5 (6 verify rows) in one DeepGEMM SM90 call on 2-CTA clusters (3 rows a CTA) instead of 6 flattened single-row calls; bitwise equal; top-k unchanged. Builds an extension at first start (see below). Needs `superinfer`. | amd #64 (run 38) | amd #64 (run 40) |
-| `VLLM_DSPARK_POST_FORWARD_GRAPH`, `SUPERINFER_DSPARK_PREPARE_NEXT` | The DSpark post-forward graph, which also prepares the next verify step (draft-prep graph). Details below. | #439, #475 | #496 |
-
-The draft-prep graph has its own default scope instead of the SM90 rule. It is on only when all
-of these hold:
-
-- the model is exactly `deepseek-ai/DeepSeek-V4.1-Flash` at revision 314113f8;
-- TP4 on an H200;
-- DSpark k=5 with probabilistic drafts and standard or synthetic rejection;
-- engram CPU offload is on;
-- FULL decode graphs are on.
-
-`VLLM_DSPARK_POST_FORWARD_GRAPH=0` turns it off.
-
-Not on by default:
-
-- `SUPERINFER_ATTN_BACK_HALF` is an opt-in, superseded by `ATTN_LAYER`.
-- `SUPERINFER_DSPARK_AB_STEPS` and `SUPERINFER_MHC_STAMPS` are diagnostics.
-
-**First start builds the next_n = 6 index-logits extension** (`SUPERINFER_INDEX_LOGITS_NEXT_N6`, `superinfer/kernels/index_logits`).
-
-- **Cost:** each rank compiles it once with the image's nvcc, then loads it. MEASURED in the image rootfs on the build box: 44.5 s for the build, 0.1 s for a cached load.
-- **Where it goes:** the build lands in `$VLLM_CACHE_ROOT/superinfer/index_logits_next_n6-<key>`, with `VLLM_CACHE_ROOT` defaulting to `~/.cache/vllm`. The key is a hash of the kernel source, the pinned DeepGEMM headers and the torch/CUDA versions. A restart reuses the build, and any change of those inputs builds afresh.
-- **Moving it:** set `SUPERINFER_INDEX_LOGITS_BUILD` to put it on a persistent volume or to reuse a prebuilt dir.
-- **Failure:** a failed build or a header-pin mismatch logs `SUPERINFER_INDEX_LOGITS_NEXT_N6=1 ignored: …` and serves the flattened logits path unchanged.
-- **Killed builds:** a build killed mid-way can leave a `lock` file in that dir, and the next start then waits on it. Delete that file.
+- **Decode.** With `--additional-config '{"decode_backend":"latency_specialized"}'`, vllm#64893's
+  executor runs every FULL-graph pure-decode step of up to 192 rows, plus its draft-model steps.
+    - Unsupported setups raise at startup instead of falling back.
+    - Other steps run stock: prefill, eager steps, and batches above the largest FULL graph. With
+    capture size 64, that is 11–16 requests; see [b-base.md](b-base.md#limits).
+- **Superinfer switches:** `X=1` turns one on and any other value off, and unset means on for
+  SM90. With `decode_backend=latency_specialized` the ones that would act in an executor step
+  stand down (log line `<X> stands down for the specialized decode`); `X=1` keeps one on.
+  [b-base.md](b-base.md#ported-from-main-1dff55da6) lists each switch.
 
 ## Serve
 
-**Benchmark server.** This is InferenceX's command (synthetic acceptance), unchanged. Use it to
+**Benchmark server.** This is InferenceX's command (synthetic acceptance) plus the decode backend. Use it to
 reproduce the synthetic gate. It is not for real traffic, because the synthetic sampler accepts
 drafts whatever their content.
 
@@ -197,14 +154,15 @@ drafts whatever their content.
 cd /workspace
 export HF_HOME=/workspace/hf PYTHONPATH=/workspace/si
 export VLLM_ENGINE_READY_TIMEOUT_S=7200 VLLM_USE_RUST_FRONTEND=1 PYTHONUNBUFFERED=1
-vllm serve deepseek-ai/DeepSeek-V4.1-Flash --revision 314113f8a7dadb388215396ba5fbee2c610a04d6 \
+/workspace/b-venv/bin/vllm serve deepseek-ai/DeepSeek-V4.1-Flash --revision 314113f8a7dadb388215396ba5fbee2c610a04d6 \
   --host 0.0.0.0 --port 8000 --served-model-name deepseek-ai/DeepSeek-V4.1-Flash \
   --tensor-parallel-size 4 --language-model-only \
   --tokenizer-mode deepseek_v41 --tool-call-parser deepseek_v41 --enable-auto-tool-choice \
   --reasoning-parser deepseek_v41 --engram-config '{"cpu_offload":true}' \
   --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"synthetic","synthetic_acceptance_length":3.51,"enable_adaptive_verification":false}' \
   --max-model-len 1048576 --max-cudagraph-capture-size 64 --max-num-batched-tokens 4096 --max-num-seqs 16 \
-  --safetensors-load-strategy prefetch --disable-uvicorn-access-log 2>&1 | tee /workspace/serve-bench.log
+  --safetensors-load-strategy prefetch --disable-uvicorn-access-log \
+  --additional-config '{"decode_backend":"latency_specialized"}' 2>&1 | tee /workspace/serve-bench.log
 ```
 
 **Production server.** The same command with standard rejection sampling. It produces the
@@ -215,45 +173,43 @@ target model's output distribution, and the accuracy gates and the real-trace nu
 cd /workspace
 export HF_HOME=/workspace/hf PYTHONPATH=/workspace/si
 export VLLM_ENGINE_READY_TIMEOUT_S=7200 VLLM_USE_RUST_FRONTEND=1 PYTHONUNBUFFERED=1
-vllm serve deepseek-ai/DeepSeek-V4.1-Flash --revision 314113f8a7dadb388215396ba5fbee2c610a04d6 \
+/workspace/b-venv/bin/vllm serve deepseek-ai/DeepSeek-V4.1-Flash --revision 314113f8a7dadb388215396ba5fbee2c610a04d6 \
   --host 0.0.0.0 --port 8000 --served-model-name deepseek-ai/DeepSeek-V4.1-Flash \
   --tensor-parallel-size 4 --language-model-only \
   --tokenizer-mode deepseek_v41 --tool-call-parser deepseek_v41 --enable-auto-tool-choice \
   --reasoning-parser deepseek_v41 --engram-config '{"cpu_offload":true}' \
   --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"standard","enable_adaptive_verification":false}' \
   --max-model-len 1048576 --max-cudagraph-capture-size 64 --max-num-batched-tokens 4096 --max-num-seqs 16 \
-  --safetensors-load-strategy prefetch --disable-uvicorn-access-log 2>&1 | tee /workspace/serve-prod.log
+  --safetensors-load-strategy prefetch --disable-uvicorn-access-log \
+  --additional-config '{"decode_backend":"latency_specialized"}' 2>&1 | tee /workspace/serve-prod.log
 ```
 
 Startup:
 
-- About 10 minutes cold (weight load plus kernel JIT): MEASURED 9.9 min, run 23.
-- About 2.5 minutes when the caches are warm.
+- MEASURED 7.6 min from launch to ready on run 43 (B1, 2026-11-03: 00:10:36 → 00:18:11 in
+  `gemm/b-syn/serve.log`), including the CuTe DSL warm-up compiles.
+- The older stack took 9.9 min cold (run 23) and about 2.5 min warm.
 - The server is ready when `curl -sf localhost:8000/health` succeeds.
 
-**Check the paths are live** once the server has served a request:
+**Check the executor is live** once the server has started:
 
 <!-- recipe:verify -->
 ```bash
 LOG=$(ls -t /workspace/serve-*.log | head -1)
-echo "MHC_SM90 log lines: $(grep -c 'Lamport all-reduce fused with mHC' "$LOG")"      # >= 1
-echo "DECODE_TOPK log lines: $(grep -c 'candidate blocks via top_k_per_row_decode' "$LOG")"  # >= 1
-echo "draft-prep graph: $(grep -c 'Enabled DSpark post-forward graph (auto scope=True, prepare_next=True)' "$LOG")"  # >= 1
-echo "ATTN_LAYER ranks: $(grep -l attn_back_half /proc/[0-9]*/maps 2>/dev/null | wc -l)"     # 4
-echo "MOE_GEMM ranks: $(grep -l superinfer_moe_gemm /proc/[0-9]*/maps 2>/dev/null | wc -l)"  # 4
-echo "INDEX_LOGITS_NEXT_N6 log lines: $(grep -c 'SUPERINFER_INDEX_LOGITS_NEXT_N6: 6-row logits in use' "$LOG")"  # 4
+echo "executor log lines: $(grep -c 'specialized decode on, for FULL-graph decode steps of up to 192 rows' "$LOG")"  # >= 1
+echo "low-batch MoE log lines: $(grep -c 'low-batch MoE on 43 of 43 layers' "$LOG")"  # >= 1
 ```
 
-The first three log lines print once per server, on the first TP rank only. The next_n = 6 line prints once on each TP rank.
+Both lines print once per server, on the first TP rank (MEASURED run 43: 1 each).
 
 ## Client settings the numbers assume
 
 - **One request at a time.** Concurrency 1 is batch 1.
 - **No sampling parameters in the request.** The release ships no `generation_config.json`, so vLLM's defaults apply: temperature 1.0, top_p 1. Agentx requests carry none, and the real-trace load omits them.
 - **Temperature other than 0 or 1.0:**
-    - Such a request, or one with non-neutral top_p, top_k or min_p, needs logits processing, and the DSpark post-forward graph falls back to the eager path on every decode step.
-    - Output is still correct, but slower: 1.7–2.4% for a temperature of 0.6 (MODEL from the run 17 pair and the run 15 step time; AL at 0.6 is unmeasured).
-    - A graph variant for these requests is in progress (si-moe, `SUPERINFER_DSPARK_TEMPERATURE_GRAPH`). This recipe will be updated when it lands.
+    - Such a request, or one with non-neutral top_p, top_k, min_p or logprobs, needs logits processing. vllm#64893's post-forward graph then runs eagerly (`v1/worker/gpu/post_forward_cudagraph.py:264-265`); the decode executor itself still runs.
+    - Output is still correct, but slower. On the older stack this cost 1.7–2.4% at T=0.6 (MODEL, run 17 pair and run 15 step time); on this stack it is UNMEASURED.
+    - Porting our captured temperature variant (#60) onto that graph is lever 1 of `superinfer/docs/b-base.md`.
 - **Accuracy gates:** greedy (temperature 0), which keeps the graph.
 
 ## Benchmark: synthetic gate
@@ -306,7 +262,8 @@ The two gates:
 
 To compare a flag against the defaults, use `superinfer/bench/q1_gsm8k.sh` instead. It runs
 off / on / off arms and gates on the off-vs-off noise; `Q1_TASK=longctx` switches it to the
-long-context gate and `Q1_SPEC=1` turns on DSpark.
+long-context gate and `Q1_SPEC=1` turns on DSpark. It needs `VENV_PY=/workspace/b-venv/bin/python`,
+checks every arm logs the executor line, and `Q1_EXECUTOR=0` runs every arm on stock decode instead.
 
 ## Validation tolerances
 
@@ -315,27 +272,25 @@ applies them.
 
 | Check | Pass | Basis |
 | --- | --- | --- |
-| Synthetic gate p50 | ≥ 418.6 tok/s per user, i.e. 431.6 − 3% | Same node across runs 23/24/27/28: 430.0–431.6 (MEASURED). The 3% cross-node allowance is MODEL. |
+| Synthetic gate p50 | ≥ 580.8 tok/s per user, i.e. 598.8 − 3% (PROVISIONAL: one run) | Run 43 B1, 598.8 (MEASURED, one run). The 3% cross-node allowance is MODEL. |
 | Synthetic gate AL | 3.50–3.52 | synthetic sampler |
-| gsm8k, production server | ≥ 241 / 250 correct (0.964), ≤ 2 invalid | References 245–246 / 250. Allowance of 4 questions, twice the largest off-vs-off net difference seen (2, run 21). |
-| Long context, production server | ≥ 381 / 384 (0.992) overall, ≥ 94 / 96 at each length, ≤ 2 invalid | Reference 383 / 384 with 1 invalid |
-| Paths live | `ALIGN-NODE PASS`; every `SWITCH` True except `BACK_HALF`; the verify block at its expected counts | — |
+| gsm8k, production server | ≥ 241 / 250 correct (0.964), ≤ 2 invalid | Older-stack references 245–248 / 250. Allowance of 4 questions, twice the largest off-vs-off net difference seen (2, run 21). Run 44 grades this stack. |
+| Long context, production server | ≥ 381 / 384 (0.992) overall, ≥ 94 / 96 at each length, ≤ 2 invalid | Older-stack reference 383 / 384 with 1 invalid; run 44 grades this stack |
+| Paths live | `ALIGN-NODE PASS`; the verify block at its expected counts | — |
 
-On **H200 NVL**, which is not the recipe hardware:
-
-- the synthetic gate p50 is reported, not gated;
-- `MHC_SM90 log lines` is 0, which is expected when the server logs the multicast-unsupported warning;
-- `q1_gsm8k.sh` refuses its arms for the same reason (`mhc_all_reduce_log=0`);
-- the accuracy bounds apply unchanged (run 40: 248 / 250 and 383 / 384).
+**H200 NVL** (no multicast) is not supported: the server refuses to start (see [Requirements](#requirements)).
 
 ## Known limits
 
-- **Batch 1.** The kernels and the draft-prep graph are tuned for and measured at concurrency 1.
-    - The MoE kernels take calls of ≤ 8 tokens: one request's verify step at k=5 is 6 tokens.
-    - Larger batches fall back to Humming. Those paths are correct but not tuned here.
-    - The draft-prep graph needs ≤ 16 sequences. Multi-request throughput was never measured.
+- **Batch.** The executor runs FULL-graph decode steps of up to 192 rows. With
+  `--max-cudagraph-capture-size 64`, 11–16 requests have no FULL graph and run eagerly on stock
+  kernels without a log. Inside the executor, some stages have smaller row caps. Details are in
+  [b-base.md](b-base.md#limits).
+- **Long context.** The fused indexer's candidate select keeps at most 1024 entries in its
+  boundary bin, and has no refinement pass. This matters above 16K context with ≤ 8 requests,
+  and depends on the data. It is UNTESTED past the PR's 40K test. See
+  `superinfer/docs/b-base.md#limits`.
 - **Decode only.** Prefill and mixed prefill steps run stock vLLM paths, and TTFT is not part of any result above.
 - **Temperature:** see the client settings section above.
-- **Fixed model and shape.** Only DeepSeek-V4.1-Flash at revision 314113f8, TP4, DSpark k=5, and FULL decode CUDA graphs. Any other configuration silently drops the draft-prep graph (it logs a warning) or the kernel paths.
+- **Fixed model and shape.** Only DeepSeek-V4.1-Flash at revision 314113f8, TP4 without expert parallelism, DSpark k=5, and FULL decode CUDA graphs. Unsupported configurations raise at startup.
 - **Synthetic speed:** the synthetic gate measures speed only; correctness comes from the accuracy gates.
-- **NVLink multicast:** without NVSwitch (H200 NVL, PCIe), the fused all-reduce + mHC and FlashInfer's mnnvl all-reduce are off; see [Requirements](#requirements).

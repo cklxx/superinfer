@@ -11,6 +11,7 @@ from vllm.config.compilation import CUDAGraphMode
 from vllm.forward_context import BatchDescriptor, set_forward_context
 from vllm.logger import init_logger
 from vllm.triton_utils import tl, triton
+from vllm.utils.torch_utils import current_stream
 from vllm.v1.attention.backend import AttentionCGSupport
 from vllm.v1.attention.backends.utils import PAD_SLOT_ID
 from vllm.v1.kv_cache_interface import (
@@ -19,12 +20,16 @@ from vllm.v1.kv_cache_interface import (
 )
 from vllm.v1.worker.gpu.attn_utils import build_slot_mappings_by_layer
 from vllm.v1.worker.gpu.block_table import BlockTables
+from vllm.v1.worker.gpu.buffer_utils import _load_ptr
 from vllm.v1.worker.gpu.cp_utils import cp_local_slot
 from vllm.v1.worker.gpu.dp_utils import DPSyncState, dispatch_cg_and_sync_dp
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
 from vllm.v1.worker.gpu.model_states.interface import ModelState
 from vllm.v1.worker.gpu.spec_decode.dflash.cudagraph import DFlashCudaGraphManager
 from vllm.v1.worker.gpu.spec_decode.dflash.utils import load_dflash_model
+from vllm.v1.worker.gpu.spec_decode.eagle.eagle3_utils import (
+    get_eagle3_aux_layers_from_config,
+)
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
 from vllm.v1.worker.gpu.spec_decode.utils import get_parallel_drafting_token_id
 from vllm.v1.worker.utils import AttentionGroup
@@ -90,6 +95,20 @@ class DFlashSpeculator(DraftModelSpeculator):
             self.max_num_tokens, dtype=torch.int64, device=device
         )
 
+        # Fixed-address inputs of the FULL graph's context step: the target's aux
+        # hidden states and, for an anchor that reads them, the rejected counts.
+        self._aux_staging: torch.Tensor | None = None
+        self._num_rejected: torch.Tensor | None = None
+        aux_layers = get_eagle3_aux_layers_from_config(speculative_config)
+        cudagraph_mode = vllm_config.compilation_config.cudagraph_mode
+        if aux_layers and cudagraph_mode.decode_mode() == CUDAGraphMode.FULL:
+            self._aux_staging = torch.zeros(
+                self._num_graph_context_tokens(self.max_num_reqs),
+                len(aux_layers) * vllm_config.model_config.get_hidden_size(),
+                dtype=self.dtype,
+                device=device,
+            )
+
         # Per-mask-token sampling buffers. Flattened from (num_reqs, num_spec_tokens).
         max_num_sampled_tokens = self.max_num_reqs * self.num_speculative_steps
         self.sample_indices = torch.zeros(
@@ -112,6 +131,11 @@ class DFlashSpeculator(DraftModelSpeculator):
 
         self.query_cudagraph_manager: DFlashCudaGraphManager | None = None
         self.draft_kv_cache_group_id: int = -1
+        # Set when prepare_draft_inputs already ran for the next propose.
+        self.inputs_prepared = False
+        # See init_context_side_stream.
+        self.context_side_stream: torch.cuda.Stream | None = None
+        self._context_kv: torch.Tensor | None = None
 
     @property
     def attn_vllm_config(self) -> VllmConfig:
@@ -173,10 +197,63 @@ class DFlashSpeculator(DraftModelSpeculator):
     def _prepare_graph_forward(
         self, num_reqs: int, attn_metadata: dict[str, Any] | None
     ) -> None:
-        self._precompute_context_kv(0, self._num_graph_context_tokens(num_reqs))
+        """The FULL graph's context step: combine the staged target hidden
+        states, publish the context anchor and store the context K/V. With a
+        context side stream, prepare_draft_inputs did the first two, and the
+        graph inserts the context-KV buffer if there is one."""
+        num_context = self._num_graph_context_tokens(num_reqs)
+        projected = None
+        if self.context_side_stream is None:
+            if self._aux_staging is not None:
+                self.hidden_states[:num_context].copy_(
+                    self.model.combine_hidden_states(self._aux_staging[:num_context])
+                )
+            self.prepare_context_anchor(
+                num_reqs, self.target_input_buffers.query_start_loc, self._num_rejected
+            )
+        elif self._context_kv is not None:
+            projected = self._context_kv[:, :num_context]
+        self._precompute_context_kv(0, num_context, projected=projected)
         # Recorded in the FULL graph so replays skip the eager metadata build.
         if attn_metadata is not None and self.supports_decode_metadata_update:
             self._update_draft_decode_metadata(attn_metadata, num_reqs)
+
+    def _prepare_graph_replay(
+        self,
+        input_batch: InputBatch,
+        num_graph_reqs: int,
+        last_hidden_states: torch.Tensor,
+        aux_hidden_states: list[torch.Tensor] | None,
+        num_rejected: torch.Tensor,
+        dummy_run: bool,
+        inputs_prepared: bool,
+    ) -> None:
+        """Eager work before a FULL replay: stage the inputs _prepare_graph_forward
+        reads and store the context rows past the graph's num_context rows."""
+        num_reqs = input_batch.num_reqs
+        num_target_tokens = input_batch.num_tokens
+        num_context = self._num_graph_context_tokens(num_graph_reqs)
+        if self.context_side_stream is None:
+            self._store_hidden_states(
+                num_target_tokens, last_hidden_states, aux_hidden_states, num_context
+            )
+            if self._num_rejected is not None:
+                self._num_rejected[:num_reqs].copy_(num_rejected[:num_reqs])
+        elif self._context_kv is not None and not inputs_prepared:
+            # The graph inserts from the buffer, which only a prepared step
+            # has filled.
+            self._project_context_kv(min(num_target_tokens, num_context))
+        if dummy_run:
+            # Dummy block tables are placeholders: write no context K/V.
+            self._context_slot_mappings[:, :num_context].fill_(PAD_SLOT_ID)
+        elif num_target_tokens <= num_context:
+            # Rows past the batch keep stale positions but write no K/V.
+            self._context_slot_mappings[:, num_target_tokens:num_context].fill_(
+                PAD_SLOT_ID
+            )
+        else:
+            # Prefill context beyond the graph's rows is stored before replay.
+            self._precompute_context_kv(num_context, num_target_tokens)
 
     def load_draft_model(
         self,
@@ -219,6 +296,9 @@ class DFlashSpeculator(DraftModelSpeculator):
         ]
         assert self.draft_kv_cache_group_ids, "No draft attention groups found."
         self.draft_kv_cache_group_id = self.draft_kv_cache_group_ids[0]
+        self._draft_group_ids = torch.tensor(
+            self.draft_kv_cache_group_ids, dtype=torch.int32, device=self.device
+        )
 
         # Per-group context slot buffers for the precompute (one row per group).
         self._context_slot_mappings = torch.zeros(
@@ -271,6 +351,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             num_tokens_across_dp=num_tokens_across_dp,
             slot_mapping=slot_mappings,
             batch_descriptor=batch_descriptor,
+            is_padding=self.input_buffers.is_padding[:num_tokens],
         ):
             last_hidden_states = self.model(
                 input_ids=self.input_buffers.input_ids[:num_tokens],
@@ -307,6 +388,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             self.seeds,
             self.sample_col[:num_sample],
             self.draft_logits,
+            num_steps=self.num_speculative_steps,
         )
         self.draft_tokens[:num_reqs] = draft_tokens.view(
             num_reqs, self.num_speculative_steps
@@ -317,7 +399,11 @@ class DFlashSpeculator(DraftModelSpeculator):
         return min(num_reqs * (self.num_speculative_steps + 1), self.max_num_tokens)
 
     def _precompute_context_kv(
-        self, start: int, end: int, dummy_run: bool = False
+        self,
+        start: int,
+        end: int,
+        dummy_run: bool = False,
+        projected: torch.Tensor | None = None,
     ) -> None:
         if dummy_run:
             context_slots: torch.Tensor | list[torch.Tensor | None] | None = None
@@ -328,16 +414,173 @@ class DFlashSpeculator(DraftModelSpeculator):
             ]
         else:
             context_slots = self._context_slot_mappings[0][start:end]
+        if projected is not None:
+            self.model.store_projected_context_kv(
+                projected, self.context_positions[start:end], context_slots
+            )
+            return
         self.model.precompute_and_store_context_kv(
             self.hidden_states[start:end],
             self.context_positions[start:end],
             context_slots,
         )
 
-    def prepare_context_anchor(
-        self, input_batch: InputBatch, num_rejected: torch.Tensor
+    def _store_hidden_states(
+        self,
+        num_tokens: int,
+        last_hidden_states: torch.Tensor,
+        aux_hidden_states: list[torch.Tensor] | None,
+        num_graph_tokens: int = 0,
     ) -> None:
-        """Publish context features required by a draft's candidate head."""
+        # A FULL graph combines its first num_graph_tokens rows from the staged
+        # aux hidden states; the remaining rows are combined here.
+        start = 0
+        if num_graph_tokens and self._aux_staging is not None:
+            assert aux_hidden_states
+            start = min(num_tokens, num_graph_tokens)
+            torch.cat(
+                [h[:start] for h in aux_hidden_states],
+                dim=-1,
+                out=self._aux_staging[:start],
+            )
+        if start == num_tokens:
+            return
+        if aux_hidden_states:
+            hidden_states = self.model.combine_hidden_states(
+                torch.cat([h[start:num_tokens] for h in aux_hidden_states], dim=-1)
+            )
+        else:
+            hidden_states = last_hidden_states[start:num_tokens]
+        self.hidden_states[start:num_tokens].copy_(hidden_states)
+
+    def prepare_context_anchor(
+        self,
+        num_reqs: int,
+        query_start_loc: torch.Tensor,
+        num_rejected: torch.Tensor | None,
+    ) -> None:
+        """Publish context features required by a draft's candidate head. Runs
+        inside the FULL graph, so it must not sync with the host."""
+
+    def init_context_side_stream(self) -> None:
+        """Let ``fork_target_context`` run the draft context work that reads
+        only the target hidden states on a side stream. If the model can
+        project its context KV ahead of the insert, that projection goes there
+        too, into a buffer the FULL draft graphs insert from. Call it before
+        ``capture``: from then on ``prepare_draft_inputs`` stores the hidden
+        states and publishes the context anchor, so the FULL graphs do not."""
+        self.context_side_stream = torch.cuda.Stream()
+        self._aux_staging = None
+        context_kv_shape = getattr(self.model, "context_kv_shape", None)
+        if context_kv_shape is not None:
+            num_layers, head_dim = context_kv_shape()
+            self._context_kv = torch.zeros(
+                num_layers,
+                self._num_graph_context_tokens(self.max_num_reqs),
+                head_dim,
+                dtype=self.hidden_states.dtype,
+                device=self.device,
+            )
+
+    def _project_context_kv(self, num_rows: int) -> None:
+        assert self._context_kv is not None
+        num_rows = min(num_rows, self._context_kv.shape[1])
+        if num_rows > 0:
+            self.model.project_context_kv(
+                self.hidden_states[:num_rows], self._context_kv[:, :num_rows]
+            )
+
+    def fork_target_context(
+        self,
+        input_batch: InputBatch,
+        last_hidden_states: torch.Tensor,
+        aux_hidden_states: list[torch.Tensor] | None,
+    ) -> None:
+        """Start the target-only draft context work on the side stream, after
+        the work queued so far; ``prepare_draft_inputs(context_forked=True)``
+        joins it. Until then the caller must not touch the speculator's hidden
+        states or context-KV buffer."""
+        stream = self.context_side_stream
+        assert stream is not None
+        stream.wait_stream(current_stream())
+        with torch.cuda.stream(stream):
+            self._store_hidden_states(
+                input_batch.num_tokens, last_hidden_states, aux_hidden_states
+            )
+            if self._context_kv is not None:
+                self._project_context_kv(input_batch.num_tokens)
+
+    def prepare_draft_inputs(
+        self,
+        input_batch: InputBatch,
+        last_hidden_states: torch.Tensor,
+        aux_hidden_states: list[torch.Tensor] | None,
+        num_sampled: torch.Tensor,
+        num_rejected: torch.Tensor,
+        last_sampled: torch.Tensor,
+        next_prefill_tokens: torch.Tensor,
+        temperature: torch.Tensor,
+        seeds: torch.Tensor,
+        dummy_run: bool = False,
+        context_forked: bool = False,
+        num_reqs: int | None = None,
+    ) -> None:
+        """The device work of ``propose`` before its host-side dispatch. A
+        caller that runs it ahead (e.g. in a CUDA graph) sets
+        ``inputs_prepared`` for the next ``propose``. With a context side
+        stream it also stores the target hidden states (unless
+        ``fork_target_context`` did) and publishes the context anchor.
+        ``num_reqs`` limits the inputs to the first requests (a DP dummy run)."""
+        side_stream = self.context_side_stream is not None
+        if side_stream and not context_forked:
+            self._store_hidden_states(
+                input_batch.num_tokens, last_hidden_states, aux_hidden_states
+            )
+        if self.pcp_manager is not None and not dummy_run:
+            self.block_tables.gather_block_tables(
+                input_batch.idx_mapping, num_reqs_padded=input_batch.num_reqs
+            )
+
+        # The query slot mappings are written into the shared BlockTables
+        # slot_mappings, whose address the captured CUDA graph reads at replay.
+        assert self.draft_kv_cache_group_id >= 0
+        prepare_dflash_inputs(
+            self.input_buffers,
+            self.context_positions,
+            self._context_slot_mappings,
+            self.sample_indices,
+            self.sample_pos,
+            self.sample_idx_mapping,
+            self.temperature,
+            self.seeds,
+            input_batch,
+            num_sampled,
+            num_rejected,
+            last_sampled,
+            next_prefill_tokens,
+            temperature,
+            seeds,
+            self.block_tables,
+            self._draft_group_ids,
+            self.dcp_size,
+            self.parallel_drafting_token_id,
+            self.num_query_per_req,
+            self.num_speculative_steps,
+            self.max_num_reqs,
+            self.max_num_tokens,
+            self.max_model_len,
+            self.sample_from_anchor,
+            num_reqs,
+        )
+        if context_forked:
+            assert self.context_side_stream is not None
+            current_stream().wait_stream(self.context_side_stream)
+        if side_stream:
+            self.prepare_context_anchor(
+                input_batch.num_reqs if num_reqs is None else num_reqs,
+                input_batch.query_start_loc,
+                num_rejected,
+            )
 
     @torch.inference_mode()
     def propose(
@@ -370,30 +613,31 @@ class DFlashSpeculator(DraftModelSpeculator):
         post_forward_attn_metadata: dict[str, Any] | None = None,
     ) -> torch.Tensor:
         num_reqs = input_batch.num_reqs
+        if dummy_run and dp_sync_state is not None:
+            num_reqs = min(num_reqs, dp_sync_state.num_reqs)
         num_target_tokens = input_batch.num_tokens
         num_query_tokens = num_reqs * self.num_query_per_req
         max_seq_len = input_batch.seq_lens_cpu_upper_bound[:num_reqs].max().item()
         self.draft_max_seq_len = min(
             max_seq_len + self.num_query_per_req, self.max_model_len
         )
+        inputs_prepared = self.inputs_prepared
+        self.inputs_prepared = False
 
         # NOTE: To avoid CPU-GPU synchronization without CPU knowing the
         # number of rejected tokens, we maintain the size of input_ids and
         # hidden_states the same as the target model's. This means, we pad each
         # request's query length to include any rejected positions.
-        if aux_hidden_states:
-            hidden_states = self.model.combine_hidden_states(
-                torch.cat(aux_hidden_states, dim=-1)
-            )
-        else:
-            hidden_states = last_hidden_states
-        self.hidden_states[:num_target_tokens].copy_(hidden_states[:num_target_tokens])
-        self.prepare_context_anchor(input_batch, num_rejected)
-
         if dummy_run and skip_attn_for_dummy_run:
             # Memory profiling path: block_tables / kv_cache_config are not initialized.
             # Since DFlash needs to build its own attention metadata, we must skip the
             # preparation in this path and run a minimal forward pass.
+            self._store_hidden_states(
+                num_target_tokens, last_hidden_states, aux_hidden_states
+            )
+            self.prepare_context_anchor(
+                num_reqs, input_batch.query_start_loc, num_rejected
+            )
             self.model.precompute_and_store_context_kv(
                 self.hidden_states[:num_target_tokens],
                 self.context_positions[:num_target_tokens],
@@ -411,50 +655,35 @@ class DFlashSpeculator(DraftModelSpeculator):
             )
             return self.draft_tokens[:num_reqs]
 
-        if self.pcp_manager is not None and not dummy_run:
-            self.block_tables.gather_block_tables(
-                input_batch.idx_mapping, num_reqs_padded=num_reqs
-            )
-
-        # The query slot mapping is written into the shared BlockTables slot_mappings.
-        # That buffer's address is what the captured CUDA graph reads from at replay.
-        assert self.draft_kv_cache_group_id >= 0
-        # Support multiple draft KV cache groups by preparing inputs once for each
-        for i, gid in enumerate(self.draft_kv_cache_group_ids):
-            prepare_dflash_inputs(
-                self.input_buffers,
-                self.block_tables.slot_mappings[gid],
-                self.context_positions,
-                self._context_slot_mappings[i],
-                self.sample_indices,
-                self.sample_pos,
-                self.sample_idx_mapping,
-                self.temperature,
-                self.seeds,
+        if not inputs_prepared:
+            self.prepare_draft_inputs(
                 input_batch,
+                last_hidden_states,
+                aux_hidden_states,
                 num_sampled,
                 num_rejected,
                 last_sampled,
                 next_prefill_tokens,
                 temperature,
                 seeds,
-                self.block_tables.input_block_tables[gid],
-                self.block_tables.block_sizes[gid],
-                self.block_tables.cp_rank,
-                self.dcp_size,
-                self.block_tables.cp_interleave,
-                self.parallel_drafting_token_id,
-                self.num_query_per_req,
-                self.num_speculative_steps,
-                self.max_num_reqs,
-                self.max_num_tokens,
-                self.max_model_len,
-                self.sample_from_anchor,
+                dummy_run,
+                num_reqs=num_reqs,
             )
+
+        if num_speculative_tokens == 0:
+            # No drafts are needed: store the context K/V to keep the drafter in
+            # sync, and skip the query pass.
+            self._store_hidden_states(
+                num_target_tokens, last_hidden_states, aux_hidden_states
+            )
+            self._precompute_context_kv(0, num_target_tokens, dummy_run)
+            return self.draft_tokens[:num_reqs]
 
         batch_sync, num_batch_tokens = (
             self._build_uniform_batch_dp_sync(
-                dp_sync_state, num_reqs, self.num_query_per_req
+                dp_sync_state,
+                num_reqs,
+                self.num_query_per_req,
             )
             if dp_sync_state is not None
             else (None, num_query_tokens)
@@ -476,21 +705,24 @@ class DFlashSpeculator(DraftModelSpeculator):
         )
 
         if batch_desc.cg_mode == CUDAGraphMode.FULL:
-            # The graph stores the first num_context context rows.
             assert batch_desc.num_reqs is not None
-            num_context = self._num_graph_context_tokens(batch_desc.num_reqs)
-            if dummy_run:
-                # Dummy block tables are placeholders: write no context K/V.
-                self._context_slot_mappings[:, :num_context].fill_(PAD_SLOT_ID)
-            elif num_target_tokens <= num_context:
-                # Rows past the batch keep stale positions but write no K/V.
-                self._context_slot_mappings[:, num_target_tokens:num_context].fill_(
-                    PAD_SLOT_ID
-                )
-            else:
-                # Prefill context beyond the graph's rows is stored before replay.
-                self._precompute_context_kv(num_context, num_target_tokens)
+            self._prepare_graph_replay(
+                input_batch,
+                batch_desc.num_reqs,
+                last_hidden_states,
+                aux_hidden_states,
+                num_rejected,
+                dummy_run,
+                inputs_prepared,
+            )
         else:
+            if self.context_side_stream is None:
+                self._store_hidden_states(
+                    num_target_tokens, last_hidden_states, aux_hidden_states
+                )
+                self.prepare_context_anchor(
+                    num_reqs, input_batch.query_start_loc, num_rejected
+                )
             self._precompute_context_kv(0, num_target_tokens, dummy_run)
 
         is_full_cudagraph = batch_desc.cg_mode == CUDAGraphMode.FULL
@@ -543,11 +775,16 @@ def _prepare_dflash_inputs_kernel(
     # Outputs
     out_input_ids_ptr,
     out_query_positions_ptr,
+    out_is_padding_ptr,
     out_query_start_loc_ptr,
     out_seq_lens_ptr,
-    out_query_slot_mapping_ptr,
+    # [num_kv_cache_groups, max_num_tokens]
+    out_query_slot_mappings_ptr,
+    query_slot_mappings_stride,
     out_context_positions_ptr,
-    out_context_slot_mapping_ptr,
+    # [num_draft_groups, max_num_tokens]
+    out_context_slot_mappings_ptr,
+    context_slot_mappings_stride,
     out_sample_indices_ptr,
     out_sample_pos_ptr,
     out_sample_idx_mapping_ptr,
@@ -564,12 +801,14 @@ def _prepare_dflash_inputs_kernel(
     # Sampling params
     temperature_ptr,
     seeds_ptr,
-    # Block table for slot mapping lookup.
-    block_table_ptr,
-    block_table_stride,
+    # [num_draft_groups] KV-cache group of each draft group, and the
+    # [num_kv_cache_groups] block-table addresses, row strides and block sizes.
+    draft_group_ids_ptr,
+    block_table_ptrs,
+    block_table_strides,
+    block_sizes_ptr,
     # Scalars
     parallel_drafting_token_id,
-    block_size,
     num_query_per_req,
     num_speculative_steps,
     max_num_reqs,
@@ -581,11 +820,27 @@ def _prepare_dflash_inputs_kernel(
     CP_SIZE: tl.constexpr,
     CP_INTERLEAVE: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
+    PAD_BLOCK_SIZE: tl.constexpr,
 ):
     req_idx = tl.program_id(0)
     block_idx = tl.program_id(1)
+    # Each draft KV-cache group writes its own query and context slot mappings;
+    # the first one also writes the outputs every group shares.
+    draft_group = tl.program_id(2)
+    is_first_group = draft_group == 0
     num_reqs = tl.num_programs(0)
     req_state_idx = tl.load(idx_mapping_ptr + req_idx)
+
+    group_id = tl.load(draft_group_ids_ptr + draft_group)
+    block_table_ptr = _load_ptr(block_table_ptrs + group_id, tl.int32)
+    block_table_stride = tl.load(block_table_strides + group_id)
+    block_size = tl.load(block_sizes_ptr + group_id)
+    out_query_slot_mapping_ptr = (
+        out_query_slot_mappings_ptr + group_id * query_slot_mappings_stride
+    )
+    out_context_slot_mapping_ptr = (
+        out_context_slot_mappings_ptr + draft_group * context_slot_mappings_stride
+    )
 
     ctx_start = tl.load(target_query_start_loc_ptr + req_idx)
     ctx_end = tl.load(target_query_start_loc_ptr + req_idx + 1)
@@ -638,14 +893,11 @@ def _prepare_dflash_inputs_kernel(
     # PAD_SLOT_ID. That is intentional — those rows write no KV and their
     # positions are never consumed, but the span must stay fully initialized so
     # a replayed graph cannot observe a stale value from an earlier batch.
-    tl.store(out_context_positions_ptr + ctx_start + j, ctx_pos, mask=is_ctx)
     tl.store(out_context_slot_mapping_ptr + ctx_start + j, ctx_slot, mask=is_ctx)
 
     # --- Query positions / input_ids / slots ---
     query_pos = last_valid_pos + 1 + query_off
     query_idx = query_base + query_off
-    is_bonus = is_query & (query_off == 0)
-    input_id = tl.where(is_bonus, bonus_token, parallel_drafting_token_id)
 
     q_block_num = query_pos // (block_size * CP_SIZE)
     q_block_num = tl.minimum(q_block_num, block_table_stride - 1)
@@ -671,78 +923,91 @@ def _prepare_dflash_inputs_kernel(
         local_q_slot,
         PAD_SLOT_ID,
     )
-
-    tl.store(out_input_ids_ptr + query_idx, input_id, mask=is_query)
-    clamped_query_pos = tl.minimum(query_pos, max_model_len - 1)
-    tl.store(out_query_positions_ptr + query_idx, clamped_query_pos, mask=is_query)
     tl.store(out_query_slot_mapping_ptr + query_idx, q_slot, mask=is_query)
 
-    # --- Sample indices / positions / idx_mapping ---
-    # When SAMPLE_FROM_ANCHOR (DSpark), so we sample at EVERY query position
-    # and each position k predicts the NEXT token (sampled position = query_pos + 1).
-    # Otherwise (DFlash default) the anchor is the bonus token and only the mask tokens
-    # at offsets > 0 are sampled from, each AT its own position.
-    sample_off = 0 if SAMPLE_FROM_ANCHOR else 1
-    is_sample = is_query & (query_off >= sample_off)
-    sample_idx = req_idx * num_speculative_steps + (query_off - sample_off)
-    sample_pos = query_pos + 1 if SAMPLE_FROM_ANCHOR else query_pos
-    tl.store(out_sample_indices_ptr + sample_idx, query_idx, mask=is_sample)
-    tl.store(out_sample_pos_ptr + sample_idx, sample_pos, mask=is_sample)
-    tl.store(out_sample_idx_mapping_ptr + sample_idx, req_state_idx, mask=is_sample)
+    if is_first_group:
+        tl.store(out_context_positions_ptr + ctx_start + j, ctx_pos, mask=is_ctx)
+        is_bonus = is_query & (query_off == 0)
+        input_id = tl.where(is_bonus, bonus_token, parallel_drafting_token_id)
+        tl.store(out_input_ids_ptr + query_idx, input_id, mask=is_query)
+        tl.store(out_is_padding_ptr + query_idx, False, mask=is_query)
+        clamped_query_pos = tl.minimum(query_pos, max_model_len - 1)
+        tl.store(out_query_positions_ptr + query_idx, clamped_query_pos, mask=is_query)
+
+        # --- Sample indices / positions / idx_mapping ---
+        # When SAMPLE_FROM_ANCHOR (DSpark), so we sample at EVERY query position
+        # and each position k predicts the NEXT token (sampled position =
+        # query_pos + 1). Otherwise (DFlash default) the anchor is the bonus
+        # token and only the mask tokens at offsets > 0 are sampled from, each
+        # AT its own position.
+        sample_off = 0 if SAMPLE_FROM_ANCHOR else 1
+        is_sample = is_query & (query_off >= sample_off)
+        sample_idx = req_idx * num_speculative_steps + (query_off - sample_off)
+        sample_pos = query_pos + 1 if SAMPLE_FROM_ANCHOR else query_pos
+        tl.store(out_sample_indices_ptr + sample_idx, query_idx, mask=is_sample)
+        tl.store(out_sample_pos_ptr + sample_idx, sample_pos, mask=is_sample)
+        tl.store(out_sample_idx_mapping_ptr + sample_idx, req_state_idx, mask=is_sample)
 
     if block_idx == 0:
-        tl.store(out_query_start_loc_ptr + req_idx, query_base)
-        # seq_lens is the absolute sequence length the draft attention
-        # reads up to (context + query), not just the count of accepted
-        # tokens this step.
-        tl.store(
-            out_seq_lens_ptr + req_idx,
-            tl.minimum(last_valid_pos + 1 + num_query_per_req, max_model_len),
-        )
-        # Copy sampling state.
-        tl.store(
-            out_temperature_ptr + req_state_idx,
-            tl.load(temperature_ptr + req_state_idx),
-        )
-        tl.store(out_seeds_ptr + req_state_idx, tl.load(seeds_ptr + req_state_idx))
+        if is_first_group:
+            tl.store(out_query_start_loc_ptr + req_idx, query_base)
+            # seq_lens is the absolute sequence length the draft attention
+            # reads up to (context + query), not just the count of accepted
+            # tokens this step.
+            tl.store(
+                out_seq_lens_ptr + req_idx,
+                tl.minimum(last_valid_pos + 1 + num_query_per_req, max_model_len),
+            )
+            # Copy sampling state.
+            tl.store(
+                out_temperature_ptr + req_state_idx,
+                tl.load(temperature_ptr + req_state_idx),
+            )
+            tl.store(out_seeds_ptr + req_state_idx, tl.load(seeds_ptr + req_state_idx))
         if req_idx == num_reqs - 1:
-            # Pad per-request buffers to max_num_reqs for CUDA graph safety.
-            last_query_end = num_reqs * num_query_per_req
-            for i in range(num_reqs, max_num_reqs + 1, BLOCK_SIZE):
-                block = i + tl.arange(0, BLOCK_SIZE)
-                mask = block < max_num_reqs + 1
-                tl.store(out_query_start_loc_ptr + block, last_query_end, mask=mask)
-            for i in range(num_reqs, max_num_reqs, BLOCK_SIZE):
-                block = i + tl.arange(0, BLOCK_SIZE)
-                mask = block < max_num_reqs
-                tl.store(out_seq_lens_ptr + block, 0, mask=mask)
-            # Padded sample slots point at query index 0 (a valid row in
-            # last_hidden_states) so CG replay never reads OOB. Padded
-            # sample idx mappings point to -1, which is ignored during
-            # sampling to prevent writing stale values to draft logits.
-            pad_start = num_reqs * num_speculative_steps
-            pad_end = max_num_reqs * num_speculative_steps
-            for i in range(pad_start, pad_end, BLOCK_SIZE):
-                block = i + tl.arange(0, BLOCK_SIZE)
-                mask = block < pad_end
-                tl.store(out_sample_indices_ptr + block, 0, mask=mask)
-                tl.store(out_sample_pos_ptr + block, 0, mask=mask)
-                tl.store(out_sample_idx_mapping_ptr + block, -1, mask=mask)
+            q_pad_start = num_reqs * num_query_per_req
+            if is_first_group:
+                # Pad per-request buffers to max_num_reqs for CUDA graph safety.
+                for i in range(num_reqs, max_num_reqs + 1, PAD_BLOCK_SIZE):
+                    block = i + tl.arange(0, PAD_BLOCK_SIZE)
+                    mask = block < max_num_reqs + 1
+                    tl.store(out_query_start_loc_ptr + block, q_pad_start, mask=mask)
+                for i in range(num_reqs, max_num_reqs, PAD_BLOCK_SIZE):
+                    block = i + tl.arange(0, PAD_BLOCK_SIZE)
+                    mask = block < max_num_reqs
+                    tl.store(out_seq_lens_ptr + block, 0, mask=mask)
+                # Padded sample slots point at query index 0 (a valid row in
+                # last_hidden_states) so CG replay never reads OOB. Padded
+                # sample idx mappings point to -1, which is ignored during
+                # sampling to prevent writing stale values to draft logits.
+                pad_start = num_reqs * num_speculative_steps
+                pad_end = max_num_reqs * num_speculative_steps
+                for i in range(pad_start, pad_end, PAD_BLOCK_SIZE):
+                    block = i + tl.arange(0, PAD_BLOCK_SIZE)
+                    mask = block < pad_end
+                    tl.store(out_sample_indices_ptr + block, 0, mask=mask)
+                    tl.store(out_sample_pos_ptr + block, 0, mask=mask)
+                    tl.store(out_sample_idx_mapping_ptr + block, -1, mask=mask)
+                for i in range(q_pad_start, max_num_tokens, PAD_BLOCK_SIZE):
+                    block = i + tl.arange(0, PAD_BLOCK_SIZE)
+                    mask = block < max_num_tokens
+                    tl.store(out_input_ids_ptr + block, 0, mask=mask)
+                    tl.store(out_query_positions_ptr + block, 0, mask=mask)
+                    tl.store(out_is_padding_ptr + block, True, mask=mask)
             # Pad query slot mappings past num_query_tokens with PAD so the
             # captured CG sees PAD slots (no K/V write) for replay sizes
             # larger than the current request count.
-            q_pad_start = num_reqs * num_query_per_req
-            for i in range(q_pad_start, max_num_tokens, BLOCK_SIZE):
-                block = i + tl.arange(0, BLOCK_SIZE)
+            for i in range(q_pad_start, max_num_tokens, PAD_BLOCK_SIZE):
+                block = i + tl.arange(0, PAD_BLOCK_SIZE)
                 mask = block < max_num_tokens
                 tl.store(out_query_slot_mapping_ptr + block, PAD_SLOT_ID, mask=mask)
 
 
 def prepare_dflash_inputs(
     input_buffers: InputBuffers,
-    query_slot_mapping: torch.Tensor,
     context_positions: torch.Tensor,
-    context_slot_mapping: torch.Tensor,
+    # [num_draft_groups, max_num_tokens]
+    context_slot_mappings: torch.Tensor,
     sample_indices: torch.Tensor,
     sample_pos: torch.Tensor,
     sample_idx_mapping: torch.Tensor,
@@ -761,12 +1026,10 @@ def prepare_dflash_inputs(
     input_temperature: torch.Tensor,
     # [max_num_reqs]
     input_seeds: torch.Tensor,
-    # [max_num_reqs, max_num_blocks]
-    block_table: torch.Tensor,
-    block_size: int,
-    cp_rank: int,
+    block_tables: BlockTables,
+    # [num_draft_groups] int32 KV-cache group ids
+    draft_group_ids: torch.Tensor,
     cp_size: int,
-    cp_interleave: int,
     parallel_drafting_token_id: int,
     num_query_per_req: int,
     num_speculative_steps: int,
@@ -774,23 +1037,38 @@ def prepare_dflash_inputs(
     max_num_tokens: int,
     max_model_len: int,
     sample_from_anchor: bool = False,
+    num_reqs_override: int | None = None,
 ) -> None:
-    num_reqs = input_batch.num_reqs
+    """Write the draft step's query, context and sampling inputs in one launch.
+
+    Draft group ``i`` writes its query slot mapping into
+    ``block_tables.slot_mappings[draft_group_ids[i]]`` and its context slot
+    mapping into ``context_slot_mappings[i]``.
+    """
+    num_reqs = input_batch.num_reqs if num_reqs_override is None else num_reqs_override
+    assert num_reqs <= input_batch.num_reqs
     assert num_reqs > 0
+    query_slot_mappings = block_tables.slot_mappings
+    assert query_slot_mappings.stride(1) == 1
+    assert context_slot_mappings.stride(1) == 1
     # Cover the longest possible per-request span (ctx + query). Use the max
     # per-request query length, not the total token count across the batch.
-    max_target_query_len = int(input_batch.num_scheduled_tokens.max())
+    max_target_query_len = int(input_batch.num_scheduled_tokens[:num_reqs].max())
     max_tokens_per_req = max_target_query_len + num_query_per_req
     BLOCK_SIZE = min(256, triton.next_power_of_2(max(1, max_tokens_per_req)))
     num_blocks = triton.cdiv(max_tokens_per_req, BLOCK_SIZE)
-    _prepare_dflash_inputs_kernel[(num_reqs, num_blocks)](
+    grid = (num_reqs, num_blocks, draft_group_ids.shape[0])
+    _prepare_dflash_inputs_kernel[grid](
         input_buffers.input_ids,
         input_buffers.positions,
+        input_buffers.is_padding,
         input_buffers.query_start_loc,
         input_buffers.seq_lens,
-        query_slot_mapping,
+        query_slot_mappings,
+        query_slot_mappings.stride(0),
         context_positions,
-        context_slot_mapping,
+        context_slot_mappings,
+        context_slot_mappings.stride(0),
         sample_indices,
         sample_pos,
         sample_idx_mapping,
@@ -805,19 +1083,21 @@ def prepare_dflash_inputs(
         num_rejected,
         input_temperature,
         input_seeds,
-        block_table,
-        block_table.stride(0),
+        draft_group_ids,
+        block_tables.input_block_table_ptrs,
+        block_tables.block_table_strides,
+        block_tables.block_sizes_tensor,
         parallel_drafting_token_id,
-        block_size,
         num_query_per_req,
         num_speculative_steps,
         max_num_reqs,
         max_num_tokens,
         max_model_len,
-        cp_rank,
+        block_tables.cp_rank,
         SAMPLE_FROM_ANCHOR=sample_from_anchor,
         PAD_SLOT_ID=PAD_SLOT_ID,
         CP_SIZE=cp_size,
-        CP_INTERLEAVE=cp_interleave,
+        CP_INTERLEAVE=block_tables.cp_interleave,
         BLOCK_SIZE=BLOCK_SIZE,
+        PAD_BLOCK_SIZE=1024,
     )

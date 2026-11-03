@@ -8,6 +8,7 @@ the schedule metadata was sized for the matching slot count.
 """
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -113,7 +114,7 @@ def test_next_n6_off_switch_and_off_sm90(monkeypatch, env, family):
     monkeypatch.setattr(
         current_platform, "is_device_capability", lambda cap: cap // 10 == family
     )
-    assert indexer._next_n6_module() is None
+    assert indexer._next_n6_module(SimpleNamespace(additional_config={})) is None
 
 
 def test_next_n6_header_pin(tmp_path):

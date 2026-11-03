@@ -19,7 +19,8 @@ from vllm.model_executor.warmup.jit_warmup_triton_helper import (
     triton_scalar_specialization_rep,
 )
 from vllm.platforms import current_platform
-from vllm.superinfer_flags import flag
+from vllm.superinfer_flags import flag, stands_down
+from vllm.transformers_utils.deepseek_v4_utils import get_compress_ratios
 from vllm.triton_utils import tl, triton
 from vllm.utils.deep_gemm import (
     get_paged_mqa_logits_metadata,
@@ -70,13 +71,16 @@ def dsa_indexer_uses_fp4(vllm_config: VllmConfig) -> bool:
         from vllm._aiter_ops import rocm_aiter_ops
         from vllm.platforms.rocm import get_cdna_version
 
-        # Only DeepSeek-V4.1 is wired to the ROCm MXFP4 cache; other DSA models
-        # would silently keep their FP8 one.
+        # Only DeepSeek-V4 and V4.1 are wired to the ROCm MXFP4 cache; other
+        # DSA models would silently keep their FP8 one.
         model_config = vllm_config.model_config
-        if model_config is None or model_config.hf_config.model_type != "deepseek_v41":
+        if model_config is None or model_config.hf_config.model_type not in (
+            "deepseek_v4",
+            "deepseek_v41",
+        ):
             raise ValueError(
                 "indexer_kv_dtype='mxfp4' on ROCm is only supported for "
-                "DeepSeek-V4.1-Flash."
+                "DeepSeek-V4 and DeepSeek-V4.1."
             )
         if get_cdna_version() != 4:
             raise ValueError(
@@ -205,19 +209,16 @@ class PrepareUniformDecodeKernel(
         )
 
 
-# Below this many rows per rank, stay replicated (TP4 engages at 64K rows).
-MIN_TP_SHARD_ROWS_PER_RANK = 16_384
-
-
 def balanced_prefill_row_shard(
     seq_lens_cpu: torch.Tensor,
     query_lens_cpu: torch.Tensor,
     compress_ratio: int,
     tp_size: int,
+    min_rows: int,
 ) -> list[int] | None:
     """Return contiguous TP row counts balanced by indexer MQA work."""
     num_rows = int(query_lens_cpu.sum())
-    if tp_size < 2 or num_rows < MIN_TP_SHARD_ROWS_PER_RANK * tp_size:
+    if tp_size < 2 or num_rows < max(min_rows, tp_size):
         return None
 
     query_lens = query_lens_cpu.to(torch.int64)
@@ -358,12 +359,6 @@ class DeepseekV4IndexerBackend(DeepseekV32IndexerBackend):
 
 
 class DeepseekV41IndexerBackend(DeepseekV4IndexerBackend):
-    @classmethod
-    def supports_device_cpu_query_lens_mismatch(cls) -> bool:
-        # The ROCm flattened-query support above is validated for the
-        # DeepSeek-V4 adaptive DSpark path only.
-        return DeepseekV32IndexerBackend.supports_device_cpu_query_lens_mismatch()
-
     @staticmethod
     def get_name() -> str:
         return "DEEPSEEK_V41_INDEXER"
@@ -468,6 +463,9 @@ class DeepseekV32IndexerPrefillChunkMetadata:
     cu_seq_lens: torch.Tensor
     token_to_seq: torch.Tensor
     total_seq_lens: int
+    # Host upper bound on cu_seqlen_ke - cu_seqlen_ks, sizing the compressed
+    # DeepGEMM prefill logits.
+    max_seqlen_k: int
     token_start: int
     token_end: int
     num_reqs: int
@@ -614,7 +612,7 @@ class BuildPrefillChunkMetadataKernel(
             dict.fromkeys(
                 max(1, int(ratio))
                 for ratio in (
-                    *(getattr(hf_text_config, "compress_ratios", None) or (1,)),
+                    *(get_compress_ratios(hf_text_config) or (1,)),
                     getattr(hf_text_config, "index_kpool", 1) or 1,
                 )
             )
@@ -954,7 +952,10 @@ def _rocm_supports_flattened_device_query_lens(vllm_config: VllmConfig) -> bool:
     return (
         current_platform.is_rocm()
         and model_config is not None
-        and "DeepseekV4ForCausalLM" in model_config.architectures
+        and (
+            "DeepseekV4ForCausalLM" in model_config.architectures
+            or "DeepseekV41ForCausalLM" in model_config.architectures
+        )
     )
 
 
@@ -972,8 +973,9 @@ def _supports_native_decode(next_n: int) -> bool:
     return next_n in (1, 2)
 
 
-def _next_n6_module():
-    if not flag("SUPERINFER_INDEX_LOGITS_NEXT_N6", needs_superinfer=True):
+def _next_n6_module(vllm_config: VllmConfig):
+    name = "SUPERINFER_INDEX_LOGITS_NEXT_N6"
+    if not flag(name, needs_superinfer=True) or stands_down(name, vllm_config):
         return None
     from superinfer.kernels.index_logits import next_n6
 
@@ -1111,7 +1113,9 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
         self.scheduler_metadata_buffer = torch.empty(
             (self.num_sms + 1, 2), dtype=torch.int32, device=self.device
         )
-        self.next_n6 = _next_n6_module() if self.use_flattening else None
+        self.next_n6 = (
+            _next_n6_module(self.vllm_config) if self.use_flattening else None
+        )
         if self.next_n6 is not None:
             self.next_n6_schedule_buffer = torch.empty(
                 (self.next_n6.schedule_slots(self.num_sms) + 1, 2),
@@ -1602,6 +1606,7 @@ class DeepseekV32IndexerMetadataBuilder(AttentionMetadataBuilder):
                     prefill_query_lens_cpu,
                     self.compress_ratio,
                     self.tp_size,
+                    self.vllm_config.attention_config.indexer_tp_shard_min_rows,
                 )
             prefill_metadata = DeepseekV32IndexerPrefillMetadata(
                 chunks,
@@ -2000,6 +2005,7 @@ def build_prefill_chunk_metadata(
         cu_seq_lens=cu_seq_lens,
         token_to_seq=token_to_seq,
         total_seq_lens=total_seq_lens,
+        max_seqlen_k=int(compressed_seq_lens_cpu[start_idx:end_idx].max()),
         block_table=block_table[start_idx:end_idx],
         token_start=token_start,
         token_end=token_end,

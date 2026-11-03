@@ -288,6 +288,8 @@ class DSparkPostForwardGraph:
         self.aux: list[torch.Tensor] = []
         assert runner.sampler is not None
         self.prepare_next = prepare_next
+        if prepare_next and hasattr(runner.model_state, "zero_fill_replay_start"):
+            runner.model_state.zero_fill_replay_start = True
         if self.prepare_next and runner.uses_inputs_embeds:
             logger.warning("Next-step preparation disabled: inputs_embeds model")
             self.prepare_next = False

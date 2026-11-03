@@ -10,7 +10,6 @@ import torch.nn.functional as F
 import vllm.model_executor.kernels.mhc  # noqa: F401
 import vllm.model_executor.layers.mhc as mhc_layers
 from vllm.model_executor.kernels.mhc.tilelang import (
-    _torch_hc_prenorm_gemm,
     mhc_post_tilelang,
     mhc_pre_delayed_tilelang,
 )
@@ -49,6 +48,9 @@ from vllm.platforms import current_platform
 from vllm.utils.torch_utils import set_random_seed
 
 DEVICE = current_platform.device_type
+HAS_MHC_OVERLAP_ARCH = current_platform.is_device_capability_family(
+    100
+) or current_platform.is_device_capability(90)
 
 
 @pytest.mark.parametrize(
@@ -302,8 +304,8 @@ def test_deepseek_v41_mhc_pre_delayed(
 
 
 @pytest.mark.skipif(
-    not HAS_TILELANG_MHC or not current_platform.is_device_capability_family(100),
-    reason="SM100 TileLang mHC required",
+    not HAS_TILELANG_MHC or not HAS_MHC_OVERLAP_ARCH,
+    reason="SM90 or SM100 TileLang mHC required",
 )
 @pytest.mark.parametrize("num_tokens", [0, 1, 8, 9, 32, 128, 256])
 @pytest.mark.parametrize("entry", ["broadcast", "identity", "carried"])
@@ -377,7 +379,9 @@ def mhc_fused_post_pre_delayed_ref(
     residual: torch.Tensor,
     post_layer_mix: torch.Tensor,
     comb_res_mix: torch.Tensor,
-    *mix_args,
+    *mix_args: *tuple[
+        torch.Tensor, torch.Tensor, torch.Tensor, float, float, float, float, int
+    ],
     pre_mix: torch.Tensor | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Project the post result before it is rounded to BF16.
@@ -549,9 +553,9 @@ def test_deepseek_v41_decoder_mixes_match_torch(
     entry, mhc_mode, monkeypatch, default_vllm_config
 ):
     """Preserve carried pre-mixes and Engram ordering at every decoder entry."""
-    from vllm.models.deepseek_v41.nvidia.ops.mhc import MHC_OVERLAP_MAX_TOKENS
+    from vllm.models.deepseek_v41.nvidia.ops.mhc import mhc_overlap_max_tokens
 
-    num_tokens = MHC_OVERLAP_MAX_TOKENS + 1 if mhc_mode == "large_batch" else 3
+    num_tokens = mhc_overlap_max_tokens() + 1 if mhc_mode == "large_batch" else 3
     set_random_seed(0)
     decoder = DeepseekV41DecoderLayer.__new__(DeepseekV41DecoderLayer)
     nn.Module.__init__(decoder)
@@ -566,11 +570,8 @@ def test_deepseek_v41_decoder_mixes_match_torch(
     if mhc_mode != "disabled":
         from vllm.utils.deep_gemm import is_deep_gemm_supported
 
-        if (
-            not current_platform.is_device_capability_family(100)
-            or not is_deep_gemm_supported()
-        ):
-            pytest.skip("SM100 DeepGEMM required for overlap")
+        if not HAS_MHC_OVERLAP_ARCH or not is_deep_gemm_supported():
+            pytest.skip("SM90 or SM100 DeepGEMM required for overlap")
         decoder.mhc_stream = torch.cuda.Stream()
     if mhc_mode in ("eager", "piecewise", "large_batch"):
 
@@ -1000,6 +1001,19 @@ def test_mhc_pre_tilelang(num_tokens, hidden_size, hc_mult, fused_norm):
 
     for actual, expected in zip(out, ref, strict=True):
         torch.testing.assert_close(actual, expected, atol=5e-2, rtol=1e-2)
+
+
+def _torch_hc_prenorm_gemm(
+    x: torch.Tensor,
+    fn: torch.Tensor,
+    out: torch.Tensor,
+    sqrsum: torch.Tensor,
+) -> None:
+    assert out.shape[0] == 1
+    assert sqrsum.shape[0] == 1
+    x_float = x.float()
+    out[0].copy_(x_float @ fn.t())
+    sqrsum[0].copy_(x_float.square().sum(dim=-1))
 
 
 @pytest.mark.skipif(

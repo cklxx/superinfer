@@ -1,39 +1,44 @@
-# Every input behind the baseline this branch optimizes against: InferenceX run 39960029311, DeepSeek-V4.1-Flash,
-# TP4, concurrency 1, 310.5 tok/s per user (p50) on their H200 cluster, reproduced 2026-10-29 at 315.2 tok/s on a
-# Vast 4xH200 SXM. superinfer/align/ checks a tree or a node against these values; change a pin only together
-# with a new baseline measurement.
+# Every input behind the baseline this branch (si/b-base) optimizes against: vllm#64893's latency-specialized
+# decode on its merge-base wheel, DeepSeek-V4.1-Flash TP4 concurrency 1 with our serve flags: chunk gap p50
+# 5.80 ms, 598.8 tok/s p50 (MEASURED run 43 B1, 4xH200 SXM, gemm/summary.txt; that run's overall verdict was
+# INVALID for missing live/gsm8k data, not for B1). superinfer/align/ checks a tree or a node against these
+# values; change a pin only together with a new baseline measurement.
 
 base:
   vllm_repo: https://github.com/vllm-project/vllm
-  vllm_tag: v0.32.0
-  vllm_commit: 5df63a7203cdb9328d824a27b682e77c7b9928be
-  import_commit: 62c3b60f      # branch stable: the tree replaced by vLLM at vllm_commit, every blob identical
+  vllm_commit: 51d2a855942907366bc15ba72d76130d0fc4346b   # the wheel's commit: nodes run its vllm/ plus our overlay
+  pr: 64893
+  pr_commit: 382b4f475f2d8d7ad0adddae0f7a6e4f3313ed80     # PR head on vllm_commit; 57 files, 49 of them in vllm/
+  import_commit: 846f41eee   # si/b-base: every path outside superinfer/ and third_party/ equals pr_commit's
 
-image:
+runtime:                    # a venv in the image below: the wheel + b.lock.txt (--require-hashes), not the image's vLLM
+  wheel: https://wheels.vllm.ai/51d2a855942907366bc15ba72d76130d0fc4346b/vllm-0.32.1rc1.dev537%2Bg51d2a8559-cp38-abi3-manylinux_2_28_x86_64.whl
+  wheel_sha256: 5afb7e5e24863b98c910cfe11aa64b6c01876c05ba6ac19d959f8779d14b5c77
+  install: si-gemm ab pack b_install.sh + b.lock.txt (run 43); superinfer/docs/b-base.md
+
+image:                      # OS, CUDA driver userspace and python only; its dist-packages vLLM is not used
   ref: vllm/vllm-openai:v0.32.0@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
   index_digest: sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34
   amd64_manifest: sha256:6ee133356d49ed24cee03dd0cda3d3980279a11c107ce3e752c89e76540f41c9
-  label_revision: 5df63a7203cdb9328d824a27b682e77c7b9928be   # org.opencontainers.image.revision
-  build_url: https://buildkite.com/vllm/release-v2/builds/8622
-  vllm_wheel_sha256: 4140748d1d4234d8fa45614678bd0e2741c5714ad59d1a5abd31256354272ed1
-  # verified 2026-10-29: all 3,294 files of the image's dist-packages/vllm equal this tree's vllm/ byte for byte;
-  # the other 5,023 image files are build products (.pyc, .so, vllm-rs, _version.py, build-fetched third_party)
 
-python_packages:            # requirements/cuda.txt of vllm_commit; installed versions read from the image
-  torch: 2.13.0
-  flashinfer-python: 0.7.0.post1
-  humming-kernels: 0.1.17   # vLLM's H200 MoE expert GEMM ("HUMMING" MXFP4 backend, indexed GEMM)
+python_packages:            # b.lock.txt versions in the runtime venv (node_check.sh checks version + RECORD hashes)
+  vllm: 0.32.1rc1.dev537+g51d2a8559
+  torch: 2.14.0+cu130
+  flashinfer-python: 0.7.2.post1
+  humming-kernels: 0.1.19   # vLLM's H200 MoE expert GEMM ("HUMMING" MXFP4 backend, indexed GEMM)
   tilelang: 0.1.12
   apache-tvm-ffi: 0.1.11
   nvidia-cutlass-dsl: 4.8.0
   quack-kernels: 0.6.5
-  tokenspeed-mla: 0.2.15
+  tokenspeed-mla: 2.0.3
 
-build_fetched:              # cmake/external_projects/*.cmake of vllm_commit; sources in third_party/
-  FlashMLA: {repo: https://github.com/vllm-project/FlashMLA, commit: 0eee43b12f034b657133cf2afca6a72ebb6efccf}
-  DeepGEMM: {repo: https://github.com/vllm-project/DeepGEMM.git, commit: 1e1842a833699298f7afc02eefb2ed168fff6938}
+build_fetched:              # cmake/external_projects/*.cmake of pr_commit. third_party/ still holds v0.32.0's
+                            # sources: FlashMLA, DeepGEMM and flash-attention there are OLDER than these (v0.32.0
+                            # had 0eee43b1 / 1e1842a8 / 9cd61de3); re-import before reading them as B's kernels
+  FlashMLA: {repo: https://github.com/vllm-project/FlashMLA, commit: e2afa5fd8c220fbd05fe03fc24c9d5e64c24641b}
+  DeepGEMM: {repo: https://github.com/vllm-project/DeepGEMM.git, commit: 0820030756945b2daec208e8e8255268360f337d}
   DeepSelect: {repo: https://github.com/vllm-project/DeepSelect.git, commit: d96d33afe1fab0d6066da49cdc91e64c2bee65ea}
-  flash-attention: {repo: https://github.com/vllm-project/flash-attention.git, commit: 9cd61de38763d712bb6ce56e2a02cc2bf718c89f}
+  flash-attention: {repo: https://github.com/vllm-project/flash-attention.git, commit: b273a02621d3c94bc747df67204f591b67f38fae}
   MSA: {repo: https://github.com/vllm-project/MSA.git, commit: 968061ab16cb14991a5c7d4c0e8eabf531be0dcf}
   tml-fa4: {repo: https://github.com/vllm-project/tml-fa4.git, commit: 75765e76a9c2c012c1f6ecd64577eb646eb4d303}
   FlashKDA: {repo: https://github.com/vllm-project/FlashKDA.git, commit: 17a037d98da546deb4591e967cf961a43c034d8b}
@@ -51,7 +56,7 @@ benchmark:
   client: agentx-harness==1.0.12
   dataset: {id: semianalysisai/cc-traces-weka-062126, revision: 23f152f6f0f9399a85901b89a6458def0ef16729}
   point: {tp: 4, concurrency: 1, duration_s: 900}
-  baseline_tok_s_per_user_p50: {inferencex: 310.47, ours_2026_10_29: 315.16}
+  baseline_tok_s_per_user_p50: {inferencex: 310.47, ours_2026_10_29: 315.16, b_run43_b1: 598.8}  # B1 chunk gap 5.80 ms
   env: {VLLM_ENGINE_READY_TIMEOUT_S: "7200", VLLM_USE_RUST_FRONTEND: "1", PYTHONUNBUFFERED: "1"}
   serve_args: >-
     --served-model-name deepseek-ai/DeepSeek-V4.1-Flash --tensor-parallel-size 4 --language-model-only
@@ -60,3 +65,4 @@ benchmark:
     --speculative-config '{"method":"dspark","num_speculative_tokens":5,"draft_sample_method":"probabilistic","rejection_sample_method":"synthetic","synthetic_acceptance_length":3.51,"enable_adaptive_verification":false}'
     --max-model-len 1048576 --max-cudagraph-capture-size 64 --max-num-batched-tokens 4096 --max-num-seqs 16
     --safetensors-load-strategy prefetch --disable-uvicorn-access-log
+    --additional-config '{"decode_backend":"latency_specialized"}'
