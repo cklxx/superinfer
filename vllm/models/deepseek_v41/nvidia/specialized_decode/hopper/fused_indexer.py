@@ -48,8 +48,7 @@ def _compiled(kind: str, *flags: Any):
     else:
         from .indexer_cute_select import IdxSelect2
 
-        cand_k, width = flags
-        kernel = IdxSelect2(cand_k, width)
+        kernel = IdxSelect2(*flags)
         args = [p, i, p, p, i, p, i, i]
     return cute.compile(kernel, *args, make_fake_stream())
 
@@ -104,6 +103,10 @@ class FusedDecodeIndexer:
             RADIX_TOPK_WORKSPACE_SIZE, dtype=torch.uint8, device=device
         )
         self.empty = torch.zeros(4, dtype=torch.int32, device=device)
+        from vllm.superinfer_flags import flag
+
+        # The candidate select loops over each row's own blocks, not max_len.
+        self.row_loops = flag("SUPERINFER_IDXSELECT_ROW_LOOPS")
 
     @classmethod
     def for_ops(
@@ -117,7 +120,7 @@ class FusedDecodeIndexer:
         """Compile the kernels of every request count before graph capture."""
         for masked in (False, True):
             _compiled("logits", query_len, 1, masked)
-        _compiled("select", cand_k, self.width)
+        _compiled("select", cand_k, self.width, self.row_loops)
 
     def serves(self, metadata: Any, query_len: int) -> bool:
         """Whether a step's indexer ``metadata`` is a uniform decode the
@@ -183,7 +186,7 @@ class FusedDecodeIndexer:
             blocks = candidates[:rows]
             _launch(
                 "select",
-                (blocks.shape[1], self.width),
+                (blocks.shape[1], self.width, self.row_loops),
                 self.logits,
                 self.width,
                 seq_lens,
