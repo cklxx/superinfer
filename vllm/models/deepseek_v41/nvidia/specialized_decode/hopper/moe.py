@@ -290,6 +290,10 @@ class HopperLowBatchMoE:
         other layer."""
         from .moe_cute import MAX_EXPERTS, MAX_TOPK, ROUTED_SCALING, SWIGLU_LIMIT
 
+        # Experiment switch, off unless SUPERINFER_B_MOE_OFF=1: decline every
+        # layer, so the executor runs the stock MoE (kernels.moe's fallback).
+        if os.environ.get("SUPERINFER_B_MOE_OFF") == "1":
+            return None
         runner = getattr(ffn, "experts", None)
         experts = getattr(runner, "routed_experts", None)
         if experts is None or getattr(ffn, "use_native_mega_moe", False):
