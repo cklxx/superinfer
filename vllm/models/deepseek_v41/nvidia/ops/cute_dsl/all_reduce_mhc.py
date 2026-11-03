@@ -12,14 +12,17 @@ reduces it and normalizes. The consumer's residual add and copy are replaced by
 the mHC post-mix of the hc residual streams and their pre-mix collapse, which
 the RMSNorm then normalizes. The finalize variant also reads FP32 routing
 weights.
+
+Optionally the consumer also writes the normalized output as MXFP8 with UE8M0
+scales in the swizzled 128x4 layout FlashInfer's MXFP8 GEMMs read. It quantizes
+the BF16-rounded output with FlashInfer's own quantize helpers, so the result is
+bit-identical to ``mxfp8_quantize`` of the BF16 output, without its launch.
 """
 
 from __future__ import annotations
 
 import math
-import os
-import threading
-import time
+from typing import Any
 
 import cuda.bindings.driver as cuda
 import cutlass
@@ -27,28 +30,25 @@ import cutlass.cute as cute
 import torch
 import torch.distributed as dist
 import torch.distributed._symmetric_memory as symm_mem
-from cutlass import BFloat16, Float32, Int32, Int64, Uint32
+from cutlass import BFloat16, Float32, Int32, Int64, Uint8, Uint32
 from cutlass.cute.runtime import make_fake_compact_tensor
 
 from vllm.distributed import get_tp_group
-from vllm.logger import init_logger
+from vllm.models.deepseek_v41.common.ops.query_quant import mxfp8_scale_bytes
 
 from .primitives import (
     NEGATIVE_ZERO_BF16_BITS,
     QUAD_BF16,
     VEC_BF16,
     WARP_SIZE,
-    atomic_add_global_u32,
     bf16x4_to_packed_u32x2,
     bf16x8_to_packed_u32x4,
     current_cu_stream,
     f32_to_bf16_bits,
     fragment_has_negative_zero,
-    global_timer_ns,
     load_global_bf16_as_f32,
     load_global_u32x2,
     load_global_u32x4,
-    load_volatile_global_u32,
     load_volatile_u32,
     make_fake_dynamic_compact_tensor,
     map_shared_to_peer,
@@ -62,7 +62,6 @@ from .primitives import (
     stmc_bf16x8,
     store_global_u32,
     store_global_u32x4,
-    store_global_u64,
     store_lamport_sentinel_u32x4,
     store_shared_cluster_f32,
     to_cute,
@@ -72,72 +71,12 @@ from .primitives import (
 LAMPORT_GENERATIONS = 3
 NEXT_STAGE = 0
 ACTIVE_STAGE = 1
-
-logger = init_logger("vllm.superinfer.mhc_stamps")
-
-# SUPERINFER_MHC_STAMPS=<directory> builds the three kernels with per-CTA
-# %globaltimer stamps for boundary-wait analysis
-# (superinfer/kernels/boundary_wait). They record while <directory>/ARM
-# exists; <directory>/DUMP stops recording for good and writes
-# <directory>/rank<r>.pt. Unset, the kernels compile without stamp code.
-STAMPS_PREFIX = os.environ.get("SUPERINFER_MHC_STAMPS", "")
-STAMP_SLOTS = 32768
-STAMP_FIELDS = 8
-STAMP_TOKENS = 8
-
-
-class _StampRing:
-    """[ctas, STAMP_SLOTS, STAMP_FIELDS] int64 records, one ring per CTA.
-
-    Every kernel bakes the addresses in as constants. The collector's fields
-    are entry, PDL release, first poll, release (all peers' fragments seen by
-    every thread), exit; a publisher's are entry, PDL release, stores issued.
-    Then gridDim.x << 32 | Lamport stage, the CTA's launch count (it counts
-    while recording is off too, so equal launches share it across ranks)
-    and the CTA index.
-    """
-
-    def __init__(self, ctas: int, enable: torch.Tensor) -> None:
-        self.ctas = ctas
-        self.records = torch.zeros(
-            ctas, STAMP_SLOTS, STAMP_FIELDS, dtype=torch.int64, device=enable.device
-        )
-        self.counters = torch.zeros(ctas, dtype=torch.int32, device=enable.device)
-        self.record_address = self.records.data_ptr()
-        self.counter_address = self.counters.data_ptr()
-        self.enable_address = enable.data_ptr()
-
-
-@cute.jit
-def _record_stamps(
-    ring: cutlass.Constexpr,
-    cta: Int32,
-    first: Int64,
-    second: Int64,
-    third: Int64,
-    fourth: Int64,
-    fifth: Int64,
-    tag: Int64,
-) -> None:
-    tidx, _, _ = cute.arch.thread_idx()
-    if tidx == 0 and cta < Int32(ring.ctas):
-        launch = atomic_add_global_u32(
-            Int64(ring.counter_address) + Int64(cta) * 4, Uint32(1)
-        )
-        if load_volatile_global_u32(Int64(ring.enable_address)) != Uint32(0):
-            slot = launch % Uint32(STAMP_SLOTS)
-            record = (
-                Int64(ring.record_address)
-                + (Int64(cta) * STAMP_SLOTS + Int64(slot)) * STAMP_FIELDS * 8
-            )
-            store_global_u64(record, first)
-            store_global_u64(record + 8, second)
-            store_global_u64(record + 16, third)
-            store_global_u64(record + 24, fourth)
-            store_global_u64(record + 32, fifth)
-            store_global_u64(record + 40, tag)
-            store_global_u64(record + 48, Int64(launch))
-            store_global_u64(record + 56, Int64(cta))
+# One UE8M0 scale per 32 values: four adjacent threads' BF16 fragments.
+MXFP8_BLOCK = 32
+FRAGMENTS_PER_MXFP8_BLOCK = MXFP8_BLOCK // VEC_BF16
+# The swizzled scale layout tiles 128 rows by 4 scale columns.
+SCALE_TILE_ROWS = 128
+SCALE_TILE_COLS = 4
 
 
 @cute.jit
@@ -187,7 +126,6 @@ class _SharedOnlyPublishDeviceKernel:
         threads: int,
         release_before_store: bool,
         enable_pdl: bool,
-        stamps: _StampRing | None = None,
     ) -> None:
         if elements_per_thread not in (1, QUAD_BF16, VEC_BF16):
             raise ValueError("elements_per_thread must be 1, 4, or 8")
@@ -203,7 +141,6 @@ class _SharedOnlyPublishDeviceKernel:
         self.ctas_per_token = math.ceil(self.fragments / threads)
         self.release_before_store = release_before_store
         self.enable_pdl = enable_pdl
-        self.stamps = stamps
 
     @cute.jit
     def __call__(
@@ -237,13 +174,9 @@ class _SharedOnlyPublishDeviceKernel:
         token = block // self.ctas_per_token
         cta_in_token = block % self.ctas_per_token
         fragment = cta_in_token * self.threads + tidx
-        if cutlass.const_expr(self.stamps is not None):
-            entry = global_timer_ns()
 
         if cutlass.const_expr(self.enable_pdl):
             cute.arch.griddepcontrol_wait()
-        if cutlass.const_expr(self.stamps is not None):
-            pdl_release = global_timer_ns()
 
         if cutlass.const_expr(self.elements_per_thread == 1):
             bits = Uint32(0)
@@ -343,20 +276,6 @@ class _SharedOnlyPublishDeviceKernel:
             cute.arch.barrier()
             if cutlass.const_expr(self.enable_pdl):
                 cute.arch.griddepcontrol_launch_dependents()
-        if cutlass.const_expr(self.stamps is not None):
-            cute.arch.barrier()
-            published = global_timer_ns()
-            grid_x, _, _ = cute.arch.grid_dim()
-            _record_stamps(
-                self.stamps,
-                block,
-                entry,
-                pdl_release,
-                published,
-                Int64(0),
-                Int64(0),
-                Int64(grid_x) * 4294967296 + Int64(stage),
-            )
 
 
 class _QuadFinalizePublishDeviceKernel:
@@ -375,7 +294,6 @@ class _QuadFinalizePublishDeviceKernel:
         enable_pdl: bool,
         prefetch_group: int,
         fp32_weights: bool = False,
-        stamps: _StampRing | None = None,
     ) -> None:
         if hidden <= 0 or hidden % QUAD_BF16:
             raise ValueError("hidden must be a positive multiple of 4")
@@ -394,7 +312,6 @@ class _QuadFinalizePublishDeviceKernel:
         self.prefetch_group = prefetch_group
         self.prefetch_groups = (top_k + prefetch_group - 1) // prefetch_group
         self.fp32_weights = fp32_weights
-        self.stamps = stamps
 
     def smem_size_in_bytes(self) -> int:
         return self.top_k * 8
@@ -441,8 +358,6 @@ class _QuadFinalizePublishDeviceKernel:
         token = block // self.ctas_per_token
         cta_in_token = block % self.ctas_per_token
         fragment = cta_in_token * self.threads + tidx
-        if cutlass.const_expr(self.stamps is not None):
-            entry = global_timer_ns()
 
         smem = cutlass.utils.SmemAllocator()
         staged_indices = smem.allocate_array(Int32, self.top_k)
@@ -500,8 +415,6 @@ class _QuadFinalizePublishDeviceKernel:
 
         if cutlass.const_expr(self.enable_pdl):
             cute.arch.griddepcontrol_wait()
-        if cutlass.const_expr(self.stamps is not None):
-            pdl_release = global_timer_ns()
 
         if cutlass.const_expr(  # noqa: SIM102
             self.include_shared_expert and not self.load_shared_expert_before_pdl
@@ -616,20 +529,6 @@ class _QuadFinalizePublishDeviceKernel:
         cute.arch.barrier()
         if cutlass.const_expr(self.enable_pdl):
             cute.arch.griddepcontrol_launch_dependents()
-        if cutlass.const_expr(self.stamps is not None):
-            cute.arch.barrier()
-            published = global_timer_ns()
-            grid_x, _, _ = cute.arch.grid_dim()
-            _record_stamps(
-                self.stamps,
-                block,
-                entry,
-                pdl_release,
-                published,
-                Int64(0),
-                Int64(0),
-                Int64(grid_x) * 4294967296 + Int64(stage),
-            )
 
 
 class _LamportMHCDeviceKernel:
@@ -637,7 +536,11 @@ class _LamportMHCDeviceKernel:
 
     The residual add and residual copy become the mHC post-mix of the hc
     streams, stored as the residual output, and their pre-mix collapse, which
-    the unchanged RMSNorm normalizes.
+    the unchanged RMSNorm normalizes. With ``quantize``, the normalized output
+    is also written as MXFP8 with swizzled 128x4 UE8M0 scales, including the
+    zero scales of the padding rows up to a multiple of 128. With
+    ``residual_only``, only the residual output is written; the pre-mix, gamma
+    and normalized output are unused.
     """
 
     def __init__(
@@ -651,7 +554,8 @@ class _LamportMHCDeviceKernel:
         rank_lanes: int,
         threads: int,
         enable_pdl: bool,
-        stamps: _StampRing | None = None,
+        quantize: bool = False,
+        residual_only: bool = False,
     ) -> None:
         if rank_lanes not in (1, 2, 4, 8):
             raise ValueError("rank_lanes must be 1, 2, 4, or 8")
@@ -661,6 +565,24 @@ class _LamportMHCDeviceKernel:
             raise ValueError("threads must be a positive warp and rank-lane multiple")
         if hidden <= 0 or hidden % VEC_BF16:
             raise ValueError("hidden must be a positive multiple of 8")
+        # A scale block's four fragments must sit in four adjacent lanes.
+        if quantize and (rank_lanes != 1 or hidden % (MXFP8_BLOCK * SCALE_TILE_COLS)):
+            raise ValueError("MXFP8 output needs rank_lanes == 1 and hidden % 128 == 0")
+        if quantize and residual_only:
+            raise ValueError("a residual-only consumer has no layer input to quantize")
+        self.quantize = quantize
+        # FlashInfer's MXFP8 quantize helpers are FlashInfer internals: only the
+        # quantized variant, which the specialized decode builds, imports them.
+        # Untyped modules.
+        self.fp4_ops: Any = None
+        self.mxfp8_ops: Any = None
+        if quantize:
+            from flashinfer.cute_dsl import fp4_common
+            from flashinfer.quantization import quantization_cute_dsl_utils
+
+            self.fp4_ops = fp4_common
+            self.mxfp8_ops = quantization_cute_dsl_utils
+        self.write_layer_input = not residual_only
         self.hidden = hidden
         self.hc = hc
         self.tp = tp
@@ -670,12 +592,12 @@ class _LamportMHCDeviceKernel:
         self.threads = threads
         self.enable_pdl = enable_pdl
         self.fragments = hidden // VEC_BF16
+        self.scale_cols = hidden // MXFP8_BLOCK
         self.groups_per_cta = threads // rank_lanes
         self.fragment_stride = cluster_size * self.groups_per_cta
         self.trips = math.ceil(self.fragments / self.fragment_stride)
         self.warps = threads // WARP_SIZE
         self.rank_waves = tp // rank_lanes
-        self.stamps = stamps
 
     def smem_size_in_bytes(self) -> int:
         return (self.warps + self.cluster_size) * 4
@@ -691,6 +613,8 @@ class _LamportMHCDeviceKernel:
         gamma: cute.Tensor,
         residual_output: cute.Tensor,
         norm_output: cute.Tensor,
+        quant_output: cute.Tensor,
+        quant_scales: cute.Tensor,
         stage_state: cute.Tensor,
         eps: Float32,
         m: Int32,
@@ -705,6 +629,8 @@ class _LamportMHCDeviceKernel:
             gamma,
             residual_output,
             norm_output,
+            quant_output,
+            quant_scales,
             stage_state,
             eps,
         ).launch(
@@ -727,6 +653,8 @@ class _LamportMHCDeviceKernel:
         gamma: cute.Tensor,
         residual_output: cute.Tensor,
         norm_output: cute.Tensor,
+        quant_output: cute.Tensor,
+        quant_scales: cute.Tensor,
         stage_state: cute.Tensor,
         eps: Float32,
     ) -> None:
@@ -737,8 +665,6 @@ class _LamportMHCDeviceKernel:
         rank_lane = tidx % self.rank_lanes
         group = tidx // self.rank_lanes
         base_fragment = cluster_rank * self.groups_per_cta + group
-        if cutlass.const_expr(self.stamps is not None):
-            entry = global_timer_ns()
 
         prenorm_fragments = cute.make_rmem_tensor(
             cute.make_layout(
@@ -769,15 +695,16 @@ class _LamportMHCDeviceKernel:
             fragment = base_fragment + trip * self.fragment_stride
             if fragment < self.fragments and rank_lane == 0:
                 gamma_element = Int64(fragment) * VEC_BF16
-                gamma_pointer = cute.make_ptr(
-                    BFloat16,
-                    (gamma.iterator + gamma_element).llvm_ptr,
-                    cute.AddressSpace.gmem,
-                    assumed_align=16,
-                )
-                gamma_fragments[trip, None].store(
-                    packed_u32x4_to_bf16x8(load_global_u32x4(gamma_pointer))
-                )
+                if cutlass.const_expr(self.write_layer_input):
+                    gamma_pointer = cute.make_ptr(
+                        BFloat16,
+                        (gamma.iterator + gamma_element).llvm_ptr,
+                        cute.AddressSpace.gmem,
+                        assumed_align=16,
+                    )
+                    gamma_fragments[trip, None].store(
+                        packed_u32x4_to_bf16x8(load_global_u32x4(gamma_pointer))
+                    )
                 for source in cutlass.range_constexpr(hc):
                     residual_element = (
                         Int64(token) * hc + source
@@ -801,9 +728,10 @@ class _LamportMHCDeviceKernel:
             post_mix[target] = cute.arch.load(
                 (post.iterator + mix_index).llvm_ptr, Float32
             )
-            pre_mix[target] = cute.arch.load(
-                (pre.iterator + mix_index).llvm_ptr, Float32
-            )
+            if cutlass.const_expr(self.write_layer_input):
+                pre_mix[target] = cute.arch.load(
+                    (pre.iterator + mix_index).llvm_ptr, Float32
+                )
             for source in cutlass.range_constexpr(hc):
                 comb_index = (Int64(token) * hc + source) * hc + target
                 comb_mix[source, target] = cute.arch.load(
@@ -812,12 +740,8 @@ class _LamportMHCDeviceKernel:
 
         if cutlass.const_expr(self.enable_pdl):
             cute.arch.griddepcontrol_wait()
-        if cutlass.const_expr(self.stamps is not None):
-            pdl_release = global_timer_ns()
 
         active_stage = load_volatile_u32(stage_state.iterator + ACTIVE_STAGE)
-        if cutlass.const_expr(self.stamps is not None):
-            first_poll = global_timer_ns()
         for trip in cutlass.range_constexpr(self.trips):
             fragment = base_fragment + trip * self.fragment_stride
             lane_packed = cute.make_rmem_tensor(
@@ -849,9 +773,6 @@ class _LamportMHCDeviceKernel:
                         dirty = dirty | fragment_has_negative_zero(packed)
                         for word in cutlass.range_constexpr(4):
                             lane_packed[wave, word] = packed[word]
-            if cutlass.const_expr(self.stamps is not None and trip == self.trips - 1):
-                cute.arch.barrier()
-                release = global_timer_ns()
 
             lane_sum = cute.make_rmem_tensor(cute.make_layout((VEC_BF16,)), Float32)
             lane_sum.fill(Float32(0.0))
@@ -896,10 +817,12 @@ class _LamportMHCDeviceKernel:
                         Int64((residual_output.iterator + output_element).toint()),
                         bf16x8_to_packed_u32x4(mixed_bf16),
                     )
-                    collapse.store(
-                        collapse.load() + mixed_bf16.to(Float32) * pre_mix[target]
-                    )
-                prenorm_fragments[trip, None].store(collapse.load().to(BFloat16))
+                    if cutlass.const_expr(self.write_layer_input):
+                        collapse.store(
+                            collapse.load() + mixed_bf16.to(Float32) * pre_mix[target]
+                        )
+                if cutlass.const_expr(self.write_layer_input):
+                    prenorm_fragments[trip, None].store(collapse.load().to(BFloat16))
 
         if token == 0 and cluster_rank == 0 and tidx == 0:
             store_global_u32(
@@ -923,126 +846,120 @@ class _LamportMHCDeviceKernel:
                         Int64((contribution_mailbox.iterator + source_element).toint())
                     )
 
-        thread_sum = Float32(0.0)
-        for trip in cutlass.range_constexpr(self.trips):
-            fragment = base_fragment + trip * self.fragment_stride
-            if fragment < self.fragments and rank_lane == 0:
-                values = prenorm_fragments[trip, None].load().to(Float32)
-                thread_sum = thread_sum + (values * values).reduce(
-                    cute.ReductionOp.ADD,
-                    init_val=Float32(0.0),
-                    reduction_profile=0,
-                )
+        if cutlass.const_expr(self.write_layer_input):
+            thread_sum = Float32(0.0)
+            for trip in cutlass.range_constexpr(self.trips):
+                fragment = base_fragment + trip * self.fragment_stride
+                if fragment < self.fragments and rank_lane == 0:
+                    values = prenorm_fragments[trip, None].load().to(Float32)
+                    thread_sum = thread_sum + (values * values).reduce(
+                        cute.ReductionOp.ADD,
+                        init_val=Float32(0.0),
+                        reduction_profile=0,
+                    )
 
-        smem = cutlass.utils.SmemAllocator()
-        warp_sums = smem.allocate_array(Float32, self.warps)
-        cluster_sums = smem.allocate_array(Float32, self.cluster_size)
-        cta_sum = _group_leader_block_sum(
-            thread_sum,
-            warp_sums,
-            self.warps,
-            self.rank_lanes,
-        )
-        if tidx < self.cluster_size:
-            local_slot = cluster_sums + cluster_rank
-            remote_slot = map_shared_to_peer(local_slot, Int32(tidx))
-            store_shared_cluster_f32(remote_slot, cta_sum)
-        cute.arch.cluster_arrive()
-        cute.arch.cluster_wait()
-        full_sum = Float32(0.0)
-        for peer in cutlass.range_constexpr(self.cluster_size):
-            full_sum = full_sum + cute.arch.load(
-                (cluster_sums + peer).llvm_ptr,
-                Float32,
+            smem = cutlass.utils.SmemAllocator()
+            warp_sums = smem.allocate_array(Float32, self.warps)
+            cluster_sums = smem.allocate_array(Float32, self.cluster_size)
+            cta_sum = _group_leader_block_sum(
+                thread_sum,
+                warp_sums,
+                self.warps,
+                self.rank_lanes,
             )
-        inv_rms = cute.math.rsqrt(
-            full_sum / Float32(self.hidden) + eps,
-            fastmath=True,
-        )
-        for trip in cutlass.range_constexpr(self.trips):
-            fragment = base_fragment + trip * self.fragment_stride
-            if fragment < self.fragments and rank_lane == 0:
-                gamma_values = gamma_fragments[trip, None].load().to(Float32)
-                result = (
-                    prenorm_fragments[trip, None].load().to(Float32)
-                    * inv_rms
-                    * gamma_values
-                ).to(BFloat16)
-                output_element = Int64(token) * self.hidden + Int64(fragment) * VEC_BF16
-                store_global_u32x4(
-                    Int64((norm_output.iterator + output_element).toint()),
-                    bf16x8_to_packed_u32x4(result),
+            if tidx < self.cluster_size:
+                local_slot = cluster_sums + cluster_rank
+                remote_slot = map_shared_to_peer(local_slot, Int32(tidx))
+                store_shared_cluster_f32(remote_slot, cta_sum)
+            cute.arch.cluster_arrive()
+            cute.arch.cluster_wait()
+            full_sum = Float32(0.0)
+            for peer in cutlass.range_constexpr(self.cluster_size):
+                full_sum = full_sum + cute.arch.load(
+                    (cluster_sums + peer).llvm_ptr,
+                    Float32,
                 )
-        if cutlass.const_expr(self.stamps is not None):
-            exit_time = global_timer_ns()
-            grid_x, _, _ = cute.arch.grid_dim()
-            _record_stamps(
-                self.stamps,
-                token * self.cluster_size + cluster_rank,
-                entry,
-                pdl_release,
-                first_poll,
-                release,
-                exit_time,
-                Int64(grid_x) * 4294967296 + Int64(active_stage),
+            inv_rms = cute.math.rsqrt(
+                full_sum / Float32(self.hidden) + eps,
+                fastmath=True,
             )
+            for trip in cutlass.range_constexpr(self.trips):
+                fragment = base_fragment + trip * self.fragment_stride
+                if cutlass.const_expr(self.quantize):
+                    normalized = cute.make_rmem_tensor(
+                        cute.make_layout((VEC_BF16,)), BFloat16
+                    )
+                    normalized.fill(BFloat16(0.0))
+                if fragment < self.fragments and rank_lane == 0:
+                    gamma_values = gamma_fragments[trip, None].load().to(Float32)
+                    result = (
+                        prenorm_fragments[trip, None].load().to(Float32)
+                        * inv_rms
+                        * gamma_values
+                    ).to(BFloat16)
+                    output_element = (
+                        Int64(token) * self.hidden + Int64(fragment) * VEC_BF16
+                    )
+                    store_global_u32x4(
+                        Int64((norm_output.iterator + output_element).toint()),
+                        bf16x8_to_packed_u32x4(result),
+                    )
+                    if cutlass.const_expr(self.quantize):
+                        normalized.store(result)
+                if cutlass.const_expr(self.quantize):
+                    # FlashInfer's 4-threads-per-scale MXFP8 quantize of the BF16
+                    # output. Every lane joins the shuffles; fragments are a
+                    # multiple of 4, so a scale block is wholly in or out of range.
+                    words = bf16x8_to_packed_u32x4(normalized.load())
+                    block_max = self.mxfp8_ops.reduce_max_4threads(
+                        self.mxfp8_ops.bfloat2_hmax_reduce_to_f32(
+                            self.mxfp8_ops.bfloat2_max_abs_4(
+                                words[0], words[1], words[2], words[3]
+                            )
+                        )
+                    )
+                    scale = self.mxfp8_ops.float_to_ue8m0_fast(
+                        block_max * Float32(self.mxfp8_ops.INV_FLOAT8_E4M3_MAX)
+                    )
+                    inv_scale = self.mxfp8_ops.ue8m0_to_inv_scale_fast(scale)
+                    if fragment < self.fragments:
+                        self.fp4_ops.st_global_u64(
+                            self.fp4_ops.get_ptr_as_int64(
+                                quant_output,
+                                Int64(token) * self.hidden + Int64(fragment) * VEC_BF16,
+                            ),
+                            self.mxfp8_ops.bfloat2x4_to_fp8x8_packed(
+                                words[0], words[1], words[2], words[3], inv_scale
+                            ),
+                        )
+                        if fragment % FRAGMENTS_PER_MXFP8_BLOCK == 0:
+                            quant_scales[
+                                self.mxfp8_ops.compute_sf_index_swizzled_128x4_gpu(
+                                    token,
+                                    fragment // FRAGMENTS_PER_MXFP8_BLOCK,
+                                    Int32(self.scale_cols),
+                                )
+                            ] = scale.to(Uint8)
 
-
-def _serve_stamps(
-    directory: str,
-    rank: int,
-    tp: int,
-    device: torch.device,
-    enable: torch.Tensor,
-    rings: list[_StampRing],
-) -> None:
-    """Toggle recording on <directory>/ARM; dump the rings on DUMP.
-
-    No CUDA call happens before the first trigger, so graph capture never
-    sees this thread.
-    """
-
-    def triggers() -> tuple[bool, bool]:
-        dump = os.path.exists(os.path.join(directory, "DUMP"))
-        return os.path.exists(os.path.join(directory, "ARM")) and not dump, dump
-
-    want, dump = False, False
-    while not (want or dump):
-        time.sleep(0.2)
-        want, dump = triggers()
-    torch.accelerator.set_device_index(device.index)
-    stream = torch.cuda.Stream(device)
-    armed = False
-    while True:
-        if want != armed:
-            with torch.cuda.stream(stream):
-                enable.fill_(int(want))
-            stream.synchronize()
-            armed = want
-            logger.info("mhc stamps rank %d: recording %s", rank, want)
-        if dump:
-            # Let in-flight kernels finish their records.
-            time.sleep(0.5)
-            with torch.cuda.stream(stream):
-                state = {
-                    "rank": rank,
-                    "tp": tp,
-                    "slots": STAMP_SLOTS,
-                    "kernels": ["shared_publish", "finalize_publish", "collector"],
-                    "counters": [ring.counters.cpu() for ring in rings],
-                    # [rows, STAMP_FIELDS], the written records only
-                    "records": [
-                        ring.records[ring.records[..., 0] != 0].cpu() for ring in rings
-                    ],
-                    "host_time_ns": time.time_ns(),
-                }
-            path = os.path.join(directory, f"rank{rank}.pt")
-            torch.save(state, path + ".tmp")
-            os.replace(path + ".tmp", path)
-            logger.info("mhc stamps rank %d: wrote %s", rank, path)
-            return
-        time.sleep(0.2)
-        want, dump = triggers()
+            if cutlass.const_expr(self.quantize):
+                # Zero the scales of the padding rows, as FlashInfer's quantize
+                # does, one 4-column word per store, spread over the whole grid.
+                m, _, _ = cute.arch.grid_dim()
+                words_per_row = self.scale_cols // SCALE_TILE_COLS
+                padded_m = (
+                    (m + SCALE_TILE_ROWS - 1) // SCALE_TILE_ROWS * SCALE_TILE_ROWS
+                )
+                pad_words = (padded_m - m) * words_per_row
+                word = (token * self.cluster_size + cluster_rank) * self.threads + tidx
+                while word < pad_words:
+                    row = m + word // words_per_row
+                    offset = self.mxfp8_ops.compute_sf_index_swizzled_128x4_gpu(
+                        row,
+                        word % words_per_row * SCALE_TILE_COLS,
+                        Int32(self.scale_cols),
+                    )
+                    store_global_u32(quant_scales.iterator + offset, Uint32(0))
+                    word = word + m * self.cluster_size * self.threads
 
 
 class AllReduceMHC:
@@ -1053,7 +970,11 @@ class AllReduceMHC:
     caller. ``finalize`` does the same for an unfinalized MoE output, folding
     the top-k reduction and the shared-expert add into the publish. Each
     instance owns a Lamport mailbox; construction is collective over the TP
-    group.
+    group. With ``quantize_layer_input``, both also accept ``mxfp8_out``
+    buffers that receive the normalized collapse as MXFP8. With
+    ``residual_only``, both also accept ``pre`` and ``norm_weight`` of None and
+    then write only the post-mixed streams, for a consumer that collapses them
+    itself.
     """
 
     def __init__(
@@ -1064,12 +985,16 @@ class AllReduceMHC:
         max_num_tokens: int,
         top_k: int,
         device: torch.device,
+        quantize_layer_input: bool = False,
+        residual_only: bool = False,
     ) -> None:
         group = get_tp_group().device_group
         self.hidden_size = hidden = hidden_size
         self.hc_mult = hc = hc_mult
         self.capacity = capacity = max_num_tokens
         self.top_k = top_k
+        self.quantize_layer_input = quantize_layer_input
+        self.residual_only = residual_only
         tp = dist.get_world_size(group)
         rank = dist.get_rank(group)
         device = torch.device(device)
@@ -1079,20 +1004,6 @@ class AllReduceMHC:
         # a 640-fragment token in one fully used trip, and the finalize stages
         # all top_k rows at once.
         with torch.accelerator.device_index(device.index):
-            rings: list[_StampRing | None] = [None] * 3
-            if STAMPS_PREFIX:
-                enable = torch.zeros(1, dtype=torch.int32, device=device)
-                stamp_rings = [
-                    _StampRing(STAMP_TOKENS * math.ceil(hidden // per / 128), enable)
-                    for per in (VEC_BF16, QUAD_BF16)
-                ] + [_StampRing(STAMP_TOKENS * 5, enable)]
-                self._stamp_enable = enable
-                self._stamp_rings = rings = [*stamp_rings]
-                threading.Thread(
-                    target=_serve_stamps,
-                    args=(STAMPS_PREFIX, rank, tp, device, enable, stamp_rings),
-                    daemon=True,
-                ).start()
             self._publish = cute.compile(
                 _SharedOnlyPublishDeviceKernel(
                     hidden=hidden,
@@ -1103,7 +1014,6 @@ class AllReduceMHC:
                     threads=128,
                     release_before_store=False,
                     enable_pdl=True,
-                    stamps=rings[0],
                 ),
                 make_fake_dynamic_compact_tensor(
                     BFloat16, alignment=16, divisibility=hidden
@@ -1128,7 +1038,6 @@ class AllReduceMHC:
                     enable_pdl=True,
                     prefetch_group=top_k,
                     fp32_weights=True,
-                    stamps=rings[1],
                 ),
                 make_fake_dynamic_compact_tensor(
                     BFloat16, alignment=16, divisibility=hidden
@@ -1147,43 +1056,86 @@ class AllReduceMHC:
                 Int32(capacity),
                 current_cu_stream(),
             )
-            self._collective = cute.compile(
-                _LamportMHCDeviceKernel(
-                    hidden=hidden,
-                    hc=hc,
-                    tp=tp,
-                    capacity_m=capacity,
-                    cluster_size=5,
-                    rank_lanes=1,
-                    threads=128,
-                    enable_pdl=True,
-                    stamps=rings[2],
-                ),
-                make_fake_compact_tensor(
-                    BFloat16,
-                    (LAMPORT_GENERATIONS * tp * capacity * hidden,),
-                    assumed_align=16,
-                ),
-                make_fake_dynamic_compact_tensor(
-                    BFloat16, alignment=16, divisibility=hc * hidden
-                ),
-                make_fake_dynamic_compact_tensor(Float32, alignment=4, divisibility=hc),
-                make_fake_dynamic_compact_tensor(
-                    Float32, alignment=4, divisibility=hc * hc
-                ),
-                make_fake_dynamic_compact_tensor(Float32, alignment=4, divisibility=hc),
-                make_fake_compact_tensor(BFloat16, (hidden,), assumed_align=16),
-                make_fake_dynamic_compact_tensor(
-                    BFloat16, alignment=16, divisibility=hc * hidden
-                ),
-                make_fake_dynamic_compact_tensor(
-                    BFloat16, alignment=16, divisibility=hidden
-                ),
-                make_fake_compact_tensor(Int32, (2,), assumed_align=4),
-                Float32(0.0),
-                Int32(capacity),
-                current_cu_stream(),
+            # Stand-ins for the MXFP8 outputs of the unquantized variants,
+            # which never touch them.
+            self._no_quant_output = torch.empty(16, dtype=torch.uint8, device=device)
+            no_quant_cute = to_cute(self._no_quant_output, 16)
+            self._no_quant_args = (no_quant_cute, no_quant_cute)
+
+            def compile_collective(quantize: bool, residual_only: bool):
+                if quantize:
+                    quant_fakes = (
+                        make_fake_dynamic_compact_tensor(
+                            Uint8, alignment=16, divisibility=hidden
+                        ),
+                        make_fake_dynamic_compact_tensor(
+                            Uint8, alignment=16, divisibility=16
+                        ),
+                    )
+                else:
+                    quant_fakes = (
+                        make_fake_compact_tensor(Uint8, (16,), assumed_align=16),
+                    ) * 2
+                return cute.compile(
+                    _LamportMHCDeviceKernel(
+                        hidden=hidden,
+                        hc=hc,
+                        tp=tp,
+                        capacity_m=capacity,
+                        cluster_size=5,
+                        rank_lanes=1,
+                        threads=128,
+                        enable_pdl=True,
+                        quantize=quantize,
+                        residual_only=residual_only,
+                    ),
+                    make_fake_compact_tensor(
+                        BFloat16,
+                        (LAMPORT_GENERATIONS * tp * capacity * hidden,),
+                        assumed_align=16,
+                    ),
+                    make_fake_dynamic_compact_tensor(
+                        BFloat16, alignment=16, divisibility=hc * hidden
+                    ),
+                    make_fake_dynamic_compact_tensor(
+                        Float32, alignment=4, divisibility=hc
+                    ),
+                    make_fake_dynamic_compact_tensor(
+                        Float32, alignment=4, divisibility=hc * hc
+                    ),
+                    make_fake_dynamic_compact_tensor(
+                        Float32, alignment=4, divisibility=hc
+                    ),
+                    make_fake_compact_tensor(BFloat16, (hidden,), assumed_align=16),
+                    make_fake_dynamic_compact_tensor(
+                        BFloat16, alignment=16, divisibility=hc * hidden
+                    ),
+                    make_fake_dynamic_compact_tensor(
+                        BFloat16, alignment=16, divisibility=hidden
+                    ),
+                    *quant_fakes,
+                    make_fake_compact_tensor(Int32, (2,), assumed_align=4),
+                    Float32(0.0),
+                    Int32(capacity),
+                    current_cu_stream(),
+                )
+
+            self._collective = compile_collective(quantize=False, residual_only=False)
+            self._collective_quant = (
+                compile_collective(quantize=True, residual_only=False)
+                if quantize_layer_input
+                else None
             )
+            self._collective_residual = (
+                compile_collective(quantize=False, residual_only=True)
+                if residual_only
+                else None
+            )
+            if residual_only:
+                # Stand-in for the norm weight the variant never reads.
+                self._no_norm_weight = torch.empty(
+                    hidden, dtype=torch.bfloat16, device=device
+                )
 
             self._mailbox = symm_mem.empty(
                 (LAMPORT_GENERATIONS, tp, capacity, hidden),
@@ -1207,10 +1159,11 @@ class AllReduceMHC:
         residual: torch.Tensor,
         post: torch.Tensor,
         comb: torch.Tensor,
-        pre: torch.Tensor,
-        norm_weight: torch.Tensor,
+        pre: torch.Tensor | None,
+        norm_weight: torch.Tensor | None,
         norm_eps: float,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        mxfp8_out: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """Return (post-mixed residual streams, normalized layer input).
 
         Args:
@@ -1218,9 +1171,14 @@ class AllReduceMHC:
             residual: [M, hc, hidden] BF16 residual streams.
             post: [M, hc(, 1)] FP32 post-mix.
             comb: [M, hc, hc] FP32 residual mix, indexed [source, target].
-            pre: [M, hc] FP32 carried pre-mix for the collapse.
+            pre: [M, hc] FP32 carried pre-mix for the collapse. None (with
+                ``norm_weight``, built with ``residual_only``): write only the
+                residual streams and return no layer input.
             norm_weight: [hidden] BF16 RMSNorm weight.
             norm_eps: RMSNorm epsilon.
+            mxfp8_out: optional [M, hidden] FP8 E4M3 values and swizzled
+                128x4 UE8M0 scales (``mxfp8_scale_bytes(M, hidden)`` bytes)
+                that also receive the layer input as MXFP8.
 
         """
         m = x.shape[0]
@@ -1234,7 +1192,9 @@ class AllReduceMHC:
             Int32(m),
             current_cu_stream(),
         )
-        return self._collect(residual, post, comb, pre, norm_weight, norm_eps, m)
+        return self._collect(
+            residual, post, comb, pre, norm_weight, norm_eps, m, mxfp8_out
+        )
 
     def finalize(
         self,
@@ -1245,10 +1205,11 @@ class AllReduceMHC:
         residual: torch.Tensor,
         post: torch.Tensor,
         comb: torch.Tensor,
-        pre: torch.Tensor,
-        norm_weight: torch.Tensor,
+        pre: torch.Tensor | None,
+        norm_weight: torch.Tensor | None,
         norm_eps: float,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        mxfp8_out: tuple[torch.Tensor, torch.Tensor] | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         """``__call__`` for a MoE output left unfinalized.
 
         Args:
@@ -1261,9 +1222,11 @@ class AllReduceMHC:
             residual: [M, hc, hidden] BF16 residual streams.
             post: [M, hc(, 1)] FP32 post-mix.
             comb: [M, hc, hc] FP32 residual mix, indexed [source, target].
-            pre: [M, hc] FP32 carried pre-mix for the collapse.
-            norm_weight: [hidden] BF16 RMSNorm weight.
+            pre: [M, hc] FP32 carried pre-mix for the collapse (None: residual
+                only, as in ``__call__``).
+            norm_weight: [hidden] BF16 RMSNorm weight (None with ``pre``).
             norm_eps: RMSNorm epsilon.
+            mxfp8_out: as in ``__call__``.
 
         """
         m = shared_output.shape[0]
@@ -1292,7 +1255,9 @@ class AllReduceMHC:
             Int32(m),
             current_cu_stream(),
         )
-        return self._collect(residual, post, comb, pre, norm_weight, norm_eps, m)
+        return self._collect(
+            residual, post, comb, pre, norm_weight, norm_eps, m, mxfp8_out
+        )
 
     def _check(
         self,
@@ -1300,7 +1265,7 @@ class AllReduceMHC:
         residual: torch.Tensor,
         post: torch.Tensor,
         comb: torch.Tensor,
-        pre: torch.Tensor,
+        pre: torch.Tensor | None,
     ) -> None:
         hc = self.hc_mult
         if not 1 <= m <= self.capacity:
@@ -1309,7 +1274,7 @@ class AllReduceMHC:
             raise ValueError("unexpected residual shape")
         if (
             post.numel() != m * hc
-            or pre.numel() != m * hc
+            or (pre is not None and pre.numel() != m * hc)
             or comb.numel() != m * hc * hc
         ):
             raise ValueError("unexpected mix shapes")
@@ -1319,17 +1284,48 @@ class AllReduceMHC:
         residual: torch.Tensor,
         post: torch.Tensor,
         comb: torch.Tensor,
-        pre: torch.Tensor,
-        norm_weight: torch.Tensor,
+        pre: torch.Tensor | None,
+        norm_weight: torch.Tensor | None,
         norm_eps: float,
         m: int,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        mxfp8_out: tuple[torch.Tensor, torch.Tensor] | None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         hidden, hc = self.hidden_size, self.hc_mult
         residual_output = torch.empty_like(residual)
-        layer_input = torch.empty(
-            (m, hidden), dtype=torch.bfloat16, device=residual.device
-        )
-        self._collective(
+        if (pre is None) != (norm_weight is None):
+            raise ValueError("pre and norm_weight are both given or both None")
+        layer_input: torch.Tensor | None = None
+        if pre is None or norm_weight is None:
+            if self._collective_residual is None:
+                raise ValueError("built without residual_only")
+            if mxfp8_out is not None:
+                raise ValueError("a residual-only boundary has no layer input")
+            # The variant reads neither the pre-mix nor the norm weight and
+            # writes no layer input: stand-ins fill their arguments.
+            collective, quant_args = self._collective_residual, self._no_quant_args
+            pre, norm_weight, norm_output = post, self._no_norm_weight, residual_output
+        else:
+            layer_input = norm_output = torch.empty(
+                (m, hidden), dtype=torch.bfloat16, device=residual.device
+            )
+            if mxfp8_out is None:
+                collective, quant_args = self._collective, self._no_quant_args
+            else:
+                if self._collective_quant is None:
+                    raise ValueError("built without quantize_layer_input")
+                values, scales = mxfp8_out
+                if values.shape != (m, hidden) or scales.numel() != (
+                    mxfp8_scale_bytes(m, hidden)
+                ):
+                    raise ValueError("mxfp8_out does not match the layer input")
+                collective = self._collective_quant
+                quant_args = (
+                    to_cute_dynamic(
+                        values.view(torch.uint8).flatten(), 16, divisibility=hidden
+                    ),
+                    to_cute_dynamic(scales.flatten(), 16, divisibility=16),
+                )
+        collective(
             to_cute(self._mailbox.flatten(), 16),
             to_cute_dynamic(residual.flatten(), 16, divisibility=hc * hidden),
             to_cute_dynamic(post.flatten(), 4, divisibility=hc),
@@ -1337,7 +1333,8 @@ class AllReduceMHC:
             to_cute_dynamic(pre.flatten(), 4, divisibility=hc),
             to_cute(norm_weight, 16),
             to_cute_dynamic(residual_output.flatten(), 16, divisibility=hc * hidden),
-            to_cute_dynamic(layer_input.flatten(), 16, divisibility=hidden),
+            to_cute_dynamic(norm_output.flatten(), 16, divisibility=hidden),
+            *quant_args,
             to_cute(self._stage_state, 4),
             Float32(norm_eps),
             Int32(m),

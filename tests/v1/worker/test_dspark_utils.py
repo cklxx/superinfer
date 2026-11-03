@@ -11,51 +11,8 @@ from vllm.config import ParallelConfig
 from vllm.v1.kv_cache_interface import FullAttentionSpec
 from vllm.v1.worker.gpu import model_runner
 from vllm.v1.worker.gpu.spec_decode.dflash.speculator import DFlashSpeculator
-from vllm.v1.worker.gpu.spec_decode.dspark.post_forward import (
-    DSparkPostForwardGraph,
-    default_s1,
-)
 from vllm.v1.worker.gpu.spec_decode.dspark.utils import _get_dspark_parallel_config
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        {},
-        {"model": "another-model"},
-        {"revision": None},
-        {"revision": "another-revision"},
-        {"tp_size": 1},
-        {"k": 4},
-        {"draft_method": "greedy"},
-        {"capability": (8, 9)},
-        {"capability": None},
-        {"device_name": "NVIDIA H100"},
-        {"full_decode": False},
-        {"cpu_offload_gb": 1},
-        {"offload_group_size": 1},
-    ],
-)
-def test_s1_default_stays_within_validated_scope(change):
-    config = dict(
-        model="deepseek-ai/DeepSeek-V4.1-Flash",
-        revision="314113f8a7dadb388215396ba5fbee2c610a04d6",
-        tp_size=4,
-        k=5,
-        draft_method="probabilistic",
-        capability=(9, 0),
-        device_name="NVIDIA H200",
-        full_decode=True,
-        cpu_offload_gb=0,
-        offload_group_size=0,
-    )
-    assert default_s1(**(config | change)) is (not change)
-
-
-def test_s1_explicit_off_needs_no_runner_or_device(monkeypatch):
-    monkeypatch.setenv("VLLM_DSPARK_POST_FORWARD_GRAPH", "0")
-    assert DSparkPostForwardGraph.create(None) is None
 
 
 @dataclass
@@ -177,7 +134,7 @@ def test_attention_uses_draft_dcp_setting_inside_target_process_group(
 ):
     import vllm.config as config_module
     from vllm.distributed import parallel_state
-    from vllm.v1.attention.backend import AttentionImplBase
+    from vllm.v1.attention.backend import AttentionImplBase, AttentionMetadata
 
     config = SimpleNamespace(
         parallel_config=SimpleNamespace(decode_context_parallel_size=configured_dcp)
@@ -189,7 +146,7 @@ def test_attention_uses_draft_dcp_setting_inside_target_process_group(
     monkeypatch.setattr(
         parallel_state, "_DCP", SimpleNamespace(world_size=4, rank_in_group=2)
     )
-    impl = AttentionImplBase()
+    impl: AttentionImplBase[AttentionMetadata] = AttentionImplBase()
     assert impl.dcp_world_size == configured_dcp
     assert impl.dcp_rank == (0 if configured_dcp == 1 else 2)
 
