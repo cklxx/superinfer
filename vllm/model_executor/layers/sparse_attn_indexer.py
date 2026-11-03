@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Custom Sparse Attention Indexer layers."""
 
+import os
+
 import torch
 import torch.distributed as dist
 
@@ -59,6 +61,52 @@ from vllm.v1.attention.ops.pcp import maybe_gather_indexer_k
 from vllm.v1.worker.workspace import current_workspace_manager
 
 logger = init_logger(__name__)
+
+# Diagnostic, off unless set: a directory for layer 20's prefill logits rows.
+_L20_DUMP_DIR = os.environ.get("SUPERINFER_DUMP_L20_LOGITS", "")
+_L20_DUMP_LENGTHS = (131_072, 262_144, 372_000, 524_288, 786_432, 1_000_000)
+_L20_DUMP_PER_LENGTH = 10
+_l20_dumped = [0]
+_l20_per_length: dict[int, int] = {}
+
+
+def _dump_l20_rows(logits, row_ks, row_ke) -> None:
+    """Save, on TP rank 0, the last row of each candidate-source prefill
+    chunk of at least 1024 rows whose rows cross a length in
+    ``_L20_DUMP_LENGTHS``: at most 10 per length and 64 in all. Short chunks
+    (a question after a prefix-cache hit) are skipped."""
+    if (
+        torch.cuda.is_current_stream_capturing()
+        or get_tensor_model_parallel_rank() != 0
+        or logits.shape[0] < 1024
+        or _l20_dumped[0] >= 64
+    ):
+        return
+    first = int(row_ke[0] - row_ks[0])
+    start, end = int(row_ks[-1]), int(row_ke[-1])
+    hit = [
+        n
+        for n in _L20_DUMP_LENGTHS
+        if first <= n <= end - start
+        and _l20_per_length.get(n, 0) < _L20_DUMP_PER_LENGTH
+    ]
+    if not hit:
+        return
+    for n in hit:
+        _l20_per_length[n] = _l20_per_length.get(n, 0) + 1
+    path = os.path.join(_L20_DUMP_DIR, f"l20-{_l20_dumped[0]:03d}.pt")
+    torch.save(
+        {
+            "seq": end - start,
+            "row": logits.shape[0] - 1,
+            "step": _l20_dumped[0],
+            "logits": logits[-1, start:end].float().cpu(),
+        },
+        path,
+    )
+    _l20_dumped[0] += 1
+    logger.info("SUPERINFER_DUMP_L20_LOGITS: %s (%d keys)", path, end - start)
+
 
 # MXFP4 layout: 2 values packed per byte, ue8m0 (1-byte) scale per block of 32.
 MXFP4_BLOCK_SIZE = 32
@@ -692,6 +740,8 @@ def sparse_attn_indexer(
                         chunk.token_start : chunk.token_end
                     ]
                     if candidate_write:
+                        if _L20_DUMP_DIR:
+                            _dump_l20_rows(logits, cu_seqlen_ks, cu_seqlen_ke)
                         _select_candidate_blocks(
                             logits,
                             cu_seqlen_ks,
