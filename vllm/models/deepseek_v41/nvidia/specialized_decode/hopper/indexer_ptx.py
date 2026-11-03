@@ -130,3 +130,15 @@ def red_or_b32(addr: Int64, v: Uint32, *, loc=None, ip=None):
         "l,r",
         side=True,
     )
+
+
+@dsl_user_op
+def f32_bits(x: Float32, *, loc=None, ip=None) -> Uint32:
+    return Uint32(
+        _asm(
+            T.i32(),
+            [Float32(x).ir_value(loc=loc, ip=ip)],
+            "mov.b32 $0, $1;",
+            "=r,f",
+        )
+    )
