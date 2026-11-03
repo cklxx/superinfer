@@ -1,0 +1,22 @@
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_shared_plans_and_tables_match_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_shared_plans_and_tables_match_the_stock_decode[graph]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[graph]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_attention_chain_kernels_match_the_stock_ops[1]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_attention_chain_kernels_match_the_stock_ops[6]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_attention_chain_kernels_match_the_stock_ops[8]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_dense_calls_match_the_stock_linear[wqa_wkv]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_dense_calls_match_the_stock_linear[wq_b]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_dense_calls_match_the_stock_linear[index_wq_b]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_dense_calls_match_the_stock_linear[wo_b]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_dense_calls_match_the_stock_linear[shared_gate_up]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_dense_calls_match_the_stock_linear[shared_down]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_dense_calls_match_the_stock_linear[engram_wkv]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_dense_calls_match_the_stock_linear[main_proj]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fp8_wo_a_matches_the_stock_bmm
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_low_batch_moe_matches_the_stock_moe[e384k6]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_low_batch_moe_matches_the_stock_moe[e128k3]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+FIXCHECK PASS: 19 tests, 0 missing fixtures
+
+19 tests collected in 1.19s

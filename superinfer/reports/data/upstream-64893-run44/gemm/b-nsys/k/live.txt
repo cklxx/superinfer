@@ -1,0 +1,11 @@
+LowBatchMoEKernel 51600
+DenseFp8Gemm 208800
+SmallDecode 48000
+IdxLogits 9600
+IdxSelect2 1200
+QkvNorm 48000
+QRope 48000
+CombineInvRope 48000
+UnionBuild 9600
+CuPrep3 9600
+LIVE PASS: 482400 PR kernel records of 1169051

@@ -1,0 +1,50 @@
+{
+  "arms": {
+    "A1": null,
+    "A2": {
+      "dir": "/workspace/out/gemm/a-syn/a2",
+      "p50": 313.8587031554231,
+      "avg": 308.52939668796375,
+      "n": 106,
+      "itl_p50_ms": 3.186147174488611,
+      "chunk_gap_p50_ms": 11.113643,
+      "al": 3.5118827997829625
+    },
+    "B1": {
+      "dir": "/workspace/out/gemm/b-syn/b1",
+      "p50": 598.8132545662595,
+      "avg": 568.4062048840968,
+      "n": 140,
+      "itl_p50_ms": 1.6699703319224368,
+      "chunk_gap_p50_ms": 5.8024735,
+      "al": 3.511106790453507
+    },
+    "B2": null,
+    "C": null,
+    "BF": null,
+    "A3": null
+  },
+  "live_kernels": "LIVE NO DATA",
+  "pairs": {
+    "B1/A2": {
+      "pairs": 106,
+      "ratio_median": 1.9145247729034907,
+      "faster": 106
+    }
+  },
+  "a_reference": "same node (rv)",
+  "gsm8k": {
+    "A": {
+      "accuracy": 0.992,
+      "invalid": 0,
+      "n": 250
+    },
+    "B": null,
+    "verdict": "NO DATA"
+  },
+  "temperature": [],
+  "invalid": [
+    "A2 paths not live: ['MHC_SM90', 'DECODE_TOPK', 'DRAFT_PREP', 'ATTN_LAYER_RANKS', 'MOE_GEMM_RANKS']"
+  ],
+  "verdict": "INVALID"
+}

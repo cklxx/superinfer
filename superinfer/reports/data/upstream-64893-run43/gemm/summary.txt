@@ -1,0 +1,1 @@
+GEMM INVALID: tok/s p50/chunk-gap p50 A1 - B1 598.8/5.80ms B2 - A2 313.9/11.11ms C -; paired B/A 1.915; LIVE NO DATA; gsm8k NO DATA

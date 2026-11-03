@@ -1,0 +1,118 @@
+...................                                                      [100%]
+=============================== warnings summary ===============================
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/mla_cute.py:30: DeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+    from cutlass.utils import LayoutEnum
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/quack/copy_utils.py:15: DeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+    from cutlass.utils import LayoutEnum, block_copy
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/quack/copy_utils.py:562: DeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+    layout_c: cutlass.utils.LayoutEnum,
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/quack/sm90_utils.py:11: DeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+    from cutlass.utils import LayoutEnum
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/mla_cute.py:1219: DeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+    smem = cutlass.utils.SmemAllocator()
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/mla_cute.py:973: DeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+    smem = cutlass.utils.SmemAllocator()
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/mla_cute.py:288: DeprecationWarning: warpgroup.OperandMajorMode is deprecated, use cute.nvgpu.OperandMajorMode instead
+    warpgroup.OperandMajorMode.K,
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/mla_cute.py:289: DeprecationWarning: warpgroup.OperandMajorMode is deprecated, use cute.nvgpu.OperandMajorMode instead
+    warpgroup.OperandMajorMode.K,
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+  <string>:10: DeprecationWarning: warpgroup.OperandMajorMode is deprecated, use cute.nvgpu.OperandMajorMode instead
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/mla_cute.py:297: DeprecationWarning: warpgroup.OperandMajorMode is deprecated, use cute.nvgpu.OperandMajorMode instead
+    warpgroup.OperandMajorMode.K,
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/mla_cute.py:298: DeprecationWarning: warpgroup.OperandMajorMode is deprecated, use cute.nvgpu.OperandMajorMode instead
+    warpgroup.OperandMajorMode.MN,
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/mla_cute.py:307: DeprecationWarning: warpgroup.OperandMajorMode is deprecated, use cute.nvgpu.OperandMajorMode instead
+    warpgroup.OperandMajorMode.K,
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/mla_cute.py:308: DeprecationWarning: warpgroup.OperandMajorMode is deprecated, use cute.nvgpu.OperandMajorMode instead
+    warpgroup.OperandMajorMode.MN,
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/mla_cute.py:414: DeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+    smem = cutlass.utils.SmemAllocator()
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py: 76 warnings
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/nvidia_cutlass_dsl/dsl_packages/cutlass/_mlir_helpers/op.py:493: DeprecationWarning: cute.arch.exp2 is deprecated, use cute.math.exp2 with `fastmath=True` instead
+    res_or_list = opFunc(*args, **kwargs, loc=loc)
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/mla_cute.py:799: DeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+    smem = cutlass.utils.SmemAllocator()
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/attn_cute.py:466: DeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+    smem = cutlass.utils.SmemAllocator()
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_small_batch_decode_matches_the_stock_decode[eager]
+  /root/ab3/b-tests/tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py:267: UserWarning: Specified kernel cache directory could not be created! This disables kernel caching. Specified directory is /workspace/cache-b/xdg/torch/kernels. This warning will appear only once per process. (Triggered internally at /__w/pytorch/pytorch/aten/src/ATen/native/cuda/jit_utils.cpp:1504.)
+    ulp = torch.exp2(torch.floor(torch.log2(largest)) - 7)
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/indexer_cute_logits.py:25: DeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+    from cutlass.utils import LayoutEnum
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/indexer_cute_logits.py:90: DeprecationWarning: warpgroup.OperandMajorMode is deprecated, use cute.nvgpu.OperandMajorMode instead
+    warpgroup.OperandMajorMode.K,
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/indexer_cute_logits.py:91: DeprecationWarning: warpgroup.OperandMajorMode is deprecated, use cute.nvgpu.OperandMajorMode instead
+    warpgroup.OperandMajorMode.K,
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/indexer_cute_logits.py:151: DeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+    smem = cutlass.utils.SmemAllocator()
+
+tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py::test_fused_indexer_matches_torch_at_long_context
+  /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/hopper/indexer_cute_select.py:132: DeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator is deprecated; use cutlass.memory.SmemAllocator instead. It will be removed in a future release.
+    smem = cutlass.utils.SmemAllocator()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+19 passed, 121 warnings in 206.48s (0:03:26)

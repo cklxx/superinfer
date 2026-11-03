@@ -260,3 +260,90 @@ The coordinator asked for these after the first seal. They are pack rules, fixed
     | packerr (run 41's summary line) | PACK ERROR |
     | stocklive | INVALID (LIVE FAIL) |
     | deadline + 1,900 s | INCOMPLETE |
+
+### 2026-11-03 addendum: runs 43 and 44 (both measured the PR head, B = 382b4f475)
+
+**Scope.** In both runs, B is the vllm#64893 PR head 382b4f475:
+
+- the official precompiled wheel of `51d2a8559`;
+- the PR head's `vllm/` files, with B-OVERLAY PASS (3,674 PR-tree files byte-equal);
+- the locked packages.
+
+Neither run measured si/b-base, our branch with the IdxSelect2 fix (c3cc3b36b) or any lever. Data: `superinfer/reports/data/upstream-64893-run43/` and `-run44/`. Every copied file matches the run's `PULL_SHA256SUMS`. All numbers are MEASURED unless labelled. Costs are as the coordinator reported them.
+
+**Run 43** (2026-11-03, Texas, 4× H200 SXM, driver 595.112.07, NV18 between every pair; about $23.2):
+
+- Pack `ab64893-standalone-v2.tgz`, sha256 `9c7c03fc…31acd`, the rerun pack of the run 41 addendum. Node cap 99 min, gemm deadline 71 min.
+- Node check PASS, B install PASS. Fixture check: 19 tests, 0 missing. **Preflight: 19 passed** (186.6 s).
+- **A1 skipped:** 3,776 s were left, under its 5,400 s need. B2, B-real and C were skipped for time as well.
+- **B1:** synthetic gate, agentx 900 s, OURS flags. The executor line was present (`executor_on_lines 1`).
+    - 598.8 tok/s p50 (avg 568.4), n 140;
+    - chunk-gap p50 5.80 ms, ITL p50 1.67 ms, AL 3.511.
+- **A2 INVALID: the overlay was not live,** so A2 served the stock image vLLM. Its numbers describe the stock image, not A:
+    - 313.9 tok/s p50 (avg 308.5), n 106, chunk-gap 11.11 ms, AL 3.512;
+    - paths-live 0 of 5 (`MHC_SM90 0`, `DECODE_TOPK 0`, `DRAFT_PREP 0`, `ATTN_LAYER_RANKS 0`, `MOE_GEMM_RANKS 0`).
+    - The phase's paired B1/A2 of 1.915 is therefore B against stock, not B against A.
+- **Root cause** (`gemm/a-node-check.log`): the node has no `/data/tmp`.
+    - `node_check.sh --overlay` hit `mktemp: failed to create file via template '/data/tmp/tmp.XXXXXXXXXX'`.
+    - It went on with empty temp paths and printed `overlay:  vLLM files from 1dff55da6`, with the count missing, and then `ALIGN-NODE PASS` without overlaying anything.
+    - Fixed in #74 (node_check fails when mktemp fails or the overlay count differs) and in pack v3 (each entry script runs `mkdir -p "$TMPDIR"`; A needs an overlay count, a byte compare of each file and an A live gate before any load).
+- **No valid A in run 43, so no verdict under the frozen rules.** The run 41 A1, on another node with the same A stack, gives 437.8 tok/s p50 and 7.91 ms. B1 / A1(run 41) = 1.368 is **UNPAIRED and CROSS-NODE**, a lead and not a verdict.
+- `result.json` quotes an A gsm8k of 0.992 as "same node (rv)". The gemm phase ran no gsm8k. B accuracy was not measured in run 43.
+
+**Run 44** (2026-11-03, Italy, 8× H200 SXM; GPUs 0–3 only, PCI bus order; driver 595.91.07; about $58.1):
+
+- Pack v3r5 `ab64893-v3r5.tgz`, sha256 `fc1f189e…01a2`, in `GEMM_ORDER=acc`. Gemm deadline 51 min.
+- **Preflight: 19 passed** (206.5 s).
+- **IdxSelect2 probe v2** (si-attn): `IDXSELECT2 HAZARD CONFIRMED`.
+    - C0 passes at 100K, 372K and 1M.
+    - C3 fails at all three widths. C1 fails or crashes at all three.
+    - This is B's candidate cap on the boundary bin. si/b-base c3cc3b36b fixes it; that fix was not in run 44.
+- **b-nsys:** B, OURS flags, standard rejection, executor on (`executor_on_lines 1`), under `nsys --cuda-graph-trace=node`. Ready after 621 s.
+
+  | Eval | B |
+  | --- | --- |
+  | gsm8k 250, c8 | 0.992, 0 invalid |
+  | gsm8k 250, c9 | 0.980 |
+  | gsm8k 250, T 0.6, seed 42 | 0.992 |
+  | longctx 384 | 0.9948, 1 invalid (32K 1.000, 131K 0.990, 262K 1.000, 307K 0.990) |
+
+    - **Their bench** (`vllm bench serve`, real160, c1, T 0.7, 160 of 160), run after the capture with nsys still attached:
+        - median ITL 5.30 ms (p90 5.44);
+        - median TPOT 1.913 ms, so 1 / TPOT = 522.8 tok/s/user;
+        - output throughput 433.5 tok/s;
+        - AL 2.864.
+
+    These are real sampling and a different workload. They are not comparable with run 43's synthetic B1.
+    - **Capture** (one 133,174-token request, 300 iterations): 286 steps, step median 5,542.4 µs (p90 7,585.8), GPU busy median 5,320.9 µs. The PR's kernel classes were live: 482,400 of 1,169,051 kernel records.
+- **A′ (a2-acc):** default stack 66a049ab3, standard rejection.
+    - A live gate PASS: MHC_SM90 1, DECODE_TOPK 1, ATTN_LAYER_RANKS 4, MOE_GEMM_RANKS 4.
+    - gsm8k c8 0.980, 0 invalid.
+    - **Partial:** its longctx was skipped (557 s left < 600).
+- **Skipped for time:** a-nsys (1,302 s < 1,500), b-on1, b-off and b-on2. So run 44 has no A speed number and no B on/off.
+- **Gates.** The phase printed `NO DATA`: its gate needs a-nsys, and v3r5 has no branch for "A′ present, A missing". Graded by hand with the same `q1_gsm8k.py gate`, using run 40's A (NVL node, the same 250 questions) as `off_a`. This is cross-run and unpaired. Output: `-run44/cpath/gates.txt`.
+
+  | Gate (A run 40, A′ run 44, B) | Result |
+  | --- | --- |
+  | gsm8k c8 | PASS: A40 0.992, A′ 0.980, B 0.992. Floor 3; B vs A40 net 0 / 0 flips; vs A′ +3 / 3; the −13 mutant is caught |
+  | gsm8k c9 | PASS: vs A40 net −3 / 3 flips, vs A′ 0 / 2 |
+  | gsm8k T 0.6 | PASS, against the T 0 A and A′ (report-only) |
+  | longctx | no A′, so no floor. B 0.9948 vs A40 0.9974: net −1, 1 flip, within 2√1. Weaker evidence |
+
+- **B critical path** (`-run44/cpath/`).
+    - Method: `cpath_ts.py`, a chain built from timestamps. Its predecessors are the previous kernel on the same stream plus the latest-ending kernel on another stream that ended by start + 96 ns.
+    - Validated against run 27's topology chain: big classes within 1.5% of the span.
+    - Target-verify graph: 798 kernels, 299 replays, span median 4,503.9 µs. Chain credit per replay:
+        - MoE LowBatchMoE 1,501.5;
+        - DenseFp8Gemm 829.8;
+        - Lamport mHC AR 503.5;
+        - SmallDecode 316.1;
+        - IdxSelect2 237.2;
+        - IdxLogits 183.5;
+        - CombineInvRope 178.4.
+
+  Full tables: `b44-target.md` / `.csv`; the drafter graph: `b44-postfwd.md`.
+
+**Not claimed.**
+
+- No B-vs-A verdict from either run. Run 43's A2 was not live, and run 44 had no A speed arm.
+- No claim about si/b-base or any lever. They are measured in pack v4.

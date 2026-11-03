@@ -1,0 +1,6 @@
+/workspace/gemm-dl/vllm-0.32.1rc1.dev537+g51d2a8559-cp38-abi3-manylinux_2_28_x86_64.whl: OK
+/workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/__init__.py 2.14.0+cu130 /workspace/gemm-venv-b/lib/python3.12/site-packages/vllm/models/deepseek_v41/nvidia/specialized_decode/__init__.py W1103 00:06:53.860000 3977 torch/_opaque_base.py:6] torch._opaque_base is deprecated, use torch._custom_class_base instead
+W1103 00:06:53.861000 3977 torch/_library/opaque_object.py:288] register_opaque_type is deprecated, use register_custom_class instead
+W1103 00:06:53.861000 3977 torch/_library/opaque_object.py:211] typ='value' is deprecated, use typ='constant' instead
+versions {'vllm': '0.32.1rc1.dev537+g51d2a8559', 'torch': '2.14.0+cu130', 'flashinfer-python': '0.7.2.post1', 'humming-kernels': '0.1.19', 'nvidia-cutlass-dsl': '4.8.0', 'tokenspeed-mla': '2.0.3', 'flashinfer-jit-cache': '0.7.2.post1+cu130', 'flashinfer-jit-cache-sm90a': '0.7.2.post1+cu130', 'flashinfer-cubin': '0.7.2.post1', 'pytest': '9.0.1'}
+B-OVERLAY PASS: 49 copied, 0 deleted, 3674 PR-tree files byte-equal in /workspace/gemm-venv-b/lib/python3.12/site-packages

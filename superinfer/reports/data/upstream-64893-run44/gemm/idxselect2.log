@@ -1,0 +1,67 @@
+IDXSELECT2 1m primed ready width 1048576 NPT 256 in 27s
+IDXSELECT2 1m primed C0 BEGIN
+IDXSELECT2 1m primed C0 row 0 PASS: out-of-range 0, duplicates 0, vs stock missing 0 extra 0, bitmap==out True, mask==stock True
+IDXSELECT2 1m primed C0 row 5 PASS: out-of-range 0, duplicates 0, vs stock missing 0 extra 0, bitmap==out True, mask==stock True
+IDXSELECT2 1m primed C0 PASS (guard rows untouched True) t=28s
+IDXSELECT2 1m primed C3 BEGIN
+IDXSELECT2 1m primed C3 row 0 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 1m primed C3 row 1 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 1m primed C3 row 2 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 1m primed C3 row 3 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 1m primed C3 row 4 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 1m primed C3 row 5 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 1m primed C3 FAIL (guard rows untouched True) t=28s
+IDXSELECT2 1m primed C1 BEGIN
+IDXSELECT2 1m primed C1 CRASH rc=1: For debugging consider passing CUDA_LAUNCH_BLOCKING=1 | The CUDA driver logged these messages, which may provide useful details: | Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuCtxSynchronize_v2
+IDXSELECT2 1m cold ready width 1048576 NPT 256 in 1s
+IDXSELECT2 1m cold C1 BEGIN
+IDXSELECT2 1m cold C1 CRASH rc=1: For debugging consider passing CUDA_LAUNCH_BLOCKING=1 | The CUDA driver logged these messages, which may provide useful details: | Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuCtxSynchronize_v2
+IDXSELECT2 372k primed ready width 372032 NPT 91 in 6s
+IDXSELECT2 372k primed C0 BEGIN
+IDXSELECT2 372k primed C0 row 0 PASS: out-of-range 0, duplicates 0, vs stock missing 0 extra 0, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C0 row 5 PASS: out-of-range 0, duplicates 0, vs stock missing 0 extra 0, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C0 PASS (guard rows untouched True) t=7s
+IDXSELECT2 372k primed C3 BEGIN
+IDXSELECT2 372k primed C3 row 0 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C3 row 1 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C3 row 2 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C3 row 3 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C3 row 4 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C3 row 5 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C3 FAIL (guard rows untouched True) t=7s
+IDXSELECT2 372k primed C1 BEGIN
+IDXSELECT2 372k primed C1 row 0 FAIL: out-of-range 0, duplicates 64, vs stock missing 1722 extra 1658, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C1 row 1 FAIL: out-of-range 0, duplicates 64, vs stock missing 1722 extra 1658, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C1 row 2 FAIL: out-of-range 0, duplicates 64, vs stock missing 1722 extra 1658, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C1 row 3 FAIL: out-of-range 0, duplicates 64, vs stock missing 1722 extra 1658, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C1 row 4 FAIL: out-of-range 0, duplicates 64, vs stock missing 1722 extra 1658, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C1 row 5 FAIL: out-of-range 0, duplicates 64, vs stock missing 1722 extra 1658, bitmap==out True, mask==stock True
+IDXSELECT2 372k primed C1 FAIL (guard rows untouched True) t=7s
+IDXSELECT2 100k primed ready width 100032 NPT 25 in 2s
+IDXSELECT2 100k primed C0 BEGIN
+IDXSELECT2 100k primed C0 row 0 PASS: out-of-range 0, duplicates 0, vs stock missing 0 extra 0, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C0 row 5 PASS: out-of-range 0, duplicates 0, vs stock missing 0 extra 0, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C0 PASS (guard rows untouched True) t=3s
+IDXSELECT2 100k primed C3 BEGIN
+IDXSELECT2 100k primed C3 row 0 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C3 row 1 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C3 row 2 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C3 row 3 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C3 row 4 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C3 row 5 FAIL: out-of-range 0, duplicates 0, vs stock missing 660 extra 660, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C3 FAIL (guard rows untouched True) t=3s
+IDXSELECT2 100k primed C1 BEGIN
+IDXSELECT2 100k primed C1 row 0 FAIL: out-of-range 0, duplicates 209, vs stock missing 1635 extra 1426, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C1 row 1 FAIL: out-of-range 0, duplicates 209, vs stock missing 1635 extra 1426, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C1 row 2 FAIL: out-of-range 0, duplicates 209, vs stock missing 1635 extra 1426, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C1 row 3 FAIL: out-of-range 0, duplicates 209, vs stock missing 1635 extra 1426, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C1 row 4 FAIL: out-of-range 0, duplicates 209, vs stock missing 1635 extra 1426, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C1 row 5 FAIL: out-of-range 0, duplicates 209, vs stock missing 1635 extra 1426, bitmap==out True, mask==stock True
+IDXSELECT2 100k primed C1 FAIL (guard rows untouched True) t=3s
+IDXSELECT2 372k cold ready width 372032 NPT 91 in 1s
+IDXSELECT2 372k cold C1 BEGIN
+IDXSELECT2 372k cold C1 CRASH rc=1: For debugging consider passing CUDA_LAUNCH_BLOCKING=1 | The CUDA driver logged these messages, which may provide useful details: | Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuCtxSynchronize_v2
+IDXSELECT2 100k cold ready width 100032 NPT 25 in 1s
+IDXSELECT2 100k cold C1 BEGIN
+IDXSELECT2 100k cold C1 CRASH rc=1: For debugging consider passing CUDA_LAUNCH_BLOCKING=1 | The CUDA driver logged these messages, which may provide useful details: | Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuCtxSynchronize_v2
+IDXSELECT2 HAZARD CONFIRMED: 1m/primed/C0 PASS, 1m/primed/C3 FAIL, 1m/primed/C1 CRASH, 1m/cold/C1 CRASH, 372k/primed/C0 PASS, 372k/primed/C3 FAIL, 372k/primed/C1 FAIL, 100k/primed/C0 PASS, 100k/primed/C3 FAIL, 100k/primed/C1 FAIL, 372k/cold/C1 CRASH, 100k/cold/C1 CRASH

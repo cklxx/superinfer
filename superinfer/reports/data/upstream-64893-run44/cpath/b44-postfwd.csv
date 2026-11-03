@@ -1,0 +1,49 @@
+device,class,chain_credit_us,wait_us,run_us,busy_us,on_chain_per_replay
+0,cublas nvjet/splitK,213.94,35.18,178.77,178.77,6.00
+0,other,153.37,13.09,140.29,191.48,48.00
+0,moe LowBatchMoE,67.61,0.00,67.61,68.35,3.00
+0,flashinfer mnnvl AR,47.81,0.43,47.38,47.39,2.00
+0,dense DenseFp8Gemm grid=112 cluster=8,27.62,3.16,24.46,27.03,3.00
+0,mhc Lamport AR,21.27,0.74,20.53,20.86,6.00
+0,dense DenseFp8Gemm grid=128 cluster=4,21.15,0.00,21.15,22.95,3.00
+0,dense DenseFp8Gemm grid=128 cluster=0,20.79,0.00,20.79,22.91,3.00
+0,dense DenseFp8Gemm grid=160 cluster=2,16.68,0.00,16.68,34.94,3.00
+0,linear LLBf16SplitK,9.44,0.00,9.44,13.32,3.00
+0,mhc pre_big_fuse (tilelang),0.00,0.00,0.00,30.04,0.00
+0,mhc hc_prenorm tf32 (deep_gemm),0.00,0.00,0.00,48.92,0.00
+1,cublas nvjet/splitK,215.00,36.11,178.90,178.90,6.00
+1,other,152.64,13.05,139.59,190.85,48.00
+1,moe LowBatchMoE,67.59,0.00,67.59,68.32,3.00
+1,flashinfer mnnvl AR,47.41,0.41,47.00,47.01,2.00
+1,dense DenseFp8Gemm grid=112 cluster=8,27.63,3.19,24.44,26.96,3.00
+1,dense DenseFp8Gemm grid=128 cluster=4,21.16,0.00,21.16,22.93,3.00
+1,mhc Lamport AR,21.11,0.74,20.37,20.70,6.00
+1,dense DenseFp8Gemm grid=128 cluster=0,20.86,0.00,20.86,23.00,3.00
+1,dense DenseFp8Gemm grid=160 cluster=2,16.67,0.00,16.67,34.91,3.00
+1,linear LLBf16SplitK,9.40,0.00,9.40,13.23,3.00
+1,mhc pre_big_fuse (tilelang),0.00,0.00,0.00,29.99,0.00
+1,mhc hc_prenorm tf32 (deep_gemm),0.00,0.00,0.00,48.79,0.00
+2,cublas nvjet/splitK,214.83,36.08,178.75,178.75,6.00
+2,other,152.59,13.11,139.48,190.49,48.00
+2,flashinfer mnnvl AR,81.05,0.41,80.63,80.64,2.00
+2,moe LowBatchMoE,67.49,0.00,67.49,68.23,3.00
+2,dense DenseFp8Gemm grid=112 cluster=8,27.35,3.17,24.19,26.88,3.00
+2,mhc Lamport AR,21.93,0.74,21.18,21.52,6.00
+2,dense DenseFp8Gemm grid=128 cluster=4,21.10,0.00,21.10,22.87,3.00
+2,dense DenseFp8Gemm grid=128 cluster=0,20.82,0.00,20.82,22.96,3.00
+2,dense DenseFp8Gemm grid=160 cluster=2,16.64,0.00,16.64,34.83,3.00
+2,linear LLBf16SplitK,9.43,0.00,9.43,13.59,3.00
+2,mhc pre_big_fuse (tilelang),0.00,0.00,0.00,29.92,0.00
+2,mhc hc_prenorm tf32 (deep_gemm),0.00,0.00,0.00,48.72,0.00
+3,cublas nvjet/splitK,213.14,34.65,178.48,178.48,6.00
+3,other,152.30,13.00,139.30,189.36,48.00
+3,flashinfer mnnvl AR,85.55,0.42,85.13,85.14,2.00
+3,moe LowBatchMoE,68.03,0.00,68.03,68.77,3.00
+3,dense DenseFp8Gemm grid=112 cluster=8,26.48,3.16,23.32,26.43,3.00
+3,mhc Lamport AR,24.46,0.75,23.72,24.03,6.00
+3,dense DenseFp8Gemm grid=128 cluster=4,21.10,0.00,21.10,23.07,3.00
+3,dense DenseFp8Gemm grid=128 cluster=0,20.62,0.00,20.62,22.75,3.00
+3,dense DenseFp8Gemm grid=160 cluster=2,16.52,0.00,16.52,34.90,3.00
+3,linear LLBf16SplitK,7.75,0.00,7.75,12.77,3.00
+3,mhc pre_big_fuse (tilelang),0.00,0.00,0.00,29.99,0.00
+3,mhc hc_prenorm tf32 (deep_gemm),0.00,0.00,0.00,46.99,0.00

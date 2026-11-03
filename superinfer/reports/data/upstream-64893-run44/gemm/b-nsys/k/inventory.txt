@@ -1,0 +1,332 @@
+device 0 target-verify: 798 kernels/replay, 300 replays, span median 4504.1 us
+     40/replay    1633.4 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermoe_cuteLowBatchMoEKernel_object_at__________________________0 grid=264 cluster=2
+     79/replay     661.2 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)20480, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned  grid=16 cluster=0
+     40/replay     626.5 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=8
+     38/replay     607.9 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteSmallDecode_object_at________________________S343o0o886486451214096_ grid=40 cluster=0
+     40/replay     571.9 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteCombineInvRope_object_at____________cutlasscutecorestructobjectat_0 grid=64 cluster=0
+     83/replay     547.3 us  mhc_pre_big_fuse_with_norm_tilelang_kernel grid=6 cluster=0
+     40/replay     453.2 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=160 cluster=8
+     40/replay     448.2 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=4
+     40/replay     394.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteQRope_object_at_______0 grid=6 cluster=0
+     40/replay     365.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteQkvNorm_object_at_______________0 grid=6 cluster=0
+     80/replay     346.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_LamportMHCDeviceKernel_object_at__tensorptrbf16gmemalign16o88473601_tensor grid=6 cluster=1
+     40/replay     304.9 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=112 cluster=8
+      1/replay     260.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperindexer_cute_selectIdxSelect2_object_at_________cutlasscutecorestructobjecta grid=6 cluster=0
+     40/replay     199.5 us  kernel_cutlass_kernel_vllmmodel_executorkernelslinearcute_dsl_ll_bf16_splitkLLBf16SplitK_object_at__tensorptrbf16_gmem_align16_o_i64_div81_tensorptrbf grid=1 cluster=1
+      8/replay     180.6 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperindexer_cute_logitsIdxLogits_object_at_______________S343o0o8812811312810241 grid=132 cluster=0
+      8/replay     113.9 us  void vllm::cooperative::cooperative_topk_cs8<(unsigned int)512>(vllm::cooperative::CooperativeTopKParams<T1>) grid=6 cluster=1
+      8/replay      73.9 us  nvjet_sm90_tst_64x8_64x16_1x1_h_bz_splitK_TNT grid=1 cluster=0
+     40/replay      68.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_QuadFinalizePublishDeviceKernel_object_at__tensorptrbf16gmemalign16odiv512 grid=60 cluster=0
+      8/replay      58.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteCuPrep3_object_at___________________cutlasscutecorestructobjectat_0 grid=32 cluster=0
+      8/replay      58.8 us  void humming<MmaOpClass, Shape<(unsigned int)0, (unsigned int)4096, (unsigned int)1280>, Shape<(unsigned int)8, (unsigned int)64, (unsigned int)128>,  grid=132 cluster=0
+      8/replay      36.2 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteUnionBuild_object_at________________cutlasscutecorestructobjectat_0 grid=2 cluster=0
+      4/replay      35.3 us  nvjet_sm90_tss_64x8_64x16_4x1_v_bz_splitK_TNT grid=4 cluster=4
+      2/replay      31.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=100 cluster=2
+      2/replay      25.6 us  ncclDevKernel_AllGather_RING_LL(ncclDevKernelArgsStorage<(unsigned long)4096>) grid=13 cluster=1
+      2/replay      24.6 us  ncclDevKernel_AllGather_RING_LL(ncclDevKernelArgsStorage<(unsigned long)4096>) grid=3 cluster=1
+      2/replay      24.1 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteSmallDecode_object_at________________________S343o0o886486451214096_ grid=8 cluster=0
+      8/replay      16.8 us  kernel_cutlass_device_kernel_tensorptri64gmemo1_tensorptrbf16gmemalign32o32128i64div16i64div161_tensorptrf32gmemalign32o64i64div81_tensorptrbf16gmemal grid=12 cluster=0
+      3/replay      16.4 us  void at::native::reduce_kernel<(int)128, (int)4, at::native::ReduceOp<c10::BFloat16, at::native::MeanOps<c10::BFloat16, float, float, c10::BFloat16>,  grid=60 cluster=0
+      8/replay      15.9 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, __nv_bfloat16, float, __nv_bfloat16, (bool)0, float, __nv_bfloat16, __nv_bfloat16, (b grid=1 cluster=0
+      3/replay      15.9 us  _fused_save_compress_norm_kernel grid=4 cluster=0
+      4/replay      14.4 us  nvjet_sm90_tst_8x64_64x16_4x1_v_bz_TNN grid=4 cluster=4
+      4/replay      11.2 us  _rope_quant_insert_kernel grid=6 cluster=0
+      4/replay       9.5 us  _indexer_k_norm_rope_quant_store_kernel grid=6 cluster=0
+      3/replay       9.5 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0 grid=32 cluster=0
+      2/replay       9.4 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=300 cluster=0
+      2/replay       8.2 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=72 cluster=0
+      2/replay       7.7 us  _fused_engram_post_wkv_kernel grid=24 cluster=0
+      1/replay       6.2 us  void flashinfer::trtllm_mnnvl_allreduce::oneshotAllreduceFusionKernel<(unsigned char)4, __nv_bfloat16, (bool)0, (flashinfer::trtllm_mnnvl_allreduce::Q grid=6 cluster=1
+      2/replay       5.9 us  _engram_lookup_kernel grid=3 cluster=0
+      1/replay       4.5 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)5120, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned i grid=16 cluster=0
+      1/replay       4.4 us  _hash_ids_kernel grid=1 cluster=0
+      1/replay       4.0 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=240 cluster=0
+      1/replay       2.4 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0 grid=16 cluster=0
+      1/replay       2.3 us  void vllm::rms_norm_kernel<c10::BFloat16, (int)8, (int)2, (bool)1>(T1 *, const T1 *, long, long, long, long, long, const T1 *, long, float, int, int) grid=6 cluster=0
+      2/replay       2.1 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::AUnaryFunctor<int, int, bool, at::native::<unnamed>::CompareEqFunctor<int>>, std::a grid=1 cluster=0
+      1/replay       1.9 us  void vllm::vocab_embedding::vocab_parallel_embedding_kernel<int, uint4>(T2 *, const T1 *, const T2 *, long, long, long, long, long, long, long) grid=3 cluster=0
+      1/replay       1.9 us  _fused_save_compress_norm_kernel grid=6 cluster=0
+      1/replay       1.4 us  _hc_head_reduce_store_kernel grid=6 cluster=0
+      1/replay       1.3 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::bitwise_not_kernel_cuda(at::TensorIteratorBase &)::[lambda(bool) (instance 1)], std grid=1 cluster=0
+device 0 post-forward: 94 kernels/replay, 300 replays, span median 598.5 us
+      5/replay      93.1 us  nvjet_sm90_tst_128x8_64x12_2x1_v_bz_TNT grid=2 cluster=2
+      1/replay      85.7 us  nvjet_sm90_tst_256x8_64x6_2x1_v_bz_TNT grid=2 cluster=2
+      3/replay      68.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermoe_cuteLowBatchMoEKernel_object_at__________________________0 grid=264 cluster=2
+      6/replay      48.9 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)20480, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned  grid=16 cluster=0
+      1/replay      37.9 us  void flashinfer::trtllm_mnnvl_allreduce::oneshotAllreduceFusionKernel<(unsigned char)4, __nv_bfloat16, (bool)0, (flashinfer::trtllm_mnnvl_allreduce::Q grid=5 cluster=1
+      3/replay      35.5 us  void legacy::sm90::decode::sparse::flash_fwd_splitkv_mla_fp8_sparse_kernel<legacy::sm90::decode::sparse::KernelTemplate<(ModelType)1, (int)64>, legacy grid=1 cluster=1
+      3/replay      34.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=160 cluster=2
+      7/replay      30.1 us  mhc_pre_big_fuse_with_norm_tilelang_kernel grid=5 cluster=0
+      5/replay      28.8 us  _markov_sample_kernel grid=1 cluster=0
+      9/replay      27.5 us  kernel grid=5 cluster=0
+      3/replay      27.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=112 cluster=8
+      3/replay      26.8 us  void vllm::deepseek_v4_fused_ops::fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel<c10::BFloat16, (int)64, (bool)0, (bool)0>(const T1 *, T1 *, const T1 grid=41 cluster=0
+      3/replay      22.9 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=4
+      3/replay      22.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=0
+      6/replay      20.5 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_LamportMHCDeviceKernel_object_at__tensorptrbf16gmemalign16o88473601_tensor grid=5 cluster=1
+      3/replay      18.3 us  void smxx::decode::flash_fwd_mla_combine_kernel<cutlass::bfloat16_t, (int)512, (int)8, (int)160, (int)256, (bool)0>(SparseAttnDecodeParams) grid=5 cluster=0
+      3/replay      13.1 us  kernel_cutlass_kernel_vllmmodel_executorkernelslinearcute_dsl_ll_bf16_splitkLLBf16SplitK_object_at__tensorptrbf16_gmem_align16_o_i64_div81_tensorptrbf grid=1 cluster=1
+      1/replay      11.3 us  void smxx::decode::get_mla_metadata_kernel<(bool)1, (bool)0, (bool)0>(GetDecodeSchedMetaParams) grid=1 cluster=0
+      3/replay       8.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodemoerouted_expert_finalize_cuteRoutedExpertFinalize_object_at__tensorptrbf16gmemali grid=20 cluster=0
+      1/replay       7.2 us  void vllm::mnnvl_lamport_all_gather<__nv_bfloat16, (int)4>(vllm::RankData *, const T1 *, T1 *, T1 *, unsigned int *, int, int, int) grid=158 cluster=0
+      3/replay       6.2 us  void vllm::deepseek_v4_fused_ops::fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel<c10::BFloat16, (int)0, (bool)0, (bool)0>(const T1 *, T1 *, const T1  grid=1 cluster=0
+      3/replay       3.6 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::CUDAFunctor_add<c10::BFloat16>, std::array<char *, (unsigned long)3>, (bool)0>(int, grid=25 cluster=0
+      3/replay       3.6 us  void at::native::vectorized_elementwise_kernel<(int)8, void at::native::compare_scalar_kernel<long>(at::TensorIteratorBase &, at::native::<unnamed>::O grid=1 cluster=0
+      3/replay       3.5 us  _token_request_mapping_kernel grid=1 cluster=0
+      3/replay       3.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_SharedOnlyPublishDeviceKernel_object_at__tensorptrbf16gmemalign16odiv51201 grid=25 cluster=0
+      1/replay       3.0 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=1263 cluster=0
+      1/replay       2.5 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=200 cluster=0
+      1/replay       2.3 us  void vllm::rms_norm_kernel<c10::BFloat16, (int)8, (int)2, (bool)1>(T1 *, const T1 *, long, long, long, long, long, const T1 *, long, float, int, int) grid=5 cluster=0
+      1/replay       2.1 us  _markov_embed_anchor_kernel grid=1 cluster=0
+      1/replay       1.7 us  void vllm::vocab_embedding::vocab_parallel_embedding_kernel<int, uint4>(T2 *, const T1 *, const T2 *, long, long, long, long, long, long, long) grid=3 cluster=0
+      1/replay       1.5 us  void at::native::vectorized_gather_kernel<(int)16, long>(char *, char *, T2 *, int, long, long, long, long, bool) grid=5 cluster=0
+      1/replay       1.4 us  _hc_head_reduce_store_kernel grid=5 cluster=0
+device 1 target-verify: 798 kernels/replay, 300 replays, span median 4503.6 us
+     40/replay    1662.2 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermoe_cuteLowBatchMoEKernel_object_at__________________________0 grid=264 cluster=2
+     79/replay     666.0 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)20480, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned  grid=16 cluster=0
+     40/replay     625.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=8
+     38/replay     606.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteSmallDecode_object_at________________________S343o0o886486451214096_ grid=40 cluster=0
+     40/replay     570.5 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteCombineInvRope_object_at____________cutlasscutecorestructobjectat_0 grid=64 cluster=0
+     83/replay     542.9 us  mhc_pre_big_fuse_with_norm_tilelang_kernel grid=6 cluster=0
+     40/replay     451.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=160 cluster=8
+     40/replay     448.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=4
+     40/replay     394.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteQRope_object_at_______0 grid=6 cluster=0
+     40/replay     363.5 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteQkvNorm_object_at_______________0 grid=6 cluster=0
+     80/replay     309.6 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_LamportMHCDeviceKernel_object_at__tensorptrbf16gmemalign16o88473601_tensor grid=6 cluster=1
+     40/replay     308.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=112 cluster=8
+      1/replay     259.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperindexer_cute_selectIdxSelect2_object_at_________cutlasscutecorestructobjecta grid=6 cluster=0
+      2/replay     248.2 us  ncclDevKernel_AllGather_RING_LL(ncclDevKernelArgsStorage<(unsigned long)4096>) grid=13 cluster=1
+     40/replay     199.6 us  kernel_cutlass_kernel_vllmmodel_executorkernelslinearcute_dsl_ll_bf16_splitkLLBf16SplitK_object_at__tensorptrbf16_gmem_align16_o_i64_div81_tensorptrbf grid=1 cluster=1
+      8/replay     180.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperindexer_cute_logitsIdxLogits_object_at_______________S343o0o8812811312810241 grid=132 cluster=0
+      8/replay     113.7 us  void vllm::cooperative::cooperative_topk_cs8<(unsigned int)512>(vllm::cooperative::CooperativeTopKParams<T1>) grid=6 cluster=1
+      8/replay      74.3 us  nvjet_sm90_tst_64x8_64x16_1x1_h_bz_splitK_TNT grid=1 cluster=0
+     40/replay      68.6 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_QuadFinalizePublishDeviceKernel_object_at__tensorptrbf16gmemalign16odiv512 grid=60 cluster=0
+      8/replay      59.3 us  void humming<MmaOpClass, Shape<(unsigned int)0, (unsigned int)4096, (unsigned int)1280>, Shape<(unsigned int)8, (unsigned int)64, (unsigned int)128>,  grid=132 cluster=0
+      8/replay      58.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteCuPrep3_object_at___________________cutlasscutecorestructobjectat_0 grid=32 cluster=0
+      4/replay      37.0 us  nvjet_sm90_tss_64x8_64x16_4x1_v_bz_splitK_TNT grid=4 cluster=4
+      8/replay      36.2 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteUnionBuild_object_at________________cutlasscutecorestructobjectat_0 grid=2 cluster=0
+      2/replay      32.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=100 cluster=2
+      2/replay      24.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteSmallDecode_object_at________________________S343o0o886486451214096_ grid=8 cluster=0
+      2/replay      22.9 us  ncclDevKernel_AllGather_RING_LL(ncclDevKernelArgsStorage<(unsigned long)4096>) grid=3 cluster=1
+      8/replay      16.8 us  kernel_cutlass_device_kernel_tensorptri64gmemo1_tensorptrbf16gmemalign32o32128i64div16i64div161_tensorptrf32gmemalign32o64i64div81_tensorptrbf16gmemal grid=12 cluster=0
+      3/replay      16.5 us  void at::native::reduce_kernel<(int)128, (int)4, at::native::ReduceOp<c10::BFloat16, at::native::MeanOps<c10::BFloat16, float, float, c10::BFloat16>,  grid=60 cluster=0
+      8/replay      16.0 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, __nv_bfloat16, float, __nv_bfloat16, (bool)0, float, __nv_bfloat16, __nv_bfloat16, (b grid=1 cluster=0
+      3/replay      15.7 us  _fused_save_compress_norm_kernel grid=4 cluster=0
+      4/replay      14.4 us  nvjet_sm90_tst_8x64_64x16_4x1_v_bz_TNN grid=4 cluster=4
+      4/replay      11.2 us  _rope_quant_insert_kernel grid=6 cluster=0
+      3/replay      10.6 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0 grid=32 cluster=0
+      2/replay      10.2 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=300 cluster=0
+      4/replay       9.5 us  _indexer_k_norm_rope_quant_store_kernel grid=6 cluster=0
+      2/replay       8.0 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=72 cluster=0
+      2/replay       7.7 us  _fused_engram_post_wkv_kernel grid=24 cluster=0
+      2/replay       6.2 us  _engram_lookup_kernel grid=3 cluster=0
+      1/replay       4.5 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)5120, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned i grid=16 cluster=0
+      1/replay       4.4 us  _hash_ids_kernel grid=1 cluster=0
+      1/replay       4.0 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=240 cluster=0
+      1/replay       3.9 us  void flashinfer::trtllm_mnnvl_allreduce::oneshotAllreduceFusionKernel<(unsigned char)4, __nv_bfloat16, (bool)0, (flashinfer::trtllm_mnnvl_allreduce::Q grid=6 cluster=1
+      1/replay       2.3 us  void vllm::rms_norm_kernel<c10::BFloat16, (int)8, (int)2, (bool)1>(T1 *, const T1 *, long, long, long, long, long, const T1 *, long, float, int, int) grid=6 cluster=0
+      1/replay       2.3 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0 grid=16 cluster=0
+      2/replay       2.1 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::AUnaryFunctor<int, int, bool, at::native::<unnamed>::CompareEqFunctor<int>>, std::a grid=1 cluster=0
+      1/replay       1.9 us  _fused_save_compress_norm_kernel grid=6 cluster=0
+      1/replay       1.4 us  _hc_head_reduce_store_kernel grid=6 cluster=0
+      1/replay       1.3 us  void vllm::vocab_embedding::vocab_parallel_embedding_kernel<int, uint4>(T2 *, const T1 *, const T2 *, long, long, long, long, long, long, long) grid=3 cluster=0
+      1/replay       1.2 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::bitwise_not_kernel_cuda(at::TensorIteratorBase &)::[lambda(bool) (instance 1)], std grid=1 cluster=0
+device 1 post-forward: 94 kernels/replay, 300 replays, span median 562.7 us
+      5/replay      92.9 us  nvjet_sm90_tst_128x8_64x12_2x1_v_bz_TNT grid=2 cluster=2
+      1/replay      86.1 us  nvjet_sm90_tst_256x8_64x6_2x1_v_bz_TNT grid=2 cluster=2
+      3/replay      68.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermoe_cuteLowBatchMoEKernel_object_at__________________________0 grid=264 cluster=2
+      6/replay      48.8 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)20480, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned  grid=16 cluster=0
+      3/replay      35.4 us  void legacy::sm90::decode::sparse::flash_fwd_splitkv_mla_fp8_sparse_kernel<legacy::sm90::decode::sparse::KernelTemplate<(ModelType)1, (int)64>, legacy grid=1 cluster=1
+      3/replay      34.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=160 cluster=2
+      7/replay      30.0 us  mhc_pre_big_fuse_with_norm_tilelang_kernel grid=5 cluster=0
+      5/replay      28.7 us  _markov_sample_kernel grid=1 cluster=0
+      9/replay      27.5 us  kernel grid=5 cluster=0
+      3/replay      26.9 us  void vllm::deepseek_v4_fused_ops::fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel<c10::BFloat16, (int)64, (bool)0, (bool)0>(const T1 *, T1 *, const T1 grid=41 cluster=0
+      3/replay      26.9 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=112 cluster=8
+      3/replay      23.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=0
+      3/replay      22.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=4
+      6/replay      20.1 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_LamportMHCDeviceKernel_object_at__tensorptrbf16gmemalign16o88473601_tensor grid=5 cluster=1
+      3/replay      18.2 us  void smxx::decode::flash_fwd_mla_combine_kernel<cutlass::bfloat16_t, (int)512, (int)8, (int)160, (int)256, (bool)0>(SparseAttnDecodeParams) grid=5 cluster=0
+      3/replay      12.9 us  kernel_cutlass_kernel_vllmmodel_executorkernelslinearcute_dsl_ll_bf16_splitkLLBf16SplitK_object_at__tensorptrbf16_gmem_align16_o_i64_div81_tensorptrbf grid=1 cluster=1
+      1/replay      11.3 us  void smxx::decode::get_mla_metadata_kernel<(bool)1, (bool)0, (bool)0>(GetDecodeSchedMetaParams) grid=1 cluster=0
+      3/replay       8.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodemoerouted_expert_finalize_cuteRoutedExpertFinalize_object_at__tensorptrbf16gmemali grid=20 cluster=0
+      1/replay       7.0 us  void vllm::mnnvl_lamport_all_gather<__nv_bfloat16, (int)4>(vllm::RankData *, const T1 *, T1 *, T1 *, unsigned int *, int, int, int) grid=158 cluster=0
+      3/replay       6.2 us  void vllm::deepseek_v4_fused_ops::fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel<c10::BFloat16, (int)0, (bool)0, (bool)0>(const T1 *, T1 *, const T1  grid=1 cluster=0
+      3/replay       3.6 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::CUDAFunctor_add<c10::BFloat16>, std::array<char *, (unsigned long)3>, (bool)0>(int, grid=25 cluster=0
+      3/replay       3.6 us  void at::native::vectorized_elementwise_kernel<(int)8, void at::native::compare_scalar_kernel<long>(at::TensorIteratorBase &, at::native::<unnamed>::O grid=1 cluster=0
+      3/replay       3.5 us  _token_request_mapping_kernel grid=1 cluster=0
+      1/replay       3.3 us  void flashinfer::trtllm_mnnvl_allreduce::oneshotAllreduceFusionKernel<(unsigned char)4, __nv_bfloat16, (bool)0, (flashinfer::trtllm_mnnvl_allreduce::Q grid=5 cluster=1
+      3/replay       3.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_SharedOnlyPublishDeviceKernel_object_at__tensorptrbf16gmemalign16odiv51201 grid=25 cluster=0
+      1/replay       3.0 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=1263 cluster=0
+      1/replay       2.5 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=200 cluster=0
+      1/replay       2.3 us  void vllm::rms_norm_kernel<c10::BFloat16, (int)8, (int)2, (bool)1>(T1 *, const T1 *, long, long, long, long, long, const T1 *, long, float, int, int) grid=5 cluster=0
+      1/replay       2.1 us  _markov_embed_anchor_kernel grid=1 cluster=0
+      1/replay       1.5 us  void at::native::vectorized_gather_kernel<(int)16, long>(char *, char *, T2 *, int, long, long, long, long, bool) grid=5 cluster=0
+      1/replay       1.4 us  _hc_head_reduce_store_kernel grid=5 cluster=0
+      1/replay       1.3 us  void vllm::vocab_embedding::vocab_parallel_embedding_kernel<int, uint4>(T2 *, const T1 *, const T2 *, long, long, long, long, long, long, long) grid=3 cluster=0
+device 2 target-verify: 798 kernels/replay, 300 replays, span median 4502.1 us
+     40/replay    1660.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermoe_cuteLowBatchMoEKernel_object_at__________________________0 grid=264 cluster=2
+     79/replay     663.3 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)20480, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned  grid=16 cluster=0
+     40/replay     625.1 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=8
+     38/replay     605.5 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteSmallDecode_object_at________________________S343o0o886486451214096_ grid=40 cluster=0
+     40/replay     569.5 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteCombineInvRope_object_at____________cutlasscutecorestructobjectat_0 grid=64 cluster=0
+     83/replay     543.4 us  mhc_pre_big_fuse_with_norm_tilelang_kernel grid=6 cluster=0
+     40/replay     450.4 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=160 cluster=8
+     40/replay     447.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=4
+     40/replay     393.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteQRope_object_at_______0 grid=6 cluster=0
+     40/replay     362.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteQkvNorm_object_at_______________0 grid=6 cluster=0
+     80/replay     315.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_LamportMHCDeviceKernel_object_at__tensorptrbf16gmemalign16o88473601_tensor grid=6 cluster=1
+     40/replay     307.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=112 cluster=8
+      1/replay     259.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperindexer_cute_selectIdxSelect2_object_at_________cutlasscutecorestructobjecta grid=6 cluster=0
+      2/replay     246.1 us  ncclDevKernel_AllGather_RING_LL(ncclDevKernelArgsStorage<(unsigned long)4096>) grid=13 cluster=1
+     40/replay     200.5 us  kernel_cutlass_kernel_vllmmodel_executorkernelslinearcute_dsl_ll_bf16_splitkLLBf16SplitK_object_at__tensorptrbf16_gmem_align16_o_i64_div81_tensorptrbf grid=1 cluster=1
+      8/replay     181.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperindexer_cute_logitsIdxLogits_object_at_______________S343o0o8812811312810241 grid=132 cluster=0
+      8/replay     113.6 us  void vllm::cooperative::cooperative_topk_cs8<(unsigned int)512>(vllm::cooperative::CooperativeTopKParams<T1>) grid=6 cluster=1
+      8/replay      74.0 us  nvjet_sm90_tst_64x8_64x16_1x1_h_bz_splitK_TNT grid=1 cluster=0
+     40/replay      68.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_QuadFinalizePublishDeviceKernel_object_at__tensorptrbf16gmemalign16odiv512 grid=60 cluster=0
+      8/replay      59.3 us  void humming<MmaOpClass, Shape<(unsigned int)0, (unsigned int)4096, (unsigned int)1280>, Shape<(unsigned int)8, (unsigned int)64, (unsigned int)128>,  grid=132 cluster=0
+      8/replay      58.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteCuPrep3_object_at___________________cutlasscutecorestructobjectat_0 grid=32 cluster=0
+      4/replay      36.5 us  nvjet_sm90_tss_64x8_64x16_4x1_v_bz_splitK_TNT grid=4 cluster=4
+      8/replay      36.2 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteUnionBuild_object_at________________cutlasscutecorestructobjectat_0 grid=2 cluster=0
+      2/replay      31.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=100 cluster=2
+      2/replay      24.6 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteSmallDecode_object_at________________________S343o0o886486451214096_ grid=8 cluster=0
+      2/replay      23.4 us  ncclDevKernel_AllGather_RING_LL(ncclDevKernelArgsStorage<(unsigned long)4096>) grid=3 cluster=1
+      8/replay      16.9 us  kernel_cutlass_device_kernel_tensorptri64gmemo1_tensorptrbf16gmemalign32o32128i64div16i64div161_tensorptrf32gmemalign32o64i64div81_tensorptrbf16gmemal grid=12 cluster=0
+      3/replay      16.3 us  void at::native::reduce_kernel<(int)128, (int)4, at::native::ReduceOp<c10::BFloat16, at::native::MeanOps<c10::BFloat16, float, float, c10::BFloat16>,  grid=60 cluster=0
+      8/replay      15.8 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, __nv_bfloat16, float, __nv_bfloat16, (bool)0, float, __nv_bfloat16, __nv_bfloat16, (b grid=1 cluster=0
+      3/replay      15.7 us  _fused_save_compress_norm_kernel grid=4 cluster=0
+      4/replay      14.4 us  nvjet_sm90_tst_8x64_64x16_4x1_v_bz_TNN grid=4 cluster=4
+      4/replay      11.2 us  _rope_quant_insert_kernel grid=6 cluster=0
+      3/replay      10.4 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0 grid=32 cluster=0
+      2/replay      10.4 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=300 cluster=0
+      4/replay       9.5 us  _indexer_k_norm_rope_quant_store_kernel grid=6 cluster=0
+      2/replay       8.1 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=72 cluster=0
+      2/replay       7.7 us  _fused_engram_post_wkv_kernel grid=24 cluster=0
+      2/replay       6.2 us  _engram_lookup_kernel grid=3 cluster=0
+      1/replay       5.3 us  void flashinfer::trtllm_mnnvl_allreduce::oneshotAllreduceFusionKernel<(unsigned char)4, __nv_bfloat16, (bool)0, (flashinfer::trtllm_mnnvl_allreduce::Q grid=6 cluster=1
+      1/replay       4.5 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)5120, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned i grid=16 cluster=0
+      1/replay       4.4 us  _hash_ids_kernel grid=1 cluster=0
+      1/replay       4.1 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=240 cluster=0
+      1/replay       2.4 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0 grid=16 cluster=0
+      1/replay       2.3 us  void vllm::rms_norm_kernel<c10::BFloat16, (int)8, (int)2, (bool)1>(T1 *, const T1 *, long, long, long, long, long, const T1 *, long, float, int, int) grid=6 cluster=0
+      2/replay       2.1 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::AUnaryFunctor<int, int, bool, at::native::<unnamed>::CompareEqFunctor<int>>, std::a grid=1 cluster=0
+      1/replay       1.9 us  _fused_save_compress_norm_kernel grid=6 cluster=0
+      1/replay       1.4 us  _hc_head_reduce_store_kernel grid=6 cluster=0
+      1/replay       1.3 us  void vllm::vocab_embedding::vocab_parallel_embedding_kernel<int, uint4>(T2 *, const T1 *, const T2 *, long, long, long, long, long, long, long) grid=3 cluster=0
+      1/replay       1.2 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::bitwise_not_kernel_cuda(at::TensorIteratorBase &)::[lambda(bool) (instance 1)], std grid=1 cluster=0
+device 2 post-forward: 94 kernels/replay, 300 replays, span median 596.7 us
+      5/replay      92.8 us  nvjet_sm90_tst_128x8_64x12_2x1_v_bz_TNT grid=2 cluster=2
+      1/replay      86.0 us  nvjet_sm90_tst_256x8_64x6_2x1_v_bz_TNT grid=2 cluster=2
+      3/replay      68.2 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermoe_cuteLowBatchMoEKernel_object_at__________________________0 grid=264 cluster=2
+      6/replay      48.7 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)20480, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned  grid=16 cluster=0
+      1/replay      37.1 us  void flashinfer::trtllm_mnnvl_allreduce::oneshotAllreduceFusionKernel<(unsigned char)4, __nv_bfloat16, (bool)0, (flashinfer::trtllm_mnnvl_allreduce::Q grid=5 cluster=1
+      3/replay      35.4 us  void legacy::sm90::decode::sparse::flash_fwd_splitkv_mla_fp8_sparse_kernel<legacy::sm90::decode::sparse::KernelTemplate<(ModelType)1, (int)64>, legacy grid=1 cluster=1
+      3/replay      34.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=160 cluster=2
+      7/replay      29.9 us  mhc_pre_big_fuse_with_norm_tilelang_kernel grid=5 cluster=0
+      5/replay      28.7 us  _markov_sample_kernel grid=1 cluster=0
+      9/replay      27.2 us  kernel grid=5 cluster=0
+      3/replay      26.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=112 cluster=8
+      3/replay      26.7 us  void vllm::deepseek_v4_fused_ops::fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel<c10::BFloat16, (int)64, (bool)0, (bool)0>(const T1 *, T1 *, const T1 grid=41 cluster=0
+      3/replay      22.9 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=0
+      3/replay      22.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=4
+      6/replay      21.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_LamportMHCDeviceKernel_object_at__tensorptrbf16gmemalign16o88473601_tensor grid=5 cluster=1
+      3/replay      18.3 us  void smxx::decode::flash_fwd_mla_combine_kernel<cutlass::bfloat16_t, (int)512, (int)8, (int)160, (int)256, (bool)0>(SparseAttnDecodeParams) grid=5 cluster=0
+      3/replay      13.5 us  kernel_cutlass_kernel_vllmmodel_executorkernelslinearcute_dsl_ll_bf16_splitkLLBf16SplitK_object_at__tensorptrbf16_gmem_align16_o_i64_div81_tensorptrbf grid=1 cluster=1
+      1/replay      11.3 us  void smxx::decode::get_mla_metadata_kernel<(bool)1, (bool)0, (bool)0>(GetDecodeSchedMetaParams) grid=1 cluster=0
+      3/replay       8.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodemoerouted_expert_finalize_cuteRoutedExpertFinalize_object_at__tensorptrbf16gmemali grid=20 cluster=0
+      1/replay       7.0 us  void vllm::mnnvl_lamport_all_gather<__nv_bfloat16, (int)4>(vllm::RankData *, const T1 *, T1 *, T1 *, unsigned int *, int, int, int) grid=158 cluster=0
+      3/replay       6.2 us  void vllm::deepseek_v4_fused_ops::fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel<c10::BFloat16, (int)0, (bool)0, (bool)0>(const T1 *, T1 *, const T1  grid=1 cluster=0
+      3/replay       3.6 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::CUDAFunctor_add<c10::BFloat16>, std::array<char *, (unsigned long)3>, (bool)0>(int, grid=25 cluster=0
+      3/replay       3.6 us  void at::native::vectorized_elementwise_kernel<(int)8, void at::native::compare_scalar_kernel<long>(at::TensorIteratorBase &, at::native::<unnamed>::O grid=1 cluster=0
+      3/replay       3.5 us  _token_request_mapping_kernel grid=1 cluster=0
+      3/replay       3.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_SharedOnlyPublishDeviceKernel_object_at__tensorptrbf16gmemalign16odiv51201 grid=25 cluster=0
+      1/replay       3.0 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=1263 cluster=0
+      1/replay       2.5 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=200 cluster=0
+      1/replay       2.3 us  void vllm::rms_norm_kernel<c10::BFloat16, (int)8, (int)2, (bool)1>(T1 *, const T1 *, long, long, long, long, long, const T1 *, long, float, int, int) grid=5 cluster=0
+      1/replay       2.1 us  _markov_embed_anchor_kernel grid=1 cluster=0
+      1/replay       1.5 us  void at::native::vectorized_gather_kernel<(int)16, long>(char *, char *, T2 *, int, long, long, long, long, bool) grid=5 cluster=0
+      1/replay       1.4 us  _hc_head_reduce_store_kernel grid=5 cluster=0
+      1/replay       1.3 us  void vllm::vocab_embedding::vocab_parallel_embedding_kernel<int, uint4>(T2 *, const T1 *, const T2 *, long, long, long, long, long, long, long) grid=3 cluster=0
+device 3 target-verify: 798 kernels/replay, 300 replays, span median 4507.6 us
+     40/replay    1657.4 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermoe_cuteLowBatchMoEKernel_object_at__________________________0 grid=264 cluster=2
+     79/replay     646.3 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)20480, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned  grid=16 cluster=0
+     40/replay     635.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=8
+     38/replay     619.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteSmallDecode_object_at________________________S343o0o886486451214096_ grid=40 cluster=0
+     40/replay     578.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteCombineInvRope_object_at____________cutlasscutecorestructobjectat_0 grid=64 cluster=0
+     83/replay     546.0 us  mhc_pre_big_fuse_with_norm_tilelang_kernel grid=6 cluster=0
+     40/replay     454.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=160 cluster=8
+     40/replay     448.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=4
+     40/replay     394.5 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteQRope_object_at_______0 grid=6 cluster=0
+     40/replay     361.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperattn_cuteQkvNorm_object_at_______________0 grid=6 cluster=0
+     80/replay     325.5 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_LamportMHCDeviceKernel_object_at__tensorptrbf16gmemalign16o88473601_tensor grid=6 cluster=1
+     40/replay     305.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=112 cluster=8
+      1/replay     257.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperindexer_cute_selectIdxSelect2_object_at_________cutlasscutecorestructobjecta grid=6 cluster=0
+      2/replay     245.8 us  ncclDevKernel_AllGather_RING_LL(ncclDevKernelArgsStorage<(unsigned long)4096>) grid=13 cluster=1
+     40/replay     187.4 us  kernel_cutlass_kernel_vllmmodel_executorkernelslinearcute_dsl_ll_bf16_splitkLLBf16SplitK_object_at__tensorptrbf16_gmem_align16_o_i64_div81_tensorptrbf grid=1 cluster=1
+      8/replay     180.2 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperindexer_cute_logitsIdxLogits_object_at_______________S343o0o8812811312810241 grid=132 cluster=0
+      8/replay     113.5 us  void vllm::cooperative::cooperative_topk_cs8<(unsigned int)512>(vllm::cooperative::CooperativeTopKParams<T1>) grid=6 cluster=1
+      8/replay      73.8 us  nvjet_sm90_tst_64x8_64x16_1x1_h_bz_splitK_TNT grid=1 cluster=0
+     40/replay      68.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_QuadFinalizePublishDeviceKernel_object_at__tensorptrbf16gmemalign16odiv512 grid=60 cluster=0
+      8/replay      59.2 us  void humming<MmaOpClass, Shape<(unsigned int)0, (unsigned int)4096, (unsigned int)1280>, Shape<(unsigned int)8, (unsigned int)64, (unsigned int)128>,  grid=132 cluster=0
+      8/replay      56.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteCuPrep3_object_at___________________cutlasscutecorestructobjectat_0 grid=32 cluster=0
+      4/replay      38.1 us  nvjet_sm90_tss_64x8_64x16_4x1_v_bz_splitK_TNT grid=4 cluster=4
+      8/replay      37.1 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteUnionBuild_object_at________________cutlasscutecorestructobjectat_0 grid=2 cluster=0
+      2/replay      31.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=100 cluster=2
+      2/replay      24.5 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermla_cuteSmallDecode_object_at________________________S343o0o886486451214096_ grid=8 cluster=0
+      2/replay      23.7 us  ncclDevKernel_AllGather_RING_LL(ncclDevKernelArgsStorage<(unsigned long)4096>) grid=3 cluster=1
+      3/replay      17.6 us  void at::native::reduce_kernel<(int)128, (int)4, at::native::ReduceOp<c10::BFloat16, at::native::MeanOps<c10::BFloat16, float, float, c10::BFloat16>,  grid=60 cluster=0
+      8/replay      17.0 us  kernel_cutlass_device_kernel_tensorptri64gmemo1_tensorptrbf16gmemalign32o32128i64div16i64div161_tensorptrf32gmemalign32o64i64div81_tensorptrbf16gmemal grid=12 cluster=0
+      8/replay      16.0 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, __nv_bfloat16, float, __nv_bfloat16, (bool)0, float, __nv_bfloat16, __nv_bfloat16, (b grid=1 cluster=0
+      3/replay      15.6 us  _fused_save_compress_norm_kernel grid=4 cluster=0
+      4/replay      14.4 us  nvjet_sm90_tst_8x64_64x16_4x1_v_bz_TNN grid=4 cluster=4
+      4/replay      11.2 us  _rope_quant_insert_kernel grid=6 cluster=0
+      3/replay      10.7 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0 grid=32 cluster=0
+      2/replay      10.5 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=300 cluster=0
+      1/replay      10.2 us  void flashinfer::trtllm_mnnvl_allreduce::oneshotAllreduceFusionKernel<(unsigned char)4, __nv_bfloat16, (bool)0, (flashinfer::trtllm_mnnvl_allreduce::Q grid=6 cluster=1
+      4/replay       9.5 us  _indexer_k_norm_rope_quant_store_kernel grid=6 cluster=0
+      2/replay       8.2 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=72 cluster=0
+      2/replay       7.7 us  _fused_engram_post_wkv_kernel grid=24 cluster=0
+      2/replay       6.0 us  _engram_lookup_kernel grid=3 cluster=0
+      1/replay       4.5 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)5120, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned i grid=16 cluster=0
+      1/replay       4.4 us  _hash_ids_kernel grid=1 cluster=0
+      1/replay       4.1 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=240 cluster=0
+      1/replay       2.4 us  void cublasLt::splitKreduce_kernel<(int)32, (int)16, int, float, float, float, float, (bool)0, float, float, float, (bool)1, (bool)0, (bool)0, (bool)0 grid=16 cluster=0
+      1/replay       2.3 us  void vllm::rms_norm_kernel<c10::BFloat16, (int)8, (int)2, (bool)1>(T1 *, const T1 *, long, long, long, long, long, const T1 *, long, float, int, int) grid=6 cluster=0
+      2/replay       2.1 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::AUnaryFunctor<int, int, bool, at::native::<unnamed>::CompareEqFunctor<int>>, std::a grid=1 cluster=0
+      1/replay       1.9 us  _fused_save_compress_norm_kernel grid=6 cluster=0
+      1/replay       1.4 us  _hc_head_reduce_store_kernel grid=6 cluster=0
+      1/replay       1.2 us  void vllm::vocab_embedding::vocab_parallel_embedding_kernel<int, uint4>(T2 *, const T1 *, const T2 *, long, long, long, long, long, long, long) grid=3 cluster=0
+      1/replay       1.2 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::bitwise_not_kernel_cuda(at::TensorIteratorBase &)::[lambda(bool) (instance 1)], std grid=1 cluster=0
+device 3 post-forward: 94 kernels/replay, 300 replays, span median 598.9 us
+      5/replay      93.3 us  nvjet_sm90_tst_128x8_64x12_2x1_v_bz_TNT grid=2 cluster=2
+      1/replay      85.3 us  nvjet_sm90_tst_256x8_64x6_2x1_v_bz_TNT grid=2 cluster=2
+      3/replay      68.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehoppermoe_cuteLowBatchMoEKernel_object_at__________________________0 grid=264 cluster=2
+      6/replay      46.9 us  void deep_gemm::sm90_tf32_hc_prenorm_gemm_impl<(unsigned int)24, (unsigned int)20480, (unsigned int)64, (unsigned int)32, (unsigned int)64, (unsigned  grid=16 cluster=0
+      1/replay      40.3 us  void flashinfer::trtllm_mnnvl_allreduce::oneshotAllreduceFusionKernel<(unsigned char)4, __nv_bfloat16, (bool)0, (flashinfer::trtllm_mnnvl_allreduce::Q grid=5 cluster=1
+      3/replay      35.1 us  void legacy::sm90::decode::sparse::flash_fwd_splitkv_mla_fp8_sparse_kernel<legacy::sm90::decode::sparse::KernelTemplate<(ModelType)1, (int)64>, legacy grid=1 cluster=1
+      3/replay      34.8 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=160 cluster=2
+      7/replay      30.0 us  mhc_pre_big_fuse_with_norm_tilelang_kernel grid=5 cluster=0
+      5/replay      28.8 us  _markov_sample_kernel grid=1 cluster=0
+      9/replay      26.8 us  kernel grid=5 cluster=0
+      3/replay      26.4 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=112 cluster=8
+      3/replay      26.2 us  void vllm::deepseek_v4_fused_ops::fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel<c10::BFloat16, (int)64, (bool)0, (bool)0>(const T1 *, T1 *, const T1 grid=41 cluster=0
+      6/replay      24.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_LamportMHCDeviceKernel_object_at__tensorptrbf16gmemalign16o88473601_tensor grid=5 cluster=1
+      3/replay      23.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=4
+      3/replay      22.7 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodehopperdense_gemm_cuteDenseFp8Gemm_object_at__tensorptrbf16gmemalign16o1_tensorptri grid=128 cluster=0
+      3/replay      18.2 us  void smxx::decode::flash_fwd_mla_combine_kernel<cutlass::bfloat16_t, (int)512, (int)8, (int)160, (int)256, (bool)0>(SparseAttnDecodeParams) grid=5 cluster=0
+      3/replay      12.8 us  kernel_cutlass_kernel_vllmmodel_executorkernelslinearcute_dsl_ll_bf16_splitkLLBf16SplitK_object_at__tensorptrbf16_gmem_align16_o_i64_div81_tensorptrbf grid=1 cluster=1
+      1/replay      11.3 us  void smxx::decode::get_mla_metadata_kernel<(bool)1, (bool)0, (bool)0>(GetDecodeSchedMetaParams) grid=1 cluster=0
+      1/replay       8.0 us  void vllm::mnnvl_lamport_all_gather<__nv_bfloat16, (int)4>(vllm::RankData *, const T1 *, T1 *, T1 *, unsigned int *, int, int, int) grid=158 cluster=0
+      3/replay       8.0 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaspecialized_decodemoerouted_expert_finalize_cuteRoutedExpertFinalize_object_at__tensorptrbf16gmemali grid=20 cluster=0
+      3/replay       6.3 us  void vllm::deepseek_v4_fused_ops::fusedDeepseekV4QNormRopeKVRopeQuantInsertKernel<c10::BFloat16, (int)0, (bool)0, (bool)0>(const T1 *, T1 *, const T1  grid=1 cluster=0
+      3/replay       3.6 us  void at::native::vectorized_elementwise_kernel<(int)8, at::native::CUDAFunctor_add<c10::BFloat16>, std::array<char *, (unsigned long)3>, (bool)0>(int, grid=25 cluster=0
+      3/replay       3.6 us  void at::native::vectorized_elementwise_kernel<(int)8, void at::native::compare_scalar_kernel<long>(at::TensorIteratorBase &, at::native::<unnamed>::O grid=1 cluster=0
+      3/replay       3.4 us  _token_request_mapping_kernel grid=1 cluster=0
+      3/replay       3.3 us  kernel_cutlass_kernel_vllmmodelsdeepseek_v41nvidiaopscute_dslall_reduce_mhc_SharedOnlyPublishDeviceKernel_object_at__tensorptrbf16gmemalign16odiv51201 grid=25 cluster=0
+      1/replay       3.0 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=1263 cluster=0
+      1/replay       2.5 us  void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBa grid=200 cluster=0
+      1/replay       2.3 us  void vllm::rms_norm_kernel<c10::BFloat16, (int)8, (int)2, (bool)1>(T1 *, const T1 *, long, long, long, long, long, const T1 *, long, float, int, int) grid=5 cluster=0
+      1/replay       2.1 us  _markov_embed_anchor_kernel grid=1 cluster=0
+      1/replay       1.7 us  void vllm::vocab_embedding::vocab_parallel_embedding_kernel<int, uint4>(T2 *, const T1 *, const T2 *, long, long, long, long, long, long, long) grid=3 cluster=0
+      1/replay       1.5 us  void at::native::vectorized_gather_kernel<(int)16, long>(char *, char *, T2 *, int, long, long, long, long, bool) grid=5 cluster=0
+      1/replay       1.4 us  _hc_head_reduce_store_kernel grid=5 cluster=0

@@ -1,0 +1,11 @@
+A1: NO DATA
+A2: p50 313.9 avg 308.5 n 106 AL 3.5118827997829625 chunk-gap p50 11.113643 ms  (/workspace/out/gemm/a-syn/a2)
+B1: p50 598.8 avg 568.4 n 140 AL 3.511106790453507 chunk-gap p50 5.8024735 ms  (/workspace/out/gemm/b-syn/b1)
+B2: NO DATA
+C: NO DATA
+BF: NO DATA
+A3: NO DATA
+pair B1/A2: {'pairs': 106, 'ratio_median': 1.9145247729034907, 'faster': 106}
+gsm8k: {'A': {'accuracy': 0.992, 'invalid': 0, 'n': 250}, 'B': None, 'verdict': 'NO DATA'}
+INVALID: A2 paths not live: ['MHC_SM90', 'DECODE_TOPK', 'DRAFT_PREP', 'ATTN_LAYER_RANKS', 'MOE_GEMM_RANKS']
+GEMM INVALID: tok/s p50/chunk-gap p50 A1 - B1 598.8/5.80ms B2 - A2 313.9/11.11ms C -; paired B/A 1.915; LIVE NO DATA; gsm8k NO DATA

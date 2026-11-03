@@ -1,0 +1,5 @@
+00:05:48 RUN43 START (99 min to node cap)
+00:05:48 weights: DL-RC=0 hf 477G
+00:05:49 AB SUMS OK
+00:05:49 phase START GEMM_DEADLINE 01:17:29 (71 min)
+01:00:40 phase END rc=0; GEMM INVALID: tok/s p50/chunk-gap p50 A1 - B1 598.8/5.80ms B2 - A2 313.9/11.11ms C -; paired B/A 1.915; LIVE NO DATA; gsm8k NO DATA
