@@ -12,7 +12,11 @@ is up to 64 // H verify rows of one request, whose H heads each share one
   through the compressed block table, dequantized into fp16 tile images, with
   a per-key visibility byte.
 - ``SmallDecode``: one CTA per (row group, block); a normalized BF16 partial
-  and its log-sum-exp terms per row.
+  and its log-sum-exp terms per row. With ``stamp`` (diagnostic,
+  ``hopper/stamps.py``), thread 0 of each CTA records %globaltimer at entry
+  (t0), after the grid wait (t1), with Q and K in shared memory (t2), with P
+  in shared memory (t3), after the PV MMA (t4), once its partial is read out
+  (t5) and at exit (t6); t2..t5 stay 0 in an empty block.
 - ``Combine``: the partials of each row merged with the attention sink.
 
 ``CuPrep3``, ``SmallDecode`` and ``Combine`` launch with programmatic
@@ -30,6 +34,7 @@ from cutlass.cute.nvgpu import warpgroup
 from cutlass.utils import LayoutEnum
 from quack import layout_utils, sm90_utils
 
+from .dense_gemm_cute import atom_add_u32, globaltimer, st_global_u64x2
 from .mla_ptx import (
     bf16x2_to_f16x2,
     bf16x2_unpack,
@@ -246,10 +251,11 @@ class _Common(SparseMlaDecodeSm90):
 
 
 class SmallDecode(_Common):
-    def __init__(self, H: int = 16, has_cu: bool = True):
+    def __init__(self, H: int = 16, has_cu: bool = True, stamp: bool = False):
         super().__init__(H, 1, 1)
         self.S = NSWB + (NBC if has_cu else 0)
         self.has_cu = has_cu
+        self.stamp = stamp
 
     @cute.jit
     def __call__(
@@ -277,6 +283,8 @@ class SmallDecode(_Common):
         R: Int32,
         ngr: Int32,
         G: Int32,
+        stamps: Int64,
+        max_ctas: Int32,
         stream: cuda.CUstream,
     ):
         sQ_layout = self._smem_layout(BM, D)
@@ -352,6 +360,8 @@ class SmallDecode(_Common):
             work_ml,
             R,
             ngr,
+            stamps,
+            max_ctas,
             sQ_layout,
             sK_layout,
             sP_layout,
@@ -392,6 +402,8 @@ class SmallDecode(_Common):
         work_ml: Int64,
         R: Int32,
         ngr: Int32,
+        stamps: Int64,
+        max_ctas: Int32,
         sQ_layout: cute.ComposedLayout,
         sK_layout: cute.ComposedLayout,
         sP_layout: cute.ComposedLayout,
@@ -405,6 +417,12 @@ class SmallDecode(_Common):
         SPL = self.S
         tidx, _, _ = cute.arch.thread_idx()
         split, g, _ = cute.arch.block_idx()
+        ts = cute.make_rmem_tensor(8, Int64)
+        if const_expr(self.stamp):
+            for i in cutlass.range_constexpr(8):
+                ts[i] = Int64(0)
+            if tidx == 0:
+                ts[1] = globaltimer()
         wg = cute.arch.make_warp_uniform(tidx // 128)
         warp = cute.arch.make_warp_uniform(cute.arch.warp_idx())
         lane = cute.arch.lane_idx()
@@ -434,6 +452,9 @@ class SmallDecode(_Common):
             cute.arch.mbarrier_init_fence()
         cute.arch.sync_threads()
         cute.arch.griddepcontrol_wait()
+        if const_expr(self.stamp):  # noqa: SIM102
+            if tidx == 0:
+                ts[2] = globaltimer()
 
         b = g // ngr
         kg = g - b * ngr
@@ -557,6 +578,9 @@ class SmallDecode(_Common):
                 tPsP = thr_cp_P.partition_D(sP)
                 cute.arch.mbarrier_wait(mbar_q, 0)
                 cute.arch.mbarrier_wait(mbar_full, 0)
+                if const_expr(self.stamp):  # noqa: SIM102
+                    if tidx == 0:
+                        ts[3] = globaltimer()
                 acc_S = cute.make_rmem_tensor(
                     thr_qk.partition_shape_C((BM, BN)), Float32
                 )
@@ -603,9 +627,15 @@ class SmallDecode(_Common):
                 cute.copy(thr_cp_P, thr_cp_P.retile(tOrP), tPsP)
                 cute.arch.fence_view_async_shared()
                 cute.arch.barrier_arrive(barrier_id=BAR_P_READY, number_of_threads=256)
+                if const_expr(self.stamp):  # noqa: SIM102
+                    if tidx == 0:
+                        ts[4] = globaltimer()
                 sm90_utils.gemm(
                     tiled_mma_pv_rs, acc_O, tOrP, tOrV[None, None, None, 0], wg_wait=0
                 )
+                if const_expr(self.stamp):  # noqa: SIM102
+                    if tidx == 0:
+                        ts[5] = globaltimer()
             osc = cute.make_rmem_tensor(2, Float32)
             for r in cutlass.range_constexpr(2):
                 m = tScS[r, 0][0]
@@ -630,6 +660,21 @@ class SmallDecode(_Common):
                         nrows * H * (DV * 2),
                     )
                     bulk_wait_read0()
+                    if const_expr(self.stamp):
+                        ts[6] = globaltimer()
+            if const_expr(self.stamp):  # noqa: SIM102
+                if tidx == 0:
+                    ts[7] = globaltimer()
+                    cta = g * SPL + split
+                    seq = atom_add_u32(stamps + Int64(cta) * 8, Int32(1))
+                    rec = (
+                        stamps
+                        + Int64(max_ctas) * 8
+                        + (Int64(seq % 64) * Int64(max_ctas) + Int64(cta)) * 64
+                    )
+                    ts[0] = Int64(seq)
+                    for i in cutlass.range_constexpr(4):
+                        st_global_u64x2(rec + i * 16, ts[2 * i], ts[2 * i + 1])
         else:
             cute.arch.setmaxregister_decrease(160)
             if const_expr(self.has_cu):  # noqa: SIM102

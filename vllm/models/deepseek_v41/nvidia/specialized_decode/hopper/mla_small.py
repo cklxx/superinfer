@@ -46,7 +46,7 @@ def _log2(n: int) -> int:
 
 
 @cache
-def _compiled(kind: str, compressed: bool):
+def _compiled(kind: str, compressed: bool, stamp: bool = False):
     import cutlass.cute as cute
     from cutlass import Float32, Int32, Int64
     from cutlass.cute.runtime import make_fake_stream
@@ -61,16 +61,16 @@ def _compiled(kind: str, compressed: bool):
         kernel = mla_cute.CuPrep3(_HEADS)
         args = [p, i, i, p, p, p, p, i, i, p, p, i, p, p, p, i, i, i]
     elif kind == "decode":
-        kernel = mla_cute.SmallDecode(_HEADS, compressed)
+        kernel = mla_cute.SmallDecode(_HEADS, compressed, stamp)
         args = [p, i, i, p, i, i, p, p, i, p, p, p, i, p, p, p, p, Float32(1.0)]
-        args += [p, p, i, i, i]
+        args += [p, p, i, i, i, p, i]
     else:
         kernel = mla_cute.Combine(_HEADS, compressed)
         args = [p, p, p, p, i, i, i, i, i]
     return cute.compile(kernel, *args, make_fake_stream())
 
 
-def _launch(kind: str, compressed: bool, *args: Any) -> None:
+def _launch(kind: str, compressed: bool, *args: Any, stamp: bool = False) -> None:
     """``kind``'s kernel on the current stream; tensors pass their address,
     floats and ``("i64", n)`` pass as 64-bit, other ints as Int32."""
     from cutlass import Float32, Int32, Int64
@@ -87,7 +87,7 @@ def _launch(kind: str, compressed: bool, *args: Any) -> None:
             values.append(Float32(arg))
         else:
             values.append(Int32(arg))
-    _compiled(kind, compressed)(*values, current_cu_stream())
+    _compiled(kind, compressed, stamp)(*values, current_cu_stream())
 
 
 class SmallMlaDecode:
@@ -137,6 +137,15 @@ class SmallMlaDecode:
         self.work_ml = torch.empty(
             groups * slots * 64 * 2, dtype=torch.float32, device=device
         )
+        from . import stamps
+
+        # Diagnostic SmallDecode phase stamps (``stamps``) per stamped layer.
+        self.stamp_ctas = groups * slots
+        self.stamps = {
+            attn: stamps.buffer(f"{attn.prefix}.small_decode", self.stamp_ctas, device)
+            for attn in attns
+            if stamps.wanted(getattr(attn, "prefix", ""))
+        }
         self.unions: dict[str, tuple[torch.Tensor, ...]] = {}
         self.empty = torch.zeros(16, dtype=torch.int32, device=device)
         self.stream = torch.cuda.Stream(device)
@@ -237,6 +246,10 @@ class SmallMlaDecode:
         swa_cache = attn.swa_cache_layer.kv_cache
         per_request = -(-self.query_len // _ROWS_PER_GROUP)
         shape = (self.query_len, per_request, self.groups)
+        stamps = self.stamps.get(attn)
+        stamp_args = (
+            (stamps, self.stamp_ctas) if stamps is not None else (("i64", 0), 0)
+        )
         # The decode writes only its partials; the combine writes the output.
         _launch(
             "decode",
@@ -262,6 +275,8 @@ class SmallMlaDecode:
             self.work_o,
             self.work_ml,
             *shape,
+            *stamp_args,
+            stamp=stamps is not None,
         )
         if out is not None:
             _launch(
@@ -360,3 +375,5 @@ class SmallMlaDecode:
                 ("combine", True),
             ):
                 _compiled(kind, compressed)
+            for attn in self.stamps:
+                _compiled("decode", attn.compress_ratio != 0, True)

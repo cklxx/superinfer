@@ -612,6 +612,59 @@ def test_dense_stamps_are_ordered_and_leave_the_output_unchanged(
             assert ((t[:, i] >= prev) | ~live[:, i]).all(), (seq, i)
 
 
+def test_small_decode_stamps_are_ordered_and_leave_the_output_unchanged(
+    monkeypatch, tmp_path
+):
+    """With ``hopper/stamps.py`` stamps (diagnostic) on an SWA-only and a
+    compressed layer, the small-batch step's output equals the unstamped one's
+    and each ``SmallDecode`` CTA writes one record per launch: phase times
+    non-decreasing, the MMA phases (t2..t5) in non-empty blocks only."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
+        mla_cute,
+        stamps,
+    )
+
+    step = Step(seed=0)
+    plain_decode = sparse_mla.FlashMlaDecode(sparse_mla.FlashMlaTables(step.layers))
+    assert plain_decode.tables.small is not None
+    plain_decode.tables.small.warm_up()
+    plain = step.forward(plain_decode)
+
+    monkeypatch.setattr(stamps, "DIR", str(tmp_path))
+    monkeypatch.setattr(stamps, "LAYERS", {0, 2})
+    for layer_id, layer in enumerate(step.layers):
+        layer.prefix = f"model.layers.{layer_id}.self_attn"
+    decode = sparse_mla.FlashMlaDecode(sparse_mla.FlashMlaTables(step.layers))
+    small = decode.tables.small
+    assert small is not None
+    assert set(small.stamps) == {step.layers[0], step.layers[2]}
+    small.warm_up()
+    launches = 3
+    for _ in range(launches):
+        assert torch.equal(step.forward(decode), plain)
+    torch.accelerator.synchronize()
+
+    groups = len(SEQ_LENS) * -(-ROWS // (64 // LOCAL_HEADS))
+    for layer, buffer in small.stamps.items():
+        slots = mla_cute.NSWB + (mla_cute.NBC if layer.compress_ratio else 0)
+        ctas = groups * slots
+        words = buffer.cpu()
+        counters = words[: small.stamp_ctas]
+        assert (counters[:ctas] == launches).all() and (counters[ctas:] == 0).all()
+        ring = words[small.stamp_ctas :].view(stamps.RING, small.stamp_ctas, 8)
+        for seq in range(launches):
+            rec = ring[seq, :ctas]
+            assert (rec[:, 0] == seq).all()
+            t = rec[:, 1:]
+            live = t > 0
+            assert live[:, [0, 1, 6]].all()
+            mma = live[:, 2:6]
+            assert mma.any() and (mma.all(1) | ~mma.any(1)).all()
+            for i in range(1, 7):
+                prev = t[:, :i].masked_fill(~live[:, :i], 0).max(1).values
+                assert ((t[:, i] >= prev) | ~live[:, i]).all(), (seq, i)
+
+
 def test_fp8_wo_a_matches_the_stock_bmm():
     """The FP8 copy of the stock BF16 ``wo_a`` (dequantized at load) is exact,
     and its grouped call on the inverse RoPE's group-major output matches the
