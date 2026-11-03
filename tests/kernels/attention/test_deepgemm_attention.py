@@ -408,3 +408,61 @@ def test_deepgemm_paged_mqa_packed_manager_block_stride():
         for cache, table in zip((compact_pages, packed_pages), tables)
     ]
     torch.testing.assert_close(*logits, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(not current_platform.is_cuda(), reason="CUDA only")
+@pytest.mark.skipif(not has_deep_gemm(), reason="DeepGEMM not available")
+@pytest.mark.skipif(
+    not current_platform.is_device_capability_family(90), reason="SM90 only"
+)
+@pytest.mark.parametrize("block_size", [32, 64])
+@pytest.mark.parametrize("batch_size,avg_kv", [(1, 70000), (2, 3000)])
+def test_next_n6_matches_flattened_rows(block_size, batch_size, avg_kv):
+    """SUPERINFER_INDEX_LOGITS_NEXT_N6: one 6-row call on 2-CTA clusters must
+    give bitwise the logits of today's 6 flattened single-row calls over each
+    row's own length (superinfer/kernels/index_logits/CLAIMS.md X1)."""
+    next_n6 = pytest.importorskip("superinfer.kernels.index_logits.next_n6")
+    torch.manual_seed(0)
+    next_n, heads, dim = 6, 32, 128
+    lens = torch.randint(int(0.9 * avg_kv), int(1.1 * avg_kv), (batch_size,))
+    max_model_len = int(lens.max()) + 64
+    pages = cdiv(max_model_len, block_size)
+    num_blocks = batch_size * pages + 3
+    kv = kv_cache_cast_to_fp8(
+        torch.randn(num_blocks, block_size, 1, dim, device="cuda", dtype=torch.bfloat16)
+    )
+    table = torch.randperm(num_blocks)[: batch_size * pages].view(batch_size, -1)
+    table = table.int().cuda().repeat_interleave(next_n, dim=0)
+    rows = batch_size * next_n
+    q = torch.randn(rows, 1, heads, dim, device="cuda").to(torch.float8_e4m3fn)
+    weights = torch.randn(rows, heads, device="cuda")
+    offsets = torch.arange(next_n, dtype=torch.int32) - next_n + 1
+    row_lens = (lens.int().unsqueeze(1) + offsets).reshape(rows, 1).cuda()
+
+    num_sms = get_num_sms()
+    flat = fp8_fp4_paged_mqa_logits(
+        (q, None),
+        kv,
+        weights,
+        row_lens,
+        table,
+        get_paged_mqa_logits_metadata(row_lens, block_size, num_sms),
+        max_model_len,
+    )
+    lens6 = row_lens.view(batch_size, next_n)
+    schedule = get_paged_mqa_logits_metadata(
+        lens6, block_size, next_n6.schedule_slots(num_sms)
+    )
+
+    def arm(block_table):
+        return next_n6.paged_logits(
+            q, kv, weights, lens6, block_table, schedule, max_model_len
+        )
+
+    out = arm(table[::next_n])
+    assert out.shape == flat.shape and out.stride() == flat.stride()
+    shifted = arm(table[::next_n].roll(1, dims=1))
+    for r in range(rows):
+        n = int(row_lens[r])
+        assert torch.equal(out[r, :n], flat[r, :n]), f"row {r}"
+        assert not torch.equal(shifted[r, :n], flat[r, :n]), f"mutant row {r}"

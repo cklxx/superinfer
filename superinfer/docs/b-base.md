@@ -47,7 +47,7 @@ bash superinfer/align/pack_overlay.sh HEAD si-overlay.tgz # deterministic tar
 
 | Item | How |
 | --- | --- |
-| `vllm/superinfer_flags.py` | as is; no switch uses it yet |
+| `vllm/superinfer_flags.py` | plus the stand-down rule (below) |
 | `.pre-commit-config.yaml` excludes for `third_party/` and `superinfer/reports/data/` | the same 2 lines, applied to the PR's file |
 | `superinfer/`, `third_party/` | as is, except the rows below |
 | `superinfer/pins.yaml` | the base is now 51d2a8559 + 382b4f475; packages from the lock; build-fetched commits from the PR's cmake |
@@ -60,24 +60,27 @@ bash superinfer/align/pack_overlay.sh HEAD si-overlay.tgz # deterministic tar
 
 `third_party/` still holds v0.32.0's FlashMLA, DeepGEMM and flash-attention sources. B builds against newer commits (`pins.yaml` `build_fetched`), so re-import them before reading those sources as B's.
 
-## Dropped
+## Ported from main 1dff55da6
 
-The PR tree replaces each of these files. Their code stays on main and in history.
+Every `vllm/` path of main is on this base too, with its switch. The rule where both would act: **B wins unless the switch is explicitly `1`.** `vllm/superinfer_flags.py` holds it:
 
-| Dropped | Why it is obsolete here |
+- `specialized_decode_step()` marks every forward the executor runs (`DecodeStep.run`, `specialized_decode/runtime/decode.py`).
+- `stands_down(name, vllm_config=None)` is true inside such a step, or, given a config, anywhere in a `decode_backend=latency_specialized` deployment, unless `name=1`. It logs `<name> stands down for the specialized decode` once per switch.
+
+| Path | On this base |
 | --- | --- |
-| `SUPERINFER_ATTN_LAYER` (and opt-in `ATTN_BACK_HALF`) | The executor never calls the attention layer's forward in its steps (`specialized_decode/hopper/steps.py:62-101`) |
-| `SUPERINFER_ATTN_MHC_STATS` | The PR deletes `MHCStats` / `mhc_stats_inline` from `ops/mhc.py` |
-| `SUPERINFER_SHARE_MLA_PLAN` | `FlashMlaTables.plan` builds one plan per step (`specialized_decode/hopper/sparse_mla.py:71-77`) |
-| `SUPERINFER_MOE_GEMM` | The executor's low-batch MoE runs ≤ 144 rows (`specialized_decode/hopper/moe.py:38`); MEASURED run 43: 43 of 43 layers |
-| `SUPERINFER_MHC_SM90` | The PR itself turns on the SM90 fused all-reduce + mHC overlap, behind multicast (`ops/mhc.py@382b4f475:55-69`) |
-| `SUPERINFER_CANDIDATE_DECODE_TOPK` | The executor's fused indexer at ≤ 48 rows (`specialized_decode/hopper/fused_indexer.py:30`); above that, the base uses DeepSelect (`candidate_blocks.py@51d2a8559:181`) |
-| `SUPERINFER_INDEX_LOGITS_NEXT_N6` | The same fused indexer: b1 is 6 rows |
-| `VLLM_DSPARK_POST_FORWARD_GRAPH`, `SUPERINFER_DSPARK_PREPARE_NEXT` (draft-prep graph S1), `dspark/post_forward.py` and its `model_state.py` / `dflash/speculator.py` hooks | The PR's `PostForwardCudaGraphs` takes the same call site (`v1/worker/gpu/model_runner.py:2192-2198`). S1 comes back as lever 3. |
-| `SUPERINFER_MHC_STAMPS` (`primitives.py` timer helpers) | A diagnostic of the dropped all-reduce |
-| `superinfer/bench/q1_gsm8k_s1.sh` | Wraps the removed S1 mode |
+| `SUPERINFER_MHC_SM90` | AND-ed into the PR's own SM90 clause of `supports_mhc_overlap` (`ops/mhc.py`), so the default equals the PR; `=0` turns the SM90 overlap off |
+| `SUPERINFER_CANDIDATE_DECODE_TOPK` | stands down inside executor steps (its stock-indexer fallback above 48 rows); DeepSelect (SM100) wins where it runs |
+| `SUPERINFER_INDEX_LOGITS_NEXT_N6` | its schedule is built in the metadata build, so it stands down for the whole latency-specialized deployment, and again inside executor steps |
+| `SUPERINFER_SHARE_MLA_PLAN` | acts in the metadata build, before the step is known, so it stands down for the whole latency-specialized deployment |
+| `SUPERINFER_ATTN_LAYER`, `ATTN_BACK_HALF`, `ATTN_MHC_STATS` | as on main; the executor never calls the attention layer's or the decoder layer's forward in its steps (`specialized_decode/hopper/steps.py:62-101`) |
+| `SUPERINFER_MOE_GEMM` | stands down inside executor steps, which call the stock experts when the low-batch GEMM does not take a call (`specialized_decode/moe/step.py:107-128`) |
+| DSpark post-forward graph (`dspark/post_forward.py`, `VLLM_DSPARK_POST_FORWARD_GRAPH`, `SUPERINFER_DSPARK_PREPARE_NEXT`, `SUPERINFER_DSPARK_AB_STEPS`) | built only when the PR's `PostForwardCudaGraphs` is not (no latency-specialized model state); its replay-start zero fill is on only while it prepares the next step |
+| `SUPERINFER_MHC_STAMPS` | diagnostic, off; also built into the PR's quantize and residual-only collector variants (not compiled with stamps on yet) |
 
-**Not carried:** the `superinfer/kernels/*` packages remain in the tree, but nothing in `vllm/` imports them now. Several of their checks and benches import v0.32.0 internals that the PR changed, e.g. `MHCStats`.
+So `decode_backend=latency_specialized` with default switches runs the PR's decode path as is, and `auto` (or any step the executor does not take: prefill, more than 192 rows, NVL nodes without multicast) runs main's paths.
+
+`superinfer/kernels/*`: `vllm/` imports `attn_layer`, `index_logits` and the MoE GEMM again, from the pack (`PYTHONPATH=/workspace/si`). Their own checks and benches were written against v0.32.0 internals and are not re-run on this base.
 
 ## Limits
 

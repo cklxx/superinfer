@@ -216,6 +216,8 @@ class DeepseekV41ModelState(DefaultModelState):
             max_local_reqs, dtype=torch.int32, device=device
         )
         self._replay_start_staging = UvaBufferPool(max_local_reqs, torch.int32)
+        # Set by the DSpark post-forward graph when it prepares the next step.
+        self.zero_fill_replay_start = False
         # The replay window and the indices of the prefix-cacheable groups, from
         # the KV cache config on first use; None until then.
         self._replay: tuple[int, torch.Tensor] | None = None
@@ -429,6 +431,9 @@ class DeepseekV41ModelState(DefaultModelState):
 
     def _upload_replay_start(self, values: np.ndarray, num_reqs: int) -> torch.Tensor:
         """Copy the batch's replay starts to their device buffer."""
+        if self.zero_fill_replay_start and not values.any():
+            # No host source, so a captured preparation stays valid.
+            return self._replay_start[:num_reqs].zero_()
         return self._replay_start_staging.copy_to_gpu(
             values, out=self._replay_start[:num_reqs]
         )

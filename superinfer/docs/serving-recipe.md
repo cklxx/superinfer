@@ -4,8 +4,9 @@ This page describes how to serve the superinfer stack of branch `si/b-base` and 
 matches our numbers. That stack is vllm#64893's latency-specialized decode (PR head 382b4f475,
 `--additional-config '{"decode_backend":"latency_specialized"}'`) on its merge-base wheel
 51d2a8559, in a venv inside the pinned image, plus a file overlay from this repo. The superinfer
-switches of the v0.32.0 stack are not in it ([b-base.md](b-base.md) lists what was dropped and
-why); the Results rows before run 43 are that older stack, kept as history.
+switches of the v0.32.0 stack are ported, and stand down where the executor runs
+([b-base.md](b-base.md#ported-from-main-1dff55da6)); the Results rows before run 43 are that
+older stack, kept as history.
 
 Numbers are labelled MEASURED (run and source) or MODEL (formula), following
 [verification-protocol.md](verification-protocol.md). The per-change history is in
@@ -137,10 +138,10 @@ export HF_HOME=/workspace/hf HF_XET_HIGH_PERFORMANCE=1
     - Unsupported setups raise at startup instead of falling back.
     - Other steps run stock: prefill, eager steps, and batches above the largest FULL graph. With
     capture size 64, that is 11–16 requests; see [b-base.md](b-base.md#limits).
-- **No superinfer switch is on.** `vllm/superinfer_flags.py` is kept for the levers built on
-  this branch: `X=1` turns one on and any other value off, and unset means on for SM90.
-- The v0.32.0 stack's switches are listed in [b-base.md](b-base.md#dropped), with the reason
-  each one is obsolete here.
+- **Superinfer switches:** `X=1` turns one on and any other value off, and unset means on for
+  SM90. With `decode_backend=latency_specialized` the ones that would act in an executor step
+  stand down (log line `<X> stands down for the specialized decode`); `X=1` keeps one on.
+  [b-base.md](b-base.md#ported-from-main-1dff55da6) lists each switch.
 
 ## Serve
 

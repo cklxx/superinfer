@@ -37,6 +37,7 @@ from vllm.model_executor.layers.quantization.utils.quant_utils import (
     get_fp8_min_max,
 )
 from vllm.platforms import current_platform
+from vllm.superinfer_flags import stands_down
 from vllm.triton_utils import tl, triton
 from vllm.utils.deep_gemm import (
     fp8_fp4_mqa_logits,
@@ -64,6 +65,19 @@ logger = init_logger(__name__)
 
 # MXFP4 layout: 2 values packed per byte, ue8m0 (1-byte) scale per block of 32.
 MXFP4_BLOCK_SIZE = 32
+
+
+def use_next_n6(
+    schedule: torch.Tensor | None, q_scale: torch.Tensor | None, q: torch.Tensor
+) -> bool:
+    """Whether decode logits take superinfer's 6-row kernel
+    (SUPERINFER_INDEX_LOGITS_NEXT_N6, scheduled by the metadata builder)."""
+    return (
+        schedule is not None
+        and q_scale is None
+        and q.shape[-2] == 32
+        and not stands_down("SUPERINFER_INDEX_LOGITS_NEXT_N6")
+    )
 
 
 def _assert_cutedsl_dcp_merge_supported(
@@ -871,6 +885,24 @@ def sparse_attn_indexer(
                 seq_lens_xpu,
                 decode_metadata.block_table,
                 decode_metadata.schedule_metadata,
+                max_model_len,
+            )
+        elif use_next_n6(
+            decode_metadata.next_n6_schedule, padded_q_scale, padded_q_quant_cast
+        ):
+            from superinfer.kernels.index_logits import next_n6
+
+            logger.info_once(
+                "SUPERINFER_INDEX_LOGITS_NEXT_N6: 6-row logits in use",
+                scope="process",
+            )
+            logits = next_n6.paged_logits(
+                padded_q_quant_cast,
+                kv_cache,
+                weights[:num_padded_tokens],
+                seq_lens.view(-1, next_n6.NEXT_N),
+                decode_metadata.block_table[:: next_n6.NEXT_N],
+                decode_metadata.next_n6_schedule,
                 max_model_len,
             )
         else:

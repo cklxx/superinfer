@@ -109,6 +109,7 @@ from ..common.engram import (
 )
 from ..common.mm_preprocess import IMAGE_SENTINEL_BASE_ID, image_sentinel_mask
 from .ops.mhc import (
+    MHCStats,
     init_mhc_all_reduce,
     mhc_overlap_max_tokens,
     mhc_pre_delayed_overlap,
@@ -506,6 +507,7 @@ class DeepseekV4DecoderLayer(nn.Module):
         torch.Tensor | None,
     ]:
         previous_aux: torch.Tensor | None = None
+        mhc_stats: MHCStats | None = None
         mhc_stream = self.mhc_stream
         if mhc_stream is not None and (
             in_piecewise_cudagraph()
@@ -597,6 +599,11 @@ class DeepseekV4DecoderLayer(nn.Module):
                 norm_eps=self.attn_norm.variance_epsilon,
             )
         else:
+            defer_stats = (
+                mhc_stream is not None
+                and not self.use_sequence_parallel
+                and self.attn.hosts_mhc_stats(positions.shape[0])
+            )
             # The collapse already reads the post-mapped streams, so the mean
             # aux consumers want comes out of the same kernel.
             residual, post_mix, res_mix, x, attn_pre, aux = mhc_shifted_post_pre(
@@ -618,20 +625,42 @@ class DeepseekV4DecoderLayer(nn.Module):
                 capture_aux=capture_previous_aux,
                 stream=mhc_stream,
                 reduce_results=self.fuse_mhc_all_reduce,
+                **({"defer_stats": True} if defer_stats else {}),
             )
             if capture_previous_aux:
                 previous_aux = aux
+            if defer_stats:
+                mhc_stats = MHCStats(
+                    residual,
+                    self.hc_attn_fn,
+                    self.hc_attn_scale,
+                    self.hc_attn_base,
+                    post_mix.view(-1, self.hc_mult),
+                    res_mix.view(-1, self.hc_mult * self.hc_mult),
+                    attn_pre,
+                    self.rms_norm_eps,
+                    self.hc_eps,
+                    self.hc_eps,
+                    self.hc_post_alpha,
+                    self.hc_sinkhorn_iters,
+                    self.attn_norm.variance_epsilon,
+                    pre_mix is not None,
+                )
 
         if self.use_sequence_parallel:
             x = sp_all_gather(x)[: positions.shape[0]]
 
-        x = self.attn(positions, x, None)
+        x = (
+            self.attn(positions, x, None)
+            if mhc_stats is None
+            else self.attn(positions, x, None, mhc_stats=mhc_stats)
+        )
         # With GEMM-RS bound, the attention output is already this rank's
         # sequence-parallel shard (see DeepseekV4Attention._wo_b_proj).
         if self.use_sequence_parallel and self.attn.gemm_rs is None:
             x = sp_reduce_scatter(x)
 
-        if mhc_stream is not None:
+        if mhc_stream is not None and mhc_stats is None:
             torch.cuda.current_stream().wait_stream(mhc_stream)
         residual, post_mix, res_mix, x, ffn_pre, _ = mhc_shifted_post_pre(
             x,

@@ -3,14 +3,35 @@
 
 import torch
 
+from vllm.logger import init_logger
 from vllm.model_executor.kernels.attention.dsa.sparse_mqa_logits import has_deep_select
 from vllm.model_executor.layers.indexer_topk import (
     deep_select_topk,
     get_deep_select_stride_requirement,
     is_deep_select_supported,
 )
+from vllm.platforms import current_platform
+from vllm.superinfer_flags import flag, stands_down
 from vllm.triton_utils import tl, triton
 from vllm.utils.math_utils import round_up
+
+logger = init_logger(__name__)
+
+# Decode rows' top blocks with vLLM's top_k_per_row_decode instead of
+# torch.topk (H200, 6 rows x 19,500 block scores, k 2048: 20.5 vs 113.9 us).
+# Ties among equal scores may pick other blocks.
+_DECODE_TOPK = flag("SUPERINFER_CANDIDATE_DECODE_TOPK")
+
+
+def use_decode_topk(row_ks: torch.Tensor | None, use_deep_select: bool) -> bool:
+    """Decode rows only: prefill chunks keep torch.topk, and DeepSelect wins."""
+    return (
+        _DECODE_TOPK
+        and row_ks is None
+        and current_platform.is_cuda()
+        and not use_deep_select
+        and not stands_down("SUPERINFER_CANDIDATE_DECODE_TOPK")
+    )
 
 
 @triton.jit
@@ -87,6 +108,32 @@ def _store_candidates_kernel(
         output + row * out_stride_row + cols * out_stride_col,
         tl.where(value != -float("inf"), index, -1),
         cols < OUT_K,
+    )
+
+
+@triton.jit(do_not_specialize=["nblocks"])
+def _store_picked_kernel(
+    scores,
+    picked,
+    lengths,
+    output,
+    out_stride_row,
+    out_stride_col,
+    nblocks,
+    K: tl.constexpr,
+    TILE: tl.constexpr,
+):
+    """``_store_candidates_kernel`` for -1 padded indices: an index outside
+    the row's valid blocks, or on a -inf score, stores -1."""
+    row = tl.program_id(0).to(tl.int64)
+    cols = tl.program_id(1) * TILE + tl.arange(0, TILE)
+    index = tl.load(picked + row * K + cols, cols < K, other=-1)
+    valid = (cols < K) & (index >= 0) & (index < tl.load(lengths + row))
+    value = tl.load(scores + row * nblocks + index, valid, other=-float("inf"))
+    tl.store(
+        output + row * out_stride_row + cols * out_stride_col,
+        tl.where(valid & (value != -float("inf")), index, -1),
+        cols < K,
     )
 
 
@@ -191,6 +238,7 @@ def select_candidate_blocks(
     else:
         scores = logits.new_empty((rows, nblocks))
     valid_blocks = torch.empty(rows, dtype=torch.int32, device=logits.device)
+    decode_topk = use_decode_topk(row_ks, use_deep_select)
     _block_scores_kernel[(rows, 32)](
         logits,
         row_ks,
@@ -211,6 +259,21 @@ def select_candidate_blocks(
     )
     if use_deep_select:
         deep_select_topk(scores, topk_blocks, end=valid_blocks, output_idx=out)
+        return
+    if decode_topk:
+        logger.info_once(
+            "SUPERINFER_CANDIDATE_DECODE_TOPK: candidate blocks via "
+            "top_k_per_row_decode"
+        )
+        picked = torch.full(
+            (rows, topk_blocks), -1, dtype=torch.int32, device=out.device
+        )
+        torch.ops._C.top_k_per_row_decode(
+            scores, 1, valid_blocks, picked, rows, nblocks, 1, topk_blocks
+        )
+        _store_picked_kernel[(rows, triton.cdiv(topk_blocks, 256))](
+            scores, picked, valid_blocks, out, *out.stride(), nblocks, topk_blocks, 256
+        )  # fmt: skip
         return
     # Keep the existing top-k tie behavior.
     top = scores.topk(min(topk_blocks, nblocks), dim=-1)

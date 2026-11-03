@@ -44,6 +44,7 @@ from vllm.models.deepseek_v41.common.engram import Engram
 from vllm.models.deepseek_v41.common.ops.query_quant import can_fuse_query_quant
 from vllm.platforms import current_platform
 from vllm.sequence import IntermediateTensors
+from vllm.superinfer_flags import specialized_decode_step
 
 from ...flashinfer_sparse import DeepseekV4FlashInferMLAAttention
 from .. import (
@@ -102,9 +103,10 @@ class DecodeStep(NamedTuple):
         engram_mask: torch.Tensor | None = None,
     ) -> DecodeOutput:
         """The backbone's output after its embedding."""
-        return self.executor.run(
-            self, hidden_states, positions, input_ids, engram_hashes, engram_mask
-        )
+        with specialized_decode_step():
+            return self.executor.run(
+                self, hidden_states, positions, input_ids, engram_hashes, engram_mask
+            )
 
 
 def step_gates(rows: int, executor: "SpecializedDecode | DraftDecode") -> DecodeStep:

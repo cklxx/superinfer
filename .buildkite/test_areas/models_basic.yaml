@@ -407,6 +407,8 @@ steps:
   - tests/models/deepseek_v41/nvidia/specialized_decode/test_numerics.py
   - tests/models/deepseek_v41/nvidia/specialized_decode/test_layers.py
   - tests/models/deepseek_v41/nvidia/specialized_decode/test_hopper.py
+  - tests/models/deepseek_v41/nvidia/specialized_decode/test_superinfer_stand_down.py
+  - vllm/superinfer_flags.py
   - tests/distributed/test_custom_all_reduce.py
   - tests/kernels/test_engram.py
   commands:
@@ -416,6 +418,7 @@ steps:
   - pytest -v -s models/deepseek_v41/nvidia/specialized_decode/test_numerics.py
   - pytest -v -s models/deepseek_v41/nvidia/specialized_decode/test_layers.py
   - pytest -v -s models/deepseek_v41/nvidia/specialized_decode/test_hopper.py
+  - pytest -v -s models/deepseek_v41/nvidia/specialized_decode/test_superinfer_stand_down.py
 
 - label: ':amd: (MI355) Kimi-K3 Specialized Decode'
   key: kimi-k3-specialized-decode-amd

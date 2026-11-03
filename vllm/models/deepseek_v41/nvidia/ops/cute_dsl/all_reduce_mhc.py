@@ -22,6 +22,9 @@ bit-identical to ``mxfp8_quantize`` of the BF16 output, without its launch.
 from __future__ import annotations
 
 import math
+import os
+import threading
+import time
 from typing import Any
 
 import cuda.bindings.driver as cuda
@@ -34,6 +37,7 @@ from cutlass import BFloat16, Float32, Int32, Int64, Uint8, Uint32
 from cutlass.cute.runtime import make_fake_compact_tensor
 
 from vllm.distributed import get_tp_group
+from vllm.logger import init_logger
 from vllm.models.deepseek_v41.common.ops.query_quant import mxfp8_scale_bytes
 
 from .primitives import (
@@ -41,14 +45,17 @@ from .primitives import (
     QUAD_BF16,
     VEC_BF16,
     WARP_SIZE,
+    atomic_add_global_u32,
     bf16x4_to_packed_u32x2,
     bf16x8_to_packed_u32x4,
     current_cu_stream,
     f32_to_bf16_bits,
     fragment_has_negative_zero,
+    global_timer_ns,
     load_global_bf16_as_f32,
     load_global_u32x2,
     load_global_u32x4,
+    load_volatile_global_u32,
     load_volatile_u32,
     make_fake_dynamic_compact_tensor,
     map_shared_to_peer,
@@ -62,6 +69,7 @@ from .primitives import (
     stmc_bf16x8,
     store_global_u32,
     store_global_u32x4,
+    store_global_u64,
     store_lamport_sentinel_u32x4,
     store_shared_cluster_f32,
     to_cute,
@@ -77,6 +85,72 @@ FRAGMENTS_PER_MXFP8_BLOCK = MXFP8_BLOCK // VEC_BF16
 # The swizzled scale layout tiles 128 rows by 4 scale columns.
 SCALE_TILE_ROWS = 128
 SCALE_TILE_COLS = 4
+
+logger = init_logger("vllm.superinfer.mhc_stamps")
+
+# SUPERINFER_MHC_STAMPS=<directory> builds the three kernels with per-CTA
+# %globaltimer stamps for boundary-wait analysis
+# (superinfer/kernels/boundary_wait). They record while <directory>/ARM
+# exists; <directory>/DUMP stops recording for good and writes
+# <directory>/rank<r>.pt. Unset, the kernels compile without stamp code.
+STAMPS_PREFIX = os.environ.get("SUPERINFER_MHC_STAMPS", "")
+STAMP_SLOTS = 32768
+STAMP_FIELDS = 8
+STAMP_TOKENS = 8
+
+
+class _StampRing:
+    """[ctas, STAMP_SLOTS, STAMP_FIELDS] int64 records, one ring per CTA.
+
+    Every kernel bakes the addresses in as constants. The collector's fields
+    are entry, PDL release, first poll, release (all peers' fragments seen by
+    every thread), exit; a publisher's are entry, PDL release, stores issued.
+    Then gridDim.x << 32 | Lamport stage, the CTA's launch count (it counts
+    while recording is off too, so equal launches share it across ranks)
+    and the CTA index.
+    """
+
+    def __init__(self, ctas: int, enable: torch.Tensor) -> None:
+        self.ctas = ctas
+        self.records = torch.zeros(
+            ctas, STAMP_SLOTS, STAMP_FIELDS, dtype=torch.int64, device=enable.device
+        )
+        self.counters = torch.zeros(ctas, dtype=torch.int32, device=enable.device)
+        self.record_address = self.records.data_ptr()
+        self.counter_address = self.counters.data_ptr()
+        self.enable_address = enable.data_ptr()
+
+
+@cute.jit
+def _record_stamps(
+    ring: cutlass.Constexpr,
+    cta: Int32,
+    first: Int64,
+    second: Int64,
+    third: Int64,
+    fourth: Int64,
+    fifth: Int64,
+    tag: Int64,
+) -> None:
+    tidx, _, _ = cute.arch.thread_idx()
+    if tidx == 0 and cta < Int32(ring.ctas):
+        launch = atomic_add_global_u32(
+            Int64(ring.counter_address) + Int64(cta) * 4, Uint32(1)
+        )
+        if load_volatile_global_u32(Int64(ring.enable_address)) != Uint32(0):
+            slot = launch % Uint32(STAMP_SLOTS)
+            record = (
+                Int64(ring.record_address)
+                + (Int64(cta) * STAMP_SLOTS + Int64(slot)) * STAMP_FIELDS * 8
+            )
+            store_global_u64(record, first)
+            store_global_u64(record + 8, second)
+            store_global_u64(record + 16, third)
+            store_global_u64(record + 24, fourth)
+            store_global_u64(record + 32, fifth)
+            store_global_u64(record + 40, tag)
+            store_global_u64(record + 48, Int64(launch))
+            store_global_u64(record + 56, Int64(cta))
 
 
 @cute.jit
@@ -126,6 +200,7 @@ class _SharedOnlyPublishDeviceKernel:
         threads: int,
         release_before_store: bool,
         enable_pdl: bool,
+        stamps: _StampRing | None = None,
     ) -> None:
         if elements_per_thread not in (1, QUAD_BF16, VEC_BF16):
             raise ValueError("elements_per_thread must be 1, 4, or 8")
@@ -141,6 +216,7 @@ class _SharedOnlyPublishDeviceKernel:
         self.ctas_per_token = math.ceil(self.fragments / threads)
         self.release_before_store = release_before_store
         self.enable_pdl = enable_pdl
+        self.stamps = stamps
 
     @cute.jit
     def __call__(
@@ -174,9 +250,13 @@ class _SharedOnlyPublishDeviceKernel:
         token = block // self.ctas_per_token
         cta_in_token = block % self.ctas_per_token
         fragment = cta_in_token * self.threads + tidx
+        if cutlass.const_expr(self.stamps is not None):
+            entry = global_timer_ns()
 
         if cutlass.const_expr(self.enable_pdl):
             cute.arch.griddepcontrol_wait()
+        if cutlass.const_expr(self.stamps is not None):
+            pdl_release = global_timer_ns()
 
         if cutlass.const_expr(self.elements_per_thread == 1):
             bits = Uint32(0)
@@ -276,6 +356,20 @@ class _SharedOnlyPublishDeviceKernel:
             cute.arch.barrier()
             if cutlass.const_expr(self.enable_pdl):
                 cute.arch.griddepcontrol_launch_dependents()
+        if cutlass.const_expr(self.stamps is not None):
+            cute.arch.barrier()
+            published = global_timer_ns()
+            grid_x, _, _ = cute.arch.grid_dim()
+            _record_stamps(
+                self.stamps,
+                block,
+                entry,
+                pdl_release,
+                published,
+                Int64(0),
+                Int64(0),
+                Int64(grid_x) * 4294967296 + Int64(stage),
+            )
 
 
 class _QuadFinalizePublishDeviceKernel:
@@ -294,6 +388,7 @@ class _QuadFinalizePublishDeviceKernel:
         enable_pdl: bool,
         prefetch_group: int,
         fp32_weights: bool = False,
+        stamps: _StampRing | None = None,
     ) -> None:
         if hidden <= 0 or hidden % QUAD_BF16:
             raise ValueError("hidden must be a positive multiple of 4")
@@ -312,6 +407,7 @@ class _QuadFinalizePublishDeviceKernel:
         self.prefetch_group = prefetch_group
         self.prefetch_groups = (top_k + prefetch_group - 1) // prefetch_group
         self.fp32_weights = fp32_weights
+        self.stamps = stamps
 
     def smem_size_in_bytes(self) -> int:
         return self.top_k * 8
@@ -358,6 +454,8 @@ class _QuadFinalizePublishDeviceKernel:
         token = block // self.ctas_per_token
         cta_in_token = block % self.ctas_per_token
         fragment = cta_in_token * self.threads + tidx
+        if cutlass.const_expr(self.stamps is not None):
+            entry = global_timer_ns()
 
         smem = cutlass.utils.SmemAllocator()
         staged_indices = smem.allocate_array(Int32, self.top_k)
@@ -415,6 +513,8 @@ class _QuadFinalizePublishDeviceKernel:
 
         if cutlass.const_expr(self.enable_pdl):
             cute.arch.griddepcontrol_wait()
+        if cutlass.const_expr(self.stamps is not None):
+            pdl_release = global_timer_ns()
 
         if cutlass.const_expr(  # noqa: SIM102
             self.include_shared_expert and not self.load_shared_expert_before_pdl
@@ -529,6 +629,20 @@ class _QuadFinalizePublishDeviceKernel:
         cute.arch.barrier()
         if cutlass.const_expr(self.enable_pdl):
             cute.arch.griddepcontrol_launch_dependents()
+        if cutlass.const_expr(self.stamps is not None):
+            cute.arch.barrier()
+            published = global_timer_ns()
+            grid_x, _, _ = cute.arch.grid_dim()
+            _record_stamps(
+                self.stamps,
+                block,
+                entry,
+                pdl_release,
+                published,
+                Int64(0),
+                Int64(0),
+                Int64(grid_x) * 4294967296 + Int64(stage),
+            )
 
 
 class _LamportMHCDeviceKernel:
@@ -556,6 +670,7 @@ class _LamportMHCDeviceKernel:
         enable_pdl: bool,
         quantize: bool = False,
         residual_only: bool = False,
+        stamps: _StampRing | None = None,
     ) -> None:
         if rank_lanes not in (1, 2, 4, 8):
             raise ValueError("rank_lanes must be 1, 2, 4, or 8")
@@ -598,6 +713,7 @@ class _LamportMHCDeviceKernel:
         self.trips = math.ceil(self.fragments / self.fragment_stride)
         self.warps = threads // WARP_SIZE
         self.rank_waves = tp // rank_lanes
+        self.stamps = stamps
 
     def smem_size_in_bytes(self) -> int:
         return (self.warps + self.cluster_size) * 4
@@ -665,6 +781,8 @@ class _LamportMHCDeviceKernel:
         rank_lane = tidx % self.rank_lanes
         group = tidx // self.rank_lanes
         base_fragment = cluster_rank * self.groups_per_cta + group
+        if cutlass.const_expr(self.stamps is not None):
+            entry = global_timer_ns()
 
         prenorm_fragments = cute.make_rmem_tensor(
             cute.make_layout(
@@ -740,8 +858,12 @@ class _LamportMHCDeviceKernel:
 
         if cutlass.const_expr(self.enable_pdl):
             cute.arch.griddepcontrol_wait()
+        if cutlass.const_expr(self.stamps is not None):
+            pdl_release = global_timer_ns()
 
         active_stage = load_volatile_u32(stage_state.iterator + ACTIVE_STAGE)
+        if cutlass.const_expr(self.stamps is not None):
+            first_poll = global_timer_ns()
         for trip in cutlass.range_constexpr(self.trips):
             fragment = base_fragment + trip * self.fragment_stride
             lane_packed = cute.make_rmem_tensor(
@@ -773,6 +895,9 @@ class _LamportMHCDeviceKernel:
                         dirty = dirty | fragment_has_negative_zero(packed)
                         for word in cutlass.range_constexpr(4):
                             lane_packed[wave, word] = packed[word]
+            if cutlass.const_expr(self.stamps is not None and trip == self.trips - 1):
+                cute.arch.barrier()
+                release = global_timer_ns()
 
             lane_sum = cute.make_rmem_tensor(cute.make_layout((VEC_BF16,)), Float32)
             lane_sum.fill(Float32(0.0))
@@ -961,6 +1086,77 @@ class _LamportMHCDeviceKernel:
                     store_global_u32(quant_scales.iterator + offset, Uint32(0))
                     word = word + m * self.cluster_size * self.threads
 
+        if cutlass.const_expr(self.stamps is not None):
+            exit_time = global_timer_ns()
+            grid_x, _, _ = cute.arch.grid_dim()
+            _record_stamps(
+                self.stamps,
+                token * self.cluster_size + cluster_rank,
+                entry,
+                pdl_release,
+                first_poll,
+                release,
+                exit_time,
+                Int64(grid_x) * 4294967296 + Int64(active_stage),
+            )
+
+
+def _serve_stamps(
+    directory: str,
+    rank: int,
+    tp: int,
+    device: torch.device,
+    enable: torch.Tensor,
+    rings: list[_StampRing],
+) -> None:
+    """Toggle recording on <directory>/ARM; dump the rings on DUMP.
+
+    No CUDA call happens before the first trigger, so graph capture never
+    sees this thread.
+    """
+
+    def triggers() -> tuple[bool, bool]:
+        dump = os.path.exists(os.path.join(directory, "DUMP"))
+        return os.path.exists(os.path.join(directory, "ARM")) and not dump, dump
+
+    want, dump = False, False
+    while not (want or dump):
+        time.sleep(0.2)
+        want, dump = triggers()
+    torch.accelerator.set_device_index(device.index)
+    stream = torch.cuda.Stream(device)
+    armed = False
+    while True:
+        if want != armed:
+            with torch.cuda.stream(stream):
+                enable.fill_(int(want))
+            stream.synchronize()
+            armed = want
+            logger.info("mhc stamps rank %d: recording %s", rank, want)
+        if dump:
+            # Let in-flight kernels finish their records.
+            time.sleep(0.5)
+            with torch.cuda.stream(stream):
+                state = {
+                    "rank": rank,
+                    "tp": tp,
+                    "slots": STAMP_SLOTS,
+                    "kernels": ["shared_publish", "finalize_publish", "collector"],
+                    "counters": [ring.counters.cpu() for ring in rings],
+                    # [rows, STAMP_FIELDS], the written records only
+                    "records": [
+                        ring.records[ring.records[..., 0] != 0].cpu() for ring in rings
+                    ],
+                    "host_time_ns": time.time_ns(),
+                }
+            path = os.path.join(directory, f"rank{rank}.pt")
+            torch.save(state, path + ".tmp")
+            os.replace(path + ".tmp", path)
+            logger.info("mhc stamps rank %d: wrote %s", rank, path)
+            return
+        time.sleep(0.2)
+        want, dump = triggers()
+
 
 class AllReduceMHC:
     """Lamport TP all-reduce fused with mHC post, collapse and RMSNorm.
@@ -1004,6 +1200,20 @@ class AllReduceMHC:
         # a 640-fragment token in one fully used trip, and the finalize stages
         # all top_k rows at once.
         with torch.accelerator.device_index(device.index):
+            rings: list[_StampRing | None] = [None] * 3
+            if STAMPS_PREFIX:
+                enable = torch.zeros(1, dtype=torch.int32, device=device)
+                stamp_rings = [
+                    _StampRing(STAMP_TOKENS * math.ceil(hidden // per / 128), enable)
+                    for per in (VEC_BF16, QUAD_BF16)
+                ] + [_StampRing(STAMP_TOKENS * 5, enable)]
+                self._stamp_enable = enable
+                self._stamp_rings = rings = [*stamp_rings]
+                threading.Thread(
+                    target=_serve_stamps,
+                    args=(STAMPS_PREFIX, rank, tp, device, enable, stamp_rings),
+                    daemon=True,
+                ).start()
             self._publish = cute.compile(
                 _SharedOnlyPublishDeviceKernel(
                     hidden=hidden,
@@ -1014,6 +1224,7 @@ class AllReduceMHC:
                     threads=128,
                     release_before_store=False,
                     enable_pdl=True,
+                    stamps=rings[0],
                 ),
                 make_fake_dynamic_compact_tensor(
                     BFloat16, alignment=16, divisibility=hidden
@@ -1038,6 +1249,7 @@ class AllReduceMHC:
                     enable_pdl=True,
                     prefetch_group=top_k,
                     fp32_weights=True,
+                    stamps=rings[1],
                 ),
                 make_fake_dynamic_compact_tensor(
                     BFloat16, alignment=16, divisibility=hidden
@@ -1088,6 +1300,7 @@ class AllReduceMHC:
                         enable_pdl=True,
                         quantize=quantize,
                         residual_only=residual_only,
+                        stamps=rings[2],
                     ),
                     make_fake_compact_tensor(
                         BFloat16,
