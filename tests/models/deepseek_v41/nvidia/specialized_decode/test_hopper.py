@@ -861,3 +861,58 @@ def test_fused_indexer_matches_torch_at_long_context():
     )
     for r in range(rows):
         assert set(candidates[r].tolist()) == set(ref_blocks[r].tolist()), r
+
+
+@pytest.mark.parametrize("max_model_len", [100_000, 1_048_576])
+@pytest.mark.parametrize("rows_kind", ["crowded", "tied"])
+def test_candidate_select_is_exact_on_crowded_and_tied_rows(max_model_len, rows_kind):
+    """IdxSelect2 at serving width when more than CAND (1024) blocks share
+    the boundary bin: 3000 values inside one histogram bin ("crowded"), or
+    every block equal ("tied", which needs 2047 of them). Every slot holds the
+    torch reference's blocks (value desc, index asc), and the bitmap matches,
+    with no stale index left by an earlier row."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
+        fused_indexer,
+    )
+
+    k, block, rows = 2048, 8, 6
+    width = -(-max_model_len // 64) * 64
+    nblocks = -(-width // block)
+    logits = torch.empty(rows, width, device=DEVICE)
+    seq_lens = torch.full((rows,), width, dtype=torch.int32, device=DEVICE)
+    out = torch.empty(rows, k, dtype=torch.int32, device=DEVICE)
+    bits = torch.zeros(rows, -(-nblocks // 32), dtype=torch.int32, device=DEVICE)
+
+    def select():
+        fused_indexer._launch(
+            "select", (k, width), logits, width, seq_lens, out, out.stride(0),
+            bits, bits.stride(0), rows,
+        )  # fmt: skip
+
+    # An earlier row whose top blocks are the highest indices fills the
+    # shared slots, so an unwritten slot would show as one of them.
+    logits.copy_(torch.arange(width, device=DEVICE).float().expand(rows, -1))
+    select()
+    if rows_kind == "tied":
+        values = torch.ones(nblocks, device=DEVICE)
+    else:
+        values = torch.cat([
+            torch.linspace(100.0, 200.0, 1100, device=DEVICE),
+            torch.linspace(0.0, 1e-6, 3000, device=DEVICE),
+            torch.linspace(-100.0, -5.0, nblocks - 4100, device=DEVICE),
+        ])  # fmt: skip
+    logits.copy_(values.repeat_interleave(block)[:width].expand(rows, -1))
+    select()
+
+    blocks = values.clone()
+    blocks[-1] = float("inf")  # the newest block is pinned
+    want = set(torch.sort(-blocks.cpu(), stable=True).indices[:k].tolist())
+    for r in range(rows):
+        got = out[r].tolist()
+        assert len(set(got)) == k and set(got) == want, r
+        word = bits[r].cpu().view(torch.int32).long() & 0xFFFFFFFF
+        bitset = {
+            w * 32 + b for w, x in enumerate(word.tolist()) for b in range(32)
+            if x >> b & 1
+        }  # fmt: skip
+        assert bitset == want, r
