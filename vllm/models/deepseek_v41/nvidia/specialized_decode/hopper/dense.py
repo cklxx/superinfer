@@ -37,6 +37,8 @@ logger = init_logger(__name__)
 
 # Rows of the largest call a seam takes.
 MAX_ROWS = 192
+# ``fold_q``: the query width, head width and first RoPE dim (TP4 V4.1).
+FOLD_K, FOLD_HEAD = 1280, 512
 
 
 class Cute(NamedTuple):
@@ -253,7 +255,7 @@ def cute_fits(c: Cute, rows: int, n: int, k: int) -> bool:
 
 
 @cache
-def _compiled(nt: int, c: Cute, xr: int, pub: bool):
+def _compiled(nt: int, c: Cute, xr: int, pub: bool, fold: bool = False, eps=0.0):
     import cutlass
     import cutlass.cute as cute
 
@@ -266,7 +268,19 @@ def _compiled(nt: int, c: Cute, xr: int, pub: bool):
         )
 
     kernel = DenseFp8Gemm(
-        nt, c.tw, c.S, c.NS, c.wm, c.kg, c.sk, xr, c.prec, int(pub), c.cn
+        nt,
+        c.tw,
+        c.S,
+        c.NS,
+        c.wm,
+        c.kg,
+        c.sk,
+        xr,
+        c.prec,
+        int(pub),
+        c.cn,
+        int(fold),
+        eps,
     )
     tensors = [
         fake(cutlass.BFloat16),
@@ -276,6 +290,7 @@ def _compiled(nt: int, c: Cute, xr: int, pub: bool):
     ]
     ints = [cutlass.Int32(1)] * 8 + [cutlass.Int64(0), cutlass.Int64(0)]
     ints += [cutlass.Int32(0), cutlass.Int32(0)]
+    ints += [cutlass.Int64(0)] * 3
     return cute.compile(
         kernel, *tensors, *ints, current_cu_stream(), options="--enable-tvm-ffi"
     )
@@ -440,8 +455,80 @@ class DenseFp8Linear:
             sst,
             rank_cap,
             tp_cap,
+            0,
+            0,
+            0,
             current_cu_stream(),
         )
+
+    def folds(self, rows: int) -> bool:
+        """Whether ``fold_q`` takes ``rows`` rows (``wq_b`` on an unsplit CuTe
+        kernel)."""
+        c = self._choice(rows)
+        return (
+            self.seam == "wq_b"
+            and self.k == FOLD_K
+            and isinstance(c, Cute)
+            and c.sk == 1
+            and self.n % FOLD_HEAD == 0
+        )
+
+    def fold_q(
+        self,
+        qr_kv: torch.Tensor,
+        gamma: torch.Tensor,
+        eps: float,
+        cos_sin: torch.Tensor,
+        positions: torch.Tensor,
+    ) -> torch.Tensor:
+        """``wq_b`` of the raw ``fused_wqa_wkv`` output ``[rows, 1280 + kv]``
+        with the query RMSNorm (``gamma``) folded into its X stage and the
+        GPT-J RoPE of dims 448..511 of each head into its epilogue: the
+        padded ``[rows, 64, 512]`` query of ``attn_chain.q_rope`` (heads past
+        ``n / 512`` unwritten), bitwise."""
+        from ...ops.cute_dsl.primitives import current_cu_stream
+
+        rows = qr_kv.shape[0]
+        c = self._choice(rows)
+        assert isinstance(c, Cute) and self.folds(rows)
+        assert qr_kv.stride(-1) == 1 and qr_kv.shape[1] >= self.k
+        assert gamma.dtype == torch.bfloat16 and gamma.numel() == self.k
+        assert cos_sin.dtype == torch.float32 and cos_sin.shape[-1] == 64
+        assert positions.dtype == torch.int64
+        out = torch.empty(
+            rows, 64, FOLD_HEAD, dtype=torch.bfloat16, device=qr_kv.device
+        )
+        fn = _compiled((rows + 7) // 8, c, _staged_rows(self.k, c.sk), False, True, eps)
+        ldx, ldy = qr_kv.stride(0), out.stride(0)
+        fn(
+            qr_kv.as_strided(((rows - 1) * ldx + self.k,), (1,)),
+            self._w,
+            self._s,
+            out.as_strided(((rows - 1) * ldy + self.n,), (1,)),
+            rows,
+            self.n,
+            self.k,
+            self._np,
+            ldx,
+            ldy,
+            self.n,
+            0,
+            0,
+            0,
+            0,
+            0,
+            gamma.data_ptr(),
+            cos_sin.data_ptr(),
+            positions.data_ptr(),
+            current_cu_stream(),
+        )
+        return out
+
+    def warm_up_fold(self, rows: int, eps: float) -> None:
+        """Compile ``fold_q``'s kernel for ``rows`` rows."""
+        c = self._choice(rows)
+        assert isinstance(c, Cute)
+        _compiled((rows + 7) // 8, c, _staged_rows(self.k, c.sk), False, True, eps)
 
 
 def fp8_wo_a(wo_a: nn.Module, n_groups: int) -> DenseFp8Linear | None:

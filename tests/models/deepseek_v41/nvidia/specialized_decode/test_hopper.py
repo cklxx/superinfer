@@ -522,6 +522,51 @@ def test_dense_calls_match_the_stock_linear(seam):
             assert torch.equal(linear(x), got), m
 
 
+@pytest.mark.parametrize("rows", [1, 6, 8, 24, 48])
+def test_wq_b_fold_matches_the_unfused_chain(rows):
+    """``wq_b`` with the query RMSNorm folded into its X stage and the RoPE into
+    its epilogue (``SUPERINFER_B_WQB_FOLD``) equals the unfused chain bit for
+    bit: ``norm_kv_insert``'s normalized query, then ``wq_b``, then ``q_rope``,
+    on the live heads; from the raw strided ``fused_wqa_wkv`` output. 6 rows is
+    the DSpark verify step; 48 the last CuTe row count."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
+        attn_chain,
+        dense,
+    )
+
+    n, k = DENSE_SHAPES["wq_b"]
+    w, scales = _mxfp8_weight(n, k, seed=n + k)
+    layer, humming = _humming_linear(w, scales)
+    linear = dense.DenseFp8Linear(
+        "wq_b", layer.weight, layer.weight_scale, n, k, humming
+    )
+    assert linear.folds(rows) and not linear.folds(49)
+    g = torch.Generator(device=DEVICE).manual_seed(100 + rows)
+    eps, block_size, blocks = 1e-6, PAGE, 16
+    qr_kv = (torch.randn(rows, 1792 + 64, generator=g, device=DEVICE) * 3).bfloat16()
+    qr_kv = qr_kv[:, :1792]
+    q_weight = (1 + 0.1 * torch.randn(1280, generator=g, device=DEVICE)).bfloat16()
+    kv_weight = (1 + 0.1 * torch.randn(512, generator=g, device=DEVICE)).bfloat16()
+    cos_sin = _rope_cache()
+    positions = torch.randint(0, 4096, (rows,), generator=g, device=DEVICE)
+    slots = torch.randperm(blocks * block_size, generator=g, device=DEVICE)[:rows]
+    attn = SimpleNamespace(
+        eps=eps,
+        q_norm=SimpleNamespace(weight=q_weight),
+        kv_norm=SimpleNamespace(weight=kv_weight),
+        rotary_emb=SimpleNamespace(cos_sin_cache=cos_sin),
+        swa_cache_layer=SimpleNamespace(kv_cache=_v4_cache(blocks, block_size, g)),
+    )
+    metadata = SimpleNamespace(slot_mapping=slots, block_size=block_size)
+
+    qr = attn_chain.norm_kv_insert(attn, qr_kv, positions, metadata)
+    want = attn_chain.q_rope(attn, linear(qr).view(rows, 16, 512), positions)
+    got = linear.fold_q(qr_kv, q_weight, eps, cos_sin, positions)
+    torch.accelerator.synchronize()
+    assert got.shape == (rows, 64, 512)
+    assert torch.equal(got[:, :16], want[:, :16])
+
+
 def test_fp8_wo_a_matches_the_stock_bmm():
     """The FP8 copy of the stock BF16 ``wo_a`` (dequantized at load) is exact,
     and its grouped call on the inverse RoPE's group-major output matches the
