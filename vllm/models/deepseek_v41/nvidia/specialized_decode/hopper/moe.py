@@ -24,13 +24,17 @@ before the next MoE layer runs. The kernel's counters are epoch-stamped or
 reset by their last user, so CUDA graph replays need no reset.
 """
 
+import os
 from functools import cache
 from typing import NamedTuple
 
 import torch
 from torch import nn
 
+from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe.moe_output import UnfinalizedMoEOutput
+
+logger = init_logger(__name__)
 
 # Rows of the largest call: at 144 rows the kernel with its fused shared
 # expert ties the stock MoE with the shared expert on the side stream (the
@@ -40,7 +44,11 @@ MAX_ROWS = 144
 # and split GEMM1's K over CTA pairs that reduce through distributed shared
 # memory (CLUSTER_MAX_ROWS).
 DENSE_MAX_ROWS = 16
-CLUSTER_MAX_ROWS = 16
+# Experiment switch (off unless SUPERINFER_B_MOE_NO_CLUSTER=1): no cluster
+# calls, so dense calls claim GEMM1 chunks dynamically instead of by grid stride.
+CLUSTER_MAX_ROWS = 0 if os.environ.get("SUPERINFER_B_MOE_NO_CLUSTER") == "1" else 16
+if CLUSTER_MAX_ROWS == 0:
+    logger.info("SUPERINFER_B_MOE_NO_CLUSTER=1: low-batch MoE without cluster calls")
 # The fused shared expert beats or ties the stock one on its side stream up to
 # here.
 SHARED_MAX_ROWS = 144
