@@ -147,16 +147,17 @@ def _check_all_reduce_mhc(arm, rank):
         assert _bf16_ulps(layer_input, reference[1]) <= 1, rows
 
         # The layer input also as MXFP8, as fused_wqa_wkv would quantize it.
-        quantized = empty_quantized_layer_input(rows, HIDDEN, x.device)
-        _late(rank, step := step + 1)
-        out = arm(x, **mix, mxfp8_out=(quantized.data, quantized.scale))
-        _assert_equal(out, (streams, layer_input), f"MXFP8 output, {rows} rows")
-        data, scale = mxfp8_e4m3_quantize(layer_input, is_sf_swizzled_layout=True)
-        _assert_equal(
-            (quantized.data, quantized.scale),
-            (data, scale.reshape(-1)),
-            f"MXFP8 layer input, {rows} rows",
-        )
+        if arm.quantize_layer_input:
+            quantized = empty_quantized_layer_input(rows, HIDDEN, x.device)
+            _late(rank, step := step + 1)
+            out = arm(x, **mix, mxfp8_out=(quantized.data, quantized.scale))
+            _assert_equal(out, (streams, layer_input), f"MXFP8 output, {rows} rows")
+            data, scale = mxfp8_e4m3_quantize(layer_input, is_sf_swizzled_layout=True)
+            _assert_equal(
+                (quantized.data, quantized.scale),
+                (data, scale.reshape(-1)),
+                f"MXFP8 layer input, {rows} rows",
+            )
 
         _late(rank, step := step + 1)
         out = arm(x, mix["residual"], mix["post"], mix["comb"], None, None, 1e-6)
@@ -742,7 +743,9 @@ def _check_replays(arm, publisher, keys, rank, replays):
 # ---------------------------------------------------------------- driver
 
 
-def _worker(rank: int, port: int, replays: int, skip_path: str) -> None:
+def _worker(
+    rank: int, port: int, replays: int, skip_path: str, hopper: bool = False
+) -> None:
     from tests.utils import init_test_distributed_environment
     from vllm.config import VllmConfig, set_current_vllm_config
     from vllm.distributed import cleanup_dist_env_and_memory, get_tp_group
@@ -779,6 +782,16 @@ def _worker(rank: int, port: int, replays: int, skip_path: str) -> None:
                     f.write("no NVLink multicast for the fused all-reduce + mHC")
             cleanup_dist_env_and_memory()
             return
+        if hopper:
+            # The Hopper executor's fused kernel: no MXFP8 layer input, no
+            # publishing wo_b (hopper/decode.py builds it so).
+            arm = BoundaryAllReduce(config.model_config.hf_config, False)
+            assert arm.capacity == CAPACITY
+            _check_all_reduce_mhc(arm, rank)
+            _check_boundaries(arm, rank)
+            torch.accelerator.synchronize()
+            cleanup_dist_env_and_memory()
+            return
         arm = BoundaryAllReduce(config.model_config.hf_config, True)
         assert arm.capacity == CAPACITY and arm.quantize_layer_input
         publisher = PublishingMxfp8Linear(arm)
@@ -792,14 +805,18 @@ def _worker(rank: int, port: int, replays: int, skip_path: str) -> None:
         cleanup_dist_env_and_memory()
 
 
-def run(replays: int) -> str | None:
-    """Run the checks on four GPUs; returns why they were skipped, if so."""
+def run(replays: int, hopper: bool = False) -> str | None:
+    """Run the checks on four GPUs; returns why they were skipped, if so.
+
+    With ``hopper``, only the fused all-reduce + mHC and boundary checks, on
+    the Hopper executor's variant of the kernel (SM90).
+    """
     from vllm.utils.network_utils import get_open_port
 
     with tempfile.TemporaryDirectory() as tmp:
         skip_path = os.path.join(tmp, "skipped")
         torch.multiprocessing.spawn(
-            _worker, args=(get_open_port(), replays, skip_path), nprocs=TP
+            _worker, args=(get_open_port(), replays, skip_path, hopper), nprocs=TP
         )
         if os.path.exists(skip_path):
             with open(skip_path) as f:
@@ -830,5 +847,11 @@ def test_specialized_decode_numerics():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--replays", type=int, default=REPLAYS)
-    skipped = run(parser.parse_args().replays)
+    parser.add_argument(
+        "--hopper",
+        action="store_true",
+        help="only the fused all-reduce + mHC and boundary checks, on SM90",
+    )
+    args = parser.parse_args()
+    skipped = run(args.replays, args.hopper)
     print(f"skipped: {skipped}" if skipped else "passed")

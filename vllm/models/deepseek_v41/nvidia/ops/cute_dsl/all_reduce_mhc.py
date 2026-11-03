@@ -76,6 +76,13 @@ from .primitives import (
     to_cute_dynamic,
 )
 
+# Experiment switch, off unless SUPERINFER_B_AR_EARLY_RELEASE=1: the Lamport
+# consumer releases its PDL dependents before the cross-rank wait.
+_EARLY_RELEASE = os.environ.get("SUPERINFER_B_AR_EARLY_RELEASE") == "1"
+logger = init_logger(__name__)
+if _EARLY_RELEASE:
+    logger.info("SUPERINFER_B_AR_EARLY_RELEASE=1: Lamport mHC consumer releases early")
+
 LAMPORT_GENERATIONS = 3
 NEXT_STAGE = 0
 ACTIVE_STAGE = 1
@@ -671,6 +678,7 @@ class _LamportMHCDeviceKernel:
         quantize: bool = False,
         residual_only: bool = False,
         stamps: _StampRing | None = None,
+        early_release: bool = False,
     ) -> None:
         if rank_lanes not in (1, 2, 4, 8):
             raise ValueError("rank_lanes must be 1, 2, 4, or 8")
@@ -706,6 +714,9 @@ class _LamportMHCDeviceKernel:
         self.rank_lanes = rank_lanes
         self.threads = threads
         self.enable_pdl = enable_pdl
+        # Release dependents right after the grid wait, before the cross-rank
+        # spin: they only prefetch weights until their own grid wait.
+        self.early_release = enable_pdl and early_release
         self.fragments = hidden // VEC_BF16
         self.scale_cols = hidden // MXFP8_BLOCK
         self.groups_per_cta = threads // rank_lanes
@@ -860,6 +871,8 @@ class _LamportMHCDeviceKernel:
             cute.arch.griddepcontrol_wait()
         if cutlass.const_expr(self.stamps is not None):
             pdl_release = global_timer_ns()
+        if cutlass.const_expr(self.early_release):
+            cute.arch.griddepcontrol_launch_dependents()
 
         active_stage = load_volatile_u32(stage_state.iterator + ACTIVE_STAGE)
         if cutlass.const_expr(self.stamps is not None):
@@ -954,7 +967,7 @@ class _LamportMHCDeviceKernel:
                 stage_state.iterator + NEXT_STAGE,
                 (active_stage + Uint32(1)) % Uint32(LAMPORT_GENERATIONS),
             )
-        if cutlass.const_expr(self.enable_pdl):
+        if cutlass.const_expr(self.enable_pdl and not self.early_release):
             cute.arch.griddepcontrol_launch_dependents()
 
         for trip in cutlass.range_constexpr(self.trips):
@@ -1301,6 +1314,7 @@ class AllReduceMHC:
                         quantize=quantize,
                         residual_only=residual_only,
                         stamps=rings[2],
+                        early_release=_EARLY_RELEASE,
                     ),
                     make_fake_compact_tensor(
                         BFloat16,
