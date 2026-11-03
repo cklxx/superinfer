@@ -25,7 +25,7 @@ Host calls: ``attn_chain``.
 import cuda.bindings.driver as cuda
 import cutlass
 import cutlass.cute as cute
-from cutlass import Float32, Int32, Int64
+from cutlass import Float32, Int32, Int64, const_expr
 from cutlass.cute.arch import inline_ptx
 
 LOG2E = 1.4426950408889634
@@ -410,11 +410,16 @@ class CombineInvRope:
     """``mla_cute.Combine`` (4 warps per real (row, head), 128 columns each) whose
     output is rounded to bf16 (= the stock `out`), inverse-GPT-J-rotated on dims
     448..511 and stored at rot[t * rot_t + (h // 8) * rot_g + (h % 8) * 512 + col]
-    (the wo_a input; stock fused_inv_rope_fp8_quant(quantize=False) is [G, T, 4096])."""
+    (the wo_a input; stock fused_inv_rope_fp8_quant(quantize=False) is [G, T, 4096]).
 
-    def __init__(self, H: int = 16, S: int = 40):
+    ``regrid``: one 4-warp CTA per live (row, head) instead of 8-warp CTAs over
+    every 64-row tile slot, so a part-filled row group launches no idle warps
+    and the reads spread over more SMs. Each element's arithmetic is the same."""
+
+    def __init__(self, H: int = 16, S: int = 40, regrid: bool = False):
         self.H, self.S = H, S
         self.rpg = BM // H
+        self.regrid = regrid
 
     @cute.jit
     def __call__(
@@ -436,11 +441,14 @@ class CombineInvRope:
         class Smem:
             w: cute.struct.MemRange[Float32, 8 * 64]
 
+        grid = G * BM * 4 // 8
+        threads = 256
+        if const_expr(self.regrid):
+            grid = G // ngr * R * self.H
+            threads = 128
         self.kernel(
             work_o, work_ml, sink_ptr, rot, rot_t, rot_g, pos, cs, R, ngr, Smem
-        ).launch(
-            grid=[G * BM * 4 // 8, 1, 1], block=[256, 1, 1], stream=stream, use_pdl=True
-        )
+        ).launch(grid=[grid, 1, 1], block=[threads, 1, 1], stream=stream, use_pdl=True)
 
     @cute.kernel
     def kernel(
@@ -466,13 +474,21 @@ class CombineInvRope:
         smem = cutlass.utils.SmemAllocator()
         st = smem.allocate(Smem)
         sw = st.w.get_tensor(cute.make_layout(8 * 64))
-        gw = bx * 8 + warp
-        q4 = gw % 4
-        gr = gw // 4
-        g = gr // BM
-        m = gr % BM
-        b = g // ngr
-        kg = g - b * ngr
+        if const_expr(self.regrid):
+            q4 = warp
+            tt = bx // H
+            b = tt // R
+            kg = (tt - b * R) // rpg
+            g = b * ngr + kg
+            m = (tt - b * R - kg * rpg) * H + bx % H
+        else:
+            gw = bx * 8 + warp
+            q4 = gw % 4
+            gr = gw // 4
+            g = gr // BM
+            m = gr % BM
+            b = g // ngr
+            kg = g - b * ngr
         nrows = cutlass.min(rpg, R - kg * rpg)
         rr = m // H
         hh = m % H

@@ -916,3 +916,49 @@ def test_candidate_select_is_exact_on_crowded_and_tied_rows(max_model_len, rows_
             if x >> b & 1
         }  # fmt: skip
         assert bitset == want, r
+
+
+@pytest.mark.parametrize("slots", [8, 40])
+@pytest.mark.parametrize("requests", [1, 2])
+@pytest.mark.parametrize("rows", [1, 3, 4, 5, 6, 8])
+def test_combine_regrid_is_bitwise_equal(slots, requests, rows):
+    """CombineInvRope with one CTA per live (row, head) writes the same bits as
+    the tile-slot layout, including a part-filled row group, splits with no
+    keys and a (row, head) with none at all; nothing else is written."""
+    from cutlass import Int32, Int64
+
+    from vllm.models.deepseek_v41.nvidia.ops.cute_dsl.primitives import (
+        current_cu_stream,
+    )
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import attn_chain
+
+    torch.manual_seed(rows * 10 + requests)
+    heads, bm, dv = 16, 64, 512
+    ngr = -(-rows // 4)
+    groups, tokens = requests * ngr, requests * rows
+    work_o = (2 * torch.randn(groups * slots * bm * dv, device=DEVICE)).bfloat16()
+    m = 5 * torch.randn(groups * slots * bm, device=DEVICE)
+    lsum = 2 * torch.rand(groups * slots * bm, device=DEVICE)
+    lsum[torch.rand_like(lsum) < 0.3] = 0
+    lsum.view(groups, slots, bm)[0, :, 3] = 0
+    ml = torch.stack([m, lsum], -1).contiguous()
+    sink = torch.randn(heads, device=DEVICE)
+    pos = torch.randint(0, 4096, (tokens,), device=DEVICE)
+    cos_sin = torch.randn(4096, 64, device=DEVICE)
+    outs = []
+    for regrid in (False, True):
+        rot = torch.full((tokens, 2, 4096), 7.0, device=DEVICE, dtype=torch.bfloat16)
+        attn_chain.compiled("combine", (slots, regrid))(
+            *[Int64(x.data_ptr()) for x in (work_o, ml, sink, rot)],
+            Int32(rot.stride(0)),
+            Int32(rot.stride(1)),
+            Int64(pos.data_ptr()),
+            Int64(cos_sin.data_ptr()),
+            Int32(rows),
+            Int32(ngr),
+            Int32(groups),
+            current_cu_stream(),
+        )
+        torch.accelerator.synchronize()
+        outs.append(rot.view(torch.int16))
+    assert torch.equal(outs[0], outs[1])
