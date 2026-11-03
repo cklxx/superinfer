@@ -79,9 +79,10 @@ from .primitives import (
 # Experiment switch, off unless SUPERINFER_B_AR_EARLY_RELEASE=1: the Lamport
 # consumer releases its PDL dependents before the cross-rank wait.
 _EARLY_RELEASE = os.environ.get("SUPERINFER_B_AR_EARLY_RELEASE") == "1"
-logger = init_logger(__name__)
 if _EARLY_RELEASE:
-    logger.info("SUPERINFER_B_AR_EARLY_RELEASE=1: Lamport mHC consumer releases early")
+    init_logger(__name__).info(
+        "SUPERINFER_B_AR_EARLY_RELEASE=1: Lamport mHC consumer releases early"
+    )
 
 LAMPORT_GENERATIONS = 3
 NEXT_STAGE = 0
