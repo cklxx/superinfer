@@ -24,13 +24,19 @@ before the next MoE layer runs. The kernel's counters are epoch-stamped or
 reset by their last user, so CUDA graph replays need no reset.
 """
 
+import os
+import threading
+import time
 from functools import cache
 from typing import NamedTuple
 
 import torch
 from torch import nn
 
+from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe.moe_output import UnfinalizedMoEOutput
+
+logger = init_logger("vllm.superinfer.moe_stamps")
 
 # Rows of the largest call: at 144 rows the kernel with its fused shared
 # expert ties the stock MoE with the shared expert on the side stream (the
@@ -45,6 +51,97 @@ CLUSTER_MAX_ROWS = 16
 # here.
 SHARED_MAX_ROWS = 144
 _HIDDEN = 5120
+# Diagnostic: SUPERINFER_MOE_STAMPS=<directory> builds the kernel's stamped
+# variant (moe_cute.F_*). It records while <directory>/ARM exists;
+# <directory>/DUMP stops recording for good and writes
+# <directory>/rank<r>-moe.pt. Unset, the kernel compiles without stamp code.
+# The phase marks cost little; SUPERINFER_MOE_STAMPS_WAITS=1 also times every
+# mbarrier wait, which slows the kernel (+19.8% on H200, ncu1 stampcheck).
+STAMPS_DIR = os.environ.get("SUPERINFER_MOE_STAMPS", "")
+STAMP_WAITS = os.environ.get("SUPERINFER_MOE_STAMPS_WAITS") == "1"
+STAMP_SLOTS = 512
+_layers = 0
+
+
+class MoEStamps:
+    """Per-CTA scratch rows and [ctas, STAMP_SLOTS] record rings of the
+    stamped kernel, whose addresses it bakes in as constants."""
+
+    def __init__(self, ctas: int, device: torch.device) -> None:
+        from .moe_cute import STAMP_FIELDS
+
+        def zeros(*shape, dtype=torch.int64):
+            return torch.zeros(*shape, dtype=dtype, device=device)
+
+        self.slots = STAMP_SLOTS
+        self.waits = STAMP_WAITS
+        self.scratch_rows = zeros(ctas, STAMP_FIELDS)
+        self.record_rows = zeros(ctas, STAMP_SLOTS, STAMP_FIELDS)
+        self.counter_words = zeros(ctas, dtype=torch.int32)
+        self.enable_word = zeros(1, dtype=torch.int32)
+        self.scratch = self.scratch_rows.data_ptr()
+        self.records = self.record_rows.data_ptr()
+        self.counters = self.counter_words.data_ptr()
+        self.enable = self.enable_word.data_ptr()
+        threading.Thread(target=self._serve, args=(device,), daemon=True).start()
+
+    def _serve(self, device: torch.device) -> None:
+        """Toggle recording on <dir>/ARM; dump on DUMP. No CUDA call before the
+        first trigger, so graph capture never sees this thread."""
+        from . import moe_cute
+
+        def triggers() -> tuple[bool, bool]:
+            dump = os.path.exists(os.path.join(STAMPS_DIR, "DUMP"))
+            arm = os.path.exists(os.path.join(STAMPS_DIR, "ARM"))
+            return arm and not dump, dump
+
+        want, dump = False, False
+        while not (want or dump):
+            time.sleep(0.2)
+            want, dump = triggers()
+        torch.accelerator.set_device_index(device.index)
+        stream = torch.cuda.Stream(device)
+        armed = False
+        while True:
+            if want != armed:
+                with torch.cuda.stream(stream):
+                    self.enable_word.fill_(int(want))
+                stream.synchronize()
+                armed = want
+                logger.info("moe stamps: recording %s", want)
+            if dump:
+                time.sleep(0.5)
+                with torch.cuda.stream(stream):
+                    self.enable_word.fill_(0)
+                    written = self.record_rows[..., moe_cute.F_LAUNCH] != 0
+                    rows = self.record_rows[written].cpu()
+                stream.synchronize()
+                rank = (
+                    torch.distributed.get_rank()
+                    if torch.distributed.is_initialized()
+                    else 0
+                )
+                fields = [n for n in dir(moe_cute) if n.startswith("F_")]
+                path = os.path.join(STAMPS_DIR, f"rank{rank}-moe.pt")
+                torch.save(
+                    {
+                        "fields": {n: getattr(moe_cute, n) for n in fields},
+                        "records": rows,
+                        "counters": self.counter_words.cpu(),
+                    },
+                    path,
+                )
+                logger.info("moe stamps: %d records -> %s", len(rows), path)
+                return
+            time.sleep(0.2)
+            want, dump = triggers()
+
+
+@cache
+def _stamps(device: torch.device) -> MoEStamps:
+    ctas = 2 * torch.cuda.get_device_properties(device).multi_processor_count
+    logger.info("SUPERINFER_MOE_STAMPS=%s: stamping the low-batch MoE", STAMPS_DIR)
+    return MoEStamps(ctas, device)
 
 
 def _routed_shapes(experts: int) -> dict[str, tuple[int, ...]]:
@@ -196,6 +293,8 @@ class LaunchConfig(NamedTuple):
     shared_chunks: int
     # GEMM2 ring stages.
     gemm2_stages: int
+    # The stamped variant (STAMPS_DIR).
+    stamps: bool = False
 
 
 def launch_config(
@@ -214,6 +313,7 @@ def launch_config(
         shared_chunks=10 if cluster else 20,
         # Above 8 rows the cluster's partial slot takes the fifth stage.
         gemm2_stages=4 if cluster and rows > 8 else 5,
+        stamps=bool(STAMPS_DIR),
     )
 
 
@@ -235,6 +335,9 @@ def _compiled(config: LaunchConfig):
         nchs=config.shared_chunks,
         experts=config.experts,
         top_k=config.top_k,
+        stamps=_stamps(torch.device("cuda", torch.accelerator.current_device_index()))
+        if config.stamps
+        else None,
     )
     zero = Int64(0)
     return cute.compile(kernel, *([zero] * 23), Int32(1), Int32(1), make_fake_stream())
@@ -258,6 +361,10 @@ class HopperLowBatchMoE:
         self.top_k = top_k
         self.workspace = workspace(self.device)
         self.blob = _layer_maps(routed, shared, bias_vl, sentinel_lo)
+        global _layers
+        # Stamp tag: the call's construction ordinal (layer order).
+        self.blob[8, 11] = _layers
+        _layers += 1
         self.scale13 = routed["w13_weight_scale_2"]
         self.scale2 = routed["w2_weight_scale_2"]
         self.has_shared = shared is not None
