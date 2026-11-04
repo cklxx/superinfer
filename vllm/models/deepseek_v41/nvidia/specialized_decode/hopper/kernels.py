@@ -101,7 +101,7 @@ class AttentionLinears:
             wo_b=DenseFp8Linear.of("wo_b", attn.wo_b),
         )
         prefix = getattr(attn, "prefix", "")
-        if stamps.wanted(prefix):
+        if stamps.wanted(prefix) and stamps.POINTS != "off":
             for linear in linears.all():
                 if isinstance(linear, DenseFp8Linear):
                     linear.enable_stamps(f"{prefix}.{linear.seam}")
