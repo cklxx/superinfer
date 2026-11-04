@@ -17,8 +17,9 @@ PDL (early trigger).
 Stamping (``stamp``, diagnostic, ``hopper/stamps.py``): thread 0 of each CTA
 (record slot request * chunks + chunk) records %globaltimer at entry (t0),
 after the grid wait (t1), with the prologue loads issued (t2), after the tile
-loop (t3) and at exit (t4); t5 and t6 sum the SM clock64 cycles the loop spends
-in its K-tile waits (cp.async wait and barrier) and in its WGMMAs."""
+loop (t3) and at exit (t4); t5 sums the SM clock64 cycles the loop spends in
+its K-tile waits (cp.async wait and barrier). t6 is unused: a WGMMA cycle sum
+cost the masked kernel over 3% on H200."""
 
 import math
 
@@ -261,18 +262,13 @@ class IdxLogits:
                 cp_async_wait(ST - 1)
                 cute.arch.fence_view_async_shared()
                 cute.arch.barrier(barrier_id=1, number_of_threads=128)
-                if const_expr(self.stamp):
-                    c1 = clock64()
+                if const_expr(self.stamp):  # noqa: SIM102
                     if tid == 0:
-                        ts[6] = ts[6] + (c1 - c0)
-                    c0 = c1
+                        ts[6] = ts[6] + (clock64() - c0)
                 acc = cute.make_rmem_tensor(thr.partition_shape_C((TM, N)), Float32)
                 sm90_utils.gemm(
                     mma, acc, tA[None, None, None, stg], tB, zero_init=True, wg_wait=0
                 )
-                if const_expr(self.stamp):  # noqa: SIM102
-                    if tid == 0:
-                        ts[7] = ts[7] + (clock64() - c0)
                 a_mn = layout_utils.reshape_acc_to_mn(acc)
                 tile = ck + i * nchunks
                 for r in cutlass.range_constexpr(2):

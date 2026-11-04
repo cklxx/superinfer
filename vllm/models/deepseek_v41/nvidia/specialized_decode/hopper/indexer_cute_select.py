@@ -19,10 +19,9 @@ mode "blocks": candidate write over block maxima of 8 (newest block pinned to
 +inf), plus a bitmap of the selected blocks.
 
 Stamping (``stamp``, diagnostic, ``hopper/stamps.py``): thread 0 of each CTA
-(record slot = row) records %globaltimer at entry (t0), after the grid wait
-(t1), after the first pass and the min/max (t2), with the boundary bin chosen
-(t3), after the classify (t4), after the refinement (t5; equal to t4 without
-one) and at exit (t6); t2..t5 stay 0 on rows of at most K blocks.
+(record slot = row) records %globaltimer at entry (t0), after the first pass
+and the min/max (t1; 0 on rows of at most K blocks) and at exit (t2). More
+points cost over 3% on H200.
 """
 
 import math
@@ -384,9 +383,6 @@ class IdxSelect2:
         for i in cutlass.range_constexpr(2048 // NT):
             so[i * NT + tid] = -1
         cute.arch.griddepcontrol_wait()
-        if const_expr(self.stamp):  # noqa: SIM102
-            if tid == 0:
-                ts[2] = globaltimer()
         Lp = ld_nc_b32(seq + Int64(t) * 4)
         L = (Lp + CB - 1) // CB
         nk = Int32(NPT)
@@ -421,7 +417,7 @@ class IdxSelect2:
             lo = -self._bmax(nlo, red, tid, lane, warp, 1)
             if const_expr(self.stamp):  # noqa: SIM102
                 if tid == 0:
-                    ts[3] = globaltimer()
+                    ts[2] = globaltimer()
             sc = Float32(0.0)
             if hi > lo:
                 sc = Float32(NB - 3) / (hi - lo)
@@ -473,9 +469,6 @@ class IdxSelect2:
             bstar = ctl[0]
             need = ctl[1]
             ngt = K - need
-            if const_expr(self.stamp):  # noqa: SIM102
-                if tid == 0:
-                    ts[4] = globaltimer()
             # classify: count per thread, one block scan, then write at offsets
             cnt = Int32(0)  # (gt << 20) | eq
             for k in cutlass.range(nk, unroll=4):
@@ -515,9 +508,6 @@ class IdxSelect2:
             if tid == NT - 1:
                 ctl[3] = pe
             cute.arch.sync_threads()
-            if const_expr(self.stamp):  # noqa: SIM102
-                if tid == 0:
-                    ts[5] = globaltimer()
             if ctl[3] > CAND:
                 if tid == 0:
                     ctl[4] = 32
@@ -547,9 +537,6 @@ class IdxSelect2:
                 cute.arch.sync_threads()
                 need = ctl[1]
                 ngt = K - need
-            if const_expr(self.stamp):  # noqa: SIM102
-                if tid == 0:
-                    ts[6] = globaltimer()
             nc = cutlass.min(ctl[3], CAND)
             # exact rank inside the boundary bin (value desc, then index asc)
             for c in cutlass.range(tid, nc, NT, unroll=1):
@@ -572,5 +559,5 @@ class IdxSelect2:
                     self._setbit(cbits, t, cbst, oi)
         if const_expr(self.stamp):  # noqa: SIM102
             if tid == 0:
-                ts[7] = globaltimer()
+                ts[3] = globaltimer()
                 record(stamps, max_ctas, t, ts)

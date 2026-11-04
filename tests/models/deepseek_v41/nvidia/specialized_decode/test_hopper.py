@@ -1092,8 +1092,8 @@ def test_indexer_stamps_are_ordered_and_leave_the_output_unchanged(
         for seq in range(launches):
             rec = ring[seq, :ctas]
             assert (rec[:, 0] == seq).all(), kind
-            # IdxLogits t5/t6 are cycle sums, not times.
-            t = rec[:, 1:6] if kind == "logits" else rec[:, 1:]
+            # IdxLogits t5 is a cycle sum, not a time; IdxSelect2 stamps t0..t2.
+            t = rec[:, 1:6] if kind == "logits" else rec[:, 1:4]
             live = t > 0
             assert live[:, 0].all() and live[:, -1].all(), kind
             for i in range(1, t.shape[1]):
