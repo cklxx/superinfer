@@ -104,7 +104,7 @@ from vllm.v1.outputs import ModelRunnerOutput
 from vllm.v1.request import Request, RequestStatus
 from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder, bytestr
 from vllm.v1.structured_output import StructuredOutputManager
-from vllm.v1.utils import compute_iteration_details
+from vllm.v1.utils import compute_iteration_details, record_function_or_nullcontext
 from vllm.version import __version__ as VLLM_VERSION
 
 logger = init_logger(__name__)
@@ -229,6 +229,7 @@ class EngineCore:
         self.step_fn = (
             self.step if self.batch_queue is None else self.step_with_batch_queue
         )
+        self.num_engine_steps = 0
         self.async_scheduling = vllm_config.scheduler_config.async_scheduling
 
         self.aborts_queue = queue.Queue[list[str]]()
@@ -666,12 +667,16 @@ class EngineCore:
         # or finished and not yet removed from the batch.
         if not self.scheduler.has_requests():
             return {}, False
-        scheduler_output = self.scheduler.schedule(self._should_throttle_prefills())
-        future = self.model_executor.execute_model(scheduler_output, non_block=True)
-        grammar_output = self.scheduler.get_grammar_bitmask(scheduler_output)
+        with record_function_or_nullcontext("engine_core: schedule"):
+            scheduler_output = self.scheduler.schedule(self._should_throttle_prefills())
+        with record_function_or_nullcontext("engine_core: submit"):
+            future = self.model_executor.execute_model(scheduler_output, non_block=True)
+        with record_function_or_nullcontext("engine_core: grammar"):
+            grammar_output = self.scheduler.get_grammar_bitmask(scheduler_output)
         with (
             self.capture_iteration_details(scheduler_output) as iteration_details,
             self.log_error_detail(scheduler_output),
+            record_function_or_nullcontext("engine_core: wait output"),
         ):
             model_output = future.result()
             if model_output is None:
@@ -680,9 +685,10 @@ class EngineCore:
         # Before processing the model output, process any aborts that happened
         # during the model execution.
         self._process_aborts_queue()
-        engine_core_outputs = self.scheduler.update_from_output(
-            scheduler_output, model_output
-        )
+        with record_function_or_nullcontext("engine_core: update_from_output"):
+            engine_core_outputs = self.scheduler.update_from_output(
+                scheduler_output, model_output
+            )
         self._attach_iteration_details(engine_core_outputs, iteration_details)
         self._attach_weight_version(engine_core_outputs)
 
@@ -724,8 +730,14 @@ class EngineCore:
         model_executed = False
         deferred_scheduler_output = None
         if self.scheduler.has_requests():
-            scheduler_output = self.scheduler.schedule(self._should_throttle_prefills())
-            with self.log_error_detail(scheduler_output):
+            with record_function_or_nullcontext("engine_core: schedule"):
+                scheduler_output = self.scheduler.schedule(
+                    self._should_throttle_prefills()
+                )
+            with (
+                self.log_error_detail(scheduler_output),
+                record_function_or_nullcontext("engine_core: submit"),
+            ):
                 exec_future = self.model_executor.execute_model(
                     scheduler_output, non_block=True
                 )
@@ -739,12 +751,14 @@ class EngineCore:
                 if not scheduler_output.pending_structured_output_tokens:
                     # We aren't waiting for any tokens, get any grammar output
                     # and sample immediately.
-                    grammar_output = self.scheduler.get_grammar_bitmask(
-                        scheduler_output
-                    )
-                    future = self.model_executor.sample_tokens(
-                        grammar_output, non_block=True
-                    )
+                    with record_function_or_nullcontext("engine_core: grammar"):
+                        grammar_output = self.scheduler.get_grammar_bitmask(
+                            scheduler_output
+                        )
+                    with record_function_or_nullcontext("engine_core: submit"):
+                        future = self.model_executor.sample_tokens(
+                            grammar_output, non_block=True
+                        )
                 else:
                     # We need to defer sampling until we have processed the model output
                     # from the prior step.
@@ -771,6 +785,7 @@ class EngineCore:
         with (
             self.capture_iteration_details(scheduler_output) as iteration_details,
             self.log_error_detail(scheduler_output),
+            record_function_or_nullcontext("engine_core: wait output"),
         ):
             model_output = future.result()
             if model_output is None:
@@ -782,9 +797,10 @@ class EngineCore:
         # Before processing the model output, process any aborts that happened
         # during the model execution.
         self._process_aborts_queue()
-        engine_core_outputs = self.scheduler.update_from_output(
-            scheduler_output, model_output
-        )
+        with record_function_or_nullcontext("engine_core: update_from_output"):
+            engine_core_outputs = self.scheduler.update_from_output(
+                scheduler_output, model_output
+            )
         self._attach_iteration_details(engine_core_outputs, iteration_details)
         self._attach_weight_version(engine_core_outputs)
 
@@ -1672,7 +1688,11 @@ class EngineCoreProc(EngineCore):
         get_watch_dog().feed()
 
         # Step the engine core.
-        outputs, model_executed = self.step_fn()
+        self.num_engine_steps += 1
+        with record_function_or_nullcontext(
+            f"engine_core: step {self.num_engine_steps}"
+        ):
+            outputs, model_executed = self.step_fn()
         # Put EngineCoreOutputs into the output queue.
         for output in outputs.items() if outputs else ():
             self.output_queue.put_nowait(output)
@@ -2089,10 +2109,11 @@ class EngineCoreProc(EngineCore):
                         reuse_buffers.append(reclaimed)
 
                 buffer = reuse_buffers.pop() if reuse_buffers else bytearray()
-                buffers = encoder.encode_into(outputs, buffer)
-                tracker = self._send_msg_tracking_payload(
-                    sockets[client_index], buffers
-                )
+                with record_function_or_nullcontext("engine_core: send"):
+                    buffers = encoder.encode_into(outputs, buffer)
+                    tracker = self._send_msg_tracking_payload(
+                        sockets[client_index], buffers
+                    )
                 if not tracker.done:
                     pending.appendleft((tracker, buffer))
                 elif len(reuse_buffers) < max_reuse_bufs:

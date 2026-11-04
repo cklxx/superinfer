@@ -171,3 +171,57 @@ def test_execute_worker_rpc_feeds_watchdog():
         worker_proc._execute_worker_rpc(("ok", (), {}, None))
 
     assert calls == ["feed", "rpc", "feed"]
+
+
+def test_worker_rpc_profiling_scopes(monkeypatch):
+    """With VLLM_NVTX_SCOPES_FOR_PROFILING, each RPC opens one range named by
+    rank, method and per-method count, the step key of the host-path parser
+    (superinfer/bench/host_path/parse.py)."""
+    import contextlib
+
+    from vllm.v1.executor import multiproc_executor
+
+    names: list[str] = []
+
+    def scope(name):
+        names.append(name)
+        return contextlib.nullcontext()
+
+    monkeypatch.setattr(multiproc_executor, "record_function_or_nullcontext", scope)
+    monkeypatch.setattr(multiproc_executor, "_RPC_COUNTS", multiproc_executor.Counter())
+    worker_proc: Any = WorkerProc.__new__(WorkerProc)
+    worker_proc.rank = 3
+    worker_proc.worker = SimpleNamespace(
+        execute_model=lambda: None, sample_tokens=lambda: None
+    )
+    worker_proc.handle_output = lambda output: None
+    for method in ("execute_model", "sample_tokens", "execute_model"):
+        worker_proc._execute_worker_rpc((method, (), {}, None))
+
+    assert names == [
+        "worker 3: execute_model 1",
+        "worker 3: sample_tokens 1",
+        "worker 3: execute_model 2",
+    ]
+
+
+def test_nvtx_scopes_without_nvtx_package(monkeypatch):
+    """VLLM_NVTX_SCOPES_FOR_PROFILING=1 falls back to torch.cuda.nvtx ranges
+    when the nvtx package is not installed; unset, scopes stay no-ops."""
+    import contextlib
+    import sys
+
+    import torch
+
+    from vllm.v1 import utils
+
+    monkeypatch.setattr(utils, "_PROFILER_FUNC", None)
+    monkeypatch.delenv("VLLM_CUSTOM_SCOPES_FOR_PROFILING", raising=False)
+    monkeypatch.delenv("VLLM_NVTX_SCOPES_FOR_PROFILING", raising=False)
+    assert isinstance(utils.record_function_or_nullcontext("x"), contextlib.nullcontext)
+
+    monkeypatch.setattr(utils, "_PROFILER_FUNC", None)
+    monkeypatch.setenv("VLLM_NVTX_SCOPES_FOR_PROFILING", "1")
+    monkeypatch.setitem(sys.modules, "nvtx", None)  # import raises ImportError
+    utils.record_function_or_nullcontext("x")
+    assert utils._PROFILER_FUNC is torch.cuda.nvtx.range

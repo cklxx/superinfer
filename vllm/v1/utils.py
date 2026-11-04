@@ -792,9 +792,13 @@ def record_function_or_nullcontext(name: str) -> AbstractContextManager:
     if envs.VLLM_CUSTOM_SCOPES_FOR_PROFILING:
         func = record_function
     elif envs.VLLM_NVTX_SCOPES_FOR_PROFILING:
-        import nvtx
+        try:
+            import nvtx
 
-        func = nvtx.annotate
+            func = nvtx.annotate
+        except ImportError:
+            # Same ranges without the nvtx package.
+            func = torch.cuda.nvtx.range
 
     _PROFILER_FUNC = func
     return func(name)

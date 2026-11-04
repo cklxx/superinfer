@@ -81,6 +81,7 @@ from vllm.v1.outputs import (
     ECConnectorOutput,
     ModelRunnerOutput,
 )
+from vllm.v1.utils import record_function_or_nullcontext
 from vllm.v1.watermarking import create_watermarker
 from vllm.v1.watermarking.gpu_sampler import GPUWatermarkSampler
 from vllm.v1.watermarking.spec_decode import (
@@ -1858,13 +1859,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             )
             if prepared is not None:
                 assert batch_req_state is not None
-                self.dspark_post_forward_graph.run_target(
-                    prepared,
-                    scheduler_output,
-                    batch_req_state,
-                    batch_desc,
-                    dp_sync_state,
-                )
+                with record_function_or_nullcontext("runner: prepared step"):
+                    self.dspark_post_forward_graph.run_target(
+                        prepared,
+                        scheduler_output,
+                        batch_req_state,
+                        batch_desc,
+                        dp_sync_state,
+                    )
                 return None
 
         cudagraph_stats = None
@@ -1874,10 +1876,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             if self.observability_config.cudagraph_metrics:
                 cudagraph_stats = make_cudagraph_stats(batch_desc, num_toks)
             assert batch_req_state is not None
-            input_batch = self.prepare_inputs(
-                scheduler_output, batch_req_state, batch_desc, num_active_loras
-            )
-            block_tables, slot_mappings = self.prepare_attn(input_batch)
+            with record_function_or_nullcontext("runner: prepare_inputs"):
+                input_batch = self.prepare_inputs(
+                    scheduler_output, batch_req_state, batch_desc, num_active_loras
+                )
+            with record_function_or_nullcontext("runner: prepare_attn"):
+                block_tables, slot_mappings = self.prepare_attn(input_batch)
             # Mamba "align" pre-copy: migrate recurrent state across block
             # boundaries before the forward. Runs only on real batches, and
             # before model_state.prepare_attn gathers num_accepted_tokens so the
@@ -1979,18 +1983,19 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                     [g for g in groups if not isinstance(g.kv_cache_spec, MambaSpec)]
                     for groups in attn_groups
                 ]
-            attn_metadata = self.model_state.prepare_attn(
-                input_batch,
-                batch_desc.cg_mode,
-                block_tables,
-                slot_mappings,
-                attn_groups,
-                self.kv_cache_config,
-                # FULL replay reads capture-time metadata buffers. Re-stage them
-                # from the zeroed dummy block tables instead of retaining state
-                # indices from the previous real batch.
-                for_capture=dummy_run and batch_desc.cg_mode == CUDAGraphMode.FULL,
-            )
+            with record_function_or_nullcontext("runner: attn metadata"):
+                attn_metadata = self.model_state.prepare_attn(
+                    input_batch,
+                    batch_desc.cg_mode,
+                    block_tables,
+                    slot_mappings,
+                    attn_groups,
+                    self.kv_cache_config,
+                    # FULL replay reads capture-time metadata buffers. Re-stage
+                    # them from the zeroed dummy block tables instead of retaining
+                    # state indices from the previous real batch.
+                    for_capture=dummy_run and batch_desc.cg_mode == CUDAGraphMode.FULL,
+                )
 
         input_ids = input_batch.input_ids
         inputs_embeds = None
@@ -2071,7 +2076,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             self.kv_connector.pre_forward(
                 scheduler_output, input_batch, attn_metadata=attn_metadata
             )
-            model_output = self.cudagraph_manager.run_fullgraph(batch_desc)
+            with record_function_or_nullcontext("runner: graph replay"):
+                model_output = self.cudagraph_manager.run_fullgraph(batch_desc)
         else:
             # For piecewise and eager mode, just call model().
             batch_descriptor = BatchDescriptor(
@@ -2080,18 +2086,21 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                 num_active_loras=batch_desc.num_active_loras,
             )
 
-            with set_forward_context(
-                attn_metadata,
-                self.vllm_config,
-                num_tokens=input_batch.num_tokens_after_padding,
-                cudagraph_runtime_mode=batch_desc.cg_mode,
-                num_tokens_across_dp=dp_sync_state
-                and dp_sync_state.num_tokens_across_dp,
-                batch_descriptor=batch_descriptor,
-                ubatch_slices=ubatch_slices,
-                slot_mapping=slot_mappings_by_layer,
-                skip_compiled=skip_compiled,
-                is_padding=input_batch.is_padding,
+            with (
+                set_forward_context(
+                    attn_metadata,
+                    self.vllm_config,
+                    num_tokens=input_batch.num_tokens_after_padding,
+                    cudagraph_runtime_mode=batch_desc.cg_mode,
+                    num_tokens_across_dp=dp_sync_state
+                    and dp_sync_state.num_tokens_across_dp,
+                    batch_descriptor=batch_descriptor,
+                    ubatch_slices=ubatch_slices,
+                    slot_mapping=slot_mappings_by_layer,
+                    skip_compiled=skip_compiled,
+                    is_padding=input_batch.is_padding,
+                ),
+                record_function_or_nullcontext("runner: forward"),
             ):
                 self.kv_connector.pre_forward(scheduler_output, input_batch)
                 if ubatch_state is not None:
@@ -2212,27 +2221,29 @@ class GPUModelRunner(LoRAModelRunnerMixin):
 
         # Sampling, postprocess_sampled and the draft input preparation, as
         # one CUDA graph on eligible steps.
-        post_forward = self.post_forward_graphs and self.post_forward_graphs.run(
-            self, input_batch, hidden_states, aux_hidden_states, grammar_output
-        )
-        captured = None
-        if not post_forward and self.dspark_post_forward_graph is not None:
-            captured = self.dspark_post_forward_graph.run(
-                input_batch,
-                hidden_states,
-                get_drafter_hidden_states(self.model, draft_hidden_states),
-                aux_hidden_states,
-                attn_metadata,
-                slot_mappings_by_layer,
-                grammar_output,
-                num_spec_tokens,
+        with record_function_or_nullcontext("runner: post_forward graph"):
+            post_forward = self.post_forward_graphs and self.post_forward_graphs.run(
+                self, input_batch, hidden_states, aux_hidden_states, grammar_output
             )
+            captured = None
+            if not post_forward and self.dspark_post_forward_graph is not None:
+                captured = self.dspark_post_forward_graph.run(
+                    input_batch,
+                    hidden_states,
+                    get_drafter_hidden_states(self.model, draft_hidden_states),
+                    aux_hidden_states,
+                    attn_metadata,
+                    slot_mappings_by_layer,
+                    grammar_output,
+                    num_spec_tokens,
+                )
         if post_forward:
             sampler_output, num_sampled, num_rejected = post_forward
         elif captured is None:
-            sampler_output, num_sampled, num_rejected = self.sample(
-                hidden_states, input_batch, grammar_output
-            )
+            with record_function_or_nullcontext("runner: sample"):
+                sampler_output, num_sampled, num_rejected = self.sample(
+                    hidden_states, input_batch, grammar_output
+                )
         else:
             (sampler_output, num_sampled, num_rejected), _ = captured
         # The captured region already stored its drafts for the next verify.
@@ -2286,15 +2297,16 @@ class GPUModelRunner(LoRAModelRunnerMixin):
 
         # Eager execution overlaps the output copy with proposal. A captured
         # post-forward region has already completed commit and proposal.
-        async_output = AsyncOutput(
-            model_runner_output=model_runner_output,
-            sampler_output=sampler_output,
-            num_sampled_tokens=num_sampled,
-            main_stream=self.main_stream,
-            copy_stream=self.output_copy_stream,
-            check_ep_fault=self.check_ep_fault,
-            pending_aux_output=pending_aux_output,
-        )
+        with record_function_or_nullcontext("runner: output copy"):
+            async_output = AsyncOutput(
+                model_runner_output=model_runner_output,
+                sampler_output=sampler_output,
+                num_sampled_tokens=num_sampled,
+                main_stream=self.main_stream,
+                copy_stream=self.output_copy_stream,
+                check_ep_fault=self.check_ep_fault,
+                pending_aux_output=pending_aux_output,
+            )
 
         # Collect KV transfer results now; finalize saves after the drafter runs.
         defer_kv_finalize = self.speculator is not None
@@ -2326,13 +2338,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         # This sequencing may slightly reduce latency as async D2H copy does not
         # need to wait for the postprocess to finish.
         if not post_forward and captured is None:
-            self.postprocess_sampled(
-                input_batch.idx_mapping,
-                sampler_output.sampled_token_ids,
-                num_sampled,
-                num_rejected,
-                input_batch.query_start_loc,
-            )
+            with record_function_or_nullcontext("runner: postprocess"):
+                self.postprocess_sampled(
+                    input_batch.idx_mapping,
+                    sampler_output.sampled_token_ids,
+                    num_sampled,
+                    num_rejected,
+                    input_batch.query_start_loc,
+                )
 
         if self.speculator is not None:
             assert self.sampler is not None
@@ -2350,7 +2363,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             if captured is not None:
                 draft_tokens = captured[1]
             else:
-                with use_workspace_lane(self._draft_workspace_lane):
+                with (
+                    use_workspace_lane(self._draft_workspace_lane),
+                    record_function_or_nullcontext("runner: draft"),
+                ):
                     draft_tokens = self.speculator.propose(
                         input_batch,
                         attn_metadata,

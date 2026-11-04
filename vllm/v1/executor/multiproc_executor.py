@@ -9,7 +9,7 @@ import threading
 import time
 import traceback
 import weakref
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, InvalidStateError, ThreadPoolExecutor
 from contextlib import suppress
@@ -76,6 +76,7 @@ from vllm.v1.outputs import (
     KVConnectorOutput,
     ModelRunnerOutput,
 )
+from vllm.v1.utils import record_function_or_nullcontext
 from vllm.v1.worker.worker_base import WorkerWrapperBase
 
 logger = init_logger(__name__)
@@ -705,6 +706,11 @@ class WorkerProcHandle:
         )
 
 
+# Per-method RPC counts of this worker process, for the profiling scopes: every
+# rank gets the same broadcast, so equal counts are the same step.
+_RPC_COUNTS: Counter[str] = Counter()
+
+
 class WorkerProc:
     """Wrapper that runs one Worker in a separate process."""
 
@@ -1100,7 +1106,8 @@ class WorkerProc:
         """
         if isinstance(output, AsyncModelRunnerOutput):
             try:
-                output = output.get_output()
+                with record_function_or_nullcontext(f"worker {self.rank}: output sync"):
+                    output = output.get_output()
             except Exception as e:
                 logger.exception("Error getting async model runner output")
                 kv_connector_output = output.get_kv_connector_output()
@@ -1122,7 +1129,8 @@ class WorkerProc:
         else:
             result = (WorkerProc.ResponseStatus.SUCCESS, output)
         if (response_mq := self.worker_response_mq) is not None:
-            response_mq.enqueue(result)
+            with record_function_or_nullcontext(f"worker {self.rank}: send"):
+                response_mq.enqueue(result)
 
     def handle_output(self, output: Any):
         """Handles output from the worker. If async scheduling is enabled,
@@ -1155,7 +1163,10 @@ class WorkerProc:
         """Main busy loop for Multiprocessing Workers."""
         assert self.rpc_broadcast_mq is not None
         while True:
-            with get_watch_dog().disable():
+            with (
+                get_watch_dog().disable(),
+                record_function_or_nullcontext(f"worker {self.rank}: wait rpc"),
+            ):
                 rpc_request = self.rpc_broadcast_mq.dequeue(indefinite=True)
             self._execute_worker_rpc(rpc_request)
             del rpc_request
@@ -1169,12 +1180,16 @@ class WorkerProc:
         try:
             if isinstance(method, str):
                 func = getattr(self.worker, method)
+                _RPC_COUNTS[method] += 1
+                scope = f"worker {self.rank}: {method} {_RPC_COUNTS[method]}"
             elif isinstance(method, bytes):
                 func = partial(cloudpickle.loads(method), self.worker)
+                scope = f"worker {self.rank}: rpc"
 
             watchdog = get_watch_dog()
             watchdog.feed()
-            output = func(*args, **kwargs)
+            with record_function_or_nullcontext(scope):
+                output = func(*args, **kwargs)
             # Feed again: the RPC itself may run close to the watchdog
             # timeout, so the pre-call feed can go stale while the result
             # is serialized/enqueued in handle_output().
