@@ -256,7 +256,7 @@ def cute_fits(c: Cute, rows: int, n: int, k: int) -> bool:
 
 @cache
 def _compiled(
-    nt: int, c: Cute, xr: int, pub: bool, fold: bool = False, eps=0.0, stamp=False
+    nt: int, c: Cute, xr: int, pub: bool, fold: bool = False, eps=0.0, stamp=0
 ):
     import cutlass
     import cutlass.cute as cute
@@ -335,6 +335,7 @@ class DenseFp8Linear:
         # Diagnostic phase stamps (``stamps``), set by ``AttentionLinears.of``.
         self.stamps: torch.Tensor | None = None
         self.stamp_ctas = 0
+        self.stamp_mode = 0
 
     def enable_stamps(self, name: str) -> None:
         """Build this linear's CuTe calls with ``stamps.py`` phase stamps."""
@@ -342,6 +343,7 @@ class DenseFp8Linear:
 
         self.stamp_ctas = self.n // 64 * 8
         self.stamps = stamps.buffer(name, self.stamp_ctas, self.weight.device)
+        self.stamp_mode = 2 if stamps.POINTS == "min" else 1
 
     @classmethod
     def of(cls, seam: str, linear: nn.Module) -> "DenseFp8Linear | None":
@@ -405,7 +407,7 @@ class DenseFp8Linear:
                 c,
                 _staged_rows(self.k, c.sk),
                 publish,
-                stamp=self.stamps is not None,
+                stamp=self.stamp_mode,
             )
         elif c is not None:
             x = torch.zeros(
@@ -452,7 +454,7 @@ class DenseFp8Linear:
             c,
             _staged_rows(self.k, c.sk),
             all_reduce is not None,
-            stamp=self.stamps is not None,
+            stamp=self.stamp_mode,
         )
         mc = sst = rank_cap = tp_cap = 0
         if all_reduce is not None:
@@ -534,7 +536,7 @@ class DenseFp8Linear:
             False,
             True,
             eps,
-            self.stamps is not None,
+            self.stamp_mode,
         )
         ldx, ldy = qr_kv.stride(0), out.stride(0)
         fn(
@@ -573,7 +575,7 @@ class DenseFp8Linear:
             False,
             True,
             eps,
-            self.stamps is not None,
+            self.stamp_mode,
         )
 
 
