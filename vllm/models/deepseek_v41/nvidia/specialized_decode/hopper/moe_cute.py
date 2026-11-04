@@ -39,6 +39,13 @@ warpgroups), a TMA producer warp, a signal warp.
 Counters are epoch-stamped or reset by their last user, so repeated calls and
 CUDA graph replays need no host-side reset. The kernel launches with
 programmatic dependent launch.
+
+Stamping (``stamps``, diagnostic, ``moe.STAMPS_DIR``): a separate compile
+variant records, per CTA and launch, the ``F_*`` fields below: %globaltimer
+phase marks, the %clock64 cycles warp lane 0s spend in mbarrier waits (summed
+over the warps of a role) and their counts. Fields go to a per-CTA scratch row
+as they happen; after the final barrier thread 0 copies the row into the CTA's
+ring slot and clears it.
 """
 
 import cutlass
@@ -51,6 +58,8 @@ from .moe_ptx import (
     bf16x2_to_f16x2,
     bf16x2_to_f32x2,
     bulk_g2s,
+    clock32,
+    clock64,
     cluster_sync_all,
     cvt_bf16x2,
     cvt_e4m3_word,
@@ -67,6 +76,7 @@ from .moe_ptx import (
     fence_proxy_async_smem,
     fence_regs,
     fmax,
+    globaltimer,
     griddep_launch,
     griddep_wait,
     ld_acquire_i32,
@@ -74,6 +84,7 @@ from .moe_ptx import (
     ldg_cg_f32,
     ldg_cg_f32x2,
     ldg_cg_i32,
+    ldg_cg_i64,
     ldg_f32,
     ldg_i64,
     lds32,
@@ -97,6 +108,8 @@ from .moe_ptx import (
     prefetch_tmap,
     rcp,
     red_add_gpu,
+    red_add_u64,
+    red_max_u64,
     round_bf16,
     score_of,
     shfl_idx_f32,
@@ -107,12 +120,14 @@ from .moe_ptx import (
     smem_addr,
     smem_atom_add,
     smem_atom_or,
+    smid,
     st_cluster_f32,
     stg_f32,
     stg_i32,
     stg_u16,
     stg_u32,
     stg_u32x4,
+    stg_u64,
     sts32,
     sts128,
     sts_f32,
@@ -194,6 +209,43 @@ SYNC_WORDS = S_ALL + 4
 FRONT_SCRATCH = MAXM * MAX_TOPK * 4 + MAX_EXPERTS * MASKW * 4 + MAX_EXPERTS * 16 + 64
 TAB_BYTES = 4 * RC_CAP * 4
 SIG_BYTES = 80 + 2 * CL * 4 + 80
+# Stamp fields (u64). T_* in ns of %globaltimer, by thread 0 (consumer warp 0
+# lane 0) unless marked PROD; W_*/N_* summed %clock64 cycles / counts of the
+# mbarrier waits of every warp of the role.
+(
+    F_T_ENTRY,
+    F_T_GRIDDEP,
+    F_T_ROWWAIT0,
+    F_T_ROWWAIT1,
+    F_T_FRONT,
+    F_T_PROD_FIRST_ROUTED,
+    F_T_FIRST_ROUTED_FULL,
+    F_T_G1_DONE_W0,
+    F_T_SWIGLU,
+    F_T_G2_START,
+    F_T_G2_DONE_W0,
+    F_T_PROD_DONE,
+    F_T_END,
+    F_W_G1_FULL,
+    F_N_G1_FULL,
+    F_W_G2_FULL,
+    F_N_G2_FULL,
+    F_W_EMPTY,
+    F_N_EMPTY,
+    F_W_EMPTY2,
+    F_N_EMPTY2,
+    F_W_HB,
+    F_N_HB,
+    F_CLK_ENTRY,
+    F_CLK_END,
+    F_TAG,
+    F_SMID,
+    F_LAUNCH,
+    F_CTA,
+) = range(29)
+STAMP_FIELDS = 32
+_FIRST_MARKS = (F_T_PROD_FIRST_ROUTED, F_T_FIRST_ROUTED_FULL)
+STAMP_SMEM = 64
 NCHS_ENTRY = 5
 
 
@@ -529,6 +581,7 @@ class LowBatchMoEKernel:
         nchs: int = 20,
         experts: int = MAX_EXPERTS,
         top_k: int = MAX_TOPK,
+        stamps=None,
     ):
         assert experts % 32 == 0 and 0 < experts <= MAX_EXPERTS
         assert 0 < top_k <= MAX_TOPK
@@ -546,6 +599,79 @@ class LowBatchMoEKernel:
         self.ids_mode = ids_mode
         self.dense = dense
         self.smem = smem_bytes(ns1, ns2, self.cluster)
+        # moe.MoEStamps (addresses baked in as constants) or None; stamped,
+        # 4 B a warp past the plain layout hold wait start clocks.
+        self.stamps = stamps
+        self.stamp_smem = self.smem
+        if stamps is not None:
+            self.smem += STAMP_SMEM
+
+    @cute.jit
+    def _field(self, f: int) -> Int64:
+        bid, _, _ = cute.arch.block_idx()
+        return Int64(self.stamps.scratch) + (Int64(bid) * STAMP_FIELDS + f) * 8
+
+    @cute.jit
+    def _mark(self, f: cutlass.Constexpr, on):
+        """%globaltimer into field ``f`` where ``on`` (stamped variant only)."""
+        if cutlass.const_expr(self.stamps is not None):  # noqa: SIM102
+            if on:
+                stg_u64(self._field(f), globaltimer())
+
+    @cute.jit
+    def _mark_first(self, f: cutlass.Constexpr, on):
+        """The launch's earliest mark into field ``f``, as ``~t`` by an unsigned
+        max reduction (no round trip; ``_record`` stores ``t``)."""
+        if cutlass.const_expr(self.stamps is not None):  # noqa: SIM102
+            if on:
+                red_max_u64(self._field(f), Int64(-1) - globaltimer())
+
+    @cute.jit
+    def _wait(self, addr: Int32, phase: Int32, f: cutlass.Constexpr = None, sbase=None):
+        """``mbar_wait``; stamped, lane 0 adds its %clock cycles to field ``f``
+        and one to field ``f + 1``. The start clock waits in shared memory, so
+        no register stays live across the wait."""
+        if cutlass.const_expr(self.stamps is None or f is None):
+            mbar_wait(addr, phase)
+        else:
+            tid, _, _ = cute.arch.thread_idx()
+            slot = sbase + self.stamp_smem + (tid // 32) * 4
+            if tid % 32 == 0:
+                sts32(slot, clock32())
+            mbar_wait(addr, phase)
+            if tid % 32 == 0:
+                red_add_u64(self._field(f), Int64(clock32() - lds32(slot)))
+                red_add_u64(self._field(f + 1), Int64(1))
+
+    @cute.jit
+    def _record(self, maps: Int64):
+        """Thread 0, after the final barrier: scratch row -> ring slot."""
+        if cutlass.const_expr(self.stamps is not None):
+            tid, _, _ = cute.arch.thread_idx()
+            bid, _, _ = cute.arch.block_idx()
+            if tid == 0:
+                st = self.stamps
+                stg_u64(self._field(F_T_END), globaltimer())
+                stg_u64(self._field(F_CLK_END), clock64())
+                stg_u64(self._field(F_TAG), ldg_i64(maps + 1024 + 11 * 8))
+                stg_u64(self._field(F_SMID), Int64(smid()))
+                launch = atom_add_relaxed(Int64(st.counters) + Int64(bid) * 4, 1)
+                if ldg_cg_i32(Int64(st.enable)) != 0:
+                    slot = Int64(launch % st.slots)
+                    row = (
+                        Int64(st.records)
+                        + ((Int64(bid) * st.slots + slot) * STAMP_FIELDS) * 8
+                    )
+                    for f in cutlass.range_constexpr(F_LAUNCH):
+                        v = ldg_cg_i64(self._field(f))
+                        if cutlass.const_expr(f in _FIRST_MARKS):  # noqa: SIM102
+                            if v != Int64(0):
+                                v = Int64(-1) - v
+                        stg_u64(row + f * 8, v)
+                    stg_u64(row + F_LAUNCH * 8, Int64(launch) + 1)
+                    stg_u64(row + F_CTA * 8, Int64(bid))
+                for f in cutlass.range_constexpr(F_LAUNCH):
+                    stg_u64(self._field(f), Int64(0))
 
     @cute.jit
     def __call__(
@@ -734,7 +860,9 @@ class LowBatchMoEKernel:
             sts32(s_tmask + i * 4, Uint32(0))
         if cutlass.const_expr(not self.ids_mode):  # noqa: SIM102
             if tid == 0:
+                self._mark(F_T_ROWWAIT0, True)
                 self._wait_rows(cnt, M)
+                self._mark(F_T_ROWWAIT1, True)
         cute.arch.sync_threads()
         if tid < M * self.top_k:
             ex = ldg_cg_i32(ids + Int64(tid) * 4)
@@ -934,7 +1062,7 @@ class LowBatchMoEKernel:
             acc[i] = Float32(0.0)
         for js in cutlass.range(nst, unroll=1):
             if js > 0:
-                mbar_wait(full + stage * 8, phase)
+                self._wait(full + stage * 8, phase, F_W_G1_FULL, sbase)
             st = sbase + stage * SB1
             for q in cutlass.range_constexpr(4):
                 self._wgmma_k32_f16(
@@ -995,7 +1123,7 @@ class LowBatchMoEKernel:
             acc[i] = Float32(0.0)
         for js in cutlass.range(SH_V2, unroll=1):
             if js > 0:
-                mbar_wait(full + stage * 8, phase)
+                self._wait(full + stage * 8, phase, F_W_G2_FULL, sbase)
             st = sbase + stage * SB2
             for q in cutlass.range_constexpr(3):
                 self._wgmma_k32_f16(
@@ -1094,7 +1222,7 @@ class LowBatchMoEKernel:
             acc[i] = Float32(0.0)
         for js in cutlass.range(nst, unroll=1):
             if js > 0:
-                mbar_wait(full + stage * 8, phase)
+                self._wait(full + stage * 8, phase, F_W_G1_FULL, sbase)
             st = sbase + stage * SB1
             qa = cute.make_rmem_tensor((6,), Uint32)
             qb = cute.make_rmem_tensor((6,), Uint32)
@@ -1220,7 +1348,7 @@ class LowBatchMoEKernel:
                 nst = Int32(1)
                 running = Int32(0)
             for js in cutlass.range(skip, nst, unroll=1):
-                mbar_wait(empty + stage * 8, phase ^ 1)
+                self._wait(empty + stage * 8, phase ^ 1, F_W_EMPTY, sbase)
                 st = sbase + stage * SB1
                 fb = full + stage * 8
                 if running == 0:
@@ -1236,6 +1364,7 @@ class LowBatchMoEKernel:
                         tma_load_4d(st + G1_W, sw13, 0, p, 0, js_u * 8, fb, pol)
                         tma_load_4d(st + G1_WS, ss13, 0, p, 0, js_u * 4, fb, pol)
                     else:
+                        self._mark_first(F_T_PROD_FIRST_ROUTED, True)
                         kt = js_u * 4
                         mbar_arrive_expect_tx(fb, G1_B + G * 2048 + G * 64)
                         tma_load_4d(st + G1_W, tw13, 0, p, 0, e * KT1 + kt, fb, pol)
@@ -1251,7 +1380,7 @@ class LowBatchMoEKernel:
             skip = Int32(0)
         # drain: every GEMM1 stage released before ring 2 reuses the smem
         for j in cutlass.range(NS, unroll=1):
-            mbar_wait(empty + stage * 8, phase ^ 1)
+            self._wait(empty + stage * 8, phase ^ 1, F_W_EMPTY, sbase)
             stage = stage + 1
             if stage == NS:
                 stage = Int32(0)
@@ -1287,7 +1416,7 @@ class LowBatchMoEKernel:
         phase = Int32(0)
         running = Int32(1)
         while running == 1:
-            mbar_wait(hb + stage * 8, phase)
+            self._wait(hb + stage * 8, phase, F_W_HB, sbase)
             st = sbase + stage * SB1
             fb = full + stage * 8
             ch = Int32(lds32(st + HDR1))
@@ -1638,7 +1767,7 @@ class LowBatchMoEKernel:
             acc[i] = Float32(0.0)
         for js in cutlass.range(NPAIR // K2S, unroll=1):
             if js > 0:
-                mbar_wait(full + stage * 8, phase)
+                self._wait(full + stage * 8, phase, F_W_G2_FULL, sbase)
             st = sbase + stage * SB2
             qa = cute.make_rmem_tensor((6,), Uint32)
             qb = cute.make_rmem_tensor((6,), Uint32)
@@ -1790,7 +1919,7 @@ class LowBatchMoEKernel:
             for js in cutlass.range(nst, unroll=1):
                 stage = k % NS
                 phase = (k // NS) % 2
-                mbar_wait(empty + stage * 8, phase ^ 1)
+                self._wait(empty + stage * 8, phase ^ 1, F_W_EMPTY2, sbase)
                 st = sbase + stage * SB2
                 fb = full + stage * 8
                 if running == 0:
@@ -1947,6 +2076,10 @@ class LowBatchMoEKernel:
         nblk, _, _ = cute.arch.grid_dim()
         warp = tid // 32
         lane = tid % 32
+        if cutlass.const_expr(self.stamps is not None):  # noqa: SIM102
+            if tid == 0:
+                stg_u64(self._field(F_CLK_ENTRY), clock64())
+        self._mark(F_T_ENTRY, tid == 0)
         tw13 = maps
         ts13 = maps + 128
         tw2 = maps + 256
@@ -2069,6 +2202,7 @@ class LowBatchMoEKernel:
                             mbar_arrive(hb + js * 8)
                         pre = Int32(min(SH_U1 // self.nchs_d, NS))
         griddep_wait()
+        self._mark(F_T_GRIDDEP, tid == 0)
         # ---------------- front
         qw = cute.make_rmem_tensor((8,), Uint32)
         qs = cute.make_rmem_tensor((1,), Float32)
@@ -2204,6 +2338,7 @@ class LowBatchMoEKernel:
                             )
                 if warp < NCW:
                     self._publish_row(cnt, tid)
+        self._mark(F_T_FRONT, tid == 0)
         nchs = self.nchs_d if self.dense else NCHS_ENTRY
         tsh = nsh_rc * NPAIR * 32 + nchs  # packed (shared tiles, their k-chunks)
         n_tiles = (n_rc - nsh_rc) * NPAIR
@@ -2275,6 +2410,7 @@ class LowBatchMoEKernel:
                     nblk,
                     bid,
                 )
+                self._mark(F_T_PROD_DONE, True)
         if warp == SIG:
             btgt = M
             if cutlass.const_expr(not self.dense and not self.ids_mode):
@@ -2306,7 +2442,7 @@ class LowBatchMoEKernel:
                     if tid == 0:  # the slot is free once this CTA's front is done
                         mbar_arrive_cluster(mapa(cfree, 1))
             while running == 1:
-                mbar_wait(full + stage * 8, phase)
+                self._wait(full + stage * 8, phase, F_W_G1_FULL, sbase)
                 ch = Int32(lds32(sbase + stage * SB1 + HDR1))
                 if ch >= n_chunks:
                     running = Int32(0)
@@ -2317,6 +2453,9 @@ class LowBatchMoEKernel:
                     tl, hq = _ch_tile(ch, NCH, tsh)
                     rc = tl // NPAIR
                     e = Int32(lds32(tab + rc * 4))
+                    if cutlass.const_expr(self.stamps is not None):  # noqa: SIM102
+                        if tid == 0:
+                            self._mark_first(F_T_FIRST_ROUTED_FULL, e != E_SH)
                     ncol = Int32(lds32(tab + (2 * RC_CAP + rc) * 4))
                     mask = lds32(tab + (3 * RC_CAP + rc) * 4)
                     G = (ncol + 7) // 8
@@ -2500,6 +2639,7 @@ class LowBatchMoEKernel:
                             smem_add_release(s_done + warp * 4, 1)
                         seq = seq + 1
                 # (the stage pointer/phase advanced inside _consume1)
+            self._mark(F_T_G1_DONE_W0, tid == 0)
             if tid == 0:
                 sts32(clist + (seq % CL) * 4, Uint32(END))
             cute.arch.sync_warp()
@@ -2510,6 +2650,7 @@ class LowBatchMoEKernel:
                 while (lds_acquire(s_fin) & FIN_FLAG) == 0:
                     nanosleep(20)
             named_barrier(1, NCT)
+            self._mark(F_T_SWIGLU, tid == 0)
             fin_n = lds_acquire(s_fin) & (FIN_FLAG - 1)
             j = Int32(0)
             for i in cutlass.range(fin_n, unroll=1):
@@ -2565,12 +2706,13 @@ class LowBatchMoEKernel:
             if lane == 0:
                 smem_add_release(s_fdone + warp * 4, 1)
             # ---------------- GEMM2 consumers
+            self._mark(F_T_G2_START, tid == 0)
             n_items = n_rc * NBP2
             stage = Int32(0)
             phase = Int32(0)
             running = Int32(1)
             while running == 1:
-                mbar_wait(full2 + stage * 8, phase)
+                self._wait(full2 + stage * 8, phase, F_W_G2_FULL, sbase)
                 it = Int32(lds32(sbase + stage * SB2 + HDR2))
                 if it >= n_items:
                     running = Int32(0)
@@ -2711,6 +2853,7 @@ class LowBatchMoEKernel:
                             af,
                         )
                         self._store_rows(32, acc, y, off, ncol, mask, n0, lane)
+            self._mark(F_T_G2_DONE_W0, tid == 0)
             griddep_launch()
         cute.arch.sync_threads()
         if tid == 0:
@@ -2724,6 +2867,7 @@ class LowBatchMoEKernel:
                 stg_i32(cnt + C_GEN * 4, gen + 1)
             sts32(s_fin, last)
         cute.arch.sync_threads()
+        self._record(maps)
         if lds32(s_fin) == Uint32(1):
             for i in cutlass.range(tid, n_rc, NTHR, unroll=1):
                 stg_i32(sync + _i64(S_READY + i) * 4, 0)
