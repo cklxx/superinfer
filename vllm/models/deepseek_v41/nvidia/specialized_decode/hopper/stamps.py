@@ -34,8 +34,9 @@ LAYERS = {
     for x in os.environ.get("SUPERINFER_STAMPS_LAYERS", "10,30").split(",")
     if x.strip()
 }
-# DenseFp8Gemm only: "off" (default: over 3% on SXM even at "min"), "full", or
-# "min" (entry, grid wait and exit: t0, t1, t6).
+# DenseFp8Gemm only: "off" (default: over 3% on SXM even at "min"), "full",
+# "min" (entry, grid wait and exit: t0, t1, t6) or "sampled" (t0, t1, t2, t6 in
+# the first and last CTA only).
 POINTS = os.environ.get("SUPERINFER_STAMPS_POINTS", "off")
 RING = 64
 RECORD = 8

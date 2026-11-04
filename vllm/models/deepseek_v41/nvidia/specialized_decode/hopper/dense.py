@@ -343,7 +343,7 @@ class DenseFp8Linear:
 
         self.stamp_ctas = self.n // 64 * 8
         self.stamps = stamps.buffer(name, self.stamp_ctas, self.weight.device)
-        self.stamp_mode = 2 if stamps.POINTS == "min" else 1
+        self.stamp_mode = {"min": 2, "sampled": 3}.get(stamps.POINTS, 1)
 
     @classmethod
     def of(cls, seam: str, linear: nn.Module) -> "DenseFp8Linear | None":
