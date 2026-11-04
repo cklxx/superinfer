@@ -123,7 +123,8 @@ class FusedDecodeIndexer:
         # The candidate select loops over each row's own blocks, not max_len.
         self.row_loops = flag("SUPERINFER_IDXSELECT_ROW_LOOPS")
         # Diagnostic stamp buffers (``stamps``) of the stamped ops' kernels.
-        self.stamps: dict[SparseAttnIndexer, dict[str, tuple[torch.Tensor, int]]] = {}
+        # Keyed by id(op): stamped ops live as long as the executor.
+        self.stamps: dict[int, dict[str, tuple[torch.Tensor, int]]] = {}
 
     def enable_stamps(self, ops: list[SparseAttnIndexer]) -> None:
         """Stamp the kernels of the ops in ``SUPERINFER_STAMPS_LAYERS``."""
@@ -133,7 +134,7 @@ class FusedDecodeIndexer:
             prefix = op.k_cache.prefix
             if stamps.wanted(prefix):
                 device = self.logits.device
-                self.stamps[op] = {
+                self.stamps[id(op)] = {
                     kind: (stamps.buffer(f"{prefix}.idx_{kind}", n, device), n)
                     for kind, n in (("logits", _LOGITS_CTAS), ("select", MAX_ROWS))
                 }
@@ -200,7 +201,7 @@ class FusedDecodeIndexer:
         chunks = max(1, 132 // requests)
         candidates = op.candidate_blocks
         masked = candidates is not None and not op.candidate_write
-        stamped = self.stamps.get(op, {})
+        stamped = self.stamps.get(id(op), {})
         _launch(
             "logits",
             (query_len, tiles_per_cta, masked),

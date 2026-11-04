@@ -1076,7 +1076,7 @@ def test_indexer_stamps_are_ordered_and_leave_the_output_unchanged(
             op.candidate_blocks.clone(),
             indexer.cand_bits[:rows].clone(),
         )
-        return out, indexer.stamps.get(op), launches
+        return out, indexer.stamps.get(id(op)), launches
 
     plain, _, _ = step(False)
     got, buffers, launches = step(True)
