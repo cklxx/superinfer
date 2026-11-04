@@ -12,7 +12,13 @@ R x 32 query heads (R*32 x 128 e4m3). The head reduction is a register +
 quad-shuffle sum in the epilogue. Optional candidate mask (per-row bitmap of
 8-position candidate blocks): non-candidate positions get -inf and tiles with
 no candidate for any row are skipped. Grid (chunks, requests), 128 threads,
-PDL (early trigger)."""
+PDL (early trigger).
+
+Stamping (``stamp``, diagnostic, ``hopper/stamps.py``): thread 0 of each CTA
+(record slot request * chunks + chunk) records %globaltimer at entry (t0),
+after the grid wait (t1), with the prologue loads issued (t2), after the tile
+loop (t3) and at exit (t4); t5 and t6 sum the SM clock64 cycles the loop spends
+in its K-tile waits (cp.async wait and barrier) and in its WGMMAs."""
 
 import math
 
@@ -35,6 +41,7 @@ from .indexer_ptx import (
     ld_shared_f32,
     st_global_f32,
 )
+from .stamps_ptx import begin, clock64, globaltimer, record
 
 TM = 64  # positions per tile
 D = 128
@@ -43,7 +50,12 @@ HQ = 32
 
 class IdxLogits:
     def __init__(
-        self, R: int = 6, tiles_per_cta: int = 1, stages: int = 3, cand: bool = False
+        self,
+        R: int = 6,
+        tiles_per_cta: int = 1,
+        stages: int = 3,
+        cand: bool = False,
+        stamp: bool = False,
     ):
         assert 1 <= R <= 8
         self.R = R
@@ -51,6 +63,7 @@ class IdxLogits:
         self.TPC = tiles_per_cta
         self.ST = stages
         self.cand = cand
+        self.stamp = stamp
         self.dt = cutlass.Float8E4M3FN
 
     def _layout(self, rows, stages=None):
@@ -80,6 +93,8 @@ class IdxLogits:
         cbits_st: Int32,
         nchunks: Int32,
         B: Int32,
+        stamps: Int64,
+        max_ctas: Int32,
         stream: cuda.CUstream,
     ):
         lA = self._layout(TM, self.ST)
@@ -115,6 +130,8 @@ class IdxLogits:
             cbits,
             cbits_st,
             nchunks,
+            stamps,
+            max_ctas,
             lA,
             lB,
             mma,
@@ -137,6 +154,8 @@ class IdxLogits:
         cbits: Int64,
         cbits_st: Int32,
         nchunks: Int32,
+        stamps: Int64,
+        max_ctas: Int32,
         sA_l: cute.ComposedLayout,
         sB_l: cute.ComposedLayout,
         mma: cute.TiledMma,
@@ -147,6 +166,13 @@ class IdxLogits:
         ck, b, _ = cute.arch.block_idx()
         lane = cute.arch.lane_idx()
         warp = tid // 32  # noqa: F841
+        ts = cute.make_rmem_tensor(8, Int64)
+        if const_expr(self.stamp):
+            for i in cutlass.range_constexpr(8):
+                ts[i] = Int64(0)
+            if tid == 0:
+                ts[1] = globaltimer()
+                ts[0] = begin(stamps, b * nchunks + ck)
         cute.arch.griddepcontrol_launch_dependents()
         smem = cutlass.utils.SmemAllocator()
         st = smem.allocate(Smem)
@@ -157,6 +183,9 @@ class IdxLogits:
         s_addr = st.sS.data_ptr().toint()
         sSeq = st.sSeq.get_tensor(cute.make_layout(8))
         cute.arch.griddepcontrol_wait()
+        if const_expr(self.stamp):  # noqa: SIM102
+            if tid == 0:
+                ts[2] = globaltimer()
 
         t0 = b * R
         lmax = ld_nc_b32(seq + Int64(t0 + R - 1) * 4)  # last verify row sees the most
@@ -206,6 +235,9 @@ class IdxLogits:
                 wr[c] = ld_f32(w + Int64(t0 * HQ + n) * 4)
             tA = thr.make_fragment_A(thr.partition_A(sA))
             tB = thr.make_fragment_B(thr.partition_B(sB))
+            if const_expr(self.stamp):  # noqa: SIM102
+                if tid == 0:
+                    ts[3] = globaltimer()
             for i in cutlass.range(nt, unroll=1):
                 stg = i % ST
                 if i + ST - 1 < nt:
@@ -223,13 +255,24 @@ class IdxLogits:
                         lmax,
                     )
                 cp_async_commit()
+                c0 = Int64(0)
+                if const_expr(self.stamp):
+                    c0 = clock64()
                 cp_async_wait(ST - 1)
                 cute.arch.fence_view_async_shared()
                 cute.arch.barrier(barrier_id=1, number_of_threads=128)
+                if const_expr(self.stamp):
+                    c1 = clock64()
+                    if tid == 0:
+                        ts[6] = ts[6] + (c1 - c0)
+                    c0 = c1
                 acc = cute.make_rmem_tensor(thr.partition_shape_C((TM, N)), Float32)
                 sm90_utils.gemm(
                     mma, acc, tA[None, None, None, stg], tB, zero_init=True, wg_wait=0
                 )
+                if const_expr(self.stamp):  # noqa: SIM102
+                    if tid == 0:
+                        ts[7] = ts[7] + (clock64() - c0)
                 a_mn = layout_utils.reshape_acc_to_mn(acc)
                 tile = ck + i * nchunks
                 for r in cutlass.range_constexpr(2):
@@ -264,6 +307,13 @@ class IdxLogits:
                                 out + (Int64(t0 + jj) * out_st + Int64(p)) * 4, x
                             )
                 cute.arch.barrier(barrier_id=1, number_of_threads=128)
+            if const_expr(self.stamp):  # noqa: SIM102
+                if tid == 0:
+                    ts[4] = globaltimer()
+        if const_expr(self.stamp):  # noqa: SIM102
+            if tid == 0:
+                ts[5] = globaltimer()
+                record(stamps, max_ctas, b * nchunks + ck, ts)
 
     @cute.jit
     def _swz(self, n: Int32, c: Int32) -> Int32:

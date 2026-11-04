@@ -34,7 +34,6 @@ from cutlass.cute.nvgpu import warpgroup
 from cutlass.utils import LayoutEnum
 from quack import layout_utils, sm90_utils
 
-from .dense_gemm_cute import atom_add_u32, globaltimer, st_global_u64x2
 from .mla_ptx import (
     bf16x2_to_f16x2,
     bf16x2_unpack,
@@ -66,6 +65,7 @@ from .mla_ptx import (
     st_u8,
     u32_as_f32,
 )
+from .stamps_ptx import atom_add_u32, globaltimer, st_global_u64x2
 
 BM = 64
 BN = 64

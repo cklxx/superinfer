@@ -61,11 +61,10 @@ import cutlass
 import cutlass.cute as cute
 from cuda.bindings.driver import CUstream
 from cutlass import Float32, Int32, Int64, const_expr
-from cutlass._mlir.dialects import nvvm
 from cutlass.cute.arch import inline_ptx
-from cutlass.cutlass_dsl import T, dsl_user_op
 
 from .attn_cute import bf2, ldf_nc, ldg4_nc, ldi64_cg, pk, rsqrt_approx, warp_sum
+from .stamps_ptx import atom_add_u32, globaltimer, st_global_u64x2
 
 DMA_WARPS = 2
 FOLD_K, FOLD_HEAD, FOLD_ROPE0 = 1280, 512, 448
@@ -1144,26 +1143,6 @@ def cluster_arrive_release():
 
 def cluster_wait_acquire():
     inline_ptx("barrier.cluster.wait.acquire.aligned;")
-
-
-@dsl_user_op
-def globaltimer(*, loc=None, ip=None) -> Int64:
-    return Int64(nvvm.read_ptx_sreg_globaltimer(T.i64(), loc=loc, ip=ip))
-
-
-def atom_add_u32(addr: Int64, v: Int32) -> Int32:
-    return inline_ptx(
-        "atom.global.add.u32 {$w0}, [{$r0}], {$r1};",
-        write_only_types=[Int32],
-        read_only_args=[addr, v],
-    )
-
-
-def st_global_u64x2(addr: Int64, a: Int64, b: Int64):
-    inline_ptx(
-        "st.global.v2.u64 [{$r0}], { {$r1}, {$r2} };",
-        read_only_args=[addr, a, b],
-    )
 
 
 def pack_bf16x2(a, b) -> Int32:

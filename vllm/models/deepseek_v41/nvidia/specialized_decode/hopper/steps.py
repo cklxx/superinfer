@@ -68,6 +68,8 @@ class HopperAttentionStep(AttentionStep):
         self.all_reduce = all_reduce
         self.fused_indexer = fused_indexer
         self.chain = attn_chain.applies(attn) and isinstance(mla, FlashMlaDecode)
+        if self.chain:
+            attn_chain.enable_stamps(attn)
         self._chain_step = False
         wq_b = self.linears.wq_b
         self._fold_wq_b = wq_b if isinstance(wq_b, DenseFp8Linear) else None

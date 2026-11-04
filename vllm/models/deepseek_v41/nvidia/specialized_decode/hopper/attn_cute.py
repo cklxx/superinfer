@@ -19,6 +19,11 @@ can become resident and stage its weights while this one runs.
                 folded in: merges the split partials with the sink, inverse GPT-J
                 RoPE, writes the wo_a input [T, 2, 4096] (any token / group stride).
 
+Stamping (``stamp``, diagnostic, ``hopper/stamps.py``) of QkvNorm and QRope:
+thread 0 of each CTA (record slot = row) records %globaltimer at entry (t0),
+after its grid wait (t1) and at exit (t2). Finer stamps cost more than these
+kernels' ~1.6 us can hide (4070: +6..17%).
+
 Host calls: ``attn_chain``.
 """
 
@@ -27,6 +32,8 @@ import cutlass
 import cutlass.cute as cute
 from cutlass import Float32, Int32, Int64, const_expr
 from cutlass.cute.arch import inline_ptx
+
+from .stamps_ptx import begin, globaltimer, record
 
 LOG2E = 1.4426950408889634
 BM, DV = 64, 512
@@ -183,8 +190,9 @@ class QkvNorm:
     insert (GPT-J RoPE on 448..511, 64-dim UE8M0 FP8 blocks, bf16 RoPE). Lane L of
     warp 1 owns dims [16L, 16L+16) (stock map). ``kvo`` is unused."""
 
-    def __init__(self, eps: float = 1e-6):
+    def __init__(self, eps: float = 1e-6, stamp: bool = False):
         self.eps = eps
+        self.stamp = stamp
 
     @cute.jit
     def __call__(
@@ -203,10 +211,26 @@ class QkvNorm:
         pos: Int64,
         cs: Int64,
         M: Int32,
+        stamps: Int64,
+        max_ctas: Int32,
         stream: cuda.CUstream,
     ):
         self.kernel(
-            qkv, ld_qkv, qr, ld_qr, kvo, wq, wkv, cache, bstride, bs, slots, pos, cs
+            qkv,
+            ld_qkv,
+            qr,
+            ld_qr,
+            kvo,
+            wq,
+            wkv,
+            cache,
+            bstride,
+            bs,
+            slots,
+            pos,
+            cs,
+            stamps,
+            max_ctas,
         ).launch(grid=[M, 1, 1], block=[64, 1, 1], stream=stream, use_pdl=True)
 
     @cute.kernel
@@ -225,12 +249,21 @@ class QkvNorm:
         slots: Int64,
         pos: Int64,
         cs: Int64,
+        stamps: Int64,
+        max_ctas: Int32,
     ):
         tid, _, _ = cute.arch.thread_idx()
         t, _, _ = cute.arch.block_idx()
         cute.arch.griddepcontrol_launch_dependents()
         warp = tid // 32
         lane = tid % 32
+        ts = cute.make_rmem_tensor(8, Int64)
+        if const_expr(self.stamp):
+            for i in cutlass.range_constexpr(8):
+                ts[i] = Int64(0)
+            if tid == 0:
+                ts[1] = globaltimer()
+                ts[0] = begin(stamps, t)
         row = qkv + Int64(t) * Int64(ld_qkv) * 2
         if warp == 0:
             w = cute.make_rmem_tensor(20, Int32)
@@ -239,6 +272,9 @@ class QkvNorm:
                 w0, w1, w2, w3 = ldg4_nc(wq + Int64((lane + 32 * i) * 16))
                 w[4 * i], w[4 * i + 1], w[4 * i + 2], w[4 * i + 3] = w0, w1, w2, w3
             cute.arch.griddepcontrol_wait()
+            if const_expr(self.stamp):  # noqa: SIM102
+                if tid == 0:
+                    ts[2] = globaltimer()
             for i in cutlass.range_constexpr(5):
                 x0, x1, x2, x3 = ldg4_cg(row + Int64((lane + 32 * i) * 16))
                 x[4 * i], x[4 * i + 1], x[4 * i + 2], x[4 * i + 3] = x0, x1, x2, x3
@@ -349,6 +385,10 @@ class QkvNorm:
                         stg_u8(sc + Int64(lane // 4), enc)
                     if lane == 0:
                         stg_u8(sc + Int64(7), Int32(0))
+        if const_expr(self.stamp):  # noqa: SIM102
+            if tid == 0:
+                ts[3] = globaltimer()
+                record(stamps, max_ctas, t, ts)
 
 
 # ------------------------------------------------------------------ QRope (K2)
@@ -356,6 +396,9 @@ class QRope:
     """grid = M CTAs x 512 threads (warp = live head, lane L = dims [16L, 16L+16)).
     Copies q_in [M, 16, 512] (row stride ld_in) into q_out, whose heads 16..63
     stay zero (a pre-zeroed, persistent q_out)."""
+
+    def __init__(self, stamp: bool = False):
+        self.stamp = stamp
 
     @cute.jit
     def __call__(
@@ -366,22 +409,43 @@ class QRope:
         pos: Int64,
         cs: Int64,
         M: Int32,
+        stamps: Int64,
+        max_ctas: Int32,
         stream: cuda.CUstream,
     ):
-        self.kernel(q_in, ld_in, q_out, pos, cs).launch(
+        self.kernel(q_in, ld_in, q_out, pos, cs, stamps, max_ctas).launch(
             grid=[M, 1, 1], block=[512, 1, 1], stream=stream, use_pdl=True
         )
 
     @cute.kernel
-    def kernel(self, q_in: Int64, ld_in: Int32, q_out: Int64, pos: Int64, cs: Int64):
+    def kernel(
+        self,
+        q_in: Int64,
+        ld_in: Int32,
+        q_out: Int64,
+        pos: Int64,
+        cs: Int64,
+        stamps: Int64,
+        max_ctas: Int32,
+    ):
         tid, _, _ = cute.arch.thread_idx()
         t, _, _ = cute.arch.block_idx()
         cute.arch.griddepcontrol_launch_dependents()
         h = tid // 32
         lane = tid % 32
+        ts = cute.make_rmem_tensor(8, Int64)
+        if const_expr(self.stamp):
+            for i in cutlass.range_constexpr(8):
+                ts[i] = Int64(0)
+            if tid == 0:
+                ts[1] = globaltimer()
+                ts[0] = begin(stamps, t)
         dst = q_out + (Int64(t) * Int64(64) + Int64(h)) * Int64(1024) + Int64(lane * 32)
         src = q_in + Int64(t) * Int64(ld_in) * 2 + Int64(h * 1024 + lane * 32)
         cute.arch.griddepcontrol_wait()
+        if const_expr(self.stamp):  # noqa: SIM102
+            if tid == 0:
+                ts[2] = globaltimer()
         x0, x1, x2, x3 = ldg4_cg(src)
         x4, x5, x6, x7 = ldg4_cg(src + 16)
         xs = [x0, x1, x2, x3, x4, x5, x6, x7]
@@ -403,6 +467,10 @@ class QRope:
         else:
             stg4(dst, x0, x1, x2, x3)
             stg4(dst + 16, x4, x5, x6, x7)
+        if const_expr(self.stamp):  # noqa: SIM102
+            if tid == 0:
+                ts[3] = globaltimer()
+                record(stamps, max_ctas, t, ts)
 
 
 # ------------------------------------------------------- CombineInvRope (K3)

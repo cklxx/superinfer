@@ -30,10 +30,12 @@ from vllm.model_executor.layers.sparse_attn_indexer import SparseAttnIndexer
 MAX_ROWS = 48
 _TOP_K, _HEADS, _HEAD_DIM, _CANDIDATE_BLOCK = 512, 32, 128, 8
 _TILE = 64
+# The logits grid is at most one CTA per SM over the requests (``__call__``).
+_LOGITS_CTAS = 132
 
 
 @cache
-def _compiled(kind: str, *flags: Any):
+def _compiled(kind: str, *flags: Any, stamp: bool = False):
     import cutlass.cute as cute
     from cutlass import Int32, Int64
     from cutlass.cute.runtime import make_fake_stream
@@ -43,17 +45,26 @@ def _compiled(kind: str, *flags: Any):
         from .indexer_cute_logits import IdxLogits
 
         rows_per_request, tiles_per_cta, masked = flags
-        kernel: Any = IdxLogits(rows_per_request, tiles_per_cta, 3, masked)
-        args = [p, p, p, p, i, p, i, p, p, i, p, i, i, i]
+        kernel: Any = IdxLogits(rows_per_request, tiles_per_cta, 3, masked, stamp)
+        args = [p, p, p, p, i, p, i, p, p, i, p, i, i, i, p, i]
     else:
         from .indexer_cute_select import IdxSelect2
 
-        kernel = IdxSelect2(*flags)
-        args = [p, i, p, p, i, p, i, i]
+        cand_k, width, *rest = flags
+        row_loops = rest[0] if rest else True
+        kernel = IdxSelect2(cand_k, width, row_loops, stamp)
+        args = [p, i, p, p, i, p, i, i, p, i]
     return cute.compile(kernel, *args, make_fake_stream())
 
 
-def _launch(kind: str, flags: tuple, *args: Any) -> None:
+def _launch(
+    kind: str,
+    flags: tuple,
+    *args: Any,
+    stamps: tuple[torch.Tensor, int] | None = None,
+) -> None:
+    """``kind``'s kernel; ``stamps`` (buffer, slots) selects its stamped
+    variant (``stamps.py``)."""
     from cutlass import Int32, Int64
 
     from ...ops.cute_dsl.primitives import current_cu_stream
@@ -66,7 +77,11 @@ def _launch(kind: str, flags: tuple, *args: Any) -> None:
             values.append(Int64(arg[1]))
         else:
             values.append(Int32(arg))
-    _compiled(kind, *flags)(*values, current_cu_stream())
+    if stamps is None:
+        values += [Int64(0), Int32(0)]
+    else:
+        values += [Int64(stamps[0].data_ptr()), Int32(stamps[1])]
+    _compiled(kind, *flags, stamp=stamps is not None)(*values, current_cu_stream())
 
 
 def applies(op: SparseAttnIndexer) -> bool:
@@ -107,6 +122,21 @@ class FusedDecodeIndexer:
 
         # The candidate select loops over each row's own blocks, not max_len.
         self.row_loops = flag("SUPERINFER_IDXSELECT_ROW_LOOPS")
+        # Diagnostic stamp buffers (``stamps``) of the stamped ops' kernels.
+        self.stamps: dict[SparseAttnIndexer, dict[str, tuple[torch.Tensor, int]]] = {}
+
+    def enable_stamps(self, ops: list[SparseAttnIndexer]) -> None:
+        """Stamp the kernels of the ops in ``SUPERINFER_STAMPS_LAYERS``."""
+        from . import stamps
+
+        for op in ops:
+            prefix = op.k_cache.prefix
+            if stamps.wanted(prefix):
+                device = self.logits.device
+                self.stamps[op] = {
+                    kind: (stamps.buffer(f"{prefix}.idx_{kind}", n, device), n)
+                    for kind, n in (("logits", _LOGITS_CTAS), ("select", MAX_ROWS))
+                }
 
     @classmethod
     def for_ops(
@@ -114,13 +144,19 @@ class FusedDecodeIndexer:
     ) -> "FusedDecodeIndexer":
         """The buffers shared by ``ops``: ratio-1 and ratio-2 indexers have
         different row lengths, so they are sized for the longest."""
-        return cls(max(op.max_model_len for op in ops), device)
+        indexer = cls(max(op.max_model_len for op in ops), device)
+        indexer.enable_stamps(ops)
+        return indexer
 
     def warm_up(self, query_len: int, cand_k: int) -> None:
         """Compile the kernels of every request count before graph capture."""
         for masked in (False, True):
             _compiled("logits", query_len, 1, masked)
         _compiled("select", cand_k, self.width, self.row_loops)
+        if self.stamps:
+            for masked in (False, True):
+                _compiled("logits", query_len, 1, masked, stamp=True)
+            _compiled("select", cand_k, self.width, self.row_loops, stamp=True)
 
     def serves(self, metadata: Any, query_len: int) -> bool:
         """Whether a step's indexer ``metadata`` is a uniform decode the
@@ -164,6 +200,7 @@ class FusedDecodeIndexer:
         chunks = max(1, 132 // requests)
         candidates = op.candidate_blocks
         masked = candidates is not None and not op.candidate_write
+        stamped = self.stamps.get(op, {})
         _launch(
             "logits",
             (query_len, tiles_per_cta, masked),
@@ -181,6 +218,7 @@ class FusedDecodeIndexer:
             self.cand_bits.stride(0) if masked else 0,
             chunks,
             requests,
+            stamps=stamped.get("logits"),
         )
         if candidates is not None and op.candidate_write:
             blocks = candidates[:rows]
@@ -195,6 +233,7 @@ class FusedDecodeIndexer:
                 self.cand_bits,
                 self.cand_bits.stride(0),
                 rows,
+                stamps=stamped.get("select"),
             )
         torch.ops._C.cooperative_topk(
             self.logits[:rows],

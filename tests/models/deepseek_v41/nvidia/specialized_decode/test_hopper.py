@@ -1006,6 +1006,101 @@ def test_fused_indexer_matches_torch_at_long_context():
         assert set(candidates[r].tolist()) == set(ref_blocks[r].tolist()), r
 
 
+def test_indexer_stamps_are_ordered_and_leave_the_output_unchanged(
+    monkeypatch, tmp_path
+):
+    """With ``hopper/stamps.py`` stamps (diagnostic) on a candidate-source
+    indexer, a 6-row step's logits, top-k, candidate blocks and bitmap equal
+    the unstamped step's, and each IdxLogits CTA and IdxSelect2 row writes one
+    record per launch with non-decreasing phase times."""
+    from vllm.models.deepseek_v41.nvidia.specialized_decode.hopper import (
+        fused_indexer,
+        stamps,
+    )
+
+    max_model_len, page, rows, cand_k, length = 40000, 64, 6, 2048, 30000
+    g = torch.Generator(device=DEVICE).manual_seed(3)
+    num_blocks = -(-length // page) + 3
+    raw = torch.zeros(num_blocks, page * 132, dtype=torch.uint8, device=DEVICE)
+    data = raw[:, : page * 128].view(torch.float8_e4m3fn).view(num_blocks, page, 128)
+    scales = raw[:, page * 128 :].view(torch.float32).view(num_blocks, page)
+    data.copy_(torch.randn(data.shape, generator=g, device=DEVICE).to(data.dtype))
+    scales.copy_(torch.rand(scales.shape, generator=g, device=DEVICE) + 0.5)
+    table = torch.randperm(num_blocks, generator=g, device=DEVICE).int()
+    block_table = table[: -(-length // page)].expand(rows, -1).contiguous()
+    seq_lens = torch.arange(
+        length - rows + 1, length + 1, dtype=torch.int32, device=DEVICE
+    )
+    q = torch.randn(rows, 32, 128, generator=g, device=DEVICE).to(torch.float8_e4m3fn)
+    weights = torch.randn(rows, 32, generator=g, device=DEVICE)
+    metadata = SimpleNamespace(
+        decode=SimpleNamespace(
+            seq_lens=seq_lens,
+            block_table=block_table,
+            indices=None,
+            global_seq_lens=None,
+        ),
+        num_decode_tokens=rows,
+        num_prefills=0,
+        max_seq_len=length,
+    )
+
+    def step(stamped: bool):
+        op = SimpleNamespace(
+            max_model_len=max_model_len,
+            k_cache=SimpleNamespace(
+                kv_cache=raw.view(num_blocks, page, 132),
+                prefix="model.layers.20.self_attn.indexer.k_cache",
+            ),
+            candidate_blocks=torch.full(
+                (rows, cand_k), -1, dtype=torch.int32, device=DEVICE
+            ),
+            candidate_write=True,
+            topk_indices_buffer=torch.full(
+                (rows, 512), -1, dtype=torch.int32, device=DEVICE
+            ),
+        )
+        if stamped:
+            monkeypatch.setattr(stamps, "DIR", str(tmp_path))
+            monkeypatch.setattr(stamps, "LAYERS", {20})
+        indexer = fused_indexer.FusedDecodeIndexer.for_ops([op], DEVICE)
+        assert bool(indexer.stamps) == stamped
+        indexer.warm_up(rows, cand_k)
+        launches = 3 if stamped else 1
+        for _ in range(launches):
+            indexer(op, q, weights, metadata, rows)
+        torch.accelerator.synchronize()
+        out = (
+            indexer.logits[:rows, :length].clone(),
+            op.topk_indices_buffer.clone(),
+            op.candidate_blocks.clone(),
+            indexer.cand_bits[:rows].clone(),
+        )
+        return out, indexer.stamps.get(op), launches
+
+    plain, _, _ = step(False)
+    got, buffers, launches = step(True)
+    for a, b in zip(plain, got):
+        assert torch.equal(a.view(torch.int32), b.view(torch.int32))
+    assert buffers is not None
+    for kind, ctas in (("logits", 132), ("select", rows)):
+        buffer, slots = buffers[kind]
+        words = buffer.cpu()
+        counters = words[:slots]
+        assert (counters[:ctas] == launches).all() and (counters[ctas:] == 0).all()
+        ring = words[slots:].view(stamps.RING, slots, 8)
+        for seq in range(launches):
+            rec = ring[seq, :ctas]
+            assert (rec[:, 0] == seq).all(), kind
+            # IdxLogits t5/t6 are cycle sums, not times.
+            t = rec[:, 1:6] if kind == "logits" else rec[:, 1:]
+            live = t > 0
+            assert live[:, 0].all() and live[:, -1].all(), kind
+            for i in range(1, t.shape[1]):
+                prev = t[:, :i].masked_fill(~live[:, :i], 0).max(1).values
+                assert ((t[:, i] >= prev) | ~live[:, i]).all(), (kind, seq, i)
+
+
 @pytest.mark.parametrize("max_model_len", [100_000, 1_048_576])
 @pytest.mark.parametrize("rows_kind", ["crowded", "tied"])
 def test_candidate_select_is_exact_on_crowded_and_tied_rows(max_model_len, rows_kind):
